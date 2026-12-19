@@ -983,7 +983,7 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
     case TK_TUPLETYPE:
     case TK_ARROW:
       // Tuples and arrows can't be used as constraints. Return #any and let
-      // the constraint_contains check in the flatten pass report the error.
+      // the flatten pass report the error.
       return cap_eph_bit(TK_CAP_ANY, TK_NONE);
 
     default: {}
@@ -1742,7 +1742,7 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
     case TK_TUPLETYPE:
     case TK_ARROW:
       // Tuples and arrows can't be used as constraints. Return false and let
-      // the constraint_contains check in the flatten pass report the error.
+      // the flatten pass report the error.
       return false;
 
     default: {}

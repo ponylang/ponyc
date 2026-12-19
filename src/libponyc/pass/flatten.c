@@ -161,35 +161,66 @@ static ast_result_t flatten_isect(pass_opt_t* opt, ast_t* ast)
   return r;
 }
 
-// Whether a constraint holds a type of kind `id` (a tuple or an arrow) as
-// the constraint, as a union or intersection member, or behind a type alias.
-// The syntax pass rejects one written in a constraint, but can't see one that
-// arrives through a type alias.
-static bool contains_walk(ast_t* type, token_id id, alias_memo_t* memo)
+// What a written type parameter constraint can't hold after its type aliases
+// are expanded: a tuple, an arrow, or an ephemeral (`^`) type. The syntax pass
+// rejects one written directly in a constraint (a `^` only on a nominal type),
+// but it runs before aliases are expanded and doesn't check a lambda type's
+// `^`.
+typedef enum
 {
-  if(ast_id(type) == id)
-    return true;
+  FORBIDDEN_NONE,
+  FORBIDDEN_TUPLE,
+  FORBIDDEN_ARROW,
+  FORBIDDEN_EPHEMERAL
+} forbidden_t;
 
+// The memo stores a pointer, so each recorded kind points into this table.
+static const forbidden_t forbidden_kinds[] =
+{
+  FORBIDDEN_NONE,
+  FORBIDDEN_TUPLE,
+  FORBIDDEN_ARROW,
+  FORBIDDEN_EPHEMERAL
+};
+
+// The kind of the first forbidden type in `type`: the type itself, a union or
+// intersection member, or a type behind an alias reference. Type arguments,
+// lambda type signatures and tuple elements are not part of the constraint,
+// so the walk doesn't enter them. If `with_ephemeral` is false, an ephemeral
+// type doesn't count. A memo's results hold only for the `with_ephemeral`
+// value that recorded them.
+static forbidden_t forbidden_walk(ast_t* type, bool with_ephemeral,
+  alias_memo_t* memo)
+{
   switch(ast_id(type))
   {
+    case TK_TUPLETYPE:
+      return FORBIDDEN_TUPLE;
+
+    case TK_ARROW:
+      return FORBIDDEN_ARROW;
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      if(with_ephemeral && (type_eph(type) == TK_EPHEMERAL))
+        return FORBIDDEN_EPHEMERAL;
+
+      return FORBIDDEN_NONE;
+
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
-    {
-      // Recurse into every member. Members can themselves be unions,
-      // intersections (a constraint isn't fully flattened when this runs
-      // during the visit of a contained typeparamref) or type aliases, so we
-      // must descend each one rather than scanning a single level. A tuple or
-      // an arrow in any member of an intersection still makes the constraint
-      // contain one, so intersections descend the same way unions do.
+      // A constraint may not be flattened yet, so a member can be a union or
+      // an intersection.
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(contains_walk(child, id, memo))
-          return true;
+        forbidden_t found = forbidden_walk(child, with_ephemeral, memo);
+
+        if(found != FORBIDDEN_NONE)
+          return found;
       }
 
-      return false;
-    }
+      return FORBIDDEN_NONE;
 
     case TK_TYPEALIASREF:
     {
@@ -197,31 +228,92 @@ static bool contains_walk(ast_t* type, token_id id, alias_memo_t* memo)
       const void* known;
 
       if(alias_memo_get(memo, type, &known))
-        return known != NULL;
+        return *(const forbidden_t*)known;
 
       ast_t* unfolded = typealias_unfold(type);
-      bool r = (unfolded != NULL) && contains_walk(unfolded, id, memo);
+      forbidden_t found = FORBIDDEN_NONE;
 
       if(unfolded != NULL)
+      {
+        found = forbidden_walk(unfolded, with_ephemeral, memo);
         ast_free_unattached(unfolded);
+      }
 
-      // Any non-NULL result means true.
-      alias_memo_put(memo, type, r ? type : NULL);
-      return r;
+      alias_memo_put(memo, type, &forbidden_kinds[found]);
+      return found;
     }
 
-    default: {}
+    default:
+      return FORBIDDEN_NONE;
   }
-
-  return false;
 }
 
-static bool constraint_contains(ast_t* type, token_id id)
+// The member of `constraint` that holds the first forbidden type, through
+// union and intersection members. NULL if there is none.
+static ast_t* forbidden_member(ast_t* constraint, bool with_ephemeral,
+  alias_memo_t* memo, forbidden_t* kind)
+{
+  switch(ast_id(constraint))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(constraint); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* found = forbidden_member(child, with_ephemeral, memo, kind);
+
+        if(found != NULL)
+          return found;
+      }
+
+      return NULL;
+
+    default:
+      *kind = forbidden_walk(constraint, with_ephemeral, memo);
+      return (*kind != FORBIDDEN_NONE) ? constraint : NULL;
+  }
+}
+
+// Reports a tuple or an arrow in `constraint` at `constraint`, and (if
+// `with_ephemeral`) an ephemeral type at the member that holds it.
+static bool check_forbidden_constraint(pass_opt_t* opt, ast_t* constraint,
+  bool with_ephemeral)
 {
   alias_memo_t* memo = alias_memo_create();
-  bool r = contains_walk(type, id, memo);
+  forbidden_t kind = FORBIDDEN_NONE;
+  ast_t* member = forbidden_member(constraint, with_ephemeral, memo, &kind);
   alias_memo_free(memo);
-  return r;
+
+  switch(kind)
+  {
+    case FORBIDDEN_NONE:
+      return true;
+
+    case FORBIDDEN_TUPLE:
+      ast_error(opt->check.errors, constraint,
+        "constraint contains a tuple; tuple types can't be used as type "
+        "constraints");
+      return false;
+
+    case FORBIDDEN_ARROW:
+      ast_error(opt->check.errors, constraint,
+        "constraint contains an arrow type; arrow types can't be used as type "
+        "constraints");
+      return false;
+
+    case FORBIDDEN_EPHEMERAL:
+      if(ast_id(member) == TK_TYPEALIASREF)
+        ast_error(opt->check.errors, member,
+          "can't use an ephemeral (^) type in a type parameter constraint, "
+          "including through a type alias");
+      else
+        ast_error(opt->check.errors, member,
+          "can't specify ephemeral (^) in a type parameter constraint");
+
+      return false;
+  }
+
+  return true;
 }
 
 // Resolve a type parameter to the constraint we should walk, collapsing bare
@@ -346,6 +438,15 @@ static bool constraint_reaches_root(ast_t* root, ast_t* type,
 
 static ast_result_t flatten_typeparam(pass_opt_t* opt, ast_t* ast)
 {
+  // A constraint the compiler builds, such as an iftype's narrowing, can hold
+  // an ephemeral type. flatten_typeparamref checks such a constraint for
+  // tuples and arrows at each use.
+  ast_t* declared = ast_childidx(ast, 1);
+
+  if(!ast_checkflag(declared, AST_FLAG_SYNTHESIZED) &&
+    !check_forbidden_constraint(opt, declared, true))
+    return AST_ERROR;
+
   ast_t* constraint = effective_constraint(ast);
 
   if(constraint == NULL)
@@ -376,40 +477,25 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
 {
   token_id cap = type_start_cap(ast);
 
-  // It is possible that we have an illegal constraint using a tuple here.
-  // It can happen due to an ordering of passes. We check for tuples in
-  // constraints in syntax but if the tuple constraint is part of a type
-  // alias, we don't see that tuple until we are in flatten.
-  //
-  // For example:
-  //
-  // type Blocksize is (U8, U32)
-  // class Block[T: Blocksize]
-  //
-  // or
-  //
-  // type Blocksize is (None | (U8, U32))
-  // class Block[T: Blocksize]
-  //
-  // We handle that case here with the an error message that is similar to
-  // the one used in syntax.
+  // flatten_typeparam reports a tuple or an arrow in a written constraint at
+  // the type parameter, so this reports one only in a compiler-built
+  // constraint. For a written one it returns AST_ERROR with no message:
+  // ast_visit still visits the type parameter after this node fails.
   ast_t* constraint = typeparam_constraint(ast);
-  if(constraint != NULL
-    && constraint_contains(constraint, TK_TUPLETYPE))
-  {
-    ast_error(opt->check.errors, constraint,
-      "constraint contains a tuple; tuple types can't be used as type constraints");
-    return AST_ERROR;
-  }
 
-  // An arrow in a type alias reaches a constraint the same way.
-  if(constraint != NULL
-    && constraint_contains(constraint, TK_ARROW))
+  if(constraint != NULL)
   {
-    ast_error(opt->check.errors, constraint,
-      "constraint contains an arrow type; arrow types can't be used as type "
-      "constraints");
-    return AST_ERROR;
+    if(!ast_checkflag(constraint, AST_FLAG_SYNTHESIZED))
+    {
+      alias_memo_t* memo = alias_memo_create();
+      forbidden_t kind = forbidden_walk(constraint, false, memo);
+      alias_memo_free(memo);
+
+      if(kind != FORBIDDEN_NONE)
+        return AST_ERROR;
+    } else if(!check_forbidden_constraint(opt, constraint, false)) {
+      return AST_ERROR;
+    }
   }
 
   typeparam_set_cap(ast);

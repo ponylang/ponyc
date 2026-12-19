@@ -614,9 +614,8 @@ TEST_F(FlattenTest, CapabilityOnFanOutAliasChecksInBoundedTime)
 
 TEST_F(FlattenTest, FanOutAliasConstraintChecksInBoundedTime)
 {
-  // U's constraint is checked for a tuple, an arrow, a type parameter with a
-  // changed capability, a reference back to U, and the capability it gives
-  // U. None of them is found, so each check covers the whole alias tree.
+  // None of the flatten pass's checks on U's constraint finds anything, so
+  // each one walks the whole alias tree.
   std::string src = alias_fan_out(40, "(Array[X] | None)",
     "class C[T, U: A40[T]]\n"
     "  fun f(u: U): U => u\n");
@@ -1062,4 +1061,362 @@ TEST_F(FlattenTest, StructUnrestrictedConstructorsAcceptNonSendableParams)
     "  new create(a: Array[U8] ref) => None\n";
 
   DO(test_compile(src, "verify"));
+}
+
+#define EPH_ALIAS_ERR \
+  "can't use an ephemeral (^) type in a type parameter constraint, " \
+  "including through a type alias"
+#define EPH_DIRECT_ERR \
+  "can't specify ephemeral (^) in a type parameter constraint"
+
+#define ASSERT_FIRST_ERROR_AT(l, p) \
+  { errormsg_t* errormsg = errors_get_first(opt.check.errors); \
+    ASSERT_EQ((size_t)(l), errormsg->line); \
+    ASSERT_EQ((size_t)(p), errormsg->pos); }
+
+TEST_F(FlattenTest, EphemeralAliasConstraintIsError)
+{
+  const char* src =
+    "type Ephem is String iso^\n"
+    "class C[A: Ephem]";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+  ASSERT_FIRST_ERROR_AT(2, 12);
+}
+
+TEST_F(FlattenTest, GenericEphemeralAliasConstraintIsError)
+{
+  const char* src =
+    "type Eph[X] is X^\n"
+    "primitive P\n"
+    "  fun f[A: Eph[String iso]]() => None";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+  ASSERT_FIRST_ERROR_AT(3, 12);
+}
+
+TEST_F(FlattenTest, EphemeralTypeArgumentToIdentityAliasConstraintIsError)
+{
+  // The `^` is in the type argument, but the constraint the alias expands to
+  // is `String iso^`.
+  const char* src =
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f[A: Id[String iso^]]() => None";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+}
+
+TEST_F(FlattenTest, EphemeralAliasOfTypeParameterConstraintIsError)
+{
+  const char* src =
+    "type Eph[X] is X^\n"
+    "primitive P\n"
+    "  fun f[B: Any #send, A: Eph[B]]() => None";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+}
+
+TEST_F(FlattenTest, NestedEphemeralAliasConstraintReportsOutermostAlias)
+{
+  const char* src =
+    "type Inner is String iso^\n"
+    "type Outer is Inner\n"
+    "class C[A: Outer]";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+  ASSERT_FIRST_ERROR_AT(3, 12);
+}
+
+TEST_F(FlattenTest, EphemeralAliasInConstraintUnionReportsMember)
+{
+  const char* src =
+    "type Ephem is String iso^\n"
+    "class C[A: (String val | Ephem)]";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+  ASSERT_FIRST_ERROR_AT(2, 26);
+}
+
+TEST_F(FlattenTest, EphemeralAliasInConstraintIntersectionIsError)
+{
+  const char* src =
+    "type Ephem is String iso^\n"
+    "interface Show\n"
+    "  fun show(): U8\n"
+    "class C[A: (Show iso & Ephem)]";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+  ASSERT_FIRST_ERROR_AT(4, 24);
+}
+
+TEST_F(FlattenTest, EphemeralInAliasBodyUnionIsError)
+{
+  const char* src =
+    "type EU is (String val | String iso^)\n"
+    "class C[A: EU]";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+  ASSERT_FIRST_ERROR_AT(2, 12);
+}
+
+TEST_F(FlattenTest, EphemeralInAliasBodyIntersectionIsError)
+{
+  const char* src =
+    "interface Show\n"
+    "  fun show(): U8\n"
+    "type EI is (Show iso & String iso^)\n"
+    "class C[A: EI]";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+  ASSERT_FIRST_ERROR_AT(4, 12);
+}
+
+TEST_F(FlattenTest, EphemeralAliasBesideItsAliasedFormIsError)
+{
+  // `V!` is `String iso`, but the second member is `String iso^`.
+  const char* src =
+    "type V is String iso^\n"
+    "class C[A: (V! | V)]";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+  ASSERT_FIRST_ERROR_AT(2, 18);
+}
+
+TEST_F(FlattenTest, CapabilityOnEphemeralAliasConstraintIsError)
+{
+  // `V val` keeps the body's `^`: it expands to `String val^`.
+  const char* src =
+    "type V is String iso^\n"
+    "class C[A: V val]";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+}
+
+TEST_F(FlattenTest, EphemeralAliasDefaultTypeArgumentConstraintIsError)
+{
+  const char* src =
+    "type Eph[X = String iso] is X^\n"
+    "class C[A: Eph]";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+}
+
+TEST_F(FlattenTest, EphemeralLambdaTypeConstraintIsError)
+{
+  const char* src =
+    "class C[A: {()} iso^]";
+
+  TEST_ERRORS_1(src, EPH_DIRECT_ERR);
+  ASSERT_FIRST_ERROR_AT(1, 12);
+}
+
+TEST_F(FlattenTest, EphemeralLambdaTypeInConstraintUnionIsError)
+{
+  const char* src =
+    "class C[A: (String val | {()} iso^)]";
+
+  TEST_ERRORS_1(src, EPH_DIRECT_ERR);
+  ASSERT_FIRST_ERROR_AT(1, 26);
+}
+
+TEST_F(FlattenTest, EphemeralValLambdaTypeConstraintIsError)
+{
+  const char* src =
+    "class C[A: {()} val^]";
+
+  TEST_ERRORS_1(src, EPH_DIRECT_ERR);
+}
+
+TEST_F(FlattenTest, EphemeralBareLambdaTypeConstraintIsError)
+{
+  const char* src =
+    "class C[A: @{()}^]";
+
+  TEST_ERRORS_1(src, EPH_DIRECT_ERR);
+}
+
+TEST_F(FlattenTest, EphemeralLambdaTypeInAliasConstraintIsError)
+{
+  const char* src =
+    "type F is {()} val^\n"
+    "class C[A: F]";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+}
+
+TEST_F(FlattenTest, EphemeralAliasConstraintOnTypeAliasTypeParameterIsError)
+{
+  const char* src =
+    "type Ephem is String iso^\n"
+    "type T[A: Ephem] is Array[A]";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+}
+
+TEST_F(FlattenTest, EphemeralAliasConstraintOnLambdaTypeTypeParameterIsError)
+{
+  const char* src =
+    "type Ephem is String iso^\n"
+    "type F is {[A: Ephem]()} val";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+}
+
+TEST_F(FlattenTest, EphemeralAliasConstraintOnLambdaTypeParameterIsError)
+{
+  const char* src =
+    "type Ephem is String iso^\n"
+    "primitive P\n"
+    "  fun f() => {[A: Ephem]() => None }";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+}
+
+TEST_F(FlattenTest, EphemeralAliasConstraintOnObjectLiteralMethodTypeParameterIsError)
+{
+  const char* src =
+    "type Ephem is String iso^\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    object\n"
+    "      fun g[A: Ephem]() => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+}
+
+TEST_F(FlattenTest, EphemeralAliasConstraintOnTraitTypeParameterIsError)
+{
+  const char* src =
+    "type Ephem is String iso^\n"
+    "trait T[A: Ephem]";
+
+  TEST_ERRORS_1(src, EPH_ALIAS_ERR);
+}
+
+TEST_F(FlattenTest, TupleWithEphemeralMemberInAliasReportsTupleOnce)
+{
+  const char* src =
+    "type TT is (String iso^, U8)\n"
+    "class C[A: TT]";
+
+  TEST_ERRORS_1(src,
+    "constraint contains a tuple; tuple types can't be used as type "
+    "constraints");
+}
+
+TEST_F(FlattenTest, TupleAliasConstraintOnUnusedParameterIsError)
+{
+  const char* src =
+    "type TT is (U8, U8)\n"
+    "primitive P\n"
+    "  fun f[A: TT]() => None";
+
+  TEST_ERRORS_1(src,
+    "constraint contains a tuple; tuple types can't be used as type "
+    "constraints");
+}
+
+TEST_F(FlattenTest, ArrowAliasConstraintOnUnusedParameterIsError)
+{
+  const char* src =
+    "type V[X] is X->String\n"
+    "primitive P\n"
+    "  fun f[B, A: V[B]]() => None";
+
+  TEST_ERRORS_1(src,
+    "constraint contains an arrow type; arrow types can't be used as type "
+    "constraints");
+}
+
+TEST_F(FlattenTest, TupleAliasConstraintUseReportsOnlyTheDefinition)
+{
+  // The compiler reports the tuple once, at the definition.
+  const char* src =
+    "type TT is (U8, U8)\n"
+    "primitive P\n"
+    "  fun f[A: TT](a: A iso) => None";
+
+  TEST_ERRORS_1(src,
+    "constraint contains a tuple; tuple types can't be used as type "
+    "constraints");
+  ASSERT_FIRST_ERROR_AT(3, 12);
+}
+
+TEST_F(FlattenTest, ConstraintsWithoutEphemeralAfterExpansionCompile)
+{
+  // `V!` expands to `String iso`. A `^` or a tuple inside a type argument or a
+  // lambda type's signature isn't part of the constraint.
+  const char* src =
+    "type V is String iso^\n"
+    "interface Producer[X]\n"
+    "  fun ref next(): X ?\n"
+    "primitive P\n"
+    "  fun a[A: V!]() => None\n"
+    "  fun b[A: Producer[String iso^] ref]() => None\n"
+    "  fun c[A: Array[(U8, U8)] ref]() => None\n"
+    "  fun d[A: {(U8, U8): String iso^} val]() => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, EphemeralOnIftypeRightSideCompiles)
+{
+  // The constraint the compiler builds from an iftype's right side can hold
+  // `^`. A written constraint can't.
+  const char* src =
+    "type Ephem is String iso^\n"
+    "primitive P\n"
+    "  fun a[A: String #any](): Bool =>\n"
+    "    iftype A <: Ephem then true else false end\n"
+    "  fun b[A: String #any](): Bool =>\n"
+    "    iftype A <: String iso^ then\n"
+    "      let f = {(): Bool => true }\n"
+    "      let o = object fun g(): Bool => true end\n"
+    "      let t: {(): Bool} val = {(): Bool => true } val\n"
+    "      f() and o.g() and t()\n"
+    "    else\n"
+    "      false\n"
+    "    end\n"
+    "  fun c[A: (String iso | String val)](): U8 => 0\n"
+    "  fun c[A: (String iso | String val)](): U8\n"
+    "    iftype A <: Ephem => 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, EphemeralOnIftypeRightSideForUnconstrainedTypeParamCompiles)
+{
+  const char* src =
+    "type Ephem is String iso^\n"
+    "type Eph[X] is X^\n"
+    "primitive P\n"
+    "  fun a[A](): Bool =>\n"
+    "    iftype A <: Ephem then true else false end\n"
+    "  fun b[A](): Bool =>\n"
+    "    iftype A <: Eph[String iso] then true else false end\n"
+    "  fun d[B: String #any, A](): Bool =>\n"
+    "    iftype A <: B^ then true else false end\n"
+    "  fun e[A](): Bool =>\n"
+    "    iftype A <: {()} iso^ then true else false end\n"
+    "  fun g[A](): Bool =>\n"
+    "    iftype A <: @{()}^ then true else false end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, EphemeralInIftypeGuardForUnconstrainedTypeParamCompiles)
+{
+  // The verify pass rejects an iftype guard on an unconstrained type parameter
+  // for a reason unrelated to `^`, so this test keeps to the expr pass like the
+  // rest of this file.
+  const char* src =
+    "type Ephem is String iso^\n"
+    "primitive P\n"
+    "  fun c[A](): U8 => 0\n"
+    "  fun c[A](): U8\n"
+    "    iftype A <: Ephem => 1";
+
+  TEST_COMPILE(src);
 }

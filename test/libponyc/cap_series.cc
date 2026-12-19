@@ -36,7 +36,13 @@
 
 
 class CapSeriesTest : public PassTest
-{};
+{
+protected:
+  void ephemeral_narrowings_valid(const char* prelude,
+    const char* const* fns);
+  void ephemeral_error_frames(const char* src, const char* err,
+    const char** eph_frames, const char** no_eph_frames);
+};
 
 
 static const char* const class_a =
@@ -4316,17 +4322,6 @@ TEST_F(CapSeriesTest, AliasedChainLowerBoundIsectRejected)
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-TEST_F(CapSeriesTest, DoubleAliasedEphemeralChainLowerBoundRejected)
-{
-  const char* src =
-    "class A\n"
-    "type Eph[X: Any #any] is X^\n"
-    "primitive P\n"
-    "  fun bad[T: Eph[A iso], U: T!, V: U!](a: A tag): V => a\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
 TEST_F(CapSeriesTest, DirectAliasedLowerBoundIsoRejected)
 {
   const char* src =
@@ -4385,17 +4380,6 @@ TEST_F(CapSeriesTest, AliasedChainIsectLowerBoundRejected)
     "class A is I\n"
     "primitive P\n"
     "  fun bad[T: A iso, U: (T! & I #any)](a: A tag): U => a\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, DoubleAliasedOuterLowerBoundRejected)
-{
-  const char* src =
-    "class A\n"
-    "type Eph[X: Any #any] is X^\n"
-    "primitive P\n"
-    "  fun bad[T: Eph[A iso], U: T!](a: A tag): U! => a\n";
 
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
@@ -4508,7 +4492,6 @@ TEST_F(CapSeriesTest, AliasedLowerBoundPositiveControlsValid)
     "interface I\n"
     "class A is I\n"
     "type Aliased[X: Any #any] is X!\n"
-    "type Eph[X: Any #any] is X^\n"
     "type Id[X: Any #any] is X\n"
     "class Holder[T: A iso]\n"
     "  fun box ok_box_view(a: A tag): box->T! => a\n"
@@ -4529,19 +4512,69 @@ TEST_F(CapSeriesTest, AliasedLowerBoundPositiveControlsValid)
     "primitive P\n"
     "  fun ok_aliased_con[T: Aliased[A iso]](a: A tag): T => a\n"
     "  fun ok_aliased_viewed_con[T: Aliased[iso->A ref]](a: A tag): T => a\n"
-    "  fun ok_eph_alias[T: Eph[A iso]](a: A iso): T! => consume a\n"
     "  fun ok_narrow_val[T: A #send](a: A val): (T! | None) =>\n"
     "    iftype T <: A val then a else None end\n"
     "  fun ok_conv_val[T: A iso](a: A val): Id[T] val ! => a\n"
     "  fun ok_conv_isect_val[T: (A iso & I #any)](a: A val): Id[T] val ! =>\n"
     "    a\n"
-    "  fun ok_pruned_union[T: ((A iso | A ref) & A ref)](a: A ref): T => a\n"
-    "  fun ok_eph_isect_lower[T: (Eph[A iso] & I #any), U: T!](\n"
-    "    a: A iso): U\n"
-    "  =>\n"
-    "    consume a\n";
+    "  fun ok_pruned_union[T: ((A iso | A ref) & A ref)](a: A ref): T => a\n";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(CapSeriesTest, EphemeralNarrowingGivesLowerBound)
+{
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun ok_eph_narrow[T](a: A iso): (T! | None) =>\n"
+    "    iftype T <: A iso^ then consume a else None end\n";
+
+  TEST_COMPILE(src);
+
+  // Without the iftype in ok_eph_narrow, T has no lower bound, so
+  // `consume a` isn't a T!. The expected error count is the total for the
+  // fixture, so start a new one.
+  TearDown();
+  SetUp();
+  const char* no_iftype_src =
+    "class A\n"
+    "primitive P\n"
+    "  fun bad[T](a: A iso): T! => consume a\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  const char* frame0[] = {
+    "function return type:",
+    "function body type:",
+    "the type parameter has no lower bounds",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+
+  DO(test_expected_error_frames(no_iftype_src, "expr", errs, frames));
+
+  // With the iftype but without its `^`, T still has no lower bound. The
+  // expected error count is the total for the fixture, so start a new one.
+  TearDown();
+  SetUp();
+  const char* no_eph_src =
+    "class A\n"
+    "primitive P\n"
+    "  fun bad[T](a: A iso): (T! | None) =>\n"
+    "    iftype T <: A iso then consume a else None end\n";
+
+  const char* no_eph_frame0[] = {
+    "function return type:",
+    "function body type:",
+    "this branch's value has type",
+    "the type parameter has no lower bounds",
+    "is not a subtype of None val",
+    "is not a subtype of any element of",
+    NULL
+  };
+  const char** no_eph_frames[] = {no_eph_frame0, NULL};
+
+  DO(test_expected_error_frames(no_eph_src, "expr", errs, no_eph_frames));
 }
 
 TEST_F(CapSeriesTest, AliasedUnionAndSingleConstraintsValid)
@@ -4832,67 +4865,6 @@ TEST_F(CapSeriesTest, ConversionEndingUnionConstraintValid)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSeriesTest, EphemeralUnionUnderAliasedChainNotDropped)
-{
-  const char* src =
-    "class A\n"
-    "class B\n"
-    "type Eph[X: Any #any] is X^\n"
-    "primitive P\n"
-    "  fun bad[X: (Eph[A iso] | B ref), Y: X!](y: Y): B ref => y\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, DoubleAliasedEphemeralUnionBecomesAliased)
-{
-  const char* src =
-    "class A\n"
-    "class B\n"
-    "type Eph[X: Any #any] is X^\n"
-    "primitive P\n"
-    "  fun bad[X: (Eph[A iso] | B val), Y: X!, Z: Y!](z: Z):\n"
-    "    (A iso | B val)\n"
-    "  =>\n"
-    "    consume z\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, ConsumeAfterAliasChainDoesNotUncancelAliasedMember)
-{
-  const char* src =
-    "class A\n"
-    "class B\n"
-    "type Eph[X: Any #any] is X^\n"
-    "primitive P\n"
-    "  fun bad[X: (Eph[A iso] | B iso), Y: X!, Z: Eph[Y]](z: Z):\n"
-    "    (A iso | B iso)\n"
-    "  =>\n"
-    "    consume z\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, NonCommutingAliasAndConsumeChainsValid)
-{
-  const char* src =
-    "class A\n"
-    "class B\n"
-    "type Eph[X: Any #any] is X^\n"
-    "primitive P\n"
-    "  fun ok_alias_after_consume[X: (A iso | B val), Y: Eph[X],\n"
-    "    Z: Y!](z: Z): (A iso | B val)\n"
-    "  =>\n"
-    "    consume z\n"
-    "  fun ok_consume_after_alias[X: (Eph[A iso] | B iso), Y: X!,\n"
-    "    Z: Eph[Y]](z: Z): (A iso^ | B tag)\n"
-    "  =>\n"
-    "    consume z\n";
-
-  TEST_COMPILE(src);
-}
-
 TEST_F(CapSeriesTest, UnsatisfiableAliasedIntersectionRejected)
 {
   const char* src =
@@ -4906,149 +4878,92 @@ TEST_F(CapSeriesTest, UnsatisfiableAliasedIntersectionRejected)
     "type parameter constraint has no valid capability");
 }
 
-TEST_F(CapSeriesTest, MixedEphemeralIntersectionNotUnsoundShare)
+TEST_F(CapSeriesTest, AliasedIntersectionSendValid)
 {
   const char* src =
     "interface I\n"
     "class A is I\n"
-    "class B is I\n"
-    "type Eph[X: Any #any] is X^\n"
-    "primitive P\n"
-    "  fun need_share[Z: I #share](z: Z) => None\n"
-    "  fun bad[T: ((Eph[A iso] | B iso) & I #any), U: T!](u: U) =>\n"
-    "    need_share[U](consume u)\n";
-
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
-}
-
-TEST_F(CapSeriesTest, MixedEphemeralTrnIntersectionNotUnsoundAlias)
-{
-  const char* src =
-    "interface I\n"
-    "class A is I\n"
-    "class B is I\n"
-    "type Eph[X: Any #any] is X^\n"
-    "primitive P\n"
-    "  fun need_alias[Z: I #alias](z: Z) => None\n"
-    "  fun bad[T: ((Eph[A trn] | B ref) & I #any), U: T!](u: U) =>\n"
-    "    need_alias[U](consume u)\n";
-
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
-}
-
-TEST_F(CapSeriesTest, MixedByMixedEphemeralIntersectionPreservesMembers)
-{
-  const char* src =
-    "interface I\n"
-    "  fun iso call_i()\n"
-    "interface J\n"
-    "class A is J\n"
-    "class B is I\n"
-    "  fun iso call_i() => None\n"
-    "class C\n"
-    "type Eph[X: Any #any] is X^\n"
-    "primitive P\n"
-    "  fun boom[T: ((Eph[A iso] | B iso | C val) &\n"
-    "    (Eph[I iso] | J iso | C val)), U: T!](u: U) =>\n"
-    "    iftype U <: Any iso then\n"
-    "      (consume u).call_i()\n"
-    "    end\n";
-
-  TEST_ERRORS_1(src, "couldn't find 'call_i'");
-}
-
-TEST_F(CapSeriesTest, EphemeralConstraintsAndAliasedIntersectionsValid)
-{
-  const char* src =
-    "interface I\n"
-    "  fun iso call_i()\n"
-    "  fun tag call_tag()\n"
-    "trait Tr\n"
-    "class A is (Tr & I)\n"
-    "  fun iso call_i() => None\n"
-    "  fun tag call_tag() => None\n"
-    "class B is I\n"
-    "  fun iso call_i() => None\n"
-    "  fun tag call_tag() => None\n"
-    "class C\n"
-    "type Eph[X: Any #any] is X^\n"
     "actor Receiver\n"
     "  be recv[X: Any #send](x: X) => None\n"
     "primitive P\n"
-    "  fun ok_eph_union[X: (Eph[A iso] | B ref), Y: X!](y: Y):\n"
-    "    (A iso | B ref)\n"
-    "  =>\n"
-    "    consume y\n"
-    "  fun ok_double_alias[X: (Eph[A iso] | B val), Y: X!, Z: Y!](z: Z):\n"
-    "    (A tag | B val)\n"
-    "  =>\n"
-    "    consume z\n"
     "  fun ok_isect_send[T: (A iso & I #any), U: T!](r: Receiver, u: U) =>\n"
-    "    r.recv[U](u)\n"
-    "  fun ok_eph_order_1[T: (Eph[A iso] & I #any), U: T!](u: U):\n"
-    "    (A iso & I iso)\n"
-    "  =>\n"
-    "    consume u\n"
-    "  fun ok_eph_order_2[T: (A #any & Eph[I iso]), U: T!](u: U):\n"
-    "    (A iso & I iso)\n"
-    "  =>\n"
-    "    consume u\n"
-    "  fun ok_mixed[T: ((Eph[A iso] | B iso) & I #any), U: T!](u: U):\n"
-    "    (A iso | B tag)\n"
-    "  =>\n"
-    "    consume u\n"
-    "  fun ok_mixed_iso_narrow[T: ((Eph[Tr iso] | B iso) & I #any),\n"
-    "    U: T!](u: U)\n"
-    "  =>\n"
-    "    iftype U <: Any iso then\n"
-    "      (consume u).call_i()\n"
-    "    end\n"
-    "  fun ok_mixed_tag_narrow[T: ((Eph[A iso] | B iso) & I iso),\n"
-    "    U: T!](u: U)\n"
-    "  =>\n"
-    "    iftype U <: Any tag then\n"
-    "      u.call_tag()\n"
-    "    end\n"
-    "  fun ok_mixed_ref_drop[T: (((Eph[A iso] | B iso) & I iso) | C ref),\n"
-    "    U: T!](u: U): (C ref | None)\n"
-    "  =>\n"
-    "    iftype U <: Any ref then\n"
-    "      u\n"
-    "    else\n"
-    "      None\n"
-    "    end\n"
-    "  fun ok_send_consume[R: A #send, T: (Eph[R] & A val)](t: T): A val =>\n"
-    "    t\n"
-    "  fun ok_send_consume_iso[R: A #send, T: (Eph[R] & A iso),\n"
-    "    U: T!](u: U): A iso\n"
-    "  =>\n"
-    "    consume u\n"
-    "  fun ok_any_consume[R: A #any, T: (Eph[R] & A ref)](t: T): A ref =>\n"
-    "    t\n"
-    "  fun ok_any_consume_iso[R: A #any, T: (Eph[R] & A iso),\n"
-    "    U: T!](u: U): A iso\n"
-    "  =>\n"
-    "    consume u\n"
-    "  fun ok_any_consume_trn[R: A #any, T: (Eph[R] & A trn),\n"
-    "    U: T!](u: U): A trn\n"
-    "  =>\n"
-    "    consume u\n";
+    "    r.recv[U](u)\n";
 
   TEST_COMPILE(src);
 }
 
+// Returns `src` with each `{^}` replaced by `^` if `eph` is true, or removed
+// if not. A written constraint can't hold `^`, but an iftype's narrowing can,
+// and in a tuple iftype a later element can name a type parameter that an
+// earlier element narrows. In each `src`, a type parameter that an iftype
+// narrows has no written constraint, so its narrowed constraint is its element
+// of the iftype's right side, not an intersection with a written constraint.
+static std::string eph_variant(const char* src, bool eph)
+{
+  std::string out(src);
+  const std::string mark("{^}");
+  size_t pos;
+
+  while((pos = out.find(mark)) != std::string::npos)
+    out.replace(pos, mark.size(), eph ? "^" : "");
+
+  return out;
+}
+
+TEST_F(CapSeriesTest, MixedEphemeralIntersectionNotUnsoundShare)
+{
+  // With the `^`, U can be iso, which isn't #share.
+  const char* src =
+    "interface I\n"
+    "class A is I\n"
+    "class B is I\n"
+    "primitive P\n"
+    "  fun need_share[Z: I #share](z: Z) => None\n"
+    "  fun bad[T, U](u: U) =>\n"
+    "    iftype (T, U) <: (((A iso{^} | B iso) & I #any), T!) then\n"
+    "      need_share[U](consume u)\n"
+    "    end\n";
+
+  TEST_COMPILE(eph_variant(src, false).c_str());
+  TEST_ERRORS_1(eph_variant(src, true).c_str(),
+    "type argument is outside its constraint");
+}
+
+TEST_F(CapSeriesTest, MixedEphemeralTrnIntersectionNotUnsoundAlias)
+{
+  // With the `^`, U can be trn, which isn't #alias.
+  const char* src =
+    "interface I\n"
+    "class A is I\n"
+    "class B is I\n"
+    "primitive P\n"
+    "  fun need_alias[Z: I #alias](z: Z) => None\n"
+    "  fun bad[T, U](u: U) =>\n"
+    "    iftype (T, U) <: (((A trn{^} | B ref) & I #any), T!) then\n"
+    "      need_alias[U](consume u)\n"
+    "    end\n";
+
+  TEST_COMPILE(eph_variant(src, false).c_str());
+  TEST_ERRORS_1(eph_variant(src, true).c_str(),
+    "type argument is outside its constraint");
+}
+
 TEST_F(CapSeriesTest, EphemeralTypeParamRefUnionNoDuplication)
 {
+  // With the `^`, U can be iso, so `let a: U = u` would duplicate it.
   const char* src =
     "class A\n"
     "class B\n"
-    "type Eph[X: Any #any] is X^\n"
     "primitive P\n"
-    "  fun dup[R: Eph[A iso], T: (R | B ref), U: T!](u: U): U =>\n"
-    "    let a: U = u\n"
-    "    consume a\n";
+    "  fun dup[R, T, U](u: U) =>\n"
+    "    iftype (R, T, U) <: (A iso{^}, (R | B ref), T!) then\n"
+    "      let a: U = u\n"
+    "      consume a\n"
+    "    end\n";
 
-  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+  TEST_COMPILE(eph_variant(src, false).c_str());
+  TEST_ERRORS_1(eph_variant(src, true).c_str(),
+    "right side must be a subtype of left side");
 }
 
 TEST_F(CapSeriesTest, EphemeralTypeParamRefIsectNoDuplication)
@@ -5056,67 +4971,380 @@ TEST_F(CapSeriesTest, EphemeralTypeParamRefIsectNoDuplication)
   const char* src =
     "interface I\n"
     "class A is I\n"
-    "type Eph[X: Any #any] is X^\n"
     "primitive P\n"
-    "  fun dup[R: Eph[A iso], T: (R & I #any), U: T!](u: U): U =>\n"
-    "    let a: U = u\n"
-    "    consume a\n";
+    "  fun dup[R, T, U](u: U) =>\n"
+    "    iftype (R, T, U) <: (A iso{^}, (R & I #any), T!) then\n"
+    "      let a: U = u\n"
+    "      consume a\n"
+    "    end\n";
 
-  TEST_ERRORS_1(src, "right side must be a subtype of left side");
-}
-
-TEST_F(CapSeriesTest, AliasedEphemeralTypeParamRefInUnionNoDuplication)
-{
-  const char* src =
-    "class A\n"
-    "class B\n"
-    "type Eph[X: Any #any] is X^\n"
-    "primitive P\n"
-    "  fun dup[R: Eph[A iso], T: (R! | B ref)](t: T): T =>\n"
-    "    let a: T = t\n"
-    "    consume a\n";
-
-  TEST_ERRORS_1(src, "right side must be a subtype of left side");
-}
-
-TEST_F(CapSeriesTest, AliasedEphemeralTypeParamRefInUnsatIsectRejected)
-{
-  const char* src =
-    "interface I\n"
-    "class A is I\n"
-    "type Eph[X: Any #any] is X^\n"
-    "primitive P\n"
-    "  fun bad[R: Eph[A iso], T: (R! & I ref)](t: T) => None\n";
-
-  TEST_ERRORS_1(src, "type parameter constraint has no valid capability");
+  TEST_COMPILE(eph_variant(src, false).c_str());
+  TEST_ERRORS_1(eph_variant(src, true).c_str(),
+    "right side must be a subtype of left side");
 }
 
 TEST_F(CapSeriesTest, ChainedEphemeralTypeParamRefNoDuplication)
 {
+  // R narrows to `S^`, so the `^` passes through two type parameters.
   const char* src =
     "class A\n"
     "class B\n"
-    "type Eph[X: Any #any] is X^\n"
     "primitive P\n"
-    "  fun dup[S: A iso, R: Eph[S], T: (R | B ref), U: T!](u: U): U =>\n"
-    "    let a: U = u\n"
-    "    consume a\n";
+    "  fun dup[S: A iso, R, T, U](u: U) =>\n"
+    "    iftype (R, T, U) <: (S{^}, (R | B ref), T!) then\n"
+    "      let a: U = u\n"
+    "      consume a\n"
+    "    end\n";
 
-  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+  TEST_COMPILE(eph_variant(src, false).c_str());
+  TEST_ERRORS_1(eph_variant(src, true).c_str(),
+    "right side must be a subtype of left side");
+}
+
+TEST_F(CapSeriesTest, AliasedEphemeralTypeParamRefInUnionNoDuplication)
+{
+  // With the `^`, `R!` is iso, so T can be iso.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun dup[R, T](t: T) =>\n"
+    "    iftype (R, T) <: (A iso{^}, (R! | B ref)) then\n"
+    "      let a: T = t\n"
+    "      consume a\n"
+    "    end\n";
+
+  TEST_COMPILE(eph_variant(src, false).c_str());
+  TEST_ERRORS_1(eph_variant(src, true).c_str(),
+    "right side must be a subtype of left side");
+}
+
+TEST_F(CapSeriesTest, AliasedEphemeralTypeParamRefInUnsatIsectRejected)
+{
+  // With the `^`, `R!` is iso, and no capability is both iso and ref.
+  const char* src =
+    "interface I\n"
+    "class A is I\n"
+    "primitive P\n"
+    "  fun bad[R, T](t: T) =>\n"
+    "    iftype (R, T) <: (A iso{^}, (R! & I ref)) then None end\n";
+
+  TEST_COMPILE(eph_variant(src, false).c_str());
+  TEST_ERRORS_1(eph_variant(src, true).c_str(),
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(CapSeriesTest, PartialNarrowEphemeralTypeParamRefRejectsDroppedMember)
+{
+  // With the `^`, `R!` includes `A iso`, so after T narrows to `Any iso` it
+  // can be `A iso` or `C iso`, which isn't `(C iso | None)`.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun bad[R, T](t: T): (C iso | None) =>\n"
+    "    iftype (R, T) <: ((A iso{^} | B val), (R! | C iso)) then\n"
+    "      iftype T <: Any iso then consume t else None end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  TEST_COMPILE(eph_variant(src, false).c_str());
+  TEST_ERRORS_1(eph_variant(src, true).c_str(),
+    "function body isn't the result type");
+}
+
+// Compiles `src` with each `{^}` replaced by `^`, then with each `{^}`
+// removed. Each run gives the one error `err`, with the info frames
+// `eph_frames` or `no_eph_frames`.
+void CapSeriesTest::ephemeral_error_frames(const char* src, const char* err,
+  const char** eph_frames, const char** no_eph_frames)
+{
+  const char* errs[] = {err, NULL};
+  const char** eph[] = {eph_frames, NULL};
+  DO(test_expected_error_frames(eph_variant(src, true).c_str(), "expr", errs,
+    eph));
+
+  // The expected error count is the total for the fixture, so start a new one.
+  TearDown();
+  SetUp();
+  const char** no_eph[] = {no_eph_frames, NULL};
+  DO(test_expected_error_frames(eph_variant(src, false).c_str(), "expr", errs,
+    no_eph));
+}
+
+TEST_F(CapSeriesTest, AliasedEphemeralTypeParamRefMemberKeepsAlias)
+{
+  // With the `^`, U's `A` member is `A tag`. Without it, the member is
+  // `A iso!`.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun bad[R, T, U](u: U): (A iso | B ref | None) =>\n"
+    "    iftype (R, T, U) <: (A iso{^}, (R! | B ref), T!) then\n"
+    "      consume u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  const char* eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "this branch's value has type U #alias ^",
+    "A tag is not a subtype of A iso",
+    "A tag is not a subtype of B ref",
+    "A tag is not a subtype of None val",
+    "A tag is not a subtype of any element of",
+    "not every element of (A tag | B ref)",
+    NULL
+  };
+  const char* no_eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "this branch's value has type U #alias ^",
+    "A iso! is not a subtype of A iso",
+    "this would be possible if the subcap were more ephemeral",
+    "A iso! is not a subtype of B ref",
+    "A iso! is not a subtype of None val",
+    "A iso! is not a subtype of any element of",
+    "not every element of (R iso ! | B ref)",
+    NULL
+  };
+
+  DO(ephemeral_error_frames(src, "function body isn't the result type",
+    eph_frames, no_eph_frames));
+}
+
+TEST_F(CapSeriesTest, EphemeralUnionUnderAliasedChainNotDropped)
+{
+  // With the `^`, Y's `A` member is `A iso^`. Without it, the member is
+  // `A tag`.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun bad[X, Y](y: Y): (B ref | None) =>\n"
+    "    iftype (X, Y) <: ((A iso{^} | B ref), X!) then y else None end\n";
+
+  const char* eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "this branch's value has type Y #any ^",
+    "A iso^ is not a subtype of B ref",
+    "A iso^ is not a subtype of None val",
+    "A iso^ is not a subtype of any element of",
+    "not every element of (A iso^ | B ref)",
+    NULL
+  };
+  const char* no_eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "this branch's value has type Y #alias ^",
+    "A tag is not a subtype of B ref",
+    "A tag is not a subtype of None val",
+    "A tag is not a subtype of any element of",
+    "not every element of (A tag | B ref)",
+    NULL
+  };
+
+  DO(ephemeral_error_frames(src, "function body isn't the result type",
+    eph_frames, no_eph_frames));
+}
+
+TEST_F(CapSeriesTest, DoubleAliasedOuterLowerBoundRejected)
+{
+  // With the `^`, `U!` is `U iso !`. Without it, `U!` is `U tag !`. Either
+  // way, U has no lower bound.
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun bad[T, U](a: A tag): (U! | None) =>\n"
+    "    iftype (T, U) <: (A iso{^}, T!) then a else None end\n";
+
+  const char* eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "which isn't a subtype of (U iso ! | None val)",
+    "A tag^ is not a subtype of U iso !: the type parameter has no lower "
+      "bounds",
+    "A tag^ is not a subtype of None val",
+    "A tag^ is not a subtype of any element of (U iso ! | None val)",
+    NULL
+  };
+  const char* no_eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "which isn't a subtype of (U tag ! | None val)",
+    "A tag^ is not a subtype of U tag !: the type parameter has no lower "
+      "bounds",
+    "A tag^ is not a subtype of None val",
+    "A tag^ is not a subtype of any element of (U tag ! | None val)",
+    NULL
+  };
+
+  DO(ephemeral_error_frames(src, "function body isn't the result type",
+    eph_frames, no_eph_frames));
+}
+
+TEST_F(CapSeriesTest, MixedEphemeralIntersectionAliasedLowerBoundRejected)
+{
+  // With the `^`, LE1 narrows to an intersection of an ephemeral and a
+  // non-ephemeral member, and LE2 starts as iso. Without it, LE2 starts as
+  // tag. Either way, LE2 has no lower bound.
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun bad[LE1, LE2](a: A iso): (LE2 | None) =>\n"
+    "    iftype (LE1, LE2) <: ((A iso{^} & A tag), LE1!) then\n"
+    "      consume a\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  const char* eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "which isn't a subtype of (LE2 iso | None val)",
+    "A iso^ is not a subtype of LE2 iso: the type parameter has no lower "
+      "bounds",
+    "A iso^ is not a subtype of None val",
+    "A iso^ is not a subtype of any element of (LE2 iso | None val)",
+    NULL
+  };
+  const char* no_eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "which isn't a subtype of (LE2 tag | None val)",
+    "A iso^ is not a subtype of LE2 tag: the type parameter has no lower "
+      "bounds",
+    "A iso^ is not a subtype of None val",
+    "A iso^ is not a subtype of any element of (LE2 tag | None val)",
+    NULL
+  };
+
+  DO(ephemeral_error_frames(src, "function body isn't the result type",
+    eph_frames, no_eph_frames));
+}
+
+TEST_F(CapSeriesTest, AliasedEphemeralStepInIntersectionLowerBoundRejected)
+{
+  // With the `^`, EL narrows to `(ER! & A #any)` where ER is `A iso^`, and EL
+  // starts as iso. Without it, EL starts as tag. Either way, EL has no lower
+  // bound.
+  const char* src =
+    "class A\n"
+    "primitive P\n"
+    "  fun bad[ER, EL](a: A iso): (EL | None) =>\n"
+    "    iftype (ER, EL) <: (A iso{^}, (ER! & A #any)) then\n"
+    "      consume a\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  const char* eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "which isn't a subtype of (EL iso | None val)",
+    "A iso^ is not a subtype of EL iso: the type parameter has no lower "
+      "bounds",
+    "A iso^ is not a subtype of None val",
+    "A iso^ is not a subtype of any element of (EL iso | None val)",
+    NULL
+  };
+  const char* no_eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "which isn't a subtype of (EL tag | None val)",
+    "A iso^ is not a subtype of EL tag: the type parameter has no lower "
+      "bounds",
+    "A iso^ is not a subtype of None val",
+    "A iso^ is not a subtype of any element of (EL tag | None val)",
+    NULL
+  };
+
+  DO(ephemeral_error_frames(src, "function body isn't the result type",
+    eph_frames, no_eph_frames));
+}
+
+TEST_F(CapSeriesTest, ConsumeAfterAliasChainDoesNotUncancelAliasedMember)
+{
+  // With the `^`s, `consume z` is `(A iso^ | B tag)`: the `B` member stays
+  // `tag`. Without them, it is `(A tag | B tag)`.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "primitive P\n"
+    "  fun bad[X, Y, Z](z: Z): (A iso | B iso | None) =>\n"
+    "    iftype (X, Y, Z) <: ((A iso{^} | B iso), X!, Y{^}) then\n"
+    "      consume z\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  const char* eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "this branch's value has type Z #send ^",
+    "B tag is not a subtype of A iso",
+    "B tag is not a subtype of B iso",
+    "B tag is not a subtype of None val",
+    "B tag is not a subtype of any element of",
+    "not every element of (A iso^ | B tag)",
+    NULL
+  };
+  const char* no_eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "this branch's value has type Z tag ^",
+    "A tag is not a subtype of A iso",
+    "A tag is not a subtype of B iso",
+    "A tag is not a subtype of None val",
+    "A tag is not a subtype of any element of",
+    "not every element of (A tag | B tag)",
+    NULL
+  };
+
+  DO(ephemeral_error_frames(src, "function body isn't the result type",
+    eph_frames, no_eph_frames));
 }
 
 TEST_F(CapSeriesTest, UnconstrainedEphemeralStepNoPromotion)
 {
+  // With the `^`, V's first member is `S #any !`, which isn't R. Without it,
+  // the member is `R #any !`.
   const char* src =
     "class B\n"
-    "type Eph[X] is X^\n"
     "primitive P\n"
-    "  fun bad[S, R: Eph[S], T: (R | B ref), U: T!, V: U!](v: V):\n"
-    "    (R | B ref)\n"
-    "  =>\n"
-    "    consume v\n";
+    "  fun bad[S, R, T, U, V](v: V): (R | B ref | None) =>\n"
+    "    iftype (R, T, U, V) <: (S{^}, (R | B ref), T!, U!) then\n"
+    "      consume v\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
 
-  TEST_ERRORS_1(src, "function body isn't the result type");
+  const char* eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "this branch's value has type V #alias ^",
+    "S #any ! is not a subtype of (R #any | B ref | None val): the subtype "
+      "has no constraint",
+    "not every element of (S #any ! | B ref)",
+    NULL
+  };
+  const char* no_eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "this branch's value has type V #alias ^",
+    "R #any ! is not a subtype of (R #any | B ref | None val): the subtype "
+      "has no constraint",
+    "not every element of (R #any ! | B ref)",
+    NULL
+  };
+
+  DO(ephemeral_error_frames(src, "function body isn't the result type",
+    eph_frames, no_eph_frames));
 }
 
 TEST_F(CapSeriesTest, LegalIftypeConsumedTypeParamPreservesValBranch)
@@ -5146,93 +5374,335 @@ TEST_F(CapSeriesTest, ForwardReferencedArrowConstraintReportsCleanError)
     "class C[K: Any #any, U: T!, T: (R | B ref), R: Arr[K]]\n"
     "  fun f(u: U) => None\n";
 
-  TEST_ERRORS_2(src,
-    "constraint contains an arrow type",
-    "constraint contains an arrow type");
-}
-
-TEST_F(CapSeriesTest, AliasedEphemeralTypeParamRefMemberKeepsAlias)
-{
-  const char* src =
-    "class A\n"
-    "class B\n"
-    "type Eph[X: Any #any] is X^\n"
-    "primitive P\n"
-    "  fun bad[R: Eph[A iso], T: (R! | B ref), U: T!](u: U):\n"
-    "    (A iso | B ref)\n"
-    "  =>\n"
-    "    consume u\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, PartialNarrowEphemeralTypeParamRefRejectsDroppedMember)
-{
-  const char* src =
-    "class A\n"
-    "class B\n"
-    "class C\n"
-    "type Eph[X: Any #any] is X^\n"
-    "primitive P\n"
-    "  fun bad[R: (Eph[A iso] | B val), T: (R! | C iso)](t: T):\n"
-    "    (C iso | None)\n"
-    "  =>\n"
-    "    iftype T <: Any iso then\n"
-    "      consume t\n"
-    "    else\n"
-    "      None\n"
-    "    end\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
-}
-
-TEST_F(CapSeriesTest, EphemeralTypeParamRefConsumeAliasCollisionRejected)
-{
-  const char* src =
-    "class A\n"
-    "class B\n"
-    "class C\n"
-    "type Eph[X: Any #any] is X^\n"
-    "primitive P\n"
-    "  fun bad[R: (Eph[A iso] | B iso | C tag), T: (R | U8),\n"
-    "    U: T!](u: U): (A iso^ | B iso^ | C tag | U8)\n"
-    "  =>\n"
-    "    consume u\n";
-
-  TEST_ERRORS_1(src, "function body isn't the result type");
+  // T and U reach the arrow only through R, so the compiler reports it once,
+  // at R's constraint.
+  TEST_ERRORS_1(src, "constraint contains an arrow type");
+  errormsg_t* errormsg = errors_get_first(opt.check.errors);
+  ASSERT_EQ(4u, errormsg->line);
+  ASSERT_EQ(48u, errormsg->pos);
 }
 
 TEST_F(CapSeriesTest, EphemeralTypeParamRefAliasConsumeCollisionRejected)
 {
+  // With the `^`s, U's `B` member is `B iso`. Without them, U's `A` member is
+  // `A iso!`.
   const char* src =
     "class A\n"
     "class B\n"
     "class C\n"
-    "type Eph[X: Any #any] is X^\n"
     "primitive P\n"
     "  fun take[Z: (A iso | B tag | C tag | U8)](z: Z) => None\n"
-    "  fun bad[R: (Eph[A iso] | B iso | C tag), T: (Eph[R] | U8),\n"
-    "    U: T!](u: U)\n"
-    "  =>\n"
-    "    take[U](consume u)\n";
+    "  fun bad[R, T, U](u: U) =>\n"
+    "    iftype (R, T, U) <: ((A iso{^} | B iso | C tag), (R{^} | U8), T!)\n"
+    "    then\n"
+    "      take[U](consume u)\n"
+    "    end\n";
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  const char* eph_frames[] = {
+    "argument: U #send",
+    "constraint:",
+    "B iso is not a subtype of A iso",
+    "B iso is not in constraint B tag",
+    "B iso is not a subtype of C tag",
+    "B iso is not a subtype of U8 val",
+    "B iso is not a subtype of any element of",
+    "not every element of (A iso | B iso | C tag)",
+    "not every element of ((A iso | B iso | C tag) | U8 val)",
+    NULL
+  };
+  const char* no_eph_frames[] = {
+    "argument: U #share",
+    "constraint:",
+    "A iso! is not in constraint A iso",
+    "A iso! is not a subtype of B tag",
+    "A iso! is not a subtype of C tag",
+    "A iso! is not a subtype of U8 val",
+    "A iso! is not a subtype of any element of",
+    "not every element of (A iso! | B iso! | C tag)",
+    "not every element of (R #send ! | U8 val)",
+    NULL
+  };
+
+  DO(ephemeral_error_frames(src, "type argument is outside its constraint",
+    eph_frames, no_eph_frames));
+}
+
+TEST_F(CapSeriesTest, EphemeralTypeParamRefConsumeAliasCollisionRejected)
+{
+  // With the `^`, `consume u` has a `B tag` member. Without it, U's `A` member
+  // is `A iso!`.
+  const char* src =
+    "class A\n"
+    "class B\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun bad[R, T, U](u: U): (A iso^ | B iso^ | C tag | U8 | None) =>\n"
+    "    iftype (R, T, U) <: ((A iso{^} | B iso | C tag), (R | U8), T!) then\n"
+    "      consume u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  const char* eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "this branch's value has type U #send ^",
+    "B tag is not a subtype of A iso^",
+    "B tag is not a subtype of B iso^",
+    "B tag is not a subtype of C tag",
+    "B tag is not a subtype of U8 val",
+    "B tag is not a subtype of None val",
+    "B tag is not a subtype of any element of",
+    "not every element of (A iso^ | B tag | C tag)",
+    "not every element of ((A iso^ | B tag | C tag) | U8 val)",
+    NULL
+  };
+  const char* no_eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "this branch's value has type U #share ^",
+    "A iso! is not a subtype of A iso^",
+    "this would be possible if the subcap were more ephemeral",
+    "A iso! is not a subtype of B iso^",
+    "A iso! is not a subtype of C tag",
+    "A iso! is not a subtype of U8 val",
+    "A iso! is not a subtype of None val",
+    "A iso! is not a subtype of any element of",
+    "not every element of (A iso! | B iso! | C tag)",
+    "not every element of (R #send ! | U8 val)",
+    NULL
+  };
+
+  DO(ephemeral_error_frames(src, "function body isn't the result type",
+    eph_frames, no_eph_frames));
 }
 
 TEST_F(CapSeriesTest, EphemeralTypeParamRefTrnConsumeAliasCollisionRejected)
 {
+  // With the `^`, `consume u` has a `B box` member. Without it, U's `A` member
+  // is `A trn!`.
   const char* src =
     "class A\n"
     "class B\n"
     "class C\n"
-    "type Eph[X: Any #any] is X^\n"
     "primitive P\n"
-    "  fun bad[R: (Eph[A trn] | B trn | C box), T: (R | U8),\n"
-    "    U: T!](u: U): (A trn^ | B trn | C box | U8)\n"
-    "  =>\n"
-    "    consume u\n";
+    "  fun bad[R, T, U](u: U): (A trn^ | B trn | C box | U8 | None) =>\n"
+    "    iftype (R, T, U) <: ((A trn{^} | B trn | C box), (R | U8), T!) then\n"
+    "      consume u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
 
-  TEST_ERRORS_1(src, "function body isn't the result type");
+  const char* eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "this branch's value has type U #any ^",
+    "B box is not a subtype of A trn^",
+    "B box is not a subtype of B trn",
+    "B box is not a subtype of C box",
+    "B box is not a subtype of U8 val",
+    "B box is not a subtype of None val",
+    "B box is not a subtype of any element of",
+    "not every element of (A trn^ | B box | C box)",
+    "not every element of ((A trn^ | B box | C box) | U8 val)",
+    NULL
+  };
+  const char* no_eph_frames[] = {
+    "function return type:",
+    "function body type:",
+    "this branch's value has type U #read ^",
+    "A trn! is not a subtype of A trn^",
+    "this would be possible if the subcap were more ephemeral",
+    "A trn! is not a subtype of B trn",
+    "A trn! is not a subtype of C box",
+    "A trn! is not a subtype of U8 val",
+    "A trn! is not a subtype of None val",
+    "A trn! is not a subtype of any element of",
+    "not every element of (A trn! | B trn! | C box)",
+    "not every element of (R #any ! | U8 val)",
+    NULL
+  };
+
+  DO(ephemeral_error_frames(src, "function body isn't the result type",
+    eph_frames, no_eph_frames));
+}
+
+// Compiles each function in `fns`, after `prelude`, with each `{^}` replaced
+// by `^`. Then compiles it with each `{^}` removed, which gives "function body
+// isn't the result type".
+void CapSeriesTest::ephemeral_narrowings_valid(const char* prelude,
+  const char* const* fns)
+{
+  for(size_t i = 0; fns[i] != NULL; i++)
+  {
+    SCOPED_TRACE(fns[i]);
+    // The expected error count is the total for the fixture, so each
+    // iteration starts a new one.
+    TearDown();
+    SetUp();
+    std::string src = std::string(prelude) + fns[i];
+    TEST_COMPILE(eph_variant(src.c_str(), true).c_str());
+    TEST_ERRORS_1(eph_variant(src.c_str(), false).c_str(),
+      "function body isn't the result type");
+  }
+}
+
+TEST_F(CapSeriesTest, EphemeralNarrowedChainsValid)
+{
+  const char* prelude =
+    "interface I\n"
+    "class A is I\n"
+    "class B is I\n"
+    "primitive P\n";
+
+  const char* fns[] = {
+    "  fun ok_eph_union[X, Y](y: Y): (A iso | B ref | None) =>\n"
+    "    iftype (X, Y) <: ((A iso{^} | B ref), X!) then\n"
+    "      consume y\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+
+    "  fun ok_mixed[T, U](u: U): (A iso | B tag | None) =>\n"
+    "    iftype (T, U) <: (((A iso{^} | B iso) & I #any), T!) then\n"
+    "      consume u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+
+    "  fun ok_eph_order_1[T, U](u: U): ((A iso & I iso) | None) =>\n"
+    "    iftype (T, U) <: ((A iso{^} & I #any), T!) then\n"
+    "      consume u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+
+    "  fun ok_eph_order_2[T, U](u: U): ((A iso & I iso) | None) =>\n"
+    "    iftype (T, U) <: ((A #any & I iso{^}), T!) then\n"
+    "      consume u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+
+    "  fun ok_eph_isect_lower[T, U](a: A iso): (U | None) =>\n"
+    "    iftype (T, U) <: ((A iso{^} & I #any), T!) then\n"
+    "      consume a\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+
+    "  fun ok_send_consume_iso[R: A #send, T, U](u: U): (A iso | None) =>\n"
+    "    iftype (T, U) <: ((R{^} & A iso), T!) then consume u else None end\n",
+
+    "  fun ok_any_consume_iso[R: A #any, T, U](u: U): (A iso | None) =>\n"
+    "    iftype (T, U) <: ((R{^} & A iso), T!) then consume u else None end\n",
+
+    "  fun ok_any_consume_trn[R: A #any, T, U](u: U): (A trn | None) =>\n"
+    "    iftype (T, U) <: ((R{^} & A trn), T!) then consume u else None end\n",
+
+    NULL
+  };
+
+  DO(ephemeral_narrowings_valid(prelude, fns));
+}
+
+TEST_F(CapSeriesTest, EphemeralTypeParamRefNarrowingsValid)
+{
+  const char* prelude =
+    "interface I\n"
+    "class A is I\n"
+    "class B\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun id_u[X](x: X): X => consume x\n";
+
+  const char* fns[] = {
+    "  fun ok_unconstrained_r[S, R, T, U](u: U): (R | B ref | None) =>\n"
+    "    iftype (R, T, U) <: (S{^}, (R | B ref), T!) then\n"
+    "      consume u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+
+    "  fun ok_isect[R, T](t: T): ((A iso & I iso) | None) =>\n"
+    "    iftype (R, T) <: (A iso{^}, (R! & I #any)) then\n"
+    "      consume t\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+
+    "  fun ok_consume[R, T, U](u: U): (A iso^ | B ref | None) =>\n"
+    "    iftype (R, T, U) <: (A iso{^}, (R | B ref), T!) then\n"
+    "      consume u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+
+    "  fun ok_partial_iso[R, T](t: T): (A iso | None) =>\n"
+    "    iftype (R, T) <: ((A iso{^} | B val), (R! | C ref)) then\n"
+    "      iftype T <: Any iso then consume t else None end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+
+    "  fun ok_consume_alias_collision[R, T, U](u: U):\n"
+    "    (A iso^ | B tag | C tag | U8 | None)\n"
+    "  =>\n"
+    "    iftype (R, T, U) <: ((A iso{^} | B iso | C tag), (R | U8), T!) then\n"
+    "      consume u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+
+    "  fun ok_alias_consume_collision[R, T, U](u: U):\n"
+    "    (A iso | B iso | C tag | U8 | None)\n"
+    "  =>\n"
+    "    iftype (R, T, U) <: ((A iso{^} | B iso | C tag), (R{^} | U8), T!)\n"
+    "    then\n"
+    "      id_u[U](consume u)\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+
+    "  fun ok_trn_collision[R, T, U](u: U):\n"
+    "    (A trn^ | B box | C box | U8 | None)\n"
+    "  =>\n"
+    "    iftype (R, T, U) <: ((A trn{^} | B trn | C box), (R | U8), T!) then\n"
+    "      consume u\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+
+    NULL
+  };
+
+  DO(ephemeral_narrowings_valid(prelude, fns));
+}
+
+TEST_F(CapSeriesTest, NonCommutingAliasAndConsumeChainsValid)
+{
+  const char* prelude =
+    "class A\n"
+    "class B\n"
+    "primitive P\n";
+
+  const char* fns[] = {
+    "  fun ok_alias_after_consume[X: (A iso | B val), Y, Z](z: Z):\n"
+    "    (A iso | B val | None)\n"
+    "  =>\n"
+    "    iftype (Y, Z) <: (X{^}, Y!) then consume z else None end\n",
+
+    "  fun ok_consume_after_alias[X, Y, Z](z: Z): (A iso^ | B tag | None) =>\n"
+    "    iftype (X, Y, Z) <: ((A iso{^} | B iso), X!, Y{^}) then\n"
+    "      consume z\n"
+    "    else\n"
+    "      None\n"
+    "    end\n",
+
+    NULL
+  };
+
+  DO(ephemeral_narrowings_valid(prelude, fns));
 }
 
 TEST_F(CapSeriesTest, MutualCycleViaTypeAliasErrors)
@@ -5247,83 +5717,14 @@ TEST_F(CapSeriesTest, MutualCycleViaTypeAliasErrors)
     "type parameter 'B' can't appear directly in its own constraint");
 }
 
-TEST_F(CapSeriesTest, EphemeralTypeParamRefAndForwardConstraintsValid)
+TEST_F(CapSeriesTest, ForwardReferencedConstraintChainsValid)
 {
   const char* src =
-    "trait Tr\n"
-    "interface I\n"
-    "class A is I\n"
     "class B\n"
-    "class C\n"
-    "type Eph[X] is X^\n"
     "primitive P\n"
-    "  fun ok_unconstrained[S, R: Eph[S], T: (R | B ref), U: T!](u: U):\n"
-    "    (S | B ref)\n"
-    "  =>\n"
-    "    consume u\n"
-    "  fun ok_unconstrained_r[S, R: Eph[S], T: (R | B ref), U: T!](u: U):\n"
-    "    (R | B ref)\n"
-    "  =>\n"
-    "    consume u\n"
-    "  fun ok_nonfinal_u[R: Eph[Tr iso], T: (R | B ref)](t: T):\n"
-    "    (R | B ref)\n"
-    "  =>\n"
-    "    consume t\n"
-    "  fun ok_nonfinal_aliased[R: Eph[Tr iso], T: (R! | B ref)](t: T):\n"
-    "    (R! | B ref)\n"
-    "  =>\n"
-    "    consume t\n"
-    "  fun ok_nonfinal_aliased_call[R: Eph[Tr iso], T: (R! | B ref)](\n"
-    "    t: T): (R! | B ref)\n"
-    "  =>\n"
-    "    id_u[T](consume t)\n"
-    "  fun ok_nonfinal_chain[R: Eph[Tr iso], T: (R | B ref), U: T!](u: U):\n"
-    "    (R! | B ref)\n"
-    "  =>\n"
-    "    consume u\n"
-    "  fun ok_nonfinal_i[R: Eph[Tr iso], T: (R & I #any)](t: T):\n"
-    "    (R & I tag)\n"
-    "  =>\n"
-    "    consume t\n"
-    "  fun ok_isect[R: Eph[A iso], T: (R! & I #any)](t: T):\n"
-    "    (A iso & I iso)\n"
-    "  =>\n"
-    "    consume t\n"
-    "  fun ok_consume[R: Eph[A iso], T: (R | B ref), U: T!](u: U):\n"
-    "    (A iso^ | B ref)\n"
-    "  =>\n"
-    "    consume u\n"
-    "  fun ok_narrow_drop[R: Eph[A iso], T: (R | B val), U: T!](u: U):\n"
-    "    (B val | None)\n"
-    "  =>\n"
-    "    iftype U <: Any val then u else None end\n"
-    "  fun ok_partial_val[R: (Eph[A iso] | B val), T: (R! | C ref)](t: T):\n"
-    "    (B val | None)\n"
-    "  =>\n"
-    "    iftype T <: Any val then t else None end\n"
-    "  fun ok_partial_iso[R: (Eph[A iso] | B val), T: (R! | C ref)](t: T):\n"
-    "    (A iso | None)\n"
-    "  =>\n"
-    "    iftype T <: Any iso then consume t else None end\n"
-    "  fun id_u[X](x: X): X => consume x\n"
     "  fun ok_fwd_u[U: V!, V: T!, T: (R | B ref), R](u: U): (R! | B ref) =>\n"
     "    u\n"
-    "  fun ok_fwd_i[U: V!, V: T!, T: (R & B #any), R](u: U): B tag => u\n"
-    "  fun ok_consume_alias_collision[\n"
-    "    R: (Eph[A iso] | B iso | C tag), T: (R | U8), U: T!](u: U):\n"
-    "    (A iso^ | B tag | C tag | U8)\n"
-    "  =>\n"
-    "    consume u\n"
-    "  fun ok_alias_consume_collision[\n"
-    "    R: (Eph[A iso] | B iso | C tag), T: (Eph[R] | U8), U: T!](u: U):\n"
-    "    (A iso | B iso | C tag | U8)\n"
-    "  =>\n"
-    "    id_u[U](consume u)\n"
-    "  fun ok_trn_collision[\n"
-    "    R: (Eph[A trn] | B trn | C box), T: (R | U8), U: T!](u: U):\n"
-    "    (A trn^ | B box | C box | U8)\n"
-    "  =>\n"
-    "    consume u\n";
+    "  fun ok_fwd_i[U: V!, V: T!, T: (R & B #any), R](u: U): B tag => u\n";
 
   TEST_COMPILE(src);
 }
@@ -5439,11 +5840,10 @@ TEST_F(CapSeriesTest, TrailingViewNominalEphemeralityMaps)
   const char* src =
     "class A\n"
     "class B\n"
-    "type Eph[X: Any #any] is X^\n"
     "primitive P\n"
     "  fun f[X: (A #any | B ref), Y: X!,\n"
-    "    V1: A #any, V2: Eph[V1], V3: V2!,\n"
-    "    V4: V1!, V5: V4!, V6: Eph[V4]](\n"
+    "    V1: A #any, V2: V1, V3: V2!,\n"
+    "    V4: V1!, V5: V4!, V6: V4](\n"
     "    a: A ref, b: B ref, x: X, y: Y,\n"
     "    v1: V1, v2: V2, v3: V3, v4: V4, v5: V5, v6: V6) => None\n";
 
@@ -5534,8 +5934,8 @@ TEST_F(CapSeriesTest, TrailingViewNominalEphemeralityMaps)
   ast_free_unattached(upper_eph);
   ast_free_unattached(x_eph);
 
-  // Replace Eph[V1] / Eph[V4] aliases with direct V1^ / V4^ constraints so
-  // constraint-chain traversal composes ^, ! o ^, !!, and ^ o ! directly.
+  // A constraint can't be written with ^, so make V2's constraint V1^ and
+  // V6's constraint V4^ here. The chains then compose ^, ! o ^, !!, and ^ o !.
   ast_t* v1_def = (ast_t*)ast_data(v1_type);
   ast_t* v2_def = (ast_t*)ast_data(v2_type);
   ast_t* v6_def = (ast_t*)ast_data(v6_type);
@@ -5672,48 +6072,57 @@ TEST_F(CapSeriesTest, TrailingViewBoxAnyNarrowing)
   ast_free_unattached(z_dup);
 }
 
-TEST_F(CapSeriesTest, TrailingViewEphemeralTypeParamPreservesView)
+TEST_F(CapSeriesTest, AliasedTrailingViewTypeParamMemberKeepsView)
 {
   const char* src =
     "class A\n"
     "class B\n"
-    "type Eph[X: Any #any] is X^\n"
     "primitive P\n"
-    "  fun f[ER: Eph[A iso], EX: (ER | B ref), EY: EX!](\n"
-    "    b: B ref, er: ER, ey: EY) => None\n";
+    "  fun f[R: A iso, X: (R | B ref), Y: X!](\n"
+    "    b: B ref, r: R, y: Y) => None\n";
 
   TEST_COMPILE(src);
 
   ast_t* b_ref = type_of("b");
-  ast_t* er_type = type_of("er");
-  ast_t* ey_type = type_of("ey");
+  ast_t* r_type = type_of("r");
+  ast_t* y_type = type_of("y");
   ASSERT_NE((void*)NULL, b_ref);
-  ASSERT_NE((void*)NULL, er_type);
-  ASSERT_NE((void*)NULL, ey_type);
+  ASSERT_NE((void*)NULL, r_type);
+  ASSERT_NE((void*)NULL, y_type);
 
-  ast_t* ex_def = (ast_t*)ast_data(ast_childidx((ast_t*)ast_data(ey_type), 1));
-  ast_t* box_er = ast_dup(er_type);
-  type_view(box_er, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
-    TK_NONE, box_er);
-  ast_t* u = ast_from(ex_def, TK_UNIONTYPE);
-  ast_append(u, box_er);
+  ast_t* x_def = (ast_t*)ast_data(ast_childidx((ast_t*)ast_data(y_type), 1));
+  ast_t* box_r = ast_dup(r_type);
+  type_view(box_r, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
+    TK_NONE, box_r);
+  ast_t* u = ast_from(x_def, TK_UNIONTYPE);
+  ast_append(u, box_r);
   ast_append(u, ast_dup(b_ref));
 
-  ast_t* ex_con = ast_childidx(ex_def, 1);
-  ast_replace(&ex_con, u);
+  ast_t* x_con = ast_childidx(x_def, 1);
+  ast_replace(&x_con, u);
 
-  ast_t* ey_dup = ast_dup(ey_type);
-  typeparam_set_cap(ey_dup);
-  ASSERT_EQ(TK_CAP_ALIAS, type_start_cap(ey_dup));
+  ast_t* y_dup = ast_dup(y_type);
+  typeparam_set_cap(y_dup);
+  ASSERT_EQ(TK_CAP_ALIAS, type_start_cap(y_dup));
 
-  ast_t* upper = typeparam_upper(ey_dup);
+  ast_t* upper = typeparam_upper(y_dup);
   ASSERT_NE((void*)NULL, upper);
   ASSERT_EQ(2u, ast_childcount(upper));
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(upper)));
   ASSERT_TRUE(cap_series_ends_in_view(ast_child(upper)));
   ASSERT_EQ(TK_TAG, type_cap(ast_child(upper)));
   ast_free_unattached(upper);
-  ast_free_unattached(ey_dup);
+  ast_free_unattached(y_dup);
+}
+
+// Replaces `type` with an ephemeral copy. A written constraint can't hold `^`,
+// so a test that needs one compiles a constraint without `^` and calls this on
+// a node inside it.
+static void make_ephemeral(ast_t* type)
+{
+  ast_t* eph = ast_dup(type);
+  type_set_eph(eph, TK_EPHEMERAL);
+  ast_replace(&type, eph);
 }
 
 TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
@@ -5723,7 +6132,6 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
     "class A is I\n"
     "class B is I\n"
     "type Aliased[X: Any #any] is X!\n"
-    "type Eph[X: Any #any] is X^\n"
     "primitive P\n"
     "  fun f[R: A #read,\n"
     "    L1: A #any, L2: (L1! & I box),\n"
@@ -5732,19 +6140,17 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
     "    L6: (L4 & I tag), L7: (L4 & I #alias),\n"
     "    LA: A #any, LT: A trn, LR: A ref, LIso: A iso,\n"
     "    LI1: (A #any & I #any), LI2: (A ref & I ref),\n"
-    "    LM1: ((Eph[A iso] | B iso) & A #any), LM2: LM1!,\n"
+    "    LM1: ((A iso | B iso) & A #any), LM2: LM1!,\n"
     "    LU1: (A iso & A tag), LU2: LU1!, LU3: LU2!,\n"
     "    LV1: ((A iso | A ref) & A #any), LV2: LV1!,\n"
-    "    LE1: (Eph[A iso] & A tag), LE2: LE1!,\n"
     "    UA: Aliased[LIso], UI: (LIso! & I #any), UR: Aliased[LR],\n"
-    "    ER: Eph[A iso], EL: (ER! & A #any),\n"
-    "    EM: (Eph[A iso] | B iso), LEM: (EM & A #any),\n"
+    "    EM: (A iso | B iso), LEM: (EM & A #any),\n"
     "    V1: A #any, V2: V1!](\n"
     "    r: R, a: A ref,\n"
     "    l1: L1, l2: L2, l3: L3, l4: L4, l5: L5, l6: L6, l7: L7,\n"
     "    la: LA, lt: LT, lr: LR, liso: LIso, li1: LI1, li2: LI2,\n"
-    "    lm1: LM1, lm2: LM2, lu3: LU3, lv2: LV2, le2: LE2,\n"
-    "    ua: UA, ui: UI, ur: UR, el: EL, em: EM, lem: LEM,\n"
+    "    lm1: LM1, lm2: LM2, lu3: LU3, lv2: LV2,\n"
+    "    ua: UA, ui: UI, ur: UR, em: EM, lem: LEM,\n"
     "    v1: V1, v2: V2) => None\n";
 
   TEST_COMPILE(src);
@@ -5768,11 +6174,9 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_t* lm2_type = type_of("lm2");
   ast_t* lu3_type = type_of("lu3");
   ast_t* lv2_type = type_of("lv2");
-  ast_t* le2_type = type_of("le2");
   ast_t* ua_type = type_of("ua");
   ast_t* ui_type = type_of("ui");
   ast_t* ur_type = type_of("ur");
-  ast_t* el_type = type_of("el");
   ast_t* em_type = type_of("em");
   ast_t* lem_type = type_of("lem");
   ast_t* v1_type = type_of("v1");
@@ -5796,23 +6200,37 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ASSERT_NE((void*)NULL, lm2_type);
   ASSERT_NE((void*)NULL, lu3_type);
   ASSERT_NE((void*)NULL, lv2_type);
-  ASSERT_NE((void*)NULL, le2_type);
   ASSERT_NE((void*)NULL, ua_type);
   ASSERT_NE((void*)NULL, ui_type);
   ASSERT_NE((void*)NULL, ur_type);
-  ASSERT_NE((void*)NULL, el_type);
   ASSERT_NE((void*)NULL, em_type);
   ASSERT_NE((void*)NULL, lem_type);
   ASSERT_NE((void*)NULL, v1_type);
   ASSERT_NE((void*)NULL, v2_type);
 
+  // LM1: ((A iso^ | B iso) & A #any)
+  ast_t* lm1_con = ast_childidx((ast_t*)ast_data(lm1_type), 1);
+  make_ephemeral(ast_child(ast_child(lm1_con)));
+
+  // EM: (A iso^ | B iso)
+  ast_t* em_con = ast_childidx((ast_t*)ast_data(em_type), 1);
+  make_ephemeral(ast_child(em_con));
+
+  // LM2 and LEM got their start capabilities from the constraints before the
+  // `^` was added. These copies get them from the constraints with the `^`.
+  ast_t* lm2_eph = ast_dup(lm2_type);
+  typeparam_set_cap(lm2_eph);
+  ASSERT_EQ(TK_CAP_SEND, type_start_cap(lm2_eph));
+  ast_t* lem_eph = ast_dup(lem_type);
+  typeparam_set_cap(lem_eph);
+  ASSERT_EQ(TK_ISO, type_start_cap(lem_eph));
+
   ASSERT_EQ((void*)NULL, typeparam_lower(l2_type));
   ASSERT_EQ((void*)NULL, typeparam_lower(l3_type));
-  ASSERT_EQ((void*)NULL, typeparam_lower(lm2_type));
-  ASSERT_EQ((void*)NULL, typeparam_lower(el_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(lm2_eph));
+  ast_free_unattached(lm2_eph);
   ASSERT_EQ((void*)NULL, typeparam_lower(lu3_type));
   ASSERT_EQ((void*)NULL, typeparam_lower(lv2_type));
-  ASSERT_EQ((void*)NULL, typeparam_lower(le2_type));
   ASSERT_EQ((void*)NULL, typeparam_lower(ua_type));
   ASSERT_EQ((void*)NULL, typeparam_lower(ui_type));
   ast_t* lower_ur = typeparam_lower(ur_type);
@@ -6020,7 +6438,8 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_t* lem_con = ast_childidx(lem_def, 1);
   ast_t* lem_first = ast_child(lem_con);
   ast_replace(&lem_first, iso_em);
-  ASSERT_EQ((void*)NULL, typeparam_lower(lem_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(lem_eph));
+  ast_free_unattached(lem_eph);
 
   ast_t* conv_iso_alias = ast_dup(r_type);
   type_convert(conv_iso_alias, CAPENTRY_ALIAS, TK_ISO, TK_ISO, TK_NONE,
@@ -6337,7 +6756,7 @@ TEST_F(CapSeriesTest, TrailingViewEphemeralTypeParamPreservesEphemerality)
     "class B\n"
     "type Eph[X: Any #any] is X^\n"
     "primitive P\n"
-    "  fun f[R: A iso, ER: Eph[A iso], ET: Eph[A trn],\n"
+    "  fun f[R: A iso, ER: A iso, ET: A trn,\n"
     "    T: (A #any | B ref), U: T!](\n"
     "    r: R, er: ER, et: ET, b_ref: B ref, b_iso: Eph[B iso],\n"
     "    t: T, u: U) => None\n";
@@ -6358,6 +6777,10 @@ TEST_F(CapSeriesTest, TrailingViewEphemeralTypeParamPreservesEphemerality)
   ASSERT_NE((void*)NULL, b_iso);
   ASSERT_NE((void*)NULL, t_type);
   ASSERT_NE((void*)NULL, u_type);
+
+  // ER: A iso^, ET: A trn^
+  make_ephemeral(ast_childidx((ast_t*)ast_data(er_type), 1));
+  make_ephemeral(ast_childidx((ast_t*)ast_data(et_type), 1));
 
   ast_t* t_def = (ast_t*)ast_data(t_type);
 

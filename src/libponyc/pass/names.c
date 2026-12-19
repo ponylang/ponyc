@@ -101,12 +101,17 @@ static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
   }
 
   // Change to a typealiasref.
+  bool synthesized = ast_checkflag(ast, AST_FLAG_SYNTHESIZED);
+
   REPLACE(astp,
     NODE(TK_TYPEALIASREF,
       TREE(id)
       TREE(typeargs)
       TREE(cap)
       TREE(eph)));
+
+  if(synthesized)
+    ast_setflag(*astp, AST_FLAG_SYNTHESIZED);
 
   ast_setdata(*astp, def);
 
@@ -132,6 +137,8 @@ static bool names_typeparam(pass_opt_t* opt, ast_t** astp, ast_t* def)
   const char* name = ast_name(id);
 
   // Change to a typeparamref.
+  bool synthesized = ast_checkflag(ast, AST_FLAG_SYNTHESIZED);
+
   REPLACE(astp,
     NODE(TK_TYPEPARAMREF,
       TREE(id)
@@ -139,6 +146,9 @@ static bool names_typeparam(pass_opt_t* opt, ast_t** astp, ast_t* def)
       TREE(ephemeral)));
 
   ast = *astp;
+
+  if(synthesized)
+    ast_setflag(ast, AST_FLAG_SYNTHESIZED);
 
   if(opt->check.frame->iftype_body != NULL)
     def = ast_get(ast, name, NULL);
