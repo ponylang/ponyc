@@ -5,6 +5,7 @@
 #include "matchtype.h"
 #include "typealias.h"
 #include "reify.h"
+#include "viewpoint.h"
 #include "../ast/astbuild.h"
 #include "../ast/token.h"
 #include "../../libponyrt/mem/pool.h"
@@ -2335,10 +2336,76 @@ static bool constraints_hold(ast_t* type, pass_opt_t* opt)
   return true;
 }
 
-// The condition's supertype for the narrowing that `ref` names, with the
-// capability and ephemerality of `ref`, a capability set made concrete, and
-// with the iftype's own narrowings replaced by their parents. NULL if the
-// supertype breaks a constraint once they are.
+// `super`, the condition's supertype of an iftype, written as the type that a
+// value of `ref`, a reference to the narrowed type parameter, has outside the
+// then branch. A type parameter in `super` is written as reification writes
+// it for `ref`: it keeps its own start capability and gets `ref`'s recorded
+// capability changes and `!` or `^`. A nominal type gets
+// `ref`'s capability, a set made concrete, and `ref`'s ephemerality.
+static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, pass_opt_t* opt)
+{
+  switch(ast_id(super))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      ast_t* r = ast_from(super, ast_id(super));
+
+      for(ast_t* c = ast_child(super); c != NULL; c = ast_sibling(c))
+        ast_append(r, write_narrowed_value(c, ref, opt));
+
+      return r;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(super);
+
+      if(unfolded == NULL)
+        break;
+
+      ast_t* r = write_narrowed_value(unfolded, ref, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      // Its start capability is left as written. Narrowing it to the value's
+      // would make type checking use only the constraint's members with that
+      // capability, but reification ignores the start capability and keeps
+      // every member of the type argument, and a union type argument can have
+      // members of other capabilities.
+      ast_t* arg = ast_dup(super);
+      ast_t* r = reify_typeparamref_typearg(ref, arg, opt);
+
+      if(r != arg)
+        ast_free_unattached(arg);
+
+      return r;
+    }
+
+    default: {}
+  }
+
+  // An unfolded alias can hold a nominal with a recorded view, such as
+  // `box->A`. `ref`'s capability replaces that view.
+  ast_t* plain = ast_dup(super);
+
+  if(ast_id(plain) == TK_NOMINAL)
+    type_clear_changes(plain);
+
+  ast_t* r = set_start_cap_and_ephemeral(plain, written_cap(type_cap(ref)),
+    type_eph(ref));
+  ast_free_unattached(plain);
+  return r;
+}
+
+// The type, outside the then branch of the iftype `owner`, of a value of
+// `ref`, a reference to a narrowed type parameter: the condition's supertype
+// for the narrowing, with the iftype's own narrowings replaced by their
+// parents, written by write_narrowed_value. NULL if the supertype breaks a
+// constraint once the narrowings are replaced.
 static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   pass_opt_t* opt)
 {
@@ -2365,8 +2432,7 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
     typeparam_set_cap(capped);
   }
 
-  ast_t* typed = set_start_cap_and_ephemeral(super,
-    written_cap(type_cap(capped)), type_eph(capped));
+  ast_t* typed = write_narrowed_value(super, capped, opt);
 
   if(capped != ref)
     ast_free_unattached(capped);
@@ -2516,9 +2582,30 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       write_outside(&left, ctx, false);
       write_outside(&right, ctx, top);
 
-      // The arrow is written from the program's types, the same as its right
-      // side.
-      if(ast_checkflag(right, AST_FLAG_SYNTHESIZED))
+      // The result is marked synthesized when its right side is.
+      bool synthesized = ast_checkflag(right, AST_FLAG_SYNTHESIZED);
+
+      // The flatten pass applies an arrow over a union or an intersection to
+      // each member. A written right side can be one, so do the same here.
+      if((ast_id(right) == TK_UNIONTYPE) || (ast_id(right) == TK_ISECTTYPE))
+      {
+        ast_t* viewed = viewpoint_type_arrow(left, right,
+          ast_checkflag(ast, AST_FLAG_ARROW_EPH_VAL), ctx->opt);
+
+        if(viewed == NULL)
+        {
+          ctx->ok = false;
+          return;
+        }
+
+        if(synthesized)
+          ast_setflag_tree(viewed, AST_FLAG_SYNTHESIZED);
+
+        ast_replace(astp, viewed);
+        return;
+      }
+
+      if(synthesized)
         ast_setflag(ast, AST_FLAG_SYNTHESIZED);
 
       return;
