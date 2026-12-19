@@ -377,6 +377,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix use of freed memory in tuples held as `tag` ([PR #8027](https://github.com/ponylang/ponyc/pull/8027))
 - Fix type parameters constrained by other type parameters ([PR #8018](https://github.com/ponylang/ponyc/pull/8018))
 - Fix a `let` or `embed` field that a constructor could assign twice ([PR #8032](https://github.com/ponylang/ponyc/pull/8032))
+- Fix nested `_` wildcards in tuple `as` casts ([PR #8039](https://github.com/ponylang/ponyc/pull/8039))
 
 ### Added
 
