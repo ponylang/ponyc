@@ -26,6 +26,9 @@ typedef struct sc_entry_t
   // NULL for a direct local/param/capture, or an interned field path.
   const char* path;
   sym_status_t status;
+  // Some path that reaches this point assigned this key. Set only for let and
+  // embed fields of this in a constructor.
+  bool may_assigned;
 } sc_entry_t;
 
 typedef struct sc_state_t
@@ -114,6 +117,9 @@ typedef struct sc_ctx_t
   // TK_VAR nodes already reported as not assigned in all code paths, so
   // repeated cleanup or loop walks emit at most one error per declaration.
   sc_ast_set_t reported_undef_vars;
+  // Assignments already reported as assigning a let or embed field more than
+  // once, so repeated cleanup walks report each assignment at most once.
+  sc_ast_set_t reported_reassigns;
 } sc_ctx_t;
 
 static sym_status_t default_status_for_key(ast_t* def, const char* path)
@@ -253,7 +259,7 @@ static sym_status_t sc_state_get(const sc_state_t* s, ast_t* def,
   return default_status_for_key(def, path);
 }
 
-static void sc_state_set(sc_state_t* s, ast_t* def, const char* path,
+static size_t sc_state_set(sc_state_t* s, ast_t* def, const char* path,
   sym_status_t status)
 {
   size_t idx = 0;
@@ -261,7 +267,7 @@ static void sc_state_set(sc_state_t* s, ast_t* def, const char* path,
   if(sc_state_find(s, def, path, &idx))
   {
     s->entries[idx].status = status;
-    return;
+    return idx;
   }
 
   sc_state_reserve(s, s->count + 1);
@@ -275,11 +281,30 @@ static void sc_state_set(sc_state_t* s, ast_t* def, const char* path,
   s->entries[idx].def = def;
   s->entries[idx].path = path;
   s->entries[idx].status = status;
+  s->entries[idx].may_assigned = false;
   s->count++;
+  return idx;
+}
+
+static bool sc_state_may_assigned(const sc_state_t* s, ast_t* def,
+  const char* path)
+{
+  size_t idx = 0;
+
+  if(sc_state_find(s, def, path, &idx))
+    return s->entries[idx].may_assigned;
+
+  return false;
+}
+
+static void sc_state_set_assigned(sc_state_t* s, ast_t* def, const char* path)
+{
+  size_t idx = sc_state_set(s, def, path, SYM_DEFINED);
+  s->entries[idx].may_assigned = true;
 }
 
 static void sc_state_append_sorted(sc_state_t* s, ast_t* def, const char* path,
-  sym_status_t status)
+  sym_status_t status, bool may_assigned)
 {
   pony_assert((s->count == 0) ||
     (sc_key_cmp(s->entries[s->count - 1].def, s->entries[s->count - 1].path,
@@ -288,6 +313,7 @@ static void sc_state_append_sorted(sc_state_t* s, ast_t* def, const char* path,
   s->entries[s->count].def = def;
   s->entries[s->count].path = path;
   s->entries[s->count].status = status;
+  s->entries[s->count].may_assigned = may_assigned;
   s->count++;
 }
 
@@ -330,19 +356,21 @@ static bool sc_state_equal(const sc_state_t* a, const sc_state_t* b)
 
     if(cmp < 0)
     {
-      if(ea->status != default_status_for_key(ea->def, ea->path))
+      if((ea->status != default_status_for_key(ea->def, ea->path)) ||
+        ea->may_assigned)
         return false;
       i++;
     }
     else if(cmp > 0)
     {
-      if(eb->status != default_status_for_key(eb->def, eb->path))
+      if((eb->status != default_status_for_key(eb->def, eb->path)) ||
+        eb->may_assigned)
         return false;
       j++;
     }
     else
     {
-      if(ea->status != eb->status)
+      if((ea->status != eb->status) || (ea->may_assigned != eb->may_assigned))
         return false;
       i++;
       j++;
@@ -351,15 +379,17 @@ static bool sc_state_equal(const sc_state_t* a, const sc_state_t* b)
 
   for(; i < a->count; i++)
   {
-    if(a->entries[i].status !=
-      default_status_for_key(a->entries[i].def, a->entries[i].path))
+    if((a->entries[i].status !=
+      default_status_for_key(a->entries[i].def, a->entries[i].path)) ||
+      a->entries[i].may_assigned)
       return false;
   }
 
   for(; j < b->count; j++)
   {
-    if(b->entries[j].status !=
-      default_status_for_key(b->entries[j].def, b->entries[j].path))
+    if((b->entries[j].status !=
+      default_status_for_key(b->entries[j].def, b->entries[j].path)) ||
+      b->entries[j].may_assigned)
       return false;
   }
 
@@ -399,20 +429,21 @@ static sc_state_t sc_state_meet(const sc_state_t* a, const sc_state_t* b)
     {
       sym_status_t sb = default_status_for_key(ea->def, ea->path);
       sc_state_append_sorted(&out, ea->def, ea->path,
-        status_meet(ea->status, sb));
+        status_meet(ea->status, sb), ea->may_assigned);
       i++;
     }
     else if(cmp > 0)
     {
       sym_status_t sa = default_status_for_key(eb->def, eb->path);
       sc_state_append_sorted(&out, eb->def, eb->path,
-        status_meet(sa, eb->status));
+        status_meet(sa, eb->status), eb->may_assigned);
       j++;
     }
     else
     {
       sc_state_append_sorted(&out, ea->def, ea->path,
-        status_meet(ea->status, eb->status));
+        status_meet(ea->status, eb->status),
+        ea->may_assigned || eb->may_assigned);
       i++;
       j++;
     }
@@ -423,7 +454,7 @@ static sc_state_t sc_state_meet(const sc_state_t* a, const sc_state_t* b)
     const sc_entry_t* ea = &a->entries[i];
     sym_status_t sb = default_status_for_key(ea->def, ea->path);
     sc_state_append_sorted(&out, ea->def, ea->path,
-      status_meet(ea->status, sb));
+      status_meet(ea->status, sb), ea->may_assigned);
   }
 
   for(; j < b->count; j++)
@@ -431,7 +462,7 @@ static sc_state_t sc_state_meet(const sc_state_t* a, const sc_state_t* b)
     const sc_entry_t* eb = &b->entries[j];
     sym_status_t sa = default_status_for_key(eb->def, eb->path);
     sc_state_append_sorted(&out, eb->def, eb->path,
-      status_meet(sa, eb->status));
+      status_meet(sa, eb->status), eb->may_assigned);
   }
 
   return out;
@@ -530,6 +561,7 @@ static void sc_ast_set_free(sc_ast_set_t* set)
 static void sc_ctx_free(sc_ctx_t* ctx)
 {
   sc_ast_set_free(&ctx->reported_undef_vars);
+  sc_ast_set_free(&ctx->reported_reassigns);
   sc_ast_set_free(&ctx->incomplete_this);
 
   if(ctx->frames != NULL)
@@ -2434,6 +2466,32 @@ static void sc_preregister_assign_decls(const sc_ctx_t* ctx, ast_t* node,
   }
 }
 
+// Whether node is a let or embed field of this in a constructor.
+static bool sc_is_single_assignment_key(const sc_ctx_t* ctx, ast_t* node,
+  ast_t* root_def, const char* path)
+{
+  return ctx->is_constructor && (root_def == NULL) &&
+    (strchr(path, '.') == NULL) &&
+    ((ast_id(node) == TK_FLETREF) || (ast_id(node) == TK_EMBEDREF));
+}
+
+// A let or embed field of this is assigned at most once on every path. An
+// assignment inside a loop part is left to verify_assign_lvalue
+// (pass/verify.c), which rejects it whatever the path.
+static bool sc_check_single_assignment(sc_ctx_t* ctx, ast_t* node,
+  ast_t* root_def, const char* path, const sc_state_t* state)
+{
+  if((ctx->loop_depth > 0) || !sc_state_may_assigned(state, root_def, path))
+    return true;
+
+  if(!sc_ast_set_insert(&ctx->reported_reassigns, node))
+    return false;
+
+  ast_error(ctx->opt->check.errors, ast_childidx(node, 1),
+    "can't assign to a let or embed definition more than once");
+  return false;
+}
+
 static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
   sc_state_t* state)
 {
@@ -2513,7 +2571,18 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
             ok = false;
         }
 
-        sc_state_set(state, root_def, path, SYM_DEFINED);
+        if(sc_is_single_assignment_key(ctx, node, root_def, path))
+        {
+          if(!sc_check_single_assignment(ctx, node, root_def, path, state))
+            ok = false;
+
+          sc_state_set_assigned(state, root_def, path);
+        }
+        else
+        {
+          sc_state_set(state, root_def, path, SYM_DEFINED);
+        }
+
         sc_state_reset_subfields(state, root_def, path);
       }
 

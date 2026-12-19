@@ -37,8 +37,9 @@ actor Main
 
       spawn_actors()
       create_outfile()
+    else
+      c = Config.none()
     end
-    c = Config.none()
 
   be draw(offset: USize, pixels: Array[U8] val) =>
     match outfile
