@@ -66,10 +66,10 @@ TEST_F(TraceModeTest, FourCases)
   ASSERT_EQ(PONY_TRACE_MUTABLE, trace_caps_mode(&iso_trn));
 }
 
-// A sender can put (f, f), one Box ref twice, into an Any iso and send it to
-// a (Any iso | (Box val, Box iso)). The first element's live members are
-// {iso, val}, so it alone gets an immutable trace, while code can take the
-// second element out as a Box iso and write to the same object.
+// Code can take a tuple out through a live iso or trn empty-interface member
+// and write its leaves, and a tuple member with val elements can hold the
+// same tuple. So every immutable leaf becomes mutable, whatever the other
+// leaves' modes, and opaque leaves stay opaque.
 TEST_F(TraceModeTest, UniqueTupleLeaves)
 {
   int shared[] = {PONY_TRACE_IMMUTABLE, PONY_TRACE_MUTABLE};
@@ -79,8 +79,8 @@ TEST_F(TraceModeTest, UniqueTupleLeaves)
 
   int frozen[] = {PONY_TRACE_IMMUTABLE, PONY_TRACE_IMMUTABLE};
   trace_unique_tuple_modes(frozen, 2);
-  ASSERT_EQ(PONY_TRACE_IMMUTABLE, frozen[0]);
-  ASSERT_EQ(PONY_TRACE_IMMUTABLE, frozen[1]);
+  ASSERT_EQ(PONY_TRACE_MUTABLE, frozen[0]);
+  ASSERT_EQ(PONY_TRACE_MUTABLE, frozen[1]);
 
   int with_tag[] =
     {PONY_TRACE_OPAQUE, PONY_TRACE_IMMUTABLE, PONY_TRACE_MUTABLE};
@@ -92,7 +92,7 @@ TEST_F(TraceModeTest, UniqueTupleLeaves)
   int opaque_and_val[] = {PONY_TRACE_OPAQUE, PONY_TRACE_IMMUTABLE};
   trace_unique_tuple_modes(opaque_and_val, 2);
   ASSERT_EQ(PONY_TRACE_OPAQUE, opaque_and_val[0]);
-  ASSERT_EQ(PONY_TRACE_IMMUTABLE, opaque_and_val[1]);
+  ASSERT_EQ(PONY_TRACE_MUTABLE, opaque_and_val[1]);
 }
 
 // Cases from "The mode rule" in Discussion #8014, as holder types in Pony
@@ -191,6 +191,107 @@ TEST_F(TraceModeTest, TypeAliasMember)
   ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("aliased_alias")));
   ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("aliased_val")));
   ASSERT_EQ(TK_ISO, trace_member_cap(type_of("isect_alias")));
+}
+
+// trace_holder_split: each member that can hold a tuple, printed.
+TEST_F(TraceModeTest, HolderSplit)
+{
+  const char* src =
+    "class Foo\n"
+    "class \\nosupertype\\ NoSup\n"
+    "trait T\n"
+    "interface Show\n"
+    "  fun show(): None\n"
+    "type Pair is (Foo ref, U8)\n"
+    "type AnyVal is Any val\n"
+    "interface Test\n"
+    "  fun z(\n"
+    "    plain: ((Foo ref, U8) | Foo val | Any val | Show box | None),\n"
+    "    tag_isect: ((Foo ref, U8) & Any tag),\n"
+    "    union_isect: (((Foo ref, U8) | (U8, U8, U8)) & Any val),\n"
+    "    tuple_isect: ((Foo ref, U8) & (Any val, U8)),\n"
+    "    arity_isect: ((Foo ref, U8) & (U8, U8, U8)),\n"
+    "    nonempty_isect: ((Foo ref, U8) & Show val),\n"
+    "    object_isect: ((Foo ref, U8) & Foo val),\n"
+    "    iface_isect: ((Any val & Any tag) | (T val & Any val)),\n"
+    "    aliased: (Pair | Any iso),\n"
+    "    nested: (((Foo ref, U8) | None) & (Any box | T ref)),\n"
+    "    nested_isect: ((Foo ref, U8) & ((Any val & Any tag) | T val)),\n"
+    "    alias_tuple_part: (Pair & Any val),\n"
+    "    alias_iface_part: ((Foo ref, U8) & AnyVal),\n"
+    "    tag_beside: (Any tag | (NoSup ref, U8)),\n"
+    "    trn_beside: (Any trn | (Foo ref, U8)))";
+
+  TEST_COMPILE(src);
+
+  auto split = [&](const char* name) -> std::string
+  {
+    ast_t* tuples;
+    ast_t* ifaces;
+    trace_holder_split(type_of(name), &tuples, &ifaces, &opt);
+    std::string r = "T:";
+
+    for(ast_t* m = ast_child(tuples); m != NULL; m = ast_sibling(m))
+      r += std::string(" ") + ast_print_type(m, opt.strtab);
+
+    r += " I:";
+
+    for(ast_t* m = ast_child(ifaces); m != NULL; m = ast_sibling(m))
+      r += std::string(" ") + ast_print_type(m, opt.strtab);
+
+    ast_free_unattached(tuples);
+    ast_free_unattached(ifaces);
+    return r;
+  };
+
+  // A class, a non-empty interface and a primitive can't hold a tuple.
+  EXPECT_EQ("T: (Foo ref, U8 val) I: Any val", split("plain"));
+
+  // An empty interface intersected with a tuple goes into each element.
+  EXPECT_EQ("T: ((Foo ref & Any tag), (U8 val & Any tag)) I:",
+    split("tag_isect"));
+
+  // Distributed over the union first.
+  EXPECT_EQ("T: ((Foo ref & Any val), (U8 val & Any val)) "
+    "((U8 val & Any val), (U8 val & Any val), (U8 val & Any val)) I:",
+    split("union_isect"));
+
+  // Two tuples of one arity intersect element by element.
+  EXPECT_EQ("T: ((Foo ref & Any val), (U8 val & U8 val)) I:",
+    split("tuple_isect"));
+
+  // Tuples of different arities, or a tuple and a non-empty interface or a
+  // class, can't hold a tuple together.
+  EXPECT_EQ("T: I:", split("arity_isect"));
+  EXPECT_EQ("T: I:", split("nonempty_isect"));
+  EXPECT_EQ("T: I:", split("object_isect"));
+
+  // An intersection of empty interfaces holds a tuple whole; one with a trait
+  // can't.
+  EXPECT_EQ("T: I: (Any val & Any tag)", split("iface_isect"));
+
+  EXPECT_EQ("T: (Foo ref, U8 val) I: Any iso", split("aliased"));
+
+  // ((A | None) & (B | C)): only the (tuple & Any box) combination remains.
+  EXPECT_EQ("T: ((Foo ref & Any box), (U8 val & Any box)) I:",
+    split("nested"));
+
+  // An intersection of empty interfaces chosen from a union part goes into
+  // each element as its parts.
+  EXPECT_EQ("T: ((Foo ref & Any val & Any tag), "
+    "(U8 val & Any val & Any tag)) I:", split("nested_isect"));
+
+  // An alias as an intersection part counts as the type it names.
+  EXPECT_EQ("T: ((Foo ref & Any val), (U8 val & Any val)) I:",
+    split("alias_tuple_part"));
+  EXPECT_EQ("T: ((Foo ref & Any val), (U8 val & Any val)) I:",
+    split("alias_iface_part"));
+
+  // An empty interface beside a tuple member is split out whatever its
+  // capability. A union of Any tag and a tuple that is a subtype of Any tag
+  // is Any tag, so this tuple has a \nosupertype\ element.
+  EXPECT_EQ("T: (NoSup ref, U8 val) I: Any tag", split("tag_beside"));
+  EXPECT_EQ("T: (Foo ref, U8 val) I: Any trn", split("trn_beside"));
 }
 
 // trace_nullable_target_cap for all 36 pairs of outer and target capability.

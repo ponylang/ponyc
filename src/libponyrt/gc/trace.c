@@ -223,17 +223,16 @@ PONY_API void pony_traceunknown_routed(pony_ctx_t* ctx, void* p, int m)
 }
 
 PONY_API void ponyint_trace_tuple(pony_ctx_t* ctx, void* box,
-  pony_trace_fn walk, int m)
+  pony_trace_fn walk)
 {
   if(tagged_pointer(box))
     return;
 
   pony_type_t* t = *(pony_type_t**)box;
   pony_assert(t->fields != NULL);
-  pony_assert(m == PONY_TRACE_OPAQUE);
 
   // Tuples are never routed.
-  ctx->trace_object(ctx, box, t, m);
+  ctx->trace_object(ctx, box, t, PONY_TRACE_OPAQUE);
   ctx->trace_walk(ctx, box, walk);
 }
 

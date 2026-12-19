@@ -8924,7 +8924,7 @@ actor Main
     _np = np
 ```
 
-Now an actor that holds a `NullablePointer[S ref] tag` no longer reads the struct's fields during garbage collection. A `NullablePointer` that code can only read through, such as a `NullablePointer[S ref] val`, has its struct traced as immutable. One case keeps the old trace until issue #8022 is closed: a `NullablePointer` that is an element of a tuple in a union type. There, the struct is still traced as mutable when the `NullablePointer`'s own type says its struct is mutable, and when another tuple type in the union holds a non-`tag` `NullablePointer` of the same type at that position, the struct is traced through that one.
+Now an actor that holds a `NullablePointer[S ref] tag` no longer reads the struct's fields during garbage collection. A `NullablePointer` that code can only read through, such as a `NullablePointer[S ref] val`, has its struct traced as immutable.
 
 ## Fix a false "not assigned" error caused by code that can't run
 

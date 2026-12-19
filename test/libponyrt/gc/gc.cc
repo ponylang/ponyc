@@ -855,9 +855,8 @@ TEST_F(GcAliasOrder, ValThroughAnotherObjectAfterTag)
   }
 }
 
-// A boxed tuple held through tag: ponyint_trace_tuple visits the box opaque
-// and runs the walk, which traces the box's element, once per trace for each
-// (box, walk) pair.
+// A boxed tuple: ponyint_trace_tuple visits the box opaque and runs the walk,
+// which traces the box's element, once per trace for each (box, walk) pair.
 namespace
 {
 struct Box
@@ -929,15 +928,17 @@ TEST_F(GcTupleWalk, SendWalksOncePerBox)
     SCOPED_TRACE(plain_first ? "after a plain opaque visit" : "first visit");
     Box* box = alloc_box(&a);
     walks = 0;
+    box_traces = 0;
 
     pony_gc_send(ctx, &b);
     if(plain_first)
       pony_traceunknown(ctx, box, PONY_TRACE_OPAQUE);
-    ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
-    ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+    ponyint_trace_tuple(ctx, box, walk_box);
+    ponyint_trace_tuple(ctx, box, walk_box);
     finish_trace();
 
     EXPECT_EQ(1u, walks);
+    EXPECT_EQ(0u, box_traces);
     object_t* obj = local(box);
     ASSERT_NE(nullptr, obj);
     EXPECT_EQ(1u, obj->rc);
@@ -954,7 +955,7 @@ TEST_F(GcTupleWalk, DescriptorTraceStillRunsAfterTheWalk)
   Box* box = alloc_box(&a);
 
   pony_gc_send(ctx, &b);
-  ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+  ponyint_trace_tuple(ctx, box, walk_box);
   pony_traceknown(ctx, box, &box_type, PONY_TRACE_MUTABLE);
   finish_trace();
 
@@ -974,8 +975,8 @@ TEST_F(GcTupleWalk, RecvWalksOncePerBox)
     pony_gc_recv(ctx);
     if(plain_first)
       pony_traceunknown(ctx, box, PONY_TRACE_OPAQUE);
-    ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
-    ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+    ponyint_trace_tuple(ctx, box, walk_box);
+    ponyint_trace_tuple(ctx, box, walk_box);
     finish_trace();
 
     EXPECT_EQ(1u, walks);
@@ -1001,8 +1002,8 @@ TEST_F(GcTupleWalk, MarkWalksOncePerBox)
       ponyint_gc_mark(ctx);
       if(plain_first)
         pony_traceunknown(ctx, box, PONY_TRACE_OPAQUE);
-      ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
-      ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+      ponyint_trace_tuple(ctx, box, walk_box);
+      ponyint_trace_tuple(ctx, box, walk_box);
       finish_trace();
 
       EXPECT_EQ(1u, walks);
@@ -1018,12 +1019,12 @@ TEST_F(GcTupleWalk, EachTraceWalksAgain)
   Box* box = alloc_box(&a);
 
   pony_gc_send(ctx, &b);
-  ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+  ponyint_trace_tuple(ctx, box, walk_box);
   finish_trace();
   end_epoch();
 
   pony_gc_send(ctx, &b);
-  ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+  ponyint_trace_tuple(ctx, box, walk_box);
   finish_trace();
 
   EXPECT_EQ(2u, walks);
@@ -1052,10 +1053,10 @@ TEST_F(GcTupleWalk, EachWalkRunsOncePerBox)
   other_walks = 0;
 
   pony_gc_send(ctx, &b);
-  ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
-  ponyint_trace_tuple(ctx, box, other_walk_box, PONY_TRACE_OPAQUE);
-  ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
-  ponyint_trace_tuple(ctx, box, other_walk_box, PONY_TRACE_OPAQUE);
+  ponyint_trace_tuple(ctx, box, walk_box);
+  ponyint_trace_tuple(ctx, box, other_walk_box);
+  ponyint_trace_tuple(ctx, box, walk_box);
+  ponyint_trace_tuple(ctx, box, other_walk_box);
   finish_trace();
 
   EXPECT_EQ(1u, other_walks);
