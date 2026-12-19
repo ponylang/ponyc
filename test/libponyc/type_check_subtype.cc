@@ -4377,12 +4377,12 @@ TEST_F(SubTypeTest, ClassNotSubInterfaceWithThisArrowResultInSpecialization)
   // as the receiver, so they show the case where `this` is ref.
   const char* errs[] = {"right side must be a subtype of left side", NULL};
   const char* frame0[] = {
-    "method 'get' is missing a required specialization",
-    "this specialization has the required guard but an incompatible "
-      "signature",
     "X box is not a subtype of X ref: box is not a subcap of ref",
     "(X box, X val, X box) is not a pairwise subtype of (X ref, X val, X box)",
     "method result this->X box is not a subtype of this->X ref",
+    "this method 'get' isn't a subtype of the supertype's method below, "
+      "and ponyc can't show that the two are never chosen for the same types",
+    "the supertype's method",
     NULL
   };
   const char** frames[] = {frame0, NULL};
@@ -4489,11 +4489,63 @@ TEST_F(SubTypeTest, ClassResultAfterNestedPrimitiveComparisonStillChecked)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(SubTypeTest, SpecializationGuardsInPrimitiveKeepRef)
+TEST_F(SubTypeTest, SpecializationGuardsInPrimitiveWithSameThisCapCover)
+{
+  // Control for SpecializationGuardsInPrimitiveKeepRefWithOtherResult: with
+  // `box` in both guards, C's specialization covers I's.
+  const char* src =
+    "class Foo\n"
+    "class Cell[T: Any #read]\n"
+    "interface I[A: Any ref]\n"
+    "  fun box get(a: A): (U8 | None)\n"
+    "  fun box get(a: A): U8 iftype A <: Cell[this->Foo box] ref\n"
+    "class C[A: Any ref]\n"
+    "  fun box get(a: A): (U8 | None) => None\n"
+    "  fun box get(a: A): U8 iftype A <: Cell[this->Foo box] ref => 2\n"
+    "primitive P\n"
+    "  fun apply(c: C[Cell[Foo box] ref] ref): I[Cell[Foo box] ref] ref =>\n"
+    "    c";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(SubTypeTest, SpecializationGuardsInPrimitiveKeepRefWithOtherResult)
 {
   // The guards belong to C's and I's methods, where `this` can be ref, so
   // Cell[this->Foo ref] and Cell[this->Foo box] are different guards, even
-  // when the check runs inside a primitive's method.
+  // when the check runs inside a primitive's method. C's unguarded method
+  // doesn't override I's specialization, so C isn't shown to be an I. The
+  // guards have left sides that aren't type parameters, so ponyc can't decide
+  // more than that.
+  const char* src =
+    "class Foo\n"
+    "class Cell[T: Any #read]\n"
+    "interface I[A: Any ref]\n"
+    "  fun box get(a: A): (U8 | None)\n"
+    "  fun box get(a: A): U8 iftype A <: Cell[this->Foo box] ref\n"
+    "class C[A: Any ref]\n"
+    "  fun box get(a: A): (U8 | None) => None\n"
+    "  fun box get(a: A): U8 iftype A <: Cell[this->Foo ref] ref => 2\n"
+    "primitive P\n"
+    "  fun apply(c: C[Cell[Foo box] ref] ref): I[Cell[Foo box] ref] ref =>\n"
+    "    c";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  const char* frame0[] = {
+    "function return type: I[Cell[Foo box] ref] ref",
+    "function body type: C[Cell[Foo box] ref] ref^",
+    "cannot decide iftype specialization guard for method 'get'",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(SubTypeTest, SpecializationGuardsInPrimitiveWithSameResult)
+{
+  // The guards differ: Cell[this->Foo ref] and Cell[this->Foo box].
+  // Every method here has the same result type, so each of C's methods is a
+  // subtype of each of the supertype's, whichever one is chosen.
   const char* src =
     "class Foo\n"
     "class Cell[T: Any #read]\n"
@@ -4507,8 +4559,7 @@ TEST_F(SubTypeTest, SpecializationGuardsInPrimitiveKeepRef)
     "  fun apply(c: C[Cell[Foo box] ref] ref): I[Cell[Foo box] ref] ref =>\n"
     "    c";
 
-  const char* errs[] = {"function body isn't the result type", NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(SubTypeTest, TypeArgMustMeetArrowConstraintForEveryLeftCap)

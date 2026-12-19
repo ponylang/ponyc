@@ -1,6 +1,8 @@
 // Interface I[A]'s default m() builds a literal of I[Array[A] val]. G[A]
-// overrides m() with a named class. Expects one error, the provides-list error
-// at the interface's own literal (issue #1216).
+// overrides m() with a named class.
+// The literal inherits every method of the interface that it lists after
+// `is`, so it provides that interface.
+// Expects "G".
 interface I[A: Any val]
   fun n(): String => "n"
   fun m(): I[Array[A] val] val => object val is I[Array[A] val] end

@@ -522,6 +522,30 @@ void PassTest::test_expected_error_frames(const char* src, const char* pass,
 }
 
 
+void PassTest::test_expected_error_with_frame(const char* src,
+  const char* pass, const char* error, const char* frame)
+{
+  const char* errors[] = {error, NULL};
+  DO(test_expected_errors(src, pass, errors));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((errormsg_t*)NULL, e);
+  bool found = false;
+  std::string actual;
+
+  for(errormsg_t* ef = e->frame; ef != NULL; ef = ef->frame)
+  {
+    actual += std::string("\n  ") + ef->msg;
+
+    if(strstr(ef->msg, frame) != NULL)
+      found = true;
+  }
+
+  EXPECT_TRUE(found) << "Expected frame: " << frame << "\nActual frames:"
+    << actual;
+}
+
+
 void PassTest::test_equiv(const char* actual_src, const char* actual_pass,
   const char* expect_src, const char* expect_pass)
 {

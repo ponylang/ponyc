@@ -167,6 +167,21 @@ bool is_cap_sub_cap(token_id sub, token_id subalias, token_id super,
   return false;
 }
 
+bool cap_has_iso_or_trn(token_id cap)
+{
+  switch(cap)
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_CAP_SEND:
+    case TK_CAP_ANY:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
 bool is_cap_sub_cap_constraint(token_id sub, token_id subalias, token_id super,
   token_id supalias)
 {
@@ -174,9 +189,8 @@ bool is_cap_sub_cap_constraint(token_id sub, token_id subalias, token_id super,
   cap_aliasing(&sub, &subalias);
   cap_aliasing(&super, &supalias);
 
-  if(supalias == TK_EPHEMERAL)
+  if((supalias == TK_EPHEMERAL) && cap_has_iso_or_trn(sub))
   {
-    // Sub must be ephemeral.
     if(subalias != TK_EPHEMERAL)
       return false;
   }
@@ -243,6 +257,23 @@ bool is_cap_sub_cap_constraint(token_id sub, token_id subalias, token_id super,
   }
 
   return false;
+}
+
+bool is_cap_sub_cap_constraint_exact_eph(token_id sub, token_id subalias,
+  token_id super, token_id supalias)
+{
+  cap_aliasing(&sub, &subalias);
+  cap_aliasing(&super, &supalias);
+
+  if(cap_has_iso_or_trn(sub))
+  {
+    if((subalias == TK_EPHEMERAL) != (supalias == TK_EPHEMERAL))
+      return false;
+
+    return is_cap_sub_cap_constraint(sub, subalias, super, supalias);
+  }
+
+  return is_cap_sub_cap_constraint(sub, TK_NONE, super, TK_NONE);
 }
 
 bool is_cap_sub_cap_bound(token_id sub, token_id subalias, token_id super,
@@ -1325,6 +1356,18 @@ bool cap_series_ends_in_view(ast_t* type)
 token_id cap_match_operand_eph(token_id eph)
 {
   return (eph == TK_ALIASED) ? TK_ALIASED : TK_EPHEMERAL;
+}
+
+bool cap_series_has_view(ast_t* type)
+{
+  for(ast_t* entry = cap_first_change(type); entry != NULL;
+    entry = ast_sibling(entry))
+  {
+    if(cap_entry_is_view(entry))
+      return true;
+  }
+
+  return false;
 }
 
 bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,

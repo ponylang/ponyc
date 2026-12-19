@@ -22,11 +22,24 @@ bool is_cap_sub_cap(token_id sub, token_id subalias, token_id super,
   token_id supalias);
 
 /**
+ * Whether `cap` is iso, trn, or a capability set that includes either.
+ */
+bool cap_has_iso_or_trn(token_id cap);
+
+/**
  * Every possible instantiation of sub is a member of the set of every possible
  * instantiation of super.
  */
 bool is_cap_sub_cap_constraint(token_id sub, token_id subalias, token_id super,
   token_id supalias);
+
+/**
+ * Like is_cap_sub_cap_constraint, except that when `sub` is iso, trn, or a
+ * capability set that includes either, ephemerality must match exactly (iso^
+ * does not match iso, #send, or #any).
+ */
+bool is_cap_sub_cap_constraint_exact_eph(token_id sub, token_id subalias,
+  token_id super, token_id supalias);
 
 /**
  * Check subtyping when matching type params.
@@ -275,6 +288,11 @@ bool cap_series_has_conversion(ast_t* type);
  * (including when CAPENTRY_EPH entries follow that view).
  */
 bool cap_series_ends_in_view(ast_t* type);
+
+/**
+ * Whether a type has any recorded view entry in its capability series.
+ */
+bool cap_series_has_view(ast_t* type);
 
 /**
  * Append copies of the recorded changes of `src` to `dst`, which the caller

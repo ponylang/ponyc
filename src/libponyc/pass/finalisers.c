@@ -262,7 +262,8 @@ static bool entity_finaliser(pass_opt_t* opt, ast_t* entity, const char* final)
     ast_t* child = ast_child(ast);
     while(child != NULL)
     {
-      if(ast_id(child) == TK_FUN)
+      if((ast_id(child) == TK_FUN) &&
+        !ast_checkflag(child, AST_FLAG_OVERRIDDEN_DEFAULT))
       {
         AST_GET_CHILDREN(child, c_cap, c_id, c_typeparams, c_params, c_result,
           c_guard, c_can_error, c_body);

@@ -140,6 +140,52 @@ void program_set_completeness_failed(ast_t* ast);
  */
 void program_set_template(ast_t* anchor, ast_t* method, ast_t* copy);
 ast_t* program_template(ast_t* anchor, ast_t* method);
+void program_remove_template(ast_t* anchor, ast_t* method);
+
+/** Map from an attached inherited method to the original written trait or
+ * interface method it came from (transitively across multi-level trait
+ * inheritance). Keys must be removed before freeing an attached method.
+ */
+void program_set_provided_origin(ast_t* anchor, ast_t* method, ast_t* origin);
+ast_t* program_provided_origin(ast_t* anchor, ast_t* method);
+void program_remove_provided_origin(ast_t* anchor, ast_t* method);
+
+/** Set of methods declared locally on an entity. Distinct from
+ * program_provided_origin returning NULL, which also holds for ambiguous
+ * inherited methods.
+ */
+void program_set_local_method(ast_t* anchor, ast_t* method);
+bool program_is_local_method(ast_t* anchor, ast_t* method);
+void program_remove_local_method(ast_t* anchor, ast_t* method);
+
+/** Per-entity and per-member inherited iftype guard simplification state.
+ * `entity` must be attached to a TK_PROGRAM; `anchor` is any node of the
+ * program. `name` must be an interned string from stringtab.
+ */
+bool program_entity_simplified(ast_t* entity);
+void program_set_entity_simplified(ast_t* entity);
+
+/** Look up the cached simplification outcome for `(entity, name)`. Returns
+ * false when no outcome is cached; otherwise writes whether simplification
+ * succeeded to `*ok` (when non-NULL) and returns true.
+ */
+bool program_member_simplify_status(ast_t* entity, const char* name, bool* ok);
+void program_set_member_simplify_status(ast_t* entity, const char* name,
+  bool ok);
+
+/** Push and pop active `(entity, name)` simplification frames in strict LIFO
+ * order so nested queries can detect cycles. `program_member_simplify_end`
+ * returns whether the popped frame recorded a hit on an in-progress member
+ * via `program_member_simplify_mark_hit`.
+ */
+void program_member_simplify_begin(ast_t* entity, const char* name);
+bool program_member_simplify_end(ast_t* entity, const char* name);
+void program_member_simplify_mark_hit(ast_t* anchor);
+bool program_member_simplifying(ast_t* entity, const char* name);
+size_t program_member_simplify_depth(ast_t* anchor);
+
+bool program_simplify_failed(ast_t* anchor);
+void program_set_simplify_failed(ast_t* anchor, bool failed);
 
 /** For each type parameter of a type alias definition that has type
  * parameters, the paths on which it occurs in the alias's body with every

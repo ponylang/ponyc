@@ -1,6 +1,6 @@
-// S overrides T's unguarded d, and C takes T's guarded d through S as T[U8],
-// with that specialization's default argument reified for U8. Expects
-// "T u8 u8-default".
+// In T[U8], the guard of T's specialization is true, so the specialization is
+// the unguarded d of T[U8]. S's own unguarded d overrides it, with its own
+// default argument, and C takes S's. Expects "S default s-default".
 trait T[A: Any val]
   fun d(x: String = "plain-default"): String => "T default " + x
   fun d(x: String = iftype A <: U8 then "u8-default" else "other-default" end)

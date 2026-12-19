@@ -12,6 +12,7 @@
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include "cap.h"
+#include "guard.h"
 
 static ast_t* find_typearg(ast_t* ast, ast_t* typeparams, ast_t* typeargs)
 {
@@ -1053,6 +1054,34 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
       }
 
       return false;
+    }
+
+    // Temporary gate while #7705 and #6895 remain open: constructive
+    // refutation treats these intersections as uninhabited, so allowing them
+    // here causes specialization selection to diverge at runtime.
+    ast_t* owner = ast_parent(typeparams);
+
+    if(owner != NULL)
+    {
+      ast_t* tp_constraint = ast_childidx(typeparam, 1);
+      ast_t* r_constraint = (ast_id(tp_constraint) != TK_NONE) ?
+        reify(tp_constraint, typeparams, typeargs, opt, true) : NULL;
+      bool bad_isect = guard_type_has_unsatisfiable_isect(typearg,
+        r_constraint, opt);
+      ast_free_unattached(r_constraint);
+
+      if(bad_isect && guard_owner_involves_iftype_spec(owner, orig))
+      {
+        if(report_errors)
+        {
+          ast_error(opt->check.errors, typearg,
+            "unsatisfiable or mixed-capability intersection '%s' cannot be "
+            "used as a type argument for a type or method with iftype "
+            "specializations", ast_print_type(typearg, opt->strtab));
+        }
+
+        return false;
+      }
     }
 
     if(ast_id(typearg) == TK_TYPEPARAMREF)

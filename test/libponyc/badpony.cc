@@ -5678,9 +5678,9 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceNestedWrappingDoesNotHang)
   //
   // The specific error messages below are incidental — the critical
   // property under test is bounded-time failure with diagnostics.
-  // Unlike the tupling-drift shape, the nested-wrapping shape also
-  // fails the typearg-constraint check on the wrapped I[A], so two
-  // errors are emitted.
+  // With interface reflexivity, `I[A] ref <: I[A] #any` satisfies `A`'s
+  // constraint without hitting the divergence guard, while `this` still fails
+  // the return type check.
   const char* src =
     "interface I[A]\n"
     "  fun f(): I[I[A]] => this\n"
@@ -5688,9 +5688,24 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceNestedWrappingDoesNotHang)
     "actor Main\n"
     "  new create(env: Env) => None\n";
 
-  TEST_ERRORS_2(src,
-    "type argument is outside its constraint",
-    "function body isn't the result type");
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(BadPonyTest, RecursiveGenericInterfaceNestedWrappingRefDoesNotHang)
+{
+  // Companion to RecursiveGenericInterfaceNestedWrappingDoesNotHang: wrapping
+  // I around itself with A (`I[(I[A], A)]`) on `fun ref` prevents
+  // equirecursive collapse and exercises the recursion-divergence guard.
+  const char* src =
+    "interface I[A]\n"
+    "  fun ref f(): I[(I[A], A)] => this\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+  ASSERT_TRUE(error_frame_has(&opt, "recursion-divergence guard"));
 }
 
 TEST_F(BadPonyTest, RecursiveTypeParameterConstraintCompiles)

@@ -100,6 +100,11 @@ protected:
   void test_expected_error_frames(const char* src, const char* pass,
     const char** errors, const char*** frames);
 
+  // Check that the given source fails at the given pass with the single
+  // given error, and that one of that error's frames contains the given text.
+  void test_expected_error_with_frame(const char* src, const char* pass,
+    const char* error, const char* frame);
+
   // Check that the 2 given sources compile to give the same AST for the first
   // module
   void test_equiv(const char* actual_src, const char* actual_pass,

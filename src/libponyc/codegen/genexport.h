@@ -29,6 +29,12 @@ bool resolve_export_alias(ast_t* node, token_id nid, ast_t** def,
 bool should_export_method(ast_t* method, ast_t* class_typeparams,
   ast_t* typeargs);
 
+/** Select the method specialization to export from a TK_METHODGROUP for the
+ *  given instantiation, falling back to the trailing IFTYPE_TRUE specialization
+ *  when child 0 carries AST_FLAG_OVERRIDDEN_DEFAULT. */
+ast_t* select_export_specialization(ast_t* methodgroup,
+  ast_t* class_typeparams, ast_t* typeargs, pass_opt_t* opt);
+
 PONY_EXTERN_C_END
 
 #endif

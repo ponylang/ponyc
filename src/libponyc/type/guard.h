@@ -1,0 +1,276 @@
+#ifndef TYPE_GUARD_H
+#define TYPE_GUARD_H
+
+#include <platform.h>
+#include "../ast/ast.h"
+#include "../pass/pass.h"
+
+PONY_EXTERN_C_BEGIN
+
+/**
+ * Four-valued evaluation outcome for an iftype method specialization guard
+ * (design/PONY_LANGUAGE_DESIGN.md).
+ */
+typedef enum
+{
+  IFTYPE_FALSE,
+  IFTYPE_TRUE,
+  IFTYPE_UNDECIDED,
+  IFTYPE_INDETERMINATE
+} iftype_eval_t;
+
+/**
+ * Three-valued guard comparison outcome for override matching and shadowing.
+ */
+typedef enum
+{
+  GUARD_REL_NO,
+  GUARD_REL_YES,
+  GUARD_REL_INDETERMINATE
+} guard_rel_t;
+
+/**
+ * guard_rel_and combines the results of two checks that must both hold.
+ * guard_rel_or combines the results of two checks of which one must hold.
+ */
+guard_rel_t guard_rel_and(guard_rel_t a, guard_rel_t b);
+guard_rel_t guard_rel_or(guard_rel_t a, guard_rel_t b);
+
+/**
+ * Three-valued compatibility outcome for checking whether an iftype method
+ * specialization conforms to a candidate or actual methodgroup default.
+ */
+typedef enum
+{
+  SPEC_COMPAT_YES,
+  SPEC_COMPAT_NO,
+  SPEC_COMPAT_INDET
+} spec_compat_t;
+
+/**
+ * Check whether `spec` satisfies methodgroup compatibility against
+ * `default_method` (partialness, `noalloc`, receiver capability, method kind,
+ * type parameter constraints, parameter types, and covariant return type).
+ * When `report_errors` is true, emits diagnostics and returns on the first
+ * mismatch or indeterminate check.
+ */
+spec_compat_t guard_spec_compat_with_default(ast_t* spec,
+  ast_t* default_method, bool report_errors, pass_opt_t* opt);
+
+/**
+ * Return true if `type` contains an unsatisfiable intersection type (such as
+ * `(T1 ref & T2 val)` or `(U8 val & String val)`), or an intersection whose
+ * capability members have no common capability satisfying `constraint` when
+ * `constraint` is non-NULL (such as `(T1 box & T2 ref)` for a `T1 box`
+ * constraint). Temporary gate while #7705 and #6895 remain open: constructive
+ * refutation treats these intersections as uninhabited.
+ */
+bool guard_type_has_unsatisfiable_isect(ast_t* type, ast_t* constraint,
+  pass_opt_t* opt);
+
+/**
+ * Return true if `owner` (an entity, type alias, method, or function type
+ * owning a TK_TYPEPARAMS list; `orig` supplies the call or ref AST for
+ * TK_FUNTYPE) involves an iftype method specialization: for an entity,
+ * directly or through any provided trait or interface; for a type alias,
+ * through its body; for a method or function type, on the method or its
+ * receiver entity.
+ */
+bool guard_owner_involves_iftype_spec(ast_t* owner, ast_t* orig);
+
+/**
+ * Rebind TK_TYPEPARAMREF nodes inside `ast` whose root matches `src_tps[i]`
+ * to `dst_tps[i]`, updating their capabilities to match `dst_tps[i]`.
+ */
+void guard_rebind_method_typeparams(ast_t* ast, ast_t* src_tps,
+  ast_t* dst_tps);
+
+/**
+ * Duplicate a TK_TYPEPARAMS node into a new unattached copy whose internal
+ * constraint references point to the copy's own TK_TYPEPARAM nodes. Caller
+ * owns the returned AST.
+ */
+ast_t* guard_dup_rebound_typeparams(ast_t* tps);
+
+/**
+ * Strip type-parameter narrowings whose origin lies under `narrowing_owner`
+ * (a method node: TK_FUN, TK_BE, or TK_NEW) from `ast` in place.
+ */
+void guard_strip_method_narrowings(ast_t* ast, ast_t* narrowing_owner);
+
+/**
+ * Evaluate an iftype guard under four-valued semantics. When `narrowing_owner`
+ * is non-NULL, it must be the owning method node (TK_FUN, TK_BE, or TK_NEW);
+ * guard narrowings owned by it are ignored during evaluation. An `and` guard
+ * is IFTYPE_FALSE when no type can satisfy all its clauses together, even
+ * when each clause can hold alone. A guard whose clauses split into too many
+ * parts is IFTYPE_INDETERMINATE.
+ */
+iftype_eval_t guard_eval(ast_t* guard, ast_t* narrowing_owner,
+  pass_opt_t* opt);
+
+/**
+ * Simplify the guard on `method` in place and return its four-valued
+ * evaluation result.
+ * - IFTYPE_TRUE: removes the guard and rewrites references to its narrowings.
+ * - IFTYPE_UNDECIDED: simplifies compound guard clauses and rewrites
+ *   references to dropped narrowings.
+ * - IFTYPE_FALSE / IFTYPE_INDETERMINATE: leaves `method` unchanged.
+ */
+iftype_eval_t guard_simplify_on_method(ast_t* method, pass_opt_t* opt);
+
+/**
+ * Remove the guard on `method` in place (replacing child 5 with TK_NONE) and
+ * rewrite references to its narrowing stores without re-evaluating the guard.
+ */
+void guard_clear_on_method(ast_t* method, pass_opt_t* opt);
+
+/**
+ * Non-mutating guard simplification that writes the four-valued outcome to
+ * `*out_eval`. When `super_method_tps` is non-NULL with the same arity as
+ * `sub_method_tps`, undecided or indeterminate clauses are re-evaluated under
+ * `super_method_tps`. When `narrowing_owner` is non-NULL, it must be the
+ * owning method node (TK_FUN, TK_BE, or TK_NEW). When `guard` is NULL or
+ * TK_NONE, sets `*out_eval` to IFTYPE_TRUE and returns NULL. Otherwise, returns
+ * a newly allocated stripped and rebound guard copy when `*out_eval` is
+ * IFTYPE_UNDECIDED or IFTYPE_TRUE (caller owns and frees), and returns NULL
+ * for IFTYPE_FALSE or IFTYPE_INDETERMINATE.
+ */
+ast_t* guard_simplify_copy(ast_t* guard, ast_t* narrowing_owner,
+  ast_t* sub_method_tps, ast_t* super_method_tps, iftype_eval_t* out_eval,
+  pass_opt_t* opt);
+
+/**
+ * Whether two guards are the same guard, by structural agreement of their
+ * types. Only for the specializations that a type inherits from the types it
+ * lists after `is`; subtyping uses guard coverage. Inherits any active
+ * enclosing non-monotone boundary without raising it.
+ */
+guard_rel_t guard_matches_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
+  ast_t* b, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt);
+
+/**
+ * Guard coverage: whether, for every type that `later` holds for, one of the
+ * `count` earlier guards holds. Each `or` alternative of `later` has to be
+ * covered by one of the earlier guards, and it can be another one for each
+ * alternative: `M <: T1` and `M <: T3` together cover
+ * `M <: T1 or M <: T3`. When the result is GUARD_REL_YES, sets `which` to the
+ * index of an earlier guard that covers an alternative, and `together` to
+ * whether no single earlier guard covers all the alternatives. When the
+ * result is GUARD_REL_INDETERMINATE, which is the result when a subtype check
+ * stopped, sets `which` to the index of an earlier guard that couldn't be
+ * compared with an alternative that nothing covers. `which` and `together`
+ * can be NULL. Establishes a fresh non-monotone boundary.
+ */
+guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
+  ast_t** earlier_tps, size_t count, ast_t* later, ast_t* later_owner,
+  ast_t* later_tps, size_t* which, bool* together, pass_opt_t* opt);
+
+/**
+ * Whether two guards hold for the same types: each covers the other. A local
+ * specialization replaces an inherited one when their guards do. Establishes
+ * a fresh non-monotone boundary.
+ */
+guard_rel_t guard_same_types_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
+  ast_t* b, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt);
+
+/**
+ * The clauses of one `and` alternative of a guard, made active as bounds: for
+ * each clause `L <: R` whose `L` is a plain reference to a type parameter (no
+ * `^`, no `!`, no recorded capability changes), a narrowed type parameter with
+ * `R` added to its constraint. Several clauses on one type parameter add up.
+ */
+typedef struct guard_bounds_t guard_bounds_t;
+
+/**
+ * Make the bounds for `count` clauses, `subs[i] <: sups[i]`. The types aren't
+ * changed, and must stay alive while the bounds are in use. The narrowed type
+ * parameters are not attached to the program, so every subtype check on a type
+ * that names them has to be inside subtype_temp_typeparam_enter and
+ * subtype_temp_typeparam_leave. Free the result with guard_bounds_free.
+ */
+guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
+  pass_opt_t* opt);
+
+/**
+ * Whether one of the clauses has a left side that isn't a plain reference to
+ * a type parameter. The bounds leave such a clause out.
+ */
+bool guard_bounds_has_other_subjects(guard_bounds_t* bounds);
+
+/**
+ * Change `type` in place so that it names the narrowed type parameters. `type`
+ * must be a copy that the caller owns, and it must not outlive the bounds.
+ */
+void guard_bounds_apply(guard_bounds_t* bounds, ast_t* type);
+
+void guard_bounds_free(guard_bounds_t* bounds);
+
+/**
+ * Whether no types can satisfy all of the `count` clauses `subs[i] <: sups[i]`
+ * together. Clauses with the same left side are checked as one: `A <: U8` and
+ * `A <: String` can each hold, and can't both hold. Left sides that are
+ * written differently, such as `A` and `A!`, are checked apart, so the answer
+ * can be GUARD_REL_NO for clauses that can't all hold. GUARD_REL_YES is
+ * always right. Establishes a fresh non-monotone boundary.
+ */
+guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
+  size_t count, pass_opt_t* opt);
+
+/**
+ * The number of alternatives of a simplified guard: the clauses of an `or`
+ * guard, or one. An unguarded method (NULL or TK_NONE) has one alternative,
+ * with no clauses. guard_alt returns alternative `index`, or NULL for the one
+ * with no clauses.
+ */
+size_t guard_alt_count(ast_t* guard);
+ast_t* guard_alt(ast_t* guard, size_t index);
+
+/**
+ * The clauses of one alternative of a subtype's guard and of one alternative
+ * of a supertype's guard together: the types for which both specializations
+ * apply. Either alternative can be NULL.
+ */
+typedef struct guard_conj_t guard_conj_t;
+
+/**
+ * `h_alt` is written with the type parameters `h_tps` and `g_alt` with
+ * `g_tps`. The clauses are rebound to `dst_tps`, by position. A list can be
+ * NULL if the alternative needs no rebinding. The guards are simplified
+ * copies, with no narrowings of their own methods.
+ */
+guard_conj_t* guard_conj_make(ast_t* h_alt, ast_t* h_tps, ast_t* g_alt,
+  ast_t* g_tps, ast_t* dst_tps, pass_opt_t* opt);
+
+/**
+ * Whether no types satisfy all the clauses. Establishes a fresh non-monotone
+ * boundary.
+ */
+guard_rel_t guard_conj_unsatisfiable(guard_conj_t* conj, pass_opt_t* opt);
+
+/**
+ * Whether a clause of the conjunction names, on its right side or inside its
+ * left side, a type parameter that is the left side of a clause. For such
+ * clauses, GUARD_REL_NO from guard_conj_unsatisfiable doesn't show that a type
+ * can satisfy them all.
+ */
+bool guard_conj_dependent(guard_conj_t* conj);
+
+/**
+ * Whether `guard`, written with `tps`, holds for every type that satisfies
+ * the clauses. Establishes no boundary.
+ */
+guard_rel_t guard_conj_covered_by(guard_conj_t* conj, ast_t* guard,
+  ast_t* tps, ast_t* dst_tps, pass_opt_t* opt);
+
+/**
+ * The clauses as bounds. Free the result with guard_bounds_free before the
+ * conjunction.
+ */
+guard_bounds_t* guard_conj_bounds(guard_conj_t* conj, pass_opt_t* opt);
+
+void guard_conj_free(guard_conj_t* conj);
+
+PONY_EXTERN_C_END
+
+#endif

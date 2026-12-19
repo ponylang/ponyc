@@ -1,5 +1,6 @@
-// B overrides A's unguarded f, and D takes A's guarded f through B as A[U8].
-// E takes it as A[U16]. Expects "255 65535".
+// In A[U8], the guard of A's specialization is true, so the specialization is
+// the unguarded f of A[U8]. B's own unguarded f overrides it, and D takes B's.
+// E takes A's as A[U16]. Expects "b-general 65535".
 trait A[T: (Unsigned val & Integer[T] val)]
   fun f(): String => "general"
   fun f(): String iftype T <: Unsigned val => T.max_value().string()

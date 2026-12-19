@@ -12,6 +12,7 @@
 #include "../pass/timing.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
+#include "../type/guard.h"
 #include "../type/lookup.h"
 #include "../type/reify.h"
 #include "../type/subtype.h"
@@ -723,6 +724,43 @@ static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
   }
 }
 
+static bool check_reified_isect_typeargs(ast_t* typeparams, ast_t* typeargs,
+  ast_t* guard, pass_opt_t* opt)
+{
+  if((typeparams == NULL) || (typeargs == NULL))
+    return true;
+
+  ast_t* tp = ast_child(typeparams);
+  ast_t* ta = ast_child(typeargs);
+
+  while((tp != NULL) && (ta != NULL))
+  {
+    ast_t* tp_constraint = ast_childidx(tp, 1);
+    ast_t* r_constraint = (ast_id(tp_constraint) != TK_NONE) ?
+      reify(tp_constraint, typeparams, typeargs, opt, true) : NULL;
+    bool bad = guard_type_has_unsatisfiable_isect(ta, r_constraint, opt);
+    ast_free_unattached(r_constraint);
+
+    if(bad)
+    {
+      if(errors_get_count(opt->check.errors) == 0)
+      {
+        ast_error(opt->check.errors, guard,
+          "unsatisfiable or mixed-capability intersection '%s' cannot be "
+          "evaluated in an iftype specialization guard",
+          ast_print_type(ta, opt->strtab));
+      }
+
+      return false;
+    }
+
+    tp = ast_sibling(tp);
+    ta = ast_sibling(ta);
+  }
+
+  return true;
+}
+
 static bool evaluate_guard(deferred_reification_t* fun, ast_t* guard,
   pass_opt_t* opt)
 {
@@ -733,6 +771,36 @@ static bool evaluate_guard(deferred_reification_t* fun, ast_t* guard,
       AST_GET_CHILDREN(guard, subtype, supertype);
       ast_t* r_sub = deferred_reify(fun, subtype, opt);
       ast_t* r_super = deferred_reify(fun, supertype, opt);
+
+      // Temporary gate while #7705 and #6895 remain open: an indirect generic
+      // wrapper can pass an unsatisfiable or constraint-mismatched
+      // intersection here without hitting check_constraints on a type with
+      // iftype specializations.
+      if(!check_reified_isect_typeargs(fun->type_typeparams,
+          fun->type_typeargs, guard, opt) ||
+        !check_reified_isect_typeargs(fun->method_typeparams,
+          fun->method_typeargs, guard, opt))
+      {
+        ast_free_unattached(r_sub);
+        ast_free_unattached(r_super);
+        return false;
+      }
+
+      if(guard_type_has_unsatisfiable_isect(r_sub, NULL, opt))
+      {
+        if(errors_get_count(opt->check.errors) == 0)
+        {
+          ast_error(opt->check.errors, guard,
+            "unsatisfiable or mixed-capability intersection '%s' cannot be "
+            "evaluated in an iftype specialization guard",
+            ast_print_type(r_sub, opt->strtab));
+        }
+
+        ast_free_unattached(r_sub);
+        ast_free_unattached(r_super);
+        return false;
+      }
+
       bool matches = is_subtype_constraint(r_sub, r_super, NULL, opt);
       ast_free_unattached(r_sub);
       ast_free_unattached(r_super);
@@ -1031,7 +1099,16 @@ static bool has_all_method_names(ast_t* sub_def, ast_t* super_def)
     ast_t* m = member;
 
     if(ast_id(m) == TK_METHODGROUP)
+    {
       m = ast_child(m);
+    }
+    else if(ast_id(ast_childidx(m, 5)) != TK_NONE)
+    {
+      // A standalone guarded method may simplify away under super's type
+      // arguments, so it is not guaranteed to be required.
+      member = ast_sibling(member);
+      continue;
+    }
 
     ast_t* id = ast_childidx(m, 1);
 
@@ -1064,15 +1141,18 @@ static void add_subtype_edge(reach_t* r, reach_type_t* abstract,
     add_internal(r, abstract, "__digestof", opt);
 }
 
-// A pair whose check the recursion-divergence guard stopped goes on
-// r->stopped for reach_finish to try again. A struct is never a subtype of an
-// abstract type, even one it lists after `is`, so its pairs don't.
+// A pair whose check stopped solely due to the recursion-divergence guard
+// (never a non-monotone boundary or indeterminate iftype guard) goes on
+// r->stopped for reach_finish to retry via provides-list transitivity. A
+// struct is never a subtype of an abstract type, even one it lists after `is`,
+// so its pairs don't.
 static void check_subtype_edge(reach_t* r, reach_type_t* abstract,
   reach_type_t* concrete, pass_opt_t* opt)
 {
   bool stopped = false;
 
-  if(is_subtype_noting_guard(concrete->ast, abstract->ast, &stopped, opt))
+  if(is_subtype_noting_expansive_guard(concrete->ast, abstract->ast, &stopped,
+    opt))
   {
     add_subtype_edge(r, abstract, concrete, opt);
     return;

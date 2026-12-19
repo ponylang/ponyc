@@ -34,6 +34,7 @@ add_executable(libponyc.tests
     flatten.cc
     host.cc
     id.cc
+    guard_bounds.cc
     iftype.cc
     inherited_literal.cc
     inline_remaining_alloc.cc

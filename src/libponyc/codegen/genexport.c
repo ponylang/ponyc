@@ -115,13 +115,15 @@ static bool evaluate_export_guard(ast_t* guard, ast_t* class_typeparams,
   }
 }
 
-static ast_t* select_export_specialization(ast_t* methodgroup,
+ast_t* select_export_specialization(ast_t* methodgroup,
   ast_t* class_typeparams, ast_t* typeargs, pass_opt_t* opt)
 {
   ast_t* default_method = ast_child(methodgroup);
+  ast_t* fallback = ast_checkflag(default_method, AST_FLAG_OVERRIDDEN_DEFAULT) ?
+    ast_childlast(methodgroup) : default_method;
 
   if(class_typeparams == NULL || typeargs == NULL)
-    return default_method;
+    return fallback;
 
   for(ast_t* spec = ast_sibling(default_method); spec != NULL;
     spec = ast_sibling(spec))
@@ -133,7 +135,7 @@ static ast_t* select_export_specialization(ast_t* methodgroup,
       return spec;
   }
 
-  return default_method;
+  return fallback;
 }
 
 static void print_c_type(printbuf_t* buf, ast_t* type,

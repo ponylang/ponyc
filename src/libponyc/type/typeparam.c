@@ -1759,7 +1759,10 @@ static ast_t* typeparam_constraint_with_eph(ast_t* typeparamref,
   ast_t* def = (ast_t*)ast_data(typeparamref);
   ast_t* constraint = ast_childidx(def, 1);
   eph_map_t accumulated = eph_map_identity();
-  astlist_t* def_list = astlist_push(NULL, def);
+  // Track roots so a root typeparam's self-constraint (which scope_iftype_guard
+  // can bind to a narrowed TK_TYPEPARAM of the same root) still terminates as
+  // unconstrained rather than inheriting the guard's narrowed constraint.
+  astlist_t* def_list = astlist_push(NULL, typeparam_root(def));
 
   // A constraint that is a type parameter with recorded changes came from a
   // type argument. Its bounds come from its own changes, so the walk stops
@@ -1768,8 +1771,9 @@ static ast_t* typeparam_constraint_with_eph(ast_t* typeparamref,
     cap_series_empty(constraint))
   {
     ast_t* constraint_def = (ast_t*)ast_data(constraint);
+    ast_t* constraint_root = typeparam_root(constraint_def);
 
-    if(astlist_find(def_list, constraint_def))
+    if(astlist_find(def_list, constraint_root))
     {
       constraint = NULL;
       break;
@@ -1779,7 +1783,7 @@ static ast_t* typeparam_constraint_with_eph(ast_t* typeparamref,
     accumulated = eph_map_compose(accumulated,
       eph_map_from_token(ast_id(c_eph)));
 
-    def_list = astlist_push(def_list, constraint_def);
+    def_list = astlist_push(def_list, constraint_root);
     constraint = ast_childidx(constraint_def, 1);
   }
 
@@ -3013,26 +3017,3 @@ void typeparam_check_narrowings_in_scope(ast_t* ast, pass_opt_t* opt)
     check_narrowings_in_scope(type, ast, opt);
 }
 #endif
-
-void typeparam_strip_guard_narrowings(ast_t* ast)
-{
-  if(ast_id(ast) == TK_TYPEPARAMREF)
-  {
-    ast_t* def = (ast_t*)ast_data(ast);
-    ast_t* owner = typeparam_origin(def);
-
-    if((owner != NULL) && (ast_id(owner) == TK_IFTYPEGUARD))
-    {
-      ast_t* root = typeparam_root(def);
-      if(root != NULL)
-      {
-        ast_setdata(ast, root);
-        typeparam_set_cap(ast);
-      }
-    }
-    return;
-  }
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-    typeparam_strip_guard_narrowings(child);
-}

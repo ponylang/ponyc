@@ -292,7 +292,7 @@ static bool entry_answers(assume_entry_t* entry, ast_t* a, ast_t* b,
 
 int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
   int tag, type_assume_implies_t implies, bool use_refuted, int refute_tag,
-  int* rests_on)
+  size_t min_proven_rests_on, int* rests_on)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
   pony_assert(a != NULL);
@@ -310,6 +310,9 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
   assume_stack_t* proven = &proven_stacks[op];
   for(size_t i = 0; i < proven->len; i++)
   {
+    if((proven->entries[i].rests_on < (int)min_proven_rests_on))
+      continue;
+
     if(entry_answers(&proven->entries[i], a, b, tag, implies))
     {
       if(rests_on != NULL)
@@ -331,6 +334,30 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
 
   push_entry(stack, a, b, tag, 0);
   return -1;
+}
+
+
+bool type_assume_hits_below_floor(type_assume_op_t op, ast_t* a, ast_t* b,
+  size_t floor, type_assume_implies_t implies)
+{
+  pony_assert(op < TYPE_ASSUME_OP_COUNT);
+  pony_assert(a != NULL);
+
+  assume_stack_t* stack = &assume_stacks[op];
+  size_t limit = (floor < stack->len) ? floor : stack->len;
+
+  for(size_t i = 0; i < limit; i++)
+  {
+    assume_entry_t* entry = &stack->entries[i];
+
+    if((type_assume_same(a, entry->a, true) &&
+      type_assume_same(b, entry->b, true)) ||
+      ((implies != NULL) && (b != NULL) && (entry->b != NULL) &&
+        implies(a, b, entry->a, entry->b, entry->tag)))
+      return true;
+  }
+
+  return false;
 }
 
 
@@ -417,7 +444,7 @@ void type_assume_proven_rollback(type_assume_op_t op, size_t mark)
 
 bool type_assume_enter(type_assume_op_t op, ast_t* a, ast_t* b)
 {
-  return type_assume_enter_tagged(op, a, b, 0, NULL, false, 0, NULL) == -1;
+  return type_assume_enter_tagged(op, a, b, 0, NULL, false, 0, 0, NULL) == -1;
 }
 
 
@@ -507,4 +534,82 @@ size_t type_assume_drift_count(type_assume_op_t op, ast_t* a, ast_t* b)
   }
 
   return count;
+}
+
+
+bool type_assume_drift_crosses_floor(type_assume_op_t op, ast_t* a, ast_t* b,
+  size_t floor)
+{
+  pony_assert(op < TYPE_ASSUME_OP_COUNT);
+  pony_assert((a != NULL) && (b != NULL) && (ast_data(b) != NULL));
+
+  if(floor == 0)
+    return false;
+
+  assume_stack_t* stack = &assume_stacks[op];
+  size_t limit = (floor < stack->len) ? floor : stack->len;
+
+  for(size_t i = 0; i < limit; i++)
+  {
+    assume_entry_t* entry = &stack->entries[i];
+
+    if((entry->b != NULL) && same_definitions(a, entry->a) &&
+      (ast_data(entry->b) == ast_data(b)) &&
+      !same_structure(a, b, entry->a, entry->b))
+      return true;
+  }
+
+  return false;
+}
+
+
+static void free_stack_buffer(assume_stack_t* stack)
+{
+  if(stack->entries != NULL)
+  {
+    ponyint_pool_free_size(stack->cap * sizeof(assume_entry_t),
+      stack->entries);
+    stack->entries = NULL;
+    stack->len = 0;
+    stack->cap = 0;
+  }
+}
+
+
+type_assume_saved_t type_assume_swap_state(type_assume_op_t op)
+{
+  pony_assert(op < TYPE_ASSUME_OP_COUNT);
+
+  type_assume_saved_t saved = {
+    assume_stacks[op].entries, assume_stacks[op].len, assume_stacks[op].cap,
+    proven_stacks[op].entries, proven_stacks[op].len, proven_stacks[op].cap,
+    refuted_stacks[op].entries, refuted_stacks[op].len, refuted_stacks[op].cap
+  };
+
+  memset(&assume_stacks[op], 0, sizeof(assume_stack_t));
+  memset(&proven_stacks[op], 0, sizeof(assume_stack_t));
+  memset(&refuted_stacks[op], 0, sizeof(assume_stack_t));
+  return saved;
+}
+
+
+void type_assume_restore_state(type_assume_op_t op, type_assume_saved_t saved)
+{
+  pony_assert(op < TYPE_ASSUME_OP_COUNT);
+  pony_assert(assume_stacks[op].len == 0);
+
+  type_assume_check_reset(op);
+  free_stack_buffer(&assume_stacks[op]);
+  free_stack_buffer(&proven_stacks[op]);
+  free_stack_buffer(&refuted_stacks[op]);
+
+  assume_stacks[op].entries = (assume_entry_t*)saved.assume_entries;
+  assume_stacks[op].len = saved.assume_len;
+  assume_stacks[op].cap = saved.assume_cap;
+  proven_stacks[op].entries = (assume_entry_t*)saved.proven_entries;
+  proven_stacks[op].len = saved.proven_len;
+  proven_stacks[op].cap = saved.proven_cap;
+  refuted_stacks[op].entries = (assume_entry_t*)saved.refuted_entries;
+  refuted_stacks[op].len = saved.refuted_len;
+  refuted_stacks[op].cap = saved.refuted_cap;
 }

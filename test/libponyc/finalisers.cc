@@ -620,3 +620,126 @@ TEST_F(FinalisersTest,
 
   TEST_COMPILE(src);
 }
+
+TEST_F(FinalisersTest, InheritedIftypeFalseFinalSpecializationNotRejected)
+{
+  // See ponylang/ponyc#7836. C3 inherits T3[U16], so `A <: U8` evaluates to
+  // false and is dropped before PASS_FINAL; only the safe default remains.
+  const char* src =
+    "actor Sink\n"
+    "  be ping() => None\n"
+
+    "trait T3[A: Any val]\n"
+    "  fun _final() => None\n"
+    "  fun _final() iftype A <: U8 => Sink.ping()\n"
+
+    "class C3 is T3[U16]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FinalisersTest,
+  InheritedIftypeTrueFinalSpecializationReplacesSendingDefault)
+{
+  const char* good_src =
+    "actor Sink\n"
+    "  be ping() => None\n"
+
+    "trait T[A: Any val]\n"
+    "  fun _final() => Sink.ping()\n"
+    "  fun _final() iftype A <: U8 => None\n"
+
+    "class CGood is T[U8]\n";
+
+  TEST_COMPILE(good_src);
+
+  const char* bad_src =
+    "actor Sink\n"
+    "  be ping() => None\n"
+
+    "trait T[A: Any val]\n"
+    "  fun _final() => Sink.ping()\n"
+    "  fun _final() iftype A <: U8 => None\n"
+
+    "class CBad is T[U16]\n";
+
+  TEST_ERRORS_1(bad_src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest, InheritedIftypeTrueFinalSpecializationThatSendsRejected)
+{
+  const char* src =
+    "actor Sink\n"
+    "  be ping() => None\n"
+
+    "trait T3[A: Any val]\n"
+    "  fun _final() => None\n"
+    "  fun _final() iftype A <: U8 => Sink.ping()\n"
+
+    "class C is T3[U8]\n";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest,
+  InheritedIftypeOverriddenDefaultSkipsSendingBodyAndReachableLookup)
+{
+  // The trailing iftype guard is always true, so the sending default body is
+  // unreachable even though the earlier undecided specialization keeps the
+  // methodgroup.
+  const char* ok_src =
+    "actor Sink\n"
+    "  be ping() => None\n"
+
+    "trait TFinal[A: Any val, B: Any val]\n"
+    "  fun _final() => Sink.ping()\n"
+    "  fun _final() iftype B <: U16 => None\n"
+    "  fun \\noalloc\\ _final() iftype A <: U8 => None\n"
+
+    "class CFinal[B: Any val] is TFinal[U8, B]\n"
+
+    "trait THelper[A: Any val]\n"
+    "  fun helper[B: Any val](): (U8 | String) => Sink.ping(); \"s\"\n"
+    "  fun helper[B: Any val](): String iftype B <: String => \"s\"\n"
+    "  fun helper[B: Any val](): U8 iftype A <: Any val => 1\n"
+
+    "primitive CHelper[X: Any val] is THelper[X]\n"
+
+    "class CCaller[X: Any val, B: Any val]\n"
+    "  fun _final() => CHelper[X].helper[B]()\n";
+
+  TEST_COMPILE(ok_src);
+
+  const char* bad_src =
+    "actor Sink\n"
+    "  be ping() => None\n"
+
+    "trait TFinal[A: Any val, B: Any val]\n"
+    "  fun _final() => Sink.ping()\n"
+    "  fun _final() iftype B <: U16 => None\n"
+    "  fun \\noalloc\\ _final() iftype A <: U8 => None\n"
+
+    "class CFinalBad[B: Any val] is TFinal[U16, B]\n";
+
+  TEST_ERRORS_1(bad_src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest,
+  InheritedIftypeLiveDefaultCallerRejectedInFinaliser)
+{
+  const char* bad_caller_src =
+    "actor Sink\n"
+    "  be ping() => None\n"
+
+    "trait THelper[A: Any val]\n"
+    "  fun helper[B: Any val](): (U8 | String) => Sink.ping(); \"s\"\n"
+    "  fun helper[B: Any val](): String iftype B <: String => \"s\"\n"
+    "  fun helper[B: Any val](): U8 iftype A <: U8 => 1\n"
+
+    "primitive CHelper[X: Any val] is THelper[X]\n"
+
+    "class CCallerBad[X: Any val, B: Any val]\n"
+    "  fun _final() => CHelper[X].helper[B]()\n";
+
+  TEST_ERRORS_1(bad_caller_src, "_final cannot create actors or send messages");
+}

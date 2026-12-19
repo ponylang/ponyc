@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix wrongly rejected types that inherit `iftype` method specializations ([PR #7906](https://github.com/ponylang/ponyc/pull/7906))
 - Fix rejected `.>` chains on `iso` and `trn` receivers whose value is used ([PR #7993](https://github.com/ponylang/ponyc/pull/7993))
 - Fix `.>` chains on intersection receivers keeping `iso^` or `trn^` after storing an unsafe argument ([PR #7993](https://github.com/ponylang/ponyc/pull/7993))
 - Fix capability errors on union patterns where one member covers another ([PR #7916](https://github.com/ponylang/ponyc/pull/7916))
@@ -395,6 +396,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Change how `ponyc` compares `iftype` method specialization guards ([PR #7906](https://github.com/ponylang/ponyc/pull/7906))
 - Some programs that infer a type from a `.>` chain on an `iso^` or `trn^` receiver now fail to compile or behave differently ([PR #7993](https://github.com/ponylang/ponyc/pull/7993))
 - Evaluate infix binary operators left to right ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))
 - Restrict short-circuiting `and` and `or` to static `Bool` infix expressions ([PR #7791](https://github.com/ponylang/ponyc/pull/7791))

@@ -1,0 +1,5490 @@
+#include "guard.h"
+#include "alias.h"
+#include "assemble.h"
+#include "cap.h"
+#include "lookup.h"
+#include "reify.h"
+#include "subtype.h"
+#include "type_assume.h"
+#include "typealias.h"
+#include "typeparam.h"
+#include "viewpoint.h"
+#include "../ast/astbuild.h"
+#include "../ast/symtab.h"
+#include "../../libponyrt/mem/pool.h"
+#include "ponyassert.h"
+#include <string.h>
+
+typedef struct alias_visit_t
+{
+  ast_t* def;
+  const struct alias_visit_t* prev;
+} alias_visit_t;
+
+typedef enum
+{
+  REFUTE_CAP_CONSTRAINT,
+  REFUTE_CAP_SUB,
+  REFUTE_CAP_VALUE_INHABITED
+} refute_cap_t;
+
+typedef struct refute_cycle_t
+{
+  ast_t* l;
+  ast_t* r;
+  refute_cap_t cap_mode;
+  const struct refute_cycle_t* prev;
+} refute_cycle_t;
+
+static bool alias_visit_has(const alias_visit_t* visit, ast_t* def)
+{
+  for(; visit != NULL; visit = visit->prev)
+  {
+    if(visit->def == def)
+      return true;
+  }
+
+  return false;
+}
+
+static bool refute_cycle_has(const refute_cycle_t* cycle, ast_t* l, ast_t* r,
+  refute_cap_t cap_mode)
+{
+  for(; cycle != NULL; cycle = cycle->prev)
+  {
+    if((cycle->cap_mode == cap_mode) &&
+      type_assume_same(l, cycle->l, true) &&
+      type_assume_same(r, cycle->r, true))
+      return true;
+  }
+
+  return false;
+}
+
+static bool origin_belongs_to_owner(ast_t* origin, ast_t* owner)
+{
+  if((origin == NULL) || (owner == NULL))
+    return false;
+
+  if(ast_id(origin) != TK_IFTYPEGUARD)
+    return false;
+
+  for(ast_t* n = origin; n != NULL; n = ast_parent(n))
+  {
+    if(n == owner)
+      return true;
+  }
+
+  return false;
+}
+
+void guard_strip_method_narrowings(ast_t* ast, ast_t* narrowing_owner)
+{
+  if((ast == NULL) || (narrowing_owner == NULL))
+    return;
+
+  pony_assert((ast_id(narrowing_owner) == TK_FUN) ||
+    (ast_id(narrowing_owner) == TK_BE) ||
+    (ast_id(narrowing_owner) == TK_NEW));
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(ast);
+    bool changed = false;
+
+    while((def != NULL) &&
+      origin_belongs_to_owner(typeparam_origin(def), narrowing_owner))
+    {
+      ast_t* parent = typeparam_parent(def);
+
+      if((parent == NULL) || (parent == def))
+        break;
+
+      def = parent;
+      changed = true;
+    }
+
+    if(changed)
+    {
+      ast_setdata(ast, def);
+      typeparam_set_cap(ast);
+    }
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    guard_strip_method_narrowings(child, narrowing_owner);
+}
+
+static void rebind_method_tp_pass1(ast_t* ast, ast_t* src_tps, ast_t* dst_tps,
+  size_t dst_count)
+{
+  if(ast == NULL)
+    return;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(ast);
+
+    if(def != NULL)
+    {
+      int idx = typeparam_root_index(src_tps, typeparam_root(def));
+
+      if((idx >= 0) && ((size_t)idx < dst_count))
+        ast_setdata(ast, ast_childidx(dst_tps, (size_t)idx));
+    }
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    rebind_method_tp_pass1(child, src_tps, dst_tps, dst_count);
+}
+
+static bool is_direct_child_of(ast_t* node, ast_t* list)
+{
+  for(ast_t* c = ast_child(list); c != NULL; c = ast_sibling(c))
+  {
+    if(c == node)
+      return true;
+  }
+
+  return false;
+}
+
+static void rebind_method_tp_pass2(ast_t* ast, ast_t* dst_tps)
+{
+  if(ast == NULL)
+    return;
+
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(ast);
+
+    if((def != NULL) && is_direct_child_of(def, dst_tps))
+      typeparam_set_cap(ast);
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    rebind_method_tp_pass2(child, dst_tps);
+}
+
+void guard_rebind_method_typeparams(ast_t* ast, ast_t* src_tps,
+  ast_t* dst_tps)
+{
+  if((ast == NULL) || (src_tps == NULL) || (dst_tps == NULL))
+    return;
+
+  size_t dst_count = ast_childcount(dst_tps);
+
+  if(dst_count == 0)
+    return;
+
+  rebind_method_tp_pass1(ast, src_tps, dst_tps, dst_count);
+  rebind_method_tp_pass2(ast, dst_tps);
+}
+
+ast_t* guard_dup_rebound_typeparams(ast_t* tps)
+{
+  if(tps == NULL)
+    return NULL;
+
+  ast_t* dup = ast_dup(tps);
+
+  if(ast_id(dup) == TK_TYPEPARAMS)
+    guard_rebind_method_typeparams(dup, tps, dup);
+
+  return dup;
+}
+
+struct guard_bounds_t
+{
+  // An `and` guard that isn't attached to the program. Each clause holds
+  // copies of its two types, and the store with its narrowed type parameter if
+  // it has one. typeparam_parent finds an earlier narrowing of the same type
+  // parameter through this shape, as it does in a written `and` guard.
+  ast_t* guard;
+  bool other_subjects;
+};
+
+// The narrowing of `root` in the last clause of `guard` that has one.
+static ast_t* bounds_last_narrowing(ast_t* guard, ast_t* root)
+{
+  ast_t* found = NULL;
+
+  for(ast_t* clause = ast_child(guard); clause != NULL;
+    clause = ast_sibling(clause))
+  {
+    for(ast_t* tp = ast_child(ast_childidx(clause, 2)); tp != NULL;
+      tp = ast_sibling(tp))
+    {
+      if(typeparam_root(tp) == root)
+        found = tp;
+    }
+  }
+
+  return found;
+}
+
+static void bounds_narrow(ast_t* guard, ast_t* type)
+{
+  for(ast_t* clause = ast_child(guard); clause != NULL;
+    clause = ast_sibling(clause))
+  {
+    ast_t* store = ast_childidx(clause, 2);
+
+    if(ast_id(store) == TK_TYPEPARAMS)
+      typeparam_narrow(type, store);
+  }
+}
+
+guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
+  pass_opt_t* opt)
+{
+  guard_bounds_t* bounds = POOL_ALLOC(guard_bounds_t);
+  bounds->other_subjects = false;
+  bounds->guard = NULL;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    ast_t* sub = subs[i];
+    ast_t* sup = sups[i];
+
+    if(bounds->guard == NULL)
+      bounds->guard = ast_from(sub, TK_IFTYPEGUARD_AND);
+
+    ast_t* store = NULL;
+
+    if((ast_id(sub) == TK_TYPEPARAMREF) && (type_eph(sub) == TK_NONE) &&
+      cap_series_empty(sub))
+    {
+      ast_t* def = (ast_t*)ast_data(sub);
+      ast_t* root = typeparam_root(def);
+      ast_t* prev = bounds_last_narrowing(bounds->guard, root);
+      ast_t* current = ast_childidx((prev != NULL) ? prev : def, 1);
+
+      // A type parameter with no constraint has itself as its constraint.
+      bool self = (ast_id(current) == TK_TYPEPARAMREF) &&
+        (typeparam_root((ast_t*)ast_data(current)) == root);
+      ast_t* constraint = self ? ast_dup(sup) :
+        type_isect(opt, current, sup);
+
+      // type_isect gives back one of its arguments when that argument is a
+      // subtype of the other.
+      if((constraint == current) || (constraint == sup))
+        constraint = ast_dup(constraint);
+
+      ast_setflag_tree(constraint, AST_FLAG_SYNTHESIZED);
+
+      BUILD(typeparam, def,
+        NODE(TK_TYPEPARAM,
+          ID(ast_name(ast_child(def)))
+          TREE(constraint)
+          NONE));
+
+      ast_setdata(typeparam, root);
+      store = ast_from(sub, TK_TYPEPARAMS);
+      ast_append(store, typeparam);
+    } else {
+      bounds->other_subjects = true;
+    }
+
+    BUILD(clause, sub,
+      NODE(TK_IFTYPEGUARD,
+        TREE(ast_dup(sub))
+        TREE(ast_dup(sup))
+        TREE((store != NULL) ? store : ast_from(sub, TK_NONE))));
+
+    ast_append(bounds->guard, clause);
+
+    // The right side and the new constraint can name the type parameters that
+    // the clauses up to this one narrow, this one included.
+    if(store != NULL)
+      bounds_narrow(bounds->guard, ast_childidx(ast_child(store), 1));
+
+    bounds_narrow(bounds->guard, ast_childidx(clause, 1));
+  }
+
+  return bounds;
+}
+
+bool guard_bounds_has_other_subjects(guard_bounds_t* bounds)
+{
+  return bounds->other_subjects;
+}
+
+void guard_bounds_apply(guard_bounds_t* bounds, ast_t* type)
+{
+  if(bounds->guard != NULL)
+    bounds_narrow(bounds->guard, type);
+}
+
+void guard_bounds_free(guard_bounds_t* bounds)
+{
+  ast_free_unattached(bounds->guard);
+  POOL_FREE(guard_bounds_t, bounds);
+}
+
+// Type-closed predicate (see "Pony evaluates `iftype` clauses using four-valued
+// evaluation and constructive refutation" in design/PONY_LANGUAGE_DESIGN.md).
+static bool is_type_closed_rec(ast_t* type, const alias_visit_t* visit,
+  pass_opt_t* opt)
+{
+  if(type == NULL)
+    return true;
+
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+    case TK_THISTYPE:
+      return false;
+
+    case TK_NOMINAL:
+    {
+      ast_t* typeargs = ast_childidx(type, 2);
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg))
+      {
+        if(!is_type_closed_rec(arg, visit, opt))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(def == NULL)
+        return true;
+
+      ast_t* typeargs = ast_childidx(type, 1);
+      bool has_occurring_this = false;
+      bool all_occurring_closed = true;
+      size_t i = 0;
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg), i++)
+      {
+        if(typealias_param_paths(def, i) == 0)
+          continue;
+
+        if(!is_type_closed_rec(arg, visit, opt))
+        {
+          all_occurring_closed = false;
+
+          if(type_contains_thistype(arg))
+            has_occurring_this = true;
+        }
+      }
+
+      if(all_occurring_closed)
+        return true;
+
+      // Unfold at most once per path when `this` might simplify away.
+      if(has_occurring_this && !alias_visit_has(visit, def))
+      {
+        ast_t* unfolded = typealias_unfold(type);
+
+        if(unfolded != NULL)
+        {
+          alias_visit_t next = { def, visit };
+          bool closed = is_type_closed_rec(unfolded, &next, opt);
+          ast_free_unattached(unfolded);
+          return closed;
+        }
+      }
+
+      return false;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+
+      if(type_contains_thistype(type))
+      {
+        ast_t* simplified = viewpoint_type_arrow(left, right,
+          ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL), opt);
+
+        if((simplified != NULL) && !type_contains_thistype(simplified))
+        {
+          bool closed = is_type_closed_rec(simplified, visit, opt);
+          ast_free_unattached(simplified);
+          return closed;
+        }
+
+        if(simplified != NULL)
+          ast_free_unattached(simplified);
+      }
+
+      return is_type_closed_rec(left, visit, opt) &&
+        is_type_closed_rec(right, visit, opt);
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!is_type_closed_rec(child, visit, opt))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_FUNTYPE:
+    {
+      AST_GET_CHILDREN(type, cap, typeparams, params, result);
+
+      for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+      {
+        if(!is_type_closed_rec(p, visit, opt))
+          return false;
+      }
+
+      return is_type_closed_rec(result, visit, opt);
+    }
+
+    default:
+      return true;
+  }
+}
+
+static bool is_type_closed(ast_t* type, pass_opt_t* opt)
+{
+  return is_type_closed_rec(type, NULL, opt);
+}
+
+static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
+  token_id* ephs, int* count)
+{
+  cap_aliasing(&cap, &eph);
+
+  for(int i = 0; i < *count; i++)
+  {
+    if((caps[i] == cap) && (ephs[i] == eph))
+      return true;
+  }
+
+  if(*count == CAP_SPLIT_MAX)
+    return false;
+
+  caps[*count] = cap;
+  ephs[*count] = eph;
+  (*count)++;
+  return true;
+}
+
+static void apply_outer_eph(token_id outer_eph, token_id* cap, token_id* eph)
+{
+  if(outer_eph == TK_EPHEMERAL)
+  {
+    *eph = TK_EPHEMERAL;
+    cap_aliasing(cap, eph);
+  }
+  else if(outer_eph == TK_ALIASED)
+  {
+    if(*eph == TK_EPHEMERAL)
+    {
+      // (iso^)! -> iso, (trn^)! -> trn
+      *eph = TK_NONE;
+    } else {
+      *eph = TK_ALIASED;
+      cap_aliasing(cap, eph);
+    }
+  } else {
+    cap_aliasing(cap, eph);
+  }
+}
+
+// Enumerate every concrete (cap, eph) pair that a type can have under open
+// instantiation, returning false conservatively if enumeration is incomplete.
+static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
+  token_id* ephs, int* count, const alias_visit_t* visit)
+{
+  if(type == NULL)
+    return false;
+
+  token_id members[6];
+
+  switch(ast_id(type))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+      return add_cap_pair(ast_id(type), TK_NONE, caps, ephs, count);
+
+    case TK_THISTYPE:
+    {
+      static const token_id this_caps[3] = { TK_REF, TK_VAL, TK_BOX };
+
+      for(int i = 0; i < 3; i++)
+      {
+        if(!add_cap_pair(this_caps[i], TK_NONE, caps, ephs, count))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_NOMINAL:
+    {
+      token_id cap = type_cap(type);
+      token_id eph = type_eph(type);
+
+      if(cap == TK_NONE)
+        return false;
+
+      int n = cap_set_members(cap, members);
+
+      for(int i = 0; i < n; i++)
+      {
+        if(!add_cap_pair(members[i], eph, caps, ephs, count))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      token_id start_cap = type_start_cap(type);
+      token_id outer_eph = type_eph(type);
+
+      if(start_cap == TK_NONE)
+        return false;
+
+      // cap_series_replay_split uses each view entry's recorded in_eph rather
+      // than start_eph, so be conservative when a view entry exists and start
+      // allows iso/trn.
+      if(!cap_series_empty(type) && cap_series_has_view(type) &&
+        cap_has_iso_or_trn(start_cap))
+        return false;
+
+      int n = cap_set_members(start_cap, members);
+
+      for(int i = 0; i < n; i++)
+      {
+        token_id m = members[i];
+        int eph_variants = ((m == TK_ISO) || (m == TK_TRN)) ? 2 : 1;
+
+        for(int v = 0; v < eph_variants; v++)
+        {
+          token_id base_cap = m;
+          token_id base_eph = (v == 1) ? TK_EPHEMERAL : TK_NONE;
+
+          if(cap_series_empty(type))
+          {
+            apply_outer_eph(outer_eph, &base_cap, &base_eph);
+
+            if(!add_cap_pair(base_cap, base_eph, caps, ephs, count))
+              return false;
+          } else {
+            token_id r_caps[CAP_SPLIT_MAX];
+            token_id r_ephs[CAP_SPLIT_MAX];
+            int r_count = 0;
+
+            if(!cap_series_replay_split(type, base_cap, base_eph, r_caps,
+              r_ephs, &r_count))
+              return false;
+
+            bool has_conv = cap_series_has_conversion(type);
+
+            for(int j = 0; j < r_count; j++)
+            {
+              token_id rc = r_caps[j];
+              token_id re = r_ephs[j];
+
+              if(has_conv && ((rc == TK_ISO) || (rc == TK_TRN)))
+              {
+                // cap_series_replay_split overwrites ephemerality with
+                // type_eph(type) on a conversion, losing an ephemeral input
+                // (e.g. Id[Foo iso^] iso! -> Foo iso). Combine base_eph with
+                // outer_eph directly.
+                re = base_eph;
+                apply_outer_eph(outer_eph, &rc, &re);
+              } else {
+                cap_aliasing(&rc, &re);
+              }
+
+              if(!add_cap_pair(rc, re, caps, ephs, count))
+                return false;
+            }
+          }
+        }
+      }
+
+      return true;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!guard_possible_caps_rec(child, caps, ephs, count, visit))
+          return false;
+      }
+
+      return *count > 0;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if((def == NULL) || alias_visit_has(visit, def))
+        return false;
+
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      alias_visit_t next = { def, visit };
+      bool ok = guard_possible_caps_rec(unfolded, caps, ephs, count, &next);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      token_id l_caps[CAP_SPLIT_MAX];
+      token_id l_ephs[CAP_SPLIT_MAX];
+      token_id r_caps[CAP_SPLIT_MAX];
+      token_id r_ephs[CAP_SPLIT_MAX];
+      int l_count = 0;
+      int r_count = 0;
+
+      if(!guard_possible_caps_rec(left, l_caps, l_ephs, &l_count, visit) ||
+        !guard_possible_caps_rec(right, r_caps, r_ephs, &r_count, visit))
+        return false;
+
+      bool eph_val = ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL);
+
+      for(int i = 0; i < l_count; i++)
+      {
+        token_id lc = l_caps[i];
+        token_id le = l_ephs[i];
+
+        if(eph_val && (le == TK_EPHEMERAL) &&
+          ((lc == TK_ISO) || (lc == TK_TRN)))
+        {
+          lc = TK_VAL;
+          le = TK_NONE;
+        }
+
+        for(int j = 0; j < r_count; j++)
+        {
+          token_id c = r_caps[j];
+          token_id e = r_ephs[j];
+
+          if(cap_view_upper(lc, le, &c, &e))
+          {
+            if(!add_cap_pair(c, e, caps, ephs, count))
+              return false;
+          }
+        }
+      }
+
+      return *count > 0;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool is_pointer_none_or_open_rec(ast_t* type,
+  const alias_visit_t* visit, pass_opt_t* opt)
+{
+  while((type != NULL) && (ast_id(type) == TK_ARROW))
+    type = ast_childidx(type, 1);
+
+  if(type == NULL)
+    return false;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if((def == NULL) || alias_visit_has(visit, def))
+      return false;
+
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded == NULL)
+      return false;
+
+    alias_visit_t next = { def, visit };
+    bool ok = is_pointer_none_or_open_rec(unfolded, &next, opt);
+    ast_free_unattached(unfolded);
+    return ok;
+  }
+
+  if((ast_id(type) != TK_NOMINAL) || !is_pointer(type))
+    return false;
+
+  ast_t* typeargs = ast_childidx(type, 2);
+  ast_t* arg = ast_child(typeargs);
+
+  if(arg == NULL)
+    return false;
+
+  if(is_none(arg))
+    return true;
+
+  return !is_type_closed(arg, opt);
+}
+
+static bool is_pointer_none_or_open(ast_t* type, pass_opt_t* opt)
+{
+  return is_pointer_none_or_open_rec(type, NULL, opt);
+}
+
+static bool type_may_be_bare(ast_t* type, pass_opt_t* opt)
+{
+  if(type == NULL)
+    return false;
+
+  if(is_bare(type, opt))
+    return true;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* upper = typeparam_upper(type);
+    bool bare = (upper != NULL) && is_bare(upper, opt);
+    ast_free_unattached(upper);
+    return bare;
+  }
+
+  return false;
+}
+
+// Keep in sync with subtype.c (is_nominal_sub_entity and
+// pre_boundary_local_refutes): removing the bare <: Pointer[None] exception
+// from only one side causes false or missed guard refutation.
+static bool is_bare_pointer_exception(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return (type_may_be_bare(a, opt) && is_pointer_none_or_open(b, opt)) ||
+    (type_may_be_bare(b, opt) && is_pointer_none_or_open(a, opt));
+}
+
+static bool guard_caps_incompatible(ast_t* l, ast_t* r, refute_cap_t cap_mode,
+  pass_opt_t* opt)
+{
+  if(type_may_be_bare(l, opt) && is_pointer_none_or_open(r, opt))
+    return false;
+
+  token_id l_caps[CAP_SPLIT_MAX];
+  token_id l_ephs[CAP_SPLIT_MAX];
+  token_id r_caps[CAP_SPLIT_MAX];
+  token_id r_ephs[CAP_SPLIT_MAX];
+  int l_count = 0;
+  int r_count = 0;
+
+  if(!guard_possible_caps_rec(l, l_caps, l_ephs, &l_count, NULL) ||
+    !guard_possible_caps_rec(r, r_caps, r_ephs, &r_count, NULL))
+    return false;
+
+  cap_compare_t* cmp = (cap_mode == REFUTE_CAP_SUB) ?
+    is_cap_sub_cap : is_cap_sub_cap_constraint;
+
+  for(int i = 0; i < l_count; i++)
+  {
+    for(int j = 0; j < r_count; j++)
+    {
+      if(cmp(l_caps[i], l_ephs[i], r_caps[j], r_ephs[j]))
+        return false;
+    }
+  }
+
+  return true;
+}
+
+// Whether two non-tuple, non-union atoms in an intersection (a & b) have no
+// common concrete capability instantiation under constraint matching.
+static bool caps_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  if(is_bare_pointer_exception(a, b, opt))
+    return false;
+
+  token_id a_caps[CAP_SPLIT_MAX];
+  token_id a_ephs[CAP_SPLIT_MAX];
+  token_id b_caps[CAP_SPLIT_MAX];
+  token_id b_ephs[CAP_SPLIT_MAX];
+  int a_count = 0;
+  int b_count = 0;
+
+  if(!guard_possible_caps_rec(a, a_caps, a_ephs, &a_count, NULL) ||
+    !guard_possible_caps_rec(b, b_caps, b_ephs, &b_count, NULL))
+    return false;
+
+  static const token_id all_caps[8] = {
+    TK_ISO, TK_ISO, TK_TRN, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG
+  };
+  static const token_id all_ephs[8] = {
+    TK_EPHEMERAL, TK_NONE, TK_EPHEMERAL, TK_NONE,
+    TK_NONE, TK_NONE, TK_NONE, TK_NONE
+  };
+
+  for(int k = 0; k < 8; k++)
+  {
+    bool in_a = false;
+    bool in_b = false;
+
+    for(int i = 0; !in_a && (i < a_count); i++)
+      in_a = is_cap_sub_cap_constraint(all_caps[k], all_ephs[k],
+        a_caps[i], a_ephs[i]);
+
+    if(!in_a)
+      continue;
+
+    for(int j = 0; !in_b && (j < b_count); j++)
+      in_b = is_cap_sub_cap_constraint(all_caps[k], all_ephs[k],
+        b_caps[j], b_ephs[j]);
+
+    if(in_b)
+      return false;
+  }
+
+  return true;
+}
+
+// Whether two non-tuple, non-union atoms in an intersection (a & b) have no
+// common concrete capability under value subtyping. Ephemeral iso^ and trn^
+// are considered only when at least one atom carries TK_EPHEMERAL.
+static bool caps_value_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  if(is_bare_pointer_exception(a, b, opt))
+    return false;
+
+  token_id a_caps[CAP_SPLIT_MAX];
+  token_id a_ephs[CAP_SPLIT_MAX];
+  token_id b_caps[CAP_SPLIT_MAX];
+  token_id b_ephs[CAP_SPLIT_MAX];
+  int a_count = 0;
+  int b_count = 0;
+
+  if(!guard_possible_caps_rec(a, a_caps, a_ephs, &a_count, NULL) ||
+    !guard_possible_caps_rec(b, b_caps, b_ephs, &b_count, NULL))
+    return false;
+
+  bool any_eph = false;
+
+  for(int i = 0; !any_eph && (i < a_count); i++)
+  {
+    if(a_ephs[i] == TK_EPHEMERAL)
+      any_eph = true;
+  }
+
+  for(int j = 0; !any_eph && (j < b_count); j++)
+  {
+    if(b_ephs[j] == TK_EPHEMERAL)
+      any_eph = true;
+  }
+
+  static const token_id all_caps[8] = {
+    TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG, TK_ISO, TK_TRN
+  };
+  static const token_id all_ephs[8] = {
+    TK_NONE, TK_NONE, TK_NONE, TK_NONE, TK_NONE, TK_NONE,
+    TK_EPHEMERAL, TK_EPHEMERAL
+  };
+  int limit = any_eph ? 8 : 6;
+
+  for(int k = 0; k < limit; k++)
+  {
+    bool in_a = false;
+    bool in_b = false;
+
+    for(int i = 0; !in_a && (i < a_count); i++)
+      in_a = is_cap_sub_cap(all_caps[k], all_ephs[k], a_caps[i], a_ephs[i]);
+
+    if(!in_a)
+      continue;
+
+    for(int j = 0; !in_b && (j < b_count); j++)
+      in_b = is_cap_sub_cap(all_caps[k], all_ephs[k], b_caps[j], b_ephs[j]);
+
+    if(in_b)
+      return false;
+  }
+
+  return true;
+}
+
+static bool entity_provides_def(ast_t* entity_def, ast_t* target_def)
+{
+  if(entity_def == target_def)
+    return true;
+
+  switch(ast_id(entity_def))
+  {
+    case TK_CLASS:
+    case TK_ACTOR:
+    case TK_PRIMITIVE:
+    case TK_TRAIT:
+    case TK_INTERFACE:
+      break;
+
+    default:
+      return false;
+  }
+
+  ast_t* provides = ast_childidx(entity_def, 3);
+
+  for(ast_t* p = ast_child(provides); p != NULL; p = ast_sibling(p))
+  {
+    if(ast_id(p) == TK_NOMINAL)
+    {
+      ast_t* p_def = (ast_t*)ast_data(p);
+
+      if((p_def != NULL) && entity_provides_def(p_def, target_def))
+        return true;
+    }
+  }
+
+  return false;
+}
+
+static bool is_concrete_nominal_def(ast_t* def)
+{
+  if(def == NULL)
+    return false;
+
+  switch(ast_id(def))
+  {
+    case TK_CLASS:
+    case TK_ACTOR:
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+static bool guard_provable_rec(ast_t* l, ast_t* r, bool* indet,
+  const alias_visit_t* visit, pass_opt_t* opt)
+{
+  if(ast_id(l) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(l);
+
+    if((def != NULL) && !alias_visit_has(visit, def))
+    {
+      ast_t* unfolded = typealias_unfold(l);
+
+      if(unfolded != NULL)
+      {
+        alias_visit_t next = { def, visit };
+        bool ok = guard_provable_rec(unfolded, r, indet, &next, opt);
+        ast_free_unattached(unfolded);
+        return ok;
+      }
+    }
+  }
+
+  if(ast_id(r) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(r);
+
+    if((def != NULL) && !alias_visit_has(visit, def))
+    {
+      ast_t* unfolded = typealias_unfold(r);
+
+      if(unfolded != NULL)
+      {
+        alias_visit_t next = { def, visit };
+        bool ok = guard_provable_rec(l, unfolded, indet, &next, opt);
+        ast_free_unattached(unfolded);
+        return ok;
+      }
+    }
+  }
+
+  if(ast_id(l) == TK_UNIONTYPE)
+  {
+    bool all_ok = true;
+    bool any_indet = false;
+
+    for(ast_t* child = ast_child(l); child != NULL; child = ast_sibling(child))
+    {
+      bool child_indet = false;
+
+      if(!guard_provable_rec(child, r, &child_indet, visit, opt))
+      {
+        all_ok = false;
+
+        if(!child_indet)
+        {
+          *indet = false;
+          return false;
+        }
+
+        any_indet = true;
+      }
+    }
+
+    *indet = !all_ok && any_indet;
+    return all_ok;
+  }
+
+  if(ast_id(r) == TK_ISECTTYPE)
+  {
+    bool all_ok = true;
+    bool any_indet = false;
+
+    for(ast_t* child = ast_child(r); child != NULL; child = ast_sibling(child))
+    {
+      bool child_indet = false;
+
+      if(!guard_provable_rec(l, child, &child_indet, visit, opt))
+      {
+        all_ok = false;
+
+        if(!child_indet)
+        {
+          *indet = false;
+          return false;
+        }
+
+        any_indet = true;
+      }
+    }
+
+    *indet = !all_ok && any_indet;
+    return all_ok;
+  }
+
+  bool stopped = false;
+  bool ok = is_subtype_constraint_noting_guard(l, r, &stopped, opt);
+  *indet = !ok && stopped;
+  return ok;
+}
+
+static bool guard_provable(ast_t* l, ast_t* r, bool* indet, pass_opt_t* opt)
+{
+  return guard_provable_rec(l, r, indet, NULL, opt);
+}
+
+typedef struct ast_vec_t
+{
+  ast_t* stack[32];
+  ast_t** items;
+  size_t count;
+  size_t cap;
+} ast_vec_t;
+
+static void ast_vec_init(ast_vec_t* v)
+{
+  v->items = v->stack;
+  v->count = 0;
+  v->cap = 32;
+}
+
+static void ast_vec_push(ast_vec_t* v, ast_t* item)
+{
+  if(v->count == v->cap)
+  {
+    size_t new_cap = v->cap * 2;
+    ast_t** next;
+
+    if(v->items == v->stack)
+    {
+      next = (ast_t**)ponyint_pool_alloc_size(new_cap * sizeof(ast_t*));
+      memcpy(next, v->stack, v->count * sizeof(ast_t*));
+    } else {
+      next = (ast_t**)ponyint_pool_realloc_size(v->cap * sizeof(ast_t*),
+        new_cap * sizeof(ast_t*), v->items);
+    }
+
+    v->items = next;
+    v->cap = new_cap;
+  }
+
+  v->items[v->count++] = item;
+}
+
+static void ast_vec_free(ast_vec_t* v)
+{
+  if(v->items != v->stack)
+    ponyint_pool_free_size(v->cap * sizeof(ast_t*), v->items);
+}
+
+typedef struct conj_atom_t
+{
+  ast_t* type;
+  bool from_r_tp;
+} conj_atom_t;
+
+typedef struct conj_atom_vec_t
+{
+  conj_atom_t* items;
+  size_t count;
+  size_t cap;
+  conj_atom_t stack[32];
+} conj_atom_vec_t;
+
+static void conj_atom_vec_init(conj_atom_vec_t* v)
+{
+  v->items = v->stack;
+  v->count = 0;
+  v->cap = 32;
+}
+
+static void conj_atom_vec_push(conj_atom_vec_t* v, ast_t* type, bool from_r_tp)
+{
+  if(v->count == v->cap)
+  {
+    size_t new_cap = v->cap * 2;
+    conj_atom_t* next;
+
+    if(v->items == v->stack)
+    {
+      next = (conj_atom_t*)ponyint_pool_alloc_size(
+        new_cap * sizeof(conj_atom_t));
+      memcpy(next, v->stack, v->count * sizeof(conj_atom_t));
+    } else {
+      next = (conj_atom_t*)ponyint_pool_realloc_size(
+        v->cap * sizeof(conj_atom_t), new_cap * sizeof(conj_atom_t), v->items);
+    }
+
+    v->items = next;
+    v->cap = new_cap;
+  }
+
+  v->items[v->count].type = type;
+  v->items[v->count].from_r_tp = from_r_tp;
+  v->count++;
+}
+
+static void conj_atom_vec_free(conj_atom_vec_t* v)
+{
+  if(v->items != v->stack)
+    ponyint_pool_free_size(v->cap * sizeof(conj_atom_t), v->items);
+}
+
+static ast_t* extract_constraint_upper(ast_t* type, bool* owned);
+
+static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
+  bool b_from_r_tp, refute_cap_t cap_mode, bool* indet,
+  const alias_visit_t* visit, const refute_cycle_t* cycles, pass_opt_t* opt);
+
+static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
+  bool* indet, const refute_cycle_t* cycles, pass_opt_t* opt);
+
+// Return true when two non-union, non-isect, non-alias atoms cannot share a
+// common inhabitant under `cap_mode`.
+static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
+  bool b_from_r_tp, refute_cap_t cap_mode, bool* indet,
+  const alias_visit_t* visit, const refute_cycle_t* cycles, pass_opt_t* opt)
+{
+  if((a == NULL) || (b == NULL))
+    return false;
+
+  // Tuples run before bare checks because is_bare recurses into tuple
+  // elements.
+  if((ast_id(a) == TK_TUPLETYPE) || (ast_id(b) == TK_TUPLETYPE))
+  {
+    if((ast_id(a) == TK_TUPLETYPE) && (ast_id(b) == TK_TUPLETYPE))
+    {
+      if(ast_childcount(a) != ast_childcount(b))
+        return true;
+
+      ast_t* ca = ast_child(a);
+      ast_t* cb = ast_child(b);
+
+      while((ca != NULL) && (cb != NULL))
+      {
+        if(conjunction_unsatisfiable(ca, a_from_r_tp, cb, b_from_r_tp,
+          cap_mode, indet, visit, cycles, opt))
+          return true;
+
+        ca = ast_sibling(ca);
+        cb = ast_sibling(cb);
+      }
+
+      return false;
+    }
+
+    ast_t* tup = (ast_id(a) == TK_TUPLETYPE) ? a : b;
+    bool tup_from_r = (ast_id(a) == TK_TUPLETYPE) ? a_from_r_tp : b_from_r_tp;
+    ast_t* other = (ast_id(a) == TK_TUPLETYPE) ? b : a;
+    bool other_from_r = (ast_id(a) == TK_TUPLETYPE) ? b_from_r_tp : a_from_r_tp;
+    ast_t* other_base = other;
+
+    while(ast_id(other_base) == TK_ARROW)
+      other_base = ast_childidx(other_base, 1);
+
+    if(ast_id(other_base) == TK_NOMINAL)
+    {
+      top_type_status_t top = is_top_type_emptiness(other_base, true, opt);
+
+      if(top == TOP_TYPE_YES)
+      {
+        for(ast_t* tc = ast_child(tup); tc != NULL; tc = ast_sibling(tc))
+        {
+          if(conjunction_unsatisfiable(tc, tup_from_r, other, other_from_r,
+            cap_mode, indet, visit, cycles, opt))
+            return true;
+        }
+
+        return false;
+      }
+
+      if(top == TOP_TYPE_INDET)
+      {
+        *indet = true;
+        return false;
+      }
+
+      if(top == TOP_TYPE_MAYBE)
+        return false;
+
+      return true;
+    }
+
+    return false;
+  }
+
+  bool a_bare = is_bare(a, opt);
+  bool b_bare = is_bare(b, opt);
+
+  if(a_bare != b_bare)
+  {
+    if(is_bare_pointer_exception(a, b, opt))
+      return false;
+
+    return true;
+  }
+
+  if((cap_mode == REFUTE_CAP_CONSTRAINT) && caps_intersection_empty(a, b, opt))
+    return true;
+
+  if((cap_mode == REFUTE_CAP_VALUE_INHABITED) &&
+    caps_value_intersection_empty(a, b, opt))
+    return true;
+
+  bool cap_stripped = false;
+
+  while(ast_id(a) == TK_ARROW)
+  {
+    a = ast_childidx(a, 1);
+    cap_stripped = true;
+  }
+
+  while(ast_id(b) == TK_ARROW)
+  {
+    b = ast_childidx(b, 1);
+    cap_stripped = true;
+  }
+
+  if((ast_id(a) != TK_NOMINAL) || (ast_id(b) != TK_NOMINAL))
+    return false;
+
+  ast_t* a_def = (ast_t*)ast_data(a);
+  ast_t* b_def = (ast_t*)ast_data(b);
+
+  if((a_def == NULL) || (b_def == NULL))
+    return false;
+
+  bool a_conc = is_concrete_nominal_def(a_def);
+  bool b_conc = is_concrete_nominal_def(b_def);
+
+  if(a_conc && b_conc)
+  {
+    if(a_def != b_def)
+    {
+      if(is_bare_pointer_exception(a, b, opt))
+        return false;
+
+      return true;
+    }
+
+    ast_t* a_arg = ast_child(ast_childidx(a, 2));
+    ast_t* b_arg = ast_child(ast_childidx(b, 2));
+
+    while((a_arg != NULL) && (b_arg != NULL))
+    {
+      if(guard_refute(a_arg, b_arg, REFUTE_CAP_SUB, indet, cycles, opt) ||
+        guard_refute(b_arg, a_arg, REFUTE_CAP_SUB, indet, cycles, opt))
+        return true;
+
+      a_arg = ast_sibling(a_arg);
+      b_arg = ast_sibling(b_arg);
+    }
+
+    return false;
+  }
+
+  if(a_conc != b_conc)
+  {
+    ast_t* conc = a_conc ? a : b;
+    ast_t* conc_def = a_conc ? a_def : b_def;
+    ast_t* abs = a_conc ? b : a;
+    ast_t* abs_def = a_conc ? b_def : a_def;
+    bool abs_from_r_tp = a_conc ? b_from_r_tp : a_from_r_tp;
+
+    if(ast_id(abs_def) == TK_TRAIT)
+    {
+      if((ast_id(conc_def) == TK_STRUCT) ||
+        !entity_provides_def(conc_def, abs_def))
+        return true;
+
+      if(!cap_stripped && is_type_closed(conc, opt) && is_type_closed(abs, opt))
+      {
+        bool stopped = false;
+        bool ok = is_subtype_ignore_cap_noting_guard(conc, abs, &stopped, opt);
+
+        if(!ok && !stopped)
+          return true;
+
+        if(stopped)
+          *indet = true;
+      }
+
+      return false;
+    }
+
+    if(ast_id(abs_def) == TK_INTERFACE)
+    {
+      if((ast_id(conc_def) == TK_STRUCT) ||
+        ast_has_annotation(conc_def, "nosupertype", opt->strtab))
+        return true;
+
+      // Structural interface subtyping with iftype specializations is not
+      // transitive (C <: I1 and I1 <: I2 does not imply C <: I2), so skip
+      // structural refutation against an interface upper bound expanded from
+      // a right-side type parameter.
+      if(!abs_from_r_tp && !cap_stripped && is_type_closed(conc, opt) &&
+        is_type_closed(abs, opt))
+      {
+        bool stopped = false;
+        bool ok = is_subtype_ignore_cap_noting_guard(conc, abs, &stopped, opt);
+
+        if(!ok && !stopped)
+          return true;
+
+        if(stopped)
+          *indet = true;
+      }
+
+      return false;
+    }
+  }
+
+  return false;
+}
+
+static void collect_conjunction_atoms(ast_t* type, bool is_r_side,
+  bool from_r_tp, conj_atom_vec_t* atoms, ast_vec_t* owned,
+  const alias_visit_t* visit, const alias_visit_t* tp_visit)
+{
+  if(type == NULL)
+    return;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if((def != NULL) && !alias_visit_has(visit, def))
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded != NULL)
+      {
+        ast_vec_push(owned, unfolded);
+        alias_visit_t next = { def, visit };
+        collect_conjunction_atoms(unfolded, is_r_side, from_r_tp, atoms, owned,
+          &next, tp_visit);
+        return;
+      }
+    }
+  }
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* root = (def != NULL) ? typeparam_root(def) : NULL;
+
+    if((root != NULL) && !alias_visit_has(tp_visit, root))
+    {
+      bool u_owned = false;
+      ast_t* upper = extract_constraint_upper(type, &u_owned);
+
+      if((upper != NULL) && (upper != type))
+      {
+        if(u_owned)
+          ast_vec_push(owned, upper);
+
+        alias_visit_t next_tp = { root, tp_visit };
+        collect_conjunction_atoms(upper, is_r_side, from_r_tp || is_r_side,
+          atoms, owned, visit, &next_tp);
+        return;
+      }
+    }
+  }
+
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+      collect_conjunction_atoms(child, is_r_side, from_r_tp, atoms, owned,
+        visit, tp_visit);
+
+    return;
+  }
+
+  conj_atom_vec_push(atoms, type, from_r_tp);
+}
+
+static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
+  bool b_from_r_tp, refute_cap_t cap_mode, bool* indet,
+  const alias_visit_t* visit, const refute_cycle_t* cycles, pass_opt_t* opt)
+{
+  if((a == NULL) && (b == NULL))
+    return false;
+
+  if((a != NULL) && (ast_id(a) == TK_TYPEALIASREF))
+  {
+    ast_t* def = (ast_t*)ast_data(a);
+
+    if((def != NULL) && !alias_visit_has(visit, def))
+    {
+      ast_t* unfolded = typealias_unfold(a);
+
+      if(unfolded != NULL)
+      {
+        alias_visit_t next = { def, visit };
+        bool res = conjunction_unsatisfiable(unfolded, a_from_r_tp, b,
+          b_from_r_tp, cap_mode, indet, &next, cycles, opt);
+        ast_free_unattached(unfolded);
+        return res;
+      }
+    }
+  }
+
+  if((b != NULL) && (ast_id(b) == TK_TYPEALIASREF))
+  {
+    ast_t* def = (ast_t*)ast_data(b);
+
+    if((def != NULL) && !alias_visit_has(visit, def))
+    {
+      ast_t* unfolded = typealias_unfold(b);
+
+      if(unfolded != NULL)
+      {
+        alias_visit_t next = { def, visit };
+        bool res = conjunction_unsatisfiable(a, a_from_r_tp, unfolded,
+          b_from_r_tp, cap_mode, indet, &next, cycles, opt);
+        ast_free_unattached(unfolded);
+        return res;
+      }
+    }
+  }
+
+  if((a != NULL) && (ast_id(a) == TK_UNIONTYPE))
+  {
+    bool all_unsat = true;
+    bool any_indet = false;
+    bool any_definite_sat = false;
+
+    for(ast_t* child = ast_child(a); child != NULL; child = ast_sibling(child))
+    {
+      bool child_indet = false;
+
+      if(!conjunction_unsatisfiable(child, a_from_r_tp, b, b_from_r_tp,
+        cap_mode, &child_indet, visit, cycles, opt))
+      {
+        all_unsat = false;
+
+        if(child_indet)
+          any_indet = true;
+        else
+          any_definite_sat = true;
+      }
+    }
+
+    if(!all_unsat && any_indet && !any_definite_sat)
+      *indet = true;
+
+    return all_unsat;
+  }
+
+  if((b != NULL) && (ast_id(b) == TK_UNIONTYPE))
+  {
+    bool all_unsat = true;
+    bool any_indet = false;
+    bool any_definite_sat = false;
+
+    for(ast_t* child = ast_child(b); child != NULL; child = ast_sibling(child))
+    {
+      bool child_indet = false;
+
+      if(!conjunction_unsatisfiable(a, a_from_r_tp, child, b_from_r_tp,
+        cap_mode, &child_indet, visit, cycles, opt))
+      {
+        all_unsat = false;
+
+        if(child_indet)
+          any_indet = true;
+        else
+          any_definite_sat = true;
+      }
+    }
+
+    if(!all_unsat && any_indet && !any_definite_sat)
+      *indet = true;
+
+    return all_unsat;
+  }
+
+  conj_atom_vec_t atoms;
+  ast_vec_t owned;
+  conj_atom_vec_init(&atoms);
+  ast_vec_init(&owned);
+
+  collect_conjunction_atoms(a, false, a_from_r_tp, &atoms, &owned, visit, NULL);
+  collect_conjunction_atoms(b, true, b_from_r_tp, &atoms, &owned, visit, NULL);
+
+  bool unsat = false;
+
+  for(size_t i = 0; !unsat && (i < atoms.count); i++)
+  {
+    if(ast_id(atoms.items[i].type) == TK_UNIONTYPE)
+    {
+      bool all_u = true;
+      bool any_i = false;
+      bool any_definite_sat = false;
+
+      for(ast_t* member = ast_child(atoms.items[i].type); member != NULL;
+        member = ast_sibling(member))
+      {
+        bool member_unsat = false;
+        bool member_indet = false;
+
+        for(size_t j = 0; !member_unsat && (j < atoms.count); j++)
+        {
+          if(j == i)
+            continue;
+
+          if(conjunction_unsatisfiable(member, atoms.items[i].from_r_tp,
+            atoms.items[j].type, atoms.items[j].from_r_tp, cap_mode,
+            &member_indet, visit, cycles, opt))
+            member_unsat = true;
+        }
+
+        if(!member_unsat)
+        {
+          all_u = false;
+
+          if(member_indet)
+            any_i = true;
+          else
+            any_definite_sat = true;
+        }
+      }
+
+      if(all_u)
+        unsat = true;
+      else if(any_i && !any_definite_sat)
+        *indet = true;
+    }
+  }
+
+  for(size_t i = 0; !unsat && (i < atoms.count); i++)
+  {
+    if(ast_id(atoms.items[i].type) == TK_UNIONTYPE)
+      continue;
+
+    for(size_t j = i + 1; !unsat && (j < atoms.count); j++)
+    {
+      if(ast_id(atoms.items[j].type) == TK_UNIONTYPE)
+        continue;
+
+      if(atom_pair_unsatisfiable(atoms.items[i].type, atoms.items[i].from_r_tp,
+        atoms.items[j].type, atoms.items[j].from_r_tp, cap_mode, indet, visit,
+        cycles, opt))
+        unsat = true;
+    }
+  }
+
+  for(size_t i = 0; i < owned.count; i++)
+    ast_free_unattached(owned.items[i]);
+
+  conj_atom_vec_free(&atoms);
+  ast_vec_free(&owned);
+  return unsat;
+}
+
+static ast_t* extract_constraint_upper(ast_t* type, bool* owned)
+{
+  *owned = false;
+
+  if(type == NULL)
+    return NULL;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    *owned = true;
+    ast_t* upper = typeparam_upper(type);
+
+    // An aliased type parameter `B!` whose constraint permits iso or trn can
+    // be instantiated with an ephemeral value (`(iso^)! = iso`, `(trn^)! =
+    // trn`), whereas `typeparam_upper(B!)` produces a nominal carrying `!`
+    // that aliases iso->tag and trn->box. Union with the unaliased upper bound
+    // so both ephemeral and non-ephemeral instantiations remain represented.
+    if((upper != NULL) && (type_eph(type) == TK_ALIASED) &&
+      (cap_has_iso_or_trn(type_start_cap(type)) ||
+        cap_has_iso_or_trn(type_cap(type))))
+    {
+      ast_t* unaliased = ast_dup(type);
+      type_set_eph(unaliased, TK_NONE);
+      ast_t* upper_unaliased = typeparam_upper(unaliased);
+      ast_free_unattached(unaliased);
+
+      if(upper_unaliased != NULL)
+      {
+        ast_t* both = ast_from(type, TK_UNIONTYPE);
+        ast_append(both, upper);
+        ast_append(both, upper_unaliased);
+        return both;
+      }
+    }
+
+    return upper;
+  }
+
+  return type;
+}
+
+static bool refute_by_conjunction(ast_t* l, ast_t* r, refute_cap_t cap_mode,
+  bool* indet, const refute_cycle_t* cycles, pass_opt_t* opt)
+{
+  bool l_owned = false;
+  ast_t* l_upper = extract_constraint_upper(l, &l_owned);
+
+  bool unsat = conjunction_unsatisfiable(l_upper, false, r, false, cap_mode,
+    indet, NULL, cycles, opt);
+
+  if(l_owned)
+    ast_free_unattached(l_upper);
+
+  return unsat;
+}
+
+static bool bare_lambda_refute(ast_t* l, ast_t* l_def, ast_t* r, ast_t* r_def,
+  bool* indet, const refute_cycle_t* cycles, pass_opt_t* opt)
+{
+  if((ast_id(l_def) != TK_INTERFACE) || (ast_id(r_def) != TK_INTERFACE))
+    return false;
+
+  const char* apply_name = stringtab(opt->strtab, "apply");
+  ast_t* l_apply = ast_get(l_def, apply_name, NULL);
+  ast_t* r_apply = ast_get(r_def, apply_name, NULL);
+
+  if((l_apply == NULL) || (r_apply == NULL) ||
+    (ast_id(l_apply) != TK_FUN) || (ast_id(r_apply) != TK_FUN))
+    return false;
+
+  ast_t* l_reified = NULL;
+  ast_t* r_reified = NULL;
+  ast_t* l_typeargs = ast_childidx(l, 2);
+  ast_t* r_typeargs = ast_childidx(r, 2);
+
+  if(ast_childcount(l_typeargs) > 0)
+  {
+    l_reified = reify(l_apply, ast_childidx(l_def, 1), l_typeargs, NULL, true);
+
+    if(l_reified == NULL)
+      return false;
+
+    l_apply = l_reified;
+  }
+
+  if(ast_childcount(r_typeargs) > 0)
+  {
+    r_reified = reify(r_apply, ast_childidx(r_def, 1), r_typeargs, NULL, true);
+
+    if(r_reified == NULL)
+    {
+      ast_free_unattached(l_reified);
+      return false;
+    }
+
+    r_apply = r_reified;
+  }
+
+  bool refuted = false;
+  ast_t* l_params = ast_childidx(l_apply, 3);
+  ast_t* r_params = ast_childidx(r_apply, 3);
+  ast_t* l_res = ast_childidx(l_apply, 4);
+  ast_t* r_res = ast_childidx(r_apply, 4);
+  ast_t* l_err = ast_childidx(l_apply, 6);
+  ast_t* r_err = ast_childidx(r_apply, 6);
+
+  if((ast_childcount(l_params) != ast_childcount(r_params)) ||
+    ((ast_id(l_err) == TK_QUESTION) && (ast_id(r_err) != TK_QUESTION)))
+  {
+    refuted = true;
+  } else {
+    ast_t* lp = ast_child(l_params);
+    ast_t* rp = ast_child(r_params);
+
+    while(!refuted && (lp != NULL) && (rp != NULL))
+    {
+      ast_t* lpt = consume_type(ast_childidx(lp, 1), TK_NONE, false, NULL, opt);
+      ast_t* rpt = consume_type(ast_childidx(rp, 1), TK_NONE, false, NULL, opt);
+
+      if((lpt != NULL) && (rpt != NULL) &&
+        guard_refute(rpt, lpt, REFUTE_CAP_SUB, indet, cycles, opt))
+        refuted = true;
+
+      ast_free_unattached(lpt);
+      ast_free_unattached(rpt);
+      lp = ast_sibling(lp);
+      rp = ast_sibling(rp);
+    }
+
+    if(!refuted && guard_refute(l_res, r_res, REFUTE_CAP_SUB, indet, cycles,
+      opt))
+      refuted = true;
+  }
+
+  ast_free_unattached(l_reified);
+  ast_free_unattached(r_reified);
+  return refuted;
+}
+
+// Constructive refutation (see "Pony evaluates `iftype` clauses using
+// four-valued evaluation and constructive refutation" in
+// design/PONY_LANGUAGE_DESIGN.md). Returns true only when no instantiation
+// can satisfy `l <: r` under `cap_mode`.
+static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
+  bool* indet, const refute_cycle_t* cycles, pass_opt_t* opt)
+{
+  if((l == NULL) || (r == NULL))
+    return false;
+
+  if(refute_cycle_has(cycles, l, r, cap_mode))
+    return false;
+
+  refute_cycle_t next_cycle = { l, r, cap_mode, cycles };
+
+  if(ast_id(l) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(l);
+
+    if(unfolded != NULL)
+    {
+      bool res = guard_refute(unfolded, r, cap_mode, indet, &next_cycle, opt);
+      ast_free_unattached(unfolded);
+      return res;
+    }
+
+    return false;
+  }
+
+  if(ast_id(r) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(r);
+
+    if(unfolded != NULL)
+    {
+      bool res = guard_refute(l, unfolded, cap_mode, indet, &next_cycle, opt);
+      ast_free_unattached(unfolded);
+      return res;
+    }
+
+    return false;
+  }
+
+  if(ast_id(l) == TK_ARROW)
+  {
+    AST_GET_CHILDREN(l, l_left, l_right);
+
+    if((ast_id(l_right) == TK_TUPLETYPE) ||
+      (ast_id(l_right) == TK_UNIONTYPE) ||
+      (ast_id(l_right) == TK_ISECTTYPE))
+    {
+      ast_t* dist = viewpoint_type_arrow(l_left, l_right,
+        ast_checkflag(l, AST_FLAG_ARROW_EPH_VAL), opt);
+
+      if(dist != NULL)
+      {
+        bool res = guard_refute(dist, r, cap_mode, indet, &next_cycle, opt);
+        ast_free_unattached(dist);
+        return res;
+      }
+    }
+  }
+
+  if(ast_id(r) == TK_ARROW)
+  {
+    AST_GET_CHILDREN(r, r_left, r_right);
+
+    if((ast_id(r_right) == TK_TUPLETYPE) ||
+      (ast_id(r_right) == TK_UNIONTYPE) ||
+      (ast_id(r_right) == TK_ISECTTYPE))
+    {
+      ast_t* dist = viewpoint_type_arrow(r_left, r_right,
+        ast_checkflag(r, AST_FLAG_ARROW_EPH_VAL), opt);
+
+      if(dist != NULL)
+      {
+        bool res = guard_refute(l, dist, cap_mode, indet, &next_cycle, opt);
+        ast_free_unattached(dist);
+        return res;
+      }
+    }
+  }
+
+  if(is_type_closed(l, opt) && is_type_closed(r, opt))
+  {
+    bool stopped = false;
+    bool ok = (cap_mode == REFUTE_CAP_SUB) ?
+      is_subtype_noting_guard(l, r, &stopped, opt) :
+      is_subtype_constraint_noting_guard(l, r, &stopped, opt);
+
+    if(!ok && !stopped)
+      return true;
+
+    if(stopped)
+      *indet = true;
+
+    return false;
+  }
+
+  if(ast_id(l) == TK_UNIONTYPE)
+  {
+    for(ast_t* child = ast_child(l); child != NULL; child = ast_sibling(child))
+    {
+      if(guard_refute(child, r, cap_mode, indet, &next_cycle, opt))
+        return true;
+    }
+
+    return false;
+  }
+
+  if(ast_id(r) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(r); child != NULL; child = ast_sibling(child))
+    {
+      if(guard_refute(l, child, cap_mode, indet, &next_cycle, opt))
+        return true;
+    }
+
+    return refute_by_conjunction(l, r, cap_mode, indet, &next_cycle, opt);
+  }
+
+  ast_t* l_base = l;
+
+  while(ast_id(l_base) == TK_ARROW)
+    l_base = ast_childidx(l_base, 1);
+
+  ast_t* r_base = r;
+
+  while(ast_id(r_base) == TK_ARROW)
+    r_base = ast_childidx(r_base, 1);
+
+  // Union on R runs before capability and bare checks so each branch keeps its
+  // own exceptions (such as bare <: Pointer[open]). Skip when L can
+  // instantiate to a union or intersection.
+  if(ast_id(r) == TK_UNIONTYPE)
+  {
+    if((ast_id(l_base) != TK_TYPEPARAMREF) && (ast_id(l_base) != TK_ISECTTYPE))
+    {
+      bool all_refuted = true;
+      bool any_indet = false;
+      bool any_definite_false = false;
+
+      for(ast_t* child = ast_child(r); child != NULL;
+        child = ast_sibling(child))
+      {
+        bool child_indet = false;
+
+        if(!guard_refute(l, child, cap_mode, &child_indet, &next_cycle, opt))
+        {
+          all_refuted = false;
+
+          if(child_indet)
+            any_indet = true;
+          else
+            any_definite_false = true;
+        }
+      }
+
+      if(all_refuted)
+        return true;
+
+      if(any_indet && !any_definite_false)
+        *indet = true;
+
+      return false;
+    }
+
+    return refute_by_conjunction(l, r, cap_mode, indet, &next_cycle, opt);
+  }
+
+  // An intersection subtypes a tuple, concrete nominal, or trait only when
+  // at least one intersection member individually subtypes it.
+  if(ast_id(l) == TK_ISECTTYPE)
+  {
+    bool per_member_only = (ast_id(r) == TK_TUPLETYPE);
+
+    if(!per_member_only && (ast_id(r_base) == TK_NOMINAL))
+    {
+      ast_t* r_def = (ast_t*)ast_data(r_base);
+
+      if((r_def != NULL) && (is_concrete_nominal_def(r_def) ||
+        (ast_id(r_def) == TK_TRAIT)))
+        per_member_only = true;
+    }
+
+    if(per_member_only)
+    {
+      bool all_refuted = true;
+      bool any_indet = false;
+      bool any_definite_false = false;
+
+      for(ast_t* child = ast_child(l); child != NULL;
+        child = ast_sibling(child))
+      {
+        bool child_indet = false;
+
+        if(!guard_refute(child, r, cap_mode, &child_indet, &next_cycle, opt))
+        {
+          all_refuted = false;
+
+          if(child_indet)
+            any_indet = true;
+          else
+            any_definite_false = true;
+        }
+      }
+
+      if(all_refuted)
+        return true;
+
+      if(any_indet && !any_definite_false)
+        *indet = true;
+    }
+  }
+
+  // Tuples run before bare checks because is_bare recurses into tuple
+  // elements.
+  if((ast_id(l) == TK_TUPLETYPE) || (ast_id(r) == TK_TUPLETYPE))
+  {
+    if((ast_id(l) == TK_TUPLETYPE) && (ast_id(r) == TK_TUPLETYPE))
+    {
+      if(ast_childcount(l) != ast_childcount(r))
+        return true;
+
+      ast_t* lc = ast_child(l);
+      ast_t* rc = ast_child(r);
+
+      while((lc != NULL) && (rc != NULL))
+      {
+        if(guard_refute(lc, rc, cap_mode, indet, &next_cycle, opt))
+          return true;
+
+        lc = ast_sibling(lc);
+        rc = ast_sibling(rc);
+      }
+
+      return false;
+    }
+
+    if(ast_id(l) == TK_TUPLETYPE)
+    {
+      if(ast_id(r_base) == TK_NOMINAL)
+      {
+        top_type_status_t top = is_top_type_emptiness(r_base, true, opt);
+
+        if(top == TOP_TYPE_YES)
+        {
+          for(ast_t* lc = ast_child(l); lc != NULL; lc = ast_sibling(lc))
+          {
+            if(guard_refute(lc, r, cap_mode, indet, &next_cycle, opt))
+              return true;
+          }
+
+          return false;
+        }
+
+        if(top == TOP_TYPE_INDET)
+        {
+          *indet = true;
+          return false;
+        }
+
+        if(top == TOP_TYPE_MAYBE)
+          return false;
+
+        return true;
+      }
+    }
+    else if(ast_id(l_base) == TK_NOMINAL)
+    {
+      return true;
+    }
+
+    return refute_by_conjunction(l, r, cap_mode, indet, &next_cycle, opt);
+  }
+
+  if(guard_caps_incompatible(l, r, cap_mode, opt))
+    return true;
+
+  if(refute_by_conjunction(l, r, cap_mode, indet, &next_cycle, opt))
+    return true;
+
+  if((ast_id(l_base) == TK_NOMINAL) && (ast_id(r_base) == TK_NOMINAL))
+  {
+    bool l_bare = is_bare(l_base, opt);
+    bool r_bare = is_bare(r_base, opt);
+
+    if(l_bare != r_bare)
+    {
+      if(l_bare && is_pointer_none_or_open(r_base, opt))
+        return false;
+
+      return true;
+    }
+
+    ast_t* l_def = (ast_t*)ast_data(l_base);
+    ast_t* r_def = (ast_t*)ast_data(r_base);
+
+    if((l_def == NULL) || (r_def == NULL))
+      return false;
+
+    if(l_bare && r_bare &&
+      bare_lambda_refute(l_base, l_def, r_base, r_def, indet, &next_cycle, opt))
+      return true;
+
+    bool l_conc = is_concrete_nominal_def(l_def);
+    bool r_conc = is_concrete_nominal_def(r_def);
+
+    if(!l_conc && r_conc)
+      return true;
+
+    if((ast_id(l_def) == TK_INTERFACE) && (ast_id(r_def) == TK_TRAIT))
+      return true;
+
+    if(l_conc && r_conc)
+    {
+      if(l_def != r_def)
+      {
+        if(l_bare && is_pointer_none_or_open(r_base, opt))
+          return false;
+
+        return true;
+      }
+
+      // Same concrete definition: type arguments are invariant
+      // (REFUTE_CAP_SUB in both directions).
+      ast_t* la = ast_child(ast_childidx(l_base, 2));
+      ast_t* ra = ast_child(ast_childidx(r_base, 2));
+
+      while((la != NULL) && (ra != NULL))
+      {
+        if(guard_refute(la, ra, REFUTE_CAP_SUB, indet, &next_cycle, opt) ||
+          guard_refute(ra, la, REFUTE_CAP_SUB, indet, &next_cycle, opt))
+          return true;
+
+        la = ast_sibling(la);
+        ra = ast_sibling(ra);
+      }
+
+      return false;
+    }
+
+    if(l_conc && (ast_id(r_def) == TK_TRAIT))
+    {
+      if((ast_id(l_def) == TK_STRUCT) || !entity_provides_def(l_def, r_def))
+        return true;
+    }
+
+    if(l_conc && (ast_id(r_def) == TK_INTERFACE))
+    {
+      if((ast_id(l_def) == TK_STRUCT) ||
+        ast_has_annotation(l_def, "nosupertype", opt->strtab))
+        return true;
+    }
+  }
+
+  return false;
+}
+
+static iftype_eval_t guard_eval_flat_types(ast_t* l, ast_t* r,
+  pass_opt_t* opt);
+
+static ast_t* guard_flat_copy(ast_t* type);
+
+// Evaluate `l <: r`. The two types have no narrowings of the guard's own
+// method.
+static iftype_eval_t guard_eval_types(ast_t* l, ast_t* r, pass_opt_t* opt)
+{
+  ast_t* flat_l = guard_flat_copy(l);
+  ast_t* flat_r = guard_flat_copy(r);
+  iftype_eval_t res = guard_eval_flat_types(flat_l, flat_r, opt);
+  ast_free_unattached(flat_l);
+  ast_free_unattached(flat_r);
+  return res;
+}
+
+// guard_eval_types, for types that guard_flat_copy made.
+static iftype_eval_t guard_eval_flat_types(ast_t* l, ast_t* r,
+  pass_opt_t* opt)
+{
+  // Temporary gate while #7705 and #6895 remain open: return
+  // IFTYPE_INDETERMINATE when `l` has an unsatisfiable intersection, which
+  // constructive refutation treats as uninhabited.
+  if(guard_type_has_unsatisfiable_isect(l, NULL, opt))
+    return IFTYPE_INDETERMINATE;
+
+  bool closed = is_type_closed(l, opt) && is_type_closed(r, opt);
+  bool prov_indet = false;
+
+  if(guard_provable(l, r, &prov_indet, opt))
+    return IFTYPE_TRUE;
+
+  if(closed)
+    return prov_indet ? IFTYPE_INDETERMINATE : IFTYPE_FALSE;
+
+  bool ref_indet = false;
+
+  if(guard_refute(l, r, REFUTE_CAP_CONSTRAINT, &ref_indet, NULL, opt))
+    return IFTYPE_FALSE;
+
+  return (prov_indet || ref_indet) ? IFTYPE_INDETERMINATE : IFTYPE_UNDECIDED;
+}
+
+// The clauses that one written clause `L <: R` splits into. All of them must
+// hold for the written clause to hold.
+typedef struct guard_parts_t
+{
+  ast_vec_t subs;
+  ast_vec_t sups;
+
+  // Splitting stopped early, so the parts say less than the written clause.
+  bool cut_off;
+} guard_parts_t;
+
+// The most parts that one guard splits into.
+#define GUARD_PARTS_LIMIT 256
+
+static bool subj_open_alias_can_unfold(ast_t* alias);
+
+// Split `l <: r` into clauses that must all hold: a union on the left gives a
+// clause for each member, an intersection on the right likewise, two tuples
+// with the same number of elements give a clause for each element, and a
+// tuple against an interface that every type provides gives a clause for
+// each element. So `(M, N) <: (U8, U16)` is `M <: U8 and N <: U16`. A union on
+// the right isn't split: one member is enough there. A clause under `!`, `^`
+// or a viewpoint, and a type parameter that stands for a tuple, aren't split
+// either: such a clause is evaluated whole. Takes ownership of `l` and `r`.
+static void guard_split_clause(ast_t* l, ast_t* r, guard_parts_t* parts,
+  pass_opt_t* opt)
+{
+  if(parts->subs.count >= GUARD_PARTS_LIMIT)
+  {
+    parts->cut_off = true;
+  } else {
+    for(int side = 0; side < 2; side++)
+    {
+      ast_t* alias = (side == 0) ? l : r;
+
+      // A recursive alias names itself only inside a named type's type
+      // arguments, which aren't split, so this ends.
+      if((ast_id(alias) != TK_TYPEALIASREF) ||
+        !subj_open_alias_can_unfold(alias))
+        continue;
+
+      ast_t* unfolded = typealias_unfold(alias);
+
+      if(unfolded == NULL)
+        continue;
+
+      ast_free_unattached(alias);
+      guard_split_clause((side == 0) ? unfolded : l,
+        (side == 0) ? r : unfolded, parts, opt);
+      return;
+    }
+
+    bool each_l = false;
+    bool each_r = false;
+    bool pairwise = false;
+
+    if(ast_id(l) == TK_UNIONTYPE)
+    {
+      each_l = true;
+    } else if(ast_id(r) == TK_ISECTTYPE) {
+      each_r = true;
+    } else if(ast_id(l) == TK_TUPLETYPE) {
+      if((ast_id(r) == TK_TUPLETYPE) &&
+        (ast_childcount(l) == ast_childcount(r)))
+        pairwise = true;
+      else if((ast_id(r) == TK_NOMINAL) &&
+        (is_top_type_emptiness(r, true, opt) == TOP_TYPE_YES))
+        each_l = true;
+    }
+
+    if(pairwise)
+    {
+      ast_t* rc = ast_child(r);
+
+      for(ast_t* lc = ast_child(l); lc != NULL; lc = ast_sibling(lc))
+      {
+        guard_split_clause(ast_dup(lc), ast_dup(rc), parts, opt);
+        rc = ast_sibling(rc);
+      }
+    } else if(each_l) {
+      for(ast_t* lc = ast_child(l); lc != NULL; lc = ast_sibling(lc))
+        guard_split_clause(ast_dup(lc), ast_dup(r), parts, opt);
+    } else if(each_r) {
+      for(ast_t* rc = ast_child(r); rc != NULL; rc = ast_sibling(rc))
+        guard_split_clause(ast_dup(l), ast_dup(rc), parts, opt);
+    }
+
+    if(pairwise || each_l || each_r)
+    {
+      ast_free_unattached(l);
+      ast_free_unattached(r);
+      return;
+    }
+  }
+
+  ast_vec_push(&parts->subs, l);
+  ast_vec_push(&parts->sups, r);
+}
+
+static void guard_parts_init(guard_parts_t* parts)
+{
+  ast_vec_init(&parts->subs);
+  ast_vec_init(&parts->sups);
+  parts->cut_off = false;
+}
+
+static void guard_parts_free(guard_parts_t* parts)
+{
+  for(size_t i = 0; i < parts->subs.count; i++)
+  {
+    ast_free_unattached(parts->subs.items[i]);
+    ast_free_unattached(parts->sups.items[i]);
+  }
+
+  ast_vec_free(&parts->subs);
+  ast_vec_free(&parts->sups);
+}
+
+// Add the parts of the written clause `clause` to `parts`.
+static void guard_clause_parts_rebound(ast_t* clause, ast_t* narrowing_owner,
+  ast_t* src_tps, ast_t* dst_tps, guard_parts_t* parts, pass_opt_t* opt)
+{
+  pony_assert(ast_id(clause) == TK_IFTYPEGUARD);
+  AST_GET_CHILDREN(clause, sub, super);
+
+  ast_t* l = ast_dup(sub);
+  ast_t* r = ast_dup(super);
+
+  if(narrowing_owner != NULL)
+  {
+    guard_strip_method_narrowings(l, narrowing_owner);
+    guard_strip_method_narrowings(r, narrowing_owner);
+  }
+
+  if((src_tps != NULL) && (dst_tps != NULL))
+  {
+    guard_rebind_method_typeparams(l, src_tps, dst_tps);
+    guard_rebind_method_typeparams(r, src_tps, dst_tps);
+  }
+
+  guard_split_clause(l, r, parts, opt);
+}
+
+static void guard_clause_parts(ast_t* clause, ast_t* narrowing_owner,
+  guard_parts_t* parts, pass_opt_t* opt)
+{
+  guard_clause_parts_rebound(clause, narrowing_owner, NULL, NULL, parts, opt);
+}
+
+static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
+  size_t count, pass_opt_t* opt);
+
+// Evaluate the parts, which must all hold. They are those of one written
+// clause, or of all the clauses of an `and` guard. Parts that can each hold
+// are also checked together: `A <: U8` and `A <: String` can't both hold.
+static iftype_eval_t guard_eval_parts(guard_parts_t* parts, pass_opt_t* opt)
+{
+  bool any_indet = parts->cut_off;
+  bool any_undec = false;
+  ast_vec_t subs;
+  ast_vec_t sups;
+  ast_vec_init(&subs);
+  ast_vec_init(&sups);
+  iftype_eval_t res = IFTYPE_TRUE;
+
+  for(size_t i = 0; (i < parts->subs.count) && (res != IFTYPE_FALSE); i++)
+  {
+    iftype_eval_t e = guard_eval_types(parts->subs.items[i],
+      parts->sups.items[i], opt);
+
+    if(e == IFTYPE_FALSE)
+      res = IFTYPE_FALSE;
+    else if(e == IFTYPE_INDETERMINATE)
+      any_indet = true;
+    else if(e == IFTYPE_UNDECIDED)
+      any_undec = true;
+
+    if(e != IFTYPE_TRUE)
+    {
+      ast_vec_push(&subs, parts->subs.items[i]);
+      ast_vec_push(&sups, parts->sups.items[i]);
+    }
+  }
+
+  if((res != IFTYPE_FALSE) && (subs.count > 1))
+  {
+    guard_rel_t unsat = guard_parts_unsatisfiable(subs.items, sups.items,
+      subs.count, opt);
+
+    if(unsat == GUARD_REL_YES)
+      res = IFTYPE_FALSE;
+    else if(unsat == GUARD_REL_INDETERMINATE)
+      any_indet = true;
+  }
+
+  ast_vec_free(&subs);
+  ast_vec_free(&sups);
+
+  if(res == IFTYPE_FALSE)
+    return res;
+
+  if(any_indet)
+    return IFTYPE_INDETERMINATE;
+
+  return any_undec ? IFTYPE_UNDECIDED : IFTYPE_TRUE;
+}
+
+static iftype_eval_t guard_eval_single(ast_t* clause, ast_t* narrowing_owner,
+  pass_opt_t* opt)
+{
+  guard_parts_t parts;
+  guard_parts_init(&parts);
+  guard_clause_parts(clause, narrowing_owner, &parts, opt);
+  iftype_eval_t res = guard_eval_parts(&parts, opt);
+  guard_parts_free(&parts);
+  return res;
+}
+
+// Record what the evaluation of a whole `and` guard adds to the results of its
+// clauses: clauses that can each hold may not be able to hold together.
+static void note_joint_eval(iftype_eval_t together, bool* any_false,
+  bool* any_indet)
+{
+  if(together == IFTYPE_FALSE)
+    *any_false = true;
+  else if(together == IFTYPE_INDETERMINATE)
+    *any_indet = true;
+}
+
+static iftype_eval_t combine_compound_eval(token_id gid, bool any_true,
+  bool any_false, bool any_indet, bool any_undec)
+{
+  if(gid == TK_IFTYPEGUARD_AND)
+  {
+    if(any_false)
+      return IFTYPE_FALSE;
+
+    if(any_indet)
+      return IFTYPE_INDETERMINATE;
+
+    return any_undec ? IFTYPE_UNDECIDED : IFTYPE_TRUE;
+  }
+
+  pony_assert(gid == TK_IFTYPEGUARD_OR);
+
+  if(any_true)
+    return IFTYPE_TRUE;
+
+  if(any_indet)
+    return IFTYPE_INDETERMINATE;
+
+  return any_undec ? IFTYPE_UNDECIDED : IFTYPE_FALSE;
+}
+
+static iftype_eval_t guard_eval_inner(ast_t* guard, ast_t* narrowing_owner,
+  pass_opt_t* opt)
+{
+  if((guard == NULL) || (ast_id(guard) == TK_NONE))
+    return IFTYPE_TRUE;
+
+  token_id gid = ast_id(guard);
+
+  if(gid == TK_IFTYPEGUARD)
+    return guard_eval_single(guard, narrowing_owner, opt);
+
+  if(gid == TK_IFTYPEGUARD_AND)
+  {
+    guard_parts_t parts;
+    guard_parts_init(&parts);
+
+    for(ast_t* c = ast_child(guard); c != NULL; c = ast_sibling(c))
+      guard_clause_parts(c, narrowing_owner, &parts, opt);
+
+    iftype_eval_t res = guard_eval_parts(&parts, opt);
+    guard_parts_free(&parts);
+    return res;
+  }
+
+  if(gid == TK_IFTYPEGUARD_OR)
+  {
+    bool any_true = false;
+    bool any_false = false;
+    bool any_indet = false;
+    bool any_undec = false;
+
+    for(ast_t* c = ast_child(guard); c != NULL; c = ast_sibling(c))
+    {
+      iftype_eval_t e = guard_eval_inner(c, narrowing_owner, opt);
+
+      if(e == IFTYPE_TRUE)
+        any_true = true;
+      else if(e == IFTYPE_FALSE)
+        any_false = true;
+      else if(e == IFTYPE_INDETERMINATE)
+        any_indet = true;
+      else if(e == IFTYPE_UNDECIDED)
+        any_undec = true;
+    }
+
+    return combine_compound_eval(gid, any_true, any_false, any_indet,
+      any_undec);
+  }
+
+  pony_assert(0);
+  return IFTYPE_UNDECIDED;
+}
+
+iftype_eval_t guard_eval(ast_t* guard, ast_t* narrowing_owner,
+  pass_opt_t* opt)
+{
+  pony_assert((narrowing_owner == NULL) ||
+    (ast_id(narrowing_owner) == TK_FUN) ||
+    (ast_id(narrowing_owner) == TK_BE) ||
+    (ast_id(narrowing_owner) == TK_NEW));
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
+
+  iftype_eval_t res = guard_eval_inner(guard, narrowing_owner, opt);
+
+  subtype_non_monotone_end(saved_nm);
+  opt->check.comparing_methods = saved_comparing;
+  return res;
+}
+
+static ast_t* find_last_surviving_narrowing(ast_t* surviving_guard,
+  ast_t* root)
+{
+  if((surviving_guard == NULL) || (ast_id(surviving_guard) == TK_NONE))
+    return NULL;
+
+  ast_t* found = NULL;
+
+  if(ast_id(surviving_guard) == TK_IFTYPEGUARD)
+  {
+    ast_t* store = typeparam_narrowing_store(surviving_guard);
+
+    if(store != NULL)
+    {
+      for(ast_t* tp = ast_child(store); tp != NULL; tp = ast_sibling(tp))
+      {
+        if(typeparam_root(tp) == root)
+          found = tp;
+      }
+    }
+
+    return found;
+  }
+
+  for(ast_t* c = ast_child(surviving_guard); c != NULL; c = ast_sibling(c))
+  {
+    ast_t* sub = find_last_surviving_narrowing(c, root);
+
+    if(sub != NULL)
+      found = sub;
+  }
+
+  return found;
+}
+
+static void rewrite_tp_refs_in_tree(ast_t* node, ast_t* old_tp, ast_t* new_tp)
+{
+  if(node == NULL)
+    return;
+
+  if((ast_id(node) == TK_TYPEPARAMREF) && (ast_data(node) == old_tp))
+  {
+    ast_setdata(node, new_tp);
+    typeparam_set_cap(node);
+  }
+  else if((ast_id(node) == TK_REFERENCE) && (ast_data(node) == old_tp))
+  {
+    ast_setdata(node, new_tp);
+  }
+
+  ast_t* type = ast_type(node);
+
+  if((type != NULL) && (type != node))
+    rewrite_tp_refs_in_tree(type, old_tp, new_tp);
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+    rewrite_tp_refs_in_tree(child, old_tp, new_tp);
+}
+
+static void rewrite_removed_guard_store(ast_t* method, ast_t* removed_store,
+  ast_t* surviving_guard, pass_opt_t* opt)
+{
+  if((removed_store == NULL) || (ast_id(removed_store) != TK_TYPEPARAMS))
+    return;
+
+  ast_t* method_tps = ast_childidx(method, 2);
+  symtab_t* symtab = ast_get_symtab(method);
+
+  for(ast_t* tp = ast_child(removed_store); tp != NULL; tp = ast_sibling(tp))
+  {
+    ast_t* root = typeparam_root(tp);
+    ast_t* rep = find_last_surviving_narrowing(surviving_guard, root);
+    bool keep_in_symtab = (rep != NULL);
+
+    if(rep == NULL)
+    {
+      rep = root;
+      keep_in_symtab = is_direct_child_of(rep, method_tps);
+    }
+
+    if(symtab != NULL)
+    {
+      if(keep_in_symtab)
+      {
+        // Collect matching keys first so symtab is not mutated mid-iteration.
+        size_t total = 0;
+        size_t i = HASHMAP_BEGIN;
+        symbol_t* sym;
+
+        while((sym = symtab_next(symtab, &i)) != NULL)
+        {
+          if(sym->def == tp)
+            total++;
+        }
+
+        if(total > 0)
+        {
+          const char* stack_keys[16];
+          const char** keys = (total <= 16) ? stack_keys :
+            (const char**)ponyint_pool_alloc_size(total * sizeof(const char*));
+          size_t key_count = 0;
+          i = HASHMAP_BEGIN;
+
+          while((sym = symtab_next(symtab, &i)) != NULL)
+          {
+            if(sym->def == tp)
+              keys[key_count++] = sym->name;
+          }
+
+          for(size_t k = 0; k < key_count; k++)
+            symtab_replace(symtab, keys[k], rep, opt->strtab);
+
+          if(keys != stack_keys)
+            ponyint_pool_free_size(total * sizeof(const char*), keys);
+        }
+      } else {
+        symtab_remove_def(symtab, tp);
+      }
+    }
+
+    if(ast_type(method) != NULL)
+      rewrite_tp_refs_in_tree(ast_type(method), tp, rep);
+
+    static const size_t child_idxs[5] = { 2, 3, 4, 5, 7 };
+
+    for(size_t ci = 0; ci < 5; ci++)
+    {
+      ast_t* c = ast_childidx(method, child_idxs[ci]);
+
+      if(c != NULL)
+        rewrite_tp_refs_in_tree(c, tp, rep);
+    }
+  }
+}
+
+static void rewrite_all_guard_stores(ast_t* method, ast_t* guard,
+  ast_t* surviving_guard, pass_opt_t* opt)
+{
+  if((guard == NULL) || (ast_id(guard) == TK_NONE))
+    return;
+
+  if(ast_id(guard) == TK_IFTYPEGUARD)
+  {
+    rewrite_removed_guard_store(method, typeparam_narrowing_store(guard),
+      surviving_guard, opt);
+    return;
+  }
+
+  for(ast_t* c = ast_child(guard); c != NULL; c = ast_sibling(c))
+    rewrite_all_guard_stores(method, c, surviving_guard, opt);
+}
+
+void guard_clear_on_method(ast_t* method, pass_opt_t* opt)
+{
+  ast_t* old_guard = ast_childidx(method, 5);
+
+  if((old_guard == NULL) || (ast_id(old_guard) == TK_NONE))
+    return;
+
+  ast_t* none = ast_from(old_guard, TK_NONE);
+  ast_swap(old_guard, none);
+  rewrite_all_guard_stores(method, old_guard, NULL, opt);
+  ast_free_unattached(old_guard);
+}
+
+iftype_eval_t guard_simplify_on_method(ast_t* method, pass_opt_t* opt)
+{
+  ast_t* guard = ast_childidx(method, 5);
+
+  if((guard == NULL) || (ast_id(guard) == TK_NONE))
+    return IFTYPE_TRUE;
+
+  token_id gid = ast_id(guard);
+
+  if(gid == TK_IFTYPEGUARD)
+  {
+    iftype_eval_t overall = guard_eval(guard, method, opt);
+
+    if(overall == IFTYPE_TRUE)
+      guard_clear_on_method(method, opt);
+
+    return overall;
+  }
+
+  pony_assert((gid == TK_IFTYPEGUARD_AND) || (gid == TK_IFTYPEGUARD_OR));
+
+  // Evaluate every clause once before detaching any, so method-owned narrowing
+  // stores remain reachable via parent links during evaluation.
+  size_t n = ast_childcount(guard);
+  iftype_eval_t stack_evals[32];
+  iftype_eval_t* evals = (n <= 32) ? stack_evals :
+    (iftype_eval_t*)ponyint_pool_alloc_size(n * sizeof(iftype_eval_t));
+  ast_t* stack_clauses[32];
+  ast_t** clauses = (n <= 32) ? stack_clauses :
+    (ast_t**)ponyint_pool_alloc_size(n * sizeof(ast_t*));
+
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
+
+  bool any_true = false;
+  bool any_false = false;
+  bool any_indet = false;
+  bool any_undec = false;
+  size_t idx = 0;
+
+  for(ast_t* c = ast_child(guard); c != NULL; c = ast_sibling(c), idx++)
+  {
+    clauses[idx] = c;
+    iftype_eval_t e = guard_eval_inner(c, method, opt);
+    evals[idx] = e;
+
+    if(e == IFTYPE_TRUE)
+      any_true = true;
+    else if(e == IFTYPE_FALSE)
+      any_false = true;
+    else if(e == IFTYPE_INDETERMINATE)
+      any_indet = true;
+    else if(e == IFTYPE_UNDECIDED)
+      any_undec = true;
+  }
+
+  if((gid == TK_IFTYPEGUARD_AND) && !any_false)
+    note_joint_eval(guard_eval_inner(guard, method, opt), &any_false,
+      &any_indet);
+
+  subtype_non_monotone_end(saved_nm);
+  opt->check.comparing_methods = saved_comparing;
+
+  iftype_eval_t overall = combine_compound_eval(gid, any_true, any_false,
+    any_indet, any_undec);
+
+  if(overall == IFTYPE_TRUE)
+  {
+    guard_clear_on_method(method, opt);
+  }
+  else if(overall == IFTYPE_UNDECIDED)
+  {
+    if(gid == TK_IFTYPEGUARD_AND)
+    {
+      for(size_t i = 0; i < n; i++)
+      {
+        if(evals[i] == IFTYPE_TRUE)
+        {
+          ast_t* ph = ast_from(clauses[i], TK_NONE);
+          ast_swap(clauses[i], ph);
+          ast_remove(ph);
+        }
+      }
+
+      for(size_t i = 0; i < n; i++)
+      {
+        if(evals[i] == IFTYPE_TRUE)
+        {
+          rewrite_all_guard_stores(method, clauses[i], guard, opt);
+          ast_free_unattached(clauses[i]);
+        }
+      }
+    } else {
+      ast_t* first_clause = clauses[0];
+      ast_t* moved_store = NULL;
+      bool dropped_any = false;
+
+      for(size_t i = 0; i < n; i++)
+      {
+        if(evals[i] == IFTYPE_FALSE)
+        {
+          dropped_any = true;
+
+          if(clauses[i] == first_clause)
+          {
+            ast_t* store0 = typeparam_narrowing_store(clauses[i]);
+
+            if(store0 != NULL)
+            {
+              ast_swap(store0, ast_from(store0, TK_NONE));
+              moved_store = store0;
+            }
+          }
+
+          ast_remove(clauses[i]);
+        }
+      }
+
+      if(moved_store != NULL)
+      {
+        ast_t* new_first = ast_child(guard);
+        pony_assert(new_first != NULL);
+        ast_t* existing_store = ast_childidx(new_first, 2);
+
+        if(existing_store != NULL)
+        {
+          ast_replace(&existing_store, moved_store);
+        } else {
+          ast_append(new_first, moved_store);
+        }
+      }
+
+      // Rebuild the narrowed typeparam's constraint from only the surviving
+      // OR branches so dropped branches do not widen it.
+      if(dropped_any)
+      {
+        ast_t* first = ast_child(guard);
+        ast_t* store0 = typeparam_narrowing_store(first);
+
+        if(store0 != NULL)
+        {
+          ast_t* union_super = NULL;
+
+          for(ast_t* c = ast_child(guard); c != NULL; c = ast_sibling(c))
+          {
+            ast_t* sup = ast_dup(ast_childidx(c, 1));
+
+            if(union_super == NULL)
+            {
+              union_super = sup;
+            } else {
+              ast_t* u = ast_from(union_super, TK_UNIONTYPE);
+              ast_append(u, union_super);
+              ast_append(u, sup);
+              union_super = u;
+            }
+          }
+
+          if(union_super != NULL)
+          {
+            for(ast_t* narrowed = ast_child(store0); narrowed != NULL;
+              narrowed = ast_sibling(narrowed))
+            {
+              ast_t* new_constraint = ast_dup(union_super);
+              ast_t* parent_tp = typeparam_parent(narrowed);
+
+              if(parent_tp != NULL)
+              {
+                ast_t* parent_c = ast_childidx(parent_tp, 1);
+                bool is_self = (parent_c == NULL) ||
+                  (ast_id(parent_c) == TK_NONE) ||
+                  ((ast_id(parent_c) == TK_TYPEPARAMREF) &&
+                    (ast_data(parent_c) != NULL) &&
+                    (typeparam_root((ast_t*)ast_data(parent_c)) ==
+                      typeparam_root(parent_tp)));
+
+                if(!is_self)
+                {
+                  ast_t* isect = ast_from(new_constraint, TK_ISECTTYPE);
+                  ast_append(isect, ast_dup(parent_c));
+                  ast_append(isect, new_constraint);
+                  new_constraint = isect;
+                }
+              }
+
+              ast_setflag_tree(new_constraint, AST_FLAG_SYNTHESIZED);
+              ast_t* old_constraint = ast_childidx(narrowed, 1);
+              ast_replace(&old_constraint, new_constraint);
+
+              if(ast_type(method) != NULL)
+                rewrite_tp_refs_in_tree(ast_type(method), narrowed, narrowed);
+
+              static const size_t child_idxs[5] = { 2, 3, 4, 5, 7 };
+
+              for(size_t ci = 0; ci < 5; ci++)
+              {
+                ast_t* mc = ast_childidx(method, child_idxs[ci]);
+
+                if(mc != NULL)
+                  rewrite_tp_refs_in_tree(mc, narrowed, narrowed);
+              }
+            }
+
+            ast_free_unattached(union_super);
+          }
+        }
+      }
+    }
+
+    if(ast_childcount(guard) == 1)
+    {
+      ast_t* only = ast_pop(guard);
+      ast_replace(&guard, only);
+    }
+  }
+
+  if(evals != stack_evals)
+    ponyint_pool_free_size(n * sizeof(iftype_eval_t), evals);
+
+  if(clauses != stack_clauses)
+    ponyint_pool_free_size(n * sizeof(ast_t*), clauses);
+
+  return overall;
+}
+
+static ast_t* make_clean_clause_copy(ast_t* clause, ast_t* narrowing_owner,
+  ast_t* src_tps, ast_t* dst_tps)
+{
+  pony_assert(ast_id(clause) == TK_IFTYPEGUARD);
+  AST_GET_CHILDREN(clause, sub, super);
+
+  ast_t* copy = ast_from(clause, TK_IFTYPEGUARD);
+  ast_t* c_sub = ast_dup(sub);
+  ast_t* c_super = ast_dup(super);
+
+  if(narrowing_owner != NULL)
+  {
+    guard_strip_method_narrowings(c_sub, narrowing_owner);
+    guard_strip_method_narrowings(c_super, narrowing_owner);
+  }
+
+  if((src_tps != NULL) && (dst_tps != NULL))
+  {
+    guard_rebind_method_typeparams(c_sub, src_tps, dst_tps);
+    guard_rebind_method_typeparams(c_super, src_tps, dst_tps);
+  }
+
+  ast_append(copy, c_sub);
+  ast_append(copy, c_super);
+  return copy;
+}
+
+static iftype_eval_t eval_clause_for_copy(ast_t* clause,
+  ast_t* narrowing_owner, ast_t* sub_method_tps, ast_t* super_method_tps,
+  bool can_reeval, pass_opt_t* opt)
+{
+  ast_t* test = make_clean_clause_copy(clause, narrowing_owner, sub_method_tps,
+    sub_method_tps);
+  iftype_eval_t e = guard_eval(test, NULL, opt);
+
+  if(can_reeval && ((e == IFTYPE_UNDECIDED) || (e == IFTYPE_INDETERMINATE)))
+  {
+    guard_rebind_method_typeparams(test, sub_method_tps, super_method_tps);
+    e = guard_eval(test, NULL, opt);
+  }
+
+  ast_free_unattached(test);
+  return e;
+}
+
+ast_t* guard_simplify_copy(ast_t* guard, ast_t* narrowing_owner,
+  ast_t* sub_method_tps, ast_t* super_method_tps, iftype_eval_t* out_eval,
+  pass_opt_t* opt)
+{
+  pony_assert((narrowing_owner == NULL) ||
+    (ast_id(narrowing_owner) == TK_FUN) ||
+    (ast_id(narrowing_owner) == TK_BE) ||
+    (ast_id(narrowing_owner) == TK_NEW));
+
+  if((guard == NULL) || (ast_id(guard) == TK_NONE))
+  {
+    *out_eval = IFTYPE_TRUE;
+    return NULL;
+  }
+
+  bool can_reeval = (sub_method_tps != NULL) && (super_method_tps != NULL) &&
+    (ast_childcount(sub_method_tps) == ast_childcount(super_method_tps));
+  ast_t* final_dst_tps = can_reeval ? super_method_tps : sub_method_tps;
+
+  if(ast_id(guard) == TK_IFTYPEGUARD)
+  {
+    iftype_eval_t e = eval_clause_for_copy(guard, narrowing_owner,
+      sub_method_tps, super_method_tps, can_reeval, opt);
+    *out_eval = e;
+
+    if((e == IFTYPE_UNDECIDED) || (e == IFTYPE_TRUE))
+      return make_clean_clause_copy(guard, narrowing_owner, sub_method_tps,
+        final_dst_tps);
+
+    return NULL;
+  }
+
+  token_id gid = ast_id(guard);
+
+  if((gid == TK_IFTYPEGUARD_AND) || (gid == TK_IFTYPEGUARD_OR))
+  {
+    bool any_true = false;
+    bool any_false = false;
+    bool any_indet = false;
+    bool any_undec = false;
+    ast_t* kept = ast_from(guard, gid);
+    ast_t* true_copy = (gid == TK_IFTYPEGUARD_AND) ?
+      ast_from(guard, TK_IFTYPEGUARD_AND) : NULL;
+
+    for(ast_t* c = ast_child(guard); c != NULL; c = ast_sibling(c))
+    {
+      iftype_eval_t e = eval_clause_for_copy(c, narrowing_owner,
+        sub_method_tps, super_method_tps, can_reeval, opt);
+
+      if(e == IFTYPE_TRUE)
+      {
+        if((gid == TK_IFTYPEGUARD_OR) && !any_true)
+          true_copy = make_clean_clause_copy(c, narrowing_owner,
+            sub_method_tps, final_dst_tps);
+
+        any_true = true;
+      }
+      else if(e == IFTYPE_FALSE)
+        any_false = true;
+      else if(e == IFTYPE_INDETERMINATE)
+        any_indet = true;
+      else if(e == IFTYPE_UNDECIDED)
+      {
+        any_undec = true;
+        ast_append(kept, make_clean_clause_copy(c, narrowing_owner,
+          sub_method_tps, final_dst_tps));
+      }
+
+      if((gid == TK_IFTYPEGUARD_AND) && !any_false && !any_indet && !any_undec)
+        ast_append(true_copy, make_clean_clause_copy(c, narrowing_owner,
+          sub_method_tps, final_dst_tps));
+    }
+
+    if((gid == TK_IFTYPEGUARD_AND) && !any_false)
+    {
+      ast_t* whole = ast_from(guard, TK_IFTYPEGUARD_AND);
+
+      for(ast_t* c = ast_child(guard); c != NULL; c = ast_sibling(c))
+        ast_append(whole, make_clean_clause_copy(c, narrowing_owner,
+          sub_method_tps, sub_method_tps));
+
+      iftype_eval_t together = guard_eval(whole, NULL, opt);
+
+      if(can_reeval && ((together == IFTYPE_UNDECIDED) ||
+        (together == IFTYPE_INDETERMINATE)))
+      {
+        guard_rebind_method_typeparams(whole, sub_method_tps,
+          super_method_tps);
+        together = guard_eval(whole, NULL, opt);
+      }
+
+      ast_free_unattached(whole);
+      note_joint_eval(together, &any_false, &any_indet);
+    }
+
+    iftype_eval_t overall = combine_compound_eval(gid, any_true, any_false,
+      any_indet, any_undec);
+    *out_eval = overall;
+
+    if(overall == IFTYPE_UNDECIDED)
+    {
+      ast_free_unattached(true_copy);
+
+      if(ast_childcount(kept) == 1)
+      {
+        ast_t* only = ast_pop(kept);
+        ast_free_unattached(kept);
+        return only;
+      }
+
+      return kept;
+    }
+
+    ast_free_unattached(kept);
+
+    if(overall == IFTYPE_TRUE)
+    {
+      if((gid == TK_IFTYPEGUARD_AND) && (ast_childcount(true_copy) == 1))
+      {
+        ast_t* only = ast_pop(true_copy);
+        ast_free_unattached(true_copy);
+        return only;
+      }
+
+      return true_copy;
+    }
+
+    ast_free_unattached(true_copy);
+    return NULL;
+  }
+
+  pony_assert(0);
+  *out_eval = IFTYPE_INDETERMINATE;
+  return NULL;
+}
+
+static bool is_subj_arrow_left_token(token_id id)
+{
+  switch(id)
+  {
+    case TK_THISTYPE:
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    case TK_CAP_READ:
+    case TK_CAP_SEND:
+    case TK_CAP_SHARE:
+    case TK_CAP_ALIAS:
+    case TK_CAP_ANY:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+static bool subj_same_typeparamref(ast_t* a, ast_t* a_tps, ast_t* b,
+  ast_t* b_tps)
+{
+  if((a_tps == NULL) && (b_tps == NULL))
+  {
+    switch(typeparam_method_refs_compare(a, b))
+    {
+      case TYPEPARAM_MATCH_SAME:
+        return (type_eph(a) == type_eph(b)) && cap_series_equal(a, b);
+
+      case TYPEPARAM_MATCH_DIFFERENT:
+        return false;
+
+      case TYPEPARAM_MATCH_NEITHER_METHOD:
+        break;
+    }
+  }
+
+  ast_t* a_root = typeparam_root((ast_t*)ast_data(a));
+  ast_t* b_root = typeparam_root((ast_t*)ast_data(b));
+  int a_idx = (a_tps != NULL) ? typeparam_root_index(a_tps, a_root) : -1;
+  int b_idx = (b_tps != NULL) ? typeparam_root_index(b_tps, b_root) : -1;
+
+  if((a_idx >= 0) || (b_idx >= 0))
+  {
+    if(a_idx != b_idx)
+      return false;
+
+    return (type_eph(a) == type_eph(b)) && cap_series_equal(a, b);
+  }
+
+  return (a_root != NULL) && (a_root == b_root) &&
+    (type_start_cap(a) == type_start_cap(b)) &&
+    (type_eph(a) == type_eph(b)) && cap_series_equal(a, b);
+}
+
+static bool subj_open_alias_mentions_open_param(ast_t* node, ast_t* typeparams,
+  ast_t* typeargs)
+{
+  if(node == NULL)
+    return false;
+
+  if(ast_id(node) == TK_TYPEPARAMREF)
+  {
+    ast_t* root = typeparam_root((ast_t*)ast_data(node));
+    int idx = typeparam_root_index(typeparams, root);
+
+    if(idx >= 0)
+    {
+      ast_t* arg = ast_childidx(typeargs, (size_t)idx);
+      return (arg != NULL) && type_mentions_typeparam(arg);
+    }
+
+    return false;
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+  {
+    if(subj_open_alias_mentions_open_param(child, typeparams, typeargs))
+      return true;
+  }
+
+  return false;
+}
+
+static bool subj_open_alias_can_unfold_visited(ast_t* alias,
+  bool in_eager_reify, const alias_visit_t* visited);
+
+static bool subj_type_has_blocked_alias(ast_t* node,
+  const alias_visit_t* visited)
+{
+  if(node == NULL)
+    return false;
+
+  if(ast_id(node) == TK_NOMINAL)
+    return false;
+
+  if(ast_id(node) == TK_TYPEALIASREF)
+    return !subj_open_alias_can_unfold_visited(node, true, visited);
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+  {
+    if(subj_type_has_blocked_alias(child, visited))
+      return true;
+  }
+
+  return false;
+}
+
+static bool subj_open_alias_has_param_modifier(ast_t* node, ast_t* typeparams,
+  ast_t* typeargs, bool in_eager_reify, const alias_visit_t* visited)
+{
+  if(node == NULL)
+    return false;
+
+  token_id id = ast_id(node);
+
+  if(id == TK_TYPEPARAMREF)
+  {
+    ast_t* root = typeparam_root((ast_t*)ast_data(node));
+    int idx = typeparam_root_index(typeparams, root);
+
+    if(idx >= 0)
+    {
+      ast_t* arg = ast_childidx(typeargs, (size_t)idx);
+
+      if((arg != NULL) && type_mentions_typeparam(arg))
+      {
+        if(ast_id(ast_childidx(node, 2)) != TK_NONE)
+          return true;
+
+        if(in_eager_reify && subj_type_has_blocked_alias(arg, NULL))
+          return true;
+      }
+    }
+
+    return false;
+  }
+
+  if(id == TK_TYPEALIASREF)
+  {
+    if(subj_open_alias_mentions_open_param(ast_childidx(node, 1), typeparams,
+      typeargs))
+    {
+      if(ast_id(ast_childidx(node, 3)) != TK_NONE)
+        return true;
+
+      if(in_eager_reify)
+      {
+        if(subj_open_alias_has_param_modifier(ast_childidx(node, 1), typeparams,
+          typeargs, true, visited))
+          return true;
+
+        ast_t* r_node = reify(node, typeparams, typeargs, NULL, true);
+
+        if(r_node == NULL)
+          return true;
+
+        bool blocked = (ast_id(r_node) == TK_TYPEALIASREF) &&
+          !subj_open_alias_can_unfold_visited(r_node, true, visited);
+        ast_free_unattached(r_node);
+        return blocked;
+      }
+    }
+  }
+
+  if((id == TK_ARROW) &&
+    subj_open_alias_mentions_open_param(ast_child(node), typeparams, typeargs))
+    return true;
+
+  bool child_eager = (id == TK_NOMINAL) ? false :
+    (in_eager_reify || (id == TK_ARROW) || (id == TK_UNIONTYPE) ||
+      (id == TK_ISECTTYPE));
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+  {
+    if(subj_open_alias_has_param_modifier(child, typeparams, typeargs,
+      child_eager, visited))
+      return true;
+  }
+
+  return false;
+}
+
+static bool subj_open_alias_can_unfold_visited(ast_t* alias,
+  bool in_eager_reify, const alias_visit_t* visited)
+{
+  if(!type_mentions_typeparam(alias))
+    return true;
+
+  if(ast_id(ast_childidx(alias, 3)) != TK_NONE)
+    return false;
+
+  ast_t* def = (ast_t*)ast_data(alias);
+
+  if((def == NULL) || alias_visit_has(visited, def))
+    return false;
+
+  alias_visit_t frame = { def, visited };
+  ast_t* typeparams = ast_childidx(def, 1);
+  ast_t* provides = ast_childidx(def, 3);
+  ast_t* body = (provides != NULL) ? ast_child(provides) : NULL;
+  ast_t* typeargs = ast_childidx(alias, 1);
+
+  if(body == NULL)
+    return false;
+
+  if(ast_id(body) == TK_TYPEALIASREF)
+  {
+    ast_t* body_args = ast_childidx(body, 1);
+
+    if(subj_open_alias_mentions_open_param(body_args, typeparams, typeargs) &&
+      (ast_id(ast_childidx(body, 3)) != TK_NONE))
+      return false;
+
+    if(subj_open_alias_has_param_modifier(body_args, typeparams, typeargs,
+      in_eager_reify, &frame))
+      return false;
+
+    ast_t* next = reify(body, typeparams, typeargs, NULL, true);
+
+    if(next == NULL)
+      return false;
+
+    bool ok = (ast_id(next) == TK_TYPEALIASREF) &&
+      subj_open_alias_can_unfold_visited(next, in_eager_reify, &frame);
+    ast_free_unattached(next);
+    return ok;
+  }
+
+  if(subj_open_alias_has_param_modifier(body, typeparams, typeargs,
+    in_eager_reify, &frame))
+    return false;
+
+  if(ast_id(body) == TK_TYPEPARAMREF)
+  {
+    ast_t* root = typeparam_root((ast_t*)ast_data(body));
+    int idx = typeparam_root_index(typeparams, root);
+
+    if(idx >= 0)
+    {
+      ast_t* arg = ast_childidx(typeargs, (size_t)idx);
+
+      if((arg != NULL) && (ast_id(arg) == TK_TYPEALIASREF))
+        return subj_open_alias_can_unfold_visited(arg, in_eager_reify, NULL);
+    }
+
+    return true;
+  }
+
+  return true;
+}
+
+static bool subj_open_alias_can_unfold(ast_t* alias)
+{
+  return subj_open_alias_can_unfold_visited(alias, false, NULL);
+}
+
+guard_rel_t guard_rel_and(guard_rel_t a, guard_rel_t b)
+{
+  if((a == GUARD_REL_NO) || (b == GUARD_REL_NO))
+    return GUARD_REL_NO;
+
+  if((a == GUARD_REL_INDETERMINATE) || (b == GUARD_REL_INDETERMINATE))
+    return GUARD_REL_INDETERMINATE;
+
+  return GUARD_REL_YES;
+}
+
+guard_rel_t guard_rel_or(guard_rel_t a, guard_rel_t b)
+{
+  if((a == GUARD_REL_YES) || (b == GUARD_REL_YES))
+    return GUARD_REL_YES;
+
+  if((a == GUARD_REL_INDETERMINATE) || (b == GUARD_REL_INDETERMINATE))
+    return GUARD_REL_INDETERMINATE;
+
+  return GUARD_REL_NO;
+}
+
+// Whether `def` is the interface that the sugar pass makes for a lambda type.
+static bool is_lambda_type_def(ast_t* def)
+{
+  return (def != NULL) && (ast_id(def) == TK_INTERFACE) &&
+    (ast_name(ast_child(def))[0] == '$');
+}
+
+// The type parameters of a pair of lambda types that are being compared, and
+// those of the lambda types around them.
+typedef struct guard_binders_t
+{
+  ast_t* a_tps;
+  ast_t* b_tps;
+  const struct guard_binders_t* outer;
+} guard_binders_t;
+
+// A pair of types, at least one of them a type alias, that is being compared.
+typedef struct guard_alias_pair_t
+{
+  ast_t* a;
+  ast_t* b;
+  const guard_binders_t* binders;
+  const struct guard_alias_pair_t* outer;
+} guard_alias_pair_t;
+
+// The most work that one comparison of two guard types for agreement does.
+// Through a lambda type, the type arguments of a recursive alias can grow at
+// each level, so a comparison might not end. The work can also double with
+// each level of aliases.
+#define GUARD_WORK_LIMIT 100000
+
+// A pair of types that don't agree, at least one of them a type alias. Neither
+// names a type parameter of a lambda type around it.
+typedef struct guard_differ_t
+{
+  ast_t* a;
+  ast_t* b;
+  struct guard_differ_t* next;
+} guard_differ_t;
+
+// What one whole comparison shares.
+typedef struct guard_shared_t
+{
+  // The work that is left.
+  size_t work;
+
+  // Only pairs that don't agree are kept, because assuming that another pair
+  // agrees can't make a pair differ. A yes can depend on such an assumption,
+  // and the assumption can turn out to be wrong.
+  guard_differ_t* differ;
+} guard_shared_t;
+
+// What two types are compared under.
+typedef struct guard_agree_t
+{
+  // The type parameters of the methods that the two types are from, or NULL.
+  // They match by position.
+  ast_t* a_tps;
+  ast_t* b_tps;
+
+  const guard_binders_t* binders;
+  const guard_alias_pair_t* aliases;
+
+  guard_shared_t* shared;
+} guard_agree_t;
+
+static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
+  const guard_agree_t* with, pass_opt_t* opt);
+
+// Whether two type parameter references name the same type parameter. One of a
+// lambda type matches only the one at the same position of the lambda type that
+// is compared with it. In a recursive alias, the same type parameter can belong
+// to more than one of the lambda types around the reference. It isn't known
+// which one is meant then, so the result is undecided, unless no pair of lambda
+// types has both at the same position.
+static guard_rel_t guard_typeparamrefs_agree(ast_t* a, ast_t* b,
+  const guard_agree_t* with)
+{
+  ast_t* a_root = typeparam_root((ast_t*)ast_data(a));
+  ast_t* b_root = typeparam_root((ast_t*)ast_data(b));
+
+  size_t a_count = 0;
+  size_t b_count = 0;
+  bool possible = false;
+
+  for(const guard_binders_t* binders = with->binders; binders != NULL;
+    binders = binders->outer)
+  {
+    int a_index = typeparam_root_index(binders->a_tps, a_root);
+    int b_index = typeparam_root_index(binders->b_tps, b_root);
+
+    if(a_index >= 0)
+      a_count++;
+
+    if(b_index >= 0)
+      b_count++;
+
+    if((a_index >= 0) && (a_index == b_index))
+      possible = true;
+  }
+
+  if((a_count == 0) && (b_count == 0))
+    return subj_same_typeparamref(a, with->a_tps, b, with->b_tps) ?
+      GUARD_REL_YES : GUARD_REL_NO;
+
+  if(!possible || (type_eph(a) != type_eph(b)) || !cap_series_equal(a, b))
+    return GUARD_REL_NO;
+
+  return ((a_count > 1) || (b_count > 1)) ?
+    GUARD_REL_INDETERMINATE : GUARD_REL_YES;
+}
+
+// Whether two types are written the same, node for node. Type parameters are
+// compared by guard_typeparamrefs_agree, or if `with` is NULL, by definition.
+static bool guard_same_tree(ast_t* a, ast_t* b, const guard_agree_t* with)
+{
+  if((ast_id(a) != ast_id(b)) || (ast_childcount(a) != ast_childcount(b)))
+    return false;
+
+  switch(ast_id(a))
+  {
+    case TK_TYPEPARAMREF:
+      if(with != NULL)
+        return guard_typeparamrefs_agree(a, b, with) == GUARD_REL_YES;
+
+      return (typeparam_root((ast_t*)ast_data(a)) ==
+          typeparam_root((ast_t*)ast_data(b))) &&
+        (type_cap(a) == type_cap(b)) && (type_eph(a) == type_eph(b)) &&
+        cap_series_equal(a, b);
+
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
+      if(ast_data(a) != ast_data(b))
+        return false;
+      break;
+
+    case TK_ARROW:
+      if(ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) !=
+        ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL))
+        return false;
+      break;
+
+    default: {}
+  }
+
+  ast_t* a_child = ast_child(a);
+  ast_t* b_child = ast_child(b);
+
+  while(a_child != NULL)
+  {
+    if(!guard_same_tree(a_child, b_child, with))
+      return false;
+
+    a_child = ast_sibling(a_child);
+    b_child = ast_sibling(b_child);
+  }
+
+  return true;
+}
+
+// Whether the children of `a` and `b` agree, in order.
+static guard_rel_t guard_children_agree(ast_t* a, ast_t* b,
+  const guard_agree_t* with, pass_opt_t* opt)
+{
+  if(ast_childcount(a) != ast_childcount(b))
+    return GUARD_REL_NO;
+
+  guard_rel_t res = GUARD_REL_YES;
+  ast_t* a_child = ast_child(a);
+  ast_t* b_child = ast_child(b);
+
+  while((a_child != NULL) && (res != GUARD_REL_NO))
+  {
+    res = guard_rel_and(res, guard_types_agree_rec(a_child, b_child, with,
+      opt));
+    a_child = ast_sibling(a_child);
+    b_child = ast_sibling(b_child);
+  }
+
+  return res;
+}
+
+// Use up some of the work that is left. False if there isn't enough.
+static bool guard_spend_work(const guard_agree_t* with, size_t work)
+{
+  guard_shared_t* shared = with->shared;
+
+  if(shared->work < work)
+  {
+    shared->work = 0;
+    return false;
+  }
+
+  shared->work -= work;
+  return true;
+}
+
+// Whether two lambda types have the same method name and signature, wherever
+// each of them is written. Their capabilities are the caller's to compare.
+static guard_rel_t guard_lambda_types_agree(ast_t* a, ast_t* b,
+  const guard_agree_t* with, pass_opt_t* opt)
+{
+  const char* name_a = ast_name(ast_childidx(ast_child(
+    ast_childidx((ast_t*)ast_data(a), 4)), 1));
+  const char* name_b = ast_name(ast_childidx(ast_child(
+    ast_childidx((ast_t*)ast_data(b), 4)), 1));
+
+  if(name_a != name_b)
+    return GUARD_REL_NO;
+
+  deferred_reification_t* def_a = lookup_try(opt, NULL, a, name_a, true);
+  deferred_reification_t* def_b = lookup_try(opt, NULL, b, name_b, true);
+  guard_rel_t res = GUARD_REL_NO;
+
+  if((def_a != NULL) && (def_b != NULL))
+  {
+    ast_t* fun_a = deferred_reify_method_def(def_a, def_a->ast, opt);
+    ast_t* fun_b = deferred_reify_method_def(def_b, def_b->ast, opt);
+
+    AST_GET_CHILDREN(fun_a, cap_a, id_a, tps_a, params_a, result_a, guard_a,
+      partial_a);
+    AST_GET_CHILDREN(fun_b, cap_b, id_b, tps_b, params_b, result_b, guard_b,
+      partial_b);
+    (void)id_a;
+    (void)id_b;
+
+    // A lambda type has no specializations.
+    pony_assert((ast_id(guard_a) == TK_NONE) && (ast_id(guard_b) == TK_NONE));
+
+    if((ast_id(cap_a) == ast_id(cap_b)) &&
+      (ast_id(partial_a) == ast_id(partial_b)) &&
+      (ast_childcount(tps_a) == ast_childcount(tps_b)) &&
+      (ast_childcount(params_a) == ast_childcount(params_b)))
+    {
+      guard_binders_t binders = {tps_a, tps_b, with->binders};
+      guard_agree_t inner = *with;
+      inner.binders = &binders;
+
+      res = guard_types_agree_rec(result_a, result_b, &inner, opt);
+
+      ast_t* param_a = ast_child(params_a);
+      ast_t* param_b = ast_child(params_b);
+
+      while((param_a != NULL) && (res != GUARD_REL_NO))
+      {
+        res = guard_rel_and(res, guard_types_agree_rec(
+          ast_childidx(param_a, 1), ast_childidx(param_b, 1), &inner, opt));
+        param_a = ast_sibling(param_a);
+        param_b = ast_sibling(param_b);
+      }
+
+      ast_t* tp_a = ast_child(tps_a);
+      ast_t* tp_b = ast_child(tps_b);
+
+      while((tp_a != NULL) && (res != GUARD_REL_NO))
+      {
+        res = guard_rel_and(res, guard_types_agree_rec(ast_childidx(tp_a, 1),
+          ast_childidx(tp_b, 1), &inner, opt));
+
+        // Default type arguments count if both have one.
+        ast_t* default_a = ast_childidx(tp_a, 2);
+        ast_t* default_b = ast_childidx(tp_b, 2);
+
+        if((ast_id(default_a) != TK_NONE) && (ast_id(default_b) != TK_NONE))
+          res = guard_rel_and(res, guard_types_agree_rec(default_a, default_b,
+            &inner, opt));
+
+        tp_a = ast_sibling(tp_a);
+        tp_b = ast_sibling(tp_b);
+      }
+    }
+
+    ast_free_unattached(fun_a);
+    ast_free_unattached(fun_b);
+  }
+
+  if(def_a != NULL)
+    deferred_reify_free(def_a);
+
+  if(def_b != NULL)
+    deferred_reify_free(def_b);
+
+  return res;
+}
+
+static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
+  size_t count, pass_opt_t* opt)
+{
+  guard_rel_t res = GUARD_REL_NO;
+
+  for(size_t i = 0; (i < count) && (res != GUARD_REL_YES); i++)
+  {
+    bool first = true;
+
+    for(size_t j = 0; first && (j < i); j++)
+      first = !guard_same_tree(subs[i], subs[j], NULL);
+
+    // An earlier iteration checked every clause with this left side.
+    if(!first)
+      continue;
+
+    // What the left side has to be a subtype of: all of the right sides of
+    // the clauses that have it.
+    ast_t* all = sups[i];
+    ast_vec_t owned;
+    ast_vec_init(&owned);
+
+    for(size_t j = i + 1; j < count; j++)
+    {
+      if(!guard_same_tree(subs[i], subs[j], NULL))
+        continue;
+
+      ast_t* isect = type_isect(opt, all, sups[j]);
+
+      if((isect != all) && (isect != sups[j]))
+        ast_vec_push(&owned, isect);
+
+      all = isect;
+    }
+
+    bool indet = false;
+
+    if(refute_by_conjunction(subs[i], all, REFUTE_CAP_CONSTRAINT, &indet,
+      NULL, opt))
+      res = GUARD_REL_YES;
+    else if(indet)
+      res = GUARD_REL_INDETERMINATE;
+
+    for(size_t k = 0; k < owned.count; k++)
+      ast_free_unattached(owned.items[k]);
+
+    ast_vec_free(&owned);
+  }
+
+  return res;
+}
+
+guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
+  size_t count, pass_opt_t* opt)
+{
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
+  guard_rel_t res = guard_parts_unsatisfiable(subs, sups, count, opt);
+  subtype_non_monotone_end(saved_nm);
+  opt->check.comparing_methods = saved_comparing;
+  return res;
+}
+
+static bool guard_has_same_tree(astlist_t* list, ast_t* type)
+{
+  for(; list != NULL; list = astlist_next(list))
+  {
+    if(guard_same_tree(astlist_data(list), type, NULL))
+      return true;
+  }
+
+  return false;
+}
+
+// Collect the members of a union or intersection, through aliases, each of them
+// once. Aliases can name the same alias in more than one way, so without
+// `seen`, the number of members can double with each level.
+static void guard_collect_members(ast_t* node, token_id kind,
+  astlist_t** members, astlist_t** owned, astlist_t** seen)
+{
+  if(ast_id(node) == kind)
+  {
+    for(ast_t* child = ast_child(node); child != NULL;
+      child = ast_sibling(child))
+      guard_collect_members(child, kind, members, owned, seen);
+
+    return;
+  }
+
+  if((ast_id(node) == TK_TYPEALIASREF) && subj_open_alias_can_unfold(node))
+  {
+    if(guard_has_same_tree(*seen, node))
+      return;
+
+    *seen = astlist_push(*seen, node);
+    ast_t* unfolded = typealias_unfold(node);
+
+    if(unfolded != NULL)
+    {
+      if(ast_id(unfolded) == kind)
+      {
+        *owned = astlist_push(*owned, unfolded);
+        guard_collect_members(unfolded, kind, members, owned, seen);
+        return;
+      }
+
+      ast_free_unattached(unfolded);
+    }
+  }
+
+  if(!guard_has_same_tree(*members, node))
+    *members = astlist_push(*members, node);
+}
+
+// Whether every member of each compound type agrees with one of the other.
+static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b,
+  const guard_agree_t* with, pass_opt_t* opt)
+{
+  astlist_t* members_a = NULL;
+  astlist_t* members_b = NULL;
+  astlist_t* owned = NULL;
+  astlist_t* seen_a = NULL;
+  astlist_t* seen_b = NULL;
+  guard_collect_members(a, ast_id(a), &members_a, &owned, &seen_a);
+  guard_collect_members(b, ast_id(b), &members_b, &owned, &seen_b);
+  astlist_free(seen_a);
+  astlist_free(seen_b);
+  guard_rel_t res = GUARD_REL_YES;
+
+  // The members of `b` that a member of `a` agrees with.
+  astlist_t* matched = NULL;
+
+  for(astlist_t* m = members_a; (m != NULL) && (res != GUARD_REL_NO);
+    m = astlist_next(m))
+  {
+    guard_rel_t found = GUARD_REL_NO;
+
+    for(astlist_t* n = members_b; (n != NULL) && (found != GUARD_REL_YES);
+      n = astlist_next(n))
+    {
+      found = guard_rel_or(found, guard_types_agree_rec(astlist_data(m),
+        astlist_data(n), with, opt));
+
+      if(found == GUARD_REL_YES)
+        matched = astlist_push(matched, astlist_data(n));
+    }
+
+    res = guard_rel_and(res, found);
+  }
+
+  for(astlist_t* n = members_b; (n != NULL) && (res != GUARD_REL_NO);
+    n = astlist_next(n))
+  {
+    if(astlist_find(matched, astlist_data(n)) != NULL)
+      continue;
+
+    guard_rel_t found = GUARD_REL_NO;
+
+    for(astlist_t* m = members_a; (m != NULL) && (found != GUARD_REL_YES);
+      m = astlist_next(m))
+      found = guard_rel_or(found, guard_types_agree_rec(astlist_data(m),
+        astlist_data(n), with, opt));
+
+    res = guard_rel_and(res, found);
+  }
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(members_a);
+  astlist_free(members_b);
+  astlist_free(owned);
+  astlist_free(matched);
+  return res;
+}
+
+// Whether `type` names one of the type parameters `tps`.
+static bool guard_names_typeparam(ast_t* type, ast_t* tps)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* root = typeparam_root((ast_t*)ast_data(type));
+    return typeparam_root_index(tps, root) >= 0;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(guard_names_typeparam(child, tps))
+      return true;
+  }
+
+  return false;
+}
+
+static size_t guard_tree_size(ast_t* ast)
+{
+  size_t size = 1;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    size += guard_tree_size(child);
+
+  return size;
+}
+
+// Compare two types, at least one of them a type alias, by what the alias
+// names.
+static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
+  const guard_agree_t* with, pass_opt_t* opt)
+{
+  if(guard_same_tree(a, b, with))
+    return GUARD_REL_YES;
+
+  // The result doesn't depend on the lambda types inside the innermost one
+  // whose type parameters either type names.
+  const guard_binders_t* binders = with->binders;
+
+  while((binders != NULL) && !guard_names_typeparam(a, binders->a_tps) &&
+    !guard_names_typeparam(b, binders->b_tps))
+    binders = binders->outer;
+
+  size_t size = guard_tree_size(a) + guard_tree_size(b);
+
+  for(const guard_alias_pair_t* p = with->aliases; p != NULL; p = p->outer)
+  {
+    // A recursive alias got back to the same pair of types.
+    if((binders == p->binders) && guard_same_tree(a, p->a, NULL) &&
+      guard_same_tree(b, p->b, NULL))
+      return GUARD_REL_YES;
+
+    size++;
+  }
+
+  if(binders == NULL)
+  {
+    for(guard_differ_t* p = with->shared->differ; p != NULL; p = p->next)
+    {
+      if(guard_same_tree(a, p->a, NULL) && guard_same_tree(b, p->b, NULL))
+        return GUARD_REL_NO;
+
+      size++;
+    }
+  }
+
+  if(!guard_spend_work(with, size))
+    return GUARD_REL_INDETERMINATE;
+
+  // Unfolding some aliases that have a type parameter as a type argument loses
+  // the type parameter's capability. Those agree only with the same alias.
+  bool unfold_a = (ast_id(a) == TK_TYPEALIASREF) &&
+    subj_open_alias_can_unfold(a);
+  bool unfold_b = !unfold_a && (ast_id(b) == TK_TYPEALIASREF) &&
+    subj_open_alias_can_unfold(b);
+
+  if(!unfold_a && !unfold_b)
+  {
+    if((ast_id(a) != ast_id(b)) || (ast_data(a) != ast_data(b)) ||
+      (type_cap(a) != type_cap(b)) || (type_eph(a) != type_eph(b)) ||
+      !cap_series_equal(a, b))
+      return GUARD_REL_NO;
+
+    return guard_children_agree(ast_childidx(a, 1), ast_childidx(b, 1), with,
+      opt);
+  }
+
+  ast_t* unfolded = typealias_unfold(unfold_a ? a : b);
+
+  if(unfolded == NULL)
+    return GUARD_REL_NO;
+
+  guard_alias_pair_t pair = {a, b, binders, with->aliases};
+  guard_agree_t inner = *with;
+  inner.binders = binders;
+  inner.aliases = &pair;
+
+  guard_rel_t res = guard_types_agree_rec(unfold_a ? unfolded : a,
+    unfold_a ? b : unfolded, &inner, opt);
+  ast_free_unattached(unfolded);
+
+  if((res == GUARD_REL_NO) && (binders == NULL))
+  {
+    guard_differ_t* differ = POOL_ALLOC(guard_differ_t);
+    differ->a = ast_dup(a);
+    differ->b = ast_dup(b);
+    differ->next = with->shared->differ;
+    with->shared->differ = differ;
+  }
+
+  return res;
+}
+
+// Whether two guard types are the same under normalized structural type
+// agreement (see "Conflicting inherited method definitions require a local
+// declaration" in design/PONY_LANGUAGE_DESIGN.md).
+static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
+  const guard_agree_t* with, pass_opt_t* opt)
+{
+  if(!guard_spend_work(with, 1))
+    return GUARD_REL_INDETERMINATE;
+
+  if((ast_id(a) == TK_TYPEALIASREF) || (ast_id(b) == TK_TYPEALIASREF))
+    return guard_aliases_agree(a, b, with, opt);
+
+  if(ast_id(a) != ast_id(b))
+    return GUARD_REL_NO;
+
+  switch(ast_id(a))
+  {
+    case TK_TYPEPARAMREF:
+      return guard_typeparamrefs_agree(a, b, with);
+
+    case TK_NOMINAL:
+    {
+      ast_t* def_a = (ast_t*)ast_data(a);
+      ast_t* def_b = (ast_t*)ast_data(b);
+
+      if((def_a == NULL) || (def_b == NULL) ||
+        !is_cap_sub_cap_constraint_exact_eph(type_cap(a), type_eph(a),
+          type_cap(b), type_eph(b)) ||
+        !is_cap_sub_cap_constraint_exact_eph(type_cap(b), type_eph(b),
+          type_cap(a), type_eph(a)))
+        return GUARD_REL_NO;
+
+      if(def_a == def_b)
+      {
+        guard_rel_t args = guard_children_agree(ast_childidx(a, 2),
+          ast_childidx(b, 2), with, opt);
+
+        // Not every type argument of a lambda type has to be in its signature.
+        if((args == GUARD_REL_YES) || !is_lambda_type_def(def_a))
+          return args;
+      }
+
+      if(!is_lambda_type_def(def_a) || !is_lambda_type_def(def_b))
+        return GUARD_REL_NO;
+
+      return guard_lambda_types_agree(a, b, with, opt);
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      return guard_compounds_agree(a, b, with, opt);
+
+    case TK_ARROW:
+      if(ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) !=
+        ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL))
+        return GUARD_REL_NO;
+
+      return guard_children_agree(a, b, with, opt);
+
+    case TK_TUPLETYPE:
+      return guard_children_agree(a, b, with, opt);
+
+    // An absent type.
+    case TK_NONE:
+      return GUARD_REL_YES;
+
+    default:
+      // `this` or a capability as the left side of an arrow.
+      return is_subj_arrow_left_token(ast_id(a)) ?
+        GUARD_REL_YES : GUARD_REL_NO;
+  }
+}
+
+static void guard_shared_free(guard_shared_t* shared)
+{
+  while(shared->differ != NULL)
+  {
+    guard_differ_t* differ = shared->differ;
+    shared->differ = differ->next;
+    ast_free_unattached(differ->a);
+    ast_free_unattached(differ->b);
+    POOL_FREE(guard_differ_t, differ);
+  }
+}
+
+static guard_rel_t guard_types_agree(ast_t* a, ast_t* a_tps, ast_t* b,
+  ast_t* b_tps, pass_opt_t* opt)
+{
+  guard_shared_t shared = {GUARD_WORK_LIMIT, NULL};
+  guard_agree_t with = {a_tps, b_tps, NULL, NULL, &shared};
+  guard_rel_t res = guard_types_agree_rec(a, b, &with, opt);
+  guard_shared_free(&shared);
+  return res;
+}
+
+// The parts of one alternative of a guard: the clauses of an `and` guard, or
+// one clause. Type parameters of `src_tps` are rebound to those of `dst_tps`.
+static void guard_alt_parts(ast_t* alt, ast_t* owner, ast_t* src_tps,
+  ast_t* dst_tps, guard_parts_t* parts, pass_opt_t* opt)
+{
+  guard_parts_init(parts);
+
+  if(ast_id(alt) == TK_IFTYPEGUARD)
+  {
+    guard_clause_parts_rebound(alt, owner, src_tps, dst_tps, parts, opt);
+    return;
+  }
+
+  pony_assert(ast_id(alt) == TK_IFTYPEGUARD_AND);
+
+  for(ast_t* c = ast_child(alt); c != NULL; c = ast_sibling(c))
+    guard_clause_parts_rebound(c, owner, src_tps, dst_tps, parts, opt);
+}
+
+// The most unions and intersections that one flat copy opens. Aliases that
+// name the same alias in a union and in an intersection in turn double the
+// number at each level.
+#define GUARD_FLAT_LIMIT 64
+
+// guard_flat_copy, with the number of unions and intersections that it can
+// still open in `left`. Past that number, a member stays as it is written.
+static ast_t* guard_flat_copy_within(ast_t* type, size_t* left)
+{
+  if(*left == 0)
+    return ast_dup(type);
+
+  ast_t* compound = type;
+  ast_t* unfolded = NULL;
+
+  if((ast_id(type) == TK_TYPEALIASREF) && subj_open_alias_can_unfold(type))
+  {
+    unfolded = typealias_unfold(type);
+
+    if(unfolded != NULL)
+      compound = unfolded;
+  }
+
+  if((ast_id(compound) != TK_UNIONTYPE) && (ast_id(compound) != TK_ISECTTYPE))
+  {
+    ast_free_unattached(unfolded);
+    return ast_dup(type);
+  }
+
+  (*left)--;
+  astlist_t* members = NULL;
+  astlist_t* owned = NULL;
+  astlist_t* seen = NULL;
+  guard_collect_members(compound, ast_id(compound), &members, &owned, &seen);
+  astlist_free(seen);
+  ast_t* flat = ast_from(type, ast_id(compound));
+
+  // The list has the members in reverse order. A member can be a union or an
+  // intersection of the other kind, or an alias for one.
+  for(astlist_t* m = members; m != NULL; m = astlist_next(m))
+    ast_add(flat, guard_flat_copy_within(astlist_data(m), left));
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(members);
+  astlist_free(owned);
+  ast_free_unattached(unfolded);
+
+  if(ast_childcount(flat) == 1)
+  {
+    ast_t* only = ast_dup(ast_child(flat));
+    ast_free_unattached(flat);
+    return only;
+  }
+
+  return flat;
+}
+
+// A copy of `type` in which a union or intersection, also one behind an alias
+// or inside another one, has each of its members once. Aliases can name the
+// same alias in more than one way, and a subtype check follows every way.
+static ast_t* guard_flat_copy(ast_t* type)
+{
+  size_t left = GUARD_FLAT_LIMIT;
+  return guard_flat_copy_within(type, &left);
+}
+
+static guard_rel_t guard_constraint_subtype(ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  // A type is a subtype of itself. The subtype check stops on a type that
+  // nests one generic type more than a few deep, also against itself.
+  if(guard_same_tree(sub, super, NULL))
+    return GUARD_REL_YES;
+
+  ast_t* flat_sub = guard_flat_copy(sub);
+  ast_t* flat_super = guard_flat_copy(super);
+  bool expansive = false;
+  bool non_monotone = false;
+  bool ok = is_subtype_constraint_exact_eph_noting_stops(flat_sub, flat_super,
+    &expansive, &non_monotone, opt);
+  ast_free_unattached(flat_sub);
+  ast_free_unattached(flat_super);
+
+  if(ok)
+    return GUARD_REL_YES;
+
+  // A check that stopped is never a no: another compiler with another limit
+  // could decide it, and the two must not both accept a program and run it
+  // differently.
+  return (expansive || non_monotone) ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
+}
+
+// Whether the left sides of two clauses are statically equivalent.
+// GUARD_REL_INDETERMINATE when a subtype check stopped.
+static guard_rel_t guard_left_sides_equivalent(ast_t* a, ast_t* b,
+  pass_opt_t* opt)
+{
+  if(guard_same_tree(a, b, NULL))
+    return GUARD_REL_YES;
+
+  bool ab_stopped = false;
+  bool ba_stopped = false;
+
+  if(is_subtype_noting_guard(a, b, &ab_stopped, opt) &&
+    is_subtype_noting_guard(b, a, &ba_stopped, opt))
+    return GUARD_REL_YES;
+
+  return (ab_stopped || ba_stopped) ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
+}
+
+// Whether the clauses `e` all hold for every type that satisfies the clauses
+// `l`: the alternative `e` of an earlier guard covers the alternative `l` of a
+// later one. A clause of `e` holds if a clause of `l` has an equivalent left
+// side, and a right side that is a subtype of the right side of the clause of
+// `e`, or if it holds with the clauses of `l` as bounds on their type
+// parameters. Clauses that no type can satisfy cover nothing and aren't
+// covered.
+static guard_rel_t guard_parts_cover(guard_parts_t* e, guard_parts_t* l,
+  pass_opt_t* opt)
+{
+  if(e->subs.count == 0)
+    return e->cut_off ? GUARD_REL_INDETERMINATE : GUARD_REL_YES;
+
+  if(l->subs.count == 0)
+    return GUARD_REL_NO;
+
+  guard_rel_t unsat = guard_parts_unsatisfiable(l->subs.items, l->sups.items,
+    l->subs.count, opt);
+
+  if(unsat == GUARD_REL_YES)
+    return GUARD_REL_NO;
+
+  // Making the bounds already checks types that name the narrowed type
+  // parameters.
+  subtype_temp_typeparam_enter();
+  guard_bounds_t* bounds = guard_bounds_make(l->subs.items, l->sups.items,
+    l->subs.count, opt);
+  guard_rel_t res = GUARD_REL_YES;
+
+  for(size_t i = 0; (i < e->subs.count) && (res != GUARD_REL_NO); i++)
+  {
+    ast_t* e_sub = e->subs.items[i];
+    ast_t* e_sup = e->sups.items[i];
+    guard_rel_t holds = GUARD_REL_NO;
+
+    for(size_t j = 0; (j < l->subs.count) && (holds != GUARD_REL_YES); j++)
+    {
+      guard_rel_t direct = guard_left_sides_equivalent(e_sub,
+        l->subs.items[j], opt);
+
+      if(direct == GUARD_REL_YES)
+        direct = guard_constraint_subtype(l->sups.items[j], e_sup, opt);
+
+      holds = guard_rel_or(holds, direct);
+    }
+
+    if(holds != GUARD_REL_YES)
+    {
+      ast_t* n_sub = ast_dup(e_sub);
+      ast_t* n_sup = ast_dup(e_sup);
+      guard_bounds_apply(bounds, n_sub);
+      guard_bounds_apply(bounds, n_sup);
+      holds = guard_rel_or(holds, guard_constraint_subtype(n_sub, n_sup, opt));
+      ast_free_unattached(n_sub);
+      ast_free_unattached(n_sup);
+    }
+
+    res = guard_rel_and(res, holds);
+  }
+
+  subtype_temp_typeparam_leave();
+  guard_bounds_free(bounds);
+
+  // Parts that say less than the earlier guard don't show that it holds.
+  if((res == GUARD_REL_YES) && e->cut_off)
+    res = GUARD_REL_INDETERMINATE;
+
+  if((res == GUARD_REL_NO) && (unsat == GUARD_REL_INDETERMINATE))
+    res = GUARD_REL_INDETERMINATE;
+
+  return res;
+}
+
+// Whether an alternative of `earlier` covers the clauses `l`. The type
+// parameters of `earlier_tps` are rebound to those of `dst_tps`.
+static guard_rel_t guard_covers_parts(ast_t* earlier, ast_t* earlier_owner,
+  ast_t* earlier_tps, ast_t* dst_tps, guard_parts_t* l, pass_opt_t* opt)
+{
+  bool earlier_or = ast_id(earlier) == TK_IFTYPEGUARD_OR;
+  guard_rel_t found = GUARD_REL_NO;
+
+  for(ast_t* e_alt = earlier_or ? ast_child(earlier) : earlier;
+    (e_alt != NULL) && (found != GUARD_REL_YES);
+    e_alt = earlier_or ? ast_sibling(e_alt) : NULL)
+  {
+    guard_parts_t e;
+    guard_alt_parts(e_alt, earlier_owner, earlier_tps, dst_tps, &e, opt);
+    found = guard_rel_or(found, guard_parts_cover(&e, l, opt));
+    guard_parts_free(&e);
+  }
+
+  return found;
+}
+
+// Guard coverage: whether every type that satisfies `later` also satisfies
+// `earlier`. Each alternative of `later` has to be covered by an alternative
+// of `earlier`.
+static guard_rel_t guard_covers(ast_t* earlier, ast_t* earlier_owner,
+  ast_t* earlier_tps, ast_t* later, ast_t* later_owner, ast_t* later_tps,
+  pass_opt_t* opt)
+{
+  bool later_or = ast_id(later) == TK_IFTYPEGUARD_OR;
+  guard_rel_t res = GUARD_REL_YES;
+
+  for(ast_t* l_alt = later_or ? ast_child(later) : later;
+    (l_alt != NULL) && (res != GUARD_REL_NO);
+    l_alt = later_or ? ast_sibling(l_alt) : NULL)
+  {
+    guard_parts_t l;
+    guard_alt_parts(l_alt, later_owner, later_tps, earlier_tps, &l, opt);
+    res = guard_rel_and(res, guard_covers_parts(earlier, earlier_owner, NULL,
+      NULL, &l, opt));
+    guard_parts_free(&l);
+  }
+
+  return res;
+}
+
+size_t guard_alt_count(ast_t* guard)
+{
+  if((guard == NULL) || (ast_id(guard) != TK_IFTYPEGUARD_OR))
+    return 1;
+
+  return ast_childcount(guard);
+}
+
+ast_t* guard_alt(ast_t* guard, size_t index)
+{
+  if((guard == NULL) || (ast_id(guard) == TK_NONE))
+    return NULL;
+
+  if(ast_id(guard) != TK_IFTYPEGUARD_OR)
+    return guard;
+
+  return ast_childidx(guard, index);
+}
+
+struct guard_conj_t
+{
+  guard_parts_t parts;
+};
+
+static void guard_conj_add(guard_conj_t* conj, ast_t* alt, ast_t* tps,
+  ast_t* dst_tps, pass_opt_t* opt)
+{
+  if(alt == NULL)
+    return;
+
+  if(ast_id(alt) == TK_IFTYPEGUARD)
+  {
+    guard_clause_parts_rebound(alt, NULL, tps, dst_tps, &conj->parts, opt);
+    return;
+  }
+
+  pony_assert(ast_id(alt) == TK_IFTYPEGUARD_AND);
+
+  for(ast_t* c = ast_child(alt); c != NULL; c = ast_sibling(c))
+    guard_clause_parts_rebound(c, NULL, tps, dst_tps, &conj->parts, opt);
+}
+
+guard_conj_t* guard_conj_make(ast_t* h_alt, ast_t* h_tps, ast_t* g_alt,
+  ast_t* g_tps, ast_t* dst_tps, pass_opt_t* opt)
+{
+  guard_conj_t* conj = POOL_ALLOC(guard_conj_t);
+  guard_parts_init(&conj->parts);
+  guard_conj_add(conj, h_alt, h_tps, dst_tps, opt);
+  guard_conj_add(conj, g_alt, g_tps, dst_tps, opt);
+  return conj;
+}
+
+// Whether `type` names the type parameter `name`.
+static bool guard_type_names_typeparam(ast_t* type, const char* name)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) && (ast_name(ast_child(type)) == name))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(guard_type_names_typeparam(child, name))
+      return true;
+  }
+
+  return false;
+}
+
+bool guard_conj_dependent(guard_conj_t* conj)
+{
+  guard_parts_t* parts = &conj->parts;
+
+  for(size_t i = 0; i < parts->subs.count; i++)
+  {
+    ast_t* sub = parts->subs.items[i];
+
+    if(ast_id(sub) != TK_TYPEPARAMREF)
+      continue;
+
+    const char* name = ast_name(ast_child(sub));
+
+    for(size_t j = 0; j < parts->subs.count; j++)
+    {
+      ast_t* other = parts->subs.items[j];
+
+      if(guard_type_names_typeparam(parts->sups.items[j], name) ||
+        ((ast_id(other) != TK_TYPEPARAMREF) &&
+          guard_type_names_typeparam(other, name)))
+        return true;
+    }
+  }
+
+  return false;
+}
+
+guard_rel_t guard_conj_unsatisfiable(guard_conj_t* conj, pass_opt_t* opt)
+{
+  if(conj->parts.subs.count == 0)
+    return GUARD_REL_NO;
+
+  return guard_conjunction_unsatisfiable(conj->parts.subs.items,
+    conj->parts.sups.items, conj->parts.subs.count, opt);
+}
+
+guard_rel_t guard_conj_covered_by(guard_conj_t* conj, ast_t* guard,
+  ast_t* tps, ast_t* dst_tps, pass_opt_t* opt)
+{
+  if((guard == NULL) || (ast_id(guard) == TK_NONE))
+    return GUARD_REL_YES;
+
+  if((tps != NULL) && (dst_tps != NULL) &&
+    (ast_childcount(tps) != ast_childcount(dst_tps)))
+    return GUARD_REL_NO;
+
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  guard_rel_t res = guard_covers_parts(guard, NULL, tps, dst_tps, &conj->parts,
+    opt);
+  opt->check.comparing_methods = saved_comparing;
+  return res;
+}
+
+guard_bounds_t* guard_conj_bounds(guard_conj_t* conj, pass_opt_t* opt)
+{
+  return guard_bounds_make(conj->parts.subs.items, conj->parts.sups.items,
+    conj->parts.subs.count, opt);
+}
+
+void guard_conj_free(guard_conj_t* conj)
+{
+  guard_parts_free(&conj->parts);
+  POOL_FREE(guard_conj_t, conj);
+}
+
+// Guard coverage of `later` by one earlier guard, behind a fresh non-monotone
+// boundary.
+static guard_rel_t guard_shadows_3val(ast_t* earlier, ast_t* earlier_owner,
+  ast_t* earlier_tps, ast_t* later, ast_t* later_owner, ast_t* later_tps,
+  pass_opt_t* opt)
+{
+  if((earlier_tps != NULL) && (later_tps != NULL) &&
+    (ast_childcount(earlier_tps) != ast_childcount(later_tps)))
+    return GUARD_REL_NO;
+
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
+
+  guard_rel_t res = guard_covers(earlier, earlier_owner, earlier_tps,
+    later, later_owner, later_tps, opt);
+
+  subtype_non_monotone_end(saved_nm);
+  opt->check.comparing_methods = saved_comparing;
+  return res;
+}
+
+// Whether the earlier guard covers one alternative of the later guard.
+static guard_rel_t guard_covers_alt(ast_t* earlier, ast_t* earlier_owner,
+  ast_t* e_tps, ast_t* l_alt, ast_t* later_owner, ast_t* later_tps,
+  pass_opt_t* opt)
+{
+  if((e_tps != NULL) && (later_tps != NULL) &&
+    (ast_childcount(e_tps) != ast_childcount(later_tps)))
+    return GUARD_REL_NO;
+
+  // The alternative, written with the earlier guard's type parameters.
+  guard_parts_t l;
+  guard_alt_parts(l_alt, later_owner, later_tps, e_tps, &l, opt);
+  guard_rel_t rel = guard_covers_parts(earlier, earlier_owner, NULL, NULL, &l,
+    opt);
+  guard_parts_free(&l);
+  return rel;
+}
+
+guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
+  ast_t** earlier_tps, size_t count, ast_t* later, ast_t* later_owner,
+  ast_t* later_tps, size_t* which, bool* together, pass_opt_t* opt)
+{
+  size_t covers = SIZE_MAX;
+  size_t undecided = SIZE_MAX;
+  bool several = false;
+
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
+
+  bool later_or = ast_id(later) == TK_IFTYPEGUARD_OR;
+  ast_t* first_alt = later_or ? ast_child(later) : later;
+  guard_rel_t res = (count > 0) ? GUARD_REL_YES : GUARD_REL_NO;
+
+  for(ast_t* l_alt = first_alt; (l_alt != NULL) && (res != GUARD_REL_NO);
+    l_alt = later_or ? ast_sibling(l_alt) : NULL)
+  {
+    guard_rel_t found = GUARD_REL_NO;
+    size_t alt_undecided = SIZE_MAX;
+
+    for(size_t i = 0; (i < count) && (found != GUARD_REL_YES); i++)
+    {
+      guard_rel_t rel = guard_covers_alt(earlier[i], earlier_owners[i],
+        earlier_tps[i], l_alt, later_owner, later_tps, opt);
+
+      if(rel == GUARD_REL_YES)
+      {
+        if((covers != SIZE_MAX) && (covers != i))
+          several = true;
+
+        covers = i;
+      }
+      else if((rel == GUARD_REL_INDETERMINATE) && (alt_undecided == SIZE_MAX))
+      {
+        alt_undecided = i;
+      }
+
+      found = guard_rel_or(found, rel);
+    }
+
+    if((found == GUARD_REL_INDETERMINATE) && (undecided == SIZE_MAX))
+      undecided = alt_undecided;
+
+    res = guard_rel_and(res, found);
+  }
+
+  // Each alternative stopped at the first earlier guard that covers it. One
+  // earlier guard can still cover them all.
+  if((res == GUARD_REL_YES) && several && (together != NULL))
+  {
+    for(size_t i = 0; (i < count) && several; i++)
+    {
+      guard_rel_t all = GUARD_REL_YES;
+
+      for(ast_t* l_alt = first_alt; (l_alt != NULL) && (all == GUARD_REL_YES);
+        l_alt = later_or ? ast_sibling(l_alt) : NULL)
+        all = guard_covers_alt(earlier[i], earlier_owners[i], earlier_tps[i],
+          l_alt, later_owner, later_tps, opt);
+
+      if(all == GUARD_REL_YES)
+      {
+        covers = i;
+        several = false;
+      }
+    }
+  }
+
+  subtype_non_monotone_end(saved_nm);
+  opt->check.comparing_methods = saved_comparing;
+
+  if(which != NULL)
+  {
+    if(res == GUARD_REL_YES)
+      *which = covers;
+    else if(res == GUARD_REL_INDETERMINATE)
+      *which = undecided;
+  }
+
+  if(together != NULL)
+    *together = (res == GUARD_REL_YES) && several;
+
+  return res;
+}
+
+guard_rel_t guard_same_types_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
+  ast_t* b, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt)
+{
+  guard_rel_t ab = guard_shadows_3val(a, a_owner, a_tps, b, b_owner, b_tps,
+    opt);
+
+  if(ab == GUARD_REL_NO)
+    return ab;
+
+  return guard_rel_and(ab, guard_shadows_3val(b, b_owner, b_tps, a, a_owner,
+    a_tps, opt));
+}
+
+static guard_rel_t guard_matches_clause(ast_t* ca, ast_t* a_owner,
+  ast_t* a_tps, ast_t* cb, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt)
+{
+  pony_assert(ast_id(ca) == TK_IFTYPEGUARD);
+  pony_assert(ast_id(cb) == TK_IFTYPEGUARD);
+
+  ast_t* a_sub = ast_dup(ast_child(ca));
+  ast_t* a_sup = ast_dup(ast_childidx(ca, 1));
+  ast_t* b_sub = ast_dup(ast_child(cb));
+  ast_t* b_sup = ast_dup(ast_childidx(cb, 1));
+
+  guard_strip_method_narrowings(a_sub, a_owner);
+  guard_strip_method_narrowings(a_sup, a_owner);
+  guard_strip_method_narrowings(b_sub, b_owner);
+  guard_strip_method_narrowings(b_sup, b_owner);
+
+  guard_rel_t subj = guard_types_agree(a_sub, a_tps, b_sub, b_tps, opt);
+
+  if(subj == GUARD_REL_NO)
+  {
+    ast_free_unattached(a_sub);
+    ast_free_unattached(a_sup);
+    ast_free_unattached(b_sub);
+    ast_free_unattached(b_sup);
+    return GUARD_REL_NO;
+  }
+
+  guard_rel_t sup = guard_types_agree(a_sup, a_tps, b_sup, b_tps, opt);
+
+  ast_free_unattached(a_sub);
+  ast_free_unattached(a_sup);
+  ast_free_unattached(b_sub);
+  ast_free_unattached(b_sup);
+  return guard_rel_and(subj, sup);
+}
+
+static ast_t* guard_first_clause(ast_t* guard)
+{
+  if((ast_id(guard) == TK_IFTYPEGUARD_AND) ||
+    (ast_id(guard) == TK_IFTYPEGUARD_OR))
+    return ast_child(guard);
+
+  return guard;
+}
+
+static ast_t* guard_next_clause(ast_t* guard, ast_t* cur)
+{
+  if((ast_id(guard) == TK_IFTYPEGUARD_AND) ||
+    (ast_id(guard) == TK_IFTYPEGUARD_OR))
+    return ast_sibling(cur);
+
+  (void)cur;
+  return NULL;
+}
+
+// Clause-set matching (see "Conflicting inherited method definitions require a
+// local declaration" in design/PONY_LANGUAGE_DESIGN.md).
+static guard_rel_t guard_matches_rec(ast_t* a, ast_t* a_owner, ast_t* a_tps,
+  ast_t* b, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt)
+{
+  if((a == NULL) || (b == NULL))
+    return GUARD_REL_NO;
+
+  token_id aid = ast_id(a);
+  token_id bid = ast_id(b);
+
+  if((aid == TK_IFTYPEGUARD) && (bid == TK_IFTYPEGUARD))
+    return guard_matches_clause(a, a_owner, a_tps, b, b_owner, b_tps, opt);
+
+  bool mixed_and_or =
+    ((aid == TK_IFTYPEGUARD_AND) && (bid == TK_IFTYPEGUARD_OR)) ||
+    ((aid == TK_IFTYPEGUARD_OR) && (bid == TK_IFTYPEGUARD_AND));
+
+  if(mixed_and_or)
+  {
+    bool any_indet = false;
+
+    for(ast_t* ca = guard_first_clause(a); ca != NULL;
+      ca = guard_next_clause(a, ca))
+    {
+      for(ast_t* cb = guard_first_clause(b); cb != NULL;
+        cb = guard_next_clause(b, cb))
+      {
+        guard_rel_t r = guard_matches_clause(ca, a_owner, a_tps, cb, b_owner,
+          b_tps, opt);
+
+        if(r == GUARD_REL_NO)
+          return GUARD_REL_NO;
+
+        if(r == GUARD_REL_INDETERMINATE)
+          any_indet = true;
+      }
+    }
+
+    return any_indet ? GUARD_REL_INDETERMINATE : GUARD_REL_YES;
+  }
+
+  bool any_indet = false;
+
+  for(ast_t* ca = guard_first_clause(a); ca != NULL;
+    ca = guard_next_clause(a, ca))
+  {
+    bool matched = false;
+    bool clause_indet = false;
+
+    for(ast_t* cb = guard_first_clause(b); cb != NULL;
+      cb = guard_next_clause(b, cb))
+    {
+      guard_rel_t r = guard_matches_clause(ca, a_owner, a_tps, cb, b_owner,
+        b_tps, opt);
+
+      if(r == GUARD_REL_YES)
+      {
+        matched = true;
+        break;
+      }
+
+      if(r == GUARD_REL_INDETERMINATE)
+        clause_indet = true;
+    }
+
+    if(!matched)
+    {
+      if(!clause_indet)
+        return GUARD_REL_NO;
+
+      any_indet = true;
+    }
+  }
+
+  for(ast_t* cb = guard_first_clause(b); cb != NULL;
+    cb = guard_next_clause(b, cb))
+  {
+    bool matched = false;
+    bool clause_indet = false;
+
+    for(ast_t* ca = guard_first_clause(a); ca != NULL;
+      ca = guard_next_clause(a, ca))
+    {
+      guard_rel_t r = guard_matches_clause(ca, a_owner, a_tps, cb, b_owner,
+        b_tps, opt);
+
+      if(r == GUARD_REL_YES)
+      {
+        matched = true;
+        break;
+      }
+
+      if(r == GUARD_REL_INDETERMINATE)
+        clause_indet = true;
+    }
+
+    if(!matched)
+    {
+      if(!clause_indet)
+        return GUARD_REL_NO;
+
+      any_indet = true;
+    }
+  }
+
+  return any_indet ? GUARD_REL_INDETERMINATE : GUARD_REL_YES;
+}
+
+guard_rel_t guard_matches_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
+  ast_t* b, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt)
+{
+  if((a_tps != NULL) && (b_tps != NULL) &&
+    (ast_childcount(a_tps) != ast_childcount(b_tps)))
+    return GUARD_REL_NO;
+
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+
+  guard_rel_t res = guard_matches_rec(a, a_owner, a_tps, b, b_owner, b_tps,
+    opt);
+
+  opt->check.comparing_methods = saved_comparing;
+  return res;
+}
+
+static void narrow_type_from_guard(ast_t* type, ast_t* guard)
+{
+  switch(ast_id(guard))
+  {
+    case TK_IFTYPEGUARD:
+    {
+      ast_t* store = ast_childidx(guard, 2);
+
+      if(ast_id(store) == TK_TYPEPARAMS)
+        typeparam_narrow(type, store);
+      break;
+    }
+
+    case TK_IFTYPEGUARD_AND:
+    {
+      for(ast_t* child = ast_child(guard); child != NULL;
+        child = ast_sibling(child))
+        narrow_type_from_guard(type, child);
+      break;
+    }
+
+    case TK_IFTYPEGUARD_OR:
+      narrow_type_from_guard(type, ast_child(guard));
+      break;
+
+    default:
+      break;
+  }
+}
+
+static spec_compat_t eqtype_compat_3val(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  bool g1 = false;
+  bool g2 = false;
+  bool ok1 = is_subtype_noting_guard(a, b, &g1, opt);
+  bool ok2 = is_subtype_noting_guard(b, a, &g2, opt);
+
+  if((!ok1 && !g1) || (!ok2 && !g2))
+    return SPEC_COMPAT_NO;
+
+  if(!ok1 || !ok2)
+    return SPEC_COMPAT_INDET;
+
+  return SPEC_COMPAT_YES;
+}
+
+spec_compat_t guard_spec_compat_with_default(ast_t* spec,
+  ast_t* default_method, bool report_errors, pass_opt_t* opt)
+{
+  AST_GET_CHILDREN(default_method, d_cap, d_id, d_tps, d_params, d_result,
+    d_guard, d_can_error);
+  AST_GET_CHILDREN(spec, s_cap, s_id, s_tps, s_params, s_result, s_guard,
+    s_can_error);
+  (void)d_id;
+  (void)d_guard;
+  (void)s_id;
+
+  if((ast_id(d_can_error) != TK_QUESTION) &&
+    (ast_id(s_can_error) == TK_QUESTION))
+  {
+    if(report_errors)
+    {
+      ast_error(opt->check.errors, s_can_error,
+        "specialization is partial but the default is not");
+      ast_error_continue(opt->check.errors, d_can_error,
+        "default method is defined here");
+    }
+
+    return SPEC_COMPAT_NO;
+  }
+
+  if(ast_has_annotation(default_method, "noalloc", opt->strtab) &&
+    !ast_has_annotation(spec, "noalloc", opt->strtab))
+  {
+    if(report_errors)
+    {
+      ast_error(opt->check.errors, spec,
+        "specialization is not 'noalloc' but the default is");
+      ast_error_continue(opt->check.errors, default_method,
+        "default method is defined here");
+    }
+
+    return SPEC_COMPAT_NO;
+  }
+
+  if(ast_id(d_cap) != ast_id(s_cap))
+  {
+    if(report_errors)
+    {
+      ast_error(opt->check.errors, s_cap,
+        "specialization receiver capability does not match the default");
+      ast_error_continue(opt->check.errors, d_cap,
+        "default receiver capability is defined here");
+    }
+
+    return SPEC_COMPAT_NO;
+  }
+
+  if(ast_id(default_method) != ast_id(spec))
+  {
+    if(report_errors)
+    {
+      ast_error(opt->check.errors, spec,
+        "specialization method kind does not match the default");
+      ast_error_continue(opt->check.errors, default_method,
+        "default method is defined here");
+    }
+
+    return SPEC_COMPAT_NO;
+  }
+
+  if(ast_childcount(d_tps) != ast_childcount(s_tps))
+  {
+    if(report_errors)
+    {
+      ast_error(opt->check.errors, s_tps,
+        "specialization has a different number of type parameters "
+        "than the default");
+      ast_error_continue(opt->check.errors, d_tps,
+        "default type parameters are defined here");
+    }
+
+    return SPEC_COMPAT_NO;
+  }
+
+  bool saved_comparing = opt->check.comparing_methods;
+
+  if(!report_errors)
+    opt->check.comparing_methods = true;
+
+  bool any_indet = false;
+
+  ast_t* d_tp = ast_child(d_tps);
+  ast_t* s_tp = ast_child(s_tps);
+
+  while(d_tp != NULL)
+  {
+    ast_t* d_c_orig = ast_childidx(d_tp, 1);
+    ast_t* s_c = ast_childidx(s_tp, 1);
+    ast_t* d_c = ast_dup(d_c_orig);
+    guard_rebind_method_typeparams(d_c, d_tps, s_tps);
+
+    if(ast_id(s_guard) != TK_NONE)
+      narrow_type_from_guard(d_c, s_guard);
+
+    spec_compat_t r = eqtype_compat_3val(d_c, s_c, opt);
+    ast_free_unattached(d_c);
+
+    if((r == SPEC_COMPAT_NO) || (report_errors && (r == SPEC_COMPAT_INDET)))
+    {
+      if(report_errors)
+      {
+        ast_error(opt->check.errors, s_c,
+          "specialization type parameter constraint does not match "
+          "the default");
+        ast_error_continue(opt->check.errors, d_c_orig,
+          "default type parameter constraint is defined here");
+      }
+
+      opt->check.comparing_methods = saved_comparing;
+      return r;
+    }
+
+    if(r == SPEC_COMPAT_INDET)
+      any_indet = true;
+
+    d_tp = ast_sibling(d_tp);
+    s_tp = ast_sibling(s_tp);
+  }
+
+  if(ast_childcount(d_params) != ast_childcount(s_params))
+  {
+    if(report_errors)
+    {
+      ast_error(opt->check.errors, s_params,
+        "specialization has a different number of parameters than the default");
+      ast_error_continue(opt->check.errors, d_params,
+        "default parameters are defined here");
+    }
+
+    opt->check.comparing_methods = saved_comparing;
+    return SPEC_COMPAT_NO;
+  }
+
+  ast_t* d_params_cmp = ast_dup(d_params);
+  ast_t* d_result_cmp = ast_dup(d_result);
+  guard_rebind_method_typeparams(d_params_cmp, d_tps, s_tps);
+  guard_rebind_method_typeparams(d_result_cmp, d_tps, s_tps);
+
+  if(ast_id(s_guard) != TK_NONE)
+  {
+    narrow_type_from_guard(d_params_cmp, s_guard);
+    narrow_type_from_guard(d_result_cmp, s_guard);
+  }
+
+  ast_t* dp = ast_child(d_params_cmp);
+  ast_t* dp_orig = ast_child(d_params);
+  ast_t* sp = ast_child(s_params);
+
+  while(dp != NULL)
+  {
+    ast_t* dpt = ast_childidx(dp, 1);
+    ast_t* spt = ast_childidx(sp, 1);
+    spec_compat_t r = eqtype_compat_3val(dpt, spt, opt);
+
+    if((r == SPEC_COMPAT_NO) || (report_errors && (r == SPEC_COMPAT_INDET)))
+    {
+      if(report_errors)
+      {
+        ast_error(opt->check.errors, spt,
+          "specialization parameter type does not match the default");
+        ast_error_continue(opt->check.errors, ast_childidx(dp_orig, 1),
+          "default parameter type is defined here");
+      }
+
+      ast_free_unattached(d_params_cmp);
+      ast_free_unattached(d_result_cmp);
+      opt->check.comparing_methods = saved_comparing;
+      return r;
+    }
+
+    if(r == SPEC_COMPAT_INDET)
+      any_indet = true;
+
+    dp = ast_sibling(dp);
+    dp_orig = ast_sibling(dp_orig);
+    sp = ast_sibling(sp);
+  }
+
+  bool g = false;
+  bool res_ok = is_subtype_noting_guard(s_result, d_result_cmp, &g, opt);
+  ast_free_unattached(d_params_cmp);
+  ast_free_unattached(d_result_cmp);
+  opt->check.comparing_methods = saved_comparing;
+
+  if(!res_ok)
+  {
+    spec_compat_t r = g ? SPEC_COMPAT_INDET : SPEC_COMPAT_NO;
+
+    if(report_errors)
+    {
+      ast_error(opt->check.errors, s_result,
+        "specialization return type is not a subtype of the default return "
+        "type");
+      ast_error_continue(opt->check.errors, d_result,
+        "default return type is defined here");
+    }
+
+    return r;
+  }
+
+  return any_indet ? SPEC_COMPAT_INDET : SPEC_COMPAT_YES;
+}
+
+static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
+  const alias_visit_t* visit)
+{
+  token_id c_caps[CAP_SPLIT_MAX];
+  token_id c_ephs[CAP_SPLIT_MAX];
+  int c_count = 0;
+
+  if(!guard_possible_caps_rec(constraint, c_caps, c_ephs, &c_count, NULL) ||
+    (c_count == 0))
+    return false;
+
+  conj_atom_vec_t atoms;
+  ast_vec_t owned;
+  conj_atom_vec_init(&atoms);
+  ast_vec_init(&owned);
+  collect_conjunction_atoms(isect, false, false, &atoms, &owned, visit, NULL);
+
+  bool any_eph = false;
+  bool any_capped_atom = false;
+
+  for(size_t i = 0; i < atoms.count; i++)
+  {
+    token_id a_caps[CAP_SPLIT_MAX];
+    token_id a_ephs[CAP_SPLIT_MAX];
+    int a_count = 0;
+
+    if(!guard_possible_caps_rec(atoms.items[i].type, a_caps, a_ephs, &a_count,
+      NULL) || (a_count == 0))
+      continue;
+
+    any_capped_atom = true;
+
+    for(int j = 0; !any_eph && (j < a_count); j++)
+    {
+      if(a_ephs[j] == TK_EPHEMERAL)
+        any_eph = true;
+    }
+  }
+
+  bool violates = false;
+
+  if(any_capped_atom)
+  {
+    static const token_id all_caps[8] = {
+      TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG, TK_ISO, TK_TRN
+    };
+    static const token_id all_ephs[8] = {
+      TK_NONE, TK_NONE, TK_NONE, TK_NONE, TK_NONE, TK_NONE,
+      TK_EPHEMERAL, TK_EPHEMERAL
+    };
+    int limit = any_eph ? 8 : 6;
+    bool found = false;
+
+    for(int k = 0; !found && (k < limit); k++)
+    {
+      bool in_constraint = false;
+
+      for(int ci = 0; !in_constraint && (ci < c_count); ci++)
+      {
+        in_constraint = is_cap_sub_cap_constraint(all_caps[k], all_ephs[k],
+          c_caps[ci], c_ephs[ci]);
+      }
+
+      if(!in_constraint)
+        continue;
+
+      bool ok_all = true;
+
+      for(size_t i = 0; ok_all && (i < atoms.count); i++)
+      {
+        token_id a_caps[CAP_SPLIT_MAX];
+        token_id a_ephs[CAP_SPLIT_MAX];
+        int a_count = 0;
+
+        if(!guard_possible_caps_rec(atoms.items[i].type, a_caps, a_ephs,
+          &a_count, NULL) || (a_count == 0))
+          continue;
+
+        bool in_atom = false;
+
+        for(int ai = 0; !in_atom && (ai < a_count); ai++)
+        {
+          in_atom = is_cap_sub_cap(all_caps[k], all_ephs[k],
+            a_caps[ai], a_ephs[ai]);
+        }
+
+        if(!in_atom)
+          ok_all = false;
+      }
+
+      if(ok_all)
+        found = true;
+    }
+
+    violates = !found;
+  }
+
+  for(size_t i = 0; i < owned.count; i++)
+    ast_free_unattached(owned.items[i]);
+
+  conj_atom_vec_free(&atoms);
+  ast_vec_free(&owned);
+  return violates;
+}
+
+// The alias references that one check for an unsatisfiable intersection has
+// looked at, each with the constraint that it was checked against.
+typedef struct unsat_checked_t
+{
+  ast_vec_t types;
+  ast_vec_t constraints;
+} unsat_checked_t;
+
+static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
+  const alias_visit_t* visit, const alias_visit_t* tp_visit,
+  unsat_checked_t* checked, pass_opt_t* opt)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+    {
+      bool indet = false;
+
+      if(conjunction_unsatisfiable(type, false, NULL, false,
+        REFUTE_CAP_VALUE_INHABITED, &indet, visit, NULL, opt))
+        return true;
+
+      if((constraint != NULL) &&
+        isect_violates_constraint_caps(type, constraint, visit))
+        return true;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_has_unsatisfiable_isect_rec(child, NULL, visit, tp_visit,
+          checked, opt))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_has_unsatisfiable_isect_rec(child, constraint, visit, tp_visit,
+          checked, opt))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_TUPLETYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_has_unsatisfiable_isect_rec(child, NULL, visit, tp_visit,
+          checked, opt))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      return type_has_unsatisfiable_isect_rec(left, NULL, visit, tp_visit,
+          checked, opt) ||
+        type_has_unsatisfiable_isect_rec(right, NULL, visit, tp_visit,
+          checked, opt);
+    }
+
+    case TK_NOMINAL:
+    {
+      ast_t* typeargs = ast_childidx(type, 2);
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg))
+      {
+        if(type_has_unsatisfiable_isect_rec(arg, NULL, visit, tp_visit,
+          checked, opt))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if((def == NULL) || alias_visit_has(visit, def))
+        return false;
+
+      // An alias can name the same alias in more than one way, so without
+      // this, the work doubles with each level. A reference that was checked
+      // before had no such intersection, or the check would have ended.
+      for(size_t i = 0; i < checked->types.count; i++)
+      {
+        if((checked->constraints.items[i] == constraint) &&
+          guard_same_tree(checked->types.items[i], type, NULL))
+          return false;
+      }
+
+      ast_vec_push(&checked->types, ast_dup(type));
+      ast_vec_push(&checked->constraints, constraint);
+
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      alias_visit_t next = { def, visit };
+      bool res = type_has_unsatisfiable_isect_rec(unfolded, constraint, &next,
+        tp_visit, checked, opt);
+      ast_free_unattached(unfolded);
+      return res;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      ast_t* root = (def != NULL) ? typeparam_root(def) : NULL;
+
+      if((root == NULL) || alias_visit_has(tp_visit, root))
+        return false;
+
+      bool u_owned = false;
+      ast_t* upper = extract_constraint_upper(type, &u_owned);
+
+      if((upper == NULL) || (upper == type))
+        return false;
+
+      alias_visit_t next_tp = { root, tp_visit };
+      bool res = type_has_unsatisfiable_isect_rec(upper, constraint, visit,
+        &next_tp, checked, opt);
+
+      if(u_owned)
+        ast_free_unattached(upper);
+
+      return res;
+    }
+
+    default:
+      return false;
+  }
+}
+
+bool guard_type_has_unsatisfiable_isect(ast_t* type, ast_t* constraint,
+  pass_opt_t* opt)
+{
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  unsat_checked_t checked;
+  ast_vec_init(&checked.types);
+  ast_vec_init(&checked.constraints);
+  bool res = type_has_unsatisfiable_isect_rec(type, constraint, NULL, NULL,
+    &checked, opt);
+
+  for(size_t i = 0; i < checked.types.count; i++)
+    ast_free_unattached(checked.types.items[i]);
+
+  ast_vec_free(&checked.types);
+  ast_vec_free(&checked.constraints);
+  opt->check.comparing_methods = saved_comparing;
+  return res;
+}
+
+static bool ast_vec_has(const ast_vec_t* v, ast_t* item)
+{
+  for(size_t i = 0; i < v->count; i++)
+  {
+    if(v->items[i] == item)
+      return true;
+  }
+
+  return false;
+}
+
+static bool entity_involves_iftype_spec_rec(ast_t* entity, ast_vec_t* visited);
+
+static bool type_expr_involves_iftype_spec_rec(ast_t* type, ast_vec_t* visited)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      if(entity_involves_iftype_spec_rec((ast_t*)ast_data(type), visited))
+        return true;
+
+      ast_t* typeargs = ast_childidx(type, 2);
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg))
+      {
+        if(type_expr_involves_iftype_spec_rec(arg, visited))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if((def != NULL) && !ast_vec_has(visited, def))
+      {
+        ast_vec_push(visited, def);
+
+        if(type_expr_involves_iftype_spec_rec(ast_childidx(def, 3), visited))
+          return true;
+      }
+
+      ast_t* typeargs = ast_childidx(type, 1);
+
+      for(ast_t* arg = ast_child(typeargs); arg != NULL;
+        arg = ast_sibling(arg))
+      {
+        if(type_expr_involves_iftype_spec_rec(arg, visited))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      ast_t* root = (def != NULL) ? typeparam_root(def) : NULL;
+
+      if((root == NULL) || ast_vec_has(visited, root))
+        return false;
+
+      ast_vec_push(visited, root);
+      return type_expr_involves_iftype_spec_rec(ast_childidx(root, 1), visited);
+    }
+
+    case TK_PROVIDES:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(type_expr_involves_iftype_spec_rec(child, visited))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      return type_expr_involves_iftype_spec_rec(left, visited) ||
+        type_expr_involves_iftype_spec_rec(right, visited);
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool entity_involves_iftype_spec_rec(ast_t* entity, ast_vec_t* visited)
+{
+  if((entity == NULL) || ast_vec_has(visited, entity))
+    return false;
+
+  switch(ast_id(entity))
+  {
+    case TK_CLASS:
+    case TK_ACTOR:
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_TRAIT:
+    case TK_INTERFACE:
+      break;
+
+    case TK_TYPE:
+      ast_vec_push(visited, entity);
+      return type_expr_involves_iftype_spec_rec(ast_childidx(entity, 3),
+        visited);
+
+    default:
+      return false;
+  }
+
+  ast_vec_push(visited, entity);
+  ast_t* members = ast_childidx(entity, 4);
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if(ast_id(m) == TK_METHODGROUP)
+      return true;
+
+    if(((ast_id(m) == TK_FUN) || (ast_id(m) == TK_BE) ||
+      (ast_id(m) == TK_NEW)) && (ast_id(ast_childidx(m, 5)) != TK_NONE))
+      return true;
+  }
+
+  ast_t* provides = ast_childidx(entity, 3);
+
+  for(ast_t* ref = ast_child(provides); ref != NULL; ref = ast_sibling(ref))
+  {
+    if((ast_id(ref) == TK_NOMINAL) &&
+      entity_involves_iftype_spec_rec((ast_t*)ast_data(ref), visited))
+      return true;
+  }
+
+  return false;
+}
+
+bool guard_owner_involves_iftype_spec(ast_t* owner, ast_t* orig)
+{
+  if(owner == NULL)
+    return false;
+
+  ast_vec_t visited;
+  ast_vec_init(&visited);
+  bool res = false;
+
+  switch(ast_id(owner))
+  {
+    case TK_FUNTYPE:
+    {
+      ast_t* ref = orig;
+
+      while((ref != NULL) && (ast_id(ref) == TK_QUALIFY))
+        ref = ast_child(ref);
+
+      if(ref != NULL)
+      {
+        switch(ast_id(ref))
+        {
+          case TK_NEWREF:
+          case TK_BEREF:
+          case TK_FUNREF:
+          case TK_NEWAPP:
+          case TK_BEAPP:
+          case TK_FUNAPP:
+          case TK_BECHAIN:
+          case TK_FUNCHAIN:
+          {
+            ast_t* recv = ast_child(ref);
+            res = (recv != NULL) &&
+              type_expr_involves_iftype_spec_rec(ast_type(recv), &visited);
+            break;
+          }
+
+          default:
+            break;
+        }
+      }
+
+      break;
+    }
+
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+    {
+      if(ast_id(ast_childidx(owner, 5)) != TK_NONE)
+      {
+        res = true;
+        break;
+      }
+
+      ast_t* parent = ast_parent(owner);
+
+      if((parent != NULL) && (ast_id(parent) == TK_METHODGROUP))
+      {
+        res = true;
+        break;
+      }
+
+      while(parent != NULL)
+      {
+        if(entity_involves_iftype_spec_rec(parent, &visited))
+        {
+          res = true;
+          break;
+        }
+
+        parent = ast_parent(parent);
+      }
+
+      break;
+    }
+
+    default:
+      res = entity_involves_iftype_spec_rec(owner, &visited);
+      break;
+  }
+
+  ast_vec_free(&visited);
+  return res;
+}
