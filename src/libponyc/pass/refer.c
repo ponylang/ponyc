@@ -813,38 +813,10 @@ static bool is_assigned_to(pass_opt_t *opt, ast_t* ast, bool check_result_needed
   }
 }
 
-/**
- * Return true if this is a reference is just being used to call a constructor
- * on the type, in which case we don't care if it's status is SYM_DEFINED yet.
- *
- * Example:
- *   let a: Array[U8] = a.create()
- *
- * Codegen and short-circuit verification must agree on which constructor
- * receivers are not read at runtime: receiver_has_no_effects in
- * codegen/gencall.c and sc_walk_ctor_receiver in verify/shortcircuit.c
- * mirror this rule. If they diverge, codegen can read an undefined or
- * consumed variable.
- */
-static bool is_constructed_from(ast_t* ast)
+bool refer_def_names_constructor(ast_t* def, ast_t* method)
 {
-  ast_t* parent = ast_parent(ast);
-
-  if(ast_id(parent) != TK_DOT)
-    return false;
-
-  AST_GET_CHILDREN(parent, left, right);
-  if(left != ast)
-    return false;
-
-  ast_t* def = (ast_t*)ast_data(ast);
-
-  // no definition found because it's a TK_DOT
   if(def == NULL)
-  {
-    pony_assert(ast_id(ast) == TK_DOT);
     return false;
-  }
 
   // TK_LET and TK_VAR have their symtable point to the TK_ID child,
   // so if we encounter that here, we move up to the parent node.
@@ -855,6 +827,9 @@ static bool is_constructed_from(ast_t* ast)
   {
     case TK_VAR:
     case TK_LET:
+      if(ast_checkflag(def, AST_FLAG_INFERRED_TYPE))
+        return false;
+      // fallthrough
     case TK_FVAR:
     case TK_FLET:
     case TK_EMBED:
@@ -946,7 +921,7 @@ static bool is_constructed_from(ast_t* ast)
           return false;
       }
 
-      ast_t* find = ast_get(typedefn, ast_name(right), NULL);
+      ast_t* find = ast_get(typedefn, ast_name(method), NULL);
 
       if((find != NULL) && (ast_id(find) == TK_METHODGROUP))
         find = ast_child(find);
@@ -963,6 +938,34 @@ static bool is_constructed_from(ast_t* ast)
   }
 
   return false;
+}
+
+/**
+ * Whether ast is the receiver in `ast.method` and refer_def_names_constructor
+ * accepts ast's definition and that method, such as the right-side `a` in
+ * `let a: Array[U8] = a.create()`.
+ */
+static bool is_constructed_from(ast_t* ast)
+{
+  ast_t* parent = ast_parent(ast);
+
+  if(ast_id(parent) != TK_DOT)
+    return false;
+
+  AST_GET_CHILDREN(parent, left, right);
+  if(left != ast)
+    return false;
+
+  ast_t* def = (ast_t*)ast_data(ast);
+
+  // no definition found because it's a TK_DOT
+  if(def == NULL)
+  {
+    pony_assert(ast_id(ast) == TK_DOT);
+    return false;
+  }
+
+  return refer_def_names_constructor(def, right);
 }
 
 static ast_t* local_initialiser_rhs(ast_t* def)
@@ -1060,6 +1063,11 @@ static bool valid_reference(pass_opt_t* opt, ast_t* ast, sym_status_t status)
     case SYM_DEFINED:
       return true;
 
+    case SYM_UNDEFINED:
+      // The variable-state walker in verify/shortcircuit.c reports a read of
+      // an unassigned variable.
+      return true;
+
     case SYM_CONSUMED:
     case SYM_CONSUMED_SAME_EXPR:
     case SYM_UNDEFINED_CONSUMED:
@@ -1069,14 +1077,6 @@ static bool valid_reference(pass_opt_t* opt, ast_t* ast, sym_status_t status)
 
       ast_error(opt->check.errors, ast,
         "can't use a consumed local or field in an expression");
-      return false;
-
-    case SYM_UNDEFINED:
-      if(is_assigned_to(opt, ast, true))
-        return true;
-
-      ast_error(opt->check.errors, ast,
-        "can't use an undefined variable in an expression");
       return false;
 
     case SYM_NONE:
@@ -5331,9 +5331,6 @@ static bool check_enclosing_field_defined(pass_opt_t* opt, ast_t* lambda,
       if(!is_literal_field_def(def))
         status = get_this_field_status(opt, ast_parent(lambda), name);
 
-      // For lambda captures, we only check if the field is undefined.
-      // Unlike valid_reference(), we don't need to check is_constructed_from
-      // or is_assigned_to because those don't apply to capture contexts.
       if(sym_status_is_undefined(status))
       {
         ast_error(opt->check.errors, err_ast,

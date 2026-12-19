@@ -22,6 +22,10 @@
   { const char* errs[] = {err1, err2, err3, err4, NULL}; \
     DO(test_expected_errors(src, "refer", errs)); }
 
+#define TEST_VERIFY_ERRORS_1(src, err1) \
+  { const char* errs[] = {err1, NULL}; \
+    DO(test_expected_errors(src, "verify", errs)); }
+
 
 class ReferTest : public PassTest
 {};
@@ -195,7 +199,7 @@ TEST_F(ReferTest, ConsumeVarFieldReassign)
         "c = C\n"
         "c = P(consume c)";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, ConsumeEmbedField)
@@ -457,7 +461,7 @@ TEST_F(ReferTest, RepeatLoopDefineVarAndUseOutside)
         "until true end\n"
         "let n' = n";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatLoopDefineVarAfterBreakAndUseOutside)
@@ -472,7 +476,7 @@ TEST_F(ReferTest, RepeatLoopDefineVarAfterBreakAndUseOutside)
         "until true end\n"
         "let n' = n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use an undefined variable in an expression");
 }
 
@@ -488,21 +492,23 @@ TEST_F(ReferTest, RepeatLoopDefineVarAfterNestedBreakAndUseOutside)
         "until true end\n"
         "let n' = n";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatLoopDefineVarAndUseInCondition)
 {
   // From issue #2784
   const char* src =
+    "primitive P\n"
+      "fun apply(n: U8): Bool => true\n"
     "actor Main\n"
       "new create(env: Env) =>\n"
         "var n: U8\n"
         "repeat\n"
           "n = 5\n"
-        "until (n > 2) end";
+        "until P(n) end";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, ConsumeVarFieldReassignSameExpressionConsumedReference)
@@ -950,7 +956,7 @@ TEST_F(ReferTest, MemberAccessWithConsumeLhs)
     "class Bar\n"
       "new create() => None\n";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, TraitDefaultBodyWithAbstractTraitParam)
@@ -1649,20 +1655,16 @@ TEST_F(ReferTest, ConsumeFieldWithLocMultiDotLhs)
 }
 
 
-TEST_F(ReferTest, UndefinedFieldRhsWithLocMultiDotLhs)
+TEST_F(ReferTest, LocMultiDotLhsWithConsumedLocalRhsRejected)
 {
   const char* src =
     "class Holder\n"
-      "var c: U32\n"
-      "new create() =>\n"
-        "__loc.a.b = c\n"
-        "c = 0\n"
+      "fun f() =>\n"
+        "var c: U32 = 0\n"
+        "let d = consume c\n"
+        "__loc.a.b = c";
 
-    "actor Main\n"
-      "new create(env: Env) => None";
-
-  TEST_ERRORS_1(src,
-    "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
 
@@ -2053,7 +2055,7 @@ TEST_F(ReferTest, BreakInWhileConditionSkipsLocalDeclaredLater)
     "      s\n"
     "    end";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakInWhileConditionSkipsLocalUnusedInElse)
@@ -2258,7 +2260,7 @@ TEST_F(ReferTest, OuterVarUnassignedInThenAssignedInElseIfAndElse)
     "    end\n"
     "    x";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, OuterVarAssignedInAllIfElseIfBranches)
@@ -2276,7 +2278,7 @@ TEST_F(ReferTest, OuterVarAssignedInAllIfElseIfBranches)
     "    end\n"
     "    x";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, OuterVarAssignedInElseIfAndElseWhenThenReturns)
@@ -2294,7 +2296,7 @@ TEST_F(ReferTest, OuterVarAssignedInElseIfAndElseWhenThenReturns)
     "    end\n"
     "    x";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, OuterVarUnassignedInIfdefThenAssignedInElseIfAndElse)
@@ -2312,7 +2314,7 @@ TEST_F(ReferTest, OuterVarUnassignedInIfdefThenAssignedInElseIfAndElse)
     "    end\n"
     "    x";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, OuterVarAssignedInAllIfdefElseIfBranches)
@@ -2330,7 +2332,7 @@ TEST_F(ReferTest, OuterVarAssignedInAllIfdefElseIfBranches)
     "    end\n"
     "    x";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, OuterVarUnassignedInIftypeThenAssignedInElseIfAndElse)
@@ -2348,7 +2350,7 @@ TEST_F(ReferTest, OuterVarUnassignedInIftypeThenAssignedInElseIfAndElse)
     "    end\n"
     "    x";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, OuterVarAssignedInAllIftypeElseIfBranches)
@@ -2366,7 +2368,7 @@ TEST_F(ReferTest, OuterVarAssignedInAllIftypeElseIfBranches)
     "    end\n"
     "    x";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakInWhileConditionLeavesVariableUndefinedAfterLoop)
@@ -2378,7 +2380,7 @@ TEST_F(ReferTest, BreakInWhileConditionLeavesVariableUndefinedAfterLoop)
     "    while (if c then break end; y = \"x\"; false) do None end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, AssignmentBeforeAndAfterBreakInWhileCondition)
@@ -2558,7 +2560,7 @@ TEST_F(ReferTest, BreakInLambdaCaptureInRepeatBodyBeforeAssignment)
     "    until true end\n"
     "    x";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueInWhileConditionInsideIf)
@@ -2579,7 +2581,7 @@ TEST_F(ReferTest, BreakWithValueInWhileConditionInsideIf)
     "    end\n"
     "    x";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakInWhileConditionBeforeIfAssignsInsideIf)
@@ -2596,7 +2598,7 @@ TEST_F(ReferTest, BreakInWhileConditionBeforeIfAssignsInsideIf)
     "    end\n"
     "    x";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueInRepeatConditionAfterContinueInsideIf)
@@ -2615,7 +2617,7 @@ TEST_F(ReferTest, BreakWithValueInRepeatConditionAfterContinueInsideIf)
     "    end\n"
     "    x";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, ConsumeThisInLoopIsConsumedWhenLoopExits)
@@ -3810,9 +3812,10 @@ TEST_F(ReferTest, BreakWithValueOnlyInRepeatConditionSkipsElse)
     "    let r = repeat\n"
     "      x = \"a\"; \"b\"\n"
     "    until (if c then break \"v\" end; true) else \"e\" end\n"
-    "    r + x";
+    "    let z: String = r\n"
+    "    x";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakWithValueInWhileBodySkipsLaterAssignment)
@@ -3831,7 +3834,7 @@ TEST_F(ReferTest, BreakWithValueInWhileBodySkipsLaterAssignment)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueInRepeatBodySkipsLaterAssignment)
@@ -3870,7 +3873,7 @@ TEST_F(ReferTest, BreakWithValueInWhileBodyAfterAssignment)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakWithValueInWhileBodyInsideIf)
@@ -3894,7 +3897,7 @@ TEST_F(ReferTest, BreakWithValueInWhileBodyInsideIf)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueInLoopBodyIgnoresLoopLocal)
@@ -3938,7 +3941,7 @@ TEST_F(ReferTest, BreakWithValueInRepeatBodyAfterContinue)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakWithValueInInnerLoopBody)
@@ -3963,7 +3966,7 @@ TEST_F(ReferTest, BreakWithValueInInnerLoopBody)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakWithValueInWhileBodyKeepsConditionLocal)
@@ -4034,7 +4037,7 @@ TEST_F(ReferTest, BreakWithValueInForBodySkipsLaterAssignment)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueInLambdaDefaultInLoopBody)
@@ -4055,7 +4058,7 @@ TEST_F(ReferTest, BreakWithValueInLambdaDefaultInLoopBody)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhile)
@@ -4073,7 +4076,7 @@ TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhile)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileInPartialMethod)
@@ -4090,7 +4093,7 @@ TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileInPartialMethod)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfWhileAndAllAssign)
@@ -4111,7 +4114,7 @@ TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfWhileAndAllAssign)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfWhileAndOneSkipsAssignment)
@@ -4129,7 +4132,7 @@ TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfWhileAndOneSkipsAssignment)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileBeforeAssignment)
@@ -4145,7 +4148,7 @@ TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileBeforeAssignment)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfRepeatAndAllAssign)
@@ -4166,7 +4169,7 @@ TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfRepeatAndAllAssign)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfRepeatAndOneSkipsAssignment)
@@ -4184,7 +4187,7 @@ TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfRepeatAndOneSkipsAssignment)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueIsOnlyExitOfForBody)
@@ -4201,7 +4204,7 @@ TEST_F(ReferTest, BreakWithValueIsOnlyExitOfForBody)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileAfterAssigningConsumedAgain)
@@ -4243,7 +4246,7 @@ TEST_F(ReferTest, BreakWithValueInInnerLoopIsNotOnlyExitOfOuterLoop)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueInConditionIsOnlyExitOfWhile)
@@ -4259,7 +4262,7 @@ TEST_F(ReferTest, BreakWithValueInConditionIsOnlyExitOfWhile)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, OnlyExitBreaksInWhileConditionAndOneSkipsAssignment)
@@ -4280,7 +4283,7 @@ TEST_F(ReferTest, OnlyExitBreaksInWhileConditionAndOneSkipsAssignment)
     "      end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueInConditionSkipsAssignmentBeforeBreakInBody)
@@ -4297,7 +4300,7 @@ TEST_F(ReferTest, BreakWithValueInConditionSkipsAssignmentBeforeBreakInBody)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfWhileAndLastSkipsAssignment)
@@ -4318,7 +4321,7 @@ TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfWhileAndLastSkipsAssignment)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueIsOnlyExitOfForBodyAndOneSkipsAssignment)
@@ -4336,7 +4339,7 @@ TEST_F(ReferTest, BreakWithValueIsOnlyExitOfForBodyAndOneSkipsAssignment)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, OnlyExitBreaksOfWhileAndOneSkipsAssigningConsumedAgain)
@@ -4392,9 +4395,9 @@ TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileAssignsField)
     "    else\n"
     "      error\n"
     "    end\n"
-    "    f.size()";
+    "    let z: String = f";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, OnlyExitBreaksOfWhileAndOneSkipsAssigningField)
@@ -4410,9 +4413,9 @@ TEST_F(ReferTest, OnlyExitBreaksOfWhileAndOneSkipsAssigningField)
     "    else\n"
     "      error\n"
     "    end\n"
-    "    f.size()";
+    "    let z: String = f";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueInInnerLoopElseAssignsBeforeLeavingOuterLoop)
@@ -4435,7 +4438,7 @@ TEST_F(ReferTest, BreakWithValueInInnerLoopElseAssignsBeforeLeavingOuterLoop)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, OnlyExitBreakInRepeatConditionAfterContinueSkipsAssignment)
@@ -4449,12 +4452,12 @@ TEST_F(ReferTest, OnlyExitBreakInRepeatConditionAfterContinueSkipsAssignment)
     "      if d then continue end\n"
     "      y = \"x\"\n"
     "      break USize(0)\n"
-    "    until (break USize(1)) else\n"
+    "    until (if d then break USize(1) end; false) else\n"
     "      return \"e\"\n"
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileInFieldInitialiser)
@@ -4472,7 +4475,7 @@ TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileInFieldInitialiser)
     "    y)\n"
     "  new create() ? => None";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, OnlyExitBreaksOfWhileInFieldInitialiserAndOneSkipsAssignment)
@@ -4492,7 +4495,7 @@ TEST_F(ReferTest, OnlyExitBreaksOfWhileInFieldInitialiserAndOneSkipsAssignment)
     "    y)\n"
     "  new create() ? => None";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueInWhileWhoseBodyReachesItsEndLeavesVarUndefined)
@@ -4513,17 +4516,17 @@ TEST_F(ReferTest, BreakWithValueInWhileWhoseBodyReachesItsEndLeavesVarUndefined)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueInForWhoseBodyReachesItsEndLeavesVarUndefined)
 {
   const char* src =
     "class H\n"
-    "  fun g(a: Array[String] box): String =>\n"
+    "  fun g(a: Array[String] box, c: Bool): String =>\n"
     "    var y: String\n"
     "    let r = for s in a.values() do\n"
-    "      if s == \"x\" then\n"
+    "      if c then\n"
     "        y = s\n"
     "        break USize(0)\n"
     "      end\n"
@@ -4532,7 +4535,7 @@ TEST_F(ReferTest, BreakWithValueInForWhoseBodyReachesItsEndLeavesVarUndefined)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueInWhileWithElseContinueIsOnlyExit)
@@ -4555,17 +4558,17 @@ TEST_F(ReferTest, BreakWithValueInWhileWithElseContinueIsOnlyExit)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakWithValueInForWithElseContinueIsOnlyExit)
 {
   const char* src =
     "class H\n"
-    "  fun g(a: Array[String] box): String =>\n"
+    "  fun g(a: Array[String] box, c: Bool): String =>\n"
     "    var y: String\n"
     "    let r = for s in a.values() do\n"
-    "      if s == \"x\" then\n"
+    "      if c then\n"
     "        y = s\n"
     "        break USize(0)\n"
     "      else\n"
@@ -4576,7 +4579,7 @@ TEST_F(ReferTest, BreakWithValueInForWithElseContinueIsOnlyExit)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakWithValueInWhileWithValuelessBreakIsOnlyExit)
@@ -4597,7 +4600,7 @@ TEST_F(ReferTest, BreakWithValueInWhileWithValuelessBreakIsOnlyExit)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakWithValueAndFallthroughBodyBothAssignDefinesAfterLoop)
@@ -4618,7 +4621,7 @@ TEST_F(ReferTest, BreakWithValueAndFallthroughBodyBothAssignDefinesAfterLoop)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakWithValueInWhileSkipsAssignmentAtEndOfBody)
@@ -4637,7 +4640,7 @@ TEST_F(ReferTest, BreakWithValueInWhileSkipsAssignmentAtEndOfBody)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest,
@@ -4660,7 +4663,7 @@ TEST_F(ReferTest,
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueInWhileWhoseElseReachesItsEndNeedsElseToAssign)
@@ -4682,7 +4685,7 @@ TEST_F(ReferTest, BreakWithValueInWhileWhoseElseReachesItsEndNeedsElseToAssign)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest,
@@ -4702,7 +4705,7 @@ TEST_F(ReferTest,
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest,
@@ -4744,9 +4747,9 @@ TEST_F(ReferTest, BreakWithValueInWhileWithFallthroughBodyLeavesFieldUndefined)
     "    else\n"
     "      error\n"
     "    end\n"
-    "    f.size()";
+    "    let z: String = f";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, UninitializedWhileConditionVarFallthroughWithJumpingElse)
@@ -5328,7 +5331,7 @@ TEST_F(ReferTest, ValueBreakThenDefinesLocal)
     "    end\n"
     "    Use(y)\n";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, ConditionBreakThenDefinesLocal)
@@ -5353,7 +5356,7 @@ TEST_F(ReferTest, ConditionBreakThenDefinesLocal)
     "      Use(y)\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakFromLoopElseRunsThen)
@@ -5594,7 +5597,7 @@ TEST_F(ReferTest, ConstructorReturnThroughThenDefinesField)
     "      f = 1\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, ConstructorReturnThroughThenLeavesFieldUndefined)
@@ -5678,7 +5681,7 @@ TEST_F(ReferTest, ThenConditionalAssignmentKeepsFallThroughDefinition)
     "    end\n"
     "    y\n";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatConditionErrorAfterContinueSkipsDefinition)
@@ -5702,7 +5705,7 @@ TEST_F(ReferTest, RepeatConditionErrorAfterContinueSkipsDefinition)
     "      x = 1\n"
     "    until (try Q()?; true else Use(x); true end) end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use an undefined variable in an expression");
 }
 
@@ -6038,7 +6041,7 @@ TEST_F(ReferTest, ConditionBreakLeavesTryThenDefines)
     "    end\n"
     "    Use(y)\n";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakThroughConsumingThenLocalInIfInLoop)
@@ -6432,8 +6435,7 @@ TEST_F(ReferTest, NestedRepeatConditionLocalReadInInnerElse)
 
 TEST_F(ReferTest, RepeatConditionBodyAssignsBeforeContinue)
 {
-  // Valid, but rejected until #7296 is fixed. The body assigns x before
-  // its continue.
+  // The body assigns x before its continue.
   const char* src =
     "class iso C\n"
     "  fun ref touch() => None\n"
@@ -6444,17 +6446,14 @@ TEST_F(ReferTest, RepeatConditionBodyAssignsBeforeContinue)
     "primitive Use\n"
     "  fun apply(a: Any box) => None\n"
     "class H\n"
-    "  fun f(c: Bool, a: Array[U8]) =>\n"
+    "  fun f(c: Bool) =>\n"
     "    var x: String\n"
-    "    var n: USize = 0\n"
     "    repeat\n"
-    "      n = n + 1\n"
     "      x = \"a\"\n"
     "      if c then continue end\n"
-    "    until (try a(n)?; n > 2 else Use(x); true end) end\n";
+    "    until (try Q()?; c else Use(x); true end) end\n";
 
-  TEST_ERRORS_1(src,
-    "can't use an undefined variable in an expression");
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatConditionBodyReassignsConsumedBeforeContinue)
@@ -6490,8 +6489,7 @@ TEST_F(ReferTest, RepeatConditionBodyReassignsConsumedBeforeContinue)
 
 TEST_F(ReferTest, RepeatConditionAssignsBeforeTry)
 {
-  // Valid, but rejected until #7296 is fixed. The condition assigns x
-  // before the try.
+  // The condition assigns x before the try.
   const char* src =
     "class iso C\n"
     "  fun ref touch() => None\n"
@@ -6502,16 +6500,13 @@ TEST_F(ReferTest, RepeatConditionAssignsBeforeTry)
     "primitive Use\n"
     "  fun apply(a: Any box) => None\n"
     "class H\n"
-    "  fun f(c: Bool, a: Array[U8]) =>\n"
+    "  fun f(c: Bool) =>\n"
     "    var x: String\n"
-    "    var n: USize = 0\n"
     "    repeat\n"
-    "      n = n + 1\n"
     "      if c then continue end\n"
-    "    until (x = \"a\"; try a(n)?; n > 2 else Use(x); true end) end\n";
+    "    until (x = \"a\"; try Q()?; c else Use(x); true end) end\n";
 
-  TEST_ERRORS_1(src,
-    "can't use an undefined variable in an expression");
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatConditionReturnThroughThenConstructor)
@@ -6578,8 +6573,8 @@ TEST_F(ReferTest, BreakThroughThenNotTouchingConsumedLocal)
 
 TEST_F(ReferTest, RepeatConditionErrorAfterConditionAssignsInOuterTry)
 {
-  // Valid, but rejected until #7296 is fixed. The condition assigns x
-  // before its error point, and an outer try's else clause reads x.
+  // The condition assigns x before its error point, and an outer try's else
+  // clause reads x.
   const char* src =
     "class iso C\n"
     "  fun ref touch() => None\n"
@@ -6590,21 +6585,18 @@ TEST_F(ReferTest, RepeatConditionErrorAfterConditionAssignsInOuterTry)
     "primitive Use\n"
     "  fun apply(a: Any box) => None\n"
     "class H\n"
-    "  fun f(c: Bool, a: Array[U8]) =>\n"
+    "  fun f(c: Bool) =>\n"
     "    var x: String\n"
-    "    var n: USize = 0\n"
     "    try\n"
     "      repeat\n"
-    "        n = n + 1\n"
     "        if c then continue end\n"
-    "      until (x = \"a\"; a(n)?; n > 2) end\n"
+    "      until (x = \"a\"; Q()?; c) end\n"
     "      x = \"b\"\n"
     "    else\n"
     "      Use(x)\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
-    "can't use an undefined variable in an expression");
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatConditionReassignsConsumedBeforeTry)
@@ -6894,7 +6886,7 @@ TEST_F(ReferTest, RepeatWithoutElseValueBreakDefinesAfterLoop)
     "  new create(env: Env) =>\n"
     "    f(true)";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatWithoutElseValuelessBreakLeavesUndefined)
@@ -6914,7 +6906,7 @@ TEST_F(ReferTest, RepeatWithoutElseValuelessBreakLeavesUndefined)
     "  new create(env: Env) =>\n"
     "    f(true)";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, TupleAssignLhsLaterConsumeLeavesEarlierTargetConsumed)
@@ -7026,7 +7018,7 @@ TEST_F(ReferTest, TupleAssignLhsEarlierTargetDefinesLocalForLaterTarget)
   const char* src =
     "class Box\n"
     "  var a: U32 = 0\n"
-    "actor Main\n"
+    "class T\n"
     "  let _b: Box = Box\n"
     "  fun ref pick(n: U32): Box => _b\n"
     "  fun ref run() =>\n"
@@ -7034,7 +7026,7 @@ TEST_F(ReferTest, TupleAssignLhsEarlierTargetDefinesLocalForLaterTarget)
     "    (x, pick(x).a) = (U32(1), U32(2))\n"
     "    (var w: U32, pick(w).a) = (U32(3), U32(4))";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, TupleAssignLhsLaterTargetCannotDefineLocalForEarlierTarget)
@@ -7042,14 +7034,14 @@ TEST_F(ReferTest, TupleAssignLhsLaterTargetCannotDefineLocalForEarlierTarget)
   const char* src =
     "class Box\n"
     "  var a: U32 = 0\n"
-    "actor Main\n"
+    "class T\n"
     "  let _b: Box = Box\n"
     "  fun ref pick(n: U32): Box => _b\n"
     "  fun ref run() =>\n"
     "    var x: U32\n"
     "    (pick(x).a, x) = (U32(1), U32(2))";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, TupleAssignLhsEarlierTargetRestoresConsumedForLaterTarget)
@@ -7418,7 +7410,7 @@ TEST_F(ReferTest, TupleAssignLhsEarlierTargetDefinesForTryElseOnLaterError)
   const char* src =
     "class Box\n"
     "  var g: U32 = 0\n"
-    "actor Main\n"
+    "class T\n"
     "  fun ref fail(): Box ? => error\n"
     "  fun ref run(): U32 =>\n"
     "    var x: U32\n"
@@ -7429,7 +7421,7 @@ TEST_F(ReferTest, TupleAssignLhsEarlierTargetDefinesForTryElseOnLaterError)
     "      x\n"
     "    end";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, TupleAssignLhsLaterTargetDoesNotDefineForTryElseOnEarlierErr)
@@ -7437,7 +7429,7 @@ TEST_F(ReferTest, TupleAssignLhsLaterTargetDoesNotDefineForTryElseOnEarlierErr)
   const char* src =
     "class Box\n"
     "  var g: U32 = 0\n"
-    "actor Main\n"
+    "class T\n"
     "  fun ref fail(): Box ? => error\n"
     "  fun ref run(): U32 =>\n"
     "    var x: U32\n"
@@ -7448,7 +7440,7 @@ TEST_F(ReferTest, TupleAssignLhsLaterTargetDoesNotDefineForTryElseOnEarlierErr)
     "      x\n"
     "    end";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 
@@ -7487,9 +7479,9 @@ TEST_F(ReferTest, RepeatTrailingValueBreakSkipsElseConsume)
     "      let q = consume x\n"
     "      None\n"
     "    end\n"
-    "    x.size()";
+    "    let z: String tag = x";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatTrailingValuelessBreakElseConsumesThis)
@@ -7540,7 +7532,7 @@ TEST_F(ReferTest, RepeatTrailingValuelessBreakElseDefinesAndReadsLocals)
     "    end\n"
     "    (y, z)";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatMultipleValuelessBreaksAllDefineForElseAndAfter)
@@ -7563,7 +7555,7 @@ TEST_F(ReferTest, RepeatMultipleValuelessBreaksAllDefineForElseAndAfter)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatMultipleValuelessBreaksOneSkipsDefine)
@@ -7584,7 +7576,7 @@ TEST_F(ReferTest, RepeatMultipleValuelessBreaksOneSkipsDefine)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, RepeatBodyAndCondValuelessBreaksBothDefine)
@@ -7605,7 +7597,7 @@ TEST_F(ReferTest, RepeatBodyAndCondValuelessBreaksBothDefine)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatBodyValuelessBreakSkipsDefineBeforeCondValuelessBreak)
@@ -7624,7 +7616,7 @@ TEST_F(ReferTest, RepeatBodyValuelessBreakSkipsDefineBeforeCondValuelessBreak)
     "      None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, RepeatValuelessBreakThroughThenDefinesForElseAndAfter)
@@ -7645,7 +7637,7 @@ TEST_F(ReferTest, RepeatValuelessBreakThroughThenDefinesForElseAndAfter)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatReassignConsumedBeforeValuelessBreakOrInElse)
@@ -7684,7 +7676,7 @@ TEST_F(ReferTest, RepeatOnlyExitValueBreakWithoutElseDefines)
     "    until true end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatOnlyExitValueBreakWithUnreachableExplicitElseDefines)
@@ -7701,7 +7693,7 @@ TEST_F(ReferTest, RepeatOnlyExitValueBreakWithUnreachableExplicitElseDefines)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatMultipleValueBreaksOnlyExitsAllAssign)
@@ -7720,7 +7712,7 @@ TEST_F(ReferTest, RepeatMultipleValueBreaksOnlyExitsAllAssign)
     "    until true end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatMultipleValueBreaksOnlyExitsOneSkipsAssign)
@@ -7738,7 +7730,7 @@ TEST_F(ReferTest, RepeatMultipleValueBreaksOnlyExitsOneSkipsAssign)
     "    until true end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, RepeatMultipleValueBreaksUnreachableElseConsumeDoesNotLeak)
@@ -7774,7 +7766,7 @@ TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakBothAssign)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakValueSkipsAssign)
@@ -7791,7 +7783,7 @@ TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakValueSkipsAssign)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakValuelessSkipsAssign)
@@ -7809,7 +7801,7 @@ TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakValuelessSkipsAssign)
     "    end\n"
     "    y";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakElseConsumes)
@@ -7845,7 +7837,7 @@ TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakElseJumpsAway)
     "    end\n"
     "    y";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatUnreachableCondJumpsDoNotSpoilValueBreakDefines)
@@ -7878,7 +7870,7 @@ TEST_F(ReferTest, RepeatUnreachableCondJumpsDoNotSpoilValueBreakDefines)
     "    until (if c then break USize(99) else true end) end\n"
     "    (y, z, w)";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatReachableCondContinueBlocksBreakOnlyElseDefines)
@@ -7897,7 +7889,7 @@ TEST_F(ReferTest, RepeatReachableCondContinueBlocksBreakOnlyElseDefines)
     "      None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, RepeatBodyContinueBlocksBreakOnlyElseDefines)
@@ -7915,7 +7907,7 @@ TEST_F(ReferTest, RepeatBodyContinueBlocksBreakOnlyElseDefines)
     "      None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, RepeatReachableCondContinueReachesElseConsume)
@@ -7943,7 +7935,7 @@ TEST_F(ReferTest, InfixBinopDefinesLeftBeforeRight)
     "    var x: U64\n"
     "    (x = 1; U64(2)) + x";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, InfixBinopRejectsRhsAssignReadInLeft)
@@ -7954,7 +7946,7 @@ TEST_F(ReferTest, InfixBinopRejectsRhsAssignReadInLeft)
     "    var x: U64\n"
     "    x + (x = 1; U64(2))";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, ExplicitOperatorCallEvaluatesArgBeforeReceiver)
@@ -7965,7 +7957,7 @@ TEST_F(ReferTest, ExplicitOperatorCallEvaluatesArgBeforeReceiver)
     "    var x: U64\n"
     "    x.add((x = 1; U64(2)))";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, ExplicitOperatorCallRejectsReceiverAssignReadInArg)
@@ -7976,7 +7968,7 @@ TEST_F(ReferTest, ExplicitOperatorCallRejectsReceiverAssignReadInArg)
     "    var x: U64\n"
     "    (x = 1; U64(2)).add(x)";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeOnlyInIfThenRejected)
@@ -8677,12 +8669,8 @@ TEST_F(ReferTest, TryThenConsumeThenPartialReassignDoesNotAllowSecondConsume)
     "    end\n"
     "    Sink(consume k)";
 
-  const char* errs[] = {
-    "can't use an undefined variable in an expression",
-    "consume must take 'this', a local, or a parameter",
-    NULL
-  };
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, ConsumeThisInOneIfBranchStillRejectedOnLaterUse)
@@ -11192,21 +11180,6 @@ TEST_F(ReferTest, AllJumpingWithAndTryPropagationRejected)
     "      let r: K tag = k\n"
     "      true\n"
     "    end\n"
-    "  fun f2(b: Bool) =>\n"
-    "    var x: U32\n"
-    "    repeat\n"
-    "      try\n"
-    "        if b then error end\n"
-    "        return\n"
-    "      else\n"
-    "        return\n"
-    "      then\n"
-    "        x = 1\n"
-    "      end\n"
-    "    until\n"
-    "      let y: U32 = x\n"
-    "      true\n"
-    "    end\n"
     "  fun f3(b: Bool) =>\n"
     "    var n: K iso = K\n"
     "    repeat\n"
@@ -11222,11 +11195,34 @@ TEST_F(ReferTest, AllJumpingWithAndTryPropagationRejected)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     "identifier 'k' is consumed when the loop exits",
-    "can't use an undefined variable in an expression",
     "can't use a consumed local or field in an expression",
     "identifier 'n' is consumed when the loop exits",
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest, AllJumpingTryThenAssignReadInRepeatConditionRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(b: Bool) =>\n"
+    "    var x: U32\n"
+    "    repeat\n"
+    "      try\n"
+    "        if b then error end\n"
+    "        return\n"
+    "      else\n"
+    "        return\n"
+    "      then\n"
+    "        x = 1\n"
+    "      end\n"
+    "    until\n"
+    "      let y: U32 = x\n"
+    "      true\n"
+    "    end";
+
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use an undefined variable in an expression");
 }
 

@@ -45,6 +45,7 @@ enum
   AST_FLAG_INCOMPLETE   = 0x200000, // Not all fields are defined.
   // On TK_USE: import the referenced module.
   // On child 0 of a TK_METHODGROUP, the bit is AST_FLAG_OVERRIDDEN_DEFAULT.
+  // On TK_VAR and TK_LET, the bit is AST_FLAG_INFERRED_TYPE.
   AST_FLAG_IMPORT       = 0x400000,
   // On child 0 of a TK_METHODGROUP only (disjoint from TK_USE): an unguarded
   // default retained only for its static signature because an inherited
@@ -52,6 +53,10 @@ enum
   // discarded, and the trailing IFTYPE_TRUE specialization stays at
   // ast_childlast of the methodgroup.
   AST_FLAG_OVERRIDDEN_DEFAULT = AST_FLAG_IMPORT,
+  // On TK_VAR and TK_LET only (disjoint from TK_USE and TK_METHODGROUP
+  // children): the source gives no type for the local, and the type child
+  // holds the type that the expr pass inferred.
+  AST_FLAG_INFERRED_TYPE = AST_FLAG_IMPORT,
   AST_FLAG_MAY_BREAK    = 0x800000, // Loop part has a reachable break.
   AST_FLAG_CNSM_REASGN  = 0x1000000, // A variable is reassigned after a consume in the same expression
   AST_FLAG_FCNSM_REASGN = 0x2000000, // A field is reassigned after a consume in the same expression

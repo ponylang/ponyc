@@ -1888,6 +1888,232 @@ TEST_F(VerifyTest,
   "Cannot reference consumed field or a field of the same type after consume" \
   " or in any function called."
 
+TEST_F(VerifyTest, CtorShorthandOnUnassignedLocalAllowed)
+{
+  const char* src =
+    "class Item\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  fun f() =>\n"
+    "    var m: Item\n"
+    "    m = m.create()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, CtorShorthandOnUnassignedTypeParamLocalRejected)
+{
+  // Constructor shorthand doesn't apply to a type parameter, so the call reads
+  // m.
+  const char* src =
+    "interface Makeable\n"
+    "  new create()\n"
+    "class C\n"
+    "  fun f[A: Makeable ref]() =>\n"
+    "    var m: A\n"
+    "    m = m.create()";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, CtorShorthandOnTypeParamLocalInOwnInitialiserRejected)
+{
+  const char* src =
+    "interface Makeable\n"
+    "  new create()\n"
+    "class C\n"
+    "  fun f[A: Makeable ref]() =>\n"
+    "    let m: A = m.create()";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, CtorShorthandOnUnassignedTypeParamFieldRejected)
+{
+  const char* src =
+    "interface Makeable\n"
+    "  new create()\n"
+    "class H[A: Makeable ref]\n"
+    "  var f: A\n"
+    "  new create() =>\n"
+    "    f = f.create()";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, CtorShorthandOnUnassignedViewpointLocalRejected)
+{
+  // `this->Item ref` doesn't simplify to a concrete type, so constructor
+  // shorthand doesn't apply.
+  const char* src =
+    "class Item\n"
+    "  new create() => None\n"
+    "  fun box f() =>\n"
+    "    var m: this->Item ref\n"
+    "    let q: Item = m.create()\n"
+    "    m = this";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, CtorShorthandOnUnassignedFieldsAllowed)
+{
+  const char* src =
+    "class Item\n"
+    "  new create() => None\n"
+    "type Alias is Item\n"
+    "class C\n"
+    "  var f: Item\n"
+    "  let g: Item\n"
+    "  embed e: Item\n"
+    "  var a: Alias\n"
+    "  var t: Item\n"
+    "  new create() =>\n"
+    "    f = f.create()\n"
+    "    g = g.create()\n"
+    "    e = e.create()\n"
+    "    a = a.create()\n"
+    "    t = this.t.create()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, CtorShorthandOnUnassignedTypeParamLetFieldRejected)
+{
+  const char* src =
+    "interface Makeable\n"
+    "  new create()\n"
+    "class H[A: Makeable ref]\n"
+    "  let f: A\n"
+    "  new create() =>\n"
+    "    f = f.create()";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, CtorShorthandOnUnassignedLocalWithInferredTypeRejected)
+{
+  // The break skips the declaration of s. Constructor shorthand doesn't apply
+  // to a local with no written type, so the call reads s.
+  const char* src =
+    "class Item\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  fun f(c: Bool): Item =>\n"
+    "    while if c then break end; let s = Item; false do\n"
+    "      Item\n"
+    "    else\n"
+    "      s.create()\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, CtorShorthandOnUnassignedLocalWithWrittenTypeAllowed)
+{
+  const char* src =
+    "class Item\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  fun f(c: Bool): Item =>\n"
+    "    while if c then break end; let s: Item = Item; false do\n"
+    "      Item\n"
+    "    else\n"
+    "      s.create()\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  CtorShorthandOnTypeParamFieldAssignedInShortCircuitRhsRejected)
+{
+  // The right side of the and doesn't always run, so x can be unassigned at
+  // the call.
+  const char* src =
+    "interface Makeable\n"
+    "  new create()\n"
+    "class K[A: Makeable ref]\n"
+    "  var x: A\n"
+    "  new create(a: A, c: Bool) =>\n"
+    "    if c and (x = a; true) then None end\n"
+    "    x.create()\n"
+    "    x = a";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, CtorShorthandOnUnassignedInferredLocalInLambdaRejected)
+{
+  const char* src =
+    "class Item\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  fun f(): {(Bool): Item} =>\n"
+    "    {(c: Bool): Item =>\n"
+    "      while if c then break end; let s = Item; false do\n"
+    "        Item\n"
+    "      else\n"
+    "        s.create()\n"
+    "      end\n"
+    "    }";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  CtorShorthandOnTypeParamLocalConsumedInShortCircuitRhsRejected)
+{
+  // The right side of the and can consume m, and constructor shorthand doesn't
+  // apply to a type parameter, so the call reads m.
+  const char* src =
+    "interface Makeable\n"
+    "  new iso create()\n"
+    "class C\n"
+    "  fun f[A: Makeable iso](a: A, c: Bool) =>\n"
+    "    var m: A = consume a\n"
+    "    if c and (let q: A = consume m; true) then None end\n"
+    "    m = m.create()";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, CtorShorthandOnLocalConsumedInShortCircuitRhsAllowed)
+{
+  const char* src =
+    "class Item\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  fun f(a: Item iso, c: Bool) =>\n"
+    "    var m: Item iso = consume a\n"
+    "    if c and (let q: Item iso = consume m; true) then None end\n"
+    "    m = m.create()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, CtorShorthandOnTypeParamFieldInDeadRepeatElseRejected)
+{
+  // TODO(#8060): expect no variable-state error here. The else clause can't
+  // run, because the loop has no continue and no break without a value.
+  const char* src =
+    "interface Makeable\n"
+    "  new create()\n"
+    "class K[A: Makeable ref]\n"
+    "  var x: A\n"
+    "  new create(a: A, c: Bool) =>\n"
+    "    repeat\n"
+    "      x = a\n"
+    "    until c\n"
+    "    else\n"
+    "      if c and (x = a; true) then\n"
+    "        x.create()\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
 TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandInReassignment)
 {
   const char* src =
@@ -2151,7 +2377,9 @@ TEST_F(VerifyTest, ConsumeVarFieldCtorOnParenthesisedThisRejected)
     "  new create(env: Env) =>\n"
     "    Holder.reset()";
 
-  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_2(src,
+    "can't use a consumed local or field in an expression",
+    CONSUMED_FIELD_REFERENCED);
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldCtorOnCallResultFieldRejected)
@@ -2183,7 +2411,9 @@ TEST_F(VerifyTest, ConsumeLocalFieldCtorOnParenthesisedLocalRejected)
     "    let h = Holder\n"
     "    h.f = (consume h.f; (h).f.create())";
 
-  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_2(src,
+    "can't use a consumed local or field in an expression",
+    CONSUMED_FIELD_REFERENCED);
 }
 
 TEST_F(VerifyTest, ConsumeLocalFieldCtorShorthandRejected)
@@ -23485,6 +23715,363 @@ TEST_F(VerifyTest, ShortCircuitDefiniteAssignRepeatWithContinueAllowed)
   TEST_COMPILE(src);
 }
 
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReadAfterExhaustiveMatchWithoutElseAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: Bool): U32 =>\n"
+    "    var y: U32\n"
+    "    match a\n"
+    "    | true => y = 1\n"
+    "    | false => y = 2\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReadAfterExhaustiveCaptureMatchWithoutElseAllowed)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "class C\n"
+    "  fun f(v: (A | B)): U32 =>\n"
+    "    var y: U32\n"
+    "    match v\n"
+    "    | let a: A => y = 1\n"
+    "    | let b: B => y = 2\n"
+    "    end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReadAfterGuardedCaptureMatchWithoutElseRejected)
+{
+  // The guard can fail, so the match has an else path that leaves y
+  // unassigned.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "class C\n"
+    "  fun f(v: (A | B), c: Bool): U32 =>\n"
+    "    var y: U32\n"
+    "    match v\n"
+    "    | let a: A if c => y = 1\n"
+    "    | let b: B => y = 2\n"
+    "    end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignReadAfterRepeatWithContinueAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    var y: U32\n"
+    "    repeat\n"
+    "      y = 1\n"
+    "      if c then continue end\n"
+    "    until c end\n"
+    "    y";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReadAfterRepeatContinueBeforeAssignRejected)
+{
+  // The continue reaches the condition before y is assigned.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    var y: U32\n"
+    "    repeat\n"
+    "      if c then continue end\n"
+    "      y = 1\n"
+    "    until c end\n"
+    "    y";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReadAfterTryWithContinueBeforeAssignAllowed)
+{
+  // The continue leaves the try before the read, so every path that reaches
+  // the read assigns x.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    while c do\n"
+    "      try\n"
+    "        if c then continue end\n"
+    "        x = 1\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "      return x\n"
+    "    end\n"
+    "    x = 2\n"
+    "    x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReadAfterTryWithErrorBeforeAssignRejected)
+{
+  // The error reaches the read through the else clause with x unassigned.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    while c do\n"
+    "      try\n"
+    "        if c then error end\n"
+    "        x = 1\n"
+    "      else\n"
+    "        None\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "      return x\n"
+    "    end\n"
+    "    x = 2\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReadAfterWhileBreakInTryToAssigningElseAllowed)
+{
+  // A break without a value runs the else clause, which assigns x.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    while c do\n"
+    "      try\n"
+    "        if c then break end\n"
+    "        x = 1\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "    else\n"
+    "      x = 2\n"
+    "    end\n"
+    "    x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReadAfterWhileBreakInTryToEmptyElseRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    while c do\n"
+    "      try\n"
+    "        if c then break end\n"
+    "        x = 1\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReadAfterRepeatThenAssignsOnContinueAllowed)
+{
+  // The then clause assigns x on the continue path too.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    repeat\n"
+    "      try\n"
+    "        if c then continue end\n"
+    "      then\n"
+    "        x = 1\n"
+    "      end\n"
+    "    until c end\n"
+    "    x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignFieldReadAfterExhaustiveMatchWithoutElseAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(b: Bool) =>\n"
+    "    match b\n"
+    "    | true => f = 1\n"
+    "    | false => f = 2\n"
+    "    end\n"
+    "    let z = f";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignFieldReadAfterPartialMatchWithoutElseRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(b: Bool) =>\n"
+    "    match b\n"
+    "    | true => f = 1\n"
+    "    end\n"
+    "    let z = f\n"
+    "    f = 2";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReadAfterTryWithBreakBeforeAssignAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    while c do\n"
+    "      try\n"
+    "        if c then break end\n"
+    "        x = 1\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "      return x\n"
+    "    end\n"
+    "    x = 2\n"
+    "    x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReadAfterTryWithReturnBeforeAssignAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    try\n"
+    "      if c then return 9 end\n"
+    "      x = 1\n"
+    "    then\n"
+    "      None\n"
+    "    end\n"
+    "    x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReadAfterTryWithBranchSkippingAssignRejected)
+{
+  // The path where c and d are both false reaches the read without the
+  // assignment.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool, d: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    try\n"
+    "      if c then return 9 end\n"
+    "      if d then x = 1 end\n"
+    "    then\n"
+    "      None\n"
+    "    end\n"
+    "    x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignReadInThenClauseReportedOnce)
+{
+  // The return and the error reach the then clause with different states of
+  // y, and both leave x unassigned.
+  const char* src =
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x: U32\n"
+    "    var y: U32\n"
+    "    try\n"
+    "      if c then Q()? end\n"
+    "      y = 1\n"
+    "      if c then return end\n"
+    "    then\n"
+    "      let z: U32 = x\n"
+    "    end\n"
+    "    x = 1\n"
+    "    y = 1";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitConsumedReadInThenClauseReportedOnce)
+{
+  // The return and the error reach the then clause with different states of
+  // g, and the guard consumes x on both.
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive Q\n"
+    "  fun apply(): U32 ? => error\n"
+    "class C\n"
+    "  var g: U32\n"
+    "  new create(d: Bool, x: Box iso) =>\n"
+    "    try\n"
+    "      if d then return end\n"
+    "      g = 1\n"
+    "      Q()?\n"
+    "    then\n"
+    "      match U8(1)\n"
+    "      | let q: U8 if (Sink.take(consume x); false) => None\n"
+    "      else\n"
+    "        Sink.take(consume x)\n"
+    "      end\n"
+    "      g = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignTypeErrorHidesUndefinedRead)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    var x: U8\n"
+    "    let y: String = U8(1)\n"
+    "    let z = x";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
 TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchOperandScopeReported)
 {
   const char* src =
@@ -23910,10 +24497,10 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignReadAfterLoopWithDeadBreakStillRejected)
+  ShortCircuitDefiniteAssignReadAfterLoopWithDeadBreakAllowed)
 {
-  // TODO(#7913): x is assigned on every path that runs; refer's read check still
-  // counts the break in a repeat else clause that can't run.
+  // x is assigned on every path that runs. The break is in a repeat else
+  // clause that can't run.
   const char* src =
     "class C\n"
     "  fun f(c: Bool): U8 =>\n"
@@ -23932,5 +24519,5 @@ TEST_F(VerifyTest,
     "    end\n"
     "    r + x";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_COMPILE(src);
 }

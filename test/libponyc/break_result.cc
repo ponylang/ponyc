@@ -421,9 +421,8 @@ TEST_F(BreakResultTest, UninitializedVarAssignBreakInUsedWhile)
     "    end\n"
     "    None";
 
-  TEST_ERRORS_2(src,
-    "can't use an undefined variable in an expression",
-    "left side must be something that can be assigned to");
+  TEST_ERRORS_1(src,
+    "the left side is undefined but its value is used");
 }
 
 TEST_F(BreakResultTest, ConsumedVarAssignBreakInDiscardedRepeat)
@@ -1167,9 +1166,8 @@ TEST_F(BreakResultTest, BreakInNonActorObjectFieldTargetsOuterUsedLoop)
     "    end\n"
     "    None";
 
-  TEST_ERRORS_2(src,
-    "can't use an undefined variable in an expression",
-    "left side must be something that can be assigned to");
+  TEST_ERRORS_1(src,
+    "the left side is undefined but its value is used");
 }
 
 TEST_F(BreakResultTest, InvalidBreakOutsideLoop)
@@ -1180,9 +1178,8 @@ TEST_F(BreakResultTest, InvalidBreakOutsideLoop)
     "    var y: U32\n"
     "    break (y = 1)";
 
-  TEST_ERRORS_3(src,
-    "can't use an undefined variable in an expression",
-    "left side must be something that can be assigned to",
+  TEST_ERRORS_2(src,
+    "the left side is undefined but its value is used",
     "must be in a loop");
 }
 
@@ -1200,9 +1197,8 @@ TEST_F(BreakResultTest, InvalidBreakInLambdaBodyInsideDiscardedLoop)
     "    end\n"
     "    None";
 
-  TEST_ERRORS_3(src,
-    "can't use an undefined variable in an expression",
-    "left side must be something that can be assigned to",
+  TEST_ERRORS_2(src,
+    "the left side is undefined but its value is used",
     "must be in a loop");
 }
 
@@ -1220,9 +1216,8 @@ TEST_F(BreakResultTest, InvalidBreakInBareLambdaBodyInsideDiscardedLoop)
     "    end\n"
     "    None";
 
-  TEST_ERRORS_3(src,
-    "can't use an undefined variable in an expression",
-    "left side must be something that can be assigned to",
+  TEST_ERRORS_2(src,
+    "the left side is undefined but its value is used",
     "must be in a loop");
 }
 
@@ -1239,9 +1234,8 @@ TEST_F(BreakResultTest, InvalidBreakInLambdaDefaultParamInsideDiscardedLoop)
     "    end\n"
     "    None";
 
-  TEST_ERRORS_3(src,
-    "can't use an undefined variable in an expression",
-    "left side must be something that can be assigned to",
+  TEST_ERRORS_2(src,
+    "the left side is undefined but its value is used",
     "must be in a loop");
 }
 
@@ -1260,9 +1254,8 @@ TEST_F(BreakResultTest, InvalidBreakInObjectMethodInsideDiscardedLoop)
     "    end\n"
     "    None";
 
-  TEST_ERRORS_3(src,
-    "can't use an undefined variable in an expression",
-    "left side must be something that can be assigned to",
+  TEST_ERRORS_2(src,
+    "the left side is undefined but its value is used",
     "must be in a loop");
 }
 
@@ -1282,9 +1275,8 @@ TEST_F(BreakResultTest, InvalidBreakInActorLiteralFieldInsideDiscardedLoop)
     "    end\n"
     "    None";
 
-  TEST_ERRORS_3(src,
-    "can't use an undefined variable in an expression",
-    "left side must be something that can be assigned to",
+  TEST_ERRORS_2(src,
+    "the left side is undefined but its value is used",
     "must be in a loop");
 }
 

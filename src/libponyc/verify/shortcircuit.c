@@ -121,6 +121,10 @@ typedef struct sc_ctx_t
   // Assignments already reported as assigning a let or embed field more than
   // once, so repeated cleanup walks report each assignment at most once.
   sc_ast_set_t reported_reassigns;
+  // Reads already reported as consumed or as undefined, so repeated cleanup
+  // walks report each read at most once for each error.
+  sc_ast_set_t reported_consumed_reads;
+  sc_ast_set_t reported_undef_reads;
 } sc_ctx_t;
 
 static sym_status_t default_status_for_key(ast_t* def, const char* path)
@@ -563,6 +567,8 @@ static void sc_ctx_free(sc_ctx_t* ctx)
 {
   sc_ast_set_free(&ctx->reported_undef_vars);
   sc_ast_set_free(&ctx->reported_reassigns);
+  sc_ast_set_free(&ctx->reported_consumed_reads);
+  sc_ast_set_free(&ctx->reported_undef_reads);
   sc_ast_set_free(&ctx->incomplete_this);
 
   if(ctx->frames != NULL)
@@ -1231,14 +1237,11 @@ static bool sc_walk_dead_clause_state(sc_ctx_t* ctx, ast_t* clause,
 static bool sc_walk_dead_clause(sc_ctx_t* ctx, ast_t* clause,
   const sc_state_t* seed);
 
-// Mirrors pass/refer.c (is_constructed_from) and codegen/gencall.c
-// (receiver_has_no_effects): a direct type, local, or leaf field constructor
-// receiver supplies only a type and codegen skips reading it. For a field
-// receiver (such as `a.f.create()` or `this.f.create()`), walk the base
-// expression (`a` or `this`) and skip only the leaf field read. Does not
-// unwrap TK_SEQ because `(x).create()` evaluates `(x)` at runtime. If these
-// rules diverge, verification can reject valid code or let codegen read an
-// undefined or consumed variable.
+// A type, or a local or field that refer_def_names_constructor accepts, only
+// names the type to construct, and codegen/gencall.c (receiver_has_no_effects)
+// doesn't read it. The walker still checks the base of such a field receiver
+// (`this` in `this.f.create()`). `(x).create()` evaluates `(x)` at runtime, so
+// a TK_SEQ receiver is read.
 static bool sc_walk_ctor_receiver(sc_ctx_t* ctx, ast_t* receiver,
   sc_state_t* state)
 {
@@ -1248,18 +1251,27 @@ static bool sc_walk_ctor_receiver(sc_ctx_t* ctx, ast_t* receiver,
   switch(ast_id(receiver))
   {
     case TK_TYPEREF:
+      return true;
+
     case TK_VARREF:
     case TK_LETREF:
-      return true;
+      if(refer_def_names_constructor((ast_t*)ast_data(receiver),
+        ast_sibling(receiver)))
+        return true;
+      break;
 
     case TK_FVARREF:
     case TK_FLETREF:
     case TK_EMBEDREF:
-      return sc_walk(ctx, ast_child(receiver), state);
+      if(refer_def_names_constructor((ast_t*)ast_data(receiver),
+        ast_sibling(receiver)))
+        return sc_walk(ctx, ast_child(receiver), state);
+      break;
 
-    default:
-      return sc_walk(ctx, receiver, state);
+    default: {}
   }
+
+  return sc_walk(ctx, receiver, state);
 }
 
 static bool sc_is_noop_clause(ast_t* clause)
@@ -2423,19 +2435,31 @@ static bool sc_check_this_use(sc_ctx_t* ctx, ast_t* ast,
   return true;
 }
 
+// True when this error isn't yet reported for `ast`; records `ast` in
+// `reported`. A quiet walk reports to its scratch list, so it always returns
+// true and records nothing.
+static bool sc_first_report(sc_ctx_t* ctx, sc_ast_set_t* reported, ast_t* ast)
+{
+  return (ctx->quiet > 0) || sc_ast_set_insert(reported, ast);
+}
+
 static bool sc_check_status_read(sc_ctx_t* ctx, ast_t* ast, sym_status_t st)
 {
   if(sym_status_is_consumed(st))
   {
-    ast_error(ctx->opt->check.errors, ast,
-      "can't use a consumed local or field in an expression");
+    if(sc_first_report(ctx, &ctx->reported_consumed_reads, ast))
+      ast_error(ctx->opt->check.errors, ast,
+        "can't use a consumed local or field in an expression");
+
     return false;
   }
 
   if(sym_status_is_undefined(st))
   {
-    ast_error(ctx->opt->check.errors, ast,
-      "can't use an undefined variable in an expression");
+    if(sc_first_report(ctx, &ctx->reported_undef_reads, ast))
+      ast_error(ctx->opt->check.errors, ast,
+        "can't use an undefined variable in an expression");
+
     return false;
   }
 

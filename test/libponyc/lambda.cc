@@ -18,21 +18,32 @@
   { const char* errs[] = {err1, err2, NULL}; \
     DO(test_expected_errors(src, "expr", errs)); }
 
+#define TEST_VERIFY_ERRORS_1(src, err1) \
+  { const char* errs[] = {err1, NULL}; \
+    DO(test_expected_errors(src, "verify", errs)); }
+
 
 class LambdaTest : public PassTest
 {
 protected:
-  // Compiles src to expr, checks that the errors are errs, and checks the line
+  // Compiles src to pass, checks that the errors are errs, and checks the line
   // and position of the first error.
-  void test_errors_at(const char* src, const char** errs, size_t line,
-    size_t pos)
+  void test_errors_at(const char* src, const char* pass, const char** errs,
+    size_t line, size_t pos)
   {
-    DO(test_expected_errors(src, "expr", errs));
+    DO(test_expected_errors(src, pass, errs));
 
     errormsg_t* e = errors_get_first(opt.check.errors);
     ASSERT_NE((void*)NULL, e);
     EXPECT_EQ(line, e->line);
     EXPECT_EQ(pos, e->pos);
+  }
+
+  // As above, compiling src to expr.
+  void test_errors_at(const char* src, const char** errs, size_t line,
+    size_t pos)
+  {
+    DO(test_errors_at(src, "expr", errs, line, pos));
   }
 
   // Checks the first Info line after the first error: that its text contains
@@ -617,7 +628,7 @@ TEST_F(LambdaTest, LambdaCaptureUndefinedFieldExplicit)
     "    _f = {()(_x) => _x }\n"
     "    _x = 42";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 
@@ -659,7 +670,7 @@ TEST_F(LambdaTest, LambdaCaptureDefinedFieldOk)
     "    _x = 42\n"
     "    _f = {() => _x }";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, TraitDefaultBodyWithExplicitLambdaCaptureParam)
@@ -713,7 +724,7 @@ TEST_F(LambdaTest, LambdaCaptureFieldInBoxMethod)
     "  fun box _test(): {(): USize} =>\n"
     "    {()(_data): USize => _data.val_method()}";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaCaptureFieldVarInBoxMethod)
@@ -728,7 +739,7 @@ TEST_F(LambdaTest, LambdaCaptureFieldVarInBoxMethod)
     "  fun box _test(): {(): USize} =>\n"
     "    {()(_data): USize => _data.val_method()}";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaCaptureFieldInRefMethod)
@@ -743,7 +754,7 @@ TEST_F(LambdaTest, LambdaCaptureFieldInRefMethod)
     "  fun ref _test(): {(): USize} =>\n"
     "    {()(_data): USize => _data.val_method()}";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaCaptureFieldEmbedInBoxMethod)
@@ -758,7 +769,7 @@ TEST_F(LambdaTest, LambdaCaptureFieldEmbedInBoxMethod)
     "  fun box _test(): {(): USize} =>\n"
     "    {()(_data): USize => _data.val_method()}";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaCaptureFieldInValMethod)
@@ -773,7 +784,7 @@ TEST_F(LambdaTest, LambdaCaptureFieldInValMethod)
     "  fun val _test(): {(): USize} =>\n"
     "    {()(_data): USize => _data.val_method()}";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectImplicitCaptureFieldInBoxMethod)
@@ -793,7 +804,7 @@ TEST_F(LambdaTest, ObjectImplicitCaptureFieldInBoxMethod)
     "      fun size_of(): USize => _data.val_method()\n"
     "    end";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectImplicitCaptureFieldVarInBoxMethod)
@@ -812,7 +823,7 @@ TEST_F(LambdaTest, ObjectImplicitCaptureFieldVarInBoxMethod)
     "      fun size_of(): USize => _data.val_method()\n"
     "    end";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaCaptureFieldInBoxMethodRejectsRefCall)
@@ -1197,7 +1208,7 @@ TEST_F(LambdaTest, LambdaExplicitSelfCaptureUntypedLocal)
     "    let x = {()(x) => x }\n"
     "    None";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "cannot infer type of x");
 }
 
 TEST_F(LambdaTest, ObjectLiteralTwoUndefinedCapturesReportedOnceEach)
@@ -1621,7 +1632,8 @@ TEST_P(ObjectLiteralReadTest, MatchesPlainCode)
   }
 
   const char* errs[] = {ctx.err, NULL};
-  DO(test_errors_at(src.c_str(), errs, ctx.line, form.pos + ctx.indent));
+  DO(test_errors_at(src.c_str(), "verify", errs, ctx.line,
+    form.pos + ctx.indent));
 }
 
 INSTANTIATE_TEST_SUITE_P(Status, ObjectLiteralReadTest,
@@ -1671,7 +1683,7 @@ TEST_F(LambdaTest, ObjectLiteralInitReadsUnsetField)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 9, 32));
+  DO(test_errors_at(src, "verify", errs, 9, 32));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitReadsUnsetFieldThroughThis)
@@ -1691,7 +1703,7 @@ TEST_F(LambdaTest, ObjectLiteralInitReadsUnsetFieldThroughThis)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 9, 36));
+  DO(test_errors_at(src, "verify", errs, 9, 36));
 }
 
 TEST_F(LambdaTest, ObjectLiteralMethodCapturesUnsetField)
@@ -1731,7 +1743,7 @@ TEST_F(LambdaTest, ObjectLiteralCapturesFieldsAfterSet)
     "      fun m(): USize => _s.size()\n"
     "    end";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitThisRefBeforeFieldsSet)
@@ -1769,7 +1781,7 @@ TEST_F(LambdaTest, ObjectLiteralInitThisAllowed)
     "    _a = 1\n"
     "    let p = object let d: D ref = this end";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitConsumeThenMethodCapture)
@@ -1948,7 +1960,7 @@ TEST_F(LambdaTest, LambdaImplicitCaptureInLiteralInitUndefined)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 8, 59));
+  DO(test_errors_at(src, "verify", errs, 8, 59));
 }
 
 TEST_F(LambdaTest, LambdaNoValueCaptureInLiteralInitThenConsume)
@@ -2075,7 +2087,7 @@ TEST_F(LambdaTest, ObjectLiteralInitMatchCaptureGeneric)
     "primitive P\n"
     "  fun apply() => W[C](None)";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralMethodCantCaptureInitLocal)
@@ -2210,7 +2222,7 @@ TEST_F(LambdaTest, ObjectLiteralCapturesLocalBeingDeclared)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 7, 48));
+  DO(test_errors_at(src, "verify", errs, 7, 48));
 }
 
 TEST_F(LambdaTest, LambdaCapturesLocalBeingDeclared)
@@ -2227,7 +2239,7 @@ TEST_F(LambdaTest, LambdaCapturesLocalBeingDeclared)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 7, 37));
+  DO(test_errors_at(src, "verify", errs, 7, 37));
 }
 
 TEST_F(LambdaTest, LambdaInTraitDefaultCaptureThenConsume)
@@ -2546,7 +2558,7 @@ TEST_F(LambdaTest, LambdaCaptureShadowReassignDoesNotDefineOuter)
     "can't use an undefined variable in an expression",
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 4, 17));
+  DO(test_errors_at(src, "verify", errs, 4, 17));
 }
 
 TEST_F(LambdaTest, LambdaNoValueCaptureCheckedBeforeLaterCaptureDefinesThisField)
@@ -2561,7 +2573,7 @@ TEST_F(LambdaTest, LambdaNoValueCaptureCheckedBeforeLaterCaptureDefinesThisField
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 4, 17));
+  DO(test_errors_at(src, "verify", errs, 4, 17));
 }
 
 TEST_F(LambdaTest, LambdaNoValueCaptureBeforeCaptureValueThatConsumes)
@@ -2681,7 +2693,7 @@ TEST_F(LambdaTest, LambdaValueCaptureNamedLikeUnsetField)
     "    _f = {()(_x = U8(1)): U8 => _x} val\n"
     "    _x = 2";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, DeclaredLocalsReachCodeGeneration)
@@ -2760,7 +2772,7 @@ TEST_F(LambdaTest, ObjectLiteralInClassFieldInitReadsUnsetField)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 2, 36));
+  DO(test_errors_at(src, "verify", errs, 2, 36));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInClassFieldInitThisRefBeforeFieldsSet)
@@ -2861,7 +2873,7 @@ TEST_F(LambdaTest, ObjectLiteralInitWithErrorKeepsItsAssignments)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 9, 34));
+  DO(test_errors_at(src, "verify", errs, 9, 34));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInArgumentRunsBeforeReceiver)
@@ -2918,7 +2930,7 @@ TEST_F(LambdaTest, ObjectLiteralMethodUsesFieldItsInitAssigns)
     "      fun m(): USize => _s.size()\n"
     "    end";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitConsumesFieldTheAssignmentReassigns)
@@ -3027,7 +3039,7 @@ TEST_F(LambdaTest, ObjectLiteralInitAssignsFieldUsedAfterLiteral)
     "    _o = object let n: USize = (_s = C; 0) end\n"
     "    _s.size()";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitExhaustiveMatchSetsField)
@@ -3186,7 +3198,7 @@ TEST_F(LambdaTest, ObjectLiteralChecksEveryInitAfterAFailure)
     "can't use an undefined variable in an expression",
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 10, 22));
+  DO(test_errors_at(src, "verify", errs, 10, 22));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInLambdaBodyInitDeclaresLocal)
@@ -3700,7 +3712,7 @@ TEST_F(LambdaTest, ObjectLiteralInitWithLocalAndErrorKeepsItsAssignments)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 10, 44));
+  DO(test_errors_at(src, "verify", errs, 10, 44));
 }
 
 TEST_F(LambdaTest, LambdaCaptureValueWithLocalAndErrorKeepsItsAssignments)
@@ -3720,7 +3732,7 @@ TEST_F(LambdaTest, LambdaCaptureValueWithLocalAndErrorKeepsItsAssignments)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 9, 42));
+  DO(test_errors_at(src, "verify", errs, 9, 42));
 }
 
 TEST_F(LambdaTest, LambdaCaptureValueIftype)
@@ -4304,7 +4316,7 @@ TEST_F(LambdaTest, CaptureOfNarrowedCapSetTypeParamFieldInIftype)
     "      0\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 // ponylang/ponyc#7160: a box apply method reads the stored receiver through
@@ -5389,7 +5401,7 @@ TEST_F(LambdaTest, BreakBeforeThisFieldAssignInLiteralInitRejected)
 {
   const char* src =
     "class C\n"
-    "  let f: U8\n"
+    "  var f: U8\n"
     "\n"
     "  new create(cond: Bool) =>\n"
     "    while cond do\n"
@@ -5406,7 +5418,7 @@ TEST_F(LambdaTest, BreakBeforeThisFieldAssignInLiteralInitRejected)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 14, 17));
+  DO(test_errors_at(src, "verify", errs, 14, 17));
 }
 
 TEST_F(LambdaTest, BreakInWhileCondBeforeThisFieldAssignInLiteralInitRejected)
@@ -5433,14 +5445,14 @@ TEST_F(LambdaTest, BreakInWhileCondBeforeThisFieldAssignInLiteralInitRejected)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 17, 17));
+  DO(test_errors_at(src, "verify", errs, 17, 17));
 }
 
 TEST_F(LambdaTest, WhileInFieldInitBreakAndElseThisFieldDefined)
 {
   const char* ok_src =
     "class C\n"
-    "  let f: U8\n"
+    "  var f: U8\n"
     "\n"
     "  new create(cond: Bool) =>\n"
     "    let o = object\n"
@@ -5456,14 +5468,14 @@ TEST_F(LambdaTest, WhileInFieldInitBreakAndElseThisFieldDefined)
     "    end\n"
     "    let x = this.f";
 
-  TEST_COMPILE(ok_src);
+  DO(test_compile(ok_src, "verify"));
 }
 
 TEST_F(LambdaTest, WhileInFieldInitBreakBeforeThisFieldAssignRejected)
 {
   const char* bad_src =
     "class C\n"
-    "  let f: U8\n"
+    "  var f: U8\n"
     "\n"
     "  new create(cond: Bool) =>\n"
     "    let o = object\n"
@@ -5482,7 +5494,7 @@ TEST_F(LambdaTest, WhileInFieldInitBreakBeforeThisFieldAssignRejected)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_errors_at(bad_src, errs, 16, 17));
+  DO(test_errors_at(bad_src, "verify", errs, 16, 17));
 }
 
 TEST_F(LambdaTest, SingleBranchIfThisFieldAssignInLiteralInitRejected)
@@ -6053,7 +6065,7 @@ TEST_F(LambdaTest, UndefinedThisFieldReadWhenShadowedRejected)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(undef_src, "refer", errs));
+  DO(test_expected_errors(undef_src, "verify", errs));
 }
 
 TEST_F(LambdaTest, TryElseIgnoresErrorInUnevaluatedLiteralAndLambda)
@@ -6342,7 +6354,7 @@ TEST_F(LambdaTest, CaseDifferingShadowBreakSnapshotPreservesUndefinedOuterReject
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, CaseDifferingShadowBreakSnapshotPreservesConsumedOuterRejected)
@@ -6861,7 +6873,7 @@ TEST_F(LambdaTest, WhileCondValuelessBreakShadowedThisFieldElseStatus)
 {
   const char* src =
     "class C\n"
-    "  let x: U8\n"
+    "  var x: U8\n"
     "  new create(cond: Bool) =>\n"
     "    let o = object\n"
     "      let x: U8 = 1\n"
@@ -6877,7 +6889,7 @@ TEST_F(LambdaTest, WhileCondValuelessBreakShadowedThisFieldElseStatus)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, TryElseInsideFieldInitWithSameExprReassignThisFieldAllowed)
@@ -7140,7 +7152,7 @@ TEST_F(LambdaTest, SymtabInheritBranchWithNocaseEntryUndefinedRejected)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, TryMergePathsWithNocaseEntryUndefinedRejected)
@@ -7165,7 +7177,7 @@ TEST_F(LambdaTest, TryMergePathsWithNocaseEntryUndefinedRejected)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, TryElseAfterShadowedOuterConsumeInFieldInitRejected)
@@ -7441,7 +7453,7 @@ TEST_F(LambdaTest, WhileCondBreakElseShadowingOuterUndefinedRejected)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, RepeatElseShadowingOuterUninitVarRejected)
@@ -7456,7 +7468,7 @@ TEST_F(LambdaTest, RepeatElseShadowingOuterUninitVarRejected)
     "    let o = object\n"
     "      let f: U32 =\n"
     "        repeat\n"
-    "          None\n"
+    "          U32(1)\n"
     "        until\n"
     "          true\n"
     "        else\n"
@@ -7469,7 +7481,7 @@ TEST_F(LambdaTest, RepeatElseShadowingOuterUninitVarRejected)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, RepeatUntilShadowingOuterUninitVarRejected)
@@ -7496,7 +7508,7 @@ TEST_F(LambdaTest, RepeatUntilShadowingOuterUninitVarRejected)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, RepeatUntilAndElseShadowingOuterLetAllowed)
@@ -8227,7 +8239,7 @@ TEST_F(LambdaTest, RepeatUntilBreakInFieldInitMayContinueLeavesThisFieldUndefine
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, RepeatUntilValuelessBreakInFieldInitReachesElseWithThisFieldUndefined)
@@ -8255,7 +8267,7 @@ TEST_F(LambdaTest, RepeatUntilValuelessBreakInFieldInitReachesElseWithThisFieldU
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, RepeatBodyConditionalBreakInsideFieldInitTracked)
@@ -8275,7 +8287,7 @@ TEST_F(LambdaTest, RepeatBodyConditionalBreakInsideFieldInitTracked)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, InnerLambdaInFieldInitReadsShadowedEarlierFieldWhileEnclosingUndefinedAllowed)
@@ -8350,7 +8362,7 @@ TEST_F(LambdaTest, InnerLambdaNoValueCaptureInFieldInitUndefinedEnclosingFieldRe
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, EarlierEmbedFieldReassignRejected)
@@ -8532,7 +8544,7 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureUnsetLocal)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 // Only the earlier fields are visible in a field initialiser, so a name of
@@ -8630,7 +8642,7 @@ TEST_F(LambdaTest, ActorObjectLiteralDeclaredConstructorRunsFieldInits)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 // A field initialiser of a literal written in another literal's method is
@@ -8674,7 +8686,7 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureUnsetLocalOfSameName)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest,
@@ -10712,7 +10724,7 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCapturePartlyDefinedLocal)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureLocalConsumedInBranch)
@@ -10752,7 +10764,7 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureLocalUndefinedInLoop)
   const char* errs[] = {
     "can't use an undefined variable in an expression",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumeOfItsOwnVarIsNotACapture)
@@ -11067,7 +11079,7 @@ TEST_F(LambdaTest, LambdaBodyLetShadowsUninitializedFieldAllowed)
     "    let f = {(): U8 => let x: U8 = 1; x}\n"
     "    x = 1";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaBodyVarShadowsUninitializedFieldAllowed)
@@ -11079,7 +11091,7 @@ TEST_F(LambdaTest, LambdaBodyVarShadowsUninitializedFieldAllowed)
     "    let f = {(): U8 => var x: U8 = 1; x = 2; x}\n"
     "    x = 1";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaBodyMatchCaptureShadowsUninitializedFieldAllowed)
@@ -11092,7 +11104,7 @@ TEST_F(LambdaTest, LambdaBodyMatchCaptureShadowsUninitializedFieldAllowed)
     "    let f = {(y: U8): U8 => match y | let x: U8 => x end}\n"
     "    x = 1";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaBodyTupleLocalsShadowUninitializedFieldAllowed)
@@ -11104,7 +11116,7 @@ TEST_F(LambdaTest, LambdaBodyTupleLocalsShadowUninitializedFieldAllowed)
     "    let f = {(): U8 => (let x: U8, var y: U8) = (1, 2); x}\n"
     "    x = 1";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaBodyForNameShadowsUninitializedFieldAllowed)
@@ -11119,7 +11131,7 @@ TEST_F(LambdaTest, LambdaBodyForNameShadowsUninitializedFieldAllowed)
     "    }\n"
     "    x = 1";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaBodyWithNameShadowsUninitializedFieldAllowed)
@@ -11135,7 +11147,7 @@ TEST_F(LambdaTest, LambdaBodyWithNameShadowsUninitializedFieldAllowed)
     "    let f = {(): Bool => with x = D do x.ok() end}\n"
     "    x = 1";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedObjectFieldInitLocalShadowsUninitializedFieldAllowed)
@@ -11153,7 +11165,7 @@ TEST_F(LambdaTest, LambdaBodyNestedObjectFieldInitLocalShadowsUninitializedField
     "    }\n"
     "    x = 1";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedObjectMethodLocalShadowsUninitializedFieldAllowed)
@@ -11169,7 +11181,7 @@ TEST_F(LambdaTest, LambdaBodyNestedObjectMethodLocalShadowsUninitializedFieldAll
     "    }\n"
     "    x = 1";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaBodyFieldReadBeforeLocalOfSameNameRejected)
@@ -11248,7 +11260,7 @@ TEST_F(LambdaTest, LambdaBodyNestedCaptureOfDefinedFieldAfterLocalAllowed)
     "      None\n"
     "    }";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaBodyForIteratorReadsFieldNamedLikeForNameRejected)
@@ -11408,7 +11420,7 @@ TEST_F(LambdaTest, LambdaBodyNestedCaptureOfOwnLocalAllowed)
     "    }\n"
     "    x = 1";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedCaptureOfOwnParamAllowed)
@@ -11423,7 +11435,7 @@ TEST_F(LambdaTest, LambdaBodyNestedCaptureOfOwnParamAllowed)
     "    }\n"
     "    x = 1";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralMethodNestedCaptureOfUnsetFieldRejected)
@@ -11451,7 +11463,7 @@ TEST_F(LambdaTest, ObjectLiteralMethodNestedCaptureOfSetFieldAllowed)
     "      fun f() => let g = {()(x): None => None}\n"
     "    end";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedCaptureOfConsumedLocalRejected)
@@ -12301,7 +12313,7 @@ TEST_F(LambdaTest, ObjectLiteralInLambdaInheritedMethodIsNotUnsetField)
     "      (object is T fun get(): U64 => t_method() end).get()}\n"
     "    t_method = 3";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, PrimitiveObjectLiteralWithTypeParamEqAndNe)

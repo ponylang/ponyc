@@ -14,6 +14,10 @@
   { const char* errs[] = {err1, err2, NULL}; \
     DO(test_expected_errors(src, "expr", errs)); }
 
+#define TEST_VERIFY_ERRORS_1(src, err1) \
+  { const char* errs[] = {err1, NULL}; \
+    DO(test_expected_errors(src, "verify", errs)); }
+
 class WithTest : public PassTest
 {};
 
@@ -576,7 +580,7 @@ TEST_F(WithTest, LaterInitialiserDefinitionDoesNotReachEarlierInitialiser)
     "      None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(WithTest, InitialiserConsumeBeforeLaterInitialiserErrorReachesElse)
