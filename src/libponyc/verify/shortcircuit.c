@@ -66,8 +66,9 @@ typedef struct sc_exit_states_t
   sc_state_t break_value_state;
   sc_state_t break_novalue_state;
   sc_state_t continue_state;
-  // Uninitialized TK_WHILE-owned TK_VAR nodes reached by value breaks after
-  // declaration (`seen`) and any left undefined at such a break (`undef`).
+  // Uninitialized TK_WHILE-owned TK_VAR nodes reached by live value breaks
+  // after declaration (`seen`) and any left undefined at such a break
+  // (`undef`). Dead exits leave these empty.
   sc_ast_set_t while_break_seen;
   sc_ast_set_t while_break_undef;
 } sc_exit_states_t;
@@ -88,9 +89,7 @@ typedef struct sc_frame_t
   sc_ast_set_t leaving_undef;
   sc_exit_states_t live;
   // Error, return, and loop-jump states routed from dead clauses to enclosing
-  // frames below dead_frame_floor. Separating `dead` from `live` keeps
-  // dead-clause states out of live paths while matching PASS_REFER when no
-  // live path reaches a construct exit.
+  // frames below dead_frame_floor.
   sc_exit_states_t dead;
 } sc_frame_t;
 
@@ -1015,14 +1014,13 @@ static bool sc_is_rewalk_while_var(const sc_ctx_t* ctx, ast_t* decl)
 }
 
 // Check definite assignment for uninitialized TK_WHILE-owned vars: every live
-// body/else exit and every value break after the variable's declaration must
-// assign it; when neither body nor else exits normally and no live value break
-// follows the declaration, every live explicit jump leaving the loop after the
-// declaration must assign it.
+// body/else exit and every live value break after the variable's declaration
+// must assign it; when neither body nor else exits normally and no live value
+// break follows the declaration, every live explicit jump leaving the loop
+// after the declaration must assign it.
 static bool sc_check_while_vars_defined(sc_ctx_t* ctx, ast_t* while_ast,
   const sc_state_t* body_then_cond, const sc_state_t* else_exit,
-  const sc_exit_states_t* live_exits, const sc_exit_states_t* dead_exits,
-  const sc_ast_set_t* leaving_undef)
+  const sc_exit_states_t* live_exits, const sc_ast_set_t* leaving_undef)
 {
   symtab_t* symtab = ast_get_symtab(while_ast);
 
@@ -1044,8 +1042,7 @@ static bool sc_check_while_vars_defined(sc_ctx_t* ctx, ast_t* while_ast,
     bool has_live_break =
       sc_ast_set_contains(&live_exits->while_break_seen, sym->def);
     bool break_undef =
-      sc_ast_set_contains(&live_exits->while_break_undef, sym->def) ||
-      sc_ast_set_contains(&dead_exits->while_break_undef, sym->def);
+      sc_ast_set_contains(&live_exits->while_break_undef, sym->def);
     bool undef = false;
 
     if(!body_live && !else_live && !has_live_break)
@@ -1083,7 +1080,7 @@ static void sc_record_while_value_break(sc_frame_t* f,
   strtable_t* strtab)
 {
   if((f->kind != SC_FRAME_LOOP) || (ast_id(f->ast) != TK_WHILE) ||
-    !ast_has_scope(f->ast) || (jump_site == NULL))
+    !ast_has_scope(f->ast) || (jump_site == NULL) || (exits != &f->live))
     return;
 
   symtab_t* symtab = ast_get_symtab(f->ast);
@@ -3146,18 +3143,7 @@ static bool sc_walk_try(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   {
     const sc_state_t* else_seed = dead_err.reachable ? &dead_err : state;
 
-    if(body_exit.jumps_away && !ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
-    {
-      // PASS_REFER kept this try live (e.g., TK_TRY_NO_CHECK with a synthetic
-      // `else None`, or a body whose only error is in a dead clause). Walk
-      // `else_clause` live so `sc_walk` verifies trailing statements in the
-      // enclosing sequence.
-      else_exit = sc_state_clone(else_seed);
-
-      if(!sc_walk(ctx, else_clause, &else_exit))
-        ok = false;
-    }
-    else if(!sc_is_noop_clause(else_clause))
+    if(!sc_is_noop_clause(else_clause))
     {
       if(!sc_walk_dead_clause(ctx, else_clause, else_seed))
         ok = false;
@@ -3453,29 +3439,14 @@ static bool sc_walk_dead_clause(sc_ctx_t* ctx, ast_t* clause,
   return ok;
 }
 
-static void sc_finish_loop_exit(ast_t* ast, const sc_state_t* fallback,
-  const sc_state_t* dead_break_value, sc_state_t* final_exit)
+// When no live path leaves the loop, the loop jumps away.
+static void sc_finish_loop_exit(const sc_state_t* fallback,
+  sc_state_t* final_exit)
 {
   if(final_exit->reachable)
     return;
 
-  if(!ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
-  {
-    // PASS_REFER kept this loop live even though no live path reaches loop exit
-    // (for example, via a value break in a dead clause). Keep the post-loop
-    // state live so `sc_walk` verifies trailing statements.
-    const sc_state_t* seed = dead_break_value->reachable ?
-      dead_break_value : fallback;
-
-    sc_state_free(final_exit);
-    *final_exit = sc_state_clone(seed);
-    final_exit->reachable = true;
-    final_exit->jumps_away = false;
-  }
-  else
-  {
-    sc_state_mark_jumping(final_exit, fallback);
-  }
+  sc_state_mark_jumping(final_exit, fallback);
 }
 
 static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
@@ -3566,8 +3537,7 @@ static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   sc_state_t exit1 = sc_state_meet(&body_then_cond, &else_exit);
   sc_state_t final_exit = sc_state_meet(&exit1, &saved.live.break_value_state);
 
-  sc_finish_loop_exit(ast, &after_cond, &saved.dead.break_value_state,
-    &final_exit);
+  sc_finish_loop_exit(&after_cond, &final_exit);
   sc_state_free(state);
   *state = final_exit;
 
@@ -3580,7 +3550,7 @@ static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   }
 
   if(ast_has_scope(ast) && !sc_check_while_vars_defined(ctx, ast,
-    &body_then_cond, &else_exit, &saved.live, &saved.dead,
+    &body_then_cond, &else_exit, &saved.live,
     track_vars ? &var_frame.leaving_undef : NULL))
     ok = false;
 
@@ -3622,11 +3592,9 @@ static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   sc_walk_loop_backedge(ctx, ast, body, cond, ast, frame_idx, &pre_loop,
     &pre_loop, &body_exit, &normal_exit, &continue_then_cond, &ok);
 
-  // Walk dead `cond` while this loop frame is still active so any break or
-  // continue in `cond` targets this loop rather than an enclosing loop. When
-  // `repeat_cond_reached(ast)` is false, PASS_REFER does not route exits from
-  // `cond` to the loop; absorb `cond`'s breaks and continues in a temporary
-  // frame so they do not enter this loop frame's `dead` exits.
+  // When no live path reaches `cond`, walk it as dead code inside a temporary
+  // loop frame, so its breaks and continues target this loop without entering
+  // this loop frame's exits.
   sc_state_t dead_cond_exit = sc_state_empty(false);
 
   if((!body_exit.reachable || body_exit.jumps_away) &&
@@ -3636,41 +3604,22 @@ static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     dead_cond_exit.reachable = true;
     dead_cond_exit.jumps_away = false;
 
-    bool unreached_cond = !repeat_cond_reached(ast);
-    sc_exit_states_t saved_dead;
-    sc_exit_states_init(&saved_dead);
-
-    if(unreached_cond)
-      sc_push_frame(ctx, SC_FRAME_LOOP, ast, ctx->loop_depth);
-    else
-      saved_dead = sc_loop_exits_take(&ctx->frames[frame_idx].dead);
+    sc_push_frame(ctx, SC_FRAME_LOOP, ast, ctx->loop_depth);
 
     if(!sc_walk_dead_clause_state(ctx, cond, &dead_cond_exit))
       ok = false;
 
-    if(unreached_cond)
-    {
-      sc_frame_t absorb = sc_pop_frame(ctx);
+    sc_frame_t absorb = sc_pop_frame(ctx);
 
-      if(ok && !sc_check_loop_exit_consumes(ctx, ast, cond, &body_exit,
-        &dead_cond_exit, &absorb.dead))
-        ok = false;
+    if(ok && !sc_check_loop_exit_consumes(ctx, ast, cond, &body_exit,
+      &dead_cond_exit, &absorb.dead))
+      ok = false;
 
-      if(ok && !sc_check_loop_exit_consumes(ctx, ast, ast, &pre_loop, NULL,
-        &absorb.dead))
-        ok = false;
+    if(ok && !sc_check_loop_exit_consumes(ctx, ast, ast, &pre_loop, NULL,
+      &absorb.dead))
+      ok = false;
 
-      sc_frame_free(&absorb);
-    }
-    else
-    {
-      if(ok && !sc_check_loop_exit_consumes(ctx, ast, cond, &body_exit,
-        &dead_cond_exit, &ctx->frames[frame_idx].dead))
-        ok = false;
-
-      sc_loop_exits_merge(&ctx->frames[frame_idx].dead, &saved_dead);
-      sc_exit_states_free(&saved_dead);
-    }
+    sc_frame_free(&absorb);
   }
 
   // Pop the loop frame before walking else_clause so break/continue inside
@@ -3686,7 +3635,6 @@ static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   sc_state_t else_entry = sc_state_meet(&continue_then_cond,
     &saved.live.break_novalue_state);
   sc_state_t reachable_else_exit = sc_state_empty(false);
-  bool promoted_dead_else = false;
 
   if(else_entry.reachable && !else_entry.jumps_away)
   {
@@ -3716,39 +3664,17 @@ static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
     const sc_state_t* else_seed = dead_else_seed.reachable ?
       &dead_else_seed : &pre_loop;
-    bool normal_live = normal_exit.reachable && !normal_exit.jumps_away;
 
-    if(!normal_live && !saved.live.break_value_state.reachable &&
-      !ast_checkflag(ast, AST_FLAG_JUMPS_AWAY) &&
-      !ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY) &&
-      (saved.dead.break_novalue_state.reachable ||
-        saved.dead.continue_state.reachable))
-    {
-      // PASS_REFER kept this repeat live via a valueless break or continue in
-      // a dead clause reaching `else_clause`. Walk `else_clause` live so its
-      // assignments carry forward and `sc_walk` verifies trailing statements.
-      promoted_dead_else = true;
-      reachable_else_exit = sc_state_clone(else_seed);
-
-      if(!sc_walk(ctx, else_clause, &reachable_else_exit))
-        ok = false;
-    }
-    else if(!sc_walk_dead_clause(ctx, else_clause, else_seed))
-    {
+    if(!sc_walk_dead_clause(ctx, else_clause, else_seed))
       ok = false;
-    }
 
     sc_state_free(&dead_else_seed);
   }
 
   sc_state_t exit1 = sc_state_meet(&normal_exit, &reachable_else_exit);
-  const sc_state_t* exit_break_value =
-    (promoted_dead_else && saved.dead.break_value_state.reachable) ?
-    &saved.dead.break_value_state : &saved.live.break_value_state;
-  sc_state_t final_exit = sc_state_meet(&exit1, exit_break_value);
+  sc_state_t final_exit = sc_state_meet(&exit1, &saved.live.break_value_state);
 
-  sc_finish_loop_exit(ast, &pre_loop, &saved.dead.break_value_state,
-    &final_exit);
+  sc_finish_loop_exit(&pre_loop, &final_exit);
   sc_state_free(state);
   *state = final_exit;
 
