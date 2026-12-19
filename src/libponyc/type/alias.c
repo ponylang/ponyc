@@ -687,26 +687,27 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
         return NULL;
 
       // A viewpoint is `iso^` or `trn^` only if its left side can be `iso`,
-      // `trn` or `ref`: `box->A^` for `A: #send` is never `iso^`, even though
-      // `A^` can be. For a left side that can be `iso`, `trn` or `ref`, judge
-      // the viewpoint by the capabilities it can have. If they can't be
-      // listed, judge its right side by EPH_DENY_MAYBE_UNIQUE instead.
+      // `trn`, or `ref`: `box->A^` is never `iso^` even when `A^` is or can
+      // be.
       eph_rule_t right_rule = rule;
 
-      if(rule == EPH_DENY_MAYBE_UNIQUE)
+      if(!allow_ephemeral)
       {
-        right_rule = EPH_DENY_UNIQUE;
-
-        if(viewpoint_arrow_left_can_pass_mutable(left,
+        if(!viewpoint_arrow_left_can_pass_mutable(left,
           ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL), opt))
         {
+          right_rule = EPH_KEEP;
+        }
+        else if(rule == EPH_DENY_MAYBE_UNIQUE)
+        {
+          // Judge the viewpoint by the capabilities it can have; if they
+          // can't be listed, judge its right side by EPH_DENY_MAYBE_UNIQUE.
           bool listed;
 
           if(arrow_maybe_unique_ephemeral(type, &listed))
             return NULL;
 
-          if(!listed)
-            right_rule = EPH_DENY_MAYBE_UNIQUE;
+          right_rule = listed ? EPH_DENY_UNIQUE : EPH_DENY_MAYBE_UNIQUE;
         }
       }
 

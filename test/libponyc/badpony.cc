@@ -8909,6 +8909,690 @@ TEST_F(BadPonyTest, AddressOfBareMethodThroughValReceiver)
   TEST_COMPILE(src);
 }
 
+static const char* addressof_fun_eph_note =
+  "calling it requires an ephemeral receiver, and a bare function parameter "
+  "can't be ephemeral";
+
+static const char* addressof_param_note =
+  "a bare function parameter can't have this type";
+
+static const char* addressof_generic_eph_note =
+  "the receiver type, or an element of it, is iso^ or trn^ for some type "
+  "arguments or enclosing receiver, and a bare function parameter can't have "
+  "such a type";
+
+#define TEST_ADDRESSOF_ERROR_AT_LINE(src, primary, note, expected_line) \
+  do { \
+    const char* errs[] = {primary, NULL}; \
+    const char* frame[] = {note, NULL}; \
+    const char** frames[] = {frame, NULL}; \
+    DO(test_expected_error_frames(src, "expr", errs, frames)); \
+    ASSERT_EQ(expected_line, errors_get_first(opt.check.errors)->line); \
+  } while(0)
+
+TEST_F(BadPonyTest, AddressOfFunTrnWithEphemeralReceiver)
+{
+  const char* src =
+    "use @sink[None](p: Pointer[None] tag)\n"
+    "class C\n"
+    "  fun trn take() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @sink(addressof (recover trn C end).take)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "can't take the address of a 'fun trn' method",
+    addressof_fun_eph_note, 6U);
+}
+
+TEST_F(BadPonyTest, AddressOfFunIsoWithEphemeralReceiver)
+{
+  const char* src =
+    "use @sink[None](p: Pointer[None] tag)\n"
+    "class C\n"
+    "  fun iso take() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C iso = recover iso C end\n"
+    "    @sink(addressof (consume c).take)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "can't take the address of a 'fun iso' method",
+    addressof_fun_eph_note, 7U);
+}
+
+TEST_F(BadPonyTest, AddressOfFunIsoWithNonEphemeralReceiver)
+{
+  const char* src =
+    "use @sink[None](p: Pointer[None] tag)\n"
+    "class C\n"
+    "  fun iso take() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C iso = recover iso C end\n"
+    "    @sink(addressof c.take)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "can't take the address of a 'fun iso' method",
+    addressof_fun_eph_note, 7U);
+}
+
+TEST_F(BadPonyTest, AddressOfFunIsoWithValReceiver)
+{
+  const char* src =
+    "use @sink[None](p: Pointer[None] tag)\n"
+    "class C\n"
+    "  fun iso take() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C val = recover val C end\n"
+    "    @sink(addressof c.take)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "can't take the address of a 'fun iso' method",
+    addressof_fun_eph_note, 7U);
+}
+
+TEST_F(BadPonyTest, AddressOfFunTrnWithNonEphemeralReceiver)
+{
+  const char* src =
+    "use @sink[None](p: Pointer[None] tag)\n"
+    "class C\n"
+    "  fun trn take() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C trn = recover trn C end\n"
+    "    @sink(addressof c.take)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "can't take the address of a 'fun trn' method",
+    addressof_fun_eph_note, 7U);
+}
+
+TEST_F(BadPonyTest, AddressOfFunIsoInsideIftypeEphemeral)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun iso take() => None\n"
+    "primitive P\n"
+    "  fun g[A: C #any](x: A) =>\n"
+    "    iftype A <: C iso^ then\n"
+    "      @sink(addressof x.take)\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "can't take the address of a 'fun iso' method",
+    addressof_fun_eph_note, 7U);
+}
+
+TEST_F(BadPonyTest, AddressOfFunTrnOnUnionWithBoxMember)
+{
+  const char* src =
+    "use @sink[None](p: Pointer[None] tag)\n"
+    "class A\n"
+    "  fun trn m() => None\n"
+    "class B\n"
+    "  fun box m() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (A trn | B box) = recover trn A end\n"
+    "    @sink(addressof x.m)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "can't take the address of a 'fun trn' method",
+    addressof_fun_eph_note, 9U);
+}
+
+TEST_F(BadPonyTest, AddressOfQualifiedGenericFunIso)
+{
+  const char* src =
+    "use @sink[None](p: Pointer[None] tag)\n"
+    "class C\n"
+    "  fun iso take[T]() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C iso = recover iso C end\n"
+    "    @sink(addressof c.take[U8])";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "can't take the address of a 'fun iso' method",
+    addressof_fun_eph_note, 7U);
+}
+
+TEST_F(BadPonyTest, AddressOfFunBoxWithConsumedIsoReceiver)
+{
+  // A non-ephemeral FFI parameter type doesn't allow an ephemeral receiver.
+  const char* src =
+    "use @sink[None](cb: @{(C iso): None})\n"
+    "class C\n"
+    "  fun box read() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C iso = recover iso C end\n"
+    "    @sink(addressof (consume c).read)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof: C iso^",
+    addressof_param_note, 7U);
+}
+
+TEST_F(BadPonyTest, AddressOfFunRefWithConsumedIsoReceiver)
+{
+  const char* src =
+    "use @sink[None](p: Pointer[None] tag)\n"
+    "class C\n"
+    "  var y: U8 = 0\n"
+    "  fun ref mutate() => y = y + 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C iso = recover iso C end\n"
+    "    @sink(addressof (consume c).mutate)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof: C iso^",
+    addressof_param_note, 8U);
+}
+
+TEST_F(BadPonyTest, AddressOfFunRefWithRecoverTrnReceiver)
+{
+  const char* src =
+    "use @register_any[None](...)\n"
+    "class C\n"
+    "  var s: (String trn | None) = None\n"
+    "  fun ref set(s': String trn) => s = consume s'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @register_any(addressof (recover trn C end).set)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof: C trn^",
+    addressof_param_note, 7U);
+}
+
+TEST_F(BadPonyTest, AddressOfFunTagWithConsumedIsoReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C iso = recover iso C end\n"
+    "    @sink(addressof (consume c).noop)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof: C iso^",
+    addressof_param_note, 7U);
+}
+
+TEST_F(BadPonyTest, AddressOfQualifiedGenericMethodWithConsumedIsoReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop[T]() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C iso = recover iso C end\n"
+    "    @sink(addressof (consume c).noop[U8])";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof: C iso^",
+    addressof_param_note, 7U);
+}
+
+TEST_F(BadPonyTest, AddressOfBehaviourWithConsumedIsoTraitReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "trait T\n"
+    "  be go()\n"
+    "primitive P\n"
+    "  fun f(t: T iso) =>\n"
+    "    @sink(addressof (consume t).go)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof: T iso^",
+    addressof_param_note, 6U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithConsumedThisReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun box read() => None\n"
+    "  fun iso bad() =>\n"
+    "    @sink(addressof (consume this).read)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    (recover iso C end).bad()";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof: C iso^",
+    addressof_param_note, 5U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithEphemeralFieldReadReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "class Holder\n"
+    "  let c: C ref = C\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @sink(addressof (recover iso Holder end).c.noop)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof: C iso^",
+    addressof_param_note, 8U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithEphemeralTypeAliasReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "type EphC is C iso^\n"
+    "primitive P\n"
+    "  fun make(): EphC => recover iso C end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @sink(addressof P.make().noop)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_param_note, 9U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithEphemeralUnionReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "class D\n"
+    "  fun tag noop() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (C iso | D val) = recover iso C end\n"
+    "    @sink(addressof (consume x).noop)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_param_note, 9U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithEphemeralIsectReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "trait T1\n"
+    "  fun tag m()\n"
+    "trait T2\n"
+    "  fun tag other()\n"
+    "class C is (T1 & T2)\n"
+    "  fun tag m() => None\n"
+    "  fun tag other() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (T1 iso & T2 iso) = recover iso C end\n"
+    "    @sink(addressof (consume x).m)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_param_note, 12U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithIncompatibleIsectReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "trait T1\n"
+    "  fun box m() => None\n"
+    "trait T2\n"
+    "  fun box n() => None\n"
+    "class C is (T1 & T2)\n"
+    "primitive P\n"
+    "  fun make(): (T1 ref & T2 val) => recover C end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @sink(addressof P.make().m)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_param_note, 11U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithConsumedIsoTypeParamReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun box read() => None\n"
+    "primitive P\n"
+    "  fun g[A: C iso](c: A) =>\n"
+    "    @sink(addressof (consume c).read)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_param_note, 6U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithConsumedTrnTypeParamReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun box read() => None\n"
+    "primitive P\n"
+    "  fun g[A: C trn](c: A) =>\n"
+    "    @sink(addressof (consume c).read)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_param_note, 6U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithConsumedSendTypeParamReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "primitive P\n"
+    "  fun g[A: C #send](x: A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.g[C val](recover val C end)";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_generic_eph_note, 6U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithConsumedAnyTypeParamReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "primitive P\n"
+    "  fun g[A: C #any](x: A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_generic_eph_note, 6U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithConsumedGenericUnionReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "class D\n"
+    "  fun tag noop() => None\n"
+    "primitive P\n"
+    "  fun g[A: C #send](x: (A | D val)) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_generic_eph_note, 8U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithRefArrowGenericEphemeralReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "primitive P\n"
+    "  fun g[A: C #send](x: ref->A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_generic_eph_note, 6U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithTypeParamArrowGenericEphemeralReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "primitive P\n"
+    "  fun g[R: Any #read, A: C #send](x: R->A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_generic_eph_note, 6U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithClassThisArrowGenericEphemeralReceiver)
+{
+  // In a class's `fun box`, `this` can be `ref`, so `this->A^` can be `iso^`.
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "class G[A: C #send]\n"
+    "  fun box f(x: this->A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_generic_eph_note, 6U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithGenericEphemeralAliasReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "type Eph[X] is X^\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "primitive P\n"
+    "  fun take[A: C #send](x: A): Eph[A] => consume x\n"
+    "  fun g[A: C #send](x: A) =>\n"
+    "    @sink(addressof take[A](consume x).noop)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_generic_eph_note, 8U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithClassThisArrowConcreteIsoReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "class G\n"
+    "  fun box f(x: this->C iso) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_param_note, 6U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithClassThisArrowIsoTypeParamReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "class G[A: C iso]\n"
+    "  fun box f(x: this->A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_param_note, 6U);
+}
+
+TEST_F(BadPonyTest, AddressOfMethodWithRefArrowIsoTypeParamReceiver)
+{
+  const char* src =
+    "use @sink[None](...)\n"
+    "class C\n"
+    "  fun tag noop() => None\n"
+    "primitive P\n"
+    "  fun g[A: C iso](x: ref->A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+    "invalid receiver type for addressof:",
+    addressof_param_note, 6U);
+}
+
+#undef TEST_ADDRESSOF_ERROR_AT_LINE
+
+TEST_F(BadPonyTest, AddressOfNonEphemeralAndNonUniqueReceiversCompile)
+{
+  const char* src =
+    "use @register[None](cb: @{(C trn, String trn): None})\n"
+    "use @sink[None](...)\n"
+
+    "class C\n"
+    "  var s: (String trn | None) = None\n"
+    "  fun ref set(s': String trn) => s = consume s'\n"
+    "  fun tag noop() => None\n"
+    "  fun @cb() => None\n"
+
+    "class ClassView[A: C #send]\n"
+    "  fun box f(x: this->A) =>\n"
+    "    @sink(addressof x.noop)\n"
+
+    "primitive PrimConcreteView\n"
+    "  fun box f_iso(x: this->C iso) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "  fun box f_trn(x: this->C trn) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+
+    "primitive PrimView[A: C #send]\n"
+    "  fun box f(x: this->A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+
+    "primitive PrimIsoView[A: C iso]\n"
+    "  fun box f(x: this->A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+
+    "primitive P\n"
+    "  fun send_unconsumed[A: C #send](x: A) => @sink(addressof x.noop)\n"
+    "  fun any_unconsumed[A: C #any](x: A) => @sink(addressof x.noop)\n"
+    "  fun iso_unconsumed[A: C iso](x: A) => @sink(addressof x.noop)\n"
+    "  fun trn_unconsumed[A: C trn](x: A) => @sink(addressof x.noop)\n"
+    "  fun val_tp[A: C val](x: A) => @sink(addressof (consume x).noop)\n"
+    "  fun read_tp[A: C #read](x: A) => @sink(addressof (consume x).noop)\n"
+    "  fun share_tp[A: C #share](x: A) => @sink(addressof (consume x).noop)\n"
+    "  fun alias_tp[A: C #alias](x: A) => @sink(addressof (consume x).noop)\n"
+    "  fun box_arrow[A: C #send](x: box->A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "  fun box_arrow_iso[A: C iso](x: box->A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "  fun box_arrow_trn[A: C trn](x: box->A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "  fun val_arrow[A: C #send](x: val->A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "  fun val_arrow_iso[A: C iso](x: val->A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+    "  fun ref_arrow_read[A: C #read](x: ref->A) =>\n"
+    "    @sink(addressof (consume x).noop)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ct: C trn = recover trn C end\n"
+    "    @register(addressof ct.set)\n"
+    "    let ci: C iso = recover iso C end\n"
+    "    @sink(addressof ci.noop)\n"
+    "    let cr: C ref = C\n"
+    "    @sink(addressof (consume cr).noop)\n"
+    "    let cv: C val = recover val C end\n"
+    "    @sink(addressof (consume cv).noop)\n"
+    "    @sink(addressof (recover iso C end).cb)\n"
+    "    ClassView[C iso].f(recover iso C end)\n"
+    "    ClassView[C val].f(recover val C end)\n"
+    "    PrimConcreteView.f_iso(recover val C end)\n"
+    "    PrimConcreteView.f_trn(recover val C end)\n"
+    "    PrimView[C iso].f(recover val C end)\n"
+    "    PrimView[C val].f(recover val C end)\n"
+    "    PrimIsoView[C iso].f(recover val C end)\n"
+    "    P.send_unconsumed[C iso](recover iso C end)\n"
+    "    P.send_unconsumed[C val](recover val C end)\n"
+    "    P.any_unconsumed[C trn](recover trn C end)\n"
+    "    P.iso_unconsumed[C iso](recover iso C end)\n"
+    "    P.trn_unconsumed[C trn](recover trn C end)\n"
+    "    P.val_tp[C val](recover val C end)\n"
+    "    P.read_tp[C ref](C)\n"
+    "    P.share_tp[C val](recover val C end)\n"
+    "    P.alias_tp[C ref](C)\n"
+    "    P.box_arrow[C iso](recover val C end)\n"
+    "    P.box_arrow[C val](recover val C end)\n"
+    "    P.box_arrow_iso[C iso](recover val C end)\n"
+    "    P.box_arrow_trn[C trn](recover val C end)\n"
+    "    P.val_arrow[C iso](recover val C end)\n"
+    "    P.val_arrow[C val](recover val C end)\n"
+    "    P.val_arrow_iso[C iso](recover val C end)\n"
+    "    P.ref_arrow_read[C ref](C)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfIsectWithFunTrnAndFunBoxMemberCompiles)
+{
+  const char* src =
+    "use @sink[None](p: Pointer[None] tag)\n"
+    "interface I\n"
+    "  fun trn m()\n"
+    "interface J\n"
+    "  fun box m()\n"
+    "class C\n"
+    "  fun box m() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (I box & J box) = C\n"
+    "    @sink(addressof x.m)";
+
+  TEST_COMPILE(src);
+}
+
 static const char* partial_app_question_msg =
   "a partial application can't raise an error, so it can't be marked with "
   "'?'; remove it";
