@@ -379,6 +379,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a `let` or `embed` field that a constructor could assign twice ([PR #8032](https://github.com/ponylang/ponyc/pull/8032))
 - Fix nested `_` wildcards in tuple `as` casts ([PR #8039](https://github.com/ponylang/ponyc/pull/8039))
 - Fix `pony-dep add` failing on bare config filenames ([PR #8044](https://github.com/ponylang/ponyc/pull/8044))
+- Fix compiler crash when a local declaration without an initialiser is used as a value ([PR #8045](https://github.com/ponylang/ponyc/pull/8045))
 
 ### Added
 
