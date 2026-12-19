@@ -854,3 +854,211 @@ TEST_F(GcAliasOrder, ValThroughAnotherObjectAfterTag)
     end_epoch();
   }
 }
+
+// A boxed tuple held through tag: ponyint_trace_tuple visits the box opaque
+// and runs the walk, which traces the box's element, once per trace for each
+// (box, walk) pair.
+namespace
+{
+struct Box
+{
+  pony_type_t* type;
+  Child* elem;
+};
+
+size_t walks;
+size_t box_traces;
+
+void walk_box(pony_ctx_t* ctx, void* p)
+{
+  walks++;
+  Box* box = static_cast<Box*>(p);
+  pony_traceknown(ctx, box->elem, box->elem->type, PONY_TRACE_OPAQUE);
+}
+
+void trace_box(pony_ctx_t* ctx, void* p)
+{
+  box_traces++;
+  Box* box = static_cast<Box*>(p);
+  pony_traceknown(ctx, box->elem, box->elem->type, PONY_TRACE_MUTABLE);
+}
+
+// Only a tuple's descriptor has a field list; the walk reads none of it here.
+uint32_t box_fields[2];
+
+class GcTupleWalk : public GcAliasOrder
+{
+protected:
+  _pony_type_t box_type{};
+
+  void SetUp() override
+  {
+    GcAliasOrder::SetUp();
+    box_type.size = sizeof(Box);
+    box_type.trace = trace_box;
+    box_type.might_reference_actor = true;
+    box_type.fields = box_fields;
+    walks = 0;
+    box_traces = 0;
+  }
+
+  Box* alloc_box(pony_actor_t* owner)
+  {
+    Child* elem = static_cast<Child*>(ponyint_heap_alloc(owner, &owner->heap,
+      sizeof(Child), TRACK_NO_FINALISERS));
+    elem->type = &child_type;
+    Box* box = static_cast<Box*>(ponyint_heap_alloc(owner, &owner->heap,
+      sizeof(Box), TRACK_NO_FINALISERS));
+    box->type = &box_type;
+    box->elem = elem;
+    return box;
+  }
+
+  void finish_trace()
+  {
+    ponyint_gc_handlestack(ctx);
+    ponyint_gc_end_visits(ctx);
+  }
+};
+}
+
+TEST_F(GcTupleWalk, SendWalksOncePerBox)
+{
+  for(bool plain_first : {false, true})
+  {
+    SCOPED_TRACE(plain_first ? "after a plain opaque visit" : "first visit");
+    Box* box = alloc_box(&a);
+    walks = 0;
+
+    pony_gc_send(ctx, &b);
+    if(plain_first)
+      pony_traceunknown(ctx, box, PONY_TRACE_OPAQUE);
+    ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+    ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+    finish_trace();
+
+    EXPECT_EQ(1u, walks);
+    object_t* obj = local(box);
+    ASSERT_NE(nullptr, obj);
+    EXPECT_EQ(1u, obj->rc);
+    EXPECT_FALSE(obj->immutable);
+    object_t* elem = local(box->elem);
+    ASSERT_NE(nullptr, elem);
+    EXPECT_EQ(1u, elem->rc);
+    end_epoch();
+  }
+}
+
+TEST_F(GcTupleWalk, DescriptorTraceStillRunsAfterTheWalk)
+{
+  Box* box = alloc_box(&a);
+
+  pony_gc_send(ctx, &b);
+  ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+  pony_traceknown(ctx, box, &box_type, PONY_TRACE_MUTABLE);
+  finish_trace();
+
+  EXPECT_EQ(1u, walks);
+  EXPECT_EQ(1u, box_traces);
+  end_epoch();
+}
+
+TEST_F(GcTupleWalk, RecvWalksOncePerBox)
+{
+  for(bool plain_first : {false, true})
+  {
+    SCOPED_TRACE(plain_first ? "after a plain opaque visit" : "first visit");
+    Box* box = alloc_box(&b);
+    walks = 0;
+
+    pony_gc_recv(ctx);
+    if(plain_first)
+      pony_traceunknown(ctx, box, PONY_TRACE_OPAQUE);
+    ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+    ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+    finish_trace();
+
+    EXPECT_EQ(1u, walks);
+    EXPECT_NE(nullptr, foreign(box));
+    object_t* elem = foreign(box->elem);
+    ASSERT_NE(nullptr, elem);
+    EXPECT_EQ(1u, elem->rc);
+    end_epoch();
+  }
+}
+
+TEST_F(GcTupleWalk, MarkWalksOncePerBox)
+{
+  for(pony_actor_t* owner : {&a, &b})
+  {
+    for(bool plain_first : {false, true})
+    {
+      SCOPED_TRACE(std::string(owner == &a ? "own box" : "foreign box") +
+        (plain_first ? ", after a plain opaque visit" : ", first visit"));
+      Box* box = alloc_box(owner);
+      walks = 0;
+
+      ponyint_gc_mark(ctx);
+      if(plain_first)
+        pony_traceunknown(ctx, box, PONY_TRACE_OPAQUE);
+      ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+      ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+      finish_trace();
+
+      EXPECT_EQ(1u, walks);
+      end_epoch();
+    }
+  }
+}
+
+// The walk's dedupe lasts one trace: a second message walks the box again and
+// counts the element again.
+TEST_F(GcTupleWalk, EachTraceWalksAgain)
+{
+  Box* box = alloc_box(&a);
+
+  pony_gc_send(ctx, &b);
+  ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+  finish_trace();
+  end_epoch();
+
+  pony_gc_send(ctx, &b);
+  ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+  finish_trace();
+
+  EXPECT_EQ(2u, walks);
+  object_t* elem = local(box->elem);
+  ASSERT_NE(nullptr, elem);
+  EXPECT_EQ(2u, elem->rc);
+  end_epoch();
+}
+
+// The walk's dedupe key includes the walk: two different walks of one box in
+// one trace each run once.
+namespace
+{
+size_t other_walks;
+
+void other_walk_box(pony_ctx_t* ctx, void* p)
+{
+  other_walks++;
+  walk_box(ctx, p);
+}
+}
+
+TEST_F(GcTupleWalk, EachWalkRunsOncePerBox)
+{
+  Box* box = alloc_box(&a);
+  other_walks = 0;
+
+  pony_gc_send(ctx, &b);
+  ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+  ponyint_trace_tuple(ctx, box, other_walk_box, PONY_TRACE_OPAQUE);
+  ponyint_trace_tuple(ctx, box, walk_box, PONY_TRACE_OPAQUE);
+  ponyint_trace_tuple(ctx, box, other_walk_box, PONY_TRACE_OPAQUE);
+  finish_trace();
+
+  EXPECT_EQ(1u, other_walks);
+  EXPECT_EQ(2u, walks);
+  end_epoch();
+}

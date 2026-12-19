@@ -49,6 +49,9 @@ static void trace_dynamic(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
   ast_t* type, ast_t* orig, ast_t* tuple, LLVMBasicBlockRef next_block);
 
 static trace_t trace_type(ast_t* type, compile_t* c);
+static void call_tuple_walk_fields(compile_t* c, LLVMValueRef ctx,
+  LLVMValueRef fields, LLVMValueRef desc);
+static LLVMValueRef trace_tag_fun(compile_t* c, bool routed);
 
 static trace_t trace_union_machine_word(trace_t a)
 {
@@ -1343,6 +1346,78 @@ static bool inline_tuple_readable(pass_opt_t* opt, ast_t* type, ast_t* orig,
   return false;
 }
 
+// An i1 that is true when the inline tuple described by desc provides an
+// interface member of `type` that traces the tuple as opaque, or NULL when
+// `type` has no such member. A tuple provides an interface only when the
+// interface is empty. Such a tuple has no struct, Pointer, NullablePointer or
+// bare-lambda element, so the opaque walk can read it.
+static LLVMValueRef opaque_member_provided(compile_t* c, LLVMValueRef desc,
+  ast_t* type, ast_t* orig, ast_t* tuple)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      // A tuple can provide an interface, never a trait.
+      if(ast_id(def) != TK_INTERFACE)
+        return NULL;
+
+      if(reach_type(c->reach, type, c->opt) == NULL)
+        return NULL;
+
+      if(trace_cap_nominal(c->opt, type, orig, tuple) != PONY_TRACE_OPAQUE)
+        return NULL;
+
+      return gendesc_istrait(c, desc, type);
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      LLVMValueRef result = NULL;
+
+      for(ast_t* child = ast_child(type);
+        child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* standin = member_standin_begin(type, child);
+        LLVMValueRef test = opaque_member_provided(c, desc, standin, orig,
+          tuple);
+        member_standin_end(type, standin);
+
+        if(test == NULL)
+          continue;
+
+        result = (result == NULL) ? test :
+          LLVMBuildOr(c->builder, result, test, "");
+      }
+
+      return result;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_swap(type, unfolded);
+      LLVMValueRef test = opaque_member_provided(c, desc, unfolded, orig,
+        tuple);
+      ast_swap(unfolded, type);
+      ast_free_unattached(unfolded);
+      return test;
+    }
+
+    default: {}
+  }
+
+  return NULL;
+}
+
 // Traces the elements of an inline tuple at fields, described by desc, when
 // type is an element type in the tuple pattern and type, or an interface or
 // trait member of it, has a stronger trace mode for the tuple's run-time type
@@ -1802,10 +1877,31 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
           // run-time type, trace the elements one at a time, as a boxed tuple
           // with that run-time type is traced.
           if(inline_tuple_readable(c->opt, swap, orig, tuple))
+          {
             trace_inline_tuple_fields(c, ctx, field_ptr, field_desc);
-          else
+          } else {
             trace_stronger_inline_tuples(c, ctx, field_ptr, field_desc, swap,
               orig, tuple);
+
+            // An inline tuple held through a member that traces it as opaque
+            // keeps its elements alive, as a boxed tuple held through tag
+            // does.
+            LLVMValueRef walk = opaque_member_provided(c, field_desc, swap,
+              orig, tuple);
+
+            if(walk != NULL)
+            {
+              LLVMBasicBlockRef walk_block = codegen_block(c, "");
+              LLVMBasicBlockRef walked_block = codegen_block(c, "");
+              LLVMBuildCondBr(c->builder, walk, walk_block, walked_block);
+              LLVMPositionBuilderAtEnd(c->builder, walk_block);
+              call_tuple_walk_fields(c, ctx, field_ptr, field_desc);
+              LLVMBuildBr(c->builder, walked_block);
+              LLVMMoveBasicBlockAfter(walked_block,
+                LLVMGetInsertBlock(c->builder));
+              LLVMPositionBuilderAtEnd(c->builder, walked_block);
+            }
+          }
 
           if(tuple_member)
           {
@@ -2352,6 +2448,36 @@ static void holder_trace_free(holder_trace_t* h)
 DEFINE_HASHMAP(holder_traces, holder_traces_t, holder_trace_t,
   holder_trace_hash, holder_trace_cmp, holder_trace_free);
 
+// Declares a generated trace function in the first module. It isn't inlined:
+// one call at every site keeps the code size from growing with the number of
+// sites, and keeps a send in one basic block, so the optimiser can still merge
+// consecutive sends. Pass pony_abi false for a function the runtime calls; it
+// gets the C convention.
+static LLVMValueRef trace_fun_decl(compile_t* c, const char* name,
+  LLVMTypeRef type, bool pony_abi)
+{
+  pony_assert(!c->holder_traces_done);
+  size_t previous = c->current_module_index;
+
+  if(c->per_module_count > 0)
+    codegen_switch_module(c, 0);
+
+  LLVMValueRef fun = codegen_addfun(c,
+    genname_program_fn(c->filename, name, c->opt->strtab), type, pony_abi);
+  LLVMSetVisibility(fun, LLVMHiddenVisibility);
+
+  if(!pony_abi)
+    codegen_use_c_abi(c, fun);
+
+  LLVM_DECLARE_ATTRIBUTEREF(noinline_attr, noinline, 0);
+  LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, noinline_attr);
+
+  if(c->per_module_count > 0)
+    codegen_switch_module(c, previous);
+
+  return fun;
+}
+
 // The trace function for a holder type whose trace tests the value's
 // run-time type, declared in the first module. Each holder type gets one,
 // and gentrace_holder_bodies emits the bodies.
@@ -2364,29 +2490,14 @@ static LLVMValueRef holder_trace_fun(compile_t* c, ast_t* type)
 
   if(h == NULL)
   {
-    pony_assert(!c->holder_traces_done);
-
     char name[48];
     snprintf(name, sizeof(name), GENTRACE_HOLDER_NAME "%zu",
       holder_traces_size(&c->holder_traces));
 
-    size_t previous = c->current_module_index;
-
-    if(c->per_module_count > 0)
-      codegen_switch_module(c, 0);
-
     h = POOL_ALLOC(holder_trace_t);
     h->type = ast_dup(type);
     h->next = NULL;
-    h->fun = codegen_addfun(c,
-      genname_program_fn(c->filename, name, c->opt->strtab), c->trace_fn, true);
-    LLVMSetVisibility(h->fun, LLVMHiddenVisibility);
-
-    // One call at every site keeps the code size from growing with the number
-    // of sites, and keeps a send in one basic block, so the optimiser can
-    // still merge consecutive sends.
-    LLVM_DECLARE_ATTRIBUTEREF(noinline_attr, noinline, 0);
-    LLVMAddAttributeAtIndex(h->fun, LLVMAttributeFunctionIndex, noinline_attr);
+    h->fun = trace_fun_decl(c, name, c->trace_fn, true);
 
     holder_traces_putindex(&c->holder_traces, h, index);
 
@@ -2396,9 +2507,6 @@ static LLVMValueRef holder_trace_fun(compile_t* c, ast_t* type)
       c->holder_trace_last->next = h;
 
     c->holder_trace_last = h;
-
-    if(c->per_module_count > 0)
-      codegen_switch_module(c, previous);
   }
 
   return codegen_resolve_function(c, h->fun);
@@ -2435,6 +2543,221 @@ static void holder_trace_body(compile_t* c, holder_trace_t* h)
   codegen_finishfun(c);
 }
 
+// Declares one of the functions for tracing through tag in the first module,
+// the first time a site needs it.
+static LLVMValueRef tag_fun(compile_t* c, LLVMValueRef* fun, const char* name,
+  LLVMTypeRef type, bool pony_abi)
+{
+  if(*fun == NULL)
+    *fun = trace_fun_decl(c, name, type, pony_abi);
+
+  return codegen_resolve_function(c, *fun);
+}
+
+// Returns the function that traces a value held through tag. That function
+// visits a boxed tuple as opaque and walks its elements as opaque, so they
+// stay alive while the box does.
+static LLVMValueRef trace_tag_fun(compile_t* c, bool routed)
+{
+  if(routed)
+    return tag_fun(c, &c->trace_tag_routed_fn, "TraceTagRouted", c->trace_fn,
+      true);
+
+  return tag_fun(c, &c->trace_tag_fn, "TraceTag", c->trace_fn, true);
+}
+
+// The opaque walk over a box's elements. The runtime calls it from its trace
+// stack, so it has the C convention.
+static LLVMValueRef tuple_walk_fun(compile_t* c)
+{
+  return tag_fun(c, &c->tuple_walk_fn, "TupleWalk.opaque", c->trace_fn,
+    false);
+}
+
+// The opaque walk over a tuple's fields.
+static LLVMValueRef tuple_walk_fields_fun(compile_t* c, LLVMTypeRef* type)
+{
+  LLVMTypeRef params[3] = {c->ptr, c->ptr, c->ptr};
+  *type = LLVMFunctionType(c->void_type, params, 3, false);
+  return tag_fun(c, &c->tuple_walk_fields_fn, "TupleWalkFields.opaque",
+    *type, true);
+}
+
+static void call_tuple_walk_fields(compile_t* c, LLVMValueRef ctx,
+  LLVMValueRef fields, LLVMValueRef desc)
+{
+  LLVMTypeRef type;
+  LLVMValueRef fun = tuple_walk_fields_fun(c, &type);
+  LLVMValueRef args[3] = {ctx, fields, desc};
+  codegen_call(c, type, fun, args, 3, true);
+}
+
+static void trace_tag_body(compile_t* c, LLVMValueRef fun, bool routed)
+{
+  codegen_startfun(c, fun, NULL, NULL, NULL, false);
+  LLVMValueRef ctx = LLVMGetParam(fun, 0);
+  LLVMValueRef object = LLVMGetParam(fun, 1);
+  LLVMBasicBlockRef done = codegen_block(c, "done");
+
+  if(gentagged_has_any_taggable(c))
+  {
+    LLVMBasicBlockRef heap = codegen_block(c, "heap");
+    LLVMBuildCondBr(c->builder, gentagged_is_tagged(c, object), done, heap);
+    LLVMPositionBuilderAtEnd(c->builder, heap);
+  }
+
+  // Only a tuple's descriptor has a field list. A tuple's descriptor has a
+  // trace function only when some element can hold a pointer to trace, so a
+  // box without one has nothing to walk.
+  LLVMValueRef desc = gendesc_fetch(c, object);
+  LLVMValueRef is_box = LLVMBuildAnd(c->builder,
+    LLVMBuildIsNotNull(c->builder, gendesc_fieldlist(c, desc), ""),
+    LLVMBuildIsNotNull(c->builder, gendesc_trace(c, desc), ""), "");
+  LLVMBasicBlockRef box_block = codegen_block(c, "box");
+  LLVMBasicBlockRef object_block = codegen_block(c, "object");
+  LLVMBuildCondBr(c->builder, is_box, box_block, object_block);
+
+  LLVMPositionBuilderAtEnd(c->builder, box_block);
+  LLVMValueRef args[4];
+  args[0] = ctx;
+  args[1] = object;
+  args[2] = tuple_walk_fun(c);
+  args[3] = LLVMConstInt(c->i32, PONY_TRACE_OPAQUE, false);
+  gencall_runtime(c, "ponyint_trace_tuple", args, 4, "");
+  LLVMBuildBr(c->builder, done);
+
+  LLVMPositionBuilderAtEnd(c->builder, object_block);
+  args[2] = LLVMConstInt(c->i32, PONY_TRACE_OPAQUE, false);
+  gencall_runtime(c,
+    routed ? "pony_traceunknown_routed" : "pony_traceunknown", args, 3, "");
+  LLVMBuildBr(c->builder, done);
+
+  LLVMPositionBuilderAtEnd(c->builder, done);
+  LLVMBuildRetVoid(c->builder);
+  codegen_finishfun(c);
+}
+
+static void tuple_walk_body(compile_t* c)
+{
+  LLVMValueRef fun = c->tuple_walk_fn;
+  codegen_startfun(c, fun, NULL, NULL, NULL, false);
+  LLVMValueRef ctx = LLVMGetParam(fun, 0);
+  LLVMValueRef box = LLVMGetParam(fun, 1);
+  LLVMValueRef desc = gendesc_fetch(c, box);
+  call_tuple_walk_fields(c, ctx, gendesc_ptr_to_fields(c, box, desc), desc);
+  LLVMBuildRetVoid(c->builder);
+  codegen_finishfun(c);
+}
+
+// A tuple that is a subtype of an empty interface, which is the only kind
+// these walks see, has no struct, Pointer, NullablePointer or bare-lambda
+// element: each element is an object, a boxed tuple, an inline tuple or a
+// machine word.
+static void tuple_walk_fields_body(compile_t* c)
+{
+  LLVMValueRef fun = c->tuple_walk_fields_fn;
+  codegen_startfun(c, fun, NULL, NULL, NULL, false);
+  LLVMValueRef ctx = LLVMGetParam(fun, 0);
+  LLVMValueRef fields = LLVMGetParam(fun, 1);
+  LLVMValueRef desc = LLVMGetParam(fun, 2);
+
+  LLVMValueRef count = gendesc_fieldcount(c, desc);
+  LLVMValueRef list = gendesc_fieldlist(c, desc);
+  LLVMBasicBlockRef entry = LLVMGetInsertBlock(c->builder);
+  LLVMBasicBlockRef cond = codegen_block(c, "cond");
+  LLVMBasicBlockRef body = codegen_block(c, "body");
+  LLVMBasicBlockRef next = codegen_block(c, "next");
+  LLVMBasicBlockRef done = codegen_block(c, "done");
+  LLVMBuildBr(c->builder, cond);
+
+  LLVMPositionBuilderAtEnd(c->builder, cond);
+  LLVMValueRef i = LLVMBuildPhi(c->builder, c->i32, "");
+  LLVMValueRef zero = LLVMConstInt(c->i32, 0, false);
+  LLVMAddIncoming(i, &zero, &entry, 1);
+  LLVMValueRef more = LLVMBuildICmp(c->builder, LLVMIntULT, i, count, "");
+  LLVMBuildCondBr(c->builder, more, body, done);
+
+  LLVMPositionBuilderAtEnd(c->builder, body);
+  LLVMValueRef info = gendesc_fieldinfo_at(c, list, i);
+  LLVMValueRef field_desc = gendesc_fielddesc(c, info);
+  LLVMValueRef field_ptr = gendesc_fieldptr(c, fields, info);
+
+  LLVMBasicBlockRef pointer_block = codegen_block(c, "pointer");
+  LLVMBasicBlockRef typed_block = codegen_block(c, "typed");
+  LLVMBuildCondBr(c->builder, LLVMBuildIsNull(c->builder, field_desc, ""),
+    pointer_block, typed_block);
+
+  // An element of an abstract type is a pointer: an object, a boxed tuple or
+  // a boxed machine word, or a tagged pointer.
+  LLVMPositionBuilderAtEnd(c->builder, pointer_block);
+  LLVMValueRef args[2];
+  args[0] = ctx;
+  args[1] = gendesc_fieldload(c, fields, info);
+  codegen_call(c, c->trace_fn, trace_tag_fun(c, true), args, 2, true);
+  LLVMBuildBr(c->builder, next);
+
+  // A concrete element: by its type id, an inline tuple (4n + 2), a machine
+  // word (4n) or an object (odd).
+  LLVMPositionBuilderAtEnd(c->builder, typed_block);
+  LLVMValueRef id = gendesc_typeid(c, field_desc);
+  LLVMValueRef kind = LLVMBuildAnd(c->builder, id,
+    LLVMConstInt(c->i32, 3, false), "");
+  LLVMBasicBlockRef inline_block = codegen_block(c, "inline");
+  LLVMBasicBlockRef object_block = codegen_block(c, "object");
+  LLVMValueRef sw = LLVMBuildSwitch(c->builder, kind, object_block, 2);
+  LLVMAddCase(sw, LLVMConstInt(c->i32, 2, false), inline_block);
+  LLVMAddCase(sw, LLVMConstInt(c->i32, 0, false), next);
+
+  LLVMPositionBuilderAtEnd(c->builder, inline_block);
+  call_tuple_walk_fields(c, ctx, field_ptr, field_desc);
+  LLVMBuildBr(c->builder, next);
+
+  LLVMPositionBuilderAtEnd(c->builder, object_block);
+
+  // A struct (type id -1) has no object header, and no tuple these walks see
+  // has a struct element.
+  if(!c->opt->release)
+  {
+    LLVMValueRef is_struct = LLVMBuildICmp(c->builder, LLVMIntEQ, id,
+      LLVMConstInt(c->i32, (uint32_t)-1, false), "");
+    LLVMBasicBlockRef trap_block = codegen_block(c, "struct");
+    LLVMBasicBlockRef traced_block = codegen_block(c, "traced");
+    LLVMBuildCondBr(c->builder, is_struct, trap_block, traced_block);
+    LLVMPositionBuilderAtEnd(c->builder, trap_block);
+    unsigned trap_id = LLVMLookupIntrinsicID("llvm.trap", 9);
+    LLVMValueRef trap = LLVMGetIntrinsicDeclaration(c->module, trap_id, NULL,
+      0);
+    LLVMBuildCall2(c->builder, LLVMIntrinsicGetType(c->context, trap_id, NULL,
+      0), trap, NULL, 0, "");
+    LLVMBuildUnreachable(c->builder);
+    LLVMPositionBuilderAtEnd(c->builder, traced_block);
+  }
+
+  LLVMValueRef known[4];
+  known[0] = ctx;
+  known[1] = gendesc_fieldload(c, fields, info);
+  known[2] = field_desc;
+  known[3] = LLVMConstInt(c->i32, PONY_TRACE_OPAQUE, false);
+  gencall_runtime(c, "pony_traceknown_routed", known, 4, "");
+  LLVMBuildBr(c->builder, next);
+
+  LLVMPositionBuilderAtEnd(c->builder, next);
+  LLVMValueRef inc = LLVMBuildAdd(c->builder, i, LLVMConstInt(c->i32, 1, false),
+    "");
+  LLVMBasicBlockRef next_end = LLVMGetInsertBlock(c->builder);
+  LLVMAddIncoming(i, &inc, &next_end, 1);
+  LLVMBuildBr(c->builder, cond);
+
+  LLVMPositionBuilderAtEnd(c->builder, done);
+  LLVMBuildRetVoid(c->builder);
+  codegen_finishfun(c);
+}
+
+static bool needs_body(LLVMValueRef fun)
+{
+  return (fun != NULL) && (LLVMCountBasicBlocks(fun) == 0);
+}
+
 void gentrace_holder_bodies(compile_t* c)
 {
   pony_assert(!c->holder_traces_done);
@@ -2456,7 +2779,63 @@ void gentrace_holder_bodies(compile_t* c)
   }
 
   (void)count;
+
+  // A body of a function for tracing through tag can declare another one, so
+  // this loop emits bodies until every declared function has one.
+  bool emitted = true;
+
+  while(emitted)
+  {
+    emitted = false;
+
+    if(needs_body(c->trace_tag_fn))
+    {
+      trace_tag_body(c, c->trace_tag_fn, false);
+      emitted = true;
+    }
+
+    if(needs_body(c->trace_tag_routed_fn))
+    {
+      trace_tag_body(c, c->trace_tag_routed_fn, true);
+      emitted = true;
+    }
+
+    if(needs_body(c->tuple_walk_fn))
+    {
+      tuple_walk_body(c);
+      emitted = true;
+    }
+
+    if(needs_body(c->tuple_walk_fields_fn))
+    {
+      tuple_walk_fields_body(c);
+      emitted = true;
+    }
+  }
+
   c->holder_traces_done = true;
+}
+
+// Whether a value held through this type can be a boxed tuple: some tuple
+// type is among its run-time types, or the type has no reach type, so its
+// run-time types are unknown.
+static bool holder_may_hold_box(compile_t* c, ast_t* type)
+{
+  reach_type_t* t = reach_type(c->reach, type, c->opt);
+
+  if(t == NULL)
+    return true;
+
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* sub;
+
+  while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+  {
+    if(sub->underlying == TK_TUPLETYPE)
+      return true;
+  }
+
+  return false;
 }
 
 void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
@@ -2505,7 +2884,16 @@ void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
       break;
 
     case TRACE_TAG_UNKNOWN:
-      trace_unknown(c, ctx, value, PONY_TRACE_OPAQUE, type);
+      if(holder_may_hold_box(c, type))
+      {
+        LLVMValueRef args[2];
+        args[0] = ctx;
+        args[1] = value;
+        codegen_call(c, c->trace_fn,
+          trace_tag_fun(c, may_be_routed(c, type)), args, 2, true);
+      } else {
+        trace_unknown(c, ctx, value, PONY_TRACE_OPAQUE, type);
+      }
       break;
 
     case TRACE_DYNAMIC:

@@ -52,6 +52,13 @@ LLVMValueRef gendesc_fieldcount(compile_t* c, LLVMValueRef desc);
 
 LLVMValueRef gendesc_fieldinfo(compile_t* c, LLVMValueRef desc, size_t index);
 
+// The field list of a tuple's descriptor; NULL for any other descriptor.
+LLVMValueRef gendesc_fieldlist(compile_t* c, LLVMValueRef desc);
+
+// The field info at a run-time index in a field list.
+LLVMValueRef gendesc_fieldinfo_at(compile_t* c, LLVMValueRef fields,
+  LLVMValueRef index);
+
 LLVMValueRef gendesc_fieldptr(compile_t* c, LLVMValueRef ptr,
   LLVMValueRef field_info);
 

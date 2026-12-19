@@ -59,6 +59,9 @@ void ponyint_gc_free_visits(pony_ctx_t* ctx);
 void ponyint_gc_sendobject(pony_ctx_t* ctx, void* p, pony_type_t* t,
   int mutability);
 
+// Runs walk on a boxed tuple once per trace for each (box, walk) pair.
+void ponyint_gc_walktuple(pony_ctx_t* ctx, void* box, pony_trace_fn walk);
+
 void ponyint_gc_recvobject(pony_ctx_t* ctx, void* p, pony_type_t* t,
   int mutability);
 

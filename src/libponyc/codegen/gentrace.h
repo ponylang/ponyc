@@ -39,8 +39,9 @@ bool gentrace_params_agree(reach_method_t* a, reach_method_t* b);
 void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
   ast_t* holder);
 
-/** Emits the bodies of the holder trace functions. Runs once, after the last
- * call to gentrace.
+/** Emits the bodies of the generated trace functions: the holder trace
+ * functions and the functions that trace a value held through tag. Runs once,
+ * after the last call to gentrace.
  */
 void gentrace_holder_bodies(compile_t* c);
 

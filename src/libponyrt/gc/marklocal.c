@@ -106,6 +106,21 @@ static uint32_t* mark_record(chunk_t* chunk, void* p, pony_type_t* type,
   return *slot == 0 ? NULL : ponyint_heap_local_index(chunk);
 }
 
+// Records key in refs. Returns false if refs already had it.
+static bool insert_ref(local_mark_t* mark, local_ref_t key)
+{
+  size_t hash = ponyint_hash_ptr(key.address);
+  size_t bucket = HASHMAP_UNKNOWN;
+  if(ponyint_hashmap_get(&mark->refs, &key, hash, same_address, &bucket) !=
+    NULL)
+    return false;
+
+  local_ref_t* ref = POOL_ALLOC(local_ref_t);
+  *ref = key;
+  ponyint_hashmap_putindex(&mark->refs, ref, hash, same_address, bucket);
+  return true;
+}
+
 static bool queue_object(pony_ctx_t* ctx, void* p, pony_type_t* type, int mode)
 {
   local_mark_t* mark = (local_mark_t*)ctx;
@@ -140,14 +155,8 @@ static bool queue_object(pony_ctx_t* ctx, void* p, pony_type_t* type, int mode)
       return false;
   } else {
     local_ref_t key = {p, chunk, readable ? type : NULL};
-    size_t hash = ponyint_hash_ptr(p);
-    size_t bucket = HASHMAP_UNKNOWN;
-    if(ponyint_hashmap_get(&mark->refs, &key, hash, same_address, &bucket) !=
-      NULL)
+    if(!insert_ref(mark, key))
       return false;
-    local_ref_t* ref = POOL_ALLOC(local_ref_t);
-    *ref = key;
-    ponyint_hashmap_putindex(&mark->refs, ref, hash, same_address, bucket);
   }
 
   if(recurse)
@@ -161,6 +170,24 @@ static bool queue_object(pony_ctx_t* ctx, void* p, pony_type_t* type, int mode)
 static void trace_object(pony_ctx_t* ctx, void* p, pony_type_t* type, int mode)
 {
   queue_object(ctx, p, type, mode);
+}
+
+// Runs walk on a boxed tuple once per mark. The record has no chunk, so it
+// never marks the box (the box's own visit does), and its type is the walk,
+// which can't equal a descriptor or the NULL type of an opaque visit.
+static void trace_walk(pony_ctx_t* ctx, void* box, pony_trace_fn walk)
+{
+  local_mark_t* mark = (local_mark_t*)ctx;
+
+  if(mark->refused)
+    return;
+
+  local_ref_t key = {box, NULL, (pony_type_t*)walk};
+  if(!insert_ref(mark, key))
+    return;
+
+  ctx->stack = ponyint_gcstack_push(ctx->stack, box);
+  ctx->stack = ponyint_gcstack_push(ctx->stack, (void*)walk);
 }
 
 static void trace_actor(pony_ctx_t* ctx, pony_actor_t* actor)
@@ -231,6 +258,7 @@ static PONY_NOINLINE pony_ctx_t* begin_mark(pony_ctx_t* scheduler_ctx,
   mark->ctx.current = actor;
   mark->ctx.trace_actor = trace_actor;
   mark->ctx.trace_object = trace_object;
+  mark->ctx.trace_walk = trace_walk;
   // The local mark records each visit by address and type, so a routed type
   // needs no separate function.
   mark->ctx.trace_routed = trace_object;

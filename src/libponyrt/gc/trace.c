@@ -17,6 +17,7 @@ PONY_API void pony_gc_send(pony_ctx_t* ctx, pony_actor_t* to)
   ctx->trace_object = ponyint_gc_sendobject;
   ctx->trace_routed = ponyint_gc_sendrouted;
   ctx->trace_actor = ponyint_gc_sendactor;
+  ctx->trace_walk = ponyint_gc_walktuple;
 
   // Record the destination of the message being traced so the send-trace can
   // recognise a self-send and pin its objects against the local sweep. Cleared
@@ -36,6 +37,7 @@ PONY_API void pony_gc_recv(pony_ctx_t* ctx)
   ctx->trace_object = ponyint_gc_recvobject;
   ctx->trace_routed = ponyint_gc_recvrouted;
   ctx->trace_actor = ponyint_gc_recvactor;
+  ctx->trace_walk = ponyint_gc_walktuple;
 }
 
 void ponyint_gc_mark(pony_ctx_t* ctx)
@@ -45,6 +47,7 @@ void ponyint_gc_mark(pony_ctx_t* ctx)
   ctx->trace_object = ponyint_gc_markobject;
   ctx->trace_routed = ponyint_gc_markrouted;
   ctx->trace_actor = ponyint_gc_markactor;
+  ctx->trace_walk = ponyint_gc_walktuple;
 }
 
 // Ends the visits after the stack is drained, so the next trace starts with an
@@ -68,6 +71,7 @@ PONY_API void pony_send_done(pony_ctx_t* ctx)
   ctx->msg_target = NULL;
   ctx->trace_object = NULL;
   ctx->trace_routed = NULL;
+  ctx->trace_walk = NULL;
 }
 
 PONY_API void pony_recv_done(pony_ctx_t* ctx)
@@ -77,6 +81,7 @@ PONY_API void pony_recv_done(pony_ctx_t* ctx)
   ponyint_gc_done(ponyint_actor_gc(ctx->current));
   ctx->trace_object = NULL;
   ctx->trace_routed = NULL;
+  ctx->trace_walk = NULL;
 }
 
 void ponyint_mark_done(pony_ctx_t* ctx)
@@ -98,6 +103,7 @@ void ponyint_mark_done(pony_ctx_t* ctx)
   ponyint_gc_done(ponyint_actor_gc(ctx->current));
   ctx->trace_object = NULL;
   ctx->trace_routed = NULL;
+  ctx->trace_walk = NULL;
 }
 
 PONY_API void pony_send_next(pony_ctx_t* ctx, pony_actor_t* to)
@@ -214,6 +220,21 @@ PONY_API void pony_traceunknown_routed(pony_ctx_t* ctx, void* p, int m)
   } else {
     ctx->trace_object(ctx, p, t, m);
   }
+}
+
+PONY_API void ponyint_trace_tuple(pony_ctx_t* ctx, void* box,
+  pony_trace_fn walk, int m)
+{
+  if(tagged_pointer(box))
+    return;
+
+  pony_type_t* t = *(pony_type_t**)box;
+  pony_assert(t->fields != NULL);
+  pony_assert(m == PONY_TRACE_OPAQUE);
+
+  // Tuples are never routed.
+  ctx->trace_object(ctx, box, t, m);
+  ctx->trace_walk(ctx, box, walk);
 }
 
 PONY_EXTERN_C_END

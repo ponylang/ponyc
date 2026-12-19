@@ -1025,3 +1025,70 @@ TEST_F(CodegenEmbedTest, TypeEmbeddedWithoutASharedAddressIsNotRouted)
   ASSERT_NE(0, flags_of("F") & PONY_EMBED_ROUTED);
   ASSERT_NE(0, flags_of("D") & PONY_EMBED_IN_ACTOR);
 }
+
+// A value held through tag, in a program that has a tuple type, is traced
+// through TraceTagRouted when the holder can reach a routed type, and through
+// TraceTag when it can't.
+TEST_F(CodegenEmbedTest, TagTraceIsRoutedWhenTheHolderCanReachARoutedType)
+{
+  for(bool routed : {true, false})
+  {
+    SCOPED_TRACE(routed ? "routed type reached" : "no routed type");
+    std::string src =
+      "class C\n"
+      "  var x: U64 = 7\n";
+
+    if(routed)
+      src +=
+        "struct A\n"
+        "  embed c: C = C\n"
+        "  new create() => None\n";
+
+    src +=
+      "actor Keeper\n"
+      "  be take(x: Any tag) => None\n"
+
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let k = Keeper\n"
+      "    k.take((U64(1), U8(2)))\n";
+
+    if(routed)
+      src +=
+        "    let a: A val = recover A end\n"
+        "    k.take(a.c)";
+    else
+      src += "    k.take(C)";
+
+    TEST_COMPILE(src.c_str());
+
+    // The program's name prefixes the functions' names.
+    auto ending = [&](const char* suffix) -> size_t
+    {
+      size_t count = 0;
+
+      for(auto& function : *llvm::unwrap(compile->module))
+      {
+        if(!function.getName().starts_with("Main_"))
+          continue;
+
+        for(auto& block : function)
+        {
+          for(auto& inst : block)
+          {
+            auto call = llvm::dyn_cast<llvm::CallBase>(&inst);
+            if((call != nullptr) && (call->getCalledFunction() != nullptr) &&
+              call->getCalledFunction()->getName().ends_with(suffix))
+              count++;
+          }
+        }
+      }
+
+      return count;
+    };
+
+    // Both sends to take trace through the same function.
+    EXPECT_EQ(routed ? 2u : 0u, ending("_TraceTagRouted"));
+    EXPECT_EQ(routed ? 0u : 2u, ending("_TraceTag"));
+  }
+}

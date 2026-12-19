@@ -299,8 +299,19 @@ typedef struct compile_t
   holder_trace_t* holder_trace_first;
   holder_trace_t* holder_trace_last;
 
-  // The bodies exist, and no holder type can be added.
+  // The bodies of the generated trace functions exist, and no generated trace
+  // function can be added.
   bool holder_traces_done;
+
+  // The functions that trace a value held through tag (TraceTag,
+  // TraceTagRouted), and the opaque walks: TupleWalk over a box, which the
+  // runtime calls, and TupleWalkFields over a tuple's fields, which the walks
+  // and the trace of an inline tuple under a tag element call. Each is NULL
+  // until first needed; gentrace_holder_bodies emits the bodies.
+  LLVMValueRef trace_tag_fn;
+  LLVMValueRef trace_tag_routed_fn;
+  LLVMValueRef tuple_walk_fn;
+  LLVMValueRef tuple_walk_fields_fn;
 } compile_t;
 
 // Gives the runtime functions in c->module the attributes that the runtime
