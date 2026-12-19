@@ -378,6 +378,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix type parameters constrained by other type parameters ([PR #8018](https://github.com/ponylang/ponyc/pull/8018))
 - Fix a `let` or `embed` field that a constructor could assign twice ([PR #8032](https://github.com/ponylang/ponyc/pull/8032))
 - Fix nested `_` wildcards in tuple `as` casts ([PR #8039](https://github.com/ponylang/ponyc/pull/8039))
+- Fix `pony-dep add` failing on bare config filenames ([PR #8044](https://github.com/ponylang/ponyc/pull/8044))
 
 ### Added
 
