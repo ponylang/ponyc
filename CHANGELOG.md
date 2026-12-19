@@ -374,6 +374,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reduce generated code size for sends to union-typed behaviour parameters ([PR #8019](https://github.com/ponylang/ponyc/pull/8019))
 - Fix use of consumed variables after branches, loops, and `match` guards and patterns ([PR #8023](https://github.com/ponylang/ponyc/pull/8023))
 - Fix cleanup and the `_final` check being skipped for a default argument of a partial application ([PR #8026](https://github.com/ponylang/ponyc/pull/8026))
+- Fix use of freed memory in tuples held as `tag` ([PR #8027](https://github.com/ponylang/ponyc/pull/8027))
 
 ### Added
 
