@@ -7,8 +7,8 @@
 
 PONY_EXTERN_C_BEGIN
 
-// Verify definite assignment, consume tracking, and constructor field
-// completeness for a method. Call it only on a method whose body the expr pass
+// Verify definite assignment, consume tracking, let and embed single
+// assignment, and constructor field completeness for a method. Call it only on a method whose body the expr pass
 // has typed.
 bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast);
 

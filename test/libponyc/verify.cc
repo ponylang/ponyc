@@ -21940,3 +21940,583 @@ TEST_F(VerifyTest, FieldAssignedInTryWithoutErrorThenDefinesIt)
   TEST_COMPILE(src);
 }
 
+TEST_F(VerifyTest, LetFieldAssignedOnSomePathsThenAgainRejected)
+{
+  // From issue #7190
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then f = 1 end\n"
+    "    f = 2";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, EmbedFieldAssignedOnSomePathsThenAgainRejected)
+{
+  const char* src =
+    "class E\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  embed e: E\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then e = E end\n"
+    "    e = E";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedOnSomePathsThenAgainThroughThisRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then this.f = 1 end\n"
+    "    this.f = 2";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInTryBodyThenElseRejected)
+{
+  // f = 3 follows a branch that may assign f, and the else follows an error at
+  // Q()? that may come after f = 1.
+  const char* src =
+    "primitive Q\n"
+    "  fun apply(): U8 ? => error\n"
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      if c then f = 1 end\n"
+    "      Q()?\n"
+    "      f = 3\n"
+    "    else\n"
+    "      f = 2\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "can't assign to a let or embed definition more than once",
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedBeforeReturnThroughThenRejected)
+{
+  // The then clause also runs when the try body returns, and on that path f may
+  // already be assigned.
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    try\n"
+    "      if c then\n"
+    "        if d then f = 1 end\n"
+    "        return\n"
+    "      end\n"
+    "      None\n"
+    "    then\n"
+    "      f = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldReassignInThenReportedOnce)
+{
+  // y is assigned on the path to the error but not on the path to the return,
+  // so the then clause is walked for each of them. The assignment in it is
+  // reported once.
+  const char* src =
+    "primitive Q\n"
+    "  fun apply(): U8 ? => error\n"
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    var y: U8\n"
+    "    try\n"
+    "      if c then f = 1 end\n"
+    "      if d then return end\n"
+    "      y = 5\n"
+    "      Q()?\n"
+    "    then\n"
+    "      f = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInWithBodyThenAfterRejected)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    with d = D do\n"
+    "      if c then f = 1 end\n"
+    "      None\n"
+    "    end\n"
+    "    f = 2";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInWhileElseThenAfterRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(b: Bool) =>\n"
+    "    while b do None else f = 1 end\n"
+    "    f = 2";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInMatchGuardThenElseRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(x: U64) =>\n"
+    "    match x\n"
+    "    | 1 if (f = 1; false) => None\n"
+    "    else\n"
+    "      f = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInValuePatternsRejected)
+{
+  // From issue #7082
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(x: Bool) =>\n"
+    "    match \\exhaustive\\ x\n"
+    "    | (f = 1; true) => None\n"
+    "    | (f = 2; false) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest,
+  LetFieldAssignedInObjectLiteralInitialiserAfterBranchRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then f = 1 end\n"
+    "    let o = object\n"
+    "      let x: U8 = (f = 2; 3)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInLambdaCaptureAfterBranchRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then f = 1 end\n"
+    "    let l = {()(x: U8 = (f = 2; 3)) => x}";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest,
+  LetFieldAssignedInFieldInitialiserBranchThenConstructorRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun apply(): Bool => true\n"
+    "class C\n"
+    "  let a: U8\n"
+    "  let b: U8 = (if P() then a = 1 end; 2)\n"
+    "  new create() => a = 3";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInOwnRightSideRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    f = (if c then f = 1 end; 2)";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInNestedLoopElsesThenAfterRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    while c do None else\n"
+    "      while d do None else f = 1 end\n"
+    "    end\n"
+    "    f = 2";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInRepeatElseAfterBreakThenAfterRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    repeat\n"
+    "      if c then break end\n"
+    "    until true else f = 1 end\n"
+    "    f = 2";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInLoopElseInThenThenAfterRejected)
+{
+  const char* src =
+    "primitive Q\n"
+    "  fun apply(): U8 ? => error\n"
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      Q()?\n"
+    "    then\n"
+    "      while c do None else f = 1 end\n"
+    "    end\n"
+    "    f = 2";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedUnderCorrelatedConditionsRejected)
+{
+  // The compiler follows every path through the control flow and ignores the
+  // values of conditions, so the path through both then clauses assigns f
+  // twice, though no run takes that path.
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) ? =>\n"
+    "    if c then f = 1 end\n"
+    "    if not c then f = 2 else error end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInClauseThatNeverRunsRejected)
+{
+  // A repeat's else runs only after a break or continue, and this loop has
+  // neither; the else is still a path for the check.
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    if c then f = 1 end\n"
+    "    repeat None until d else f = 2 end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignmentsInLoopLeftToLoopRule)
+{
+  // verify's loop rule reports both assignments in the loop; the single-
+  // assignment check reports nothing inside a loop part.
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    while c do\n"
+    "      if d then f = 1 end\n"
+    "      f = 2\n"
+    "    else\n"
+    "      f = 0\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "can't assign to a let field in a loop",
+    "can't assign to a let field in a loop");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInLoopThenAfterGetsBothErrors)
+{
+  // The single-assignment check reports the assignment after the loop; verify's
+  // loop rule reports the one inside it.
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    while c do f = 1; break end\n"
+    "    f = 2";
+
+  TEST_ERRORS_2(src,
+    "can't assign to a let or embed definition more than once",
+    "can't assign to a let field in a loop");
+}
+
+TEST_F(VerifyTest, VarFieldAssignmentInConstructorThenClauseErrorReportedOnce)
+{
+  // Assigning a var field doesn't make the end of the try body and the error
+  // in the else reach the then clause in different states, so its error is
+  // reported once.
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive Q\n"
+    "  fun apply(): U8 ? => error\n"
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(c: Bool, x: Box iso) ? =>\n"
+    "    try\n"
+    "      Q()?\n"
+    "    else\n"
+    "      if c then f = 1 end\n"
+    "      error\n"
+    "    then\n"
+    "      match U8(1)\n"
+    "      | let q: U8 if (Sink.take(consume x); false) => None\n"
+    "      else\n"
+    "        Sink.take(consume x)\n"
+    "      end\n"
+    "    end\n"
+    "    f = 2";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, FieldAssignmentInMethodThenClauseErrorReportedOnce)
+{
+  // Assigning a field outside a constructor doesn't make the return and the
+  // error reach the then clause in different states, so its error is reported
+  // once.
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive Q\n"
+    "  fun apply(): U8 ? => error\n"
+    "class C\n"
+    "  var v: U8 = 0\n"
+    "  new create() => None\n"
+    "  fun ref m(d: Bool, x: Box iso) =>\n"
+    "    try\n"
+    "      if d then return end\n"
+    "      v = 1\n"
+    "      Q()?\n"
+    "    then\n"
+    "      match U8(1)\n"
+    "      | let q: U8 if (Sink.take(consume x); false) => None\n"
+    "      else\n"
+    "        Sink.take(consume x)\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInDisjointBranchesAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then f = 1 else f = 2 end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedBeforeReturnThenAfterAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then f = 1; return end\n"
+    "    f = 2";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedBeforeErrorThenAfterAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) ? =>\n"
+    "    if c then f = 1; error end\n"
+    "    f = 2";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedOnceInThenWalkedForEachExitAllowed)
+{
+  // y makes the states at the return and at the error differ, so the then
+  // clause is walked for each; the assignment in one walk doesn't count in the
+  // other.
+  const char* src =
+    "primitive Q\n"
+    "  fun apply(): U8 ? => error\n"
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    var y: U8\n"
+    "    try\n"
+    "      if c then return end\n"
+    "      y = 1\n"
+    "      Q()?\n"
+    "    then\n"
+    "      f = 1\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedAfterErrorInTryBodyAllowed)
+{
+  const char* src =
+    "primitive Q\n"
+    "  fun apply(): U8 ? => error\n"
+    "class C\n"
+    "  let f: U8\n"
+    "  new create() =>\n"
+    "    try\n"
+    "      Q()?\n"
+    "      f = 1\n"
+    "    else\n"
+    "      f = 2\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedFromPartialCallInTryBodyAllowed)
+{
+  const char* src =
+    "primitive Q\n"
+    "  fun apply(): U8 ? => error\n"
+    "class C\n"
+    "  let f: U8\n"
+    "  new create() =>\n"
+    "    try\n"
+    "      f = Q()?\n"
+    "    else\n"
+    "      f = 2\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedOnceInObjectLiteralInitialiserAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create() =>\n"
+    "    let o = object\n"
+    "      let x: U8 = (f = 2; 3)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInTupleAfterBranchRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  let g: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then f = 0 end\n"
+    "    (f, g) = (1, 2)";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, VarFieldAssignedOnSomePathsThenAgainAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then f = 1 end\n"
+    "    f = 2";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldOfLocalNotCheckedForSingleAssignment)
+{
+  // Assigning a let field through a local is rejected by verify on its own; the
+  // single-assignment check covers only fields of this.
+  const char* src =
+    "class D\n"
+    "  let x: U8\n"
+    "  new create() => x = 0\n"
+    "class C\n"
+    "  new create(c: Bool) =>\n"
+    "    let o = D\n"
+    "    if c then o.x = 1 end\n"
+    "    o.x = 2";
+
+  TEST_ERRORS_2(src,
+    "can't reassign to a let field",
+    "can't reassign to a let field");
+}
+
+TEST_F(VerifyTest, LetFieldOfEmbedFieldNotCheckedForSingleAssignment)
+{
+  // verify rejects assigning a let field of another object on its own.
+  const char* src =
+    "class D\n"
+    "  let x: U8\n"
+    "  new create() => x = 0\n"
+    "class C\n"
+    "  embed d: D\n"
+    "  new create(c: Bool) =>\n"
+    "    d = D\n"
+    "    if c then d.x = 1 end\n"
+    "    d.x = 2";
+
+  TEST_ERRORS_2(src,
+    "can't reassign to a let field",
+    "can't reassign to a let field");
+}
