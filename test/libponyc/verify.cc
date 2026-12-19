@@ -16669,8 +16669,10 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignWhileBodyDeadValueBreakShortCircuitRhsRejected)
+  ShortCircuitDefiniteAssignWhileBodyDeadValueBreakShortCircuitRhsAllowed)
 {
+  // The break is in a repeat else clause that can't run, so k doesn't need a
+  // value at that break.
   const char* src =
     "class C\n"
     "  fun f(c1: Bool, c2: Bool): U8 =>\n"
@@ -16686,8 +16688,7 @@ TEST_F(VerifyTest,
     "      2\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "Local variable k is not assigned a value in all code paths");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
@@ -17079,19 +17080,10 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignTrailingAssignAfterTryReturnThenCompiles)
+  ShortCircuitDefiniteAssignDeclaredAfterTryReturnThenAllowed)
 {
   const char* src =
     "class C\n"
-    "  fun f1(c: Bool) =>\n"
-    "    var k: U8\n"
-    "    let b = c and true\n"
-    "    try\n"
-    "      return\n"
-    "    then\n"
-    "      None\n"
-    "    end\n"
-    "    k = 1\n"
     "  fun f2(c: Bool) =>\n"
     "    let b = c and true\n"
     "    try\n"
@@ -17104,10 +17096,32 @@ TEST_F(VerifyTest,
 
   TEST_COMPILE(src);
 }
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignTrailingAssignAfterTryReturnThenRejected)
+{
+  // Every path that runs leaves the method with k unassigned.
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool) =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    try\n"
+    "      return\n"
+    "    then\n"
+    "      None\n"
+    "    end\n"
+    "    k = 1";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignTrailingUnassignedAfterTryReturnThenRejected)
+  ShortCircuitDefiniteAssignTrailingCodeAfterTryReturnThenNotChecked)
 {
+  // Every path jumps away before the trailing code.
+  // TODO(#8060): expect "unreachable code" here.
   const char* src =
     "class C\n"
     "  fun f(c: Bool) =>\n"
@@ -17121,8 +17135,7 @@ TEST_F(VerifyTest,
     "      let b = c and (k = 1; true)\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "Local variable k is not assigned a value in all code paths");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
@@ -17634,10 +17647,9 @@ TEST_F(VerifyTest,
   TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
-TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadBreakInLoopKeepsTrailingLiveCompilesAndRejects)
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignDeadBreakInLoopEveryPathJumps)
 {
-  const char* ok_src =
+  const char* every_path_returns_src =
     "class C\n"
     "  fun f1(c: Bool): U8 =>\n"
     "    var k: U8\n"
@@ -17674,9 +17686,14 @@ TEST_F(VerifyTest,
     "    k = 1\n"
     "    3";
 
-  TEST_COMPILE(ok_src);
+  TEST_ERRORS_3(every_path_returns_src,
+    "Local variable k is not assigned a value in all code paths",
+    "Local variable k is not assigned a value in all code paths",
+    "Local variable k is not assigned a value in all code paths");
 
-  const char* bad_while_src =
+  // Every path jumps away before the trailing code.
+  // TODO(#8060): expect "unreachable code" here.
+  const char* trailing_src =
     "class C\n"
     "  fun f(c: Bool): U8 =>\n"
     "    while c do\n"
@@ -17691,13 +17708,14 @@ TEST_F(VerifyTest,
     "    end\n"
     "    3";
 
-  TEST_ERRORS_1(bad_while_src,
-    "Local variable k is not assigned a value in all code paths");
+  TEST_COMPILE(trailing_src);
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadBreakInRepeatKeepsTrailingLiveRejected)
+  ShortCircuitDefiniteAssignDeadBreakInRepeatTrailingCodeNotChecked)
 {
+  // Every path jumps away before the trailing code.
+  // TODO(#8060): expect "unreachable code" here.
   const char* src =
     "class C\n"
     "  fun f(c: Bool): U8 =>\n"
@@ -17714,8 +17732,7 @@ TEST_F(VerifyTest,
     "    end\n"
     "    3";
 
-  TEST_ERRORS_1(src,
-    "Local variable k is not assigned a value in all code paths");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
@@ -17852,7 +17869,7 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadValueBreakAndUnreachedElseCompiles)
+  ShortCircuitDefiniteAssignDeadValueBreakAndUnreachedElseAllowed)
 {
   const char* src =
     "class iso K\n"
@@ -17872,17 +17889,6 @@ TEST_F(VerifyTest,
     "    end\n"
     "    let x: K tag = m\n"
     "    r\n"
-    "  fun f2(c: Bool): U8 =>\n"
-    "    var k: U8\n"
-    "    let b = c and true\n"
-    "    while c do\n"
-    "      k = 1\n"
-    "      repeat None until true else break U8(0) end\n"
-    "      return 1\n"
-    "    else\n"
-    "      return 2\n"
-    "    end\n"
-    "    k\n"
     "  fun f3(c: Bool): U8 =>\n"
     "    var k: U8\n"
     "    let b = c and true\n"
@@ -17909,6 +17915,31 @@ TEST_F(VerifyTest,
 
   TEST_COMPILE(src);
 }
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadValueBreakEveryPathReturnsRejected)
+{
+  // Every path that runs leaves the method with k unassigned.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f2(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    while c do\n"
+    "      k = 1\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      return 1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "    k";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
 
 TEST_F(VerifyTest,
   ShortCircuitDefiniteAssignDeadValueBreakRepeatShortCircuitAssignRejected)
@@ -18036,7 +18067,7 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadJumpThroughTryThenAndWithCompiles)
+  ShortCircuitDefiniteAssignDeadJumpThroughTryThenAndWithAllowed)
 {
   const char* src =
     "class D\n"
@@ -18109,23 +18140,6 @@ TEST_F(VerifyTest,
     "    else\n"
     "      k\n"
     "    end\n"
-    "  fun f5(c: Bool): U8 =>\n"
-    "    var k: U8\n"
-    "    let b = c and true\n"
-    "    while c do\n"
-    "      try\n"
-    "        if c then error end\n"
-    "        repeat None until true else break U8(0) end\n"
-    "        return 1\n"
-    "      else\n"
-    "        return 2\n"
-    "      then\n"
-    "        k = 1\n"
-    "      end\n"
-    "    else\n"
-    "      return 3\n"
-    "    end\n"
-    "    k\n"
     "  fun f6(c: Bool): U8 =>\n"
     "    var k: U8\n"
     "    let b = c and true\n"
@@ -18146,6 +18160,37 @@ TEST_F(VerifyTest,
 
   TEST_COMPILE(src);
 }
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadJumpThroughTryThenEveryPathReturnsRejected)
+{
+  // Every path that runs leaves the method with k unassigned.
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  fun f5(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    while c do\n"
+    "      try\n"
+    "        if c then error end\n"
+    "        repeat None until true else break U8(0) end\n"
+    "        return 1\n"
+    "      else\n"
+    "        return 2\n"
+    "      then\n"
+    "        k = 1\n"
+    "      end\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "    k";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
 
 TEST_F(VerifyTest,
   ShortCircuitDefiniteAssignDeadTryThenSingleDiagnosticRejected)
@@ -18198,29 +18243,10 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadRepeatCondAndElseCompiles)
+  ShortCircuitDefiniteAssignDeadRepeatCondAndElseAllowed)
 {
   const char* src =
     "class C\n"
-    "  fun f1(c: Bool): U8 =>\n"
-    "    var k: U8\n"
-    "    let b = c and true\n"
-    "    while c do\n"
-    "      if c then\n"
-    "        repeat\n"
-    "          return 0\n"
-    "        until\n"
-    "          if c then break U8(1) end\n"
-    "          true\n"
-    "        end\n"
-    "      end\n"
-    "      k = 1\n"
-    "      repeat None until true else break U8(0) end\n"
-    "      return 2\n"
-    "    else\n"
-    "      return 3\n"
-    "    end\n"
-    "    k\n"
     "  fun f2(c: Bool): U8 =>\n"
     "    var k: U8\n"
     "    let b = c and true\n"
@@ -18266,6 +18292,36 @@ TEST_F(VerifyTest,
 
   TEST_COMPILE(src);
 }
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadRepeatCondEveryPathReturnsRejected)
+{
+  // Every path that runs leaves the method with k unassigned.
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b = c and true\n"
+    "    while c do\n"
+    "      if c then\n"
+    "        repeat\n"
+    "          return 0\n"
+    "        until\n"
+    "          if c then break U8(1) end\n"
+    "          true\n"
+    "        end\n"
+    "      end\n"
+    "      k = 1\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      return 2\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "    k";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
 
 TEST_F(VerifyTest,
   ShortCircuitDefiniteAssignDeadRepeatCondSingleDiagnosticRejected)
@@ -18449,7 +18505,7 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignUnreachedRepeatCondJumpsIgnoredCompiles)
+  ShortCircuitDefiniteAssignUnreachedRepeatCondJumpsRejected)
 {
   const char* src =
     "class C\n"
@@ -18502,11 +18558,14 @@ TEST_F(VerifyTest,
     "    end\n"
     "    k";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_3(src,
+    "Local variable k is not assigned a value in all code paths",
+    "Local variable k is not assigned a value in all code paths",
+    "Local variable k is not assigned a value in all code paths");
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignPromotedDeadRepeatElseWithDeadValueBreakRejected)
+  ShortCircuitDefiniteAssignDeadRepeatElseWithDeadValueBreakRejected)
 {
   const char* src =
     "class C\n"
@@ -18525,12 +18584,15 @@ TEST_F(VerifyTest,
     "    end\n"
     "    k";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignPromotedDeadRepeatElseValueBreakConsumedRejected)
+  ShortCircuitDefiniteAssignDeadRepeatElseValueBreakConsumedRejected)
 {
+  // TODO(#7913): both breaks are in a repeat else clause that can't run; the
+  // loop-exit consume check still counts exits from clauses that can't run.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -19117,9 +19179,9 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadWhileCondJumpsCompilesAndRejects)
+  ShortCircuitDefiniteAssignDeadWhileCondJumpsAllowed)
 {
-  const char* ok_src =
+  const char* src =
     "class iso K\n"
     "primitive Sink\n"
     "  fun apply(k: K iso) => None\n"
@@ -19137,7 +19199,19 @@ TEST_F(VerifyTest,
     "      U8(1)\n"
     "    else\n"
     "      U8(2)\n"
-    "    end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadWhileCondEveryPathReturnsRejected)
+{
+  // Every path that runs leaves the method with k unassigned.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
     "  fun f2(c: Bool): U8 =>\n"
     "    var k: U8\n"
     "    let t = c and true\n"
@@ -19151,8 +19225,16 @@ TEST_F(VerifyTest,
     "    end\n"
     "    k";
 
-  TEST_COMPILE(ok_src);
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
 
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignDeadWhileCondJumpsConsumeRejected)
+{
+  // TODO(#7913): the only consume is in a repeat else clause that can't run, so
+  // the language design allows this program; the loop-exit consume check still
+  // counts exits from clauses that can't run.
   const char* bad_src =
     "class iso K\n"
     "primitive Sink\n"
@@ -23577,4 +23659,278 @@ TEST_F(VerifyTest,
   TEST_ERRORS_2(src,
     "can't use an undefined variable in an expression",
     "Local variable q is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignDeadBreakInRepeatElseNotAnExit)
+{
+  // From issue #7913. The repeat's else clause can't run, so its break never
+  // leaves the while; the while's else assigns x.
+  const char* src =
+    "class C\n"
+    "  fun f(): U8 =>\n"
+    "    var x: U8\n"
+    "    while true do\n"
+    "      repeat\n"
+    "        x = 1\n"
+    "        return x\n"
+    "      until true\n"
+    "      else\n"
+    "        break 0\n"
+    "      end\n"
+    "    else\n"
+    "      x = 2\n"
+    "      return x\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignDeadErrorInRepeatElseNotAnExit)
+{
+  // From issue #7913. The repeat's else clause can't run, so its error never
+  // reaches the try's else, and x is assigned on every path that runs.
+  // TODO(#8060): expect "try expression never results in an error".
+  const char* src =
+    "class C\n"
+    "  fun f(): U8 =>\n"
+    "    var x: U8\n"
+    "    try\n"
+    "      repeat\n"
+    "        x = 1\n"
+    "        return x\n"
+    "      until true\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignDeadReturnInTryElseNotAnExit)
+{
+  // From issue #7913. The inner try's body can't raise an error, so its else
+  // clause can't run.
+  const char* src =
+    "class C\n"
+    "  fun f(): U8 =>\n"
+    "    var x: U8\n"
+    "    try\n"
+    "      try\n"
+    "        x = 1\n"
+    "        return x\n"
+    "      else\n"
+    "        return 0\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "try expression never results in an error",
+    "try expression never results in an error");
+}
+
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignDeadBreakInWhileConditionNotAnExit)
+{
+  // The break is in a repeat else clause that can't run, so it doesn't leave
+  // the while before k is assigned.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    while\n"
+    "      var k: U8\n"
+    "      repeat None until true else break U8(0) end\n"
+    "      k = 1\n"
+    "      c\n"
+    "    do\n"
+    "      U8(1)\n"
+    "    else\n"
+    "      U8(2)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignContinueCrossingThenReachesLaterRead)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b0 = c and (k = 1; true)\n"
+    "    repeat\n"
+    "      try\n"
+    "        if c then continue end\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "      return 1\n"
+    "    until true end\n"
+    "    k";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignBreakInThenOnReturnReachesLaterRead)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b0 = c and (k = 1; true)\n"
+    "    repeat\n"
+    "      try\n"
+    "        return 1\n"
+    "      then\n"
+    "        if c then break end\n"
+    "      end\n"
+    "    until true end\n"
+    "    k";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignValueBreakInThenOnReturnReachesLaterRead)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b0 = c and (k = 1; true)\n"
+    "    repeat\n"
+    "      try\n"
+    "        return 1\n"
+    "      then\n"
+    "        if c then break U8(3) end\n"
+    "      end\n"
+    "    until true else 4 end\n"
+    "    k";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignValueBreakInWhileConditionReachesLaterRead)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var k: U8\n"
+    "    let b0 = c and (k = 1; true)\n"
+    "    while (if c then break U8(0) end; c) do\n"
+    "      return 1\n"
+    "    else\n"
+    "      return 2\n"
+    "    end\n"
+    "    k";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadBreakInRepeatElseNotARepeatExit)
+{
+  // The inner repeat's else clause can't run, so its break never leaves the outer
+  // repeat; the outer repeat's else assigns x.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    repeat\n"
+    "      repeat\n"
+    "        x = 1\n"
+    "        return x\n"
+    "      until true\n"
+    "      else\n"
+    "        break 0\n"
+    "      end\n"
+    "    until c\n"
+    "    else\n"
+    "      x = 2\n"
+    "      return x\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignDeadBreakAndContinueInRepeatElseNotRepeatExits)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    repeat\n"
+    "      repeat\n"
+    "        x = 1\n"
+    "        return x\n"
+    "      until true\n"
+    "      else\n"
+    "        if c then break else continue end\n"
+    "      end\n"
+    "    until c\n"
+    "    else\n"
+    "      x = 2\n"
+    "      return x\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignNestedBlockEveryPathReturnsRejected)
+{
+  // Every path that runs leaves the if body with k unassigned.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    if c then\n"
+    "      var k: U8\n"
+    "      let t = c and true\n"
+    "      while c do\n"
+    "        repeat None until true else break U8(0) end\n"
+    "        return 1\n"
+    "      else\n"
+    "        return 2\n"
+    "      end\n"
+    "      k = 1\n"
+    "    end\n"
+    "    3";
+
+  TEST_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(VerifyTest,
+  ShortCircuitDefiniteAssignReadAfterLoopWithDeadBreakStillRejected)
+{
+  // TODO(#7913): x is assigned on every path that runs; refer's read check still
+  // counts the break in a repeat else clause that can't run.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    let r: U8 = while c do\n"
+    "      repeat\n"
+    "        x = 1\n"
+    "        return x\n"
+    "      until true\n"
+    "      else\n"
+    "        break 0\n"
+    "      end\n"
+    "    else\n"
+    "      x = 2\n"
+    "      x\n"
+    "    end\n"
+    "    r + x";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
