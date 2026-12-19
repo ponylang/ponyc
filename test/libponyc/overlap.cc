@@ -1226,6 +1226,7 @@ TEST_F(OverlapTest, MethodGroups)
     "class CS[A]\n"
     "  fun f(): String => \"\"\n"
     "interface IL[B]\n"
+    "  fun f(): (U8 | String)\n"
     "  fun f(): U8 iftype B <: U8\n"
 
     "interface Test\n"
@@ -1368,12 +1369,14 @@ TEST_F(OverlapTest, TupleAgainstAny)
 // or a method that has no guard can't.
 TEST_F(OverlapTest, TupleAgainstInterfaceWithGuardedMethods)
 {
+  // A tuple fits only an empty interface. An interface with a specialization
+  // has its unguarded method too, so it is never empty.
   const char* src =
     "struct S1\n"
-    "interface IG[B]\n"
-    "  fun f(): U8 iftype B <: U8\n"
+    "interface IE[B]\n"
     "interface IM[B]\n"
     "  fun g(): U8\n"
+    "  fun f(): (U8 | String)\n"
     "  fun f(): U8 iftype B <: U8\n"
     "interface IMG[B]\n"
     "  fun f(): U8\n"
@@ -1381,17 +1384,18 @@ TEST_F(OverlapTest, TupleAgainstInterfaceWithGuardedMethods)
 
     "interface Test\n"
     "  fun z[A, B](two: (U8, U8), two_a: (A, U8), tuple_s: (S1, U8),\n"
-    "    aa: (A, A), ig_string: IG[String], ig_u8: IG[U8], ig_b: IG[B],\n"
-    "    im_string: IM[String], im_b: IM[B], img_b: IMG[B])";
+    "    aa: (A, A), ie_string: IE[String], ie_b: IE[B],\n"
+    "    im_string: IM[String], im_b: IM[B], img_u8: IMG[U8],\n"
+    "    img_b: IMG[B])";
 
   TEST_COMPILE(src);
 
-  ASSERT_TRUE(is_subtype_ignore_cap(type_of("two"), type_of("ig_string"),
+  ASSERT_TRUE(is_subtype_ignore_cap(type_of("two"), type_of("ie_string"),
     NULL, &opt));
-  OVERLAP_BOTH(MAYBE, "two", "ig_string");
-  OVERLAP_BOTH(MAYBE, "two_a", "ig_b");
-  OVERLAP_BOTH(NO, "two", "ig_u8");
-  OVERLAP_BOTH(NO, "tuple_s", "ig_b");
+  OVERLAP_BOTH(MAYBE, "two", "ie_string");
+  OVERLAP_BOTH(MAYBE, "two_a", "ie_b");
+  OVERLAP_BOTH(NO, "two", "img_u8");
+  OVERLAP_BOTH(NO, "tuple_s", "ie_b");
   OVERLAP_BOTH(NO, "aa", "im_b");
   OVERLAP_BOTH(NO, "aa", "im_string");
   OVERLAP_BOTH(NO, "aa", "img_b");

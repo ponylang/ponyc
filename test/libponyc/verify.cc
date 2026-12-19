@@ -13590,29 +13590,6 @@ TEST_F(VerifyTest, LetFieldAssignedInTopLevelRepeatCondition)
   TEST_ERRORS_1(src, "can't assign to let field 'f' in a loop");
 }
 
-TEST_F(VerifyTest, LoneSpecializationWithoutDefault)
-{
-  const char* src =
-    "class C[A: Any val]\n"
-    "  fun f(): U8 iftype A <: U8 => 1";
-
-  TEST_ERRORS_1(src,
-    "'f' has an iftype specialization but no default method");
-}
-
-TEST_F(VerifyTest, LoneSpecializationFromTraitWithoutDefault)
-{
-  // A trait can declare a specialization whose default another trait
-  // provides. A concrete type that gets no default is rejected.
-  const char* src =
-    "trait T[A: Any val]\n"
-    "  fun f(): U8 iftype A <: U8 => 1\n"
-    "class C[A: Any val] is T[A]";
-
-  TEST_ERRORS_1(src,
-    "'f' has an iftype specialization but no default method");
-}
-
 TEST_F(VerifyTest, LoneSpecializationJoinsInheritedDefault)
 {
   // The trait provides the default, and the class adds a specialization.

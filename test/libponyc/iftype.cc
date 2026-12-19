@@ -1886,14 +1886,15 @@ TEST_F(IftypeTest, InheritedGuardedSignatureThroughDiamond)
 }
 
 
-TEST_F(IftypeTest, InheritedLoneGuardedSignatureThroughDiamond)
+TEST_F(IftypeTest, InheritedGuardedSignatureThroughDiamondInTrait)
 {
-  // A trait may declare a specialization alone; one that reaches another trait
-  // through two paths is compared with itself.
+  // As InheritedGuardedSignatureThroughDiamond, with a trait where the two
+  // paths meet. The specialization is compared with itself.
   const char* src =
     "class Cell\n"
 
     "trait Base[A: Any #any]\n"
+    "  fun check(arg: A): Bool => false\n"
     "  fun check(arg: A): Bool iftype A <: Cell ref => true\n"
 
     "trait First[C: Any #any] is Base[C]\n"

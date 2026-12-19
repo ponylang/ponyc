@@ -827,15 +827,8 @@ static unsigned int bound_non_sendable_leaves(ast_t* bound,
       if(all_sendable)
         return 0;
 
-      // An interface whose methods all depend on a guard can be empty for
-      // some type arguments, and a tuple fits an empty interface.
-      top_type_status_t top = is_top_type_emptiness(bound, true, opt);
-
-      // is_top_type records an indeterminate guard for the subtype cache.
-      if(top == TOP_TYPE_INDET)
-        is_top_type(bound, true, opt);
-
-      return (top == TOP_TYPE_NO) ? 1 : 2;
+      // A tuple fits an empty interface.
+      return is_top_type(bound, true, opt) ? 2 : 1;
     }
 
     case TK_UNIONTYPE:

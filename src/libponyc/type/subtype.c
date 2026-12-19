@@ -96,13 +96,11 @@ static bool is_fun_sub_fun_noting_guard(ast_t* sub, ast_t* super,
 typedef struct simplified_methodgroup_t
 {
   ast_t* raw_default;
-  ast_t* raw_first;
   ast_t* owned_canonical_tps;
   ast_t* effective_default;
   ast_t* effective_default_src;
   bool effective_default_from_spec;
   bool effective_default_unresolved;
-  bool raw_is_group;
   ast_t** specs;
   ast_t** spec_srcs;
   ast_t** spec_guards;
@@ -1747,14 +1745,6 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
     simplify_reified_methodgroup(super_member, super_typeparams,
       super_typeargs, NULL, &super_g, opt);
 
-    if((super_g.effective_default == NULL) && (super_g.spec_count == 0) &&
-      !super_g.indeterminate)
-    {
-      simplified_methodgroup_free(&super_g);
-      subtype_temp_typeparam_leave();
-      continue;
-    }
-
     method.super_member_id = super_member_id;
     method.name = name;
     method.super_g = &super_g;
@@ -1777,39 +1767,29 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
     }
     else if(res == ISECT_PROVIDES_NO)
     {
-      if((super_g.effective_default == NULL) && (super_g.spec_count == 0) &&
-        super_g.indeterminate)
+      any_definite_fail = true;
+
+      // When the providers are the nominal members alone, the other members
+      // can still provide the method.
+      bool missing = (providers == members) || (ast_child(others) == NULL);
+
+      if(!missing)
       {
-        any_indet_fail = true;
+        isect_provides_t ores = isect_type_provides(others, &method, NULL,
+          &memo, opt);
+        isect_memo_clear(&memo);
+        missing = (ores == ISECT_PROVIDES_NO);
+      }
 
-        if(indet_method_name == NULL)
-          indet_method_name = name;
-      } else {
-        any_definite_fail = true;
+      if(missing && !flatten_undecided && !method.undecided)
+        *missing_method = true;
 
-        // When the providers are the nominal members alone, the other members
-        // can still provide the method.
-        bool missing = (providers == members) ||
-          (ast_child(others) == NULL);
-
-        if(!missing)
-        {
-          isect_provides_t ores = isect_type_provides(others, &method, NULL,
-            &memo, opt);
-          isect_memo_clear(&memo);
-          missing = (ores == ISECT_PROVIDES_NO);
-        }
-
-        if(missing && !flatten_undecided && !method.undecided)
-          *missing_method = true;
-
-        if(errorf != NULL)
-        {
-          ast_error_frame(errorf, sub,
-            "no element of %s provides method '%s' required by %s",
-            ast_print_type(sub, opt->strtab), name,
-            ast_print_type(super, opt->strtab));
-        }
+      if(errorf != NULL)
+      {
+        ast_error_frame(errorf, sub,
+          "no element of %s provides method '%s' required by %s",
+          ast_print_type(sub, opt->strtab), name,
+          ast_print_type(super, opt->strtab));
       }
     }
 
@@ -2074,9 +2054,7 @@ static bool is_tuple_sub_nominal(ast_t* sub, ast_t* super,
   if(contains_dontcare(sub))
     return false;
 
-  bool top_indet = false;
-
-  if(is_top_type_noting_guard(super, true, &top_indet, opt))
+  if(is_top_type(super, true, opt))
   {
     // A tuple has no capability of its own. It is a subtype of an empty
     // interface, or satisfies an empty-interface constraint, only when every
@@ -2129,19 +2107,6 @@ static bool is_tuple_sub_nominal(ast_t* sub, ast_t* super,
     }
 
     return ret;
-  }
-
-  if(top_indet)
-  {
-    if(errorf != NULL)
-    {
-      ast_error_frame(errorf, sub,
-        "%s is not a subtype of %s: cannot decide iftype specialization guard",
-        ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab));
-    }
-
-    subtype_record_guard_stop();
-    return false;
   }
 
   if(errorf != NULL)
@@ -2259,22 +2224,18 @@ static void simplified_methodgroup_free(simplified_methodgroup_t* g)
     return;
 
   if((g->effective_default != NULL) &&
-    (g->effective_default != g->raw_default) &&
-    (g->effective_default != g->raw_first))
+    (g->effective_default != g->raw_default))
     ast_free_unattached(g->effective_default);
 
   if(g->raw_default != NULL)
     ast_free_unattached(g->raw_default);
-
-  if((g->raw_first != NULL) && (g->raw_first != g->raw_default))
-    ast_free_unattached(g->raw_first);
 
   if(g->owned_canonical_tps != NULL)
     ast_free_unattached(g->owned_canonical_tps);
 
   for(size_t i = 0; i < g->spec_count; i++)
   {
-    if((g->specs[i] != NULL) && (g->specs[i] != g->raw_first))
+    if(g->specs[i] != NULL)
       ast_free_unattached(g->specs[i]);
 
     if(g->spec_guards[i] != NULL)
@@ -2373,16 +2334,15 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
   if(raw == NULL)
     return;
 
-  out->raw_is_group = (ast_id(raw) == TK_METHODGROUP);
-
-  if((ast_id(raw) != TK_METHODGROUP) &&
-    (ast_id(ast_childidx(raw, 5)) == TK_NONE))
+  // A method on its own is the unguarded method, or a specialization that
+  // replaced it because its guard always holds. Such a specialization can
+  // still have its guard, and this code ignores the guard.
+  if(ast_id(raw) != TK_METHODGROUP)
   {
     ast_t* r_def = counted_reify_method_def(raw, typeparams, typeargs, opt);
     pony_assert(r_def != NULL);
 
     out->raw_default = r_def;
-    out->raw_first = r_def;
     out->owned_canonical_tps =
       guard_dup_rebound_typeparams(ast_childidx(r_def, 2));
     out->effective_default = r_def;
@@ -2390,37 +2350,18 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
     return;
   }
 
-  ast_t* first_spec = NULL;
-  size_t raw_spec_count = 0;
+  ast_t* orig_def = ast_child(raw);
+  ast_t* r_def = counted_reify_method_def(orig_def, typeparams, typeargs,
+    opt);
+  pony_assert(r_def != NULL);
 
-  if(ast_id(raw) == TK_METHODGROUP)
-  {
-    ast_t* orig_def = ast_child(raw);
-    ast_t* r_def = counted_reify_method_def(orig_def, typeparams, typeargs,
-      opt);
-    pony_assert(r_def != NULL);
-
-    out->raw_default = r_def;
-    out->raw_first = r_def;
-    out->owned_canonical_tps =
-      guard_dup_rebound_typeparams(ast_childidx(r_def, 2));
-    out->effective_default = r_def;
-    out->effective_default_src = orig_def;
-    first_spec = ast_sibling(orig_def);
-    raw_spec_count = ast_childcount(raw) - 1;
-  }
-  else
-  {
-    ast_t* r_first = counted_reify_method_def(raw, typeparams, typeargs, opt);
-    pony_assert(r_first != NULL);
-
-    out->raw_default = NULL;
-    out->raw_first = r_first;
-    out->owned_canonical_tps =
-      guard_dup_rebound_typeparams(ast_childidx(r_first, 2));
-    first_spec = raw;
-    raw_spec_count = 1;
-  }
+  out->raw_default = r_def;
+  out->owned_canonical_tps =
+    guard_dup_rebound_typeparams(ast_childidx(r_def, 2));
+  out->effective_default = r_def;
+  out->effective_default_src = orig_def;
+  ast_t* first_spec = ast_sibling(orig_def);
+  size_t raw_spec_count = ast_childcount(raw) - 1;
 
   if(raw_spec_count > 0)
   {
@@ -2442,14 +2383,12 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
     memset(out->owned_spec_tps, 0, raw_spec_count * sizeof(ast_t*));
   }
 
-  bool is_group = out->raw_is_group;
   bool identity_sub = (super_canonical_tps != NULL) &&
     is_identity_reification(typeparams, typeargs);
 
-  for(ast_t* m = first_spec; m != NULL; m = is_group ? ast_sibling(m) : NULL)
+  for(ast_t* m = first_spec; m != NULL; m = ast_sibling(m))
   {
-    ast_t* r_spec = is_group ?
-      counted_reify_method_def(m, typeparams, typeargs, opt) : out->raw_first;
+    ast_t* r_spec = counted_reify_method_def(m, typeparams, typeargs, opt);
     pony_assert(r_spec != NULL);
 
     ast_t* r_spec_tps = guard_dup_rebound_typeparams(ast_childidx(r_spec, 2));
@@ -2472,8 +2411,7 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
 
       ast_free_unattached(r_spec_tps);
 
-      if(r_spec != out->raw_first)
-        ast_free_unattached(r_spec);
+      ast_free_unattached(r_spec);
 
       break;
     }
@@ -2482,8 +2420,7 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
     {
       ast_free_unattached(r_spec_tps);
 
-      if(r_spec != out->raw_first)
-        ast_free_unattached(r_spec);
+      ast_free_unattached(r_spec);
 
       continue;
     }
@@ -2524,8 +2461,7 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
       ast_free_unattached(simp_guard);
       ast_free_unattached(r_spec_tps);
 
-      if(r_spec != out->raw_first)
-        ast_free_unattached(r_spec);
+      ast_free_unattached(r_spec);
 
       continue;
     }
@@ -2543,8 +2479,7 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
       ast_free_unattached(simp_guard);
       ast_free_unattached(r_spec_tps);
 
-      if(r_spec != out->raw_first)
-        ast_free_unattached(r_spec);
+      ast_free_unattached(r_spec);
 
       if(e == IFTYPE_TRUE)
       {
@@ -2739,9 +2674,7 @@ static group_method_t group_method(simplified_methodgroup_t* g, size_t index)
 // unguarded method if that is known.
 static size_t group_method_count(simplified_methodgroup_t* g)
 {
-  bool has_default = (g->effective_default != NULL) &&
-    !g->effective_default_unresolved;
-  return g->spec_count + (has_default ? 1 : 0);
+  return g->spec_count + (g->effective_default_unresolved ? 0 : 1);
 }
 
 // Whether the method `sub` overrides the method `super` for the types that
@@ -2931,49 +2864,6 @@ static guard_rel_t group_methods_compatible(simplified_methodgroup_t* sub_g,
   return res;
 }
 
-// Whether the subtype has a method for every type that the supertype's method
-// `i` is chosen for: each alternative of that method's guard is covered by the
-// guard of one of the subtype's specializations. This is for a subtype with no
-// unguarded method, which has no method at all for the types that none of its
-// guards hold for.
-static guard_rel_t group_has_method_for(simplified_methodgroup_t* sub_g,
-  simplified_methodgroup_t* super_g, size_t i, pass_opt_t* opt)
-{
-  group_method_t t = group_method(super_g, i);
-  ast_t* dst_tps = ast_childidx(t.method, 2);
-
-  if(ast_id(dst_tps) != TK_TYPEPARAMS)
-    dst_tps = NULL;
-
-  size_t dst_count = (dst_tps != NULL) ? ast_childcount(dst_tps) : 0;
-
-  if((t.guard != NULL) && (t.tps != NULL) &&
-    (ast_childcount(t.tps) != dst_count))
-    return GUARD_REL_NO;
-
-  guard_rel_t res = GUARD_REL_YES;
-
-  for(size_t g = 0; (g < guard_alt_count(t.guard)) && (res != GUARD_REL_NO);
-    g++)
-  {
-    guard_conj_t* conj = guard_conj_make(NULL, NULL, guard_alt(t.guard, g),
-      t.tps, dst_tps, opt);
-    guard_rel_t found = GUARD_REL_NO;
-
-    for(size_t j = 0; (j < sub_g->spec_count) && (found != GUARD_REL_YES); j++)
-    {
-      group_method_t s = group_method(sub_g, j);
-      found = guard_rel_or(found, guard_conj_covered_by(conj, s.guard, s.tps,
-        dst_tps, opt));
-    }
-
-    guard_conj_free(conj);
-    res = guard_rel_and(res, found);
-  }
-
-  return res;
-}
-
 static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
   ast_t* super_member_id, simplified_methodgroup_t* sub_g,
   simplified_methodgroup_t* super_g, bool* definite_fail, bool* exp_fail,
@@ -2982,59 +2872,42 @@ static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
   if(super_g->effective_default_unresolved ||
     sub_g->effective_default_unresolved)
   {
-    ast_t* sub_m = (sub_g->raw_default != NULL) ?
-      sub_g->raw_default : sub_g->raw_first;
-    ast_t* super_m = (super_g->raw_default != NULL) ?
-      super_g->raw_default : super_g->raw_first;
-    check_method_structural_requirements(sub_m, super_m, true, definite_fail,
-      indet_fail, errorf, opt);
+    check_method_structural_requirements(sub_g->raw_default,
+      super_g->raw_default, true, definite_fail, indet_fail, errorf, opt);
     *indet_fail = true;
   }
-  else if(super_g->effective_default != NULL)
+  else
   {
-    if(sub_g->effective_default == NULL)
-    {
-      *definite_fail = true;
+    bool sig_exp = false;
+    bool sig_nm = false;
+    bool sig_ok = is_fun_sub_fun_noting_guard(sub_g->effective_default,
+      super_g->effective_default, &sig_exp, &sig_nm, opt);
+    bool sig_stopped = sig_exp || sig_nm;
 
+    if(!sig_ok)
+    {
       if(errorf != NULL)
       {
-        ast_error_frame(errorf, sub,
-          "%s is not a subtype of %s: it has no method '%s'",
-          ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
-          ast_name(super_member_id));
-      }
-    } else {
-      bool sig_exp = false;
-      bool sig_nm = false;
-      bool sig_ok = is_fun_sub_fun_noting_guard(sub_g->effective_default,
-        super_g->effective_default, &sig_exp, &sig_nm, opt);
-      bool sig_stopped = sig_exp || sig_nm;
+        is_fun_sub_fun(sub_g->effective_default,
+          super_g->effective_default, errorf, opt);
 
-      if(!sig_ok)
-      {
-        if(errorf != NULL)
+        if(!sig_stopped)
         {
-          is_fun_sub_fun(sub_g->effective_default,
-            super_g->effective_default, errorf, opt);
-
-          if(!sig_stopped)
-          {
-            ast_error_frame(errorf, sub_g->effective_default_src,
-              "%s is not a subtype of %s: "
-              "method '%s' has an incompatible signature",
-              ast_print_type(sub, opt->strtab),
-              ast_print_type(super, opt->strtab),
-              ast_name(super_member_id));
-          }
+          ast_error_frame(errorf, sub_g->effective_default_src,
+            "%s is not a subtype of %s: "
+            "method '%s' has an incompatible signature",
+            ast_print_type(sub, opt->strtab),
+            ast_print_type(super, opt->strtab),
+            ast_name(super_member_id));
         }
-
-        if(sig_nm)
-          *indet_fail = true;
-        else if(sig_exp)
-          *exp_fail = true;
-        else
-          *definite_fail = true;
       }
+
+      if(sig_nm)
+        *indet_fail = true;
+      else if(sig_exp)
+        *exp_fail = true;
+      else
+        *definite_fail = true;
     }
   }
 
@@ -3053,41 +2926,6 @@ static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
 
   for(size_t i = 0; i < super_count; i++)
   {
-    // The checks of the pairs below say nothing about the types that the
-    // subtype has no method for. Only a trait or an interface can have a
-    // method group with no unguarded method.
-    // TODO: remove this check when no type can have one
-    // (ponylang/ponyc#7985).
-    if((sub_g->effective_default == NULL) &&
-      !sub_g->effective_default_unresolved &&
-      (super_g->effective_default == NULL))
-    {
-      guard_rel_t has = group_has_method_for(sub_g, super_g, i, opt);
-
-      if((has == GUARD_REL_INDETERMINATE) ||
-        ((has == GUARD_REL_NO) && incomplete))
-      {
-        *indet_fail = true;
-      }
-      else if(has == GUARD_REL_NO)
-      {
-        *definite_fail = true;
-
-        // The result is a definite failure. The other methods matter only
-        // for the error frame.
-        if(errorf == NULL)
-          return;
-
-        group_method_t t = group_method(super_g, i);
-        ast_error_frame(errorf, t.src,
-          "%s is not a subtype of %s: it has no method '%s' for some of the "
-          "types that this method of the supertype is chosen for",
-          ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
-          ast_name(super_member_id));
-        continue;
-      }
-    }
-
     for(size_t j = 0; j < sub_count; j++)
     {
       if((i == super_g->spec_count) && (j == sub_g->spec_count))
@@ -3261,14 +3099,6 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
     simplify_reified_methodgroup(super_member, super_typeparams,
       super_typeargs, NULL, &super_g, opt);
 
-    if((super_g.effective_default == NULL) && (super_g.spec_count == 0) &&
-      !super_g.indeterminate)
-    {
-      simplified_methodgroup_free(&super_g);
-      subtype_temp_typeparam_leave();
-      continue;
-    }
-
     simplify_status_t sub_st = traits_simplify_member_if_needed(sub_def,
       name, opt);
 
@@ -3291,32 +3121,21 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
       ((ast_id(sub_first) == TK_FUN) || (ast_id(sub_first) == TK_BE) ||
         (ast_id(sub_first) == TK_NEW));
 
-    // If we don't provide a method, we aren't a subtype (unless super only
-    // had an indeterminate standalone guarded method).
+    // If we don't provide a method, we aren't a subtype.
     if(!sub_has_method)
     {
-      bool super_only_indet = (super_g.effective_default == NULL) &&
-        (super_g.spec_count == 0) && super_g.indeterminate;
       simplified_methodgroup_free(&super_g);
       subtype_temp_typeparam_leave();
 
-      if(super_only_indet)
+      if(errorf != NULL)
       {
-        indet_fail = true;
-
-        if(indet_method_name == NULL)
-          indet_method_name = name;
-      } else {
-        if(errorf != NULL)
-        {
-          ast_error_frame(errorf, sub,
-            "%s is not a subtype of %s: it has no method '%s'",
-            ast_print_type(sub, opt->strtab),
-            ast_print_type(super, opt->strtab), name);
-        }
-
-        definite_fail = true;
+        ast_error_frame(errorf, sub,
+          "%s is not a subtype of %s: it has no method '%s'",
+          ast_print_type(sub, opt->strtab),
+          ast_print_type(super, opt->strtab), name);
       }
+
+      definite_fail = true;
 
       continue;
     }
@@ -6350,11 +6169,6 @@ static bool entity_has_members(ast_t* def, const entity_visit_t* visited)
   if(ast_childcount(members) != 0)
     return true;
 
-  if(((pass_id)ast_checkflag(def, AST_FLAG_PASS_MASK) >= PASS_TRAITS) &&
-    (ast_nearest(def, TK_PROGRAM) != NULL) &&
-    program_entity_simplified(def))
-    return false;
-
   ast_t* provides = ast_childidx(def, 3);
 
   if(ast_id(provides) == TK_NONE)
@@ -6370,166 +6184,53 @@ bool is_group_or_unguarded_method(ast_t* member)
     (ast_id(ast_childidx(member, 5)) == TK_NONE);
 }
 
-static top_type_status_t interface_emptiness_post_traits(ast_t* type,
-  ast_t* def, pass_opt_t* opt)
-{
-  ast_t* members = ast_childidx(def, 4);
-
-  // An unguarded method or method group can never simplify away.
-  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
-  {
-    if(is_group_or_unguarded_method(m))
-      return TOP_TYPE_NO;
-  }
-
-  bool any_indet = false;
-
-  if(!program_entity_simplified(def) && (ast_childcount(members) > 0))
-  {
-    const char* stack_names[32];
-    size_t name_count = 0;
-    size_t alloc_count = 0;
-    const char** names = snapshot_member_names(members, stack_names, 32,
-      &name_count, &alloc_count);
-
-    for(size_t i = 0; i < name_count; i++)
-    {
-      simplify_status_t st = traits_simplify_member_if_needed(def, names[i],
-        opt);
-
-      if(st != SIMPLIFY_OK)
-      {
-        any_indet = true;
-        continue;
-      }
-
-      ast_t* updated = ast_get(def, names[i], NULL);
-
-      if((updated != NULL) && is_group_or_unguarded_method(updated))
-      {
-        free_member_names(names, stack_names, alloc_count);
-        return TOP_TYPE_NO;
-      }
-    }
-
-    free_member_names(names, stack_names, alloc_count);
-  }
-
-  if(ast_childcount(members) == 0)
-    return any_indet ? TOP_TYPE_INDET : TOP_TYPE_YES;
-
-  ast_t* typeparams = ast_childidx(def, 1);
-  ast_t* typeargs = ast_childidx(type, 2);
-  bool any_maybe = false;
-  subtype_temp_typeparam_enter();
-
-  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
-  {
-    if(is_group_or_unguarded_method(m))
-    {
-      subtype_temp_typeparam_leave();
-      return TOP_TYPE_NO;
-    }
-
-    simplified_methodgroup_t mg;
-    simplify_reified_methodgroup(m, typeparams, typeargs, NULL, &mg, opt);
-    bool definite = (mg.effective_default != NULL);
-    bool maybe = (mg.spec_count > 0);
-    bool indet = mg.indeterminate;
-    simplified_methodgroup_free(&mg);
-
-    if(definite)
-    {
-      subtype_temp_typeparam_leave();
-      return TOP_TYPE_NO;
-    }
-
-    if(indet)
-      any_indet = true;
-    else if(maybe)
-      any_maybe = true;
-  }
-
-  subtype_temp_typeparam_leave();
-
-  if(any_indet)
-    return TOP_TYPE_INDET;
-
-  if(any_maybe)
-    return TOP_TYPE_MAYBE;
-
-  return TOP_TYPE_YES;
-}
-
-top_type_status_t is_top_type_emptiness(ast_t* type, bool ignore_cap,
-  pass_opt_t* opt)
+bool is_top_type(ast_t* type, bool ignore_cap, pass_opt_t* opt)
 {
   if(type == NULL)
-    return TOP_TYPE_NO;
+    return false;
 
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
     {
-      bool any_indet = false;
-      bool any_maybe = false;
-
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        top_type_status_t st = is_top_type_emptiness(child, ignore_cap, opt);
-
-        if(st == TOP_TYPE_NO)
-          return TOP_TYPE_NO;
-
-        if(st == TOP_TYPE_INDET)
-          any_indet = true;
-        else if(st == TOP_TYPE_MAYBE)
-          any_maybe = true;
+        if(!is_top_type(child, ignore_cap, opt))
+          return false;
       }
 
-      if(any_indet)
-        return TOP_TYPE_INDET;
-
-      if(any_maybe)
-        return TOP_TYPE_MAYBE;
-
-      return TOP_TYPE_YES;
+      return true;
     }
 
     case TK_NOMINAL:
     {
       if(!ignore_cap && (type_cap(type) != TK_TAG))
-        return TOP_TYPE_NO;
+        return false;
 
       // An empty interface is a top type.
       ast_t* def = (ast_t*)ast_data(type);
 
       if((def == NULL) || (ast_id(def) != TK_INTERFACE))
-        return TOP_TYPE_NO;
+        return false;
 
-      if((opt != NULL) &&
-        ((pass_id)ast_checkflag(def, AST_FLAG_PASS_MASK) >= PASS_TRAITS) &&
-        (ast_nearest(def, TK_PROGRAM) != NULL))
-        return interface_emptiness_post_traits(type, def, opt);
-
-      return entity_has_members(def, NULL) ? TOP_TYPE_NO : TOP_TYPE_YES;
+      return !entity_has_members(def, NULL);
     }
 
     case TK_ARROW:
     {
       if(ignore_cap)
-        return is_top_type_emptiness(ast_childidx(type, 1), true, opt);
+        return is_top_type(ast_childidx(type, 1), true, opt);
 
       ast_t* type_lower = viewpoint_lower(type, opt);
 
       if(type_lower == NULL)
-        return TOP_TYPE_NO;
+        return false;
 
-      top_type_status_t st = is_top_type_emptiness(type_lower, false, opt);
+      bool r = is_top_type(type_lower, false, opt);
       ast_free_unattached(type_lower);
-      return st;
+      return r;
     }
 
     case TK_TYPEALIASREF:
@@ -6537,11 +6238,11 @@ top_type_status_t is_top_type_emptiness(ast_t* type, bool ignore_cap,
       ast_t* unfolded = counted_unfold(type);
 
       if(unfolded == NULL)
-        return TOP_TYPE_NO;
+        return false;
 
-      top_type_status_t st = is_top_type_emptiness(unfolded, ignore_cap, opt);
+      bool r = is_top_type(unfolded, ignore_cap, opt);
       ast_free_unattached(unfolded);
-      return st;
+      return r;
     }
 
     case TK_TUPLETYPE:
@@ -6550,32 +6251,13 @@ top_type_status_t is_top_type_emptiness(ast_t* type, bool ignore_cap,
     case TK_INFERTYPE:
     case TK_ERRORTYPE:
     case TK_DONTCARETYPE:
-      return TOP_TYPE_NO;
+      return false;
 
     default : {}
   }
 
   pony_assert(0);
-  return TOP_TYPE_NO;
-}
-
-bool is_top_type_noting_guard(ast_t* type, bool ignore_cap,
-  bool* guard_stopped, pass_opt_t* opt)
-{
-  top_type_status_t st = is_top_type_emptiness(type, ignore_cap, opt);
-  *guard_stopped = (st == TOP_TYPE_INDET);
-  return st == TOP_TYPE_YES;
-}
-
-bool is_top_type(ast_t* type, bool ignore_cap, pass_opt_t* opt)
-{
-  bool stopped = false;
-  bool r = is_top_type_noting_guard(type, ignore_cap, &stopped, opt);
-
-  if(stopped)
-    subtype_record_guard_stop();
-
-  return r;
+  return false;
 }
 
 bool is_entity(ast_t* type, token_id entity)
