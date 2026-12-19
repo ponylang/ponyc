@@ -16,7 +16,8 @@ inline constexpr const char* polled_loop_tag = "pony.loop.polled";
 // and the pass turns off runtime unrolling on that copy. The other loops of the
 // function get no unswitching, but the cleanup passes can simplify them. When
 // no tagged loop gets a copy without its poll, the pass gives the function back
-// the body that it had before the pass. The comment above
+// the body that it had before the pass and runs only the cleanup passes on it
+// (EXPERIMENT H2, ponylang/ponyc#7129). The comment above
 // UnswitchPolledLoops::run gives the call rule, the other conditions and the
 // reasons.
 class UnswitchPolledLoops : public llvm::PassInfoMixin<UnswitchPolledLoops>
@@ -27,7 +28,9 @@ public:
     llvm::FunctionAnalysisManager& analyses);
 
 private:
+  // The group, and the group without its unswitching.
   llvm::FunctionPassManager passes;
+  llvm::FunctionPassManager cleanup;
 };
 
 } // namespace pony

@@ -28,6 +28,9 @@
 #include <llvm/Plugins/PassPlugin.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/raw_ostream.h>
+#include <llvm/Transforms/Scalar/IndVarSimplify.h>
+#include <llvm/Transforms/Scalar/LoopPassManager.h>
+#include <llvm/Transforms/Vectorize/LoopVectorize.h>
 #include "llvm_config_end.h"
 
 namespace
@@ -190,15 +193,16 @@ protected:
 
   // Runs UnswitchPolledLoops on each function of the module and checks that
   // the result verifies. Also expects each function with a body to have a
-  // loop without a poll and with runtime unrolling turned off, or to print the
-  // same as before the pass. So a fixture must not turn off runtime unrolling
-  // on a loop in its input.
+  // loop without a poll and with runtime unrolling turned off, or to have no
+  // more loops than before the pass: the pass keeps an unswitch only with such
+  // a copy, and no cleanup pass copies a loop. So a fixture must not turn off
+  // runtime unrolling on a loop in its input.
   void run_pass()
   {
-    std::map<std::string, std::string> before;
+    std::map<std::string, size_t> before;
     for(llvm::Function& fn : *module)
       if(!fn.isDeclaration())
-        before[fn.getName().str()] = function_text(fn);
+        before[fn.getName().str()] = polled_loops_of(fn).size();
     Analyses analyses;
     llvm::FunctionPassManager function_passes;
     function_passes.addPass(pony::UnswitchPolledLoops());
@@ -212,9 +216,10 @@ protected:
       if(fn.isDeclaration())
         continue;
       bool copied = false;
-      for(const PolledLoop& loop : polled_loops_of(fn))
+      std::vector<PolledLoop> loops = polled_loops_of(fn);
+      for(const PolledLoop& loop : loops)
         copied |= loop.runtime_unroll_disabled && !loop.polls();
-      EXPECT_TRUE(copied || before[fn.getName().str()] == function_text(fn))
+      EXPECT_TRUE(copied || loops.size() <= before[fn.getName().str()])
         << fn.getName().str();
     }
   }
@@ -242,6 +247,43 @@ protected:
     std::string before = module_text();
     ASSERT_NO_FATAL_FAILURE(run_pass());
     EXPECT_EQ(before, module_text());
+  }
+
+  // Parses `ir`, runs the pass and expects @f to have as many loops as before,
+  // none of them with runtime unrolling turned off, and no tag. So the pass
+  // kept no unswitch of a loop of @f.
+  void expect_no_unswitch(const std::string& ir)
+  {
+    ASSERT_NO_FATAL_FAILURE(parse(ir));
+    size_t before = loops_of().size();
+    ASSERT_NO_FATAL_FAILURE(run_pass());
+    std::vector<PolledLoop> loops = loops_of();
+    EXPECT_EQ(before, loops.size());
+    for(const PolledLoop& loop : loops)
+      EXPECT_FALSE(loop.runtime_unroll_disabled);
+    EXPECT_FALSE(tag_left());
+  }
+
+  // Runs IndVarSimplify and the loop vectorizer on @f, as the full-LTO
+  // pipeline does after the pass, and returns whether @f then has an
+  // instruction of a vector type. The fixture has no target, so a loop of @f
+  // is vectorized only when its loop ID sets a vector width and the vectorizer
+  // finds the loop legal to vectorize.
+  bool vectorizes()
+  {
+    llvm::Function* fn = module->getFunction("f");
+    Analyses analyses;
+    llvm::FunctionPassManager tail;
+    tail.addPass(llvm::createFunctionToLoopPassAdaptor(
+      llvm::IndVarSimplifyPass()));
+    tail.addPass(llvm::LoopVectorizePass());
+    tail.run(*fn, analyses.functions);
+    EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+    for(llvm::BasicBlock& block : *fn)
+      for(llvm::Instruction& inst : block)
+        if(inst.getType()->isVectorTy())
+          return true;
+    return false;
   }
 
   // The facts about each loop of the function `name`.
@@ -1200,9 +1242,121 @@ static std::string split_on_an_invariant(bool debug)
   return ir;
 }
 
-TEST_F(UnswitchPolledLoopsTest, RestoresAFunctionInWhichNoCopyForms)
+TEST_F(UnswitchPolledLoopsTest, KeepsNoUnswitchOfAFunctionInWhichNoCopyForms)
 {
-  expect_unchanged(split_on_an_invariant(false));
+  expect_no_unswitch(split_on_an_invariant(false));
+}
+
+// A function @f whose outer loop polls and runs an inner loop that doesn't
+// poll. The inner loop counts the bytes of the array %a that equal %b, in the
+// form that the full-LTO inliner leaves for `for x in a.values()`: a bounds
+// check on each iteration, and the `{ i8, i1 }` result of the partial
+// Array.apply in a phi. The vectorizer rejects a loop with such a phi. The
+// inner loop's ID sets a vector width, because the fixture has no target.
+// `filler` goes in the outer loop's latch.
+static std::string counts_in_a_polled_loop(const std::string& filler)
+{
+  return std::string(declarations) + R"(
+  define i64 @f(ptr %ctx, ptr %a, i64 %m, ptr %root, i8 %b) {
+  entry:
+    %size.addr = getelementptr inbounds nuw i8, ptr %a, i64 8
+    %data.addr = getelementptr inbounds nuw i8, ptr %a, i64 24
+    br label %header
+  )" + inlined_poll("header", R"(
+    %r = phi i64 [ 0, %entry ], [ %r.next, %outer.latch ]
+    %t = phi i64 [ 0, %entry ], [ %t.next, %outer.latch ]
+  )", "count.pre", rooted) + R"(
+  count.pre:
+    %size = load i64, ptr %size.addr
+    %nonempty = icmp ult i64 0, %size
+    br i1 %nonempty, label %count, label %outer.latch
+  count:
+    %i = phi i64 [ %i.next, %count.latch ], [ 0, %count.pre ]
+    %c = phi i64 [ %c.next, %count.latch ], [ 0, %count.pre ]
+    %i.next = add i64 %i, 1
+    %inside = icmp ult i64 %i, %size
+    br i1 %inside, label %count.load, label %count.got
+  count.load:
+    %data = load ptr, ptr %data.addr
+    %p = getelementptr inbounds i8, ptr %data, i64 %i
+    %byte = load i8, ptr %p
+    %some = insertvalue { i8, i1 } undef, i8 %byte, 0
+    %ok = insertvalue { i8, i1 } %some, i1 false, 1
+    br label %count.got
+  count.got:
+    %got = phi { i8, i1 } [ %ok, %count.load ],
+      [ { i8 undef, i1 true }, %count ]
+    %failed = extractvalue { i8, i1 } %got, 1
+    br i1 %failed, label %count.exit, label %count.use
+  count.use:
+    %x = extractvalue { i8, i1 } %got, 0
+    %same = icmp eq i8 %x, %b
+    %one = zext i1 %same to i64
+    %c.next = add i64 %c, %one
+    br label %count.latch
+  count.latch:
+    %more = icmp ult i64 %i.next, %size
+    br i1 %more, label %count, label %count.exit, !llvm.loop !0
+  count.exit:
+    %counted = phi i64 [ %c, %count.got ], [ %c.next, %count.latch ]
+    br label %outer.latch
+  outer.latch:
+    %add = phi i64 [ 0, %count.pre ], [ %counted, %count.exit ]
+    )" + filler + R"(
+    %t.next = add i64 %t, %add
+    %r.next = add i64 %r, 1
+    %done = icmp eq i64 %r.next, %m
+    br i1 %done, label %exit, label %header
+  exit:
+    ret i64 %t.next
+  }
+  !0 = distinct !{!0, !1, !2}
+  !1 = !{!"llvm.loop.vectorize.width", i32 4}
+  !2 = !{!"llvm.loop.vectorize.enable", i1 true}
+  )";
+}
+
+// Calls that make the outer loop of counts_in_a_polled_loop cost more to
+// unswitch than LLVM's unswitch-threshold allows.
+static std::string costly_filler()
+{
+  std::string filler;
+  for(size_t i = 0; i < 64; i++)
+    filler += "call void @other()\n";
+  return filler;
+}
+
+TEST_F(UnswitchPolledLoopsTest, KeepsTheCleanupOfAnUnpolledLoopWhenNoCopyForms)
+{
+  {
+    // Without the filler, the outer loop gets a copy without its poll, so the
+    // filler's cost is what keeps the copy from forming below.
+    SCOPED_TRACE("cheap outer loop");
+    ASSERT_NO_FATAL_FAILURE(unswitch(counts_in_a_polled_loop("")));
+    size_t copies = 0;
+    for(const PolledLoop& loop : loops_of())
+      copies += loop.depth == 1 && !loop.polls() &&
+        loop.runtime_unroll_disabled;
+    EXPECT_EQ(1u, copies);
+  }
+  {
+    SCOPED_TRACE("costly outer loop");
+    ASSERT_NO_FATAL_FAILURE(
+      expect_no_unswitch(counts_in_a_polled_loop(costly_filler())));
+    std::vector<PolledLoop> loops = loops_of();
+    ASSERT_EQ(2u, loops.size());
+    EXPECT_TRUE(loops[0].polls());
+    EXPECT_FALSE(loops[1].polls());
+    EXPECT_TRUE(vectorizes());
+  }
+}
+
+TEST_F(UnswitchPolledLoopsTest, VectorizerRejectsTheUnpolledLoopBeforeThePass)
+{
+  // The control for the test above: without the pass's cleanup, the
+  // vectorizer rejects the inner loop.
+  ASSERT_NO_FATAL_FAILURE(parse(counts_in_a_polled_loop(costly_filler())));
+  EXPECT_FALSE(vectorizes());
 }
 
 TEST_F(UnswitchPolledLoopsTest, PreservesNoAnalysisAfterARestore)
@@ -1228,12 +1382,10 @@ TEST_F(UnswitchPolledLoopsTest, RestoresTheDebugInfoOfAFunction)
   llvm::Function* fn = module->getFunction("f");
   llvm::DISubprogram* subprogram = fn->getSubprogram();
   ASSERT_NE(nullptr, subprogram);
-  std::string before = module_text();
   ASSERT_NO_FATAL_FAILURE(run_pass());
   bool broken_debug_info = true;
   ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs(), &broken_debug_info));
   EXPECT_FALSE(broken_debug_info);
-  EXPECT_EQ(before, module_text());
   EXPECT_EQ(subprogram, fn->getSubprogram());
   llvm::DebugInfoFinder finder;
   finder.processModule(*module);
@@ -1297,7 +1449,7 @@ TEST_F(UnswitchPolledLoopsTest, RestoresAFunctionWithAnInvokeAndALoopID)
   !0 = distinct !{!0, !1}
   !1 = !{!"llvm.loop.mustprogress"}
   )";
-  expect_unchanged(ir);
+  expect_no_unswitch(ir);
 }
 
 // A function @f with one loop like hash_loop's, with `body` in the loop. After
@@ -1351,7 +1503,7 @@ TEST_F(UnswitchPolledLoopsTest, RestoresAFunctionThatCallsItself)
 {
   // The loop writes the field that the heap test reads, so no copy without the
   // poll forms. %c is invariant in the loop, so the group can unswitch on it.
-  expect_unchanged(calls_itself(std::string(
+  expect_no_unswitch(calls_itself(std::string(
     "store i64 %i, ptr %used.header\n") + branch_on_c));
   EXPECT_EQ(1u, calls_to_itself(*module->getFunction("f")));
 }

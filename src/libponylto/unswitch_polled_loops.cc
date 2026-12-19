@@ -300,9 +300,10 @@ static bool finish_polled_loops(Function& F, const LoopInfo& loops)
   return copied;
 }
 
-// The passes that run, in this order, on a function in which the pass tags a
-// loop.
-UnswitchPolledLoops::UnswitchPolledLoops()
+// Adds the group to `passes`: the passes that run, in this order, on a function
+// in which the pass tags a loop. Without `unswitch`, adds the group's cleanup
+// passes only, in the same order.
+static void add_group(FunctionPassManager& passes, bool unswitch)
 {
   // Removes the constant branches that earlier passes leave, so that a loop
   // falls below the unswitch's cost threshold.
@@ -311,8 +312,9 @@ UnswitchPolledLoops::UnswitchPolledLoops()
   // Partial unswitching on the loop's heap test makes the copy without the
   // poll. SimpleLoopUnswitch can also unswitch the loop and its copies on other
   // loop-invariant conditions.
-  passes.addPass(createFunctionToLoopPassAdaptor(UnswitchTaggedLoop(),
-    /*UseMemorySSA=*/true));
+  if(unswitch)
+    passes.addPass(createFunctionToLoopPassAdaptor(UnswitchTaggedLoop(),
+      /*UseMemorySSA=*/true));
   // These two remove the constant branches and fold the selects and phis that
   // the unswitch leaves in the copy, before the loop passes below run on it.
   passes.addPass(SimplifyCFGPass());
@@ -334,6 +336,12 @@ UnswitchPolledLoops::UnswitchPolledLoops()
   // loop with either.
   passes.addPass(SimplifyCFGPass());
   passes.addPass(InstCombinePass());
+}
+
+UnswitchPolledLoops::UnswitchPolledLoops()
+{
+  add_group(passes, true);
+  add_group(cleanup, false);
 }
 
 // A poll calls ponyint_gc_poll and, when that returns a context, makes an
@@ -417,16 +425,23 @@ UnswitchPolledLoops::UnswitchPolledLoops()
 // affects only performance.
 //
 // The pass keeps the group's result only when a tagged loop has a copy without
-// its poll. Otherwise it gives F back the body that F had before the pass. The
-// group can change a function in which no such copy forms: SimpleLoopUnswitch
-// can unswitch a tagged loop on another loop-invariant condition, and the
-// cleanup passes can simplify any loop. Such a change gains nothing that the
-// copy gives, and it can make the function slower, because it changes register
-// allocation and code layout. The decision covers the whole function. A
+// its poll. Otherwise it gives F back the body that F had before the pass, and
+// then runs the group's cleanup passes on that body: the group without
+// UnswitchTaggedLoop, in the same order (EXPERIMENT H2, ponylang/ponyc#7129).
+// The group can change a function in which no such copy forms:
+// SimpleLoopUnswitch can unswitch a tagged loop on another loop-invariant
+// condition. Such a change gains nothing that the copy gives, and it can make
+// the function slower, because it changes register allocation and code layout.
+// The cleanup passes
+// change register allocation and code layout too, but they also make a loop of
+// F that doesn't poll fit for the vectorizer: IndVarSimplify removes the bounds
+// check of a partial Array.apply, and SimplifyCFG and InstCombine then fold the
+// phi of its `{ptr, i1}` result. The decision covers the whole function. A
 // function that keeps a copy also keeps the group's other changes, those to its
 // other loops included. The group's passes run on all of F with analyses of all
 // of F, so the pass can't undo their changes to one loop and keep their changes
-// to another.
+// to another. So the pass runs the cleanup passes a second time, on the
+// restored body, to get their result without the unswitching.
 //
 // A restore gives back F's body, not the whole module. Declarations that the
 // group adds to the module stay, such as InstCombine's declarations of the C
@@ -466,6 +481,9 @@ PreservedAnalyses UnswitchPolledLoops::run(Function& F,
   // invalidates it.
   analyses.invalidate(F, PreservedAnalyses::none());
   restore_body(F, *original);
+  // EXPERIMENT H2 (ponylang/ponyc#7129). The restored body has no tag, and no
+  // cleanup pass copies a loop.
+  cleanup.run(F, analyses);
   return PreservedAnalyses::none();
 }
 
