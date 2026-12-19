@@ -7,6 +7,14 @@ PONY_EXTERN_C_BEGIN
 
 void gengc_free_liveness(struct gc_liveness_t* liveness);
 bool gengc_contains_pointer(LLVMTypeRef type);
+
+// Emits the check that goes before a store of a value of the given type to
+// dest, where dest is a field of a struct or memory that a Pointer refers to.
+// Such memory can be memory that Pony did not allocate. The check turns off
+// collection during behaviors for the running actor when it is. Emits nothing
+// when the type holds no pointer.
+void gengc_native_store(compile_t* c, LLVMTypeRef type, LLVMValueRef dest);
+
 bool gengc_noncapturing_ffi(compile_t* c, const char* name);
 bool gengc_borrowed_address(compile_t* c, ast_t* expr);
 void gengc_pointer_result(compile_t* c, ast_t* expr, LLVMValueRef value);

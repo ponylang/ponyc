@@ -30,6 +30,7 @@
 
 #include <llvm/IR/GlobalAlias.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstrTypes.h>
 #include <llvm/IR/CFG.h>
 #include <llvm/Passes/PassBuilder.h>
@@ -51,6 +52,7 @@
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
+#include <llvm/Transforms/IPO/FunctionAttrs.h>
 
 #include "llvm_config_end.h"
 
@@ -110,6 +112,33 @@ protected:
   void run_heap_to_stack()
   {
     run_heap_to_stack_on(*llvm::unwrap(compile->module));
+  }
+
+  // Runs attribute inference, so that a callee's parameter gets the
+  // attribute that LLVM would infer for it.
+  void run_function_attrs()
+  {
+    llvm::PassBuilder PB;
+    llvm::LoopAnalysisManager LAM;
+    llvm::FunctionAnalysisManager FAM;
+    llvm::CGSCCAnalysisManager CGAM;
+    llvm::ModuleAnalysisManager MAM;
+
+    FAM.registerPass([&] { return PB.buildDefaultAAPipeline(); });
+
+    PB.registerModuleAnalyses(MAM);
+    PB.registerCGSCCAnalyses(CGAM);
+    PB.registerFunctionAnalyses(FAM);
+    PB.registerLoopAnalyses(LAM);
+    PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
+
+    llvm::CGSCCPassManager CGPM;
+    CGPM.addPass(llvm::PostOrderFunctionAttrsPass());
+
+    llvm::ModulePassManager MPM;
+    MPM.addPass(
+      llvm::createModuleToPostOrderCGSCCPassAdaptor(std::move(CGPM)));
+    MPM.run(*llvm::unwrap(compile->module), MAM);
   }
 
   static void run_heap_to_stack_on(llvm::Module& module)
@@ -520,6 +549,70 @@ protected:
             count++;
 
     return count;
+  }
+
+  // Calls to ponyint_gc_native_store in function.
+  static size_t count_store_checks(llvm::Function& function)
+  {
+    size_t count = 0;
+    for(auto& block : function)
+      for(auto& inst : block)
+        if(auto call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if((call->getCalledFunction() != nullptr) &&
+            (call->getCalledFunction()->getName() ==
+              "ponyint_gc_native_store"))
+            count++;
+
+    return count;
+  }
+
+  // The one defined function whose name contains part, or nullptr.
+  llvm::Function* function_containing(const char* part)
+  {
+    llvm::Function* found = nullptr;
+    for(auto& function : *llvm::unwrap(compile->module))
+    {
+      if(function.isDeclaration() || !function.getName().contains(part))
+        continue;
+      if(found != nullptr)
+        return nullptr;
+      found = &function;
+    }
+
+    return found;
+  }
+
+  // Compiles a program in which Runner has the given methods, which use the
+  // struct Slot, and runs the optimization passes of codegen. A store of a
+  // Payload into a Slot's field has a store check. The field is not the first
+  // one, so its address is a GEP on the address of the Slot. main is the body
+  // of Main's constructor, which must call each method under test. The
+  // inliner leaves the function whose name contains not_inlined as a call.
+  void compile_slot_methods(const char* methods,
+    const char* main = "    Runner.run(Payload, 3)\n",
+    const char* not_inlined = nullptr)
+  {
+    std::string src =
+      "class Payload\n"
+      "struct Slot\n"
+      "  var pad: U64 = 0\n"
+      "  var payload: Payload\n"
+      "  new create(p: Payload) => payload = p\n"
+      "class Runner\n" +
+      std::string(methods) +
+      "actor Main\n"
+      "  new create(env: Env) =>\n" +
+      std::string(main);
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    if(not_inlined != nullptr)
+    {
+      auto* function = function_containing(not_inlined);
+      ASSERT_NE(nullptr, function) << not_inlined;
+      function->addFnAttr(llvm::Attribute::NoInline);
+    }
+    DO(optimise());
   }
 
   // Calls to pony_alloc_small whose result gets the descriptor named desc.
@@ -1821,6 +1914,446 @@ TEST_F(CodegenOptimisationTest, NullAndUnknownPointerStores)
   EXPECT_TRUE(saw_constructor);
   EXPECT_TRUE(guarded_store);
   EXPECT_TRUE(guarded_result);
+}
+
+// The check counts in the tests that use compile_slot_methods depend on what
+// the inliner in codegen's pipeline inlines. If a count changes at an LLVM
+// upgrade, look at the IR. The change is a safety regression only if an
+// allocation count after HeapToStack drops while a check remains.
+
+// A store that writes through a field address of an object that the function
+// allocates writes inside a heap chunk, so codegen's optimization passes
+// remove its check. With no check left, HeapToStack can move the object to
+// the stack.
+TEST_F(CodegenOptimisationTest, NewStructStoreHasNoCheckAndLeavesTheHeap)
+{
+  DO(compile_slot_methods(
+    "  fun run(p: Payload, n: U64): Payload =>\n"
+    "    let s = Slot(p)\n"
+    "    s.payload = p\n"
+    "    s.payload\n"));
+
+  auto* run = function_containing("Runner_box_run");
+  ASSERT_NE(nullptr, run);
+  EXPECT_EQ(0u, count_store_checks(*run));
+  ASSERT_EQ(1u, count_alloc_calls(*run));
+  DO(run_heap_to_stack());
+  EXPECT_EQ(0u, count_alloc_calls(*run));
+}
+
+// The struct is an embed field of the new object, so the store's address is
+// two field offsets away from the allocation.
+TEST_F(CodegenOptimisationTest, StoreIntoStructEmbeddedInNewObjectHasNoCheck)
+{
+  DO(compile_slot_methods(
+    "  fun run(p: Payload, n: U64): Payload =>\n"
+    "    let h = Holder(p)\n"
+    "    h.slot.payload = p\n"
+    "    h.slot.payload\n"
+    "class Holder\n"
+    "  var pad: U64 = 0\n"
+    "  embed slot: Slot\n"
+    "  new create(p: Payload) => slot = Slot(p)\n"));
+
+  auto* run = function_containing("Runner_box_run");
+  ASSERT_NE(nullptr, run);
+  EXPECT_EQ(0u, count_store_checks(*run));
+  ASSERT_EQ(1u, count_alloc_calls(*run));
+  DO(run_heap_to_stack());
+  EXPECT_EQ(0u, count_alloc_calls(*run));
+}
+
+// A struct on the stack is outside the Pony heap, so a checked store into it
+// would turn off collection during behaviors for the actor. Where a store's
+// check stays, the check must keep the struct on the heap.
+TEST_F(CodegenOptimisationTest, StoreIntoOneOfTwoNewStructsKeepsCheckAndHeap)
+{
+  DO(compile_slot_methods(
+    "  fun run(p: Payload, n: U64): Payload =>\n"
+    "    let a = Slot(p)\n"
+    "    let b = Slot(p)\n"
+    "    let s = if n > 2 then a else b end\n"
+    "    s.payload = p\n"
+    "    s.payload\n"));
+
+  auto* run = function_containing("Runner_box_run");
+  ASSERT_NE(nullptr, run);
+  // The two constructors' checks are gone.
+  EXPECT_EQ(1u, count_store_checks(*run));
+  ASSERT_EQ(2u, count_alloc_calls(*run));
+  DO(run_heap_to_stack());
+  EXPECT_EQ(2u, count_alloc_calls(*run));
+}
+
+TEST_F(CodegenOptimisationTest, StoreIntoStructReplacedInLoopKeepsCheckAndHeap)
+{
+  DO(compile_slot_methods(
+    "  fun run(p: Payload, n: U64): Payload =>\n"
+    "    var s = Slot(p)\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      s.payload = p\n"
+    "      if (i and 1) == 0 then s = Slot(p) end\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    s.payload = p\n"
+    "    s.payload\n"));
+
+  auto* run = function_containing("Runner_box_run");
+  ASSERT_NE(nullptr, run);
+  EXPECT_EQ(2u, count_store_checks(*run));
+  ASSERT_EQ(2u, count_alloc_calls(*run));
+  DO(run_heap_to_stack());
+  EXPECT_EQ(2u, count_alloc_calls(*run));
+}
+
+// The checked store is in a method that gets the struct as an argument.
+// HeapToStack then reads the capture attribute that LLVM infers for that
+// method's parameter. peek and get are the control: a method that only reads
+// its argument lets the caller's struct move to the stack.
+TEST_F(CodegenOptimisationTest, CheckedStoreInCalleeKeepsCallerObjectOnHeap)
+{
+  DO(compile_slot_methods(
+    "  fun run(p: Payload, n: U64): Payload =>\n"
+    "    let s = Slot(p)\n"
+    "    set(s, p)\n"
+    "    s.payload\n"
+    "  fun \\noinline\\ set(s: Slot, p: Payload) => s.payload = p\n"
+    "  fun peek(p: Payload): Payload =>\n"
+    "    let s = Slot(p)\n"
+    "    get(s)\n"
+    "  fun \\noinline\\ get(s: Slot): Payload => s.payload\n",
+    "    Runner.run(Payload, 3)\n"
+    "    Runner.peek(Payload)\n"));
+
+  auto* set = function_containing("Runner_box_set");
+  ASSERT_NE(nullptr, set);
+  EXPECT_EQ(1u, count_store_checks(*set));
+  auto* run = function_containing("Runner_box_run");
+  ASSERT_NE(nullptr, run);
+  EXPECT_EQ(0u, count_store_checks(*run));
+  ASSERT_EQ(1u, count_alloc_calls(*run));
+  auto* peek = function_containing("Runner_box_peek");
+  ASSERT_NE(nullptr, peek);
+  EXPECT_EQ(0u, count_store_checks(*peek));
+  ASSERT_EQ(1u, count_alloc_calls(*peek));
+  // The control means something only while get stays a call.
+  auto calls_get = [&]()
+  {
+    for(auto& block : *peek)
+      for(auto& inst : block)
+        if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+          if((call->getCalledFunction() != nullptr) &&
+            call->getCalledFunction()->getName().contains("Runner_box_get"))
+            return true;
+    return false;
+  };
+  ASSERT_TRUE(calls_get());
+
+  DO(run_function_attrs());
+  DO(run_heap_to_stack());
+  EXPECT_TRUE(calls_get());
+  EXPECT_EQ(0u, count_alloc_calls(*peek));
+  EXPECT_EQ(1u, count_alloc_calls(*run));
+}
+
+// The two check counts record a limit of the pass, not a requirement. The
+// pass removes a constructor's check only when the inliner has put the
+// constructor in the function that allocates the object. A later store into
+// the object keeps its check too: the constructor call returns the object,
+// and the store's address comes from that result. A pass that removed checks
+// at link time would change the two counts. The allocation count is a
+// requirement: whenever a check remains, the object must stay on the heap. A
+// constructor can't have a \noinline\ annotation, so the test marks the
+// constructor's function.
+TEST_F(CodegenOptimisationTest, ConstructorNotInlinedKeepsCheckAndHeap)
+{
+  DO(compile_slot_methods(
+    "  fun run(p: Payload, n: U64): Payload =>\n"
+    "    let s = Slot(p)\n"
+    "    s.payload = p\n"
+    "    s.payload\n",
+    "    Runner.run(Payload, 3)\n",
+    "Slot_ref_create"));
+
+  auto* create = function_containing("Slot_ref_create");
+  ASSERT_NE(nullptr, create);
+  EXPECT_EQ(1u, count_store_checks(*create));
+  auto* run = function_containing("Runner_box_run");
+  ASSERT_NE(nullptr, run);
+  EXPECT_EQ(1u, count_store_checks(*run));
+  ASSERT_EQ(1u, count_alloc_calls(*run));
+  DO(run_function_attrs());
+  DO(run_heap_to_stack());
+  EXPECT_EQ(1u, count_alloc_calls(*run));
+}
+
+// HeapToStack keeps an object on the heap when a call to
+// ponyint_gc_native_store takes its address, whatever attributes that
+// function has. @g is the control: the same attributes on another function
+// allow the move.
+TEST_F(CodegenOptimisationTest, HeapToStackKeepsObjectWithNativeStoreCheck)
+{
+  const char* ir =
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @ponyint_gc_native_store(ptr captures(none)) memory(read)\n"
+    "declare void @other(ptr captures(none)) memory(read)\n"
+    "define void @f(ptr %v) {\n"
+    "entry:\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  call void @ponyint_gc_native_store(ptr %p)\n"
+    "  store ptr %v, ptr %p\n"
+    "  ret void\n"
+    "}\n"
+    "define void @field(ptr %v) {\n"
+    "entry:\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %q = getelementptr inbounds i8, ptr %p, i64 8\n"
+    "  call void @ponyint_gc_native_store(ptr %q)\n"
+    "  store ptr %v, ptr %q\n"
+    "  ret void\n"
+    "}\n"
+    "define void @phi(ptr %v, i1 %b) {\n"
+    "entry:\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  br i1 %b, label %other, label %join\n"
+    "other:\n"
+    "  br label %join\n"
+    "join:\n"
+    "  %q = phi ptr [ %p, %entry ], [ %v, %other ]\n"
+    "  call void @ponyint_gc_native_store(ptr %q)\n"
+    "  store ptr %v, ptr %q\n"
+    "  ret void\n"
+    "}\n"
+    "define void @g(ptr %v) {\n"
+    "entry:\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  call void @other(ptr %p)\n"
+    "  store ptr %v, ptr %p\n"
+    "  ret void\n"
+    "}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  run_heap_to_stack_on(*module);
+
+  EXPECT_EQ((size_t)1, count_alloc_calls(*module->getFunction("f")));
+  EXPECT_EQ((size_t)1, count_alloc_calls(*module->getFunction("field")));
+  EXPECT_EQ((size_t)1, count_alloc_calls(*module->getFunction("phi")));
+  EXPECT_EQ((size_t)0, count_alloc_calls(*module->getFunction("g")));
+}
+
+// A callee that captures only the address of its argument, as a callee with a
+// store check does, keeps the caller's object on the heap. @g is the control:
+// a callee that captures nothing allows the move.
+TEST_F(CodegenOptimisationTest, HeapToStackKeepsObjectWithCapturedAddress)
+{
+  const char* ir =
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @callee(ptr captures(address))\n"
+    "declare void @other(ptr captures(none))\n"
+    "define void @f(ptr %v) {\n"
+    "entry:\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  call void @callee(ptr %p)\n"
+    "  store ptr %v, ptr %p\n"
+    "  ret void\n"
+    "}\n"
+    "define void @g(ptr %v) {\n"
+    "entry:\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  call void @other(ptr %p)\n"
+    "  store ptr %v, ptr %p\n"
+    "  ret void\n"
+    "}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  run_heap_to_stack_on(*module);
+
+  EXPECT_EQ((size_t)1, count_alloc_calls(*module->getFunction("f")));
+  EXPECT_EQ((size_t)0, count_alloc_calls(*module->getFunction("g")));
+}
+
+// Once the body of ponyint_gc_native_store is inlined, the check uses the
+// address as an integer, and that use must keep the object on the heap.
+TEST_F(CodegenOptimisationTest, HeapToStackKeepsObjectWithAddressUsedAsInteger)
+{
+  const char* ir =
+    "declare ptr @pony_ctx()\n"
+    "declare noalias ptr @pony_alloc_small(ptr, i32)\n"
+    "declare void @use(i64)\n"
+    "define void @f(ptr %v) {\n"
+    "entry:\n"
+    "  %c = call ptr @pony_ctx()\n"
+    "  %p = call ptr @pony_alloc_small(ptr %c, i32 0)\n"
+    "  %i = ptrtoint ptr %p to i64\n"
+    "  call void @use(i64 %i)\n"
+    "  store ptr %v, ptr %p\n"
+    "  ret void\n"
+    "}\n";
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  ASSERT_NE(nullptr, module.get()) << err.getMessage().str();
+
+  run_heap_to_stack_on(*module);
+
+  EXPECT_EQ((size_t)1, count_alloc_calls(*module->getFunction("f")));
+}
+
+// The rule for removing a store check, on functions built by hand: the
+// address must lead back to a heap allocation call through inbounds GEPs
+// only. A Pointer store uses the same check, so the rule covers it too.
+TEST_F(CodegenOptimisationTest, StoreCheckRemovedOnlyForProvenNewObjects)
+{
+  opt.release = true;
+  TEST_COMPILE("actor Main\n  new create(env: Env) => None");
+  auto* module = llvm::unwrap(compile->module);
+  auto& context = module->getContext();
+  auto* check = module->getFunction("ponyint_gc_native_store");
+  ASSERT_NE(nullptr, check);
+  auto* ptr = llvm::PointerType::getUnqual(context);
+  auto* i8 = llvm::Type::getInt8Ty(context);
+
+  // How the checked address is made from the allocations a and b.
+  enum class Address
+  {
+    Object, InboundsField, NestedInboundsField, PlainGep, Select, Argument,
+    SelectArgument, PhiArgument
+  };
+
+  // Adds a function that calls the allocator twice with the function's own
+  // arguments, and checks and stores to an address made from the results.
+  auto add = [&](const std::string& name, const char* allocator,
+    Address address)
+  {
+    auto* alloc = module->getFunction(allocator);
+    EXPECT_NE(nullptr, alloc) << allocator;
+    if(alloc == nullptr)
+      return;
+    std::vector<llvm::Type*> params(alloc->getFunctionType()->params());
+    params.push_back(ptr);
+    params.push_back(llvm::Type::getInt1Ty(context));
+    params.push_back(llvm::Type::getInt64Ty(context));
+    auto* function = llvm::Function::Create(
+      llvm::FunctionType::get(llvm::Type::getVoidTy(context), params, false),
+      llvm::GlobalValue::ExternalLinkage, name, module);
+    llvm::IRBuilder<> builder(
+      llvm::BasicBlock::Create(context, "entry", function));
+    std::vector<llvm::Value*> args;
+    for(unsigned i = 0; i < alloc->arg_size(); i++)
+      args.push_back(function->getArg(i));
+    auto* value = function->getArg(alloc->arg_size());
+    auto* choice = function->getArg(alloc->arg_size() + 1);
+    auto* index = function->getArg(alloc->arg_size() + 2);
+    llvm::Value* a = builder.CreateCall(alloc, args);
+    llvm::Value* b = builder.CreateCall(alloc, args);
+    llvm::Value* dest = a;
+    switch(address)
+    {
+      case Address::Object:
+        break;
+      case Address::InboundsField:
+        dest = builder.CreateConstInBoundsGEP1_32(i8, a, 8);
+        break;
+      case Address::NestedInboundsField:
+        // The inner index is not a constant, so that the two GEPs stay two.
+        dest = builder.CreateConstInBoundsGEP1_32(i8,
+          builder.CreateInBoundsGEP(ptr, a, {index}), 8);
+        break;
+      case Address::PlainGep:
+        dest = builder.CreateConstGEP1_32(i8, a, 8);
+        break;
+      case Address::Select:
+        dest = builder.CreateConstInBoundsGEP1_32(i8,
+          builder.CreateSelect(choice, a, b), 8);
+        break;
+      case Address::Argument:
+        dest = value;
+        break;
+      case Address::SelectArgument:
+        dest = builder.CreateSelect(choice, a, value);
+        break;
+      case Address::PhiArgument:
+      {
+        auto* entry = builder.GetInsertBlock();
+        auto* other = llvm::BasicBlock::Create(context, "other", function);
+        auto* join = llvm::BasicBlock::Create(context, "join", function);
+        builder.CreateCondBr(choice, other, join);
+        builder.SetInsertPoint(other);
+        builder.CreateBr(join);
+        builder.SetInsertPoint(join);
+        auto* phi = builder.CreatePHI(ptr, 2);
+        phi->addIncoming(a, entry);
+        phi->addIncoming(value, other);
+        dest = phi;
+        break;
+      }
+    }
+    builder.CreateCall(check, {dest});
+    builder.CreateStore(value, dest);
+    // Keep both objects in use.
+    builder.CreateStore(b, value);
+    builder.CreateRetVoid();
+  };
+
+  const char* const heap_allocators[] = {
+    "pony_alloc", "pony_alloc_small", "pony_alloc_large",
+    "pony_alloc_small_shared_start", "pony_alloc_large_shared_start",
+    "pony_alloc_final", "pony_alloc_small_final", "pony_alloc_large_final"};
+  for(const char* allocator : heap_allocators)
+    add(std::string("field_of_") + allocator, allocator,
+      Address::InboundsField);
+  add("object", "pony_alloc", Address::Object);
+  add("nested_field", "pony_alloc", Address::NestedInboundsField);
+  add("plain_gep", "pony_alloc", Address::PlainGep);
+  add("select", "pony_alloc", Address::Select);
+  add("argument", "pony_alloc", Address::Argument);
+  add("select_argument", "pony_alloc", Address::SelectArgument);
+  add("phi_argument", "pony_alloc", Address::PhiArgument);
+  // A message and an actor are pool memory, not heap memory. pony_realloc is
+  // not in the list of heap allocation functions.
+  add("message", "pony_alloc_msg", Address::InboundsField);
+  add("create", "pony_create", Address::InboundsField);
+  add("realloc", "pony_realloc", Address::InboundsField);
+  ASSERT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+
+  DO(optimise());
+
+  auto checks = [&](const std::string& name)
+  {
+    auto* function = module->getFunction(name);
+    EXPECT_NE(nullptr, function) << name;
+    return (function == nullptr) ? 99u : count_store_checks(*function);
+  };
+  for(const char* allocator : heap_allocators)
+    EXPECT_EQ(0u, checks(std::string("field_of_") + allocator)) << allocator;
+  EXPECT_EQ(0u, checks("object"));
+  EXPECT_EQ(0u, checks("nested_field"));
+  EXPECT_EQ(1u, checks("plain_gep"));
+  EXPECT_EQ(1u, checks("select"));
+  EXPECT_EQ(1u, checks("argument"));
+  EXPECT_EQ(1u, checks("select_argument"));
+  EXPECT_EQ(1u, checks("phi_argument"));
+  EXPECT_EQ(1u, checks("message"));
+  EXPECT_EQ(1u, checks("create"));
+  EXPECT_EQ(1u, checks("realloc"));
 }
 
 TEST_F(CodegenOptimisationTest, BorrowedScalarStackAddress)

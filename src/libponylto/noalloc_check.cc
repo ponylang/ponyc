@@ -1,6 +1,7 @@
 #include "noalloc_check.h"
 #include "gc_calls.h"
 #include "../common/lto_attributes.h"
+#include "../common/runtime_names.h"
 
 #include <llvm/IR/DiagnosticInfo.h>
 #include <llvm/IR/Module.h>
@@ -20,7 +21,7 @@ namespace {
 static const char* const non_alloc_runtime_names[] = {
   "pony_ctx",
   "ponyint_assert_fail",
-  "ponyint_gc_native_store",
+  PONY_GC_NATIVE_STORE_NAME,
   "ponyint_gc_native_alias",
 };
 

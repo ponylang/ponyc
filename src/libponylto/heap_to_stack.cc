@@ -2,6 +2,7 @@
 #include "copy_stack_roots.h"
 #include "gc_calls.h"
 #include "../common/lto_metadata.h"
+#include "../common/runtime_names.h"
 
 #include <llvm/IR/Module.h>
 #include <llvm/IR/IRBuilder.h>
@@ -414,6 +415,20 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
         if(isGcRootBorrow(call))
           break;
 
+        // The check before a struct field store or a Pointer store. If the
+        // object moved to the stack, the check would find no heap chunk for
+        // the address and would turn off collection during behaviors for the
+        // actor. The object stays on the heap whatever attributes the
+        // function has, so this test comes before the read-only test.
+        Function *callee = call.getCalledFunction();
+        if((callee != nullptr) &&
+          (callee->getName() == PONY_GC_NATIVE_STORE_NAME))
+        {
+          printTransform(alloc, "captured allocation");
+          printTransform(inst, "captured here (native store check)");
+          return false;
+        }
+
         if(call.onlyReadsMemory())
         {
           Type *type = inst->getType();
@@ -656,6 +671,15 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
 
       default:
       {
+        // Once the body of ponyint_gc_native_store
+        // (libponyrt/sched/scheduler.c) is inlined, no call with that name is
+        // left, and only a use of the address as an integer (ptrtoint) keeps
+        // the object on the heap, because ptrtoint reaches this case. That
+        // body must keep such a use: the page map lookup is the one that must
+        // remain. A comparison of the address with null does not keep the
+        // object on the heap. Nor does a call there that takes the address,
+        // only reads memory and returns void, an integer, a bool or a float:
+        // it passes the read-only test in the Call case.
         printTransform(alloc, "captured allocation");
         printTransform(inst, "captured here (unknown)");
         return false;
