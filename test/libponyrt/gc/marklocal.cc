@@ -1485,8 +1485,8 @@ TEST_F(LocalGc, TupleWalkRunsOncePerMark)
       ASSERT_NE(nullptr, marking);
       if(plain_first)
         pony_traceunknown(marking, box, PONY_TRACE_OPAQUE);
-      ponyint_trace_tuple(marking, box, walk_node, PONY_TRACE_OPAQUE);
-      ponyint_trace_tuple(marking, box, walk_node, PONY_TRACE_OPAQUE);
+      ponyint_trace_tuple(marking, box, walk_node);
+      ponyint_trace_tuple(marking, box, walk_node);
       ASSERT_TRUE(ponyint_gc_finish(marking));
       EXPECT_EQ(1u, tuple_walks);
       (void)child;
@@ -1530,7 +1530,7 @@ TEST_F(LocalGc, TupleWalkKeepsTheElement)
     actor.heap.next_gc = 0;
     pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
     ASSERT_NE(nullptr, marking);
-    ponyint_trace_tuple(marking, box, walk_node, PONY_TRACE_OPAQUE);
+    ponyint_trace_tuple(marking, box, walk_node);
     ASSERT_TRUE(ponyint_gc_finish(marking));
     EXPECT_NE(child, node());
 

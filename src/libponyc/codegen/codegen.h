@@ -303,15 +303,21 @@ typedef struct compile_t
   // function can be added.
   bool holder_traces_done;
 
-  // The functions that trace a value held through tag (TraceTag,
-  // TraceTagRouted), and the opaque walks: TupleWalk over a box, which the
-  // runtime calls, and TupleWalkFields over a tuple's fields, which the walks
-  // and the trace of an inline tuple under a tag element call. Each is NULL
+  // Indexed by trace mode (PONY_TRACE_MUTABLE, PONY_TRACE_IMMUTABLE,
+  // PONY_TRACE_OPAQUE): the functions that trace any value with that mode
+  // (TraceTag and TraceTagRouted for opaque), TupleWalk over a box, which the
+  // runtime calls, and TupleWalkFields over a tuple's fields. Each is NULL
   // until first needed; gentrace_holder_bodies emits the bodies.
-  LLVMValueRef trace_tag_fn;
-  LLVMValueRef trace_tag_routed_fn;
-  LLVMValueRef tuple_walk_fn;
-  LLVMValueRef tuple_walk_fields_fn;
+  LLVMValueRef trace_as_fn[3];
+  LLVMValueRef trace_as_routed_fn[3];
+  LLVMValueRef tuple_walk_fn[3];
+  LLVMValueRef tuple_walk_fields_fn[3];
+
+  // The functions that test whether a tuple's elements match a tuple type,
+  // one for each tuple type the box branch tests. gentrace_holder_bodies emits
+  // their bodies and frees the list.
+  struct tuple_matcher_t* tuple_matchers;
+  size_t tuple_matcher_count;
 } compile_t;
 
 // Gives the runtime functions in c->module the attributes that the runtime

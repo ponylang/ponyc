@@ -48,6 +48,7 @@
 #include "llvm_config_end.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <utility>
@@ -5758,6 +5759,61 @@ TEST_F(CodegenTest, MatchUnconvertibleTupleValuePatternEndsEarlierLifetime)
   EXPECT_FALSE(audit.end_while_dead);
 }
 
+// The send function of actor's behaviour named behaviour, or nullptr if the
+// module doesn't define one.
+static llvm::Function* behaviour_send(llvm::Module& module, const char* actor,
+  const char* behaviour)
+{
+  std::string prefix = std::string(actor) + "_tag_" + behaviour + "_";
+
+  for(auto& fn : module)
+  {
+    if(!fn.isDeclaration() && fn.getName().starts_with(prefix) &&
+      fn.getName().ends_with("__send"))
+      return &fn;
+  }
+
+  return nullptr;
+}
+
+// Checks that the send of actor's behaviour named behaviour and actor's
+// dispatch each call one holder trace function, the same one, and that the
+// holder trace function calls pony_traceknown_routed.
+static void check_send_and_dispatch_share_holder_trace(llvm::Module& module,
+  const char* actor, const char* behaviour)
+{
+  auto* send = behaviour_send(module, actor, behaviour);
+  ASSERT_NE(send, nullptr) << actor;
+  std::string dispatch_prefix = std::string(actor) + "_Dispatch";
+  auto* dispatch = find_defined_function_with_prefix(module,
+    dispatch_prefix.c_str());
+  ASSERT_NE(dispatch, nullptr) << actor;
+
+  auto send_holders = holder_traces_called(send);
+  auto dispatch_holders = holder_traces_called(dispatch);
+  ASSERT_EQ(send_holders.size(), 1u) << actor;
+  ASSERT_EQ(dispatch_holders.size(), 1u) << actor;
+  EXPECT_EQ(send_holders[0], dispatch_holders[0]) << actor;
+
+  bool routed = false;
+
+  for(auto& bb : *send_holders[0])
+  {
+    for(auto& inst : bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+      routed = routed || ((call != nullptr) &&
+        (call->getCalledFunction() != nullptr) &&
+        (call->getCalledFunction()->getName() == "pony_traceknown_routed"));
+    }
+  }
+
+  EXPECT_TRUE(routed) << actor;
+}
+
+// Each behaviour takes a union of tuples whose tuple member holds a
+// \nosupertype\ class. Its send and its dispatch trace the message with the
+// same holder trace function, which calls pony_traceknown_routed.
 TEST_F(CodegenTest, TraceNosupertypeInDiscriminatedTupleUnions)
 {
   const char* src =
@@ -5811,57 +5867,19 @@ TEST_F(CodegenTest, TraceNosupertypeInDiscriminatedTupleUnions)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto traces_nosup_mutable = [](llvm::Function* fn) -> bool {
-    for(llvm::BasicBlock* block : trace_blocks(fn))
-    {
-      llvm::BasicBlock& bb = *block;
-      for(auto& inst : bb)
-      {
-        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
-        if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
-          (call->getCalledFunction()->getName() != "pony_traceknown") ||
-          (call->arg_size() < 4))
-          continue;
-
-        auto* desc = call->getArgOperand(2)->stripPointerCasts();
-        auto* mode = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(3));
-        if((desc->getName() == "NoSup_Desc") && (mode != nullptr) &&
-          (mode->getZExtValue() == PONY_TRACE_MUTABLE))
-          return true;
-      }
-    }
-    return false;
-  };
-
   const char* actors[] = {
     "RecvNominal", "RecvUnion", "RecvTrait", "RecvNested"
   };
 
   for(const char* name : actors)
-  {
-    std::string dispatch_prefix = std::string(name) + "_Dispatch";
-    auto* dispatch_fn = find_defined_function_with_prefix(*module,
-      dispatch_prefix.c_str());
-    ASSERT_NE(dispatch_fn, nullptr) << dispatch_prefix;
-    EXPECT_TRUE(traces_nosup_mutable(dispatch_fn)) << dispatch_prefix;
-
-    std::string send_prefix = std::string(name) + "_tag_recv_";
-    llvm::Function* send_fn = nullptr;
-    for(auto& fn : *module)
-    {
-      if(!fn.isDeclaration() && fn.getName().starts_with(send_prefix) &&
-        fn.getName().ends_with("__send"))
-      {
-        send_fn = &fn;
-        break;
-      }
-    }
-    ASSERT_NE(send_fn, nullptr) << send_prefix;
-    EXPECT_TRUE(traces_nosup_mutable(send_fn)) << send_fn->getName().str();
-  }
+    check_send_and_dispatch_share_holder_trace(*module, name, "recv");
 }
 
-TEST_F(CodegenTest, TraceInlineTupleReadableIsolatesUnionMembers)
+// Each behaviour takes an Any val, or a tuple whose element can hold an inline
+// tuple through an empty interface or through a tuple member with a struct
+// or an alias. Its send and its dispatch trace the message with the same
+// holder trace function, which calls pony_traceknown_routed.
+TEST_F(CodegenTest, TraceInlineTupleElementSendAndDispatchShareHolder)
 {
   const char* src =
     "class \\nosupertype\\ NoSup\n"
@@ -5894,38 +5912,15 @@ TEST_F(CodegenTest, TraceInlineTupleReadableIsolatesUnionMembers)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  // trace_inline_tuple_fields invokes the descriptor's trace function
-  // indirectly with (ctx, box).
-  auto has_indirect_trace_call = [](llvm::Function* fn) -> bool {
-    for(llvm::BasicBlock* block : trace_blocks(fn))
-    {
-      llvm::BasicBlock& bb = *block;
-      for(auto& inst : bb)
-      {
-        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
-        if((call != nullptr) && (call->getCalledFunction() == nullptr) &&
-          (call->arg_size() == 2) &&
-          call->getType()->isVoidTy() &&
-          call->getArgOperand(0)->getType()->isPointerTy() &&
-          call->getArgOperand(1)->getType()->isPointerTy())
-          return true;
-      }
-    }
-    return false;
-  };
-
-  auto* struct_dispatch = find_defined_function_with_prefix(*module,
-    "RecvStruct_Dispatch");
-  ASSERT_NE(struct_dispatch, nullptr);
-  EXPECT_TRUE(has_indirect_trace_call(struct_dispatch));
-
-  auto* alias_dispatch = find_defined_function_with_prefix(*module,
-    "RecvAlias_Dispatch");
-  ASSERT_NE(alias_dispatch, nullptr);
-  EXPECT_TRUE(has_indirect_trace_call(alias_dispatch));
+  check_send_and_dispatch_share_holder_trace(*module, "RecvStruct", "recv");
+  check_send_and_dispatch_share_holder_trace(*module, "RecvAlias", "recv");
 }
 
-TEST_F(CodegenTest, TraceUnionMembersIsolatedInNestedTuples)
+// Each behaviour takes a union with a tuple member whose element is a union of
+// tuples, or of a \nosupertype\ class and another class. Its send and its
+// dispatch trace the message with the same holder trace function, which
+// calls pony_traceknown_routed.
+TEST_F(CodegenTest, TraceNestedTupleUnionSendAndDispatchShareHolder)
 {
   const char* src =
     "class \\nosupertype\\ NoSup\n"
@@ -6000,51 +5995,13 @@ TEST_F(CodegenTest, TraceUnionMembersIsolatedInNestedTuples)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto traces_known = [](llvm::Function* fn, const char* desc_name,
-    uint64_t expected_mode) -> bool
-  {
-    for(llvm::BasicBlock* block : trace_blocks(fn))
-    {
-      llvm::BasicBlock& bb = *block;
-      for(auto& inst : bb)
-      {
-        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
-        if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
-          (call->getCalledFunction()->getName() != "pony_traceknown") ||
-          (call->arg_size() < 4))
-          continue;
-
-        auto* desc = call->getArgOperand(2)->stripPointerCasts();
-        auto* mode = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(3));
-        if((desc->getName() == desc_name) && (mode != nullptr) &&
-          (mode->getZExtValue() == expected_mode))
-          return true;
-      }
-    }
-    return false;
+  const char* actors[] = {
+    "RecvStructTuple", "RecvCapTuple", "RecvDynVal", "RecvDynTag",
+    "RecvInlineNosup"
   };
 
-  struct ExpectTrace
-  {
-    const char* actor;
-    const char* desc;
-    uint64_t mode;
-  };
-
-  const ExpectTrace cases[] = {
-    {"RecvStructTuple_Dispatch", "Foo_Desc", PONY_TRACE_IMMUTABLE},
-    {"RecvCapTuple_Dispatch", "Foo_Desc", PONY_TRACE_IMMUTABLE},
-    {"RecvDynVal_Dispatch", "NoSup_Desc", PONY_TRACE_MUTABLE},
-    {"RecvDynTag_Dispatch", "NoSup_Desc", PONY_TRACE_MUTABLE},
-    {"RecvInlineNosup_Dispatch", "NoSup_Desc", PONY_TRACE_MUTABLE},
-  };
-
-  for(const auto& tc : cases)
-  {
-    auto* fn = find_defined_function_with_prefix(*module, tc.actor);
-    ASSERT_NE(fn, nullptr) << tc.actor;
-    EXPECT_TRUE(traces_known(fn, tc.desc, tc.mode)) << tc.actor;
-  }
+  for(const char* name : actors)
+    check_send_and_dispatch_share_holder_trace(*module, name, "recv");
 }
 
 TEST_F(CodegenTest, IftypeJumpInIfConditionAndBranches)
@@ -6486,6 +6443,10 @@ TEST_F(CodegenTest, IftypeJumpInReturnBreakTryWithAndBehaviors)
   TEST_COMPILE(src);
 }
 
+// An object held in a union of a tuple and Any val is traced as immutable, and
+// one held in a union of a tuple and Any iso as mutable. In a union of tuples
+// whose first elements are a tuple and Any val, the send and the dispatch
+// trace the message with the same holder trace function.
 TEST_F(CodegenTest, TraceAnyUnionMemberPairedWithWeakerTuple)
 {
   const char* src =
@@ -6549,10 +6510,7 @@ TEST_F(CodegenTest, TraceAnyUnionMemberPairedWithWeakerTuple)
   ASSERT_NE(iso_dispatch, nullptr);
   EXPECT_TRUE(traces_unknown(iso_dispatch, PONY_TRACE_MUTABLE));
 
-  auto* nested_dispatch = find_defined_function_with_prefix(*module,
-    "RecvNested_Dispatch");
-  ASSERT_NE(nested_dispatch, nullptr);
-  EXPECT_TRUE(traces_unknown(nested_dispatch, PONY_TRACE_IMMUTABLE));
+  check_send_and_dispatch_share_holder_trace(*module, "RecvNested", "recv");
 }
 
 // The modes that the pony_traceknown and pony_traceknown_routed calls in fn
@@ -6589,6 +6547,37 @@ static std::vector<uint64_t> desc_modes(llvm::Function* fn,
   }
 
   return found;
+}
+
+// The number of pony_traceknown and pony_traceknown_routed calls in fn that
+// pass the descriptor named desc, with any mode.
+static size_t desc_traces(llvm::Function* fn, llvm::StringRef desc)
+{
+  size_t count = 0;
+
+  for(auto& bb : *fn)
+  {
+    for(auto& inst : bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+      if((call == nullptr) || (call->getCalledFunction() == nullptr))
+        continue;
+
+      auto name = call->getCalledFunction()->getName();
+
+      if((name != "pony_traceknown") && (name != "pony_traceknown_routed"))
+        continue;
+
+      auto* d = llvm::dyn_cast<llvm::GlobalValue>(
+        call->getArgOperand(2)->stripPointerCasts());
+
+      if((d != nullptr) && (d->getName() == desc))
+        count++;
+    }
+  }
+
+  return count;
 }
 
 // A non-null NullablePointer's struct target is traced with the mode from
@@ -6774,10 +6763,8 @@ static void check_union_trace(llvm::Module& module, const char* prefix,
 // (T iso! | U val), in either order and through a type alias, the trace
 // function traces B, which is a U and not a T, as immutable, and C, which is
 // both a T and a U, as opaque: a C there can be a live iso that its owner
-// still changes. The same holds for the first elements of a
-// ((T iso!, U8) | (U val, U8)). In a (T trn! | U val), it traces B as
-// immutable, and any T, C included, as mutable: the T trn! member holds it as
-// box.
+// still changes. In a (T trn! | U val), it traces B as immutable, and any T,
+// C included, as mutable: the T trn! member holds it as box.
 TEST_F(CodegenTest, TraceAliasedUnionMemberAsItsAlias)
 {
   const char* src =
@@ -6800,9 +6787,6 @@ TEST_F(CodegenTest, TraceAliasedUnionMemberAsItsAlias)
     "class HoldIsoAliasByName\n"
     "  var x: IsoAlias\n"
     "  new create(x': IsoAlias) => x = x'\n"
-    "class HoldIsoAliasTuple\n"
-    "  var x: ((T iso!, U8) | (U val, U8))\n"
-    "  new create(x': ((T iso!, U8) | (U val, U8))) => x = x'\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    HoldIsoAlias(recover val B end); HoldIsoAlias(recover val C end)\n"
@@ -6810,9 +6794,7 @@ TEST_F(CodegenTest, TraceAliasedUnionMemberAsItsAlias)
     "    HoldIsoAliasLast(recover val C end)\n"
     "    HoldTrnAlias(recover val B end); HoldTrnAlias(recover val C end)\n"
     "    HoldIsoAliasByName(recover val B end)\n"
-    "    HoldIsoAliasByName(recover val C end)\n"
-    "    HoldIsoAliasTuple((recover val B end, 0))\n"
-    "    HoldIsoAliasTuple((recover val C end, 0))";
+    "    HoldIsoAliasByName(recover val C end)";
 
   TEST_COMPILE(src);
 
@@ -6827,8 +6809,6 @@ TEST_F(CodegenTest, TraceAliasedUnionMemberAsItsAlias)
     PONY_TRACE_IMMUTABLE, c);
   check_union_trace(*module, "HoldIsoAliasByName_Trace", b,
     PONY_TRACE_IMMUTABLE, c);
-  check_union_trace(*module, "HoldIsoAliasTuple_Trace", b,
-    PONY_TRACE_IMMUTABLE, c);
 
   // A C is held as box and as val, so it gets a mutable trace.
   check_union_trace(*module, "HoldTrnAlias_Trace", b, PONY_TRACE_IMMUTABLE,
@@ -6838,9 +6818,7 @@ TEST_F(CodegenTest, TraceAliasedUnionMemberAsItsAlias)
 // A C, which is both a T and a U, held in a (T tag | U box), (U box | T tag),
 // (T tag | U ref) or (T tag | U trn), can be another actor's object held as
 // the T tag member. So the trace function traces C as opaque, and B, which is
-// a U and not a T, as mutable. The same holds for the first elements of a
-// ((U trn!, U8) | (T tag, U8)), because a trn! element is probed in a tuple
-// pattern.
+// a U and not a T, as mutable.
 TEST_F(CodegenTest, TraceBoxRefTrnUnionMemberBesideTagMember)
 {
   const char* src =
@@ -6862,16 +6840,12 @@ TEST_F(CodegenTest, TraceBoxRefTrnUnionMemberBesideTagMember)
     "class HoldTagTrn\n"
     "  var x: (T tag | U trn)\n"
     "  new create(x': (T tag | U trn)) => x = consume x'\n"
-    "class HoldTrnAliasTuple\n"
-    "  var x: ((U trn!, U8) | (T tag, U8))\n"
-    "  new create(x': ((U trn!, U8) | (T tag, U8))) => x = x'\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    HoldTagBox(B); HoldTagBox(C)\n"
     "    HoldBoxTag(B); HoldBoxTag(C)\n"
     "    HoldTagRef(B); HoldTagRef(C)\n"
-    "    HoldTagTrn(B); HoldTagTrn(C)\n"
-    "    HoldTrnAliasTuple((B, 0)); HoldTrnAliasTuple((C, 0))";
+    "    HoldTagTrn(B); HoldTagTrn(C)";
 
   TEST_COMPILE(src);
 
@@ -6885,8 +6859,6 @@ TEST_F(CodegenTest, TraceBoxRefTrnUnionMemberBesideTagMember)
   check_union_trace(*module, "HoldBoxTag_Trace", b, PONY_TRACE_MUTABLE, c);
   check_union_trace(*module, "HoldTagRef_Trace", b, PONY_TRACE_MUTABLE, c);
   check_union_trace(*module, "HoldTagTrn_Trace", b, PONY_TRACE_MUTABLE, c);
-  check_union_trace(*module, "HoldTrnAliasTuple_Trace", b, PONY_TRACE_MUTABLE,
-    c);
 }
 
 // In a (T tag | U val), B is a U and not a T, so a match can take a B val out,
@@ -7786,18 +7758,16 @@ TEST_F(CodegenTest, TraceValAndBoxIntersectionInlineIsMutable)
   EXPECT_EQ(trace_modes(fn), only_mutable);
 }
 
-// fn's last block whose name starts with prefix, or nullptr if there is none.
-static llvm::BasicBlock* block_named(llvm::Function* fn, llvm::StringRef prefix)
+// fn's block named name, or nullptr if there is none.
+static llvm::BasicBlock* block_named(llvm::Function* fn, llvm::StringRef name)
 {
-  llvm::BasicBlock* found = nullptr;
-
   for(auto& bb : *fn)
   {
-    if(bb.getName().starts_with(prefix))
-      found = &bb;
+    if(bb.getName() == name)
+      return &bb;
   }
 
-  return found;
+  return nullptr;
 }
 
 // The numbers of pony_traceunknown_routed and pony_traceunknown calls in fn.
@@ -7827,17 +7797,30 @@ static std::pair<size_t, size_t> count_trace_calls(llvm::Function* fn)
   return {routed, plain};
 }
 
-// The modes of the traces in the blocks reachable from fn's block named start,
-// which must exist.
-static std::vector<uint64_t> modes_from(llvm::Function* fn,
-  llvm::StringRef start)
+// Whether value is a function whose name ends with suffix, or a select that
+// can choose one.
+static bool can_be_function(llvm::Value* value, llvm::StringRef suffix)
 {
-  std::vector<uint64_t> modes;
+  if(auto* f = llvm::dyn_cast<llvm::Function>(value))
+    return f->getName().ends_with(suffix);
+
+  if(auto* sel = llvm::dyn_cast<llvm::SelectInst>(value))
+    return can_be_function(sel->getTrueValue(), suffix) ||
+      can_be_function(sel->getFalseValue(), suffix);
+
+  return false;
+}
+
+// Whether a block reachable from fn's block named start, which must exist,
+// calls a function whose name ends with callee, directly or through a select.
+static bool calls_from(llvm::Function* fn, llvm::StringRef start,
+  llvm::StringRef callee)
+{
   llvm::BasicBlock* first = block_named(fn, start);
   EXPECT_NE(first, nullptr) << start.str();
 
   if(first == nullptr)
-    return modes;
+    return false;
 
   std::set<llvm::BasicBlock*> seen;
   std::vector<llvm::BasicBlock*> pending{first};
@@ -7850,19 +7833,24 @@ static std::vector<uint64_t> modes_from(llvm::Function* fn,
     if(!seen.insert(bb).second)
       continue;
 
-    for(uint64_t mode : trace_block_modes(bb))
-      modes.push_back(mode);
+    for(auto& inst : *bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+      if((call != nullptr) &&
+        can_be_function(call->getCalledOperand(), callee))
+        return true;
+    }
 
     for(llvm::BasicBlock* next : llvm::successors(bb))
       pending.push_back(next);
   }
 
-  return modes;
+  return false;
 }
 
-// A boxed tuple held through an intersection of interfaces is traced through
-// that member. The (U8, Foo val) is an Any val and a Marker val, so
-// the box is traced as immutable, which traces Foo.
+// A holder with a member that is an intersection of interfaces, and no tuple
+// member, has a box branch, which walks the box's fields.
 TEST_F(CodegenTest, TraceBoxThroughInterfaceIntersection)
 {
   const char* src =
@@ -7882,9 +7870,11 @@ TEST_F(CodegenTest, TraceBoxThroughInterfaceIntersection)
   auto* fn = only_holder_trace(*module, "Hold_Trace");
   ASSERT_NE(fn, nullptr);
 
-  auto modes = modes_from(fn, "box");
-  EXPECT_NE(std::find(modes.begin(), modes.end(),
-    (uint64_t)PONY_TRACE_IMMUTABLE), modes.end());
+  // The walk's mode is a run-time value here, so the call chooses among the
+  // walks for all three modes with a select, and this check finds the
+  // immutable walk among the choices. A walk whose mode is a constant calls
+  // only that mode's walk.
+  EXPECT_TRUE(calls_from(fn, "box", "_TupleWalkFields.imm"));
 }
 
 // The first switch reachable from fn's block named start.
@@ -7916,42 +7906,30 @@ static llvm::SwitchInst* switch_from(llvm::Function* fn, llvm::StringRef start)
   return nullptr;
 }
 
-// The one tuple reach type whose name starts with prefix, or nullptr if there
-// isn't exactly one.
-static reach_type_t* only_tuple_named(compile_t* compile, const char* prefix)
+// Counts the calls in fn to functions whose name contains part. With callconv
+// set, each of those calls has to use that calling convention.
+static size_t calls_containing(llvm::Function* fn, const char* part,
+  const unsigned* callconv = nullptr)
 {
-  reach_type_t* found = nullptr;
   size_t count = 0;
-  size_t i = HASHMAP_BEGIN;
-  reach_type_t* t;
 
-  while((t = reach_types_next(&compile->reach->types, &i)) != NULL)
+  for(auto& bb : *fn)
   {
-    if((t->underlying == TK_TUPLETYPE) &&
-      (strncmp(t->name, prefix, strlen(prefix)) == 0))
+    for(auto& inst : bb)
     {
-      found = t;
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
+        !call->getCalledFunction()->getName().contains(part))
+        continue;
+
+      if(callconv != nullptr)
+        EXPECT_EQ(*callconv, call->getCallingConv()) << fn->getName().str();
+
       count++;
     }
   }
 
-  EXPECT_EQ(count, 1u) << prefix;
-  return (count == 1) ? found : nullptr;
-}
-
-// Whether bb calls a function whose name ends with suffix.
-static bool calls_named(llvm::BasicBlock* bb, llvm::StringRef suffix)
-{
-  for(auto& inst : *bb)
-  {
-    auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
-
-    if((call != nullptr) && (call->getCalledFunction() != nullptr) &&
-      call->getCalledFunction()->getName().ends_with(suffix))
-      return true;
-  }
-
-  return false;
+  return count;
 }
 
 // An alias in a holder counts as the type it names: as a member, as a member
@@ -8076,8 +8054,162 @@ TEST_F(CodegenTest, TraceObjectModeBesideBoxBranch)
   EXPECT_EQ(trace_block_modes(switch_target(sw, c->type_id)), only_opaque);
 }
 
+// The case values of every switch in a block reachable from fn's block named
+// box.
+static std::set<uint64_t> box_switch_cases(llvm::Function* fn)
+{
+  std::set<uint64_t> values;
+  llvm::BasicBlock* first = block_named(fn, "box");
+  EXPECT_NE(first, nullptr) << fn->getName().str();
+
+  if(first == nullptr)
+    return values;
+
+  std::set<llvm::BasicBlock*> seen;
+  std::vector<llvm::BasicBlock*> pending{first};
+
+  while(!pending.empty())
+  {
+    llvm::BasicBlock* bb = pending.back();
+    pending.pop_back();
+
+    if(!seen.insert(bb).second)
+      continue;
+
+    if(auto* sw = llvm::dyn_cast<llvm::SwitchInst>(bb->getTerminator()))
+    {
+      for(auto& entry : sw->cases())
+        values.insert(entry.getCaseValue()->getZExtValue());
+    }
+
+    for(llvm::BasicBlock* next : llvm::successors(bb))
+      pending.push_back(next);
+  }
+
+  return values;
+}
+
+// In a boxed tuple, an element held through a tuple member's
+// Pair[(E1 & E2)] iso element is also held by the same generic class with
+// equivalent type arguments, Pair[(E2 & E1)], which has a reach type of its
+// own. The element's switch on the type id has a case for each Pair type,
+// whose mode differs from the default mask, which KT, KT2 and KT3 share.
+TEST_F(CodegenTest, TraceBoxObjectModeForEquivalentTypeArguments)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait E1\n"
+    "trait E2\n"
+    "class KT is T\n"
+    "class KT2 is T\n"
+    "class KT3 is T\n"
+    "class Pair[A]\n"
+    "type H is ((Pair[(E1 & E2)] iso, U8) | (T val, U8))\n"
+    "class Hold\n"
+    "  var x: H\n"
+    "  new create(x': H) => x = consume x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold((recover iso Pair[(E1 & E2)] end, U8(1)))\n"
+    "    Hold((recover iso Pair[(E2 & E1)] end, U8(2)))\n"
+    "    Hold((recover val KT end, U8(3)))\n"
+    "    Hold((recover val KT2 end, U8(4)))\n"
+    "    Hold((recover val KT3 end, U8(5)))";
+
+  TEST_COMPILE(src);
+
+  reach_type_t* pair = reach_type_name(compile->reach, "Pair_i2_E1_ref_E2_ref",
+    &opt);
+  reach_type_t* equivalent = reach_type_name(compile->reach,
+    "Pair_i2_E2_ref_E1_ref", &opt);
+  ASSERT_NE(pair, nullptr);
+  ASSERT_NE(equivalent, nullptr);
+
+  auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  auto cases = box_switch_cases(fn);
+  EXPECT_EQ(cases.count(pair->type_id), 1u);
+  EXPECT_EQ(cases.count(equivalent->type_id), 1u);
+}
+
+// The most calls to pony_traceknown with the opaque mode on fn's second
+// parameter, the value it traces, along any path through fn, which must have
+// no loops.
+static size_t max_opaque_visits(llvm::Function* fn)
+{
+  llvm::Value* value = fn->getArg(1);
+  std::map<llvm::BasicBlock*, size_t> most;
+  std::set<llvm::BasicBlock*> active;
+
+  std::function<size_t(llvm::BasicBlock*)> from =
+    [&](llvm::BasicBlock* bb) -> size_t
+  {
+    auto found = most.find(bb);
+
+    if(found != most.end())
+      return found->second;
+
+    if(!active.insert(bb).second)
+    {
+      ADD_FAILURE() << fn->getName().str() << " has a loop";
+      return 0;
+    }
+
+    size_t here = 0;
+
+    for(auto& inst : *bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+      if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
+        (call->getCalledFunction()->getName() != "pony_traceknown") ||
+        (call->getArgOperand(1) != value))
+        continue;
+
+      auto* mode = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(3));
+      if((mode != nullptr) && (mode->getZExtValue() == PONY_TRACE_OPAQUE))
+        here++;
+    }
+
+    size_t after = 0;
+
+    for(llvm::BasicBlock* next : llvm::successors(bb))
+      after = std::max(after, from(next));
+
+    active.erase(bb);
+    most[bb] = here + after;
+    return here + after;
+  };
+
+  return from(&fn->getEntryBlock());
+}
+
+// A boxed tuple that several tuple members of one arity can hold is visited
+// once, as opaque, on any path through the holder trace function, whatever
+// the number of members.
+TEST_F(CodegenTest, TraceBoxIsVisitedOnceForManyTupleMembers)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "type H is ((Foo iso, U8) | (Foo val, U8) | (Bar ref, U8) | None)\n"
+    "class Hold\n"
+    "  var x: H\n"
+    "  new create(x': H) => x = consume x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold((recover iso Foo end, U8(1)))";
+
+  TEST_COMPILE(src);
+
+  auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  EXPECT_EQ(max_opaque_visits(fn), 1u);
+}
+
 // A tuple alias that is a member of a holder can hold a box, so the holder
-// trace function has a box branch, which traces the tuple's Foo as mutable.
+// trace function has a box branch, which traces the tuple's Foo with Foo's
+// run-time descriptor.
 TEST_F(CodegenTest, TraceBoxThroughTupleAliasMember)
 {
   const char* src =
@@ -8096,9 +8228,7 @@ TEST_F(CodegenTest, TraceBoxThroughTupleAliasMember)
   auto* module = llvm::unwrap(compile->module);
   auto* fn = only_holder_trace(*module, "Hold_Trace");
   ASSERT_NE(fn, nullptr);
-  auto modes = modes_from(fn, "box");
-  EXPECT_NE(std::find(modes.begin(), modes.end(),
-    (uint64_t)PONY_TRACE_MUTABLE), modes.end());
+  EXPECT_TRUE(calls_from(fn, "box", "pony_traceknown_routed"));
 }
 
 // G[String iso] and G[String iso^] are one type at run time, but the type
@@ -8366,12 +8496,12 @@ TEST_F(CodegenTest, TraceObjectModeTieGoesToOpaque)
   EXPECT_EQ(sw->getNumCases(), 1u);
 }
 
-// A boxed tuple held through an Any box member gets a case of its own only
-// when its mode is stronger than the member's. Code can take (String, U8) and
-// (Foo tag, U8) out of the holder as box, so they get a mutable trace. The
-// member's own mode is opaque, so the switch default traces through tag, not
-// with the most common mode among the tuple types with a stronger mode.
-TEST_F(CodegenTest, TraceBoxKeepsBoxInterfaceMemberMode)
+// A holder with a tuple member and an Any box member has a box branch that
+// can walk a boxed tuple, for one that only the Any box member holds, and can
+// trace a boxed tuple's elements with pony_traceknown_routed, for one that
+// the tuple member also holds. The holder trace function doesn't call a
+// TraceTag function.
+TEST_F(CodegenTest, TraceBoxBesideBoxInterfaceWalksOrTracesElements)
 {
   const char* src =
     "class Foo\n"
@@ -8388,20 +8518,14 @@ TEST_F(CodegenTest, TraceBoxKeepsBoxInterfaceMemberMode)
   auto* module = llvm::unwrap(compile->module);
   auto* fn = only_holder_trace(*module, "Hold_Trace");
   ASSERT_NE(fn, nullptr);
-  llvm::SwitchInst* sw = switch_from(fn, "box");
-  ASSERT_NE(sw, nullptr);
-  reach_type_t* string = only_tuple_named(compile, "t2_String_");
-  reach_type_t* foo = only_tuple_named(compile, "t2_Foo_tag_");
-  ASSERT_NE(string, nullptr);
-  ASSERT_NE(foo, nullptr);
 
-  EXPECT_EQ(trace_block_modes(switch_target(sw, string->type_id)),
-    only_mutable);
-  EXPECT_EQ(trace_block_modes(switch_target(sw, foo->type_id)),
-    only_mutable);
-  EXPECT_NE(switch_target(sw, string->type_id), sw->getDefaultDest());
-  EXPECT_TRUE(trace_block_modes(sw->getDefaultDest()).empty());
-  EXPECT_TRUE(calls_named(sw->getDefaultDest(), "TraceTag"));
+  // The walk's mode is a run-time value here, so the call chooses among the
+  // walks for all three modes with a select, and this check finds the
+  // mutable walk among the choices. A walk whose mode is a constant calls
+  // only that mode's walk.
+  EXPECT_TRUE(calls_from(fn, "box", "_TupleWalkFields.mut"));
+  EXPECT_TRUE(calls_from(fn, "box", "pony_traceknown_routed"));
+  EXPECT_EQ(calls_containing(fn, "_TraceTag"), 0u);
 }
 
 // A holder of only tuple members gets a box branch. Its object branch, which
@@ -8427,6 +8551,98 @@ TEST_F(CodegenTest, TraceTupleOnlyHolderHasBoxBranch)
   llvm::BasicBlock* object = block_named(fn, "object");
   ASSERT_NE(object, nullptr);
   EXPECT_FALSE(llvm::isa<llvm::SwitchInst>(object->getTerminator()));
+}
+
+// The TupleMatch functions that fn calls.
+static std::set<llvm::Function*> tuple_matchers_called(llvm::Function* fn)
+{
+  std::set<llvm::Function*> found;
+
+  for(auto& bb : *fn)
+  {
+    for(auto& inst : bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+
+      if((call != nullptr) && (call->getCalledFunction() != nullptr) &&
+        call->getCalledFunction()->getName().contains("_TupleMatch."))
+        found.insert(call->getCalledFunction());
+    }
+  }
+
+  return found;
+}
+
+// A holder whose only member that can hold a tuple is one tuple type, such as
+// the ((K, V) | _MapEmpty) element of a HashMap's array, holds every tuple
+// through that member, and a nested tuple only through the member's element
+// type. Its trace function tests no tuple's elements.
+TEST_F(CodegenTest, TraceOneTupleMemberHolderTestsNoElements)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class Hold\n"
+    "  var x: ((Foo ref, (Bar ref, U8)) | None)\n"
+    "  new create(x': ((Foo ref, (Bar ref, U8)) | None)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold((Foo, (Bar, U8(1)))); Hold(None)";
+
+  TEST_COMPILE(src);
+
+  auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold_Trace");
+  ASSERT_NE(fn, nullptr);
+  EXPECT_NE(block_named(fn, "box"), nullptr);
+  EXPECT_TRUE(tuple_matchers_called(fn).empty());
+}
+
+// Two holders whose tuple members have the tuple type (Foo ref, U8) as an
+// element test that element with one TupleMatch function.
+TEST_F(CodegenTest, TraceNestedTupleTypeHasOneMatcherAcrossHolders)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "type H1 is (((Foo ref, U8), U8) | (Bar val, U8))\n"
+    "type H2 is (((Foo ref, U8), U16) | (Bar val, U16))\n"
+    "class Hold1\n"
+    "  var x: H1\n"
+    "  new create(x': H1) => x = x'\n"
+    "class Hold2\n"
+    "  var x: H2\n"
+    "  new create(x': H2) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold1(((Foo, U8(1)), U8(2))); Hold1((recover val Bar end, U8(3)))\n"
+    "    Hold2(((Foo, U8(1)), U16(2))); Hold2((recover val Bar end, U16(3)))";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+
+  // The matchers that the matchers of a holder's members call.
+  auto nested = [&](const char* prefix)
+  {
+    std::set<llvm::Function*> found;
+    auto* fn = only_holder_trace(*module, prefix);
+
+    if(fn == nullptr)
+      return found;
+
+    for(auto* member : tuple_matchers_called(fn))
+    {
+      for(auto* inner : tuple_matchers_called(member))
+        found.insert(inner);
+    }
+
+    return found;
+  };
+
+  auto first = nested("Hold1_Trace");
+  auto second = nested("Hold2_Trace");
+  EXPECT_EQ(first.size(), 1u);
+  EXPECT_EQ(first, second);
 }
 
 // A run-time type that matches a concrete member as the same nominal type,
@@ -8502,8 +8718,9 @@ TEST_F(CodegenTest, TraceObjectModeIsRoutedWhenTheHolderCanBeRouted)
 }
 
 // A holder whose boxed tuple member has an element whose own trace tests the
-// run-time type gets one trace function, which traces that element itself.
-TEST_F(CodegenTest, TraceHolderNestedDynamicElementIsOneFunction)
+// run-time type traces that element itself, with pony_traceknown_routed: it
+// calls no other holder trace function.
+TEST_F(CodegenTest, TraceHolderTracesNestedDynamicElementItself)
 {
   const char* src =
     "class Foo\n"
@@ -8522,11 +8739,7 @@ TEST_F(CodegenTest, TraceHolderNestedDynamicElementIsOneFunction)
   ASSERT_NE(holder, nullptr);
   EXPECT_TRUE(holder_calls(compile, holder).empty());
 
-  // The function traces the nested element itself, with a non-opaque mode
-  // for a Foo iso or a Bar val.
-  auto modes = trace_modes(holder);
-  EXPECT_NE(std::find_if(modes.begin(), modes.end(),
-    [](uint64_t mode) { return mode != PONY_TRACE_OPAQUE; }), modes.end());
+  EXPECT_GT(calls_containing(holder, "pony_traceknown_routed"), 0u);
 
   for(auto* m : program_modules(compile))
     EXPECT_FALSE(llvm::verifyModule(*m, &llvm::errs()));
@@ -8597,32 +8810,6 @@ TEST_F(CodegenTest, TraceHolderInterfaceSendWithTheActorsTypesIsInlined)
   auto sent = holder_calls(compile, create);
   ASSERT_EQ(sent.size(), 1u);
   EXPECT_EQ(holder_calls(compile, dispatch), sent);
-}
-
-// Counts the calls in fn to functions whose name contains part. With callconv
-// set, each of those calls has to use that calling convention.
-static size_t calls_containing(llvm::Function* fn, const char* part,
-  const unsigned* callconv = nullptr)
-{
-  size_t count = 0;
-
-  for(auto& bb : *fn)
-  {
-    for(auto& inst : bb)
-    {
-      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
-      if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
-        !call->getCalledFunction()->getName().contains(part))
-        continue;
-
-      if(callconv != nullptr)
-        EXPECT_EQ(*callconv, call->getCallingConv()) << fn->getName().str();
-
-      count++;
-    }
-  }
-
-  return count;
 }
 
 // A value held through tag, in a program that has a tuple type, makes one call
@@ -8738,13 +8925,12 @@ TEST_F(CodegenTest, TraceTagHolderWalksBoxedTuples)
   EXPECT_GE(fields_calls, 2u);
 }
 
-// A NullablePointer element of a tuple in a union is never traced as
-// immutable when its target's own capability gives a mutable trace, at every
-// nesting level and in either member order (TODO(#8022): until the trace
-// combines every live member's capability). A tag NullablePointer's target
-// stays opaque. An element written as an alias counts as the type it names,
-// with any capability written on the alias.
-TEST_F(CodegenTest, TraceNullablePointerBoxElementNoWeaker)
+// A NullablePointer element of a tuple in a union is traced with the
+// descriptor of its struct target, at every nesting level, in either member
+// order, and through an alias. A tag NullablePointer's target is traced as
+// opaque. An element written as an alias counts as the type it names, with
+// any capability written on the alias.
+TEST_F(CodegenTest, TraceNullablePointerBoxElementByTargetDescriptor)
 {
   const char* src =
     "struct S\n"
@@ -8795,23 +8981,19 @@ TEST_F(CodegenTest, TraceNullablePointerBoxElementNoWeaker)
 
   auto* module = llvm::unwrap(compile->module);
 
-  auto all_mutable = [&](const char* prefix, const char* desc)
+  auto traced = [&](const char* prefix, const char* desc)
   {
     auto* fn = only_holder_trace(*module, prefix);
     ASSERT_NE(fn, nullptr) << prefix;
-    auto modes = desc_modes(fn, desc);
-    EXPECT_FALSE(modes.empty()) << prefix;
-
-    for(uint64_t mode : modes)
-      EXPECT_EQ(mode, (uint64_t)PONY_TRACE_MUTABLE) << prefix;
+    EXPECT_GT(desc_traces(fn, desc), 0u) << prefix;
   };
 
-  all_mutable("ValFirst_Trace", "S_Desc");
-  all_mutable("RefFirst_Trace", "S_Desc");
-  all_mutable("NestedValFirst_Trace", "P_Desc");
-  all_mutable("NestedRefFirst_Trace", "P_Desc");
-  all_mutable("Aliased_Trace", "R_Desc");
-  all_mutable("AliasedRefFirst_Trace", "R_Desc");
+  traced("ValFirst_Trace", "S_Desc");
+  traced("RefFirst_Trace", "S_Desc");
+  traced("NestedValFirst_Trace", "P_Desc");
+  traced("NestedRefFirst_Trace", "P_Desc");
+  traced("Aliased_Trace", "R_Desc");
+  traced("AliasedRefFirst_Trace", "R_Desc");
 
   auto all_opaque = [&](const char* prefix, const char* desc)
   {

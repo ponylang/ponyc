@@ -3,6 +3,7 @@
 
 #include <platform.h>
 #include "../ast/ast.h"
+#include "../pass/pass.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -60,6 +61,24 @@ int trace_cap_mode(token_id cap);
  */
 token_id trace_nullable_target_cap(token_id outer, token_id target);
 
+/** Splits a holder type into the members that can hold a boxed or inline
+ * tuple, as two new TK_UNIONTYPE nodes that the caller frees:
+ * - `*tuples` gets one tuple type for each way the holder can hold a tuple.
+ *   An intersection of tuples of one arity becomes the tuple of the
+ *   intersections of their elements, and a tuple intersected with an empty
+ *   interface `I` becomes the tuple of each element intersected with `I`.
+ * - `*ifaces` gets each empty interface, or intersection of empty
+ *   interfaces, that can hold a tuple whole.
+ *
+ * Aliases are unfolded and unions flattened, and intersections are
+ * distributed over unions. A member that can hold no tuple is left out, such
+ * as a class, a trait, a non-empty interface, or a tuple intersected with one
+ * of those or with a tuple of another arity. Elements are left as
+ * written: split an element's type again to trace a nested tuple.
+ */
+void trace_holder_split(ast_t* holder, ast_t** tuples, ast_t** ifaces,
+  pass_opt_t* opt);
+
 /** Whether a part of the intersection type, after unfolding aliases and
  * flattening nested intersections, is a union. `trace_member_cap` doesn't
  * accept such an intersection.
@@ -87,12 +106,17 @@ int trace_caps_mode(const trace_caps_t* caps);
 
 /** Adjusts the trace modes of the leaves of one tuple that a live `iso` or
  * `trn` empty-interface member holds, such as `Any iso`. The leaves are the
- * tuple's elements, including those of nested tuples, in any order.
+ * tuple's elements, including those of nested tuples.
  *
- * Code that takes such a tuple out can write through any mutable leaf, and
- * the leaves can be the same object or reach each other. So if any leaf is
- * PONY_TRACE_MUTABLE, every PONY_TRACE_IMMUTABLE leaf becomes
- * PONY_TRACE_MUTABLE. PONY_TRACE_OPAQUE leaves don't change.
+ * Code can take such a tuple out through that member and write its leaves,
+ * and matching ignores capabilities, so a tuple member with `val` elements can
+ * hold the same tuple. So every PONY_TRACE_IMMUTABLE leaf becomes
+ * PONY_TRACE_MUTABLE, which also reaches every field an immutable trace
+ * reaches. PONY_TRACE_OPAQUE leaves don't change.
+ *
+ * No trace calls this function: box_level in gentrace.c emits the same rule
+ * as run-time values, and this function states it for the unit tests. If the
+ * two differ, those tests pin a rule the compiler doesn't emit.
  */
 void trace_unique_tuple_modes(int* modes, size_t count);
 

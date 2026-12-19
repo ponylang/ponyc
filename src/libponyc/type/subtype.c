@@ -2153,7 +2153,9 @@ static bool is_nominal_sub_entity(ast_t* sub, ast_t* super,
 
     // A bare type is a subtype of Pointer[None]. Keep in sync with
     // guard.c (is_bare_pointer_exception): removing this rule from only one
-    // side causes false or missed guard refutation.
+    // side causes false or missed guard refutation. Also keep in sync with
+    // accepts_bare in gentrace.c, which matches a bare tuple element: a
+    // mismatch there traces a sibling element with the wrong mode.
     if(is_none(super_typearg))
       return true;
   }

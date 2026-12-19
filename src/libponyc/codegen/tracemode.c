@@ -1,5 +1,6 @@
 #include "tracemode.h"
 #include "../type/cap.h"
+#include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../../libponyrt/pony.h"
 #include "ponyassert.h"
@@ -242,17 +243,189 @@ int trace_caps_mode(const trace_caps_t* caps)
 
 void trace_unique_tuple_modes(int* modes, size_t count)
 {
-  bool any_mutable = false;
-
-  for(size_t i = 0; i < count; i++)
-    any_mutable = any_mutable || (modes[i] == PONY_TRACE_MUTABLE);
-
-  if(!any_mutable)
-    return;
-
   for(size_t i = 0; i < count; i++)
   {
     if(modes[i] == PONY_TRACE_IMMUTABLE)
       modes[i] = PONY_TRACE_MUTABLE;
   }
+}
+
+// Appends to `out` the members of `type` with unions flattened, aliases
+// unfolded and intersections distributed over unions. Each member appended
+// is a nominal, a tuple, or a TK_ISECTTYPE whose parts are nominals or
+// tuples. Any other type is left out.
+static void holder_members(ast_t* type, ast_t* out)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    case TK_TUPLETYPE:
+      ast_append(out, ast_dup(type));
+      return;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded != NULL)
+      {
+        holder_members(unfolded, out);
+        ast_free_unattached(unfolded);
+      }
+      return;
+    }
+
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        holder_members(child, out);
+      return;
+
+    case TK_ISECTTYPE:
+    {
+      // Each combination so far is a TK_ISECTTYPE of the parts chosen.
+      ast_t* combos = ast_from(type, TK_UNIONTYPE);
+      ast_append(combos, ast_from(type, TK_ISECTTYPE));
+
+      for(ast_t* part = ast_child(type); part != NULL;
+        part = ast_sibling(part))
+      {
+        ast_t* choices = ast_from(type, TK_UNIONTYPE);
+        holder_members(part, choices);
+        ast_t* next = ast_from(type, TK_UNIONTYPE);
+
+        for(ast_t* combo = ast_child(combos); combo != NULL;
+          combo = ast_sibling(combo))
+        {
+          for(ast_t* choice = ast_child(choices); choice != NULL;
+            choice = ast_sibling(choice))
+          {
+            ast_t* joined = ast_dup(combo);
+
+            if(ast_id(choice) == TK_ISECTTYPE)
+            {
+              for(ast_t* p = ast_child(choice); p != NULL; p = ast_sibling(p))
+                ast_append(joined, ast_dup(p));
+            } else {
+              ast_append(joined, ast_dup(choice));
+            }
+
+            ast_append(next, joined);
+          }
+        }
+
+        ast_free_unattached(choices);
+        ast_free_unattached(combos);
+        combos = next;
+      }
+
+      for(ast_t* combo = ast_child(combos); combo != NULL;
+        combo = ast_sibling(combo))
+      {
+        if(ast_childcount(combo) == 1)
+          ast_append(out, ast_dup(ast_child(combo)));
+        else
+          ast_append(out, ast_dup(combo));
+      }
+
+      ast_free_unattached(combos);
+      return;
+    }
+
+    default: {}
+  }
+}
+
+static bool is_empty_interface(ast_t* type, pass_opt_t* opt)
+{
+  return (ast_id(type) == TK_NOMINAL) &&
+    (ast_id((ast_t*)ast_data(type)) == TK_INTERFACE) &&
+    is_top_type(type, true, opt);
+}
+
+// Adds one member from holder_members to `tuples` or `ifaces`, or leaves it
+// out.
+static void split_member(ast_t* member, ast_t* tuples, ast_t* ifaces,
+  pass_opt_t* opt)
+{
+  switch(ast_id(member))
+  {
+    case TK_TUPLETYPE:
+      ast_append(tuples, ast_dup(member));
+      return;
+
+    case TK_NOMINAL:
+      if(is_empty_interface(member, opt))
+        ast_append(ifaces, ast_dup(member));
+      return;
+
+    case TK_ISECTTYPE:
+    {
+      ast_t* tuple = NULL;
+      size_t arity = 0;
+
+      for(ast_t* part = ast_child(member); part != NULL;
+        part = ast_sibling(part))
+      {
+        if(ast_id(part) == TK_TUPLETYPE)
+        {
+          if(tuple == NULL)
+          {
+            tuple = part;
+            arity = ast_childcount(part);
+          } else if(ast_childcount(part) != arity) {
+            return;
+          }
+        } else if(!is_empty_interface(part, opt)) {
+          return;
+        }
+      }
+
+      if(tuple == NULL)
+      {
+        ast_append(ifaces, ast_dup(member));
+        return;
+      }
+
+      // Element j of the result is the intersection of element j of each
+      // tuple part and every interface part.
+      ast_t* result = ast_from(tuple, TK_TUPLETYPE);
+
+      for(size_t j = 0; j < arity; j++)
+      {
+        ast_t* elem = ast_from(tuple, TK_ISECTTYPE);
+
+        for(ast_t* part = ast_child(member); part != NULL;
+          part = ast_sibling(part))
+        {
+          if(ast_id(part) == TK_TUPLETYPE)
+            ast_append(elem, ast_dup(ast_childidx(part, j)));
+          else
+            ast_append(elem, ast_dup(part));
+        }
+
+        ast_append(result, elem);
+      }
+
+      ast_append(tuples, result);
+      return;
+    }
+
+    default: {}
+  }
+}
+
+void trace_holder_split(ast_t* holder, ast_t** tuples, ast_t** ifaces,
+  pass_opt_t* opt)
+{
+  ast_t* members = ast_from(holder, TK_UNIONTYPE);
+  holder_members(holder, members);
+  *tuples = ast_from(holder, TK_UNIONTYPE);
+  *ifaces = ast_from(holder, TK_UNIONTYPE);
+
+  for(ast_t* member = ast_child(members); member != NULL;
+    member = ast_sibling(member))
+    split_member(member, *tuples, *ifaces, opt);
+
+  ast_free_unattached(members);
 }
