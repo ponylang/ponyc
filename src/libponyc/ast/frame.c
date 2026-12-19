@@ -21,6 +21,15 @@ static bool push_frame(typecheck_t* t)
   return true;
 }
 
+static void clear_type_context(typecheck_frame_t* f)
+{
+  f->method_type = NULL;
+  f->ffi_type = NULL;
+  f->local_type = NULL;
+  f->constraint = NULL;
+  f->iftype_constraint = NULL;
+}
+
 bool frame_push(typecheck_t* t, ast_t* ast)
 {
   bool pop = false;
@@ -80,11 +89,7 @@ bool frame_push(typecheck_t* t, ast_t* ast)
 
     case TK_TYPEARGS:
       pop = push_frame(t);
-      t->frame->method_type = NULL;
-      t->frame->ffi_type = NULL;
-      t->frame->local_type = NULL;
-      t->frame->constraint = NULL;
-      t->frame->iftype_constraint = NULL;
+      clear_type_context(t->frame);
       break;
 
     case TK_CASE:
@@ -124,6 +129,21 @@ bool frame_push(typecheck_t* t, ast_t* ast)
           {
             pop = push_frame(t);
             t->frame->constraint = ast;
+          }
+          break;
+        }
+
+        case TK_LAMBDATYPE:
+        case TK_BARELAMBDATYPE:
+        {
+          AST_GET_CHILDREN(parent, apply_cap, apply_name, apply_t_params,
+            params, ret_type, error, interface_cap, ephemeral);
+
+          if((ast_id(ast) != TK_NONE) &&
+            ((apply_t_params == ast) || (params == ast) || (ret_type == ast)))
+          {
+            pop = push_frame(t);
+            clear_type_context(t->frame);
           }
           break;
         }
