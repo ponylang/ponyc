@@ -193,6 +193,37 @@ TEST_F(TraceModeTest, TypeAliasMember)
   ASSERT_EQ(TK_ISO, trace_member_cap(type_of("isect_alias")));
 }
 
+// trace_nullable_target_cap for all 36 pairs of outer and target capability.
+TEST_F(TraceModeTest, NullableTargetCap)
+{
+  const token_id caps[] = {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG};
+
+  // expect[outer][target], in the order of caps.
+  const token_id expect[6][6] = {
+    // iso outer
+    {TK_ISO, TK_ISO, TK_ISO, TK_VAL, TK_VAL, TK_TAG},
+    // trn outer
+    {TK_ISO, TK_TRN, TK_TRN, TK_VAL, TK_VAL, TK_TAG},
+    // ref outer: iso and trn targets give ref
+    {TK_REF, TK_REF, TK_REF, TK_VAL, TK_BOX, TK_TAG},
+    // val outer
+    {TK_VAL, TK_VAL, TK_VAL, TK_VAL, TK_VAL, TK_TAG},
+    // box outer: an iso target gives box, where box->iso is tag
+    {TK_BOX, TK_BOX, TK_BOX, TK_VAL, TK_BOX, TK_TAG},
+    // tag outer
+    {TK_TAG, TK_TAG, TK_TAG, TK_TAG, TK_TAG, TK_TAG},
+  };
+
+  for(size_t o = 0; o < 6; o++)
+  {
+    for(size_t t = 0; t < 6; t++)
+    {
+      EXPECT_EQ(trace_nullable_target_cap(caps[o], caps[t]), expect[o][t])
+        << token_id_desc(caps[o]) << " over " << token_id_desc(caps[t]);
+    }
+  }
+}
+
 // A brute-force check of the mode rule against the type checker. Each holder
 // type is a parameter type, and each run-time
 // type is a class that provides some of the traits T, U and V. For a holder H

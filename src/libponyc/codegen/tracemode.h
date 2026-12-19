@@ -45,6 +45,21 @@ typedef struct trace_caps_t
  */
 token_id trace_isect_cap(const trace_caps_t* parts);
 
+/** The trace mode for a single holder capability: `trace_caps_mode` of a set
+ * holding only `cap`.
+ */
+int trace_cap_mode(token_id cap);
+
+/** The capability with which to trace the target of a non-null
+ * `NullablePointer[A]` whose own capability is `outer` and whose target `A` has
+ * the capability `target`, both after `cap_single`: `tag` for a `tag` `outer`;
+ * `box` for a `box` `outer` over an `iso` `target`; `ref` for a `ref` `outer`
+ * over an `iso` or `trn` `target`; otherwise the ephemeral viewpoint
+ * `outer^->target` without its `^`. For a nested `NullablePointer`, call this
+ * function again with the result as `outer`.
+ */
+token_id trace_nullable_target_cap(token_id outer, token_id target);
+
 /** Whether a part of the intersection type, after unfolding aliases and
  * flattening nested intersections, is a union. `trace_member_cap` doesn't
  * accept such an intersection.
