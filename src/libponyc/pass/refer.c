@@ -18,7 +18,7 @@
 enum lvalue_t {
   NOT_LVALUE, // when the left value is something that cannot be assigned to
   LVALUE, // when the left value is something that can be assigned to
-  ERR_LVALUE // when there is an issue with the left value (undefined, consumed)
+  ERR_LVALUE // when an error is already reported for the left value
 };
 typedef enum lvalue_t lvalue_t;
 
@@ -1738,18 +1738,6 @@ static void error_consumed_but_used(pass_opt_t* opt, ast_t* ast)
   errorframe_report(&frame, opt->check.errors);
 }
 
-static void error_undefined_but_used(pass_opt_t* opt, ast_t* ast)
-{
-  // Prints an error about an lvalue's old value being needed, but undefined
-  errorframe_t frame = NULL;
-  ast_error_frame(&frame, ast,
-    "the left side is undefined but its value is used");
-
-  error_check_used_decl(&frame, ast, opt);
-
-  errorframe_report(&frame, opt->check.errors);
-}
-
 bool refer_try_reassign_restricted(typecheck_t* t)
 {
   return (t->frame->try_expr != NULL) && (t->frame->loop != NULL);
@@ -1771,12 +1759,6 @@ static lvalue_t assign_multi_dot(pass_opt_t* opt, ast_t* ast, bool need_value)
   switch(status)
   {
     case SYM_UNDEFINED:
-      if(need_value)
-      {
-        error_undefined_but_used(opt, ast);
-        return ERR_LVALUE;
-      }
-
       set_multi_dot_status(opt, ast, name, root_def, SYM_DEFINED);
       return LVALUE;
 
@@ -1842,12 +1824,6 @@ static lvalue_t assign_id(pass_opt_t* opt, ast_t* ast, bool let,
   switch(status)
   {
     case SYM_UNDEFINED:
-      if(need_value)
-      {
-        error_undefined_but_used(opt, ast);
-        return ERR_LVALUE;
-      }
-
       if(is_this_field)
         seed_and_set_this_field_status(opt, ast, name, SYM_DEFINED);
       else

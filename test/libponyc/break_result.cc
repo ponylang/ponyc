@@ -493,7 +493,7 @@ TEST_F(BreakResultTest, ShortCircuitUninitializedVarBreakInUsedWhile)
     "    end\n"
     "    None";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
 }
 
 TEST_F(BreakResultTest, ShortCircuitConsumedVarBreakInDiscardedWhile)
@@ -1178,9 +1178,7 @@ TEST_F(BreakResultTest, InvalidBreakOutsideLoop)
     "    var y: U32\n"
     "    break (y = 1)";
 
-  TEST_ERRORS_2(src,
-    "the left side is undefined but its value is used",
-    "must be in a loop");
+  TEST_ERRORS_1(src, "must be in a loop");
 }
 
 TEST_F(BreakResultTest, InvalidBreakInLambdaBodyInsideDiscardedLoop)
@@ -1197,9 +1195,7 @@ TEST_F(BreakResultTest, InvalidBreakInLambdaBodyInsideDiscardedLoop)
     "    end\n"
     "    None";
 
-  TEST_ERRORS_2(src,
-    "the left side is undefined but its value is used",
-    "must be in a loop");
+  TEST_ERRORS_1(src, "must be in a loop");
 }
 
 TEST_F(BreakResultTest, InvalidBreakInBareLambdaBodyInsideDiscardedLoop)
@@ -1216,9 +1212,7 @@ TEST_F(BreakResultTest, InvalidBreakInBareLambdaBodyInsideDiscardedLoop)
     "    end\n"
     "    None";
 
-  TEST_ERRORS_2(src,
-    "the left side is undefined but its value is used",
-    "must be in a loop");
+  TEST_ERRORS_1(src, "must be in a loop");
 }
 
 TEST_F(BreakResultTest, InvalidBreakInLambdaDefaultParamInsideDiscardedLoop)
@@ -1234,9 +1228,7 @@ TEST_F(BreakResultTest, InvalidBreakInLambdaDefaultParamInsideDiscardedLoop)
     "    end\n"
     "    None";
 
-  TEST_ERRORS_2(src,
-    "the left side is undefined but its value is used",
-    "must be in a loop");
+  TEST_ERRORS_1(src, "must be in a loop");
 }
 
 TEST_F(BreakResultTest, InvalidBreakInObjectMethodInsideDiscardedLoop)
@@ -1254,9 +1246,7 @@ TEST_F(BreakResultTest, InvalidBreakInObjectMethodInsideDiscardedLoop)
     "    end\n"
     "    None";
 
-  TEST_ERRORS_2(src,
-    "the left side is undefined but its value is used",
-    "must be in a loop");
+  TEST_ERRORS_1(src, "must be in a loop");
 }
 
 TEST_F(BreakResultTest, InvalidBreakInActorLiteralFieldInsideDiscardedLoop)
@@ -1275,9 +1265,7 @@ TEST_F(BreakResultTest, InvalidBreakInActorLiteralFieldInsideDiscardedLoop)
     "    end\n"
     "    None";
 
-  TEST_ERRORS_2(src,
-    "the left side is undefined but its value is used",
-    "must be in a loop");
+  TEST_ERRORS_1(src, "must be in a loop");
 }
 
 TEST_F(BreakResultTest, BreakTargetLoopPreLoweringBoundaries)
