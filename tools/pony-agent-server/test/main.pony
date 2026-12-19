@@ -62,6 +62,10 @@ actor \nodoc\ Main is TestList
     test(_ReferencesErrorTest)
     test(_OutlineBasicTest)
     test(_OutlineErrorTest)
+    test(_OutlineCapsPartialTest)
+    test(_OutlineFieldKindsTest)
+    test(_OutlineDocTest)
+    test(_OutlineBehaviourTest)
     test(_ReferencesBehaviourTest)
     test(_ReferencesConstructorTest)
     test(_ReferencesLetFieldTest)
@@ -2534,4 +2538,161 @@ class \nodoc\ iso _ReferencesChainTest is UnitTest
       h.assert_true(direct, "expected a direct call hit at line 71")
     | let err: String val =>
       h.fail("references query failed: " + err)
+    end
+
+class \nodoc\ iso _OutlineCapsPartialTest is UnitTest
+  fun name(): String => "outline/caps_partial"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    let fixture = _FixtureHelper.fixture_path(h)
+    match \exhaustive\ OutlineQuery(session, fixture)
+    | let r: OutlineResult val =>
+      var checked: USize = 0
+      for t in r.types.values() do
+        if t.name == "CapMethods" then
+          for m in t.members.values() do
+            if m.name == "read_only" then
+              checked = checked + 1
+              match \exhaustive\ m.cap
+              | let c: String val => h.assert_eq[String val]("box", c)
+              | None => h.fail("read_only has no cap")
+              end
+              h.assert_false(m.partial, "read_only is not partial")
+            elseif m.name == "mutate" then
+              checked = checked + 1
+              match \exhaustive\ m.cap
+              | let c: String val => h.assert_eq[String val]("ref", c)
+              | None => h.fail("mutate has no cap")
+              end
+            elseif m.name == "immutable_op" then
+              checked = checked + 1
+              match \exhaustive\ m.cap
+              | let c: String val => h.assert_eq[String val]("val", c)
+              | None => h.fail("immutable_op has no cap")
+              end
+            elseif m.name == "identity" then
+              checked = checked + 1
+              match \exhaustive\ m.cap
+              | let c: String val => h.assert_eq[String val]("tag", c)
+              | None => h.fail("identity has no cap")
+              end
+            elseif m.name == "partial_lookup" then
+              checked = checked + 1
+              h.assert_true(m.partial, "partial_lookup should be partial")
+            elseif (m.name == "create") or (m.name == "from_value") then
+              h.assert_eq[String val]("new", m.kind)
+            end
+          end
+        end
+      end
+      h.assert_eq[USize](5, checked,
+        "expected to check 5 CapMethods members")
+    | let err: String val =>
+      h.fail("outline query failed: " + err)
+    end
+
+class \nodoc\ iso _OutlineFieldKindsTest is UnitTest
+  fun name(): String => "outline/field_kinds"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    let fixture = _FixtureHelper.fixture_path(h)
+    match \exhaustive\ OutlineQuery(session, fixture)
+    | let r: OutlineResult val =>
+      var checked: USize = 0
+      for t in r.types.values() do
+        if t.name == "Worker" then
+          for m in t.members.values() do
+            if m.name == "_name" then
+              h.assert_eq[String val]("let", m.kind)
+              checked = checked + 1
+            elseif m.name == "_count" then
+              h.assert_eq[String val]("var", m.kind)
+              checked = checked + 1
+            end
+          end
+        elseif t.name == "EmbedHolder" then
+          for m in t.members.values() do
+            if m.name == "_buf" then
+              h.assert_eq[String val]("embed", m.kind)
+              checked = checked + 1
+            end
+          end
+        end
+      end
+      h.assert_eq[USize](3, checked,
+        "expected let/var/embed field kinds")
+    | let err: String val =>
+      h.fail("outline query failed: " + err)
+    end
+
+class \nodoc\ iso _OutlineDocTest is UnitTest
+  fun name(): String => "outline/doc"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    let fixture = _FixtureHelper.fixture_path(h)
+    match \exhaustive\ OutlineQuery(session, fixture)
+    | let r: OutlineResult val =>
+      var checked: USize = 0
+      for t in r.types.values() do
+        if t.name == "DocSample" then
+          h.assert_true(t.has_doc, "DocSample should have has_doc")
+          checked = checked + 1
+        elseif t.name == "Collector" then
+          h.assert_false(t.has_doc, "Collector should not have has_doc")
+          checked = checked + 1
+        end
+      end
+      h.assert_eq[USize](2, checked, "expected both doc probes")
+    | let err: String val =>
+      h.fail("outline query failed: " + err)
+    end
+
+class \nodoc\ iso _OutlineBehaviourTest is UnitTest
+  fun name(): String => "outline/behaviour"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    let fixture = _FixtureHelper.fixture_path(h)
+    match \exhaustive\ OutlineQuery(session, fixture)
+    | let r: OutlineResult val =>
+      var checked: USize = 0
+      for t in r.types.values() do
+        if t.name == "Worker" then
+          for m in t.members.values() do
+            if m.name == "work" then
+              h.assert_eq[String val]("be", m.kind)
+              checked = checked + 1
+            end
+          end
+        elseif t.name == "Collector" then
+          for m in t.members.values() do
+            if m.name == "add" then
+              h.assert_eq[String val]("fun", m.kind)
+              checked = checked + 1
+            end
+          end
+        end
+      end
+      h.assert_eq[USize](2, checked, "expected be and fun members")
+    | let err: String val =>
+      h.fail("outline query failed: " + err)
     end

@@ -284,3 +284,11 @@ actor ChainUser
     let g = _w~work("chain")
     f()
     g()
+
+class DocSample
+  """
+  A type with a docstring, for outline has_doc coverage.
+  """
+  var _x: USize = 0
+
+  fun ref bump() => _x = _x + 1
