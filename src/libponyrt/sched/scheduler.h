@@ -31,6 +31,8 @@ typedef void (*trace_object_fn)(pony_ctx_t* ctx, void* p, pony_type_t* t,
 
 typedef void (*trace_actor_fn)(pony_ctx_t* ctx, pony_actor_t* actor);
 
+typedef void (*trace_walk_fn)(pony_ctx_t* ctx, void* box, pony_trace_fn walk);
+
 typedef enum
 {
   SCHED_BLOCK = 20,
@@ -82,6 +84,9 @@ typedef struct pony_ctx_t
   // cleared with it.
   trace_object_fn trace_routed;
   trace_actor_fn trace_actor;
+  // Runs a walk function over a boxed tuple once per trace for each
+  // (box, walk) pair; set and cleared with trace_object.
+  trace_walk_fn trace_walk;
   // Temporary stack for GC tracing; empty when GC not running
   gcstack_t* stack;
   // Temporary storage for acquiring actors/objects for GC;

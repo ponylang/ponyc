@@ -1579,8 +1579,9 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
     (reject_child != NULL))
     return MATCHTYPE_REJECT;
 
-  // A tag is opaque: the garbage collector doesn't trace a tuple's elements
-  // through it, so they can't be read out of it. This holds even when an
+  // A tag is opaque. The garbage collector keeps a tuple's elements alive
+  // through a tag but traces them as opaque, so their fields aren't safe to
+  // read and the elements can't be read out of the tag. This holds even when an
   // element rejects, because codegen still reads tuple elements to check them.
   // An element without a type descriptor can't match whatever the capability
   // is, so it wins.

@@ -1,5 +1,6 @@
 #include <actor/actor.h>
 #include <gc/frames.h>
+#include <gc/trace.h>
 #include <gc/embedflags.h>
 #include <gc/sections.h>
 #include <mem/heap.h>
@@ -9,6 +10,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <functional>
+#include <string>
 #include <gtest/gtest.h>
 
 #include "test_type.h"
@@ -1356,4 +1358,109 @@ TEST_F(LocalGc, ActiveReceiveDefersPruningUntilTraceCompletes)
   EXPECT_EQ(0u, ponyint_objectmap_size(&actor.gc.local));
   EXPECT_EQ(0u, actor.heap.used);
 }
+}
+
+// A mark inside a behaviour runs a boxed tuple's walk once for each
+// (box, walk) pair, whether the box is in this actor's chunk or another
+// actor's, and whether a plain opaque visit of the box came first.
+namespace
+{
+size_t tuple_walks = 0;
+
+void walk_node(pony_ctx_t* ctx, void* p)
+{
+  tuple_walks++;
+  Node* box = static_cast<Node*>(p);
+  pony_trace(ctx, box->child);
+}
+
+uint32_t node_fields[2];
+}
+
+TEST_F(LocalGc, TupleWalkRunsOncePerMark)
+{
+  _pony_type_t box_type = test_type(sizeof(Node), trace_node, nullptr, 0);
+  box_type.fields = node_fields;
+
+  pony_actor_t other{};
+  other.type = &actor_type;
+  ponyint_heap_init(&other.heap);
+
+  for(bool foreign : {false, true})
+  {
+    for(bool plain_first : {false, true})
+    {
+      SCOPED_TRACE(std::string(foreign ? "foreign box" : "own box") +
+        (plain_first ? ", after a plain opaque visit" : ", first visit"));
+      Node* box;
+
+      if(foreign)
+      {
+        box = static_cast<Node*>(ponyint_heap_alloc(&other, &other.heap,
+          sizeof(Node), TRACK_NO_FINALISERS));
+      } else {
+        box = node();
+      }
+
+      box->type = &box_type;
+      Node* child = node();
+      box->child = child;
+      tuple_walks = 0;
+
+      actor.heap.next_gc = 0;
+      pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+      ASSERT_NE(nullptr, marking);
+      if(plain_first)
+        pony_traceunknown(marking, box, PONY_TRACE_OPAQUE);
+      ponyint_trace_tuple(marking, box, walk_node, PONY_TRACE_OPAQUE);
+      ponyint_trace_tuple(marking, box, walk_node, PONY_TRACE_OPAQUE);
+      ASSERT_TRUE(ponyint_gc_finish(marking));
+      EXPECT_EQ(1u, tuple_walks);
+      (void)child;
+    }
+  }
+
+  ponyint_heap_destroy(&other.heap);
+}
+
+// The walk's trace of a box's element keeps the element alive through a mark
+// inside a behaviour, whether the box is in this actor's chunk or another
+// actor's. Each case starts from an empty heap, so a dead element would be
+// the lowest free slot, which the next allocation takes.
+TEST_F(LocalGc, TupleWalkKeepsTheElement)
+{
+  for(bool foreign : {false, true})
+  {
+    SCOPED_TRACE(foreign ? "foreign box" : "own box");
+    ponyint_heap_destroy(&actor.heap);
+    ponyint_heap_init(&actor.heap);
+
+    _pony_type_t box_type = test_type(sizeof(Node), trace_node, nullptr, 0);
+    box_type.fields = node_fields;
+
+    pony_actor_t other{};
+    other.type = &actor_type;
+    ponyint_heap_init(&other.heap);
+
+    Node* box;
+
+    if(foreign)
+      box = static_cast<Node*>(ponyint_heap_alloc(&other, &other.heap,
+        sizeof(Node), TRACK_NO_FINALISERS));
+    else
+      box = node();
+
+    box->type = &box_type;
+    Node* child = node();
+    box->child = child;
+
+    actor.heap.next_gc = 0;
+    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+    ASSERT_NE(nullptr, marking);
+    ponyint_trace_tuple(marking, box, walk_node, PONY_TRACE_OPAQUE);
+    ASSERT_TRUE(ponyint_gc_finish(marking));
+    EXPECT_NE(child, node());
+
+    ponyint_heap_destroy(&other.heap);
+  }
 }

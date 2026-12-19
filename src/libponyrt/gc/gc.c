@@ -159,6 +159,15 @@ static void recurse(pony_ctx_t* ctx, void* p, void* f)
   }
 }
 
+void ponyint_gc_walktuple(pony_ctx_t* ctx, void* box, pony_trace_fn walk)
+{
+  // The walk is the key's type: a function can't share an address with a
+  // descriptor, so the key differs from every visit of the box itself, and a
+  // visit of the box doesn't stop its walk.
+  if(first_visit(ctx, box, (pony_type_t*)walk))
+    recurse(ctx, box, (void*)walk);
+}
+
 typedef enum
 {
   MARK_HANDLED,

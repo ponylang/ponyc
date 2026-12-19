@@ -5669,3 +5669,54 @@ TEST_F(CodegenOptimisationTest, MergedSendsCallTheHolderTrace)
 
   EXPECT_EQ(calls, 2u);
 }
+
+// A send of a value held through tag makes one call to trace it, so
+// consecutive sends still merge.
+TEST_F(CodegenOptimisationTest, MergedSendsThroughTag)
+{
+  const char* src =
+    "actor Sink\n"
+    "  be take(x: Any tag) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    go((U64(1), U8(2)))\n"
+    "  be go(x: Any tag) =>\n"
+    "    let s = Sink\n"
+    "    s.take(x)\n"
+    "    s.take(x)";
+
+  opt.release = true;
+
+  TEST_COMPILE(src);
+  DO(optimise());
+
+  ASSERT_GT(count_calls_to("pony_send_next"), (size_t)0);
+
+  // go's __send function traces x once more, as the message to go.
+  size_t calls = 0;
+
+  for(auto& fn : *llvm::unwrap(compile->module))
+  {
+    if(fn.isDeclaration() || !fn.getName().contains("Main_tag_go") ||
+      fn.getName().ends_with("__send"))
+      continue;
+
+    for(auto& block : fn)
+    {
+      for(auto& inst : block)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+        if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
+          !call->getCalledFunction()->getName().contains("_TraceTag"))
+          continue;
+
+        calls++;
+        EXPECT_TRUE(call->getCalledFunction()->hasFnAttribute(
+          llvm::Attribute::NoInline));
+      }
+    }
+  }
+
+  EXPECT_EQ(calls, 2u);
+}

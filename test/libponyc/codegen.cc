@@ -7381,3 +7381,142 @@ TEST_F(CodegenTest, TraceHolderInterfaceSendWithTheActorsTypesIsInlined)
   ASSERT_EQ(sent.size(), 1u);
   EXPECT_EQ(holder_calls(compile, dispatch), sent);
 }
+
+// Counts the calls in fn to functions whose name contains part. With callconv
+// set, each of those calls has to use that calling convention.
+static size_t calls_containing(llvm::Function* fn, const char* part,
+  const unsigned* callconv = nullptr)
+{
+  size_t count = 0;
+
+  for(auto& bb : *fn)
+  {
+    for(auto& inst : bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
+        !call->getCalledFunction()->getName().contains(part))
+        continue;
+
+      if(callconv != nullptr)
+        EXPECT_EQ(*callconv, call->getCallingConv()) << fn->getName().str();
+
+      count++;
+    }
+  }
+
+  return count;
+}
+
+// A value held through tag, in a program that has a tuple type, makes one call
+// to TraceTag. The walk is defined once. The runtime calls it, so it has the C
+// convention.
+TEST_F(CodegenTest, TraceTagHolderWalksBoxedTuples)
+{
+  const char* src =
+    "trait T\n"
+    "class Bar is T\n"
+    "actor Recv\n"
+    "  be take(x: Any tag) => None\n"
+    "  be take_trait(x: T tag) => None\n"
+    "  be take_inline(x: ((Any tag, U8) | None)) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let r = Recv\n"
+    "    r.take((U64(1), U8(2)))\n"
+    "    r.take_trait(Bar)\n"
+    "    let inner: (U64 | None) = U64(1)\n"
+    "    r.take_inline(((inner, U8(2)), U8(3)))";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* create = find_defined_function_with_prefix(*module, "Main_tag_create");
+  ASSERT_NE(create, nullptr);
+
+  unsigned pony_callconv = compile->callconv;
+  EXPECT_EQ(calls_containing(create, "_TraceTag", &pony_callconv), 1u);
+
+  // No tuple provides T, so a T tag holder doesn't call TraceTag.
+  bool found_trait = false;
+  bool found_trait_send = false;
+
+  for(auto& fn : *module)
+  {
+    if(fn.isDeclaration() || !fn.getName().starts_with("Recv_tag_take_trait"))
+      continue;
+
+    found_trait = true;
+    EXPECT_EQ(calls_containing(&fn, "_TraceTag"), 0u) << fn.getName().str();
+    // The sender traces the message; the behaviour's body doesn't.
+    if(fn.getName().ends_with("__send"))
+    {
+      found_trait_send = true;
+      EXPECT_EQ(calls_containing(&fn, "pony_traceunknown"), 1u)
+        << fn.getName().str();
+    }
+  }
+
+  EXPECT_TRUE(found_trait);
+  EXPECT_TRUE(found_trait_send);
+
+  // The opaque walk is defined once, in one module, hidden and with the C
+  // convention. Each TraceTag function calls ponyint_trace_tuple once, passing
+  // that walk. Calls to the fields walk use the Pony convention.
+  llvm::Function* walk = nullptr;
+  size_t walks = 0;
+
+  for(auto* m : program_modules(compile))
+  {
+    for(auto& fn : *m)
+    {
+      if(!fn.isDeclaration() && fn.getName().contains("_TupleWalk.opaque"))
+      {
+        walk = &fn;
+        walks++;
+        EXPECT_EQ(fn.getCallingConv(), (unsigned)llvm::CallingConv::C);
+        EXPECT_TRUE(fn.hasHiddenVisibility());
+      }
+    }
+  }
+
+  ASSERT_EQ(walks, 1u);
+  size_t tag_traces = 0;
+  size_t fields_calls = 0;
+
+  for(auto& fn : *module)
+  {
+    if(fn.isDeclaration())
+      continue;
+
+    if(fn.getName().contains("_TraceTag"))
+    {
+      tag_traces++;
+      size_t passes_walk = 0;
+
+      for(auto& bb : fn)
+      {
+        for(auto& inst : bb)
+        {
+          auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+          if((call != nullptr) && (call->getCalledFunction() != nullptr) &&
+            (call->getCalledFunction()->getName() == "ponyint_trace_tuple") &&
+            (call->getArgOperand(2) == walk))
+            passes_walk++;
+        }
+      }
+
+      EXPECT_EQ(passes_walk, 1u) << fn.getName().str();
+    }
+
+    fields_calls += calls_containing(&fn, "_TupleWalkFields.opaque",
+      &pony_callconv);
+  }
+
+  EXPECT_GE(tag_traces, 1u);
+
+  // The walk over a box, and the trace of the inline tuple under take_inline's
+  // Any tag element, both call the fields walk.
+  EXPECT_GE(fields_calls, 2u);
+}

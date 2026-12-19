@@ -520,17 +520,21 @@ LLVMValueRef gendesc_fieldcount(compile_t* c, LLVMValueRef desc)
 
 LLVMValueRef gendesc_fieldinfo(compile_t* c, LLVMValueRef desc, size_t index)
 {
-  LLVMValueRef fields = desc_field(c, desc, DESC_FIELDS);
+  return gendesc_fieldinfo_at(c, gendesc_fieldlist(c, desc),
+    LLVMConstInt(c->i32, index, false));
+}
 
-  LLVMValueRef gep[2];
-  gep[0] = LLVMConstInt(c->i32, 0, false);
-  gep[1] = LLVMConstInt(c->i32, index, false);
+LLVMValueRef gendesc_fieldlist(compile_t* c, LLVMValueRef desc)
+{
+  return desc_field(c, desc, DESC_FIELDS);
+}
 
+LLVMValueRef gendesc_fieldinfo_at(compile_t* c, LLVMValueRef fields,
+  LLVMValueRef index)
+{
   LLVMValueRef field_desc = LLVMBuildInBoundsGEP2(c->builder,
-    LLVMArrayType(c->field_descriptor, 0), fields, gep, 2, "");
-  LLVMValueRef field_info = LLVMBuildLoad2(c->builder, c->field_descriptor,
-    field_desc, "");
-  return field_info;
+    c->field_descriptor, fields, &index, 1, "");
+  return LLVMBuildLoad2(c->builder, c->field_descriptor, field_desc, "");
 }
 
 LLVMValueRef gendesc_fieldptr(compile_t* c, LLVMValueRef ptr,
