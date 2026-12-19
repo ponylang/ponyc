@@ -2067,8 +2067,7 @@ TEST_F(ReferTest, BreakInWhileConditionSkipsLocalUnusedInElse)
     "      \"fallback\"\n"
     "    end";
 
-  // The expr pass reports a local left undefined in its scope.
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, ValueBreakInWhileConditionSkipsLocalAllowsElse)
@@ -2082,7 +2081,7 @@ TEST_F(ReferTest, ValueBreakInWhileConditionSkipsLocalAllowsElse)
     "      s\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, ValueBreakInWhileConditionInitializerAllowsElse)
@@ -2099,7 +2098,7 @@ TEST_F(ReferTest, ValueBreakInWhileConditionInitializerAllowsElse)
     "      s\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, ValueBreakInWhileConditionWithJumpingElseKeepsLocalDefined)
@@ -2113,7 +2112,7 @@ TEST_F(ReferTest, ValueBreakInWhileConditionWithJumpingElseKeepsLocalDefined)
     "      return \"none\"\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest,
@@ -2128,7 +2127,7 @@ TEST_F(ReferTest,
     "      return \"none\"\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, UninitializedWhileConditionVarDefinedBeforeValueBreak)
@@ -2143,7 +2142,7 @@ TEST_F(ReferTest, UninitializedWhileConditionVarDefinedBeforeValueBreak)
     "      return 0\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, UninitializedWhileConditionVarMissingOnOneValueBreakPath)
@@ -2166,7 +2165,7 @@ TEST_F(ReferTest, UninitializedWhileConditionVarMissingOnOneValueBreakPath)
     "Local variable x is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, BreakInWhileConditionAfterLocalAllowsElse)
@@ -2180,7 +2179,7 @@ TEST_F(ReferTest, BreakInWhileConditionAfterLocalAllowsElse)
     "      s\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, OuterVarConsumedInElseIfBranchPropagatesPastIf)
@@ -3980,8 +3979,7 @@ TEST_F(ReferTest, BreakWithValueInWhileBodyKeepsConditionLocal)
     "      \"e\"\n"
     "    end";
 
-  // The expr pass reports a local left undefined in its scope.
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakWithValueInWhileConditionKeepsConditionLocal)
@@ -3995,8 +3993,7 @@ TEST_F(ReferTest, BreakWithValueInWhileConditionKeepsConditionLocal)
     "      \"e\"\n"
     "    end";
 
-  // The expr pass reports a local left undefined in its scope.
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakInRepeatConditionIgnoresConditionLocal)
@@ -4771,7 +4768,7 @@ TEST_F(ReferTest, UninitializedWhileConditionVarFallthroughWithJumpingElse)
     "Local variable x is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, TryElseSeesConsumeBeforeErrorOnBranch)
@@ -7099,7 +7096,7 @@ TEST_F(ReferTest, TupleAssignLhsEarlierFieldCompletesThisForLaterTarget)
     "  new create() =>\n"
     "    (f, this.helper().g) = (U32(1), U32(2))";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, TupleAssignLhsLaterFieldDoesNotCompleteThisForEarlierTarget)
@@ -8000,7 +7997,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeOnlyInIfThenRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeOnlyInIfElseRejected)
@@ -8023,7 +8020,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeOnlyInIfElseRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeInElseIfMissingFirstBranchRejected)
@@ -8048,7 +8045,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeInElseIfMissingFirstBranchRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeInNestedIfPartialRejected)
@@ -8073,7 +8070,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeInNestedIfPartialRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeOnlyInIftypeBranchRejected)
@@ -8096,7 +8093,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeOnlyInIftypeBranchRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeOnlyInMatchCaseRejected)
@@ -8120,7 +8117,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeOnlyInMatchCaseRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeInMatchNoElseRejected)
@@ -8144,7 +8141,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeInMatchNoElseRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeAfterPartialInTryBodyRejected)
@@ -8169,7 +8166,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeAfterPartialInTryBodyRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeBetweenPartialsInTryBodyRejected)
@@ -8195,7 +8192,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeBetweenPartialsInTryBodyRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeOnlyInTryElseRejected)
@@ -8219,7 +8216,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeOnlyInTryElseRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeConditionallyInTryThenRejected)
@@ -8245,7 +8242,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeConditionallyInTryThenRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitIfCondVarAssignConsumeOnlyInThenRejected)
@@ -8267,7 +8264,7 @@ TEST_F(ReferTest, UninitIfCondVarAssignConsumeOnlyInThenRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitWhileCondVarAssignConsumeOnlyInElseRejected)
@@ -8289,7 +8286,7 @@ TEST_F(ReferTest, UninitWhileCondVarAssignConsumeOnlyInElseRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitWhileCondVarAssignConsumeOnlyInCondIfRejected)
@@ -8310,7 +8307,7 @@ TEST_F(ReferTest, UninitWhileCondVarAssignConsumeOnlyInCondIfRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeOnlyInRepeatElseRejected)
@@ -8333,7 +8330,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeOnlyInRepeatElseRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeInFieldInitBranchRejected)
@@ -8350,7 +8347,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeInFieldInitBranchRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeInObjectLiteralFieldInitBranchRejected)
@@ -8370,7 +8367,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeInObjectLiteralFieldInitBranchRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, OuterUninitVarAssignConsumeInObjectLiteralFieldInitBranchRejected)
@@ -8391,7 +8388,7 @@ TEST_F(ReferTest, OuterUninitVarAssignConsumeInObjectLiteralFieldInitBranchRejec
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, ConstructorFieldUndefinedConsumedCapturedInLambdaRejected)
@@ -8723,7 +8720,7 @@ TEST_F(ReferTest, UninitVarAssignedInBothBranchesOneConsumedValid)
     "      k = K\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeInOneBranchReassignedAfterIfValid)
@@ -8741,7 +8738,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeInOneBranchReassignedAfterIfValid)
     "    end\n"
     "    k = K";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, InitIfCondVarConsumedInOneBranchValid)
@@ -8758,7 +8755,7 @@ TEST_F(ReferTest, InitIfCondVarConsumedInOneBranchValid)
     "      None\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, OuterDefinedVarConsumedInOneBranchValid)
@@ -8774,7 +8771,7 @@ TEST_F(ReferTest, OuterDefinedVarConsumedInOneBranchValid)
     "      Sink(consume k)\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeBeforePartialInTryValid)
@@ -8795,7 +8792,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeBeforePartialInTryValid)
     "      None\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeUnconditionallyInTryThenValid)
@@ -8815,7 +8812,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeUnconditionallyInTryThenValid)
     "      Sink(consume k)\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, TryAssignedBeforeFallthroughWithJumpAndPartialConsumeInThenValid)
@@ -8841,7 +8838,7 @@ TEST_F(ReferTest, TryAssignedBeforeFallthroughWithJumpAndPartialConsumeInThenVal
     "      end\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeInWithBodyValid)
@@ -8861,7 +8858,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeInWithBodyValid)
     "      Sink(consume k)\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeAndReturnInWithBodyValid)
@@ -8882,7 +8879,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeAndReturnInWithBodyValid)
     "      if c then return else return end\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, WhileCondVarAssignConsumeBeforeValueBreakValid)
@@ -8899,7 +8896,7 @@ TEST_F(ReferTest, WhileCondVarAssignConsumeBeforeValueBreakValid)
     "      return U8(3)\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, UninitIfCondVarAssignedBothBranchesOneConsumedValid)
@@ -8917,7 +8914,7 @@ TEST_F(ReferTest, UninitIfCondVarAssignedBothBranchesOneConsumedValid)
     "      k = K\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, RepeatContinueUnassignedThroughThenPartialAssignConsumeRejected)
@@ -8973,7 +8970,7 @@ TEST_F(ReferTest, UninitVarSameExprPartialConsumeInWhileTryAllowed)
     "    end\n"
     "    k = K";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, UninitVarSameExprPartialConsumeErrorPathReassignRejected)
@@ -9207,7 +9204,7 @@ TEST_F(ReferTest, WhileMixedValueBreaksKeepUndefinedConsumedRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileValueBreakAndFallthroughKeepUndefinedConsumedRejected)
@@ -9232,7 +9229,7 @@ TEST_F(ReferTest, WhileValueBreakAndFallthroughKeepUndefinedConsumedRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileCondValuelessBreakElseConsumesOuterUninitVarRejected)
@@ -9257,7 +9254,7 @@ TEST_F(ReferTest, WhileCondValuelessBreakElseConsumesOuterUninitVarRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, OuterUninitVarAssignConsumeOnlyInWhileElseRejected)
@@ -9280,7 +9277,7 @@ TEST_F(ReferTest, OuterUninitVarAssignConsumeOnlyInWhileElseRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignConsumeOnlyInIfdefBranchRejected)
@@ -9303,7 +9300,7 @@ TEST_F(ReferTest, UninitVarAssignConsumeOnlyInIfdefBranchRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakRejected)
@@ -9321,7 +9318,7 @@ TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakAssignConsumeRejected)
@@ -9342,7 +9339,7 @@ TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakAssignConsumeRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakPartialElseRejected)
@@ -9361,7 +9358,7 @@ TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakPartialElseRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakBodyJumpsRejected)
@@ -9379,7 +9376,7 @@ TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakBodyJumpsRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileCondUninitVarAfterValuelessBreakRejected)
@@ -9397,7 +9394,7 @@ TEST_F(ReferTest, WhileCondUninitVarAfterValuelessBreakRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest,
@@ -9421,7 +9418,7 @@ TEST_F(ReferTest,
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest,
@@ -9449,7 +9446,7 @@ TEST_F(ReferTest,
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest,
@@ -9472,7 +9469,7 @@ TEST_F(ReferTest,
     "      k\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakAssignedInElseAllowed)
@@ -9487,7 +9484,7 @@ TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakAssignedInElseAllowed)
     "      k\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest,
@@ -9506,7 +9503,7 @@ TEST_F(ReferTest,
     "      Sink(consume k)\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakElseJumpsAllowed)
@@ -9520,7 +9517,7 @@ TEST_F(ReferTest, WhileCondUninitVarBeforeValuelessBreakElseJumpsAllowed)
     "      return 2\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, WhileCondInitializedVarAcrossValuelessBreakAllowed)
@@ -9546,7 +9543,7 @@ TEST_F(ReferTest, WhileCondInitializedVarAcrossValuelessBreakAllowed)
     "      0\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, WhileCondUninitVarBodyValueBreakElseAssignsRejected)
@@ -9565,7 +9562,7 @@ TEST_F(ReferTest, WhileCondUninitVarBodyValueBreakElseAssignsRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest,
@@ -9587,7 +9584,7 @@ TEST_F(ReferTest,
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest,
@@ -9606,7 +9603,7 @@ TEST_F(ReferTest,
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileCondUninitVarBodyValueBreakAssignConsumeElseRejected)
@@ -9629,7 +9626,7 @@ TEST_F(ReferTest, WhileCondUninitVarBodyValueBreakAssignConsumeElseRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileCondUninitVarValueBreakInObjectLiteralFieldInitRejected)
@@ -9653,7 +9650,7 @@ TEST_F(ReferTest, WhileCondUninitVarValueBreakInObjectLiteralFieldInitRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileCondUninitVarValueBreakAssignedAllowed)
@@ -9678,7 +9675,7 @@ TEST_F(ReferTest, WhileCondUninitVarValueBreakAssignedAllowed)
     "      U8(3)\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, WhileCondInitializedVarAcrossValueBreakAllowed)
@@ -9704,7 +9701,7 @@ TEST_F(ReferTest, WhileCondInitializedVarAcrossValueBreakAllowed)
     "      a + b\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, WhileCondUninitVarBeforeCondValueBreakOnlyExitsRejected)
@@ -9722,7 +9719,7 @@ TEST_F(ReferTest, WhileCondUninitVarBeforeCondValueBreakOnlyExitsRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest,
@@ -9744,7 +9741,7 @@ TEST_F(ReferTest,
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileCondUninitVarMixedCondValueBreaksOnlyExitsRejected)
@@ -9762,7 +9759,7 @@ TEST_F(ReferTest, WhileCondUninitVarMixedCondValueBreaksOnlyExitsRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest,
@@ -9790,7 +9787,7 @@ TEST_F(ReferTest,
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileCondInitializedVarAcrossValueBreakOnlyExitsAllowed)
@@ -9816,7 +9813,7 @@ TEST_F(ReferTest, WhileCondInitializedVarAcrossValueBreakOnlyExitsAllowed)
     "      return a + b\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, WhileCondUninitVarAfterCondValueBreakAssignedAllowed)
@@ -9846,7 +9843,7 @@ TEST_F(ReferTest, WhileCondUninitVarAfterCondValueBreakAssignedAllowed)
     "      return s\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest,
@@ -9865,7 +9862,7 @@ TEST_F(ReferTest,
     "Local variable s is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileInnerScopeUninitVarBeforeValueBreakAllowed)
@@ -9888,7 +9885,7 @@ TEST_F(ReferTest, WhileInnerScopeUninitVarBeforeValueBreakAllowed)
     "      3\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, MatchGuardUninitVarAssignedOnlyInBodyRejected)
@@ -9907,7 +9904,7 @@ TEST_F(ReferTest, MatchGuardUninitVarAssignedOnlyInBodyRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, MatchGuardUninitVarAssignedAndConsumedInBodyRejected)
@@ -9930,7 +9927,7 @@ TEST_F(ReferTest, MatchGuardUninitVarAssignedAndConsumedInBodyRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, MatchGuardUninitVarConditionallyAssignedInGuardRejected)
@@ -9949,7 +9946,7 @@ TEST_F(ReferTest, MatchGuardUninitVarConditionallyAssignedInGuardRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest,
@@ -9973,7 +9970,7 @@ TEST_F(ReferTest,
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, MatchGuardUninitVarAssignedInJumpingBodyRejected)
@@ -9993,7 +9990,7 @@ TEST_F(ReferTest, MatchGuardUninitVarAssignedInJumpingBodyRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, MatchGuardOnlyCaseUninitVarAssignedInBodyRejected)
@@ -10012,7 +10009,7 @@ TEST_F(ReferTest, MatchGuardOnlyCaseUninitVarAssignedInBodyRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, MatchGuardSharedBodyUninitVarInFirstCaseRejected)
@@ -10032,7 +10029,7 @@ TEST_F(ReferTest, MatchGuardSharedBodyUninitVarInFirstCaseRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, MatchGuardUninitVarNeverAssignedReportedOnce)
@@ -10051,7 +10048,7 @@ TEST_F(ReferTest, MatchGuardUninitVarNeverAssignedReportedOnce)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, MatchGuardUninitVarInClassFieldInitRejected)
@@ -10071,7 +10068,7 @@ TEST_F(ReferTest, MatchGuardUninitVarInClassFieldInitRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, MatchGuardNestedMatchReentrancyRejected)
@@ -10097,7 +10094,7 @@ TEST_F(ReferTest, MatchGuardNestedMatchReentrancyRejected)
     "Local variable k1 is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, MatchGuardMultipleUnassignedVarsBothReported)
@@ -10118,7 +10115,7 @@ TEST_F(ReferTest, MatchGuardMultipleUnassignedVarsBothReported)
     "is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 
   bool saw_a = false;
   bool saw_b = false;
@@ -10152,7 +10149,7 @@ TEST_F(ReferTest, MatchGuardMultipleVarsOnlyUnassignedReported)
     "Local variable b is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, MatchGuardFieldValuePatternAstReplaceRejected)
@@ -10172,7 +10169,7 @@ TEST_F(ReferTest, MatchGuardFieldValuePatternAstReplaceRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, MatchGuardUninitVarAssignedAndReadInBodySingleError)
@@ -10193,7 +10190,7 @@ TEST_F(ReferTest, MatchGuardUninitVarAssignedAndReadInBodySingleError)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, MatchGuardJumpingGuardErrorNotMasked)
@@ -10329,7 +10326,7 @@ TEST_F(ReferTest, MatchGuardUninitVarAssignedBeforeGuardEndsAllowed)
     "      outer\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, JumpingScopeUninitVarAssignedOnAllPathsCompiles)
@@ -10705,7 +10702,7 @@ TEST_F(ReferTest, JumpingScopeUninitVarAssignedOnAllPathsCompiles)
     "primitive Sink\n"
     "  fun apply(k: K iso) => None";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, AllJumpingWithAndTryPropagationCompiles)
@@ -10749,7 +10746,7 @@ TEST_F(ReferTest, AllJumpingWithAndTryPropagationCompiles)
     "      true\n"
     "    end";
 
-  DO(test_compile(src, "expr"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, JumpingScopeUninitVarPartialCondBothReturnRejected)
@@ -10781,7 +10778,7 @@ TEST_F(ReferTest, JumpingScopeUninitVarPartialCondBothReturnRejected)
     "Local variable z is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, JumpingScopeUninitVarEarlierUnassignedReturnRejected)
@@ -10811,7 +10808,7 @@ TEST_F(ReferTest, JumpingScopeUninitVarEarlierUnassignedReturnRejected)
     "Local variable y is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, JumpingScopeUninitVarTryThenPartialAndEarlyJumpRejected)
@@ -10894,7 +10891,7 @@ TEST_F(ReferTest, JumpingScopeUninitVarTryThenPartialAndEarlyJumpRejected)
     "Local variable k is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, JumpingScopeUninitVarMatchCaseAndGuardRejected)
@@ -10923,7 +10920,7 @@ TEST_F(ReferTest, JumpingScopeUninitVarMatchCaseAndGuardRejected)
     "Local variable g is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, JumpingScopeUninitVarWhileDeadBreakAndElseJumpRejected)
@@ -10971,48 +10968,13 @@ TEST_F(ReferTest, JumpingScopeUninitVarWhileDeadBreakAndElseJumpRejected)
     "Local variable u is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
-TEST_F(ReferTest, JumpingScopeUninitVarEvalOrderAndWhileEdgeCasesRejected)
+TEST_F(ReferTest, JumpingScopeUninitVarWhileEdgeCasesRejected)
 {
   const char* src =
     "class C\n"
-    "  var f: U8 = 0\n"
-    "  fun f1(b: Bool): U8 =>\n"
-    "    if b then return var x: U8 else return 0 end\n"
-    "  fun f2(b: Bool): U8 =>\n"
-    "    while b do\n"
-    "      break var y: U8\n"
-    "    else\n"
-    "      0\n"
-    "    end\n"
-    "  fun ref f3(b: Bool): U8 =>\n"
-    "    (if b then return 0 else this end).f = var z: U8\n"
-    "    z = 1\n"
-    "    if b then return z else return z end\n"
-    "  fun ref f4(b: Bool): U8 =>\n"
-    "    while\n"
-    "      (if b then break 0 else this end).f = var w: U8\n"
-    "      true\n"
-    "    do\n"
-    "      w = 1\n"
-    "      return w\n"
-    "    else\n"
-    "      w = 2\n"
-    "      return w\n"
-    "    end\n"
-    "  fun ref f5(b: Bool): U8 =>\n"
-    "    while\n"
-    "      (if b then break 0 else this end).f = var w2: U8\n"
-    "      b\n"
-    "    do\n"
-    "      w2 = 1\n"
-    "      w2\n"
-    "    else\n"
-    "      w2 = 2\n"
-    "      w2\n"
-    "    end\n"
     "  fun f8(b: Bool): U8 =>\n"
     "    while\n"
     "      if b then break end\n"
@@ -11046,22 +11008,12 @@ TEST_F(ReferTest, JumpingScopeUninitVarEvalOrderAndWhileEdgeCasesRejected)
     "    end";
 
   const char* errs[] = {
-    "can't use a local declaration without an initialiser as a value",
-    "Local variable x is not assigned a value in all code paths",
-    "can't use a local declaration without an initialiser as a value",
-    "Local variable y is not assigned a value in all code paths",
-    "can't use a local declaration without an initialiser as a value",
-    "Local variable z is not assigned a value in all code paths",
-    "can't use a local declaration without an initialiser as a value",
-    "Local variable w is not assigned a value in all code paths",
-    "can't use a local declaration without an initialiser as a value",
-    "Local variable w2 is not assigned a value in all code paths",
     "Local variable v is not assigned a value in all code paths",
     "Local variable s2 is not assigned a value in all code paths",
     "Local variable d is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, JumpingScopeUninitVarIfContinueBreakAndErrorRejected)
@@ -11163,7 +11115,7 @@ TEST_F(ReferTest, JumpingScopeUninitVarIfContinueBreakAndErrorRejected)
     "Local variable h is not assigned a value in all code paths",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, JumpingScopeUninitVarDeadJumpAfterJumpingIfOnlyUnreachable)

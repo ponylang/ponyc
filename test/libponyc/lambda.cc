@@ -1980,7 +1980,7 @@ TEST_F(LambdaTest, ObjectLiteralInitDefinesOuterVar)
     "    let o = object let n: USize = (x = recover C end; 0) end\n"
     "    consume x";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitLocalNotVisibleAfterLiteral)
@@ -3560,7 +3560,7 @@ TEST_F(LambdaTest, LambdaCaptureValueDefinesOuterVar)
     "    let l = {()(a: U8 = (let k: U8 = 0; ov = 5; k)): U8 => a}\n"
     "    ov";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, DontCareCaptureValueLocalNotVisibleAfter)
@@ -3614,7 +3614,7 @@ TEST_F(LambdaTest, ObjectLiteralInitWithLocalDefinesOuterVar)
     "    end\n"
     "    consume x";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitWithLocalConsumesOuter)

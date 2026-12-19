@@ -544,27 +544,6 @@ bool symtab_merge_public(symtab_t* dst, symtab_t* src, strtable_t* strtab)
   return true;
 }
 
-bool symtab_check_all_defined(symtab_t* symtab, errors_t* errors)
-{
-  bool r = true;
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(symtab, &i)) != NULL)
-  {
-    // Ignore entries with a NULL def field, that means it was not declared in
-    // this scope
-    if((sym->def != NULL) && sym_status_is_undefined(sym->status))
-    {
-      ast_error(errors, sym->def,
-        "Local variable %s is not assigned a value in all code paths", sym->name);
-      r = false;
-    }
-  }
-
-  return r;
-}
-
 void symtab_print(symtab_t* symtab)
 {
   size_t i = HASHMAP_BEGIN;

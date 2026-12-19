@@ -1132,12 +1132,6 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
   if(type && (ast_id(type) == TK_UNIONTYPE))
     fold_union(options, &type);
 
-  // Can't use ast here, it might have changed
-  symtab_t* symtab = ast_get_symtab(*astp);
-
-  if(symtab != NULL && !symtab_check_all_defined(symtab, options->check.errors))
-    return AST_ERROR;
-
   return AST_OK;
 }
 

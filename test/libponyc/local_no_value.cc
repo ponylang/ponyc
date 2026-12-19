@@ -95,8 +95,6 @@ TEST_F(LocalNoValueTest, MatchValuePatternRejected)
 
 TEST_F(LocalNoValueTest, MatchGuardRejected)
 {
-  // A failing guard leaves the case with g unassigned, so the
-  // definite-assignment error is also expected.
   const char* src =
     "primitive P\n"
     "  fun f(b: Bool): U8 =>\n"
@@ -108,9 +106,8 @@ TEST_F(LocalNoValueTest, MatchGuardRejected)
     "      0\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "can't use a local declaration without an initialiser as a value",
-    "Local variable g is not assigned a value in all code paths");
+  TEST_ERRORS_1(src,
+    "can't use a local declaration without an initialiser as a value");
 }
 
 
@@ -229,6 +226,35 @@ TEST_F(LocalNoValueTest, InIfdefBranchForAnotherPlatformRejected)
 
   TEST_ERRORS_2(src,
     "can't use a local declaration without an initialiser as a value",
+    "can't use a local declaration without an initialiser as a value");
+}
+
+
+TEST_F(LocalNoValueTest, ReturnValueRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(b: Bool): U8 =>\n"
+    "    if b then return var x: U8 end\n"
+    "    0";
+
+  TEST_ERRORS_1(src,
+    "can't use a local declaration without an initialiser as a value");
+}
+
+
+TEST_F(LocalNoValueTest, BreakValueRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(b: Bool): U8 =>\n"
+    "    while b do\n"
+    "      break var y: U8\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
     "can't use a local declaration without an initialiser as a value");
 }
 

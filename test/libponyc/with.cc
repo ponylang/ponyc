@@ -560,7 +560,7 @@ TEST_F(WithTest, InitialiserDefinitionReachesLaterInitialiser)
     "      None\n"
     "    end";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(WithTest, LaterInitialiserDefinitionDoesNotReachEarlierInitialiser)
