@@ -930,14 +930,54 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
   return reified;
 }
 
+// The type parameter that `def`'s constraint names, or NULL.
+static ast_t* constraint_typeparam_def(ast_t* def)
+{
+  ast_t* constraint = ast_childidx(def, 1);
+
+  if(ast_id(constraint) != TK_TYPEPARAMREF)
+    return NULL;
+
+  return (ast_t*)ast_data(constraint);
+}
+
+// Whether `def` is on a loop of bare type parameter constraints, as in
+// `[A: B, B: A]`. An unconstrained `[A]` has the constraint `A`, a loop of
+// one. Such a loop constrains nothing. A type parameter whose chain only
+// leads into a loop, such as `C` in `[C: B, B: A, A: B]`, isn't on it.
+static bool on_constraint_loop(ast_t* def)
+{
+  ast_t* slow = def;
+  ast_t* fast = def;
+
+  while(true)
+  {
+    for(int i = 0; i < 2; i++)
+    {
+      fast = constraint_typeparam_def(fast);
+
+      if(fast == NULL)
+        return false;
+
+      if(fast == def)
+        return true;
+    }
+
+    slow = constraint_typeparam_def(slow);
+
+    // A loop that doesn't pass through `def`.
+    if(slow == fast)
+      return false;
+  }
+}
+
 static deferred_reification_t* lookup_typeparam(pass_opt_t* opt, ast_t* from,
   ast_t* orig, ast_t* type, const char* name, bool errors, bool allow_private)
 {
   ast_t* def = (ast_t*)ast_data(type);
   ast_t* constraint = ast_childidx(def, 1);
-  ast_t* constraint_def = (ast_t*)ast_data(constraint);
 
-  if(def == constraint_def)
+  if(on_constraint_loop(def))
   {
     if(errors)
     {
