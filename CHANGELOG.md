@@ -382,6 +382,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `pony-dep add` failing on bare config filenames ([PR #8044](https://github.com/ponylang/ponyc/pull/8044))
 - Fix compiler crash when a local declaration without an initialiser is used as a value ([PR #8045](https://github.com/ponylang/ponyc/pull/8045))
 - Reject ephemeral receivers and `fun iso`/`fun trn` methods in `addressof` ([PR #8050](https://github.com/ponylang/ponyc/pull/8050))
+- Reject `^` in a type parameter constraint that comes through a type alias or is written on a lambda type ([PR #8051](https://github.com/ponylang/ponyc/pull/8051))
 
 ### Added
 
