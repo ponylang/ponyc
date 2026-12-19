@@ -19636,21 +19636,6 @@ TEST_F(VerifyTest, ShortCircuitJumpingScopeUninitVarAssignedOnAllPathsCompiles)
     "    else\n"
     "      0\n"
     "    end\n"
-    "  fun f22(b: Bool): U8 =>\n"
-    "    while\n"
-    "      [var x: U8].push(if b and true then break 0 else 1 end)\n"
-    "      true\n"
-    "    do\n"
-    "      x = 1\n"
-    "      return x\n"
-    "    else\n"
-    "      x = 2\n"
-    "      return x\n"
-    "    end\n"
-    "  fun f23(b: Bool): U8 =>\n"
-    "    [var x: U8].push(if b and true then return 0 else 1 end)\n"
-    "    x = 2\n"
-    "    if b then return x else return x end\n"
     "  fun f24(b: Bool): U8 =>\n"
     "    let _ = b and true\n"
     "    var x: U8\n"
@@ -19710,23 +19695,6 @@ TEST_F(VerifyTest, ShortCircuitJumpingScopeUninitVarAssignedOnAllPathsCompiles)
     "    else\n"
     "      None\n"
     "    end\n"
-    "  fun f29(v: Bool, b: Bool): U8 =>\n"
-    "    let _ = b and true\n"
-    "    match v\n"
-    "    | [var p: U8].values().has_next() =>\n"
-    "      if b then p = 1; return p else p = 2; return p end\n"
-    "    else\n"
-    "      0\n"
-    "    end\n"
-    "  fun f30(b: Bool): U8 ? =>\n"
-    "    [var x: Holder ref](0)?.f = if b and true then return 0 else 1 end\n"
-    "    x = Holder\n"
-    "    if b then return x.f else return x.f end\n"
-    "  fun f31(b: Bool): U8 =>\n"
-    "    [var x: U8].push(\n"
-    "      where value = if b and true then return 0 else 1 end)\n"
-    "    x = 2\n"
-    "    if b then return x else return x end\n"
     "  fun f32(b: Bool): U8 =>\n"
     "    while\n"
     "      if b and true then break end\n"
@@ -19738,17 +19706,6 @@ TEST_F(VerifyTest, ShortCircuitJumpingScopeUninitVarAssignedOnAllPathsCompiles)
     "    else\n"
     "      x = 2\n"
     "      return x\n"
-    "    end\n"
-    "  fun f33(b: Bool): U8 =>\n"
-    "    while\n"
-    "      [var x: U8].push(if b and true then break 0 else 1 end)\n"
-    "      b\n"
-    "    do\n"
-    "      x = 1\n"
-    "      x\n"
-    "    else\n"
-    "      x = 2\n"
-    "      x\n"
     "    end\n"
     "  fun f34(b: Bool) =>\n"
     "    let _ = b and true\n"
@@ -19791,23 +19748,6 @@ TEST_F(VerifyTest, ShortCircuitJumpingScopeUninitVarAssignedOnAllPathsCompiles)
     "      x = 4\n"
     "      return x\n"
     "    end\n"
-    "  fun f37(a: Bool, b: Bool): U8 =>\n"
-    "    let g = [var x: U8]~push(if a and b then return 0 else 1 end)\n"
-    "    x = 2\n"
-    "    if a then return x else return x end\n"
-    "  fun f38(a: Bool, b: Bool): U8 =>\n"
-    "    while\n"
-    "      let g = [var x: U8]~push(if a and b then break 0 else 1 end)\n"
-    "      true\n"
-    "    do\n"
-    "      x = 1\n"
-    "      return x\n"
-    "    else\n"
-    "      x = 2\n"
-    "      return x\n"
-    "    end\n"
-    "class Holder\n"
-    "  var f: U8 = 0\n"
     "actor ActorJumping\n"
     "  let f: U8\n"
     "  new create(b: Bool) =>\n"
@@ -20024,7 +19964,7 @@ TEST_F(VerifyTest, ShortCircuitJumpingScopeCaseBodyAndTryElseErrorRejected)
     "Local variable z is not assigned a value in all code paths");
 }
 
-TEST_F(VerifyTest, ShortCircuitJumpingScopeMatchGuardAndPatternRejected)
+TEST_F(VerifyTest, ShortCircuitJumpingScopeMatchGuardRejected)
 {
   const char* src =
     "class C\n"
@@ -20035,35 +19975,16 @@ TEST_F(VerifyTest, ShortCircuitJumpingScopeMatchGuardAndPatternRejected)
     "      return g\n"
     "    else\n"
     "      0\n"
-    "    end\n"
-    "  fun f2(v: Bool, a: Bool): U8 =>\n"
-    "    match v\n"
-    "    | [var p: U8].values().has_next() =>\n"
-    "      let _ = a and (p = 1; true)\n"
-    "      0\n"
-    "    else\n"
-    "      0\n"
-    "    end\n"
-    "  fun f3(v: Bool, a: Bool): U8 =>\n"
-    "    match v\n"
-    "    | [var q: U8].values().has_next() =>\n"
-    "      let _ = a and (q = 1; true)\n"
-    "      return 0\n"
-    "    else\n"
-    "      0\n"
     "    end";
 
-  TEST_ERRORS_3(src,
-    "Local variable g is not assigned a value in all code paths",
-    "Local variable p is not assigned a value in all code paths",
-    "Local variable q is not assigned a value in all code paths");
+  TEST_ERRORS_1(src,
+    "Local variable g is not assigned a value in all code paths");
 }
 
-TEST_F(VerifyTest, ShortCircuitJumpingScopeEvalOrderAndWhileEdgeCasesRejected)
+TEST_F(VerifyTest, ShortCircuitJumpingScopeLoopAndBranchEdgeCasesRejected)
 {
   const char* src =
     "class C\n"
-    "  var f: Bool = false\n"
     "  fun f1(a: Bool, b: Bool): U8 =>\n"
     "    if var x: U8; a then\n"
     "      x = 1\n"
@@ -20104,30 +20025,6 @@ TEST_F(VerifyTest, ShortCircuitJumpingScopeEvalOrderAndWhileEdgeCasesRejected)
     "        break\n"
     "      end\n"
     "    end\n"
-    "  fun f5(b: Bool): Bool =>\n"
-    "    if b then\n"
-    "      return var r: Bool and (r = true; true)\n"
-    "    else\n"
-    "      return false\n"
-    "    end\n"
-    "  fun f6(b: Bool): Bool =>\n"
-    "    while b do\n"
-    "      break var q: Bool and (q = true; true)\n"
-    "    else\n"
-    "      false\n"
-    "    end\n"
-    "  fun f7(b: Bool): Bool =>\n"
-    "    while\n"
-    "      if b then\n"
-    "        break var p: Bool and (p = true; true)\n"
-    "      else\n"
-    "        true\n"
-    "      end\n"
-    "    do\n"
-    "      return false\n"
-    "    else\n"
-    "      return false\n"
-    "    end\n"
     "  fun f8(b: Bool): U8 =>\n"
     "    try\n"
     "      var e: U8\n"
@@ -20141,28 +20038,6 @@ TEST_F(VerifyTest, ShortCircuitJumpingScopeEvalOrderAndWhileEdgeCasesRejected)
     "    else\n"
     "      0\n"
     "    end\n"
-    "  fun ref f9(b: Bool): U8 =>\n"
-    "    (if b then return 0 else this end).f =\n"
-    "      var s: Bool and (s = true; true)\n"
-    "    s = true\n"
-    "    if b then return 1 else return 2 end\n"
-    "  fun ref f10(b: Bool): U8 =>\n"
-    "    while\n"
-    "      (if b then break 0 else this end).f =\n"
-    "        var t: Bool and (t = true; true)\n"
-    "      true\n"
-    "    do\n"
-    "      t = true\n"
-    "      return 1\n"
-    "    else\n"
-    "      t = false\n"
-    "      return 2\n"
-    "    end\n"
-    "  fun f11(a: Bool, b: Bool): U8 ? =>\n"
-    "    let _ = [var u: U8](0)? +\n"
-    "      if b then let _ = a and (u = 1; true); return 0 else 1 end\n"
-    "    u = 2\n"
-    "    if b then return u else return u end\n"
     "  fun f12(a: Bool, b: Bool): U8 =>\n"
     "    while\n"
     "      if b then break end\n"
@@ -20196,30 +20071,6 @@ TEST_F(VerifyTest, ShortCircuitJumpingScopeEvalOrderAndWhileEdgeCasesRejected)
     "      var dead: U8\n"
     "      let _ = a and (dead = 1; true)\n"
     "      return 1\n"
-    "    end\n"
-    "  fun ref f15(b: Bool): U8 =>\n"
-    "    while\n"
-    "      (if b then break 0 else this end).f =\n"
-    "        var t2: Bool and (t2 = true; true)\n"
-    "      b\n"
-    "    do\n"
-    "      t2 = true\n"
-    "      1\n"
-    "    else\n"
-    "      t2 = false\n"
-    "      2\n"
-    "    end\n"
-    "  fun f16(a: Bool, b: Bool): U8 ? =>\n"
-    "    while\n"
-    "      let _ = [var p2: U8](0)? +\n"
-    "        if b then let _ = a and (p2 = 1; true); break 0 else 1 end\n"
-    "      b\n"
-    "    do\n"
-    "      p2 = 1\n"
-    "      p2\n"
-    "    else\n"
-    "      p2 = 2\n"
-    "      p2\n"
     "    end";
 
   const char* errs[] = {
@@ -20227,18 +20078,10 @@ TEST_F(VerifyTest, ShortCircuitJumpingScopeEvalOrderAndWhileEdgeCasesRejected)
     "Local variable y is not assigned a value in all code paths",
     "Local variable c is not assigned a value in all code paths",
     "Local variable d is not assigned a value in all code paths",
-    "Local variable r is not assigned a value in all code paths",
-    "Local variable q is not assigned a value in all code paths",
-    "Local variable p is not assigned a value in all code paths",
     "Local variable e is not assigned a value in all code paths",
-    "Local variable s is not assigned a value in all code paths",
-    "Local variable t is not assigned a value in all code paths",
-    "Local variable u is not assigned a value in all code paths",
     "Local variable v is not assigned a value in all code paths",
     "Local variable s2 is not assigned a value in all code paths",
     "Local variable dead is not assigned a value in all code paths",
-    "Local variable t2 is not assigned a value in all code paths",
-    "Local variable p2 is not assigned a value in all code paths",
     NULL
   };
   DO(test_expected_errors(src, "verify", errs));

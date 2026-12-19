@@ -10582,23 +10582,6 @@ TEST_F(ReferTest, JumpingScopeUninitVarAssignedOnAllPathsCompiles)
     "          0\n"
     "        end\n"
     "    end\n"
-    "  fun f23(b: Bool): U8 =>\n"
-    "    while\n"
-    "      [var x: U8].push(if b then break 0 else 1 end)\n"
-    "      true\n"
-    "    do\n"
-    "      x = 1\n"
-    "      return x\n"
-    "    else\n"
-    "      x = 2\n"
-    "      return x\n"
-    "    end\n"
-    "  fun f24(b: Bool): U8 =>\n"
-    "    var a: U8\n"
-    "    a = 1\n"
-    "    [var x: U8].push(if b then return 0 else 1 end)\n"
-    "    x = 2\n"
-    "    if b then return x else return x end\n"
     "  fun f25(b: Bool): U8 =>\n"
     "    while var x: U8; b do\n"
     "      x = 1\n"
@@ -10647,25 +10630,6 @@ TEST_F(ReferTest, JumpingScopeUninitVarAssignedOnAllPathsCompiles)
     "    else\n"
     "      None\n"
     "    end\n"
-    "  fun f30(v: Bool, b: Bool): U8 =>\n"
-    "    match v\n"
-    "    | [var p: U8].values().has_next() =>\n"
-    "      if b then p = 1; return p else p = 2; return p end\n"
-    "    else\n"
-    "      0\n"
-    "    end\n"
-    "  fun f31(b: Bool): U8 ? =>\n"
-    "    var a: U8\n"
-    "    a = 1\n"
-    "    [var x: Holder ref](0)?.f = if b then return 0 else 1 end\n"
-    "    x = Holder\n"
-    "    if b then return x.f else return x.f end\n"
-    "  fun f32(b: Bool): U8 =>\n"
-    "    var a: U8\n"
-    "    a = 1\n"
-    "    [var x: U8].push(where value = if b then return 0 else 1 end)\n"
-    "    x = 2\n"
-    "    if b then return x else return x end\n"
     "  fun f33(b: Bool): U8 =>\n"
     "    while\n"
     "      if b then break end\n"
@@ -10677,17 +10641,6 @@ TEST_F(ReferTest, JumpingScopeUninitVarAssignedOnAllPathsCompiles)
     "    else\n"
     "      x = 2\n"
     "      return x\n"
-    "    end\n"
-    "  fun f34(b: Bool): U8 =>\n"
-    "    while\n"
-    "      [var x: U8].push(if b then break 0 else 1 end)\n"
-    "      b\n"
-    "    do\n"
-    "      x = 1\n"
-    "      x\n"
-    "    else\n"
-    "      x = 2\n"
-    "      x\n"
     "    end\n"
     "  fun f35(b: Bool) =>\n"
     "    var k: K iso\n"
@@ -10727,23 +10680,6 @@ TEST_F(ReferTest, JumpingScopeUninitVarAssignedOnAllPathsCompiles)
     "      x = 4\n"
     "      return x\n"
     "    end\n"
-    "  fun f38(a: Bool, b: Bool): U8 =>\n"
-    "    let g = [var x: U8]~push(if a and b then return 0 else 1 end)\n"
-    "    x = 2\n"
-    "    if a then return x else return x end\n"
-    "  fun f39(a: Bool, b: Bool): U8 =>\n"
-    "    while\n"
-    "      let g = [var x: U8]~push(if a and b then break 0 else 1 end)\n"
-    "      true\n"
-    "    do\n"
-    "      x = 1\n"
-    "      return x\n"
-    "    else\n"
-    "      x = 2\n"
-    "      return x\n"
-    "    end\n"
-    "class Holder\n"
-    "  var f: U8 = 0\n"
     "actor A\n"
     "  let f: U8\n"
     "  new create(b: Bool) =>\n"
@@ -10980,29 +10916,11 @@ TEST_F(ReferTest, JumpingScopeUninitVarMatchCaseAndGuardRejected)
     "      return g\n"
     "    else\n"
     "      0\n"
-    "    end\n"
-    "  fun f3(v: Bool, b: Bool): U8 =>\n"
-    "    match v\n"
-    "    | [var p: U8].values().has_next() =>\n"
-    "      if b then return 0 end\n"
-    "      p = 1\n"
-    "      return p\n"
-    "    else\n"
-    "      0\n"
-    "    end\n"
-    "  fun f4(v: Bool): U8 =>\n"
-    "    match v\n"
-    "    | [var q: U8].values().has_next() =>\n"
-    "      0\n"
-    "    else\n"
-    "      0\n"
     "    end";
 
   const char* errs[] = {
     "Local variable x is not assigned a value in all code paths",
     "Local variable g is not assigned a value in all code paths",
-    "Local variable p is not assigned a value in all code paths",
-    "Local variable q is not assigned a value in all code paths",
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
@@ -11095,21 +11013,6 @@ TEST_F(ReferTest, JumpingScopeUninitVarEvalOrderAndWhileEdgeCasesRejected)
     "      w2 = 2\n"
     "      w2\n"
     "    end\n"
-    "  fun f6(b: Bool): U8 ? =>\n"
-    "    while\n"
-    "      let _ = [var p: U8](0)? + if b then break 0 else 1 end\n"
-    "      b\n"
-    "    do\n"
-    "      p = 1\n"
-    "      p\n"
-    "    else\n"
-    "      p = 2\n"
-    "      p\n"
-    "    end\n"
-    "  fun f7(b: Bool): U8 ? =>\n"
-    "    let _ = [var u: U8](0)? + if b then return 0 else 1 end\n"
-    "    u = 2\n"
-    "    if b then return u else return u end\n"
     "  fun f8(b: Bool): U8 =>\n"
     "    while\n"
     "      if b then break end\n"
@@ -11143,13 +11046,16 @@ TEST_F(ReferTest, JumpingScopeUninitVarEvalOrderAndWhileEdgeCasesRejected)
     "    end";
 
   const char* errs[] = {
+    "can't use a local declaration without an initialiser as a value",
     "Local variable x is not assigned a value in all code paths",
+    "can't use a local declaration without an initialiser as a value",
     "Local variable y is not assigned a value in all code paths",
+    "can't use a local declaration without an initialiser as a value",
     "Local variable z is not assigned a value in all code paths",
+    "can't use a local declaration without an initialiser as a value",
     "Local variable w is not assigned a value in all code paths",
+    "can't use a local declaration without an initialiser as a value",
     "Local variable w2 is not assigned a value in all code paths",
-    "Local variable p is not assigned a value in all code paths",
-    "Local variable u is not assigned a value in all code paths",
     "Local variable v is not assigned a value in all code paths",
     "Local variable s2 is not assigned a value in all code paths",
     "Local variable d is not assigned a value in all code paths",
