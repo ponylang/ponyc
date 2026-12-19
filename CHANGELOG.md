@@ -376,6 +376,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix cleanup and the `_final` check being skipped for a default argument of a partial application ([PR #8026](https://github.com/ponylang/ponyc/pull/8026))
 - Fix use of freed memory in tuples held as `tag` ([PR #8027](https://github.com/ponylang/ponyc/pull/8027))
 - Fix type parameters constrained by other type parameters ([PR #8018](https://github.com/ponylang/ponyc/pull/8018))
+- Fix a `let` or `embed` field that a constructor could assign twice ([PR #8032](https://github.com/ponylang/ponyc/pull/8032))
 
 ### Added
 
