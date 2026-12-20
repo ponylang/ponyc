@@ -21,6 +21,8 @@ actor \nodoc\ Main is TestList
     test(_TestDirectoryFileOpen)
     test(_TestDirectoryOpen)
     test(_TestDirectoryOpenRelative)
+    test(_TestDirectoryRelPath)
+    test(_TestDirectoryRelativeAtCrossPlatform)
     test(_TestDirectoryRemoveReadOnly)
     test(_TestFileCreate)
     test(_TestFileCreateExistsNotWriteable)
@@ -77,6 +79,7 @@ actor \nodoc\ Main is TestList
     test(_TestPathIsAbs)
     test(_TestPathJoin)
     test(_TestPathRel)
+    test.property(_TestPathRelContained)
     test(_TestPathSplit)
     test(_TestPathNormcase)
     test(_TestPathToOs)
@@ -93,6 +96,7 @@ actor \nodoc\ Main is TestList
       test(_TestDirectoryRemoveNested)
       test(_TestDirectoryRemoveSelf)
       test(_TestDirectoryRemoveTrailingSlashLink)
+      test(_TestDirectorySymlinkDotDotDoesNotEscape)
       test(_TestFileCreateDirNotWriteable)
       test(_TestFileDisposeFlushErrorPreservesErrno)
       // Windows UCRT _lseeki64 triggers the invalid-parameter handler on a
@@ -112,6 +116,10 @@ actor \nodoc\ Main is TestList
       test(_TestFileLinesReadError)
       test(_TestFilePositionAndSizeError)
       test(_TestFileReadError)
+    end
+
+    ifdef linux or bsd then
+      test(_TestDirectoryAtResolvesThroughFd)
     end
 
 primitive \nodoc\ _FileHelper
@@ -385,9 +393,6 @@ class \nodoc\ iso _TestFilePathFromNul is UnitTest
     h.assert_error(
       {()? => FilePath.from(base, "..\x00/etc")? },
       "a NUL byte surviving into the joined path must be rejected")
-    // `Path.clean` deletes the component before a `..`, taking the NUL with it,
-    // so the joined path is NUL-free and within the base. `Directory` passes
-    // this argument to the OS unchanged, where it names `../secret` instead.
     h.assert_error(
       {()? => FilePath.from(base, "../secret\x00/../pony_sandbox/child")? },
       "a NUL byte that cleaning removes must still be rejected")
@@ -514,6 +519,380 @@ class \nodoc\ iso _TestDirectoryOpenRelative is UnitTest
       h.fail("Unhandled error in Directory.open")
     then
       h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestDirectoryRelPath is UnitTest
+  fun name(): String => "files/Directory._rel_path"
+
+  fun apply(h: TestHelper) ? =>
+    let tmp = FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestDirRelPath.")?
+
+    try
+      with dir = Directory(tmp)? do
+        h.assert_eq[String](".", dir._rel_path(tmp)?)
+        h.assert_eq[String]("sub", dir._rel_path(tmp.join("sub")?)?)
+        h.assert_eq[String]("..hidden", dir._rel_path(tmp.join("..hidden")?)?)
+        h.assert_eq[String]("...", dir._rel_path(tmp.join("...")?)?)
+
+        let parent = FilePath(FileAuth(h.env.root), Path.dir(tmp.path))
+        h.assert_error(
+          {() ? => dir._rel_path(parent)? },
+          "_rel_path must reject parent directory (..)")
+
+        let sibling =
+          FilePath(
+            FileAuth(h.env.root),
+            Path.join(Path.dir(tmp.path), "other"))
+        h.assert_error(
+          {() ? => dir._rel_path(sibling)? },
+          "_rel_path must reject sibling path (../other)")
+
+        let other_vol = FilePath(FileAuth(h.env.root), "//host/share/a")
+        h.assert_error(
+          {() ? => dir._rel_path(other_vol)? },
+          "_rel_path must reject path on another volume")
+      end
+
+      let caps = recover val FileCaps .> all() end
+      with dot_dir = Directory(FilePath._create(".", caps))? do
+        h.assert_error(
+          {() ? => dot_dir._rel_path(FilePath._create("/abs", caps))? },
+          "_rel_path must reject a result starting with a separator")
+      end
+    else
+      h.fail("Unhandled error in Directory._rel_path")
+    then
+      h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestDirectoryRelativeAtCrossPlatform is UnitTest
+  fun name(): String => "files/Directory.relative-at"
+
+  fun apply(h: TestHelper) ? =>
+    let tmp = FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestDirRelAt.")?
+
+    try
+      let sub_path = tmp.join("sub")?
+      h.assert_true(sub_path.mkdir())
+      with f = CreateFile(sub_path.join("inside")?) as File do
+        None
+      end
+      with f = CreateFile(tmp.join("regular")?) as File do
+        f.write("hi")
+      end
+
+      with dir = Directory(tmp)? do
+        let self_dir: Directory = dir.open("")?
+        with d = self_dir do
+          let entries = Sort[Array[String], String](d.entries()?)
+          h.assert_array_eq[String](["regular"; "sub"], entries)
+        end
+        h.assert_true(dir.infoat("")?.directory)
+        h.assert_true(dir.mkdir(""))
+        for self_target in [""; "."; tmp.path; "sub/.."].values() do
+          ifdef linux or bsd then
+            h.assert_error(
+              {() ? => dir.open_file(self_target)?.dispose() },
+              "Directory.open_file must not open the directory itself: " +
+                self_target)
+          else
+            let ef: File = dir.open_file(self_target)?
+            with f = ef do
+              h.assert_false(f.valid())
+            end
+          end
+        end
+
+        h.assert_true(dir.mkdir(Path.join(tmp.path, "abs_sub/nested")))
+        h.assert_true(
+          FileInfo(tmp.join("abs_sub")?.join("nested")?)?.directory)
+
+        let abs_dir: Directory = dir.open(Path.join(tmp.path, "sub"))?
+        with d = abs_dir do
+          h.assert_array_eq[String](["inside"], d.entries()?)
+        end
+
+        let abs_created = Path.join(tmp.path, "abs_created.txt")
+        let abs_renamed = Path.join(tmp.path, "abs_renamed.txt")
+        let cf: File = dir.create_file(abs_created)?
+        with f = cf do
+          h.assert_true(f.valid())
+          f.write("created")
+        end
+
+        let of: File = dir.open_file(abs_created)?
+        with f = of do
+          h.assert_true(f.valid())
+          h.assert_eq[String]("created", f.read_string(7))
+        end
+
+        h.assert_true(dir.infoat(abs_created)?.file)
+        h.assert_true(dir.touchat(abs_created))
+        h.assert_true(dir.rename(abs_created, dir, abs_renamed))
+        h.assert_true(tmp.join("abs_renamed.txt")?.exists())
+        h.assert_false(tmp.join("abs_created.txt")?.exists())
+
+        let hf: File = dir.create_file("..hidden")?
+        with f = hf do
+          h.assert_true(f.valid())
+          f.write("dot")
+        end
+        let hof: File = dir.open_file("..hidden")?
+        with f = hof do
+          h.assert_true(f.valid())
+          h.assert_eq[String]("dot", f.read_string(3))
+        end
+        h.assert_true(dir.infoat("..hidden")?.file)
+        h.assert_true(dir.remove("..hidden"))
+        h.assert_false(tmp.join("..hidden")?.exists())
+
+        let lex_dir: Directory = dir.open("sub/nonexistent/..")?
+        with d = lex_dir do
+          h.assert_array_eq[String](["inside"], d.entries()?)
+        end
+
+        let rf: File = dir.open_file("regular/")?
+        with f = rf do
+          h.assert_true(f.valid())
+          h.assert_eq[String]("hi", f.read_string(2))
+        end
+      end
+    else
+      h.fail("Unhandled error in Directory.relative-at")
+    then
+      h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestDirectoryAtResolvesThroughFd is UnitTest
+  """
+  On Linux and BSD, `Directory` `*at` methods must pass directory-relative
+  paths to the `*at` syscalls so resolution goes through `_fd`, even when the
+  caller passes an absolute path inside the directory and the directory has
+  moved while open.
+  """
+  fun name(): String => "files/Directory.at-resolves-through-fd"
+
+  fun apply(h: TestHelper) =>
+    ifdef linux or bsd then
+      try
+        let tmp =
+          FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestDirThroughFd.")?
+        try
+          let dir_a = tmp.join("dir_a")?
+          let dir_b = tmp.join("dir_b")?
+          let dest_a = tmp.join("dest_a")?
+          let dest_b = tmp.join("dest_b")?
+          let src_file = tmp.join("src_file")?
+
+          h.assert_true(dir_a.mkdir())
+          let sub_a = dir_a.join("sub")?
+          h.assert_true(sub_a.mkdir())
+          with f = CreateFile(sub_a.join("marker")?) as File do
+            None
+          end
+          with f = CreateFile(dir_a.join("file.txt")?) as File do
+            f.write("hello")
+          end
+          with f = CreateFile(src_file) as File do
+            f.write("src")
+          end
+          h.assert_true(dest_a.mkdir())
+
+          with dir = Directory(dir_a)?, dest = Directory(dest_a)? do
+            h.assert_true(dir_a.rename(dir_b))
+            h.assert_true(dest_a.rename(dest_b))
+            h.assert_false(dir_a.exists())
+            h.assert_false(dest_a.exists())
+
+            let sub_dir: Directory = dir.open(dir_a.path + "/sub")?
+            with sub = sub_dir do
+              h.assert_array_eq[String](["marker"], sub.entries()?)
+            end
+
+            h.assert_true(dir.mkdir(dir_a.path + "/nested/dir"))
+            h.assert_true(
+              FileInfo(dir_b.join("nested")?.join("dir")?)?.directory)
+
+            let cf: File = dir.create_file(dir_a.path + "/created.txt")?
+            with f = cf do
+              h.assert_true(f.valid())
+              f.write("ok")
+            end
+            h.assert_true(dir_b.join("created.txt")?.exists())
+
+            let of: File = dir.open_file(dir_a.path + "/file.txt")?
+            with f = of do
+              h.assert_true(f.valid())
+              h.assert_eq[String]("hello", f.read_string(5))
+            end
+
+            h.assert_true(dir.infoat(dir_a.path + "/file.txt")?.file)
+
+            let mode: FileMode ref = FileMode .> private()
+            mode.owner_exec = true
+            h.assert_true(dir.chmodat(dir_a.path + "/file.txt", mode))
+            h.assert_true(FileInfo(dir_b.join("file.txt")?)?.mode.owner_exec)
+
+            // POSIX -1 uid/gid leaves ownership unchanged while `chownat`
+            // still resolves the path through `_fd`.
+            h.assert_true(
+              dir.chownat(
+                dir_a.path + "/file.txt",
+                U32.max_value(),
+                U32.max_value()))
+
+            h.assert_true(
+              dir.set_time_at(
+                dir_a.path + "/file.txt",
+                (1_000_000, 0),
+                (1_000_000, 0)))
+            h.assert_eq[I64](
+              1_000_000,
+              FileInfo(dir_b.join("file.txt")?)?.modified_time._1)
+
+            h.assert_true(dir.touchat(dir_a.path + "/file.txt"))
+            h.assert_true(
+              FileInfo(dir_b.join("file.txt")?)?.modified_time._1 > 1_000_000)
+
+            h.assert_true(dir.symlink(src_file, dir_a.path + "/link"))
+            h.assert_true(FileInfo(dir_b.join("link")?)?.symlink)
+
+            h.assert_true(
+              dir.rename(
+                dir_a.path + "/file.txt",
+                dest,
+                dest_a.path + "/moved.txt"))
+            h.assert_true(dest_b.join("moved.txt")?.exists())
+            h.assert_false(dir_b.join("file.txt")?.exists())
+
+            h.assert_true(dir.remove(dir_a.path + "/created.txt"))
+            h.assert_false(dir_b.join("created.txt")?.exists())
+          end
+        else
+          h.fail("Unhandled error in Directory.at-resolves-through-fd")
+        then
+          h.assert_true(tmp.remove())
+        end
+      else
+        h.fail("Failed to create temp dir in Directory.at-resolves-through-fd")
+      end
+    end
+
+class \nodoc\ iso _TestDirectorySymlinkDotDotDoesNotEscape is UnitTest
+  """
+  `Directory` methods clean paths containing `..` after a symlink (such as
+  `a/link/..`) by text before calling the OS, so the OS cannot follow `link`
+  and resolve outside the directory hierarchy.
+  """
+  fun name(): String => "files/Directory.symlink-dotdot-does-not-escape"
+
+  fun apply(h: TestHelper) =>
+    ifdef not windows then
+      try
+        let tmp =
+          FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestDirSymDotDot.")?
+        try
+          let sandbox = tmp.join("sandbox")?
+          let sandbox_a = sandbox.join("a")?
+          let outside = tmp.join("outside")?
+          let canary = tmp.join("canary")?
+
+          h.assert_true(sandbox_a.mkdir())
+          h.assert_true(outside.mkdir())
+          with f = CreateFile(canary) as File do
+            f.write("secret")
+          end
+          let init_mode: FileMode ref = FileMode .> private()
+          init_mode.owner_exec = false
+          h.assert_true(canary.chmod(init_mode))
+          h.assert_true(canary.set_time((1_000_000, 0), (1_000_000, 0)))
+          h.assert_true(outside.symlink(sandbox_a.join("link")?))
+
+          with dir = Directory(sandbox)? do
+            let opened_dir: Directory = dir.open("a/link/..")?
+            with opened = opened_dir do
+              h.assert_array_eq[String](["link"], opened.entries()?)
+            end
+
+            h.assert_eq[U64](
+              FileInfo(sandbox_a)?.inode,
+              dir.infoat("a/link/..")?.inode)
+
+            h.assert_true(dir.infoat("a/link/")?.symlink)
+
+            h.assert_error(
+              {() ? => dir.infoat("a/link/../canary")? },
+              "infoat should not follow symlink before .. outside directory")
+
+            ifdef linux or bsd then
+              h.assert_error(
+                {() ? => dir.open_file("a/link/../canary")?.dispose() },
+                "open_file should not follow symlink before .. outside dir")
+            else
+              let f_iso: File = dir.open_file("a/link/../canary")?
+              with f = f_iso do
+                h.assert_false(f.valid())
+              end
+            end
+
+            let exec_mode: FileMode ref = FileMode .> private()
+            exec_mode.owner_exec = true
+            h.assert_false(dir.chmodat("a/link/../canary", exec_mode))
+            h.assert_false(FileInfo(canary)?.mode.owner_exec)
+
+            h.assert_false(
+              dir.chownat(
+                "a/link/../canary",
+                U32.max_value(),
+                U32.max_value()))
+
+            h.assert_false(
+              dir.set_time_at(
+                "a/link/../canary",
+                (2_000_000, 0),
+                (2_000_000, 0)))
+            h.assert_eq[I64](1_000_000, FileInfo(canary)?.modified_time._1)
+
+            h.assert_false(dir.touchat("a/link/../canary"))
+            h.assert_eq[I64](1_000_000, FileInfo(canary)?.modified_time._1)
+
+            h.assert_false(dir.remove("a/link/../canary"))
+            h.assert_true(canary.exists())
+
+            h.assert_false(dir.rename("a/link/../canary", dir, "a/stolen"))
+            h.assert_true(canary.exists())
+            h.assert_false(sandbox_a.join("stolen")?.exists())
+
+            h.assert_true(dir.mkdir("a/link/../new_dir"))
+            h.assert_true(FileInfo(sandbox_a.join("new_dir")?)?.directory)
+            h.assert_false(tmp.join("new_dir")?.exists())
+
+            let cf: File = dir.create_file("a/link/../new_file")?
+            with f = cf do
+              h.assert_true(f.valid())
+              f.write("in")
+            end
+            h.assert_true(sandbox_a.join("new_file")?.exists())
+            h.assert_false(tmp.join("new_file")?.exists())
+
+            h.assert_true(dir.symlink(canary, "a/link/../new_link"))
+            h.assert_true(FileInfo(sandbox_a.join("new_link")?)?.symlink)
+            h.assert_false(tmp.join("new_link")?.exists())
+
+            h.assert_true(
+              dir.rename("a/link/../new_file", dir, "a/link/../moved_file"))
+            h.assert_true(sandbox_a.join("moved_file")?.exists())
+            h.assert_false(sandbox_a.join("new_file")?.exists())
+            h.assert_false(tmp.join("moved_file")?.exists())
+          end
+        else
+          h.fail("Unhandled error in Directory.symlink-dotdot-does-not-escape")
+        then
+          h.assert_true(tmp.remove())
+        end
+      else
+        h.fail("Failed to create temp dir in symlink-dotdot-does-not-escape")
+      end
     end
 
 class \nodoc\ iso _TestDirectoryOpenPermissionDenied is _NonRootTest
@@ -853,6 +1232,12 @@ class \nodoc\ iso _TestPathRel is UnitTest
     let rv4 = Path.rel("//h/s/", "//h/s/")?
     h.assert_eq[String](
       Path.join("//h/s/", rv4), Path.clean("//h/s/"))
+
+    h.assert_eq[String](Path.rel("//h/s", "//h/s/")?, ".")
+    h.assert_eq[String](Path.rel("//h/s/", "//h/s")?, ".")
+
+    h.assert_eq[String](Path.rel("/", "/a")?, "a")
+    h.assert_eq[String](Path.rel("/", "/")?, ".")
 
     // Non-volume trailing slashes: clean strips them, so the
     // clean(target) contract applies to any path with a trailing slash.
@@ -2589,6 +2974,78 @@ class \nodoc\ iso _TestPathCleanRootedNoDotDot is Property[String]
       end
     end
 
+class \nodoc\ iso _TestPathRelContained is Property[(String, String)]
+  """
+  Whenever `Path.join(base, target)` stays on the same volume and within
+  `base`, `Path.rel(base, Path.join(base, target))` succeeds and returns a
+  non-empty relative path without a leading separator or `..` traversal.
+  """
+  fun name(): String => "files/Path.rel-contained"
+
+  fun gen(): Generator[(String, String)] =>
+    let bases: Array[String val] val =
+      ["/"; "/a/b"; "//host/share"; "//host/share/"; "//host/share/a"]
+    let segments: Array[String val] val =
+      ["a"; "b"; ".."; "."; "..hidden"; "..."]
+    Generator[(String, String)](
+      object is GenObj[(String, String)]
+        fun generate(rnd: Randomness): (String, String) =>
+          let base =
+            try
+              bases(rnd.usize(0, bases.size() - 1))?
+            else
+              "/"
+            end
+          let target =
+            if rnd.bool() then
+              let count = rnd.usize(0, 6)
+              recover val
+                let s = String
+                var i: USize = 0
+                while i < count do
+                  if s.size() > 0 then s.append("/") end
+                  try
+                    s.append(segments(rnd.usize(0, segments.size() - 1))?)
+                  end
+                  i = i + 1
+                end
+                if rnd.bool() then s.append("/") end
+                s
+              end
+            else
+              if rnd.bool() then Path.join(base, "a/b") else base end
+            end
+          (base, target)
+      end)
+
+  fun ref property(sample: (String, String), ph: PropertyHelper) =>
+    (let base, let target) = sample
+    let joined = Path.join(base, target)
+    let contained =
+      (Path.volume(base) == Path.volume(joined)) and
+        joined.at(base, 0) and
+        ((joined.size() == base.size()) or
+          (try Path.is_sep(base(base.size() - 1)?) else false end) or
+          (try Path.is_sep(joined(base.size())?) else false end))
+    if contained then
+      try
+        let rel = Path.rel(base, joined)?
+        ph.assert_true(rel.size() > 0)
+        ph.assert_false(Path.is_sep(rel(0)?))
+        ph.assert_ne[String]("..", rel)
+        ph.assert_false(rel.at("../"))
+        if (base == joined) and (base == Path.volume(base)) then
+          ph.assert_eq[String](".", rel)
+        else
+          ph.assert_eq[String](joined, Path.join(base, rel))
+        end
+      else
+        ph.fail(
+          "Path.rel failed for contained pair: base=" + base +
+            " target=" + target + " joined=" + joined)
+      end
+    end
+
 primitive \nodoc\ _RemoveHelper
   fun present(fp: FilePath): Bool =>
     """
@@ -2737,7 +3194,11 @@ class \nodoc\ iso _TestDirectoryRemoveSelf is UnitTest
     let top = FilePath.mkdtemp(FileAuth(h.env.root), "tmp-remove-self")?
     try
       let kept = _RemoveHelper.write(top, "kept")?
-      h.assert_false(Directory(top)?.remove("."))
+      with dir = Directory(top)? do
+        h.assert_false(dir.remove("."))
+        h.assert_false(dir.remove(""))
+        h.assert_false(dir.remove(top.path))
+      end
       h.assert_true(kept.exists())
     then
       top.remove()

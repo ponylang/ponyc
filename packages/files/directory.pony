@@ -62,6 +62,12 @@ class Directory
   The directory-relative functions (open, etc) use the *at interface on Linux
   and the BSDs, and `remove` uses it on every POSIX platform. On FreeBSD, this
   allows the directory-relative functions to take advantage of Capsicum.
+
+  Methods that take a `String` path argument validate and clean it by text on
+  the same terms as `FilePath.from` before calling the operating system. They
+  strip trailing slashes, resolve `..` against the preceding path component
+  without following symlinks or checking intermediate components on disk, and
+  reject paths outside this directory hierarchy.
   """
   let path: FilePath
     """
@@ -217,10 +223,11 @@ class Directory
     let path' = FilePath.from(path, target, path.caps)?
 
     ifdef linux or bsd then
+      let rel = _rel_path(path')?
       let fd' =
         @openat(
           _fd,
-          target.cstring(),
+          rel.cstring(),
           @ponyint_o_rdonly() or
             @ponyint_o_directory() or
             @ponyint_o_cloexec())
@@ -246,22 +253,23 @@ class Directory
       let path' = FilePath.from(path, target, path.caps)?
 
       ifdef linux or bsd then
+        let rel = _rel_path(path')?
         var offset: ISize = 0
 
         repeat
           let element =
             try
-              offset = target.find(Path.sep(), offset)? + 1
-              target.substring(0, offset - 1)
+              offset = rel.find(Path.sep(), offset)? + 1
+              rel.substring(0, offset - 1)
             else
               offset = -1
-              target
+              rel
             end
 
           @mkdirat(_fd, element.cstring(), U32(0x1FF))
         until offset < 0 end
 
-        FileInfo(path')?.directory
+        FileInfo._relative(_fd, path', rel)?.directory
       else
         path'.mkdir()
       end
@@ -286,10 +294,11 @@ class Directory
     let path' = FilePath.from(path, target, path.caps)?
 
     ifdef linux or bsd then
+      let rel = _rel_path(path')?
       let fd' =
         @openat(
           _fd,
-          target.cstring(),
+          rel.cstring(),
           @ponyint_o_rdwr() or
             @ponyint_o_creat() or
             @ponyint_o_cloexec(),
@@ -301,7 +310,8 @@ class Directory
 
   fun open_file(target: String): File iso^ ? =>
     """
-    Open for read only, failing if it doesn't exist.
+    Open for read only, failing if it doesn't exist. On Linux and the BSDs,
+    raises an error if `target` names this directory itself.
     """
     if
       not path.caps(FileRead) or
@@ -313,10 +323,16 @@ class Directory
     let path' = FilePath.from(path, target, path.caps - FileWrite)?
 
     ifdef linux or bsd then
+      let rel = _rel_path(path')?
+      // On POSIX, O_RDONLY opens directories; reject "." so open_file("") does
+      // not return a File backed by this directory's descriptor.
+      if rel == "." then
+        error
+      end
       let fd' =
         @openat(
           _fd,
-          target.cstring(),
+          rel.cstring(),
           @ponyint_o_rdonly() or @ponyint_o_cloexec(),
           I32(0x1B6))
       recover File._descriptor(fd', path')? end
@@ -371,7 +387,8 @@ class Directory
     let path' = FilePath.from(path, target, path.caps)?
 
     ifdef linux or bsd then
-      FileInfo._relative(_fd, path', target)?
+      let rel = _rel_path(path')?
+      FileInfo._relative(_fd, path', rel)?
     else
       FileInfo(path')?
     end
@@ -392,7 +409,8 @@ class Directory
       let path' = FilePath.from(path, target, path.caps)?
 
       ifdef linux or bsd then
-        0 == @fchmodat(_fd, target.cstring(), mode.u32(), I32(0))
+        let rel = _rel_path(path')?
+        0 == @fchmodat(_fd, rel.cstring(), mode.u32(), I32(0))
       else
         path'.chmod(mode)
       end
@@ -416,7 +434,8 @@ class Directory
       let path' = FilePath.from(path, target, path.caps)?
 
       ifdef linux or bsd then
-        0 == @fchownat(_fd, target.cstring(), uid, gid, I32(0))
+        let rel = _rel_path(path')?
+        0 == @fchownat(_fd, rel.cstring(), uid, gid, I32(0))
       else
         path'.chown(uid, gid)
       end
@@ -453,9 +472,10 @@ class Directory
       let path' = FilePath.from(path, target, path.caps)?
 
       ifdef linux or bsd then
+        let rel = _rel_path(path')?
         0 == @ponyint_utimensat(
           _fd,
-          target.cstring(),
+          rel.cstring(),
           atime._1,
           atime._2 / 1000,
           mtime._1,
@@ -486,7 +506,8 @@ class Directory
       let path' = FilePath.from(path, link_name, path.caps)?
 
       ifdef linux or bsd then
-        0 == @symlinkat(source.path.cstring(), _fd, link_name.cstring())
+        let rel = _rel_path(path')?
+        0 == @symlinkat(source.path.cstring(), _fd, rel.cstring())
       else
         source.symlink(path')
       end
@@ -523,9 +544,9 @@ class Directory
       ifdef posix then
         // Use the cleaned path, not target: a trailing "/" or "/." would make
         // the open follow a symlink at the last component.
-        let name = Path.rel(path.path, path'.path)?
+        let name = _rel_path(path')?
 
-        if (name.size() == 0) or (name == ".") then
+        if name == "." then
           return false
         end
 
@@ -558,13 +579,31 @@ class Directory
       let path'' = FilePath.from(to.path, target, to.path.caps)?
 
       ifdef linux or bsd then
-        0 == @renameat(_fd, source.cstring(), to._fd, target.cstring())
+        let rel_source = _rel_path(path')?
+        let rel_target = to._rel_path(path'')?
+        0 == @renameat(_fd, rel_source.cstring(), to._fd, rel_target.cstring())
       else
         path'.rename(path'')
       end
     else
       false
     end
+
+  fun _rel_path(path': FilePath): String ? =>
+    """
+    Returns `path'` relative to `path` for `*at` syscalls on `_fd`. Raises an
+    error if no relative path exists, or if the result is empty, starts with a
+    separator, or begins with a `..` component, so the syscall cannot bypass or
+    escape `_fd`.
+    """
+    let rel = Path.rel(path.path, path'.path)?
+    if rel.size() == 0 then
+      error
+    end
+    if Path.is_sep(rel(0)?) or (rel == "..") or rel.at("../") then
+      error
+    end
+    rel
 
   fun ref dispose() =>
     """
