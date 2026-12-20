@@ -777,6 +777,168 @@ static unsigned int count_isect_non_sendable_leaves(ast_t* type,
   return result;
 }
 
+// 2 if a value of `type` can be a tuple, which can hold two potentially
+// non-sendable leaves such as (String ref, String ref); otherwise 1.
+static unsigned int whole_bound_non_sendable_leaves(ast_t* type,
+  const type_visit_t* visited, pass_opt_t* opt)
+{
+  return type_can_be_tuple(type, visited, opt) ? 2 : 1;
+}
+
+// The largest number of potentially non-sendable leaves, saturating at 2, of
+// a type argument that fits `bound`, a declared type parameter constraint.
+//
+// A type argument fits a nominal bound only with one of the bound's own
+// capabilities, so a bound whose capabilities are all sendable admits no
+// potentially non-sendable leaf. A tuple fits a nominal bound only if the
+// bound is an empty interface, so any other non-sendable nominal bound admits
+// at most one such leaf. (Any val | NonTuple ref) admits a val, a tuple of
+// vals, or one NonTuple ref. A `!` or `^` on a type parameter, on a
+// constraint member, or in a type argument keeps a sendable capability
+// sendable and a non-sendable one non-sendable, and never makes a type a
+// tuple.
+//
+// This assumes an intersection type argument has one capability, which the
+// compiler doesn't enforce everywhere (#6895, #7705).
+static unsigned int bound_non_sendable_leaves(ast_t* bound,
+  const type_visit_t* visited, pass_opt_t* opt)
+{
+  switch(ast_id(bound))
+  {
+    case TK_NOMINAL:
+    {
+      if(!cap_series_empty(bound))
+        break;
+
+      token_id members[6];
+      int n = cap_set_members(type_cap(bound), members);
+
+      if(n == 0)
+        break;
+
+      bool all_sendable = true;
+
+      for(int i = 0; i < n; i++)
+      {
+        if(!cap_sendable(members[i]))
+          all_sendable = false;
+      }
+
+      if(all_sendable)
+        return 0;
+
+      // An interface whose methods all depend on a guard can be empty for
+      // some type arguments, and a tuple fits an empty interface.
+      top_type_status_t top = is_top_type_emptiness(bound, true, opt);
+
+      // is_top_type records an indeterminate guard for the subtype cache.
+      if(top == TOP_TYPE_INDET)
+        is_top_type(bound, true, opt);
+
+      return (top == TOP_TYPE_NO) ? 1 : 2;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      // Each value of a type argument that fits a union fits one member.
+      unsigned int most = 0;
+
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+      {
+        unsigned int c = bound_non_sendable_leaves(child, visited, opt);
+
+        if(c > most)
+          most = c;
+      }
+
+      return most;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      if(type_contains_tuple(bound))
+        break;
+
+      // A type argument fits an intersection when it fits every member.
+      unsigned int least = 2;
+
+      for(ast_t* child = ast_child(bound); child != NULL;
+        child = ast_sibling(child))
+      {
+        unsigned int c = bound_non_sendable_leaves(child, visited, opt);
+
+        if(c < least)
+          least = c;
+      }
+
+      return least;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      if(!cap_series_empty(bound))
+        break;
+
+      ast_t* root = typeparam_root((ast_t*)ast_data(bound));
+      ast_t* constraint = ast_childidx(root, 1);
+
+      if((ast_id(constraint) == TK_NONE) ||
+        type_visit_contains_node(visited, root))
+        break;
+
+      type_visit_t next = { root, visited };
+      return bound_non_sendable_leaves(constraint, &next, opt);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      if(type_visit_contains_alias(visited, bound))
+        break;
+
+      ast_t* unfolded = typealias_unfold(bound);
+
+      if(unfolded == NULL)
+        break;
+
+      type_visit_t next = { bound, visited };
+      unsigned int c = bound_non_sendable_leaves(unfolded, &next, opt);
+      ast_free_unattached(unfolded);
+      return c;
+    }
+
+    default: {}
+  }
+
+  return whole_bound_non_sendable_leaves(bound, visited, opt);
+}
+
+// The largest number of potentially non-sendable leaves, saturating at 2, of
+// a value of a type parameter that isn't sendable.
+static unsigned int count_typeparam_non_sendable_leaves(ast_t* type,
+  pass_opt_t* opt)
+{
+  // The count from the whole constraint in scope, including iftype
+  // narrowings of it.
+  unsigned int whole = whole_bound_non_sendable_leaves(type, NULL, opt);
+
+  ast_t* root = typeparam_root((ast_t*)ast_data(type));
+  ast_t* constraint = ast_childidx(root, 1);
+
+  // A recorded capability change can give the value a capability that isn't
+  // one its type argument has.
+  if((ast_id(constraint) == TK_NONE) || !cap_series_empty(type))
+    return whole;
+
+  // The count from the declared constraint, member by member. A narrowing
+  // only takes type arguments away, so this count holds under every
+  // narrowing, including one on A! or A^. Both counts are upper bounds, so
+  // the lower one is too.
+  type_visit_t visit = { root, NULL };
+  unsigned int declared = bound_non_sendable_leaves(constraint, &visit, opt);
+  return (declared < whole) ? declared : whole;
+}
+
 // Count the maximum simultaneous potentially non-sendable leaf positions in
 // `type` across all nesting depths, saturating at 2.
 static unsigned int count_non_sendable_leaves_impl(ast_t* type,
@@ -877,10 +1039,7 @@ static unsigned int count_non_sendable_leaves_impl(ast_t* type,
       if(sendable(type, opt))
         return 0;
 
-      // A non-sendable type parameter whose constraint allows tuple
-      // instantiations can instantiate to a tuple with multiple non-sendable
-      // leaves (such as `(String ref, String ref)`).
-      return type_can_be_tuple(type, NULL, opt) ? 2 : 1;
+      return count_typeparam_non_sendable_leaves(type, opt);
     }
 
     case TK_ARROW:

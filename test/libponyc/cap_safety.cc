@@ -4999,6 +4999,314 @@ TEST_F(CapSafetyTest, EphemeralGenericBoxTupleReifyArrowRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
+TEST_F(CapSafetyTest, EphemeralTypeParamUnionBoundCountsEachMemberValid)
+{
+  // A tuple fits Any val only with val elements, and NonTuple ref admits no
+  // tuple, so A holds at most one ref, and the read keeps its iso^ or trn^. The
+  // functions return A, and a val isn't a subcap of ref, so each body
+  // compiles only if the read keeps its iso^ or trn^. In isect_bound the
+  // intersection takes the least count of its members.
+  const char* src =
+    "trait NonTuple\n"
+    "  fun tag marker()\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "interface Named\n"
+    "  fun name(): U8\n"
+    "type Bound is (Any val | NonTuple ref)\n"
+    "primitive P\n"
+    "  fun through_iso[A: (Any val | NonTuple ref)](h: Cell[A] iso): A =>\n"
+    "    (consume h).item\n"
+    "  fun through_trn[A: (Any val | NonTuple ref)](h: Cell[A] trn): A =>\n"
+    "    (consume h).item\n"
+    "  fun alias_bound[A: Bound](h: Cell[A] iso): A =>\n"
+    "    (consume h).item\n"
+    "  fun param_bound[B: (Any val | NonTuple ref), A: B](h: Cell[A] iso): A\n"
+    "  =>\n"
+    "    (consume h).item\n"
+    "  fun nested_param[B: (Any val | NonTuple ref), A: (B | NonTuple ref)](\n"
+    "    h: Cell[A] iso): A\n"
+    "  =>\n"
+    "    (consume h).item\n"
+    "  fun isect_bound[A: ((Any val | NonTuple ref) & Any #read)](\n"
+    "    h: Cell[A] iso): A\n"
+    "  =>\n"
+    "    (consume h).item\n"
+    "  fun interface_member[A: (Any val | Named ref)](h: Cell[A] iso): A\n"
+    "  =>\n"
+    "    (consume h).item\n"
+    "  fun share_member[A: (Any #share | NonTuple ref)](h: Cell[A] iso): A =>\n"
+    "    (consume h).item";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, EphemeralTypeParamUnionBoundOneInTupleValid)
+{
+  const char* src =
+    "trait NonTuple\n"
+    "  fun tag marker()\n"
+    "class Pair[A]\n"
+    "  var pair: (A, U8)\n"
+    "  new create(a: A) => pair = (consume a, 0)\n"
+    "primitive P\n"
+    "  fun f[A: (Any val | NonTuple ref)](h: Pair[A] iso): (A, U8) =>\n"
+    "    (consume h).pair\n"
+    "  fun g[A: (Any val | NonTuple ref)](h: Pair[A] trn): (A, U8) =>\n"
+    "    (consume h).pair";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, EphemeralTypeParamNarrowedToNonTupleValid)
+{
+  // The narrowing to NonTuple ref admits no tuple, and the count takes it into
+  // account, as it did before the count looked at each member.
+  const char* src =
+    "trait NonTuple\n"
+    "  fun tag marker()\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "primitive P\n"
+    "  fun narrowed[A: Any ref](h: Cell[A] iso): (A | None) =>\n"
+    "    iftype A <: NonTuple ref then (consume h).item else None end\n"
+    "  fun narrowed_unconstrained[A](h: Cell[A] iso): (A | None) =>\n"
+    "    iftype A <: NonTuple ref then (consume h).item else None end\n"
+    "  fun isect_non_top[A: (Any ref & NonTuple ref)](h: Cell[A] iso): A =>\n"
+    "    (consume h).item";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, EphemeralTypeParamUnionBoundReadBoundWithTypeValid)
+{
+  // A local with a written type takes the iso^ read.
+  const char* src =
+    "trait NonTuple\n"
+    "  fun tag marker()\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "primitive P\n"
+    "  fun as_val[A: (Any val | NonTuple ref)](h: Cell[A] iso): val->A =>\n"
+    "    let x: val->A = (consume h).item\n"
+    "    x\n"
+    "  fun as_a[A: (Any val | NonTuple ref)](h: Cell[A] iso): A =>\n"
+    "    let x: A = (consume h).item\n"
+    "    consume x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, EphemeralTypeParamUnionBoundReadBoundWithoutTypeRejected)
+{
+  // The read can be an iso^, and a local without a written type can't hold a
+  // viewpoint that can be iso^ over a type that can be mutable.
+  const char* src =
+    "trait NonTuple\n"
+    "  fun tag marker()\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "primitive P\n"
+    "  fun f[A: (Any val | NonTuple ref)](h: Cell[A] iso): val->A =>\n"
+    "    let x = (consume h).item\n"
+    "    x";
+
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, EphemeralTypeParamUnionBoundWithMutableTupleMemberRejected)
+{
+  // Any ref and Any #read admit a tuple of two refs, directly, through an
+  // alias, a type parameter, an intersection or an iftype narrowing, and so
+  // does a type parameter with no constraint.
+  const char* src =
+    "trait NonTuple\n"
+    "  fun tag marker()\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "type Bad is (Any ref | NonTuple ref)\n"
+    "primitive P\n"
+    "  fun any_ref[A: (Any ref | NonTuple ref)](h: Cell[A] iso): A =>\n"
+    "    (consume h).item\n"
+    "  fun any_read[A: (Any #read | NonTuple ref)](h: Cell[A] iso): A =>\n"
+    "    (consume h).item\n"
+    "  fun through_trn[A: (Any ref | NonTuple ref)](h: Cell[A] trn): A =>\n"
+    "    (consume h).item\n"
+    "  fun alias_bound[A: Bad](h: Cell[A] iso): A =>\n"
+    "    (consume h).item\n"
+    "  fun param_bound[B: (Any ref | NonTuple ref), A: B](h: Cell[A] iso): A\n"
+    "  =>\n"
+    "    (consume h).item\n"
+    "  fun nested_param[B: (Any ref | NonTuple ref), A: (B | NonTuple ref)](\n"
+    "    h: Cell[A] iso): A\n"
+    "  =>\n"
+    "    (consume h).item\n"
+    "  fun isect_bound[A: ((Any ref | NonTuple ref) & Any #read)](\n"
+    "    h: Cell[A] iso): A\n"
+    "  =>\n"
+    "    (consume h).item\n"
+    "  fun narrowed[A: Any #read](h: Cell[A] iso): (A | None) =>\n"
+    "    iftype A <: (Any ref | NonTuple ref) then\n"
+    "      (consume h).item\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "  fun unconstrained[A](h: Cell[A] iso): A =>\n"
+    "    (consume h).item\n"
+    "  fun dep_unconstrained[B, A: (B | NonTuple ref)](h: Cell[A] iso): A =>\n"
+    "    (consume h).item";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, EphemeralTypeParamUnionBoundTwoInTupleRejected)
+{
+  // Each A can be one ref, so the tuple can hold two.
+  const char* src =
+    "trait NonTuple\n"
+    "  fun tag marker()\n"
+    "class Pair[A]\n"
+    "  var pair: (A, A)\n"
+    "  new create(a: A, b: A) => pair = (consume a, consume b)\n"
+    "primitive P\n"
+    "  fun f[A: (Any val | NonTuple ref)](h: Pair[A] iso): (A, A) =>\n"
+    "    (consume h).pair\n"
+    "  fun g[A: (Any val | NonTuple ref)](h: Pair[A] trn): (A, A) =>\n"
+    "    (consume h).pair";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, EphemeralTypeParamBoundThroughAliasedParamRejected)
+{
+  // Y is Z!, so a Z that is a Q trn makes Y a Q box: one potentially
+  // non-sendable leaf beside the Q ref.
+  const char* src =
+    "class Q\n"
+    "class B\n"
+    "class Pair[Y: Any #read]\n"
+    "  var pair: (Y, Q ref)\n"
+    "  new create(y: Y, a: Q ref) => pair = (y, a)\n"
+    "primitive P\n"
+    "  fun chain[Z: (Q trn | B val), Y: Z!](h: Pair[Y] iso): (Y, Q iso^) =>\n"
+    "    (consume h).pair\n"
+    "  fun top[Z: (Any trn | B val), Y: Z!](h: Pair[Y] iso): (Y, Q iso^) =>\n"
+    "    (consume h).pair\n"
+    "  fun nested[Z: Q trn, Y: (Z! | B val)](h: Pair[Y] iso): (Y, Q iso^) =>\n"
+    "    (consume h).pair";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, EphemeralTypeParamNarrowedThroughAliasedSubjectRejected)
+{
+  // The narrowing is on A!, so Any box admits an A that is a tuple of two
+  // trns, also under a later narrowing on A itself.
+  const char* src =
+    "trait NonTuple\n"
+    "  fun tag marker()\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "primitive P\n"
+    "  fun f[A: Any trn](h: Cell[A] iso): (A | None) =>\n"
+    "    iftype A! <: (Any box | NonTuple trn) then\n"
+    "      (consume h).item\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "  fun nested[A: Any trn](h: Cell[A] iso): (A | None) =>\n"
+    "    iftype A! <: (Any box | NonTuple trn) then\n"
+    "      iftype A <: Any trn then (consume h).item else None end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "  fun guarded[A: Any trn](h: Cell[A] iso): (A | None) => None\n"
+    "  fun guarded[A: Any trn](h: Cell[A] iso): (A | None)\n"
+    "    iftype A! <: (Any box | NonTuple trn)\n"
+    "  =>\n"
+    "    iftype A <: Any trn then (consume h).item else None end";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, EphemeralTypeParamGuardedInterfaceBoundRejected)
+{
+  // IG[String] has no methods, so a tuple of two refs fits IG[B] ref.
+  const char* src =
+    "interface val IG[X: Any val]\n"
+    "  fun only_u8(): U8 iftype X <: U8\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "primitive P\n"
+    "  fun f[B: Any val, A: (Any val | IG[B] ref)](h: Cell[A] iso): A =>\n"
+    "    (consume h).item";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, EphemeralTypeParamUnionBoundTypeArguments)
+{
+  // An ephemeral read counts at most one potentially non-sendable leaf for
+  // A: (Any val | NonTuple ref) because a type argument that isn't an
+  // intersection fits it only as a tuple of vals or as one NonTuple ref.
+  const char* src =
+    "trait NonTuple\n"
+    "  fun tag marker()\n"
+    "class N is NonTuple\n"
+    "  fun tag marker() => None\n"
+    "primitive P\n"
+    "  fun id[A: (Any val | NonTuple ref)](a: A) => None\n"
+    "  fun ok(n: N ref, s: String val) =>\n"
+    "    id[(String val, String val)]((s, s))\n"
+    "    id[N ref](n)\n"
+    "  fun two_refs(n: N ref) => id[(N ref, N ref)]((n, n))\n"
+    "  fun val_and_ref(n: N ref, s: String val) =>\n"
+    "    id[(String val, N ref)]((s, n))\n"
+    "  fun box_cap(n: N box) => id[N box](n)";
+
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
 TEST_F(CapSafetyTest, EphemeralGenericPairTypeParamsAnyRejected)
 {
   const char* src =
