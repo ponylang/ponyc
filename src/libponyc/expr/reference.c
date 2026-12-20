@@ -59,7 +59,10 @@ static bool check_provides(pass_opt_t* opt, ast_t* type, ast_t* provides,
 // Whether a bare `_` or a local declaration, neither of which has a value,
 // may stand where a value is needed: as an assignment target (directly, in
 // parentheses, or in a destructuring tuple) or, for `_` only, as a case
-// pattern.
+// pattern. sc_declared_after_jump (verify/shortcircuit.c) compares source
+// positions, which is correct only because a local declared without a value
+// can be no other operand: allowing another position here makes that
+// comparison wrong.
 static bool is_legal_no_value_use(ast_t* ast)
 {
   // Unwrap only single-child TK_SEQ (parentheses) so multi-statement sequences

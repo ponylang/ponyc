@@ -7209,6 +7209,7 @@ TEST_F(LambdaTest, TryElseAfterShadowedOuterConsumeInFieldInitRejected)
 
 TEST_F(LambdaTest, ConstructorReturnInFieldInitWithShadowingFieldRejected)
 {
+  // A return as the whole value is rejected at expr.
   const char* src =
     "class C\n"
     "  let f: U8\n"
@@ -7224,28 +7225,52 @@ TEST_F(LambdaTest, ConstructorReturnInFieldInitWithShadowingFieldRejected)
     "    this.f = 2";
 
   const char* errs[] = {
+    "right side must be something that can be assigned",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest,
+  ConstructorConditionalReturnInFieldInitWithShadowingFieldRejected)
+{
+  // The literal's own field f doesn't define the constructor's field f.
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      let o = object\n"
+    "        let f: U8 = 1\n"
+    "        let g: U8 = (if c then return end; 1)\n"
+    "      end\n"
+    "    then\n"
+    "      let k: U8 = 0\n"
+    "    end\n"
+    "    this.f = 2";
+
+  const char* errs[] = {
     "all fields must be defined before constructor returns",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, ConstructorReturnInFieldInitWithShadowingFieldDefinedAllowed)
 {
   const char* src =
     "class C\n"
-    "  let f: U8\n"
-    "  new create() =>\n"
+    "  var f: U8\n"
+    "  new create(c: Bool) =>\n"
     "    try\n"
     "      let o = object\n"
     "        let f: U8 = 1\n"
-    "        let g: U8 = (this.f = 2; return)\n"
+    "        let g: U8 = (this.f = 2; if c then return end; 1)\n"
     "      end\n"
     "    then\n"
     "      let k: U8 = 0\n"
     "    end\n"
     "    this.f = 3";
 
-  DO(test_compile(src, "refer"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ConstructorReturnInFieldInitDefinedInOuterThenAllowed)
@@ -7253,17 +7278,17 @@ TEST_F(LambdaTest, ConstructorReturnInFieldInitDefinedInOuterThenAllowed)
   const char* src =
     "class C\n"
     "  let f: U8\n"
-    "  new create() =>\n"
+    "  new create(c: Bool) =>\n"
     "    try\n"
     "      let o = object\n"
     "        let f: U8 = 1\n"
-    "        let g: U8 = (return)\n"
+    "        let g: U8 = (if c then return end; 1)\n"
     "      end\n"
     "    then\n"
     "      f = 2\n"
     "    end";
 
-  DO(test_compile(src, "refer"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, TryThenInFieldInitConsumingFieldInitLocalInLoopRejected)

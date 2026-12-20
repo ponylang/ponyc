@@ -7832,6 +7832,645 @@ TEST_F(VerifyTest, ConstructorEveryPathReturnsThroughThenWithoutField)
     "all fields must be defined before constructor returns");
 }
 
+TEST_F(VerifyTest, ConstructorReturnsLeavingTryEachReported)
+{
+  // Each return that leaves a field undefined gets its own error, also when
+  // both leave the same try.
+  const char* src =
+    "class C\n"
+    "  let x: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    try\n"
+    "      if c then return end\n"
+    "      if d then error end\n"
+    "      if d then return end\n"
+    "      x = 1\n"
+    "    else\n"
+    "      x = 2\n"
+    "    end";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, incomplete, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)7, e->line);
+}
+
+TEST_F(VerifyTest, ConstructorReturnCompletedByThenClauseNotReported)
+{
+  // The then clause assigns x, which completes the first return. The second
+  // return leaves y undefined.
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  var y: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    try\n"
+    "      if c then y = 1; return end\n"
+    "      if d then x = 1; return end\n"
+    "      x = 1; y = 1\n"
+    "    then\n"
+    "      x = 2\n"
+    "    end";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)7, e->line);
+}
+
+TEST_F(VerifyTest, ConstructorReturnsCompletedByThenClauseAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    try\n"
+    "      if c then return end\n"
+    "      if d then return end\n"
+    "    then\n"
+    "      x = 1\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConstructorReturnsCompletedByNestedThenClausesAllowed)
+{
+  // The inner then clause assigns x and the outer one assigns y.
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  var y: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    try\n"
+    "      try\n"
+    "        if c then y = 1; return end\n"
+    "        if d then return end\n"
+    "        y = 1\n"
+    "      then\n"
+    "        x = 1\n"
+    "      end\n"
+    "    then\n"
+    "      y = 2\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConstructorReturnThroughNestedThenClausesMissingOuterField)
+{
+  // The inner then clause assigns x, and the outer one assigns y on one path
+  // only, so only the return that lacks y is reported.
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  var y: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    try\n"
+    "      try\n"
+    "        if c then y = 1; return end\n"
+    "        if d then return end\n"
+    "        y = 1\n"
+    "      then\n"
+    "        x = 1\n"
+    "      end\n"
+    "    then\n"
+    "      if c then y = 2 end\n"
+    "    end";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)8, e->line);
+}
+
+TEST_F(VerifyTest, ConstructorReturnThroughWithInsideTryThenMissingField)
+{
+  // Both returns leave a with block and then a try whose then clause assigns
+  // x. Only the second return leaves y undefined.
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  var x: U8\n"
+    "  var y: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    try\n"
+    "      with z = D do\n"
+    "        if c then y = 1; return end\n"
+    "        if d then x = 1; return end\n"
+    "      end\n"
+    "      x = 1; y = 1\n"
+    "    then\n"
+    "      x = 2\n"
+    "    end";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)11, e->line);
+}
+
+TEST_F(VerifyTest, ConstructorReturnsLeavingWithEachReported)
+{
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  let x: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    with z = D do\n"
+    "      if c then return end\n"
+    "      if d then return end\n"
+    "    end\n"
+    "    x = 1";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, incomplete, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)8, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)9, e->line);
+}
+
+TEST_F(VerifyTest, ConstructorReturnInLoopThroughThenClauseMissingField)
+{
+  // The then clause assigns x, which completes the first return but not the
+  // second.
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  var y: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    try\n"
+    "      while c do\n"
+    "        if c then y = 1; return end\n"
+    "        if d then return end\n"
+    "      end\n"
+    "      y = 1\n"
+    "    then\n"
+    "      x = 1\n"
+    "    end";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)8, e->line);
+}
+
+TEST_F(VerifyTest, ConstructorReturnAfterExhaustiveMatchAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(u: (U8 | String), b: Bool) =>\n"
+    "    match u\n"
+    "    | let a: U8 => f = 1\n"
+    "    | let s: String => f = 2\n"
+    "    end\n"
+    "    if b then return end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConstructorReturnAfterRepeatConditionAssignsAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(b: Bool) =>\n"
+    "    repeat\n"
+    "      None\n"
+    "    until (f = 2; b) end\n"
+    "    if b then return end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConstructorReturnFromInnerThenClauseAllowed)
+{
+  // f is defined at both returns, and the outer then clause assigns g.
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  var g: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      try\n"
+    "        f = 1\n"
+    "        if c then return end\n"
+    "        f = 2\n"
+    "      then\n"
+    "        if c then return end\n"
+    "      end\n"
+    "    then\n"
+    "      g = 3\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConstructorReturnFromThenClauseInThenClauseAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    try\n"
+    "      f = 1\n"
+    "    then\n"
+    "      try\n"
+    "        None\n"
+    "      then\n"
+    "        if c then return end\n"
+    "      end\n"
+    "    end\n"
+    "    if d then return end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConstructorReturnInLoopConditionReportedOnce)
+{
+  // The condition runs before the first iteration and after each one.
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  var y: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      while (if c then return end; c) do\n"
+    "        if c then continue end\n"
+    "      end\n"
+    "    then\n"
+    "      x = 1\n"
+    "    end\n"
+    "    y = 2";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)6, e->line);
+}
+
+TEST_F(VerifyTest, ConstructorReturnInThenClauseReportedOnce)
+{
+  // The then clause runs for the normal exit and for the first return, and both
+  // reach the second return without x.
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  var y: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      if c then return end\n"
+    "      y = 2\n"
+    "    then\n"
+    "      if c then return end\n"
+    "      x = 1\n"
+    "    end";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, incomplete, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  ASSERT_NE((void*)NULL, e->next);
+  size_t a = e->line;
+  size_t b = e->next->line;
+  EXPECT_EQ((size_t)6, (a < b) ? a : b);
+  EXPECT_EQ((size_t)9, (a < b) ? b : a);
+}
+
+TEST_F(VerifyTest, LocalDeclaredAsAssignTargetBeforeJumpInValueAllowed)
+{
+  // Each loop body ends only with a jump. The value runs before the
+  // declarations, so the break in the value leaves before them.
+  const char* src =
+    "class C\n"
+    "  fun b(c: Bool): U8 =>\n"
+    "    while true do\n"
+    "      var y: U8 = (if c then break end; U8(1))\n"
+    "      return y\n"
+    "    end\n"
+    "    0\n"
+    "  fun d(c: Bool): U8 =>\n"
+    "    while true do\n"
+    "      (var y: U8, var z: U8) = (U8(1), (if c then break end; U8(2)))\n"
+    "      return y\n"
+    "    end\n"
+    "    0";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConstructorReturnInTryElseCompletedByThenClauseAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  var y: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      x = 1; y = 1\n"
+    "    else\n"
+    "      y = 2\n"
+    "      return\n"
+    "    then\n"
+    "      x = 3\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConstructorReturnInTryElseMissingField)
+{
+  // The then clause assigns x, which completes the return in the body but not
+  // the one in the else clause.
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  var y: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      if c then y = 1; return end\n"
+    "      if c then error end\n"
+    "      x = 1; y = 1\n"
+    "    else\n"
+    "      if c then return end\n"
+    "      y = 2\n"
+    "    then\n"
+    "      x = 3\n"
+    "    end";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)10, e->line);
+}
+
+TEST_F(VerifyTest, ConstructorReturnInRepeatBodyThroughThenClauseMissingField)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  var y: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      repeat\n"
+    "        if c then y = 1; return end\n"
+    "        if c then return end\n"
+    "      until c end\n"
+    "      y = 1\n"
+    "    then\n"
+    "      x = 1\n"
+    "    end";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)8, e->line);
+}
+
+TEST_F(VerifyTest, ConstructorReturnInDeadRepeatElseAllowed)
+{
+  // No continue reaches the else clause, so the return can't run.
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    repeat None until true else return end\n"
+    "    x = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConstructorManyReturnsThroughNestedThenClausesMissingField)
+{
+  // Seven returns leave the inner try and move to the outer one.
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  var y: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      try\n"
+    "        if c then y = 1; return end\n"
+    "        if c then y = 1; return end\n"
+    "        if c then y = 1; return end\n"
+    "        if c then y = 1; return end\n"
+    "        if c then y = 1; return end\n"
+    "        if c then return end\n"
+    "        if c then return end\n"
+    "        y = 1\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "    then\n"
+    "      x = 1\n"
+    "    end";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, incomplete, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)12, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)13, e->line);
+}
+
+TEST_F(VerifyTest, ConstructorReturnInRepeatConditionAfterContinueMissingField)
+{
+  // A continue skips f = 1 and runs the condition, which can return without f.
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(c: Bool, d: Bool, e: Bool) =>\n"
+    "    repeat\n"
+    "      if c then continue end\n"
+    "      f = 1\n"
+    "    until (if d then return end; e) end\n"
+    "    f = 2";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)7, e->line);
+}
+
+TEST_F(VerifyTest,
+  ConstructorReturnInRepeatConditionAfterContinueThroughThenMissingField)
+{
+  // A continue skips f = 1 and runs the condition, which can return without f.
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(c: Bool, d: Bool, e: Bool) =>\n"
+    "    try\n"
+    "      repeat\n"
+    "        if c then continue end\n"
+    "        f = 1\n"
+    "      until (if d then return end; e) end\n"
+    "      f = 2\n"
+    "    then\n"
+    "      let k: U8 = 0\n"
+    "    end";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)8, e->line);
+}
+
+TEST_F(VerifyTest, ConstructorDeadReturnInsideTryNotReported)
+{
+  // No continue reaches the repeat's else clause, so only the first return
+  // can run.
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      if c then return end\n"
+    "      repeat None until true else return end\n"
+    "      x = 1\n"
+    "    then\n"
+    "      None\n"
+    "    end";
+
+  const char* errs[] = {
+    "all fields must be defined before constructor returns", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+}
+
+TEST_F(VerifyTest, ConstructorReturnInThenClauseIncompleteOnLaterWalkReported)
+{
+  // The return in the then clause has y on the normal exit but not on the
+  // first return's path.
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  var y: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      if c then x = 1; return end\n"
+    "      x = 1; y = 2\n"
+    "    then\n"
+    "      if c then return end\n"
+    "    end";
+
+  const char* incomplete =
+    "all fields must be defined before constructor returns";
+  const char* errs[] = {incomplete, incomplete, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  ASSERT_NE((void*)NULL, e->next);
+  size_t a = e->line;
+  size_t b = e->next->line;
+  EXPECT_EQ((size_t)6, (a < b) ? a : b);
+  EXPECT_EQ((size_t)9, (a < b) ? b : a);
+}
+
+TEST_F(VerifyTest, ConstructorReturnAfterTryThatCannotErrorAllowed)
+{
+  // The try body can't raise an error, so f is defined after the try.
+  const char* src =
+    "class C\n"
+    "  var f: U8\n"
+    "  new create(b: Bool) =>\n"
+    "    try\n"
+    "      f = 1\n"
+    "    then\n"
+    "      None\n"
+    "    end\n"
+    "    if b then return end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LocalDeclaredAsBreakValueNotAssignedRejected)
+{
+  // The declaration is the break's value, so it runs before the break.
+  const char* src =
+    "primitive P\n"
+    "  fun f(b: Bool) =>\n"
+    "    while b do\n"
+    "      if b then break var y: U8 end\n"
+    "      return\n"
+    "    end";
+
+  const char* errs[] = {
+    "Local variable y is not assigned a value in all code paths", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+}
+
 TEST_F(VerifyTest, PartialConstructorEveryPathReturns)
 {
   const char* src =

@@ -2858,7 +2858,8 @@ TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInConstructorReportsOnce)
     "    c = 0\n"
     "    c = (consume c; if b then return end; 1)";
 
-  TEST_ERRORS_1(src, "all fields must be defined before constructor returns");
+  TEST_VERIFY_ERRORS_1(src,
+    "all fields must be defined before constructor returns");
 }
 
 TEST_F(ReferTest, ConsumeLocalFieldBeforeReturn)
@@ -3000,9 +3001,8 @@ TEST_F(ReferTest, ConstructorReturnThroughThenClauseThatConsumesField)
     "      Use(consume c)\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "a then clause that this return passes through consumes 'c'",
-    "all fields must be defined before constructor returns");
+  TEST_ERRORS_1(src,
+    "a then clause that this return passes through consumes 'c'");
 }
 
 TEST_F(ReferTest, ConsumeParamFieldUnderAndBeforeReturn)
@@ -3155,7 +3155,7 @@ TEST_F(ReferTest, ConstructorReturnThroughCleanupLeavingFieldReportsOnce)
   const char* incomplete =
     "all fields must be defined before constructor returns";
   const char* errs[] = {incomplete, incomplete, NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, ReturnErrorFramePointsAtFieldAssignment)
@@ -3470,9 +3470,8 @@ TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInConstructorNotRestoredByThen)
     "      d = 2\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "this return leaves the assignment to 'c' while 'c' is consumed",
-    "all fields must be defined before constructor returns");
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'c' while 'c' is consumed");
 }
 
 TEST_F(ReferTest, ConsumeParamFieldBeforeReturnNotRestoredByThen)
@@ -5623,7 +5622,7 @@ TEST_F(ReferTest, ConstructorReturnThroughThenLeavesFieldUndefined)
     "    end\n"
     "    f = 2\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "all fields must be defined before constructor returns");
 }
 
@@ -6510,8 +6509,9 @@ TEST_F(ReferTest, RepeatConditionAssignsBeforeTry)
 
 TEST_F(ReferTest, RepeatConditionReturnThroughThenConstructor)
 {
-  // Valid, but rejected until #7296 is fixed. The body sets f before its
-  // continue, and the condition returns through a then clause.
+  // The body sets f before its continue, so f is defined when the condition
+  // returns through the then clause. #7296 tracks the same shape for consumed
+  // locals.
   const char* src =
     "class iso C\n"
     "  fun ref touch() => None\n"
@@ -6523,21 +6523,18 @@ TEST_F(ReferTest, RepeatConditionReturnThroughThenConstructor)
     "  fun apply(a: Any box) => None\n"
     "class K\n"
     "  var f: String\n"
-    "  new create(c: Bool) =>\n"
-    "    var n: USize = 0\n"
+    "  new create(c: Bool, d: Bool, e: Bool) =>\n"
     "    try\n"
     "      repeat\n"
-    "        n = n + 1\n"
     "        f = \"a\"\n"
     "        if c then continue end\n"
-    "      until (if n > 1 then return end; n > 2) end\n"
+    "      until (if d then return end; e) end\n"
     "      f = \"z\"\n"
     "    then\n"
     "      Use(c)\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
-    "all fields must be defined before constructor returns");
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ReferTest, BreakThroughThenNotTouchingConsumedLocal)
@@ -11142,6 +11139,7 @@ TEST_F(ReferTest, JumpingScopeUninitVarDeadJumpAfterJumpingIfOnlyUnreachable)
 
 TEST_F(ReferTest, JumpingScopeUninitVarConstructorIncompleteFieldRejected)
 {
+  // A return at the end is rejected at expr.
   const char* src =
     "class C\n"
     "  let f: U8\n"
@@ -11151,10 +11149,26 @@ TEST_F(ReferTest, JumpingScopeUninitVarConstructorIncompleteFieldRejected)
     "    return";
 
   const char* errs[] = {
-    "all fields must be defined before constructor returns",
+    "use return only to exit early from a method, not at the end",
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(ReferTest,
+  JumpingScopeUninitVarConstructorEarlyReturnIncompleteFieldRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    var x: U8\n"
+    "    x = 1\n"
+    "    if c then return end\n"
+    "    f = 1";
+
+  TEST_VERIFY_ERRORS_1(src,
+    "all fields must be defined before constructor returns");
 }
 
 TEST_F(ReferTest, AllJumpingWithAndTryPropagationRejected)
