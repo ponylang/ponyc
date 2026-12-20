@@ -4030,10 +4030,7 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_3(src,
-    "can't consume a let or embed field",
-    "can't assign to a let or embed definition more than once",
-    "left side must be something that can be assigned to");
+  TEST_ERRORS_1(src, "can't consume a let or embed field");
 }
 
 TEST_F(VerifyTest,
@@ -4822,10 +4819,7 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_3(src,
-    "can't consume a let or embed field",
-    "can't assign to a let or embed definition more than once",
-    "left side must be something that can be assigned to");
+  TEST_ERRORS_1(src, "can't consume a let or embed field");
 }
 
 TEST_F(VerifyTest,
@@ -23706,6 +23700,409 @@ TEST_F(VerifyTest, VarFieldAssignedOnSomePathsThenAgainAllowed)
     "    f = 2";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g() =>\n"
+    "    f = 1";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedThroughThisInMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g() =>\n"
+    "    this.f = 1";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, EmbedFieldAssignedInMethodRejected)
+{
+  const char* src =
+    "class Item\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  embed e: Item = Item\n"
+    "  fun ref g() =>\n"
+    "    e = Item";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInBehaviourRejected)
+{
+  const char* src =
+    "actor A\n"
+    "  let f: U32 = 0\n"
+    "  be b() =>\n"
+    "    f = 1";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInObjectLiteralMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    let o = object\n"
+    "      let g: U32 = 1\n"
+    "      fun ref m() => g = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInBranchOfMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    if c then f = 1 end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, VarFieldAssignedInMethodAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U32 = 0\n"
+    "  fun ref g() =>\n"
+    "    f = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedOnceInConstructorAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create() =>\n"
+    "    f = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldWithInitialiserAssignedInConstructorRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  new create() =>\n"
+    "    f = 1";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInLoopBodyInMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    while c do f = 1 end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let field in a loop");
+}
+
+TEST_F(VerifyTest, EmbedFieldAssignedInLoopBodyInMethodRejected)
+{
+  const char* src =
+    "class Item\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  embed e: Item = Item\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    while c do e = Item end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to an embed field in a loop");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInLoopConditionInMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    while (f = 1; c) do None end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let field in a loop");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInLoopBodyInBehaviourRejected)
+{
+  const char* src =
+    "actor A\n"
+    "  let f: U32 = 0\n"
+    "  be b(c: Bool) =>\n"
+    "    while c do f = 1 end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let field in a loop");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInLoopAndAfterItInMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    while c do f = 1 end\n"
+    "    f = 2";
+
+  TEST_ERRORS_2(src,
+    "can't assign to a let or embed definition more than once",
+    "can't assign to a let field in a loop");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedAfterLoopInMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    while c do None end\n"
+    "    f = 1";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInWhileElseInMethodRejected)
+{
+  // The else clause of a loop is not a loop part.
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    while c do None else f = 1 end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInRepeatElseInMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    repeat None until c else f = 1 end";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInTupleInMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g() =>\n"
+    "    (f, let v: U32) = (1, 2)";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedThroughThisInTupleInMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g() =>\n"
+    "    (this.f, let v: U32) = (1, 2)";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, EmbedFieldAssignedThroughThisInMethodRejected)
+{
+  const char* src =
+    "class Item\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  embed e: Item = Item\n"
+    "  fun ref g() =>\n"
+    "    this.e = Item";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInActorMethodRejected)
+{
+  const char* src =
+    "actor A\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g() =>\n"
+    "    f = 1";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInStructMethodRejected)
+{
+  const char* src =
+    "struct S\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g() =>\n"
+    "    f = 1";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInGenericClassMethodRejected)
+{
+  const char* src =
+    "class G[T]\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g() =>\n"
+    "    f = 1";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, EmbedFieldWithInitialiserAssignedInConstructorRejected)
+{
+  const char* src =
+    "class Item\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  embed e: Item = Item\n"
+    "  new create() =>\n"
+    "    e = Item";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedTwiceInOneTupleInConstructorRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create() =>\n"
+    "    (f, f) = (1, 2)";
+
+  TEST_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest,
+  LetFieldAssignedThroughParenthesizedThisInMethodRejectedOnce)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g() =>\n"
+    "    (this).f = 1";
+
+  TEST_ERRORS_1(src, "can't reassign to a let field");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedAfterTryThatAlwaysReturnsInMethodAllowed)
+{
+  // TODO(#8060): expect "unreachable code" here. The try body returns on every
+  // path and has no error point, so the assignment can't run.
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g() =>\n"
+    "    try\n"
+    "      return\n"
+    "    then\n"
+    "      None\n"
+    "    end\n"
+    "    f = 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  LetFieldAssignedFromTryThatAlwaysReturnsInMethodAllowed)
+{
+  // TODO(#8060): expect "unreachable code" here. The right side returns on
+  // every path, so the assignment can't run.
+  const char* src =
+    "class C\n"
+    "  let f: (U32 | None) = None\n"
+    "  fun ref g() =>\n"
+    "    f = try return then None end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedTwiceInMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g() =>\n"
+    "    f = 1\n"
+    "    f = 2";
+
+  TEST_ERRORS_2(src,
+    "can't assign to a let or embed definition more than once",
+    "can't assign to a let or embed definition more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInRepeatBodyInMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    repeat f = 1 until c end";
+
+  TEST_ERRORS_1(src, "can't assign to a let field in a loop");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInRepeatConditionInMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    repeat None until (f = 1; c) end";
+
+  TEST_ERRORS_1(src, "can't assign to a let field in a loop");
+}
+
+TEST_F(VerifyTest, LetFieldWithInitialiserAssignedInLoopInConstructorRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  new create(c: Bool) =>\n"
+    "    while c do f = 1 end";
+
+  TEST_ERRORS_1(src, "can't assign to a let field in a loop");
 }
 
 TEST_F(VerifyTest, LetFieldOfLocalNotCheckedForSingleAssignment)

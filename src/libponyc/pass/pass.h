@@ -165,10 +165,11 @@ interface also gets the checked signature of each abstract method it inherits.
 
 * Completeness pass (AST)
 
-Checks definite assignment, consumes and constructor field completeness on
-every method body and default argument, using the types the expression pass
-gave them. It runs after provided method bodies are attached, and checks each
-body and default argument once, where it is written.
+Checks definite assignment, consumes, single assignment of let and embed
+fields, and constructor field completeness on every method body and default
+argument, using the types the expression pass gave them. It runs after
+provided method bodies are attached, and checks each body and default argument
+once, where it is written.
 
 Does not mutate the AST.
 

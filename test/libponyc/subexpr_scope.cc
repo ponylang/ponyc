@@ -2316,9 +2316,7 @@ TEST_F(SubExprScopeTest, SelfInitLetConsumeRejected)
     "    let x: U8 = consume x\n"
     "    0");
 
-  TEST_ERRORS_2(src,
-    "can't assign to a let or embed definition more than once",
-    "left side must be something that can be assigned to");
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
 }
 
 TEST_F(SubExprScopeTest, SelfInitDigestOfRejected)

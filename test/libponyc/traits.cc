@@ -689,10 +689,8 @@ TEST_F(TraitsTest, LetInFunction)
     "class Baz is T\n"
     "class Bar is T\n";
 
-  // Tests #684. Issue only kicks in expr pass when
-  // let single assignment is checked, but test seems
-  // to belong here as fix is in traits.c.
-  DO(test_compile(src, "expr"));
+  // Tests #684: a let local in a trait method that two classes take compiles.
+  DO(test_compile(src, "verify"));
 }
 
 

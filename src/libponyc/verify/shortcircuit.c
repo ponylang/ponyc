@@ -2515,22 +2515,28 @@ static void sc_preregister_assign_decls(const sc_ctx_t* ctx, ast_t* node,
   }
 }
 
-// Whether node is a let or embed field of this in a constructor.
-static bool sc_is_single_assignment_key(const sc_ctx_t* ctx, ast_t* node,
-  ast_t* root_def, const char* path)
+// Whether node is a let or embed field of `this` itself. Any other receiver,
+// including a parenthesized `(this)`, is left to verify_assign_lvalue
+// (pass/verify.c), which rejects it.
+static bool sc_is_single_assignment_key(ast_t* node, ast_t* root_def,
+  const char* path)
 {
-  return ctx->is_constructor && (root_def == NULL) &&
-    (strchr(path, '.') == NULL) &&
-    ((ast_id(node) == TK_FLETREF) || (ast_id(node) == TK_EMBEDREF));
+  return (root_def == NULL) && (strchr(path, '.') == NULL) &&
+    ((ast_id(node) == TK_FLETREF) || (ast_id(node) == TK_EMBEDREF)) &&
+    (ast_id(ast_child(node)) == TK_THIS);
 }
 
-// A let or embed field of this is assigned at most once on every path. An
-// assignment inside a loop part is left to verify_assign_lvalue
-// (pass/verify.c), which rejects it whatever the path.
+// A let or embed field of this is assigned at most once on every path.
+// Outside a constructor the field is already assigned, so every assignment
+// there is a second one. An assignment inside a loop part is left to
+// verify_assign_lvalue (pass/verify.c), which rejects it whatever the path.
 static bool sc_check_single_assignment(sc_ctx_t* ctx, ast_t* node,
   ast_t* root_def, const char* path, const sc_state_t* state)
 {
-  if((ctx->loop_depth > 0) || !sc_state_may_assigned(state, root_def, path))
+  if(ctx->loop_depth > 0)
+    return true;
+
+  if(ctx->is_constructor && !sc_state_may_assigned(state, root_def, path))
     return true;
 
   if(!sc_ast_set_insert(&ctx->reported_reassigns, node))
@@ -2665,12 +2671,15 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
             ok = false;
         }
 
-        if(sc_is_single_assignment_key(ctx, node, root_def, path))
+        if(sc_is_single_assignment_key(node, root_def, path))
         {
           if(!sc_check_single_assignment(ctx, node, root_def, path, state))
             ok = false;
 
-          sc_state_set_assigned(state, root_def, path);
+          if(ctx->is_constructor)
+            sc_state_set_assigned(state, root_def, path);
+          else
+            sc_state_set(state, root_def, path, SYM_DEFINED);
         }
         else
         {
