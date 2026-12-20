@@ -5649,9 +5649,8 @@ TEST_F(ReferTest, LetFieldAssignedBeforeErrorAndInElse)
     "      f = 2\n"
     "    end\n";
 
-  TEST_ERRORS_2(src,
-    "can't assign to a let or embed definition more than once",
-    "left side must be something that can be assigned to");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't assign to a let or embed definition more than once");
 }
 
 TEST_F(ReferTest, ThenConditionalAssignmentKeepsFallThroughDefinition)

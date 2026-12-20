@@ -1808,8 +1808,8 @@ static lvalue_t assign_multi_dot(pass_opt_t* opt, ast_t* ast, bool need_value)
   return NOT_LVALUE;
 }
 
-static lvalue_t assign_id(pass_opt_t* opt, ast_t* ast, bool let,
-  bool need_value, bool is_this_field)
+static lvalue_t assign_id(pass_opt_t* opt, ast_t* ast, bool need_value,
+  bool is_this_field)
 {
   pony_assert(ast_id(ast) == TK_ID);
   const char* name = ast_name(ast);
@@ -1831,13 +1831,6 @@ static lvalue_t assign_id(pass_opt_t* opt, ast_t* ast, bool let,
       return LVALUE;
 
     case SYM_DEFINED:
-      if(let)
-      {
-        ast_error(opt->check.errors, ast,
-          "can't assign to a let or embed definition more than once");
-        return NOT_LVALUE;
-      }
-
       return LVALUE;
 
     case SYM_CONSUMED:
@@ -1851,13 +1844,6 @@ static lvalue_t assign_id(pass_opt_t* opt, ast_t* ast, bool let,
       {
         error_consumed_but_used(opt, ast);
         ok = ERR_LVALUE;
-      }
-
-      if(let)
-      {
-        ast_error(opt->check.errors, ast,
-          "can't assign to a let or embed definition more than once");
-        ok = ok == ERR_LVALUE ? ERR_LVALUE : NOT_LVALUE;
       }
 
       if(refer_try_reassign_restricted(&opt->check))
@@ -1912,8 +1898,7 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
 
     case TK_VAR:
     case TK_LET:
-      return assign_id(opt, ast_child(ast), ast_id(ast) == TK_LET, need_value,
-        false);
+      return assign_id(opt, ast_child(ast), need_value, false);
 
     case TK_VARREF:
     {
@@ -1923,7 +1908,7 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
         return ERR_LVALUE;
 
       ast_t* id = ast_child(ast);
-      return assign_id(opt, id, false, need_value, false);
+      return assign_id(opt, id, need_value, false);
     }
 
     case TK_LETREF:
@@ -1960,11 +1945,9 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
           switch(ast_id(def))
           {
             case TK_FVAR:
-              return assign_id(opt, right, false, need_value, true) ?
-                LVALUE : NOT_LVALUE;
             case TK_FLET:
             case TK_EMBED:
-              return assign_id(opt, right, true, need_value, true) ?
+              return assign_id(opt, right, need_value, true) ?
                 LVALUE : NOT_LVALUE;
             default:
               return NOT_LVALUE;

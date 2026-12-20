@@ -10905,9 +10905,8 @@ TEST_F(LambdaTest, ActorObjectLiteralDeclaredConstructorAssignsLetFieldTwice)
 
   const char* errs[] = {
     "can't assign to a let or embed definition more than once",
-    "left side must be something that can be assigned to",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, ActorObjectLiteralDeclaredConstructorSetsFieldFromInit)
