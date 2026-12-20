@@ -10,6 +10,31 @@ primitive _FileDes
   """
   Convenience operations on file descriptors.
   """
+  fun finish_read_only_open(fd: I32, path: FilePath): Bool =>
+    """
+    On POSIX, checks a descriptor opened read-only with `O_NONBLOCK` and puts
+    it back in blocking mode. Returns false if it is a directory or a named
+    pipe, if `fstat` fails (including when `path` lacks `FileStat`), or if
+    `O_NONBLOCK` can't be cleared; the caller then closes it. Call it before
+    `set_rights`, which can remove the right to use `fcntl`. Returns true on
+    Windows without checking.
+    """
+    ifdef posix then
+      try
+        let info = FileInfo._descriptor(fd, path)?
+        if info.directory or info.pipe then
+          return false
+        end
+      else
+        return false
+      end
+      let flags = @fcntl(fd.u32(), _FGETFL())
+      (flags != -1) and
+        (@fcntl(fd.u32(), _FSETFL(), flags and not @ponyint_o_nonblock()) != -1)
+    else
+      true
+    end
+
   fun chmod(fd: I32, path: FilePath, mode: FileMode box): Bool =>
     """
     Set the FileMode for this fd.
