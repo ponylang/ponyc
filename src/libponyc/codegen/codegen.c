@@ -363,6 +363,13 @@ void codegen_set_runtime_attrs(compile_t* c)
     LLVMAddAttributeAtIndex(fn, 2, readonly_attr);
   }
 
+  fn = LLVMGetNamedFunction(c->module, "ponyint_trace_box");
+  if(fn != NULL)
+  {
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, nounwind_attr);
+    LLVMAddAttributeAtIndex(fn, 2, readonly_attr);
+  }
+
   fn = LLVMGetNamedFunction(c->module, "pony_traceunknown");
   if(fn != NULL)
   {
@@ -602,6 +609,10 @@ static void init_runtime_decls(compile_t* c)
   params[2] = c->ptr;
   type = LLVMFunctionType(c->void_type, params, 3, false);
   value = LLVMAddFunction(c->module, "ponyint_trace_tuple", type);
+
+  // i1 ponyint_trace_box(i8*, __object*, ptr)
+  type = LLVMFunctionType(c->i1, params, 3, false);
+  value = LLVMAddFunction(c->module, "ponyint_trace_box", type);
 
   // void pony_gc_send(i8*, __actor*)
   params[0] = c->ptr;
