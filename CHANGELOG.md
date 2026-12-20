@@ -396,6 +396,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Name the field in errors for assigning a `let` or `embed` field ([PR #8095](https://github.com/ponylang/ponyc/pull/8095))
 - Fix a field read through a consumed `iso` or `trn` becoming `val` for a type parameter with a union constraint ([PR #8092](https://github.com/ponylang/ponyc/pull/8092))
 - Fix File.read and File.read_string returning uninitialized memory on read error ([PR #8097](https://github.com/ponylang/ponyc/pull/8097))
+- Fix false "all fields must be defined" errors for early returns from constructors ([PR #8112](https://github.com/ponylang/ponyc/pull/8112))
 
 ### Added
 
