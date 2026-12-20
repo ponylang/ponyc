@@ -290,10 +290,10 @@ class File
   fun ref read(len: USize): Array[U8] iso^ =>
     """
     Returns up to len bytes. Returns an empty array without changing `errno()`
-    if the file is not open, or returns an empty array and sets `errno()` on
-    end of file or error.
+    if the file is not open or `len` is 0, or returns an empty array and sets
+    `errno()` on end of file or error.
     """
-    if _fd != -1 then
+    if (_fd != -1) and (len > 0) then
       let read_len = _read_len(len)
       let result = recover Array[U8] .> undefined(read_len) end
       let n = _read_into(result.cpointer(), read_len)
@@ -311,10 +311,10 @@ class File
     """
     Returns up to len bytes. The resulting string may have internal null
     characters. Returns an empty string without changing `errno()` if the file
-    is not open, or returns an empty string and sets `errno()` on end of file
-    or error.
+    is not open or `len` is 0, or returns an empty string and sets `errno()` on
+    end of file or error.
     """
-    if _fd != -1 then
+    if (_fd != -1) and (len > 0) then
       let read_len = _read_len(len)
       let result = recover String(read_len) end
       let n = _read_into(result.cpointer(), read_len)
@@ -341,8 +341,8 @@ class File
   fun ref _read_into(buf: Pointer[U8] tag, len: USize): USize =>
     """
     Read up to `len` bytes into `buf`, updating `_errno` on EOF or error,
-    and return the number of bytes read. Requires an open file and
-    `len <= _read_len(len)`.
+    and return the number of bytes read. Requires an open file, a non-null
+    `buf`, and `0 < len <= _read_len(len)`.
     """
     let r: ISize =
       ifdef windows then
