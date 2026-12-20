@@ -5122,3 +5122,76 @@ TEST_F(SubTypeTest, MatchOnUnionWithGuardStoppedSubtypeHasUnreachableCase)
   TEST_ERRORS_1(src, "match contains unreachable cases");
 }
 
+// A method with a different number of parameters fails on the parameter
+// count, which is checked before bareness.
+TEST_F(SubTypeTest, MethodShapeParameterCountFrames)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun @f(x: U32) => None\n"
+
+    "interface val I\n"
+    "  fun f()\n"
+
+    "primitive Q\n"
+    "  fun apply() =>\n"
+    "    let i: I = P";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame[] = {
+    "methods have a different number of parameters",
+    "P val^ is not a subtype of I val^: method 'f' has an incompatible "
+      "signature",
+    NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+// A constructor never satisfies a method that isn't a constructor.
+TEST_F(SubTypeTest, MethodShapeConstructorFrames)
+{
+  const char* src =
+    "class C\n"
+    "  new create(x: U8) => None\n"
+
+    "interface I\n"
+    "  fun create()\n"
+
+    "primitive Q\n"
+    "  fun apply() =>\n"
+    "    let i: I = C(1)";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame[] = {
+    "only a constructor can be a subtype of a constructor",
+    "C ref^ is not a subtype of I ref^: method 'create' has an incompatible "
+      "signature",
+    NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+// A method that isn't a constructor never satisfies a constructor.
+TEST_F(SubTypeTest, MethodShapeFunAgainstConstructorFrames)
+{
+  const char* src =
+    "class C\n"
+    "  new make() => None\n"
+    "  fun create() => None\n"
+
+    "interface I\n"
+    "  new create()\n"
+
+    "primitive Q\n"
+    "  fun apply() =>\n"
+    "    let i: I = C.make()";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame[] = {
+    "only a constructor can be a subtype of a constructor",
+    "C ref^ is not a subtype of I ref^: method 'create' has an incompatible "
+      "signature",
+    NULL};
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}

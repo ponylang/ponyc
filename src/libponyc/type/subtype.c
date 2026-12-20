@@ -311,6 +311,51 @@ static bool is_eq_typeargs(ast_t* a, ast_t* b, errorframe_t* errorf,
   return ret;
 }
 
+// The work the checks have done on this thread; see subtype_work_count.
+static __pony_thread_local size_t work_count = 0;
+
+static size_t tree_nodes(ast_t* t)
+{
+  size_t n = 1;
+
+  for(ast_t* c = ast_child(t); c != NULL; c = ast_sibling(c))
+    n += tree_nodes(c);
+
+  return n;
+}
+
+// Reifying a type or a method, or unfolding an alias, builds a tree in time
+// proportional to its size, and the tree can be far larger than the types
+// the check started from: a chain of traits that each provide the next with
+// a type argument that doubles builds trees that double at each step. So the
+// work count adds the nodes of each tree that the code in this file builds
+// this way, and the code in this file calls reify, reify_method_def and
+// typealias_unfold only through the counted versions below.
+static ast_t* count_built(ast_t* tree)
+{
+  if(tree != NULL)
+    work_count += tree_nodes(tree);
+
+  return tree;
+}
+
+static ast_t* counted_reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
+  pass_opt_t* opt)
+{
+  return count_built(reify(ast, typeparams, typeargs, opt, true));
+}
+
+static ast_t* counted_reify_method_def(ast_t* ast, ast_t* typeparams,
+  ast_t* typeargs, pass_opt_t* opt)
+{
+  return count_built(reify_method_def(ast, typeparams, typeargs, opt));
+}
+
+static ast_t* counted_unfold(ast_t* type)
+{
+  return count_built(typealias_unfold(type));
+}
+
 static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -474,7 +519,9 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
     super_param = ast_sibling(super_param);
   }
 
-  // Covariant throws.
+  // Covariant throws. type/overlap.c's method_shape_ok gives NO by this rule,
+  // so a change to it needs the same change there, or could_overlap can say
+  // that two types never overlap when they do.
   if((ast_id(sub_throws) == TK_QUESTION) &&
     (ast_id(super_throws) != TK_QUESTION))
   {
@@ -519,13 +566,13 @@ static ast_t* reify_with_super_typeparams(ast_t* sub, ast_t* super,
     ast_childcount(super_typeparams));
 
   ast_t* typeargs = typeargs_naming_typeparams(super_typeparams);
-  ast_t* r_sub = reify_method_def(sub, sub_typeparams, typeargs, opt);
+  ast_t* r_sub = counted_reify_method_def(sub, sub_typeparams, typeargs, opt);
   ast_free_unattached(typeargs);
   return r_sub;
 }
 
-static bool is_fun_sub_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
-  pass_opt_t* opt)
+bool method_shape_compatible(ast_t* sub, ast_t* super, bool same_param_count,
+  errorframe_t* errorf)
 {
   token_id tsub = ast_id(sub);
   token_id tsuper = ast_id(super);
@@ -590,8 +637,8 @@ static bool is_fun_sub_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
     return false;
   }
 
-  // Must have the same number of parameters.
-  if(ast_childcount(sub_params) != ast_childcount(super_params))
+  if(same_param_count &&
+    (ast_childcount(sub_params) != ast_childcount(super_params)))
   {
     if(errorf != NULL)
       ast_error_frame(errorf, sub,
@@ -614,6 +661,15 @@ static bool is_fun_sub_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
 
     return false;
   }
+
+  return true;
+}
+
+static bool is_fun_sub_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
+  pass_opt_t* opt)
+{
+  if(!method_shape_compatible(sub, super, true, errorf))
+    return false;
 
   // `this` in these signatures can belong to the compared types' methods, or
   // to type arguments and type parameter constraints written in other types.
@@ -897,7 +953,7 @@ static ast_t* isect_look_through(ast_t* type, check_cap_t check_cap,
   if(ast_id(type) == TK_TYPEALIASREF)
   {
     *owned = true;
-    return typealias_unfold(type);
+    return counted_unfold(type);
   }
 
   if((ast_id(type) == TK_ARROW) && is_check_cap_constraint(check_cap))
@@ -1684,6 +1740,9 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
     ast_t* super_member_id = ast_childidx(super_first, 1);
 
     subtype_temp_typeparam_enter();
+
+    // type/overlap.c's run_method depends on this rule too; see the comment
+    // in is_nominal_sub_structural_members.
     simplified_methodgroup_t super_g;
     simplify_reified_methodgroup(super_member, super_typeparams,
       super_typeargs, NULL, &super_g, opt);
@@ -1885,7 +1944,7 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(super);
+      ast_t* unfolded = counted_unfold(super);
       if(unfolded == NULL)
         return false;
       bool ok = is_x_sub_x(sub, unfolded, check_cap, errorf, opt);
@@ -1923,6 +1982,9 @@ static bool is_isect_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return false;
 }
 
+// type/overlap.c's tuple_elementwise gives NO for tuples with different
+// numbers of elements by this rule, so a change to it needs the same change
+// there, or could_overlap can say that two types never overlap when they do.
 static bool is_tuple_sub_tuple(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -1984,6 +2046,9 @@ static bool is_tuple_sub_tuple(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return ret;
 }
 
+// type/overlap.c's sub_step gives NO for a nominal type under a tuple by
+// this rule, so a change to it needs the same change there, or could_overlap
+// can say that two types never overlap when they do.
 static bool is_single_sub_tuple(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -2000,6 +2065,9 @@ static bool is_single_sub_tuple(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return false;
 }
 
+// type/overlap.c's tuple_under_nominal gives NO by these rules for a tuple
+// under a nominal type, so a change to them needs the same change there, or
+// could_overlap can say that two types never overlap when they do.
 static bool is_tuple_sub_nominal(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -2115,7 +2183,7 @@ static bool is_tuple_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(super);
+      ast_t* unfolded = counted_unfold(super);
       if(unfolded == NULL)
         return false;
       bool ok = is_x_sub_x(sub, unfolded, check_cap, errorf, opt);
@@ -2156,6 +2224,11 @@ static bool is_nominal_sub_entity(ast_t* sub, ast_t* super,
     // side causes false or missed guard refutation. Also keep in sync with
     // accepts_bare in gentrace.c, which matches a bare tuple element: a
     // mismatch there traces a sibling element with the wrong mode.
+    //
+    // This is the only rule that makes a type a subtype of a concrete type
+    // with another definition. type/overlap.c's bare_under_pointer mirrors
+    // it; a new rule of this kind needs a case there too, or could_overlap
+    // can say that two types never overlap when they do.
     if(is_none(super_typearg))
       return true;
   }
@@ -2305,7 +2378,7 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
   if((ast_id(raw) != TK_METHODGROUP) &&
     (ast_id(ast_childidx(raw, 5)) == TK_NONE))
   {
-    ast_t* r_def = reify_method_def(raw, typeparams, typeargs, opt);
+    ast_t* r_def = counted_reify_method_def(raw, typeparams, typeargs, opt);
     pony_assert(r_def != NULL);
 
     out->raw_default = r_def;
@@ -2323,7 +2396,8 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
   if(ast_id(raw) == TK_METHODGROUP)
   {
     ast_t* orig_def = ast_child(raw);
-    ast_t* r_def = reify_method_def(orig_def, typeparams, typeargs, opt);
+    ast_t* r_def = counted_reify_method_def(orig_def, typeparams, typeargs,
+      opt);
     pony_assert(r_def != NULL);
 
     out->raw_default = r_def;
@@ -2337,7 +2411,7 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
   }
   else
   {
-    ast_t* r_first = reify_method_def(raw, typeparams, typeargs, opt);
+    ast_t* r_first = counted_reify_method_def(raw, typeparams, typeargs, opt);
     pony_assert(r_first != NULL);
 
     out->raw_default = NULL;
@@ -2375,7 +2449,7 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
   for(ast_t* m = first_spec; m != NULL; m = is_group ? ast_sibling(m) : NULL)
   {
     ast_t* r_spec = is_group ?
-      reify_method_def(m, typeparams, typeargs, opt) : out->raw_first;
+      counted_reify_method_def(m, typeparams, typeargs, opt) : out->raw_first;
     pony_assert(r_spec != NULL);
 
     ast_t* r_spec_tps = guard_dup_rebound_typeparams(ast_childidx(r_spec, 2));
@@ -3092,6 +3166,12 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
   pony_assert((sub_pass >= PASS_TRAITS) && (super_pass >= PASS_TRAITS));
   (void)sub_pass; (void)super_pass;
 
+  // type/overlap.c's nominal_sub gives NO for a nosupertype type under
+  // another definition. Its interface_super gives NO for different bareness,
+  // and its overlap_step gives NO for two traits or interfaces of different
+  // bareness, because no type is a subtype of both. A change to these rules
+  // needs the same change there, or could_overlap can say that two types
+  // never overlap when they do.
   if(ast_has_annotation(sub_def, "nosupertype", opt->strtab))
   {
     if(errorf != NULL)
@@ -3172,6 +3252,11 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
 
     subtype_temp_typeparam_enter();
 
+    // type/overlap.c's run_method gives NO when no method of the sub type
+    // satisfies any method of an interface member that has a method with no
+    // guard (see its compared_member). A change that lets a subtype leave
+    // such a member unsatisfied needs the same change there, or could_overlap
+    // can say that two types never overlap when they do.
     simplified_methodgroup_t super_g;
     simplify_reified_methodgroup(super_member, super_typeparams,
       super_typeargs, NULL, &super_g, opt);
@@ -3311,6 +3396,10 @@ static bool is_nominal_sub_interface(ast_t* sub, ast_t* super,
   bool ret = true;
 
   // A struct has no descriptor, so can't be a subtype of an interface.
+  // type/overlap.c's nominal_sub gives NO for a struct under any other
+  // definition, so a change to this rule, or to is_struct_sub_trait, needs
+  // the same change there, or could_overlap can say that two types never
+  // overlap when they do.
   ast_t* sub_def = (ast_t*)ast_data(sub);
   ast_t* super_def = (ast_t*)ast_data(super);
 
@@ -3417,6 +3506,10 @@ static bool nominal_provides_trait(ast_t* type, ast_t* trait,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
   pony_assert(!is_bare(trait, opt));
+
+  // type/overlap.c's overlap_step gives NO for a bare interface and a trait
+  // by this rule, so a change to it needs the same change there, or
+  // could_overlap can say that two types never overlap when they do.
   if(is_bare(type, opt))
   {
     if(errorf != NULL)
@@ -3444,7 +3537,7 @@ static bool nominal_provides_trait(ast_t* type, ast_t* trait,
   while(child != NULL)
   {
     // Reify the child with our typeargs.
-    ast_t* r_child = reify(child, typeparams, typeargs, opt, true);
+    ast_t* r_child = counted_reify(child, typeparams, typeargs, opt);
     pony_assert(r_child != NULL);
 
     // Use the cap and ephemerality of the trait.
@@ -3486,6 +3579,9 @@ static bool is_entity_sub_trait(ast_t* sub, ast_t* super,
   return true;
 }
 
+// type/overlap.c's nominal_sub gives NO for a struct under a trait by this
+// rule, so a change to it needs the same change there, or could_overlap can
+// say that two types never overlap when they do.
 static bool is_struct_sub_trait(ast_t* sub, ast_t* super, errorframe_t* errorf, pass_opt_t* opt)
 {
   struct_cant_be_x(sub, super, errorf, "a trait", opt);
@@ -3519,6 +3615,9 @@ static bool is_trait_sub_trait(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return ret;
 }
 
+// type/overlap.c's nominal_sub gives NO by this rule, so a change to it needs
+// the same change there, or could_overlap can say that two types never
+// overlap when they do.
 static bool is_interface_sub_trait(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -3877,7 +3976,7 @@ static bool is_nominal_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(super);
+      ast_t* unfolded = counted_unfold(super);
       if(unfolded == NULL)
         return false;
       bool ok = is_x_sub_x(sub, unfolded, check_cap, errorf, opt);
@@ -4269,7 +4368,7 @@ static bool is_typeparam_base_sub_x(ast_t* sub, ast_t* super,
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(super);
+      ast_t* unfolded = counted_unfold(super);
       if(unfolded == NULL)
         return false;
       bool ok = is_x_sub_x(sub, unfolded, check_cap, errorf, opt);
@@ -4604,7 +4703,7 @@ static bool is_arrow_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(super);
+      ast_t* unfolded = counted_unfold(super);
       if(unfolded == NULL)
         return false;
       bool ok = is_x_sub_x(sub, unfolded, check_cap, errorf, opt);
@@ -4929,7 +5028,7 @@ void subtype_append_provided(ast_t* type, ast_t* list, pass_opt_t* opt)
   for(ast_t* child = ast_child(provides); child != NULL;
     child = ast_sibling(child))
   {
-    ast_t* provided = reify(child, typeparams, typeargs, opt, true);
+    ast_t* provided = counted_reify(child, typeparams, typeargs, opt);
 
     // The flatten pass expands each provides list into nominal types.
     pony_assert(ast_id(provided) == TK_NOMINAL);
@@ -5038,6 +5137,9 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     return false;
 
   size_t my_depth = type_assume_depth(TYPE_ASSUME_SUBTYPE);
+
+  // A check scans the assumption stack and the pairs proven so far.
+  work_count += 1 + my_depth + type_assume_proven_mark(TYPE_ASSUME_SUBTYPE);
 
   // Top-level boundary: drop any cache state from a prior user-level
   // subtype call. Two reasons combine here.
@@ -5463,7 +5565,7 @@ static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(sub);
+      ast_t* unfolded = counted_unfold(sub);
       if(unfolded == NULL)
         return false;
       bool ok = is_x_sub_x(unfolded, super, check_cap, errorf, opt);
@@ -5513,6 +5615,11 @@ static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
   pony_assert(0);
   return false;
+}
+
+size_t subtype_work_count(void)
+{
+  return work_count;
 }
 
 bool is_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,
@@ -5696,7 +5803,7 @@ bool is_literal(ast_t* type, const char* name)
 
   if(ast_id(type) == TK_TYPEALIASREF)
   {
-    ast_t* unfolded = typealias_unfold(type);
+    ast_t* unfolded = counted_unfold(type);
 
     if(unfolded == NULL)
       return false;
@@ -5861,7 +5968,7 @@ bool is_constructable(ast_t* type)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = counted_unfold(type);
       if(unfolded == NULL)
         return false;
       bool ok = is_constructable(unfolded);
@@ -5934,7 +6041,7 @@ bool is_concrete(ast_t* type)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = counted_unfold(type);
       if(unfolded == NULL)
         return false;
       bool ok = is_concrete(unfolded);
@@ -6007,7 +6114,7 @@ bool is_known(ast_t* type)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = counted_unfold(type);
       if(unfolded == NULL)
         return false;
       bool ok = is_known(unfolded);
@@ -6064,7 +6171,7 @@ bool is_bare(ast_t* type, pass_opt_t* opt)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = counted_unfold(type);
       if(unfolded == NULL)
         return false;
       bool ok = is_bare(unfolded, opt);
@@ -6111,7 +6218,7 @@ union_member_t type_union_member(ast_t* type, pass_opt_t* opt)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = counted_unfold(type);
 
       if(unfolded == NULL)
         return UNION_MEMBER_OK;
@@ -6208,7 +6315,7 @@ static bool provides_has_members(ast_t* type, const entity_visit_t* visited)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = counted_unfold(type);
 
       if(unfolded == NULL)
         return false;
@@ -6257,6 +6364,12 @@ static bool entity_has_members(ast_t* def, const entity_visit_t* visited)
   return provides_has_members(provides, &next);
 }
 
+bool is_group_or_unguarded_method(ast_t* member)
+{
+  return (ast_id(member) == TK_METHODGROUP) ||
+    (ast_id(ast_childidx(member, 5)) == TK_NONE);
+}
+
 static top_type_status_t interface_emptiness_post_traits(ast_t* type,
   ast_t* def, pass_opt_t* opt)
 {
@@ -6265,8 +6378,7 @@ static top_type_status_t interface_emptiness_post_traits(ast_t* type,
   // An unguarded method or method group can never simplify away.
   for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
   {
-    if((ast_id(m) == TK_METHODGROUP) ||
-      (ast_id(ast_childidx(m, 5)) == TK_NONE))
+    if(is_group_or_unguarded_method(m))
       return TOP_TYPE_NO;
   }
 
@@ -6293,8 +6405,7 @@ static top_type_status_t interface_emptiness_post_traits(ast_t* type,
 
       ast_t* updated = ast_get(def, names[i], NULL);
 
-      if((updated != NULL) && ((ast_id(updated) == TK_METHODGROUP) ||
-        (ast_id(ast_childidx(updated, 5)) == TK_NONE)))
+      if((updated != NULL) && is_group_or_unguarded_method(updated))
       {
         free_member_names(names, stack_names, alloc_count);
         return TOP_TYPE_NO;
@@ -6314,8 +6425,7 @@ static top_type_status_t interface_emptiness_post_traits(ast_t* type,
 
   for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
   {
-    if((ast_id(m) == TK_METHODGROUP) ||
-      (ast_id(ast_childidx(m, 5)) == TK_NONE))
+    if(is_group_or_unguarded_method(m))
     {
       subtype_temp_typeparam_leave();
       return TOP_TYPE_NO;
@@ -6424,7 +6534,7 @@ top_type_status_t is_top_type_emptiness(ast_t* type, bool ignore_cap,
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = counted_unfold(type);
 
       if(unfolded == NULL)
         return TOP_TYPE_NO;
@@ -6524,7 +6634,7 @@ bool is_entity(ast_t* type, token_id entity)
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(type);
+      ast_t* unfolded = counted_unfold(type);
       if(unfolded == NULL)
         return false;
       bool ok = is_entity(unfolded, entity);

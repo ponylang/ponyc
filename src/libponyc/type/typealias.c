@@ -256,7 +256,7 @@ DEFINE_HASHMAP(unfold_defs, unfold_defs_t, unfold_def_t, unfold_def_hash,
 static __pony_thread_local unfold_defs_t unfolding;
 static __pony_thread_local size_t unfold_depth;
 
-bool type_same_tree(ast_t* a, ast_t* b)
+bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook)
 {
   if(ast_id(a) != ast_id(b))
     return false;
@@ -267,9 +267,20 @@ bool type_same_tree(ast_t* a, ast_t* b)
   // The same name can refer to different definitions in different packages.
   switch(ast_id(a))
   {
+    case TK_TYPEPARAMREF:
+    {
+      bool same;
+
+      if((hook != NULL) && hook->same(a, b, &same, hook->env))
+        return same;
+
+      if(ast_data(a) != ast_data(b))
+        return false;
+      break;
+    }
+
     case TK_NOMINAL:
     case TK_TYPEALIASREF:
-    case TK_TYPEPARAMREF:
       if(ast_data(a) != ast_data(b))
         return false;
       break;
@@ -294,7 +305,7 @@ bool type_same_tree(ast_t* a, ast_t* b)
 
   while((ca != NULL) && (cb != NULL))
   {
-    if(!type_same_tree(ca, cb))
+    if(!type_same_tree_hooked(ca, cb, hook))
       return false;
 
     ca = ast_sibling(ca);
@@ -302,6 +313,11 @@ bool type_same_tree(ast_t* a, ast_t* b)
   }
 
   return (ca == NULL) && (cb == NULL);
+}
+
+bool type_same_tree(ast_t* a, ast_t* b)
+{
+  return type_same_tree_hooked(a, b, NULL);
 }
 
 static unfold_def_t* unfolding_get(ast_t* def)
@@ -407,7 +423,7 @@ static void stamp_private_types(ast_t* type, ast_t* typealiasref)
   }
 }
 
-size_t type_tree_hash(ast_t* ast)
+size_t type_tree_hash_hooked(ast_t* ast, const type_tree_hook_t* hook)
 {
   size_t h = ponyint_hash_size((size_t)ast_id(ast));
 
@@ -417,9 +433,19 @@ size_t type_tree_hash(ast_t* ast)
       h ^= ponyint_hash_ptr(ast_name(ast));
       break;
 
+    case TK_TYPEPARAMREF:
+    {
+      size_t ref_hash;
+
+      if((hook != NULL) && hook->hash(ast, &ref_hash, hook->env))
+        return h ^ ref_hash;
+
+      h ^= ponyint_hash_ptr(ast_data(ast));
+      break;
+    }
+
     case TK_NOMINAL:
     case TK_TYPEALIASREF:
-    case TK_TYPEPARAMREF:
       h ^= ponyint_hash_ptr(ast_data(ast));
       break;
 
@@ -432,9 +458,14 @@ size_t type_tree_hash(ast_t* ast)
   }
 
   for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
-    h = (h * 31) + type_tree_hash(c);
+    h = (h * 31) + type_tree_hash_hooked(c, hook);
 
   return h;
+}
+
+size_t type_tree_hash(ast_t* ast)
+{
+  return type_tree_hash_hooked(ast, NULL);
 }
 
 // The unfolds that the outermost unfold in progress on this thread has

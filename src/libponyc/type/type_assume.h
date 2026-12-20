@@ -118,6 +118,15 @@ typedef enum
  */
 
 /**
+ * Note on type/overlap.c
+ *
+ * could_overlap keeps its own stack of the relation steps in progress rather
+ * than using this API, because its types hold type parameters that its
+ * substitution resolves as the query goes, and its remembered results depend
+ * on which steps are in progress.
+ */
+
+/**
  * Cycle-protection entry for a recursive type-structural operation.
  *
  * Use at every recursive entry point of the operation:
