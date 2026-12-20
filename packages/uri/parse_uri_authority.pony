@@ -90,7 +90,7 @@ primitive ParseURIAuthority
             if raw(after_bracket)? == ':' then
               let port_str: String val =
                 raw.substring((after_bracket + 1).isize(), end_pos.isize())
-              match _parse_port(port_str)
+              match \exhaustive\ _parse_port(port_str)
               | let p: U16 =>
                 return URIAuthority(userinfo, host_str, p)
               | None =>

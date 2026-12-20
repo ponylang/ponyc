@@ -1,3 +1,69 @@
+## Fix false errors for an exhaustive `match` whose cases all jump away
+
+A `match` that covers every case without an `else` wasn't treated as exhaustive when every case jumps away with `return`, `break`, `continue` or `error`. The compiler added an implicit `else None` path, so a local assigned in every case before the jump was "not assigned a value in all code paths":
+
+```pony
+primitive A
+primitive B
+
+actor Main
+  new create(env: Env) => f(A)
+
+  fun f(v: (A | B)) =>
+    var x: U8
+    match v
+    | A => x = 1; return
+    | B => x = 2; return
+    end
+```
+
+This now compiles: the `match` jumps away. The same fix applies to a constructor that assigns a field in every case, which got "field left undefined in constructor", to a function whose body ends with such a `match`, which got "function body isn't the result type", and to such a `match` marked `\exhaustive\`, which got "match marked \exhaustive\ is not exhaustive".
+
+An `if`, `try`, `match` or loop whose branch or loop body ends with such a `match` no longer has `None` in its type, so `let x: U8 = if c then match v | A => return 1 | B => return 2 end else 3 end` no longer gets "right side must be a subtype of left side".
+
+## Reject code that can't run after an exhaustive `match` whose cases all jump away
+
+Such a `match` now jumps away, so the compiler reports code after it as "unreachable code", including a `None` written after it at the end of a function that returns `None`. An `else` clause on such a `match` gets "match is exhaustive, the else clause is unreachable", a repeated case gets "match contains unreachable cases", and a `then` clause that ends with such a `match` gets "then clause always terminates the function". These programs compiled before. Delete the code that can't run, and move the jump out of a `then` clause.
+
+Such a `match` where a value is needed, for example as an argument, a tuple element or the value of an assignment, gets the same error as an `if` whose branches all jump away, for example "an argument can't be an expression that jumps away with no value". Before, it compiled wherever `None` fit. Move the jump out of the value.
+
+pony-lint's `safety/exhaustive-match` rule now reports such a `match` when it has no `\exhaustive\` annotation. Add the annotation, which the compiler now accepts on such a `match`.
+
+Before:
+
+```pony
+fun f(v: (A | B)): U8 =>
+  match v
+  | A => return 1
+  | B => return 2
+  end
+  4
+
+fun g(v: (A | B)): U8 =>
+  match v
+  | A => return 1
+  | B => return 2
+  else
+    return 3
+  end
+```
+
+After:
+
+```pony
+fun f(v: (A | B)): U8 =>
+  match \exhaustive\ v
+  | A => return 1
+  | B => return 2
+  end
+
+fun g(v: (A | B)): U8 =>
+  match \exhaustive\ v
+  | A => return 1
+  | B => return 2
+  end
+```
+
 ## Fix false "undefined variable" and "not assigned" errors for variables assigned on every path
 
 The compiler rejected some programs in which every path assigns a local variable, or a field in a constructor, before the program reads it. It rejected a read after a `match` that covers every case without an `else`. It also rejected a read in a `repeat` loop's condition when the body assigns the variable before a `continue`.
@@ -6619,7 +6685,7 @@ class D
     end
 ```
 
-The same happened for a partial constructor whose body only raises an error, such as `new create() ? => error`. These constructors now compile. A `return` that leaves a field undefined is still an error. The compiler still reports `field left undefined in constructor` when the paths return from inside an exhaustive `match`, or from a `try` that has a `then` clause and no `else`.
+The same happened for a partial constructor whose body only raises an error, such as `new create() ? => error`. These constructors now compile. A `return` that leaves a field undefined is still an error.
 
 Two related failures are fixed too. A partial constructor of a primitive or a struct whose every path returns or raises an error failed to compile with `Terminator found in the middle of a basic block`. A partial function or constructor whose body returns on every path and can't raise an error crashed the compiler instead of reporting that its signature is marked as partial.
 

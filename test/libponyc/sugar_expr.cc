@@ -2021,7 +2021,7 @@ TEST_F(SugarExprTest, MatchExhaustiveTupleIncludesDontCareType)
 }
 
 
-TEST_F(SugarExprTest, MatchNonExhaustiveAllCasesJumpAway)
+TEST_F(SugarExprTest, MatchExhaustiveAllCasesJumpAwayAllowed)
 {
   const char* src =
     "trait T1\n"
@@ -2036,7 +2036,7 @@ TEST_F(SugarExprTest, MatchNonExhaustiveAllCasesJumpAway)
     "    | let t: T3 => return true\n"
     "    end";
 
-  TEST_ERRORS_1(src, "function body isn't the result type");
+  TEST_COMPILE(src);
 }
 
 

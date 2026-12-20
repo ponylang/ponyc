@@ -8471,6 +8471,985 @@ TEST_F(VerifyTest, LocalDeclaredAsBreakValueNotAssignedRejected)
   EXPECT_EQ((size_t)4, e->line);
 }
 
+TEST_F(VerifyTest, MatchAllCasesJumpLocalAssignedInEveryCaseAllowed)
+{
+  // The match covers every case, so it has no else path.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B)) =>\n"
+    "    var x: U8\n"
+    "    match v\n"
+    "    | A => x = 1; return\n"
+    "    | B => x = 2; return\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, ConstructorMatchAllCasesReturnFieldAssignedAllowed)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(v: (A | B)) =>\n"
+    "    match v\n"
+    "    | A => f = 1; return\n"
+    "    | B => f = 2; return\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpAtEndOfFunctionAllowed)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B)): U8 =>\n"
+    "    match v\n"
+    "    | A => return 1\n"
+    "    | B => return 2\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpInLoopKeepsCodeAfterLoopReachable)
+{
+  // A continue reaches the repeat condition, and the while condition can be
+  // false, so the code after each loop runs.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool): U8 =>\n"
+    "    repeat\n"
+    "      if c then continue end\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    until true end\n"
+    "    3\n"
+    "  fun g(v: (A | B), c: Bool): U8 =>\n"
+    "    while c do\n"
+    "      match v\n"
+    "      | A => break\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    end\n"
+    "    3\n"
+    "  fun h(v: (A | B), c: Bool): U8 =>\n"
+    "    while c do\n"
+    "      match v\n"
+    "      | A => break None\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    end\n"
+    "    3\n"
+    "  fun i(v: (A | B), c: Bool): U8 =>\n"
+    "    let x: (U8 | None) = while c do\n"
+    "      match v\n"
+    "      | A => break U8(1)\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    end\n"
+    "    3";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, MatchWithGuardAllCasesJumpCodeAfterReachable)
+{
+  // A guard can fail, so the match has an else path: the code after it runs,
+  // and it has a value.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool): U8 =>\n"
+    "    match v\n"
+    "    | A if c => return 1\n"
+    "    | B => return 2\n"
+    "    end\n"
+    "    3\n"
+    "  fun g(v: (A | B), c: Bool) =>\n"
+    "    let y: None = match v\n"
+    "    | A if c => return\n"
+    "    | B => return\n"
+    "    end\n"
+    "    y";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpCodeAfterUnreachable)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B)): U8 =>\n"
+    "    match v\n"
+    "    | A => return 1\n"
+    "    | B => return 2\n"
+    "    end\n"
+    "    3";
+
+  const char* errs[] = {
+    "unreachable code",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)9, e->line);
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpElseUnreachable)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B)): U8 =>\n"
+    "    match v\n"
+    "    | A => return 1\n"
+    "    | B => return 2\n"
+    "    else\n"
+    "      return 3\n"
+    "    end";
+
+  const char* errs[] = {
+    "match is exhaustive, the else clause is unreachable",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpInEnclosingExpressionsCodeAfterUnreachable)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive D\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool): U8 =>\n"
+    "    if c then\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "    4\n"
+    "  fun g(v: (A | B), c: Bool): U8 =>\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "    4\n"
+    "  fun h(v: (A | B)): U8 =>\n"
+    "    with d = D do\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    end\n"
+    "    4\n"
+    "  fun i(v: (A | B), w: (A | B)): U8 =>\n"
+    "    match w\n"
+    "    | A =>\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    | B => return 3\n"
+    "    end\n"
+    "    4\n"
+    "  fun j(v: (A | B)): U8 =>\n"
+    "    repeat\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    until true end\n"
+    "    4\n"
+    "  fun k[T: Any val](v: (A | B)): U8 =>\n"
+    "    iftype T <: A then\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "    4\n"
+    "  fun l(v: (A | B), c: Bool): U8 =>\n"
+    "    while c do\n"
+    "      match v\n"
+    "      | A => break\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "      U8(5)\n"
+    "    end\n"
+    "    4";
+
+  const char* errs[] = {
+    "unreachable code",
+    "unreachable code",
+    "unreachable code",
+    "unreachable code",
+    "unreachable code",
+    "unreachable code",
+    "unreachable code",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)15, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)26, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)34, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)44, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)52, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)62, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)69, e->line);
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpInThenClauseRejected)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B)) =>\n"
+    "    try\n"
+    "      None\n"
+    "    then\n"
+    "      match v\n"
+    "      | A => return\n"
+    "      | B => return\n"
+    "      end\n"
+    "    end";
+
+  const char* errs[] = {
+    "then clause always terminates the function",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)8, e->line);
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpAsValueRejected)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun h(n: None) => None\n"
+    "  fun f(v: (A | B)) =>\n"
+    "    h(match v\n"
+    "      | A => return\n"
+    "      | B => return\n"
+    "      end)\n"
+    "  fun g(v: (A | B)): (None, U8) =>\n"
+    "    (match v\n"
+    "    | A => return (None, 1)\n"
+    "    | B => return (None, 2)\n"
+    "    end, U8(3))";
+
+  const char* errs[] = {
+    "an argument can't be an expression that jumps away with no value",
+    "a tuple can't contain an expression that jumps away with no value",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)6, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)11, e->line);
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpInLoopAndIfdefWithJumpingElseAllowed)
+{
+  // The loops and the ifdef have no path that finishes.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool): U8 =>\n"
+    "    while c do\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "  fun g(v: (A | B), c: Bool): U8 =>\n"
+    "    repeat\n"
+    "      match v\n"
+    "      | A => continue\n"
+    "      | B => return 1\n"
+    "      end\n"
+    "    until c else\n"
+    "      return 2\n"
+    "    end\n"
+    "  fun h(v: (A | B)): U8 =>\n"
+    "    ifdef posix then\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(VerifyTest,
+  MatchAllCasesJumpInLoopAndIfdefWithJumpingElseCodeAfterUnreachable)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool): U8 =>\n"
+    "    while c do\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "    4\n"
+    "  fun g(v: (A | B), c: Bool): U8 =>\n"
+    "    repeat\n"
+    "      match v\n"
+    "      | A => continue\n"
+    "      | B => return 1\n"
+    "      end\n"
+    "    until c else\n"
+    "      return 2\n"
+    "    end\n"
+    "    4\n"
+    "  fun h(v: (A | B)): U8 =>\n"
+    "    ifdef posix then\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "    4";
+
+  const char* errs[] = {
+    "unreachable code",
+    "unreachable code",
+    "unreachable code",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)13, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)23, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)33, e->line);
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpThenUserNoneInNoneFunctionUnreachable)
+{
+  // The sugar pass appends a None after the one written here, so the written
+  // None is not the last expression.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B)) =>\n"
+    "    match v\n"
+    "    | A => return\n"
+    "    | B => return\n"
+    "    end\n"
+    "    None";
+
+  const char* errs[] = {
+    "unreachable code",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)9, e->line);
+}
+
+TEST_F(VerifyTest, MatchAnnotatedExhaustiveAllCasesJumpAllowed)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B)): U8 =>\n"
+    "    match \\exhaustive\\ v\n"
+    "    | A => return 1\n"
+    "    | B => return 2\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpUnreachableCaseRejected)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B)) =>\n"
+    "    match v\n"
+    "    | A => return\n"
+    "    | B => return\n"
+    "    | A => return\n"
+    "    end";
+
+  const char* errs[] = {
+    "match contains unreachable cases",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpLeavesNoNoneInIfValue)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool): U8 =>\n"
+    "    let x: U8 = if c then\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      3\n"
+    "    end\n"
+    "    x";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpAsOperandRejected)
+{
+  // Each gets the same error as an if whose branches all jump away, and the
+  // other operand gets no "unreachable code" error.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool): Bool =>\n"
+    "    match v\n"
+    "    | A => return true\n"
+    "    | B => return false\n"
+    "    end is c\n"
+    "  fun g(v: (A | B), c: Bool): Bool =>\n"
+    "    match v\n"
+    "    | A if c => return true\n"
+    "    else\n"
+    "      return false\n"
+    "    end is c\n"
+    "  fun h(c: Bool): Bool =>\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      return true\n"
+    "    else\n"
+    "      return false\n"
+    "    end is c\n"
+    "  fun i(v: (A | B), c: Bool): Bool =>\n"
+    "    if v is A then return true else return false end is c";
+
+  const char* errs[] = {
+    "an operand of an identity comparison can't be an expression that jumps "
+    "away with no value",
+    "an operand of an identity comparison can't be an expression that jumps "
+    "away with no value",
+    "an operand of an identity comparison can't be an expression that jumps "
+    "away with no value",
+    "an operand of an identity comparison can't be an expression that jumps "
+    "away with no value",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)10, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)16, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)23, e->line);
+}
+
+TEST_F(VerifyTest, ConstructorMatchAllCasesJumpInTryThenAllowed)
+{
+  // f is assigned before each return, and the then clause doesn't jump away.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(v: (A | B)) =>\n"
+    "    try\n"
+    "      match v\n"
+    "      | A => f = 1; return\n"
+    "      | B => f = 2; return\n"
+    "      end\n"
+    "    then\n"
+    "      None\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpInElseifAllowed)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool, d: Bool): U8 =>\n"
+    "    if c then\n"
+    "      return 3\n"
+    "    elseif d then\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      return 4\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpInTryAllowed)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool): U8 =>\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpInWithAllowed)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive D\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(v: (A | B)): U8 =>\n"
+    "    with d = D, e = D do\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpInIftypeAllowed)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f[T: Any val](v: (A | B)): U8 =>\n"
+    "    iftype T <: A then\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpInCaseBodyAllowed)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), w: (A | B)): U8 =>\n"
+    "    match w\n"
+    "    | A =>\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    | B => return 3\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpInRepeatAllowed)
+{
+  // No continue reaches the condition, so the loop jumps away.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B)): U8 =>\n"
+    "    repeat\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    until true end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpInRepeatWithDeadConditionBreakValueAllowed)
+{
+  // The condition can't run, so its break with a value doesn't keep the loop
+  // from jumping away.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool): U8 =>\n"
+    "    repeat\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    until if c then break U8(3) else true end end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpInObjectLiteralMethodAllowed)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B)): U8 =>\n"
+    "    let o = object\n"
+    "      fun apply(w: (A | B)): U8 =>\n"
+    "        match w\n"
+    "        | A => return 1\n"
+    "        | B => return 2\n"
+    "        end\n"
+    "    end\n"
+    "    o(v)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "ir"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpLeavesNoNoneInTryValue)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool): U8 =>\n"
+    "    let x: U8 = try\n"
+    "      if c then error end\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      3\n"
+    "    end\n"
+    "    x";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpLeavesNoNoneInIftypeValue)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f[T: Any val](v: (A | B)): U8 =>\n"
+    "    let x: U8 = iftype T <: A then\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      3\n"
+    "    end\n"
+    "    x";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpLeavesNoNoneInCaseValue)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), w: (A | B)): U8 =>\n"
+    "    let x: U8 = match w\n"
+    "    | A =>\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    | B => 3\n"
+    "    end\n"
+    "    x";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpLeavesNoNoneInWhileValue)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool): U8 =>\n"
+    "    let x: U8 = while c do\n"
+    "      match v\n"
+    "      | A => break U8(1)\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      3\n"
+    "    end\n"
+    "    x";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpLeavesNoNoneInRepeatValue)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool): U8 =>\n"
+    "    let x: U8 = repeat\n"
+    "      match v\n"
+    "      | A => break U8(1)\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    until c else\n"
+    "      3\n"
+    "    end\n"
+    "    x";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpBreakValueKeepsWhileFromJumping)
+{
+  // A break with a value leaves the loop even though its else clause jumps.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool): U8 =>\n"
+    "    while c do\n"
+    "      match v\n"
+    "      | A => break U8(1)\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "    4\n"
+    "  fun g(v: (A | B), c: Bool, d: Bool): U8 =>\n"
+    "    while if d then break U8(1) else c end do\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      return 3\n"
+    "    end\n"
+    "    4";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpBreakKeepsRepeatFromJumping)
+{
+  // A break leaves the loop through its else clause, or with its value.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B)): U8 =>\n"
+    "    repeat\n"
+    "      match v\n"
+    "      | A => break\n"
+    "      | B => return 1\n"
+    "      end\n"
+    "    until true end\n"
+    "    3\n"
+    "  fun g(v: (A | B)): U8 =>\n"
+    "    repeat\n"
+    "      match v\n"
+    "      | A => break U8(1)\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    until true else return 3 end\n"
+    "    4\n"
+    "  fun h(v: (A | B), c: Bool, d: Bool): U8 =>\n"
+    "    repeat\n"
+    "      if c then continue end\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    until if d then break U8(3) else true end else\n"
+    "      return 4\n"
+    "    end\n"
+    "    5";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest,
+  MatchAllCasesJumpInRepeatWithDeadConditionBreakCodeAfterUnreachable)
+{
+  // The condition can't run, so its break doesn't reach the else clause.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B), c: Bool): U8 =>\n"
+    "    repeat\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    until if c then break else true end end\n"
+    "    4";
+
+  const char* errs[] = {
+    "unreachable code",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)11, e->line);
+}
+
+TEST_F(VerifyTest, MatchAllCasesJumpInTryNoCheckAllowed)
+{
+  // The for loop sugar writes this form of try.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive P\n"
+    "  fun f(v: (A | B)): U8 =>\n"
+    "    $try_no_check\n"
+    "      match v\n"
+    "      | A => return 1\n"
+    "      | B => return 2\n"
+    "      end\n"
+    "    else\n"
+    "      return 3\n"
+    "    then\n"
+    "      None\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
 TEST_F(VerifyTest, PartialConstructorEveryPathReturns)
 {
   const char* src =

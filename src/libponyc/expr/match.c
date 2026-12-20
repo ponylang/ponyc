@@ -462,11 +462,6 @@ static ast_t* is_match_exhaustive(pass_opt_t* opt, ast_t* expr_type,
   pony_assert(expr_type != NULL);
   pony_assert(ast_id(cases) == TK_CASES);
 
-  // Exhaustive match not yet supported for matches where all cases "jump away".
-  // The return/error/break/continue should be moved to outside the match.
-  if(ast_checkflag(cases, AST_FLAG_JUMPS_AWAY))
-    return NULL;
-
   // Expand Bool in the discriminee type to (TK_BOOL_TRUE | TK_BOOL_FALSE).
   // This lets Bool literals in tuple patterns participate in exhaustiveness
   // checking through cases_cover.
@@ -666,7 +661,11 @@ bool expr_match(pass_opt_t* opt, ast_t* ast)
     }
   }
 
-  if((type == NULL) && (ast_sibling(ast) != NULL))
+  if(type == NULL)
+    ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
+
+  if((type == NULL) && (ast_id(ast_parent(ast)) == TK_SEQ) &&
+    (ast_sibling(ast) != NULL))
   {
     if(!is_trailing_none_ref(ast_sibling(ast)))
     {

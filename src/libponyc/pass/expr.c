@@ -984,6 +984,8 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
   ast_t* ast = *astp;
   bool r = true;
 
+  control_flag_jumps_away(ast);
+
   switch(ast_id(ast))
   {
     case TK_PRIMITIVE:
