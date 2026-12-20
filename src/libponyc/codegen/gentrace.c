@@ -55,6 +55,16 @@ static void trace_dynamic(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
 
 static bool holder_may_hold_box(compile_t* c, ast_t* type);
 
+// Whether the program takes the #8005 fallback: reach->any_typeargs_differ is
+// set when some generic type has type arguments that differ only in
+// ephemerality, such as G[String iso] and G[String iso^]. Such a program keeps
+// tuple trace functions, and its holders test values against each member
+// (trace_by_members) and trace intersections by parts.
+static bool takes_fallback(compile_t* c)
+{
+  return c->reach->any_typeargs_differ;
+}
+
 static trace_t trace_type(ast_t* type, compile_t* c);
 static void call_tuple_walk_fields(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef fields, LLVMValueRef desc, int mode);
@@ -306,7 +316,7 @@ static trace_t isect_trace_by_parts(ast_t* type, compile_t* c)
 
 static trace_t trace_type_isect(ast_t* type, compile_t* c)
 {
-  if(c->reach->any_typeargs_differ)
+  if(takes_fallback(c))
     return isect_trace_by_parts(type, c);
 
   bool dynamic = false;
@@ -1196,8 +1206,11 @@ static bool trace_stronger_subtypes(compile_t* c, LLVMValueRef ctx,
   return base_needed;
 }
 
+static void gentrace_site(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
+  ast_t* holder, bool send);
+
 static void trace_tuple(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
-  ast_t* type)
+  ast_t* type, bool send)
 {
   pony_assert(ast_id(type) == TK_TUPLETYPE);
   unsigned i = 0;
@@ -1206,7 +1219,7 @@ static void trace_tuple(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
     child = ast_sibling(child))
   {
     LLVMValueRef elem = LLVMBuildExtractValue(c->builder, value, i, "");
-    gentrace(c, ctx, elem, child);
+    gentrace_site(c, ctx, elem, child, send);
     i++;
   }
 }
@@ -2376,7 +2389,11 @@ bool gentrace_params_needed(compile_t* c, reach_param_t* params,
 // Whether two holder types are the same type. A nominal type's definition,
 // type arguments, capability and ephemerality decide; its other children
 // record only how the type was written, such as an explicit package name.
-static bool holder_type_same(ast_t* a, ast_t* b)
+// With unordered, the members of a union or an intersection outside type
+// arguments are compared as a multiset: tracing an object doesn't depend on
+// member order. Reach names type arguments in the order written, so they stay
+// ordered, both in a nominal type and in a type alias reference.
+static bool holder_type_same(ast_t* a, ast_t* b, bool unordered)
 {
   if(ast_id(a) != ast_id(b))
     return false;
@@ -2385,7 +2402,7 @@ static bool holder_type_same(ast_t* a, ast_t* b)
   {
     case TK_NOMINAL:
       return (ast_data(a) == ast_data(b)) &&
-        holder_type_same(ast_childidx(a, 2), ast_childidx(b, 2)) &&
+        holder_type_same(ast_childidx(a, 2), ast_childidx(b, 2), false) &&
         (ast_id(ast_childidx(a, 3)) == ast_id(ast_childidx(b, 3))) &&
         (ast_id(ast_childidx(a, 4)) == ast_id(ast_childidx(b, 4)));
 
@@ -2396,11 +2413,50 @@ static bool holder_type_same(ast_t* a, ast_t* b)
     case TK_TYPEPARAMREF:
       if(ast_data(a) != ast_data(b))
         return false;
+
+      unordered = false;
       break;
 
     case TK_ARROW:
     case TK_CAPENTRY:
       return type_same_tree(a, b);
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      if(!unordered)
+        break;
+
+      size_t n = ast_childcount(a);
+
+      if(n != ast_childcount(b))
+        return false;
+
+      // Each member of a matches a different member of b.
+      bool* used = (bool*)ponyint_pool_alloc_size(n * sizeof(bool));
+      memset(used, 0, n * sizeof(bool));
+      bool same = true;
+
+      for(ast_t* ca = ast_child(a); same && (ca != NULL);
+        ca = ast_sibling(ca))
+      {
+        same = false;
+        size_t k = 0;
+
+        for(ast_t* cb = ast_child(b); cb != NULL; cb = ast_sibling(cb), k++)
+        {
+          if(!used[k] && holder_type_same(ca, cb, true))
+          {
+            used[k] = true;
+            same = true;
+            break;
+          }
+        }
+      }
+
+      ponyint_pool_free_size(n * sizeof(bool), used);
+      return same;
+    }
 
     default: {}
   }
@@ -2410,7 +2466,7 @@ static bool holder_type_same(ast_t* a, ast_t* b)
 
   while((ca != NULL) && (cb != NULL))
   {
-    if(!holder_type_same(ca, cb))
+    if(!holder_type_same(ca, cb, unordered))
       return false;
 
     ca = ast_sibling(ca);
@@ -2421,8 +2477,8 @@ static bool holder_type_same(ast_t* a, ast_t* b)
 }
 
 // A hash of a holder type that is the same for any two types holder_type_same
-// accepts.
-static size_t holder_type_hash(ast_t* type)
+// accepts with the same unordered.
+static size_t holder_type_hash(ast_t* type, bool unordered)
 {
   size_t h = ponyint_hash_size((size_t)ast_id(type));
 
@@ -2430,7 +2486,7 @@ static size_t holder_type_hash(ast_t* type)
   {
     case TK_NOMINAL:
       h ^= ponyint_hash_ptr(ast_data(type));
-      h = (h * 31) + holder_type_hash(ast_childidx(type, 2));
+      h = (h * 31) + holder_type_hash(ast_childidx(type, 2), false);
       h = (h * 31) + (size_t)ast_id(ast_childidx(type, 3));
       return (h * 31) + (size_t)ast_id(ast_childidx(type, 4));
 
@@ -2440,22 +2496,43 @@ static size_t holder_type_hash(ast_t* type)
     case TK_TYPEALIASREF:
     case TK_TYPEPARAMREF:
       h ^= ponyint_hash_ptr(ast_data(type));
+      unordered = false;
       break;
 
     case TK_ARROW:
     case TK_CAPENTRY:
       return type_tree_hash(type);
 
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      if(unordered)
+      {
+        // A sum doesn't depend on the members' order.
+        for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+          h += holder_type_hash(c, true);
+
+        return h;
+      }
+      break;
+
     default: {}
   }
 
   for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
-    h = (h * 31) + holder_type_hash(c);
+    h = (h * 31) + holder_type_hash(c, unordered);
 
   return h;
 }
 
-bool gentrace_params_agree(reach_method_t* a, reach_method_t* b)
+// Whether holder keys compare union and intersection members in any order.
+// A program that takes the #8005 fallback traces members in order, so its
+// keys keep the order.
+static bool keys_unordered(compile_t* c)
+{
+  return !takes_fallback(c);
+}
+
+bool gentrace_params_agree(compile_t* c, reach_method_t* a, reach_method_t* b)
 {
   if(a->param_count != b->param_count)
     return false;
@@ -2466,7 +2543,11 @@ bool gentrace_params_agree(reach_method_t* a, reach_method_t* b)
     ast_t* b_unfolded;
     ast_t* a_type = unfold_alias(a->params[i].ast, &a_unfolded);
     ast_t* b_type = unfold_alias(b->params[i].ast, &b_unfolded);
-    bool same = holder_type_same(a_type, b_type);
+    // Member order can change what trace_type returns for a union, and the
+    // send traces with a_type's result while the receive traces with
+    // b_type's, so the two results must agree too.
+    bool same = holder_type_same(a_type, b_type, keys_unordered(c)) &&
+      (trace_type(a_type, c) == trace_type(b_type, c));
 
     if(a_unfolded != NULL)
       ast_free_unattached(a_unfolded);
@@ -2509,8 +2590,21 @@ void gentrace_prototype(compile_t* c, reach_type_t* t)
   if(!need_trace)
     return;
 
-  ((compile_type_t*)t->c_type)->trace_fn = codegen_addfun(c,
-    genname_trace(t->name, c->opt->strtab), c->trace_fn, true);
+  compile_type_t* c_t = (compile_type_t*)t->c_type;
+
+  if(t->underlying == TK_TUPLETYPE)
+  {
+    c_t->embed_flags |= PONY_TUPLE_HAS_TRACED_ELEMENT;
+
+    // A boxed tuple's elements are traced by the holder's trace function or a
+    // walk, never through its descriptor. Programs that take the #8005
+    // fallback still trace boxes through their descriptors.
+    if(!takes_fallback(c))
+      return;
+  }
+
+  c_t->trace_fn = codegen_addfun(c, genname_trace(t->name, c->opt->strtab),
+    c->trace_fn, true);
 }
 
 // Replaces each iso! with tag and each trn! with box, in *type and in its
@@ -2562,18 +2656,22 @@ struct holder_trace_t
   ast_t* type;
   LLVMValueRef fun;
 
+  // Whether the key compares union and intersection members in any order.
+  bool unordered;
+
   // The next entry, in request order.
   holder_trace_t* next;
 };
 
 static size_t holder_trace_hash(holder_trace_t* h)
 {
-  return holder_type_hash(h->type);
+  return holder_type_hash(h->type, h->unordered);
 }
 
 static bool holder_trace_cmp(holder_trace_t* a, holder_trace_t* b)
 {
-  return holder_type_same(a->type, b->type);
+  pony_assert(a->unordered == b->unordered);
+  return holder_type_same(a->type, b->type, a->unordered);
 }
 
 static void holder_trace_free(holder_trace_t* h)
@@ -2622,6 +2720,7 @@ static LLVMValueRef holder_trace_fun(compile_t* c, ast_t* type)
 {
   holder_trace_t key;
   key.type = type;
+  key.unordered = keys_unordered(c);
   size_t index = HASHMAP_UNKNOWN;
   holder_trace_t* h = holder_traces_get(&c->holder_traces, &key, &index);
 
@@ -2633,6 +2732,7 @@ static LLVMValueRef holder_trace_fun(compile_t* c, ast_t* type)
 
     h = POOL_ALLOC(holder_trace_t);
     h->type = ast_dup(type);
+    h->unordered = key.unordered;
     h->next = NULL;
     h->fun = trace_fun_decl(c, name, c->trace_fn, true);
 
@@ -3122,6 +3222,10 @@ pony_static_assert((sizeof(((compile_t*)NULL)->trace_as_fn) ==
   (TRACE_MODE_COUNT * sizeof(LLVMValueRef))) &&
   (sizeof(((compile_t*)NULL)->trace_as_routed_fn) ==
   (TRACE_MODE_COUNT * sizeof(LLVMValueRef))) &&
+  (sizeof(((compile_t*)NULL)->trace_top_fn) ==
+  (TRACE_MODE_COUNT * sizeof(LLVMValueRef))) &&
+  (sizeof(((compile_t*)NULL)->trace_top_routed_fn) ==
+  (TRACE_MODE_COUNT * sizeof(LLVMValueRef))) &&
   (sizeof(((compile_t*)NULL)->tuple_walk_fn) ==
   (TRACE_MODE_COUNT * sizeof(LLVMValueRef))) &&
   (sizeof(((compile_t*)NULL)->tuple_walk_fields_fn) ==
@@ -3371,6 +3475,16 @@ static void box_trace_leaf(box_gen_t* g, LLVMValueRef object,
   gencall_runtime(c, "pony_traceknown_routed", args, 4, "");
 }
 
+// Visits the boxed tuple box, whose descriptor is desc, as opaque. Tuples are
+// never routed.
+static void visit_box(compile_t* c, LLVMValueRef ctx, LLVMValueRef box,
+  LLVMValueRef desc)
+{
+  LLVMValueRef args[4] = {ctx, box, desc,
+    LLVMConstInt(c->i32, PONY_TRACE_OPAQUE, false)};
+  gencall_runtime(c, "pony_traceknown", args, 4, "");
+}
+
 // Walks a boxed tuple (box not NULL) or an inline tuple's fields with mode,
 // a run-time value.
 static void box_walk(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
@@ -3409,21 +3523,35 @@ static void box_walk(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
           LLVMBuildSelect(c->builder, is_imm,
             tuple_walk_fun(c, PONY_TRACE_IMMUTABLE),
             tuple_walk_fun(c, PONY_TRACE_OPAQUE), ""), "");
+      LLVMBasicBlockRef nested = codegen_block(c, "walk_nested");
+      LLVMBasicBlockRef visit = codegen_block(c, "visit_nested");
+      LLVMBuildCondBr(c->builder, gendesc_has_traced_element(c, desc), nested,
+        visit);
+      box_continue(c, nested);
       LLVMValueRef args[3] = {g->ctx, box, walk};
       gencall_runtime(c, "ponyint_trace_tuple", args, 3, "");
+      LLVMBuildBr(c->builder, done);
+      box_continue(c, visit);
+      visit_box(c, g->ctx, box, desc);
       LLVMBuildBr(c->builder, done);
     } else {
       // The holder function runs once for each reference to its own box, so
       // the box is visited here and walked directly, without the runtime's
-      // (box, walk) dedupe, which nested boxes need.
-      LLVMValueRef args[4] = {g->ctx, box, desc,
-        LLVMConstInt(c->i32, PONY_TRACE_OPAQUE, false)};
-      gencall_runtime(c, "pony_traceknown", args, 4, "");
+      // (box, walk) dedupe, which nested boxes need. emit_trace_top traces a
+      // box the same way: a send and its receive can trace one box through
+      // either, and both must keep the same elements alive.
+      visit_box(c, g->ctx, box, desc);
       LLVMBuildBr(c->builder, fields_block);
     }
 
     box_continue(c, fields_block);
   }
+
+  // A tuple with no traced element has nothing to walk.
+  LLVMBasicBlockRef walk_block = codegen_block(c, "walk");
+  LLVMBuildCondBr(c->builder, gendesc_has_traced_element(c, desc), walk_block,
+    done);
+  box_continue(c, walk_block);
 
   LLVMTypeRef type;
   LLVMValueRef walk = (fixed >= 0) ? tuple_walk_fields_fun(c, fixed, &type) :
@@ -3517,7 +3645,7 @@ static LLVMValueRef tuple_matcher(compile_t* c, ast_t* tuple)
 {
   for(tuple_matcher_t* m = c->tuple_matchers; m != NULL; m = m->next)
   {
-    if(holder_type_same(m->type, tuple))
+    if(holder_type_same(m->type, tuple, keys_unordered(c)))
       return codegen_resolve_function(c, m->fun);
   }
 
@@ -4483,7 +4611,7 @@ static void box_level(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
       for(size_t k = 0; (k < tuples.count) && !merged; k++)
       {
         if((tuples.members[k].matched == matched) &&
-          holder_type_same(tuples.members[k].type, x))
+          holder_type_same(tuples.members[k].type, x, keys_unordered(c)))
         {
           tuples.members[k].live = LLVMBuildOr(c->builder,
             tuples.members[k].live, live, "");
@@ -4519,7 +4647,7 @@ static void box_level(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
 
       for(size_t k = 0; (k < ifaces.count) && !merged; k++)
       {
-        if(holder_type_same(ifaces.members[k].type, x))
+        if(holder_type_same(ifaces.members[k].type, x, keys_unordered(c)))
         {
           ifaces.members[k].live = LLVMBuildOr(c->builder,
             ifaces.members[k].live, test, "");
@@ -4592,7 +4720,7 @@ static void holder_trace_body(compile_t* c, holder_trace_t* h)
   // it. trace_caps_mode and the switch on the type id don't cover either. Until
   // #8005 is fixed, every holder in such a program tests the value against
   // each member, and intersections are traced by isect_trace_by_parts.
-  if(c->reach->any_typeargs_differ)
+  if(takes_fallback(c))
   {
     trace_by_members(c, ctx, object, h->type, done);
   } else {
@@ -4641,9 +4769,10 @@ static LLVMValueRef mode_fun(compile_t* c, LLVMValueRef* fun, const char* name,
 }
 
 // Returns the function that traces a value with the mode `mode`, whatever its
-// run-time type. That function visits a boxed tuple as opaque and walks its
-// elements with `mode`, so they stay alive while the box does. For opaque,
-// it's the function for tracing a value held through tag.
+// run-time type. That function visits a boxed tuple as opaque and, if the
+// tuple has a traced element, walks its elements with `mode` through the
+// runtime, which runs each (box, walk) pair once per trace. For opaque, it's
+// TraceTag.
 static LLVMValueRef trace_as_fun(compile_t* c, int mode, bool routed)
 {
   pony_assert((mode >= 0) && (mode < TRACE_MODE_COUNT));
@@ -4657,6 +4786,21 @@ static LLVMValueRef trace_as_fun(compile_t* c, int mode, bool routed)
 
   LLVMValueRef* fun = routed ? &c->trace_as_routed_fn[mode] :
     &c->trace_as_fn[mode];
+  return mode_fun(c, fun, name, c->trace_fn, true);
+}
+
+// Returns the function that a send calls to trace an argument whose holder is
+// traced as an unknown val or mutable, with the mode `mode`. It visits a boxed
+// tuple as opaque and, if the tuple has a traced element, walks its elements
+// directly with `mode`.
+static LLVMValueRef trace_top_fun(compile_t* c, int mode, bool routed)
+{
+  pony_assert((mode >= 0) && (mode < TRACE_MODE_COUNT));
+  char name[32];
+  snprintf(name, sizeof(name), "%s%s", routed ? "TraceTopRouted" : "TraceTop",
+    mode_suffix[mode]);
+  LLVMValueRef* fun = routed ? &c->trace_top_routed_fn[mode] :
+    &c->trace_top_fn[mode];
   return mode_fun(c, fun, name, c->trace_fn, true);
 }
 
@@ -4720,7 +4864,7 @@ static void trace_as_body(compile_t* c, LLVMValueRef fun, int mode,
   }
 
   // Only a tuple's descriptor has a field list. A box is always visited as
-  // opaque, and its elements get the mode through the walk.
+  // opaque, and a walk gives its elements the mode.
   LLVMValueRef desc = gendesc_fetch(c, object);
   LLVMValueRef is_box = LLVMBuildIsNotNull(c->builder,
     gendesc_fieldlist(c, desc), "");
@@ -4728,19 +4872,75 @@ static void trace_as_body(compile_t* c, LLVMValueRef fun, int mode,
   LLVMBasicBlockRef object_block = codegen_block(c, "object");
   LLVMBuildCondBr(c->builder, is_box, box_block, object_block);
 
+  // A box with no traced element is only visited.
   LLVMPositionBuilderAtEnd(c->builder, box_block);
+  LLVMBasicBlockRef walk_block = codegen_block(c, "walk");
+  LLVMBasicBlockRef visit_block = codegen_block(c, "visit");
+  LLVMBuildCondBr(c->builder, gendesc_has_traced_element(c, desc), walk_block,
+    visit_block);
+  LLVMPositionBuilderAtEnd(c->builder, walk_block);
   call_trace_tuple(c, ctx, object, mode);
+  LLVMBuildBr(c->builder, done);
+  LLVMPositionBuilderAtEnd(c->builder, visit_block);
+  visit_box(c, ctx, object, desc);
   LLVMBuildBr(c->builder, done);
 
   LLVMPositionBuilderAtEnd(c->builder, object_block);
-  LLVMValueRef args[3];
-  args[0] = ctx;
-  args[1] = object;
-  args[2] = LLVMConstInt(c->i32, mode, false);
-  gencall_runtime(c,
-    routed ? "pony_traceunknown_routed" : "pony_traceunknown", args, 3, "");
+  trace_unknown_mode(c, ctx, object, mode, routed);
   LLVMBuildBr(c->builder, done);
 
+  LLVMPositionBuilderAtEnd(c->builder, done);
+  LLVMBuildRetVoid(c->builder);
+  codegen_finishfun(c);
+}
+
+// Traces object, held through a holder traced as an unknown val or mutable,
+// with mode, then branches to done: skips a tagged pointer, visits a boxed
+// tuple as opaque and walks its elements directly if it has a traced element,
+// and traces any other object with mode.
+static void emit_trace_top(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
+  int mode, bool routed, LLVMBasicBlockRef done)
+{
+  if(gentagged_has_any_taggable(c))
+  {
+    LLVMBasicBlockRef heap = codegen_block(c, "heap");
+    LLVMBuildCondBr(c->builder, gentagged_is_tagged(c, object), done, heap);
+    LLVMPositionBuilderAtEnd(c->builder, heap);
+  }
+
+  // Only a tuple's descriptor has a field list.
+  LLVMValueRef desc = gendesc_fetch(c, object);
+  LLVMBasicBlockRef box_block = codegen_block(c, "box");
+  LLVMBasicBlockRef object_block = codegen_block(c, "object");
+  LLVMBuildCondBr(c->builder,
+    LLVMBuildIsNotNull(c->builder, gendesc_fieldlist(c, desc), ""), box_block,
+    object_block);
+
+  // A holder function's own box is traced the same way (box_walk): a send
+  // and its receive can trace one box through either, and both must keep the
+  // same elements alive.
+  LLVMPositionBuilderAtEnd(c->builder, box_block);
+  visit_box(c, ctx, object, desc);
+  LLVMBasicBlockRef walk_block = codegen_block(c, "walk");
+  LLVMBuildCondBr(c->builder, gendesc_has_traced_element(c, desc), walk_block,
+    done);
+  LLVMPositionBuilderAtEnd(c->builder, walk_block);
+  call_tuple_walk_fields(c, ctx, gendesc_ptr_to_fields(c, object, desc), desc,
+    mode);
+  LLVMBuildBr(c->builder, done);
+
+  LLVMPositionBuilderAtEnd(c->builder, object_block);
+  trace_unknown_mode(c, ctx, object, mode, routed);
+  LLVMBuildBr(c->builder, done);
+}
+
+static void trace_top_body(compile_t* c, LLVMValueRef fun, int mode,
+  bool routed)
+{
+  codegen_startfun(c, fun, NULL, NULL, NULL, false);
+  LLVMBasicBlockRef done = codegen_block(c, "done");
+  emit_trace_top(c, LLVMGetParam(fun, 0), LLVMGetParam(fun, 1), mode, routed,
+    done);
   LLVMPositionBuilderAtEnd(c->builder, done);
   LLVMBuildRetVoid(c->builder);
   codegen_finishfun(c);
@@ -4916,6 +5116,18 @@ void gentrace_holder_bodies(compile_t* c)
         emitted = true;
       }
 
+      if(needs_body(c->trace_top_fn[mode]))
+      {
+        trace_top_body(c, c->trace_top_fn[mode], mode, false);
+        emitted = true;
+      }
+
+      if(needs_body(c->trace_top_routed_fn[mode]))
+      {
+        trace_top_body(c, c->trace_top_routed_fn[mode], mode, true);
+        emitted = true;
+      }
+
       if(needs_body(c->tuple_walk_fn[mode]))
       {
         tuple_walk_body(c, mode);
@@ -4941,10 +5153,11 @@ void gentrace_holder_bodies(compile_t* c)
   c->holder_traces_done = true;
 }
 
-// Whether a value held through this type can be a boxed tuple: some tuple
-// type is among its run-time types, or the type has no reach type, so its
-// run-time types are unknown.
-static bool holder_may_hold_box(compile_t* c, ast_t* type)
+// Whether a value held through type can be a boxed tuple, and with traced,
+// one with an element the GC traces: some such tuple type is among its
+// run-time types, or the type has no reach type, so its run-time types are
+// unknown.
+static bool may_hold_box(compile_t* c, ast_t* type, bool traced)
 {
   reach_type_t* t = reach_type(c->reach, type, c->opt);
 
@@ -4956,15 +5169,61 @@ static bool holder_may_hold_box(compile_t* c, ast_t* type)
 
   while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
   {
-    if(sub->underlying == TK_TUPLETYPE)
+    if((sub->underlying == TK_TUPLETYPE) && (!traced ||
+      ((((compile_type_t*)sub->c_type)->embed_flags &
+        PONY_TUPLE_HAS_TRACED_ELEMENT) != 0)))
       return true;
   }
 
   return false;
 }
 
-void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
-  ast_t* holder)
+static bool holder_may_hold_box(compile_t* c, ast_t* type)
+{
+  return may_hold_box(c, type, false);
+}
+
+static bool holder_may_hold_traced_box(compile_t* c, ast_t* type)
+{
+  return may_hold_box(c, type, true);
+}
+
+// Traces a value held through type, a holder traced as an unknown val or
+// mutable, such as Any val, Any iso, (Any val | None) or an empty interface:
+// its trace has the mode mode whatever the value's run-time type. A boxed
+// tuple's descriptor can have no trace function, so a value that can be one
+// is traced by code that walks its elements.
+static void trace_top(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
+  int mode, ast_t* type, bool send)
+{
+  // A boxed tuple with no traced element has nothing to walk, and its visit
+  // can have any mode.
+  if(!holder_may_hold_traced_box(c, type))
+  {
+    trace_unknown(c, ctx, value, mode, type);
+    return;
+  }
+
+  bool routed = may_be_routed(c, type);
+
+  // At a send, one call keeps the send in one basic block, so the optimiser
+  // can still merge consecutive sends. Elsewhere, the trace is inline, which
+  // keeps an object's trace one runtime call.
+  if(send)
+  {
+    LLVMValueRef args[2] = {ctx, value};
+    codegen_call(c, c->trace_fn, trace_top_fun(c, mode, routed), args, 2, true);
+    return;
+  }
+
+  LLVMBasicBlockRef done = codegen_block(c, "traced");
+  emit_trace_top(c, ctx, value, mode, routed, done);
+  LLVMMoveBasicBlockAfter(done, LLVMGetInsertBlock(c->builder));
+  LLVMPositionBuilderAtEnd(c->builder, done);
+}
+
+static void gentrace_site(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
+  ast_t* holder, bool send)
 {
   holder_info_t h;
   holder_info_init(c, &h, holder);
@@ -4993,7 +5252,7 @@ void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
       break;
 
     case TRACE_VAL_UNKNOWN:
-      trace_unknown(c, ctx, value, PONY_TRACE_IMMUTABLE, type);
+      trace_top(c, ctx, value, PONY_TRACE_IMMUTABLE, type, send);
       break;
 
     case TRACE_MUT_KNOWN:
@@ -5001,7 +5260,7 @@ void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
       break;
 
     case TRACE_MUT_UNKNOWN:
-      trace_unknown(c, ctx, value, PONY_TRACE_MUTABLE, type);
+      trace_top(c, ctx, value, PONY_TRACE_MUTABLE, type, send);
       break;
 
     case TRACE_TAG_KNOWN:
@@ -5032,9 +5291,21 @@ void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
     }
 
     case TRACE_TUPLE:
-      trace_tuple(c, ctx, value, type);
+      trace_tuple(c, ctx, value, type, send);
       break;
   }
 
   holder_info_free(&h);
+}
+
+void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
+  ast_t* holder)
+{
+  gentrace_site(c, ctx, value, holder, false);
+}
+
+void gentrace_send(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
+  ast_t* holder)
+{
+  gentrace_site(c, ctx, value, holder, true);
 }

@@ -867,6 +867,61 @@ TEST_F(CodegenOptimisationTest, MergeSendTracedProducesSendNext)
 }
 
 
+TEST_F(CodegenOptimisationTest, MergeSendTracedThroughAnyValProducesSendNext)
+{
+  // In a program that boxes a tuple, a value sent as Any val can be a box, so
+  // each send traces it with one call to TraceTop. One call keeps each send in
+  // one basic block, so the traced merge still runs.
+  const char* src =
+    "actor Sink\n"
+    "  be take(x: Any val) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    go((\"aa\", U64(1)))\n"
+    "  be go(x: Any val) =>\n"
+    "    let s = Sink\n"
+    "    s.take(x)\n"
+    "    s.take(x)\n"
+    "    s.take(x)";
+
+  opt.release = true;
+
+  TEST_COMPILE(src);
+  DO(optimise());
+
+  ASSERT_GT(count_calls_to("pony_send_next"), (size_t)0);
+
+  // go's __send function traces x once more, as the message to go.
+  size_t calls = 0;
+
+  for(auto& fn : *llvm::unwrap(compile->module))
+  {
+    if(fn.isDeclaration() || !fn.getName().contains("Main_tag_go") ||
+      fn.getName().ends_with("__send"))
+      continue;
+
+    for(auto& block : fn)
+    {
+      for(auto& inst : block)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+        if((call != nullptr) && (call->getCalledFunction() != nullptr) &&
+          call->getCalledFunction()->getName().contains("_TraceTop.imm"))
+        {
+          // The merge needs the call to stay a call.
+          EXPECT_TRUE(call->getCalledFunction()->hasFnAttribute(
+            llvm::Attribute::NoInline));
+          calls++;
+        }
+      }
+    }
+  }
+
+  EXPECT_EQ(calls, 3u);
+}
+
+
 TEST_F(CodegenOptimisationTest, SendUnionOfTuplesWithNothingToTrace)
 {
   // The union argument, and the union element of the tuple argument, are

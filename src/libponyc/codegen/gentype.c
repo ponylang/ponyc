@@ -734,10 +734,12 @@ static bool make_trace(compile_t* c, reach_type_t* t)
 
   if(boxed_tuple)
   {
-    // Skip over the box's descriptor now. It avoids multi-level GEPs later.
-    // gentrace.c's trace_inline_tuple_fields calls this function on a tuple
-    // stored inline in another, with a pointer that is not a real box, so it
-    // must not read the box's descriptor.
+    // A tuple has a trace function only in a program that takes the #8005
+    // fallback (gentrace_prototype). Skip over the box's descriptor now. It
+    // avoids multi-level GEPs later. In such a program, gentrace.c's
+    // trace_inline_tuple_fields calls this function on a tuple stored inline
+    // in another, with a pointer that is not a real box, so it must not read
+    // the box's descriptor.
     object = LLVMBuildStructGEP2(c->builder, c_t->structure, object, 1, "");
     structure = c_t->primitive;
   }

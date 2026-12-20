@@ -313,6 +313,13 @@ typedef struct compile_t
   LLVMValueRef tuple_walk_fn[3];
   LLVMValueRef tuple_walk_fields_fn[3];
 
+  // Indexed by trace mode: the functions that a send calls to trace an
+  // argument whose holder is traced as an unknown val or mutable (TraceTop).
+  // Unlike TraceAs, they walk a box directly, because a send traces its
+  // argument once per reference.
+  LLVMValueRef trace_top_fn[3];
+  LLVMValueRef trace_top_routed_fn[3];
+
   // The functions that test whether a tuple's elements match a tuple type,
   // one for each tuple type the box branch tests. gentrace_holder_bodies emits
   // their bodies and frees the list.

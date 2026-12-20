@@ -29,9 +29,11 @@ void gentrace_known(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
 /** Whether each pair of the two methods' parameter types is the same holder
  * type, which makes their parameters trace the same way. Types that differ
  * only in how they were written, such as with and without a package name,
- * count as the same.
+ * count as the same. Outside the #8005 fallback (gentrace.c, takes_fallback),
+ * so do types whose union or intersection members are in another order, if
+ * trace_type gives both the same result.
  */
-bool gentrace_params_agree(reach_method_t* a, reach_method_t* b);
+bool gentrace_params_agree(compile_t* c, reach_method_t* a, reach_method_t* b);
 
 /** Traces `value`, held through `holder`. `value` has the holder's
  * representation. Call gentrace_holder_bodies after the last call.
@@ -39,10 +41,18 @@ bool gentrace_params_agree(reach_method_t* a, reach_method_t* b);
 void gentrace(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
   ast_t* holder);
 
+/** Traces an argument at a send, as gentrace does. Where the argument can be a
+ * boxed tuple held through a holder traced as an unknown val or mutable, such
+ * as Any val, the trace is one call, so the send stays in one basic block and
+ * the optimiser can merge consecutive sends.
+ */
+void gentrace_send(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
+  ast_t* holder);
+
 /** Emits the bodies of the generated trace functions: the holder trace
  * functions, the functions that trace a value with one mode, the walks over a
  * tuple's elements, and the tests of whether a tuple matches a tuple type.
- * Runs once, after the last call to gentrace.
+ * Runs once, after the last call to gentrace or gentrace_send.
  */
 void gentrace_holder_bodies(compile_t* c);
 
