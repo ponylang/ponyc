@@ -392,6 +392,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix GC tracing of tuples held through union types ([PR #8078](https://github.com/ponylang/ponyc/pull/8078))
 - Fix `consume <cap>` keeping the viewpoint of a viewpoint-adapted type ([PR #8082](https://github.com/ponylang/ponyc/pull/8082))
 - Fix compiler crash on a number literal operator whose right operand jumps away ([PR #8085](https://github.com/ponylang/ponyc/pull/8085))
+- Fix File.dispose dropping queued writes and misreporting write errors ([PR #8089](https://github.com/ponylang/ponyc/pull/8089))
 
 ### Added
 
