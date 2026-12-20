@@ -1235,7 +1235,7 @@ void gen_send_message(compile_t* c, reach_method_t* m, LLVMValueRef args[],
 
     for(size_t i = 0; i < m->param_count; i++)
     {
-      gentrace(c, ctx, cast_args[i+1], m->params[i].ast);
+      gentrace_send(c, ctx, cast_args[i+1], m->params[i].ast);
     }
 
     gc = gencall_runtime(c, "pony_send_done", &ctx, 1, "");
@@ -1357,7 +1357,7 @@ static bool can_inline_message_send(reach_type_t* t, reach_method_t* m,
     // dispatch case receives the message and traces it as this method's
     // parameter types.
     if((m_sub->mangled_name == m->mangled_name) &&
-      !gentrace_params_agree(m, m_sub))
+      !gentrace_params_agree(c, m, m_sub))
       return false;
   }
 

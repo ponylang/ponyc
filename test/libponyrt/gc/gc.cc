@@ -1,6 +1,7 @@
 #include <platform.h>
 
 #include <actor/actor.h>
+#include <gc/embedflags.h>
 #include <gc/gc.h>
 #include <gc/trace.h>
 #include <mem/heap.h>
@@ -9,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -1063,3 +1065,144 @@ TEST_F(GcTupleWalk, EachWalkRunsOncePerBox)
   EXPECT_EQ(2u, walks);
   end_epoch();
 }
+
+// The assertion exists only in a runtime that checks asserts.
+#if defined(GTEST_HAS_DEATH_TEST) && !defined(USE_SYSTEMATIC_TESTING) && \
+  !(defined(PONY_NDEBUG) && !defined(PONY_ALWAYS_ASSERT))
+
+#ifdef PLATFORM_IS_WINDOWS
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+// A boxed tuple with an element the GC traces (PONY_TUPLE_HAS_TRACED_ELEMENT)
+// and no trace function is traced only by a walk over its fields, so the
+// runtime asserts that C code visits it only as opaque, through any of the
+// four entry points that take a mode.
+namespace
+{
+enum Entry { Known, KnownRouted, Unknown, UnknownRouted };
+
+const Entry entries[] = {Known, KnownRouted, Unknown, UnknownRouted};
+
+const char* entry_name(Entry e)
+{
+  switch(e)
+  {
+    case Known: return "pony_traceknown";
+    case KnownRouted: return "pony_traceknown_routed";
+    case Unknown: return "pony_traceunknown";
+    case UnknownRouted: return "pony_traceunknown_routed";
+  }
+
+  return "";
+}
+
+void trace_through(pony_ctx_t* ctx, Entry e, Box* box, int mode)
+{
+  switch(e)
+  {
+    case Known: pony_traceknown(ctx, box, box->type, mode); break;
+    case KnownRouted: pony_traceknown_routed(ctx, box, box->type, mode); break;
+    case Unknown: pony_traceunknown(ctx, box, mode); break;
+    case UnknownRouted: pony_traceunknown_routed(ctx, box, mode); break;
+  }
+}
+
+// Ends a death test's child process at once, with status.
+void exit_child(int status)
+{
+  std::fflush(stderr);
+  _exit(status);
+}
+
+class GcUntracedBox : public GcTupleWalk
+{
+protected:
+  // Makes box_type a tuple type with a traced element and no trace function.
+  void untraced()
+  {
+    box_type.embed_flags = PONY_TUPLE_HAS_TRACED_ELEMENT;
+    box_type.trace = NULL;
+  }
+
+  // Sends a box, traced through entry with mode, then ends the child process
+  // with status 0.
+  void send_and_exit(Entry e, int mode)
+  {
+    Box* box = alloc_box(&a);
+    pony_gc_send(ctx, &b);
+    trace_through(ctx, e, box, mode);
+    finish_trace();
+    exit_child(0);
+  }
+};
+}
+
+TEST_F(GcUntracedBox, NonOpaqueVisitAsserts)
+{
+  untraced();
+
+  for(Entry e : entries)
+  {
+    SCOPED_TRACE(entry_name(e));
+
+    for(int mode : {PONY_TRACE_MUTABLE, PONY_TRACE_IMMUTABLE})
+    {
+      SCOPED_TRACE(mode);
+      EXPECT_DEATH(send_and_exit(e, mode),
+        std::string(entry_name(e)) + ": Assertion `!untraced_box");
+    }
+  }
+}
+
+TEST_F(GcUntracedBox, OpaqueVisitDoesNotAssert)
+{
+  untraced();
+
+  for(Entry e : entries)
+  {
+    SCOPED_TRACE(entry_name(e));
+    EXPECT_EXIT(send_and_exit(e, PONY_TRACE_OPAQUE),
+      testing::ExitedWithCode(0), "");
+  }
+}
+
+// A box with nothing to trace has no flag, so any visit is allowed.
+TEST_F(GcUntracedBox, UnflaggedBoxDoesNotAssert)
+{
+  box_type.embed_flags = 0;
+  box_type.trace = NULL;
+
+  for(Entry e : entries)
+  {
+    SCOPED_TRACE(entry_name(e));
+
+    for(int mode : {PONY_TRACE_MUTABLE, PONY_TRACE_IMMUTABLE})
+    {
+      SCOPED_TRACE(mode);
+      EXPECT_EXIT(send_and_exit(e, mode), testing::ExitedWithCode(0), "");
+    }
+  }
+}
+
+// In a program that takes the #8005 fallback, a box's descriptor has a trace
+// function, which traces the elements, so any visit is allowed.
+TEST_F(GcUntracedBox, FlaggedBoxWithTraceFunctionDoesNotAssert)
+{
+  box_type.embed_flags = PONY_TUPLE_HAS_TRACED_ELEMENT;
+
+  for(Entry e : entries)
+  {
+    SCOPED_TRACE(entry_name(e));
+
+    for(int mode : {PONY_TRACE_MUTABLE, PONY_TRACE_IMMUTABLE})
+    {
+      SCOPED_TRACE(mode);
+      EXPECT_EXIT(send_and_exit(e, mode), testing::ExitedWithCode(0), "");
+    }
+  }
+}
+
+#endif

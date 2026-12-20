@@ -35,7 +35,7 @@ typedef struct compile_type_t
   LLVMMetadataRef di_type;
   LLVMMetadataRef di_type_embed;
 
-  // PONY_EMBED_* flags, set before any trace is generated.
+  // The descriptor flags of embedflags.h, set before any trace is generated.
   uint8_t embed_flags;
 } compile_type_t;
 

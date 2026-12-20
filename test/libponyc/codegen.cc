@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <codegen/gendesc.h>
 #include <codegen/gentype.h>
+#include "../../src/libponyrt/gc/embedflags.h"
 
 #include "util.h"
 #include "trace_holder_util.h"
@@ -7306,10 +7308,9 @@ TEST_F(CodegenTest, TraceHolderSenderTracesAsParameter)
   EXPECT_EQ(sends, 1u);
 }
 
-// Until the trace mode stops depending on the order of a union's members
-// (Discussion #8014), holder types that differ only in that order keep
-// separate trace functions.
-TEST_F(CodegenTest, TraceHolderMemberOrderKeepsSeparateFunctions)
+// The trace mode doesn't depend on the order of a union's members, so holder
+// types that differ only in that order share one trace function.
+TEST_F(CodegenTest, TraceHolderMemberOrderSharesOneFunction)
 {
   const char* src =
     "trait T\n"
@@ -7330,6 +7331,43 @@ TEST_F(CodegenTest, TraceHolderMemberOrderKeepsSeparateFunctions)
     "    HoldOrder1(recover iso C end); HoldOrder2(recover iso C end)";
 
   TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* first = only_holder_trace(*module, "HoldOrder1_Trace");
+  auto* second = only_holder_trace(*module, "HoldOrder2_Trace");
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(first, second);
+}
+
+// A program that takes the #8005 fallback traces a union's members in order,
+// so in such a program, holder types that differ only in that order keep
+// separate trace functions.
+TEST_F(CodegenTest, TraceHolderMemberOrderKeepsSeparateFunctionsInFallback)
+{
+  const char* src =
+    "trait T\n"
+    "  fun t(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "trait V\n"
+    "  fun v(): U8 => 0\n"
+    "class C is (T & U & V)\n"
+    "class G[A]\n"
+    "class HoldOrder1\n"
+    "  var x: (T iso | U trn | V val)\n"
+    "  new create(x': (T iso | U trn | V val)) => x = consume x'\n"
+    "class HoldOrder2\n"
+    "  var x: (U trn | T iso | V val)\n"
+    "  new create(x': (U trn | T iso | V val)) => x = consume x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    HoldOrder1(recover iso C end); HoldOrder2(recover iso C end)\n"
+    "    let g1 = G[String iso]\n"
+    "    let g2 = G[String iso^]";
+
+  TEST_COMPILE(src);
+  ASSERT_TRUE(compile->reach->any_typeargs_differ);
 
   auto* module = llvm::unwrap(compile->module);
   auto* first = only_holder_trace(*module, "HoldOrder1_Trace");
@@ -9008,4 +9046,555 @@ TEST_F(CodegenTest, TraceNullablePointerBoxElementByTargetDescriptor)
 
   all_opaque("TagOnly_Trace", "Q_Desc");
   all_opaque("TagAliased_Trace", "T_Desc");
+}
+
+// The field at index of the descriptor of the reach type named name.
+static llvm::Constant* desc_entry(compile_t* compile, pass_opt_t* opt,
+  const char* name, unsigned index)
+{
+  reach_type_t* t = reach_type_name(compile->reach, name, opt);
+
+  if(t == NULL)
+  {
+    ADD_FAILURE() << "no reachable type " << name;
+    return nullptr;
+  }
+
+  auto* desc = llvm::dyn_cast<llvm::GlobalVariable>(
+    llvm::unwrap(((compile_type_t*)t->c_type)->desc));
+
+  if((desc == nullptr) || !desc->hasInitializer())
+  {
+    ADD_FAILURE() << name << " has no descriptor";
+    return nullptr;
+  }
+
+  return desc->getInitializer()->getAggregateElement(index);
+}
+
+// Whether the descriptor of the reach type named name has a trace function.
+static bool desc_has_trace(compile_t* compile, pass_opt_t* opt,
+  const char* name)
+{
+  auto* trace = desc_entry(compile, opt, name, DESC_TRACE);
+  return (trace != nullptr) && !trace->isNullValue();
+}
+
+// Whether the descriptor of the reach type named name has
+// PONY_TUPLE_HAS_TRACED_ELEMENT in its embed flags.
+static bool desc_has_traced_element(compile_t* compile, pass_opt_t* opt,
+  const char* name)
+{
+  auto* flags = llvm::dyn_cast_or_null<llvm::ConstantInt>(
+    desc_entry(compile, opt, name, DESC_EMBED_FLAGS));
+  EXPECT_NE(flags, nullptr) << name;
+  return (flags != nullptr) &&
+    ((flags->getZExtValue() & PONY_TUPLE_HAS_TRACED_ELEMENT) != 0);
+}
+
+// The source of a program that boxes a tuple with an object element and a
+// tuple of machine words. With fallback, it also uses one generic type with
+// type arguments that differ only in ephemerality, which makes the program
+// take the #8005 fallback.
+static std::string boxed_tuples_src(bool fallback)
+{
+  std::string src =
+    "class Foo\n"
+    "  var x: U8 = 0\n"
+    "class G[A]\n"
+    "actor Recv\n"
+    "  be take(x: Any val) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let r = Recv\n"
+    "    r.take((recover val Foo end, U64(1)))\n"
+    "    r.take((U64(2), U64(3)))\n";
+
+  if(fallback)
+    src +=
+      "    let g1 = G[String iso]\n"
+      "    let g2 = G[String iso^]";
+
+  return src;
+}
+
+// A boxed tuple's descriptor has no trace function: code that walks its
+// fields traces its elements. In a program that takes the #8005 fallback, a
+// tuple with an element to trace still has a trace function.
+TEST_F(CodegenTest, TraceBoxedTupleHasTraceFunctionOnlyInFallback)
+{
+  for(bool fallback : {false, true})
+  {
+    SCOPED_TRACE(fallback ? "fallback" : "no fallback");
+    TEST_COMPILE(boxed_tuples_src(fallback).c_str());
+    ASSERT_EQ(compile->reach->any_typeargs_differ, fallback);
+
+    EXPECT_EQ(desc_has_trace(compile, &opt, "t2_Foo_val_U64_val"), fallback);
+    EXPECT_FALSE(desc_has_trace(compile, &opt, "t2_U64_val_U64_val"));
+  }
+}
+
+// PONY_TUPLE_HAS_TRACED_ELEMENT is set on the descriptor of a tuple with an
+// element the GC traces and not on one of machine words, whether or not the
+// program takes the #8005 fallback.
+TEST_F(CodegenTest, TraceTupleFlagMarksTracedElements)
+{
+  for(bool fallback : {false, true})
+  {
+    SCOPED_TRACE(fallback ? "fallback" : "no fallback");
+    TEST_COMPILE(boxed_tuples_src(fallback).c_str());
+
+    EXPECT_TRUE(desc_has_traced_element(compile, &opt, "t2_Foo_val_U64_val"));
+    EXPECT_FALSE(desc_has_traced_element(compile, &opt,
+      "t2_U64_val_U64_val"));
+  }
+}
+
+// Whether value is a load of the descriptor field at index.
+static bool loads_desc_field(compile_t* compile, llvm::Value* value,
+  unsigned index)
+{
+  auto* load = llvm::dyn_cast<llvm::LoadInst>(value);
+  if(load == nullptr)
+    return false;
+
+  auto* gep = llvm::dyn_cast<llvm::GetElementPtrInst>(
+    load->getPointerOperand());
+  if((gep == nullptr) ||
+    (gep->getSourceElementType() != llvm::unwrap(compile->descriptor_type)))
+    return false;
+
+  auto* last = llvm::dyn_cast<llvm::ConstantInt>(
+    gep->getOperand(gep->getNumOperands() - 1));
+  return (last != nullptr) && (last->getZExtValue() == index);
+}
+
+// Whether cond tests a descriptor for PONY_TUPLE_HAS_TRACED_ELEMENT.
+static bool is_flag_test(compile_t* compile, llvm::Value* cond)
+{
+  auto* cmp = llvm::dyn_cast<llvm::ICmpInst>(cond);
+  if(cmp == nullptr)
+    return false;
+
+  auto* bit = llvm::dyn_cast<llvm::BinaryOperator>(cmp->getOperand(0));
+  if((bit == nullptr) || (bit->getOpcode() != llvm::Instruction::And))
+    return false;
+
+  auto* mask = llvm::dyn_cast<llvm::ConstantInt>(bit->getOperand(1));
+  return (mask != nullptr) &&
+    (mask->getZExtValue() == PONY_TUPLE_HAS_TRACED_ELEMENT) &&
+    loads_desc_field(compile, bit->getOperand(0), DESC_EMBED_FLAGS);
+}
+
+// The defined function in any of the program's modules whose name contains
+// part, or nullptr if there is none.
+static llvm::Function* defined_function_containing(compile_t* compile,
+  const char* part)
+{
+  for(auto* m : program_modules(compile))
+  {
+    for(auto& fn : *m)
+    {
+      if(!fn.isDeclaration() && fn.getName().contains(part))
+        return &fn;
+    }
+  }
+
+  return nullptr;
+}
+
+// A send whose parameter is plain Any val, or a tuple with a plain Any val
+// element, calls TraceTop.imm, and one whose parameter is Any iso calls
+// TraceTop.mut, so the send stays one basic block. Other sites, a receiver's
+// dispatch and a class field, trace inline with the same code and walk a
+// box's fields directly with the site's mode. A site that holds a value
+// through Any tag calls TraceTag. TraceTop takes a value whose
+// descriptor has a field list for a box: it visits the box as opaque, and
+// walks its fields only when the descriptor has PONY_TUPLE_HAS_TRACED_ELEMENT.
+TEST_F(CodegenTest, PlainAnySendsCallTraceTopOtherSitesTraceInline)
+{
+  const char* src =
+    "class Foo\n"
+    "  var x: U8 = 0\n"
+    "class Bar\n"
+    "class HoldRef\n"
+    "  var x: Any ref\n"
+    "  new create(x': Any ref) => x = x'\n"
+    "actor RecvVal\n"
+    "  be take_val(x: Any val) => None\n"
+    "  be take_pair(x: (Any val, U64)) => None\n"
+    "actor RecvIso\n"
+    "  be take_iso(x: Any iso) => None\n"
+    "actor RecvTag\n"
+    "  be take_tag(x: Any tag) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let v = RecvVal\n"
+    "    v.take_val((recover val Foo end, U64(1)))\n"
+    "    v.take_pair(((recover val Foo end, U64(1)), U64(2)))\n"
+    "    RecvIso.take_iso(recover iso let t: Any ref = (Foo, Bar); t end)\n"
+    "    RecvTag.take_tag(Foo)\n"
+    "    HoldRef((Foo, Bar))";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  unsigned pony_callconv = compile->callconv;
+
+  auto* sender = find_defined_function_with_prefix(*module, "Main_tag_create");
+  ASSERT_NE(sender, nullptr);
+  EXPECT_EQ(calls_containing(sender, "_TraceTop.imm", &pony_callconv), 2u);
+  EXPECT_EQ(calls_containing(sender, "_TraceTop.mut", &pony_callconv), 1u);
+  EXPECT_EQ(calls_containing(sender, "_TupleWalkFields"), 0u);
+  EXPECT_EQ(calls_containing(sender, "_TraceTag", &pony_callconv), 1u);
+
+  auto receives = [&](const char* prefix, unsigned imm, unsigned mut)
+  {
+    SCOPED_TRACE(prefix);
+    auto* dispatch = find_defined_function_with_prefix(*module, prefix);
+    ASSERT_NE(dispatch, nullptr);
+    EXPECT_EQ(calls_containing(dispatch, "_TraceTop"), 0u);
+    EXPECT_EQ(calls_containing(dispatch, "_TupleWalkFields.imm"), imm);
+    EXPECT_EQ(calls_containing(dispatch, "_TupleWalkFields.mut"), mut);
+  };
+
+  receives("RecvVal_Dispatch", 2u, 0u);
+  receives("RecvIso_Dispatch", 0u, 1u);
+
+  auto* tag = find_defined_function_with_prefix(*module, "RecvTag_Dispatch");
+  ASSERT_NE(tag, nullptr);
+  EXPECT_EQ(calls_containing(tag, "_TraceTag", &pony_callconv), 1u);
+
+  auto* field = find_defined_function_with_prefix(*module, "HoldRef_Trace");
+  ASSERT_NE(field, nullptr);
+  EXPECT_EQ(calls_containing(field, "_TraceTop"), 0u);
+  EXPECT_EQ(calls_containing(field, "_TupleWalkFields.mut"), 1u);
+  EXPECT_EQ(calls_containing(field, "_TupleWalkFields.imm"), 0u);
+
+  for(const char* name : {"_TraceTop.imm", "_TraceTop.mut"})
+  {
+    SCOPED_TRACE(name);
+    bool imm = (strcmp(name, "_TraceTop.imm") == 0);
+    auto* fn = defined_function_containing(compile, name);
+    ASSERT_NE(fn, nullptr);
+    EXPECT_EQ(fn->getCallingConv(), (unsigned)compile->callconv);
+
+    // A non-null field list leads to the box branch.
+    bool field_list_test = false;
+
+    for(auto& bb : *fn)
+    {
+      auto* br = llvm::dyn_cast<llvm::CondBrInst>(bb.getTerminator());
+      if(br == nullptr)
+        continue;
+
+      auto* cmp = llvm::dyn_cast<llvm::ICmpInst>(br->getCondition());
+      if((cmp != nullptr) &&
+        loads_desc_field(compile, cmp->getOperand(0), DESC_FIELDS) &&
+        (br->getSuccessor(0)->getName() == "box"))
+        field_list_test = true;
+    }
+
+    EXPECT_TRUE(field_list_test);
+
+    // The box branch visits the box as opaque, then walks the fields only if
+    // the flag is set.
+    llvm::BasicBlock* box = block_named(fn, "box");
+    ASSERT_NE(box, nullptr);
+    EXPECT_EQ(trace_block_modes(box), only_opaque);
+    auto* br = llvm::dyn_cast<llvm::CondBrInst>(box->getTerminator());
+    ASSERT_NE(br, nullptr);
+    EXPECT_TRUE(is_flag_test(compile, br->getCondition()));
+    EXPECT_EQ(br->getSuccessor(0)->getName(), "walk");
+    EXPECT_EQ(br->getSuccessor(1)->getName(), "done");
+    EXPECT_TRUE(calls_from(fn, "walk",
+      imm ? "_TupleWalkFields.imm" : "_TupleWalkFields.mut"));
+
+    // Any other object goes to the runtime with the site's mode.
+    llvm::BasicBlock* object = block_named(fn, "object");
+    ASSERT_NE(object, nullptr);
+    EXPECT_EQ(trace_block_modes(object), imm ? only_immutable : only_mutable);
+  }
+}
+
+// Every TraceAs and TraceTag function walks a box through ponyint_trace_tuple,
+// so a box reached many times in one trace is walked once. Each one tests the
+// descriptor's PONY_TUPLE_HAS_TRACED_ELEMENT first, and visits a box without a
+// traced element only as opaque.
+TEST_F(CodegenTest, TraceAsAndTraceTagWalkThroughTheRuntime)
+{
+  const char* src =
+    "class Foo\n"
+    "  var x: U8 = 0\n"
+    "class Bar\n"
+    "actor Recv\n"
+    "  be take_val(x: Any val) => None\n"
+    "  be take_iso(x: Any iso) => None\n"
+    "  be take_tag(x: Any tag) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let r = Recv\n"
+    "    let inner: Any val = (recover val Foo end, U64(1))\n"
+    "    r.take_val((inner, U64(2)))\n"
+    "    r.take_iso(recover iso\n"
+    "      let i: Any ref = (Foo, Bar)\n"
+    "      let t: Any ref = (i, Bar)\n"
+    "      t\n"
+    "    end)\n"
+    "    r.take_tag((Foo, U64(3)))";
+
+  TEST_COMPILE(src);
+
+  std::set<std::string> names;
+
+  for(auto* m : program_modules(compile))
+  {
+    for(auto& fn : *m)
+    {
+      if(fn.isDeclaration() || !(fn.getName().contains("_TraceAs") ||
+        fn.getName().contains("_TraceTag")))
+        continue;
+
+      SCOPED_TRACE(fn.getName().str());
+      names.insert(fn.getName().str());
+      EXPECT_EQ(calls_containing(&fn, "ponyint_trace_tuple"), 1u);
+
+      // A box with a traced element goes to the runtime's walk, and any other
+      // box is only visited, as opaque.
+      llvm::CondBrInst* flag = nullptr;
+
+      for(auto& bb : fn)
+      {
+        auto* br = llvm::dyn_cast<llvm::CondBrInst>(bb.getTerminator());
+
+        if((br != nullptr) && is_flag_test(compile, br->getCondition()))
+          flag = br;
+      }
+
+      ASSERT_NE(flag, nullptr);
+      bool walks = false;
+
+      for(auto& inst : *flag->getSuccessor(0))
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+
+        if((call != nullptr) && (call->getCalledFunction() != nullptr) &&
+          (call->getCalledFunction()->getName() == "ponyint_trace_tuple"))
+          walks = true;
+      }
+
+      EXPECT_TRUE(walks);
+      EXPECT_EQ(trace_block_modes(flag->getSuccessor(1)), only_opaque);
+    }
+  }
+
+  // The walks call the routed TraceAs functions.
+  auto found = [&](const char* suffix)
+  {
+    for(auto& name : names)
+    {
+      if(llvm::StringRef(name).ends_with(suffix))
+        return true;
+    }
+
+    return false;
+  };
+
+  EXPECT_TRUE(found("_TraceAsRouted.imm"));
+  EXPECT_TRUE(found("_TraceAsRouted.mut"));
+  EXPECT_TRUE(found("_TraceTag"));
+}
+
+// Holder types that differ only in the order of an intersection's parts share
+// one trace function, as do tuple holders whose elements differ only in the
+// order of a union's members. Type arguments keep their order: reach gives
+// G[(A | B)] and G[(B | A)] separate descriptors, so holders that name them,
+// directly or through a type alias, keep separate trace functions. G is held
+// as iso beside Any val, so the union doesn't fold G into Any val.
+TEST_F(CodegenTest, TraceHolderKeysIgnoreMemberOrderOutsideTypeArguments)
+{
+  const char* src =
+    "trait T1\n"
+    "  fun t1(): U8 => 0\n"
+    "trait X\n"
+    "  fun x(): U8 => 0\n"
+    "trait U\n"
+    "  fun u(): U8 => 0\n"
+    "class K is (T1 & U)\n"
+    "class A\n"
+    "class B\n"
+    "class C\n"
+    "class G[P]\n"
+    "type GA[P] is G[P]\n"
+    "class Isect1\n"
+    "  var x: ((T1 box | X box) & U val)\n"
+    "  new create(x': ((T1 box | X box) & U val)) => x = x'\n"
+    "class Isect2\n"
+    "  var x: (U val & (X box | T1 box))\n"
+    "  new create(x': (U val & (X box | T1 box))) => x = x'\n"
+    "class Tuple1\n"
+    "  var x: (((A val | B val), C val) | None)\n"
+    "  new create(x': (((A val | B val), C val) | None)) => x = x'\n"
+    "class Tuple2\n"
+    "  var x: (((B val | A val), C val) | None)\n"
+    "  new create(x': (((B val | A val), C val) | None)) => x = x'\n"
+    "class Arg1\n"
+    "  var x: (G[(A val | B val)] iso | Any val)\n"
+    "  new create(x': (G[(A val | B val)] iso | Any val)) => x = consume x'\n"
+    "class Arg2\n"
+    "  var x: (G[(B val | A val)] iso | Any val)\n"
+    "  new create(x': (G[(B val | A val)] iso | Any val)) => x = consume x'\n"
+    "class Alias1\n"
+    "  var x: (GA[(A val | B val)] iso | Any val)\n"
+    "  new create(x': (GA[(A val | B val)] iso | Any val)) => x = consume x'\n"
+    "class Alias2\n"
+    "  var x: (GA[(B val | A val)] iso | Any val)\n"
+    "  new create(x': (GA[(B val | A val)] iso | Any val)) => x = consume x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Isect1(recover val K end); Isect2(recover val K end)\n"
+    "    Tuple1((recover val A end, recover val C end))\n"
+    "    Tuple2((recover val B end, recover val C end))\n"
+    "    Arg1(recover iso G[(A val | B val)] end)\n"
+    "    Arg2(recover iso G[(B val | A val)] end)\n"
+    "    Alias1(recover iso G[(A val | B val)] end)\n"
+    "    Alias2(recover iso G[(B val | A val)] end)";
+
+  TEST_COMPILE(src);
+  ASSERT_FALSE(compile->reach->any_typeargs_differ);
+
+  auto* module = llvm::unwrap(compile->module);
+
+  auto same = [&](const char* first, const char* second, bool expected)
+  {
+    SCOPED_TRACE(std::string(first) + " and " + second);
+    auto* a = only_holder_trace(*module, first);
+    auto* b = only_holder_trace(*module, second);
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    EXPECT_EQ(a == b, expected);
+  };
+
+  same("Isect1_Trace", "Isect2_Trace", true);
+  same("Tuple1_Trace", "Tuple2_Trace", true);
+  same("Arg1_Trace", "Arg2_Trace", false);
+  same("Alias1_Trace", "Alias2_Trace", false);
+}
+
+// Whether fn traces a message it sends: it calls pony_gc_send.
+static bool traces_send(llvm::Function* fn)
+{
+  for(auto& bb : *fn)
+  {
+    for(auto& inst : bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+
+      if((call != nullptr) && (call->getCalledFunction() != nullptr) &&
+        (call->getCalledFunction()->getName() == "pony_gc_send"))
+        return true;
+    }
+  }
+
+  return false;
+}
+
+// The order of a union's members can change what trace_type returns:
+// (U64 | None | Foo iso | P) folds U64 and None into an unknown val and then
+// meets Foo iso, so it traces dynamically, while (P | None | Foo iso | U64)
+// folds P and None into a primitive and traces as an unknown mutable. A send
+// through a trait whose behaviour takes the first, to an actor whose behaviour
+// takes the second, isn't traced at the send site: it goes to the actor's
+// sender, which traces as the actor's dispatch does. The same holds when the
+// unions are tuple elements, where the machine word in the union already
+// keeps the send from being traced at the site.
+TEST_F(CodegenTest, ReorderedUnionWithAnotherTraceTypeCallsSender)
+{
+  for(bool element : {false, true})
+  {
+    SCOPED_TRACE(element ? "tuple element" : "parameter");
+    std::string first = "(U64 | None | Foo iso | P)";
+    std::string second = "(P | None | Foo iso | U64)";
+    std::string arg = "recover iso Foo end";
+
+    if(element)
+    {
+      first = "(" + first + ", U8)";
+      second = "(" + second + ", U8)";
+      arg = "(" + arg + ", U8(1))";
+    }
+
+    std::string src =
+      "class Foo\n"
+      "primitive P\n"
+      "trait tag I\n"
+      "  be take(x: " + first + ")\n"
+      "actor A is I\n"
+      "  be take(x: " + second + ") => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let i: I = A\n"
+      "    i.take(" + arg + ")";
+
+    TEST_COMPILE(src.c_str());
+
+    auto* module = llvm::unwrap(compile->module);
+    auto* create = find_defined_function_with_prefix(*module,
+      "Main_tag_create");
+    ASSERT_NE(create, nullptr);
+    EXPECT_FALSE(traces_send(create));
+  }
+}
+
+// A send through a trait whose behaviour takes (Foo iso | Bar val | Baz iso),
+// to an actor whose behaviour takes (Baz iso | Bar val | Foo iso), traces at
+// the send site: the two parameter types trace the same way, so the sender and
+// the actor's dispatch call one holder trace function. A program that takes
+// the #8005 fallback keeps member order in its holder keys, so there the send
+// goes to the actor's sender and isn't traced at the send site.
+TEST_F(CodegenTest, TraceHolderTraitSendWithReorderedUnionIsInlined)
+{
+  for(bool fallback : {false, true})
+  {
+    SCOPED_TRACE(fallback ? "fallback" : "no fallback");
+    std::string src =
+      "class Foo\n"
+      "class Bar\n"
+      "class Baz\n"
+      "class G[X]\n"
+      "trait tag I\n"
+      "  be take(x: (Foo iso | Bar val | Baz iso))\n"
+      "actor A is I\n"
+      "  be take(x: (Baz iso | Bar val | Foo iso)) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let i: I = A\n"
+      "    i.take(recover iso Foo end)";
+
+    if(fallback)
+      src +=
+        "\n"
+        "    let g1 = G[String iso]\n"
+        "    let g2 = G[String iso^]";
+
+    TEST_COMPILE(src.c_str());
+    ASSERT_EQ(compile->reach->any_typeargs_differ, fallback);
+
+    auto* module = llvm::unwrap(compile->module);
+    auto* create = find_defined_function_with_prefix(*module,
+      "Main_tag_create");
+    ASSERT_NE(create, nullptr);
+
+    if(fallback)
+    {
+      EXPECT_FALSE(traces_send(create));
+      continue;
+    }
+
+    auto* dispatch = find_defined_function_with_prefix(*module, "A_Dispatch");
+    ASSERT_NE(dispatch, nullptr);
+    auto sent = holder_calls(compile, create);
+    ASSERT_EQ(sent.size(), 1u);
+    EXPECT_EQ(holder_calls(compile, dispatch), sent);
+  }
 }

@@ -1028,7 +1028,9 @@ TEST_F(CodegenEmbedTest, TypeEmbeddedWithoutASharedAddressIsNotRouted)
 
 // A value held through tag, in a program that has a tuple type, is traced
 // through TraceTagRouted when the holder can reach a routed type, and through
-// TraceTag when it can't.
+// TraceTag when it can't. A value sent as plain Any val or Any iso is traced
+// through TraceTopRouted or TraceTop by the same rule, and the receive traces
+// it inline with pony_traceunknown_routed or pony_traceunknown.
 TEST_F(CodegenEmbedTest, TagTraceIsRoutedWhenTheHolderCanReachARoutedType)
 {
   for(bool routed : {true, false})
@@ -1047,29 +1049,38 @@ TEST_F(CodegenEmbedTest, TagTraceIsRoutedWhenTheHolderCanReachARoutedType)
     src +=
       "actor Keeper\n"
       "  be take(x: Any tag) => None\n"
+      "  be take_val(x: Any val) => None\n"
+      "  be take_iso(x: Any iso) => None\n"
 
       "actor Main\n"
       "  new create(env: Env) =>\n"
       "    let k = Keeper\n"
-      "    k.take((U64(1), U8(2)))\n";
+      "    k.take((U64(1), U8(2)))\n"
+      "    k.take_val((recover val C end, U8(2)))\n"
+      "    k.take_iso(recover iso let t: Any ref = (C, C); t end)\n";
 
     if(routed)
       src +=
         "    let a: A val = recover A end\n"
-        "    k.take(a.c)";
+        "    k.take(a.c)\n"
+        "    k.take_val(a.c)\n"
+        "    k.take_iso(recover iso C end)";
     else
-      src += "    k.take(C)";
+      src +=
+        "    k.take(C)\n"
+        "    k.take_val(recover val C end)\n"
+        "    k.take_iso(recover iso C end)";
 
     TEST_COMPILE(src.c_str());
 
     // The program's name prefixes the functions' names.
-    auto ending = [&](const char* suffix) -> size_t
+    auto calls_in = [&](const char* prefix, const char* suffix) -> size_t
     {
       size_t count = 0;
 
       for(auto& function : *llvm::unwrap(compile->module))
       {
-        if(!function.getName().starts_with("Main_"))
+        if(!function.getName().starts_with(prefix))
           continue;
 
         for(auto& block : function)
@@ -1087,8 +1098,23 @@ TEST_F(CodegenEmbedTest, TagTraceIsRoutedWhenTheHolderCanReachARoutedType)
       return count;
     };
 
-    // Both sends to take trace through the same function.
+    auto ending = [&](const char* suffix) -> size_t
+    {
+      return calls_in("Main_", suffix);
+    };
+
+    // Both sends to each behaviour trace through the same function.
     EXPECT_EQ(routed ? 2u : 0u, ending("_TraceTagRouted"));
     EXPECT_EQ(routed ? 0u : 2u, ending("_TraceTag"));
+    EXPECT_EQ(routed ? 2u : 0u, ending("_TraceTopRouted.imm"));
+    EXPECT_EQ(routed ? 0u : 2u, ending("_TraceTop.imm"));
+    EXPECT_EQ(routed ? 2u : 0u, ending("_TraceTopRouted.mut"));
+    EXPECT_EQ(routed ? 0u : 2u, ending("_TraceTop.mut"));
+
+    // Keeper's receives of take_val and take_iso trace an object inline.
+    EXPECT_EQ(routed ? 2u : 0u,
+      calls_in("Keeper_Dispatch", "pony_traceunknown_routed"));
+    EXPECT_EQ(routed ? 0u : 2u,
+      calls_in("Keeper_Dispatch", "pony_traceunknown"));
   }
 }

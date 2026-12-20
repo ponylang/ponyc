@@ -1,4 +1,5 @@
 #include "gendesc.h"
+#include "../../libponyrt/gc/embedflags.h"
 #include "genbox.h"
 #include "gencall.h"
 #include "genexpr.h"
@@ -481,6 +482,14 @@ LLVMValueRef gendesc_instance(compile_t* c, LLVMValueRef desc)
 LLVMValueRef gendesc_trace(compile_t* c, LLVMValueRef desc)
 {
   return desc_field(c, desc, DESC_TRACE);
+}
+
+LLVMValueRef gendesc_has_traced_element(compile_t* c, LLVMValueRef desc)
+{
+  LLVMValueRef flags = desc_field(c, desc, DESC_EMBED_FLAGS);
+  LLVMValueRef bit = LLVMBuildAnd(c->builder, flags,
+    LLVMConstInt(c->i8, PONY_TUPLE_HAS_TRACED_ELEMENT, false), "");
+  return LLVMBuildIsNotNull(c->builder, bit, "");
 }
 
 LLVMValueRef gendesc_dispatch(compile_t* c, LLVMValueRef desc)

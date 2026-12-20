@@ -313,6 +313,14 @@ PONY_API void pony_trace(pony_ctx_t* ctx, void* p);
 
 /** Trace an object of a type that isn't routed.
  *
+ * Trace a boxed tuple, such as a tuple held as an Any val, as opaque. An
+ * opaque trace keeps the box alive but not the objects in it. C code has no
+ * supported way to find those objects, so C code that holds them traces each
+ * one itself. A mutable or immutable trace of a boxed tuple isn't guaranteed
+ * to trace its elements, and a debug runtime can abort on such a trace when
+ * the tuple holds objects. The same holds for pony_traceknown_routed,
+ * pony_traceunknown and pony_traceunknown_routed.
+ *
  * A routed type is one whose objects can share an address with an object of
  * another type: a type embedded at the start of a struct, a struct that starts
  * with an embedded field, a type with no size that is embedded somewhere, or a

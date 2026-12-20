@@ -41,6 +41,12 @@ LLVMValueRef gendesc_instance(compile_t* c, LLVMValueRef desc);
 
 LLVMValueRef gendesc_trace(compile_t* c, LLVMValueRef desc);
 
+/**
+ * Return a test of whether desc is the descriptor of a tuple with an element
+ * the GC traces (PONY_TUPLE_HAS_TRACED_ELEMENT).
+ */
+LLVMValueRef gendesc_has_traced_element(compile_t* c, LLVMValueRef desc);
+
 LLVMValueRef gendesc_dispatch(compile_t* c, LLVMValueRef desc);
 
 LLVMValueRef gendesc_vtable(compile_t* c, LLVMValueRef desc, size_t colour);

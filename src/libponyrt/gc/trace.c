@@ -128,6 +128,18 @@ static bool tagged_pointer(void* p)
   return (sizeof(uintptr_t) >= 8) && (((uintptr_t)p >> 63) != 0);
 }
 
+#if !defined(PONY_NDEBUG) || defined(PONY_ALWAYS_ASSERT)
+// Whether a visit of an object of type t with mode m would leave elements
+// untraced: a boxed tuple with an element the GC traces and no trace function
+// is traced only by a walk over its fields, so it must be visited as opaque.
+static bool untraced_box(pony_type_t* t, int m)
+{
+  return (m != PONY_TRACE_OPAQUE) && (t->fields != NULL) &&
+    ((t->embed_flags & PONY_TUPLE_HAS_TRACED_ELEMENT) != 0) &&
+    (t->trace == NULL);
+}
+#endif
+
 PONY_API void pony_trace(pony_ctx_t* ctx, void* p)
 {
   // An empty Array holds a null pointer, which points at no memory.
@@ -142,6 +154,8 @@ PONY_API void pony_traceknown_routed(pony_ctx_t* ctx, void* p,
 {
   if(tagged_pointer(p))
     return;
+
+  pony_assert(!untraced_box(t, m));
 
   // C code can't know whether a type is routed, so this takes any type.
   if(t->dispatch != NULL)
@@ -173,6 +187,7 @@ PONY_API void pony_traceknown(pony_ctx_t* ctx, void* p, pony_type_t* t, int m)
   // A type with PONY_EMBED_ROUTED is traced with pony_traceknown_routed
   // (pony.h).
   pony_assert((t->embed_flags & PONY_EMBED_ROUTED) == 0);
+  pony_assert(!untraced_box(t, m));
 
   if(t->dispatch != NULL)
   {
@@ -192,6 +207,7 @@ PONY_API void pony_traceunknown(pony_ctx_t* ctx, void* p, int m)
   // A trace that can reach a type with PONY_EMBED_ROUTED calls
   // pony_traceunknown_routed instead (pony.h).
   pony_assert((t->embed_flags & PONY_EMBED_ROUTED) == 0);
+  pony_assert(!untraced_box(t, m));
 
   if(t->dispatch != NULL)
   {
@@ -210,6 +226,7 @@ PONY_API void pony_traceunknown_routed(pony_ctx_t* ctx, void* p, int m)
   // traced here, and only a struct can be a routed type with no size: unlike
   // pony_traceknown_routed, this needs no opaque rule.
   pony_type_t* t = *(pony_type_t**)p;
+  pony_assert(!untraced_box(t, m));
 
   if(t->dispatch != NULL)
   {
