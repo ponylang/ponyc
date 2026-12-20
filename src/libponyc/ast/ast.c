@@ -506,6 +506,9 @@ ast_t* ast_from_arrow(ast_t* orig, ast_t* left, ast_t* right)
 {
   pony_assert(orig != NULL);
   pony_assert(ast_id(orig) == TK_ARROW);
+
+  pony_assert(arrow_mods_empty(orig));
+
   ast_t* arrow = ast_from(orig, TK_ARROW);
   ast_append(arrow, left);
   ast_append(arrow, right);
@@ -1014,8 +1017,8 @@ void ast_resetpass(ast_t* ast, uint32_t flag)
 
   // Recorded capability changes and argument-order metadata are not source and
   // no pass processes them.
-  if((ast_id(ast) == TK_CAPENTRY) || (ast_id(ast) == TK_ARGORDER) ||
-    (ast_id(ast) == TK_ARGINDEX))
+  if((ast_id(ast) == TK_CAPENTRY) || (ast_id(ast) == TK_VIEWMODS) ||
+    (ast_id(ast) == TK_ARGORDER) || (ast_id(ast) == TK_ARGINDEX))
     return;
 
   ast_clearflag(ast, AST_FLAG_PASS_MASK);
@@ -2242,6 +2245,39 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
     case TK_ARROW:
     {
       AST_GET_CHILDREN(type, left, right);
+
+      // A `!` or `^` on the whole arrow prints outside parentheses around it,
+      // one pair for each step: ((L->R)!)^. An unalias step has no source
+      // syntax, so it prints as a word.
+      const char* steps[4];
+      size_t step_count = 0;
+      cap_eph_op_t ops[2];
+      size_t count = arrow_mods_ops(type, ops);
+
+      for(size_t i = 0; i < count; i++)
+      {
+        switch(ops[i])
+        {
+          case CAP_EPH_ALIAS: steps[step_count++] = ")!"; break;
+          case CAP_EPH_CONSUME: steps[step_count++] = ")^"; break;
+
+          case CAP_EPH_ALIAS_KEEP_EPH:
+            steps[step_count++] = ")!";
+            steps[step_count++] = ")^";
+            break;
+
+          case CAP_EPH_STRIP:
+            steps[step_count++] = ")^";
+            steps[step_count++] = ")!";
+            break;
+
+          case CAP_EPH_UNALIAS: steps[step_count++] = ") unaliased"; break;
+        }
+      }
+
+      for(size_t i = 0; i < step_count; i++)
+        printbuf(buffer, "(");
+
       if(ast_id(left) == TK_ARROW)
       {
         printbuf(buffer, "(");
@@ -2252,6 +2288,10 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
       }
       printbuf(buffer, "->");
       print_type(buffer, right, print_cap);
+
+      for(size_t i = 0; i < step_count; i++)
+        printbuf(buffer, steps[i]);
+
       break;
     }
 

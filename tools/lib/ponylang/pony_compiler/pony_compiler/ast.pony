@@ -670,8 +670,10 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     // | TokenIds.tk_funchain()
     | TokenIds.tk_annotation()
     | TokenIds.tk_disposing_block()
-    // recorded capability change or call argument order, not source text
+    // recorded capability change, an arrow's record of `!`/`^` steps, or call
+    // argument order, not source text
     | TokenIds.tk_capentry()
+    | TokenIds.tk_viewmods()
     | TokenIds.tk_argorder()
     | TokenIds.tk_argindex()
     | TokenIds.tk_newline() => true
@@ -894,8 +896,10 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
         fun ref visit(ast: AST box): VisitResult =>
           // Skip metadata nodes: a recorded capability change carries the
           // position of the expression that made it (which can lie outside its
-          // enclosing type), and argument-order nodes are not source tokens.
+          // enclosing type), and an arrow's record of `!`/`^` steps and
+          // argument-order nodes are not source tokens.
           if (ast.id() == TokenIds.tk_capentry()) or
+            (ast.id() == TokenIds.tk_viewmods()) or
             (ast.id() == TokenIds.tk_argorder()) or
             (ast.id() == TokenIds.tk_argindex())
           then

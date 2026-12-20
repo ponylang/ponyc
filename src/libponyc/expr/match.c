@@ -1005,6 +1005,10 @@ static bool readable_possible_caps(ast_t* type, token_id* caps,
           if(!cap_view_upper(lc, le, &cap, &eph))
             continue;
 
+          // A whole-type `!` or `^` applies to each adapted capability.
+          if(!arrow_mods_empty(type))
+            arrow_mods_apply_pair(type, &cap, &eph);
+
           if(!add_cap_pair(cap, eph, caps, ephs, count))
             return false;
         }

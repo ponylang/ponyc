@@ -1,4 +1,5 @@
 #include "traits.h"
+#include "../type/viewpoint.h"
 #include "mutation.h"
 #include "sugar.h"
 #include "names.h"
@@ -518,8 +519,7 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
       break;
 
     case TK_ARROW:
-      if(ast_checkflag(sig_a, AST_FLAG_ARROW_EPH_VAL) !=
-        ast_checkflag(sig_b, AST_FLAG_ARROW_EPH_VAL))
+      if(!viewpoint_arrow_same_marks(sig_a, sig_b))
         return false;
       break;
 

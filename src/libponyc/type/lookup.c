@@ -156,6 +156,23 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
 
     case TK_ARROW:
     {
+      // A left side with whole-type steps is judged as its least upper bound.
+      if(!arrow_mods_empty(left))
+      {
+        ast_t* bound = viewpoint_arrow_lub_target(left,
+          CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : left);
+
+        if(bound == NULL)
+          return left;
+
+        ast_t* res = downcast_arrow_left(bound, right, eph_val, from, opt);
+
+        if(res != bound)
+          ast_free_unattached(bound);
+
+        return res;
+      }
+
       // Under AST_FLAG_ARROW_EPH_VAL, ephemeral iso^/trn^ from `left` already
       // adapt as val.
       if(eph_val && !arrow_can_yield_non_eph_iso_or_trn(left))
@@ -174,8 +191,8 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
       if((new_left == inner_left) && (new_right == inner_right))
         return left;
 
-      ast_t* res = viewpoint_type_arrow(new_left, new_right, inner_eph_val,
-        opt);
+      ast_t* res = viewpoint_rebuild_arrow(left, new_left, new_right,
+        VIEWPOINT_REBUILD_KEEP, opt);
 
       if(new_left != inner_left)
         ast_free_unattached(new_left);
@@ -230,6 +247,23 @@ static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, ast_t* from,
 
     case TK_ARROW:
     {
+      // A receiver with whole-type steps is judged as its least upper bound.
+      if(!arrow_mods_empty(receiver))
+      {
+        ast_t* bound = viewpoint_arrow_lub_target(receiver,
+          CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : receiver);
+
+        if(bound == NULL)
+          return receiver;
+
+        ast_t* res = downcast_iso_trn_receiver_to_ref(bound, from, opt);
+
+        if(res != bound)
+          ast_free_unattached(bound);
+
+        return res;
+      }
+
       AST_GET_CHILDREN(receiver, left, right);
       bool eph_val = ast_checkflag(receiver, AST_FLAG_ARROW_EPH_VAL);
 
@@ -243,8 +277,8 @@ static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, ast_t* from,
       if((downcasted_left == left) && (downcasted_right == right))
         return receiver;
 
-      ast_t* cur = viewpoint_type_arrow(downcasted_left, downcasted_right,
-        eph_val, opt);
+      ast_t* cur = viewpoint_rebuild_arrow(receiver, downcasted_left,
+        downcasted_right, VIEWPOINT_REBUILD_KEEP, opt);
 
       if(downcasted_left != left)
         ast_free_unattached(downcasted_left);

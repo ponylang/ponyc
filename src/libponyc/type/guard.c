@@ -403,8 +403,8 @@ static bool is_type_closed_rec(ast_t* type, const alias_visit_t* visit,
 
       if(type_contains_thistype(type))
       {
-        ast_t* simplified = viewpoint_type_arrow(left, right,
-          ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL), opt);
+        ast_t* simplified = viewpoint_rebuild_arrow(type, left, right,
+          VIEWPOINT_REBUILD_KEEP, opt);
 
         if((simplified != NULL) && !type_contains_thistype(simplified))
         {
@@ -689,6 +689,10 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
 
           if(cap_view_upper(lc, le, &c, &e))
           {
+            // A whole-type `!` or `^` applies to each adapted capability.
+            if(!arrow_mods_empty(type))
+              arrow_mods_apply_pair(type, &c, &e);
+
             if(!add_cap_pair(c, e, caps, ephs, count))
               return false;
           }
@@ -1807,8 +1811,8 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
       (ast_id(l_right) == TK_UNIONTYPE) ||
       (ast_id(l_right) == TK_ISECTTYPE))
     {
-      ast_t* dist = viewpoint_type_arrow(l_left, l_right,
-        ast_checkflag(l, AST_FLAG_ARROW_EPH_VAL), opt);
+      ast_t* dist = viewpoint_rebuild_arrow(l, l_left, l_right,
+        VIEWPOINT_REBUILD_KEEP, opt);
 
       if(dist != NULL)
       {
@@ -1827,8 +1831,8 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
       (ast_id(r_right) == TK_UNIONTYPE) ||
       (ast_id(r_right) == TK_ISECTTYPE))
     {
-      ast_t* dist = viewpoint_type_arrow(r_left, r_right,
-        ast_checkflag(r, AST_FLAG_ARROW_EPH_VAL), opt);
+      ast_t* dist = viewpoint_rebuild_arrow(r, r_left, r_right,
+        VIEWPOINT_REBUILD_KEEP, opt);
 
       if(dist != NULL)
       {
@@ -3464,8 +3468,7 @@ static bool guard_same_tree(ast_t* a, ast_t* b, const guard_agree_t* with)
       break;
 
     case TK_ARROW:
-      if(ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) !=
-        ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL))
+      if(!viewpoint_arrow_same_marks(a, b))
         return false;
       break;
 
@@ -4022,11 +4025,21 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
       return guard_compounds_agree(a, b, with, opt);
 
     case TK_ARROW:
-      if(ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) !=
-        ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL))
+    {
+      if(!viewpoint_arrow_same_marks(a, b))
         return GUARD_REL_NO;
 
-      return guard_children_agree(a, b, with, opt);
+      // guard_children_agree would also walk the record, which the marks
+      // compare above.
+      guard_rel_t res = guard_types_agree_rec(ast_child(a), ast_child(b),
+        with, opt);
+
+      if(res == GUARD_REL_NO)
+        return res;
+
+      return guard_rel_and(res, guard_types_agree_rec(ast_childidx(a, 1),
+        ast_childidx(b, 1), with, opt));
+    }
 
     case TK_TUPLETYPE:
       return guard_children_agree(a, b, with, opt);

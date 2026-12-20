@@ -1549,16 +1549,43 @@ static ast_t* rewrite_as_type_leaves(ast_t* type, as_leaf_rewrite_t mode)
     case TK_ARROW:
     {
       AST_GET_CHILDREN(type, left, right);
+
+      // The leaves of an arrow with whole-type steps don't carry the arrow's
+      // `!` or `^`: the record does.
+      if(!arrow_mods_empty(type))
+      {
+        // As for a nominal type, `consume !` must not turn the alias of an
+        // iso into an iso: (iso->A)!, a tag for a ref A, would become iso->A.
+        // When the steps can end in `!`, replace the arrow with the least
+        // upper bound of its capabilities.
+        if(!strip_eph)
+        {
+          if(!arrow_mods_may_end_aliased(type))
+            return type;
+
+          ast_t* resolved = viewpoint_arrow_lub_target(type, CAPENTRY_NEED,
+            type);
+          return (resolved != NULL) ? resolved : type;
+        }
+
+        ast_t* stripped = ast_dup(type);
+        viewpoint_arrow_apply_eph(stripped, CAP_EPH_STRIP, type);
+
+        if(arrow_mods_equal(stripped, type))
+        {
+          ast_free_unattached(stripped);
+          return type;
+        }
+
+        return stripped;
+      }
+
       ast_t* rewritten = rewrite_as_type_leaves(right, mode);
 
       if(rewritten == right)
         return type;
 
-      BUILD(r_type, type,
-        NODE(TK_ARROW,
-          TREE(ast_dup(left))
-          TREE(rewritten)));
-      return r_type;
+      return ast_from_arrow(type, left, rewritten);
     }
 
     case TK_TYPEALIASREF:

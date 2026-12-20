@@ -355,6 +355,16 @@ static ast_t* fold_candidate_unions(pass_opt_t* opt, ast_t* type)
       if(fr == right)
         return type;
 
+      // Folding the right side's unions keeps its capabilities, so the
+      // arrow's whole-type steps still apply to it.
+      if(!arrow_mods_empty(type))
+      {
+        ast_t* copy = ast_dup(type);
+        ast_t* copy_right = ast_childidx(copy, 1);
+        ast_replace(&copy_right, fr);
+        return copy;
+      }
+
       return ast_from_arrow(type, left, fr);
     }
 

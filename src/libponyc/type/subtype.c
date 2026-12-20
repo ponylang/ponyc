@@ -4469,8 +4469,8 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return ok;
 }
 
-static bool is_arrow_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
-  errorframe_t* errorf, pass_opt_t* opt)
+static bool is_arrow_sub_x_impl(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
   switch(ast_id(super))
   {
@@ -4540,6 +4540,17 @@ static bool is_arrow_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
   pony_assert(0);
   return false;
+}
+
+static bool is_arrow_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  bool ok = is_arrow_sub_x_impl(sub, super, check_cap, errorf, opt);
+
+  if(!ok)
+    viewpoint_alias_note(errorf, sub, super, opt);
+
+  return ok;
 }
 
 static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,

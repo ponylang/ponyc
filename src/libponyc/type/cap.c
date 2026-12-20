@@ -1557,6 +1557,22 @@ static size_t cap_eph_canonical_ops(token_id f_eph, token_id f_none,
   return 0;
 }
 
+// What the CAPENTRY_EPH entries from `run_start` to the end of their parent do
+// to each ephemerality state, as `(f(^), f(_), f(!))`.
+static void cap_eph_run_triple(ast_t* run_start, token_id* f_eph,
+  token_id* f_none, token_id* f_aliased)
+{
+  *f_eph = TK_EPHEMERAL;
+  *f_none = TK_NONE;
+  *f_aliased = TK_ALIASED;
+
+  for(ast_t* entry = run_start; entry != NULL; entry = ast_sibling(entry))
+  {
+    cap_eph_op_t op = (cap_eph_op_t)cap_entry_field(entry, CAP_ENTRY_OP1);
+    cap_eph_apply_triple(f_eph, f_none, f_aliased, op);
+  }
+}
+
 static ast_t* cap_trailing_eph_run(ast_t* type, token_id* f_eph,
   token_id* f_none, token_id* f_aliased)
 {
@@ -1574,35 +1590,25 @@ static ast_t* cap_trailing_eph_run(ast_t* type, token_id* f_eph,
     }
   }
 
-  *f_eph = TK_EPHEMERAL;
-  *f_none = TK_NONE;
-  *f_aliased = TK_ALIASED;
-
-  for(ast_t* entry = run_start; entry != NULL; entry = ast_sibling(entry))
-  {
-    cap_eph_op_t op = (cap_eph_op_t)cap_entry_field(entry, CAP_ENTRY_OP1);
-    cap_eph_apply_triple(f_eph, f_none, f_aliased, op);
-  }
-
+  cap_eph_run_triple(run_start, f_eph, f_none, f_aliased);
   return run_start;
 }
 
-static void cap_append_eph_raw(ast_t* type, cap_eph_op_t op, ast_t* pos)
+// Replace the CAPENTRY_EPH run from `run_start` to the end of `holder`, which
+// does `(f_eph, f_none, f_aliased)`, with the canonical entries for that run
+// followed by `op`. Returns false if `op` changes nothing. No sequence of
+// steps that changes something folds back to doing nothing.
+static bool cap_eph_run_append(ast_t* holder, ast_t* run_start,
+  token_id f_eph, token_id f_none, token_id f_aliased, cap_eph_op_t op,
+  ast_t* pos)
 {
-  token_id f_eph, f_none, f_aliased;
-  ast_t* run_start = cap_trailing_eph_run(type, &f_eph, &f_none, &f_aliased);
-
   token_id n_eph = f_eph;
   token_id n_none = f_none;
   token_id n_aliased = f_aliased;
   cap_eph_apply_triple(&n_eph, &n_none, &n_aliased, op);
 
   if((n_eph == f_eph) && (n_none == f_none) && (n_aliased == f_aliased))
-    return;
-
-  cap_eph_op_t canon[2];
-  size_t count = cap_eph_canonical_ops(n_eph, n_none, n_aliased, canon);
-  ast_t* node = cap_node(type);
+    return false;
 
   while(run_start != NULL)
   {
@@ -1611,11 +1617,149 @@ static void cap_append_eph_raw(ast_t* type, cap_eph_op_t op, ast_t* pos)
     run_start = next;
   }
 
+  cap_eph_op_t canon[2];
+  size_t count = cap_eph_canonical_ops(n_eph, n_none, n_aliased, canon);
+
   for(size_t i = 0; i < count; i++)
   {
-    ast_append(node, cap_entry_new(pos, CAPENTRY_EPH, TK_NONE, TK_NONE,
+    ast_append(holder, cap_entry_new(pos, CAPENTRY_EPH, TK_NONE, TK_NONE,
       (token_id)canon[i], TK_NONE, TK_NONE));
   }
+
+  return true;
+}
+
+static void cap_append_eph_raw(ast_t* type, cap_eph_op_t op, ast_t* pos)
+{
+  token_id f_eph, f_none, f_aliased;
+  ast_t* run_start = cap_trailing_eph_run(type, &f_eph, &f_none, &f_aliased);
+  cap_eph_run_append(cap_node(type), run_start, f_eph, f_none, f_aliased, op,
+    pos);
+}
+
+ast_t* arrow_mods(ast_t* arrow)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+
+  for(ast_t* child = ast_childidx(arrow, 2); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(ast_id(child) == TK_VIEWMODS)
+      return child;
+  }
+
+  return NULL;
+}
+
+bool arrow_mods_empty(ast_t* arrow)
+{
+  return arrow_mods(arrow) == NULL;
+}
+
+bool arrow_mods_append(ast_t* arrow, cap_eph_op_t op, ast_t* pos)
+{
+  ast_t* mods = arrow_mods(arrow);
+  token_id f_eph, f_none, f_aliased;
+  cap_eph_run_triple((mods != NULL) ? ast_child(mods) : NULL, &f_eph, &f_none,
+    &f_aliased);
+
+  if(mods == NULL)
+  {
+    mods = ast_from(arrow, TK_VIEWMODS);
+    ast_pass_record(mods, pass_prev(PASS_ALL));
+
+    ast_add_sibling(ast_childidx(arrow, 1), mods);
+  }
+
+  // Every step changes what an empty record does, so a new record always gets
+  // an entry.
+  bool changed = cap_eph_run_append(mods, ast_child(mods), f_eph, f_none,
+    f_aliased, op, pos);
+  pony_assert(ast_child(mods) != NULL);
+  return changed;
+}
+
+token_id arrow_mods_apply(ast_t* arrow, token_id cap, token_id eph)
+{
+  ast_t* mods = arrow_mods(arrow);
+
+  if(mods == NULL)
+    return eph;
+
+  for(ast_t* entry = ast_child(mods); entry != NULL; entry = ast_sibling(entry))
+  {
+    cap_eph_op_t op = (cap_eph_op_t)cap_entry_field(entry, CAP_ENTRY_OP1);
+    eph = cap_apply_eph(cap, eph, op);
+  }
+
+  return eph;
+}
+
+// iso stands in for every capability that tracks ephemerality: the steps act
+// on an ephemerality the same way for iso and trn, and leave every other
+// capability without one.
+bool arrow_mods_may_leave_ephemeral(ast_t* arrow)
+{
+  return (arrow_mods_apply(arrow, TK_ISO, TK_EPHEMERAL) == TK_EPHEMERAL) ||
+    (arrow_mods_apply(arrow, TK_ISO, TK_NONE) == TK_EPHEMERAL);
+}
+
+bool arrow_mods_may_end_aliased(ast_t* arrow)
+{
+  return (arrow_mods_apply(arrow, TK_ISO, TK_EPHEMERAL) == TK_ALIASED) ||
+    (arrow_mods_apply(arrow, TK_ISO, TK_NONE) == TK_ALIASED);
+}
+
+void arrow_mods_apply_pair(ast_t* arrow, token_id* cap, token_id* eph)
+{
+  *eph = arrow_mods_apply(arrow, *cap, *eph);
+  cap_aliasing(cap, eph);
+}
+
+size_t arrow_mods_ops(ast_t* arrow, cap_eph_op_t out[2])
+{
+  ast_t* mods = arrow_mods(arrow);
+  size_t count = 0;
+
+  if(mods == NULL)
+    return 0;
+
+  for(ast_t* entry = ast_child(mods); entry != NULL; entry = ast_sibling(entry))
+  {
+    pony_assert(count < 2);
+    out[count++] = (cap_eph_op_t)cap_entry_field(entry, CAP_ENTRY_OP1);
+  }
+
+  return count;
+}
+
+bool arrow_mods_equal(ast_t* a, ast_t* b)
+{
+  cap_eph_op_t a_ops[2];
+  cap_eph_op_t b_ops[2];
+  size_t a_count = arrow_mods_ops(a, a_ops);
+  size_t b_count = arrow_mods_ops(b, b_ops);
+
+  if(a_count != b_count)
+    return false;
+
+  for(size_t i = 0; i < a_count; i++)
+  {
+    if(a_ops[i] != b_ops[i])
+      return false;
+  }
+
+  return true;
+}
+
+void arrow_mods_fingerprint(ast_t* arrow, void (*append)(uint32_t))
+{
+  cap_eph_op_t ops[2];
+  size_t count = arrow_mods_ops(arrow, ops);
+  append((uint32_t)count);
+
+  for(size_t i = 0; i < count; i++)
+    append((uint32_t)ops[i]);
 }
 
 bool cap_series_eph_is_noop(ast_t* type, cap_eph_op_t op)
@@ -2698,27 +2842,33 @@ bool cap_mutable(token_id cap)
  */
 typedef bool cap_mutation(token_id* cap, token_id* eph);
 
+ast_t* type_unisolated(ast_t* type, token_id cap, token_id eph, ast_t* pos)
+{
+  ast_t* r_type = ast_dup(type);
+  type_convert(r_type, CAPENTRY_UNISOLATED, cap, TK_NONE, TK_NONE,
+    type_eph(type), pos);
+  type_set_eph(r_type, eph);
+  return r_type;
+}
+
 static ast_t* modified_cap_single(ast_t* type, cap_mutation* mutation,
   ast_t* pos)
 {
   token_id cap_token = type_cap(type);
   token_id eph_token = type_eph(type);
 
-  token_id old_eph = eph_token;
-
   if (mutation(&cap_token, &eph_token))
-  {
-    type = ast_dup(type);
-    type_convert(type, CAPENTRY_UNISOLATED, cap_token, TK_NONE, TK_NONE,
-      old_eph, pos);
-    type_set_eph(type, eph_token);
-  }
+    return type_unisolated(type, cap_token, eph_token, pos);
+
   return type;
 }
 
 /**
  * Returns a type whose outermost capabilities `mutation` changed, recording
- * each change as unisolated. For an arrow, both sides change.
+ * each change as unisolated. For an arrow without whole-type steps, both sides
+ * change. An arrow with steps becomes its target, with the least upper bound
+ * of its changed capabilities. It stays as it is when no capability changes,
+ * or when its capabilities can't be listed.
  */
 static ast_t* modified_cap(ast_t* type, cap_mutation* mutation, ast_t* pos)
 {
@@ -2763,6 +2913,28 @@ static ast_t* modified_cap(ast_t* type, cap_mutation* mutation, ast_t* pos)
     case TK_ARROW:
     {
       AST_GET_CHILDREN(type, left, right);
+
+      // Whole-type steps don't apply to the sides alone: unisolating the left
+      // side of (iso->A)!, a tag, would give (ref->A)!, a ref. Change each
+      // capability the arrow can have, and give the target their least upper
+      // bound.
+      if(!arrow_mods_empty(type))
+      {
+        bool changed = false;
+        ast_t* r_type = viewpoint_arrow_join_target(type, true, mutation,
+          CAPENTRY_UNISOLATED, pos, &changed);
+
+        if(r_type == NULL)
+          return type;
+
+        if(!changed)
+        {
+          ast_free_unattached(r_type);
+          return type;
+        }
+
+        return r_type;
+      }
 
       ast_t* new_left = modified_cap(left, mutation, pos);
       ast_t* new_right = modified_cap(right, mutation, pos);

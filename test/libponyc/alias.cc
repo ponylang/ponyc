@@ -54,13 +54,13 @@ protected:
 };
 
 
-// alias() of an arrow type K->A normally aliases the right side, producing
-// K->(A!). For viewpoints that are self-aliasing for every instantiation of
-// A, that is over-conservative: alias(K->A) should be K->A, so the arrow is
+// alias() of an arrow type K->A with a ref viewpoint aliases the right side,
+// producing K->(A!), and an iso or trn viewpoint is aliased as a whole,
+// (K->A)!. For viewpoints that are self-aliasing for every instantiation of
+// A, either is over-conservative: alias(K->A) should be K->A, so the arrow is
 // returned unchanged. A val viewpoint yields val, tag, or #share, a box
 // viewpoint those plus box, and a tag viewpoint only tag; all alias to
-// themselves. iso, trn, and ref viewpoints can yield a non-self-aliasing cap
-// (e.g. ref->iso = iso), so they must still alias the right side.
+// themselves.
 //
 // The short-circuit is not observable through ordinary compilation: box->A
 // and box->A! already compare as mutual subtypes (box is see-through, so both
@@ -91,17 +91,42 @@ TEST_F(AliasTest, ArrowSelfAliasingViewpointShortCircuits)
 }
 
 
-// iso, trn, and ref viewpoints can produce a non-self-aliasing cap, so alias()
-// must still alias the right side. This is also the positive control for the
-// test above: it confirms alias() does mark the right side when it should, so
-// the unmarked results for val/box/tag are meaningful rather than vacuous.
-TEST_F(AliasTest, ArrowNonSelfAliasingViewpointAliasesRight)
+// A ref viewpoint can produce a non-self-aliasing cap (ref->iso = iso), and
+// ref->X is X for every X, so alias() aliases the right side. This is also the
+// positive control for the test above: it confirms alias() does mark the
+// right side when it should, so the unmarked results for val/box/tag are
+// meaningful rather than vacuous.
+TEST_F(AliasTest, ArrowRefViewpointAliasesRight)
 {
   TEST_COMPILE(TEST_SRC);
 
-  DO(check_arrow_alias("a_iso", false));
-  DO(check_arrow_alias("a_trn", false));
   DO(check_arrow_alias("a_ref", false));
+}
+
+
+// An iso or trn viewpoint is aliased as a whole: (iso->A)! is the alias of
+// what iso->A gives, a tag for a ref A, where iso->(A!) would still be an iso.
+// alias() records the step on the arrow and leaves the right side unmarked.
+TEST_F(AliasTest, ArrowIsoOrTrnViewpointAliasesWholeType)
+{
+  TEST_COMPILE(TEST_SRC);
+
+  const char* names[] = {"a_iso", "a_trn"};
+
+  for(const char* name : names)
+  {
+    ast_t* type = type_of(name);
+    ASSERT_EQ(TK_ARROW, ast_id(type));
+    ast_t* aliased = alias(type, &opt);
+    ASSERT_NE(type, aliased) << name;
+    ASSERT_EQ(TK_ARROW, ast_id(aliased)) << name;
+    ASSERT_EQ(TK_NONE, type_eph(ast_childidx(aliased, 1))) << name;
+
+    cap_eph_op_t ops[2];
+    ASSERT_EQ((size_t)1, arrow_mods_ops(aliased, ops)) << name;
+    ASSERT_EQ(CAP_EPH_ALIAS, ops[0]) << name;
+    ast_free_unattached(aliased);
+  }
 }
 
 
@@ -1695,11 +1720,12 @@ TEST_F(AliasTest, ConsumeToCapOfViewedIsoOrTrnGivesAliasCap)
   TEST_VERIFY(src);
 }
 
-TEST_F(AliasTest, NoConsumeToCapThroughIsoOrTrnViewpointParam)
+TEST_F(AliasTest, ConsumeToCapThroughOwnedIsoOrTrnViewpointParamValid)
 {
-  // The type iso->A, for a ref or trn A, and trn->A, for a ref A, is the type
-  // of a value the binding owns and also of a view through a live iso or trn.
-  // So the binding gets the alias's capabilities.
+  // A parameter of type iso->A, for a ref or trn A, or trn->A, for a ref A,
+  // owns its value: an argument must be the consumed viewpoint, (iso->A)^,
+  // an iso^ or trn^. A view through a live iso or trn is the alias of the
+  // whole viewpoint, (iso->A)!, and isn't one.
   const char* src =
     "class Q\n"
     "primitive P\n"
@@ -1710,21 +1736,15 @@ TEST_F(AliasTest, NoConsumeToCapThroughIsoOrTrnViewpointParam)
     "  fun iso_trn_val[T: Q trn](y: iso->T): Q val => consume val y\n"
     "  fun iso_trn_box[T: Q trn](y: iso->T): Q box => consume box y";
 
-  const char* errs[] = {
-    "can't consume to this capability",
-    "can't consume to this capability",
-    "can't consume to this capability",
-    "can't consume to this capability",
-    "can't consume to this capability",
-    "can't consume to this capability",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY(src);
 }
 
-TEST_F(AliasTest, NoConsumeToCapOfViewPassedAsIsoViewpoint)
+TEST_F(AliasTest, NoViewPassedAsIsoViewpoint)
 {
-  // c.item is a view into c, and it has the type iso->T: as an argument, as
-  // a local with a written type, and as a copy of such a local.
+  // c.item is a view into c, (Cell[T] iso->T)!, not the consumed viewpoint a
+  // binding of type iso->T takes: not as an argument and not as a local with
+  // a written type. A copy of a parameter of type iso->T into another such
+  // binding would give two owners.
   const char* src =
     "class Q\n"
     "class Cell[T: Q trn]\n"
@@ -1732,9 +1752,8 @@ TEST_F(AliasTest, NoConsumeToCapOfViewPassedAsIsoViewpoint)
     "  new create(a: T) => item = consume a\n"
     "primitive P\n"
     "  fun take[T: Q trn](y: iso->T): Q ref => consume ref y\n"
-    "  fun arg[T: Q trn](c: Cell[T] iso): (Cell[T] iso^, Q ref) =>\n"
-    "    let r = take[T](c.item)\n"
-    "    (consume c, r)\n"
+    "  fun arg[T: Q trn](c: Cell[T] iso): Q ref =>\n"
+    "    take[T](c.item)\n"
     "  fun local[T: Q trn](c: Cell[T] iso): (Cell[T] iso^, Q ref) =>\n"
     "    let y: iso->T = c.item\n"
     "    (consume c, consume ref y)\n"
@@ -1743,15 +1762,14 @@ TEST_F(AliasTest, NoConsumeToCapOfViewPassedAsIsoViewpoint)
     "    (consume iso y, consume iso z)";
 
   const char* errs[] = {
-    "can't consume to this capability",
-    "can't consume to this capability",
-    "can't consume to this capability",
-    "can't consume to this capability",
+    "argument not assignable to parameter",
+    "right side must be a subtype of left side",
+    "right side must be a subtype of left side",
     NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
 
-TEST_F(AliasTest, ConsumeToCapThroughIsoOrTrnViewpointParamGivesAliasCap)
+TEST_F(AliasTest, ConsumeToCapThroughIsoOrTrnViewpointParamDowngradesValid)
 {
   const char* src =
     "class Q\n"

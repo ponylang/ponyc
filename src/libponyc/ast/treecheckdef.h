@@ -528,8 +528,11 @@ RULE(type_tuple, ONE_OR_MORE(type), TK_TUPLETYPE);
 
 RULE(type_arrow,
   CHILD(type)
-  CHILD(type),
+  CHILD(type)
+  OPTIONAL(view_mods),
   TK_ARROW);
+
+RULE(view_mods, ONE_OR_MORE(cap_entry), TK_VIEWMODS);
 
 RULE(fun_type,
   CHILD(cap, at)

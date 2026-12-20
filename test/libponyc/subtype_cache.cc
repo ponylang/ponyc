@@ -2,6 +2,7 @@
 #include <platform.h>
 #include <type/subtype_cache.h>
 #include <type/type_assume.h>
+#include <type/cap.h>
 #include <ast/ast.h>
 #include <limits.h>
 
@@ -471,4 +472,45 @@ TEST_F(SubtypeCacheTest, ArrowEphValDistinguishes)
   ASSERT_TRUE(type_assume_same(t_arrow_eph_val, t_arrow_eph_val_dup, true));
 
   ast_free_unattached(t_arrow_eph_val_dup);
+}
+
+
+// A whole-type `!` or `^` on an arrow is part of the cache key and of the
+// assumption comparison. The arrow without it goes in first, so a key that
+// ignores the record would find it.
+TEST_F(SubtypeCacheTest, ArrowViewModsDistinguishes)
+{
+  TEST_COMPILE(TEST_SRC);
+
+  ast_t* t_arrow = type_of("t_arrow");
+  ASSERT_EQ(TK_ARROW, ast_id(t_arrow));
+  ASSERT_TRUE(arrow_mods_empty(t_arrow));
+
+  ast_t* aliased = ast_dup(t_arrow);
+  arrow_mods_append(aliased, CAP_EPH_ALIAS, aliased);
+  ASSERT_FALSE(arrow_mods_empty(aliased));
+
+  ast_t* consumed = ast_dup(t_arrow);
+  arrow_mods_append(consumed, CAP_EPH_CONSUME, consumed);
+
+  subtype_cache_clear();
+  subtype_cache_insert(t_arrow, t_arrow, 0, true, CACHE_UNCONDITIONAL);
+
+  subtype_cache_value_t out;
+  ASSERT_TRUE(subtype_cache_lookup(t_arrow, t_arrow, 0, &out));
+  ASSERT_FALSE(subtype_cache_lookup(aliased, aliased, 0, &out));
+  ASSERT_FALSE(subtype_cache_lookup(aliased, t_arrow, 0, &out));
+
+  subtype_cache_insert(aliased, aliased, 0, true, CACHE_UNCONDITIONAL);
+  ast_t* aliased_dup = ast_dup(aliased);
+  ASSERT_TRUE(subtype_cache_lookup(aliased_dup, aliased_dup, 0, &out));
+  ASSERT_FALSE(subtype_cache_lookup(consumed, consumed, 0, &out));
+
+  ASSERT_FALSE(type_assume_same(t_arrow, aliased, true));
+  ASSERT_FALSE(type_assume_same(aliased, consumed, true));
+  ASSERT_TRUE(type_assume_same(aliased, aliased_dup, true));
+
+  ast_free_unattached(aliased_dup);
+  ast_free_unattached(consumed);
+  ast_free_unattached(aliased);
 }

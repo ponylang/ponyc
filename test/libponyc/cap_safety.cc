@@ -5100,10 +5100,12 @@ TEST_F(CapSafetyTest, EphemeralTypeParamUnionBoundReadBoundWithTypeValid)
   TEST_COMPILE(src);
 }
 
-TEST_F(CapSafetyTest, EphemeralTypeParamUnionBoundReadBoundWithoutTypeRejected)
+TEST_F(CapSafetyTest, EphemeralTypeParamUnionBoundReadBoundWithoutTypeValid)
 {
-  // The read can be an iso^, and a local without a written type can't hold a
-  // viewpoint that can be iso^ over a type that can be mutable.
+  // The read can be an iso^. A local without a written type holds the alias
+  // of the whole viewpoint, (iso^->A)!: an iso where A is a ref and a val
+  // where A is a val. Returning it consumes it, which gives iso^ or val, and
+  // both are a val->A.
   const char* src =
     "trait NonTuple\n"
     "  fun tag marker()\n"
@@ -5115,7 +5117,26 @@ TEST_F(CapSafetyTest, EphemeralTypeParamUnionBoundReadBoundWithoutTypeRejected)
     "    let x = (consume h).item\n"
     "    x";
 
-  const char* errs[] = {"Invalid type for field of assignment", NULL};
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, EphemeralTypeParamUnionBoundReadBoundWithoutTypeCopyRejected)
+{
+  // A copy of that local is the alias of an iso where A is a ref, a tag,
+  // which isn't a val->A.
+  const char* src =
+    "trait NonTuple\n"
+    "  fun tag marker()\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "primitive P\n"
+    "  fun f[A: (Any val | NonTuple ref)](h: Cell[A] iso): val->A =>\n"
+    "    let x = (consume h).item\n"
+    "    let y = x\n"
+    "    y";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
 

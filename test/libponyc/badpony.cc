@@ -3306,7 +3306,7 @@ TEST_F(BadPonyTest, MatchArrowIsoLeftRefParamCaptureWithoutConsume)
     "    end\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src, "this capture is unsound");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(BadPonyTest, MatchArrowTrnLeftRefParamCaptureWithoutConsume)
@@ -3320,7 +3320,7 @@ TEST_F(BadPonyTest, MatchArrowTrnLeftRefParamCaptureWithoutConsume)
     "    end\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src, "this capture is unsound");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(BadPonyTest, MatchArrowGenericIsoLeftRefParamCaptureWithoutConsume)
@@ -3334,7 +3334,7 @@ TEST_F(BadPonyTest, MatchArrowGenericIsoLeftRefParamCaptureWithoutConsume)
     "    end\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src, "this capture is unsound");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(BadPonyTest, MatchArrowIsoLeftAliasedAnyParamCaptureWithoutConsume)
@@ -3491,7 +3491,7 @@ TEST_F(BadPonyTest, MatchArrowNonEphemeralNonIsolatedUnionOperandRejected)
     "    end\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src, "this capture is unsound");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(BadPonyTest, MatchArrowEphValCaptureAllowed)
@@ -3682,11 +3682,11 @@ TEST_F(BadPonyTest, MatchUnionNonEphemeralIsoWithConsumedNonIsolatedRejected)
     "  new create(env: Env) => None";
 
   const char* errs[] = {
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
@@ -3715,7 +3715,7 @@ TEST_F(BadPonyTest, MatchUnionNonEphemeralWithEphemeralIsoArmRejected)
 
   TEST_ERRORS_2(src,
     "this capture is unsound",
-    "this capture is unsound");
+    "this capture violates capabilities");
 }
 
 TEST_F(BadPonyTest, MatchSingleConsumedNonIsolatedThisArrowIsoRejected)
@@ -4020,8 +4020,8 @@ TEST_F(BadPonyTest, MatchDontcareCaptureWithoutConsumeRejected)
     "  new create(env: Env) => None";
 
   TEST_ERRORS_2(src,
-    "this capture is unsound",
-    "this capture is unsound");
+    "this capture violates capabilities",
+    "this capture violates capabilities");
 }
 
 TEST_F(BadPonyTest, MatchArrowOverUnionAliasSoundness)
@@ -4046,7 +4046,7 @@ TEST_F(BadPonyTest, MatchArrowOverUnionAliasSoundness)
     "  new create(env: Env) => None";
 
   TEST_ERRORS_2(bad_src,
-    "this capture is unsound",
+    "this capture violates capabilities",
     "this capture is unsound");
 
   const char* ok_src =
@@ -4203,8 +4203,8 @@ TEST_F(BadPonyTest, MatchCheckCaptureEphemeralTypeAliasUnfolding)
     "  new create(env: Env) => None";
 
   TEST_ERRORS_2(bad_src,
-    "this capture is unsound",
-    "this capture is unsound");
+    "this capture violates capabilities",
+    "this capture violates capabilities");
 }
 
 TEST_F(BadPonyTest, MatchTypeparamConstraintThisOverlapRejected)
@@ -4316,7 +4316,7 @@ TEST_F(BadPonyTest, MatchEphemeralCaptureWithoutConsumeRejected)
     "this pattern can never match",
     "this pattern can never match",
     "this pattern can never match",
-    "this capture is unsound",
+    "this capture violates capabilities",
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
@@ -4754,18 +4754,18 @@ TEST_F(BadPonyTest, MatchTupleAndParenthesizedCaptureSoundness)
     "  new create(env: Env) => None";
 
   const char* errs[] = {
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     NULL
   };
   DO(test_expected_errors(bad_src, "expr", errs));
@@ -4929,17 +4929,17 @@ TEST_F(BadPonyTest, MatchTupleIsectProjectionSoundness)
 
   const char* errs[] = {
     "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     NULL
   };
   DO(test_expected_errors(bad_src, "expr", errs));
@@ -5038,7 +5038,7 @@ TEST_F(BadPonyTest, MatchValuePatternEqEphemeralSoundness)
 
   const char* errs[] = {
     "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
     "this capture is unsound",
     "this capture is unsound",
     NULL
@@ -5110,10 +5110,10 @@ TEST_F(BadPonyTest, MatchTupleNonOverlapOrderAndNoSupSoundness)
     "  new create(env: Env) => None";
 
   const char* errs[] = {
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
-    "this capture is unsound",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
+    "this capture violates capabilities",
     NULL
   };
   DO(test_expected_errors(bad_src, "expr", errs));
