@@ -9380,3 +9380,9 @@ Calling `File.read(0)` or `File.read_string(0)` on an open file set `errno()` to
 
 `File.read(0)` and `File.read_string(0)` now return an empty `Array[U8]` or `String` without changing `errno()`. `FileLines` now clamps `min_read_size` to at least `1`, so iterating over `FileLines(file, 0)` yields all lines in the file.
 
+## Fix Directory.open not raising an error when opening fails
+
+On Linux and BSD, `Directory.open` returned an unusable `Directory` instead of raising an error when the target did not exist, was not a directory, or could not be opened.
+
+`Directory.open` now raises an error when opening the target directory fails on Linux and BSD, matching macOS and Windows.
+
