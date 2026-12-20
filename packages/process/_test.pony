@@ -74,6 +74,13 @@ actor \nodoc\ Main is TestList
     test(_TestDoubleDispose)
     test(_TestNoKillAfterReap)
     test(_TestWriteAfterExitIsDropped)
+    test(_TestExpectAccumulatesShortReadsAndInterleavedStderr)
+    test(_TestExpectLoweredFromStderrDeliversBuffered)
+    test(_TestExpectLargerThanMaxSizeAndYield)
+    test(_TestExpectYieldResumesUnreadPipe)
+    test(_TestExpectReallocatesChoppedBuffer)
+    test(_TestExpectChangeInsideStdout)
+    test(_TestExpectLoweredFromStderrDuringDrain)
     // Linux pidfd child check and signaling
     ifdef linux then
       test(_TestChildPidfdRefusesNonChild)
@@ -2323,6 +2330,714 @@ class \nodoc\ iso _TestWriteAfterExitIsDropped is UnitTest
           "a write after exit must not add a dispose or strand " +
             "backpressure")
       })
+    h.long_test(5_000_000_000)
+
+primitive \nodoc\ _ExpectSeam
+  fun pipe_pair(): (_Pipe iso^, _Pipe iso^, U32) ? =>
+    let reader = recover iso _Pipe.incoming()? end
+    let far_fd = reader.far_fd
+    let near_fd = reader.near_fd
+    // Detach the write end so `ProcessMonitor._create`'s `begin()` does not
+    // close the descriptor the test writer uses.
+    reader.far_fd = -1
+    let writer =
+      recover iso
+        let p = _Pipe.none()
+        p.near_fd = far_fd
+        p
+      end
+    (consume reader, consume writer, near_fd)
+
+class \nodoc\ _ReapWriteProcess is _Process
+  """
+  A stand-in child whose reap `wait()` writes a payload to stderr synchronously
+  on the monitor's actor turn before `_do_reap` runs `_drain()`, so the stderr
+  data is guaranteed to be read during `_drain()` without racing ASIO.
+  """
+  let _h: TestHelper
+  let _err_writer: _Pipe
+  let _err_data: ByteSeq
+  var _waits: USize = 0
+
+  new iso create(
+    h: TestHelper,
+    err_writer: _Pipe iso,
+    err_data: ByteSeq)
+  =>
+    _h = h
+    _err_writer = consume err_writer
+    _err_data = err_data
+
+  fun box kill() =>
+    None
+
+  fun ref wait(): _WaitResult =>
+    _waits = _waits + 1
+    if _waits == 1 then
+      _StillRunning
+    else
+      (let n, let err) = _err_writer.write(_err_data, 0)
+      if (n < 0) or (n.usize() != _err_data.size()) then
+        _h.fail(
+          "reap stderr pipe write failed: n=" + n.string() +
+          " errno=" + err.string())
+        _h.complete(false)
+      end
+      _err_writer.close()
+      Exited(0)
+    end
+
+  fun ref arm_exit_event(): AsioEventID =>
+    AsioEvent.none()
+
+  fun ref close_exit_source(event: AsioEventID) =>
+    None
+
+actor \nodoc\ _PipeWriter
+  let _h: TestHelper
+  let _pm: ProcessMonitor
+  let _out: _Pipe
+  let _err: _Pipe
+  let _out_near_fd: U32
+  let _err_near_fd: U32
+
+  new create(
+    h: TestHelper,
+    pm: ProcessMonitor,
+    out_writer: _Pipe iso,
+    err_writer: _Pipe iso,
+    out_near_fd: U32,
+    err_near_fd: U32)
+  =>
+    _h = h
+    _pm = pm
+    _out = consume out_writer
+    _err = consume err_writer
+    _out_near_fd = out_near_fd
+    _err_near_fd = err_near_fd
+
+  be write_stdout(data: ByteSeq, p: Promise[None], settle_turns: USize = 1) =>
+    (let n, let err) = _out.write(data, 0)
+    if (n < 0) or (n.usize() != data.size()) then
+      _h.fail(
+        "stdout pipe write failed: n=" + n.string() +
+        " errno=" + err.string())
+      _h.complete(false)
+      return
+    end
+    _pm._read_again(_out_near_fd)
+    _settle(_pm, settle_turns, p)
+
+  be write_stderr(data: ByteSeq, p: Promise[None]) =>
+    (let n, let err) = _err.write(data, 0)
+    if (n < 0) or (n.usize() != data.size()) then
+      _h.fail(
+        "stderr pipe write failed: n=" + n.string() +
+        " errno=" + err.string())
+      _h.complete(false)
+      return
+    end
+    _pm._read_again(_err_near_fd)
+    _settle(_pm, 1, p)
+
+  be write_stdout_and_exit(data: ByteSeq) =>
+    (let n, let err) = _out.write(data, 0)
+    if (n < 0) or (n.usize() != data.size()) then
+      _h.fail(
+        "stdout pipe write failed: n=" + n.string() +
+        " errno=" + err.string())
+      _h.complete(false)
+      return
+    end
+    // Leave `_out` open (as when a grandchild inherits stdout) so `_drain()`
+    // stops on EAGAIN rather than closing `_stdout` on EOF.
+    _pm._test_trigger_exit()
+
+  be close_and_exit() =>
+    _out.close()
+    _err.close()
+    _pm._test_trigger_exit()
+
+  be dispose() =>
+    _out.close()
+    _err.close()
+
+  fun tag _settle(pm: ProcessMonitor, remaining: USize, done: Promise[None]) =>
+    if remaining == 0 then
+      done(None)
+      return
+    end
+    let bp = Promise[Bool]
+    pm._test_query_backpressure(bp)
+    bp.next[None]({(_)(self = this, pm, r = remaining - 1, done) =>
+      self._settle(pm, r, done)
+    })
+
+class \nodoc\ iso _TestExpectAccumulatesShortReadsAndInterleavedStderr
+  is UnitTest
+  """
+  Short stdout reads accumulate across turns until `expect` bytes arrive,
+  interleaved stderr reads neither clobber nor wait for stdout, and incomplete
+  trailing bytes at EOF are discarded.
+  """
+  fun name(): String =>
+    "process/expect-accumulates-short-reads-and-interleaved-stderr"
+
+  fun exclusion_group(): String => "process-monitor-seam"
+
+  fun apply(h: TestHelper) ? =>
+    (let out_pipe, let out_writer, let out_fd) = _ExpectSeam.pipe_pair()?
+    (let err_pipe, let err_writer, let err_fd) =
+      try
+        _ExpectSeam.pipe_pair()?
+      else
+        out_pipe.close()
+        out_writer.close()
+        error
+      end
+
+    let notifier =
+      recover object is ProcessNotify
+        let _out: Array[String] = Array[String]
+        let _err: Array[String] = Array[String]
+
+        fun ref created(process: ProcessMonitor ref) =>
+          process.expect(4)
+
+        fun ref stdout(process: ProcessMonitor ref, data: Array[U8] iso) =>
+          _out.push(String.from_array(consume data))
+
+        fun ref stderr(process: ProcessMonitor ref, data: Array[U8] iso) =>
+          _err.push(String.from_array(consume data))
+
+        fun ref dispose(
+          process: ProcessMonitor ref,
+          status: ProcessExitStatus)
+        =>
+          h.assert_eq[ProcessExitStatus](Exited(0), status)
+          h.assert_array_eq[String](["abcd"; "efgh"], _out)
+          h.assert_array_eq[String](["ERR!"], _err)
+          h.complete(true)
+      end end
+
+    let recorder = _SpyRecorder
+    let pm =
+      ProcessMonitor._create(
+        ApplyReleaseBackpressureAuth(h.env.root),
+        consume notifier,
+        recover iso _ProcessSpy(recorder, Exited(0)) end,
+        recover iso _Pipe.none() end,
+        consume out_pipe,
+        consume err_pipe,
+        recover iso _Pipe.none() end)
+    let writer =
+      _PipeWriter(h, pm, consume out_writer, consume err_writer, out_fd, err_fd)
+    h.dispose_when_done(pm)
+    h.dispose_when_done(writer)
+
+    let p1 = Promise[None]
+    writer.write_stdout("ab", p1)
+    p1.next[None]({(_)(writer) =>
+      let p2 = Promise[None]
+      writer.write_stderr("ERR!", p2)
+      p2.next[None]({(_)(writer) =>
+        let p3 = Promise[None]
+        writer.write_stdout("cd", p3)
+        p3.next[None]({(_)(writer) =>
+          let p4 = Promise[None]
+          writer.write_stdout("efghxy", p4)
+          p4.next[None]({(_)(writer) =>
+            writer.close_and_exit()
+          })
+        })
+      })
+    })
+    h.long_test(5_000_000_000)
+
+class \nodoc\ iso _TestExpectLoweredFromStderrDeliversBuffered is UnitTest
+  """
+  Lowering `expect` (or setting it to 0) from `stderr` delivers buffered stdout
+  bytes that satisfy the new threshold without waiting for another stdout read,
+  while holding bytes below the current threshold until the next transition.
+  """
+  fun name(): String => "process/expect-lowered-from-stderr-delivers-buffered"
+  fun exclusion_group(): String => "process-monitor-seam"
+
+  fun apply(h: TestHelper) ? =>
+    (let out_pipe, let out_writer, let out_fd) = _ExpectSeam.pipe_pair()?
+    (let err_pipe, let err_writer, let err_fd) =
+      try
+        _ExpectSeam.pipe_pair()?
+      else
+        out_pipe.close()
+        out_writer.close()
+        error
+      end
+
+    let got_ef = Promise[None]
+    let got_g = Promise[None]
+
+    let notifier =
+      recover object is ProcessNotify
+        let _out: Array[String] = Array[String]
+        var _phase: USize = 0
+
+        fun ref created(process: ProcessMonitor ref) =>
+          process.expect(10)
+
+        fun ref stdout(process: ProcessMonitor ref, data: Array[U8] iso) =>
+          let s: String val = String.from_array(consume data)
+          _out.push(s)
+          if _out.size() <= 3 then
+            h.assert_eq[USize](1, _phase)
+          else
+            h.assert_eq[USize](2, _phase)
+          end
+          if _out.size() == 3 then
+            got_ef(None)
+          elseif _out.size() == 4 then
+            got_g(None)
+          end
+
+        fun ref stderr(process: ProcessMonitor ref, data: Array[U8] iso) =>
+          let s: String val = String.from_array(consume data)
+          if s == "1" then
+            h.assert_eq[USize](0, _out.size())
+            _phase = 1
+            process.expect(2)
+          elseif s == "2" then
+            h.assert_eq[USize](3, _out.size())
+            _phase = 2
+            process.expect(0)
+          end
+
+        fun ref dispose(
+          process: ProcessMonitor ref,
+          status: ProcessExitStatus)
+        =>
+          h.assert_eq[ProcessExitStatus](Exited(0), status)
+          h.assert_array_eq[String](["ab"; "cd"; "ef"; "g"], _out)
+          h.complete(true)
+      end end
+
+    let recorder = _SpyRecorder
+    let pm =
+      ProcessMonitor._create(
+        ApplyReleaseBackpressureAuth(h.env.root),
+        consume notifier,
+        recover iso _ProcessSpy(recorder, Exited(0)) end,
+        recover iso _Pipe.none() end,
+        consume out_pipe,
+        consume err_pipe,
+        recover iso _Pipe.none() end)
+    let writer =
+      _PipeWriter(h, pm, consume out_writer, consume err_writer, out_fd, err_fd)
+    h.dispose_when_done(pm)
+    h.dispose_when_done(writer)
+
+    let p1 = Promise[None]
+    writer.write_stdout("abcdefg", p1)
+    p1.next[None]({(_)(writer) =>
+      let p2 = Promise[None]
+      writer.write_stderr("1", p2)
+    })
+    got_ef.next[None]({(_)(writer) =>
+      let p3 = Promise[None]
+      writer.write_stderr("2", p3)
+    })
+    got_g.next[None]({(_)(writer) =>
+      writer.close_and_exit()
+    })
+    h.long_test(5_000_000_000)
+
+class \nodoc\ iso _TestExpectLargerThanMaxSizeAndYield is UnitTest
+  """
+  An `expect` larger than `_max_size` (4096) grows the stdout buffer and
+  preserves buffered bytes across a 4 KB yield turn before the rest arrives.
+  """
+  fun name(): String => "process/expect-larger-than-max-size-and-yield"
+  fun exclusion_group(): String => "process-monitor-seam"
+
+  fun apply(h: TestHelper) ? =>
+    (let out_pipe, let out_writer, let out_fd) = _ExpectSeam.pipe_pair()?
+    let part1: String val = "a" * 5000
+    let part2: String val = "b" * 2000
+    let expected: String val = part1 + part2
+
+    let notifier =
+      recover object is ProcessNotify
+        let _out: Array[String] = Array[String]
+
+        fun ref created(process: ProcessMonitor ref) =>
+          process.expect(7000)
+
+        fun ref stdout(process: ProcessMonitor ref, data: Array[U8] iso) =>
+          _out.push(String.from_array(consume data))
+
+        fun ref dispose(
+          process: ProcessMonitor ref,
+          status: ProcessExitStatus)
+        =>
+          h.assert_eq[ProcessExitStatus](Exited(0), status)
+          h.assert_eq[USize](1, _out.size())
+          try
+            h.assert_eq[String](expected, _out(0)?)
+          else
+            h.fail("missing expected stdout chunk")
+          end
+          h.complete(true)
+      end end
+
+    let recorder = _SpyRecorder
+    let pm =
+      ProcessMonitor._create(
+        ApplyReleaseBackpressureAuth(h.env.root),
+        consume notifier,
+        recover iso _ProcessSpy(recorder, Exited(0)) end,
+        recover iso _Pipe.none() end,
+        consume out_pipe,
+        recover iso _Pipe.none() end,
+        recover iso _Pipe.none() end)
+    let writer =
+      _PipeWriter(
+        h,
+        pm,
+        consume out_writer,
+        recover iso _Pipe.none() end,
+        out_fd,
+        -1)
+    h.dispose_when_done(pm)
+    h.dispose_when_done(writer)
+
+    let p1 = Promise[None]
+    // 5000 > 4096 triggers a yield via `_read_again`, so settle two turns:
+    // the initial read turn and the yielded resume turn.
+    writer.write_stdout(part1, p1, 2)
+    p1.next[None]({(_)(writer, part2) =>
+      let p2 = Promise[None]
+      writer.write_stdout(part2, p2)
+      p2.next[None]({(_)(writer) =>
+        writer.close_and_exit()
+      })
+    })
+    h.long_test(5_000_000_000)
+
+class \nodoc\ iso _TestExpectYieldResumesUnreadPipe is UnitTest
+  """
+  A single stdout burst exceeding the 4 KB yield threshold leaves unread bytes
+  in the pipe and resumes reading them via `_read_again` without another write
+  or exit drain.
+  """
+  fun name(): String => "process/expect-yield-resumes-unread-pipe"
+  fun exclusion_group(): String => "process-monitor-seam"
+
+  fun apply(h: TestHelper) ? =>
+    (let out_pipe, let out_writer, let out_fd) = _ExpectSeam.pipe_pair()?
+    // 10 x 1500 = 15000 bytes (< 16 KiB pipe buffer on every platform) needs
+    // 3 read turns (7096 + 6000 + 1904), so the initial `_read_again` plus a
+    // single ASIO edge event cannot finish without the yield's `_read_again`.
+    let expected: Array[String] val =
+      recover val
+        let a = Array[String](10)
+        var i: U8 = 0
+        while i < 10 do
+          let chunk = recover val Array[U8].init('a' + i, 1500) end
+          a.push(String.from_array(chunk))
+          i = i + 1
+        end
+        a
+      end
+    let burst: String val =
+      recover val
+        let s = String(15_000)
+        for chunk in expected.values() do
+          s.append(chunk)
+        end
+        s
+      end
+    let got_all = Promise[None]
+
+    let notifier =
+      recover object is ProcessNotify
+        let _out: Array[String] = Array[String]
+
+        fun ref created(process: ProcessMonitor ref) =>
+          process.expect(1500)
+
+        fun ref stdout(process: ProcessMonitor ref, data: Array[U8] iso) =>
+          _out.push(String.from_array(consume data))
+          if _out.size() == 10 then
+            got_all(None)
+          end
+
+        fun ref dispose(
+          process: ProcessMonitor ref,
+          status: ProcessExitStatus)
+        =>
+          h.assert_eq[ProcessExitStatus](Exited(0), status)
+          h.assert_array_eq[String](expected, _out)
+          h.complete(true)
+      end end
+
+    let recorder = _SpyRecorder
+    let pm =
+      ProcessMonitor._create(
+        ApplyReleaseBackpressureAuth(h.env.root),
+        consume notifier,
+        recover iso _ProcessSpy(recorder, Exited(0)) end,
+        recover iso _Pipe.none() end,
+        consume out_pipe,
+        recover iso _Pipe.none() end,
+        recover iso _Pipe.none() end)
+    let writer =
+      _PipeWriter(
+        h,
+        pm,
+        consume out_writer,
+        recover iso _Pipe.none() end,
+        out_fd,
+        -1)
+    h.dispose_when_done(pm)
+    h.dispose_when_done(writer)
+
+    let p1 = Promise[None]
+    writer.write_stdout(burst, p1)
+    got_all.next[None]({(_)(writer) =>
+      writer.close_and_exit()
+    })
+    h.long_test(5_000_000_000)
+
+class \nodoc\ iso _TestExpectReallocatesChoppedBuffer is UnitTest
+  """
+  When `chop` leaves buffered tail bytes filling the remainder of `_read_buf`,
+  `_ensure_stdout_buf` reallocates the chopped buffer while preserving those
+  bytes so the next read completes the chunk.
+  """
+  fun name(): String => "process/expect-reallocates-chopped-buffer"
+  fun exclusion_group(): String => "process-monitor-seam"
+
+  fun apply(h: TestHelper) ? =>
+    (let out_pipe, let out_writer, let out_fd) = _ExpectSeam.pipe_pair()?
+    // 3000 + 1096 == 4096 (`_max_size`), so chopping 3000 leaves 1096 buffered
+    // bytes with 0 free bytes remaining in `_read_buf`.
+    let first: String val = "a" * 3000
+    let tail: String val = "b" * 1096
+    let rest: String val = "c" * 1904
+    let burst: String val = first + tail
+    let second: String val = tail + rest
+
+    let notifier =
+      recover object is ProcessNotify
+        let _out: Array[String] = Array[String]
+
+        fun ref created(process: ProcessMonitor ref) =>
+          process.expect(3000)
+
+        fun ref stdout(process: ProcessMonitor ref, data: Array[U8] iso) =>
+          _out.push(String.from_array(consume data))
+
+        fun ref dispose(
+          process: ProcessMonitor ref,
+          status: ProcessExitStatus)
+        =>
+          h.assert_eq[ProcessExitStatus](Exited(0), status)
+          h.assert_eq[USize](2, _out.size())
+          try
+            h.assert_eq[String](first, _out(0)?)
+            h.assert_eq[String](second, _out(1)?)
+          else
+            h.fail("missing expected stdout chunks")
+          end
+          h.complete(true)
+      end end
+
+    let recorder = _SpyRecorder
+    let pm =
+      ProcessMonitor._create(
+        ApplyReleaseBackpressureAuth(h.env.root),
+        consume notifier,
+        recover iso _ProcessSpy(recorder, Exited(0)) end,
+        recover iso _Pipe.none() end,
+        consume out_pipe,
+        recover iso _Pipe.none() end,
+        recover iso _Pipe.none() end)
+    let writer =
+      _PipeWriter(
+        h,
+        pm,
+        consume out_writer,
+        recover iso _Pipe.none() end,
+        out_fd,
+        -1)
+    h.dispose_when_done(pm)
+    h.dispose_when_done(writer)
+
+    let p1 = Promise[None]
+    writer.write_stdout(burst, p1)
+    p1.next[None]({(_)(writer, rest) =>
+      let p2 = Promise[None]
+      writer.write_stdout(rest, p2)
+      p2.next[None]({(_)(writer) =>
+        writer.close_and_exit()
+      })
+    })
+    h.long_test(5_000_000_000)
+
+class \nodoc\ iso _TestExpectChangeInsideStdout is UnitTest
+  """
+  Changing `expect` from inside `ProcessNotify.stdout` while bytes remain
+  buffered: raising `expect` above `_max_size` preserves the buffered tail on
+  growth, lowering back down shrinks the empty buffer, and setting `expect(0)`
+  flushes the buffered remainder in the same turn.
+  """
+  fun name(): String => "process/expect-change-inside-stdout"
+  fun exclusion_group(): String => "process-monitor-seam"
+
+  fun apply(h: TestHelper) ? =>
+    (let out_pipe, let out_writer, let out_fd) = _ExpectSeam.pipe_pair()?
+    let body_rest: String val = "z" * 5998
+    let expected_body: String val = "XY" + body_rest
+
+    let notifier =
+      recover object is ProcessNotify
+        let _out: Array[String] = Array[String]
+
+        fun ref created(process: ProcessMonitor ref) =>
+          process.expect(4)
+
+        fun ref stdout(process: ProcessMonitor ref, data: Array[U8] iso) =>
+          _out.push(String.from_array(consume data))
+          if _out.size() == 1 then
+            // "XY" is buffered inside a 4092-byte chopped buffer; raising
+            // expect above `_max_size` exercises truncating `_read_buf` to
+            // `_read_len` before growing.
+            process.expect(6000)
+          elseif _out.size() == 2 then
+            process.expect(4)
+          elseif _out.size() == 3 then
+            // "tail" is already buffered; switching to 0 must deliver it
+            // immediately within the same `_deliver_stdout` loop.
+            process.expect(0)
+          end
+
+        fun ref dispose(
+          process: ProcessMonitor ref,
+          status: ProcessExitStatus)
+        =>
+          h.assert_eq[ProcessExitStatus](Exited(0), status)
+          h.assert_array_eq[String](
+            ["abcd"; expected_body; "1234"; "tail"],
+            _out)
+          h.complete(true)
+      end end
+
+    let recorder = _SpyRecorder
+    let pm =
+      ProcessMonitor._create(
+        ApplyReleaseBackpressureAuth(h.env.root),
+        consume notifier,
+        recover iso _ProcessSpy(recorder, Exited(0)) end,
+        recover iso _Pipe.none() end,
+        consume out_pipe,
+        recover iso _Pipe.none() end,
+        recover iso _Pipe.none() end)
+    let writer =
+      _PipeWriter(
+        h,
+        pm,
+        consume out_writer,
+        recover iso _Pipe.none() end,
+        out_fd,
+        -1)
+    h.dispose_when_done(pm)
+    h.dispose_when_done(writer)
+
+    let p1 = Promise[None]
+    writer.write_stdout("abcdXY", p1)
+    p1.next[None]({(_)(writer, body_rest) =>
+      let p2 = Promise[None]
+      // 5998 > 4096 triggers a yield via `_read_again`.
+      writer.write_stdout(body_rest, p2, 2)
+      p2.next[None]({(_)(writer) =>
+        let p3 = Promise[None]
+        writer.write_stdout("1234tail", p3)
+        p3.next[None]({(_)(writer) =>
+          writer.close_and_exit()
+        })
+      })
+    })
+    h.long_test(5_000_000_000)
+
+class \nodoc\ iso _TestExpectLoweredFromStderrDuringDrain is UnitTest
+  """
+  If `stderr` lowers `expect` during the reap-edge `_drain()` while `_stdout`
+  is still open with buffered bytes, `_drain()` delivers those bytes before
+  `_close_all()` discards them and `dispose` fires.
+  """
+  fun name(): String => "process/expect-lowered-from-stderr-during-drain"
+  fun exclusion_group(): String => "process-monitor-seam"
+
+  fun apply(h: TestHelper) ? =>
+    (let out_pipe, let out_writer, let out_fd) = _ExpectSeam.pipe_pair()?
+    (let err_pipe, let err_writer, _) =
+      try
+        _ExpectSeam.pipe_pair()?
+      else
+        out_pipe.close()
+        out_writer.close()
+        error
+      end
+
+    let notifier =
+      recover object is ProcessNotify
+        let _out: Array[String] = Array[String]
+        let _err: Array[String] = Array[String]
+
+        fun ref created(process: ProcessMonitor ref) =>
+          process.expect(10)
+
+        fun ref stdout(process: ProcessMonitor ref, data: Array[U8] iso) =>
+          _out.push(String.from_array(consume data))
+
+        fun ref stderr(process: ProcessMonitor ref, data: Array[U8] iso) =>
+          _err.push(String.from_array(consume data))
+          process.expect(0)
+
+        fun ref dispose(
+          process: ProcessMonitor ref,
+          status: ProcessExitStatus)
+        =>
+          h.assert_eq[ProcessExitStatus](Exited(0), status)
+          h.assert_array_eq[String](["abcd"], _out)
+          h.assert_array_eq[String](["flush"], _err)
+          h.complete(true)
+      end end
+
+    let pm =
+      ProcessMonitor._create(
+        ApplyReleaseBackpressureAuth(h.env.root),
+        consume notifier,
+        _ReapWriteProcess(h, consume err_writer, "flush"),
+        recover iso _Pipe.none() end,
+        consume out_pipe,
+        consume err_pipe,
+        recover iso _Pipe.none() end)
+    let writer =
+      _PipeWriter(
+        h,
+        pm,
+        consume out_writer,
+        recover iso _Pipe.none() end,
+        out_fd,
+        -1)
+    h.dispose_when_done(pm)
+    h.dispose_when_done(writer)
+
+    let p1 = Promise[None]
+    writer.write_stdout("ab", p1)
+    p1.next[None]({(_)(writer) =>
+      writer.write_stdout_and_exit("cd")
+    })
     h.long_test(5_000_000_000)
 
 // --------------------------------------------------------------------------

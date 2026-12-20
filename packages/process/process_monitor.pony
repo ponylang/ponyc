@@ -229,6 +229,9 @@ actor ProcessMonitor is AsioEventNotify
   var _read_buf: Array[U8] iso = recover Array[U8] .> undefined(_max_size) end
   var _read_len: USize = 0
   var _expect: USize = 0
+  var _in_stdout_read: Bool = false
+  var _other_read_buf: Array[U8] iso =
+    recover Array[U8] .> undefined(_max_size) end
   // Backstop for the exit-signal reap retry. Once the OS signals that the child
   // exited, the child is a zombie we own, so the reap will collect it and the
   // retry converges. The window between the exit notification and the point
@@ -348,7 +351,7 @@ actor ProcessMonitor is AsioEventNotify
       // Close the pipes (releasing any backpressure). The exit event stays
       // armed so the reap still fires and reports the status.
       _close_stdin()
-      _stdout.close()
+      _close_stdout()
       _stderr.close()
       _err.close()
     | _Disposing => None // already disposing; do not kill again
@@ -361,7 +364,11 @@ actor ProcessMonitor is AsioEventNotify
     `qty` is zero, the call can contain any amount of data.
     """
     _expect = _notifier.expect(this, qty)
-    _read_buf_size()
+    if (_state is _Running) and (not _in_stdout_read) and
+      (not _stdout.is_closed()) and _has_stdout_to_deliver()
+    then
+      _read_again(_stdout.near_fd)
+    end
 
   be _event_notify(event: AsioEventID, flags: U32, arg: U32) =>
     """
@@ -390,15 +397,15 @@ actor ProcessMonitor is AsioEventNotify
       end
     | _stdout.event =>
       if AsioEvent.readable(flags) then
-        _read_pipe(_stdout)
+        _read_stdout(false)
       elseif AsioEvent.errored(flags) then
-        _stdout.close()
+        _close_stdout()
       elseif AsioEvent.disposable(flags) then
         _stdout.dispose()
       end
     | _stderr.event =>
       if AsioEvent.readable(flags) then
-        _read_pipe(_stderr)
+        _read_other(_stderr, false)
       elseif AsioEvent.errored(flags) then
         _stderr.close()
       elseif AsioEvent.disposable(flags) then
@@ -406,7 +413,7 @@ actor ProcessMonitor is AsioEventNotify
       end
     | _err.event =>
       if AsioEvent.readable(flags) then
-        _read_pipe(_err)
+        _read_other(_err, false)
       elseif AsioEvent.errored(flags) then
         _err.close()
       elseif AsioEvent.disposable(flags) then
@@ -515,16 +522,21 @@ actor ProcessMonitor is AsioEventNotify
     exec/chdir failure writes one byte there, and we must report it before
     closing the pipe. Bounded per pipe by `_drain_cap`.
     """
-    _read_from(_stdout, true)
-    _read_from(_stderr, true)
-    _read_from(_err, true)
+    _read_stdout(true)
+    _read_other(_stderr, true)
+    _read_other(_err, true)
+    if (not _stdout.is_closed()) and _has_stdout_to_deliver() then
+      _in_stdout_read = true
+      _deliver_stdout()
+      _in_stdout_read = false
+    end
 
   fun ref _close_all() =>
     """
     Close all four pipes (both ends) and the exit source. Idempotent.
     """
     _close_stdin()
-    _stdout.close()
+    _close_stdout()
     _stderr.close()
     _err.close()
     _close_exit_source()
@@ -538,6 +550,14 @@ actor ProcessMonitor is AsioEventNotify
     _stdin.close()
     _release_backpressure()
     _pending.clear()
+
+  fun ref _close_stdout() =>
+    """
+    Close STDOUT and discard any buffered bytes.
+    """
+    _stdout.close()
+    _read_len = 0
+    _read_buf = recover Array[U8] end
 
   fun ref _close_exit_source() =>
     if _exit_event isnt AsioEvent.none() then
@@ -557,51 +577,123 @@ actor ProcessMonitor is AsioEventNotify
       Backpressure.release(_backpressure_auth)
     end
 
-  fun ref _read_pipe(pipe: _Pipe) =>
-    _read_from(pipe, false)
+  fun _has_stdout_to_deliver(): Bool =>
+    if _expect > 0 then
+      _read_len >= _expect
+    else
+      _read_len > 0
+    end
 
-  fun ref _read_from(pipe: _Pipe, draining: Bool) =>
+  fun ref _ensure_stdout_buf() =>
+    let target = _max_size.max(_expect)
+    if (_read_len == 0) and (_read_buf.size() > target) then
+      _read_buf = recover Array[U8] .> undefined(target) end
+      return
+    end
+    if (_read_buf.size() > _read_len) and (_read_buf.size() >= _expect) then
+      return
+    end
+    if _read_len == 0 then
+      _read_buf = recover Array[U8] .> undefined(target) end
+    else
+      _read_buf.truncate(_read_len)
+      _read_buf.undefined(target)
+    end
+
+  fun ref _deliver_stdout() =>
     """
-    Read from a pipe while data is available. Running (`draining = false`):
-    yield after 4 kb via a self-message to avoid starving other actors.
-    Draining (`draining = true`): no yield, capped at `_drain_cap`, for the
-    reap edge which must stay one atomic behavior turn.
+    Deliver complete buffered stdout chunks to the notifier.
+    """
+    while _has_stdout_to_deliver() do
+      let qty = if _expect > 0 then _expect else _read_len end
+      let buf = _read_buf = recover Array[U8] end
+      (let data, _read_buf) = (consume buf).chop(qty)
+      _read_len = _read_len - qty
+      _notifier.stdout(this, consume data)
+    end
 
-    It is safe to use the same buffer for stdout, stderr, and err because of
-    causal messaging: events are processed one after another.
+  fun ref _read_budget_reached(
+    pipe: _Pipe,
+    sum: USize,
+    draining: Bool)
+    : Bool
+  =>
+    if draining then
+      sum >= _drain_cap
+    elseif sum > (1 << 12) then
+      _read_again(pipe.near_fd)
+      true
+    else
+      false
+    end
+
+  fun ref _read_stdout(draining: Bool) =>
+    """
+    Read from stdout while data is available, accumulating partial reads when
+    `_expect > 0`. Running (`draining = false`): yield after 4 kb via a
+    self-message to avoid starving other actors. Draining (`draining = true`):
+    no yield, capped at `_drain_cap`, for the reap edge which must stay one
+    atomic behavior turn.
+    """
+    if _stdout.is_closed() then return end
+    _in_stdout_read = true
+    _deliver_stdout()
+
+    var sum: USize = 0
+    while not _stdout.is_closed() do
+      _ensure_stdout_buf()
+      (_read_buf, let len, let errno) =
+        _stdout.read(_read_buf = recover Array[U8] end, _read_len)
+
+      if len < 0 then
+        if errno != _EAGAIN() then
+          _close_stdout()
+        end
+        break
+      elseif len == 0 then
+        _close_stdout()
+        break
+      end
+
+      _read_len = _read_len + len.usize()
+      _deliver_stdout()
+
+      sum = sum + len.usize()
+      if _read_budget_reached(_stdout, sum, draining) then
+        break
+      end
+    end
+    _in_stdout_read = false
+
+  fun ref _read_other(pipe: _Pipe, draining: Bool) =>
+    """
+    Read from stderr or the auxiliary error pipe while data is available.
+    Uses a separate buffer from `_read_buf` so stderr and error-pipe reads do
+    not overwrite or mix with partial stdout reads buffered for `expect`.
     """
     if pipe.is_closed() then return end
     var sum: USize = 0
-    while true do
-      (_read_buf, let len, let errno) =
-        pipe.read(_read_buf = recover Array[U8] end, _read_len)
+    while not pipe.is_closed() do
+      (_other_read_buf, let len, let errno) =
+        pipe.read(_other_read_buf = recover Array[U8] end, 0)
 
-      let next = _read_buf.space()
-      match len
-      | -1 =>
-        if errno == _EAGAIN() then
-          return // nothing to read right now, try again later
+      if len < 0 then
+        if errno != _EAGAIN() then
+          pipe.close()
         end
-        pipe.close()
         return
-      | 0 =>
+      elseif len == 0 then
         pipe.close()
         return
       end
 
-      _read_len = _read_len + len.usize()
+      let data =
+        _other_read_buf = recover Array[U8] .> undefined(_max_size) end
+      data.truncate(len.usize())
 
-      let data = _read_buf = recover Array[U8] .> undefined(next) end
-      data.truncate(_read_len)
-
-      match pipe.near_fd
-      | _stdout.near_fd =>
-        if _read_len >= _expect then
-          _notifier.stdout(this, consume data)
-        end
-      | _stderr.near_fd =>
+      if pipe is _stderr then
         _notifier.stderr(this, consume data)
-      | _err.near_fd =>
+      elseif pipe is _err then
         let step: U8 = try data.read_u8(0)? else -1 end
         match step
         | _StepChdir() =>
@@ -613,39 +705,22 @@ actor ProcessMonitor is AsioEventNotify
         end
       end
 
-      _read_len = 0
-      _read_buf_size()
-
       sum = sum + len.usize()
-      if draining then
-        if sum >= _drain_cap then
-          return
-        end
-      else
-        if sum > (1 << 12) then
-          // If we've read 4 kb, yield and read again later.
-          _read_again(pipe.near_fd)
-          return
-        end
+      if _read_budget_reached(pipe, sum, draining) then
+        return
       end
-    end
-
-  fun ref _read_buf_size() =>
-    if _expect > 0 then
-      _read_buf.undefined(_expect)
-    else
-      _read_buf.undefined(_max_size)
     end
 
   be _read_again(near_fd: U32) =>
     """
-    Resume reading on a file descriptor after a yield.
+    Deliver any ready buffered stdout chunks and resume reading on a file
+    descriptor.
     """
-    if _state is _Running then
+    if (_state is _Running) and (near_fd != -1) then
       match near_fd
-      | _stdout.near_fd => _read_pipe(_stdout)
-      | _stderr.near_fd => _read_pipe(_stderr)
-      | _err.near_fd => _read_pipe(_err)
+      | _stdout.near_fd => _read_stdout(false)
+      | _stderr.near_fd => _read_other(_stderr, false)
+      | _err.near_fd => _read_other(_err, false)
       end
     end
 
