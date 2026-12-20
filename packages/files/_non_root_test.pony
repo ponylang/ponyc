@@ -26,6 +26,7 @@ actor \nodoc\ Main is TestList
     test(_TestDirectoryRelPath)
     test(_TestDirectoryRelativeAtCrossPlatform)
     test(_TestDirectoryRemoveReadOnly)
+    test(_TestDirectorySetTimeAtCaps)
     test(_TestFileCreate)
     test(_TestFileCreateExistsNotWriteable)
     test(_TestFileCreateMissingCaps)
@@ -2991,6 +2992,59 @@ class \nodoc\ iso _TestFileRemoveReadOnly is UnitTest
     mode.any_write = false
     h.assert_true(path.chmod(mode))
     h.assert_true(path.remove())
+
+class \nodoc\ iso _TestDirectorySetTimeAtCaps is UnitTest
+  """
+  `Directory.set_time_at` and `Directory.touchat` need `FileTime`, not
+  `FileChown`.
+  """
+  fun name(): String => "files/Directory.set-time-at-caps"
+
+  fun apply(h: TestHelper) ? =>
+    let tmp = FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestSetTimeAtCaps.")?
+    try
+      let file = tmp.join("f.txt")?
+      with f = CreateFile(file) as File do
+        f.write("x")
+      end
+      h.assert_true(file.set_time((1_000_000, 0), (1_000_000, 0)))
+
+      let no_time = recover val FileCaps .> all() .> unset(FileTime) end
+      with dir = Directory(FilePath(FileAuth(h.env.root), tmp.path, no_time))?
+      do
+        h.assert_false(
+          dir.set_time_at("f.txt", (2_000_000, 0), (2_000_000, 0)),
+          "set_time_at must fail without FileTime")
+        h.assert_false(
+          dir.touchat("f.txt"),
+          "touchat must fail without FileTime")
+      end
+      h.assert_eq[I64](1_000_000, FileInfo(file)?.modified_time._1)
+
+      let no_lookup = recover val FileCaps .> all() .> unset(FileLookup) end
+      with dir = Directory(FilePath(FileAuth(h.env.root), tmp.path, no_lookup))?
+      do
+        h.assert_false(
+          dir.set_time_at("f.txt", (2_000_000, 0), (2_000_000, 0)),
+          "set_time_at must fail without FileLookup")
+      end
+      h.assert_eq[I64](1_000_000, FileInfo(file)?.modified_time._1)
+
+      let no_chown = recover val FileCaps .> all() .> unset(FileChown) end
+      with dir = Directory(FilePath(FileAuth(h.env.root), tmp.path, no_chown))?
+      do
+        h.assert_true(
+          dir.set_time_at("f.txt", (2_000_000, 0), (2_000_000, 0)),
+          "set_time_at must not need FileChown")
+        h.assert_eq[I64](2_000_000, FileInfo(file)?.modified_time._1)
+        h.assert_true(dir.touchat("f.txt"), "touchat must not need FileChown")
+        h.assert_true(FileInfo(file)?.modified_time._1 > 2_000_000)
+      end
+    else
+      h.fail("Unhandled error in Directory.set-time-at-caps")
+    then
+      h.assert_true(tmp.remove())
+    end
 
 class \nodoc\ iso _TestDirectoryRemoveReadOnly is UnitTest
   fun name(): String => "files/File.remove-readonly-directory"
