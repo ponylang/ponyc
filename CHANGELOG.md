@@ -6,6 +6,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix `Directory` operations bypassing the directory descriptor on Linux and the BSDs ([PR #8132](https://github.com/ponylang/ponyc/pull/8132))
+- Fix `Path.rel` returning an empty string for network volume roots ([PR #8132](https://github.com/ponylang/ponyc/pull/8132))
 - Fix false errors for an exhaustive `match` whose cases all jump away ([PR #8120](https://github.com/ponylang/ponyc/pull/8120))
 - Fix false "undefined variable" and "not assigned" errors for variables assigned on every path ([PR #8077](https://github.com/ponylang/ponyc/pull/8077))
 - Fix wrongly rejected types that inherit `iftype` method specializations ([PR #7906](https://github.com/ponylang/ponyc/pull/7906))
@@ -416,6 +418,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- `Directory` methods clean paths by text on Linux and the BSDs ([PR #8132](https://github.com/ponylang/ponyc/pull/8132))
 - Reject code that can't run after an exhaustive `match` whose cases all jump away ([PR #8120](https://github.com/ponylang/ponyc/pull/8120))
 - Reject a constructor call through an unassigned variable whose type is a type parameter ([PR #8077](https://github.com/ponylang/ponyc/pull/8077))
 - Change how `ponyc` compares `iftype` method specialization guards ([PR #7906](https://github.com/ponylang/ponyc/pull/7906))

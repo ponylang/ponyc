@@ -368,7 +368,8 @@ primitive Path
       result.append(target_clean.trim(target_0.usize()))
       result
     else
-      target_clean.trim(target_0.usize())
+      let r = target_clean.trim(target_0.usize())
+      if r.size() == 0 then "." else r end
     end
 
   fun split(path: String): (String, String) =>

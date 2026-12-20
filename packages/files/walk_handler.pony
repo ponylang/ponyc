@@ -104,10 +104,9 @@ class val FilePath
     // prefix without being within it, so the match must end at a separator or
     // at the end of a base path that already ends in one.
     //
-    // Both strings are checked for a NUL byte. `Directory` hands `path'`
-    // straight to the *at syscalls, which stop at the first NUL, and
-    // `Path.clean` drops a NUL-bearing component when a later `..` backtracks
-    // over it, so a NUL in `path'` need not survive into `tmp_path`.
+    // Both strings are checked for a NUL byte. `Path.clean` drops a
+    // NUL-bearing component when a later `..` backtracks over it, so a NUL in
+    // `path'` need not survive into `tmp_path` and must be rejected directly.
     let contained =
       tmp_path.at(base.path, 0) and
         ((tmp_path.size() == base.path.size()) or

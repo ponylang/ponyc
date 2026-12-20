@@ -1,3 +1,28 @@
+## Fix `Directory` operations bypassing the directory descriptor on Linux and the BSDs
+
+On Linux and the BSDs, `Directory` methods (`open`, `mkdir`, `create_file`, `open_file`, `infoat`, `chmodat`, `chownat`, `set_time_at`, `touchat`, `symlink`, and `rename`) did not convert their `String` path arguments to cleaned paths relative to the directory before resolving them. When given an absolute path inside the directory, these methods bypassed the open directory descriptor, breaking FreeBSD Capsicum capability inheritance and failing if the directory moved while open. Operations such as `open("")`, `infoat("")`, and `chmodat("")` failed on an empty path `""` instead of resolving the directory itself. When given a path with `..` after a symlink (such as `"a/link/.."`), path validation accepted the path by text and the operating system then followed the symlink outside the directory hierarchy. These `Directory` methods on Linux and the BSDs now resolve through the directory descriptor using a cleaned relative path.
+
+## Fix `Path.rel` returning an empty string for network volume roots
+
+`Path.rel("//h/s", "//h/s/")` and `Path.rel("//h/s/", "//h/s")` returned `""` instead of `"."`. For `Path.rel("//h/s", "//h/s/")`, that broke the documented `Path.join(to, Path.rel(to, target)) == Path.clean(target)` contract. Both calls now return `"."`.
+
+## `Directory` methods clean paths by text on Linux and the BSDs
+
+On Linux and the BSDs, `Directory` methods (`open`, `mkdir`, `create_file`, `open_file`, `infoat`, `chmodat`, `chownat`, `set_time_at`, `touchat`, `symlink`, and `rename`) now clean their `String` path arguments by text before calling the operating system, matching macOS, Windows, and `Directory.remove`. The methods strip trailing slashes and resolve `..` against the preceding path component by text without following symlinks or checking intermediate components on disk.
+
+```pony
+// `link` is a symlink to another directory; `a` is a directory with no `missing` entry.
+let dir = Directory(d)?
+
+dir.infoat("link/")?
+// Before, on Linux and the BSDs: followed `link` and reported the target directory.
+// Now: strips the trailing slash and reports `link` itself.
+
+dir.open("a/missing/..")?
+// Before, on Linux and the BSDs: raised an error because `missing` does not exist.
+// Now: cleans the path to `a` and opens `a`.
+```
+
 ## Fix false errors for an exhaustive `match` whose cases all jump away
 
 A `match` that covers every case without an `else` wasn't treated as exhaustive when every case jumps away with `return`, `break`, `continue` or `error`. The compiler added an implicit `else None` path, so a local assigned in every case before the jump was "not assigned a value in all code paths":
