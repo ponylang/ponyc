@@ -2697,63 +2697,6 @@ typedef struct refer_point_t
   struct refer_point_t* next;
 } refer_point_t;
 
-// Keep evaluation-order inversions (including lowered partial-application
-// positional argument order) in sync with verify/shortcircuit.c (sc_walk_call,
-// sc_walk TK_ASSIGN): diverging causes false positives or missed
-// definite-assignment errors.
-bool refer_declared_after_jump(ast_t* def, ast_t* jump, strtable_t* strtab)
-{
-  if(ast_is_within(def, jump))
-    return false;
-
-  ast_t* child = def;
-
-  for(ast_t* parent = ast_parent(def); parent != NULL;
-    child = parent, parent = ast_parent(parent))
-  {
-    if(ast_id(parent) == TK_ASSIGN)
-    {
-      AST_GET_CHILDREN(parent, left, right);
-
-      if((child == right) && ast_is_within(jump, left))
-        return false;
-
-      if((child == left) && ast_is_within(jump, right))
-        return true;
-    }
-    else if((ast_id(parent) == TK_POSITIONALARGS) &&
-      (ast_parent(parent) != NULL) &&
-      (ast_id(ast_parent(parent)) == TK_CALL) &&
-      (ast_id(ast_childidx(ast_parent(parent), 2)) != TK_ARGORDER))
-    {
-      bool saw_child = false;
-
-      for(ast_t* arg = ast_child(parent); arg != NULL; arg = ast_sibling(arg))
-      {
-        if(arg == child)
-          saw_child = true;
-        else if(ast_is_within(jump, arg))
-          return !saw_child;
-      }
-    }
-    else if((ast_id(parent) == TK_CALL) &&
-      !ast_has_annotation(parent, INFIX_BINOP_ANNOTATION, strtab))
-    {
-      AST_GET_CHILDREN(parent, lhs, positional, named);
-
-      if((child == lhs) &&
-        (ast_is_within(jump, positional) || ast_is_within(jump, named)))
-        return true;
-
-      if(((child == positional) || (child == named)) &&
-        ast_is_within(jump, lhs))
-        return false;
-    }
-  }
-
-  return declared_after(def, jump);
-}
-
 // The records for one method. The method's post-visit frees them.
 struct refer_points_t
 {
@@ -4241,38 +4184,6 @@ static refer_point_t* record_jump(pass_opt_t* opt, ast_t* jump,
   return rec;
 }
 
-// Whether a field of the constructor's type is not defined on the path of
-// `rec`.
-static bool fields_incomplete_on_path(pass_opt_t* opt, refer_point_t* rec)
-{
-  ast_t* members = ast_childidx(opt->check.frame->type, 4);
-
-  for(ast_t* member = ast_child(members); member != NULL;
-    member = ast_sibling(member))
-  {
-    switch(ast_id(member))
-    {
-      case TK_FLET:
-      case TK_FVAR:
-      case TK_EMBED:
-      {
-        sym_status_t status = SYM_NONE;
-        symtab_find(rec->snapshot,
-          this_field_status_key(opt, ast_name(ast_child(member))), &status);
-
-        if(status != SYM_DEFINED)
-          return true;
-
-        break;
-      }
-
-      default: {}
-    }
-  }
-
-  return false;
-}
-
 // Whether `def` is a field of an object literal that the current method is
 // still building, rather than one that a method of the literal reads. A jump
 // out of the method leaves before the literal exists.
@@ -4429,7 +4340,7 @@ static ast_t* enclosing_assignment_of(pass_opt_t* opt, ast_t* ast,
 // consumed outside such an assignment only after an error leaves the
 // assignment, which verify_reassign_consumed (pass/verify.c) rejects.
 // `skip_direct_this_fields` leaves the direct fields of `this` to the
-// constructor's check that every field is defined.
+// constructor's check that every field is defined (in verify/shortcircuit.c).
 static bool no_field_consumed_at_return(pass_opt_t* opt, ast_t* ret,
   symtab_t* statuses, bool skip_direct_this_fields)
 {
@@ -4512,24 +4423,13 @@ static void report_then_consume(pass_opt_t* opt, ast_t* jump, then_consume_t* c)
 // Check the path of a jump that has run its last `then` clause. A break or a
 // continue must not reach its loop with a name from outside the loop, other
 // than a field, that a `then` clause consumed; no_field_consumed_by_then
-// checks fields as each clause runs. A return from a constructor must reach
-// the end with every field defined.
+// checks fields as each clause runs.
 static bool jump_reaches_target(pass_opt_t* opt, refer_point_t* rec)
 {
   ast_t* jump = rec->point;
 
   if(ast_id(jump) == TK_RETURN)
-  {
-    if((ast_id(opt->check.frame->method) == TK_NEW) &&
-      fields_incomplete_on_path(opt, rec))
-    {
-      ast_error(opt->check.errors, jump,
-        "all fields must be defined before constructor returns");
-      return false;
-    }
-
     return true;
-  }
 
   ast_t* scope = loop_part_scope(rec->loop_part);
   bool ok = true;
@@ -5112,29 +5012,20 @@ static bool refer_return(pass_opt_t* opt, ast_t* ast)
 
   ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
 
-  // A then clause that the return runs can define a field of a constructor's
-  // `this`, so when the return runs one, jump_reaches_target checks that every
-  // field is defined after the last one.
+  // In a constructor, a field of `this` consumed at a return that runs no
+  // `then` clause is left to the check that every field is defined (in
+  // verify/shortcircuit.c). A `then` clause that writes the field would hide
+  // the consume from that check, so for a return that runs one, refer checks
+  // the consume here.
   bool crossed_then = false;
   refer_point_t* rec = record_jump(opt, ast, NULL, NULL, &crossed_then);
   bool in_new = ast_id(opt->check.frame->method) == TK_NEW;
-  bool defer_new_check = (rec != NULL) && crossed_then;
+  bool runs_then = (rec != NULL) && crossed_then;
 
   symtab_t* statuses = path_statuses(opt, ast);
   bool ok = no_field_consumed_at_return(opt, ast, statuses,
-    in_new && !defer_new_check);
+    in_new && !runs_then);
   symtab_free(statuses);
-
-  if(defer_new_check)
-    return ok;
-
-  if(in_new && is_this_incomplete(opt, ast))
-  {
-    ast_error(opt->check.errors, ast,
-      "all fields must be defined before constructor returns");
-    return false;
-  }
-
   return ok;
 }
 

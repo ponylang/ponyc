@@ -57,6 +57,21 @@ typedef struct sc_ast_set_t
   size_t cap;
 } sc_ast_set_t;
 
+// A return in a constructor, with a record of the statuses of the fields of
+// `this` on its path.
+typedef struct sc_return_site_t
+{
+  ast_t* site;
+  sc_state_t fields;
+} sc_return_site_t;
+
+typedef struct sc_return_sites_t
+{
+  sc_return_site_t* items;
+  size_t count;
+  size_t cap;
+} sc_return_sites_t;
+
 typedef struct sc_exit_states_t
 {
   sc_state_t error_state;
@@ -82,8 +97,8 @@ typedef struct sc_frame_t
   ast_t* var_within;
   size_t loop_depth;
   bool in_body;
-  bool return_has_undef;
-  ast_t* return_site;
+  // The live returns that leave this frame, in a constructor.
+  sc_return_sites_t returns;
   // Uninitialized TK_VAR nodes owned by `ast` left undefined on any live
   // explicit jumping path leaving this scope after their declaration.
   sc_ast_set_t leaving_undef;
@@ -122,6 +137,9 @@ typedef struct sc_ctx_t
   // Assignments to a let or embed field already reported, so repeated walks
   // report each assignment at most once.
   sc_ast_set_t reported_reassigns;
+  // Returns already reported as leaving a field of `this` undefined. A return
+  // in a loop condition or a cleanup clause is walked more than once.
+  sc_ast_set_t reported_returns;
   // Reads already reported as consumed or as undefined, so repeated cleanup
   // walks report each read at most once for each error.
   sc_ast_set_t reported_consumed_reads;
@@ -595,6 +613,7 @@ static void sc_ctx_free(sc_ctx_t* ctx)
 {
   sc_ast_set_free(&ctx->reported_undef_vars);
   sc_ast_set_free(&ctx->reported_reassigns);
+  sc_ast_set_free(&ctx->reported_returns);
   sc_ast_set_free(&ctx->reported_consumed_reads);
   sc_ast_set_free(&ctx->reported_undef_reads);
   sc_ast_set_free(&ctx->reported_undef_targets);
@@ -617,6 +636,74 @@ static void sc_ctx_free(sc_ctx_t* ctx)
     ctx->field_names = NULL;
     ctx->field_count = 0;
   }
+}
+
+static void sc_return_sites_init(sc_return_sites_t* r)
+{
+  r->items = NULL;
+  r->count = 0;
+  r->cap = 0;
+}
+
+static void sc_return_sites_free(sc_return_sites_t* r)
+{
+  for(size_t i = 0; i < r->count; i++)
+    sc_state_free(&r->items[i].fields);
+
+  if(r->items != NULL)
+    ponyint_pool_free_size(r->cap * sizeof(sc_return_site_t), r->items);
+
+  sc_return_sites_init(r);
+}
+
+static void sc_return_sites_reserve(sc_return_sites_t* r, size_t count)
+{
+  if(count <= r->cap)
+    return;
+
+  size_t new_cap = (r->cap == 0) ? 4 : (r->cap * 2);
+
+  while(new_cap < count)
+    new_cap *= 2;
+
+  sc_return_site_t* next = (sc_return_site_t*)ponyint_pool_alloc_size(
+    new_cap * sizeof(sc_return_site_t));
+
+  if(r->count > 0)
+    memcpy(next, r->items, r->count * sizeof(sc_return_site_t));
+
+  if(r->items != NULL)
+    ponyint_pool_free_size(r->cap * sizeof(sc_return_site_t), r->items);
+
+  r->items = next;
+  r->cap = new_cap;
+}
+
+static void sc_return_sites_push(sc_return_sites_t* r, ast_t* site,
+  sc_state_t fields)
+{
+  sc_return_sites_reserve(r, r->count + 1);
+  r->items[r->count].site = site;
+  r->items[r->count].fields = fields;
+  r->count++;
+}
+
+// Move every return in `from` to the end of `to`, leaving `from` empty.
+static void sc_return_sites_move(sc_return_sites_t* to, sc_return_sites_t* from)
+{
+  sc_return_sites_reserve(to, to->count + from->count);
+
+  if(from->count > 0)
+  {
+    memcpy(&to->items[to->count], from->items,
+      from->count * sizeof(sc_return_site_t));
+    to->count += from->count;
+  }
+
+  if(from->items != NULL)
+    ponyint_pool_free_size(from->cap * sizeof(sc_return_site_t), from->items);
+
+  sc_return_sites_init(from);
 }
 
 static void sc_exit_states_init(sc_exit_states_t* e)
@@ -653,8 +740,7 @@ static void sc_frame_init(sc_frame_t* f, sc_frame_kind_t kind, ast_t* ast,
   f->var_within = NULL;
   f->loop_depth = loop_depth;
   f->in_body = true;
-  f->return_has_undef = false;
-  f->return_site = NULL;
+  sc_return_sites_init(&f->returns);
   sc_ast_set_init(&f->leaving_undef);
   sc_exit_states_init(&f->live);
   sc_exit_states_init(&f->dead);
@@ -662,6 +748,7 @@ static void sc_frame_init(sc_frame_t* f, sc_frame_kind_t kind, ast_t* ast,
 
 static void sc_frame_free(sc_frame_t* f)
 {
+  sc_return_sites_free(&f->returns);
   sc_ast_set_free(&f->leaving_undef);
   sc_exit_states_free(&f->live);
   sc_exit_states_free(&f->dead);
@@ -708,23 +795,84 @@ static bool sc_all_fields_defined(sc_ctx_t* ctx, const sc_state_t* state)
   return true;
 }
 
+static bool sc_first_report(sc_ctx_t* ctx, sc_ast_set_t* reported, ast_t* ast);
+
+static void sc_report_incomplete_return(sc_ctx_t* ctx, ast_t* site)
+{
+  if(sc_first_report(ctx, &ctx->reported_returns, site))
+    ast_error(ctx->opt->check.errors, site,
+      "all fields must be defined before constructor returns");
+}
+
+// Report each return in `returns` whose path leaves a field undefined, and
+// free `returns`. `state` is the returns' joined state. A field that a cleanup
+// clause consumes is not defined in `state`, but a record keeps the field's
+// status from before the clause. So if `state` has a field that isn't defined
+// and no record does, report the first return.
+static bool sc_check_constructor_returns(sc_ctx_t* ctx,
+  const sc_state_t* state, sc_return_sites_t* returns)
+{
+  bool ok = true;
+
+  for(size_t i = 0; i < returns->count; i++)
+  {
+    if(!sc_all_fields_defined(ctx, &returns->items[i].fields))
+    {
+      sc_report_incomplete_return(ctx, returns->items[i].site);
+      ok = false;
+    }
+  }
+
+  if(ok && (returns->count > 0) && !sc_all_fields_defined(ctx, state))
+  {
+    sc_report_incomplete_return(ctx, returns->items[0].site);
+    ok = false;
+  }
+
+  sc_return_sites_free(returns);
+  return ok;
+}
+
+// The statuses of the fields of `this` in `state`.
+static sc_state_t sc_field_statuses(sc_ctx_t* ctx, const sc_state_t* state)
+{
+  sc_state_t fields = sc_state_empty(true);
+
+  for(size_t i = 0; i < ctx->field_count; i++)
+  {
+    sc_state_set(&fields, NULL, ctx->field_names[i],
+      sc_state_get(state, NULL, ctx->field_names[i]));
+  }
+
+  return fields;
+}
+
+// Set each field that `out`, the joined return state after a cleanup clause,
+// has defined to defined in the record of each return in `returns`. A cleanup
+// clause assigns, consumes or keeps each field whatever the other
+// fields are, so a field that it leaves defined on the joined state is defined
+// after it on each return's path.
+static void sc_define_return_fields(sc_ctx_t* ctx, sc_return_sites_t* returns,
+  const sc_state_t* out)
+{
+  for(size_t i = 0; i < ctx->field_count; i++)
+  {
+    if(sc_state_get(out, NULL, ctx->field_names[i]) != SYM_DEFINED)
+      continue;
+
+    for(size_t j = 0; j < returns->count; j++)
+    {
+      sc_state_set(&returns->items[j].fields, NULL, ctx->field_names[i],
+        SYM_DEFINED);
+    }
+  }
+}
+
 static bool sc_check_constructor_fields(sc_ctx_t* ctx, const sc_state_t* state,
   ast_t* site)
 {
   if(!ctx->is_constructor)
     return true;
-
-  if(ast_id(site) == TK_RETURN)
-  {
-    if(!sc_all_fields_defined(ctx, state))
-    {
-      ast_error(ctx->opt->check.errors, site,
-        "all fields must be defined before constructor returns");
-      return false;
-    }
-
-    return true;
-  }
 
   bool ok = true;
 
@@ -764,6 +912,21 @@ static void sc_push_var_scope_frame(sc_ctx_t* ctx, ast_t* scope_ast,
   ctx->frames[idx].var_within = within_ast;
 }
 
+// Whether `def`, a local declared without a value and not as an assignment's
+// target, comes after `jump` in evaluation order. Such a declaration can't be
+// an operand (expr_local), and a parenthesised operand sequence has its own
+// scope, so when it shares a scope with the jump it is a statement of that
+// scope's sequence, or the jump's value. Source order is evaluation order for
+// a statement.
+static bool sc_declared_after_jump(ast_t* def, ast_t* jump)
+{
+  if(ast_is_within(def, jump))
+    return false;
+
+  return (ast_line(def) > ast_line(jump)) ||
+    ((ast_line(def) == ast_line(jump)) && (ast_pos(def) > ast_pos(jump)));
+}
+
 static void sc_record_var_scope_jump(sc_ctx_t* ctx, size_t frame_idx,
   const sc_state_t* state, ast_t* jump_site)
 {
@@ -790,7 +953,7 @@ static void sc_record_var_scope_jump(sc_ctx_t* ctx, size_t frame_idx,
     if((f->var_within != NULL) && !ast_is_within(sym->def, f->var_within))
       continue;
 
-    if(refer_declared_after_jump(sym->def, jump_site, ctx->opt->strtab))
+    if(sc_declared_after_jump(sym->def, jump_site))
       continue;
 
     if(sym_status_is_undefined(sc_state_get(state, sym->def, NULL)))
@@ -841,8 +1004,11 @@ static void sc_route_error(sc_ctx_t* ctx, const sc_state_t* state,
   }
 }
 
+// Route the returns in `returns`, whose joined state is `state`, to the
+// innermost `try` or `with`, or check them if there is none. Takes ownership of
+// `returns`.
 static bool sc_route_return(sc_ctx_t* ctx, const sc_state_t* state,
-  ast_t* site, ast_t* order_site)
+  sc_return_sites_t* returns, ast_t* order_site)
 {
   for(size_t i = ctx->frame_count; i > 0; i--)
   {
@@ -860,25 +1026,21 @@ static bool sc_route_return(sc_ctx_t* ctx, const sc_state_t* state,
       sc_accum_merge(&exits->return_state, state);
 
       if(exits == &f->live)
-      {
-        bool has_undef = ctx->is_constructor &&
-          !sc_all_fields_defined(ctx, state);
-
-        if((f->return_site == NULL) || (has_undef && !f->return_has_undef))
-        {
-          f->return_site = site;
-          f->return_has_undef = has_undef;
-        }
-      }
+        sc_return_sites_move(&f->returns, returns);
+      else
+        sc_return_sites_free(returns);
 
       return true;
     }
   }
 
   if(ctx->in_dead_code)
+  {
+    sc_return_sites_free(returns);
     return true;
+  }
 
-  return sc_check_constructor_fields(ctx, state, site);
+  return sc_check_constructor_returns(ctx, state, returns);
 }
 
 static bool sc_is_assign_left(ast_t* ast)
@@ -1111,8 +1273,7 @@ static bool sc_check_while_vars_defined(sc_ctx_t* ctx, ast_t* while_ast,
 }
 
 static void sc_record_while_value_break(sc_frame_t* f,
-  sc_exit_states_t* exits, const sc_state_t* state, ast_t* jump_site,
-  strtable_t* strtab)
+  sc_exit_states_t* exits, const sc_state_t* state, ast_t* jump_site)
 {
   if((f->kind != SC_FRAME_LOOP) || (ast_id(f->ast) != TK_WHILE) ||
     !ast_has_scope(f->ast) || (jump_site == NULL) || (exits != &f->live))
@@ -1129,7 +1290,7 @@ static void sc_record_while_value_break(sc_frame_t* f,
   while((sym = symtab_next(symtab, &i)) != NULL)
   {
     if(!sc_is_uninit_var_sym(sym) ||
-      refer_declared_after_jump(sym->def, jump_site, strtab))
+      sc_declared_after_jump(sym->def, jump_site))
       continue;
 
     sc_ast_set_insert(&exits->while_break_seen, sym->def);
@@ -1141,7 +1302,7 @@ static void sc_record_while_value_break(sc_frame_t* f,
 
 static void sc_route_loop_jump_to_frame(sc_frame_t* f, sc_exit_states_t* exits,
   const sc_state_t* state, bool is_continue, bool has_break_value,
-  ast_t* jump_site, strtable_t* strtab)
+  ast_t* jump_site)
 {
   pony_assert((f->kind == SC_FRAME_TRY) ||
     (f->kind == SC_FRAME_DISPOSING) || (f->kind == SC_FRAME_LOOP));
@@ -1153,7 +1314,7 @@ static void sc_route_loop_jump_to_frame(sc_frame_t* f, sc_exit_states_t* exits,
   else if(has_break_value)
   {
     sc_accum_merge(&exits->break_value_state, state);
-    sc_record_while_value_break(f, exits, state, jump_site, strtab);
+    sc_record_while_value_break(f, exits, state, jump_site);
   }
   else
   {
@@ -1178,7 +1339,7 @@ static void sc_route_loop_jump(sc_ctx_t* ctx, const sc_state_t* state,
     if(f->loop_depth == target_loop_depth)
     {
       sc_route_loop_jump_to_frame(f, sc_frame_exits(ctx, i - 1), state,
-        is_continue, has_break_value, jump_site, ctx->opt->strtab);
+        is_continue, has_break_value, jump_site);
       return;
     }
   }
@@ -1448,9 +1609,20 @@ static bool sc_forward_cleanup_exits(sc_ctx_t* ctx, sc_frame_t* saved,
   if(!sc_run_cleanup_cached(ctx, cleanup, &exits->return_state, cache, &live))
     ok = false;
 
-  if(live && !sc_route_return(ctx, &exits->return_state,
-    is_live ? saved->return_site : NULL, saved->ast))
-    ok = false;
+  if(live)
+  {
+    sc_return_sites_t returns;
+    sc_return_sites_init(&returns);
+
+    if(is_live)
+    {
+      sc_define_return_fields(ctx, &saved->returns, &exits->return_state);
+      sc_return_sites_move(&returns, &saved->returns);
+    }
+
+    if(!sc_route_return(ctx, &exits->return_state, &returns, saved->ast))
+      ok = false;
+  }
 
   if(!sc_run_cleanup_cached(ctx, cleanup, &exits->break_value_state, cache,
     &live))
@@ -2972,13 +3144,12 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
   bool ok = true;
 
-  // Call evaluation order must match pass/refer.c (refer_pre_call,
-  // refer_declared_after_jump) and codegen/gencall.c (gen_call_maybe_narrow
-  // and special_case_operator): infix binary operators evaluate the receiver
-  // before the right operand; all other calls evaluate arguments in written
-  // order before the receiver. If these disagree, codegen can read a variable
-  // before it is assigned or after it is consumed, or definite-assignment
-  // checks can misorder jumps and declarations.
+  // Call evaluation order must match pass/refer.c (refer_pre_call) and
+  // codegen/gencall.c (gen_call_maybe_narrow and special_case_operator): infix
+  // binary operators evaluate the receiver before the right operand; all other
+  // calls evaluate arguments in written order before the receiver. If these
+  // disagree, codegen can read a variable before it is assigned or after it is
+  // consumed.
   if(is_short_circuit)
   {
     pony_assert(ast_id(named) == TK_NONE);
@@ -3960,9 +4131,9 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
     case TK_ASSIGN:
     {
-      // Evaluate RHS before LHS, matching pass/refer.c (refer_pre_assign,
-      // refer_declared_after_jump): diverging breaks consume or
-      // definite-assignment tracking.
+      // Evaluate RHS before LHS, matching pass/refer.c (refer_pre_assign): if
+      // the two orders differ, consume and definite-assignment tracking go
+      // wrong.
       AST_GET_CHILDREN(ast, left, right);
       sc_preregister_assign_decls(ctx, left, state);
 
@@ -4038,7 +4209,13 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
       if(!state->jumps_away)
       {
-        if(!sc_route_return(ctx, state, ast, ast))
+        sc_return_sites_t returns;
+        sc_return_sites_init(&returns);
+
+        if(ctx->is_constructor)
+          sc_return_sites_push(&returns, ast, sc_field_statuses(ctx, state));
+
+        if(!sc_route_return(ctx, state, &returns, ast))
           ok = false;
 
         state->jumps_away = true;
