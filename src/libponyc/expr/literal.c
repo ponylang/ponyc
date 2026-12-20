@@ -1088,6 +1088,9 @@ bool literal_call(ast_t* ast, pass_opt_t* opt)
 
   if(arg != NULL)
   {
+    if(jumps_away_no_value(opt, arg, "an argument"))
+      return false;
+
     if(!unify(arg, opt, true))
       return false;
 
