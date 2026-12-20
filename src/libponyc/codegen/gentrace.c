@@ -4446,6 +4446,35 @@ static void box_elements(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
   }
 }
 
+// Returns the shared mask as a constant when every interface member that isn't
+// tag has the same mask, and otherwise returns mask, the run-time combination.
+// On box_level_body's no-tuple path no tag member is live, because
+// box_level_body walks the value as opaque when one is. A value the level holds
+// has a live non-tag interface member there, so the run-time mask equals the
+// shared mask. leaf_mode applies any upgrade to the constant mode as it does to
+// a run-time one.
+static LLVMValueRef known_mask(compile_t* c, box_holder_t* ifaces,
+  const uint8_t* masks, LLVMValueRef mask)
+{
+  uint8_t only = 0;
+
+  for(size_t m = 0; m < ifaces->count; m++)
+  {
+    if(trace_member_cap(ifaces->members[m].type) == TK_TAG)
+      continue;
+
+    if((only != 0) && (only != masks[m]))
+      return mask;
+
+    only = masks[m];
+  }
+
+  if(only == 0)
+    return mask;
+
+  return LLVMConstInt(c->i8, only, false);
+}
+
 static void box_level_body(box_gen_t* g, LLVMValueRef box,
   LLVMValueRef fields, LLVMValueRef desc, box_holder_t* tuples,
   box_holder_t* ifaces)
@@ -4552,8 +4581,9 @@ static void box_level_body(box_gen_t* g, LLVMValueRef box,
   // No tuple member holds the value: walk it with the interface members'
   // mode. Every value matches some member of its holder, so a value with no
   // live member means the matching is wrong: a program built with --debug
-  // traps here, and any other build walks the value as opaque, which isn't
-  // safe for a tuple with a bare or struct element.
+  // traps here. Any other build walks such a value with the mode of
+  // known_mask's constant mask, or as opaque when the mask isn't constant.
+  // Neither walk is safe for a tuple with a bare or struct element.
   box_continue(c, no_tuple);
   LLVMValueRef mask = combine_masks(c, ifaces, iface_masks);
 
@@ -4569,7 +4599,8 @@ static void box_level_body(box_gen_t* g, LLVMValueRef box,
     box_continue(c, held);
   }
 
-  box_walk(g, box, fields, desc, mask_mode(c, mask));
+  box_walk(g, box, fields, desc, mask_mode(c, known_mask(c, ifaces,
+    iface_masks, mask)));
   LLVMBuildBr(c->builder, done);
   box_continue(c, done);
 
@@ -5017,10 +5048,197 @@ static void tuple_walk_body(compile_t* c, int mode)
   codegen_finishfun(c);
 }
 
-// A tuple that is a subtype of an empty interface, which is the only kind
-// these walks see, has no struct, Pointer, NullablePointer or bare-lambda
-// element: each element is an object, a boxed tuple, an inline tuple or a
-// machine word.
+static int compare_tuple_type_ids(const void* a, const void* b)
+{
+  uint32_t x = (*(reach_type_t* const*)a)->type_id;
+  uint32_t y = (*(reach_type_t* const*)b)->type_id;
+  return (x > y) - (x < y);
+}
+
+// Whether no element of tuple type t, at any inline depth, is a struct or a
+// bare type.
+static bool elements_walkable(reach_type_t* t)
+{
+  for(uint32_t e = 0; e < t->field_count; e++)
+  {
+    reach_type_t* ft = t->fields[e].type;
+
+    if((ft->type_id == (uint32_t)-1) || (ft->bare_method != NULL))
+      return false;
+
+    if((ft->underlying == TK_TUPLETYPE) && !elements_walkable(ft))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether tuple type t gets a case in TupleWalkFields: t has a traced element
+// and reach records an interface among its supertypes (reach keeps a concrete
+// type's supertypes in its subtypes map). A boxed tuple reaches a walk through
+// an interface member, an unknown holder type such as Any, or an abstract
+// element of a walked box, so these are the boxes the walks see. A walk also
+// receives inline tuples, and any type without a case takes the loop; a case
+// runs only for the one type its type id names. A tuple can provide only an
+// empty interface, and only when each element is a subtype of it, so such a
+// tuple has no struct, Pointer, NullablePointer or bare-lambda element: each
+// element is an object, a boxed tuple, an inline tuple or a machine word.
+// elements_walkable keeps a type that breaks this out of the cases.
+static bool walk_receives(reach_type_t* t)
+{
+  if((t->underlying != TK_TUPLETYPE) ||
+    ((((compile_type_t*)t->c_type)->embed_flags &
+      PONY_TUPLE_HAS_TRACED_ELEMENT) == 0) || !elements_walkable(t))
+    return false;
+
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* super;
+
+  while((super = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+  {
+    if(super->underlying == TK_INTERFACE)
+      return true;
+  }
+
+  return false;
+}
+
+// Traces the elements of a tuple of type t at fields with mode. Each element is
+// classified as tuple_walk_fields_body's loop classifies it at run time,
+// because make_field_list builds the loop's field list from the same type. Two
+// kinds of element get no trace here that the loop traces: an inline tuple
+// with no traced element and a primitive that isn't a machine word. Neither
+// needs a trace (TRACE_PRIMITIVE).
+static void walk_tuple_elements(compile_t* c, LLVMValueRef ctx,
+  LLVMValueRef fields, reach_type_t* t, int mode)
+{
+  compile_type_t* c_t = (compile_type_t*)t->c_type;
+
+  for(uint32_t e = 0; e < t->field_count; e++)
+  {
+    reach_type_t* ft = t->fields[e].type;
+    compile_type_t* f_c_t = (compile_type_t*)ft->c_type;
+    LLVMValueRef ptr = LLVMBuildStructGEP2(c->builder, c_t->primitive,
+      fields, e, "");
+
+    if(f_c_t->desc == NULL)
+    {
+      LLVMValueRef args[2];
+      args[0] = ctx;
+      args[1] = LLVMBuildLoad2(c->builder, c->ptr, ptr, "");
+      codegen_call(c, c->trace_fn, trace_as_fun(c, mode, true), args, 2,
+        true);
+      continue;
+    }
+
+    switch(ft->type_id & 3)
+    {
+      case 2:
+        if((f_c_t->embed_flags & PONY_TUPLE_HAS_TRACED_ELEMENT) != 0)
+          walk_tuple_elements(c, ctx, ptr, ft, mode);
+        break;
+
+      case 0:
+        break;
+
+      default:
+      {
+        if(ft->underlying != TK_PRIMITIVE)
+          gentrace_known(c, ctx, LLVMBuildLoad2(c->builder, c->ptr, ptr, ""),
+            ft, mode);
+        break;
+      }
+    }
+  }
+}
+
+// Whether tuple types a and b have the same element reach types, so that
+// walk_tuple_elements gives them the same code. Tuples that differ only in
+// their elements' capabilities are separate reach types.
+static bool same_elements(reach_type_t* a, reach_type_t* b)
+{
+  if(a->field_count != b->field_count)
+    return false;
+
+  for(uint32_t e = 0; e < a->field_count; e++)
+  {
+    if(a->fields[e].type != b->fields[e].type)
+      return false;
+  }
+
+  return true;
+}
+
+// Branches on desc's type id to a case for each tuple type a walk can receive,
+// and leaves the builder at the block for any other descriptor. Types with the
+// same element reach types share a case. Cases go to the types with the
+// lowest type ids, up to GENTRACE_TUPLE_WALK_CASES distinct cases.
+static void walk_known_tuples(compile_t* c, LLVMValueRef ctx,
+  LLVMValueRef fields, LLVMValueRef desc, int mode)
+{
+  size_t count = 0;
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_types_next(&c->reach->types, &i)) != NULL)
+  {
+    if(walk_receives(t))
+      count++;
+  }
+
+  if(count == 0)
+    return;
+
+  reach_type_t** types = (reach_type_t**)ponyint_pool_alloc_size(
+    count * sizeof(reach_type_t*));
+  size_t n = 0;
+  i = HASHMAP_BEGIN;
+
+  while((t = reach_types_next(&c->reach->types, &i)) != NULL)
+  {
+    if(walk_receives(t))
+      types[n++] = t;
+  }
+
+  qsort(types, count, sizeof(reach_type_t*), compare_tuple_type_ids);
+
+  // The first type of each distinct case, and its block.
+  reach_type_t* firsts[GENTRACE_TUPLE_WALK_CASES];
+  LLVMBasicBlockRef blocks[GENTRACE_TUPLE_WALK_CASES];
+  size_t cases = 0;
+  LLVMBasicBlockRef other = codegen_block(c, "other_tuple");
+  LLVMValueRef sw = LLVMBuildSwitch(c->builder, gendesc_typeid(c, desc), other,
+    (unsigned)count);
+
+  for(size_t k = 0; k < count; k++)
+  {
+    size_t m = 0;
+
+    while((m < cases) && !same_elements(firsts[m], types[k]))
+      m++;
+
+    if(m == cases)
+    {
+      if(cases == GENTRACE_TUPLE_WALK_CASES)
+        continue;
+
+      firsts[cases] = types[k];
+      blocks[cases] = codegen_block(c, "known_tuple");
+      LLVMPositionBuilderAtEnd(c->builder, blocks[cases]);
+      walk_tuple_elements(c, ctx, fields, types[k], mode);
+      LLVMBuildRetVoid(c->builder);
+      cases++;
+    }
+
+    LLVMAddCase(sw, LLVMConstInt(c->i32, types[k]->type_id, false),
+      blocks[m]);
+  }
+
+  ponyint_pool_free_size(count * sizeof(reach_type_t*), types);
+  LLVMPositionBuilderAtEnd(c->builder, other);
+}
+
+// Walks a tuple's fields with the function's mode.
 static void tuple_walk_fields_body(compile_t* c, int mode)
 {
   LLVMValueRef fun = c->tuple_walk_fields_fn[mode];
@@ -5028,6 +5246,8 @@ static void tuple_walk_fields_body(compile_t* c, int mode)
   LLVMValueRef ctx = LLVMGetParam(fun, 0);
   LLVMValueRef fields = LLVMGetParam(fun, 1);
   LLVMValueRef desc = LLVMGetParam(fun, 2);
+
+  walk_known_tuples(c, ctx, fields, desc, mode);
 
   LLVMValueRef count = gendesc_fieldcount(c, desc);
   LLVMValueRef list = gendesc_fieldlist(c, desc);

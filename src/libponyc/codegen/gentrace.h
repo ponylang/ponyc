@@ -9,6 +9,10 @@ PONY_EXTERN_C_BEGIN
 // Part of the name of each holder trace function.
 #define GENTRACE_HOLDER_NAME "HolderTrace."
 
+// The maximum number of distinct cases in a TupleWalkFields function's switch
+// on the tuple type id. Other tuple types take the loop over the field list.
+#define GENTRACE_TUPLE_WALK_CASES 64
+
 /** Whether a value held through `holder` needs a trace. The holder is the
  * static type through which code holds the value, such as the type of a
  * parameter, field, tuple element, `Array` element or stack root.
