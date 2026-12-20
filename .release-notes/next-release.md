@@ -1,3 +1,102 @@
+## Fix aliasing a viewpoint-adapted value keeping its `iso` or `trn`
+
+Aliasing a value whose type is a viewpoint, such as a field read `c.item` with the type `Cell[A] iso->A`, changed only the type's right side. For a `ref` `A`, `iso->(A!)` is still an `iso`, so a program could keep an `iso` alias of an object it no longer owned. This compiled, and the last line changed a `Counter` that another actor owned:
+
+```pony
+class Counter
+  var n: U64 = 0
+  var other: (Counter ref | None) = None
+  fun ref inc() => n = n + 1
+  fun ref link(c: Counter ref) => c.other = this
+
+class Cell[A: Counter ref]
+  var item: A
+  new create(a: A) => item = a
+
+actor Other[A: Counter ref]
+  be take(c: Cell[A] iso) => c.item.inc()
+
+primitive Example
+  fun f[A: Counter ref](c: Cell[A] iso, o: Other[A]) =>
+    let x = c.item
+    o.take(consume c)
+    x.inc()
+```
+
+Aliasing, consuming, recovering and chaining now act on what the viewpoint gives as a whole. `x` is the alias of an `iso`, a `tag`, so `x.inc()` is an error. A field read through a live `iso` or `trn`, such as `c.item`, also can't be assigned to a local with a written viewpoint type such as `iso->A`, or passed for a parameter of that type.
+
+`V[A]!` with `type V[A] is iso->A`, and `B!` for a type argument `B` that is a viewpoint, are also the alias of the whole viewpoint. This compiled, and sent the `Counter` that `c` still held:
+
+```pony
+type V[A: Counter ref] is iso->A
+
+actor Sink[A: Counter ref]
+  be take(x: V[A]) => None
+
+primitive Example
+  fun f[A: Counter ref](y: V[A]!, s: Sink[A]) =>
+    s.take(consume y)
+
+  fun g[A: Counter ref](c: Cell[A] iso, s: Sink[A]) =>
+    f[A](c.item, s)
+    c.item.inc()
+```
+
+Consuming `y` now gives a `tag`, so `s.take(consume y)` is an error.
+
+A chain with `.>` through a method that can keep an alias of the receiver now gives the type of that alias. This compiled, and sent the `Counter` that `keep` still pointed to:
+
+```pony
+actor Taker[A: Counter ref]
+  be take(a: iso->A) => None
+
+primitive Example
+  fun f[A: Counter ref](h: Cell[A] iso, keep: Counter ref, t: Taker[A]) =>
+    t.take((consume h).item.>link(keep))
+```
+
+`(consume h).item.>link(keep)` is now an `A ref`, so it can't be sent.
+
+A binding with a written type such as `iso->A` now owns its value, so these compile:
+
+```pony
+primitive Example
+  fun take[A: Counter ref](y: iso->A): Counter ref =>
+    consume ref y
+
+  fun chain[A: Counter ref](y: iso->A): A ref =>
+    (consume y).>inc()
+```
+
+Error messages print the type of `x` in the first example as `(Cell[A ref] iso->A ref)!`. Pony has no syntax for `!` directly on a viewpoint.
+
+## Untyped locals bound to a read through a consumed `iso` or `trn` get the read's capability in generic code
+
+A local without a written type that was bound to a field read through a consumed `iso` or `trn` could be copied and used where a `val` is needed when the field's type was a type parameter constrained to `trn`, or to a union such as `(Any val | Q ref)`. Concrete code gives such a local the capability of the read, such as an `iso`, and generic code now does the same. Code that uses the local, or a copy of it, where a `val` is needed no longer compiles. Before:
+
+```pony
+class Q
+class Cell[A]
+  var item: A
+  new create(a: A) => item = consume a
+
+primitive Example
+  fun f[A: Q trn](h: Cell[A] iso): (val->A, val->A) =>
+    let x = (consume h).item
+    let y = x
+    (x, y)
+```
+
+After:
+
+```pony
+primitive Example
+  fun f[A: Q trn](h: Cell[A] iso): (val->A, val->A) =>
+    let x: val->A = (consume h).item
+    let y = x
+    (x, y)
+```
+
 ## Fix a compiler crash with more than 32 nested `iftype` expressions
 
 The compiler could crash on a `return` inside the `then` branches of more than 32 nested `iftype` expressions when the returned value didn't match the return type without the `iftype` conditions. The compiler now accepts that `return` when the conditions make the value match, and reports "returned value isn't the return type" otherwise.

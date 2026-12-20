@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix aliasing a viewpoint-adapted value keeping its `iso` or `trn` ([PR #8155](https://github.com/ponylang/ponyc/pull/8155))
 - Fix a compiler crash with more than 32 nested `iftype` expressions ([PR #8143](https://github.com/ponylang/ponyc/pull/8143))
 - Fix returning an `iso` or `trn` local from inside a `return` value ([PR #8143](https://github.com/ponylang/ponyc/pull/8143))
 - Fix `Directory` operations bypassing the directory descriptor on Linux and the BSDs ([PR #8132](https://github.com/ponylang/ponyc/pull/8132))
@@ -420,6 +421,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Untyped locals bound to a read through a consumed `iso` or `trn` get the read's capability in generic code ([PR #8155](https://github.com/ponylang/ponyc/pull/8155))
 - Reject a use of a local after the compiler consumes it automatically ([PR #8143](https://github.com/ponylang/ponyc/pull/8143))
 - `Directory` methods clean paths by text on Linux and the BSDs ([PR #8132](https://github.com/ponylang/ponyc/pull/8132))
 - Reject code that can't run after an exhaustive `match` whose cases all jump away ([PR #8120](https://github.com/ponylang/ponyc/pull/8120))
