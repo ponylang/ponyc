@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix false errors for an exhaustive `match` whose cases all jump away ([PR #8120](https://github.com/ponylang/ponyc/pull/8120))
 - Fix false "undefined variable" and "not assigned" errors for variables assigned on every path ([PR #8077](https://github.com/ponylang/ponyc/pull/8077))
 - Fix wrongly rejected types that inherit `iftype` method specializations ([PR #7906](https://github.com/ponylang/ponyc/pull/7906))
 - Fix rejected `.>` chains on `iso` and `trn` receivers whose value is used ([PR #7993](https://github.com/ponylang/ponyc/pull/7993))
@@ -413,6 +414,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Reject code that can't run after an exhaustive `match` whose cases all jump away ([PR #8120](https://github.com/ponylang/ponyc/pull/8120))
 - Reject a constructor call through an unassigned variable whose type is a type parameter ([PR #8077](https://github.com/ponylang/ponyc/pull/8077))
 - Change how `ponyc` compares `iftype` method specialization guards ([PR #7906](https://github.com/ponylang/ponyc/pull/7906))
 - Some programs that infer a type from a `.>` chain on an `iso^` or `trn^` receiver now fail to compile or behave differently ([PR #7993](https://github.com/ponylang/ponyc/pull/7993))
