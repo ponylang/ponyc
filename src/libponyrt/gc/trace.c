@@ -6,6 +6,7 @@
 #include "../actor/actor.h"
 #include "../tracing/tracing.h"
 #include "ponyassert.h"
+#include <string.h>
 
 PONY_EXTERN_C_BEGIN
 
@@ -14,6 +15,7 @@ PONY_API void pony_gc_send(pony_ctx_t* ctx, pony_actor_t* to)
   pony_assert(ctx->current != NULL);
   pony_assert(ctx->stack == NULL);
   pony_assert(ctx->visits.count == 0);
+  pony_assert(!ctx->box_cache_used);
   ctx->trace_object = ponyint_gc_sendobject;
   ctx->trace_routed = ponyint_gc_sendrouted;
   ctx->trace_actor = ponyint_gc_sendactor;
@@ -34,6 +36,7 @@ PONY_API void pony_gc_recv(pony_ctx_t* ctx)
   pony_assert(ctx->current != NULL);
   pony_assert(ctx->stack == NULL);
   pony_assert(ctx->visits.count == 0);
+  pony_assert(!ctx->box_cache_used);
   ctx->trace_object = ponyint_gc_recvobject;
   ctx->trace_routed = ponyint_gc_recvrouted;
   ctx->trace_actor = ponyint_gc_recvactor;
@@ -44,10 +47,20 @@ void ponyint_gc_mark(pony_ctx_t* ctx)
 {
   pony_assert(ctx->stack == NULL);
   pony_assert(ctx->visits.count == 0);
+  pony_assert(!ctx->box_cache_used);
   ctx->trace_object = ponyint_gc_markobject;
   ctx->trace_routed = ponyint_gc_markrouted;
   ctx->trace_actor = ponyint_gc_markactor;
   ctx->trace_walk = ponyint_gc_walktuple;
+}
+
+void ponyint_trace_box_cache_clear(pony_ctx_t* ctx)
+{
+  if(ctx->box_cache_used)
+  {
+    memset(ctx->box_cache, 0, sizeof(ctx->box_cache));
+    ctx->box_cache_used = false;
+  }
 }
 
 // Ends the visits after the stack is drained, so the next trace starts with an
@@ -55,6 +68,7 @@ void ponyint_gc_mark(pony_ctx_t* ctx)
 static void finish_message_trace(pony_ctx_t* ctx)
 {
   ponyint_gc_handlestack(ctx);
+  ponyint_trace_box_cache_clear(ctx);
   ponyint_gc_end_message_visits(ctx);
 }
 
@@ -88,6 +102,7 @@ void ponyint_mark_done(pony_ctx_t* ctx)
 {
   ponyint_gc_markimmutable(ctx, ponyint_actor_gc(ctx->current));
   ponyint_gc_handlestack(ctx);
+  ponyint_trace_box_cache_clear(ctx);
   ponyint_gc_end_visits(ctx);
 
 #ifdef USE_RUNTIMESTATS
@@ -237,6 +252,36 @@ PONY_API void pony_traceunknown_routed(pony_ctx_t* ctx, void* p, int m)
   } else {
     ctx->trace_object(ctx, p, t, m);
   }
+}
+
+PONY_API bool ponyint_trace_box(pony_ctx_t* ctx, void* box, void* key)
+{
+  if(tagged_pointer(box))
+    return false;
+
+  // A heap object starts at a multiple of its size class, so a box's low
+  // HEAP_MINBITS bits are 0, and more low bits are 0 for larger classes.
+  // Adding a copy shifted by log2 of the slot count spreads boxes of every
+  // size class over the slots. The key drops its low 4 bits first: function
+  // alignment often makes them 0. Then it gets the same shifted copy.
+  uintptr_t b = (uintptr_t)box >> HEAP_MINBITS;
+  uintptr_t k = (uintptr_t)key >> 4;
+  size_t slot = ((b + (b >> PONY_BOX_CACHE_BITS)) ^
+    (k + (k >> PONY_BOX_CACHE_BITS))) & (PONY_BOX_CACHE_SIZE - 1);
+  box_cache_entry_t* e = &ctx->box_cache[slot];
+
+  if((e->box == box) && (e->key == key))
+    return false;
+
+  e->box = box;
+  e->key = key;
+  ctx->box_cache_used = true;
+
+  pony_type_t* t = *(pony_type_t**)box;
+  pony_assert(t->fields != NULL);
+  pony_assert((t->embed_flags & PONY_TUPLE_HAS_TRACED_ELEMENT) != 0);
+  ctx->trace_object(ctx, box, t, PONY_TRACE_OPAQUE);
+  return true;
 }
 
 PONY_API void ponyint_trace_tuple(pony_ctx_t* ctx, void* box,

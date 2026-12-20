@@ -306,8 +306,9 @@ typedef struct compile_t
   // Indexed by trace mode (PONY_TRACE_MUTABLE, PONY_TRACE_IMMUTABLE,
   // PONY_TRACE_OPAQUE): the functions that trace any value with that mode
   // (TraceTag and TraceTagRouted for opaque), TupleWalk over a box, which the
-  // runtime calls, and TupleWalkFields over a tuple's fields. Each is NULL
-  // until first needed; gentrace_holder_bodies emits the bodies.
+  // runtime calls and which sites also pass as ponyint_trace_box's key, and
+  // TupleWalkFields over a tuple's fields. Each is NULL until first needed;
+  // gentrace_holder_bodies emits the bodies.
   LLVMValueRef trace_as_fn[3];
   LLVMValueRef trace_as_routed_fn[3];
   LLVMValueRef tuple_walk_fn[3];
@@ -315,8 +316,8 @@ typedef struct compile_t
 
   // Indexed by trace mode: the functions that a send calls to trace an
   // argument whose holder is traced as an unknown val or mutable (TraceTop).
-  // Unlike TraceAs, they walk a box directly, because a send traces its
-  // argument once per reference.
+  // Unlike TraceAs, which walks a box through ponyint_trace_tuple, they call
+  // TupleWalkFields after ponyint_trace_box returns true.
   LLVMValueRef trace_top_fn[3];
   LLVMValueRef trace_top_routed_fn[3];
 

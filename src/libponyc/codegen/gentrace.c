@@ -54,6 +54,9 @@ static void trace_dynamic(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
   LLVMBasicBlockRef next_block);
 
 static bool holder_may_hold_box(compile_t* c, ast_t* type);
+static bool holder_may_hold_traced_box(compile_t* c, ast_t* type);
+static LLVMValueRef call_trace_box(compile_t* c, LLVMValueRef ctx,
+  LLVMValueRef box, LLVMValueRef key);
 
 // Whether the program takes the #8005 fallback: reach->any_typeargs_differ is
 // set when some generic type has type arguments that differ only in
@@ -3351,8 +3354,14 @@ typedef struct box_gen_t
   LLVMValueRef upgrade;
 
   // The box being traced is the holder function's own value, not one nested
-  // in it.
+  // in it. The holder function visits that box before its element code runs,
+  // so the element code doesn't.
   bool top;
+
+  // With top, an i1: whether the holder function's own box has a traced
+  // element, as the holder function tested it before the element code.
+  // NULL without top.
+  LLVMValueRef top_traced;
 } box_gen_t;
 
 // An i1 stack slot in the entry block of the function being generated, set
@@ -3503,7 +3512,8 @@ static void box_walk(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
   LLVMValueRef is_imm = LLVMBuildICmp(c->builder, LLVMIntEQ, mode,
     LLVMConstInt(c->i32, PONY_TRACE_IMMUTABLE, false), "");
   LLVMBasicBlockRef done = codegen_block(c, "walked");
-  bool maybe_box = !LLVMIsNull(box);
+  pony_assert(!g->top || (g->top_traced != NULL));
+  bool maybe_box = !LLVMIsNull(box) && !g->top;
 
   if(maybe_box)
   {
@@ -3513,43 +3523,33 @@ static void box_walk(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
     LLVMBuildCondBr(c->builder, is_box, boxed, fields_block);
     box_continue(c, boxed);
 
-    if(!g->top)
-    {
-      // A nested box can be reached from many paths, so its walk goes
-      // through the runtime, which runs each (box, walk) pair once.
-      LLVMValueRef walk = (fixed >= 0) ? tuple_walk_fun(c, fixed) :
-        LLVMBuildSelect(c->builder, is_mut,
-          tuple_walk_fun(c, PONY_TRACE_MUTABLE),
-          LLVMBuildSelect(c->builder, is_imm,
-            tuple_walk_fun(c, PONY_TRACE_IMMUTABLE),
-            tuple_walk_fun(c, PONY_TRACE_OPAQUE), ""), "");
-      LLVMBasicBlockRef nested = codegen_block(c, "walk_nested");
-      LLVMBasicBlockRef visit = codegen_block(c, "visit_nested");
-      LLVMBuildCondBr(c->builder, gendesc_has_traced_element(c, desc), nested,
-        visit);
-      box_continue(c, nested);
-      LLVMValueRef args[3] = {g->ctx, box, walk};
-      gencall_runtime(c, "ponyint_trace_tuple", args, 3, "");
-      LLVMBuildBr(c->builder, done);
-      box_continue(c, visit);
-      visit_box(c, g->ctx, box, desc);
-      LLVMBuildBr(c->builder, done);
-    } else {
-      // The holder function runs once for each reference to its own box, so
-      // the box is visited here and walked directly, without the runtime's
-      // (box, walk) dedupe, which nested boxes need. emit_trace_top traces a
-      // box the same way: a send and its receive can trace one box through
-      // either, and both must keep the same elements alive.
-      visit_box(c, g->ctx, box, desc);
-      LLVMBuildBr(c->builder, fields_block);
-    }
+    // A nested box can be reached from many paths, so its walk goes
+    // through the runtime, which runs each (box, walk) pair once.
+    LLVMValueRef walk = (fixed >= 0) ? tuple_walk_fun(c, fixed) :
+      LLVMBuildSelect(c->builder, is_mut,
+        tuple_walk_fun(c, PONY_TRACE_MUTABLE),
+        LLVMBuildSelect(c->builder, is_imm,
+          tuple_walk_fun(c, PONY_TRACE_IMMUTABLE),
+          tuple_walk_fun(c, PONY_TRACE_OPAQUE), ""), "");
+    LLVMBasicBlockRef nested = codegen_block(c, "walk_nested");
+    LLVMBasicBlockRef visit = codegen_block(c, "visit_nested");
+    LLVMBuildCondBr(c->builder, gendesc_has_traced_element(c, desc), nested,
+      visit);
+    box_continue(c, nested);
+    LLVMValueRef args[3] = {g->ctx, box, walk};
+    gencall_runtime(c, "ponyint_trace_tuple", args, 3, "");
+    LLVMBuildBr(c->builder, done);
+    box_continue(c, visit);
+    visit_box(c, g->ctx, box, desc);
+    LLVMBuildBr(c->builder, done);
 
     box_continue(c, fields_block);
   }
 
   // A tuple with no traced element has nothing to walk.
   LLVMBasicBlockRef walk_block = codegen_block(c, "walk");
-  LLVMBuildCondBr(c->builder, gendesc_has_traced_element(c, desc), walk_block,
+  LLVMBuildCondBr(c->builder,
+    g->top ? g->top_traced : gendesc_has_traced_element(c, desc), walk_block,
     done);
   box_continue(c, walk_block);
 
@@ -3676,7 +3676,7 @@ static LLVMValueRef tuple_elements_match(box_gen_t* g, LLVMValueRef fields,
 static void tuple_matcher_body(compile_t* c, tuple_matcher_t* m)
 {
   codegen_startfun(c, m->fun, NULL, NULL, NULL, false);
-  box_gen_t gen = {c, NULL, NULL, false};
+  box_gen_t gen = {c, NULL, NULL, false, NULL};
   box_gen_t* g = &gen;
   ast_t* tuple = m->type;
   LLVMValueRef fields = LLVMGetParam(m->fun, 0);
@@ -4382,6 +4382,7 @@ static void box_element(box_gen_t* g, LLVMValueRef fields, LLVMValueRef desc,
       LLVMAddIncoming(nested_desc, descs, nested_from, 2);
       box_gen_t inner = *g;
       inner.top = false;
+      inner.top_traced = NULL;
       box_level(&inner, box, nested_fields, nested_desc, h);
       LLVMBuildBr(c->builder, next);
     }
@@ -4407,7 +4408,7 @@ static void box_elements(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
   compile_t* c = g->c;
 
   // The box itself is traced as opaque: the elements are traced one by one.
-  if(!LLVMIsNull(box))
+  if(!LLVMIsNull(box) && !g->top)
   {
     LLVMBasicBlockRef boxed = codegen_block(c, "box_visit");
     LLVMBasicBlockRef visited = codegen_block(c, "box_visited");
@@ -4688,9 +4689,9 @@ static void box_level(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
 
 // Traces the boxed tuple object, whose descriptor is desc, held through type.
 static void trace_box(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
-  LLVMValueRef desc, ast_t* type)
+  LLVMValueRef desc, ast_t* type, LLVMValueRef traced)
 {
-  box_gen_t g = {c, ctx, NULL, true};
+  box_gen_t g = {c, ctx, NULL, true, traced};
   box_holder_t holder;
   box_holder_init(&holder);
   box_holder_add(&holder, ast_dup(type), LLVMConstInt(c->i1, 1, false));
@@ -4744,9 +4745,50 @@ static void holder_trace_body(compile_t* c, holder_trace_t* h)
       LLVMPositionBuilderAtEnd(c->builder, object_block);
       trace_object_by_mode(c, ctx, object, desc, h->type, done);
 
+      // The box is visited here, before its element code runs. When reach finds
+      // a type with a traced element among those the holder can hold, a box
+      // with a traced element goes through the runtime's (box, key) cache with
+      // this function as the key: its walk depends only on the holder type and
+      // the box, so a hit means this trace has already walked the box this
+      // way.
       LLVMMoveBasicBlockAfter(box_block, LLVMGetInsertBlock(c->builder));
       LLVMPositionBuilderAtEnd(c->builder, box_block);
-      trace_box(c, ctx, object, desc, h->type);
+      LLVMBasicBlockRef elements = codegen_block(c, "box_elements");
+      LLVMValueRef traced = NULL;
+      LLVMBasicBlockRef flagged = NULL;
+
+      if(holder_may_hold_traced_box(c, h->type))
+      {
+        flagged = codegen_block(c, "box_flagged");
+        LLVMBasicBlockRef unflagged = codegen_block(c, "box_unflagged");
+        LLVMBuildCondBr(c->builder, gendesc_has_traced_element(c, desc),
+          flagged, unflagged);
+        LLVMPositionBuilderAtEnd(c->builder, flagged);
+        LLVMBuildCondBr(c->builder, call_trace_box(c, ctx, object, h->fun),
+          elements, done);
+        LLVMPositionBuilderAtEnd(c->builder, unflagged);
+      } else {
+        // Reach can leave a type out, so the element code tests the flag at
+        // run time and walks a box whose type reach left out.
+        traced = gendesc_has_traced_element(c, desc);
+      }
+
+      visit_box(c, ctx, object, desc);
+      LLVMBasicBlockRef visited_from = LLVMGetInsertBlock(c->builder);
+      LLVMBuildBr(c->builder, elements);
+      LLVMPositionBuilderAtEnd(c->builder, elements);
+
+      if(flagged != NULL)
+      {
+        // The element code's walk test reuses what the branch above tested.
+        traced = LLVMBuildPhi(c->builder, c->i1, "traced");
+        LLVMValueRef values[2] = {LLVMConstInt(c->i1, 1, false),
+          LLVMConstInt(c->i1, 0, false)};
+        LLVMBasicBlockRef blocks[2] = {flagged, visited_from};
+        LLVMAddIncoming(traced, values, blocks, 2);
+      }
+
+      trace_box(c, ctx, object, desc, h->type, traced);
       LLVMBuildBr(c->builder, done);
     }
   }
@@ -4790,9 +4832,8 @@ static LLVMValueRef trace_as_fun(compile_t* c, int mode, bool routed)
 }
 
 // Returns the function that a send calls to trace an argument whose holder is
-// traced as an unknown val or mutable, with the mode `mode`. It visits a boxed
-// tuple as opaque and, if the tuple has a traced element, walks its elements
-// directly with `mode`.
+// traced as an unknown val or mutable, with the mode `mode`. It traces a boxed
+// tuple as emit_trace_top does.
 static LLVMValueRef trace_top_fun(compile_t* c, int mode, bool routed)
 {
   pony_assert((mode >= 0) && (mode < TRACE_MODE_COUNT));
@@ -4848,6 +4889,16 @@ static void call_trace_tuple(compile_t* c, LLVMValueRef ctx, LLVMValueRef box,
   gencall_runtime(c, "ponyint_trace_tuple", args, 3, "");
 }
 
+// Visits a boxed tuple with a traced element through the runtime's (box, key)
+// cache and returns an i1: whether the caller walks the box now. A cache hit
+// skips the walk, so key must name the caller's walk exactly.
+static LLVMValueRef call_trace_box(compile_t* c, LLVMValueRef ctx,
+  LLVMValueRef box, LLVMValueRef key)
+{
+  LLVMValueRef args[3] = {ctx, box, key};
+  return gencall_runtime(c, "ponyint_trace_box", args, 3, "");
+}
+
 static void trace_as_body(compile_t* c, LLVMValueRef fun, int mode,
   bool routed)
 {
@@ -4896,7 +4947,8 @@ static void trace_as_body(compile_t* c, LLVMValueRef fun, int mode,
 
 // Traces object, held through a holder traced as an unknown val or mutable,
 // with mode, then branches to done: skips a tagged pointer, visits a boxed
-// tuple as opaque and walks its elements directly if it has a traced element,
+// tuple without a traced element as opaque, passes a boxed tuple with one to
+// ponyint_trace_box and walks its elements with mode when that returns true,
 // and traces any other object with mode.
 static void emit_trace_top(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
   int mode, bool routed, LLVMBasicBlockRef done)
@@ -4916,14 +4968,20 @@ static void emit_trace_top(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
     LLVMBuildIsNotNull(c->builder, gendesc_fieldlist(c, desc), ""), box_block,
     object_block);
 
-  // A holder function's own box is traced the same way (box_walk): a send
-  // and its receive can trace one box through either, and both must keep the
-  // same elements alive.
+  // The key is the mode's TupleWalk function: the walk depends only on the
+  // mode.
   LLVMPositionBuilderAtEnd(c->builder, box_block);
+  LLVMBasicBlockRef flagged = codegen_block(c, "flagged");
+  LLVMBasicBlockRef visit_block = codegen_block(c, "visit");
+  LLVMBuildCondBr(c->builder, gendesc_has_traced_element(c, desc), flagged,
+    visit_block);
+  LLVMPositionBuilderAtEnd(c->builder, visit_block);
   visit_box(c, ctx, object, desc);
+  LLVMBuildBr(c->builder, done);
+  LLVMPositionBuilderAtEnd(c->builder, flagged);
   LLVMBasicBlockRef walk_block = codegen_block(c, "walk");
-  LLVMBuildCondBr(c->builder, gendesc_has_traced_element(c, desc), walk_block,
-    done);
+  LLVMBuildCondBr(c->builder,
+    call_trace_box(c, ctx, object, tuple_walk_fun(c, mode)), walk_block, done);
   LLVMPositionBuilderAtEnd(c->builder, walk_block);
   call_tuple_walk_fields(c, ctx, gendesc_ptr_to_fields(c, object, desc), desc,
     mode);

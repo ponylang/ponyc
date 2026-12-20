@@ -1537,3 +1537,57 @@ TEST_F(LocalGc, TupleWalkKeepsTheElement)
     ponyint_heap_destroy(&other.heap);
   }
 }
+
+// ponyint_trace_box's visit of a box marks the box, so the box stays alive
+// through a mark inside a behaviour that reaches it only through that call.
+// The mark starts from an empty heap, so a dead box would be the lowest free
+// slot, which the next allocation takes.
+TEST_F(LocalGc, TraceBoxKeepsTheBox)
+{
+  ponyint_heap_destroy(&actor.heap);
+  ponyint_heap_init(&actor.heap);
+
+  _pony_type_t box_type = test_type(sizeof(Node), trace_node, nullptr,
+    PONY_TUPLE_HAS_TRACED_ELEMENT);
+  box_type.fields = node_fields;
+  Node* box = node();
+  box->type = &box_type;
+  box->child = nullptr;
+
+  actor.heap.next_gc = 0;
+  pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+  ASSERT_NE(nullptr, marking);
+  EXPECT_TRUE(ponyint_trace_box(marking, box,
+    reinterpret_cast<void*>(walk_node)));
+  ASSERT_TRUE(ponyint_gc_finish(marking));
+  EXPECT_NE(box, node());
+}
+
+// In a mark inside a behaviour, ponyint_trace_box returns true for the first
+// call with a pair and false for the next call with it in the same mark. A
+// new mark starts with no pairs.
+TEST_F(LocalGc, TraceBoxVisitsEachPairOncePerMark)
+{
+  _pony_type_t box_type = test_type(sizeof(Node), trace_node, nullptr,
+    PONY_TUPLE_HAS_TRACED_ELEMENT);
+  box_type.fields = node_fields;
+  Node* box = node();
+  box->type = &box_type;
+  box->child = node();
+
+  for(int mark : {1, 2})
+  {
+    SCOPED_TRACE("mark " + std::to_string(mark));
+    actor.heap.next_gc = 0;
+    pony_ctx_t* marking = ponyint_gc_poll(ctx, nullptr);
+    ASSERT_NE(nullptr, marking);
+    EXPECT_TRUE(ponyint_trace_box(marking, box,
+      reinterpret_cast<void*>(walk_node)));
+
+    // The caller walks the elements after a true result.
+    walk_node(marking, box);
+    EXPECT_FALSE(ponyint_trace_box(marking, box,
+      reinterpret_cast<void*>(walk_node)));
+    ASSERT_TRUE(ponyint_gc_finish(marking));
+  }
+}

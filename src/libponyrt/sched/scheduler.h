@@ -33,6 +33,16 @@ typedef void (*trace_actor_fn)(pony_ctx_t* ctx, pony_actor_t* actor);
 
 typedef void (*trace_walk_fn)(pony_ctx_t* ctx, void* box, pony_trace_fn walk);
 
+// The number of entries in pony_ctx_t's box_cache, a power of two.
+#define PONY_BOX_CACHE_BITS 4
+#define PONY_BOX_CACHE_SIZE (1 << PONY_BOX_CACHE_BITS)
+
+typedef struct box_cache_entry_t
+{
+  void* box;
+  void* key;
+} box_cache_entry_t;
+
 typedef enum
 {
   SCHED_BLOCK = 20,
@@ -111,6 +121,11 @@ typedef struct pony_ctx_t
 #endif
   // The visits a trace recorded, by address and type. Empty between traces.
   gc_visitset_t visits;
+  // Recent (box, key) pairs that ponyint_trace_box visited in this trace,
+  // indexed by a hash of the pair, and whether any entry is set. Empty
+  // between traces.
+  bool box_cache_used;
+  box_cache_entry_t box_cache[PONY_BOX_CACHE_SIZE];
 } pony_ctx_t;
 
 /// A scheduler's state for asking marked schedulers again (see poked_map).

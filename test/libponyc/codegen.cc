@@ -9186,6 +9186,34 @@ static bool is_flag_test(compile_t* compile, llvm::Value* cond)
     loads_desc_field(compile, bit->getOperand(0), DESC_EMBED_FLAGS);
 }
 
+// The descriptor that cond, a test that is_flag_test accepts, reads.
+static llvm::Value* flag_test_desc(llvm::Value* cond)
+{
+  auto* cmp = llvm::cast<llvm::ICmpInst>(cond);
+  auto* bit = llvm::cast<llvm::BinaryOperator>(cmp->getOperand(0));
+  auto* load = llvm::cast<llvm::LoadInst>(bit->getOperand(0));
+  return llvm::cast<llvm::GetElementPtrInst>(load->getPointerOperand())
+    ->getPointerOperand();
+}
+
+// The number of flag tests in fn that read desc.
+static size_t flag_tests_of(compile_t* compile, llvm::Function* fn,
+  llvm::Value* desc)
+{
+  size_t count = 0;
+
+  for(auto& bb : *fn)
+  {
+    for(auto& inst : bb)
+    {
+      if(is_flag_test(compile, &inst) && (flag_test_desc(&inst) == desc))
+        count++;
+    }
+  }
+
+  return count;
+}
+
 // The defined function in any of the program's modules whose name contains
 // part, or nullptr if there is none.
 static llvm::Function* defined_function_containing(compile_t* compile,
@@ -9203,14 +9231,114 @@ static llvm::Function* defined_function_containing(compile_t* compile,
   return nullptr;
 }
 
+// The calls to ponyint_trace_box in fn.
+static std::vector<llvm::CallInst*> trace_box_calls(llvm::Function* fn)
+{
+  std::vector<llvm::CallInst*> calls;
+
+  for(auto& bb : *fn)
+  {
+    for(auto& inst : bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+      if((call != nullptr) && (call->getCalledFunction() != nullptr) &&
+        (call->getCalledFunction()->getName() == "ponyint_trace_box"))
+        calls.push_back(call);
+    }
+  }
+
+  return calls;
+}
+
+// Whether cond is the i1 result of call itself, with no comparison on it.
+static bool is_result_of(llvm::Value* cond, llvm::CallInst* call)
+{
+  return (cond == call) && call->getType()->isIntegerTy(1);
+}
+
+// The values that bb's calls to pony_traceknown pass as the object.
+static std::vector<llvm::Value*> known_traced(llvm::BasicBlock* bb)
+{
+  std::vector<llvm::Value*> values;
+
+  for(auto& inst : *bb)
+  {
+    auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+    if((call != nullptr) && (call->getCalledFunction() != nullptr) &&
+      (call->getCalledFunction()->getName() == "pony_traceknown"))
+      values.push_back(call->getArgOperand(1));
+  }
+
+  return values;
+}
+
+// Checks the box branch that a site builds around call, a call to
+// ponyint_trace_box: a box without PONY_TUPLE_HAS_TRACED_ELEMENT gets one
+// opaque visit, and a box with it goes to ponyint_trace_box, keyed by the
+// TupleWalk function of the site's mode, and has its fields walked inline with
+// that mode only when the call returns true.
+static void check_site_box(compile_t* compile, llvm::CallInst* call, bool imm)
+{
+  llvm::BasicBlock* flagged = call->getParent();
+  llvm::BasicBlock* box = flagged->getSinglePredecessor();
+  ASSERT_NE(box, nullptr);
+  auto* test = llvm::dyn_cast<llvm::CondBrInst>(box->getTerminator());
+  ASSERT_NE(test, nullptr);
+  EXPECT_TRUE(is_flag_test(compile, test->getCondition()));
+  EXPECT_EQ(test->getSuccessor(0), flagged);
+
+  EXPECT_TRUE(can_be_function(call->getArgOperand(2),
+    imm ? "_TupleWalk.imm" : "_TupleWalk.mut"));
+  EXPECT_TRUE(trace_block_modes(flagged).empty());
+  auto* br = llvm::dyn_cast<llvm::CondBrInst>(flagged->getTerminator());
+  ASSERT_NE(br, nullptr);
+  EXPECT_TRUE(is_result_of(br->getCondition(), call));
+  llvm::BasicBlock* walk = br->getSuccessor(0);
+  llvm::BasicBlock* skip = br->getSuccessor(1);
+
+  // The walk makes no visit of its own and branches to the block the false
+  // result goes to.
+  EXPECT_TRUE(trace_block_modes(walk).empty());
+  bool walks = false;
+
+  for(auto& inst : *walk)
+  {
+    auto* c = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+    if(c == nullptr)
+      continue;
+
+    if(can_be_function(c->getCalledOperand(),
+      imm ? "_TupleWalkFields.imm" : "_TupleWalkFields.mut"))
+      walks = true;
+
+    EXPECT_FALSE(can_be_function(c->getCalledOperand(),
+      "ponyint_trace_tuple"));
+  }
+
+  EXPECT_TRUE(walks);
+  EXPECT_EQ(walk->getSingleSuccessor(), skip);
+
+  // A box without the flag is only visited, once, as opaque.
+  llvm::BasicBlock* visit = test->getSuccessor(1);
+  EXPECT_EQ(trace_block_modes(visit), only_opaque);
+  EXPECT_EQ(known_traced(visit), std::vector<llvm::Value*>{
+    call->getArgOperand(1)});
+  EXPECT_EQ(visit->getSingleSuccessor(), skip);
+}
+
 // A send whose parameter is plain Any val, or a tuple with a plain Any val
 // element, calls TraceTop.imm, and one whose parameter is Any iso calls
 // TraceTop.mut, so the send stays one basic block. Other sites, a receiver's
-// dispatch and a class field, trace inline with the same code and walk a
-// box's fields directly with the site's mode. A site that holds a value
-// through Any tag calls TraceTag. TraceTop takes a value whose
-// descriptor has a field list for a box: it visits the box as opaque, and
-// walks its fields only when the descriptor has PONY_TUPLE_HAS_TRACED_ELEMENT.
+// dispatch and a class field, trace inline with the same code. A site that
+// holds a value through Any tag calls TraceTag. TraceTop takes a value whose
+// descriptor has a field list for a box. A box without
+// PONY_TUPLE_HAS_TRACED_ELEMENT is visited as opaque. A box with it goes to
+// ponyint_trace_box, keyed by the TupleWalk function of the site's mode, so
+// the immutable and mutable sites have different keys, and its fields are
+// walked only when that call returns true.
 TEST_F(CodegenTest, PlainAnySendsCallTraceTopOtherSitesTraceInline)
 {
   const char* src =
@@ -9256,6 +9384,11 @@ TEST_F(CodegenTest, PlainAnySendsCallTraceTopOtherSitesTraceInline)
     EXPECT_EQ(calls_containing(dispatch, "_TraceTop"), 0u);
     EXPECT_EQ(calls_containing(dispatch, "_TupleWalkFields.imm"), imm);
     EXPECT_EQ(calls_containing(dispatch, "_TupleWalkFields.mut"), mut);
+    auto calls = trace_box_calls(dispatch);
+    EXPECT_EQ(calls.size(), imm + mut);
+
+    for(auto* call : calls)
+      check_site_box(compile, call, imm > 0);
   };
 
   receives("RecvVal_Dispatch", 2u, 0u);
@@ -9270,6 +9403,10 @@ TEST_F(CodegenTest, PlainAnySendsCallTraceTopOtherSitesTraceInline)
   EXPECT_EQ(calls_containing(field, "_TraceTop"), 0u);
   EXPECT_EQ(calls_containing(field, "_TupleWalkFields.mut"), 1u);
   EXPECT_EQ(calls_containing(field, "_TupleWalkFields.imm"), 0u);
+  auto field_calls = trace_box_calls(field);
+  ASSERT_EQ(field_calls.size(), 1u);
+  check_site_box(compile, field_calls[0], false);
+  EXPECT_TRUE(trace_box_calls(sender).empty());
 
   for(const char* name : {"_TraceTop.imm", "_TraceTop.mut"})
   {
@@ -9297,23 +9434,368 @@ TEST_F(CodegenTest, PlainAnySendsCallTraceTopOtherSitesTraceInline)
 
     EXPECT_TRUE(field_list_test);
 
-    // The box branch visits the box as opaque, then walks the fields only if
-    // the flag is set.
+    // The box branch tests the flag. When the flag is set, it passes the
+    // function's object argument to ponyint_trace_box.
     llvm::BasicBlock* box = block_named(fn, "box");
     ASSERT_NE(box, nullptr);
-    EXPECT_EQ(trace_block_modes(box), only_opaque);
-    auto* br = llvm::dyn_cast<llvm::CondBrInst>(box->getTerminator());
-    ASSERT_NE(br, nullptr);
-    EXPECT_TRUE(is_flag_test(compile, br->getCondition()));
-    EXPECT_EQ(br->getSuccessor(0)->getName(), "walk");
-    EXPECT_EQ(br->getSuccessor(1)->getName(), "done");
-    EXPECT_TRUE(calls_from(fn, "walk",
-      imm ? "_TupleWalkFields.imm" : "_TupleWalkFields.mut"));
+    EXPECT_TRUE(trace_block_modes(box).empty());
+    auto calls = trace_box_calls(fn);
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls[0]->getArgOperand(1), fn->getArg(1));
+    EXPECT_EQ(calls[0]->getParent()->getSinglePredecessor(), box);
+    check_site_box(compile, calls[0], imm);
+    EXPECT_EQ(calls[0]->getParent()->getTerminator()->getSuccessor(1),
+      block_named(fn, "done"));
 
     // Any other object goes to the runtime with the site's mode.
     llvm::BasicBlock* object = block_named(fn, "object");
     ASSERT_NE(object, nullptr);
     EXPECT_EQ(trace_block_modes(object), imm ? only_immutable : only_mutable);
+  }
+}
+
+// The fewest and the most visits of value as opaque, through pony_traceknown,
+// pony_traceunknown, their routed forms or ponyint_trace_tuple, along the
+// paths from start to a return. A path that ends at an unreachable
+// instruction, a trap, doesn't count. The function must have no loops.
+static std::pair<size_t, size_t> opaque_visits_from(llvm::BasicBlock* start,
+  llvm::Value* value)
+{
+  using range = std::pair<size_t, size_t>;
+  const range none{SIZE_MAX, 0};
+  std::map<llvm::BasicBlock*, range> found;
+  std::set<llvm::BasicBlock*> active;
+
+  std::function<range(llvm::BasicBlock*)> from =
+    [&](llvm::BasicBlock* bb) -> range
+  {
+    auto it = found.find(bb);
+
+    if(it != found.end())
+      return it->second;
+
+    if(!active.insert(bb).second)
+    {
+      ADD_FAILURE() << bb->getParent()->getName().str() << " has a loop";
+      return none;
+    }
+
+    size_t here = 0;
+
+    for(auto& inst : *bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+      if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
+        (call->arg_size() < 2) || (call->getArgOperand(1) != value))
+        continue;
+
+      auto name = call->getCalledFunction()->getName();
+      int arg = -1;
+
+      if((name == "pony_traceknown") || (name == "pony_traceknown_routed"))
+        arg = 3;
+      else if((name == "pony_traceunknown") ||
+        (name == "pony_traceunknown_routed"))
+        arg = 2;
+      else if(name == "ponyint_trace_tuple")
+        here++;
+
+      if(arg < 0)
+        continue;
+
+      auto* mode = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(arg));
+      if((mode != nullptr) && (mode->getZExtValue() == PONY_TRACE_OPAQUE))
+        here++;
+    }
+
+    range result = none;
+
+    if(llvm::isa<llvm::ReturnInst>(bb->getTerminator()))
+      result = {0, 0};
+
+    for(llvm::BasicBlock* next : llvm::successors(bb))
+    {
+      range after = from(next);
+      result.first = std::min(result.first, after.first);
+      result.second = std::max(result.second, after.second);
+    }
+
+    if(result != none)
+      result = {result.first + here, result.second + here};
+
+    active.erase(bb);
+    found[bb] = result;
+    return result;
+  };
+
+  return from(start);
+}
+
+static const std::pair<size_t, size_t> no_visit{0, 0};
+static const std::pair<size_t, size_t> one_visit{1, 1};
+
+// The number of calls, in the blocks reachable from start, to the function
+// named name with an object argument other than value.
+static size_t calls_on_others_from(llvm::BasicBlock* start,
+  llvm::StringRef name, llvm::Value* value)
+{
+  std::set<llvm::BasicBlock*> seen;
+  std::vector<llvm::BasicBlock*> pending{start};
+  size_t count = 0;
+
+  while(!pending.empty())
+  {
+    llvm::BasicBlock* bb = pending.back();
+    pending.pop_back();
+
+    if(!seen.insert(bb).second)
+      continue;
+
+    for(auto& inst : *bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+      if((call != nullptr) && (call->getCalledFunction() != nullptr) &&
+        (call->getCalledFunction()->getName() == name) &&
+        (call->getArgOperand(1) != value))
+        count++;
+    }
+
+    for(llvm::BasicBlock* next : llvm::successors(bb))
+      pending.push_back(next);
+  }
+
+  return count;
+}
+
+// Checks a holder trace function that can hold a box with
+// PONY_TUPLE_HAS_TRACED_ELEMENT. Its box branch tests the flag. A box with the
+// flag goes to ponyint_trace_box, keyed by the holder function. That call
+// visits the box. On false the function skips the element code, and on true
+// the element code runs with no other visit of the holder's own box. A box
+// without the flag gets one opaque visit before the same element code. The
+// element code's walk test uses the result of the box branch's flag test and
+// doesn't test the flag again.
+static void check_holder_box(compile_t* compile, llvm::Function* fn,
+  const char* holder)
+{
+  SCOPED_TRACE(holder);
+  ASSERT_NE(fn, nullptr);
+  llvm::Value* value = fn->getArg(1);
+  auto calls = trace_box_calls(fn);
+  ASSERT_EQ(calls.size(), 1u);
+  llvm::CallInst* call = calls[0];
+  EXPECT_EQ(call->getArgOperand(1), value);
+  EXPECT_EQ(call->getArgOperand(2), fn);
+
+  llvm::BasicBlock* box = block_named(fn, "box");
+  ASSERT_NE(box, nullptr);
+  auto* test = llvm::dyn_cast<llvm::CondBrInst>(box->getTerminator());
+  ASSERT_NE(test, nullptr);
+  EXPECT_TRUE(is_flag_test(compile, test->getCondition()));
+  EXPECT_EQ(test->getSuccessor(0), call->getParent());
+
+  auto* br = llvm::dyn_cast<llvm::CondBrInst>(
+    call->getParent()->getTerminator());
+  ASSERT_NE(br, nullptr);
+  EXPECT_TRUE(is_result_of(br->getCondition(), call));
+  llvm::BasicBlock* elements = br->getSuccessor(0);
+  llvm::BasicBlock* skip = br->getSuccessor(1);
+  EXPECT_TRUE(llvm::isa<llvm::ReturnInst>(skip->getTerminator()));
+  EXPECT_EQ(opaque_visits_from(call->getParent(), value), no_visit);
+
+  // The element code does something with the box.
+  EXPECT_NE(elements, skip);
+  EXPECT_FALSE(llvm::isa<llvm::ReturnInst>(elements->getTerminator()));
+
+  llvm::BasicBlock* unflagged = test->getSuccessor(1);
+  EXPECT_EQ(opaque_visits_from(unflagged, value), one_visit);
+  EXPECT_EQ(trace_block_modes(unflagged), only_opaque);
+  EXPECT_EQ(unflagged->getSingleSuccessor(), elements);
+
+  // The element code starts with an i1 phi that is true from the flagged
+  // block and false from the unflagged block, and its walk test branches on
+  // that phi. The function tests its own box's flag only in the box branch.
+  llvm::PHINode* traced = nullptr;
+
+  for(auto& phi : elements->phis())
+  {
+    if(phi.getType()->isIntegerTy(1))
+    {
+      EXPECT_EQ(traced, nullptr);
+      traced = &phi;
+    }
+  }
+
+  ASSERT_NE(traced, nullptr);
+  int from_flagged = traced->getBasicBlockIndex(call->getParent());
+  int from_unflagged = traced->getBasicBlockIndex(unflagged);
+  ASSERT_GE(from_flagged, 0);
+  ASSERT_GE(from_unflagged, 0);
+  auto* on_flagged = llvm::dyn_cast<llvm::ConstantInt>(
+    traced->getIncomingValue(from_flagged));
+  auto* on_unflagged = llvm::dyn_cast<llvm::ConstantInt>(
+    traced->getIncomingValue(from_unflagged));
+  EXPECT_TRUE((on_flagged != nullptr) && on_flagged->isOne());
+  EXPECT_TRUE((on_unflagged != nullptr) && on_unflagged->isZero());
+
+  size_t walk_tests = 0;
+
+  for(llvm::User* user : traced->users())
+  {
+    auto* walk = llvm::dyn_cast<llvm::CondBrInst>(user);
+    if((walk != nullptr) && (walk->getCondition() == traced))
+      walk_tests++;
+  }
+
+  EXPECT_GE(walk_tests, 1u);
+  EXPECT_EQ(flag_tests_of(compile, fn, flag_test_desc(test->getCondition())),
+    1u);
+}
+
+// A holder trace function that can hold a box with a traced element keys
+// ponyint_trace_box with its own address, and skips its element code when the
+// call returns false. Its element code makes no visit of the holder's own box
+// on any of three paths: a matched tuple member (HoldTuple), an Any val member
+// (HoldVal) and a live tag interface member (HoldTag, whose other member is a
+// \nosupertype\ class, so the union doesn't fold into Any tag). A box nested
+// in the holder's box keeps its own visit or walk through the runtime
+// (HoldNested).
+TEST_F(CodegenTest, TraceHolderKeysBoxCacheWithItsOwnAddress)
+{
+  const char* src =
+    "class Foo\n"
+    "  var x: U8 = 0\n"
+    "class Bar\n"
+    "class HoldTuple\n"
+    "  var x: ((Foo ref, U8) | Bar ref)\n"
+    "  new create(x': ((Foo ref, U8) | Bar ref)) => x = x'\n"
+    "class HoldVal\n"
+    "  var x: (Any val | Bar ref)\n"
+    "  new create(x': (Any val | Bar ref)) => x = x'\n"
+    "class \\nosupertype\\ NoSup\n"
+    "class HoldTag\n"
+    "  var x: (Any tag | NoSup ref)\n"
+    "  new create(x': (Any tag | NoSup ref)) => x = x'\n"
+    "class HoldNested\n"
+    "  var x: ((Any val, U8) | Bar ref)\n"
+    "  new create(x': ((Any val, U8) | Bar ref)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    HoldTuple((Foo, U8(1))); HoldTuple(Bar)\n"
+    "    HoldVal((recover val Foo end, U8(1))); HoldVal(Bar)\n"
+    "    HoldTag((Foo, U8(1))); HoldTag(NoSup)\n"
+    "    let inner: Any val = (recover val Foo end, (U8(2), U8(3)))\n"
+    "    HoldNested((inner, U8(4))); HoldNested(Bar)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* tuple = only_holder_trace(*module, "HoldTuple_Trace");
+  auto* val = only_holder_trace(*module, "HoldVal_Trace");
+  auto* tag = only_holder_trace(*module, "HoldTag_Trace");
+  auto* nested = only_holder_trace(*module, "HoldNested_Trace");
+
+  check_holder_box(compile, tuple, "HoldTuple");
+  check_holder_box(compile, val, "HoldVal");
+  check_holder_box(compile, tag, "HoldTag");
+  check_holder_box(compile, nested, "HoldNested");
+
+  // Each holder's element code takes the path named above for it: a tuple
+  // match (elements), an Any val member (no_tuple) or a tag member (opaque).
+  ASSERT_NE(tuple, nullptr);
+  ASSERT_NE(val, nullptr);
+  ASSERT_NE(tag, nullptr);
+  ASSERT_NE(nested, nullptr);
+  EXPECT_NE(block_named(tuple, "elements"), nullptr);
+  EXPECT_NE(block_named(val, "no_tuple"), nullptr);
+  EXPECT_NE(block_named(tag, "opaque"), nullptr);
+
+  // The nested box is walked through the runtime when it has a traced
+  // element, and visited as opaque when it doesn't.
+  llvm::BasicBlock* elements = block_named(nested, "box_elements");
+  ASSERT_NE(elements, nullptr);
+  EXPECT_GE(calls_on_others_from(elements, "ponyint_trace_tuple",
+    nested->getArg(1)), 1u);
+  llvm::BasicBlock* visit = block_named(nested, "visit_nested");
+  ASSERT_NE(visit, nullptr);
+  EXPECT_EQ(trace_block_modes(visit), only_opaque);
+  auto visited = known_traced(visit);
+  ASSERT_EQ(visited.size(), 1u);
+  EXPECT_NE(visited[0], nested->getArg(1));
+}
+
+// A holder trace function that can hold only boxes with no traced element
+// visits its box once, as opaque, on every path through its box branch, and
+// doesn't call ponyint_trace_box. Reach can leave out a type the holder holds,
+// so each walk of the holder's own box in its element code tests the box's
+// descriptor for PONY_TUPLE_HAS_TRACED_ELEMENT at run time. Hold_Trace walks
+// the box when the box's type isn't Hold's (U8, U8) member type, and
+// HoldVal_Trace walks the box through HoldVal's Any val member.
+TEST_F(CodegenTest, TraceHolderOfUntracedBoxesVisitsOnceAndTestsTheFlag)
+{
+  const char* src =
+    "class Foo\n"
+    "  var x: U8 = 0\n"
+    "class Hold\n"
+    "  var x: ((U8, U8) | Foo ref)\n"
+    "  new create(x': ((U8, U8) | Foo ref)) => x = x'\n"
+    "class HoldVal\n"
+    "  var x: (Any val | Foo ref)\n"
+    "  new create(x': (Any val | Foo ref)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold((U8(1), U8(2))); Hold(Foo)\n"
+    "    HoldVal((U8(1), U8(2))); HoldVal(Foo)";
+
+  TEST_COMPILE(src);
+
+  for(const char* holder : {"Hold_Trace", "HoldVal_Trace"})
+  {
+    SCOPED_TRACE(holder);
+    auto* fn = only_holder_trace(*llvm::unwrap(compile->module), holder);
+    ASSERT_NE(fn, nullptr);
+    EXPECT_TRUE(trace_box_calls(fn).empty());
+    llvm::BasicBlock* box = block_named(fn, "box");
+    ASSERT_NE(box, nullptr);
+    EXPECT_EQ(opaque_visits_from(box, fn->getArg(1)), one_visit);
+
+    size_t walks = 0;
+
+    for(auto& bb : *fn)
+    {
+      for(auto& inst : bb)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+        if((call == nullptr) || !(can_be_function(call->getCalledOperand(),
+          "_TupleWalkFields.opaque") ||
+          can_be_function(call->getCalledOperand(), "_TupleWalkFields.imm") ||
+          can_be_function(call->getCalledOperand(), "_TupleWalkFields.mut")))
+          continue;
+
+        // A walk of the holder's own box: its descriptor is the one loaded
+        // from the holder's value.
+        llvm::Value* desc = call->getArgOperand(2);
+        auto* load = llvm::dyn_cast<llvm::LoadInst>(desc);
+        ASSERT_NE(load, nullptr);
+        auto* gep = llvm::dyn_cast<llvm::GetElementPtrInst>(
+          load->getPointerOperand());
+        ASSERT_NE(gep, nullptr);
+        ASSERT_EQ(gep->getPointerOperand(), fn->getArg(1));
+        walks++;
+
+        llvm::BasicBlock* pred = bb.getSinglePredecessor();
+        ASSERT_NE(pred, nullptr);
+        auto* test = llvm::dyn_cast<llvm::CondBrInst>(pred->getTerminator());
+        ASSERT_NE(test, nullptr);
+        EXPECT_EQ(test->getSuccessor(0), &bb);
+        ASSERT_TRUE(is_flag_test(compile, test->getCondition()));
+        EXPECT_EQ(flag_test_desc(test->getCondition()), desc);
+      }
+    }
+
+    EXPECT_GE(walks, 1u);
   }
 }
 

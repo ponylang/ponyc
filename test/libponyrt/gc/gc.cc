@@ -6,6 +6,7 @@
 #include <gc/trace.h>
 #include <mem/heap.h>
 #include <mem/pagemap.h>
+#include <mem/pool.h>
 #include <sched/scheduler.h>
 
 #include <gtest/gtest.h>
@@ -915,9 +916,12 @@ protected:
     return box;
   }
 
+  // Ends a send, receive or mark trace: drains the trace stack, empties the
+  // box cache and ends the visits, as the runtime's end paths do.
   void finish_trace()
   {
     ponyint_gc_handlestack(ctx);
+    ponyint_trace_box_cache_clear(ctx);
     ponyint_gc_end_visits(ctx);
   }
 };
@@ -1066,7 +1070,380 @@ TEST_F(GcTupleWalk, EachWalkRunsOncePerBox)
   end_epoch();
 }
 
-// The assertion exists only in a runtime that checks asserts.
+namespace
+{
+// Keys only need distinct addresses. Generated code uses function addresses,
+// and these keys are 16 bytes apart, a common function alignment.
+struct alignas(16) BoxKey
+{
+  char unused;
+};
+
+BoxKey box_keys[PONY_BOX_CACHE_SIZE + 1];
+
+void* key(size_t i)
+{
+  return &box_keys[i];
+}
+
+int stacked_result;
+
+// A trace function that the runtime runs from its trace stack, as it runs a
+// walk, and that passes its box to ponyint_trace_box with key(1).
+void trace_box_from_stack(pony_ctx_t* ctx, void* p)
+{
+  stacked_result = ponyint_trace_box(ctx, p, key(1));
+}
+
+class GcTraceBox : public GcTupleWalk
+{
+protected:
+  void SetUp() override
+  {
+    GcTupleWalk::SetUp();
+    box_type.embed_flags = PONY_TUPLE_HAS_TRACED_ELEMENT;
+    stacked_result = -1;
+  }
+
+  // Adds (direct, key(0)) to the trace now, and pushes a trace function that
+  // adds (stacked, key(1)) when the trace stack is drained.
+  void add_pairs(Box* direct, Box* stacked)
+  {
+    EXPECT_TRUE(ponyint_trace_box(ctx, direct, key(0)));
+    ctx->stack = ponyint_gcstack_push(ctx->stack, stacked);
+    ctx->stack = ponyint_gcstack_push(ctx->stack,
+      reinterpret_cast<void*>(trace_box_from_stack));
+  }
+
+  // Checks that the stacked pair was added when the trace ended, and that the
+  // trace that follows starts with neither pair.
+  void expect_pairs_new(Box* direct, Box* stacked)
+  {
+    EXPECT_EQ(1, stacked_result);
+    EXPECT_TRUE(ponyint_trace_box(ctx, direct, key(0)));
+    EXPECT_TRUE(ponyint_trace_box(ctx, stacked, key(1)));
+  }
+};
+}
+
+TEST_F(GcTraceBox, VisitsEachPairOncePerTrace)
+{
+  Box* box = alloc_box(&a);
+
+  pony_gc_send(ctx, &b);
+  EXPECT_TRUE(ponyint_trace_box(ctx, box, key(0)));
+  EXPECT_FALSE(ponyint_trace_box(ctx, box, key(0)));
+  EXPECT_TRUE(ponyint_trace_box(ctx, box, key(1)));
+  EXPECT_FALSE(ponyint_trace_box(ctx, box, key(1)));
+  pony_send_done(ctx);
+
+  // The box is visited as opaque, and its elements are left to the caller.
+  object_t* obj = local(box);
+  ASSERT_NE(nullptr, obj);
+  EXPECT_EQ(1u, obj->rc);
+  EXPECT_FALSE(obj->immutable);
+  EXPECT_EQ(nullptr, local(box->elem));
+  EXPECT_EQ(0u, box_traces);
+}
+
+#if UINTPTR_MAX > UINT32_MAX
+// A tagged pointer encodes a machine word and has no heap object to visit.
+TEST_F(GcTraceBox, TaggedPointerIsNotVisited)
+{
+  void* tagged = reinterpret_cast<void*>(((uintptr_t)1 << 63) | 0x40);
+
+  pony_gc_send(ctx, &b);
+  EXPECT_FALSE(ponyint_trace_box(ctx, tagged, key(0)));
+  EXPECT_FALSE(ponyint_trace_box(ctx, tagged, key(0)));
+  pony_send_done(ctx);
+  EXPECT_EQ(0u, ponyint_objectmap_size(&a.gc.local));
+}
+#endif
+
+// The cache holds PONY_BOX_CACHE_SIZE pairs, so one more pair evicts an
+// older one. ponyint_trace_box returns true again for an evicted pair, so the
+// caller walks the box again. The newest pair is still in the cache.
+TEST_F(GcTraceBox, MoreKeysThanSlotsForceAnEviction)
+{
+  const size_t count = PONY_BOX_CACHE_SIZE + 1;
+  Box* box = alloc_box(&a);
+
+  pony_gc_send(ctx, &b);
+
+  for(size_t i = 0; i < count; i++)
+    EXPECT_TRUE(ponyint_trace_box(ctx, box, key(i))) << "key " << i;
+
+  EXPECT_FALSE(ponyint_trace_box(ctx, box, key(count - 1)));
+  size_t again = 0;
+
+  for(size_t i = 0; i < (count - 1); i++)
+    again += ponyint_trace_box(ctx, box, key(i)) ? 1 : 0;
+
+  EXPECT_GE(again, 1u);
+  pony_send_done(ctx);
+}
+
+// A pair matches only its own box: distinct boxes with one key each get a
+// visit, even when there are more boxes than slots.
+TEST_F(GcTraceBox, DistinctBoxesWithOneKeyAreEachVisited)
+{
+  Box* boxes[PONY_BOX_CACHE_SIZE + 1];
+
+  for(Box*& box : boxes)
+    box = alloc_box(&a);
+
+  pony_gc_send(ctx, &b);
+
+  for(size_t i = 0; i < (PONY_BOX_CACHE_SIZE + 1); i++)
+    EXPECT_TRUE(ponyint_trace_box(ctx, boxes[i], key(0))) << "box " << i;
+
+  pony_send_done(ctx);
+
+  for(Box* box : boxes)
+  {
+    object_t* obj = local(box);
+    ASSERT_NE(nullptr, obj);
+    EXPECT_EQ(1u, obj->rc);
+  }
+}
+
+// A small heap chunk is POOL_ALIGN bytes at a POOL_ALIGN-aligned address and
+// holds objects of one size class at consecutive multiples of the class size.
+// For each size class from HEAP_MIN to HEAP_MAX, each aligned group of
+// PONY_BOX_CACHE_SIZE boxes in one chunk, or the whole chunk when it holds
+// fewer, gets one slot per box for one key, so a second pass over the group
+// finds every pair. The boxes here are in pool memory with no heap chunk and
+// no owner: a send's visit of such an object ends at once.
+TEST_F(GcTraceBox, BoxesOfOneChunkTakeDistinctSlots)
+{
+  size_t groups = 0;
+
+  for(size_t size = HEAP_MIN; size <= HEAP_MAX; size <<= 1)
+  {
+    SCOPED_TRACE("size class " + std::to_string(size));
+    size_t count = POOL_ALIGN / size;
+    size_t group = (count < (size_t)PONY_BOX_CACHE_SIZE) ? count :
+      (size_t)PONY_BOX_CACHE_SIZE;
+    char* chunk = static_cast<char*>(ponyint_pool_alloc_size(POOL_ALIGN));
+    ASSERT_EQ(0u, (uintptr_t)chunk % POOL_ALIGN);
+    ASSERT_EQ(nullptr, ponyint_pagemap_get_chunk(chunk));
+
+    for(size_t i = 0; i < count; i++)
+    {
+      Box* box = reinterpret_cast<Box*>(chunk + (i * size));
+      box->type = &box_type;
+      box->elem = nullptr;
+    }
+
+    for(size_t first = 0; first < count; first += group)
+    {
+      SCOPED_TRACE("group from box " + std::to_string(first));
+      groups++;
+      pony_gc_send(ctx, &b);
+
+      for(size_t i = first; i < first + group; i++)
+        EXPECT_TRUE(ponyint_trace_box(ctx, chunk + (i * size), key(0)))
+          << "first pass, box " << i;
+
+      for(size_t i = first; i < first + group; i++)
+        EXPECT_FALSE(ponyint_trace_box(ctx, chunk + (i * size), key(0)))
+          << "second pass, box " << i;
+
+      pony_send_done(ctx);
+    }
+
+    ponyint_pool_free_size(POOL_ALIGN, chunk);
+  }
+
+  EXPECT_GE(groups, 1u);
+}
+
+// Each end path empties the pairs after it drains the trace stack, so a pair
+// that a function run from the stack adds doesn't make ponyint_trace_box skip
+// a box in the next trace.
+TEST_F(GcTraceBox, SendNextEmptiesThePairs)
+{
+  Box* direct = alloc_box(&a);
+  Box* stacked = alloc_box(&a);
+
+  pony_gc_send(ctx, &b);
+  add_pairs(direct, stacked);
+  pony_send_next(ctx, &b);
+  expect_pairs_new(direct, stacked);
+  pony_send_done(ctx);
+}
+
+TEST_F(GcTraceBox, SendDoneEmptiesThePairs)
+{
+  Box* direct = alloc_box(&a);
+  Box* stacked = alloc_box(&a);
+
+  pony_gc_send(ctx, &b);
+  add_pairs(direct, stacked);
+  pony_send_done(ctx);
+
+  // pony_gc_send asserts that no pair is left over.
+  ASSERT_FALSE(ctx->box_cache_used);
+  pony_gc_send(ctx, &b);
+  expect_pairs_new(direct, stacked);
+  pony_send_done(ctx);
+}
+
+TEST_F(GcTraceBox, RecvDoneEmptiesThePairs)
+{
+  Box* direct = alloc_box(&b);
+  Box* stacked = alloc_box(&b);
+
+  pony_gc_recv(ctx);
+  add_pairs(direct, stacked);
+  pony_recv_done(ctx);
+
+  ASSERT_FALSE(ctx->box_cache_used);
+  pony_gc_recv(ctx);
+  expect_pairs_new(direct, stacked);
+  pony_recv_done(ctx);
+}
+
+TEST_F(GcTraceBox, MarkDoneEmptiesThePairs)
+{
+  Box* direct = alloc_box(&a);
+  Box* stacked = alloc_box(&a);
+
+  ponyint_gc_mark(ctx);
+  add_pairs(direct, stacked);
+  ponyint_mark_done(ctx);
+
+  ASSERT_FALSE(ctx->box_cache_used);
+  ponyint_gc_mark(ctx);
+  expect_pairs_new(direct, stacked);
+  ponyint_mark_done(ctx);
+}
+
+// The visit that ponyint_trace_box makes has the effect of one
+// pony_traceknown visit as opaque, for a send and a receive of a box that
+// this actor owns or that another actor owns.
+namespace
+{
+struct VisitEffect
+{
+  size_t obj_rc;
+  bool immutable;
+  size_t owner_rc_added;
+  size_t acquired_rc;
+  size_t acquired_actor_rc;
+  size_t pressure;
+  bool elem_counted;
+  size_t box_traces;
+
+  bool operator==(const VisitEffect& o) const
+  {
+    return (obj_rc == o.obj_rc) && (immutable == o.immutable) &&
+      (owner_rc_added == o.owner_rc_added) &&
+      (acquired_rc == o.acquired_rc) &&
+      (acquired_actor_rc == o.acquired_actor_rc) &&
+      (pressure == o.pressure) && (elem_counted == o.elem_counted) &&
+      (box_traces == o.box_traces);
+  }
+};
+
+void PrintTo(const VisitEffect& e, std::ostream* os)
+{
+  *os << "{obj_rc " << e.obj_rc << ", immutable " << e.immutable
+    << ", owner_rc_added " << e.owner_rc_added << ", acquired_rc "
+    << e.acquired_rc << ", acquired_actor_rc " << e.acquired_actor_rc
+    << ", pressure " << e.pressure << ", elem_counted " << e.elem_counted
+    << ", box_traces " << e.box_traces << "}";
+}
+
+class GcTraceBoxVisit : public GcTraceBox
+{
+protected:
+  size_t owner_rc(pony_actor_t* owner)
+  {
+    if(owner == &a)
+      return a.gc.rc;
+
+    actorref_t* aref = foreign_ref();
+    return (aref == NULL) ? 0 : aref->rc;
+  }
+
+  object_t* held(pony_actor_t* owner, void* p)
+  {
+    return (owner == &a) ? local(p) : foreign(p);
+  }
+
+  // Sends (send) or receives a new box that owner owns, and visits it through
+  // ponyint_trace_box (cached) or through pony_traceknown as opaque.
+  VisitEffect visit(bool send, pony_actor_t* owner, bool cached)
+  {
+    Box* box = alloc_box(owner);
+
+    // An actor sends only what it holds, and receives a box of its own only
+    // after sending it.
+    if(send && (owner == &b))
+    {
+      actorref_t* aref = ponyint_actormap_getorput(&a.gc.foreign, &b);
+      aref->rc = 1;
+      ponyint_actorref_getorput(aref, box, &box_type)->rc = 1;
+    } else if(!send && (owner == &a)) {
+      ponyint_objectmap_getorput(&a.gc.local, box, &box_type)->rc = 1;
+      a.gc.rc++;
+    }
+
+    box_traces = 0;
+    size_t rc_before = owner_rc(owner);
+    size_t used = a.heap.used;
+
+    if(send)
+      pony_gc_send(ctx, &b);
+    else
+      pony_gc_recv(ctx);
+
+    if(cached)
+      EXPECT_TRUE(ponyint_trace_box(ctx, box, key(0)));
+    else
+      pony_traceknown(ctx, box, &box_type, PONY_TRACE_OPAQUE);
+
+    finish_trace();
+
+    VisitEffect e;
+    object_t* obj = held(owner, box);
+    e.obj_rc = (obj == NULL) ? SIZE_MAX : obj->rc;
+    e.immutable = (obj != NULL) && obj->immutable;
+    e.owner_rc_added = owner_rc(owner) - rc_before;
+    e.acquired_rc = acquired_rc(box);
+    e.acquired_actor_rc = acquired_actor_rc();
+    e.pressure = a.heap.used - used;
+    e.elem_counted = held(owner, box->elem) != NULL;
+    e.box_traces = box_traces;
+    end_epoch();
+    return e;
+  }
+};
+}
+
+TEST_F(GcTraceBoxVisit, MatchesOneOpaqueVisit)
+{
+  // The first object from b adds pressure for b itself, and the first send
+  // of b's object counts b. Do both before comparing.
+  visit(false, &b, false);
+  visit(true, &b, false);
+
+  for(bool send : {true, false})
+  {
+    for(pony_actor_t* owner : {&a, &b})
+    {
+      SCOPED_TRACE(std::string(send ? "send" : "recv") +
+        ((owner == &a) ? " local" : " remote"));
+      VisitEffect opaque = visit(send, owner, false);
+      VisitEffect cached = visit(send, owner, true);
+      EXPECT_EQ(opaque, cached);
+      EXPECT_NE(SIZE_MAX, cached.obj_rc);
+    }
+  }
+}
+
+// The assertions exist only in a runtime that checks asserts.
 #if defined(GTEST_HAS_DEATH_TEST) && !defined(USE_SYSTEMATIC_TESTING) && \
   !(defined(PONY_NDEBUG) && !defined(PONY_ALWAYS_ASSERT))
 
@@ -1079,7 +1456,9 @@ TEST_F(GcTupleWalk, EachWalkRunsOncePerBox)
 // A boxed tuple with an element the GC traces (PONY_TUPLE_HAS_TRACED_ELEMENT)
 // and no trace function is traced only by a walk over its fields, so the
 // runtime asserts that C code visits it only as opaque, through any of the
-// four entry points that take a mode.
+// four entry points that take a mode. ponyint_trace_box also asserts that its
+// box is a boxed tuple, one whose descriptor has a field list, and that the
+// descriptor has PONY_TUPLE_HAS_TRACED_ELEMENT.
 namespace
 {
 enum Entry { Known, KnownRouted, Unknown, UnknownRouted };
@@ -1137,7 +1516,35 @@ protected:
     finish_trace();
     exit_child(0);
   }
+
+  // Sends a box through ponyint_trace_box, then ends the child process with
+  // status 0.
+  void send_trace_box_and_exit()
+  {
+    Box* box = alloc_box(&a);
+    pony_gc_send(ctx, &b);
+    ponyint_trace_box(ctx, box, key(0));
+    finish_trace();
+    exit_child(0);
+  }
 };
+}
+
+// ponyint_trace_box takes only a box with a traced element.
+TEST_F(GcUntracedBox, TraceBoxOfUnflaggedBoxAsserts)
+{
+  box_type.embed_flags = 0;
+  EXPECT_DEATH(send_trace_box_and_exit(),
+    "ponyint_trace_box: Assertion `\\(t->embed_flags & "
+    "PONY_TUPLE_HAS_TRACED_ELEMENT\\) != 0");
+}
+
+TEST_F(GcUntracedBox, TraceBoxOfBoxWithoutFieldsAsserts)
+{
+  box_type.embed_flags = PONY_TUPLE_HAS_TRACED_ELEMENT;
+  box_type.fields = NULL;
+  EXPECT_DEATH(send_trace_box_and_exit(),
+    "ponyint_trace_box: Assertion `t->fields != NULL");
 }
 
 TEST_F(GcUntracedBox, NonOpaqueVisitAsserts)
