@@ -582,30 +582,23 @@ class File
 
   fun ref position(): USize =>
     """
-    Return the current cursor position in the file.
+    Return the current cursor position in the file. Returns 0 without changing
+    `errno()` if the file is not open, or returns 0 and sets `errno()` on error.
     """
-    if _fd != -1 then
-      let o: I64 = 0
-      let b: I32 = 1
-      let r = @pony_os_lseek(_fd, o, b)
-
-      if r < 0 then
-        _errno = _get_error()
-      end
-      r.usize()
-    else
-      0
-    end
+    let r = _seek(0, 1)
+    if r < 0 then 0 else r.usize() end
 
   fun ref size(): USize =>
     """
-    Return the total length of the file.
+    Return the total length of the file. Returns 0 without changing `errno()`
+    if the file is not open, or returns 0 and sets `errno()` on error.
     """
-    let pos = position()
-    _seek(0, 2)
-    let len = position()
-    _seek(pos.i64(), 0)
-    len
+    let pos = _seek(0, 1)
+    if pos < 0 then return 0 end
+    let len = _seek(0, 2)
+    if len < 0 then return 0 end
+    if _seek(pos, 0) < 0 then return 0 end
+    len.usize()
 
   fun ref seek_start(offset: USize) =>
     """
@@ -768,15 +761,20 @@ class File
       _pending_buffers.clear()
     end
 
-  fun ref _seek(offset: I64, base: I32) =>
+  fun ref _seek(offset: I64, base: I32): I64 =>
     """
-    Move the cursor position.
+    Move the cursor position and return the resulting offset. Returns -1
+    without changing `_errno` if the file is not open, or returns -1 and
+    updates `_errno` on error.
     """
     if _fd != -1 then
       let r = @pony_os_lseek(_fd, offset, base)
       if r < 0 then
         _errno = _get_error()
       end
+      r
+    else
+      -1
     end
 
   fun ref _set_sync_on_collection() =>

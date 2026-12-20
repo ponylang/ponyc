@@ -47,6 +47,7 @@ actor \nodoc\ Main is TestList
     test(_TestFilePathFromError)
     test(_TestFilePathFromNetworkEscape)
     test(_TestFilePathFromNul)
+    test(_TestFilePositionAndSize)
     test(_TestFileQueue)
     test(_TestFileQueueResumeAfterPartialWrite)
     test(_TestFileQueueKeepsBufferAlive)
@@ -109,6 +110,7 @@ actor \nodoc\ Main is TestList
 
     ifdef posix then
       test(_TestFileLinesReadError)
+      test(_TestFilePositionAndSizeError)
       test(_TestFileReadError)
     end
 
@@ -1621,6 +1623,90 @@ class \nodoc\ iso _TestFileReadZero is UnitTest
       h.fail("Unhandled error in File.read-zero")
     then
       h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestFilePositionAndSize is UnitTest
+  fun name(): String => "files/File.position-and-size"
+
+  fun apply(h: TestHelper) ? =>
+    let no_caps = recover val FileCaps end
+    let unopened = File(FilePath(FileAuth(h.env.root), ".", no_caps))
+    h.assert_false(unopened.valid())
+    h.assert_is[FileErrNo](FileError, unopened.errno())
+    h.assert_eq[USize](0, unopened.position())
+    h.assert_is[FileErrNo](FileError, unopened.errno())
+    h.assert_eq[USize](0, unopened.size())
+    h.assert_is[FileErrNo](FileError, unopened.errno())
+
+    let tmp = FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestFilePosAndSize.")?
+    try
+      let data_path = tmp.join("data")?
+      with writer = CreateFile(data_path) as File do
+        h.assert_true(writer.write("hello\nworld\n"))
+      end
+
+      with file = OpenFile(data_path) as File do
+        h.assert_eq[USize](0, file.position())
+        h.assert_eq[USize](12, file.size())
+        h.assert_eq[USize](0, file.position())
+        h.assert_is[FileErrNo](FileOK, file.errno())
+
+        file.seek_start(5)
+        h.assert_eq[USize](5, file.position())
+        h.assert_eq[USize](12, file.size())
+        h.assert_eq[USize](5, file.position())
+        h.assert_is[FileErrNo](FileOK, file.errno())
+        h.assert_eq[String]("\nworld\n", file.read_string(7))
+      end
+
+      let empty_path = tmp.join("empty")?
+      with writer = CreateFile(empty_path) as File do
+        None
+      end
+      with empty = OpenFile(empty_path) as File do
+        h.assert_eq[USize](0, empty.position())
+        h.assert_eq[USize](0, empty.size())
+        h.assert_is[FileErrNo](FileOK, empty.errno())
+      end
+
+      let closed = OpenFile(data_path) as File
+      closed.dispose()
+      h.assert_false(closed.valid())
+      h.assert_is[FileErrNo](FileOK, closed.errno())
+      h.assert_eq[USize](0, closed.position())
+      h.assert_is[FileErrNo](FileOK, closed.errno())
+      h.assert_eq[USize](0, closed.size())
+      h.assert_is[FileErrNo](FileOK, closed.errno())
+    else
+      h.fail("Unhandled error in File.position-and-size")
+    then
+      h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestFilePositionAndSizeError is UnitTest
+  fun name(): String => "files/File.position-and-size-error"
+
+  fun apply(h: TestHelper) =>
+    ifdef posix then
+      let caps = recover val FileCaps .> set(FileRead) .> set(FileSeek) end
+      let path = FilePath(FileAuth(h.env.root), ".", caps)
+      var fds: (I32, I32) = (-1, -1)
+      if not h.assert_eq[I32](0, @pipe(addressof fds)) then return end
+      try
+        with file = File._descriptor(fds._1, path)? do
+          h.assert_is[FileErrNo](FileOK, file.errno())
+          h.assert_eq[USize](0, file.position())
+          h.assert_is[FileErrNo](FileError, file.errno())
+
+          file.clear_errno()
+          h.assert_eq[USize](0, file.size())
+          h.assert_is[FileErrNo](FileError, file.errno())
+        end
+      else
+        h.fail("couldn't create File from pipe read descriptor")
+      then
+        @close(fds._2)
+      end
     end
 
 class \nodoc\ iso _TestFileReadError is UnitTest
