@@ -400,6 +400,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix false "all fields must be defined" errors for early returns from constructors ([PR #8112](https://github.com/ponylang/ponyc/pull/8112))
 - Fix ProcessMonitor dropping stdout reads shorter than expect ([PR #8113](https://github.com/ponylang/ponyc/pull/8113))
 - Fix File.read(0) and File.read_string(0) setting FileEOF ([PR #8118](https://github.com/ponylang/ponyc/pull/8118))
+- Fix Directory.open not raising an error when opening fails ([PR #8119](https://github.com/ponylang/ponyc/pull/8119))
 
 ### Added
 
