@@ -398,6 +398,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix File.read and File.read_string returning uninitialized memory on read error ([PR #8097](https://github.com/ponylang/ponyc/pull/8097))
 - Fix false "all fields must be defined" errors for early returns from constructors ([PR #8112](https://github.com/ponylang/ponyc/pull/8112))
 - Fix ProcessMonitor dropping stdout reads shorter than expect ([PR #8113](https://github.com/ponylang/ponyc/pull/8113))
+- Fix File.read(0) and File.read_string(0) setting FileEOF ([PR #8118](https://github.com/ponylang/ponyc/pull/8118))
 
 ### Added
 
