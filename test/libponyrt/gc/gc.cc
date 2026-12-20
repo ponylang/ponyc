@@ -1,4 +1,5 @@
 #include <platform.h>
+#include <ponyassert.h>
 
 #include <actor/actor.h>
 #include <gc/embedflags.h>
