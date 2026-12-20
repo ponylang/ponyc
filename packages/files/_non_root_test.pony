@@ -49,7 +49,9 @@ actor \nodoc\ Main is TestList
     test(_TestFileQueueResumeAfterPartialWrite)
     test(_TestFileQueueKeepsBufferAlive)
     test(_TestFileQueuev)
+    test(_TestFileReadLen)
     test(_TestFileReadMore)
+    test(_TestFileReadNotOpen)
     test(_TestFileRemoveReadOnly)
     test(_TestFileWrite)
     test(_TestFileWritev)
@@ -99,6 +101,11 @@ actor \nodoc\ Main is TestList
       test(_TestRemoveDoesNotFollowSymlinkInTree)
       test(_TestRemoveSymlinkToDirectory)
       test(_TestSymlink)
+    end
+
+    ifdef posix then
+      test(_TestFileLinesReadError)
+      test(_TestFileReadError)
     end
 
 primitive \nodoc\ _FileHelper
@@ -1374,11 +1381,156 @@ class \nodoc\ iso _TestFileNotInherited is UnitTest
 primitive \nodoc\ _FGETFD
   fun apply(): I32 => 1
 
+primitive \nodoc\ _FSETFL
+  fun apply(): I32 => 4
+
+primitive \nodoc\ _OWRONLY
+  fun apply(): I32 => 1
+
 primitive \nodoc\ _FDCLOEXEC
   fun apply(): I32 => 1
 
 primitive \nodoc\ _HANDLEFLAGINHERIT
   fun apply(): U32 => 1
+
+class \nodoc\ iso _TestFileReadLen is UnitTest
+  fun name(): String => "files/File._read_len"
+
+  fun apply(h: TestHelper) =>
+    let no_caps = recover val FileCaps end
+    let file = File(FilePath(FileAuth(h.env.root), ".", no_caps))
+    let limit: USize =
+      ifdef windows or osx then
+        I32.max_value().usize()
+      else
+        ISize.max_value().usize()
+      end
+    h.assert_eq[USize](0, file._read_len(0))
+    h.assert_eq[USize](10, file._read_len(10))
+    h.assert_eq[USize](limit - 1, file._read_len(limit - 1))
+    h.assert_eq[USize](limit, file._read_len(limit))
+    h.assert_eq[USize](limit, file._read_len(limit + 1))
+    h.assert_eq[USize](limit, file._read_len(USize.max_value()))
+    let above_i32 = I32.max_value().usize() + 1
+    if limit >= above_i32 then
+      h.assert_eq[USize](above_i32, file._read_len(above_i32))
+    end
+
+class \nodoc\ iso _TestFileReadNotOpen is UnitTest
+  fun name(): String => "files/File.read-not-open"
+
+  fun apply(h: TestHelper) ? =>
+    let no_caps = recover val FileCaps end
+    let unopened = File(FilePath(FileAuth(h.env.root), ".", no_caps))
+    h.assert_false(unopened.valid())
+    h.assert_is[FileErrNo](FileError, unopened.errno())
+    h.assert_eq[USize](0, unopened.read(10).size())
+    h.assert_is[FileErrNo](FileError, unopened.errno())
+    h.assert_eq[String]("", unopened.read_string(10))
+    h.assert_is[FileErrNo](FileError, unopened.errno())
+
+    let tmp =
+      FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestFileReadNotOpen.")?
+    try
+      let path = tmp.join("data")?
+      let file = CreateFile(path) as File
+      file.dispose()
+      h.assert_false(file.valid())
+      h.assert_is[FileErrNo](FileOK, file.errno())
+      h.assert_eq[USize](0, file.read(10).size())
+      h.assert_is[FileErrNo](FileOK, file.errno())
+      h.assert_eq[String]("", file.read_string(10))
+      h.assert_is[FileErrNo](FileOK, file.errno())
+    else
+      h.fail("Unhandled error in File.read-not-open")
+    then
+      h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestFileReadError is UnitTest
+  fun name(): String => "files/File.read-error"
+
+  fun apply(h: TestHelper) =>
+    ifdef posix then
+      let caps = recover val FileCaps .> set(FileRead) end
+      let path = FilePath(FileAuth(h.env.root), ".", caps)
+      var fds: (I32, I32) = (-1, -1)
+      if not h.assert_eq[I32](0, @pipe(addressof fds)) then return end
+      try
+        if @fcntl(fds._1.u32(), _FSETFL(), @ponyint_o_nonblock()) < 0 then
+          @close(fds._1)
+          h.fail("fcntl(F_SETFL, O_NONBLOCK) failed")
+          return
+        end
+        let file = File._descriptor(fds._1, path)?
+        try
+          let bytes = file.read(10)
+          h.assert_eq[USize](0, bytes.size())
+          h.assert_is[FileErrNo](FileError, file.errno())
+
+          file.clear_errno()
+          let str = file.read_string(10)
+          h.assert_eq[USize](0, str.size())
+          h.assert_eq[String]("", consume str)
+          h.assert_is[FileErrNo](FileError, file.errno())
+        then
+          file.dispose()
+        end
+      else
+        h.fail("couldn't create File from pipe read descriptor")
+      then
+        @close(fds._2)
+      end
+    end
+
+class \nodoc\ iso _TestFileLinesReadError is UnitTest
+  fun name(): String => "files/FileLines.read-error"
+
+  fun apply(h: TestHelper) =>
+    ifdef posix then
+      try
+        let tmp =
+          FilePath.mkdtemp(
+            FileAuth(h.env.root),
+            "tmp.TestFileLinesReadError.")?
+        try
+          let data_path = tmp.join("data")?
+          with writer = CreateFile(data_path) as File do
+            h.assert_true(writer.write("line1\n"))
+          end
+
+          let caps = recover val FileCaps .> set(FileRead) .> set(FileSeek) end
+          let read_path = FilePath.from(tmp, "data", caps)?
+          let fd =
+            @open(read_path.path.cstring(), _OWRONLY() or @ponyint_o_cloexec())
+          if not h.assert_true(fd >= 0, "open(O_WRONLY) failed") then
+            return
+          end
+
+          let file = File._descriptor(fd, read_path)?
+          try
+            h.assert_is[FileErrNo](FileOK, file.errno())
+            let lines = FileLines(file)
+            var count: USize = 0
+            for _ in lines do
+              count = count + 1
+              break
+            end
+            h.assert_eq[USize](0, count)
+            h.assert_false(lines.has_next())
+            h.assert_is[FileErrNo](FileBadFileNumber, file.errno())
+          then
+            file.dispose()
+          end
+        else
+          h.fail("Unhandled error in FileLines.read-error")
+        then
+          h.assert_true(tmp.remove())
+        end
+      else
+        h.fail("couldn't create temp directory")
+      end
+    end
 
 class \nodoc\ iso _TestFileOpenError is UnitTest
   fun name(): String => "files/File.open-error"

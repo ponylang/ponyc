@@ -289,25 +289,20 @@ class File
 
   fun ref read(len: USize): Array[U8] iso^ =>
     """
-    Returns up to len bytes.
+    Returns up to len bytes. Returns an empty array without changing `errno()`
+    if the file is not open, or returns an empty array and sets `errno()` on
+    end of file or error.
     """
     if _fd != -1 then
-      let result = recover Array[U8] .> undefined(len) end
-
-      let r: ISize =
-        ifdef windows then
-          @_read(_fd, result.cpointer(), len.i32()).isize()
-        else
-          @read(_fd, result.cpointer(), len).isize()
-        end
-
-      match r
-      | 0  => _errno = FileEOF
-      | -1 => _errno = _get_error()
+      let read_len = _read_len(len)
+      let result = recover Array[U8] .> undefined(read_len) end
+      let n = _read_into(result.cpointer(), read_len)
+      if n > 0 then
+        result.truncate(n)
+        consume result
+      else
+        recover Array[U8] end
       end
-
-      result.truncate(r.usize())
-      result
     else
       recover Array[U8] end
     end
@@ -315,27 +310,55 @@ class File
   fun ref read_string(len: USize): String iso^ =>
     """
     Returns up to len bytes. The resulting string may have internal null
-    characters.
+    characters. Returns an empty string without changing `errno()` if the file
+    is not open, or returns an empty string and sets `errno()` on end of file
+    or error.
     """
     if _fd != -1 then
-      let result = recover String(len) end
-
-      let r: ISize =
-        ifdef windows then
-          @_read(_fd, result.cpointer(), len.i32()).isize()
-        else
-          @read(_fd, result.cpointer(), len).isize()
-        end
-
-      match r
-      | 0  => _errno = FileEOF
-      | -1 => _errno = _get_error()
+      let read_len = _read_len(len)
+      let result = recover String(read_len) end
+      let n = _read_into(result.cpointer(), read_len)
+      if n > 0 then
+        result.truncate(n)
+        consume result
+      else
+        recover String end
       end
-
-      result.truncate(r.usize())
-      result
     else
       recover String end
+    end
+
+  fun _read_len(len: USize): USize =>
+    """
+    Clamp a requested read size to what the platform read call accepts.
+    """
+    ifdef windows or osx then
+      len.min(I32.max_value().usize())
+    else
+      len.min(ISize.max_value().usize())
+    end
+
+  fun ref _read_into(buf: Pointer[U8] tag, len: USize): USize =>
+    """
+    Read up to `len` bytes into `buf`, updating `_errno` on EOF or error,
+    and return the number of bytes read. Requires an open file and
+    `len <= _read_len(len)`.
+    """
+    let r: ISize =
+      ifdef windows then
+        @_read(_fd, buf, len.i32()).isize()
+      else
+        @read(_fd, buf, len)
+      end
+
+    if r < 0 then
+      _errno = _get_error()
+      0
+    elseif r == 0 then
+      _errno = FileEOF
+      0
+    else
+      r.usize().min(len)
     end
 
   fun ref print(data: ByteSeq box): Bool =>
