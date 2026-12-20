@@ -4690,10 +4690,11 @@ TEST_F(LambdaTest, ObjectLiteralInitCannotReassignEarlierLetField)
     "    end";
 
   const char* errs[] = {
-    "can't assign to a let or embed definition more than once",
+    "can't assign to let field 'a' more than once",
     "left side must be something that can be assigned to",
     NULL};
   DO(test_errors_at(src, errs, 5, 20));
+  DO(test_first_info_at("'a' may already be assigned here", 4, 11));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitCannotConsumeEarlierLetField)
@@ -8379,7 +8380,7 @@ TEST_F(LambdaTest, EarlierEmbedFieldReassignRejected)
     "    end";
 
   const char* reassign_errs[] = {
-    "can't assign to a let or embed definition more than once",
+    "can't assign to embed field 'a' more than once",
     "left side must be something that can be assigned to",
     NULL};
   DO(test_expected_errors(reassign_src, "refer", reassign_errs));
@@ -10904,7 +10905,7 @@ TEST_F(LambdaTest, ActorObjectLiteralDeclaredConstructorAssignsLetFieldTwice)
     "    end";
 
   const char* errs[] = {
-    "can't assign to a let or embed definition more than once",
+    "can't assign to let field 'n' more than once",
     NULL};
   DO(test_expected_errors(src, "verify", errs));
 }

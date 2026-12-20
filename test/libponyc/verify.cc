@@ -13540,7 +13540,7 @@ TEST_F(VerifyTest, LetFieldAssignedInTopLevelLoopCondition)
     "  new create(b: Bool) =>\n"
     "    while (f = 0; b) do None end";
 
-  TEST_ERRORS_1(src, "can't assign to a let field in a loop");
+  TEST_ERRORS_1(src, "can't assign to let field 'f' in a loop");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInTopLevelLoopElse)
@@ -13565,7 +13565,7 @@ TEST_F(VerifyTest, EmbedFieldAssignedInTopLevelLoopCondition)
     "  new create(b: Bool) =>\n"
     "    while (e = E; b) do None end";
 
-  TEST_ERRORS_1(src, "can't assign to an embed field in a loop");
+  TEST_ERRORS_1(src, "can't assign to embed field 'e' in a loop");
 }
 
 TEST_F(VerifyTest, BreakInWhileConditionLeavesFieldUndefined)
@@ -13587,9 +13587,7 @@ TEST_F(VerifyTest, LetFieldAssignedInTopLevelRepeatCondition)
     "  new create(b: Bool) =>\n"
     "    repeat None until (f = 0; b) end";
 
-  // Every path out of this loop runs the condition, so the field is defined
-  // after the loop.
-  TEST_ERRORS_1(src, "can't assign to a let field in a loop");
+  TEST_ERRORS_1(src, "can't assign to let field 'f' in a loop");
 }
 
 TEST_F(VerifyTest, LoneSpecializationWithoutDefault)
@@ -23170,7 +23168,7 @@ TEST_F(VerifyTest, LetFieldAssignedOnSomePathsThenAgainRejected)
     "    f = 2";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, EmbedFieldAssignedOnSomePathsThenAgainRejected)
@@ -23185,7 +23183,7 @@ TEST_F(VerifyTest, EmbedFieldAssignedOnSomePathsThenAgainRejected)
     "    e = E";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to embed field 'e' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedOnSomePathsThenAgainThroughThisRejected)
@@ -23198,7 +23196,7 @@ TEST_F(VerifyTest, LetFieldAssignedOnSomePathsThenAgainThroughThisRejected)
     "    this.f = 2";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInTryBodyThenElseRejected)
@@ -23220,8 +23218,8 @@ TEST_F(VerifyTest, LetFieldAssignedInTryBodyThenElseRejected)
     "    end";
 
   TEST_ERRORS_2(src,
-    "can't assign to a let or embed definition more than once",
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once",
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedBeforeReturnThroughThenRejected)
@@ -23243,7 +23241,7 @@ TEST_F(VerifyTest, LetFieldAssignedBeforeReturnThroughThenRejected)
     "    end";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldReassignInThenReportedOnce)
@@ -23268,7 +23266,7 @@ TEST_F(VerifyTest, LetFieldReassignInThenReportedOnce)
     "    end";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInWithBodyThenAfterRejected)
@@ -23287,7 +23285,7 @@ TEST_F(VerifyTest, LetFieldAssignedInWithBodyThenAfterRejected)
     "    f = 2";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInWhileElseThenAfterRejected)
@@ -23300,7 +23298,7 @@ TEST_F(VerifyTest, LetFieldAssignedInWhileElseThenAfterRejected)
     "    f = 2";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInMatchGuardThenElseRejected)
@@ -23316,7 +23314,7 @@ TEST_F(VerifyTest, LetFieldAssignedInMatchGuardThenElseRejected)
     "    end";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInValuePatternsRejected)
@@ -23332,7 +23330,7 @@ TEST_F(VerifyTest, LetFieldAssignedInValuePatternsRejected)
     "    end";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest,
@@ -23348,7 +23346,7 @@ TEST_F(VerifyTest,
     "    end";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInLambdaCaptureAfterBranchRejected)
@@ -23361,7 +23359,7 @@ TEST_F(VerifyTest, LetFieldAssignedInLambdaCaptureAfterBranchRejected)
     "    let l = {()(x: U8 = (f = 2; 3)) => x}";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest,
@@ -23376,7 +23374,7 @@ TEST_F(VerifyTest,
     "  new create() => a = 3";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'a' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInOwnRightSideRejected)
@@ -23388,7 +23386,7 @@ TEST_F(VerifyTest, LetFieldAssignedInOwnRightSideRejected)
     "    f = (if c then f = 1 end; 2)";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInNestedLoopElsesThenAfterRejected)
@@ -23403,7 +23401,7 @@ TEST_F(VerifyTest, LetFieldAssignedInNestedLoopElsesThenAfterRejected)
     "    f = 2";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInRepeatElseAfterBreakThenAfterRejected)
@@ -23418,7 +23416,7 @@ TEST_F(VerifyTest, LetFieldAssignedInRepeatElseAfterBreakThenAfterRejected)
     "    f = 2";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInLoopElseInThenThenAfterRejected)
@@ -23437,7 +23435,7 @@ TEST_F(VerifyTest, LetFieldAssignedInLoopElseInThenThenAfterRejected)
     "    f = 2";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedUnderCorrelatedConditionsRejected)
@@ -23453,7 +23451,7 @@ TEST_F(VerifyTest, LetFieldAssignedUnderCorrelatedConditionsRejected)
     "    if not c then f = 2 else error end";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInClauseThatNeverRunsRejected)
@@ -23468,13 +23466,13 @@ TEST_F(VerifyTest, LetFieldAssignedInClauseThatNeverRunsRejected)
     "    repeat None until d else f = 2 end";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
-TEST_F(VerifyTest, LetFieldAssignmentsInLoopLeftToLoopRule)
+TEST_F(VerifyTest, LetFieldAssignmentsInLoopBodyEachRejected)
 {
-  // verify's loop rule reports both assignments in the loop; the single-
-  // assignment check reports nothing inside a loop part.
+  // Every assignment in the loop is an error, whatever the path. The else
+  // clause isn't a loop part, and nothing assigned f before it.
   const char* src =
     "class C\n"
     "  let f: U8\n"
@@ -23487,14 +23485,12 @@ TEST_F(VerifyTest, LetFieldAssignmentsInLoopLeftToLoopRule)
     "    end";
 
   TEST_ERRORS_2(src,
-    "can't assign to a let field in a loop",
-    "can't assign to a let field in a loop");
+    "can't assign to let field 'f' in a loop",
+    "can't assign to let field 'f' in a loop");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInLoopThenAfterGetsBothErrors)
 {
-  // The single-assignment check reports the assignment after the loop; verify's
-  // loop rule reports the one inside it.
   const char* src =
     "class C\n"
     "  let f: U8\n"
@@ -23503,8 +23499,8 @@ TEST_F(VerifyTest, LetFieldAssignedInLoopThenAfterGetsBothErrors)
     "    f = 2";
 
   TEST_ERRORS_2(src,
-    "can't assign to a let or embed definition more than once",
-    "can't assign to a let field in a loop");
+    "can't assign to let field 'f' in a loop",
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, VarFieldAssignmentInConstructorThenClauseErrorReportedOnce)
@@ -23687,7 +23683,7 @@ TEST_F(VerifyTest, LetFieldAssignedInTupleAfterBranchRejected)
     "    (f, g) = (1, 2)";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, VarFieldAssignedOnSomePathsThenAgainAllowed)
@@ -23711,7 +23707,7 @@ TEST_F(VerifyTest, LetFieldAssignedInMethodRejected)
     "    f = 1";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedThroughThisInMethodRejected)
@@ -23723,7 +23719,7 @@ TEST_F(VerifyTest, LetFieldAssignedThroughThisInMethodRejected)
     "    this.f = 1";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, EmbedFieldAssignedInMethodRejected)
@@ -23737,7 +23733,7 @@ TEST_F(VerifyTest, EmbedFieldAssignedInMethodRejected)
     "    e = Item";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to embed field 'e' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInBehaviourRejected)
@@ -23749,7 +23745,7 @@ TEST_F(VerifyTest, LetFieldAssignedInBehaviourRejected)
     "    f = 1";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInObjectLiteralMethodRejected)
@@ -23763,7 +23759,7 @@ TEST_F(VerifyTest, LetFieldAssignedInObjectLiteralMethodRejected)
     "    end";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'g' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInBranchOfMethodRejected)
@@ -23775,7 +23771,7 @@ TEST_F(VerifyTest, LetFieldAssignedInBranchOfMethodRejected)
     "    if c then f = 1 end";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, VarFieldAssignedInMethodAllowed)
@@ -23809,11 +23805,13 @@ TEST_F(VerifyTest, LetFieldWithInitialiserAssignedInConstructorRejected)
     "    f = 1";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInLoopBodyInMethodRejected)
 {
+  // Outside a constructor the field is already assigned, so the error is the
+  // same whether or not the assignment is in a loop.
   const char* src =
     "class C\n"
     "  let f: U32 = 0\n"
@@ -23821,7 +23819,7 @@ TEST_F(VerifyTest, LetFieldAssignedInLoopBodyInMethodRejected)
     "    while c do f = 1 end";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let field in a loop");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, EmbedFieldAssignedInLoopBodyInMethodRejected)
@@ -23835,7 +23833,7 @@ TEST_F(VerifyTest, EmbedFieldAssignedInLoopBodyInMethodRejected)
     "    while c do e = Item end";
 
   TEST_ERRORS_1(src,
-    "can't assign to an embed field in a loop");
+    "can't assign to embed field 'e' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInLoopConditionInMethodRejected)
@@ -23847,7 +23845,7 @@ TEST_F(VerifyTest, LetFieldAssignedInLoopConditionInMethodRejected)
     "    while (f = 1; c) do None end";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let field in a loop");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInLoopBodyInBehaviourRejected)
@@ -23859,7 +23857,7 @@ TEST_F(VerifyTest, LetFieldAssignedInLoopBodyInBehaviourRejected)
     "    while c do f = 1 end";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let field in a loop");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInLoopAndAfterItInMethodRejected)
@@ -23872,8 +23870,8 @@ TEST_F(VerifyTest, LetFieldAssignedInLoopAndAfterItInMethodRejected)
     "    f = 2";
 
   TEST_ERRORS_2(src,
-    "can't assign to a let or embed definition more than once",
-    "can't assign to a let field in a loop");
+    "can't assign to let field 'f' outside a constructor",
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedAfterLoopInMethodRejected)
@@ -23886,12 +23884,11 @@ TEST_F(VerifyTest, LetFieldAssignedAfterLoopInMethodRejected)
     "    f = 1";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInWhileElseInMethodRejected)
 {
-  // The else clause of a loop is not a loop part.
   const char* src =
     "class C\n"
     "  let f: U32 = 0\n"
@@ -23899,7 +23896,7 @@ TEST_F(VerifyTest, LetFieldAssignedInWhileElseInMethodRejected)
     "    while c do None else f = 1 end";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInRepeatElseInMethodRejected)
@@ -23911,7 +23908,7 @@ TEST_F(VerifyTest, LetFieldAssignedInRepeatElseInMethodRejected)
     "    repeat None until c else f = 1 end";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInTupleInMethodRejected)
@@ -23923,7 +23920,7 @@ TEST_F(VerifyTest, LetFieldAssignedInTupleInMethodRejected)
     "    (f, let v: U32) = (1, 2)";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedThroughThisInTupleInMethodRejected)
@@ -23935,7 +23932,7 @@ TEST_F(VerifyTest, LetFieldAssignedThroughThisInTupleInMethodRejected)
     "    (this.f, let v: U32) = (1, 2)";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, EmbedFieldAssignedThroughThisInMethodRejected)
@@ -23949,7 +23946,7 @@ TEST_F(VerifyTest, EmbedFieldAssignedThroughThisInMethodRejected)
     "    this.e = Item";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to embed field 'e' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInActorMethodRejected)
@@ -23961,7 +23958,7 @@ TEST_F(VerifyTest, LetFieldAssignedInActorMethodRejected)
     "    f = 1";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInStructMethodRejected)
@@ -23973,7 +23970,7 @@ TEST_F(VerifyTest, LetFieldAssignedInStructMethodRejected)
     "    f = 1";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInGenericClassMethodRejected)
@@ -23985,7 +23982,7 @@ TEST_F(VerifyTest, LetFieldAssignedInGenericClassMethodRejected)
     "    f = 1";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, EmbedFieldWithInitialiserAssignedInConstructorRejected)
@@ -23999,7 +23996,7 @@ TEST_F(VerifyTest, EmbedFieldWithInitialiserAssignedInConstructorRejected)
     "    e = Item";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to embed field 'e' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedTwiceInOneTupleInConstructorRejected)
@@ -24011,7 +24008,7 @@ TEST_F(VerifyTest, LetFieldAssignedTwiceInOneTupleInConstructorRejected)
     "    (f, f) = (1, 2)";
 
   TEST_ERRORS_1(src,
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest,
@@ -24068,8 +24065,8 @@ TEST_F(VerifyTest, LetFieldAssignedTwiceInMethodRejected)
     "    f = 2";
 
   TEST_ERRORS_2(src,
-    "can't assign to a let or embed definition more than once",
-    "can't assign to a let or embed definition more than once");
+    "can't assign to let field 'f' outside a constructor",
+    "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInRepeatBodyInMethodRejected)
@@ -24080,7 +24077,7 @@ TEST_F(VerifyTest, LetFieldAssignedInRepeatBodyInMethodRejected)
     "  fun ref g(c: Bool) =>\n"
     "    repeat f = 1 until c end";
 
-  TEST_ERRORS_1(src, "can't assign to a let field in a loop");
+  TEST_ERRORS_1(src, "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInRepeatConditionInMethodRejected)
@@ -24091,7 +24088,7 @@ TEST_F(VerifyTest, LetFieldAssignedInRepeatConditionInMethodRejected)
     "  fun ref g(c: Bool) =>\n"
     "    repeat None until (f = 1; c) end";
 
-  TEST_ERRORS_1(src, "can't assign to a let field in a loop");
+  TEST_ERRORS_1(src, "can't assign to let field 'f' outside a constructor");
 }
 
 TEST_F(VerifyTest, LetFieldWithInitialiserAssignedInLoopInConstructorRejected)
@@ -24102,7 +24099,397 @@ TEST_F(VerifyTest, LetFieldWithInitialiserAssignedInLoopInConstructorRejected)
     "  new create(c: Bool) =>\n"
     "    while c do f = 1 end";
 
-  TEST_ERRORS_1(src, "can't assign to a let field in a loop");
+  TEST_ERRORS_1(src, "can't assign to let field 'f' in a loop");
+}
+
+TEST_F(VerifyTest,
+  LetFieldAssignedTwiceInConstructorPointsAtEarlierAssignment)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then f = 1 end\n"
+    "    f = 2";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "can't assign to let field 'f' more than once",
+    "'f' may already be assigned here"));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+  ASSERT_NE((void*)NULL, e->frame);
+  EXPECT_EQ((size_t)4, e->frame->line);
+  EXPECT_EQ((size_t)15, e->frame->pos);
+}
+
+TEST_F(VerifyTest,
+  LetFieldWithInitialiserAssignedInConstructorPointsAtFieldDeclaration)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  new create() =>\n"
+    "    f = 1";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "can't assign to let field 'f' more than once",
+    "'f' may already be assigned here"));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  ASSERT_NE((void*)NULL, e->frame);
+  EXPECT_EQ((size_t)2, e->frame->line);
+  EXPECT_EQ((size_t)7, e->frame->pos);
+}
+
+TEST_F(VerifyTest, EmbedFieldAssignedTwiceInConstructorRejected)
+{
+  const char* src =
+    "class Item\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  embed e: Item\n"
+    "  new create() =>\n"
+    "    e = Item\n"
+    "    e = Item";
+
+  TEST_ERRORS_1(src, "can't assign to embed field 'e' more than once");
+}
+
+TEST_F(VerifyTest,
+  LetFieldAssignedBeforeLoopAndInLoopInConstructorReportedOnce)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    f = 1\n"
+    "    while c do f = 2 end";
+
+  TEST_ERRORS_1(src, "can't assign to let field 'f' in a loop");
+}
+
+TEST_F(VerifyTest,
+  OtherObjectLetFieldAssignedInConstructorGetsReassignError)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  new create(other: C ref) =>\n"
+    "    other.f = 1";
+
+  TEST_ERRORS_1(src, "can't reassign to a let field");
+}
+
+TEST_F(VerifyTest,
+  LetFieldAssignedInLoopAfterTryThatAlwaysReturnsInMethodAllowed)
+{
+  // TODO(#8060): expect "unreachable code" here. The try body returns on every
+  // path and has no error point, so the loop can't run.
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  fun ref g(c: Bool) =>\n"
+    "    try return then None end\n"
+    "    while c do f = 1 end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInOuterLoopBodyAfterInnerLoopRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    while c do\n"
+    "      while d do None end\n"
+    "      f = 1\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't assign to let field 'f' in a loop");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInInnerLoopElseInOuterLoopBodyRejected)
+{
+  // The inner else clause is not part of the inner loop, but it is part of
+  // the outer loop body. After the loop error, the compiler doesn't check that
+  // f is assigned when the constructor ends.
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    while c do\n"
+    "      while d do None else f = 1 end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't assign to let field 'f' in a loop");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInRepeatBodyInConstructorRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    repeat f = 1 until c end";
+
+  TEST_ERRORS_1(src, "can't assign to let field 'f' in a loop");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInForBodyInConstructorRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(a: Array[U32] box) =>\n"
+    "    for x in a.values() do f = x end\n"
+    "    f = 0";
+
+  TEST_ERRORS_2(src, "can't assign to let field 'f' in a loop",
+    "can't assign to let field 'f' more than once");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInLoopInLoopConditionRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool, d: Bool) ? =>\n"
+    "    while (while c do None else f = 1 end; d) do None end\n"
+    "    error";
+
+  TEST_ERRORS_1(src, "can't assign to let field 'f' in a loop");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInDeadRepeatConditionRejected)
+{
+  // The condition can't run, but it is still a loop part.
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    f = 0\n"
+    "    repeat return until (f = 1; c) end";
+
+  TEST_ERRORS_1(src, "can't assign to let field 'f' in a loop");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInRepeatConditionReachedByContinueRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    repeat continue until (f = 1; c) end";
+
+  TEST_ERRORS_1(src, "can't assign to let field 'f' in a loop");
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInThenClauseOfTryAroundLoopAllowed)
+{
+  // The then clause runs once, after the loop, even when an error leaves the
+  // loop.
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    try while c do error end else None then f = 1 end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInLoopAfterTryThatAlwaysContinuesAllowed)
+{
+  // TODO(#8060): expect "unreachable code" here. The try body continues on
+  // every path and has no error point, so the assignment can't run.
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    f = 0\n"
+    "    while c do\n"
+    "      try continue then None end\n"
+    "      f = 1\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest,
+  LetFieldAssignedInLoopAfterTryThatAlwaysReturnsInConstructorAllowed)
+{
+  // TODO(#8060): expect "unreachable code" here. The try body returns on every
+  // path and has no error point, so the loop can't run.
+  const char* src =
+    "class C\n"
+    "  let f: U32 = 0\n"
+    "  new create(c: Bool) =>\n"
+    "    try return then None end\n"
+    "    while c do f = 1 end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedTwiceThroughThisPointsAtFieldName)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then this.f = 1 end\n"
+    "    this.f = 2";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "can't assign to let field 'f' more than once",
+    "'f' may already be assigned here"));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+  EXPECT_EQ((size_t)10, e->pos);
+  ASSERT_NE((void*)NULL, e->frame);
+  EXPECT_EQ((size_t)4, e->frame->line);
+  EXPECT_EQ((size_t)20, e->frame->pos);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedThreeTimesPointsAtFirstAssignment)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create() =>\n"
+    "    f = 1\n"
+    "    f = 2\n"
+    "    f = 3";
+
+  const char* errs[] = {
+    "can't assign to let field 'f' more than once",
+    "can't assign to let field 'f' more than once",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  ASSERT_NE((void*)NULL, e->next);
+  ASSERT_NE((void*)NULL, e->next->frame);
+  EXPECT_EQ((size_t)4, e->next->frame->line);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedAfterWithPointsAtAssignmentOnReachingPath)
+{
+  // Only the error reaches f = 3, and it passes f = 1, not f = 2. The walk of
+  // the dispose clause made for the normal end of the with block is reused for
+  // the error.
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      with d = D do\n"
+    "        if c then\n"
+    "          f = 1\n"
+    "          error\n"
+    "        end\n"
+    "        f = 2\n"
+    "      end\n"
+    "      return\n"
+    "    end\n"
+    "    f = 3";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "can't assign to let field 'f' more than once",
+    "'f' may already be assigned here"));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  ASSERT_NE((void*)NULL, e->frame);
+  EXPECT_EQ((size_t)10, e->frame->line);
+}
+
+TEST_F(VerifyTest,
+  LetFieldAssignedAfterNestedTryPointsAtAssignmentOnReachingPath)
+{
+  // Only the inner else clause's error reaches f = 3, and it passes f = 2. The
+  // walk of the then clause made for the normal exit is reused for the error,
+  // so the then clause must not be a no-op.
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      try\n"
+    "        if c then error end\n"
+    "        f = 1\n"
+    "      else\n"
+    "        f = 2\n"
+    "        error\n"
+    "      then\n"
+    "        let z = c\n"
+    "      end\n"
+    "    else\n"
+    "      f = 3\n"
+    "    end";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "can't assign to let field 'f' more than once",
+    "'f' may already be assigned here"));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  ASSERT_NE((void*)NULL, e->frame);
+  EXPECT_EQ((size_t)9, e->frame->line);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInThenClauseAndAfterPointsAtThenClause)
+{
+  // Both inner exits are errors that run the then clause, and the walk made for
+  // the first is reused for the second. The then clause assigns f itself, so
+  // the reused walk keeps its own assignment.
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      try\n"
+    "        if c then error end\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        f = 1\n"
+    "      end\n"
+    "    else\n"
+    "      f = 2\n"
+    "    end";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "can't assign to let field 'f' more than once",
+    "'f' may already be assigned here"));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  ASSERT_NE((void*)NULL, e->frame);
+  EXPECT_EQ((size_t)10, e->frame->line);
+}
+
+TEST_F(VerifyTest, LetFieldAssignedInThenClauseInLoopBodyRejected)
+{
+  // The then clause runs only once, through the break, but it is in the loop
+  // body.
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    while c do\n"
+    "      try break then f = 1 end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't assign to let field 'f' in a loop");
 }
 
 TEST_F(VerifyTest, LetFieldOfLocalNotCheckedForSingleAssignment)
