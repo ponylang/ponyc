@@ -6,8 +6,8 @@ use "random"
 use "time"
 
 use @getuid[U32]() if not windows
+use @mkfifo[I32](path: Pointer[U8] tag, mode: U32) if not windows
 use @pipe[I32](fds: Pointer[(I32, I32)]) if not windows
-use @fcntl[I32](fd: U32, cmd: I32, ...) if posix
 use @GetHandleInformation[Bool](handle: USize, flags: Pointer[U32])
   if windows
 
@@ -18,8 +18,10 @@ actor \nodoc\ Main is TestList
 
   fun tag tests(test: PonyTest) =>
     // Tests below function across all systems and are listed alphabetically
+    test(_TestDirectoryCreateFileErrors)
     test(_TestDirectoryFileOpen)
     test(_TestDirectoryOpen)
+    test(_TestDirectoryOpenFileErrors)
     test(_TestDirectoryOpenRelative)
     test(_TestDirectoryRelPath)
     test(_TestDirectoryRelativeAtCrossPlatform)
@@ -92,6 +94,8 @@ actor \nodoc\ Main is TestList
 
     // Tests below exclude windows and are listed alphabetically
     ifdef not windows then
+      test(_TestDirectoryOpenCreateFilePermissionDenied)
+      test(_TestDirectoryOpenFileUnixSpecials)
       test(_TestDirectoryOpenPermissionDenied)
       test(_TestDirectoryRemoveNested)
       test(_TestDirectoryRemoveSelf)
@@ -590,17 +594,10 @@ class \nodoc\ iso _TestDirectoryRelativeAtCrossPlatform is UnitTest
         h.assert_true(dir.infoat("")?.directory)
         h.assert_true(dir.mkdir(""))
         for self_target in [""; "."; tmp.path; "sub/.."].values() do
-          ifdef linux or bsd then
-            h.assert_error(
-              {() ? => dir.open_file(self_target)?.dispose() },
-              "Directory.open_file must not open the directory itself: " +
-                self_target)
-          else
-            let ef: File = dir.open_file(self_target)?
-            with f = ef do
-              h.assert_false(f.valid())
-            end
-          end
+          h.assert_error(
+            {() ? => dir.open_file(self_target)?.dispose() },
+            "Directory.open_file must not open the directory itself: " +
+              self_target)
         end
 
         h.assert_true(dir.mkdir(Path.join(tmp.path, "abs_sub/nested")))
@@ -824,16 +821,9 @@ class \nodoc\ iso _TestDirectorySymlinkDotDotDoesNotEscape is UnitTest
               {() ? => dir.infoat("a/link/../canary")? },
               "infoat should not follow symlink before .. outside directory")
 
-            ifdef linux or bsd then
-              h.assert_error(
-                {() ? => dir.open_file("a/link/../canary")?.dispose() },
-                "open_file should not follow symlink before .. outside dir")
-            else
-              let f_iso: File = dir.open_file("a/link/../canary")?
-              with f = f_iso do
-                h.assert_false(f.valid())
-              end
-            end
+            h.assert_error(
+              {() ? => dir.open_file("a/link/../canary")?.dispose() },
+              "open_file should not follow symlink before .. outside dir")
 
             let exec_mode: FileMode ref = FileMode .> private()
             exec_mode.owner_exec = true
@@ -955,6 +945,242 @@ class \nodoc\ iso _TestDirectoryFileOpen is UnitTest
   else
     h.fail("Unhandled error!")
   end
+
+class \nodoc\ iso _TestDirectoryCreateFileErrors is UnitTest
+  fun name(): String => "files/Directory.create-file-errors"
+
+  fun apply(h: TestHelper) ? =>
+    let tmp =
+      FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestDirCreateFileErr.")?
+
+    try
+      let sub = tmp.join("sub")?
+      h.assert_true(sub.mkdir())
+
+      with dir = Directory(tmp)? do
+        let cf: File = dir.create_file("existing.txt")?
+        with f = cf do
+          h.assert_true(f.valid())
+          h.assert_true(f.writeable)
+          f.write("keep")
+        end
+
+        let reopen: File = dir.create_file("existing.txt")?
+        with f = reopen do
+          h.assert_true(f.valid())
+          h.assert_eq[String]("keep", f.read_string(4))
+        end
+
+        for target in [""; "."; tmp.path; "sub"; "missing/file.txt"; ".."]
+          .values()
+        do
+          h.assert_error(
+            {() ? => dir.create_file(target)?.dispose() },
+            "Directory.create_file should error on: \"" + target + "\"")
+        end
+      end
+
+      let missing_caps: Array[(FileCreate | FileWrite | FileLookup, String)] =
+        [ (FileCreate, "FileCreate")
+          (FileWrite, "FileWrite")
+          (FileLookup, "FileLookup") ]
+      for (flag, cap_name) in missing_caps.values() do
+        let caps = recover val FileCaps .> all() .> unset(flag) end
+        let limited_path = FilePath(FileAuth(h.env.root), tmp.path, caps)
+        with limited = Directory(limited_path)? do
+          h.assert_error(
+            {() ? => limited.create_file("denied.txt")?.dispose() },
+            "Directory.create_file should error without " + cap_name)
+        end
+      end
+
+      let disposed = Directory(tmp)?
+      disposed.dispose()
+      h.assert_error(
+        {() ? => disposed.create_file("after-dispose.txt")?.dispose() },
+        "Directory.create_file should error on a disposed Directory")
+    else
+      h.fail("Unhandled error in Directory.create-file-errors")
+    then
+      h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestDirectoryOpenFileErrors is UnitTest
+  fun name(): String => "files/Directory.open-file-errors"
+
+  fun apply(h: TestHelper) ? =>
+    let tmp =
+      FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestDirOpenFileErr.")?
+
+    try
+      let sub = tmp.join("sub")?
+      h.assert_true(sub.mkdir())
+      with f = CreateFile(tmp.join("regular.txt")?) as File do
+        f.write("hello")
+      end
+
+      with dir = Directory(tmp)? do
+        let rf: File = dir.open_file("regular.txt")?
+        with f = rf do
+          h.assert_true(f.valid())
+          h.assert_false(f.writeable)
+          h.assert_eq[String]("hello", f.read_string(5))
+        end
+
+        let targets =
+          [ "does-not-exist"; ""; "."; tmp.path; "sub"
+            "sub/nonexistent/.."; ".." ]
+        for target in targets.values() do
+          h.assert_error(
+            {() ? => dir.open_file(target)?.dispose() },
+            "Directory.open_file should error on: \"" + target + "\"")
+        end
+      end
+
+      let no_lookup = recover val FileCaps .> all() .> unset(FileLookup) end
+      let limited_path = FilePath(FileAuth(h.env.root), tmp.path, no_lookup)
+      with limited = Directory(limited_path)? do
+        h.assert_error(
+          {() ? => limited.open_file("regular.txt")?.dispose() },
+          "Directory.open_file should error without FileLookup")
+      end
+
+      let disposed = Directory(tmp)?
+      disposed.dispose()
+      h.assert_error(
+        {() ? => disposed.open_file("regular.txt")?.dispose() },
+        "Directory.open_file should error on a disposed Directory")
+    else
+      h.fail("Unhandled error in Directory.open-file-errors")
+    then
+      h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestDirectoryOpenFileUnixSpecials is UnitTest
+  fun name(): String => "files/Directory.open-file-unix-specials"
+
+  fun apply(h: TestHelper) =>
+    ifdef not windows then
+      try
+        let tmp =
+          FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestDirOpenSpecials.")?
+        try
+          let sub = tmp.join("sub")?
+          h.assert_true(sub.mkdir())
+          let regular = tmp.join("regular.txt")?
+          with f = CreateFile(regular) as File do
+            f.write("data")
+          end
+          let missing = tmp.join("missing.txt")?
+          let fifo = tmp.join("fifo")?
+          h.assert_eq[I32](0, @mkfifo(fifo.path.cstring(), U32(0x180)))
+
+          with dir = Directory(tmp)? do
+            let caps = recover val FileCaps .> all() end
+            h.assert_true(dir.symlink(regular, "link_file"))
+            h.assert_true(dir.symlink(sub, "link_dir"))
+            h.assert_true(dir.symlink(FilePath._create(".", caps), "self_link"))
+            h.assert_true(dir.symlink(missing, "broken_link"))
+            h.assert_true(dir.symlink(fifo, "link_fifo"))
+
+            let lf: File = dir.open_file("link_file")?
+            with f = lf do
+              h.assert_true(f.valid())
+              h.assert_eq[String]("data", f.read_string(4))
+              ifdef linux or bsd then
+                let flags = @fcntl(f._os_descriptor().u32(), _FGETFL())
+                h.assert_ne[I32](-1, flags)
+                h.assert_eq[I32](
+                  0,
+                  flags and @ponyint_o_nonblock(),
+                  "open_file must return a descriptor in blocking mode")
+              end
+            end
+
+            let targets =
+              [ "link_dir"; "self_link"; "broken_link"; "fifo"; "link_fifo" ]
+            for target in targets.values() do
+              h.assert_error(
+                {() ? => dir.open_file(target)?.dispose() },
+                "Directory.open_file should error on: \"" + target + "\"")
+            end
+          end
+        else
+          h.fail("Unhandled error in Directory.open-file-unix-specials")
+        then
+          h.assert_true(tmp.remove())
+        end
+      else
+        h.fail("Failed to create temp dir in Directory.open-file-unix-specials")
+      end
+    end
+
+class \nodoc\ iso _TestDirectoryOpenCreateFilePermissionDenied is _NonRootTest
+  fun name(): String => "files/Directory.open-create-file-permission-denied"
+
+  fun apply_as_non_root(h: TestHelper) =>
+    ifdef not windows then
+      try
+        let tmp =
+          FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestDirFilePerm.")?
+        let unreadable = tmp.join("unreadable.txt")?
+        let readonly = tmp.join("readonly.txt")?
+        let ro_dir = tmp.join("ro_dir")?
+        try
+          with f = CreateFile(unreadable) as File do
+            f.write("secret")
+          end
+          with f = CreateFile(readonly) as File do
+            f.write("locked")
+          end
+          h.assert_true(ro_dir.mkdir())
+
+          let no_access: FileMode ref = FileMode .> private()
+          no_access.owner_read = false
+          no_access.owner_write = false
+          h.assert_true(unreadable.chmod(no_access))
+
+          let ro_file_mode: FileMode ref = FileMode .> private()
+          ro_file_mode.owner_write = false
+          h.assert_true(readonly.chmod(ro_file_mode))
+
+          let ro_dir_mode: FileMode ref = FileMode .> private()
+          ro_dir_mode.owner_write = false
+          ro_dir_mode.owner_exec = true
+          h.assert_true(ro_dir.chmod(ro_dir_mode))
+
+          with dir = Directory(tmp)? do
+            h.assert_error(
+              {() ? => dir.open_file("unreadable.txt")?.dispose() },
+              "Directory.open_file should error on unreadable file")
+            h.assert_error(
+              {() ? => dir.create_file("readonly.txt")?.dispose() },
+              "Directory.create_file should error on read-only file")
+          end
+
+          with rdir = Directory(ro_dir)? do
+            h.assert_error(
+              {() ? => rdir.create_file("new.txt")?.dispose() },
+              "Directory.create_file should error in non-writable directory")
+          end
+        else
+          h.fail(
+            "Unhandled error in Directory.open-create-file-permission-denied")
+        then
+          let rw_mode: FileMode ref = FileMode .> private()
+          unreadable.chmod(rw_mode)
+          readonly.chmod(rw_mode)
+          let rwx_mode: FileMode ref = FileMode .> private()
+          rwx_mode.owner_exec = true
+          ro_dir.chmod(rwx_mode)
+          h.assert_true(tmp.remove())
+        end
+      else
+        h.fail(
+          "Failed to create temp dir in " +
+            "Directory.open-create-file-permission-denied")
+      end
+    end
 
 class \nodoc\ iso _TestPathClean is UnitTest
   fun name(): String => "files/Path.clean"
@@ -1855,9 +2081,6 @@ class \nodoc\ iso _TestFileNotInherited is UnitTest
 
 primitive \nodoc\ _FGETFD
   fun apply(): I32 => 1
-
-primitive \nodoc\ _FSETFL
-  fun apply(): I32 => 4
 
 primitive \nodoc\ _OWRONLY
   fun apply(): I32 => 1
