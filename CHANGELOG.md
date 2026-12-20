@@ -6,6 +6,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix a compiler crash with more than 32 nested `iftype` expressions ([PR #8143](https://github.com/ponylang/ponyc/pull/8143))
+- Fix returning an `iso` or `trn` local from inside a `return` value ([PR #8143](https://github.com/ponylang/ponyc/pull/8143))
 - Fix `Directory` operations bypassing the directory descriptor on Linux and the BSDs ([PR #8132](https://github.com/ponylang/ponyc/pull/8132))
 - Fix `Path.rel` returning an empty string for network volume roots ([PR #8132](https://github.com/ponylang/ponyc/pull/8132))
 - Fix false errors for an exhaustive `match` whose cases all jump away ([PR #8120](https://github.com/ponylang/ponyc/pull/8120))
@@ -418,6 +420,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Reject a use of a local after the compiler consumes it automatically ([PR #8143](https://github.com/ponylang/ponyc/pull/8143))
 - `Directory` methods clean paths by text on Linux and the BSDs ([PR #8132](https://github.com/ponylang/ponyc/pull/8132))
 - Reject code that can't run after an exhaustive `match` whose cases all jump away ([PR #8120](https://github.com/ponylang/ponyc/pull/8120))
 - Reject a constructor call through an unassigned variable whose type is a type parameter ([PR #8077](https://github.com/ponylang/ponyc/pull/8077))
