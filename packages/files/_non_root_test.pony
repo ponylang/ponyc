@@ -32,6 +32,7 @@ actor \nodoc\ Main is TestList
     test(_TestFileLinesMovingCursor)
     test(_TestFileLinesMultiLine)
     test(_TestFileLinesSingleLine)
+    test(_TestFileLinesZeroMinReadSize)
     test(_TestFileLongLine)
     test(_TestFileMixedWriteQueue)
     test(_TestFileNotInherited)
@@ -52,6 +53,7 @@ actor \nodoc\ Main is TestList
     test(_TestFileReadLen)
     test(_TestFileReadMore)
     test(_TestFileReadNotOpen)
+    test(_TestFileReadZero)
     test(_TestFileRemoveReadOnly)
     test(_TestFileWrite)
     test(_TestFileWritev)
@@ -1447,6 +1449,94 @@ class \nodoc\ iso _TestFileReadNotOpen is UnitTest
       h.assert_true(tmp.remove())
     end
 
+class \nodoc\ iso _TestFileReadZero is UnitTest
+  fun name(): String => "files/File.read-zero"
+
+  fun apply(h: TestHelper) ? =>
+    let no_caps = recover val FileCaps end
+    let unopened = File(FilePath(FileAuth(h.env.root), ".", no_caps))
+    h.assert_false(unopened.valid())
+    h.assert_is[FileErrNo](FileError, unopened.errno())
+    h.assert_eq[USize](0, unopened.read(0).size())
+    h.assert_is[FileErrNo](FileError, unopened.errno())
+    h.assert_eq[String]("", unopened.read_string(0))
+    h.assert_is[FileErrNo](FileError, unopened.errno())
+
+    let tmp = FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestFileReadZero.")?
+    try
+      let path = tmp.join("data")?
+      with writer = CreateFile(path) as File do
+        h.assert_true(writer.write("hello\nworld\n"))
+      end
+
+      with file = OpenFile(path) as File do
+        h.assert_is[FileErrNo](FileOK, file.errno())
+        h.assert_eq[USize](0, file.read(0).size())
+        h.assert_is[FileErrNo](FileOK, file.errno())
+        h.assert_eq[USize](0, file.position())
+
+        h.assert_eq[String]("", file.read_string(0))
+        h.assert_is[FileErrNo](FileOK, file.errno())
+        h.assert_eq[USize](0, file.position())
+
+        h.assert_eq[String]("hello\n", String.from_array(file.read(6)))
+        h.assert_is[FileErrNo](FileOK, file.errno())
+        h.assert_eq[String]("world\n", file.read_string(6))
+        h.assert_is[FileErrNo](FileOK, file.errno())
+
+        h.assert_eq[USize](0, file.read(0).size())
+        h.assert_is[FileErrNo](FileOK, file.errno())
+        h.assert_eq[String]("", file.read_string(0))
+        h.assert_is[FileErrNo](FileOK, file.errno())
+
+        h.assert_eq[USize](0, file.read(1).size())
+        h.assert_is[FileErrNo](FileEOF, file.errno())
+        h.assert_eq[USize](0, file.read(0).size())
+        h.assert_is[FileErrNo](FileEOF, file.errno())
+        h.assert_eq[String]("", file.read_string(0))
+        h.assert_is[FileErrNo](FileEOF, file.errno())
+      end
+
+      ifdef posix then
+        let caps = recover val FileCaps .> set(FileRead) end
+        let read_path = FilePath.from(tmp, "data", caps)?
+        let fd =
+          @open(read_path.path.cstring(), _OWRONLY() or @ponyint_o_cloexec())
+        if h.assert_true(fd >= 0, "open(O_WRONLY) failed") then
+          let wronly = File._descriptor(fd, read_path)?
+          try
+            h.assert_is[FileErrNo](FileOK, wronly.errno())
+            h.assert_eq[USize](0, wronly.read(0).size())
+            h.assert_is[FileErrNo](FileOK, wronly.errno())
+            h.assert_eq[String]("", wronly.read_string(0))
+            h.assert_is[FileErrNo](FileOK, wronly.errno())
+
+            h.assert_eq[USize](0, wronly.read(1).size())
+            h.assert_is[FileErrNo](FileBadFileNumber, wronly.errno())
+            h.assert_eq[USize](0, wronly.read(0).size())
+            h.assert_is[FileErrNo](FileBadFileNumber, wronly.errno())
+            h.assert_eq[String]("", wronly.read_string(0))
+            h.assert_is[FileErrNo](FileBadFileNumber, wronly.errno())
+          then
+            wronly.dispose()
+          end
+        end
+      end
+
+      let closed = OpenFile(path) as File
+      closed.dispose()
+      h.assert_false(closed.valid())
+      h.assert_is[FileErrNo](FileOK, closed.errno())
+      h.assert_eq[USize](0, closed.read(0).size())
+      h.assert_is[FileErrNo](FileOK, closed.errno())
+      h.assert_eq[String]("", closed.read_string(0))
+      h.assert_is[FileErrNo](FileOK, closed.errno())
+    else
+      h.fail("Unhandled error in File.read-zero")
+    then
+      h.assert_true(tmp.remove())
+    end
+
 class \nodoc\ iso _TestFileReadError is UnitTest
   fun name(): String => "files/File.read-error"
 
@@ -1530,6 +1620,64 @@ class \nodoc\ iso _TestFileLinesReadError is UnitTest
       else
         h.fail("couldn't create temp directory")
       end
+    end
+
+class \nodoc\ iso _TestFileLinesZeroMinReadSize is UnitTest
+  fun name(): String => "files/FileLines.zero-min-read-size"
+
+  fun apply(h: TestHelper) ? =>
+    let tmp =
+      FilePath.mkdtemp(
+        FileAuth(h.env.root),
+        "tmp.TestFileLinesZeroMinReadSize.")?
+    try
+      let lf_path = tmp.join("lf")?
+      with writer = CreateFile(lf_path) as File do
+        h.assert_true(writer.write("hello\nworld\n"))
+      end
+      with file = OpenFile(lf_path) as File do
+        let lines = FileLines(file, 0)
+        let got = Array[String]
+        for line in lines do
+          got.push(consume line)
+        end
+        h.assert_array_eq[String](["hello"; "world"], got)
+        h.assert_eq[USize](12, file.position())
+        h.assert_false(lines.has_next())
+      end
+
+      let crlf_path = tmp.join("crlf")?
+      with writer = CreateFile(crlf_path) as File do
+        h.assert_true(writer.write("hello\r\nworld"))
+      end
+      with file = OpenFile(crlf_path) as File do
+        let lines = FileLines(file, 0)
+        let got = Array[String]
+        for line in lines do
+          got.push(consume line)
+        end
+        h.assert_array_eq[String](["hello"; "world"], got)
+        h.assert_eq[USize](12, file.position())
+        h.assert_false(lines.has_next())
+      end
+
+      let empty_path = tmp.join("empty")?
+      with writer = CreateFile(empty_path) as File do
+        None
+      end
+      with file = OpenFile(empty_path) as File do
+        let lines = FileLines(file, 0)
+        var count: USize = 0
+        for _ in lines do
+          count = count + 1
+        end
+        h.assert_eq[USize](0, count)
+        h.assert_false(lines.has_next())
+      end
+    else
+      h.fail("Unhandled error in FileLines.zero-min-read-size")
+    then
+      h.assert_true(tmp.remove())
     end
 
 class \nodoc\ iso _TestFileOpenError is UnitTest

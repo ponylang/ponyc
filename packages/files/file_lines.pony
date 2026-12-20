@@ -37,13 +37,14 @@ class FileLines is Iterator[String iso^]
     `min_read_size` determines the minimum amount of bytes to read from the file
     in one go. This class keeps track of the line lengths in the current file
     and uses the length of the last line as amount of bytes to read next, but it
-    will never read less than `min_read_size`.
+    will never read less than `min_read_size`. A `min_read_size` of `0` is
+    clamped to `1`.
     """
     _file = file
     _buffer_cursor = _file.position()
     _cursor = _file.position()
-    _min_read_size = min_read_size
-    _last_line_length = min_read_size
+    _min_read_size = min_read_size.max(1)
+    _last_line_length = _min_read_size
     _has_next = _file.valid()
 
   fun ref has_next(): Bool =>
