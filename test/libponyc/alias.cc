@@ -1268,3 +1268,497 @@ TEST_F(AliasTest, ViewpointOverUnionAliasUnfoldsToOneUnion)
   ast_free_unattached(unfolded);
   ASSERT_STREQ("(String box | Array[U8 val] box | U8 val)", printed);
 }
+
+TEST_F(AliasTest, ConsumeToCapDropsTypeParamViewpoint)
+{
+  // Array type arguments are invariant, so each element type must be exactly
+  // the consumed type: String box, String tag.
+  const char* src =
+    "class BoxedString\n"
+    "  var s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "primitive P\n"
+    "  fun to_box[T: BoxedString #read](b: T): Array[String box] =>\n"
+    "    let x = b.get()\n"
+    "    let arr = [consume box x]\n"
+    "    arr\n"
+    "  fun to_tag[T: BoxedString #read](b: T): Array[String tag] =>\n"
+    "    let x = b.get()\n"
+    "    let arr = [consume tag x]\n"
+    "    arr";
+
+  TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, ConsumeToCapDropsThisViewpoint)
+{
+  const char* src =
+    "class C\n"
+    "  var s: String ref = String\n"
+    "  fun box f(): Array[String box] =>\n"
+    "    let x = s\n"
+    "    let arr = [consume box x]\n"
+    "    arr";
+
+  TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, ConsumeToCapDropsNestedViewpoints)
+{
+  const char* src =
+    "class BoxedString\n"
+    "  var s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "class Outer\n"
+    "  let b: BoxedString = BoxedString\n"
+    "  fun box inner(): this->BoxedString ref => b\n"
+    "primitive P\n"
+    "  fun f[T: Outer #read](o: T): Array[String box] =>\n"
+    "    let x = o.inner().get()\n"
+    "    let arr = [consume box x]\n"
+    "    arr";
+
+  TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, ConsumeToCapDropsViewpointInTupleAndUnion)
+{
+  const char* src =
+    "class BoxedString\n"
+    "  var s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "class Other\n"
+    "primitive P\n"
+    "  fun tuple[T: BoxedString #read](b: T):\n"
+    "    Array[(String box, String box)]\n"
+    "  =>\n"
+    "    let x = (b.get(), b.get())\n"
+    "    let arr = [consume box x]\n"
+    "    arr\n"
+    "  fun union[T: BoxedString #read](b: T, c: Bool):\n"
+    "    Array[(String box | Other box)]\n"
+    "  =>\n"
+    "    let x = if c then b.get() else Other end\n"
+    "    let arr = [consume box x]\n"
+    "    arr";
+
+  TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, ConsumeToCapOnViewedTypeParamMatchesUnviewedTypeParam)
+{
+  // Array type arguments are invariant, so each assignment needs the two
+  // element types to be the same: the type parameter consumed to the
+  // capability, with or without a viewpoint.
+  const char* src =
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "  fun box get(): this->A => item\n"
+    "primitive P\n"
+    "  fun f[T: Cell[A] #read, A: Any #read](c: T, a: A) =>\n"
+    "    let x = c.get()\n"
+    "    var a1 = [consume box a]\n"
+    "    let a2 = [consume box x]\n"
+    "    a1 = a2\n"
+    "class Q\n"
+    "class C[T: Q trn]\n"
+    "  fun box g(y: this->T, z: T) =>\n"
+    "    var a1 = [consume tag z]\n"
+    "    let a2 = [consume tag y]\n"
+    "    a1 = a2";
+
+  TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, ConsumeToCapOnViewedTypeParamIsNotAViewpoint)
+{
+  // A consumed to box is A box. box->A is String val when A is String val.
+  const char* src =
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "  fun box get(): this->A => item\n"
+    "primitive P\n"
+    "  fun f[T: Cell[A] #read, A: Any #read](c: T): Array[box->A] =>\n"
+    "    let x = c.get()\n"
+    "    let arr = [consume box x]\n"
+    "    arr";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(AliasTest, ConsumeToCapResultIsNotTheViewpoint)
+{
+  // String box isn't T->String box, which is String val when T is val.
+  const char* src =
+    "class BoxedString\n"
+    "  var s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "primitive P\n"
+    "  fun f[T: BoxedString #read](b: T): T->String box =>\n"
+    "    let x = b.get()\n"
+    "    consume box x";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(AliasTest, ConsumeWithoutCapKeepsViewpoint)
+{
+  const char* src =
+    "class BoxedString\n"
+    "  var s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "primitive P\n"
+    "  fun f[T: BoxedString #read](b: T): Array[T->String ref] =>\n"
+    "    let x = b.get()\n"
+    "    let arr = [consume x]\n"
+    "    arr";
+
+  TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, ConsumeToCapChecksViewpointUpperBound)
+{
+  // T->String ref can be String box, which doesn't consume to val or ref.
+  const char* src =
+    "class BoxedString\n"
+    "  var s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "primitive P\n"
+    "  fun to_val[T: BoxedString #read](b: T): String val =>\n"
+    "    let x = b.get()\n"
+    "    consume val x\n"
+    "  fun to_ref[T: BoxedString #read](b: T): String ref =>\n"
+    "    let x = b.get()\n"
+    "    consume ref x";
+
+  const char* errs[] = {
+    "can't consume to this capability",
+    "can't consume to this capability",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(AliasTest, ConsumeToCapDropsViewpointOverAlias)
+{
+  const char* src =
+    "type U is (String ref | Array[U8] ref)\n"
+    "type T is (String ref, Array[U8] ref)\n"
+    "type S is String ref\n"
+    "class Other\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "  fun box get(): this->A => item\n"
+    "primitive P\n"
+    "  fun union[K: Any #read](y: K->U):\n"
+    "    Array[(String box | Array[U8] box)]\n"
+    "  =>\n"
+    "    let arr = [consume box y]\n"
+    "    arr\n"
+    "  fun tuple[K: Any #read](y: K->T):\n"
+    "    Array[(String box, Array[U8] box)]\n"
+    "  =>\n"
+    "    let arr = [consume box y]\n"
+    "    arr\n"
+    "  fun single[K: Any #read](y: K->S): Array[String box] =>\n"
+    "    let arr = [consume box y]\n"
+    "    arr\n"
+    "  fun reified[C: Cell[(String ref | Other ref)] #read](c: C):\n"
+    "    Array[(String box | Other box)]\n"
+    "  =>\n"
+    "    let x = c.get()\n"
+    "    let arr = [consume box x]\n"
+    "    arr";
+
+  TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, ConsumeToCapDropsRightNestedViewpoints)
+{
+  const char* src =
+    "class C\n"
+    "  fun box f[K: Any #read](y: this->K->String ref): Array[String box] =>\n"
+    "    let arr = [consume box y]\n"
+    "    arr";
+
+  TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, ConsumeToCapUsesViewpointCapNotRightSideCap)
+{
+  // val->T is val, so it consumes to val, though T ref doesn't.
+  const char* src =
+    "class A\n"
+    "class C[T: A ref]\n"
+    "  fun f(y: val->T): Array[A val] =>\n"
+    "    let arr = [consume val y]\n"
+    "    arr";
+
+  TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, NoConsumeToCapThroughLiveIsoOrTrn)
+{
+  // c is still live, so x is an alias into it: a tag through an iso, a box
+  // through a trn.
+  const char* src =
+    "class Counter\n"
+    "class Cell[A: Counter ref]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = a\n"
+    "primitive P\n"
+    "  fun iso_ref[A: Counter ref](c: Cell[A] iso): Counter ref =>\n"
+    "    let x = c.item\n"
+    "    consume ref x\n"
+    "  fun iso_box[A: Counter ref](c: Cell[A] iso): Counter box =>\n"
+    "    let x = c.item\n"
+    "    consume box x\n"
+    "  fun iso_val[A: Counter ref](c: Cell[A] iso): Counter val =>\n"
+    "    let x = c.item\n"
+    "    consume val x\n"
+    "  fun iso_iso[A: Counter ref](c: Cell[A] iso): Counter iso^ =>\n"
+    "    let x = c.item\n"
+    "    consume iso x\n"
+    "  fun trn_ref[A: Counter ref](c: Cell[A] trn): Counter ref =>\n"
+    "    let x = c.item\n"
+    "    consume ref x\n"
+    "  fun trn_val[A: Counter ref](c: Cell[A] trn): Counter val =>\n"
+    "    let x = c.item\n"
+    "    consume val x\n"
+    "  fun trn_trn[A: Counter ref](c: Cell[A] trn): Counter trn^ =>\n"
+    "    let x = c.item\n"
+    "    consume trn x\n"
+    "  fun iso_param[T: Cell[A] iso, A: Counter ref](c: T): Counter ref =>\n"
+    "    let x = c.item\n"
+    "    consume ref x\n"
+    "  fun trn_param[T: Cell[A] trn, A: Counter ref](c: T): Counter ref =>\n"
+    "    let x = c.item\n"
+    "    consume ref x";
+
+  const char* errs[] = {
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(AliasTest, ConsumeToCapThroughLiveIsoOrTrnGivesAliasCap)
+{
+  const char* src =
+    "class Counter\n"
+    "class Cell[A: Counter ref]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = a\n"
+    "primitive P\n"
+    "  fun iso_tag[A: Counter ref](c: Cell[A] iso): Counter tag =>\n"
+    "    let x = c.item\n"
+    "    consume tag x\n"
+    "  fun trn_box[A: Counter ref](c: Cell[A] trn): Counter box =>\n"
+    "    let x = c.item\n"
+    "    consume box x\n"
+    "  fun iso_param[T: Cell[A] iso, A: Counter ref](c: T): Counter tag =>\n"
+    "    let x = c.item\n"
+    "    consume tag x\n"
+    "  fun trn_param[T: Cell[A] trn, A: Counter ref](c: T): Counter box =>\n"
+    "    let x = c.item\n"
+    "    consume box x";
+
+  TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, ConsumeToCapOfIsoOrTrnWhoseViewpointBoundIsEphemeral)
+{
+  // Each viewpoint here keeps the ^ of a consumed iso or trn T, so y converts
+  // as a consumed iso or trn does.
+  const char* src =
+    "class Q\n"
+    "class C[T: Q iso]\n"
+    "  fun ref_iso(y: ref->T): Q iso^ => consume iso y\n"
+    "  fun ref_val(y: ref->T): Q val => consume val y\n"
+    "  fun ref_ref(y: ref->T): Q ref => consume ref y\n"
+    "  fun iso_iso(y: iso->T): Q iso^ => consume iso y\n"
+    "  fun iso_val(y: iso->T): Q val => consume val y\n"
+    "  fun trn_iso(y: trn->T): Q iso^ => consume iso y\n"
+    "class D[T: Q trn]\n"
+    "  fun ref_trn(y: ref->T): Q trn^ => consume trn y\n"
+    "  fun ref_val(y: ref->T): Q val => consume val y\n"
+    "  fun ref_ref(y: ref->T): Q ref => consume ref y\n"
+    "  fun trn_trn(y: trn->T): Q trn^ => consume trn y\n"
+    "  fun trn_ref(y: trn->T): Q ref => consume ref y";
+
+  TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, NoConsumeToCapPastViewpointBound)
+{
+  // T is an iso or a trn, but the viewpoint still bounds the value.
+  const char* src =
+    "class Q\n"
+    "class C[T: Q iso]\n"
+    "  fun val_ref(y: val->T): Q ref => consume ref y\n"
+    "  fun box_box(y: box->T): Q box => consume box y\n"
+    "class D[T: Q trn]\n"
+    "  fun ref_iso(y: ref->T): Q iso^ => consume iso y\n"
+    "  fun box_ref(y: box->T): Q ref => consume ref y\n"
+    "  fun box_val(y: box->T): Q val => consume val y\n"
+    "  fun val_ref(y: val->T): Q ref => consume ref y\n"
+    "  fun box this_ref(y: this->T): Q ref => consume ref y";
+
+  const char* errs[] = {
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(AliasTest, NoConsumeToCapOfViewedIsoOrTrn)
+{
+  // x is an alias of the field, whatever c is: a tag of an iso, a box of a
+  // trn.
+  const char* src =
+    "class Q\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "primitive P\n"
+    "  fun ref_iso_iso[T: Q iso](c: Cell[T] ref): Q iso^ =>\n"
+    "    let x = c.item\n"
+    "    consume iso x\n"
+    "  fun ref_iso_val[T: Q iso](c: Cell[T] ref): Q val =>\n"
+    "    let x = c.item\n"
+    "    consume val x\n"
+    "  fun iso_iso_iso[T: Q iso](c: Cell[T] iso): Q iso^ =>\n"
+    "    let x = c.item\n"
+    "    consume iso x\n"
+    "  fun trn_iso_ref[T: Q iso](c: Cell[T] trn): Q ref =>\n"
+    "    let x = c.item\n"
+    "    consume ref x\n"
+    "  fun ref_trn_trn[T: Q trn](c: Cell[T] ref): Q trn^ =>\n"
+    "    let x = c.item\n"
+    "    consume trn x\n"
+    "  fun ref_trn_ref[T: Q trn](c: Cell[T] ref): Q ref =>\n"
+    "    let x = c.item\n"
+    "    consume ref x\n"
+    "  fun trn_trn_val[T: Q trn](c: Cell[T] trn): Q val =>\n"
+    "    let x = c.item\n"
+    "    consume val x";
+
+  const char* errs[] = {
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(AliasTest, ConsumeToCapOfViewedIsoOrTrnGivesAliasCap)
+{
+  const char* src =
+    "class Q\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "primitive P\n"
+    "  fun ref_iso_tag[T: Q iso](c: Cell[T] ref): Q tag =>\n"
+    "    let x = c.item\n"
+    "    consume tag x\n"
+    "  fun iso_iso_tag[T: Q iso](c: Cell[T] iso): Q tag =>\n"
+    "    let x = c.item\n"
+    "    consume tag x\n"
+    "  fun ref_trn_box[T: Q trn](c: Cell[T] ref): Q box =>\n"
+    "    let x = c.item\n"
+    "    consume box x\n"
+    "  fun trn_trn_box[T: Q trn](c: Cell[T] trn): Q box =>\n"
+    "    let x = c.item\n"
+    "    consume box x";
+
+  TEST_VERIFY(src);
+}
+
+TEST_F(AliasTest, NoConsumeToCapThroughIsoOrTrnViewpointParam)
+{
+  // The type iso->A, for a ref or trn A, and trn->A, for a ref A, is the type
+  // of a value the binding owns and also of a view through a live iso or trn.
+  // So the binding gets the alias's capabilities.
+  const char* src =
+    "class Q\n"
+    "primitive P\n"
+    "  fun iso_ref[A: Q ref](y: iso->A): Q ref => consume ref y\n"
+    "  fun iso_box[A: Q ref](y: iso->A): Q box => consume box y\n"
+    "  fun trn_ref[A: Q ref](y: trn->A): Q ref => consume ref y\n"
+    "  fun iso_trn_ref[T: Q trn](y: iso->T): Q ref => consume ref y\n"
+    "  fun iso_trn_val[T: Q trn](y: iso->T): Q val => consume val y\n"
+    "  fun iso_trn_box[T: Q trn](y: iso->T): Q box => consume box y";
+
+  const char* errs[] = {
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(AliasTest, NoConsumeToCapOfViewPassedAsIsoViewpoint)
+{
+  // c.item is a view into c, and it has the type iso->T: as an argument, as
+  // a local with a written type, and as a copy of such a local.
+  const char* src =
+    "class Q\n"
+    "class Cell[T: Q trn]\n"
+    "  var item: T\n"
+    "  new create(a: T) => item = consume a\n"
+    "primitive P\n"
+    "  fun take[T: Q trn](y: iso->T): Q ref => consume ref y\n"
+    "  fun arg[T: Q trn](c: Cell[T] iso): (Cell[T] iso^, Q ref) =>\n"
+    "    let r = take[T](c.item)\n"
+    "    (consume c, r)\n"
+    "  fun local[T: Q trn](c: Cell[T] iso): (Cell[T] iso^, Q ref) =>\n"
+    "    let y: iso->T = c.item\n"
+    "    (consume c, consume ref y)\n"
+    "  fun copy[T: Q trn](y: iso->T): (Q iso^, Q iso^) =>\n"
+    "    let z: iso->T = y\n"
+    "    (consume iso y, consume iso z)";
+
+  const char* errs[] = {
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    "can't consume to this capability",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(AliasTest, ConsumeToCapThroughIsoOrTrnViewpointParamGivesAliasCap)
+{
+  const char* src =
+    "class Q\n"
+    "primitive P\n"
+    "  fun iso_tag[A: Q ref](y: iso->A): Q tag => consume tag y\n"
+    "  fun trn_box[A: Q ref](y: trn->A): Q box => consume box y\n"
+    "  fun iso_trn_tag[T: Q trn](y: iso->T): Q tag => consume tag y";
+
+  TEST_VERIFY(src);
+}

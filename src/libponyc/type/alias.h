@@ -35,13 +35,18 @@ ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt);
 bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt);
 
 /**
- * Consume a type, optionally changing its capability to cap.
+ * Consume a type, optionally changing its capability to cap. When cap is a
+ * capability, an arrow `L->R` gives `R` with that capability and no arrow.
  *
  * Returns NULL if an intersection has incompatible members or if a capability
  * cannot convert to cap. When allow_ephemeral is false, returns NULL for iso^,
  * trn^, an intersection containing iso^, trn^, #send^, or #any^, or an arrow
  * that can yield iso^ or trn^ from an ephemeral left side. When allow_ephemeral
  * is true, preserves already-ephemeral capabilities.
+ * When cap is a capability and the type is an arrow, the capability that must
+ * convert to cap is the upper bound of the consumed arrow, a non-ephemeral iso
+ * or trn bound converts as its alias, and an arrow with no upper bound gives
+ * NULL.
  * When cap is a capability, `pos` is the `consume` expression, and the
  * recorded change keeps its position. Otherwise `pos` may be NULL.
  */
