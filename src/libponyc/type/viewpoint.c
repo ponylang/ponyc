@@ -3085,8 +3085,8 @@ static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
   return true;
 }
 
-bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
-  int* count)
+bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
+  token_id* caps, token_id* ephs, int* count)
 {
   token_id members[6];
 
@@ -3102,10 +3102,7 @@ bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
 
     case TK_THISTYPE:
     {
-      // `this` is the receiver: ref, val or box, or iso or trn in an iso or
-      // trn method. For any right side, iso->R and trn->R are at least as
-      // safe to move and as sendable as ref->R, so ref stands in for them.
-      int n = cap_set_members(TK_CAP_READ, members);
+      int n = cap_set_members(this_cap, members);
 
       for(int i = 0; i < n; i++)
       {
@@ -3139,7 +3136,7 @@ bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!viewpoint_possible_caps(child, caps, ephs, count))
+        if(!viewpoint_possible_caps_this(child, this_cap, caps, ephs, count))
           return false;
       }
 
@@ -3153,7 +3150,8 @@ bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
       if(unfolded == NULL)
         return false;
 
-      bool ok = viewpoint_possible_caps(unfolded, caps, ephs, count);
+      bool ok = viewpoint_possible_caps_this(unfolded, this_cap, caps,
+        ephs, count);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -3169,8 +3167,10 @@ bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
       int l_count = 0;
       int r_count = 0;
 
-      if(!viewpoint_possible_caps(left, l_caps, l_ephs, &l_count) ||
-        !viewpoint_possible_caps(right, r_caps, r_ephs, &r_count))
+      if(!viewpoint_possible_caps_this(left, this_cap, l_caps, l_ephs,
+          &l_count) ||
+        !viewpoint_possible_caps_this(right, this_cap, r_caps, r_ephs,
+          &r_count))
         return false;
 
       for(int i = 0; i < l_count; i++)
@@ -3197,4 +3197,10 @@ bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   }
 
   return false;
+}
+
+bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count)
+{
+  return viewpoint_possible_caps_this(type, TK_CAP_READ, caps, ephs, count);
 }

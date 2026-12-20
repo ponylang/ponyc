@@ -9450,6 +9450,1273 @@ TEST_F(VerifyTest, MatchAllCasesJumpInTryNoCheckAllowed)
   DO(test_compile(src, "verify"));
 }
 
+TEST_F(VerifyTest, AutoConsumeTupleDuplicateRejected)
+{
+  // A return-position reference is consumed in evaluation order, so the second
+  // x reads a consumed local (#6881).
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: C iso): (C iso^, C iso^) =>\n"
+    "    (x, x)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+  EXPECT_EQ((size_t)9, e->pos);
+}
+
+TEST_F(VerifyTest, AutoConsumeTupleDuplicateValResultRejected)
+{
+  // The automatic consume depends on the local's type, not on the return
+  // type.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: C iso): (C val, C val) =>\n"
+    "    (x, x)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeTrnTupleDuplicateRejected)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: C trn): (C trn^, C box) =>\n"
+    "    (x, x)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeGenericSendTupleDuplicateRejected)
+{
+  const char* src =
+    "class C\n"
+    "class D[A: C #send]\n"
+    "  fun f(y: A): (A!, A!) =>\n"
+    "    (y, y)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeTupleDistinctAllowed)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: C iso, y: C iso): (C iso^, C iso^) =>\n"
+    "    (x, y)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeValAndRefDuplicateAllowed)
+{
+  // Neither type loses capability when aliased.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: C val): (C val, C val) =>\n"
+    "    (x, x)\n"
+    "  fun g(x: C ref): (C ref, C ref) =>\n"
+    "    (x, x)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeOnePerBranchAllowed)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(c: Bool, x: C iso): C iso^ =>\n"
+    "    if c then x else x end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeBranchThenTupleElementRejected)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(c: Bool, x: C iso, y: C iso): (C iso^, C iso^) =>\n"
+    "    (if c then x else y end, x)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeThenClauseUseRejected)
+{
+  // The then clause runs after the body's value is consumed.
+  const char* src =
+    "class C\n"
+    "  fun ref g() => None\n"
+    "primitive P\n"
+    "  fun f(x: C iso, d: C iso): C iso^ ? =>\n"
+    "    try\n"
+    "      if false then error end\n"
+    "      x\n"
+    "    else\n"
+    "      error\n"
+    "    then\n"
+    "      x.g()\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)11, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeLoopBodyRejected)
+{
+  // The loop can exit right after its body consumes x.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(c: Bool, x: C iso): (C iso^ | None) =>\n"
+    "    while c do x end";
+
+  const char* errs[] = {
+    "identifier 'x' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeConstructorOrBehaviourLoopAllowed)
+{
+  // Constructors and behaviours have no return positions.
+  const char* src =
+    "class C\n"
+    "class D\n"
+    "  new create(c: Bool, x: C iso) =>\n"
+    "    while c do x end\n"
+    "actor E\n"
+    "  be b(c: Bool, x: C iso) =>\n"
+    "    while c do x end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeLoopBeforeAppendedNoneAllowed)
+{
+  // A function that returns None ends with an appended None.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(c: Bool, x: C iso) =>\n"
+    "    while c do x end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, ReturnValueBranchAutoConsumeAllowed)
+{
+  // Every return position in a return value is auto-consumed (#7383).
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(c: Bool, d: Bool, x: C iso, y: C iso): C iso^ =>\n"
+    "    if d then return if c then x else y end end\n"
+    "    recover C end\n"
+    "  fun g(d: Bool, x: C iso, y: C iso): (C iso^, C iso^) =>\n"
+    "    if d then return (x, y) end\n"
+    "    (recover C end, recover C end)\n"
+    "  fun h(d: Bool, x: C iso, y: C iso): C iso^ =>\n"
+    "    if d then return (x; y) end\n"
+    "    recover C end\n"
+    "  fun i(d: Bool, x: C iso): C iso^ =>\n"
+    "    if d then return recover iso x end end\n"
+    "    recover C end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, ReturnValueTupleDuplicateRejected)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(d: Bool, x: C iso): (C iso^, C iso^) =>\n"
+    "    if d then return (x, x) end\n"
+    "    (recover C end, recover C end)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeThisViewpointOnPrimitiveAllowed)
+{
+  // The this of a method on a primitive is val or box, so this->A keeps its
+  // capability when aliased.
+  const char* src =
+    "primitive P\n"
+    "  fun box f[A: Any #any](x: this->A): (this->A!, this->A!) =>\n"
+    "    (x, x)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeThisViewpointInClassRejected)
+{
+  // The this of a fun box in a class can be ref.
+  const char* src =
+    "class C[A: Any #any]\n"
+    "  fun box f(x: this->A): (this->A!, this->A!) =>\n"
+    "    (x, x)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)3, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeValOriginViewpointAllowed)
+{
+  const char* src =
+    "class Boxed\n"
+    "  new create() => None\n"
+    "class C[A: Any #any, B: Boxed val]\n"
+    "  fun f(x: B->A): (B->A, B->A) =>\n"
+    "    (x, x)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeReadOriginViewpointRejected)
+{
+  // A #read origin can be ref.
+  const char* src =
+    "class Boxed\n"
+    "  new create() => None\n"
+    "class C[A: Any #any, B: Boxed #read]\n"
+    "  fun f(x: B->A): (B->A!, B->A!) =>\n"
+    "    (x, x)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeIftypeNarrowingToValAllowed)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any #any](x: A): (A!, A!) ? =>\n"
+    "    iftype A <: Any val then (x, x) else error end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeIftypeNarrowingToIsoRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any #any](x: A): (A!, A!) ? =>\n"
+    "    iftype A <: Any iso then (x, x) else error end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)3, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeTupleWithIsoElementRejected)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(c: Bool, x: (C iso, C val)): ((C iso^, C val) | None) =>\n"
+    "    while c do x end";
+
+  const char* errs[] = {
+    "identifier 'x' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeUnionOfRefAndValAllowed)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(c: Bool, x: (C ref | C val)): (C ref | C val | None) =>\n"
+    "    while c do x end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeTypeAliasOfIsoRejected)
+{
+  const char* src =
+    "class C\n"
+    "type S is C iso\n"
+    "primitive P\n"
+    "  fun f(c: Bool, x: S): (C iso^ | None) =>\n"
+    "    while c do x end";
+
+  const char* errs[] = {
+    "identifier 'x' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+}
+
+TEST_F(VerifyTest, ReturnValueThenClauseUseRejected)
+{
+  // The then clause runs after the returned branch is consumed (#7383).
+  const char* src =
+    "class C\n"
+    "  fun ref g() => None\n"
+    "primitive P\n"
+    "  fun f(b: Bool, x: C iso, y: C iso): C iso^ =>\n"
+    "    try\n"
+    "      if b then error end\n"
+    "      return if b then x else y end\n"
+    "    else\n"
+    "      return recover C end\n"
+    "    then\n"
+    "      x.g()\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)11, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeIsoOriginViewpointRejected)
+{
+  // An iso origin adapts trn and ref to iso, which loses capability when
+  // aliased.
+  const char* src =
+    "class Boxed\n"
+    "  new create() => None\n"
+    "class C\n"
+    "class D[T: Boxed iso]\n"
+    "  fun f(x: T->C trn): (T->C trn, T->C trn) =>\n"
+    "    (x, x)\n"
+    "  fun g(x: T->C ref): (T->C ref, T->C ref) =>\n"
+    "    (x, x)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)6, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)8, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeTrnOriginViewpointRejected)
+{
+  // A trn origin adapts trn and ref to trn, which loses capability when
+  // aliased.
+  const char* src =
+    "class Boxed\n"
+    "  new create() => None\n"
+    "class C\n"
+    "class D[T: Boxed trn]\n"
+    "  fun f(x: T->C trn): (T->C trn, T->C trn) =>\n"
+    "    (x, x)\n"
+    "  fun g(x: T->C ref): (T->C ref, T->C ref) =>\n"
+    "    (x, x)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)6, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)8, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeIsoTrnOriginOfValBoxAllowed)
+{
+  // iso and trn origins adapt val to val and box to tag or box, which keep
+  // their capability when aliased.
+  const char* src =
+    "class Boxed\n"
+    "  new create() => None\n"
+    "class C\n"
+    "class D[T: Boxed iso]\n"
+    "  fun f(x: T->C val): (T->C val, T->C val) =>\n"
+    "    (x, x)\n"
+    "  fun g(x: T->C box): (T->C box, T->C box) =>\n"
+    "    (x, x)\n"
+    "class E[T: Boxed trn]\n"
+    "  fun f(x: T->C val): (T->C val, T->C val) =>\n"
+    "    (x, x)\n"
+    "  fun g(x: T->C box): (T->C box, T->C box) =>\n"
+    "    (x, x)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeReadOriginOfRefAllowed)
+{
+  // ref, val and box origins adapt ref to ref, val and box, which keep their
+  // capability when aliased.
+  const char* src =
+    "class Boxed\n"
+    "  new create() => None\n"
+    "class C\n"
+    "class D[T: Boxed #read]\n"
+    "  fun f(x: T->C ref): (T->C ref, T->C ref) =>\n"
+    "    (x, x)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeAliasesOfKeepingTypesAllowed)
+{
+  // A type alias for a type that keeps its capability when aliased keeps it
+  // too.
+  const char* src =
+    "class Boxed\n"
+    "  new create() => None\n"
+    "type V[X: Boxed val, Y: Any #any] is X->Y\n"
+    "type Id[Z] is Z\n"
+    "type T2[X: Boxed val, Y: Any #any] is (X->Y, None)\n"
+    "class C[A: Any #any, B: Boxed val]\n"
+    "  fun f(x: V[B, A]): (V[B, A], V[B, A]) =>\n"
+    "    (x, x)\n"
+    "  fun g(x: Id[B->A]): (Id[B->A], Id[B->A]) =>\n"
+    "    (x, x)\n"
+    "  fun h(x: (V[B, A] | None)): ((V[B, A] | None), (V[B, A] | None)) =>\n"
+    "    (x, x)\n"
+    "  fun i(c: Bool, x: T2[B, A]): (T2[B, A] | None) =>\n"
+    "    while c do x end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeKeepingTypeParametersAllowed)
+{
+  // #read, #share and #alias keep their capability when aliased, and so does
+  // A! for #send and #any.
+  const char* src =
+    "primitive P\n"
+    "  fun a[A: Any #read](x: A): (A, A) => (x, x)\n"
+    "  fun b[A: Any #share](x: A): (A, A) => (x, x)\n"
+    "  fun c[A: Any #alias](x: A): (A, A) => (x, x)\n"
+    "  fun d[A: Any #send](x: A!): (A!, A!) => (x, x)\n"
+    "  fun e[A: Any #any](x: A!): (A!, A!) => (x, x)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeLosingTypeParametersRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun a[A: Any #send](x: A): (A!, A!) =>\n"
+    "    (x, x)\n"
+    "  fun b[A: Any #any](x: A): (A!, A!) =>\n"
+    "    (x, x)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)3, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeInLambdaAndObjectLiteralFunRejected)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(): {(C iso): (C iso^, C iso^)} =>\n"
+    "    {(x: C iso): (C iso^, C iso^) => (x, x)}\n"
+    "  fun g(): Any =>\n"
+    "    object\n"
+    "      fun h(x: C iso): (C iso^, C iso^) => (x, x)\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)7, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeInMatchCaseAndWithBodyRejected)
+{
+  const char* src =
+    "class C\n"
+    "primitive D\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(y: U8, x: C iso): (C iso^, C iso^) =>\n"
+    "    (match y | 0 => x else x end, x)\n"
+    "  fun g(x: C iso): (C iso^, C iso^) =>\n"
+    "    (with d = D do x end, x)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)6, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)8, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeElseAfterLaterElementErrorRejected)
+{
+  // The first element consumes x before the second raises the error.
+  const char* src =
+    "class C\n"
+    "primitive Q\n"
+    "  fun g(): U8 ? => error\n"
+    "primitive P\n"
+    "  fun f(x: C iso): (C iso^, U8) =>\n"
+    "    try\n"
+    "      (x, Q.g()?)\n"
+    "    else\n"
+    "      (x, 0)\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)9, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeOtherLoopsRejected)
+{
+  // The loop can exit right after its body consumes x.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(c: Bool, x: C iso): (C iso^ | None) =>\n"
+    "    repeat x until c end\n"
+    "  fun g(c: Bool): (C iso^ | None) =>\n"
+    "    var x: C iso = recover C end\n"
+    "    while c do\n"
+    "      x = recover C end\n"
+    "      x\n"
+    "    end";
+
+  const char* errs[] = {
+    "identifier 'x' is consumed when the loop exits",
+    "identifier 'x' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)7, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeThisViewpointInObjectLiteralAllowed)
+{
+  // A this-> type in an object literal's method doesn't record which method's
+  // receiver it binds to, so a read of a local whose type has one isn't a
+  // consume. Here each this-> comes from a primitive's method, so x can't be
+  // iso.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun box f(): {(this->C iso): (Any tag, Any tag)} =>\n"
+    "    {(x) => (x, x)}\n"
+    "  fun box g(): {(Bool, this->C iso): (Any tag, Any tag)} =>\n"
+    "    {(c, x) => if c then return (x, x) end; (x, x)}\n"
+    "  fun box h(): {(this->C iso): (this->C iso^, this->C iso^)} =>\n"
+    "    {(x) => (x, x)}";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeOtherTypesInObjectLiteralRejected)
+{
+  // In an object literal's method, a read of a local whose type has no this->
+  // viewpoint is still a consume. The this-> here comes from a primitive's
+  // method, so this there is val or box and x keeps its capability when
+  // aliased.
+  const char* src =
+    "primitive P\n"
+    "  fun box f(): {(this->String iso, String iso):\n"
+    "    (Any tag, Any tag, Any tag, Any tag)} =>\n"
+    "    {(x, y) => (x, x, y, y)}";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+  EXPECT_EQ((size_t)26, e->pos);
+}
+
+TEST_F(VerifyTest, AutoConsumeTupleViewpointKeepingAllowed)
+{
+  // A viewpoint of a tuple adapts each element; val adapts iso to val.
+  const char* src =
+    "class C\n"
+    "class Boxed\n"
+    "  new create() => None\n"
+    "class D[B: Boxed val]\n"
+    "  fun f(c: Bool, x: B->(C iso, C val)): (B->(C iso, C val) | None) =>\n"
+    "    while c do x end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeTupleViewpointLosingRejected)
+{
+  // A #read origin can be ref, which adapts iso to iso.
+  const char* src =
+    "class C\n"
+    "class Boxed\n"
+    "  new create() => None\n"
+    "class D[B: Boxed #read]\n"
+    "  fun f(c: Bool, x: B->(C iso, C val)): (B->(C iso, C val) | None) =>\n"
+    "    while c do x end";
+
+  const char* errs[] = {
+    "identifier 'x' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)6, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeUnsatisfiableIftypeBranchAllowed)
+{
+  const char* src =
+    "class D\n"
+    "primitive P\n"
+    "  fun f[A: String iso](x: A): (A!, A!) ? =>\n"
+    "    iftype A <: D iso then (x, x) else error end\n"
+    "  fun g[A: String iso](c: Bool, x: A): (A | None) =>\n"
+    "    iftype A <: D iso then while c do x end else consume x end\n"
+    "  fun h[A: Any iso](x: A): (A!, A!) ? =>\n"
+    "    iftype A <: String iso then\n"
+    "      iftype A <: D iso then (x, x) else error end\n"
+    "    else\n"
+    "      error\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeSatisfiableNestedIftypeRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun h[A: Any iso](x: A): (A!, A!) ? =>\n"
+    "    iftype A <: String iso then\n"
+    "      iftype A <: String iso then (x, x) else error end\n"
+    "    else\n"
+    "      error\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeThisViewpointInLiteralReturnValueRejected)
+{
+  // In an object literal's method, a read of a local whose type loses
+  // capability only through a this-> viewpoint isn't a consume. In part of a
+  // return value, the local keeps its unconsumed type, so the return is
+  // rejected. The field makes the literal a class, whose this can be ref.
+  const char* src =
+    "primitive P\n"
+    "  fun f(): Any =>\n"
+    "    object\n"
+    "      var f: U8 = 0\n"
+    "      fun box h(c: Bool, x: this->String iso):\n"
+    "        (this->String iso^, this->String iso^)\n"
+    "      =>\n"
+    "        if c then return (x, x) end\n"
+    "        (recover String end, recover String end)\n"
+    "    end";
+
+  const char* errs[] = {
+    "returned value isn't the return type",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)8, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeThisViewpointInLiteralWholeReturnAllowed)
+{
+  // In an object literal's method, a local whose type loses capability only
+  // through a this-> viewpoint still gets its consumed type when it is the
+  // whole return value or the method's result. The field makes the literal a
+  // class.
+  const char* src =
+    "primitive P\n"
+    "  fun f(): Any =>\n"
+    "    object\n"
+    "      var f: U8 = 0\n"
+    "      fun box h(c: Bool, x: this->String iso): this->String iso^ =>\n"
+    "        if c then return x end\n"
+    "        recover String end\n"
+    "      fun box k(x: this->String iso): this->String iso^ =>\n"
+    "        x\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeIntersectionWithIsoRejected)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "primitive P\n"
+    "  fun f(c: Bool, x: (T1 iso & T2 iso)): ((T1 iso^ & T2 iso^) | None) =>\n"
+    "    while c do x end\n"
+    "  fun g(x: (T1 iso & T2 iso)):\n"
+    "    ((T1 iso^ & T2 iso^), (T1 iso^ & T2 iso^))\n"
+    "  =>\n"
+    "    (x, x)";
+
+  const char* errs[] = {
+    "identifier 'x' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)9, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeIntersectionOfValAllowed)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "primitive P\n"
+    "  fun f(x: (T1 val & T2 val)): ((T1 val & T2 val), (T1 val & T2 val)) =>\n"
+    "    (x, x)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeErrorBeforeConsumeAllowed)
+{
+  // An error raised before the automatic consume leaves x for the else clause.
+  const char* src =
+    "class C\n"
+    "primitive Q\n"
+    "  fun g(): U8 ? => error\n"
+    "primitive P\n"
+    "  fun f(x: C iso): (U8, C iso^) =>\n"
+    "    try\n"
+    "      (Q.g()?, x)\n"
+    "    else\n"
+    "      (0, x)\n"
+    "    end\n"
+    "  fun h(x: C iso): C iso^ =>\n"
+    "    try\n"
+    "      Q.g()?\n"
+    "      x\n"
+    "    else\n"
+    "      x\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeLoopElseAllowed)
+{
+  // A loop's else clause runs at most once.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(c: Bool, x: C iso): (C iso^ | None) =>\n"
+    "    while c do None else x end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeDeepIftypeNestingAllowed)
+{
+  // Only the outermost of 40 nested iftypes makes the innermost branch
+  // unsatisfiable.
+  const char* src =
+    "class D\n"
+    "primitive P\n"
+    "  fun f[A: String iso, B: Any #any](y: B): (B!, B!) ? =>\n"
+    "    iftype A <: D iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    iftype B <: Any iso then\n"
+    "    (y, y)\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end\n"
+    "    else error end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeUnsatisfiableSpecializationAllowed)
+{
+  // A read of a local in a method specialization whose guard can't hold, alone
+  // or with the conditions of the iftypes around the read, isn't a consume.
+  const char* src =
+    "class C[A: String val]\n"
+    "  fun f(x: String iso): (String iso^, String iso^) =>\n"
+    "    (consume x, recover String end)\n"
+    "  fun f(x: String iso): (String iso^, String iso^) iftype A <: U8 =>\n"
+    "    (x, x)\n"
+    "class D[A: String val]\n"
+    "  fun f(x: String iso): (String iso^, String iso^) =>\n"
+    "    (consume x, recover String end)\n"
+    "  fun f(x: String iso): (String iso^, String iso^)\n"
+    "    iftype A <: U8 or A <: U16\n"
+    "  =>\n"
+    "    (x, x)\n"
+    "class E[A: Any val]\n"
+    "  fun f(x: String iso): (String iso^, String iso^) ? =>\n"
+    "    error\n"
+    "  fun f(x: String iso): (String iso^, String iso^) iftype A <: U8 ? =>\n"
+    "    iftype A <: String then (x, x) else error end\n"
+    "class F[A: Any val]\n"
+    "  fun f(x: String iso): (String iso^, String iso^) ? => error\n"
+    "  fun f(x: String iso): (String iso^, String iso^)\n"
+    "    iftype A <: (String | U8) and A <: U8 ?\n"
+    "  =>\n"
+    "    iftype A <: String then (x, x) else error end\n"
+    "class G[A: Any val]\n"
+    "  fun f(c: Bool, x: String iso): (String iso^, String iso^) ? => error\n"
+    "  fun f(c: Bool, x: String iso): (String iso^, String iso^)\n"
+    "    iftype A <: U8 ?\n"
+    "  =>\n"
+    "    iftype A <: String then\n"
+    "      if c then return (x, x) end\n"
+    "    end\n"
+    "    error\n"
+    "class H[A: Any val, B: String val]\n"
+    "  fun f(x: String iso): (String iso^, String iso^) =>\n"
+    "    (consume x, recover String end)\n"
+    "  fun f(x: String iso): (String iso^, String iso^)\n"
+    "    iftype A <: U8 and B <: U16\n"
+    "  =>\n"
+    "    (x, x)";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeSatisfiableSpecializationRejected)
+{
+  const char* src =
+    "class C[A: Any val]\n"
+    "  fun f(x: String iso): (String iso^, String iso^) =>\n"
+    "    (consume x, recover String end)\n"
+    "  fun f(x: String iso): (String iso^, String iso^) iftype A <: U8 =>\n"
+    "    (x, x)\n"
+    "class D[A: String val]\n"
+    "  fun f(x: String iso): (String iso^, String iso^) =>\n"
+    "    (consume x, recover String end)\n"
+    "  fun f(x: String iso): (String iso^, String iso^)\n"
+    "    iftype A <: U8 or A <: String\n"
+    "  =>\n"
+    "    (x, x)\n"
+    "class E[A: Any val]\n"
+    "  fun f(x: String iso): (String iso^, String iso^) ? =>\n"
+    "    error\n"
+    "  fun f(x: String iso): (String iso^, String iso^) iftype A <: U8 ? =>\n"
+    "    iftype A <: U8 then (x, x) else error end\n"
+    "class F[A: Any val]\n"
+    "  fun f(x: String iso): (String iso^, String iso^) ? => error\n"
+    "  fun f(x: String iso): (String iso^, String iso^)\n"
+    "    iftype A <: (String | U8) and A <: String ?\n"
+    "  =>\n"
+    "    iftype A <: String then (x, x) else error end\n"
+    "class G[A: String val]\n"
+    "  fun f(x: String iso): (String iso^, String iso^) =>\n"
+    "    (consume x, recover String end)\n"
+    "  fun f(x: String iso): (String iso^, String iso^)\n"
+    "    iftype A <: String or A <: U8\n"
+    "  =>\n"
+    "    (x, x)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)12, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)17, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)23, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)30, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeUnionWithIsoMemberRejected)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(x: (C iso | None)): ((C iso^ | None), (C iso^ | None)) =>\n"
+    "    (x, x)\n"
+    "  fun g(x: ((C iso, U8) | None)):\n"
+    "    (((C iso^, U8) | None), ((C iso^, U8) | None))\n"
+    "  =>\n"
+    "    (x, x)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)8, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeForLoopRejected)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(xs: Array[U8] val, x: C iso): (C iso^ | None) =>\n"
+    "    for i in xs.values() do x end";
+
+  const char* errs[] = {
+    "identifier 'x' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeLetLocalDuplicateRejected)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(): (C iso^, C iso^) =>\n"
+    "    let y: C iso = recover C end\n"
+    "    (y, y)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeUnsatisfiableIftypeElseRejected)
+{
+  // The else branch of an unsatisfiable iftype can run.
+  const char* src =
+    "class D\n"
+    "primitive P\n"
+    "  fun f[A: String iso](x: A): (A!, A!) ? =>\n"
+    "    iftype A <: D iso then error else (x, x) end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeOldValueAndDigestofRejected)
+{
+  // Assigning to x reads its old value, and digestof reads x.
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(): (C iso^, C iso^) =>\n"
+    "    var x: C iso = recover C end\n"
+    "    (x, x = recover C end)\n"
+    "  fun g(x: C iso): (C iso^, USize) =>\n"
+    "    (x, digestof x)";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)7, e->line);
+}
+
+TEST_F(VerifyTest, AutoConsumeOuterUnsatisfiableIftypeAllowed)
+{
+  // The outer iftype's condition on A makes the inner branch, which narrows B,
+  // unsatisfiable.
+  const char* src =
+    "class D\n"
+    "primitive P\n"
+    "  fun f[A: String iso, B: Any #any](y: B): (B!, B!) ? =>\n"
+    "    iftype A <: D iso then\n"
+    "      iftype B <: Any iso then (y, y) else error end\n"
+    "    else\n"
+    "      error\n"
+    "    end";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(VerifyTest, AutoConsumeThenAfterElseRejected)
+{
+  // The else clause is the method's result, so it consumes x before the then
+  // clause runs.
+  const char* src =
+    "class C\n"
+    "  fun g() => None\n"
+    "primitive Q\n"
+    "  fun g(): U8 ? => error\n"
+    "primitive P\n"
+    "  fun h(x: C iso): C iso^ =>\n"
+    "    try\n"
+    "      Q.g()?\n"
+    "      recover C end\n"
+    "    else\n"
+    "      x\n"
+    "    then\n"
+    "      x.g()\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)13, e->line);
+}
+
 TEST_F(VerifyTest, PartialConstructorEveryPathReturns)
 {
   const char* src =

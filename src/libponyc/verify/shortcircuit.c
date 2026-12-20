@@ -4004,6 +4004,23 @@ static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   return ok;
 }
 
+static bool sc_walk_local(sc_ctx_t* ctx, ast_t* ref, sc_state_t* state,
+  bool consume)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+
+  if(def == NULL)
+    return true;
+
+  sym_status_t prev = sc_state_get(state, def, NULL);
+  bool ok = sc_check_local_read(ctx, ref, def, prev);
+
+  if(consume)
+    sc_state_set(state, def, NULL, status_meet(prev, SYM_CONSUMED));
+
+  return ok;
+}
+
 static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 {
   if((ast == NULL) || state->jumps_away)
@@ -4045,14 +4062,8 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     case TK_VARREF:
     case TK_LETREF:
     case TK_PARAMREF:
-    {
-      ast_t* def = (ast_t*)ast_data(ast);
-
-      if(def == NULL)
-        return true;
-
-      return sc_check_local_read(ctx, ast, def, sc_state_get(state, def, NULL));
-    }
+      return sc_walk_local(ctx, ast, state,
+        ast_checkflag(ast, AST_FLAG_AUTO_CONSUMED));
 
     case TK_FVARREF:
     case TK_FLETREF:
@@ -4091,17 +4102,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
       if((ast_id(term) == TK_VARREF) || (ast_id(term) == TK_LETREF) ||
         (ast_id(term) == TK_PARAMREF))
-      {
-        ast_t* def = (ast_t*)ast_data(term);
-
-        if(def == NULL)
-          return true;
-
-        sym_status_t prev = sc_state_get(state, def, NULL);
-        bool ok = sc_check_local_read(ctx, term, def, prev);
-        sc_state_set(state, def, NULL, status_meet(prev, SYM_CONSUMED));
-        return ok;
-      }
+        return sc_walk_local(ctx, term, state, true);
 
       if(ast_id(term) == TK_FVARREF)
       {

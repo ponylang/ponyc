@@ -1,3 +1,74 @@
+## Fix a compiler crash with more than 32 nested `iftype` expressions
+
+The compiler could crash on a `return` inside the `then` branches of more than 32 nested `iftype` expressions when the returned value didn't match the return type without the `iftype` conditions. The compiler now accepts that `return` when the conditions make the value match, and reports "returned value isn't the return type" otherwise.
+
+## Fix returning an `iso` or `trn` local from inside a `return` value
+
+The compiler consumes an `iso` or `trn` local automatically when the local is what a function returns. It did that for a local that is the function's final expression or a branch of it, such as a branch of an `if`, and for `return x`, but not for a local inside a `return` value, such as a branch of `return if ...` or an element of `return (x, y)`. Those got "returned value isn't the return type":
+
+```pony
+primitive P
+  fun pick(c: Bool, x: String iso, y: String iso): String iso^ =>
+    if c then return if c then x else y end end
+    recover String end
+
+  fun pair(c: Bool, x: String iso, y: String iso): (String iso^, String iso^) =>
+    if c then return (x, y) end
+    (recover String end, recover String end)
+```
+
+These now compile. In the method of an object literal or lambda, a local whose type is `iso` or `trn` under a `this->` viewpoint, such as `this->String iso`, still gets that error when it is part of a `return` value and the method's return type needs it consumed.
+
+## Reject a use of a local after the compiler consumes it automatically
+
+When a function returns a local whose type loses capability when aliased, such as an `iso` or `trn` local, or one whose type is a type parameter or viewpoint that can be `iso` or `trn`, the compiler consumes it automatically. That automatic consume now counts as a `consume` at that point in evaluation order, so a later use of the local in the same expression is an error, as it would be after a written `consume`. Before, this compiled and returned the same `String iso` twice:
+
+```pony
+primitive P
+  fun dup(x: String iso): (String iso^, String iso^) =>
+    (x, x)
+```
+
+It now gets "can't use a consumed local or field in an expression" at the second `x`. The same holds for a local whose type is a type parameter: `fun dup[A](x: A): (A^, A^) => (x, x)` returned one `String iso` twice when called as `dup[String iso]`, and it is now rejected too.
+
+The same error applies in a `try`. In its `then` clause, a use of the local is an error when the `try` body or `else` clause returns the local, or ends with it and the `try` is the function's result. In its `else` clause, a use of the local is an error when the `try` body ends with a tuple that holds the local, the `try` is the function's result, and a later element of that tuple raises an error.
+
+A loop that is the function's result, and whose body ends with a local declared outside the loop, now gets "identifier 'x' is consumed when the loop exits", as it would with a written `consume x` at the end of the body. Before, this compiled:
+
+```pony
+primitive P
+  fun last(c: Bool, x: String iso): (String iso^ | None) =>
+    while c do x end
+```
+
+Return the local after the loop instead of from its body:
+
+```pony
+primitive P
+  fun last(c: Bool, x: String iso): (String iso^ | None) =>
+    while c do None end
+    x
+```
+
+The automatic consume depends on the local's type, not on the return type, so this is also an error:
+
+```pony
+primitive P
+  fun shared(x: String iso): (String val, String val) =>
+    (x, x)
+```
+
+Consume the local into a `val` first:
+
+```pony
+primitive P
+  fun shared(x: String iso): (String val, String val) =>
+    let v: String val = consume x
+    (v, v)
+```
+
+In the method of an object literal or lambda, the automatic consume of a local whose type is `iso` or `trn` under a `this->` viewpoint, such as `this->String iso`, doesn't count as a `consume` yet, so a later use of it there still compiles.
+
 ## Fix `Directory` operations bypassing the directory descriptor on Linux and the BSDs
 
 On Linux and the BSDs, `Directory` methods (`open`, `mkdir`, `create_file`, `open_file`, `infoat`, `chmodat`, `chownat`, `set_time_at`, `touchat`, `symlink`, and `rename`) did not convert their `String` path arguments to cleaned paths relative to the directory before resolving them. When given an absolute path inside the directory, these methods bypassed the open directory descriptor, breaking FreeBSD Capsicum capability inheritance and failing if the directory moved while open. Operations such as `open("")`, `infoat("")`, and `chmodat("")` failed on an empty path `""` instead of resolving the directory itself. When given a path with `..` after a symlink (such as `"a/link/.."`), path validation accepted the path by text and the operating system then followed the symlink outside the directory hierarchy. These `Directory` methods on Linux and the BSDs now resolve through the directory descriptor using a cleaned relative path.

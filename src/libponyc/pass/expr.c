@@ -265,27 +265,16 @@ bool is_method_result(typecheck_t* t, ast_t* ast)
         return false;
       break;
 
+    case TK_RETURN:
+      // The value of a return is a result.
+      return true;
+
     default:
       // Other expressions are not results.
       return false;
   }
 
   return is_method_result(t, parent);
-}
-
-bool is_method_return(typecheck_t* t, ast_t* ast)
-{
-  ast_t* parent = ast_parent(ast);
-
-  if(ast_id(parent) == TK_SEQ)
-  {
-    parent = ast_parent(parent);
-
-    if(ast_id(parent) == TK_RETURN)
-      return true;
-  }
-
-  return is_method_result(t, ast);
 }
 
 bool is_typecheck_error(ast_t* type)

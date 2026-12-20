@@ -14,9 +14,13 @@ ast_t* break_target_loop(ast_t* brk);
 
 bool is_result_needed(ast_t* ast, pass_opt_t* opt);
 
+/**
+ * Whether `ast` is a result of the method: the method body's last expression
+ * or the value of a return, or a result of one of those through sequences,
+ * branches, case bodies, loop bodies and else clauses, try bodies and else
+ * clauses, with bodies, recover bodies and tuple elements.
+ */
 bool is_method_result(typecheck_t* t, ast_t* ast);
-
-bool is_method_return(typecheck_t* t, ast_t* ast);
 
 bool is_typecheck_error(ast_t* type);
 
