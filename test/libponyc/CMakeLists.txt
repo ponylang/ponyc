@@ -50,6 +50,7 @@ add_executable(libponyc.tests
     nixenv.cc
     noalloc.cc
     object.cc
+    overlap.cc
     paint.cc
     parse_entity.cc
     parse_expr.cc

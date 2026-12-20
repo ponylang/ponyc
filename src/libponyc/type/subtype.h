@@ -136,6 +136,29 @@ bool is_subtype_ignore_cap_noting_guard(ast_t* sub, ast_t* super,
 bool is_subtype_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt);
 
+/**
+ * A count of the work the subtype checks have done on this thread: one for
+ * each check, one for each check in progress or pair already proven that the
+ * check compares itself with, and one for each node of each type or method
+ * that subtype.c builds by reification or by unfolding an alias. The work
+ * that guard.c does to evaluate `iftype` guards isn't counted, but the
+ * subtype checks it makes are. The count only grows, so the difference
+ * between two reads is the work done between them. For callers that budget
+ * their work.
+ */
+size_t subtype_work_count(void);
+
+/**
+ * Whether method `sub` passes these checks for a subtype of method `super`:
+ * the same name, a constructor only against a constructor, the same number
+ * of type parameters, the same number of parameters when `same_param_count`
+ * is true, and the same bareness. Other checks that don't look at types, such
+ * as partiality and `\noalloc\`, aren't among them. Adds a frame to `errorf`
+ * for the first check that fails.
+ */
+bool method_shape_compatible(ast_t* sub, ast_t* super, bool same_param_count,
+  errorframe_t* errorf);
+
 bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt);
 
 bool is_sub_provides(ast_t* type, ast_t* provides, errorframe_t* errorf,
@@ -218,6 +241,13 @@ typedef enum
 } top_type_status_t;
 
 bool is_top_type(ast_t* type, bool ignore_cap, pass_opt_t* opt);
+
+/**
+ * Whether `member`, a method or a method group of a trait or an interface, is
+ * a method group or a method with no guard. is_top_type gives false for an
+ * interface that has such a member.
+ */
+bool is_group_or_unguarded_method(ast_t* member);
 
 /**
  * Four-valued top-type check for `type`: TOP_TYPE_YES when guaranteed empty,

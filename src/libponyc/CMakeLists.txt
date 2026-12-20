@@ -96,6 +96,7 @@ add_library(libponyc STATIC
     type/guard.c
     type/lookup.c
     type/matchtype.c
+    type/overlap.c
     type/reify.c
     type/safeto.c
     type/sanitise.c

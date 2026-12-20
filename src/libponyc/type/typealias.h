@@ -177,6 +177,35 @@ bool type_same_tree(ast_t* a, ast_t* b);
 size_t type_tree_hash(ast_t* ast);
 
 /**
+ * A different rule for type parameter references in type_same_tree_hooked
+ * and type_tree_hash_hooked. Each function returns false to keep the default
+ * rule, which compares or hashes the definition and then the children.
+ * Otherwise it sets *result for the whole reference, children included.
+ * `same` gets the reference from type_same_tree_hooked's first tree as `a`
+ * and the one from its second tree as `b`, so it can treat the two trees
+ * differently. Two references for which `same` gives true must get the same
+ * hash.
+ */
+typedef struct type_tree_hook_t
+{
+  bool (*same)(ast_t* a, ast_t* b, bool* result, void* env);
+  bool (*hash)(ast_t* ref, size_t* result, void* env);
+  void* env;
+} type_tree_hook_t;
+
+/**
+ * type_same_tree with `hook`'s rule for type parameter references. A NULL
+ * hook gives type_same_tree.
+ */
+bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook);
+
+/**
+ * type_tree_hash with `hook`'s rule for type parameter references. A NULL
+ * hook gives type_tree_hash.
+ */
+size_t type_tree_hash_hooked(ast_t* ast, const type_tree_hook_t* hook);
+
+/**
  * Results of a search through alias references, one for each distinct
  * reference. Two references are the same when they have the same definition,
  * type arguments, capability and `^`/`!`, so they unfold to the same type. A
