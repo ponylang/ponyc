@@ -481,6 +481,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Check tuple assignment targets left to right ([PR #7773](https://github.com/ponylang/ponyc/pull/7773))
 - Reject local assignment and conflicting constructor calls in an initialiser ([PR #7827](https://github.com/ponylang/ponyc/pull/7827))
 - Require an auth to make a `net` backend ([PR #8003](https://github.com/ponylang/ponyc/pull/8003))
+- Tracing a boxed tuple from C is no longer guaranteed to trace its elements ([PR #8087](https://github.com/ponylang/ponyc/pull/8087))
 
 ## [0.78.2] - 2026-11-12
 
