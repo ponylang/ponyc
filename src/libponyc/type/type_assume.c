@@ -1,4 +1,5 @@
 #include "type_assume.h"
+#include "viewpoint.h"
 #include "cap.h"
 #include "../ast/ast.h"
 #include "../ast/token.h"
@@ -214,8 +215,7 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
 
     case TK_ARROW:
     {
-      if(caps && (ast_checkflag(query, AST_FLAG_ARROW_EPH_VAL) !=
-        ast_checkflag(stored, AST_FLAG_ARROW_EPH_VAL)))
+      if(caps && !viewpoint_arrow_same_marks(query, stored))
         return false;
 
       ast_t* q_lhs = ast_child(query);

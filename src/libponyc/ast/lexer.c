@@ -332,6 +332,7 @@ static const lextoken_t abstract[] =
   { "capentry", TK_CAPENTRY },
   { "argorder", TK_ARGORDER },
   { "argindex", TK_ARGINDEX },
+  { "viewmods", TK_VIEWMODS },
 
   { "\\n", TK_NEWLINE },
   {NULL, (token_id)0}

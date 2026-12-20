@@ -207,8 +207,10 @@ static void sanitise(ast_t** astp, pass_opt_t* opt)
   ast_t* type = *astp;
   pony_assert(type != NULL);
 
-  // A recorded capability change is not source and no pass processes it.
-  if(ast_id(type) == TK_CAPENTRY)
+  // A recorded capability change, or an arrow's record of whole-type `!` and
+  // `^` steps, is not source and no pass processes it. An arrow keeps its
+  // record: the steps are part of what the type means.
+  if((ast_id(type) == TK_CAPENTRY) || (ast_id(type) == TK_VIEWMODS))
     return;
 
   // A type the compiler builds can hold forms source can't, such as a

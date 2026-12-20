@@ -1998,6 +1998,31 @@ ast_t* typeparam_apply_series(ast_t* type, ast_t* from)
       if(cap_series_has_conversion(from))
         return typeparam_apply_series(right, from);
 
+      // Applying `from` to the right side would put its views before the
+      // arrow's whole-type steps. Apply the views to the arrow's least upper
+      // bound instead.
+      if(!arrow_mods_empty(type))
+      {
+        ast_t* bound = viewpoint_arrow_lub_target(type, CAPENTRY_NEED, from);
+
+        // Without a bound, the views can't be applied: give the target as a
+        // tag. Every capability the views could give is a subtype of tag.
+        if(bound == NULL)
+        {
+          ast_t* target = viewpoint_arrow_target(type);
+
+          if(target == NULL)
+            return ast_dup(type);
+
+          return convert_cap_and_ephemeral(target, TK_TAG, TK_NONE,
+            CAPENTRY_NEED, from);
+        }
+
+        ast_t* r_type = typeparam_apply_series(bound, from);
+        ast_free_unattached(bound);
+        return r_type;
+      }
+
       return ast_from_arrow(type, left, typeparam_apply_series(right, from));
     }
 
@@ -2589,8 +2614,8 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       // each member. A written right side can be one, so do the same here.
       if((ast_id(right) == TK_UNIONTYPE) || (ast_id(right) == TK_ISECTTYPE))
       {
-        ast_t* viewed = viewpoint_type_arrow(left, right,
-          ast_checkflag(ast, AST_FLAG_ARROW_EPH_VAL), ctx->opt);
+        ast_t* viewed = viewpoint_rebuild_arrow(ast, left, right,
+          VIEWPOINT_REBUILD_KEEP, ctx->opt);
 
         if(viewed == NULL)
         {

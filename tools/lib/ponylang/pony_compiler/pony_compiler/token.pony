@@ -305,18 +305,19 @@ primitive TokenIds
   fun tk_capentry(): I32 => 214
   fun tk_argorder(): I32 => 215
   fun tk_argindex(): I32 => 216
+  fun tk_viewmods(): I32 => 217
 
   // Pseudo tokens that never actually exist
-  fun tk_newline(): I32 => 217  // Used by parser macros
-  fun tk_flatten(): I32 => 218  // Used by parser macros for tree building
+  fun tk_newline(): I32 => 218  // Used by parser macros
+  fun tk_flatten(): I32 => 219  // Used by parser macros for tree building
 
   // Token types for testing
-  fun tk_test_no_seq(): I32 => 219
-  fun tk_test_seq_scope(): I32 => 220
-  fun tk_test_try_no_check(): I32 => 221
-  fun tk_test_aliased(): I32 => 222
-  fun tk_test_updatearg(): I32 => 223
-  fun tk_test_extra(): I32 => 224
+  fun tk_test_no_seq(): I32 => 220
+  fun tk_test_seq_scope(): I32 => 221
+  fun tk_test_try_no_check(): I32 => 222
+  fun tk_test_aliased(): I32 => 223
+  fun tk_test_updatearg(): I32 => 224
+  fun tk_test_extra(): I32 => 225
 
   fun string(token_id: TokenId): String val =>
     match token_id
@@ -537,14 +538,15 @@ primitive TokenIds
     | 214 => "TK_CAPENTRY"
     | 215 => "TK_ARGORDER"
     | 216 => "TK_ARGINDEX"
-    | 217 => "TK_NEWLINE"  // Used by parser macros
-    | 218 => "TK_FLATTEN"  // Used by parser macros for tree building
-    | 219 => "TK_TEST_NO_SEQ"
-    | 220 => "TK_TEST_SEQ_SCOPE"
-    | 221 => "TK_TEST_TRY_NO_CHECK"
-    | 222 => "TK_TEST_ALIASED"
-    | 223 => "TK_TEST_UPDATEARG"
-    | 224 => "TK_TEST_EXTRA"
+    | 217 => "TK_VIEWMODS"
+    | 218 => "TK_NEWLINE"  // Used by parser macros
+    | 219 => "TK_FLATTEN"  // Used by parser macros for tree building
+    | 220 => "TK_TEST_NO_SEQ"
+    | 221 => "TK_TEST_SEQ_SCOPE"
+    | 222 => "TK_TEST_TRY_NO_CHECK"
+    | 223 => "TK_TEST_ALIASED"
+    | 224 => "TK_TEST_UPDATEARG"
+    | 225 => "TK_TEST_EXTRA"
     else
       "TK_UNKNOWN"
     end

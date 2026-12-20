@@ -88,7 +88,7 @@ static bool type_has_deferred_arrow(ast_t* ast)
 }
 
 // Whether every TK_TYPEPARAMREF in `ast` has already been flattened (so its
-// capability is populated and viewpoint_type_arrow can reduce `ast` safely).
+// capability is populated and viewpoint_rebuild_arrow can reduce `ast` safely).
 static bool arrow_ready_to_reduce(ast_t* ast)
 {
   if(ast == NULL)
@@ -116,8 +116,8 @@ static void reify_arrow(ast_t** astp, pass_opt_t* opt)
 
   AST_GET_CHILDREN(ast, left, right);
 
-  ast_t* r_type = viewpoint_type_arrow(left, right,
-    ast_checkflag(ast, AST_FLAG_ARROW_EPH_VAL), opt);
+  ast_t* r_type = viewpoint_rebuild_arrow(ast, left, right,
+    VIEWPOINT_REBUILD_KEEP, opt);
 
   if(r_type != NULL)
     ast_replace(astp, r_type);
@@ -396,8 +396,7 @@ bool type_written_same(ast_t* a, ast_t* b)
       break;
 
     case TK_ARROW:
-      if(ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) !=
-        ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL))
+      if(!viewpoint_arrow_same_marks(a, b))
         return false;
       break;
 

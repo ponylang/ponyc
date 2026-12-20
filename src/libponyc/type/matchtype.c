@@ -1782,8 +1782,12 @@ static matchtype_t is_arrow_match_x(ast_t* operand, ast_t* pattern,
   ast_t* operand_view;
 
   AST_GET_CHILDREN(operand, left, right);
+
+  // An arrow with whole-type steps uses its upper bound too. Its lower bound
+  // can be more than any one instantiation gives: the greatest lower bound of
+  // iso and val is iso^.
   bool use_upper = arrow_leftmost_is_thistype(operand) ||
-    (ast_id(left) == TK_ARROW);
+    (ast_id(left) == TK_ARROW) || !arrow_mods_empty(operand);
 
   if(use_upper)
     operand_view = viewpoint_upper(operand, opt);
@@ -2836,8 +2840,7 @@ static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
   if(ast_id(a) == TK_ARROW || ast_id(b) == TK_ARROW)
   {
     if((ast_id(a) == TK_ARROW) && (ast_id(b) == TK_ARROW) &&
-      (ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) ==
-        ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL)))
+      viewpoint_arrow_same_marks(a, b))
     {
       ast_t* a_left = ast_child(a);
       ast_t* b_left = ast_child(b);

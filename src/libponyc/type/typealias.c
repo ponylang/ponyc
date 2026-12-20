@@ -1,4 +1,5 @@
 #include "typealias.h"
+#include "viewpoint.h"
 #include "alias.h"
 #include "cap.h"
 #include "reify.h"
@@ -286,8 +287,7 @@ bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook)
       break;
 
     case TK_ARROW:
-      if(ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) !=
-        ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL))
+      if(!viewpoint_arrow_same_marks(a, b))
         return false;
       break;
 

@@ -6,6 +6,7 @@
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include "cap.h"
+#include "viewpoint.h"
 #include <limits.h>
 #include <string.h>
 
@@ -170,8 +171,9 @@ static void scratch_append_u8(uint8_t v)
 //   - Compound nodes (UNION/ISECT/TUPLE): append child count, recurse
 //     into each child. The count makes (A, B) and (A, B, C) hash
 //     differently without a sentinel byte.
-//   - TK_ARROW: append AST_FLAG_ARROW_EPH_VAL byte, then recurse LHS then RHS
-//     (fixed shape, no count needed).
+//   - TK_ARROW: append what viewpoint_arrow_marks_fingerprint gives (the
+//     AST_FLAG_ARROW_EPH_VAL bit and any whole-type `!` and `^` steps), then
+//     recurse LHS then RHS.
 //   - All other nodes (cap leaves, TK_THISTYPE, TK_DONTCARETYPE,
 //     TK_FUNTYPE, TK_INFERTYPE, TK_ERRORTYPE, TK_NONE, etc.): id only.
 //     None of these nodes have subtype-relevant children, so the token
@@ -281,7 +283,7 @@ static void fingerprint_node(ast_t* node)
 
     case TK_ARROW:
     {
-      scratch_append_u8(ast_checkflag(node, AST_FLAG_ARROW_EPH_VAL) ? 1 : 0);
+      viewpoint_arrow_marks_fingerprint(node, scratch_append_u32);
       ast_t* lhs = ast_child(node);
       ast_t* rhs = ast_sibling(lhs);
       fingerprint_node(lhs);

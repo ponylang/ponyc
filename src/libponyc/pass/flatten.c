@@ -807,7 +807,10 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
   switch(ast_id(left))
   {
     case TK_ARROW:
-      if(!ast_checkflag(*astp, AST_FLAG_ARROW_EPH_VAL))
+      // A left-nested viewpoint in source is an error. The compiler builds one
+      // only with the flag, or with whole-type steps on the left side.
+      if(!ast_checkflag(*astp, AST_FLAG_ARROW_EPH_VAL) &&
+        arrow_mods_empty(left))
         break;
       // fall-through
     case TK_ISO:
@@ -822,8 +825,8 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
       if(keep)
         return AST_OK;
 
-      ast_t* r_ast = viewpoint_type_arrow(left, right,
-        ast_checkflag(*astp, AST_FLAG_ARROW_EPH_VAL), opt);
+      ast_t* r_ast = viewpoint_rebuild_arrow(*astp, left, right,
+        VIEWPOINT_REBUILD_KEEP, opt);
 
       if(r_ast == NULL)
         return AST_ERROR;
@@ -850,8 +853,8 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
           return AST_OK;
         }
 
-        ast_t* r_ast = viewpoint_type_arrow(unfolded, right,
-          ast_checkflag(*astp, AST_FLAG_ARROW_EPH_VAL), opt);
+        ast_t* r_ast = viewpoint_rebuild_arrow(*astp, unfolded, right,
+          VIEWPOINT_REBUILD_KEEP, opt);
         ast_free_unattached(unfolded);
 
         if(r_ast == NULL)

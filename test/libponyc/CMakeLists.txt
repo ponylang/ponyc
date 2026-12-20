@@ -86,6 +86,7 @@ add_executable(libponyc.tests
     userflags.cc
     util.cc
     verify.cc
+    viewpoint_whole_type.cc
     with.cc
 )
 

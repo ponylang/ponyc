@@ -8,6 +8,7 @@
 #include "typeparam.h"
 #include "../ast/astbuild.h"
 #include "ponyassert.h"
+#include <string.h>
 
 enum
 {
@@ -243,6 +244,21 @@ static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
       // trn^.
       AST_GET_CHILDREN(l_type, left, right);
 
+      // Whole-type steps set the ephemerality of every instantiation: the
+      // arrow can be ephemeral only if the steps can leave a value
+      // ephemeral.
+      if(!arrow_mods_empty(l_type))
+      {
+        if(arrow_mods_may_leave_ephemeral(l_type))
+        {
+          if(is_concrete != NULL)
+            *is_concrete = false;
+          return true;
+        }
+
+        return false;
+      }
+
       if(ast_checkflag(l_type, AST_FLAG_ARROW_EPH_VAL))
       {
         if(viewpoint_left_is_ephemeral_isolated_impl(right, NULL, visited))
@@ -269,6 +285,21 @@ static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
     default:
       return false;
   }
+}
+
+bool viewpoint_arrow_same_marks(ast_t* a, ast_t* b)
+{
+  pony_assert(ast_id(a) == TK_ARROW);
+  pony_assert(ast_id(b) == TK_ARROW);
+
+  return (ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) ==
+    ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL)) && arrow_mods_equal(a, b);
+}
+
+void viewpoint_arrow_marks_fingerprint(ast_t* arrow, void (*append)(uint32_t))
+{
+  append(ast_checkflag(arrow, AST_FLAG_ARROW_EPH_VAL) ? 1 : 0);
+  arrow_mods_fingerprint(arrow, append);
 }
 
 bool viewpoint_left_is_ephemeral_isolated(ast_t* l_type, bool* is_concrete)
@@ -1058,7 +1089,8 @@ static unsigned int count_non_sendable_leaves_impl(ast_t* type,
       // r_count == 1: right has at most one non-sendable leaf, so reducing the
       // inner arrow cannot alias two leaves inside right. Check whether the
       // adapted type is sendable (e.g. `iso->(String ref, U64)`, `iso->MyStr`).
-      ast_t* reduced = viewpoint_type_arrow(left, right, eph_val, opt);
+      ast_t* reduced = viewpoint_rebuild_arrow(type, left, right,
+        VIEWPOINT_REBUILD_KEEP, opt);
 
       if(reduced == NULL)
         return 1;
@@ -1100,10 +1132,11 @@ static unsigned int count_tuple_non_sendable_elems(ast_t* tuple,
   return nonzero;
 }
 
+// One deferred inner arrow. `next` is the arrow whose right side this one is.
+// The first entry is the innermost arrow, and its right side is the leaf.
 typedef struct inner_arrow_t
 {
-  ast_t* left;
-  bool eph_val;
+  ast_t* arrow;
   const struct inner_arrow_t* next;
 } inner_arrow_t;
 
@@ -1121,8 +1154,8 @@ static ast_t* apply_inner_arrows(const inner_arrow_t* chain, ast_t* leaf,
     if(a == downgrade_from)
       downgrading = true;
 
-    ast_t* next = viewpoint_type_arrow(a->left, cur,
-      a->eph_val || downgrading, opt);
+    ast_t* next = viewpoint_rebuild_arrow(a->arrow, ast_child(a->arrow), cur,
+      downgrading ? VIEWPOINT_REBUILD_EPH_VAL : VIEWPOINT_REBUILD_KEEP, opt);
     ast_free_unattached(cur);
     cur = next;
   }
@@ -1223,12 +1256,8 @@ static ast_t* viewpoint_downgrade_elem(ast_t* l_type,
 
     case TK_ARROW:
     {
-      AST_GET_CHILDREN(elem, elem_left, elem_right);
-      inner_arrow_t next_chain = {
-        elem_left,
-        ast_checkflag(elem, AST_FLAG_ARROW_EPH_VAL) != 0,
-        chain
-      };
+      ast_t* elem_right = ast_childidx(elem, 1);
+      inner_arrow_t next_chain = { elem, chain };
       return viewpoint_downgrade_elem(l_type, &next_chain, downgrade_from,
         visited, elem_right, opt);
     }
@@ -1268,7 +1297,10 @@ static ast_t* viewpoint_adapt_inner_arrow_chain(ast_t* l_type,
   const inner_arrow_t* chain, const type_visit_t* visited,
   ast_t* inner_right, pass_opt_t* opt)
 {
-  if(!viewpoint_arrow_left_can_pass_mutable(chain->left, chain->eph_val, opt))
+  // Whole-type steps only alias or make ephemeral, so they add no mutability
+  // the left side doesn't already pass.
+  if(!viewpoint_arrow_left_can_pass_mutable(ast_child(chain->arrow),
+    ast_checkflag(chain->arrow, AST_FLAG_ARROW_EPH_VAL), opt))
   {
     ast_t* reduced = apply_inner_arrows(chain, inner_right, NULL, opt);
 
@@ -1351,12 +1383,8 @@ static ast_t* viewpoint_adapt_inner_arrow_chain(ast_t* l_type,
 
     case TK_ARROW:
     {
-      AST_GET_CHILDREN(inner_right, next_left, next_right);
-      inner_arrow_t next_chain = {
-        next_left,
-        ast_checkflag(inner_right, AST_FLAG_ARROW_EPH_VAL) != 0,
-        chain
-      };
+      ast_t* next_right = ast_childidx(inner_right, 1);
+      inner_arrow_t next_chain = { inner_right, chain };
       return viewpoint_adapt_inner_arrow_chain(l_type, &next_chain, visited,
         next_right, opt);
     }
@@ -1399,12 +1427,15 @@ static ast_t* viewpoint_adapt_inner_arrow_chain(ast_t* l_type,
   }
 }
 
-static ast_t* viewpoint_adapt_inner_arrow(ast_t* l_type, ast_t* inner_left,
-  ast_t* inner_right, bool inner_eph_val, pass_opt_t* opt)
+static ast_t* viewpoint_adapt_inner_arrow(ast_t* l_type, ast_t* inner,
+  pass_opt_t* opt)
 {
-  inner_arrow_t chain = { inner_left, inner_eph_val, NULL };
-  return viewpoint_adapt_inner_arrow_chain(l_type, &chain, NULL, inner_right,
-    opt);
+  // An inner arrow with a whole-type `!` or `^` stays nested: the chain adapts
+  // each inner arrow over the leaf, which would apply the step to the leaf.
+  pony_assert(arrow_mods_empty(inner));
+  inner_arrow_t chain = { inner, NULL };
+  return viewpoint_adapt_inner_arrow_chain(l_type, &chain, NULL,
+    ast_childidx(inner, 1), opt);
 }
 
 // flatten.c's defer_adapted records the types this removes from a reduced
@@ -1486,7 +1517,9 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
     bool rhs_needs_downgrade = (mode == VIEWPOINT_NORMAL) &&
       l_is_eph_isolated && (count_non_sendable_leaves(r_type, opt) >= 2);
 
-    if(leaf_rhs && !rhs_needs_downgrade &&
+    // A whole-type `!` or `^` on T1->T2 applies after T1 adapts T2, so it
+    // can't move into T1->(T2->T3).
+    if(leaf_rhs && !rhs_needs_downgrade && arrow_mods_empty(l_type) &&
       (!viewpoint_left_is_ephemeral_isolated(right, NULL) ||
         (mode != VIEWPOINT_EPH_VAL)))
     {
@@ -1667,14 +1700,13 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
     case TK_ARROW:
     {
       AST_GET_CHILDREN(r_type, inner_left, inner_right);
-      bool inner_eph_val = ast_checkflag(r_type, AST_FLAG_ARROW_EPH_VAL);
 
-      if((mode == VIEWPOINT_NORMAL) && l_is_eph_isolated)
-        return viewpoint_adapt_inner_arrow(l_type, inner_left, inner_right,
-          inner_eph_val, opt);
+      if((mode == VIEWPOINT_NORMAL) && l_is_eph_isolated &&
+        arrow_mods_empty(r_type))
+        return viewpoint_adapt_inner_arrow(l_type, r_type, opt);
 
-      ast_t* reduced = viewpoint_type_arrow(inner_left, inner_right,
-        inner_eph_val, opt);
+      ast_t* reduced = viewpoint_rebuild_arrow(r_type, inner_left,
+        inner_right, VIEWPOINT_REBUILD_KEEP, opt);
 
       if(reduced == NULL)
         return NULL;
@@ -1812,16 +1844,78 @@ static ast_t* viewpoint_type_mode(ast_t* l_type, ast_t* r_type,
   return result;
 }
 
-ast_t* viewpoint_type_arrow(ast_t* l_type, ast_t* r_type, bool eph_val,
-  pass_opt_t* opt)
+// Apply one whole-type step to `type`, which the caller owns, as alias or
+// consume_type does. Returns the result, which may be `type`, or NULL.
+static ast_t* apply_whole_step(ast_t* type, cap_eph_op_t op, pass_opt_t* opt)
 {
-  return viewpoint_type_mode(l_type, r_type,
+  ast_t* result = NULL;
+
+  switch(op)
+  {
+    case CAP_EPH_ALIAS:
+      result = alias(type, opt);
+      break;
+
+    case CAP_EPH_CONSUME:
+      result = consume_type(type, TK_NONE, true, NULL, opt);
+      break;
+
+    case CAP_EPH_UNALIAS:
+      result = consume_type(type, TK_ALIASED, true, NULL, opt);
+      break;
+
+    // Each of these two is two steps: `!` then `^`, and `^` then `!`.
+    case CAP_EPH_ALIAS_KEEP_EPH:
+    case CAP_EPH_STRIP:
+    {
+      bool alias_first = (op == CAP_EPH_ALIAS_KEEP_EPH);
+      ast_t* first = alias_first ? alias(type, opt) :
+        consume_type(type, TK_NONE, true, NULL, opt);
+
+      if(first == NULL)
+        break;
+
+      result = alias_first ? consume_type(first, TK_NONE, true, NULL, opt) :
+        alias(first, opt);
+
+      if((first != type) && (first != result))
+        ast_free_unattached(first);
+
+      break;
+    }
+  }
+
+  if(result != type)
+    ast_free_unattached(type);
+
+  return result;
+}
+
+ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
+  viewpoint_rebuild_t mode, pass_opt_t* opt)
+{
+  pony_assert(ast_id(orig) == TK_ARROW);
+  bool eph_val = (mode == VIEWPOINT_REBUILD_EPH_VAL) ||
+    ast_checkflag(orig, AST_FLAG_ARROW_EPH_VAL);
+
+  ast_t* result = viewpoint_type_mode(l_type, r_type,
     eph_val ? VIEWPOINT_EPH_VAL : VIEWPOINT_NORMAL, opt);
+
+  // The whole-type steps of `orig` apply to whatever the new sides adapt to:
+  // a record on an arrow, a recorded change on a nominal type or a type
+  // parameter, or each member of a union or tuple.
+  cap_eph_op_t ops[2];
+  size_t count = arrow_mods_ops(orig, ops);
+
+  for(size_t i = 0; (i < count) && (result != NULL); i++)
+    result = apply_whole_step(result, ops[i], opt);
+
+  return result;
 }
 
 ast_t* viewpoint_type(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
 {
-  return viewpoint_type_arrow(l_type, r_type, false, opt);
+  return viewpoint_type_mode(l_type, r_type, VIEWPOINT_NORMAL, opt);
 }
 
 static ast_t* consume_type_owned(ast_t* r_type, pass_opt_t* opt)
@@ -2288,6 +2382,77 @@ ast_t* viewpoint_extract(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
   return res;
 }
 
+// Apply an arrow's whole-type steps to `bound`, a bound of the arrow without
+// them that the caller owns. When the bound records the view that made it,
+// the steps go after the view, so that replay applies them to each capability
+// the view gives before joining (cap_series_replay). Otherwise the bound has
+// one capability, and the steps apply to it.
+static void apply_mods_to_bound(ast_t* bound, ast_t* arrow)
+{
+  cap_eph_op_t ops[2];
+  size_t count = arrow_mods_ops(arrow, ops);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    if(cap_series_ends_in_view(bound))
+      type_apply_eph(bound, ops[i], arrow);
+    else
+      type_set_eph(bound, cap_apply_eph(type_cap(bound), type_eph(bound),
+        ops[i]));
+  }
+}
+
+// Whether the upper and lower bounds of an arrow with whole-type steps must
+// come from its listed capabilities. They must when the left side is itself
+// an arrow or its capability comes from a view: the bound joins the left
+// side's capabilities before the steps could apply, and a step doesn't keep
+// the order of capabilities ((iso^)! is iso, which isn't below val, although
+// iso^ is). A right side that is an arrow is fine: its bound records each
+// view on the target, and replaying them applies the steps to each
+// capability before joining.
+static bool mods_need_listed_bound(ast_t* arrow)
+{
+  if(arrow_mods_empty(arrow))
+    return false;
+
+  ast_t* left = ast_child(arrow);
+
+  if(ast_id(left) == TK_ARROW)
+    return true;
+
+  return ((ast_id(left) == TK_NOMINAL) || (ast_id(left) == TK_TYPEPARAMREF)) &&
+    cap_series_ends_in_view(left);
+}
+
+// The upper or lower bound of an arrow with whole-type steps whose left side
+// is itself an arrow or a type whose capability comes from a view. When that
+// left side has one capability, the arrow with that capability on its left
+// has the same bound, and computing it through viewpoint_upper or
+// viewpoint_lower keeps the link to the target's type arguments. Otherwise the
+// bound joins the capabilities the arrow can have.
+static ast_t* listed_mods_bound(ast_t* arrow, bool upper, pass_opt_t* opt)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  ast_t* left = ast_child(arrow);
+
+  if(viewpoint_possible_caps(left, caps, ephs, &count) && (count == 1) &&
+    (ephs[0] == TK_NONE) && !is_cap_set(caps[0]))
+  {
+    ast_t* single = ast_dup(arrow);
+    ast_t* single_left = ast_child(single);
+    ast_replace(&single_left, ast_from(left, caps[0]));
+    ast_t* bound = upper ? viewpoint_upper(single, opt) :
+      viewpoint_lower(single, opt);
+    ast_free_unattached(single);
+    return bound;
+  }
+
+  return viewpoint_arrow_join_target(arrow, upper, NULL, CAPENTRY_NEED, arrow,
+    NULL);
+}
+
 ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
 {
   // T = N | A
@@ -2298,6 +2463,10 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
   // When AST_FLAG_ARROW_EPH_VAL is set, ephemeral iso^/trn^ on the left adapt
   // as non-ephemeral val instead of unaliasing p.
   pony_assert(ast_id(type) == TK_ARROW);
+
+  if(mods_need_listed_bound(type))
+    return listed_mods_bound(type, true, opt);
+
   AST_GET_CHILDREN(type, left, right);
   bool eph_val = ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL);
   ast_t* r_right = right;
@@ -2315,7 +2484,8 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
       if(unfolded == NULL)
         return NULL;
 
-      ast_t* result = viewpoint_type_arrow(left, unfolded, eph_val, opt);
+      ast_t* result = viewpoint_rebuild_arrow(type, left, unfolded,
+        VIEWPOINT_REBUILD_KEEP, opt);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -2375,7 +2545,8 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
         return NULL;
       }
 
-      ast_t* result = viewpoint_type_arrow(unfolded, r_right, eph_val, opt);
+      ast_t* result = viewpoint_rebuild_arrow(type, unfolded, r_right,
+        VIEWPOINT_REBUILD_KEEP, opt);
 
       if(r_right != right)
         ast_free_unattached(r_right);
@@ -2429,6 +2600,7 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
   ast_t* rr_right = ast_dup(r_right);
   type_view(rr_right, CAPENTRY_VIEW_UPPER, r_cap, r_eph, l_cap, l_eph, in_eph,
     type);
+  apply_mods_to_bound(rr_right, type);
 
   if(r_right != right)
     ast_free_unattached(r_right);
@@ -2449,6 +2621,10 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
   // When AST_FLAG_ARROW_EPH_VAL is set, ephemeral iso^/trn^ on the left adapt
   // as non-ephemeral val instead of unaliasing p.
   pony_assert(ast_id(type) == TK_ARROW);
+
+  if(mods_need_listed_bound(type))
+    return listed_mods_bound(type, false, opt);
+
   AST_GET_CHILDREN(type, left, right);
   bool eph_val = ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL);
   ast_t* r_right = right;
@@ -2466,7 +2642,8 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
       if(unfolded == NULL)
         return NULL;
 
-      ast_t* result = viewpoint_type_arrow(left, unfolded, eph_val, opt);
+      ast_t* result = viewpoint_rebuild_arrow(type, left, unfolded,
+        VIEWPOINT_REBUILD_KEEP, opt);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -2521,7 +2698,8 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
         return NULL;
       }
 
-      ast_t* result = viewpoint_type_arrow(unfolded, r_right, eph_val, opt);
+      ast_t* result = viewpoint_rebuild_arrow(type, unfolded, r_right,
+        VIEWPOINT_REBUILD_KEEP, opt);
 
       if(r_right != right)
         ast_free_unattached(r_right);
@@ -2684,6 +2862,7 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
   ast_t* rr_right = ast_dup(r_right);
   type_view(rr_right, CAPENTRY_VIEW_LOWER, r_cap, r_eph, l_cap, l_eph, in_eph,
     type);
+  apply_mods_to_bound(rr_right, type);
 
   if(r_right != right)
     ast_free_unattached(r_right);
@@ -2789,8 +2968,8 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
   } else if((ast_id(ast) == TK_ARROW) && !defer_arrow) {
     // Recalculate outermost arrow types top-down.
     AST_GET_CHILDREN(ast, left, right);
-    ast_t* r_type = viewpoint_type_arrow(left, right,
-      ast_checkflag(ast, AST_FLAG_ARROW_EPH_VAL), opt);
+    ast_t* r_type = viewpoint_rebuild_arrow(ast, left, right,
+      VIEWPOINT_REBUILD_KEEP, opt);
 
     if(r_type != NULL)
       ast_replace(astp, r_type);
@@ -3085,8 +3264,23 @@ static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
   return true;
 }
 
+static bool possible_caps_impl(ast_t* type, token_id this_cap,
+  bool with_mods, token_id* caps, token_id* ephs, int* count);
+
 bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
   token_id* caps, token_id* ephs, int* count)
+{
+  return possible_caps_impl(type, this_cap, true, caps, ephs, count);
+}
+
+bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count)
+{
+  return possible_caps_impl(type, TK_CAP_READ, true, caps, ephs, count);
+}
+
+static bool possible_caps_impl(ast_t* type, token_id this_cap,
+  bool with_mods, token_id* caps, token_id* ephs, int* count)
 {
   token_id members[6];
 
@@ -3136,7 +3330,7 @@ bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!viewpoint_possible_caps_this(child, this_cap, caps, ephs, count))
+        if(!possible_caps_impl(child, this_cap, true, caps, ephs, count))
           return false;
       }
 
@@ -3150,7 +3344,7 @@ bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
       if(unfolded == NULL)
         return false;
 
-      bool ok = viewpoint_possible_caps_this(unfolded, this_cap, caps,
+      bool ok = possible_caps_impl(unfolded, this_cap, with_mods, caps,
         ephs, count);
       ast_free_unattached(unfolded);
       return ok;
@@ -3167,9 +3361,9 @@ bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
       int l_count = 0;
       int r_count = 0;
 
-      if(!viewpoint_possible_caps_this(left, this_cap, l_caps, l_ephs,
+      if(!possible_caps_impl(left, this_cap, true, l_caps, l_ephs,
           &l_count) ||
-        !viewpoint_possible_caps_this(right, this_cap, r_caps, r_ephs,
+        !possible_caps_impl(right, this_cap, true, r_caps, r_ephs,
           &r_count))
         return false;
 
@@ -3184,8 +3378,16 @@ bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
           token_id cap = r_caps[j];
           token_id eph = r_ephs[j];
 
-          if(!cap_view_upper(lc, le, &cap, &eph) ||
-            !add_cap_pair(cap, eph, caps, ephs, count))
+          if(!cap_view_upper(lc, le, &cap, &eph))
+            return false;
+
+          // A whole-type `!` or `^` applies to each adapted capability
+          // before any caller joins them: (iso^)! is iso, which isn't below
+          // val, although iso^ is.
+          if(with_mods)
+            arrow_mods_apply_pair(type, &cap, &eph);
+
+          if(!add_cap_pair(cap, eph, caps, ephs, count))
             return false;
         }
       }
@@ -3199,8 +3401,279 @@ bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
   return false;
 }
 
-bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
-  int* count)
+// Whether an arrow's left side, after AST_FLAG_ARROW_EPH_VAL, can be `iso` or
+// `trn`, ephemeral or not. For any other left side, the same step on the right
+// side gives the same result as a whole-type `!` or `^`, or a more
+// conservative one. True when the left side's capabilities can't be listed.
+static bool arrow_left_may_be_isolated(ast_t* arrow)
 {
-  return viewpoint_possible_caps_this(type, TK_CAP_READ, caps, ephs, count);
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!viewpoint_possible_caps(ast_child(arrow), caps, ephs, &count))
+    return true;
+
+  bool eph_val = ast_checkflag(arrow, AST_FLAG_ARROW_EPH_VAL);
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id cap = caps[i];
+    token_id eph = ephs[i];
+    apply_eph_val_cap(eph_val, &cap, &eph);
+    cap_aliasing(&cap, &eph);
+
+    if((cap == TK_ISO) || (cap == TK_TRN))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether an arrow's recorded steps leave every capability that the arrow
+// without them can have unchanged. False when those capabilities can't be
+// listed.
+static bool arrow_mods_are_identity(ast_t* arrow)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(!possible_caps_impl(arrow, TK_CAP_READ, false, caps, ephs, &count))
+    return false;
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id cap = caps[i];
+    token_id eph = ephs[i];
+    token_id mod_cap = cap;
+    token_id mod_eph = eph;
+    arrow_mods_apply_pair(arrow, &mod_cap, &mod_eph);
+    cap_aliasing(&cap, &eph);
+
+    if((cap != mod_cap) || (eph != mod_eph))
+      return false;
+  }
+
+  return true;
+}
+
+// Text in every alias note. An earlier frame that contains it means the error
+// already has the note.
+static const char* const alias_note_text = "is an alias of a value of type";
+
+void viewpoint_alias_note(errorframe_t* errorf, ast_t* sub, ast_t* super,
+  pass_opt_t* opt)
+{
+  if((errorf == NULL) || (ast_id(sub) != TK_ARROW) || arrow_mods_empty(sub))
+    return;
+
+  // Only a record that ends in an alias needs a note: a value of the
+  // consumed viewpoint fits a binding written as L->R.
+  if(!arrow_mods_may_end_aliased(sub))
+    return;
+
+  // A check against a union, a type alias or each instantiation of a type
+  // parameter checks the parts again. One note per error is enough.
+  for(errormsg_t* f = *errorf; f != NULL; f = f->frame)
+  {
+    if(strstr(f->msg, alias_note_text) != NULL)
+      return;
+  }
+
+  // The value aliased is the arrow with every step but the last.
+  cap_eph_op_t ops[2];
+  size_t count = arrow_mods_ops(sub, ops);
+  ast_t* bare = ast_dup(sub);
+  ast_remove(arrow_mods(bare));
+
+  for(size_t i = 0; (i + 1) < count; i++)
+    arrow_mods_append(bare, ops[i], sub);
+
+  ast_error_frame(errorf, sub,
+    "%s %s %s. Pony has no syntax for `!` directly on a viewpoint",
+    ast_print_type(sub, opt->strtab), alias_note_text,
+    ast_print_type(bare, opt->strtab));
+
+  ast_t* consumed = consume_type(sub, TK_NONE, true, NULL, opt);
+
+  if(consumed == NULL)
+  {
+    ast_free_unattached(bare);
+    return;
+  }
+
+  if(is_subtype(consumed, super, NULL, opt))
+  {
+    ast_error_frame(errorf, sub,
+      "consuming the value gives %s, which fits here",
+      ast_print_type(consumed, opt->strtab));
+  }
+
+  // A written viewpoint over the same right side, if binding the value with
+  // it gives a type that fits. A binding with a written type takes the value
+  // it is bound to, not its alias.
+  const token_id lefts[] = {TK_VAL, TK_BOX};
+
+  for(size_t i = 0; i < sizeof(lefts) / sizeof(lefts[0]); i++)
+  {
+    ast_t* written = ast_from(sub, TK_ARROW);
+    ast_append(written, ast_from(sub, lefts[i]));
+    ast_append(written, ast_dup(ast_childidx(sub, 1)));
+    bool holds = is_subtype(consumed, written, NULL, opt) &&
+      is_subtype(written, super, NULL, opt);
+
+    if(holds)
+    {
+      ast_error_frame(errorf, sub,
+        "binding the value with the written type %s gives a type that fits "
+        "here", ast_print_type(written, opt->strtab));
+    }
+
+    ast_free_unattached(written);
+
+    if(holds)
+      break;
+  }
+
+  if(consumed != sub)
+    ast_free_unattached(consumed);
+
+  ast_free_unattached(bare);
+}
+
+ast_t* viewpoint_arrow_target(ast_t* arrow)
+{
+  ast_t* target = ast_childidx(arrow, 1);
+
+  while(ast_id(target) == TK_ARROW)
+    target = ast_childidx(target, 1);
+
+  if((ast_id(target) != TK_NOMINAL) && (ast_id(target) != TK_TYPEPARAMREF))
+    return NULL;
+
+  return target;
+}
+
+ast_t* viewpoint_arrow_join_target(ast_t* arrow, bool upper,
+  viewpoint_cap_map_t* map, capentry_kind_t kind, ast_t* pos, bool* changed)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(changed != NULL)
+    *changed = false;
+
+  if(!viewpoint_possible_caps(arrow, caps, ephs, &count) || (count == 0))
+    return NULL;
+
+  ast_t* target = viewpoint_arrow_target(arrow);
+
+  if(target == NULL)
+    return NULL;
+
+  token_id cap = TK_NONE;
+  token_id eph = TK_NONE;
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id c = caps[i];
+    token_id e = ephs[i];
+
+    if((map != NULL) && map(&c, &e) && (changed != NULL))
+      *changed = true;
+
+    if(i == 0)
+    {
+      cap = c;
+      eph = e;
+    } else if(upper) {
+      cap_lub(&cap, &eph, c, e);
+    } else if(!cap_glb(&cap, &eph, c, e)) {
+      return NULL;
+    }
+  }
+
+  if(kind == CAPENTRY_UNISOLATED)
+    return type_unisolated(target, cap, eph, pos);
+
+  return convert_cap_and_ephemeral(target, cap, eph, kind, pos);
+}
+
+ast_t* viewpoint_arrow_lub_target(ast_t* arrow, capentry_kind_t kind,
+  ast_t* pos)
+{
+  return viewpoint_arrow_join_target(arrow, true, NULL, kind, pos, NULL);
+}
+
+bool viewpoint_arrow_takes_whole_eph(ast_t* arrow)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+  return !arrow_mods_empty(arrow) || arrow_left_may_be_isolated(arrow);
+}
+
+// Whether two lists of capabilities hold the same pairs.
+static bool same_cap_pairs(const token_id* a_caps, const token_id* a_ephs,
+  int a_count, const token_id* b_caps, const token_id* b_ephs, int b_count)
+{
+  if(a_count != b_count)
+    return false;
+
+  for(int i = 0; i < a_count; i++)
+  {
+    bool found = false;
+
+    for(int j = 0; (j < b_count) && !found; j++)
+      found = (a_caps[i] == b_caps[j]) && (a_ephs[i] == b_ephs[j]);
+
+    if(!found)
+      return false;
+  }
+
+  return true;
+}
+
+viewpoint_eph_t viewpoint_arrow_apply_eph(ast_t* arrow, cap_eph_op_t op,
+  ast_t* pos)
+{
+  if(!viewpoint_arrow_takes_whole_eph(arrow))
+    return VIEWPOINT_EPH_NOT_APPLICABLE;
+
+  token_id before_caps[CAP_SPLIT_MAX];
+  token_id before_ephs[CAP_SPLIT_MAX];
+  int before_count = 0;
+  bool before_listed = viewpoint_possible_caps(arrow, before_caps,
+    before_ephs, &before_count);
+  ast_t* before = arrow_mods_empty(arrow) ? NULL : ast_dup(arrow_mods(arrow));
+
+  arrow_mods_append(arrow, op, pos);
+
+  token_id after_caps[CAP_SPLIT_MAX];
+  token_id after_ephs[CAP_SPLIT_MAX];
+  int after_count = 0;
+  bool unchanged = before_listed &&
+    viewpoint_possible_caps(arrow, after_caps, after_ephs, &after_count) &&
+    same_cap_pairs(before_caps, before_ephs, before_count, after_caps,
+      after_ephs, after_count);
+
+  // A step that changes no capability the arrow can have leaves its record
+  // as it was, so equal types keep equal records.
+  if(unchanged)
+  {
+    if(!arrow_mods_empty(arrow))
+      ast_remove(arrow_mods(arrow));
+
+    if(before != NULL)
+    {
+      ast_add_sibling(ast_childidx(arrow, 1), before);
+      before = NULL;
+    }
+  } else if(!arrow_mods_empty(arrow) && arrow_mods_are_identity(arrow)) {
+    ast_remove(arrow_mods(arrow));
+  }
+
+  ast_free_unattached(before);
+  return unchanged ? VIEWPOINT_EPH_IDENTITY : (arrow_mods_empty(arrow) ?
+    VIEWPOINT_EPH_IDENTITY : VIEWPOINT_EPH_RECORDED);
 }

@@ -328,6 +328,71 @@ capentry_kind_t cap_entry_kind(ast_t* entry);
 bool cap_entry_same(ast_t* a, ast_t* b);
 
 /**
+ * The TK_VIEWMODS child of an arrow, or NULL. The child records the `!` and
+ * `^` steps applied to the arrow as a whole, `(L->R)!` and not `L->(R!)`, as
+ * CAPENTRY_EPH entries in the same canonical form as a capability series.
+ */
+ast_t* arrow_mods(ast_t* arrow);
+
+/**
+ * Whether an arrow has no whole-type `!` or `^` steps.
+ */
+bool arrow_mods_empty(ast_t* arrow);
+
+/**
+ * Record `op` on an arrow the caller owns, after the steps it already has,
+ * and fold the steps into canonical form. This records the step whatever the
+ * arrow's capabilities are: viewpoint_arrow_apply_eph computes whether the
+ * arrow needs it. Returns false if `op` changes nothing.
+ */
+bool arrow_mods_append(ast_t* arrow, cap_eph_op_t op, ast_t* pos);
+
+/**
+ * Returns the ephemerality after an arrow's recorded steps apply to
+ * `(cap, eph)`, a capability the arrow gives without them.
+ */
+token_id arrow_mods_apply(ast_t* arrow, token_id cap, token_id eph);
+
+/**
+ * A copy of `type` with capability `cap` and ephemerality `eph`, recorded as
+ * an unisolated change at `pos`.
+ */
+ast_t* type_unisolated(ast_t* type, token_id cap, token_id eph, ast_t* pos);
+
+/**
+ * Whether an arrow's recorded steps can leave a value ephemeral.
+ */
+bool arrow_mods_may_leave_ephemeral(ast_t* arrow);
+
+/**
+ * Whether an arrow's recorded steps can leave a value aliased (`!`).
+ */
+bool arrow_mods_may_end_aliased(ast_t* arrow);
+
+/**
+ * Apply an arrow's recorded steps to `(cap, eph)`, a capability the arrow
+ * gives without them, and normalise the result with cap_aliasing.
+ */
+void arrow_mods_apply_pair(ast_t* arrow, token_id* cap, token_id* eph);
+
+/**
+ * Write an arrow's recorded steps, in order, into `out` and return how many
+ * there are (at most two).
+ */
+size_t arrow_mods_ops(ast_t* arrow, cap_eph_op_t out[2]);
+
+/**
+ * Whether two arrows have the same recorded steps.
+ */
+bool arrow_mods_equal(ast_t* a, ast_t* b);
+
+/**
+ * Pass an arrow's recorded steps to `append`, so that two arrows with the same
+ * steps give the same sequence.
+ */
+void arrow_mods_fingerprint(ast_t* arrow, void (*append)(uint32_t));
+
+/**
  * Whether `cap` is a capability set, such as #read, rather than a single
  * capability.
  */

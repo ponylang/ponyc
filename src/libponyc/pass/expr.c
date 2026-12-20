@@ -330,7 +330,8 @@ static ast_t* find_tuple_type(pass_opt_t* opt, ast_t* ast,
 
     // For an arrow type, just dig into the RHS.
     case TK_ARROW:
-      return find_tuple_type(opt, ast_childlast(ast), child_count, out_owner);
+      return find_tuple_type(opt, ast_childidx(ast, 1), child_count,
+        out_owner);
 
     case TK_TYPEPARAMREF: break; // TODO
 

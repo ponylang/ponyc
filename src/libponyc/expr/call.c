@@ -1035,6 +1035,11 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
     final_tag_note(opt, &frame, method_receiver(lhs));
 
+    // Auto-recovery replaced the arrow with its target, so the subtype check
+    // above added no note about the arrow.
+    if((a_type != r_type) && (ast_id(a_type) != TK_ARROW))
+      viewpoint_alias_note(&frame, r_type, t_type, opt);
+
     if(unaliased_r_type != NULL)
     {
       ast_t* positional = ast_childidx(ast, 1);
@@ -1065,8 +1070,10 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
         "were all sendable");
     }
 
+    // The box-function hint below is for a `this->` receiver; an arrow with
+    // whole-type steps is a value's own type.
     ast_t* fn = ast_nearest(lhs, TK_FUN);
-    if (fn != NULL && ast_id(a_type) == TK_ARROW)
+    if (fn != NULL && ast_id(a_type) == TK_ARROW && arrow_mods_empty(a_type))
     {
       ast_t* iso = ast_child(fn);
       pony_assert(iso != NULL);

@@ -1664,7 +1664,7 @@ primitive G[T: A #read]
   fun g(x: box->T) => H[box->T]
 ```
 
-A `consume` or `recover` of a value seen through a viewpoint over a type parameter is checked against what the viewpoint gives. With `T: A #read`, an `iso->T` is a `tag` for every type argument, so it can't be recovered to `val`. This compiled, and with `T` as `A box` it made a `val` from an object that a `ref` could still change:
+A `consume` or `recover` of a value seen through a viewpoint over a type parameter is checked against what the viewpoint gives. With `T: A #read`, consuming an `iso->T` gives a `tag` when `T` is `A box`, so it can't be recovered to `val`. This compiled, and with `T` as `A box` it made a `val` from an object that a `ref` could still change:
 
 Before:
 
@@ -8069,7 +8069,7 @@ If the arguments don't give a type for the type parameter, as with a numeric lit
 
 Previously, the compiler rejected two kinds of valid matches on viewpoint-adapted types. First, it rejected capturing `iso` or `trn` from an ephemeral viewpoint-adapted operand, such as `(consume o).inner` where `o` is `Outer[A] iso`, `inner` has type `A`, and `A: Inner ref`. Second, it rejected capturing `box->A` or `val->A` (where `A` is constrained to `iso`, `trn`, `#send`, or `#any`) from a non-ephemeral operand. Conversely, invalid matches that captured a viewpoint-adapted `iso` or `trn` (such as `iso->A` or `trn->A` with `A: Inner ref`) from a non-ephemeral operand compiled instead of failing. At run time, the program either failed to match the arm or hit unreachable code and crashed.
 
-Both kinds of valid captures now compile. Invalid captures such as `let y: iso->A` without consuming the `match` operand now fail to compile with `this capture is unsound`.
+Both kinds of valid captures now compile. Invalid captures such as `let y: iso->A` without consuming the `match` operand now fail to compile with `this capture is unsound` or `this capture violates capabilities`.
 
 To fix affected code that captures a viewpoint-adapted `iso` or `trn` from a local variable or parameter, consume the `match` operand:
 
@@ -8318,6 +8318,8 @@ The compiler now rejects these unsound forms with `this capture is unsound`:
 - Matching a tuple, a union of tuples, or a tuple of unions that contains a non-ephemeral `iso` or `trn` element.
 - Using an explicit ephemeral capture (`let y: A^`), a parenthesized capture (`(let y: ...)`), a whole-tuple capture (`let t: (iso->A, U32)`), a typed don't-care capture (`let _: ...`), or a value pattern whose `eq` parameter requires an ephemeral value on a non-ephemeral operand.
 - Matching a tuple pattern containing a capture that requires an ephemeral operand against a union or non-tuple operand whose matching value is not ephemeral, other than the empty-interface `val` operands described below.
+
+Some of these forms with a viewpoint capture, such as `iso->A`, fail with `this capture violates capabilities` instead.
 
 The compiler also rejects two forms with `this capture is unsound` that never broke isolation at run time, because it can't prove the capture safe for every type argument:
 
@@ -9257,7 +9259,7 @@ The compiler reported that `Array[T #read->String box]` has different type argum
 
 The compiler still checks the requested capability against the capability the viewpoint gives the value, for every capability `T` or the receiver can have. `consume val x` and `consume ref x` remain errors in the example, because `x` can be a `String box`. One more consume now compiles: a value of type `val->T` can be consumed to `val` when `T` is a type parameter constrained to `ref`.
 
-Three kinds of code that compiled before no longer compile. The first is code that relied on the old type. Before:
+Two kinds of code that compiled before no longer compile. The first is code that relied on the old type. Before:
 
 ```pony
 fun f[T: BoxedString #read](b: T): T->String box =>
@@ -9297,8 +9299,6 @@ primitive Example
     let x = c.item
     consume tag x
 ```
-
-The third is a `consume` on a parameter or a local `y` declared with a viewpoint type through `iso` or `trn`: `iso->A` or `trn->A` when `A` is constrained to `ref`, and `iso->A` when `A` is constrained to `trn`. The same type also describes a value read through an `iso` or a `trn` that is still in use, so `y` gets the capabilities of such a read. Before, `consume ref y` and `consume box y` compiled. Now `consume ref y` is an error, and `consume box y` and `consume val y` are errors through `iso`. `consume tag y` through `iso` and `consume box y` through `trn` compile.
 
 ## Fix compiler crash on a number literal operator whose right operand jumps away
 
@@ -9365,41 +9365,6 @@ class C
 ```
 
 The errors for assigning a `let` or `embed` field outside a constructor, or again in a constructor, now come after type checking, so `ponyc --pass=expr` and pony-lint no longer report them, and the second error "left side must be something that can be assigned to" that followed them is gone. When a program also has an error that the compiler finds earlier, such as a type error, the compiler reports that error and doesn't report these errors until you fix it. An object literal's field initialiser that assigns an earlier field is still reported before type checking, with that second error.
-
-## Fix a field read through a consumed `iso` or `trn` becoming `val` for a type parameter with a union constraint
-
-Reading a field that holds a `ref` through a consumed `iso` or `trn` gives the field's value as `iso^` or `trn^`, unless the field can hold two references to one object, such as a tuple of two `ref`s. In that case each reference is a `val`. For a field whose type is a type parameter, the result depends on the parameter's declared constraint. The result was wrong for a union constraint whose members that a tuple can fit are all sendable, such as `Any val`, beside a member that allows one `ref` but no tuple, such as a trait or a non-empty interface:
-
-```pony
-trait NonTuple
-  fun tag marker()
-
-class Cell[A]
-  var item: A
-  new create(a: A) => item = consume a
-
-primitive Example
-  fun read[A: (Any val | NonTuple ref)](h: Cell[A] iso): A =>
-    (consume h).item
-```
-
-A tuple fits `Any val` only when its elements are `val`, and no tuple is a `NonTuple`, so `A` holds at most one `ref`. The compiler treated `A` as if it could be a tuple of `ref`s, made the read a `val`, and rejected the program because a `val` isn't an `A` when `A` is a `ref`. This program now compiles. The same holds when the union is one side of an `&` constraint, as in `((Any val | NonTuple ref) & Any #read)`.
-
-Because the read is now an `iso^` or `trn^` and not a `val`, binding it to a local without a written type no longer compiles for such a constraint. The compiler can't yet give that local a type. Write the type on the local instead. Before:
-
-```pony
-fun read[A: (Any val | NonTuple ref)](h: Cell[A] iso): val->A =>
-  let x = (consume h).item
-  x
-```
-
-After:
-
-```pony
-fun read[A: (Any val | NonTuple ref)](h: Cell[A] iso): val->A =>
-  let x: val->A = (consume h).item
-  x
-```
 
 ## Fix File.read and File.read_string returning uninitialized memory on read error
 

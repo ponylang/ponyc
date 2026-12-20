@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <cstring>
 #include <platform.h>
 
 #include <type/alias.h>
@@ -4078,7 +4080,25 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
     ast_t* ext_non = viewpoint_extract(type_of("hi"), non_eph_arr, &opt);
     ASSERT_NE((void*)NULL, ext_non);
     ASSERT_EQ(TK_ARROW, ast_id(ext_non));
-    ASSERT_EQ(TK_EPHEMERAL, type_eph(ast_childidx(ext_non, 1)));
+
+    // The extracted value is the consumed viewpoint as a whole: the arrow
+    // records the `^`, and it gives an iso^.
+    ASSERT_FALSE(arrow_mods_empty(ext_non));
+    ASSERT_EQ(TK_NONE, type_eph(ast_childidx(ext_non, 1)));
+    token_id ext_caps[CAP_SPLIT_MAX];
+    token_id ext_ephs[CAP_SPLIT_MAX];
+    int ext_count = 0;
+    ASSERT_TRUE(viewpoint_possible_caps(ext_non, ext_caps, ext_ephs,
+      &ext_count));
+    bool ext_iso_eph = false;
+
+    for(int i = 0; i < ext_count; i++)
+    {
+      if((ext_caps[i] == TK_ISO) && (ext_ephs[i] == TK_EPHEMERAL))
+        ext_iso_eph = true;
+    }
+
+    ASSERT_TRUE(ext_iso_eph);
     ast_free_unattached(ext_non);
     ast_free_unattached(non_eph_arr);
     ast_free_unattached(t_iso_a);
@@ -6912,4 +6932,452 @@ TEST_F(CapSeriesTest, TrailingViewEphemeralTypeParamPreservesEphemerality)
   typeparam_set_cap(u_et);
   ASSERT_EQ(TK_CAP_ANY, type_start_cap(u_et));
   ast_free_unattached(u_et);
+}
+
+static const char* const arrow_mods_src =
+  "class Counter\n"
+  "  var n: U64 = 0\n"
+  "class Cell[A]\n"
+  "  var item: A\n"
+  "  new create(x: A) => item = consume x\n"
+  "primitive P\n"
+  "  fun f[A: Counter ref, B: Counter val, R: Counter #read](\n"
+  "    c_iso: Cell[A] iso, c_trn: Cell[A] trn, c_ref: Cell[A] ref,\n"
+  "    c_val: Cell[A] val, c_box: Cell[A] box, r_read: R, a: A, b: B, r: R)\n"
+  "  =>\n"
+  "    None";
+
+// Steps recorded on an arrow fold to what applying them one at a time does,
+// in at most two entries.
+TEST_F(CapSeriesTest, ArrowModsFoldLikeSteps)
+{
+  TEST_COMPILE(arrow_mods_src);
+
+  const cap_eph_op_t all_ops[] = {CAP_EPH_ALIAS, CAP_EPH_ALIAS_KEEP_EPH,
+    CAP_EPH_CONSUME, CAP_EPH_UNALIAS, CAP_EPH_STRIP};
+  const size_t op_count = sizeof(all_ops) / sizeof(all_ops[0]);
+  // Only iso and trn track `^` and `!`. A capability that doesn't track them
+  // has no ephemerality, and no step gives it one.
+  const std::pair<token_id, token_id> states[] = {
+    {TK_ISO, TK_EPHEMERAL}, {TK_ISO, TK_NONE}, {TK_ISO, TK_ALIASED},
+    {TK_TRN, TK_EPHEMERAL}, {TK_TRN, TK_NONE}, {TK_TRN, TK_ALIASED},
+    {TK_REF, TK_NONE}, {TK_VAL, TK_NONE}};
+
+  for(size_t len = 1; len <= 3; len++)
+  {
+    size_t total = 1;
+
+    for(size_t i = 0; i < len; i++)
+      total *= op_count;
+
+    for(size_t n = 0; n < total; n++)
+    {
+      cap_eph_op_t seq[3];
+      size_t k = n;
+
+      for(size_t i = 0; i < len; i++)
+      {
+        seq[i] = all_ops[k % op_count];
+        k /= op_count;
+      }
+
+      ast_t* arrow = make_test_arrow(type_of("c_iso"), type_of("a"));
+
+      for(size_t i = 0; i < len; i++)
+        arrow_mods_append(arrow, seq[i], arrow);
+
+      cap_eph_op_t stored[2];
+      ASSERT_LE(arrow_mods_ops(arrow, stored), (size_t)2);
+
+      for(auto& state : states)
+      {
+        token_id cap = state.first;
+        token_id eph = state.second;
+        token_id expect = eph;
+
+        for(size_t i = 0; i < len; i++)
+          expect = cap_apply_eph(cap, expect, seq[i]);
+
+        ASSERT_EQ(expect, arrow_mods_apply(arrow, cap, eph));
+      }
+
+      ast_free_unattached(arrow);
+    }
+  }
+}
+
+// Whole-type steps print outside parentheses around the arrow, one pair for
+// each step a program could have written.
+TEST_F(CapSeriesTest, ArrowModsPrint)
+{
+  TEST_COMPILE(arrow_mods_src);
+
+  ast_t* bare = make_test_arrow(type_of("c_iso"), type_of("a"));
+  std::string base = ast_print_type(bare, opt.strtab);
+
+  struct { cap_eph_op_t ops[2]; size_t count; std::string expect; } cases[] = {
+    {{CAP_EPH_ALIAS}, 1, "(" + base + ")!"},
+    {{CAP_EPH_CONSUME}, 1, "(" + base + ")^"},
+    {{CAP_EPH_ALIAS, CAP_EPH_ALIAS}, 2, "((" + base + ")!)!"},
+    {{CAP_EPH_ALIAS, CAP_EPH_CONSUME}, 2, "((" + base + ")!)^"},
+    {{CAP_EPH_CONSUME, CAP_EPH_ALIAS}, 2, "((" + base + ")^)!"},
+    {{CAP_EPH_UNALIAS}, 1, "(" + base + ") unaliased"},
+  };
+
+  for(auto& c : cases)
+  {
+    ast_t* arrow = ast_dup(bare);
+
+    for(size_t i = 0; i < c.count; i++)
+      arrow_mods_append(arrow, c.ops[i], arrow);
+
+    ASSERT_EQ(c.expect, std::string(ast_print_type(arrow, opt.strtab)));
+    ast_free_unattached(arrow);
+  }
+
+  ASSERT_EQ(base, std::string(ast_print_type(bare, opt.strtab)));
+  ast_free_unattached(bare);
+}
+
+static void expect_possible_caps(ast_t* type,
+  std::vector<std::pair<token_id, token_id>> expect)
+{
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+  ASSERT_TRUE(viewpoint_possible_caps(type, caps, ephs, &count));
+  std::string got;
+
+  for(int i = 0; i < count; i++)
+    got += std::string(cap_print(caps[i])) + cap_print(ephs[i]) + " ";
+
+  ASSERT_EQ(expect.size(), (size_t)count) << got;
+
+  for(auto& p : expect)
+  {
+    bool found = false;
+
+    for(int i = 0; i < count; i++)
+    {
+      if((caps[i] == p.first) && (ephs[i] == p.second))
+        found = true;
+    }
+
+    ASSERT_TRUE(found) << cap_print(p.first) << " "
+      << cap_print(p.second);
+  }
+}
+
+// viewpoint_arrow_apply_eph records a step only on an arrow whose left side
+// can be iso or trn, drops a record that changes no capability the arrow can
+// have, and possible caps apply the record to each capability before any
+// join.
+TEST_F(CapSeriesTest, ArrowApplyEphRecordsOnlyWhereItMatters)
+{
+  TEST_COMPILE(arrow_mods_src);
+
+  // No iso or trn on the left: the same step on the right side is exact.
+  const char* plain_lefts[] = {"c_ref", "c_val", "c_box", "r_read"};
+
+  for(const char* left : plain_lefts)
+  {
+    ast_t* arrow = make_test_arrow(type_of(left), type_of("a"));
+    ASSERT_EQ(VIEWPOINT_EPH_NOT_APPLICABLE,
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow)) << left;
+    ASSERT_TRUE(arrow_mods_empty(arrow));
+    ast_free_unattached(arrow);
+  }
+
+  // A tag left side can't read the right side, so there is no viewpoint to
+  // record a step on.
+  {
+    ast_t* tag_left = ast_from(type_of("a"), TK_TAG);
+    ast_t* arrow = make_test_arrow(tag_left, type_of("a"));
+    ASSERT_EQ(VIEWPOINT_EPH_NOT_APPLICABLE,
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+    ast_free_unattached(arrow);
+    ast_free_unattached(tag_left);
+  }
+
+  // With AST_FLAG_ARROW_EPH_VAL, a consumed iso left side adapts as val, so
+  // the arrow takes no record.
+  {
+    ast_t* left = ast_dup(type_of("c_iso"));
+    type_set_eph(left, TK_EPHEMERAL);
+    ast_t* arrow = make_test_arrow(left, type_of("a"));
+    ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
+    ASSERT_EQ(VIEWPOINT_EPH_NOT_APPLICABLE,
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+    ASSERT_TRUE(arrow_mods_empty(arrow));
+    ast_free_unattached(arrow);
+    ast_free_unattached(left);
+  }
+
+  {
+    ast_t* this_left = ast_from(type_of("a"), TK_THISTYPE);
+    ast_t* arrow = make_test_arrow(this_left, type_of("a"));
+    ASSERT_EQ(VIEWPOINT_EPH_NOT_APPLICABLE,
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+    ast_free_unattached(arrow);
+    ast_free_unattached(this_left);
+  }
+
+  // (Cell[A] iso->A)! is the alias of an iso: tag.
+  {
+    ast_t* arrow = make_test_arrow(type_of("c_iso"), type_of("a"));
+    ASSERT_EQ(VIEWPOINT_EPH_RECORDED,
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+    expect_possible_caps(arrow, {{TK_TAG, TK_NONE}});
+
+    // A second alias of a tag changes nothing, so the record stays as it was.
+    ASSERT_EQ(VIEWPOINT_EPH_IDENTITY,
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+    cap_eph_op_t ops[2];
+    ASSERT_EQ((size_t)1, arrow_mods_ops(arrow, ops));
+    ast_free_unattached(arrow);
+  }
+
+  // (Cell[A] trn->A)! is box.
+  {
+    ast_t* arrow = make_test_arrow(type_of("c_trn"), type_of("a"));
+    ASSERT_EQ(VIEWPOINT_EPH_RECORDED,
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+    expect_possible_caps(arrow, {{TK_BOX, TK_NONE}});
+    ast_free_unattached(arrow);
+  }
+
+  // iso->B is val for B: Counter val, and val aliases as itself.
+  {
+    ast_t* arrow = make_test_arrow(type_of("c_iso"), type_of("b"));
+    ASSERT_EQ(VIEWPOINT_EPH_IDENTITY,
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+    ASSERT_TRUE(arrow_mods_empty(arrow));
+    ast_free_unattached(arrow);
+  }
+
+  // Through a consumed iso: iso^->A is iso^, and its alias is iso. Consuming
+  // that alias gives iso^ back, the arrow without a record.
+  {
+    ast_t* left = ast_dup(type_of("c_iso"));
+    type_set_eph(left, TK_EPHEMERAL);
+    ast_t* arrow = make_test_arrow(left, type_of("a"));
+    ASSERT_EQ(VIEWPOINT_EPH_RECORDED,
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+    expect_possible_caps(arrow, {{TK_ISO, TK_NONE}});
+    ASSERT_EQ(VIEWPOINT_EPH_IDENTITY,
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_CONSUME, arrow));
+    ASSERT_TRUE(arrow_mods_empty(arrow));
+    ast_free_unattached(arrow);
+
+    // (iso^->R)! for R: Counter #read is iso at R = ref and val at R = val or
+    // box. The step applies to each before any join.
+    arrow = make_test_arrow(left, type_of("r"));
+    ASSERT_EQ(VIEWPOINT_EPH_RECORDED,
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+    expect_possible_caps(arrow, {{TK_ISO, TK_NONE}, {TK_VAL, TK_NONE}});
+
+    // A second alias turns the iso into a tag, so the record takes it.
+    ASSERT_EQ(VIEWPOINT_EPH_RECORDED,
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+    cap_eph_op_t twice[2];
+    ASSERT_EQ((size_t)2, arrow_mods_ops(arrow, twice));
+    expect_possible_caps(arrow, {{TK_TAG, TK_NONE}, {TK_VAL, TK_NONE}});
+    ast_free_unattached(arrow);
+    ast_free_unattached(left);
+  }
+}
+
+// sanitise_type keeps an arrow's whole-type steps, and leaves the record
+// marked as past every pass so the passes the copy goes through skip it.
+TEST_F(CapSeriesTest, SanitiseTypeKeepsArrowMods)
+{
+  TEST_COMPILE(arrow_mods_src);
+
+  ast_t* arrow = make_test_arrow(type_of("c_iso"), type_of("a"));
+  ASSERT_EQ(VIEWPOINT_EPH_RECORDED,
+    viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+
+  ast_t* clean = sanitise_type(arrow, &opt);
+  ASSERT_EQ(TK_ARROW, ast_id(clean));
+  ASSERT_TRUE(arrow_mods_equal(arrow, clean));
+  ASSERT_FALSE(arrow_mods_empty(clean));
+  ASSERT_EQ(pass_prev(PASS_ALL), (pass_id)ast_checkflag(arrow_mods(clean),
+    AST_FLAG_PASS_MASK));
+
+  ast_free_unattached(clean);
+  ast_free_unattached(arrow);
+}
+
+static const char* const arrow_bound_src =
+  "class Counter\n"
+  "primitive P\n"
+  "  fun g[UIso: Counter iso, UTrn: Counter trn, URead: Counter #read,\n"
+  "    UAny: Counter #any](\n"
+  "    ui: UIso, ut: UTrn, ur: URead, ua: UAny, kr: Counter ref,\n"
+  "    kv: Counter val, kb: Counter box, ki: Counter iso, kt: Counter trn)\n"
+  "  =>\n"
+  "    None";
+
+// For an arrow with whole-type steps, the capabilities it can have are the
+// steps applied to each capability the arrow without them gives, and its upper
+// and lower bounds lie above and below each of them.
+TEST_F(CapSeriesTest, ArrowModsBoundsHoldAtEachInstantiation)
+{
+  TEST_COMPILE(arrow_bound_src);
+
+  struct { const char* name; bool eph; } lefts[] = {
+    {"ui", false}, {"ui", true}, {"ut", false}, {"ut", true}, {"ur", false},
+    {"ua", false}};
+  const char* rights[] = {"kr", "kv", "kb", "ki", "kt", "ur"};
+  const cap_eph_op_t step_ops[] = {CAP_EPH_ALIAS, CAP_EPH_ALIAS_KEEP_EPH,
+    CAP_EPH_CONSUME};
+  size_t checked = 0;
+  size_t bounded = 0;
+  size_t upper_checked = 0;
+  bool non_monotone_checked = false;
+
+  for(auto& l : lefts)
+  {
+    ast_t* left = ast_dup(type_of(l.name));
+
+    if(l.eph)
+      type_set_eph(left, TK_EPHEMERAL);
+
+    for(const char* r : rights)
+    {
+      for(size_t len = 1; len <= 2; len++)
+      {
+        for(size_t n = 0; n < ((len == 1) ? 3u : 9u); n++)
+        {
+          cap_eph_op_t seq[2] = {step_ops[n % 3], step_ops[n / 3]};
+          ast_t* arrow = make_test_arrow(left, type_of(r));
+          bool recordable = true;
+
+          for(size_t i = 0; i < len; i++)
+          {
+            if(viewpoint_arrow_apply_eph(arrow, seq[i], arrow) ==
+              VIEWPOINT_EPH_NOT_APPLICABLE)
+              recordable = false;
+          }
+
+          // A left side that can't be iso or trn takes its steps on the right
+          // side.
+          if(!recordable)
+          {
+            ASSERT_STREQ("ur", l.name);
+            ast_free_unattached(arrow);
+            continue;
+          }
+
+          // What each instantiation gives, worked out here.
+          token_id members[6];
+          int m = cap_set_members(type_cap(left), members);
+          token_id r_members[6];
+          int rm = cap_set_members(type_cap(type_of(r)), r_members);
+          std::vector<std::pair<token_id, token_id>> expect;
+          bool readable = true;
+
+          for(int i = 0; (i < m) && readable; i++)
+          {
+            for(int j = 0; j < rm; j++)
+            {
+              token_id cap = r_members[j];
+              token_id eph = type_eph(type_of(r));
+
+              if(!cap_view_upper(members[i], type_eph(left), &cap, &eph))
+              {
+                readable = false;
+                break;
+              }
+
+              for(size_t k = 0; k < len; k++)
+                eph = cap_apply_eph(cap, eph, seq[k]);
+
+              cap_aliasing(&cap, &eph);
+              auto p = std::make_pair(cap, eph);
+
+              if(std::find(expect.begin(), expect.end(), p) == expect.end())
+                expect.push_back(p);
+            }
+          }
+
+          // A left side that can be tag can't read the right side, so the
+          // arrow's capabilities can't be listed and it has no bounds.
+          if(!readable)
+          {
+            ASSERT_STREQ("ua", l.name);
+            token_id no_caps[CAP_SPLIT_MAX];
+            token_id no_ephs[CAP_SPLIT_MAX];
+            int no_count = 0;
+            ASSERT_FALSE(viewpoint_possible_caps(arrow, no_caps, no_ephs,
+              &no_count));
+            ASSERT_EQ((void*)NULL, viewpoint_upper(arrow, &opt));
+            ASSERT_EQ((void*)NULL, viewpoint_lower(arrow, &opt));
+            ast_free_unattached(arrow);
+            continue;
+          }
+
+          std::string where = std::string(l.name) + (l.eph ? "^" : "") +
+            "->" + r + " steps " + std::to_string(n) + "/" +
+            std::to_string(len);
+          SCOPED_TRACE(where);
+          expect_possible_caps(arrow, expect);
+
+          ast_t* upper = viewpoint_upper(arrow, &opt);
+          ASSERT_NE((void*)NULL, upper) << where;
+
+          // A bound with a capability set keeps each instantiation's own
+          // capability, which this comparison can't judge.
+          if(!is_cap_set(type_cap(upper)))
+            upper_checked++;
+
+          // (iso^->R)! for R: Counter #read is iso or val, and the only
+          // capability above both is tag: the steps apply before the join.
+          if(l.eph && (strcmp(l.name, "ui") == 0) && (strcmp(r, "ur") == 0) &&
+            (len == 1) && (seq[0] == CAP_EPH_ALIAS))
+          {
+            ASSERT_EQ(TK_TAG, type_cap(upper)) << where;
+            non_monotone_checked = true;
+          }
+
+          for(auto& p : expect)
+          {
+            if(is_cap_set(type_cap(upper)))
+              break;
+
+            ASSERT_TRUE(is_cap_sub_cap(p.first, p.second, type_cap(upper),
+              type_eph(upper))) << where << " upper "
+              << ast_print_type(upper, opt.strtab);
+          }
+
+          ast_t* lower = viewpoint_lower(arrow, &opt);
+
+          if((lower != NULL) && !is_cap_set(type_cap(lower)))
+          {
+            bounded++;
+
+            for(auto& p : expect)
+            {
+              ASSERT_TRUE(is_cap_sub_cap(type_cap(lower), type_eph(lower),
+                p.first, p.second)) << where << " lower "
+                << ast_print_type(lower, opt.strtab);
+            }
+
+          }
+
+          ast_free_unattached(lower);
+          ast_free_unattached(upper);
+          ast_free_unattached(arrow);
+          checked++;
+        }
+      }
+    }
+
+    ast_free_unattached(left);
+  }
+
+  ASSERT_GT(checked, (size_t)100);
+  ASSERT_GT(bounded, (size_t)50);
+  ASSERT_GT(upper_checked, (size_t)100);
+  ASSERT_TRUE(non_monotone_checked);
 }

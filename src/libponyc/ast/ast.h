@@ -72,9 +72,10 @@ enum
   // On TK_ARROW, the bit is AST_FLAG_ARROW_EPH_VAL.
   AST_FLAG_CONST_ARRAY  = 0x10000000,
   // On TK_ARROW only (disjoint from TK_SEQ): ephemeral iso^ and trn^ left
-  // viewpoints adapt as val instead of iso^ or trn^. Rebuild TK_ARROW nodes
-  // through ast_from_arrow, and include this flag in any structural type
-  // comparison, hash, or cache key.
+  // viewpoints adapt as val instead of iso^ or trn^. Rebuild a TK_ARROW from
+  // new sides with viewpoint_rebuild_arrow, which keeps this flag. To replace
+  // a side with a type that has the same capabilities, without adapting
+  // again, copy the arrow and replace the side.
   AST_FLAG_ARROW_EPH_VAL = AST_FLAG_CONST_ARRAY,
   // Compiler-generated: an add_comparable eq/ne method, or a type that the
   // compiler writes from types the program wrote. Read it only on methods
@@ -99,6 +100,8 @@ ast_t* ast_from(ast_t* ast, token_id id);
  * Create a new TK_ARROW node at the position of `orig` with children `left`
  * and `right`, preserving AST_FLAG_ARROW_EPH_VAL from `orig`. Parented `left`
  * and `right` nodes are duplicated; unattached nodes are attached directly.
+ * `orig` must have no whole-type `!` or `^` steps: rebuild such an arrow with
+ * viewpoint_rebuild_arrow.
  */
 ast_t* ast_from_arrow(ast_t* orig, ast_t* left, ast_t* right);
 ast_t* ast_from_string(ast_t* ast, const char* name, strtable_t* strtab);
