@@ -361,7 +361,8 @@ class File
   fun ref write(data: ByteSeq box): Bool =>
     """
     Returns false if the file wasn't opened with write permission.
-    Returns false and disposes the file on a write error.
+    Returns false, closes the file, and discards remaining queued writes on a
+    write error.
     """
     queue(data)
 
@@ -410,7 +411,8 @@ class File
     """
     Write pending data.
     Returns false if the file wasn't opened with write permission.
-    Returns false and disposes the file on a write error.
+    Returns false, closes the file, and discards remaining queued writes on a
+    write error.
     Returns true if all pending data was written.
     """
     try
@@ -435,9 +437,10 @@ class File
       // TODO: error recovery? EINTR?
 
       // check error
-      _errno = _get_error()
+      let err = _get_error()
 
-      dispose()
+      _close()
+      _errno = err
       return false
     end
 
@@ -711,9 +714,18 @@ class File
     nothing.
     """
     if _fd != -1 then
-      if (_pending_writev_total > 0) and (_errno is FileOK) then
+      if _pending_writev_total > 0 then
         flush()
       end
+      _close()
+    end
+
+  fun ref _close() =>
+    """
+    Sync unsynced writes, close the file descriptor, and discard any queued
+    writes.
+    """
+    if _fd != -1 then
       if _unsynced_data or _unsynced_metadata then
         sync()
       end
