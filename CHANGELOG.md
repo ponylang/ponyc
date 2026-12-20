@@ -394,6 +394,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash on a number literal operator whose right operand jumps away ([PR #8085](https://github.com/ponylang/ponyc/pull/8085))
 - Fix File.dispose dropping queued writes and misreporting write errors ([PR #8089](https://github.com/ponylang/ponyc/pull/8089))
 - Name the field in errors for assigning a `let` or `embed` field ([PR #8095](https://github.com/ponylang/ponyc/pull/8095))
+- Fix a field read through a consumed `iso` or `trn` becoming `val` for a type parameter with a union constraint ([PR #8092](https://github.com/ponylang/ponyc/pull/8092))
 
 ### Added
 
