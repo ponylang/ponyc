@@ -390,6 +390,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix GC tracing of the struct a NullablePointer points to ([PR #8071](https://github.com/ponylang/ponyc/pull/8071))
 - Fix a false "not assigned" error caused by code that can't run ([PR #8073](https://github.com/ponylang/ponyc/pull/8073))
 - Fix GC tracing of tuples held through union types ([PR #8078](https://github.com/ponylang/ponyc/pull/8078))
+- Fix `consume <cap>` keeping the viewpoint of a viewpoint-adapted type ([PR #8082](https://github.com/ponylang/ponyc/pull/8082))
 
 ### Added
 
