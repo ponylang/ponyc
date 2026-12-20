@@ -1920,8 +1920,16 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
 
       if((def != NULL) &&
         ((ast_id(def) == TK_FLET) || (ast_id(def) == TK_EMBED)))
-        ast_error(opt->check.errors, ast,
-          "can't assign to a let or embed definition more than once");
+      {
+        const char* name = ast_name(ast_child(ast));
+        errorframe_t frame = NULL;
+        ast_error_frame(&frame, ast,
+          "can't assign to %s field '%s' more than once",
+          (ast_id(def) == TK_EMBED) ? "embed" : "let", name);
+        ast_error_frame(&frame, ast_child(def),
+          "'%s' may already be assigned here", name);
+        errorframe_report(&frame, opt->check.errors);
+      }
       else
         ast_error(opt->check.errors, ast, "can't reassign to a let local");
 

@@ -4256,7 +4256,7 @@ class C
     while (f = 0; b) do None end
 ```
 
-This now fails to compile with "can't assign to a let field in a loop" ("can't assign to an embed field in a loop" for an `embed` field), as it does in a loop body.
+This now fails to compile with "can't assign to let field 'f' in a loop" ("can't assign to embed field 'f' in a loop" for an `embed` field), as it does in a loop body.
 
 A lambda given as a `break` value in an inner loop's condition couldn't infer its parameter types from the loop's type. Now it can.
 
@@ -8728,7 +8728,7 @@ class Foo
     f = "y"
 ```
 
-The compiler now rejects this with `can't assign to a let or embed definition more than once`. One way to hit it is to assign the field in a `try` and assign a default after it. The assignment after the `try` also runs when the `try` succeeds, so it replaced the value assigned in the `try`:
+The compiler now rejects this with `can't assign to let field 'f' more than once`. One way to hit it is to assign the field in a `try` and assign a default after it. The assignment after the `try` also runs when the `try` succeeds, so it replaced the value assigned in the `try`:
 
 ```pony
 class val Config
