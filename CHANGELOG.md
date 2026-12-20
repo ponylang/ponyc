@@ -401,6 +401,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix ProcessMonitor dropping stdout reads shorter than expect ([PR #8113](https://github.com/ponylang/ponyc/pull/8113))
 - Fix File.read(0) and File.read_string(0) setting FileEOF ([PR #8118](https://github.com/ponylang/ponyc/pull/8118))
 - Fix Directory.open not raising an error when opening fails ([PR #8119](https://github.com/ponylang/ponyc/pull/8119))
+- Fix File.position and File.size returning USize.max_value() on seek error ([PR #8127](https://github.com/ponylang/ponyc/pull/8127))
 
 ### Added
 
