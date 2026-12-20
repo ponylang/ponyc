@@ -6,6 +6,7 @@ use "random"
 use "time"
 
 use @getuid[U32]() if not windows
+use @pipe[I32](fds: Pointer[(I32, I32)]) if not windows
 use @fcntl[I32](fd: U32, cmd: I32, ...) if posix
 use @GetHandleInformation[Bool](handle: USize, flags: Pointer[U32])
   if windows
@@ -23,6 +24,8 @@ actor \nodoc\ Main is TestList
     test(_TestFileCreate)
     test(_TestFileCreateExistsNotWriteable)
     test(_TestFileCreateMissingCaps)
+    test(_TestFileDisposeFlushesAfterEOF)
+    test(_TestFileDisposeReadOnlyQueued)
     test(_TestFileEOF)
     test(_TestFileFlush)
     test(_TestFileLinesEmptyFile)
@@ -84,6 +87,10 @@ actor \nodoc\ Main is TestList
       test(_TestDirectoryRemoveSelf)
       test(_TestDirectoryRemoveTrailingSlashLink)
       test(_TestFileCreateDirNotWriteable)
+      test(_TestFileDisposeFlushErrorPreservesErrno)
+      // Windows UCRT _lseeki64 triggers the invalid-parameter handler on a
+      // negative target offset.
+      test(_TestFileDisposeFlushesAfterPriorError)
       test(_TestFileOpenInDirNotWriteable)
       test(_TestFileOpenPermissionDenied)
       test(_TestMkdtempDirNotWriteable)
@@ -955,6 +962,150 @@ class \nodoc\ iso _TestPathRoot is UnitTest
     let res2 = Path.abs("/foo/../")
     h.assert_eq[String](res1, "/")
     h.assert_eq[String](res2, "/")
+
+class \nodoc\ iso _TestFileDisposeFlushesAfterEOF is UnitTest
+  fun name(): String => "files/File.dispose-flushes-after-eof"
+
+  fun apply(h: TestHelper) ? =>
+    let tmp =
+      FilePath.mkdtemp(
+        FileAuth(h.env.root),
+        "tmp.TestFileDisposeFlushesAfterEOF.")?
+    try
+      let path = tmp.join("data")?
+      let file = CreateFile(path) as File
+      try
+        h.assert_true(file.write("abc"))
+        file.seek_start(0)
+        file.read(100)
+        file.read(100)
+        h.assert_is[FileErrNo](FileEOF, file.errno())
+        file.queue("XYZ")
+      then
+        file.dispose()
+      end
+      h.assert_false(file.valid())
+
+      with reader = OpenFile(path) as File do
+        h.assert_eq[String]("abcXYZ", reader.read_string(100))
+      end
+    then
+      h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestFileDisposeReadOnlyQueued is UnitTest
+  fun name(): String => "files/File.dispose-readonly-queued"
+
+  fun apply(h: TestHelper) ? =>
+    let tmp =
+      FilePath.mkdtemp(
+        FileAuth(h.env.root),
+        "tmp.TestFileDisposeReadOnlyQueued.")?
+    try
+      let path = tmp.join("data")?
+      with writer = CreateFile(path) as File do
+        h.assert_true(writer.write("abc"))
+      end
+
+      let reader = OpenFile(path) as File
+      try
+        reader.queue("XYZ")
+      then
+        reader.dispose()
+      end
+      h.assert_false(reader.valid())
+      h.assert_is[FileErrNo](FileOK, reader.errno())
+
+      with verify = OpenFile(path) as File do
+        h.assert_eq[String]("abc", verify.read_string(100))
+      end
+    then
+      h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestFileDisposeFlushesAfterPriorError is UnitTest
+  fun name(): String => "files/File.dispose-flushes-after-prior-error"
+
+  fun apply(h: TestHelper) ? =>
+    let tmp =
+      FilePath.mkdtemp(
+        FileAuth(h.env.root),
+        "tmp.TestFileDisposeFlushesAfterPriorError.")?
+    try
+      let path = tmp.join("data")?
+      let file = CreateFile(path) as File
+      try
+        h.assert_true(file.write("abc"))
+        file.seek_start(0)
+        file.seek(-1)
+        h.assert_is[FileErrNo](FileError, file.errno())
+        h.assert_true(file.valid())
+        file.seek_end(0)
+        file.queue("XYZ")
+      then
+        file.dispose()
+      end
+      h.assert_false(file.valid())
+
+      with reader = OpenFile(path) as File do
+        h.assert_eq[String]("abcXYZ", reader.read_string(100))
+      end
+    then
+      h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestFileDisposeFlushErrorPreservesErrno is UnitTest
+  fun name(): String => "files/File.dispose-flush-error-preserves-errno"
+
+  fun apply(h: TestHelper) ? =>
+    ifdef not windows then
+      let caps =
+        recover val
+          FileCaps .> set(FileRead) .> set(FileWrite) .> set(FileSync)
+        end
+      let path = FilePath(FileAuth(h.env.root), ".", caps)
+
+      var fds1: (I32, I32) = (-1, -1)
+      if not h.assert_eq[I32](0, @pipe(addressof fds1)) then return end
+      @close(fds1._1)
+      let f1 = File._descriptor(fds1._2, path)?
+      f1.queue("XYZ")
+      f1.dispose()
+      h.assert_false(f1.valid())
+      h.assert_is[FileErrNo](FileError, f1.errno())
+
+      // Write first so dispose() must sync before closing.
+      var fds2: (I32, I32) = (-1, -1)
+      if not h.assert_eq[I32](0, @pipe(addressof fds2)) then return end
+      var fds2_read_open = true
+      try
+        let f2 = File._descriptor(fds2._2, path)?
+        try
+          h.assert_true(f2.write("abc"))
+          @close(fds2._1)
+          fds2_read_open = false
+          f2.queue("XYZ")
+        then
+          f2.dispose()
+        end
+        h.assert_false(f2.valid())
+        h.assert_is[FileErrNo](FileError, f2.errno())
+      then
+        if fds2_read_open then
+          @close(fds2._1)
+        end
+      end
+
+      var fds3: (I32, I32) = (-1, -1)
+      if not h.assert_eq[I32](0, @pipe(addressof fds3)) then return end
+      @close(fds3._1)
+      let f3 = File._descriptor(fds3._2, path)?
+      h.assert_false(f3.write("XYZ"))
+      h.assert_false(f3.valid())
+      h.assert_is[FileErrNo](FileError, f3.errno())
+      f3.dispose()
+      h.assert_is[FileErrNo](FileError, f3.errno())
+    end
 
 class \nodoc\ iso _TestFileEOF is UnitTest
   fun name(): String => "files/File.eof-error"
