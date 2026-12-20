@@ -500,6 +500,7 @@ actor \nodoc\ Main is TestList
 
     // ExhaustiveMatch tests
     test(_TestExhaustiveMatchFlagged)
+    test(_TestExhaustiveMatchAllCasesJumpFlagged)
     test(_TestExhaustiveMatchAnnotated)
     test(_TestExhaustiveMatchNonExhaustive)
     test(_TestExhaustiveMatchExplicitElse)

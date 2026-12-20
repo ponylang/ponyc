@@ -48,7 +48,7 @@ class val Discriminated[
         try
           let c = _cases(i)?
           if c.disc == d then
-            match c.codec.decode(data, offset + cd)
+            match \exhaustive\ c.codec.decode(data, offset + cd)
             | (let v: Msg, let cv: USize) => return (v, cd + cv)
             | let e: DecodeError => return e
             end
@@ -68,7 +68,7 @@ class val Discriminated[
       try
         let c = _cases(i)?
         if c.test_fn(value) then
-          match _disc_codec._encode_bits(c.disc, writer)
+          match \exhaustive\ _disc_codec._encode_bits(c.disc, writer)
           | let w: _BitWriter ref => return c.codec._encode_bits(value, w)
           | let e: EncodeError => return e
           end

@@ -46,6 +46,47 @@ class \nodoc\ _TestExhaustiveMatchFlagged is UnitTest
       h.fail("compilation failed")
     end
 
+class \nodoc\ _TestExhaustiveMatchAllCasesJumpFlagged is UnitTest
+  """
+  An exhaustive match whose cases all jump away, without the \exhaustive\
+  annotation, is flagged.
+  """
+  fun name(): String => "ExhaustiveMatch: all cases jump away flagged"
+  fun exclusion_group(): String => "ast-compile"
+
+  fun apply(h: TestHelper) =>
+    let source: String val =
+      "type Color is (Red | Green | Blue)\n" +
+      "primitive Red\n" +
+      "primitive Green\n" +
+      "primitive Blue\n" +
+      "\n" +
+      "primitive Foo\n" +
+      "  fun apply(c: Color): String =>\n" +
+      "    match c\n" +
+      "    | Red => return \"red\"\n" +
+      "    | Green => return \"green\"\n" +
+      "    | Blue => return \"blue\"\n" +
+      "    end\n"
+    try
+      (let program, let sf) =
+        _ASTTestHelper.compile(h, source where pass = ast.PassExpr)?
+      match program.module()
+      | let pkg: ast.Module val =>
+        match pkg.file()
+        | let mod: ast.SourceFile val =>
+          let diags = _CollectRuleDiags(mod, sf, lint.ExhaustiveMatch)
+          h.assert_eq[USize](1, diags.size())
+        else
+          h.fail("no module")
+        end
+      else
+        h.fail("no module")
+      end
+    else
+      h.fail("compilation failed")
+    end
+
 class \nodoc\ _TestExhaustiveMatchAnnotated is UnitTest
   """Exhaustive match with \exhaustive\ annotation is clean."""
   fun name(): String => "ExhaustiveMatch: annotated match is clean"

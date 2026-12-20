@@ -19,10 +19,10 @@
 #include "ponyassert.h"
 #include <string.h>
 
-// The sugar pass appends a TK_REFERENCE("None") to the body of every
-// None-returning function (fun_defaults in sugar.c). By the time the expr
-// pass runs, the refer pass has resolved it to a TK_TYPEREF whose second
-// child is TK_ID("None"). The user never wrote it.
+// True if `ast` is a None that ends its sequence. The sugar pass appends one to
+// the body of every None-returning function (fun_defaults in sugar.c), which
+// the refer pass resolves to a TK_TYPEREF whose second child is TK_ID("None");
+// a None that the user wrote at the end of a sequence matches too.
 bool is_trailing_none_ref(ast_t* ast)
 {
   if(ast_sibling(ast) != NULL)
@@ -49,6 +49,107 @@ static bool is_appended_none(pass_opt_t* opt, ast_t* ast)
   return is_trailing_none_ref(ast) &&
     (ast_parent(ast) == opt->check.frame->method_body) &&
     (ast_id(method) == TK_FUN) && is_none(ast_childidx(method, 4));
+}
+
+static bool jumps(ast_t* ast)
+{
+  return ast_checkflag(ast, AST_FLAG_JUMPS_AWAY);
+}
+
+static bool may_break(ast_t* loop_part)
+{
+  return ast_checkflag(loop_part, AST_FLAG_MAY_BREAK);
+}
+
+static bool may_break_value(ast_t* loop_part)
+{
+  return ast_checkflag(loop_part, AST_FLAG_MAY_BREAK_VALUE);
+}
+
+static bool may_continue(ast_t* loop_part)
+{
+  return ast_checkflag(loop_part, AST_FLAG_MAY_CONTINUE);
+}
+
+void control_flag_jumps_away(ast_t* ast)
+{
+  bool all_jump = false;
+
+  switch(ast_id(ast))
+  {
+    case TK_SEQ:
+      all_jump = jumps(ast_childlast(ast));
+      break;
+
+    case TK_IF:
+    case TK_IFDEF:
+    {
+      AST_GET_CHILDREN(ast, cond, left, right);
+      all_jump = jumps(left) && jumps(right);
+      break;
+    }
+
+    case TK_IFTYPE_SET:
+    {
+      AST_GET_CHILDREN(ast, left_clause, right);
+      all_jump = jumps(ast_childidx(left_clause, 2)) && jumps(right);
+      break;
+    }
+
+    case TK_CASES:
+    {
+      all_jump = true;
+
+      for(ast_t* c = ast_child(ast); all_jump && (c != NULL);
+        c = ast_sibling(c))
+        all_jump = jumps(ast_childidx(c, 2));
+
+      break;
+    }
+
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+    {
+      AST_GET_CHILDREN(ast, body, else_clause);
+      all_jump = jumps(body) && jumps(else_clause);
+      break;
+    }
+
+    case TK_DISPOSING_BLOCK:
+      all_jump = jumps(ast_child(ast));
+      break;
+
+    case TK_WHILE:
+    {
+      AST_GET_CHILDREN(ast, cond, body, else_clause);
+      all_jump = jumps(body) && jumps(else_clause) &&
+        !may_break_value(body) && !may_break_value(cond);
+      break;
+    }
+
+    case TK_REPEAT:
+    {
+      // The refer pass set the condition's flags as if the condition runs, so
+      // read them only when it does. When the body jumps away, the condition
+      // runs only after a continue in the body, which already reaches the else
+      // clause, so the condition's continue and break terms in else_reached
+      // never change the result. They stay to match refer_repeat_statuses. A
+      // break with a value in a condition that runs still keeps the loop from
+      // jumping away.
+      AST_GET_CHILDREN(ast, body, cond, else_clause);
+      bool cond_reached = repeat_cond_reached(ast);
+      bool else_reached = may_continue(body) || may_break(body) ||
+        (cond_reached && (may_continue(cond) || may_break(cond)));
+      all_jump = jumps(body) && (!else_reached || jumps(else_clause)) &&
+        !may_break_value(body) && !(cond_reached && may_break_value(cond));
+      break;
+    }
+
+    default: {}
+  }
+
+  if(all_jump)
+    ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
 }
 
 bool expr_seq(pass_opt_t* opt, ast_t* ast)
@@ -876,12 +977,12 @@ bool expr_while(pass_opt_t* opt, ast_t* ast)
   }
 
   // A loop with no value-producing exit yields nothing and control never
-  // resumes past it (the refer pass flags it AST_FLAG_JUMPS_AWAY). Any sibling
-  // in the enclosing sequence is therefore unreachable -- unless it is just
-  // the trailing None the sugar pass appends to None-returning function bodies
-  // (fun_defaults in sugar.c), in which case the error would be misleading
-  // since the user never wrote it. gen_seq stops emitting code after a
-  // GEN_NOVALUE child, so the dead node is harmless in codegen.
+  // resumes past it (AST_FLAG_JUMPS_AWAY). Any sibling in the enclosing
+  // sequence is therefore unreachable, unless it is a None that ends the
+  // sequence (is_trailing_none_ref), such as the one the sugar pass appends to
+  // a None-returning function body (fun_defaults in sugar.c). gen_seq stops
+  // emitting code after a GEN_NOVALUE child, so the dead node is harmless in
+  // codegen.
   if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
   {
     if((ast_id(ast_parent(ast)) == TK_SEQ) && ast_sibling(ast) != NULL)
@@ -939,10 +1040,10 @@ bool expr_repeat(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  // The refer pass flags the loop AST_FLAG_JUMPS_AWAY when no reachable exit
-  // produces a value. An explicit else clause still has its type checked; a
-  // bare literal there has nothing to unify against, so report an error before
-  // the reach pass processes an uncoerced TK_LITERAL.
+  // The loop has AST_FLAG_JUMPS_AWAY when no reachable exit produces a value.
+  // An explicit else clause still has its type checked; a bare literal there
+  // has nothing to unify against, so report an error before the reach pass
+  // processes an uncoerced TK_LITERAL.
   if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY)
     && is_type_literal(ast_type(else_clause)))
   {
@@ -1008,6 +1109,16 @@ bool expr_try(pass_opt_t* opt, ast_t* ast)
   pony_assert((ast_id(ast) == TK_TRY) || (ast_id(ast) == TK_TRY_NO_CHECK));
   AST_GET_CHILDREN(ast, body, else_clause, then_clause);
 
+  // The refer pass reports this for a then clause that it finds always jumps
+  // away. A then clause that jumps away because of an exhaustive match whose
+  // cases all jump away gets this error only here.
+  if(ast_checkflag(then_clause, AST_FLAG_JUMPS_AWAY))
+  {
+    ast_error(opt->check.errors, then_clause,
+      "then clause always terminates the function");
+    return false;
+  }
+
   ast_t* type = NULL;
 
   if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
@@ -1029,7 +1140,8 @@ bool expr_try(pass_opt_t* opt, ast_t* ast)
     type = control_type_add_branch(opt, type, else_clause);
   }
 
-  if((type == NULL) && (ast_sibling(ast) != NULL))
+  if((type == NULL) && (ast_id(ast_parent(ast)) == TK_SEQ) &&
+    (ast_sibling(ast) != NULL))
   {
     if(!is_trailing_none_ref(ast_sibling(ast)))
     {

@@ -3750,6 +3750,11 @@ static bool jump_is_reachable_in_scope(refer_points_t* points, ast_t* jump,
   return child == scope;
 }
 
+// The rules that set AST_FLAG_JUMPS_AWAY here and in the functions that point
+// here are repeated in control_flag_jumps_away (expr/control.c), which applies
+// them again after expr_match flags exhaustive matches. Change both together:
+// a rule that flags less there leaves an expression without a type, and one
+// that flags more reports code that can run as unreachable.
 static bool refer_seq(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_SEQ);
@@ -3820,6 +3825,8 @@ static bool refer_seq(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// The rule that sets AST_FLAG_JUMPS_AWAY here is repeated in
+// control_flag_jumps_away (expr/control.c); see refer_seq.
 static bool refer_if(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_IF) || (ast_id(ast) == TK_IFDEF));
@@ -3857,6 +3864,8 @@ static bool refer_if(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// The rule that sets AST_FLAG_JUMPS_AWAY here is repeated in
+// control_flag_jumps_away (expr/control.c); see refer_seq.
 static bool refer_iftype(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_IFTYPE_SET);
@@ -3894,6 +3903,8 @@ static bool refer_iftype(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// The rule that sets AST_FLAG_JUMPS_AWAY here is repeated in
+// control_flag_jumps_away (expr/control.c); see refer_seq.
 static bool refer_while_statuses(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_WHILE);
@@ -3979,6 +3990,8 @@ static bool refer_while(pass_opt_t* opt, ast_t* ast)
   return r;
 }
 
+// The rule that sets AST_FLAG_JUMPS_AWAY here is repeated in
+// control_flag_jumps_away (expr/control.c); see refer_seq.
 static bool refer_repeat_statuses(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_REPEAT);
@@ -4044,6 +4057,8 @@ static bool refer_repeat(pass_opt_t* opt, ast_t* ast)
   return r;
 }
 
+// expr_match also flags an exhaustive match whose cases all jump away, which
+// this can't: the refer pass runs before match exhaustiveness is known.
 static bool refer_match(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_MATCH);
@@ -4079,6 +4094,8 @@ static bool refer_match(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// The rule that sets AST_FLAG_JUMPS_AWAY here is repeated in
+// control_flag_jumps_away (expr/control.c); see refer_seq.
 static bool refer_cases(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_CASES);
@@ -4757,6 +4774,8 @@ static bool forward_points(pass_opt_t* opt, ast_t* try_ast,
 // targets rather than into `parent`. Keep in sync with verify/shortcircuit.c
 // (sc_finish_cleanup_frame): diverging leaks jump consumes or definitions past
 // an all-jumping `try`.
+// The rule that sets AST_FLAG_JUMPS_AWAY here is repeated in
+// control_flag_jumps_away (expr/control.c); see refer_seq.
 static bool refer_try_statuses(pass_opt_t* opt, ast_t* ast,
   then_consume_t* consumes)
 {
@@ -4868,6 +4887,8 @@ static bool refer_try(pass_opt_t* opt, ast_t* ast)
 // Keep all-jumping consumes-only inheritance here in sync with
 // verify/shortcircuit.c (sc_finish_cleanup_frame): diverging drops direct
 // top-level consumes or leaks definitions from `body`.
+// The rule that sets AST_FLAG_JUMPS_AWAY here is repeated in
+// control_flag_jumps_away (expr/control.c); see refer_seq.
 static bool refer_disposing_block(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_DISPOSING_BLOCK);

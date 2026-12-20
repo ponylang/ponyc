@@ -110,7 +110,7 @@ class CommandParser
 
         if _spec.commands().size() > 0 then
           try
-            match _spec.commands()(token)?
+            match \exhaustive\ _spec.commands()(token)?
             | let cs: CommandSpec box =>
               // check args and assign defaults
               match _check_args(options, args, envsmap, arg_pos)

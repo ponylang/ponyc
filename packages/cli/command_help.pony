@@ -26,7 +26,7 @@ primitive Help
       try
         let cname = argv(0)?
         if cs.commands().contains(cname) then
-          match cs.commands()(cname)?
+          match \exhaustive\ cs.commands()(cname)?
           | let ccs: CommandSpec box =>
             let cch = CommandHelp._create(ch, ccs)
             return _parse(ccs, cch, argv.slice(1))

@@ -8,7 +8,6 @@ class G[A: Any val]
     match x
     | let r: (A | N | I8) => return r
     end
-    x
 
 actor Main
   new create(env: Env) =>

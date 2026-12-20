@@ -6091,8 +6091,6 @@ TEST_F(BadPonyTest, MatchAllCasesJumpAwayInNoneFunction)
     "    match x\n"
     "    | let _: U32 => return\n"
     "    | let _: String => error\n"
-    "    else\n"
-    "      error\n"
     "    end\n"
 
     "  new create(env: Env) =>\n"

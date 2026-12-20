@@ -32,6 +32,21 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast);
 bool control_combine_bare_branches(pass_opt_t* opt, ast_t* control);
 
 /**
+ * Set AST_FLAG_JUMPS_AWAY on `ast` when every path through it jumps away,
+ * judged from its children's flags. The refer pass sets the flag before types
+ * exist, so it never flags an exhaustive match that has no else clause:
+ * expr_match flags an exhaustive match whose cases all jump away, and this
+ * flags the expressions around it. It only adds the flag. Call it on a node
+ * after the expr pass checks the node's children and before it checks the
+ * node, so that check sees the flag. The rules are the refer pass's (refer_seq,
+ * refer_if, refer_iftype, refer_cases, refer_try_statuses,
+ * refer_disposing_block, refer_while_statuses and refer_repeat_statuses in
+ * pass/refer.c). A rule that flags less leaves an expression without a type;
+ * one that flags more reports code that can run as unreachable.
+ */
+void control_flag_jumps_away(ast_t* ast);
+
+/**
  * Whether `type`, the type that the control-flow expression `control` forms
  * from its branches, is a valid type for its value. A union or intersection
  * with a struct or bare member is not. Returns true when the program doesn't
@@ -81,14 +96,15 @@ bool expr_repeat(pass_opt_t* opt, ast_t* ast);
 /**
  * Whether the condition of the repeat loop `ast` is statically reachable. The
  * body runs first, so the condition can run only when the body falls through
- * or contains a continue targeting the loop. Final after the refer pass visits
- * the body.
+ * or contains a continue targeting the loop. Final after the expr pass visits
+ * the body: the expr pass can flag a body as jumping away when the refer pass
+ * did not.
  */
 bool repeat_cond_reached(ast_t* ast);
 
 /**
  * Whether `loop_part` is the statically unreachable condition of a repeat
- * `loop`. Final after the refer pass visits the loop body.
+ * `loop`. Final after the expr pass visits the loop body.
  */
 bool repeat_in_unreached_cond(ast_t* loop, ast_t* loop_part);
 
@@ -97,7 +113,9 @@ bool repeat_in_unreached_cond(ast_t* loop, ast_t* loop_part);
  * implicit else None. An explicit else clause counts as present even when
  * nothing reaches it; the implicit else None added for a missing else clause
  * counts as present only when a statically reachable continue or valueless
- * break targets the loop. Final after the refer pass.
+ * break targets the loop. Reachability here is the refer pass's: a continue or
+ * break in a condition that the expr pass later finds unreachable still
+ * counts. Final after the refer pass.
  */
 bool repeat_has_else(ast_t* ast);
 bool expr_try(pass_opt_t* opt, ast_t* ast);
