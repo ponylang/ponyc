@@ -446,7 +446,7 @@ TEST_F(ReferTest, UndefinedVarValueNeeded)
       "fun apply(): C =>\n"
         "var c = C";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "the left side is undefined but its value is used");
 }
 

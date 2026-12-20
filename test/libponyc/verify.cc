@@ -15778,7 +15778,452 @@ TEST_F(VerifyTest, ShortCircuitAssignResultNeededReadsOldLhs)
     "    let old: U32 = (x = 2)\n"
     "    old";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedLetDeclarationAsArgumentRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun g(a: U32): U32 => a\n"
+    "  fun f(): U32 =>\n"
+    "    g(let x: U32 = 1)";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedVarDeclarationNamesDeclaration)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U32 =>\n"
+    "    var x: U32 = 1";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "the left side is undefined but its value is used",
+    "the previous value of 'x' is used because you are trying to use the "
+    "resulting value of this var declaration"));
+}
+
+TEST_F(VerifyTest, AssignValueUsedLetDeclarationNamesDeclaration)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U32 =>\n"
+    "    let x: U32 = 1";
+
+  DO(test_expected_error_with_frame(src, "verify",
+    "the left side is undefined but its value is used",
+    "the previous value of 'x' is used because you are trying to use the "
+    "resulting value of this let declaration"));
+}
+
+TEST_F(VerifyTest, AssignValueUnusedDeclarationAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U32 =>\n"
+    "    var x: U32 = 1\n"
+    "    x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, AssignValueUsedUnassignedLocalRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U32 =>\n"
+    "    var x: U32\n"
+    "    let old: U32 = (x = 1)\n"
+    "    old";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedAssignedLocalAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U32 =>\n"
+    "    var x: U32\n"
+    "    x = 1\n"
+    "    let old: U32 = (x = 2)\n"
+    "    old";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, AssignValueUnusedUnassignedLocalAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U32 =>\n"
+    "    var x: U32\n"
+    "    (x = 1; x)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, AssignValueUsedUnassignedFieldRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U32\n"
+    "  new create() =>\n"
+    "    let old: U32 = (f = 1)";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedUnassignedFieldThroughThisRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U32\n"
+    "  new create() =>\n"
+    "    let old: U32 = (this.f = 1)";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedFieldAssignedOnOnePathRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then f = 1 end\n"
+    "    let old: U32 = (f = 2)";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedAssignedFieldAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U32\n"
+    "  new create() =>\n"
+    "    f = 1\n"
+    "    let old: U32 = (f = 2)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, AssignValueUsedTupleOfUnassignedFieldsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U32\n"
+    "  var g: U32\n"
+    "  new create() =>\n"
+    "    (let a: U32, let b: U32) = ((f, g) = (1, 2))";
+
+  TEST_ERRORS_2(src, "the left side is undefined but its value is used",
+    "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedLocalAfterExhaustiveMatchAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(b: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    match b\n"
+    "    | true => x = 1\n"
+    "    | false => x = 2\n"
+    "    end\n"
+    "    let old: U32 = (x = 3)\n"
+    "    old";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, AssignValueUsedFieldAfterExhaustiveMatchAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var g: U32\n"
+    "  new create(b: Bool) =>\n"
+    "    match b\n"
+    "    | true => g = 1\n"
+    "    | false => g = 2\n"
+    "    end\n"
+    "    let old: U32 = (this.g = 3)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, AssignValueUsedLocalAfterRepeatWithContinueAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool): U32 =>\n"
+    "    var x: U32\n"
+    "    repeat\n"
+    "      x = 1\n"
+    "      if c then continue end\n"
+    "    until c end\n"
+    "    let old: U32 = (x = 2)\n"
+    "    old";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, AssignValueUsedDeclarationInLambdaBodyRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    let l = {(): U32 => var x: U32 = 1 }";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedDeclarationInObjectLiteralMethodRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    let o = object\n"
+    "      fun m(): U32 => let x: U32 = 1\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedDeclarationInObjectLiteralFieldRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f() =>\n"
+    "    let o = object\n"
+    "      let fld: U32 = (var x: U32 = 1)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedDeclarationInDefaultArgumentRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(a: U32 = (var x: U32 = 1)) => None";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedDeclarationInTraitDefaultBodyRejected)
+{
+  const char* src =
+    "trait T\n"
+    "  fun f(): U32 => var x: U32 = 1\n"
+    "class C is T";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedUnassignedLocalInBehaviourRejected)
+{
+  const char* src =
+    "actor A\n"
+    "  be b() =>\n"
+    "    var y: U32\n"
+    "    let old: U32 = (y = 1)";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedUnassignedLetFieldRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create() =>\n"
+    "    let old: U32 = (f = 1)";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedUnassignedEmbedFieldRejected)
+{
+  const char* src =
+    "class Item\n"
+    "  new create() => None\n"
+    "class C\n"
+    "  embed e: Item\n"
+    "  new create() =>\n"
+    "    let old: Item = (e = Item)";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedTupleOfDeclarationsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): (U32, U32) =>\n"
+    "    (var x: U32, var y: U32) = (1, 2)";
+
+  TEST_ERRORS_2(src, "the left side is undefined but its value is used",
+    "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedLocalNotReportedAgainAtScopeExit)
+{
+  // The else path leaves x unassigned at the end of the method. The local
+  // already has an error, so the scope exit adds none.
+  const char* src =
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x: U32\n"
+    "    if c then\n"
+    "      let old: U32 = (x = 1)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedDeclarationInThenClauseReportedOnce)
+{
+  // The return and the error reach the then clause with different states of
+  // y.
+  const char* src =
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var y: U32\n"
+    "    try\n"
+    "      if c then Q()? end\n"
+    "      y = 1\n"
+    "      if c then return end\n"
+    "    then\n"
+    "      let old: U32 = (var z: U32 = 1)\n"
+    "    end\n"
+    "    y = 1";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedFieldInThenClauseReportedOnce)
+{
+  // The return and the error reach the then clause with different states of
+  // h, and both leave g unassigned.
+  const char* src =
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "class C\n"
+    "  var g: U32\n"
+    "  var h: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      if c then Q()? end\n"
+    "      h = 1\n"
+    "      if c then return end\n"
+    "    then\n"
+    "      let old: U32 = (g = 1)\n"
+    "      h = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedDeclarationReportedAtName)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U32 => var x: U32 = 1";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)2, e->line);
+  EXPECT_EQ((size_t)23, e->pos);
+  ASSERT_NE((void*)NULL, e->frame);
+  EXPECT_EQ((size_t)19, e->frame->pos);
+}
+
+TEST_F(VerifyTest, AssignValueUsedFieldThroughThisReportedAtFieldName)
+{
+  const char* src =
+    "class C\n"
+    "  var f: U32\n"
+    "  new create() =>\n"
+    "    let old: U32 = (this.f = 1)";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)4, e->line);
+  EXPECT_EQ((size_t)26, e->pos);
+}
+
+TEST_F(VerifyTest, AssignValueUsedTupleOfUnassignedLocalsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): (U32, U32) =>\n"
+    "    var x: U32\n"
+    "    var y: U32\n"
+    "    (x, y) = (1, 2)";
+
+  TEST_ERRORS_2(src, "the left side is undefined but its value is used",
+    "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedTupleWithOneUnassignedLocalRejectedOnce)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): (U32, U32) =>\n"
+    "    var x: U32 = 0\n"
+    "    var y: U32\n"
+    "    (x, y) = (1, 2)";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedFieldNotReportedAgainAtConstructorEnd)
+{
+  // The else path leaves f unassigned at the end of the constructor. The
+  // constructor already has an error, so its end adds none.
+  const char* src =
+    "class C\n"
+    "  var f: U32\n"
+    "  new create(c: Bool) =>\n"
+    "    if c then\n"
+    "      let old: U32 = (f = 1)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
+}
+
+TEST_F(VerifyTest, AssignValueUsedLocalInThenClauseReportedOnce)
+{
+  // The return and the error reach the then clause with different states of
+  // y, and both leave x unassigned.
+  const char* src =
+    "primitive Q\n"
+    "  fun apply() ? => error\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x: U32\n"
+    "    var y: U32\n"
+    "    try\n"
+    "      if c then Q()? end\n"
+    "      y = 1\n"
+    "      if c then return end\n"
+    "    then\n"
+    "      let old: U32 = (x = 1)\n"
+    "    end\n"
+    "    x = 1\n"
+    "    y = 1";
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
 }
 
 TEST_F(VerifyTest, ShortCircuitNamedArgOrderChecked)
@@ -23684,7 +24129,7 @@ TEST_F(VerifyTest,
     "      0\n"
     "    end";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
 }
 
 TEST_F(VerifyTest, ShortCircuitDefiniteAssignExhaustiveMatchWithoutElseAllowed)

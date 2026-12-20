@@ -113,8 +113,9 @@ typedef struct sc_ctx_t
   // Incomplete `this` nodes seen during sc_walk, checked once the walk ends so
   // sibling subexpressions know which `this` occurrences were incomplete.
   sc_ast_set_t incomplete_this;
-  // TK_VAR nodes that already have a "not assigned in all code paths" error or
-  // an undefined-read error. A scope exit doesn't report a node in this set.
+  // TK_VAR nodes that already have a "not assigned in all code paths" error,
+  // an undefined-read error or a "the left side is undefined" error. A scope
+  // exit doesn't report a node in this set.
   sc_ast_set_t reported_undef_vars;
   // Nonzero while a walk's reports go to a scratch list (sc_quiet_begin).
   size_t quiet;
@@ -125,6 +126,9 @@ typedef struct sc_ctx_t
   // walks report each read at most once for each error.
   sc_ast_set_t reported_consumed_reads;
   sc_ast_set_t reported_undef_reads;
+  // Assignment targets already reported as undefined where the assignment's
+  // value is used.
+  sc_ast_set_t reported_undef_targets;
 } sc_ctx_t;
 
 static sym_status_t default_status_for_key(ast_t* def, const char* path)
@@ -569,6 +573,7 @@ static void sc_ctx_free(sc_ctx_t* ctx)
   sc_ast_set_free(&ctx->reported_reassigns);
   sc_ast_set_free(&ctx->reported_consumed_reads);
   sc_ast_set_free(&ctx->reported_undef_reads);
+  sc_ast_set_free(&ctx->reported_undef_targets);
   sc_ast_set_free(&ctx->incomplete_this);
 
   if(ctx->frames != NULL)
@@ -2466,15 +2471,21 @@ static bool sc_check_status_read(sc_ctx_t* ctx, ast_t* ast, sym_status_t st)
   return true;
 }
 
+// Records that a use of the local `def` in status `st` got an error, so that
+// the scope exit doesn't report an unassigned local again.
+static void sc_note_local_reported(sc_ctx_t* ctx, ast_t* def, sym_status_t st)
+{
+  if(sym_status_is_undefined(st) && (ctx->quiet == 0))
+    sc_ast_set_insert(&ctx->reported_undef_vars, def);
+}
+
 static bool sc_check_local_read(sc_ctx_t* ctx, ast_t* ast, ast_t* def,
   sym_status_t st)
 {
   if(sc_check_status_read(ctx, ast, st))
     return true;
 
-  if(sym_status_is_undefined(st) && (ctx->quiet == 0))
-    sc_ast_set_insert(&ctx->reported_undef_vars, def);
-
+  sc_note_local_reported(ctx, def, st);
   return false;
 }
 
@@ -2530,6 +2541,37 @@ static bool sc_check_single_assignment(sc_ctx_t* ctx, ast_t* node,
   return false;
 }
 
+// The value of an assignment is the target's previous value, so the target of
+// an assignment whose value is used must already be assigned. `node` is the
+// target. The error for an unassigned target is reported at `report_at`. A
+// target in any other state gets the read check at `node`. `decl` is the var
+// or let that declares the target, or NULL when the target is not a
+// declaration.
+static bool sc_check_target_value(sc_ctx_t* ctx, ast_t* node,
+  ast_t* report_at, ast_t* decl, sym_status_t st)
+{
+  if(sym_status_is_consumed(st) || !sym_status_is_undefined(st))
+    return sc_check_status_read(ctx, node, st);
+
+  if(!sc_first_report(ctx, &ctx->reported_undef_targets, report_at))
+    return false;
+
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, report_at,
+    "the left side is undefined but its value is used");
+
+  if(decl != NULL)
+  {
+    ast_error_frame(&frame, decl,
+      "the previous value of '%s' is used because you are trying to use the "
+      "resulting value of this %s declaration", ast_name(ast_child(decl)),
+      (ast_id(decl) == TK_VAR) ? "var" : "let");
+  }
+
+  errorframe_report(&frame, ctx->opt->check.errors);
+  return false;
+}
+
 static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
   sc_state_t* state)
 {
@@ -2566,9 +2608,17 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
 
     case TK_VAR:
     case TK_LET:
+    {
+      bool ok = true;
+
+      if(need_value)
+        ok = sc_check_target_value(ctx, node, ast_child(node), node,
+          SYM_UNDEFINED);
+
       sc_state_set(state, node, NULL, SYM_DEFINED);
       sc_state_reset_subfields(state, node, NULL);
-      return true;
+      return ok;
+    }
 
     case TK_VARREF:
     {
@@ -2580,8 +2630,13 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
       bool ok = true;
 
       if(need_value)
-        ok = sc_check_local_read(ctx, node, def,
-          sc_state_get(state, def, NULL));
+      {
+        sym_status_t st = sc_state_get(state, def, NULL);
+        ok = sc_check_target_value(ctx, node, node, NULL, st);
+
+        if(!ok)
+          sc_note_local_reported(ctx, def, st);
+      }
 
       sc_state_set(state, def, NULL, SYM_DEFINED);
       sc_state_reset_subfields(state, def, NULL);
@@ -2605,7 +2660,7 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
       {
         if(need_value)
         {
-          if(!sc_check_status_read(ctx, node,
+          if(!sc_check_target_value(ctx, node, ast_childidx(node, 1), NULL,
             sc_state_get(state, root_def, path)))
             ok = false;
         }

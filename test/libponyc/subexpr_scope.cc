@@ -189,14 +189,21 @@ LEAK_TEST(NestedSequence,
 
 TEST_F(SubExprScopeTest, LocalEndsWithUnparenthesizedUpdateArgument)
 {
-  // The value of the declaration is the local's old value, so the first line
-  // is an error too.
   const char* src = IN_METHOD(
     "    D(0) = let x: U8 = 1\n"
     "    x");
 
-  TEST_ERRORS_2(src, "the left side is undefined but its value is used",
-    NO_DECL("x"));
+  TEST_ERRORS_1(src, NO_DECL("x"));
+}
+
+TEST_F(SubExprScopeTest, DeclarationValueAsUpdateArgumentRejected)
+{
+  // The value of the declaration is the local's old value.
+  const char* src = IN_METHOD(
+    "    D(0) = let x: U8 = 1\n"
+    "    0");
+
+  TEST_ERRORS_1(src, "the left side is undefined but its value is used");
 }
 
 TEST_F(SubExprScopeTest, SiblingSequencesReuseAName)
@@ -783,8 +790,8 @@ TEST_F(SubExprScopeTest, ClashWithALocalOnALeftSideThatIsNotADeclaration)
 TEST_F(SubExprScopeTest,
   NestedRightSideEndsBeforeLeftSideArrayLiteralDeclaresName)
 {
-  // PASS_REFER rejects using the declaration's value as an array element, so
-  // check PASS_SCOPE directly.
+  // PASS_COMPLETENESS rejects using the declaration's value as an array
+  // element, so check PASS_SCOPE directly.
   const char* src =
     "class F\n"
     "  var f: U8 = 0\n"
