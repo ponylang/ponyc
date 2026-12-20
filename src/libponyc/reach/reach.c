@@ -1099,16 +1099,7 @@ static bool has_all_method_names(ast_t* sub_def, ast_t* super_def)
     ast_t* m = member;
 
     if(ast_id(m) == TK_METHODGROUP)
-    {
       m = ast_child(m);
-    }
-    else if(ast_id(ast_childidx(m, 5)) != TK_NONE)
-    {
-      // A standalone guarded method may simplify away under super's type
-      // arguments, so it is not guaranteed to be required.
-      member = ast_sibling(member);
-      continue;
-    }
 
     ast_t* id = ast_childidx(m, 1);
 

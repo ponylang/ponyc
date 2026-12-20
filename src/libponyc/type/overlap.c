@@ -1774,11 +1774,8 @@ static bool is_method(ast_t* m)
 }
 
 // Whether the interface `def` has a member that subtype.c's
-// is_group_or_unguarded_method accepts, so that its
-// interface_emptiness_post_traits gives TOP_TYPE_NO for the interface. A
-// method with a guard isn't a member of the interface for type arguments that
-// make the guard false, so an interface whose methods all have guards can
-// have no methods.
+// is_group_or_unguarded_method accepts, so that is_top_type gives false for
+// the interface.
 static bool never_empty(ast_t* def)
 {
   for(ast_t* m = ast_child(ast_childidx(def, 4)); m != NULL;

@@ -5,6 +5,7 @@ trait Signature
   fun check(): U64
 
 trait GuardedSignature[A: Any val]
+  fun check(): U64
   fun check(): U64 iftype A <: U8
 
 primitive \nodoc\ SignatureFirst[B: Any val] is (Signature & Group[B])
@@ -29,7 +30,9 @@ actor \nodoc\ Main
       (SignatureFirst[U32].check() == 10) and
       (SignatureFirst[U8].check() == 20) and
       (SignatureFirst[U16].check() == 21) and
+      (GuardedSignatureFirst[U32].check() == 10) and
       (GuardedSignatureFirst[U8].check() == 20) and
+      (GuardedSignatureFirst[U16].check() == 21) and
       (GroupFirst[U32].check() == 10) and
       (GroupFirst[U8].check() == 20) and
       (GroupFirst[U16].check() == 21) and

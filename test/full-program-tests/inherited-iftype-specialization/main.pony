@@ -50,21 +50,6 @@ trait val _TOrDrop[A: Any val]
 
 primitive _COrDrop is _TOrDrop[String]
 
-interface val _IGuarded[A: Any val]
-  fun only_u8(): U8 iftype A <: U8
-
-interface val _IGuardedWithMethod[A: Any val]
-  fun ok(): U8
-  fun only_u8(): U8 iftype A <: U8
-
-primitive _EmptyGuarded
-
-primitive _HasOk
-  fun ok(): U8 => 7
-
-primitive _HasOnlyU8
-  fun only_u8(): U8 => 19
-
 trait val _TTrueAfterUndec[X: Any val]
   fun f[B: Any val](): (U8 | String)
   fun f[B: Any val](): String iftype B <: U8 => "u8"
@@ -151,57 +136,11 @@ actor Main
       return
     end
 
-    // Empty interface after dropping a false standalone guarded method.
-    let ig: _IGuarded[U16] = _EmptyGuarded
-    if not _accept_guarded(ig) then
+    // Object literal that takes _SubT1's f, the specialization that replaced
+    // its unguarded f, without a method of its own.
+    let sub_obj: _SubT1 = object val is _SubT1 end
+    if sub_obj.f() != 1 then
       @pony_exitcode(8)
-      return
-    end
-
-    let any_empty: Any val = _EmptyGuarded
-    let matched_empty =
-      match any_empty
-      | let m: _IGuarded[U16] => m is _EmptyGuarded
-      end
-    if not matched_empty then
-      @pony_exitcode(9)
-      return
-    end
-
-    let igm: _IGuardedWithMethod[U16] = _HasOk
-    let any_ok: Any val = _HasOk
-    let matched_ok: U8 =
-      match any_ok
-      | let m: _IGuardedWithMethod[U16] => m.ok()
-      else
-        0
-      end
-    if (igm.ok() != 7) or (matched_ok != 7) then
-      @pony_exitcode(10)
-      return
-    end
-
-    let ig_active: _IGuarded[U8] = _HasOnlyU8
-    let any_u8: Any val = _HasOnlyU8
-    let matched_u8: U8 =
-      match any_u8
-      | let m: _IGuarded[U8] => m.only_u8()
-      else
-        0
-      end
-    if (ig_active.only_u8() != 19) or (matched_u8 != 19) then
-      @pony_exitcode(11)
-      return
-    end
-
-    let rejected_empty =
-      match any_empty
-      | let m: _IGuarded[U8] => false
-      else
-        true
-      end
-    if not rejected_empty then
-      @pony_exitcode(12)
       return
     end
 
@@ -251,6 +190,3 @@ actor Main
     // _C3 inherits _T3[U16] without the false sending _final specialization.
     let c3 = _C3
     let _ = c3
-
-  fun _accept_guarded(x: _IGuarded[U16]): Bool =>
-    x is _EmptyGuarded

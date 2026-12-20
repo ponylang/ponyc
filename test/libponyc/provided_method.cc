@@ -441,10 +441,10 @@ TEST_F(ProvidedMethodTest,
   DO(test_compile(src, "reach"));
 }
 
-TEST_F(ProvidedMethodTest, InheritedLoneSpecializationNamesProvider)
+TEST_F(ProvidedMethodTest, LoneSpecializationReportedWhereWritten)
 {
-  // A trait can declare a specialization alone. A class that gets it with no
-  // default is rejected, and the error names where the class got it.
+  // T has no unguarded `f`. The error is at T, where `f` is written, and C,
+  // which takes no method from T, gets no error of its own.
   const char* src =
     "trait T[A: Any val]\n"
     "  fun f(): U8 iftype A <: U8 => 1\n"
@@ -453,9 +453,9 @@ TEST_F(ProvidedMethodTest, InheritedLoneSpecializationNamesProvider)
 
   const char* errs[] = {
     "'f' has an iftype specialization but no default method", NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  DO(test_expected_errors(src, "traits", errs));
 
-  std::vector<std::string> notes = provided_notes();
-  ASSERT_EQ(1U, notes.size());
-  ASSERT_EQ("in method 'f' inherited by C from T", notes[0]);
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((errormsg_t*)NULL, e);
+  ASSERT_EQ((size_t)2, e->line);
 }

@@ -23,15 +23,6 @@ trait Q[A: Any val] is P[A]
 
 class E[A: Any val] is Q[A]
 
-trait S1[A: Any val]
-  fun k(): U8 iftype A <: U8 => 1
-
-trait S2
-  fun k(): U8 => 4
-
-class F[A: Any val] is (S1[A] & S2)
-  // A specialization inherited from one trait joins a default from another.
-
 actor Main
   new create(env: Env) =>
     var r: I32 = 0
@@ -41,5 +32,4 @@ actor Main
     if D.g[U32](0) == 4 then r = r + 8 end
     if E[U8].h() == 1 then r = r + 16 end
     if E[U32].h() == 4 then r = r + 32 end
-    if (F[U8].k() == 1) and (F[U32].k() == 4) then r = r + 64 end
     @pony_exitcode(r)

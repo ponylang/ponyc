@@ -5264,10 +5264,9 @@ TEST_F(CapSafetyTest, EphemeralTypeParamNarrowedThroughAliasedSubjectRejected)
 
 TEST_F(CapSafetyTest, EphemeralTypeParamGuardedInterfaceBoundRejected)
 {
-  // IG[String] has no methods, so a tuple of two refs fits IG[B] ref.
+  // IG has no methods, so a tuple of two refs fits IG[B] ref.
   const char* src =
     "interface val IG[X: Any val]\n"
-    "  fun only_u8(): U8 iftype X <: U8\n"
     "class Cell[A]\n"
     "  var item: A\n"
     "  new create(a: A) => item = consume a\n"

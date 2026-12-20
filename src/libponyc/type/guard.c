@@ -1229,9 +1229,7 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
 
     if(ast_id(other_base) == TK_NOMINAL)
     {
-      top_type_status_t top = is_top_type_emptiness(other_base, true, opt);
-
-      if(top == TOP_TYPE_YES)
+      if(is_top_type(other_base, true, opt))
       {
         for(ast_t* tc = ast_child(tup); tc != NULL; tc = ast_sibling(tc))
         {
@@ -1242,15 +1240,6 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
 
         return false;
       }
-
-      if(top == TOP_TYPE_INDET)
-      {
-        *indet = true;
-        return false;
-      }
-
-      if(top == TOP_TYPE_MAYBE)
-        return false;
 
       return true;
     }
@@ -2010,9 +1999,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
     {
       if(ast_id(r_base) == TK_NOMINAL)
       {
-        top_type_status_t top = is_top_type_emptiness(r_base, true, opt);
-
-        if(top == TOP_TYPE_YES)
+        if(is_top_type(r_base, true, opt))
         {
           for(ast_t* lc = ast_child(l); lc != NULL; lc = ast_sibling(lc))
           {
@@ -2022,15 +2009,6 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
           return false;
         }
-
-        if(top == TOP_TYPE_INDET)
-        {
-          *indet = true;
-          return false;
-        }
-
-        if(top == TOP_TYPE_MAYBE)
-          return false;
 
         return true;
       }
@@ -2235,8 +2213,7 @@ static void guard_split_clause(ast_t* l, ast_t* r, guard_parts_t* parts,
       if((ast_id(r) == TK_TUPLETYPE) &&
         (ast_childcount(l) == ast_childcount(r)))
         pairwise = true;
-      else if((ast_id(r) == TK_NOMINAL) &&
-        (is_top_type_emptiness(r, true, opt) == TOP_TYPE_YES))
+      else if((ast_id(r) == TK_NOMINAL) && is_top_type(r, true, opt))
         each_l = true;
     }
 

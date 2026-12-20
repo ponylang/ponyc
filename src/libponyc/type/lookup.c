@@ -714,52 +714,13 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
       case TK_BE:
       case TK_FUN:
       {
-        if(opt != NULL)
+        if((opt != NULL) && !lookup_member_defaults)
         {
-          ast_t* typeargs = ast_childidx(type, 2);
+          ast_t* spec = lookup_select_specialization(find, typeparams,
+            ast_childidx(type, 2), orig, opt);
 
-          if((ast_id(ast_parent(find)) != TK_METHODGROUP) &&
-            (ast_id(ast_childidx(find, 5)) != TK_NONE))
-          {
-            ast_t* guard = ast_childidx(find, 5);
-            ast_t* stripped_guard = ast_dup(guard);
-            guard_strip_method_narrowings(stripped_guard, find);
-            deferred_reification_t* temp = deferred_reify_new(find,
-              typeparams, typeargs, NULL);
-            ast_t* r_guard = deferred_reify(temp, stripped_guard, opt);
-            ast_free_unattached(stripped_guard);
-            subtype_temp_typeparam_enter();
-            iftype_eval_t ev = guard_eval(r_guard, NULL, opt);
-            subtype_temp_typeparam_leave();
-            ast_free_unattached(r_guard);
-            deferred_reify_free(temp);
-
-            if(ev == IFTYPE_INDETERMINATE)
-            {
-              if(errors)
-              {
-                ast_error(opt->check.errors, from,
-                  "cannot decide iftype specialization guard for method '%s'",
-                  name);
-              }
-
-              return NULL;
-            }
-
-            if(ev != IFTYPE_TRUE)
-            {
-              find = NULL;
-              break;
-            }
-          }
-          else if(!lookup_member_defaults)
-          {
-            ast_t* spec = lookup_select_specialization(find,
-              typeparams, typeargs, orig, opt);
-
-            if(spec != NULL)
-              find = spec;
-          }
+          if(spec != NULL)
+            find = spec;
         }
 
         // Typecheck default args immediately.

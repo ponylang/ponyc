@@ -7,9 +7,6 @@
 
 PONY_EXTERN_C_BEGIN
 
-// A specialization in a concrete type needs a default in its method group.
-bool verify_specialization_has_default(pass_opt_t* opt, ast_t* ast);
-
 bool verify_fun(pass_opt_t* opt, ast_t* ast);
 
 // A parameter's default argument can't raise an error.

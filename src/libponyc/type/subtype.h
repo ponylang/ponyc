@@ -232,14 +232,6 @@ const char* union_member_desc(union_member_t kind);
  */
 const char* typeexpr_desc(ast_t* type);
 
-typedef enum
-{
-  TOP_TYPE_YES,
-  TOP_TYPE_MAYBE,
-  TOP_TYPE_NO,
-  TOP_TYPE_INDET
-} top_type_status_t;
-
 bool is_top_type(ast_t* type, bool ignore_cap, pass_opt_t* opt);
 
 /**
@@ -248,23 +240,6 @@ bool is_top_type(ast_t* type, bool ignore_cap, pass_opt_t* opt);
  * interface that has such a member.
  */
 bool is_group_or_unguarded_method(ast_t* member);
-
-/**
- * Four-valued top-type check for `type`: TOP_TYPE_YES when guaranteed empty,
- * TOP_TYPE_MAYBE when only undecided standalone guarded methods remain,
- * TOP_TYPE_NO when guaranteed non-empty or not an interface, and
- * TOP_TYPE_INDET when simplification of standalone guarded methods was
- * indeterminate with no guaranteed-present member.
- */
-top_type_status_t is_top_type_emptiness(ast_t* type, bool ignore_cap,
-  pass_opt_t* opt);
-
-/**
- * Like is_top_type, setting `*guard_stopped` to true when the result is false
- * because an interface's standalone guarded methods were indeterminate.
- */
-bool is_top_type_noting_guard(ast_t* type, bool ignore_cap,
-  bool* guard_stopped, pass_opt_t* opt);
 
 bool is_entity(ast_t* type, token_id entity);
 
