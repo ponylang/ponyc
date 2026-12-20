@@ -69,9 +69,19 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt);
  * `count`. The arrays have room for `CAP_SPLIT_MAX` pairs. Returns false if
  * the capabilities can't be listed, including when a viewpoint in `type`
  * can't be read through.
+ *
+ * `this` is ref, val or box: a this-> binds to the receiver of a box method,
+ * and a call on an iso or trn receiver dispatches it as one of those.
  */
 bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count);
+
+/**
+ * Like viewpoint_possible_caps, with `this` having the capabilities in
+ * `this_cap`, a capability or capability set, in place of ref, val or box.
+ */
+bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
+  token_id* caps, token_id* ephs, int* count);
 
 /**
  * Replace all instances of `this` with some type.

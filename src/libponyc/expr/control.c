@@ -16,6 +16,7 @@
 #include "../type/typealias.h"
 #include "../type/alias.h"
 #include "../type/typeparam.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
 
@@ -69,6 +70,36 @@ static bool may_break_value(ast_t* loop_part)
 static bool may_continue(ast_t* loop_part)
 {
   return ast_checkflag(loop_part, AST_FLAG_MAY_CONTINUE);
+}
+
+size_t control_enclosing_iftypes(ast_t* ast, ast_t* method_body,
+  ast_t*** nodes)
+{
+  size_t count = 0;
+
+  for(ast_t* p = typeparam_then_iftype(ast, method_body); p != NULL;
+    p = typeparam_then_iftype(p, method_body))
+    count++;
+
+  *nodes = NULL;
+
+  if(count == 0)
+    return 0;
+
+  *nodes = (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+  size_t i = 0;
+
+  for(ast_t* p = typeparam_then_iftype(ast, method_body); p != NULL;
+    p = typeparam_then_iftype(p, method_body))
+    (*nodes)[i++] = p;
+
+  return count;
+}
+
+void control_free_iftypes(ast_t** nodes, size_t count)
+{
+  if(nodes != NULL)
+    ponyint_pool_free_size(count * sizeof(ast_t*), nodes);
 }
 
 void control_flag_jumps_away(ast_t* ast)
@@ -1324,29 +1355,6 @@ bool expr_break(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-bool is_local_or_param(ast_t* ast)
-{
-  while(ast_id(ast) == TK_SEQ)
-  {
-    ast = ast_child(ast);
-    if (ast_sibling(ast) != NULL)
-      return false;
-  }
-  switch (ast_id(ast))
-  {
-    case TK_PARAMREF:
-    case TK_LETREF:
-    case TK_VARREF:
-      return true;
-
-    case TK_REFERENCE:
-      pony_assert(0);
-
-    default: {}
-  }
-  return false;
-}
-
 bool expr_return(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_RETURN);
@@ -1430,39 +1438,15 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
     {
       errorframe_t info = NULL;
 
-      // If the experession is a local or parameter, auto-consume
-      ast_t* r_type = NULL;
-      if (is_local_or_param(body))
-      {
-          r_type = consume_type(body_type, TK_NONE, false, NULL, opt);
-          if (r_type != NULL)
-          {
-            // n.b. r_type should almost never be NULL
-            // But it might be due to current unsoundness of generics.
-            // Until we get a #stable cap constriant or otherwise,
-            // we might reify a generic so that we have e.g. iso^ variables.
-            body_type = r_type;
-          }
-      }
       if(!is_subtype(body_type, type, &info, opt))
       {
         bool narrowed_ok = false;
         ast_t* method_body = opt->check.frame->method_body;
 
         // Apply narrowings outer-to-inner so the innermost (most specific) wins.
-        ast_t* iftype_nodes[32];
-        size_t iftype_count = 0;
-        ast_t* walk = ast_parent(ast);
-
-        while(walk != NULL && walk != method_body)
-        {
-          if(ast_id(walk) == TK_IFTYPE)
-          {
-            pony_assert(iftype_count < 32);
-            iftype_nodes[iftype_count++] = walk;
-          }
-          walk = ast_parent(walk);
-        }
+        ast_t** iftype_nodes = NULL;
+        size_t iftype_count = control_enclosing_iftypes(ast, method_body,
+          &iftype_nodes);
 
         ast_t* narrowed = ast_dup(type);
 
@@ -1480,6 +1464,8 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
             narrowed_ok = true;
             errorframe_discard(&info);
           }
+
+          control_free_iftypes(iftype_nodes, iftype_count);
         }
 
         // An iftype that is the returned value can fit where its own type
@@ -1503,10 +1489,6 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
           errorframe_report(&frame, opt->check.errors);
           ok = false;
         }
-      }
-
-      if (r_type != NULL) {
-        ast_free_unattached(r_type);
       }
     }
   }

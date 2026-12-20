@@ -7924,6 +7924,24 @@ TEST_F(BadPonyTest, ReturnNarrowedParamThatCantBeConsumed)
     "consumed");
 }
 
+TEST_F(BadPonyTest, ReturnValuePartWithNarrowedParamThatCantBeConsumed)
+{
+  // As above, with the parameter in part of the returned value.
+  const char* src =
+    "primitive P\n"
+    "  fun g[A: Any #any](x: A^): (A^, None) =>\n"
+    "    iftype A <: Any iso then\n"
+    "      return (x, None)\n"
+    "    end\n"
+    "    (x, None)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "can't return this value: its type A iso ^ can't be "
+    "consumed");
+}
+
 TEST_F(BadPonyTest, ReturnLocalOfIncompatibleIntersection)
 {
   // A variant of issue #6848, through a local instead of a parameter.

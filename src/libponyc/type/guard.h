@@ -218,6 +218,15 @@ guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
   size_t count, pass_opt_t* opt);
 
 /**
+ * Whether, for every alternative of the simplified guard `guard` (NULL or
+ * TK_NONE for an unguarded method), guard_conjunction_unsatisfiable reports
+ * that the alternative's clauses and the `count` clauses `subs[i] <: sups[i]`
+ * can't all hold. False when there are no clauses at all.
+ */
+bool guard_with_clauses_unsatisfiable(ast_t* guard, ast_t** subs,
+  ast_t** sups, size_t count, pass_opt_t* opt);
+
+/**
  * The number of alternatives of a simplified guard: the clauses of an `or`
  * guard, or one. An unguarded method (NULL or TK_NONE) has one alternative,
  * with no clauses. guard_alt returns alternative `index`, or NULL for the one

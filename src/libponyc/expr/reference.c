@@ -18,8 +18,10 @@
 #include "../type/lookup.h"
 #include "../type/typeparam.h"
 #include "../type/typealias.h"
+#include "../type/guard.h"
 #include "../ast/astbuild.h"
 #include "../ast/lexer.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
 
@@ -1165,15 +1167,190 @@ ast_t* recover_outer_value(pass_opt_t* opt, ast_t* ast, ast_t* type)
   return recover_outer_tag(type, ast);
 }
 
-// Sets the type of a reference to a local or parameter. A reference that is
-// the method's result is consumed automatically. `declared` is the type of
-// the local or parameter as written, and `type` is the type at this
-// reference, after any iftype narrowing or recover adjustment. Takes `type`
-// when nothing owns it.
+static bool in_object_literal(pass_opt_t* opt)
+{
+  ast_t* entity = opt->check.frame->type;
+  return (entity != NULL) && ast_checkflag(entity, AST_FLAG_OBJECT_LITERAL);
+}
+
+// The capabilities that `this` can have in a this-> viewpoint. A this-> binds
+// to the receiver of a box method, which ranges over ref, val and box; a call
+// on an iso or trn receiver dispatches it as one of those. A primitive's this
+// is val or box, and val stands for both
+// here because both adapt every capability to one that keeps its capability
+// when aliased. In an object literal's method, a this-> viewpoint can be the
+// literal's own or one from the method that the literal is written in, and
+// those two receivers can have different capability ranges. A this-> type
+// doesn't record which method it binds to, so a this-> viewpoint there is
+// treated as val and never makes a read a consume. The compiler therefore
+// accepts some programs that duplicate an iso or trn value (#8137).
+static token_id this_caps(pass_opt_t* opt)
+{
+  if(!viewpoint_this_can_be_ref(opt) || in_object_literal(opt))
+    return TK_VAL;
+
+  return TK_CAP_READ;
+}
+
+// Whether `type` loses capability when aliased: one of its possible
+// capabilities, after resolving any `!`, is iso or trn, or, for a type whose
+// capabilities can't be listed, its alias differs from it. A tuple, union or
+// intersection loses capability when one of its members does. `this_cap` is
+// the capability or capability set of `this` in a this-> viewpoint.
+static bool loses_cap_when_aliased(pass_opt_t* opt, ast_t* type,
+  token_id this_cap)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded != NULL)
+      {
+        bool loses = loses_cap_when_aliased(opt, unfolded, this_cap);
+        ast_free_unattached(unfolded);
+        return loses;
+      }
+      break;
+    }
+
+    case TK_TUPLETYPE:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(loses_cap_when_aliased(opt, child, this_cap))
+          return true;
+      }
+
+      return false;
+
+    default: {}
+  }
+
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  if(viewpoint_possible_caps_this(type, this_cap, caps, ephs, &count) &&
+    (count > 0))
+  {
+    for(int i = 0; i < count; i++)
+    {
+      token_id cap = caps[i];
+      token_id eph = ephs[i];
+      cap_aliasing(&cap, &eph);
+
+      if((cap == TK_ISO) || (cap == TK_TRN))
+        return true;
+    }
+
+    return false;
+  }
+
+  ast_t* aliased = alias(type, opt);
+  bool loses = (aliased == NULL) || !is_eqtype(aliased, type, NULL, opt);
+
+  if(aliased != type)
+    ast_free_unattached(aliased);
+
+  return loses;
+}
+
+// Whether no types can satisfy the method's specialization guard together
+// with the conditions of the iftypes whose then branches hold `ast`.
+static bool in_unsatisfiable_specialization(pass_opt_t* opt, ast_t* ast)
+{
+  ast_t** iftypes = NULL;
+  size_t count = control_enclosing_iftypes(ast,
+    opt->check.frame->method_body, &iftypes);
+  ast_t** subs = NULL;
+  ast_t** sups = NULL;
+  size_t size = count * sizeof(ast_t*);
+
+  if(count > 0)
+  {
+    subs = (ast_t**)ponyint_pool_alloc_size(size);
+    sups = (ast_t**)ponyint_pool_alloc_size(size);
+
+    for(size_t i = 0; i < count; i++)
+    {
+      AST_GET_CHILDREN(iftypes[i], sub, super);
+      subs[i] = sub;
+      sups[i] = super;
+    }
+  }
+
+  bool unsat = guard_with_clauses_unsatisfiable(
+    ast_childidx(opt->check.frame->method, 5), subs, sups, count, opt);
+
+  if(count > 0)
+  {
+    ponyint_pool_free_size(size, subs);
+    ponyint_pool_free_size(size, sups);
+  }
+
+  control_free_iftypes(iftypes, count);
+  return unsat;
+}
+
+// Whether `ast` is part of the value of a return, other than all of it.
+static bool in_part_of_return_value(ast_t* ast)
+{
+  bool whole = true;
+  ast_t* child = ast;
+
+  for(ast_t* parent = ast_parent(child); parent != NULL;
+    parent = ast_parent(parent))
+  {
+    if(ast_id(parent) == TK_RETURN)
+      return !whole;
+
+    if((ast_id(parent) != TK_SEQ) || (ast_sibling(child) != NULL) ||
+      (ast_child(parent) != child))
+      whole = false;
+
+    child = parent;
+  }
+
+  return false;
+}
+
+// Sets the type of a reference to a local or parameter. When the reference is
+// a result of the method, it gets its consumed type. In a function, it also
+// gets AST_FLAG_AUTO_CONSUMED when its type loses capability when aliased,
+// unless no types can satisfy the method's specialization guard and the
+// enclosing iftypes. In an object literal's method, a this-> viewpoint never
+// makes the type lose capability here (see this_caps), and when only a this->
+// viewpoint could, a reference in part of a return value keeps its
+// unconsumed type. `declared` is the type of the local or parameter as
+// written, and `type` is the type at this reference, after any iftype
+// narrowing or recover adjustment. Takes `type` when nothing owns it.
 static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
   ast_t* type)
 {
-  if(is_method_return(&opt->check, ast))
+  bool result = is_method_result(&opt->check, ast);
+  bool auto_consume = false;
+
+  if(result && (ast_id(opt->check.frame->method) == TK_FUN))
+  {
+    if(loses_cap_when_aliased(opt, type, this_caps(opt)))
+    {
+      auto_consume = !in_unsatisfiable_specialization(opt, ast);
+    } else if(in_object_literal(opt) &&
+      loses_cap_when_aliased(opt, type, TK_CAP_READ) &&
+      in_part_of_return_value(ast))
+    {
+      // Keep the unconsumed type, so a return that needs it consumed is
+      // rejected.
+      ast_settype(ast, type);
+      return true;
+    }
+  }
+
+  if(result)
   {
     ast_t* r_type = consume_type(type, TK_NONE, false, NULL, opt);
 
@@ -1200,6 +1377,9 @@ static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
       ast_free_unattached(type);
       return false;
     }
+
+    if(auto_consume)
+      ast_setflag(ast, AST_FLAG_AUTO_CONSUMED);
 
     // consume_type can return its argument unchanged.
     if(r_type != type)

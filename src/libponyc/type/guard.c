@@ -3676,6 +3676,72 @@ guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
   return res;
 }
 
+bool guard_with_clauses_unsatisfiable(ast_t* guard, ast_t** subs,
+  ast_t** sups, size_t count, pass_opt_t* opt)
+{
+  size_t alt_count = guard_alt_count(guard);
+  bool unsat = true;
+
+  for(size_t i = 0; unsat && (i < alt_count); i++)
+  {
+    ast_t* alt = guard_alt(guard, i);
+    size_t alt_size = 0;
+
+    if(alt != NULL)
+    {
+      if(ast_id(alt) == TK_IFTYPEGUARD)
+      {
+        alt_size = 1;
+      } else {
+        pony_assert(ast_id(alt) == TK_IFTYPEGUARD_AND);
+        alt_size = ast_childcount(alt);
+      }
+    }
+
+    size_t total = alt_size + count;
+
+    if(total == 0)
+      return false;
+
+    size_t size = total * sizeof(ast_t*);
+    ast_t** all_subs = (ast_t**)ponyint_pool_alloc_size(size);
+    ast_t** all_sups = (ast_t**)ponyint_pool_alloc_size(size);
+    size_t n = 0;
+
+    if(alt == NULL)
+    {
+      // No clauses.
+    } else if(ast_id(alt) == TK_IFTYPEGUARD) {
+      all_subs[n] = ast_child(alt);
+      all_sups[n] = ast_childidx(alt, 1);
+      n++;
+    } else {
+      for(ast_t* clause = ast_child(alt); clause != NULL;
+        clause = ast_sibling(clause))
+      {
+        all_subs[n] = ast_child(clause);
+        all_sups[n] = ast_childidx(clause, 1);
+        n++;
+      }
+    }
+
+    for(size_t j = 0; j < count; j++)
+    {
+      all_subs[n] = subs[j];
+      all_sups[n] = sups[j];
+      n++;
+    }
+
+    unsat = guard_conjunction_unsatisfiable(all_subs, all_sups, n, opt) ==
+      GUARD_REL_YES;
+
+    ponyint_pool_free_size(size, all_subs);
+    ponyint_pool_free_size(size, all_sups);
+  }
+
+  return unsat;
+}
+
 static bool guard_has_same_tree(astlist_t* list, ast_t* type)
 {
   for(; list != NULL; list = astlist_next(list))

@@ -32,6 +32,16 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast);
 bool control_combine_bare_branches(pass_opt_t* opt, ast_t* control);
 
 /**
+ * Stores in `*nodes` the TK_IFTYPE nodes whose then branches hold `ast`, from
+ * the innermost out to `method_body`, and returns how many there are. Free
+ * the array with control_free_iftypes.
+ */
+size_t control_enclosing_iftypes(ast_t* ast, ast_t* method_body,
+  ast_t*** nodes);
+
+void control_free_iftypes(ast_t** nodes, size_t count);
+
+/**
  * Set AST_FLAG_JUMPS_AWAY on `ast` when every path through it jumps away,
  * judged from its children's flags. The refer pass sets the flag before types
  * exist, so it never flags an exhaustive match that has no else clause:
