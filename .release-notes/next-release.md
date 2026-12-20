@@ -9138,3 +9138,18 @@ primitive Example
 
 The third is a `consume` on a parameter or a local `y` declared with a viewpoint type through `iso` or `trn`: `iso->A` or `trn->A` when `A` is constrained to `ref`, and `iso->A` when `A` is constrained to `trn`. The same type also describes a value read through an `iso` or a `trn` that is still in use, so `y` gets the capabilities of such a read. Before, `consume ref y` and `consume box y` compiled. Now `consume ref y` is an error, and `consume box y` and `consume val y` are errors through `iso`. `consume tag y` through `iso` and `consume box y` through `trn` compile.
 
+## Fix compiler crash on a number literal operator whose right operand jumps away
+
+The compiler crashed when a number literal was the left operand of an operator, or the receiver of a method call, and the right operand or argument was an expression that always jumps away, such as a `return` or an `error`:
+
+```pony
+actor Main
+  new create(env: Env) =>
+    f()
+
+  fun f(): U32 =>
+    1 + (return 1)
+```
+
+The compiler now reports "an argument can't be an expression that jumps away with no value", the same error as when the left operand has a type, as in `U32(1) + (return 1)`.
+
