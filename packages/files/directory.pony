@@ -117,10 +117,14 @@ class Directory
       error
     end
 
-  new iso _relative(path': FilePath, fd': I32) =>
+  new iso _relative(path': FilePath, fd': I32) ? =>
     """
     Internal constructor. Capsicum rights are already set by inheritance.
     """
+    if fd' < 0 then
+      error
+    end
+
     path = path'
     _fd = fd'
 
@@ -201,8 +205,10 @@ class Directory
 
   fun open(target: String): Directory iso^ ? =>
     """
-    Open a directory relative to this one. Raises an error if the path is not
-    within this directory hierarchy.
+    Open a directory relative to this one. Raises an error if this directory
+    is disposed, if `FileLookup` permission is missing, if the target is not
+    within this directory hierarchy, or if the target does not exist, is not
+    a directory, or cannot be opened.
     """
     if _fd == -1 then
       error
@@ -218,7 +224,7 @@ class Directory
           @ponyint_o_rdonly() or
             @ponyint_o_directory() or
             @ponyint_o_cloexec())
-      _relative(path', fd')
+      _relative(path', fd')?
     else
       recover create(path')? end
     end

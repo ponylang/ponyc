@@ -20,6 +20,7 @@ actor \nodoc\ Main is TestList
     // Tests below function across all systems and are listed alphabetically
     test(_TestDirectoryFileOpen)
     test(_TestDirectoryOpen)
+    test(_TestDirectoryOpenRelative)
     test(_TestDirectoryRemoveReadOnly)
     test(_TestFileCreate)
     test(_TestFileCreateExistsNotWriteable)
@@ -87,6 +88,7 @@ actor \nodoc\ Main is TestList
 
     // Tests below exclude windows and are listed alphabetically
     ifdef not windows then
+      test(_TestDirectoryOpenPermissionDenied)
       test(_TestDirectoryRemoveNested)
       test(_TestDirectoryRemoveSelf)
       test(_TestDirectoryRemoveTrailingSlashLink)
@@ -454,6 +456,90 @@ class \nodoc\ iso _TestDirectoryOpen is UnitTest
       end
     else
       h.fail("couldn't get FileInfo for the new directory")
+    then
+      h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestDirectoryOpenRelative is UnitTest
+  fun name(): String => "files/Directory.open"
+
+  fun apply(h: TestHelper) ? =>
+    let tmp = FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestDirectoryOpen.")?
+
+    try
+      let sub_path = tmp.join("sub")?
+      h.assert_true(sub_path.mkdir())
+      with f = CreateFile(sub_path.join("inside")?) as File do
+        None
+      end
+      with f = CreateFile(tmp.join("regular")?) as File do
+        None
+      end
+
+      with dir = Directory(tmp)? do
+        let sub_dir: Directory = dir.open("sub")?
+        with sub = sub_dir do
+          h.assert_array_eq[String](["inside"], sub.entries()?)
+        end
+
+        h.assert_error(
+          {() ? => dir.open("does-not-exist")?.dispose() },
+          "Directory.open should error on a non-existent target")
+        h.assert_error(
+          {() ? => dir.open("regular")?.dispose() },
+          "Directory.open should error on a regular file")
+        h.assert_error(
+          {() ? => dir.open("..")?.dispose() },
+          "Directory.open should error on a target outside the directory")
+      end
+
+      let no_lookup_caps =
+        recover val FileCaps .> all() .> unset(FileLookup) end
+      let no_lookup_path =
+        FilePath(FileAuth(h.env.root), tmp.path, no_lookup_caps)
+      with no_lookup = Directory(no_lookup_path)? do
+        h.assert_error(
+          {() ? => no_lookup.open("sub")?.dispose() },
+          "Directory.open should error without FileLookup")
+      end
+
+      let disposed = Directory(tmp)?
+      disposed.dispose()
+      h.assert_error(
+        {() ? => disposed.open("sub")?.dispose() },
+        "Directory.open should error on a disposed Directory")
+    else
+      h.fail("Unhandled error in Directory.open")
+    then
+      h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestDirectoryOpenPermissionDenied is _NonRootTest
+  fun name(): String => "files/Directory.open-permission-denied"
+
+  fun apply_as_non_root(h: TestHelper) ? =>
+    let tmp = FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestDirOpenPerm.")?
+
+    try
+      let locked = tmp.join("locked")?
+      h.assert_true(locked.mkdir())
+
+      with dir = Directory(tmp)? do
+        let mode: FileMode ref = FileMode .> private()
+        mode.owner_read = false
+        mode.owner_write = false
+        mode.owner_exec = false
+        h.assert_true(locked.chmod(mode))
+        h.assert_error(
+          {() ? => dir.open("locked")?.dispose() },
+          "Directory.open should error on an unreadable directory")
+        mode.owner_read = true
+        mode.owner_write = true
+        mode.owner_exec = true
+        h.assert_true(locked.chmod(mode))
+      end
+    else
+      h.fail("Unhandled error in Directory.open-permission-denied")
     then
       h.assert_true(tmp.remove())
     end
