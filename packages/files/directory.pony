@@ -27,6 +27,7 @@ use @fchownat[I32](fd: I32, path: Pointer[U8] tag, uid: U32, gid: U32,
 use @fchmodat[I32](fd: I32, path: Pointer[U8] tag, mode: U32,
   flag: I32) if linux or bsd
 use @mkdirat[I32](fd: I32, path: Pointer[U8] tag, mode: U32)
+use @fcntl[I32](fd: U32, cmd: I32, ...) if posix
 // Call DIR functions other than closedir only through the runtime:
 // ponyint_unix_opendir, ponyint_unix_fdopendir and ponyint_unix_readdir in
 // src/libponyrt/lang/directory.c. On x86-64 macOS a direct FFI call binds a
@@ -51,6 +52,12 @@ use @FindNextFileA[Bool](handle: Pointer[None] tag,
   data: Pointer[_DirectoryEntry])
   if windows
 use @FindClose[Bool](handle: Pointer[_DirectoryHandle] tag) if windows
+
+primitive _FGETFL
+  fun apply(): I32 => 3
+
+primitive _FSETFL
+  fun apply(): I32 => 4
 
 primitive _DirectoryHandle
 primitive _DirectoryEntry
@@ -280,7 +287,10 @@ class Directory
   fun create_file(target: String): File iso^ ? =>
     """
     Open for read/write, creating if it doesn't exist, preserving the contents
-    if it does exist.
+    if it does exist. Raises an error if this directory is disposed, if
+    `FileCreate`, `FileRead`, `FileWrite`, or `FileLookup` permission is
+    missing, if the target is outside this directory hierarchy, or if the
+    target is a directory or cannot be opened or created.
     """
     if
       not path.caps(FileCreate) or
@@ -305,13 +315,20 @@ class Directory
           I32(0x1B6))
       recover File._descriptor(fd', path')? end
     else
-      recover File(path') end
+      let f = recover File(path') end
+      if (not f.valid()) or (f.errno() isnt FileOK) then
+        f.dispose()
+        error
+      end
+      consume f
     end
 
   fun open_file(target: String): File iso^ ? =>
     """
-    Open for read only, failing if it doesn't exist. On Linux and the BSDs,
-    raises an error if `target` names this directory itself.
+    Open for read only. Raises an error if this directory is disposed, if
+    `FileRead` or `FileLookup` permission is missing, if the target is outside
+    this directory hierarchy, or if the target does not exist, is a directory
+    or named pipe, or cannot be opened.
     """
     if
       not path.caps(FileRead) or
@@ -324,20 +341,51 @@ class Directory
 
     ifdef linux or bsd then
       let rel = _rel_path(path')?
-      // On POSIX, O_RDONLY opens directories; reject "." so open_file("") does
-      // not return a File backed by this directory's descriptor.
-      if rel == "." then
+      // Stat before opening: opening a named pipe for read wakes a writer
+      // blocked in its own open. This narrows that window but cannot close it.
+      // O_NONBLOCK and the fstat below reject a named pipe swapped in after
+      // this stat without hanging.
+      let info' = FileInfo._relative(_fd, path', rel)?
+      if info'.directory or info'.pipe then
         error
       end
       let fd' =
         @openat(
           _fd,
           rel.cstring(),
-          @ponyint_o_rdonly() or @ponyint_o_cloexec(),
-          I32(0x1B6))
+          @ponyint_o_rdonly() or
+            @ponyint_o_nonblock() or
+            @ponyint_o_cloexec())
+      if fd' == -1 then
+        error
+      end
+      try
+        let fd_info = FileInfo._descriptor(fd', path')?
+        if fd_info.directory or fd_info.pipe then
+          error
+        end
+        let flags = @fcntl(fd'.u32(), _FGETFL())
+        if
+          (flags == -1) or
+            (@fcntl(
+              fd'.u32(),
+              _FSETFL(),
+              flags and not @ponyint_o_nonblock()) == -1)
+        then
+          error
+        end
+      else
+        @close(fd')
+        error
+      end
       recover File._descriptor(fd', path')? end
     else
-      recover File.open(path') end
+      let f = recover File.open(path') end
+      if (not f.valid()) or (f.errno() isnt FileOK) then
+        f.dispose()
+        error
+      end
+      consume f
     end
 
   fun info(): FileInfo ? =>
