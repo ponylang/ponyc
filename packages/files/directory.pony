@@ -341,10 +341,11 @@ class Directory
 
     ifdef linux or bsd then
       let rel = _rel_path(path')?
-      // Stat before opening: opening a named pipe for read wakes a writer
-      // blocked in its own open. This narrows that window but cannot close it.
-      // O_NONBLOCK and the fstat below reject a named pipe swapped in after
-      // this stat without hanging.
+      // The stat keeps a named pipe already at the path from being opened,
+      // which would wake a writer blocked in its own open. A named pipe can
+      // still replace the file between this stat and the open. O_NONBLOCK
+      // keeps that open from hanging, and finish_read_only_open then rejects
+      // the pipe.
       let info' = FileInfo._relative(_fd, path', rel)?
       if info'.directory or info'.pipe then
         error
@@ -359,22 +360,7 @@ class Directory
       if fd' == -1 then
         error
       end
-      try
-        let fd_info = FileInfo._descriptor(fd', path')?
-        if fd_info.directory or fd_info.pipe then
-          error
-        end
-        let flags = @fcntl(fd'.u32(), _FGETFL())
-        if
-          (flags == -1) or
-            (@fcntl(
-              fd'.u32(),
-              _FSETFL(),
-              flags and not @ponyint_o_nonblock()) == -1)
-        then
-          error
-        end
-      else
+      if not _FileDes.finish_read_only_open(fd', path') then
         @close(fd')
         error
       end

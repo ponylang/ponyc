@@ -195,19 +195,33 @@ class File
     then
       _errno = FileError
     else
+      // The check above keeps a named pipe already at the path from being
+      // opened, which would wake a writer blocked in its own open. On POSIX,
+      // O_NONBLOCK keeps the open from hanging if a named pipe replaces the
+      // file after that check; finish_read_only_open then rejects it.
       _fd =
         ifdef windows then
           @_open(
             path.path.cstring(),
             @ponyint_o_rdonly() or @ponyint_o_cloexec())
         else
-          @open(
-            path.path.cstring(),
-            @ponyint_o_rdonly() or @ponyint_o_cloexec())
+          var flags = @ponyint_o_rdonly() or @ponyint_o_cloexec()
+          ifdef posix then
+            flags = flags or @ponyint_o_nonblock()
+          end
+          @open(path.path.cstring(), flags)
         end
 
       if _fd == -1 then
         _errno = _get_error()
+      elseif not _FileDes.finish_read_only_open(_fd, path) then
+        ifdef windows then
+          @_close(_fd)
+        else
+          @close(_fd)
+        end
+        _fd = -1
+        _errno = FileError
       else
         try
           _FileDes.set_rights(_fd, path, writeable)?

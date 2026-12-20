@@ -108,6 +108,7 @@ actor \nodoc\ Main is TestList
       test(_TestFileDisposeFlushesAfterPriorError)
       test(_TestFileOpenInDirNotWriteable)
       test(_TestFileOpenPermissionDenied)
+      test(_TestFileOpenUnixSpecials)
       test(_TestMkdtempDirNotWriteable)
       test(_TestPathRoot)
       test(_TestRemoveDepthLimit)
@@ -117,6 +118,7 @@ actor \nodoc\ Main is TestList
     end
 
     ifdef posix then
+      test(_TestFileDesFinishReadOnlyOpen)
       test(_TestFileLinesReadError)
       test(_TestFilePositionAndSizeError)
       test(_TestFileReadError)
@@ -1056,6 +1058,118 @@ class \nodoc\ iso _TestDirectoryOpenFileErrors is UnitTest
       h.assert_true(tmp.remove())
     end
 
+class \nodoc\ iso _TestFileDesFinishReadOnlyOpen is UnitTest
+  """
+  `_FileDes.finish_read_only_open` rejects a directory and a named pipe, and
+  puts a regular file's descriptor back in blocking mode.
+  """
+  fun name(): String => "files/_FileDes.finish-read-only-open"
+
+  fun apply(h: TestHelper) =>
+    ifdef posix then
+      try
+        let tmp =
+          FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestFinishReadOnly.")?
+        try
+          let regular = tmp.join("regular.txt")?
+          with f = CreateFile(regular) as File do
+            f.write("data")
+          end
+          let fifo = tmp.join("fifo")?
+          h.assert_eq[I32](0, @mkfifo(fifo.path.cstring(), U32(0x180)))
+          let flags =
+            @ponyint_o_rdonly() or
+              @ponyint_o_nonblock() or
+              @ponyint_o_cloexec()
+
+          let rfd = @open(regular.path.cstring(), flags)
+          h.assert_ne[I32](-1, rfd)
+          h.assert_true(_FileDes.finish_read_only_open(rfd, regular))
+          h.assert_eq[I32](
+            0,
+            @fcntl(rfd.u32(), _FGETFL()) and @ponyint_o_nonblock(),
+            "a regular file's descriptor must be back in blocking mode")
+          @close(rfd)
+
+          let no_stat = recover val FileCaps .> all() .> unset(FileStat) end
+          let regular_no_stat =
+            FilePath(FileAuth(h.env.root), regular.path, no_stat)
+          let nfd = @open(regular.path.cstring(), flags)
+          h.assert_ne[I32](-1, nfd)
+          h.assert_false(
+            _FileDes.finish_read_only_open(nfd, regular_no_stat),
+            "finish_read_only_open accepted a path without FileStat")
+          @close(nfd)
+
+          for target in [fifo; tmp].values() do
+            let fd = @open(target.path.cstring(), flags)
+            h.assert_ne[I32](-1, fd)
+            h.assert_false(
+              _FileDes.finish_read_only_open(fd, target),
+              "finish_read_only_open accepted " + target.path)
+            @close(fd)
+          end
+        else
+          h.fail("Unhandled error in _FileDes.finish-read-only-open")
+        then
+          h.assert_true(tmp.remove())
+        end
+      else
+        h.fail("Failed to create temp dir in _FileDes.finish-read-only-open")
+      end
+    end
+
+class \nodoc\ iso _TestFileOpenUnixSpecials is UnitTest
+  """
+  `File.open` rejects a named pipe, and a symlink to one, without blocking,
+  and returns a regular file's descriptor in blocking mode.
+  """
+  fun name(): String => "files/File.open-unix-specials"
+
+  fun apply(h: TestHelper) =>
+    ifdef not windows then
+      try
+        let tmp =
+          FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestFileOpenSpecials.")?
+        try
+          let regular = tmp.join("regular.txt")?
+          with f = CreateFile(regular) as File do
+            f.write("data")
+          end
+          let fifo = tmp.join("fifo")?
+          h.assert_eq[I32](0, @mkfifo(fifo.path.cstring(), U32(0x180)))
+          let link_fifo = tmp.join("link_fifo")?
+          h.assert_true(fifo.symlink(link_fifo))
+
+          with f = File.open(regular) do
+            h.assert_true(f.valid())
+            h.assert_eq[String]("data", f.read_string(4))
+            ifdef posix then
+              let flags = @fcntl(f._os_descriptor().u32(), _FGETFL())
+              h.assert_ne[I32](-1, flags)
+              h.assert_eq[I32](
+                0,
+                flags and @ponyint_o_nonblock(),
+                "File.open must return a descriptor in blocking mode")
+            end
+          end
+
+          for target in [fifo; link_fifo].values() do
+            with f = File.open(target) do
+              h.assert_false(f.valid(), "File.open accepted " + target.path)
+              h.assert_is[FileErrNo](FileError, f.errno())
+            end
+          end
+        else
+          h.fail("Unhandled error in File.open-unix-specials")
+        then
+          h.assert_true(tmp.remove())
+        end
+      else
+        h.fail("Failed to create temp dir in File.open-unix-specials")
+      end
+    end
+
 class \nodoc\ iso _TestDirectoryOpenFileUnixSpecials is UnitTest
   fun name(): String => "files/Directory.open-file-unix-specials"
 
@@ -1087,7 +1201,7 @@ class \nodoc\ iso _TestDirectoryOpenFileUnixSpecials is UnitTest
             with f = lf do
               h.assert_true(f.valid())
               h.assert_eq[String]("data", f.read_string(4))
-              ifdef linux or bsd then
+              ifdef posix then
                 let flags = @fcntl(f._os_descriptor().u32(), _FGETFL())
                 h.assert_ne[I32](-1, flags)
                 h.assert_eq[I32](
