@@ -333,24 +333,26 @@ static void sc_state_set_assigned(sc_state_t* s, ast_t* def, const char* path,
     s->entries[idx].assigned_at = assignment;
 }
 
-// The cached output `out` was computed from `in`, which has the same keys
-// assigned as `cur`, possibly by different assignments. Where the assignment
-// that `out` records for a key came from `in`, use the one from `cur`.
-static void sc_state_rebase_assignments(sc_state_t* out, const sc_state_t* in,
-  const sc_state_t* cur)
+// The state a walk from `cur` leaves, given that a walk of the same code from
+// `prev_in`, equal to `cur`, left `prev_out`. Equal states can record different
+// assignments for the same keys (sc_state_equal compares only whether a key
+// has one), so where `prev_out` keeps the assignment it inherited from
+// `prev_in`, the result takes the one from `cur`.
+static sc_state_t sc_state_reuse(const sc_state_t* prev_out,
+  const sc_state_t* prev_in, const sc_state_t* cur)
 {
-  for(size_t i = 0; i < out->count; i++)
+  sc_state_t result = sc_state_clone(prev_out);
+
+  for(size_t i = 0; i < result.count; i++)
   {
-    sc_entry_t* e = &out->entries[i];
+    sc_entry_t* e = &result.entries[i];
 
-    if(e->assigned_at == NULL)
-      continue;
-
-    ast_t* cached = sc_state_assigned_at(in, e->def, e->path);
-
-    if(cached == e->assigned_at)
+    if((e->assigned_at != NULL) &&
+      (sc_state_assigned_at(prev_in, e->def, e->path) == e->assigned_at))
       e->assigned_at = sc_state_assigned_at(cur, e->def, e->path);
   }
+
+  return result;
 }
 
 static void sc_state_append_sorted(sc_state_t* s, ast_t* def, const char* path,
@@ -1547,8 +1549,7 @@ static bool sc_run_cleanup_cached(sc_ctx_t* ctx, ast_t* cleanup,
   {
     if(sc_state_equal(&cache->in[i], state))
     {
-      sc_state_t out = sc_state_clone(&cache->out[i]);
-      sc_state_rebase_assignments(&out, &cache->in[i], state);
+      sc_state_t out = sc_state_reuse(&cache->out[i], &cache->in[i], state);
       sc_state_free(state);
       *state = out;
       *still_live = !state->jumps_away;
@@ -3627,12 +3628,24 @@ static void sc_quiet_end(sc_ctx_t* ctx, errors_t* saved)
   ctx->quiet--;
 }
 
+// Walk the loop's back edges: the condition after the body ends and after a
+// continue, and the body and condition again when the back edge degrades an
+// outer key. A walk of the condition from a state equal to one it was already
+// walked from ends the same way and reports nothing new, so its result is
+// reused instead. `cond_entry` and `cond_exit` are the entry and exit states of
+// a while condition's first walk, which doesn't run with `rewalk_while_scope`
+// set to this loop while the back-edge walks do; or both NULL when the first
+// walk can't be reused: for a repeat, which has no earlier walk, and for a
+// while whose condition declares a var without a value in the loop's own
+// scope, where that difference can change the result.
 static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
   ast_t* cond, ast_t* body_scope, size_t frame_idx, const sc_state_t* pre_loop,
   const sc_state_t* body_entry, const sc_state_t* body_exit,
+  const sc_state_t* cond_entry, const sc_state_t* cond_exit,
   sc_state_t* out_body_then_cond, sc_state_t* out_continue_then_cond, bool* ok)
 {
   bool is_repeat = (ast_id(loop_ast) == TK_REPEAT);
+  pony_assert((cond_entry == NULL) == (cond_exit == NULL));
   // A while's condition is walked before its body; a repeat's is first walked
   // here.
   bool cond_walked = !is_repeat;
@@ -3649,6 +3662,10 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
     {
       sc_walk_repeat_cond_entry(ctx, loop_ast, cond, frame_idx, body_exit,
         &body_then_cond, ok);
+    }
+    else if((cond_entry != NULL) && sc_state_equal(cond_entry, body_exit))
+    {
+      body_then_cond = sc_state_reuse(cond_exit, cond_entry, body_exit);
     }
     else
     {
@@ -3667,17 +3684,27 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
 
   if(ctx->frames[frame_idx].live.continue_state.reachable)
   {
+    const sc_state_t* cont = &ctx->frames[frame_idx].live.continue_state;
     sc_quiet_begin(ctx, &saved, cond_walked && !*ok);
 
-    if(is_repeat)
+    // A continue state is always live, so a body end state equal to it is
+    // live too, and `body_then_cond` holds the condition's exit from it.
+    if(sc_state_equal(body_exit, cont))
     {
-      sc_walk_repeat_cond_entry(ctx, loop_ast, cond, frame_idx,
-        &ctx->frames[frame_idx].live.continue_state, &continue_then_cond, ok);
+      continue_then_cond = sc_state_reuse(&body_then_cond, body_exit, cont);
+    }
+    else if(is_repeat)
+    {
+      sc_walk_repeat_cond_entry(ctx, loop_ast, cond, frame_idx, cont,
+        &continue_then_cond, ok);
+    }
+    else if((cond_entry != NULL) && sc_state_equal(cond_entry, cont))
+    {
+      continue_then_cond = sc_state_reuse(cond_exit, cond_entry, cont);
     }
     else
     {
-      continue_then_cond = sc_state_clone(
-        &ctx->frames[frame_idx].live.continue_state);
+      continue_then_cond = sc_state_clone(cont);
 
       if(!sc_walk_loop_backedge_cond(ctx, loop_ast, cond, &continue_then_cond))
         *ok = false;
@@ -3813,8 +3840,18 @@ static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
   sc_state_t body_then_cond;
   sc_state_t continue_then_cond;
+  // A walk of the condition from the back edge doesn't reset a var declared in
+  // the loop's own scope to undefined (sc_is_rewalk_while_var). For a var
+  // declared without a value, that walk can end differently from the first one
+  // even from an equal state. A var declared with a value is assigned before
+  // the condition reads it. A jump inside its initialiser can carry a
+  // different state for it, but of the places that jump reaches, only the
+  // loop's else clause can read the var, and the first walk already leaves it
+  // undefined there.
+  bool reuse_cond = !sc_has_uninit_var_within(ast, cond);
   sc_walk_loop_backedge(ctx, ast, body, cond, body, frame_idx, &pre_loop,
-    &after_cond, &body_exit, &body_then_cond, &continue_then_cond, &ok);
+    &after_cond, &body_exit, reuse_cond ? &pre_loop : NULL,
+    reuse_cond ? &after_cond : NULL, &body_then_cond, &continue_then_cond, &ok);
 
   // Pop the loop frame before walking else_clause so break/continue inside
   // else_clause targets an enclosing loop.
@@ -3901,7 +3938,7 @@ static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   sc_state_t normal_exit;
   sc_state_t continue_then_cond;
   sc_walk_loop_backedge(ctx, ast, body, cond, ast, frame_idx, &pre_loop,
-    &pre_loop, &body_exit, &normal_exit, &continue_then_cond, &ok);
+    &pre_loop, &body_exit, NULL, NULL, &normal_exit, &continue_then_cond, &ok);
 
   // When no live path reaches `cond`, walk it as dead code inside a temporary
   // loop frame, so its breaks and continues target this loop without entering

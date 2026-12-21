@@ -10717,6 +10717,178 @@ TEST_F(VerifyTest, AutoConsumeThenAfterElseRejected)
   EXPECT_EQ((size_t)13, e->line);
 }
 
+TEST_F(VerifyTest, LoopConditionNestedWhileCompiles)
+{
+  // No condition or body here changes the state, so each loop's back edge
+  // reaches the state its condition started from, and the walk from the
+  // body's end reuses the condition's first walk. Without reuse, the
+  // innermost loop is walked 2^48 times.
+  std::string src = "primitive P\n  fun f(c: Bool) =>\n    while ";
+  const int depth = 48;
+  std::string cond = "c";
+
+  for(int i = 0; i < depth; i++)
+    cond = "(while " + cond + " do None end; c)";
+
+  src += cond + " do None end";
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopConditionNestedWhileContinueCompiles)
+{
+  // Each body's end state equals both its continue state and its loop's entry
+  // state, so the continue path reuses an earlier walk.
+  std::string src = "primitive P\n  fun f(c: Bool) =>\n    while ";
+  const int depth = 48;
+  std::string cond = "c";
+
+  for(int i = 0; i < depth; i++)
+    cond = "(while " + cond + " do if c then continue end end; c)";
+
+  src += cond + " do None end";
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopConditionNestedWhileQuietRewalkRejected)
+{
+  // The outer body reads v before it is assigned, so the error comes during
+  // the outer body's first walk and every later walk of the outer condition is
+  // quiet. The nested
+  // conditions inside those quiet walks still reuse their first walks.
+  std::string src =
+    "primitive P\n  fun f(c: Bool) =>\n    var v: U8\n    while ";
+  const int depth = 48;
+  std::string cond = "c";
+
+  for(int i = 0; i < depth; i++)
+    cond = "(while " + cond + " do None end; c)";
+
+  src += cond + " do v = v + 1 end";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression", NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
+TEST_F(VerifyTest, LoopConditionNestedWhileContinueBeforeAssignCompiles)
+{
+  // Each body continues before it assigns v, so the continue state equals the
+  // state the condition was first walked from, and the body's end state
+  // differs from both. The continue path reuses the first walk.
+  std::string src =
+    "primitive P\n  fun f(c: Bool) =>\n    var v: U8\n    while ";
+  const int depth = 48;
+  std::string cond = "c";
+
+  for(int i = 0; i < depth; i++)
+    cond = "(while " + cond + " do if c then continue end; v = 1 end; c)";
+
+  src += cond + " do None end\n    v = 3";
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopConditionNestedRepeatContinueCompiles)
+{
+  // Each body's end state equals its continue state, so the continue path
+  // reuses the walk from the body's end.
+  std::string src =
+    "primitive P\n  fun f(c: Bool) =>\n"
+    "    repeat if c then continue end until ";
+  const int depth = 48;
+  std::string cond = "c";
+
+  for(int i = 0; i < depth; i++)
+    cond = "(repeat if c then continue end until " + cond + " end; c)";
+
+  src += cond + " end";
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopConditionNestedWhileInitializedVarsCompiles)
+{
+  // The walker reuses a condition's first walk from an equal state even when
+  // the condition declares vars with values.
+  std::string src = "primitive P\n  fun f(c: Bool) =>\n    while ";
+  const int depth = 48;
+  std::string cond = "c";
+
+  for(int i = 0; i < depth; i++)
+    cond = "(while (var a" + std::to_string(i) + ": U8, var b" +
+      std::to_string(i) + ": U8) = (1, 2); " + cond + " do None end; c)";
+
+  src += cond + " do None end";
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LetFieldInRepeatContinuePathPointsAtContinueAssignment)
+{
+  // The else clause is reached only through the continue, so the error for its
+  // assignment names the earlier assignment on that path.
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    repeat\n"
+    "      if c then f = 1; continue end\n"
+    "      f = 2\n"
+    "    until c else\n"
+    "      f = 3\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't assign to let field 'f' in a loop",
+    "can't assign to let field 'f' in a loop",
+    "can't assign to let field 'f' more than once",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)8, e->line);
+  ASSERT_NE((void*)NULL, e->frame);
+  EXPECT_EQ((size_t)5, e->frame->line);
+  EXPECT_EQ((size_t)17, e->frame->pos);
+}
+
+TEST_F(VerifyTest, LetFieldInWhileContinuePathPointsAtContinueAssignment)
+{
+  // The else clause runs when the condition is first false, with f unassigned,
+  // or after the continue, so the error for its assignment names the
+  // assignment on the continue path.
+  const char* src =
+    "class C\n"
+    "  let f: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    while c do\n"
+    "      if c then f = 1; continue end\n"
+    "      f = 2\n"
+    "    else\n"
+    "      f = 3\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't assign to let field 'f' in a loop",
+    "can't assign to let field 'f' in a loop",
+    "can't assign to let field 'f' more than once",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)8, e->line);
+  ASSERT_NE((void*)NULL, e->frame);
+  EXPECT_EQ((size_t)5, e->frame->line);
+  EXPECT_EQ((size_t)17, e->frame->pos);
+}
+
 TEST_F(VerifyTest, PartialConstructorEveryPathReturns)
 {
   const char* src =
