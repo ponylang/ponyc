@@ -11,6 +11,7 @@
 #include <codegen/genexe.h>
 #include <codegen/gencshim.h>
 #include <codegen/genopt.h>
+#include <type/subtype.h>
 #include <pkg/package.h>
 #include <ast/error.h>
 #include <../libponyrt/pony.h>
@@ -7887,6 +7888,66 @@ static bool calls_from(llvm::Function* fn, llvm::StringRef start,
   return false;
 }
 
+// Whether value is a TupleWalk or TupleWalkFields function, or a select that
+// can choose one.
+static bool can_be_walk(llvm::Value* value)
+{
+  if(auto* f = llvm::dyn_cast<llvm::Function>(value))
+    return f->getName().contains("_TupleWalk");
+
+  if(auto* sel = llvm::dyn_cast<llvm::SelectInst>(value))
+    return can_be_walk(sel->getTrueValue()) ||
+      can_be_walk(sel->getFalseValue());
+
+  return false;
+}
+
+// The walks that a function uses. fixed holds the name of each walk that a
+// call names, from "_TupleWalk" on, such as "_TupleWalkFields.imm". selects
+// counts the calls that use a walk that a select chooses at run time.
+struct walk_uses_t
+{
+  std::set<std::string> fixed;
+  size_t selects = 0;
+};
+
+// The walks that fn uses: each walk that it calls, and each walk that it
+// passes to ponyint_trace_tuple.
+static walk_uses_t walk_uses(llvm::Function* fn)
+{
+  walk_uses_t uses;
+
+  for(auto& bb : *fn)
+  {
+    for(auto& inst : bb)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+      if(call == nullptr)
+        continue;
+
+      llvm::Value* walk = call->getCalledOperand();
+      auto* callee = call->getCalledFunction();
+
+      if((callee != nullptr) && (callee->getName() == "ponyint_trace_tuple"))
+        walk = call->getArgOperand(2);
+
+      if(!can_be_walk(walk))
+        continue;
+
+      if(auto* f = llvm::dyn_cast<llvm::Function>(walk))
+      {
+        llvm::StringRef name = f->getName();
+        uses.fixed.insert(name.substr(name.find("_TupleWalk")).str());
+      } else {
+        uses.selects++;
+      }
+    }
+  }
+
+  return uses;
+}
+
 // A holder with a member that is an intersection of interfaces, and no tuple
 // member, has a box branch, which walks the box's fields.
 TEST_F(CodegenTest, TraceBoxThroughInterfaceIntersection)
@@ -7908,11 +7969,11 @@ TEST_F(CodegenTest, TraceBoxThroughInterfaceIntersection)
   auto* fn = only_holder_trace(*module, "Hold_Trace");
   ASSERT_NE(fn, nullptr);
 
-  // The walk's mode is a run-time value here, so the call chooses among the
-  // walks for all three modes with a select, and this check finds the
-  // immutable walk among the choices. A walk whose mode is a constant calls
-  // only that mode's walk.
+  // The intersection is the holder's only interface member, so the walk's
+  // mode is known at compile time: the call names the immutable walk, and no
+  // select chooses a walk.
   EXPECT_TRUE(calls_from(fn, "box", "_TupleWalkFields.imm"));
+  EXPECT_EQ(walk_uses(fn).selects, 0u);
 }
 
 // The first switch reachable from fn's block named start.
@@ -8557,11 +8618,11 @@ TEST_F(CodegenTest, TraceBoxBesideBoxInterfaceWalksOrTracesElements)
   auto* fn = only_holder_trace(*module, "Hold_Trace");
   ASSERT_NE(fn, nullptr);
 
-  // The walk's mode is a run-time value here, so the call chooses among the
-  // walks for all three modes with a select, and this check finds the
-  // mutable walk among the choices. A walk whose mode is a constant calls
-  // only that mode's walk.
+  // Any box is the holder's only interface member, so the walk's mode is
+  // known at compile time: the call names the mutable walk, and no select
+  // chooses a walk.
   EXPECT_TRUE(calls_from(fn, "box", "_TupleWalkFields.mut"));
+  EXPECT_EQ(walk_uses(fn).selects, 0u);
   EXPECT_TRUE(calls_from(fn, "box", "pony_traceknown_routed"));
   EXPECT_EQ(calls_containing(fn, "_TraceTag"), 0u);
 }
@@ -9885,6 +9946,554 @@ TEST_F(CodegenTest, TraceAsAndTraceTagWalkThroughTheRuntime)
   EXPECT_TRUE(found("_TraceAsRouted.imm"));
   EXPECT_TRUE(found("_TraceAsRouted.mut"));
   EXPECT_TRUE(found("_TraceTag"));
+}
+
+// A holder level walks a value that no tuple member holds with a mode known at
+// compile time when every interface member that isn't tag has the same
+// capability mask. Such a level calls that mode's walks, and no select chooses
+// them. The members agree at HoldOne's level, which has one non-tag member.
+// They agree at HoldTwo's nested level, whose members are E1 val and Any val.
+// They agree at HoldTagVal's nested level, whose members are Any tag and Any
+// val; there the level walks the value as opaque first when the tag member is
+// live. The members differ at HoldDiffer's level, and at HoldNested's nested
+// level for the tuple's Any val element, whose members are that Any val and
+// the Any iso. A select chooses the walk at those levels.
+TEST_F(CodegenTest, TraceHolderWalkModeIsConstantWhenMembersAgree)
+{
+  const char* src =
+    "interface E1\n"
+    "class Foo\n"
+    "class HoldOne\n"
+    "  var x: (Any val | Foo ref)\n"
+    "  new create(x': (Any val | Foo ref)) => x = x'\n"
+    "class HoldTwo\n"
+    "  var x: ((E1 val, U8) | (Any val, U16))\n"
+    "  new create(x': ((E1 val, U8) | (Any val, U16))) => x = x'\n"
+    "class HoldTagVal\n"
+    "  var x: ((Any tag, U8) | (Any val, U16))\n"
+    "  new create(x': ((Any tag, U8) | (Any val, U16))) => x = x'\n"
+    "class HoldDiffer\n"
+    "  var x: (Any val | Any ref)\n"
+    "  new create(x': (Any val | Any ref)) => x = x'\n"
+    "class HoldNested\n"
+    "  var x: (Any iso | (Any val, U8))\n"
+    "  new create(x': (Any iso | (Any val, U8))) => x = consume x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let inner: Any val = (recover val Foo end, U64(1))\n"
+    "    HoldOne(inner); HoldOne(Foo)\n"
+    "    HoldTwo((inner, U8(1))); HoldTwo((inner, U16(2)))\n"
+    "    HoldTagVal((inner, U8(1))); HoldTagVal((inner, U16(2)))\n"
+    "    HoldDiffer(inner)\n"
+    "    HoldNested((inner, U8(1)))";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+
+  auto uses = [&](const char* name)
+  {
+    auto* fn = only_holder_trace(*module, name);
+    EXPECT_NE(fn, nullptr) << name;
+    return (fn == nullptr) ? walk_uses_t{} : walk_uses(fn);
+  };
+
+  walk_uses_t one = uses("HoldOne_Trace");
+  EXPECT_EQ(one.selects, 0u);
+  EXPECT_EQ(one.fixed, std::set<std::string>{"_TupleWalkFields.imm"});
+
+  // The nested level passes the immutable walk to ponyint_trace_tuple for a
+  // boxed tuple and calls the immutable fields walk for an inline one.
+  for(const char* name : {"HoldTwo_Trace", "HoldTagVal_Trace"})
+  {
+    SCOPED_TRACE(name);
+    walk_uses_t nested = uses(name);
+    EXPECT_EQ(nested.selects, 0u);
+    EXPECT_EQ(nested.fixed.count("_TupleWalk.imm"), 1u);
+    EXPECT_EQ(nested.fixed.count("_TupleWalkFields.imm"), 1u);
+  }
+
+  EXPECT_GE(uses("HoldDiffer_Trace").selects, 1u);
+
+  // The top level, and the nested level for the tuple's U8 element, have only
+  // the Any iso as an interface member, so they call the mutable walk with no
+  // select. The nested level for the Any val element has the select.
+  walk_uses_t iso = uses("HoldNested_Trace");
+  EXPECT_GE(iso.selects, 1u);
+  EXPECT_EQ(iso.fixed.count("_TupleWalkFields.mut"), 1u);
+
+  // A level with a constant mode still tests at run time whether any member
+  // holds the value, and traps in a debug build when none does. A level with
+  // no interface member, such as HoldTwo's top level, traps on its no-tuple
+  // path without a test. No level drops the trap.
+  for(const char* name : {"HoldOne_Trace", "HoldTwo_Trace",
+    "HoldTagVal_Trace"})
+  {
+    SCOPED_TRACE(name);
+    auto* fn = only_holder_trace(*module, name);
+    ASSERT_NE(fn, nullptr);
+    size_t traps = 0;
+    size_t tested = 0;
+
+    for(auto& bb : *fn)
+    {
+      if(!bb.getName().starts_with("unheld"))
+        continue;
+
+      traps++;
+      llvm::BasicBlock* pred = bb.getSinglePredecessor();
+      ASSERT_NE(pred, nullptr) << bb.getName().str();
+      auto* br = llvm::dyn_cast<llvm::CondBrInst>(pred->getTerminator());
+      ASSERT_NE(br, nullptr) << bb.getName().str();
+      auto* k = llvm::dyn_cast<llvm::Constant>(br->getCondition());
+
+      if(k == nullptr)
+        tested++;
+      else
+        EXPECT_TRUE(k->isOneValue()) << bb.getName().str();
+    }
+
+    EXPECT_GE(traps, 1u);
+    EXPECT_GE(tested, 1u);
+  }
+}
+
+// The definition of the walk named name, such as "_TupleWalkFields.imm", in
+// any of the program's modules.
+static llvm::Function* walk_definition(compile_t* compile,
+  llvm::StringRef name)
+{
+  for(auto* m : program_modules(compile))
+  {
+    for(auto& fn : *m)
+    {
+      if(!fn.isDeclaration() && fn.getName().ends_with(name))
+        return &fn;
+    }
+  }
+
+  return nullptr;
+}
+
+// The calls in bb to functions other than LLVM intrinsics.
+static std::vector<llvm::CallInst*> block_calls(llvm::BasicBlock* bb)
+{
+  std::vector<llvm::CallInst*> calls;
+
+  for(auto& inst : *bb)
+  {
+    auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+
+    if((call != nullptr) && ((call->getCalledFunction() == nullptr) ||
+      !call->getCalledFunction()->isIntrinsic()))
+      calls.push_back(call);
+  }
+
+  return calls;
+}
+
+// The name of the global that value is, or "".
+static std::string global_name(llvm::Value* value)
+{
+  auto* g = llvm::dyn_cast<llvm::GlobalValue>(value->stripPointerCasts());
+  return (g == nullptr) ? std::string() : g->getName().str();
+}
+
+// TupleWalkFields.<mode> first switches on the descriptor's type id, with a
+// case for each tuple type that a walk can receive: one with a traced element,
+// which an interface can hold. Each case traces the tuple's elements with the
+// function's mode and returns. It traces an object element with
+// pony_traceknown and the element's descriptor, or with pony_traceknown_routed
+// for a type that can share an address (C, embedded at the start of S). It
+// traces an abstract element through the routed TraceAs function for the
+// mode, which is TraceTagRouted for the opaque mode. It traces an actor element
+// with pony_traceknown, the actor's descriptor and the function's mode. It
+// traces the elements of an inline tuple element in the case itself, at that
+// element's position in the tuple. A machine word, a primitive such as None,
+// and an inline tuple with no traced element get no trace. A tuple with no
+// traced element has no case. Neither has a tuple with a Pointer or
+// NullablePointer element, which no interface can hold.
+TEST_F(CodegenTest, TupleWalkFieldsHasACaseForEachTupleTypeAWalkReceives)
+{
+  const char* src =
+    "class Foo\n"
+    "class C\n"
+    "  var x: U64 = 1\n"
+    "struct S\n"
+    "  embed c: C = C\n"
+    "  var d: U64 = 3\n"
+    "class HoldVal\n"
+    "  var x: Any val\n"
+    "  new create(x': Any val) => x = x'\n"
+    "class HoldBox\n"
+    "  var x: Any box\n"
+    "  new create(x': Any box) => x = x'\n"
+    "class HoldTag\n"
+    "  var x: Any tag\n"
+    "  new create(x': Any tag) => x = x'\n"
+    "class HoldPointer\n"
+    "  var x: ((Foo val, Pointer[U8] val) | None)\n"
+    "  new create(x': ((Foo val, Pointer[U8] val) | None)) => x = x'\n"
+    "class HoldNullable\n"
+    "  var x: ((Foo val, NullablePointer[S] val) | None)\n"
+    "  new create(x': ((Foo val, NullablePointer[S] val) | None)) =>\n"
+    "    x = x'\n"
+    "actor Act\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s = S\n"
+    "    let foo: Foo val = recover val Foo end\n"
+    "    let any: Any val = foo\n"
+    "    HoldVal((foo, U64(1))); HoldVal((recover val C end, U64(2)))\n"
+    "    HoldVal((any, U8(3))); HoldVal(((foo, U8(4)), U16(5)))\n"
+    "    HoldVal((U16(8), (foo, U8(9)))); HoldTag((Act, U64(10)))\n"
+    "    HoldVal(((None, U8(6)), foo)); HoldVal((None, foo))\n"
+    "    HoldVal((U8(6), U16(7)))\n"
+    "    HoldBox((foo, U64(1))); HoldTag((foo, U64(1)))\n"
+    "    HoldPointer((foo, recover val Pointer[U8] end))\n"
+    "    HoldNullable((foo, recover val NullablePointer[S].none() end))";
+
+  TEST_COMPILE(src);
+
+  auto id = [&](const char* name) -> uint64_t
+  {
+    reach_type_t* t = reach_type_name(compile->reach, name, &opt);
+    EXPECT_NE(t, nullptr) << name;
+    return (t == nullptr) ? UINT64_MAX : t->type_id;
+  };
+
+  struct walk_mode_t
+  {
+    const char* walk;
+    uint64_t mode;
+    const char* trace_as;
+  };
+
+  const walk_mode_t modes[] = {
+    {"_TupleWalkFields.mut", PONY_TRACE_MUTABLE, "_TraceAsRouted.mut"},
+    {"_TupleWalkFields.imm", PONY_TRACE_IMMUTABLE, "_TraceAsRouted.imm"},
+    {"_TupleWalkFields.opaque", PONY_TRACE_OPAQUE, "_TraceTagRouted"}};
+
+  for(const walk_mode_t& m : modes)
+  {
+    SCOPED_TRACE(m.walk);
+    llvm::Function* fn = walk_definition(compile, m.walk);
+    ASSERT_NE(fn, nullptr);
+    auto* sw = llvm::dyn_cast<llvm::SwitchInst>(
+      fn->getEntryBlock().getTerminator());
+    ASSERT_NE(sw, nullptr);
+
+    for(auto& k : sw->cases())
+    {
+      EXPECT_TRUE(llvm::isa<llvm::ReturnInst>(
+        k.getCaseSuccessor()->getTerminator()))
+        << "type id " << k.getCaseValue()->getZExtValue();
+    }
+
+    auto case_calls = [&](const char* tuple)
+    {
+      llvm::BasicBlock* bb = switch_target(sw, id(tuple));
+      EXPECT_NE(bb, sw->getDefaultDest()) << tuple;
+      return (bb == sw->getDefaultDest()) ?
+        std::vector<llvm::CallInst*>{} : block_calls(bb);
+    };
+
+    auto expect_trace = [&](const char* tuple, const char* runtime_fn,
+      const char* desc)
+    {
+      SCOPED_TRACE(tuple);
+      auto calls = case_calls(tuple);
+      ASSERT_EQ(calls.size(), 1u);
+      ASSERT_NE(calls[0]->getCalledFunction(), nullptr);
+      ASSERT_EQ(calls[0]->getCalledFunction()->getName(), runtime_fn);
+      EXPECT_EQ(global_name(calls[0]->getArgOperand(2)), desc);
+      auto* mode = llvm::dyn_cast<llvm::ConstantInt>(
+        calls[0]->getArgOperand(3));
+      ASSERT_NE(mode, nullptr);
+      EXPECT_EQ(mode->getZExtValue(), m.mode);
+    };
+
+    // Foo's element, with nothing for the U64.
+    expect_trace("t2_Foo_val_U64_val", "pony_traceknown", "Foo_Desc");
+    expect_trace("t2_C_val_U64_val", "pony_traceknown_routed", "C_Desc");
+
+    // The inline tuple's Foo, traced in the case, with no call to a walk.
+    expect_trace("t2_t2_Foo_val_U8_val_U16_val", "pony_traceknown",
+      "Foo_Desc");
+
+    // The inline tuple at element 1: Foo's trace loads element 0 of the inline
+    // tuple, which is element 1 of the tuple the walk receives.
+    {
+      SCOPED_TRACE("inline tuple at element 1");
+      auto calls = case_calls("t2_U16_val_t2_Foo_val_U8_val");
+      ASSERT_EQ(calls.size(), 1u);
+      ASSERT_NE(calls[0]->getCalledFunction(), nullptr);
+      ASSERT_EQ(calls[0]->getCalledFunction()->getName(), "pony_traceknown");
+      EXPECT_EQ(global_name(calls[0]->getArgOperand(2)), "Foo_Desc");
+      auto* load = llvm::dyn_cast<llvm::LoadInst>(calls[0]->getArgOperand(1));
+      ASSERT_NE(load, nullptr);
+      auto* inner = llvm::dyn_cast<llvm::GetElementPtrInst>(
+        load->getPointerOperand());
+      ASSERT_NE(inner, nullptr);
+      auto* outer = llvm::dyn_cast<llvm::GetElementPtrInst>(
+        inner->getPointerOperand());
+      ASSERT_NE(outer, nullptr);
+      EXPECT_EQ(outer->getPointerOperand(), fn->getArg(1));
+
+      // The last index of a struct GEP is the element's position.
+      auto element = [](llvm::GetElementPtrInst* gep) -> uint64_t
+      {
+        auto* k = llvm::dyn_cast<llvm::ConstantInt>(
+          gep->getOperand(gep->getNumOperands() - 1));
+        return (k == nullptr) ? UINT64_MAX : k->getZExtValue();
+      };
+
+      EXPECT_EQ(element(outer), 1u);
+      EXPECT_EQ(element(inner), 0u);
+    }
+
+    // The actor's element, traced with its descriptor and the walk's mode.
+    expect_trace("t2_Act_tag_U64_val", "pony_traceknown", "Act_Desc");
+
+    // Foo's element only: nothing for an inline tuple with no traced element
+    // or for None.
+    expect_trace("t2_t2_None_val_U8_val_Foo_val", "pony_traceknown",
+      "Foo_Desc");
+    expect_trace("t2_None_val_Foo_val", "pony_traceknown", "Foo_Desc");
+
+    {
+      SCOPED_TRACE("abstract element");
+      auto calls = case_calls("t2_Any_val_U8_val");
+      ASSERT_EQ(calls.size(), 1u);
+      ASSERT_NE(calls[0]->getCalledFunction(), nullptr);
+      EXPECT_TRUE(calls[0]->getCalledFunction()->getName().ends_with(
+        m.trace_as)) << calls[0]->getCalledFunction()->getName().str();
+    }
+
+    for(const char* tuple : {"t2_U8_val_U16_val",
+      "t2_Foo_val_Pointer_U8_val_val", "t2_Foo_val_NullablePointer_S_ref_val"})
+    {
+      EXPECT_EQ(switch_target(sw, id(tuple)), sw->getDefaultDest()) << tuple;
+    }
+  }
+}
+
+// In a program that reaches no interface that is a supertype of a tuple type,
+// TupleWalkFields.<mode> has no case for that type, even when it has a traced
+// element.
+TEST_F(CodegenTest, TupleWalkFieldsHasNoCaseForATupleNoInterfaceHolds)
+{
+  const char* src =
+    "class Foo\n"
+    "class Hold\n"
+    "  var x: ((Foo val, U32) | None)\n"
+    "  new create(x': ((Foo val, U32) | None)) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Hold((recover val Foo end, U32(1)))";
+
+  TEST_COMPILE(src);
+
+  reach_type_t* t = reach_type_name(compile->reach, "t2_Foo_val_U32_val",
+    &opt);
+  ASSERT_NE(t, nullptr);
+  EXPECT_NE(((compile_type_t*)t->c_type)->embed_flags &
+    PONY_TUPLE_HAS_TRACED_ELEMENT, 0);
+
+  // The premise: no interface that the program reaches is a supertype of the
+  // tuple.
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* iface;
+
+  while((iface = reach_types_next(&compile->reach->types, &i)) != NULL)
+  {
+    if(iface->underlying == TK_INTERFACE)
+      ASSERT_FALSE(is_subtype(t->ast, iface->ast, NULL, &opt)) << iface->name;
+  }
+
+  // The holder's no-tuple path, which no value reaches, calls the opaque walk.
+  llvm::Function* fn = walk_definition(compile, "_TupleWalkFields.opaque");
+  ASSERT_NE(fn, nullptr);
+  auto* sw = llvm::dyn_cast<llvm::SwitchInst>(
+    fn->getEntryBlock().getTerminator());
+
+  if(sw != nullptr)
+    EXPECT_EQ(switch_target(sw, t->type_id), sw->getDefaultDest());
+}
+
+// Tuple types that differ only in their elements' capabilities, here
+// (Foo val, U64) and (Foo ref, U64), share one case in TupleWalkFields.<mode>.
+// A tuple type with other elements, (Bar val, U64), has a case of its own.
+TEST_F(CodegenTest, TupleWalkFieldsSharesACaseAmongCapabilityVariants)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class HoldVal\n"
+    "  var x: Any val\n"
+    "  new create(x': Any val) => x = x'\n"
+    "class HoldBox\n"
+    "  var x: Any box\n"
+    "  new create(x': Any box) => x = x'\n"
+    "class HoldTag\n"
+    "  var x: Any tag\n"
+    "  new create(x': Any tag) => x = x'\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let foo: Foo ref = Foo\n"
+    "    HoldVal((recover val Foo end, U64(1)))\n"
+    "    HoldBox((foo, U64(2)))\n"
+    "    HoldVal((recover val Bar end, U64(3)))\n"
+    "    HoldTag((recover val Bar end, U64(4)))";
+
+  TEST_COMPILE(src);
+
+  auto id = [&](const char* name) -> uint64_t
+  {
+    reach_type_t* t = reach_type_name(compile->reach, name, &opt);
+    EXPECT_NE(t, nullptr) << name;
+    return (t == nullptr) ? UINT64_MAX : t->type_id;
+  };
+
+  for(const char* walk : {"_TupleWalkFields.mut", "_TupleWalkFields.imm",
+    "_TupleWalkFields.opaque"})
+  {
+    SCOPED_TRACE(walk);
+    llvm::Function* fn = walk_definition(compile, walk);
+    ASSERT_NE(fn, nullptr);
+    auto* sw = llvm::dyn_cast<llvm::SwitchInst>(
+      fn->getEntryBlock().getTerminator());
+    ASSERT_NE(sw, nullptr);
+
+    llvm::BasicBlock* foo_val = switch_target(sw, id("t2_Foo_val_U64_val"));
+    llvm::BasicBlock* foo_ref = switch_target(sw, id("t2_Foo_ref_U64_val"));
+    llvm::BasicBlock* bar_val = switch_target(sw, id("t2_Bar_val_U64_val"));
+    EXPECT_NE(foo_val, sw->getDefaultDest());
+    EXPECT_EQ(foo_ref, foo_val);
+    EXPECT_NE(bar_val, sw->getDefaultDest());
+    EXPECT_NE(bar_val, foo_val);
+  }
+}
+
+// When more tuple types than GENTRACE_TUPLE_WALK_CASES, each with different
+// element types, can reach a walk, TupleWalkFields.<mode> has a case for
+// GENTRACE_TUPLE_WALK_CASES of them, those with the lowest type ids. A tuple
+// type with a higher type id goes to the switch's default, the loop over the
+// field list. A capability variant of a type with a case shares that case,
+// even when its type id is above that of a type that goes to the default.
+static_assert(GENTRACE_TUPLE_WALK_CASES < 80,
+  "the full program codegen-trace-gc-more-tuple-types-than-walk-cases needs "
+  "more than GENTRACE_TUPLE_WALK_CASES tuple types; it has 80");
+
+TEST_F(CodegenTest, TupleWalkFieldsHasCasesForTheLowestTypeIdsUpToTheCap)
+{
+  const size_t count = GENTRACE_TUPLE_WALK_CASES + 8;
+  std::string src =
+    "class HoldVal\n"
+    "  var x: Any val\n"
+    "  new create(x': Any val) => x = x'\n"
+    "class HoldBox\n"
+    "  var x: Any box\n"
+    "  new create(x': Any box) => x = x'\n"
+    "class HoldTag\n"
+    "  var x: Any tag\n"
+    "  new create(x': Any tag) => x = x'\n";
+
+  for(size_t k = 0; k < count; k++)
+    src += "class C" + std::to_string(k) + "\n";
+
+  // A capability variant of the last Ck tuple type. Reach visits the
+  // expressions here from last to first, so the variant comes first: it gets
+  // the highest type id, and the last Ck tuple type gets the lowest. The
+  // premise checks below fail if that order changes.
+  std::string last = "C" + std::to_string(count - 1);
+  src += "actor Main\n  new create(env: Env) =>\n"
+    "    let v: " + last + " ref = " + last + "\n"
+    "    HoldBox((v, U64(0)))\n"
+    "    HoldBox((recover val C0 end, U64(0)))\n"
+    "    HoldTag((recover val C0 end, U64(0)))\n";
+
+  for(size_t k = 0; k < count; k++)
+  {
+    src += "    HoldVal((recover val C" + std::to_string(k) +
+      " end, U64(" + std::to_string(k) + ")))\n";
+  }
+
+  TEST_COMPILE(src.c_str());
+
+  reach_type_t* variant = reach_type_name(compile->reach,
+    ("t2_" + last + "_ref_U64_val").c_str(), &opt);
+  ASSERT_NE(variant, nullptr);
+
+  std::vector<uint64_t> ids;
+
+  for(size_t k = 0; k < count; k++)
+  {
+    std::string name = "t2_C" + std::to_string(k) + "_val_U64_val";
+    reach_type_t* t = reach_type_name(compile->reach, name.c_str(), &opt);
+    ASSERT_NE(t, nullptr) << name;
+    ids.push_back(t->type_id);
+  }
+
+  for(const char* walk : {"_TupleWalkFields.mut", "_TupleWalkFields.imm",
+    "_TupleWalkFields.opaque"})
+  {
+    SCOPED_TRACE(walk);
+    llvm::Function* fn = walk_definition(compile, walk);
+    ASSERT_NE(fn, nullptr);
+    auto* sw = llvm::dyn_cast<llvm::SwitchInst>(
+      fn->getEntryBlock().getTerminator());
+    ASSERT_NE(sw, nullptr);
+
+    // The lowest type id that goes to each distinct case. A capability
+    // variant of a type with a case shares that case and can have any type id,
+    // so only the lowest id of each case shows which types got the cases.
+    std::map<llvm::BasicBlock*, uint64_t> lowest;
+
+    for(auto& k : sw->cases())
+    {
+      uint64_t id = k.getCaseValue()->getZExtValue();
+      auto found = lowest.find(k.getCaseSuccessor());
+
+      if(found == lowest.end())
+        lowest[k.getCaseSuccessor()] = id;
+      else
+        found->second = std::min(found->second, id);
+    }
+
+    EXPECT_EQ(lowest.size(), (size_t)GENTRACE_TUPLE_WALK_CASES);
+
+    uint64_t highest_lowest = 0;
+
+    for(auto& entry : lowest)
+      highest_lowest = std::max(highest_lowest, entry.second);
+
+    // Each case's lowest type id is below the type id of each Ck tuple type
+    // that goes to the default.
+    size_t to_default = 0;
+
+    for(uint64_t type_id : ids)
+    {
+      if(switch_target(sw, type_id) == sw->getDefaultDest())
+      {
+        to_default++;
+        EXPECT_LT(highest_lowest, type_id);
+      }
+    }
+
+    EXPECT_GE(to_default, count - GENTRACE_TUPLE_WALK_CASES);
+
+    // The premise: the variant shares the last Ck tuple type's case and has a
+    // type id above that of some Ck tuple type that goes to the default.
+    EXPECT_NE(switch_target(sw, ids.back()), sw->getDefaultDest());
+    EXPECT_EQ(switch_target(sw, variant->type_id),
+      switch_target(sw, ids.back()));
+    EXPECT_TRUE(std::any_of(ids.begin(), ids.end(), [&](uint64_t type_id)
+    {
+      return (switch_target(sw, type_id) == sw->getDefaultDest()) &&
+        (type_id < variant->type_id);
+    }));
+  }
 }
 
 // Holder types that differ only in the order of an intersection's parts share
