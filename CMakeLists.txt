@@ -946,6 +946,20 @@ else()
 
     add_subdirectory(test/libponyc)
     add_subdirectory(test/libponyrt)
+
+    if(CMAKE_INTERPROCEDURAL_OPTIMIZATION
+       AND CMAKE_SYSTEM_NAME STREQUAL "OpenBSD")
+        # OpenBSD's default thread stack is too small for LLD's ThinLTO
+        # threads to generate code for the static initializer that registers
+        # a large file's gtest tests, and the link crashes. Compile the test
+        # sources to native code instead. Don't turn off IPO for these
+        # targets: clang passes its LTO options to the linker only when -flto
+        # is on the link line, and without them LLD builds the bitcode in
+        # libponyc and the other libraries with its own defaults.
+        target_compile_options(libponyc.tests PRIVATE -fno-lto)
+        target_compile_options(libponyrt.tests PRIVATE -fno-lto)
+    endif()
+
     add_subdirectory(test/full-program-runner)
     add_subdirectory(test/full-program-tests)
 
