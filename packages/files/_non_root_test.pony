@@ -31,6 +31,7 @@ actor \nodoc\ Main is TestList
     test(_TestFileCreateExistsNotWriteable)
     test(_TestFileCreateMissingCaps)
     test(_TestFileCreatePreservesWithoutFileStat)
+    test(_TestFileCreateWithoutCreateCap)
     test(_TestFileDisposeFlushesAfterEOF)
     test(_TestFileDisposeReadOnlyQueued)
     test(_TestFileEOF)
@@ -2114,6 +2115,45 @@ class \nodoc\ iso _TestFileCreatePreservesWithoutFileStat is UnitTest
       end
     else
       h.fail("Unhandled error in File.create-preserves-without-filestat")
+    then
+      h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestFileCreateWithoutCreateCap is UnitTest
+  """
+  Without `FileCreate`, `File.create` opens an existing file normally, even
+  when the `FilePath` also lacks `FileStat`, and doesn't create a missing
+  one.
+  """
+  fun name(): String => "files/File.create-without-create-cap"
+
+  fun apply(h: TestHelper) ? =>
+    let tmp =
+      FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestCreateNoCreateCap.")?
+    try
+      let file = tmp.join("exists.txt")?
+      with f = CreateFile(file) as File do
+        f.write("keep")
+      end
+
+      let caps =
+        recover val
+          FileCaps .> all() .> unset(FileStat) .> unset(FileCreate)
+        end
+      with f = File(FilePath(FileAuth(h.env.root), file.path, caps)) do
+        h.assert_true(f.valid())
+        h.assert_is[FileErrNo](FileOK, f.errno())
+        h.assert_eq[String]("keep", f.read_string(4))
+      end
+
+      let missing = tmp.join("missing.txt")?
+      with f = File(FilePath(FileAuth(h.env.root), missing.path, caps)) do
+        h.assert_false(f.valid())
+        h.assert_is[FileErrNo](FileError, f.errno())
+      end
+      h.assert_false(missing.exists())
+    else
+      h.fail("Unhandled error in File.create-without-create-cap")
     then
       h.assert_true(tmp.remove())
     end

@@ -137,7 +137,7 @@ class File
   new create(from: FilePath) =>
     """
     Attempt to open for read/write, creating if it doesn't exist, preserving
-    the contents if it does exist.
+    the contents if it does exist. Creating the file needs `FileCreate`.
     Set errno according to result.
     """
     path = from
@@ -149,12 +149,8 @@ class File
     else
       var flags: I32 = @ponyint_o_rdwr() or @ponyint_o_cloexec()
       let mode = FileMode.u32() // default file permissions
-      if not path.exists() then
-        if not path.caps(FileCreate) then
-          _errno = FileError
-        else
-          flags = flags or @ponyint_o_creat()
-        end
+      if path.caps(FileCreate) and (not path.exists()) then
+        flags = flags or @ponyint_o_creat()
       end
 
       _fd =
