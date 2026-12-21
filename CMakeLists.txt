@@ -1308,6 +1308,10 @@ else()
                 -DRUNTIME_BITCODE=${PONY_RUNTIME_BITCODE}
                 -P ${CMAKE_SOURCE_DIR}/cmake/RunMacosLinkWarnings.cmake)
         set_tests_properties(macos-link-warnings PROPERTIES LABELS ci-core)
+
+        add_test(NAME macos-ffi-symbols
+            COMMAND python3
+                ${CMAKE_SOURCE_DIR}/.ci-scripts/check_macos_ffi_symbols.py)
     endif()
 
     add_test(NAME noalloc-link

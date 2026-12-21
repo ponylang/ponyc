@@ -249,6 +249,9 @@ jobs:
       - name: Test with Debug Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: PONY_DEBUG=1 ctest --preset x86-64-debug -L ci-core
+      - name: Check FFI symbols
+        if: ${{ hashFiles('.libs-cache-miss') == '' }}
+        run: ctest --preset x86-64-debug --no-tests=error -R '^macos-ffi-symbols$'
       - name: Test pony-doc
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: ctest --preset x86-64-debug -R pony-doc-tests
@@ -312,6 +315,9 @@ jobs:
       - name: Test with Debug Runtime
         if: steps.debug-build.outcome == 'success'
         run: PONY_DEBUG=1 ctest --preset armv8-debug -L ci-core
+      - name: Check FFI symbols
+        if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
+        run: ctest --preset armv8-debug --no-tests=error -R '^macos-ffi-symbols$'
       - name: Build pony-compiler tests
         id: compiler-tests-build
         if: ${{ !cancelled() && steps.debug-build.outcome == 'success' }}
