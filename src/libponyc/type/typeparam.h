@@ -2,6 +2,7 @@
 #define TYPE_TYPEPARAM_H
 
 #include <platform.h>
+#include "ponyassert.h"
 #include "../ast/ast.h"
 #include "../ast/frame.h"
 #include "../pass/pass.h"
