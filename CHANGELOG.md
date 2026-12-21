@@ -410,6 +410,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `File.open` blocking forever when a named pipe replaces the file ([PR #8157](https://github.com/ponylang/ponyc/pull/8157))
 - Fix `Directory.set_time_at` and `Directory.touchat` checking the wrong capability ([PR #8160](https://github.com/ponylang/ponyc/pull/8160))
 - Fix `File.create` emptying an existing file ([PR #8163](https://github.com/ponylang/ponyc/pull/8163))
+- Fix `File.create` reporting an error for a file it opened ([PR #8166](https://github.com/ponylang/ponyc/pull/8166))
 
 ### Added
 
