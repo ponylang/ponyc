@@ -3,6 +3,8 @@
 
 #include "util.h"
 #include <string>
+#include <string.h>
+#include <vector>
 
 
 #define TEST_COMPILE(src) DO(test_compile(src, "verify"))
@@ -21,7 +23,82 @@
 
 
 class VerifyTest : public PassTest
-{};
+{
+protected:
+  // Checks the position of the error at `index` in the list, and the text and
+  // position of its first Info line.
+  void check_error_info(size_t index, size_t line, size_t pos,
+    const char* info, size_t info_line, size_t info_pos)
+  {
+    DO(check_error_at(index, line, pos));
+    errormsg_t* e = errors_get_first(opt.check.errors);
+
+    for(size_t i = 0; i < index; i++)
+      e = e->next;
+
+    ASSERT_NE((void*)NULL, e->frame);
+    EXPECT_STREQ(info, e->frame->msg);
+    EXPECT_EQ(info_line, e->frame->line);
+    EXPECT_EQ(info_pos, e->frame->pos);
+  }
+
+  // Checks the position of the error at `index` in the list.
+  void check_error_at(size_t index, size_t line, size_t pos)
+  {
+    errormsg_t* e = errors_get_first(opt.check.errors);
+
+    for(size_t i = 0; (i < index) && (e != NULL); i++)
+      e = e->next;
+
+    ASSERT_NE((void*)NULL, e);
+    EXPECT_EQ(line, e->line);
+    EXPECT_EQ(pos, e->pos);
+  }
+
+  // Checks that the list has an error and that every error has the text
+  // `msg`.
+  void check_every_error(const char* msg)
+  {
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    ASSERT_NE((void*)NULL, e);
+
+    for(; e != NULL; e = e->next)
+      EXPECT_STREQ(msg, e->msg);
+  }
+
+  // Whether the first error has an Info line with the text `info`.
+  bool has_info(const char* info)
+  {
+    return find_info(info) != NULL;
+  }
+
+  // Checks that the first error has an Info line with the text `info` at the
+  // given position.
+  void check_info_at(const char* info, size_t line, size_t pos)
+  {
+    errormsg_t* f = find_info(info);
+    ASSERT_NE((void*)NULL, f);
+    EXPECT_EQ(line, f->line);
+    EXPECT_EQ(pos, f->pos);
+  }
+
+private:
+  errormsg_t* find_info(const char* info)
+  {
+    errormsg_t* e = errors_get_first(opt.check.errors);
+
+    if(e == NULL)
+      return NULL;
+
+    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+    {
+      if(strcmp(f->msg, info) == 0)
+        return f;
+    }
+
+    return NULL;
+  }
+};
 
 
 TEST_F(VerifyTest, MainActorFunCreate)
@@ -1270,8 +1347,8 @@ TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionPartial)
 
 TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionPartialInLoop)
 {
-  // In a loop in a try, the reassignment stays rejected until #7295 is
-  // fixed.
+  // Each path through the body assigns c again or leaves the loop by an
+  // error. Code doesn't have to reassign c before an error leaves the loop.
   const char* src =
     "class iso C\n"
 
@@ -1287,9 +1364,7 @@ TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionPartialInLoop)
         "  end\n"
         "end\n";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed identifier in a try expression if there is a"
-    " partial call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeVarReassignTrySameExpression)
@@ -1356,8 +1431,8 @@ TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionIfError)
 
 TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionIfErrorInLoop)
 {
-  // In a loop in a try, the reassignment stays rejected until #7295 is
-  // fixed.
+  // Each path through the body assigns c again or leaves the loop by an
+  // error. Code doesn't have to reassign c before an error leaves the loop.
   const char* src =
     "class iso C\n"
 
@@ -1370,8 +1445,7 @@ TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionIfErrorInLoop)
         "  end\n"
         "end";
 
-  TEST_ERRORS_1(src, "can't reassign to a consumed identifier in a try"
-    " expression if there is a partial call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionAs)
@@ -1392,8 +1466,8 @@ TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionAs)
 
 TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionAsInLoop)
 {
-  // In a loop in a try, the reassignment stays rejected until #7295 is
-  // fixed.
+  // Each path through the body assigns c again or leaves the loop by an
+  // error. Code doesn't have to reassign c before an error leaves the loop.
   const char* src =
     "class iso C\n"
 
@@ -1407,8 +1481,7 @@ TEST_F(VerifyTest, ConsumeVarReassignTrySameExpressionAsInLoop)
         "  end\n"
         "end";
 
-  TEST_ERRORS_1(src, "can't reassign to a consumed identifier in a try"
-    " expression if there is a partial call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, AsFieldAssignInTry)
@@ -5575,16 +5648,18 @@ TEST_F(VerifyTest,
         "  dostuff()?\n"
         "end\n"
 
-      "fun ref do1(z: Array[U8] iso, y: C): (Array[U8] iso^, C iso^) =>\n"
-        "(consume z, consume y)\n"
+      "fun ref do1(z: Array[U8] iso, y: C): Array[U8] iso^ =>\n"
+        "consume z\n"
 
       "fun ref dostuff() ? =>\n"
         "var c = C\n"
         "c.s = do1(consume c.s, consume c)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  TEST_ERRORS_2(src,
+    "can't use a consumed local or field in an expression",
+    "Cannot consume parent object of a consumed field before the field is "
+    "reassigned.");
 }
 
 TEST_F(VerifyTest,
@@ -6330,16 +6405,18 @@ TEST_F(VerifyTest,
         "  dostuff()?\n"
         "end\n"
 
-      "fun ref do1(z: Array[U8] iso, y: C): (Array[U8] iso^, C iso^) =>\n"
-        "(consume z, consume y)\n"
+      "fun ref do1(z: Array[U8] iso, y: C): Array[U8] iso^ =>\n"
+        "consume z\n"
 
       "fun ref dostuff() ? =>\n"
         "let c = C\n"
         "c.s = do1(consume c.s, consume c)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  TEST_ERRORS_2(src,
+    "can't use a consumed local or field in an expression",
+    "Cannot consume parent object of a consumed field before the field is "
+    "reassigned.");
 }
 
 TEST_F(VerifyTest,
@@ -7090,15 +7167,17 @@ TEST_F(VerifyTest,
         "  dostuff(C)?\n"
         "end\n"
 
-      "fun ref do1(z: Array[U8] iso, y: C): (Array[U8] iso^, C iso^) =>\n"
-        "(consume z, consume y)\n"
+      "fun ref do1(z: Array[U8] iso, y: C): Array[U8] iso^ =>\n"
+        "consume z\n"
 
       "fun ref dostuff(c: C) ? =>\n"
         "c.s = do1(consume c.s, consume c)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  TEST_ERRORS_2(src,
+    "can't use a consumed local or field in an expression",
+    "Cannot consume parent object of a consumed field before the field is "
+    "reassigned.");
 }
 
 TEST_F(VerifyTest,
@@ -10887,6 +10966,28 @@ TEST_F(VerifyTest, LetFieldInWhileContinuePathPointsAtContinueAssignment)
   ASSERT_NE((void*)NULL, e->frame);
   EXPECT_EQ((size_t)5, e->frame->line);
   EXPECT_EQ((size_t)17, e->frame->pos);
+}
+
+TEST_F(VerifyTest, LoopPartReturnThroughThenLoopCompiles)
+{
+  // The loop in the then clause doesn't consume x, so it doesn't have to
+  // reassign x, though the return that runs the clause leaves x consumed.
+  const char* src =
+    "primitive Sink\n"
+    "  fun take(s: String iso) => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    var x: String iso = recover String end\n"
+    "    try\n"
+    "      while c do\n"
+    "        Sink.take(consume x)\n"
+    "        return\n"
+    "      end\n"
+    "    then\n"
+    "      while c do None end\n"
+    "    end";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, PartialConstructorEveryPathReturns)
@@ -21665,7 +21766,7 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadValueBreakWhileConsumedRejected)
+  ShortCircuitDefiniteAssignDeadValueBreakWhileConsumedCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -21684,7 +21785,7 @@ TEST_F(VerifyTest,
     "    end\n"
     "    3";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
@@ -22047,7 +22148,7 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadRepeatCondBreakConsumedRejected)
+  ShortCircuitDefiniteAssignDeadRepeatCondBreakConsumedCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -22069,11 +22170,11 @@ TEST_F(VerifyTest,
     "    end\n"
     "    3";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadValueBreakRepeatConsumedRejected)
+  ShortCircuitDefiniteAssignDeadValueBreakRepeatConsumedCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -22093,7 +22194,7 @@ TEST_F(VerifyTest,
     "    end\n"
     "    3";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
@@ -22118,9 +22219,9 @@ TEST_F(VerifyTest,
     "      1\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "identifier 'k' is consumed when the loop exits",
-    "can't use a consumed local or field in an expression");
+  // TODO(#7913): the else clause can't run, but the walk of a clause that
+  // can't run still checks its reads.
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
 TEST_F(VerifyTest,
@@ -22290,10 +22391,8 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadRepeatElseValueBreakConsumedRejected)
+  ShortCircuitDefiniteAssignDeadRepeatElseValueBreakConsumedCompiles)
 {
-  // TODO(#7913): both breaks are in a repeat else clause that can't run; the
-  // loop-exit consume check still counts exits from clauses that can't run.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -22315,7 +22414,7 @@ TEST_F(VerifyTest,
     "    end\n"
     "    3";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
@@ -22525,7 +22624,7 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadRepeatContinueConsumedRejected)
+  ShortCircuitDefiniteAssignDeadRepeatContinueConsumedCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -22547,11 +22646,11 @@ TEST_F(VerifyTest,
     "      U8(1)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadRepeatBreakNoValueConsumedRejected)
+  ShortCircuitDefiniteAssignDeadRepeatBreakNoValueConsumedCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -22573,7 +22672,7 @@ TEST_F(VerifyTest,
     "      U8(1)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
@@ -22689,7 +22788,7 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadWhileContinueConsumedRejected)
+  ShortCircuitDefiniteAssignDeadWhileContinueConsumedCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -22710,11 +22809,11 @@ TEST_F(VerifyTest,
     "      U8(1)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadWhileBreakNoValueConsumedRejected)
+  ShortCircuitDefiniteAssignDeadWhileBreakNoValueConsumedCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -22735,11 +22834,11 @@ TEST_F(VerifyTest,
     "      U8(1)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadWhileBodyJumpConsumesCondVarRejected)
+  ShortCircuitDefiniteAssignDeadWhileBodyJumpConsumesCondVarCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -22758,11 +22857,11 @@ TEST_F(VerifyTest,
     "      U8(2)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadWhileBodyJumpConsumesRestoredOuterRejected)
+  ShortCircuitDefiniteAssignDeadWhileBodyJumpConsumesRestoredOuterCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -22783,11 +22882,11 @@ TEST_F(VerifyTest,
     "      U8(2)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadRepeatCondNormalExitConsumedRejected)
+  ShortCircuitDefiniteAssignDeadRepeatCondNormalExitConsumedCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -22804,11 +22903,11 @@ TEST_F(VerifyTest,
     "      true\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignUnreachedRepeatCondAbsorbedBreakConsumedRejected)
+  ShortCircuitDefiniteAssignUnreachedRepeatCondAbsorbedBreakConsumedCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -22828,11 +22927,11 @@ TEST_F(VerifyTest,
     "      true\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignUnreachedRepeatCondAbsorbedContinueConsumedRejected)
+  ShortCircuitDefiniteAssignUnreachedRepeatCondAbsorbedContinueConsumedCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -22852,11 +22951,11 @@ TEST_F(VerifyTest,
     "      true\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignUnreachedRepeatCondAbsorbedBreakNoValRejected)
+  ShortCircuitDefiniteAssignUnreachedRepeatCondAbsorbedBreakNoValCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -22876,7 +22975,7 @@ TEST_F(VerifyTest,
     "      true\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
@@ -22931,11 +23030,8 @@ TEST_F(VerifyTest,
 }
 
 
-TEST_F(VerifyTest, ShortCircuitDefiniteAssignDeadWhileCondJumpsConsumeRejected)
+TEST_F(VerifyTest, ShortCircuitDefiniteAssignDeadWhileCondJumpsConsumeCompiles)
 {
-  // TODO(#7913): the only consume is in a repeat else clause that can't run, so
-  // the language design allows this program; the loop-exit consume check still
-  // counts exits from clauses that can't run.
   const char* bad_src =
     "class iso K\n"
     "primitive Sink\n"
@@ -22956,7 +23052,7 @@ TEST_F(VerifyTest, ShortCircuitDefiniteAssignDeadWhileCondJumpsConsumeRejected)
     "      U8(2)\n"
     "    end";
 
-  TEST_ERRORS_1(bad_src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(bad_src);
 }
 
 TEST_F(VerifyTest,
@@ -23166,7 +23262,7 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignRepeatReachedCondDeadJumpConsumedRejected)
+  ShortCircuitDefiniteAssignRepeatReachedCondDeadJumpConsumedCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -23189,7 +23285,7 @@ TEST_F(VerifyTest,
     "      k = K\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
@@ -23408,7 +23504,7 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadRepeatCondNormalConsumesBodyRestoredRejected)
+  ShortCircuitDefiniteAssignDeadRepeatCondNormalConsumesBodyRestoredCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -23427,11 +23523,11 @@ TEST_F(VerifyTest,
     "      true\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadRepeatCondAbsorbedBreakConsumesRestoredRejected)
+  ShortCircuitDefiniteAssignDeadRepeatCondAbsorbedBreakConsumesRestoredCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -23453,11 +23549,11 @@ TEST_F(VerifyTest,
     "      true\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadRepeatReachedCondJumpConsumesRestoredRejected)
+  ShortCircuitDefiniteAssignDeadRepeatReachedCondJumpConsumesRestoredCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -23485,11 +23581,11 @@ TEST_F(VerifyTest,
     "    k = K\n"
     "    r";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignUnreachedRepeatCondAbsorbedBreakPreLoopRejected)
+  ShortCircuitDefiniteAssignUnreachedRepeatCondAbsorbedBreakPreLoopCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -23508,11 +23604,11 @@ TEST_F(VerifyTest,
     "      true\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeadRepeatReachedCondNormalConsumesRestoredRejected)
+  ShortCircuitDefiniteAssignDeadRepeatReachedCondNormalConsumesRestoredCompiles)
 {
   const char* src =
     "class iso K\n"
@@ -23536,7 +23632,7 @@ TEST_F(VerifyTest,
     "    k = K\n"
     "    None";
 
-  TEST_ERRORS_1(src, "identifier 'k' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ShortCircuitDefiniteAssignMatchGuardOrAssignInBodyRejected)
@@ -25167,12 +25263,9 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserOfOtherField)
     " the same expression");
 }
 
-TEST_F(VerifyTest, ConsumeFieldInForIteratorRejectedByLoopCheck)
+TEST_F(VerifyTest, ConsumeFieldInForIteratorCompiles)
 {
-  // TODO(#7946): the `try` that the `for` loop runs makes the loop check
-  // report the paired consume. This should compile once #7946 is fixed. Then
-  // add tests that reject a `next()` or `has_next()` that reads the consumed
-  // field through an alias.
+  // The paired consume of s doesn't reach any exit of the loop's parts.
   const char* src =
     "class Iter\n"
     "  fun has_next(): Bool => false\n"
@@ -25188,15 +25281,12 @@ TEST_F(VerifyTest, ConsumeFieldInForIteratorRejectedByLoopCheck)
     "    s = (for x in MkI(consume s) do None end\n"
     "      recover iso String end)";
 
-  TEST_ERRORS_2(src,
-    "identifier 's' is consumed when the loop exits",
-    "identifier 's' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeLocalInForIteratorReassigned)
 {
-  // A local consume stays a plain consume. If it paired with the enclosing
-  // assignment, the loop check would reject it (#7946).
+  // The loop doesn't consume x, so it doesn't have to reassign x.
   const char* src =
     "class Iter\n"
     "  fun has_next(): Bool => false\n"
@@ -25217,9 +25307,7 @@ TEST_F(VerifyTest, ConsumeLocalInForIteratorReassigned)
 
 TEST_F(VerifyTest, ConsumeLocalInWithInitialiserThenLoopReassigned)
 {
-  // The `for` loop is what distinguishes the two behaviours: if the local
-  // consume paired with the enclosing assignment, the loop check would reject
-  // it (#7946).
+  // The `for` loop doesn't consume x, so it doesn't have to reassign x.
   const char* src =
     "class Res\n"
     "  fun dispose() => None\n"
@@ -25412,8 +25500,10 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenBreakInBody)
 
 TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenForLoopInBody)
 {
-  // TODO(#7946): the `try` that the `for` loop runs makes the loop check
-  // report the paired consume. This should compile once #7946 is fixed.
+  // The `for` loop's desugaring calls `has_next()` and `next()` on an
+  // interface while s is consumed (the test builtin's `values()` returns an
+  // `Iterator`). TODO(#8009): decide whether the language design allows the
+  // call.
   const char* src =
     "class Res\n"
     "  fun dispose() => None\n"
@@ -25429,14 +25519,14 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenForLoopInBody)
     "    end\n"
     "    recover iso String end)";
 
-  TEST_ERRORS_2(src,
-    "identifier 's' is consumed when the loop exits",
-    "identifier 's' is consumed when the loop exits");
+  TEST_ERRORS_1(src,
+    "Cannot call functions on traits or interfaces after field consume or in "
+    "any function called.");
 }
 
-TEST_F(VerifyTest, ConsumeFieldInMultiIteratorForRejectedByLoopCheck)
+TEST_F(VerifyTest, ConsumeFieldInMultiIteratorForCompiles)
 {
-  // TODO(#7946): see ConsumeFieldInForIteratorRejectedByLoopCheck.
+  // The paired consume of s doesn't reach any exit of the loop's parts.
   const char* src =
     "class Iter\n"
     "  fun has_next(): Bool => false\n"
@@ -25453,9 +25543,7 @@ TEST_F(VerifyTest, ConsumeFieldInMultiIteratorForRejectedByLoopCheck)
     "    end\n"
     "    recover iso String end)";
 
-  TEST_ERRORS_2(src,
-    "identifier 's' is consumed when the loop exits",
-    "identifier 's' is consumed when the loop exits");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, PartialWithInitialiserInTryAfterFieldConsume)
@@ -28783,4 +28871,2548 @@ TEST_F(VerifyTest,
     "    r + x";
 
   TEST_COMPILE(src);
+}
+
+// The language design's loop rule: a loop part (a condition or a body) that
+// consumes a variable declared outside the part must reassign it before the
+// part ends and before a break or continue leaves the part.
+
+static const char* loop_part_header =
+  "class iso K\n"
+  "primitive Sink\n"
+  "  fun apply(k: K iso) => None\n"
+  "  fun ok(k: K iso): Bool => true\n"
+  "primitive P\n"
+  "  fun f() ? => error\n"
+  "class C\n";
+
+static const char* loop_exit_msg =
+  "identifier 'k' is consumed when the loop exits";
+
+TEST_F(VerifyTest, LoopPartBodyEndConsumeRejected)
+{
+  // The body consumes k again after reassigning it, so k is consumed when the
+  // body ends.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    while c do\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 11, 5, "'k' is consumed here", 13, 12);
+}
+
+TEST_F(VerifyTest, LoopPartBodyEndReassignCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    while c do\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "      k = K\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartConsumeBeforeLoopUntouchedInsideCompiles)
+{
+  // A consume before the loop isn't in a loop part, so the loop doesn't have
+  // to reassign k before the continue leaves the inner condition.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    while c do\n"
+    "      repeat None until (if d then continue end; true) end\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartBreakConsumeRejected)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      Sink(consume k)\n"
+    "      if d then break end\n"
+    "      k = K\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 12, 17, "'k' is consumed here", 11, 12);
+}
+
+TEST_F(VerifyTest, LoopPartBreakReassignCompiles)
+{
+  // #8024: the jump's own branch reassigns k.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      Sink(consume k)\n"
+    "      if d then\n"
+    "        k = K\n"
+    "        break\n"
+    "      end\n"
+    "      k = K\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartContinueConsumeRejected)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      Sink(consume k)\n"
+    "      if d then continue end\n"
+    "      k = K\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 12, 17, "'k' is consumed here", 11, 12);
+}
+
+TEST_F(VerifyTest, LoopPartContinueReassignCompiles)
+{
+  // #8024: the jump's own branch reassigns k.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      Sink(consume k)\n"
+    "      if d then\n"
+    "        k = K\n"
+    "        continue\n"
+    "      end\n"
+    "      k = K\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartConditionConsumeRejected)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var k: K iso = K\n"
+    "    while Sink.ok(consume k) do\n"
+    "      k = K\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 10, 5, "'k' is consumed here", 10, 19);
+}
+
+TEST_F(VerifyTest, LoopPartConditionReassignCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var k: K iso = K\n"
+    "    while (let b = Sink.ok(consume k); k = K; b) do\n"
+    "      None\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartConditionBreakConsumeRejected)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while (Sink(consume k); if d then break end; k = K; d) do\n"
+    "      None\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 10, 39, "'k' is consumed here", 10, 17);
+}
+
+TEST_F(VerifyTest, LoopPartRepeatBodyEndConsumeRejected)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      Sink(consume k)\n"
+    "    until c end\n"
+    "    k = K";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 10, 5, "'k' is consumed here", 11, 12);
+}
+
+TEST_F(VerifyTest, LoopPartRepeatConditionConsumeRejected)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      k = K\n"
+    "    until Sink.ok(consume k) end\n"
+    "    k = K";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 10, 5, "'k' is consumed here", 12, 19);
+}
+
+TEST_F(VerifyTest, LoopPartRepeatReassignCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      Sink(consume k)\n"
+    "      k = K\n"
+    "    until (let b = Sink.ok(consume k); k = K; b) end\n"
+    "    Sink(consume k)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartConsumeOnOneBranchRejected)
+{
+  // A consume before the loop reaches the body's end too, but the branch's
+  // consume is in the body, so the body must reassign k.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    while c do\n"
+    "      if d then\n"
+    "        k = K\n"
+    "        Sink(consume k)\n"
+    "      end\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 11, 5, "'k' is consumed here", 14, 14);
+}
+
+TEST_F(VerifyTest, LoopPartBreakLeavesBodyAfterReassignRejected)
+{
+  // From #8009's corpus (LB04): the body reassigns k and consumes it again
+  // before the break. The valueless break runs the else clause, which
+  // reassigns k for the code after the loop.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    while c do\n"
+    "      k = K\n"
+    "      if d then Sink(consume k); break end\n"
+    "    else\n"
+    "      k = K\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 13, 34, "'k' is consumed here", 13, 22);
+}
+
+TEST_F(VerifyTest, LoopPartInnerLoopConsumeRejected)
+{
+  // The inner body consumes k, and only the outer body reassigns it.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      while d do\n"
+    "        Sink(consume k)\n"
+    "      end\n"
+    "      k = K\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 11, 7, "'k' is consumed here", 12, 14);
+}
+
+TEST_F(VerifyTest, LoopPartBodyConsumesConditionLocalRejected)
+{
+  // An unparenthesized condition's local is outside the body.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    while var k: K iso = K; c do\n"
+    "      Sink(consume k)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 9, 5, "'k' is consumed here", 10, 12);
+}
+
+TEST_F(VerifyTest, LoopPartConditionConsumesConditionLocalCompiles)
+{
+  // An unparenthesized condition's local belongs to the loop, so the
+  // condition doesn't have to reassign it, and the body, which doesn't
+  // consume it, doesn't either.
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    while let k: K iso = K; Sink.ok(consume k) do\n"
+    "      None\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartErrorExitCompiles)
+{
+  // Code doesn't have to reassign k before an error leaves the loop.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      while c do\n"
+    "        Sink(consume k)\n"
+    "        error\n"
+    "      end\n"
+    "    else\n"
+    "      k = K\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartErrorExitThenLaterLoopCompiles)
+{
+  // The consume is in the first loop, which an error leaves, not in the second
+  // loop's body.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      while c do\n"
+    "        Sink(consume k)\n"
+    "        error\n"
+    "      end\n"
+    "    end\n"
+    "    while c do\n"
+    "      None\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartThisConsumeRejected)
+{
+  const char* src =
+    "primitive Sink\n"
+    "  fun apply(c: C iso) => None\n"
+    "class C\n"
+    "  fun iso f(c: Bool) =>\n"
+    "    while c do\n"
+    "      Sink(consume this)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'this' is consumed when the loop exits");
+  check_error_info(0, 5, 5, "'this' is consumed here", 6, 12);
+}
+
+TEST_F(VerifyTest, BreakThroughThenReportsTheBreakThatLeavesConsume)
+{
+  // Two breaks run the same then clause. Only the second leaves k consumed,
+  // so the error is at the second break, not at the first or at the try.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      try\n"
+    "        if d then break end\n"
+    "        Sink(consume k)\n"
+    "        if d then break end\n"
+    "        k = K\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 14, 19, "'k' is consumed here", 13, 14);
+}
+
+TEST_F(VerifyTest, BreakThroughThenReportsTheBreakThatLeavesConsumeOfThis)
+{
+  // As BreakThroughThenReportsTheBreakThatLeavesConsume, for `this`, which
+  // can't be assigned again, so the body's end also reports it.
+  const char* src =
+    "primitive Sink\n"
+    "  fun apply(c: C iso) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "class C\n"
+    "  fun iso g(c: Bool, d: Bool) =>\n"
+    "    while c do\n"
+    "      try\n"
+    "        if d then break end\n"
+    "        Sink(consume this)\n"
+    "        if d then break end\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_2(src, "identifier 'this' is consumed when the loop exits",
+    "identifier 'this' is consumed when the loop exits");
+  check_error_info(0, 11, 19, "'this' is consumed here", 10, 14);
+  check_error_info(1, 7, 5, "'this' is consumed here", 10, 14);
+}
+
+TEST_F(VerifyTest, BreakThroughThenAfterInnerLoopAndOwnConsumeReportsOwn)
+{
+  // Both breaks leave k consumed in the outer body. The first break's consume
+  // is the inner loop's, which the inner loop's end reported. The second
+  // break's consume is its own, so the second break reports it, although it
+  // runs the then clause from a state that differs from the first break's
+  // only in whether the consume is reported.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool, e: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      try\n"
+    "        if d then\n"
+    "          while c do Sink(consume k) end\n"
+    "          break\n"
+    "        end\n"
+    "        if e then\n"
+    "          Sink(consume k)\n"
+    "          break\n"
+    "        end\n"
+    "      then\n"
+    "        Sink.ok(K)\n"
+    "      end\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_2(src.c_str(), loop_exit_msg, loop_exit_msg);
+  check_error_info(0, 13, 11, "'k' is consumed here", 13, 27);
+  check_error_info(1, 18, 11, "'k' is consumed here", 17, 16);
+}
+
+TEST_F(VerifyTest, BreakThroughConsumingThenReportsAtBreak)
+{
+  // The then clause that the break runs consumes k.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      try\n"
+    "        if d then break end\n"
+    "        P.f()?\n"
+    "      then\n"
+    "        Sink(consume k)\n"
+    "      end\n"
+    "      k = K\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 12, 19, "'k' is consumed here", 15, 14);
+}
+
+TEST_F(VerifyTest, BreakThroughReassigningThenCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      try\n"
+    "        Sink(consume k)\n"
+    "        if d then break end\n"
+    "      then\n"
+    "        k = K\n"
+    "      end\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopExitInThenClauseReportedOnce)
+{
+  // #8033: the walker walks the then clause once for each distinct exit state.
+  // The loop in it is reported once.
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: Box iso) => None\n"
+    "primitive Q\n"
+    "  fun apply(): U32 ? => error\n"
+    "class C\n"
+    "  var g: U32\n"
+    "  new create(d: Bool, x: Box iso) =>\n"
+    "    var y: Box iso = consume x\n"
+    "    try\n"
+    "      if d then return end\n"
+    "      g = 1\n"
+    "      Q()?\n"
+    "    then\n"
+    "      while d do\n"
+    "        Sink.take(consume y)\n"
+    "      end\n"
+    "      g = 2\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'y' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ConsumedThisInThenClauseReportedOnce)
+{
+  // #8033: the walker walks the then clause once for each distinct exit state.
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: C iso) => None\n"
+    "  fun take2(b: Box iso) => None\n"
+    "primitive Q\n"
+    "  fun apply(): U32 ? => error\n"
+    "class C\n"
+    "  fun iso f(d: Bool, z: Box iso) =>\n"
+    "    var w: Box iso = consume z\n"
+    "    try\n"
+    "      if d then Sink.take2(consume w); return end\n"
+    "      Q()?\n"
+    "    then\n"
+    "      Sink.take(consume this)\n"
+    "      Sink.take(consume this)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed 'this' in an expression");
+  check_error_info(0, 15, 25, "'this' is consumed here", 14, 17);
+}
+
+TEST_F(VerifyTest, ThisLoopExitInThenClauseReportedOnce)
+{
+  // #8033: the walker walks the then clause once for each distinct exit state.
+  const char* src =
+    "class Box\n"
+    "primitive Sink\n"
+    "  fun take(b: C iso) => None\n"
+    "  fun take2(b: Box iso) => None\n"
+    "primitive Q\n"
+    "  fun apply(): U32 ? => error\n"
+    "class C\n"
+    "  fun iso f(d: Bool, z: Box iso) =>\n"
+    "    var w: Box iso = consume z\n"
+    "    try\n"
+    "      if d then Sink.take2(consume w); return end\n"
+    "      Q()?\n"
+    "    then\n"
+    "      while d do Sink.take(consume this) end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'this' is consumed when the loop exits");
+}
+
+TEST_F(VerifyTest, ConsumedReadNamesConsume)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    if c then Sink(consume k) end\n"
+    "    Sink(consume k)";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+  check_error_info(0, 11, 18, "'k' is consumed here", 10, 20);
+}
+
+TEST_F(VerifyTest, ConsumedReadNamesAutomaticConsume)
+{
+  // The body's k is in a return position, so the read consumes it.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(): K iso^ =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      P.f()?\n"
+    "      k\n"
+    "    else\n"
+    "      K\n"
+    "    then\n"
+    "      let t: K tag = k\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+  check_error_info(0, 16, 22,
+    "'k' is consumed automatically here because it is returned", 12, 7);
+}
+
+TEST_F(VerifyTest, LoopReuseNamesBodyConsume)
+{
+  // The body leaves k as the state before the loop does, so the condition's
+  // walk from the body's end reuses its first walk. The consume that the read
+  // names is the body's, as a new walk would give.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    while c do\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end\n"
+    "    let t: K tag = k";
+
+  TEST_ERRORS_2(src.c_str(), loop_exit_msg,
+    "can't use a consumed local or field in an expression");
+  check_error_info(1, 15, 20, "'k' is consumed here", 13, 12);
+}
+
+// Programs from #7946, #7787 and #7295, each with, where one exists, a
+// rejected partner that differs in one construct.
+
+TEST_F(VerifyTest, Issue7946ConsumeInAssignmentAroundLoopCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    k = (Sink(consume k); while c do try P.f()? end end; K)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, Issue7946ConsumeInAssignmentAroundForCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var k: K iso = K\n"
+    "    k = (Sink(consume k); for i in Iter do None end; K)\n"
+    "class Iter\n"
+    "  fun has_next(): Bool => false\n"
+    "  fun ref next(): U8 ? => error";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, Issue7946FieldConsumeInAssignmentAroundLoopCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(h: H, c: Bool) =>\n"
+    "    h.k = (Sink(consume h.k); while c do try P.f()? end end; K)\n"
+    "class H\n"
+    "  var k: K iso = K";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, Issue7946BreakInInnerRepeatConditionCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    while c do repeat None until (if d then break end; true) end end\n"
+    "    k = K";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, Issue7946BreakInInnerRepeatBodyCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    while c do repeat if d then break end until d end end\n"
+    "    k = K";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, Issue7946ReassignInTryInLoopCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      try k = (Sink(consume k); try P.f()? end; K); P.f()? end\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, Issue7946ContinueLeavesAssignmentConsumedRejected)
+{
+  // The unsound program from #7946: the continue leaves the body with k
+  // consumed when d is false.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      k = (Sink(consume k)\n"
+    "        try error else if d then k = K end end\n"
+    "        if d then continue end\n"
+    "        K)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 13, 19, "'k' is consumed here", 11, 17);
+}
+
+TEST_F(VerifyTest, Issue7787ConsumeInIfConditionCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var k: K iso = K\n"
+    "    if Sink.ok(consume k) then\n"
+    "      k = K\n"
+    "    else\n"
+    "      k = K\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, Issue7787ConsumeInIfConditionOneBranchRejected)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var k: K iso = K\n"
+    "    if Sink.ok(consume k) then\n"
+    "      k = K\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, Issue7787ConsumeInElseifConditionCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    if c then\n"
+    "      None\n"
+    "    elseif Sink.ok(consume k) then\n"
+    "      k = K\n"
+    "    else\n"
+    "      k = K\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, Issue7787ConsumeInMatchOperandCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var k: K iso = K\n"
+    "    match Sink.ok(consume k)\n"
+    "    | true => k = K\n"
+    "    else\n"
+    "      k = K\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, Issue7787ConsumeInIfConditionInTryCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      if Sink.ok(consume k) then P.f()?; k = K else k = K end\n"
+    "    else\n"
+    "      k = K\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, Issue7787ConsumeInIfConditionInLoopCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      if Sink.ok(consume k) then k = K else k = K end\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, Issue7295ReassignInTryInLoopCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  var keep: (K | None) = None\n"
+    "  fun ref f(d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while d do\n"
+    "      try\n"
+    "        keep = consume k\n"
+    "        P.f()?\n"
+    "        k = K\n"
+    "      else\n"
+    "        k = K\n"
+    "      end\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, Issue7295LoopInTryCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  var keep: (K | None) = None\n"
+    "  fun ref f(d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    try\n"
+    "      while d do\n"
+    "        keep = consume k\n"
+    "        k = K\n"
+    "      end\n"
+    "      P.f()?\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, Issue7295ElseLeavesConsumedRejected)
+{
+  // The else clause doesn't reassign k, so a path can end the body with k
+  // consumed, which the loop rule rejects.
+  std::string src = std::string(loop_part_header) +
+    "  var keep: (K | None) = None\n"
+    "  fun ref f(d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while d do\n"
+    "      try\n"
+    "        keep = consume k\n"
+    "        P.f()?\n"
+    "        k = K\n"
+    "      else\n"
+    "        None\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+}
+
+TEST_F(VerifyTest, ConsumeBeforeIfWithExhaustiveJumpingMatchCompiles)
+{
+  // Every case of the match returns, so no path leaves the if with s
+  // consumed.
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "class iso K\n"
+    "class C\n"
+    "  fun f(v: (A | B), c: Bool): K iso^ =>\n"
+    "    var s: K iso = K\n"
+    "    if c then\n"
+    "      let t = consume s\n"
+    "      match v\n"
+    "      | A => return consume t\n"
+    "      | B => return K\n"
+    "      end\n"
+    "    end\n"
+    "    consume s";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeBeforeIfWithNonExhaustiveMatchRejected)
+{
+  const char* src =
+    "primitive A\n"
+    "primitive B\n"
+    "class iso K\n"
+    "class C\n"
+    "  fun f(v: (A | B), c: Bool): K iso^ =>\n"
+    "    var s: K iso = K\n"
+    "    if c then\n"
+    "      let t = consume s\n"
+    "      match v\n"
+    "      | A => return consume t\n"
+    "      end\n"
+    "    end\n"
+    "    consume s";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConstructorShorthandOnConsumedUntypedLocalRejected)
+{
+  // An untyped local has no written type for the constructor shorthand, so
+  // `s.create()` reads s.
+  const char* src =
+    "class Item\n"
+    "  new iso create() => None\n"
+    "primitive Sink\n"
+    "  fun take(i: Item iso) => None\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    var s = Item\n"
+    "    Sink.take(consume s)\n"
+    "    s = s.create()";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConstructorShorthandOnConsumedTypedLocalCompiles)
+{
+  const char* src =
+    "class Item\n"
+    "  new iso create() => None\n"
+    "primitive Sink\n"
+    "  fun take(i: Item iso) => None\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    var s: Item iso = Item\n"
+    "    Sink.take(consume s)\n"
+    "    s = s.create()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LoopPartAutomaticConsumeRejected)
+{
+  // The body is in a return position, so the read of k consumes it.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool): K iso^ =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      k\n"
+    "    else\n"
+    "      K\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 10, 5,
+    "'k' is consumed automatically here because it is returned", 11, 7);
+}
+
+TEST_F(VerifyTest, LoopPartNestedConsumeReportedOnce)
+{
+  // The inner body's end reports k. The outer body ends with the same
+  // consume, which isn't reported again.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      while c do\n"
+    "        Sink(consume k)\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 11, 7, "'k' is consumed here", 12, 14);
+}
+
+// `depth` nested while loops around `inner`, in a method that declares k
+// outside them. Each loop is on its own line.
+static std::string nested_while_src(int depth, const char* inner)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n";
+
+  for(int i = 0; i < depth; i++)
+    src += "    while c do\n";
+
+  src += inner;
+
+  for(int i = 0; i < depth; i++)
+    src += "    end\n";
+
+  return src;
+}
+
+TEST_F(VerifyTest, LoopPartDeeplyNestedConsumeReportedOnce)
+{
+  const int depth = 12;
+  std::string src = nested_while_src(depth, "    Sink(consume k)\n");
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 9 + depth, 5, "'k' is consumed here", 10 + depth, 10);
+}
+
+TEST_F(VerifyTest, LoopPartInnermostConsumesEachOuterBodyLocalRejected)
+{
+  // Each loop's body declares a local, and the innermost body consumes every
+  // local without a reassign. The innermost loop reports each local declared
+  // outside it. The first walk of every enclosing loop fails, so the loop
+  // walks its body again quietly, and a loop inside that quiet walk doesn't
+  // walk its own body again. Without that, the time doubles with each level,
+  // so this depth would not finish.
+  const int depth = 32;
+  std::string src =
+    "primitive Sink\n"
+    "  fun apply(s: String iso) => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    var v0: String iso = recover String end\n";
+
+  for(int i = 1; i <= depth; i++)
+  {
+    src += "    while c do\n";
+    src += "    var v" + std::to_string(i) +
+      ": String iso = recover String end\n";
+  }
+
+  for(int i = 0; i <= depth; i++)
+    src += "    if c then Sink(consume v" + std::to_string(i) + ") end\n";
+
+  for(int i = 0; i < depth; i++)
+    src += "    end\n";
+
+  DO(test_error(src.c_str(), "verify"));
+  ASSERT_EQ((size_t)depth, errors_get_count(opt.check.errors));
+  std::vector<bool> seen(depth, false);
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    EXPECT_EQ((size_t)(4 + (2 * depth)), e->line);
+    EXPECT_EQ((size_t)5, e->pos);
+    int k = -1;
+
+    for(int i = 0; i < depth; i++)
+    {
+      std::string msg = "identifier 'v" + std::to_string(i) +
+        "' is consumed when the loop exits";
+
+      if(msg == e->msg)
+        k = i;
+    }
+
+    ASSERT_NE(-1, k);
+    EXPECT_FALSE(seen[k]);
+    seen[k] = true;
+    ASSERT_NE((void*)NULL, e->frame);
+    EXPECT_STREQ(("'v" + std::to_string(k) + "' is consumed here").c_str(),
+      e->frame->msg);
+    EXPECT_EQ((size_t)(6 + (2 * depth) + k), e->frame->line);
+    EXPECT_EQ((size_t)20, e->frame->pos);
+  }
+}
+
+TEST_F(VerifyTest, LoopInWhileConditionCarriesConsumeToReadAfterLoop)
+{
+  // The inner loop's continue leaves k consumed, and its next iteration ends
+  // the loop with k still consumed, so k is consumed after the outer loop
+  // when its body ends and the condition is false. The outer loop's first
+  // walk fails, so the walks of its condition from the back edge are quiet,
+  // but they still walk the inner loop's body a second time.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while\n"
+    "      k = K\n"
+    "      while c do\n"
+    "        if c then Sink(consume k); continue end\n"
+    "        None\n"
+    "      else\n"
+    "        k = K\n"
+    "      end\n"
+    "      c\n"
+    "    do\n"
+    "      None\n"
+    "    else\n"
+    "      k = K\n"
+    "    end\n"
+    "    Sink(consume k)";
+
+  TEST_ERRORS_2(src.c_str(), loop_exit_msg,
+    "can't use a consumed local or field in an expression");
+  check_error_info(0, 13, 36, "'k' is consumed here", 13, 24);
+  check_error_info(1, 24, 18, "'k' is consumed here", 13, 24);
+}
+
+TEST_F(VerifyTest, LoopPartConsumeAtDepth64Rejected)
+{
+  // sc_depth_bit clamps loop depths past 63 to bit 63, so the consume can be
+  // reported more than once. Without the clamp, the shift at depth 64 is
+  // undefined and the bit checks assert.
+  const int depth = 64;
+  std::string src = nested_while_src(depth, "    Sink(consume k)\n");
+
+  DO(test_error(src.c_str(), "verify"));
+  DO(check_every_error(loop_exit_msg));
+  check_error_info(0, 9 + depth, 5, "'k' is consumed here", 10 + depth, 10);
+}
+
+TEST_F(VerifyTest, LoopPartConsumeAndReassignAtDepth70Compiles)
+{
+  // The compiler neither asserts nor reports a consume past depth 63 that the
+  // body reassigns.
+  const int depth = 70;
+  std::string src = nested_while_src(depth,
+    "    Sink(consume k)\n"
+    "    k = K\n");
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartNestedBreakConsumeReportedOnce)
+{
+  // The inner break reports k. The outer body ends with the same consume,
+  // which isn't reported again.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      while c do\n"
+    "        Sink(consume k)\n"
+    "        break\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 13, 9, "'k' is consumed here", 12, 14);
+}
+
+TEST_F(VerifyTest, LoopPartBreakAndBodyEndBothReported)
+{
+  // The break and the body's end leave the same part, so each exit reports
+  // the consume.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      Sink(consume k)\n"
+    "      if d then break end\n"
+    "    end";
+
+  TEST_ERRORS_2(src.c_str(), loop_exit_msg, loop_exit_msg);
+  check_error_info(0, 12, 17, "'k' is consumed here", 11, 12);
+  check_error_info(1, 10, 5, "'k' is consumed here", 11, 12);
+}
+
+TEST_F(VerifyTest, LoopPartOuterConsumeAfterInnerLoopReported)
+{
+  // The outer body consumes k again after the inner loop, so its end reports
+  // its own consume.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      while c do\n"
+    "        Sink(consume k)\n"
+    "      end\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end";
+
+  TEST_ERRORS_2(src.c_str(), loop_exit_msg, loop_exit_msg);
+  check_error_info(0, 11, 7, "'k' is consumed here", 12, 14);
+  check_error_info(1, 10, 5, "'k' is consumed here", 15, 12);
+}
+
+TEST_F(VerifyTest, LoopPartBreakAfterInnerLoopConsumeReportedOnce)
+{
+  // The inner loop's end reports k. The outer loop's break and the outer
+  // body's end carry only that consume, so they don't report it again.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      while c do Sink(consume k) end\n"
+    "      if d then break end\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 11, 7, "'k' is consumed here", 11, 23);
+}
+
+TEST_F(VerifyTest, LoopPartContinueAfterInnerLoopConsumeReportedOnce)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      while c do Sink(consume k) end\n"
+    "      if d then continue end\n"
+    "      k = K\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 11, 7, "'k' is consumed here", 11, 23);
+}
+
+TEST_F(VerifyTest, LoopPartBreakAfterTwoInnerLoopsConsumeReportedOnce)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      while c do\n"
+    "        while c do Sink(consume k) end\n"
+    "        if d then break end\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 12, 9, "'k' is consumed here", 12, 25);
+}
+
+TEST_F(VerifyTest, LoopPartInnerBreakAndOuterConsumeBothReported)
+{
+  // One branch consumes k in an inner loop whose break reports it. The other
+  // branch consumes k in the outer body, so the outer body's end reports that
+  // consume.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      if d then\n"
+    "        while c do\n"
+    "          Sink(consume k)\n"
+    "          break\n"
+    "        end\n"
+    "      else\n"
+    "        Sink(consume k)\n"
+    "      end\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_2(src.c_str(), loop_exit_msg, loop_exit_msg);
+  check_error_info(0, 14, 11, "'k' is consumed here", 13, 16);
+  check_error_info(1, 10, 5, "'k' is consumed here", 17, 14);
+}
+
+TEST_F(VerifyTest, LoopPartInnerBreakReassignsAndOuterConsumeReported)
+{
+  // As LoopPartInnerBreakAndOuterConsumeBothReported, with the inner loop
+  // fixed: the outer body's end still reports the other branch's consume.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      if d then\n"
+    "        while c do\n"
+    "          Sink(consume k)\n"
+    "          k = K\n"
+    "          break\n"
+    "        end\n"
+    "      else\n"
+    "        Sink(consume k)\n"
+    "      end\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 10, 5, "'k' is consumed here", 18, 14);
+}
+
+TEST_F(VerifyTest, LoopPartInnerLoopEndAndOuterConsumeOnOtherPathReported)
+{
+  // On one path the outer body consumes k before the inner loop, and the
+  // inner body doesn't reassign it. On the other path the inner body
+  // consumes k. The inner loop's end reports the inner consume; the outer
+  // body's end reports the outer one. The outer report's Info line can name
+  // either consume, so only its position is checked.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      Sink(consume k)\n"
+    "      while c do\n"
+    "        if d then\n"
+    "          k = K\n"
+    "          Sink(consume k)\n"
+    "        end\n"
+    "      end\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_2(src.c_str(), loop_exit_msg, loop_exit_msg);
+  check_error_info(0, 12, 7, "'k' is consumed here", 15, 16);
+  check_error_at(1, 10, 5);
+}
+
+TEST_F(VerifyTest, LoopPartInnerErrorExitConsumeReportedAtOuterEnd)
+{
+  // The inner loop's end reports its consume. An error also takes the
+  // consume out of the inner loop, to the try in the outer body, which
+  // doesn't check the loop rule. So the outer body's end reports it too.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      try\n"
+    "        while c do\n"
+    "          Sink(consume k)\n"
+    "          if d then error end\n"
+    "        end\n"
+    "      end\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_2(src.c_str(), loop_exit_msg, loop_exit_msg);
+  check_error_info(0, 12, 9, "'k' is consumed here", 13, 16);
+  check_error_info(1, 10, 5, "'k' is consumed here", 13, 16);
+}
+
+TEST_F(VerifyTest, LoopPartConditionAndBodyEndsBothReported)
+{
+  // The condition and the body each consume k, and each end reports its own
+  // consume at the while.
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var k: K iso = K\n"
+    "    while Sink.ok(consume k) do\n"
+    "      k = K\n"
+    "      Sink(consume k)\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_2(src.c_str(), loop_exit_msg, loop_exit_msg);
+  check_error_info(0, 10, 5, "'k' is consumed here", 10, 19);
+  check_error_info(1, 10, 5, "'k' is consumed here", 12, 12);
+}
+
+TEST_F(VerifyTest, LoopPartConditionReassignsAndBodyEndReported)
+{
+  // The condition reassigns k after consuming it, so only the body's end
+  // reports k.
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var k: K iso = K\n"
+    "    while\n"
+    "      Sink(consume k)\n"
+    "      k = K\n"
+    "      true\n"
+    "    do\n"
+    "      Sink(consume k)\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 10, 5, "'k' is consumed here", 15, 12);
+}
+
+TEST_F(VerifyTest, LoopPartRepeatConditionAndBodyEndsBothReported)
+{
+  // As LoopPartConditionAndBodyEndsBothReported, for a repeat.
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      Sink(consume k)\n"
+    "    until\n"
+    "      k = K\n"
+    "      Sink.ok(consume k)\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_2(src.c_str(), loop_exit_msg, loop_exit_msg);
+  check_error_info(0, 10, 5, "'k' is consumed here", 11, 12);
+  check_error_info(1, 10, 5, "'k' is consumed here", 14, 15);
+}
+
+TEST_F(VerifyTest, TryInDeadRepeatConditionWithBreakCompiles)
+{
+  // The body always breaks, so the condition can't run. The condition still
+  // holds a break that passes through a try's then clause.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    repeat\n"
+    "      break\n"
+    "    until\n"
+    "      let s: K iso = K\n"
+    "      try\n"
+    "        Sink(consume s)\n"
+    "        if c then break end\n"
+    "        if c then error end\n"
+    "        None\n"
+    "      then\n"
+    "        None\n"
+    "      end\n"
+    "      true\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartErrorInTryElseCarriesConsumeToOuterLoop)
+{
+  // The inner loop's body always raises an error, so it never ends. An error
+  // exit doesn't check the loop rule, so the error carries the consume out of
+  // the inner loop, through the else clause of the inner try, and the outer
+  // body's end reports k.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      try\n"
+    "        try\n"
+    "          error\n"
+    "        else\n"
+    "          while c do\n"
+    "            Sink(consume k)\n"
+    "            error\n"
+    "          end\n"
+    "        end\n"
+    "      end\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 10, 5, "'k' is consumed here", 16, 18);
+}
+
+TEST_F(VerifyTest, LoopPartErrorInWithCarriesConsumeToOuterLoop)
+{
+  // As LoopPartErrorInTryElseCarriesConsumeToOuterLoop, with the error
+  // leaving the inner loop through a with.
+  std::string src = std::string(loop_part_header) +
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class E\n"
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      try\n"
+    "        with d = D do\n"
+    "          while c do\n"
+    "            Sink(consume k)\n"
+    "            error\n"
+    "          end\n"
+    "        end\n"
+    "      end\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 14, 5, "'k' is consumed here", 18, 18);
+}
+
+TEST_F(VerifyTest, LoopPartPartialCallInTryElseCarriesConsumeToOuterLoop)
+{
+  // The inner loop's end reports k. The partial call's error also takes the
+  // consume out of the inner loop, through the else clause of the inner try,
+  // so the outer body's end reports it too.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      try\n"
+    "        try\n"
+    "          error\n"
+    "        else\n"
+    "          while c do\n"
+    "            Sink(consume k)\n"
+    "            P.f()?\n"
+    "          end\n"
+    "        end\n"
+    "      end\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_2(src.c_str(), loop_exit_msg, loop_exit_msg);
+  check_error_info(0, 15, 11, "'k' is consumed here", 16, 18);
+  check_error_info(1, 10, 5, "'k' is consumed here", 16, 18);
+}
+
+TEST_F(VerifyTest, LoopPartInnerContinueConsumeReportedOnce)
+{
+  // The inner continue reports k. The outer body ends with the same consume,
+  // which isn't reported again.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      while c do\n"
+    "        Sink(consume k)\n"
+    "        continue\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 13, 9, "'k' is consumed here", 12, 14);
+}
+
+TEST_F(VerifyTest, LoopPartInnerValueBreakConsumeReportedOnce)
+{
+  // As LoopPartInnerContinueConsumeReportedOnce, with a break that has a
+  // value.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      let r = while c do\n"
+    "        Sink(consume k)\n"
+    "        break U8(1)\n"
+    "      else\n"
+    "        U8(0)\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 13, 9, "'k' is consumed here", 12, 14);
+}
+
+TEST_F(VerifyTest, LoopPartInnerLoopOnOtherPathNamesOuterConsume)
+{
+  // One path keeps the outer body's consume. The other path reassigns k and
+  // consumes it in an inner loop, whose end reports it. The outer body's end
+  // reports k with the consume that no exit reported.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      Sink(consume k)\n"
+    "      while c do\n"
+    "        if d then\n"
+    "          None\n"
+    "        else\n"
+    "          k = K\n"
+    "          while c do Sink(consume k) end\n"
+    "        end\n"
+    "      end\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_2(src.c_str(), loop_exit_msg, loop_exit_msg);
+  check_error_info(0, 17, 11, "'k' is consumed here", 17, 27);
+  check_error_info(1, 10, 5, "'k' is consumed here", 11, 12);
+}
+
+TEST_F(VerifyTest, LoopInDeadRepeatElseConsumeRejected)
+{
+  // The else clause can't run, so the loop in it never ends and has no
+  // loop-exit error. TODO(#7913): the read of k in the loop's next iteration
+  // is in the clause that can't run, but reads there are still checked.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      None\n"
+    "    until true else\n"
+    "      while c do Sink(consume k) end\n"
+    "      k = K\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+  check_error_info(0, 13, 31, "'k' is consumed here", 13, 23);
+}
+
+TEST_F(VerifyTest, LoopInDeadRepeatElseBreakConsumeCompiles)
+{
+  // The else clause can't run, so the break in its loop can't run either.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    while c do\n"
+    "      repeat\n"
+    "        None\n"
+    "      until true else\n"
+    "        while c do Sink(consume k); break end\n"
+    "        k = K\n"
+    "      end\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopInDeadRepeatConditionConsumeRejected)
+{
+  // The body always breaks, so the condition and the loop in it can't run,
+  // and the loop has no loop-exit error. TODO(#7913): the read of k in the
+  // loop's next iteration is in the condition that can't run, but reads there
+  // are still checked.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      break\n"
+    "    until\n"
+    "      while c do Sink(consume k) end\n"
+    "      true\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+  check_error_info(0, 13, 31, "'k' is consumed here", 13, 23);
+}
+
+TEST_F(VerifyTest, LoopInDeadRepeatConditionBreakConsumeCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    repeat\n"
+    "      break\n"
+    "    until\n"
+    "      while c do Sink(consume k); break end\n"
+    "      true\n"
+    "    end\n"
+    "    k = K";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, BreaksThroughNestedThenClausesCompiles)
+{
+  // Each try holds six breaks that leave different states, and its then
+  // clause holds the next loop. Breaks that leave no consume share one walk
+  // of the then clause. Without that sharing, the time grows at least six
+  // times with each level, so this depth would not finish.
+  const int depth = 14;
+  const int breaks = 6;
+  std::string src = "primitive P\n  fun f(c: Bool) =>\n";
+
+  for(int d = 0; d < depth; d++)
+  {
+    for(int i = 0; i < breaks; i++)
+      src += "    var v" + std::to_string(d) + "_" + std::to_string(i) +
+        ": U8\n";
+  }
+
+  std::string body = "None";
+
+  for(int d = depth - 1; d >= 0; d--)
+  {
+    std::string level = "while c do try ";
+
+    for(int i = 0; i < breaks; i++)
+      level += "if c then v" + std::to_string(d) + "_" + std::to_string(i) +
+        " = 1; break end; ";
+
+    level += "if c then error end; None then " + body + " end end";
+    body = level;
+  }
+
+  src += "    " + body + "\n";
+
+  for(int d = 0; d < depth; d++)
+  {
+    for(int i = 0; i < breaks; i++)
+      src += "    v" + std::to_string(d) + "_" + std::to_string(i) +
+        " = 0\n";
+  }
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, BreaksThroughNestedThenClausesConsumingBodyLocalsCompiles)
+{
+  // As BreaksThroughNestedThenClausesCompiles, with each try body consuming a
+  // local of its loop's body first. The loop rule doesn't check a local of the
+  // part, so the breaks still share one walk of the then clause. Without that
+  // sharing, the time grows at least six times with each level, so this depth
+  // would not finish.
+  const int depth = 14;
+  const int breaks = 6;
+  std::string src =
+    "primitive Sink\n  fun apply(s: String iso) => None\n"
+    "primitive P\n  fun f(c: Bool) =>\n";
+
+  for(int d = 0; d < depth; d++)
+  {
+    for(int i = 0; i < breaks; i++)
+      src += "    var v" + std::to_string(d) + "_" + std::to_string(i) +
+        ": U8\n";
+  }
+
+  std::string body = "None";
+
+  for(int d = depth - 1; d >= 0; d--)
+  {
+    std::string s = "s" + std::to_string(d);
+    std::string level = "while c do let " + s +
+      ": String iso = recover String end; try Sink(consume " + s + "); ";
+
+    for(int i = 0; i < breaks; i++)
+      level += "if c then v" + std::to_string(d) + "_" + std::to_string(i) +
+        " = 1; break end; ";
+
+    level += "if c then error end; None then " + body + " end end";
+    body = level;
+  }
+
+  src += "    " + body + "\n";
+
+  for(int d = 0; d < depth; d++)
+  {
+    for(int i = 0; i < breaks; i++)
+      src += "    v" + std::to_string(d) + "_" + std::to_string(i) +
+        " = 0\n";
+  }
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, ErrorExitsOfInnerLoopsThroughNestedThenClausesCompiles)
+{
+  // Each try's body is a repeat that consumes its own local, and an error
+  // takes the consume out of the repeat. The else clause breaks, and the then
+  // clause holds the next try. The break and the try's end reach the then
+  // clause with the same statuses, and on neither path can the repeat's local
+  // get a loop-exit error. So they share one walk of the then clause. Without
+  // that sharing, the time doubles with each level, so this depth would not
+  // finish.
+  const int depth = 40;
+  std::string src =
+    "primitive Sink\n  fun apply(s: String iso) => None\n"
+    "primitive P\n  fun f(c: Bool) =>\n";
+  std::string body = "None";
+
+  for(int d = depth - 1; d >= 0; d--)
+  {
+    std::string w = "w" + std::to_string(d);
+    body = "try repeat var " + w + ": String iso = recover String end; "
+      "Sink(consume " + w + "); if c then error end until c end "
+      "else break then " + body + " end";
+  }
+
+  src += "    while c do " + body + " end\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest,
+  ReturnAndErrorWithConsumedTryLocalThroughNestedThenClausesCompiles)
+{
+  // Each try's body declares a local, so the outer loop's body holds its
+  // declaration. One path consumes it and returns. The other consumes it in a
+  // repeat whose body always raises an error, and the else clause ends the
+  // try. No exit can report the consume, so the return and the try's end
+  // reach the then clause in states that compare equal (sc_state_equal) and
+  // share one walk of it. Without that sharing, the time doubles with each
+  // level, so this depth would not finish.
+  const int depth = 40;
+  std::string src =
+    "primitive Sink\n  fun apply(s: String iso) => None\n"
+    "primitive P\n  fun f(c: Bool) =>\n";
+  std::string body = "None";
+
+  for(int d = depth - 1; d >= 0; d--)
+  {
+    std::string x = "x" + std::to_string(d);
+    body = "try let " + x + ": String iso = recover String end; "
+      "if c then Sink(consume " + x + "); return end; "
+      "repeat Sink(consume " + x + "); error until c end "
+      "else None then " + body + " end";
+  }
+
+  src += "    while c do " + body + " end\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, ExitsOfWhileConditionLocalsThroughNestedThenClausesCompiles)
+{
+  // Each try's body is a while whose condition declares a local. The condition
+  // consumes the local and raises an error, and the body consumes it and
+  // returns. Neither exit checks the loop rule. Both go to the outer loop's
+  // body, which holds the local's declaration, so no exit can report the
+  // consume on either path. The two paths reach the then clause with the same
+  // statuses and share one walk of it. Without that sharing, the time doubles
+  // with each level, so this depth would not finish.
+  const int depth = 40;
+  std::string src =
+    "primitive Sink\n  fun apply(s: String iso) => None\n"
+    "primitive P\n  fun f(c: Bool) =>\n";
+  std::string body = "None";
+
+  for(int d = depth - 1; d >= 0; d--)
+  {
+    std::string x = "x" + std::to_string(d);
+    body = "try while let " + x + ": String iso = recover String end; "
+      "if c then Sink(consume " + x + "); error end; c do "
+      "if c then Sink(consume " + x + "); return end end "
+      "else None then " + body + " end";
+  }
+
+  src += "    while c do " + body + " end\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+static const char* ephemeral_hint =
+  "this would be possible if the subcap were more ephemeral. "
+  "Perhaps you meant to consume this variable";
+
+static const char* maybe_consumed_a =
+  "'a' may already have been consumed; if it isn't, perhaps you meant to "
+  "consume it";
+
+TEST_F(VerifyTest, ConsumedLocalArgumentHintSaysMayBeConsumed)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    let a: K iso = K\n"
+    "    Sink(consume a)\n"
+    "    Sink(a)";
+
+  TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+  check_info_at(maybe_consumed_a, 11, 10);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedParamBehaviourArgumentHintSaysMayBeConsumed)
+{
+  const char* src =
+    "class iso K\n"
+    "actor A\n"
+    "  be take(k: K iso) => None\n"
+    "actor B\n"
+    "  be f(x: A, a: K iso) =>\n"
+    "    x.take(consume a)\n"
+    "    x.take(a)";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+  check_info_at(maybe_consumed_a, 7, 12);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedVarAssignmentHintSaysMayBeConsumed)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var a: K iso = K\n"
+    "    Sink(consume a)\n"
+    "    let c: K iso = a";
+
+  TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+  check_info_at(maybe_consumed_a, 11, 20);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedFfiArgumentHintSaysMayBeConsumed)
+{
+  const char* src =
+    "use @take[None](k: K iso)\n"
+    "class iso K\n"
+    "primitive P\n"
+    "  fun f(a: K iso) =>\n"
+    "    let b: K iso = consume a\n"
+    "    @take(a)";
+
+  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+  check_info_at(maybe_consumed_a, 6, 11);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedParenthesizedArgumentHintSaysMayBeConsumed)
+{
+  // The note is at the reference inside the parentheses.
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    let a: K iso = K\n"
+    "    Sink(consume a)\n"
+    "    Sink(((a)))";
+
+  TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+  check_info_at(maybe_consumed_a, 11, 12);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedTupleElementAssignmentHintSaysMayBeConsumed)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    let a: K iso = K\n"
+    "    Sink(consume a)\n"
+    "    let t: (U8, K iso) = (1, a)";
+
+  TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+  check_info_at(maybe_consumed_a, 11, 30);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedTupleElementArgumentHintSaysMayBeConsumed)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun g(t: (K iso, U8)) => None\n"
+    "  fun f() =>\n"
+    "    let a: K iso = K\n"
+    "    Sink(consume a)\n"
+    "    g((a, 1))";
+
+  TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+  check_info_at(maybe_consumed_a, 12, 8);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedArrayElementHintSaysMayBeConsumed)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    let a: K iso = K\n"
+    "    Sink(consume a)\n"
+    "    let arr: Array[K iso] = [a]";
+
+  TEST_ERRORS_1(src.c_str(),
+    "array element not a subtype of specified array type");
+  check_info_at(maybe_consumed_a, 11, 30);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedReceiverHintSaysMayBeConsumed)
+{
+  const char* src =
+    "class iso K\n"
+    "  fun iso take() => None\n"
+    "primitive P\n"
+    "  fun f(a: K iso) =>\n"
+    "    let b: K iso = consume a\n"
+    "    a.take()";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+  check_info_at(maybe_consumed_a, 6, 5);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedMatchOperandHintSaysMayBeConsumed)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive P\n"
+    "  fun f(a: (K iso | None)) =>\n"
+    "    let b = consume a\n"
+    "    match a\n"
+    "    | let k: K iso => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone");
+  check_info_at(maybe_consumed_a, 5, 11);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedRecoverOperandHintSaysMayBeConsumed)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    let a: K iso = K\n"
+    "    Sink(consume a)\n"
+    "    let c: K iso = recover iso a end";
+
+  TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+  check_info_at(maybe_consumed_a, 11, 32);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedThisArgumentHintSaysMayBeConsumed)
+{
+  const char* src =
+    "primitive Sink\n"
+    "  fun apply(c: C iso) => None\n"
+    "class C\n"
+    "  fun iso f() =>\n"
+    "    let c: C iso = consume this\n"
+    "    Sink(this)";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+  check_info_at("'this' may already have been consumed; if it isn't, perhaps "
+    "you meant to consume it", 6, 10);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedThisImplicitReceiverHintSaysMayBeConsumed)
+{
+  const char* src =
+    "class C\n"
+    "  fun iso g() => None\n"
+    "  fun iso f() =>\n"
+    "    let c: C iso = consume this\n"
+    "    g()";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+  check_info_at("'this' may already have been consumed; if it isn't, perhaps "
+    "you meant to consume it", 5, 5);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedReferenceWithoutEphemeralHintHasNoNote)
+{
+  // The type error isn't about the capability, so it has no hint to replace.
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    let a: K iso = K\n"
+    "    Sink(consume a)\n"
+    "    let s: U8 = a";
+
+  TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+  EXPECT_FALSE(has_info(maybe_consumed_a));
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, Issue7787ShapeHintSaysMayBeConsumed)
+{
+  // The refer pass finds k consumed after the if, but each branch assigns it,
+  // so the note also gives the consume that the call needs.
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var k: K iso = K\n"
+    "    if Sink.ok(consume k) then\n"
+    "      k = K\n"
+    "    else\n"
+    "      k = K\n"
+    "    end\n"
+    "    Sink(k)";
+
+  TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+  check_info_at("'k' may already have been consumed; if it isn't, perhaps "
+    "you meant to consume it", 15, 10);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, UnconsumedArgumentHintSuggestsConsume)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    let a: K iso = K\n"
+    "    Sink(a)";
+
+  TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+  EXPECT_TRUE(has_info(ephemeral_hint));
+  EXPECT_FALSE(has_info(maybe_consumed_a));
+}
+
+TEST_F(VerifyTest, ConsumedTupleElementsHintSaysEachMayBeConsumed)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    let a: K iso = K\n"
+    "    let b: K iso = K\n"
+    "    Sink(consume a)\n"
+    "    Sink(consume b)\n"
+    "    let t: (K iso, K iso) = (a, b)";
+
+  TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+  check_info_at(maybe_consumed_a, 13, 30);
+  check_info_at("'b' may already have been consumed; if it isn't, perhaps "
+    "you meant to consume it", 13, 33);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedSequenceValueHintSaysMayBeConsumed)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    let a: K iso = K\n"
+    "    Sink(consume a)\n"
+    "    Sink((None; a))";
+
+  TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+  check_info_at(maybe_consumed_a, 11, 17);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedNamedArgumentHintSaysMayBeConsumed)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun g(x: U8 = 0, k: K iso) => None\n"
+    "  fun f() =>\n"
+    "    let a: K iso = K\n"
+    "    Sink(consume a)\n"
+    "    g(where k = a)";
+
+  TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+  check_info_at(maybe_consumed_a, 12, 17);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedAndUnconsumedTupleElementsKeepHint)
+{
+  // b may need a consume too, and the refer pass didn't flag it, so the hint
+  // stays. a still gets the note.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(b: K iso) =>\n"
+    "    let a: K iso = K\n"
+    "    Sink(consume a)\n"
+    "    let t: (K iso, K iso) = (a, b)";
+
+  TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+  check_info_at(maybe_consumed_a, 11, 30);
+  EXPECT_TRUE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedValTupleElementHasNoNote)
+{
+  // a's capability is val, which a consume doesn't change, so a gets no note,
+  // and the hint for b stays.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(t: (K val, K iso)) => None\n"
+    "class C\n"
+    "  fun f(a: K val, b: K iso) =>\n"
+    "    let a2: K val = consume a\n"
+    "    Sink((a, b))";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+  EXPECT_FALSE(has_info(maybe_consumed_a));
+  EXPECT_TRUE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, FalselyFlaggedValTupleElementHasNoNote)
+{
+  // Each branch assigns a again, but the refer pass flags it. a's capability
+  // is val, which a consume doesn't change, so a gets no note, and the hint
+  // for b stays.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun ok(k: K val): Bool => true\n"
+    "  fun take(t: (K val, K iso)) => None\n"
+    "class C\n"
+    "  fun f(b: K iso) =>\n"
+    "    var a: K val = K\n"
+    "    if Sink.ok(consume a) then a = K else a = K end\n"
+    "    Sink.take((a, b))";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+  EXPECT_FALSE(has_info(maybe_consumed_a));
+  EXPECT_TRUE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedValMatchOperandElementHasNoNote)
+{
+  // a's capability is val, which a consume doesn't change, so a gets no note,
+  // and the hint for b stays.
+  const char* src =
+    "class iso K\n"
+    "class C\n"
+    "  fun f(a: K val, b: (K iso | None)) =>\n"
+    "    let a2: K val = consume a\n"
+    "    match (a, b)\n"
+    "    | (let x: K val, let y: K iso) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone");
+  EXPECT_FALSE(has_info(maybe_consumed_a));
+  EXPECT_TRUE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedTrnArgumentHintSaysMayBeConsumed)
+{
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K trn) => None\n"
+    "class C\n"
+    "  fun f() =>\n"
+    "    let a: K trn = K\n"
+    "    Sink(consume a)\n"
+    "    Sink(a)";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+  check_info_at(maybe_consumed_a, 8, 10);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedIsoTypeParamArgumentHintSaysMayBeConsumed)
+{
+  const char* src =
+    "primitive Sink\n"
+    "  fun apply[A: Any iso](k: A) => None\n"
+    "class C[A: Any iso]\n"
+    "  fun f(a: A) =>\n"
+    "    let b: A = consume a\n"
+    "    Sink[A](a)";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+  check_info_at(maybe_consumed_a, 6, 13);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedSendTypeParamArgumentHintSaysMayBeConsumed)
+{
+  const char* src =
+    "primitive Sink\n"
+    "  fun apply[A: Any #send](k: A) => None\n"
+    "class C[A: Any #send]\n"
+    "  fun f(a: A) =>\n"
+    "    let b: A = consume a\n"
+    "    Sink[A](a)";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+  check_info_at(maybe_consumed_a, 6, 13);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedTupleTypedArgumentHintSaysMayBeConsumed)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(t: (K iso, U8)) => None\n"
+    "class C\n"
+    "  fun f() =>\n"
+    "    let a: (K iso, U8) = (K, 1)\n"
+    "    let b = consume a\n"
+    "    Sink(a)";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+  check_info_at(maybe_consumed_a, 8, 10);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedUnionTypedArgumentHintSaysMayBeConsumed)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(t: (K iso | None)) => None\n"
+    "class C\n"
+    "  fun f() =>\n"
+    "    let a: (K iso | None) = K\n"
+    "    let b = consume a\n"
+    "    Sink(a)";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+  check_info_at(maybe_consumed_a, 8, 10);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedAnyTypeParamArgumentHintSaysMayBeConsumed)
+{
+  const char* src =
+    "primitive Sink\n"
+    "  fun apply[A: Any #any](k: A) => None\n"
+    "class C[A: Any #any]\n"
+    "  fun f(a: A) =>\n"
+    "    let b: A = consume a\n"
+    "    Sink[A](a)";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+  check_info_at(maybe_consumed_a, 6, 13);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, ConsumedElementBesideEphemeralHintSaysMayBeConsumed)
+{
+  // The other element is already ephemeral, so it can't need a consume, and
+  // the note replaces the hint.
+  const char* src =
+    "class iso K\n"
+    "class C\n"
+    "  fun f() =>\n"
+    "    let a: K iso = K\n"
+    "    let b: K iso = consume a\n"
+    "    let t: (K iso, K iso) = (a, K)";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+  check_info_at(maybe_consumed_a, 6, 30);
+  EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, LoopPartThisErrorExitThenLaterLoopCompiles)
+{
+  // The consume of `this` is in the first loop, which an error leaves, not in
+  // the second loop's body.
+  const char* src =
+    "primitive Sink\n"
+    "  fun apply(c: C iso) => None\n"
+    "class C\n"
+    "  fun iso g(c: Bool) =>\n"
+    "    try\n"
+    "      while c do\n"
+    "        Sink(consume this)\n"
+    "        error\n"
+    "      end\n"
+    "    end\n"
+    "    while c do None end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LoopPartThisBreakRejected)
+{
+  const char* src =
+    "primitive Sink\n"
+    "  fun apply(c: C iso) => None\n"
+    "class C\n"
+    "  fun iso g(c: Bool, d: Bool) =>\n"
+    "    while c do\n"
+    "      if d then\n"
+    "        Sink(consume this)\n"
+    "        break\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'this' is consumed when the loop exits");
+  check_error_info(0, 8, 9, "'this' is consumed here", 7, 14);
+}
+
+TEST_F(VerifyTest, LoopReuseNamesBodyConsumeOfThis)
+{
+  // The body leaves `this` as the state before the loop does, so the
+  // condition's walk from the body's end reuses its first walk. The consume
+  // that the read names is the body's, as a new walk would give.
+  const char* src =
+    "primitive Sink\n"
+    "  fun apply(c: C iso) => None\n"
+    "class C\n"
+    "  fun iso g(c: Bool) =>\n"
+    "    Sink(consume this)\n"
+    "    while c do\n"
+    "      Sink(consume this)\n"
+    "    end\n"
+    "    let r = this";
+
+  TEST_ERRORS_3(src, "can't use a consumed 'this' in an expression",
+    "identifier 'this' is consumed when the loop exits",
+    "can't use a consumed 'this' in an expression");
+  check_error_info(2, 9, 13, "'this' is consumed here", 7, 12);
+}
+
+TEST_F(VerifyTest, LoopPartBreakConsumesBodyLocalThenLaterLoopCompiles)
+{
+  // k is the body's own local. The break takes the consume out of the first
+  // loop, so it isn't in the second loop's body.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    while c do\n"
+    "      let k: K iso = K\n"
+    "      Sink(consume k)\n"
+    "      break\n"
+    "    end\n"
+    "    while c do None end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartValueBreakConsumesBodyLocalThenLaterLoopCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool): U8 =>\n"
+    "    let r = while c do\n"
+    "      let k: K iso = K\n"
+    "      Sink(consume k)\n"
+    "      break U8(1)\n"
+    "    else\n"
+    "      U8(0)\n"
+    "    end\n"
+    "    while c do None end\n"
+    "    r";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartRepeatContinueConsumesBodyLocalCompiles)
+{
+  // k is the body's own local. The continue takes the consume out of the
+  // body, so it isn't in the condition.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    repeat\n"
+    "      let k: K iso = K\n"
+    "      Sink(consume k)\n"
+    "      if c then continue end\n"
+    "    until c end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartErrorInTryElseThenLoopInThenCompiles)
+{
+  // An error leaves the loop in the else clause with its body's local k
+  // consumed. The consume isn't in the body of the loop in the then clause.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) ? =>\n"
+    "    try\n"
+    "      P.f()?\n"
+    "    else\n"
+    "      while c do\n"
+    "        let k: K iso = K\n"
+    "        Sink(consume k)\n"
+    "        error\n"
+    "      end\n"
+    "    then\n"
+    "      while c do None end\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LoopPartPartialCallInTryElseThenLoopInThenCompiles)
+{
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) ? =>\n"
+    "    try\n"
+    "      P.f()?\n"
+    "    else\n"
+    "      while c do\n"
+    "        let k: K iso = K\n"
+    "        Sink(consume k)\n"
+    "        P.f()?\n"
+    "      end\n"
+    "    then\n"
+    "      while c do None end\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, BreaksThroughThenReportEachConsumingBreak)
+{
+  // Each of the first 40 breaks leaves a different local consumed, so the
+  // then clause is walked once for each. The last break leaves the state of
+  // the first one, so it reuses that walk.
+  const int count = 40;
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool, d: Bool) =>\n";
+
+  for(int i = 0; i < count; i++)
+    src += "    var k" + std::to_string(i) + ": K iso = K\n";
+
+  src += "    while c do\n      try\n";
+
+  for(int i = 0; i <= count; i++)
+  {
+    std::string k = "k" + std::to_string(i % count);
+    src += "        Sink(consume " + k + ")\n";
+    src += "        if d then break end\n";
+    src += "        " + k + " = K\n";
+  }
+
+  src += "      then\n        Sink.ok(K)\n      end\n    end";
+
+  std::vector<std::string> msgs;
+
+  for(int i = 0; i <= count; i++)
+    msgs.push_back("identifier 'k" + std::to_string(i % count) +
+      "' is consumed when the loop exits");
+
+  std::vector<const char*> errs;
+
+  for(int i = 0; i <= count; i++)
+    errs.push_back(msgs[i].c_str());
+
+  errs.push_back(NULL);
+  DO(test_expected_errors(src.c_str(), "verify", errs.data()));
+
+  for(int i = 0; i <= count; i++)
+  {
+    std::string info = "'k" + std::to_string(i % count) +
+      "' is consumed here";
+    size_t consume_line = 8 + count + 3 + (3 * i);
+    check_error_info(i, consume_line + 1, 19, info.c_str(), consume_line,
+      14);
+  }
+}
+
+TEST_F(VerifyTest, SharedBreakEntryReportsThenConsumeAtFirstBreak)
+{
+  // On the path to each break, the body consumes only one of its own locals,
+  // so the two breaks share one entry, whose site is the first break. The then
+  // clause consumes y, which is declared outside the loop, so the error for y
+  // is at that break.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    var y: K iso = K\n"
+    "    while c do\n"
+    "      let a: K iso = K\n"
+    "      let b: K iso = K\n"
+    "      try\n"
+    "        if c then let t: K iso = consume a; break end\n"
+    "        if c then let u: K iso = consume b; break end\n"
+    "        error\n"
+    "      then\n"
+    "        let z: K iso = consume y\n"
+    "      end\n"
+    "      y = K\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), "identifier 'y' is consumed when the loop exits");
+  check_error_info(0, 14, 45, "'y' is consumed here", 18, 24);
+}
+
+TEST_F(VerifyTest, SharedBreakEntryCarriesLaterBodyLocalConsumeIntoThen)
+{
+  // Two breaks share one entry, as neither leaves a consume that the loop rule
+  // checks. Only the path to the second break consumes s, and the entry still
+  // carries that consume into the then clause, whose `consume s` gets the
+  // error.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    while c do\n"
+    "      var s: K iso = K\n"
+    "      try\n"
+    "        if c then break end\n"
+    "        if c then Sink(consume s); break end\n"
+    "        if c then error end\n"
+    "        s = K\n"
+    "      then\n"
+    "        Sink(consume s)\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+  check_error_info(0, 17, 22, "'s' is consumed here", 13, 24);
+}
+
+TEST_F(VerifyTest, SharedBreakEntryCarriesEarlierBodyLocalConsumeIntoThen)
+{
+  // As SharedBreakEntryCarriesLaterBodyLocalConsumeIntoThen, with the
+  // consuming break first.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(c: Bool) =>\n"
+    "    while c do\n"
+    "      var s: K iso = K\n"
+    "      try\n"
+    "        if c then Sink(consume s); break end\n"
+    "        if c then break end\n"
+    "        if c then error end\n"
+    "        s = K\n"
+    "      then\n"
+    "        Sink(consume s)\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
+  check_error_info(0, 17, 22, "'s' is consumed here", 12, 24);
+}
+
+TEST_F(VerifyTest, LoopPartForBodyConsumeRejected)
+{
+  // The error is at the `for` keyword.
+  std::string src = std::string(loop_part_header) +
+    "  fun f() =>\n"
+    "    var k: K iso = K\n"
+    "    for x in Iter do\n"
+    "      Sink(consume k)\n"
+    "    end\n"
+    "    k = K\n"
+    "class Iter\n"
+    "  fun has_next(): Bool => false\n"
+    "  fun ref next(): U8 ? => error";
+
+  TEST_ERRORS_1(src.c_str(), loop_exit_msg);
+  check_error_info(0, 10, 5, "'k' is consumed here", 11, 12);
 }

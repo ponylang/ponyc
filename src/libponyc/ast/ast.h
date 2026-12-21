@@ -63,7 +63,13 @@ enum
   // reference consumes it.
   AST_FLAG_AUTO_CONSUMED = AST_FLAG_IMPORT,
   AST_FLAG_MAY_BREAK    = 0x800000, // Loop part has a reachable break.
-  AST_FLAG_CNSM_REASGN  = 0x1000000, // A variable is reassigned after a consume in the same expression
+  // On TK_VARREF, TK_LETREF, TK_PARAMREF and TK_THIS only: the refer pass
+  // found the variable or `this` consumed at this reference. The
+  // variable-state walker (verify/shortcircuit.c) decides whether a consume
+  // reaches the reference; the refer pass can find a consume that doesn't, so
+  // the flag only changes the wording of a hint and never whether a program
+  // compiles.
+  AST_FLAG_MAYBE_CONSUMED = 0x1000000,
   AST_FLAG_FCNSM_REASGN = 0x2000000, // A field is reassigned after a consume in the same expression
   // Loop part has a reachable value break.
   AST_FLAG_MAY_BREAK_VALUE = 0x4000000,

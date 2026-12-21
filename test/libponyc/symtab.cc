@@ -526,13 +526,11 @@ TEST_F(SymtabTest, BranchConsolidateUndefinedAndConsumed)
     ASSERT_EQ(SYM_UNDEFINED_CONSUMED_SAME_EXPR, sym->status);
     ASSERT_TRUE(sym_status_is_undefined(sym->status));
     ASSERT_TRUE(sym_status_is_consumed(sym->status));
-    ASSERT_FALSE(sym_status_is_consumed_full(sym->status));
     ASSERT_EQ(SYM_CONSUME_SAME_EXPR, sym_status_consume_level(sym->status));
     ASSERT_EQ((size_t)1, sym->branch_count);
 
     symtab_inherit_branch(dst, br2);
     ASSERT_EQ(SYM_UNDEFINED_CONSUMED, sym->status);
-    ASSERT_TRUE(sym_status_is_consumed_full(sym->status));
     ASSERT_EQ(SYM_CONSUME_FULL, sym_status_consume_level(sym->status));
     ASSERT_EQ((size_t)2, sym->branch_count);
 

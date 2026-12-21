@@ -454,9 +454,8 @@ TEST_F(BreakResultTest, ConsumedVarAssignBreakInUsedRepeat)
     "    until true end\n"
     "    None";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    "left side must be something that can be assigned to");
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(BreakResultTest, ShortCircuitUninitializedVarBreakInDiscardedWhile)

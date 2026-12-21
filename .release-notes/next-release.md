@@ -1,3 +1,192 @@
+## Fix false errors for a consumed variable that is assigned again before it is used
+
+`ponyc` rejected some valid programs that consume a variable and assign it again before any code uses it. These programs now compile.
+
+A consume in an `if` or `elseif` condition or in a `match` operand, when every branch assigns the variable again:
+
+```pony
+class K
+
+primitive Sink
+  fun apply(k: K iso): Bool => true
+
+actor Main
+  new create(env: Env) =>
+    var k: K iso = K
+    if Sink(consume k) then
+      k = K
+    else
+      k = K
+    end
+    Sink(consume k)
+```
+
+A consume in the body of a `try` inside a loop, when the `else` clause assigns the variable again, and a consume in a loop inside a `try`, when the loop assigns the variable again. Before, these failed with "can't reassign to a consumed identifier in a try expression unless it is reassigned in the same expression":
+
+```pony
+actor Main
+  var keep: String val = ""
+
+  new create(env: Env) =>
+    let a: Array[U8] = [1]
+    var x: String iso = recover String end
+    var n: USize = 0
+    while n < 3 do
+      n = n + 1
+      try
+        keep = consume x
+        a(0)?
+        x = recover String end
+      else
+        x = recover String end
+      end
+    end
+    x.append("ok")
+```
+
+A `break` or `continue` whose own branch assigns the variable again before the jump:
+
+```pony
+class K
+
+primitive Sink
+  fun apply(k: K iso) => None
+
+actor Main
+  new create(env: Env) =>
+    var k: K iso = K
+    var n: USize = 0
+    while n < 3 do
+      n = n + 1
+      Sink(consume k)
+      if n == 2 then
+        k = K
+        continue
+      end
+      k = K
+    end
+    Sink(consume k)
+```
+
+An `error` that leaves a loop with the variable consumed, when the code that the error reaches assigns the variable again:
+
+```pony
+class K
+
+primitive Sink
+  fun apply(k: K iso) => None
+
+actor Main
+  new create(env: Env) =>
+    var k: K iso = K
+    try
+      while env.args.size() > 1 do
+        Sink(consume k)
+        error
+      end
+    else
+      k = K
+    end
+    Sink(consume k)
+```
+
+## Change how `ponyc` reports consumed variables
+
+The condition and the body of a loop must assign again each variable declared outside them that they consume, before they end and before a `break` or `continue` leaves them. For a local, a parameter, a `match` capture or `this` that breaks this rule, `ponyc` now reports the error where the condition or body ends or a jump leaves it: at the `break` or `continue`, or at the loop's keyword (`while`, `repeat` or `for`) when the condition or body ends. An Info line shows the consume. Before, the error for a local, a parameter or a `match` capture consumed in a `while` or `repeat` body was at the jump or at the body's first expression (at the end of a `for` loop's body, the error was already at `for`), and the Info line showed the declaration of the variable. An error for a field keeps its old position and Info line.
+
+```pony
+class K
+
+primitive Sink
+  fun apply(k: K iso) => None
+
+actor Main
+  new create(env: Env) =>
+    var k: K iso = K
+    Sink(consume k)
+    var n: USize = 0
+    while n < 3 do
+      n = n + 1
+      k = K
+      Sink(consume k)
+    end
+    k = K
+```
+
+Before:
+
+```
+main.pony:12:7: identifier 'k' is consumed when the loop exits
+      n = n + 1
+      ^
+    Info:
+    main.pony:8:5: consumed identifier is defined here
+        var k: K iso = K
+        ^
+```
+
+Now:
+
+```
+main.pony:11:5: identifier 'k' is consumed when the loop exits
+    while n < 3 do
+    ^
+    Info:
+    main.pony:14:12: 'k' is consumed here
+          Sink(consume k)
+               ^
+```
+
+The errors "can't use a consumed local or field in an expression" for a local, a parameter or a `match` capture, and "can't use a consumed 'this' in an expression", also get an Info line that shows the consume. When the consume is automatic because a `fun` returns the variable, the Info line says "'k' is consumed automatically here because it is returned".
+
+`ponyc` now checks consumed locals, parameters, `match` captures and `this` after type checking. A type error now hides these errors until you fix it, and `ponyc --pass=expr` and `pony-lint` don't report them. The follow-on errors "consume must take 'this', a local, or a parameter" and "left side must be something that can be assigned to" no longer appear after a consumed local.
+
+When a consumed local, parameter, `match` capture or `this` is used where its type doesn't fit, `ponyc` now reports the type error instead of "can't use a consumed local or field in an expression" (or "can't use a consumed 'this' in an expression"). The type error can have the hint "Perhaps you meant to consume this variable". When it has this hint, `ponyc` can add an Info line at the variable. It adds the Info line when three things hold: the variable is an argument, the right side of an assignment, an element of a tuple or an array literal, the receiver of a method call, the operand of a `match` or the value of a `recover`; its type is one that a consume can change (such as `iso` or `trn`); and `ponyc` finds that it may already have been consumed. The Info line says "'k' may already have been consumed; if it isn't, perhaps you meant to consume it". This Info line replaces the hint, unless another value in the same expression could also need a consume.
+
+```pony
+class K
+
+primitive Sink
+  fun apply(k: K iso) => None
+
+actor Main
+  new create(env: Env) =>
+    let k: K iso = K
+    Sink(consume k)
+    Sink(k)
+```
+
+Before:
+
+```
+main.pony:10:10: can't use a consumed local or field in an expression
+    Sink(k)
+         ^
+```
+
+Now:
+
+```
+main.pony:10:10: argument not assignable to parameter
+    Sink(k)
+         ^
+    Info:
+    main.pony:10:10: argument type is K iso
+        Sink(k)
+             ^
+    main.pony:4:13: parameter type requires K iso^
+      fun apply(k: K iso) => None
+                ^
+    main.pony:10:10: 'k' may already have been consumed; if it isn't, perhaps you meant to consume it
+        Sink(k)
+             ^
+    main.pony:8:12: K iso is not a subtype of K iso^: iso is not a subcap of iso^
+        let k: K iso = K
+               ^
+```
+
+For a local, a parameter or a `match` capture, `ponyc` reports "can't use a consumed local or field in an expression" only when the program has no type error. For `this`, the same holds for "can't use a consumed 'this' in an expression".
+
 ## Fix aliasing a viewpoint-adapted value keeping its `iso` or `trn`
 
 Aliasing a value whose type is a viewpoint, such as a field read `c.item` with the type `Cell[A] iso->A`, changed only the type's right side. For a `ref` `A`, `iso->(A!)` is still an `iso`, so a program could keep an `iso` alias of an object it no longer owned. This compiled, and the last line changed a `Counter` that another actor owned:
@@ -212,7 +401,7 @@ actor Main
     end
 ```
 
-This now compiles: the `match` jumps away. The same fix applies to a constructor that assigns a field in every case, which got "field left undefined in constructor", to a function whose body ends with such a `match`, which got "function body isn't the result type", and to such a `match` marked `\exhaustive\`, which got "match marked \exhaustive\ is not exhaustive".
+This now compiles: the `match` jumps away. A variable consumed before such a `match`, in an `if` branch that the `match` ends, no longer gets "can't use a consumed local or field in an expression" when code after the `if` uses it. The same fix applies to a constructor that assigns a field in every case, which got "field left undefined in constructor", to a function whose body ends with such a `match`, which got "function body isn't the result type", and to such a `match` marked `\exhaustive\`, which got "match marked \exhaustive\ is not exhaustive".
 
 An `if`, `try`, `match` or loop whose branch or loop body ends with such a `match` no longer has `None` in its type, so `let x: U8 = if c then match v | A => return 1 | B => return 2 end else 3 end` no longer gets "right side must be a subtype of left side".
 
@@ -4880,7 +5069,7 @@ actor Main
     env.out.print(y)
 ```
 
-A `break` or `continue` that leaves a `try` runs its `then` clause on the way out. The state on that path now includes what the `then` clause does. If the clause consumes a variable from outside the loop, the compiler now reports "a then clause that this break passes through consumes 'y'" (or "this continue") at the jump. Before, the program compiled and code after the loop could use the consumed value. An assignment in the `then` clause now counts on the path of a `break` in a loop's condition or a `break` with a value, and on the path of a `return` from a constructor. The compiler checks that every field is defined after the last `then` clause the `return` runs, so this now compiles:
+A `break` or `continue` that leaves a `try` runs its `then` clause on the way out. The state on that path now includes what the `then` clause does. If the clause consumes a local, a parameter, a `match` capture or `this` from outside the loop, the compiler now reports "identifier 'y' is consumed when the loop exits" at the jump, with an Info line at the consume in the clause. Before, a program that consumed a local, a parameter or a `match` capture there compiled, and code after the loop could use the consumed value. If the clause consumes a field, the compiler reports "a then clause that this break passes through consumes 'y'" at the jump, with an Info line at the consume in the clause. An assignment in the `then` clause now counts on the path of a `break` in a loop's condition or a `break` with a value, and on the path of a `return` from a constructor. The compiler checks that every field is defined after the last `then` clause the `return` runs, so this now compiles:
 
 ```pony
 class C
@@ -4896,7 +5085,7 @@ class C
 
 A `break` or `continue` in a loop's `else` clause targets the enclosing loop. If a `try ... then` or a `with` block sat between the two loops, the compiled program skipped the `then` clause or the `dispose()` call. It now runs them, and a consume before such a `break` or `continue` reaches those `then` clauses.
 
-Outside a loop, a variable that the body consumed can now be assigned again in the `else` clause, the body, or the `then` clause:
+A variable that the body consumed can now be assigned again in the `else` clause, the body, or the `then` clause:
 
 ```pony
 actor Main
@@ -4914,14 +5103,11 @@ actor Main
     x.append("ok")
 ```
 
-Inside a loop, and in a loop inside a `try`, this still fails with "can't reassign to a consumed identifier in a try expression".
-
 The new rules reject some programs that compiled before:
 
 - a use in the `else` or `then` clause of a variable consumed on a path that reaches the clause, as in the first example
 - a `then` clause that consumes a variable from outside a loop, when a `break` or `continue` runs the clause
 - a `let` or `embed` field assigned before an error point and assigned again in the `else` clause
-- some valid programs with a `try` or a `return` in a `repeat` loop's condition, where the loop's body can `continue`. The compiler treats a variable from outside the loop as if the body might not have assigned it before the condition runs.
 
 This change doesn't fix a related problem with named arguments. The compiler checks them in the order they are written, but the program evaluates them in the order of the method's parameters, so a use and a consume in named arguments can still be checked in the wrong order.
 
@@ -7698,8 +7884,6 @@ actor Main
     end
 ```
 
-An exhaustive `match` without an `else` clause that assigns and consumes an uninitialized `var` local in one case and assigns it in the other cases is also now rejected, matching how `ponyc` already checks non-consumed locals until definite assignment accounts for exhaustive matches (tracked in [ponylang/ponyc#7112](https://github.com/ponylang/ponyc/issues/7112)).
-
 To fix affected code, declare the variable inside the branch that uses it, initialize it at declaration, or assign it on every path.
 
 ## Fix automatic constructor recovery accepting non-constructor expressions
@@ -8814,7 +8998,7 @@ class Foo
 
 The rest of the assignment follows the same rules as for any other consume of that field. Code can't read the field, including from the `with` object's `dispose()` or another called method. Code can't leave the assignment through an error from a partial call, or through `return`, `break`, or `continue`, before the field gets its new value.
 
-Two cases are still rejected, now with `identifier 's' is consumed when the loop exits`: consuming a field in a `for` loop's iterator, and consuming a field in a `with` initialiser of an assignment that runs a `for` loop, or a loop with a `try` inside it, after the `consume`.
+Consuming the field in a `for` loop's iterator also works when the iterator is a class. When the iterator's type is an interface, such as `Iterator[U8]`, `ponyc` reports "Cannot call functions on traits or interfaces after field consume or in any function called". An assignment whose `with` initialiser consumes the field and that runs a loop after the `consume` also works.
 
 ## Require an auth to make a `net` backend
 

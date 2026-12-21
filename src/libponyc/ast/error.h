@@ -142,6 +142,12 @@ void errorframe_discard(errorframe_t* frame);
 /// Returns `accepted`.
 bool errorframe_discard_if(bool accepted, errorframe_t* frame);
 
+/// Whether the given frame has a message whose text is `msg`.
+bool errorframe_contains(errorframe_t* frame, const char* msg);
+
+/// Remove from the given frame each message whose text is `msg`.
+void errorframe_remove(errorframe_t* frame, const char* msg);
+
 /* The words that make a message the note on an error found in a provided
  * method because of the type that provides it: "in method 'f' inherited by C
  * from T". The compiler builds the note from these words and identifies it by

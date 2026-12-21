@@ -1,5 +1,6 @@
 #include "array.h"
 #include "literal.h"
+#include "reference.h"
 #include "../ast/astbuild.h"
 #include "../pkg/package.h"
 #include "../pass/names.h"
@@ -708,6 +709,7 @@ bool expr_array(pass_opt_t* opt, ast_t** astp)
           ast_print_type(type, opt->strtab));
         ast_error_frame(&frame, c_type, "element type: %s",
           ast_print_type(c_type, opt->strtab));
+        add_maybe_consumed_notes(&frame, &info, ele);
         errorframe_append(&frame, &info);
 
         if(((ast_id(ele) == TK_VARREF) || (ast_id(ele) == TK_LETREF) ||

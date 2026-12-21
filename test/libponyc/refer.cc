@@ -22,8 +22,14 @@
   { const char* errs[] = {err1, err2, err3, err4, NULL}; \
     DO(test_expected_errors(src, "refer", errs)); }
 
+#define TEST_VERIFY_COMPILE(src) DO(test_compile(src, "verify"))
+
 #define TEST_VERIFY_ERRORS_1(src, err1) \
   { const char* errs[] = {err1, NULL}; \
+    DO(test_expected_errors(src, "verify", errs)); }
+
+#define TEST_VERIFY_ERRORS_2(src, err1, err2) \
+  { const char* errs[] = {err1, err2, NULL}; \
     DO(test_expected_errors(src, "verify", errs)); }
 
 
@@ -46,7 +52,7 @@ TEST_F(ReferTest, ConsumeThis)
         "let c = C\n"
         "(consume c).get()";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ConsumeThisReuse)
@@ -65,7 +71,7 @@ TEST_F(ReferTest, ConsumeThisReuse)
         "let c = C\n"
         "(consume c).get()";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed 'this' in an expression");
 }
 
@@ -82,7 +88,7 @@ TEST_F(ReferTest, ConsumeLet)
         "let c = C\n"
         "P(consume c)";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ConsumeLetReassign)
@@ -131,7 +137,7 @@ TEST_F(ReferTest, ConsumeVar)
         "var c = C\n"
         "P(consume c)";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ConsumeVarReuse)
@@ -148,9 +154,8 @@ TEST_F(ReferTest, ConsumeVarReuse)
         "consume c\n"
         "P(consume c)";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, ConsumeVarReassign)
@@ -163,7 +168,7 @@ TEST_F(ReferTest, ConsumeVarReassign)
         "var c = C\n"
         "c = consume c";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ConsumeVarField)
@@ -235,7 +240,7 @@ TEST_F(ReferTest, ConsumeVarTry)
         "  P(consume c) ?"
         "end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ConsumeVarReassignTry)
@@ -253,13 +258,12 @@ TEST_F(ReferTest, ConsumeVarReassignTry)
         "  error\n"
         "end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ConsumeVarReassignTryInLoop)
 {
-  // In a loop in a try, the reassignment stays rejected until #7295 is
-  // fixed.
+  // The body assigns c again before its error, which leaves the loop.
   const char* src =
     "class iso C\n"
 
@@ -274,11 +278,7 @@ TEST_F(ReferTest, ConsumeVarReassignTryInLoop)
         "  end\n"
         "end\n";
 
-  TEST_ERRORS_3(src,
-    "can't reassign to a consumed identifier in a try expression unless it is"
-    " reassigned in the same expression",
-    "left side must be something that can be assigned to",
-    "identifier 'c' is consumed when the loop exits");
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ConsumeVarFieldTry)
@@ -317,7 +317,7 @@ TEST_F(ReferTest, WhileLoopConsumeLet)
           "P(consume c)\n"
         "end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "identifier 'c' is consumed when the loop exits");
 }
 
@@ -336,7 +336,7 @@ TEST_F(ReferTest, WhileLoopConsumeLetInCondition)
           "None\n"
         "end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "identifier 'c' is consumed when the loop exits");
 }
 
@@ -382,7 +382,7 @@ TEST_F(ReferTest, RepeatLoopConsumeLet)
           "P(consume c)\n"
         "until false end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "identifier 'c' is consumed when the loop exits");
 }
 
@@ -403,7 +403,7 @@ TEST_F(ReferTest, RepeatLoopConsumeLetInCondition)
           "P(consume c); false\n"
         "end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "identifier 'c' is consumed when the loop exits");
 }
 
@@ -912,9 +912,8 @@ TEST_F(ReferTest, ConsumeAfterMemberAccessWithConsumeLhs)
     "class Bar\n"
       "new create() => None\n";
 
-    TEST_ERRORS_2(src,
-      "can't use a consumed local or field in an expression",
-      "consume must take 'this', a local, or a parameter");
+    TEST_VERIFY_ERRORS_1(src,
+      "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, ConsumeInvalidExpression)
@@ -998,7 +997,7 @@ TEST_F(ReferTest, ConsumeAfterErrorInTryElse)
         "  let d = consume c\n"
         "end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 
@@ -1021,9 +1020,8 @@ TEST_F(ReferTest, ConsumeBeforeErrorInTryElse)
         "  let d = consume c\n"
         "end";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 
@@ -1047,7 +1045,7 @@ TEST_F(ReferTest, ConsumeAfterMultipleErrorsInTryElse)
         "  let d = consume c\n"
         "end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 
@@ -1072,7 +1070,7 @@ TEST_F(ReferTest, ConsumeAndReassignBetweenErrorsInTryElse)
         "  let d = consume c\n"
         "end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 
@@ -1098,7 +1096,7 @@ TEST_F(ReferTest, ConsumeAfterErrorInNestedIfTryElse)
         "  let d = consume c\n"
         "end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 
@@ -1122,7 +1120,7 @@ TEST_F(ReferTest, ConsumeAfterErrorKeywordInTryElse)
         "  let d = consume c\n"
         "end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 
@@ -1132,12 +1130,13 @@ TEST_F(ReferTest, ConsumeAfterAsCastInTryElse)
   // unreachable on the error path.
   const char* src =
     "trait T\n"
-    "class iso C is T\n"
+    "class C is T\n"
+    "class iso D\n"
 
     "actor Main\n"
       "new create(env: Env) =>\n"
         "var c: T = C\n"
-        "var d = C\n"
+        "var d = D\n"
         "try\n"
         "  c = c as C\n"
         "  let e = consume d\n"
@@ -1145,7 +1144,7 @@ TEST_F(ReferTest, ConsumeAfterAsCastInTryElse)
         "  let e = consume d\n"
         "end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 
@@ -1170,9 +1169,8 @@ TEST_F(ReferTest, TwoVarsConsumedAtDifferentPointsInTryElse)
         "  let z = consume x\n"
         "end";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 
@@ -1197,7 +1195,7 @@ TEST_F(ReferTest, ConsumeAfterNestedTryInTryElse)
         "  let d = consume c\n"
         "end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 
@@ -1222,7 +1220,7 @@ TEST_F(ReferTest, ConsumeParamAfterErrorInTryElse)
         "  let d = consume c\n"
         "end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 
@@ -1249,7 +1247,7 @@ TEST_F(ReferTest, ConsumeOnMutuallyExclusiveBranchFromErrorInTryElse)
         "  let d = consume c\n"
         "end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 
@@ -1276,9 +1274,8 @@ TEST_F(ReferTest, ConsumeOnSameBranchAsErrorInTryElse)
         "  let d = consume c\n"
         "end";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 
@@ -1305,9 +1302,8 @@ TEST_F(ReferTest, ConsumeInConditionWithErrorInBranchTryElse)
         "  let d = consume c\n"
         "end";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 
@@ -1321,17 +1317,15 @@ TEST_F(ReferTest, ConsumeInAsCastAtErrorPointTryElse)
 
     "actor Main\n"
       "new create(env: Env) =>\n"
-        "let c: (T | C) = C\n"
-        "let d = C\n"
+        "let d: (T iso | C iso) = C\n"
         "try\n"
         "  let e = (consume d) as C\n"
         "else\n"
         "  let f = consume d\n"
         "end";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 
@@ -1357,7 +1351,7 @@ TEST_F(ReferTest, ConsumeThisAfterErrorInTryElse)
     "actor Main\n"
       "new create(env: Env) => None";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 
@@ -1386,7 +1380,7 @@ TEST_F(ReferTest, ConsumeInMatchCaseWithErrorInOtherCaseTryElse)
         "  let d = consume c\n"
         "end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 
@@ -1413,7 +1407,7 @@ TEST_F(ReferTest, ConsumeAfterWhileWithErrorInTryElse)
         "  let d = consume c\n"
         "end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 
@@ -1440,7 +1434,7 @@ TEST_F(ReferTest, ConsumeAfterRepeatWithErrorInTryElse)
         "  let d = consume c\n"
         "end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 
@@ -1564,20 +1558,14 @@ TEST_F(ReferTest, ReferMultiDotLocInConsumeExpr)
   const char* src =
     "class Holder\n"
       "var c: U32 = 0\n"
-      "fun id2(a: U32, b: U32): U32 => a\n"
+      "fun id2(a: U32, b: USize): U32 => a\n"
       "fun ref test() =>\n"
-        "c = id2(consume c, __loc.a.b)\n"
+        "c = id2(consume c, __loc.line())\n"
 
     "actor Main\n"
       "new create(env: Env) => None";
 
-  TEST_COMPILE(src);
-
-  const char* errs[] = {
-    "couldn't find 'a' in anonymous type",
-    NULL
-  };
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_VERIFY_COMPILE(src);
 }
 
 
@@ -1655,16 +1643,21 @@ TEST_F(ReferTest, ConsumeFieldWithLocMultiDotLhs)
 }
 
 
-TEST_F(ReferTest, LocMultiDotLhsWithConsumedLocalRhsRejected)
+TEST_F(ReferTest, MultiDotLhsWithConsumedLocalRhsRejected)
 {
   const char* src =
+    "class Inner\n"
+      "var b: U32 = 0\n"
+    "class Outer\n"
+      "var a: Inner = Inner\n"
     "class Holder\n"
-      "fun f() =>\n"
+      "fun f(h: Outer) =>\n"
         "var c: U32 = 0\n"
         "let d = consume c\n"
-        "__loc.a.b = c";
+        "h.a.b = c";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 
@@ -1858,20 +1851,29 @@ TEST_F(ReferTest, ConsumeFieldWithOtherLocalSameFieldNameLhs)
 }
 
 
-TEST_F(ReferTest, ConsumeFieldAfterConsumeThis)
+TEST_F(ReferTest, ReadFieldAfterConsumeThis)
 {
+  // Reading the field c reads `this`.
   const char* src =
     "class Holder\n"
       "var c: U32 = 0\n"
       "fun iso test() =>\n"
         "let x = consume this\n"
-        "consume c\n"
+        "let y = c\n"
 
     "actor Main\n"
       "new create(env: Env) => None";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed 'this' in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use a consumed 'this' in an expression");
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)5, e->line);
+  EXPECT_EQ((size_t)9, e->pos);
+  ASSERT_NE((void*)NULL, e->frame);
+  EXPECT_STREQ("'this' is consumed here", e->frame->msg);
+  EXPECT_EQ((size_t)4, e->frame->line);
+  EXPECT_EQ((size_t)9, e->frame->pos);
 }
 
 TEST_F(ReferTest, BreakInNestedWhileConditionSkipsLaterAssignment)
@@ -1886,10 +1888,10 @@ TEST_F(ReferTest, BreakInNestedWhileConditionSkipsLaterAssignment)
     "      while (if c then break end; y = recover String end; false) do\n"
     "        None\n"
     "      end\n"
-    "      y.append(\"x\")\n"
+    "      let t: String tag = y\n"
     "    end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -1904,10 +1906,10 @@ TEST_F(ReferTest, BreakInWhileConditionSkipsAssignmentForElse)
     "    while (if c then break end; y = recover String end; false) do\n"
     "      None\n"
     "    else\n"
-    "      y.append(\"x\")\n"
+    "      let t: String tag = y\n"
     "    end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -1921,10 +1923,10 @@ TEST_F(ReferTest, BreakWithValueInWhileConditionSkipsLaterAssignment)
     "    keep = consume y\n"
     "    let r = while (if c then break USize(1) end; y = recover String end;"
     " false) do USize(0) else error end\n"
-    "    y.append(\"x\")\n"
+    "    let t: String tag = y\n"
     "    r";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -1939,11 +1941,11 @@ TEST_F(ReferTest, AssignmentBeforeBreakInWhileCondition)
     "    while (y = recover String end; if c then break end; false) do\n"
     "      None\n"
     "    else\n"
-    "      y.append(\"x\")\n"
+    "      let t: String tag = y\n"
     "    end\n"
-    "    y.append(\"x\")";
+    "    let u: String tag = y";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, BreakInNestedRepeatConditionAfterBodyAssignment)
@@ -1959,10 +1961,10 @@ TEST_F(ReferTest, BreakInNestedRepeatConditionAfterBodyAssignment)
     "      repeat\n"
     "        y = recover String end\n"
     "      until (if c then break end; true) end\n"
-    "      y.append(\"x\")\n"
+    "      let t: String tag = y\n"
     "    end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, BreakInNestedLoopElseLeavesRepeat)
@@ -1980,9 +1982,9 @@ TEST_F(ReferTest, BreakInNestedLoopElseLeavesRepeat)
     "      y = recover String end\n"
     "      break\n"
     "    until true end\n"
-    "    y.append(\"x\")";
+    "    let t: String tag = y";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -2007,13 +2009,12 @@ TEST_F(ReferTest, LoopConsumeAndReassignInCondition)
     "primitive P\n"
     "  fun apply(c: C): C^ => consume c\n"
     "class H\n"
-    "  fun f(n: USize) =>\n"
+    "  fun f(b: Bool) =>\n"
     "    var c = C\n"
-    "    var i = n\n"
-    "    while (c = P(consume c); i = i - 1; i > 0) do None end\n"
+        "    while (c = P(consume c); b) do None end\n"
     "    repeat None until (c = P(consume c); true) end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, BreakInWhileConditionBeforeReassigningConsume)
@@ -2027,7 +2028,7 @@ TEST_F(ReferTest, BreakInWhileConditionBeforeReassigningConsume)
     "    var c = C\n"
     "    while (P(consume c); if b then break end; c = C; true) do None end";
 
-  TEST_ERRORS_1(src, "identifier 'c' is consumed when the loop exits");
+  TEST_VERIFY_ERRORS_1(src, "identifier 'c' is consumed when the loop exits");
 }
 
 TEST_F(ReferTest, ParenthesizedWhileConditionLocalAfterBreakEndsBeforeElse)
@@ -2200,8 +2201,8 @@ TEST_F(ReferTest, OuterVarConsumedInElseIfBranchPropagatesPastIf)
     "    end\n"
     "    sink(consume k)";
 
-  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, OuterVarConsumedInElseIfConditionPropagatesPastIf)
@@ -2221,8 +2222,8 @@ TEST_F(ReferTest, OuterVarConsumedInElseIfConditionPropagatesPastIf)
     "    end\n"
     "    sink(consume k)";
 
-  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, OuterVarConsumedInJumpingElseIfConditionStaysLiveAfterIf)
@@ -2242,7 +2243,7 @@ TEST_F(ReferTest, OuterVarConsumedInJumpingElseIfConditionStaysLiveAfterIf)
     "    end\n"
     "    sink(consume k)";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, OuterVarUnassignedInThenAssignedInElseIfAndElse)
@@ -2394,9 +2395,9 @@ TEST_F(ReferTest, AssignmentBeforeAndAfterBreakInWhileCondition)
     "    keep = consume y\n"
     "    while (y = recover String end; if c then break end;"
     " y = recover String end; false) do None end\n"
-    "    y.append(\"x\")";
+    "    let t: String tag = y";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, BreakWithValueInWhileConditionSkipsElse)
@@ -2409,9 +2410,9 @@ TEST_F(ReferTest, BreakWithValueInWhileConditionSkipsElse)
     "    var y: String iso = recover String end\n"
     "    keep = consume y\n"
     "    while (if c then break USize(1) end; y = recover String end; false)"
-    " do USize(0) else y.size() end";
+    " do USize(0) else let t: String tag = y; USize(2) end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, BreakInRepeatConditionReachesElse)
@@ -2423,9 +2424,10 @@ TEST_F(ReferTest, BreakInRepeatConditionReachesElse)
     "    var y: String iso = recover String end\n"
     "    repeat None until (if c then break end; true) else"
     " keep = consume y end\n"
-    "    y.append(\"x\")";
+    "    let t: String tag = y";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, ContinueInWhileConditionBeforeReassigningConsume)
@@ -2441,7 +2443,7 @@ TEST_F(ReferTest, ContinueInWhileConditionBeforeReassigningConsume)
     "      None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'c' is consumed when the loop exits");
+  TEST_VERIFY_ERRORS_1(src, "identifier 'c' is consumed when the loop exits");
 }
 
 TEST_F(ReferTest, BreakInWhileConditionThenElseReassigns)
@@ -2459,9 +2461,9 @@ TEST_F(ReferTest, BreakInWhileConditionThenElseReassigns)
     "    else\n"
     "      y = recover String end\n"
     "    end\n"
-    "    y.append(\"x\")";
+    "    let t: String tag = y";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, BreakWithValueInRepeatConditionAfterBodyContinue)
@@ -2478,9 +2480,9 @@ TEST_F(ReferTest, BreakWithValueInRepeatConditionAfterBodyContinue)
     "      y = recover String end\n"
     "      USize(0)\n"
     "    until (if c then break USize(1) end; true) else error end\n"
-    "    y.append(\"x\")";
+    "    let t: String tag = y";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -2499,11 +2501,11 @@ TEST_F(ReferTest, TwoBreaksInRepeatConditionReachElse)
     "      if b then break end\n"
     "      true\n"
     "    else\n"
-    "      y.append(\"x\")\n"
+    "      let t: String tag = y\n"
     "    end\n"
     "    y = recover String end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -2524,9 +2526,9 @@ TEST_F(ReferTest, BreakInLambdaCaptureInWhileCondition)
     "    do\n"
     "      None\n"
     "    end\n"
-    "    y.append(\"x\")";
+    "    let t: String tag = y";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -2542,7 +2544,7 @@ TEST_F(ReferTest, ContinueInRepeatConditionBeforeReassigningConsume)
     "    repeat None until (P(consume c); if b then continue end; c = C; true)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'c' is consumed when the loop exits");
+  TEST_VERIFY_ERRORS_1(src, "identifier 'c' is consumed when the loop exits");
 }
 
 TEST_F(ReferTest, BreakInLambdaCaptureInRepeatBodyBeforeAssignment)
@@ -2629,7 +2631,8 @@ TEST_F(ReferTest, ConsumeThisInLoopIsConsumedWhenLoopExits)
     "      consume this\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'this' is consumed when the loop exits");
+  TEST_VERIFY_ERRORS_1(src,
+    "identifier 'this' is consumed when the loop exits");
 }
 
 TEST_F(ReferTest, ConsumeFieldPathBeforeBreakIsConsumedWhenLoopExits)
@@ -2656,7 +2659,7 @@ TEST_F(ReferTest, ConsumeFieldPathOfConditionLocalInLoopCondition)
     "  new create(env: Env) =>\n"
     "    while (let i = Inner; i.c = consume i.c; false) do None end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ConsumeFieldPathOfLoopLocalBeforeBreakIsConsumedWhenLoopExits)
@@ -3226,7 +3229,7 @@ TEST_F(ReferTest, ReturnInTupleTargetAfterConsumedFieldCompiles)
     "  fun f(i: Inner, k: K, b: Bool) =>\n"
     "    (i.c, G(if b then return else k end).d) = (consume i.c, 1)";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ConsumeTwoFieldsBeforeReturnReportsBoth)
@@ -3286,7 +3289,7 @@ TEST_F(ReferTest, JumpThroughThenClauseThatConsumesAndRestoresFieldCompiles)
     "      end\n"
     "    end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, BreakThroughThenClauseThatConsumesThisField)
@@ -3394,7 +3397,7 @@ TEST_F(ReferTest, JumpInBranchWithoutConsumeCompiles)
     "      x.c = if b then consume x.c; 1 else break end\n"
     "    end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ConsumeLocalFieldBeforeReturnThenRebindsRoot)
@@ -3502,7 +3505,7 @@ TEST_F(ReferTest, ReturnAfterFieldRestoredCompiles)
     "    i.c = (consume i.c; 1)\n"
     "    if b then return end";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInObjectFieldInit)
@@ -3849,9 +3852,9 @@ TEST_F(ReferTest, BreakWithValueInRepeatBodySkipsLaterAssignment)
     "      y = recover String end\n"
     "      USize(0)\n"
     "    until true end\n"
-    "    y.append(\"x\")";
+    "    let t: String tag = y";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -3918,7 +3921,7 @@ TEST_F(ReferTest, BreakWithValueInLoopBodyIgnoresLoopLocal)
     "    let z = \"later\"\n"
     "    z";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, BreakWithValueInRepeatBodyAfterContinue)
@@ -4017,7 +4020,7 @@ TEST_F(ReferTest, BreakInRepeatConditionIgnoresConditionLocal)
     "    let z = \"later\"\n"
     "    z";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, BreakWithValueInForBodySkipsLaterAssignment)
@@ -4222,7 +4225,7 @@ TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileAfterAssigningConsumedAgain)
     "    end\n"
     "    consume x";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, BreakWithValueInInnerLoopIsNotOnlyExitOfOuterLoop)
@@ -4355,9 +4358,11 @@ TEST_F(ReferTest, OnlyExitBreaksOfWhileAndOneSkipsAssigningConsumedAgain)
     "    else\n"
     "      return 0\n"
     "    end\n"
-    "    x.size()";
+    "    let t: String tag = x\n"
+    "    r";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, OnlyExitBreaksOfRepeatAfterAssigningConsumedAgain)
@@ -4379,7 +4384,7 @@ TEST_F(ReferTest, OnlyExitBreaksOfRepeatAfterAssigningConsumedAgain)
     "    end\n"
     "    consume x";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, BreakWithValueIsOnlyExitOfWhileAssignsField)
@@ -4728,8 +4733,8 @@ TEST_F(ReferTest,
     "    end\n"
     "    Sink(consume k)";
 
-  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, BreakWithValueInWhileWithFallthroughBodyLeavesFieldUndefined)
@@ -4797,7 +4802,7 @@ TEST_F(ReferTest, TryElseSeesConsumeBeforeErrorOnBranch)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -4826,7 +4831,7 @@ TEST_F(ReferTest, TryElseSeesConsumeBeforeErrorInMatchCase)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -4853,7 +4858,7 @@ TEST_F(ReferTest, TryThenSeesConsumeBeforeReturn)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -4883,7 +4888,7 @@ TEST_F(ReferTest, TryElseIgnoresConsumeBeforeReturn)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, TryRecoveryPatternOutsideLoop)
@@ -4910,7 +4915,7 @@ TEST_F(ReferTest, TryRecoveryPatternOutsideLoop)
     "    end\n"
     "    x.touch()\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, TryRecoveryPatternWithIfOutsideLoop)
@@ -4938,13 +4943,12 @@ TEST_F(ReferTest, TryRecoveryPatternWithIfOutsideLoop)
     "    end\n"
     "    x.touch()\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, TryRecoveryPatternInsideLoop)
 {
-  // In a loop, else can't assign again a local that the body consumed until
-  // #7295 is fixed.
+  // In a loop, else can assign again a local that the body consumed.
   const char* src =
     "class iso C\n"
     "  fun ref touch() => None\n"
@@ -4967,10 +4971,7 @@ TEST_F(ReferTest, TryRecoveryPatternInsideLoop)
     "primitive P\n"
     "  fun apply(c: C): C^ ? => error\n";
 
-  TEST_ERRORS_3(src,
-    "can't reassign to a consumed identifier in a try expression unless it is reassigned in the same expression",
-    "left side must be something that can be assigned to",
-    "identifier 'x' is consumed when the loop exits");
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, TryErrorFromInnerElseReachesOuterElse)
@@ -5000,7 +5001,7 @@ TEST_F(ReferTest, TryErrorFromInnerElseReachesOuterElse)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -5032,7 +5033,7 @@ TEST_F(ReferTest, TryErrorThroughInnerThenReachesOuterElse)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -5063,7 +5064,7 @@ TEST_F(ReferTest, TryReturnThroughInnerThenReachesOuterThen)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -5092,7 +5093,7 @@ TEST_F(ReferTest, TryElseErrorBeforeReassignment)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -5121,7 +5122,7 @@ TEST_F(ReferTest, TryElseErrorAfterReassignment)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, TryElseTwoErrorPointsWorstStatus)
@@ -5147,7 +5148,7 @@ TEST_F(ReferTest, TryElseTwoErrorPointsWorstStatus)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -5177,7 +5178,7 @@ TEST_F(ReferTest, TryThenWithoutElseSeesBreakConsume)
     "      end\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -5207,7 +5208,7 @@ TEST_F(ReferTest, TryThenSeesConsumeBeforeContinue)
     "      end\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -5238,8 +5239,9 @@ TEST_F(ReferTest, BreakThroughConsumingThen)
     "    end\n"
     "    y.touch()\n";
 
-  TEST_ERRORS_1(src,
-    "a then clause that this break passes through consumes 'y'");
+  TEST_VERIFY_ERRORS_2(src,
+    "identifier 'y' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, ContinueThroughConsumingThen)
@@ -5269,8 +5271,9 @@ TEST_F(ReferTest, ContinueThroughConsumingThen)
     "    end\n"
     "    y.touch()\n";
 
-  TEST_ERRORS_1(src,
-    "a then clause that this continue passes through consumes 'y'");
+  TEST_VERIFY_ERRORS_2(src,
+    "identifier 'y' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, ConditionBreakThroughConsumingThen)
@@ -5294,8 +5297,8 @@ TEST_F(ReferTest, ConditionBreakThroughConsumingThen)
     "    end\n"
     "    y.touch()\n";
 
-  TEST_ERRORS_2(src,
-    "a then clause that this break passes through consumes 'y'",
+  TEST_VERIFY_ERRORS_2(src,
+    "identifier 'y' is consumed when the loop exits",
     "can't use a consumed local or field in an expression");
 }
 
@@ -5385,7 +5388,7 @@ TEST_F(ReferTest, BreakFromLoopElseRunsThen)
     "      end\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -5413,7 +5416,7 @@ TEST_F(ReferTest, TryElseLocalReusesBodyLocalName)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, TryThenLocalReusesBodyLocalName)
@@ -5442,7 +5445,7 @@ TEST_F(ReferTest, TryThenLocalReusesBodyLocalName)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, TryLocalAfterTryReusesBodyLocalName)
@@ -5468,7 +5471,7 @@ TEST_F(ReferTest, TryLocalAfterTryReusesBodyLocalName)
     "    let x = C\n"
     "    x.touch()\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ConditionBreakThenConsumesConditionLocal)
@@ -5490,7 +5493,7 @@ TEST_F(ReferTest, ConditionBreakThenConsumesConditionLocal)
     "      None\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ConsumeThisAtErrorPointReachesElse)
@@ -5517,7 +5520,7 @@ TEST_F(ReferTest, ConsumeThisAtErrorPointReachesElse)
     "primitive KP\n"
     "  fun apply(k: K) ? => error\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed 'this' in an expression");
 }
 
@@ -5543,7 +5546,7 @@ TEST_F(ReferTest, ConsumeThisBeforeReturnReachesThen)
     "    end\n"
     "    None\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed 'this' in an expression");
 }
 
@@ -5729,7 +5732,7 @@ TEST_F(ReferTest, ErrorPointAsReachesElse)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -5757,7 +5760,7 @@ TEST_F(ReferTest, ErrorPointInLambdaCaptureValue)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -5785,7 +5788,7 @@ TEST_F(ReferTest, ErrorPointInObjectFieldInitialiser)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -5812,7 +5815,7 @@ TEST_F(ReferTest, PartialCallInObjectLiteralMethodIsNotAnErrorPoint)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, AsInObjectLiteralMethodIsNotAnErrorPoint)
@@ -5836,7 +5839,7 @@ TEST_F(ReferTest, AsInObjectLiteralMethodIsNotAnErrorPoint)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, PartialCallInLambdaBodyIsNotAnErrorPoint)
@@ -5861,7 +5864,7 @@ TEST_F(ReferTest, PartialCallInLambdaBodyIsNotAnErrorPoint)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, AsInLambdaBodyIsNotAnErrorPoint)
@@ -5885,7 +5888,7 @@ TEST_F(ReferTest, AsInLambdaBodyIsNotAnErrorPoint)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, LambdaBodyInObjectFieldInitialiserIsNotAnErrorPoint)
@@ -5910,7 +5913,7 @@ TEST_F(ReferTest, LambdaBodyInObjectFieldInitialiserIsNotAnErrorPoint)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, LambdaBodyInLambdaCaptureValueIsNotAnErrorPoint)
@@ -5935,7 +5938,7 @@ TEST_F(ReferTest, LambdaBodyInLambdaCaptureValueIsNotAnErrorPoint)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, PartialCallConsumingArgumentReachesElse)
@@ -5961,7 +5964,7 @@ TEST_F(ReferTest, PartialCallConsumingArgumentReachesElse)
     "primitive P\n"
     "  fun apply(c: C) ? => error\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -5988,7 +5991,7 @@ TEST_F(ReferTest, PartialCallSameExpressionReachesElse)
     "primitive P\n"
     "  fun apply(c: C): C^ ? => error\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -6013,7 +6016,7 @@ TEST_F(ReferTest, ReturnInSameExpressionReachesThen)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -6068,7 +6071,7 @@ TEST_F(ReferTest, BreakThroughConsumingThenLocalInIfInLoop)
     "      end\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, BreakThroughConsumingThenLocalBeforeLoop)
@@ -6098,8 +6101,7 @@ TEST_F(ReferTest, BreakThroughConsumingThenLocalBeforeLoop)
     "      end\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
-    "a then clause that this break passes through consumes 'x'");
+  TEST_VERIFY_ERRORS_1(src, "identifier 'x' is consumed when the loop exits");
 }
 
 TEST_F(ReferTest, ThenReassignmentVisibleAfterTry)
@@ -6125,7 +6127,7 @@ TEST_F(ReferTest, ThenReassignmentVisibleAfterTry)
     "    end\n"
     "    x.touch()\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ReturnConsumeInTryThenUseAfter)
@@ -6152,7 +6154,7 @@ TEST_F(ReferTest, ReturnConsumeInTryThenUseAfter)
     "    end\n"
     "    consume x\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ForLoopInTry)
@@ -6178,7 +6180,7 @@ TEST_F(ReferTest, ForLoopInTry)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, WithInTryConsumeBeforeError)
@@ -6194,6 +6196,7 @@ TEST_F(ReferTest, WithInTryConsumeBeforeError)
     "primitive Use\n"
     "  fun apply(a: Any box) => None\n"
     "class D\n"
+    "  new create() => None\n"
     "  fun dispose() => None\n"
     "class H\n"
     "  fun f() =>\n"
@@ -6207,7 +6210,7 @@ TEST_F(ReferTest, WithInTryConsumeBeforeError)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -6238,7 +6241,7 @@ TEST_F(ReferTest, EnclosingIfAroundTryConsumeOnReturn)
     "      end\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, BodyLocalConsumedThenValueAndConditionBreaks)
@@ -6271,7 +6274,7 @@ TEST_F(ReferTest, BodyLocalConsumedThenValueAndConditionBreaks)
     "      U8(2)\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -6305,7 +6308,7 @@ TEST_F(ReferTest, TryInLoopElseClause)
     "      end\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -6337,7 +6340,7 @@ TEST_F(ReferTest, TryBetweenLoops)
     "      end\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -6365,7 +6368,7 @@ TEST_F(ReferTest, LocalDeclaredAndConsumedInCrossedThenThenBreak)
     "      end\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, RepeatConditionLocalReadInElseThenReusedAfterLoop)
@@ -6456,8 +6459,7 @@ TEST_F(ReferTest, RepeatConditionBodyAssignsBeforeContinue)
 
 TEST_F(ReferTest, RepeatConditionBodyReassignsConsumedBeforeContinue)
 {
-  // Valid, but rejected until #7296 is fixed. The body assigns y again
-  // before its continue.
+  // The body assigns y again before its continue.
   const char* src =
     "class iso C\n"
     "  fun ref touch() => None\n"
@@ -6471,18 +6473,14 @@ TEST_F(ReferTest, RepeatConditionBodyReassignsConsumedBeforeContinue)
     "  var keep: (C | None) = None\n"
     "  fun ref f(c: Bool, a: Array[U8]) =>\n"
     "    var y = C\n"
-    "    var n: USize = 0\n"
     "    keep = consume y\n"
     "    repeat\n"
-    "      n = n + 1\n"
     "      y = C\n"
     "      if c then continue end\n"
-    "    until (try a(n)?; n > 2 else y.touch(); true end) end\n"
+    "    until (try a(0)?; c else y.touch(); true end) end\n"
     "    y = C\n";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    "identifier 'y' is consumed when the loop exits");
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, RepeatConditionAssignsBeforeTry)
@@ -6510,8 +6508,7 @@ TEST_F(ReferTest, RepeatConditionAssignsBeforeTry)
 TEST_F(ReferTest, RepeatConditionReturnThroughThenConstructor)
 {
   // The body sets f before its continue, so f is defined when the condition
-  // returns through the then clause. #7296 tracks the same shape for consumed
-  // locals.
+  // returns through the then clause.
   const char* src =
     "class iso C\n"
     "  fun ref touch() => None\n"
@@ -6564,7 +6561,7 @@ TEST_F(ReferTest, BreakThroughThenNotTouchingConsumedLocal)
     "      end\n"
     "    end\n";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, RepeatConditionErrorAfterConditionAssignsInOuterTry)
@@ -6597,8 +6594,7 @@ TEST_F(ReferTest, RepeatConditionErrorAfterConditionAssignsInOuterTry)
 
 TEST_F(ReferTest, RepeatConditionReassignsConsumedBeforeTry)
 {
-  // Valid, but rejected until #7296 is fixed. The condition assigns y
-  // again before the try's error point.
+  // The condition assigns y again before the try's error point.
   const char* src =
     "class iso C\n"
     "  fun ref touch() => None\n"
@@ -6612,18 +6608,14 @@ TEST_F(ReferTest, RepeatConditionReassignsConsumedBeforeTry)
     "  var keep: (C | None) = None\n"
     "  fun ref f(c: Bool, a: Array[U8]) =>\n"
     "    var y = C\n"
-    "    var n: USize = 0\n"
     "    keep = consume y\n"
     "    repeat\n"
-    "      n = n + 1\n"
     "      if c then continue end\n"
     "      y = C\n"
-    "    until (y = C; try a(n)?; n > 2 else y.touch(); true end) end\n"
+    "    until (y = C; try a(0)?; c else y.touch(); true end) end\n"
     "    y = C\n";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    "identifier 'y' is consumed when the loop exits");
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, RepeatConditionElseReadsConsumedAfterSkippingContinue)
@@ -6643,18 +6635,15 @@ TEST_F(ReferTest, RepeatConditionElseReadsConsumedAfterSkippingContinue)
     "  var keep: (C | None) = None\n"
     "  fun ref f(c: Bool, a: Array[U8]) =>\n"
     "    var y = C\n"
-    "    var n: USize = 0\n"
     "    keep = consume y\n"
     "    repeat\n"
-    "      n = n + 1\n"
     "      if c then continue end\n"
     "      y = C\n"
-    "    until (try a(n)?; true else y.touch(); true end) end\n"
+    "    until (try a(0)?; true else y.touch(); true end) end\n"
     "    y = C\n";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    "identifier 'y' is consumed when the loop exits");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, ObjectFieldInitialiserConsumeThenErrorReachesElse)
@@ -6681,7 +6670,7 @@ TEST_F(ReferTest, ObjectFieldInitialiserConsumeThenErrorReachesElse)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -6706,7 +6695,7 @@ TEST_F(ReferTest, LambdaCaptureValueConsumeThenErrorReachesElse)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -6723,6 +6712,7 @@ TEST_F(ReferTest, WithBodyConsumeThenErrorReachesElse)
     "primitive Use\n"
     "  fun apply(a: Any box) => None\n"
     "class D\n"
+    "  new create() => None\n"
     "  fun dispose() => None\n"
     "class H\n"
     "  fun f(c: Bool) =>\n"
@@ -6735,7 +6725,7 @@ TEST_F(ReferTest, WithBodyConsumeThenErrorReachesElse)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -6762,7 +6752,7 @@ TEST_F(ReferTest, MatchGuardConsumeThenErrorReachesElse)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -6796,7 +6786,7 @@ TEST_F(ReferTest, ErrorThroughInnerElseAndThenReachesOuterElse)
     "      x.touch()\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -6825,7 +6815,7 @@ TEST_F(ReferTest, ElseConsumeThenErrorReachesOwnThen)
     "      end\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "can't use a consumed local or field in an expression");
 }
 
@@ -6860,8 +6850,7 @@ TEST_F(ReferTest, BreakThroughTwoThensConsumingSameName)
     "      y = C\n"
     "    end\n";
 
-  TEST_ERRORS_1(src,
-    "a then clause that this break passes through consumes 'y'");
+  TEST_VERIFY_ERRORS_1(src, "identifier 'y' is consumed when the loop exits");
 }
 
 TEST_F(ReferTest, RepeatWithoutElseValueBreakDefinesAfterLoop)
@@ -6913,13 +6902,15 @@ TEST_F(ReferTest, TupleAssignLhsLaterConsumeLeavesEarlierTargetConsumed)
     "  var f: U32 = 0\n"
     "actor Main\n"
     "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
     "  fun ref steal(s: String iso): Box => _b\n"
     "  fun ref run() =>\n"
     "    var y: String iso = recover String end\n"
     "    (y, steal(consume y).f) = (recover String end, U32(1))\n"
     "    let z: String tag = y";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, TupleAssignLhsNestedEarlierTargetConsumedByLaterTarget)
@@ -6929,6 +6920,7 @@ TEST_F(ReferTest, TupleAssignLhsNestedEarlierTargetConsumedByLaterTarget)
     "  var f: U32 = 0\n"
     "actor Main\n"
     "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
     "  fun ref steal(s: String iso): Box => _b\n"
     "  fun ref run() =>\n"
     "    var a: U32 = 0\n"
@@ -6937,7 +6929,8 @@ TEST_F(ReferTest, TupleAssignLhsNestedEarlierTargetConsumedByLaterTarget)
     "      ((U32(1), recover String end), U32(2))\n"
     "    let z: String tag = y";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, TupleAssignLhsLaterNestedTargetConsumesEarlierTarget)
@@ -6947,6 +6940,7 @@ TEST_F(ReferTest, TupleAssignLhsLaterNestedTargetConsumesEarlierTarget)
     "  var f: U32 = 0\n"
     "actor Main\n"
     "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
     "  fun ref steal(s: String iso): Box => _b\n"
     "  fun ref run() =>\n"
     "    var a: U32 = 0\n"
@@ -6955,7 +6949,8 @@ TEST_F(ReferTest, TupleAssignLhsLaterNestedTargetConsumesEarlierTarget)
     "      (recover String end, (U32(1), U32(2)))\n"
     "    let z: String tag = y";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, TupleAssignLhsEarlierConsumeReassignedByLaterTargetCompiles)
@@ -6965,13 +6960,14 @@ TEST_F(ReferTest, TupleAssignLhsEarlierConsumeReassignedByLaterTargetCompiles)
     "  var f: U32 = 0\n"
     "actor Main\n"
     "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
     "  fun ref steal(s: String iso): Box => _b\n"
     "  fun ref run() =>\n"
     "    var y: String iso = recover String end\n"
     "    (steal(consume y).f, y) = (U32(1), recover String end)\n"
     "    let z: String tag = y";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, TupleAssignLhsNestedEarlierConsumeReassignedLaterCompiles)
@@ -6981,6 +6977,7 @@ TEST_F(ReferTest, TupleAssignLhsNestedEarlierConsumeReassignedLaterCompiles)
     "  var f: U32 = 0\n"
     "actor Main\n"
     "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
     "  fun ref steal(s: String iso): Box => _b\n"
     "  fun ref run() =>\n"
     "    var a: U32 = 0\n"
@@ -6989,7 +6986,7 @@ TEST_F(ReferTest, TupleAssignLhsNestedEarlierConsumeReassignedLaterCompiles)
     "      ((U32(1), U32(2)), recover String end)\n"
     "    let z: String tag = y";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, TupleAssignLhsEarlierConsumeWithUsedResultRejected)
@@ -6999,14 +6996,14 @@ TEST_F(ReferTest, TupleAssignLhsEarlierConsumeWithUsedResultRejected)
     "  var f: U32 = 0\n"
     "actor Main\n"
     "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
     "  fun ref steal(s: String iso): Box => _b\n"
     "  fun ref run() =>\n"
     "    var y: String iso = recover String end\n"
     "    let r = ((steal(consume y).f, y) = (U32(1), recover String end))";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    "left side must be something that can be assigned to");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, TupleAssignLhsEarlierTargetDefinesLocalForLaterTarget)
@@ -7047,13 +7044,14 @@ TEST_F(ReferTest, TupleAssignLhsEarlierTargetRestoresConsumedForLaterTarget)
     "  var f: U32 = 0\n"
     "actor Main\n"
     "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
     "  fun ref peek(s: String tag): Box => _b\n"
     "  fun ref run() =>\n"
     "    var y: String iso = recover String end\n"
     "    let s = consume y\n"
     "    (y, peek(y).f) = (recover String end, U32(1))";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, TupleAssignLhsLaterTargetCannotRestoreConsumedForEarlier)
@@ -7063,13 +7061,15 @@ TEST_F(ReferTest, TupleAssignLhsLaterTargetCannotRestoreConsumedForEarlier)
     "  var f: U32 = 0\n"
     "actor Main\n"
     "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
     "  fun ref peek(s: String tag): Box => _b\n"
     "  fun ref run() =>\n"
     "    var y: String iso = recover String end\n"
     "    let s = consume y\n"
     "    (peek(y).f, y) = (U32(1), recover String end)";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, TupleAssignLhsEarlierFieldCompletesThisForLaterTarget)
@@ -7134,13 +7134,15 @@ TEST_F(ReferTest, TupleAssignLhsValueTupleReadsConsumedSiblingRejected)
     "  var a: U32 = 0\n"
     "actor Main\n"
     "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
     "  fun ref pick(p: (String iso, String tag)): Box => _b\n"
     "  fun ref run() =>\n"
     "    var y: String iso = recover String end\n"
     "    var z: U32 = 0\n"
     "    (pick((consume y, y)).a, z) = (U32(1), U32(2))";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, TupleAssignLhsConsumeReadBeforeLaterReassignRejected)
@@ -7151,6 +7153,7 @@ TEST_F(ReferTest, TupleAssignLhsConsumeReadBeforeLaterReassignRejected)
     "  var g: U32 = 0\n"
     "actor Main\n"
     "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
     "  fun ref steal(s: String iso): Box => _b\n"
     "  fun ref peek(s: String tag): Box => _b\n"
     "  fun ref run() =>\n"
@@ -7158,7 +7161,8 @@ TEST_F(ReferTest, TupleAssignLhsConsumeReadBeforeLaterReassignRejected)
     "    (steal(consume y).f, peek(y).g, y) =\n"
     "      (U32(1), U32(2), recover String end)";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, TupleAssignLhsDuplicateLetTargetRejected)
@@ -7191,6 +7195,7 @@ TEST_F(ReferTest, TupleAssignLhsPartialCallBetweenConsumeAndReassignInTry)
     "  var g: U32 = 0\n"
     "actor Main\n"
     "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
     "  fun ref steal(s: String iso): Box => _b\n"
     "  fun ref fail(): Box ? => error\n"
     "  fun ref peek(s: String tag) => None\n"
@@ -7203,7 +7208,8 @@ TEST_F(ReferTest, TupleAssignLhsPartialCallBetweenConsumeAndReassignInTry)
     "      peek(y)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, TupleAssignLhsValueTupleFieldConsumeNotMatchedAsTarget)
@@ -7224,8 +7230,10 @@ TEST_F(ReferTest, TupleAssignLhsValueTupleFieldConsumeNotMatchedAsTarget)
     " expression");
 }
 
-TEST_F(ReferTest, TupleAssignLhsConsumeInTryWhilePartialCallReassignRejected)
+TEST_F(ReferTest, TupleAssignLhsConsumeInTryWhilePartialCallReassignCompiles)
 {
+  // An error after the consume leaves the loop, so no loop part ends with y
+  // consumed.
   const char* src =
     "class Box\n"
     "  var f: U32 = 0\n"
@@ -7244,12 +7252,7 @@ TEST_F(ReferTest, TupleAssignLhsConsumeInTryWhilePartialCallReassignRejected)
     "      end\n"
     "    end";
 
-  const char* errs[] = {
-    "can't reassign to a consumed identifier in a try expression if there is a"
-    " partial call involved",
-    NULL
-  };
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, TupleAssignLhsConsumeInTryWhileWithoutPartialCallCompiles)
@@ -7327,13 +7330,15 @@ TEST_F(ReferTest, TupleAssignLhsParenthesizedTopLevelLaterConsumeRejected)
     "  var f: U32 = 0\n"
     "actor Main\n"
     "  let _b: Box = Box\n"
+    "  new create(env: Env) => None\n"
     "  fun ref steal(s: String iso): Box => _b\n"
     "  fun ref run() =>\n"
     "    var y: String iso = recover String end\n"
     "    ((y, steal(consume y).f)) = (recover String end, U32(1))\n"
     "    let z: String tag = y";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, TupleAssignLhsParamMultiDotRestoresFieldForLaterTarget)
@@ -7455,9 +7460,10 @@ TEST_F(ReferTest, RepeatTrailingValuelessBreakElseConsumesLocal)
     "      let q = consume x\n"
     "      None\n"
     "    end\n"
-    "    x.size()";
+    "    let t: String tag = x";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, RepeatTrailingValueBreakSkipsElseConsume)
@@ -7493,7 +7499,7 @@ TEST_F(ReferTest, RepeatTrailingValuelessBreakElseConsumesThis)
     "    end\n"
     "    let r = this";
 
-  TEST_ERRORS_1(src, "can't use a consumed 'this' in an expression");
+  TEST_VERIFY_ERRORS_1(src, "can't use a consumed 'this' in an expression");
 }
 
 TEST_F(ReferTest, RepeatTrailingValuelessBreakElseConsumesAndReassigns)
@@ -7508,9 +7514,9 @@ TEST_F(ReferTest, RepeatTrailingValuelessBreakElseConsumesAndReassigns)
     "      let q = consume x\n"
     "      x = recover String end\n"
     "    end\n"
-    "    x.size()";
+    "    let t: String tag = x";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, RepeatTrailingValuelessBreakElseDefinesAndReadsLocals)
@@ -7647,7 +7653,7 @@ TEST_F(ReferTest, RepeatReassignConsumedBeforeValuelessBreakOrInElse)
     "      x = recover String end\n"
     "      break\n"
     "    until true else\n"
-    "      x.size()\n"
+    "      let t1: String tag = x\n"
     "    end\n"
     "    let keep2 = consume x\n"
     "    repeat\n"
@@ -7655,9 +7661,9 @@ TEST_F(ReferTest, RepeatReassignConsumedBeforeValuelessBreakOrInElse)
     "    until true else\n"
     "      x = recover String end\n"
     "    end\n"
-    "    x.size()";
+    "    let t2: String tag = x";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, RepeatOnlyExitValueBreakWithoutElseDefines)
@@ -7742,9 +7748,9 @@ TEST_F(ReferTest, RepeatMultipleValueBreaksUnreachableElseConsumeDoesNotLeak)
     "      let q = consume x\n"
     "      USize(2)\n"
     "    end\n"
-    "    x.size()";
+    "    let t: String tag = x";
 
-  TEST_COMPILE(src);
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakBothAssign)
@@ -7813,9 +7819,10 @@ TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakElseConsumes)
     "      let q = consume x\n"
     "      USize(1)\n"
     "    end\n"
-    "    x.size()";
+    "    let t: String tag = x";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakElseJumpsAway)
@@ -7918,9 +7925,10 @@ TEST_F(ReferTest, RepeatReachableCondContinueReachesElseConsume)
     "      let q = consume x\n"
     "      None\n"
     "    end\n"
-    "    x.size()";
+    "    let t: String tag = x";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(ReferTest, InfixBinopDefinesLeftBeforeRight)
@@ -8465,7 +8473,7 @@ TEST_F(ReferTest, RepeatContinueAfterPartialAssignConsumeRejected)
     "identifier 'x' is consumed when the loop exits",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, RepeatContinueThroughThenPartialAssignConsumeRejected)
@@ -8497,10 +8505,10 @@ TEST_F(ReferTest, RepeatContinueThroughThenPartialAssignConsumeRejected)
     "    end";
 
   const char* errs[] = {
-    "a then clause that this continue passes through consumes 'x'",
+    "identifier 'x' is consumed when the loop exits",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileBodyPartialAssignConsumeRejected)
@@ -8524,7 +8532,7 @@ TEST_F(ReferTest, WhileBodyPartialAssignConsumeRejected)
     "identifier 'x' is consumed when the loop exits",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, WhileBodyPartialAssignConsumeThenPartialAssignRejected)
@@ -8551,11 +8559,13 @@ TEST_F(ReferTest, WhileBodyPartialAssignConsumeThenPartialAssignRejected)
     "identifier 'x' is consumed when the loop exits",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
-TEST_F(ReferTest, WhileTryReassignRestrictedAfterPartialAssignConsumeRejected)
+TEST_F(ReferTest, WhileTryElseAfterPartialAssignConsumeRejected)
 {
+  // An error after the consume runs the else clause, which doesn't assign x,
+  // so a path can end the body with x consumed, which the loop rule rejects.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -8578,13 +8588,7 @@ TEST_F(ReferTest, WhileTryReassignRestrictedAfterPartialAssignConsumeRejected)
     "    end\n"
     "    x = K";
 
-  const char* errs[] = {
-    "can't reassign to a consumed identifier in a try expression unless it is reassigned in the same expression",
-    "left side must be something that can be assigned to",
-    "identifier 'x' is consumed when the loop exits",
-    NULL
-  };
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_VERIFY_ERRORS_1(src, "identifier 'x' is consumed when the loop exits");
 }
 
 TEST_F(ReferTest, TryThenPartialReassignAfterBodyConsumeDoesNotAllowSecondConsume)
@@ -8609,10 +8613,9 @@ TEST_F(ReferTest, TryThenPartialReassignAfterBodyConsumeDoesNotAllowSecondConsum
 
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, NestedTryThenPartialReassignOnErrorPathDoesNotAllowSecondConsume)
@@ -8639,10 +8642,9 @@ TEST_F(ReferTest, NestedTryThenPartialReassignOnErrorPathDoesNotAllowSecondConsu
 
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, TryThenConsumeThenPartialReassignDoesNotAllowSecondConsume)
@@ -8685,7 +8687,7 @@ TEST_F(ReferTest, ConsumeThisInOneIfBranchStillRejectedOnLaterUse)
     "can't use a consumed 'this' in an expression",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarAssignedInBothBranchesOneConsumedValid)
@@ -8929,10 +8931,10 @@ TEST_F(ReferTest, RepeatContinueUnassignedThroughThenPartialAssignConsumeRejecte
     "    end";
 
   const char* errs[] = {
-    "a then clause that this continue passes through consumes 'x'",
+    "identifier 'x' is consumed when the loop exits",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, UninitVarSameExprPartialConsumeInWhileTryAllowed)
@@ -8957,8 +8959,10 @@ TEST_F(ReferTest, UninitVarSameExprPartialConsumeInWhileTryAllowed)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(ReferTest, UninitVarSameExprPartialConsumeErrorPathReassignRejected)
+TEST_F(ReferTest, UninitVarSameExprPartialConsumeErrorPathReassignCompiles)
 {
+  // The else clause assigns k on the error path, so every path through the
+  // body ends with k assigned.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -8976,13 +8980,7 @@ TEST_F(ReferTest, UninitVarSameExprPartialConsumeErrorPathReassignRejected)
     "    end\n"
     "    k = K";
 
-  const char* errs[] = {
-    "can't reassign to a consumed identifier in a try expression unless it is reassigned in the same expression",
-    "left side must be something that can be assigned to",
-    "identifier 'k' is consumed when the loop exits",
-    NULL
-  };
-  DO(test_expected_errors(src, "expr", errs));
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, SubExprExhaustiveMatchThenConsumeOnErrorPathLeavesFieldUndefined)
@@ -9072,7 +9070,7 @@ TEST_F(ReferTest, ReadUndefinedConsumedLocalRejected)
     "can't use a consumed local or field in an expression",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, DestructiveReadOfUndefinedConsumedLocalRejected)
@@ -9089,14 +9087,15 @@ TEST_F(ReferTest, DestructiveReadOfUndefinedConsumedLocalRejected)
 
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
-    "left side must be something that can be assigned to",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
-TEST_F(ReferTest, MultiDotUndefinedConsumedReassignInWhileTryRejected)
+TEST_F(ReferTest, MultiDotConsumeWithPartialCallBeforeWhileTryRejected)
 {
+  // The two assignments that consume bx.k have a partial call. The loop's try
+  // assigns bx.k without consuming it, so the loop has no error.
   const char* src =
     "class iso K\n"
     "class Boxed\n"
@@ -9132,11 +9131,20 @@ TEST_F(ReferTest, MultiDotUndefinedConsumedReassignInWhileTryRejected)
     "    bx.k = K";
 
   const char* errs[] = {
-    "can't reassign to a consumed identifier in a try expression unless it is reassigned in the same expression",
-    "left side must be something that can be assigned to",
+    "can't reassign to a consumed field in an expression if there is a partial"
+    " call involved",
+    "can't reassign to a consumed field in an expression if there is a partial"
+    " call involved",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)12, e->line);
+  e = e->next;
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ((size_t)19, e->line);
 }
 
 TEST_F(ReferTest, MultiDotSameExprPartialConsumeInWhileTryAllowed)
@@ -11173,6 +11181,8 @@ TEST_F(ReferTest,
 
 TEST_F(ReferTest, AllJumpingWithAndTryPropagationRejected)
 {
+  // Each repeat body always returns, so its condition can't run. TODO(#7913):
+  // the walk of a clause that can't run still checks its reads.
   const char* src =
     "class D\n"
     "  new create() => None\n"
@@ -11207,12 +11217,10 @@ TEST_F(ReferTest, AllJumpingWithAndTryPropagationRejected)
 
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
-    "identifier 'k' is consumed when the loop exits",
     "can't use a consumed local or field in an expression",
-    "identifier 'n' is consumed when the loop exits",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(ReferTest, AllJumpingTryThenAssignReadInRepeatConditionRejected)

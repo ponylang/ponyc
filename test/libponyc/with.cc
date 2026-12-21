@@ -529,7 +529,8 @@ TEST_F(WithTest, InitialiserConsumeReachesLaterInitialiser)
     "      None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(WithTest, InitialiserReadBeforeLaterInitialiserConsumeCompiles)
@@ -548,7 +549,7 @@ TEST_F(WithTest, InitialiserReadBeforeLaterInitialiserConsumeCompiles)
     "      None\n"
     "    end";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(WithTest, InitialiserDefinitionReachesLaterInitialiser)
@@ -604,7 +605,8 @@ TEST_F(WithTest, InitialiserConsumeBeforeLaterInitialiserErrorReachesElse)
     "      P.peek(x)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(WithTest, InitialiserErrorBeforeLaterInitialiserConsumeLeavesElseDefined)
@@ -628,7 +630,7 @@ TEST_F(WithTest, InitialiserErrorBeforeLaterInitialiserConsumeLeavesElseDefined)
     "      P.peek(x)\n"
     "    end";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(WithTest, DuplicateWithBindingReportsSecondAtFirst)

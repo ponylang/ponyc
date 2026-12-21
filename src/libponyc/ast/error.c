@@ -445,6 +445,41 @@ bool errorframe_discard_if(bool accepted, errorframe_t* frame)
   return accepted;
 }
 
+bool errorframe_contains(errorframe_t* frame, const char* msg)
+{
+  pony_assert(frame != NULL);
+
+  for(errormsg_t* e = *frame; e != NULL; e = e->frame)
+  {
+    if((e->msg != NULL) && (strcmp(e->msg, msg) == 0))
+      return true;
+  }
+
+  return false;
+}
+
+void errorframe_remove(errorframe_t* frame, const char* msg)
+{
+  pony_assert(frame != NULL);
+  errormsg_t** link = frame;
+
+  while(*link != NULL)
+  {
+    errormsg_t* e = *link;
+
+    if((e->msg != NULL) && (strcmp(e->msg, msg) == 0))
+    {
+      *link = e->frame;
+      e->frame = NULL;
+      error_free(e);
+    }
+    else
+    {
+      link = &e->frame;
+    }
+  }
+}
+
 
 static bool is_provided_note(errormsg_t* e)
 {

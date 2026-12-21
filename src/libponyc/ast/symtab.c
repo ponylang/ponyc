@@ -327,11 +327,6 @@ bool sym_status_is_consumed(sym_status_t status)
     (status == SYM_UNDEFINED_CONSUMED_SAME_EXPR);
 }
 
-bool sym_status_is_consumed_full(sym_status_t status)
-{
-  return (status == SYM_CONSUMED) || (status == SYM_UNDEFINED_CONSUMED);
-}
-
 sym_consume_level_t sym_status_consume_level(sym_status_t status)
 {
   switch(status)
