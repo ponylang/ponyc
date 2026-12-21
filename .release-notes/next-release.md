@@ -9776,3 +9776,9 @@ On 64-bit Windows, writing or queuing a single buffer of 2 GiB or more to a `Fil
 
 On 64-bit Windows, the pipes behind `ProcessMonitor` cut byte counts down to 32 bits without clamping them. If a pending read or write was an exact multiple of 4 GiB, the count wrapped to 0. A read of 0 bytes looked like end of output and closed the child's stdout. A write of 0 bytes made no progress and kept retrying. For example, `ProcessMonitor.expect(1 << 32)` with the default notifier could trigger the read case. The counts are now clamped before they are cut down.
 
+## Fix `FilePath.from` accepting a path on another volume
+
+`FilePath.from` accepted a result on a different volume when its text started with the base path. On Windows, from a base of `/`, a `path'` such as `//host/share/file` or `\\?\C:\file` produced a `FilePath` on another volume, outside the base. `FilePath.from` now rejects a result on a different volume from its base.
+
+On Linux, macOS and the BSDs, a `path'` that starts with exactly two slashes, such as `//foo/bar` from a base of `/`, is now also an error. It used to produce a `FilePath` for `/foo/bar`. Use a single leading slash instead.
+
