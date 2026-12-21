@@ -9588,3 +9588,7 @@ On Windows, `Path.rel` looped forever when its two arguments became the same pat
 
 On 64-bit Windows, writing or queuing a single buffer of 2 GiB or more to a `File` passed a wrong byte count to the C runtime. Depending on the size, the write could fail, write only part of the data, or end the program. `File` now writes such a buffer in chunks of less than 2 GiB.
 
+## Fix `ProcessMonitor` pipe reads and writes of 4 GiB or more on Windows
+
+On 64-bit Windows, the pipes behind `ProcessMonitor` cut byte counts down to 32 bits without clamping them. If a pending read or write was an exact multiple of 4 GiB, the count wrapped to 0. A read of 0 bytes looked like end of output and closed the child's stdout. A write of 0 bytes made no progress and kept retrying. For example, `ProcessMonitor.expect(1 << 32)` with the default notifier could trigger the read case. The counts are now clamped before they are cut down.
+
