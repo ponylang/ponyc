@@ -1603,6 +1603,10 @@ class \nodoc\ iso _TestPathRel is UnitTest
 
       // Different drives must error.
       h.assert_error({()? => Path.rel("C:foo", "D:bar")? })
+
+      // Paths that differ as text but are the same after abs().
+      h.assert_eq[String](".", Path.rel("sub", Path.join(cwd_path, "sub"))?)
+      h.assert_eq[String](".", Path.rel(drive + ":", cwd_path)?)
     end
 
 class \nodoc\ iso _TestPathSplit is UnitTest

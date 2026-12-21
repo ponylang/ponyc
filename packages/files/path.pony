@@ -296,6 +296,10 @@ primitive Path
     ifdef windows then
       to_clean = abs(to_clean)
       target_clean = abs(target_clean)
+
+      if to_clean == target_clean then
+        return "."
+      end
     end
 
     let to_vol = volume(to_clean)
