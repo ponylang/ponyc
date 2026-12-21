@@ -480,7 +480,8 @@ class Directory
   fun touchat(target: String): Bool =>
     """
     Set the last access and modification times of a path relative to this
-    directory to now.
+    directory to now. Returns false if `FileTime` or `FileLookup` permission
+    is missing.
     """
     set_time_at(target, Time.now(), Time.now())
 
@@ -492,10 +493,11 @@ class Directory
   =>
     """
     Set the last access and modification times of a path relative to this
-    directory to the given values.
+    directory to the given values. Returns false if `FileTime` or `FileLookup`
+    permission is missing.
     """
     if
-      not path.caps(FileChown) or
+      not path.caps(FileTime) or
         not path.caps(FileLookup) or
         (_fd == -1)
     then
