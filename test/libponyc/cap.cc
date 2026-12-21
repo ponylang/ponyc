@@ -1453,3 +1453,50 @@ TEST_F(CapTest, ViewpointRightEphemeral)
   EXPECT_VP(lower_viewpoint_full, trn, hat, iso, hat, iso, hat);
   EXPECT_VP(lower_viewpoint_full, trn, hat, trn, hat, trn, hat);
 }
+
+// An `iso^` or `trn^` left side adapts each concrete right capability to one
+// that is at most what a `val` left side gives, in both the upper and the
+// lower view tables. viewpoint_upper and viewpoint_lower rely on this to use
+// `val` in place of an `iso^` or `trn^` that may or may not downgrade.
+TEST_F(CapTest, EphemeralIsolatedViewNotAboveVal)
+{
+  const token_id lefts[] = {TK_ISO, TK_TRN};
+  const token_id rights[] = {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG,
+    TK_CAP_READ, TK_CAP_SEND, TK_CAP_SHARE, TK_CAP_ALIAS, TK_CAP_ANY};
+  const token_id r_ephs[] = {TK_NONE, TK_EPHEMERAL, TK_ALIASED};
+
+  for(token_id left : lefts)
+  {
+    for(token_id right : rights)
+    {
+      token_id members[6];
+      int n = cap_set_members(right, members);
+
+      for(int i = 0; i < n; i++)
+      {
+        for(token_id r_eph : r_ephs)
+        {
+          token_id l_cap = members[i];
+          token_id l_e = r_eph;
+          token_id v_cap = members[i];
+          token_id v_e = r_eph;
+          ASSERT_TRUE(cap_view_upper(left, TK_EPHEMERAL, &l_cap, &l_e));
+          ASSERT_TRUE(cap_view_upper(TK_VAL, TK_NONE, &v_cap, &v_e));
+          EXPECT_TRUE(is_cap_sub_cap_bound(l_cap, l_e, v_cap, v_e))
+            << token_id_desc(left) << "^->" << token_id_desc(members[i])
+            << " upper";
+
+          l_cap = members[i];
+          l_e = r_eph;
+          v_cap = members[i];
+          v_e = r_eph;
+          ASSERT_TRUE(cap_view_lower(left, TK_EPHEMERAL, &l_cap, &l_e));
+          ASSERT_TRUE(cap_view_lower(TK_VAL, TK_NONE, &v_cap, &v_e));
+          EXPECT_TRUE(is_cap_sub_cap_bound(l_cap, l_e, v_cap, v_e))
+            << token_id_desc(left) << "^->" << token_id_desc(members[i])
+            << " lower";
+        }
+      }
+    }
+  }
+}

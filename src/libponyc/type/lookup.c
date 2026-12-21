@@ -31,13 +31,13 @@ static __pony_thread_local bool lookup_saw_undecided_guard = false;
 static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
   ast_t* orig, ast_t* type, const char* name, bool errors, bool allow_private);
 
-static bool arrow_right_can_be_box_or_tag(ast_t* right)
+static bool arrow_right_can_be_box_or_tag(ast_t* right, pass_opt_t* opt)
 {
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!viewpoint_possible_caps(right, caps, ephs, &count) || (count == 0))
+  if(!viewpoint_possible_caps(right, caps, ephs, &count, opt) || (count == 0))
     return true;
 
   for(int i = 0; i < count; i++)
@@ -53,13 +53,13 @@ static bool arrow_right_can_be_box_or_tag(ast_t* right)
   return false;
 }
 
-static bool arrow_can_yield_non_eph_iso_or_trn(ast_t* type)
+static bool arrow_can_yield_non_eph_iso_or_trn(ast_t* type, pass_opt_t* opt)
 {
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!viewpoint_possible_caps(type, caps, ephs, &count) || (count == 0))
+  if(!viewpoint_possible_caps(type, caps, ephs, &count, opt) || (count == 0))
     return true;
 
   for(int i = 0; i < count; i++)
@@ -77,8 +77,8 @@ static bool arrow_can_yield_non_eph_iso_or_trn(ast_t* type)
 
 // Downcast isolated capabilities on the left side of a TK_ARROW receiver so
 // `this->` in a `fun box` method never adapts through `iso` or `trn` (#1887).
-// When `eph_val` is set, ephemeral `iso^`/`trn^` already adapt as `val` and
-// stay unchanged.
+// When `eph_val` is set, the receiver's ephemeral `iso^`/`trn^` count as
+// `val` and stay unchanged.
 static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
   ast_t* from, pass_opt_t* opt)
 {
@@ -105,7 +105,7 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
       return ast_from(left, TK_BOX);
 
     case TK_ISO:
-      if(!arrow_right_can_be_box_or_tag(right))
+      if(!arrow_right_can_be_box_or_tag(right, opt))
         return ast_from(left, TK_REF);
 
       return left;
@@ -128,7 +128,7 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
             CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : left);
         }
 
-        if(!arrow_right_can_be_box_or_tag(right))
+        if(!arrow_right_can_be_box_or_tag(right, opt))
           return convert_cap_and_ephemeral(left, TK_REF, TK_NONE,
             CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : left);
 
@@ -160,7 +160,7 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
       if(!arrow_mods_empty(left))
       {
         ast_t* bound = viewpoint_arrow_lub_target(left,
-          CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : left);
+          CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : left, opt);
 
         if(bound == NULL)
           return left;
@@ -173,13 +173,14 @@ static ast_t* downcast_arrow_left(ast_t* left, ast_t* right, bool eph_val,
         return res;
       }
 
-      // Under AST_FLAG_ARROW_EPH_VAL, ephemeral iso^/trn^ from `left` already
-      // adapt as val.
-      if(eph_val && !arrow_can_yield_non_eph_iso_or_trn(left))
+      // When `eph_val` is set, ephemeral iso^/trn^ from `left` count as val.
+      if(eph_val && !arrow_can_yield_non_eph_iso_or_trn(left, opt))
         return left;
 
       AST_GET_CHILDREN(left, inner_left, inner_right);
-      bool inner_eph_val = ast_checkflag(left, AST_FLAG_ARROW_EPH_VAL);
+      viewpoint_downgrade_t inner_d = viewpoint_arrow_downgrade(left, opt);
+      VIEWPOINT_DOWNGRADE_SHADOW(left, inner_d);
+      bool inner_eph_val = inner_d != VIEWPOINT_DOWNGRADE_NEVER;
       ast_t* new_right = downcast_arrow_left(inner_right, right, eph_val, from,
         opt);
       // Pass pre-downcast `inner_right` so downcasting an inner `trn` to `box`
@@ -251,7 +252,7 @@ static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, ast_t* from,
       if(!arrow_mods_empty(receiver))
       {
         ast_t* bound = viewpoint_arrow_lub_target(receiver,
-          CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : receiver);
+          CAPENTRY_LOOKUP_RECEIVER, (from != NULL) ? from : receiver, opt);
 
         if(bound == NULL)
           return receiver;
@@ -265,7 +266,9 @@ static ast_t* downcast_iso_trn_receiver_to_ref(ast_t* receiver, ast_t* from,
       }
 
       AST_GET_CHILDREN(receiver, left, right);
-      bool eph_val = ast_checkflag(receiver, AST_FLAG_ARROW_EPH_VAL);
+      viewpoint_downgrade_t d = viewpoint_arrow_downgrade(receiver, opt);
+      VIEWPOINT_DOWNGRADE_SHADOW(receiver, d);
+      bool eph_val = d != VIEWPOINT_DOWNGRADE_NEVER;
 
       ast_t* downcasted_right = downcast_iso_trn_receiver_to_ref(right, from,
         opt);

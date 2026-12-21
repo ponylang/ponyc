@@ -171,8 +171,7 @@ static void scratch_append_u8(uint8_t v)
 //   - Compound nodes (UNION/ISECT/TUPLE): append child count, recurse
 //     into each child. The count makes (A, B) and (A, B, C) hash
 //     differently without a sentinel byte.
-//   - TK_ARROW: append what viewpoint_arrow_marks_fingerprint gives (the
-//     AST_FLAG_ARROW_EPH_VAL bit and any whole-type `!` and `^` steps), then
+//   - TK_ARROW: append what viewpoint_arrow_marks_fingerprint gives, then
 //     recurse LHS then RHS.
 //   - All other nodes (cap leaves, TK_THISTYPE, TK_DONTCARETYPE,
 //     TK_FUNTYPE, TK_INFERTYPE, TK_ERRORTYPE, TK_NONE, etc.): id only.

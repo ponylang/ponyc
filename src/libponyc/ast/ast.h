@@ -75,12 +75,15 @@ enum
   // viewpoints adapt as val instead of iso^ or trn^. Rebuild a TK_ARROW from
   // new sides with viewpoint_rebuild_arrow, which keeps this flag. To replace
   // a side with a type that has the same capabilities, without adapting
-  // again, copy the arrow and replace the side.
+  // again, copy the arrow and replace the side. After replacing the left
+  // side, call ast_arrow_mark_provenance.
   AST_FLAG_ARROW_EPH_VAL = AST_FLAG_CONST_ARRAY,
   // Compiler-generated: an add_comparable eq/ne method, or a type that the
-  // compiler writes from types the program wrote. Read it only on methods
-  // and types: on a repeat loop's else clause the bit is
-  // AST_FLAG_UNREACHED_ELSE.
+  // compiler writes from types the program wrote. A program can write a
+  // TK_ARROW whose left side is a TK_ARROW, and the flatten pass rejects that
+  // left side unless the arrow has this flag or the left side has whole-type
+  // steps. Read this flag only on methods and types: on a repeat loop's else
+  // clause the same bit is AST_FLAG_UNREACHED_ELSE.
   AST_FLAG_SYNTHESIZED  = 0x20000000,
   // On the else None that the sugar pass writes for a repeat loop without an
   // else clause: no statically reachable continue or valueless break targets
@@ -98,12 +101,23 @@ ast_t* ast_from(ast_t* ast, token_id id);
 
 /**
  * Create a new TK_ARROW node at the position of `orig` with children `left`
- * and `right`, preserving AST_FLAG_ARROW_EPH_VAL from `orig`. Parented `left`
- * and `right` nodes are duplicated; unattached nodes are attached directly.
+ * and `right`. If `orig` has AST_FLAG_ARROW_EPH_VAL, the new arrow gets it,
+ * and ast_arrow_mark_provenance marks the new arrow. Parented `left` and
+ * `right` nodes are duplicated; unattached nodes are attached directly.
  * `orig` must have no whole-type `!` or `^` steps: rebuild such an arrow with
  * viewpoint_rebuild_arrow.
  */
 ast_t* ast_from_arrow(ast_t* orig, ast_t* left, ast_t* right);
+
+/**
+ * If `arrow` has AST_FLAG_ARROW_EPH_VAL and its left side is a TK_ARROW, set
+ * AST_FLAG_SYNTHESIZED on `arrow`. Without AST_FLAG_SYNTHESIZED, the flatten
+ * pass accepts that left side only if it has whole-type steps. Call this after
+ * setting AST_FLAG_ARROW_EPH_VAL on an arrow, and after replacing the left
+ * side of an arrow in place. An arrow that already has AST_FLAG_SYNTHESIZED
+ * is not written to.
+ */
+void ast_arrow_mark_provenance(ast_t* arrow);
 ast_t* ast_from_string(ast_t* ast, const char* name, strtable_t* strtab);
 ast_t* ast_from_int(ast_t* ast, uint64_t value);
 

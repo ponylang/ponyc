@@ -3063,7 +3063,7 @@ TEST_F(CapSeriesTest, ApplyCapToSingleKeepsTrailingViewSynchronized)
   ast_t* orig_u = ast_dup(u_constraint);
   ast_replace(&u_constraint, t_viewed);
 
-  ast_t* resolved = typeparam_upper(u_param);
+  ast_t* resolved = typeparam_upper(u_param, &opt);
   ASSERT_NE((void*)NULL, resolved);
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(resolved));
   ASSERT_EQ(TK_TAG, type_cap(resolved));
@@ -3090,7 +3090,7 @@ TEST_F(CapSeriesTest, ApplyCapToSingleKeepsTrailingViewSynchronized)
   ast_t* orig_v = ast_dup(v_constraint);
   ast_replace(&v_constraint, t_send_aliased);
 
-  ast_t* resolved_v = typeparam_upper(v_param);
+  ast_t* resolved_v = typeparam_upper(v_param, &opt);
   ASSERT_NE((void*)NULL, resolved_v);
   ASSERT_EQ(TK_CAP_SEND, type_cap(resolved_v));
   ASSERT_EQ(TK_ALIASED, type_eph(resolved_v));
@@ -3253,7 +3253,7 @@ TEST_F(CapSeriesTest, AliasSingleOnAliasedTrailingViewTypeParam)
     ASSERT_EQ(TK_NONE, type_start_cap(u_unflat));
     ASSERT_EQ(TK_EPHEMERAL, type_eph(u_unflat));
 
-    ast_t* applied = typeparam_apply_series(u_unflat, from_a);
+    ast_t* applied = typeparam_apply_series(u_unflat, from_a, &opt);
     ASSERT_EQ(TK_ALIASED, type_eph(applied));
 
     ast_t* aliased2 = alias(applied, &opt);
@@ -3642,7 +3642,7 @@ TEST_F(CapSeriesTest, TrailingViewTypeParamMethodCallAndConsumeConvert)
   ast_t* t_unk = ast_dup(t_eph);
   type_set_start_cap(t_unk, TK_NONE);
   ASSERT_EQ((void*)NULL, consume_type(t_unk, TK_NONE, false, t_unk, &opt));
-  ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(t_unk, NULL));
+  ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(t_unk, NULL, &opt));
   ast_free_unattached(t_unk);
 
   // type_convert with is_cap_set(result) == type_cap(type) still terminates a
@@ -3697,7 +3697,7 @@ TEST_F(CapSeriesTest, ReifyTrailingViewDoesNotDoubleAlias)
   ASSERT_EQ(TK_ALIASED, type_eph(viewed_aliased));
 
   // typeparam_upper on (ref->T)! keeps single post-view aliasing.
-  ast_t* upper = typeparam_upper(viewed_aliased);
+  ast_t* upper = typeparam_upper(viewed_aliased, &opt);
   ASSERT_NE((void*)NULL, upper);
   ASSERT_EQ(TK_CAP_SEND, type_cap(upper));
   ASSERT_EQ(TK_ALIASED, type_eph(upper));
@@ -3886,24 +3886,29 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
     token_id caps[CAP_SPLIT_MAX];
     token_id ephs[CAP_SPLIT_MAX];
     int count = 0;
-    ASSERT_TRUE(viewpoint_possible_caps(t_iso, caps, ephs, &count));
+    ASSERT_TRUE(viewpoint_possible_caps(t_iso, caps, ephs, &count, &opt));
     ASSERT_EQ(2, count);
 
     bool is_concrete = true;
-    ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(t_iso, &is_concrete));
+    ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(t_iso, &is_concrete,
+      &opt));
     ASSERT_FALSE(is_concrete);
 
     is_concrete = false;
-    ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(n_iso_eph, &is_concrete));
+    ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(n_iso_eph, &is_concrete,
+      &opt));
     ASSERT_TRUE(is_concrete);
 
-    ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(u_box, NULL));
+    ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(u_box, NULL, &opt));
     ast_t* t_iso_a = alias(t_iso, &opt);
-    ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(t_iso_a, NULL));
+    ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(t_iso_a, NULL, &opt));
     ast_free_unattached(t_iso_a);
 
-    ASSERT_TRUE(viewpoint_arrow_left_can_pass_mutable(t_iso, false, &opt));
-    ASSERT_FALSE(viewpoint_arrow_left_can_pass_mutable(t_iso, true, &opt));
+    ast_t* arr = make_test_arrow(t_iso, u_box);
+    ASSERT_TRUE(viewpoint_arrow_left_can_pass_mutable(arr, &opt));
+    ast_setflag(arr, AST_FLAG_ARROW_EPH_VAL);
+    ASSERT_FALSE(viewpoint_arrow_left_can_pass_mutable(arr, &opt));
+    ast_free_unattached(arr);
   }
 
   // sendable: true for iso^->#read ({iso^, val}), false for box->#any ({box,
@@ -4089,7 +4094,7 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
     token_id ext_ephs[CAP_SPLIT_MAX];
     int ext_count = 0;
     ASSERT_TRUE(viewpoint_possible_caps(ext_non, ext_caps, ext_ephs,
-      &ext_count));
+      &ext_count, &opt));
     bool ext_iso_eph = false;
 
     for(int i = 0; i < ext_count; i++)
@@ -5817,7 +5822,7 @@ TEST_F(CapSeriesTest, TrailingViewTypeParamRefInAliasedUnion)
   typeparam_set_cap(y_dup);
   ASSERT_EQ(TK_CAP_ANY, type_start_cap(y_dup));
 
-  ast_t* upper = typeparam_upper(y_dup);
+  ast_t* upper = typeparam_upper(y_dup, &opt);
   ASSERT_NE((void*)NULL, upper);
   ASSERT_EQ(TK_UNIONTYPE, ast_id(upper));
   ASSERT_EQ(2u, ast_childcount(upper));
@@ -5833,7 +5838,7 @@ TEST_F(CapSeriesTest, TrailingViewTypeParamRefInAliasedUnion)
   ast_free_unattached(upper);
 
   type_set_start_cap(y_dup, TK_VAL);
-  ast_t* upper_val = typeparam_upper(y_dup);
+  ast_t* upper_val = typeparam_upper(y_dup, &opt);
   ASSERT_NE((void*)NULL, upper_val);
   ASSERT_EQ(1u, ast_childcount(upper_val));
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(upper_val)));
@@ -5841,7 +5846,7 @@ TEST_F(CapSeriesTest, TrailingViewTypeParamRefInAliasedUnion)
   ast_free_unattached(upper_val);
 
   type_set_start_cap(y_dup, TK_ISO);
-  ast_t* upper_iso = typeparam_upper(y_dup);
+  ast_t* upper_iso = typeparam_upper(y_dup, &opt);
   ASSERT_NE((void*)NULL, upper_iso);
   ASSERT_EQ(1u, ast_childcount(upper_iso));
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(upper_iso)));
@@ -5850,7 +5855,7 @@ TEST_F(CapSeriesTest, TrailingViewTypeParamRefInAliasedUnion)
 
   // (iso^->R)! produces {iso, val}, so narrowing to tag must drop it.
   type_set_start_cap(y_dup, TK_TAG);
-  ASSERT_EQ((void*)NULL, typeparam_upper(y_dup));
+  ASSERT_EQ((void*)NULL, typeparam_upper(y_dup, &opt));
 
   ast_free_unattached(y_dup);
 }
@@ -5905,7 +5910,7 @@ TEST_F(CapSeriesTest, TrailingViewNominalEphemeralityMaps)
   typeparam_set_cap(y_dup);
   ASSERT_EQ(TK_CAP_ANY, type_start_cap(y_dup));
 
-  ast_t* upper = typeparam_upper(y_dup);
+  ast_t* upper = typeparam_upper(y_dup, &opt);
   ASSERT_NE((void*)NULL, upper);
   ASSERT_EQ(2u, ast_childcount(upper));
   ASSERT_EQ(TK_TAG, type_cap(ast_child(upper)));
@@ -5914,7 +5919,7 @@ TEST_F(CapSeriesTest, TrailingViewNominalEphemeralityMaps)
   ast_t* x_aliased = ast_dup(x_type);
   typeparam_set_cap(x_aliased);
   type_set_eph(x_aliased, TK_ALIASED);
-  ast_t* upper_x = typeparam_upper(x_aliased);
+  ast_t* upper_x = typeparam_upper(x_aliased, &opt);
   ASSERT_NE((void*)NULL, upper_x);
   ASSERT_EQ(2u, ast_childcount(upper_x));
   ASSERT_EQ(TK_TAG, type_cap(ast_child(upper_x)));
@@ -5935,7 +5940,7 @@ TEST_F(CapSeriesTest, TrailingViewNominalEphemeralityMaps)
   ast_t* x_iso_aliased = ast_dup(x_type);
   typeparam_set_cap(x_iso_aliased);
   type_set_eph(x_iso_aliased, TK_ALIASED);
-  ast_t* upper_iso_a = typeparam_upper(x_iso_aliased);
+  ast_t* upper_iso_a = typeparam_upper(x_iso_aliased, &opt);
   ASSERT_NE((void*)NULL, upper_iso_a);
   ASSERT_EQ(2u, ast_childcount(upper_iso_a));
   ASSERT_EQ(TK_TAG, cap_single(ast_child(upper_iso_a)));
@@ -5946,7 +5951,7 @@ TEST_F(CapSeriesTest, TrailingViewNominalEphemeralityMaps)
   ast_t* x_eph = ast_dup(x_type);
   typeparam_set_cap(x_eph);
   type_set_eph(x_eph, TK_EPHEMERAL);
-  ast_t* upper_eph = typeparam_upper(x_eph);
+  ast_t* upper_eph = typeparam_upper(x_eph, &opt);
   ASSERT_NE((void*)NULL, upper_eph);
   ASSERT_EQ(2u, ast_childcount(upper_eph));
   ASSERT_EQ(TK_ISO, type_cap(ast_child(upper_eph)));
@@ -5975,7 +5980,7 @@ TEST_F(CapSeriesTest, TrailingViewNominalEphemeralityMaps)
   ast_replace(&v1_con, ast_dup(iso_v));
   ast_t* v2_dup = ast_dup(v2_type);
   typeparam_set_cap(v2_dup);
-  ast_t* u_v2 = typeparam_upper(v2_dup);
+  ast_t* u_v2 = typeparam_upper(v2_dup, &opt);
   ASSERT_NE((void*)NULL, u_v2);
   ASSERT_EQ(TK_ISO, type_cap(u_v2));
   ASSERT_EQ(TK_EPHEMERAL, type_eph(u_v2));
@@ -5985,7 +5990,7 @@ TEST_F(CapSeriesTest, TrailingViewNominalEphemeralityMaps)
   // ! o ^ (V3: V2!) maps iso->A ref to non-ephemeral iso.
   ast_t* v3_dup = ast_dup(v3_type);
   typeparam_set_cap(v3_dup);
-  ast_t* u_v3 = typeparam_upper(v3_dup);
+  ast_t* u_v3 = typeparam_upper(v3_dup, &opt);
   ASSERT_NE((void*)NULL, u_v3);
   ASSERT_EQ(TK_ISO, type_cap(u_v3));
   ASSERT_EQ(TK_NONE, type_eph(u_v3));
@@ -5995,7 +6000,7 @@ TEST_F(CapSeriesTest, TrailingViewNominalEphemeralityMaps)
   // ^ o ! (V6: V4^) aliases non-ephemeral iso->A ref to iso! (tag).
   ast_t* v6_dup = ast_dup(v6_type);
   typeparam_set_cap(v6_dup);
-  ast_t* u_v6_non = typeparam_upper(v6_dup);
+  ast_t* u_v6_non = typeparam_upper(v6_dup, &opt);
   ASSERT_NE((void*)NULL, u_v6_non);
   ASSERT_EQ(TK_TAG, cap_single(u_v6_non));
   ASSERT_EQ(TK_ALIASED, type_eph(u_v6_non));
@@ -6012,7 +6017,7 @@ TEST_F(CapSeriesTest, TrailingViewNominalEphemeralityMaps)
 
   ast_t* v3_eph = ast_dup(v3_type);
   typeparam_set_cap(v3_eph);
-  ast_t* u_v3_eph = typeparam_upper(v3_eph);
+  ast_t* u_v3_eph = typeparam_upper(v3_eph, &opt);
   ASSERT_NE((void*)NULL, u_v3_eph);
   ASSERT_EQ(TK_ISO, type_cap(u_v3_eph));
   ASSERT_EQ(TK_NONE, type_eph(u_v3_eph));
@@ -6021,7 +6026,7 @@ TEST_F(CapSeriesTest, TrailingViewNominalEphemeralityMaps)
 
   ast_t* v6_eph = ast_dup(v6_type);
   typeparam_set_cap(v6_eph);
-  ast_t* u_v6_eph = typeparam_upper(v6_eph);
+  ast_t* u_v6_eph = typeparam_upper(v6_eph, &opt);
   ASSERT_NE((void*)NULL, u_v6_eph);
   ASSERT_EQ(TK_ISO, type_cap(u_v6_eph));
   ASSERT_EQ(TK_EPHEMERAL, type_eph(u_v6_eph));
@@ -6030,7 +6035,7 @@ TEST_F(CapSeriesTest, TrailingViewNominalEphemeralityMaps)
 
   ast_t* v5_dup = ast_dup(v5_type);
   typeparam_set_cap(v5_dup);
-  ast_t* u_v5 = typeparam_upper(v5_dup);
+  ast_t* u_v5 = typeparam_upper(v5_dup, &opt);
   ASSERT_NE((void*)NULL, u_v5);
   ASSERT_EQ(TK_TAG, cap_single(u_v5));
   ASSERT_EQ(TK_ALIASED, type_eph(u_v5));
@@ -6074,20 +6079,20 @@ TEST_F(CapSeriesTest, TrailingViewBoxAnyNarrowing)
   ASSERT_EQ(TK_CAP_ALIAS, type_start_cap(z_dup));
 
   type_set_start_cap(z_dup, TK_BOX);
-  ast_t* upper_box = typeparam_upper(z_dup);
+  ast_t* upper_box = typeparam_upper(z_dup, &opt);
   ASSERT_NE((void*)NULL, upper_box);
   ASSERT_EQ(1u, ast_childcount(upper_box));
   ASSERT_TRUE(cap_series_ends_in_view(ast_child(upper_box)));
   ast_free_unattached(upper_box);
 
   type_set_start_cap(z_dup, TK_VAL);
-  ast_t* upper_val = typeparam_upper(z_dup);
+  ast_t* upper_val = typeparam_upper(z_dup, &opt);
   ASSERT_NE((void*)NULL, upper_val);
   ASSERT_EQ(2u, ast_childcount(upper_val));
   ast_free_unattached(upper_val);
 
   type_set_start_cap(z_dup, TK_REF);
-  ASSERT_EQ((void*)NULL, typeparam_upper(z_dup));
+  ASSERT_EQ((void*)NULL, typeparam_upper(z_dup, &opt));
 
   ast_free_unattached(z_dup);
 }
@@ -6125,7 +6130,7 @@ TEST_F(CapSeriesTest, AliasedTrailingViewTypeParamMemberKeepsView)
   typeparam_set_cap(y_dup);
   ASSERT_EQ(TK_CAP_ALIAS, type_start_cap(y_dup));
 
-  ast_t* upper = typeparam_upper(y_dup);
+  ast_t* upper = typeparam_upper(y_dup, &opt);
   ASSERT_NE((void*)NULL, upper);
   ASSERT_EQ(2u, ast_childcount(upper));
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(upper)));
@@ -6245,15 +6250,15 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   typeparam_set_cap(lem_eph);
   ASSERT_EQ(TK_ISO, type_start_cap(lem_eph));
 
-  ASSERT_EQ((void*)NULL, typeparam_lower(l2_type));
-  ASSERT_EQ((void*)NULL, typeparam_lower(l3_type));
-  ASSERT_EQ((void*)NULL, typeparam_lower(lm2_eph));
+  ASSERT_EQ((void*)NULL, typeparam_lower(l2_type, &opt));
+  ASSERT_EQ((void*)NULL, typeparam_lower(l3_type, &opt));
+  ASSERT_EQ((void*)NULL, typeparam_lower(lm2_eph, &opt));
   ast_free_unattached(lm2_eph);
-  ASSERT_EQ((void*)NULL, typeparam_lower(lu3_type));
-  ASSERT_EQ((void*)NULL, typeparam_lower(lv2_type));
-  ASSERT_EQ((void*)NULL, typeparam_lower(ua_type));
-  ASSERT_EQ((void*)NULL, typeparam_lower(ui_type));
-  ast_t* lower_ur = typeparam_lower(ur_type);
+  ASSERT_EQ((void*)NULL, typeparam_lower(lu3_type, &opt));
+  ASSERT_EQ((void*)NULL, typeparam_lower(lv2_type, &opt));
+  ASSERT_EQ((void*)NULL, typeparam_lower(ua_type, &opt));
+  ASSERT_EQ((void*)NULL, typeparam_lower(ui_type, &opt));
+  ast_t* lower_ur = typeparam_lower(ur_type, &opt);
   ASSERT_NE((void*)NULL, lower_ur);
   ASSERT_EQ(TK_REF, type_cap(lower_ur));
   ast_free_unattached(lower_ur);
@@ -6274,7 +6279,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
     ast_t* con = ast_childidx(l_defs[i], 1);
     ast_t* first = ast_child(con);
     ast_replace(&first, box_l4);
-    ASSERT_EQ((void*)NULL, typeparam_lower(l_types[i]));
+    ASSERT_EQ((void*)NULL, typeparam_lower(l_types[i], &opt));
   }
 
   ast_t* v1_def = (ast_t*)ast_data(v1_type);
@@ -6285,7 +6290,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
     TK_NONE, box_any);
   ast_t* v1_con = ast_childidx(v1_def, 1);
   ast_replace(&v1_con, box_any);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_type, &opt));
 
   ast_t* iso_read = ast_dup(a_ref);
   type_set_start_cap(iso_read, TK_CAP_READ);
@@ -6293,7 +6298,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
     TK_EPHEMERAL, TK_NONE, iso_read);
   v1_con = ast_childidx(v1_def, 1);
   ast_replace(&v1_con, iso_read);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_type, &opt));
 
   ast_t* ref_any = ast_dup(a_ref);
   type_set_start_cap(ref_any, TK_CAP_ANY);
@@ -6303,7 +6308,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_replace(&v1_con, ref_any);
   ast_t* v1_aliased = ast_dup(v1_type);
   type_set_eph(v1_aliased, TK_ALIASED);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_aliased));
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_aliased, &opt));
   ast_free_unattached(v1_aliased);
 
   ast_t* iso_v = ast_dup(a_ref);
@@ -6311,16 +6316,16 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
     TK_NONE, iso_v);
   v1_con = ast_childidx(v1_def, 1);
   ast_replace(&v1_con, iso_v);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v2_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(v2_type, &opt));
   ast_t* v1_outer_alias = ast_dup(v1_type);
   type_set_start_cap(v1_outer_alias, TK_ISO);
   type_set_eph(v1_outer_alias, TK_ALIASED);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_outer_alias));
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_outer_alias, &opt));
   ast_free_unattached(v1_outer_alias);
 
   ast_t* v1_iso_ok = ast_dup(v1_type);
   type_set_start_cap(v1_iso_ok, TK_ISO);
-  ast_t* lower_iso_v = typeparam_lower(v1_iso_ok);
+  ast_t* lower_iso_v = typeparam_lower(v1_iso_ok, &opt);
   ASSERT_NE((void*)NULL, lower_iso_v);
   ASSERT_EQ(TK_ISO, type_cap(lower_iso_v));
   ASSERT_EQ(TK_NONE, type_eph(lower_iso_v));
@@ -6332,7 +6337,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   type_set_eph(ref_v1_tv, TK_ALIASED);
   type_view(ref_v1_tv, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_REF,
     TK_NONE, TK_ALIASED, ref_v1_tv);
-  ASSERT_EQ((void*)NULL, typeparam_lower(ref_v1_tv));
+  ASSERT_EQ((void*)NULL, typeparam_lower(ref_v1_tv, &opt));
   ast_free_unattached(ref_v1_tv);
 
   ast_t* box_v1_tv = ast_dup(v1_type);
@@ -6340,7 +6345,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   type_set_eph(box_v1_tv, TK_ALIASED);
   type_view(box_v1_tv, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX,
     TK_NONE, TK_ALIASED, box_v1_tv);
-  ast_t* lower_box_tv = typeparam_lower(box_v1_tv);
+  ast_t* lower_box_tv = typeparam_lower(box_v1_tv, &opt);
   ASSERT_NE((void*)NULL, lower_box_tv);
   ASSERT_EQ(TK_TAG, cap_single(lower_box_tv));
   ast_free_unattached(lower_box_tv);
@@ -6354,7 +6359,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_replace(&v1_con, ref_liso_alias);
   ast_t* v1_tag_r = ast_dup(v1_type);
   type_set_start_cap(v1_tag_r, TK_TAG);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_tag_r));
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_tag_r, &opt));
   ast_free_unattached(v1_tag_r);
 
   ast_t* aliased_ref_liso = ast_dup(liso_type);
@@ -6365,7 +6370,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_replace(&v1_con, aliased_ref_liso);
   ast_t* v1_tag_a = ast_dup(v1_type);
   type_set_start_cap(v1_tag_a, TK_TAG);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_tag_a));
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_tag_a, &opt));
   ast_free_unattached(v1_tag_a);
 
   ast_t* iso_lm1 = ast_dup(lm1_type);
@@ -6375,7 +6380,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_replace(&v1_con, iso_lm1);
   ast_t* v1_iso_lm1 = ast_dup(v1_type);
   type_set_start_cap(v1_iso_lm1, TK_ISO);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_iso_lm1));
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_iso_lm1, &opt));
   ast_free_unattached(v1_iso_lm1);
 
   ast_t* conv_nom_read = ast_dup(a_ref);
@@ -6386,7 +6391,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_replace(&v1_con, conv_nom_read);
   ast_t* v1_nom_val = ast_dup(v1_type);
   type_set_start_cap(v1_nom_val, TK_VAL);
-  ast_t* lower_nom_val = typeparam_lower(v1_nom_val);
+  ast_t* lower_nom_val = typeparam_lower(v1_nom_val, &opt);
   ASSERT_NE((void*)NULL, lower_nom_val);
   ASSERT_TRUE(cap_series_empty(lower_nom_val));
   ASSERT_EQ(TK_VAL, type_cap(lower_nom_val));
@@ -6399,7 +6404,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ASSERT_FALSE(cap_series_empty(conv_nom_iso));
   v1_con = ast_childidx(v1_def, 1);
   ast_replace(&v1_con, conv_nom_iso);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v2_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(v2_type, &opt));
 
   ast_t* conv_read = ast_dup(l1_type);
   type_convert(conv_read, CAPENTRY_ALIAS, TK_CAP_READ, TK_CAP_READ, TK_NONE,
@@ -6408,7 +6413,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_replace(&v1_con, conv_read);
   ast_t* v1_val = ast_dup(v1_type);
   type_set_start_cap(v1_val, TK_VAL);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_val));
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_val, &opt));
   ast_free_unattached(v1_val);
 
   ast_t* conv_iso = ast_dup(r_type);
@@ -6416,16 +6421,16 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
     conv_iso);
   v1_con = ast_childidx(v1_def, 1);
   ast_replace(&v1_con, conv_iso);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v2_type));
+  ASSERT_EQ((void*)NULL, typeparam_lower(v2_type, &opt));
   ast_t* v1_conv_alias = ast_dup(v1_type);
   type_set_start_cap(v1_conv_alias, TK_ISO);
   type_set_eph(v1_conv_alias, TK_ALIASED);
-  ASSERT_EQ((void*)NULL, typeparam_lower(v1_conv_alias));
+  ASSERT_EQ((void*)NULL, typeparam_lower(v1_conv_alias, &opt));
   ast_free_unattached(v1_conv_alias);
 
   ast_t* v1_conv_ok = ast_dup(v1_type);
   type_set_start_cap(v1_conv_ok, TK_ISO);
-  ast_t* lower_conv = typeparam_lower(v1_conv_ok);
+  ast_t* lower_conv = typeparam_lower(v1_conv_ok, &opt);
   ASSERT_NE((void*)NULL, lower_conv);
   ASSERT_EQ(TK_ISO, type_cap(lower_conv));
   ASSERT_EQ(TK_NONE, type_eph(lower_conv));
@@ -6437,7 +6442,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   type_set_eph(ref_v1_alias, TK_ALIASED);
   type_view(ref_v1_alias, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_REF,
     TK_NONE, TK_ALIASED, ref_v1_alias);
-  ASSERT_EQ((void*)NULL, typeparam_lower(ref_v1_alias));
+  ASSERT_EQ((void*)NULL, typeparam_lower(ref_v1_alias, &opt));
   ast_free_unattached(ref_v1_alias);
 
   ast_t* box_v1_alias = ast_dup(v1_type);
@@ -6445,7 +6450,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   type_set_eph(box_v1_alias, TK_ALIASED);
   type_view(box_v1_alias, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX,
     TK_NONE, TK_ALIASED, box_v1_alias);
-  ast_t* lower_box_v1 = typeparam_lower(box_v1_alias);
+  ast_t* lower_box_v1 = typeparam_lower(box_v1_alias, &opt);
   ASSERT_NE((void*)NULL, lower_box_v1);
   ASSERT_EQ(TK_TAG, cap_single(lower_box_v1));
   ast_free_unattached(lower_box_v1);
@@ -6458,7 +6463,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_t* lem_con = ast_childidx(lem_def, 1);
   ast_t* lem_first = ast_child(lem_con);
   ast_replace(&lem_first, iso_em);
-  ASSERT_EQ((void*)NULL, typeparam_lower(lem_eph));
+  ASSERT_EQ((void*)NULL, typeparam_lower(lem_eph, &opt));
   ast_free_unattached(lem_eph);
 
   ast_t* conv_iso_alias = ast_dup(r_type);
@@ -6469,7 +6474,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_replace(&v1_con, conv_iso_alias);
   ast_t* v1_conv_tag = ast_dup(v1_type);
   type_set_start_cap(v1_conv_tag, TK_TAG);
-  ast_t* lower_conv_tag = typeparam_lower(v1_conv_tag);
+  ast_t* lower_conv_tag = typeparam_lower(v1_conv_tag, &opt);
   ASSERT_NE((void*)NULL, lower_conv_tag);
   ASSERT_EQ(TK_TAG, cap_single(lower_conv_tag));
   ast_free_unattached(lower_conv_tag);
@@ -6486,7 +6491,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_replace(&v1_con, conv_view_alias);
   ast_t* v1_cv_tag = ast_dup(v1_type);
   type_set_start_cap(v1_cv_tag, TK_TAG);
-  ast_t* lower_cv_tag = typeparam_lower(v1_cv_tag);
+  ast_t* lower_cv_tag = typeparam_lower(v1_cv_tag, &opt);
   ASSERT_NE((void*)NULL, lower_cv_tag);
   ASSERT_EQ(TK_TAG, cap_single(lower_cv_tag));
   ast_free_unattached(lower_cv_tag);
@@ -6495,25 +6500,25 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_t* box_la = ast_dup(la_type);
   type_view(box_la, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
     TK_NONE, box_la);
-  ASSERT_EQ((void*)NULL, typeparam_lower(box_la));
+  ASSERT_EQ((void*)NULL, typeparam_lower(box_la, &opt));
   ast_free_unattached(box_la);
 
   ast_t* read_lt = ast_dup(lt_type);
   type_view(read_lt, CAPENTRY_VIEW_UPPER, TK_BOX, TK_NONE, TK_CAP_READ,
     TK_NONE, TK_NONE, read_lt);
-  ASSERT_EQ((void*)NULL, typeparam_lower(read_lt));
+  ASSERT_EQ((void*)NULL, typeparam_lower(read_lt, &opt));
   ast_free_unattached(read_lt);
 
   ast_t* box_li1 = ast_dup(li1_type);
   type_view(box_li1, CAPENTRY_VIEW_UPPER, TK_TAG, TK_NONE, TK_BOX, TK_NONE,
     TK_NONE, box_li1);
-  ASSERT_EQ((void*)NULL, typeparam_lower(box_li1));
+  ASSERT_EQ((void*)NULL, typeparam_lower(box_li1, &opt));
   ast_free_unattached(box_li1);
 
   ast_t* box_lr = ast_dup(lr_type);
   type_view(box_lr, CAPENTRY_VIEW_UPPER, TK_BOX, TK_NONE, TK_BOX, TK_NONE,
     TK_NONE, box_lr);
-  ast_t* lower_lr = typeparam_lower(box_lr);
+  ast_t* lower_lr = typeparam_lower(box_lr, &opt);
   ASSERT_NE((void*)NULL, lower_lr);
   ASSERT_EQ(TK_BOX, type_cap(lower_lr));
   ast_free_unattached(lower_lr);
@@ -6522,7 +6527,7 @@ TEST_F(CapSeriesTest, TypeParamLowerExactnessGuards)
   ast_t* box_li2 = ast_dup(li2_type);
   type_view(box_li2, CAPENTRY_VIEW_UPPER, TK_BOX, TK_NONE, TK_BOX, TK_NONE,
     TK_NONE, box_li2);
-  ast_t* lower_li2 = typeparam_lower(box_li2);
+  ast_t* lower_li2 = typeparam_lower(box_li2, &opt);
   ASSERT_NE((void*)NULL, lower_li2);
   ASSERT_EQ(TK_ISECTTYPE, ast_id(lower_li2));
   ASSERT_EQ(TK_BOX, type_cap(ast_child(lower_li2)));
@@ -6566,7 +6571,7 @@ TEST_F(CapSeriesTest, ConversionEndingConstraintAliasing)
   typeparam_set_cap(y_dup);
   ASSERT_EQ(TK_CAP_ALIAS, type_start_cap(y_dup));
 
-  ast_t* upper_norm = typeparam_upper(y_dup);
+  ast_t* upper_norm = typeparam_upper(y_dup, &opt);
   ASSERT_NE((void*)NULL, upper_norm);
   ASSERT_EQ(2u, ast_childcount(upper_norm));
   ASSERT_EQ(TK_ISO, type_cap(ast_child(upper_norm)));
@@ -6574,7 +6579,7 @@ TEST_F(CapSeriesTest, ConversionEndingConstraintAliasing)
   ast_free_unattached(upper_norm);
 
   type_set_eph(y_dup, TK_EPHEMERAL);
-  ast_t* upper = typeparam_upper(y_dup);
+  ast_t* upper = typeparam_upper(y_dup, &opt);
   ASSERT_NE((void*)NULL, upper);
   ASSERT_EQ(2u, ast_childcount(upper));
   ASSERT_EQ(TK_ISO, type_cap(ast_child(upper)));
@@ -6584,7 +6589,7 @@ TEST_F(CapSeriesTest, ConversionEndingConstraintAliasing)
   ast_t* x_eph = ast_dup(x_type);
   typeparam_set_cap(x_eph);
   type_set_eph(x_eph, TK_EPHEMERAL);
-  ast_t* upper_x_eph = typeparam_upper(x_eph);
+  ast_t* upper_x_eph = typeparam_upper(x_eph, &opt);
   ASSERT_NE((void*)NULL, upper_x_eph);
   ASSERT_EQ(2u, ast_childcount(upper_x_eph));
   ASSERT_EQ(TK_ISO, type_cap(ast_child(upper_x_eph)));
@@ -6599,7 +6604,7 @@ TEST_F(CapSeriesTest, ConversionEndingConstraintAliasing)
   type_convert(y_conv, CAPENTRY_ALIAS, TK_ISO, TK_ISO, TK_NONE, TK_NONE,
     y_conv);
   type_set_eph(y_conv, TK_NONE);
-  ast_t* upper_conv = typeparam_upper(y_conv);
+  ast_t* upper_conv = typeparam_upper(y_conv, &opt);
   ASSERT_NE((void*)NULL, upper_conv);
   ASSERT_EQ(2u, ast_childcount(upper_conv));
   ASSERT_EQ(TK_ISO, type_cap(ast_child(upper_conv)));
@@ -6621,7 +6626,7 @@ TEST_F(CapSeriesTest, ConversionEndingConstraintAliasing)
 
   ast_t* x_val = ast_dup(x_type);
   type_set_start_cap(x_val, TK_VAL);
-  ast_t* upper_nom = typeparam_upper(x_val);
+  ast_t* upper_nom = typeparam_upper(x_val, &opt);
   ASSERT_NE((void*)NULL, upper_nom);
   ASSERT_EQ(1u, ast_childcount(upper_nom));
   ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(upper_nom)));
@@ -6687,7 +6692,7 @@ TEST_F(CapSeriesTest, EphemeralCapSetNominalIntersectionsAndNarrowing)
 
   ast_t* x_val = ast_dup(x_type);
   type_set_start_cap(x_val, TK_VAL);
-  ast_t* upper_val = typeparam_upper(x_val);
+  ast_t* upper_val = typeparam_upper(x_val, &opt);
   ASSERT_NE((void*)NULL, upper_val);
   ASSERT_EQ(2u, ast_childcount(upper_val));
   ASSERT_EQ(TK_VAL, type_cap(ast_child(upper_val)));
@@ -6833,11 +6838,11 @@ TEST_F(CapSeriesTest, TrailingViewEphemeralTypeParamPreservesEphemerality)
     typeparam_set_cap(u_narrow);
     ASSERT_EQ(TK_ISO, type_start_cap(u_narrow));
     type_set_eph(u_narrow, TK_EPHEMERAL);
-    ast_t* upper = typeparam_upper(u_narrow);
+    ast_t* upper = typeparam_upper(u_narrow, &opt);
     ASSERT_NE((void*)NULL, upper);
     ASSERT_EQ(2u, ast_childcount(upper));
     ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(upper)));
-    ast_t* member_upper = typeparam_upper(ast_child(upper));
+    ast_t* member_upper = typeparam_upper(ast_child(upper), &opt);
     ASSERT_NE((void*)NULL, member_upper);
     ASSERT_EQ(TK_ISO, type_cap(member_upper));
     ASSERT_EQ(TK_EPHEMERAL, type_eph(member_upper));
@@ -6864,7 +6869,7 @@ TEST_F(CapSeriesTest, TrailingViewEphemeralTypeParamPreservesEphemerality)
   typeparam_set_cap(t_r_alias);
   ASSERT_EQ(TK_CAP_ALIAS, type_start_cap(t_r_alias));
   type_set_start_cap(t_r_alias, TK_ISO);
-  ASSERT_EQ((void*)NULL, typeparam_upper(t_r_alias));
+  ASSERT_EQ((void*)NULL, typeparam_upper(t_r_alias, &opt));
   ast_free_unattached(t_r_alias);
 
   ast_t* ref_er_alias = ast_dup(er_type);
@@ -6882,7 +6887,7 @@ TEST_F(CapSeriesTest, TrailingViewEphemeralTypeParamPreservesEphemerality)
   typeparam_set_cap(t_er_alias);
   ASSERT_EQ(TK_CAP_ANY, type_start_cap(t_er_alias));
   type_set_start_cap(t_er_alias, TK_ISO);
-  ast_t* upper_t_er = typeparam_upper(t_er_alias);
+  ast_t* upper_t_er = typeparam_upper(t_er_alias, &opt);
   ASSERT_NE((void*)NULL, upper_t_er);
   ASSERT_EQ(1u, ast_childcount(upper_t_er));
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(upper_t_er)));
@@ -6893,7 +6898,7 @@ TEST_F(CapSeriesTest, TrailingViewEphemeralTypeParamPreservesEphemerality)
   typeparam_set_cap(u_er_alias_dup);
   ASSERT_EQ(TK_CAP_ALIAS, type_start_cap(u_er_alias_dup));
   type_set_start_cap(u_er_alias_dup, TK_ISO);
-  ASSERT_EQ((void*)NULL, typeparam_upper(u_er_alias_dup));
+  ASSERT_EQ((void*)NULL, typeparam_upper(u_er_alias_dup, &opt));
   ast_free_unattached(u_er_alias_dup);
 
   ast_t* ref_r_eph = ast_dup(r_type);
@@ -6911,7 +6916,7 @@ TEST_F(CapSeriesTest, TrailingViewEphemeralTypeParamPreservesEphemerality)
   typeparam_set_cap(u_r_eph_dup);
   ASSERT_EQ(TK_CAP_ANY, type_start_cap(u_r_eph_dup));
   type_set_start_cap(u_r_eph_dup, TK_ISO);
-  ast_t* upper_r_eph = typeparam_upper(u_r_eph_dup);
+  ast_t* upper_r_eph = typeparam_upper(u_r_eph_dup, &opt);
   ASSERT_NE((void*)NULL, upper_r_eph);
   ASSERT_EQ(1u, ast_childcount(upper_r_eph));
   ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(upper_r_eph)));
@@ -7040,12 +7045,12 @@ TEST_F(CapSeriesTest, ArrowModsPrint)
 }
 
 static void expect_possible_caps(ast_t* type,
-  std::vector<std::pair<token_id, token_id>> expect)
+  std::vector<std::pair<token_id, token_id>> expect, pass_opt_t* opt)
 {
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
-  ASSERT_TRUE(viewpoint_possible_caps(type, caps, ephs, &count));
+  ASSERT_TRUE(viewpoint_possible_caps(type, caps, ephs, &count, opt));
   std::string got;
 
   for(int i = 0; i < count; i++)
@@ -7083,7 +7088,7 @@ TEST_F(CapSeriesTest, ArrowApplyEphRecordsOnlyWhereItMatters)
   {
     ast_t* arrow = make_test_arrow(type_of(left), type_of("a"));
     ASSERT_EQ(VIEWPOINT_EPH_NOT_APPLICABLE,
-      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow)) << left;
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow, &opt)) << left;
     ASSERT_TRUE(arrow_mods_empty(arrow));
     ast_free_unattached(arrow);
   }
@@ -7094,7 +7099,7 @@ TEST_F(CapSeriesTest, ArrowApplyEphRecordsOnlyWhereItMatters)
     ast_t* tag_left = ast_from(type_of("a"), TK_TAG);
     ast_t* arrow = make_test_arrow(tag_left, type_of("a"));
     ASSERT_EQ(VIEWPOINT_EPH_NOT_APPLICABLE,
-      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow, &opt));
     ast_free_unattached(arrow);
     ast_free_unattached(tag_left);
   }
@@ -7107,7 +7112,7 @@ TEST_F(CapSeriesTest, ArrowApplyEphRecordsOnlyWhereItMatters)
     ast_t* arrow = make_test_arrow(left, type_of("a"));
     ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
     ASSERT_EQ(VIEWPOINT_EPH_NOT_APPLICABLE,
-      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow, &opt));
     ASSERT_TRUE(arrow_mods_empty(arrow));
     ast_free_unattached(arrow);
     ast_free_unattached(left);
@@ -7117,7 +7122,7 @@ TEST_F(CapSeriesTest, ArrowApplyEphRecordsOnlyWhereItMatters)
     ast_t* this_left = ast_from(type_of("a"), TK_THISTYPE);
     ast_t* arrow = make_test_arrow(this_left, type_of("a"));
     ASSERT_EQ(VIEWPOINT_EPH_NOT_APPLICABLE,
-      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow, &opt));
     ast_free_unattached(arrow);
     ast_free_unattached(this_left);
   }
@@ -7126,12 +7131,12 @@ TEST_F(CapSeriesTest, ArrowApplyEphRecordsOnlyWhereItMatters)
   {
     ast_t* arrow = make_test_arrow(type_of("c_iso"), type_of("a"));
     ASSERT_EQ(VIEWPOINT_EPH_RECORDED,
-      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
-    expect_possible_caps(arrow, {{TK_TAG, TK_NONE}});
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow, &opt));
+    expect_possible_caps(arrow, {{TK_TAG, TK_NONE}}, &opt);
 
     // A second alias of a tag changes nothing, so the record stays as it was.
     ASSERT_EQ(VIEWPOINT_EPH_IDENTITY,
-      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow, &opt));
     cap_eph_op_t ops[2];
     ASSERT_EQ((size_t)1, arrow_mods_ops(arrow, ops));
     ast_free_unattached(arrow);
@@ -7141,8 +7146,8 @@ TEST_F(CapSeriesTest, ArrowApplyEphRecordsOnlyWhereItMatters)
   {
     ast_t* arrow = make_test_arrow(type_of("c_trn"), type_of("a"));
     ASSERT_EQ(VIEWPOINT_EPH_RECORDED,
-      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
-    expect_possible_caps(arrow, {{TK_BOX, TK_NONE}});
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow, &opt));
+    expect_possible_caps(arrow, {{TK_BOX, TK_NONE}}, &opt);
     ast_free_unattached(arrow);
   }
 
@@ -7150,7 +7155,7 @@ TEST_F(CapSeriesTest, ArrowApplyEphRecordsOnlyWhereItMatters)
   {
     ast_t* arrow = make_test_arrow(type_of("c_iso"), type_of("b"));
     ASSERT_EQ(VIEWPOINT_EPH_IDENTITY,
-      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow, &opt));
     ASSERT_TRUE(arrow_mods_empty(arrow));
     ast_free_unattached(arrow);
   }
@@ -7162,10 +7167,10 @@ TEST_F(CapSeriesTest, ArrowApplyEphRecordsOnlyWhereItMatters)
     type_set_eph(left, TK_EPHEMERAL);
     ast_t* arrow = make_test_arrow(left, type_of("a"));
     ASSERT_EQ(VIEWPOINT_EPH_RECORDED,
-      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
-    expect_possible_caps(arrow, {{TK_ISO, TK_NONE}});
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow, &opt));
+    expect_possible_caps(arrow, {{TK_ISO, TK_NONE}}, &opt);
     ASSERT_EQ(VIEWPOINT_EPH_IDENTITY,
-      viewpoint_arrow_apply_eph(arrow, CAP_EPH_CONSUME, arrow));
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_CONSUME, arrow, &opt));
     ASSERT_TRUE(arrow_mods_empty(arrow));
     ast_free_unattached(arrow);
 
@@ -7173,15 +7178,15 @@ TEST_F(CapSeriesTest, ArrowApplyEphRecordsOnlyWhereItMatters)
     // box. The step applies to each before any join.
     arrow = make_test_arrow(left, type_of("r"));
     ASSERT_EQ(VIEWPOINT_EPH_RECORDED,
-      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
-    expect_possible_caps(arrow, {{TK_ISO, TK_NONE}, {TK_VAL, TK_NONE}});
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow, &opt));
+    expect_possible_caps(arrow, {{TK_ISO, TK_NONE}, {TK_VAL, TK_NONE}}, &opt);
 
     // A second alias turns the iso into a tag, so the record takes it.
     ASSERT_EQ(VIEWPOINT_EPH_RECORDED,
-      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+      viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow, &opt));
     cap_eph_op_t twice[2];
     ASSERT_EQ((size_t)2, arrow_mods_ops(arrow, twice));
-    expect_possible_caps(arrow, {{TK_TAG, TK_NONE}, {TK_VAL, TK_NONE}});
+    expect_possible_caps(arrow, {{TK_TAG, TK_NONE}, {TK_VAL, TK_NONE}}, &opt);
     ast_free_unattached(arrow);
     ast_free_unattached(left);
   }
@@ -7195,7 +7200,7 @@ TEST_F(CapSeriesTest, SanitiseTypeKeepsArrowMods)
 
   ast_t* arrow = make_test_arrow(type_of("c_iso"), type_of("a"));
   ASSERT_EQ(VIEWPOINT_EPH_RECORDED,
-    viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow));
+    viewpoint_arrow_apply_eph(arrow, CAP_EPH_ALIAS, arrow, &opt));
 
   ast_t* clean = sanitise_type(arrow, &opt);
   ASSERT_EQ(TK_ARROW, ast_id(clean));
@@ -7255,7 +7260,7 @@ TEST_F(CapSeriesTest, ArrowModsBoundsHoldAtEachInstantiation)
 
           for(size_t i = 0; i < len; i++)
           {
-            if(viewpoint_arrow_apply_eph(arrow, seq[i], arrow) ==
+            if(viewpoint_arrow_apply_eph(arrow, seq[i], arrow, &opt) ==
               VIEWPOINT_EPH_NOT_APPLICABLE)
               recordable = false;
           }
@@ -7310,7 +7315,7 @@ TEST_F(CapSeriesTest, ArrowModsBoundsHoldAtEachInstantiation)
             token_id no_ephs[CAP_SPLIT_MAX];
             int no_count = 0;
             ASSERT_FALSE(viewpoint_possible_caps(arrow, no_caps, no_ephs,
-              &no_count));
+              &no_count, &opt));
             ASSERT_EQ((void*)NULL, viewpoint_upper(arrow, &opt));
             ASSERT_EQ((void*)NULL, viewpoint_lower(arrow, &opt));
             ast_free_unattached(arrow);
@@ -7321,7 +7326,7 @@ TEST_F(CapSeriesTest, ArrowModsBoundsHoldAtEachInstantiation)
             "->" + r + " steps " + std::to_string(n) + "/" +
             std::to_string(len);
           SCOPED_TRACE(where);
-          expect_possible_caps(arrow, expect);
+          expect_possible_caps(arrow, expect, &opt);
 
           ast_t* upper = viewpoint_upper(arrow, &opt);
           ASSERT_NE((void*)NULL, upper) << where;
@@ -7380,4 +7385,309 @@ TEST_F(CapSeriesTest, ArrowModsBoundsHoldAtEachInstantiation)
   ASSERT_GT(bounded, (size_t)50);
   ASSERT_GT(upper_checked, (size_t)100);
   ASSERT_TRUE(non_monotone_checked);
+}
+
+static bool test_pair_is_ephemeral_isolated(token_id cap, token_id eph)
+{
+  cap_aliasing(&cap, &eph);
+  return (eph == TK_EPHEMERAL) && ((cap == TK_ISO) || (cap == TK_TRN));
+}
+
+static bool test_caps_contain(token_id cap, token_id eph,
+  const token_id* caps, const token_id* ephs, int count)
+{
+  for(int i = 0; i < count; i++)
+  {
+    if((caps[i] == cap) && (ephs[i] == eph))
+      return true;
+  }
+
+  return false;
+}
+
+// Check viewpoint_downgrade_left_caps on one list of distinct pairs against
+// the rule: NEVER keeps the list, ALWAYS turns each iso^ and trn^ into val,
+// and VARIES adds val when the list has an iso^ or trn^.
+static void check_downgrade_left_caps(const token_id* in_caps,
+  const token_id* in_ephs, int in_count)
+{
+  bool has_eph_iso = false;
+
+  for(int i = 0; i < in_count; i++)
+  {
+    if(test_pair_is_ephemeral_isolated(in_caps[i], in_ephs[i]))
+      has_eph_iso = true;
+  }
+
+  for(int d = 0; d < 3; d++)
+  {
+    viewpoint_downgrade_t downgrade = (viewpoint_downgrade_t)d;
+    const char* names[] = {"NEVER", "ALWAYS", "VARIES"};
+    std::string trace = std::string(names[d]) + ", input";
+
+    for(int i = 0; i < in_count; i++)
+    {
+      trace += std::string(" ") + token_id_desc(in_caps[i]);
+
+      if(in_ephs[i] == TK_EPHEMERAL)
+        trace += "^";
+      else if(in_ephs[i] == TK_ALIASED)
+        trace += "!";
+    }
+
+    SCOPED_TRACE(trace);
+    token_id caps[CAP_SPLIT_MAX];
+    token_id ephs[CAP_SPLIT_MAX];
+    int count = in_count;
+
+    for(int i = 0; i < in_count; i++)
+    {
+      caps[i] = in_caps[i];
+      ephs[i] = in_ephs[i];
+    }
+
+    ASSERT_TRUE(viewpoint_downgrade_left_caps(downgrade, caps, ephs, &count));
+
+    token_id want_caps[CAP_SPLIT_MAX];
+    token_id want_ephs[CAP_SPLIT_MAX];
+    int want_count = 0;
+
+    for(int i = 0; i < in_count; i++)
+    {
+      token_id cap = in_caps[i];
+      token_id eph = in_ephs[i];
+
+      if((downgrade == VIEWPOINT_DOWNGRADE_ALWAYS) &&
+        test_pair_is_ephemeral_isolated(cap, eph))
+      {
+        cap = TK_VAL;
+        eph = TK_NONE;
+      }
+
+      if(!test_caps_contain(cap, eph, want_caps, want_ephs, want_count))
+      {
+        want_caps[want_count] = cap;
+        want_ephs[want_count] = eph;
+        want_count++;
+      }
+    }
+
+    if((downgrade == VIEWPOINT_DOWNGRADE_VARIES) && has_eph_iso &&
+      !test_caps_contain(TK_VAL, TK_NONE, want_caps, want_ephs, want_count))
+    {
+      want_caps[want_count] = TK_VAL;
+      want_ephs[want_count] = TK_NONE;
+      want_count++;
+    }
+
+    ASSERT_EQ(want_count, count);
+
+    for(int i = 0; i < count; i++)
+    {
+      ASSERT_TRUE(test_caps_contain(caps[i], ephs[i], want_caps, want_ephs,
+        want_count));
+      ASSERT_FALSE(test_caps_contain(caps[i], ephs[i], caps, ephs, i));
+    }
+  }
+}
+
+// viewpoint_downgrade_left_caps rewrites a left side's capabilities for each
+// downgrade.
+TEST_F(CapSeriesTest, DowngradeLeftCapsRule)
+{
+  const token_id all_caps[] = {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG,
+    TK_CAP_READ, TK_CAP_SEND, TK_CAP_SHARE, TK_CAP_ALIAS, TK_CAP_ANY};
+  const token_id all_ephs[] = {TK_NONE, TK_EPHEMERAL, TK_ALIASED};
+
+  for(token_id cap : all_caps)
+  {
+    for(token_id eph : all_ephs)
+    {
+      token_id caps[1] = {cap};
+      token_id ephs[1] = {eph};
+      DO(check_downgrade_left_caps(caps, ephs, 1));
+    }
+  }
+
+  // Lists of two and three distinct pairs of concrete capabilities.
+  token_id p_caps[12];
+  token_id p_ephs[12];
+  int n = 0;
+  const token_id concrete[] = {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX,
+    TK_TAG};
+
+  for(token_id cap : concrete)
+  {
+    p_caps[n] = cap;
+    p_ephs[n] = TK_NONE;
+    n++;
+    p_caps[n] = cap;
+    p_ephs[n] = TK_EPHEMERAL;
+    n++;
+  }
+
+  for(int i = 0; i < n; i++)
+  {
+    for(int j = i + 1; j < n; j++)
+    {
+      token_id caps2[2] = {p_caps[i], p_caps[j]};
+      token_id ephs2[2] = {p_ephs[i], p_ephs[j]};
+      DO(check_downgrade_left_caps(caps2, ephs2, 2));
+
+      for(int k = j + 1; k < n; k++)
+      {
+        token_id caps3[3] = {p_caps[i], p_caps[j], p_caps[k]};
+        token_id ephs3[3] = {p_ephs[i], p_ephs[j], p_ephs[k]};
+        DO(check_downgrade_left_caps(caps3, ephs3, 3));
+      }
+    }
+  }
+
+  // A full list with an iso^ and no val has no room for val under VARIES.
+  const token_id no_val[] = {TK_ISO, TK_TRN, TK_REF, TK_BOX, TK_TAG,
+    TK_CAP_READ};
+  token_id caps[CAP_SPLIT_MAX];
+  token_id ephs[CAP_SPLIT_MAX];
+  int count = 0;
+
+  for(token_id cap : no_val)
+  {
+    for(token_id eph : all_ephs)
+    {
+      caps[count] = cap;
+      ephs[count] = eph;
+      count++;
+    }
+  }
+
+  ASSERT_EQ(CAP_SPLIT_MAX, count);
+  ASSERT_FALSE(viewpoint_downgrade_left_caps(VIEWPOINT_DOWNGRADE_VARIES, caps,
+    ephs, &count));
+}
+
+// viewpoint_arrow_left_caps rewrites a left side's capabilities with the
+// arrow's own downgrade, and leaves a list with no iso^ or trn^ alone.
+TEST_F(CapSeriesTest, ArrowLeftCapsFollowsDowngrade)
+{
+  const char* src =
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(x: A) => item = consume x\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](c_iso: Cell[A] iso, a: A) => None";
+
+  TEST_COMPILE(src);
+
+  ast_t* left = ast_dup(type_of("c_iso"));
+  type_set_eph(left, TK_EPHEMERAL);
+  ast_t* arrow = make_test_arrow(left, type_of("a"));
+  ast_free_unattached(left);
+
+  token_id caps[CAP_SPLIT_MAX] = {TK_ISO, TK_TRN, TK_REF};
+  token_id ephs[CAP_SPLIT_MAX] = {TK_EPHEMERAL, TK_EPHEMERAL, TK_NONE};
+  int count = 3;
+
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_NEVER, viewpoint_arrow_downgrade(arrow, &opt));
+  ASSERT_TRUE(viewpoint_arrow_left_caps(arrow, caps, ephs, &count, &opt));
+  ASSERT_EQ(3, count);
+  ASSERT_TRUE(test_caps_contain(TK_ISO, TK_EPHEMERAL, caps, ephs, count));
+  ASSERT_TRUE(test_caps_contain(TK_TRN, TK_EPHEMERAL, caps, ephs, count));
+  ASSERT_TRUE(test_caps_contain(TK_REF, TK_NONE, caps, ephs, count));
+
+  ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
+  ASSERT_EQ(VIEWPOINT_DOWNGRADE_ALWAYS,
+    viewpoint_arrow_downgrade(arrow, &opt));
+  ASSERT_TRUE(viewpoint_arrow_left_caps(arrow, caps, ephs, &count, &opt));
+  ASSERT_EQ(2, count);
+  ASSERT_TRUE(test_caps_contain(TK_VAL, TK_NONE, caps, ephs, count));
+  ASSERT_TRUE(test_caps_contain(TK_REF, TK_NONE, caps, ephs, count));
+
+  token_id plain_caps[CAP_SPLIT_MAX] = {TK_REF, TK_BOX};
+  token_id plain_ephs[CAP_SPLIT_MAX] = {TK_NONE, TK_NONE};
+  int plain_count = 2;
+  ASSERT_TRUE(viewpoint_arrow_left_caps(arrow, plain_caps, plain_ephs,
+    &plain_count, &opt));
+  ASSERT_EQ(2, plain_count);
+  ASSERT_TRUE(test_caps_contain(TK_REF, TK_NONE, plain_caps, plain_ephs,
+    plain_count));
+  ASSERT_TRUE(test_caps_contain(TK_BOX, TK_NONE, plain_caps, plain_ephs,
+    plain_count));
+
+  ast_free_unattached(arrow);
+}
+
+// Reifying a deferred arrow can turn its left side into an arrow without
+// rebuilding the arrow. reify_ast_impl then sets AST_FLAG_SYNTHESIZED on a
+// flagged arrow, so the flatten pass accepts that left side.
+TEST_F(CapSeriesTest, ReifyKeptArrowMarksProvenance)
+{
+  const char* src =
+    "class Foo\n"
+    "class H[T: Any #any]\n"
+    "  fun f(x: T->Foo ref) => None\n"
+    "class U[B: Any #read]\n"
+    "  fun g(h: H[B->Foo ref]) => None";
+
+  TEST_COMPILE(src);
+
+  ast_t* h_type = type_of("h");
+  ASSERT_EQ(TK_NOMINAL, ast_id(h_type));
+  ast_t* h_def = (ast_t*)ast_data(h_type);
+  ast_t* typeparams = ast_childidx(h_def, 1);
+  ast_t* typeargs = ast_childidx(h_type, 2);
+
+  for(int flagged = 0; flagged < 2; flagged++)
+  {
+    ast_t* arrow = ast_dup(type_of("x"));
+    ASSERT_EQ(TK_ARROW, ast_id(arrow));
+
+    if(flagged)
+      ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
+
+    // The left side is a type parameter, so AST_FLAG_SYNTHESIZED stays clear.
+    ast_arrow_mark_provenance(arrow);
+    ASSERT_FALSE(ast_checkflag(arrow, AST_FLAG_SYNTHESIZED));
+
+    ast_t* r = reify_defer_arrows(arrow, typeparams, typeargs, &opt, false);
+    ASSERT_EQ(TK_ARROW, ast_id(r));
+    ASSERT_EQ(TK_ARROW, ast_id(ast_child(r)));
+    ASSERT_EQ(flagged != 0, ast_checkflag(r, AST_FLAG_SYNTHESIZED) != 0);
+
+    ast_free_unattached(r);
+  }
+}
+
+// An arrow that ast_from_arrow builds from an arrow with
+// AST_FLAG_ARROW_EPH_VAL has that flag too, and with an arrow as its left side
+// it also gets AST_FLAG_SYNTHESIZED, so the flatten pass accepts that left
+// side.
+TEST_F(CapSeriesTest, FromArrowWithArrowLeftMarksProvenance)
+{
+  const char* src =
+    "class Foo\n"
+    "class H[T: Any #any]\n"
+    "  fun f(x: T->Foo ref) => None";
+
+  TEST_COMPILE(src);
+
+  ast_t* x = type_of("x");
+  ASSERT_EQ(TK_ARROW, ast_id(x));
+
+  for(int flagged = 0; flagged < 2; flagged++)
+  {
+    ast_t* orig = ast_dup(x);
+
+    if(flagged)
+      ast_setflag(orig, AST_FLAG_ARROW_EPH_VAL);
+
+    ast_t* arrow = ast_from_arrow(orig, ast_dup(x),
+      ast_dup(ast_childidx(x, 1)));
+    ASSERT_EQ(TK_ARROW, ast_id(ast_child(arrow)));
+    ASSERT_EQ(flagged != 0,
+      ast_checkflag(arrow, AST_FLAG_ARROW_EPH_VAL) != 0);
+    ASSERT_EQ(flagged != 0, ast_checkflag(arrow, AST_FLAG_SYNTHESIZED) != 0);
+
+    ast_free_unattached(arrow);
+    ast_free_unattached(orig);
+  }
 }

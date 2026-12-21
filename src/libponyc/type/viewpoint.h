@@ -2,6 +2,7 @@
 #define TYPE_VIEWPOINT_H
 
 #include <platform.h>
+#include "ponyassert.h"
 #include "../ast/ast.h"
 #include "../pass/pass.h"
 #include "cap.h"
@@ -14,9 +15,9 @@ PONY_EXTERN_C_BEGIN
 ast_t* viewpoint_type(ast_t* l_type, ast_t* r_type, pass_opt_t* opt);
 
 /**
- * Whether two arrows adapt their sides the same way: the same
- * AST_FLAG_ARROW_EPH_VAL and the same whole-type `!` and `^` steps. Include
- * this in any structural comparison of arrows.
+ * Whether two arrows adapt their sides the same way: the same stored
+ * downgrade and the same whole-type `!` and `^` steps. Include this in any
+ * structural comparison of arrows.
  */
 bool viewpoint_arrow_same_marks(ast_t* a, ast_t* b);
 
@@ -25,6 +26,61 @@ bool viewpoint_arrow_same_marks(ast_t* a, ast_t* b);
  * cache keys.
  */
 void viewpoint_arrow_marks_fingerprint(ast_t* arrow, void (*append)(uint32_t));
+
+/**
+ * How an arrow's left side adapts its right side where the left side is
+ * `iso^` or `trn^`.
+ */
+typedef enum viewpoint_downgrade_t
+{
+  // As itself, `iso^` or `trn^`, at every instantiation.
+  VIEWPOINT_DOWNGRADE_NEVER,
+
+  // As `val`, at every instantiation.
+  VIEWPOINT_DOWNGRADE_ALWAYS,
+
+  // As itself at some instantiations and as `val` at others.
+  VIEWPOINT_DOWNGRADE_VARIES
+} viewpoint_downgrade_t;
+
+/**
+ * Returns the downgrade of `arrow`: how the `iso^` and `trn^` capabilities
+ * that its left side can have adapt its right side.
+ */
+viewpoint_downgrade_t viewpoint_arrow_downgrade(ast_t* arrow, pass_opt_t* opt);
+
+/**
+ * Rewrites a list of `(cap, eph)` pairs that a left side can have for the
+ * downgrade `downgrade`. NEVER leaves the list as it is. ALWAYS replaces each
+ * `iso^` and `trn^` with `val`, and removes repeated pairs. VARIES keeps them,
+ * and adds `val` when the list has an `iso^` or `trn^`. The arrays have room
+ * for CAP_SPLIT_MAX pairs. Returns false if the result doesn't fit.
+ */
+bool viewpoint_downgrade_left_caps(viewpoint_downgrade_t downgrade,
+  token_id* caps, token_id* ephs, int* count);
+
+/**
+ * viewpoint_downgrade_left_caps with the downgrade of `arrow`, for a list of
+ * the capabilities that its left side can have. A list with no `iso^` or
+ * `trn^` stays as it is.
+ */
+bool viewpoint_arrow_left_caps(ast_t* arrow, token_id* caps, token_id* ephs,
+  int* count, pass_opt_t* opt);
+
+#ifndef PONY_NDEBUG
+// Whether `arrow` has AST_FLAG_ARROW_EPH_VAL. For the shadow checks only.
+// TODO(#7989): remove with AST_FLAG_ARROW_EPH_VAL.
+bool viewpoint_arrow_eph_val_shadow(ast_t* arrow);
+
+// Assert that the downgrade `d` of `arrow` is VIEWPOINT_DOWNGRADE_NEVER
+// exactly when `arrow` lacks AST_FLAG_ARROW_EPH_VAL.
+// TODO(#7989): remove with AST_FLAG_ARROW_EPH_VAL.
+#define VIEWPOINT_DOWNGRADE_SHADOW(arrow, d) \
+  pony_assert(((d) != VIEWPOINT_DOWNGRADE_NEVER) == \
+    viewpoint_arrow_eph_val_shadow(arrow))
+#else
+#define VIEWPOINT_DOWNGRADE_SHADOW(arrow, d)
+#endif
 
 typedef enum viewpoint_eph_t
 {
@@ -46,7 +102,7 @@ typedef enum viewpoint_eph_t
  * than the same step on its right side, or must be recorded with the arrow's
  * other steps: the arrow records steps, or its left side can be iso or trn.
  */
-bool viewpoint_arrow_takes_whole_eph(ast_t* arrow);
+bool viewpoint_arrow_takes_whole_eph(ast_t* arrow, pass_opt_t* opt);
 
 /**
  * Apply `op` to an arrow the caller owns as a whole, `(L->R)!` and not
@@ -54,7 +110,7 @@ bool viewpoint_arrow_takes_whole_eph(ast_t* arrow);
  * the result is never VIEWPOINT_EPH_NOT_APPLICABLE.
  */
 viewpoint_eph_t viewpoint_arrow_apply_eph(ast_t* arrow, cap_eph_op_t op,
-  ast_t* pos);
+  ast_t* pos, pass_opt_t* opt);
 
 /**
  * The innermost right side of an arrow, or NULL when it isn't a nominal type
@@ -77,7 +133,8 @@ typedef bool viewpoint_cap_map_t(token_id* cap, token_id* eph);
  * the link between the arrow's sides and the target's type arguments.
  */
 ast_t* viewpoint_arrow_join_target(ast_t* arrow, bool upper,
-  viewpoint_cap_map_t* map, capentry_kind_t kind, ast_t* pos, bool* changed);
+  viewpoint_cap_map_t* map, capentry_kind_t kind, ast_t* pos, bool* changed,
+  pass_opt_t* opt);
 
 /**
  * The innermost target of an arrow with whole-type steps, with the least upper
@@ -87,7 +144,7 @@ ast_t* viewpoint_arrow_join_target(ast_t* arrow, bool upper,
  * arrow's sides and the target's type arguments.
  */
 ast_t* viewpoint_arrow_lub_target(ast_t* arrow, capentry_kind_t kind,
-  ast_t* pos);
+  ast_t* pos, pass_opt_t* opt);
 
 /**
  * When `sub` is an arrow whose whole-type steps end in an alias, add frames
@@ -103,19 +160,20 @@ typedef enum viewpoint_rebuild_t
   // Adapt as `orig` does.
   VIEWPOINT_REBUILD_KEEP,
 
-  // Also adapt an ephemeral `iso^` or `trn^` left side as `val`, as
-  // AST_FLAG_ARROW_EPH_VAL does.
+  // Also adapt an ephemeral `iso^` or `trn^` left side as `val`, as an arrow
+  // whose downgrade is VIEWPOINT_DOWNGRADE_ALWAYS does.
   VIEWPOINT_REBUILD_EPH_VAL
 } viewpoint_rebuild_t;
 
 /**
  * Returns `l_type->r_type` adapted as the arrow `orig`, whose sides are being
- * replaced: with its AST_FLAG_ARROW_EPH_VAL, and with its whole-type `!` and
- * `^` steps applied to the result. When AST_FLAG_ARROW_EPH_VAL applies, an
- * ephemeral `iso^` or `trn^` left viewpoint adapts as `val` instead of `iso^`
- * or `trn^`, and any resulting `TK_ARROW` whose left viewpoint can
- * instantiate to `iso^` or `trn^` has the flag set. Use viewpoint_type for an
- * arrow that replaces no other.
+ * replaced: with its downgrade, and with its whole-type `!` and `^` steps
+ * applied to the result. When its downgrade is not VIEWPOINT_DOWNGRADE_NEVER,
+ * an ephemeral `iso^` or `trn^` left viewpoint adapts as `val` instead of
+ * `iso^` or `trn^`, and any resulting `TK_ARROW` whose left viewpoint can
+ * instantiate to `iso^` or `trn^` has the downgrade
+ * VIEWPOINT_DOWNGRADE_ALWAYS. Use viewpoint_type for an arrow that replaces
+ * no other.
  */
 ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
   viewpoint_rebuild_t mode, pass_opt_t* opt);
@@ -126,7 +184,8 @@ ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
  * sets `*is_concrete` to true when all instantiations are known to be `iso^`
  * or `trn^`, and false otherwise.
  */
-bool viewpoint_left_is_ephemeral_isolated(ast_t* l_type, bool* is_concrete);
+bool viewpoint_left_is_ephemeral_isolated(ast_t* l_type,
+  bool* is_concrete, pass_opt_t* opt);
 
 /**
  * Returns whether `ast` propagates inner `TK_ARROW` deferral to its children:
@@ -136,12 +195,11 @@ bool viewpoint_left_is_ephemeral_isolated(ast_t* l_type, bool* is_concrete);
 bool viewpoint_defers_arrow_container(ast_t* ast);
 
 /**
- * Returns whether the left viewpoint `left` of a `TK_ARROW` can instantiate to
- * a mutable capability (`iso`, `trn`, or `ref`). When `eph_val` is true,
- * ephemeral `iso^` and `trn^` adapt as `val` and do not count as mutable.
+ * Returns whether the left side of `arrow` can instantiate to a mutable
+ * capability (`iso`, `trn`, or `ref`). An `iso^` or `trn^` that the arrow
+ * adapts as `val` (viewpoint_arrow_downgrade) does not count.
  */
-bool viewpoint_arrow_left_can_pass_mutable(ast_t* left, bool eph_val,
-  pass_opt_t* opt);
+bool viewpoint_arrow_left_can_pass_mutable(ast_t* arrow, pass_opt_t* opt);
 
 /**
  * Returns the extracting viewpoint adaptation `l_type ▷ r_type` for
@@ -173,14 +231,14 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt);
  * and a call on an iso or trn receiver dispatches it as one of those.
  */
 bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
-  int* count);
+  int* count, pass_opt_t* opt);
 
 /**
  * Like viewpoint_possible_caps, with `this` having the capabilities in
  * `this_cap`, a capability or capability set, in place of ref, val or box.
  */
 bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
-  token_id* caps, token_id* ephs, int* count);
+  token_id* caps, token_id* ephs, int* count, pass_opt_t* opt);
 
 /**
  * Replace all instances of `this` with some type.

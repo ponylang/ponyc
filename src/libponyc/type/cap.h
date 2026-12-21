@@ -562,7 +562,7 @@ token_id cap_unisolated(token_id cap);
  * isolated receiver. `pos` is the call, and the recorded change keeps its
  * position.
  */
-ast_t* unisolated(ast_t* type, ast_t* pos);
+ast_t* unisolated(ast_t* type, ast_t* pos, pass_opt_t* opt);
 
 PONY_EXTERN_C_END
 

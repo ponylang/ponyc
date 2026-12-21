@@ -89,21 +89,168 @@ static bool type_visit_contains_alias(const type_visit_t* visited,
 static ast_t* viewpoint_type_mode(ast_t* l_type, ast_t* r_type,
   viewpoint_mode_t mode, pass_opt_t* opt);
 
+// Whether `cap` and `eph` are `iso^` or `trn^` once any alias is resolved.
+static bool pair_is_ephemeral_isolated(token_id cap, token_id eph)
+{
+  cap_aliasing(&cap, &eph);
+  return (eph == TK_EPHEMERAL) && ((cap == TK_ISO) || (cap == TK_TRN));
+}
+
 static void apply_eph_val_cap(bool eph_val, token_id* cap, token_id* eph)
 {
-  if(!eph_val)
-    return;
-
-  token_id norm_cap = *cap;
-  token_id norm_eph = *eph;
-  cap_aliasing(&norm_cap, &norm_eph);
-
-  if((norm_eph == TK_EPHEMERAL) &&
-    ((norm_cap == TK_ISO) || (norm_cap == TK_TRN)))
+  if(eph_val && pair_is_ephemeral_isolated(*cap, *eph))
   {
     *cap = TK_VAL;
     *eph = TK_NONE;
   }
+}
+
+static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
+  token_id* ephs, int* count);
+
+// The downgrade that AST_FLAG_ARROW_EPH_VAL stores on `arrow`.
+static viewpoint_downgrade_t arrow_stored_downgrade(ast_t* arrow)
+{
+  return ast_checkflag(arrow, AST_FLAG_ARROW_EPH_VAL) ?
+    VIEWPOINT_DOWNGRADE_ALWAYS : VIEWPOINT_DOWNGRADE_NEVER;
+}
+
+viewpoint_downgrade_t viewpoint_arrow_downgrade(ast_t* arrow, pass_opt_t* opt)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+  (void)opt;
+  return arrow_stored_downgrade(arrow);
+}
+
+static bool caps_have_pair_ephemeral_isolated(const token_id* caps,
+  const token_id* ephs, int count)
+{
+  for(int i = 0; i < count; i++)
+  {
+    if(pair_is_ephemeral_isolated(caps[i], ephs[i]))
+      return true;
+  }
+
+  return false;
+}
+
+bool viewpoint_downgrade_left_caps(viewpoint_downgrade_t downgrade,
+  token_id* caps, token_id* ephs, int* count)
+{
+  switch(downgrade)
+  {
+    case VIEWPOINT_DOWNGRADE_NEVER:
+      return true;
+
+    case VIEWPOINT_DOWNGRADE_ALWAYS:
+    {
+      // Rewrite in place: each pair is read before any write can reach it.
+      int n = *count;
+      *count = 0;
+
+      for(int i = 0; i < n; i++)
+      {
+        token_id cap = caps[i];
+        token_id eph = ephs[i];
+        apply_eph_val_cap(true, &cap, &eph);
+
+        if(!add_cap_pair(cap, eph, caps, ephs, count))
+          return false;
+      }
+
+      return true;
+    }
+
+    case VIEWPOINT_DOWNGRADE_VARIES:
+      if(!caps_have_pair_ephemeral_isolated(caps, ephs, *count))
+        return true;
+
+      return add_cap_pair(TK_VAL, TK_NONE, caps, ephs, count);
+  }
+
+  pony_assert(0);
+  return false;
+}
+
+#ifndef PONY_NDEBUG
+// TODO(#7989): remove with AST_FLAG_ARROW_EPH_VAL.
+bool viewpoint_arrow_eph_val_shadow(ast_t* arrow)
+{
+  return ast_checkflag(arrow, AST_FLAG_ARROW_EPH_VAL);
+}
+
+static bool caps_contain_pair(token_id cap, token_id eph,
+  const token_id* caps, const token_id* ephs, int count)
+{
+  for(int i = 0; i < count; i++)
+  {
+    if((caps[i] == cap) && (ephs[i] == eph))
+      return true;
+  }
+
+  return false;
+}
+
+// TODO(#7989): remove with AST_FLAG_ARROW_EPH_VAL.
+// Assert that the list `after` is the list `before` with each pair mapped by
+// apply_eph_val_cap(eph_val), as a set.
+static void shadow_check_downgraded_caps(const token_id* before_caps,
+  const token_id* before_ephs, int before_count, const token_id* after_caps,
+  const token_id* after_ephs, int after_count, bool eph_val)
+{
+  token_id want_caps[CAP_SPLIT_MAX];
+  token_id want_ephs[CAP_SPLIT_MAX];
+
+  for(int i = 0; i < before_count; i++)
+  {
+    want_caps[i] = before_caps[i];
+    want_ephs[i] = before_ephs[i];
+    apply_eph_val_cap(eph_val, &want_caps[i], &want_ephs[i]);
+    pony_assert(caps_contain_pair(want_caps[i], want_ephs[i], after_caps,
+      after_ephs, after_count));
+  }
+
+  for(int i = 0; i < after_count; i++)
+    pony_assert(caps_contain_pair(after_caps[i], after_ephs[i], want_caps,
+      want_ephs, before_count));
+}
+#endif
+
+// viewpoint_downgrade_left_caps. Debug builds also check the result against
+// apply_eph_val_cap applied to each pair.
+// TODO(#7989): call viewpoint_downgrade_left_caps directly once
+// AST_FLAG_ARROW_EPH_VAL is gone.
+static bool downgrade_left_caps_checked(viewpoint_downgrade_t downgrade,
+  token_id* caps, token_id* ephs, int* count)
+{
+#ifndef PONY_NDEBUG
+  token_id before_caps[CAP_SPLIT_MAX];
+  token_id before_ephs[CAP_SPLIT_MAX];
+  int before_count = *count;
+  memcpy(before_caps, caps, sizeof(token_id) * (size_t)before_count);
+  memcpy(before_ephs, ephs, sizeof(token_id) * (size_t)before_count);
+#endif
+
+  bool ok = viewpoint_downgrade_left_caps(downgrade, caps, ephs, count);
+
+#ifndef PONY_NDEBUG
+  if(ok)
+    shadow_check_downgraded_caps(before_caps, before_ephs, before_count, caps,
+      ephs, *count, downgrade == VIEWPOINT_DOWNGRADE_ALWAYS);
+#endif
+
+  return ok;
+}
+
+bool viewpoint_arrow_left_caps(ast_t* arrow, token_id* caps, token_id* ephs,
+  int* count, pass_opt_t* opt)
+{
+  if(!caps_have_pair_ephemeral_isolated(caps, ephs, *count))
+    return true;
+
+  viewpoint_downgrade_t d = viewpoint_arrow_downgrade(arrow, opt);
+  VIEWPOINT_DOWNGRADE_SHADOW(arrow, d);
+  return downgrade_left_caps_checked(d, caps, ephs, count);
 }
 
 static bool caps_have_ephemeral_isolated(const token_id* caps,
@@ -114,11 +261,7 @@ static bool caps_have_ephemeral_isolated(const token_id* caps,
 
   for(int i = 0; i < count; i++)
   {
-    token_id cap = caps[i];
-    token_id eph = ephs[i];
-    cap_aliasing(&cap, &eph);
-
-    if((eph == TK_EPHEMERAL) && ((cap == TK_ISO) || (cap == TK_TRN)))
+    if(pair_is_ephemeral_isolated(caps[i], ephs[i]))
       any_eph_iso = true;
     else
       all_eph_iso = false;
@@ -133,7 +276,7 @@ static bool caps_have_ephemeral_isolated(const token_id* caps,
 }
 
 static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
-  bool* is_concrete, const type_visit_t* visited)
+  bool* is_concrete, const type_visit_t* visited, pass_opt_t* opt)
 {
   switch(ast_id(l_type))
   {
@@ -146,7 +289,8 @@ static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
         token_id ephs[CAP_SPLIT_MAX];
         int count = 0;
 
-        if(!viewpoint_possible_caps(l_type, caps, ephs, &count) || (count == 0))
+        if(!viewpoint_possible_caps(l_type, caps, ephs,
+          &count, opt) || (count == 0))
         {
           if(is_concrete != NULL)
             *is_concrete = false;
@@ -194,7 +338,7 @@ static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
 
       type_visit_t next = { l_type, visited };
       bool ok = viewpoint_left_is_ephemeral_isolated_impl(unfolded, is_concrete,
-        &next);
+        &next, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -211,7 +355,7 @@ static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
         bool child_concrete = false;
 
         if(viewpoint_left_is_ephemeral_isolated_impl(child, &child_concrete,
-          visited))
+          visited, opt))
         {
           any = true;
 
@@ -236,7 +380,8 @@ static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
 
-      if(viewpoint_possible_caps(l_type, caps, ephs, &count) && (count > 0))
+      if(viewpoint_possible_caps(l_type, caps, ephs,
+        &count, opt) && (count > 0))
         return caps_have_ephemeral_isolated(caps, ephs, count, is_concrete);
 
       // viewpoint_possible_caps returns false when some instantiation is
@@ -259,9 +404,12 @@ static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
         return false;
       }
 
-      if(ast_checkflag(l_type, AST_FLAG_ARROW_EPH_VAL))
+      viewpoint_downgrade_t d = viewpoint_arrow_downgrade(l_type, opt);
+      VIEWPOINT_DOWNGRADE_SHADOW(l_type, d);
+
+      if(d == VIEWPOINT_DOWNGRADE_ALWAYS)
       {
-        if(viewpoint_left_is_ephemeral_isolated_impl(right, NULL, visited))
+        if(viewpoint_left_is_ephemeral_isolated_impl(right, NULL, visited, opt))
         {
           if(is_concrete != NULL)
             *is_concrete = false;
@@ -271,8 +419,8 @@ static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
         return false;
       }
 
-      if(viewpoint_left_is_ephemeral_isolated_impl(left, NULL, visited) ||
-        viewpoint_left_is_ephemeral_isolated_impl(right, NULL, visited))
+      if(viewpoint_left_is_ephemeral_isolated_impl(left, NULL, visited, opt) ||
+        viewpoint_left_is_ephemeral_isolated_impl(right, NULL, visited, opt))
       {
         if(is_concrete != NULL)
           *is_concrete = false;
@@ -292,23 +440,25 @@ bool viewpoint_arrow_same_marks(ast_t* a, ast_t* b)
   pony_assert(ast_id(a) == TK_ARROW);
   pony_assert(ast_id(b) == TK_ARROW);
 
-  return (ast_checkflag(a, AST_FLAG_ARROW_EPH_VAL) ==
-    ast_checkflag(b, AST_FLAG_ARROW_EPH_VAL)) && arrow_mods_equal(a, b);
+  return (arrow_stored_downgrade(a) == arrow_stored_downgrade(b)) &&
+    arrow_mods_equal(a, b);
 }
 
 void viewpoint_arrow_marks_fingerprint(ast_t* arrow, void (*append)(uint32_t))
 {
-  append(ast_checkflag(arrow, AST_FLAG_ARROW_EPH_VAL) ? 1 : 0);
+  append((arrow_stored_downgrade(arrow) == VIEWPOINT_DOWNGRADE_ALWAYS) ? 1 : 0);
   arrow_mods_fingerprint(arrow, append);
 }
 
-bool viewpoint_left_is_ephemeral_isolated(ast_t* l_type, bool* is_concrete)
+bool viewpoint_left_is_ephemeral_isolated(ast_t* l_type,
+  bool* is_concrete, pass_opt_t* opt)
 {
-  return viewpoint_left_is_ephemeral_isolated_impl(l_type, is_concrete, NULL);
+  return viewpoint_left_is_ephemeral_isolated_impl(l_type, is_concrete,
+    NULL, opt);
 }
 
-static bool arrow_left_can_pass_mutable_impl(ast_t* left, bool eph_val,
-  const type_visit_t* visited, pass_opt_t* opt)
+static bool arrow_left_can_pass_mutable_impl(ast_t* left,
+  viewpoint_downgrade_t downgrade, const type_visit_t* visited, pass_opt_t* opt)
 {
   switch(ast_id(left))
   {
@@ -336,7 +486,8 @@ static bool arrow_left_can_pass_mutable_impl(ast_t* left, bool eph_val,
         return true;
 
       type_visit_t next = { left, visited };
-      bool ok = arrow_left_can_pass_mutable_impl(unfolded, eph_val, &next, opt);
+      bool ok = arrow_left_can_pass_mutable_impl(unfolded, downgrade,
+        &next, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -346,7 +497,7 @@ static bool arrow_left_can_pass_mutable_impl(ast_t* left, bool eph_val,
       for(ast_t* child = ast_child(left); child != NULL;
         child = ast_sibling(child))
       {
-        if(arrow_left_can_pass_mutable_impl(child, eph_val, visited, opt))
+        if(arrow_left_can_pass_mutable_impl(child, downgrade, visited, opt))
           return true;
       }
       return false;
@@ -359,23 +510,22 @@ static bool arrow_left_can_pass_mutable_impl(ast_t* left, bool eph_val,
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
 
-      if(viewpoint_possible_caps(left, caps, ephs, &count) && (count > 0))
+      if(!viewpoint_possible_caps(left, caps, ephs, &count, opt) ||
+        (count == 0) || !downgrade_left_caps_checked(downgrade, caps, ephs,
+          &count))
+        return true;
+
+      for(int i = 0; i < count; i++)
       {
-        for(int i = 0; i < count; i++)
-        {
-          token_id c = caps[i];
-          token_id e = ephs[i];
-          apply_eph_val_cap(eph_val, &c, &e);
-          cap_aliasing(&c, &e);
+        token_id c = caps[i];
+        token_id e = ephs[i];
+        cap_aliasing(&c, &e);
 
-          if(cap_mutable(c))
-            return true;
-        }
-
-        return false;
+        if(cap_mutable(c))
+          return true;
       }
 
-      return true;
+      return false;
     }
 
     default:
@@ -383,16 +533,19 @@ static bool arrow_left_can_pass_mutable_impl(ast_t* left, bool eph_val,
   }
 }
 
-bool viewpoint_arrow_left_can_pass_mutable(ast_t* left, bool eph_val,
-  pass_opt_t* opt)
+bool viewpoint_arrow_left_can_pass_mutable(ast_t* arrow, pass_opt_t* opt)
 {
-  return arrow_left_can_pass_mutable_impl(left, eph_val, NULL, opt);
+  pony_assert(ast_id(arrow) == TK_ARROW);
+  viewpoint_downgrade_t d = viewpoint_arrow_downgrade(arrow, opt);
+  VIEWPOINT_DOWNGRADE_SHADOW(arrow, d);
+  return arrow_left_can_pass_mutable_impl(ast_child(arrow), d, NULL, opt);
 }
 
-// Whether every instantiation of `left` (accounting for `eph_val`) is `val`
-// or `tag`, which forces every leaf adapted through `left->` to be sendable.
-static bool arrow_left_forces_sendable_impl(ast_t* left, bool eph_val,
-  const type_visit_t* visited, pass_opt_t* opt)
+// Whether every instantiation of `left` (after the arrow's downgrade
+// `downgrade`) is `val` or `tag`, which forces every leaf adapted through
+// `left->` to be sendable.
+static bool arrow_left_forces_sendable_impl(ast_t* left,
+  viewpoint_downgrade_t downgrade, const type_visit_t* visited, pass_opt_t* opt)
 {
   switch(ast_id(left))
   {
@@ -418,7 +571,8 @@ static bool arrow_left_forces_sendable_impl(ast_t* left, bool eph_val,
         return false;
 
       type_visit_t next = { left, visited };
-      bool ok = arrow_left_forces_sendable_impl(unfolded, eph_val, &next, opt);
+      bool ok = arrow_left_forces_sendable_impl(unfolded, downgrade, &next,
+        opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -428,7 +582,7 @@ static bool arrow_left_forces_sendable_impl(ast_t* left, bool eph_val,
       for(ast_t* child = ast_child(left); child != NULL;
         child = ast_sibling(child))
       {
-        if(!arrow_left_forces_sendable_impl(child, eph_val, visited, opt))
+        if(!arrow_left_forces_sendable_impl(child, downgrade, visited, opt))
           return false;
       }
       return ast_child(left) != NULL;
@@ -441,14 +595,15 @@ static bool arrow_left_forces_sendable_impl(ast_t* left, bool eph_val,
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
 
-      if(!viewpoint_possible_caps(left, caps, ephs, &count) || (count == 0))
+      if(!viewpoint_possible_caps(left, caps, ephs, &count,
+        opt) || (count == 0) || !downgrade_left_caps_checked(downgrade, caps,
+          ephs, &count))
         return false;
 
       for(int i = 0; i < count; i++)
       {
         token_id c = caps[i];
         token_id e = ephs[i];
-        apply_eph_val_cap(eph_val, &c, &e);
         cap_aliasing(&c, &e);
 
         if((c != TK_VAL) && (c != TK_TAG))
@@ -518,6 +673,14 @@ static bool type_can_be_tuple(ast_t* type, const type_visit_t* visited,
       return true;
 
     case TK_NOMINAL:
+      // is_top_type gives the exact result for an interface only because
+      // traits.c's check_unguarded_declarations rejects a method with an
+      // iftype guard that has no unguarded declaration, so an interface with
+      // methods has them for every type argument. If that rule is relaxed,
+      // this and bound_non_sendable_leaves need a check for a type argument
+      // that leaves the interface empty, as overlap.c's never_empty does.
+      // Otherwise a tuple of two non-sendable values counts as one leaf, and
+      // a read through a consumed iso keeps its iso^.
       return is_top_type(type, true, opt);
 
     case TK_TYPEPARAMREF:
@@ -858,7 +1021,10 @@ static unsigned int bound_non_sendable_leaves(ast_t* bound,
       if(all_sendable)
         return 0;
 
-      // A tuple fits an empty interface.
+      // A tuple fits an empty interface. is_top_type gives the exact result
+      // for an interface bound only while traits.c's
+      // check_unguarded_declarations holds; see
+      // type_can_be_tuple.
       return is_top_type(bound, true, opt) ? 2 : 1;
     }
 
@@ -1069,9 +1235,10 @@ static unsigned int count_non_sendable_leaves_impl(ast_t* type,
     case TK_ARROW:
     {
       AST_GET_CHILDREN(type, left, right);
-      bool eph_val = ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL);
+      viewpoint_downgrade_t d = viewpoint_arrow_downgrade(type, opt);
+      VIEWPOINT_DOWNGRADE_SHADOW(type, d);
 
-      if(arrow_left_forces_sendable_impl(left, eph_val, NULL, opt))
+      if(arrow_left_forces_sendable_impl(left, d, NULL, opt))
         return 0;
 
       unsigned int r_count = count_non_sendable_leaves_impl(right, visited,
@@ -1299,8 +1466,7 @@ static ast_t* viewpoint_adapt_inner_arrow_chain(ast_t* l_type,
 {
   // Whole-type steps only alias or make ephemeral, so they add no mutability
   // the left side doesn't already pass.
-  if(!viewpoint_arrow_left_can_pass_mutable(ast_child(chain->arrow),
-    ast_checkflag(chain->arrow, AST_FLAG_ARROW_EPH_VAL), opt))
+  if(!viewpoint_arrow_left_can_pass_mutable(chain->arrow, opt))
   {
     ast_t* reduced = apply_inner_arrows(chain, inner_right, NULL, opt);
 
@@ -1485,7 +1651,7 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
 
   bool l_is_concrete = false;
   bool l_is_eph_isolated =
-    viewpoint_left_is_ephemeral_isolated(l_type, &l_is_concrete);
+    viewpoint_left_is_ephemeral_isolated(l_type, &l_is_concrete, opt);
 
   if(mode == VIEWPOINT_EPH_VAL)
   {
@@ -1511,7 +1677,9 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
     // `tag` rather than `val`, matching standard right-associative arrow
     // reduction.
     AST_GET_CHILDREN(l_type, left, right);
-    bool l_eph_val = ast_checkflag(l_type, AST_FLAG_ARROW_EPH_VAL);
+    viewpoint_downgrade_t l_d = viewpoint_arrow_downgrade(l_type, opt);
+    VIEWPOINT_DOWNGRADE_SHADOW(l_type, l_d);
+    bool l_eph_val = l_d != VIEWPOINT_DOWNGRADE_NEVER;
     bool leaf_rhs = (ast_id(r_type) == TK_NOMINAL) ||
       (ast_id(r_type) == TK_TYPEPARAMREF) || (ast_id(r_type) == TK_ARROW);
     bool rhs_needs_downgrade = (mode == VIEWPOINT_NORMAL) &&
@@ -1520,7 +1688,7 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
     // A whole-type `!` or `^` on T1->T2 applies after T1 adapts T2, so it
     // can't move into T1->(T2->T3).
     if(leaf_rhs && !rhs_needs_downgrade && arrow_mods_empty(l_type) &&
-      (!viewpoint_left_is_ephemeral_isolated(right, NULL) ||
+      (!viewpoint_left_is_ephemeral_isolated(right, NULL, opt) ||
         (mode != VIEWPOINT_EPH_VAL)))
     {
       ast_t* r_right = viewpoint_type_mode(right, r_type, mode, opt);
@@ -1648,7 +1816,8 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
         token_id ephs[CAP_SPLIT_MAX];
         int count = 0;
 
-        if(!viewpoint_possible_caps(r_type, caps, ephs, &count) || (count == 0))
+        if(!viewpoint_possible_caps(r_type, caps, ephs, &count,
+          opt) || (count == 0))
         {
           upper = VIEW_UPPER_NO;
           break;
@@ -1739,7 +1908,8 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
         token_id ephs[CAP_SPLIT_MAX];
         int count = 0;
 
-        if(!viewpoint_possible_caps(l_type, caps, ephs, &count) || (count != 1))
+        if(!viewpoint_possible_caps(l_type, caps, ephs, &count,
+          opt) || (count != 1))
         {
           if(upper == VIEW_UPPER_YES)
             upper = VIEW_UPPER_NO;
@@ -1809,7 +1979,10 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
       TREE((r_owned != NULL) ? r_owned : ast_dup(r_type))));
 
   if(mode == VIEWPOINT_EPH_VAL)
+  {
     ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
+    ast_arrow_mark_provenance(arrow);
+  }
 
   if(upper != VIEW_UPPER_NO)
   {
@@ -1895,8 +2068,10 @@ ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
   viewpoint_rebuild_t mode, pass_opt_t* opt)
 {
   pony_assert(ast_id(orig) == TK_ARROW);
+  viewpoint_downgrade_t d = viewpoint_arrow_downgrade(orig, opt);
+  VIEWPOINT_DOWNGRADE_SHADOW(orig, d);
   bool eph_val = (mode == VIEWPOINT_REBUILD_EPH_VAL) ||
-    ast_checkflag(orig, AST_FLAG_ARROW_EPH_VAL);
+    (d != VIEWPOINT_DOWNGRADE_NEVER);
 
   ast_t* result = viewpoint_type_mode(l_type, r_type,
     eph_val ? VIEWPOINT_EPH_VAL : VIEWPOINT_NORMAL, opt);
@@ -2180,7 +2355,8 @@ static ast_t* viewpoint_extract_isolated(token_id l_cap, ast_t* r_type,
         token_id ephs[CAP_SPLIT_MAX];
         int count = 0;
 
-        if(viewpoint_possible_caps(r_type, caps, ephs, &count) && (count > 0))
+        if(viewpoint_possible_caps(r_type, caps, ephs, &count,
+          opt) && (count > 0))
         {
           bool has_iso, has_trn, has_ref_or_box;
           bool has_non_none_eph = (type_eph(r_type) != TK_NONE);
@@ -2252,7 +2428,8 @@ static ast_t* viewpoint_extract_isolated(token_id l_cap, ast_t* r_type,
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
 
-      if(viewpoint_possible_caps(r_type, caps, ephs, &count) && (count > 0))
+      if(viewpoint_possible_caps(r_type, caps, ephs, &count,
+        opt) && (count > 0))
       {
         bool has_iso, has_trn, has_ref_or_box;
         classify_extract_caps(caps, ephs, count, &has_iso, &has_trn,
@@ -2322,7 +2499,8 @@ ast_t* viewpoint_extract(ast_t* l_type, ast_t* r_type, pass_opt_t* opt)
         token_id ephs[CAP_SPLIT_MAX];
         int count = 0;
 
-        if(viewpoint_possible_caps(l_type, caps, ephs, &count) && (count > 0))
+        if(viewpoint_possible_caps(l_type, caps, ephs, &count,
+          opt) && (count > 0))
         {
           bool all_ref = true;
           bool all_non_eph_iso_trn = true;
@@ -2437,7 +2615,7 @@ static ast_t* listed_mods_bound(ast_t* arrow, bool upper, pass_opt_t* opt)
   int count = 0;
   ast_t* left = ast_child(arrow);
 
-  if(viewpoint_possible_caps(left, caps, ephs, &count) && (count == 1) &&
+  if(viewpoint_possible_caps(left, caps, ephs, &count, opt) && (count == 1) &&
     (ephs[0] == TK_NONE) && !is_cap_set(caps[0]))
   {
     ast_t* single = ast_dup(arrow);
@@ -2450,7 +2628,7 @@ static ast_t* listed_mods_bound(ast_t* arrow, bool upper, pass_opt_t* opt)
   }
 
   return viewpoint_arrow_join_target(arrow, upper, NULL, CAPENTRY_NEED, arrow,
-    NULL);
+    NULL, opt);
 }
 
 ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
@@ -2460,15 +2638,18 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
   // upper(s p'->T k p) = isect[k' in s](T (k'->k) eph(s, p', p))
   // eph(s, p', p) = { unalias(p) if p' = ^, forall k in s . k in {iso, trn}
   //                 { p          otherwise
-  // When AST_FLAG_ARROW_EPH_VAL is set, ephemeral iso^/trn^ on the left adapt
-  // as non-ephemeral val instead of unaliasing p.
+  // Unless the arrow's downgrade is VIEWPOINT_DOWNGRADE_NEVER, the bound uses
+  // val for ephemeral iso^/trn^ on the left instead of unaliasing p:
+  // iso^->k and trn^->k are never above val->k.
   pony_assert(ast_id(type) == TK_ARROW);
 
   if(mods_need_listed_bound(type))
     return listed_mods_bound(type, true, opt);
 
   AST_GET_CHILDREN(type, left, right);
-  bool eph_val = ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL);
+  viewpoint_downgrade_t d = viewpoint_arrow_downgrade(type, opt);
+  VIEWPOINT_DOWNGRADE_SHADOW(type, d);
+  bool eph_val = d != VIEWPOINT_DOWNGRADE_NEVER;
   ast_t* r_right = right;
 
   switch(ast_id(right))
@@ -2608,9 +2789,6 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
   return rr_right;
 }
 
-static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
-  token_id* ephs, int* count);
-
 ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
 {
   // T = N | A
@@ -2618,15 +2796,17 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
   // lower(s p'->T k p) = union[k' in s](T (k'->k) eph(s, p', p))
   // eph(s, p', p) = { unalias(p) if p' = ^, exists k in s . k in {iso, trn}
   //                 { p          otherwise
-  // When AST_FLAG_ARROW_EPH_VAL is set, ephemeral iso^/trn^ on the left adapt
-  // as non-ephemeral val instead of unaliasing p.
+  // When the arrow's downgrade is VIEWPOINT_DOWNGRADE_ALWAYS, ephemeral
+  // iso^/trn^ on the left adapt as non-ephemeral val instead of unaliasing p.
   pony_assert(ast_id(type) == TK_ARROW);
 
   if(mods_need_listed_bound(type))
     return listed_mods_bound(type, false, opt);
 
   AST_GET_CHILDREN(type, left, right);
-  bool eph_val = ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL);
+  viewpoint_downgrade_t d = viewpoint_arrow_downgrade(type, opt);
+  VIEWPOINT_DOWNGRADE_SHADOW(type, d);
+  bool eph_val = d == VIEWPOINT_DOWNGRADE_ALWAYS;
   ast_t* r_right = right;
 
   switch(ast_id(right))
@@ -2724,7 +2904,7 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
       token_id l_ephs[CAP_SPLIT_MAX];
       int l_count = 0;
 
-      if(!viewpoint_possible_caps(left, l_caps, l_ephs, &l_count) ||
+      if(!viewpoint_possible_caps(left, l_caps, l_ephs, &l_count, opt) ||
         (l_count == 0))
       {
         if(r_right != right)
@@ -2881,6 +3061,7 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
     ast_t* left = child;
     ast_t* right = ast_sibling(left);
     replace_type_impl(&left, target, with, false, opt);
+    ast_arrow_mark_provenance(*astp);
     replace_type_impl(&right, target, with, true, opt);
   } else {
     bool child_defer = defer_arrow && viewpoint_defers_arrow_container(ast);
@@ -3265,22 +3446,22 @@ static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
 }
 
 static bool possible_caps_impl(ast_t* type, token_id this_cap,
-  bool with_mods, token_id* caps, token_id* ephs, int* count);
+  bool with_mods, token_id* caps, token_id* ephs, int* count, pass_opt_t* opt);
 
 bool viewpoint_possible_caps_this(ast_t* type, token_id this_cap,
-  token_id* caps, token_id* ephs, int* count)
+  token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, this_cap, true, caps, ephs, count);
+  return possible_caps_impl(type, this_cap, true, caps, ephs, count, opt);
 }
 
 bool viewpoint_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
-  int* count)
+  int* count, pass_opt_t* opt)
 {
-  return possible_caps_impl(type, TK_CAP_READ, true, caps, ephs, count);
+  return possible_caps_impl(type, TK_CAP_READ, true, caps, ephs, count, opt);
 }
 
 static bool possible_caps_impl(ast_t* type, token_id this_cap,
-  bool with_mods, token_id* caps, token_id* ephs, int* count)
+  bool with_mods, token_id* caps, token_id* ephs, int* count, pass_opt_t* opt)
 {
   token_id members[6];
 
@@ -3330,7 +3511,7 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!possible_caps_impl(child, this_cap, true, caps, ephs, count))
+        if(!possible_caps_impl(child, this_cap, true, caps, ephs, count, opt))
           return false;
       }
 
@@ -3345,7 +3526,7 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
         return false;
 
       bool ok = possible_caps_impl(unfolded, this_cap, with_mods, caps,
-        ephs, count);
+        ephs, count, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -3353,7 +3534,6 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
     case TK_ARROW:
     {
       AST_GET_CHILDREN(type, left, right);
-      bool eph_val = ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL);
       token_id l_caps[CAP_SPLIT_MAX];
       token_id l_ephs[CAP_SPLIT_MAX];
       token_id r_caps[CAP_SPLIT_MAX];
@@ -3362,16 +3542,16 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
       int r_count = 0;
 
       if(!possible_caps_impl(left, this_cap, true, l_caps, l_ephs,
-          &l_count) ||
+          &l_count, opt) ||
         !possible_caps_impl(right, this_cap, true, r_caps, r_ephs,
-          &r_count))
+          &r_count, opt) ||
+        !viewpoint_arrow_left_caps(type, l_caps, l_ephs, &l_count, opt))
         return false;
 
       for(int i = 0; i < l_count; i++)
       {
         token_id lc = l_caps[i];
         token_id le = l_ephs[i];
-        apply_eph_val_cap(eph_val, &lc, &le);
 
         for(int j = 0; j < r_count; j++)
         {
@@ -3401,26 +3581,24 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
   return false;
 }
 
-// Whether an arrow's left side, after AST_FLAG_ARROW_EPH_VAL, can be `iso` or
+// Whether an arrow's left side, after its downgrade, can be `iso` or
 // `trn`, ephemeral or not. For any other left side, the same step on the right
 // side gives the same result as a whole-type `!` or `^`, or a more
 // conservative one. True when the left side's capabilities can't be listed.
-static bool arrow_left_may_be_isolated(ast_t* arrow)
+static bool arrow_left_may_be_isolated(ast_t* arrow, pass_opt_t* opt)
 {
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!viewpoint_possible_caps(ast_child(arrow), caps, ephs, &count))
+  if(!viewpoint_possible_caps(ast_child(arrow), caps, ephs, &count, opt) ||
+    !viewpoint_arrow_left_caps(arrow, caps, ephs, &count, opt))
     return true;
-
-  bool eph_val = ast_checkflag(arrow, AST_FLAG_ARROW_EPH_VAL);
 
   for(int i = 0; i < count; i++)
   {
     token_id cap = caps[i];
     token_id eph = ephs[i];
-    apply_eph_val_cap(eph_val, &cap, &eph);
     cap_aliasing(&cap, &eph);
 
     if((cap == TK_ISO) || (cap == TK_TRN))
@@ -3433,13 +3611,13 @@ static bool arrow_left_may_be_isolated(ast_t* arrow)
 // Whether an arrow's recorded steps leave every capability that the arrow
 // without them can have unchanged. False when those capabilities can't be
 // listed.
-static bool arrow_mods_are_identity(ast_t* arrow)
+static bool arrow_mods_are_identity(ast_t* arrow, pass_opt_t* opt)
 {
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!possible_caps_impl(arrow, TK_CAP_READ, false, caps, ephs, &count))
+  if(!possible_caps_impl(arrow, TK_CAP_READ, false, caps, ephs, &count, opt))
     return false;
 
   for(int i = 0; i < count; i++)
@@ -3556,7 +3734,8 @@ ast_t* viewpoint_arrow_target(ast_t* arrow)
 }
 
 ast_t* viewpoint_arrow_join_target(ast_t* arrow, bool upper,
-  viewpoint_cap_map_t* map, capentry_kind_t kind, ast_t* pos, bool* changed)
+  viewpoint_cap_map_t* map, capentry_kind_t kind, ast_t* pos, bool* changed,
+    pass_opt_t* opt)
 {
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
@@ -3565,7 +3744,7 @@ ast_t* viewpoint_arrow_join_target(ast_t* arrow, bool upper,
   if(changed != NULL)
     *changed = false;
 
-  if(!viewpoint_possible_caps(arrow, caps, ephs, &count) || (count == 0))
+  if(!viewpoint_possible_caps(arrow, caps, ephs, &count, opt) || (count == 0))
     return NULL;
 
   ast_t* target = viewpoint_arrow_target(arrow);
@@ -3602,15 +3781,15 @@ ast_t* viewpoint_arrow_join_target(ast_t* arrow, bool upper,
 }
 
 ast_t* viewpoint_arrow_lub_target(ast_t* arrow, capentry_kind_t kind,
-  ast_t* pos)
+  ast_t* pos, pass_opt_t* opt)
 {
-  return viewpoint_arrow_join_target(arrow, true, NULL, kind, pos, NULL);
+  return viewpoint_arrow_join_target(arrow, true, NULL, kind, pos, NULL, opt);
 }
 
-bool viewpoint_arrow_takes_whole_eph(ast_t* arrow)
+bool viewpoint_arrow_takes_whole_eph(ast_t* arrow, pass_opt_t* opt)
 {
   pony_assert(ast_id(arrow) == TK_ARROW);
-  return !arrow_mods_empty(arrow) || arrow_left_may_be_isolated(arrow);
+  return !arrow_mods_empty(arrow) || arrow_left_may_be_isolated(arrow, opt);
 }
 
 // Whether two lists of capabilities hold the same pairs.
@@ -3635,16 +3814,16 @@ static bool same_cap_pairs(const token_id* a_caps, const token_id* a_ephs,
 }
 
 viewpoint_eph_t viewpoint_arrow_apply_eph(ast_t* arrow, cap_eph_op_t op,
-  ast_t* pos)
+  ast_t* pos, pass_opt_t* opt)
 {
-  if(!viewpoint_arrow_takes_whole_eph(arrow))
+  if(!viewpoint_arrow_takes_whole_eph(arrow, opt))
     return VIEWPOINT_EPH_NOT_APPLICABLE;
 
   token_id before_caps[CAP_SPLIT_MAX];
   token_id before_ephs[CAP_SPLIT_MAX];
   int before_count = 0;
   bool before_listed = viewpoint_possible_caps(arrow, before_caps,
-    before_ephs, &before_count);
+    before_ephs, &before_count, opt);
   ast_t* before = arrow_mods_empty(arrow) ? NULL : ast_dup(arrow_mods(arrow));
 
   arrow_mods_append(arrow, op, pos);
@@ -3653,7 +3832,7 @@ viewpoint_eph_t viewpoint_arrow_apply_eph(ast_t* arrow, cap_eph_op_t op,
   token_id after_ephs[CAP_SPLIT_MAX];
   int after_count = 0;
   bool unchanged = before_listed &&
-    viewpoint_possible_caps(arrow, after_caps, after_ephs, &after_count) &&
+    viewpoint_possible_caps(arrow, after_caps, after_ephs, &after_count, opt) &&
     same_cap_pairs(before_caps, before_ephs, before_count, after_caps,
       after_ephs, after_count);
 
@@ -3669,7 +3848,7 @@ viewpoint_eph_t viewpoint_arrow_apply_eph(ast_t* arrow, cap_eph_op_t op,
       ast_add_sibling(ast_childidx(arrow, 1), before);
       before = NULL;
     }
-  } else if(!arrow_mods_empty(arrow) && arrow_mods_are_identity(arrow)) {
+  } else if(!arrow_mods_empty(arrow) && arrow_mods_are_identity(arrow, opt)) {
     ast_remove(arrow_mods(arrow));
   }
 

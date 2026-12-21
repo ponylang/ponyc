@@ -807,11 +807,21 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
   switch(ast_id(left))
   {
     case TK_ARROW:
-      // A left-nested viewpoint in source is an error. The compiler builds one
-      // only with the flag, or with whole-type steps on the left side.
-      if(!ast_checkflag(*astp, AST_FLAG_ARROW_EPH_VAL) &&
-        arrow_mods_empty(left))
+    {
+      // A left-nested viewpoint in source is an error. One the compiler builds
+      // has AST_FLAG_SYNTHESIZED or whole-type steps on its left side.
+      bool built = ast_checkflag(*astp, AST_FLAG_SYNTHESIZED) ||
+        !arrow_mods_empty(left);
+
+#ifndef PONY_NDEBUG
+      // TODO(#7989): remove with AST_FLAG_ARROW_EPH_VAL.
+      pony_assert(built || (!viewpoint_arrow_eph_val_shadow(*astp) &&
+        arrow_mods_empty(left)));
+#endif
+
+      if(!built)
         break;
+    }
       // fall-through
     case TK_ISO:
     case TK_TRN:

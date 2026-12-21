@@ -921,7 +921,7 @@ static ast_t* upper_bound_for_check(ast_t* type, check_cap_t check_cap,
       return typeparam_constraint(type);
 
     *owned = true;
-    return typeparam_upper(type);
+    return typeparam_upper(type, opt);
   }
 
   pony_assert(ast_id(type) == TK_ARROW);
@@ -3586,7 +3586,7 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   // forall k'' in k' . N k <: lowerbound(A k'')
   // ---
   // N k <: A k'
-  ast_t* super_lower = typeparam_lower(super);
+  ast_t* super_lower = typeparam_lower(super, opt);
 
   if(super_lower == NULL)
   {
@@ -3664,14 +3664,37 @@ static void arrow_eph_val_error_note(errorframe_t* errorf, ast_t* pos,
   }
 }
 
-static void arrow_pair_eph_val_error_note(errorframe_t* errorf, ast_t* sub,
-  ast_t* super)
+// Add arrow_eph_val_error_note at `pos` when `arrow` adapts an `iso^` or
+// `trn^` left side as `val` at some instantiation.
+static void arrow_downgrade_note(errorframe_t* errorf, ast_t* pos,
+  ast_t* arrow, const char* label, pass_opt_t* opt)
 {
-  bool sub_flag = ast_checkflag(sub, AST_FLAG_ARROW_EPH_VAL);
+  if(errorf == NULL)
+    return;
 
-  if(sub_flag != ast_checkflag(super, AST_FLAG_ARROW_EPH_VAL))
+  viewpoint_downgrade_t d = viewpoint_arrow_downgrade(arrow, opt);
+  VIEWPOINT_DOWNGRADE_SHADOW(arrow, d);
+
+  if(d != VIEWPOINT_DOWNGRADE_NEVER)
+    arrow_eph_val_error_note(errorf, pos, label);
+}
+
+static void arrow_pair_eph_val_error_note(errorframe_t* errorf, ast_t* sub,
+  ast_t* super, pass_opt_t* opt)
+{
+  if(errorf == NULL)
+    return;
+
+  viewpoint_downgrade_t sub_d = viewpoint_arrow_downgrade(sub, opt);
+  viewpoint_downgrade_t super_d = viewpoint_arrow_downgrade(super, opt);
+  VIEWPOINT_DOWNGRADE_SHADOW(sub, sub_d);
+  VIEWPOINT_DOWNGRADE_SHADOW(super, super_d);
+  bool sub_dg = sub_d != VIEWPOINT_DOWNGRADE_NEVER;
+  bool super_dg = super_d != VIEWPOINT_DOWNGRADE_NEVER;
+
+  if(sub_dg != super_dg)
     arrow_eph_val_error_note(errorf, sub,
-      sub_flag ? "the subtype" : "the supertype");
+      sub_dg ? "the subtype" : "the supertype");
 }
 
 static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
@@ -3697,8 +3720,8 @@ static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
 
     if(split)
     {
-      if(!ok && ast_checkflag(super, AST_FLAG_ARROW_EPH_VAL))
-        arrow_eph_val_error_note(errorf, sub, "the supertype");
+      if(!ok)
+        arrow_downgrade_note(errorf, sub, super, "the supertype", opt);
 
       return ok;
     }
@@ -3724,8 +3747,8 @@ static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
   bool ok = is_x_sub_x(sub, super_lower, check_cap, errorf, opt);
   ast_free_unattached(super_lower);
 
-  if(!ok && ast_checkflag(super, AST_FLAG_ARROW_EPH_VAL))
-    arrow_eph_val_error_note(errorf, sub, "the supertype");
+  if(!ok)
+    arrow_downgrade_note(errorf, sub, super, "the supertype", opt);
 
   return ok;
 }
@@ -4112,8 +4135,8 @@ static bool is_typeparam_sub_arrow(ast_t* sub, ast_t* super,
     ast_free_unattached(r_sub);
     ast_free_unattached(r_super);
 
-    if(!ok && ast_checkflag(super, AST_FLAG_ARROW_EPH_VAL))
-      arrow_eph_val_error_note(errorf, sub, "the supertype");
+    if(!ok)
+      arrow_downgrade_note(errorf, sub, super, "the supertype", opt);
 
     return ok;
   }
@@ -4129,8 +4152,8 @@ static bool is_typeparam_sub_arrow(ast_t* sub, ast_t* super,
 
     if(split)
     {
-      if(!ok && ast_checkflag(super, AST_FLAG_ARROW_EPH_VAL))
-        arrow_eph_val_error_note(errorf, sub, "the supertype");
+      if(!ok)
+        arrow_downgrade_note(errorf, sub, super, "the supertype", opt);
 
       return ok;
     }
@@ -4158,8 +4181,8 @@ static bool is_typeparam_sub_arrow(ast_t* sub, ast_t* super,
   bool ok = is_x_sub_x(sub, super_lower, check_cap, errorf, opt);
   ast_free_unattached(super_lower);
 
-  if(!ok && ast_checkflag(super, AST_FLAG_ARROW_EPH_VAL))
-    arrow_eph_val_error_note(errorf, sub, "the supertype");
+  if(!ok)
+    arrow_downgrade_note(errorf, sub, super, "the supertype", opt);
 
   return ok;
 }
@@ -4252,7 +4275,7 @@ static bool is_typeparam_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 // concrete: K->String trn with K #read is String trn, String val or
 // String box.
 static bool arrow_caps_meet_constraint(ast_t* arrow, token_id super_cap,
-  token_id super_eph, check_cap_t check_cap)
+  token_id super_eph, check_cap_t check_cap, pass_opt_t* opt)
 {
   cap_aliasing(&super_cap, &super_eph);
 
@@ -4264,7 +4287,7 @@ static bool arrow_caps_meet_constraint(ast_t* arrow, token_id super_cap,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(!viewpoint_possible_caps(arrow, caps, ephs, &count))
+  if(!viewpoint_possible_caps(arrow, caps, ephs, &count, opt))
     return false;
 
   cap_compare_t* cmp = (check_cap == CHECK_CAP_EQ_EXACT_EPH) ?
@@ -4314,7 +4337,7 @@ static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
 
   if(ok && is_check_cap_constraint(check_cap) &&
     !arrow_caps_meet_constraint(sub, type_cap(super), type_eph(super),
-      check_cap))
+      check_cap, opt))
   {
     ok = false;
 
@@ -4327,8 +4350,8 @@ static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
     }
   }
 
-  if(!ok && ast_checkflag(sub, AST_FLAG_ARROW_EPH_VAL))
-    arrow_eph_val_error_note(errorf, sub, "the subtype");
+  if(!ok)
+    arrow_downgrade_note(errorf, sub, sub, "the subtype", opt);
 
   return ok;
 }
@@ -4359,8 +4382,8 @@ static bool is_arrow_sub_typeparam(ast_t* sub, ast_t* super,
     ast_free_unattached(r_sub);
     ast_free_unattached(r_super);
 
-    if(!ok && ast_checkflag(sub, AST_FLAG_ARROW_EPH_VAL))
-      arrow_eph_val_error_note(errorf, sub, "the subtype");
+    if(!ok)
+      arrow_downgrade_note(errorf, sub, sub, "the subtype", opt);
 
     return ok;
   }
@@ -4405,7 +4428,7 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
     ast_free_unattached(r_super);
 
     if(!ok)
-      arrow_pair_eph_val_error_note(errorf, sub, super);
+      arrow_pair_eph_val_error_note(errorf, sub, super, opt);
 
     return ok;
   }
@@ -4419,7 +4442,7 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
     if(split)
     {
       if(!ok)
-        arrow_pair_eph_val_error_note(errorf, sub, super);
+        arrow_pair_eph_val_error_note(errorf, sub, super, opt);
 
       return ok;
     }
@@ -4462,7 +4485,7 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
     ok = is_x_sub_x(sub_upper, super_lower, check_cap, errorf, opt);
 
   if(!ok)
-    arrow_pair_eph_val_error_note(errorf, sub, super);
+    arrow_pair_eph_val_error_note(errorf, sub, super, opt);
 
   ast_free_unattached(sub_upper);
   ast_free_unattached(super_lower);

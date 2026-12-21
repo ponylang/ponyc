@@ -118,7 +118,7 @@ bool type_has_typeparamref(ast_t* type);
  * If the upper bounds of a typeparamref is a subtype of a type T, then every
  * possible binding of the typeparamref is a subtype of T.
  */
-ast_t* typeparam_upper(ast_t* typeparamref);
+ast_t* typeparam_upper(ast_t* typeparamref, pass_opt_t* opt);
 
 /**
  * Return a copy of `type` with the recorded capability changes of `from`
@@ -127,7 +127,7 @@ ast_t* typeparam_upper(ast_t* typeparamref);
  * a conversion, and otherwise stays an arrow whose right side gets the
  * changes.
  */
-ast_t* typeparam_apply_series(ast_t* type, ast_t* from);
+ast_t* typeparam_apply_series(ast_t* type, ast_t* from, pass_opt_t* opt);
 
 /**
  * If a type T is a subtype of the lower bounds of a typeparamref, it is a
@@ -138,7 +138,7 @@ ast_t* typeparam_apply_series(ast_t* type, ast_t* from);
  * compare T with the lower bounds for each capability in the set. Returns
  * null if there are no lower bounds.
  */
-ast_t* typeparam_lower(ast_t* typeparamref);
+ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt);
 
 /**
  * Set the refcap of a typeparamref to be the set of all refcaps that could

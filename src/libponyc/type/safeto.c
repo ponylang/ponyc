@@ -60,7 +60,8 @@ static bool safe_field_move(token_id cap, ast_t* type, direction direction,
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
 
-      if(!viewpoint_possible_caps(type, caps, ephs, &count) || (count == 0))
+      if(!viewpoint_possible_caps(type, caps, ephs,
+        &count, opt) || (count == 0))
         return false;
 
       for(int i = 0; i < count; i++)
@@ -244,7 +245,7 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
 
-      if(!viewpoint_possible_caps(receiver_type, caps, ephs, &count) ||
+      if(!viewpoint_possible_caps(receiver_type, caps, ephs, &count, opt) ||
         (count == 0))
         return false;
 
