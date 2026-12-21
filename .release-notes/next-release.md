@@ -9580,3 +9580,7 @@ To replace an existing file's contents, call `set_length(0)` on the `File` after
 
 When the `FilePath` lacked both the `FileCreate` and `FileStat` capabilities, `File.create` opened an existing file but still reported `FileError`. `CreateFile` then returned the error and dropped the open file. `File.create` now opens an existing file without error when the `FilePath` lacks `FileCreate` and `FileStat`. Without `FileCreate`, it still reports `FileError` for a file that doesn't exist and doesn't create it.
 
+## Fix `Path.rel` hanging on Windows
+
+On Windows, `Path.rel` looped forever when its two arguments became the same path after being made absolute, such as `Path.rel("sub", Path.join(Path.cwd(), "sub"))`. It now returns `"."`.
+
