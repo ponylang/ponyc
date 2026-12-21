@@ -635,6 +635,8 @@ TEST_F(ViewpointWholeTypeTest, AutoRecoveredCallOnAliasOverReadTargetRejected)
 
   DO(expect_errors_at(src, {
     {11, "receiver type is not a subtype of target type"}}));
+  EXPECT_TRUE(first_error_frame_has("receiver type: (Cell[A #read] iso^->A "
+    "#read)! (which becomes 'A tag' in this context)"));
   ASSERT_TRUE(first_error_frame_has(
     "is an alias of a value of type Cell[A "
     "#read] iso^->A #read. Pony has no syntax"));
