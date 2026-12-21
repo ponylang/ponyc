@@ -413,6 +413,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `File.create` reporting an error for a file it opened ([PR #8166](https://github.com/ponylang/ponyc/pull/8166))
 - Fix `Path.rel` hanging on Windows ([PR #8168](https://github.com/ponylang/ponyc/pull/8168))
 - Fix writing a buffer of 2 GiB or more to a `File` on Windows ([PR #8169](https://github.com/ponylang/ponyc/pull/8169))
+- Fix `ProcessMonitor` pipe reads and writes of 4 GiB or more on Windows ([PR #8171](https://github.com/ponylang/ponyc/pull/8171))
 
 ### Added
 
