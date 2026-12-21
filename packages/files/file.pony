@@ -70,7 +70,8 @@ type FileErrNo is
 primitive CreateFile
   """
   Open a File for read/write, creating if it doesn't exist, preserving the
-  contents if it does exist.
+  contents if it does exist. On POSIX, a new file's mode is 0666 before the
+  umask.
   """
   fun apply(from: FilePath): (File | FileErrNo) =>
     let file = File(from)
@@ -95,6 +96,13 @@ primitive OpenFile
     else
       err
     end
+
+primitive _NewFileMode
+  """
+  The mode for a file that `File.create` or `Directory.create_file` creates,
+  before the umask.
+  """
+  fun apply(): U32 => 0x1B6
 
 primitive _WindowsWriteSize
   """
@@ -146,7 +154,8 @@ class File
   new create(from: FilePath) =>
     """
     Attempt to open for read/write, creating if it doesn't exist, preserving
-    the contents if it does exist. Creating the file needs `FileCreate`.
+    the contents if it does exist. Creating the file needs `FileCreate`. On
+    POSIX, a new file's mode is 0666 before the umask.
     Set errno according to result.
     """
     path = from
@@ -157,7 +166,7 @@ class File
       _errno = FileError
     else
       var flags: I32 = @ponyint_o_rdwr() or @ponyint_o_cloexec()
-      let mode = FileMode.u32() // default file permissions
+      let mode = _NewFileMode()
       if path.caps(FileCreate) and (not path.exists()) then
         flags = flags or @ponyint_o_creat()
       end

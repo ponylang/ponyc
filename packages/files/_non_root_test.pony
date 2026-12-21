@@ -6,6 +6,7 @@ use "random"
 use "time"
 
 use @getuid[U32]() if not windows
+use @umask[U32](mask: U32) if posix
 use @mkfifo[I32](path: Pointer[U8] tag, mode: U32) if not windows
 use @pipe[I32](fds: Pointer[(I32, I32)]) if not windows
 use @GetHandleInformation[Bool](handle: USize, flags: Pointer[U32])
@@ -30,6 +31,7 @@ actor \nodoc\ Main is TestList
     test(_TestFileCreate)
     test(_TestFileCreateExistsNotWriteable)
     test(_TestFileCreateMissingCaps)
+    test(_TestFileCreateMode)
     test(_TestFileCreatePreservesWithoutFileStat)
     test(_TestFileCreateWithoutCreateCap)
     test(_TestFileDisposeFlushesAfterEOF)
@@ -2169,6 +2171,50 @@ class \nodoc\ iso _TestFileCreateWithoutCreateCap is UnitTest
       h.fail("Unhandled error in File.create-without-create-cap")
     then
       h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestFileCreateMode is UnitTest
+  """
+  `File.create` and `Directory.create_file` give a new file read/write for
+  everyone, less the umask. With a umask of 0, group and others can write.
+  """
+  fun name(): String => "files/File.create-mode"
+
+  fun apply(h: TestHelper) =>
+    ifdef posix then
+      try
+        let tmp =
+          FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestFileCreateMode.")?
+        try
+          let by_file = tmp.join("by_file")?
+          // The umask is process-wide, so keep the window to the two creates.
+          let old = @umask(0)
+          try
+            with f = File(by_file) do h.assert_true(f.valid()) end
+            with dir = Directory(tmp)? do
+              let cf: File = dir.create_file("by_dir")?
+              with f = cf do h.assert_true(f.valid()) end
+            end
+          then
+            @umask(old)
+          end
+
+          for p in [by_file; tmp.join("by_dir")?].values() do
+            let mode = FileInfo(p)?.mode
+            h.assert_true(mode.owner_read and mode.owner_write, p.path)
+            h.assert_true(mode.group_read and mode.group_write, p.path)
+            h.assert_true(mode.any_read and mode.any_write, p.path)
+            h.assert_false(
+              mode.owner_exec or mode.group_exec or mode.any_exec, p.path)
+          end
+        else
+          h.fail("Unhandled error in File.create-mode")
+        then
+          h.assert_true(tmp.remove())
+        end
+      else
+        h.fail("Failed to create temp dir in File.create-mode")
+      end
     end
 
 class \nodoc\ iso _TestFileCreateMissingCaps is UnitTest

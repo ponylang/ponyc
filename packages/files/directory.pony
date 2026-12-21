@@ -289,7 +289,8 @@ class Directory
     if it does exist. Raises an error if this directory is disposed, if
     `FileCreate`, `FileRead`, `FileWrite`, or `FileLookup` permission is
     missing, if the target is outside this directory hierarchy, or if the
-    target is a directory or cannot be opened or created.
+    target is a directory or cannot be opened or created. On POSIX, a new
+    file's mode is 0666 before the umask.
     """
     if
       not path.caps(FileCreate) or
@@ -311,7 +312,7 @@ class Directory
           @ponyint_o_rdwr() or
             @ponyint_o_creat() or
             @ponyint_o_cloexec(),
-          I32(0x1B6))
+          _NewFileMode().i32())
       recover File._descriptor(fd', path')? end
     else
       let f = recover File(path') end
