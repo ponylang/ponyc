@@ -136,6 +136,12 @@ const char* module_qualified_name(ast_t* module);
 const char* module_filename(ast_t* module);
 
 /**
+ * The package's module ID. Packages get their IDs in the order in which the
+ * compiler loads them, which follows the order of the `use` commands.
+ */
+size_t module_load_index(ast_t* module);
+
+/**
  * Gets the symbol wart for the module.
  */
 const char* module_symbol(ast_t* module);

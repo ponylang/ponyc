@@ -142,11 +142,19 @@ bool is_subtype_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
  * check compares itself with, and one for each node of each type or method
  * that subtype.c builds by reification or by unfolding an alias. The work
  * that guard.c does to evaluate `iftype` guards isn't counted, but the
- * subtype checks it makes are. The count only grows, so the difference
- * between two reads is the work done between them. For callers that budget
- * their work.
+ * subtype checks it makes are. The count grows only while counting is on
+ * (see subtype_count_work), so the difference between two reads is the work
+ * done between them while it was on. For tests that compare the work of the
+ * subtype checks with the work of the code that calls them;
+ * ponylang/ponyc#8130 tracks charging it to type/overlap.c's work budget.
  */
 size_t subtype_work_count(void);
+
+/**
+ * Turns the count that subtype_work_count gives on or off for this thread.
+ * It starts off, so that a compile doesn't pay for the count. For tests.
+ */
+void subtype_count_work(bool on);
 
 /**
  * Whether method `sub` passes these checks for a subtype of method `super`:

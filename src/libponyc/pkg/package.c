@@ -75,6 +75,8 @@ struct module_t
   bool allow_ffi;
   bool on_stack;
   bool needs_export_include;
+  // The ID program_assign_module_id gave the module (see module_load_index).
+  size_t load_index;
 };
 
 // A strongly connected component in the module dependency graph
@@ -672,6 +674,7 @@ ast_t* create_module(ast_t* program, const char* name,
   pkg->group_index = -1;
   pkg->next_hygienic_id = 0;
   pkg->low_index = -1;
+  pkg->load_index = pkg_id;
   pkg->c_includes = NULL;
   pkg->c_defines = NULL;
   pkg->c_define_uses = NULL;
@@ -1329,6 +1332,16 @@ const char* module_qualified_name(ast_t* module)
   module_t* pkg = (module_t*)ast_data(module);
 
   return pkg->qualified_name;
+}
+
+
+size_t module_load_index(ast_t* module)
+{
+  pony_assert(module != NULL);
+  pony_assert(ast_id(module) == TK_MODULE);
+  module_t* pkg = (module_t*)ast_data(module);
+
+  return pkg->load_index;
 }
 
 

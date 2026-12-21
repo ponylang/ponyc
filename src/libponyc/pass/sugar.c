@@ -6,6 +6,7 @@
 #include "../pass/syntax.h"
 #include "../pkg/ifdef.h"
 #include "../pkg/package.h"
+#include "../pkg/program.h"
 #include "../type/alias.h"
 #include "../type/assemble.h"
 #include "../type/sanitise.h"
@@ -1641,6 +1642,7 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
   // Add new type to current file and bring it up to date with passes.
   ast_t* file = ast_nearest(ast, TK_FILE);
   ast_append(file, def);
+  program_record_anon(def, ast, opt);
 
   if(!ast_passes_type(&def, opt, opt->program_pass))
     return AST_FATAL;
