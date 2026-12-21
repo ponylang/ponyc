@@ -16,6 +16,13 @@
   { const char* errs[] = {err, NULL}; \
     DO(test_expected_errors(src, "ir", errs)); }
 
+// Checks one rejected program. The errors of an earlier program in the same
+// test would add to its own, so this starts from a new fixture.
+#define TEST_ERROR_FRAME(src, err, frame) \
+  { TearDown(); \
+    SetUp(); \
+    DO(test_expected_error_with_frame(src, "ir", err, frame)); }
+
 
 class IftypeTest : public PassTest
 {
@@ -4913,4 +4920,665 @@ TEST_F(IftypeTest, ReturnInDeepIftypeNestingNotReturnType)
     "  new create(env: Env) => None";
 
   TEST_ERROR(src, "returned value isn't the return type");
+}
+
+
+// The branches of an iftype whose value goes directly to a declared type are
+// each checked against that type. Two different struct types have no union, so
+// that type is the only one that the iftype can have.
+
+#define STRUCT_BRANCHES(body) \
+  "class G[A: Any #read, B: Any #read]\n" \
+  "  var _f: Pointer[A] = Pointer[A]\n" \
+  "  var _p: Pointer[U8] iso = Pointer[U8]\n" \
+  "  var _q: Pointer[A] iso = Pointer[A]\n" \
+  "  new create() => None\n" \
+  "  fun box take(x: Pointer[A] val, n: U8 = 0) => None\n" \
+  "  fun box update(i: U8, value: Pointer[A] val) => None\n" \
+  body \
+  "actor Main\n" \
+  "  new create(env: Env) =>\n" \
+  "    G[U8, U16]\n" \
+  "    G[U16, U8]\n"
+
+#define STRUCT_IN_UNION \
+  "and a struct can't be a member of a union type"
+
+
+TEST_F(IftypeTest, StructBranchesFitDeclaredType)
+{
+  // A local.
+  TEST_COMPILE(STRUCT_BRANCHES(
+    "  fun f(p: Pointer[U8] val, q: Pointer[A] val) =>\n"
+    "    let x: Pointer[A] val = iftype A <: U8 then p else q end\n"));
+
+  // A field.
+  TEST_COMPILE(STRUCT_BRANCHES(
+    "  fun ref f(p: Pointer[U8], q: Pointer[A]) =>\n"
+    "    _f = iftype A <: U8 then p else q end\n"));
+
+  // An argument, by position and by name.
+  TEST_COMPILE(STRUCT_BRANCHES(
+    "  fun f(p: Pointer[U8] val, q: Pointer[A] val) =>\n"
+    "    take(iftype A <: U8 then p else q end)\n"
+    "    take(where n = 1, x = iftype A <: U8 then p else q end)\n"
+    "    this(0) = iftype A <: U8 then p else q end\n"));
+
+  // A bound argument of a partial application.
+  TEST_COMPILE(STRUCT_BRANCHES(
+    "  fun f(p: Pointer[U8] val, q: Pointer[A] val) =>\n"
+    "    this~take(iftype A <: U8 then p else q end)()\n"));
+
+  // The type is narrowed by each condition in turn.
+  TEST_COMPILE(STRUCT_BRANCHES(
+    "  fun f(p: Pointer[U8] val, r: Pointer[U16] val, q: Pointer[A] val) =>\n"
+    "    let x: Pointer[A] val =\n"
+    "      iftype A <: U8 then p elseif A <: U16 then r else q end\n"));
+
+  // A default argument.
+  TEST_COMPILE(STRUCT_BRANCHES(
+    "  fun f(q: Pointer[A] = iftype A <: U8 then Pointer[U8] else\n"
+    "    Pointer[A] end)\n"
+    "  =>\n"
+    "    None\n"
+    "  fun g() => f()\n"));
+
+  // A method's result and a return.
+  TEST_COMPILE(STRUCT_BRANCHES(
+    "  fun f(p: Pointer[U8] val, q: Pointer[A] val): Pointer[A] val =>\n"
+    "    iftype A <: U8 then p else q end\n"
+    "  fun g(c: Bool, p: Pointer[U8] val, q: Pointer[A] val):\n"
+    "    Pointer[A] val\n"
+    "  =>\n"
+    "    if c then return iftype A <: U8 then p else q end end\n"
+    "    q\n"));
+
+  // An iso field that isn't consumed fits an iso result.
+  TEST_COMPILE(STRUCT_BRANCHES(
+    "  fun ref f(): Pointer[A] iso => _q\n"
+    "  fun ref g(): Pointer[A] iso => iftype A <: U8 then _p else _q end\n"
+    "  fun ref h(c: Bool): Pointer[A] iso =>\n"
+    "    if c then return iftype A <: U8 then _p else _q end end\n"
+    "    _q\n"));
+}
+
+
+TEST_F(IftypeTest, StructBranchesFitDeclaredTypeInOuterIftype)
+{
+  // The outer iftype narrows the type that the inner one is checked against.
+  TEST_COMPILE(STRUCT_BRANCHES(
+    "  fun f(p: Pointer[U8] val, q: Pointer[A] val) =>\n"
+    "    let x: Pointer[A] val =\n"
+    "      iftype A <: U8 then\n"
+    "        iftype B <: U16 then p else q end\n"
+    "      else\n"
+    "        q\n"
+    "      end\n"));
+
+  // When two iftypes narrow `A`, the condition of the inner one counts.
+  TEST_COMPILE(STRUCT_BRANCHES(
+    "  fun f(p: Pointer[U8] val, q: Pointer[A] val) =>\n"
+    "    let x: Pointer[A] val =\n"
+    "      iftype A <: (U8 | U16) then\n"
+    "        iftype A <: U8 then\n"
+    "          iftype B <: U16 then p else q end\n"
+    "        else\n"
+    "          q\n"
+    "        end\n"
+    "      else\n"
+    "        q\n"
+    "      end\n"
+    "  fun g(c: Bool, p: Pointer[U8] val, q: Pointer[A] val):\n"
+    "    Pointer[A] val\n"
+    "  =>\n"
+    "    iftype A <: (U8 | U16) then\n"
+    "      iftype A <: U8 then\n"
+    "        if c then return iftype B <: U16 then p else q end end\n"
+    "        if c then return p end\n"
+    "      end\n"
+    "    end\n"
+    "    q\n"));
+
+  // Every iftype around a return narrows the result type.
+  TEST_COMPILE(STRUCT_BRANCHES(
+    "  fun f(c: Bool, r: Pointer[U8] ref, v: Pointer[A] val,\n"
+    "    q: Pointer[A] box): Pointer[A] box\n"
+    "  =>\n"
+    "    iftype A <: U8 then\n"
+    "      if c then return iftype B <: U16 then r else v end end\n"
+    "    end\n"
+    "    q\n"));
+}
+
+
+TEST_F(IftypeTest, StructBranchesDontFitDeclaredType)
+{
+  // The narrowing holds only in the then branch.
+  TEST_ERROR_FRAME(STRUCT_BRANCHES(
+    "  fun f(p: Pointer[U8] val, q: Pointer[A] val) =>\n"
+    "    let x: Pointer[A] val = iftype A <: U8 then q else p end\n"),
+    STRUCT_IN_UNION,
+    "this branch's value has type Pointer[U8 val] val, which isn't a subtype "
+    "of Pointer[A #read] val^");
+
+  TEST_ERROR_FRAME(STRUCT_BRANCHES(
+    "  fun f(p: Pointer[U8] val, r: Pointer[U16] val, q: Pointer[A] val) =>\n"
+    "    let x: Pointer[A] val =\n"
+    "      iftype A <: U8 then p elseif A <: U16 then q else r end\n"),
+    STRUCT_IN_UNION,
+    "this branch's value has type Pointer[U16 val] val, which isn't a subtype "
+    "of Pointer[A #read] val^");
+
+  TEST_ERROR_FRAME(STRUCT_BRANCHES(
+    "  fun f(p: Pointer[U8] box, q: Pointer[A] val) =>\n"
+    "    let x: Pointer[A] val = iftype A <: U8 then p else q end\n"),
+    STRUCT_IN_UNION,
+    "this branch's value has type Pointer[U8 val] box, which isn't a subtype "
+    "of Pointer[A val] val^");
+}
+
+
+TEST_F(IftypeTest, StructBranchesWithoutDeclaredType)
+{
+  // No declared type.
+  TEST_ERROR(STRUCT_BRANCHES(
+    "  fun f(p: Pointer[U8] val, q: Pointer[A] val) =>\n"
+    "    let x = iftype A <: U8 then p else q end\n"),
+    STRUCT_IN_UNION);
+
+  // The value isn't kept.
+  TearDown();
+  SetUp();
+  TEST_ERROR(STRUCT_BRANCHES(
+    "  fun f(p: Pointer[U8] val, q: Pointer[A] val) =>\n"
+    "    _ = iftype A <: U8 then p else q end\n"),
+    STRUCT_IN_UNION);
+
+  // The types of the locals come from the value, so the error doesn't compare
+  // the branches with them.
+  TearDown();
+  SetUp();
+  TEST_ERROR(STRUCT_BRANCHES(
+    "  fun f(p: Pointer[U8] val, q: Pointer[A] val) =>\n"
+    "    (let x, let y: U8) = iftype A <: U8 then (p, U8(1)) else q end\n"),
+    STRUCT_IN_UNION);
+  EXPECT_TRUE(errors_get_first(opt.check.errors)->frame == NULL);
+}
+
+
+TEST_F(IftypeTest, StructBranchesInsideAnotherExpression)
+{
+  // TODO(#7330): this program is valid. The compiler doesn't check the branches
+  // of an iftype in an `if` arm against the declared type.
+  TEST_ERROR(STRUCT_BRANCHES(
+    "  fun f(c: Bool, p: Pointer[U8] val, q: Pointer[A] val) =>\n"
+    "    let x: Pointer[A] val =\n"
+    "      if c then iftype A <: U8 then p else q end else q end\n"),
+    STRUCT_IN_UNION);
+}
+
+
+// Writes to fields of `h`, an H[A] with the capability `type`.
+
+#define WRITE_FIELD(type, body) \
+  "class H[A: Any #read]\n" \
+  "  var i: Pointer[A] iso = Pointer[A]\n" \
+  "  var r: Pointer[A] ref = Pointer[A]\n" \
+  "  var b: Pointer[A] box = Pointer[A]\n" \
+  "  new create() => None\n" \
+  "class G[A: Any #read]\n" \
+  "  fun f(h: H[A] " type ", p: Pointer[U8] val, q: Pointer[A] val,\n" \
+  "    pi: Pointer[U8] iso, qi: Pointer[A] iso)\n" \
+  "  =>\n" \
+  body \
+  "actor Main\n" \
+  "  new create(env: Env) =>\n" \
+  "    G[U8]\n"
+
+
+TEST_F(IftypeTest, StructBranchesFitDeclaredTypeOfField)
+{
+  // The field seen through iso^ is iso^, but the value must fit iso.
+  TEST_COMPILE(WRITE_FIELD("iso",
+    "    (consume h).i =\n"
+    "      iftype A <: U8 then consume pi else consume qi end\n"));
+
+  const char* const types[] = {"iso", "trn", "ref"};
+
+  for(const char* type : types)
+  {
+    SCOPED_TRACE(type);
+    std::string src = WRITE_FIELD("ref",
+      "    h.i = iftype A <: U8 then Pointer[U8] else Pointer[A] end\n"
+      // Through iso and trn, each branch is safe to write, though box isn't.
+      "    h.b = q\n"
+      "    h.b = iftype A <: U8 then p else q end\n"
+      "    h.r = consume qi\n");
+    src.replace(src.find("H[A] ref"), 8, std::string("H[A] ") + type);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, StructBranchesUnsafeToWriteToField)
+{
+  const char* const srcs[] =
+  {
+    WRITE_FIELD("iso", "    h.r = Pointer[A]\n"),
+    WRITE_FIELD("iso",
+      "    h.r = iftype A <: U8 then Pointer[U8] else Pointer[A] end\n"),
+    WRITE_FIELD("trn",
+      "    h.r = iftype A <: U8 then Pointer[U8] else Pointer[A] end\n"),
+    WRITE_FIELD("iso",
+      "    h.r = iftype A <: U8 then consume pi else Pointer[A] end\n"),
+  };
+
+  for(const char* src : srcs)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src, "not safe to write right side to left side");
+  }
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(WRITE_FIELD("iso",
+    "    h.r = iftype A <: U8 then consume pi else consume qi end\n"));
+}
+
+
+// A constructor call that is a branch's value is recovered to the capability
+// of the type that the branch is checked against.
+
+#define RECOVER_BRANCHES(body) \
+  "class Foo\n" \
+  "  new create() => None\n" \
+  "  new hold(b: Bar ref) => None\n" \
+  "class Bar\n" \
+  "  new create() => None\n" \
+  "class G[A: Any #read]\n" \
+  "  fun take(x: Foo val) => None\n" \
+  "  fun side() => None\n" \
+  body \
+  "actor Main\n" \
+  "  new create(env: Env) =>\n" \
+  "    G[U8]\n"
+
+
+TEST_F(IftypeTest, ConstructorBranchesAreRecovered)
+{
+  TEST_COMPILE(RECOVER_BRANCHES(
+    "  fun f() =>\n"
+    "    take(iftype A <: U8 then Foo else Foo.create() end)\n"));
+  TEST_COMPILE(RECOVER_BRANCHES(
+    "  fun f() =>\n"
+    "    let x: Foo iso = iftype A <: U8 then Foo else Foo end\n"));
+  TEST_COMPILE(RECOVER_BRANCHES(
+    "  fun f(): Foo iso^ =>\n"
+    "    iftype A <: U8 then Foo else Foo end\n"));
+
+  // An early return and a bound argument of a partial application.
+  TEST_COMPILE(RECOVER_BRANCHES(
+    "  fun f(c: Bool): Foo val =>\n"
+    "    if c then return iftype A <: U8 then Foo else Foo end end\n"
+    "    recover Foo end\n"
+    "  fun g() =>\n"
+    "    this~take(iftype A <: U8 then Foo else Foo end)()\n"));
+
+  // The value of a branch is its last expression.
+  TEST_COMPILE(RECOVER_BRANCHES(
+    "  fun f() =>\n"
+    "    take(iftype A <: U8 then side(); Foo else side(); (Foo) end)\n"));
+}
+
+
+// A constructor call is recovered to the capability of the type that an alias
+// stands for.
+
+#define RECOVER_TO_ALIAS(body) \
+  "class Bar\n" \
+  "class Foo\n" \
+  "  let b: Bar box\n" \
+  "  new create() => b = Bar\n" \
+  "  new hold(b': Bar box) => b = b'\n" \
+  "type FooRef is Foo ref\n" \
+  "type FooTrn is Foo trn\n" \
+  "type FooVal is Foo val\n" \
+  "class H\n" \
+  "  var r: FooRef = Foo\n" \
+  "  var t: FooTrn = Foo\n" \
+  "  var v: FooVal = Foo\n" \
+  "  new create() => None\n" \
+  "primitive P\n" \
+  "  fun take(x: FooVal) => None\n" \
+  body \
+  "actor Main\n" \
+  "  new create(env: Env) =>\n" \
+  "    P\n"
+
+
+TEST_F(IftypeTest, ConstructorRecoveredToAlias)
+{
+  TEST_COMPILE(RECOVER_TO_ALIAS(
+    "  fun a(h: H iso, h': H trn) =>\n"
+    "    h.v = Foo\n"
+    "    h'.t = Foo\n"
+    "    take(Foo)\n"
+    "  fun b[A: Any val](h: H iso) =>\n"
+    "    h.v = iftype A <: U8 then Foo else Foo end\n"
+    "    take(iftype A <: U8 then Foo else Foo end)\n"
+    "  fun c[A: Any val](): FooVal =>\n"
+    "    iftype A <: U8 then Foo else Foo end\n"));
+}
+
+
+TEST_F(IftypeTest, ConstructorRecoveredToAliasIsNotIsolated)
+{
+  const char* const srcs[] =
+  {
+    // The Foo would refer to `b`, which can still be used outside of `h`.
+    RECOVER_TO_ALIAS(
+      "  fun f(h: H iso, b: Bar ref) =>\n"
+      "    h.r = Foo.hold(b)\n"),
+    RECOVER_TO_ALIAS(
+      "  fun f[A: Any val](h: H iso, b: Bar ref) =>\n"
+      "    h.r = iftype A <: U8 then Foo.hold(b) else Foo.hold(b) end\n"),
+    // A trn argument is safe for a trn, but the trn isn't safe for an iso.
+    RECOVER_TO_ALIAS(
+      "  fun f(h: H iso, b: Bar trn) =>\n"
+      "    h.t = Foo.hold(consume b)\n"),
+    RECOVER_TO_ALIAS(
+      "  fun f[A: Any val](h: H iso, b: Bar trn) =>\n"
+      "    h.t = iftype A <: U8 then Foo.hold(consume b) else Foo end\n"),
+  };
+
+  for(const char* src : srcs)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src, "not safe to write right side to left side");
+  }
+}
+
+
+// The receiver of a method call is recovered before its arguments are. So
+// receiver recovery uses the capability that a constructor call in an argument
+// gives, including one in an iftype branch.
+
+#define RECOVER_RECEIVER(type, body) \
+  "class Foo\n" \
+  "  new create() => None\n" \
+  "  new trn unique() => None\n" \
+  "  new val constant() => None\n" \
+  "class Bar[A: Any #read]\n" \
+  "  new create() => None\n" \
+  "  new hold(x: Foo val) => None\n" \
+  "  new hold_pointer(x: Pointer[A] box) => None\n" \
+  "  fun ref foo(x: Foo val) => None\n" \
+  "  fun ref foo_iso(x: Foo iso) => None\n" \
+  "  fun ref foo_trn(x: Foo trn) => None\n" \
+  "  fun ref pointer(x: Pointer[A] val) => None\n" \
+  "  fun ref pointer_box(x: Pointer[A] box) => None\n" \
+  "  fun ref pointer_tag(x: Pointer[A] tag) => None\n" \
+  "  fun ref default(\n" \
+  "    x: Foo val = iftype A <: U8 then Foo else Foo end)\n" \
+  "  =>\n" \
+  "    None\n" \
+  "class G[A: Any #read]\n" \
+  "  fun take(b: Bar[A] iso) => None\n" \
+  "  fun f(b: Bar[A] " type ", c: Bar[A] " type ", v: Foo val,\n" \
+  "    p: Pointer[U8] val, q: Pointer[A] val)\n" \
+  "  =>\n" \
+  body \
+  "actor Main\n" \
+  "  new create(env: Env) =>\n" \
+  "    G[U8]\n"
+
+
+TEST_F(IftypeTest, ConstructorBranchArgumentAfterReceiverRecovery)
+{
+  // The receiver needs no recovery.
+  TEST_COMPILE(RECOVER_RECEIVER("ref",
+    "    b.foo(iftype A <: U8 then Foo else Foo end)\n"
+    "    b.>foo(iftype A <: U8 then Foo else v end)\n"
+    "    b.pointer(iftype A <: U8 then Pointer[U8] else Pointer[A] end)\n"));
+
+  // The arguments are sendable without automatic recovery.
+  TEST_COMPILE(RECOVER_RECEIVER("iso",
+    "    b.foo(iftype A <: U8 then v else recover Foo end end)\n"
+    "    b.pointer(iftype A <: U8 then p else q end)\n"
+    "    b.>pointer(iftype A <: U8 then p else q end)\n"
+    "    b.foo(iftype A <: U8 then Foo.constant() else v end)\n"));
+
+  // Each branch is safe to write, though the parameter's type isn't.
+  TEST_COMPILE(RECOVER_RECEIVER("iso",
+    "    b.pointer_box(q)\n"
+    "    b.pointer_box(iftype A <: U8 then p else q end)\n"
+    "    b.>pointer_box(iftype A <: U8 then p else q end)\n"));
+  TEST_COMPILE(RECOVER_RECEIVER("iso",
+    "    take((consume b).>pointer_box(q))\n"
+    "    take((consume c).>pointer_box(iftype A <: U8 then p else q end))\n"));
+
+  // A default argument is recovered before the call.
+  TEST_COMPILE(RECOVER_RECEIVER("iso", "    b.default()\n"));
+
+  // A trn^ constructor call is safe to write into a trn receiver.
+  TEST_COMPILE(RECOVER_RECEIVER("trn",
+    "    b.foo(Foo.unique())\n"
+    "    b.foo(iftype A <: U8 then Foo.unique() else v end)\n"));
+}
+
+
+TEST_F(IftypeTest, ConstructorBranchArgumentPreventsReceiverRecovery)
+{
+  const char* const bodies[] =
+  {
+    // A constructor call as the argument, without an iftype.
+    RECOVER_RECEIVER("iso", "    b.foo(Foo)\n"),
+    RECOVER_RECEIVER("trn", "    b.foo(Foo)\n"),
+    RECOVER_RECEIVER("iso", "    b.pointer(Pointer[A])\n"),
+    RECOVER_RECEIVER("iso", "    b.>pointer(Pointer[A])\n"),
+
+    RECOVER_RECEIVER("iso",
+      "    b.foo(iftype A <: U8 then Foo else Foo end)\n"),
+    RECOVER_RECEIVER("iso",
+      "    b.foo_iso(iftype A <: U8 then Foo else Foo end)\n"),
+    RECOVER_RECEIVER("iso",
+      "    b.foo_trn(iftype A <: U8 then Foo else Foo end)\n"),
+    RECOVER_RECEIVER("iso",
+      "    b.foo(iftype A <: U8 then Foo else v end)\n"),
+    RECOVER_RECEIVER("iso",
+      "    b.foo(iftype A <: U8 then v else\n"
+      "      iftype A <: U16 then v else Foo end end)\n"),
+    RECOVER_RECEIVER("iso",
+      "    b.>foo(iftype A <: U8 then Foo else v end)\n"),
+    RECOVER_RECEIVER("trn",
+      "    b.foo(iftype A <: U8 then Foo else Foo.unique() end)\n"),
+    RECOVER_RECEIVER("trn",
+      "    b.foo(iftype A <: U8 then Foo.unique() else Foo end)\n"),
+    RECOVER_RECEIVER("iso",
+      "    b.foo(iftype A <: U8 then Foo else Foo.constant() end)\n"),
+    RECOVER_RECEIVER("iso",
+      "    b.pointer(iftype A <: U8 then Pointer[U8] else q end)\n"),
+    RECOVER_RECEIVER("iso",
+      "    b.pointer(iftype A <: U8 then p else Pointer[A] end)\n"),
+    RECOVER_RECEIVER("iso",
+      "    b.>pointer(iftype A <: U8 then p else Pointer[A] end)\n"),
+  };
+
+  for(const char* src : bodies)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src, "receiver type is not a subtype of target type");
+  }
+}
+
+
+TEST_F(IftypeTest, ArgumentWithSafeCombinedType)
+{
+  // The branches together have type Foo tag, which is safe to write into an
+  // iso, as for an `if`.
+  const char* const values[] =
+  {
+    "if true then p else q end",
+    "iftype A <: U8 then p else q end",
+    "iftype A <: U8 then Foo else q end",
+    "iftype A <: U8 then p else iftype A <: U16 then q else Foo end end",
+  };
+
+  for(const char* value : values)
+  {
+    std::string src = std::string(
+      "class Foo\n"
+      "  new create() => None\n"
+      "class Bar\n"
+      "  fun ref put(x: Foo tag) => None\n"
+      "primitive P\n"
+      "  fun f[A: Any val](b: Bar iso, r: Bar ref, p: Foo ref, q: Foo tag) =>\n"
+      "    b.put(") + value + ")\n"
+      "    b.>put(" + value + ")\n"
+      "    recover r.put(" + value + ") end\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P\n";
+
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(IftypeTest, UnsafeWriteToTupleOfFields)
+{
+  // One branch is an intersection of tuples, which can't be destructured by
+  // itself.
+  const char* src =
+    "class R\n"
+    "class H\n"
+    "  var r: R ref = R\n"
+    "  var s: R ref = R\n"
+    "primitive P\n"
+    "  fun f[A: Any val](h: H iso, t: ((R ref, R ref) & (R ref, R ref)),\n"
+    "    u: (R ref, R ref))\n"
+    "  =>\n"
+    "    (h.r, h.s) = iftype A <: U8 then t else u end\n";
+
+  TEST_ERROR(src, "not safe to write right side to left side");
+}
+
+
+TEST_F(IftypeTest, ArgumentWithSafeDeclaredType)
+{
+  // The value goes to a tag, and no branch needs constructor recovery.
+  TEST_COMPILE(RECOVER_RECEIVER("iso",
+    "    b.pointer_tag(iftype A <: U8 then p else q end)\n"
+    "    b.pointer_tag(iftype A <: U8 then Pointer[U8] else q end)\n"));
+
+  TEST_COMPILE(
+    "class Foo\n"
+    "class Bar[A: Any tag]\n"
+    "  fun ref note(x: A) => None\n"
+    "class G[A: Any tag]\n"
+    "  fun g(b: Bar[A] iso, a: A, f: Foo ref) =>\n"
+    "    b.note(iftype A <: Foo tag then f else a end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[Foo tag]\n");
+
+  // Types that aren't a single named type.
+  TEST_COMPILE(
+    "trait T\n"
+    "class C1 is T\n"
+    "class C2 is T\n"
+    "class Bar\n"
+    "  fun ref opt(x: (U8 | None)) => None\n"
+    "  fun ref put(x: T val) => None\n"
+    "class G[A: Any #read]\n"
+    "  fun g(b: Bar iso, t: T val, u: (C1 val | C2 val)) =>\n"
+    "    b.opt(iftype A <: U8 then U8(1) else None end)\n"
+    "    b.put(iftype A <: U8 then t else u end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[U8]\n");
+}
+
+
+TEST_F(IftypeTest, ConstructorBranchArgumentPreventsCallInRecover)
+{
+  // A call on an object from outside the recover needs sendable arguments.
+  const char* const bodies[] =
+  {
+    RECOVER_RECEIVER("ref", "    recover b.foo(Foo) end\n"),
+    RECOVER_RECEIVER("ref",
+      "    recover b.foo(iftype A <: U8 then Foo else v end) end\n"),
+  };
+
+  for(const char* src : bodies)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src, "can't call method on non-sendable object inside of a "
+      "recover expression");
+  }
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(RECOVER_RECEIVER("ref",
+    "    recover b.foo(iftype A <: U8 then v else v end) end\n"
+    // Each branch is sendable, though the parameter's type isn't.
+    "    recover b.pointer_box(iftype A <: U8 then p else q end) end\n"));
+}
+
+
+TEST_F(IftypeTest, ConstructorBranchArgumentPreventsConstructorRecovery)
+{
+  // As for `Bar[A].hold(Foo)`, the inner constructor call isn't sendable.
+  const char* const bodies[] =
+  {
+    RECOVER_RECEIVER("ref", "    take(Bar[A].hold(Foo))\n"),
+    RECOVER_RECEIVER("ref",
+      "    take(Bar[A].hold(iftype A <: U8 then Foo else v end))\n"),
+  };
+
+  for(const char* src : bodies)
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src, "argument not assignable to parameter");
+  }
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(RECOVER_RECEIVER("ref",
+    "    take(Bar[A].hold(iftype A <: U8 then v else v end))\n"
+    // Each branch is sendable, though the parameter's type isn't.
+    "    take(Bar[A].hold_pointer(iftype A <: U8 then p else q end))\n"));
+}
+
+
+TEST_F(IftypeTest, ConstructorBranchWithUnsafeArgumentIsNotRecovered)
+{
+  TEST_ERROR_FRAME(RECOVER_BRANCHES(
+    "  fun f(b: Bar ref) =>\n"
+    "    let x: Foo val = iftype A <: U8 then Foo.hold(b) else Foo end\n"),
+    "right side must be a subtype of left side",
+    "this branch's value has type Foo ref^, which isn't a subtype of "
+    "Foo val^");
+}
+
+
+TEST_F(IftypeTest, ConstructorBranchIsNotRecoveredFromLocal)
+{
+  TEST_ERROR_FRAME(RECOVER_BRANCHES(
+    "  fun f() =>\n"
+    "    let x: Foo val = iftype A <: U8 then let y = Foo; y else Foo end\n"),
+    "right side must be a subtype of left side",
+    "this branch's value has type Foo ref, which isn't a subtype of "
+    "Foo val^");
 }

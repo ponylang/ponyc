@@ -16,8 +16,23 @@ ast_t* method_ref_unqualified(ast_t* ref);
 // The receiver of `call` when `call` is a method chain (x.>m()), or NULL.
 ast_t* chain_receiver(ast_t* call);
 
-bool check_auto_recover_newref(ast_t* dest_type, ast_t* ast,
-  pass_opt_t* opt);
+/**
+ * The type of `value`, a constructor call that goes directly to `dest_type`,
+ * recovered to the capability of `dest_type`. NULL if `value` isn't such a
+ * call or can't be recovered. The caller frees the result with
+ * ast_free_unattached.
+ */
+ast_t* recovered_newref_type(ast_t* dest_type, ast_t* value, pass_opt_t* opt);
+
+/**
+ * Whether a value of type `type` can go to `target`. With `bare_arg`, `target`
+ * is the type of a parameter of a bare function or bare lambda, and a
+ * `Pointer[A]` also fits `Pointer[None]` when its capability does: C code
+ * takes both as a `void*`. If the value doesn't fit, adds why to `errorf`,
+ * which can be NULL.
+ */
+bool value_type_fits(ast_t* type, ast_t* target, bool bare_arg,
+  errorframe_t* errorf, pass_opt_t* opt);
 
 // Extend positional arguments and apply named arguments for a call.
 bool normalise_args(pass_opt_t* opt, ast_t* params, ast_t* positional,

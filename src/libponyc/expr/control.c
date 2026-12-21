@@ -1,6 +1,7 @@
 #include "call.h"
 #include "control.h"
 #include "literal.h"
+#include "operator.h"
 #include "../ast/astbuild.h"
 #include "../ast/frame.h"
 #include "../ast/id.h"
@@ -15,6 +16,7 @@
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../type/alias.h"
+#include "../type/cap.h"
 #include "../type/typeparam.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -543,7 +545,7 @@ static bool combine_as_expected_type(pass_opt_t* opt, ast_t* control,
     } else {
       // The then branch of an iftype can fit only with the narrowings of the
       // iftype's condition.
-      ok = iftype_retype_to_fit(opt, control, expected, NULL);
+      ok = iftype_retype_to_fit(opt, control, expected, false, NULL);
     }
 
     if(!ok)
@@ -611,6 +613,24 @@ bool control_combine_bare_branches(pass_opt_t* opt, ast_t* control)
   return ok;
 }
 
+// Reports that `type`, the type that `control` forms from its branches, has a
+// member of the kind `kind`, which isn't allowed. Adds `why` to the error
+// unless it is NULL.
+static void report_forbidden_member(pass_opt_t* opt, ast_t* control,
+  ast_t* type, union_member_t kind, errorframe_t* why)
+{
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, control,
+    "this expression's value would have the type %s, and %s can't be a "
+    "member of %s", ast_print_type(type, opt->strtab),
+    union_member_desc(kind), typeexpr_desc(type));
+
+  if(why != NULL)
+    errorframe_append(&frame, why);
+
+  errorframe_report(&frame, opt->check.errors);
+}
+
 bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
   bool report_errors)
 {
@@ -624,12 +644,7 @@ bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
     return true;
 
   if(report_errors)
-  {
-    ast_error(opt->check.errors, control,
-      "this expression's value would have the type %s, and %s can't be a "
-      "member of %s", ast_print_type(type, opt->strtab),
-      union_member_desc(kind), typeexpr_desc(type));
-  }
+    report_forbidden_member(opt, control, type, kind, NULL);
 
   return false;
 }
@@ -699,15 +714,22 @@ bool expr_if(pass_opt_t* opt, ast_t* ast)
 }
 
 static bool branches_retype_to_fit(pass_opt_t* opt, ast_t* iftype_set,
-  ast_t* target, errorframe_t* errorf);
+  ast_t* target, bool bare_arg, errorframe_t* errorf);
+
+// The value of `branch`, the last expression through any sequences.
+static ast_t* branch_value(ast_t* branch)
+{
+  while(ast_id(branch) == TK_SEQ)
+    branch = ast_childlast(branch);
+
+  return branch;
+}
 
 // The iftype that is `value` itself, through any sequences that end in it,
 // such as parentheses. NULL if `value` isn't an iftype.
 static ast_t* iftype_of_value(ast_t* value)
 {
-  while(ast_id(value) == TK_SEQ)
-    value = ast_childlast(value);
-
+  value = branch_value(value);
   return (ast_id(value) == TK_IFTYPE_SET) ? value : NULL;
 }
 
@@ -725,7 +747,7 @@ static void retype_path(ast_t* value, ast_t* iftype_set, ast_t* target)
 // not, adds to `errorf` why, at the value that doesn't fit. A nested iftype
 // at the end of the branch that fits is given `target` as its type.
 static bool branch_retype_to_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
-  errorframe_t* errorf)
+  bool bare_arg, errorframe_t* errorf)
 {
   if(ast_checkflag(branch, AST_FLAG_JUMPS_AWAY))
     return true;
@@ -735,20 +757,20 @@ static bool branch_retype_to_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
   if(is_typecheck_error(branch_type))
     return false;
 
+  ast_t* value = branch_value(branch);
+  ast_t* recovered = recovered_newref_type(target, value, opt);
   errorframe_t info = NULL;
+  bool fits = value_type_fits((recovered != NULL) ? recovered : branch_type,
+    target, bare_arg, &info, opt);
+  ast_free_unattached(recovered);
 
-  if(is_subtype(branch_type, target, &info, opt))
+  if(fits)
     return true;
 
   ast_t* inner = iftype_of_value(branch);
 
   if(inner == NULL)
   {
-    ast_t* value = branch;
-
-    while(ast_id(value) == TK_SEQ)
-      value = ast_childlast(value);
-
     ast_error_frame(errorf, value,
       "this branch's value has type %s, which isn't a subtype of %s",
       ast_print_type(branch_type, opt->strtab),
@@ -759,7 +781,7 @@ static bool branch_retype_to_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
 
   errorframe_discard(&info);
 
-  if(!branches_retype_to_fit(opt, inner, target, errorf))
+  if(!branches_retype_to_fit(opt, inner, target, bare_arg, errorf))
     return false;
 
   retype_path(branch, inner, target);
@@ -770,7 +792,7 @@ static bool branch_retype_to_fit(pass_opt_t* opt, ast_t* branch, ast_t* target,
 // a declared type. Inside the then branch, the condition holds, so the
 // branch is checked against `target` with the condition's narrowings in it.
 static bool branches_retype_to_fit(pass_opt_t* opt, ast_t* iftype_set,
-  ast_t* target, errorframe_t* errorf)
+  ast_t* target, bool bare_arg, errorframe_t* errorf)
 {
   pony_assert(ast_id(iftype_set) == TK_IFTYPE_SET);
   AST_GET_CHILDREN(iftype_set, left_control, right);
@@ -782,14 +804,14 @@ static bool branches_retype_to_fit(pass_opt_t* opt, ast_t* iftype_set,
   if(ast_id(store) != TK_NONE)
     typeparam_narrow(narrowed, store);
 
-  bool ok = branch_retype_to_fit(opt, left, narrowed, errorf);
+  bool ok = branch_retype_to_fit(opt, left, narrowed, bare_arg, errorf);
   ast_free_unattached(narrowed);
 
-  return ok && branch_retype_to_fit(opt, right, target, errorf);
+  return ok && branch_retype_to_fit(opt, right, target, bare_arg, errorf);
 }
 
 bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
-  errorframe_t* errorf)
+  bool bare_arg, errorframe_t* errorf)
 {
   ast_t* iftype_set = iftype_of_value(value);
 
@@ -798,7 +820,7 @@ bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
 
   errorframe_t branches = NULL;
 
-  if(!branches_retype_to_fit(opt, iftype_set, target, &branches))
+  if(!branches_retype_to_fit(opt, iftype_set, target, bare_arg, &branches))
   {
     if(errorf != NULL)
     {
@@ -816,6 +838,231 @@ bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
 
   retype_path(value, iftype_set, target);
   return true;
+}
+
+// Whether the type of each branch of `iftype_set` passes `check`.
+static bool branch_types_pass(pass_opt_t* opt, ast_t* iftype_set,
+  value_type_check_t check, ast_t* context)
+{
+  AST_GET_CHILDREN(iftype_set, left_control, right);
+  ast_t* branches[] = {ast_childidx(left_control, 2), right};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    if(ast_checkflag(branches[i], AST_FLAG_JUMPS_AWAY))
+      continue;
+
+    ast_t* value = branch_value(branches[i]);
+    bool ok = (ast_id(value) == TK_IFTYPE_SET) ?
+      branch_types_pass(opt, value, check, context) :
+      check(context, ast_type(value), opt);
+
+    if(!ok)
+      return false;
+  }
+
+  return true;
+}
+
+// `type` is the type of a branch's value, and `target` is the type of the
+// iftype, which the value fits. Whether it fits without constructor recovery.
+// Recovery changes only the capability and whether the type is ephemeral, and
+// only for a single named type. The iftype is an argument written in a call,
+// so `target` isn't an alias when a branch was recovered: the parameter's type
+// is consumed before the branches are checked against it, which unfolds it.
+static bool fits_unrecovered(ast_t* target, ast_t* type, pass_opt_t* opt)
+{
+  (void)opt;
+  return (ast_id(target) != TK_NOMINAL) || (ast_id(type) != TK_NOMINAL) ||
+    is_cap_sub_cap(type_cap(type), type_eph(type), type_cap(target),
+      type_eph(target));
+}
+
+bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
+  bool newref_recovered, value_type_check_t check, ast_t* context)
+{
+  ast_t* iftype_set = iftype_of_value(value);
+
+  if(iftype_set == NULL)
+    return check(context, type, opt);
+
+  if(check(context, type, opt) && (newref_recovered ||
+    branch_types_pass(opt, iftype_set, fits_unrecovered, type)))
+    return true;
+
+  return branch_types_pass(opt, iftype_set, check, context);
+}
+
+// Narrows `type` as each iftype between `from` and `stop` that holds `from` in
+// its then branch does, from the outermost in, so that the innermost wins.
+static void narrow_by_enclosing_iftypes(ast_t* type, ast_t* from, ast_t* stop)
+{
+  ast_t** iftypes = NULL;
+  size_t count = control_enclosing_iftypes(from, stop, &iftypes);
+
+  for(size_t i = count; i > 0; i--)
+  {
+    ast_t* store = typeparam_narrowing_store(iftypes[i - 1]);
+
+    if(ast_id(store) != TK_NONE)
+      typeparam_narrow(type, store);
+  }
+
+  control_free_iftypes(iftypes, count);
+}
+
+// Whether `type`, the type of an assignment's target, is still to be inferred
+// from the value, or is a tuple with an element that is.
+static bool is_type_inferred_from_value(ast_t* type)
+{
+  if(ast_id(type) == TK_INFERTYPE)
+    return true;
+
+  if(ast_id(type) != TK_TUPLETYPE)
+    return false;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(is_type_inferred_from_value(child))
+      return true;
+  }
+
+  return false;
+}
+
+// The type that the taker of the value of `iftype_set` checks it against, when
+// the value goes directly to a declared type: only sequences that end in it
+// and branches of other iftypes can be between the iftype and the taker.
+// Sets `*call` to the call that the value is an argument of, or to NULL if it
+// isn't an argument. Returns NULL if the value doesn't go directly to a
+// declared type, if it is an FFI argument, or if the declared type is still to
+// be inferred from the value or can't be consumed. The caller frees the result.
+static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
+  ast_t** call)
+{
+  *call = NULL;
+  ast_t* value = iftype_set;
+  ast_t* taker = ast_parent(value);
+
+  while((ast_id(taker) == TK_IFTYPE) || (ast_id(taker) == TK_IFTYPE_SET) ||
+    ((ast_id(taker) == TK_SEQ) && (ast_childlast(taker) == value)))
+  {
+    value = taker;
+    taker = ast_parent(value);
+  }
+
+  // The iftypes between the value and `stop` narrow the type. A `return` is
+  // checked against the result type as each iftype around it narrows it.
+  ast_t* stop = taker;
+  bool consumed = true;
+
+  switch(ast_id(taker))
+  {
+    case TK_ASSIGN:
+    case TK_PARAM:
+      break;
+
+    case TK_POSITIONALARGS:
+    case TK_NAMEDARG:
+    case TK_UPDATEARG:
+      *call = ast_parent(taker);
+
+      if(ast_id(taker) != TK_POSITIONALARGS)
+        *call = ast_parent(*call);
+
+      // The check of an FFI argument doesn't look at the branches.
+      if(ast_id(*call) != TK_CALL)
+        return NULL;
+
+      break;
+
+    case TK_RETURN:
+      stop = opt->check.frame->method_body;
+      consumed = false;
+      break;
+
+    case TK_FUN:
+      consumed = false;
+      break;
+
+    default:
+      return NULL;
+  }
+
+  // The value of a field assignment must fit the field's declared type.
+  ast_t* owner = NULL;
+  ast_t* declared = (ast_id(taker) == TK_ASSIGN) ?
+    (owner = assign_target_type(ast_child(taker))) :
+    find_value_antecedent_type(opt, iftype_set, &owner);
+
+  if((declared == NULL) || is_typecheck_error(declared) ||
+    is_type_inferred_from_value(declared) ||
+    (ast_id(declared) == TK_DONTCARETYPE))
+  {
+    ast_free_unattached(owner);
+    return NULL;
+  }
+
+  ast_t* target;
+
+  if(!consumed)
+    target = ast_dup(declared);
+  else if(ast_id(taker) == TK_ASSIGN)
+    target = consume_binding_type(declared, opt);
+  else
+    target = consume_type(declared, TK_NONE, false, NULL, opt);
+
+  if(target == declared)
+    target = ast_dup(declared);
+
+  // The copy's scope can point into `owner`.
+  if(target != NULL)
+    ast_set_scope(target, NULL);
+
+  ast_free_unattached(owner);
+
+  if(target != NULL)
+    narrow_by_enclosing_iftypes(target, iftype_set, stop);
+
+  return target;
+}
+
+bool control_value_type_ok(pass_opt_t* opt, ast_t* control)
+{
+  ast_t* type = ast_type(control);
+
+  if(type == NULL)
+    return true;
+
+  if(ast_id(type) == TK_LITERAL)
+  {
+    type = ast_type(type);
+    return (type == NULL) || control_type_members_ok(opt, control, type, true);
+  }
+
+  if((ast_id(control) != TK_IFTYPE_SET) ||
+    control_type_members_ok(opt, control, type, false))
+    return control_type_members_ok(opt, control, type, true);
+
+  ast_t* call;
+  ast_t* target = iftype_declared_target(opt, control, &call);
+
+  if(target == NULL)
+    return control_type_members_ok(opt, control, type, true);
+
+  errorframe_t why = NULL;
+  bool bare_arg = (call != NULL) && is_bare_call(opt, call);
+  bool ok = iftype_retype_to_fit(opt, control, target, bare_arg, &why);
+  ast_free_unattached(target);
+
+  if(!ok)
+  {
+    union_member_t kind;
+    typeexpr_forbidden_member(type, opt, &kind, NULL);
+    report_forbidden_member(opt, control, type, kind, &why);
+  }
+
+  return ok;
 }
 
 ast_t* iftype_write_branch_type(pass_opt_t* opt, ast_t* type,
@@ -1440,38 +1687,20 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
 
       if(!is_subtype(body_type, type, &info, opt))
       {
-        bool narrowed_ok = false;
-        ast_t* method_body = opt->check.frame->method_body;
-
-        // Apply narrowings outer-to-inner so the innermost (most specific) wins.
-        ast_t** iftype_nodes = NULL;
-        size_t iftype_count = control_enclosing_iftypes(ast, method_body,
-          &iftype_nodes);
-
         ast_t* narrowed = ast_dup(type);
+        narrow_by_enclosing_iftypes(narrowed, ast,
+          opt->check.frame->method_body);
 
-        if(iftype_count > 0)
-        {
-          for(size_t i = iftype_count; i > 0; i--)
-          {
-            ast_t* tps = typeparam_narrowing_store(iftype_nodes[i - 1]);
-            if(ast_id(tps) != TK_NONE)
-              typeparam_narrow(narrowed, tps);
-          }
+        bool narrowed_ok = is_subtype(body_type, narrowed, NULL, opt);
 
-          if(is_subtype(body_type, narrowed, NULL, opt))
-          {
-            narrowed_ok = true;
-            errorframe_discard(&info);
-          }
-
-          control_free_iftypes(iftype_nodes, iftype_count);
-        }
+        if(narrowed_ok)
+          errorframe_discard(&info);
 
         // An iftype that is the returned value can fit where its own type
         // doesn't, when each branch fits.
         if(!narrowed_ok)
-          narrowed_ok = iftype_retype_to_fit(opt, body, narrowed, &info);
+          narrowed_ok = iftype_retype_to_fit(opt, body, narrowed, false,
+            &info);
 
         ast_free_unattached(narrowed);
 

@@ -5,6 +5,9 @@
 
 #include "util.h"
 
+#include <string>
+#include <vector>
+
 
 #define TEST_COMPILE(src) DO(test_compile(src, "ir"))
 
@@ -15,6 +18,13 @@
 #define TEST_ERRORS_2(src, err1, err2) \
   { const char* errs[] = {err1, err2, NULL}; \
     DO(test_expected_errors(src, "ir", errs)); }
+
+// Checks one rejected program. The errors of an earlier program in the same
+// test would add to its own, so this starts from a new fixture.
+#define TEST_ERROR_FRAME(src, err, frame) \
+  { TearDown(); \
+    SetUp(); \
+    DO(test_expected_error_with_frame(src, "ir", err, frame)); }
 
 #define BARE_IN_UNION \
   "@{(U32): U32} val is a bare type, so it can't be a member of a union type"
@@ -727,4 +737,447 @@ TEST_F(BareTest, BareLambda_UntypedParameterInferredFromContext)
     "    let f: @{(U8): U8} = @{(x) => x}";
 
   TEST_COMPILE(src);
+}
+
+
+// A call to a bare function or a bare lambda takes any `Pointer[A]` for a
+// `Pointer[None]` parameter when the capabilities fit.
+
+struct PointerNoneArg
+{
+  const char* arg_type;
+  const char* param_type;
+  const char* arg;
+};
+
+
+// A program that passes `c.arg`, with a parameter `a` of type `c.arg_type` in
+// scope, to a parameter of type `c.param_type`.
+static std::string pointer_none_call(const PointerNoneArg& c,
+  const char* callee, const char* call)
+{
+  return std::string(
+    "type P8 is Pointer[U8] box\n"
+    "type PN is Pointer[None] box\n"
+    "type Word is USize\n"
+    "struct S\n"
+
+    "class C\n"
+    "  let field: Pointer[U8] ref = Pointer[U8]\n"
+    "  let name: String ref = String\n"
+    "  fun @bare(n: U8, q: ") + c.param_type + ") => None\n"
+    "  fun go(a: " + c.arg_type + ") =>\n" + callee + call + "\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C\n";
+}
+
+
+static std::vector<std::string> pointer_none_calls(const PointerNoneArg& c)
+{
+  std::string lambda = std::string("    let f = @{(n: U8, q: ") +
+    c.param_type + ") => None}\n";
+  std::string lambda_type = std::string("    let f: @{(U8, ") + c.param_type +
+    ")} = @{(n: U8, q: " + c.param_type + ") => None}\n";
+  std::string arg = c.arg;
+
+  return {
+    pointer_none_call(c, "", ("    bare(1, " + arg + ")").c_str()),
+    pointer_none_call(c, "",
+      ("    bare(where q = " + arg + ", n = 1)").c_str()),
+    pointer_none_call(c, lambda.c_str(), ("    f(1, " + arg + ")").c_str()),
+    pointer_none_call(c, lambda_type.c_str(),
+      ("    f(1, " + arg + ")").c_str())
+  };
+}
+
+
+TEST_F(BareTest, BareCall_PointerNoneTakesPointerWhoseCapabilityFits)
+{
+  const PointerNoneArg cases[] =
+  {
+    {"Pointer[U8] ref", "Pointer[None] ref", "a"},
+    {"Pointer[U8] ref", "Pointer[None] box", "a"},
+    {"Pointer[U8] ref", "Pointer[None] tag", "a"},
+    {"Pointer[U8] val", "Pointer[None] val", "a"},
+    {"Pointer[U8] val", "Pointer[None] box", "a"},
+    {"Pointer[U8] box", "Pointer[None] tag", "a"},
+    {"Pointer[U8] iso", "Pointer[None] iso", "consume a"},
+    {"Pointer[U8] iso", "Pointer[None] val", "consume a"},
+    {"Pointer[U8] iso", "Pointer[None] tag", "a"},
+    {"Pointer[U8] trn", "Pointer[None] trn", "consume a"},
+    {"Pointer[U8] trn", "Pointer[None] box", "a"},
+    {"Pointer[S] ref", "Pointer[None] ref", "a"},
+    {"Pointer[None] ref", "Pointer[None] ref", "a"},
+    // Aliases on both sides.
+    {"P8", "PN", "a"},
+    // A viewpoint: `this->Pointer[U8] ref`.
+    {"U8", "Pointer[None] box", "field"},
+    {"Pointer[U8] val", "val->Pointer[None] ref", "a"},
+    {"U8", "val->Pointer[None] ref", "Pointer[U8]"},
+    // A constructor call is recovered to the parameter's capability.
+    {"U8", "Pointer[None] ref", "Pointer[U8]"},
+    {"U8", "Pointer[None] iso", "Pointer[U8]"},
+    {"U8", "Pointer[None] trn", "Pointer[U8].create()"},
+    {"U8", "Pointer[None] val", "Pointer[U8]"},
+  };
+
+  for(const PointerNoneArg& c : cases)
+  {
+    for(const std::string& src : pointer_none_calls(c))
+    {
+      SCOPED_TRACE(src);
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+TEST_F(BareTest, BareCall_PointerNoneChecksCapability)
+{
+  const struct
+  {
+    PointerNoneArg call;
+    const char* reason;
+  } cases[] =
+  {
+    {{"Pointer[U8] box", "Pointer[None] iso", "a"},
+      "box is not a subcap of iso^"},
+    {{"Pointer[U8] box", "Pointer[None] val", "a"},
+      "box is not a subcap of val^"},
+    {{"Pointer[U8] box", "Pointer[None] ref", "a"},
+      "box is not a subcap of ref^"},
+    {{"Pointer[U8] val", "Pointer[None] ref", "a"},
+      "val is not a subcap of ref^"},
+    {{"Pointer[U8] tag", "Pointer[None] box", "a"},
+      "tag is not a subcap of box"},
+    {{"Pointer[U8] ref", "Pointer[None] val", "a"},
+      "ref is not a subcap of val^"},
+    // Not consumed.
+    {{"Pointer[U8] iso", "Pointer[None] iso", "a"},
+      "iso is not a subcap of iso^"},
+    {{"Pointer[U8] trn", "Pointer[None] trn", "a"},
+      "trn is not a subcap of trn^"},
+    {{"P8", "Pointer[None] ref", "a"},
+      "box is not a subcap of ref^"},
+    {{"U8", "Pointer[None] ref", "field"},
+      "this->Pointer[U8 val] ref is checked as this->Pointer[None val] ref"},
+    {{"Pointer[U8] box", "val->Pointer[None] ref", "a"},
+      "Pointer[U8 val] box is checked as Pointer[None val] box"},
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const std::string& src : pointer_none_calls(c.call))
+    {
+      SCOPED_TRACE(src);
+      TEST_ERROR_FRAME(src.c_str(),
+        "argument not assignable to parameter", c.reason);
+    }
+  }
+}
+
+
+TEST_F(BareTest, BareCall_PointerNoneToPointerNoneIsCheckedAsItself)
+{
+  const char* src =
+    "class C\n"
+    "  fun @bare(q: Pointer[None] ref) => None\n"
+    "  fun go(a: Pointer[None] box) =>\n"
+    "    bare(a)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C\n";
+
+  TEST_ERROR_FRAME(src, "argument not assignable to parameter",
+    "box is not a subcap of ref^");
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors)->frame; e != NULL;
+    e = e->frame)
+  {
+    EXPECT_TRUE(strstr(e->msg, "is checked as") == NULL) << e->msg;
+  }
+}
+
+
+TEST_F(BareTest, BareCall_PointerNoneTakesOnlyPointers)
+{
+  const struct
+  {
+    PointerNoneArg call;
+    const char* reason;
+  } cases[] =
+  {
+    {{"USize", "Pointer[None] tag", "a"},
+      "USize val is not a subtype of Pointer[None val] tag"},
+    {{"Word", "Pointer[None] tag", "a"},
+      "USize val is not a subtype of Pointer[None val] tag"},
+    // A viewpoint: `this->String ref`.
+    {{"U8", "Pointer[None] box", "name"},
+      "String ref is not a subtype of Pointer[None val] box"},
+    {{"NullablePointer[S] ref", "Pointer[None] ref", "a"},
+      "NullablePointer[S ref] ref is not a subtype of Pointer[None val] ref^"},
+    // Only `Pointer[None]` takes another pointer.
+    {{"Pointer[U8] ref", "Pointer[U16] ref", "a"},
+      "Pointer[U8 val] ref has different type arguments than "
+      "Pointer[U16 val] ref^"},
+    {{"Pointer[U8] ref", "Pointer[None box] ref", "a"},
+      "Pointer[U8 val] ref has different type arguments than "
+      "Pointer[None box] ref^"},
+  };
+
+  for(const auto& c : cases)
+  {
+    for(const std::string& src : pointer_none_calls(c.call))
+    {
+      SCOPED_TRACE(src);
+      TEST_ERROR_FRAME(src.c_str(),
+        "argument not assignable to parameter", c.reason);
+    }
+  }
+}
+
+
+TEST_F(BareTest, NonBareCall_PointerNoneTakesOnlyPointerNone)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = {(q: Pointer[None] ref) => None}\n"
+    "    f(Pointer[U8])\n";
+
+  TEST_ERROR_FRAME(src, "argument not assignable to parameter",
+    "Pointer[U8 val] ref^ has different type arguments than "
+    "Pointer[None val] ref^");
+}
+
+
+TEST_F(BareTest, FFICall_PointerNoneTakesAnyPointerOrUSize)
+{
+  const char* src =
+    "use @take[None](p: Pointer[None] iso)\n"
+    "struct S\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n"
+
+    "  fun go(b: Pointer[U8] box, t: Pointer[U8] tag, u: USize,\n"
+    "    n: NullablePointer[S])\n"
+    "  =>\n"
+    "    @take(b)\n"
+    "    @take(t)\n"
+    "    @take(u)\n"
+    "    @take(n)\n";
+
+  TEST_COMPILE(src);
+}
+
+
+// Each branch of an iftype that is the argument is checked against the
+// parameter's type.
+
+#define BARE_CALL_IFTYPE(param, branch) \
+  "class G[A: Any #read]\n" \
+  "  fun go(p: Pointer[U8] val, b: Pointer[U8] box, u: USize) =>\n" \
+  "    let f = @{(q: " param ") => None}\n" \
+  "    f(" branch ")\n" \
+  "actor Main\n" \
+  "  new create(env: Env) =>\n" \
+  "    G[U8].go(Pointer[U8], Pointer[U8], 0)\n" \
+  "    G[U16].go(Pointer[U8], Pointer[U8], 0)\n"
+
+#define STRUCT_IN_UNION \
+  "and a struct can't be a member of a union type"
+
+
+TEST_F(BareTest, BareCall_PointerNoneTakesIftypeBranches)
+{
+  TEST_COMPILE(BARE_CALL_IFTYPE("Pointer[None] val",
+    "iftype A <: U8 then p else Pointer[None] end"));
+  TEST_COMPILE(BARE_CALL_IFTYPE("Pointer[None] val",
+    "(iftype A <: U8 then p else Pointer[U16] end)"));
+  TEST_COMPILE(BARE_CALL_IFTYPE("Pointer[None] iso",
+    "iftype A <: U8 then Pointer[U8] else Pointer[U16] end"));
+
+  // The inner iftype has a type of its own that isn't the parameter's.
+  TEST_COMPILE(BARE_CALL_IFTYPE("Pointer[None] val",
+    "iftype A <: U8 then "
+    "iftype A <: U16 then Pointer[U8] else Pointer[U8] end else p end"));
+
+  // An iftype in each branch of an iftype.
+  TEST_COMPILE(BARE_CALL_IFTYPE("Pointer[None] val",
+    "iftype A <: U8 then iftype A <: U16 then p else Pointer[U16] end "
+    "elseif A <: U32 then Pointer[None] else p end"));
+
+  // Both branches have one type.
+  TEST_COMPILE(BARE_CALL_IFTYPE("Pointer[None] val",
+    "iftype A <: U8 then p else p end"));
+}
+
+
+TEST_F(BareTest, BareCall_PointerNoneChecksEachIftypeBranch)
+{
+  TEST_ERROR_FRAME(BARE_CALL_IFTYPE("Pointer[None] val",
+    "iftype A <: U8 then b else Pointer[None] end"), STRUCT_IN_UNION,
+    "this branch's value has type Pointer[U8 val] box, which isn't a subtype "
+    "of Pointer[None val] val^");
+  TEST_ERROR_FRAME(BARE_CALL_IFTYPE("Pointer[None] val",
+    "iftype A <: U8 then Pointer[None] else b end"), STRUCT_IN_UNION,
+    "this branch's value has type Pointer[U8 val] box, which isn't a subtype "
+    "of Pointer[None val] val^");
+  TEST_ERROR_FRAME(BARE_CALL_IFTYPE("Pointer[None] val",
+    "iftype A <: U8 then p else iftype A <: U16 then p else b end end"),
+    "argument not assignable to parameter",
+    "this branch's value has type Pointer[U8 val] box, which isn't a subtype "
+    "of Pointer[None val] val^");
+  TEST_ERROR_FRAME(BARE_CALL_IFTYPE("Pointer[None] tag",
+    "iftype A <: U8 then p else u end"), STRUCT_IN_UNION,
+    "this branch's value has type USize val, which isn't a subtype of "
+    "Pointer[None val] tag");
+}
+
+
+TEST_F(BareTest, NonBareCall_PointerNoneChecksIftypeBranches)
+{
+  const char* src =
+    "class G[A: Any #read]\n"
+    "  fun go(p: Pointer[U8] val) =>\n"
+    "    let f = {(q: Pointer[None] val) => None}\n"
+    "    f(iftype A <: U8 then p else Pointer[None] end)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[U8].go(Pointer[U8])\n";
+
+  TEST_ERROR_FRAME(src, STRUCT_IN_UNION,
+    "this branch's value has type Pointer[U8 val] val, which isn't a subtype "
+    "of Pointer[None val] val^");
+
+  src =
+    "class G[A: Any #read]\n"
+    "  fun take(q: Pointer[None] val) => None\n"
+    "  fun go(p: Pointer[U8] val) =>\n"
+    "    take(iftype A <: U8 then p else Pointer[None] end)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    G[U8].go(Pointer[U8])\n";
+
+  TEST_ERROR_FRAME(src, STRUCT_IN_UNION,
+    "this branch's value has type Pointer[U8 val] val, which isn't a subtype "
+    "of Pointer[None val] val^");
+}
+
+
+TEST_F(BareTest, PointerNoneTakesOnlyPointerNoneOutsideBareCallArguments)
+{
+  const struct
+  {
+    const char* value;
+    const char* error; // NULL for the error of the place that takes the value.
+    const char* reason;
+  } values[] =
+  {
+    {"p", NULL, " has different type arguments than Pointer[None val] val"},
+    {"iftype A <: U8 then p else p end", NULL,
+      ", which isn't a subtype of Pointer[None val] val"},
+    {"iftype A <: U8 then p else n end", STRUCT_IN_UNION,
+      ", which isn't a subtype of Pointer[None val] val"},
+  };
+
+  for(const auto& v : values)
+  {
+    std::string value = v.value;
+    const struct
+    {
+      std::string body;
+      const char* error;
+    } places[] =
+    {
+      {"    let x: Pointer[None] val = " + value + "\n    n\n",
+        "right side must be a subtype of left side"},
+      {"    " + value + "\n", "function body isn't the result type"},
+      {"    if c then return " + value + " end\n    n\n",
+        "returned value isn't the return type"},
+    };
+
+    for(const auto& place : places)
+    {
+      std::string src =
+        "class G[A: Any #read]\n"
+        "  fun f(c: Bool, p: Pointer[U8] val, n: Pointer[None] val):\n"
+        "    Pointer[None] val\n"
+        "  =>\n" + place.body +
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    None\n";
+
+      SCOPED_TRACE(src);
+      TEST_ERROR_FRAME(src.c_str(),
+        (v.error != NULL) ? v.error : place.error, v.reason);
+    }
+  }
+}
+
+
+TEST_F(BareTest, BareFunction_PointerNoneDefaultArgumentIsPointerNone)
+{
+  const struct
+  {
+    const char* value;
+    const char* error;
+    const char* reason;
+  } defaults[] =
+  {
+    {"Pointer[U8]",
+      "default argument is not a subtype of the parameter type",
+      "Pointer[U8 val] ref^ has different type arguments than "
+      "Pointer[None val] ref^"},
+    {"iftype A <: U8 then Pointer[U8] else Pointer[U8] end",
+      "default argument is not a subtype of the parameter type",
+      "this branch's value has type Pointer[U8 val] ref^, which isn't a "
+      "subtype of Pointer[None val] ref^"},
+    {"iftype A <: U8 then Pointer[U8] else Pointer[None] end", STRUCT_IN_UNION,
+      "this branch's value has type Pointer[U8 val] ref^, which isn't a "
+      "subtype of Pointer[None val] ref^"},
+  };
+
+  for(const auto& d : defaults)
+  {
+    std::string src = std::string(
+      "class G[A: Any #read]\n"
+      "  fun @bare(q: Pointer[None] ref = ") + d.value + ") => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    None\n";
+
+    SCOPED_TRACE(src);
+    TEST_ERROR_FRAME(src.c_str(), d.error, d.reason);
+  }
+}
+
+
+TEST_F(BareTest, FFICall_IftypeBranchesAreNotChecked)
+{
+  TEST_ERROR(
+    "use @take[None](p: Pointer[None] tag)\n"
+    "class G[A: Any #read]\n"
+    "  fun f(p: Pointer[U8] val, q: Pointer[A] val) =>\n"
+    "    @take(iftype A <: U8 then p else q end)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n", STRUCT_IN_UNION);
+  EXPECT_TRUE(errors_get_first(opt.check.errors)->frame == NULL);
+}
+
+
+TEST_F(BareTest, BareCall_IftypeInsideAnotherExpressionIsNotTheArgument)
+{
+  // The value of the iftype goes to the `if`, not to the parameter.
+  TEST_ERROR(BARE_CALL_IFTYPE("Pointer[None] val",
+    "if true then iftype A <: U8 then p else Pointer[U16] end else p end"),
+    STRUCT_IN_UNION);
 }

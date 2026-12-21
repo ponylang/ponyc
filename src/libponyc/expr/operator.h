@@ -18,6 +18,14 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast);
 bool expr_as(pass_opt_t* opt, ast_t** astp);
 bool expr_consume(pass_opt_t* opt, ast_t* ast);
 
+/**
+ * The declared type of the target `left` of an assignment. The value must fit
+ * the consumed form of this type. For a field, it isn't viewpoint-adapted. NULL
+ * if `left` or an element of it has no type. The caller frees the result with
+ * ast_free_unattached.
+ */
+ast_t* assign_target_type(ast_t* left);
+
 ast_t* unwrap_tuple_seq(ast_t* expr);
 void coerce_tuple_to_target(pass_opt_t* opt, ast_t* expr,
   ast_t* target_type);
