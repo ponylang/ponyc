@@ -378,7 +378,8 @@ class \nodoc\ iso _TestFilePathFromContainment is UnitTest
   _TestFilePathFromContainment checks that `FilePath.from` rejects a sibling
   whose name merely begins with the base path's name, while still allowing a
   genuine child. The containment check must fall on a path separator, not on a
-  raw byte prefix.
+  raw byte prefix. It also checks that a result on another volume is rejected
+  even when its text starts with the base path.
   """
   fun name(): String => "files/FilePath.from-containment"
 
@@ -389,6 +390,13 @@ class \nodoc\ iso _TestFilePathFromContainment is UnitTest
     // A sibling that extends the base name is not, even though its absolute
     // path has the base path as a byte prefix.
     h.assert_error({()? => FilePath.from(base, "../pony_sandbox_evil")? })
+
+    // A network path under `/` matches by bytes but is another volume.
+    let root = FilePath(FileAuth(h.env.root), "/")
+    h.assert_error({()? => FilePath.from(root, "//host/share/a")? })
+    h.assert_no_error({()? => FilePath.from(root, "tmp")? })
+    let share = FilePath(FileAuth(h.env.root), "//host/share")
+    h.assert_no_error({()? => FilePath.from(share, "a")? })
 
 class \nodoc\ iso _TestFilePathFromNul is UnitTest
   """

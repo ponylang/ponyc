@@ -83,6 +83,8 @@ class val FilePath
 
     A sibling whose name begins with the existing path's name is not within it:
     from a base of `/srv/app`, a `path'` of `../app-backup/secret` is an error.
+    A result on a different volume is not within it either: from a base of `/`,
+    a `path'` of `//host/share/file` is an error.
     A `path'` containing a NUL byte is an error.
 
     Containment is textual: it does not resolve symlinks, so a symlink within
@@ -99,15 +101,18 @@ class val FilePath
     let tmp_path = Path.join(base.path, path')
     caps.intersect(base.caps)
 
-    // `tmp_path` must be `base.path` or lie beneath it. A byte-prefix match is
-    // not enough: a sibling like `.../sandbox_evil` has `.../sandbox` as a
-    // prefix without being within it, so the match must end at a separator or
-    // at the end of a base path that already ends in one.
+    // `tmp_path` must be `base.path` or lie beneath it, on the same volume. A
+    // byte-prefix match is not enough: a sibling like `.../sandbox_evil` has
+    // `.../sandbox` as a prefix without being within it, so the match must end
+    // at a separator or at the end of a base path that already ends in one.
+    // From a base of `/`, `//host/share/a` matches by bytes but names another
+    // volume.
     //
     // Both strings are checked for a NUL byte. `Path.clean` drops a
     // NUL-bearing component when a later `..` backtracks over it, so a NUL in
     // `path'` need not survive into `tmp_path` and must be rejected directly.
     let contained =
+      (Path.volume(base.path) == Path.volume(tmp_path)) and
       tmp_path.at(base.path, 0) and
         ((tmp_path.size() == base.path.size()) or
           (try Path.is_sep(base.path(base.path.size() - 1)?) else false end) or
