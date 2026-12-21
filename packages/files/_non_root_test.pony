@@ -1189,17 +1189,19 @@ class \nodoc\ iso _TestDirectoryOpenFileUnixSpecials is UnitTest
           with f = CreateFile(regular) as File do
             f.write("data")
           end
-          let missing = tmp.join("missing.txt")?
           let fifo = tmp.join("fifo")?
           h.assert_eq[I32](0, @mkfifo(fifo.path.cstring(), U32(0x180)))
 
           with dir = Directory(tmp)? do
+            // Relative targets: on FreeBSD, Capsicum keeps lookups through a
+            // directory descriptor beneath it, so an absolute target fails.
             let caps = recover val FileCaps .> all() end
-            h.assert_true(dir.symlink(regular, "link_file"))
-            h.assert_true(dir.symlink(sub, "link_dir"))
-            h.assert_true(dir.symlink(FilePath._create(".", caps), "self_link"))
-            h.assert_true(dir.symlink(missing, "broken_link"))
-            h.assert_true(dir.symlink(fifo, "link_fifo"))
+            let rel = {(p: String): FilePath => FilePath._create(p, caps) }
+            h.assert_true(dir.symlink(rel("regular.txt"), "link_file"))
+            h.assert_true(dir.symlink(rel("sub"), "link_dir"))
+            h.assert_true(dir.symlink(rel("."), "self_link"))
+            h.assert_true(dir.symlink(rel("missing.txt"), "broken_link"))
+            h.assert_true(dir.symlink(rel("fifo"), "link_fifo"))
 
             let lf: File = dir.open_file("link_file")?
             with f = lf do
