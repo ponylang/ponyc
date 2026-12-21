@@ -575,10 +575,10 @@ TEST_F(ViewpointWholeTypeTest, ChainLeakOnConsumedOwnedViewRejected)
     {6, "function body isn't the result type"}}));
 }
 
-TEST_F(ViewpointWholeTypeTest, ChainIsoMethodOnConsumedOwnedViewAliasesTwice)
+TEST_F(ViewpointWholeTypeTest, ChainIsoMethodOnConsumedOwnedViewGivesTag)
 {
-  // A chain through an iso method on the consumed viewpoint gives it aliased
-  // twice, which isn't an iso.
+  // A chain through an iso method on the consumed viewpoint gives a tag, because
+  // the method can consume its receiver.
   const char* src =
     "class C\n"
     "  fun iso touch() => None\n"
@@ -1162,10 +1162,10 @@ TEST_F(ViewpointWholeTypeTest, ChainOnReadThroughConsumedIsoSentRejected)
     {11, "argument not assignable to parameter"}}));
 }
 
-TEST_F(ViewpointWholeTypeTest, ChainIsoMethodOnReadThroughConsumedIsoAliasesTwice)
+TEST_F(ViewpointWholeTypeTest, ChainIsoMethodOnReadThroughConsumedIsoGivesTag)
 {
-  // A chain through an iso method on a read through a consumed iso gives the
-  // read aliased twice, a tag, not an iso.
+  // A chain through an iso method on a read through a consumed iso gives a tag,
+  // because the method can consume its receiver.
   const char* src =
     "class C\n"
     "  fun iso touch() => None\n"

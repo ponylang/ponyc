@@ -1138,38 +1138,15 @@ ast_t* recover_type(ast_t* type, token_id cap, ast_t* pos, pass_opt_t* opt)
   return recover_type_inner(type, cap, pos, opt, NULL);
 }
 
-static ast_t* alias_twice(ast_t* type, pass_opt_t* opt)
-{
-  ast_t* once = alias(type, opt);
-  ast_t* twice = alias(once, opt);
-
-  if((once != type) && (twice != once))
-    ast_free_unattached(once);
-
-  return (twice == type) ? ast_dup(twice) : twice;
-}
-
-typedef enum
-{
-  // The chain keeps the receiver's type. An arrow without whole-type steps
-  // chains its right side.
-  CHAIN_KEEP,
-
-  // The chain gives the receiver aliased twice.
-  CHAIN_ALIAS_TWICE,
-
-  // The chain gives the receiver with the method's receiver capability.
-  CHAIN_CONVERT
-} chain_rule_t;
-
-// What a chain through a `fun_cap` method gives, from the capabilities the
-// receiver can have. Only an iso^ or trn^ receiver can lose its type, and a
-// box method keeps a trn^.
-static chain_rule_t chain_rule(const token_id* caps, const token_id* ephs,
+// Whether a chain through a `fun_cap` method keeps the receiver's type, from
+// the capabilities the receiver can have. Only an iso^ or trn^ receiver can
+// lose its type, and a box method keeps a trn^. A tag method, and a call that
+// left no alias of the receiver, always keep the type, so the caller handles
+// them.
+static bool chain_keeps_type(const token_id* caps, const token_id* ephs,
   int count, token_id fun_cap)
 {
-  bool has_eph_iso = false;
-  bool has_eph_trn = false;
+  pony_assert(fun_cap != TK_TAG);
 
   for(int i = 0; i < count; i++)
   {
@@ -1177,41 +1154,39 @@ static chain_rule_t chain_rule(const token_id* caps, const token_id* ephs,
     token_id e = ephs[i];
     cap_aliasing(&c, &e);
 
-    if(e == TK_EPHEMERAL)
-    {
-      if(c == TK_ISO)
-        has_eph_iso = true;
-      else if(c == TK_TRN)
-        has_eph_trn = true;
-    }
+    if((e == TK_EPHEMERAL) &&
+      ((c == TK_ISO) || ((c == TK_TRN) && (fun_cap != TK_BOX))))
+      return false;
   }
 
-  if(!has_eph_iso && !(has_eph_trn && (fun_cap != TK_BOX)))
-    return CHAIN_KEEP;
-
-  if((has_eph_iso && (fun_cap == TK_ISO)) ||
-    (has_eph_trn && (fun_cap == TK_TRN)))
-    return CHAIN_ALIAS_TWICE;
-
-  return CHAIN_CONVERT;
+  return true;
 }
 
-// `type`, a nominal type or type parameter, with the capability of the method
-// a chain went through.
+// `type`, a nominal type or type parameter, with the capability it has after a
+// chain through a `fun_cap` method that doesn't keep its type.
 static ast_t* chain_convert(ast_t* type, token_id fun_cap, ast_t* pos)
 {
+  token_id cap = fun_cap;
+
+  // The body of an iso method can send `this` to another actor as an iso, so
+  // only a tag is safe. The body of a trn method can store `this` as a val, so
+  // the receiver can't be written to again.
+  if(fun_cap == TK_ISO)
+    cap = TK_TAG;
+  else if(fun_cap == TK_TRN)
+    cap = TK_BOX;
+
   ast_t* c_type = ast_dup(type);
-  type_convert(c_type, CAPENTRY_CHAIN, fun_cap, fun_cap, TK_FALSE,
+  type_convert(c_type, CAPENTRY_CHAIN, cap, fun_cap, TK_FALSE,
     type_eph(c_type), pos);
   type_set_eph(c_type, TK_NONE);
   return c_type;
 }
 
-// Chain on an arrow, by the capabilities the arrow can have (chain_rule). An
-// arrow that keeps its type, or whose capabilities can't be listed, chains its
-// right side when it has no whole-type steps. An arrow with steps keeps its
-// type, or becomes the target with the method's receiver capability when its
-// capabilities can't be listed.
+// Chain on an arrow, by the capabilities the arrow can have. An arrow that can
+// lose its type becomes its target, converted by chain_convert. So does an
+// arrow with whole-type steps whose capabilities can't be listed. Any other
+// arrow with steps keeps its type, and one without steps chains its right side.
 static ast_t* chain_arrow(ast_t* type, token_id fun_cap, bool keep_unique,
   ast_t* pos, pass_opt_t* opt)
 {
@@ -1221,42 +1196,26 @@ static ast_t* chain_arrow(ast_t* type, token_id fun_cap, bool keep_unique,
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
+  bool no_steps = arrow_mods_empty(type);
   bool listed = viewpoint_possible_caps(type, caps, ephs, &count, opt) &&
     (count > 0);
-  chain_rule_t rule = CHAIN_CONVERT;
+  bool keep = listed ? chain_keeps_type(caps, ephs, count, fun_cap) : no_steps;
 
-  if(listed)
-    rule = chain_rule(caps, ephs, count, fun_cap);
-  else if(arrow_mods_empty(type))
-    rule = CHAIN_KEEP;
-
-  switch(rule)
+  if(!keep)
   {
-    case CHAIN_KEEP:
-    {
-      if(!arrow_mods_empty(type))
-        return ast_dup(type);
-
-      AST_GET_CHILDREN(type, left, right);
-      ast_t* c_right = chain_type(right, fun_cap, keep_unique, pos, opt);
-      return ast_from_arrow(type, left, c_right);
-    }
-
-    case CHAIN_ALIAS_TWICE:
-      return alias_twice(type, opt);
-
-    case CHAIN_CONVERT:
-    {
-      // A viewpoint over a union, an intersection, a tuple or a type alias is
-      // distributed over it before it is the type of a value.
-      ast_t* target = viewpoint_arrow_target(type);
-      pony_assert(target != NULL);
-      return chain_convert(target, fun_cap, pos);
-    }
+    // A viewpoint over a union, an intersection, a tuple or a type alias is
+    // distributed over it before it is the type of a value.
+    ast_t* target = viewpoint_arrow_target(type);
+    pony_assert(target != NULL);
+    return chain_convert(target, fun_cap, pos);
   }
 
-  pony_assert(0);
-  return NULL;
+  if(!no_steps)
+    return ast_dup(type);
+
+  AST_GET_CHILDREN(type, left, right);
+  ast_t* c_right = chain_type(right, fun_cap, keep_unique, pos, opt);
+  return ast_from_arrow(type, left, c_right);
 }
 
 ast_t* chain_type(ast_t* type, token_id fun_cap, bool keep_unique,
@@ -1298,96 +1257,29 @@ ast_t* chain_type(ast_t* type, token_id fun_cap, bool keep_unique,
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     {
-      if(cap_series_ends_in_view(type) && !keep_unique && (fun_cap != TK_TAG))
+      if(keep_unique || (fun_cap == TK_TAG))
+        return ast_dup(type);
+
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
+
+      if(!cap_series_ends_in_view(type) ||
+        !cap_series_possible_caps(type, caps, ephs, &count, false) ||
+        (count == 0))
       {
-        token_id caps[CAP_SPLIT_MAX];
-        token_id ephs[CAP_SPLIT_MAX];
-        int count = 0;
+        count = cap_set_members(type_cap(type), caps);
 
-        if(cap_series_possible_caps(type, caps, ephs, &count, false) &&
-          (count > 0))
-        {
-          switch(chain_rule(caps, ephs, count, fun_cap))
-          {
-            case CHAIN_KEEP:
-              break;
-
-            case CHAIN_ALIAS_TWICE:
-              return alias_twice(type, opt);
-
-            case CHAIN_CONVERT:
-              return chain_convert(type, fun_cap, pos);
-          }
-        }
+        for(int i = 0; i < count; i++)
+          ephs[i] = type_eph(type);
       }
 
-      switch(type_cap(type))
-      {
-        case TK_REF:
-        case TK_VAL:
-        case TK_BOX:
-        case TK_TAG:
-        case TK_CAP_READ:
-        case TK_CAP_SHARE:
-        case TK_CAP_ALIAS:
-          // If the receiver type aliases as itself, it stays the same after
-          // chaining.
-          return ast_dup(type);
-
-        case TK_CAP_ANY:
-          // If the receiver is #any, the call is on a tag method and we can
-          // chain as #any.
-          pony_assert(fun_cap == TK_TAG);
-          return ast_dup(type);
-
-        default: {}
-      }
+      pony_assert(count > 0);
 
       // A chain gives back its receiver. A receiver that isn't ephemeral
-      // wasn't consumed, so the expression already had its type, and an
-      // aliased receiver aliases as itself.
-      if(type_eph(type) != TK_EPHEMERAL)
+      // wasn't consumed, so the expression already had its type.
+      if(chain_keeps_type(caps, ephs, count, fun_cap))
         return ast_dup(type);
-
-      pony_assert(type_eph(type) == TK_EPHEMERAL);
-
-      if(keep_unique)
-        return ast_dup(type);
-
-      switch(type_cap(type))
-      {
-        case TK_ISO:
-        case TK_CAP_SEND:
-          switch(fun_cap)
-          {
-            case TK_TAG:
-              return ast_dup(type);
-
-            case TK_ISO:
-              return alias_twice(type, opt);
-
-            default: {}
-          }
-          break;
-
-        case TK_TRN:
-          switch(fun_cap)
-          {
-            case TK_TAG:
-            case TK_BOX:
-              return ast_dup(type);
-
-            case TK_TRN:
-              return alias_twice(type, opt);
-
-            default: {}
-          }
-          break;
-
-        default:
-          pony_assert(false);
-          return NULL;
-      }
 
       return chain_convert(type, fun_cap, pos);
     }
