@@ -661,6 +661,121 @@ void final_tag_note(pass_opt_t* opt, errorframe_t* frame, ast_t* expr)
   }
 }
 
+// Whether a value of `type`, or of one of its members, could need a consume,
+// the case that EPHEMERAL_CAP_HINT is for: the type isn't ephemeral yet, and
+// cap_aliasing (type/cap.c) keeps the ephemeral mark on its capability.
+static bool could_need_consume(ast_t* type)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* t = ast_child(type); t != NULL; t = ast_sibling(t))
+      {
+        if(could_need_consume(t))
+          return true;
+      }
+      return false;
+
+    case TK_ARROW:
+      return could_need_consume(ast_childidx(type, 1));
+
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+    {
+      if(type_eph(type) == TK_EPHEMERAL)
+        return false;
+
+      token_id cap = type_cap(type);
+      token_id eph = TK_EPHEMERAL;
+      cap_aliasing(&cap, &eph);
+      return eph == TK_EPHEMERAL;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Adds to `notes` a note at each value in `expr` that the refer pass flagged
+// as maybe consumed and that could need a consume (could_need_consume). Sets
+// `unflagged` if a value in `expr` that the refer pass didn't flag could need
+// a consume.
+static void maybe_consumed_notes(errorframe_t* notes, bool* unflagged,
+  ast_t* expr)
+{
+  if(expr == NULL)
+    return;
+
+  switch(ast_id(expr))
+  {
+    // A parenthesized expression and an argument are both a TK_SEQ.
+    case TK_SEQ:
+      maybe_consumed_notes(notes, unflagged, ast_childlast(expr));
+      return;
+
+    case TK_TUPLE:
+      for(ast_t* elem = ast_child(expr); elem != NULL; elem = ast_sibling(elem))
+        maybe_consumed_notes(notes, unflagged, elem);
+      return;
+
+    case TK_RECOVER:
+      maybe_consumed_notes(notes, unflagged, ast_childidx(expr, 1));
+      return;
+
+    default: {}
+  }
+
+  if(!could_need_consume(ast_type(expr)))
+    return;
+
+  switch(ast_id(expr))
+  {
+    case TK_VARREF:
+    case TK_LETREF:
+    case TK_PARAMREF:
+    case TK_THIS:
+      if(ast_checkflag(expr, AST_FLAG_MAYBE_CONSUMED))
+      {
+        const char* name = (ast_id(expr) == TK_THIS) ? "this" :
+          ast_nice_name(ast_child(expr));
+        ast_error_frame(notes, expr,
+          "'%s' may already have been consumed; if it isn't, perhaps you "
+          "meant to consume it", name);
+        return;
+      }
+      break;
+
+    default: {}
+  }
+
+  *unflagged = true;
+}
+
+void add_maybe_consumed_notes(errorframe_t* frame, errorframe_t* info,
+  ast_t* expr)
+{
+  errorframe_t notes = NULL;
+  bool unflagged = false;
+  maybe_consumed_notes(&notes, &unflagged, expr);
+
+  if((notes == NULL) || !errorframe_contains(info, EPHEMERAL_CAP_HINT))
+  {
+    errorframe_discard(&notes);
+    return;
+  }
+
+  if(!unflagged)
+    errorframe_remove(info, EPHEMERAL_CAP_HINT);
+
+  errorframe_append(frame, &notes);
+}
+
 bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
 {
   AST_GET_CHILDREN(ast, left, right);

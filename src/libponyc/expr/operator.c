@@ -1332,6 +1332,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
         "this might be possible if all fields were already defined");
 
     final_tag_note(opt, &frame, right);
+    add_maybe_consumed_notes(&frame, &info, right);
 
     viewpoint_adaptation_info(&frame, right, r_type, wl_type, opt);
     errorframe_append(&frame, &info);

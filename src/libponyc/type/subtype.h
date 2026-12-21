@@ -14,6 +14,12 @@ PONY_EXTERN_C_BEGIN
 // arguments/structure.
 #define SUBTYPE_SAME_DEF_LIMIT 4
 
+// The note that a capability check adds when the value would fit if it were
+// ephemeral.
+#define EPHEMERAL_CAP_HINT \
+  "this would be possible if the subcap were more ephemeral. " \
+  "Perhaps you meant to consume this variable"
+
 bool is_literal(ast_t* type, const char* name);
 
 bool is_sub_cap_and_ephemeral(ast_t* sub, ast_t* super);

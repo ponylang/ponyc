@@ -82,6 +82,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
       ast_error_frame(&frame, param, "parameter type requires %s",
                       ast_print_type(p_type, opt->strtab));
       final_tag_note(opt, &frame, arg);
+      add_maybe_consumed_notes(&frame, &info, arg);
       errorframe_append(&frame, &info);
       errorframe_report(&frame, opt->check.errors);
       ast_free_unattached(a_type);

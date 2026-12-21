@@ -587,6 +587,7 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* params, ast_t* positional,
           "this might be possible if all fields were already defined");
 
       final_tag_note(opt, &frame, arg);
+      add_maybe_consumed_notes(&frame, &info, arg);
 
       // Only explain the 'this->' viewpoint when it is actually the cause: the
       // reified requirement still carries the arrow (so it genuinely depends on
@@ -1027,6 +1028,7 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
     ast_error_frame(&frame, cap,
       "target type: %s", ast_print_type(t_type, opt->strtab));
+    add_maybe_consumed_notes(&frame, &info, method_receiver(lhs));
     errorframe_append(&frame, &info);
 
     if(ast_checkflag(ast_type(method_receiver(lhs)), AST_FLAG_INCOMPLETE))

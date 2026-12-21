@@ -872,21 +872,17 @@ static bool verify_consume_field_not_referenced(pass_opt_t* opt,
 // leave the field consumed.
 static bool verify_reassign_consumed(pass_opt_t* opt, ast_t* ast)
 {
-  uint32_t ast_flags = ast_checkflag(ast,
-    AST_FLAG_CAN_ERROR | AST_FLAG_CNSM_REASGN | AST_FLAG_FCNSM_REASGN);
-
-  if(!(ast_flags & (AST_FLAG_CNSM_REASGN | AST_FLAG_FCNSM_REASGN)))
+  if(!ast_checkflag(ast, AST_FLAG_FCNSM_REASGN))
     return true;
 
-  if((ast_flags & (AST_FLAG_CAN_ERROR | AST_FLAG_FCNSM_REASGN)) ==
-    (AST_FLAG_CAN_ERROR | AST_FLAG_FCNSM_REASGN))
+  if(ast_checkflag(ast, AST_FLAG_CAN_ERROR))
   {
     ast_error(opt->check.errors, ast,
       "can't reassign to a consumed field in an expression if there is a partial"
       " call involved");
     return false;
   }
-  else if(ast_flags & AST_FLAG_FCNSM_REASGN)
+  else
   {
     // No field consume pairs with a moved-subexpression assignment, because
     // its target is a hidden local. The walk from the enclosing paired
@@ -894,15 +890,6 @@ static bool verify_reassign_consumed(pass_opt_t* opt, ast_t* ast)
     if(!refer_is_moved_subexpr_assign(opt, ast) &&
       !verify_consume_field_not_referenced(opt, ast, ast))
       return false;
-  }
-  else if(((ast_flags & (AST_FLAG_CAN_ERROR | AST_FLAG_CNSM_REASGN)) ==
-    (AST_FLAG_CAN_ERROR | AST_FLAG_CNSM_REASGN))
-    && refer_try_reassign_restricted(&opt->check))
-  {
-    ast_error(opt->check.errors, ast,
-      "can't reassign to a consumed identifier in a try expression if there is a"
-      " partial call involved");
-    return false;
   }
 
   return true;

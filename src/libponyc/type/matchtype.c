@@ -3093,9 +3093,7 @@ static matchtype_t is_nominal_match_entity(ast_t* operand, ast_t* pattern,
 
         if(is_cap_sub_cap(o_cap, TK_EPHEMERAL, p_cap,
           p_eph))
-          ast_error_frame(errorf, type_cap_pos(operand),
-            "this would be possible if the subcap were more ephemeral. "
-            "Perhaps you meant to consume this variable");
+          ast_error_frame(errorf, type_cap_pos(operand), EPHEMERAL_CAP_HINT);
   }
 
     return MATCHTYPE_DENY_CAP;
@@ -3421,9 +3419,7 @@ static matchtype_t check_nominal_match_trait_cap(ast_t* operand,
       if(check_operand_eph &&
         is_cap_sub_cap(o_cap, TK_EPHEMERAL, p_cap, p_eph))
       {
-        ast_error_frame(errorf, type_cap_pos(operand),
-          "this would be possible if the subcap were more ephemeral. "
-          "Perhaps you meant to consume this variable");
+        ast_error_frame(errorf, type_cap_pos(operand), EPHEMERAL_CAP_HINT);
       }
     }
 

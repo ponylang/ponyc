@@ -55,8 +55,6 @@ bool sym_status_is_undefined(sym_status_t status);
 
 bool sym_status_is_consumed(sym_status_t status);
 
-bool sym_status_is_consumed_full(sym_status_t status);
-
 sym_consume_level_t sym_status_consume_level(sym_status_t status);
 
 sym_status_t sym_status_make(bool undefined,

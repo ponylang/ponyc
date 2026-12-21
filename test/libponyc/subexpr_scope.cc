@@ -285,8 +285,7 @@ TEST_F(SubExprScopeTest, ConsumeInASequenceIsSeenAfterIt)
     "    let y: U8 = (let x: U8 = 1; P.k(consume a); x)\n"
     "    P.k(consume a)");
 
-  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
 TEST_F(SubExprScopeTest, ConsumeInAnArgumentIsSeenAfterIt)
@@ -296,8 +295,7 @@ TEST_F(SubExprScopeTest, ConsumeInAnArgumentIsSeenAfterIt)
     "    P.f((let x: U8 = 1; P.k(consume a); x))\n"
     "    P.k(consume a)");
 
-  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
 TEST_F(SubExprScopeTest, ConsumeInAnIfConditionIsSeenInTheBody)
@@ -306,8 +304,7 @@ TEST_F(SubExprScopeTest, ConsumeInAnIfConditionIsSeenInTheBody)
     "    let a: K iso = K\n"
     "    if (let x: U8 = 1; P.k(consume a); c) then P.k(consume a) else 0 end");
 
-  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
 TEST_F(SubExprScopeTest, ReassignmentInAWhileConditionIsSeenAfterTheLoop)
@@ -328,8 +325,7 @@ TEST_F(SubExprScopeTest, ConsumeInAMatchOperandIsSeenInACase)
     "    | 1 => P.k(consume a)\n"
     "    else 0 end");
 
-  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
 TEST_F(SubExprScopeTest, AssignmentInASequenceDefinesTheVariableAfterIt)
@@ -1190,8 +1186,7 @@ TEST_F(SubExprScopeTest, ConsumeBeforeAnErrorInAnArgumentIsSeenInTheElse)
     "      P.k(consume a)\n"
     "    end");
 
-  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
 TEST_F(SubExprScopeTest, ConsumeInANestedSubExpressionIsSeenAfterBoth)
@@ -1201,8 +1196,7 @@ TEST_F(SubExprScopeTest, ConsumeInANestedSubExpressionIsSeenAfterBoth)
     "    P.f((let x: U8 = 1; P.f((let y: U8 = P.k(consume a); y), x)))\n"
     "    P.k(consume a)");
 
-  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
 TEST_F(SubExprScopeTest, FieldInitialiserBlockLocalAndParameterShareAName)
@@ -1852,8 +1846,7 @@ TEST_F(SubExprScopeTest, UnparenthesizedIfConditionLocalConsumedInCondition)
     "      0\n"
     "    end");
 
-  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
 TEST_F(SubExprScopeTest, UnparenthesizedWhileConditionLocalConsumedInBody)
@@ -1903,8 +1896,7 @@ TEST_F(SubExprScopeTest, UnparenthesizedWhileConditionLocalConsumedInCondition)
     "      P.k(consume a)\n"
     "    end");
 
-  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
 TEST_F(SubExprScopeTest, UnparenthesizedWhileConditionConsumeBeforeBreakInElse)
@@ -1920,8 +1912,7 @@ TEST_F(SubExprScopeTest, UnparenthesizedWhileConditionConsumeBeforeBreakInElse)
     "      P.k(consume a)\n"
     "    end");
 
-  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
 TEST_F(SubExprScopeTest, UnparenthesizedWhileConditionValueBreakConsumesLocal)
@@ -1977,8 +1968,7 @@ TEST_F(SubExprScopeTest, UnparenthesizedMatchGuardLocalConsumedInGuard)
     "      P.k(consume a)\n"
     "    else 0 end");
 
-  TEST_ERRORS_2(src, "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter");
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
 }
 
 TEST_F(SubExprScopeTest, CapturesOfUnparenthesizedConditionAndGuardLocals)

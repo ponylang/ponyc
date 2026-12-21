@@ -1470,14 +1470,14 @@ static const ConsumeContext consume_contexts[] =
     9, 5},
   {"TryElse", "let", "try\n      H\n      error\n    else\n      x\n    end",
     consumed_msg, NULL, 12, 7},
-  {"While", "let", "while c do\n      H\n    end", loop_msg, NULL, 9, 7},
-  {"Repeat", "let", "repeat\n      H\n    until c end", loop_msg, NULL, 9, 7},
+  {"While", "let", "while c do\n      H\n    end", loop_msg, NULL, 8, 5},
+  {"Repeat", "let", "repeat\n      H\n    until c end", loop_msg, NULL, 8, 5},
   {"TryThen", "let", "try\n      H\n    then\n      x\n    end", consumed_msg,
     NULL, 11, 7},
   {"RepeatUntil", "let", "repeat\n      H\n    until (x; c) end",
-    consumed_msg, loop_msg, 10, 12},
+    loop_msg, consumed_msg, 8, 5},
   {"SecondConsume", "let", "H\n    let z: C iso = consume x", consumed_msg,
-    "consume must take 'this', a local, or a parameter", 9, 28},
+    NULL, 9, 28},
   {"ThenElse", "let",
     "if c then\n      H\n    else\n      let z: C iso = consume x\n    end",
     NULL, NULL, 0, 0},
@@ -1543,12 +1543,12 @@ TEST_P(ObjectLiteralConsumeTest, MatchesPlainCode)
 
   if(ctx.err1 == NULL)
   {
-    TEST_COMPILE(src.c_str());
+    DO(test_compile(src.c_str(), "verify"));
     return;
   }
 
   const char* errs[] = {ctx.err1, ctx.err2, NULL};
-  DO(test_errors_at(src.c_str(), errs, ctx.line, ctx.pos));
+  DO(test_errors_at(src.c_str(), "verify", errs, ctx.line, ctx.pos));
 }
 
 INSTANTIATE_TEST_SUITE_P(Status, ObjectLiteralConsumeTest,
@@ -1663,7 +1663,7 @@ TEST_F(LambdaTest, ObjectLiteralConsumeInInitThenUse)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 11, 5));
+  DO(test_errors_at(src, "verify", errs, 11, 5));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitReadsUnsetField)
@@ -1803,7 +1803,7 @@ TEST_F(LambdaTest, ObjectLiteralInitConsumeThenMethodCapture)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 10, 25));
+  DO(test_errors_at(src, "verify", errs, 10, 25));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitConsumeThenLaterInitRead)
@@ -1825,7 +1825,7 @@ TEST_F(LambdaTest, ObjectLiteralInitConsumeThenLaterInitRead)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 10, 22));
+  DO(test_errors_at(src, "verify", errs, 10, 22));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitReadThenLaterInitConsume)
@@ -1843,7 +1843,7 @@ TEST_F(LambdaTest, ObjectLiteralInitReadThenLaterInitConsume)
     "      let y: C iso = consume x\n"
     "    end";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralReportsOnlyConsumedCapture)
@@ -1865,7 +1865,7 @@ TEST_F(LambdaTest, ObjectLiteralReportsOnlyConsumedCapture)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 10, 38));
+  DO(test_errors_at(src, "verify", errs, 10, 38));
 }
 
 TEST_F(LambdaTest, ObjectLiteralConsumeAndCaptureInSameExpression)
@@ -1884,7 +1884,7 @@ TEST_F(LambdaTest, ObjectLiteralConsumeAndCaptureInSameExpression)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 8, 42));
+  DO(test_errors_at(src, "verify", errs, 8, 42));
 }
 
 TEST_F(LambdaTest, ObjectLiteralCaptureInThenConsumeInElse)
@@ -1903,7 +1903,7 @@ TEST_F(LambdaTest, ObjectLiteralCaptureInThenConsumeInElse)
     "      let z: C ref = consume x\n"
     "    end";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInTraitDefaultInitConsumeThenUse)
@@ -1923,7 +1923,7 @@ TEST_F(LambdaTest, ObjectLiteralInTraitDefaultInitConsumeThenUse)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 8, 5));
+  DO(test_errors_at(src, "verify", errs, 8, 5));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInTraitDefaultCaptureThenConsume)
@@ -1940,7 +1940,7 @@ TEST_F(LambdaTest, ObjectLiteralInTraitDefaultCaptureThenConsume)
     "\n"
     "class D is T";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaImplicitCaptureInLiteralInitUndefined)
@@ -1976,7 +1976,7 @@ TEST_F(LambdaTest, LambdaNoValueCaptureInLiteralInitThenConsume)
     "    let o = object let f: {(): None} ref = {()(x): None => None} ref end\n"
     "    let z: C ref = consume x";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitDefinesOuterVar)
@@ -2128,7 +2128,7 @@ TEST_F(LambdaTest, ObjectLiteralCaptureInLoopConsumedWithoutReassign)
   const char* errs[] = {
     "identifier 'x' is consumed when the loop exits",
     NULL};
-  DO(test_errors_at(src, errs, 9, 7));
+  DO(test_errors_at(src, "verify", errs, 8, 5));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitConsumeThenBreak)
@@ -2150,9 +2150,9 @@ TEST_F(LambdaTest, ObjectLiteralInitConsumeThenBreak)
 
   const char* errs[] = {
     "identifier 'x' is consumed when the loop exits",
-    "identifier 'x' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 10, 60));
+  DO(test_errors_at(src, "verify", errs, 10, 60));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitConsumeThenReturn)
@@ -2170,7 +2170,7 @@ TEST_F(LambdaTest, ObjectLiteralInitConsumeThenReturn)
     "recover C end else None end end\n"
     "    consume x";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInClassFieldInitCapturesUnsetField)
@@ -2205,7 +2205,7 @@ TEST_F(LambdaTest, ObjectLiteralCapturesParamConsumedLater)
     "    let o = object tag fun g(): None => x end\n"
     "    Sink.sink(consume x)";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralCapturesLocalBeingDeclared)
@@ -2256,7 +2256,7 @@ TEST_F(LambdaTest, LambdaInTraitDefaultCaptureThenConsume)
     "    let z: C ref = consume x\n"
     "class D is T";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaInTraitDefaultConsumeThenCapture)
@@ -2277,7 +2277,7 @@ TEST_F(LambdaTest, LambdaInTraitDefaultConsumeThenCapture)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 9, 27));
+  DO(test_errors_at(src, "verify", errs, 9, 27));
 }
 
 TEST_F(LambdaTest, ObjectLiteralsKeepTheirOwnStatuses)
@@ -2298,7 +2298,7 @@ TEST_F(LambdaTest, ObjectLiteralsKeepTheirOwnStatuses)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 10, 38));
+  DO(test_errors_at(src, "verify", errs, 10, 38));
 }
 
 TEST_F(LambdaTest, ObjectLiteralLaterInitCantConsumeInitLocal)
@@ -2457,7 +2457,7 @@ TEST_F(LambdaTest, RecoveredArrayLiteralHoldsDeclaringObjectLiteral)
     "= 1; z) end]\n"
     "    consume a";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, RecoveredArrayElementDeclaresLocal)
@@ -2468,7 +2468,7 @@ TEST_F(LambdaTest, RecoveredArrayElementDeclaresLocal)
     "    let a: Array[U8] iso = [(let z: U8 = 1; z)]\n"
     "    consume a";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, GenericMethodReceiverLiteralInitLocalNotVisibleAfter)
@@ -2605,7 +2605,7 @@ TEST_F(LambdaTest, LambdaCaptureValueBeforeLaterCaptureThatConsumesOuter)
     "    let x: C ref = C\n"
     "    let f = {()(a: C ref = x, y: C ref = consume x) => None}";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralConsumesFieldInItsOwnAssignment)
@@ -2641,7 +2641,7 @@ TEST_F(LambdaTest, LambdaNoValueCaptureOfConsumedParam)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 7, 17));
+  DO(test_errors_at(src, "verify", errs, 7, 17));
 }
 
 TEST_F(LambdaTest, LambdaNoValueCaptureOfConsumedLet)
@@ -2659,7 +2659,7 @@ TEST_F(LambdaTest, LambdaNoValueCaptureOfConsumedLet)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 8, 17));
+  DO(test_errors_at(src, "verify", errs, 8, 17));
 }
 
 TEST_F(LambdaTest, LambdaNoValueCaptureOfConsumedMatchCapture)
@@ -2679,7 +2679,7 @@ TEST_F(LambdaTest, LambdaNoValueCaptureOfConsumedMatchCapture)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 9, 19));
+  DO(test_errors_at(src, "verify", errs, 9, 19));
 }
 
 TEST_F(LambdaTest, LambdaValueCaptureNamedLikeUnsetField)
@@ -2896,7 +2896,7 @@ TEST_F(LambdaTest, ObjectLiteralInArgumentRunsBeforeReceiver)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 13, 6));
+  DO(test_errors_at(src, "verify", errs, 13, 6));
 }
 
 TEST_F(LambdaTest, LambdaBodyCantUseCaptureValueLocal)
@@ -2965,7 +2965,7 @@ TEST_F(LambdaTest, ObjectLiteralInLambdaBodyConsumeThenUse)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 8, 7));
+  DO(test_errors_at(src, "verify", errs, 8, 7));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInLiteralMethodConsumeThenUse)
@@ -2985,7 +2985,7 @@ TEST_F(LambdaTest, ObjectLiteralInLiteralMethodConsumeThenUse)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 9, 9));
+  DO(test_errors_at(src, "verify", errs, 9, 9));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInLambdaBodyConsumesInBothBranches)
@@ -3004,7 +3004,7 @@ TEST_F(LambdaTest, ObjectLiteralInLambdaBodyConsumesInBothBranches)
     "      end\n"
     "    }";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInDefaultArgConsumeThenUse)
@@ -3021,7 +3021,7 @@ TEST_F(LambdaTest, ObjectLiteralInDefaultArgConsumeThenUse)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 5, 80));
+  DO(test_errors_at(src, "verify", errs, 5, 80));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitAssignsFieldUsedAfterLiteral)
@@ -3333,7 +3333,7 @@ TEST_F(LambdaTest, ObjectLiteralMethodUsesFieldBeforeConsumeThis)
     "  new create() => None\n"
     "  fun size(): USize => 0";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaUsesFieldBeforeConsumeThis)
@@ -3350,7 +3350,7 @@ TEST_F(LambdaTest, LambdaUsesFieldBeforeConsumeThis)
     "  new create() => None\n"
     "  fun size(): USize => 0";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, ObjectLiteralMethodUsesFieldAfterConsumeThis)
@@ -3370,7 +3370,7 @@ TEST_F(LambdaTest, ObjectLiteralMethodUsesFieldAfterConsumeThis)
   const char* errs[] = {
     "can't use a consumed 'this' in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 5, 38));
+  DO(test_errors_at(src, "verify", errs, 5, 38));
 }
 
 TEST_F(LambdaTest, ObjectLiteralLaterInitCantReadInitLocal)
@@ -3541,9 +3541,8 @@ TEST_F(LambdaTest, LambdaTwoCaptureValuesConsumeSameLocal)
 
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter",
     NULL};
-  DO(test_errors_at(src, errs, 8, 26));
+  DO(test_errors_at(src, "verify", errs, 8, 26));
 }
 
 TEST_F(LambdaTest, LambdaCaptureValueLocalNamedLikeMethod)
@@ -3644,7 +3643,7 @@ TEST_F(LambdaTest, ObjectLiteralInitWithLocalConsumesOuter)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 8, 5));
+  DO(test_errors_at(src, "verify", errs, 8, 5));
 }
 
 TEST_F(LambdaTest, ObjectLiteralInitPartlySetsFieldSetLater)
@@ -3840,7 +3839,7 @@ TEST_F(LambdaTest, ObjectLiteralInitConsumeBeforeLaterInitErrorPoint)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 20, 7));
+  DO(test_errors_at(src, "verify", errs, 20, 7));
 }
 
 TEST_F(LambdaTest, LambdaCaptureValueConsumeBeforeLaterErrorPoint)
@@ -3870,7 +3869,7 @@ TEST_F(LambdaTest, LambdaCaptureValueConsumeBeforeLaterErrorPoint)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 19, 7));
+  DO(test_errors_at(src, "verify", errs, 19, 7));
 }
 
 TEST_F(LambdaTest, LaterCaptureValuePointsAtCaptureValueLocal)
@@ -4058,7 +4057,7 @@ TEST_F(LambdaTest, NoValueFieldCaptureBeforeCaptureValueConsumesThis)
     "    let l = {ref()(x, a: C iso = consume this): U8 => x + a.x}\n"
     "    l()";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, NoValueFieldCaptureAfterCaptureValueConsumesThis)
@@ -4066,14 +4065,14 @@ TEST_F(LambdaTest, NoValueFieldCaptureAfterCaptureValueConsumesThis)
   const char* src =
     "class C\n"
     "  var x: U8 = 3\n"
-    "  fun iso f(): U8 =>\n"
-    "    let l = {()(a: C iso = consume this, x): U8 => x + a.x}\n"
+    "  fun ref f(): U8 =>\n"
+    "    let l = {()(a: C ref = consume this, x): U8 => x + a.x}\n"
     "    l()";
 
   const char* errs[] = {
     "can't use a consumed 'this' in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 4, 42));
+  DO(test_errors_at(src, "verify", errs, 4, 42));
 }
 
 TEST_F(LambdaTest, BodyFieldUseAfterCaptureValueConsumesThis)
@@ -4082,14 +4081,14 @@ TEST_F(LambdaTest, BodyFieldUseAfterCaptureValueConsumesThis)
   const char* src =
     "class C\n"
     "  var x: U8 = 3\n"
-    "  fun iso f(): U8 =>\n"
-    "    let l = {()(a: C iso = consume this): U8 => x + a.x}\n"
+    "  fun ref f(): U8 =>\n"
+    "    let l = {()(a: C ref = consume this): U8 => x + a.x}\n"
     "    l()";
 
   const char* errs[] = {
     "can't use a consumed 'this' in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 4, 49));
+  DO(test_errors_at(src, "verify", errs, 4, 49));
 }
 
 TEST_F(LambdaTest, NoValueFieldCaptureAfterScopedCaptureValueConsumesThis)
@@ -4099,15 +4098,15 @@ TEST_F(LambdaTest, NoValueFieldCaptureAfterScopedCaptureValueConsumesThis)
   const char* src =
     "class C\n"
     "  var x: U8 = 3\n"
-    "  fun iso f(): U8 =>\n"
-    "    let l = {()(a: C iso = (let t = consume this; consume t), x): U8 =>\n"
+    "  fun ref f(): U8 =>\n"
+    "    let l = {()(a: C ref = (let t = consume this; consume t), x): U8 =>\n"
     "      x + a.x}\n"
     "    l()";
 
   const char* errs[] = {
     "can't use a consumed 'this' in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 4, 63));
+  DO(test_errors_at(src, "verify", errs, 4, 63));
 }
 
 TEST_F(LambdaTest, NoValueFieldCaptureBeforeScopedCaptureValueConsumesThis)
@@ -4120,7 +4119,7 @@ TEST_F(LambdaTest, NoValueFieldCaptureBeforeScopedCaptureValueConsumesThis)
     "      x + a.x}\n"
     "    l()";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, NoValueFieldCaptureBeforeLaterConsumeThis)
@@ -4135,7 +4134,7 @@ TEST_F(LambdaTest, NoValueFieldCaptureBeforeLaterConsumeThis)
     "    let t = consume this\n"
     "    (l(), consume t)";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 // A capture value with no capture type gets its type from the value alone, as
@@ -5258,7 +5257,7 @@ TEST_F(LambdaTest, TryElseOuterConsumeInObjectLiteralInitRejected)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 11, 7));
+  DO(test_errors_at(src, "verify", errs, 11, 7));
 }
 
 TEST_F(LambdaTest, TryElseErrorInObjectLiteralInitAfterOuterConsumeRejected)
@@ -5280,7 +5279,7 @@ TEST_F(LambdaTest, TryElseErrorInObjectLiteralInitAfterOuterConsumeRejected)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 11, 7));
+  DO(test_errors_at(src, "verify", errs, 11, 7));
 }
 
 TEST_F(LambdaTest, TryElseOuterConsumeThenShadowingReassignBeforeErrorRejected)
@@ -5308,7 +5307,7 @@ TEST_F(LambdaTest, TryElseOuterConsumeThenShadowingReassignBeforeErrorRejected)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_errors_at(src, errs, 17, 7));
+  DO(test_errors_at(src, "verify", errs, 17, 7));
 }
 
 TEST_F(LambdaTest, TryElseShadowingLocalConsumeLeavesOuterUsableInElse)
@@ -6312,7 +6311,7 @@ TEST_F(LambdaTest, CaseDifferingShadowConsumeOuterIsoPropagatesRejected)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, CaseDifferingShadowDefinesOuterVar)
@@ -6386,7 +6385,7 @@ TEST_F(LambdaTest, CaseDifferingShadowBreakSnapshotPreservesConsumedOuterRejecte
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, CaseCollidingThisFieldNameRejected)
@@ -7129,7 +7128,7 @@ TEST_F(LambdaTest, TryElseWithNocaseEntryConsumedRejected)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, SymtabInheritBranchWithNocaseEntryUndefinedRejected)
@@ -7204,7 +7203,7 @@ TEST_F(LambdaTest, TryElseAfterShadowedOuterConsumeInFieldInitRejected)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, ConstructorReturnInFieldInitWithShadowingFieldRejected)
@@ -7314,10 +7313,9 @@ TEST_F(LambdaTest, TryThenInFieldInitConsumingFieldInitLocalInLoopRejected)
     "    end";
 
   const char* errs[] = {
-    "a then clause that this break passes through consumes 'b'",
     "identifier 'b' is consumed when the loop exits",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, TryThenInFieldInitConsumingLoopLocalAllowed)
@@ -7393,7 +7391,7 @@ TEST_F(LambdaTest, TryElseShadowingOuterIsoConsumeRejected)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, TryThenShadowingOuterIsoConsumeRejected)
@@ -7424,7 +7422,7 @@ TEST_F(LambdaTest, TryThenShadowingOuterIsoConsumeRejected)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, TryElseShadowingOuterErrorPropagatesConsumeRejected)
@@ -7445,7 +7443,8 @@ TEST_F(LambdaTest, TryElseShadowingOuterErrorPropagatesConsumeRejected)
     "            error\n"
     "          else\n"
     "            let x: U32 = 1\n"
-    "            error\n"
+    "            if true then error end\n"
+    "            x\n"
     "          end\n"
     "      end\n"
     "    else\n"
@@ -7455,7 +7454,7 @@ TEST_F(LambdaTest, TryElseShadowingOuterErrorPropagatesConsumeRejected)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, WhileCondBreakElseShadowingOuterUndefinedRejected)
@@ -7589,7 +7588,7 @@ TEST_F(LambdaTest, RepeatElseWithNocaseEntryConsumedRejected)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, WithDisposingBlockShadowingOuterVarPreservesConsumeRejected)
@@ -7599,6 +7598,7 @@ TEST_F(LambdaTest, WithDisposingBlockShadowingOuterVarPreservesConsumeRejected)
     "primitive Sink\n"
     "  fun take(b: Box iso) => None\n"
     "class Res\n"
+    "  new create() => None\n"
     "  fun dispose() => None\n"
     "\n"
     "primitive P\n"
@@ -7617,7 +7617,7 @@ TEST_F(LambdaTest, WithDisposingBlockShadowingOuterVarPreservesConsumeRejected)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, IftypeExplicitTypedLambdaCaptureReassignU64Codegen)
@@ -8537,7 +8537,7 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureConsumedLocal)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, ActorObjectLiteralFieldInitCapturesLocalConsumedLater)
@@ -8731,7 +8731,7 @@ TEST_F(LambdaTest,
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest,
@@ -8789,7 +8789,7 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumeAppliesAfterLiteral)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 // `b` is the current or a later field in both initialisers, so `b` in them
@@ -8854,7 +8854,7 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumeInBranchConsumesAtLiteral)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantConsumeOuterLocalInLoop)
@@ -8877,7 +8877,7 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantConsumeOuterLocalInLoop)
   const char* errs[] = {
     "identifier 'b' is consumed when the loop exits",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantUseOuterLocalAfterConsumingIt)
@@ -8899,7 +8899,7 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantUseOuterLocalAfterConsumingIt)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, ActorObjectLiteralMethodCantUseOuterLocalAFieldInitConsumes)
@@ -9123,7 +9123,7 @@ TEST_F(LambdaTest, ActorObjectLiteralConsumeInThenClauseAppliesAfterTry)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 // One outer variable has one consuming capture, however many consumes of it
@@ -9164,9 +9164,8 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitsCantConsumeOuterLocalTwice)
 
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 // A consumed trn goes to the new actor as a val, as it can to a named
@@ -10145,9 +10144,8 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantConsumeEarlierCaptureTwice)
 
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest,
@@ -10228,9 +10226,8 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantUseConsumedFieldPathTwice)
 
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
-    "consume must take 'this', a local, or a parameter",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 // A non-actor literal in an actor literal's field initialiser runs its own
@@ -10769,7 +10766,7 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureLocalConsumedInBranch)
   const char* errs[] = {
     "can't use a consumed local or field in an expression",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureLocalUndefinedInLoop)
@@ -11507,7 +11504,8 @@ TEST_F(LambdaTest, LambdaBodyNestedCaptureOfConsumedLocalRejected)
     "    }\n"
     "    s = C";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(LambdaTest, ObjectLiteralMethodNestedCaptureOfConsumedLocalRejected)
@@ -11523,7 +11521,8 @@ TEST_F(LambdaTest, ObjectLiteralMethodNestedCaptureOfConsumedLocalRejected)
     "    end\n"
     "    s = C";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedCaptureOfLocalConsumedLaterAllowed)
@@ -11539,7 +11538,7 @@ TEST_F(LambdaTest, LambdaBodyNestedCaptureOfLocalConsumedLaterAllowed)
     "    }\n"
     "    let t = consume s";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedLambdaBareCaptureUninitializedFieldRejected)
