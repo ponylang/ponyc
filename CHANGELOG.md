@@ -408,6 +408,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix File.position and File.size returning USize.max_value() on seek error ([PR #8127](https://github.com/ponylang/ponyc/pull/8127))
 - Fix `Directory.open_file` and `Directory.create_file` error and directory handling across platforms ([PR #8138](https://github.com/ponylang/ponyc/pull/8138))
 - Fix `File.open` blocking forever when a named pipe replaces the file ([PR #8157](https://github.com/ponylang/ponyc/pull/8157))
+- Fix `Directory.set_time_at` and `Directory.touchat` checking the wrong capability ([PR #8160](https://github.com/ponylang/ponyc/pull/8160))
 
 ### Added
 
