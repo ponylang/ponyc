@@ -552,15 +552,11 @@ bool cap_sendable(token_id cap);
 bool cap_mutable(token_id cap);
 
 /**
- * For a temporary capability (iso/trn), returns
- * the capability with no isolation constraints
- */
-token_id cap_unisolated(token_id cap);
-
-/**
  * The type with iso and trn changed to ref, as when a method is called on an
- * isolated receiver. `pos` is the call, and the recorded change keeps its
- * position.
+ * isolated receiver. An arrow that can be iso or trn becomes its target, with
+ * the least upper bound of every capability it can have after the change, so
+ * this->A iso becomes A tag. `pos` is the call, and the recorded change keeps
+ * its position.
  */
 ast_t* unisolated(ast_t* type, ast_t* pos, pass_opt_t* opt);
 

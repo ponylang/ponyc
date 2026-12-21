@@ -2865,10 +2865,10 @@ static ast_t* modified_cap_single(ast_t* type, cap_mutation* mutation,
 
 /**
  * Returns a type whose outermost capabilities `mutation` changed, recording
- * each change as unisolated. For an arrow without whole-type steps, both sides
- * change. An arrow with steps becomes its target, with the least upper bound
- * of its changed capabilities. It stays as it is when no capability changes,
- * or when its capabilities can't be listed.
+ * each change as unisolated. An arrow becomes its target, with the least upper
+ * bound of every capability it can have after the change, including those that
+ * `mutation` left alone. It stays as it is when no capability changes, or when
+ * its capabilities can't be listed.
  */
 static ast_t* modified_cap(ast_t* type, cap_mutation* mutation,
   ast_t* pos, pass_opt_t* opt)
@@ -2913,62 +2913,23 @@ static ast_t* modified_cap(ast_t* type, cap_mutation* mutation,
 
     case TK_ARROW:
     {
-      AST_GET_CHILDREN(type, left, right);
+      // The sides can't be changed on their own: box->iso and iso->box are
+      // both tag, but box->ref and ref->box are both box.
+      bool changed = false;
+      ast_t* r_type = viewpoint_arrow_join_target(type, true, mutation,
+        CAPENTRY_UNISOLATED, pos, &changed, opt);
 
-      // Whole-type steps don't apply to the sides alone: unisolating the left
-      // side of (iso->A)!, a tag, would give (ref->A)!, a ref. Change each
-      // capability the arrow can have, and give the target their least upper
-      // bound.
-      if(!arrow_mods_empty(type))
+      if(r_type == NULL)
+        return type;
+
+      if(!changed)
       {
-        bool changed = false;
-        ast_t* r_type = viewpoint_arrow_join_target(type, true, mutation,
-          CAPENTRY_UNISOLATED, pos, &changed, opt);
-
-        if(r_type == NULL)
-          return type;
-
-        if(!changed)
-        {
-          ast_free_unattached(r_type);
-          return type;
-        }
-
-        return r_type;
+        ast_free_unattached(r_type);
+        return type;
       }
 
-      ast_t* new_left = modified_cap(left, mutation, pos, opt);
-      ast_t* new_right = modified_cap(right, mutation, pos, opt);
-
-      if (new_left != left || new_right != right)
-        return ast_from_arrow(type, new_left, new_right);
-
-      return type;
+      return r_type;
     }
-
-    case TK_ISO:
-    case TK_TRN:
-    case TK_VAL:
-    case TK_REF:
-    case TK_BOX:
-    case TK_TAG:
-    {
-      token_id cap = id;
-      token_id eph = TK_NONE;
-
-      if (mutation(&cap, &eph))
-      {
-        pony_assert(eph == TK_NONE);
-        type = ast_dup(type);
-
-        ast_setid(type, cap);
-      }
-      return type;
-    }
-
-
-    case TK_THIS:
-    case TK_THISTYPE:
 
     case TK_LAMBDATYPE:
     case TK_BARELAMBDATYPE:
@@ -3007,12 +2968,6 @@ bool unisolated_mod(token_id* cap, token_id* eph)
     default:
       return false;
   }
-}
-
-token_id unisolated_cap(token_id cap, token_id eph)
-{
-  unisolated_mod(&cap, &eph);
-  return cap;
 }
 
 ast_t* unisolated(ast_t* type, ast_t* pos, pass_opt_t* opt)

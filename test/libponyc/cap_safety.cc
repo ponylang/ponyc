@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 #include <cstring>
+#include <string>
+#include <vector>
 #include <type/cap.h>
 #include <type/viewpoint.h>
 #include "util.h"
@@ -1008,6 +1010,388 @@ TEST_F(CapSafetyTest, AliasedTrnCannotAutoRecoverToRef)
 
   const char* errs[] = { "receiver type is not a subtype of target type", NULL };
   DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, AliasedIsoInIntersectionCannotAutoRecover)
+{
+  // The val member makes the argument safe, but the iso! member is a tag.
+  const char* src =
+    "class Box\n"
+    "  var x: U64 = 0\n"
+    "  fun ref set(x': U64) => x = x'\n"
+    "class Test\n"
+    "  fun f(b: Box val) =>\n"
+    "    let x: (Box iso! & Box val) = b\n"
+    "    x.set(1)\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, AliasedTrnInIntersectionCannotAutoRecover)
+{
+  // The val member makes the argument safe, but the trn! member is a box.
+  const char* src =
+    "class Box\n"
+    "  var x: U64 = 0\n"
+    "  fun ref set(x': U64) => x = x'\n"
+    "class Test\n"
+    "  fun f(b: Box val) =>\n"
+    "    let x: (Box trn! & Box val) = b\n"
+    "    x.set(1)\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, AliasedIsoTypeParamCannotAutoRecover)
+{
+  const char* src =
+    "class Box\n"
+    "  var x: U64 = 0\n"
+    "  fun ref zero() => x = 0\n"
+    "class Test[T: Box iso]\n"
+    "  fun f(t: T!) => t.zero()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, AliasedTrnTypeParamCannotAutoRecover)
+{
+  const char* src =
+    "class Box\n"
+    "  var x: U64 = 0\n"
+    "  fun ref zero() => x = 0\n"
+    "class Test[T: Box trn]\n"
+    "  fun f(t: T!) => t.zero()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, IsoFieldInBoxMethodCannotAutoRecover)
+{
+  // The field is this->Box iso, which is a tag when this is box.
+  const char* src =
+    "class Box\n"
+    "  fun box peek() => None\n"
+    "class Test\n"
+    "  var b: Box iso = recover iso Box end\n"
+    "  fun box f() => b.peek()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, IsoFieldInBoxMethodCannotAutoRecoverInChain)
+{
+  // A chain drops the method's result, so using the chain's value doesn't
+  // prevent auto-recovery.
+  const char* src =
+    "class Box\n"
+    "  fun box peek() => None\n"
+    "class Test\n"
+    "  var b: Box iso = recover iso Box end\n"
+    "  fun box f() =>\n"
+    "    let t: Box tag = b.>peek()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, IsoUnionFieldInBoxMethodCannotAutoRecover)
+{
+  const char* src =
+    "class Box\n"
+    "  fun box peek() => None\n"
+    "class Other\n"
+    "  fun box peek() => None\n"
+    "class Test\n"
+    "  var b: (Box iso | Other iso) = recover iso Box end\n"
+    "  fun box f() => b.peek()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, IsoCaptureInLambdaCannotAutoRecover)
+{
+  // A lambda's apply is a box method by default.
+  const char* src =
+    "class Box\n"
+    "  fun box peek() => None\n"
+    "class Test\n"
+    "  fun f() =>\n"
+    "    let b: Box iso = recover iso Box end\n"
+    "    let l = {()(b = consume b) => b.peek() }\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, IsoCaptureInRefLambdaAutoRecovers)
+{
+  const char* src =
+    "class Box\n"
+    "  fun box peek() => None\n"
+    "class Test\n"
+    "  fun f() =>\n"
+    "    let b: Box iso = recover iso Box end\n"
+    "    let l = {ref()(b = consume b) => b.peek() }\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, NestedViewpointCannotAutoRecover)
+{
+  const char* src =
+    "class Box\n"
+    "  fun box peek() => None\n"
+    "class Test[A: Any #read]\n"
+    "  fun box f(b: this->(A->Box iso)) => b.peek()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, AliasedOriginViewpointCannotAutoRecover)
+{
+  // trn! is box, and box->iso is tag.
+  const char* src =
+    "class Box\n"
+    "  fun box peek() => None\n"
+    "class Test[A: Any trn, B: Box iso]\n"
+    "  fun f(b: A!->B) => b.peek()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, RefThroughAliasedIsoViewpointCannotAutoRecover)
+{
+  // iso! is tag, which has no viewpoint.
+  const char* src =
+    "class Box\n"
+    "  var x: U64 = 0\n"
+    "  fun ref zero() => x = 0\n"
+    "class Test[A: Any iso]\n"
+    "  fun f(b: A!->Box ref) => b.zero()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, RefThroughAliasedTrnViewpointCannotAutoRecover)
+{
+  // trn! is box, and box->ref is box.
+  const char* src =
+    "class Box\n"
+    "  var x: U64 = 0\n"
+    "  fun ref zero() => x = 0\n"
+    "class Test[A: Any trn]\n"
+    "  fun f(b: A!->Box ref) => b.zero()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(CapSafetyTest, ViewpointTypeAliasReceiverErrorShowsAlias)
+{
+  const char* src =
+    "class Box\n"
+    "  fun box peek() => None\n"
+    "type V[A: Any #read] is A->Box iso\n"
+    "class Test\n"
+    "  fun f[A: Any #read](b: V[A]) => b.peek()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: V[A #read] (which becomes 'Box tag' in this context)",
+    "target type: Box box",
+    "Box tag is not a subtype of Box box",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, IsolatedViewpointsAutoRecoverToRef)
+{
+  // Each viewpoint adapts to iso or trn, so the receiver is recovered.
+  const char* src =
+    "class Box\n"
+    "  var x: U64 = 0\n"
+    "  fun box peek() => None\n"
+    "  fun ref zero() => x = 0\n"
+    "  fun ref set(x': U64) => x = x'\n"
+    "class Test[A: Any trn, I: Box iso, T: Box trn, R: Box ref]\n"
+    "  fun f(a: iso->R, b: A->I, c: trn->T, d: trn->R) =>\n"
+    "    a.zero()\n"
+    "    b.set(1)\n"
+    "    c.>zero().>peek()\n"
+    "    d.zero()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, IsoFieldInTrnAndRefMethodsAutoRecovers)
+{
+  // trn->iso and ref->iso are iso.
+  const char* src =
+    "class Box\n"
+    "  var x: U64 = 0\n"
+    "  fun box peek() => None\n"
+    "  fun ref zero() => x = 0\n"
+    "class Test\n"
+    "  var b: Box iso = recover iso Box end\n"
+    "  fun trn f() =>\n"
+    "    b.peek()\n"
+    "    b.zero()\n"
+    "  fun ref g() =>\n"
+    "    b.peek()\n"
+    "    b.zero()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(CapSafetyTest, RefMethodOnIsoFieldInBoxMethodExplainsViewpoint)
+{
+  const char* src =
+    "class Box\n"
+    "  var x: U64 = 0\n"
+    "  fun ref zero() => x = 0\n"
+    "class Test\n"
+    "  var b: Box iso = recover iso Box end\n"
+    "  fun box f() => b.zero()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: this->Box iso (which becomes 'Box tag' in this context)",
+    "target type: Box ref",
+    "Box tag is not a subtype of Box ref",
+    "you are trying to change state in a box function",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, RefMethodOnTrnFieldInBoxMethodExplainsViewpoint)
+{
+  const char* src =
+    "class Box\n"
+    "  var x: U64 = 0\n"
+    "  fun ref zero() => x = 0\n"
+    "class Test\n"
+    "  var b: Box trn = recover trn Box end\n"
+    "  fun box f() => b.zero()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: this->Box trn (which becomes 'Box box' in this context)",
+    "target type: Box ref",
+    "Box box is not a subtype of Box ref",
+    "you are trying to change state in a box function",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+// Calls a box method and a ref method through each origin and member capability.
+// `table` copies the table in design/PONY_LANGUAGE_DESIGN.md, "Viewpoint
+// adaptation maps a member's capability through the origin's capability". Pony
+// has no syntax for the iso^ and trn^ origins, so they aren't here.
+TEST_F(CapSafetyTest, ViewpointReceiversFollowAdaptationTable)
+{
+  enum { ISO, TRN, REF, VAL, BOX, TAG, CAP_COUNT };
+
+  // table[origin][member], in the order of the enum. A tag origin is invalid.
+  const int table[][CAP_COUNT] = {
+    {ISO, ISO, ISO, VAL, TAG, TAG},
+    {ISO, TRN, TRN, VAL, BOX, TAG},
+    {ISO, TRN, REF, VAL, BOX, TAG},
+    {VAL, VAL, VAL, VAL, VAL, TAG},
+    {TAG, BOX, BOX, VAL, BOX, TAG}
+  };
+
+  // `a` is the constraint of the type parameter A.
+  struct { const char* name; const char* a; std::vector<int> caps; }
+    origins[] =
+  {
+    {"iso", "Any", {ISO}}, {"trn", "Any", {TRN}}, {"ref", "Any", {REF}},
+    {"val", "Any", {VAL}}, {"box", "Any", {BOX}},
+    {"this", "Any", {REF, VAL, BOX}},
+    {"A", "Any iso", {ISO}}, {"A", "Any trn", {TRN}}, {"A", "Any ref", {REF}},
+    {"A", "Any val", {VAL}}, {"A", "Any box", {BOX}},
+    {"A", "Any #read", {REF, VAL, BOX}}
+  };
+
+  struct { const char* name; std::vector<int> caps; } members[] = {
+    {"iso", {ISO}}, {"trn", {TRN}}, {"ref", {REF}}, {"val", {VAL}},
+    {"box", {BOX}}, {"tag", {TAG}}, {"#read", {REF, VAL, BOX}},
+    {"#share", {VAL, TAG}}, {"#send", {ISO, VAL, TAG}},
+    {"#alias", {REF, VAL, BOX, TAG}},
+    {"#any", {ISO, TRN, REF, VAL, BOX, TAG}}
+  };
+
+  std::string prelude =
+    "class Box\n"
+    "  fun box peek() => None\n"
+    "  fun ref zero() => None\n";
+  std::string valid = prelude;
+  std::string invalid = prelude;
+  std::vector<std::string> rejected;
+  int id = 0;
+
+  for(auto& origin : origins)
+  {
+    for(auto& member : members)
+    {
+      bool box_ok = true;
+      bool ref_ok = true;
+
+      for(int o : origin.caps)
+      {
+        for(int m : member.caps)
+        {
+          int cap = table[o][m];
+          box_ok = box_ok && (cap != TAG);
+          ref_ok = ref_ok && ((cap == ISO) || (cap == TRN) || (cap == REF));
+        }
+      }
+
+      for(bool is_box : {true, false})
+      {
+        bool ok = is_box ? box_ok : ref_ok;
+        std::string test = std::string("[A: ") + origin.a + ", B: Box " +
+          member.name + "] fun box f(b: " + origin.name + "->B) => b." +
+          (is_box ? "peek" : "zero") + "()";
+        (ok ? valid : invalid) += "class C" + std::to_string(id++) + test + "\n";
+
+        if(!ok)
+          rejected.push_back(test);
+      }
+    }
+  }
+
+  TEST_COMPILE(valid.c_str());
+  TEST_ERROR(invalid.c_str());
+
+  // Each call is on its own line, after the three lines of the prelude.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  size_t line = 4;
+
+  for(auto& test : rejected)
+  {
+    ASSERT_NE((void*)NULL, e) << test;
+    ASSERT_EQ(line++, e->line) << test;
+    ASSERT_STREQ("receiver type is not a subtype of target type", e->msg);
+    e = e->next;
+  }
+
+  ASSERT_EQ((void*)NULL, e);
 }
 
 TEST_F(CapSafetyTest, InfixIsoFieldReceiverIsAliased)

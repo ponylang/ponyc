@@ -1009,22 +1009,30 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
     ast_error_frame(&frame, ast,
       "receiver type is not a subtype of target type");
 
+    // Show the receiver's own type. Auto-recovery can replace this->A iso with
+    // A tag, which doesn't say where the tag comes from.
+    ast_t* arrow = (ast_id(r_type) == TK_TYPEALIASREF) ?
+      typealias_unfold(r_type) : r_type;
+
     // An arrow type's upper bound shows what it becomes in this context.
     // An arrow whose left side can be tag has no upper bound.
-    ast_t* upper = (ast_id(a_type) == TK_ARROW) ?
-      viewpoint_upper(a_type, opt) : NULL;
+    ast_t* upper = ((arrow != NULL) && (ast_id(arrow) == TK_ARROW)) ?
+      viewpoint_upper(arrow, opt) : NULL;
 
     if(upper != NULL)
     {
       ast_error_frame(&frame, ast_child(lhs),
         "receiver type: %s (which becomes '%s' in this context)",
-        ast_print_type(a_type, opt->strtab),
+        ast_print_type(r_type, opt->strtab),
         ast_print_type(upper, opt->strtab));
       ast_free_unattached(upper);
     } else {
       ast_error_frame(&frame, ast_child(lhs),
-        "receiver type: %s", ast_print_type(a_type, opt->strtab));
+        "receiver type: %s", ast_print_type(r_type, opt->strtab));
     }
+
+    if(arrow != r_type)
+      ast_free_unattached(arrow);
 
     ast_error_frame(&frame, cap,
       "target type: %s", ast_print_type(t_type, opt->strtab));
@@ -1072,10 +1080,10 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
         "were all sendable");
     }
 
-    // The box-function hint below is for a `this->` receiver; an arrow with
-    // whole-type steps is a value's own type.
+    // An arrow with whole-type steps is a value's own type, so the box-function
+    // hint below doesn't apply to it.
     ast_t* fn = ast_nearest(lhs, TK_FUN);
-    if (fn != NULL && ast_id(a_type) == TK_ARROW && arrow_mods_empty(a_type))
+    if (fn != NULL && ast_id(r_type) == TK_ARROW && arrow_mods_empty(r_type))
     {
       ast_t* iso = ast_child(fn);
       pony_assert(iso != NULL);
