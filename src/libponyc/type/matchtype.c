@@ -2690,6 +2690,11 @@ cleanup:
   return result;
 }
 
+static bool eqtype_type(ast_t* a, ast_t* b, void* env)
+{
+  return is_eqtype(a, b, NULL, (pass_opt_t*)env);
+}
+
 // Could two type-argument positions reify to equal types for some
 // substitution of the type parameters they contain?
 //
@@ -2840,7 +2845,7 @@ static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
   if(ast_id(a) == TK_ARROW || ast_id(b) == TK_ARROW)
   {
     if((ast_id(a) == TK_ARROW) && (ast_id(b) == TK_ARROW) &&
-      viewpoint_arrow_same_marks(a, b))
+      viewpoint_arrow_same_marks(a, b, eqtype_type, opt))
     {
       ast_t* a_left = ast_child(a);
       ast_t* b_left = ast_child(b);

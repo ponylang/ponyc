@@ -241,6 +241,18 @@ typedef struct alias_pair_t
 static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
   signature_comparison_t comparison);
 
+typedef struct compare_env_t
+{
+  alias_pair_t* pairs;
+  signature_comparison_t comparison;
+} compare_env_t;
+
+static bool compare_type(ast_t* a, ast_t* b, void* env)
+{
+  compare_env_t* e = (compare_env_t*)env;
+  return compare_nodes(e->pairs, a, b, e->comparison);
+}
+
 // Whether every child of `a` matches a distinct child of `b`, in any order.
 // Taking the first unused matching child is correct only because the
 // comparison is an equivalence relation.
@@ -519,9 +531,13 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
       break;
 
     case TK_ARROW:
-      if(!viewpoint_arrow_same_marks(sig_a, sig_b))
+    {
+      compare_env_t env = {pairs, comparison};
+
+      if(!viewpoint_arrow_same_marks(sig_a, sig_b, compare_type, &env))
         return false;
       break;
+    }
 
     default:
       break;

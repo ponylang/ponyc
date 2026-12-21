@@ -207,10 +207,14 @@ static void sanitise(ast_t** astp, pass_opt_t* opt)
   ast_t* type = *astp;
   pony_assert(type != NULL);
 
-  // A recorded capability change, or an arrow's record of whole-type `!` and
-  // `^` steps, is not source and no pass processes it. An arrow keeps its
-  // record: the steps are part of what the type means.
-  if((ast_id(type) == TK_CAPENTRY) || (ast_id(type) == TK_VIEWMODS))
+  token_id id = ast_id(type);
+
+  // A recorded capability change, an arrow's record of whole-type `!` and `^`
+  // steps, and an arrow's view context are not source and no pass processes
+  // them. An arrow keeps its record and its view context: both are part of
+  // what the type means. A type parameter reference in a view context keeps
+  // its capability, because no pass would set it again.
+  if((id == TK_CAPENTRY) || (id == TK_VIEWMODS) || (id == TK_VIEWCTX))
     return;
 
   // A type the compiler builds can hold forms source can't, such as a
@@ -218,7 +222,7 @@ static void sanitise(ast_t** astp, pass_opt_t* opt)
   // reference.
   ast_pass_record(type, PASS_SYNTAX);
 
-  if(ast_id(type) == TK_TYPEPARAMREF)
+  if(id == TK_TYPEPARAMREF)
   {
     // Later passes re-derive start capability and ephemerality from the
     // constraint; keep recorded changes and starting ephemerality, but drop a

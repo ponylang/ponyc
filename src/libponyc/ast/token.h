@@ -273,6 +273,10 @@ typedef enum token_id
   TK_ARGORDER,
   TK_ARGINDEX,
   TK_VIEWMODS,
+  TK_VIEWCTX,
+  TK_VIEWSEG,
+  TK_VIEWSIBS,
+  TK_VIEWFORCED,
 
   // Pseudo tokens that never actually exist
   TK_NEWLINE,  // Used by parser macros

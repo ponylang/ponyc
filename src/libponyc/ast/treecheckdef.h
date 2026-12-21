@@ -529,10 +529,23 @@ RULE(type_tuple, ONE_OR_MORE(type), TK_TUPLETYPE);
 RULE(type_arrow,
   CHILD(type)
   CHILD(type)
-  OPTIONAL(view_mods),
+  OPTIONAL(view_mods)
+  OPTIONAL(view_ctx),
   TK_ARROW);
 
 RULE(view_mods, ONE_OR_MORE(cap_entry), TK_VIEWMODS);
+
+// A view context (ast_arrow_view_ctx in ast.h). Child 0 is the leaf, or TK_NONE
+// when the leaf is the arrow's right side.
+RULE(view_ctx, CHILD(type, none) ZERO_OR_MORE(view_seg), TK_VIEWCTX);
+
+// Child 0 is the gate, or TK_NONE when no inner arrow lies between the
+// segment's tuple levels and the leaf.
+RULE(view_seg, CHILD(type, none) CHILD(view_sibs, view_forced), TK_VIEWSEG);
+
+RULE(view_sibs, ONE_OR_MORE(type), TK_VIEWSIBS);
+
+RULE(view_forced, LEAF, TK_VIEWFORCED);
 
 RULE(fun_type,
   CHILD(cap, at)

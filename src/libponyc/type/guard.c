@@ -322,6 +322,25 @@ void guard_bounds_free(guard_bounds_t* bounds)
   POOL_FREE(guard_bounds_t, bounds);
 }
 
+typedef struct closed_env_t
+{
+  const alias_visit_t* visit;
+  pass_opt_t* opt;
+  bool closed;
+} closed_env_t;
+
+static bool is_type_closed_rec(ast_t* type, const alias_visit_t* visit,
+  pass_opt_t* opt);
+
+static void closed_ctx_type(ast_t** typep, bool is_leaf, void* env)
+{
+  (void)is_leaf;
+  closed_env_t* e = (closed_env_t*)env;
+
+  if(e->closed && !is_type_closed_rec(*typep, e->visit, e->opt))
+    e->closed = false;
+}
+
 // Type-closed predicate (see "Pony evaluates `iftype` clauses using four-valued
 // evaluation and constructive refutation" in design/PONY_LANGUAGE_DESIGN.md).
 static bool is_type_closed_rec(ast_t* type, const alias_visit_t* visit,
@@ -417,8 +436,14 @@ static bool is_type_closed_rec(ast_t* type, const alias_visit_t* visit,
           ast_free_unattached(simplified);
       }
 
-      return is_type_closed_rec(left, visit, opt) &&
-        is_type_closed_rec(right, visit, opt);
+      if(!is_type_closed_rec(left, visit, opt) ||
+        !is_type_closed_rec(right, visit, opt))
+        return false;
+
+      // The view context's types are part of the arrow's type.
+      closed_env_t env = {visit, opt, true};
+      viewpoint_ctx_each_type(type, closed_ctx_type, &env);
+      return env.closed;
     }
 
     case TK_UNIONTYPE:
@@ -3440,6 +3465,19 @@ static guard_rel_t guard_typeparamrefs_agree(ast_t* a, ast_t* b,
     GUARD_REL_INDETERMINATE : GUARD_REL_YES;
 }
 
+static bool guard_same_tree(ast_t* a, ast_t* b, const guard_agree_t* with);
+
+typedef struct same_tree_env_t
+{
+  const guard_agree_t* with;
+} same_tree_env_t;
+
+static bool same_tree_type(ast_t* a, ast_t* b, void* env)
+{
+  same_tree_env_t* e = (same_tree_env_t*)env;
+  return guard_same_tree(a, b, e->with);
+}
+
 // Whether two types are written the same, node for node. Type parameters are
 // compared by guard_typeparamrefs_agree, or if `with` is NULL, by definition.
 static bool guard_same_tree(ast_t* a, ast_t* b, const guard_agree_t* with)
@@ -3465,9 +3503,13 @@ static bool guard_same_tree(ast_t* a, ast_t* b, const guard_agree_t* with)
       break;
 
     case TK_ARROW:
-      if(!viewpoint_arrow_same_marks(a, b))
+    {
+      same_tree_env_t env = {with};
+
+      if(!viewpoint_arrow_same_marks(a, b, same_tree_type, &env))
         return false;
       break;
+    }
 
     default: {}
   }
@@ -3969,6 +4011,25 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
   return res;
 }
 
+static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
+  const guard_agree_t* with, pass_opt_t* opt);
+
+typedef struct agree_env_t
+{
+  const guard_agree_t* with;
+  pass_opt_t* opt;
+  guard_rel_t total;
+} agree_env_t;
+
+// The three-valued result goes in `total`; false stops the comparison at a NO.
+static bool agree_type(ast_t* a, ast_t* b, void* env)
+{
+  agree_env_t* e = (agree_env_t*)env;
+  guard_rel_t r = guard_types_agree_rec(a, b, e->with, e->opt);
+  e->total = guard_rel_and(e->total, r);
+  return r != GUARD_REL_NO;
+}
+
 // Whether two guard types are the same under normalized structural type
 // agreement (see "Conflicting inherited method definitions require a local
 // declaration" in design/PONY_LANGUAGE_DESIGN.md).
@@ -4023,13 +4084,15 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
 
     case TK_ARROW:
     {
-      if(!viewpoint_arrow_same_marks(a, b))
+      agree_env_t env = {with, opt, GUARD_REL_YES};
+
+      if(!viewpoint_arrow_same_marks(a, b, agree_type, &env))
         return GUARD_REL_NO;
 
-      // guard_children_agree would also walk the record, which the marks
-      // compare above.
-      guard_rel_t res = guard_types_agree_rec(ast_child(a), ast_child(b),
-        with, opt);
+      // guard_children_agree would also walk the record and the view context,
+      // which the marks compare above.
+      guard_rel_t res = guard_rel_and(env.total,
+        guard_types_agree_rec(ast_child(a), ast_child(b), with, opt));
 
       if(res == GUARD_REL_NO)
         return res;

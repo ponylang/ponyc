@@ -2536,6 +2536,20 @@ typedef struct write_ctx_t
 
 static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top);
 
+typedef struct write_env_t
+{
+  write_ctx_t* ctx;
+  bool top;
+} write_env_t;
+
+// The leaf of a view context is at the top level of a value's type when the
+// arrow's right side is. The gates and siblings never are.
+static void write_ctx_type(ast_t** typep, bool is_leaf, void* env)
+{
+  write_env_t* e = (write_env_t*)env;
+  write_outside(typep, e->ctx, is_leaf && e->top);
+}
+
 static void write_children(ast_t* ast, write_ctx_t* ctx, bool top)
 {
   for(ast_t* child = ast_child(ast); child != NULL;
@@ -2610,6 +2624,9 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       ast_t* right = ast_sibling(left);
       write_outside(&left, ctx, false);
       write_outside(&right, ctx, top);
+
+      write_env_t env = {ctx, top};
+      viewpoint_ctx_each_type(ast, write_ctx_type, &env);
 
       // The result is marked synthesized when its right side is.
       bool synthesized = ast_checkflag(right, AST_FLAG_SYNTHESIZED);
@@ -2889,6 +2906,22 @@ static void typeparamref_current(ast_t* typeparamref, ast_t* scope,
 }
 
 static void typeparam_current_inner(ast_t* type, ast_t* scope,
+  strtable_t* strtab);
+
+typedef struct current_env_t
+{
+  ast_t* scope;
+  strtable_t* strtab;
+} current_env_t;
+
+static void current_ctx_type(ast_t** typep, bool is_leaf, void* env)
+{
+  (void)is_leaf;
+  current_env_t* e = (current_env_t*)env;
+  typeparam_current_inner(*typep, e->scope, e->strtab);
+}
+
+static void typeparam_current_inner(ast_t* type, ast_t* scope,
   strtable_t* strtab)
 {
   switch(ast_id(type))
@@ -2944,6 +2977,8 @@ static void typeparam_current_inner(ast_t* type, ast_t* scope,
       typeparam_current_inner(left, scope, strtab);
       typeparam_current_inner(right, scope, strtab);
 
+      current_env_t env = {scope, strtab};
+      viewpoint_ctx_each_type(type, current_ctx_type, &env);
       break;
     }
 

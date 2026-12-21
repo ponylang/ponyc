@@ -519,7 +519,37 @@ ast_t* ast_from_arrow(ast_t* orig, ast_t* left, ast_t* right)
     ast_arrow_mark_provenance(arrow);
   }
 
+  ast_t* view_ctx = ast_arrow_view_ctx(orig);
+
+  if(view_ctx != NULL)
+    ast_arrow_set_view_ctx(arrow, ast_dup(view_ctx));
+
   return arrow;
+}
+
+ast_t* ast_arrow_view_ctx(ast_t* arrow)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+
+  for(ast_t* child = ast_childidx(arrow, 2); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(ast_id(child) == TK_VIEWCTX)
+      return child;
+  }
+
+  return NULL;
+}
+
+void ast_arrow_set_view_ctx(ast_t* arrow, ast_t* view_ctx)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+  pony_assert(ast_arrow_view_ctx(arrow) == NULL);
+  pony_assert(ast_id(view_ctx) == TK_VIEWCTX);
+  pony_assert(ast_parent(view_ctx) == NULL);
+
+  ast_pass_record(view_ctx, pass_prev(PASS_ALL));
+  ast_append(arrow, view_ctx);
 }
 
 void ast_arrow_mark_provenance(ast_t* arrow)
@@ -1029,10 +1059,12 @@ void ast_resetpass(ast_t* ast, uint32_t flag)
   if(ast_checkflag(ast, AST_FLAG_PRESERVE))
     return;
 
-  // Recorded capability changes and argument-order metadata are not source and
-  // no pass processes them.
-  if((ast_id(ast) == TK_CAPENTRY) || (ast_id(ast) == TK_VIEWMODS) ||
-    (ast_id(ast) == TK_ARGORDER) || (ast_id(ast) == TK_ARGINDEX))
+  token_id id = ast_id(ast);
+
+  // Recorded capability changes, view contexts and argument-order metadata are
+  // not source and no pass processes them.
+  if((id == TK_CAPENTRY) || (id == TK_VIEWMODS) || (id == TK_VIEWCTX) ||
+    (id == TK_ARGORDER) || (id == TK_ARGINDEX))
     return;
 
   ast_clearflag(ast, AST_FLAG_PASS_MASK);

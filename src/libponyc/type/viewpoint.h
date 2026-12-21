@@ -15,17 +15,52 @@ PONY_EXTERN_C_BEGIN
 ast_t* viewpoint_type(ast_t* l_type, ast_t* r_type, pass_opt_t* opt);
 
 /**
- * Whether two arrows adapt their sides the same way: the same stored
- * downgrade and the same whole-type `!` and `^` steps. Include this in any
- * structural comparison of arrows.
+ * A function that viewpoint_ctx_each_type calls on each type in a view
+ * context. `typep` points at a copy of the pointer to the type, not at the
+ * context's own pointer. To replace the type, call `ast_replace(typep, ...)`.
+ * When the visitor returns, `*typep` must point at the type that is now at that
+ * place in the context. Assigning to `*typep` alone doesn't change the
+ * context. `is_leaf` is true for the leaf.
  */
-bool viewpoint_arrow_same_marks(ast_t* a, ast_t* b);
+typedef void (*viewpoint_ctx_visit_t)(ast_t** typep, bool is_leaf, void* env);
 
 /**
- * Pass what viewpoint_arrow_same_marks compares to `append`, for hashes and
- * cache keys.
+ * Call `visit` on each type that the view context of `arrow` holds (see
+ * ast_arrow_view_ctx): the leaf, then each segment's gate and each of its
+ * siblings, innermost segment first. An absent leaf or gate gives no call. A
+ * TK_VIEWFORCED segment gives a call for its gate only. Does nothing when
+ * `arrow` has no context.
  */
-void viewpoint_arrow_marks_fingerprint(ast_t* arrow, void (*append)(uint32_t));
+void viewpoint_ctx_each_type(ast_t* arrow, viewpoint_ctx_visit_t visit,
+  void* env);
+
+/**
+ * A function that compares two types from the view contexts of two arrows,
+ * in the caller's sense of the same type.
+ */
+typedef bool (*viewpoint_same_type_t)(ast_t* a, ast_t* b, void* env);
+
+/**
+ * Whether two arrows adapt their sides the same way: the same stored
+ * downgrade, the same whole-type `!` and `^` steps, and the same view
+ * context. Two contexts are the same when neither arrow has one, or when they
+ * have the same leaf and the same segments in the same order: the same gate,
+ * and siblings that are both TK_VIEWFORCED or the same types in the same
+ * order. An absent leaf or gate is the same only as an absent one. `same`
+ * compares two types that are both present. Include this in any structural
+ * comparison of arrows.
+ */
+bool viewpoint_arrow_same_marks(ast_t* a, ast_t* b, viewpoint_same_type_t same,
+  void* env);
+
+/**
+ * Pass what viewpoint_arrow_same_marks compares to `append` and `visit_type`,
+ * for hashes and cache keys. Each type in the view context goes to
+ * `visit_type`, which must write a self-delimiting fingerprint sequence for
+ * it. `visit_type` is never given an absent leaf or gate.
+ */
+void viewpoint_arrow_marks_fingerprint(ast_t* arrow, void (*append)(uint32_t),
+  void (*visit_type)(ast_t*));
 
 /**
  * How an arrow's left side adapts its right side where the left side is
@@ -172,8 +207,9 @@ typedef enum viewpoint_rebuild_t
  * an ephemeral `iso^` or `trn^` left viewpoint adapts as `val` instead of
  * `iso^` or `trn^`, and any resulting `TK_ARROW` whose left viewpoint can
  * instantiate to `iso^` or `trn^` has the downgrade
- * VIEWPOINT_DOWNGRADE_ALWAYS. Use viewpoint_type for an arrow that replaces
- * no other.
+ * VIEWPOINT_DOWNGRADE_ALWAYS. When the result is one arrow without a view
+ * context, it gets a copy of the view context of `orig`. Use viewpoint_type
+ * for an arrow that replaces no other.
  */
 ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
   viewpoint_rebuild_t mode, pass_opt_t* opt);

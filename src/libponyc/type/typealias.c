@@ -257,6 +257,17 @@ DEFINE_HASHMAP(unfold_defs, unfold_defs_t, unfold_def_t, unfold_def_hash,
 static __pony_thread_local unfold_defs_t unfolding;
 static __pony_thread_local size_t unfold_depth;
 
+typedef struct same_tree_env_t
+{
+  const type_tree_hook_t* hook;
+} same_tree_env_t;
+
+static bool same_tree_type(ast_t* a, ast_t* b, void* env)
+{
+  same_tree_env_t* e = (same_tree_env_t*)env;
+  return type_same_tree_hooked(a, b, e->hook);
+}
+
 bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook)
 {
   if(ast_id(a) != ast_id(b))
@@ -287,9 +298,13 @@ bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook)
       break;
 
     case TK_ARROW:
-      if(!viewpoint_arrow_same_marks(a, b))
+    {
+      same_tree_env_t env = {hook};
+
+      if(!viewpoint_arrow_same_marks(a, b, same_tree_type, &env))
         return false;
       break;
+    }
 
     case TK_CAPENTRY:
       // A recorded capability change keeps its value in the node itself.

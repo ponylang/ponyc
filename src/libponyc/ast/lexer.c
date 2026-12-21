@@ -333,6 +333,10 @@ static const lextoken_t abstract[] =
   { "argorder", TK_ARGORDER },
   { "argindex", TK_ARGINDEX },
   { "viewmods", TK_VIEWMODS },
+  { "viewctx", TK_VIEWCTX },
+  { "viewseg", TK_VIEWSEG },
+  { "viewsibs", TK_VIEWSIBS },
+  { "viewforced", TK_VIEWFORCED },
 
   { "\\n", TK_NEWLINE },
   {NULL, (token_id)0}

@@ -108,12 +108,36 @@ ast_t* ast_from(ast_t* ast, token_id id);
 /**
  * Create a new TK_ARROW node at the position of `orig` with children `left`
  * and `right`. If `orig` has AST_FLAG_ARROW_EPH_VAL, the new arrow gets it,
- * and ast_arrow_mark_provenance marks the new arrow. Parented `left` and
- * `right` nodes are duplicated; unattached nodes are attached directly.
- * `orig` must have no whole-type `!` or `^` steps: rebuild such an arrow with
+ * and ast_arrow_mark_provenance marks the new arrow. If `orig` has a view
+ * context, the new arrow gets a copy. Parented `left` and `right` nodes are
+ * duplicated; unattached nodes are attached directly. `orig` must have no
+ * whole-type `!` or `^` steps: rebuild such an arrow with
  * viewpoint_rebuild_arrow.
  */
 ast_t* ast_from_arrow(ast_t* orig, ast_t* left, ast_t* right);
+
+/**
+ * The TK_VIEWCTX child of an arrow, or NULL. An arrow's view context records
+ * the tuple elements around the arrow's leaf. Whether an `iso^` or `trn^` left
+ * side adapts the leaf as `val` depends on these elements. The context holds
+ * the leaf, or TK_NONE when the leaf is the arrow's right side. Then it holds
+ * TK_VIEWSEGs, innermost first, each for a run of tuple levels between inner
+ * arrows on the path from the right side down to the leaf. A segment holds its
+ * gate: the outermost inner arrow between that segment's tuple levels and the
+ * leaf, or TK_NONE when no inner arrow lies between them. After the gate comes
+ * either a TK_VIEWSIBS or a TK_VIEWFORCED. A TK_VIEWSIBS lists the sibling
+ * elements of the segment's tuple levels that can be non-sendable, in source
+ * order. A TK_VIEWFORCED means that one of them is non-sendable at every
+ * instantiation.
+ */
+ast_t* ast_arrow_view_ctx(ast_t* arrow);
+
+/**
+ * Attach `view_ctx`, an unattached TK_VIEWCTX, as the last child of `arrow`,
+ * which must not have a view context yet. No pass visits it: it is recorded
+ * as past every pass, as an arrow's TK_VIEWMODS is.
+ */
+void ast_arrow_set_view_ctx(ast_t* arrow, ast_t* view_ctx);
 
 /**
  * If `arrow` has AST_FLAG_ARROW_EPH_VAL and its left side is a TK_ARROW, set
