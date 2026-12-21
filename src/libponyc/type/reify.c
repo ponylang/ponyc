@@ -159,7 +159,7 @@ ast_t* reify_typeparamref_typearg(ast_t* ref, ast_t* typearg, pass_opt_t* opt)
 
   if(!cap_series_empty(ref))
   {
-    converted = typeparam_apply_series(typearg, ref);
+    converted = typeparam_apply_series(typearg, ref, opt);
     typearg = converted;
   }
 
@@ -658,6 +658,7 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
     ast_t* left = child;
     ast_t* right = ast_sibling(left);
     reify_ast_impl(&left, typeparams, typeargs, false, opt);
+    ast_arrow_mark_provenance(*astp);
     reify_ast_impl(&right, typeparams, typeargs, true, opt);
   } else {
     bool child_defer = defer_arrow && viewpoint_defers_arrow_container(ast);

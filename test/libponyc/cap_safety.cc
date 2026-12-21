@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <cstring>
 #include <type/cap.h>
 #include <type/viewpoint.h>
 #include "util.h"
@@ -6561,8 +6562,10 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowAliasTypeParamRejected)
     "      error\n"
     "    end\n";
 
-  const char* errs[] = {"function body isn't the result type", NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  // Only the body's type adapts as val->, so the note names the subtype.
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "the subtype adapts ephemeral iso^/trn^ viewpoints as val->"));
 }
 
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowAliasTypeParamValid)
@@ -8313,30 +8316,32 @@ TEST_F(CapSafetyTest, EphemeralLeftNestedArrowAnyFallback)
   type_set_eph(ast_childidx(h_trn_eph, 1), TK_EPHEMERAL);
 
   bool is_concrete = true;
-  ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(h_trn_eph, &is_concrete));
+  ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(h_trn_eph, &is_concrete,
+    &opt));
   ASSERT_FALSE(is_concrete);
 
   // With AST_FLAG_ARROW_EPH_VAL on h_trn_eph, T=ref still yields Inner trn^.
   ast_setflag(h_trn_eph, AST_FLAG_ARROW_EPH_VAL);
   is_concrete = true;
-  ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(h_trn_eph, &is_concrete));
+  ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(h_trn_eph, &is_concrete,
+    &opt));
   ASSERT_FALSE(is_concrete);
   ast_free_unattached(h_trn_eph);
 
   ast_t* h_box = type_of("h_box");
   ASSERT_EQ(TK_ARROW, ast_id(h_box));
   is_concrete = true;
-  ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(h_box, &is_concrete));
+  ASSERT_TRUE(viewpoint_left_is_ephemeral_isolated(h_box, &is_concrete, &opt));
   ASSERT_FALSE(is_concrete);
 
   ast_t* h_box_flagged = ast_dup(h_box);
   ast_setflag(h_box_flagged, AST_FLAG_ARROW_EPH_VAL);
-  ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(h_box_flagged, NULL));
+  ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(h_box_flagged, NULL, &opt));
   ast_free_unattached(h_box_flagged);
 
   ast_t* h_non_eph = type_of("h_non_eph");
   ASSERT_EQ(TK_ARROW, ast_id(h_non_eph));
-  ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(h_non_eph, NULL));
+  ASSERT_FALSE(viewpoint_left_is_ephemeral_isolated(h_non_eph, NULL, &opt));
 }
 
 TEST_F(CapSafetyTest, EphemeralTupleParamTrnAnyAndSendPreservedValid)
@@ -8529,4 +8534,135 @@ TEST_F(CapSafetyTest, EphemeralDeferredArrowAliasConstraintRejected)
 
   const char* errs[] = {"type argument is outside its constraint", NULL};
   DO(test_expected_errors(src, "expr", errs));
+}
+
+// check_unguarded_declarations (traits.c) rejects this program.
+// viewpoint.c's type_can_be_tuple and bound_non_sendable_leaves rely on that
+// rule: it makes is_top_type exact for an interface bound. If the rule is
+// relaxed, change both first.
+TEST_F(CapSafetyTest, EphemeralGuardOnlyInterfaceNeedsDefault)
+{
+  const char* src =
+    "interface val IG[Y: Any val]\n"
+    "  fun only_u8(): U8 iftype Y <: U8\n"
+    "\n"
+    "class Q\n"
+    "  var n: U64 = 0\n"
+    "\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "\n"
+    "primitive Pr\n"
+    "  fun f[B: Any val, A: IG[B] ref](h: Cell[A] iso): Any iso^ =>\n"
+    "    (consume h).item\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c = recover iso let q: Q ref = Q; Cell[(Q ref, Q ref)]((q, q)) end\n"
+    "    let a: Any iso = Pr.f[String, (Q ref, Q ref)](consume c)";
+
+  const char* errs[] = {"'only_u8' has an iftype specialization but no "
+    "default method (without a guard)", NULL};
+  DO(test_expected_errors(src, "traits", errs));
+  ASSERT_EQ((size_t)2, errors_get_first(opt.check.errors)->line);
+}
+
+// With a default method, the interface has methods for every type argument,
+// so a tuple doesn't fit it, and a read through a consumed iso of a type
+// parameter bounded by it can't hide two references to one object.
+TEST_F(CapSafetyTest, EphemeralGuardedInterfaceWithDefaultRejectsTupleArgument)
+{
+  const char* src =
+    "interface val IG[Y: Any val]\n"
+    "  fun only_u8(): U8 iftype Y <: U8\n"
+    "  fun only_u8(): U8 => 0\n"
+    "\n"
+    "class Q\n"
+    "  var n: U64 = 0\n"
+    "\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "\n"
+    "primitive Pr\n"
+    "  fun f[B: Any val, A: IG[B] ref](h: Cell[A] iso): Any iso^ =>\n"
+    "    (consume h).item\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c = recover iso let q: Q ref = Q; Cell[(Q ref, Q ref)]((q, q)) end\n"
+    "    let a: Any iso = Pr.f[String, (Q ref, Q ref)](consume c)";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "type argument is outside its constraint", "the subtype is a tuple"));
+  ASSERT_EQ((size_t)19, errors_get_first(opt.check.errors)->line);
+}
+
+// When a type argument fails a constraint that is a tuple of viewpoints with
+// an ephemeral origin, the error notes the val-> adaptation of the
+// supertype.
+TEST_F(CapSafetyTest, EphemeralFlaggedConstraintNoteNamesSupertype)
+{
+  const char* src =
+    "class Pair\n"
+    "primitive G\n"
+    "  fun g[B: Y, Y]() => None\n"
+    "primitive Helper\n"
+    "  fun bad[T: Pair #any]() =>\n"
+    "    G.g[(String ref, String ref), T^->(String ref, String ref)]()";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "type argument is outside its constraint",
+    "the supertype adapts ephemeral iso^/trn^ viewpoints as val->"));
+  ASSERT_EQ((size_t)6, errors_get_first(opt.check.errors)->line);
+}
+
+// When a viewpoint with an ephemeral origin over a type parameter is assigned
+// to that type parameter, the error notes the val-> adaptation of the
+// subtype.
+TEST_F(CapSafetyTest, EphemeralFlaggedArrowToTypeParamNoteNamesSubtype)
+{
+  const char* src =
+    "class Pair\n"
+    "primitive Helper\n"
+    "  fun bad[T: Pair #any, X: Any #any](f: T^->X) =>\n"
+    "    let y: X = f";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "right side must be a subtype of left side",
+    "the subtype adapts ephemeral iso^/trn^ viewpoints as val->"));
+  ASSERT_EQ((size_t)4, errors_get_first(opt.check.errors)->line);
+}
+
+// When both sides adapt an ephemeral origin as val->, the error has no note
+// that one side does and the other doesn't. The subtype check between the
+// two viewpoints is where that note would come from.
+TEST_F(CapSafetyTest, EphemeralViewpointPairWithSameAdaptationHasNoNote)
+{
+  const char* src =
+    "class Pair[X: Any #any]\n"
+    "  var f: (X, X)\n"
+    "  new create(x: X, y: X) => f = (consume x, consume y)\n"
+    "primitive Helper\n"
+    "  fun ok[T: Pair[String ref] #any](p: T^) =>\n"
+    "    let e = ((consume p).f)._1";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_EQ((size_t)6, e->line);
+
+  bool reached_viewpoints = false;
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+  {
+    ASSERT_TRUE(strstr(f->msg, "adapts ephemeral iso^/trn^") == NULL)
+      << f->msg;
+
+    if(strstr(f->msg, "T tag ^->String ref is not a subtype of") != NULL)
+      reached_viewpoints = true;
+  }
+
+  ASSERT_TRUE(reached_viewpoints);
 }

@@ -934,7 +934,7 @@ static bool add_cap_pair(token_id cap, token_id eph, token_id* caps,
 // instantiations (such as tag->R) instead of failing the arrow, and collects
 // all readable instantiations of L->R.
 static bool readable_possible_caps(ast_t* type, token_id* caps,
-  token_id* ephs, int* count)
+  token_id* ephs, int* count, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -944,7 +944,7 @@ static bool readable_possible_caps(ast_t* type, token_id* caps,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!readable_possible_caps(child, caps, ephs, count))
+        if(!readable_possible_caps(child, caps, ephs, count, opt))
           return false;
       }
 
@@ -958,7 +958,7 @@ static bool readable_possible_caps(ast_t* type, token_id* caps,
       if(unfolded == NULL)
         return false;
 
-      bool ok = readable_possible_caps(unfolded, caps, ephs, count);
+      bool ok = readable_possible_caps(unfolded, caps, ephs, count, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -966,7 +966,6 @@ static bool readable_possible_caps(ast_t* type, token_id* caps,
     case TK_ARROW:
     {
       AST_GET_CHILDREN(type, left, right);
-      bool eph_val = ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL);
       token_id l_caps[CAP_SPLIT_MAX];
       token_id l_ephs[CAP_SPLIT_MAX];
       token_id r_caps[CAP_SPLIT_MAX];
@@ -974,28 +973,15 @@ static bool readable_possible_caps(ast_t* type, token_id* caps,
       int l_count = 0;
       int r_count = 0;
 
-      if(!readable_possible_caps(left, l_caps, l_ephs, &l_count) ||
-        !readable_possible_caps(right, r_caps, r_ephs, &r_count))
+      if(!readable_possible_caps(left, l_caps, l_ephs, &l_count, opt) ||
+        !readable_possible_caps(right, r_caps, r_ephs, &r_count, opt) ||
+        !viewpoint_arrow_left_caps(type, l_caps, l_ephs, &l_count, opt))
         return false;
 
       for(int i = 0; i < l_count; i++)
       {
         token_id lc = l_caps[i];
         token_id le = l_ephs[i];
-
-        if(eph_val)
-        {
-          token_id norm_cap = lc;
-          token_id norm_eph = le;
-          cap_aliasing(&norm_cap, &norm_eph);
-
-          if((norm_eph == TK_EPHEMERAL) &&
-            ((norm_cap == TK_ISO) || (norm_cap == TK_TRN)))
-          {
-            lc = TK_VAL;
-            le = TK_NONE;
-          }
-        }
 
         for(int j = 0; j < r_count; j++)
         {
@@ -1023,7 +1009,7 @@ static bool readable_possible_caps(ast_t* type, token_id* caps,
       token_id sub_ephs[CAP_SPLIT_MAX];
       int sub_count = 0;
 
-      if(!viewpoint_possible_caps(type, sub_caps, sub_ephs, &sub_count) ||
+      if(!viewpoint_possible_caps(type, sub_caps, sub_ephs, &sub_count, opt) ||
         (sub_count == 0))
         return false;
 
@@ -1040,7 +1026,7 @@ static bool readable_possible_caps(ast_t* type, token_id* caps,
 
 // Check if a capture type has an unaliased capability that tracks ephemerality
 // (including explicit `^`), requiring an ephemeral match operand.
-static bool capture_needs_ephemeral(ast_t* type)
+static bool capture_needs_ephemeral(ast_t* type, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -1079,7 +1065,7 @@ static bool capture_needs_ephemeral(ast_t* type)
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
 
-      if(!readable_possible_caps(type, caps, ephs, &count) || (count == 0))
+      if(!readable_possible_caps(type, caps, ephs, &count, opt) || (count == 0))
         return true;
 
       for(int i = 0; i < count; i++)
@@ -1103,7 +1089,7 @@ static bool capture_needs_ephemeral(ast_t* type)
 
       while(child != NULL)
       {
-        if(capture_needs_ephemeral(child))
+        if(capture_needs_ephemeral(child, opt))
           return true;
 
         child = ast_sibling(child);
@@ -1119,7 +1105,7 @@ static bool capture_needs_ephemeral(ast_t* type)
       if(unfolded == NULL)
         return true;
 
-      bool result = capture_needs_ephemeral(unfolded);
+      bool result = capture_needs_ephemeral(unfolded, opt);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -1167,7 +1153,7 @@ static bool caps_have_non_ephemeral_tracking(const token_id* caps,
   return false;
 }
 
-static bool type_has_non_ephemeral_tracking_cap(ast_t* type)
+static bool type_has_non_ephemeral_tracking_cap(ast_t* type, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -1199,7 +1185,7 @@ static bool type_has_non_ephemeral_tracking_cap(ast_t* type)
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
 
-      if(!readable_possible_caps(type, caps, ephs, &count) || (count == 0))
+      if(!readable_possible_caps(type, caps, ephs, &count, opt) || (count == 0))
         return true;
 
       return caps_have_non_ephemeral_tracking(caps, ephs, count);
@@ -1212,7 +1198,7 @@ static bool type_has_non_ephemeral_tracking_cap(ast_t* type)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(type_has_non_ephemeral_tracking_cap(child))
+        if(type_has_non_ephemeral_tracking_cap(child, opt))
           return true;
       }
 
@@ -1226,7 +1212,7 @@ static bool type_has_non_ephemeral_tracking_cap(ast_t* type)
       if(unfolded == NULL)
         return true;
 
-      bool result = type_has_non_ephemeral_tracking_cap(unfolded);
+      bool result = type_has_non_ephemeral_tracking_cap(unfolded, opt);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -1236,7 +1222,7 @@ static bool type_has_non_ephemeral_tracking_cap(ast_t* type)
   }
 }
 
-static bool type_is_ephemeral(ast_t* type)
+static bool type_is_ephemeral(ast_t* type, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -1272,7 +1258,7 @@ static bool type_is_ephemeral(ast_t* type)
 
       while(child != NULL)
       {
-        if(!type_is_ephemeral(child))
+        if(!type_is_ephemeral(child, opt))
           return false;
 
         child = ast_sibling(child);
@@ -1290,10 +1276,10 @@ static bool type_is_ephemeral(ast_t* type)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(type_has_non_ephemeral_tracking_cap(child))
+        if(type_has_non_ephemeral_tracking_cap(child, opt))
           return false;
 
-        if(type_is_ephemeral(child))
+        if(type_is_ephemeral(child, opt))
           any_ephemeral = true;
       }
 
@@ -1306,7 +1292,7 @@ static bool type_is_ephemeral(ast_t* type)
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
 
-      if(!readable_possible_caps(type, caps, ephs, &count) || (count == 0))
+      if(!readable_possible_caps(type, caps, ephs, &count, opt) || (count == 0))
         return false;
 
       return caps_are_ephemeral(caps, ephs, count);
@@ -1319,7 +1305,7 @@ static bool type_is_ephemeral(ast_t* type)
       if(unfolded == NULL)
         return false;
 
-      bool result = type_is_ephemeral(unfolded);
+      bool result = type_is_ephemeral(unfolded, opt);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -1440,7 +1426,7 @@ static bool append_union_tuple_elem(pass_opt_t* opt, ast_t* out_union,
 
       *has_opaque = true;
 
-      if(type_has_non_ephemeral_tracking_cap(arm))
+      if(type_has_non_ephemeral_tracking_cap(arm, opt))
         *has_non_eph_tracking = true;
 
       return true;
@@ -1450,7 +1436,7 @@ static bool append_union_tuple_elem(pass_opt_t* opt, ast_t* out_union,
     {
       *has_opaque = true;
 
-      if(type_has_non_ephemeral_tracking_cap(arm))
+      if(type_has_non_ephemeral_tracking_cap(arm, opt))
         *has_non_eph_tracking = true;
 
       return true;
@@ -1547,7 +1533,7 @@ static bool append_isect_tuple_elem(pass_opt_t* opt, ast_t* out, ast_t* member,
 
       if(has_opaque)
       {
-        if(type_has_non_ephemeral_tracking_cap(projected))
+        if(type_has_non_ephemeral_tracking_cap(projected, opt))
           *has_non_eph_tracking = true;
 
         ast_free_unattached(projected);
@@ -1566,7 +1552,7 @@ static bool append_isect_tuple_elem(pass_opt_t* opt, ast_t* out, ast_t* member,
         return true;
       }
 
-      if(type_has_non_ephemeral_tracking_cap(member))
+      if(type_has_non_ephemeral_tracking_cap(member, opt))
         *has_non_eph_tracking = true;
 
       return true;
@@ -1574,7 +1560,7 @@ static bool append_isect_tuple_elem(pass_opt_t* opt, ast_t* out, ast_t* member,
 
     default:
     {
-      if(type_has_non_ephemeral_tracking_cap(member))
+      if(type_has_non_ephemeral_tracking_cap(member, opt))
         *has_non_eph_tracking = true;
 
       return true;
@@ -1682,7 +1668,7 @@ static bool is_safe_sentinel_primitive(ast_t* type, pass_opt_t* opt)
 }
 
 static bool operand_has_ephemeral_same_typeparam(ast_t* operand,
-  ast_t* capture_tp)
+  ast_t* capture_tp, pass_opt_t* opt)
 {
   if(ast_id(operand) == TK_TYPEALIASREF)
   {
@@ -1691,7 +1677,8 @@ static bool operand_has_ephemeral_same_typeparam(ast_t* operand,
     if(unfolded == NULL)
       return false;
 
-    bool result = operand_has_ephemeral_same_typeparam(unfolded, capture_tp);
+    bool result = operand_has_ephemeral_same_typeparam(unfolded,
+      capture_tp, opt);
     ast_free_unattached(unfolded);
     return result;
   }
@@ -1701,7 +1688,7 @@ static bool operand_has_ephemeral_same_typeparam(ast_t* operand,
     for(ast_t* child = ast_child(operand); child != NULL;
       child = ast_sibling(child))
     {
-      if(operand_has_ephemeral_same_typeparam(child, capture_tp))
+      if(operand_has_ephemeral_same_typeparam(child, capture_tp, opt))
         return true;
     }
 
@@ -1710,13 +1697,13 @@ static bool operand_has_ephemeral_same_typeparam(ast_t* operand,
 
   if(ast_id(operand) == TK_ISECTTYPE)
   {
-    if(!type_is_ephemeral(operand))
+    if(!type_is_ephemeral(operand, opt))
       return false;
 
     for(ast_t* child = ast_child(operand); child != NULL;
       child = ast_sibling(child))
     {
-      if(operand_has_ephemeral_same_typeparam(child, capture_tp))
+      if(operand_has_ephemeral_same_typeparam(child, capture_tp, opt))
         return true;
     }
 
@@ -1727,7 +1714,7 @@ static bool operand_has_ephemeral_same_typeparam(ast_t* operand,
   {
     return (typeparam_root((ast_t*)ast_data(operand)) ==
       typeparam_root((ast_t*)ast_data(capture_tp))) &&
-      type_is_ephemeral(operand);
+      type_is_ephemeral(operand, opt);
   }
 
   return false;
@@ -1829,7 +1816,7 @@ static bool check_operand_ephemeral(pass_opt_t* opt, ast_t* match_type,
         {
           ast_free_unattached(proj);
 
-          if(capture_needs_ephemeral(cc))
+          if(capture_needs_ephemeral(cc, opt))
           {
             if(has_non_eph)
               *suggest_consume = true;
@@ -1837,10 +1824,10 @@ static bool check_operand_ephemeral(pass_opt_t* opt, ast_t* match_type,
             return false;
           }
         } else if(proj == NULL) {
-          if(type_is_ephemeral(match_type))
+          if(type_is_ephemeral(match_type, opt))
             return true;
 
-          if(capture_needs_ephemeral(cc))
+          if(capture_needs_ephemeral(cc, opt))
           {
             if(has_non_eph)
               *suggest_consume = true;
@@ -1854,7 +1841,7 @@ static bool check_operand_ephemeral(pass_opt_t* opt, ast_t* match_type,
           if(elem_disjoint)
             return true;
 
-          if(capture_needs_ephemeral(cc))
+          if(capture_needs_ephemeral(cc, opt))
           {
             *suggest_consume = true;
             return false;
@@ -1880,10 +1867,10 @@ static bool check_operand_ephemeral(pass_opt_t* opt, ast_t* match_type,
     }
   }
 
-  if(type_is_ephemeral(match_type))
+  if(type_is_ephemeral(match_type, opt))
     return true;
 
-  if(type_has_non_ephemeral_tracking_cap(match_type))
+  if(type_has_non_ephemeral_tracking_cap(match_type, opt))
   {
     *suggest_consume = true;
     return false;
@@ -1898,7 +1885,7 @@ static bool check_operand_ephemeral(pass_opt_t* opt, ast_t* match_type,
     !cap_series_ends_in_view(capture_type) &&
     is_safe_sentinel_primitive(match_type, opt) &&
     (typeparam_constraint(capture_type) == NULL) &&
-    operand_has_ephemeral_same_typeparam(root_match_type, capture_type))
+    operand_has_ephemeral_same_typeparam(root_match_type, capture_type, opt))
     return true;
 
   // Any remaining non-ephemeral operand that is not disjoint from the capture
@@ -1909,7 +1896,7 @@ static bool check_operand_ephemeral(pass_opt_t* opt, ast_t* match_type,
 static bool check_capture_ephemeral_budget(pass_opt_t* opt, ast_t* match_type,
   ast_t* capture_type, size_t* budget, bool* suggest_consume)
 {
-  if(!capture_needs_ephemeral(capture_type))
+  if(!capture_needs_ephemeral(capture_type, opt))
     return true;
 
   if(ast_id(capture_type) == TK_TYPEALIASREF)
@@ -1940,7 +1927,7 @@ static bool check_capture_ephemeral_budget(pass_opt_t* opt, ast_t* match_type,
 
   if(ast_id(capture_type) == TK_ISECTTYPE)
   {
-    if(type_is_ephemeral(match_type) ||
+    if(type_is_ephemeral(match_type, opt) ||
       match_types_non_overlapping(match_type, capture_type, opt))
       return true;
 
@@ -2080,7 +2067,7 @@ static bool report_unsound_captures(pass_opt_t* opt, ast_t* pattern,
     {
       ast_t* capture_type = ast_type(pattern);
 
-      if(!capture_needs_ephemeral(capture_type))
+      if(!capture_needs_ephemeral(capture_type, opt))
         return true;
 
       report_capture_unsound(opt, pattern, capture_type, match_type,
@@ -2132,7 +2119,7 @@ static bool report_unsound_captures(pass_opt_t* opt, ast_t* pattern,
   }
 
   // Value pattern (matched via eq()): check its parameter type.
-  if((pattern_type != NULL) && capture_needs_ephemeral(pattern_type))
+  if((pattern_type != NULL) && capture_needs_ephemeral(pattern_type, opt))
   {
     report_capture_unsound(opt, pattern, pattern_type, match_type, match_expr,
       suggest_consume);
@@ -2287,7 +2274,7 @@ static bool check_capture_soundness(pass_opt_t* opt, ast_t* pattern,
               match_type, match_expr, has_non_eph))
               ok = false;
           } else if(proj == NULL) {
-            if(type_is_ephemeral(match_type))
+            if(type_is_ephemeral(match_type, opt))
               return ok;
 
             if(!report_unsound_captures(opt, pattern_child, pt_child,

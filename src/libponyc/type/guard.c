@@ -503,7 +503,7 @@ static void apply_outer_eph(token_id outer_eph, token_id* cap, token_id* eph)
 // Enumerate every concrete (cap, eph) pair that a type can have under open
 // instantiation, returning false conservatively if enumeration is incomplete.
 static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
-  token_id* ephs, int* count, const alias_visit_t* visit)
+  token_id* ephs, int* count, const alias_visit_t* visit, pass_opt_t* opt)
 {
   if(type == NULL)
     return false;
@@ -629,7 +629,7 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!guard_possible_caps_rec(child, caps, ephs, count, visit))
+        if(!guard_possible_caps_rec(child, caps, ephs, count, visit, opt))
           return false;
       }
 
@@ -649,7 +649,8 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
         return false;
 
       alias_visit_t next = { def, visit };
-      bool ok = guard_possible_caps_rec(unfolded, caps, ephs, count, &next);
+      bool ok = guard_possible_caps_rec(unfolded, caps, ephs, count,
+        &next, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -664,23 +665,15 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
       int l_count = 0;
       int r_count = 0;
 
-      if(!guard_possible_caps_rec(left, l_caps, l_ephs, &l_count, visit) ||
-        !guard_possible_caps_rec(right, r_caps, r_ephs, &r_count, visit))
+      if(!guard_possible_caps_rec(left, l_caps, l_ephs, &l_count, visit, opt) ||
+        !guard_possible_caps_rec(right, r_caps, r_ephs, &r_count, visit, opt) ||
+        !viewpoint_arrow_left_caps(type, l_caps, l_ephs, &l_count, opt))
         return false;
-
-      bool eph_val = ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL);
 
       for(int i = 0; i < l_count; i++)
       {
         token_id lc = l_caps[i];
         token_id le = l_ephs[i];
-
-        if(eph_val && (le == TK_EPHEMERAL) &&
-          ((lc == TK_ISO) || (lc == TK_TRN)))
-        {
-          lc = TK_VAL;
-          le = TK_NONE;
-        }
 
         for(int j = 0; j < r_count; j++)
         {
@@ -764,7 +757,7 @@ static bool type_may_be_bare(ast_t* type, pass_opt_t* opt)
 
   if(ast_id(type) == TK_TYPEPARAMREF)
   {
-    ast_t* upper = typeparam_upper(type);
+    ast_t* upper = typeparam_upper(type, opt);
     bool bare = (upper != NULL) && is_bare(upper, opt);
     ast_free_unattached(upper);
     return bare;
@@ -795,8 +788,8 @@ static bool guard_caps_incompatible(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   int l_count = 0;
   int r_count = 0;
 
-  if(!guard_possible_caps_rec(l, l_caps, l_ephs, &l_count, NULL) ||
-    !guard_possible_caps_rec(r, r_caps, r_ephs, &r_count, NULL))
+  if(!guard_possible_caps_rec(l, l_caps, l_ephs, &l_count, NULL, opt) ||
+    !guard_possible_caps_rec(r, r_caps, r_ephs, &r_count, NULL, opt))
     return false;
 
   cap_compare_t* cmp = (cap_mode == REFUTE_CAP_SUB) ?
@@ -828,8 +821,8 @@ static bool caps_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
   int a_count = 0;
   int b_count = 0;
 
-  if(!guard_possible_caps_rec(a, a_caps, a_ephs, &a_count, NULL) ||
-    !guard_possible_caps_rec(b, b_caps, b_ephs, &b_count, NULL))
+  if(!guard_possible_caps_rec(a, a_caps, a_ephs, &a_count, NULL, opt) ||
+    !guard_possible_caps_rec(b, b_caps, b_ephs, &b_count, NULL, opt))
     return false;
 
   static const token_id all_caps[8] = {
@@ -878,8 +871,8 @@ static bool caps_value_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
   int a_count = 0;
   int b_count = 0;
 
-  if(!guard_possible_caps_rec(a, a_caps, a_ephs, &a_count, NULL) ||
-    !guard_possible_caps_rec(b, b_caps, b_ephs, &b_count, NULL))
+  if(!guard_possible_caps_rec(a, a_caps, a_ephs, &a_count, NULL, opt) ||
+    !guard_possible_caps_rec(b, b_caps, b_ephs, &b_count, NULL, opt))
     return false;
 
   bool any_eph = false;
@@ -1179,7 +1172,8 @@ static void conj_atom_vec_free(conj_atom_vec_t* v)
     ponyint_pool_free_size(v->cap * sizeof(conj_atom_t), v->items);
 }
 
-static ast_t* extract_constraint_upper(ast_t* type, bool* owned);
+static ast_t* extract_constraint_upper(ast_t* type,
+  bool* owned, pass_opt_t* opt);
 
 static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
   bool b_from_r_tp, refute_cap_t cap_mode, bool* indet,
@@ -1382,7 +1376,7 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
 
 static void collect_conjunction_atoms(ast_t* type, bool is_r_side,
   bool from_r_tp, conj_atom_vec_t* atoms, ast_vec_t* owned,
-  const alias_visit_t* visit, const alias_visit_t* tp_visit)
+  const alias_visit_t* visit, const alias_visit_t* tp_visit, pass_opt_t* opt)
 {
   if(type == NULL)
     return;
@@ -1400,7 +1394,7 @@ static void collect_conjunction_atoms(ast_t* type, bool is_r_side,
         ast_vec_push(owned, unfolded);
         alias_visit_t next = { def, visit };
         collect_conjunction_atoms(unfolded, is_r_side, from_r_tp, atoms, owned,
-          &next, tp_visit);
+          &next, tp_visit, opt);
         return;
       }
     }
@@ -1414,7 +1408,7 @@ static void collect_conjunction_atoms(ast_t* type, bool is_r_side,
     if((root != NULL) && !alias_visit_has(tp_visit, root))
     {
       bool u_owned = false;
-      ast_t* upper = extract_constraint_upper(type, &u_owned);
+      ast_t* upper = extract_constraint_upper(type, &u_owned, opt);
 
       if((upper != NULL) && (upper != type))
       {
@@ -1423,7 +1417,7 @@ static void collect_conjunction_atoms(ast_t* type, bool is_r_side,
 
         alias_visit_t next_tp = { root, tp_visit };
         collect_conjunction_atoms(upper, is_r_side, from_r_tp || is_r_side,
-          atoms, owned, visit, &next_tp);
+          atoms, owned, visit, &next_tp, opt);
         return;
       }
     }
@@ -1434,7 +1428,7 @@ static void collect_conjunction_atoms(ast_t* type, bool is_r_side,
     for(ast_t* child = ast_child(type); child != NULL;
       child = ast_sibling(child))
       collect_conjunction_atoms(child, is_r_side, from_r_tp, atoms, owned,
-        visit, tp_visit);
+        visit, tp_visit, opt);
 
     return;
   }
@@ -1548,8 +1542,10 @@ static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
   conj_atom_vec_init(&atoms);
   ast_vec_init(&owned);
 
-  collect_conjunction_atoms(a, false, a_from_r_tp, &atoms, &owned, visit, NULL);
-  collect_conjunction_atoms(b, true, b_from_r_tp, &atoms, &owned, visit, NULL);
+  collect_conjunction_atoms(a, false, a_from_r_tp, &atoms, &owned, visit,
+    NULL, opt);
+  collect_conjunction_atoms(b, true, b_from_r_tp, &atoms, &owned, visit,
+    NULL, opt);
 
   bool unsat = false;
 
@@ -1621,7 +1617,8 @@ static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
   return unsat;
 }
 
-static ast_t* extract_constraint_upper(ast_t* type, bool* owned)
+static ast_t* extract_constraint_upper(ast_t* type,
+  bool* owned, pass_opt_t* opt)
 {
   *owned = false;
 
@@ -1631,7 +1628,7 @@ static ast_t* extract_constraint_upper(ast_t* type, bool* owned)
   if(ast_id(type) == TK_TYPEPARAMREF)
   {
     *owned = true;
-    ast_t* upper = typeparam_upper(type);
+    ast_t* upper = typeparam_upper(type, opt);
 
     // An aliased type parameter `B!` whose constraint permits iso or trn can
     // be instantiated with an ephemeral value (`(iso^)! = iso`, `(trn^)! =
@@ -1644,7 +1641,7 @@ static ast_t* extract_constraint_upper(ast_t* type, bool* owned)
     {
       ast_t* unaliased = ast_dup(type);
       type_set_eph(unaliased, TK_NONE);
-      ast_t* upper_unaliased = typeparam_upper(unaliased);
+      ast_t* upper_unaliased = typeparam_upper(unaliased, opt);
       ast_free_unattached(unaliased);
 
       if(upper_unaliased != NULL)
@@ -1666,7 +1663,7 @@ static bool refute_by_conjunction(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   bool* indet, const refute_cycle_t* cycles, pass_opt_t* opt)
 {
   bool l_owned = false;
-  ast_t* l_upper = extract_constraint_upper(l, &l_owned);
+  ast_t* l_upper = extract_constraint_upper(l, &l_owned, opt);
 
   bool unsat = conjunction_unsatisfiable(l_upper, false, r, false, cap_mode,
     indet, NULL, cycles, opt);
@@ -5035,13 +5032,14 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
 }
 
 static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
-  const alias_visit_t* visit)
+  const alias_visit_t* visit, pass_opt_t* opt)
 {
   token_id c_caps[CAP_SPLIT_MAX];
   token_id c_ephs[CAP_SPLIT_MAX];
   int c_count = 0;
 
-  if(!guard_possible_caps_rec(constraint, c_caps, c_ephs, &c_count, NULL) ||
+  if(!guard_possible_caps_rec(constraint, c_caps, c_ephs, &c_count,
+    NULL, opt) ||
     (c_count == 0))
     return false;
 
@@ -5049,7 +5047,8 @@ static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
   ast_vec_t owned;
   conj_atom_vec_init(&atoms);
   ast_vec_init(&owned);
-  collect_conjunction_atoms(isect, false, false, &atoms, &owned, visit, NULL);
+  collect_conjunction_atoms(isect, false, false, &atoms, &owned, visit,
+    NULL, opt);
 
   bool any_eph = false;
   bool any_capped_atom = false;
@@ -5061,7 +5060,7 @@ static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
     int a_count = 0;
 
     if(!guard_possible_caps_rec(atoms.items[i].type, a_caps, a_ephs, &a_count,
-      NULL) || (a_count == 0))
+      NULL, opt) || (a_count == 0))
       continue;
 
     any_capped_atom = true;
@@ -5109,7 +5108,7 @@ static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
         int a_count = 0;
 
         if(!guard_possible_caps_rec(atoms.items[i].type, a_caps, a_ephs,
-          &a_count, NULL) || (a_count == 0))
+          &a_count, NULL, opt) || (a_count == 0))
           continue;
 
         bool in_atom = false;
@@ -5165,7 +5164,7 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
         return true;
 
       if((constraint != NULL) &&
-        isect_violates_constraint_caps(type, constraint, visit))
+        isect_violates_constraint_caps(type, constraint, visit, opt))
         return true;
 
       for(ast_t* child = ast_child(type); child != NULL;
@@ -5270,7 +5269,7 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
         return false;
 
       bool u_owned = false;
-      ast_t* upper = extract_constraint_upper(type, &u_owned);
+      ast_t* upper = extract_constraint_upper(type, &u_owned, opt);
 
       if((upper == NULL) || (upper == type))
         return false;

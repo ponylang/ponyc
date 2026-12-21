@@ -987,7 +987,7 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
   if(can_recover && cap_recover)
   {
-    a_type = unisolated(r_type, ast);
+    a_type = unisolated(r_type, ast, opt);
     if(recovered != NULL)
       *recovered = true;
   }
@@ -1047,7 +1047,7 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       bool unaliased_recover = auto_recover_call(lhs, unaliased_r_type, opt,
         positional, result);
       ast_t* unaliased_a = (unaliased_recover && cap_recover) ?
-        unisolated(unaliased_r_type, ast) : unaliased_r_type;
+        unisolated(unaliased_r_type, ast, opt) : unaliased_r_type;
       ast_t* unaliased_t = convert_cap_and_ephemeral(unaliased_r_type,
         ast_id(cap), TK_EPHEMERAL, CAPENTRY_NEED, lhs);
 

@@ -400,11 +400,11 @@ static ast_t* alias_impl(ast_t* type, bool keep_ephemeral, pass_opt_t* opt)
 
       // Aliasing applies to the whole viewpoint: (iso->A)! is the alias of an
       // iso, a tag, where iso->(A!) would still be an iso for a ref A.
-      if(viewpoint_arrow_takes_whole_eph(type))
+      if(viewpoint_arrow_takes_whole_eph(type, opt))
       {
         ast_t* whole = ast_dup(type);
         viewpoint_arrow_apply_eph(whole, keep_ephemeral ?
-          CAP_EPH_ALIAS_KEEP_EPH : CAP_EPH_ALIAS, type);
+          CAP_EPH_ALIAS_KEEP_EPH : CAP_EPH_ALIAS, type, opt);
 
         if(arrow_mods_equal(whole, type))
         {
@@ -547,7 +547,8 @@ static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
         token_id ephs[CAP_SPLIT_MAX];
         int count = 0;
 
-        if(!viewpoint_possible_caps(type, caps, ephs, &count) || (count == 0))
+        if(!viewpoint_possible_caps(type, caps, ephs,
+          &count, opt) || (count == 0))
           return true;
 
         for(int i = 0; i < count; i++)
@@ -589,7 +590,7 @@ static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
 
-      if(viewpoint_possible_caps(type, caps, ephs, &count) && (count > 0))
+      if(viewpoint_possible_caps(type, caps, ephs, &count, opt) && (count > 0))
       {
         for(int i = 0; i < count; i++)
         {
@@ -604,9 +605,8 @@ static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
         return false;
       }
 
-      AST_GET_CHILDREN(type, left, right);
-      return viewpoint_arrow_left_can_pass_mutable(left,
-        ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL), opt) &&
+      ast_t* right = ast_childidx(type, 1);
+      return viewpoint_arrow_left_can_pass_mutable(type, opt) &&
         type_can_be_mutable(right, opt);
     }
 
@@ -618,12 +618,14 @@ static bool type_can_be_mutable(ast_t* type, pass_opt_t* opt)
 // Whether some instantiation of the viewpoint `type` is `iso^` or `trn^`. Sets
 // `listed` to false, and returns false, if its capabilities can't be listed or
 // the list is empty.
-static bool arrow_maybe_unique_ephemeral(ast_t* type, bool* listed)
+static bool arrow_maybe_unique_ephemeral(ast_t* type,
+  bool* listed, pass_opt_t* opt)
 {
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
-  *listed = viewpoint_possible_caps(type, caps, ephs, &count) && (count > 0);
+  *listed = viewpoint_possible_caps(type, caps, ephs,
+    &count, opt) && (count > 0);
 
   if(!*listed)
     return false;
@@ -677,11 +679,11 @@ static ast_t* consume_view_target(ast_t* type, token_id cap, ast_t* pos)
 // Whether some capability an arrow with whole-type steps can have is iso^ or
 // trn^. When the capabilities can't be listed, whether the steps can leave the
 // value ephemeral.
-static bool modified_arrow_maybe_unique_ephemeral(ast_t* type)
+static bool modified_arrow_maybe_unique_ephemeral(ast_t* type, pass_opt_t* opt)
 {
   bool listed;
 
-  if(arrow_maybe_unique_ephemeral(type, &listed))
+  if(arrow_maybe_unique_ephemeral(type, &listed, opt))
     return true;
 
   return !listed && arrow_mods_may_leave_ephemeral(type);
@@ -697,7 +699,7 @@ static bool arrow_caps_consume_to(ast_t* consumed, token_id cap,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(viewpoint_possible_caps(consumed, caps, ephs, &count) && (count > 0))
+  if(viewpoint_possible_caps(consumed, caps, ephs, &count, opt) && (count > 0))
   {
     for(int i = 0; i < count; i++)
     {
@@ -731,10 +733,20 @@ static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
   bool allow_ephemeral = (rule == EPH_KEEP);
   AST_GET_CHILDREN(type, left, right);
 
-  if(!allow_ephemeral &&
-    !ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL) &&
-    viewpoint_left_is_ephemeral_isolated(left, NULL) &&
-    type_can_be_mutable(right, opt))
+  bool reject = !allow_ephemeral &&
+    viewpoint_left_is_ephemeral_isolated(left, NULL, opt) &&
+    (viewpoint_arrow_downgrade(type, opt) != VIEWPOINT_DOWNGRADE_ALWAYS) &&
+    type_can_be_mutable(right, opt);
+
+#ifndef PONY_NDEBUG
+  // TODO(#7989): remove with AST_FLAG_ARROW_EPH_VAL.
+  pony_assert(reject == (!allow_ephemeral &&
+    !viewpoint_arrow_eph_val_shadow(type) &&
+    viewpoint_left_is_ephemeral_isolated(left, NULL, opt) &&
+    type_can_be_mutable(right, opt)));
+#endif
+
+  if(reject)
     return NULL;
 
   // A viewpoint is `iso^` or `trn^` only if its left side can be `iso`,
@@ -744,8 +756,7 @@ static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
 
   if(!allow_ephemeral)
   {
-    if(!viewpoint_arrow_left_can_pass_mutable(left,
-      ast_checkflag(type, AST_FLAG_ARROW_EPH_VAL), opt))
+    if(!viewpoint_arrow_left_can_pass_mutable(type, opt))
     {
       right_rule = EPH_KEEP;
     }
@@ -755,7 +766,7 @@ static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
       // can't be listed, judge its right side by EPH_DENY_MAYBE_UNIQUE.
       bool listed;
 
-      if(arrow_maybe_unique_ephemeral(type, &listed))
+      if(arrow_maybe_unique_ephemeral(type, &listed, opt))
         return NULL;
 
       right_rule = listed ? EPH_DENY_UNIQUE : EPH_DENY_MAYBE_UNIQUE;
@@ -769,7 +780,7 @@ static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
   if(r_right == NULL)
     return NULL;
 
-  if(viewpoint_arrow_takes_whole_eph(type))
+  if(viewpoint_arrow_takes_whole_eph(type, opt))
   {
     if(r_right != right)
       ast_free_unattached(r_right);
@@ -777,7 +788,7 @@ static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
     ast_t* whole = ast_dup(type);
     viewpoint_arrow_apply_eph(whole,
       (cap == TK_ALIASED) ? CAP_EPH_UNALIAS : CAP_EPH_CONSUME,
-      (pos != NULL) ? pos : type);
+      (pos != NULL) ? pos : type, opt);
     return whole;
   }
 
@@ -853,13 +864,13 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
       {
         // Judge an arrow with whole-type steps by the capabilities it can
         // have, which include the steps.
-        if(!allow_ephemeral && modified_arrow_maybe_unique_ephemeral(type))
+        if(!allow_ephemeral && modified_arrow_maybe_unique_ephemeral(type, opt))
           return NULL;
 
         consumed = ast_dup(type);
         viewpoint_arrow_apply_eph(consumed,
           (cap == TK_ALIASED) ? CAP_EPH_UNALIAS : CAP_EPH_CONSUME,
-          (pos != NULL) ? pos : type);
+          (pos != NULL) ? pos : type, opt);
       } else {
         consumed = consume_unmodified_arrow(type, cap, rule, pos, opt);
 
@@ -1022,7 +1033,7 @@ static ast_t* recover_type_inner(ast_t* type, token_id cap, ast_t* pos,
       if(!arrow_mods_empty(type))
       {
         ast_t* bound = viewpoint_arrow_lub_target(type, CAPENTRY_NEED,
-          (pos != NULL) ? pos : type);
+          (pos != NULL) ? pos : type, opt);
 
         if(bound == NULL)
           return NULL;
@@ -1210,7 +1221,7 @@ static ast_t* chain_arrow(ast_t* type, token_id fun_cap, bool keep_unique,
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
-  bool listed = viewpoint_possible_caps(type, caps, ephs, &count) &&
+  bool listed = viewpoint_possible_caps(type, caps, ephs, &count, opt) &&
     (count > 0);
   chain_rule_t rule = CHAIN_CONVERT;
 
@@ -1433,7 +1444,8 @@ bool sendable(ast_t* type, pass_opt_t* opt)
       token_id ephs[CAP_SPLIT_MAX];
       int count = 0;
 
-      if(!viewpoint_possible_caps(type, caps, ephs, &count) || (count == 0))
+      if(!viewpoint_possible_caps(type, caps, ephs,
+        &count, opt) || (count == 0))
         return false;
 
       for(int i = 0; i < count; i++)

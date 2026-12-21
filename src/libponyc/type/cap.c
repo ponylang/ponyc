@@ -2870,7 +2870,8 @@ static ast_t* modified_cap_single(ast_t* type, cap_mutation* mutation,
  * of its changed capabilities. It stays as it is when no capability changes,
  * or when its capabilities can't be listed.
  */
-static ast_t* modified_cap(ast_t* type, cap_mutation* mutation, ast_t* pos)
+static ast_t* modified_cap(ast_t* type, cap_mutation* mutation,
+  ast_t* pos, pass_opt_t* opt)
 {
   token_id id = ast_id(type);
   switch(id)
@@ -2884,7 +2885,7 @@ static ast_t* modified_cap(ast_t* type, cap_mutation* mutation, ast_t* pos)
 
       while(child != NULL)
       {
-        ast_append(r_type, modified_cap(child, mutation, pos));
+        ast_append(r_type, modified_cap(child, mutation, pos, opt));
         child = ast_sibling(child);
       }
 
@@ -2902,7 +2903,7 @@ static ast_t* modified_cap(ast_t* type, cap_mutation* mutation, ast_t* pos)
       if(unfolded == NULL)
         return NULL;
 
-      ast_t* result = modified_cap(unfolded, mutation, pos);
+      ast_t* result = modified_cap(unfolded, mutation, pos, opt);
 
       if(result != unfolded)
         ast_free_unattached(unfolded);
@@ -2922,7 +2923,7 @@ static ast_t* modified_cap(ast_t* type, cap_mutation* mutation, ast_t* pos)
       {
         bool changed = false;
         ast_t* r_type = viewpoint_arrow_join_target(type, true, mutation,
-          CAPENTRY_UNISOLATED, pos, &changed);
+          CAPENTRY_UNISOLATED, pos, &changed, opt);
 
         if(r_type == NULL)
           return type;
@@ -2936,8 +2937,8 @@ static ast_t* modified_cap(ast_t* type, cap_mutation* mutation, ast_t* pos)
         return r_type;
       }
 
-      ast_t* new_left = modified_cap(left, mutation, pos);
-      ast_t* new_right = modified_cap(right, mutation, pos);
+      ast_t* new_left = modified_cap(left, mutation, pos, opt);
+      ast_t* new_right = modified_cap(right, mutation, pos, opt);
 
       if (new_left != left || new_right != right)
         return ast_from_arrow(type, new_left, new_right);
@@ -3014,7 +3015,7 @@ token_id unisolated_cap(token_id cap, token_id eph)
   return cap;
 }
 
-ast_t* unisolated(ast_t* type, ast_t* pos)
+ast_t* unisolated(ast_t* type, ast_t* pos, pass_opt_t* opt)
 {
-  return modified_cap(type, unisolated_mod, pos);
+  return modified_cap(type, unisolated_mod, pos, opt);
 }

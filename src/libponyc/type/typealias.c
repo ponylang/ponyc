@@ -449,11 +449,6 @@ size_t type_tree_hash_hooked(ast_t* ast, const type_tree_hook_t* hook)
       h ^= ponyint_hash_ptr(ast_data(ast));
       break;
 
-    case TK_ARROW:
-      h ^= ponyint_hash_size(
-        ast_checkflag(ast, AST_FLAG_ARROW_EPH_VAL) ? 1 : 0);
-      break;
-
     default: {}
   }
 

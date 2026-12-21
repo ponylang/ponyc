@@ -430,14 +430,14 @@ static bool alternatives(ast_t* type, ast_t** out, size_t* count)
 // is aliased: an iso^ or trn^, or a type parameter or viewpoint-adapted type
 // that can be one. Containers stay here because
 // viewpoint_left_is_ephemeral_isolated does not traverse TK_TUPLETYPE.
-static bool has_ephemeral_iso_or_trn(ast_t* type)
+static bool has_ephemeral_iso_or_trn(ast_t* type, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
     case TK_ARROW:
-      return viewpoint_left_is_ephemeral_isolated(type, NULL);
+      return viewpoint_left_is_ephemeral_isolated(type, NULL, opt);
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
@@ -446,7 +446,7 @@ static bool has_ephemeral_iso_or_trn(ast_t* type)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(has_ephemeral_iso_or_trn(child))
+        if(has_ephemeral_iso_or_trn(child, opt))
           return true;
       }
 
@@ -460,7 +460,7 @@ static bool has_ephemeral_iso_or_trn(ast_t* type)
       if(unfolded == NULL)
         return false;
 
-      bool result = has_ephemeral_iso_or_trn(unfolded);
+      bool result = has_ephemeral_iso_or_trn(unfolded, opt);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -479,7 +479,8 @@ static bool has_ephemeral_iso_or_trn(ast_t* type)
 // it, so no case binds an element beyond what the tuple member's element type
 // allows. If it accepted a case that only another member accepts, a later
 // case could bind as iso an element that an earlier case exposed.
-static void ephemeral_positions(ast_t* type, path_t* path, leaf_list_t* out)
+static void ephemeral_positions(ast_t* type, path_t* path,
+  leaf_list_t* out, pass_opt_t* opt)
 {
   if(ast_id(type) == TK_ISECTTYPE)
   {
@@ -490,7 +491,7 @@ static void ephemeral_positions(ast_t* type, path_t* path, leaf_list_t* out)
     {
       if(ast_id(member) == TK_TUPLETYPE)
       {
-        ephemeral_positions(member, path, out);
+        ephemeral_positions(member, path, out, opt);
         has_tuple = true;
       }
     }
@@ -506,13 +507,13 @@ static void ephemeral_positions(ast_t* type, path_t* path, leaf_list_t* out)
     for(ast_t* elem = ast_child(type); elem != NULL; elem = ast_sibling(elem))
     {
       path_t child = path_child(path, i++);
-      ephemeral_positions(elem, &child, out);
+      ephemeral_positions(elem, &child, out, opt);
     }
 
     return;
   }
 
-  if(has_ephemeral_iso_or_trn(type))
+  if(has_ephemeral_iso_or_trn(type, opt))
     leaf_push(out, path, type);
 }
 
@@ -1101,7 +1102,7 @@ static bool types_disjoint_depth(ast_t* operand, ast_t* pattern,
 
   if(ast_id(operand) == TK_TYPEPARAMREF)
   {
-    ast_t* upper = typeparam_upper(operand);
+    ast_t* upper = typeparam_upper(operand, opt);
     if(upper == NULL)
       return false;
 
@@ -1112,7 +1113,7 @@ static bool types_disjoint_depth(ast_t* operand, ast_t* pattern,
 
   if(ast_id(pattern) == TK_TYPEPARAMREF)
   {
-    ast_t* upper = typeparam_upper(pattern);
+    ast_t* upper = typeparam_upper(pattern, opt);
     if(upper == NULL)
       return false;
 
@@ -1530,7 +1531,7 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
   AST_GET_CHILDREN(match, expr, cases, else_clause);
   ast_t* operand_type = ast_type(expr);
 
-  if((operand_type == NULL) || !has_ephemeral_iso_or_trn(operand_type))
+  if((operand_type == NULL) || !has_ephemeral_iso_or_trn(operand_type, opt))
     return true;
 
   size_t case_count = ast_childcount(cases);
@@ -1593,7 +1594,7 @@ bool check_match_fallthrough(pass_opt_t* opt, ast_t* match)
     for(size_t a = 0; ok && (a < alt_count); a++)
     {
       leaf_list_t positions = {NULL, 0, 0};
-      ephemeral_positions(alts[a], &root, &positions);
+      ephemeral_positions(alts[a], &root, &positions, opt);
       size_t i1 = 0;
 
       for(ast_t* c1 = ast_child(cases); ok && (positions.count > 0) &&

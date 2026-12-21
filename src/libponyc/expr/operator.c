@@ -1479,7 +1479,8 @@ static ast_t* strip_as_leaf_ephemeral(ast_t* type)
   return r_type;
 }
 
-static ast_t* rewrite_as_type_leaves(ast_t* type, as_leaf_rewrite_t mode)
+static ast_t* rewrite_as_type_leaves(ast_t* type,
+  as_leaf_rewrite_t mode, pass_opt_t* opt)
 {
   bool strip_eph = (mode == AS_LEAF_STRIP_EPHEMERAL);
 
@@ -1528,7 +1529,7 @@ static ast_t* rewrite_as_type_leaves(ast_t* type, as_leaf_rewrite_t mode)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* rewritten = rewrite_as_type_leaves(child, mode);
+        ast_t* rewritten = rewrite_as_type_leaves(child, mode, opt);
 
         if((r_type == NULL) && (rewritten != child))
         {
@@ -1564,12 +1565,12 @@ static ast_t* rewrite_as_type_leaves(ast_t* type, as_leaf_rewrite_t mode)
             return type;
 
           ast_t* resolved = viewpoint_arrow_lub_target(type, CAPENTRY_NEED,
-            type);
+            type, opt);
           return (resolved != NULL) ? resolved : type;
         }
 
         ast_t* stripped = ast_dup(type);
-        viewpoint_arrow_apply_eph(stripped, CAP_EPH_STRIP, type);
+        viewpoint_arrow_apply_eph(stripped, CAP_EPH_STRIP, type, opt);
 
         if(arrow_mods_equal(stripped, type))
         {
@@ -1580,7 +1581,7 @@ static ast_t* rewrite_as_type_leaves(ast_t* type, as_leaf_rewrite_t mode)
         return stripped;
       }
 
-      ast_t* rewritten = rewrite_as_type_leaves(right, mode);
+      ast_t* rewritten = rewrite_as_type_leaves(right, mode, opt);
 
       if(rewritten == right)
         return type;
@@ -1595,7 +1596,7 @@ static ast_t* rewrite_as_type_leaves(ast_t* type, as_leaf_rewrite_t mode)
       if(unfolded == NULL)
         return type;
 
-      ast_t* rewritten = rewrite_as_type_leaves(unfolded, mode);
+      ast_t* rewritten = rewrite_as_type_leaves(unfolded, mode, opt);
 
       if(rewritten == unfolded)
       {
@@ -1723,10 +1724,11 @@ static void add_as_type(pass_opt_t* opt, ast_t* type, ast_t* pattern,
     default:
     {
       const char* name = module_hygienic_id(&opt->check, opt);
-      ast_t* norm_type = rewrite_as_type_leaves(type, AS_LEAF_RESOLVE_ALIASED);
+      ast_t* norm_type = rewrite_as_type_leaves(type,
+        AS_LEAF_RESOLVE_ALIASED, opt);
       bool keep_aliased = type_has_aliased(norm_type);
       ast_t* a_type = keep_aliased ?
-        rewrite_as_type_leaves(norm_type, AS_LEAF_STRIP_EPHEMERAL) :
+        rewrite_as_type_leaves(norm_type, AS_LEAF_STRIP_EPHEMERAL, opt) :
         alias(norm_type, opt);
 
       if((norm_type != type) && (a_type != norm_type))

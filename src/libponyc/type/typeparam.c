@@ -1095,7 +1095,8 @@ static bool lower_bound_view_is_exact(ast_t* type,
 }
 
 static bool lower_bound_view_check_and_tighten(ast_t* pre_type,
-  ast_t* post_type, ast_t* typeparamref, constraint_mask_memo_t* memo)
+  ast_t* post_type, ast_t* typeparamref, constraint_mask_memo_t* memo,
+  pass_opt_t* opt)
 {
   switch(ast_id(pre_type))
   {
@@ -1111,7 +1112,7 @@ static bool lower_bound_view_check_and_tighten(ast_t* pre_type,
       while((pre_child != NULL) && (post_child != NULL))
       {
         if(!lower_bound_view_check_and_tighten(pre_child, post_child,
-          typeparamref, memo))
+          typeparamref, memo, opt))
           return false;
 
         pre_child = ast_sibling(pre_child);
@@ -1175,7 +1176,7 @@ static bool lower_bound_view_check_and_tighten(ast_t* pre_type,
       else
         type_set_eph(eph_pre, TK_EPHEMERAL);
 
-      ast_t* eph_post = typeparam_apply_series(eph_pre, typeparamref);
+      ast_t* eph_post = typeparam_apply_series(eph_pre, typeparamref, opt);
       bool ok = false;
 
       if(((ast_id(eph_post) == TK_NOMINAL) ||
@@ -1831,7 +1832,8 @@ static void apply_post_conv_eph(ast_t* type, token_id eph)
   }
 }
 
-static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower)
+static ast_t* constraint_cap(ast_t* typeparamref,
+  bool is_lower, pass_opt_t* opt)
 {
   eph_map_t chain_map = eph_map_identity();
   ast_t* constraint = typeparam_constraint_with_eph(typeparamref, &chain_map);
@@ -1866,12 +1868,12 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower)
   // changed as the value was changed.
   if(has_series)
   {
-    ast_t* converted = typeparam_apply_series(r_constraint, typeparamref);
+    ast_t* converted = typeparam_apply_series(r_constraint, typeparamref, opt);
 
     if(cap_series_ends_in_view(typeparamref))
     {
       if(is_lower && !lower_bound_view_check_and_tighten(r_constraint,
-        converted, typeparamref, &memo))
+        converted, typeparamref, &memo, opt))
       {
         constraint_mask_memo_destroy(&memo);
         ast_free_unattached(r_constraint);
@@ -1899,7 +1901,7 @@ static ast_t* constraint_cap(ast_t* typeparamref, bool is_lower)
   return r_constraint;
 }
 
-ast_t* typeparam_apply_series(ast_t* type, ast_t* from)
+ast_t* typeparam_apply_series(ast_t* type, ast_t* from, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -1911,7 +1913,7 @@ ast_t* typeparam_apply_series(ast_t* type, ast_t* from)
 
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
-        ast_append(r_type, typeparam_apply_series(child, from));
+        ast_append(r_type, typeparam_apply_series(child, from, opt));
 
       return r_type;
     }
@@ -1984,7 +1986,7 @@ ast_t* typeparam_apply_series(ast_t* type, ast_t* from)
       if(unfolded == NULL)
         return ast_dup(type);
 
-      ast_t* r_type = typeparam_apply_series(unfolded, from);
+      ast_t* r_type = typeparam_apply_series(unfolded, from, opt);
       ast_free_unattached(unfolded);
       return r_type;
     }
@@ -1996,14 +1998,15 @@ ast_t* typeparam_apply_series(ast_t* type, ast_t* from)
       AST_GET_CHILDREN(type, left, right);
 
       if(cap_series_has_conversion(from))
-        return typeparam_apply_series(right, from);
+        return typeparam_apply_series(right, from, opt);
 
       // Applying `from` to the right side would put its views before the
       // arrow's whole-type steps. Apply the views to the arrow's least upper
       // bound instead.
       if(!arrow_mods_empty(type))
       {
-        ast_t* bound = viewpoint_arrow_lub_target(type, CAPENTRY_NEED, from);
+        ast_t* bound = viewpoint_arrow_lub_target(type, CAPENTRY_NEED,
+          from, opt);
 
         // Without a bound, the views can't be applied: give the target as a
         // tag. Every capability the views could give is a subtype of tag.
@@ -2018,12 +2021,13 @@ ast_t* typeparam_apply_series(ast_t* type, ast_t* from)
             CAPENTRY_NEED, from);
         }
 
-        ast_t* r_type = typeparam_apply_series(bound, from);
+        ast_t* r_type = typeparam_apply_series(bound, from, opt);
         ast_free_unattached(bound);
         return r_type;
       }
 
-      return ast_from_arrow(type, left, typeparam_apply_series(right, from));
+      return ast_from_arrow(type, left, typeparam_apply_series(right,
+        from, opt));
     }
 
     default: {}
@@ -2070,13 +2074,13 @@ ast_t* typeparam_origin(ast_t* def)
   return owner;
 }
 
-ast_t* typeparam_upper(ast_t* typeparamref)
+ast_t* typeparam_upper(ast_t* typeparamref, pass_opt_t* opt)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
-  return constraint_cap(typeparamref, false);
+  return constraint_cap(typeparamref, false, opt);
 }
 
-ast_t* typeparam_lower(ast_t* typeparamref)
+ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
   ast_t* constraint = typeparam_constraint(typeparamref);
@@ -2086,7 +2090,7 @@ ast_t* typeparam_lower(ast_t* typeparamref)
   if(!is_known(constraint))
     return NULL;
 
-  return constraint_cap(typeparamref, true);
+  return constraint_cap(typeparamref, true, opt);
 }
 
 void typeparam_set_cap(ast_t* typeparamref)

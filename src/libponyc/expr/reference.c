@@ -1234,7 +1234,7 @@ static bool loses_cap_when_aliased(pass_opt_t* opt, ast_t* type,
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
 
-  if(viewpoint_possible_caps_this(type, this_cap, caps, ephs, &count) &&
+  if(viewpoint_possible_caps_this(type, this_cap, caps, ephs, &count, opt) &&
     (count > 0))
   {
     for(int i = 0; i < count; i++)

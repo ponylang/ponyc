@@ -22,7 +22,19 @@
 
 
 class FlattenTest: public PassTest
-{};
+{
+protected:
+  // Check that `src` fails at the flatten pass with exactly one error, `msg`,
+  // on line `line`.
+  void expect_one_error_at(const char* src, const char* msg, size_t line)
+  {
+    const char* errs[] = {msg, NULL};
+    DO(test_expected_errors(src, "flatten", errs));
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    ASSERT_NE((void*)NULL, e);
+    ASSERT_EQ(line, e->line);
+  }
+};
 
 /*
 static void test(const char* before, const char* after, token_id start_id)
@@ -1419,4 +1431,72 @@ TEST_F(FlattenTest, EphemeralInIftypeGuardForUnconstrainedTypeParamCompiles)
     "    iftype A <: Ephem => 1";
 
   TEST_COMPILE(src);
+}
+
+static const char* left_nested_viewpoint_error =
+  "only 'this', refcaps, and type parameters can be viewpoints";
+
+TEST_F(FlattenTest, WrittenLeftNestedViewpointRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "class C[A: Any #any, B: Any #any]\n"
+    "  fun f(x: (A->B)->Foo ref) => None";
+
+  DO(expect_one_error_at(src, left_nested_viewpoint_error, 3));
+}
+
+// The scope pass copies an iftype's supertype into a narrowed type
+// parameter's constraint and marks the copy compiler-written. Flatten reports
+// the left-nested viewpoint where the program wrote it, once.
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeTypeArgReportedOnce)
+{
+  const char* src =
+    "class Foo\n"
+    "class Box2[X]\n"
+    "primitive P\n"
+    "  fun test[A: Any #any, B: Any #any, C: Any #any]() =>\n"
+    "    iftype A <: Box2[(B->C)->Foo ref] then\n"
+    "      None\n"
+    "    end";
+
+  DO(expect_one_error_at(src, left_nested_viewpoint_error, 5));
+}
+
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInMethodGuardTypeArgReportedOnce)
+{
+  const char* src =
+    "class Foo\n"
+    "class Box2[X]\n"
+    "class G[A: Any #any, B: Any #any, C: Any #any]\n"
+    "  fun f(): U8 iftype A <: Box2[(B->C)->Foo ref] => 1\n"
+    "  fun f(): U8 => 0";
+
+  DO(expect_one_error_at(src, left_nested_viewpoint_error, 4));
+}
+
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInOrGuardTypeArgReportedOnce)
+{
+  const char* src =
+    "class Foo\n"
+    "class Box2[X]\n"
+    "class G[A: Any #any, B: Any #any, C: Any #any]\n"
+    "  fun f(): U8 iftype A <: Box2[(B->C)->Foo ref] or A <: Foo ref => 1\n"
+    "  fun f(): U8 => 0";
+
+  DO(expect_one_error_at(src, left_nested_viewpoint_error, 4));
+}
+
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInTupleIftypeReportedOnce)
+{
+  const char* src =
+    "class Foo\n"
+    "class Box2[X]\n"
+    "primitive P\n"
+    "  fun test[A: Any #any, B: Any #any, C: Any #any]() =>\n"
+    "    iftype (A, C) <: (Box2[(B->C)->Foo ref], Foo ref) then\n"
+    "      None\n"
+    "    end";
+
+  DO(expect_one_error_at(src, left_nested_viewpoint_error, 5));
 }

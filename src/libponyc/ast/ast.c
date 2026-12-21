@@ -514,9 +514,23 @@ ast_t* ast_from_arrow(ast_t* orig, ast_t* left, ast_t* right)
   ast_append(arrow, right);
 
   if(ast_checkflag(orig, AST_FLAG_ARROW_EPH_VAL))
+  {
     ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
+    ast_arrow_mark_provenance(arrow);
+  }
 
   return arrow;
+}
+
+void ast_arrow_mark_provenance(ast_t* arrow)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+
+  // ast_setflag asserts on a frozen node, so write only when needed.
+  if(ast_checkflag(arrow, AST_FLAG_ARROW_EPH_VAL) &&
+    (ast_id(ast_child(arrow)) == TK_ARROW) &&
+    !ast_checkflag(arrow, AST_FLAG_SYNTHESIZED))
+    ast_setflag(arrow, AST_FLAG_SYNTHESIZED);
 }
 
 ast_t* ast_from_string(ast_t* ast, const char* name, strtable_t* strtab)

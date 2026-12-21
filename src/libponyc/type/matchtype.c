@@ -1211,12 +1211,12 @@ static bool cap_can_be_tag(ast_t* type)
 
 // Capabilities of a fully instantiated leaf type, after resolving `!` and
 // stripping `^`. Returns false if they can't be listed.
-static bool leaf_caps(ast_t* type, token_id* caps, int* count)
+static bool leaf_caps(ast_t* type, token_id* caps, int* count, pass_opt_t* opt)
 {
   token_id ephs[CAP_SPLIT_MAX];
   *count = 0;
 
-  if(!viewpoint_possible_caps(type, caps, ephs, count))
+  if(!viewpoint_possible_caps(type, caps, ephs, count, opt))
     return false;
 
   for(int i = 0; i < *count; i++)
@@ -1293,8 +1293,8 @@ static bool pair_alias_compat(ast_t* pair, pass_opt_t* opt)
   int b_count;
 
   // A capability that can't be listed is treated as incompatible.
-  if(!leaf_caps(ast_child(pair), a_caps, &a_count) ||
-    !leaf_caps(ast_childidx(pair, 1), b_caps, &b_count))
+  if(!leaf_caps(ast_child(pair), a_caps, &a_count, opt) ||
+    !leaf_caps(ast_childidx(pair, 1), b_caps, &b_count, opt))
     return false;
 
   for(int i = 0; i < a_count; i++)
@@ -1743,7 +1743,7 @@ static matchtype_t is_typeparam_match_x(ast_t* operand, ast_t* pattern,
       return ok;
   }
 
-  ast_t* operand_upper = typeparam_upper(operand);
+  ast_t* operand_upper = typeparam_upper(operand, opt);
 
   // An unconstrained typeparam could match anything.
   if(operand_upper == NULL)
@@ -2274,7 +2274,7 @@ static bool nominal_with_typeparams_could_be_subtype_impl(ast_t* sub,
 
     case TK_TYPEPARAMREF:
     {
-      ast_t* upper = typeparam_upper(super);
+      ast_t* upper = typeparam_upper(super, opt);
       if(upper == NULL)
         return true;
 
@@ -2315,7 +2315,7 @@ static bool could_be_subtype_ignore_cap(ast_t* sub, ast_t* super,
   {
     case TK_TYPEPARAMREF:
     {
-      ast_t* upper = typeparam_upper(sub);
+      ast_t* upper = typeparam_upper(sub, opt);
       if(upper == NULL)
         return true;
 
@@ -2449,7 +2449,7 @@ static bool every_arm_could_unify(subst_t* subst, ast_t* compound, ast_t* other,
 // unconstrained tp admits every type.
 static bool could_satisfy_constraint(ast_t* other, ast_t* tp, pass_opt_t* opt)
 {
-  ast_t* upper = typeparam_upper(tp);
+  ast_t* upper = typeparam_upper(tp, opt);
   if(upper == NULL)
     return true;
 
@@ -2729,8 +2729,8 @@ cleanup:
 //     bare type parameter) distributes over the arms (see
 //     compound_types_could_unify).
 //   - an arrow type (viewpoint adaptation) on either side: when both
-//     sides are arrows with the same left-hand side and
-//     AST_FLAG_ARROW_EPH_VAL flag, the viewpoint is deterministic so the
+//     sides are arrows with the same left-hand side and the same marks
+//     (viewpoint_arrow_same_marks), the viewpoint is deterministic so the
 //     arrows unify iff the right-hand sides do.
 //     Otherwise, each arrow is reduced to its viewpoint bound
 //     (viewpoint_upper when the leftmost viewpoint is `this`, viewpoint_lower
@@ -2792,8 +2792,8 @@ static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
     if(b_bound != NULL)
       return typeargs_could_unify(subst, a, b_bound, opt);
 
-    ast_t* a_up = typeparam_upper(a);
-    ast_t* b_up = typeparam_upper(b);
+    ast_t* a_up = typeparam_upper(a, opt);
+    ast_t* b_up = typeparam_upper(b, opt);
     bool r;
 
     if((a_up == NULL) || (b_up == NULL))
@@ -3797,7 +3797,7 @@ static matchtype_t is_x_match_typeparam(ast_t* operand, ast_t* pattern,
   if(ok != MATCHTYPE_REJECT)
     return ok;
 
-  ast_t* pattern_upper = typeparam_upper(pattern);
+  ast_t* pattern_upper = typeparam_upper(pattern, opt);
 
   // An unconstrained typeparam can match anything.
   if(pattern_upper == NULL)
