@@ -1,0 +1,28 @@
+name: Check macOS FFI symbols
+
+on:
+  pull_request:
+    paths:
+      - 'packages/**/*.pony'
+      - 'tools/**/*.pony'
+      - 'CMakeLists.txt'
+      - '.ci-scripts/check_macos_ffi_symbols.py'
+      - '.github/workflows/check-macos-ffi-symbols.yml'
+
+concurrency:
+  group: check-macos-ffi-symbols-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check macOS FFI symbols
+    # The check needs the macOS SDK. It compiles for x86-64 macOS on arm64.
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+      - name: Check FFI declarations
+        run: python3 .ci-scripts/check_macos_ffi_symbols.py
