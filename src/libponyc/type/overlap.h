@@ -24,27 +24,91 @@ typedef enum
  * must have passed PASS_TRAITS, which adds the methods that a definition
  * inherits.
  *
- * Each part of the two types that holds no type parameter, no arrow and no
- * alias whose body holds `^` goes whole to the subtype check, which ignores
- * the part's own capability but compares the capabilities inside its type
- * arguments. could_overlap ignores the capabilities of all other parts,
- * including a type argument at an invariant position.
+ * could_overlap compares most parts of the two types itself, and ignores
+ * their capabilities, including the capability of a type argument at an
+ * invariant position. It gives a part to the subtype check instead when all
+ * of these hold:
+ *
+ * - The part holds no type parameter, no arrow and no alias whose body holds
+ *   `^`.
+ * - The rules that compare no types don't decide it.
+ * - could_overlap didn't reach the part through a type parameter's binding
+ *   or constraint, or through the methods of an intersection whose members
+ *   it found by following a binding.
+ *
+ * The subtype check ignores the part's own capability, but compares the
+ * capabilities inside its type arguments.
  *
  * Only OVERLAP_NO is a proof: no instantiation lets one value have both
  * types. OVERLAP_MAYBE means the check found no proof. OVERLAP_INDETERMINATE
- * means the check stopped before it found one: at a recursion guard, at the
- * depth limit on nested calls, at a work limit that a test sets, or at the
- * work budget, a fixed number of counted operations. The budget counts the
- * check's own work and the work that the subtype checks it calls report.
+ * means the check stopped before it found one. It stops at the guard on
+ * expansive cycles, at the subtype check's guard on a pair that it was
+ * given, at the depth limit on nested calls, at a work limit that a test
+ * sets, and at the work budget, which is a fixed number of counted
+ * operations. It also stops when it can't key a definition, because two
+ * definitions have the same key or an anonymous definition's method is no
+ * longer in its type. A correct compiler gives neither of these two. The
+ * budget counts the check's own work and a fixed number of operations for
+ * each part it gives to the subtype check, not the work of the subtype
+ * check.
  *
- * The result can change when the arguments change places, or when a type's
- * methods are in a different order. A call that stops at a limit can give
- * INDETERMINATE in one order and another result in the other. Also, the order
- * decides which binding a type parameter gets first. When that binding holds
- * no type parameter, the later parts that meet it go whole to the subtype
- * check, which compares the capabilities inside their type arguments, so one
- * order can give NO where the other gives MAYBE. In every order, a NO is a
- * proof. Callers that skip a check or report "can never match" must test for
+ * Inside an `iftype`, the check reads a type parameter's constraint as it is
+ * written, not as the `iftype` narrows it, so a NO that only the narrowed
+ * constraint shows is a MAYBE.
+ *
+ * Neither the order of the arguments nor the order of the declarations, of a
+ * type's methods, or of the members of a union, an intersection or a
+ * provides list changes the result or the work, with these exceptions:
+ *
+ * - Two or more lambda types in one union, intersection or provides list, or
+ *   inside its members, take their order in the check from the order they
+ *   are written in, and so do the lambda types of FFI declarations of one
+ *   name. When they are reordered, the work can change.
+ * - The compiler can build different definitions for some type parameter
+ *   constraints that hold two lambda types, depending on their order
+ *   (ponylang/ponyc#8111).
+ * - The check orders two packages whose directories have the same name,
+ *   ignoring the case of ASCII letters, by the order in which they were
+ *   loaded.
+ * - The check meets the `iftype` specializations of a method in the order
+ *   in which they are written, which the language gives a meaning. When
+ *   they are reordered, the work can change.
+ * - When the compiler builds a union, it keeps one of two members that are
+ *   subtypes of each other, such as two interfaces with the same methods,
+ *   or a type parameter and the type it is constrained to: the one it meets
+ *   first. So the order of such members can change the type that the check
+ *   receives, and with it the work and the result (ponylang/ponyc#8154).
+ *
+ * The check also orders what it compares by the names of definitions, of
+ * methods and of package directories, and by the positions of type
+ * parameters, so renaming a definition, a method or a package's directory,
+ * or reordering a list of type parameters, can change the work. A package's
+ * directory name is the last part of the path that the compiler found for
+ * the package. The check ignores the case of ASCII letters in it, but not of
+ * other letters, and on Windows a symbolic link, a junction or a short name
+ * can give one directory another name. The directory of the program's own
+ * package, the one the compiler was given, doesn't count: that package has
+ * a fixed place in the order, but only where it is the program, so a query on
+ * the types of a package that is the program in one compile and a dependency
+ * in another can do different work in the two. Where the work changes, a
+ * call can stop at a different point. ponylang/ponyc#8131 tracks replacing
+ * the limits that such a stop depends on.
+ *
+ * A call that neither guard, the depth limit, a work limit nor the budget
+ * stops gives the same result in every such order and naming, with two
+ * exceptions. First, when the types force a type parameter into an
+ * equation in which it occurs in its own binding or link, through a type
+ * argument, a union or an intersection, such as `A = Wrap[B]` and
+ * `B = Box[A]`, or `A = (B | U8)` and `A = B`, the check refuses the binding
+ * or link that it meets second. Which one that is follows names, so renaming
+ * a method can change NO into MAYBE (ponylang/ponyc#8142). Both results are
+ * sound. Second, where the compiler builds different definitions or a
+ * different type, as the exceptions above for ponylang/ponyc#8111 and
+ * ponylang/ponyc#8154 say, the check compares what it receives, and the
+ * result can follow it. Both results are sound for the types the check
+ * receives.
+ *
+ * Callers that skip a check or report "can never match" must test for
  * OVERLAP_NO and treat the other two results the same way.
  *
  * A call can't run inside another call on the same thread.
@@ -52,9 +116,27 @@ typedef enum
 overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /**
- * The number of relation steps the last could_overlap call on this thread
- * took, with the other steps of fixed cost: methods examined by shape and
- * types visited while flattening intersections. For tests of how the work of
+ * The name by which could_overlap orders the package `module`: the name of
+ * the package's directory, which is module_filename, with ASCII letters in
+ * lower case, or an empty name for the program's own package, the one the
+ * compiler was given, which could_overlap puts before every other package.
+ * could_overlap orders two other packages with one name by
+ * module_load_index. For tests.
+ */
+const char* overlap_package_key(ast_t* module, pass_opt_t* opt);
+
+/**
+ * The order in which could_overlap sorts the members of unions and
+ * intersections: negative when `a` comes before `b`, 0 when they are the same
+ * type, and positive when `a` comes after `b`. Each type is first put in
+ * canonical form, as could_overlap puts the types it compares, except that
+ * `^` stays. For tests.
+ */
+int overlap_cmp_type(ast_t* a, ast_t* b, pass_opt_t* opt);
+
+/**
+ * The number of relation steps and other steps of fixed cost that the last
+ * could_overlap call on this thread counted. For tests of how the work of
  * could_overlap grows.
  */
 size_t overlap_step_count(void);
@@ -69,28 +151,22 @@ size_t overlap_validation_count(void);
 
 /**
  * The number of occurs-check visits the last could_overlap call on this
- * thread made, with an alias reference counted as one more than its size.
- * For tests of how the work of could_overlap grows.
+ * thread made. For tests of how the work of could_overlap grows.
  */
 size_t overlap_occurs_visit_count(void);
 
 /**
  * The number of steps in progress that the last could_overlap call on this
  * thread examined to find a repeated step or to stop a growing chain of
- * steps, or that a remembered result added to what a step depends on. A step
- * that the check compares in full counts once for each node of its pair. For
+ * steps, or that a remembered result added to what a step depends on. For
  * tests of how the work of could_overlap grows.
  */
 size_t overlap_scan_count(void);
 
 /**
- * The number of type nodes the last could_overlap call on this thread copied,
- * compared or visited: the nodes of the trees it made, the size of each pair
- * that its relation steps hashed and compared, and the nodes it visited, with
- * an alias reference counted as one more than its size, to find whether
- * subtype.c can decide a type alone. It also counts the work that the subtype
- * check reported for each pair that holds no type parameter (see
- * subtype_work_count). For tests of how the work of could_overlap grows.
+ * The number of type nodes that the last could_overlap call on this thread
+ * made, copied, compared, sorted or visited. For tests of how the work of
+ * could_overlap grows.
  */
 size_t overlap_node_count(void);
 
@@ -105,7 +181,10 @@ void overlap_set_work_limit(size_t limit);
 
 /**
  * Whether the last could_overlap call on this thread stopped because it
- * reached the work limit, the work budget or the depth limit. For tests.
+ * reached the work limit, the work budget or the depth limit, or because it
+ * couldn't key a definition: two definitions had the same key, or an
+ * anonymous definition's method was no longer in its type. A correct
+ * compiler gives neither. For tests.
  */
 bool overlap_limit_hit(void);
 

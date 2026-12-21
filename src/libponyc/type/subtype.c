@@ -309,8 +309,10 @@ static bool is_eq_typeargs(ast_t* a, ast_t* b, errorframe_t* errorf,
   return ret;
 }
 
-// The work the checks have done on this thread; see subtype_work_count.
+// The work the checks have done on this thread while counting was on; see
+// subtype_work_count and subtype_count_work.
 static __pony_thread_local size_t work_count = 0;
+static __pony_thread_local bool counting_work = false;
 
 static size_t tree_nodes(ast_t* t)
 {
@@ -331,7 +333,7 @@ static size_t tree_nodes(ast_t* t)
 // typealias_unfold only through the counted versions below.
 static ast_t* count_built(ast_t* tree)
 {
-  if(tree != NULL)
+  if(counting_work && (tree != NULL))
     work_count += tree_nodes(tree);
 
   return tree;
@@ -3004,12 +3006,13 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
   pony_assert((sub_pass >= PASS_TRAITS) && (super_pass >= PASS_TRAITS));
   (void)sub_pass; (void)super_pass;
 
-  // type/overlap.c's nominal_sub gives NO for a nosupertype type under
-  // another definition. Its interface_super gives NO for different bareness,
-  // and its overlap_step gives NO for two traits or interfaces of different
-  // bareness, because no type is a subtype of both. A change to these rules
-  // needs the same change there, or could_overlap can say that two types
-  // never overlap when they do.
+  // type/overlap.c's nominal_sub_no gives NO for a nosupertype type under
+  // another definition, for a type under an interface of different bareness,
+  // and for a type that has no method of a matching shape for a method of
+  // the interface (see the member loop below). Its overlap_step gives NO for
+  // two traits or interfaces of different bareness, because no type is a
+  // subtype of both. A change to these rules needs the same change there, or
+  // could_overlap can say that two types never overlap when they do.
   if(ast_has_annotation(sub_def, "nosupertype", opt->strtab))
   {
     if(errorf != NULL)
@@ -3090,11 +3093,13 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
 
     subtype_temp_typeparam_enter();
 
-    // type/overlap.c's run_method gives NO when no method of the sub type
-    // satisfies any method of an interface member that has a method with no
-    // guard (see its compared_member). A change that lets a subtype leave
-    // such a member unsatisfied needs the same change there, or could_overlap
-    // can say that two types never overlap when they do.
+    // type/overlap.c gives NO when no method of the sub type satisfies any
+    // method of an interface member that has a method with no guard (see its
+    // compared_member): its run_method after comparing the methods' types,
+    // and its all_available, which nominal_sub_no and structural call, when
+    // no method of the sub type has a matching shape. A change that lets a
+    // subtype leave such a member unsatisfied needs the same change there, or
+    // could_overlap can say that two types never overlap when they do.
     simplified_methodgroup_t super_g;
     simplify_reified_methodgroup(super_member, super_typeparams,
       super_typeargs, NULL, &super_g, opt);
@@ -3215,7 +3220,7 @@ static bool is_nominal_sub_interface(ast_t* sub, ast_t* super,
   bool ret = true;
 
   // A struct has no descriptor, so can't be a subtype of an interface.
-  // type/overlap.c's nominal_sub gives NO for a struct under any other
+  // type/overlap.c's nominal_sub_no gives NO for a struct under any other
   // definition, so a change to this rule, or to is_struct_sub_trait, needs
   // the same change there, or could_overlap can say that two types never
   // overlap when they do.
@@ -3350,7 +3355,11 @@ static bool nominal_provides_trait(ast_t* type, ast_t* trait,
   token_id tcap = type_cap(trait);
   token_id teph = type_eph(trait);
 
-  // Check traits, depth first.
+  // Check traits, depth first. type/overlap.c's provided_traits follows the
+  // provides lists as this loop does, and its nominal_sub_no gives NO for a
+  // type under a trait that the walk doesn't find. A change to which entries
+  // of a provides list make a type a subtype of a trait needs the same change
+  // there.
   ast_t* child = ast_child(traits);
 
   while(child != NULL)
@@ -3398,7 +3407,7 @@ static bool is_entity_sub_trait(ast_t* sub, ast_t* super,
   return true;
 }
 
-// type/overlap.c's nominal_sub gives NO for a struct under a trait by this
+// type/overlap.c's nominal_sub_no gives NO for a struct under a trait by this
 // rule, so a change to it needs the same change there, or could_overlap can
 // say that two types never overlap when they do.
 static bool is_struct_sub_trait(ast_t* sub, ast_t* super, errorframe_t* errorf, pass_opt_t* opt)
@@ -3434,8 +3443,8 @@ static bool is_trait_sub_trait(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return ret;
 }
 
-// type/overlap.c's nominal_sub gives NO by this rule, so a change to it needs
-// the same change there, or could_overlap can say that two types never
+// type/overlap.c's nominal_sub_no gives NO by this rule, so a change to it
+// needs the same change there, or could_overlap can say that two types never
 // overlap when they do.
 static bool is_interface_sub_trait(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
@@ -4992,7 +5001,8 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   size_t my_depth = type_assume_depth(TYPE_ASSUME_SUBTYPE);
 
   // A check scans the assumption stack and the pairs proven so far.
-  work_count += 1 + my_depth + type_assume_proven_mark(TYPE_ASSUME_SUBTYPE);
+  if(counting_work)
+    work_count += 1 + my_depth + type_assume_proven_mark(TYPE_ASSUME_SUBTYPE);
 
   // Top-level boundary: drop any cache state from a prior user-level
   // subtype call. Two reasons combine here.
@@ -5473,6 +5483,11 @@ static bool is_x_sub_x_impl(ast_t* sub, ast_t* super, check_cap_t check_cap,
 size_t subtype_work_count(void)
 {
   return work_count;
+}
+
+void subtype_count_work(bool on)
+{
+  counting_work = on;
 }
 
 bool is_subtype(ast_t* sub, ast_t* super, errorframe_t* errorf,

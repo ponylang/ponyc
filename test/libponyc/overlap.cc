@@ -1,12 +1,18 @@
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <map>
+#include <random>
+#include <sstream>
 #include <string>
 #include <platform.h>
+#include <pkg/package.h>
+#include <pkg/program.h>
 #include <type/overlap.h>
 #include <type/reify.h>
 #include <type/subtype.h>
 #include <type/typealias.h>
 #include <type/typeparam.h>
+#include <../libponyrt/mem/pool.h>
 #include <vector>
 #include "util.h"
 
@@ -16,6 +22,277 @@
 // `expected`.
 #define OVERLAP_BOTH(expected, a, b) \
   ASSERT_TRUE(both_orders(OVERLAP_##expected, a, b))
+
+// What one could_overlap call gave: its result, its five counts, and whether
+// it reached a limit.
+struct OverlapRun
+{
+  overlap_t result;
+  size_t steps;
+  size_t validations;
+  size_t occurs_visits;
+  size_t scans;
+  size_t nodes;
+  bool hit;
+
+  size_t total() const
+  {
+    return steps + validations + occurs_visits + scans + nodes;
+  }
+
+  bool operator==(const OverlapRun& other) const
+  {
+    return (result == other.result) && (hit == other.hit) &&
+      (steps == other.steps) && (validations == other.validations) &&
+      (occurs_visits == other.occurs_visits) && (scans == other.scans) &&
+      (nodes == other.nodes);
+  }
+
+  std::string describe() const
+  {
+    const char* names[] = {"NO", "MAYBE", "INDETERMINATE"};
+    std::ostringstream out;
+    out << names[result] << (hit ? " at the limit" : "") << ", counts "
+      << steps << " " << validations << " " << occurs_visits << " " << scans
+      << " " << nodes;
+    return out.str();
+  }
+};
+
+static OverlapRun run_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  OverlapRun r;
+  r.result = could_overlap(a, b, opt);
+  r.steps = overlap_step_count();
+  r.validations = overlap_validation_count();
+  r.occurs_visits = overlap_occurs_visit_count();
+  r.scans = overlap_scan_count();
+  r.nodes = overlap_node_count();
+  r.hit = overlap_limit_hit();
+  return r;
+}
+
+// Shuffles the n items at `items` with `rng`. The standard leaves the
+// algorithm of std::shuffle and of the standard distributions to each
+// library, but fixes mt19937's output, so this shuffle, which uses only that
+// output, gives one order with every standard library.
+template <typename T>
+static void seeded_shuffle(T* items, size_t n, std::mt19937* rng)
+{
+  for(size_t i = n; i > 1; i--)
+    std::swap(items[i - 1], items[(*rng)() % i]);
+}
+
+// The order of n items in variant `variant` of the list numbered `list`.
+// Variant 0 keeps the order. Each variant below n! is the next permutation
+// in lexicographic order, so a list of up to three items takes every order
+// in the first six variants. Each later variant shuffles the list with a
+// generator seeded by the variant and the list.
+static std::vector<size_t> variant_order(size_t n, size_t variant,
+  size_t list)
+{
+  std::vector<size_t> order(n);
+
+  for(size_t i = 0; i < n; i++)
+    order[i] = i;
+
+  size_t permutations = 1;
+
+  for(size_t i = 2; (i <= n) && (permutations <= variant); i++)
+    permutations *= i;
+
+  if(variant < permutations)
+  {
+    for(size_t v = 0; v < variant; v++)
+      std::next_permutation(order.begin(), order.end());
+
+    return order;
+  }
+
+  std::mt19937 rng((uint32_t)((variant * 7919) + list));
+  seeded_shuffle(order.data(), n, &rng);
+  return order;
+}
+
+// Writes each `<<|a;b;c>>` in `src` as the union and each `<<&a;b;c>>` as
+// the intersection of its members, in the order of the variant. A member can
+// hold more of them. Numbers each list from *list on.
+static std::string expand_alternatives(const std::string& src,
+  size_t variant, size_t* list)
+{
+  std::string out;
+  size_t i = 0;
+
+  while(i < src.size())
+  {
+    if((src.compare(i, 3, "<<|") != 0) && (src.compare(i, 3, "<<&") != 0))
+    {
+      out += src[i++];
+      continue;
+    }
+
+    char op = src[i + 2];
+    size_t depth = 1;
+    size_t j = i + 3;
+    size_t start = j;
+    std::vector<std::string> members;
+
+    while((depth > 0) && (j < src.size()))
+    {
+      if(src.compare(j, 2, "<<") == 0)
+      {
+        depth++;
+        j += 3;
+      } else if(src.compare(j, 2, ">>") == 0) {
+        depth--;
+
+        if(depth == 0)
+          members.push_back(src.substr(start, j - start));
+
+        j += 2;
+      } else {
+        if((src[j] == ';') && (depth == 1))
+        {
+          members.push_back(src.substr(start, j - start));
+          start = j + 1;
+        }
+
+        j++;
+      }
+    }
+
+    size_t own = (*list)++;
+
+    for(std::string& m : members)
+      m = expand_alternatives(m, variant, list);
+
+    std::vector<size_t> order = variant_order(members.size(), variant, own);
+    out += "(";
+
+    for(size_t k = 0; k < order.size(); k++)
+    {
+      if(k > 0)
+        out += std::string(" ") + op + " ";
+
+      out += members[order[k]];
+    }
+
+    out += ")";
+    i = j;
+  }
+
+  return out;
+}
+
+static bool starts_with(const std::string& s, const char* prefix)
+{
+  return s.compare(0, strlen(prefix), prefix) == 0;
+}
+
+static bool is_method_line(const std::string& line)
+{
+  return starts_with(line, "  fun ") || starts_with(line, "  new ") ||
+    starts_with(line, "  be ");
+}
+
+// The name of the method declared on `line`.
+static std::string method_line_name(const std::string& line)
+{
+  size_t i = line.find_first_of(' ', 2) + 1;
+  const char* caps[] = {"ref ", "box ", "val ", "iso ", "trn ", "tag ", "@"};
+
+  for(const char* cap : caps)
+  {
+    if(line.compare(i, strlen(cap), cap) == 0)
+      i += strlen(cap);
+  }
+
+  size_t end = line.find_first_of("[(", i);
+  return line.substr(i, end - i);
+}
+
+// Variant `variant` of the program `src` (see check_every_order). A `use`
+// of a package stays first and in its place, and the FFI declarations follow
+// in another order.
+static std::string variant_source(const std::string& src, size_t variant)
+{
+  size_t list = 0;
+  std::string text = expand_alternatives(src, variant, &list);
+  std::vector<std::string> uses;
+  std::vector<std::vector<std::string>> blocks;
+  std::istringstream in(text);
+  std::string line;
+
+  std::vector<std::string> ffi_uses;
+
+  while(std::getline(in, line))
+  {
+    if(line.empty())
+      continue;
+
+    if(starts_with(line, "use @"))
+      ffi_uses.push_back(line);
+    else if(starts_with(line, "use "))
+      uses.push_back(line);
+    else if(line[0] != ' ')
+      blocks.push_back({line});
+    else
+      blocks.back().push_back(line);
+  }
+
+  std::vector<std::string> rendered;
+
+  for(const std::vector<std::string>& block : blocks)
+  {
+    std::string out = block[0] + "\n";
+    std::vector<std::string> names;
+    std::vector<std::string> groups;
+    std::string* current = NULL;
+
+    for(size_t i = 1; i < block.size(); i++)
+    {
+      const std::string& l = block[i];
+
+      if(is_method_line(l))
+      {
+        std::string name = method_line_name(l);
+        size_t g = std::find(names.begin(), names.end(), name) - names.begin();
+
+        if(g == names.size())
+        {
+          names.push_back(name);
+          groups.push_back("");
+        }
+
+        current = &groups[g];
+        *current += l + "\n";
+      } else if(starts_with(l, "    ") && (current != NULL)) {
+        *current += l + "\n";
+      } else {
+        current = NULL;
+        out += l + "\n";
+      }
+    }
+
+    for(size_t g : variant_order(groups.size(), variant, list++))
+      out += groups[g];
+
+    rendered.push_back(out);
+  }
+
+  std::string out;
+
+  for(const std::string& u : uses)
+    out += u + "\n";
+
+  for(size_t u : variant_order(ffi_uses.size(), variant, list++))
+    out += ffi_uses[u] + "\n";
+
+  for(size_t b : variant_order(rendered.size(), variant, list++))
+    out += rendered[b];
+
+  return out;
+}
 
 class OverlapTest : public PassTest
 {
@@ -85,28 +362,299 @@ protected:
       << result_name(ba) << (hit_ba ? " at the limit" : "") << ", expected "
       << result_name(expected) << (hit ? " at the limit" : "");
   }
-};
 
-// The counts of one could_overlap call.
-struct OverlapCounts
-{
-  overlap_t result;
-  size_t steps;
-  size_t validations;
-  size_t occurs_visits;
-  size_t scans;
-  size_t nodes;
+  // Whether check_every_order also compares the order of the anonymous
+  // definitions (see anonymous_order).
+  bool compare_anonymous = false;
 
-  size_t total() const
+  struct MethodSearch
   {
-    return steps + validations + occurs_visits + scans + nodes;
+    ast_t* method;
+    size_t position;
+    bool found;
+  };
+
+  static void find_method(void* env, ast_t* method, size_t position)
+  {
+    MethodSearch* s = (MethodSearch*)env;
+
+    if(method == s->method)
+    {
+      s->position = position;
+      s->found = true;
+    }
+  }
+
+  // Sets *position to the position of `method` among the methods of `def`
+  // that have its name. False when `method` isn't a method of `def`.
+  static bool method_position(ast_t* def, ast_t* method, size_t* position)
+  {
+    MethodSearch s = {method, 0, false};
+    program_method_positions(def, find_method, &s);
+    *position = s.position;
+    return s.found;
+  }
+
+  // A name for the anonymous definition `def` that doesn't use its hygienic
+  // name, which changes when earlier declarations move: where the compiler
+  // made it, and its text.
+  std::string anonymous_label(ast_t* def)
+  {
+    const anon_key_t* k = program_anon_key(def);
+    std::ostringstream out;
+    ast_t* e = k->enclosing;
+
+    if(ast_id(e) == TK_MODULE)
+    {
+      out << "package " << overlap_package_key(e, &opt);
+    } else if(program_anon_key(e) != NULL) {
+      out << "(" << anonymous_label(e) << ")";
+    } else {
+      out << ast_name(ast_child(e));
+    }
+
+    size_t position = 0;
+
+    if(anon_slot_has_method(k->slot))
+      EXPECT_TRUE(method_position(e, k->method, &position));
+
+    out << "/" << k->slot << "/" << ((k->name != NULL) ? k->name : "") << "/"
+      << position << "/" << k->index << "/" << ast_nice_name(ast_child(def));
+
+    for(ast_t* m = ast_child(ast_childidx(def, 4)); m != NULL;
+      m = ast_sibling(m))
+    {
+      ast_t* first = (ast_id(m) == TK_METHODGROUP) ? ast_child(m) : m;
+
+      if(ast_id(first) == TK_FUN)
+        out << " " << ast_name(ast_childidx(first, 1));
+    }
+
+    return out.str();
+  }
+
+  // The labels of the anonymous definitions of the program, sorted, with a
+  // label that two definitions share listed twice.
+  std::vector<std::string> anonymous_labels()
+  {
+    std::vector<std::string> labels;
+
+    for(ast_t* m = ast_child(program); m != NULL; m = ast_sibling(m))
+    {
+      for(ast_t* f = ast_child(m); f != NULL; f = ast_sibling(f))
+      {
+        for(ast_t* d = ast_child(f); d != NULL; d = ast_sibling(d))
+        {
+          if(program_anon_key(d) != NULL)
+            labels.push_back(anonymous_label(d));
+        }
+      }
+    }
+
+    std::sort(labels.begin(), labels.end());
+    return labels;
+  }
+
+  // For each pair of anonymous definitions of the program, by label, the
+  // sign of overlap_cmp_type on nominal types that name them. A label that
+  // two definitions share is left out. Two definitions with one key would
+  // compare by address, and a query that compares them stops at a limit, so
+  // a query on each pair must stop at none.
+  std::map<std::string, int> anonymous_order()
+  {
+    std::map<std::string, ast_t*> defs;
+    std::vector<std::string> shared;
+
+    for(ast_t* m = ast_child(program); m != NULL; m = ast_sibling(m))
+    {
+      for(ast_t* f = ast_child(m); f != NULL; f = ast_sibling(f))
+      {
+        for(ast_t* d = ast_child(f); d != NULL; d = ast_sibling(d))
+        {
+          if(program_anon_key(d) == NULL)
+            continue;
+
+          std::string label = anonymous_label(d);
+
+          if(defs.count(label) > 0)
+            shared.push_back(label);
+
+          defs[label] = d;
+        }
+      }
+    }
+
+    for(const std::string& label : shared)
+      defs.erase(label);
+
+    std::vector<std::pair<std::string, ast_t*>> types;
+
+    for(auto& d : defs)
+    {
+      ast_t* n = ast_from(d.second, TK_NOMINAL);
+      ast_append(n, ast_from(d.second, TK_NONE));
+      ast_append(n, ast_from_string(d.second, ast_name(ast_child(d.second)),
+        opt.strtab));
+      ast_append(n, ast_from(d.second, TK_NONE));
+      ast_append(n, ast_from(d.second, TK_VAL));
+      ast_append(n, ast_from(d.second, TK_NONE));
+      ast_setdata(n, d.second);
+      types.push_back({d.first, n});
+    }
+
+    std::map<std::string, int> order;
+    overlap_set_work_limit(0);
+
+    for(size_t i = 0; i < types.size(); i++)
+    {
+      for(size_t j = i + 1; j < types.size(); j++)
+      {
+        std::string pair = types[i].first + " vs " + types[j].first;
+        int c = overlap_cmp_type(types[i].second, types[j].second, &opt);
+        order[pair] = (c < 0) ? -1 : ((c > 0) ? 1 : 0);
+        OverlapRun r = run_overlap(types[i].second, types[j].second, &opt);
+        EXPECT_FALSE(r.hit) << pair << ": " << r.describe();
+      }
+    }
+
+    for(auto& t : types)
+      ast_free_unattached(t.second);
+
+    return order;
+  }
+
+  // Compiles `variants` variants of the program `src`. A variant puts in
+  // another order the declarations, the FFI declarations, the methods of
+  // each declaration, except that the methods of one name keep their order,
+  // and the members of each union and intersection written as `<<|a;b>>` or
+  // `<<&a;b>>`. A provides list is an intersection. Each declaration starts
+  // at a line with no indent, and each method takes one line, or more with a
+  // deeper indent. Variant 0 keeps the order as written. With
+  // compare_anonymous, every variant must also give each pair of anonymous
+  // definitions the same order as variant 0.
+  //
+  // Runs each query in both argument orders with no work limit, at each of
+  // `limits`, and at a third and two thirds of the work the query takes in
+  // variant 0 with no limit. Every variant and argument order must give the
+  // same result, counts and limit_hit as variant 0. Sets `first` to the runs
+  // of variant 0 with no limit, in the order of the queries.
+  void check_every_order(const std::string& src,
+    const std::vector<std::pair<std::string, std::string>>& queries,
+    size_t variants, const std::vector<size_t>& limits = {},
+    std::vector<OverlapRun>* first = NULL)
+  {
+    std::vector<std::vector<size_t>> query_limits(queries.size());
+    std::vector<std::vector<OverlapRun>> expected(queries.size());
+    std::map<std::string, int> expected_order;
+
+    for(size_t v = 0; v < variants; v++)
+    {
+      std::string vs = variant_source(src, v);
+      DO(test_compile(vs.c_str(), "expr"));
+
+      if(compare_anonymous)
+      {
+        std::map<std::string, int> order = anonymous_order();
+
+        if(v == 0)
+          expected_order = order;
+
+        ASSERT_EQ(expected_order.size(), order.size()) << "variant " << v;
+
+        for(auto& e : expected_order)
+          ASSERT_EQ(e.second, order[e.first]) << e.first << ", variant " << v
+            << "\nvariant source:\n" << vs;
+      }
+
+      for(size_t q = 0; q < queries.size(); q++)
+      {
+        ast_t* a = type_of(queries[q].first.c_str());
+        ast_t* b = type_of(queries[q].second.c_str());
+        ASSERT_NE((void*)NULL, a) << queries[q].first;
+        ASSERT_NE((void*)NULL, b) << queries[q].second;
+
+        if(v == 0)
+        {
+          overlap_set_work_limit(0);
+          OverlapRun r = run_overlap(a, b, &opt);
+
+          if(first != NULL)
+            first->push_back(r);
+
+          query_limits[q] = {0, r.total() / 3, (2 * r.total()) / 3};
+          query_limits[q].insert(query_limits[q].end(), limits.begin(),
+            limits.end());
+        }
+
+        for(size_t l = 0; l < query_limits[q].size(); l++)
+        {
+          size_t limit = query_limits[q][l];
+
+          if((l > 0) && (limit == 0))
+            continue;
+
+          overlap_set_work_limit(limit);
+
+          for(size_t order = 0; order < 2; order++)
+          {
+            OverlapRun r = (order == 0) ? run_overlap(a, b, &opt) :
+              run_overlap(b, a, &opt);
+
+            if(expected[q].size() <= l)
+              expected[q].resize(l + 1, r);
+
+            ASSERT_TRUE(r == expected[q][l]) << queries[q].first << " vs "
+              << queries[q].second << ", variant " << v << ", "
+              << ((order == 0) ? "as written" : "reversed") << ", limit "
+              << limit << ": " << r.describe() << ", variant 0 gave "
+              << expected[q][l].describe() << "\nvariant source:\n" << vs;
+          }
+        }
+      }
+    }
+
+    overlap_set_work_limit(0);
+  }
+
+  // Compiles each program in `srcs` in `variants` variants (see
+  // check_every_order), and runs the query `a` against `b` in both argument
+  // orders with no work limit. Each run must give `expected` without
+  // reaching a limit. Only the results are compared, so the programs can
+  // differ in names or in the order of lambda types, which changes the work.
+  void check_one_result(overlap_t expected,
+    const std::vector<std::string>& srcs, const char* a, const char* b,
+    size_t variants)
+  {
+    overlap_set_work_limit(0);
+
+    for(size_t s = 0; s < srcs.size(); s++)
+    {
+      for(size_t v = 0; v < variants; v++)
+      {
+        std::string vs = variant_source(srcs[s], v);
+        DO(test_compile(vs.c_str(), "expr"));
+
+        for(size_t order = 0; order < 2; order++)
+        {
+          OverlapRun r = (order == 0) ?
+            run_overlap(type_of(a), type_of(b), &opt) :
+            run_overlap(type_of(b), type_of(a), &opt);
+
+          ASSERT_TRUE((r.result == expected) && !r.hit) << a << " vs " << b
+            << ", program " << s << ", variant " << v << ", "
+            << ((order == 0) ? "as written" : "reversed") << ": "
+            << r.describe() << ", expected " << result_name(expected)
+            << "\nvariant source:\n" << vs;
+        }
+      }
+    }
   }
 };
 
 // Each of the five counts of `large` is at most `factor` times the same count
 // of `small`, or at most `factor` where the count of `small` is 0.
-static ::testing::AssertionResult counts_within(const OverlapCounts& large,
-  const OverlapCounts& small, size_t factor)
+static ::testing::AssertionResult counts_within(const OverlapRun& large,
+  const OverlapRun& small, size_t factor)
 {
   const char* names[] = {"steps", "validations", "occurs visits", "scans",
     "nodes"};
@@ -123,18 +671,6 @@ static ::testing::AssertionResult counts_within(const OverlapCounts& large,
   }
 
   return ::testing::AssertionSuccess();
-}
-
-static OverlapCounts measure(ast_t* a, ast_t* b, pass_opt_t* opt)
-{
-  OverlapCounts c;
-  c.result = could_overlap(a, b, opt);
-  c.steps = overlap_step_count();
-  c.validations = overlap_validation_count();
-  c.occurs_visits = overlap_occurs_visit_count();
-  c.scans = overlap_scan_count();
-  c.nodes = overlap_node_count();
-  return c;
 }
 
 // Closed types with different type arguments, alone and as type arguments of
@@ -647,16 +1183,17 @@ TEST_F(OverlapTest, MissingMethodBeforeExpansiveMethod)
   // An interface with the missing method alone needs no comparison of
   // types. Finding the missing method first keeps IE within twice that work;
   // comparing `e` first counts more.
-  OverlapCounts missing_only = measure(type_of("ce_a"), type_of("im_a"), &opt);
+  OverlapRun missing_only = run_overlap(type_of("ce_a"), type_of("im_a"), &opt);
   ASSERT_EQ(OVERLAP_NO, missing_only.result);
-  OverlapCounts reversed = measure(type_of("im_a"), type_of("ce_a"), &opt);
+  OverlapRun reversed = run_overlap(type_of("im_a"), type_of("ce_a"), &opt);
   ASSERT_EQ(OVERLAP_NO, reversed.result);
   overlap_set_work_limit(2 * std::max(missing_only.total(), reversed.total()));
   ASSERT_TRUE(both_orders_stop(OVERLAP_NO, "ce_a", "ie_a", false));
 }
 
 // An interface that lists a trait doesn't make its implementers subtypes
-// of the trait (ponylang/ponyc#7832).
+// of the trait (ponylang/ponyc#7832), and isn't a subtype of the trait
+// itself: CR's f returns such an interface where JT's returns the trait.
 TEST_F(OverlapTest, TraitOnlyThroughInterfaceProvides)
 {
   const char* src =
@@ -664,15 +1201,22 @@ TEST_F(OverlapTest, TraitOnlyThroughInterfaceProvides)
     "interface IT is T\n"
     "class CI[A] is IT\n"
     "class CT[A] is T\n"
+    "interface ITX[X] is T\n"
+    "class CR[A]\n"
+    "  fun f(): ITX[A] ? => error\n"
+    "interface JT\n"
+    "  fun f(): T ?\n"
 
     "interface Test\n"
-    "  fun z[A](ci_a: CI[A], ci_u8: CI[U8], t: T, ct_a: CT[A])";
+    "  fun z[A](ci_a: CI[A], ci_u8: CI[U8], t: T, ct_a: CT[A], cr_a: CR[A],\n"
+    "    jt: JT)";
 
   TEST_COMPILE(src);
 
   OVERLAP_BOTH(NO, "ci_a", "t");
   OVERLAP_BOTH(NO, "ci_u8", "t");
   OVERLAP_BOTH(MAYBE, "ct_a", "t");
+  OVERLAP_BOTH(NO, "cr_a", "jt");
 }
 
 // A class whose provides list has one trait and an interface is compared with
@@ -1648,13 +2192,12 @@ TEST_F(OverlapTest, BindingReadsAcrossUnionArms)
   OVERLAP_BOTH(MAYBE, "flatten_left", "flatten_right");
 }
 
-// A's binding `(B & J)` names B, so a link of A's and B's classes that kept
-// A's binding would bind B's class to a type that holds B. In `right_open`,
-// B's binding also has a type parameter, so a link would keep A's binding.
-// Three rules keep these queries finite, and each one alone is enough:
-// unify_step doesn't link two classes when either binding names the other,
-// and flatten_isect stops at a class already on its path and skips a class
-// whose binding it has flattened.
+// A's binding `(B & J)` names B, so a link of A's and B's classes would give
+// B's class a binding that holds B. In `right_open`, B's binding also has a
+// type parameter. Three rules keep these queries finite: unify_classes
+// doesn't link two classes when either names the other in a binding, and
+// flatten_isect stops at a class already on its path and skips a class whose
+// binding it has flattened.
 TEST_F(OverlapTest, SelfNamingBindingEnds)
 {
   const char* src =
@@ -1683,41 +2226,61 @@ TEST_F(OverlapTest, SelfNamingBindingEnds)
   }
 }
 
-// Linking two bound classes keeps one binding for both. The choice doesn't
-// depend on the order of the types or on their names: a binding with no type
-// parameter wins, so A ends up as U8 and can't overlap String. Each `_ba`
-// spelling swaps the roles of A and B.
-TEST_F(OverlapTest, LinkKeepsTheSameBindingInEveryOrder)
+// Linking two bound classes merges their bindings, so whichever class is the
+// root, both classes end with the same bindings, and neither the keys of the
+// type parameters nor the order in which the engine meets the pairs changes
+// the result. In `left`, A's class gets the bindings `(Q | U8)` and U8, and
+// a value of A must also be a String, which U8 can't be. Each `_ba` spelling
+// swaps the roles of A and B, and the other programs declare the type
+// parameters in another order or under other names. In `cg_left` against
+// `cg_right`, A's binding names B, so the classes aren't linked, and A's
+// binding `(B | U8)` must be a subtype of U8, which B's binding E can't be.
+TEST_F(OverlapTest, LinkMergesBindingsInEveryOrder)
 {
-  const char* src =
+  const char* body =
     "class Triple[X, Y, Z]\n"
     "interface E\n"
     "class CG[Z]\n"
     "  fun g(): Z ? => error\n"
     "interface IU\n"
     "  fun g(): U8 ?\n"
-
-    "interface Test\n"
-    "  fun z[A, B, Q](left: (Triple[A, B, A], A),\n"
+    "interface Test\n";
+  const char* sigs[] = {"z[A, B, Q]", "z[B, A, Q]", "z[Zz, Aa, Q]"};
+  const char* params =
+    "(left: (Triple[A, B, A], A),\n"
     "    right: (Triple[(Q | U8), U8, B], String),\n"
     "    left_ba: (Triple[B, A, B], B),\n"
     "    right_ba: (Triple[(Q | U8), U8, A], String),\n"
     "    cg_left: (Triple[A, B, A], CG[A]),\n"
     "    cg_right: (Triple[(B | U8), E, B], IU),\n"
     "    cg_left_ba: (Triple[B, A, B], CG[B]),\n"
-    "    cg_right_ba: (Triple[(A | U8), E, A], IU))";
+    "    cg_right_ba: (Triple[(A | U8), E, A], IU))\n";
+  std::vector<std::string> srcs;
 
-  TEST_COMPILE(src);
-
-  // Each query allocates its union-find nodes again, at other addresses, so
-  // a choice that depends on those addresses can differ between the repeats.
-  for(size_t i = 0; i < 4; i++)
+  for(const char* sig : sigs)
   {
-    OVERLAP_BOTH(NO, "left", "right");
-    OVERLAP_BOTH(NO, "left_ba", "right_ba");
-    OVERLAP_BOTH(NO, "cg_left", "cg_right");
-    OVERLAP_BOTH(NO, "cg_left_ba", "cg_right_ba");
+    std::string p = params;
+
+    // The third program names A Zz and B Aa, so their keys and their names
+    // sort the other way.
+    if(sig[2] == 'Z')
+    {
+      for(size_t i = 0; i < p.size(); i++)
+      {
+        if((p[i] == 'A') && !isalpha(p[i - 1]) && !isalpha(p[i + 1]))
+          p.replace(i, 1, "Zz");
+        else if((p[i] == 'B') && !isalpha(p[i - 1]) && !isalpha(p[i + 1]))
+          p.replace(i, 1, "Aa");
+      }
+    }
+
+    srcs.push_back(std::string(body) + "  fun " + sig + p);
   }
+
+  DO(check_one_result(OVERLAP_NO, srcs, "left", "right", 1));
+  DO(check_one_result(OVERLAP_NO, srcs, "left_ba", "right_ba", 1));
+  DO(check_one_result(OVERLAP_NO, srcs, "cg_left", "cg_right", 1));
+  DO(check_one_result(OVERLAP_NO, srcs, "cg_left_ba", "cg_right_ba", 1));
 }
 
 // An open pair that grows through a recursive generic definition stops at the
@@ -1752,9 +2315,9 @@ TEST_F(OverlapTest, ExpansiveCycleIsIndeterminate)
 
 // A chain that grows through a type parameter's constraint. `get` compares
 // `CC[A]` with Y, then with Y's constraint `K[Y]`, whose method leads to a
-// larger `CC` against Y again. The chain reaches a pair against Y before it
-// reaches the first pair against `K[Y]`, so the guard first stops it at a step
-// that expands Y's constraint.
+// larger `CC` against Y again. Each step that expands Y's constraint is
+// followed by a pair of `CC` against `K[Y]`, which expands both definitions,
+// so the guard stops the chain at such a pair.
 TEST_F(OverlapTest, GuardStopsConstraintExpansion)
 {
   const char* src =
@@ -1814,7 +2377,7 @@ TEST_F(OverlapTest, OccursThroughRecursiveAliases)
 
   TEST_COMPILE(src.c_str());
 
-  overlap_set_work_limit(10000);
+  overlap_set_work_limit(20000);
   ASSERT_TRUE(both_orders_stop(OVERLAP_MAYBE, "box_a", "box_s", false));
   ASSERT_TRUE(both_orders_stop(OVERLAP_MAYBE, "box_a", "box_l", false));
 
@@ -1866,10 +2429,10 @@ TEST_F(OverlapTest, CyclesEndWithMaybe)
   ASSERT_TRUE(both_orders_stop(OVERLAP_MAYBE, "box_isect", "box_j", false));
 }
 
-// A conjunct that needs a binding that a later conjunct makes runs again. So
-// for these definitions, the order of the methods doesn't change the answer.
-// The order can still decide whether a type parameter's first binding holds
-// a type parameter (see FirstBindingDecidesCapabilityCheck).
+// A conjunct that needs a binding that a later conjunct makes runs again, and
+// the engine compares an interface's methods in the order of their names.
+// So for these definitions, no order of the declarations, of the methods or
+// of the arguments changes the result or the work.
 TEST_F(OverlapTest, OrderIndependence)
 {
   const char* src =
@@ -1880,10 +2443,6 @@ TEST_F(OverlapTest, OrderIndependence)
     "interface IFG\n"
     "  fun f(): U8\n"
     "  fun g(x: Box[String])\n"
-    "interface IGF\n"
-    "  fun g(x: Box[String])\n"
-    "  fun f(): U8\n"
-
     "class Box2[T]\n"
     "  fun get(): T ? => error\n"
     "interface I2\n"
@@ -1896,45 +2455,34 @@ TEST_F(OverlapTest, OrderIndependence)
     "  fun m0(x: Box2[Box2[Z]])\n"
     "  fun m1(): I2 ?\n"
     "  fun m2(x: Box2[String])\n"
-    "interface J2[Z]\n"
-    "  fun m2(x: Box2[String])\n"
-    "  fun m0(x: Box2[Box2[Z]])\n"
-    "  fun m1(): I2 ?\n"
-
     "class Wrap[T]\n"
     "class Pair[X, Y]\n"
-
     "interface Test\n"
-    "  fun z[A, B](c_a: C[A], i_fg: IFG, i_gf: IGF, k_ba: K[B, A],\n"
-    "    j_a: J[A], j2_a: J2[A], pair_aa: Pair[A, A],\n"
-    "    pair_wrap_a_u8: Pair[Wrap[A], U8])";
+    "  fun z[A, B](c_a: C[A], i_fg: IFG, k_ba: K[B, A], j_a: J[A],\n"
+    "    pair_aa: Pair[A, A], pair_wrap_a_u8: Pair[Wrap[A], U8])\n";
 
-  TEST_COMPILE(src);
+  std::vector<OverlapRun> first;
+  DO(check_every_order(src, {{"c_a", "i_fg"}, {"k_ba", "j_a"},
+    {"pair_aa", "pair_wrap_a_u8"}}, 12, {}, &first));
 
-  OVERLAP_BOTH(NO, "c_a", "i_fg");
-  OVERLAP_BOTH(NO, "c_a", "i_gf");
-  OVERLAP_BOTH(NO, "k_ba", "j_a");
-  OVERLAP_BOTH(NO, "k_ba", "j2_a");
-  OVERLAP_BOTH(NO, "pair_aa", "pair_wrap_a_u8");
+  for(const OverlapRun& r : first)
+    ASSERT_EQ(OVERLAP_NO, r.result);
 }
 
-// The engine ignores the capability of each type it compares itself, but
-// subtype.c compares the capabilities inside the type arguments of a pair
-// that holds no type parameter. So whether a type parameter's first binding
-// holds a type parameter can decide the result, and the order of the methods
-// or of the two types decides which binding comes first. Each NO here is
-// true; the MAYBE results are less precise.
+// The engine relates a pair that it reaches through a type parameter's
+// binding with its own rules, which ignore the capabilities inside type
+// arguments, so bindings that differ only in those capabilities give no NO.
 //
-// K's methods force A to be both `Box[String val]` and `Box[String ref]`. In
-// J's order, p binds A to `Box[String val]`, and r compares
-// `Box[String ref]` with that binding in subtype.c, capabilities included.
-// In J2's order, q first binds A to `Box[D]`, so p and r compare D, bound to
-// `String val`, with the engine's rules.
+// K's methods force A to be `Box[String val]`, `Box[D]` and
+// `Box[String ref]`. The engine compares J's methods in the order of their
+// names. K2 and J2 differ from K and J only in a name, which makes the method
+// that binds A to `Box[D]` come first.
 //
-// The intersections force A to be `Box[String val]`, which `Wrap[A]` and
-// `Wrap[Box[String ref]]` can't both hold. With `left` first, A's first
-// binding is `Box[D]`; with `right` first, it is `Box[String val]`.
-TEST_F(OverlapTest, FirstBindingDecidesCapabilityCheck)
+// The intersections force A to be `Box[String val]` and `Box[D]`, and the
+// second elements need `Wrap[A]` to be `Wrap[Box[String ref]]`.
+//
+// Each query gives MAYBE in every order of the methods and of the members.
+TEST_F(OverlapTest, CapabilityCheckIndependentOfFirstBinding)
 {
   const char* src =
     "class Box[T]\n"
@@ -1948,27 +2496,539 @@ TEST_F(OverlapTest, FirstBindingDecidesCapabilityCheck)
     "  fun p(x: Wrap[Box[String val]])\n"
     "  fun q(x: Wrap[Box[D]])\n"
     "  fun r(x: Wrap[Box[String ref]])\n"
+    "class K2[X]\n"
+    "  fun p(x: Wrap[X]) => None\n"
+    "  fun a(x: Wrap[X]) => None\n"
+    "  fun r(x: Wrap[X]) => None\n"
     "interface J2[D]\n"
-    "  fun q(x: Wrap[Box[D]])\n"
     "  fun p(x: Wrap[Box[String val]])\n"
+    "  fun a(x: Wrap[Box[D]])\n"
     "  fun r(x: Wrap[Box[String ref]])\n"
-
     "interface Test\n"
-    "  fun z[A, D, F1, F2, G](k: K[A], j: J[D], j2: J2[D],\n"
-    "    left: ((Pair[A, F1] & Pair[F2, A]), Wrap[A]),\n"
-    "    right: ((Pair[G, Box[String val]] & Pair[Box[D], Box[D]]),\n"
-    "      Wrap[Box[String ref]]))";
+    "  fun z[A, D, F1, F2, G](k: K[A], j: J[D], k2: K2[A], j2: J2[D],\n"
+    "    left: (<<&Pair[A, F1];Pair[F2, A]>>, Wrap[A]),\n"
+    "    right: (<<&Pair[G, Box[String val]];Pair[Box[D], Box[D]]>>,\n"
+    "      Wrap[Box[String ref]]))\n";
+
+  std::vector<OverlapRun> first;
+  DO(check_every_order(src, {{"k", "j"}, {"k2", "j2"}, {"left", "right"}},
+    12, {}, &first));
+
+  ASSERT_EQ(OVERLAP_MAYBE, first[0].result);
+  ASSERT_EQ(OVERLAP_MAYBE, first[1].result);
+  ASSERT_EQ(OVERLAP_MAYBE, first[2].result);
+}
+
+// Every order of the members gives one result. The order of two lambda
+// types in an intersection follows the order they are written in, and it
+// decides the order in which the engine meets the pairs that bind a type
+// parameter. A type parameter keeps every binding, and the engine relates
+// every pair it reaches through a binding, or through a type parameter's
+// constraint, with its own rules, which ignore the capabilities inside type
+// arguments. In `k` against `i`, K's method forces A to be `Box[String val]`,
+// `Box[D]` and `Box[String ref]`. In `left` against `right`, G gets the
+// bindings `Box[String val]` and `Box[D]`. In `kc` against `ic`,
+// `Box[String iso]` must be a subtype of B's binding `Box[String ref]` and of
+// B's constraint.
+TEST_F(OverlapTest, BindingOrderKeepsTheResult)
+{
+  const char* src =
+    "class Box[T]\n"
+    "class Wrap[T]\n"
+    "class Tri[L, X, Y]\n"
+    "class K[X]\n"
+    "  fun apply(x: Wrap[X]) => None\n"
+    "class KC[X]\n"
+    "  fun apply(x: Wrap[X], y: X) => None\n"
+    "interface Test\n"
+    "  fun z[A, B: Box[String val], D, F1, F2, G, H1, H2](k: K[A],\n"
+    "    i: <<&{(Wrap[Box[String val]])};{(Wrap[Box[D]])};"
+    "{(Wrap[Box[String ref]])}>>,\n"
+    "    left: ((Tri[H1, A, F1] & Tri[H2, F2, A]), Wrap[A]),\n"
+    "    right: (<<&Tri[{(U8): U8}, G, Box[String val]];"
+    "Tri[{(U8): U8}, Box[D], Box[D]]>>, Wrap[Box[String ref]]),\n"
+    "    kc: KC[B],\n"
+    "    ic: <<&{(Wrap[Box[String ref]], Box[String ref])};"
+    "{(Wrap[B], Box[String iso])}>>)\n";
+
+  const char* pairs[][2] = {{"k", "i"}, {"left", "right"}, {"kc", "ic"}};
+  std::vector<overlap_t> results[3];
+
+  for(size_t v = 0; v < 6; v++)
+  {
+    std::string vs = variant_source(src, v);
+    TEST_COMPILE(vs.c_str());
+
+    for(size_t i = 0; i < 3; i++)
+    {
+      results[i].push_back(could_overlap(type_of(pairs[i][0]),
+        type_of(pairs[i][1]), &opt));
+      results[i].push_back(could_overlap(type_of(pairs[i][1]),
+        type_of(pairs[i][0]), &opt));
+    }
+  }
+
+  for(size_t i = 0; i < 3; i++)
+  {
+    for(size_t r = 0; r < results[i].size(); r++)
+      ASSERT_EQ(OVERLAP_MAYBE, results[i][r]) << pairs[i][0] << ", variant "
+        << (r / 2) << ((r % 2) ? ", reversed" : "");
+  }
+}
+
+// The programs of each group differ only in the names of methods, types or
+// type parameters, which decide the order in which the engine meets the pairs
+// that bind a type parameter. In each group, one type parameter gets two
+// bindings, such as `(Q | U8)` and U8, and a later pair needs it to be a
+// String or a U16, which one binding can't be. Every program of a group gives
+// NO, whichever binding the engine meets first, in every order of the
+// declarations and methods and in both argument orders.
+TEST_F(OverlapTest, BindingsInEveryNaming)
+{
+  // Two methods of one class bind A, and a third reads it.
+  auto two_methods = [](const char* p, const char* q) {
+    return std::string(
+      "class Wrap[T]\n"
+      "class K[X]\n"
+      "  fun ") + p + "(x: Wrap[X]) => None\n"
+      "  fun " + q + "(x: Wrap[X]) => None\n"
+      "interface J[D]\n"
+      "  fun " + p + "(x: Wrap[(D | U8)])\n"
+      "  fun " + q + "(x: Wrap[U8])\n"
+      "interface Test\n"
+      "  fun z[A, D](k: (K[A], A), j: (J[D], String))\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO,
+    {two_methods("p", "q"), two_methods("p", "a")}, "k", "j", 3));
+
+  // As above, with the read in a method between the two that bind.
+  auto three_methods = [](const char* p) {
+    return std::string(
+      "class Wrap[T]\n"
+      "class K[X]\n"
+      "  fun ") + p + "(x: Wrap[X]) => None\n"
+      "  fun q(x: X) => None\n"
+      "  fun r(x: Wrap[X]) => None\n"
+      "interface J[D]\n"
+      "  fun " + p + "(x: Wrap[U8])\n"
+      "  fun q(x: String)\n"
+      "  fun r(x: Wrap[(D | U8)])\n"
+      "interface Test\n"
+      "  fun z[A, D](k: K[A], j: J[D])\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {three_methods("p"), three_methods("s")},
+    "k", "j", 3));
+
+  // As above, with the read in a method's result, and with the second
+  // binding `(U8 | U16)`.
+  auto result_read = [](const char* q) {
+    return std::string(
+      "class Wrap[T]\n"
+      "class K[X]\n"
+      "  fun p(x: Wrap[X]) => None\n"
+      "  fun ") + q + "(x: Wrap[X]) => None\n"
+      "  fun r(): X ? => error\n"
+      "interface J[F]\n"
+      "  fun p(x: Wrap[(U8 | F)])\n"
+      "  fun " + q + "(x: Wrap[(U8 | U16)])\n"
+      "  fun r(): U8 ?\n"
+      "interface Test\n"
+      "  fun z[A, F](k: K[A], j: J[F])\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {result_read("q"), result_read("a")}, "k",
+    "j", 3));
+
+  // Four methods link A's, B's and C's classes in an order that their names
+  // decide, and a fifth reads A.
+  auto links = [](const char* m1, const char* m2, const char* m3,
+    const char* m4) {
+    return std::string(
+      "class Wrap[T]\n"
+      "interface J[A, B, C, Q]\n"
+      "  fun ") + m1 + "(x: Wrap[C])\n"
+      "  fun " + m2 + "(x: Wrap[(Q | U8)])\n"
+      "  fun " + m3 + "(x: Wrap[U8])\n"
+      "  fun " + m4 + "(x: Wrap[B])\n"
+      "  fun z(x: String)\n"
+      "class K[A, B, C, Q]\n"
+      "  fun " + m1 + "(x: Wrap[A]) => None\n"
+      "  fun " + m2 + "(x: Wrap[A]) => None\n"
+      "  fun " + m3 + "(x: Wrap[B]) => None\n"
+      "  fun " + m4 + "(x: Wrap[C]) => None\n"
+      "  fun z(x: A) => None\n"
+      "interface Test\n"
+      "  fun z[A, B, C, Q](k: K[A, B, C, Q], j: J[A, B, C, Q])\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO,
+    {links("a", "b", "c", "d"), links("d", "c", "b", "a")}, "k", "j", 3));
+
+  // The type parameters of two methods, whose names decide which class is
+  // the root of a link.
+  auto two_owners = [](const char* m) {
+    return std::string(
+      "class Triple[X, Y, Z]\n"
+      "interface Test\n"
+      "  fun m1[A](a: (Triple[A, U8, A], A))\n"
+      "  fun ") + m + "[B, Q](b: (Triple[(Q | U8), B, B], String))\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {two_owners("m2"), two_owners("a2")}, "a",
+    "b", 1));
+
+  // The names of two types that own the type parameters.
+  auto owners = [](const char* a, const char* b) {
+    return std::string(
+      "class Pair[X, Y]\n"
+      "class KF[X]\n"
+      "  fun f(): X ? => error\n"
+      "interface IU8\n"
+      "  fun f(): U8 ?\n"
+      "class ") + a + "[A]\n"
+      "  fun z(left: (Pair[A, (U8 | U16)], Pair[A, U8], KF[A])) => None\n"
+      "class " + b + "[B, F]\n"
+      "  fun z(right: (Pair[(U8 | F), B], Pair[B, U8], IU8)) => None\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO,
+    {owners("Foo", "Bar"), owners("Aoo", "Bar"), owners("Foo", "Zar")},
+    "left", "right", 3));
+
+  // The names of two interfaces whose methods have type parameters, which
+  // the engine never binds.
+  auto method_params = [](const char* name) {
+    return std::string(
+      "class Box[X]\n"
+      "interface Ii\n"
+      "  fun f[Z](x: Z): Z\n"
+      "interface Jf\n"
+      "  fun f[Z](x: Z): U8\n"
+      "class C\n"
+      "  fun f[Z](x: Z): None => None\n"
+      "interface ") + name + "[A]\n"
+      "  fun ma(a: (Box[A], Box[Jf], Box[A], A))\n"
+      "interface BOWN[B]\n"
+      "  fun mb(b: (Box[Ii], Box[B], Box[B], C))\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {method_params("AOWN"),
+    method_params("ZOWN")}, "a", "b", 3));
+
+  // The name of an interface in an intersection, whose members bind A.
+  auto isect = [](const char* name) {
+    return std::string(
+      "class Wrap[T]\n"
+      "class K[X]\n"
+      "  fun apply(x: Wrap[X]) => None\n"
+      "interface ") + name + "[D]\n"
+      "  fun apply(x: Wrap[(D | U8)])\n"
+      "interface Lm\n"
+      "  fun apply(x: Wrap[U8])\n"
+      "interface Test\n"
+      "  fun z[A, D](k: (K[A], A), i: ((" + name + "[D] & Lm), String))\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {isect("La"), isect("Lz")}, "k", "i", 3));
+
+  // The names of two interfaces in an intersection, one of them closed.
+  auto named_members = [](const char* closed, const char* open,
+    bool closed_first) {
+    std::string m1 = std::string("Wrap[") + closed + "]";
+    std::string m2 = std::string("Wrap[") + open + "[Q]]";
+
+    if(!closed_first)
+      std::swap(m1, m2);
+
+    return std::string(
+      "class Wrap[T]\n"
+      "interface ") + closed + "\n"
+      "  fun apply(x: U8): U8\n"
+      "interface " + open + "[Q]\n"
+      "  fun apply(x: U8): Q\n"
+      "interface LS\n"
+      "  fun apply(x: U8): String\n"
+      "interface Test\n"
+      "  fun z[A, Q](left: (Wrap[A], Wrap[A]),\n"
+      "    right: ((" + m1 + " & " + m2 + "), Wrap[LS]))\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {named_members("LA", "LB", true),
+    named_members("LA", "LB", false), named_members("LB", "LA", true)},
+    "left", "right", 1));
+
+  // With the methods named a, b and c, the first pass reads Y in a before c
+  // binds X to `Wrap2[U8]`, and b binds Y to U8 only in the second pass,
+  // once X is bound. So a reads Y's binding only in a third pass, where U8
+  // can't be a String.
+  auto three_passes = [](const char* a, const char* b, const char* c) {
+    return std::string(
+      "class Wrap[T]\n"
+      "class Wrap2[T]\n"
+      "class K[X, Y]\n"
+      "  fun ") + a + "(): Y ? => error\n"
+      "  fun " + b + "(): X ? => error\n"
+      "  fun " + c + "(x: Wrap[X]) => None\n"
+      "interface J[Q]\n"
+      "  fun " + a + "(): String ?\n"
+      "  fun " + b + "(): Wrap2[Q] ?\n"
+      "  fun " + c + "(x: Wrap[Wrap2[U8]])\n"
+      "interface Test\n"
+      "  fun z[A, C](k: K[A, C], j: J[C])\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {three_passes("a", "b", "c"),
+    three_passes("c", "b", "a"), three_passes("a", "c", "b")}, "k", "j", 1));
+}
+
+// Two or more lambda types in one intersection take their order in the
+// engine from the order they are written in (see the Keys comment in
+// overlap.c). Here each lambda type binds A, and a later pair reads A. Every
+// order of the lambda types gives NO without reaching a limit, though the
+// work can differ.
+TEST_F(OverlapTest, AnonymousMembersBindInEveryOrder)
+{
+  const char* src =
+    "class Wrap[T]\n"
+    "class K[X]\n"
+    "  fun apply(x: Wrap[X]) => None\n"
+    "  fun r(): X ? => error\n"
+    "interface IR\n"
+    "  fun r(): U8 ?\n"
+    "interface Test\n"
+    "  fun z[A, D, F, Q](k: (K[A], A),\n"
+    "    i: (<<&{(Wrap[(D | U8)])};{(Wrap[U8])}>>, String),\n"
+    "    kr: K[A],\n"
+    "    ir: <<&{(Wrap[(U8 | F)])};{(Wrap[(U8 | U16)])};IR>>,\n"
+    "    left: (Wrap[A], Wrap[A]),\n"
+    "    right: (<<&Wrap[{(U8): U8}];Wrap[{(U8): Q}]>>,\n"
+    "      Wrap[{(U8): String}]))\n";
+
+  DO(check_one_result(OVERLAP_NO, {src}, "k", "i", 2));
+  DO(check_one_result(OVERLAP_NO, {src}, "kr", "ir", 6));
+  DO(check_one_result(OVERLAP_NO, {src}, "left", "right", 2));
+}
+
+// A step that reads a bound type parameter relates its bindings and also its
+// constraints, so a NO that the constraints give before the type parameter
+// is bound stays once it is bound. The engine treats the type parameters of
+// the methods it compares as opaque, so Ii's f, which returns its type
+// parameter, can return a U8, and Ii can be a subtype of Jf. C can't: its f
+// returns a String, and Jf's a U8. In the `sub` and `value` queries, the
+// first element binds the type parameter to Ii, and the second needs C to
+// be a subtype or a value of it. The `2` queries put the elements in the
+// other order, so the second element is read before the binding. In the
+// `join` queries, A gets the bindings Ii and Ix, in either order, and Ix,
+// whose f returns a String, must be a subtype of A's constraint Jf also
+// when it joins a class that is already bound. Each gives NO.
+TEST_F(OverlapTest, BoundReadsKeepConstraints)
+{
+  const char* src =
+    "interface Ii\n"
+    "  fun f[Z](x: Z): Z\n"
+    "interface Jf\n"
+    "  fun f[Z](x: Z): U8\n"
+    "class C\n"
+    "  fun f[Z](x: Z): String => \"\"\n"
+    "class Wrap[T]\n"
+    "class KB[X]\n"
+    "  fun g(x: X) => None\n"
+    "interface JB\n"
+    "  fun g(x: C)\n"
+    "interface Ix\n"
+    "  fun f[Z](x: Z): String\n"
+    "class Pair[X, Y]\n"
+    "interface Test\n"
+    "  fun z[A: Jf, B: Jf](\n"
+    "    sub_left: (Wrap[B], KB[B]), sub_right: (Wrap[Ii], JB),\n"
+    "    sub2_left: (KB[B], Wrap[B]), sub2_right: (JB, Wrap[Ii]),\n"
+    "    value_left: (Wrap[A], A), value_right: (Wrap[Ii], C),\n"
+    "    value2_left: (A, Wrap[A]), value2_right: (C, Wrap[Ii]),\n"
+    "    join_left: Pair[A, A], join_right: Pair[Ii, Ix],\n"
+    "    join2_right: Pair[Ix, Ii])\n";
 
   TEST_COMPILE(src);
 
-  OVERLAP_BOTH(NO, "k", "j");
-  OVERLAP_BOTH(MAYBE, "k", "j2");
+  OVERLAP_BOTH(NO, "sub_left", "sub_right");
+  OVERLAP_BOTH(NO, "sub2_left", "sub2_right");
+  OVERLAP_BOTH(NO, "value_left", "value_right");
+  OVERLAP_BOTH(NO, "value2_left", "value2_right");
+  OVERLAP_BOTH(NO, "join_left", "join_right");
+  OVERLAP_BOTH(NO, "join_left", "join2_right");
+}
 
-  ast_t* left = type_of("left");
-  ast_t* right = type_of("right");
-  ASSERT_EQ(OVERLAP_MAYBE, could_overlap(left, right, &opt));
-  ASSERT_FALSE(overlap_limit_hit());
-  ASSERT_EQ(OVERLAP_NO, could_overlap(right, left, &opt));
+// A bound type parameter in an intersection is each of its bindings, so the
+// engine checks the intersection with each choice of a binding, and any
+// choice that gives NO proves NO. Here A gets the bindings `(I1 & I2)` and
+// `(I1 & IF[F])`, and `(A & IX)` must be a subtype of J, whose g returns a
+// String. Through `(I1 & I2)`, g returns U8, which gives NO. Through
+// `(I1 & IF[F])`, g returns F, which gives MAYBE. The programs bind A in
+// both orders, and name I2 so that its binding sorts first or second.
+TEST_F(OverlapTest, IntersectionTakesEveryBinding)
+{
+  auto program = [](const char* i2, bool swap) {
+    std::string first = std::string("(I1 & ") + i2 + ")";
+    std::string second = "(I1 & IF[F])";
+
+    if(swap)
+      std::swap(first, second);
+
+    return std::string(
+      "class Pair[X, Y]\n"
+      "interface IX\n"
+      "interface I1\n"
+      "  fun h(): U8\n"
+      "interface ") + i2 + "\n"
+      "  fun g(): U8\n"
+      "interface IF[Z]\n"
+      "  fun g(): Z\n"
+      "interface J\n"
+      "  fun g(): String\n"
+      "class K[X]\n"
+      "  fun f(): (X & IX) ? => error\n"
+      "interface JJ\n"
+      "  fun f(): J ?\n"
+      "interface Test\n"
+      "  fun z[A, F](left: (Pair[A, A], K[A]),\n"
+      "    right: (Pair[" + first + ", " + second + "], JJ))\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {program("I2", false),
+    program("Iz2", false), program("I2", true), program("Iz2", true)},
+    "left", "right", 3));
+}
+
+// Known to fail (ponylang/ponyc#8142): when the pairs force a type
+// parameter into an equation in which it occurs in its own binding or link,
+// here through type arguments, as `A = Wrap[B]` and `B = Box[A]`, the occurs
+// check refuses the binding that the engine meets second (see the Bindings
+// comment in overlap.c). The method names decide which one that is. When A
+// keeps its binding, v needs `Wrap[B]` to be a U8, which gives NO. When B
+// keeps its binding, A has none, and v gives MAYBE.
+TEST_F(OverlapTest, DISABLED_RecursiveEquationsInEveryNaming)
+{
+  auto cycle = [](const char* m1, const char* m2) {
+    return std::string(
+      "class Wrap[T]\n"
+      "class Box[T]\n"
+      "class K[A, B]\n"
+      "  fun ") + m1 + "(x: Wrap[A]) => None\n"
+      "  fun " + m2 + "(x: Wrap[B]) => None\n"
+      "  fun v(): A ? => error\n"
+      "interface J[A, B]\n"
+      "  fun " + m1 + "(x: Wrap[Wrap[B]])\n"
+      "  fun " + m2 + "(x: Wrap[Box[A]])\n"
+      "  fun v(): U8 ?\n"
+      "interface Test\n"
+      "  fun z[A, B](k: K[A, B], j: J[A, B])\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {cycle("a", "b"), cycle("b", "a")}, "k",
+    "j", 1));
+}
+
+// Known to fail (ponylang/ponyc#8142): the shape of the test above, with the
+// type parameter in a union. The pairs force `A = (B | U8)` and `A = B`, so
+// every solution makes U8 a subtype of A, and v needs A to be a String, so
+// the answer is NO. Linking A and B after A is bound to `(B | U8)` would put
+// B in its own binding, so the occurs check refuses the link, or the
+// binding, whichever the engine meets second. With the methods named p and
+// q, it refuses the link, and A keeps the binding `(B | U8)`, whose U8 can't
+// be a String, which gives NO. With the methods named p and a, it refuses
+// the binding, and A and B are linked with no binding, which gives MAYBE.
+TEST_F(OverlapTest, DISABLED_RecursiveUnionInEveryNaming)
+{
+  auto cycle = [](const char* m1, const char* m2) {
+    return std::string(
+      "class Wrap[T]\n"
+      "class K[A, B]\n"
+      "  fun ") + m1 + "(x: Wrap[A]) => None\n"
+      "  fun " + m2 + "(x: Wrap[A]) => None\n"
+      "  fun v(): A ? => error\n"
+      "interface J[A, B]\n"
+      "  fun " + m1 + "(x: Wrap[(B | U8)])\n"
+      "  fun " + m2 + "(x: Wrap[B])\n"
+      "  fun v(): String ?\n"
+      "interface Test\n"
+      "  fun z[A, B](k: K[A, B], j: J[A, B])\n";
+  };
+
+  DO(check_one_result(OVERLAP_NO, {cycle("p", "q"), cycle("p", "a")}, "k",
+    "j", 1));
+}
+
+// No pair that the engine reaches through a type parameter's binding or
+// constraint goes to subtype.c, which compares the capabilities inside type
+// arguments: the engine relates such pairs with its own rules, which ignore
+// them. Each query would give NO if one of its pairs went to subtype.c:
+//
+// - `link_left`: linking A's and B's classes relates their bindings.
+// - `value_left`: the tuple's second element is a value of A's binding.
+// - `cons_left`: a value of A is a value of A's constraint.
+// - `sub_left`: KR's method returns A, which must be a subtype of JR's result
+//   through its binding.
+// - `isect_left`: H's method gives an intersection with A, whose binding the
+//   engine flattens.
+// - `same_left` and `same2_left`: Array links D with E, before or after the
+//   step that relates a value of both, which relates their constraints.
+//
+// In `keyed_left` and `keyed2_left`, the pair `Box[String val]` against
+// `Box[String ref]` comes once through A's binding and once directly, which
+// goes to subtype.c and gives NO. A remembered result of one way doesn't
+// stand for the other. The two queries put the direct pair in either order,
+// so one of them meets it in the order of the pair through the binding.
+TEST_F(OverlapTest, BindingPairsStayInEngine)
+{
+  const char* src =
+    "class Box[T]\n"
+    "class Wrap[T]\n"
+    "class Tri[X, Y, Z]\n"
+    "interface IX\n"
+    "class CB\n"
+    "  fun f(): Box[String val] => Box[String val]\n"
+    "interface J\n"
+    "  fun f(): Box[String ref]\n"
+    "class H[T]\n"
+    "  fun get(): (T & IX) ? => error\n"
+    "interface HJ\n"
+    "  fun get(): J ?\n"
+    "class KR[X]\n"
+    "  fun f(): X ? => error\n"
+    "interface JR\n"
+    "  fun f(): Box[String ref] ?\n"
+    "interface Test\n"
+    "  fun z[A, B, C: Box[String val], D: Box[String val],\n"
+    "    E: Box[String ref]](\n"
+    "    link_left: Tri[A, B, A],\n"
+    "    link_right: Tri[Box[String val], Box[String ref], B],\n"
+    "    value_left: (Wrap[A], A),\n"
+    "    value_right: (Wrap[Box[String val]], Box[String ref]),\n"
+    "    cons_left: C, cons_right: Box[String ref],\n"
+    "    sub_left: (Wrap[A], KR[A]),\n"
+    "    sub_right: (Wrap[Box[String val]], JR),\n"
+    "    isect_left: (Wrap[A], H[A]), isect_right: (Wrap[CB], HJ),\n"
+    "    keyed_left: (Wrap[A], A, Box[String val]),\n"
+    "    keyed_right:\n"
+    "      (Wrap[Box[String val]], Box[String ref], Box[String ref]),\n"
+    "    keyed2_left: (Wrap[A], A, Box[String ref]),\n"
+    "    keyed2_right:\n"
+    "      (Wrap[Box[String val]], Box[String ref], Box[String val]),\n"
+    "    same_left: (D, Array[D]), same_right: (E, Array[E]),\n"
+    "    same2_left: (Array[D], D), same2_right: (Array[E], E))\n";
+
+  TEST_COMPILE(src);
+
+  OVERLAP_BOTH(MAYBE, "link_left", "link_right");
+  OVERLAP_BOTH(MAYBE, "value_left", "value_right");
+  OVERLAP_BOTH(MAYBE, "cons_left", "cons_right");
+  OVERLAP_BOTH(MAYBE, "sub_left", "sub_right");
+  OVERLAP_BOTH(MAYBE, "isect_left", "isect_right");
+  OVERLAP_BOTH(NO, "keyed_left", "keyed_right");
+  OVERLAP_BOTH(NO, "keyed2_left", "keyed2_right");
+  OVERLAP_BOTH(MAYBE, "same_left", "same_right");
+  OVERLAP_BOTH(MAYBE, "same2_left", "same2_right");
 }
 
 // The type arguments of a chain of n type parameters, each bound to a type
@@ -2041,19 +3101,19 @@ static std::string chain_source(int n, bool with_none)
 // limit.
 #define MEASURE_PAIR(expected, small_a, small_b, large_a, large_b, small, \
   large) \
-  OverlapCounts small = measure(type_of(small_a), type_of(small_b), &opt); \
+  OverlapRun small = run_overlap(type_of(small_a), type_of(small_b), &opt); \
   ASSERT_FALSE(overlap_limit_hit()); \
-  OverlapCounts small##_reversed = \
-    measure(type_of(small_b), type_of(small_a), &opt); \
+  OverlapRun small##_reversed = \
+    run_overlap(type_of(small_b), type_of(small_a), &opt); \
   ASSERT_FALSE(overlap_limit_hit()); \
   ASSERT_EQ(OVERLAP_##expected, small.result); \
   ASSERT_EQ(OVERLAP_##expected, small##_reversed.result); \
   overlap_set_work_limit(64 * std::max(small.total(), \
     small##_reversed.total())); \
-  OverlapCounts large = measure(type_of(large_a), type_of(large_b), &opt); \
+  OverlapRun large = run_overlap(type_of(large_a), type_of(large_b), &opt); \
   ASSERT_FALSE(overlap_limit_hit()); \
-  OverlapCounts large##_reversed = \
-    measure(type_of(large_b), type_of(large_a), &opt); \
+  OverlapRun large##_reversed = \
+    run_overlap(type_of(large_b), type_of(large_a), &opt); \
   ASSERT_FALSE(overlap_limit_hit()); \
   ASSERT_EQ(OVERLAP_##expected, large.result); \
   ASSERT_EQ(OVERLAP_##expected, large##_reversed.result); \
@@ -2537,6 +3597,64 @@ TEST_F(OverlapTest, ComplexityFlattenedIntersections)
   ASSERT_LE(large_reversed.scans, 32 * small_reversed.scans);
 }
 
+// A chain of n type parameters in which each A_i is bound to both
+// `(A_(i+1) & P_i_0)` and `(A_(i+1) & P_i_1)`, so each class of the chain
+// has two bindings. Unifying a class's two bindings makes the engine check an
+// intersection with A_(i+1) against an interface.
+static std::string binding_choice_source(int n)
+{
+  std::string src = "class Wrap[T]\n";
+  std::string tps;
+  std::string left = "(";
+  std::string right = "(";
+
+  for(int i = 1; i <= n; i++)
+  {
+    std::string is = std::to_string(i);
+    tps += std::string((i == 1) ? "" : ", ") + "A" + is;
+    std::string next = (i < n) ? ("A" + std::to_string(i + 1) + " & ") : "";
+
+    for(int j = 0; j < 2; j++)
+    {
+      std::string p = "P" + is + "x" + std::to_string(j);
+      src += "interface " + p + "\n  fun p(): None\n";
+      left += "Wrap[A" + is + "], ";
+      right += "Wrap[(" + next + p + ")], ";
+    }
+  }
+
+  return src + "interface Test\n  fun z[" + tps + "](left: " + left +
+    "U8), right: " + right + "U8))\n";
+}
+
+// An intersection with a bound type parameter against an interface takes one
+// walk for each choice of one binding for each class with two or more
+// bindings that the walks meet (see isect_sub_interface). Along the chain of
+// binding_choice_source, the choices multiply: the test allows the work to
+// grow up to sixteen times from three classes to five, and seven classes
+// stop at the work budget.
+TEST_F(OverlapTest, ComplexityIntersectionBindingChoices)
+{
+  OverlapRun runs[3];
+  int lengths[3] = {3, 5, 7};
+
+  for(size_t i = 0; i < 3; i++)
+  {
+    std::string src = binding_choice_source(lengths[i]);
+    TEST_COMPILE(src.c_str());
+    runs[i] = run_overlap(type_of("left"), type_of("right"), &opt);
+  }
+
+  ASSERT_EQ(OVERLAP_MAYBE, runs[0].result) << runs[0].describe();
+  ASSERT_FALSE(runs[0].hit);
+  ASSERT_EQ(OVERLAP_MAYBE, runs[1].result) << runs[1].describe();
+  ASSERT_FALSE(runs[1].hit);
+  ASSERT_LE(runs[1].total(), 16 * runs[0].total()) << runs[0].describe()
+    << "; " << runs[1].describe();
+  ASSERT_EQ(OVERLAP_INDETERMINATE, runs[2].result) << runs[2].describe();
+  ASSERT_TRUE(runs[2].hit);
+}
+
 // n type parameters linked in a chain, named with `tag`; the last is bound to
 // a tuple of w `Box[Box[U8]]`, and a union of all of them is compared with a
 // union of two other classes. Every comparison of a type parameter in the
@@ -2690,7 +3808,7 @@ TEST_F(OverlapTest, ComplexityDeepReadSets)
 // A class with m methods and an interface, named with `tag`, with the same m
 // methods and one more, and a union of n instantiations of the class with
 // different type arguments. Every member of the union misses the interface's
-// last method.
+// method zlast.
 static std::string missing_source(const std::string& tag, int m, int n)
 {
   std::string src = "class C" + tag + "[T]\n";
@@ -2703,7 +3821,9 @@ static std::string missing_source(const std::string& tag, int m, int n)
   for(int i = 0; i < m; i++)
     src += "  fun m" + std::to_string(i) + "(x: U8): U8\n";
 
-  src += "  fun last(): U16\n";
+  // The interface's methods are compared in the order of their names, and
+  // this name comes after the others.
+  src += "  fun zlast(): U16\n";
   std::string u;
 
   for(int i = 0; i < n; i++)
@@ -2785,10 +3905,89 @@ static std::string closed_tuple_source(const std::string& tag, int m, int k)
     ", b" + tag + ": " + b + ")\n";
 }
 
-// A pair that holds no type parameter goes to subtype.c, and the engine
-// counts the work that subtype.c reports, which grows with the interface's
-// methods. Each distinct pair goes to subtype.c once per query,
-// so k copies of a pair cost little more than one.
+// Runs the query, and sets *work to the work that subtype.c reported during
+// it.
+static OverlapRun measure_work(ast_t* a, ast_t* b, pass_opt_t* opt,
+  size_t* work)
+{
+  subtype_count_work(true);
+  size_t before = subtype_work_count();
+  OverlapRun c = run_overlap(a, b, opt);
+  *work = subtype_work_count() - before;
+  subtype_count_work(false);
+  return c;
+}
+
+// The nodes of a type's tree.
+static size_t tree_size(ast_t* t)
+{
+  size_t n = 1;
+
+  for(ast_t* c = ast_child(t); c != NULL; c = ast_sibling(c))
+    n += tree_size(c);
+
+  return n;
+}
+
+// A union of closed pairs against `b` stops at the first pair after the work
+// limit, when the limit lies between the work of putting the union in
+// canonical form, which comes first, and the work of the whole query: its
+// count passes the limit by less than two pairs' work, in both argument
+// orders.
+#define UNION_STOPS_AFTER_LIMIT(u, b, pair) \
+  { \
+    overlap_set_work_limit(1); \
+    size_t start = run_overlap(type_of(u), type_of(b), &opt).total(); \
+    overlap_set_work_limit(0); \
+    size_t full = run_overlap(type_of(u), type_of(b), &opt).total(); \
+    ASSERT_FALSE(overlap_limit_hit()); \
+    ASSERT_GT(full, start + (2 * (pair))); \
+    size_t limit = (start + full) / 2; \
+    overlap_set_work_limit(limit); \
+    ASSERT_TRUE(both_orders_stop(OVERLAP_INDETERMINATE, u, b, true)); \
+    ASSERT_LT(run_overlap(type_of(u), type_of(b), &opt).total(), \
+      limit + (2 * (pair))); \
+    ASSERT_LT(run_overlap(type_of(b), type_of(u), &opt).total(), \
+      limit + (2 * (pair))); \
+    overlap_set_work_limit(0); \
+  }
+
+// The engine's counts of two closed pairs of the same shape are equal, while
+// subtype.c's work on the larger is at least `factor` times its work on the
+// smaller. Both pairs run in both argument orders.
+#define SAME_COUNT_MORE_WORK(expected, small_a, small_b, large_a, large_b, \
+  factor) \
+  { \
+    size_t small_work; \
+    size_t large_work; \
+    size_t reversed_work; \
+    OverlapRun small = measure_work(type_of(small_a), type_of(small_b), \
+      &opt, &small_work); \
+    ASSERT_FALSE(overlap_limit_hit()); \
+    OverlapRun large = measure_work(type_of(large_a), type_of(large_b), \
+      &opt, &large_work); \
+    ASSERT_FALSE(overlap_limit_hit()); \
+    OverlapRun reversed = measure_work(type_of(large_b), \
+      type_of(large_a), &opt, &reversed_work); \
+    ASSERT_FALSE(overlap_limit_hit()); \
+    ASSERT_EQ(OVERLAP_##expected, small.result); \
+    ASSERT_EQ(OVERLAP_##expected, large.result); \
+    ASSERT_EQ(OVERLAP_##expected, reversed.result); \
+    ASSERT_GE(large_work, (factor) * small_work); \
+    ASSERT_EQ(small.total(), large.total()); \
+    ASSERT_EQ(large.total(), reversed.total()); \
+  }
+
+// A pair that holds no type parameter goes to subtype.c. The engine counts
+// the pair's size, a fixed number of steps and its own check of the
+// interface's method names and shapes, not the work that subtype.c does.
+// subtype.c compares a definition's methods in the order they are declared
+// and stops at the first one that fails, so its work depends on that order,
+// and the engine's counts mustn't. Here both grow with the interface's
+// methods, and the engine's count grows by less than subtype.c's work. Each
+// distinct pair goes to subtype.c once per query, so k copies of a pair cost
+// subtype.c no more than one, and add less than one pair's fixed steps to the
+// count.
 TEST_F(OverlapTest, ComplexityClosedPairs)
 {
   std::string src = closed_tuple_source("m25", 25, 1) +
@@ -2796,20 +3995,31 @@ TEST_F(OverlapTest, ComplexityClosedPairs)
 
   TEST_COMPILE(src.c_str());
 
-  {
-    MEASURE_PAIR(MAYBE, "am25", "bm25", "am100", "bm100", small, large);
-    ASSERT_GE(large.nodes, 2 * small.nodes);
-    ASSERT_GE(large_reversed.nodes, 2 * small_reversed.nodes);
-    ASSERT_LE(large.nodes, 8 * small.nodes);
-    ASSERT_LE(large_reversed.nodes, 8 * small_reversed.nodes);
-  }
+  size_t small_work;
+  size_t large_work;
+  size_t reversed_work;
+  OverlapRun small = measure_work(type_of("am25"), type_of("bm25"), &opt,
+    &small_work);
+  OverlapRun large = measure_work(type_of("am100"), type_of("bm100"), &opt,
+    &large_work);
+  OverlapRun reversed = measure_work(type_of("bm100"), type_of("am100"),
+    &opt, &reversed_work);
+  ASSERT_EQ(OVERLAP_MAYBE, small.result);
+  ASSERT_EQ(OVERLAP_MAYBE, large.result);
+  ASSERT_TRUE(large == reversed);
+  ASSERT_GE(large_work, 2 * small_work);
+  ASSERT_LT(large.total() - small.total(), large_work - small_work);
 
-  {
-    overlap_set_work_limit(0);
-    MEASURE_PAIR(MAYBE, "am25", "bm25", "ak4", "bk4", small, large);
-    ASSERT_LE(large.total(), 2 * small.total());
-    ASSERT_LE(large_reversed.total(), 2 * small_reversed.total());
-  }
+  size_t one_work;
+  size_t four_work;
+  OverlapRun one = measure_work(type_of("am25"), type_of("bm25"), &opt,
+    &one_work);
+  OverlapRun four = measure_work(type_of("ak4"), type_of("bk4"), &opt,
+    &four_work);
+  ASSERT_EQ(OVERLAP_MAYBE, one.result);
+  ASSERT_EQ(OVERLAP_MAYBE, four.result);
+  ASSERT_EQ(one_work, four_work);
+  ASSERT_LT(four.total() - one.total(), one.steps);
 }
 
 // k classes D and k interfaces J, named with `tag`, whose methods each take
@@ -2889,11 +4099,11 @@ static std::string closed_cycle_source(const std::string& tag, int k)
 }
 
 // A pair that holds no type parameter can lead subtype.c through a cycle of
-// definitions whose type arguments grow at each step, so the work of each
-// step grows with the cycle's length, and the engine's count of subtype.c's
-// work grows with its square. subtype.c's guard stops the check, which gives
-// INDETERMINATE. Each type has one method: with two, subtype.c's check takes
-// time exponential in the cycle's length (ponylang/ponyc#8091).
+// definitions whose type arguments grow at each step, so subtype.c's work
+// grows faster than the cycle's length. subtype.c's guard stops the
+// check, which gives INDETERMINATE. The engine's count of the pair doesn't
+// grow with the cycle. Each type has one method: with two, subtype.c's check
+// takes time exponential in the cycle's length (ponylang/ponyc#8091).
 TEST_F(OverlapTest, ComplexityClosedPairCycle)
 {
   std::string src = closed_cycle_source("k5", 5) +
@@ -2901,62 +4111,51 @@ TEST_F(OverlapTest, ComplexityClosedPairCycle)
 
   TEST_COMPILE(src.c_str());
 
-  OverlapCounts small = measure(type_of("ck5"), type_of("ik5"), &opt);
-  ASSERT_EQ(OVERLAP_INDETERMINATE, small.result);
-  ASSERT_FALSE(overlap_limit_hit());
-  overlap_set_work_limit(64 * small.total());
-  OverlapCounts large = measure(type_of("ck20"), type_of("ik20"), &opt);
-  ASSERT_EQ(OVERLAP_INDETERMINATE, large.result);
-  ASSERT_FALSE(overlap_limit_hit());
-
-  ASSERT_GE(large.total(), 8 * small.total());
-  ASSERT_LE(large.total(), 32 * small.total());
-  ASSERT_TRUE(counts_within(large, small, 32));
+  SAME_COUNT_MORE_WORK(INDETERMINATE, "ck5", "ik5", "ck20", "ik20", 8);
 }
 
-// The engine counts the work subtype.c reports for each pair that holds no
-// type parameter, including the work on definitions that the pair doesn't
-// name. So the count of one such pair grows with the chain behind it, and a
-// union of such pairs stops at the first pair after the work limit.
-// subtype.c scans its stack of checks in progress at each step, so its work
-// is quadratic in the chain's length by design.
+// A closed pair costs the engine its size, a fixed number of steps and the
+// check of the interface's method names and shapes, however much work
+// subtype.c does on the chain of definitions behind it, so a union of such
+// pairs stops at the first pair after the work limit. subtype.c's work grows
+// with the chain's length.
 TEST_F(OverlapTest, ComplexityClosedPairChains)
 {
-  std::string src = closed_chain_source("k25", 1, 25) +
+  std::string src = closed_chain_source("k10", 1, 10) +
     closed_chain_source("k100", 40, 100);
 
   TEST_COMPILE(src.c_str());
 
-  OverlapCounts small = measure(type_of("ck25"), type_of("ik25"), &opt);
+  size_t small_work;
+  size_t large_work;
+  OverlapRun small = measure_work(type_of("ck10"), type_of("ik10"), &opt,
+    &small_work);
   ASSERT_EQ(OVERLAP_NO, small.result);
   ASSERT_FALSE(overlap_limit_hit());
-  OverlapCounts large = measure(type_of("ck100"), type_of("ik100"), &opt);
+  OverlapRun large = measure_work(type_of("ck100"), type_of("ik100"),
+    &opt, &large_work);
   ASSERT_EQ(OVERLAP_NO, large.result);
   ASSERT_FALSE(overlap_limit_hit());
-  OverlapCounts large_reversed =
-    measure(type_of("ik100"), type_of("ck100"), &opt);
+  OverlapRun large_reversed =
+    run_overlap(type_of("ik100"), type_of("ck100"), &opt);
   ASSERT_EQ(OVERLAP_NO, large_reversed.result);
   ASSERT_FALSE(overlap_limit_hit());
 
-  ASSERT_GE(large.total(), 5 * small.total());
-  ASSERT_LE(large.total(), 32 * small.total());
-  ASSERT_TRUE(counts_within(large, small, 32));
+  // subtype.c's work grows more than ten times, and the engine's node count
+  // by no more than the size of the pair.
+  ASSERT_GT(large_work, 10 * small_work);
+  ASSERT_LE(large.nodes,
+    small.nodes + tree_size(type_of("ck100")) + tree_size(type_of("ik100")));
+  ASSERT_EQ(small.total(), large.total());
+  ASSERT_EQ(large.total(), large_reversed.total());
 
-  // The union has 40 members, and the limit is 8 pairs' work.
-  size_t pair = std::max(large.total(), large_reversed.total());
-  size_t limit = 8 * pair;
-  overlap_set_work_limit(limit);
-  ASSERT_TRUE(both_orders_stop(OVERLAP_INDETERMINATE, "uk100", "ik100",
-    true));
-  ASSERT_LT(measure(type_of("uk100"), type_of("ik100"), &opt).total(),
-    limit + (2 * pair));
-  ASSERT_LT(measure(type_of("ik100"), type_of("uk100"), &opt).total(),
-    limit + (2 * pair));
+  // The union has 40 members.
+  UNION_STOPS_AFTER_LIMIT("uk100", "ik100", large.total());
 }
 
-// subtype.c's work count includes the nodes of each method that it reifies
-// to compare two methods. So a chain whose methods take 8 parameters counts
-// more than a chain of the same length whose methods take 1.
+// subtype.c's work includes the nodes of each method that it reifies to
+// compare two methods, so it grows with the methods' parameters. The
+// engine's count of the pair doesn't.
 TEST_F(OverlapTest, ComplexityClosedPairSignatures)
 {
   std::string src = closed_chain_source("w1", 1, 10, 1) +
@@ -2964,11 +4163,7 @@ TEST_F(OverlapTest, ComplexityClosedPairSignatures)
 
   TEST_COMPILE(src.c_str());
 
-  MEASURE_PAIR(NO, "cw1", "iw1", "cw8", "iw8", narrow, wide);
-  ASSERT_GE(wide.total(), 2 * narrow.total());
-  ASSERT_GE(wide_reversed.total(), 2 * narrow_reversed.total());
-  ASSERT_LE(wide.total(), 8 * narrow.total());
-  ASSERT_LE(wide_reversed.total(), 8 * narrow_reversed.total());
+  SAME_COUNT_MORE_WORK(NO, "cw1", "iw1", "cw8", "iw8", 2);
 }
 
 // k classes D[A] and k interfaces J[A], named with `tag`, whose methods each
@@ -3015,10 +4210,9 @@ static std::string group_chain_source(const std::string& tag, int k,
     ", i" + tag + ": I" + tag + ")\n";
 }
 
-// subtype.c's work count includes the nodes of each method of a method group
-// that it reifies to pick the method to compare, the specializations as well
-// as the default. So a chain whose classes' methods are groups counts more
-// than the same chain with plain methods.
+// subtype.c's work includes the nodes of each method of a method group that
+// it reifies to pick the method to compare, the specializations as well as
+// the default. The engine's count of the pair doesn't.
 TEST_F(OverlapTest, ComplexityClosedPairGroupSignatures)
 {
   std::string src = group_chain_source("p", 10, false) +
@@ -3026,31 +4220,15 @@ TEST_F(OverlapTest, ComplexityClosedPairGroupSignatures)
 
   TEST_COMPILE(src.c_str());
 
-  OverlapCounts plain = measure(type_of("cp"), type_of("ip"), &opt);
-  ASSERT_FALSE(overlap_limit_hit());
-  OverlapCounts plain_reversed = measure(type_of("ip"), type_of("cp"), &opt);
-  ASSERT_FALSE(overlap_limit_hit());
-  OverlapCounts grouped = measure(type_of("cg"), type_of("ig"), &opt);
-  ASSERT_FALSE(overlap_limit_hit());
-  OverlapCounts grouped_reversed = measure(type_of("ig"), type_of("cg"),
-    &opt);
-  ASSERT_FALSE(overlap_limit_hit());
-
-  ASSERT_EQ(OVERLAP_NO, plain.result);
-  ASSERT_EQ(OVERLAP_NO, plain_reversed.result);
-  ASSERT_EQ(OVERLAP_NO, grouped.result);
-  ASSERT_EQ(OVERLAP_NO, grouped_reversed.result);
-
-  // Each level of the grouped chain reifies one more method.
-  ASSERT_GE(3 * grouped.total(), 4 * plain.total());
-  ASSERT_GE(3 * grouped_reversed.total(), 4 * plain_reversed.total());
+  SAME_COUNT_MORE_WORK(NO, "cp", "ip", "cg", "ig", 1);
 }
 
 // k traits, named with `tag`, each of which provides the next with its type
 // argument doubled: T1[A] is T2[(A, A)], and so on up to Tk. n classes C
-// provide T1[U8]. Each C against the unrelated trait Z is a pair that holds
-// no type parameter, and subtype.c's check of it reifies each trait in the
-// chain, so it builds type arguments of up to 2^k elements.
+// provide T1[U8]. Each C against `Tk[U8]` is a pair that holds no type
+// parameter, and subtype.c's check of it reifies each trait in the chain, so
+// it builds type arguments of up to 2^k elements. Each C against the
+// unrelated trait Z gives NO without subtype.c, because no C provides Z.
 static std::string doubling_chain_source(const std::string& tag, int n,
   int k)
 {
@@ -3072,7 +4250,8 @@ static std::string doubling_chain_source(const std::string& tag, int n,
   }
 
   return src + "interface Test" + tag + "\n  fun z(c" + tag + ": C" + tag +
-    "N0, z" + tag + ": Z" + tag + ", u" + tag + ": (" + u + "))\n";
+    "N0, z" + tag + ": Z" + tag + ", t" + tag + ": " + t + std::to_string(k) +
+    "[U8], u" + tag + ": (" + u + "))\n";
 }
 
 // k aliases, named with `tag`, each of which is the next applied to its type
@@ -3107,11 +4286,14 @@ static std::string doubling_alias_source(const std::string& tag, int k,
     ", i" + tag + ": I" + tag + ")\n";
 }
 
-// subtype.c's work count includes the nodes of the trees that its checks
-// build by reification and by unfolding aliases. Two more traits or aliases
-// in a doubling chain make those trees four times as large, so the engine's
-// count of the pair grows with them. A union of such pairs stops at the first
-// pair after the work limit.
+// subtype.c's work includes the nodes of the trees that its checks build by
+// reification and by unfolding aliases. Two more traits or aliases in a
+// doubling chain make those trees four times as large, but the engine's
+// count of the pair doesn't grow, except, for the traits, by the provides
+// lists that it examines to find that a class can provide the trait, which
+// grow by far less than subtype.c's work. A union of such pairs stops at the
+// first pair after the work limit. The engine decides that a class doesn't
+// provide a trait without subtype.c.
 TEST_F(OverlapTest, ComplexityClosedPairBuiltTrees)
 {
   std::string src = doubling_chain_source("k8", 1, 8) +
@@ -3121,42 +4303,41 @@ TEST_F(OverlapTest, ComplexityClosedPairBuiltTrees)
 
   TEST_COMPILE(src.c_str());
 
-  {
-    MEASURE_PAIR(NO, "ck8", "zk8", "ck10", "zk10", small, large);
-    ASSERT_GE(large.total(), 3 * small.total());
-    ASSERT_GE(large_reversed.total(), 3 * small_reversed.total());
-    ASSERT_LE(large.total(), 8 * small.total());
-    ASSERT_LE(large_reversed.total(), 8 * small_reversed.total());
+  size_t tk8_work;
+  size_t tk10_work;
+  size_t tk10_reversed_work;
+  OverlapRun tk8 = measure_work(type_of("ck8"), type_of("tk8"), &opt,
+    &tk8_work);
+  OverlapRun tk10 = measure_work(type_of("ck10"), type_of("tk10"), &opt,
+    &tk10_work);
+  OverlapRun tk10_reversed = measure_work(type_of("tk10"), type_of("ck10"),
+    &opt, &tk10_reversed_work);
+  ASSERT_FALSE(tk10_reversed.hit);
+  ASSERT_EQ(OVERLAP_NO, tk8.result);
+  ASSERT_EQ(OVERLAP_NO, tk10.result);
+  ASSERT_TRUE(tk10 == tk10_reversed);
+  ASSERT_GE(tk10_work, 3 * tk8_work);
+  ASSERT_LT(tk10.total() - tk8.total(), (tk10_work - tk8_work) / 100);
+  SAME_COUNT_MORE_WORK(NO, "ca8", "ia8", "ca10", "ia10", 3);
+  SAME_COUNT_MORE_WORK(NO, "cs8", "is8", "cs10", "is10", 3);
 
-    // The union has 20 members, and the limit is 4 pairs' work.
-    size_t pair = std::max(large.total(), large_reversed.total());
-    size_t limit = 4 * pair;
-    overlap_set_work_limit(limit);
-    ASSERT_TRUE(both_orders_stop(OVERLAP_INDETERMINATE, "uk10", "zk10",
-      true));
-    ASSERT_LT(measure(type_of("uk10"), type_of("zk10"), &opt).total(),
-      limit + (2 * pair));
-    ASSERT_LT(measure(type_of("zk10"), type_of("uk10"), &opt).total(),
-      limit + (2 * pair));
-  }
+  // The union has 20 members.
+  size_t pair = run_overlap(type_of("ck10"), type_of("tk10"), &opt).total();
+  UNION_STOPS_AFTER_LIMIT("uk10", "tk10", pair);
 
-  {
-    overlap_set_work_limit(0);
-    MEASURE_PAIR(NO, "ca8", "ia8", "ca10", "ia10", small, large);
-    ASSERT_GE(large.total(), 3 * small.total());
-    ASSERT_GE(large_reversed.total(), 3 * small_reversed.total());
-    ASSERT_LE(large.total(), 8 * small.total());
-    ASSERT_LE(large_reversed.total(), 8 * small_reversed.total());
-  }
-
-  {
-    overlap_set_work_limit(0);
-    MEASURE_PAIR(NO, "cs8", "is8", "cs10", "is10", small, large);
-    ASSERT_GE(large.total(), 3 * small.total());
-    ASSERT_GE(large_reversed.total(), 3 * small_reversed.total());
-    ASSERT_LE(large.total(), 8 * small.total());
-    ASSERT_LE(large_reversed.total(), 8 * small_reversed.total());
-  }
+  // No class provides Z. The engine walks the provides lists, which hold one
+  // more trait each in the longer chain.
+  size_t zk8_work;
+  size_t zk10_work;
+  OverlapRun zk8 = measure_work(type_of("ck8"), type_of("zk8"), &opt,
+    &zk8_work);
+  OverlapRun zk10 = measure_work(type_of("ck10"), type_of("zk10"), &opt,
+    &zk10_work);
+  ASSERT_EQ(OVERLAP_NO, zk8.result);
+  ASSERT_EQ(OVERLAP_NO, zk10.result);
+  ASSERT_EQ(0u, zk8_work);
+  ASSERT_EQ(0u, zk10_work);
+  ASSERT_LE(zk10.total(), 2 * zk8.total());
 }
 
 // A chain of n distinct classes and n distinct interfaces, named with `tag`,
@@ -3199,9 +4380,9 @@ TEST_F(OverlapTest, DepthLimitStopsLongChains)
 
   TEST_COMPILE(src.c_str());
 
-  OverlapCounts shorter = measure(type_of("ap"), type_of("bp"), &opt);
+  OverlapRun shorter = run_overlap(type_of("ap"), type_of("bp"), &opt);
   ASSERT_EQ(OVERLAP_NO, shorter.result);
-  OverlapCounts reversed = measure(type_of("bp"), type_of("ap"), &opt);
+  OverlapRun reversed = run_overlap(type_of("bp"), type_of("ap"), &opt);
   ASSERT_EQ(OVERLAP_NO, reversed.result);
   size_t limit = 64 * std::max(shorter.total(), reversed.total());
   overlap_set_work_limit(limit);
@@ -3209,8 +4390,8 @@ TEST_F(OverlapTest, DepthLimitStopsLongChains)
   // The longer chain stops within the work limit, so the depth limit stopped
   // it.
   ASSERT_TRUE(both_orders_stop(OVERLAP_INDETERMINATE, "aq", "bq", true));
-  ASSERT_LT(measure(type_of("aq"), type_of("bq"), &opt).total(), limit);
-  ASSERT_LT(measure(type_of("bq"), type_of("aq"), &opt).total(), limit);
+  ASSERT_LT(run_overlap(type_of("aq"), type_of("bq"), &opt).total(), limit);
+  ASSERT_LT(run_overlap(type_of("bq"), type_of("aq"), &opt).total(), limit);
 }
 
 // Four pairs, named with `tag`, each of which nests one kind of call n deep:
@@ -3324,11 +4505,11 @@ TEST_F(OverlapTest, DepthLimitCountsNestedCalls)
     std::string lb = std::string(shape.b) + "l";
 
     overlap_set_work_limit(0);
-    OverlapCounts shorter = measure(type_of(sa.c_str()), type_of(sb.c_str()),
+    OverlapRun shorter = run_overlap(type_of(sa.c_str()), type_of(sb.c_str()),
       &opt);
     ASSERT_EQ(shape.shorter, shorter.result) << sa;
     ASSERT_FALSE(overlap_limit_hit()) << sa;
-    OverlapCounts reversed = measure(type_of(sb.c_str()),
+    OverlapRun reversed = run_overlap(type_of(sb.c_str()),
       type_of(sa.c_str()), &opt);
     ASSERT_EQ(shape.shorter, reversed.result) << sa;
     ASSERT_FALSE(overlap_limit_hit()) << sa;
@@ -3337,10 +4518,10 @@ TEST_F(OverlapTest, DepthLimitCountsNestedCalls)
     overlap_set_work_limit(limit);
     ASSERT_TRUE(both_orders_stop(OVERLAP_INDETERMINATE, la.c_str(),
       lb.c_str(), true));
-    ASSERT_LT(measure(type_of(la.c_str()), type_of(lb.c_str()), &opt).total(),
-      limit) << la;
-    ASSERT_LT(measure(type_of(lb.c_str()), type_of(la.c_str()), &opt).total(),
-      limit) << la;
+    ASSERT_LT(run_overlap(type_of(la.c_str()), type_of(lb.c_str()),
+      &opt).total(), limit) << la;
+    ASSERT_LT(run_overlap(type_of(lb.c_str()), type_of(la.c_str()),
+      &opt).total(), limit) << la;
   }
 }
 
@@ -3823,4 +5004,3665 @@ TEST_F(OverlapTest, NoIsSoundForWitnessSubstitutions)
   ASSERT_GE(no_count, expected_no);
   ASSERT_TRUE(box_x_y_witnessed);
   ASSERT_EQ(0u, guard_stops);
+}
+
+// The orders that the language says don't change a program's meaning don't
+// change the engine's result or work either: the order of the type
+// declarations, of a type's methods, of the members of a union or an
+// intersection, of a provides list, and of the two arguments. The engine
+// sorts what it compares by the keys of the definitions, which order names
+// by their length first. Each query here has work that a different order
+// would change: a union whose members give different results, an interface
+// whose methods do, a provides list whose entries do, an intersection that
+// must be a subtype of an interface, whose members provide the interface's
+// methods between them and two of which have a method of one name, and a
+// chain that reaches the depth limit in one member of a union. `Ok` sorts
+// before the chain's `CqN0` and `QuickMatch` after it, so one union stops at
+// the depth limit and the other gives MAYBE.
+TEST_F(OverlapTest, CanonicalOrderNamedTypes)
+{
+  std::string src = method_chain_source("q", 200) +
+    "class Box[T]\n"
+    "class Ok[T]\n"
+    "  fun f(): IqN1 ? => error\n"
+    "class QuickMatch[T]\n"
+    "  fun f(): IqN1 ? => error\n"
+    "trait T1[X]\n"
+    "trait T2[X]\n"
+    "trait T3[X]\n"
+    "class CT[X] is <<&T1[X];T2[X];T3[X]>>\n"
+    "class CM[T]\n"
+    "  fun f(): T => error\n"
+    "  fun g(): U8 => 0\n"
+    "  fun h(): String => \"\"\n"
+    "interface IM\n"
+    "  fun f(): U8\n"
+    "  fun g(): U8\n"
+    "  fun h(): U8\n"
+    "interface IA\n"
+    "  fun a(): U8\n"
+    "interface IB\n"
+    "  fun a(): U16\n"
+    "  fun b(): U16\n"
+    "interface IC\n"
+    "  fun c(): String\n"
+    "interface JABC\n"
+    "  fun a(): U8\n"
+    "  fun b(): U8\n"
+    "  fun c(): String\n"
+    "interface IT[X]\n"
+    "class H[T]\n"
+    "  fun get(): <<&IA;IB;IC;IT[T]>> => error\n"
+    "interface HJ\n"
+    "  fun get(): JABC\n"
+    "interface Probe\n"
+    "  fun z[A, B](ok_or_deep: <<|CqN0[A];Ok[A]>>,\n"
+    "    deep_or_quick: <<|CqN0[A];QuickMatch[A]>>, iq: IqN0,\n"
+    "    box_alts: Box[<<|A;U8;String>>], box_two: Box[<<|String;B>>],\n"
+    "    ct: CT[A], t3: T3[U8], cm: CM[A], im: IM, h: H[A], hj: HJ)\n";
+
+  std::vector<OverlapRun> first;
+  DO(check_every_order(src, {{"ok_or_deep", "iq"}, {"deep_or_quick", "iq"},
+    {"box_alts", "box_two"}, {"ct", "t3"}, {"cm", "im"}, {"h", "hj"}},
+    16, {}, &first));
+
+  ASSERT_EQ(OVERLAP_MAYBE, first[0].result);
+  ASSERT_FALSE(first[0].hit);
+  ASSERT_EQ(OVERLAP_INDETERMINATE, first[1].result);
+  ASSERT_TRUE(first[1].hit);
+  ASSERT_EQ(OVERLAP_MAYBE, first[2].result);
+  ASSERT_EQ(OVERLAP_MAYBE, first[3].result);
+  ASSERT_EQ(OVERLAP_NO, first[4].result);
+  ASSERT_EQ(OVERLAP_NO, first[5].result);
+}
+
+// Two unbound type parameters of equal rank that are linked keep the
+// constraints of both, as one set sorted by cmp_type, and the root is the
+// one whose key sorts first. So moving the methods that declare them changes
+// neither the order in which the linked class's constraints are checked nor
+// the root: U8 is a subtype of Any but not of IU, and a check that stops at
+// IU first does less work.
+TEST_F(OverlapTest, EqualRankLinksInEveryOrder)
+{
+  const char* src =
+    "class Pair[X, Y]\n"
+    "interface IU\n"
+    "  fun u(): U8\n"
+    "interface Test\n"
+    "  fun first[A: Any #any](x: Pair[A, A]) => None\n"
+    "  fun second[B: IU](y: Pair[B, U8]) => None\n"
+    "  fun third[C: IU](w: Pair[C, C]) => None\n"
+    "  fun fourth[D: Any #any](v: Pair[D, U8]) => None\n";
+
+  std::vector<OverlapRun> first;
+  DO(check_every_order(src, {{"x", "y"}, {"w", "v"}}, 12, {}, &first));
+
+  ASSERT_EQ(OVERLAP_NO, first[0].result);
+  ASSERT_EQ(OVERLAP_NO, first[1].result);
+}
+
+// The engine gives subtype.c each pair that holds no type parameter whole,
+// and subtype.c compares an interface's methods in the order they are
+// declared. Here one method's check stops at subtype.c's guard, as f alone
+// shows, and the other fails, as g alone shows. subtype.c's answer, and so
+// the engine's, must not depend on which method it checks first. In `grow`
+// against `loop`, g also fails at each level of f's chain. In `split`
+// against `split_loop`, f's chain is that of f alone, which stops at the
+// guard.
+TEST_F(OverlapTest, ClosedPairMethodOrder)
+{
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "class Grow[X]\n"
+    "  fun f(): Grow[W[X]] => Grow[W[X]]\n"
+    "  fun g(): String => \"\"\n"
+    "interface Loop\n"
+    "  fun f(): Loop\n"
+    "  fun g(): U8\n"
+    "class GrowF[X]\n"
+    "  fun f(): GrowF[W[X]] => GrowF[W[X]]\n"
+    "interface LoopF\n"
+    "  fun f(): LoopF\n"
+    "class GrowG[X]\n"
+    "  fun g(): String => \"\"\n"
+    "interface LoopG\n"
+    "  fun g(): U8\n"
+    "class Split[X]\n"
+    "  fun f(): GrowF[W[X]] => GrowF[W[X]]\n"
+    "  fun g(): String => \"\"\n"
+    "interface SplitLoop\n"
+    "  fun f(): LoopF\n"
+    "  fun g(): U8\n"
+    "interface Test\n"
+    "  fun z(grow: Grow[P1], loop: Loop, grow_f: GrowF[P1], loop_f: LoopF,\n"
+    "    grow_g: GrowG[P1], loop_g: LoopG, split: Split[P1],\n"
+    "    split_loop: SplitLoop)\n";
+
+  TEST_COMPILE(src);
+
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_ignore_cap_noting_guard(type_of("grow_f"),
+    type_of("loop_f"), &stopped, &opt));
+  ASSERT_TRUE(stopped);
+  ASSERT_FALSE(is_subtype_ignore_cap_noting_guard(type_of("grow_g"),
+    type_of("loop_g"), &stopped, &opt));
+  ASSERT_FALSE(stopped);
+
+  std::vector<OverlapRun> first;
+  DO(check_every_order(src, {{"grow", "loop"}, {"split", "split_loop"}}, 8,
+    {}, &first));
+  ASSERT_EQ(OVERLAP_NO, first[0].result);
+  ASSERT_EQ(OVERLAP_NO, first[1].result);
+}
+
+// The compiler names each anonymous definition, the interface of a lambda
+// type or the class of an object literal, from a counter for its package, so
+// the name changes when an earlier declaration moves. The engine orders an
+// anonymous definition by where it was made instead. So moving the
+// declarations, the FFI declarations and the methods around the places that
+// make them changes neither the engine's order of the anonymous definitions
+// nor its work. The places: a method's signature, a field's type, a provides
+// list, an alias's body, a type parameter's constraint and default, the
+// results of two FFI declarations and an FFI declaration's parameter, the
+// bare lambda type of `addressof` and of an `if` whose branches are bare
+// lambdas with one signature, an object literal in another object literal's
+// method, two `iftype` specializations of one method, a field initializer
+// copied into two constructors, and a trait's method copied into classes of
+// two packages.
+TEST_F(OverlapTest, AnonymousTypesInEveryOrder)
+{
+  add_module("other",
+    "trait TD\n"
+    "  fun make(): Any => object fun h(): U8 => 0 end\n"
+    "class InOther is TD\n");
+
+  const char* src =
+    "use o = \"other\"\n"
+    "use @take_fn[None](fn: {(U8): U8})\n"
+    "use @plain[U8]()\n"
+    "use @sink[None](fn: Pointer[None] tag)\n"
+    "use @get_fn[{(U32): U32}]()\n"
+    "use @get_other_fn[{(U64): U64}]()\n"
+    "interface Iu8\n"
+    "  fun apply(x: U8): U8\n"
+    "interface Iu16\n"
+    "  fun apply(x: U16): U16\n"
+    "interface IW[X]\n"
+    "  fun w(): X\n"
+    "interface IP is IW[{(U8): U8}]\n"
+    "type AliasL is {(U16): U16}\n"
+    "class Holder\n"
+    "  let field: {(U32): U32}\n"
+    "  new create(f: {(U32): U32}) => field = f\n"
+    "  fun get(): U8 => 0\n"
+    "interface Sig\n"
+    "  fun sig(x: {(I8): I8}): {(I16): I16}\n"
+    "interface Sig2\n"
+    "  fun sig(x: Iu8): Iu16\n"
+    "interface Ii32\n"
+    "  fun apply(x: I32): I32\n"
+    "class Constrained[A: {(I32): I32}]\n"
+    "class Defaulted[A: Any #any = {(I64): I64}]\n"
+    "primitive Bare\n"
+    "  fun m(x: U32): U32 => x\n"
+    "class User\n"
+    "  fun take(c: Bool) =>\n"
+    "    @sink(addressof Bare.m)\n"
+    "    let both = if c then @{(x: U32): U32 => x} else\n"
+    "      @{(y: U32): U32 => y} end\n"
+    "    None\n"
+    "  fun lit(): Any =>\n"
+    "    let outer = object\n"
+    "      fun inner(): Any => object fun g(): U8 => 0 end\n"
+    "    end\n"
+    "    outer\n"
+    "class Spec[A]\n"
+    "  fun m(x: {(U8): U8}) => None\n"
+    "  fun m(x: {(U8): U8}) iftype A <: U8 => None\n"
+    "class Init\n"
+    "  let f: Any = object fun g(): U8 => 0 end\n"
+    "  new create() => None\n"
+    "  new other() => None\n"
+    "class InMain is o.TD\n"
+    "interface Test\n"
+    "  fun z[Q](ip: IP, iu8: IW[Iu8], alias: AliasL, iu16: Iu16, sig: Sig,\n"
+    "    sig2: Sig2, cons: Constrained[Ii32], held: {(U32): U32})\n";
+
+  compare_anonymous = true;
+  std::vector<OverlapRun> first;
+  DO(check_every_order(src, {{"ip", "iu8"}, {"alias", "iu16"},
+    {"sig", "sig2"}, {"cons", "held"}}, 12, {}, &first));
+
+  ASSERT_EQ(OVERLAP_MAYBE, first[0].result);
+  ASSERT_EQ(OVERLAP_MAYBE, first[1].result);
+  ASSERT_EQ(OVERLAP_MAYBE, first[2].result);
+  ASSERT_EQ(OVERLAP_NO, first[3].result);
+}
+
+// The lambda types of two FFI declarations of one name, under complementary
+// guards, are made in the same place, so the order of the declarations
+// decides which comes first. The language says nothing about the order of
+// FFI declarations. A query that compares one of them with another type
+// gives the same result and work in both orders.
+TEST_F(OverlapTest, AnonymousTypesOfSharedFFIName)
+{
+  const char* u8_decl = "use @pick[{(U8): U8}]() if windows\n";
+  const char* u16_decl = "use @pick[{(U16): U16}]() if not windows\n";
+  const char* rest =
+    "interface Iu8\n"
+    "  fun apply(x: U8): U8\n"
+    "interface Test\n"
+    "  fun z(iu8: Iu8)\n";
+
+  std::vector<OverlapRun> runs[2];
+
+  for(size_t order = 0; order < 2; order++)
+  {
+    std::string src = std::string((order == 0) ? u8_decl : u16_decl) +
+      ((order == 0) ? u16_decl : u8_decl) + rest;
+    TEST_COMPILE(src.c_str());
+
+    // The result types of the two declarations, first {(U8): U8}.
+    ast_t* results[2] = {NULL, NULL};
+
+    for(ast_t* use = ast_child(file); use != NULL; use = ast_sibling(use))
+    {
+      if(ast_id(use) != TK_USE)
+        continue;
+
+      ast_t* decl = ast_childidx(use, 1);
+
+      if(ast_id(decl) != TK_FFIDECL)
+        continue;
+
+      ast_t* result = ast_child(ast_childidx(decl, 1));
+      ast_t* def = (ast_t*)ast_data(result);
+      ASSERT_NE((void*)NULL, def);
+      bool u8 = strcmp(ast_nice_name(ast_child(def)), "{(U8): U8}") == 0;
+      results[u8 ? 0 : 1] = result;
+    }
+
+    ASSERT_NE((void*)NULL, results[0]);
+    ASSERT_NE((void*)NULL, results[1]);
+
+    // The one declared first comes first.
+    int c = overlap_cmp_type(results[0], results[1], &opt);
+    ASSERT_EQ(order == 0, c < 0) << "order " << order;
+
+    for(ast_t* result : results)
+    {
+      runs[order].push_back(run_overlap(result, type_of("iu8"), &opt));
+      runs[order].push_back(run_overlap(type_of("iu8"), result, &opt));
+    }
+  }
+
+  for(size_t i = 0; i < runs[0].size(); i++)
+    ASSERT_TRUE(runs[0][i] == runs[1][i]) << i << ": "
+      << runs[0][i].describe() << ", other order " << runs[1][i].describe();
+}
+
+// A correct compiler gives no two definitions one key, and keeps the method
+// that an anonymous definition was made in. If either fails, the engine
+// can't order the definitions by key, so a query stops with INDETERMINATE
+// instead of giving a result that rests on a wrong order. Here a copy of a
+// class with the class's name gives two definitions one key, and a method
+// renamed after the compiler made the lambda type in its signature leaves
+// the lambda type with no position.
+TEST_F(OverlapTest, UnkeyedDefinitionsStop)
+{
+  const char* src =
+    "class C\n"
+    "  fun z[Q: U8, R: U8](cq: Q, cr: R) => None\n"
+    "class D\n"
+    "interface Test\n"
+    "  fun z(c: C, d: D, l: {(U8): U8}, u: U8, s: String)\n";
+
+  TEST_COMPILE(src);
+
+  // A union of C and its copy against D.
+  ast_t* c = type_of("c");
+  ast_t* d = type_of("d");
+  ast_t* def = (ast_t*)ast_data(c);
+  ast_t* copy = ast_dup(def);
+  ast_append(ast_parent(def), copy);
+  ast_t* copy_ref = ast_dup(c);
+  ast_setdata(copy_ref, copy);
+  ast_t* u = ast_from(c, TK_UNIONTYPE);
+  ast_append(u, ast_dup(c));
+  ast_append(u, copy_ref);
+  OverlapRun collision = run_overlap(u, d, &opt);
+  OverlapRun reversed = run_overlap(d, u, &opt);
+
+  // Comparing the two leaves what the last query reports as it was.
+  OverlapRun plain = run_overlap(c, d, &opt);
+  overlap_cmp_type(c, copy_ref, &opt);
+  bool hit_after_cmp = overlap_limit_hit();
+  ast_free_unattached(u);
+  ast_remove(copy);
+
+  EXPECT_FALSE(plain.hit);
+  EXPECT_FALSE(hit_after_cmp);
+
+  EXPECT_EQ(OVERLAP_INDETERMINATE, collision.result)
+    << collision.describe();
+  EXPECT_TRUE(collision.hit);
+  EXPECT_EQ(OVERLAP_INDETERMINATE, reversed.result) << reversed.describe();
+  EXPECT_TRUE(reversed.hit);
+
+  // The lambda type's method renamed.
+  ast_t* l = type_of("l");
+  ast_t* u8 = type_of("u");
+  const anon_key_t* k = program_anon_key((ast_t*)ast_data(l));
+  ASSERT_NE((const anon_key_t*)NULL, k);
+  ASSERT_EQ(ANON_SLOT_METHOD, k->slot);
+  ast_t* id = ast_childidx(k->method, 1);
+  const char* name = ast_name(id);
+  ast_set_name(id, "renamed", opt.strtab);
+  OverlapRun no_position = run_overlap(l, u8, &opt);
+  ast_set_name(id, name, opt.strtab);
+
+  EXPECT_EQ(OVERLAP_INDETERMINATE, no_position.result)
+    << no_position.describe();
+  EXPECT_TRUE(no_position.hit);
+
+  // With the name back, the query ends without a stop.
+  OverlapRun named = run_overlap(l, u8, &opt);
+  EXPECT_EQ(OVERLAP_NO, named.result) << named.describe();
+  EXPECT_FALSE(named.hit);
+
+  // The lambda type's method replaced by C's method of the same name, as when
+  // a pass frees a method and a later method takes its address. The keys of
+  // Q and R find the positions of C's methods, but C's z isn't a method of
+  // Test, so the lambda type has no key, in every order of a union of the
+  // four types, against String.
+  ast_t* str = type_of("s");
+  ast_t* members[4] = {type_of("cq"), type_of("cr"), l, u8};
+  ast_t* cz = ast_parent(ast_parent((ast_t*)ast_data(members[0])));
+  ASSERT_TRUE(program_is_method(cz));
+  anon_key_t* mk = (anon_key_t*)k;
+  ast_t* saved = mk->method;
+  mk->method = cz;
+  std::vector<size_t> order = {0, 1, 2, 3};
+
+  do
+  {
+    ast_t* un = ast_from(l, TK_UNIONTYPE);
+
+    for(size_t i : order)
+      ast_append(un, ast_dup(members[i]));
+
+    OverlapRun ab = run_overlap(un, str, &opt);
+    OverlapRun ba = run_overlap(str, un, &opt);
+    ast_free_unattached(un);
+    EXPECT_TRUE(ab.hit && ba.hit) << "order " << order[0] << order[1]
+      << order[2] << order[3] << ": " << ab.describe() << "; "
+      << ba.describe();
+  } while(std::next_permutation(order.begin(), order.end()));
+
+  mk->method = saved;
+}
+
+// The compiler checks a parameter's default argument when a call first needs
+// it, which can come before it checks the method. Here Caller1's call needs
+// b's default and Caller2's both, so whether the object literal of a or of b
+// is made first depends on where the callers are declared. Each default has
+// a slot of its own, so the engine's order of the two object literals
+// doesn't change. The same holds for the bare lambda types that `addressof`
+// gives in a default, which the compiler builds with no parent in the tree.
+TEST_F(OverlapTest, AnonymousDefaultArgumentsInEveryOrder)
+{
+  const char* src =
+    "class Caller1\n"
+    "  fun go() => Callee.k(None)\n"
+    "class Caller2\n"
+    "  fun go() => Callee.k()\n"
+    "class Callee\n"
+    "  new create() => None\n"
+    "  fun k(a: Any val = object val fun ma(): U8 => 1 end,\n"
+    "    b: Any val = object val fun mb(): U16 => 2 end) => None\n"
+    "interface Test\n"
+    "  fun z(c: Callee, u: U8)\n";
+
+  compare_anonymous = true;
+  DO(check_every_order(src, {{"c", "u"}}, 24));
+
+  const char* bare =
+    "use @sink[None](fn: Pointer[None] tag)\n"
+    "class Caller1\n"
+    "  fun go() => Callee.k(None)\n"
+    "class Caller2\n"
+    "  fun go() => Callee.k()\n"
+    "primitive Callee\n"
+    "  fun fa(): U8 => 1\n"
+    "  fun fb(): U16 => 2\n"
+    "  fun k(a: None = @sink(addressof Callee.fa),\n"
+    "    b: None = @sink(addressof Callee.fb)) => None\n"
+    "interface Test\n"
+    "  fun z(c: Callee, u: U8)\n";
+
+  DO(check_every_order(bare, {{"c", "u"}}, 24));
+
+  // Each `iftype` specialization of a method has its own position, so the
+  // object literals of the two specializations' defaults have two keys.
+  const char* spec =
+    "class Caller1\n"
+    "  fun go() => Spec[U8].k(None)\n"
+    "class Caller2\n"
+    "  fun go() => Spec[U16].k()\n"
+    "class Spec[A: (U8 | U16)]\n"
+    "  new create() => None\n"
+    "  fun k(a: Any val = object val fun ma(): U8 => 1 end) => None\n"
+    "  fun k(a: Any val = object val fun mb(): U16 => 2 end)\n"
+    "    iftype A <: U8 => None\n"
+    "interface Test\n"
+    "  fun z(c: Spec[U8], u: U8)\n";
+
+  DO(check_every_order(spec, {{"c", "u"}}, 24));
+}
+
+#define OVERLAP_FIXTURE(name) PONY_TEST_FIXTURES_DIR "/overlap/" name
+
+// The Pony string literal of a `use` for the package at the absolute path
+// `path`. The `package:` scheme keeps a Windows drive letter, such as `C:`,
+// from being taken for a scheme.
+static std::string package_use(const std::string& path)
+{
+  std::string out = "\"package:";
+
+  for(char c : path)
+  {
+    if((c == '\\') || (c == '"'))
+      out += '\\';
+
+    out += c;
+  }
+
+  return out + "\"";
+}
+
+// The package of the program that declares the type `name`, or NULL.
+static ast_t* package_declaring(ast_t* program, const char* name,
+  pass_opt_t* opt)
+{
+  const char* interned = stringtab(opt->strtab, name);
+
+  for(ast_t* m = ast_child(program); m != NULL; m = ast_sibling(m))
+  {
+    if(symtab_find(ast_get_symtab(m), interned, NULL) != NULL)
+      return m;
+  }
+
+  return NULL;
+}
+
+// The package that declares `name` has the key `key`.
+#define EXPECT_PACKAGE_KEY(name, key) \
+  { \
+    ast_t* m = package_declaring(program, name, &opt); \
+    ASSERT_NE((void*)NULL, m) << name; \
+    EXPECT_STREQ(key, overlap_package_key(m, &opt)) << name; \
+  }
+
+// A package's key doesn't depend on which `use` loads it first. Here the
+// main package uses pkgb through an absolute path before or after pkga, which
+// uses it through a relative path, so pkgb's qualified name, which comes from
+// the `use` that loaded it first, differs between the two orders. The key is
+// the directory's name. pkgb's key sorts before pkga0's, but pkgb's qualified
+// name sorts before pkga0's in one order and after it in the other, so a
+// union of their types would put them in different orders.
+TEST_F(OverlapTest, PackageKeyIndependentOfUseOrder)
+{
+  std::string use_a = "use pa = " + package_use(OVERLAP_FIXTURE("pkga")) +
+    "\n";
+  std::string use_b = "use pb = " +
+    package_use(OVERLAP_FIXTURE("pkga") "/../pkgb") + "\n";
+  std::string use_c = "use pc = " + package_use(OVERLAP_FIXTURE("pkga0")) +
+    "\n";
+  std::string body =
+    "interface I\n"
+    "  fun f(): U8\n"
+    "interface Test\n"
+    "  fun z(bc: (pb.Same | pc.Same), cb: (pc.Same | pb.Same),\n"
+    "    abc: (pa.Same | pb.Same | pc.Same), i: I)\n";
+
+  std::vector<OverlapRun> runs[2];
+  std::string keys[2];
+
+  for(size_t order = 0; order < 2; order++)
+  {
+    std::string src = (order == 0) ? (use_a + use_b + use_c + body) :
+      (use_b + use_a + use_c + body);
+    TEST_COMPILE(src.c_str());
+
+    for(ast_t* m = ast_child(program); m != NULL; m = ast_sibling(m))
+    {
+      const char* key = overlap_package_key(m, &opt);
+
+      if(strcmp(key, "pkgb") == 0)
+        keys[order] = key;
+
+      ASSERT_EQ((const char*)NULL, strchr(key, '/')) << key;
+      ASSERT_EQ((const char*)NULL, strchr(key, '\\')) << key;
+    }
+
+    const char* names[] = {"bc", "cb", "abc"};
+
+    for(const char* name : names)
+    {
+      runs[order].push_back(run_overlap(type_of(name), type_of("i"), &opt));
+      runs[order].push_back(run_overlap(type_of("i"), type_of(name), &opt));
+    }
+
+    ASSERT_EQ(OVERLAP_MAYBE, runs[order][0].result);
+  }
+
+  ASSERT_EQ("pkgb", keys[0]);
+  ASSERT_EQ(keys[0], keys[1]);
+
+  for(size_t i = 0; i < runs[0].size(); i++)
+    ASSERT_TRUE(runs[0][i] == runs[1][i]) << i << ": "
+      << runs[0][i].describe() << ", other order " << runs[1][i].describe();
+}
+
+// A package's key is the name of its directory, whichever package the
+// compiler was asked to compile and whatever the search directories are:
+// `sub` has the key "sub" when it is part of the program in `progdir`, when a
+// program uses it through a search directory, by either of two paths, and
+// when a program uses it through an absolute path. The program's own
+// package has an empty name in its key, whatever its directory's name.
+TEST_F(OverlapTest, PackageKeyIsDirectoryName)
+{
+  module_add_magic_src("builtin", default_builtin(), &opt);
+  limit_passes(&opt, "expr");
+  program = program_load(
+    stringtab(opt.strtab, OVERLAP_FIXTURE("progdir")), &opt);
+  ASSERT_NE((void*)NULL, program);
+
+  EXPECT_PACKAGE_KEY("ProgMain", "");
+  EXPECT_PACKAGE_KEY("ProgSub", "sub");
+  EXPECT_PACKAGE_KEY("U8", "builtin");
+
+  module_add_paths(OVERLAP_FIXTURE("progdir"), &opt);
+  TEST_COMPILE(
+    "use \"sub\"\n"
+    "interface Test\n"
+    "  fun z(s: ProgSub)\n");
+  EXPECT_PACKAGE_KEY("ProgSub", "sub");
+
+  module_add_paths(OVERLAP_FIXTURE(""), &opt);
+  TEST_COMPILE(
+    "use \"progdir/sub\"\n"
+    "interface Test\n"
+    "  fun z(s: ProgSub)\n");
+  EXPECT_PACKAGE_KEY("ProgSub", "sub");
+
+  std::string src = "use " + package_use(OVERLAP_FIXTURE("progdir/sub")) +
+    "\n"
+    "interface Test\n"
+    "  fun z(s: ProgSub)\n";
+  TEST_COMPILE(src.c_str());
+  EXPECT_PACKAGE_KEY("ProgSub", "sub");
+}
+
+// A package's key has the ASCII letters of its directory's name in lower
+// case, so on a file system that ignores case, a path that names the
+// directory `Zed` as `zed`, or `ZAb` as `zab`, gives the same key. The engine
+// orders by that key: `zab` comes after `aaa`, though `ZAb` would come
+// before it, as upper case ASCII letters come before lower case ones.
+TEST_F(OverlapTest, PackageKeyIgnoresCase)
+{
+  std::string src =
+    "use pd = " + package_use(OVERLAP_FIXTURE("Zed")) + "\n"
+    "use pz = " + package_use(OVERLAP_FIXTURE("ZAb")) + "\n"
+    "use pa = " + package_use(OVERLAP_FIXTURE("aaa")) + "\n"
+    "interface Test\n"
+    "  fun z(d: pd.InZed, x: pz.InZab, w: pa.Wrap[U8])\n";
+  TEST_COMPILE(src.c_str());
+  EXPECT_PACKAGE_KEY("InZed", "zed");
+  EXPECT_PACKAGE_KEY("InZab", "zab");
+  EXPECT_GT(overlap_cmp_type(type_of("x"), type_of("w"), &opt), 0);
+  EXPECT_LT(overlap_cmp_type(type_of("w"), type_of("x"), &opt), 0);
+}
+
+// The program's own package has a fixed key, so the name of the directory
+// that holds the program changes no key, no result and no count. Here the
+// program's directory is `pm` in one compile and `programname` in the other.
+// Keyed by those names, the program's package would sort before `builtin` in
+// one compile and after it in the other, and the members of each union of
+// `Mine` and a builtin type would swap places.
+TEST_F(OverlapTest, ProgramPackageKeyIndependentOfDirectory)
+{
+  const char* dirs[] = {OVERLAP_FIXTURE("pm"), OVERLAP_FIXTURE("programname")};
+  const char* pairs[][2] = {{"a", "b"}, {"c", "b"}, {"a", "c"}, {"d", "b"}};
+  std::vector<OverlapRun> runs[2];
+  module_add_magic_src("builtin", default_builtin(), &opt);
+  limit_passes(&opt, "expr");
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    if(program != NULL)
+      ast_free(program);
+
+    program = program_load(stringtab(opt.strtab, dirs[i]), &opt);
+    ASSERT_NE((void*)NULL, program) << dirs[i];
+    EXPECT_PACKAGE_KEY("Mine", "");
+
+    for(auto& pair : pairs)
+    {
+      runs[i].push_back(run_overlap(type_of(pair[0]), type_of(pair[1]),
+        &opt));
+      runs[i].push_back(run_overlap(type_of(pair[1]), type_of(pair[0]),
+        &opt));
+    }
+  }
+
+  EXPECT_EQ(OVERLAP_MAYBE, runs[0][0].result);
+  EXPECT_EQ(OVERLAP_NO, runs[0][6].result);
+
+  for(size_t k = 0; k < runs[0].size(); k++)
+    EXPECT_TRUE(runs[0][k] == runs[1][k]) << k << ": "
+      << runs[0][k].describe() << ", other directory "
+      << runs[1][k].describe();
+}
+
+// The engine orders two types of one name in packages in directories of
+// different names by the directories' names, whichever package was loaded
+// first: here pkga's type comes first in both orders of the `use` commands.
+TEST_F(OverlapTest, PackageOrderFollowsDirectoryName)
+{
+  std::string use_a = "use pa = " + package_use(OVERLAP_FIXTURE("pkga")) +
+    "\n";
+  std::string use_b = "use pb = " +
+    package_use(OVERLAP_FIXTURE("pkga") "/../pkgb") + "\n";
+  std::string body = "interface Test\n  fun z(a: pa.Same, b: pb.Same)\n";
+
+  for(size_t order = 0; order < 2; order++)
+  {
+    std::string src = (order == 0) ? (use_a + use_b + body) :
+      (use_b + use_a + body);
+    TEST_COMPILE(src.c_str());
+    EXPECT_LT(overlap_cmp_type(type_of("a"), type_of("b"), &opt), 0)
+      << "order " << order;
+    EXPECT_GT(overlap_cmp_type(type_of("b"), type_of("a"), &opt), 0)
+      << "order " << order;
+  }
+}
+
+// Packages in two directories of one name have the same key, and the order
+// in which they were loaded tells them apart, so the engine orders two types
+// of one name from those packages by the order of the `use` commands that
+// load the packages.
+TEST_F(OverlapTest, PackageKeySharedByTwoPackages)
+{
+  std::string use_1 = "use s1 = " + package_use(OVERLAP_FIXTURE("r1/shared")) +
+    "\n";
+  std::string use_2 = "use s2 = " + package_use(OVERLAP_FIXTURE("r2/shared")) +
+    "\n";
+  std::string body =
+    "interface Test\n"
+    "  fun z(a: s1.Shared, b: s2.Shared)\n";
+
+  for(size_t order = 0; order < 2; order++)
+  {
+    std::string src = (order == 0) ? (use_1 + use_2 + body) :
+      (use_2 + use_1 + body);
+    TEST_COMPILE(src.c_str());
+
+    ast_t* a = type_of("a");
+    ast_t* b = type_of("b");
+    ast_t* pa = ast_nearest((ast_t*)ast_data(a), TK_MODULE);
+    ast_t* pb = ast_nearest((ast_t*)ast_data(b), TK_MODULE);
+    ASSERT_NE(pa, pb);
+    ASSERT_STREQ("shared", overlap_package_key(pa, &opt));
+    ASSERT_STREQ("shared", overlap_package_key(pb, &opt));
+
+    bool a_first = module_load_index(pa) < module_load_index(pb);
+    ASSERT_EQ(order == 0, a_first);
+    int c = overlap_cmp_type(a, b, &opt);
+    ASSERT_EQ(a_first, c < 0) << "order " << order;
+    ASSERT_EQ(-c, overlap_cmp_type(b, a, &opt)) << "order " << order;
+
+    // The two classes have different keys, so a query that orders them
+    // stops at no limit.
+    OverlapRun r = run_overlap(a, b, &opt);
+    ASSERT_EQ(OVERLAP_NO, r.result) << r.describe();
+    ASSERT_FALSE(r.hit) << "order " << order;
+  }
+}
+
+// Two packages in directories of different names give the same result. The
+// name of a package's directory is its key, so it decides the order of the
+// members of the intersection, which bind A.
+TEST_F(OverlapTest, BindingsInEveryDirectoryName)
+{
+  const char* dirs[] = {"aaa", "zzzzzz"};
+  std::vector<std::string> srcs;
+
+  for(const char* dir : dirs)
+  {
+    srcs.push_back("use p = " +
+      package_use(std::string(OVERLAP_FIXTURE("")) + dir) + "\n"
+      "class K[X]\n"
+      "  fun apply(x: p.Wrap[X]) => None\n"
+      "interface L2\n"
+      "  fun apply(x: p.Wrap[U8])\n"
+      "interface Test\n"
+      "  fun z[A, D](k: (K[A], A), i: ((p.L1[D] & L2), String))\n");
+  }
+
+  DO(check_one_result(OVERLAP_NO, srcs, "k", "i", 1));
+}
+
+// Inside an `iftype`, a reference to a type parameter can refer to the
+// narrowed copy of its definition. The engine reads only the root
+// definition's constraint, so it treats both references as one type
+// parameter: a tuple of the two gives the same result as a tuple of two
+// references to the root, in both argument orders and with the same work,
+// and a union of the two gives the same result and work as the root alone.
+TEST_F(OverlapTest, NarrowedTypeParameterReferences)
+{
+  const char* src =
+    "class Hold[A: (U8 | U16)]\n"
+    "  fun f(outer: A, other: A) =>\n"
+    "    iftype A <: U8 then\n"
+    "      let narrowed: A = other\n"
+    "      None\n"
+    "    end\n"
+    "interface Test\n"
+    "  fun z(pair: (U16, U8), u16: U16)\n";
+
+  TEST_COMPILE(src);
+
+  ast_t* outer = type_of("outer");
+  ast_t* narrowed = type_of("narrowed");
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(outer));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(narrowed));
+  ASSERT_NE(ast_data(outer), ast_data(narrowed));
+  ASSERT_EQ(typeparam_root((ast_t*)ast_data(narrowed)), ast_data(outer));
+
+  ast_t* mixed = ast_from(outer, TK_TUPLETYPE);
+  ast_append(mixed, outer);
+  ast_append(mixed, narrowed);
+  ast_t* roots = ast_from(outer, TK_TUPLETYPE);
+  ast_append(roots, outer);
+  ast_append(roots, outer);
+  ast_t* either = ast_from(outer, TK_UNIONTYPE);
+  ast_append(either, outer);
+  ast_append(either, narrowed);
+  ast_t* pair = type_of("pair");
+  ast_t* u16 = type_of("u16");
+
+  OverlapRun mixed_ab = run_overlap(mixed, pair, &opt);
+  OverlapRun mixed_ba = run_overlap(pair, mixed, &opt);
+  OverlapRun roots_ab = run_overlap(roots, pair, &opt);
+  OverlapRun either_ab = run_overlap(either, u16, &opt);
+  OverlapRun outer_ab = run_overlap(outer, u16, &opt);
+
+  ast_free_unattached(mixed);
+  ast_free_unattached(roots);
+  ast_free_unattached(either);
+
+  ASSERT_EQ(OVERLAP_MAYBE, roots_ab.result);
+  ASSERT_EQ(roots_ab.result, mixed_ab.result);
+  ASSERT_TRUE(mixed_ab == mixed_ba) << mixed_ab.describe() << ", reversed "
+    << mixed_ba.describe();
+
+  // A union of the two references is one type parameter in canonical form.
+  ASSERT_EQ(OVERLAP_MAYBE, outer_ab.result);
+  ASSERT_TRUE(either_ab == outer_ab) << either_ab.describe() << ", outer "
+    << outer_ab.describe();
+}
+
+// The engine's work doesn't depend on where in memory the compiler puts the
+// definitions: the same program compiled twice, with other allocations
+// between, gives the same results and work. The remembered results here
+// hold read sets, which live in hash maps keyed by address.
+TEST_F(OverlapTest, WorkIndependentOfAddresses)
+{
+  std::string src = "class Bar[Q0, Q1, Q2]\n" + chain_source(5, true) +
+    chain_source(12, true) + tower_source(8) +
+    "class Box[T]\n"
+    "class Pair[X, Y]\n"
+    "interface Test\n"
+    "  fun z[A, B, C](left: Pair[(A | Box[B]), (B | C)],\n"
+    "    right: Pair[(Box[C] | U8), (A | String)], box_a: Box[T8[A]],\n"
+    "    box_b: Box[T8[B]])\n";
+
+  const char* pairs[][2] = {{"op5", "pat5"}, {"op12", "pat12"},
+    {"left", "right"}, {"box_a", "box_b"}};
+  std::vector<OverlapRun> runs[2];
+  std::vector<void*> held;
+  std::vector<size_t> sizes;
+
+  for(size_t compile = 0; compile < 2; compile++)
+  {
+    TEST_COMPILE(src.c_str());
+
+    for(auto& p : pairs)
+    {
+      runs[compile].push_back(run_overlap(type_of(p[0]), type_of(p[1]),
+        &opt));
+      runs[compile].push_back(run_overlap(type_of(p[1]), type_of(p[0]),
+        &opt));
+    }
+
+    // Allocations of many sizes that stay until the second compile ends, so
+    // that its definitions and the engine's own allocations land elsewhere.
+    for(size_t i = 0; (compile == 0) && (i < 4000); i++)
+    {
+      size_t size = 16 + ((i * 37) % 2000);
+      held.push_back(ponyint_pool_alloc_size(size));
+      sizes.push_back(size);
+    }
+
+    TEST_COMPILE("class Other\n  fun f(): U8 => 0\n");
+  }
+
+  for(size_t i = 0; i < held.size(); i++)
+    ponyint_pool_free_size(sizes[i], held[i]);
+
+  ASSERT_EQ(OVERLAP_MAYBE, runs[0][0].result);
+
+  for(size_t i = 0; i < runs[0].size(); i++)
+    ASSERT_TRUE(runs[0][i] == runs[1][i]) << i << ": "
+      << runs[0][i].describe() << ", second compile "
+      << runs[1][i].describe();
+}
+
+// Lambda types whose definitions refer to themselves through a type
+// parameter's constraint, and F-bounded constraints that hold two lambda
+// types (ponylang/ponyc#8111), compile, and queries on the type parameters
+// end.
+TEST_F(OverlapTest, SelfReferentialLambdaConstraintsEnd)
+{
+  const char* src =
+    "class C[A: {(A, {(A): U8}, {(A): U16}): U8}]\n"
+    "  fun f(a: A) => None\n"
+    "class D[A: ({(A): U8} | {(A): U16})]\n"
+    "  fun f(a: A) => None\n"
+    "class E[A: ({(A): U8} & {(A): U16})]\n"
+    "  fun f(a: A) => None\n"
+    "primitive M\n"
+    "  fun f[A: ({(A): U8} | {(A): U16})](a: A) => None\n"
+    "type T[A: ({(A): U8} | {(A): U16})] is A\n"
+    "interface Test\n"
+    "  fun z(u8: U8)\n";
+
+  TEST_COMPILE(src);
+
+  // The parameter `a` of each class's f, then of M's, then the body of T.
+  std::vector<ast_t*> types;
+  ast_t* defs[] = {lookup_type("C"), lookup_type("D"), lookup_type("E"),
+    lookup_type("M")};
+
+  for(ast_t* def : defs)
+  {
+    ast_t* f = lookup_in(def, "f");
+    ASSERT_NE((void*)NULL, f);
+    types.push_back(ast_childidx(ast_child(ast_childidx(f, 3)), 1));
+  }
+
+  // The body of alias T, a reference to its type parameter.
+  ast_t* alias = lookup_type("T");
+  ASSERT_NE((void*)NULL, alias);
+  ast_t* body = ast_child(ast_childidx(alias, 3));
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(body));
+  types.push_back(body);
+
+  for(ast_t* t : types)
+  {
+    for(ast_t* other : types)
+      run_overlap(t, other, &opt);
+
+    run_overlap(t, type_of("u8"), &opt);
+  }
+}
+
+// Known to fail: two lambda types in one union, intersection or provides
+// list take ordinals in the order they are written, so the engine meets them
+// in that order, and the work of a query can change with it. A work limit
+// between the work of the two orders then stops one order and not the other.
+// Without a limit, both orders give the same result
+// (AnonymousMembersKeepTheirResult). ponylang/ponyc#8131 tracks removing the
+// limits this depends on.
+TEST_F(OverlapTest, DISABLED_AnonymousMembersStopAtOnePoint)
+{
+  const char* srcs[2] = {
+    "class Iu8\n"
+    "  fun apply(x: U8): U8 => x\n"
+    "interface Test\n"
+    "  fun z[A](u: (({(U8): U8} | {(Array[U16] val, String, U16): U16}), A),\n"
+    "    iu8: (Iu8, U8))\n",
+
+    "class Iu8\n"
+    "  fun apply(x: U8): U8 => x\n"
+    "interface Test\n"
+    "  fun z[A](u: (({(Array[U16] val, String, U16): U16} | {(U8): U8}), A),\n"
+    "    iu8: (Iu8, U8))\n"};
+
+  size_t work[2];
+
+  for(size_t v = 0; v < 2; v++)
+  {
+    TEST_COMPILE(srcs[v]);
+    work[v] = run_overlap(type_of("u"), type_of("iu8"), &opt).total();
+  }
+
+  overlap_set_work_limit((work[0] + work[1]) / 2);
+  OverlapRun runs[2][2];
+
+  for(size_t v = 0; v < 2; v++)
+  {
+    TEST_COMPILE(srcs[v]);
+    runs[v][0] = run_overlap(type_of("u"), type_of("iu8"), &opt);
+    runs[v][1] = run_overlap(type_of("iu8"), type_of("u"), &opt);
+  }
+
+  for(size_t order = 0; order < 2; order++)
+  {
+    ASSERT_EQ(runs[0][order].result, runs[1][order].result)
+      << runs[0][order].describe() << ", other order "
+      << runs[1][order].describe();
+    ASSERT_EQ(runs[0][order].hit, runs[1][order].hit)
+      << runs[0][order].describe() << ", other order "
+      << runs[1][order].describe();
+  }
+}
+
+// Without a limit, queries on unions, intersections and provides lists of
+// lambda types give the same result in every order of the lambda types (see
+// DISABLED_AnonymousMembersStopAtOnePoint).
+TEST_F(OverlapTest, AnonymousMembersKeepTheirResult)
+{
+  const char* src =
+    "type F is <<|{(U8): U8} iso;{(U8): U8} ref>>\n"
+    "interface Iu8\n"
+    "  fun apply(x: U8): U8\n"
+    "interface IW1[X]\n"
+    "  fun w1(): X\n"
+    "interface IW2[X]\n"
+    "  fun w2(): X\n"
+    "interface IP is <<&IW1[{(U8): U8}];IW2[{(U16): U16}]>>\n"
+    "class Cu8\n"
+    "  fun apply(x: U8): U8 => x\n"
+    "interface Test\n"
+    "  fun z[A](x: {(U8): U8} val, f: F, f2: F,\n"
+    "    u: <<|{(U8): U8};{(U16): U16}>>, iu8: Iu8, ip: IP, iw: IW1[Iu8],\n"
+    "    w: (<<|{(U8): U8};{(Array[U16] val, String, U16): U16}>>, A),\n"
+    "    cu8: (Cu8, U8))\n";
+
+  const char* pairs[][2] = {{"x", "f"}, {"f", "f2"}, {"u", "iu8"},
+    {"ip", "iw"}, {"w", "cu8"}};
+  std::vector<overlap_t> expected;
+
+  for(size_t v = 0; v < 8; v++)
+  {
+    std::string vs = variant_source(src, v);
+    TEST_COMPILE(vs.c_str());
+
+    for(size_t i = 0; i < 5; i++)
+    {
+      overlap_t ab = could_overlap(type_of(pairs[i][0]), type_of(pairs[i][1]),
+        &opt);
+      overlap_t ba = could_overlap(type_of(pairs[i][1]), type_of(pairs[i][0]),
+        &opt);
+
+      if(v == 0)
+        expected.push_back(ab);
+
+      ASSERT_EQ(expected[i], ab) << pairs[i][0] << ", variant " << v;
+      ASSERT_EQ(expected[i], ba) << pairs[i][0] << ", variant " << v;
+    }
+  }
+}
+
+// Known to fail (ponylang/ponyc#8111): when a type parameter's constraint
+// holds two lambda types and one of them refers to that type parameter, the
+// compiler copies the constraint before it has made the interface of the
+// other lambda type, so the order of the members decides which interface
+// gets an extra nested interface. The program then has different anonymous
+// definitions in the two orders. One case each for a class's, a method's and
+// an alias's type parameter, and one with an intersection. Each case compiles
+// both orders, compares their anonymous definitions, and runs a query on the
+// constrained type parameter where the case has one. Each case runs, and
+// fails, on its own.
+TEST_F(OverlapTest, DISABLED_FBoundedLambdaConstraintOrder)
+{
+  const char* sources[] = {
+    "class C[A: <<|{(A): U8};{(A): U16}>>]\n"
+    "  fun f(a: A) => None\n"
+    "interface Test\n"
+    "  fun z(u8: U8)\n",
+
+    "primitive C\n"
+    "  fun f[A: <<|{(A): U8};{(A): U16}>>](a: A) => None\n"
+    "interface Test\n"
+    "  fun z(u8: U8)\n",
+
+    "type C[A: <<|{(A): U8};{(A): U16}>>] is A\n"
+    "interface Test\n"
+    "  fun z(u8: U8)\n",
+
+    "class C[A: <<&{(A): U8};{(A): U16}>>]\n"
+    "  fun f(a: A) => None\n"
+    "interface Test\n"
+    "  fun z(u8: U8)\n"};
+
+  for(size_t i = 0; i < (sizeof(sources) / sizeof(sources[0])); i++)
+  {
+    SCOPED_TRACE("case " + std::to_string(i));
+    std::vector<std::string> labels[2];
+
+    for(size_t v = 0; v < 2; v++)
+    {
+      std::string vs = variant_source(sources[i], v);
+      TEST_COMPILE(vs.c_str());
+      labels[v] = anonymous_labels();
+
+      if(i != 2)
+      {
+        run_overlap(type_of("a"), type_of("u8"), &opt);
+        run_overlap(type_of("u8"), type_of("a"), &opt);
+      }
+    }
+
+    EXPECT_TRUE(labels[0] == labels[1]);
+  }
+}
+
+// The engine finds, before it compares any types, that a provider has no
+// method of a name the interface has. Here no member of H's intersection has
+// c, so the query gives NO whatever order the engine examines the interface's
+// methods in, and does the same work in every order of the members and of the
+// methods.
+TEST_F(OverlapTest, MissingMethodInEveryOrder)
+{
+  const char* src =
+    "interface IA\n"
+    "  fun a(): U8\n"
+    "interface IB\n"
+    "  fun b(): U8\n"
+    "interface JABC\n"
+    "  fun a(): U8\n"
+    "  fun b(): U8\n"
+    "  fun c(): U8\n"
+    "class H[T]\n"
+    "  fun get(): <<&IA;IB;Box[T]>> => error\n"
+    "class Box[T]\n"
+    "interface HJ\n"
+    "  fun get(): JABC\n"
+    "interface Probe\n"
+    "  fun z[A](h: H[A], hj: HJ)\n";
+
+  std::vector<OverlapRun> first;
+  DO(check_every_order(src, {{"h", "hj"}}, 8, {}, &first));
+  ASSERT_EQ(OVERLAP_NO, first[0].result);
+}
+
+// The engine puts every tree it relates in canonical form: a type
+// parameter's constraint, an alias's body, and a union whose members become
+// equal when `^` is removed or that holds another union once an intersection
+// of two equal unions becomes one union. Moving the members changes neither
+// the result nor the work, and a tree gives the same work as the canonical
+// tree it becomes.
+TEST_F(OverlapTest, CanonicalFormOfEveryTree)
+{
+  const char* src =
+    "class Box[T]\n"
+    "class Hold[A: <<|U8;U16;String>>]\n"
+    "  fun f(a: A) => None\n"
+    "type AU is <<|U8;U16;String>>\n"
+    "interface Test\n"
+    "  fun z(u16: U16, au: AU, ey: Box[String iso],\n"
+    "    ex: (Box[String iso^] | Box[String iso] | U32),\n"
+    "    ex1: (Box[String iso^] | U32),\n"
+    "    fl: (((U8 | U16) & (U16 | U8)) | String),\n"
+    "    flat: (U8 | U16 | String))\n";
+
+  std::vector<OverlapRun> first;
+  DO(check_every_order(src, {{"a", "u16"}, {"au", "u16"}}, 6, {}, &first));
+  ASSERT_EQ(OVERLAP_MAYBE, first[0].result);
+  ASSERT_EQ(OVERLAP_MAYBE, first[1].result);
+
+  std::string written = variant_source(src, 0);
+  TEST_COMPILE(written.c_str());
+  OverlapRun ex = run_overlap(type_of("ex"), type_of("ey"), &opt);
+  OverlapRun ex1 = run_overlap(type_of("ex1"), type_of("ey"), &opt);
+  ASSERT_EQ(OVERLAP_MAYBE, ex.result);
+  ASSERT_TRUE(ex == ex1) << ex.describe() << ", without the copy "
+    << ex1.describe();
+
+  OverlapRun fl = run_overlap(type_of("fl"), type_of("u16"), &opt);
+  OverlapRun flat = run_overlap(type_of("flat"), type_of("u16"), &opt);
+  ASSERT_EQ(OVERLAP_MAYBE, fl.result);
+  ASSERT_TRUE(fl == flat) << fl.describe() << ", flat " << flat.describe();
+}
+
+// A method reified for a receiver whose type arguments name the method's
+// own type parameters declares renamed copies of them
+// (program_alpha_typeparam), and the engine keys each copy by the type
+// parameter it was copied from. Here comparing J[(A, U8)] with J[String]
+// compares the results of J's method m, `J[(Y, X)]`, and so compares m with
+// itself for the receiver `J[(Y, String)]`, which names m's own Y. The
+// renamed copy of m has a union of two renamed type parameters, which the
+// engine sorts by their keys.
+TEST_F(OverlapTest, RenamedMethodTypeParametersInEveryOrder)
+{
+  const char* src =
+    "interface J[X]\n"
+    "  fun m[Z, Y](y: <<|Y;Z;None>>): J[(Y, X)] ?\n"
+    "class D[T] is J[T]\n"
+    "  fun m[Z, Y](y: <<|Y;Z;None>>): J[(Y, T)] ? => error\n"
+    "interface Test\n"
+    "  fun z[A](d: D[(A, U8)], j: J[String])\n";
+
+  DO(check_every_order(src, {{"d", "j"}}, 6));
+}
+
+// Putting a union in canonical form counts its nodes and a sort of its
+// members, which is the work of the query here: each member of `u` is a
+// class that `p` can't be, which takes one step to find.
+TEST_F(OverlapTest, CanonicalFormCountsTheSort)
+{
+  const char* src =
+    "class Box[T]\n"
+    "primitive P\n"
+    "interface Test\n"
+    "  fun z(u: (Box[U8] | Box[U16] | Box[U32] | Box[U64] | Box[I8] |\n"
+    "    Box[I16] | Box[I32] | Box[I64]), p: P)\n";
+
+  TEST_COMPILE(src);
+  ast_t* u = type_of("u");
+  OverlapRun r = run_overlap(u, type_of("p"), &opt);
+  ASSERT_EQ(OVERLAP_NO, r.result);
+
+  // Eight members, so a merge sort has three levels.
+  size_t member_nodes = tree_size(u) - 1;
+  ASSERT_GE(r.nodes, tree_size(u) + (member_nodes * 3)) << r.describe();
+}
+
+// A union alias of 1500 primitives against a primitive that isn't in it. The
+// engine unfolds the alias once, sorting its members counts each one once at
+// each level, and each member's definition gives NO without subtype.c, so
+// the query ends far below the work budget.
+TEST_F(OverlapTest, WideUnionAliasBelowBudget)
+{
+  std::string src;
+  std::string members;
+
+  for(int i = 1; i <= 1500; i++)
+  {
+    std::string name = "P" + std::to_string(i);
+    src += "primitive " + name + "\n";
+    members += ((i > 1) ? " | " : "") + name;
+  }
+
+  src += "primitive Q\n"
+    "type U is (" + members + ")\n"
+    "interface Test\n"
+    "  fun z(u: U, q: Q)\n";
+
+  TEST_COMPILE(src.c_str());
+
+  for(size_t order = 0; order < 2; order++)
+  {
+    OverlapRun r = (order == 0) ?
+      run_overlap(type_of("u"), type_of("q"), &opt) :
+      run_overlap(type_of("q"), type_of("u"), &opt);
+    ASSERT_EQ(OVERLAP_NO, r.result) << r.describe();
+    ASSERT_FALSE(r.hit) << r.describe();
+
+    // A quarter of the work budget.
+    ASSERT_LT(r.total(), 62500u) << r.describe();
+  }
+}
+
+// Finding the unfold of an alias reference hashes the reference, so each
+// lookup counts the reference's size, also in a query whose types hold no
+// type parameter, and also when the query has unfolded the reference
+// before. Here each primitive of a union is compared with `Big[H]`, whose
+// type argument H is a tuple of 200 elements, so 20 more primitives count
+// at least 20 times 200 more.
+TEST_F(OverlapTest, AliasLookupsCount)
+{
+  std::string src =
+    "type Big[X] is (X | None)\n"
+    "type Big2[X] is (X | U8)\n";
+  std::string u20;
+  std::string u40;
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string name = "P" + std::to_string(i);
+    src += "primitive " + name + "\n";
+    u40 += ((i > 1) ? " | " : "") + name;
+
+    if(i == 20)
+      u20 = u40;
+  }
+
+  std::string h = "(U8";
+
+  for(int i = 1; i < 200; i++)
+    h += ", U8";
+
+  h += ")";
+  src += "interface Test\n"
+    "  fun z(u20: (" + u20 + "), u40: (" + u40 + "),\n"
+    "    big: (Big[" + h + "] & Big2[" + h + "]))\n";
+
+  TEST_COMPILE(src.c_str());
+
+  OverlapRun small = run_overlap(type_of("u20"), type_of("big"), &opt);
+  OverlapRun large = run_overlap(type_of("u40"), type_of("big"), &opt);
+  OverlapRun reversed = run_overlap(type_of("big"), type_of("u40"), &opt);
+  ASSERT_EQ(OVERLAP_NO, small.result);
+  ASSERT_EQ(OVERLAP_NO, large.result);
+  ASSERT_TRUE(large == reversed);
+  ASSERT_GE(large.total(), small.total() + (20u * 200u));
+}
+
+// A, bound to a type that holds an alias reference whose type argument is a
+// tuple of w elements, is linked with each of n type parameters, and each
+// link runs the occurs check over A's binding. The check searches the alias
+// reference's type arguments for a type parameter, and counts the nodes it
+// searches. Here n is 10, so a tuple of 200 elements counts at least 10
+// times 180 more occurs-check visits than one of 20.
+static std::string occurs_alias_source(int n, int w)
+{
+  std::string big = "(U8";
+
+  for(int i = 1; i < w; i++)
+    big += ", U8";
+
+  big += ")";
+  std::string tps;
+  std::string left = "(Box[A]";
+  std::string right = "(Box[Box2[Al[" + big + "]]]";
+
+  for(int i = 1; i <= n; i++)
+  {
+    std::string b = "B" + std::to_string(i);
+    tps += ", " + b;
+    left += ", Box[A]";
+    right += ", Box[" + b + "]";
+  }
+
+  return "class Box[X]\n"
+    "class Box2[X]\n"
+    "type Al[X] is (X | U8)\n"
+    "interface Test\n"
+    "  fun z[A" + tps + "](a: " + left + "), b: " + right + "))\n";
+}
+
+TEST_F(OverlapTest, OccursCountsAliasArguments)
+{
+  OverlapRun runs[2];
+  int widths[2] = {20, 200};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src = occurs_alias_source(10, widths[i]);
+    TEST_COMPILE(src.c_str());
+    runs[i] = run_overlap(type_of("a"), type_of("b"), &opt);
+    ASSERT_EQ(OVERLAP_MAYBE, runs[i].result) << runs[i].describe();
+    ASSERT_FALSE(runs[i].hit);
+  }
+
+  ASSERT_GE(runs[1].occurs_visits, runs[0].occurs_visits + (10u * 180u))
+    << runs[0].describe() << "; " << runs[1].describe();
+}
+
+// The engine finds the traits a definition provides once per query, and
+// counts each provides entry and each trait it finds, so the count grows
+// with the provides lists, not with their square. Here each of 50 classes
+// lists 100 traits, and a union of the classes against a trait that none of
+// them provides gives NO far below the work budget. A class against a union
+// of 50 traits that it doesn't provide walks its provides list once, so 40
+// more traits count less than walking it again for each.
+TEST_F(OverlapTest, ProvidesWalkCountsOnce)
+{
+  std::string src = "trait X\n";
+  std::string traits;
+  std::string classes;
+  std::string missing10;
+  std::string missing50;
+
+  for(int t = 0; t < 100; t++)
+  {
+    std::string name = "T" + std::to_string(t);
+    src += "trait " + name + "\n";
+    traits += std::string((t > 0) ? " & " : "") + name;
+  }
+
+  for(int i = 0; i < 50; i++)
+  {
+    std::string name = "Cq" + std::to_string(i);
+    src += "class " + name + " is (" + traits + ")\n";
+    classes += std::string((i > 0) ? " | " : "") + name;
+
+    std::string m = "M" + std::to_string(i);
+    src += "trait " + m + "\n";
+    missing50 += std::string((i > 0) ? " | " : "") + m;
+
+    if(i == 9)
+      missing10 = missing50;
+  }
+
+  src += "interface Test\n"
+    "  fun z(cs: (" + classes + "), x: X, c: Cq0, m10: (" + missing10 +
+    "), m50: (" + missing50 + "))\n";
+
+  TEST_COMPILE(src.c_str());
+
+  OverlapRun wide = run_overlap(type_of("cs"), type_of("x"), &opt);
+  ASSERT_EQ(OVERLAP_NO, wide.result) << wide.describe();
+  ASSERT_FALSE(wide.hit);
+
+  // A tenth of the work budget.
+  ASSERT_LT(wide.total(), 25000u) << wide.describe();
+
+  OverlapRun m10 = run_overlap(type_of("c"), type_of("m10"), &opt);
+  OverlapRun m50 = run_overlap(type_of("c"), type_of("m50"), &opt);
+  ASSERT_EQ(OVERLAP_NO, m10.result) << m10.describe();
+  ASSERT_EQ(OVERLAP_NO, m50.result) << m50.describe();
+
+  // One more walk of C's list counts at least its 100 entries.
+  ASSERT_LT(m50.steps, m10.steps + (40u * 100u)) << m10.describe() << "; "
+    << m50.describe();
+}
+
+// Each pair that the engine gives to subtype.c counts a fixed number of
+// steps, so the work budget stops a query that gives it many pairs, however
+// little work subtype.c does on each. Here each member of a union of classes
+// is a pair against the interface IZ, whose method f each class has with
+// another result type, so only subtype.c decides the pair: a union of 100
+// gives NO, and a union of 600 stops at the budget.
+TEST_F(OverlapTest, BudgetBoundsClosedPairs)
+{
+  std::string src = "interface IZ\n  fun f(): String\n";
+  std::string narrow;
+  std::string wide;
+
+  for(int i = 1; i <= 600; i++)
+  {
+    std::string name = "C" + std::to_string(i);
+    src += "class " + name + "\n  fun f(): U8 => 0\n";
+
+    if(i <= 100)
+      narrow += ((i > 1) ? " | " : "") + name;
+
+    wide += ((i > 1) ? " | " : "") + name;
+  }
+
+  src += "interface Test\n"
+    "  fun z(narrow: (" + narrow + "), wide: (" + wide + "), iz: IZ)\n";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_TRUE(both_orders_stop(OVERLAP_NO, "narrow", "iz", false));
+  ASSERT_TRUE(both_orders_stop(OVERLAP_INDETERMINATE, "wide", "iz", true));
+}
+
+// The engine finds which traits a class provides by walking the provides
+// lists, each trait's once, and its count doesn't depend on the order of the
+// lists. Here T3 is in two lists, so an order that meets it first through T2
+// finds T4 later than an order that meets it through T1.
+TEST_F(OverlapTest, ProvidesWalkInEveryOrder)
+{
+  const char* src =
+    "trait T3\n"
+    "trait T4\n"
+    "trait T1 is T3\n"
+    "trait T2 is <<&T3;T4>>\n"
+    "trait Z\n"
+    "class C is <<&T1;T2>>\n"
+    "interface Test\n"
+    "  fun z(c: C, t4: T4, zz: Z)\n";
+
+  std::vector<OverlapRun> first;
+  DO(check_every_order(src, {{"c", "t4"}, {"c", "zz"}}, 12, {}, &first));
+  ASSERT_EQ(OVERLAP_MAYBE, first[0].result);
+  ASSERT_EQ(OVERLAP_NO, first[1].result);
+}
+
+// The engine decides a pair of two definitions that holds no type parameter
+// without subtype.c when the rules that compare no types give NO, at a sub
+// position and at a unify position, so a union of many such pairs doesn't
+// count a pair each for subtype.c. Each query gives NO, far below the work
+// budget, and gives subtype.c no pair. The shapes at a sub position: a union
+// of 25 or 50 classes against a union of 10 or 20 interfaces that none of
+// the classes satisfies; a union of 300 primitives that provide the trait T
+// against the trait Other and against an interface with a method none of
+// them has; a struct and a `\nosupertype` class against an interface whose
+// method they have; a primitive that isn't bare against a bare lambda type
+// whose bare method it has; and, as a method's result, an interface that
+// lists a trait against that trait. At a unify position, the type
+// arguments: two classes; a union of 300 pairs, each with a primitive,
+// against a pair with a class; and a class against an interface with a
+// method it lacks, and against U8.
+TEST_F(OverlapTest, ClosedPairsDecidedWithoutSubtype)
+{
+  std::string src = "trait T\ntrait Other\ninterface Iface\n"
+    "  fun nothere(): U8\n"
+    "struct Sn\n  fun nothere(): U8 => 0\n"
+    "class \\nosupertype\\ Nn\n  fun nothere(): U8 => 0\n"
+    "primitive Pb\n  fun @apply(x: U8): U8 => x\n"
+    "interface IT is T\n"
+    "class Ci[X]\n  fun f(): IT ? => error\n"
+    "interface Jt\n  fun f(): T ?\n"
+    "class Pair[X, Y]\n";
+  std::string prims;
+  std::string pairs300;
+
+  for(int i = 1; i <= 300; i++)
+  {
+    std::string n = "P" + std::to_string(i);
+    src += "primitive " + n + " is T\n";
+    prims += std::string((i > 1) ? " | " : "") + n;
+    pairs300 += std::string((i > 1) ? " | " : "") + "Pair[A, " + n + "]";
+  }
+
+  std::string classes[2];
+  std::string ifaces[2];
+
+  for(int i = 1; i <= 50; i++)
+  {
+    std::string n = std::to_string(i);
+    src += "class Cq" + n + "\n  fun g(): U8 => 0\n";
+    classes[1] += std::string((i > 1) ? " | " : "") + "Cq" + n;
+
+    if(i <= 25)
+      classes[0] = classes[1];
+  }
+
+  for(int j = 1; j <= 20; j++)
+  {
+    std::string n = std::to_string(j);
+    src += "interface Iq" + n + "\n  fun f" + n + "(): U8\n";
+    ifaces[1] += std::string((j > 1) ? " | " : "") + "Iq" + n;
+
+    if(j <= 10)
+      ifaces[0] = ifaces[1];
+  }
+
+  src += "type U is (" + prims + ")\n"
+    "interface Test\n"
+    "  fun z[A](u: U, other: Other, iface: Iface, c25: (" + classes[0] +
+    "), i10: (" + ifaces[0] + "), c50: (" + classes[1] + "), i20: (" +
+    ifaces[1] + "), sn: Sn, nn: Nn, pb: Pb, bare: @{(U8): U8},\n"
+    "    p1: Pair[A, Cq1], p2: Pair[A, Cq2], p300: (" + pairs300 + "),\n"
+    "    pi: Pair[A, Iface], pu8: Pair[A, U8], ci: Ci[A], jt: Jt)\n";
+
+  TEST_COMPILE(src.c_str());
+
+  const char* pairs[][2] = {{"c25", "i10"}, {"c50", "i20"}, {"u", "other"},
+    {"u", "iface"}, {"sn", "iface"}, {"nn", "iface"}, {"pb", "bare"},
+    {"p1", "p2"}, {"p300", "p1"}, {"p1", "pi"}, {"p1", "pu8"},
+    {"ci", "jt"}};
+
+  for(auto& pair : pairs)
+  {
+    // A tenth of the work budget, or a third for the union of 300 pairs,
+    // which would give subtype.c 300 pairs and stop at the budget.
+    size_t bound = (strcmp(pair[0], "p300") == 0) ? 83000 : 25000;
+
+    for(size_t order = 0; order < 2; order++)
+    {
+      ast_t* a = type_of(pair[order]);
+      ast_t* b = type_of(pair[1 - order]);
+      size_t work;
+      OverlapRun r = measure_work(a, b, &opt, &work);
+      ASSERT_EQ(OVERLAP_NO, r.result) << pair[0] << " vs " << pair[1] << ": "
+        << r.describe();
+      ASSERT_FALSE(r.hit) << pair[0] << " vs " << pair[1];
+      ASSERT_EQ(0u, work) << pair[0] << " vs " << pair[1];
+
+      ASSERT_LT(r.total(), bound) << pair[0] << " vs " << pair[1] << ": "
+        << r.describe();
+    }
+  }
+}
+
+// A restore undoes a binding that went before the bindings already there.
+// Wrap[A] against Wrap[Zc] binds A to Zc. The arm Pair[Ac, U8] of the union
+// then adds Ac, which sorts before Zc, and gives NO, so the restore after
+// the arm must take Ac out and leave Zc. The arm Pair[Zc, U8] and the last
+// element, A against Zc, then give MAYBE; a restore that took out Zc would
+// leave A bound to Ac, and the last element would give a false NO.
+TEST_F(OverlapTest, RestoreUndoesBindingBeforeOthers)
+{
+  const char* src =
+    "class Wrap[T]\n"
+    "class Pair[X, Y]\n"
+    "class Ac\n"
+    "class Zc\n"
+    "interface Test\n"
+    "  fun z[A](l1: (Wrap[A], Pair[A, U8], A),\n"
+    "    r1: (Wrap[Zc], (Pair[Ac, U8] | Pair[Zc, U8]), Zc),\n"
+    "    l2: (A, Pair[A, U8], Wrap[A]),\n"
+    "    r2: (Zc, (Pair[Ac, U8] | Pair[Zc, U8]), Wrap[Zc]))\n";
+
+  TEST_COMPILE(src);
+  OVERLAP_BOTH(MAYBE, "l1", "r1");
+  OVERLAP_BOTH(MAYBE, "l2", "r2");
+}
+
+// The engine finds the traits that each definition provides apart from
+// every other definition's, within one query. In each union, one class
+// provides T and the other doesn't, in both orders of their keys: the union
+// can hold a T, and a tuple of the two classes can't be a tuple of two T.
+TEST_F(OverlapTest, ProvidedTraitsPerDefinition)
+{
+  const char* names[][2] = {{"Aprov", "Bnone"}, {"Anone", "Bprov"}};
+
+  for(auto& n : names)
+  {
+    std::string first = n[0];
+    std::string second = n[1];
+    std::string src =
+      "trait T\n"
+      "class " + first + ((first == "Aprov") ? " is T\n" : "\n") +
+      "class " + second + ((second == "Bprov") ? " is T\n" : "\n") +
+      "interface Test\n"
+      "  fun z(u: (" + first + " | " + second + "), t: T,\n"
+      "    p: (" + first + ", " + second + "), tt: (T, T))\n";
+    TEST_COMPILE(src.c_str());
+    OVERLAP_BOTH(MAYBE, "u", "t");
+    OVERLAP_BOTH(NO, "p", "tt");
+  }
+}
+
+// At a unify position, closed_unify gives subtype.c each direction only
+// after the rules that compare no types. Here C has I's method, so C <: I
+// goes to subtype.c, and I <: C is NO by the rule for a concrete supertype,
+// without subtype.c. The names put each direction first in one of the two
+// programs. A query that gave subtype.c both directions would count
+// CLOSED_PAIR_COST twice, 2,000 steps.
+TEST_F(OverlapTest, ClosedUnifyChecksRulesEachWay)
+{
+  const char* names[][2] = {{"Cz", "Ia"}, {"Ca", "Iz"}};
+
+  for(auto& n : names)
+  {
+    std::string c = n[0];
+    std::string i = n[1];
+    std::string src = "interface " + i + "\n  fun f(): U8\n"
+      "class " + c + "\n  fun f(): U8 => 0\n"
+      "class Pair[X, Y]\n"
+      "interface Test\n"
+      "  fun z[A](pc: Pair[A, " + c + "], pi: Pair[A, " + i + "])\n";
+    TEST_COMPILE(src.c_str());
+
+    for(size_t order = 0; order < 2; order++)
+    {
+      OverlapRun r = run_overlap(type_of(order ? "pi" : "pc"),
+        type_of(order ? "pc" : "pi"), &opt);
+      EXPECT_EQ(OVERLAP_NO, r.result) << c << ": " << r.describe();
+      EXPECT_LT(r.steps, 2000u) << c << ": " << r.describe();
+    }
+  }
+}
+
+// A type parameter can occur in its own binding through another class's
+// binding: Y = (X, U16) and X = ((Y | U8), Y) give X = ((Y | U8), (X, U16)),
+// in which X occurs through tuple elements alone, so X would be an infinite
+// type. The query gives NO with the bindings made in either order, and also
+// when Y's other occurrence is under a union.
+TEST_F(OverlapTest, OccursThroughAnotherBinding)
+{
+  const char* src =
+    "class Pair[P, Q]\n"
+    "interface Test\n"
+    "  fun z[X, Y](l1: Pair[Y, X], r1: Pair[(X, U16), ((Y | U8), Y)],\n"
+    "    l2: Pair[X, Y], r2: Pair[((Y | U8), Y), (X, U16)],\n"
+    "    l3: Pair[Y, X], r3: Pair[(X, U16), (Y, U8)])\n";
+
+  TEST_COMPILE(src);
+  OVERLAP_BOTH(NO, "l1", "r1");
+  OVERLAP_BOTH(NO, "l2", "r2");
+  OVERLAP_BOTH(NO, "l3", "r3");
+}
+
+// The walk of provides lists examines each trait's list once: here each of
+// 20 levels lists two traits that both list the level below, and a walk that
+// examined a list once for each way it reaches the list would examine about
+// 2^20 lists.
+TEST_F(OverlapTest, ProvidesDiamondsLinear)
+{
+  std::string src = "trait L0\ntrait Missing\n";
+
+  for(int i = 1; i <= 20; i++)
+  {
+    std::string below = "L" + std::to_string(i - 1);
+    std::string level = "L" + std::to_string(i);
+    src += "trait " + level + "a is " + below + "\n";
+    src += "trait " + level + "b is " + below + "\n";
+    src += "trait " + level + " is (" + level + "a & " + level + "b)\n";
+  }
+
+  src += "class C is L20\n"
+    "interface Test\n  fun z(c: C, m: Missing)\n";
+  TEST_COMPILE(src.c_str());
+  OverlapRun r = run_overlap(type_of("c"), type_of("m"), &opt);
+  EXPECT_EQ(OVERLAP_NO, r.result) << r.describe();
+  EXPECT_FALSE(r.hit);
+  EXPECT_LT(r.total(), 2000u) << r.describe();
+}
+
+// An interface that lists a trait doesn't make its implementers subtypes of
+// the trait, and the engine decides that for a pair that holds no type
+// parameter without subtype.c.
+TEST_F(OverlapTest, ClosedInterfaceProvidesNotFollowed)
+{
+  const char* src =
+    "trait T\n"
+    "interface IT is T\n"
+    "class CI is IT\n"
+    "interface Test\n"
+    "  fun z(ci: CI, t: T)\n";
+
+  TEST_COMPILE(src);
+
+  for(size_t order = 0; order < 2; order++)
+  {
+    size_t work;
+    OverlapRun r = measure_work(type_of(order ? "t" : "ci"),
+      type_of(order ? "ci" : "t"), &opt, &work);
+    EXPECT_EQ(OVERLAP_NO, r.result) << r.describe();
+    EXPECT_EQ(0u, work);
+  }
+}
+
+// The walk of provides lists counts each entry it examines and each trait it
+// finds: a class that lists 500 traits counts at least 400 more steps than
+// one that lists 100. An entry counts also when it names a trait the walk
+// has found already: a class whose 100 traits each list the same 10 traits
+// examines 1,000 more entries, which count at least 1,000 more steps.
+TEST_F(OverlapTest, ProvidesWalkCounted)
+{
+  OverlapRun runs[3];
+  int sizes[3] = {100, 500, 100};
+
+  for(int k = 0; k < 3; k++)
+  {
+    std::string src = "trait Missing\n";
+    std::string list;
+    std::string shared;
+
+    for(int s = 0; s < 10; s++)
+    {
+      src += "trait S" + std::to_string(s) + "\n";
+      shared += std::string(s ? " & " : "") + "S" + std::to_string(s);
+    }
+
+    for(int t = 0; t < sizes[k]; t++)
+    {
+      src += "trait T" + std::to_string(t) +
+        ((k == 2) ? (" is (" + shared + ")\n") : std::string("\n"));
+      list += std::string(t ? " & " : "") + "T" + std::to_string(t);
+    }
+
+    src += "class C is (" + list + ")\n"
+      "interface Test\n  fun z(c: C, m: Missing)\n";
+    TEST_COMPILE(src.c_str());
+    runs[k] = run_overlap(type_of("c"), type_of("m"), &opt);
+    ASSERT_EQ(OVERLAP_NO, runs[k].result) << runs[k].describe();
+  }
+
+  EXPECT_GE(runs[1].steps, runs[0].steps + 400u) << runs[0].describe()
+    << "; " << runs[1].describe();
+  EXPECT_GE(runs[2].steps, runs[0].steps + 1000u) << runs[0].describe()
+    << "; " << runs[2].describe();
+}
+
+// A value of two type parameters of one class is a value of each of the
+// class's constraints. Here the tuple's first element links A and B, which
+// reads no constraint, and the second element then needs one value of U8
+// and String, so the query gives NO, as it does with the elements the other
+// way around. In the intersections, the order of the members, which follows
+// their names or the order of the type parameters, decides which element
+// links F and G first.
+TEST_F(OverlapTest, LinkedClassReadsEveryConstraint)
+{
+  const char* src =
+    "class W[X]\n"
+    "interface Ka\n"
+    "interface Kb\n"
+    "interface K\n"
+    "interface Test\n"
+    "  fun z[A: U8, B: String, F: U8, G: U16, H, J](\n"
+    "    l1: (A, Array[A]), r1: (B, Array[B]),\n"
+    "    l2: (Array[A], A), r2: (Array[B], B),\n"
+    "    l3: ((Ka, F, W[H]) & (Kb, J, W[F])), r3: (K, G, W[G]),\n"
+    "    l4: ((Kb, F, W[H]) & (Ka, J, W[F])), r4: (K, G, W[G]))\n";
+
+  DO(check_one_result(OVERLAP_NO, {src}, "l1", "r1", 1));
+  DO(check_one_result(OVERLAP_NO, {src}, "l2", "r2", 1));
+  DO(check_one_result(OVERLAP_NO, {src}, "l3", "r3", 1));
+  DO(check_one_result(OVERLAP_NO, {src}, "l4", "r4", 1));
+
+  std::vector<std::string> orders = {
+    "class W[X]\n"
+    "interface Test\n"
+    "  fun z[F: U8, G: U16, H, J](a: ((F, W[H]) & (J, W[F])),\n"
+    "    b: (G, W[G]))\n",
+    "class W[X]\n"
+    "interface Test\n"
+    "  fun z[J, F: U8, G: U16, H](a: ((F, W[H]) & (J, W[F])),\n"
+    "    b: (G, W[G]))\n"};
+  DO(check_one_result(OVERLAP_NO, orders, "a", "b", 1));
+}
+
+// A step builds its list of pairs from a class's bindings and constraints
+// when it starts. Here P2 against W[P3] relates P2's constraint W[P2] with
+// W[P3], which links P2 with P3, whose constraint is U8, after the list was
+// built. The query must run again to relate U8 with W[P3], which gives NO,
+// whichever type parameter is written first. When P2 is one alternative of
+// a union, the alternative must run again in the same way. The last two
+// queries need both type parameters' constraints: P2 against P1 links P2
+// with P3 through P1's constraint W[P3].
+TEST_F(OverlapTest, StepsReadConstraintsAddedLater)
+{
+  std::vector<std::string> srcs = {
+    "class W[X]\n"
+    "interface Test\n"
+    "  fun z[P1: W[P3], P2: W[P2], P3: U8](a: P2, b: P1, u: (P2 | U16),\n"
+    "    w: W[P3])\n",
+    "class W[X]\n"
+    "interface Test\n"
+    "  fun z[P2: W[P2], P1: W[P3], P3: U8](a: P2, b: P1, u: (P2 | U16),\n"
+    "    w: W[P3])\n",
+    "class W[X]\n"
+    "interface Test\n"
+    "  fun z[P3: U8, P2: W[P2], P1: W[P3]](a: P2, b: P1, u: (P2 | U16),\n"
+    "    w: W[P3])\n"};
+
+  DO(check_one_result(OVERLAP_NO, srcs, "a", "w", 1));
+  DO(check_one_result(OVERLAP_NO, srcs, "u", "w", 1));
+  DO(check_one_result(OVERLAP_NO, srcs, "a", "b", 1));
+  DO(check_one_result(OVERLAP_NO, srcs, "u", "b", 1));
+}
+
+// A value of two type parameters of different classes is a value of each
+// binding and constraint of both. Here P1 against P2 reads both classes, so
+// the link of P1 with P0, which one alternative of P2's constraint makes, is
+// read again with P1 in the pair, and gives NO in every order of the type
+// parameters. Relating only the constraints of the type parameter that comes
+// first would give MAYBE in some orders.
+TEST_F(OverlapTest, ValueOfTwoTypeParametersReadsBoth)
+{
+  std::vector<std::string> srcs = {
+    "class Wa[X]\nclass Wb[X]\n"
+    "interface Test\n"
+    "  fun z[P0: Wa[P1], P1: Wb[P0], P2: (U16 | Wb[P1])](a: P1, b: P2)\n",
+    "class Wa[X]\nclass Wb[X]\n"
+    "interface Test\n"
+    "  fun z[P2: (U16 | Wb[P1]), P0: Wa[P1], P1: Wb[P0]](a: P1, b: P2)\n",
+    "class Wa[X]\nclass Wb[X]\n"
+    "interface Test\n"
+    "  fun z[P0: Wb[P1], P1: Wa[P0], P2: (U16 | Wa[P1])](a: P1, b: P2)\n"};
+
+  DO(check_one_result(OVERLAP_NO, srcs, "a", "b", 1));
+}
+
+// The constraints of a linked class are a set, so n type parameters with
+// one constraint, linked into one class, keep one copy of it, and each of
+// the 10 terms unified with the class is related with one constraint, not
+// with n copies. 29 more type parameters count fewer than 15 steps each.
+TEST_F(OverlapTest, ComplexityLinkedConstraintsOnce)
+{
+  OverlapRun runs[2];
+  int sizes[2] = {1, 30};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src = "class Box[X]\ninterface E\n  fun e(): U8\n";
+    std::string tps;
+    std::string a;
+    std::string b;
+
+    for(int j = 0; j < 10; j++)
+      src += "interface F" + std::to_string(j) + "\n  fun e(): U8\n";
+
+    for(int k = 0; k < sizes[i]; k++)
+    {
+      std::string sep = (k > 0) ? ", " : "";
+      tps += sep + "A" + std::to_string(k) + ": E";
+      a += sep + "Box[A0]";
+      b += sep + "Box[A" + std::to_string(k) + "]";
+    }
+
+    for(int j = 0; j < 10; j++)
+    {
+      a += ", Box[A0]";
+      b += ", Box[F" + std::to_string(j) + "]";
+    }
+
+    src += "interface Test\n  fun z[" + tps + "](a: (" + a + "), b: (" + b +
+      "))\n";
+    TEST_COMPILE(src.c_str());
+    runs[i] = run_overlap(type_of("a"), type_of("b"), &opt);
+    ASSERT_EQ(OVERLAP_MAYBE, runs[i].result) << runs[i].describe();
+    ASSERT_FALSE(runs[i].hit);
+  }
+
+  ASSERT_LT(runs[1].steps, runs[0].steps + (15u * 29u))
+    << runs[0].describe() << "; " << runs[1].describe();
+}
+
+// The key of a method's type parameter holds the method's position among
+// the methods of its name, which the query finds by walking the members of
+// the method's type once, and counts. Here the query keys z's type
+// parameters, and a type with 990 more members counts at least 990 more
+// steps.
+TEST_F(OverlapTest, MethodPositionWalkCounted)
+{
+  OverlapRun runs[2];
+  int sizes[2] = {10, 1000};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src = "interface Test\n";
+
+    for(int m = 0; m < sizes[i]; m++)
+      src += "  fun m" + std::to_string(m) + "(): U8\n";
+
+    src += "  fun z[A: U8, B: U16](a: (A | U32), b: (B | U32))\n";
+    TEST_COMPILE(src.c_str());
+    runs[i] = run_overlap(type_of("a"), type_of("b"), &opt);
+    ASSERT_EQ(OVERLAP_MAYBE, runs[i].result) << runs[i].describe();
+  }
+
+  ASSERT_GE(runs[1].steps, runs[0].steps + 990u)
+    << runs[0].describe() << "; " << runs[1].describe();
+}
+
+// A query walks the members of a type once to find the positions of all of
+// its methods, however many of its methods' type parameters it keys. Here a
+// union of the type parameters of n methods of one type, against U8, keys
+// all n, and the steps grow about tenfold from n = 20 to n = 200: a walk for
+// each key would make them grow a hundredfold.
+TEST_F(OverlapTest, MethodPositionWalkOncePerType)
+{
+  OverlapRun runs[2];
+  int sizes[2] = {20, 200};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src = "interface Test\n  fun z(u: U8)\n";
+
+    for(int m = 0; m < sizes[i]; m++)
+    {
+      std::string n = std::to_string(m);
+      src += "  fun m" + n + "[X: U8](x" + n + ": X)\n";
+    }
+
+    TEST_COMPILE(src.c_str());
+    ast_t* u8 = type_of("u");
+    ast_t* un = ast_from(u8, TK_UNIONTYPE);
+
+    for(int m = 0; m < sizes[i]; m++)
+      ast_append(un, ast_dup(type_of(("x" + std::to_string(m)).c_str())));
+
+    runs[i] = run_overlap(un, u8, &opt);
+    ast_free_unattached(un);
+    ASSERT_EQ(OVERLAP_MAYBE, runs[i].result) << runs[i].describe();
+    ASSERT_FALSE(runs[i].hit) << runs[i].describe();
+  }
+
+  ASSERT_LE(runs[1].steps, 20 * runs[0].steps)
+    << runs[0].describe() << "; " << runs[1].describe();
+}
+
+// Each lookup of a method in a provider counts a step, whether it finds the
+// method or not. Here an intersection of n interfaces, each with one method,
+// meets an interface with all n methods, so each of its methods is looked up
+// in each of the n members: 1,600 lookups for n = 40 against 400 for 20.
+TEST_F(OverlapTest, MethodLookupsCounted)
+{
+  OverlapRun runs[2];
+  int sizes[2] = {20, 40};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src = "class Box[X]\n";
+    std::string members;
+
+    for(int k = 0; k < sizes[i]; k++)
+    {
+      std::string n = std::to_string(k);
+      src += "interface J" + n + "\n  fun j" + n + "(): U8\n";
+      members += std::string((k > 0) ? " & " : "") + "J" + n;
+    }
+
+    src += "interface I[X]\n";
+
+    for(int k = 0; k < sizes[i]; k++)
+      src += "  fun j" + std::to_string(k) + "(): U8\n";
+
+    src += "interface Test\n  fun z[T](a: Box[(" + members +
+      ")], b: Box[I[T]])\n";
+    TEST_COMPILE(src.c_str());
+    runs[i] = run_overlap(type_of("a"), type_of("b"), &opt);
+    ASSERT_EQ(OVERLAP_MAYBE, runs[i].result) << runs[i].describe();
+  }
+
+  ASSERT_GE(runs[1].steps, runs[0].steps + 1200u)
+    << runs[0].describe() << "; " << runs[1].describe();
+}
+
+// The check for methods that no member has, which runs before any method's
+// types are compared, also counts a step for each lookup. Here I has a
+// method `missing` as well, so the check gives NO before any method is
+// compared, after about n * n / 2 lookups of the methods that the members
+// have and n of `missing`: about 600 more for n = 40 than for 20.
+TEST_F(OverlapTest, AvailableLookupsCounted)
+{
+  OverlapRun runs[2];
+  int sizes[2] = {20, 40};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src = "class Box[X]\n";
+    std::string members;
+
+    for(int k = 0; k < sizes[i]; k++)
+    {
+      std::string n = std::to_string(k);
+      src += "interface J" + n + "\n  fun j" + n + "(): U8\n";
+      members += std::string((k > 0) ? " & " : "") + "J" + n;
+    }
+
+    src += "interface I[X]\n  fun missing(): U8\n";
+
+    for(int k = 0; k < sizes[i]; k++)
+      src += "  fun j" + std::to_string(k) + "(): U8\n";
+
+    src += "interface Test\n  fun z[T](a: Box[(" + members +
+      ")], b: Box[I[T]])\n";
+    TEST_COMPILE(src.c_str());
+    runs[i] = run_overlap(type_of("a"), type_of("b"), &opt);
+    ASSERT_EQ(OVERLAP_NO, runs[i].result) << runs[i].describe();
+  }
+
+  ASSERT_GE(runs[1].steps, runs[0].steps + 600u)
+    << runs[0].describe() << "; " << runs[1].describe();
+}
+
+// The key of a method's type parameter holds the method's position among
+// the methods of its name, so the type parameters of two `iftype`
+// specializations of one method have two keys. Here B of the first
+// specialization and B of the second, with the constraints U8 and U16, give
+// NO without a stop.
+TEST_F(OverlapTest, SpecializationTypeParametersKeyed)
+{
+  const char* src =
+    "class Spec[A]\n"
+    "  fun m[B: U8](x1: B) => None\n"
+    "  fun m[B: U16](x2: B) iftype A <: U8 => None\n"
+    "interface Test\n"
+    "  fun z(u8: U8)\n";
+
+  TEST_COMPILE(src);
+  ASSERT_TRUE(both_orders_stop(OVERLAP_NO, "x1", "x2", false));
+}
+
+// A conjunction runs again until a pass adds no binding or link. Here each
+// element of the tuple, read from the right, binds the type parameter that
+// the element to its left needs: X1 to Wrap[Wrap[Wrap[Wrap[String]]]], then
+// X2 to Wrap[Wrap[Wrap[String]]], and so on to X5 = String, which the first
+// element needs to be U8. Each pass binds one more, so the NO needs six
+// passes.
+TEST_F(OverlapTest, ConjunctionRunsUntilNoBinding)
+{
+  const char* src =
+    "class Wrap[T]\n"
+    "class Box[T]\n"
+    "interface Test\n"
+    "  fun z[X1, X2, X3, X4, X5](\n"
+    "    a: (X5, Wrap[X5], Wrap[X4], Wrap[X3], Wrap[X2], Box[X1]),\n"
+    "    b: (U8, X4, X3, X2, X1, Box[Wrap[Wrap[Wrap[Wrap[String]]]]]))\n";
+
+  TEST_COMPILE(src);
+  ASSERT_TRUE(both_orders_stop(OVERLAP_NO, "a", "b", false));
+}
+
+// A value of two intersections has each member of both as its type. Here
+// one value must be a Box[U8] or None, an Ig[U16], an Emp and a Tg[U8] or
+// None. Box[U8] isn't a Tg[U8], and None has no method g, so the query gives
+// NO. In the second list of programs, B's constraint takes the place of
+// Ig[U16]. Each program is written with the names Box and Tg and with two
+// other names, which put the members of the intersections in other orders.
+TEST_F(OverlapTest, IntersectionsShareOneValue)
+{
+  const char* names[][2] = {{"Box", "Tg"}, {"Ka", "Tg"}, {"Box", "Tgg"}};
+  std::vector<std::string> plain;
+  std::vector<std::string> constrained;
+
+  for(auto& n : names)
+  {
+    std::string box = n[0];
+    std::string tg = n[1];
+    std::string defs =
+      "class " + box + "[T]\n"
+      "trait " + tg + "[X]\n"
+      "interface Emp\n"
+      "interface Ig[X]\n"
+      "  fun g(): X ?\n"
+      "interface Test\n";
+    std::string q1 = "    q1: (Emp & (" + tg + "[U8] | None)))\n";
+    plain.push_back(defs + "  fun z(q0: ((" + box + "[U8] | None) & "
+      "Ig[U16]),\n" + q1);
+    constrained.push_back(defs + "  fun z[B: Ig[U16]](q0: ((" + box +
+      "[U8] | None) & B),\n" + q1);
+  }
+
+  DO(check_one_result(OVERLAP_NO, plain, "q0", "q1", 4));
+  DO(check_one_result(OVERLAP_NO, constrained, "q0", "q1", 4));
+}
+
+// A value of a linked class has each binding and constraint of the class as
+// its type. Here the tuples link B with C and A with B, and one value of A
+// and B must be a U8 or a String, a U8 or a Bool, and a String or a Bool,
+// which no value is. The query gives NO whether the step that relates the
+// value comes before the links or after them, and so whichever member of
+// the intersection, which the interface's name orders, comes first.
+TEST_F(OverlapTest, LinkedValueSplitsUnionConstraints)
+{
+  std::vector<std::string> srcs;
+
+  for(const char* name : {"Aaaa", "Zzzz"})
+  {
+    std::string n = name;
+    srcs.push_back(
+      "class Wrap[T]\n"
+      "interface " + n + "\n"
+      "interface Test\n"
+      "  fun z[A: (U8 | String val), B: (U8 | Bool), C: (String val | Bool)](\n"
+      "    x: ((Wrap[B], A, " + n + ") & (" + n + ", " + n + ", Wrap[A])),\n"
+      "    y: (Wrap[C], B, Wrap[B]),\n"
+      "    x1: (Wrap[B], A, Wrap[A]), y1: (Wrap[C], B, Wrap[B]),\n"
+      "    x2: (Wrap[B], Wrap[A], A), y2: (Wrap[C], Wrap[B], B))\n");
+  }
+
+  DO(check_one_result(OVERLAP_NO, srcs, "x", "y", 2));
+  DO(check_one_result(OVERLAP_NO, srcs, "x1", "y1", 2));
+  DO(check_one_result(OVERLAP_NO, srcs, "x2", "y2", 2));
+}
+
+// A walk of an intersection's members against an interface can bind or link
+// while it compares their methods, which can leave a class with more
+// bindings or merge it into another. The walk then stops, and the query runs
+// it again with the new classes. Here K[A]'s f gives (A & H[A]) against
+// JJ[B]'s J[B], whose h links A with B through Box[A] and Box[B]. Both
+// orders of the type parameters give one result, and a debug build checks
+// that no step reads a class through a node that is no longer its root.
+TEST_F(OverlapTest, IntersectionWalkStopsWhenItLinks)
+{
+  std::vector<std::string> srcs;
+
+  for(const char* tps : {"B, A, F, G", "A, B, F, G"})
+  {
+    srcs.push_back(std::string(
+      "class Pair[X, Y]\n"
+      "class Box[T]\n"
+      "interface IF[Z]\n"
+      "  fun g(): Z\n"
+      "interface H[T]\n"
+      "  fun h(): Box[T]\n"
+      "class K[X]\n"
+      "  fun f(): (X & H[X]) ? => error\n"
+      "interface J[T]\n"
+      "  fun h(): Box[T]\n"
+      "interface JJ[T]\n"
+      "  fun f(): J[T] ?\n"
+      "interface Test\n"
+      "  fun z[") + tps + "](left: (Pair[A, A], K[A]),\n"
+      "    right: (Pair[IF[F], IF[G]], JJ[B]))\n");
+  }
+
+  DO(check_one_result(OVERLAP_MAYBE, srcs, "left", "right", 2));
+}
+
+// The program's own package comes before every other package, so a class of
+// the program sorts before U8 and String, which builtin declares.
+TEST_F(OverlapTest, ProgramPackageSortsFirst)
+{
+  const char* src =
+    "class Zz\n"
+    "interface Test\n"
+    "  fun z(m: Zz, u: U8, s: String)\n";
+
+  TEST_COMPILE(src);
+  EXPECT_LT(overlap_cmp_type(type_of("m"), type_of("u"), &opt), 0);
+  EXPECT_LT(overlap_cmp_type(type_of("m"), type_of("s"), &opt), 0);
+  EXPECT_GT(overlap_cmp_type(type_of("u"), type_of("m"), &opt), 0);
+}
+
+// A value of a class with several union constraints relates each member of
+// each union with every other term of the class, so its work grows with the
+// number and the width of the unions. A work limit stops such a query with
+// INDETERMINATE, never with NO. Here the tuples link A, B, C and D, whose
+// constraints share no value in `l` against `r`, and share U32 in `l`
+// against `m`. At every limit below the work that each query takes with no
+// limit, the query gives INDETERMINATE at the limit, or the result that it
+// gives with no limit.
+TEST_F(OverlapTest, SharedValueStopsCleanly)
+{
+  const char* src =
+    "class Box[X]\n"
+    "interface Test\n"
+    "  fun z[A: (U8 | U16 | U32 | String val), B: (U16 | U32 | U64 | Bool),\n"
+    "    C: (U32 | U64 | String val | Bool), D: (U64 | U8 | Bool | None),\n"
+    "    E: (U64 | U32 | Bool | None)](\n"
+    "    l: (Box[A], Box[B], Box[C], A), r: (Box[B], Box[C], Box[D], D),\n"
+    "    m: (Box[B], Box[C], Box[E], E))\n";
+
+  TEST_COMPILE(src);
+  const char* others[] = {"r", "m"};
+  overlap_t results[] = {OVERLAP_NO, OVERLAP_MAYBE};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    ast_t* a = type_of("l");
+    ast_t* b = type_of(others[i]);
+    overlap_set_work_limit(0);
+    OverlapRun full = run_overlap(a, b, &opt);
+    ASSERT_EQ(results[i], full.result) << full.describe();
+    ASSERT_FALSE(full.hit) << full.describe();
+    size_t stops = 0;
+
+    for(size_t limit = 1; limit < full.total(); limit += 7)
+    {
+      overlap_set_work_limit(limit);
+      OverlapRun r = run_overlap(a, b, &opt);
+
+      if(r.hit)
+      {
+        stops++;
+        ASSERT_EQ(OVERLAP_INDETERMINATE, r.result) << "limit " << limit
+          << ": " << r.describe();
+      } else {
+        ASSERT_EQ(full.result, r.result) << "limit " << limit << ": "
+          << r.describe();
+      }
+    }
+
+    overlap_set_work_limit(0);
+    ASSERT_GT(stops, 10u) << others[i];
+  }
+}
+
+// A type that a value step reaches both as a part of its own types and
+// through a binding is related as a part of its own types, so a binding
+// doesn't change how the step relates it. Here the intersection's
+// `Box[String val]` against `Box[String ref]` goes to subtype.c, which
+// compares the capabilities inside type arguments and gives NO. In `l1`, the
+// tuple's first element binds A to `Box[String val]` before the intersection
+// is related, and in `l2` after: both give NO.
+TEST_F(OverlapTest, SharedValueKeepsDirectPairs)
+{
+  const char* src =
+    "class Box[T]\n"
+    "class Wrap[T]\n"
+    "interface Test\n"
+    "  fun z[A](l1: (Wrap[A], (Box[String val] & A)),\n"
+    "    r1: (Wrap[Box[String val]], Box[String ref]),\n"
+    "    l2: ((Box[String val] & A), Wrap[A]),\n"
+    "    r2: (Box[String ref], Wrap[Box[String val]]))\n";
+
+  TEST_COMPILE(src);
+  OVERLAP_BOTH(NO, "l1", "r1");
+  OVERLAP_BOTH(NO, "l2", "r2");
+}
+
+// One value of `(A & N1)` and `(B & N2)` is an N1 and an N2, which no value
+// is. A's and B's constraints each have the member T, which both classes
+// provide, so the members of the unions overlap everything else, and only
+// the pair of N1 and N2 gives NO.
+TEST_F(OverlapTest, SharedValueRelatesEveryPair)
+{
+  const char* src =
+    "trait T\n"
+    "class N1 is T\n"
+    "class N2 is T\n"
+    "interface Test\n"
+    "  fun z[A: (T | U8), B: (T | U16)](x: (A & N1), y: (B & N2))\n";
+
+  TEST_COMPILE(src);
+  OVERLAP_BOTH(NO, "x", "y");
+}
+
+// A bound type parameter as a subtype is its bindings, and its constraints
+// give no condition: a subtype of a constraint can be a subtype of a type
+// that the constraint isn't. Here the tuple binds A to U8, and K[A]'s f
+// returns A, which must be a subtype of I's U8. A's constraint `(U8 | U16)`
+// isn't a subtype of U8, but U8 is, so the query gives MAYBE in both orders
+// of the tuple's elements.
+TEST_F(OverlapTest, BoundSubtypeReadsNoConstraint)
+{
+  const char* src =
+    "class Wrap[T]\n"
+    "class K[X]\n"
+    "  fun f(): X ? => error\n"
+    "interface I\n"
+    "  fun f(): U8 ?\n"
+    "interface Test\n"
+    "  fun z[A: (U8 | U16)](l1: (Wrap[A], K[A]), r1: (Wrap[U8], I),\n"
+    "    l2: (K[A], Wrap[A]), r2: (I, Wrap[U8]))\n";
+
+  TEST_COMPILE(src);
+  OVERLAP_BOTH(MAYBE, "l1", "r1");
+  OVERLAP_BOTH(MAYBE, "l2", "r2");
+}
+
+// A forced equation in which a type parameter occurs in its own binding
+// adds no binding, but the type parameter is still the other side in every
+// instantiation that satisfies the equation, so that side must meet the type
+// parameter's constraint. In q0 vs q1, the methods force A = Wrap[B] and
+// B = Box[A]; the engine refuses the second binding it meets, which follows
+// the methods' names. A: U16 rules out A = Wrap[B] whichever binding is
+// refused. In r0 vs r1, A = (A | String) adds no binding, and A: U8 rules it
+// out. In s0 vs s1, the methods force A = Wrap[B] and A = B; when the
+// binding comes first, the link meets B in A's binding and is refused, and
+// otherwise the binding meets B in the linked class. Either way B: U8 rules
+// out Wrap[B]. t0 vs t1 forces the same equations as s0 vs s1, with the
+// class and the interface swapped.
+TEST_F(OverlapTest, OccursRefusalKeepsConstraintPairs)
+{
+  std::vector<std::string> srcs;
+
+  for(const char* second : {"q", "a"})
+  {
+    std::string m(second);
+    srcs.push_back(
+      "class Wrap[T]\n"
+      "class Box[T]\n"
+      "class K[A: U16, B]\n"
+      "  fun p(x: Wrap[A]) => None\n"
+      "  fun " + m + "(x: Wrap[B]) => None\n"
+      "interface J[A: U16, B]\n"
+      "  fun p(x: Wrap[Wrap[B]])\n"
+      "  fun " + m + "(x: Wrap[Box[A]])\n"
+      "class L[A: U8]\n"
+      "  fun p(x: Wrap[A]) => None\n"
+      "interface M[A: U8]\n"
+      "  fun p(x: Wrap[(A | String)])\n"
+      "class N[A, B: U8]\n"
+      "  fun p(x: Wrap[A]) => None\n"
+      "  fun " + m + "(x: Wrap[A]) => None\n"
+      "interface O[A, B: U8]\n"
+      "  fun p(x: Wrap[Wrap[B]])\n"
+      "  fun " + m + "(x: Wrap[B])\n"
+      "interface P[A, B: U8]\n"
+      "  fun p(x: Wrap[A]) => None\n"
+      "  fun " + m + "(x: Wrap[A]) => None\n"
+      "class Q[A, B: U8]\n"
+      "  fun p(x: Wrap[Wrap[B]]) => None\n"
+      "  fun " + m + "(x: Wrap[B]) => None\n"
+      "interface Test\n"
+      "  fun z[A: U16, B, C: U8, D, E: U8, F, G: U8](q0: K[A, B],\n"
+      "    q1: J[A, B], r0: L[C], r1: M[C], s0: N[D, E], s1: O[D, E],\n"
+      "    t0: P[F, G], t1: Q[F, G])\n");
+  }
+
+  DO(check_one_result(OVERLAP_NO, srcs, "q0", "q1", 1));
+  DO(check_one_result(OVERLAP_NO, srcs, "r0", "r1", 1));
+  DO(check_one_result(OVERLAP_NO, srcs, "s0", "s1", 1));
+  DO(check_one_result(OVERLAP_NO, srcs, "t0", "t1", 1));
+}
+
+// A: Cmp[A], so a value of A that is a Wrap[A] needs Wrap[A] <: Cmp[A],
+// whose methods c give A = Wrap[Wrap[A]]. The occurs check refuses that
+// binding, and the constraint pairs that the step still relates meet ever
+// larger Wrap types until the guard stops the query: INDETERMINATE, not
+// MAYBE, and sound. K[A] against J[A] reaches the guard in the same way
+// through p, and the methods of the second name (U8 against String) give NO
+// whether that name comes before or after p.
+TEST_F(OverlapTest, OccursRefusalCanReachTheGuard)
+{
+  std::vector<std::string> srcs;
+
+  for(const char* second : {"a", "z"})
+  {
+    std::string m(second);
+    srcs.push_back(
+      "class Box[T]\n"
+      "class Wrap[T]\n"
+      "  fun c(x: Box[Wrap[Wrap[T]]]) => None\n"
+      "interface Cmp[T]\n"
+      "  fun c(x: Box[T])\n"
+      "class K[A: Cmp[A]]\n"
+      "  fun p(x: Box[A]) => None\n"
+      "  fun " + m + "(): U8 => 0\n"
+      "interface J[A: Cmp[A]]\n"
+      "  fun p(x: Box[Wrap[A]])\n"
+      "  fun " + m + "(): String\n"
+      "interface Test\n"
+      "  fun y[A: Cmp[A]](a1: A, a2: Wrap[A], k: K[A], j: J[A])\n");
+  }
+
+  DO(check_one_result(OVERLAP_INDETERMINATE, srcs, "a1", "a2", 1));
+  DO(check_one_result(OVERLAP_NO, srcs, "k", "j", 1));
+}
+
+// The engine compares a method's signature, not its default arguments,
+// which are expressions that a later pass can change. Two methods that
+// differ only in a default argument, and one method before and after the
+// expression pass, give the same counts.
+TEST_F(OverlapTest, DefaultArgumentsNotCounted)
+{
+  const char* defaults[] = {"0",
+    "U8(1).add(U8(2)).add(U8(3)).add(U8(4)).add(U8(5))"};
+  OverlapRun runs[2];
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src =
+      "class C[T]\n"
+      "  fun f(x: U8 = " + std::string(defaults[i]) + "): T ? => error\n"
+      "interface I\n"
+      "  fun f(x: U8 = 0): String ?\n"
+      "interface Test\n"
+      "  fun z[A](a: C[A], b: I)\n";
+    TEST_COMPILE(src.c_str());
+    runs[i] = run_overlap(type_of("a"), type_of("b"), &opt);
+  }
+
+  ASSERT_EQ(OVERLAP_MAYBE, runs[0].result);
+  ASSERT_TRUE(runs[0] == runs[1]) << runs[0].describe() << ", "
+    << runs[1].describe();
+
+  const char* lambda =
+    "class C[T]\n"
+    "  fun f(x: {(U8): U8} val = {(y: U8): U8 => (y + 1) * 2}): T ? =>\n"
+    "    error\n"
+    "interface I\n"
+    "  fun f(x: {(U8): U8} val = {(y: U8): U8 => y}): String ?\n"
+    "interface Test\n"
+    "  fun z[A](a: C[A], b: I)\n";
+  const char* passes[] = {"traits", "expr"};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    DO(test_compile(lambda, passes[i]));
+    runs[i] = run_overlap(type_of("a"), type_of("b"), &opt);
+  }
+
+  ASSERT_EQ(OVERLAP_MAYBE, runs[0].result);
+  ASSERT_TRUE(runs[0] == runs[1]) << runs[0].describe() << " after traits, "
+    << runs[1].describe() << " after expr";
+}
+
+// A nominal type records the package name that the source wrote before its
+// name. The engine treats two spellings of one type as one type, so the
+// spelling changes neither the order nor the work.
+TEST_F(OverlapTest, SpelledPackageNameIgnored)
+{
+  std::string pkg = package_use(OVERLAP_FIXTURE("pkga0"));
+  OverlapRun runs[2];
+  const char* seconds[] = {"pa", "pz"};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src =
+      "use pa = " + pkg + "\n"
+      "use pz = " + pkg + "\n"
+      "class Box[T]\n"
+      "class Pair[X, Y]\n"
+      "interface Test\n"
+      "  fun z[A](a: Pair[A, A], b: Pair[Box[pa.Same], Box[" +
+      std::string(seconds[i]) + ".Same]],\n"
+      "    c: pa.Same, d: pz.Same)\n";
+    TEST_COMPILE(src.c_str());
+    ASSERT_EQ(0, overlap_cmp_type(type_of("c"), type_of("d"), &opt));
+    runs[i] = run_overlap(type_of("a"), type_of("b"), &opt);
+    ASSERT_TRUE(runs[i] == run_overlap(type_of("b"), type_of("a"), &opt));
+  }
+
+  ASSERT_EQ(OVERLAP_MAYBE, runs[0].result);
+  ASSERT_TRUE(runs[0] == runs[1]) << runs[0].describe() << ", "
+    << runs[1].describe();
+}
+
+// The unfold of an alias to a private type marks the type with the alias.
+// The engine treats the marked and the unmarked type as one type.
+TEST_F(OverlapTest, PrivateTypeMarkIgnored)
+{
+  const char* src =
+    "type Al is _P\n"
+    "class _P\n"
+    "interface Test\n"
+    "  fun z(a: Al, b: _P)\n";
+
+  TEST_COMPILE(src);
+  ast_t* unfolded = typealias_unfold(type_of("a"));
+  size_t marked = ast_childcount(unfolded);
+  int ab = overlap_cmp_type(unfolded, type_of("b"), &opt);
+  int ba = overlap_cmp_type(type_of("b"), unfolded, &opt);
+  ast_free_unattached(unfolded);
+  ASSERT_GT(marked, ast_childcount(type_of("b")));
+  ASSERT_EQ(0, ab);
+  ASSERT_EQ(0, ba);
+}
+
+// n type parameters, each constrained to a class of its own, linked into one
+// class by the pairs Box[Ai] and Box[Aj] of two tuples, and then a union of
+// m of them against A1. A value of A1 is an instance of every constraint,
+// which no value is.
+static std::string linked_union_source(int n, int m, bool alternatives)
+{
+  std::string src = "class Box[X]\n";
+  std::string tps;
+  std::string a;
+  std::string b;
+
+  for(int i = 0; i < n; i++)
+  {
+    src += "class C" + std::to_string(i) + "\n";
+    tps += std::string((i > 0) ? ", " : "") + "A" + std::to_string(i) +
+      ": C" + std::to_string(i);
+  }
+
+  for(int step = 1; step < n; step *= 2)
+  {
+    for(int i = 0; (i + step) < n; i += 2 * step)
+    {
+      a += "Box[A" + std::to_string(i) + "], ";
+      b += "Box[A" + std::to_string(i + step) + "], ";
+    }
+  }
+
+  std::string u = alternatives ? "<<|" : "(";
+
+  for(int j = 0; j < m; j++)
+  {
+    std::string sep = alternatives ? ";" : " | ";
+    u += std::string((j > 0) ? sep : "") + "A" + std::to_string(2 * j);
+  }
+
+  u += alternatives ? ">>" : ")";
+  return src + "interface Test\n  fun z[" + tps + "](a: (" + a + u +
+    "), b: (" + b + "A1))\n";
+}
+
+// n type parameters A0 to An-1, linked into one class as in
+// linked_union_source, with k bindings Box[Xj] of the class, and a pair of
+// two types, one of which holds the union or intersection u of m of the type
+// parameters. The pair of `shape` reaches one site that splits u:
+//
+// - "union_left": K[u] <: J[A1] needs u <: A1, a conjunction over u's
+//   members.
+// - "union_right": K[U16] <: J[u] needs U16 <: u, a disjunction.
+// - "isect_left": K[u] <: J[U8] needs u <: U8, a disjunction.
+// - "isect_right": K[Box[U16]] <: J[u] needs Box[U16] <: u, a conjunction.
+// - "row": one value of (Tt & u), where u is a union, and of U8 needs the
+//   row of u in the set of the value's types (see shared_value), a
+//   disjunction.
+//
+// With `alternatives`, u is written as `<<|...>>` or `<<&...>>` (see
+// check_every_order).
+static std::string split_site_source(const std::string& shape, int n, int m,
+  int k, bool alternatives = false)
+{
+  std::string src = "class Box[X]\nclass K[T]\n  fun f(): T ? => error\n"
+    "interface J[T]\n  fun f(): T ?\ninterface Tt\n";
+  std::string tps;
+  std::string a;
+  std::string b;
+
+  for(int i = 0; i < n; i++)
+    tps += std::string((i > 0) ? ", " : "") + "A" + std::to_string(i);
+
+  for(int j = 0; j < k; j++)
+    tps += ", X" + std::to_string(j);
+
+  for(int step = 1; step < n; step *= 2)
+  {
+    for(int i = 0; (i + step) < n; i += 2 * step)
+    {
+      a += "Box[A" + std::to_string(i) + "], ";
+      b += "Box[A" + std::to_string(i + step) + "], ";
+    }
+  }
+
+  for(int j = 0; j < k; j++)
+  {
+    a += "Box[A0], ";
+    b += "Box[Box[X" + std::to_string(j) + "]], ";
+  }
+
+  bool isect = (shape == "isect_left") || (shape == "isect_right");
+  std::string sep = alternatives ? ";" : (isect ? " & " : " | ");
+  std::string u = alternatives ? (isect ? "<<&" : "<<|") : "(";
+
+  for(int j = 0; j < m; j++)
+    u += std::string((j > 0) ? sep : "") + "A" + std::to_string(2 * j);
+
+  u += alternatives ? ">>" : ")";
+
+  if(shape == "union_left")
+  {
+    a += "K[" + u + "]";
+    b += "J[A1]";
+  } else if(shape == "union_right") {
+    a += "K[U16]";
+    b += "J[" + u + "]";
+  } else if(shape == "isect_left") {
+    a += "K[" + u + "]";
+    b += "J[U8]";
+  } else if(shape == "isect_right") {
+    a += "K[Box[U16]]";
+    b += "J[" + u + "]";
+  } else {
+    a += "(Tt & " + u + ")";
+    b += "U8";
+  }
+
+  return src + "interface Test\n  fun z[" + tps + "](a: (" + a + "), b: (" +
+    b + "))\n";
+}
+
+// A split of a union or an intersection relates one member for each class
+// whose type parameters are members. So a union of m type parameters of one
+// class adds to the work only its size and a step for each member, and a
+// union of 100 of 1000 linked type parameters gives NO. A program with 8
+// type parameters and a union of 4 of them gives one result and one set of
+// counts in 24 variants of the order of the union's members and of the
+// declarations, and so do the "isect_left" and "isect_right" programs of
+// split_site_source with 8 type parameters and an intersection of 4 of them.
+// At each other site that splits a union or an intersection, a split of 60
+// type parameters of one class with four bindings counts fewer than four more
+// steps for each further member than a split of 2: a step for each member
+// each time a pass builds the split. Relating each member would read the
+// class's terms for each of them.
+TEST_F(OverlapTest, SplitKeepsOneMemberPerClass)
+{
+  std::string src = linked_union_source(1000, 100, false);
+  TEST_COMPILE(src.c_str());
+  OverlapRun r = run_overlap(type_of("a"), type_of("b"), &opt);
+  ASSERT_EQ(OVERLAP_NO, r.result) << r.describe();
+  ASSERT_FALSE(r.hit);
+  ASSERT_TRUE(r == run_overlap(type_of("b"), type_of("a"), &opt));
+
+  src = linked_union_source(1000, 2, false);
+  TEST_COMPILE(src.c_str());
+  OverlapRun two = run_overlap(type_of("a"), type_of("b"), &opt);
+  ASSERT_EQ(OVERLAP_NO, two.result) << two.describe();
+  ASSERT_LT(r.total(), two.total() + (50 * 100)) << r.describe()
+    << ", two " << two.describe();
+  ASSERT_GE(r.steps, two.steps + 98) << r.describe() << ", two "
+    << two.describe();
+
+  DO(check_every_order(linked_union_source(8, 4, true), {{"a", "b"}}, 24));
+
+  for(const char* shape : {"isect_left", "isect_right"})
+  {
+    DO(check_every_order(split_site_source(shape, 8, 4, 2, true),
+      {{"a", "b"}}, 24));
+  }
+
+  struct
+  {
+    const char* shape;
+    overlap_t expected;
+  } sites[] = {{"union_left", OVERLAP_MAYBE}, {"union_right", OVERLAP_NO},
+    {"isect_left", OVERLAP_NO}, {"isect_right", OVERLAP_MAYBE},
+    {"row", OVERLAP_NO}};
+
+  for(const auto& site : sites)
+  {
+    OverlapRun runs[2];
+    int ms[2] = {2, 60};
+    size_t further = (size_t)(ms[1] - ms[0]);
+
+    for(size_t i = 0; i < 2; i++)
+    {
+      src = split_site_source(site.shape, 128, ms[i], 4);
+      TEST_COMPILE(src.c_str());
+      runs[i] = run_overlap(type_of("a"), type_of("b"), &opt);
+      ASSERT_EQ(site.expected, runs[i].result) << site.shape << " m = "
+        << ms[i] << ": " << runs[i].describe();
+      ASSERT_FALSE(runs[i].hit);
+    }
+
+    ASSERT_LT(runs[1].steps, runs[0].steps + (4 * further)) << site.shape
+      << ": " << runs[0].describe() << ", " << runs[1].describe();
+  }
+}
+
+// A method type parameter of a comparison in progress has no class, so a
+// split keeps it: C[A] <: I needs U16 <: (M | U8), which M = U16 meets.
+TEST_F(OverlapTest, SplitKeepsMethodTypeParameters)
+{
+  const char* src =
+    "class C[T]\n"
+    "  fun f[M](x: T): U16 => 0\n"
+    "interface I\n"
+    "  fun f[M](x: U8): (M | U8)\n"
+    "interface Test\n"
+    "  fun z[A](c: C[A], i: I)\n";
+
+  TEST_COMPILE(src);
+  OVERLAP_BOTH(MAYBE, "c", "i");
+}
+
+// At a site where a split gives a disjunction, the type parameter that the
+// split keeps can be the only member whose pair holds, so a split that left
+// it out would give a false NO. K[(A & Tt)] <: J[U8] needs (A & Tt) <: U8,
+// which A = U8 meets. In l against m, Box[A0] against Box[A1] links A0 and
+// A1, the split keeps one of them, and A0 = A1 = U8 meets
+// (A0 & A1 & Tt) <: U8. One value of (Tt & (A | U16)) and of U8 needs U8 in
+// the row of (A | U16), which A = U8 meets.
+TEST_F(OverlapTest, SplitKeepsTheMemberThatHolds)
+{
+  const char* src =
+    "class Box[X]\n"
+    "class K[T]\n"
+    "  fun f(): T ? => error\n"
+    "interface J[T]\n"
+    "  fun f(): T ?\n"
+    "interface Tt\n"
+    "interface Test\n"
+    "  fun z[A, A0, A1](k: K[(A & Tt)], j: J[U8],\n"
+    "    l: (Box[A0], K[(A0 & A1 & Tt)]), m: (Box[A1], J[U8]),\n"
+    "    v: (Tt & (A | U16)), u8: U8)\n";
+
+  TEST_COMPILE(src);
+  OVERLAP_BOTH(MAYBE, "k", "j");
+  OVERLAP_BOTH(MAYBE, "l", "m");
+  OVERLAP_BOTH(MAYBE, "v", "u8");
+}
+
+// A value of an intersection of n type parameters, each constrained to a
+// Box of a type parameter of its own, with itself: each relation of two Box
+// constraints links two classes, after which the set of the value's types
+// is made again. Finding whether the set holds a class takes a step, so the
+// work grows about as n squared, not n cubed.
+TEST_F(OverlapTest, SharedValueClassesOncePerBuild)
+{
+  OverlapRun runs[2];
+  int sizes[2] = {20, 40};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string tps;
+    std::string x;
+    std::string bs;
+
+    for(int k = 0; k < sizes[i]; k++)
+    {
+      std::string n = std::to_string(k);
+      tps += "A" + n + ": Box[B" + n + "], ";
+      bs += std::string((k > 0) ? ", " : "") + "B" + n;
+      x += std::string((k > 0) ? " & " : "") + "A" + n;
+    }
+
+    std::string src = "class Box[T]\ninterface Test\n  fun z[" + tps + bs +
+      "](x: (" + x + "), y: (" + x + "))\n";
+    TEST_COMPILE(src.c_str());
+    runs[i] = run_overlap(type_of("x"), type_of("y"), &opt);
+    ASSERT_EQ(OVERLAP_MAYBE, runs[i].result) << runs[i].describe();
+    ASSERT_FALSE(runs[i].hit);
+  }
+
+  ASSERT_LE(runs[1].total(), 5 * runs[0].total()) << runs[0].describe()
+    << ", " << runs[1].describe();
+}
+
+// A class's pairs are counted as they are built, so a list of pairs whose
+// first gives NO still counts the rest. Each of m alternatives unifies a
+// class of n linked type parameters with distinct class constraints with a
+// class of k bindings, which builds k * n pairs of a binding and a
+// constraint.
+static std::string class_pairs_source(int n, int k, int m)
+{
+  std::string src = "class Box[X]\nclass E\nclass F\n";
+  std::string tps;
+  std::string a;
+  std::string b;
+
+  for(int i = 0; i < n; i++)
+  {
+    src += "class C" + std::to_string(i) + "\n";
+    tps += "A" + std::to_string(i) + ": C" + std::to_string(i) + ", ";
+  }
+
+  for(int step = 1; step < n; step *= 2)
+  {
+    for(int i = 0; (i + step) < n; i += 2 * step)
+    {
+      a += "Box[A" + std::to_string(i) + "], ";
+      b += "Box[A" + std::to_string(i + step) + "], ";
+    }
+  }
+
+  for(int j = 0; j < k; j++)
+  {
+    a += "Box[B0], ";
+    b += "Box[Box[X" + std::to_string(j) + "]], ";
+    tps += "X" + std::to_string(j) + ", ";
+  }
+
+  a += "(";
+
+  for(int j = 0; j < m; j++)
+    a += std::string((j > 0) ? " | " : "") + "(Box[A" + std::to_string(2 * j) +
+      "], E)";
+
+  return src + "interface Test\n  fun z[" + tps + "B0](a: (" + a +
+    ")), b: (" + b + "(Box[B0], F)))\n";
+}
+
+TEST_F(OverlapTest, ClassPairsCountedWhenBuilt)
+{
+  OverlapRun runs[2];
+  int ks[2] = {1, 20};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string src = class_pairs_source(20, ks[i], 5);
+    TEST_COMPILE(src.c_str());
+    runs[i] = run_overlap(type_of("a"), type_of("b"), &opt);
+    ASSERT_EQ(OVERLAP_NO, runs[i].result) << runs[i].describe();
+  }
+
+  ASSERT_GE(runs[1].steps, runs[0].steps + (19u * 20u * 5u))
+    << runs[0].describe() << ", " << runs[1].describe();
+}
+
+TEST_F(OverlapTest, SubtypeWorkCountedOnlyWhenOn)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U8 => 0\n"
+    "interface I\n"
+    "  fun f(): U8\n"
+    "interface Test\n"
+    "  fun z(c: C, i: I)\n";
+
+  TEST_COMPILE(src);
+  size_t before = subtype_work_count();
+  ASSERT_EQ(OVERLAP_MAYBE, could_overlap(type_of("c"), type_of("i"), &opt));
+  ASSERT_EQ(before, subtype_work_count());
+
+  size_t work = 0;
+  OverlapRun r = measure_work(type_of("c"), type_of("i"), &opt, &work);
+  ASSERT_EQ(OVERLAP_MAYBE, r.result);
+  ASSERT_GT(work, 0u);
+}
+
+// K <: JJ[A] needs the result I of K's g to be a subtype of A, and so of
+// A's constraint, the class C. An interface is never a subtype of a class,
+// so the query gives NO. C and I overlap, so relating the constraint as a
+// value would give MAYBE.
+TEST_F(OverlapTest, SubtypeOfTypeParameterMeetsConstraint)
+{
+  const char* src =
+    "class C\n"
+    "  fun f(): U8 => 0\n"
+    "interface I\n"
+    "  fun f(): U8\n"
+    "class K\n"
+    "  fun g(): I ? => error\n"
+    "interface JJ[T]\n"
+    "  fun g(): T ?\n"
+    "interface Test\n"
+    "  fun z[A: C](a: K, b: JJ[A])\n";
+
+  TEST_COMPILE(src);
+  OVERLAP_BOTH(NO, "a", "b");
+}
+
+// One value of (A & T) and B is a C1 or a C2 that is a T and an I1 or a U8.
+// C1 is a T but neither an I1 nor a U8, and C2 is no T. The row of
+// (I1 | U8) gives MAYBE; in the row of (C1 | C2), C1 fails only against the
+// other union, which comes before it or after it in the two namings.
+TEST_F(OverlapTest, UnionRowReadsEveryOtherUnion)
+{
+  std::vector<std::string> srcs;
+
+  for(int k = 0; k < 2; k++)
+  {
+    std::string i1 = (k == 0) ? "I1" : "Ai";
+    std::string c1 = (k == 0) ? "C1" : "Zc";
+    std::string c2 = (k == 0) ? "C2" : "Zd";
+    srcs.push_back(
+      "trait T\n"
+      "interface " + i1 + "\n"
+      "  fun f(): U8\n"
+      "class " + c1 + " is T\n"
+      "class " + c2 + "\n"
+      "  fun f(): U8 => 0\n"
+      "interface Test\n"
+      "  fun z[A: (" + i1 + " | U8), B: (" + c1 + " | " + c2 +
+      ")](x: (A & T), y: B)\n");
+  }
+
+  DO(check_one_result(OVERLAP_NO, srcs, "x", "y", 1));
+}
+
+// As BindingPairsStayInEngine's value_left, with the type that came through
+// a binding sorting before the step's own type in the set of the value's
+// types: the pair of the two Box types still stays in the engine, which
+// ignores the capabilities inside type arguments.
+TEST_F(OverlapTest, BindingFirstPairStaysInEngine)
+{
+  const char* src =
+    "class Box[T]\n"
+    "class Wrap[T]\n"
+    "interface Test\n"
+    "  fun z[A](l: (Wrap[A], A), r: (Wrap[Box[String ref]], Box[String val]),\n"
+    "    l2: (Wrap[A], A), r2: (Wrap[Box[String val]], Box[String ref]))\n";
+
+  TEST_COMPILE(src);
+  OVERLAP_BOTH(MAYBE, "l", "r");
+  OVERLAP_BOTH(MAYBE, "l2", "r2");
+}
+
+// A value of an intersection of n type parameters with no terms puts each
+// in the set of the value's types and finds that each has no terms, which
+// counts at least two steps for each.
+TEST_F(OverlapTest, SharedValueCounted)
+{
+  OverlapRun runs[2];
+  int sizes[2] = {2, 120};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    std::string tps;
+    std::string x;
+
+    for(int k = 0; k < sizes[i]; k++)
+    {
+      tps += std::string((k > 0) ? ", " : "") + "A" + std::to_string(k);
+      x += std::string((k > 0) ? " & " : "") + "A" + std::to_string(k);
+    }
+
+    std::string src = "interface Test\n  fun z[" + tps + "](x: (" + x +
+      "), y: U8)\n";
+    TEST_COMPILE(src.c_str());
+    runs[i] = run_overlap(type_of("x"), type_of("y"), &opt);
+    ASSERT_EQ(OVERLAP_MAYBE, runs[i].result) << runs[i].describe();
+  }
+
+  ASSERT_GE(runs[1].steps, runs[0].steps + (2u * 118u)) << runs[0].describe()
+    << ", " << runs[1].describe();
+}
+
+// A type of a program that SeededPrograms generates.
+struct GenType
+{
+  enum Kind
+  {
+    PARAM,
+    WRAP_A,
+    WRAP_B,
+    BOX,
+    TUPLE,
+    ISECT,
+    UNION,
+    PRIM,
+    IFACE,
+    MARKER
+  };
+
+  Kind kind;
+  int index;
+  std::vector<GenType> args;
+};
+
+// The names a generated program gives its classes, its empty interface
+// Mk and its type parameters.
+struct GenNames
+{
+  std::string wrap_a;
+  std::string wrap_b;
+  std::string box;
+  std::string marker;
+  std::vector<std::string> params;
+};
+
+// A program with type parameters whose constraints are unions that name each
+// other, and four parameters whose types hold those type parameters in
+// unions, intersections, tuples and type arguments. For five seeds in six,
+// two or three of the parameters take one of the shapes that `shape` lists.
+// Unions and intersections are written as `<<|a;b>>` and `<<&a;b>>`, so
+// that a variant of the program (see check_every_order) can put their
+// members in another order. A random union holds no intersection and no
+// interface, but it can hold two members that are subtypes of each other,
+// such as U16 and a type parameter constrained to U16, of which the compiler
+// keeps the one it meets first (ponylang/ponyc#8154).
+class GenProgram
+{
+public:
+  int params;
+  std::vector<int> cons_kind;
+  std::vector<int> cons_arg;
+  std::vector<GenType> queries;
+
+  explicit GenProgram(uint32_t seed) : rng(seed)
+  {
+    int family = (int)(seed % 6);
+    params = (family == 0) ? (2 + rnd(3)) : (3 + rnd(2));
+
+    for(int i = 0; i < params; i++)
+    {
+      cons_kind.push_back(rnd(10));
+      cons_arg.push_back(rnd(params));
+    }
+
+    for(int q = 0; q < 4; q++)
+      queries.push_back(gen(0, false));
+
+    if(family != 0)
+      shape(family);
+  }
+
+  std::string render(const GenType& t, const GenNames& n) const
+  {
+    switch(t.kind)
+    {
+      case GenType::PARAM:
+        return n.params[t.index];
+
+      case GenType::WRAP_A:
+        return n.wrap_a + "[" + render(t.args[0], n) + "]";
+
+      case GenType::WRAP_B:
+        return n.wrap_b + "[" + render(t.args[0], n) + "]";
+
+      case GenType::BOX:
+        return n.box + "[" + render(t.args[0], n) + "]";
+
+      case GenType::TUPLE:
+      {
+        std::string out = "(";
+
+        for(size_t i = 0; i < t.args.size(); i++)
+          out += ((i > 0) ? ", " : "") + render(t.args[i], n);
+
+        return out + ")";
+      }
+
+      case GenType::ISECT:
+      case GenType::UNION:
+        return std::string((t.kind == GenType::UNION) ? "<<|" : "<<&") +
+          render(t.args[0], n) + ";" + render(t.args[1], n) + ">>";
+
+      case GenType::PRIM:
+      {
+        const char* prims[] = {"U8", "U16", "None", "String val", "Bool"};
+        return prims[t.index];
+      }
+
+      case GenType::IFACE:
+      {
+        const char* ifaces[] = {"Emp", "Ig[U8]", "Tg[U8]", "Ig[U16]"};
+        return ifaces[t.index];
+      }
+
+      case GenType::MARKER:
+        return n.marker;
+    }
+
+    return "";
+  }
+
+  // The program, with the type parameters in `order`. With `witnesses`, an
+  // interface Wit lists the types that gen_witness_types names.
+  std::string source(const GenNames& n, const std::vector<int>& order,
+    bool witnesses) const
+  {
+    std::string s =
+      "class " + n.wrap_a + "[X]\n"
+      "class " + n.wrap_b + "[X]\n"
+      "class " + n.box + "[X]\n"
+      "interface Emp\n"
+      "interface " + n.marker + "\n"
+      "interface Ig[X]\n"
+      "  fun g(): X ?\n"
+      "trait Tg[X]\n"
+      "class Cg[X] is Tg[X]\n"
+      "  fun g(): X ? => error\n"
+      "interface Test\n"
+      "  fun z[";
+
+    for(size_t k = 0; k < order.size(); k++)
+    {
+      int i = order[k];
+      s += ((k > 0) ? ", " : "") + n.params[i] + constraint(i, n);
+    }
+
+    s += "](";
+
+    for(size_t q = 0; q < queries.size(); q++)
+    {
+      s += ((q > 0) ? ", " : "") + std::string("q") + std::to_string(q) +
+        ": " + render(queries[q], n);
+    }
+
+    s += ")\n";
+
+    if(witnesses)
+    {
+      s += "interface Wit\n  fun w(w0: U8, w1: U16, w2: String val, w3: Bool,\n"
+        "    w4: None, w5: " + n.wrap_a + "[U8], w6: " + n.wrap_b + "[U16],\n"
+        "    w7: " + n.box + "[U8], w8: Cg[U8], w9: " + n.wrap_a + "[U16])\n";
+    }
+
+    return s;
+  }
+
+private:
+  std::mt19937 rng;
+
+  int rnd(int n)
+  {
+    return (int)(rng() % (uint32_t)n);
+  }
+
+  GenType leaf(GenType::Kind kind, int index)
+  {
+    GenType t;
+    t.kind = kind;
+    t.index = index;
+    return t;
+  }
+
+  GenType node(GenType::Kind kind, GenType a)
+  {
+    GenType t = leaf(kind, 0);
+    t.args.push_back(a);
+    return t;
+  }
+
+  GenType node(GenType::Kind kind, GenType a, GenType b)
+  {
+    GenType t = node(kind, a);
+    t.args.push_back(b);
+    return t;
+  }
+
+  // Each draw is a statement of its own: the order in which a call's
+  // arguments are evaluated differs between compilers.
+  GenType gen(int depth, bool in_union)
+  {
+    switch(rnd((depth >= 2) ? 4 : 10))
+    {
+      case 0:
+      case 1:
+      case 2:
+        return leaf(GenType::PARAM, rnd(params));
+
+      case 3:
+        return leaf(GenType::PRIM, rnd(5));
+
+      case 4:
+      case 5:
+      {
+        GenType::Kind kind = (GenType::Kind)(GenType::WRAP_A + rnd(3));
+        GenType a = gen(depth + 1, false);
+        return node(kind, a);
+      }
+
+      case 6:
+      {
+        GenType a = gen(depth + 1, in_union);
+        GenType b = gen(depth + 1, in_union);
+        return node(GenType::TUPLE, a, b);
+      }
+
+      case 7:
+      {
+        if(in_union)
+          return leaf(GenType::PARAM, rnd(params));
+
+        GenType a = isect_member(depth + 1);
+        GenType b = isect_member(depth + 1);
+        return node(GenType::ISECT, a, b);
+      }
+
+      default:
+      {
+        GenType a = gen(depth + 1, true);
+        GenType b = gen(depth + 1, true);
+        return node(GenType::UNION, a, b);
+      }
+    }
+  }
+
+  GenType param(int i)
+  {
+    return leaf(GenType::PARAM, i);
+  }
+
+  GenType wrap(int kind, GenType a)
+  {
+    return node((GenType::Kind)(GenType::WRAP_A + kind), a);
+  }
+
+  // A tuple of the three elements in `e`, in the order `order`.
+  GenType tuple3(const GenType* e, const int* order)
+  {
+    GenType t = leaf(GenType::TUPLE, 0);
+
+    for(int i = 0; i < 3; i++)
+      t.args.push_back(e[order[i]]);
+
+    return t;
+  }
+
+  // Puts in q0 and q1, and for some shapes q2, one of these shapes, whose
+  // result in every order and naming needs every term of a class, and every
+  // member of each intersection, read in every pass, with the type
+  // parameters, wrappers, element orders and alternatives chosen at random:
+  //
+  // 1. Three linked type parameters whose union constraints share no value,
+  //    reached through an intersection of tuples whose members the empty
+  //    interface Mk orders.
+  // 2. An intersection against an intersection whose members are unions.
+  // 3. A link that one alternative of a union makes, after the step that
+  //    reads the linked class's constraints.
+  // 4. Two type parameters with conflicting constraints, linked before or
+  //    after a value of both.
+  // 5. Two type parameters, each bound to a type, then linked.
+  void shape(int family)
+  {
+    std::vector<int> ps;
+
+    for(int i = 0; i < params; i++)
+      ps.push_back(i);
+
+    seeded_shuffle(ps.data(), ps.size(), &rng);
+    int a = ps[0];
+    int b = ps[1];
+    int c = ps[2];
+    int w = rnd(3);
+    int order[3] = {0, 1, 2};
+    seeded_shuffle(order, 3, &rng);
+
+    switch(family)
+    {
+      case 1:
+      {
+        cons_kind[a] = 6;
+        cons_kind[b] = 11;
+        cons_kind[c] = 8;
+        GenType mk = leaf(GenType::MARKER, 0);
+        GenType x[3] = {wrap(w, param(b)), param(a), mk};
+        GenType y[3] = {mk, mk, wrap(w, param(a))};
+        GenType z[3] = {wrap(w, param(c)), param(b), wrap(w, param(b))};
+        queries[0] = node(GenType::ISECT, tuple3(x, order), tuple3(y, order));
+        queries[1] = tuple3(z, order);
+        queries[2] = tuple3(x, order);
+        break;
+      }
+
+      case 2:
+      {
+        GenType ig = leaf(GenType::IFACE, 3);
+
+        if(rnd(2) == 0)
+        {
+          cons_kind[a] = 12;
+          ig = param(a);
+        }
+
+        queries[0] = node(GenType::ISECT,
+          node(GenType::UNION, wrap(2, leaf(GenType::PRIM, 0)),
+            leaf(GenType::PRIM, 2)), ig);
+        queries[1] = node(GenType::ISECT, leaf(GenType::IFACE, 0),
+          node(GenType::UNION, leaf(GenType::IFACE, 2),
+            leaf(GenType::PRIM, 2)));
+        break;
+      }
+
+      case 3:
+        cons_kind[a] = 3;
+        cons_arg[a] = a;
+        cons_kind[b] = 3;
+        cons_arg[b] = c;
+        cons_kind[c] = 1;
+        queries[0] = node(GenType::UNION, param(a), leaf(GenType::PRIM, 1));
+        queries[1] = wrap(0, param(c));
+        queries[2] = param(b);
+        break;
+
+      case 4:
+        cons_kind[a] = 1;
+        cons_kind[b] = 10;
+        queries[0] = node(GenType::TUPLE, param(a), wrap(w, param(a)));
+        queries[1] = node(GenType::TUPLE, param(b), wrap(w, param(b)));
+
+        if(rnd(2) == 0)
+        {
+          std::swap(queries[0].args[0], queries[0].args[1]);
+          std::swap(queries[1].args[0], queries[1].args[1]);
+        }
+        break;
+
+      default:
+      {
+        GenType x[3] = {param(a), param(b), wrap(w, param(a))};
+        GenType y[3] = {wrap(w, leaf(GenType::PRIM, rnd(2))),
+          wrap(w, leaf(GenType::PRIM, 3)), wrap(w, param(b))};
+        queries[0] = tuple3(x, order);
+        queries[1] = tuple3(y, order);
+        break;
+      }
+    }
+  }
+
+  GenType isect_member(int depth)
+  {
+    if(rnd(4) == 0)
+      return leaf(GenType::IFACE, rnd(3));
+
+    return gen(depth, false);
+  }
+
+  std::string constraint(int i, const GenNames& n) const
+  {
+    const std::string& p = n.params[cons_arg[i]];
+
+    switch(cons_kind[i])
+    {
+      case 0: return "";
+      case 1: return ": U8";
+      case 2: return ": U16";
+      case 3: return ": " + n.wrap_a + "[" + p + "]";
+      case 4: return ": <<|U8;" + n.wrap_b + "[" + p + "]>>";
+      case 5: return ": <<|U16;" + n.wrap_a + "[" + p + "]>>";
+      case 6: return ": <<|U8;String val>>";
+      case 7: return ": <<|U16;Bool>>";
+      case 8: return ": <<|String val;Bool>>";
+      case 9: return ": <<|" + n.box + "[" + p + "];U8>>";
+      case 10: return ": String val";
+      case 11: return ": <<|U8;Bool>>";
+      default: return ": Ig[U16]";
+    }
+  }
+};
+
+// For each type parameter of `method`, the positions of the witnesses that
+// meet its constraint when the type parameter that the constraint names, if
+// it names another, is one of the witnesses. A substitution that meets every
+// constraint takes each type parameter from its list.
+static std::vector<std::vector<size_t>> gen_candidates(ast_t* method,
+  const std::vector<ast_t*>& witnesses, pass_opt_t* opt)
+{
+  ast_t* typeparams = ast_childidx(method, 2);
+  size_t n = ast_childcount(typeparams);
+  std::vector<std::vector<size_t>> out(n);
+  size_t i = 0;
+
+  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp), i++)
+  {
+    ast_t* constraint = ast_childidx(tp, 1);
+
+    for(size_t w = 0; w < witnesses.size(); w++)
+    {
+      bool meets = ast_id(constraint) == TK_NONE;
+
+      for(size_t v = 0; !meets && (v < witnesses.size()); v++)
+      {
+        ast_t* typeargs = ast_from(typeparams, TK_TYPEARGS);
+
+        for(size_t k = 0; k < n; k++)
+          ast_append(typeargs, ast_dup(witnesses[(k == i) ? w : v]));
+
+        ast_t* r = reify(constraint, typeparams, typeargs, opt, true);
+        meets = (r != NULL) && is_subtype_ignore_cap(witnesses[w], r, NULL,
+          opt);
+
+        if(r != NULL)
+          ast_free_unattached(r);
+
+        ast_free_unattached(typeargs);
+      }
+
+      if(meets)
+        out[i].push_back(w);
+    }
+  }
+
+  return out;
+}
+
+// Whether some substitution of the witnesses w0 to w9 for the type
+// parameters of Test.z that meets their constraints gives `a` and `b` a
+// common runtime type: one of the witnesses' or one that the substituted
+// types name. Each type parameter takes the witnesses that gen_candidates
+// gives it. Checks every substitution of those, or `limit` of them drawn
+// with `rng` when there are more. Sets *valid to the number that met the
+// constraints.
+static bool gen_witnessed(ast_t* method, ast_t* a, ast_t* b,
+  const std::vector<ast_t*>& witnesses, size_t limit, std::mt19937* rng,
+  size_t* valid, pass_opt_t* opt)
+{
+  ast_t* typeparams = ast_childidx(method, 2);
+  std::vector<std::vector<size_t>> candidates =
+    gen_candidates(method, witnesses, opt);
+  size_t n = candidates.size();
+  size_t combos = 1;
+
+  for(size_t i = 0; i < n; i++)
+    combos *= candidates[i].size();
+
+  std::vector<ast_t*> universe;
+
+  for(ast_t* w : witnesses)
+    collect_runtime_types(w, &universe);
+
+  bool found = false;
+  *valid = 0;
+
+  for(size_t c = 0; (c < std::min(combos, limit)) && !found; c++)
+  {
+    size_t rest = (combos <= limit) ? c : ((*rng)() % combos);
+    ast_t* typeargs = ast_from(typeparams, TK_TYPEARGS);
+
+    for(size_t i = 0; i < n; i++)
+    {
+      size_t pick = candidates[i][rest % candidates[i].size()];
+      ast_append(typeargs, ast_dup(witnesses[pick]));
+      rest /= candidates[i].size();
+    }
+
+    if(check_constraints(method, typeparams, typeargs, false, opt))
+    {
+      (*valid)++;
+      ast_t* ra = reify(a, typeparams, typeargs, opt, true);
+      ast_t* rb = reify(b, typeparams, typeargs, opt, true);
+      std::vector<ast_t*> types;
+      collect_runtime_types(ra, &types);
+      collect_runtime_types(rb, &types);
+
+      for(ast_t* u : universe)
+        types.push_back(ast_dup(u));
+
+      for(ast_t* x : types)
+      {
+        if(!found && is_subtype_ignore_cap(x, ra, NULL, opt) &&
+          is_subtype_ignore_cap(x, rb, NULL, opt))
+          found = true;
+
+        ast_free_unattached(x);
+      }
+
+      ast_free_unattached(ra);
+      ast_free_unattached(rb);
+    }
+
+    ast_free_unattached(typeargs);
+  }
+
+  for(ast_t* u : universe)
+    ast_free_unattached(u);
+
+  return found;
+}
+
+// The type t with the members of each union and intersection sorted by their
+// own text, so that two variants of a generated program have the same text
+// for a parameter exactly when the compiler gave the parameter the same type.
+static std::string gen_signature(ast_t* t)
+{
+  switch(ast_id(t))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      std::vector<std::string> members;
+
+      for(ast_t* c = ast_child(t); c != NULL; c = ast_sibling(c))
+        members.push_back(gen_signature(c));
+
+      std::sort(members.begin(), members.end());
+      std::string out = (ast_id(t) == TK_UNIONTYPE) ? "U(" : "I(";
+
+      for(const std::string& m : members)
+        out += m + ",";
+
+      return out + ")";
+    }
+
+    case TK_NOMINAL:
+    {
+      std::string out = std::string(ast_name(ast_childidx(t, 1))) + "[";
+
+      for(ast_t* c = ast_child(ast_childidx(t, 2)); c != NULL;
+        c = ast_sibling(c))
+        out += gen_signature(c) + ",";
+
+      return out + "]";
+    }
+
+    case TK_TYPEPARAMREF:
+      return ast_name(ast_child(t));
+
+    case TK_TUPLETYPE:
+    {
+      std::string out = "(";
+
+      for(ast_t* c = ast_child(t); c != NULL; c = ast_sibling(c))
+        out += gen_signature(c) + ",";
+
+      return out + ")";
+    }
+
+    default:
+      return "?";
+  }
+}
+
+// Programs from a generator with fixed seeds (see GenProgram), each queried
+// on every pair of its four parameters:
+//
+// - Four variants of the order of the declarations and of the members of
+//   each union and intersection (see check_every_order), each with both
+//   orders of the two arguments, give one result and one set of counts,
+//   also at a third and two thirds of the work. A variant in which the
+//   compiler kept another of two members of a union that are subtypes of
+//   each other (ponylang/ponyc#8154) gives the engine other types, and isn't
+//   compared.
+// - Two other namings, which rename the classes and the type parameters and
+//   put the type parameters in another order, give the same result wherever
+//   neither query stops at a limit.
+// - No substitution of witnesses that meets the constraints gives the two
+//   types of a NO a common runtime type. The check tries up to 200
+//   substitutions for each NO, and enough NO results must have a
+//   substitution that meets the constraints.
+// - A NO stays NO when the pair is the first or the second element of a
+//   tuple whose other element is another pair of the program, which can
+//   bind or link before or after the pair is related: more bindings and
+//   links can only turn MAYBE into NO.
+TEST_F(OverlapTest, SeededPrograms)
+{
+  const GenNames names[] = {
+    {"Wa", "Wb", "Box", "Mk", {"P0", "P1", "P2", "P3"}},
+    {"Wb", "Wa", "Ab", "Zk", {"Za", "Y", "Xq", "W"}},
+    {"Zw", "Aw", "Mb", "Ak", {"Q", "Ab", "Cz", "B"}}};
+
+  size_t no_results = 0;
+  size_t witnessed_nos = 0;
+  size_t witness_checks = 0;
+  size_t compared_variants = 0;
+  size_t changed_types = 0;
+
+  for(uint32_t seed = 1; seed <= 24; seed++)
+  {
+    GenProgram g(seed);
+    std::vector<int> order;
+
+    for(int i = 0; i < g.params; i++)
+      order.push_back(i);
+
+    std::string src = g.source(names[0], order, true);
+    std::vector<std::pair<std::string, std::string>> pairs;
+
+    for(int i = 0; i < 4; i++)
+    {
+      for(int j = i + 1; j < 4; j++)
+        pairs.push_back({"q" + std::to_string(i), "q" + std::to_string(j)});
+    }
+
+    std::vector<OverlapRun> first(pairs.size());
+    std::vector<std::vector<OverlapRun>> expected(pairs.size(),
+      std::vector<OverlapRun>(3));
+    std::string base_signature;
+
+    for(size_t v = 0; v < 4; v++)
+    {
+      std::string vs = variant_source(src, v);
+      DO(test_compile(vs.c_str(), "expr"));
+      std::string signature;
+
+      for(int q = 0; q < 4; q++)
+        signature += gen_signature(type_of(("q" + std::to_string(q)).c_str()))
+          + ";";
+
+      if(v == 0)
+      {
+        base_signature = signature;
+      } else if(signature != base_signature) {
+        changed_types++;
+        continue;
+      }
+
+      compared_variants++;
+
+      for(size_t p = 0; p < pairs.size(); p++)
+      {
+        ast_t* a = type_of(pairs[p].first.c_str());
+        ast_t* b = type_of(pairs[p].second.c_str());
+
+        if(v == 0)
+        {
+          overlap_set_work_limit(0);
+          first[p] = run_overlap(a, b, &opt);
+        }
+
+        size_t limits[3] = {0, first[p].total() / 3,
+          (2 * first[p].total()) / 3};
+
+        for(size_t l = 0; l < 3; l++)
+        {
+          if((l > 0) && (limits[l] == 0))
+            continue;
+
+          overlap_set_work_limit(limits[l]);
+
+          for(size_t dir = 0; dir < 2; dir++)
+          {
+            OverlapRun r = (dir == 0) ? run_overlap(a, b, &opt) :
+              run_overlap(b, a, &opt);
+
+            if((v == 0) && (dir == 0))
+              expected[p][l] = r;
+
+            ASSERT_TRUE(r == expected[p][l]) << "seed " << seed
+              << ", variant " << v << ", " << pairs[p].first << " vs "
+              << pairs[p].second << ", limit " << limits[l]
+              << ((dir == 0) ? "" : ", reversed") << ": " << r.describe()
+              << ", variant 0 gave " << expected[p][l].describe()
+              << "\nvariant source:\n" << vs;
+          }
+        }
+      }
+    }
+
+    overlap_set_work_limit(0);
+
+    for(size_t k = 1; k < 3; k++)
+    {
+      std::vector<int> o = order;
+      std::mt19937 shuffle(seed * 31 + (uint32_t)k);
+      seeded_shuffle(o.data(), o.size(), &shuffle);
+      std::string vs = variant_source(g.source(names[k], o, false), 0);
+      DO(test_compile(vs.c_str(), "expr"));
+
+      for(size_t p = 0; p < pairs.size(); p++)
+      {
+        OverlapRun r = run_overlap(type_of(pairs[p].first.c_str()),
+          type_of(pairs[p].second.c_str()), &opt);
+
+        if(!r.hit && !first[p].hit)
+          ASSERT_EQ(first[p].result, r.result) << "seed " << seed
+            << ", naming " << k << ", " << pairs[p].first << " vs "
+            << pairs[p].second << ": " << r.describe() << ", first "
+            << first[p].describe() << "\nsource:\n" << vs;
+      }
+    }
+
+    std::string vs = variant_source(src, 0);
+    DO(test_compile(vs.c_str(), "expr"));
+    ast_t* method = lookup_member("Test", "z");
+    ASSERT_NE((ast_t*)NULL, method);
+    std::vector<ast_t*> witnesses;
+
+    for(int w = 0; w < 10; w++)
+      witnesses.push_back(type_of(("w" + std::to_string(w)).c_str()));
+
+    std::mt19937 rng(seed);
+
+    for(size_t p = 0; p < pairs.size(); p++)
+    {
+      if(first[p].result != OVERLAP_NO)
+        continue;
+
+      no_results++;
+      ast_t* a = type_of(pairs[p].first.c_str());
+      ast_t* b = type_of(pairs[p].second.c_str());
+      size_t valid = 0;
+      ASSERT_FALSE(gen_witnessed(method, a, b, witnesses, 200, &rng, &valid,
+        &opt)) << "seed " << seed << ", " << pairs[p].first << " vs "
+        << pairs[p].second << " is NO\nsource:\n" << vs;
+      witness_checks += valid;
+
+      if(valid > 0)
+        witnessed_nos++;
+
+      for(size_t p2 = 0; p2 < pairs.size(); p2++)
+      {
+        if(p2 == p)
+          continue;
+
+        for(size_t side = 0; side < 2; side++)
+        {
+          ast_t* x = ast_from(a, TK_TUPLETYPE);
+          ast_t* y = ast_from(a, TK_TUPLETYPE);
+          ast_t* xs[2] = {ast_dup(a),
+            ast_dup(type_of(pairs[p2].first.c_str()))};
+          ast_t* ys[2] = {ast_dup(b),
+            ast_dup(type_of(pairs[p2].second.c_str()))};
+          ast_append(x, xs[side]);
+          ast_append(x, xs[1 - side]);
+          ast_append(y, ys[side]);
+          ast_append(y, ys[1 - side]);
+          OverlapRun r = run_overlap(x, y, &opt);
+          ast_free_unattached(x);
+          ast_free_unattached(y);
+
+          ASSERT_TRUE((r.result == OVERLAP_NO) || r.hit) << "seed " << seed
+            << ", " << pairs[p].first << " vs " << pairs[p].second
+            << " with " << pairs[p2].first << " vs " << pairs[p2].second
+            << ", side " << side << ": " << r.describe() << "\nsource:\n"
+            << vs;
+        }
+      }
+    }
+  }
+
+  // The generator must reach the rules that give NO often enough to test
+  // them, enough NO results must have a substitution of witnesses that meets
+  // the constraints, enough substitutions in all must meet the constraints,
+  // and most variants must give the engine the types of variant 0.
+  ASSERT_GE(no_results, 95u);
+  ASSERT_GE(witnessed_nos, 55u);
+  ASSERT_GE(witness_checks, 650u);
+  ASSERT_GE(compared_variants, 3 * changed_types);
 }

@@ -189,6 +189,78 @@ typedef struct alpha_typeparam_t
   struct alpha_typeparam_t* next;
 } alpha_typeparam_t;
 
+static size_t alpha_origin_hash(alpha_typeparam_t* e)
+{
+  return ponyint_hash_ptr(e->alpha);
+}
+
+static bool alpha_origin_cmp(alpha_typeparam_t* a, alpha_typeparam_t* b)
+{
+  return a->alpha == b->alpha;
+}
+
+// The renamed copies by their address. The list of copies owns the entries.
+DECLARE_HASHMAP(alpha_origin_map, alpha_origin_map_t, alpha_typeparam_t);
+DEFINE_HASHMAP(alpha_origin_map, alpha_origin_map_t, alpha_typeparam_t,
+  alpha_origin_hash, alpha_origin_cmp, NULL);
+
+// An anonymous definition, its name and its origin. A lookup checks the
+// name too, so a definition that a later one replaced at the same address
+// isn't taken for it.
+typedef struct anon_entry_t
+{
+  ast_t* def;
+  const char* name;
+  anon_key_t key;
+} anon_entry_t;
+
+static size_t anon_entry_hash(anon_entry_t* e)
+{
+  return ponyint_hash_ptr(e->def);
+}
+
+static bool anon_entry_cmp(anon_entry_t* a, anon_entry_t* b)
+{
+  return a->def == b->def;
+}
+
+static void anon_entry_free(anon_entry_t* e)
+{
+  POOL_FREE(anon_entry_t, e);
+}
+
+DECLARE_HASHMAP(anon_map, anon_map_t, anon_entry_t);
+DEFINE_HASHMAP(anon_map, anon_map_t, anon_entry_t, anon_entry_hash,
+  anon_entry_cmp, anon_entry_free);
+
+// The number of anonymous definitions made so far with one enclosing
+// definition, slot, method, name and index. The key's ordinal field holds the
+// count.
+static size_t anon_count_hash(anon_key_t* k)
+{
+  size_t h = ponyint_hash_ptr(k->enclosing);
+  h = (h * 31) + (size_t)k->slot;
+  h = (h * 31) + ponyint_hash_ptr(k->name);
+  h = (h * 31) + ponyint_hash_ptr(k->method);
+  return ponyint_hash_size((h * 31) + k->index);
+}
+
+static bool anon_count_cmp(anon_key_t* a, anon_key_t* b)
+{
+  return (a->enclosing == b->enclosing) && (a->slot == b->slot) &&
+    (a->name == b->name) && (a->method == b->method) &&
+    (a->index == b->index);
+}
+
+static void anon_count_free(anon_key_t* k)
+{
+  POOL_FREE(anon_key_t, k);
+}
+
+DECLARE_HASHMAP(anon_counts, anon_counts_t, anon_key_t);
+DEFINE_HASHMAP(anon_counts, anon_counts_t, anon_key_t, anon_count_hash,
+  anon_count_cmp, anon_count_free);
+
 // Per program state.
 typedef struct program_t
 {
@@ -240,6 +312,12 @@ typedef struct program_t
 
   // One renamed copy of each method type parameter (reify.c).
   alpha_typeparam_t* alpha_typeparams;
+  alpha_origin_map_t alpha_origins;
+
+  // The origins of the anonymous definitions, and the counts that give
+  // their ordinals.
+  anon_map_t anon_keys;
+  anon_counts_t anon_counts;
 } program_t;
 
 
@@ -301,6 +379,9 @@ program_t* program_create()
   alias_paths_map_init(&p->alias_paths, 16);
   alias_renames_map_init(&p->alias_renames, 16);
   p->alpha_typeparams = NULL;
+  alpha_origin_map_init(&p->alpha_origins, 16);
+  anon_map_init(&p->anon_keys, 16);
+  anon_counts_init(&p->anon_counts, 16);
 
   return p;
 }
@@ -330,6 +411,8 @@ void program_free(program_t* program)
   alias_paths_map_destroy(&program->alias_paths);
   alias_renames_map_destroy(&program->alias_renames);
 
+  alpha_origin_map_destroy(&program->alpha_origins);
+
   while(program->alpha_typeparams != NULL)
   {
     alpha_typeparam_t* next = program->alpha_typeparams->next;
@@ -337,6 +420,9 @@ void program_free(program_t* program)
     POOL_FREE(alpha_typeparam_t, program->alpha_typeparams);
     program->alpha_typeparams = next;
   }
+
+  anon_map_destroy(&program->anon_keys);
+  anon_counts_destroy(&program->anon_counts);
 
 
 
@@ -1265,5 +1351,408 @@ ast_t* program_alpha_typeparam(ast_t* typeparam)
   l->alpha = alpha;
   l->next = p->alpha_typeparams;
   p->alpha_typeparams = l;
+  alpha_origin_map_put(&p->alpha_origins, l);
   return alpha;
+}
+
+
+ast_t* program_alpha_origin(ast_t* alpha)
+{
+  // The copy keeps the scope of the type parameter it was copied from, so
+  // the program is above it.
+  ast_t* program = ast_nearest(alpha, TK_PROGRAM);
+
+  if(program == NULL)
+    return NULL;
+
+  program_t* p = (program_t*)ast_data(program);
+  alpha_typeparam_t probe;
+  probe.alpha = alpha;
+  size_t i = HASHMAP_UNKNOWN;
+  alpha_typeparam_t* l = alpha_origin_map_get(&p->alpha_origins, &probe, &i);
+  return (l == NULL) ? NULL : l->typeparam;
+}
+
+
+bool program_is_method(ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_FUN:
+    case TK_BE:
+    case TK_NEW:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+
+static bool is_named_definition(ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_TYPE:
+    case TK_INTERFACE:
+    case TK_TRAIT:
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_CLASS:
+    case TK_ACTOR:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+
+const char* program_member_name(ast_t* member)
+{
+  if(ast_id(member) == TK_METHODGROUP)
+    member = ast_child(member);
+
+  return ast_name(ast_childidx(member, 1));
+}
+
+
+bool anon_slot_has_method(anon_slot_t slot)
+{
+  return (slot == ANON_SLOT_METHOD) || (slot == ANON_SLOT_PARAM_DEFAULT);
+}
+
+
+// The number of methods of one name that a walk of a definition's members
+// has passed.
+typedef struct name_count_t
+{
+  const char* name;
+  size_t count;
+} name_count_t;
+
+static size_t name_count_hash(name_count_t* e)
+{
+  return ponyint_hash_ptr(e->name);
+}
+
+static bool name_count_cmp(name_count_t* a, name_count_t* b)
+{
+  return a->name == b->name;
+}
+
+static void name_count_free(name_count_t* e)
+{
+  POOL_FREE(name_count_t, e);
+}
+
+DECLARE_HASHMAP(name_counts, name_counts_t, name_count_t);
+DEFINE_HASHMAP(name_counts, name_counts_t, name_count_t, name_count_hash,
+  name_count_cmp, name_count_free);
+
+// Adds n to the count of methods named `name`, and returns the count before.
+static size_t name_count_add(name_counts_t* counts, const char* name,
+  size_t n)
+{
+  name_count_t probe;
+  probe.name = name;
+  size_t i = HASHMAP_UNKNOWN;
+  name_count_t* e = name_counts_get(counts, &probe, &i);
+
+  if(e == NULL)
+  {
+    e = POOL_ALLOC(name_count_t);
+    e->name = name;
+    e->count = 0;
+    name_counts_putindex(counts, e, i);
+  }
+
+  size_t before = e->count;
+  e->count += n;
+  return before;
+}
+
+size_t program_method_positions(ast_t* def, method_position_fn fn, void* env)
+{
+  name_counts_t counts;
+  name_counts_init(&counts, 8);
+  size_t visited = 0;
+
+  for(ast_t* m = ast_child(ast_childidx(def, 4)); m != NULL;
+    m = ast_sibling(m))
+  {
+    visited++;
+
+    if(ast_id(m) == TK_METHODGROUP)
+    {
+      size_t n = ast_childcount(m);
+      name_count_add(&counts, program_member_name(m), n);
+
+      for(ast_t* g = ast_child(m); g != NULL; g = ast_sibling(g))
+        fn(env, g, ast_index(g));
+
+      visited += n;
+    } else if(program_is_method(m)) {
+      // Before a pass puts the methods of one name in a group, each is a
+      // member of its own, and its position follows the positions of the
+      // earlier methods of its name.
+      fn(env, m, name_count_add(&counts, program_member_name(m), 1));
+    }
+  }
+
+  name_counts_destroy(&counts);
+  return visited;
+}
+
+
+// The node `depth` levels below `top` on the path from `top` down to
+// `point`, or NULL when the path is shorter.
+static ast_t* path_below(ast_t* top, ast_t* point, size_t depth)
+{
+  size_t len = 0;
+
+  for(ast_t* n = point; n != top; n = ast_parent(n))
+    len++;
+
+  if(depth > len)
+    return NULL;
+
+  ast_t* n = point;
+
+  for(size_t i = len; i > depth; i--)
+    n = ast_parent(n);
+
+  return n;
+}
+
+// Fills in `key` for a point below the method `method`, which is `depth`
+// levels below the enclosing definition, when the point is inside the
+// default argument of one of the method's parameters. The compiler checks
+// such a default when a call first needs it, which can be before it checks
+// the method, so the default has a slot of its own. Returns false for every
+// other point.
+static bool param_default_slot(ast_t* def, ast_t* point, ast_t* method,
+  size_t depth, anon_key_t* key)
+{
+  ast_t* params = path_below(def, point, depth + 1);
+  ast_t* param = path_below(def, point, depth + 2);
+  ast_t* in_param = path_below(def, point, depth + 3);
+
+  if((params != ast_childidx(method, 3)) || (param == NULL) ||
+    (in_param != ast_childidx(param, 2)))
+    return false;
+
+  key->slot = ANON_SLOT_PARAM_DEFAULT;
+  key->index = ast_index(param);
+  return true;
+}
+
+// Fills in `key` for a point below `def`, a type or an alias.
+static void entity_slot(ast_t* def, ast_t* point, anon_key_t* key)
+{
+  ast_t* c1 = path_below(def, point, 1);
+  ast_t* c2 = path_below(def, point, 2);
+  ast_t* c3 = path_below(def, point, 3);
+  key->enclosing = def;
+  size_t pos = ast_index(c1);
+
+  switch(pos)
+  {
+    case 1:
+      if((c2 != NULL) && (c3 != NULL))
+      {
+        key->index = ast_index(c2);
+
+        if(c3 == ast_childidx(c2, 1))
+        {
+          key->slot = ANON_SLOT_CONSTRAINT;
+          return;
+        }
+
+        if(c3 == ast_childidx(c2, 2))
+        {
+          key->slot = ANON_SLOT_DEFAULT;
+          return;
+        }
+      }
+      break;
+
+    case 3:
+      key->slot = (ast_id(def) == TK_TYPE) ? ANON_SLOT_ALIAS :
+        ANON_SLOT_PROVIDES;
+      return;
+
+    case 4:
+    {
+      if(c2 == NULL)
+        break;
+
+      ast_t* member = c2;
+      size_t depth = 2;
+
+      if(ast_id(member) == TK_METHODGROUP)
+      {
+        member = c3;
+        depth = 3;
+      }
+
+      if((member != NULL) && program_is_method(member))
+      {
+        key->name = program_member_name(member);
+        key->method = member;
+
+        if(!param_default_slot(def, point, member, depth, key))
+          key->slot = ANON_SLOT_METHOD;
+
+        return;
+      }
+
+      switch(ast_id(c2))
+      {
+        case TK_FVAR:
+        case TK_FLET:
+        case TK_EMBED:
+          key->slot = ANON_SLOT_FIELD;
+          key->name = ast_name(ast_child(c2));
+          return;
+
+        default: {}
+      }
+      break;
+    }
+
+    default: {}
+  }
+
+  key->slot = ANON_SLOT_OTHER;
+  key->name = NULL;
+  key->index = pos;
+}
+
+
+// Fills in `key` for a point below the FFI declaration `decl`.
+static void ffi_slot(ast_t* decl, ast_t* point, anon_key_t* key)
+{
+  ast_t* c1 = path_below(decl, point, 1);
+  ast_t* c2 = path_below(decl, point, 2);
+  key->enclosing = ast_nearest(decl, TK_MODULE);
+  key->name = ast_name(ast_child(decl));
+
+  if(c1 == ast_childidx(decl, 1))
+  {
+    key->slot = ANON_SLOT_FFI_RESULT;
+    return;
+  }
+
+  if((c1 == ast_childidx(decl, 2)) && (c2 != NULL))
+  {
+    key->slot = ANON_SLOT_FFI_PARAM;
+    key->index = ast_index(c2);
+    return;
+  }
+
+  key->slot = ANON_SLOT_OTHER;
+  key->name = NULL;
+  key->index = ast_index(c1);
+}
+
+
+void program_record_anon(ast_t* def, ast_t* point, pass_opt_t* opt)
+{
+  anon_key_t key;
+  memset(&key, 0, sizeof(anon_key_t));
+
+  ast_t* node = ast_parent(point);
+
+  while(node != NULL)
+  {
+    if(is_named_definition(node))
+    {
+      entity_slot(node, point, &key);
+      break;
+    }
+
+    if(ast_id(node) == TK_FFIDECL)
+    {
+      ffi_slot(node, point, &key);
+      break;
+    }
+
+    node = ast_parent(node);
+  }
+
+  if(node == NULL)
+  {
+    // A type the compiler built with no parent, such as the bare lambda type
+    // of `addressof` on a method, belongs to the method being checked. In a
+    // default argument of that method's parameter, it takes the default's
+    // slot, as a type inside the default's tree does (see
+    // param_default_slot).
+    typecheck_frame_t* frame = opt->check.frame;
+    pony_assert((frame->type != NULL) && (frame->method != NULL));
+    key.enclosing = frame->type;
+    key.slot = ANON_SLOT_METHOD;
+    key.name = program_member_name(frame->method);
+    key.method = frame->method;
+
+    if(frame->def_arg != NULL)
+    {
+      ast_t* param = ast_parent(frame->def_arg);
+
+      if(ast_parent(ast_parent(param)) == frame->method)
+      {
+        key.slot = ANON_SLOT_PARAM_DEFAULT;
+        key.index = ast_index(param);
+      }
+    }
+  }
+
+  program_t* p = program_of(def);
+  size_t i = HASHMAP_UNKNOWN;
+  anon_key_t* count = anon_counts_get(&p->anon_counts, &key, &i);
+
+  if(count == NULL)
+  {
+    count = POOL_ALLOC(anon_key_t);
+    *count = key;
+    count->ordinal = 0;
+    anon_counts_putindex(&p->anon_counts, count, i);
+  }
+
+  key.ordinal = count->ordinal++;
+
+  anon_entry_t probe;
+  probe.def = def;
+  i = HASHMAP_UNKNOWN;
+  anon_entry_t* e = anon_map_get(&p->anon_keys, &probe, &i);
+
+  if(e == NULL)
+  {
+    e = POOL_ALLOC(anon_entry_t);
+    e->def = def;
+    anon_map_putindex(&p->anon_keys, e, i);
+  }
+
+  e->name = ast_name(ast_child(def));
+  e->key = key;
+}
+
+
+const anon_key_t* program_anon_key(ast_t* def)
+{
+  ast_t* program = ast_nearest(def, TK_PROGRAM);
+
+  if(program == NULL)
+    return NULL;
+
+  program_t* p = (program_t*)ast_data(program);
+  anon_entry_t probe;
+  probe.def = def;
+  size_t i = HASHMAP_UNKNOWN;
+  anon_entry_t* e = anon_map_get(&p->anon_keys, &probe, &i);
+
+  if((e == NULL) || (e->name != ast_name(ast_child(def))))
+    return NULL;
+
+  return &e->key;
 }

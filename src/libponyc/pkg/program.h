@@ -210,6 +210,96 @@ bool program_alias_renames(ast_t* def, size_t* index);
  */
 ast_t* program_alpha_typeparam(ast_t* typeparam);
 
+/** The type parameter whose renamed copy `alpha` is, or NULL when `alpha` is
+ * no such copy.
+ */
+ast_t* program_alpha_origin(ast_t* alpha);
+
+/** Where in its enclosing definition the compiler made an anonymous
+ * definition: a lambda type's interface or an object literal's class.
+ */
+typedef enum
+{
+  ANON_SLOT_METHOD,
+  ANON_SLOT_PARAM_DEFAULT,
+  ANON_SLOT_FIELD,
+  ANON_SLOT_PROVIDES,
+  ANON_SLOT_CONSTRAINT,
+  ANON_SLOT_DEFAULT,
+  ANON_SLOT_ALIAS,
+  ANON_SLOT_FFI_RESULT,
+  ANON_SLOT_FFI_PARAM,
+  ANON_SLOT_OTHER
+} anon_slot_t;
+
+/** The origin of an anonymous definition. `enclosing` is the type, alias or
+ * anonymous definition the anonymous definition was made in, or the package
+ * for a lambda type in an FFI declaration. The other fields say where in it,
+ * as the slot needs:
+ *
+ * - ANON_SLOT_METHOD: `method` is the method, and `name` its name (see
+ *   program_method_positions).
+ * - ANON_SLOT_PARAM_DEFAULT: the default argument of a method's parameter.
+ *   `method` and `name` are as for ANON_SLOT_METHOD, and `index` is the
+ *   parameter's position.
+ * - ANON_SLOT_FIELD: `name` is the field's name.
+ * - ANON_SLOT_CONSTRAINT and ANON_SLOT_DEFAULT: `index` is the type
+ *   parameter's position.
+ * - ANON_SLOT_FFI_RESULT: `name` is the FFI name.
+ * - ANON_SLOT_FFI_PARAM: `name` is the FFI name, and `index` the
+ *   parameter's position.
+ * - ANON_SLOT_OTHER: `index` is the position of the child of the enclosing
+ *   definition, or of the FFI declaration, that holds it.
+ *
+ * A field that the slot doesn't use is 0 or NULL.
+ *
+ * `ordinal` counts the anonymous definitions made earlier with the same
+ * enclosing definition, slot, method, name and index.
+ */
+typedef struct anon_key_t
+{
+  ast_t* enclosing;
+  anon_slot_t slot;
+  ast_t* method;
+  const char* name;
+  size_t index;
+  size_t ordinal;
+} anon_key_t;
+
+/** Whether an anonymous definition's origin with the slot `slot` names a
+ * method: ANON_SLOT_METHOD and ANON_SLOT_PARAM_DEFAULT.
+ */
+bool anon_slot_has_method(anon_slot_t slot);
+
+/** Records the origin of the anonymous definition `def`, which the compiler
+ * made for the lambda type or object literal at `point` and has added to the
+ * program.
+ */
+void program_record_anon(ast_t* def, ast_t* point, pass_opt_t* opt);
+
+/** The origin of an anonymous definition, or NULL for any other definition.
+ */
+const anon_key_t* program_anon_key(ast_t* def);
+
+/** Whether `ast` is a method: a `fun`, a `be` or a `new`.
+ */
+bool program_is_method(ast_t* ast);
+
+/** The name of a member that is a method or a method group.
+ */
+const char* program_member_name(ast_t* member);
+
+typedef void (*method_position_fn)(void* env, ast_t* method,
+  size_t position);
+
+/** Calls `fn` for each method of the type `def` with the method's position
+ * among the methods of `def` that have its name. Each `iftype`
+ * specialization of a method has its own position. Returns the number of
+ * members and method group entries the walk visited.
+ */
+size_t program_method_positions(ast_t* def, method_position_fn fn,
+  void* env);
+
 PONY_EXTERN_C_END
 
 #endif
