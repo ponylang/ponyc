@@ -153,7 +153,7 @@ class File
         if not path.caps(FileCreate) then
           _errno = FileError
         else
-          flags = flags or @ponyint_o_creat() or @ponyint_o_trunc()
+          flags = flags or @ponyint_o_creat()
         end
       end
 

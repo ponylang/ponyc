@@ -3,7 +3,6 @@ use "time"
 use @ponyint_o_rdonly[I32]()
 use @ponyint_o_rdwr[I32]()
 use @ponyint_o_creat[I32]()
-use @ponyint_o_trunc[I32]()
 use @ponyint_o_directory[I32]()
 use @ponyint_o_cloexec[I32]()
 use @ponyint_o_nofollow[I32]() if posix

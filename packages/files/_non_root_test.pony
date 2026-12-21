@@ -30,6 +30,7 @@ actor \nodoc\ Main is TestList
     test(_TestFileCreate)
     test(_TestFileCreateExistsNotWriteable)
     test(_TestFileCreateMissingCaps)
+    test(_TestFileCreatePreservesWithoutFileStat)
     test(_TestFileDisposeFlushesAfterEOF)
     test(_TestFileDisposeReadOnlyQueued)
     test(_TestFileEOF)
@@ -2084,6 +2085,37 @@ class \nodoc\ iso _TestFileOpenInDirNotWriteable is UnitTest
       else
         h.fail("Unhandled error!")
       end
+    end
+
+class \nodoc\ iso _TestFileCreatePreservesWithoutFileStat is UnitTest
+  """
+  `File.create` keeps an existing file's contents when its `FilePath` lacks
+  `FileStat`, so `FilePath.exists()` returns false.
+  """
+  fun name(): String => "files/File.create-preserves-without-filestat"
+
+  fun apply(h: TestHelper) ? =>
+    let tmp =
+      FilePath.mkdtemp(FileAuth(h.env.root), "tmp.TestCreatePreserves.")?
+    try
+      let file = tmp.join("keep.txt")?
+      with f = CreateFile(file) as File do
+        f.write("keep")
+      end
+
+      let no_stat = recover val FileCaps .> all() .> unset(FileStat) end
+      with f = File(FilePath(FileAuth(h.env.root), file.path, no_stat)) do
+        h.assert_true(f.valid())
+        h.assert_is[FileErrNo](FileOK, f.errno())
+      end
+
+      with f = OpenFile(file) as File do
+        h.assert_eq[String]("keep", f.read_string(4))
+      end
+    else
+      h.fail("Unhandled error in File.create-preserves-without-filestat")
+    then
+      h.assert_true(tmp.remove())
     end
 
 class \nodoc\ iso _TestFileCreateMissingCaps is UnitTest
