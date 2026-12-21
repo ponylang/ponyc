@@ -1312,7 +1312,6 @@ else()
         add_test(NAME macos-ffi-symbols
             COMMAND python3
                 ${CMAKE_SOURCE_DIR}/.ci-scripts/check_macos_ffi_symbols.py)
-        set_tests_properties(macos-ffi-symbols PROPERTIES LABELS ci-core)
     endif()
 
     add_test(NAME noalloc-link
