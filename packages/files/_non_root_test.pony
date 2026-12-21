@@ -64,6 +64,7 @@ actor \nodoc\ Main is TestList
     test(_TestFileReadNotOpen)
     test(_TestFileReadZero)
     test(_TestFileRemoveReadOnly)
+    test(_TestFileWindowsWriteSize)
     test(_TestFileWrite)
     test(_TestFileWritev)
     test(_TestFileWritevLarge)
@@ -2870,6 +2871,21 @@ class \nodoc\ iso _TestFileMixedWriteQueue is UnitTest
     else
       h.fail("Unhandled error!")
     end
+
+class \nodoc\ iso _TestFileWindowsWriteSize is UnitTest
+  """
+  `_WindowsWriteSize` passes counts that fit in an `I32` through unchanged
+  and clamps larger ones to `I32.max_value()` instead of wrapping.
+  """
+  fun name(): String => "files/File._windows_write_size"
+
+  fun apply(h: TestHelper) =>
+    let max = I32.max_value()
+    h.assert_eq[I32](0, _WindowsWriteSize(0))
+    h.assert_eq[I32](5, _WindowsWriteSize(5))
+    h.assert_eq[I32](max, _WindowsWriteSize(max.usize()))
+    h.assert_eq[I32](max, _WindowsWriteSize(max.usize() + 1))
+    h.assert_eq[I32](max, _WindowsWriteSize(USize.max_value()))
 
 class \nodoc\ iso _TestFileWritevLarge is UnitTest
   """

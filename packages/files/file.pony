@@ -96,6 +96,15 @@ primitive OpenFile
       err
     end
 
+primitive _WindowsWriteSize
+  """
+  The byte count to pass to Windows `_write`. It returns the number of bytes
+  written as an `int`, so pass at most `I32.max_value()` bytes; the caller's
+  partial-write handling writes the rest.
+  """
+  fun apply(bytes: USize): I32 =>
+    bytes.min(I32.max_value().usize()).i32()
+
 class File
   """
   Operations on a file.
@@ -552,7 +561,7 @@ class File
                 _InvariantViolation()
                 return (false, 0, 0, 0)
               end
-            @_write(_fd, ptr, bytes_to_send.i32()).isize()
+            @_write(_fd, ptr, _WindowsWriteSize(bytes_to_send)).isize()
           else
             let ptr =
               try
