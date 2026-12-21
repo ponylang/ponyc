@@ -75,6 +75,7 @@ actor \nodoc\ Main is TestList
     test(_TestNoKillAfterReap)
     test(_TestWriteAfterExitIsDropped)
     test(_TestExpectAccumulatesShortReadsAndInterleavedStderr)
+    test(_TestWindowsPipeLen)
     test(_TestExpectLoweredFromStderrDeliversBuffered)
     test(_TestExpectLargerThanMaxSizeAndYield)
     test(_TestExpectYieldResumesUnreadPipe)
@@ -3547,4 +3548,31 @@ class \nodoc\ iso _TestPidfdSignalRefusedIsNotBlocked is UnitTest
       else
         h.log("skipped: this process may signal pid 1")
       end
+    end
+
+class \nodoc\ iso _TestWindowsPipeLen is UnitTest
+  """
+  `_WindowsPipeLen` clamps byte counts before narrowing them to `U32`, so a
+  count of `2^32` or more doesn't wrap.
+  """
+  fun name(): String => "process/_WindowsPipeLen"
+
+  fun apply(h: TestHelper) =>
+    let u32_max = U32.max_value()
+    h.assert_eq[U32](0, _WindowsPipeLen.read(0))
+    h.assert_eq[U32](5, _WindowsPipeLen.read(5))
+    h.assert_eq[U32](u32_max, _WindowsPipeLen.read(u32_max.usize()))
+    h.assert_eq[U32](u32_max, _WindowsPipeLen.read(USize.max_value()))
+
+    h.assert_eq[U32](5, _WindowsPipeLen.write(5))
+    h.assert_eq[U32](65536, _WindowsPipeLen.write(65536))
+    h.assert_eq[U32](65536, _WindowsPipeLen.write(65537))
+    h.assert_eq[U32](65536, _WindowsPipeLen.write(USize.max_value()))
+    ifdef ilp32 then
+      None
+    else
+      // 2^32 is the smallest count that narrowing before clamping turns into 0.
+      let two_32 = u32_max.usize() + 1
+      h.assert_eq[U32](u32_max, _WindowsPipeLen.read(two_32))
+      h.assert_eq[U32](65536, _WindowsPipeLen.write(two_32))
     end

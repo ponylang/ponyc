@@ -201,7 +201,7 @@ class _Pipe
       end
     else // windows
       let hnd = @_get_osfhandle(near_fd)
-      var bytes_to_read: U32 = (read_buf.size() - offset).u32()
+      var bytes_to_read: U32 = _WindowsPipeLen.read(read_buf.size() - offset)
       // Peek ahead to see if there is anything to read, return if not
       var bytes_avail: U32 = 0
       let okp =
@@ -282,10 +282,8 @@ class _Pipe
       let hnd = @_get_osfhandle(near_fd)
       // Cap the write to the pipe buffer. A write to a PIPE_NOWAIT pipe writes
       // all of the request or none of it, so a write larger than the buffer
-      // writes nothing while no reader is blocked to hand it to. The 65536 here
-      // must match the buffer size in ponyint_win_pipe_create.
-      var bytes_to_write: U32 = (data.size() - offset).u32()
-      if bytes_to_write > 65536 then bytes_to_write = 65536 end
+      // writes nothing while no reader is blocked to hand it to.
+      let bytes_to_write: U32 = _WindowsPipeLen.write(data.size() - offset)
       var bytes_written: U32 = 0
       let ok =
         @WriteFile(
@@ -349,3 +347,19 @@ class _Pipe
       @pony_asio_event_destroy(event)
       event = AsioEvent.none()
     end
+
+primitive _WindowsPipeLen
+  """
+  Byte counts for the Windows pipe calls, which take a `U32`. Each clamps in
+  `USize` before narrowing, so a count of `2^32` or more can't wrap to a
+  small number or to 0.
+  """
+  fun read(bytes: USize): U32 =>
+    bytes.min(U32.max_value().usize()).u32()
+
+  fun write(bytes: USize): U32 =>
+    """
+    Capped at the pipe buffer size. The 65536 here must match the buffer size
+    in ponyint_win_pipe_create.
+    """
+    bytes.min(65536).u32()
