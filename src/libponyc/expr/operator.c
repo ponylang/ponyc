@@ -1129,9 +1129,7 @@ static bool check_destructure(pass_opt_t* opt, ast_t* ast, ast_t* left,
   return true;
 }
 
-// Return a fresh unattached type for `left` using declared field types
-// instead of viewpoint-adapted ones, or NULL if an element has no type.
-static ast_t* assign_target_type(ast_t* left)
+ast_t* assign_target_type(ast_t* left)
 {
   left = unwrap_pattern(left);
 
@@ -1227,6 +1225,11 @@ static void free_assign_types(ast_t* fl_type, ast_t* wl_type,
   ast_free_unattached(recovered_left_type);
 }
 
+static bool safe_to_write_target(ast_t* left, ast_t* type, pass_opt_t* opt)
+{
+  return safe_to_move(left, type, WRITE, opt);
+}
+
 bool expr_assign(pass_opt_t* opt, ast_t* ast)
 {
   // Left and right are swapped in the AST to make sure we type check the
@@ -1281,21 +1284,11 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
 
   ast_t* wl_type = consume_binding_type(fl_type, opt);
 
-  // Free the result only when recover_type made a new type.
-  ast_t* recovered_left_type = NULL;
-  if((wl_type != NULL) && check_auto_recover_newref(fl_type, right, opt))
-  {
-    token_id left_cap = type_cap(wl_type);
-    ast_t* recovered = recover_type(r_type, left_cap, right, opt);
+  ast_t* recovered_left_type = (wl_type != NULL) ?
+    recovered_newref_type(fl_type, right, opt) : NULL;
 
-    if(recovered != NULL)
-    {
-      if(recovered != r_type)
-        recovered_left_type = recovered;
-
-      r_type = recovered;
-    }
-  }
+  if(recovered_left_type != NULL)
+    r_type = recovered_left_type;
 
   bool retyped = false;
   errorframe_t info = NULL;
@@ -1323,7 +1316,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   }
 
   if(!is_subtype(r_type, wl_type, &info, opt) &&
-    !(retyped = iftype_retype_to_fit(opt, right, wl_type, &info)))
+    !(retyped = iftype_retype_to_fit(opt, right, wl_type, false, &info)))
   {
     ast_error_frame(&frame, ast, "right side must be a subtype of left side");
 
@@ -1406,7 +1399,11 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  bool ok_safe = safe_to_move(left, r_type, WRITE, opt);
+  // For a tuple of targets, safe_to_move needs a type that destructures. The
+  // type of the whole value does, but the type of one branch might not.
+  bool ok_safe = (ast_id(unwrapped_left) == TK_TUPLE) ?
+    safe_to_write_target(left, r_type, opt) :
+    value_type_safe(opt, right, r_type, true, safe_to_write_target, left);
 
   if(!ok_safe)
   {

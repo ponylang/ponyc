@@ -398,6 +398,28 @@ static ast_t* call_funtype(pass_opt_t* opt, ast_t* receiver, ast_t* recv_type)
   return funtype;
 }
 
+bool is_bare_call(pass_opt_t* opt, ast_t* call)
+{
+  pony_assert(ast_id(call) == TK_CALL);
+  ast_t* receiver = ast_child(call);
+  ast_t* recv_type = ast_type(receiver);
+
+  if(is_typecheck_error(recv_type))
+    return false;
+
+  ast_t* funtype = call_funtype(opt, receiver, recv_type);
+
+  if(funtype == NULL)
+    return false;
+
+  bool bare = ast_id(ast_child(funtype)) == TK_AT;
+
+  if(funtype != recv_type)
+    ast_free_unattached(funtype);
+
+  return bare;
+}
+
 static bool raw_type_contains_thistype(ast_t* type)
 {
   if(type == NULL)
@@ -952,16 +974,9 @@ static bool check_control_value(pass_opt_t* opt, ast_t* ast)
       return true;
   }
 
-  if(control_combine_bare_branches(opt, ast))
-  {
-    ast_t* type = ast_type(ast);
-
-    if((type != NULL) && (ast_id(type) == TK_LITERAL))
-      type = ast_type(type);
-
-    if((type == NULL) || control_type_members_ok(opt, ast, type, true))
-      return true;
-  }
+  if(control_combine_bare_branches(opt, ast) &&
+    control_value_type_ok(opt, ast))
+    return true;
 
   // The error type stops an enclosing expression from reporting a second error
   // for this value.

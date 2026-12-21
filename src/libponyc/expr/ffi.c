@@ -8,7 +8,9 @@
 #include "ponyassert.h"
 #include <string.h>
 
-bool void_star_param(ast_t* param_type, ast_t* arg_type)
+// Whether `param_type` is `Pointer[None]` and an FFI call accepts an argument
+// of type `arg_type` for it as a C `void*`, whatever the capabilities.
+static bool void_star_param(ast_t* param_type, ast_t* arg_type)
 {
   pony_assert(param_type != NULL);
   pony_assert(arg_type != NULL);

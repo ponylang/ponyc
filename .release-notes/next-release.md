@@ -1,3 +1,104 @@
+## Fix rejected `iftype` expressions whose branches each fit the declared type
+
+When the value of an `iftype` goes directly to a variable, a field, a method or lambda parameter, or a method result with a declared type, each branch only has to fit the declared type. `ponyc` rejected some programs where each branch does. These programs now compile.
+
+A constructor call in a branch, where the same call without the `iftype` compiles:
+
+```pony
+class Foo
+  new create() => None
+
+class G[A: Any #read]
+  fun go() =>
+    let x: Foo val = iftype A <: U8 then Foo else Foo end
+
+actor Main
+  new create(env: Env) =>
+    G[U8].go()
+```
+
+Pointers to different types that go to one pointer type:
+
+```pony
+class G[A: Any #read]
+  fun go(p: Pointer[U8] val, q: Pointer[A] val) =>
+    let x: Pointer[A] val = iftype A <: U8 then p else q end
+
+actor Main
+  new create(env: Env) =>
+    G[U8].go(Pointer[U8], Pointer[U8])
+```
+
+Pointers that go to a `Pointer[None]` parameter of a bare function or bare lambda:
+
+```pony
+class G[A: Any #read]
+  fun go(p: Pointer[U8] val): Bool =>
+    let is_null = @{(q: Pointer[None] val): Bool => q.is_null()}
+    is_null(iftype A <: U8 then p else Pointer[None] end)
+
+actor Main
+  new create(env: Env) =>
+    G[U8].go(Pointer[U8])
+```
+
+An argument of a call on an `iso` or `trn` object, or a value assigned to one of its fields, where each branch is safe to store there but a value of the declared type isn't. The same applies to an argument of a call inside a `recover` expression on an object from outside it, and to an argument of a constructor call whose result `ponyc` recovers:
+
+```pony
+class Bar[A: Any #read]
+  fun ref put(x: Array[A] box) => None
+
+class G[A: Any #read]
+  fun go(b: Bar[A] iso, p: Array[U8] val, q: Array[A] val) =>
+    b.put(iftype A <: U8 then p else q end)
+
+actor Main
+  new create(env: Env) =>
+    G[U8].go(recover Bar[U8] end, recover Array[U8] end, recover Array[U8] end)
+```
+
+## Restrict the arguments that a `Pointer[None]` parameter of a bare function or bare lambda accepts
+
+A call to a bare function or a bare lambda accepted any pointer for a `Pointer[None]` parameter, whatever its reference capability was. A program could turn a `box` pointer into an `iso` one without using FFI. The call also accepted a `NullablePointer`, and it accepted a `USize` but passed the address of a new object instead of the number.
+
+`ponyc` now accepts a `Pointer[A]` for a `Pointer[None]` parameter only when its reference capability fits the parameter's, as for any other argument. It rejects a `USize` and a `NullablePointer`. A parameter type that gives `None` a capability other than `val`, such as `Pointer[None box]`, no longer accepts pointers to other types. Write `Pointer[None]` instead. Calls to C functions haven't changed.
+
+Before:
+
+```pony
+struct S
+
+actor Main
+  new create(env: Env) =>
+    let address = @{(p: Pointer[None]): USize => p.usize()}
+    let is_null = @{(p: Pointer[None]): Bool => p.is_null()}
+    let data: Pointer[U8] box = Pointer[U8]
+
+    address(data)
+    address(USize(4660))
+    is_null(NullablePointer[S](S))
+```
+
+After:
+
+```pony
+struct S
+
+actor Main
+  new create(env: Env) =>
+    // A function that only needs the address can take a `tag`.
+    let address = @{(p: Pointer[None] tag): USize => p.usize()}
+    // A function that needs a number takes a `USize`.
+    let number = @{(n: USize): USize => n}
+    // A function that needs a `NullablePointer` takes one.
+    let is_null = @{(p: NullablePointer[S]): Bool => p.is_none()}
+    let data: Pointer[U8] box = Pointer[U8]
+
+    address(data)
+    number(USize(4660))
+    is_null(NullablePointer[S](S))
+```
+
 ## Fix false errors for a consumed variable that is assigned again before it is used
 
 `ponyc` rejected some valid programs that consume a variable and assign it again before any code uses it. These programs now compile.
@@ -6939,7 +7040,7 @@ A struct value and a bare lambda have no object header that identifies their typ
 
 The compiler now rejects a struct or a bare type as a member of a union or intersection type. That covers the types a program writes, including through a type alias or on the right side of `->`, and the types the compiler forms from values:
 
-- the value of an `if`, `ifdef`, `iftype`, `match`, `while`, `for`, `repeat` or `try` whose branches have a struct or a bare type together with a type that isn't bare, when the program uses the value
+- the value of an `if`, `ifdef`, `iftype`, `match`, `while`, `for`, `repeat` or `try` whose branches have a struct or a bare type together with a type that isn't bare, when the program uses the value. An `iftype` is accepted when its value goes directly to a variable, a field, a method or lambda parameter, or a method result with a declared type, and each branch fits that type.
 - the element type of an array literal without a type annotation
 - the type of a local that destructures a union of tuples
 
@@ -6974,7 +7075,7 @@ These programs are still valid:
 - an `iftype` that narrows a type parameter to a struct or a bare type
 - a control-flow expression whose value the program discards
 
-A control-flow expression whose branches have one struct type with two capabilities, neither a subtype of the other, is rejected too, even when each branch fits the declared type:
+A control-flow expression whose branches have one struct type with two capabilities, neither a subtype of the other, is rejected too, even when each branch fits the declared type. The exception is an `iftype` whose value goes directly to a declared type, as described above. For example, this `if` is rejected:
 
 ```pony
 fun f(c: Bool, r: S ref, v: S val): S box =>

@@ -66,6 +66,17 @@ bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
   bool report_errors);
 
 /**
+ * Whether the control-flow expression `control` has a valid type for its value.
+ * Returns true if its own type is valid (control_type_members_ok). An iftype
+ * whose own type isn't valid, such as one with branches of different struct
+ * types, can still go directly to a declared type, such as the type of a local.
+ * If each branch fits that type, and the value isn't an FFI argument, sets the
+ * type of the iftype to it and returns true. In every other case, reports an
+ * error and returns false, and the caller must replace the type of `control`.
+ */
+bool control_value_type_ok(pass_opt_t* opt, ast_t* control);
+
+/**
  * Whether `value` is an iftype, possibly in parentheses, whose branches each
  * fit `target`, a declared type, when the then branch is checked with the
  * condition's narrowings in `target` and the else branch without them. The
@@ -76,10 +87,34 @@ bool control_type_members_ok(pass_opt_t* opt, ast_t* control, ast_t* type,
  * value is converted to `target`, and discards `errorf`. If `value` is an
  * iftype that doesn't fit, replaces `errorf` with why its first failing
  * branch doesn't, and a nested iftype in a branch checked before that one
- * keeps `target` as its type. `errorf` can be NULL.
+ * keeps `target` as its type. `errorf` can be NULL. A branch that is a
+ * constructor call can fit once it is recovered (recovered_newref_type).
+ * `bare_arg` is as for value_type_fits.
  */
 bool iftype_retype_to_fit(pass_opt_t* opt, ast_t* value, ast_t* target,
-  errorframe_t* errorf);
+  bool bare_arg, errorframe_t* errorf);
+
+/**
+ * A check of `type`, the type of a value, against `context`, such as whether
+ * the value is safe to write into a receiver of type `context`.
+ */
+typedef bool (*value_type_check_t)(ast_t* context, ast_t* type,
+  pass_opt_t* opt);
+
+/**
+ * Whether `value`, of type `type`, passes `check`. An iftype also passes when
+ * the type of each branch does. A branch's type can be more precise than the
+ * declared type that the iftype was given.
+ *
+ * `newref_recovered` is whether constructor calls in the branches count as
+ * recovered to the capability of the declared type. Pass false for an argument
+ * written in a call: by the language's rules, the receiver is recovered first,
+ * so the argument still has the capability that its constructor gives. With
+ * false, `type` isn't enough for an iftype with a branch that fits the declared
+ * type only because its constructor call is recovered.
+ */
+bool value_type_safe(pass_opt_t* opt, ast_t* value, ast_t* type,
+  bool newref_recovered, value_type_check_t check, ast_t* context);
 
 /**
  * `type`, the type of `value` in the then branch of the iftype `owner`,

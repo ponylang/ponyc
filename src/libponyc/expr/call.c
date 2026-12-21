@@ -1,7 +1,6 @@
 #include "call.h"
 #include "lambda.h"
 #include "../pass/traits.h"
-#include "ffi.h"
 #include "infer.h"
 #include "postfix.h"
 #include "control.h"
@@ -416,6 +415,22 @@ static bool apply_default_arg(pass_opt_t* opt, ast_t* param, ast_t** argp)
   return true;
 }
 
+// Whether `arg`, an argument of a call, passes `check`. Constructor calls in
+// the iftype branches of a default argument are recovered before the call.
+static bool arg_type_safe(pass_opt_t* opt, ast_t* arg,
+  value_type_check_t check, ast_t* context)
+{
+  bool is_default = ast_has_annotation(arg, COPIED_DEFAULT_ANNOTATION,
+    opt->strtab);
+  return value_type_safe(opt, arg, ast_type(arg), is_default, check, context);
+}
+
+static bool safe_to_write_receiver(ast_t* receiver_type, ast_t* type,
+  pass_opt_t* opt)
+{
+  return safe_to_autorecover(receiver_type, type, WRITE, true, opt);
+}
+
 static bool arg_safe_to_autorecover(ast_t* dest_type, ast_t* arg,
   pass_opt_t* opt)
 {
@@ -444,10 +459,11 @@ static bool arg_safe_to_autorecover(ast_t* dest_type, ast_t* arg,
     return true;
   }
 
-  return safe_to_autorecover(dest_type, arg_type, WRITE, true, opt);
+  return arg_type_safe(opt, arg, safe_to_write_receiver, dest_type);
 }
 
-bool check_auto_recover_newref(ast_t* dest_type, ast_t* ast, pass_opt_t* opt)
+static bool check_auto_recover_newref(ast_t* dest_type, ast_t* ast,
+  pass_opt_t* opt)
 {
   // we're not going to try auto-recovering to a complex type
   token_id dest_id = ast_id(dest_type);
@@ -500,6 +516,114 @@ bool check_auto_recover_newref(ast_t* dest_type, ast_t* ast, pass_opt_t* opt)
   return true;
 }
 
+ast_t* recovered_newref_type(ast_t* dest_type, ast_t* value, pass_opt_t* opt)
+{
+  if(!check_auto_recover_newref(dest_type, value, opt))
+    return NULL;
+
+  // An alias can be written without a capability of its own.
+  ast_t* unfolded = (ast_id(dest_type) == TK_TYPEALIASREF) ?
+    typealias_unfold(dest_type) : dest_type;
+
+  if(unfolded == NULL)
+    return NULL;
+
+  ast_t* type = ast_type(value);
+  ast_t* recovered = recover_type(type, type_cap(unfolded), value, opt);
+
+  if(unfolded != dest_type)
+    ast_free_unattached(unfolded);
+
+  // recover_type returns some types unchanged.
+  return (recovered != type) ? recovered : NULL;
+}
+
+// A copy of `type`, a `Pointer` type, with `None` as its type argument and
+// everything else unchanged. Looks through aliases and viewpoints. NULL if
+// `type` isn't a `Pointer` type. The caller frees the result.
+static ast_t* as_pointer_none(ast_t* type, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      if(!is_pointer(type))
+        return NULL;
+
+      ast_t* pointer = ast_dup(type);
+      ast_t* typearg = ast_child(ast_childidx(pointer, 2));
+      ast_replace(&typearg, type_builtin(opt, type, "None"));
+      return pointer;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* pointer = as_pointer_none(unfolded, opt);
+      ast_free_unattached(unfolded);
+      return pointer;
+    }
+
+    case TK_ARROW:
+    {
+      AST_GET_CHILDREN(type, left, right);
+      ast_t* pointer = as_pointer_none(right, opt);
+
+      if(pointer == NULL)
+        return NULL;
+
+      ast_t* viewed = viewpoint_rebuild_arrow(type, left, pointer,
+        VIEWPOINT_REBUILD_KEEP, opt);
+      ast_free_unattached(pointer);
+      return viewed;
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+bool value_type_fits(ast_t* type, ast_t* target, bool bare_arg,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  errorframe_t info = NULL;
+  bool ok = is_subtype(type, target, (errorf != NULL) ? &info : NULL, opt);
+  ast_t* pointer = (!ok && bare_arg) ? as_pointer_none(type, opt) : NULL;
+
+  // `Pointer[None]` takes any type argument. If `pointer` fits except for its
+  // capabilities, report that and not the type arguments.
+  if((pointer != NULL) && is_subtype_ignore_cap(pointer, target, NULL, opt))
+  {
+    errorframe_discard(&info);
+    ok = is_subtype(pointer, target, (errorf != NULL) ? &info : NULL, opt);
+
+    if(!ok && (errorf != NULL))
+    {
+      // stringtab makes equal names the same pointer.
+      const char* from = ast_print_type(type, opt->strtab);
+      const char* to = ast_print_type(pointer, opt->strtab);
+
+      if(from != to)
+      {
+        ast_error_frame(errorf, type,
+          "the parameter takes a Pointer to any type, so %s is checked as %s",
+          from, to);
+      }
+    }
+  }
+
+  ast_free_unattached(pointer);
+
+  if(!ok && (errorf != NULL))
+    errorframe_append(errorf, &info);
+
+  return ok;
+}
+
 static bool check_arg_types(pass_opt_t* opt, ast_t* params, ast_t* positional,
   bool partial, bool is_bare)
 {
@@ -540,21 +664,11 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* params, ast_t* positional,
     errorframe_t info = NULL;
     ast_t* wp_type = consume_type(p_type, TK_NONE, false, NULL, opt);
 
-    // Free the result only when recover_type made a new type.
-    ast_t* recovered_arg_type = NULL;
-    if((wp_type != NULL) && check_auto_recover_newref(wp_type, arg, opt))
-    {
-      token_id arg_cap = type_cap(wp_type);
-      ast_t* recovered = recover_type(arg_type, arg_cap, arg, opt);
+    ast_t* recovered_arg_type = (wp_type != NULL) ?
+      recovered_newref_type(wp_type, arg, opt) : NULL;
 
-      if(recovered != NULL)
-      {
-        if(recovered != arg_type)
-          recovered_arg_type = recovered;
-
-        arg_type = recovered;
-      }
-    }
+    if(recovered_arg_type != NULL)
+      arg_type = recovered_arg_type;
 
     if(wp_type == NULL)
     {
@@ -567,9 +681,8 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* params, ast_t* positional,
 
       return false;
     }
-    else if(!is_subtype(arg_type, wp_type, &info, opt) &&
-      (!is_bare || (!void_star_param(wp_type, arg_type))) &&
-      !iftype_retype_to_fit(opt, arg, wp_type, &info))
+    else if(!value_type_fits(arg_type, wp_type, is_bare, &info, opt) &&
+      !iftype_retype_to_fit(opt, arg, wp_type, is_bare, &info))
     {
       errorframe_t frame = NULL;
       ast_error_frame(&frame, arg, "argument not assignable to parameter");
@@ -652,7 +765,7 @@ static bool auto_recover_call(ast_t* ast, ast_t* receiver_type, pass_opt_t* opt,
       if(is_typecheck_error(arg_type))
         return false;
 
-      if(!safe_to_autorecover(receiver_type, arg_type, WRITE, true, opt))
+      if(!arg_type_safe(opt, arg, safe_to_write_receiver, receiver_type))
         return false;
     }
 
@@ -710,7 +823,7 @@ static bool chain_keeps_unique(ast_t* receiver_type, ast_t* positional,
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
     if((ast_id(arg) != TK_NONE) &&
-      !arg_safe_for_every_member(receiver_type, ast_type(arg), opt))
+      !arg_type_safe(opt, arg, arg_safe_for_every_member, receiver_type))
       return false;
   }
 
@@ -1202,6 +1315,12 @@ static bool is_receiver_safe(typecheck_t* t, ast_t* ast, pass_opt_t* opt)
   }
 }
 
+static bool is_sendable(ast_t* context, ast_t* type, pass_opt_t* opt)
+{
+  (void)context;
+  return sendable(type, opt);
+}
+
 static bool check_nonsendable_recover(pass_opt_t* opt, ast_t* ast)
 {
   if(opt->check.frame->recover != NULL)
@@ -1231,10 +1350,8 @@ static bool check_nonsendable_recover(pass_opt_t* opt, ast_t* ast)
       {
         if(ast_id(arg) != TK_NONE)
         {
-          // Don't typecheck arg_type, this was already done in
-          // auto_recover_call.
-          ast_t* arg_type = ast_type(arg);
-          if(!sendable(arg_type, opt))
+          // check_arg_types already rejected an argument without a valid type.
+          if(!arg_type_safe(opt, arg, is_sendable, NULL))
           {
             args_sendable = false;
             break;
