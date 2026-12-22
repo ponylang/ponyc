@@ -1189,8 +1189,8 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
   // The markers are collision-free by construction, decided by the FINAL
   // character of the mangle. For a non-internal method the result type's
   // mangle is appended last, and every type mangle ends in a character from
-  // the fixed set {o, c, s, i, w, q, l, z, C, S, I, W, Q, L, Z, f, d, b} (the
-  // t->mangle assignments later in this file; a tuple's mangle ends in its
+  // the fixed set {o, c, s, i, w, q, l, z, C, S, I, W, Q, L, Z, f, d, b} (see
+  // primitive_mangles and type_mangle_append; a tuple's mangle ends in its
   // last field's mangle, recursively in that same set). 'p' is not in the set,
   // so a non-partial method's mangle never ends in 'p', while a partial
   // method's always ends in 'p' (the marker). The two are disjoint, so no
@@ -1207,8 +1207,8 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
   // so they carry neither marker.
   //
   // Do NOT change a marker to a letter that IS a type mangle character (e.g.
-  // 'q'), and do NOT add a t->mangle value ending in 'p' or 'v', or this
-  // guarantee is lost. There is a reciprocal note at the t->mangle assignments.
+  // 'q'), and do NOT add a type mangle ending in 'p' or 'v', or this
+  // guarantee is lost. There is a reciprocal note at primitive_mangles.
   bool include_trace_kind = false;
   bool is_partial = false;
 
@@ -2325,13 +2325,129 @@ static uint32_t get_new_tuple_id(reach_t* r)
   return (r->tuple_type_count++ * 4) + 2;
 }
 
+typedef struct primitive_mangle_t
+{
+  const char* name;
+  const char* mangle;
+} primitive_mangle_t;
+
+// A mangle here must be one character. It can't be '_', 'T', a digit or a
+// character from trace_kind_append. make_mangled_name says why.
+//
+// INVARIANT: no type mangle may end in 'p' or 'v'. make_mangled_name ends the
+// name of a partial method with "_p", and that of a bare method that returns a
+// value with "_v". A type mangle that ends in 'p' would let a non-partial
+// method share a vtable slot with a partial one, and the caller would use the
+// wrong return type. One that ends in 'v' would let a bare method that returns
+// void share a slot with one that returns a value, and the caller would read a
+// result that nobody set. See the collision-free note in make_mangled_name.
+static const primitive_mangle_t primitive_mangles[] =
+{
+  {"I8", "c"},
+  {"I16", "s"},
+  {"I32", "i"},
+  {"I64", "w"},
+  {"I128", "q"},
+  {"ILong", "l"},
+  {"ISize", "z"},
+  {"U8", "C"},
+  {"U16", "S"},
+  {"U32", "I"},
+  {"U64", "W"},
+  {"U128", "Q"},
+  {"ULong", "L"},
+  {"USize", "Z"},
+  {"F32", "f"},
+  {"F64", "d"},
+  {"Bool", "b"},
+  {NULL, NULL}
+};
+
+static const char* nominal_mangle(ast_t* type)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+
+  if(ast_id(def) != TK_PRIMITIVE)
+    return "o";
+
+  AST_GET_CHILDREN(type, pkg, id);
+
+  if(strcmp(ast_name(pkg), "$0"))
+    return "o";
+
+  const char* name = ast_name(id);
+
+  for(const primitive_mangle_t* p = primitive_mangles; p->name != NULL; p++)
+  {
+    if(!strcmp(name, p->name))
+      return p->mangle;
+  }
+
+  return "o";
+}
+
+static void type_mangle_append(printbuf_t* buf, ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      printbuf(buf, "%s", nominal_mangle(type));
+      return;
+
+    case TK_TUPLETYPE:
+    {
+      printbuf(buf, "%dT", (uint32_t)ast_childcount(type));
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        type_mangle_append(buf, child);
+
+      return;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      // This terminates for the reason given in trace_kind_append.
+      ast_t* unfolded = typealias_unfold(type);
+      pony_assert(unfolded != NULL);
+
+      type_mangle_append(buf, unfolded);
+      ast_free_unattached(unfolded);
+      return;
+    }
+
+    default:
+      printbuf(buf, "o");
+      return;
+  }
+}
+
+// The part of a method's mangled name that stands for a parameter or result
+// type: "o" for a pointer, a letter for each number type and Bool, and for a
+// tuple its element count and a 'T', followed by the mangles of its elements.
+//
+// This must use only the AST, not the mangle of another reach type. That type
+// would have to be added first, and adding it can add methods that use this
+// type. make_mangled_name puts this type's mangle in the names of those
+// methods. A number type's own methods can use it too. So the mangle must be
+// set before reach adds any other type or any method.
+static const char* make_type_mangle(ast_t* type, pass_opt_t* opt)
+{
+  printbuf_t* buf = printbuf_new();
+  type_mangle_append(buf, type);
+
+  const char* mangle = stringtab(opt->strtab, buf->m);
+  printbuf_free(buf);
+  return mangle;
+}
+
 static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 {
   reach_type_t* t = POOL_ALLOC(reach_type_t);
   memset(t, 0, sizeof(reach_type_t));
 
   t->name = genname_type(type, opt->strtab);
-  t->mangle = "o";
+  t->mangle = make_type_mangle(type, opt);
   // Code generation reads only each type's capability, so the recorded
   // changes are dropped.
   t->ast = replace_cap_and_ephemeral(type, TK_REF, TK_NONE);
@@ -2512,9 +2628,6 @@ static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
   add_internal(r, t, "__is", opt);
   add_internal(r, t, "__digestof", opt);
 
-  printbuf_t* mangle = printbuf_new();
-  printbuf(mangle, "%dT", t->field_count);
-
   ast_t* child = ast_child(t->ast_cap);
   size_t index = 0;
 
@@ -2532,14 +2645,11 @@ static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
     }
     t->fields[index].type = add_type(r, child, opt);
     t->fields[index].embed = false;
-    printbuf(mangle, "%s", t->fields[index].type->mangle);
     index++;
 
     child = ast_sibling(child);
   }
 
-  t->mangle = stringtab(opt->strtab, mangle->m);
-  printbuf_free(mangle);
   return t;
 }
 
@@ -2634,8 +2744,7 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
 
   reach_index_type(r, t);
 
-  AST_GET_CHILDREN(type, pkg, id, typeargs);
-  ast_t* typearg = ast_child(typeargs);
+  ast_t* typearg = ast_child(ast_childidx(type, 2));
 
   while(typearg != NULL)
   {
@@ -2654,6 +2763,9 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
     case TK_PRIMITIVE:
       if(is_machine_word(type))
       {
+        // A machine word is passed by value, so it can't have the mangle of a
+        // pointer. If this fails, primitive_mangles has no entry for the type.
+        pony_assert(strcmp(t->mangle, "o") != 0);
         t->can_be_boxed = true;
         add_internal(r, t, "__digestof", opt);
       }
@@ -2725,66 +2837,6 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
       t->type_id = get_new_numeric_id(r);
     else if(t->underlying != TK_STRUCT)
       t->type_id = get_new_object_id(r);
-  }
-
-  if(ast_id(def) != TK_PRIMITIVE)
-    return t;
-
-  if(strcmp(ast_name(pkg), "$0"))
-    return t;
-
-  // A mangle set here must be one character. It can't be '_', 'T', a digit or a
-  // character from trace_kind_append. make_mangled_name says why.
-  //
-  // INVARIANT: no t->mangle value may be, or end in, 'p' or 'v'.
-  // make_mangled_name appends a trailing "_p" to partial methods, and "_v" to
-  // bare methods that return a value, so they get their own vtable slots. It
-  // relies on no other mangle ever ending in 'p' or 'v' to keep those markers
-  // collision-free. A mangle that ends in 'p' would let a non-partial method
-  // share a slot with a partial one, and the caller would use the wrong return
-  // type. A mangle that ends in 'v' would let a bare method that returns void
-  // share a slot with one that returns a value, and the caller would read a
-  // result that nobody set. See the collision-free note in make_mangled_name.
-  const char* name = ast_name(id);
-
-  if(name[0] == 'I')
-  {
-    if(!strcmp(name, "I8"))
-      t->mangle = "c";
-    else if(!strcmp(name, "I16"))
-      t->mangle = "s";
-    else if(!strcmp(name, "I32"))
-      t->mangle = "i";
-    else if(!strcmp(name, "I64"))
-      t->mangle = "w";
-    else if(!strcmp(name, "I128"))
-      t->mangle = "q";
-    else if(!strcmp(name, "ILong"))
-      t->mangle = "l";
-    else if(!strcmp(name, "ISize"))
-      t->mangle = "z";
-  } else if(name[0] == 'U') {
-    if(!strcmp(name, "U8"))
-      t->mangle = "C";
-    else if(!strcmp(name, "U16"))
-      t->mangle = "S";
-    else if(!strcmp(name, "U32"))
-      t->mangle = "I";
-    else if(!strcmp(name, "U64"))
-      t->mangle = "W";
-    else if(!strcmp(name, "U128"))
-      t->mangle = "Q";
-    else if(!strcmp(name, "ULong"))
-      t->mangle = "L";
-    else if(!strcmp(name, "USize"))
-      t->mangle = "Z";
-  } else if(name[0] == 'F') {
-    if(!strcmp(name, "F32"))
-      t->mangle = "f";
-    else if(!strcmp(name, "F64"))
-      t->mangle = "d";
-  } else if(!strcmp(name, "Bool")) {
-    t->mangle = "b";
   }
 
   return t;

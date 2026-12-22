@@ -1224,6 +1224,296 @@ TEST_F(ReachTest, MethodNamesReachedWhileAddingAType)
       << name;
 }
 
+// While reach adds a type, it can add methods that use that type. Here it adds
+// T.f, then the tuple type, then the tuple's element type C, then C.f, which
+// returns the tuple type. C.f's name must still say that it returns a tuple.
+// T.f returns a pointer, so C also needs a forwarding method with T.f's name.
+// The order of the calls in Main.create puts T.f first.
+TEST_F(ReachTest, MethodReachedWhileAddingItsResultTypeIsNamedForThatType)
+{
+  const char* src =
+    "trait T\n"
+    "  fun f(): Any val\n"
+
+    "class val C is T\n"
+    "  fun f(): (C val, U8) => (C, 7)\n"
+
+    "class val D is T\n"
+    "  fun f(): U64 => 3\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    go((C, 7))\n"
+    "    let d: T val = D\n"
+    "    d.f()\n"
+
+    "  fun go(p: (C val, U8)) =>\n"
+    "    let c: T val = p._1\n"
+    "    c.f()";
+
+  TEST_COMPILE(src, "reach");
+
+  reach_type_t* c = reach_type_name(compile->reach, "C", &opt);
+  ASSERT_NE(c, (void*)NULL);
+
+  const char* f = stringtab(opt.strtab, "f");
+  reach_method_t* m = reach_method(c, TK_VAL, f, NULL, &opt);
+  ASSERT_NE(m, (void*)NULL);
+  ASSERT_STREQ(m->mangled_name, "val_f_2ToC");
+
+  reach_method_name_t* n = reach_method_name(c, f);
+  ASSERT_NE(n, (void*)NULL);
+
+  size_t i = HASHMAP_BEGIN;
+  reach_method_t* forward;
+
+  while((forward = reach_mangled_next(&n->r_mangled, &i)) != NULL)
+  {
+    if(!strcmp(forward->mangled_name, "val_f_o"))
+      break;
+  }
+
+  ASSERT_NE(forward, (void*)NULL);
+  ASSERT_TRUE(forward->forwarding);
+}
+
+// Every function's name must be built from the mangles of its parameter and
+// result types, and a tuple's mangle from the mangles of its elements, whatever
+// order reach adds the types in. In this source, reach adds methods with a
+// tuple result, a tuple parameter and number results while it adds that tuple
+// or number type. It also adds the tuple `(F64, I32)` while it adds `F64`.
+TEST_F(ReachTest, MethodNamesUseTheirTypesMangles)
+{
+  const char* src =
+    "trait Result\n"
+    "  fun f(): Any val\n"
+
+    "class val R1 is Result\n"
+    "  fun f(): (R1 val, U8) => (R1, 7)\n"
+
+    "class val R2 is Result\n"
+    "  fun f(): U64 => 3\n"
+
+    "trait Partial\n"
+    "  fun h(): Any val ?\n"
+
+    "class val H1 is Partial\n"
+    "  fun h(): (H1 val, U8) ? => error\n"
+
+    "class val H2 is Partial\n"
+    "  fun h(): U64 ? => error\n"
+
+    "trait Param\n"
+    "  fun g(p: ((None, U8) | (String, U8)))\n"
+
+    "class val P1 is Param\n"
+    "  fun g(p: ((P1 val | None | String), U8)) => None\n"
+
+    "class val P2 is Param\n"
+    "  fun g(p: ((None, U8) | (String, U8))) => None\n"
+
+    "interface val HasBswap\n"
+    "  fun bswap(): Any val\n"
+
+    "primitive N1\n"
+    "  fun bswap(): Any val => None\n"
+
+    "primitive N2\n"
+    "  fun apply(): HasBswap => U128(1)\n"
+
+    "trait Bare\n"
+    "  fun @b(): Any val\n"
+
+    "class val B1 is Bare\n"
+    "  fun @b(): (B1 val, U8) => (B1, 7)\n"
+
+    "class val B2 is Bare\n"
+    "  fun @b(): U64 => 3\n"
+
+    "interface val HasFrexp\n"
+    "  fun frexp(): Any val\n"
+
+    "primitive N3\n"
+    "  fun frexp(): Any val => None\n"
+
+    "primitive N4\n"
+    "  fun apply(): HasFrexp => F64(8)\n"
+
+    "trait Pair\n"
+    "  fun q(): (Any val, I32)\n"
+
+    "class val Q1 is Pair\n"
+    "  fun q(): (F64, I32) => (6, 7)\n"
+
+    "class val Q2 is Pair\n"
+    "  fun q(): (Any val, I32) => (None, 1)\n"
+
+    "primitive Q3\n"
+    "  fun apply(): Pair val => Q1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    result((R1, 7))\n"
+    "    let r: Result val = R2\n"
+    "    r.f()\n"
+    "    partial((H1, 7))\n"
+    "    let h: Partial val = H2\n"
+    "    try h.h()? end\n"
+    "    param((P1, 7))\n"
+    "    let p: Param val = P2\n"
+    "    p.g((None, 1))\n"
+    "    let n: HasBswap = N1\n"
+    "    n.bswap()\n"
+    "    N2().bswap()\n"
+    "    bare((B1, 7))\n"
+    "    let b: Bare val = B2\n"
+    "    b.b()\n"
+    "    let e: HasFrexp = N3\n"
+    "    e.frexp()\n"
+    "    let q: Pair val = Q2\n"
+    "    q.q()\n"
+    "    N4().frexp()\n"
+    "    Q3().q()\n"
+
+    "  fun bare(p: (B1 val, U8)) =>\n"
+    "    let b: Bare val = p._1\n"
+    "    b.b()\n"
+
+    "  fun result(p: (R1 val, U8)) =>\n"
+    "    let r: Result val = p._1\n"
+    "    r.f()\n"
+
+    "  fun partial(p: (H1 val, U8)) =>\n"
+    "    let h: Partial val = p._1\n"
+    "    try h.h()? end\n"
+
+    "  fun param(p: ((P1 val | None | String), U8)) =>\n"
+    "    match p._1\n"
+    "    | let p1: P1 val =>\n"
+    "      let q: Param val = p1\n"
+    "      q.g((None, 5))\n"
+    "    end";
+
+  set_builtin(nullptr);
+  TEST_COMPILE(src, "reach");
+
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_types_next(&compile->reach->types, &i)) != NULL)
+  {
+    if(t->underlying == TK_TUPLETYPE)
+    {
+      std::string expected = std::to_string(t->field_count) + "T";
+
+      for(uint32_t f = 0; f < t->field_count; f++)
+        expected += t->fields[f].type->mangle;
+
+      EXPECT_STREQ(t->mangle, expected.c_str()) << t->name;
+    }
+
+    size_t j = HASHMAP_BEGIN;
+    reach_method_name_t* n;
+
+    while((n = reach_method_names_next(&t->methods, &j)) != NULL)
+    {
+      size_t k = HASHMAP_BEGIN;
+      reach_method_t* m;
+
+      while((m = reach_mangled_next(&n->r_mangled, &k)) != NULL)
+      {
+        // The names of constructors and behaviours also have characters that
+        // don't come from the mangles.
+        if(m->internal || (ast_id(m->fun->ast) != TK_FUN))
+          continue;
+
+        std::string expected = std::string(m->name) + "_";
+
+        for(size_t p = 0; p < m->param_count; p++)
+          expected += m->params[p].type->mangle;
+
+        expected += m->result->mangle;
+
+        if(reach_method_is_partial(m))
+          expected += "_p";
+        else if((m->cap == TK_AT) && !reach_method_is_bare_void(m))
+          expected += "_v";
+
+        EXPECT_STREQ(m->mangled_name, expected.c_str()) << "in " << t->name;
+      }
+    }
+  }
+
+  struct
+  {
+    const char* type;
+    token_id cap;
+    const char* method;
+    const char* name;
+  } cases[] = {
+    {"R1", TK_VAL, "f", "val_f_2ToC"}, {"H1", TK_VAL, "h", "val_h_2ToC_p"},
+    {"P1", TK_VAL, "g", "val_g_2ToCo"},
+    {"U128", TK_VAL, "bswap", "val_bswap_Q"},
+    {"B1", TK_AT, "b", "b_2ToC_v"}, {"Q1", TK_VAL, "q", "val_q_2Tdi"}
+  };
+
+  for(size_t c = 0; c < (sizeof(cases) / sizeof(cases[0])); c++)
+  {
+    t = reach_type_name(compile->reach, cases[c].type, &opt);
+    ASSERT_NE(t, (void*)NULL) << cases[c].type;
+
+    reach_method_t* m = reach_method(t, cases[c].cap,
+      stringtab(opt.strtab, cases[c].method), NULL, &opt);
+    ASSERT_NE(m, (void*)NULL) << cases[c].type;
+    EXPECT_STREQ(m->mangled_name, cases[c].name);
+  }
+}
+
+// A tuple's mangle contains the mangles of its elements, including elements
+// that are type aliases or tuples. A tuple written with an alias and the same
+// tuple written without it share one reach type, so each case needs a different
+// tuple type.
+TEST_F(ReachTest, TupleMangleUnfoldsAliasesAndNestedTuples)
+{
+  const char* src =
+    "type Byte is U8\n"
+    "type Pair is (R, U16)\n"
+    "type Either is (U32 | U64)\n"
+
+    "primitive R\n"
+    "  fun aliased(): (R, Byte) => (R, 0)\n"
+    "  fun nested(): (R, (R, U32)) => (R, (R, 0))\n"
+    "  fun aliased_nested(): (R, Pair) => (R, (R, 0))\n"
+    "  fun union(): (R, (U8 | U16)) => (R, U8(0))\n"
+    "  fun aliased_union(): (R, Either) => (R, U32(0))\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    R.aliased()\n"
+    "    R.nested()\n"
+    "    R.aliased_nested()\n"
+    "    R.union()\n"
+    "    R.aliased_union()";
+
+  TEST_COMPILE(src, "reach");
+
+  reach_type_t* r = reach_type_name(compile->reach, "R", &opt);
+  ASSERT_NE(r, (void*)NULL);
+
+  struct { const char* method; const char* mangle; } cases[] = {
+    {"aliased", "2ToC"}, {"nested", "2To2ToI"}, {"aliased_nested", "2To2ToS"},
+    {"union", "2Too"}, {"aliased_union", "2Too"}
+  };
+
+  for(size_t i = 0; i < (sizeof(cases) / sizeof(cases[0])); i++)
+  {
+    reach_method_t* m = reach_method(r, TK_VAL,
+      stringtab(opt.strtab, cases[i].method), NULL, &opt);
+    ASSERT_NE(m, (void*)NULL) << cases[i].method;
+    EXPECT_STREQ(m->result->mangle, cases[i].mangle) << cases[i].method;
+  }
+}
+
 // Partiality is part of a method's calling convention (a partial method returns
 // `{T, i1}`, a non-partial one returns `T`), so make_mangled_name encodes it: a
 // partial method gets a trailing `_p` and therefore mangles distinctly, lands
@@ -1368,7 +1658,7 @@ TEST_F(ReachTest, UnmarkedMangleNeverEndsInMarker)
 }
 
 // No reached type's mangle may end in 'p' or 'v', because an unmarked method's
-// mangle ends in its result type's mangle. See the t->mangle assignments in
+// mangle ends in its result type's mangle. See primitive_mangles in
 // reach.c. The tuple result forces a reached tuple type, whose mangle is built
 // from its elements' mangles.
 TEST_F(ReachTest, NoReachedTypeMangleEndsInMarker)

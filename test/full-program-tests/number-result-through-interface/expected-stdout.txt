@@ -1,0 +1,17 @@
+I8 ok
+I16 ok
+I32 ok
+I64 ok
+I128 ok
+ILong ok
+ISize ok
+U8 ok
+U16 ok
+U32 ok
+U64 ok
+U128 ok
+ULong ok
+USize ok
+F32 ok
+F64 ok
+Bool ok
