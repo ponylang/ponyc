@@ -3569,13 +3569,6 @@ guard_rel_t guard_rel_or(guard_rel_t a, guard_rel_t b)
   return GUARD_REL_NO;
 }
 
-// Whether `def` is the interface that the sugar pass makes for a lambda type.
-static bool is_lambda_type_def(ast_t* def)
-{
-  return (def != NULL) && (ast_id(def) == TK_INTERFACE) &&
-    (ast_name(ast_child(def))[0] == '$');
-}
-
 // The type parameters of a pair of lambda types that are being compared, and
 // those of the lambda types around them.
 typedef struct guard_binders_t
@@ -3594,7 +3587,7 @@ typedef struct guard_alias_pair_t
   const struct guard_alias_pair_t* outer;
 } guard_alias_pair_t;
 
-// The most work that one comparison of two guard types for agreement does.
+// The most work that one comparison of two types for agreement does.
 // Through a lambda type, the type arguments of a recursive alias can grow at
 // each level, so a comparison might not end. The work can also double with
 // each level of aliases.
@@ -3633,6 +3626,9 @@ typedef struct guard_agree_t
   const guard_alias_pair_t* aliases;
 
   guard_shared_t* shared;
+
+  // Compare a recursive alias as written, not by what it names.
+  bool keep_recursive;
 } guard_agree_t;
 
 static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
@@ -4011,35 +4007,55 @@ static bool guard_has_same_tree(astlist_t* list, ast_t* type)
   return false;
 }
 
+// Whether a comparison looks at what `alias` names. Unfolding some aliases that
+// have a type parameter as a type argument loses the type parameter's
+// capability.
+static bool guard_alias_opens(ast_t* alias, bool keep_recursive)
+{
+  if(keep_recursive && typealias_is_recursive((ast_t*)ast_data(alias)))
+    return false;
+
+  return subj_open_alias_can_unfold(alias);
+}
+
+static ast_t* guard_unfold(ast_t* alias, bool keep_recursive)
+{
+  return keep_recursive ?
+    typealias_unfold_keep_recursive(alias) : typealias_unfold(alias);
+}
+
 // Collect the members of a union or intersection, through aliases, each of them
 // once. Aliases can name the same alias in more than one way, so without
 // `seen`, the number of members can double with each level.
 static void guard_collect_members(ast_t* node, token_id kind,
-  astlist_t** members, astlist_t** owned, astlist_t** seen)
+  bool keep_recursive, astlist_t** members, astlist_t** owned,
+  astlist_t** seen)
 {
   if(ast_id(node) == kind)
   {
     for(ast_t* child = ast_child(node); child != NULL;
       child = ast_sibling(child))
-      guard_collect_members(child, kind, members, owned, seen);
+      guard_collect_members(child, kind, keep_recursive, members, owned, seen);
 
     return;
   }
 
-  if((ast_id(node) == TK_TYPEALIASREF) && subj_open_alias_can_unfold(node))
+  if((ast_id(node) == TK_TYPEALIASREF) &&
+    guard_alias_opens(node, keep_recursive))
   {
     if(guard_has_same_tree(*seen, node))
       return;
 
     *seen = astlist_push(*seen, node);
-    ast_t* unfolded = typealias_unfold(node);
+    ast_t* unfolded = guard_unfold(node, keep_recursive);
 
     if(unfolded != NULL)
     {
       if(ast_id(unfolded) == kind)
       {
         *owned = astlist_push(*owned, unfolded);
-        guard_collect_members(unfolded, kind, members, owned, seen);
+        guard_collect_members(unfolded, kind, keep_recursive, members, owned,
+          seen);
         return;
       }
 
@@ -4060,8 +4076,10 @@ static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b,
   astlist_t* owned = NULL;
   astlist_t* seen_a = NULL;
   astlist_t* seen_b = NULL;
-  guard_collect_members(a, ast_id(a), &members_a, &owned, &seen_a);
-  guard_collect_members(b, ast_id(b), &members_b, &owned, &seen_b);
+  guard_collect_members(a, ast_id(a), with->keep_recursive, &members_a, &owned,
+    &seen_a);
+  guard_collect_members(b, ast_id(b), with->keep_recursive, &members_b, &owned,
+    &seen_b);
   astlist_free(seen_a);
   astlist_free(seen_b);
   guard_rel_t res = GUARD_REL_YES;
@@ -4183,12 +4201,11 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
   if(!guard_spend_work(with, size))
     return GUARD_REL_INDETERMINATE;
 
-  // Unfolding some aliases that have a type parameter as a type argument loses
-  // the type parameter's capability. Those agree only with the same alias.
+  // An alias that doesn't open agrees only with the same alias.
   bool unfold_a = (ast_id(a) == TK_TYPEALIASREF) &&
-    subj_open_alias_can_unfold(a);
+    guard_alias_opens(a, with->keep_recursive);
   bool unfold_b = !unfold_a && (ast_id(b) == TK_TYPEALIASREF) &&
-    subj_open_alias_can_unfold(b);
+    guard_alias_opens(b, with->keep_recursive);
 
   if(!unfold_a && !unfold_b)
   {
@@ -4201,7 +4218,7 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
       opt);
   }
 
-  ast_t* unfolded = typealias_unfold(unfold_a ? a : b);
+  ast_t* unfolded = guard_unfold(unfold_a ? a : b, with->keep_recursive);
 
   if(unfolded == NULL)
     return GUARD_REL_NO;
@@ -4246,9 +4263,9 @@ static bool agree_type(ast_t* a, ast_t* b, void* env)
   return r != GUARD_REL_NO;
 }
 
-// Whether two guard types are the same under normalized structural type
-// agreement (see "Conflicting inherited method definitions require a local
-// declaration" in design/PONY_LANGUAGE_DESIGN.md).
+// Whether two types are the same under normalized structural type agreement
+// (see "Pony compares compile-time type structure under normalized structural
+// type agreement" in design/PONY_LANGUAGE_DESIGN.md).
 static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
   const guard_agree_t* with, pass_opt_t* opt)
 {
@@ -4347,10 +4364,19 @@ static guard_rel_t guard_types_agree(ast_t* a, ast_t* a_tps, ast_t* b,
   ast_t* b_tps, pass_opt_t* opt)
 {
   guard_shared_t shared = {GUARD_WORK_LIMIT, NULL};
-  guard_agree_t with = {a_tps, b_tps, NULL, NULL, &shared};
+  guard_agree_t with = {a_tps, b_tps, NULL, NULL, &shared, false};
   guard_rel_t res = guard_types_agree_rec(a, b, &with, opt);
   guard_shared_free(&shared);
   return res;
+}
+
+bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  guard_shared_t shared = {GUARD_WORK_LIMIT, NULL};
+  guard_agree_t with = {NULL, NULL, NULL, NULL, &shared, true};
+  guard_rel_t res = guard_types_agree_rec(a, b, &with, opt);
+  guard_shared_free(&shared);
+  return res == GUARD_REL_YES;
 }
 
 // The parts of one alternative of a guard: the clauses of an `and` guard, or
@@ -4405,7 +4431,8 @@ static ast_t* guard_flat_copy_within(ast_t* type, size_t* left)
   astlist_t* members = NULL;
   astlist_t* owned = NULL;
   astlist_t* seen = NULL;
-  guard_collect_members(compound, ast_id(compound), &members, &owned, &seen);
+  guard_collect_members(compound, ast_id(compound), false, &members, &owned,
+    &seen);
   astlist_free(seen);
   ast_t* flat = ast_from(type, ast_id(compound));
 

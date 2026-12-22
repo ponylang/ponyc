@@ -16,6 +16,10 @@
   { const char* errs[] = {err1, err2, NULL}; \
     DO(test_expected_errors(src, "expr", errs)); }
 
+#define TEST_ERRORS_3(src, err1, err2, err3) \
+  { const char* errs[] = {err1, err2, err3, NULL}; \
+    DO(test_expected_errors(src, "expr", errs)); }
+
 
 class TypeArgInferenceTest : public PassTest
 {};
@@ -1953,6 +1957,949 @@ TEST_F(TypeArgInferenceTest, NotWidened_CallersOwnTypeParams)
     "  new create(env: Env) => None\n";
 
   TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_UnionToConcreteType)
+{
+  // (C ref | C val) satisfies the constraint, but A needs a concrete type.
+  const char* inferred =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+    "  fun call(u: (C ref | C val)) =>\n"
+    "    foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+    "  fun call(u: (C ref | C val)) =>\n"
+    "    foo[C box](u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_NestedUnionToConcreteType)
+{
+  // The alias puts a union in the union.
+  const char* inferred =
+    "type Shared is (C val | C trn)\n"
+
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+    "  fun call(u: (C ref | Shared)) =>\n"
+    "    foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "type Shared is (C val | C trn)\n"
+
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+    "  fun call(u: (C ref | Shared)) =>\n"
+    "    foo[C box](u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_NestedUnionIsFlat)
+{
+  // With box, C ref is C box and Either is (C box | D box), so C box would be
+  // in the union twice.
+  const char* src =
+    "class C\n"
+    "class D\n"
+    "type Either is (C val | D val)\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: (C box | D box)](a: A): Array[A] => Array[A]\n"
+    "  fun call(u: (C ref | Either)): U8 => foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "Array[(C box | D box)] ref is not a subtype of U8 val"));
+}
+
+TEST_F(TypeArgInferenceTest, Widened_UnionWithAliasInTypeArgument)
+{
+  // The members have the same type argument, written in two ways.
+  const char* inferred =
+    "type Num is U8\n"
+
+    "class G[T: Any #any]\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: G[U8] #read](a: A) => None\n"
+    "  fun call(u: (G[Num] ref | G[U8] val)) =>\n"
+    "    foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "type Num is U8\n"
+
+    "class G[T: Any #any]\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: G[U8] #read](a: A) => None\n"
+    "  fun call(u: (G[Num] ref | G[U8] val)) =>\n"
+    "    foo[G[Num] box](u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_UnionWithReorderedTypeArgument)
+{
+  const char* inferred =
+    "class G[T: Any #any]\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: G[(U8 | None)] #read](a: A) => None\n"
+    "  fun call(u: (G[(U8 | None)] ref | G[(None | U8)] val)) =>\n"
+    "    foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class G[T: Any #any]\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: G[(U8 | None)] #read](a: A) => None\n"
+    "  fun call(u: (G[(U8 | None)] ref | G[(None | U8)] val)) =>\n"
+    "    foo[G[(U8 | None)] box](u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_UnionWithLambdaTypeArgument)
+{
+  // Each lambda type that is written has an interface of its own.
+  const char* src =
+    "class G[T: Any #any]\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: G[{(U8)} val] #read](a: A) => None\n"
+    "  fun call(u: (G[{(U8)} val] ref | G[{(U8)} val] val)) =>\n"
+    "    foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_TypeParamThatIsOtherMember)
+{
+  // T box and C box are the same type.
+  const char* inferred =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+    "  fun call[T: C ref](u: (T | C val)) =>\n"
+    "    foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+    "  fun call[T: C ref](u: (T | C val)) =>\n"
+    "    foo[C box](u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_TypeParamAfterOtherMember)
+{
+  const char* inferred =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+    "  fun call[T: C ref](u: (C val | T)) =>\n"
+    "    foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+    "  fun call[T: C ref](u: (C val | T)) =>\n"
+    "    foo[C box](u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_TypeParamNarrowedToOtherMember)
+{
+  const char* inferred =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+    "  fun call[T: (C ref | C val)](t: T, c: C ref) =>\n"
+    "    iftype T <: C val then\n"
+    "      let u: (T | C ref) = c\n"
+    "      foo(u)\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+    "  fun call[T: (C ref | C val)](t: T, c: C ref) =>\n"
+    "    iftype T <: C val then\n"
+    "      let u: (T | C ref) = c\n"
+    "      foo[C box](u)\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_TwoTypeParamsThatAreOtherMember)
+{
+  const char* inferred =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+    "  fun call[T: C ref, U: C ref](u: (T | U | C val)) =>\n"
+    "    foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+    "  fun call[T: C ref, U: C ref](u: (T | U | C val)) =>\n"
+    "    foo[C box](u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_TypeParamWithUnionInNarrowedBound)
+{
+  // G[I1] and G[I2] are subtypes of each other, so T can still be either of
+  // them. Its bound has a union in it.
+  const char* inferred =
+    "interface I1\n"
+    "  fun n(): U8\n"
+
+    "interface I2\n"
+    "  fun n(): U8\n"
+
+    "class D\n"
+
+    "class G[T: Any #any]\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: G[I1] #read](a: A) => None\n"
+    "  fun call[T: (G[I1] ref | D ref)](t: T, c: G[I1] val) =>\n"
+    "    iftype T <: G[I2] ref then\n"
+    "      let u: (T | G[I1] val) = c\n"
+    "      foo(u)\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "interface I1\n"
+    "  fun n(): U8\n"
+
+    "interface I2\n"
+    "  fun n(): U8\n"
+
+    "class D\n"
+
+    "class G[T: Any #any]\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: G[I1] #read](a: A) => None\n"
+    "  fun call[T: (G[I1] ref | D ref)](t: T, c: G[I1] val) =>\n"
+    "    iftype T <: G[I2] ref then\n"
+    "      let u: (T | G[I1] val) = c\n"
+    "      foo[G[I1] box](u)\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_RecursiveAliasStaysSeparate)
+{
+  // A recursive alias doesn't merge with what it names.
+  const char* src =
+    "type Rec is (None | Array[Rec])\n"
+
+    "class G[T: Any #any]\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: Any #share](a: A): Array[A] => Array[A]\n"
+    "  fun call(u: (G[Rec] ref | G[(None | Array[Rec])] val)): U8 => foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "Array[(G[Rec] tag | G[(None val | Array[Rec] ref)] tag)] ref is not a "
+    "subtype of U8 val"));
+}
+
+TEST_F(TypeArgInferenceTest, Widened_SameRecursiveAlias)
+{
+  const char* src =
+    "type Rec is (None | Array[Rec])\n"
+
+    "class G[T: Any #any]\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: Any #share](a: A): Array[A] => Array[A]\n"
+    "  fun call(u: (G[Rec] ref | G[Rec] val)): U8 => foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "Array[G[Rec] tag] ref is not a subtype of U8 val"));
+}
+
+TEST_F(TypeArgInferenceTest, Widened_AliasOfRecursiveAlias)
+{
+  const char* src =
+    "type Rec is (None | Array[Rec])\n"
+    "type Doc is Rec\n"
+
+    "class G[T: Any #any]\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: Any #share](a: A): Array[A] => Array[A]\n"
+    "  fun call(u: (G[Doc] ref | G[Rec] val)): U8 => foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "Array[G[Doc] tag] ref is not a subtype of U8 val"));
+}
+
+TEST_F(TypeArgInferenceTest, Widened_GenericAliasOfRecursiveAlias)
+{
+  const char* src =
+    "type Rec is (None | Array[Rec])\n"
+    "type Id[X] is X\n"
+
+    "class G[T: Any #any]\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: Any #share](a: A): Array[A] => Array[A]\n"
+    "  fun call(u: (G[Id[Rec]] ref | G[Rec] val)): U8 => foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "Array[G[Id[Rec]] tag] ref is not a subtype of U8 val"));
+}
+
+TEST_F(TypeArgInferenceTest, Widened_AliasOfRecursiveAliasInUnion)
+{
+  const char* src =
+    "type Rec is (None | Array[Rec])\n"
+    "type Doc is Rec\n"
+
+    "class G[T: Any #any]\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: Any #share](a: A): Array[A] => Array[A]\n"
+    "  fun call(u: (G[(Doc | U8)] ref | G[(U8 | Rec)] val)): U8 => foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "Array[G[(Doc | U8 val)] tag] ref is not a subtype of U8 val"));
+}
+
+TEST_F(TypeArgInferenceTest, Widened_EphemeralAliasOfRecursiveAlias)
+{
+  const char* src =
+    "type Rec is (None | Array[Rec])\n"
+    "type Doc is Rec\n"
+
+    "class G[T: Any #any]\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: Any #share](a: A): Array[A] => Array[A]\n"
+    "  fun call(u: (G[Doc^] ref | G[Rec^] val)): U8 => foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "Array[G[Doc^] tag] ref is not a subtype of U8 val"));
+}
+
+TEST_F(TypeArgInferenceTest, Widened_AliasOfRecursiveAliasStaysSeparate)
+{
+  // Doc is the same type as Rec, not as what Rec names.
+  const char* src =
+    "type Rec is (None | Array[Rec])\n"
+    "type Doc is Rec\n"
+
+    "class G[T: Any #any]\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: Any #share](a: A): Array[A] => Array[A]\n"
+    "  fun call(u: (G[Doc] ref | G[(None | Array[Rec])] val)): U8 => foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "Array[(G[Doc] tag | G[(None val | Array[Rec] ref)] tag)] ref is not a "
+    "subtype of U8 val"));
+}
+
+TEST_F(TypeArgInferenceTest, Widened_AliasRecursiveInLambdaStaysSeparate)
+{
+  const char* src =
+    "type Rec is (None | {(Rec)} val)\n"
+
+    "class G[T: Any #any]\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: Any #share](a: A): Array[A] => Array[A]\n"
+    "  fun call(u: (G[Rec] ref | G[(None | {(Rec)} val)] val)): U8 => foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "Array[(G[Rec] tag | G[(None val | {(Rec)} val)] tag)] ref is not a "
+    "subtype of U8 val"));
+}
+
+TEST_F(TypeArgInferenceTest, Widened_AliasNamedOnlyInItsConstraint)
+{
+  // R isn't recursive, because its body doesn't name it.
+  const char* src =
+    "type R[X: (U8 | Array[R[U8]])] is (None | {(X)} val)\n"
+
+    "class G[T: Any #any]\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: G[(None | {(U8)} val)] #read](a: A) => None\n"
+    "  fun call(u: (G[R[U8]] ref | G[(None | {(U8)} val)] val)) => foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_TypeParamWithOtherTypeArgument)
+{
+  // G[I1] and G[I2] are subtypes of each other, but they are different types.
+  const char* src =
+    "interface I1\n"
+    "  fun n(): U8\n"
+
+    "interface I2\n"
+    "  fun n(): U8\n"
+
+    "class G[T: Any #any]\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: Any #share](a: A): Array[A] => Array[A]\n"
+    "  fun call[T: G[I1] ref](u: (T | G[I2] val)): U8 => foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "Array[(T tag | G[I2 ref] tag)] ref is not a subtype of U8 val"));
+}
+
+TEST_F(TypeArgInferenceTest, Widened_UnionToConcreteTypeForConstructor)
+{
+  const char* inferred =
+    "class C\n"
+    "  new create() => None\n"
+
+    "class Box[A: C #read]\n"
+    "  new create(a: A) => None\n"
+
+    "primitive Bar\n"
+    "  fun call(u: (C ref | C val)) =>\n"
+    "    Box(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class C\n"
+    "  new create() => None\n"
+
+    "class Box[A: C #read]\n"
+    "  new create(a: A) => None\n"
+
+    "primitive Bar\n"
+    "  fun call(u: (C ref | C val)) =>\n"
+    "    Box[C box](u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_UnionWithViewpointToConcreteType)
+{
+  const char* inferred =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+
+    "class Holder\n"
+    "  let c: C ref = C\n"
+    "  fun get(): (this->C ref | C val) => c\n"
+    "  fun call() =>\n"
+    "    Bar.foo(get())\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+
+    "class Holder\n"
+    "  let c: C ref = C\n"
+    "  fun get(): (this->C ref | C val) => c\n"
+    "  fun call() =>\n"
+    "    Bar.foo[C box](get())\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, Widened_ViewpointsWithOneUpperBound)
+{
+  // Both viewpoints have the upper bound C box, which A gets once.
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: (C box | None)](a: A): Array[A] => Array[A]\n"
+
+    "class Holder\n"
+    "  let c: C ref = C\n"
+    "  fun get(): (this->C ref | this->C trn | None) => c\n"
+    "  fun call(): U8 => Bar.foo(get())\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "Array[(C box | None val)] ref is not a subtype of U8 val"));
+}
+
+TEST_F(TypeArgInferenceTest, NotWidened_UnionForConstraintWithoutConstructor)
+{
+  // A needs no concrete type here, so it keeps the union.
+  const char* inferred =
+    "interface Named\n"
+    "  fun name(): String\n"
+
+    "class C\n"
+    "  fun name(): String => \"C\"\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: Named #read](a: A): Array[A] => Array[A]\n"
+    "  fun call(u: (C ref | C val)): Array[(C ref | C val)] =>\n"
+    "    foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "interface Named\n"
+    "  fun name(): String\n"
+
+    "class C\n"
+    "  fun name(): String => \"C\"\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: Named #read](a: A): Array[A] => Array[A]\n"
+    "  fun call(u: (C ref | C val)): Array[(C ref | C val)] =>\n"
+    "    foo[(C ref | C val)](u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, NotWidened_UnionOfTwoClasses)
+{
+  // No capability makes one type of C and D.
+  const char* src =
+    "interface Make\n"
+    "  new ref create()\n"
+
+    "class C\n"
+    "  new create() => None\n"
+
+    "class D\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: Make #read](a: A) => None\n"
+    "  fun call(u: (C ref | D val)) => foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "a constructable constraint can only be fulfilled by a concrete type "
+    "argument",
+    "argument: (C ref | D val)"));
+}
+
+TEST_F(TypeArgInferenceTest, Widened_InterfacesWithEqualMethodsStaySeparate)
+{
+  // I1 and I2 are subtypes of each other, but they are different types.
+  const char* src =
+    "interface I1\n"
+    "  fun n(): U8\n"
+
+    "interface I2\n"
+    "  fun n(): U8\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: I1 box](a: A): Array[A] => Array[A]\n"
+    "  fun call(u: (I1 ref | I2 val)): U8 => foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "Array[(I1 box | I2 box)] ref is not a subtype of U8 val"));
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_InferredTypeIsNotConcrete)
+{
+  // The argument fits the default, but its alias doesn't. T can't replace the
+  // default, because A needs a concrete type.
+  const char* inferred =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #any = C val](a: A) => None\n"
+    "  fun call[T: (C iso | C trn)](t: T) =>\n"
+    "    foo(consume t)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #any = C val](a: A) => None\n"
+    "  fun call[T: (C iso | C trn)](t: T) =>\n"
+    "    foo[C val](consume t)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_AliasOfUnionMemberDoesNotFit)
+{
+  // Only the alias of the iso^ member doesn't fit the default.
+  const char* inferred =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #any = C val](a: A) => None\n"
+    "  fun call(u: (C val | C iso^)) =>\n"
+    "    foo(consume u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #any = C val](a: A) => None\n"
+    "  fun call(u: (C val | C iso^)) =>\n"
+    "    foo[C val](consume u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultDropped_InferredTypeIsWidenedToConcrete)
+{
+  const char* inferred =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #any = C val](a: A) => None\n"
+    "  fun call(u: (C ref | C val)) =>\n"
+    "    foo(u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class C\n"
+    "  new create() => None\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #any = C val](a: A) => None\n"
+    "  fun call(u: (C ref | C val)) =>\n"
+    "    foo[C box](u)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, DefaultKept_NotConcreteForConstructor)
+{
+  const char* inferred =
+    "class C\n"
+    "  new create() => None\n"
+
+    "class Box[A: C #any = C val]\n"
+    "  new create(a: A) => None\n"
+
+    "primitive Bar\n"
+    "  fun call[T: (C iso | C trn)](t: T) =>\n"
+    "    Box(consume t)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  const char* explicit_form =
+    "class C\n"
+    "  new create() => None\n"
+
+    "class Box[A: C #any = C val]\n"
+    "  new create(a: A) => None\n"
+
+    "primitive Bar\n"
+    "  fun call[T: (C iso | C trn)](t: T) =>\n"
+    "    Box[C val](consume t)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_EQUIV(inferred, explicit_form);
+}
+
+TEST_F(TypeArgInferenceTest, MethodReference_Constrained)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  fun v(): U8 => 1\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read](a: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c = C\n"
+    "    Bar.foo(c.v)\n";
+
+  TEST_ERRORS_2(src,
+    "can't reference a method without calling it",
+    "type argument is outside its constraint");
+}
+
+TEST_F(TypeArgInferenceTest, MethodReference_Unconstrained)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  fun v(): U8 => 1\n"
+
+    "primitive Bar\n"
+    "  fun foo[A](a: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c = C\n"
+    "    Bar.foo(c.v)\n";
+
+  TEST_ERRORS_2(src,
+    "can't reference a method without calling it",
+    "type argument is outside its constraint");
+}
+
+TEST_F(TypeArgInferenceTest, MethodReference_Default)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  fun v(): U8 => 1\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #any = C val](a: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c = C\n"
+    "    Bar.foo(c.v)\n";
+
+  TEST_ERRORS_2(src,
+    "can't reference a method without calling it",
+    "type argument is outside its constraint");
+}
+
+TEST_F(TypeArgInferenceTest, MethodReference_DefaultNamesEarlierTypeParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun v(): U8 => 1\n"
+
+    "primitive Bar\n"
+    "  fun foo[A: C #read, B: A = A](a: A, b: B) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => Bar.foo(C.v, C.v)\n";
+
+  TEST_ERRORS_3(src, "can't reference a method without calling it",
+    "can't reference a method without calling it",
+    "type argument is outside its constraint");
+}
+
+TEST_F(TypeArgInferenceTest, MethodReference_Constructor)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  fun v(): U8 => 1\n"
+
+    "class Box[A: C #read]\n"
+    "  new create(a: A) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c = C\n"
+    "    Box(c.v)\n";
+
+  TEST_ERRORS_2(src,
+    "can't reference a method without calling it",
+    "type argument is outside its constraint");
 }
 
 TEST_F(TypeArgInferenceTest, BareLambda_UntypedParam)

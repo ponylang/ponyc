@@ -6,6 +6,7 @@
 #include "../type/alias.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
+#include "../type/guard.h"
 #include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
@@ -1024,10 +1025,115 @@ static void free_records(infer_record_t* records, size_t count,
   ponyint_pool_free_size(alloc_size, records);
 }
 
+static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos,
+  pass_opt_t* opt);
+
+// Whether `bound` is `type`, or is a union or intersection that has it.
+static bool bound_has_type(ast_t* bound, ast_t* type, pass_opt_t* opt)
+{
+  if((ast_id(bound) != TK_UNIONTYPE) && (ast_id(bound) != TK_ISECTTYPE))
+    return guard_types_merge(bound, type, opt);
+
+  for(ast_t* child = ast_child(bound); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(bound_has_type(child, type, opt))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether the type parameter reference `ref` can only be `type`, as `T box` can
+// only be `C box` if T's constraint is `C ref`. guard_types_merge doesn't merge
+// those two.
+static bool typeparam_is_type(ast_t* ref, ast_t* type, ast_t* pos,
+  pass_opt_t* opt)
+{
+  if((ast_id(type) != TK_NOMINAL) || !is_eqtype(ref, type, NULL, opt))
+    return false;
+
+  // Equivalent types can be different types: G[I1] and G[I2], for interfaces
+  // with the same methods. So the bound of `ref` has to name `type` too. In an
+  // iftype, the bound is an intersection with the declared constraint.
+  ast_t* upper = typeparam_upper(ref, opt);
+
+  if(upper == NULL)
+    return false;
+
+  ast_t* bound = widen_cap_to(upper, type_cap(type), pos, opt);
+  ast_free_unattached(upper);
+
+  if(bound == NULL)
+    return false;
+
+  bool same = bound_has_type(bound, type, opt);
+  ast_free_unattached(bound);
+  return same;
+}
+
+// Appends `member` to `to`, a union, intersection or tuple that the caller
+// builds. Takes ownership of `member`. Widening can make members of a union the
+// same type, so a union gets each type once, and gets the members of a nested
+// union instead of the union itself. A type parameter that can only be another
+// member's type is left out.
+static void append_widened(ast_t* to, ast_t* member, ast_t* pos,
+  pass_opt_t* opt)
+{
+  if(ast_id(to) == TK_UNIONTYPE)
+  {
+    if(ast_id(member) == TK_UNIONTYPE)
+    {
+      for(ast_t* child = ast_child(member); child != NULL;
+        child = ast_sibling(child))
+        append_widened(to, ast_dup(child), pos, opt);
+
+      ast_free_unattached(member);
+      return;
+    }
+
+    bool is_param = ast_id(member) == TK_TYPEPARAMREF;
+    ast_t* other = ast_child(to);
+
+    while(other != NULL)
+    {
+      ast_t* next = ast_sibling(other);
+
+      if(guard_types_merge(member, other, opt) ||
+        (is_param && typeparam_is_type(member, other, pos, opt)))
+      {
+        ast_free_unattached(member);
+        return;
+      }
+
+      if(!is_param && (ast_id(other) == TK_TYPEPARAMREF) &&
+        typeparam_is_type(other, member, pos, opt))
+        ast_remove(other);
+
+      other = next;
+    }
+  }
+
+  ast_append(to, member);
+}
+
+// Returns the only member of `type` if it is a union with one member, or else
+// `type`. Takes ownership of `type`.
+static ast_t* unwrap_union_of_one(ast_t* type)
+{
+  if((ast_id(type) != TK_UNIONTYPE) || (ast_childcount(type) != 1))
+    return type;
+
+  ast_t* only = ast_dup(ast_child(type));
+  ast_free_unattached(type);
+  return only;
+}
+
 // `type` with capability `cap`, or NULL if it can't take one. A type
 // parameter reference records the change, so reification replays it on the
 // type argument; a start capability would be lost there.
-static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos)
+static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos,
+  pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -1051,7 +1157,7 @@ static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* r_child = widen_cap_to(child, cap, pos);
+        ast_t* r_child = widen_cap_to(child, cap, pos, opt);
 
         if(r_child == NULL)
         {
@@ -1059,16 +1165,16 @@ static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos)
           return NULL;
         }
 
-        ast_append(result, r_child);
+        append_widened(result, r_child, pos, opt);
       }
 
-      return result;
+      return unwrap_union_of_one(result);
     }
 
     case TK_ARROW:
       // L->R is R with a capability that L changes, so R with `cap` is the
       // arrow with `cap`.
-      return widen_cap_to(ast_childidx(type, 1), cap, pos);
+      return widen_cap_to(ast_childidx(type, 1), cap, pos, opt);
 
     case TK_TYPEALIASREF:
     {
@@ -1077,7 +1183,7 @@ static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos)
       if(unfolded == NULL)
         return NULL;
 
-      ast_t* result = widen_cap_to(unfolded, cap, pos);
+      ast_t* result = widen_cap_to(unfolded, cap, pos, opt);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -1089,10 +1195,11 @@ static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos)
 }
 
 // `type` with each viewpoint in it replaced by the viewpoint's upper bound,
-// or NULL if it has no viewpoint or a viewpoint has no upper bound. The
-// rest of the type keeps its capabilities, so an optional field read as
-// (this->String ref | None) becomes (String box | None).
-static ast_t* viewpoints_to_upper(ast_t* type, bool* changed, pass_opt_t* opt)
+// or NULL if a viewpoint has no upper bound. Sets `changed` if `type` has a
+// viewpoint. The rest of the type keeps its capabilities, so an optional field
+// read as (this->String ref | None) becomes (String box | None).
+static ast_t* viewpoints_to_upper(ast_t* type, bool* changed, ast_t* pos,
+  pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
@@ -1109,7 +1216,7 @@ static ast_t* viewpoints_to_upper(ast_t* type, bool* changed, pass_opt_t* opt)
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        ast_t* r_child = viewpoints_to_upper(child, changed, opt);
+        ast_t* r_child = viewpoints_to_upper(child, changed, pos, opt);
 
         if(r_child == NULL)
         {
@@ -1117,10 +1224,10 @@ static ast_t* viewpoints_to_upper(ast_t* type, bool* changed, pass_opt_t* opt)
           return NULL;
         }
 
-        ast_append(result, r_child);
+        append_widened(result, r_child, pos, opt);
       }
 
-      return result;
+      return unwrap_union_of_one(result);
     }
 
     default: {}
@@ -1129,25 +1236,36 @@ static ast_t* viewpoints_to_upper(ast_t* type, bool* changed, pass_opt_t* opt)
   return ast_dup(type);
 }
 
-// Whether `typearg`, as the type argument after the decided `typeargs`,
-// satisfies `typeparam`'s constraint.
-static bool candidate_meets_constraint(ast_t* typeparam, ast_t* typearg,
+// Whether `typearg` satisfies `typeparam`'s constraint with `typeargs` for
+// `typeparams`, and is concrete if it has to be.
+static bool typearg_is_valid(ast_t* typeparam, ast_t* typearg,
+  ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt)
+{
+  // The constraint comes first because it rejects what can't be a type
+  // argument, such as the type of a method that isn't called. is_concrete
+  // asserts on that.
+  return typearg_meets_constraint(typeparam, typearg, typeparams, typeargs,
+    NULL, opt) && typearg_concrete_if_required(typeparam, typearg, opt);
+}
+
+// Whether `typearg` is valid as the type argument after the decided `typeargs`.
+static bool candidate_is_valid(ast_t* typeparam, ast_t* typearg,
   ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt)
 {
   ast_t* trial = ast_dup(typeargs);
   ast_append(trial, ast_dup(typearg));
-  bool ok = typearg_meets_constraint(typeparam, typearg, typeparams, trial,
-    NULL, opt);
+  bool ok = typearg_is_valid(typeparam, typearg, typeparams, trial, opt);
   ast_free_unattached(trial);
   return ok;
 }
 
-// Returns `type` with its capability widened so it satisfies the type
-// parameter's constraint, or NULL if `type` already satisfies it or no
-// widening applies. The result's capability is the unique most specific one
-// for which `arg` can be passed as the result and the result satisfies the
-// constraint. For example, `[A: String box]` called with a `String ref`
-// infers `A = String box`.
+// Returns `type` with its capability widened so it can be the type argument
+// for the type parameter (candidate_is_valid), or NULL if `type` already can or
+// no widening applies. The result's capability is the unique most specific one
+// for which `arg` can be passed as the result and the result can be the type
+// argument. For example, `[A: String box]` called with a `String ref` infers
+// `A = String box`, and so does `[A: String #read]` called with a
+// `(String ref | String val)`, because A needs a concrete type.
 static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
   ast_t* typeparams, ast_t* typeargs, ast_t* arg, pass_opt_t* opt)
 {
@@ -1162,13 +1280,13 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
     ast_childcount(typeargs) + 1) != NULL)
     return NULL;
 
-  if(candidate_meets_constraint(typeparam, type, typeparams, typeargs, opt))
+  if(candidate_is_valid(typeparam, type, typeparams, typeargs, opt))
     return NULL;
 
   // First try each viewpoint at its upper bound, which keeps the
   // capabilities of the type's other members.
   bool changed = false;
-  ast_t* upper = viewpoints_to_upper(type, &changed, opt);
+  ast_t* upper = viewpoints_to_upper(type, &changed, arg, opt);
 
   if(upper != NULL)
   {
@@ -1176,7 +1294,7 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
     {
       ast_t* wp = consume_type(upper, TK_NONE, false, NULL, opt);
       bool fit = (wp != NULL) && is_subtype(arg_type, wp, NULL, opt) &&
-        candidate_meets_constraint(typeparam, upper, typeparams, typeargs, opt);
+        candidate_is_valid(typeparam, upper, typeparams, typeargs, opt);
 
       if(wp != NULL)
         ast_free_unattached(wp);
@@ -1197,7 +1315,7 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
 
   for(size_t i = 0; i < cap_count; i++)
   {
-    ast_t* candidate = widen_cap_to(type, caps[i], arg);
+    ast_t* candidate = widen_cap_to(type, caps[i], arg, opt);
 
     if(candidate == NULL)
       continue;
@@ -1206,8 +1324,7 @@ static ast_t* widen_direct_cap(ast_t* type, ast_t* typeparam,
     // so an iso^ argument fits box, but a trn local doesn't fit trn.
     ast_t* wp = consume_type(candidate, TK_NONE, false, NULL, opt);
     bool fit = (wp != NULL) && is_subtype(arg_type, wp, NULL, opt) &&
-      candidate_meets_constraint(typeparam, candidate, typeparams, typeargs,
-        opt);
+      candidate_is_valid(typeparam, candidate, typeparams, typeargs, opt);
 
     if(wp != NULL)
       ast_free_unattached(wp);
@@ -1383,7 +1500,9 @@ static bool arg_fits_trial(infer_call_t* call, ast_t* typeparam, ast_t* trial,
   ast_t* wp = consume_type(r_type, TK_NONE, false, NULL, opt);
   bool fits = (wp != NULL) && is_subtype(arg_type, wp, NULL, opt);
 
-  if(wp != NULL)
+  // consume_type returns its argument if that isn't the type of a value, such
+  // as the type of a method that isn't called.
+  if((wp != NULL) && (wp != r_type))
     ast_free_unattached(wp);
 
   ast_free_unattached(r_type);
@@ -1523,13 +1642,13 @@ static bool default_fits_args(infer_call_t* call, infer_record_t* rec,
     return own_ok;
 
   // An iso^ or trn^ argument fits the default, but its alias doesn't. Use the
-  // inferred type if it is known to meet the constraint.
+  // inferred type if it is known to be a valid type argument.
   ast_t* inferred = (rec->state == REC_BOUND) ?
     rec->bound.type : rec->pinned.type;
   trial = build_trial_typeargs(call, inferred, typeargs);
   bool inferred_ok = trial_covers_type(ast_childidx(typeparam, 1),
-    call->all_typeparams, trial) && typearg_meets_constraint(typeparam,
-    inferred, call->all_typeparams, trial, NULL, opt);
+    call->all_typeparams, trial) &&
+    typearg_is_valid(typeparam, inferred, call->all_typeparams, trial, opt);
   ast_free_unattached(trial);
   return !inferred_ok;
 }
@@ -1599,9 +1718,8 @@ static bool reject_invalid_default(infer_call_t* call, ast_t* typeargs,
   {
     infer_record_t* rec = &call->records[i];
     rec->default_violates = rec->default_kept &&
-      (!typearg_concrete_if_required(rec->typeparam, typearg, opt) ||
-      !typearg_meets_constraint(rec->typeparam, typearg, call->typeparams,
-        typeargs, NULL, opt));
+      !typearg_is_valid(rec->typeparam, typearg, call->typeparams, typeargs,
+        opt);
   }
 
   infer_record_t* rejected = NULL;
