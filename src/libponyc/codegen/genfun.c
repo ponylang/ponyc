@@ -1137,15 +1137,7 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
 
     if((fun_id == TK_BE) || (fun_id == TK_NEW))
     {
-      bool types_match = (m->param_count == m2->param_count);
-
-      for(size_t i = 0; types_match && (i < m->param_count); i++)
-      {
-        if(strcmp(m->params[i].type->mangle, m2->params[i].type->mangle) != 0)
-          types_match = false;
-      }
-
-      if(types_match)
+      if(reach_params_same_representation(m, m2))
       {
         pony_assert(c_m2->func_handler != NULL);
         add_dispatch_case(c, t, m->params, m->vtable_index,

@@ -540,10 +540,45 @@ static void trace_kind_append(printbuf_t* buf, ast_t* type)
   }
 }
 
+// Whether type is a tuple, or a union or intersection with a tuple in it.
+static bool may_be_tuple(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TUPLETYPE:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(may_be_tuple(child))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      // This terminates for the reason given in trace_kind_append.
+      ast_t* unfolded = typealias_unfold(type);
+      pony_assert(unfolded != NULL);
+
+      bool result = may_be_tuple(unfolded);
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    default:
+      return false;
+  }
+}
+
 static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
 {
   // Generate the mangled name.
-  // cap_name[__Arg1_Arg2]_<args><result>[_p]
+  // cap_name[__Arg1_Arg2]_<args><result>[_p][.<type1>.<type2>...]
   //
   // Each arg is its type mangle. In a behavior or constructor, its trace kinds
   // come first.
@@ -563,8 +598,17 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
   //   kinds of a parameter end where its mangle starts.
   //
   // Types that are passed the same way can share a mangle, as any two classes
-  // do. Methods with one name also share one forwarding method, so a name says
-  // nothing about whether that method suits the types of both.
+  // do. Methods with one name also share one forwarding method in each type
+  // that needs one, built from the parameter types of one of them. That method
+  // must suit them all. It boxes a tuple with the tuple's own descriptor, and
+  // unboxes a union of tuples by looking for the descriptor of each one. So if
+  // a parameter may be a tuple, the name ends with a '.' for each parameter,
+  // followed by the name of its type if it may be a tuple. Nothing else in a
+  // name contains '.'.
+  //
+  // The dispatch case of a forwarding method traces a message as that method's
+  // parameter types, which don't have to suit every method with its name.
+  // can_inline_message_send checks them.
   //
   // Trace kind characters are only included for behaviors and constructors,
   // since those are the only methods where a trace-kind mismatch between
@@ -630,6 +674,17 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
 
   if(is_partial)
     printbuf(buf, "_p");
+
+  bool tuple_param = false;
+
+  for(size_t i = 0; i < m->param_count; i++)
+    tuple_param = tuple_param || may_be_tuple(m->params[i].ast);
+
+  for(size_t i = 0; tuple_param && (i < m->param_count); i++)
+  {
+    printbuf(buf, ".%s", may_be_tuple(m->params[i].ast) ?
+      m->params[i].type->name : "");
+  }
 
   const char* name = stringtab(opt->strtab, buf->m);
   printbuf_free(buf);
@@ -2742,6 +2797,32 @@ bool reach_method_is_partial(reach_method_t* m)
   bool partial = ast_id(can_error) == TK_QUESTION;
   pony_assert(!partial || (m->cap != TK_AT));
   return partial;
+}
+
+reach_method_t* reach_method_for_slot(reach_type_t* t, const char* name,
+  reach_method_t* m)
+{
+  reach_method_name_t* n = reach_method_name(t, name);
+
+  if(n == NULL)
+    return NULL;
+
+  size_t index = HASHMAP_UNKNOWN;
+  return reach_mangled_get(&n->r_mangled, m, &index);
+}
+
+bool reach_params_same_representation(reach_method_t* a, reach_method_t* b)
+{
+  if(a->param_count != b->param_count)
+    return false;
+
+  for(size_t i = 0; i < a->param_count; i++)
+  {
+    if(strcmp(a->params[i].type->mangle, b->params[i].type->mangle) != 0)
+      return false;
+  }
+
+  return true;
 }
 
 // Whether a type that the concrete type lists after `is`, directly or through

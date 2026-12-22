@@ -1346,18 +1346,22 @@ static bool can_inline_message_send(reach_type_t* t, reach_method_t* m,
       default: {}
     }
 
-    if(has_boxed_param_mismatch(m, m_sub))
+    // The actor's own dispatch case receives the message if its behaviour has
+    // the same mangled name. Otherwise a forwarding method's dispatch case
+    // does, if the actor has one: genfun_forward adds it only when the
+    // parameters have the same representations as the actor's own.
+    reach_method_t* receiver = reach_method_for_slot(sub, method_name, m);
+    pony_assert(receiver != NULL);
+
+    if((receiver != m_sub) &&
+      !reach_params_same_representation(receiver, m_sub))
       return false;
 
-    // When the actor's behaviour has the same mangled name, the actor's own
-    // dispatch case receives the message and traces it as the actor's
-    // parameter types. The actor can declare wider parameter types, and its
-    // dispatch can then trace an object with another mode, so the send calls
-    // the actor's sender instead. With another mangled name, a forwarding
-    // dispatch case receives the message and traces it as this method's
-    // parameter types.
-    if((m_sub->mangled_name == m->mangled_name) &&
-      !gentrace_params_agree(c, m, m_sub))
+    // The dispatch case traces the message as its method's parameter types.
+    // Those can differ from m's: the actor can declare wider types, and one
+    // forwarding method can stand for several traits. If the two traces would
+    // differ, the send calls the sender in the actor's vtable instead.
+    if(!gentrace_params_agree(c, m, receiver))
       return false;
   }
 

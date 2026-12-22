@@ -950,6 +950,83 @@ TEST_F(ReachTest, DifferentParametersGiveDifferentMangledNames)
   }
 }
 
+// A forwarding method boxes and unboxes a tuple as the type of its own
+// parameter, so methods whose parameters may be different tuple types must not
+// share one, though the tuples are passed the same way.
+TEST_F(ReachTest, DifferentTupleParametersGiveDifferentMangledNames)
+{
+  const char* src =
+    "class val A\n"
+    "class val B\n"
+    "class val C\n"
+    "type TupleB is (B, U8)\n"
+
+    "trait val T1\n"
+    "  fun tuple(p: (A, U8)) => None\n"
+    "  fun union(p: ((A, U8) | (A, U16))) => None\n"
+    "  fun isect(p: ((A, U8) & Any val)) => None\n"
+    "  fun alias(p: (A, U8)) => None\n"
+    "  fun second(x: A, p: (A, U8)) => None\n"
+    "  fun element(p: ((A | B), C tag)) => None\n"
+    "  fun plain(x: A) => None\n"
+
+    "trait val T2\n"
+    "  fun tuple(p: (B, U8)) => None\n"
+    "  fun union(p: ((B, U8) | (B, U16))) => None\n"
+    "  fun isect(p: ((B, U8) & Any val)) => None\n"
+    "  fun alias(p: TupleB) => None\n"
+    "  fun second(x: A, p: (B, U8)) => None\n"
+    "  fun element(p: (A, (B | C tag))) => None\n"
+    "  fun plain(x: B) => None\n"
+
+    "class val D1 is T1\n"
+    "class val D2 is T2\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t1: T1 = D1\n"
+    "    t1.tuple((A, 0))\n"
+    "    t1.union((A, U8(0)))\n"
+    "    t1.isect((A, U8(0)))\n"
+    "    t1.alias((A, 0))\n"
+    "    t1.second(A, (A, 0))\n"
+    "    t1.element((A, C))\n"
+    "    t1.plain(A)\n"
+    "    let t2: T2 = D2\n"
+    "    t2.tuple((B, 0))\n"
+    "    t2.union((B, U8(0)))\n"
+    "    t2.isect((B, U8(0)))\n"
+    "    t2.alias((B, 0))\n"
+    "    t2.second(A, (B, 0))\n"
+    "    t2.element((A, B))\n"
+    "    t2.plain(B)";
+
+  TEST_COMPILE(src, "reach");
+
+  reach_type_t* t1 = reach_type_name(compile->reach, "T1", &opt);
+  reach_type_t* t2 = reach_type_name(compile->reach, "T2", &opt);
+  ASSERT_NE(t1, (void*)NULL);
+  ASSERT_NE(t2, (void*)NULL);
+
+  auto mangled = [&](reach_type_t* t, const char* name) -> std::string
+  {
+    reach_method_t* m = reach_method(t, TK_VAL, stringtab(opt.strtab, name),
+      NULL, &opt);
+    return (m != NULL) ? m->mangled_name : "";
+  };
+
+  for(const char* name : {"tuple", "union", "isect", "alias", "second",
+    "element"})
+  {
+    EXPECT_NE(mangled(t1, name), "") << name;
+    EXPECT_NE(mangled(t1, name), mangled(t2, name)) << name;
+  }
+
+  // Objects need no conversion, so these share a name.
+  EXPECT_EQ(mangled(t1, "plain"), "val_plain_oo");
+  EXPECT_EQ(mangled(t2, "plain"), "val_plain_oo");
+}
+
 // Checks the rules for type mangles that make_mangled_name gives.
 TEST_F(ReachTest, TypeManglesStayApartFromOtherPartsOfAName)
 {

@@ -10596,9 +10596,12 @@ static bool traces_send(llvm::Function* fn)
 // folds P and None into a primitive and traces as an unknown mutable. A send
 // through a trait whose behaviour takes the first, to an actor whose behaviour
 // takes the second, isn't traced at the send site: it goes to the actor's
-// sender, which traces as the actor's dispatch does. The same holds when the
-// unions are tuple elements, where the machine word in the union already
-// keeps the send from being traced at the site.
+// sender, which traces as the actor's dispatch does.
+//
+// When the unions are tuple elements, the two behaviours have different mangled
+// names, because the name has the type of a tuple parameter. The actor then has
+// a dispatch case for the trait's behaviour that traces as the trait's
+// parameter type, so the send is traced at the send site.
 TEST_F(CodegenTest, ReorderedUnionWithAnotherTraceTypeCallsSender)
 {
   for(bool element : {false, true})
@@ -10633,7 +10636,7 @@ TEST_F(CodegenTest, ReorderedUnionWithAnotherTraceTypeCallsSender)
     auto* create = find_defined_function_with_prefix(*module,
       "Main_tag_create");
     ASSERT_NE(create, nullptr);
-    EXPECT_FALSE(traces_send(create));
+    EXPECT_EQ(traces_send(create), element);
   }
 }
 
