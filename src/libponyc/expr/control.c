@@ -257,6 +257,11 @@ static bool resolve_ifdef(pass_opt_t* opt, ast_t* ast)
   AST_GET_CHILDREN(ast, cond, then_clause, else_clause, else_cond);
   bool then_value = ifdef_cond_eval(cond, opt);
 
+  // A later check of the branches can depend on the data models that reach
+  // them.
+  data_models_mark(then_clause, ifdef_data_models(cond), opt);
+  data_models_mark(else_clause, ifdef_data_models(else_cond), opt);
+
   ast_setid(ast, TK_IF);
   REPLACE(&cond, NODE(TK_SEQ, NODE(then_value ? TK_TRUE : TK_FALSE)));
   // Don't need to set condition type since we've finished type checking it.

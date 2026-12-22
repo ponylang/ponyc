@@ -4405,7 +4405,8 @@ TEST_F(GenMutateCodegenTest, ShiftCheckViaShadow)
 
   opt.mutate = true;
   opt.mutate_operators = MUTATE_OP_ALL;
-  DO(test_error(src, "ir"));
+  const char* errs[] = {"shift amount must be less than the type's width", NULL};
+  DO(test_expected_errors(src, "ir", errs));
 }
 
 
@@ -4420,7 +4421,8 @@ TEST_F(GenMutateCodegenTest, ShiftCheckViaShadowCrOnly)
 
   opt.mutate = true;
   opt.mutate_operators = MUTATE_OP_CR;
-  DO(test_error(src, "ir"));
+  const char* errs[] = {"shift amount must be less than the type's width", NULL};
+  DO(test_expected_errors(src, "ir", errs));
 }
 
 

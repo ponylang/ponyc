@@ -18,6 +18,30 @@ bool ifdef_cond_normalise(ast_t** astp, pass_opt_t* opt);
 // Returns: value of given condition.
 bool ifdef_cond_eval(ast_t* ast, pass_opt_t* opt);
 
+// The data models of the platforms that Pony supports. Values are combined into
+// a set.
+typedef enum
+{
+  DATA_MODEL_ILP32 = 1 << 0,
+  DATA_MODEL_LLP64 = 1 << 1,
+  DATA_MODEL_LP64 = 1 << 2,
+  DATA_MODEL_ALL = DATA_MODEL_ILP32 | DATA_MODEL_LLP64 | DATA_MODEL_LP64
+} data_model_t;
+
+// The set of data models for which the given normalised condition can be true.
+// Only the flags ilp32, llp64 and lp64 exclude a data model. Each use of any
+// other flag is taken as one that can be true or false, also where the flag
+// occurs twice.
+int ifdef_data_models(ast_t* cond);
+
+// Mark code that only the given set of data models can reach, so that
+// data_models_at gives the right result after its ifdef is gone.
+void data_models_mark(ast_t* ast, int models, pass_opt_t* opt);
+
+// The set of data models that can reach the given node. It's empty if no data
+// model satisfies the conditions around the node.
+int data_models_at(ast_t* ast, pass_opt_t* opt);
+
 // Find the FFI declaration for the given FFI call, if any.
 // Returns: true on success, false on failure.
 // On success out_decl contains the relevant declaration, or NULL if there

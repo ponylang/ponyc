@@ -60,11 +60,24 @@
 #include <vector>
 
 #define TEST_COMPILE(src) DO(test_compile(src, "ir"))
-#define TEST_ERROR(src) DO(test_error(src, "ir"))
 
 
 class CodegenTest : public PassTest
 {
+protected:
+  // The verify pass checks a shift count that is an integer literal. Codegen
+  // checks other constants, so this program has to pass verify.
+  void test_codegen_shift_error(const char* src)
+  {
+    set_builtin(NULL);
+    DO(test_compile(src, "verify"));
+    TearDown();
+    SetUp();
+    set_builtin(NULL);
+
+    const char* errs[] = {"shift amount must be less than the type's width", NULL};
+    DO(test_expected_errors(src, "ir", errs));
+  }
 };
 
 
@@ -3024,10 +3037,10 @@ TEST_F(CodegenTest, ShiftLeft128BitOversize)
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: U128 = 1 << 0x1_0000_0000_0000_0005\n"
+    "    let a: U128 = 1 << (0x1_0000_0000_0000_0000 + 5)\n"
     "    env.out.print(a.string())";
 
-  TEST_ERROR(src);
+  DO(test_codegen_shift_error(src));
 }
 
 
@@ -3037,10 +3050,10 @@ TEST_F(CodegenTest, ShiftRight128BitOversize)
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: I128 = I128.min_value() >> 0x1_0000_0000_0000_0001\n"
+    "    let a: I128 = I128.min_value() >> (0x1_0000_0000_0000_0000 + 1)\n"
     "    env.out.print(a.string())";
 
-  TEST_ERROR(src);
+  DO(test_codegen_shift_error(src));
 }
 
 
@@ -3053,10 +3066,22 @@ TEST_F(CodegenTest, ShiftLeft128BitExact2to64)
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: U128 = 1 << 0x1_0000_0000_0000_0000\n"
+    "    let a: U128 = 1 << (0x8000_0000_0000_0000 * 2)\n"
     "    env.out.print(a.string())";
 
-  TEST_ERROR(src);
+  DO(test_codegen_shift_error(src));
+}
+
+
+TEST_F(CodegenTest, ShiftByAConstantExpressionOversize)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: U32 = U32(1) << (8 * 5)\n"
+    "    env.out.print(a.string())";
+
+  DO(test_codegen_shift_error(src));
 }
 
 
