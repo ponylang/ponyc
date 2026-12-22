@@ -14,7 +14,8 @@ bool has_member(ast_t* members, const char* name, pass_opt_t* opt);
 // function.
 void fun_defaults(ast_t* ast, pass_opt_t* opt);
 
-// The internal annotation on the object literal expand_location makes.
+// The internal annotation on the object literal expand_location makes, and on
+// the type made from it.
 #define LOCATION_ANNOTATION "ponyint_location"
 
 // The internal annotation on a TK_CALL desugared from an infix binary operator.

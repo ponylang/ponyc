@@ -203,7 +203,7 @@ typedef std::map<std::string, std::string> hygienic_ids_t;
 
 // Check whether the 2 given ASTs are identical
 static bool compare_asts(ast_t* expected, ast_t* actual, hygienic_ids_t& ids,
-  errors_t *errors)
+  bool generated_create, errors_t *errors)
 {
   pony_assert(expected != NULL);
   pony_assert(actual != NULL);
@@ -225,7 +225,8 @@ static bool compare_asts(ast_t* expected, ast_t* actual, hygienic_ids_t& ids,
   // in the expected AST everywhere. The reverse doesn't hold: a test can write
   // an id that the compiler also gives to a package.
   if(ast_id(expected) == TK_ID && ast_name(actual)[0] == '$' &&
-    ast_name(expected)[0] == '$')
+    ((ast_name(expected)[0] == '$') || (generated_create &&
+    (strcmp(ast_name(expected), "create") == 0))))
   {
     const std::string& stands_for =
       ids.emplace(ast_name(actual), ast_name(expected)).first->second;
@@ -290,7 +291,8 @@ static bool compare_asts(ast_t* expected, ast_t* actual, hygienic_ids_t& ids,
       return false;
     }
 
-    if(!compare_asts(expected_type, actual_type, ids, errors))
+    if(!compare_asts(expected_type, actual_type, ids, generated_create,
+      errors))
       return false;
   }
 
@@ -300,7 +302,8 @@ static bool compare_asts(ast_t* expected, ast_t* actual, hygienic_ids_t& ids,
 
   while(expected_child != NULL && actual_child != NULL)
   {
-    if(!compare_asts(expected_child, actual_child, ids, errors))
+    if(!compare_asts(expected_child, actual_child, ids, generated_create,
+      errors))
       return false;
 
     expected_child = ast_sibling(expected_child);
@@ -439,7 +442,8 @@ size_t PassTest::ref_count(ast_t* ast, const char* name)
 }
 
 
-void PassTest::check_ast_same(ast_t* expect, ast_t* actual)
+void PassTest::check_ast_same(ast_t* expect, ast_t* actual,
+  bool generated_create)
 {
   ASSERT_NE((void*)NULL, expect);
   ASSERT_NE((void*)NULL, actual);
@@ -448,7 +452,7 @@ void PassTest::check_ast_same(ast_t* expect, ast_t* actual)
 
   hygienic_ids_t ids;
 
-  if(!compare_asts(expect, actual, ids, errors))
+  if(!compare_asts(expect, actual, ids, generated_create, errors))
   {
     printf("Expected:\n");
     ast_print(expect, 80);

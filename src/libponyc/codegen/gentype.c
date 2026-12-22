@@ -560,7 +560,7 @@ static LLVMMetadataRef make_debug_field(compile_t* c, reach_type_t* t,
     ast = ast_childidx(members, i);
     // The field that holds a bound argument of a partial application has the
     // parameter's name in the source.
-    name = is_partial_app_class(def, c->opt) ?
+    name = has_generated_names(def, c->opt) ?
       ast_nice_name(ast_child(ast)) : ast_name(ast_child(ast));
 
     if(is_name_private(name))

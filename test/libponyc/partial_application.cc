@@ -76,8 +76,8 @@ TEST_F(PartialApplicationNamesTest, AliasWithTheNameOfAParameter)
 
 TEST_F(PartialApplicationNamesTest, AliasWithTheNameOfAMethod)
 {
-  // The class has no `eq` or `ne`. A primitive that a written lambda makes has
-  // both.
+  // The class has no `create`, `eq` or `ne`. A written lambda has a `create`,
+  // and one that is a primitive has all three.
   for(const char* alias : {"apply", "aPPLY", "create", "cREATE", "eq", "ne"})
   {
     std::string use = std::string("use ") + alias + " = \"alias\"";

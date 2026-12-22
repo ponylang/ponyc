@@ -2585,7 +2585,7 @@ static bool should_check_method_shadowing(ast_t* entity, ast_t* method)
 // to be silently accepted.
 static bool check_member_shadowing(ast_t* entity, pass_opt_t* opt)
 {
-  if(is_partial_app_class(entity, opt))
+  if(has_generated_names(entity, opt))
     return true;
 
   ast_t* members = ast_childidx(entity, 4);

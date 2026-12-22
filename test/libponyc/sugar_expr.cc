@@ -91,7 +91,7 @@ protected:
     DO(test_compile(actual_src, "expr"));
     ASSERT_EQ(expect_file_count, ast_childcount(file));
     ast_t* actual_anon = ast_childlast(file);
-    DO(check_ast_same(expect_anon, actual_anon));
+    DO(check_ast_same(expect_anon, actual_anon, true));
 
     ast_t* f = lookup_member("Foo", "f");
     ASSERT_NE((void*)NULL, f);
@@ -112,7 +112,7 @@ protected:
     ASSERT_EQ((void*)NULL, expect_sib);
     ASSERT_EQ((void*)NULL, actual_sib);
 
-    DO(check_ast_same(ast_child(expect_call), ast_child(actual_call)));
+    DO(check_ast_same(ast_child(expect_call), ast_child(actual_call), true));
     DO(check_ast_same(ast_childidx(expect_call, 2),
       ast_childidx(actual_call, 2)));
     DO(check_ast_same(ast_childidx(expect_call, 3),
@@ -183,7 +183,7 @@ protected:
 
     ast_t* actual_bar = lookup_member("Foo", "bar");
     ASSERT_NE((void*)NULL, actual_bar);
-    DO(check_ast_same(expect_bar, actual_bar));
+    DO(check_ast_same(expect_bar, actual_bar, true));
   }
 };
 
@@ -753,10 +753,10 @@ TEST_F(SugarExprTest, PartialWhereReorderedArgsEquiv)
 }
 
 
-TEST_F(SugarExprTest, PartialWhereArgCaptureOrderInLoweredCreate)
+TEST_F(SugarExprTest, PartialWhereArgCaptureOrderInConstructorCall)
 {
-  // Verify the lowered `$anon.create(...)` call passes bound arguments in
-  // written order before the receiver capture.
+  // Verify the call to the constructor passes bound arguments in written order
+  // before the receiver capture.
   const char* short_form =
     "class Target\n"
     "  fun f(a: U32, b: U32, c: U32) => None\n"

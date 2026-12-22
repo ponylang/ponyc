@@ -2884,10 +2884,11 @@ static bool literal_becomes_primitive(bool has_fields, bool has_behaviours,
       (cap_id == TK_VAL));
 }
 
-bool is_partial_app_class(ast_t* type, pass_opt_t* opt)
+bool has_generated_names(ast_t* type, pass_opt_t* opt)
 {
   return (type != NULL) &&
-    ast_has_annotation(type, PARTIAL_APP_ANNOTATION, opt->strtab);
+    (ast_has_annotation(type, PARTIAL_APP_ANNOTATION, opt->strtab) ||
+    ast_has_annotation(type, LOCATION_ANNOTATION, opt->strtab));
 }
 
 bool expr_object(pass_opt_t* opt, ast_t** astp)
@@ -2908,9 +2909,9 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   bool is_partial_app =
     ast_has_annotation(ast, PARTIAL_APP_ANNOTATION, opt->strtab);
   bool is_actor = object_literal_is_actor(ast);
-  bool no_comparable = is_partial_app ||
-    ast_has_annotation(ast, LOCATION_ANNOTATION, opt->strtab) ||
-    ast_has_annotation(ast, "ponyint_bare", opt->strtab);
+  bool is_location = ast_has_annotation(ast, LOCATION_ANNOTATION, opt->strtab);
+  bool is_bare = ast_has_annotation(ast, "ponyint_bare", opt->strtab);
+  bool not_user_written = is_partial_app || is_location || is_bare;
   ast_t* annotation = ast_consumeannotation(ast);
   strip_internal_annotation(&annotation, PARTIAL_APP_ANNOTATION, opt->strtab);
   strip_internal_annotation(&annotation, LOCATION_ANNOTATION, opt->strtab);
@@ -2918,8 +2919,8 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   // The anonymous type goes in the file where the literal is written, so the
   // names in its text resolve there, and takes its name from that module.
   ast_t* written_file = ast_nearest(ast, TK_FILE);
-  const char* c_id = module_hygienic_id_in(
-    ast_nearest(written_file, TK_MODULE), opt);
+  ast_t* written_module = ast_nearest(written_file, TK_MODULE);
+  const char* c_id = module_hygienic_id_in(written_module, opt);
 
   ast_t* t_params;
   ast_t* t_args;
@@ -3007,7 +3008,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   if(kind != NULL)
     ast_add_internal_annotation(def, kind, opt->strtab);
 
-  if(no_comparable)
+  if(not_user_written)
     ast_add_internal_annotation(def, NO_COMPARABLE_ANNOTATION, opt->strtab);
 
   // The class is outside every ifdef that the literal is in.
@@ -3016,13 +3017,22 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   if(is_partial_app)
     ast_add_internal_annotation(def, PARTIAL_APP_ANNOTATION, opt->strtab);
 
+  if(is_location)
+    ast_add_internal_annotation(def, LOCATION_ANNOTATION, opt->strtab);
+
   ast_setflag(def, AST_FLAG_OBJECT_LITERAL);
 
-  // We will have a create method in the type.
+  // A bare lambda, `__loc` and a partial application have no `create`. Their
+  // constructor gets a generated name, which can't clash with a name in the
+  // file.
+  const char* create_name = not_user_written ?
+    module_hygienic_id_in(written_module, opt) : "create";
+
+  // We will have a constructor in the type.
   BUILD(create, members,
     NODE(TK_NEW, AST_SCOPE
       NONE
-      ID("create")
+      ID(create_name)
       NONE
       NODE(TK_PARAMS)
       NONE
@@ -3047,12 +3057,12 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   ast_free_unattached(t_args);
 
-  // We will replace object..end with $0.create(...)
+  // We will replace object..end with a call to the constructor.
   BUILD(call, ast,
     NODE(TK_CALL,
       NODE(TK_DOT,
         TREE(type_ref)
-        ID("create"))
+        ID(create_name))
       NODE(TK_POSITIONALARGS)
       NONE
       NONE));
@@ -3175,8 +3185,8 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
       {
         // The scope pass would put a create constructor that has a guard in a
         // group with the generated one.
-        if(ast_name(ast_childidx(member, 1)) ==
-          stringtab(opt->strtab, "create"))
+        if(!not_user_written && (ast_name(ast_childidx(member, 1)) ==
+          stringtab(opt->strtab, "create")))
         {
           ast_error(opt->check.errors, member, "can't reuse name 'create'");
           ast_error_continue(opt->check.errors, ast,
@@ -3221,7 +3231,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
     ast_exclude_mutations(create, exclusions);
   }
 
-  // Add the create function at the end.
+  // Add the constructor at the end.
   ast_append(class_members, create);
 
   // Add new type to the written file and bring it up to date with passes.
@@ -3240,7 +3250,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   bool defer;
   bool may_synthesize_comparable;
 
-  may_synthesize_comparable = !no_comparable &&
+  may_synthesize_comparable = !not_user_written &&
     literal_becomes_primitive(has_fields, is_actor, ast_id(cap));
 
   // A literal written in this one's methods can't look up a bare eq or ne
