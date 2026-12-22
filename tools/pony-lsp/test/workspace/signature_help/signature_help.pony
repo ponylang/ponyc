@@ -259,3 +259,40 @@ class _OperatorArgUser
     _take(n as U32, m)
     _take(v = m, m)
     _take(n isnt None, m)
+
+class _PartialMethods
+  """
+  Exercises signature help on a partial constructor and a partial method.
+
+  To test: place the cursor on each number in `apply` and trigger signature help.
+
+  Expected: `create` and `maybe`, both with ` ?` at the end.
+  """
+  new create(a: U32) ? =>
+    if a == 0 then error end
+
+  fun maybe(a: U32): String iso^ ? =>
+    if a == 0 then error else recover String end end
+
+  fun apply() ? =>
+    _PartialMethods(1)?.maybe(2)?
+
+class _LambdaCaller[A]
+  """
+  Exercises signature help on calls to a lambda and to a bare function.
+
+  To test: place the cursor on `_a` in the last line of `apply`, or on `1` in
+  `call_bare`, and trigger signature help.
+
+  Expected: `this->A!` as the type of the lambda's parameter, and `@bare`.
+  """
+  let _a: A
+
+  new create(a: A) => _a = consume a
+
+  fun apply(f: {(this->A!): U32} box): U32 =>
+    f(_a)
+
+  fun @bare(a: U32) => None
+
+  fun call_bare() => bare(1)

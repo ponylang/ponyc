@@ -29,6 +29,7 @@ primitive \nodoc\ _HoverIntegrationTests is TestList
     test(_HoverIntegrationInheritedLiteralTest.create(server))
     test(_HoverIntegrationSynthesizedEqTest.create(server))
     test(_HoverIntegrationActorLiteralCaptureTest.create(server))
+    test(_HoverIntegrationTypeFormsTest.create(server))
 
 class \nodoc\ iso _HoverIntegrationLiteralsTest is UnitTest
   let _server: _LspTestServer
@@ -808,3 +809,42 @@ class \nodoc\ iso _HoverIntegrationActorLiteralCaptureTest is UnitTest
       _server,
       "hover/_actor_literal_capture.pony",
       [_HoverChecker(4, 19, ["k: U32 val"], ["$"])])
+
+class \nodoc\ iso _HoverIntegrationTypeFormsTest is UnitTest
+  """
+  Hover shows both sides of a viewpoint type, capability sets, `^`, `!`, and the
+  `?` of a partial method.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "hover/integration/type_forms"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "hover/_type_forms.pony",
+      [ _HoverChecker(2, 6, ["class _TypeForms[A]\n"])
+        _HoverChecker(10, 6, ["fun box get(): this->A\n"])
+        _HoverChecker(12, 6, ["fun box with_box(x: box->A)"])
+        _HoverChecker(14, 6, ["fun box param[B: Any #read](x: B->A)"])
+        _HoverChecker(16, 6, ["fun box right[B: Any #read](x: this->B->A)"])
+        _HoverChecker(
+          18,
+          6,
+          [ "fun box sets[B: Any #send, C: Any #share, D: Any #alias, " +
+              "E: Any #any]()" ])
+        _HoverChecker(20, 6, ["fun box ephemeral(a: A): (A^ | String iso^)\n"])
+        _HoverChecker(22, 6, ["fun box ephemeral_alias(x: _Text): _Text^\n"])
+        _HoverChecker(24, 6, ["fun box alias(x: A!, y: String iso!)"])
+        _HoverChecker(26, 6, ["fun box partial(): this->A ?\n"])
+        _HoverChecker(28, 6, ["new ref partial_create() ?\n"])
+        _HoverChecker(31, 8, ["let text: String iso\n"])
+        _HoverChecker(32, 8, ["let same: A!\n"])
+        _HoverChecker(34, 6, ["fun box lambda(f: {(this->A!): A^} box)"])
+        _HoverChecker(36, 7, ["fun @bare()"])
+        // `V^->T` in `_Viewer`, with `A->B` as `V` and `C` as `T`.
+        _HoverChecker(43, 16, ["fun box view(x: ((A->B^)->C | None val))"])])

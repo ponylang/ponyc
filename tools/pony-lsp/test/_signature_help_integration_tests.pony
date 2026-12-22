@@ -29,6 +29,8 @@ primitive \nodoc\ _SignatureHelpIntegrationTests is TestList
     test(_SigHelpMultilineArg1Test.create(server))
     test(_SigHelpMultilineArg2Test.create(server))
     test(_SigHelpBeMethodTest.create(server))
+    test(_SigHelpPartialMethodTest.create(server))
+    test(_SigHelpLambdaAndBareTest.create(server))
     test(_SigHelpNestedTest.create(server))
     test(_SigHelpGenericTest.create(server))
     test(_SigHelpNamedArgTest.create(server))
@@ -453,6 +455,71 @@ class \nodoc\ iso _SigHelpBeMethodTest is UnitTest
           0
           where expected_full_label' =
             "be tag greet(name: String val, count: U32 val)")])
+
+class \nodoc\ iso _SigHelpPartialMethodTest is UnitTest
+  """
+  Cursor on each argument in `_PartialMethods(1)?.maybe(2)?` (line 277).
+  The labels of a partial constructor and a partial method end with a `?`.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "signature_help/integration/partial_method"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "signature_help/signature_help.pony",
+      [ _SigHelpChecker(
+          277,
+          20,
+          "create",
+          0
+          where expected_full_label' = "new ref create(a: U32 val) ?")
+        _SigHelpChecker(
+          277,
+          30,
+          "maybe",
+          0
+          where expected_full_label' =
+            "fun box maybe(a: U32 val): String iso^ ?")])
+
+class \nodoc\ iso _SigHelpLambdaAndBareTest is UnitTest
+  """
+  Cursor on `_a` in `f(_a)` (line 293), where `f` is a lambda. The compiler puts
+  a type parameter in place of `this` in the type of its parameter.
+  Then the cursor is on `1` in `bare(1)` (line 297), a call to a bare function.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "signature_help/integration/lambda_and_bare"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "signature_help/signature_help.pony",
+      [ _SigHelpChecker(
+          293,
+          6,
+          "apply",
+          0
+          where expected_full_label' =
+            "fun box apply(p1: this->A!): U32 val")
+        _SigHelpChecker(
+          297,
+          26,
+          "bare",
+          0
+          where expected_full_label' = "fun @bare(a: U32 val): None val")])
 
 class \nodoc\ iso _SigHelpAfterOpenParenMultilineTest is UnitTest
   """
