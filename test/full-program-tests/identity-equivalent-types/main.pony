@@ -3,15 +3,24 @@ use @pony_exitcode[None](code: I32)
 // A value of an intersection of interfaces can be the same object as a value of
 // a concrete type that provides each member. G[(String val | None)] and
 // G[(None | String val)] are the same type, so their values can be the same
-// object too. So are G[String iso!] and G[String tag]. Capabilities don't
-// change identity either: C box and Any ref can be the same object, and U32 box
-// and Any val can be the same value.
+// object too. So are G[String iso!] and G[String tag]. G[Two] and G[Three] nest
+// too deeply for the type checker to compare, but it can compare each of them
+// with G[One], so a G[Two] can become a G[Three] through that. An
+// E[(C iso | None)] is an Eph[(None | C iso^)] in the same way, through
+// E[(None | C iso)]. Capabilities don't change identity either: C box and Any
+// ref can be the same object, and U32 box and Any val can be the same value.
 
 trait TC
 class C is TC
 class G[A]
 struct S[A]
   new create() => None
+
+class val Leaf
+class val Box[A]
+type One is (Leaf | Box[One])
+type Two is (Leaf | Box[(Leaf | Box[Two])])
+type Three is (Leaf | Box[(Leaf | Box[(Leaf | Box[Three])])])
 
 interface I1
   fun foo(): U32
@@ -22,10 +31,14 @@ interface I2
 trait Tr
 class D is Tr
 
+trait Eph[A]
+class E[A] is Eph[A]
+
 type CA is (TC & Any ref)
 
 class H[A]
   fun make(): G[A!] ref => G[A!]
+  fun make_struct(): S[A!] => S[A!]
 
 class K
   let c: C = C
@@ -126,5 +139,41 @@ actor Main
 
     let other: G[(None | String val)] ref = G[(None | String val)]
     if g is other then return 28 end
+
+    let made_struct = H[String iso].make_struct()
+    let struct_as_tag: S[String tag] = made_struct
+    if not (made_struct is struct_as_tag) then return 32 end
+
+    let one: G[One] = G[One]
+    let deep: Any ref = G[Two]
+    if deep is one then return 38 end
+    match (deep, deep)
+    | (let two: G[Two] ref, let three: G[Three] ref) =>
+      if not (two is three) then return 33 end
+    else
+      return 34
+    end
+
+    let two': G[Two] ref = G[Two]
+    let two_as_any: Any ref = two'
+    match two_as_any
+    | let three_or_c: (G[Three] ref | C ref) =>
+      if not (two' is three_or_c) then return 35 end
+      if not (three_or_c is two') then return 36 end
+    else
+      return 37
+    end
+
+    let connect: Any ref = E[(None | C iso)]
+    let e: Any ref = E[(C iso | None)]
+    let with_eph: Any ref = E[(None | C iso^)]
+    if (connect is e) or (with_eph is e) then return 39 end
+    match (e, e)
+    | (let known: E[(C iso | None)] ref, let eph: Eph[(None | C iso^)] ref) =>
+      if not (known is eph) then return 40 end
+      if not (eph is known) then return 41 end
+    else
+      return 42
+    end
 
     0

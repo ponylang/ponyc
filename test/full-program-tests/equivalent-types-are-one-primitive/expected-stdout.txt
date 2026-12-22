@@ -1,0 +1,9 @@
+true
+true
+true
+true
+true
+true
+true
+false
+called both bare lambdas

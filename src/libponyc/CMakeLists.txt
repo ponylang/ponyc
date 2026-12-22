@@ -89,6 +89,7 @@ add_library(libponyc STATIC
     reach/paint.c
     reach/reach.c
     reach/reach_subtype.c
+    reach/type_identity.c
     type/alias.c
     type/assemble.c
     type/cap.c

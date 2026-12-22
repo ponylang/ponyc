@@ -9,26 +9,70 @@
 #include "ponyassert.h"
 #include <string.h>
 
-static void types_append(printbuf_t* buf, ast_t* elements);
+static void alias_append(printbuf_t* buf, ast_t* type);
+static void type_append(printbuf_t* buf, ast_t* type, bool first,
+  bool written);
+static void types_append(printbuf_t* buf, ast_t* elements, bool written);
 
-// Recursive aliases unfold to bodies that contain the same alias again.
-// type_append walks structural type AST, so without protection it loops
-// when it crosses a recursive alias. Track aliases currently being
-// expanded; if we'd re-enter one, emit a placeholder and stop. The cap
-// is a soft limit — exceeding it falls back to placeholder emission
-// rather than crashing, even though real programs are nowhere near it.
-#define MAX_ALIAS_DEPTH 64
-static __pony_thread_local ast_t* unfold_stack[MAX_ALIAS_DEPTH];
+// How many aliases a name unfolds for each outermost alias, which counts as one
+// of them. The rest are in the name as references.
+#define GENNAME_MAX_UNFOLDS 1024
+
+// The references (alias_append) to the aliases that are being unfolded, and how
+// many aliases have been unfolded since the outermost one.
+static __pony_thread_local printbuf_t* unfold_stack[GENNAME_MAX_ALIAS_DEPTH];
 static __pony_thread_local size_t unfold_depth;
+static __pony_thread_local size_t unfold_count;
 
-static bool unfold_seen(ast_t* def)
+// Unfolds an alias, or returns NULL if the name has to have a reference to it.
+// That's so if the alias is already being unfolded with the same type
+// arguments, because a recursive alias unfolds to a type that has the alias in
+// it again. It's also so if the name has too many aliases in it: each level of
+// `type D[X] is (X | Array[X])` doubles the length of the name. Pass the result
+// to end_unfold.
+static ast_t* begin_unfold(ast_t* alias)
 {
+  if(unfold_depth == 0)
+    unfold_count = 0;
+
+  if((unfold_depth >= GENNAME_MAX_ALIAS_DEPTH) ||
+    (unfold_count >= GENNAME_MAX_UNFOLDS))
+    return NULL;
+
+  printbuf_t* reference = printbuf_new();
+  alias_append(reference, alias);
+
   for(size_t i = 0; i < unfold_depth; i++)
   {
-    if(unfold_stack[i] == def)
-      return true;
+    if(strcmp(unfold_stack[i]->m, reference->m) == 0)
+    {
+      printbuf_free(reference);
+      return NULL;
+    }
   }
-  return false;
+
+  ast_t* unfolded = typealias_unfold(alias);
+
+  // typealias_unfold returns NULL only when reify fails (which is caught at
+  // typecheck) or when the defensive depth cap triggers (which means a
+  // legality-pass bug let an alias-only cycle through).
+  pony_assert(unfolded != NULL);
+
+  if(unfolded == NULL)
+  {
+    printbuf_free(reference);
+    return NULL;
+  }
+
+  unfold_stack[unfold_depth++] = reference;
+  unfold_count++;
+  return unfolded;
+}
+
+static void end_unfold(ast_t* unfolded)
+{
+  ast_free_unattached(unfolded);
+  printbuf_free(unfold_stack[--unfold_depth]);
 }
 
 // Appends the package of a type and a '$', or nothing for a type of the program
@@ -70,31 +114,147 @@ static void package_append(printbuf_t* buf, ast_t* module, const char* name)
   }
 }
 
-static void type_append(printbuf_t* buf, ast_t* type, bool first)
+// With `written`, the name has the ^ of X^ too.
+static void cap_append(printbuf_t* buf, token_id cap, token_id eph,
+  bool written)
+{
+  // Types with one name share a descriptor and a trace function. X iso! is an
+  // X tag and X trn! is an X box, so neither is the same type as X iso or
+  // X trn, and each needs its own name.
+  const char* suffix = "";
+
+  if(cap_is_aliased_iso_or_trn(cap, eph))
+    suffix = "alias";
+  else if(written && (eph == TK_EPHEMERAL))
+    suffix = "eph";
+
+  printbuf(buf, "_%s%s", cap_print(cap), suffix);
+}
+
+// Appends a reference to a type alias, with everything that its type depends
+// on. That includes each ^ in its type arguments: with
+// `type A[X] is Array[X!]`, A[String iso^] is Array[String iso] and
+// A[String iso] is Array[String iso!]. An alias can't have the name of another
+// type in its package, so this isn't the name of any other type.
+static void alias_append(printbuf_t* buf, ast_t* type)
+{
+  // [pkg$]Alias[_Arg1_Arg2][_cap][_alias|_eph]
+  AST_GET_CHILDREN(type, name, typeargs, cap, eph);
+
+  ast_t* def = (ast_t*)ast_data(type);
+  package_append(buf, ast_nearest(def, TK_MODULE), ast_name(name));
+  printbuf(buf, "%s", ast_name(name));
+  types_append(buf, typeargs, true);
+
+  if(ast_id(cap) != TK_NONE)
+    printbuf(buf, "_%s", cap_print(ast_id(cap)));
+
+  if(ast_id(eph) == TK_ALIASED)
+    printbuf(buf, "_alias");
+  else if(ast_id(eph) == TK_EPHEMERAL)
+    printbuf(buf, "_eph");
+}
+
+typedef struct member_name_t
+{
+  printbuf_t* name;
+  struct member_name_t* next;
+} member_name_t;
+
+// Adds the names of the members of `type` to the end of a list, without
+// repeats. `type` is a union or an intersection, as `id` says, or a member of
+// one. An alias of another union in a union adds that union's members, so that
+// the name is the same as without the alias.
+static void add_member_names(member_name_t** list, size_t* count, ast_t* type,
+  token_id id)
+{
+  if(ast_id(type) == id)
+  {
+    for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      add_member_names(list, count, c, id);
+
+    return;
+  }
+
+  printbuf_t* name = printbuf_new();
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = begin_unfold(type);
+
+    if(unfolded != NULL)
+    {
+      add_member_names(list, count, unfolded, id);
+      end_unfold(unfolded);
+      printbuf_free(name);
+      return;
+    }
+
+    alias_append(name, type);
+  } else {
+    type_append(name, type, false, false);
+  }
+
+  while(*list != NULL)
+  {
+    if(strcmp((*list)->name->m, name->m) == 0)
+    {
+      printbuf_free(name);
+      return;
+    }
+
+    list = &(*list)->next;
+  }
+
+  member_name_t* member = POOL_ALLOC(member_name_t);
+  member->name = name;
+  member->next = NULL;
+  *list = member;
+  (*count)++;
+}
+
+static void members_append(printbuf_t* buf, ast_t* type, bool written)
+{
+  // u3_Arg1_Arg2_Arg3 or i3_Arg1_Arg2_Arg3
+  const char* prefix = (ast_id(type) == TK_UNIONTYPE) ? "u" : "i";
+
+  if(written)
+  {
+    printbuf(buf, "%s%d", prefix, ast_childcount(type));
+    types_append(buf, type, true);
+    return;
+  }
+
+  member_name_t* list = NULL;
+  size_t count = 0;
+  add_member_names(&list, &count, type, ast_id(type));
+  printbuf(buf, "%s%d", prefix, (int)count);
+
+  while(list != NULL)
+  {
+    member_name_t* next = list->next;
+    printbuf(buf, "_%s", list->name->m);
+    printbuf_free(list->name);
+    POOL_FREE(member_name_t, list);
+    list = next;
+  }
+}
+
+// With `written`, each alias is a reference, and the name has each ^.
+static void type_append(printbuf_t* buf, ast_t* type, bool first, bool written)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
-    {
-      // u3_Arg1_Arg2_Arg3
-      printbuf(buf, "u%d", ast_childcount(type));
-      types_append(buf, type);
-      return;
-    }
-
     case TK_ISECTTYPE:
-    {
-      // i3_Arg1_Arg2_Arg3
-      printbuf(buf, "i%d", ast_childcount(type));
-      types_append(buf, type);
+      members_append(buf, type, written);
       return;
-    }
 
     case TK_TUPLETYPE:
     {
       // t3_Arg1_Arg2_Arg3
       printbuf(buf, "t%d", ast_childcount(type));
-      types_append(buf, type);
+      types_append(buf, type, written);
       return;
     }
 
@@ -106,65 +266,26 @@ static void type_append(printbuf_t* buf, ast_t* type, bool first)
       ast_t* def = (ast_t*)ast_data(type);
       package_append(buf, ast_nearest(def, TK_MODULE), ast_name(name));
       printbuf(buf, "%s", ast_name(name));
-      types_append(buf, typeargs);
+      types_append(buf, typeargs, written);
 
       if(!first)
-      {
-        // Types with one name share a descriptor and a trace function. X iso!
-        // is an X tag and X trn! is an X box, so neither is the same type as
-        // X iso or X trn, and each needs its own name.
-        token_id cap = type_cap(type);
-        bool aliased = (type_eph(type) == TK_ALIASED) &&
-          ((cap == TK_ISO) || (cap == TK_TRN));
-        printbuf(buf, "_%s%s", cap_print(cap), aliased ? "alias" : "");
-      }
+        cap_append(buf, type_cap(type), type_eph(type), written);
 
       return;
     }
 
     case TK_TYPEALIASREF:
     {
-      ast_t* def = (ast_t*)ast_data(type);
+      ast_t* unfolded = written ? NULL : begin_unfold(type);
 
-      if(unfold_seen(def) || unfold_depth >= MAX_ALIAS_DEPTH)
-      {
-        // Either we're re-entering a recursive alias (the def is on
-        // the stack) or the chain is deeper than the soft cap. Either
-        // way, emit the alias name as a terminator. For recursive
-        // aliases, every encounter of the same alias produces the
-        // same suffix, so two structurally identical types still
-        // hash the same. For very deep non-recursive chains, the
-        // truncation could in principle conflate two distinct types,
-        // but the cap is far above any realistic nesting depth.
-        AST_GET_CHILDREN(type, id);
-        printbuf(buf, "%s", ast_name(id));
-        return;
-      }
-
-      unfold_stack[unfold_depth++] = def;
-
-      ast_t* unfolded = typealias_unfold(type);
       if(unfolded == NULL)
       {
-        // typealias_unfold returns NULL only when reify fails (which
-        // is caught at typecheck) or when the defensive depth cap
-        // triggers (which means a legality-pass bug let an
-        // alias-only cycle through). At codegen, neither should
-        // happen. Fall back to emitting the alias name as a
-        // terminator so the mangled name is well-formed even if a
-        // future bug regresses; the asserted invariant is loud
-        // enough in debug builds to catch it.
-        pony_assert(false);
-        AST_GET_CHILDREN(type, id);
-        printbuf(buf, "%s", ast_name(id));
-        unfold_depth--;
+        alias_append(buf, type);
         return;
       }
 
-      type_append(buf, unfolded, first);
-      ast_free_unattached(unfolded);
-
-      unfold_depth--;
+      type_append(buf, unfolded, first, false);
+      end_unfold(unfolded);
       return;
     }
 
@@ -174,7 +295,7 @@ static void type_append(printbuf_t* buf, ast_t* type, bool first)
   pony_assert(0);
 }
 
-static void types_append(printbuf_t* buf, ast_t* elements)
+static void types_append(printbuf_t* buf, ast_t* elements, bool written)
 {
   // _Arg1_Arg2
   if(elements == NULL)
@@ -185,7 +306,7 @@ static void types_append(printbuf_t* buf, ast_t* elements)
   while(elem != NULL)
   {
     printbuf(buf, "_");
-    type_append(buf, elem, false);
+    type_append(buf, elem, false, written);
     elem = ast_sibling(elem);
   }
 }
@@ -212,7 +333,7 @@ const char* genname_type(ast_t* ast, strtable_t* strtab)
 {
   // [module$]Type[_Arg1_Arg2]
   printbuf_t* buf = printbuf_new();
-  type_append(buf, ast, true);
+  type_append(buf, ast, true, false);
   return stringtab_buf(buf, strtab);
 }
 
@@ -220,7 +341,14 @@ const char* genname_type_and_cap(ast_t* ast, strtable_t* strtab)
 {
   // [module$]Type[_Arg1_Arg2]_cap
   printbuf_t* buf = printbuf_new();
-  type_append(buf, ast, false);
+  type_append(buf, ast, false, false);
+  return stringtab_buf(buf, strtab);
+}
+
+const char* genname_written_type(ast_t* ast, strtable_t* strtab)
+{
+  printbuf_t* buf = printbuf_new();
+  type_append(buf, ast, false, true);
   return stringtab_buf(buf, strtab);
 }
 
@@ -308,7 +436,7 @@ const char* genname_fun(token_id cap, const char* name, ast_t* typeargs, strtabl
   if((typeargs != NULL) && (ast_childcount(typeargs) > 0))
     printbuf(buf, "_");
 
-  types_append(buf, typeargs);
+  types_append(buf, typeargs, false);
   return stringtab_buf(buf, strtab);
 }
 

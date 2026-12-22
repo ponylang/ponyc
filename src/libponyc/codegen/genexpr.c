@@ -414,6 +414,24 @@ bool can_assign_cast(reach_type_t* from, reach_type_t* to)
   return true;
 }
 
+// Whether a boxed tuple with sub's descriptor can be a value of t. A match can
+// accept a tuple of any reach type that is the same type as a subtype of t.
+static bool may_be_boxed_tuple_of(compile_t* c, reach_type_t* sub,
+  reach_type_t* t)
+{
+  reach_type_t* s = sub;
+
+  do
+  {
+    if(is_subtype_ignore_cap(s->ast, t->ast, NULL, c->opt))
+      return true;
+
+    s = s->next_same;
+  } while(s != sub);
+
+  return false;
+}
+
 LLVMValueRef gen_unbox_tuple(compile_t* c, reach_type_t* t,
   LLVMValueRef r_value)
 {
@@ -426,8 +444,7 @@ LLVMValueRef gen_unbox_tuple(compile_t* c, reach_type_t* t,
 
   while((sub = reach_types_next(&c->reach->types, &i)) != NULL)
   {
-    if((sub->underlying == TK_TUPLETYPE) &&
-      is_subtype_ignore_cap(sub->ast, t->ast, NULL, c->opt))
+    if((sub->underlying == TK_TUPLETYPE) && may_be_boxed_tuple_of(c, sub, t))
       tuple_switch_case(c, &s, sub);
   }
 

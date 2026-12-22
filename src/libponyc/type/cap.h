@@ -181,6 +181,12 @@ void type_normalize_caps(ast_t* type);
  */
 ast_t* type_cap_pos(ast_t* type);
 
+/** Whether a capability is iso! or trn!. The type checker treats those as tag
+ * and box, but `match` and tracing don't. Until #7012 is fixed, code generation
+ * has to keep a type with one of them apart from the same type with tag or box.
+ */
+bool cap_is_aliased_iso_or_trn(token_id cap, token_id eph);
+
 /**
  * Pass each recorded change of a type, together with its starting ephemerality
  * when it has changes, by kind, capability and operands to `append`. Source

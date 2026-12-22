@@ -58,11 +58,13 @@ static bool holder_may_hold_traced_box(compile_t* c, ast_t* type);
 static LLVMValueRef call_trace_box(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef box, LLVMValueRef key);
 
-// Whether the program takes the #8005 fallback: reach->any_typeargs_differ is
-// set when some generic type has type arguments that differ only in
-// ephemerality, such as G[String iso] and G[String iso^]. Such a program keeps
-// tuple trace functions, and its holders test values against each member
-// (trace_by_members) and trace intersections by parts.
+// Whether the program takes the fallback: reach->any_typeargs_differ is set
+// when two types are one type at run time and the type checker doesn't treat
+// them as equivalent. They differ in a ^, such as G[String iso] and
+// G[String iso^] (#8005), or they nest too deeply for the type checker to
+// compare. Such a program keeps tuple trace functions, and its holders test
+// values against each member (trace_by_members) and trace intersections by
+// parts.
 static bool takes_fallback(compile_t* c)
 {
   return c->reach->any_typeargs_differ;
@@ -264,8 +266,8 @@ static trace_t trace_type_union(ast_t* type, compile_t* c)
 // The trace for an intersection from its parts' traces: a val part makes it
 // val, then a ref or box part makes it mutable, then a tag part makes it tag.
 // This is how the trace for an intersection was chosen before trace_isect_cap,
-// kept for programs where holders keep testing each member (#8005; see
-// holder_trace_body).
+// kept for programs where holders keep testing each member (see
+// takes_fallback).
 static trace_t isect_trace_by_parts(ast_t* type, compile_t* c)
 {
   trace_t trace = TRACE_DYNAMIC;
@@ -490,7 +492,6 @@ static ast_t* unfold_alias(ast_t* type, ast_t** unfolded);
 // could win over a mutable one from another. An opaque trace never sets it,
 // so a tag NullablePointer's target is traced opaquely, though a non-tag
 // NullablePointer element of another member still traces it.
-// TODO(#8005): remove no_weaker with the trace_by_members fallback.
 static void trace_nullable_pointer_target(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef object, ast_t* type, bool no_weaker)
 {
@@ -1703,7 +1704,7 @@ static void trace_inline_tuple_members(compile_t* c, LLVMValueRef ctx,
 static bool same_nominal(compile_t* c, reach_type_t* t, ast_t* type)
 {
   return (ast_id(t->ast) == TK_NOMINAL) &&
-    reach_same_nominal(t->ast, type, c->opt);
+    reach_same_nominal(c->reach, t->ast, type, c->opt);
 }
 
 // The next reach type, from the position i, that is the same nominal type
@@ -2528,7 +2529,7 @@ static size_t holder_type_hash(ast_t* type, bool unordered)
 }
 
 // Whether holder keys compare union and intersection members in any order.
-// A program that takes the #8005 fallback traces members in order, so its
+// A program that takes the fallback traces members in order, so its
 // keys keep the order.
 static bool keys_unordered(compile_t* c)
 {
@@ -2600,7 +2601,7 @@ void gentrace_prototype(compile_t* c, reach_type_t* t)
     c_t->embed_flags |= PONY_TUPLE_HAS_TRACED_ELEMENT;
 
     // A boxed tuple's elements are traced by the holder's trace function or a
-    // walk, never through its descriptor. Programs that take the #8005
+    // walk, never through its descriptor. Programs that take the
     // fallback still trace boxes through their descriptors.
     if(!takes_fallback(c))
       return;
@@ -2883,13 +2884,7 @@ static void object_type_destroy(object_type_t* n)
 static bool object_leaf_live(compile_t* c, object_type_t* n, reach_type_t* k)
 {
   if(n->abstract)
-  {
-    if(n->t == NULL)
-      return false;
-
-    size_t index = HASHMAP_UNKNOWN;
-    return reach_type_cache_get(&n->t->subtypes, k, &index) != NULL;
-  }
+    return (n->t != NULL) && reach_has_subtype(n->t, k);
 
   if(n->t == k)
     return true;
@@ -3978,7 +3973,7 @@ static void box_struct_element(box_gen_t* g, LLVMValueRef fields,
       group[k] = 0;
 
       if(!done_member[k] && ((targets[k] == target) ||
-        reach_same_nominal(targets[k]->ast, target->ast, c->opt)))
+        reach_same_nominal(c->reach, targets[k]->ast, target->ast, c->opt)))
       {
         group[k] = masks[k];
         done_member[k] = true;
@@ -4705,13 +4700,13 @@ static void holder_trace_body(compile_t* c, holder_trace_t* h)
     LLVMPositionBuilderAtEnd(c->builder, heap);
   }
 
-  // When two nominal types share a reach type but their type arguments aren't
-  // equivalent, such as G[String iso] and G[String iso^] (#8005), a match can
-  // take a readable reference out of a value that a tag member holds, and
-  // reach can leave a type out of the run-time types of a holder that can hold
-  // it. trace_caps_mode and the switch on the type id don't cover either. Until
-  // #8005 is fixed, every holder in such a program tests the value against
-  // each member, and intersections are traced by isect_trace_by_parts.
+  // When two nominal types are one type at run time but their type arguments
+  // aren't equivalent, a match can take a readable reference out of a value
+  // that a tag member holds, and reach can leave a type out of the run-time
+  // types of a holder that can hold it. trace_caps_mode and the switch on the
+  // type id don't cover either. So every holder in such a program tests the
+  // value against each member, and intersections are traced by
+  // isect_trace_by_parts.
   if(takes_fallback(c))
   {
     trace_by_members(c, ctx, object, h->type, done);

@@ -5,7 +5,7 @@ use @objectmap_has_object[Bool](map: Pointer[None], address: USize)
 use @objectmap_is_immutable[Bool](map: Pointer[None], address: USize)
 
 // The program uses G with type arguments that differ only in ephemerality,
-// so it takes the #8005 fallback: a boxed tuple's descriptor has a trace
+// so it takes the fallback: a boxed tuple's descriptor has a trace
 // function. Main sends a Hold iso whose field holds a (C ref, U8) as a
 // ((Foo tag, U8) | Any box | Bar tag). Only the Any box member holds that
 // tuple, and the field's trace traces the box through its descriptor as

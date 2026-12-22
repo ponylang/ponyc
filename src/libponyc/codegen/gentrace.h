@@ -33,7 +33,7 @@ void gentrace_known(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
 /** Whether each pair of the two methods' parameter types is the same holder
  * type, which makes their parameters trace the same way. Types that differ
  * only in how they were written, such as with and without a package name,
- * count as the same. Outside the #8005 fallback (gentrace.c, takes_fallback),
+ * count as the same. Outside the fallback (gentrace.c, takes_fallback),
  * so do types whose union or intersection members are in another order, if
  * trace_type gives both the same result.
  */

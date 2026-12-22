@@ -654,9 +654,21 @@ LLVMValueRef gendesc_isentity(compile_t* c, LLVMValueRef desc, ast_t* type)
   if(t == NULL)
     return GEN_NOVALUE;
 
-  compile_type_t* c_t = (compile_type_t*)t->c_type;
-  return LLVMBuildICmp(c->builder, LLVMIntEQ, desc,
-    codegen_resolve_global(c, c_t->desc), "");
+  // The object can have the descriptor of any reach type that is this type.
+  LLVMValueRef result = NULL;
+  reach_type_t* s = t;
+
+  do
+  {
+    compile_type_t* c_t = (compile_type_t*)s->c_type;
+    LLVMValueRef test = LLVMBuildICmp(c->builder, LLVMIntEQ, desc,
+      codegen_resolve_global(c, c_t->desc), "");
+    result = (result == NULL) ? test :
+      LLVMBuildOr(c->builder, result, test, "");
+    s = s->next_same;
+  } while(s != t);
+
+  return result;
 }
 
 LLVMValueRef gendesc_tuple_field_is_bare(compile_t* c, LLVMValueRef desc,

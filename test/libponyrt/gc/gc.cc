@@ -1999,8 +1999,9 @@ TEST_F(GcUntracedBox, UnflaggedBoxDoesNotAssert)
   }
 }
 
-// In a program that takes the #8005 fallback, a box's descriptor has a trace
-// function, which traces the elements, so any visit is allowed.
+// In a program that takes the fallback (codegen/gentrace.c, takes_fallback), a
+// box's descriptor has a trace function, which traces the elements, so any
+// visit is allowed.
 TEST_F(GcUntracedBox, FlaggedBoxWithTraceFunctionDoesNotAssert)
 {
   box_type.embed_flags = PONY_TUPLE_HAS_TRACED_ELEMENT;
