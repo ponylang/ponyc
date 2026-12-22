@@ -4125,7 +4125,8 @@ TEST_F(CodegenTest, DynamicLinkerPathUsesNixOnlyForItsTarget)
 }
 
 // find_gcc_lib_dir takes the newest GCC built for the target's architecture,
-// OS, C library and ABI. It skips a GCC built for another OS or for no OS,
+// OS, C library and ABI, but one in the sysroot comes before a newer one
+// outside it. It skips a GCC built for another OS or for no OS,
 // even a newer one. It takes a GCC for another C library or ABI only when no
 // GCC or Nix toolchain matches.
 TEST_F(CodegenTest, FindGccLibDirPrefersGccForTarget)
@@ -4207,6 +4208,30 @@ TEST_F(CodegenTest, FindGccLibDirPrefersGccForTarget)
   found = find_gcc_lib_dir(rootfs64.c_str(), "x86_64-", &opt);
   ASSERT_NE(found, nullptr);
   EXPECT_EQ(std::string(found), rootfs64_gcc);
+
+  // The GCC in the root filesystem comes before a newer one outside it, such as
+  // the host's.
+  for(const char* dir : {"/usr/lib/gcc", "/usr/lib64/gcc",
+    "/usr/local/lib/gcc"})
+  {
+    std::string own_root = root + "/own" + std::to_string(strlen(dir));
+    std::string own_gcc = own_root + "/rootfs" + dir + "/x86_64-linux-gnu/1";
+    ASSERT_TRUE(put_libgcc(own_gcc));
+    ASSERT_TRUE(put_libgcc(own_root + "/lib/gcc/x86_64-linux-gnu/10010"));
+    found = find_gcc_lib_dir((own_root + "/rootfs").c_str(), "x86_64-", &opt);
+    ASSERT_NE(found, nullptr) << dir;
+    EXPECT_EQ(std::string(found), own_gcc);
+  }
+
+  // But one for another C library in the root filesystem doesn't.
+  std::string mixed_root = root + "/mixed";
+  ASSERT_TRUE(put_libgcc(mixed_root +
+    "/rootfs/usr/lib/gcc/x86_64-alpine-linux-musl/10011"));
+  ASSERT_TRUE(put_libgcc(mixed_root + "/lib/gcc/x86_64-linux-gnu/10010"));
+  found = find_gcc_lib_dir((mixed_root + "/rootfs").c_str(), "x86_64-", &opt);
+  ASSERT_NE(found, nullptr);
+  EXPECT_EQ(std::string(found),
+    mixed_root + "/rootfs/../lib/gcc/x86_64-linux-gnu/10010");
 
   // Each case takes the GCC for the target's C library, ARM float ABI or x32
   // ABI, even when the other GCC is newer.
@@ -4330,6 +4355,63 @@ TEST_F(CodegenTest, FindGccLibDirMatchesAnyX86VariantFor32BitX86)
     ASSERT_NE(found, nullptr) << prefix;
     EXPECT_EQ(std::string(found), gcc + dirs[2]) << prefix;
   }
+}
+
+// In a native build, the Nix environment describes the build machine. It isn't
+// used when --sysroot names another root filesystem. A cross build with a
+// --sysroot still uses a Nix toolchain that builds for the target.
+TEST_F(CodegenTest, NixEnvironmentIsUnusedInNativeBuildWithSysroot)
+{
+  NixVariables variables;
+
+  char tmpl[] = "/tmp/ponyc_nix_sysroot_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  struct Cleanup
+  {
+    pass_opt_t* opt;
+    std::string dir;
+    ~Cleanup()
+    {
+      opt->sysroot = NULL;
+      remove_tree(dir);
+    }
+  } cleanup{&opt, root};
+
+  std::string wrapper = root + "/wrapper";
+  mkdir_p(wrapper + "/nix-support");
+  ASSERT_EQ(setenv("NIX_CC", wrapper.c_str(), 1), 0);
+  ASSERT_EQ(setenv("NIX_LDFLAGS", ("-L" + root).c_str(), 1), 0);
+
+  char* host = LLVMGetDefaultTargetTriple();
+  set_triple(&opt, host);
+  LLVMDisposeMessage(host);
+  opt.user_triple = false;
+
+  nixenv_t nix;
+  EXPECT_TRUE(links_build_machine_libs(&opt));
+  EXPECT_TRUE(nixenv_probe_target(&opt, &nix));
+  EXPECT_EQ(nix.lib_dir_count, 1u);
+
+  opt.sysroot = const_cast<char*>("");
+  EXPECT_TRUE(links_build_machine_libs(&opt));
+
+  // On macOS, --sysroot names an SDK.
+  opt.sysroot = const_cast<char*>(root.c_str());
+  bool sdk = target_is_macosx(opt.triple);
+  EXPECT_EQ(sdk, links_build_machine_libs(&opt));
+  EXPECT_EQ(sdk, nixenv_probe_target(&opt, &nix));
+  EXPECT_EQ(sdk ? 1u : 0u, nix.lib_dir_count);
+
+  std::string gnu = cross_linux_triple("gnu");
+  std::string loader = std::string("/nix/store/y-glibc/lib/")
+    + ((gnu.compare(0, 7, "aarch64") == 0)
+      ? "ld-linux-aarch64.so.1" : "ld-linux-x86-64.so.2");
+  ASSERT_TRUE(set_nix_loader(wrapper, loader.c_str()));
+  set_triple(&opt, gnu.c_str());
+  opt.user_triple = true;
+  EXPECT_FALSE(links_build_machine_libs(&opt));
+  EXPECT_TRUE(nixenv_probe_target(&opt, &nix));
 }
 
 // The Nix fallback in find_gcc_lib_dir takes a Nix toolchain's libgcc.a only

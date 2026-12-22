@@ -7,6 +7,7 @@
 
 #ifdef PLATFORM_IS_POSIX_BASED
 #include <ast/stringtab.h>
+#include <codegen/genopt.h>
 #include <llvm-c/Core.h>
 #include <llvm-c/TargetMachine.h>
 #include <sys/stat.h>
@@ -295,12 +296,14 @@ namespace
   // The lib paths that the link gets for a program with no libraries, when
   // the search paths hold two user directories with os_dir between them.
   // os_dir_from_os records os_dir in os_search_paths.
-  LinkPaths link_paths(char* triple, const char* os_dir, bool os_dir_from_os)
+  LinkPaths link_paths(char* triple, const char* os_dir, bool os_dir_from_os,
+    const char* sysroot = NULL)
   {
     ast_t* prog = ast_blank(TK_PROGRAM);
     pass_opt_t opt;
     pass_opt_init(&opt);
     opt.triple = triple;
+    opt.sysroot = const_cast<char*>(sysroot);
 
     const char* user1 = stringtab(opt.strtab, "/ponyc-test/user1");
     const char* user2 = stringtab(opt.strtab, "/ponyc-test/user2");
@@ -345,7 +348,7 @@ namespace
 
 // A cross build leaves out the search paths the host OS added, since they
 // hold the build machine's libraries, and keeps the ones the user listed. A
-// native build keeps both.
+// native build keeps both, unless it has a --sysroot that isn't a macOS SDK.
 TEST(ProgramTest, CrossLinkLeavesOutOsSearchPaths)
 {
   const char* os_dir = "/ponyc-test/os";
@@ -361,6 +364,12 @@ TEST(ProgramTest, CrossLinkLeavesOutOsSearchPaths)
   EXPECT_EQ(native_paths.count, 3u);
   EXPECT_TRUE(native_paths.user_dirs);
   EXPECT_TRUE(native_paths.os_dir);
+
+  // With --sysroot, a native build doesn't link against the build machine's
+  // libraries either. On macOS, --sysroot names an SDK, so it still does.
+  LinkPaths sysroot_paths = link_paths(native, os_dir, true, "/ponyc-test");
+  EXPECT_TRUE(sysroot_paths.user_dirs);
+  EXPECT_EQ(sysroot_paths.os_dir, target_is_macosx(native));
 
   // The user listed the directory too, so module_init didn't record it.
   LinkPaths listed_paths = link_paths(cross, os_dir, false);

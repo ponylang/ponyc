@@ -655,15 +655,15 @@ static const char* unquote(const char* quoted, pass_opt_t* opt)
 }
 
 
-// True if a cross build must leave this module search path out of the link:
-// the host OS added it (see os_search_paths), so it holds the build machine's
-// libraries. Call is_cross_compiling last: it needs opt->triple, which a
-// caller with no OS paths can leave NULL.
+// True if the link must leave out this module search path: the host OS added it
+// (see os_search_paths), so it holds the build machine's libraries, and the
+// program doesn't link against those. Call links_build_machine_libs last: it
+// needs opt->triple, which a caller with no OS paths can leave NULL.
 static bool skip_link_search_path(pass_opt_t* opt, const char* path)
 {
   return (opt->os_search_paths != NULL)
     && (strlist_find(opt->os_search_paths, path) != NULL)
-    && is_cross_compiling(opt);
+    && !links_build_machine_libs(opt);
 }
 
 void program_lib_build_args_embedded(ast_t* program, pass_opt_t* opt)

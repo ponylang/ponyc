@@ -1190,6 +1190,13 @@ bool is_cross_compiling(pass_opt_t* opt)
   return cross;
 }
 
+bool links_build_machine_libs(pass_opt_t* opt)
+{
+  bool sysroot = (opt->sysroot != NULL) && (opt->sysroot[0] != '\0');
+  return !is_cross_compiling(opt) &&
+    (!sysroot || target_is_macosx(opt->triple));
+}
+
 // The architecture component of a Debian multiarch tuple. LLVM reports 32-bit
 // little-endian ARM as the raw triple arch ("armv7l", "armv6", etc.), but
 // Debian/Ubuntu/Raspbian multiarch directories (/usr/lib/<tuple>) and GNU
@@ -1293,8 +1300,14 @@ bool nixenv_probe_target(pass_opt_t* opt, nixenv_t* nix)
   if(!nixenv_probe(nix, opt->strtab))
     return false;
 
-  if(!is_cross_compiling(opt))
+  if(links_build_machine_libs(opt))
     return true;
+
+  if(!is_cross_compiling(opt))
+  {
+    memset(nix, 0, sizeof(nixenv_t));
+    return false;
+  }
 
   const char* target_loader = triple_dynamic_linker(opt);
 
