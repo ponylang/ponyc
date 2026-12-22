@@ -1077,7 +1077,7 @@ bool expr_typeref(pass_opt_t* opt, ast_t** astp)
       *astp = dot;
       ast_add(dot, ast);
 
-      if(!expr_dot(opt, astp))
+      if(!expr_implicit_create(opt, astp))
       {
         ast_settype(ast, ast_from(type, TK_ERRORTYPE));
         return false;
@@ -1087,45 +1087,42 @@ bool expr_typeref(pass_opt_t* opt, ast_t** astp)
 
       // If the default constructor has no parameters, transform to an apply
       // call.
-      if((ast_id(ast) == TK_NEWREF) || (ast_id(ast) == TK_NEWBEREF))
+      type = ast_type(ast);
+
+      if(is_typecheck_error(type))
+        return false;
+
+      pony_assert(ast_id(type) == TK_FUNTYPE);
+      AST_GET_CHILDREN(type, cap, typeparams, params, result);
+
+      if(ast_id(params) == TK_NONE)
       {
-        type = ast_type(ast);
+        // Add a call node.
+        ast_t* call = ast_from(ast, TK_CALL);
+        ast_add(call, ast_from(call, TK_NONE)); // Call partiality
+        ast_add(call, ast_from(call, TK_NONE)); // Named
+        ast_add(call, ast_from(call, TK_NONE)); // Positional
+        ast_swap(ast, call);
+        *astp = call;
+        ast_add(call, ast);
 
-        if(is_typecheck_error(type))
-          return false;
-
-        pony_assert(ast_id(type) == TK_FUNTYPE);
-        AST_GET_CHILDREN(type, cap, typeparams, params, result);
-
-        if(ast_id(params) == TK_NONE)
+        if(!expr_call(opt, &call))
         {
-          // Add a call node.
-          ast_t* call = ast_from(ast, TK_CALL);
-          ast_add(call, ast_from(call, TK_NONE)); // Call partiality
-          ast_add(call, ast_from(call, TK_NONE)); // Named
-          ast_add(call, ast_from(call, TK_NONE)); // Positional
-          ast_swap(ast, call);
-          *astp = call;
-          ast_add(call, ast);
+          ast_settype(ast, ast_from(type, TK_ERRORTYPE));
+          return false;
+        }
 
-          if(!expr_call(opt, &call))
-          {
-            ast_settype(ast, ast_from(type, TK_ERRORTYPE));
-            return false;
-          }
+        // Add a dot node.
+        ast_t* apply = ast_from(call, TK_DOT);
+        ast_add(apply, ast_from_string(call, "apply", opt->strtab));
+        ast_swap(call, apply);
+        *astp = apply;
+        ast_add(apply, call);
 
-          // Add a dot node.
-          ast_t* apply = ast_from(call, TK_DOT);
-          ast_add(apply, ast_from_string(call, "apply", opt->strtab));
-          ast_swap(call, apply);
-          *astp = apply;
-          ast_add(apply, call);
-
-          if(!expr_dot(opt, &apply))
-          {
-            ast_settype(ast, ast_from(type, TK_ERRORTYPE));
-            return false;
-          }
+        if(!expr_dot(opt, &apply))
+        {
+          ast_settype(ast, ast_from(type, TK_ERRORTYPE));
+          return false;
         }
       }
 
@@ -1150,7 +1147,7 @@ bool expr_typeref(pass_opt_t* opt, ast_t** astp)
 
       *astp = call;
 
-      if(!expr_dot(opt, &dot))
+      if(!expr_implicit_create(opt, &dot))
       {
         ast_settype(ast, ast_from(type, TK_ERRORTYPE));
         return false;

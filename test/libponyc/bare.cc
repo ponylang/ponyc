@@ -1181,3 +1181,227 @@ TEST_F(BareTest, BareCall_IftypeInsideAnotherExpressionIsNotTheArgument)
     "if true then iftype A <: U8 then p else Pointer[U16] end else p end"),
     STRUCT_IN_UNION);
 }
+
+
+#define CREATE_NOT_CONSTRUCTOR "create is not a constructor on this type"
+
+TEST_F(BareTest, BareCreate_ImplicitUseNeedsConstructor)
+{
+  // The compiler adds `T.create` to each of these.
+  const struct
+  {
+    const char* use;
+    const char* second_error;
+  } uses[] =
+  {
+    {"let u: U32 = T", NULL},
+    {"T()", NULL},
+    {"T.f()", NULL},
+    {"T.v", NULL},
+    {"T.v = 1", "left side must be something that can be assigned to"},
+    {"T(1) = 2", NULL},
+    {"T + 1", NULL},
+    {"-T", NULL},
+    {"T.>f()", NULL},
+    {"T~f()", NULL},
+    {"take(T)", NULL},
+    {"T[U8](1)", NULL},
+    {"@sink(addressof T.f)",
+      "can only take the address of a local, field or method"},
+  };
+
+  // In the last three, create isn't bare.
+  const char* types[] =
+  {
+    "class T\n"
+    "  var v: U32 = 0\n"
+    "  new make() => None\n"
+    "  fun @create(): U32 => 1\n",
+
+    "actor T\n"
+    "  var v: U32 = 0\n"
+    "  new make() => None\n"
+    "  fun @create(): U32 => 1\n",
+
+    // Without a constructor.
+    "class T\n"
+    "  var v: U32 = 0\n"
+    "  fun @create(): U32 => 1\n",
+
+    // The result has every member that the uses name.
+    "class T\n"
+    "  var v: U32 = 0\n"
+    "  new make() => None\n"
+    "  fun @create(): T => T.make()\n",
+
+    "class T\n"
+    "  var v: U32 = 0\n"
+    "  new make() => None\n"
+    "  fun create(): U32 => 1\n",
+
+    "actor T\n"
+    "  var v: U32 = 0\n"
+    "  new make() => None\n"
+    "  be create() => None\n",
+
+    "class T\n"
+    "  var v: U32 = 0\n"
+    "  var create: U32 = 1\n"
+    "  new make() => None\n",
+  };
+
+  for(const char* type : types)
+  {
+    for(const auto& u : uses)
+    {
+      std::string src = std::string("use @sink[None](...)\n") + type +
+        "  fun tag f(): U32 => 2\n"
+        "  fun tag apply[X: Any val = U8](x: U32 = 0): U32 => 3\n"
+        "  fun tag update(i: U32, value: U32): U32 => i\n"
+        "  fun tag add(x: U32): U32 => x\n"
+        "  fun tag neg(): U32 => 4\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    " + u.use + "\n"
+        "  fun take(u: U32) => None\n";
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      const char* errs[] = {CREATE_NOT_CONSTRUCTOR, u.second_error, NULL};
+      DO(test_expected_errors(src.c_str(), "ir", errs));
+    }
+  }
+}
+
+
+TEST_F(BareTest, BareCreate_ImplicitUseErrorPosition)
+{
+  const struct
+  {
+    const char* use;
+    size_t pos;
+  } cases[] =
+  {
+    {"T", 5},
+    {"T.f()", 6},
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "class T\n"
+      "  new make() => None\n"
+      "  fun @create(): U32 => 1\n"
+      "  fun f(): U32 => 2\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    ") + c.use + "\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src.c_str(), CREATE_NOT_CONSTRUCTOR);
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    ASSERT_EQ(7u, e->line);
+    ASSERT_EQ(c.pos, e->pos);
+  }
+}
+
+
+TEST_F(BareTest, BareCreate_ImplicitUseWithArguments)
+{
+  // The type of the lambda and of the array comes from create's parameter.
+  const struct
+  {
+    const char* param;
+    const char* arg;
+  } cases[] =
+  {
+    {"x: U32", "1"},
+    {"x: {(U32): U32} val", "{(y) => y}"},
+    {"x: Array[U32]", "[]"},
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "class T\n"
+      "  new make() => None\n"
+      "  fun @create(") + c.param + "): U32 => 1\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    T(" + c.arg + ")\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src.c_str(), CREATE_NOT_CONSTRUCTOR);
+  }
+}
+
+
+TEST_F(BareTest, BareCreate_ImplicitUseOnTypeParameter)
+{
+  const struct
+  {
+    const char* param;
+    const char* use;
+  } cases[] =
+  {
+    {"x: U32", "A(1)"},
+    {"", "A"},
+    {"", "A.f()"},
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "class T\n"
+      "  new make() => None\n"
+      "  fun @create(") + c.param + "): U32 => 1\n"
+      "  fun f(): U32 => 2\n"
+      "class G[A: T]\n"
+      "  fun g(): U32 => " + c.use + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => G[T].g()\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src.c_str(), CREATE_NOT_CONSTRUCTOR);
+  }
+}
+
+
+TEST_F(BareTest, BareCreate_WrittenUse)
+{
+  TEST_COMPILE(
+    "use @sink[None](p: Pointer[None])\n"
+    "class T\n"
+    "  new make() => None\n"
+    "  fun @create(x: U32): U32 => x\n"
+    "  fun f(): U32 => 2\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    T.create(1)\n"
+    "    T~create()(1)\n"
+    "    T.make().f()\n"
+    "    @sink(addressof T.create)\n");
+}
+
+
+TEST_F(BareTest, BareCreate_BareMemberNeedsNoCreate)
+{
+  // A bare function has no receiver, so the compiler doesn't add `T.create`.
+  TEST_COMPILE(
+    "class T\n"
+    "  new make() => None\n"
+    "  fun @create(): U32 => 1\n"
+    "  fun @g(): U32 => 2\n"
+    "  fun @add(x: U32): U32 => x\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    T.g()\n"
+    "    T + 1\n");
+}
