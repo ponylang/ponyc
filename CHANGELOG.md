@@ -595,6 +595,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Require the same signature when a bare lambda is used as a bare lambda type ([PR #8262](https://github.com/ponylang/ponyc/pull/8262))
 - Reject conflicting `iftype` specializations from two provided types ([PR #8260](https://github.com/ponylang/ponyc/pull/8260))
 - Check constant shift counts the same way on every platform ([PR #8331](https://github.com/ponylang/ponyc/pull/8331))
+- Reject two packages with the same C names ([PR #8349](https://github.com/ponylang/ponyc/pull/8349))
 
 ## [0.78.2] - 2026-11-12
 
