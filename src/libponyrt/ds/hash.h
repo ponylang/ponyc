@@ -116,7 +116,9 @@ size_t ponyint_hashmap_alloc_size(hashmap_t* map);
 
 /** Hashmap iterator.
  *
- *  Set i to HASHMAP_BEGIN, then call until this returns NULL.
+ *  Set i to HASHMAP_BEGIN, then call until this returns NULL. If you add an
+ *  item to the map or remove one before then, this can skip an item or return
+ *  one twice.
  */
 void* ponyint_hashmap_next(size_t* i, size_t count, bitmap_t* item_bitmap,
   size_t size, hashmap_entry_t* buckets);

@@ -46,6 +46,46 @@ protected:
 
     FAIL() << name << " is not a reached subtype of " << local;
   }
+
+  // Whether each reached subtype of the type `name` has every mangled method
+  // name that `name` has, except those of internal methods. The type must have
+  // at least one reached subtype and at least one such name.
+  void expect_subtypes_have_methods(const std::string& name)
+  {
+    reach_type_t* t = reach_type_name(compile->reach, name.c_str(), &opt);
+    ASSERT_NE(t, (void*)NULL) << name;
+
+    size_t checked = 0;
+    size_t i = HASHMAP_BEGIN;
+    reach_type_t* sub;
+
+    while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+    {
+      size_t j = HASHMAP_BEGIN;
+      reach_method_name_t* n;
+
+      while((n = reach_method_names_next(&t->methods, &j)) != NULL)
+      {
+        reach_method_name_t* sub_n = reach_method_name(sub, n->name);
+        size_t k = HASHMAP_BEGIN;
+        reach_method_t* m;
+
+        while((m = reach_mangled_next(&n->r_mangled, &k)) != NULL)
+        {
+          if(m->internal)
+            continue;
+
+          ASSERT_NE(sub_n, (void*)NULL) << sub->name << "." << n->name;
+          size_t index = HASHMAP_UNKNOWN;
+          EXPECT_NE(reach_mangled_get(&sub_n->r_mangled, m, &index),
+            (void*)NULL) << sub->name << " has no " << m->mangled_name;
+          checked++;
+        }
+      }
+    }
+
+    EXPECT_GT(checked, (size_t)0) << name;
+  }
 };
 
 // The direct check Q[P1] <: I stops at the recursion-divergence guard,
@@ -998,6 +1038,189 @@ TEST_F(ReachTest, TypeManglesStayApartFromOtherPartsOfAName)
   // One for each number type and Bool, and one for pointers.
   EXPECT_EQ(single.size(), (size_t)18);
   EXPECT_GE(tuples, (size_t)4);
+}
+
+// Reach loops over maps of types and of method names, and the body of such a
+// loop can add to the same map. A loop over the map itself can then miss an
+// item, depending on the hashes of the names in it. The names in the
+// ReachedWhileAdding tests make such a loop miss one in a 64-bit ponyc, with
+// its hash function and map sizes. If those change, these tests can pass
+// without meeting that case, and they need other names.
+
+// Adding T.f adds an f to each subtype of T, and the result of each of those is
+// a new subtype of T. Only a few sets of names in a hundred make a loop over
+// the subtypes miss one, so this tries 60. Some of them do in a 32-bit ponyc
+// too.
+TEST_F(ReachTest, SubtypesReachedWhileAddingAMethodToSubtypes)
+{
+  for(int seed = 0; seed < 60; seed++)
+  {
+    std::string prefix = "C" + std::to_string(seed * 7919) + "x";
+    std::string src = "trait val T\n  fun val f(): T\n";
+    std::string uses;
+
+    for(int i = 0; i < 4; i++)
+    {
+      std::string a = prefix + "a" + std::to_string(i);
+      std::string b = prefix + "b" + std::to_string(i);
+      std::string f = " is T\n  fun val f(): " + b + " => " + b + "\n";
+      src += "class val " + a + f + "class val " + b + f;
+      uses += "    t = " + a + "\n";
+    }
+
+    // Reach goes over a body from its end. So when it adds T.f, it has the four
+    // `a` classes, but not Z or the `b` classes. Four subtypes fill the map, so
+    // it grows in the loop. With a fifth it would grow before the loop.
+    src += "class val Z is T\n  fun val f(): Z => Z\n"
+      "actor Main\n  new create(env: Env) =>\n    var t: T = Z\n"
+      "    t.f()\n" + uses;
+
+    TEST_COMPILE(src.c_str(), "reach");
+    DO(expect_subtypes_have_methods("T"));
+    reach_type_t* t = reach_type_name(compile->reach, "T", &opt);
+    EXPECT_EQ(reach_type_cache_size(&t->subtypes), (size_t)9);
+
+    if(HasFailure())
+      return;
+  }
+}
+
+// Adding C gives it the methods of each trait that it implements. In C, the
+// results of some of those methods are traits that reach doesn't have yet, and
+// C implements those too. reach_new makes room for 128 traits, and `count` is a
+// little less, so the map grows on the way. Each of the prefixes makes a loop
+// over the map miss a trait.
+TEST_F(ReachTest, TraitsReachedWhileAddingAType)
+{
+  const int count = 120;
+
+  for(std::string prefix : {"T372193x", "T1148255x", "T3492279x"})
+  {
+    std::string src;
+    std::string provides;
+    std::string added;
+    std::string methods;
+    std::string other_methods;
+    std::string calls;
+
+    for(int i = 0; i < count; i++)
+    {
+      std::string n = std::to_string(i);
+      std::string trait = prefix + n;
+      std::string result = "None";
+
+      if((i % 8) == 0)
+      {
+        result = "R" + trait;
+        src += "trait val " + result + "\nclass val P" + trait + " is " +
+          result + "\n";
+        added += " & " + result;
+      }
+
+      src += "trait val " + trait + "\n  fun val f" + n + "(): Any val\n";
+      provides += ((i > 0) ? " & " : "") + trait;
+      methods += "  fun val f" + n + "(): " + result + " => " +
+        (((i % 8) == 0) ? "P" + trait : "None") + "\n";
+      other_methods += "  fun val f" + n + "(): Any val => None\n";
+      calls += "    d.f" + n + "()\n";
+    }
+
+    // Reach goes over a body from its end, and over the newest method's body
+    // first. So it goes over `go`, which has the traits and their methods,
+    // before Make.apply, which adds C.
+    src += "type All is (" + provides + ")\n"
+      "class val C is (All" + added + ")\n" + methods +
+      "class val D is All\n" + other_methods +
+      "primitive Make\n  fun apply(): Any val => C\n"
+      "actor Main\n  new create(env: Env) =>\n    go(D)\n    Make()\n"
+      "  fun go(d: All) =>\n" + calls;
+
+    TEST_COMPILE(src.c_str(), "reach");
+
+    for(int i = 0; i < count; i++)
+    {
+      std::string trait = prefix + std::to_string(i);
+      reach_type_t* t = reach_type_name(compile->reach, trait.c_str(), &opt);
+      ASSERT_NE(t, (void*)NULL) << trait;
+      reach_type_t* c = reach_type_name(compile->reach, "C", &opt);
+      ASSERT_NE(c, (void*)NULL);
+      size_t index = HASHMAP_UNKNOWN;
+      EXPECT_NE(reach_type_cache_get(&t->subtypes, c, &index), (void*)NULL)
+        << "C is not a reached subtype of " << trait;
+      DO(expect_subtypes_have_methods(trait));
+
+      if((i % 8) == 0)
+      {
+        t = reach_type_name(compile->reach, ("R" + trait).c_str(), &opt);
+        ASSERT_NE(t, (void*)NULL) << "R" << trait;
+        index = HASHMAP_UNKNOWN;
+        EXPECT_NE(reach_type_cache_get(&t->subtypes, c, &index), (void*)NULL)
+          << "C is not a reached subtype of R" << trait;
+      }
+    }
+
+    EXPECT_GT(reach_type_cache_size(&compile->reach->traits), (size_t)128);
+
+    if(HasFailure())
+      return;
+  }
+}
+
+// Adding C gives it the methods of I. Their results in C are F64, a new subtype
+// of I. F64 can be boxed, so reach also adds __digestof to the methods of I.
+TEST_F(ReachTest, MethodNamesReachedWhileAddingAType)
+{
+  const char* src =
+    "interface val I\n"
+    "  fun val asin(): Any val\n"
+    "  fun val sinh(): Any val\n"
+    "  fun val sin(): Any val\n"
+    "  fun val log2(): Any val\n"
+
+    "class val C\n"
+    "  fun val asin(): F64 => 1\n"
+    "  fun val sinh(): F64 => 2\n"
+    "  fun val sin(): F64 => 3\n"
+    "  fun val log2(): F64 => 4\n"
+
+    "primitive N\n"
+    "  fun val asin(): Any val => None\n"
+    "  fun val sinh(): Any val => None\n"
+    "  fun val sin(): Any val => None\n"
+    "  fun val log2(): Any val => None\n"
+
+    "primitive Make\n"
+    "  fun apply(): I => C\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    go(N)\n"
+    "    Make()\n"
+
+    "  fun go(x: I) =>\n"
+    "    x.asin()\n"
+    "    x.sinh()\n"
+    "    x.sin()\n"
+    "    x.log2()";
+
+  set_builtin(nullptr);
+  TEST_COMPILE(src, "reach");
+  DO(expect_subtypes_have_methods("I"));
+
+  reach_type_t* t = reach_type_name(compile->reach, "I", &opt);
+
+  for(const char* name : {"C", "F64"})
+  {
+    reach_type_t* sub = reach_type_name(compile->reach, name, &opt);
+    ASSERT_NE(sub, (void*)NULL) << name;
+    size_t index = HASHMAP_UNKNOWN;
+    EXPECT_NE(reach_type_cache_get(&t->subtypes, sub, &index), (void*)NULL)
+      << name;
+  }
+
+  for(const char* name : {"asin", "sinh", "sin", "log2"})
+    EXPECT_NE(reach_method_name(t, stringtab(opt.strtab, name)), (void*)NULL)
+      << name;
 }
 
 // Partiality is part of a method's calling convention (a partial method returns
