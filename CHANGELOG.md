@@ -7,6 +7,8 @@ All notable changes to the Pony compiler and standard library will be documented
 ### Fixed
 
 - Fix false errors for an error point in an assignment that consumes a field ([PR #8270](https://github.com/ponylang/ponyc/pull/8270))
+- Fix rejection of bare methods on type parameters with a constructable constraint ([PR #8275](https://github.com/ponylang/ponyc/pull/8275))
+- Fix rejection of partially applied bare methods on `this` and on fields ([PR #8275](https://github.com/ponylang/ponyc/pull/8275))
 - Fix compiler crash when taking the address of a bare method through an abstract type ([PR #8273](https://github.com/ponylang/ponyc/pull/8273))
 - Fix `_final` methods that could send a message through a type parameter ([PR #8226](https://github.com/ponylang/ponyc/pull/8226))
 - Fix compiler crashes when a type parameter that needs a concrete type gets another type ([PR #8215](https://github.com/ponylang/ponyc/pull/8215))
@@ -455,6 +457,7 @@ All notable changes to the Pony compiler and standard library will be documented
 ### Changed
 
 - Change how `ponyc` reports errors for consumed fields ([PR #8270](https://github.com/ponylang/ponyc/pull/8270))
+- Require a constructable constraint to call a bare method on a type parameter ([PR #8275](https://github.com/ponylang/ponyc/pull/8275))
 - Require a concrete type or a constructable constraint to take the address of a bare method on a type ([PR #8273](https://github.com/ponylang/ponyc/pull/8273))
 - Restrict intersection types to traits and interfaces with the same capability ([PR #8226](https://github.com/ponylang/ponyc/pull/8226))
 - Require a constructable constraint to call a constructor on a type parameter ([PR #8215](https://github.com/ponylang/ponyc/pull/8215))
