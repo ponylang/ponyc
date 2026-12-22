@@ -2937,6 +2937,101 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
   return AST_OK;
 }
 
+// If the call is an infix `+` whose right operand is only a string literal,
+// return the literal. Otherwise return NULL.
+static ast_t* infix_add_string_literal(pass_opt_t* opt, ast_t* call)
+{
+  if((ast_id(call) != TK_CALL) ||
+    !ast_has_annotation(call, INFIX_BINOP_ANNOTATION, opt->strtab))
+    return NULL;
+
+  AST_GET_CHILDREN(call, method, positional);
+
+  if(ast_id(method) != TK_FUNREF)
+    return NULL;
+
+  // A generic method has its type arguments here instead of its name.
+  ast_t* name = ast_childidx(method, 1);
+
+  if((ast_id(name) != TK_ID) ||
+    (ast_name(name) != stringtab(opt->strtab, "add")) ||
+    (ast_childcount(positional) != 1))
+    return NULL;
+
+  ast_t* arg = ast_child(positional);
+
+  if((ast_id(arg) != TK_SEQ) || (ast_childcount(arg) != 1) ||
+    (ast_id(ast_child(arg)) != TK_STRING))
+    return NULL;
+
+  return ast_child(arg);
+}
+
+// Whether this method reference to `add` always runs String.add and has its
+// signature. On an intersection, `add` can have the signature from another type
+// in the intersection.
+static bool resolves_to_string_add(pass_opt_t* opt, ast_t* method,
+  ast_t* string_type)
+{
+  ast_t* receiver_type = ast_type(ast_child(method));
+  ast_t* type = method_ref_effective_receiver_type(method, receiver_type, opt);
+
+  if(type == NULL)
+    return false;
+
+  bool same = false;
+
+  if(is_subtype_ignore_cap(type, string_type, NULL, opt))
+  {
+    // Look up from the method reference. The lookup then skips the check of a
+    // default argument that the call's own arguments replace.
+    const char* name = stringtab(opt->strtab, "add");
+    deferred_reification_t* string_add = lookup_try(opt, method, string_type,
+      name, false);
+    deferred_reification_t* resolved = lookup_try(opt, method, type, name,
+      false);
+
+    same = (string_add != NULL) && (resolved != NULL) &&
+      (string_add->ast == resolved->ast);
+
+    deferred_reify_free(string_add);
+    deferred_reify_free(resolved);
+  }
+
+  if(type != receiver_type)
+    ast_free_unattached(type);
+
+  return same;
+}
+
+// Fold `x + "a" + "b"` to `x + "ab"` when `x + "a"` resolves to String.add.
+static void fold_string_concat_chain(pass_opt_t* opt, ast_t** astp)
+{
+  ast_t* outer = *astp;
+  ast_t* outer_literal = infix_add_string_literal(opt, outer);
+
+  if(outer_literal == NULL)
+    return;
+
+  ast_t* inner = ast_child(ast_child(outer));
+  ast_t* inner_literal = infix_add_string_literal(opt, inner);
+
+  if(inner_literal == NULL)
+    return;
+
+  // The result of String.add is a String, so this covers the outer call too.
+  if(!resolves_to_string_add(opt, ast_child(inner), ast_type(inner_literal)))
+    return;
+
+  ast_set_name_concat(inner_literal, inner_literal, outer_literal,
+    opt->strtab);
+
+  // ast_replace copies a node that has a parent. References to definitions in
+  // the original would then point at freed memory.
+  ast_take(inner);
+  ast_replace(astp, inner);
+}
+
 bool expr_call(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
@@ -2958,8 +3053,14 @@ bool expr_call(pass_opt_t* opt, ast_t** astp)
     case TK_NEWREF:
     case TK_NEWBEREF:
     case TK_BEREF:
-    case TK_FUNREF:
       return method_call(opt, ast);
+
+    case TK_FUNREF:
+      if(!method_call(opt, ast))
+        return false;
+
+      fold_string_concat_chain(opt, astp);
+      return true;
 
     case TK_NEWAPP:
     case TK_BEAPP:

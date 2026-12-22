@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <platform.h>
+#include <string>
 #include <vector>
 
 #include "util.h"
@@ -2871,4 +2872,242 @@ TEST_F(SugarExprTest, AsDontCareNestedTupleTypeAliasSibling)
     "    end";
 
   TEST_EQUIV(short_form, full_form);
+}
+
+
+static bool contains_string(ast_t* ast, const char* value)
+{
+  if((ast_id(ast) == TK_STRING) && (strcmp(ast_name(ast), value) == 0))
+    return true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(contains_string(child, value))
+      return true;
+  }
+
+  return false;
+}
+
+
+TEST_F(SugarExprTest, StringConcatChainFoldsForStringReceivers)
+{
+  const char* receivers[] = {"param", "field", "alias", "typeparam", "caps",
+    "viewpoint", "isect", NULL};
+
+  // The test builtin's String has no add method.
+  set_builtin(NULL);
+
+  for(const char** receiver = receivers; *receiver != NULL; receiver++)
+  {
+    std::string prefix =
+      "type S is String\n"
+      "interface HasAdd\n"
+      "  fun box add(that: String box): Stringable\n"
+      "class Foo[A: String val]\n"
+      "  let field: String = \"\"\n"
+      "  fun f(param: String, alias: S, typeparam: A,\n"
+      "    caps: (String val | String box), viewpoint: this->String ref,\n"
+      "    isect: (HasAdd val & String val))\n"
+      "    : String\n"
+      "  =>\n"
+      "    ";
+    std::string chain = prefix + *receiver + " + \"a\" + \"b\" + \"c\"\n";
+    std::string folded = prefix + *receiver + " + \"abc\"\n";
+
+    SCOPED_TRACE(*receiver);
+    TEST_EQUIV(chain.c_str(), folded.c_str());
+  }
+}
+
+
+TEST_F(SugarExprTest, StringConcatChainFoldsBetweenVariables)
+{
+  const char* prefix =
+    "class Foo\n"
+    "  fun f(x: String): String =>\n"
+    "    ";
+  std::string chain = std::string(prefix) +
+    "\"a\" + \"b\" + x + \"c\" + \"d\" + x + \"e\" + \"f\"\n";
+  std::string folded = std::string(prefix) +
+    "\"ab\" + x + \"cd\" + x + \"ef\"\n";
+
+  // The test builtin's String has no add method.
+  set_builtin(NULL);
+  TEST_EQUIV(chain.c_str(), folded.c_str());
+}
+
+
+TEST_F(SugarExprTest, StringConcatChainKeepsWrittenCalls)
+{
+  const char* src =
+    "class Log\n"
+    "  fun add(s: String): Log => Log\n"
+
+    "interface HasPartial\n"
+    "  fun box add_partial(that: String box): String ?\n"
+
+    "class Generic\n"
+    "  fun add[A: Stringable val](a: A): Generic => Generic\n"
+
+    "class Other\n"
+    "  fun add(that: String box): String iso^ => that.clone()\n"
+
+    "class Foo\n"
+    "  fun explicit_call(x: String): String => x.add(\"a\") + \"b\"\n"
+    "  fun parentheses(x: String): String => (x + \"a\") + \"b\"\n"
+    "  fun other_type(x: Log): Log => x + \"a\" + \"b\"\n"
+    "  fun union_type(x: (String | Other)): String => x + \"a\" + \"b\"\n"
+    "  fun generic(x: Generic): Generic => x + \"a\" + \"b\"\n"
+    "  fun partial_first(x: (HasPartial val & String val)): String ? =>\n"
+    "    x +? \"a\" + \"b\"\n"
+    "  fun inner_not_literal(x: String): String => x + x + \"b\"\n"
+    "  fun outer_not_literal(x: String): String => x + \"a\" + x\n";
+
+  // The test builtin's String has no add method.
+  set_builtin(NULL);
+  TEST_COMPILE(src);
+
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "explicit_call"), "a"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "explicit_call"), "b"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "parentheses"), "a"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "parentheses"), "b"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "other_type"), "a"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "other_type"), "b"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "union_type"), "a"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "union_type"), "b"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "generic"), "a"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "generic"), "b"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "partial_first"), "a"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "partial_first"), "b"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "inner_not_literal"), "b"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "outer_not_literal"), "a"));
+}
+
+
+TEST_F(SugarExprTest, StringConcatChainOnIntersectionKeepsResultType)
+{
+  // `x + "a"` has the result type of the interface's add, not of String.add.
+  const char* src =
+    "interface HasB\n"
+    "  fun tag add(that: String box): Stringable\n"
+
+    "interface HasA\n"
+    "  fun tag add(that: String box): HasB\n"
+
+    "interface HasVal\n"
+    "  fun tag add(that: String box): String val\n"
+
+    "class Foo\n"
+    "  fun other(x: (HasA val & String val)): Stringable =>\n"
+    "    x + \"a\" + \"b\"\n"
+    "  fun other_cap(x: (HasVal val & String val)): String iso^ =>\n"
+    "    x + \"a\" + \"b\"\n";
+
+  // The test builtin's String has no add method.
+  set_builtin(NULL);
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SugarExprTest, StringConcatChainOnAliasedIntersectionKeepsResultType)
+{
+  // An infix call aliases a trn field to box. The box view of `x` finds
+  // HasThis.add, and the trn view finds String.add.
+  const char* src =
+    "interface Extra\n"
+    "  fun box extra(): None\n"
+
+    "interface HasExtra\n"
+    "  fun box add(that: String box): (String iso^ & Extra)\n"
+
+    "interface HasThis\n"
+    "  fun box add(that: this->String ref): (String iso^ & HasExtra)\n"
+
+    "class Foo\n"
+    "  let x: (String trn & HasThis trn)\n"
+    "  new create(x': (String trn & HasThis trn)) => x = consume x'\n"
+    "  fun ref f(): Extra => x + \"a\" + \"b\"\n";
+
+  // The test builtin's String has no add method.
+  set_builtin(NULL);
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SugarExprTest, StringConcatChainIgnoresUnusedDefaultArgument)
+{
+  // The chain is the default of the parameter that its own calls supply.
+  const char* src =
+    "interface HasA\n"
+    "  fun add(that: String box = Make() + \"a\" + \"b\"): String iso^\n"
+
+    "primitive Make\n"
+    "  fun apply(): (HasA val & String val) => \"z\"\n"
+
+    "class Foo\n"
+    "  fun f(x: (HasA val & String val)): String => x + \"c\"\n";
+
+  // The test builtin's String has no add method.
+  set_builtin(NULL);
+  TEST_COMPILE(src);
+
+  // A lookup can report an error in a default argument when the pass succeeds.
+  EXPECT_EQ(0u, errors_get_count(opt.check.errors));
+}
+
+
+TEST_F(SugarExprTest, StringConcatChainOnIntersectionKeepsPartialCheck)
+{
+  const char* src =
+    "interface HasPartial\n"
+    "  fun tag add(s: String box): HasPartial ?\n"
+
+    "interface HasA\n"
+    "  fun tag add(s: String box): HasPartial\n"
+
+    "class Foo\n"
+    "  fun f(x: (HasA val & String val)): HasPartial ? =>\n"
+    "    x + \"a\" + \"b\"\n";
+
+  // The test builtin's String has no add method.
+  set_builtin(NULL);
+  const char* errs[] = {"call is not partial but the method is - a question "
+    "mark is required after this call", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+
+TEST_F(SugarExprTest, StringConcatPartialOnLiterals)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f(): String ? => \"a\" +? \"b\"\n";
+
+  TEST_ERRORS_1(src, "couldn't find 'add_partial' in 'String'");
+}
+
+
+TEST_F(SugarExprTest, StringConcatPartialAfterChain)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f(x: String): String ? => x + \"a\" +? \"b\"\n";
+
+  // The test builtin's String has no add method.
+  set_builtin(NULL);
+  TEST_ERRORS_1(src, "couldn't find 'add_partial' in 'String'");
+}
+
+
+TEST_F(SugarExprTest, StringConcatChainOnResultWithoutAdd)
+{
+  const char* src =
+    "class Log\n"
+    "  fun add(s: String): None => None\n"
+
+    "class Foo\n"
+    "  fun f(x: Log) => x + \"a\" + \"b\"\n";
+
+  TEST_ERRORS_1(src, "couldn't find 'add' in 'None'");
 }

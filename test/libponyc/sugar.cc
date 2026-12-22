@@ -2699,7 +2699,7 @@ TEST_F(SugarTest, StringConcatChainLiteralsAfterVar)
     "class ref Foo\n"
     "  var create: U32\n"
     "  fun box f(x: String): String val =>\n"
-    "    x.add(\"ab\")";
+    "    x.add(\"a\").add(\"b\")";
 
   TEST_EQUIV(short_form, full_form);
 }
@@ -2737,7 +2737,7 @@ TEST_F(SugarTest, StringConcatChainLiteralsBothEnds)
     "class ref Foo\n"
     "  var create: U32\n"
     "  fun box f(x: String): String val =>\n"
-    "    \"ab\".add(x).add(\"cd\")";
+    "    \"ab\".add(x).add(\"c\").add(\"d\")";
 
   TEST_EQUIV(short_form, full_form);
 }
@@ -2756,7 +2756,45 @@ TEST_F(SugarTest, StringConcatChainMultipleVars)
     "class ref Foo\n"
     "  var create: U32\n"
     "  fun box f(x: String): String val =>\n"
-    "    \"ab\".add(x).add(\"cd\").add(x).add(\"ef\")";
+    "    \"ab\".add(x).add(\"c\").add(\"d\").add(x).add(\"e\").add(\"f\")";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, StringConcatPartialNoFold)
+{
+  const char* short_form =
+    "class Foo\n"
+    "  var create: U32\n"
+    "  fun f(): String val ? =>\n"
+    "    \"a\" +? \"b\"";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "class ref Foo\n"
+    "  var create: U32\n"
+    "  fun box f(): String val ? =>\n"
+    "    \"a\".add_partial(\"b\")?";
+
+  TEST_EQUIV(short_form, full_form);
+}
+
+
+TEST_F(SugarTest, StringConcatChainThenPartial)
+{
+  const char* short_form =
+    "class Foo\n"
+    "  var create: U32\n"
+    "  fun f(): String val ? =>\n"
+    "    \"a\" + \"b\" +? \"c\"";
+
+  const char* full_form =
+    "use \"builtin\"\n"
+    "class ref Foo\n"
+    "  var create: U32\n"
+    "  fun box f(): String val ? =>\n"
+    "    \"ab\".add_partial(\"c\")?";
 
   TEST_EQUIV(short_form, full_form);
 }

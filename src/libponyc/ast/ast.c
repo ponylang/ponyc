@@ -1133,6 +1133,22 @@ void ast_set_name_len(ast_t* ast, const char* name, size_t len,
   token_set_string(ast->t, name, len, strtab);
 }
 
+void ast_set_name_concat(ast_t* ast, ast_t* left, ast_t* right,
+  strtable_t* strtab)
+{
+  size_t left_len = ast_name_len(left);
+  size_t right_len = ast_name_len(right);
+  size_t len = left_len + right_len;
+
+  char* buf = (char*)ponyint_pool_alloc_size(len + 1);
+  memcpy(buf, ast_name(left), left_len);
+  memcpy(buf + left_len, ast_name(right), right_len);
+  buf[len] = '\0';
+
+  ast_set_name_len(ast, buf, len, strtab);
+  ponyint_pool_free_size(len + 1, buf);
+}
+
 double ast_float(ast_t* ast)
 {
   pony_assert(ast != NULL);

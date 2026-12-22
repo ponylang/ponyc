@@ -229,6 +229,10 @@ size_t ast_name_len(ast_t* ast);
 void ast_set_name(ast_t* ast, const char* name, strtable_t* strtab);
 void ast_set_name_len(ast_t* ast, const char* name, size_t len,
   strtable_t* strtab);
+// Set the name of 'ast' to the name of 'left' followed by the name of 'right'.
+// 'ast' can be 'left' or 'right'.
+void ast_set_name_concat(ast_t* ast, ast_t* left, ast_t* right,
+  strtable_t* strtab);
 double ast_float(ast_t* ast);
 lexint_t* ast_int(ast_t* ast);
 ast_t* ast_type(ast_t* ast);

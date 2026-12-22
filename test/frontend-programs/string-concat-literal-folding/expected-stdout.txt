@@ -1,0 +1,24 @@
+operators
+add(a, 0)
+add(b, 0)
+explicit call
+add(a, 0)
+add(b, 0)
+named argument
+add(a, 42)
+add(b, 0)
+partial first
+add_partial(a)
+add(b, 0)
+partial second
+add(a, 0)
+add_partial(b)
+error in the first call
+add_partial(error)
+error
+xab
+abxcd
+x
+4
+yab
+xab
