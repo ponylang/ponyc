@@ -464,6 +464,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix extra errors after a bad argument to a call that infers type arguments ([PR #6927](https://github.com/ponylang/ponyc/pull/6927))
 - Fix a child process getting no stdin when your program had closed its own stdin ([PR #6925](https://github.com/ponylang/ponyc/pull/6925))
 - Fix `iftype` mishandling package-qualified types named like a type parameter ([PR #6883](https://github.com/ponylang/ponyc/pull/6883))
+- Show the method name of a lambda type in errors ([PR #8302](https://github.com/ponylang/ponyc/pull/8302))
 
 ### Added
 
