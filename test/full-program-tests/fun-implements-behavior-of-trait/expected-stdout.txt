@@ -1,0 +1,4 @@
+class none
+class one
+actor none
+actor one

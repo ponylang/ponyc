@@ -237,6 +237,23 @@ uint32_t reach_vtable_index(reach_type_t* t, const char* name, pass_opt_t* opt);
  */
 bool reach_method_is_partial(reach_method_t* m);
 
+/** Return the method in type t that has the same mangled name as m, or NULL.
+ *
+ * m is a method called `name` of a supertype of t. The result is the method
+ * that a call to m runs when the receiver is a t: t's own method, or a
+ * forwarding method.
+ */
+reach_method_t* reach_method_for_slot(reach_type_t* t, const char* name,
+  reach_method_t* m);
+
+/** Return true if a and b take their parameters with the same representations.
+ *
+ * Different types can have the same representation. Any two classes do, and so
+ * do types that differ only in their capabilities, such as (B iso, A iso) and
+ * (B val, A val).
+ */
+bool reach_params_same_representation(reach_method_t* a, reach_method_t* b);
+
 /** Return true if reachability analysis aborted because a generic instantiation
  * exceeded the maximum type depth or size.
  *

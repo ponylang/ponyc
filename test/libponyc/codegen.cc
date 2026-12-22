@@ -10572,6 +10572,54 @@ TEST_F(CodegenTest, TraceHolderKeysIgnoreMemberOrderOutsideTypeArguments)
   same("Alias1_Trace", "Alias2_Trace", false);
 }
 
+// One forwarding method can stand for methods of several traits, which can
+// declare the same parameter as an iso, as a ref or as another class. So its
+// arguments have no noalias or dereferenceable attribute, whichever trait's
+// method it was made from. Its receiver always has the same type, so it keeps
+// its attribute. The parameters of other methods keep theirs.
+TEST_F(CodegenTest, ForwardingMethodHasAttributesOnlyForItsReceiver)
+{
+  const char* src =
+    "class Big\n"
+    "  var a: U64 = 1\n"
+    "  var b: U64 = 2\n"
+    "class Small\n"
+    "trait T1\n"
+    "  fun ref f(a: Big iso, b: Small, n: U8): U64\n"
+    "trait T2\n"
+    "  fun ref f(a: Small, b: Big iso, n: U8): U64\n"
+    "class C is (T1 & T2)\n"
+    "  fun ref f(a: (Big | Small), b: (Big | Small), n: Any val): U64 => 0\n"
+    "  fun ref own(a: Big iso): U64 => 0\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    let t1: T1 ref = c\n"
+    "    let t2: T2 ref = c\n"
+    "    t1.f(recover Big end, Small, 1)\n"
+    "    t2.f(Small, recover Big end, 1)\n"
+    "    c.own(recover Big end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* fn = module->getFunction("C_ref_f_ooCW");
+  ASSERT_NE(fn, nullptr);
+  ASSERT_FALSE(fn->isDeclaration());
+  EXPECT_GT(fn->getArg(0)->getDereferenceableBytes(), (uint64_t)0);
+
+  for(unsigned i = 1; i < fn->arg_size(); i++)
+  {
+    EXPECT_FALSE(fn->getArg(i)->hasNoAliasAttr()) << i;
+    EXPECT_EQ(fn->getArg(i)->getDereferenceableBytes(), (uint64_t)0) << i;
+  }
+
+  auto* own = module->getFunction("C_ref_own_oW");
+  ASSERT_NE(own, nullptr);
+  EXPECT_TRUE(own->getArg(1)->hasNoAliasAttr());
+  EXPECT_GT(own->getArg(1)->getDereferenceableBytes(), (uint64_t)0);
+}
+
 // Whether fn traces a message it sends: it calls pony_gc_send.
 static bool traces_send(llvm::Function* fn)
 {
@@ -10588,6 +10636,62 @@ static bool traces_send(llvm::Function* fn)
   }
 
   return false;
+}
+
+// A send through a trait whose behaviour takes a Foo iso, to an actor whose
+// behaviour takes a Foo val, is traced at the send site: the actor's forwarding
+// method has a dispatch case that traces a Foo iso.
+TEST_F(CodegenTest, SendToForwardingDispatchCaseIsInlined)
+{
+  const char* src =
+    "class Foo\n"
+    "trait tag I\n"
+    "  be take(x: Foo iso)\n"
+    "actor A is I\n"
+    "  be take(x: Foo val) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: I = A\n"
+    "    i.take(recover iso Foo end)";
+
+  TEST_COMPILE(src);
+
+  auto* create = find_defined_function_with_prefix(
+    *llvm::unwrap(compile->module), "Main_tag_create");
+  ASSERT_NE(create, nullptr);
+  EXPECT_TRUE(traces_send(create));
+}
+
+// Two traits' behaviours take different classes and have one mangled name, so
+// the actor has one forwarding method, whose dispatch case traces one of the
+// classes. So only one of the two sends is traced at the send site.
+TEST_F(CodegenTest, SendToAnotherTraitsForwardingDispatchCaseCallsSender)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "trait tag I1\n"
+    "  be take(x: Foo iso)\n"
+    "trait tag I2\n"
+    "  be take(x: Bar iso)\n"
+    "actor A is (I1 & I2)\n"
+    "  be take(x: (Foo iso | Bar iso)) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = A\n"
+    "    send_foo(a)\n"
+    "    send_bar(a)\n"
+    "  fun send_foo(i: I1) => i.take(recover iso Foo end)\n"
+    "  fun send_bar(i: I2) => i.take(recover iso Bar end)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* foo = find_defined_function_with_prefix(*module, "Main_ref_send_foo");
+  auto* bar = find_defined_function_with_prefix(*module, "Main_ref_send_bar");
+  ASSERT_NE(foo, nullptr);
+  ASSERT_NE(bar, nullptr);
+  EXPECT_NE(traces_send(foo), traces_send(bar));
 }
 
 // The order of a union's members can change what trace_type returns:
