@@ -1754,3 +1754,290 @@ TEST_F(NoAllocLTOTest, SharedStartAllocatorIsAHeapAllocation)
     EXPECT_TRUE(all_errors_report("a heap allocation")) << errors_text();
   }
 }
+
+// The passes run on IR that LTO can produce, with the definition of a runtime
+// function in the module.
+class NoAllocIRTest : public testing::Test
+{
+protected:
+  llvm::LLVMContext ctx;
+  std::unique_ptr<llvm::Module> module;
+  std::vector<std::string> errors;
+
+  void parse(const char* ir)
+  {
+    llvm::SMDiagnostic error;
+    module = llvm::parseAssemblyString(ir, error, ctx);
+    ASSERT_NE(nullptr, module) << error.getMessage().str();
+  }
+
+  template <typename Pass> void run()
+  {
+    errors.clear();
+    ctx.setDiagnosticHandlerCallBack(noalloc_diag_handler, &errors);
+    llvm::PassBuilder PB;
+    llvm::LoopAnalysisManager LAM;
+    llvm::FunctionAnalysisManager FAM;
+    llvm::CGSCCAnalysisManager CGAM;
+    llvm::ModuleAnalysisManager MAM;
+    PB.registerModuleAnalyses(MAM);
+    PB.registerCGSCCAnalyses(CGAM);
+    PB.registerFunctionAnalyses(FAM);
+    PB.registerLoopAnalyses(LAM);
+    PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
+    Pass().run(*module, MAM);
+    ctx.setDiagnosticHandlerCallBack(nullptr, nullptr);
+  }
+
+  // Whether each call to `callee` in `caller` is marked noinline. Fails if
+  // there is none.
+  bool kept(const char* caller, const char* callee)
+  {
+    bool found = false;
+    bool result = true;
+
+    for(auto& block : *module->getFunction(caller))
+    {
+      for(auto& inst : block)
+      {
+        auto call = llvm::dyn_cast<llvm::CallBase>(&inst);
+
+        if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
+          (call->getCalledFunction()->getName() != callee))
+          continue;
+
+        found = true;
+        result &= call->getAttributes().hasFnAttr(llvm::Attribute::NoInline);
+      }
+    }
+
+    EXPECT_TRUE(found) << caller << " doesn't call " << callee;
+    return result;
+  }
+};
+
+TEST_F(NoAllocIRTest, KeepsCCallsThatNoAllocMethodsReach)
+{
+  parse(
+    "define ptr @pony_ctx() { ret ptr null }\n"
+    "define ptr @pony_create() { ret ptr null }\n"
+    "define void @method() #0 {\n"
+    "  call ptr @pony_ctx()\n"
+    "  call void @helper()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @helper() #1 {\n"
+    "  call ptr @pony_create()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @other() #1 {\n"
+    "  call ptr @pony_create()\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n");
+  run<pony::KeepNoAllocCalls>();
+
+  EXPECT_TRUE(kept("helper", "pony_create"));
+  EXPECT_FALSE(kept("method", "helper"));
+  EXPECT_FALSE(kept("method", "pony_ctx"));
+  EXPECT_FALSE(kept("other", "pony_create"));
+}
+
+TEST_F(NoAllocIRTest, KeepsCCallsBehindAnIndirectCall)
+{
+  // LTO can find out what %fn is after this pass has run.
+  parse(
+    "define void @c_function() { ret void }\n"
+    "@vtable = constant [2 x ptr] [ptr @target, ptr @other_type]\n"
+    "define void @method(ptr %fn) #0 {\n"
+    "  call void %fn(ptr null)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @target(ptr %this) #1 {\n"
+    "  call void @c_function()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @other_type(i32 %x) #1 {\n"
+    "  call void @c_function()\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n");
+  run<pony::KeepNoAllocCalls>();
+
+  EXPECT_TRUE(kept("target", "c_function"));
+  EXPECT_FALSE(kept("other_type", "c_function"));
+}
+
+TEST_F(NoAllocIRTest, KeepsCCallsInMergedFunctions)
+{
+  // LLVM can merge a method that takes an integer into one that takes a
+  // pointer. Calls keep the type of the method that they called.
+  parse(
+    "target datalayout = \"e-p:64:64\"\n"
+    "define void @c_function() { ret void }\n"
+    "@vtable = constant [3 x ptr] "
+      "[ptr @merged, ptr @merged_tuple, ptr @other]\n"
+    "define void @direct() #0 {\n"
+    "  call void @only_direct(i64 1)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @indirect(ptr %fn) #0 {\n"
+    "  call void %fn(ptr null, i64 1)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @indirect_tuple(ptr %fn) #0 {\n"
+    "  call void %fn(ptr null, { i64, { i64, i32 } } zeroinitializer)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @merged_tuple(ptr %this, { i64, { ptr, i32 } } %x) #1 {\n"
+    "  call void @c_function()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @other(ptr %x) #1 {\n"
+    "  call void @c_function()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @only_direct(ptr %x) #1 {\n"
+    "  call void @c_function()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @merged(ptr %this, ptr %x) #1 {\n"
+    "  call void @c_function()\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n");
+  run<pony::KeepNoAllocCalls>();
+
+  EXPECT_TRUE(kept("only_direct", "c_function"));
+  EXPECT_TRUE(kept("merged", "c_function"));
+  EXPECT_TRUE(kept("merged_tuple", "c_function"));
+  // An indirect call with the type of the direct call could reach this
+  // function.
+  EXPECT_FALSE(kept("other", "c_function"));
+}
+
+TEST_F(NoAllocIRTest, CallToAMergedFunctionIsNotAnIndirectCall)
+{
+  parse(
+    "%A = type { i32, i64 }\n"
+    "%B = type { i32, i64 }\n"
+    "define void @method(%B %x) #0 {\n"
+    "  call void @merged(%B %x)\n"
+    "  ret void\n"
+    "}\n"
+    "define void @merged(%A %x) #1 { ret void }\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n");
+  run<pony::NoAllocCheck>();
+  EXPECT_TRUE(errors.empty()) << errors[0];
+}
+
+TEST_F(NoAllocIRTest, KeptCCallIsAnFFICall)
+{
+  // The body of @c_function doesn't allocate, but a build in which LTO can't
+  // see the body can't know that. Both have to give the same result.
+  const char* ir =
+    "define void @c_function() { ret void }\n"
+    "define void @method() #0 {\n"
+    "  call void @c_function()\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n";
+  parse(ir);
+  run<pony::KeepNoAllocCalls>();
+  run<pony::NoAllocCheck>();
+  ASSERT_EQ(1u, errors.size());
+  EXPECT_NE(std::string::npos, errors[0].find("an FFI call")) << errors[0];
+}
+
+TEST_F(NoAllocIRTest, CallThatCodegenMarkedPasses)
+{
+  parse(
+    "define i64 @method(ptr %fn) #0 {\n"
+    "  %r = call i64 %fn(ptr null) #0\n"
+    "  ret i64 %r\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" }\n");
+  run<pony::NoAllocCheck>();
+  EXPECT_TRUE(errors.empty()) << errors[0];
+}
+
+TEST_F(NoAllocIRTest, CallToNoAllocFunctionInAnotherModulePasses)
+{
+  parse(
+    "declare void @other() #0\n"
+    "define void @method() #0 {\n"
+    "  call void @other()\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" }\n");
+  run<pony::NoAllocCheck>();
+  EXPECT_TRUE(errors.empty()) << errors[0];
+}
+
+TEST_F(NoAllocIRTest, CheckDropsTheFunctionsThatCodegenKept)
+{
+  parse(
+    "@llvm.compiler.used = appending global [2 x ptr] "
+      "[ptr @table, ptr @kept], section \"llvm.metadata\"\n"
+    "@table = private constant [1 x ptr] [ptr @method], "
+      "!pony.noalloc.methods !0\n"
+    "@kept = internal global i32 0\n"
+    "define internal void @method() #0 {\n"
+    "  call void @helper()\n"
+    "  ret void\n"
+    "}\n"
+    "define internal void @helper() #1 { ret void }\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "!0 = !{}\n");
+  run<pony::NoAllocCheck>();
+  EXPECT_TRUE(errors.empty());
+  EXPECT_EQ(nullptr, module->getFunction("method"));
+  EXPECT_EQ(nullptr, module->getFunction("helper"));
+  EXPECT_EQ(nullptr, module->getNamedGlobal("table"));
+  EXPECT_NE(nullptr, module->getNamedGlobal("kept"));
+}
+
+TEST_F(NoAllocLTOTest, CodegenKeepsNoAllocFunctionsForTheCheck)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun \\noalloc\\ marked(x: U32): U32 => x\n"
+    "  fun not_marked(x: U32): U32 => x\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.marked(1)\n"
+    "    P.not_marked(1)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  ASSERT_TRUE(pony_specific_opt(compile));
+
+  auto module = llvm::unwrap(compile->module);
+  llvm::SmallVector<llvm::GlobalValue*, 8> used;
+  llvm::collectUsedGlobalVariables(*module, used, true);
+  size_t marked = 0;
+
+  for(auto value : used)
+  {
+    // LTO doesn't internalize a function that is in the list itself, so the
+    // function would stay in the program.
+    auto table = llvm::dyn_cast<llvm::GlobalVariable>(value);
+    ASSERT_NE(nullptr, table);
+
+    if(table->getMetadata("pony.noalloc.methods") == nullptr)
+      continue;
+
+    for(auto& entry : table->getInitializer()->operands())
+    {
+      EXPECT_FALSE(entry->getName().contains("not_marked"));
+      marked++;
+    }
+  }
+
+  EXPECT_LT(0u, marked);
+}

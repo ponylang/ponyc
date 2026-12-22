@@ -55,7 +55,10 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
         {
           *full_lto = true;
           if(Level != OptimizationLevel::O0)
+          {
+            PM.addPass(pony::KeepNoAllocCalls());
             PM.addPass(pony::OptimizeGcCalls(true));
+          }
         });
       // The full-LTO pipeline doesn't unswitch loops. ThinLTO's post-link
       // pipeline already unswitches loops. It doesn't apply the call rule. It
@@ -76,7 +79,10 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
         {
           if(Level != OptimizationLevel::O0 &&
             phase == ThinOrFullLTOPhase::ThinLTOPostLink)
+          {
+            PM.addPass(pony::KeepNoAllocCalls());
             PM.addPass(pony::OptimizeGcCalls(true));
+          }
         });
 
       PB.registerCGSCCOptimizerLateEPCallback(

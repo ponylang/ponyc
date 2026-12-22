@@ -58,72 +58,82 @@ function(compile program mode)
     set(output "${text}" PARENT_SCOPE)
 endfunction()
 
-# The \noalloc\ methods in rejected/main.pony that must fail, and the
-# description each one's diagnostic must give. The names are matched without the capability and the mangled suffix,
-# which differ between reifications.
-set(_rejected_methods
+# The \noalloc\ methods in each program that must fail, and the description each
+# one's diagnostic must give. The names are matched without the capability and
+# the mangled suffix, which differ between reifications.
+set(_methods_rejected
     "__make_|a heap allocation"
     "__one_|a heap allocation"
     "__escape_|a heap allocation"
     "__shared_|a heap allocation"
     "Holder_[a-z]+_create_|a heap allocation"
     "__ffi_|an FFI call")
+set(_methods_rejected-runtime
+    "_prim_make_|a heap allocation"
+    "_prim_create_|an actor creation"
+    "_prim_send_|a message send"
+    "_prim_realloc_|a heap allocation"
+    "_prim_unknown_|an FFI call"
+    "_record_make_|a heap allocation"
+    "_grow_|a heap allocation")
 
-foreach(mode full thin)
-    compile(rejected ${mode})
-    if(rc EQUAL 0)
-        message(FATAL_ERROR "rejected (${mode}): linked, but it should fail")
-    endif()
-    if(EXISTS "${dir}/rejected${_exe}")
-        message(FATAL_ERROR "rejected (${mode}): an executable was written")
-    endif()
-
-    set(seen "")
-    foreach(line IN LISTS diagnostics)
-        string(STRIP "${line}" line)
-        if(NOT line MATCHES "${_diagnostic}")
-            message(FATAL_ERROR
-                "rejected (${mode}): unexpected diagnostic: ${line}")
+foreach(program rejected rejected-runtime)
+    foreach(mode full thin)
+        compile(${program} ${mode})
+        if(rc EQUAL 0)
+            message(FATAL_ERROR "${program} (${mode}): linked, but it should fail")
         endif()
-        set(name "${CMAKE_MATCH_1}")
-        set(description "${CMAKE_MATCH_2}")
-        if(line IN_LIST seen)
-            message(FATAL_ERROR "rejected (${mode}): reported twice: ${line}")
+        if(EXISTS "${dir}/${program}${_exe}")
+            message(FATAL_ERROR "${program} (${mode}): an executable was written")
         endif()
-        list(APPEND seen "${line}")
 
-        set(known FALSE)
-        foreach(entry IN LISTS _rejected_methods)
+        set(seen "")
+        foreach(line IN LISTS diagnostics)
+            string(STRIP "${line}" line)
+            if(NOT line MATCHES "${_diagnostic}")
+                message(FATAL_ERROR
+                    "${program} (${mode}): unexpected diagnostic: ${line}")
+            endif()
+            set(name "${CMAKE_MATCH_1}")
+            set(description "${CMAKE_MATCH_2}")
+            if(line IN_LIST seen)
+                message(FATAL_ERROR "${program} (${mode}): reported twice: ${line}")
+            endif()
+            list(APPEND seen "${line}")
+
+            set(known FALSE)
+            foreach(entry IN LISTS _methods_${program})
+                string(REPLACE "|" ";" entry "${entry}")
+                list(GET entry 0 pattern)
+                list(GET entry 1 expected)
+                if(name MATCHES "${pattern}")
+                    set(known TRUE)
+                    if(NOT description STREQUAL expected)
+                        message(FATAL_ERROR
+                            "${program} (${mode}): ${name} performs '${description}',"
+                            " expected '${expected}'")
+                    endif()
+                endif()
+            endforeach()
+            if(NOT known)
+                message(FATAL_ERROR "${program} (${mode}): unexpected function: ${name}")
+            endif()
+        endforeach()
+
+        foreach(entry IN LISTS _methods_${program})
             string(REPLACE "|" ";" entry "${entry}")
             list(GET entry 0 pattern)
-            list(GET entry 1 expected)
-            if(name MATCHES "${pattern}")
-                set(known TRUE)
-                if(NOT description STREQUAL expected)
-                    message(FATAL_ERROR
-                        "rejected (${mode}): ${name} performs '${description}',"
-                        " expected '${expected}'")
+            set(found FALSE)
+            foreach(line IN LISTS seen)
+                if(line MATCHES "${_diagnostic}" AND CMAKE_MATCH_1 MATCHES "${pattern}")
+                    set(found TRUE)
                 endif()
+            endforeach()
+            if(NOT found)
+                message(FATAL_ERROR
+                    "${program} (${mode}): no diagnostic for ${pattern}\n${output}")
             endif()
         endforeach()
-        if(NOT known)
-            message(FATAL_ERROR "rejected (${mode}): unexpected function: ${name}")
-        endif()
-    endforeach()
-
-    foreach(entry IN LISTS _rejected_methods)
-        string(REPLACE "|" ";" entry "${entry}")
-        list(GET entry 0 pattern)
-        set(found FALSE)
-        foreach(line IN LISTS seen)
-            if(line MATCHES "${_diagnostic}" AND CMAKE_MATCH_1 MATCHES "${pattern}")
-                set(found TRUE)
-            endif()
-        endforeach()
-        if(NOT found)
-            message(FATAL_ERROR
-                "rejected (${mode}): no diagnostic for ${pattern}\n${output}")
-        endif()
     endforeach()
 endforeach()
 
@@ -143,7 +153,8 @@ foreach(mode full thin debug)
     if(NOT run_rc EQUAL 0)
         message(FATAL_ERROR "accepted (${mode}): exited ${run_rc}")
     endif()
-    if(NOT stdout STREQUAL "5\n8\nc\n7\ntrue\n")
+    if(NOT stdout STREQUAL
+        "5\n8\nc\n7\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n")
         message(FATAL_ERROR "accepted (${mode}): unexpected output:\n${stdout}")
     endif()
 endforeach()

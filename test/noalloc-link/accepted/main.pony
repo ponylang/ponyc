@@ -45,6 +45,33 @@ actor Receiver is Sink
   be \noalloc\ put(s: String tag) =>
     None
 
+// Calls that the compiler makes, and calls to C functions that don't allocate.
+primitive Calls
+  fun \noalloc\ boxes(a: Any val, b: Any val): Bool =>
+    a is b
+
+  fun \noalloc\ digests(a: Any val, b: Any val): Bool =>
+    (digestof a) == (digestof b)
+
+  fun \noalloc\ strings(a: String, b: String): Bool =>
+    (a == b) and (a.hash() == b.hash())
+
+  fun \noalloc\ contains(a: Array[String], s: String): Bool =>
+    _contains(a, s)
+
+  fun _contains(a: Array[String], s: String): Bool =>
+    var i: USize = 0
+    while i < a.size() do
+      try
+        if a(i)? == s then return true end
+      end
+      i = i + 1
+    end
+    false
+
+  fun \noalloc\ tangent(x: F64): F64 =>
+    x.tan()
+
 actor Main
   var _count: U64 = 0
 
@@ -62,6 +89,13 @@ actor Main
     let slot: Slot ref = Slot
     env.out.print(_store(slot, slot.p).string())
     env.out.print((_addr(slot.p) == slot.p.usize()).string())
+    let text: String = n.string()
+    env.out.print(Calls.boxes(n, n).string())
+    env.out.print(Calls.boxes((n, text), (n, text)).string())
+    env.out.print(Calls.digests((n, text), (n, text)).string())
+    env.out.print(Calls.strings(text, "4").string())
+    env.out.print(Calls.contains(["3"; "4"], text).string())
+    env.out.print((Calls.tangent(n.f64()) > 1).string())
     bump(n)
     Worker.run()
     let sink: Sink = Receiver

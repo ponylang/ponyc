@@ -9,6 +9,7 @@
 #include "gencall.h"
 #include "genopt.h"
 #include "../ast/printbuf.h"
+#include "../../common/lto_attributes.h"
 #include "../../common/lto_metadata.h"
 #include "../../common/runtime_names.h"
 #include "gentype.h"
@@ -1961,6 +1962,13 @@ void codegen_use_c_abi(compile_t* c, LLVMValueRef fun)
     unsigned inreg = LLVMGetEnumAttributeKindForName("inreg", 5);
     LLVMRemoveEnumAttributeAtIndex(fun, LLVMAttributeReturnIndex, inreg);
   }
+}
+
+void codegen_mark_noalloc_call(compile_t* c, LLVMValueRef call)
+{
+  LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
+    PONY_ATTR_NOALLOC, sizeof(PONY_ATTR_NOALLOC) - 1, "", 0);
+  LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, attr);
 }
 
 LLVMValueRef codegen_c_callback(compile_t* c, LLVMValueRef fun)

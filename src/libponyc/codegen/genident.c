@@ -269,7 +269,9 @@ static LLVMValueRef call_tuple_is(compile_t* c, reach_type_t* left_type,
   LLVMTypeRef params[3] = {c->ptr, c->ptr, c->ptr};
   LLVMTypeRef type = LLVMFunctionType(c->i1, params, 3, false);
   LLVMValueRef args[3] = {l_value, r_fields, r_desc};
-  return codegen_call(c, type, func, args, 3, true);
+  LLVMValueRef result = codegen_call(c, type, func, args, 3, true);
+  codegen_mark_noalloc_call(c, result);
+  return result;
 }
 
 // Whether l_value, which isn't tagged and has the descriptor l_desc, is the
