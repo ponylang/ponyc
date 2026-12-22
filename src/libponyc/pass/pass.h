@@ -336,8 +336,8 @@ typedef struct pass_opt_t
 
   // The entries of module_search_paths that module_init added because of the
   // host OS (such as /usr/local/lib), not because the user listed them. They
-  // hold the build machine's libraries, so a cross build doesn't link from
-  // them. Pony package lookup still searches them.
+  // hold the build machine's libraries, so the link searches them only if
+  // links_build_machine_libs is true. Pony package lookup always does.
   strlist_t* os_search_paths;
 
   // The directories that hold ponyc's own runtime, which is built for

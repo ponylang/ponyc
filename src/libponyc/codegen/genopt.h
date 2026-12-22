@@ -105,6 +105,12 @@ bool is_cross_build(const char* target_triple, bool user_triple,
 // is_cross_build for which triple is the host.
 bool is_cross_compiling(pass_opt_t* opt);
 
+// True if the program links against the build machine's libraries: a native
+// build does, unless --sysroot names another root file system. On macOS,
+// --sysroot names an SDK. That has only the system's libraries, so a native
+// build with one still uses the build machine's others.
+bool links_build_machine_libs(pass_opt_t* opt);
+
 // The arch-os-environment form distros use for multiarch directories
 // (e.g. x86_64-linux-gnu), interned in opt->strtab. 32-bit x86 is always
 // i386 here (i386-linux-gnu), whichever i*86 opt->triple names.
@@ -129,10 +135,10 @@ const char* triple_dynamic_linker(pass_opt_t* opt);
 // nixenv_probe, limited to a Nix toolchain that builds for opt->triple.
 // NIX_CC wraps the build machine's toolchain in a native Nix shell and the
 // target's toolchain in a nixpkgs cross shell. For a native build, returns
-// what nixenv_probe returns. For a cross build, returns true only when the Nix
-// toolchain's dynamic linker has the same file name as the path
-// triple_dynamic_linker returns, and otherwise zeroes nix and returns
-// false.
+// what nixenv_probe returns if links_build_machine_libs is true, and otherwise
+// zeroes nix and returns false. For a cross build, returns true only when the
+// Nix toolchain's dynamic linker has the same file name as the path
+// triple_dynamic_linker returns, and otherwise zeroes nix and returns false.
 bool nixenv_probe_target(pass_opt_t* opt, nixenv_t* nix);
 
 PONY_EXTERN_C_END

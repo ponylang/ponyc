@@ -78,8 +78,9 @@ bool select_runtime_link_inputs(compile_t* c, const char* const* system_dirs,
   size_t system_dir_count, const char** crt_dir, const char** archive);
 
 /** The directory holding the newest libgcc.a of a GCC that builds for the
- * target's architecture, OS, C library and ABI, found under the build
- * machine's GCC directories or relative to sysroot; or else the library
+ * target's architecture, OS, C library and ABI, found in sysroot; or else the
+ * newest one found under the build machine's GCC directories or in a cross
+ * toolchain that sysroot is a part of; or else the library
  * directory holding libgcc.a of a Nix toolchain that builds for the target; or
  * else the directory holding the newest libgcc.a of a GCC for the target's
  * architecture and OS but another C library or ABI; or NULL. arch_prefix is

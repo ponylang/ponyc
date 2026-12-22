@@ -1250,7 +1250,7 @@ bool select_runtime_link_inputs(compile_t* c, const char* const* system_dirs,
 // ponyc failing first with a vaguer one.
 //
 // The generic find_gcc_lib_dir below assumes <base>/<triple>/<ver>/
-// nesting under fixed base_patterns (/usr/lib/gcc, /usr/lib/gcc-cross,
+// nesting under fixed directories (/usr/lib/gcc, /usr/lib/gcc-cross,
 // /usr/local/lib/gcc, ...). Neither DragonFly layout matches: pkg gcc
 // installs to /usr/local/lib/gccNN (NN suffix, not the bare /gcc dir),
 // and base gcc has no <triple>/<ver>/ nesting. Hence a separate helper.
@@ -1409,12 +1409,21 @@ static const char* find_dragonfly_gcc_lib_dir(const char* sysroot,
   return best_dir;
 }
 
-const char* find_gcc_lib_dir(const char* sysroot,
-  const char* arch_prefix, pass_opt_t* opt)
+// The newest GCC that a search has found for the target's C library and ABI,
+// and the newest for another C library or ABI.
+typedef struct found_gcc_t
 {
-  // Search for GCC runtime library directory containing libgcc.a.
-  // Check multiple base paths and pick the highest version.
-  //
+  const char* best_dir;
+  int best_version;
+  const char* other_abi_dir;
+  int other_abi_version;
+} found_gcc_t;
+
+// Search the directory `base` for GCC runtime library directories that contain
+// libgcc.a, and record the newest in `found`.
+static void find_gcc_in(const char* base, const char* arch_prefix,
+  bool target_is_musl, pass_opt_t* opt, found_gcc_t* found)
+{
   // GCC installs its runtime libraries under <base>/<triple>/<version>/.
   // The triple directory name varies across distros — it may be the
   // stripped triple (x86_64-linux-gnu on Ubuntu), the vendor triple
@@ -1424,146 +1433,146 @@ const char* find_gcc_lib_dir(const char* sysroot,
   // and check each for versioned libgcc.a. Filter by arch_prefix and OS to
   // skip GCCs that build for another platform, and prefer a GCC for the
   // target's C library and ABI.
-  //
+  llvm::Triple target(opt->triple);
+  DIR* base_dir = opendir(base);
+  if(base_dir == NULL)
+    return;
+
+  size_t prefix_len = strlen(arch_prefix);
+
+  struct dirent* triple_entry;
+  while((triple_entry = readdir(base_dir)) != NULL)
+  {
+    if(triple_entry->d_name[0] == '.')
+      continue;
+
+    // Skip cross-compiler directories for a different architecture.
+    if(!arch_prefix_matches(triple_entry->d_name, arch_prefix, prefix_len))
+      continue;
+
+    // Skip a GCC that builds for another OS or for no OS, such as the
+    // build machine's Linux GCC when the target is FreeBSD, a mingw-w64
+    // GCC, or a bare-metal arm-none-eabi GCC. A hosted GCC names its OS.
+    llvm::Triple dir_triple(llvm::Triple::normalize(triple_entry->d_name));
+    if(dir_triple.getOS() != target.getOS())
+      continue;
+
+    // Rank a GCC for another C library, ARM float ABI or x32 ABI, such as
+    // the build machine's glibc GCC when the target is musl, below every
+    // GCC for the target's. A Linux GCC whose name has no environment, such
+    // as x86_64-redhat-linux, is glibc.
+    bool abi_matches = target_abi_matches(triple_entry->d_name,
+      opt->triple, target_is_musl);
+    const char** dir = abi_matches ?
+      &found->best_dir : &found->other_abi_dir;
+    int* dir_version = abi_matches ?
+      &found->best_version : &found->other_abi_version;
+
+    char triple_dir[PATH_MAX];
+    snprintf(triple_dir, sizeof(triple_dir), "%s/%s",
+      base, triple_entry->d_name);
+
+    // Search version directories within this triple directory.
+    DIR* ver_dir = opendir(triple_dir);
+    if(ver_dir == NULL)
+      continue;
+
+    struct dirent* ver_entry;
+    while((ver_entry = readdir(ver_dir)) != NULL)
+    {
+      if(ver_entry->d_name[0] == '.')
+        continue;
+
+      // Parse leading numeric component for version comparison.
+      int version = atoi(ver_entry->d_name);
+      if(version <= 0)
+        continue;
+
+      char candidate[PATH_MAX];
+      if(!pony_snprintf_fits(snprintf(candidate, sizeof(candidate),
+        "%s/%s/libgcc.a", triple_dir, ver_entry->d_name),
+        sizeof(candidate)))
+        continue;
+
+      if(file_exists(candidate) && version > *dir_version)
+      {
+        char result[PATH_MAX];
+        if(!pony_snprintf_fits(snprintf(result, sizeof(result), "%s/%s",
+          triple_dir, ver_entry->d_name), sizeof(result)))
+          continue;
+
+        *dir_version = version;
+        *dir = stringtab(opt->strtab, result);
+      }
+    }
+
+    closedir(ver_dir);
+  }
+
+  closedir(base_dir);
+}
+
+const char* find_gcc_lib_dir(const char* sysroot,
+  const char* arch_prefix, pass_opt_t* opt)
+{
+  found_gcc_t found = {NULL, -1, NULL, -1};
+  bool target_is_musl = target_libc_is_musl(opt);
+  char base[PATH_MAX];
+
+  // A GCC in the target's root file system, such as an Alpine root used as a
+  // sysroot, comes before every GCC outside it, even a newer one.
+  if(sysroot[0] != '\0')
+  {
+    const char* sysroot_dirs[] = {
+      "/usr/lib/gcc",
+      "/usr/lib64/gcc",
+      "/usr/local/lib/gcc"
+    };
+
+    for(const char* dir : sysroot_dirs)
+    {
+      if(pony_snprintf_fits(snprintf(base, sizeof(base), "%s%s", sysroot, dir),
+        sizeof(base)))
+        find_gcc_in(base, arch_prefix, target_is_musl, opt, &found);
+    }
+
+    if(found.best_dir != NULL)
+      return found.best_dir;
+  }
+
   // Debian/Ubuntu cross-compiler packages install to /usr/lib/gcc-cross/
   // rather than /usr/lib/gcc/. Custom GCC cross-compiler builds (e.g. the
   // arm/armhf CI containers) install to /usr/local/lib/gcc/.
-  const char* base_patterns[11];
-  int pattern_count = 0;
+  const char* host_dirs[] = {
+    "/usr/lib64/gcc",
+    "/usr/lib/gcc",
+    "/usr/lib/gcc-cross",
+    "/usr/local/lib/gcc",
+    "/usr/local/lib/gcc-cross"
+  };
 
-  char sysroot_rel[PATH_MAX];
-  char sysroot_rel_cross[PATH_MAX];
-  char sysroot_parent_rel[PATH_MAX];
-  char sysroot_parent_rel_cross[PATH_MAX];
-  char sysroot_usr_lib[PATH_MAX];
-  char sysroot_usr_lib64[PATH_MAX];
+  for(const char* dir : host_dirs)
+    find_gcc_in(dir, arch_prefix, target_is_musl, opt, &found);
 
-  base_patterns[pattern_count++] = "/usr/lib64/gcc";
-  base_patterns[pattern_count++] = "/usr/lib/gcc";
-  base_patterns[pattern_count++] = "/usr/lib/gcc-cross";
-  base_patterns[pattern_count++] = "/usr/local/lib/gcc";
-  base_patterns[pattern_count++] = "/usr/local/lib/gcc-cross";
+  // A cross toolchain keeps its GCC next to its sysroot. The first two are for
+  // a sysroot such as /usr/<triple>, the others for /usr/local/<triple>/libc.
+  const char* toolchain_dirs[] = {
+    "/../lib/gcc",
+    "/../lib/gcc-cross",
+    "/../../lib/gcc",
+    "/../../lib/gcc-cross"
+  };
 
-  // <sysroot>/../lib/gcc (handles sysroot=/usr/<triple>)
-  snprintf(sysroot_rel, sizeof(sysroot_rel), "%s/../lib/gcc", sysroot);
-  base_patterns[pattern_count++] = sysroot_rel;
-
-  snprintf(sysroot_rel_cross, sizeof(sysroot_rel_cross),
-    "%s/../lib/gcc-cross", sysroot);
-  base_patterns[pattern_count++] = sysroot_rel_cross;
-
-  // <sysroot>/../../lib/gcc (handles sysroot=/usr/local/<triple>/libc)
-  snprintf(sysroot_parent_rel, sizeof(sysroot_parent_rel),
-    "%s/../../lib/gcc", sysroot);
-  base_patterns[pattern_count++] = sysroot_parent_rel;
-
-  snprintf(sysroot_parent_rel_cross, sizeof(sysroot_parent_rel_cross),
-    "%s/../../lib/gcc-cross", sysroot);
-  base_patterns[pattern_count++] = sysroot_parent_rel_cross;
-
-  // <sysroot>/usr/lib/gcc (a GCC installed in the target's root filesystem,
-  // such as an Alpine root used as a sysroot)
-  snprintf(sysroot_usr_lib, sizeof(sysroot_usr_lib), "%s/usr/lib/gcc",
-    sysroot);
-  base_patterns[pattern_count++] = sysroot_usr_lib;
-
-  snprintf(sysroot_usr_lib64, sizeof(sysroot_usr_lib64), "%s/usr/lib64/gcc",
-    sysroot);
-  base_patterns[pattern_count++] = sysroot_usr_lib64;
-
-  // The newest GCC for the target's C library and ABI, and the newest for
-  // another C library or ABI. The second is used only when no GCC or Nix
-  // toolchain matches, as a sysroot without a GCC of its own still needs
-  // libgcc.a from somewhere.
-  const char* best_dir = NULL;
-  int best_version = -1;
-  const char* other_abi_dir = NULL;
-  int other_abi_version = -1;
-  llvm::Triple target(opt->triple);
-  bool target_is_musl = target_libc_is_musl(opt);
-
-  for(int p = 0; p < pattern_count; p++)
+  for(const char* dir : toolchain_dirs)
   {
-    // Enumerate triple directories under this base path.
-    DIR* base_dir = opendir(base_patterns[p]);
-    if(base_dir == NULL)
-      continue;
-
-    size_t prefix_len = strlen(arch_prefix);
-
-    struct dirent* triple_entry;
-    while((triple_entry = readdir(base_dir)) != NULL)
-    {
-      if(triple_entry->d_name[0] == '.')
-        continue;
-
-      // Skip cross-compiler directories for a different architecture.
-      if(!arch_prefix_matches(triple_entry->d_name, arch_prefix, prefix_len))
-        continue;
-
-      // Skip a GCC that builds for another OS or for no OS, such as the
-      // build machine's Linux GCC when the target is FreeBSD, a mingw-w64
-      // GCC, or a bare-metal arm-none-eabi GCC. A hosted GCC names its OS.
-      llvm::Triple dir_triple(llvm::Triple::normalize(triple_entry->d_name));
-      if(dir_triple.getOS() != target.getOS())
-        continue;
-
-      // Rank a GCC for another C library, ARM float ABI or x32 ABI, such as
-      // the build machine's glibc GCC when the target is musl, below every
-      // GCC for the target's. A Linux GCC whose name has no environment, such
-      // as x86_64-redhat-linux, is glibc.
-      bool abi_matches = target_abi_matches(triple_entry->d_name,
-        opt->triple, target_is_musl);
-      const char** dir = abi_matches ? &best_dir : &other_abi_dir;
-      int* dir_version = abi_matches ? &best_version : &other_abi_version;
-
-      char triple_dir[PATH_MAX];
-      snprintf(triple_dir, sizeof(triple_dir), "%s/%s",
-        base_patterns[p], triple_entry->d_name);
-
-      // Search version directories within this triple directory.
-      DIR* ver_dir = opendir(triple_dir);
-      if(ver_dir == NULL)
-        continue;
-
-      struct dirent* ver_entry;
-      while((ver_entry = readdir(ver_dir)) != NULL)
-      {
-        if(ver_entry->d_name[0] == '.')
-          continue;
-
-        // Parse leading numeric component for version comparison.
-        int version = atoi(ver_entry->d_name);
-        if(version <= 0)
-          continue;
-
-        char candidate[PATH_MAX];
-        if(!pony_snprintf_fits(snprintf(candidate, sizeof(candidate),
-          "%s/%s/libgcc.a", triple_dir, ver_entry->d_name),
-          sizeof(candidate)))
-          continue;
-
-        if(file_exists(candidate) && version > *dir_version)
-        {
-          char result[PATH_MAX];
-          if(!pony_snprintf_fits(snprintf(result, sizeof(result), "%s/%s",
-            triple_dir, ver_entry->d_name), sizeof(result)))
-            continue;
-
-          *dir_version = version;
-          *dir = stringtab(opt->strtab, result);
-        }
-      }
-
-      closedir(ver_dir);
-    }
-
-    closedir(base_dir);
+    if(pony_snprintf_fits(snprintf(base, sizeof(base), "%s%s", sysroot, dir),
+      sizeof(base)))
+      find_gcc_in(base, arch_prefix, target_is_musl, opt, &found);
   }
 
   // Nix fallback: a Nix closure contains exactly one GCC, so
   // version-picking is unnecessary — a flat search for libgcc.a suffices.
-  if(best_dir == NULL)
+  if(found.best_dir == NULL)
   {
     nixenv_t nix;
     if(nixenv_probe_target(opt, &nix))
@@ -1579,7 +1588,9 @@ const char* find_gcc_lib_dir(const char* sysroot,
     }
   }
 
-  return (best_dir != NULL) ? best_dir : other_abi_dir;
+  // A GCC for another C library or ABI is the last choice, as a sysroot without
+  // a GCC of its own still needs libgcc.a from somewhere.
+  return (found.best_dir != NULL) ? found.best_dir : found.other_abi_dir;
 }
 
 // The cross-toolchain sysroot to use when cross-compiling without an
@@ -2914,9 +2925,8 @@ static bool link_exe_lld_macho(compile_t* c, const link_inputs_t* inputs)
 
   // Standard library fallback paths for Homebrew and other system
   // locations. The SDK path above only covers the Xcode/CLT SDK; libraries
-  // installed via Homebrew or from source end up in these locations. They
-  // hold the build machine's libraries, so a cross build leaves them out.
-  if(!is_cross_compiling(c->opt))
+  // installed via Homebrew or from source end up in these locations.
+  if(links_build_machine_libs(c->opt))
   {
     const char* fallback_dirs[] = {
       "/opt/homebrew/lib",
