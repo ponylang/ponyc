@@ -3191,6 +3191,18 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
       default:
       {
+        // The scope pass would put a create constructor that has a guard in a
+        // group with the generated one.
+        if(ast_name(ast_childidx(member, 1)) ==
+          stringtab(opt->strtab, "create"))
+        {
+          ast_error(opt->check.errors, member, "can't reuse name 'create'");
+          ast_error_continue(opt->check.errors, ast,
+            "the compiler adds a 'create' constructor to an object literal");
+          ok = false;
+          break;
+        }
+
         // The literal is freed when it is replaced below. A closed copy keeps
         // the method's references to its own nodes, such as to a narrowing
         // that an iftype in its body declares, pointing into the copy.
