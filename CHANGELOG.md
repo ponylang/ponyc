@@ -423,6 +423,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `.>` using one member's method for a whole intersection or union ([PR #8208](https://github.com/ponylang/ponyc/pull/8208))
 - Fix crashes and wrong arguments for some pairs of methods ([PR #8211](https://github.com/ponylang/ponyc/pull/8211))
 - Fix some crashes and wrong values when a type implements a trait's method with a different signature ([PR #8223](https://github.com/ponylang/ponyc/pull/8223))
+- Fix segfaults and failed matches with traits and interfaces for some type and method names ([PR #8228](https://github.com/ponylang/ponyc/pull/8228))
 
 ### Added
 
