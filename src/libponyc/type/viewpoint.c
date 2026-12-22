@@ -86,6 +86,23 @@ bool viewpoint_left_side_ok(ast_t* arrow)
   return false;
 }
 
+bool viewpoint_arrow_ready_to_reduce(ast_t* ast)
+{
+  if(ast == NULL)
+    return true;
+
+  if((ast_id(ast) == TK_TYPEPARAMREF) && (type_cap(ast) == TK_NONE))
+    return false;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(!viewpoint_arrow_ready_to_reduce(child))
+      return false;
+  }
+
+  return true;
+}
+
 typedef struct type_visit_t
 {
   ast_t* key;
