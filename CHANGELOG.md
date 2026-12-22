@@ -475,6 +475,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compile errors when a directory is named `builtin` ([PR #8324](https://github.com/ponylang/ponyc/pull/8324))
 - Fix wrong values passed to C for small integers ([PR #8329](https://github.com/ponylang/ponyc/pull/8329))
 - Fix `--sysroot` builds linking against the build machine's libraries ([PR #8325](https://github.com/ponylang/ponyc/pull/8325))
+- Fix generic calls on intersections failing because of code that never runs ([PR #8332](https://github.com/ponylang/ponyc/pull/8332))
 
 ### Added
 
