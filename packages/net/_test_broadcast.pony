@@ -1,4 +1,5 @@
 use "pony_test"
+use "time"
 
 class \nodoc\ iso _TestBroadcast is UnitTest
   """
@@ -135,11 +136,12 @@ class \nodoc\ iso _TestBroadcastReceive is UnitTest
   """
   Broadcast-discriminating delivery: a receiver binds to `255.255.255.255`
   itself (on Linux, receives only broadcast-addressed datagrams). A sender
-  sends to the broadcast address at the receiver's port. Completion proves
-  the datagram that arrived was broadcast-addressed.
+  sends to the broadcast address at the receiver's port until the receiver
+  gets the datagram. Completion proves the datagram that arrived was
+  broadcast-addressed.
 
-  Linux-only: bind-to-broadcast semantics are Linux-verified. Falls back
-  to a vacuous pass if the datagram is not delivered.
+  Linux-only: bind-to-broadcast semantics are Linux-verified. The test fails
+  if the datagram is not delivered.
   """
   fun name(): String => "net/BroadcastReceive"
   fun exclusion_group(): String => "net/udp"
@@ -197,18 +199,26 @@ actor \nodoc\ _TestBroadcastReceiveActor
     | let s: _TestBroadcastReceiveSender => s.dispose()
     end
     if not _done then
-      _h.log("broadcast receiver closed before expected datagram; treating" +
-        " as environmental (broadcast may not be deliverable)")
+      _h.fail("broadcast receiver closed before the expected datagram arrived")
     end
-    _h.complete(true)
+    _h.complete(_done)
 
 actor \nodoc\ _TestBroadcastReceiveSender
   is (UDPSocketActor & UDPLifecycleEventReceiver)
+  """
+  Sends `_payload` to the broadcast address on bind and then every 10 ms until
+  it is disposed, so a datagram that's lost only delays the test. Logs the first
+  `send_to` failure of each kind, so the output of a test that times out
+  includes them.
+  """
   var _udp: UDPSocket = UDPSocket.none()
   let _h: TestHelper
   let _port: U16
   let _payload: String
-  var _attempts: U32 = 0
+  let _timers: Timers = Timers
+  var _would_block: Bool = false
+  var _error: Bool = false
+  var _not_open: Bool = false
 
   new create(auth: UDPAuth, port: U16, payload: String, h: TestHelper) =>
     _h = h
@@ -227,8 +237,19 @@ actor \nodoc\ _TestBroadcastReceiveSender
         DNS.broadcast_ip4(DNSAuth(_h.env.root), _port.string())
       let dest = list(0)?
       _h.assert_eq[U32](dest.ipv4_addr(), U32.max_value())
-      _udp.send_to(_payload, dest)
-      _retransmit(dest)
+      _send(dest)
+      let sender: _TestBroadcastReceiveSender tag = this
+      _timers(
+        Timer(
+          object iso is TimerNotify
+            let _s: _TestBroadcastReceiveSender tag = sender
+            let _to: NetAddress val = dest
+            fun ref apply(timer: Timer, count: U64): Bool =>
+              _s._resend(_to)
+              true
+          end,
+          10_000_000,
+          10_000_000))
     else
       _h.fail("couldn't resolve broadcast destination")
       _h.complete(false)
@@ -238,13 +259,29 @@ actor \nodoc\ _TestBroadcastReceiveSender
     _h.fail("broadcast sender bind failed")
     _h.complete(false)
 
-  be _retransmit(dest: NetAddress val) =>
-    if _udp.is_open() then
-      _attempts = _attempts + 1
-      if _attempts > 100 then
-        _udp.close()
-      else
-        _udp.send_to(_payload, dest)
-        _retransmit(dest)
+  be _resend(dest: NetAddress val) =>
+    _send(dest)
+
+  fun ref _send(dest: NetAddress val) =>
+    match \exhaustive\ _udp.send_to(_payload, dest)
+    | SendToOk => None
+    | SendToWouldBlock =>
+      if not _would_block then
+        _would_block = true
+        _h.log("broadcast sender: send_to returned SendToWouldBlock")
+      end
+    | SendToError =>
+      if not _error then
+        _error = true
+        _h.log("broadcast sender: send_to returned SendToError")
+      end
+    | SendToNotOpen =>
+      if not _not_open then
+        _not_open = true
+        _h.log("broadcast sender: send_to returned SendToNotOpen")
       end
     end
+
+  be dispose() =>
+    _timers.dispose()
+    _udp.close()
