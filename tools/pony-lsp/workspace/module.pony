@@ -1,3 +1,4 @@
+use ".."
 use "collections"
 use "files"
 use "itertools"
@@ -78,7 +79,7 @@ class val ModuleData is Comparable[ModuleData val]
       return if origin.rank() > that.origin.rank() then this else that end
     end
     (let first, let second) =
-      if that.project.size() > project.size() then
+      if that._is_nearer(this) then
         (that, this)
       else
         (this, that)
@@ -94,6 +95,24 @@ class val ModuleData is Comparable[ModuleData val]
       end
     end
     ModuleData(first.name, folder, consume all, origin, first.project)
+
+  fun val _is_nearer(that: ModuleData): Bool =>
+    """
+    Return whether the project of this is nearer to the module than the one of
+    `that`. A project with only a symlink to it is the farthest. A tie is
+    decided by the path, so that the result doesn't depend on the order of the
+    scan.
+    """
+    let depth = _depth()
+    let that_depth = that._depth()
+    (depth > that_depth) or ((depth == that_depth) and (project < that.project))
+
+  fun val _depth(): USize =>
+    if CompilerPath.contains(project, folder.path) then
+      project.size()
+    else
+      0
+    end
 
   fun debug(): String =>
     """
