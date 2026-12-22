@@ -319,8 +319,8 @@ static LLVMValueRef tagged_is_raw_number(compile_t* c, LLVMValueRef l_value,
   LLVMMoveBasicBlockAfter(size_block, type_block);
   LLVMMoveBasicBlockAfter(post_block, size_block);
 
-  LLVMValueRef typeid = gentagged_typeid(c, l_value);
-  LLVMValueRef same_type = LLVMBuildICmp(c->builder, LLVMIntEQ, typeid,
+  LLVMValueRef l_typeid = gentagged_typeid(c, l_value);
+  LLVMValueRef same_type = LLVMBuildICmp(c->builder, LLVMIntEQ, l_typeid,
     gendesc_typeid(c, r_desc), "");
   LLVMBuildCondBr(c->builder, same_type, size_block, post_block);
 
@@ -341,7 +341,7 @@ static LLVMValueRef tagged_is_raw_number(compile_t* c, LLVMValueRef l_value,
 
   LLVMPositionBuilderAtEnd(c->builder, size_block);
   LLVMValueRef payload = gentagged_payload(c, l_value, c->i64);
-  LLVMValueRef size = numeric_size(c, typeid);
+  LLVMValueRef size = numeric_size(c, l_typeid);
   LLVMValueRef size_switch = LLVMBuildSwitch(c->builder, size, blocks[0], 2);
   LLVMAddCase(size_switch, LLVMConstInt(c->intptr, 2, false), blocks[1]);
   LLVMAddCase(size_switch, LLVMConstInt(c->intptr, 1, false), blocks[2]);
