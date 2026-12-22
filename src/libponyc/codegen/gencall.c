@@ -1122,35 +1122,22 @@ static LLVMValueRef gen_constructor_receiver(compile_t* c, reach_type_t* t,
 LLVMValueRef gen_funptr(compile_t* c, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_FUNREF) || (ast_id(ast) == TK_BEREF));
-  AST_GET_CHILDREN(ast, receiver, method);
-  ast_t* typeargs = NULL;
-
-  // Dig through function qualification.
-  switch(ast_id(receiver))
-  {
-    case TK_BEREF:
-    case TK_FUNREF:
-      typeargs = method;
-      AST_GET_CHILDREN_NO_DECL(receiver, receiver, method);
-      break;
-
-    default: {}
-  }
+  reach_method_ref_t ref = reach_method_ref(c->frame->reify, ast, c->opt);
 
   // Generate the receiver.
-  LLVMValueRef value = gen_expr(c, receiver);
+  LLVMValueRef value = gen_expr(c, ref.receiver);
 
   if((value == NULL) || (value == GEN_NOVALUE))
+  {
+    reach_method_ref_free(&ref);
     return value;
+  }
 
-  // Get the receiver type.
-  ast_t* type = deferred_reify(c->frame->reify, ast_type(receiver), c->opt);
-  reach_type_t* t = reach_type(c->reach, type, c->opt);
+  reach_type_t* t = reach_type(c->reach, ref.receiver_type, c->opt);
   pony_assert(t != NULL);
 
-  const char* name = ast_name(method);
-  token_id cap = cap_dispatch(type);
-  reach_method_t* m = reach_method(t, cap, name, typeargs, c->opt);
+  token_id cap = cap_dispatch(ref.receiver_type);
+  reach_method_t* m = reach_method(t, cap, ref.name, ref.typeargs, c->opt);
   LLVMValueRef funptr;
 
   if(c->x86_32 && t->is_trait && (t->bare_method != m) &&
@@ -1166,10 +1153,10 @@ LLVMValueRef gen_funptr(compile_t* c, ast_t* ast)
   }
   else
   {
-    funptr = dispatch_function(c, t, m, value, name);
+    funptr = dispatch_function(c, t, m, value, ref.name);
   }
 
-  ast_free_unattached(type);
+  reach_method_ref_free(&ref);
 
   return funptr;
 }
@@ -1452,47 +1439,19 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     return special;
 
   AST_GET_CHILDREN(ast, postfix, positional, named, question);
-  AST_GET_CHILDREN(postfix, receiver, method);
-  ast_t* typeargs = NULL;
 
   deferred_reification_t* reify = c->frame->reify;
+  reach_method_ref_t ref = reach_method_ref(reify, postfix, c->opt);
+  ast_t* receiver = ref.receiver;
+  const char* method_name = ref.name;
 
-  // Dig through function qualification.
-  switch(ast_id(receiver))
-  {
-    case TK_NEWREF:
-    case TK_NEWBEREF:
-    case TK_BEREF:
-    case TK_FUNREF:
-    case TK_BECHAIN:
-    case TK_FUNCHAIN:
-      typeargs = deferred_reify(reify, method, c->opt);
-      AST_GET_CHILDREN_NO_DECL(receiver, receiver, method);
-      break;
-
-    default: {}
-  }
-
-  // Get the receiver type.
-  const char* method_name = ast_name(method);
-  ast_t* type = deferred_reify(reify, ast_type(receiver), c->opt);
-  ast_t* effective_type = method_ref_effective_receiver_type(postfix, type,
-    c->opt);
-
-  if(effective_type != type)
-  {
-    ast_free_unattached(type);
-    type = effective_type;
-  }
-
-  reach_type_t* t = reach_type(c->reach, type, c->opt);
+  reach_type_t* t = reach_type(c->reach, ref.receiver_type, c->opt);
   pony_assert(t != NULL);
 
-  token_id cap = cap_dispatch(type);
-  reach_method_t* m = reach_method(t, cap, method_name, typeargs, c->opt);
+  token_id cap = cap_dispatch(ref.receiver_type);
+  reach_method_t* m = reach_method(t, cap, method_name, ref.typeargs, c->opt);
 
-  ast_free_unattached(type);
-  ast_free_unattached(typeargs);
+  reach_method_ref_free(&ref);
 
   bool is_constructor =
     (ast_id(postfix) == TK_NEWREF) || (ast_id(postfix) == TK_NEWBEREF);

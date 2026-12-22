@@ -201,6 +201,27 @@ reach_method_t* reach_method(reach_type_t* t, token_id cap,
 reach_method_name_t* reach_method_name(reach_type_t* t,
   const char* name);
 
+/** The receiver, method name and reified types of a method reference, such as
+ * a TK_FUNREF or TK_NEWREF, with or without type arguments. `receiver` belongs
+ * to the reference's AST. Free the types with reach_method_ref_free.
+ */
+typedef struct reach_method_ref_t
+{
+  ast_t* receiver;
+  const char* name;
+
+  // The reified type to look the method up on and dispatch with.
+  ast_t* receiver_type;
+
+  // The reified method type arguments, or NULL if the reference has none.
+  ast_t* typeargs;
+} reach_method_ref_t;
+
+reach_method_ref_t reach_method_ref(deferred_reification_t* reify,
+  ast_t* method_ref, pass_opt_t* opt);
+
+void reach_method_ref_free(reach_method_ref_t* ref);
+
 uint32_t reach_vtable_index(reach_type_t* t, const char* name, pass_opt_t* opt);
 
 /** Return true if a method is partial.
