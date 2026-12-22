@@ -9,6 +9,8 @@ primitive \nodoc\ _URITests is TestList
     test(_URIToPathTest)
     test(_URIToPathNoSchemeTest)
     test(_URIToPathDecodeTest)
+    test(_URIFilePathTest)
+    test(_URIPonyFileTest)
     test(_URIFromPathTest)
     test(_URIFromPathEncodeTest)
     test(_URIFromPathAlreadyURITest)
@@ -35,7 +37,7 @@ class \nodoc\ iso _URIToPathTest is UnitTest
 
 class \nodoc\ iso _URIToPathNoSchemeTest is UnitTest
   """
-  A string with no "://" is returned without decoding: a path is bytes, so a
+  A string without a scheme is returned without decoding: a path is bytes, so a
   '%' in one is part of a filename. On Windows, backslashes are normalized
   to `/`.
   """
@@ -103,6 +105,97 @@ class \nodoc\ iso _URIToPathDecodeTest is UnitTest
       h.assert_eq[String](
         "/a/%ZZ.pony",
         Uris.to_path("file:///a/%ZZ.pony"))
+    end
+
+class \nodoc\ iso _URIFilePathTest is UnitTest
+  """
+  Only a URI or path of a local file has a file path. `to_path` returns any
+  other URI unchanged, so that no file is found for it.
+  """
+  fun name(): String => "uris/file_path"
+
+  fun apply(h: TestHelper) =>
+    let local =
+      ifdef windows then
+        [ as (String, String):
+          ("file:///C:/a b", "C:/a b")
+          ("file:///C:/a%20b", "C:/a b")
+          ("file:///c%3A/a", "c:/a")
+          ("file:/C:/a%20b", "C:/a b")
+          ("file://localhost/C:/a%20b", "C:/a b")
+          ("file://localhost/c%3A/a", "c:/a")
+          ("FILE:///C:/a", "C:/a")
+          ("file://C:/a%20b", "C:/a b")
+          ("file://c%3A/a", "c:/a")
+          ("file://C:\\a\\b.pony", "C:\\a\\b.pony")
+          ("file://C:\\a/b.pony", "C:\\a/b.pony")
+          ("file://C%3A%5Ca%5Cb.pony", "C:\\a\\b.pony")
+          ("file://\\\\pc\\share\\b.pony", "\\\\pc\\share\\b.pony")
+          ("C:\\a\\50%20off", "C:/a/50%20off")
+          ("C:/a", "C:/a") ]
+      else
+        [ as (String, String):
+          ("file:///a b", "/a b")
+          ("file:///a%20b", "/a b")
+          ("file:/a%20b", "/a b")
+          ("file://localhost/a%20b", "/a b")
+          ("file://LocalHost/a", "/a")
+          ("FILE:///a", "/a")
+          ("file:///", "/")
+          ("/a/50%20off", "/a/50%20off")
+          ("/a/b:c", "/a/b:c") ]
+      end
+    for (uri, path) in local.values() do
+      match Uris.file_path(uri)
+      | let found: String => h.assert_eq[String](path, found, uri)
+      | None => h.fail("no path for " + uri)
+      end
+      h.assert_eq[String](path, Uris.to_path(uri), uri)
+    end
+
+    for uri in
+      [ "untitled:Untitled-1"
+        "git:/a/b.pony?%7B%22ref%22%3A%22~%22%7D"
+        "diff:///a/b.pony"
+        "vscode-vfs://github/a/b"
+        "file://server/share/b.pony"
+        "file://pc/share/b.pony"
+        "file://a:80/b.pony"
+        "file://localhost"
+        "file:b.pony"
+        "file:"
+        "a/b.pony"
+        "" ].values()
+    do
+      h.assert_true(Uris.file_path(uri) is None, uri)
+      h.assert_eq[String](uri, Uris.to_path(uri))
+    end
+    ifdef not windows then
+      h.assert_true(Uris.file_path("file://C:/a") is None)
+    end
+
+class \nodoc\ iso _URIPonyFileTest is UnitTest
+  fun name(): String => "uris/is_pony_file"
+
+  fun apply(h: TestHelper) =>
+    let root = ifdef windows then "/C:/p/" else "/p/" end
+    for name' in
+      ["a.pony"; "a%2Epony"; "a.b.pony"; "new%20file.pony"].values()
+    do
+      h.assert_true(Uris.is_pony_file("file://" + root + name'), name')
+      h.assert_true(Uris.is_pony_file("file:" + root + name'), name')
+    end
+    for name' in
+      [ "corral.json"; "README.md"; "pony"; "a.pony.orig"; "a.PONY"
+        ".a.pony"; "a.pony/b"; "a.pony/" ].values()
+    do
+      h.assert_false(Uris.is_pony_file("file://" + root + name'), name')
+    end
+    for uri in
+      [ "untitled:a.pony"; "git:/p/a.pony"; "diff:///p/a.pony"
+        "file://server/p/a.pony"; "a.pony" ].values()
+    do
+      h.assert_false(Uris.is_pony_file(uri), uri)
     end
 
 class \nodoc\ iso _URIFromPathTest is UnitTest
