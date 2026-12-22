@@ -455,6 +455,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `\likely\` and `\unlikely\` on match cases ([PR #8292](https://github.com/ponylang/ponyc/pull/8292))
 - Fix wrong values passed to C for numbers in unions and interfaces ([PR #8291](https://github.com/ponylang/ponyc/pull/8291))
 - Fix swapped type labels in `as` errors ([PR #8293](https://github.com/ponylang/ponyc/pull/8293))
+- Fix crash or wrong result when calling a bare function through a trait ([PR #8299](https://github.com/ponylang/ponyc/pull/8299))
 
 ### Added
 
