@@ -5,6 +5,7 @@
 #include "../ast/lexer.h"
 #include "../ast/symtab.h"
 #include "platformfuns.h"
+#include "program.h"
 #include "../pass/pass.h"
 #include "ponyassert.h"
 #include <stdio.h>
@@ -354,6 +355,23 @@ static void check_config_count(buildflagset_t* config, ast_t* location)
 }
 
 
+// Whether the given condition is true for any config.
+static bool cond_possible(ast_t* cond, pass_opt_t* opt)
+{
+  buildflagset_t* config = buildflagset_create();
+  find_flags_in_cond(cond, config);
+  check_config_count(config, cond);
+  buildflagset_startenum(config);
+  bool possible = false;
+
+  while(!possible && buildflagset_next(config))
+    possible = cond_eval(cond, config, false, opt);
+
+  buildflagset_free(config);
+  return possible;
+}
+
+
 // Find the declaration for the given FFI call that is valid for the given
 // build config, within the specified ifdef condition (NULL for none).
 // Returns: true on success, false on failure.
@@ -418,24 +436,7 @@ bool ifdef_cond_normalise(ast_t** astp, pass_opt_t* opt)
   cond_normalise(astp, opt);
 
   // Check whether condition can ever be true.
-  buildflagset_t* config = buildflagset_create();
-  find_flags_in_cond(*astp, config);
-  check_config_count(config, *astp);
-  buildflagset_startenum(config);
-
-  while(buildflagset_next(config))
-  {
-    if(cond_eval(*astp, config, false, opt))
-    {
-      // Condition is true for this config.
-      buildflagset_free(config);
-      return true;
-    }
-  }
-
-  // Condition isn't true for any configs.
-  buildflagset_free(config);
-  return false;
+  return cond_possible(*astp, opt);
 }
 
 
@@ -597,6 +598,26 @@ bool ifdef_cond_eval(ast_t* ast, pass_opt_t* opt)
 }
 
 
+ast_t* ifdef_enclosing_cond(typecheck_t* t, pass_opt_t* opt)
+{
+  ast_t* outer = t->frame->literal_ifdef_cond;
+  ast_t* inner = t->frame->ifdef_cond;
+
+  if((outer == NULL) || (inner == NULL))
+    return ast_dup((outer != NULL) ? outer : inner);
+
+  ast_t* both = ast_from(inner, TK_IFDEFAND);
+  ast_append(both, outer);
+  ast_append(both, inner);
+
+  if(cond_possible(both, opt))
+    return both;
+
+  ast_free_unattached(both);
+  return ast_dup(inner);
+}
+
+
 bool ffi_get_decl(typecheck_t* t, ast_t* ast, ast_t** out_decl,
   pass_opt_t* opt)
 {
@@ -624,7 +645,11 @@ bool ffi_get_decl(typecheck_t* t, ast_t* ast, ast_t** out_decl,
   {
     // We've not looked that up yet.
     pony_assert(decl == NULL);
-    if(!find_ffi_decl(ast, t->frame->module, t->frame->ifdef_cond, &decl, opt))
+    ast_t* cond = ifdef_enclosing_cond(t, opt);
+    bool found = find_ffi_decl(ast, t->frame->module, cond, &decl, opt);
+    ast_free_unattached(cond);
+
+    if(!found)
     {
       // That went wrong. Record that so we don't try again.
       bool ok = symtab_add(symtab, ffi_name, NULL, SYM_ERROR, opt->strtab);
@@ -643,6 +668,49 @@ bool ffi_get_decl(typecheck_t* t, ast_t* ast, ast_t** out_decl,
 
   *out_decl = decl;
   return true;
+}
+
+
+bool ifdef_excludes_method(ast_t* method, pass_opt_t* opt)
+{
+  ast_t* def = ast_parent(method);
+
+  if((def != NULL) && (ast_id(def) == TK_METHODGROUP))
+    def = ast_parent(def);
+
+  if((def != NULL) && (ast_id(def) == TK_MEMBERS))
+    def = ast_parent(def);
+
+  if((def == NULL) || !ast_checkflag(def, AST_FLAG_OBJECT_LITERAL))
+    return false;
+
+  ast_t* literal_ifdef = program_literal_ifdef(def);
+
+  if((literal_ifdef == NULL) ||
+    ifdef_cond_eval(ast_child(literal_ifdef), opt))
+    return false;
+
+  // A default argument is copied to the calls that use it, and they can be in
+  // code for our target.
+  for(const anon_key_t* key = program_anon_key(def); key != NULL;
+    key = program_anon_key(key->enclosing))
+  {
+    if(key->slot == ANON_SLOT_PARAM_DEFAULT)
+      return false;
+  }
+
+  return true;
+}
+
+
+bool ifdef_excludes_ffi_call(ast_t* method, ast_t* decl, pass_opt_t* opt)
+{
+  pony_assert(ast_id(decl) == TK_FFIDECL);
+  ast_t* use = ast_parent(decl);
+  pony_assert(ast_id(use) == TK_USE);
+
+  return !ifdef_cond_eval(ast_childidx(use, 2), opt) &&
+    ifdef_excludes_method(method, opt);
 }
 
 

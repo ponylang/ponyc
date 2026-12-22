@@ -281,6 +281,17 @@ void program_record_anon(ast_t* def, ast_t* point);
  */
 const anon_key_t* program_anon_key(ast_t* def);
 
+/** Records the condition of the `ifdef`s that an object literal is written in,
+ * for `def`, the type that the compiler made for the literal. The program takes
+ * ownership of `cond`, which has no parent.
+ */
+void program_set_literal_ifdef(ast_t* def, ast_t* cond);
+
+/** A node whose only child is the condition recorded for `def`, or NULL if
+ * there is none. The node has its own symbol table, like code in an `ifdef`.
+ */
+ast_t* program_literal_ifdef(ast_t* def);
+
 /** Whether `ast` is a method: a `fun`, a `be` or a `new`.
  */
 bool program_is_method(ast_t* ast);

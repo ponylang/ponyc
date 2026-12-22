@@ -10616,8 +10616,9 @@ TEST_F(LambdaTest,
   DO(test_expected_errors(src, "expr", errs));
 }
 
-// The anonymous actor isn't inside the ifdef that the literal is written in.
-TEST_F(LambdaTest, ActorObjectLiteralFieldInitFFICallIgnoresEnclosingIfdef)
+// The code of a literal is only for the builds that the ifdef around the
+// literal is for.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitFFICallUsesEnclosingIfdef)
 {
   const char* src =
     "use @f[I32]() if linux\n"
@@ -10629,12 +10630,133 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitFFICallIgnoresEnclosingIfdef)
     "        let p: I32 = @f()\n"
     "        be go() => None\n"
     "      end\n"
-    "    end";
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ObjectLiteralMethodFFICallUsesEnclosingIfdef)
+{
+  const char* src =
+    "use @f[I32]() if linux\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    ifdef linux then\n"
+    "      let a = object\n"
+    "        be go() => @f()\n"
+    "      end\n"
+    "      let o = object\n"
+    "        fun go(x: I32 = @f()): I32 => x\n"
+    "      end\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaFFICallUsesEnclosingIfdefElse)
+{
+  const char* src =
+    "use @f[I32]() if linux\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    ifdef not linux then None\n"
+    "    else\n"
+    "      let a = {(): I32 => @f()}\n"
+    "      let b = @{(): I32 => @f()}\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, NestedLambdaFFICallUsesEnclosingIfdef)
+{
+  const char* src =
+    "use @f[I32]() if linux\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    ifdef linux then\n"
+    "      let a = {(): I32 =>\n"
+    "        let b = {(): I32 => ifdef debug then @f() else @f() end}\n"
+    "        b()\n"
+    "      }\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, IfdefInLambdaCanRepeatEnclosingIfdef)
+{
+  const char* src =
+    "use @f[I32]() if linux\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    ifdef linux then\n"
+    "      let a = {(): I32 => ifdef linux then @f() else 0 end}\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, IfdefInLambdaCanContradictEnclosingIfdef)
+{
+  const char* src =
+    "use @f[I32]() if linux\n"
+    "use @g[I32]() if windows\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    ifdef linux then\n"
+    "      let a = {(): I32 =>\n"
+    "        ifdef windows then\n"
+    "          let b = {(): I32 => @g()}\n"
+    "          b()\n"
+    "        elseif osx then\n"
+    "          0\n"
+    "        else\n"
+    "          @f()\n"
+    "        end\n"
+    "      }\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaFFICallNotDeclaredForEnclosingIfdef)
+{
+  const char* src =
+    "use @f[I32]() if linux\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    ifdef windows then\n"
+    "      let a = {(): I32 => @f()}\n"
+    "    end\n";
 
   const char* errs[] = {
-    "No FFI declaration found for '@f'",
+    "No FFI declaration found for '@f' in config: windows",
     NULL};
   DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, LambdaInEachIfdefBranchUsesItsOwnDeclaration)
+{
+  const char* src =
+    "use @f[I32]() if linux\n"
+    "use @f[I32](x: I32) if not linux\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    ifdef linux then\n"
+    "      let a = {(): I32 => @f()}\n"
+    "    else\n"
+    "      let a = {(): I32 => @f(1)}\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesInferredAndUnionTrnAsVal)

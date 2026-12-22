@@ -9,6 +9,7 @@
 #include "genreference.h"
 #include "gentype.h"
 #include "../pass/names.h"
+#include "../pkg/ifdef.h"
 #include "../type/assemble.h"
 #include "../type/subtype.h"
 #include "../type/reify.h"
@@ -1579,7 +1580,7 @@ static void primitive_call(compile_t* c, const char* method)
 
     reach_method_t* m = reach_method(t, TK_NONE, method, NULL, c->opt);
 
-    if(m == NULL)
+    if((m == NULL) || ifdef_excludes_method(m->fun->ast, c->opt))
       continue;
 
     compile_type_t* c_t = (compile_type_t*)t->c_type;

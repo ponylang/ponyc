@@ -204,14 +204,16 @@ DECLARE_HASHMAP(alpha_origin_map, alpha_origin_map_t, alpha_typeparam_t);
 DEFINE_HASHMAP(alpha_origin_map, alpha_origin_map_t, alpha_typeparam_t,
   alpha_origin_hash, alpha_origin_cmp, NULL);
 
-// An anonymous definition, its name and its origin. A lookup checks the
-// name too, so a definition that a later one replaced at the same address
-// isn't taken for it.
+// An anonymous definition, its name, its origin, and for an object literal, the
+// condition of the `ifdef`s that it's written in. A lookup checks the name too,
+// so a definition that a later one replaced at the same address isn't taken for
+// it.
 typedef struct anon_entry_t
 {
   ast_t* def;
   const char* name;
   anon_key_t key;
+  ast_t* literal_ifdef;
 } anon_entry_t;
 
 static size_t anon_entry_hash(anon_entry_t* e)
@@ -226,6 +228,7 @@ static bool anon_entry_cmp(anon_entry_t* a, anon_entry_t* b)
 
 static void anon_entry_free(anon_entry_t* e)
 {
+  ast_free_unattached(e->literal_ifdef);
   POOL_FREE(anon_entry_t, e);
 }
 
@@ -1706,15 +1709,18 @@ void program_record_anon(ast_t* def, ast_t* point)
   {
     e = POOL_ALLOC(anon_entry_t);
     e->def = def;
+    e->literal_ifdef = NULL;
     anon_map_putindex(&p->anon_keys, e, i);
   }
 
   e->name = ast_name(ast_child(def));
   e->key = key;
+  ast_free_unattached(e->literal_ifdef);
+  e->literal_ifdef = NULL;
 }
 
 
-const anon_key_t* program_anon_key(ast_t* def)
+static anon_entry_t* find_anon_entry(ast_t* def)
 {
   ast_t* program = ast_nearest(def, TK_PROGRAM);
 
@@ -1730,5 +1736,30 @@ const anon_key_t* program_anon_key(ast_t* def)
   if((e == NULL) || (e->name != ast_name(ast_child(def))))
     return NULL;
 
-  return &e->key;
+  return e;
+}
+
+
+const anon_key_t* program_anon_key(ast_t* def)
+{
+  anon_entry_t* e = find_anon_entry(def);
+  return (e != NULL) ? &e->key : NULL;
+}
+
+
+void program_set_literal_ifdef(ast_t* def, ast_t* cond)
+{
+  anon_entry_t* e = find_anon_entry(def);
+  pony_assert((e != NULL) && (e->literal_ifdef == NULL));
+
+  e->literal_ifdef = ast_from(cond, TK_SEQ);
+  ast_scope(e->literal_ifdef);
+  ast_add(e->literal_ifdef, cond);
+}
+
+
+ast_t* program_literal_ifdef(ast_t* def)
+{
+  anon_entry_t* e = find_anon_entry(def);
+  return (e != NULL) ? e->literal_ifdef : NULL;
 }

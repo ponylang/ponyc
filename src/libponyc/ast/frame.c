@@ -1,6 +1,7 @@
 #include "frame.h"
 #include "ast.h"
 #include "error.h"
+#include "../pkg/program.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -63,6 +64,7 @@ bool frame_push(typecheck_t* t, ast_t* ast)
       t->frame->file = ast;
       t->frame->ifdef_cond = NULL;
       t->frame->ifdef_clause = ast;
+      t->frame->literal_ifdef_cond = NULL;
       break;
 
     case TK_INTERFACE:
@@ -71,9 +73,21 @@ bool frame_push(typecheck_t* t, ast_t* ast)
     case TK_STRUCT:
     case TK_CLASS:
     case TK_ACTOR:
+    {
       pop = push_frame(t);
       t->frame->type = ast;
+
+      // An object literal's type isn't in the `ifdef` that the literal is in.
+      ast_t* literal_ifdef = ast_checkflag(ast, AST_FLAG_OBJECT_LITERAL) ?
+        program_literal_ifdef(ast) : NULL;
+
+      if(literal_ifdef != NULL)
+      {
+        t->frame->literal_ifdef_cond = ast_child(literal_ifdef);
+        t->frame->ifdef_clause = literal_ifdef;
+      }
       break;
+    }
 
     case TK_PROVIDES:
       pop = push_frame(t);
