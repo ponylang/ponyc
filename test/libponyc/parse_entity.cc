@@ -7,6 +7,10 @@
 #define TEST_ERROR(src) DO(test_error(src, "syntax"))
 #define TEST_COMPILE(src) DO(test_compile(src, "syntax"))
 
+#define TEST_ERRORS_1(src, err1) \
+  { const char* errs[] = {err1, NULL}; \
+    DO(test_expected_errors(src, "syntax", errs)); }
+
 
 class ParseEntityTest : public PassTest
 {};
@@ -264,11 +268,11 @@ TEST_F(ParseEntityTest, TraitCannotHaveFields)
 }
 
 
-TEST_F(ParseEntityTest, TraitCannotHaveConstructor)
+TEST_F(ParseEntityTest, TraitConstructorCannotHaveBody)
 {
   const char* src = "trait Foo new m() => 3";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "trait constructor cannot specify body");
 }
 
 
@@ -326,11 +330,11 @@ TEST_F(ParseEntityTest, InterfaceCannotHaveFields)
 }
 
 
-TEST_F(ParseEntityTest, InterfaceCannotHaveConstructor)
+TEST_F(ParseEntityTest, InterfaceConstructorCannotHaveBody)
 {
   const char* src = "interface Foo new m() => 3";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "interface constructor cannot specify body");
 }
 
 
@@ -396,9 +400,9 @@ TEST_F(ParseEntityTest, FunctionMaximal)
 
 TEST_F(ParseEntityTest, FunctionCannotHaveEllipsis)
 {
-  const char* src = "class Foo ref fun m(x:U32, ...) => 3";
+  const char* src = "class Foo fun ref m(x:U32, ...) => 3";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "... may only appear in FFI declarations");
 }
 
 
@@ -426,35 +430,35 @@ TEST_F(ParseEntityTest, ClassFunctionMustHaveBody)
 }
 
 
-TEST_F(ParseEntityTest, ClassFunctionCannotBeCCallable)
+TEST_F(ParseEntityTest, ClassBareFunctionCannotHaveCapability)
 {
   const char* src = "class Foo fun ref @m() => 3";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "syntax error: expected method name after capability");
 }
 
 
-TEST_F(ParseEntityTest, PrimitiveFunctionCannotBeCCallable)
+TEST_F(ParseEntityTest, PrimitiveBareFunctionCannotHaveCapability)
 {
   const char* src = "primitive Foo fun ref @m() => 3";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "syntax error: expected method name after capability");
 }
 
 
-TEST_F(ParseEntityTest, TraitFunctionCannotBeCCallable)
+TEST_F(ParseEntityTest, TraitBareFunctionCannotHaveCapability)
 {
   const char* src = "trait Foo fun ref @m()";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "syntax error: expected method name after capability");
 }
 
 
-TEST_F(ParseEntityTest, InterfaceFunctionCannotBeCCallable)
+TEST_F(ParseEntityTest, InterfaceBareFunctionCannotHaveCapability)
 {
   const char* src = "interface Foo fun ref @m()";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "syntax error: expected method name after capability");
 }
 
 
@@ -532,19 +536,19 @@ TEST_F(ParseEntityTest, InterfaceBehaviourBodiesAreOptional)
 }
 
 
-TEST_F(ParseEntityTest, TraitBehaviourCannotBeCCallable)
+TEST_F(ParseEntityTest, TraitBehaviourCannotBeBare)
 {
-  const char* src = "trait Foo be ref @m()";
+  const char* src = "trait Foo be @m()";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "trait behaviour cannot specify bareness");
 }
 
 
-TEST_F(ParseEntityTest, InterfaceBehaviourCannotBeCCallable)
+TEST_F(ParseEntityTest, InterfaceBehaviourCannotBeBare)
 {
-  const char* src = "interface Foo be ref @m()";
+  const char* src = "interface Foo be @m()";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "interface behaviour cannot specify bareness");
 }
 
 
