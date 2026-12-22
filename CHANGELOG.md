@@ -480,6 +480,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix crashes and wrong values from tuples and numbers in methods called through a trait or interface ([PR #8340](https://github.com/ponylang/ponyc/pull/8340))
 - Fix the `\noalloc\` check missing methods and rejecting valid ones ([PR #8343](https://github.com/ponylang/ponyc/pull/8343))
 - Fix compiler crashes when using a tuple as an interface ([PR #8346](https://github.com/ponylang/ponyc/pull/8346))
+- Fix pony-lsp not starting with a missing workspace folder or with projects that link to each other ([PR #8354](https://github.com/ponylang/ponyc/pull/8354))
 
 ### Added
 
