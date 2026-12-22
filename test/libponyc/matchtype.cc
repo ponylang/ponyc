@@ -7405,6 +7405,49 @@ TEST_F(MatchTypeTest, CantAsCastAnyTagToTupleWithStruct)
   TEST_ERRORS_1(src, "since a struct lacks a type descriptor");
 }
 
+TEST_F(MatchTypeTest, AsErrorsNameTheTypesTheWayMatchDoes)
+{
+  // The match type is the type of the expression, and the pattern type is the
+  // type that it's cast to.
+  const char* cap_src =
+    "class A\n"
+    "primitive P\n"
+    "  fun f(x: (A ref | None)): A val ? =>\n"
+    "    x as A val\n";
+
+  const char* cap_errs[] = {"this capture violates capabilities", NULL};
+  const char* cap_frame[] = {
+    "match type: (A ref | None val)",
+    "pattern type: A val",
+    "matching A ref with A val could violate capabilities",
+    "matching (A ref | None val) with A val could violate capabilities",
+    NULL
+  };
+  const char** cap_frames[] = {cap_frame, NULL};
+  DO(test_expected_error_frames(cap_src, "expr", cap_errs, cap_frames));
+
+  TearDown();
+  SetUp();
+
+  const char* struct_src =
+    "struct S\n"
+    "primitive P\n"
+    "  fun f(x: Any ref): S ref ? =>\n"
+    "    x as S ref\n";
+
+  const char* struct_errs[] = {"since a struct lacks a type descriptor", NULL};
+  const char* struct_frame[] = {
+    "a struct cannot be part of a union type. match type: Any ref",
+    "pattern type: S ref",
+    "Any ref cannot match S ref: the pattern type is a struct",
+    "since a struct has no type descriptor",
+    NULL
+  };
+  const char** struct_frames[] = {struct_frame, NULL};
+  DO(test_expected_error_frames(struct_src, "expr", struct_errs,
+    struct_frames));
+}
+
 TEST_F(MatchTypeTest, CantCapturePartiallyEphemeralTupleAsThisArrowAnyIso)
 {
   const char* src =

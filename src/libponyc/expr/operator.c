@@ -1819,10 +1819,10 @@ bool expr_as(pass_opt_t* opt, ast_t** astp)
   {
     errorframe_t frame = NULL;
     ast_error_frame(&frame, ast, "this capture violates capabilities");
-    ast_error_frame(&frame, type,
-      "match type: %s", ast_print_type(type, opt->strtab));
     ast_error_frame(&frame, expr,
-      "pattern type: %s", ast_print_type(expr_type, opt->strtab));
+      "match type: %s", ast_print_type(expr_type, opt->strtab));
+    ast_error_frame(&frame, type,
+      "pattern type: %s", ast_print_type(type, opt->strtab));
     errorframe_append(&frame, &info);
     errorframe_report(&frame, opt->check.errors);
     ast_free(pattern_root);
@@ -1835,11 +1835,11 @@ bool expr_as(pass_opt_t* opt, ast_t** astp)
       "since a struct lacks a type descriptor",
       ast_print_type(expr_type, opt->strtab),
       ast_print_type(type, opt->strtab));
-    ast_error_frame(&frame, type,
-      "match type: %s", ast_print_type(type, opt->strtab));
     ast_error_frame(&frame, expr,
       "a struct cannot be part of a union type. "
-      "pattern type: %s", ast_print_type(expr_type, opt->strtab));
+      "match type: %s", ast_print_type(expr_type, opt->strtab));
+    ast_error_frame(&frame, type,
+      "pattern type: %s", ast_print_type(type, opt->strtab));
     errorframe_append(&frame, &info);
     errorframe_report(&frame, opt->check.errors);
     ast_free(pattern_root);
