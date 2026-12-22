@@ -16,6 +16,12 @@ bool module_has_exports(ast_t* module, pass_opt_t* opt);
 /** Replace characters not valid in a C identifier with underscores, in place. */
 void sanitize_c_name(char* name);
 
+/** Return the name of the C function for the method `method` of the exported
+ *  type `type`, from the string table. `prefix` is what the names of the
+ *  package's functions start with, or "" for the program's own package. */
+const char* export_c_name(const char* prefix, const char* type,
+  const char* method, pass_opt_t* opt);
+
 /** Extract the C-facing name from a use statement (alias or path basename). */
 const char* resolve_use_name(ast_t* use_node);
 

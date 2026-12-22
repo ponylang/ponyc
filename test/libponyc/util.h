@@ -177,6 +177,13 @@ protected:
   // the previously loaded module
   ast_t* numeric_literal(uint64_t num);
 
+  // The error at `index` in the list, or NULL.
+  errormsg_t* nth_error(size_t index);
+
+  // The first Info line with the text `info` of the error at `index` in the
+  // list, or NULL.
+  errormsg_t* find_info(size_t index, const char* info);
+
 private:
   const char* _builtin_src;
   const char* _first_pkg_path;
@@ -195,13 +202,6 @@ private:
   ast_t* type_of_within(ast_t* ast, const char* name);
 
   ast_t* numeric_literal_within(ast_t* ast, uint64_t num);
-
-  // The error at `index` in the list, or NULL.
-  errormsg_t* nth_error(size_t index);
-
-  // The first Info line with the text `info` of the error at `index` in the
-  // list, or NULL.
-  errormsg_t* find_info(size_t index, const char* info);
 };
 
 
