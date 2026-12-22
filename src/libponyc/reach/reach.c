@@ -696,6 +696,52 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   reach_mangled_putindex(&n2->r_mangled, mangled, index);
 }
 
+// Adding a method can add types and methods to the maps in reach_t and
+// reach_type_t, and an insertion can move an item to a place that a loop over
+// the map has already passed. So a loop whose body can add to its own map goes
+// over an array of the items that are in the map when the loop starts. Free the
+// array with free_items.
+static reach_type_t** types_in(reach_type_cache_t* map, size_t* count)
+{
+  *count = reach_type_cache_size(map);
+
+  if(*count == 0)
+    return NULL;
+
+  reach_type_t** items = (reach_type_t**)ponyint_pool_alloc_size(
+    *count * sizeof(reach_type_t*));
+  size_t i = HASHMAP_BEGIN;
+
+  for(size_t n = 0; n < *count; n++)
+    items[n] = reach_type_cache_next(map, &i);
+
+  return items;
+}
+
+static reach_method_name_t** method_names_in(reach_method_names_t* map,
+  size_t* count)
+{
+  *count = reach_method_names_size(map);
+
+  if(*count == 0)
+    return NULL;
+
+  reach_method_name_t** items = (reach_method_name_t**)ponyint_pool_alloc_size(
+    *count * sizeof(reach_method_name_t*));
+  size_t i = HASHMAP_BEGIN;
+
+  for(size_t n = 0; n < *count; n++)
+    items[n] = reach_method_names_next(map, &i);
+
+  return items;
+}
+
+static void free_items(void* items, size_t count)
+{
+  if(items != NULL)
+    ponyint_pool_free_size(count * sizeof(void*), items);
+}
+
 static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m, pass_opt_t* opt)
 {
@@ -707,12 +753,15 @@ static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
     case TK_INTERFACE:
     case TK_TRAIT:
     {
-      size_t i = HASHMAP_BEGIN;
-      reach_type_t* t2;
+      // add_subtype_edge gives m to each type that this loop adds to
+      // t->subtypes.
+      size_t count;
+      reach_type_t** subtypes = types_in(&t->subtypes, &count);
 
-      while((t2 = reach_type_cache_next(&t->subtypes, &i)) != NULL)
-        add_rmethod_to_subtype(r, t2, n, m, opt);
+      for(size_t i = 0; i < count; i++)
+        add_rmethod_to_subtype(r, subtypes[i], n, m, opt);
 
+      free_items(subtypes, count);
       break;
     }
 
@@ -1041,20 +1090,27 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 static void add_methods_to_type(reach_t* r, reach_type_t* from,
   reach_type_t* to, pass_opt_t* opt)
 {
-  size_t i = HASHMAP_BEGIN;
-  reach_method_name_t* n;
+  // The loop can add only internal methods to from, and it skips those.
+  size_t count;
+  reach_method_name_t** names = method_names_in(&from->methods, &count);
 
-  while((n = reach_method_names_next(&from->methods, &i)) != NULL)
+  for(size_t i = 0; i < count; i++)
   {
+    reach_method_name_t* n = names[i];
     size_t j = HASHMAP_BEGIN;
     reach_method_t* m;
+    size_t size = reach_mangled_size(&n->r_mangled);
 
     while((m = reach_mangled_next(&n->r_mangled, &j)) != NULL)
     {
       if(!m->internal)
         add_rmethod_to_subtype(r, to, n, m, opt);
     }
+
+    pony_assert(reach_mangled_size(&n->r_mangled) == size);
   }
+
+  free_items(names, count);
 }
 
 static void add_internal(reach_t* r, reach_type_t* t, const char* name,
@@ -1225,6 +1281,9 @@ static void add_types_to_trait(reach_t* r, reach_type_t* t,
     reach_ct_scan_candidates += reach_type_cache_size(&r->traits);
 #endif
 
+  // This loop can't add to r->concretes: t is new, so it has only internal
+  // methods, and add_methods_to_type skips those.
+  size_t size = reach_type_cache_size(&r->concretes);
   i = HASHMAP_BEGIN;
   while((t2 = reach_type_cache_next(&r->concretes, &i)) != NULL)
   {
@@ -1257,6 +1316,8 @@ static void add_types_to_trait(reach_t* r, reach_type_t* t,
         pony_assert(0);
     }
   }
+
+  pony_assert(reach_type_cache_size(&r->concretes) == size);
 
   if(!interface)
     return;
@@ -1303,8 +1364,6 @@ static void add_types_to_trait(reach_t* r, reach_type_t* t,
 static void add_traits_to_type(reach_t* r, reach_type_t* t,
   pass_opt_t* opt)
 {
-  size_t i = HASHMAP_BEGIN;
-  reach_type_t* t2;
   bool t_is_nominal = ast_id(t->ast) == TK_NOMINAL;
   ast_t* t_def = t_is_nominal ? (ast_t*)ast_data(t->ast) : NULL;
 
@@ -1314,8 +1373,15 @@ static void add_traits_to_type(reach_t* r, reach_type_t* t,
   reach_ct_scan_candidates += reach_type_cache_size(&r->traits);
 #endif
 
-  while((t2 = reach_type_cache_next(&r->traits, &i)) != NULL)
+  // add_types_to_trait compares t with each trait that this loop adds to
+  // r->traits.
+  size_t count;
+  reach_type_t** traits = types_in(&r->traits, &count);
+
+  for(size_t i = 0; i < count; i++)
   {
+    reach_type_t* t2 = traits[i];
+
     if(t_is_nominal && (ast_id(t2->ast) == TK_NOMINAL))
     {
       ast_t* t2_def = (ast_t*)ast_data(t2->ast);
@@ -1331,6 +1397,8 @@ static void add_traits_to_type(reach_t* r, reach_type_t* t,
 #endif
     check_subtype_edge(r, t2, t, opt);
   }
+
+  free_items(traits, count);
 }
 
 static void add_special(reach_t* r, reach_type_t* t, ast_t* type,
