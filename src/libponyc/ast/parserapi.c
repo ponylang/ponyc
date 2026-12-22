@@ -11,7 +11,8 @@ struct parser_t
   lexer_t* lexer;
   token_t* token;
   token_t* last_token;
-  const char* last_matched;
+  const char* last_matched;  // NULL if last_matched_id gives the text
+  token_id last_matched_id;  // TK_NONE if no keyword or symbol matched last
   uint32_t next_flags;  // Data flags to set on the next token created
   bool free_last_token;
   bool failed;
@@ -67,6 +68,31 @@ static void consume_token_no_ast(parser_t* parser)
 }
 
 
+static void set_last_matched_token(parser_t* parser)
+{
+  token_id id = current_token_id(parser);
+
+  switch(id)
+  {
+    case TK_EOF:
+    case TK_ID:
+    case TK_STRING:
+    case TK_INT:
+    case TK_FLOAT:
+      parser->last_matched = token_print(parser->token);
+      parser->last_matched_id = TK_NONE;
+      break;
+
+    default:
+      // Finding the text of a keyword or symbol is slow, and only a syntax
+      // error needs it.
+      parser->last_matched = NULL;
+      parser->last_matched_id = id;
+      break;
+  }
+}
+
+
 static void syntax_error(parser_t* parser, const char* expected,
   ast_t* ast, const char* terminating)
 {
@@ -74,7 +100,12 @@ static void syntax_error(parser_t* parser, const char* expected,
   pony_assert(expected != NULL);
   pony_assert(parser->token != NULL);
 
-  if(parser->last_matched == NULL)
+  const char* last_matched = parser->last_matched;
+
+  if((last_matched == NULL) && (parser->last_matched_id != TK_NONE))
+    last_matched = lexer_print(parser->last_matched_id);
+
+  if(last_matched == NULL)
   {
     error(parser->errors, parser->source, token_line_number(parser->token),
       token_line_position(parser->token), "syntax error: no code found");
@@ -85,7 +116,7 @@ static void syntax_error(parser_t* parser, const char* expected,
     {
       error(parser->errors, parser->source, token_line_number(parser->token),
         token_line_position(parser->token),
-        "syntax error: expected %s after %s", expected, parser->last_matched);
+        "syntax error: expected %s after %s", expected, last_matched);
     }
     else
     {
@@ -328,6 +359,8 @@ static ast_t* handle_found(parser_t* parser, rule_state_t* state,
 
 /* Process the result from not finding a token or sub rule.
 * Args:
+*    desc describes what was expected. If it is NULL, the description of the
+*      token desc_id is used.
 *    out_found reports whether an optional token was found. Only set on
 *      success. May be set to NULL if this information is not needed.
 *
@@ -337,11 +370,10 @@ static ast_t* handle_found(parser_t* parser, rule_state_t* state,
  *    RULE_NOT_FOUND if current token is not is specified set.
 */
 static ast_t* handle_not_found(parser_t* parser, rule_state_t* state,
-  const char* desc, const char* terminating, bool* out_found)
+  const char* desc, token_id desc_id, const char* terminating, bool* out_found)
 {
   pony_assert(parser != NULL);
   pony_assert(state != NULL);
-  pony_assert(desc != NULL);
 
   if(out_found != NULL)
     *out_found = false;
@@ -373,6 +405,9 @@ static ast_t* handle_not_found(parser_t* parser, rule_state_t* state,
   if(parser->trace_enable)
     fprintf(stderr, "Rule %s: Error\n", state->fn_name);
 
+  if(desc == NULL)
+    desc = token_id_desc(desc_id);
+
   syntax_error(parser, desc, state->ast, terminating);
   parser->failed = true;
   ast_free(state->ast);
@@ -401,6 +436,8 @@ bool token_id_in_set(token_id id, const token_id* set)
 
 /* Check if current token matches any in given set and consume on match.
  * Args:
+ *    desc is the description of the token for error messages. If it is NULL,
+ *      the description of the first token in id_set is used.
  *    terminating is the description of the structure this token terminates,
  *      NULL for none. Used only for error messages.
  *    id_set is a TK_NONE terminated list.
@@ -428,15 +465,13 @@ ast_t* parse_token_set(parser_t* parser, rule_state_t* state, const char* desc,
   if(id == TK_LEX_ERROR)
     return propogate_error(parser, state);
 
-  if(desc == NULL)
-    desc = token_id_desc(id_set[0]);
-
   if(parser->trace_enable)
   {
     fprintf(stderr, "Rule %s: Looking for %s token%s %s. Found %s. ",
       state->fn_name,
       (state->deflt_id == TK_LEX_ERROR) ? "required" : "optional",
-      (id_set[1] == TK_NONE) ? "" : "s", desc,
+      (id_set[1] == TK_NONE) ? "" : "s",
+      (desc != NULL) ? desc : token_id_desc(id_set[0]),
       token_print(parser->token));
   }
 
@@ -468,7 +503,7 @@ ast_t* parse_token_set(parser_t* parser, rule_state_t* state, const char* desc,
       if(parser->trace_enable)
         fprintf(stderr, "Compatible\n");
 
-      parser->last_matched = token_print(parser->token);
+      set_last_matched_token(parser);
 
       if(make_ast)
         return handle_found(parser, state, consume_token(parser),
@@ -484,7 +519,8 @@ ast_t* parse_token_set(parser_t* parser, rule_state_t* state, const char* desc,
   if(parser->trace_enable)
     fprintf(stderr, "Not compatible\n");
 
-  return handle_not_found(parser, state, desc, terminating, out_found);
+  return handle_not_found(parser, state, desc, id_set[0], terminating,
+    out_found);
 }
 
 
@@ -533,12 +569,13 @@ ast_t* parse_rule_set(parser_t* parser, rule_state_t* state, const char* desc,
     {
       // Rule found
       parser->last_matched = desc;
+      parser->last_matched_id = TK_NONE;
       return handle_found(parser, state, rule_ast, build_fn, out_found);
     }
   }
 
   // No rules in set can be matched
-  return handle_not_found(parser, state, desc, NULL, out_found);
+  return handle_not_found(parser, state, desc, TK_NONE, NULL, out_found);
 }
 
 
@@ -633,6 +670,7 @@ bool parse(ast_t* module, source_t* source, rule_t start, const char* expected,
   parser->token = lexer_next(lexer);
   parser->last_token = parser->token;
   parser->last_matched = NULL;
+  parser->last_matched_id = TK_NONE;
   parser->next_flags = 0;
   parser->free_last_token = false;
   parser->failed = false;

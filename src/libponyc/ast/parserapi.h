@@ -334,7 +334,7 @@ bool parse(ast_t* module, source_t* source, rule_t start, const char* expected,
     static const token_id id_set[] = { id, TK_NONE }; \
     state.deflt_id = TK_NONE; \
     bool found = false; \
-    ast_t* r = parse_token_set(parser, &state, token_id_desc(id), NULL, \
+    ast_t* r = parse_token_set(parser, &state, NULL, NULL, \
       id_set, false, &found); \
     if(r != PARSE_OK) return r; \
     if(found) { \
@@ -355,7 +355,7 @@ bool parse(ast_t* module, source_t* source, rule_t start, const char* expected,
     static const token_id id_set[] = { id, TK_NONE }; \
     state.deflt_id = TK_EOF; \
     bool found = false; \
-    ast_t* r = parse_token_set(parser, &state, token_id_desc(id), NULL, \
+    ast_t* r = parse_token_set(parser, &state, NULL, NULL, \
       id_set, false, &found); \
     if(r != PARSE_OK) return r; \
     if(found) { \
@@ -379,7 +379,7 @@ bool parse(ast_t* module, source_t* source, rule_t start, const char* expected,
     while(true) \
     { \
       state.deflt_id = TK_EOF; \
-      ast_t* r = parse_token_set(parser, &state, token_id_desc(id), NULL, \
+      ast_t* r = parse_token_set(parser, &state, NULL, NULL, \
         id_set, false, &found); \
       if(r != PARSE_OK) return r; \
       if(!found) break; \
