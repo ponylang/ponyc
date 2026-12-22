@@ -11662,3 +11662,9 @@ After some other bad arguments, ponyc checked the arguments a second time. These
 
 Now ponyc reports one error for the argument list, as it does for a call to a method with no type parameters. ponyc still reports errors inside other arguments at the same time. Errors from the check of the arguments against the parameters, such as "argument not assignable to parameter", show after you fix the first error.
 
+## Fix a child process getting no stdin when your program had closed its own stdin
+
+A child process that you started with `StartProcess` got no stdin if your program had closed its own stdin, file descriptor 0, before it started the child. A read from stdin in the child failed with "Bad file descriptor", and the data that you wrote to the child through its `ProcessMonitor` didn't arrive.
+
+Now the child gets its stdin pipe even when your program has closed its own stdin.
+
