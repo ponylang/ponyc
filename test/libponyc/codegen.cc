@@ -10689,3 +10689,54 @@ TEST_F(CodegenTest, TraceHolderTraitSendWithReorderedUnionIsInlined)
     EXPECT_EQ(holder_calls(compile, dispatch), sent);
   }
 }
+
+// In `reg[U8]`, `addressof b.id[A]` is the sender of `id[U8]`, and in
+// `reg[U16]` it is the sender of `id[U16]`.
+TEST_F(CodegenTest, AddressofGenericBehaviourPointsAtItsInstantiation)
+{
+  const char* src =
+    "use @sink[None](fn: Pointer[None])\n"
+    "actor Act\n"
+    "  be id[A: Any val](a: A) => None\n"
+    "primitive Caller\n"
+    "  fun reg[A: Any val](b: Act) =>\n"
+    "    @sink(addressof b.id[A])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Caller.reg[U8](Act)\n"
+    "    Caller.reg[U16](Act)";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+
+  for(std::string arg : {"U8", "U16"})
+  {
+    SCOPED_TRACE(arg);
+    auto* reg = find_defined_function_with_prefix(*module,
+      ("Caller_val_reg_" + arg + "_val").c_str());
+    ASSERT_NE(reg, nullptr);
+
+    std::vector<std::string> pointers;
+
+    for(auto& bb : *reg)
+    {
+      for(auto& inst : bb)
+      {
+        auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+
+        if((call == nullptr) || (call->getCalledFunction() == nullptr) ||
+          (call->getCalledFunction()->getName() != "sink"))
+          continue;
+
+        pointers.push_back(call->getArgOperand(0)->getName().str());
+      }
+    }
+
+    ASSERT_EQ(pointers.size(), 1u);
+    EXPECT_TRUE(llvm::StringRef(pointers[0]).starts_with(
+      "Act_tag_id_" + arg + "_val")) << pointers[0];
+    EXPECT_TRUE(llvm::StringRef(pointers[0]).ends_with("__send"))
+      << pointers[0];
+  }
+}

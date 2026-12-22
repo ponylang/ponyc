@@ -2043,46 +2043,16 @@ static void reachable_pattern(reach_t* r, reach_method_t* m,
 static reach_type_t* reachable_fun(reach_t* r, deferred_reification_t* reify,
   ast_t* ast, pass_opt_t* opt, bool address_taken, reach_method_t** callee)
 {
-  AST_GET_CHILDREN(ast, receiver, method);
-  ast_t* typeargs = NULL;
-
-  // Dig through function qualification.
-  switch(ast_id(receiver))
-  {
-    case TK_NEWREF:
-    case TK_NEWBEREF:
-    case TK_BEREF:
-    case TK_FUNREF:
-    case TK_BECHAIN:
-    case TK_FUNCHAIN:
-      typeargs = deferred_reify(reify, method, opt);
-      AST_GET_CHILDREN_NO_DECL(receiver, receiver, method);
-      break;
-
-    default: {}
-  }
-
-  ast_t* receiver_type = deferred_reify(reify, ast_type(receiver), opt);
-  ast_t* effective_type = method_ref_effective_receiver_type(ast, receiver_type,
-    opt);
-
-  if(effective_type != receiver_type)
-  {
-    ast_free_unattached(receiver_type);
-    receiver_type = effective_type;
-  }
-
-  const char* method_name = ast_name(method);
-
-  reach_type_t* t = reachable_method(r, NULL, receiver_type, method_name,
-    typeargs, opt);
+  reach_method_ref_t ref = reach_method_ref(reify, ast, opt);
+  reach_type_t* t = reachable_method(r, NULL, ref.receiver_type, ref.name,
+    ref.typeargs, opt);
 
   bool c_callback = address_taken && t->is_trait &&
     target_is_x86(opt->triple) && target_is_ilp32(opt->triple);
   reach_method_t* m = NULL;
   if((c_callback || (callee != NULL)) && !r->limit_exceeded)
-    m = reach_method(t, cap_dispatch(receiver_type), method_name, typeargs,
-      opt);
+    m = reach_method(t, cap_dispatch(ref.receiver_type), ref.name,
+      ref.typeargs, opt);
 
   if(c_callback && (m != NULL) && (m->cap != TK_AT) && is_float(m->result->ast))
     m->needs_c_callback = true;
@@ -2090,8 +2060,7 @@ static reach_type_t* reachable_fun(reach_t* r, deferred_reification_t* reify,
   if(callee != NULL)
     *callee = m;
 
-  ast_free_unattached(receiver_type);
-  ast_free_unattached(typeargs);
+  reach_method_ref_free(&ref);
   return t;
 }
 
@@ -2688,6 +2657,36 @@ reach_method_t* reach_method(reach_type_t* t, token_id cap,
 
   name = genname_fun(cap, n->name, typeargs, opt->strtab);
   return reach_rmethod(n, name);
+}
+
+reach_method_ref_t reach_method_ref(deferred_reification_t* reify,
+  ast_t* method_ref, pass_opt_t* opt)
+{
+  ast_t* unqualified = method_ref_unqualified(method_ref);
+  AST_GET_CHILDREN(unqualified, receiver, method);
+
+  reach_method_ref_t ref;
+  ref.receiver = receiver;
+  ref.name = ast_name(method);
+  ref.typeargs = NULL;
+
+  if(unqualified != method_ref)
+    ref.typeargs = deferred_reify(reify, ast_childidx(method_ref, 1), opt);
+
+  ast_t* type = deferred_reify(reify, ast_type(receiver), opt);
+  ref.receiver_type = method_ref_effective_receiver_type(method_ref, type,
+    opt);
+
+  if(ref.receiver_type != type)
+    ast_free_unattached(type);
+
+  return ref;
+}
+
+void reach_method_ref_free(reach_method_ref_t* ref)
+{
+  ast_free_unattached(ref->receiver_type);
+  ast_free_unattached(ref->typeargs);
 }
 
 reach_method_name_t* reach_method_name(reach_type_t* t, const char* name)
