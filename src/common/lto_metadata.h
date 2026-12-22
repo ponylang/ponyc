@@ -22,6 +22,10 @@
 // src/libponyc/codegen/genopt.cc builds.
 #define PONY_MD_GC_PAIRS "pony.gc.pairs"
 
+// Global variable metadata. Marks the table that prepare_noalloc_check in
+// src/libponyc/codegen/genopt.cc builds.
+#define PONY_MD_NOALLOC_METHODS "pony.noalloc.methods"
+
 // Call metadata. Marks a constructor call whose receiver the call site
 // created.
 #define PONY_MD_NEWCALL "pony.newcall"

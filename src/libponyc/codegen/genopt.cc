@@ -2,6 +2,7 @@
 #include "genexe.h"
 #include "pony_section_names.h"
 #include "../../common/runtime_names.h"
+#include "../../common/lto_attributes.h"
 #include "../../common/lto_metadata.h"
 
 #include <string.h>
@@ -687,6 +688,39 @@ static void keep_gc_entry_pairs(Module &module)
   appendToCompilerUsed(module, {pairs});
 }
 
+// Prepares the module for the link-time \noalloc\ check. The check has to tell
+// the functions that ponyc generated from C functions. It also needs every
+// \noalloc\ function, but LTO deletes a function once it has inlined every call
+// to it. A table keeps them, and NoAllocCheck removes the table. The functions
+// themselves can't be in llvm.compiler.used: LTO doesn't internalize a symbol
+// that is in that list, so they would stay in the program after the check.
+static void prepare_noalloc_check(Module &module)
+{
+  SmallVector<Constant*, 8> functions;
+
+  for(Function &function : module)
+  {
+    if(function.isDeclaration())
+      continue;
+
+    function.addFnAttr(PONY_ATTR_GENERATED);
+
+    if(function.hasFnAttribute(PONY_ATTR_NOALLOC))
+      functions.push_back(&function);
+  }
+
+  if(functions.empty())
+    return;
+
+  auto* type = ArrayType::get(functions.front()->getType(), functions.size());
+  auto* table = new GlobalVariable(module, type, true,
+    GlobalValue::PrivateLinkage, ConstantArray::get(type, functions),
+    PONY_MD_NOALLOC_METHODS);
+  table->setMetadata(PONY_MD_NOALLOC_METHODS,
+    MDNode::get(module.getContext(), {}));
+  appendToCompilerUsed(module, {table});
+}
+
 static bool pony_opt_module(compile_t* c, LLVMModuleRef module,
   LLVMDIBuilderRef di)
 {
@@ -716,6 +750,7 @@ static bool pony_opt_module(compile_t* c, LLVMModuleRef module,
       unwrap(module)->addModuleFlag(Module::Max,
         PONY_MODULE_FLAG_MIDBEHAVIOR_GC, 1u);
       keep_gc_entry_pairs(*unwrap(module));
+      prepare_noalloc_check(*unwrap(module));
       FunctionPassManager canon;
       canon.addPass(SROAPass(SROAOptions::ModifyCFG));
       canon.addPass(InstCombinePass());

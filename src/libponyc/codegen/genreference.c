@@ -380,6 +380,7 @@ static LLVMValueRef gen_digestof_box(compile_t* c, reach_type_t* type,
   LLVMValueRef func = gendesc_vtable(c, desc, digest_fn->vtable_index);
   LLVMTypeRef fn_type = LLVMFunctionType(c->intptr, &c->ptr, 1, false);
   LLVMValueRef box_digest = codegen_call(c, fn_type, func, &value, 1, true);
+  codegen_mark_noalloc_call(c, box_digest);
 
   if((boxed_subtype & SUBTYPE_KIND_UNBOXED) != 0)
   {

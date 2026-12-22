@@ -404,6 +404,12 @@ void codegen_use_c_abi(compile_t* c, LLVMValueRef fun);
 
 LLVMValueRef codegen_c_callback(compile_t* c, LLVMValueRef fun);
 
+/**
+ * Tell the link-time \noalloc\ check that no function that `call` can reach
+ * allocates. The check can't see that for a call through a vtable.
+ */
+void codegen_mark_noalloc_call(compile_t* c, LLVMValueRef call);
+
 void codegen_startfun(compile_t* c, LLVMValueRef fun, LLVMMetadataRef file,
   LLVMMetadataRef scope, deferred_reification_t* reify, bool bare);
 
