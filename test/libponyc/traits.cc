@@ -11,6 +11,9 @@
 
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
 #define TEST_ERROR(src) DO(test_error(src, "expr"))
+#define TEST_ERRORS_1(src, err1) \
+  { const char* errs[] = {err1, NULL}; \
+    DO(test_expected_errors(src, "expr", errs)); }
 #define TEST_ERROR_WITH_NOTE(src, primary, note) \
   { const char* errs[] = {primary, NULL}; \
     const char* frame_strs[] = {note, NULL}; \
@@ -10234,4 +10237,144 @@ TEST_F(TraitsTest, GuardCoverageThroughOtherClausesAndTypes)
       DO(test_expected_errors(src.c_str(), "verify", errs));
     }
   }
+}
+
+// A class, primitive or struct can't take a behavior from T.
+#define BEHAVIOR_GROUP \
+  "trait T[A: Any val]\n" \
+  "  be ping() => None\n" \
+  "  be ping() iftype A <: U8 => None\n"
+
+TEST_F(TraitsTest, NonActorOverridesBehaviorGroupWhoseGuardIsFalse)
+{
+  const char* src =
+    BEHAVIOR_GROUP
+    "class C is T[U16]\n"
+    "  fun tag ping() => None\n"
+    "primitive P is T[U16]\n"
+    "  fun tag ping() => None\n"
+    "struct S is T[U16]\n"
+    "  fun tag ping() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    object is T[U16] fun tag ping() => None end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, NonActorTakesOverrideOfBehaviorGroupFromSubtrait)
+{
+  const char* src =
+    BEHAVIOR_GROUP
+    "trait Q is T[U16]\n"
+    "  fun tag ping() => None\n"
+    "class C is Q\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, NonActorWithFunctionGroupBesideBehaviorGroup)
+{
+  // F comes first, so the guarded ping of T joins F's group. Its guard is false
+  // for C, and undecided for D.
+  const char* function_group =
+    "trait F[A: Any val]\n"
+    "  fun tag ping() => None\n"
+    "  fun tag ping() iftype A <: U32 => None\n";
+  std::string dead = std::string(BEHAVIOR_GROUP) + function_group +
+    "class C is (F[U16] & T[U16])\n"
+    "  fun tag ping() => None\n";
+  std::string undecided = std::string(BEHAVIOR_GROUP) + function_group +
+    "class D[B: Any val] is (F[B] & T[B])\n"
+    "  fun tag ping() => None\n";
+
+  std::string no_override = std::string(BEHAVIOR_GROUP) + function_group +
+    "class E is (F[U16] & T[U16])\n";
+
+  TEST_COMPILE(dead.c_str());
+  TEST_ERRORS_1(undecided.c_str(), "cannot add a behaviour (ping) to a class");
+
+  errors_free(opt.check.errors);
+  opt.check.errors = errors_alloc();
+  TEST_ERRORS_1(no_override.c_str(), "clashing definitions for method 'ping'");
+}
+
+TEST_F(TraitsTest, NonActorTakesGuardedFunctionBesideOverriddenBehavior)
+{
+  // U adds a guarded fun to T's unguarded be. C overrides the be. The fun stays
+  // for C, where its guard is undecided, and is dropped for D.
+  const char* src =
+    "trait T\n"
+    "  be ping() => None\n"
+    "trait U[A: Any val] is T\n"
+    "  fun tag ping() iftype A <: U8 => None\n"
+    "class C[A: Any val] is U[A]\n"
+    "  fun tag ping() => None\n"
+    "class D is U[U16]\n"
+    "  fun tag ping() => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, NonActorOverridesGuardedBehaviorBesideFunction)
+{
+  // C takes T's fun and overrides only the guarded be. D doesn't override it.
+  const char* overridden =
+    "trait T\n"
+    "  fun tag ping() => None\n"
+    "trait U[A: Any val] is T\n"
+    "  be ping() iftype A <: U8 => None\n"
+    "class C[B: Any val] is U[B]\n"
+    "  fun tag ping() iftype B <: U8 => None\n";
+  std::string taken = std::string(overridden) +
+    "class D[B: Any val] is U[B]\n";
+
+  TEST_COMPILE(overridden);
+  TEST_ERRORS_1(taken.c_str(), "cannot add a behaviour (ping) to a class");
+}
+
+TEST_F(TraitsTest, NonActorOverridesBehaviorWhoseGuardIsTrue)
+{
+  // With A as U8, the guarded ping replaces the unguarded one, and C's own
+  // ping overrides it.
+  const char* src =
+    BEHAVIOR_GROUP
+    "class C is T[U8]\n"
+    "  fun tag ping() => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, NonActorNotOverridingUndecidedBehaviorRejected)
+{
+  const char* src =
+    BEHAVIOR_GROUP
+    "class C[B: Any val] is T[B]\n"
+    "  fun tag ping() => None\n";
+
+  const char* errs[] = {"cannot add a behaviour (ping) to a class", NULL};
+  const char* frame[] = {
+    "this iftype specialization can apply, and C doesn't override it", NULL};
+  const char** frames[] = {frame, NULL};
+
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(TraitsTest, NonActorWithoutOverrideOfBehaviorGroupRejected)
+{
+  const char* src =
+    BEHAVIOR_GROUP
+    "class C is T[U16]\n";
+
+  TEST_ERRORS_1(src, "cannot add a behaviour (ping) to a class");
+}
+
+TEST_F(TraitsTest, NonActorOverridingOnlyGuardedBehaviorRejected)
+{
+  const char* src =
+    BEHAVIOR_GROUP
+    "class C[B: Any val] is T[B]\n"
+    "  fun tag ping() iftype B <: U8 => None\n";
+
+  TEST_ERRORS_1(src, "cannot add a behaviour (ping) to a class");
 }

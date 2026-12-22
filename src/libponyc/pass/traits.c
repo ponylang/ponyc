@@ -836,26 +836,37 @@ static bool check_behaviour_allowed(ast_t* entity, ast_t* trait_ref,
   if(ast_id(basis_method) != TK_BE)
     return true;
 
+  const char* kind;
+
   switch(ast_id(entity))
   {
     case TK_PRIMITIVE:
-      ast_error(opt->check.errors, trait_ref,
-        "cannot add a behaviour (%s) to a primitive", name);
-      return false;
+      kind = "primitive";
+      break;
 
     case TK_STRUCT:
-      ast_error(opt->check.errors, trait_ref,
-        "cannot add a behaviour (%s) to a struct", name);
-      return false;
+      kind = "struct";
+      break;
 
     case TK_CLASS:
-      ast_error(opt->check.errors, trait_ref,
-        "cannot add a behaviour (%s) to a class", name);
-      return false;
+      kind = "class";
+      break;
 
     default:
       return true;
   }
+
+  ast_error(opt->check.errors, trait_ref,
+    "cannot add a behaviour (%s) to a %s", name, kind);
+
+  ast_t* guard = ast_childidx(basis_method, 5);
+
+  if(ast_id(guard) != TK_NONE)
+    ast_error_continue(opt->check.errors, guard,
+      "this iftype specialization can apply, and %s doesn't override it",
+      provider_name(entity));
+
+  return false;
 }
 
 
@@ -1919,9 +1930,6 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
           use_semantic_guard_match, opt))
           return false;
       } else {
-        if(!check_behaviour_allowed(entity, trait_ref, m, method_name, opt))
-          return false;
-
         ast_t* ph = ast_from(m, TK_NONE);
         ast_swap(m, ph);
         ast_remove(ph);
@@ -1934,12 +1942,6 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
     }
 
     return true;
-  }
-
-  for(ast_t* m = default_method; m != NULL; m = ast_sibling(m))
-  {
-    if(!check_behaviour_allowed(entity, trait_ref, m, method_name, opt))
-      return false;
   }
 
   size_t match_idx = (size_t)-1;
@@ -1973,6 +1975,9 @@ static bool add_methodgroup_from_trait(ast_t* entity, ast_t* group,
       if(!merge_inherited_method(entity, existing, match, trait_ref, m_origin,
         use_semantic_guard_match, opt))
         return false;
+    } else if(!check_behaviour_allowed(entity, trait_ref, default_method,
+      method_name, opt)) {
+      return false;
     }
 
     ast_swap(existing, group);
@@ -4808,6 +4813,28 @@ static bool merge_per_trait_into_entity(ast_t* entity, per_trait_result_t* r,
   return ok;
 }
 
+// Check that `entity` can have the behaviors that it inherits in `member`, a
+// method or a group. This waits until guards are simplified and the entity's
+// own methods are in place, because a guard can be false for the entity, and
+// the entity can override a guarded behavior.
+static bool check_inherited_behaviours(ast_t* entity, ast_t* member,
+  const char* name, pass_opt_t* opt)
+{
+  bool group = ast_id(member) == TK_METHODGROUP;
+  ast_t* m = group ? ast_child(member) : member;
+
+  for(; m != NULL; m = group ? ast_sibling(m) : NULL)
+  {
+    method_t* info = (method_t*)ast_data(m);
+
+    if(!info->local_define &&
+      !check_behaviour_allowed(entity, info->trait_ref, m, name, opt))
+      return false;
+  }
+
+  return true;
+}
+
 // Install `*local_spec_ptr` in place as soon as a trait introduces a matching
 // specialization so merging a later clashing trait checks
 // `local_define == true`.
@@ -5242,6 +5269,10 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
 
   // Always run finish_rebuilt_member so no dangling method_t* remains.
   ast_t* rebuilt = find_method(entity, name);
+
+  if(ok && (rebuilt != NULL) &&
+    !check_inherited_behaviours(entity, rebuilt, name, opt))
+    ok = false;
 
   if(ok && (rebuilt != NULL) &&
     !check_concrete_bodies_member(entity, rebuilt, false, opt))
