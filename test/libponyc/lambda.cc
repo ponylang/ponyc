@@ -589,6 +589,56 @@ TEST_F(LambdaTest, InferFromUnambiguousLambdaChoices)
 }
 
 
+TEST_F(LambdaTest, InferFromUnionOfGenericLambdaInterfaces)
+{
+  // The compiler makes a method for each generic interface. The first three
+  // functions each rule one out: by the number of parameters, the receiver
+  // capability and the object capability. In `both`, neither is ruled out.
+  const char* src =
+    "interface val One[A]\n"
+    "  fun apply(a: A): None\n"
+    "interface val Two[A]\n"
+    "  fun apply(a: A, b: A): None\n"
+    "interface ref RefFun[A]\n"
+    "  fun ref apply(a: A): None\n"
+    "interface iso Iso[A]\n"
+    "  fun apply(a: A): None\n"
+    "class C\n"
+    "  fun count() =>\n"
+    "    let f: (One[U8] | Two[U8]) = {(a) => None}\n"
+    "  fun receiver() =>\n"
+    "    let f: (One[U8] | RefFun[U8]) = {ref(a) => None}\n"
+    "  fun object_cap() =>\n"
+    "    let f: (One[U8] | Iso[U8]) = {(a) => None} val\n"
+    "  fun both() =>\n"
+    "    let f: (One[U8] | One[U16]) = {(a: U8): None => None}\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(LambdaTest, CantInferFromGenericLambdaInterfacesThatBothFit)
+{
+  const char* src =
+    "interface val One[A]\n"
+    "  fun apply(a: A): None\n"
+    "class C\n"
+    "  fun both() =>\n"
+    "    let f: (One[U8] | One[U16]) = {(a) => None}\n";
+
+  const char* errs[] =
+    {"a lambda parameter must specify a type or be inferable from context",
+      NULL};
+  const char* frame[] = {
+    "this lambda interface is inferred, but it's not the only one",
+    "this lambda interface is inferred, but it's not the only one",
+    NULL
+  };
+  const char** frames[] = {frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+
 TEST_F(LambdaTest, CantInferFromAmbiguousLambdaChoices)
 {
   const char* src =
