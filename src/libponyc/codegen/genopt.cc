@@ -65,13 +65,11 @@ bool is_pure_scalar_intrinsic(LLVMValueRef func)
 // stay within the object. A call that the pass can't trace to one allocation
 // stays.
 //
-// The pass sees a store only in the function that allocates the object. So a
-// constructor's store loses its check only when the inliner in this pipeline
-// has put the constructor in that function.
-// A constructor in another LLVM module, or one that the inliner leaves as a
-// call, keeps its check. So does a later store into that object: its address
-// comes from the result of the constructor call, not from the allocation
-// call.
+// The pass sees a store only in the function that allocates the object. A
+// constructor's stores through `this` have no check in the first place
+// (is_object_in_construction in genoperator.c). A store in another method keeps
+// its check unless the inliner in this pipeline has put the method in that
+// function. A method in another LLVM module is only inlined at link time.
 //
 // HeapToStack (libponylto/heap_to_stack.cc) can move an object to the stack
 // only when no such call takes an address inside it. A call that stays keeps
