@@ -261,16 +261,16 @@ actor WorkspaceManager
               document_state.add_diagnostic(run, diagnostic)
             end
           | None =>
-            fileless_messages.>append("\n").>append(err.msg)
+            fileless_messages .> append("\n") .> append(err.msg)
             for info in err.infos.values() do
               fileless_messages.append("\n")
               match info.file
               | let file: String if file.size() > 0 =>
                 fileless_messages
-                  .>append(this._paths.to_client(file))
-                  .>append(":")
-                  .>append(info.position.string())
-                  .>append(": ")
+                  .> append(this._paths.to_client(file))
+                  .> append(":")
+                  .> append(info.position.string())
+                  .> append(": ")
               end
               fileless_messages.append(info.msg)
             end
@@ -1078,13 +1078,13 @@ actor WorkspaceManager
         end
       | None =>
         this._channel.log(
-          "[textDocument/diagnostic] No document state available for "
-          + document_path)
+          "[textDocument/diagnostic] No document state available for " +
+          document_path)
       end
     else
       this._channel.log(
-          "[textDocument/diagnostic] No module state available for: "
-          + document_path)
+          "[textDocument/diagnostic] No module state available for: " +
+          document_path)
     end
     this._channel.send(
       ResponseMessage.create(

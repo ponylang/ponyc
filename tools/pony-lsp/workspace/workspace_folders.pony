@@ -3,6 +3,9 @@ use "collections"
 use "files"
 
 class val WorkspaceFolder
+  """
+  One folder of a workspace.
+  """
   let path: FilePath
     """
     The folder, with the path the compiler uses.

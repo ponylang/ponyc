@@ -17,13 +17,16 @@ trait \nodoc\ WsUnitTest
     Use the `workspace_builder` to setup the workspace files and
     directories.
     """
+
   fun name(): String
     """Test name, same as in pony_test"""
+
   fun ref set_up(h: TestHelper val) ? => None
+
   fun apply(workspace: FilePath, h: TestHelper) ?
     """Run the test case"""
-  fun ref tear_down(h: TestHelper val) => None
 
+  fun ref tear_down(h: TestHelper val) => None
 
 class \nodoc\ WsTest is UnitTest
   """
@@ -70,7 +73,6 @@ class \nodoc\ ref WorkspaceBuilder
   """
   let _dir_builders: Array[WorkspaceDirBuilder] = _dir_builders.create()
   let _files: Map[String, ByteSeq] = _files.create()
-
   var _workspace_dir: (Directory box | None box) = None
 
   new ref create() => None
@@ -95,14 +97,14 @@ class \nodoc\ ref WorkspaceBuilder
     this._files.insert(file_name, content)
     this
 
-  fun ref build(auth: FileAuth): FilePath? =>
+  fun ref build(auth: FileAuth): FilePath ? =>
     """
     Build the workspace inside a random temporary directory.
 
     Returns the path to that random temporary workspace directory.
     """
-    let workspace_dir: Directory ref = Directory.create(
-      FilePath.mkdtemp(auth, "workspace_builder")?)?
+    let workspace_dir: Directory ref =
+      Directory.create(FilePath.mkdtemp(auth, "workspace_builder")?)?
     this._workspace_dir = workspace_dir
     // write dir-local files
     for (file_name, content) in this._files.pairs() do
@@ -124,7 +126,6 @@ class \nodoc\ ref WorkspaceBuilder
     | let d: Directory box => d.path.remove()
     end
 
-
 class \nodoc\ ref WorkspaceDirBuilder
   let _path: String
   let _dir_builders: Array[WorkspaceDirBuilder] = _dir_builders.create()
@@ -142,7 +143,7 @@ class \nodoc\ ref WorkspaceDirBuilder
     this._files.insert(file_name, content)
     this
 
-  fun build(parent_dir: Directory box)? =>
+  fun build(parent_dir: Directory box) ? =>
     // create this dir
     if not parent_dir.mkdir(this._path) then
       error

@@ -30,8 +30,14 @@ actor UDPSocket is (net.UDPSocketActor & net.UDPLifecycleEventReceiver)
     _notify = consume notify
     _udp =
       net.UDPSocket(
-        auth, host, port, this, this,
-        read_buffer_size, ip_version, max_datagrams_per_turn)
+        auth,
+        host,
+        port,
+        this,
+        this,
+        read_buffer_size,
+        ip_version,
+        max_datagrams_per_turn)
 
   // --- UDPSocketActor --------------------------------------------------------
   fun ref _socket(): net.UDPSocket =>

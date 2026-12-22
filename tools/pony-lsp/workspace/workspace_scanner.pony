@@ -158,7 +158,8 @@ class WorkspaceScanner
       if corral_json_path.exists() then
         _channel.log("corral.json @ " + corral_json_path.path)
         let corral_json_file = OpenFile(corral_json_path) as File
-        let corral_json_str = corral_json_file.read_string(corral_json_file.size())
+        let corral_json_str =
+          corral_json_file.read_string(corral_json_file.size())
         match JSONParser.parse(consume corral_json_str)
         | let obj: JSONObject => obj
         else
@@ -183,7 +184,8 @@ class WorkspaceScanner
         try
           corral_dir.join(package)?
         else
-          _channel.log("Corral package pointing outside the corral dir: " + package)
+          _channel.log(
+            "Corral package pointing outside the corral dir: " + package)
           error
         end
 
@@ -287,7 +289,9 @@ class WorkspaceScanner
                     try module.combine(modules(path)?) else module end
                 end
                 // if no `corral.json` could be found, search for `.pony` files
-              elseif Iter[String val](dir_entries.values()).any(has_pony_ext) then
+              elseif
+                Iter[String val](dir_entries.values()).any(has_pony_ext)
+              then
                 try
                   // not inside a known workspace
                   let main_workspace_name: String =

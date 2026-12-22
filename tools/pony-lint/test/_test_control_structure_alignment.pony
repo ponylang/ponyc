@@ -269,6 +269,91 @@ class \nodoc\ _TestCtrlAlignSingleLineSkipped is UnitTest
       h.fail("compilation failed")
     end
 
+class \nodoc\ _TestCtrlAlignMatchGuards is UnitTest
+  """
+  The `if` of a match guard has no `end`, wherever the guard is. An `if` after
+  the case's `=>`, or after a union type on several lines, does have one.
+  """
+  fun name(): String => "CtrlAlign: match guards don't open a block"
+  fun exclusion_group(): String => "ast-compile"
+
+  fun apply(h: TestHelper) =>
+    _check(h, "| let n: U8 if n == 1 => None\n")
+    _check(h, "| let n: U8\n        if n == 1\n      => None\n")
+    _check(h, "| let n: U8 if (n == 1) and\n        (n < 2) => None\n")
+    // An `if` in a pattern or a guard, with its own `end`.
+    _check(h, "| let n: U8 if (if n == 1 then true else false end) => None\n")
+    _check(h, "| (if true then U8(1) else 2 end) => None\n")
+    _check(
+      h,
+      "| let n: U8 if\n" +
+      "        {(x: U8): Bool => if x == 1 then true else false end }(n)\n" +
+      "      => None\n")
+    // A union type on several lines before the guard.
+    _check(
+      h,
+      "| let n:\n" +
+      "        ( U8\n" +
+      "        | U16 ) if true => None\n")
+    // Character literals, and names with primes.
+    _check(h, "| let n: U8 => if n == '\"' then None end\n")
+    _check(h, "| let n: U8 => if n == '\\'' then None end\n")
+    _check(h, "| let n': U8 => if n' == 1 then None end\n")
+    _check(h, "| let end': U8 => if end' == 1 then None end\n")
+    // A line that starts with a bracket.
+    _check(
+      h,
+      "| let n: U8 =>\n" +
+      "        (if n == 1 then\n" +
+      "          None\n" +
+      "        end)\n")
+    _check(h, "| let n: U8 if {(x: U8): Bool => x == 1 }(n) => None\n")
+    _check(
+      h,
+      "| let n: U8 =>\n" +
+      "        if n == 1 then\n" +
+      "          None\n" +
+      "        end\n")
+    _check(
+      h,
+      "| let n: U8 =>\n" +
+      "        let y:\n" +
+      "          ( U8\n" +
+      "          | None ) =\n" +
+      "            if n == 1 then\n" +
+      "              n\n" +
+      "            end\n")
+
+  fun _check(h: TestHelper, match_case: String) =>
+    """
+    The code is aligned when `ends_at` is 0. Otherwise the `end` of the `while`
+    is that many columns off, and only that is reported.
+    """
+    for ends_at in [as USize: 0; 2].values() do
+      let source: String val =
+        "actor Main\n" +
+        "  new create(env: Env) =>\n" +
+        "    while true do\n" +
+        "      match U8(1)\n" +
+        "      " + match_case +
+        "      end\n" +
+        "    " + recover val String .> append(" ".mul(ends_at)) end + "end\n"
+      try
+        (let program, let sf) = _ASTTestHelper.compile(h, source)?
+        let mod = (program.module() as ast.Module).file() as ast.SourceFile
+        let diags =
+          _CollectRuleDiags(mod, sf, lint.ControlStructureAlignment)
+        if ends_at == 0 then
+          h.assert_eq[USize](0, diags.size(), source)
+        else
+          h.assert_eq[USize](1, diags.size(), source)
+          h.assert_eq[USize](sf.lines.size() - 1, diags(0)?.line, source)
+        end
+      else
+        h.fail("no result for " + source)
+      end
+    end
+
 class \nodoc\ _TestCtrlAlignNestedClean is UnitTest
   """Nested structures each aligned independently produce no diagnostics."""
   fun name(): String => "CtrlAlign: nested structures aligned"

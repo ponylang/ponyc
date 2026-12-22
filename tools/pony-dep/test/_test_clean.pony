@@ -10,7 +10,7 @@ primitive \nodoc\ _CleanTestHelper
     The first PONYPATH entry from the test environment, or empty string
     when unset.
     """
-    match h.env.vars
+    match \exhaustive\ h.env.vars
     | let vars: Array[String val] val =>
       for pair in vars.values() do
         if pair.at("PONYPATH=") then
@@ -27,9 +27,9 @@ primitive \nodoc\ _CleanTestHelper
     ?
   =>
     let fp = FilePath(auth, Path.join(dir, "main.pony"))
-    let f = CreateFile(fp) as File
-    f.print(content)
-    f.dispose()
+    (CreateFile(fp) as File)
+      .> print(content)
+      .dispose()
 
   fun make_dir(auth: FileAuth, path: String) ? =>
     let fp = FilePath(auth, path)
@@ -47,8 +47,8 @@ class \nodoc\ _TestCleanEmptyExt is UnitTest
     let ext = Path.join(tmp.path.path, "ext")
     _CleanTestHelper.make_dir(auth, src)?
     _CleanTestHelper.make_dir(auth, ext)?
-    _CleanTestHelper.write_pony_file(auth, src,
-      "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, src, "primitive Placeholder")?
 
     let pkg_path = _CleanTestHelper.packages_path(h)
     match dep.Clean(auth, src, ext, pkg_path)
@@ -73,10 +73,10 @@ class \nodoc\ _TestCleanUnreferencedRemoved is UnitTest
     _CleanTestHelper.make_dir(auth, src)?
     _CleanTestHelper.make_dir(auth, ext)?
     _CleanTestHelper.make_dir(auth, stale)?
-    _CleanTestHelper.write_pony_file(auth, stale,
-      "primitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, src,
-      "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, stale, "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, src, "primitive Placeholder")?
 
     let pkg_path = _CleanTestHelper.packages_path(h)
     match dep.Clean(auth, src, ext, pkg_path)
@@ -91,8 +91,8 @@ class \nodoc\ _TestCleanUnreferencedRemoved is UnitTest
         try FileInfo(FilePath(auth, stale))?.directory
         else false
         end
-      h.assert_false(stale_exists,
-        "stale directory should have been deleted")
+      h.assert_false(
+        stale_exists, "stale directory should have been deleted")
     else
       h.fail("expected success")
     end
@@ -112,10 +112,10 @@ class \nodoc\ _TestCleanReferencedKept is UnitTest
     _CleanTestHelper.make_dir(auth, src)?
     _CleanTestHelper.make_dir(auth, ext)?
     _CleanTestHelper.make_dir(auth, live)?
-    _CleanTestHelper.write_pony_file(auth, live,
-      "primitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, src,
-      "use \"ext:live-pkg\"\nprimitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, live, "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, src, "use \"ext:live-pkg\"\nprimitive Placeholder")?
 
     let pkg_path = _CleanTestHelper.packages_path(h)
     match dep.Clean(auth, src, ext, pkg_path)
@@ -146,12 +146,12 @@ class \nodoc\ _TestCleanTransitiveKept is UnitTest
     _CleanTestHelper.make_dir(auth, pkg_a)?
     _CleanTestHelper.make_dir(auth, pkg_b)?
 
-    _CleanTestHelper.write_pony_file(auth, src,
-      "use \"ext:pkg-a\"\nprimitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, pkg_a,
-      "use \"ext:pkg-b\"\nprimitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, pkg_b,
-      "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, src, "use \"ext:pkg-a\"\nprimitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, pkg_a, "use \"ext:pkg-b\"\nprimitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, pkg_b, "primitive Placeholder")?
 
     let pkg_path = _CleanTestHelper.packages_path(h)
     match dep.Clean(auth, src, ext, pkg_path)
@@ -188,14 +188,14 @@ class \nodoc\ _TestCleanTransitiveWithUnreferenced is UnitTest
     _CleanTestHelper.make_dir(auth, pkg_b)?
     _CleanTestHelper.make_dir(auth, pkg_c)?
 
-    _CleanTestHelper.write_pony_file(auth, src,
-      "use \"ext:pkg-a\"\nprimitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, pkg_a,
-      "use \"ext:pkg-b\"\nprimitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, pkg_b,
-      "primitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, pkg_c,
-      "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, src, "use \"ext:pkg-a\"\nprimitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, pkg_a, "use \"ext:pkg-b\"\nprimitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, pkg_b, "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, pkg_c, "primitive Placeholder")?
 
     let pkg_path = _CleanTestHelper.packages_path(h)
     match dep.Clean(auth, src, ext, pkg_path)
@@ -238,16 +238,16 @@ class \nodoc\ _TestCleanMixed is UnitTest
     _CleanTestHelper.make_dir(auth, dead1)?
     _CleanTestHelper.make_dir(auth, dead2)?
 
-    _CleanTestHelper.write_pony_file(auth, src,
-      "use \"ext:live1\"\nuse \"ext:live2\"\nprimitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, live1,
-      "primitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, live2,
-      "primitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, dead1,
-      "primitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, dead2,
-      "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, src, "use \"ext:live1\"\nuse \"ext:live2\"\nprimitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, live1, "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, live2, "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, dead1, "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, dead2, "primitive Placeholder")?
 
     let pkg_path = _CleanTestHelper.packages_path(h)
     match dep.Clean(auth, src, ext, pkg_path)
@@ -321,8 +321,8 @@ class \nodoc\ _TestCleanExtNotFound is UnitTest
     let tmp = _TestHelper.tmp_dir(h)?
     let src = Path.join(tmp.path.path, "src")
     _CleanTestHelper.make_dir(auth, src)?
-    _CleanTestHelper.write_pony_file(auth, src,
-      "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, src, "primitive Placeholder")?
 
     let pkg_path = _CleanTestHelper.packages_path(h)
     match dep.Clean(
@@ -346,8 +346,8 @@ class \nodoc\ _TestCleanExtNotDirectory is UnitTest
     let src = Path.join(tmp.path.path, "src")
     let ext_file = Path.join(tmp.path.path, "ext")
     _CleanTestHelper.make_dir(auth, src)?
-    _CleanTestHelper.write_pony_file(auth, src,
-      "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, src, "primitive Placeholder")?
 
     let fp = FilePath(auth, ext_file)
     let f = CreateFile(fp) as File
@@ -375,8 +375,8 @@ class \nodoc\ _TestCleanUnparseableSourceFails is UnitTest
     let ext = Path.join(tmp.path.path, "ext")
     _CleanTestHelper.make_dir(auth, src)?
     _CleanTestHelper.make_dir(auth, ext)?
-    _CleanTestHelper.write_pony_file(auth, src,
-      "this is not valid pony")?
+    _CleanTestHelper.write_pony_file(
+      auth, src, "this is not valid pony")?
 
     let pkg_path = _CleanTestHelper.packages_path(h)
     match dep.Clean(auth, src, ext, pkg_path)
@@ -403,10 +403,10 @@ class \nodoc\ _TestCleanUnparseableModuleStillReachable is UnitTest
     _CleanTestHelper.make_dir(auth, ext)?
     _CleanTestHelper.make_dir(auth, bad_pkg)?
 
-    _CleanTestHelper.write_pony_file(auth, src,
-      "use \"ext:bad-pkg\"\nprimitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, bad_pkg,
-      "this is not valid pony")?
+    _CleanTestHelper.write_pony_file(
+      auth, src, "use \"ext:bad-pkg\"\nprimitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, bad_pkg, "this is not valid pony")?
 
     let pkg_path = _CleanTestHelper.packages_path(h)
     match dep.Clean(auth, src, ext, pkg_path)
@@ -437,12 +437,12 @@ class \nodoc\ _TestCleanCyclicRefsTerminate is UnitTest
     _CleanTestHelper.make_dir(auth, pkg_a)?
     _CleanTestHelper.make_dir(auth, pkg_b)?
 
-    _CleanTestHelper.write_pony_file(auth, src,
-      "use \"ext:pkg-a\"\nprimitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, pkg_a,
-      "use \"ext:pkg-b\"\nprimitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, pkg_b,
-      "use \"ext:pkg-a\"\nprimitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, src, "use \"ext:pkg-a\"\nprimitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, pkg_a, "use \"ext:pkg-b\"\nprimitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, pkg_b, "use \"ext:pkg-a\"\nprimitive Placeholder")?
 
     let pkg_path = _CleanTestHelper.packages_path(h)
     match dep.Clean(auth, src, ext, pkg_path)
@@ -473,10 +473,10 @@ class \nodoc\ _TestCleanAliasedUseKept is UnitTest
     _CleanTestHelper.make_dir(auth, src)?
     _CleanTestHelper.make_dir(auth, ext)?
     _CleanTestHelper.make_dir(auth, pkg)?
-    _CleanTestHelper.write_pony_file(auth, pkg,
-      "primitive Placeholder")?
-    _CleanTestHelper.write_pony_file(auth, src,
-      "use myalias = \"ext:my-pkg\"\nprimitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, pkg, "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, src, "use myalias = \"ext:my-pkg\"\nprimitive Placeholder")?
 
     let pkg_path = _CleanTestHelper.packages_path(h)
     match dep.Clean(auth, src, ext, pkg_path)
@@ -502,8 +502,8 @@ class \nodoc\ _TestCleanFilesInExtIgnored is UnitTest
     let ext = Path.join(tmp.path.path, "ext")
     _CleanTestHelper.make_dir(auth, src)?
     _CleanTestHelper.make_dir(auth, ext)?
-    _CleanTestHelper.write_pony_file(auth, src,
-      "primitive Placeholder")?
+    _CleanTestHelper.write_pony_file(
+      auth, src, "primitive Placeholder")?
 
     let stray_file = FilePath(auth, Path.join(ext, "stray.txt"))
     let f = CreateFile(stray_file) as File

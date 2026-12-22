@@ -6,7 +6,7 @@ class \nodoc\ _TestConfigParserMinimalValid is UnitTest
 
   fun apply(h: TestHelper) =>
     let input = "version 1\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.assert_eq[U64](c.version, 1)
       h.assert_eq[USize](c.deps.size(), 0)
@@ -30,7 +30,7 @@ class \nodoc\ _TestConfigParserSingleDep is UnitTest
       "  ref 0.3.0\n" +
       "  hash " + hash + "\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.assert_eq[U64](c.version, 1)
       h.assert_eq[USize](c.deps.size(), 1)
@@ -38,9 +38,9 @@ class \nodoc\ _TestConfigParserSingleDep is UnitTest
         let d = c.deps(0)?
         h.assert_eq[String](d.name, "msgpack")
         h.assert_eq[String](d.dep_type, "git")
-        h.assert_eq[String](d.url,
-          "https://github.com/ponylang/pony-msgpack.git")
-        match d.ref_name
+        h.assert_eq[String](
+          d.url, "https://github.com/ponylang/pony-msgpack.git")
+        match \exhaustive\ d.ref_name
         | let r: String val => h.assert_eq[String](r, "0.3.0")
         | None => h.fail("expected ref_name '0.3.0' but got None")
         end
@@ -55,7 +55,7 @@ class \nodoc\ _TestConfigParserSingleDep is UnitTest
       h.fail(e.string())
     end
 
-class \nodoc\ _TestConfigParserDocUrl is UnitTest
+class \nodoc\ _TestConfigParserDocURL is UnitTest
   fun name(): String => "ConfigParser/optional documentation_url"
 
   fun apply(h: TestHelper) =>
@@ -71,14 +71,14 @@ class \nodoc\ _TestConfigParserDocUrl is UnitTest
       "  hash " + hash + "\n" +
       "  documentation_url https://ponylang.github.io/pony-msgpack/\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       try
         let d = c.deps(0)?
-        match d.documentation_url
+        match \exhaustive\ d.documentation_url
         | let s: String =>
-          h.assert_eq[String](s,
-            "https://ponylang.github.io/pony-msgpack/")
+          h.assert_eq[String](
+            s, "https://ponylang.github.io/pony-msgpack/")
         | None =>
           h.fail("expected documentation_url, got None")
         end
@@ -109,15 +109,15 @@ class \nodoc\ _TestConfigParserMultipleDeps is UnitTest
       "  ref 0.6.0\n" +
       "  hash skip\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.assert_eq[USize](c.deps.size(), 2)
       try
         h.assert_eq[String](c.deps(0)?.name, "msgpack")
         h.assert_eq[String](c.deps(1)?.name, "http")
-        h.assert_eq[String](c.deps(1)?.url,
-          "https://github.com/ponylang/pony-http.git")
-        match c.deps(1)?.ref_name
+        h.assert_eq[String](
+          c.deps(1)?.url, "https://github.com/ponylang/pony-http.git")
+        match \exhaustive\ c.deps(1)?.ref_name
         | let r: String val => h.assert_eq[String](r, "0.6.0")
         | None => h.fail("expected ref_name '0.6.0' but got None")
         end
@@ -133,7 +133,7 @@ class \nodoc\ _TestConfigParserVersionTab is UnitTest
 
   fun apply(h: TestHelper) =>
     let input = "version\t1\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.assert_eq[U64](c.version, 1)
       h.assert_eq[USize](c.deps.size(), 0)
@@ -160,7 +160,7 @@ class \nodoc\ _TestConfigParserComments is UnitTest
       "end\n" +
       "\n" +
       "# end of file\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.assert_eq[USize](c.deps.size(), 1)
       try
@@ -184,7 +184,7 @@ class \nodoc\ _TestConfigParserHashSkip is UnitTest
       "  ref 0.1.0\n" +
       "  hash skip\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       try
         h.assert_eq[String](c.deps(0)?.hash, "skip")
@@ -209,7 +209,7 @@ class \nodoc\ _TestConfigParserUnknownFields is UnitTest
       "  future_field some_value\n" +
       "  another_field 42\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.assert_eq[USize](c.deps.size(), 1)
       try
@@ -233,7 +233,7 @@ class \nodoc\ _TestConfigParserNoTrailingNewline is UnitTest
       "  ref main\n" +
       "  hash skip\n" +
       "end"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.assert_eq[USize](c.deps.size(), 1)
     | let e: dep.ConfigError =>
@@ -241,12 +241,11 @@ class \nodoc\ _TestConfigParserNoTrailingNewline is UnitTest
     end
 
 // Error cases
-
 class \nodoc\ _TestConfigParserEmptyFile is UnitTest
   fun name(): String => "ConfigParser/error: empty file"
 
   fun apply(h: TestHelper) =>
-    match dep.ConfigParser("")
+    match \exhaustive\ dep.ConfigParser("")
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -258,7 +257,7 @@ class \nodoc\ _TestConfigParserMissingVersion is UnitTest
 
   fun apply(h: TestHelper) =>
     let input = "# just a comment\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -277,7 +276,7 @@ class \nodoc\ _TestConfigParserContentBeforeVersion is UnitTest
       "  hash skip\n" +
       "end\n" +
       "version 1\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -288,7 +287,7 @@ class \nodoc\ _TestConfigParserUnsupportedVersion is UnitTest
   fun name(): String => "ConfigParser/error: unsupported version"
 
   fun apply(h: TestHelper) =>
-    match dep.ConfigParser("version 2\n")
+    match \exhaustive\ dep.ConfigParser("version 2\n")
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -299,7 +298,7 @@ class \nodoc\ _TestConfigParserVersionZero is UnitTest
   fun name(): String => "ConfigParser/error: version 0"
 
   fun apply(h: TestHelper) =>
-    match dep.ConfigParser("version 0\n")
+    match \exhaustive\ dep.ConfigParser("version 0\n")
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -310,7 +309,7 @@ class \nodoc\ _TestConfigParserInvalidVersionNumber is UnitTest
   fun name(): String => "ConfigParser/error: invalid version number"
 
   fun apply(h: TestHelper) =>
-    match dep.ConfigParser("version abc\n")
+    match \exhaustive\ dep.ConfigParser("version abc\n")
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -328,7 +327,7 @@ class \nodoc\ _TestConfigParserMissingEnd is UnitTest
       "  url x\n" +
       "  ref y\n" +
       "  hash skip\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -346,7 +345,7 @@ class \nodoc\ _TestConfigParserMissingRequiredField is UnitTest
       "  url x\n" +
       "  ref y\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -365,7 +364,7 @@ class \nodoc\ _TestConfigParserMissingType is UnitTest
       "  ref y\n" +
       "  hash skip\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -373,7 +372,7 @@ class \nodoc\ _TestConfigParserMissingType is UnitTest
       h.assert_true(e.message.contains("'type'"))
     end
 
-class \nodoc\ _TestConfigParserMissingUrl is UnitTest
+class \nodoc\ _TestConfigParserMissingURL is UnitTest
   fun name(): String => "ConfigParser/error: missing url field"
 
   fun apply(h: TestHelper) =>
@@ -384,7 +383,7 @@ class \nodoc\ _TestConfigParserMissingUrl is UnitTest
       "  ref y\n" +
       "  hash skip\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -403,13 +402,13 @@ class \nodoc\ _TestConfigParserOptionalRef is UnitTest
       "  url x\n" +
       "  hash skip\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.assert_eq[USize](c.deps.size(), 1)
       try
         let d = c.deps(0)?
         h.assert_eq[String](d.name, "foo")
-        match d.ref_name
+        match \exhaustive\ d.ref_name
         | let _: String val => h.fail("expected None ref_name")
         | None => None
         end
@@ -433,7 +432,7 @@ class \nodoc\ _TestConfigParserDuplicateField is UnitTest
       "  ref y\n" +
       "  hash skip\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -458,7 +457,7 @@ class \nodoc\ _TestConfigParserDuplicateDepName is UnitTest
       "  ref w\n" +
       "  hash skip\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -478,7 +477,7 @@ class \nodoc\ _TestConfigParserNestedDep is UnitTest
       "  ref y\n" +
       "  hash skip\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -492,7 +491,7 @@ class \nodoc\ _TestConfigParserEmptyDepName is UnitTest
     let input: String val =
       "version 1\n" +
       "dep \n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -506,7 +505,7 @@ class \nodoc\ _TestConfigParserDepNameWithSpaces is UnitTest
     let input: String val =
       "version 1\n" +
       "dep foo bar\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -520,7 +519,7 @@ class \nodoc\ _TestConfigParserDepNameWithTabs is UnitTest
     let input: String val =
       "version 1\n" +
       "dep foo\tbar\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -539,7 +538,7 @@ class \nodoc\ _TestConfigParserEndTrailingContent is UnitTest
       "  ref y\n" +
       "  hash skip\n" +
       "end stuff\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -553,7 +552,7 @@ class \nodoc\ _TestConfigParserOrphanEnd is UnitTest
     let input: String val =
       "version 1\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -567,7 +566,7 @@ class \nodoc\ _TestConfigParserUnexpectedTopLevel is UnitTest
     let input: String val =
       "version 1\n" +
       "something unexpected\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -581,7 +580,7 @@ class \nodoc\ _TestConfigParserDuplicateVersion is UnitTest
     let input: String val =
       "version 1\n" +
       "version 1\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -600,7 +599,7 @@ class \nodoc\ _TestConfigParserInvalidHashFormat is UnitTest
       "  ref y\n" +
       "  hash md5:abc123\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -619,7 +618,7 @@ class \nodoc\ _TestConfigParserHashWrongLength is UnitTest
       "  ref y\n" +
       "  hash sha256:abc123\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -641,7 +640,7 @@ class \nodoc\ _TestConfigParserHashBadHex is UnitTest
       "  ref y\n" +
       "  hash " + bad_hash + "\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -657,7 +656,7 @@ class \nodoc\ _TestConfigParserFieldMissingValue is UnitTest
       "dep foo\n" +
       "  type\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -671,7 +670,7 @@ class \nodoc\ _TestConfigParserDepNoName is UnitTest
     let input: String val =
       "version 1\n" +
       "dep\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -693,7 +692,7 @@ class \nodoc\ _TestConfigParserHashUppercaseHex is UnitTest
       "  ref y\n" +
       "  hash " + hash + "\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.assert_eq[USize](c.deps.size(), 1)
     | let e: dep.ConfigError =>
@@ -712,7 +711,7 @@ class \nodoc\ _TestConfigParserDepNameSlash is UnitTest
       "  ref y\n" +
       "  hash skip\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -732,7 +731,7 @@ class \nodoc\ _TestConfigParserDepNameBackslash is UnitTest
       "  ref y\n" +
       "  hash skip\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -752,7 +751,7 @@ class \nodoc\ _TestConfigParserDepNameDotDot is UnitTest
       "  ref y\n" +
       "  hash skip\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>
@@ -772,7 +771,7 @@ class \nodoc\ _TestConfigParserDepNameDot is UnitTest
       "  ref y\n" +
       "  hash skip\n" +
       "end\n"
-    match dep.ConfigParser(input)
+    match \exhaustive\ dep.ConfigParser(input)
     | let c: dep.ConfigFile =>
       h.fail("expected error, got ConfigFile")
     | let e: dep.ConfigError =>

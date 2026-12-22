@@ -45,8 +45,9 @@ class \nodoc\ iso _IgnoredDocumentTest is WsUnitTest
         _ClientSpelling.uri(dir.path + "/" + _document)
       end
     _DocumentClient(h, ws.WorkspaceFolders(FileAuth(h.env.root), [dir.path]))
-      .>expect(["ignoring did_open"; "ignoring did_save"; "ignoring did_close"])
-      .>send_document(uri)
+      .> expect(
+        ["ignoring did_open"; "ignoring did_save"; "ignoring did_close"])
+      .> send_document(uri)
 
 class \nodoc\ iso _PonyDocumentTest is WsUnitTest
   """
@@ -62,10 +63,10 @@ class \nodoc\ iso _PonyDocumentTest is WsUnitTest
     h.long_test(20_000_000_000)
     let publications = "textDocument/publishDiagnostics"
     _DocumentClient(h, ws.WorkspaceFolders(FileAuth(h.env.root), [dir.path]))
-      .>expect(
+      .> expect(
         [ "compile"; publications; "window/showMessage"
           "compile"; publications; "window/showMessage" ])
-      .>send_document(_ClientSpelling.uri(dir.path + "/new.pony"))
+      .> send_document(_ClientSpelling.uri(dir.path + "/new.pony"))
 
 actor \nodoc\ _DocumentClient is (Channel & RequestSender & LspCompiler)
   """
@@ -83,11 +84,16 @@ actor \nodoc\ _DocumentClient is (Channel & RequestSender & LspCompiler)
 
   new create(h: TestHelper, folders: ws.WorkspaceFolders) =>
     _h = h
+    let document =
+      JSONObject.update("publishDiagnostics", JSONObject)
+    let capabilities = JSONObject.update("textDocument", document)
     _manager =
-      ws.WorkspaceManager(folders, FileAuth(h.env.root), this, this,
-        Client.from(JSONObject.update("capabilities",
-          JSONObject.update("textDocument",
-            JSONObject.update("publishDiagnostics", JSONObject)))),
+      ws.WorkspaceManager(
+        folders,
+        FileAuth(h.env.root),
+        this,
+        this,
+        Client.from(JSONObject.update("capabilities", capabilities)),
         this)
 
   be expect(expected: Array[String] val) =>

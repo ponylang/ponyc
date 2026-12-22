@@ -99,31 +99,50 @@ class \nodoc\ iso _DiagnosticTest is UnitTest
                     "Unexpected diagnostic message: '" + message + "'")
                   h.assert_false(seen.contains(message), message)
                   seen.set(message)
-                  let is_parameter = message == "parameter type requires U8 val^"
-                  let file = if is_parameter then "frombnicator.pony"
-                    else "main.pony" end
+                  let is_parameter =
+                    message == "parameter type requires U8 val^"
+                  let file =
+                    if is_parameter then
+                      "frombnicator.pony"
+                    else
+                      "main.pony"
+                    end
                   h.assert_eq[String](
                     Uris.from_path(Path.join(workspace_dir, file)),
                     JSONNav(notification.params)("uri").as_string()?)
                   let range = JSONNav(diagnostic)("range")
-                  let line: I64 = if is_parameter then 6
-                    elseif message == "cannot infer type of fromb" then 4
-                    else 2 end
-                  let column: I64 = if is_parameter then 13
-                    elseif message == "cannot infer type of fromb" then 6
-                    else 36 end
+                  let line: I64 =
+                    if is_parameter then
+                      6
+                    elseif message == "cannot infer type of fromb" then
+                      4
+                    else
+                      2
+                    end
+                  let column: I64 =
+                    if is_parameter then
+                      13
+                    elseif message == "cannot infer type of fromb" then
+                      6
+                    else
+                      36
+                    end
                   h.assert_eq[I64](line, range("start")("line").as_i64()?)
-                  h.assert_eq[I64](column,
-                    range("start")("character").as_i64()?)
+                  h.assert_eq[I64](
+                    column, range("start")("character").as_i64()?)
                   if
                     received_diagnostics == 5
                   then
                     server(
                       RequestMessage(
-                        I64(999), Methods.text_document().diagnostic(),
-                        JSONObject.update("textDocument",
-                          JSONObject.update("uri", Uris.from_path(
-                            Path.join(workspace_dir, "main.pony")))))
+                        I64(999),
+                        Methods.text_document().diagnostic(),
+                        JSONObject.update(
+                          "textDocument",
+                          JSONObject.update(
+                            "uri",
+                            Uris.from_path(
+                              Path.join(workspace_dir, "main.pony")))))
                       .into_bytes())
                   end
                 end

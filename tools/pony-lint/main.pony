@@ -263,8 +263,7 @@ actor Main
         pkg.dir,
         pkg.file_paths,
         _file_info,
-        pkg.registry,
-        pkg.children)
+        pkg.registry)
     for d in diags.values() do
       _all_diags.push(d)
     end

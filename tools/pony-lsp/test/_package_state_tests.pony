@@ -14,7 +14,6 @@ primitive \nodoc\ _WorkspaceTests is TestList
     test(_ModuleStateDocumentPathsTest)
     test(_ModuleStateDocumentStatesTest)
 
-
 class \nodoc\ iso _ModuleStateRemoveDocumentTest is UnitTest
   fun name(): String => "module_state/remove_document"
 
@@ -102,11 +101,13 @@ actor \nodoc\ FakeChannel is Channel
   """
 
   let _out: (OutStream | None)
+
   new create() =>
     _out = None
 
   new with_stdout(stdout: OutStream) =>
     _out = stdout
+
   be send(msg: Message val) =>
     None
 

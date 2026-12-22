@@ -35,16 +35,16 @@ actor \nodoc\ Main is TestList
     test(_MethodEnumeratorParamsTest)
     test(_MethodEnumeratorSynthesizedParamsTest)
     test(_MethodEnumeratorCallableAtTest)
-    test(_TypeApiFromTypeTest)
-    test(_TypeApiFromPositionTest)
-    test(_TypeApiConstructorsTest)
-    test(_TypeApiTraitsTest)
-    test(_TypeApiUnionTest)
-    test(_TypeApiUnionDivergentTest)
-    test(_TypeApiViewpointTest)
-    test(_TypeApiEphemeralTest)
-    test(_TypeApiGenericTest)
-    test(_TypeApiErrorTest)
+    test(_TypeAPIFromTypeTest)
+    test(_TypeAPIFromPositionTest)
+    test(_TypeAPIConstructorsTest)
+    test(_TypeAPITraitsTest)
+    test(_TypeAPIUnionTest)
+    test(_TypeAPIUnionDivergentTest)
+    test(_TypeAPIViewpointTest)
+    test(_TypeAPIEphemeralTest)
+    test(_TypeAPIGenericTest)
+    test(_TypeAPIErrorTest)
     test(_CheckCompatibleTest)
     test(_CheckIncompatibleTest)
     test(_CheckCapMismatchTest)
@@ -68,7 +68,7 @@ class \nodoc\ iso _InspectTypeTest is UnitTest
     let fixture_file = _FixtureHelper.fixture_path(h)
 
     // collector at line 70: collector.add("one")
-    match InspectQuery(session, fixture_file, 70, 5)
+    match \exhaustive\ InspectQuery(session, fixture_file, 70, 5)
     | let r: InspectResult val =>
       h.assert_eq[String val]("Collector ref", r.type_string)
     | let err: String val =>
@@ -76,7 +76,7 @@ class \nodoc\ iso _InspectTypeTest is UnitTest
     end
 
     // worker at line 74: let worker = Worker("w1")
-    match InspectQuery(session, fixture_file, 74, 5)
+    match \exhaustive\ InspectQuery(session, fixture_file, 74, 5)
     | let r: InspectResult val =>
       h.assert_eq[String val]("Worker tag", r.type_string)
     | let err: String val =>
@@ -84,7 +84,7 @@ class \nodoc\ iso _InspectTypeTest is UnitTest
     end
 
     // box_str at line 77: let box_str = GenericBox[String]("hello")
-    match InspectQuery(session, fixture_file, 77, 5)
+    match \exhaustive\ InspectQuery(session, fixture_file, 77, 5)
     | let r: InspectResult val =>
       h.assert_eq[String val](
         "GenericBox[String val] ref", r.type_string)
@@ -104,9 +104,9 @@ class \nodoc\ iso _InspectDefinitionTest is UnitTest
       end
     let fixture_file = _FixtureHelper.fixture_path(h)
 
-    match InspectQuery(session, fixture_file, 70, 5)
+    match \exhaustive\ InspectQuery(session, fixture_file, 70, 5)
     | let r: InspectResult val =>
-      match r.definition_kind
+      match \exhaustive\ r.definition_kind
       | let k: String val =>
         h.assert_eq[String val]("TK_LET", k)
       | None =>
@@ -129,23 +129,23 @@ class \nodoc\ iso _InspectEnclosingTest is UnitTest
     let fixture_file = _FixtureHelper.fixture_path(h)
 
     // _items.push(item) inside Collector.add at line 16
-    match InspectQuery(session, fixture_file, 16, 5)
+    match \exhaustive\ InspectQuery(session, fixture_file, 16, 5)
     | let r: InspectResult val =>
-      match r.enclosing_method
+      match \exhaustive\ r.enclosing_method
       | let m: String val =>
         h.assert_eq[String val]("add", m)
       | None =>
         h.fail("expected enclosing method 'add', got None")
       end
 
-      match r.enclosing_type
+      match \exhaustive\ r.enclosing_type
       | let t: String val =>
         h.assert_eq[String val]("Collector", t)
       | None =>
         h.fail("expected enclosing type 'Collector', got None")
       end
 
-      match r.enclosing_receiver_cap
+      match \exhaustive\ r.enclosing_receiver_cap
       | let c: String val =>
         h.assert_eq[String val]("ref", c)
       | None =>
@@ -168,7 +168,7 @@ class \nodoc\ iso _InspectRecoverTest is UnitTest
     let fixture_file = _FixtureHelper.fixture_path(h)
 
     // Inside Helpers.make_val_string recover block, line 36
-    match InspectQuery(session, fixture_file, 36, 7)
+    match \exhaustive\ InspectQuery(session, fixture_file, 36, 7)
     | let r: InspectResult val =>
       h.assert_true(
         r.in_recover,
@@ -178,7 +178,7 @@ class \nodoc\ iso _InspectRecoverTest is UnitTest
     end
 
     // Outside recover, line 70 (Main.create body)
-    match InspectQuery(session, fixture_file, 70, 5)
+    match \exhaustive\ InspectQuery(session, fixture_file, 70, 5)
     | let r: InspectResult val =>
       h.assert_false(
         r.in_recover,
@@ -200,7 +200,7 @@ class \nodoc\ iso _InspectSendableTest is UnitTest
     let fixture_file = _FixtureHelper.fixture_path(h)
 
     // helpers_result = Helpers.make_val_string() — String val, sendable
-    match InspectQuery(session, fixture_file, 79, 5)
+    match \exhaustive\ InspectQuery(session, fixture_file, 79, 5)
     | let r: InspectResult val =>
       h.assert_true(
         r.sendable,
@@ -210,7 +210,7 @@ class \nodoc\ iso _InspectSendableTest is UnitTest
     end
 
     // collector is Collector ref — not sendable
-    match InspectQuery(session, fixture_file, 70, 5)
+    match \exhaustive\ InspectQuery(session, fixture_file, 70, 5)
     | let r: InspectResult val =>
       h.assert_false(
         r.sendable,
@@ -220,7 +220,7 @@ class \nodoc\ iso _InspectSendableTest is UnitTest
     end
 
     // worker is Worker tag — sendable
-    match InspectQuery(session, fixture_file, 74, 5)
+    match \exhaustive\ InspectQuery(session, fixture_file, 74, 5)
     | let r: InspectResult val =>
       h.assert_true(
         r.sendable,
@@ -230,7 +230,7 @@ class \nodoc\ iso _InspectSendableTest is UnitTest
     end
 
     // iso_string is String iso — sendable
-    match InspectQuery(session, fixture_file, 80, 5)
+    match \exhaustive\ InspectQuery(session, fixture_file, 80, 5)
     | let r: InspectResult val =>
       h.assert_true(
         r.sendable,
@@ -250,7 +250,7 @@ class \nodoc\ iso _InspectErrorTest is UnitTest
       else h.fail("fixture compilation failed"); return
       end
 
-    match InspectQuery(session, "/nonexistent.pony", 1, 1)
+    match \exhaustive\ InspectQuery(session, "/nonexistent.pony", 1, 1)
     | let _: InspectResult val =>
       h.fail("expected error for nonexistent file, got result")
     | let err: String val =>
@@ -260,7 +260,7 @@ class \nodoc\ iso _InspectErrorTest is UnitTest
     end
 
     let fixture_file = _FixtureHelper.fixture_path(h)
-    match InspectQuery(session, fixture_file, 9999, 1)
+    match \exhaustive\ InspectQuery(session, fixture_file, 9999, 1)
     | let _: InspectResult val =>
       h.fail("expected error for invalid position, got result")
     | let err: String val =>
@@ -282,13 +282,13 @@ class \nodoc\ iso _ScopeBasicTest is UnitTest
     let fixture_file = _FixtureHelper.fixture_path(h)
 
     // collector.add("one") at line 70 inside Main.create
-    match ScopeQuery(session, fixture_file, 70, 5)
+    match \exhaustive\ ScopeQuery(session, fixture_file, 70, 5)
     | let result: ScopeResult val =>
       h.assert_false(
         result.in_recover,
         "expected in_recover=false in Main.create")
 
-      match _FixtureHelper.find_scope_entry(result, "collector")
+      match \exhaustive\ _FixtureHelper.find_scope_entry(result, "collector")
       | let e: ScopeEntry val =>
         h.assert_eq[String val]("local", e.kind)
         h.assert_eq[String val]("Collector ref", e.type_string)
@@ -297,7 +297,7 @@ class \nodoc\ iso _ScopeBasicTest is UnitTest
         h.fail("expected 'collector' in scope")
       end
 
-      match _FixtureHelper.find_scope_entry(result, "env")
+      match \exhaustive\ _FixtureHelper.find_scope_entry(result, "env")
       | let e: ScopeEntry val =>
         h.assert_eq[String val]("parameter", e.kind)
         h.assert_eq[String val]("Env val", e.type_string)
@@ -306,14 +306,14 @@ class \nodoc\ iso _ScopeBasicTest is UnitTest
         h.fail("expected 'env' in scope")
       end
 
-      match _FixtureHelper.find_scope_entry(result, "create")
+      match \exhaustive\ _FixtureHelper.find_scope_entry(result, "create")
       | let e: ScopeEntry val =>
         h.assert_eq[String val]("method", e.kind)
       | None =>
         h.fail("expected 'create' in scope")
       end
 
-      match _FixtureHelper.find_scope_entry(result, "Collector")
+      match \exhaustive\ _FixtureHelper.find_scope_entry(result, "Collector")
       | let e: ScopeEntry val =>
         h.assert_eq[String val]("type", e.kind)
       | None =>
@@ -337,14 +337,14 @@ class \nodoc\ iso _ScopeRecoverTest is UnitTest
 
     // inner_local.string() at line 164 inside ScopeFixture.scope_test
     // recover block
-    match ScopeQuery(session, fixture_file, 164, 7)
+    match \exhaustive\ ScopeQuery(session, fixture_file, 164, 7)
     | let result: ScopeResult val =>
       h.assert_true(
         result.in_recover,
         "expected in_recover=true inside recover block")
 
       // inner_local is defined inside the recover — accessible
-      match _FixtureHelper.find_scope_entry(result, "inner_local")
+      match \exhaustive\ _FixtureHelper.find_scope_entry(result, "inner_local")
       | let e: ScopeEntry val =>
         h.assert_eq[String val]("local", e.kind)
         h.assert_true(
@@ -355,7 +355,7 @@ class \nodoc\ iso _ScopeRecoverTest is UnitTest
       end
 
       // outer_val is String val — sendable, so accessible
-      match _FixtureHelper.find_scope_entry(result, "outer_val")
+      match \exhaustive\ _FixtureHelper.find_scope_entry(result, "outer_val")
       | let e: ScopeEntry val =>
         h.assert_eq[String val]("local", e.kind)
         h.assert_eq[String val]("String val", e.type_string)
@@ -367,14 +367,14 @@ class \nodoc\ iso _ScopeRecoverTest is UnitTest
       end
 
       // outer_ref is String ref — not sendable, so inaccessible
-      match _FixtureHelper.find_scope_entry(result, "outer_ref")
+      match \exhaustive\ _FixtureHelper.find_scope_entry(result, "outer_ref")
       | let e: ScopeEntry val =>
         h.assert_eq[String val]("local", e.kind)
         h.assert_eq[String val]("String ref", e.type_string)
         h.assert_false(
           e.accessible,
           "outer_ref (ref) should not be accessible in recover")
-        match e.reason
+        match \exhaustive\ e.reason
         | let r: String val =>
           h.assert_true(
             r.contains("ref not accessible"),
@@ -387,13 +387,13 @@ class \nodoc\ iso _ScopeRecoverTest is UnitTest
       end
 
       // _val_field is a field — inaccessible because this is tag
-      match _FixtureHelper.find_scope_entry(result, "_val_field")
+      match \exhaustive\ _FixtureHelper.find_scope_entry(result, "_val_field")
       | let e: ScopeEntry val =>
         h.assert_eq[String val]("field", e.kind)
         h.assert_false(
           e.accessible,
           "_val_field should not be accessible in recover")
-        match e.reason
+        match \exhaustive\ e.reason
         | let r: String val =>
           h.assert_true(
             r.contains("tag"),
@@ -419,7 +419,7 @@ class \nodoc\ iso _ScopeErrorTest is UnitTest
       else h.fail("fixture compilation failed"); return
       end
 
-    match ScopeQuery(session, "/nonexistent.pony", 1, 1)
+    match \exhaustive\ ScopeQuery(session, "/nonexistent.pony", 1, 1)
     | let _: ScopeResult val =>
       h.fail("expected error for nonexistent file, got result")
     | let err: String val =>
@@ -429,7 +429,7 @@ class \nodoc\ iso _ScopeErrorTest is UnitTest
     end
 
     let fixture_file = _FixtureHelper.fixture_path(h)
-    match ScopeQuery(session, fixture_file, 9999, 1)
+    match \exhaustive\ ScopeQuery(session, fixture_file, 9999, 1)
     | let _: ScopeResult val =>
       h.fail("expected error for invalid position, got result")
     | let err: String val =>
@@ -451,7 +451,7 @@ class \nodoc\ iso _ExportsBasicTest is UnitTest
 
     let fixture_dir =
       Path.dir(Path.join(Path.dir(__loc.file()), "fixture/main.pony"))
-    match ExportsQuery(session, fixture_dir)
+    match \exhaustive\ ExportsQuery(session, fixture_dir)
     | let result: ExportsResult val =>
       h.assert_true(
         result.entries.size() > 0,
@@ -460,49 +460,49 @@ class \nodoc\ iso _ExportsBasicTest is UnitTest
         result.module_path.size() > 0,
         "expected non-empty module_path")
 
-      match _FixtureHelper.find_export(result, "Collector")
+      match \exhaustive\ _FixtureHelper.find_export(result, "Collector")
       | let e: ExportEntry val =>
         h.assert_eq[String val]("class", e.kind)
       | None =>
         h.fail("expected 'Collector' in exports")
       end
 
-      match _FixtureHelper.find_export(result, "Worker")
+      match \exhaustive\ _FixtureHelper.find_export(result, "Worker")
       | let e: ExportEntry val =>
         h.assert_eq[String val]("actor", e.kind)
       | None =>
         h.fail("expected 'Worker' in exports")
       end
 
-      match _FixtureHelper.find_export(result, "Helpers")
+      match \exhaustive\ _FixtureHelper.find_export(result, "Helpers")
       | let e: ExportEntry val =>
         h.assert_eq[String val]("primitive", e.kind)
       | None =>
         h.fail("expected 'Helpers' in exports")
       end
 
-      match _FixtureHelper.find_export(result, "Describable")
+      match \exhaustive\ _FixtureHelper.find_export(result, "Describable")
       | let e: ExportEntry val =>
         h.assert_eq[String val]("trait", e.kind)
       | None =>
         h.fail("expected 'Describable' in exports")
       end
 
-      match _FixtureHelper.find_export(result, "Countable")
+      match \exhaustive\ _FixtureHelper.find_export(result, "Countable")
       | let e: ExportEntry val =>
         h.assert_eq[String val]("interface", e.kind)
       | None =>
         h.fail("expected 'Countable' in exports")
       end
 
-      match _FixtureHelper.find_export(result, "StringOrNone")
+      match \exhaustive\ _FixtureHelper.find_export(result, "StringOrNone")
       | let e: ExportEntry val =>
         h.assert_eq[String val]("type_alias", e.kind)
       | None =>
         h.fail("expected 'StringOrNone' in exports")
       end
 
-      match _FixtureHelper.find_export(result, "ExportStruct")
+      match \exhaustive\ _FixtureHelper.find_export(result, "ExportStruct")
       | let e: ExportEntry val =>
         h.assert_eq[String val]("struct", e.kind)
       | None =>
@@ -535,9 +535,9 @@ class \nodoc\ iso _ExportsPrivateFilterTest is UnitTest
 
     let fixture_dir =
       Path.dir(Path.join(Path.dir(__loc.file()), "fixture/main.pony"))
-    match ExportsQuery(session, fixture_dir)
+    match \exhaustive\ ExportsQuery(session, fixture_dir)
     | let result: ExportsResult val =>
-      match _FixtureHelper.find_export(result, "_PrivateHelper")
+      match \exhaustive\ _FixtureHelper.find_export(result, "_PrivateHelper")
       | let _: ExportEntry val =>
         h.fail("private type '_PrivateHelper' should not appear in exports")
       | None =>
@@ -560,11 +560,11 @@ class \nodoc\ iso _ExportsDocstringTest is UnitTest
 
     let fixture_dir =
       Path.dir(Path.join(Path.dir(__loc.file()), "fixture/main.pony"))
-    match ExportsQuery(session, fixture_dir)
+    match \exhaustive\ ExportsQuery(session, fixture_dir)
     | let result: ExportsResult val =>
-      match _FixtureHelper.find_export(result, "DocumentedType")
+      match \exhaustive\ _FixtureHelper.find_export(result, "DocumentedType")
       | let e: ExportEntry val =>
-        match e.docstring
+        match \exhaustive\ e.docstring
         | let d: String val =>
           h.assert_true(
             d.contains("docstring for testing"),
@@ -577,9 +577,9 @@ class \nodoc\ iso _ExportsDocstringTest is UnitTest
       end
 
       // Types without docstrings should have None
-      match _FixtureHelper.find_export(result, "Collector")
+      match \exhaustive\ _FixtureHelper.find_export(result, "Collector")
       | let e: ExportEntry val =>
-        match e.docstring
+        match \exhaustive\ e.docstring
         | let _: String val =>
           h.fail("Collector should have no docstring")
         | None =>
@@ -603,20 +603,20 @@ class \nodoc\ iso _ExportsBuiltinTest is UnitTest
       else h.fail("fixture compilation failed"); return
       end
 
-    match ExportsQuery(session, "builtin")
+    match \exhaustive\ ExportsQuery(session, "builtin")
     | let result: ExportsResult val =>
       h.assert_true(
         result.entries.size() > 0,
         "builtin should have exports")
 
-      match _FixtureHelper.find_export(result, "String")
+      match \exhaustive\ _FixtureHelper.find_export(result, "String")
       | let e: ExportEntry val =>
         h.assert_eq[String val]("class", e.kind)
       | None =>
         h.fail("expected 'String' in builtin exports")
       end
 
-      match _FixtureHelper.find_export(result, "None")
+      match \exhaustive\ _FixtureHelper.find_export(result, "None")
       | let e: ExportEntry val =>
         h.assert_eq[String val]("primitive", e.kind)
       | None =>
@@ -637,7 +637,7 @@ class \nodoc\ iso _ExportsErrorTest is UnitTest
       else h.fail("fixture compilation failed"); return
       end
 
-    match ExportsQuery(session, "nonexistent_module_xyz")
+    match \exhaustive\ ExportsQuery(session, "nonexistent_module_xyz")
     | let _: ExportsResult val =>
       h.fail("expected error for nonexistent module, got result")
     | let err: String val =>
@@ -648,7 +648,7 @@ class \nodoc\ iso _ExportsErrorTest is UnitTest
 
     session.dispose()
 
-class \nodoc\ iso _TypeApiFromTypeTest is UnitTest
+class \nodoc\ iso _TypeAPIFromTypeTest is UnitTest
   fun name(): String => "type_api/from_type"
 
   fun apply(h: TestHelper) =>
@@ -658,7 +658,7 @@ class \nodoc\ iso _TypeApiFromTypeTest is UnitTest
       end
 
     // CapMethods at val: box/val/tag callable, ref not callable
-    match TypeAPIQuery.from_type(session, "CapMethods", "val")
+    match \exhaustive\ TypeAPIQuery.from_type(session, "CapMethods", "val")
     | let result: TypeAPIResult val =>
       h.assert_eq[String val]("class", result.type_kind)
       h.assert_eq[String val]("CapMethods", result.type_name)
@@ -686,7 +686,7 @@ class \nodoc\ iso _TypeApiFromTypeTest is UnitTest
     end
 
     // CapMethods at ref: ref/box/tag callable, val not callable
-    match TypeAPIQuery.from_type(session, "CapMethods", "ref")
+    match \exhaustive\ TypeAPIQuery.from_type(session, "CapMethods", "ref")
     | let result: TypeAPIResult val =>
       h.assert_eq[USize](5, result.callable.size())
       h.assert_true(
@@ -706,7 +706,7 @@ class \nodoc\ iso _TypeApiFromTypeTest is UnitTest
 
     session.dispose()
 
-class \nodoc\ iso _TypeApiFromPositionTest is UnitTest
+class \nodoc\ iso _TypeAPIFromPositionTest is UnitTest
   fun name(): String => "type_api/from_position"
 
   fun apply(h: TestHelper) =>
@@ -717,7 +717,7 @@ class \nodoc\ iso _TypeApiFromPositionTest is UnitTest
     let fixture_file = _FixtureHelper.fixture_path(h)
 
     // collector at line 70 is Collector ref
-    match TypeAPIQuery.from_position(session, fixture_file, 70, 5)
+    match \exhaustive\ TypeAPIQuery.from_position(session, fixture_file, 70, 5)
     | let result: TypeAPIResult val =>
       h.assert_eq[String val]("class", result.type_kind)
       h.assert_true(
@@ -742,7 +742,7 @@ class \nodoc\ iso _TypeApiFromPositionTest is UnitTest
 
     session.dispose()
 
-class \nodoc\ iso _TypeApiConstructorsTest is UnitTest
+class \nodoc\ iso _TypeAPIConstructorsTest is UnitTest
   fun name(): String => "type_api/constructors"
 
   fun apply(h: TestHelper) =>
@@ -751,7 +751,7 @@ class \nodoc\ iso _TypeApiConstructorsTest is UnitTest
       else h.fail("fixture compilation failed"); return
       end
 
-    match TypeAPIQuery.from_type(session, "CapMethods", "val")
+    match \exhaustive\ TypeAPIQuery.from_type(session, "CapMethods", "val")
     | let result: TypeAPIResult val =>
       h.assert_eq[USize](2, result.constructors.size())
 
@@ -770,7 +770,7 @@ class \nodoc\ iso _TypeApiConstructorsTest is UnitTest
 
     session.dispose()
 
-class \nodoc\ iso _TypeApiTraitsTest is UnitTest
+class \nodoc\ iso _TypeAPITraitsTest is UnitTest
   fun name(): String => "type_api/traits"
 
   fun apply(h: TestHelper) =>
@@ -780,7 +780,7 @@ class \nodoc\ iso _TypeApiTraitsTest is UnitTest
       end
 
     // Collector is Describable — single trait
-    match TypeAPIQuery.from_type(session, "Collector", "ref")
+    match \exhaustive\ TypeAPIQuery.from_type(session, "Collector", "ref")
     | let result: TypeAPIResult val =>
       h.assert_eq[USize](1, result.traits.size())
       try
@@ -795,7 +795,8 @@ class \nodoc\ iso _TypeApiTraitsTest is UnitTest
     end
 
     // SteppableCollector is (Describable & Steppable) — two traits
-    match TypeAPIQuery.from_type(session, "SteppableCollector", "ref")
+    match \exhaustive\ TypeAPIQuery.from_type(
+      session, "SteppableCollector", "ref")
     | let result: TypeAPIResult val =>
       h.assert_eq[USize](2, result.traits.size())
       var has_describable = false
@@ -804,16 +805,18 @@ class \nodoc\ iso _TypeApiTraitsTest is UnitTest
         if t.contains("Describable") then has_describable = true end
         if t.contains("Steppable") then has_steppable = true end
       end
-      h.assert_true(has_describable,
+      h.assert_true(
+        has_describable,
         "expected Describable in traits")
-      h.assert_true(has_steppable,
+      h.assert_true(
+        has_steppable,
         "expected Steppable in traits")
     | let err: String val =>
       h.fail("type_api traits for SteppableCollector failed: " + err)
     end
 
     // Worker (actor) — no provides list
-    match TypeAPIQuery.from_type(session, "Worker", "tag")
+    match \exhaustive\ TypeAPIQuery.from_type(session, "Worker", "tag")
     | let result: TypeAPIResult val =>
       h.assert_eq[String val]("actor", result.type_kind)
       h.assert_eq[USize](0, result.traits.size())
@@ -823,7 +826,7 @@ class \nodoc\ iso _TypeApiTraitsTest is UnitTest
 
     session.dispose()
 
-class \nodoc\ iso _TypeApiUnionTest is UnitTest
+class \nodoc\ iso _TypeAPIUnionTest is UnitTest
   fun name(): String => "type_api/union"
 
   fun apply(h: TestHelper) =>
@@ -835,7 +838,7 @@ class \nodoc\ iso _TypeApiUnionTest is UnitTest
 
     // union_val.describe() at line 175 — union_val is
     // (Collector ref | SteppableCollector ref)
-    match TypeAPIQuery.from_position(session, fixture_file, 175, 5)
+    match \exhaustive\ TypeAPIQuery.from_position(session, fixture_file, 175, 5)
     | let result: TypeAPIResult val =>
       h.assert_eq[String val]("union", result.type_kind)
 
@@ -877,7 +880,7 @@ class \nodoc\ iso _TypeApiUnionTest is UnitTest
 
     session.dispose()
 
-class \nodoc\ iso _TypeApiUnionDivergentTest is UnitTest
+class \nodoc\ iso _TypeAPIUnionDivergentTest is UnitTest
   fun name(): String => "type_api/union_divergent"
 
   fun apply(h: TestHelper) =>
@@ -888,12 +891,12 @@ class \nodoc\ iso _TypeApiUnionDivergentTest is UnitTest
     let fixture_file = _FixtureHelper.fixture_path(h)
 
     // divergent at line 178 is (DivergentA ref | DivergentB ref)
-    match TypeAPIQuery.from_position(session, fixture_file, 178, 5)
+    match \exhaustive\ TypeAPIQuery.from_position(session, fixture_file, 178, 5)
     | let result: TypeAPIResult val =>
       h.assert_eq[String val]("union", result.type_kind)
 
       // shared() has matching signatures across branches
-      match _FixtureHelper.find_method(result.callable, "shared")
+      match \exhaustive\ _FixtureHelper.find_method(result.callable, "shared")
       | let m: MethodInfo val =>
         h.assert_eq[String val]("box", m.receiver_cap)
         h.assert_true(
@@ -906,7 +909,7 @@ class \nodoc\ iso _TypeApiUnionDivergentTest is UnitTest
       end
 
       // info() has divergent signatures (String vs USize return)
-      match _FixtureHelper.find_method(result.callable, "info")
+      match \exhaustive\ _FixtureHelper.find_method(result.callable, "info")
       | let m: MethodInfo val =>
         h.assert_eq[String val]("", m.receiver_cap)
         h.assert_eq[String val]("", m.return_type)
@@ -920,7 +923,7 @@ class \nodoc\ iso _TypeApiUnionDivergentTest is UnitTest
 
     session.dispose()
 
-class \nodoc\ iso _TypeApiViewpointTest is UnitTest
+class \nodoc\ iso _TypeAPIViewpointTest is UnitTest
   fun name(): String => "type_api/viewpoint"
 
   fun apply(h: TestHelper) =>
@@ -930,7 +933,7 @@ class \nodoc\ iso _TypeApiViewpointTest is UnitTest
       end
 
     // from_type with a viewpoint-prefixed name strips the prefix
-    match TypeAPIQuery.from_type(session, "this->Collector", "ref")
+    match \exhaustive\ TypeAPIQuery.from_type(session, "this->Collector", "ref")
     | let result: TypeAPIResult val =>
       h.assert_eq[String val]("class", result.type_kind)
       h.assert_true(
@@ -941,7 +944,7 @@ class \nodoc\ iso _TypeApiViewpointTest is UnitTest
     end
 
     // Also test stripping a type parameter viewpoint prefix
-    match TypeAPIQuery.from_type(session, "A->Collector", "ref")
+    match \exhaustive\ TypeAPIQuery.from_type(session, "A->Collector", "ref")
     | let result: TypeAPIResult val =>
       h.assert_eq[String val]("class", result.type_kind)
       h.assert_true(
@@ -954,7 +957,7 @@ class \nodoc\ iso _TypeApiViewpointTest is UnitTest
     // from_position on vp_result (line 181) exercises the
     // tk_arrow handler if the AST produces a viewpoint type
     let fixture_file = _FixtureHelper.fixture_path(h)
-    match TypeAPIQuery.from_position(
+    match \exhaustive\ TypeAPIQuery.from_position(
       session, fixture_file, 181, 5)
     | let result: TypeAPIResult val =>
       h.assert_true(
@@ -967,7 +970,7 @@ class \nodoc\ iso _TypeApiViewpointTest is UnitTest
 
     session.dispose()
 
-class \nodoc\ iso _TypeApiEphemeralTest is UnitTest
+class \nodoc\ iso _TypeAPIEphemeralTest is UnitTest
   fun name(): String => "type_api/ephemeral"
 
   fun apply(h: TestHelper) =>
@@ -978,7 +981,7 @@ class \nodoc\ iso _TypeApiEphemeralTest is UnitTest
     let fixture_file = _FixtureHelper.fixture_path(h)
 
     // iso_string at line 80 has type String iso
-    match TypeAPIQuery.from_position(session, fixture_file, 80, 5)
+    match \exhaustive\ TypeAPIQuery.from_position(session, fixture_file, 80, 5)
     | let result: TypeAPIResult val =>
       h.assert_eq[String val]("class", result.type_kind)
       h.assert_true(
@@ -997,7 +1000,7 @@ class \nodoc\ iso _TypeApiEphemeralTest is UnitTest
 
     session.dispose()
 
-class \nodoc\ iso _TypeApiGenericTest is UnitTest
+class \nodoc\ iso _TypeAPIGenericTest is UnitTest
   fun name(): String => "type_api/generic"
 
   fun apply(h: TestHelper) =>
@@ -1006,7 +1009,7 @@ class \nodoc\ iso _TypeApiGenericTest is UnitTest
       else h.fail("fixture compilation failed"); return
       end
 
-    match TypeAPIQuery.from_type(session, "GenericBox", "ref")
+    match \exhaustive\ TypeAPIQuery.from_type(session, "GenericBox", "ref")
     | let result: TypeAPIResult val =>
       h.assert_eq[String val]("class", result.type_kind)
       h.assert_true(
@@ -1018,7 +1021,7 @@ class \nodoc\ iso _TypeApiGenericTest is UnitTest
 
     session.dispose()
 
-class \nodoc\ iso _TypeApiErrorTest is UnitTest
+class \nodoc\ iso _TypeAPIErrorTest is UnitTest
   fun name(): String => "type_api/error"
 
   fun apply(h: TestHelper) =>
@@ -1028,7 +1031,7 @@ class \nodoc\ iso _TypeApiErrorTest is UnitTest
       end
 
     // Unknown type
-    match TypeAPIQuery.from_type(session, "NonExistentType", "ref")
+    match \exhaustive\ TypeAPIQuery.from_type(session, "NonExistentType", "ref")
     | let _: TypeAPIResult val =>
       h.fail("expected error for unknown type, got result")
     | let err: String val =>
@@ -1039,7 +1042,8 @@ class \nodoc\ iso _TypeApiErrorTest is UnitTest
 
     // Invalid position
     let fixture_file = _FixtureHelper.fixture_path(h)
-    match TypeAPIQuery.from_position(session, fixture_file, 9999, 1)
+    match \exhaustive\ TypeAPIQuery.from_position(
+      session, fixture_file, 9999, 1)
     | let _: TypeAPIResult val =>
       h.fail("expected error for invalid position, got result")
     | let err: String val =>
@@ -1049,7 +1053,7 @@ class \nodoc\ iso _TypeApiErrorTest is UnitTest
     end
 
     // Invalid capability
-    match TypeAPIQuery.from_type(session, "CapMethods", "bogus")
+    match \exhaustive\ TypeAPIQuery.from_type(session, "CapMethods", "bogus")
     | let _: TypeAPIResult val =>
       h.fail("expected error for invalid cap, got result")
     | let err: String val =>
@@ -1070,9 +1074,10 @@ class \nodoc\ iso _CheckCompatibleTest is UnitTest
       end
 
     // Nominal subtyping: Collector ref is Describable ref
-    match CheckQuery(session, "Collector ref", "Describable ref")
+    match \exhaustive\ CheckQuery(session, "Collector ref", "Describable ref")
     | let r: CheckResult val =>
-      h.assert_true(r.compatible,
+      h.assert_true(
+        r.compatible,
         "Collector ref should be subtype of Describable ref")
       h.assert_eq[String val]("Collector ref", r.source_type)
       h.assert_eq[String val]("Describable ref", r.target_type)
@@ -1081,27 +1086,31 @@ class \nodoc\ iso _CheckCompatibleTest is UnitTest
     end
 
     // Structural subtyping: StructuralCountable ref is Countable ref
-    match CheckQuery(session, "StructuralCountable ref", "Countable ref")
+    match \exhaustive\ CheckQuery(
+      session, "StructuralCountable ref", "Countable ref")
     | let r: CheckResult val =>
-      h.assert_true(r.compatible,
+      h.assert_true(
+        r.compatible,
         "StructuralCountable ref should satisfy Countable ref")
     | let err: String val =>
       h.fail("check StructuralCountable/Countable failed: " + err)
     end
 
     // Self-subtyping: String val is String val
-    match CheckQuery(session, "String val", "String val")
+    match \exhaustive\ CheckQuery(session, "String val", "String val")
     | let r: CheckResult val =>
-      h.assert_true(r.compatible,
+      h.assert_true(
+        r.compatible,
         "String val should be subtype of String val")
     | let err: String val =>
       h.fail("check String val/String val failed: " + err)
     end
 
     // Default cap: Collector (defaults to ref) is Describable (defaults to ref)
-    match CheckQuery(session, "Collector", "Describable")
+    match \exhaustive\ CheckQuery(session, "Collector", "Describable")
     | let r: CheckResult val =>
-      h.assert_true(r.compatible,
+      h.assert_true(
+        r.compatible,
         "Collector default cap should be subtype of Describable default cap")
       h.assert_true(
         r.source_type.contains("ref"),
@@ -1122,9 +1131,10 @@ class \nodoc\ iso _CheckIncompatibleTest is UnitTest
       end
 
     // Collector does not implement Countable
-    match CheckQuery(session, "Collector ref", "Countable ref")
+    match \exhaustive\ CheckQuery(session, "Collector ref", "Countable ref")
     | let r: CheckResult val =>
-      h.assert_false(r.compatible,
+      h.assert_false(
+        r.compatible,
         "Collector ref should not be subtype of Countable ref")
       h.assert_true(
         r.reason.size() > 0,
@@ -1145,27 +1155,30 @@ class \nodoc\ iso _CheckCapMismatchTest is UnitTest
       end
 
     // val is not a subtype of ref
-    match CheckQuery(session, "String val", "String ref")
+    match \exhaustive\ CheckQuery(session, "String val", "String ref")
     | let r: CheckResult val =>
-      h.assert_false(r.compatible,
+      h.assert_false(
+        r.compatible,
         "String val should not be subtype of String ref")
     | let err: String val =>
       h.fail("check String val/ref failed: " + err)
     end
 
     // ref is a subtype of box
-    match CheckQuery(session, "CapMethods ref", "CapMethods box")
+    match \exhaustive\ CheckQuery(session, "CapMethods ref", "CapMethods box")
     | let r: CheckResult val =>
-      h.assert_true(r.compatible,
+      h.assert_true(
+        r.compatible,
         "CapMethods ref should be subtype of CapMethods box")
     | let err: String val =>
       h.fail("check CapMethods ref/box failed: " + err)
     end
 
     // box is not a subtype of ref
-    match CheckQuery(session, "CapMethods box", "CapMethods ref")
+    match \exhaustive\ CheckQuery(session, "CapMethods box", "CapMethods ref")
     | let r: CheckResult val =>
-      h.assert_false(r.compatible,
+      h.assert_false(
+        r.compatible,
         "CapMethods box should not be subtype of CapMethods ref")
     | let err: String val =>
       h.fail("check CapMethods box/ref failed: " + err)
@@ -1183,9 +1196,10 @@ class \nodoc\ iso _CheckSuggestionsTest is UnitTest
       end
 
     // ref -> val cap mismatch should generate suggestions
-    match CheckQuery(session, "CapMethods ref", "CapMethods val")
+    match \exhaustive\ CheckQuery(session, "CapMethods ref", "CapMethods val")
     | let r: CheckResult val =>
-      h.assert_false(r.compatible,
+      h.assert_false(
+        r.compatible,
         "CapMethods ref should not be subtype of CapMethods val")
       h.assert_true(
         r.suggestions.size() > 0,
@@ -1196,16 +1210,18 @@ class \nodoc\ iso _CheckSuggestionsTest is UnitTest
         if s.contains("recover") then has_recover = true end
         if s.contains("consume") then has_consume = true end
       end
-      h.assert_true(has_recover,
+      h.assert_true(
+        has_recover,
         "suggestions should include recover advice")
-      h.assert_true(has_consume,
+      h.assert_true(
+        has_consume,
         "suggestions should include consume advice")
     | let err: String val =>
       h.fail("check suggestions failed: " + err)
     end
 
     // Incompatible types (different types) should get suggestions too
-    match CheckQuery(session, "Collector ref", "Countable ref")
+    match \exhaustive\ CheckQuery(session, "Collector ref", "Countable ref")
     | let r: CheckResult val =>
       h.assert_true(
         r.suggestions.size() > 0,
@@ -1226,7 +1242,7 @@ class \nodoc\ iso _CheckErrorTest is UnitTest
       end
 
     // Unknown source type
-    match CheckQuery(session, "NonExistentType ref", "String val")
+    match \exhaustive\ CheckQuery(session, "NonExistentType ref", "String val")
     | let _: CheckResult val =>
       h.fail("expected error for unknown source type")
     | let err: String val =>
@@ -1236,7 +1252,7 @@ class \nodoc\ iso _CheckErrorTest is UnitTest
     end
 
     // Unknown target type
-    match CheckQuery(session, "String val", "NonExistentType ref")
+    match \exhaustive\ CheckQuery(session, "String val", "NonExistentType ref")
     | let _: CheckResult val =>
       h.fail("expected error for unknown target type")
     | let err: String val =>
@@ -1257,7 +1273,7 @@ class \nodoc\ iso _ImplementorsNominalTest is UnitTest
       end
 
     // Describable trait: Collector and SteppableCollector
-    match ImplementorsQuery(session, "Describable")
+    match \exhaustive\ ImplementorsQuery(session, "Describable")
     | let r: ImplementorsResult val =>
       h.assert_eq[String val]("Describable", r.type_name)
 
@@ -1267,15 +1283,18 @@ class \nodoc\ iso _ImplementorsNominalTest is UnitTest
         if n == "Collector" then has_collector = true end
         if n == "SteppableCollector" then has_steppable = true end
       end
-      h.assert_true(has_collector,
+      h.assert_true(
+        has_collector,
         "Collector should be nominal implementor of Describable")
-      h.assert_true(has_steppable,
+      h.assert_true(
+        has_steppable,
         "SteppableCollector should be nominal implementor of Describable")
 
       // Results should be sorted
       var prev: String val = ""
       for n in r.nominal.values() do
-        h.assert_true(n >= prev,
+        h.assert_true(
+          n >= prev,
           "nominal results not sorted: '" + prev + "' before '" + n + "'")
         prev = n
       end
@@ -1294,21 +1313,24 @@ class \nodoc\ iso _ImplementorsStructuralTest is UnitTest
       else h.fail("fixture compilation failed"); return
       end
 
-    // Countable interface: CountableItem nominal, StructuralCountable structural
-    match ImplementorsQuery(session, "Countable")
+    // Countable interface: CountableItem nominal, StructuralCountable
+    // structural
+    match \exhaustive\ ImplementorsQuery(session, "Countable")
     | let r: ImplementorsResult val =>
       var has_nominal = false
       for n in r.nominal.values() do
         if n == "CountableItem" then has_nominal = true end
       end
-      h.assert_true(has_nominal,
+      h.assert_true(
+        has_nominal,
         "CountableItem should be nominal implementor of Countable")
 
       var has_structural = false
       for n in r.structural.values() do
         if n == "StructuralCountable" then has_structural = true end
       end
-      h.assert_true(has_structural,
+      h.assert_true(
+        has_structural,
         "StructuralCountable should be structural implementor of Countable")
 
       // Primitives with matching methods are found structurally
@@ -1316,7 +1338,8 @@ class \nodoc\ iso _ImplementorsStructuralTest is UnitTest
       for n in r.structural.values() do
         if n == "StructuralPrimitive" then has_primitive = true end
       end
-      h.assert_true(has_primitive,
+      h.assert_true(
+        has_primitive,
         "StructuralPrimitive should be structural implementor of Countable")
 
       // StructuralCountable should NOT be in nominal
@@ -1326,7 +1349,8 @@ class \nodoc\ iso _ImplementorsStructuralTest is UnitTest
           structural_in_nominal = true
         end
       end
-      h.assert_false(structural_in_nominal,
+      h.assert_false(
+        structural_in_nominal,
         "StructuralCountable should not appear in nominal list")
     | let err: String val =>
       h.fail("implementors Countable failed: " + err)
@@ -1344,13 +1368,14 @@ class \nodoc\ iso _ImplementorsIntersectionProvidesTest is UnitTest
       end
 
     // Steppable trait: SteppableCollector provides (Describable & Steppable)
-    match ImplementorsQuery(session, "Steppable")
+    match \exhaustive\ ImplementorsQuery(session, "Steppable")
     | let r: ImplementorsResult val =>
       var has_sc = false
       for n in r.nominal.values() do
         if n == "SteppableCollector" then has_sc = true end
       end
-      h.assert_true(has_sc,
+      h.assert_true(
+        has_sc,
         "SteppableCollector should be found through intersection provides")
     | let err: String val =>
       h.fail("implementors Steppable failed: " + err)
@@ -1368,7 +1393,7 @@ class \nodoc\ iso _ImplementorsPrivateFilterTest is UnitTest
       end
 
     // Greetable trait: GreetableUser nominal, no private types
-    match ImplementorsQuery(session, "Greetable")
+    match \exhaustive\ ImplementorsQuery(session, "Greetable")
     | let r: ImplementorsResult val =>
       var has_greetable_user = false
       for n in r.nominal.values() do
@@ -1377,7 +1402,8 @@ class \nodoc\ iso _ImplementorsPrivateFilterTest is UnitTest
           try n(0)? == '_' else false end,
           "private type should not appear: " + n)
       end
-      h.assert_true(has_greetable_user,
+      h.assert_true(
+        has_greetable_user,
         "GreetableUser should be implementor of Greetable")
     | let err: String val =>
       h.fail("implementors Greetable failed: " + err)
@@ -1395,7 +1421,7 @@ class \nodoc\ iso _ImplementorsErrorTest is UnitTest
       end
 
     // Non-trait type
-    match ImplementorsQuery(session, "Collector")
+    match \exhaustive\ ImplementorsQuery(session, "Collector")
     | let _: ImplementorsResult val =>
       h.fail("expected error for non-trait type")
     | let err: String val =>
@@ -1405,7 +1431,7 @@ class \nodoc\ iso _ImplementorsErrorTest is UnitTest
     end
 
     // Unknown type
-    match ImplementorsQuery(session, "NonExistentType")
+    match \exhaustive\ ImplementorsQuery(session, "NonExistentType")
     | let _: ImplementorsResult val =>
       h.fail("expected error for unknown type")
     | let err: String val =>
@@ -1428,10 +1454,11 @@ primitive \nodoc\ _FixtureHelper
         error
       end
 
-    let session = CompileSession(
-      FilePath(FileAuth(h.env.root), fixture_dir),
-      pony_path
-      where limit = PassExpr)
+    let session =
+      CompileSession(
+        FilePath(FileAuth(h.env.root), fixture_dir),
+        pony_path
+        where limit = PassExpr)
 
     match \exhaustive\ session.program()
     | let prog: Program val =>
@@ -1507,7 +1534,7 @@ primitive \nodoc\ _FixtureHelper
         let mod_ast = mod.ast
         var child: (AST box | None) = mod_ast.child()
         while true do
-          match child
+          match \exhaustive\ child
           | let node: AST box =>
             if TokenIds.is_entity(node.id()) then
               try
@@ -1528,45 +1555,60 @@ class \nodoc\ iso _CapSubtypingBasicTest is UnitTest
 
   fun apply(h: TestHelper) =>
     // ref <: box <: tag
-    h.assert_true(CapSubtyping.is_sub("ref", "box"),
+    h.assert_true(
+      CapSubtyping.is_sub("ref", "box"),
       "ref should be subtype of box")
-    h.assert_true(CapSubtyping.is_sub("box", "tag"),
+    h.assert_true(
+      CapSubtyping.is_sub("box", "tag"),
       "box should be subtype of tag")
-    h.assert_true(CapSubtyping.is_sub("ref", "tag"),
+    h.assert_true(
+      CapSubtyping.is_sub("ref", "tag"),
       "ref should be subtype of tag (transitive)")
 
     // val <: box <: tag
-    h.assert_true(CapSubtyping.is_sub("val", "box"),
+    h.assert_true(
+      CapSubtyping.is_sub("val", "box"),
       "val should be subtype of box")
-    h.assert_true(CapSubtyping.is_sub("val", "tag"),
+    h.assert_true(
+      CapSubtyping.is_sub("val", "tag"),
       "val should be subtype of tag")
 
     // iso <: tag (non-ephemeral iso can only become tag)
-    h.assert_true(CapSubtyping.is_sub("iso", "tag"),
+    h.assert_true(
+      CapSubtyping.is_sub("iso", "tag"),
       "iso should be subtype of tag")
 
     // trn <: box (non-ephemeral trn can only become box)
-    h.assert_true(CapSubtyping.is_sub("trn", "box"),
+    h.assert_true(
+      CapSubtyping.is_sub("trn", "box"),
       "trn should be subtype of box")
 
     // trn <: tag
-    h.assert_true(CapSubtyping.is_sub("trn", "tag"),
+    h.assert_true(
+      CapSubtyping.is_sub("trn", "tag"),
       "trn <: tag")
 
     // Negative cases
-    h.assert_false(CapSubtyping.is_sub("box", "ref"),
+    h.assert_false(
+      CapSubtyping.is_sub("box", "ref"),
       "box should not be subtype of ref")
-    h.assert_false(CapSubtyping.is_sub("tag", "val"),
+    h.assert_false(
+      CapSubtyping.is_sub("tag", "val"),
       "tag should not be subtype of val")
-    h.assert_false(CapSubtyping.is_sub("val", "ref"),
+    h.assert_false(
+      CapSubtyping.is_sub("val", "ref"),
       "val should not be subtype of ref")
-    h.assert_false(CapSubtyping.is_sub("box", "val"),
+    h.assert_false(
+      CapSubtyping.is_sub("box", "val"),
       "box should not be subtype of val")
-    h.assert_false(CapSubtyping.is_sub("ref", "val"),
+    h.assert_false(
+      CapSubtyping.is_sub("ref", "val"),
       "ref should not be subtype of val")
-    h.assert_false(CapSubtyping.is_sub("iso", "ref"),
+    h.assert_false(
+      CapSubtyping.is_sub("iso", "ref"),
       "non-ephemeral iso should not be subtype of ref")
-    h.assert_false(CapSubtyping.is_sub("trn", "ref"),
+    h.assert_false(
+      CapSubtyping.is_sub("trn", "ref"),
       "non-ephemeral trn should not be subtype of ref")
 
     // Reflexive
@@ -1623,11 +1665,14 @@ class \nodoc\ iso _CapSubtypingInvalidTest is UnitTest
   fun name(): String => "cap_subtyping/invalid"
 
   fun apply(h: TestHelper) =>
-    h.assert_false(CapSubtyping.is_sub("bogus", "ref"),
+    h.assert_false(
+      CapSubtyping.is_sub("bogus", "ref"),
       "unrecognized cap should return false")
-    h.assert_false(CapSubtyping.is_sub("ref", "bogus"),
+    h.assert_false(
+      CapSubtyping.is_sub("ref", "bogus"),
       "unrecognized cap should return false")
-    h.assert_false(CapSubtyping.is_sub("", "ref"),
+    h.assert_false(
+      CapSubtyping.is_sub("", "ref"),
       "empty cap should return false")
 
 class \nodoc\ iso _MethodEnumeratorOwnTest is UnitTest
@@ -1640,7 +1685,7 @@ class \nodoc\ iso _MethodEnumeratorOwnTest is UnitTest
       end
 
     let type_ast =
-      match _FixtureHelper.find_type_def(prog, "CapMethods")
+      match \exhaustive\ _FixtureHelper.find_type_def(prog, "CapMethods")
       | let t: AST box => t
       | None => h.fail("CapMethods type not found"); session.dispose(); return
       end
@@ -1649,7 +1694,7 @@ class \nodoc\ iso _MethodEnumeratorOwnTest is UnitTest
 
     h.assert_eq[USize](8, all.size())
 
-    match _FixtureHelper.find_method(all, "read_only")
+    match \exhaustive\ _FixtureHelper.find_method(all, "read_only")
     | let m: MethodInfo val =>
       h.assert_eq[String val]("box", m.receiver_cap)
       h.assert_eq[String val]("fun", m.kind)
@@ -1661,14 +1706,14 @@ class \nodoc\ iso _MethodEnumeratorOwnTest is UnitTest
     | None => h.fail("expected 'read_only' in methods")
     end
 
-    match _FixtureHelper.find_method(all, "mutate")
+    match \exhaustive\ _FixtureHelper.find_method(all, "mutate")
     | let m: MethodInfo val =>
       h.assert_eq[String val]("ref", m.receiver_cap)
       h.assert_eq[String val]("fun", m.kind)
     | None => h.fail("expected 'mutate' in methods")
     end
 
-    match _FixtureHelper.find_method(all, "immutable_op")
+    match \exhaustive\ _FixtureHelper.find_method(all, "immutable_op")
     | let m: MethodInfo val =>
       h.assert_eq[String val]("val", m.receiver_cap)
       h.assert_true(
@@ -1677,7 +1722,7 @@ class \nodoc\ iso _MethodEnumeratorOwnTest is UnitTest
     | None => h.fail("expected 'immutable_op' in methods")
     end
 
-    match _FixtureHelper.find_method(all, "identity")
+    match \exhaustive\ _FixtureHelper.find_method(all, "identity")
     | let m: MethodInfo val =>
       h.assert_eq[String val]("tag", m.receiver_cap)
       h.assert_true(
@@ -1686,7 +1731,7 @@ class \nodoc\ iso _MethodEnumeratorOwnTest is UnitTest
     | None => h.fail("expected 'identity' in methods")
     end
 
-    match _FixtureHelper.find_method(all, "partial_lookup")
+    match \exhaustive\ _FixtureHelper.find_method(all, "partial_lookup")
     | let m: MethodInfo val =>
       h.assert_true(m.is_partial, "partial_lookup should be partial")
       h.assert_eq[String val]("box", m.receiver_cap)
@@ -1694,13 +1739,13 @@ class \nodoc\ iso _MethodEnumeratorOwnTest is UnitTest
     end
 
     // Constructors
-    match _FixtureHelper.find_method(all, "create")
+    match \exhaustive\ _FixtureHelper.find_method(all, "create")
     | let m: MethodInfo val =>
       h.assert_eq[String val]("new", m.kind)
     | None => h.fail("expected 'create' constructor")
     end
 
-    match _FixtureHelper.find_method(all, "from_value")
+    match \exhaustive\ _FixtureHelper.find_method(all, "from_value")
     | let m: MethodInfo val =>
       h.assert_eq[String val]("new", m.kind)
     | None => h.fail("expected 'from_value' constructor")
@@ -1719,7 +1764,7 @@ class \nodoc\ iso _MethodEnumeratorInheritedTest is UnitTest
 
     // Collector is Describable — inherits describe() but defines its own
     let collector_ast =
-      match _FixtureHelper.find_type_def(prog, "Collector")
+      match \exhaustive\ _FixtureHelper.find_type_def(prog, "Collector")
       | let t: AST box => t
       | None =>
         h.fail("Collector type not found"); session.dispose(); return
@@ -1729,7 +1774,7 @@ class \nodoc\ iso _MethodEnumeratorInheritedTest is UnitTest
       MethodEnumerator.methods(collector_ast, "Collector")
 
     // describe is defined on Collector itself — source_type is Collector
-    match _FixtureHelper.find_method(collector_methods, "describe")
+    match \exhaustive\ _FixtureHelper.find_method(collector_methods, "describe")
     | let m: MethodInfo val =>
       h.assert_eq[String val]("Collector", m.source_type)
     | None => h.fail("expected 'describe' in Collector methods")
@@ -1737,7 +1782,8 @@ class \nodoc\ iso _MethodEnumeratorInheritedTest is UnitTest
 
     // SteppableCollector is (Describable & Steppable)
     let sc_ast =
-      match _FixtureHelper.find_type_def(prog, "SteppableCollector")
+      match \exhaustive\ _FixtureHelper.find_type_def(
+        prog, "SteppableCollector")
       | let t: AST box => t
       | None =>
         h.fail("SteppableCollector not found"); session.dispose(); return
@@ -1747,14 +1793,14 @@ class \nodoc\ iso _MethodEnumeratorInheritedTest is UnitTest
       MethodEnumerator.methods(sc_ast, "SteppableCollector")
 
     // describe comes from SteppableCollector itself
-    match _FixtureHelper.find_method(sc_methods, "describe")
+    match \exhaustive\ _FixtureHelper.find_method(sc_methods, "describe")
     | let m: MethodInfo val =>
       h.assert_eq[String val]("SteppableCollector", m.source_type)
     | None => h.fail("expected 'describe' in SteppableCollector methods")
     end
 
     // step comes from SteppableCollector itself
-    match _FixtureHelper.find_method(sc_methods, "step")
+    match \exhaustive\ _FixtureHelper.find_method(sc_methods, "step")
     | let m: MethodInfo val =>
       h.assert_eq[String val]("SteppableCollector", m.source_type)
     | None => h.fail("expected 'step' in SteppableCollector methods")
@@ -1762,7 +1808,7 @@ class \nodoc\ iso _MethodEnumeratorInheritedTest is UnitTest
 
     // GreetableUser overrides greet() but inherits farewell()
     let gu_ast =
-      match _FixtureHelper.find_type_def(prog, "GreetableUser")
+      match \exhaustive\ _FixtureHelper.find_type_def(prog, "GreetableUser")
       | let t: AST box => t
       | None =>
         h.fail("GreetableUser not found"); session.dispose(); return
@@ -1771,14 +1817,14 @@ class \nodoc\ iso _MethodEnumeratorInheritedTest is UnitTest
     let gu_methods =
       MethodEnumerator.methods(gu_ast, "GreetableUser")
 
-    match _FixtureHelper.find_method(gu_methods, "greet")
+    match \exhaustive\ _FixtureHelper.find_method(gu_methods, "greet")
     | let m: MethodInfo val =>
       h.assert_eq[String val]("GreetableUser", m.source_type)
     | None => h.fail("expected 'greet' in GreetableUser methods")
     end
 
     // Trait default bodies appear as own methods in the AST
-    match _FixtureHelper.find_method(gu_methods, "farewell")
+    match \exhaustive\ _FixtureHelper.find_method(gu_methods, "farewell")
     | let m: MethodInfo val =>
       h.assert_eq[String val]("GreetableUser", m.source_type)
     | None => h.fail("expected 'farewell' in GreetableUser methods")
@@ -1796,7 +1842,7 @@ class \nodoc\ iso _MethodEnumeratorParamsTest is UnitTest
       end
 
     let type_ast =
-      match _FixtureHelper.find_type_def(prog, "CapMethods")
+      match \exhaustive\ _FixtureHelper.find_type_def(prog, "CapMethods")
       | let t: AST box => t
       | None => h.fail("CapMethods not found"); session.dispose(); return
       end
@@ -1804,7 +1850,7 @@ class \nodoc\ iso _MethodEnumeratorParamsTest is UnitTest
     let all = MethodEnumerator.methods(type_ast, "CapMethods")
 
     // with_default has two params, second has a default
-    match _FixtureHelper.find_method(all, "with_default")
+    match \exhaustive\ _FixtureHelper.find_method(all, "with_default")
     | let m: MethodInfo val =>
       h.assert_eq[USize](2, m.params.size())
       try
@@ -1831,14 +1877,14 @@ class \nodoc\ iso _MethodEnumeratorParamsTest is UnitTest
     end
 
     // read_only has no params
-    match _FixtureHelper.find_method(all, "read_only")
+    match \exhaustive\ _FixtureHelper.find_method(all, "read_only")
     | let m: MethodInfo val =>
       h.assert_eq[USize](0, m.params.size())
     | None => h.fail("expected 'read_only' in methods")
     end
 
     // mutate has one param
-    match _FixtureHelper.find_method(all, "mutate")
+    match \exhaustive\ _FixtureHelper.find_method(all, "mutate")
     | let m: MethodInfo val =>
       h.assert_eq[USize](1, m.params.size())
       try
@@ -1866,11 +1912,11 @@ class \nodoc\ iso _MethodEnumeratorSynthesizedParamsTest is UnitTest
       else h.fail("fixture compilation failed"); return
       end
 
-    match _FixtureHelper.find_type_def(prog, "Helpers")
+    match \exhaustive\ _FixtureHelper.find_type_def(prog, "Helpers")
     | let t: AST box =>
       let methods = MethodEnumerator.methods(t, "Helpers")
       for method in ["eq"; "ne"].values() do
-        match _FixtureHelper.find_method(methods, method)
+        match \exhaustive\ _FixtureHelper.find_method(methods, method)
         | let m: MethodInfo val =>
           try
             h.assert_eq[String val]("that", m.params(0)?.name)
@@ -1883,10 +1929,11 @@ class \nodoc\ iso _MethodEnumeratorSynthesizedParamsTest is UnitTest
     | None => h.fail("Helpers not found")
     end
 
-    match _FixtureHelper.find_type_def(prog, "Main")
+    match \exhaustive\ _FixtureHelper.find_type_def(prog, "Main")
     | let t: AST box =>
       let methods = MethodEnumerator.methods(t, "Main")
-      match _FixtureHelper.find_method(methods, "runtime_override_defaults")
+      match \exhaustive\ _FixtureHelper.find_method(
+        methods, "runtime_override_defaults")
       | let m: MethodInfo val =>
         try
           h.assert_eq[String val]("rto", m.params(0)?.name)
@@ -1910,7 +1957,7 @@ class \nodoc\ iso _MethodEnumeratorCallableAtTest is UnitTest
       end
 
     let type_ast =
-      match _FixtureHelper.find_type_def(prog, "CapMethods")
+      match \exhaustive\ _FixtureHelper.find_type_def(prog, "CapMethods")
       | let t: AST box => t
       | None => h.fail("CapMethods not found"); session.dispose(); return
       end
@@ -1975,7 +2022,7 @@ class \nodoc\ iso _MethodEnumeratorCallableAtTest is UnitTest
 
     // Behaviors are always callable regardless of receiver cap
     let worker_ast =
-      match _FixtureHelper.find_type_def(prog, "Worker")
+      match \exhaustive\ _FixtureHelper.find_type_def(prog, "Worker")
       | let t: AST box => t
       | None => h.fail("Worker not found"); session.dispose(); return
       end
@@ -2007,9 +2054,9 @@ class \nodoc\ iso _ScopeInheritedMethodTypeParamTest is UnitTest
     let fixture_file = _FixtureHelper.fixture_path(h)
 
     // r at line 232 inside ScopeInherited.pick
-    match ScopeQuery(session, fixture_file, 232, 5)
+    match \exhaustive\ ScopeQuery(session, fixture_file, 232, 5)
     | let result: ScopeResult val =>
-      match _FixtureHelper.find_scope_entry(result, "R")
+      match \exhaustive\ _FixtureHelper.find_scope_entry(result, "R")
       | let e: ScopeEntry val =>
         h.assert_eq[String val]("typeparam", e.kind)
       | None =>
@@ -2018,7 +2065,7 @@ class \nodoc\ iso _ScopeInheritedMethodTypeParamTest is UnitTest
 
       // The class's own type parameter is in scope only in the class's copy
       // of the method.
-      match _FixtureHelper.find_scope_entry(result, "S")
+      match \exhaustive\ _FixtureHelper.find_scope_entry(result, "S")
       | let e: ScopeEntry val =>
         h.fail("'S' is in scope: the class's copy was looked in")
       | None => None
@@ -2043,14 +2090,15 @@ class \nodoc\ iso _ImplementorsInheritedLiteralTest is UnitTest
       else h.fail("fixture compilation failed"); return
       end
 
-    match ImplementorsQuery(session, "AgentLiteralMarker")
+    match \exhaustive\ ImplementorsQuery(session, "AgentLiteralMarker")
     | let r: ImplementorsResult val =>
       h.assert_eq[USize](1, r.nominal.size())
       try
         let listed = r.nominal(0)?
-        match _FixtureHelper.find_type_def(prog, listed)
+        match \exhaustive\ _FixtureHelper.find_type_def(prog, listed)
         | let def: AST box =>
-          h.assert_true(def.has_annotation("ponyint_anon_trait"),
+          h.assert_true(
+            def.has_annotation("ponyint_anon_trait"),
             listed + " is not the class made in the trait's own check")
         | None =>
           h.fail("no class named " + listed)
@@ -2079,10 +2127,10 @@ class \nodoc\ iso _ScopeLiteralFieldsTest is UnitTest
     let fixture_file = _FixtureHelper.fixture_path(h)
 
     // `a` at line 260 col 32 inside `recover val a + 1 end`
-    match ScopeQuery(session, fixture_file, 260, 32)
+    match \exhaustive\ ScopeQuery(session, fixture_file, 260, 32)
     | let result: ScopeResult val =>
       h.assert_true(result.in_recover, "expected in_recover=true")
-      match _FixtureHelper.find_scope_entry(result, "a")
+      match \exhaustive\ _FixtureHelper.find_scope_entry(result, "a")
       | let e: ScopeEntry val =>
         h.assert_eq[String val]("field", e.kind)
         h.assert_true(e.accessible, "sendable earlier literal field accessible")
@@ -2090,13 +2138,13 @@ class \nodoc\ iso _ScopeLiteralFieldsTest is UnitTest
         h.fail("expected earlier literal field 'a' in scope")
       end
 
-      match _FixtureHelper.find_scope_entry(result, "cell")
+      match \exhaustive\ _FixtureHelper.find_scope_entry(result, "cell")
       | let e: ScopeEntry val =>
         h.assert_eq[String val]("field", e.kind)
         h.assert_false(
           e.accessible,
           "non-sendable earlier literal field must not be accessible")
-        match e.reason
+        match \exhaustive\ e.reason
         | let r: String val =>
           h.assert_true(
             r.contains("ref not accessible in recover block"),

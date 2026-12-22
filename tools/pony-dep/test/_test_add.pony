@@ -62,14 +62,16 @@ class \nodoc\ _TestAddDuplicateName is UnitTest
   fun apply(h: TestHelper) ? =>
     h.long_test(5_000_000_000)
     let tmp = _TestHelper.tmp_dir(h)?
-    let config_path = _ConfigTestHelper.write_config(tmp.path,
-      "version 1\n" +
-      "\n" +
-      "dep foo\n" +
-      "  type par\n" +
-      "  url https://example.com/foo.par\n" +
-      "  hash skip\n" +
-      "end\n")?
+    let config_path =
+      _ConfigTestHelper.write_config(
+        tmp.path,
+        "version 1\n" +
+        "\n" +
+        "dep foo\n" +
+        "  type par\n" +
+        "  url https://example.com/foo.par\n" +
+        "  hash skip\n" +
+        "end\n")?
     let auth = FileAuth(h.env.root)
     dep.Add(
       h.env,
@@ -190,7 +192,9 @@ actor \nodoc\ _TestArchiveServer
       "HTTP/1.1 200 OK\r\n" +
       "Content-Length: " + _archive.size().string() + "\r\n" +
       "Connection: close\r\n\r\n"
-    _tcp_connection .> send(header) .send(_archive)
+    _tcp_connection
+      .> send(header)
+      .send(_archive)
     KeepReading
 
 actor \nodoc\ _TestAddVerifyNotify is dep.AddNotify

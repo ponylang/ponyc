@@ -13,7 +13,6 @@ class val _MapEntry[K: Any #share, V: Any #share, H: mut.HashFunction[K] val]
 
 class val _MapCollisions[
   K: Any #share, V: Any #share, H: mut.HashFunction[K] val]
-
   embed bins: Array[Array[_MapEntry[K, V, H]] iso] iso
 
   new iso create() =>

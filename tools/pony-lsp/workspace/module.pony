@@ -19,8 +19,8 @@ primitive InProject
 
 primitive LinkedFromProject
   """
-  A project with a `corral.json` reaches the module through a symlink. The module
-  isn't in the project's directory.
+  A project with a `corral.json` reaches the module through a symlink. The
+  module isn't in the project's directory.
   """
   fun rank(): U8 => 1
 
@@ -128,13 +128,13 @@ class val ModuleData is Comparable[ModuleData val]
       .update("dependencies", dp_arr)
       .print()
 
-
   fun string(): String iso^ =>
     debug().clone()
 
   fun eq(that: ModuleData val): Bool =>
     """
-    Only compare folder, ignore name as it is derived from folder, also ignore dependencies.
+    Only compare folder, ignore name as it is derived from folder, also ignore
+    dependencies.
 
     This is only for deterministic output in testing.
     """
@@ -142,7 +142,8 @@ class val ModuleData is Comparable[ModuleData val]
 
   fun lt(that: ModuleData val): Bool =>
     """
-    Only compare folder, ignore name as it is derived from folder, also ignore dependencies.
+    Only compare folder, ignore name as it is derived from folder, also ignore
+    dependencies.
 
     This is only for deterministic output in testing.
     """
@@ -150,13 +151,12 @@ class val ModuleData is Comparable[ModuleData val]
 
   fun gt(that: ModuleData val): Bool =>
     """
-    Only compare folder, ignore name as it is derived from folder, also ignore dependencies.
+    Only compare folder, ignore name as it is derived from folder, also ignore
+    dependencies.
 
     This is only for deterministic output in testing.
     """
     this.folder.path.gt(that.folder.path)
-
-
 
 primitive ModuleDataBuilder
   """

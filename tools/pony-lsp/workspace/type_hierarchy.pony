@@ -180,8 +180,8 @@ primitive TypeHierarchy
       false
     else
       try
-        (ASTIdentifier.identifier_node(provides).token_value() as String)
-          == name
+        (ASTIdentifier.identifier_node(provides).token_value() as String) ==
+          name
       else
         true  // non-nominal type form — allow through
       end

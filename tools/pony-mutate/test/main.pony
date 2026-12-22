@@ -25,7 +25,7 @@ actor \nodoc\ Main is TestList
     test(_TestCoverageFileRejectsMissingFile)
     test(_TestCoverageFileRejectsSymlink)
     test(_TestCoverageFileRejectsHardLink)
-    test(_TestCoverageFileRejectsFifo)
+    test(_TestCoverageFileRejectsFIFO)
     test(_TestCoverageFileRejectsWritableByOthers)
 
     // InfoFile.filter

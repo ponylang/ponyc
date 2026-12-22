@@ -82,7 +82,8 @@ class \nodoc\ _TestLinterSingleFile is UnitTest
 
       let registry =
         lint.RuleRegistry(
-          _NoTextRules(), _LineLengthRules(),
+          _NoTextRules(),
+          _LineLengthRules(),
           _LineLengthOnlyConfig())
       let pkg_paths = _PonyPath(h.env.vars)
       let linter =
@@ -130,7 +131,8 @@ class \nodoc\ _TestLinterCleanFile is UnitTest
         end
       let registry =
         lint.RuleRegistry(
-          text_rules, _LineLengthRules(),
+          text_rules,
+          _LineLengthRules(),
           _LineLengthOnlyConfig())
       let pkg_paths = _PonyPath(h.env.vars)
       let linter =
@@ -177,7 +179,8 @@ class \nodoc\ _TestLinterSkipsCorral is UnitTest
 
       let registry =
         lint.RuleRegistry(
-          _NoTextRules(), _LineLengthRules(),
+          _NoTextRules(),
+          _LineLengthRules(),
           _LineLengthOnlyConfig())
       let pkg_paths = _PonyPath(h.env.vars)
       let linter =
@@ -224,7 +227,8 @@ class \nodoc\ _TestLinterSuppressedDiagnosticsFiltered is UnitTest
 
       let registry =
         lint.RuleRegistry(
-          _NoTextRules(), _LineLengthRules(),
+          _NoTextRules(),
+          _LineLengthRules(),
           _LineLengthOnlyConfig())
       let pkg_paths = _PonyPath(h.env.vars)
       let linter =
@@ -274,7 +278,8 @@ class \nodoc\ _TestLinterDiagnosticsSorted is UnitTest
 
       let registry =
         lint.RuleRegistry(
-          _NoTextRules(), _LineLengthRules(),
+          _NoTextRules(),
+          _LineLengthRules(),
           _LineLengthOnlyConfig())
       let pkg_paths = _PonyPath(h.env.vars)
       let linter =
@@ -305,7 +310,8 @@ class \nodoc\ _TestLinterNonExistentTarget is UnitTest
     let auth = h.env.root
     let registry =
       lint.RuleRegistry(
-        _NoTextRules(), _LineLengthRules(),
+        _NoTextRules(),
+        _LineLengthRules(),
         lint.LintConfig.default())
     let cwd = Path.cwd()
     let pkg_paths = _PonyPath(h.env.vars)
@@ -374,7 +380,8 @@ class \nodoc\ _TestLinterRespectsGitignore is UnitTest
 
       let registry =
         lint.RuleRegistry(
-          _NoTextRules(), _LineLengthRules(),
+          _NoTextRules(),
+          _LineLengthRules(),
           _LineLengthOnlyConfig())
       let pkg_paths = _PonyPath(h.env.vars)
       let linter =
@@ -437,7 +444,8 @@ class \nodoc\ _TestLinterExplicitFileBypassesIgnore is UnitTest
 
       let registry =
         lint.RuleRegistry(
-          _NoTextRules(), _LineLengthRules(),
+          _NoTextRules(),
+          _LineLengthRules(),
           _LineLengthOnlyConfig())
       let pkg_paths = _PonyPath(h.env.vars)
       let linter =
@@ -513,7 +521,8 @@ class \nodoc\ _TestLinterRespectsGitignoreFromParent is UnitTest
 
       let registry =
         lint.RuleRegistry(
-          _NoTextRules(), _LineLengthRules(),
+          _NoTextRules(),
+          _LineLengthRules(),
           _LineLengthOnlyConfig())
       let pkg_paths = _PonyPath(h.env.vars)
       let linter =
@@ -590,7 +599,8 @@ class \nodoc\ _TestLinterSubdirConfigDisablesRule is UnitTest
 
       let registry =
         lint.RuleRegistry(
-          _NoTextRules(), _LineLengthRules(),
+          _NoTextRules(),
+          _LineLengthRules(),
           _LineLengthOnlyConfig())
       let pkg_paths = _PonyPath(h.env.vars)
       let linter =
@@ -754,7 +764,8 @@ class \nodoc\ _TestLinterSubdirConfigError is UnitTest
 
       let registry =
         lint.RuleRegistry(
-          _NoTextRules(), _LineLengthRules(),
+          _NoTextRules(),
+          _LineLengthRules(),
           _LineLengthOnlyConfig())
       let pkg_paths = _PonyPath(h.env.vars)
       let linter =
@@ -900,7 +911,8 @@ class \nodoc\ _TestLinterExplicitFileSubdirConfig is UnitTest
 
       let registry =
         lint.RuleRegistry(
-          _NoTextRules(), _LineLengthRules(),
+          _NoTextRules(),
+          _LineLengthRules(),
           _LineLengthOnlyConfig())
       let pkg_paths = _PonyPath(h.env.vars)
       let linter =
@@ -975,7 +987,8 @@ class \nodoc\ _TestLinterIntermediateConfigLoading is UnitTest
 
       let registry =
         lint.RuleRegistry(
-          _NoTextRules(), _LineLengthRules(),
+          _NoTextRules(),
+          _LineLengthRules(),
           _LineLengthOnlyConfig())
       let pkg_paths = _PonyPath(h.env.vars)
       // Target is sub/, so mid/ is an intermediate directory
@@ -1000,3 +1013,141 @@ class \nodoc\ _TestLinterIntermediateConfigLoading is UnitTest
     else
       h.fail("could not create temp directory")
     end
+
+primitive \nodoc\ _LintTree
+  """
+  Write Pony files, in directories one level below a new directory or in that
+  directory, and lint the directory. Return each diagnostic as its rule and the
+  name of its file, sorted.
+  """
+  fun apply(
+    h: TestHelper,
+    files: Array[(String, String, String)] val,
+    rules: Array[lint.ASTRule val] val,
+    statuses: Array[(String, lint.RuleStatus)] val)
+    : (Array[String] val, lint.ExitCode) ?
+  =>
+    let auth = FileAuth(h.env.root)
+    let tmp = FilePath.mkdtemp(auth, "pony-lint-test")?
+
+    for (dir, name, source) in files.values() do
+      let dir_path = FilePath(auth, Path.join(tmp.path, dir))
+      dir_path.mkdir()
+      File(FilePath(auth, Path.join(dir_path.path, name)))
+        .> write(source)
+        .> dispose()
+    end
+
+    let config_rules =
+      recover val
+        let m = Map[String, lint.RuleStatus]
+        for (id, status) in statuses.values() do m(id) = status end
+        m
+      end
+    let config =
+      lint.LintConfig(recover val Set[String] end, config_rules)
+    let registry = lint.RuleRegistry(_NoTextRules(), rules, config)
+    let linter =
+      lint.Linter(
+        registry,
+        auth,
+        tmp.path,
+        _PonyPath(h.env.vars)
+        where root_dir = tmp.path)
+    (let diags, let exit_code) =
+      linter.run(recover val [as String val: tmp.path] end)
+    tmp.remove()
+
+    let found = recover iso Array[String] end
+    for d in diags.values() do
+      found.push(d.rule_id + " " + Path.base(d.file))
+    end
+    (consume found, exit_code)
+
+class \nodoc\ _TestLinterSubdirsParseRules is UnitTest
+  """
+  Rules that need only the syntax run on each subdirectory of a target,
+  whether or not the parent uses it, and at each depth.
+  """
+  fun name(): String =>
+    "Linter: parse-level rules run on subdirectories"
+
+  fun apply(h: TestHelper) ? =>
+    let long: String val =
+      "  // " + recover val String .> append("a b ".mul(25)) end + "\n"
+    let files: Array[(String, String, String)] val =
+      recover val
+        [ (".", "top.pony", "use \"used\"\n\nprimitive Top\n" + long)
+          ("used", "used.pony", "primitive Used\n" + long)
+          ("unused", "unused.pony", "primitive Unused\n" + long)
+          ("used/deep", "deep.pony", "primitive Deep\n" + long) ]
+      end
+    (let found, let exit_code) =
+      _LintTree(
+        h,
+        files,
+        _LineLengthRules(),
+        recover val
+          [ ("style", lint.RuleOff)
+            ("style/line-length", lint.RuleOn) ]
+        end)?
+
+    h.assert_array_eq_unordered[String](
+      [ "style/line-length top.pony"
+        "style/line-length used.pony"
+        "style/line-length unused.pony"
+        "style/line-length deep.pony" ],
+      found)
+    h.assert_is[lint.ExitCode](lint.ExitViolations, exit_code)
+
+class \nodoc\ _TestLinterSubdirsExprRules is UnitTest
+  """
+  Rules that need type checking run on a subdirectory when only the
+  subdirectory has code for them. `child` and its parent use each other.
+  """
+  fun name(): String =>
+    "Linter: expr-level rules run on subdirectories"
+
+  fun apply(h: TestHelper) ? =>
+    let parent =
+      """
+      use "child"
+
+      primitive Red
+      primitive Blue
+      type Color is (Red | Blue)
+
+      class Parent
+        let child: Child = Child
+      """
+    let match_color =
+      """
+        fun name(c: Color): String =>
+          match c
+          | Red => "red"
+          | Blue => "blue"
+          end
+      """
+    let child: String val = "use \"..\"\n\nclass Child\n" + match_color
+    let unused: String val = "use \"..\"\n\nclass Unused\n" + match_color
+    let files: Array[(String, String, String)] val =
+      recover val
+        [ (".", "parent.pony", parent)
+          ("child", "child.pony", child)
+          ("unused", "unused.pony", unused) ]
+      end
+    (let found, let exit_code) =
+      _LintTree(
+        h,
+        files,
+        recover val [as lint.ASTRule val: lint.ExhaustiveMatch] end,
+        recover val
+          [ ("style", lint.RuleOff)
+            ("safety/exhaustive-match", lint.RuleOn) ]
+        end)?
+
+    h.assert_array_eq_unordered[String](
+      [ "safety/exhaustive-match child.pony"
+        "safety/exhaustive-match unused.pony" ],
+      found)
+    h.assert_is[lint.ExitCode](lint.ExitViolations, exit_code)

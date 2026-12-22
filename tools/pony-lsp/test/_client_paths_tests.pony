@@ -207,7 +207,7 @@ class \nodoc\ iso _ClientPathsOpenTest is WsUnitTest
     h.assert_array_eq[String]([link_a], paths.all_uris(a))
 
     // None of these is the client's path in the workspace folder.
-    let encoded_a: String = proj_a.clone().>replace("a.pony", "a%2Epony")
+    let encoded_a: String = proj_a.clone() .> replace("a.pony", "a%2Epony")
     paths.open(proj_a)
     paths.open(encoded_a)
     paths.open(proj_a)

@@ -10,7 +10,7 @@ primitive \nodoc\ _WorkspaceScannerTests is TestList
     None
 
   fun tag tests(test: PonyTest) =>
-    test(WsTest(_WorkspaceWithCorralJsonTest))
+    test(WsTest(_WorkspaceWithCorralJSONTest))
     test(WsTest(_WorkspaceWithCorralAndTransitiveDeps))
     test(WsTest(_WorkspaceWithCorralAndCyclicDependencies))
     test(WsTest(_WorkspaceWithEscapingCorralPackagePaths))
@@ -34,11 +34,13 @@ primitive \nodoc\ _WorkspaceScannerTests is TestList
       test(WsTest(_ScannerLayoutTest.linked_package()))
     end
 
-class \nodoc\ iso _WorkspaceWithCorralJsonTest is WsUnitTest
+class \nodoc\ iso _WorkspaceWithCorralJSONTest is WsUnitTest
   fun name(): String => "workspace/scanner/corral/single"
 
   fun setup_workspace(ws: WorkspaceBuilder ref) =>
-    ws.file("corral.json", """
+    ws.file(
+      "corral.json",
+      """
       {
         "packages": ["foo"],
         "deps": [
@@ -65,7 +67,7 @@ class \nodoc\ iso _WorkspaceWithCorralJsonTest is WsUnitTest
       .dir("package1")
       .file("main.pony", PonyMainSrc())
 
-  fun apply(workspace: FilePath, h: TestHelper)? =>
+  fun apply(workspace: FilePath, h: TestHelper) ? =>
     let scanner = WorkspaceScanner.create(FakeChannel.with_stdout(h.env.out))
     let packages = scanner.scan(workspace)
     // assert we found foo and dependency package1 (with dependencies)
@@ -83,7 +85,7 @@ class \nodoc\ iso _WorkspaceWithCorralJsonTest is WsUnitTest
       h.assert_true(
         ["foo"; "foo/test"; "package1"].contains(
           package.name
-          where predicate = {(a, b): Bool => a == b}),
+          where predicate = {(a, b): Bool => a == b }),
         "unexpected package name " + package.name + ".")
       if package.name == "foo" then
         h.assert_eq[String](
@@ -104,24 +106,37 @@ class \nodoc\ iso _WorkspaceWithCorralJsonTest is WsUnitTest
     end
 
 primitive \nodoc\ AssertDependenciesEq
-  fun apply(h: TestHelper, expected: Array[FilePath] box, actual: Array[FilePath] box, loc: SourceLoc = __loc) =>
+  fun apply(
+    h: TestHelper,
+    expected: Array[FilePath] box,
+    actual: Array[FilePath] box,
+    loc: SourceLoc = __loc)
+  =>
     h.assert_eq[USize](
       expected.size(),
       actual.size(),
-      "Expected " + expected.size().string() + " elements, got " + actual.size().string(),
+      "Expected " + expected.size().string() + " elements, got " +
+        actual.size().string(),
       loc
     )
-    let expected_strs = Iter[FilePath](expected.values()).map[String]({(fp) => fp.path }).collect(Array[String].create(expected.size()))
-    let actual_strs = Iter[FilePath](actual.values()).map[String]({(fp) => fp.path }).collect(Array[String].create(actual.size()))
-    h.assert_array_eq_unordered[String](expected_strs, actual_strs where loc = loc)
-
-
+    let expected_strs =
+      Iter[FilePath](expected.values())
+        .map[String]({(fp) => fp.path })
+        .collect(Array[String].create(expected.size()))
+    let actual_strs =
+      Iter[FilePath](actual.values())
+        .map[String]({(fp) => fp.path })
+        .collect(Array[String].create(actual.size()))
+    h.assert_array_eq_unordered[String](
+      expected_strs, actual_strs where loc = loc)
 
 class \nodoc\ iso _WorkspaceWithCorralAndTransitiveDeps is WsUnitTest
   fun name(): String => "workspace/scanner/corral/transitive"
 
   fun setup_workspace(ws: WorkspaceBuilder) =>
-    ws.file("corral.json", """
+    ws.file(
+      "corral.json",
+      """
       {
         "packages": ["foo"],
         "deps": [
@@ -147,7 +162,9 @@ class \nodoc\ iso _WorkspaceWithCorralAndTransitiveDeps is WsUnitTest
     ws.dir("foo").file("main.pony", PonyMainSrc())
     let corral_dir = ws.dir("_corral")
     corral_dir.dir("github_com_ponylang_package1").dir("p1").file("main.pony", PonyMainSrc())
-    corral_dir.dir("github_com_ponylang_package2").file("corral.json", """
+    corral_dir.dir("github_com_ponylang_package2").file(
+      "corral.json",
+      """
     {
       "packages": [],
       "deps": [
@@ -168,7 +185,7 @@ class \nodoc\ iso _WorkspaceWithCorralAndTransitiveDeps is WsUnitTest
     """).dir("p2").file("main.pony", PonyMainSrc())
     corral_dir.dir("gitlab_com_ponyslang_package3").dir("p3").file("schmain.pony", PonyMainSrc())
 
-  fun apply(workspace: FilePath, h: TestHelper)? =>
+  fun apply(workspace: FilePath, h: TestHelper) ? =>
     let scanner =
       WorkspaceScanner.create(FakeChannel.with_stdout(h.env.out))
     let modules = recover ref scanner.scan(workspace).clone() end
@@ -218,14 +235,13 @@ class \nodoc\ iso _WorkspaceWithCorralAndTransitiveDeps is WsUnitTest
     h.assert_eq[String](workspace.join("foo")?.path, p0.folder.path)
     AssertDependenciesEq(h, [p1_path; p2_path; p3_path], p0.dependencies)
 
-
-
-
 class \nodoc\ iso _WorkspaceWithCorralAndCyclicDependencies is WsUnitTest
   fun name(): String => "workspace/scanner/corral/cyclic"
 
   fun setup_workspace(ws: WorkspaceBuilder) =>
-    ws.file("corral.json", """
+    ws.file(
+      "corral.json",
+      """
       {
         "packages": ["cyclic"],
         "deps": [
@@ -250,7 +266,9 @@ class \nodoc\ iso _WorkspaceWithCorralAndCyclicDependencies is WsUnitTest
     """)
     ws.dir("cyclic").file("main.pony", PonyMainSrc())
     let corral_dir = ws.dir("_corral")
-    corral_dir.dir("github_com_ponylang_package1").file("corral.json", """
+    corral_dir.dir("github_com_ponylang_package1").file(
+      "corral.json",
+      """
       {
         "packages": [],
         "deps": [
@@ -269,7 +287,9 @@ class \nodoc\ iso _WorkspaceWithCorralAndCyclicDependencies is WsUnitTest
         }
       }
     """).dir("p1").file("main.pony", PonyMainSrc())
-    corral_dir.dir("github_com_ponylang_package2").file("corral.json", """
+    corral_dir.dir("github_com_ponylang_package2").file(
+      "corral.json",
+      """
       {
         "packages": ["p2"],
         "deps": [
@@ -289,7 +309,7 @@ class \nodoc\ iso _WorkspaceWithCorralAndCyclicDependencies is WsUnitTest
       }
     """).dir("p2").file("main.pony", PonyMainSrc())
 
-  fun apply(workspace: FilePath, h: TestHelper)? =>
+  fun apply(workspace: FilePath, h: TestHelper) ? =>
     let scanner =
       WorkspaceScanner.create(FakeChannel.with_stdout(h.env.out))
     let modules = recover ref scanner.scan(workspace).clone() end
@@ -336,12 +356,13 @@ class \nodoc\ iso _WorkspaceWithCorralAndCyclicDependencies is WsUnitTest
     )
     AssertDependenciesEq(h, [p1_path; p2_path], p0.dependencies)
 
-
 class \nodoc\ iso _WorkspaceWithBrokenCorral is WsUnitTest
   fun name(): String => "workspace/scanner/invalid_json"
 
   fun setup_workspace(ws: WorkspaceBuilder) =>
-    ws.file("corral.json", """
+    ws.file(
+      "corral.json",
+      """
       {
         "packages": ["broken"],
         "deps": [
@@ -362,7 +383,7 @@ class \nodoc\ iso _WorkspaceWithBrokenCorral is WsUnitTest
     ws.dir("broken").file("main.pony", PonyMainSrc())
     ws.dir("_corral").file("main.pony", PonyMainSrc()) // should be ignored
 
-  fun apply(workspace: FilePath, h: TestHelper)? =>
+  fun apply(workspace: FilePath, h: TestHelper) ? =>
     let scanner =
       WorkspaceScanner.create(FakeChannel.with_stdout(h.env.out))
     let modules = recover ref scanner.scan(workspace).clone() end
@@ -387,7 +408,9 @@ class \nodoc\ iso _WorkspaceWithEscapingCorralPackagePaths is WsUnitTest
   fun name(): String => "workspace/scanner/escaping_packages"
 
   fun setup_workspace(ws: WorkspaceBuilder) =>
-    ws.file("corral.json", """
+    ws.file(
+      "corral.json",
+      """
       {
         "packages": ["../../evil/escape"],
         "deps": [
@@ -421,16 +444,15 @@ class \nodoc\ iso _WorkspaceWithEscapingCorralPackagePaths is WsUnitTest
     // assert we found no module
     h.assert_eq[USize](0, modules.size())
 
-
 class \nodoc\ iso _WorkspaceWithoutCorral is WsUnitTest
   fun name(): String => "workspace/scanner/no_corral"
+
   fun setup_workspace(ws: WorkspaceBuilder) =>
     let d = ws.dir("scratch")
     d.file("main.pony", PonyMainSrc())
     d.dir("test").file("main.pony", PonyMainSrc())
     ws.dir("lib").file("foo.pony", "primitive _Foo")
     ws.dir("examples").dir("example_01").file("main.pony", PonyMainSrc())
-
 
   fun apply(workspace: FilePath, h: TestHelper) ? =>
     let scanner =
@@ -481,7 +503,9 @@ class \nodoc\ iso _WorkspaceWithoutCorralDir is WsUnitTest
   fun name(): String => "workspace/scanner/missing_corral_dir"
 
   fun setup_workspace(ws: WorkspaceBuilder) =>
-    ws.file("corral.json", """
+    ws.file(
+      "corral.json",
+      """
       {
         "packages": ["no_dir"],
         "deps": [
@@ -520,8 +544,10 @@ class \nodoc\ iso _WorkspaceWithoutCorralDir is WsUnitTest
       workspace.join("no_dir")?.path,
       p0.folder.path
     )
-    AssertDependenciesEq(h,
-  [workspace.join("_corral/github_com_ponylang_package1")?], p0.dependencies)
+    AssertDependenciesEq(
+      h,
+      [workspace.join("_corral/github_com_ponylang_package1")?],
+      p0.dependencies)
 
 class \nodoc\ iso _WorkspaceModuleAtRootTest is WsUnitTest
   """
@@ -551,7 +577,9 @@ class \nodoc\ iso _ScannerLinkedPackageTest is WsUnitTest
   fun setup_workspace(builder: WorkspaceBuilder) =>
     builder.dir("elsewhere").file("foo.pony", "primitive Foo\n")
     let proj = builder.dir("proj")
-    proj.file("corral.json", """
+    proj.file(
+      "corral.json",
+      """
       {
         "packages": ["foo"],
         "deps": [ { "locator": "github.com/ponylang/dep.git" } ]
