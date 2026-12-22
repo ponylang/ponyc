@@ -5583,3 +5583,72 @@ TEST_F(IftypeTest, ConstructorBranchIsNotRecoveredFromLocal)
     "this branch's value has type Foo ref, which isn't a subtype of "
     "Foo val^");
 }
+
+
+// Whether each type parameter reference in `ast` refers to the right type
+// parameter of `method`: X to the one that the guard narrows, any other to the
+// one that `method` declares.
+static bool typeparam_refs_match_guard(ast_t* ast, ast_t* method)
+{
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+  {
+    bool narrowed = strcmp(ast_name(ast_child(ast)), "X") == 0;
+    ast_t* expected = ast_childidx(method, narrowed ? 5 : 2);
+    ast_t* owner = (ast_t*)ast_data(ast);
+
+    while((owner != NULL) && (owner != expected))
+      owner = ast_parent(owner);
+
+    if(owner == NULL)
+      return false;
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(!typeparam_refs_match_guard(child, method))
+      return false;
+  }
+
+  return true;
+}
+
+
+// The guard narrows X. In the specialization, Y's constraint and default
+// argument refer to the narrowed X, which the guard owns. The class gets a new
+// guard with the method's body, so they have to refer to that one's X. The
+// guard doesn't narrow Z, so a reference to Z is to the method's own.
+TEST_F(IftypeTest, InheritedSpecializationTypeParamRefersToGuardedOne)
+{
+  const char* const type_params[] =
+  {
+    "[X: Any val, Y: X]",
+    "[X: Any val, Y: Array[X] val]",
+    "[X: Any val, Y: Any val = Array[X] val]",
+    "[Y: X, X: Any val]",
+    "[X: Any val, Z: Any val, Y: Array[Z] val]",
+  };
+
+  for(const char* params : type_params)
+  {
+    SCOPED_TRACE(params);
+    TearDown();
+    SetUp();
+
+    std::string method = std::string("  fun f") + params + "(): U8";
+    std::string src =
+      "trait T\n" +
+      method + " => 0\n" +
+      method + " iftype X <: U8 => 1\n"
+      "trait T2 is T\n"
+      "class C is T2\n";
+    DO(test_compile(src.c_str(), "verify"));
+
+    ast_t* group = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"),
+      NULL);
+    ASSERT_NE(group, nullptr);
+    ASSERT_EQ(ast_id(group), TK_METHODGROUP);
+
+    ast_t* spec = ast_childidx(group, 1);
+    ASSERT_TRUE(typeparam_refs_match_guard(ast_childidx(spec, 2), spec));
+  }
+}
