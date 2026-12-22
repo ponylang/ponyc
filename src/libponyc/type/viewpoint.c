@@ -435,19 +435,175 @@ static bool viewpoint_left_is_ephemeral_isolated_impl(ast_t* l_type,
   }
 }
 
-bool viewpoint_arrow_same_marks(ast_t* a, ast_t* b)
+static void ctx_visit_slot(ast_t* slot, bool is_leaf,
+  viewpoint_ctx_visit_t visit, void* env)
+{
+  if(ast_id(slot) == TK_NONE)
+    return;
+
+  ast_t* parent = ast_parent(slot);
+  visit(&slot, is_leaf, env);
+  pony_assert(ast_parent(slot) == parent);
+  (void)parent;
+}
+
+void viewpoint_ctx_each_type(ast_t* arrow, viewpoint_ctx_visit_t visit,
+  void* env)
+{
+  ast_t* ctx = ast_arrow_view_ctx(arrow);
+
+  if(ctx == NULL)
+    return;
+
+  ast_t* leaf = ast_child(ctx);
+  ast_t* seg = ast_sibling(leaf);
+  ctx_visit_slot(leaf, true, visit, env);
+
+  for(; seg != NULL; seg = ast_sibling(seg))
+  {
+    ast_t* gate = ast_child(seg);
+    ast_t* sibs = ast_sibling(gate);
+    ctx_visit_slot(gate, false, visit, env);
+
+    if(ast_id(sibs) != TK_VIEWSIBS)
+      continue;
+
+    for(ast_t* sib = ast_child(sibs); sib != NULL; sib = ast_sibling(sib))
+    {
+      ast_t* c = sib;
+      visit(&c, false, env);
+      pony_assert(ast_parent(c) == sibs);
+      sib = c;
+    }
+  }
+}
+
+// Whether two leaves, or two gates, are the same.
+static bool ctx_slot_same(ast_t* a, ast_t* b, viewpoint_same_type_t same,
+  void* env)
+{
+  if((ast_id(a) == TK_NONE) || (ast_id(b) == TK_NONE))
+    return ast_id(a) == ast_id(b);
+
+  return same(a, b, env);
+}
+
+static bool ctx_same(ast_t* a, ast_t* b, viewpoint_same_type_t same, void* env)
+{
+  if((a == NULL) || (b == NULL))
+    return a == b;
+
+  ast_t* a_leaf = ast_child(a);
+  ast_t* b_leaf = ast_child(b);
+
+  if(!ctx_slot_same(a_leaf, b_leaf, same, env))
+    return false;
+
+  ast_t* a_seg = ast_sibling(a_leaf);
+  ast_t* b_seg = ast_sibling(b_leaf);
+
+  for(; (a_seg != NULL) && (b_seg != NULL);
+    a_seg = ast_sibling(a_seg), b_seg = ast_sibling(b_seg))
+  {
+    ast_t* a_gate = ast_child(a_seg);
+    ast_t* b_gate = ast_child(b_seg);
+
+    if(!ctx_slot_same(a_gate, b_gate, same, env))
+      return false;
+
+    ast_t* a_sibs = ast_sibling(a_gate);
+    ast_t* b_sibs = ast_sibling(b_gate);
+
+    if(ast_id(a_sibs) != ast_id(b_sibs))
+      return false;
+
+    if(ast_id(a_sibs) != TK_VIEWSIBS)
+      continue;
+
+    ast_t* a_sib = ast_child(a_sibs);
+    ast_t* b_sib = ast_child(b_sibs);
+
+    for(; (a_sib != NULL) && (b_sib != NULL);
+      a_sib = ast_sibling(a_sib), b_sib = ast_sibling(b_sib))
+    {
+      if(!same(a_sib, b_sib, env))
+        return false;
+    }
+
+    if((a_sib != NULL) || (b_sib != NULL))
+      return false;
+  }
+
+  return (a_seg == NULL) && (b_seg == NULL);
+}
+
+bool viewpoint_arrow_same_marks(ast_t* a, ast_t* b, viewpoint_same_type_t same,
+  void* env)
 {
   pony_assert(ast_id(a) == TK_ARROW);
   pony_assert(ast_id(b) == TK_ARROW);
 
   return (arrow_stored_downgrade(a) == arrow_stored_downgrade(b)) &&
-    arrow_mods_equal(a, b);
+    arrow_mods_equal(a, b) &&
+    ctx_same(ast_arrow_view_ctx(a), ast_arrow_view_ctx(b), same, env);
 }
 
-void viewpoint_arrow_marks_fingerprint(ast_t* arrow, void (*append)(uint32_t))
+static void ctx_slot_fingerprint(ast_t* slot, void (*append)(uint32_t),
+  void (*visit_type)(ast_t*))
+{
+  if(ast_id(slot) == TK_NONE)
+  {
+    append(0);
+    return;
+  }
+
+  append(1);
+  visit_type(slot);
+}
+
+void viewpoint_arrow_marks_fingerprint(ast_t* arrow, void (*append)(uint32_t),
+  void (*visit_type)(ast_t*))
 {
   append((arrow_stored_downgrade(arrow) == VIEWPOINT_DOWNGRADE_ALWAYS) ? 1 : 0);
   arrow_mods_fingerprint(arrow, append);
+
+  // visit_type writes each type as a self-delimiting fingerprint sequence. A
+  // leaf or gate can be absent, so a tag before it records whether it is
+  // present, and a tag records whether each segment holds TK_VIEWSIBS or
+  // TK_VIEWFORCED. A count before each list gives its length. Then the
+  // context's part of the fingerprint sequence ends where the left side's
+  // part begins.
+  ast_t* ctx = ast_arrow_view_ctx(arrow);
+
+  if(ctx == NULL)
+  {
+    append(0);
+    return;
+  }
+
+  append(1);
+  ast_t* leaf = ast_child(ctx);
+  ctx_slot_fingerprint(leaf, append, visit_type);
+  append((uint32_t)(ast_childcount(ctx) - 1));
+
+  for(ast_t* seg = ast_sibling(leaf); seg != NULL; seg = ast_sibling(seg))
+  {
+    ast_t* gate = ast_child(seg);
+    ast_t* sibs = ast_sibling(gate);
+    ctx_slot_fingerprint(gate, append, visit_type);
+
+    if(ast_id(sibs) != TK_VIEWSIBS)
+    {
+      append(0);
+      continue;
+    }
+
+    append(1);
+    append((uint32_t)ast_childcount(sibs));
+
+    for(ast_t* sib = ast_child(sibs); sib != NULL; sib = ast_sibling(sib))
+      visit_type(sib);
+  }
 }
 
 bool viewpoint_left_is_ephemeral_isolated(ast_t* l_type,
@@ -2076,6 +2232,12 @@ ast_t* viewpoint_rebuild_arrow(ast_t* orig, ast_t* l_type, ast_t* r_type,
   ast_t* result = viewpoint_type_mode(l_type, r_type,
     eph_val ? VIEWPOINT_EPH_VAL : VIEWPOINT_NORMAL, opt);
 
+  ast_t* view_ctx = ast_arrow_view_ctx(orig);
+
+  if((view_ctx != NULL) && (result != NULL) && (ast_id(result) == TK_ARROW) &&
+    (ast_arrow_view_ctx(result) == NULL))
+    ast_arrow_set_view_ctx(result, ast_dup(view_ctx));
+
   // The whole-type steps of `orig` apply to whatever the new sides adapt to:
   // a record on an arrow, a recorded change on a nominal type or a type
   // parameter, or each member of a union or tuple.
@@ -3051,6 +3213,25 @@ ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
 }
 
 static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
+  bool defer_arrow, pass_opt_t* opt);
+
+typedef struct replace_env_t
+{
+  ast_t* target;
+  ast_t* with;
+  pass_opt_t* opt;
+} replace_env_t;
+
+// Substitute into a view context's types with arrows deferred, as into the
+// arrow's right side.
+static void replace_ctx_type(ast_t** typep, bool is_leaf, void* env)
+{
+  (void)is_leaf;
+  replace_env_t* e = (replace_env_t*)env;
+  replace_type_impl(typep, e->target, e->with, true, e->opt);
+}
+
+static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
   bool defer_arrow, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
@@ -3063,6 +3244,9 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
     replace_type_impl(&left, target, with, false, opt);
     ast_arrow_mark_provenance(*astp);
     replace_type_impl(&right, target, with, true, opt);
+
+    replace_env_t env = {target, with, opt};
+    viewpoint_ctx_each_type(ast, replace_ctx_type, &env);
   } else {
     bool child_defer = defer_arrow && viewpoint_defers_arrow_container(ast);
 

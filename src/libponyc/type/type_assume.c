@@ -43,6 +43,13 @@ static __pony_thread_local assume_stack_t proven_stacks[TYPE_ASSUME_OP_COUNT];
 static __pony_thread_local assume_stack_t refuted_stacks[TYPE_ASSUME_OP_COUNT];
 
 
+static bool assume_same_type(ast_t* a, ast_t* b, void* env)
+{
+  (void)env;
+  return type_assume_same(a, b, true);
+}
+
+
 // Whether each member of the union or intersection `a` is the same as some
 // member of `b`, and each member of `b` the same as some member of `a`. A
 // member of `a` is compared with the member of `b` at the same position
@@ -215,7 +222,8 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
 
     case TK_ARROW:
     {
-      if(caps && !viewpoint_arrow_same_marks(query, stored))
+      if(caps && !viewpoint_arrow_same_marks(query, stored, assume_same_type,
+        NULL))
         return false;
 
       ast_t* q_lhs = ast_child(query);

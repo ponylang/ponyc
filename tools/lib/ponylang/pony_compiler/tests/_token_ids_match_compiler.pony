@@ -7,7 +7,8 @@ class \nodoc\ iso _TokenIdsMatchCompiler is UnitTest
   """
   `TokenIds` repeats the compiler's token numbering. Adding a token to the
   compiler renumbers every token after it, so compare the names the compiler
-  gives some of those ids with the names `TokenIds` expects.
+  gives some of those ids with the names `TokenIds` expects. `TokenIds.string`
+  repeats the numbering too, so check that it names some of those ids.
   """
   fun name(): String => "TokenIds/match-compiler"
 
@@ -17,7 +18,20 @@ class \nodoc\ iso _TokenIdsMatchCompiler is UnitTest
     _check(h, TokenIds.tk_argorder(), "argorder")
     _check(h, TokenIds.tk_argindex(), "argindex")
     _check(h, TokenIds.tk_viewmods(), "viewmods")
+    _check(h, TokenIds.tk_viewctx(), "viewctx")
+    _check(h, TokenIds.tk_viewseg(), "viewseg")
+    _check(h, TokenIds.tk_viewsibs(), "viewsibs")
+    _check(h, TokenIds.tk_viewforced(), "viewforced")
+    _check(h, TokenIds.tk_newline(), "\\n")
     _check(h, TokenIds.tk_test_extra(), "$extra")
+    h.assert_eq[String]("TK_VIEWCTX", TokenIds.string(TokenIds.tk_viewctx()))
+    h.assert_eq[String]("TK_VIEWSEG", TokenIds.string(TokenIds.tk_viewseg()))
+    h.assert_eq[String]("TK_VIEWSIBS", TokenIds.string(TokenIds.tk_viewsibs()))
+    h.assert_eq[String](
+      "TK_VIEWFORCED", TokenIds.string(TokenIds.tk_viewforced()))
+    h.assert_eq[String]("TK_NEWLINE", TokenIds.string(TokenIds.tk_newline()))
+    h.assert_eq[String](
+      "TK_TEST_EXTRA", TokenIds.string(TokenIds.tk_test_extra()))
 
   fun _check(h: TestHelper, id: TokenId, expected: String) =>
     let p = @lexer_print(id)

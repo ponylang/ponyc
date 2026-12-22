@@ -354,6 +354,12 @@ bool reify_defaults(ast_t* typeparams, ast_t* typeargs, bool errors,
   return true;
 }
 
+static bool written_same_type(ast_t* a, ast_t* b, void* env)
+{
+  (void)env;
+  return type_written_same(a, b);
+}
+
 bool type_written_same(ast_t* a, ast_t* b)
 {
   if(ast_id(a) != ast_id(b))
@@ -396,7 +402,7 @@ bool type_written_same(ast_t* a, ast_t* b)
       break;
 
     case TK_ARROW:
-      if(!viewpoint_arrow_same_marks(a, b))
+      if(!viewpoint_arrow_same_marks(a, b, written_same_type, NULL))
         return false;
       break;
 
@@ -608,6 +614,25 @@ static bool renamed_by(ast_t* ast, ast_t* typeparams, ast_t* typeargs)
 }
 
 static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
+  bool defer_arrow, pass_opt_t* opt);
+
+typedef struct reify_env_t
+{
+  ast_t* typeparams;
+  ast_t* typeargs;
+  pass_opt_t* opt;
+} reify_env_t;
+
+// Substitute into a view context's types with arrows deferred, as into the
+// arrow's right side.
+static void reify_ctx_type(ast_t** typep, bool is_leaf, void* env)
+{
+  (void)is_leaf;
+  reify_env_t* e = (reify_env_t*)env;
+  reify_ast_impl(typep, e->typeparams, e->typeargs, true, e->opt);
+}
+
+static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
   bool defer_arrow, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
@@ -660,6 +685,9 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
     reify_ast_impl(&left, typeparams, typeargs, false, opt);
     ast_arrow_mark_provenance(*astp);
     reify_ast_impl(&right, typeparams, typeargs, true, opt);
+
+    reify_env_t env = {typeparams, typeargs, opt};
+    viewpoint_ctx_each_type(ast, reify_ctx_type, &env);
   } else {
     bool child_defer = defer_arrow && viewpoint_defers_arrow_container(ast);
 

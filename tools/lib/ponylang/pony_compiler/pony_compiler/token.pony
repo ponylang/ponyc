@@ -306,18 +306,22 @@ primitive TokenIds
   fun tk_argorder(): I32 => 215
   fun tk_argindex(): I32 => 216
   fun tk_viewmods(): I32 => 217
+  fun tk_viewctx(): I32 => 218
+  fun tk_viewseg(): I32 => 219
+  fun tk_viewsibs(): I32 => 220
+  fun tk_viewforced(): I32 => 221
 
   // Pseudo tokens that never actually exist
-  fun tk_newline(): I32 => 218  // Used by parser macros
-  fun tk_flatten(): I32 => 219  // Used by parser macros for tree building
+  fun tk_newline(): I32 => 222  // Used by parser macros
+  fun tk_flatten(): I32 => 223  // Used by parser macros for tree building
 
   // Token types for testing
-  fun tk_test_no_seq(): I32 => 220
-  fun tk_test_seq_scope(): I32 => 221
-  fun tk_test_try_no_check(): I32 => 222
-  fun tk_test_aliased(): I32 => 223
-  fun tk_test_updatearg(): I32 => 224
-  fun tk_test_extra(): I32 => 225
+  fun tk_test_no_seq(): I32 => 224
+  fun tk_test_seq_scope(): I32 => 225
+  fun tk_test_try_no_check(): I32 => 226
+  fun tk_test_aliased(): I32 => 227
+  fun tk_test_updatearg(): I32 => 228
+  fun tk_test_extra(): I32 => 229
 
   fun string(token_id: TokenId): String val =>
     match token_id
@@ -539,14 +543,18 @@ primitive TokenIds
     | 215 => "TK_ARGORDER"
     | 216 => "TK_ARGINDEX"
     | 217 => "TK_VIEWMODS"
-    | 218 => "TK_NEWLINE"  // Used by parser macros
-    | 219 => "TK_FLATTEN"  // Used by parser macros for tree building
-    | 220 => "TK_TEST_NO_SEQ"
-    | 221 => "TK_TEST_SEQ_SCOPE"
-    | 222 => "TK_TEST_TRY_NO_CHECK"
-    | 223 => "TK_TEST_ALIASED"
-    | 224 => "TK_TEST_UPDATEARG"
-    | 225 => "TK_TEST_EXTRA"
+    | 218 => "TK_VIEWCTX"
+    | 219 => "TK_VIEWSEG"
+    | 220 => "TK_VIEWSIBS"
+    | 221 => "TK_VIEWFORCED"
+    | 222 => "TK_NEWLINE"  // Used by parser macros
+    | 223 => "TK_FLATTEN"  // Used by parser macros for tree building
+    | 224 => "TK_TEST_NO_SEQ"
+    | 225 => "TK_TEST_SEQ_SCOPE"
+    | 226 => "TK_TEST_TRY_NO_CHECK"
+    | 227 => "TK_TEST_ALIASED"
+    | 228 => "TK_TEST_UPDATEARG"
+    | 229 => "TK_TEST_EXTRA"
     else
       "TK_UNKNOWN"
     end
