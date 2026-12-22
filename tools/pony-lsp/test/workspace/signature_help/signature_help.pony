@@ -184,3 +184,78 @@ class _LambdaTypeSigUser
   """
   fun apply(cb: {(U32, U16): Bool}): Bool =>
     cb(1, 2)
+
+class _ReorderedArgUser
+  """
+  Exercises signature help on `where` arguments that are not in parameter
+  order.
+
+  To test: place the cursor inside the calls in `apply` and trigger signature
+  help.
+
+  Expected:
+    `multi(where c = true, b = "hello", a = 1)`:
+      - Cursor on `true`: activeParameter=2, `c: Bool val` highlighted.
+      - Cursor on `"hello"`: activeParameter=1, `b: String val` highlighted.
+      - Cursor on `1`: activeParameter=0, `a: U8 val` highlighted.
+      - Cursor on `b` (named-arg name): no signature help.
+    `multi(where c = _SigTarget(0).simple(1).eq(1), a = 1, b = "x")`:
+      - Cursor on `simple`: `multi`, activeParameter=2.
+    `multi(1 where c = true, b = "hello")`:
+      - Cursor on `1`: activeParameter=0, `a: U8 val` highlighted.
+  """
+  fun apply() =>
+    _SigTarget(0).multi(where c = true, b = "hello", a = 1)
+    _SigTarget(0).multi(where c = _SigTarget(0).simple(1).eq(1), a = 1, b = "x")
+    _SigTarget(0).multi(1 where c = true, b = "hello")
+
+primitive _DefaultRightOfCall
+  """
+  Exercises signature help on a call to a method whose first parameter has a
+  default value. The default is written on the same line as the call, to its
+  right.
+
+  To test: place the cursor on `5` and trigger signature help.
+
+  Expected: `fun box target(a: U32 val, b: U32 val): U32 val`, with
+  `b: U32 val` highlighted.
+  """
+  fun apply(): U32 => target(where b = 5) fun target(a: U32 = 1, b: U32): U32 =>
+    a + b
+
+class _CompilerBuiltCallUser
+  """
+  Exercises signature help on partial application and partial operators, which
+  the compiler turns into calls that are not in the source.
+
+  To test: place the cursor on each position below and trigger signature help.
+
+  Expected:
+    `target~multi(1)`, cursor on `target`: no signature help.
+    `n +? n`, cursor on `?`: no signature help.
+    `target.simple(n -? n)`, cursor on `?`: `simple`, activeParameter=0.
+  """
+  fun apply(target: _SigTarget, n: U32) ? =>
+    target~multi(1)
+    n +? n
+    target.simple(n -? n)
+
+class _OperatorArgUser
+  """
+  Exercises signature help on a first argument that is an `is`, `isnt`, `as` or
+  `=` expression.
+
+  To test: place the cursor on the left side of each expression and trigger
+  signature help.
+
+  Expected: `_take`, with activeParameter=0.
+  """
+  fun ref _take(a: Any val, b: U32) =>
+    None
+
+  fun ref apply(n: (U32 | None), m: U32) ? =>
+    var v: U32 = 0
+    _take(n is None, m)
+    _take(n as U32, m)
+    _take(v = m, m)
+    _take(n isnt None, m)
