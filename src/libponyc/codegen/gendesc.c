@@ -204,10 +204,9 @@ static LLVMValueRef make_field_offset(compile_t* c, reach_type_t* t)
   {
     if(c_t->primitive != NULL)
     {
-      // Boxable numeric type: the value is at element 1 of the boxed struct
-      // (element 0 is the descriptor pointer).  We need this offset for
-      // boxing raw tuple fields during dynamic match — see genmatch.c
-      // box_field_with_descriptor().
+      // Boxable numeric type: the value is at element 1 of the boxed struct.
+      // Element 0 is the descriptor pointer. There can be padding between
+      // them.
       return LLVMConstInt(c->i32,
         LLVMOffsetOfElement(c->target_data, c_t->structure, 1), false);
     }
