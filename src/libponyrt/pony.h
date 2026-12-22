@@ -318,8 +318,8 @@ enum
  * an allocation points outside it. A pointer into another actor's heap must
  * come from a message to the current actor, or from an object that did, if the
  * trace of that object also keeps p's allocation alive. An opaque trace of the
- * object keeps only the object's own allocation alive. Otherwise, the memory can
- * be freed or belong to an unrelated allocation, and tracing it can corrupt
+ * object keeps only the object's own allocation alive. Otherwise, the memory
+ * can be freed or belong to an unrelated allocation, and tracing it can corrupt
  * memory, even if nothing reads through p.
  */
 PONY_API void pony_trace(pony_ctx_t* ctx, void* p);
