@@ -224,8 +224,16 @@ primitive TypeRenderer
   =>
     """
     Render an arrow (viewpoint adaptation) type.
+
+    `->` is right-associative, so an arrow on the left is parenthesized.
     """
-    let left = render(a.left, format, break_lines, include_private)
+    let left_type = render(a.left, format, break_lines, include_private)
+    let left =
+      match a.left
+      | let _: DocArrow => "(" + left_type + ")"
+      else
+        left_type
+      end
     let right = render(a.right, format, break_lines, include_private)
     left + "->" + right
 

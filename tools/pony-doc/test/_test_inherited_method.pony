@@ -59,6 +59,32 @@ class \nodoc\ _TestInheritedMethodNodoc is UnitTest
       h.fail("extraction failed")
     end
 
+class \nodoc\ _TestInheritedMethodLeftNestedArrow is UnitTest
+  """
+  The left side of an inherited viewpoint is parenthesized when it is itself a
+  viewpoint. The trait uses `V^` because `V->T` would give `A->(B->C)` here.
+  """
+  fun name(): String => "InheritedMethod/left-nested-arrow"
+
+  fun apply(h: TestHelper) =>
+    let source =
+      "trait Viewer[V: Any #any, T: Any #read]\n" +
+      "  fun view(x: V^->T) => None\n" +
+      "class Holder[A: Any #read, B: Any iso, C: Any #read]\n" +
+      "  is Viewer[A->B, C]\n"
+    try
+      let program = _DefaultValueTestHelper._compile(h, source)?
+      let docs = doc.Extractor(program, false)
+      let holder = _FindDocs.entity(docs, "Holder")?
+      let view = _FindDocs.function(holder, "view")?
+      h.assert_eq[String](
+        "(A->B^)->C",
+        doc.TypeRenderer.render(
+          view.params(0)?.param_type, None, false, false))
+    else
+      h.fail("extraction failed")
+    end
+
 primitive \nodoc\ _FindDocs
   fun entity(docs: doc.DocProgram, name: String): doc.DocEntity ? =>
     for m in docs.modules.values() do

@@ -293,6 +293,32 @@ class \nodoc\ _TestRenderArrowWithLink is UnitTest
       doc.TypeRenderer.render(a, doc.MkDocsLinkFormat, false, false),
       "[Foo](pkg-Foo.md)->[Bar](pkg-Bar.md)")
 
+class \nodoc\ _TestRenderArrowLeftNested is UnitTest
+  fun name(): String => "TypeRenderer/arrow-left-nested"
+
+  fun apply(h: TestHelper) =>
+    let a = doc.DocTypeParamRef("A", None)
+    let b = doc.DocTypeParamRef("B", None)
+    let c = doc.DocTypeParamRef("C", None)
+    let arrow = doc.DocArrow(doc.DocArrow(a, b), c)
+
+    h.assert_eq[String](
+      doc.TypeRenderer.render(arrow, None, false, false),
+      "(A->B)->C")
+
+class \nodoc\ _TestRenderArrowRightNested is UnitTest
+  fun name(): String => "TypeRenderer/arrow-right-nested"
+
+  fun apply(h: TestHelper) =>
+    let a = doc.DocTypeParamRef("A", None)
+    let b = doc.DocTypeParamRef("B", None)
+    let c = doc.DocTypeParamRef("C", None)
+    let arrow = doc.DocArrow(a, doc.DocArrow(b, c))
+
+    h.assert_eq[String](
+      doc.TypeRenderer.render(arrow, None, false, false),
+      "A->B->C")
+
 class \nodoc\ _TestRenderThis is UnitTest
   fun name(): String => "TypeRenderer/this"
 
