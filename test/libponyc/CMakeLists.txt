@@ -32,6 +32,7 @@ add_executable(libponyc.tests
     finalisers.cc
     gc_calls.cc
     genmutate.cc
+    genname.cc
     flatten.cc
     host.cc
     id.cc

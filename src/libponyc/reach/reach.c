@@ -638,7 +638,7 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
 static const char* make_full_name(reach_type_t* t, reach_method_t* m, pass_opt_t* opt)
 {
   // Generate the full mangled name.
-  // pkg_Type[_Arg1_Arg2]_cap_name[__Arg1_Arg2]_<args><result>[_p]
+  // [pkg$]Type[_Arg1_Arg2]_cap_name[__Arg1_Arg2]_<args><result>[_p]
   printbuf_t* buf = printbuf_new();
   printbuf(buf, "%s_%s", t->name, m->mangled_name);
   const char* name = stringtab(opt->strtab, buf->m);
