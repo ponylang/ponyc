@@ -275,7 +275,7 @@ bool anon_slot_has_method(anon_slot_t slot);
  * made for the lambda type or object literal at `point` and has added to the
  * program.
  */
-void program_record_anon(ast_t* def, ast_t* point, pass_opt_t* opt);
+void program_record_anon(ast_t* def, ast_t* point);
 
 /** The origin of an anonymous definition, or NULL for any other definition.
  */

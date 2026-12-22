@@ -5398,7 +5398,7 @@ TEST_F(OverlapTest, UnkeyedDefinitionsStop)
 // is made first depends on where the callers are declared. Each default has
 // a slot of its own, so the engine's order of the two object literals
 // doesn't change. The same holds for the bare lambda types that `addressof`
-// gives in a default, which the compiler builds with no parent in the tree.
+// gives in a default.
 TEST_F(OverlapTest, AnonymousDefaultArgumentsInEveryOrder)
 {
   const char* src =

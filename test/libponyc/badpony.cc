@@ -8835,12 +8835,347 @@ TEST_F(BadPonyTest, AddressOfBehaviourOnThisInBoxMethod)
   TEST_COMPILE(src);
 }
 
-// The design doesn't yet specify `addressof r.m` when the type of `r` carries
-// `this->` (see "Unspecified non-bare `addressof`" in
-// design/PONY_LANGUAGE_DESIGN.md). The AddressOf...ThisArrow...InBoxMethod
-// tests below check that the compiler gets these programs through code
-// generation. They pass the result to a variadic FFI function so that they
-// don't depend on the type of the expression.
+TEST_F(BadPonyTest, AddressOfThisViewDoesNotFitFixedReceiver)
+{
+  const struct
+  {
+    const char* param;
+    const char* seen;
+    const char* entity;
+  } cases[] =
+  {
+    {"C box", "C box",
+      "class C\n  fun m() => None\n  fun go() => @fix(addressof this.m)\n"},
+    {"C box", "C box",
+      "actor C\n  fun m() => None\n  fun go() => @fix(addressof this.m)\n"},
+    {"C box", "C box",
+      "struct C\n  fun m() => None\n  fun go() => @fix(addressof this.m)\n"},
+    {"D box", "D box",
+      "class C\n  let d: D = D\n  fun go() => @fix(addressof d.m)\n"},
+    {"D tag", "D tag",
+      "class C\n  let d: D iso = recover iso D end\n"
+      "  fun go() => @fix(addressof d.t)\n"},
+    {"D box", "D box",
+      "class C\n  let d: D = D\n"
+      "  fun go() => {()(e: D box = d) => @fix(addressof e.m)}()\n"},
+    {"C box", "C box",
+      "trait C\n  fun m() => None\nclass K is C\n"
+      "  fun go() =>\n    let k: this->C ref = this\n"
+      "    @fix(addressof k.m)\n"},
+    {"D box", "D box",
+      "class C\n  let d: D = D\n"
+      "  fun go() =>\n"
+      "    object\n      let e: D box = d\n"
+      "      fun z() => @fix(addressof e.m)\n    end.z()\n"},
+    {"C box, U8", "C box",
+      "class C\n  fun m[X: Any val](x: X) => None\n"
+      "  fun go() => @fix(addressof this.m[U8])\n"},
+    {"A box", "A box",
+      "actor A\n  be m() => None\n  fun go() => @fix(addressof this.m)\n"},
+    {"P box", "P box",
+      "primitive P\n  fun m() => None\n"
+      "class C\n  let p: P box = P\n"
+      "  fun _final() => @fix(addressof p.m)\n"},
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string("use @fix[None](f: @{(") + c.param +
+      "): None})\n"
+      "class D\n  fun m() => None\n  fun tag t() => None\n" + c.entity +
+      "actor Main\n  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src.c_str(), "ir",
+      "argument not a assignable to parameter",
+      (std::string("assign it to a local of type ") + c.seen).c_str()));
+  }
+}
+
+TEST_F(BadPonyTest, AddressOfThisViewInTheResultToo)
+{
+  const char* src =
+    "use @fix[None](f: @{(C box): D box})\n"
+    "class D\n"
+    "class C\n"
+    "  let d: D = D\n"
+    "  fun m(): this->D => d\n"
+    "  fun go() => @fix(addressof this.m)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_expected_error_with_frame(src, "ir",
+    "argument not a assignable to parameter",
+    "assign it to a local of type C box"));
+}
+
+TEST_F(BadPonyTest, AddressOfThisViewNoteOnlyWhenALocalHelps)
+{
+  const char* cases[] =
+  {
+    // The parameter types differ too.
+    "use @fix[None](f: @{(C box, U64): None})\n"
+    "class C\n"
+    "  fun m(x: U32) => None\n"
+    "  fun go() => @fix(addressof this.m)\n",
+
+    // The pointer fits through a `D val` local, but x can't be assigned to one.
+    // The lambda has no fields, so its type is a primitive.
+    "use @fix[None](f: @{(D val): None})\n"
+    "class D\n"
+    "  fun m() => None\n"
+    "class C\n"
+    "  fun go(): {val (this->D ref)} val =>\n"
+    "    {val (x) => @fix(addressof x.m)}\n",
+
+    // `this->` is in a type argument, which can't change.
+    "use @fix[None](f: @{(H[C box] ref): None})\n"
+    "class C\n"
+    "class H[X: C #read]\n"
+    "  fun m() => None\n"
+    "class K\n"
+    "  fun go(h: H[this->C ref] ref) => @fix(addressof h.m)\n",
+    "use @fix[None](f: @{(H[C box] box): None})\n"
+    "class C\n"
+    "class H[X: C #read]\n"
+    "  fun m() => None\n"
+    "class K\n"
+    "  fun go(h: this->H[this->C ref] ref) => @fix(addressof h.m)\n",
+
+    // `this->` is only in the method's type argument, and then so is the
+    // parameter's type.
+    "use @fix[None](f: @{(H ref, C box): None})\n"
+    "class C\n"
+    "class H\n"
+    "  fun m[X: C #read](x: X) => None\n"
+    "class K\n"
+    "  fun go(h: H) => @fix(addressof h.m[this->C ref])\n",
+
+    "use @fix[None](f: @{(C box): None})\n"
+    "class C\n"
+    "class H\n"
+    "  fun @m[X: C #read](x: X) => None\n"
+    "class K\n"
+    "  fun go(h: H) => @fix(addressof h.m[this->C ref])\n",
+
+    // The result of a method, not its address.
+    "use @fix[None](p: Pointer[D box])\n"
+    "class D\n"
+    "class C\n"
+    "  fun p(): Pointer[this->D ref] => Pointer[this->D ref]\n"
+    "  fun go() => @fix(this.p())\n",
+
+    // The address of a field, not of a method.
+    "use @fix[None](p: Pointer[D box])\n"
+    "class D\n"
+    "class C\n"
+    "  var d: D = D\n"
+    "  fun go() => @fix(addressof d)\n",
+
+    // The local's type can't be written.
+    "use @fix[None](f: @{({box(): C box} box): C box})\n"
+    "class C\n"
+    "class K\n"
+    "  fun go(f: this->{box(): this->C ref} ref) =>\n"
+    "    @fix(addressof f.apply)\n",
+
+    // In a primitive, the method sees `this->C ref` as `C val`.
+    "use @fix[None](f: @{(C box): None})\n"
+    "class C\n"
+    "  fun m() => None\n"
+    "primitive P\n"
+    "  fun go(x: this->C ref) => @fix(addressof x.m)\n",
+
+    // `this->` is in the method's type argument too.
+    "use @fix[None](f: @{(C box, C box): None})\n"
+    "class C\n"
+    "  fun m[X: C #read](x: X) => None\n"
+    "  fun go() => @fix(addressof this.m[this->C ref])\n",
+  };
+
+  for(const char* c : cases)
+  {
+    std::string src = std::string(c) +
+      "actor Main\n  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"argument not a assignable to parameter", NULL};
+    DO(test_expected_errors(src.c_str(), "ir", errs));
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->frame)
+      EXPECT_EQ((const char*)NULL, strstr(e->msg, "assign it to a local"));
+  }
+}
+
+TEST_F(BadPonyTest, AddressOfThisViewFits)
+{
+  const char* cases[] =
+  {
+    "class C\n"
+    "  let d: D = D\n"
+    "  fun m() => None\n"
+    "  fun fixed_type() =>\n"
+    "    let e: D box = d\n"
+    "    @fix(addressof e.m)\n"
+    "  fun variadic() => @sink(addressof this.m, addressof d.m)\n"
+    "  fun pointer() => @ptr(addressof this.m)\n"
+    "  fun ref ref_method() => @fix_ref(addressof d.m)\n",
+
+    // In a primitive, `this` is never ref.
+    "class H\n"
+    "  fun put[X: Any #any](x: X) => None\n"
+    "  fun @bput[X: Any #any](x: X) => None\n"
+    "primitive C\n"
+    "  fun m() => None\n"
+    "  fun param(x: this->D ref) => @fix_val(addressof x.m)\n"
+    "  fun iso_param(x: this->D iso) => @sink(addressof (consume x).t)\n"
+    "  fun type_arg(h: H val) => @sink(addressof h.put[this->D iso^])\n"
+    "  fun bare_arg(h: H val) => @sink(addressof h.bput[this->D iso^])\n"
+    "  fun self() => @sink(addressof this.m)\n",
+
+    // A bare function's type argument holds the enclosing `this->`.
+    "class H\n"
+    "  fun @b[X: Any #any](x: X) => None\n"
+    "class C\n"
+    "  fun go(h: H) => @sink(addressof h.b[this->D ref])\n",
+  };
+
+  for(const char* c : cases)
+  {
+    std::string src = std::string(
+      "use @fix[None](f: @{(D box): None})\n"
+      "use @fix_ref[None](f: @{(D ref): None})\n"
+      "use @fix_val[None](f: @{(D val): None})\n"
+      "use @sink[None](...)\n"
+      "use @ptr[None](f: Pointer[None])\n"
+      "class D\n"
+      "  fun m() => None\n"
+      "  fun tag t() => None\n") + c +
+      "actor Main\n  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(BadPonyTest, AddressOfGenericMethodFitsItsTypeArguments)
+{
+  const char* src =
+    "use @fix[None](f: @{(Box[U8] box, U8, U16): (U8, U16)})\n"
+    "use @fix_bare[None](f: @{(U8): U8})\n"
+    "class Box[A: Any val]\n"
+    "  fun pair[B: Any val](a: A, b: B): (A, B) => (a, b)\n"
+    "  fun dflt[B: Any val = U16](a: A, b: B): (A, B) => (a, b)\n"
+    "  fun @bare[B: Any val](b: B): B => b\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: Box[U8] box = Box[U8]\n"
+    "    @fix(addressof b.pair[U16])\n"
+    "    @fix(addressof b.dflt)\n"
+    "    @fix_bare(addressof b.bare[U8])\n"
+    "    @fix_bare(addressof Box[U16].bare[U8])";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, AddressOfSignatureThatNeedsIftypeNarrowing)
+{
+  // Each `addressof` is where an `iftype` or a guard narrows a type parameter
+  // of its type. Some of the types are valid only with the narrowing.
+  const char* src =
+    "use @sink[None](...)\n"
+    "trait val T[X: T[X] val]\n"
+    "trait val Foo[Y: Any val]\n"
+    "primitive N is (T[N] & Foo[U8])\n"
+    "class NeedsFooU8[X: Foo[U8] val]\n"
+    "  new create() => None\n"
+    "  fun m() => None\n"
+    "class val Bare[X: Foo[U8] val]\n"
+    "  new val create() => None\n"
+    "  fun @m(x: X): X => x\n"
+    "class NeedsT[X: T[X] val]\n"
+    "  new create() => None\n"
+    "  fun m() => None\n"
+    "class NeedsFoo[X: Foo[Y] val, Y: Any val]\n"
+    "  new create() => None\n"
+    "  fun m() => None\n"
+    "class Plain[X: Any val]\n"
+    "  new create() => None\n"
+    "  fun m() => None\n"
+    "class FBounded[A: T[A] val]\n"
+    "  fun m() => None\n"
+    "  fun go() => iftype A <: N then @sink(addressof this.m) end\n"
+    "class Guard[A: Any val]\n"
+    "  fun go() => None\n"
+    "  fun go() iftype A <: Foo[U8] val => @sink(addressof NeedsFooU8[A].m)\n"
+    "trait Cell[X: Any #read]\n"
+    "class CellOf[X: Any #read] is Cell[X]\n"
+    "class NeedsCell[X: Cell[Y] ref, Y: Any #read]\n"
+    "  new create() => None\n"
+    "  fun m() => None\n"
+    "class Holds[X: Any ref]\n"
+    "  new create() => None\n"
+    "  fun m() => None\n"
+    "class ThisInNarrowing[A: Any ref]\n"
+    "  fun entity_param() =>\n"
+    "    iftype A <: Cell[this->Plain[U8] ref] ref then\n"
+    "      let n: NeedsCell[A, this->Plain[U8] ref] =\n"
+    "        NeedsCell[A, this->Plain[U8] ref]\n"
+    "      @sink(addressof n.m)\n"
+    "    end\n"
+    "  fun only_in_narrowing() =>\n"
+    "    iftype A <: Cell[this->Plain[U8] ref] ref then\n"
+    "      @sink(addressof Holds[A].m)\n"
+    "    end\n"
+    "  fun method_param[B: Any ref]() =>\n"
+    "    iftype B <: Cell[this->Plain[U8] ref] ref then\n"
+    "      let n: NeedsCell[B, this->Plain[U8] ref] =\n"
+    "        NeedsCell[B, this->Plain[U8] ref]\n"
+    "      @sink(addressof n.m)\n"
+    "    end\n"
+    "class BoxView[A: Any val]\n"
+    "  let d: Plain[A] = Plain[A]\n"
+    "  fun go() => iftype A <: U8 then @sink(addressof d.m) end\n"
+    "primitive P\n"
+    "  fun one[A: Any val]() =>\n"
+    "    iftype A <: Foo[U8] val then @sink(addressof NeedsFooU8[A].m) end\n"
+    "  fun bare[A: Any val]() =>\n"
+    "    iftype A <: Foo[U8] val then @sink(addressof Bare[A].m) end\n"
+    "  fun f_bounded[A: Any val]() =>\n"
+    "    iftype A <: T[A] val then @sink(addressof NeedsT[A].m) end\n"
+    "  fun other_used[B: Any val, A: Any val]() =>\n"
+    "    iftype A <: Foo[B] val then @sink(addressof NeedsFoo[A, B].m) end\n"
+    "  fun other_unused[B: Any val, A: Any val]() =>\n"
+    "    iftype A <: Foo[B] val then @sink(addressof Plain[A].m) end\n"
+    "  fun nested[A: Any val]() =>\n"
+    "    iftype A <: Foo[U8] val then\n"
+    "      iftype A <: T[A] val then @sink(addressof NeedsT[A].m) end\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    FBounded[N].go()\n"
+    "    Guard[N].go()\n"
+    "    BoxView[U8].go()\n"
+    "    ThisInNarrowing[CellOf[Plain[U8] box]].entity_param()\n"
+    "    ThisInNarrowing[CellOf[Plain[U8] box]].only_in_narrowing()\n"
+    "    ThisInNarrowing[CellOf[Plain[U8] box]]\n"
+    "      .method_param[CellOf[Plain[U8] box]]()\n"
+    "    P.one[N]()\n"
+    "    P.bare[N]()\n"
+    "    P.f_bounded[N]()\n"
+    "    P.other_used[U8, N]()\n"
+    "    P.other_unused[U8, N]()\n"
+    "    P.nested[N]()";
+
+  TEST_COMPILE(src);
+}
 
 TEST_F(BadPonyTest, AddressOfMethodReturningThisArrowOnThisInBoxMethod)
 {
@@ -11385,4 +11720,299 @@ TEST_F(BadPonyTest, TupleIntersectionWithIncompatibleTypeParameterIsInvalid)
   TEST_ERRORS_2(src,
     ISECT_KIND_ERROR("(String ref, USize val)", "a tuple type"),
     "Invalid type for field of assignment");
+}
+
+
+TEST_F(BadPonyTest, AddressOfThisViewNoteDoesNotNamePrivateType)
+{
+  const char* types[] = {"Pub", "PubItems", "PubAlias"};
+
+  for(const char* type : types)
+  {
+    std::string src = std::string("use \"lib\"\n"
+      "use @fix[None](f: @{(") + type + " box): None})\n"
+      "class K\n"
+      "  let p: " + type + "\n"
+      "  new create(p': " + type + ") => p = p'\n"
+      "  fun go() => @fix(addressof p.m)\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(type);
+    TearDown();
+    SetUp();
+    add_module("lib",
+      "type Pub is _Priv\n"
+      "type PubItems is Items[_Priv]\n"
+      "type _Alias is Visible\n"
+      "type PubAlias is Items[_Alias]\n"
+      "class Visible\n"
+      "class _Priv\n"
+      "  fun m() => None\n"
+      "class Items[X]\n"
+      "  fun m() => None\n"
+      "primitive Make\n"
+      "  fun apply(): Pub => _Priv\n"
+      "  fun items(): PubItems => Items[_Priv]\n"
+      "  fun alias(): PubAlias => Items[_Alias]\n");
+
+    const char* errs[] = {"argument not a assignable to parameter", NULL};
+    DO(test_expected_errors(src.c_str(), "ir", errs));
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->frame)
+      EXPECT_EQ((const char*)NULL, strstr(e->msg, "assign it to a local"));
+  }
+}
+
+
+TEST_F(BadPonyTest, AddressOfTypeIsNotCheckedAgain)
+{
+  // The compiler builds the type of each of these from types that are valid
+  // where they are written. Where the built type is, a type parameter can have
+  // another capability or constraint, and a type can have a form that a program
+  // can't write.
+  const char* cases[] =
+  {
+    // The constraint of B names A, which the iftype narrows.
+    "class Cell[X: Any #read]\n"
+    "  fun m() => None\n"
+    "class G[A: Any #read, B: Cell[A] ref]\n"
+    "  fun go(b: B) =>\n"
+    "    iftype A <: Any val then @sink(addressof b.m) end\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[U8, Cell[U8] ref].go(Cell[U8])\n",
+
+    "class C\n"
+    "  fun m() => None\n"
+    "class G[A: C #read]\n"
+    "  fun go[B: A](b: B) =>\n"
+    "    iftype A <: C val then @sink(addressof b.m) end\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[C val].go[C val](recover C end)\n",
+
+    // The iftype changes the capability of a type argument.
+    "class val Gen[X: Any #share]\n"
+    "  new val create() => None\n"
+    "  fun f(x: X): X => x\n"
+    "class G[A: Any #share]\n"
+    "  let _g: Gen[A] = Gen[A]\n"
+    "  fun go(g: Gen[A]) =>\n"
+    "    iftype A <: U8 then @sink(addressof g.f, addressof _g.f) end\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[U8].go(Gen[U8])\n",
+
+    // Gen's constraint names its own type parameter.
+    "trait Self[T]\n"
+    "class val V is Self[V]\n"
+    "  new val create() => None\n"
+    "class val Gen[X: Self[X] #share]\n"
+    "  new val create() => None\n"
+    "  fun f(x: X): X => x\n"
+    "class G[A: Self[A] #share]\n"
+    "  fun go(g: Gen[A]) => iftype A <: V then @sink(addressof g.f) end\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[V].go(Gen[V])\n",
+
+    // The alias's constraint needs the narrowing.
+    "trait val T\n"
+    "trait val Narrow\n"
+    "class val C is (T & Narrow)\n"
+    "  new val create() => None\n"
+    "class val Gen[X: Narrow]\n"
+    "  new val create() => None\n"
+    "type AliasGen[X: Narrow] is Gen[X]\n"
+    "class H\n"
+    "  fun m[X](x: X) => None\n"
+    "class G[A: T]\n"
+    "  fun go(h: H) =>\n"
+    "    iftype A <: Narrow then @sink(addressof h.m[AliasGen[A]]) end\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[C].go(H)\n",
+
+    // A type parameter viewed through a class, inside a type argument and as a
+    // whole result.
+    "class Items[X]\n"
+    "  fun copy(): Items[this->X!]^ => Items[this->X!]\n"
+    "class G[A: Any val]\n"
+    "  let a: Items[A] box = Items[A]\n"
+    "  fun go() => @sink(addressof a.copy)\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[U8].go()\n",
+
+    "class G[A: Any #read]\n"
+    "  let _a: A\n"
+    "  new create(a: A) => _a = consume a\n"
+    "  fun get(): this->A => _a\n"
+    "  fun go() =>\n"
+    "    let g: G[A] box = this\n"
+    "    @sink(addressof g.get)\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[String val](\"\").go()\n",
+
+    // An alias with a capability, for a tuple.
+    "type Id[X] is X\n"
+    "class Foo\n"
+    "class G[X: Any #any]\n"
+    "  new create() => None\n"
+    "  fun f(x: Id[X] val) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let g: G[(Foo ref, Foo ref)] = G[(Foo ref, Foo ref)]\n"
+    "    @sink(addressof g.f)\n",
+
+    // The members of an intersection need the narrowing.
+    "trait T1\n"
+    "trait T2\n"
+    "type Both[X: Any #read] is (X->T1 ref & X->T2 ref)\n"
+    "class H\n"
+    "  fun m[X: Any #read](x: (X->T1 ref & X->T2 ref)) => None\n"
+    "  fun n[X: Any #read](x: Both[X]) => None\n"
+    "class G[A: Any #any]\n"
+    "  fun go(h: H) =>\n"
+    "    iftype A <: Any #read then\n"
+    "      @sink(addressof h.m[A], addressof h.n[A])\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[String val].go(H)\n",
+
+    // An ephemeral parameter type, from the method's type argument.
+    "class D\n"
+    "class H\n"
+    "  fun put[X: Any #any](x: X) => None\n"
+    "  fun go(h: H) =>\n"
+    "    @sink(addressof h.put[D iso^], addressof this.put[this->D iso^])\n"
+    "actor Main\n"
+    "  new create(env: Env) => H.go(H)\n",
+  };
+
+  for(const char* c : cases)
+  {
+    std::string src = std::string("use @sink[None](...)\n") + c;
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(BadPonyTest, AddressOfPublicAliasOfPrivateTypeInsideIftype)
+{
+  add_module("lib",
+    "type Pub[X: Any #share] is _Priv[X]\n"
+    "class val _Priv[X: Any #share]\n"
+    "  new val create() => None\n"
+    "  fun f(x: X): X => x\n"
+    "primitive MakePub\n"
+    "  fun apply(): Pub[U8] => _Priv[U8]\n");
+
+  const char* src =
+    "use \"lib\"\n"
+    "use @sink[None](...)\n"
+    "class G[A: Any #share]\n"
+    "  let _z: Pub[A]\n"
+    "  new create(z: Pub[A]) => _z = z\n"
+    "  fun go(z: Pub[A]) =>\n"
+    "    iftype A <: U8 then @sink(addressof z.f, addressof _z.f) end\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[U8](MakePub()).go(MakePub())\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BadPonyTest, AddressOfFixedTypeWithNarrowedTypeArgument)
+{
+  // The result fits only as A is in the branch.
+  const char* src =
+    "use @fix[None](f: @{(H box): String val})\n"
+    "class H\n"
+    "  fun id[X: Any #read](): X => id[X]()\n"
+    "class G[A: Any #read]\n"
+    "  fun go(h: H box) =>\n"
+    "    iftype A <: String val then @fix(addressof h.id[A]) end\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[String val].go(H)\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BadPonyTest, AddressOfInPrimitiveSeesResultThroughVal)
+{
+  const char* src =
+    "use @fix[None](f: @{(H[D val] ref): D val})\n"
+    "class D\n"
+    "class H[X: Any #read]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = x'\n"
+    "  fun ref m(): X => x\n"
+    "primitive P\n"
+    "  fun go(h: H[this->D ref]) => @fix(addressof h.m)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BadPonyTest, AddressOfResultKeepsEphemeralTypeParameter)
+{
+  const char* src =
+    "use @fix[None](f: @{(H box): D iso^})\n"
+    "class D\n"
+    "  new iso create() => None\n"
+    "class H\n"
+    "  fun make[X: D iso](): X^ => make[X]()\n"
+    "class G[A: D iso]\n"
+    "  fun go(h: H box) => @fix(addressof h.make[A])\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[D iso].go(H)\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(BadPonyTest, LambdaTypeThatAProgramWritesIsChecked)
+{
+  // The compiler skips these checks only for the type of an `addressof`.
+  const struct
+  {
+    const char* type;
+    const char* error;
+  } cases[] =
+  {
+    {"{(Gen[Other])}", "type argument is outside its constraint"},
+    {"@{(Gen[Other])}", "type argument is outside its constraint"},
+    {"{(AliasGen[Other])}", "type argument is outside its constraint"},
+    {"{(D iso^)}", "illegal type for parameter"},
+    {"{(D->A)}",
+      "only 'this', refcaps, and type parameters can be viewpoints"},
+    {"{((D & T))}", "so it can't be a member of an intersection type"},
+    {"{(Id[(D, D)] val)}", "can't apply a capability to a tuple type alias"},
+    {"(D->A)", "only 'this', refcaps, and type parameters can be viewpoints"},
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "class D\n"
+      "class Other\n"
+      "class Gen[X: D]\n"
+      "type AliasGen[X: D] is Gen[X]\n"
+      "type Id[X] is X\n"
+      "trait T\n"
+      "class G[A]\n"
+      "  fun go(x: ") + c.type + ") => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(c.type);
+    TearDown();
+    SetUp();
+    const char* errs[] = {c.error, NULL};
+    DO(test_expected_errors(src.c_str(), "ir", errs));
+  }
 }

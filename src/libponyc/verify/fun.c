@@ -854,6 +854,11 @@ bool verify_fun(pass_opt_t* opt, ast_t* ast)
   {
     ast_t* p_type = ast_type(param);
     ast_t* consumed = consume_type(p_type, TK_NONE, false, NULL, opt);
+    // The type of an `addressof` can have an ephemeral parameter type, from a
+    // method's type argument.
+    if((consumed == NULL) && is_addressof_type(opt->check.frame->type, opt))
+      continue;
+
     if(consumed == NULL)
     {
       ast_error(opt->check.errors, p_type, "illegal type for parameter");

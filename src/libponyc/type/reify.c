@@ -1256,6 +1256,12 @@ bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast)
   if(def == NULL)
     return false;
 
+  // For a struct S, the methods of Array[S] have types such as
+  // ArrayValues[S, ...], which is valid only when the compiler writes it.
+  if(is_addressof_type(def, opt) || is_addressof_type(opt->check.frame->type,
+    opt))
+    return true;
+
   // Special case: don't check the constraint of a Pointer or an Array. These
   // builtin types have no constraint on their type parameter, and it is safe
   // to bind a struct as a type argument (which is not safe on any user defined
@@ -1336,6 +1342,9 @@ bool check_alias_ref_constraints(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(ast) == TK_TYPEALIASREF);
   ast_t* def = (ast_t*)ast_data(ast);
   pony_assert(def != NULL);
+
+  if(is_addressof_type(opt->check.frame->type, opt))
+    return true;
 
   ast_t* typeparams = ast_childidx(def, 1);
   ast_t* typeargs = ast_childidx(ast, 1);

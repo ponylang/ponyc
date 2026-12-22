@@ -15,6 +15,7 @@
 #include "../type/viewpoint.h"
 #include "../type/cap.h"
 #include "../type/reify.h"
+#include "../type/sanitise.h"
 #include "../type/lookup.h"
 #include "../type/typeparam.h"
 #include "../type/typealias.h"
@@ -1667,6 +1668,21 @@ static bool check_addressof_method_receiver(pass_opt_t* opt, ast_t* ast,
   return check_method_ref_receiver(opt, ast, expr);
 }
 
+// A copy of `type`, a type in the signature of an `addressof`, for the sugar
+// pass to lower.
+static ast_t* addressof_part_type(ast_t* type, pass_opt_t* opt)
+{
+  // A primitive's `this` is val or box. In the lowered type, `this` ranges over
+  // ref, val and box, and with ref the type can be illegal.
+  if(!type_contains_thistype(type) || viewpoint_this_can_be_ref(opt))
+    return sanitise_written_type(type, opt);
+
+  ast_t* viewed = viewpoint_this_as_receiver(type, opt);
+  ast_t* part = sanitise_written_type(viewed, opt);
+  ast_free_unattached(viewed);
+  return part;
+}
+
 bool expr_addressof(pass_opt_t* opt, ast_t* ast)
 {
   // Check if we're in an FFI call.
@@ -1786,9 +1802,8 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
         ast_name(method));
       pony_assert((ast_id(def->ast) == TK_FUN) || (ast_id(def->ast) == TK_BE));
 
-      ast_t* r_def = deferred_reify_method_def(def, def->ast, opt);
-      AST_GET_CHILDREN(r_def, cap, id, typeparams, params, result, guard,
-        can_error);
+      AST_GET_CHILDREN(def->ast, cap, id, typeparams, def_params, def_result,
+        guard, can_error);
 
       // The function pointer has the C calling convention, which can't carry
       // an error.
@@ -1798,7 +1813,6 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
           "can't take the address of a partial method");
         ast_error_continue(opt->check.errors, can_error,
           "the method is partial here");
-        ast_free_unattached(r_def);
         deferred_reify_free(def);
         return false;
       }
@@ -1806,16 +1820,19 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
       // Set the type to a bare lambda type equivalent to the function type.
       bool bare = ast_id(cap) == TK_AT;
 
-      // Check before viewpoint_this_as_receiver runs: in a class `fun box`,
-      // replacing `this->` with `box->` turns `this->A^` into `box->A^`,
-      // dropping the `iso^` instantiation.
       if(!bare && !check_addressof_method_receiver(opt, ast, expr, receiver,
         cap))
       {
-        ast_free_unattached(r_def);
         deferred_reify_free(def);
         return false;
       }
+
+      // The reference's type has the type arguments in place of the type
+      // parameters of the receiver's type and of the method.
+      ast_t* ref_type = ast_type(expr);
+      pony_assert(ast_id(ref_type) == TK_FUNTYPE);
+      ast_t* params = ast_childidx(ref_type, 2);
+      ast_t* result = ast_childidx(ref_type, 3);
 
       ast_t* lambdatype_params = ast_from(params, TK_NONE);
       if(ast_id(params) != TK_NONE)
@@ -1825,7 +1842,7 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
         while(param != NULL)
         {
           ast_t* param_type = ast_childidx(param, 1);
-          ast_append(lambdatype_params, param_type);
+          ast_append(lambdatype_params, addressof_part_type(param_type, opt));
           param = ast_sibling(param);
         }
       }
@@ -1833,15 +1850,8 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
       if(!bare)
       {
         ast_setid(lambdatype_params, TK_PARAMS);
-        ast_t* receiver_type = ast_type(receiver);
-
-        // In a box method, `this` and the fields read through it have types
-        // that view through `this`. A bare function's parameter can't refer to
-        // a receiver, so view them through the method's receiver capability.
-        if(type_contains_thistype(receiver_type))
-          receiver_type = viewpoint_this_as_receiver(receiver_type, opt);
-
-        ast_add(lambdatype_params, receiver_type);
+        ast_add(lambdatype_params,
+          addressof_part_type(ast_type(receiver), opt));
       }
 
       BUILD_NO_DECL(type, expr_type,
@@ -1850,18 +1860,24 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
           NONE // id
           NONE // type parameters
           TREE(lambdatype_params)
-          TREE(result)
+          TREE(addressof_part_type(result, opt))
           NONE // partial
           NODE(TK_VAL) // object cap
           NONE)); // object cap mod
 
-      ast_free_unattached(r_def);
       deferred_reify_free(def);
 
-      if(!ast_passes_subtree(&type, opt, PASS_EXPR))
-        return false;
+      // The passes find the enclosing type parameters, their narrowings and
+      // the enclosing `this->` from the type's place in the tree.
+      ast_settype(ast, type);
 
-      break;
+      if(!ast_passes_subtree(&type, opt, PASS_EXPR))
+      {
+        ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+        return false;
+      }
+
+      return true;
     }
 
     default:

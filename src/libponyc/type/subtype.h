@@ -215,6 +215,18 @@ ast_t* concrete_type(ast_t* type);
 
 bool is_bare(ast_t* type, pass_opt_t* opt);
 
+// On the interface that the sugar pass makes for the type of `addressof r.m`.
+#define ADDRESSOF_TYPE_ANNOTATION "ponyint_addressof_type"
+
+// Whether `def`, which can be NULL, is the interface for the type of
+// `addressof r.m`. Its signature comes from the types of r and m, which are
+// already checked. In the interface, a type parameter can have another
+// constraint, and a type can have a form that a program can't write. So the
+// checks that depend on either are skipped in it: type argument constraints,
+// viewpoints, intersection members, capabilities on aliases, and ephemeral
+// parameter types.
+bool is_addressof_type(ast_t* def, pass_opt_t* opt);
+
 /**
  * What a type is as a member of a union or intersection type: allowed, a
  * struct, or a bare type. A struct and a bare type are not allowed, because

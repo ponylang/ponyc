@@ -1657,7 +1657,7 @@ static void ffi_slot(ast_t* decl, ast_t* point, anon_key_t* key)
 }
 
 
-void program_record_anon(ast_t* def, ast_t* point, pass_opt_t* opt)
+void program_record_anon(ast_t* def, ast_t* point)
 {
   anon_key_t key;
   memset(&key, 0, sizeof(anon_key_t));
@@ -1681,31 +1681,7 @@ void program_record_anon(ast_t* def, ast_t* point, pass_opt_t* opt)
     node = ast_parent(node);
   }
 
-  if(node == NULL)
-  {
-    // A type the compiler built with no parent, such as the bare lambda type
-    // of `addressof` on a method, belongs to the method being checked. In a
-    // default argument of that method's parameter, it takes the default's
-    // slot, as a type inside the default's tree does (see
-    // param_default_slot).
-    typecheck_frame_t* frame = opt->check.frame;
-    pony_assert((frame->type != NULL) && (frame->method != NULL));
-    key.enclosing = frame->type;
-    key.slot = ANON_SLOT_METHOD;
-    key.name = program_member_name(frame->method);
-    key.method = frame->method;
-
-    if(frame->def_arg != NULL)
-    {
-      ast_t* param = ast_parent(frame->def_arg);
-
-      if(ast_parent(ast_parent(param)) == frame->method)
-      {
-        key.slot = ANON_SLOT_PARAM_DEFAULT;
-        key.index = ast_index(param);
-      }
-    }
-  }
+  pony_assert(node != NULL);
 
   program_t* p = program_of(def);
   size_t i = HASHMAP_UNKNOWN;
