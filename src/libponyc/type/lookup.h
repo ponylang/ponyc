@@ -32,6 +32,27 @@ deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
 astlist_t* lookup_reachable_methods(pass_opt_t* opt,
   deferred_reification_t* fun, ast_t* typeargs);
 
+// The most entries that lookup_method_caps gives: a method has one of six
+// capabilities, or is bare.
+#define FUN_CAP_MAX 7
+
+// The receiver capabilities of the methods named `name` that a call at `from`
+// can run on `type`, without duplicates. `typeargs` is the call's method type
+// arguments, or NULL when the call has none. Every member of a union counts,
+// but a union gives nothing when `name` can't be looked up on the whole union.
+// A member of an intersection counts when it has the method and the method
+// accepts `typeargs`, or when its method is bare. If that finds nothing on
+// `type`, or on a union inside it, every member there that has the method
+// counts. A union inside an intersection still counts only when the method that
+// lookup gives for the union accepts `typeargs`. A bare method gives TK_AT, and
+// a behaviour gives TK_TAG. A field or a constructor gives nothing. The
+// receiver's own capability isn't checked, so the result can include a method
+// that the receiver can't call. `caps` has room for FUN_CAP_MAX entries.
+// Returns the number of entries, which isn't 0 when lookup finds a function or
+// a behaviour. Reports no errors.
+int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
+  const char* name, ast_t* typeargs, token_id* caps);
+
 // Whether `type`, a nominal type or an arrow with a nominal type on the right,
 // has a member named `name`. Returns false for any other kind of type. When
 // `lookup` returns NULL for a type that has the member, it has already

@@ -78,13 +78,18 @@ bool is_binding_type_maybe_unique_only(ast_t* type, pass_opt_t* opt);
 ast_t* recover_type(ast_t* type, token_id cap, ast_t* pos, pass_opt_t* opt);
 
 /**
- * The type of a receiver after a `.>` call. `keep_unique` is true when the call
- * left no alias outside the receiver's isolation boundary: it was
- * auto-recovered and each argument is safe to write into every member of the
- * receiver type. `pos` is the call, and the recorded change keeps its position.
+ * The type of a receiver after a `.>` call, as a new unattached type that the
+ * caller owns: a copy of `type` when the chain keeps it, or `type` with one
+ * capability for all of its members and each arrow replaced by its target. Call
+ * chain_type once for each member of a union, unless the union is nested in an
+ * intersection. `fun_caps` holds the `fun_count` capabilities from
+ * lookup_method_caps, none of them TK_AT. `keep_unique` is true when a call to
+ * a ref or box method leaves no alias outside the receiver's isolation
+ * boundary: each argument is safe to write into every member of the receiver
+ * type. `pos` is the `.>` call, and the recorded change keeps its position.
  */
-ast_t* chain_type(ast_t* type, token_id fun_cap, bool keep_unique,
-  ast_t* pos, pass_opt_t* opt);
+ast_t* chain_type(ast_t* type, const token_id* fun_caps, int fun_count,
+  bool keep_unique, ast_t* pos, pass_opt_t* opt);
 
 bool sendable(ast_t* type, pass_opt_t* opt);
 

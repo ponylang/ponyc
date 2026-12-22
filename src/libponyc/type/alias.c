@@ -1138,132 +1138,111 @@ ast_t* recover_type(ast_t* type, token_id cap, ast_t* pos, pass_opt_t* opt)
   return recover_type_inner(type, cap, pos, opt, NULL);
 }
 
-// Whether a chain through a `fun_cap` method keeps the receiver's type, from
-// the capabilities the receiver can have. Only an iso^ or trn^ receiver can
-// lose its type, and a box method keeps a trn^. A tag method, and a call that
-// left no alias of the receiver, always keep the type, so the caller handles
-// them.
-static bool chain_keeps_type(const token_id* caps, const token_id* ephs,
-  int count, token_id fun_cap)
+// What a chain does to a receiver: `cap` and `eph` are the least capability
+// that covers everything the receiver can be afterwards. `weakened` is false
+// when the chain keeps the receiver's type.
+typedef struct chain_result_t
 {
-  pony_assert(fun_cap != TK_TAG);
+  token_id cap;
+  token_id eph;
+  bool weakened;
+} chain_result_t;
 
-  for(int i = 0; i < count; i++)
+// Add one capability that the receiver can have before the chain, and the
+// capabilities that the methods can leave it with.
+static void chain_result_add(chain_result_t* result, token_id cap,
+  token_id eph, const token_id* fun_caps, int fun_count, bool keep_unique)
+{
+  cap_aliasing(&cap, &eph);
+  cap_lub(&result->cap, &result->eph, cap, eph);
+
+  // A chain gives back its receiver. A receiver that isn't ephemeral wasn't
+  // consumed, so the chain gives the type that the receiver already had.
+  if((eph != TK_EPHEMERAL) || ((cap != TK_ISO) && (cap != TK_TRN)))
+    return;
+
+  for(int i = 0; i < fun_count; i++)
   {
-    token_id c = caps[i];
-    token_id e = ephs[i];
-    cap_aliasing(&c, &e);
+    token_id after = fun_caps[i];
 
-    if((e == TK_EPHEMERAL) &&
-      ((c == TK_ISO) || ((c == TK_TRN) && (fun_cap != TK_BOX))))
-      return false;
+    switch(after)
+    {
+      case TK_ISO:
+        // The body can send `this` to another actor as an iso, so only a tag is
+        // safe. A trn^ can't call an iso method.
+        if(cap == TK_TRN)
+          continue;
+
+        after = TK_TAG;
+        break;
+
+      case TK_TRN:
+        // The body can store `this` as a val, so the receiver can't be written
+        // to again.
+        after = TK_BOX;
+        break;
+
+      case TK_REF:
+        if(keep_unique)
+          continue;
+        break;
+
+      case TK_BOX:
+        // A trn^ stays writable next to a box.
+        if(keep_unique || (cap == TK_TRN))
+          continue;
+        break;
+
+      case TK_VAL:
+        break;
+
+      case TK_TAG:
+        continue;
+
+      default:
+        pony_assert(0);
+    }
+
+    result->weakened = true;
+    cap_lub(&result->cap, &result->eph, after, TK_NONE);
   }
-
-  return true;
 }
 
-// `type`, a nominal type or type parameter, with the capability it has after a
-// chain through a `fun_cap` method that doesn't keep its type.
-static ast_t* chain_convert(ast_t* type, token_id fun_cap, ast_t* pos)
+// Add every capability that a receiver of type `type` can have. Every member of
+// an intersection is a type of the same object, so what the chain does to one
+// member's capability holds for all of them. That includes a member without the
+// method. A valid intersection has one capability for all of its members, so
+// adding that member doesn't change the result.
+static void chain_result_add_type(chain_result_t* result, ast_t* type,
+  const token_id* fun_caps, int fun_count, bool keep_unique, pass_opt_t* opt)
 {
-  token_id cap = fun_cap;
-
-  // The body of an iso method can send `this` to another actor as an iso, so
-  // only a tag is safe. The body of a trn method can store `this` as a val, so
-  // the receiver can't be written to again.
-  if(fun_cap == TK_ISO)
-    cap = TK_TAG;
-  else if(fun_cap == TK_TRN)
-    cap = TK_BOX;
-
-  ast_t* c_type = ast_dup(type);
-  type_convert(c_type, CAPENTRY_CHAIN, cap, fun_cap, TK_FALSE,
-    type_eph(c_type), pos);
-  type_set_eph(c_type, TK_NONE);
-  return c_type;
-}
-
-// Chain on an arrow, by the capabilities the arrow can have. An arrow that can
-// lose its type becomes its target, converted by chain_convert. So does an
-// arrow with whole-type steps whose capabilities can't be listed. Any other
-// arrow with steps keeps its type, and one without steps chains its right side.
-static ast_t* chain_arrow(ast_t* type, token_id fun_cap, bool keep_unique,
-  ast_t* pos, pass_opt_t* opt)
-{
-  if(keep_unique || (fun_cap == TK_TAG))
-    return ast_dup(type);
-
   token_id caps[CAP_SPLIT_MAX];
   token_id ephs[CAP_SPLIT_MAX];
   int count = 0;
-  bool no_steps = arrow_mods_empty(type);
-  bool listed = viewpoint_possible_caps(type, caps, ephs, &count, opt) &&
-    (count > 0);
-  bool keep = listed ? chain_keeps_type(caps, ephs, count, fun_cap) : no_steps;
 
-  if(!keep)
-  {
-    // A viewpoint over a union, an intersection, a tuple or a type alias is
-    // distributed over it before it is the type of a value.
-    ast_t* target = viewpoint_arrow_target(type);
-    pony_assert(target != NULL);
-    return chain_convert(target, fun_cap, pos);
-  }
-
-  if(!no_steps)
-    return ast_dup(type);
-
-  AST_GET_CHILDREN(type, left, right);
-  ast_t* c_right = chain_type(right, fun_cap, keep_unique, pos, opt);
-  return ast_from_arrow(type, left, c_right);
-}
-
-ast_t* chain_type(ast_t* type, token_id fun_cap, bool keep_unique,
-  ast_t* pos, pass_opt_t* opt)
-{
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
-    case TK_TUPLETYPE:
-    {
-      ast_t* c_type = ast_from(type, ast_id(type));
-      ast_t* child = ast_child(type);
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        chain_result_add_type(result, child, fun_caps, fun_count, keep_unique,
+          opt);
 
-      while(child != NULL)
-      {
-        ast_append(c_type, chain_type(child, fun_cap, keep_unique, pos, opt));
-        child = ast_sibling(child);
-      }
-
-      return c_type;
-    }
+      return;
 
     case TK_TYPEALIASREF:
     {
       ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded == NULL)
-        return NULL;
-
-      ast_t* result = chain_type(unfolded, fun_cap, keep_unique, pos, opt);
-
-      if(result != unfolded)
-        ast_free_unattached(unfolded);
-
-      return result;
+      pony_assert(unfolded != NULL);
+      chain_result_add_type(result, unfolded, fun_caps, fun_count, keep_unique,
+        opt);
+      ast_free_unattached(unfolded);
+      return;
     }
 
     case TK_NOMINAL:
     case TK_TYPEPARAMREF:
-    {
-      if(keep_unique || (fun_cap == TK_TAG))
-        return ast_dup(type);
-
-      token_id caps[CAP_SPLIT_MAX];
-      token_id ephs[CAP_SPLIT_MAX];
-      int count = 0;
-
       if(!cap_series_ends_in_view(type) ||
         !cap_series_possible_caps(type, caps, ephs, &count, false) ||
         (count == 0))
@@ -1273,30 +1252,108 @@ ast_t* chain_type(ast_t* type, token_id fun_cap, bool keep_unique,
         for(int i = 0; i < count; i++)
           ephs[i] = type_eph(type);
       }
+      break;
 
-      pony_assert(count > 0);
+    case TK_ARROW:
+      if(!viewpoint_possible_caps(type, caps, ephs, &count, opt) ||
+        (count == 0))
+      {
+        // The arrow's capabilities can't be listed, so assume that it can be
+        // an iso^. A tag method accepts any receiver, so with one of those,
+        // assume that it can be a tag too.
+        caps[0] = TK_ISO;
+        ephs[0] = TK_EPHEMERAL;
+        count = 1;
 
-      // A chain gives back its receiver. A receiver that isn't ephemeral
-      // wasn't consumed, so the expression already had its type.
-      if(chain_keeps_type(caps, ephs, count, fun_cap))
-        return ast_dup(type);
+        for(int i = 0; i < fun_count; i++)
+        {
+          if(fun_caps[i] == TK_TAG)
+          {
+            caps[1] = TK_TAG;
+            ephs[1] = TK_NONE;
+            count = 2;
+          }
+        }
+      }
+      break;
 
-      return chain_convert(type, fun_cap, pos);
+    case TK_TUPLETYPE:
+      // TODO(#7705): remove this case when a tuple in an intersection is an
+      // error. A tuple has no methods, so the other members decide.
+      return;
+
+    default:
+      pony_assert(0);
+      return;
+  }
+
+  pony_assert(count > 0);
+
+  for(int i = 0; i < count; i++)
+    chain_result_add(result, caps[i], ephs[i], fun_caps, fun_count,
+      keep_unique);
+}
+
+// `type` with the capability `cap` for every member.
+static ast_t* chain_convert(ast_t* type, token_id cap, ast_t* pos)
+{
+  switch(ast_id(type))
+  {
+    // TODO(#7705): remove the tuple case when a tuple in an intersection is an
+    // error.
+    case TK_TUPLETYPE:
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      ast_t* c_type = ast_from(type, ast_id(type));
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        ast_append(c_type, chain_convert(child, cap, pos));
+
+      return c_type;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      pony_assert(unfolded != NULL);
+      ast_t* c_type = chain_convert(unfolded, cap, pos);
+      ast_free_unattached(unfolded);
+      return c_type;
     }
 
     case TK_ARROW:
-      return chain_arrow(type, fun_cap, keep_unique, pos, opt);
+    {
+      // A viewpoint over a union, an intersection, a tuple or a type alias is
+      // distributed over it before it is the type of a value.
+      ast_t* target = viewpoint_arrow_target(type);
+      pony_assert(target != NULL);
+      return chain_convert(target, cap, pos);
+    }
 
-    case TK_FUNTYPE:
-    case TK_INFERTYPE:
-    case TK_ERRORTYPE:
-      return type;
-
-    default: {}
+    default:
+    {
+      ast_t* c_type = ast_dup(type);
+      type_convert(c_type, CAPENTRY_CHAIN, cap, TK_NONE, TK_NONE,
+        type_eph(c_type), pos);
+      type_set_eph(c_type, TK_NONE);
+      return c_type;
+    }
   }
+}
 
-  pony_assert(0);
-  return NULL;
+ast_t* chain_type(ast_t* type, const token_id* fun_caps, int fun_count,
+  bool keep_unique, ast_t* pos, pass_opt_t* opt)
+{
+  // Every capability covers an iso^.
+  chain_result_t result = {TK_ISO, TK_EPHEMERAL, false};
+  chain_result_add_type(&result, type, fun_caps, fun_count, keep_unique, opt);
+
+  if(!result.weakened)
+    return ast_dup(type);
+
+  return chain_convert(type, result.cap, pos);
 }
 
 bool sendable(ast_t* type, pass_opt_t* opt)

@@ -55,6 +55,12 @@ static const char* const class_a =
   "  fun box get(): U64 => n\n"
   "  fun val val_get(): U64 => n\n";
 
+static ast_t* chain_one(ast_t* type, token_id fun_cap, bool keep_unique,
+  ast_t* pos, pass_opt_t* opt)
+{
+  return chain_type(type, &fun_cap, 1, keep_unique, pos, opt);
+}
+
 
 // Generic code with a capability change type-checks, whatever capability the
 // change gives relative to the constraint.
@@ -4172,45 +4178,65 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
     ast_free_unattached(arr_imm);
   }
 
-  // chain_type on trailing-view types: iso^ + fun val/trn/iso/tag and
+  // chain_type on an arrow whose capabilities can't be listed. It assumes
+  // that the arrow can be an iso^, and with a tag method also a tag.
+  {
+    ast_t* arrow = make_test_arrow(type_of("u"), type_of("hi"));
+    token_id caps[CAP_SPLIT_MAX];
+    token_id ephs[CAP_SPLIT_MAX];
+    int count = 0;
+    ASSERT_FALSE(viewpoint_possible_caps(arrow, caps, ephs, &count, &opt));
+
+    ast_t* c_ref = chain_one(arrow, TK_REF, false, arrow, &opt);
+    ASSERT_EQ(TK_REF, type_cap(c_ref));
+    ast_free_unattached(c_ref);
+
+    token_id both[] = {TK_REF, TK_TAG};
+    ast_t* c_both = chain_type(arrow, both, 2, false, arrow, &opt);
+    ASSERT_EQ(TK_TAG, type_cap(c_both));
+    ast_free_unattached(c_both);
+    ast_free_unattached(arrow);
+  }
+
+  // chain_type on trailing-view types: iso^ + fun val/ref/trn/iso/tag and
   // trn^ + fun box/val/trn.
   {
-    ast_t* c_val = chain_type(t_iso, TK_VAL, false, t_iso, &opt);
+    ast_t* c_val = chain_one(t_iso, TK_VAL, false, t_iso, &opt);
     ASSERT_EQ(TK_VAL, type_cap(c_val));
     ASSERT_FALSE(cap_series_ends_in_view(c_val));
     ast_free_unattached(c_val);
 
-    ast_t* c_val_rec = chain_type(t_iso, TK_VAL, true, t_iso, &opt);
-    ASSERT_TRUE(cap_series_ends_in_view(c_val_rec));
-    ast_free_unattached(c_val_rec);
+    ast_t* c_ref_rec = chain_one(t_iso, TK_REF, true, t_iso, &opt);
+    ASSERT_TRUE(cap_series_ends_in_view(c_ref_rec));
+    ast_free_unattached(c_ref_rec);
 
-    ast_t* c_tag = chain_type(t_iso, TK_TAG, false, t_iso, &opt);
+    ast_t* c_tag = chain_one(t_iso, TK_TAG, false, t_iso, &opt);
     ASSERT_TRUE(cap_series_ends_in_view(c_tag));
     ast_free_unattached(c_tag);
 
-    ast_t* c_iso = chain_type(t_iso, TK_ISO, false, t_iso, &opt);
+    ast_t* c_iso = chain_one(t_iso, TK_ISO, false, t_iso, &opt);
     ASSERT_EQ(TK_TAG, type_cap(c_iso));
     ASSERT_EQ(TK_NONE, type_eph(c_iso));
     ASSERT_FALSE(cap_series_ends_in_view(c_iso));
     ast_free_unattached(c_iso);
 
     // Concrete iso^->Holder ref chained with fun trn converts to box.
-    ast_t* c_iso_trn = chain_type(n_iso_eph, TK_TRN, false, n_iso_eph, &opt);
+    ast_t* c_iso_trn = chain_one(n_iso_eph, TK_TRN, false, n_iso_eph, &opt);
     ASSERT_EQ(TK_BOX, type_cap(c_iso_trn));
     ASSERT_EQ(TK_NONE, type_eph(c_iso_trn));
     ASSERT_FALSE(cap_series_ends_in_view(c_iso_trn));
     ast_free_unattached(c_iso_trn);
 
-    ast_t* c_trn_box = chain_type(t_trn, TK_BOX, false, t_trn, &opt);
+    ast_t* c_trn_box = chain_one(t_trn, TK_BOX, false, t_trn, &opt);
     ASSERT_TRUE(cap_series_ends_in_view(c_trn_box));
     ast_free_unattached(c_trn_box);
 
-    ast_t* c_trn_val = chain_type(t_trn, TK_VAL, false, t_trn, &opt);
+    ast_t* c_trn_val = chain_one(t_trn, TK_VAL, false, t_trn, &opt);
     ASSERT_EQ(TK_VAL, type_cap(c_trn_val));
     ASSERT_FALSE(cap_series_ends_in_view(c_trn_val));
     ast_free_unattached(c_trn_val);
 
-    ast_t* c_trn_trn = chain_type(t_trn, TK_TRN, false, t_trn, &opt);
+    ast_t* c_trn_trn = chain_one(t_trn, TK_TRN, false, t_trn, &opt);
     ASSERT_EQ(TK_BOX, type_cap(c_trn_trn));
     ASSERT_EQ(TK_NONE, type_eph(c_trn_trn));
     ASSERT_FALSE(cap_series_ends_in_view(c_trn_trn));

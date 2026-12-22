@@ -444,10 +444,10 @@ void type_set_eph(ast_t* type, token_id eph);
  * change. `result` is the capability that the change gives. `op1` and `op2`
  * are the operands of the rule that made the change, or TK_NONE: for
  * CAPENTRY_RECOVER, the written capability and TK_TUPLETYPE for a tuple
- * element; for CAPENTRY_CHAIN, the method's receiver capability and whether
- * the call was auto-recovered; for the other kinds, the capability the rule
- * names. `in_eph` is the type's ephemerality before the change. `pos` is
- * the expression that makes the change. Nothing is recorded when the change
+ * element; for CAPENTRY_CHAIN, TK_NONE for both, because the result can come
+ * from several methods; for the other kinds, the capability the rule names.
+ * `in_eph` is the type's ephemerality before the change. `pos` is the
+ * expression that makes the change. Nothing is recorded when the change
  * gives a concrete type without a trailing view the capability it already has,
  * or when `result` is a capability set equal to the type's capability.
  */
