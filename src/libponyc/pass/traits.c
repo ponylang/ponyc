@@ -754,7 +754,7 @@ static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
         // "Y narrowed" rather than an intersection with Y. When one Y stands
         // for several parameters, their narrowings can't all become Y's, and
         // the intersections stay. deferred_reify replaces them unless
-        // Y's type argument is a trait or an interface.
+        // Y's type argument is a trait, an interface or an intersection.
         if(distinct_param_args(type_args))
           reify_narrowed_params(copy, type_params, type_args, true, opt);
 

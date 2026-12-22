@@ -1,0 +1,11 @@
+local 6
+alias of an alias 6
+tuple 6
+union 6
+match K, not K
+viewpoint 6
+generic viewpoint 6
+field 6
+generic 6
+inherited 6
+inherited, not a K 0
