@@ -98,6 +98,10 @@ struct reach_method_t
   compile_opaque_t* c_method;
   uint32_t c_callback_index;
   bool needs_c_callback;
+
+  // An `addressof` can take the method's address from the vtable and give it to
+  // C. After painting, this is true for every method with the same mangled name.
+  bool address_taken;
 };
 
 struct reach_method_name_t

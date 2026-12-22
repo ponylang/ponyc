@@ -453,6 +453,7 @@ static void make_prototype(compile_t* c, reach_type_t* t,
   if(n->cap == TK_AT)
   {
     codegen_use_c_abi(c, c_m->func);
+    gencall_extend_c_result(c, c_m->func, m->result->ast);
     LLVMSetLinkage(c_m->func, LLVMExternalLinkage);
     LLVMSetUnnamedAddr(c_m->func, false);
 

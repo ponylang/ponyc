@@ -1146,6 +1146,11 @@ LLVMValueRef gen_funptr(compile_t* c, ast_t* address)
   m = reach_funptr_method(c->reach, t, m, c->frame->reify, address, c->opt);
   LLVMValueRef funptr;
 
+  // make_vtable does this for the methods of a trait's subtypes.
+  if(!t->is_trait && (t->bare_method != m))
+    gencall_extend_c_result(c, ((compile_method_t*)m->c_method)->func,
+      m->result->ast);
+
   if(c->x86_32 && t->is_trait && (t->bare_method != m) &&
     (m->c_callback_index != UINT32_MAX))
   {
@@ -1444,6 +1449,59 @@ static call_eval_t gen_call_provided_args(compile_t* c, ast_t* ast,
   }
 
   return CALL_EVAL_OK;
+}
+
+// Returns the LLVM attribute for the way that C extends a value of the Pony
+// type `type` in its register, or NULL if it doesn't. ir_type is the LLVM type
+// of the value.
+static LLVMAttributeRef c_extension(compile_t* c, ast_t* type,
+  LLVMTypeRef ir_type)
+{
+  const char* name = NULL;
+
+  if(((ir_type == c->i1) && is_bool(type)) ||
+    ((ir_type == c->i8) && is_literal(type, "U8")) ||
+    ((ir_type == c->i16) && is_literal(type, "U16")))
+  {
+    name = "zeroext";
+  } else if(((ir_type == c->i8) && is_literal(type, "I8")) ||
+    ((ir_type == c->i16) && is_literal(type, "I16"))) {
+    name = "signext";
+  } else if((ir_type == c->i32) && (c->intptr == c->i64) &&
+    (is_literal(type, "I32") || is_literal(type, "U32")) &&
+    target_is_riscv(c->opt->triple)) {
+    // The RISC-V psABI extends according to signedness up to 32 bits,
+    // then sign-extends from 32 bits to XLEN.
+    name = "signext";
+  }
+
+  if(name == NULL)
+    return NULL;
+
+  unsigned kind = LLVMGetEnumAttributeKindForName(name, strlen(name));
+  return LLVMCreateEnumAttribute(c->context, kind, 0);
+}
+
+// Extends argument `index` of a call to code that a C compiler can have
+// compiled. C promotes an argument after `...` to int. For the other arguments,
+// some C ABIs don't require the extension, but all of them allow it.
+static void extend_c_arg(compile_t* c, LLVMValueRef call, unsigned index,
+  ast_t* type)
+{
+  LLVMAttributeRef attr = c_extension(c, type,
+    LLVMTypeOf(LLVMGetOperand(call, index)));
+
+  if(attr != NULL)
+    LLVMAddCallSiteAttribute(call, index + 1, attr);
+}
+
+void gencall_extend_c_result(compile_t* c, LLVMValueRef func, ast_t* type)
+{
+  LLVMAttributeRef attr = c_extension(c, type,
+    LLVMGetReturnType(LLVMGlobalGetValueType(func)));
+
+  if(attr != NULL)
+    LLVMAddAttributeAtIndex(func, LLVMAttributeReturnIndex, attr);
 }
 
 // See gen_call_narrow for `narrow`.
@@ -1813,6 +1871,12 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
           gencall_runtime(c, "ponyint_gc_native_alias", NULL, 0, "");
         r = codegen_call(c, func_type, func, args + arg_offset, i, !bare);
 
+        if(bare)
+        {
+          for(size_t p = 0; p < m->param_count; p++)
+            extend_c_arg(c, r, (unsigned)p, m->params[p].type->ast);
+        }
+
         if(is_new_call)
         {
           LLVMValueRef md = LLVMMDNodeInContext(c->context, NULL, 0);
@@ -2041,28 +2105,10 @@ static LLVMTypeRef ffi_return_type(compile_t* c, reach_type_t* t,
 static void add_riscv_ffi_extension(compile_t* c, LLVMValueRef func,
   LLVMAttributeIndex index, ast_t* type, LLVMTypeRef ir_type)
 {
-  const char* name = NULL;
+  LLVMAttributeRef attr = c_extension(c, type, ir_type);
 
-  // The RISC-V psABI extends according to signedness up to 32 bits,
-  // then sign-extends from 32 bits to XLEN.
-  if(((ir_type == c->i1) && is_bool(type)) ||
-    ((ir_type == c->i8) && is_literal(type, "U8")) ||
-    ((ir_type == c->i16) && is_literal(type, "U16")))
-  {
-    name = "zeroext";
-  } else if(((ir_type == c->i8) && is_literal(type, "I8")) ||
-    ((ir_type == c->i16) && is_literal(type, "I16")) ||
-    ((ir_type == c->i32) && (c->intptr == c->i64) &&
-      (is_literal(type, "I32") || is_literal(type, "U32")))) {
-    name = "signext";
-  }
-
-  if(name != NULL)
-  {
-    unsigned kind = LLVMGetEnumAttributeKindForName(name, strlen(name));
-    LLVMAddAttributeAtIndex(func, index,
-      LLVMCreateEnumAttribute(c->context, kind, 0));
-  }
+  if(attr != NULL)
+    LLVMAddAttributeAtIndex(func, index, attr);
 }
 
 static LLVMAttributeRef ffi_extension_at(LLVMValueRef func,
@@ -2658,6 +2704,26 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
   LLVMValueRef result;
   codegen_debugloc(c, ast);
   result = build_ffi_call(c, f_type, func, f_args, count, riscv_c_abi);
+
+  if(!intrinsic)
+  {
+    arg = ast_child(args);
+    d_param = ast_child(ast_childidx(decl, 2));
+
+    for(int i = 0; i < count; i++)
+    {
+      // An argument after `...` has only its own type.
+      bool declared = (d_param != NULL) && (ast_id(d_param) != TK_ELLIPSIS);
+      ast_t* type = deferred_reify(reify,
+        declared ? ast_childidx(d_param, 1) : ast_type(arg), c->opt);
+      extend_c_arg(c, result, i, type);
+      ast_free_unattached(type);
+      arg = ast_sibling(arg);
+
+      if(declared)
+        d_param = ast_sibling(d_param);
+    }
+  }
 
   codegen_debugloc(c, NULL);
   ponyint_pool_free_size(buf_size, f_args);

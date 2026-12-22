@@ -10,6 +10,10 @@ LLVMValueRef gen_main(compile_t* c, reach_type_t* t_main, reach_type_t* t_env);
 
 bool genexe(compile_t* c, ast_t* program);
 
+/** Generate the function that C calls for each method of a \c_api\ type.
+ */
+void gen_export_wrappers(compile_t* c, ast_t* program);
+
 /** The target ponyc's own runtime is built for, as the build recorded it, or
  * NULL when the build records none.
  */

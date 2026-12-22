@@ -315,20 +315,23 @@ static LLVMValueRef make_vtable(compile_t* c, reach_type_t* t)
       uint32_t index = m->vtable_index;
       pony_assert(index != (uint32_t)-1);
       pony_assert(vtable[index] == NULL);
-      compile_method_t* c_m = (compile_method_t*)m->c_method;
+      LLVMValueRef func = ((compile_method_t*)m->c_method)->func;
 
       if((c_t->primitive != NULL) && !m->internal && (m->cap != TK_AT))
-        vtable[index] = make_unbox_function(c, t, m);
-      else
-        vtable[index] = make_desc_ptr(c,
-          codegen_resolve_function(c, c_m->func));
+      {
+        func = make_unbox_function(c, t, m);
+        vtable[index] = func;
+      } else {
+        vtable[index] = make_desc_ptr(c, codegen_resolve_function(c, func));
+      }
+
+      if(m->address_taken)
+        gencall_extend_c_result(c, func, m->result->ast);
 
       if(m->c_callback_index != UINT32_MAX)
       {
         pony_assert(vtable[m->c_callback_index] == NULL);
-        LLVMValueRef entry = ((c_t->primitive != NULL) && !m->internal) ?
-          vtable[index] : c_m->func;
-        vtable[m->c_callback_index] = codegen_c_callback(c, entry);
+        vtable[m->c_callback_index] = codegen_c_callback(c, func);
       }
     }
   }
