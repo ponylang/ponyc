@@ -1,0 +1,4 @@
+main.pony:9:12: C can't take T's method 'm', because S provides it under two sets of type arguments, T[U8 val, U16 val] and T[U16 val, U16 val]
+    main.pony:7:13: T[U8 val, U16 val] comes from here
+    main.pony:7:26: T[U16 val, U16 val] comes from here
+    main.pony:5:3: the method is here; giving C its own 'm' resolves this

@@ -1,5 +1,6 @@
-// S is provided T as T[U8] through S1 and as T[String] through S2, and takes
-// T's f() under both. C provides S. Expects one error, for S, and none for C.
+// S is provided T as T[U8] through S1 and as T[String] through S2, and gets
+// T's f() under both. C provides S and doesn't define f. Expects one error,
+// for C, and none for S.
 trait T[X: Any val]
   fun f(): String => iftype X <: U8 then "u8" else "other" end
 

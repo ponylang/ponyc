@@ -202,8 +202,8 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
   fun box _method_written_in_trait(): Bool =>
     """
     Whether this node is a method a type inherited from a trait or interface,
-    written there and not in the type that holds it: its body, or, for an
-    abstract method that a trait or interface takes, its signature.
+    written there and not in the type that holds it: its body, or, for a method
+    that a trait or interface takes without a body, its signature.
     """
     match id()
     | TokenIds.tk_fun() | TokenIds.tk_be() | TokenIds.tk_new() =>
@@ -232,8 +232,8 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
   fun box is_inherited_code(): Bool =>
     """
     Returns true if this node is a method a type gets from a trait or interface
-    it provides, and that is written there: its body, or, for an abstract
-    method that a trait or interface takes, its signature. It is checked in
+    it provides, and that is written there: its body, or, for a method that a
+    trait or interface takes without a body, its signature. It is checked in
     the trait or interface where it is written. The method gets the checked
     body or signature only when compiling goes past the expr pass, to
     `PassCompleteness` or later, and the passes before it reported no errors.
