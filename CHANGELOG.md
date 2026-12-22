@@ -460,6 +460,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix wrong advice to use `fun ref` when a field can't be written ([PR #8304](https://github.com/ponylang/ponyc/pull/8304))
 - Fix compiler crash on recover blocks with don't-care expressions ([PR #6969](https://github.com/ponylang/ponyc/pull/6969))
 - Fix consumed-field check falsely rejecting same-named types from other packages ([PR #6972](https://github.com/ponylang/ponyc/pull/6972))
+- Fix miscompilation when destructuring a union of tuples or matching a tuple ([PR #6971](https://github.com/ponylang/ponyc/pull/6971))
 
 ### Added
 
