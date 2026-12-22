@@ -3435,11 +3435,17 @@ namespace
     return true;
   }
 
-  // Write a 20-byte ELF header for machine to path, enough for ponyc's ELF
-  // machine check.
-  bool put_elf_header(const std::string& path, uint16_t machine)
+  // Write a 20-byte ELF header for machine to path, enough for ponyc's
+  // architecture check. Without elf_class, the class is the usual one for the
+  // machine: 32-bit for EM_386 and EM_ARM, and 64-bit for the others.
+  bool put_elf_header(const std::string& path, uint16_t machine,
+    unsigned char elf_class = ELFCLASSNONE)
   {
-    unsigned char header[20] = {0x7f, 'E', 'L', 'F', 2, 1};
+    if(elf_class == ELFCLASSNONE)
+      elf_class = ((machine == EM_386) || (machine == EM_ARM)) ? ELFCLASS32 :
+        ELFCLASS64;
+
+    unsigned char header[20] = {0x7f, 'E', 'L', 'F', elf_class, 1};
     header[18] = (unsigned char)(machine & 0xff);
     header[19] = (unsigned char)(machine >> 8);
     FILE* f = fopen(path.c_str(), "wb");
@@ -4587,6 +4593,16 @@ TEST_F(CodegenTest, CrossSysrootUsesNixEnvironmentOnlyForItsTarget)
   EXPECT_NE(find_cross_toolchain_sysroot(&opt, errors), nullptr);
   EXPECT_EQ(errors_get_count(errors), 0u);
 
+  // The same machine in a 32-bit ELF file is another architecture.
+  uint16_t machine = (arch == "aarch64") ? EM_AARCH64 : EM_X86_64;
+  ASSERT_TRUE(put_elf_header(libdir + "/crt1.o", machine, ELFCLASS32));
+  EXPECT_EQ(find_cross_toolchain_sysroot(&opt, errors), nullptr);
+  EXPECT_EQ(errors_get_count(errors), 1u);
+  ASSERT_TRUE(put_elf_header(libdir + "/crt1.o", machine));
+  errors_free(opt.check.errors);
+  opt.check.errors = errors_alloc();
+  errors = opt.check.errors;
+
   // A glibc toolchain for the same architecture: not used.
   std::string glibc_loader = std::string("/nix/store/y-glibc/lib/")
     + (arch == "aarch64" ? "ld-linux-aarch64.so.1" : "ld-linux-x86-64.so.2");
@@ -4743,14 +4759,17 @@ namespace
 
   // A runtime directory: dir with the archive name (if not empty), crt objects
   // for machine (if not 0), and a libponyrt.bc for bc_triple (if not empty).
+  // elf_class is the class of the crt objects, for a machine that has both.
   bool put_runtime_dir(compile_t* c, const std::string& dir,
-    const char* archive, uint16_t machine, const std::string& bc_triple)
+    const char* archive, uint16_t machine, const std::string& bc_triple,
+    unsigned char elf_class = ELFCLASSNONE)
   {
     mkdir_p(dir);
     if((archive[0] != '\0') && !put_empty_file(dir + "/" + archive))
       return false;
-    if((machine != 0) && (!put_elf_header(dir + "/crtbeginS.o", machine) ||
-      !put_elf_header(dir + "/crtbeginT.o", machine)))
+    if((machine != 0) &&
+      (!put_elf_header(dir + "/crtbeginS.o", machine, elf_class) ||
+      !put_elf_header(dir + "/crtbeginT.o", machine, elf_class)))
       return false;
     if(!bc_triple.empty() && !put_runtime_stand_in(dir, bc_triple, c))
       return false;
@@ -5119,6 +5138,76 @@ TEST_F(CodegenTest, StaticRuntimeSkipsDirectoriesForAnotherTarget)
   EXPECT_EQ(archive, nullptr);
   ASSERT_NE(crt, nullptr);
   EXPECT_EQ(std::string(crt), crt_only);
+}
+
+// Two targets can have the same ELF machine and differ in the ELF class. The
+// crt objects of one aren't for the other.
+TEST_F(CodegenTest, StaticRuntimeSkipsDirectoriesForAnotherElfClass)
+{
+  TEST_COMPILE("actor Main\n  new create(env: Env) => None");
+
+  char tmpl[] = "/tmp/ponyc_static_class_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string root = tmpl;
+  MergeOptions options(&opt);
+  RuntimeDirs dirs(compile, &opt);
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{root};
+
+  struct target_t
+  {
+    const char* triple;
+    uint16_t machine;
+    unsigned char elf_class;
+  };
+
+  const target_t targets[] = {
+    {"x86_64-unknown-linux-gnu", EM_X86_64, ELFCLASS64},
+    {"x86_64-unknown-linux-gnux32", EM_X86_64, ELFCLASS32},
+    {"x86_64-unknown-linux-muslx32", EM_X86_64, ELFCLASS32},
+    {"aarch64-unknown-linux-gnu", EM_AARCH64, ELFCLASS64},
+    {"aarch64-unknown-linux-gnu_ilp32", EM_AARCH64, ELFCLASS32},
+    {"riscv64-unknown-linux-gnu", EM_RISCV, ELFCLASS64},
+    {"riscv32-unknown-linux-gnu", EM_RISCV, ELFCLASS32}
+  };
+
+  opt.user_triple = true;
+  opt.pic = true;
+  opt.staticbin = false;
+
+  for(const target_t& target : targets)
+  {
+    SCOPED_TRACE(target.triple);
+    std::string other = root + "/" + target.triple + "/other";
+    std::string good = root + "/" + target.triple + "/good";
+    unsigned char other_class =
+      (target.elf_class == ELFCLASS64) ? ELFCLASS32 : ELFCLASS64;
+    ASSERT_TRUE(put_runtime_dir(compile, other, "libponyrt-pic.a",
+      target.machine, "", other_class));
+    ASSERT_TRUE(put_runtime_dir(compile, good, "libponyrt-pic.a",
+      target.machine, "", target.elf_class));
+    set_triple(&opt, target.triple);
+
+    const char* crt = NULL;
+    const char* archive = NULL;
+    dirs.set({other, good});
+    ASSERT_TRUE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+    ASSERT_NE(archive, nullptr);
+    EXPECT_EQ(std::string(archive), good + "/libponyrt-pic.a");
+    ASSERT_NE(crt, nullptr);
+    EXPECT_EQ(std::string(crt), good);
+
+    dirs.set({other});
+    size_t before = errors_get_count(opt.check.errors);
+    EXPECT_FALSE(select_runtime_link_inputs(compile, NULL, 0, &crt, &archive));
+    ASSERT_EQ(errors_get_count(opt.check.errors), before + 1);
+    std::string msg = last_error(&opt);
+    EXPECT_NE(msg.find(other + " (crt objects for another architecture)"),
+      std::string::npos) << msg;
+  }
 }
 
 // On Linux ponyc takes the runtime by full path from the first program lib
