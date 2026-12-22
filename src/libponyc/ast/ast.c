@@ -1295,6 +1295,9 @@ ast_t* ast_consumeannotation(ast_t* ast)
 
   setannotation(ast, NULL, false);
 
+  if(prev_annotation != NULL)
+    make_orphan_leave_scope(prev_annotation);
+
   return prev_annotation;
 }
 

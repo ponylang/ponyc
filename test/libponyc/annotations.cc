@@ -60,6 +60,13 @@ TEST_F(AnnotationsTest, AnnotateSugar)
     "  fun test_with() =>\n"
     "    with \\a\\ x = 42 do\n"
     "      None\n"
+    "    end\n"
+
+    "  fun test_for_multi() =>\n"
+    "    for \\a\\ (i, j) in (x, y) do\n"
+    "      None\n"
+    "    else \\b\\ \n"
+    "      None\n"
     "    end\n";
 
   TEST_COMPILE(src, "scope");
@@ -80,6 +87,15 @@ TEST_F(AnnotationsTest, AnnotateSugar)
 
   ASSERT_TRUE(ast_has_annotation(ast, "a", opt.strtab));
   ASSERT_FALSE(ast_has_annotation(ast, "b", opt.strtab));
+
+  // Get the sugared multi-iterator `while` node.
+  ast = lookup_in(c_type, "test_for_multi");
+  ast = ast_childidx(ast_child(ast_childidx(ast, 7)), 2);
+
+  ASSERT_EQ(TK_WHILE, ast_id(ast));
+  ASSERT_TRUE(ast_has_annotation(ast, "a", opt.strtab));
+  ASSERT_FALSE(ast_has_annotation(ast, "b", opt.strtab));
+  ASSERT_TRUE(ast_has_annotation(ast_childidx(ast, 2), "b", opt.strtab));
 }
 
 TEST_F(AnnotationsTest, AnnotateLambda)
@@ -98,6 +114,132 @@ TEST_F(AnnotationsTest, AnnotateLambda)
   ast = lookup_in(ast, "apply");
 
   ASSERT_TRUE(ast_has_annotation(ast, "a", opt.strtab));
+}
+
+TEST_F(AnnotationsTest, AnnotateObjectLiteral)
+{
+  const char* src =
+    "class C\n"
+    "  fun apply() =>\n"
+    "    object \\a\\ end";
+
+  TEST_COMPILE(src, "expr");
+
+  // Get the type of the object literal.
+  ast_t* ast = lookup_type("$1$0");
+
+  ASSERT_TRUE(ast_has_annotation(ast, "a", opt.strtab));
+}
+
+TEST_F(AnnotationsTest, AnnotatedLambdaWithUntypedParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun apply() =>\n"
+    "    let f = {\\a\\(x) => None}\n";
+
+  const char* errs[] = {
+    "a lambda parameter must specify a type or be inferable from context",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(AnnotationsTest, AnnotatedLambdaWithBadDefaultArgInAntecedent)
+{
+  const char* src =
+    "class C\n"
+    "  fun apply(f: F) => f({\\a\\(a) => a})\n"
+    "\n"
+    "class F\n"
+    "  fun apply(g: {(U8): U8} val, x: U8 = \"str\"): None => None\n";
+
+  const char* errs[] = {
+    "default argument is not a subtype of the parameter type",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(AnnotationsTest, AnnotatedLambdaWithBadCapture)
+{
+  const char* src =
+    "class C\n"
+    "  fun apply(x: U8) =>\n"
+    "    {\\a\\()(y = x.nope()) => None}\n";
+
+  const char* errs[] = {
+    "couldn't find 'nope' in 'U8'",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(AnnotationsTest, AnnotatedObjectLiteralBreakingAConstraint)
+{
+  const char* src =
+    "class val Inc[B: (U8 | None)]\n"
+    "  new val create(b: B) => None\n"
+    "\n"
+    "trait T[B: (U8 | U16)]\n"
+    "  fun make(b: B): USize =>\n"
+    "    iftype B <: U8 then\n"
+    "      let o = object \\a\\\n"
+    "        let _i: Inc[B] = Inc[B](b)\n"
+    "        fun apply(): USize => 1\n"
+    "      end\n"
+    "      o()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "\n"
+    "class C is T[U8]\n"
+    "  new create() => None\n";
+
+  const char* errs[] = {
+    "the literal's class is defined outside the enclosing iftype",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(AnnotationsTest, ConsumedAnnotationMovesToAnotherNode)
+{
+  ast_t* from = ast_blank(TK_FOR);
+  ast_t* to = ast_blank(TK_WHILE);
+  ast_t* type = ast_blank(TK_NOMINAL);
+  ast_t* annotation = ast_blank(TK_ANNOTATION);
+
+  ast_append(annotation, ast_from_string(annotation, "a", opt.strtab));
+  ast_settype(from, type);
+  ast_setannotation(from, annotation);
+  ASSERT_EQ(from, ast_parent(annotation));
+
+  ASSERT_EQ(annotation, ast_consumeannotation(from));
+  ASSERT_EQ((ast_t*)NULL, ast_annotation(from));
+  ASSERT_EQ(type, ast_type(from));
+  ASSERT_EQ((ast_t*)NULL, ast_parent(annotation));
+
+  ast_setannotation(to, annotation);
+  ASSERT_EQ(annotation, ast_annotation(to));
+  ASSERT_EQ(to, ast_parent(annotation));
+  ASSERT_TRUE(ast_has_annotation(to, "a", opt.strtab));
+
+  ast_free(from);
+  ast_free(to);
+}
+
+TEST_F(AnnotationsTest, ConsumeMissingAnnotation)
+{
+  ast_t* ast = ast_blank(TK_FOR);
+
+  ASSERT_EQ((ast_t*)NULL, ast_consumeannotation(ast));
+
+  ast_free(ast);
 }
 
 TEST_F(AnnotationsTest, InternalAnnotation)

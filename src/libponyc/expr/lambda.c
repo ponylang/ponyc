@@ -964,6 +964,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       if(antecedent_reported)
       {
         astlist_free(possible_fun_defs);
+        ast_free_unattached(annotation);
         return false;
       }
 
@@ -982,6 +983,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       }
 
       astlist_free(possible_fun_defs);
+      ast_free_unattached(annotation);
       return false;
     }
     param = ast_sibling(param);
@@ -1048,6 +1050,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     // members holds the capture values that already moved. Freeing a value
     // also frees the scope that holds its locals.
     ast_free(members);
+    ast_free_unattached(annotation);
     return false;
   }
 
