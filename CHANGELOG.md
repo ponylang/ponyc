@@ -457,6 +457,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix swapped type labels in `as` errors ([PR #8293](https://github.com/ponylang/ponyc/pull/8293))
 - Fix crash or wrong result when calling a bare function through a trait ([PR #8299](https://github.com/ponylang/ponyc/pull/8299))
 - Fix wrong and missing hints when a receiver can't call a method ([PR #8301](https://github.com/ponylang/ponyc/pull/8301))
+- Fix wrong advice to use `fun ref` when a field can't be written ([PR #8304](https://github.com/ponylang/ponyc/pull/8304))
 
 ### Added
 
