@@ -4835,11 +4835,52 @@ static bool check_inherited_behaviours(ast_t* entity, ast_t* member,
   return true;
 }
 
+// Drop the specializations that `local_spec` replaces from the provided types
+// that aren't merged yet. The merge compares guards clause by clause, so it
+// can't match one that holds for the same types but is written differently.
+static void drop_replaced_specs(per_trait_result_t* results, size_t count,
+  ast_t* local_spec, pass_opt_t* opt)
+{
+  ast_t* l_guard = ast_childidx(local_spec, 5);
+  ast_t* l_tps = ast_childidx(local_spec, 2);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    per_trait_result_t* r = &results[i];
+
+    if(r->attached)
+      continue;
+
+    for(size_t k = 0; k < r->spec_count; k++)
+    {
+      ast_t* spec = r->specs[k];
+
+      if(method_is_true_spec(spec, opt) ||
+        (guard_same_types_3val(l_guard, local_spec, l_tps,
+          ast_childidx(spec, 5), spec, ast_childidx(spec, 2), opt) !=
+          GUARD_REL_YES))
+        continue;
+
+      ast_free_unattached(spec);
+      r->spec_count--;
+
+      for(size_t n = k; n < r->spec_count; n++)
+      {
+        r->specs[n] = r->specs[n + 1];
+        r->spec_origins[n] = r->spec_origins[n + 1];
+      }
+
+      break;
+    }
+  }
+}
+
 // Install `*local_spec_ptr` in place as soon as a trait introduces a matching
 // specialization so merging a later clashing trait checks
 // `local_define == true`.
 static bool try_install_local_spec_match(ast_t* entity, const char* name,
-  ast_t** local_spec_ptr, pass_opt_t* opt)
+  ast_t** local_spec_ptr, per_trait_result_t* results, size_t count,
+  pass_opt_t* opt)
 {
   ast_t* local_spec = *local_spec_ptr;
 
@@ -4886,7 +4927,92 @@ static bool try_install_local_spec_match(ast_t* entity, const char* name,
         POOL_FREE(method_t, ast_data(s));
         ast_free_unattached(s);
         *local_spec_ptr = NULL;
+        drop_replaced_specs(results, count, local_spec, opt);
         return true;
+      }
+    }
+  }
+
+  return true;
+}
+
+// The next of a provided type's specializations, from `*index`, that can run
+// and has an undecided guard, or NULL. Moves `*index` past it. One whose guard
+// always holds stands in for the unguarded method.
+static ast_t* next_undecided_spec(per_trait_result_t* r, size_t* index,
+  pass_opt_t* opt)
+{
+  while(*index < r->spec_count)
+  {
+    ast_t* spec = r->specs[(*index)++];
+
+    if(!ast_checkflag(spec, AST_FLAG_COVERED_SHARED) &&
+      !method_is_true_spec(spec, opt))
+      return spec;
+  }
+
+  return NULL;
+}
+
+// Whether a provided type gives only a signature for the method: no body, no
+// specializations, and no conflict between bodies that it got from its own
+// provided types.
+static bool provides_only_signature(per_trait_result_t* r)
+{
+  return (r->spec_count == 0) &&
+    (ast_id(ast_childidx(r->default_method, 7)) == TK_NONE) &&
+    !ast_checkflag(r->default_method, AST_FLAG_AMBIGUOUS);
+}
+
+// Two provided types that have the same method must have the same undecided
+// specializations of it that can run, in the same order. The first
+// specialization whose guard holds is the one that runs, so without this rule
+// the order of the provides list would select the body. Only a local unguarded
+// method with a local specialization replaces all of them. A provided type that
+// gives only a signature can't change which body runs. The caller reports
+// guards that can't be compared.
+static bool check_provided_specs_agree(ast_t* entity, const char* name,
+  per_trait_result_t* results, size_t count, pass_opt_t* opt)
+{
+  for(size_t i = 0; i < count; i++)
+  {
+    if((results[i].default_method == NULL) ||
+      provides_only_signature(&results[i]))
+      continue;
+
+    for(size_t j = i + 1; j < count; j++)
+    {
+      if((results[j].default_method == NULL) ||
+        provides_only_signature(&results[j]))
+        continue;
+
+      size_t next_a = 0;
+      size_t next_b = 0;
+      ast_t* a;
+      ast_t* b;
+      bool agree;
+
+      do
+      {
+        a = next_undecided_spec(&results[i], &next_a, opt);
+        b = next_undecided_spec(&results[j], &next_b, opt);
+        agree = (a == NULL) == (b == NULL);
+
+        if((a != NULL) && (b != NULL))
+          agree = guard_matches_3val(ast_childidx(a, 5), a, ast_childidx(a, 2),
+            ast_childidx(b, 5), b, ast_childidx(b, 2), opt) != GUARD_REL_NO;
+      } while(agree && (a != NULL));
+
+      if(!agree)
+      {
+        ast_error(opt->check.errors, entity,
+          "provided types have different iftype specializations of method "
+          "'%s', local unguarded method and specialization required", name);
+        ast_error_continue(opt->check.errors, results[i].trait_ref,
+          "provided here");
+        ast_error_continue(opt->check.errors, results[j].trait_ref,
+          "and here");
+        return false;
       }
     }
   }
@@ -5040,6 +5166,10 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
       compute_ok = false;
     }
   }
+
+  if(compute_ok &&
+    !check_provided_specs_agree(entity, name, results, prov_count, opt))
+    compute_ok = false;
 
   for(size_t i = 0; compute_ok && (i < prov_count); i++)
   {
@@ -5221,7 +5351,8 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
       ast_checkflag(results[i].default_method, AST_FLAG_OVERRIDDEN_DEFAULT))
     {
       if(!merge_per_trait_into_entity(entity, &results[i], opt) ||
-        !try_install_local_spec_match(entity, name, &local_spec, opt))
+        !try_install_local_spec_match(entity, name, &local_spec, results,
+          prov_count, opt))
         ok = false;
     }
   }
@@ -5232,7 +5363,8 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
       !ast_checkflag(results[i].default_method, AST_FLAG_OVERRIDDEN_DEFAULT))
     {
       if(!merge_per_trait_into_entity(entity, &results[i], opt) ||
-        !try_install_local_spec_match(entity, name, &local_spec, opt))
+        !try_install_local_spec_match(entity, name, &local_spec, results,
+          prov_count, opt))
         ok = false;
     }
   }
