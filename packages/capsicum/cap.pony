@@ -60,6 +60,7 @@ primitive Cap
   fun mkfifoat(): U64 => _id(0, 1 << 24) or lookup()
   fun mknodat(): U64 => _id(0, 1 << 25) or lookup()
   fun renameat(): U64 => _id(0, 1 << 26) or lookup()
+  fun _renameat_target(): U64 => _id(0, 1 << 42) or lookup()
   fun symlinkat(): U64 => _id(0, 1 << 27) or lookup()
   fun unlinkat(): U64 => _id(0, 1 << 28) or lookup()
 

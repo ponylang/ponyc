@@ -37,7 +37,11 @@ class CapRights0
     """
     clear()
 
-    if caps(FileCreate) then set(Cap.creat()) end
+    if caps(FileCreate) then
+      set(Cap.creat())
+      // Directory.rename needs FileCreate on the target directory.
+      set(Cap._renameat_target())
+    end
     if caps(FileChmod) then set(Cap.fchmod()) end
     if caps(FileChown) then set(Cap.fchown()) end
 
