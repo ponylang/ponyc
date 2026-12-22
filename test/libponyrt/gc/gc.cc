@@ -1114,7 +1114,8 @@ TEST_F(GcAliasOrder, ValThroughAnotherObjectAfterTag)
 }
 
 // A boxed tuple: ponyint_trace_tuple visits the box opaque and runs the walk,
-// which traces the box's element, once per trace for each (box, walk) pair.
+// which traces the box's element, once per trace for each (box, walk) pair. A
+// collection can run it twice if the box's type has no trace function.
 namespace
 {
 struct Box
@@ -1159,16 +1160,42 @@ protected:
     box_traces = 0;
   }
 
-  Box* alloc_box(pony_actor_t* owner)
+  // Makes box_type the type of a tuple with an element that only a walk traces.
+  void make_untraced()
+  {
+    box_type.trace = nullptr;
+    box_type.embed_flags = PONY_TUPLE_HAS_TRACED_ELEMENT;
+  }
+
+  Box* alloc_box(pony_actor_t* owner, size_t size = sizeof(Box))
   {
     Child* elem = static_cast<Child*>(ponyint_heap_alloc(owner, &owner->heap,
       sizeof(Child), TRACK_NO_FINALISERS));
     elem->type = &child_type;
     Box* box = static_cast<Box*>(ponyint_heap_alloc(owner, &owner->heap,
-      sizeof(Box), TRACK_NO_FINALISERS));
+      size, TRACK_NO_FINALISERS));
     box->type = &box_type;
     box->elem = elem;
     return box;
+  }
+
+  void start_heap_gc()
+  {
+#ifdef USE_RUNTIMESTATS
+    ponyint_heap_startgc(&a.heap, &a);
+#else
+    ponyint_heap_startgc(&a.heap);
+#endif
+  }
+
+  // Sweeps the heap. The next collection starts without marks.
+  void end_heap_gc()
+  {
+#ifdef USE_RUNTIMESTATS
+    ponyint_heap_endgc(&a.heap, 0, &a);
+#else
+    ponyint_heap_endgc(&a.heap, 0);
+#endif
   }
 
   // Ends a send, receive or mark trace: drains the trace stack, empties the
@@ -1249,6 +1276,7 @@ TEST_F(GcTupleWalk, RecvWalksOncePerBox)
   }
 }
 
+// The box's type has a trace function here.
 TEST_F(GcTupleWalk, MarkWalksOncePerBox)
 {
   for(pony_actor_t* owner : {&a, &b})
@@ -1322,6 +1350,135 @@ TEST_F(GcTupleWalk, EachWalkRunsOncePerBox)
 
   EXPECT_EQ(1u, other_walks);
   EXPECT_EQ(2u, walks);
+  end_epoch();
+}
+
+// The first walk of a box in a collection uses the mark of the box's allocation
+// instead of the visit set.
+TEST_F(GcTupleWalk, MarkUsesTheBoxMarkForTheFirstWalk)
+{
+  make_untraced();
+
+  // A box larger than HEAP_MAX has another kind of heap chunk.
+  for(size_t size : {sizeof(Box), size_t{HEAP_MAX * 2}})
+  {
+    SCOPED_TRACE(size);
+    Box* box = alloc_box(&a, size);
+
+    // Each collection can use another walk.
+    for(pony_trace_fn walk : {walk_box, other_walk_box, walk_box})
+    {
+      walks = 0;
+      start_heap_gc();
+      ponyint_gc_mark(ctx);
+      pony_traceunknown(ctx, box, PONY_TRACE_OPAQUE);
+      ponyint_trace_tuple(ctx, box, walk);
+      ponyint_gc_handlestack(ctx);
+      EXPECT_EQ(1u, walks);
+      EXPECT_EQ(0u, ctx->visits.count);
+
+      // The visit set decides when the mark is already set. It lets one more
+      // walk through.
+      for(int again = 0; again < 3; again++)
+        ponyint_trace_tuple(ctx, box, walk);
+      ponyint_gc_handlestack(ctx);
+      EXPECT_EQ(2u, walks);
+      EXPECT_EQ(1u, ctx->visits.count);
+
+      finish_trace();
+      end_heap_gc();
+      end_epoch();
+
+      // The sweep kept the box and the element that the walk traced.
+      Box* new_box = alloc_box(&a, size);
+      EXPECT_NE(box, new_box);
+      EXPECT_NE(box->elem, new_box->elem);
+    }
+  }
+}
+
+// The mark stands for one walk. Boxes that need another one use the visit set.
+TEST_F(GcTupleWalk, MarkUsesTheVisitSetForAnotherWalk)
+{
+  make_untraced();
+  Box* box = alloc_box(&a);
+  Box* other_box = alloc_box(&a);
+  other_walks = 0;
+
+  start_heap_gc();
+  ponyint_gc_mark(ctx);
+  ponyint_trace_tuple(ctx, box, walk_box);
+  EXPECT_EQ(0u, ctx->visits.count);
+  ponyint_trace_tuple(ctx, box, other_walk_box);
+  ponyint_trace_tuple(ctx, box, other_walk_box);
+  EXPECT_EQ(1u, ctx->visits.count);
+  ponyint_trace_tuple(ctx, other_box, walk_box);
+  EXPECT_EQ(1u, ctx->visits.count);
+  ponyint_gc_handlestack(ctx);
+  EXPECT_EQ(1u, other_walks);
+  // other_walk_box calls walk_box.
+  EXPECT_EQ(3u, walks);
+
+  finish_trace();
+  end_heap_gc();
+  end_epoch();
+}
+
+// Only a box in the current actor's heap whose type has no trace function can
+// use its mark. A box that can't doesn't decide which walk the mark stands for.
+TEST_F(GcTupleWalk, MarkUsesTheVisitSetForOtherBoxes)
+{
+  Box* traced = alloc_box(&a);
+  _pony_type_t traced_type = box_type;
+  traced->type = &traced_type;
+  make_untraced();
+  Box* remote = alloc_box(&b);
+  Box unowned = {&box_type, traced->elem};
+  Box* own = alloc_box(&a);
+
+  start_heap_gc();
+  ponyint_gc_mark(ctx);
+  size_t count = 0;
+  for(Box* box : {traced, remote, &unowned})
+  {
+    ponyint_trace_tuple(ctx, box, other_walk_box);
+    ponyint_trace_tuple(ctx, box, other_walk_box);
+    ponyint_gc_handlestack(ctx);
+    EXPECT_EQ(++count, walks);
+    EXPECT_EQ(count, ctx->visits.count);
+  }
+
+  ponyint_trace_tuple(ctx, own, walk_box);
+  EXPECT_EQ(count, ctx->visits.count);
+
+  // The walk left the mark of this box alone, so its trace function still runs.
+  pony_traceknown(ctx, traced, &traced_type, PONY_TRACE_MUTABLE);
+  ponyint_gc_handlestack(ctx);
+  EXPECT_EQ(1u, box_traces);
+
+  finish_trace();
+  end_heap_gc();
+  end_epoch();
+}
+
+// C code can visit a box with a mode that isn't opaque. That sets the mark and
+// traces nothing, and the walk still has to run.
+TEST_F(GcTupleWalk, MarkFromAVisitDoesNotStopTheWalk)
+{
+  // A debug runtime asserts on this visit if the type has the flag for a traced
+  // element.
+  box_type.trace = nullptr;
+  Box* box = alloc_box(&a);
+
+  start_heap_gc();
+  ponyint_gc_mark(ctx);
+  pony_traceunknown(ctx, box, PONY_TRACE_IMMUTABLE);
+  ponyint_trace_tuple(ctx, box, walk_box);
+  ponyint_gc_handlestack(ctx);
+  EXPECT_EQ(1u, walks);
+
+  finish_trace();
+  end_heap_gc();
   end_epoch();
 }
 
@@ -1754,13 +1911,6 @@ void exit_child(int status)
 class GcUntracedBox : public GcTupleWalk
 {
 protected:
-  // Makes box_type a tuple type with a traced element and no trace function.
-  void untraced()
-  {
-    box_type.embed_flags = PONY_TUPLE_HAS_TRACED_ELEMENT;
-    box_type.trace = NULL;
-  }
-
   // Sends a box, traced through entry with mode, then ends the child process
   // with status 0.
   void send_and_exit(Entry e, int mode)
@@ -1804,7 +1954,7 @@ TEST_F(GcUntracedBox, TraceBoxOfBoxWithoutFieldsAsserts)
 
 TEST_F(GcUntracedBox, NonOpaqueVisitAsserts)
 {
-  untraced();
+  make_untraced();
 
   for(Entry e : entries)
   {
@@ -1821,7 +1971,7 @@ TEST_F(GcUntracedBox, NonOpaqueVisitAsserts)
 
 TEST_F(GcUntracedBox, OpaqueVisitDoesNotAssert)
 {
-  untraced();
+  make_untraced();
 
   for(Entry e : entries)
   {

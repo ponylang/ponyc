@@ -94,8 +94,8 @@ typedef struct pony_ctx_t
   // cleared with it.
   trace_object_fn trace_routed;
   trace_actor_fn trace_actor;
-  // Runs a walk function over a boxed tuple once per trace for each
-  // (box, walk) pair; set and cleared with trace_object.
+  // Runs a walk function over a boxed tuple, unless this trace has done that
+  // often enough (see ponyint_trace_tuple); set and cleared with trace_object.
   trace_walk_fn trace_walk;
   // Temporary stack for GC tracing; empty when GC not running
   gcstack_t* stack;
@@ -121,6 +121,9 @@ typedef struct pony_ctx_t
 #endif
   // The visits a trace recorded, by address and type. Empty between traces.
   gc_visitset_t visits;
+  // The walk that a mark on a boxed tuple stands for in this collection. See
+  // ponyint_gc_markwalktuple.
+  pony_trace_fn marked_walk;
   // Recent (box, key) pairs that ponyint_trace_box visited in this trace,
   // indexed by a hash of the pair, and whether any entry is set. Empty
   // between traces.

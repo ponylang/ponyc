@@ -9,8 +9,8 @@ use @pony_exitcode[None](code: I32)
 // one level down, so 30 levels are 30 boxes but 2^30 paths. Main sends the
 // tree as an Any val and as an Any tag, and keeps a tree built from ref
 // elements in a Keeper field of type Any ref across a garbage collection.
-// Each trace visits each box once. A trace that followed every path would
-// make 2^30 visits.
+// The work of a trace grows with the number of boxes. A trace that followed
+// every path would make 2^30 visits.
 
 class E
   let text: String = "leaf"
