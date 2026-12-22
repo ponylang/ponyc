@@ -1,5 +1,6 @@
 #include "syntax.h"
 #include "mutation.h"
+#include "refer.h"
 #include "../ast/id.h"
 #include "../ast/parser.h"
 #include "../ast/stringtab.h"
@@ -779,6 +780,9 @@ static ast_result_t syntax_infix_expr(pass_opt_t* opt, ast_t* ast)
 static ast_result_t syntax_consume(pass_opt_t* opt, ast_t* ast)
 {
   AST_GET_CHILDREN(ast, cap, term);
+
+  // Later passes compare the path of a consumed field with other paths.
+  refer_remove_path_parens(term);
 
   switch(ast_id(term))
   {

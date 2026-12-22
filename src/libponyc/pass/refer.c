@@ -1817,10 +1817,104 @@ static bool refer_assign_lhs(pass_opt_t* opt, ast_t* assign_ast, ast_t** nodep,
   return ok;
 }
 
+// The expression that parentheses around `ast` enclose, or `ast` if there are
+// none. Parentheses with a scope of their own count as part of the expression,
+// because they end the scope of a local declared in them.
+static ast_t* inside_parens(ast_t* ast)
+{
+  while((ast_id(ast) == TK_SEQ) && ast_checkflag(ast, AST_FLAG_IN_PARENS) &&
+    (ast_childcount(ast) == 1) && !ast_has_scope(ast))
+    ast = ast_child(ast);
+
+  return ast;
+}
+
+void refer_remove_path_parens(ast_t* path)
+{
+  switch(ast_id(path))
+  {
+    case TK_DOT:
+    {
+      ast_t* parens = ast_child(path);
+      ast_t* receiver = inside_parens(parens);
+
+      switch(ast_id(receiver))
+      {
+        case TK_REFERENCE:
+        {
+          // A package name can't be in parentheses.
+          ast_t* def = ast_get(receiver, ast_name(ast_child(receiver)), NULL);
+
+          if((def != NULL) && (ast_id(def) == TK_MODULE))
+            break;
+        }
+        // fallthrough
+
+        case TK_THIS:
+        case TK_DOT:
+          if(receiver != parens)
+          {
+            ast_take(receiver);
+            ast_replace(&parens, receiver);
+          }
+
+          refer_remove_path_parens(receiver);
+          break;
+
+        default: {}
+      }
+      break;
+    }
+
+    case TK_SEQ:
+    case TK_TUPLE:
+      for(ast_t* child = ast_child(path); child != NULL;
+        child = ast_sibling(child))
+        refer_remove_path_parens(child);
+      break;
+
+    default: {}
+  }
+}
+
+static void add_parens(ast_t* ast)
+{
+  ast_t* parens = ast_from(ast, TK_SEQ);
+  ast_setflag(parens, AST_FLAG_IN_PARENS);
+  ast_swap(ast, parens);
+  ast_add(parens, ast);
+}
+
+// Change `(this).f.m` to `(this.f).m`, `(this).f()` to `(this.f)()`, and
+// `(this).f[A]` to `(this.f)[A]`. Constructor shorthand doesn't apply to
+// any of them, and later checks then find `this` as the receiver of `f`.
+static void move_this_parens(ast_t* ast)
+{
+  ast_t* field = ast_child(ast);
+
+  if(ast_id(field) != TK_DOT)
+    return;
+
+  ast_t* parens = ast_child(field);
+  ast_t* receiver = inside_parens(parens);
+
+  if((receiver == parens) || (ast_id(receiver) != TK_THIS))
+    return;
+
+  ast_take(receiver);
+  ast_replace(&parens, receiver);
+
+  add_parens(field);
+}
+
 static bool refer_pre_assign(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_ASSIGN);
   AST_GET_CHILDREN(ast, left, right);
+
+  // This comes before the right side, because a field consume there looks for
+  // the target that reassigns the field.
+  refer_remove_path_parens(left);
 
   // Check the right side before left-hand targets, and targets left to right,
   // matching verify/shortcircuit.c (sc_walk, TK_ASSIGN) and
@@ -5271,7 +5365,16 @@ ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options)
   switch(ast_id(ast))
   {
     case TK_NEW:    r = refer_pre_new(options, ast); break;
-    case TK_CALL:   r = refer_pre_call(options, ast); break;
+    case TK_CALL:
+      move_this_parens(ast);
+      r = refer_pre_call(options, ast);
+      break;
+
+    case TK_DOT:
+    case TK_QUALIFY:
+      move_this_parens(ast);
+      break;
+
     case TK_ASSIGN: r = refer_pre_assign(options, ast); break;
 
     case TK_LAMBDACAPTURES:
@@ -5318,10 +5421,124 @@ ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options)
   return AST_OK;
 }
 
+// Whether `receiver` is a local with a written type or a field of `this`, and
+// `method` names a constructor of that type.
+static bool receiver_names_constructor(ast_t* receiver, ast_t* method)
+{
+  switch(ast_id(receiver))
+  {
+    case TK_VARREF:
+    case TK_LETREF:
+    case TK_DOT:
+      return refer_def_names_constructor((ast_t*)ast_data(receiver), method);
+
+    default:
+      return false;
+  }
+}
+
+// Whether `(receiver)` without its parentheses would be constructor shorthand
+// when `receiver` has no value. This doesn't check whether it has one. `ast` is
+// the member access, call or type arguments that `(receiver)` is the left side
+// of.
+static bool parens_prevent_shorthand(pass_opt_t* opt, ast_t* ast,
+  ast_t* receiver)
+{
+  switch(ast_id(ast))
+  {
+    case TK_DOT:
+      return receiver_names_constructor(receiver, ast_childidx(ast, 1));
+
+    case TK_CALL:
+    case TK_QUALIFY:
+    {
+      // `(x)()` and `(x)[A]()` call `apply`.
+      ast_t* apply = ast_from_string(ast, "apply", opt->strtab);
+      bool shorthand = receiver_names_constructor(receiver, apply);
+      ast_free(apply);
+      return shorthand;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Remove parentheses that enclose only the receiver of a member access, or
+// only what a call or type arguments apply to, so that later checks find it as
+// the direct child.
+//
+// Constructor shorthand doesn't apply through parentheses. So when `x` is a
+// local with a written type or a field of `this`, `(x).create()` keeps them,
+// and `(x.create)()` becomes `(x).create()`.
+//
+// Parentheses stay around every kind of expression that the switch doesn't
+// list. For two kinds, removing them would change what the program means:
+// - A number: `-(128)` is out of range for an I8, and `-128` isn't.
+// - A partial application: `(x~m)(1)` looks like a call of `m`, but `x~m(1)`
+//   only makes a lambda.
+static void remove_receiver_parens(pass_opt_t* opt, ast_t* ast)
+{
+  ast_t* parens = ast_child(ast);
+  ast_t* receiver = inside_parens(parens);
+
+  if(receiver == parens)
+    return;
+
+  switch(ast_id(receiver))
+  {
+    case TK_TYPEREF:
+    case TK_THIS:
+    case TK_VARREF:
+    case TK_LETREF:
+    case TK_PARAMREF:
+    case TK_DOT:
+    case TK_CHAIN:
+    case TK_CALL:
+    case TK_ARRAY:
+      break;
+
+    case TK_QUALIFY:
+      if(ast_id(ast_child(receiver)) == TK_TILDE)
+        return;
+      break;
+
+    default:
+      return;
+  }
+
+  if(parens_prevent_shorthand(opt, ast, receiver))
+    return;
+
+  ast_take(receiver);
+  ast_replace(&parens, receiver);
+
+  // `(x.create)()` and `(x.create[A])()`
+  ast_t* dot = (ast_id(receiver) == TK_QUALIFY) ?
+    ast_child(receiver) : receiver;
+
+  if((ast_id(dot) == TK_DOT) &&
+    receiver_names_constructor(ast_child(dot), ast_childidx(dot, 1)))
+    add_parens(ast_child(dot));
+}
+
 ast_result_t pass_refer(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
   bool r = true;
+
+  switch(ast_id(ast))
+  {
+    case TK_DOT:
+    case TK_CHAIN:
+    case TK_TILDE:
+    case TK_QUALIFY:
+    case TK_CALL:
+      remove_receiver_parens(options, ast);
+      break;
+
+    default: {}
+  }
 
   if(is_error_point(ast))
     record_error_point(options, ast);

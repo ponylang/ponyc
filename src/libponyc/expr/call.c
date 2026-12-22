@@ -1332,10 +1332,6 @@ static bool is_receiver_safe(typecheck_t* t, ast_t* ast, pass_opt_t* opt)
 
      default:
        // Unsafe receivers inside expressions are catched before we get there.
-       // A receiver in parentheses also lands here. An outer reference in
-       // parentheses is already a tag unless it is the receiver of a field
-       // read or tuple element read: see is_recover_receiver and expr_this in
-       // reference.c.
        return true;
   }
 }

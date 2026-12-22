@@ -25,6 +25,14 @@ bool def_before_use(pass_opt_t* opt, ast_t* def, ast_t* use, const char* name);
  */
 bool refer_def_names_constructor(ast_t* def, ast_t* method);
 
+/** Remove the parentheses around the receivers in the path to a field, such as
+ * `((this).a).b`. In a tuple of paths, this changes each path. Once the scope
+ * pass has recorded package names, parentheses around one stay, so that the
+ * refer pass reports them as an error. `path` must not have been through the
+ * refer pass.
+ */
+void refer_remove_path_parens(ast_t* path);
+
 bool refer_reference(pass_opt_t* opt, ast_t** astp);
 bool refer_dot(pass_opt_t* opt, ast_t* ast);
 bool refer_qualify(pass_opt_t* opt, ast_t* ast);

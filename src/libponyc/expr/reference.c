@@ -234,34 +234,6 @@ bool expr_field(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// The expression that parentheses around `ast` enclose.
-static ast_t* strip_parens(ast_t* ast)
-{
-  while((ast_id(ast) == TK_SEQ) && ast_checkflag(ast, AST_FLAG_IN_PARENS) &&
-    (ast_childcount(ast) == 1))
-    ast = ast_child(ast);
-
-  return ast;
-}
-
-// The parent of `ast` once parentheses that enclose only `ast` are skipped.
-// Sets `*outer` to the outermost of those parentheses, or to `ast`.
-static ast_t* parent_past_parens(ast_t* ast, ast_t** outer)
-{
-  ast_t* parent = ast_parent(ast);
-
-  while((parent != NULL) && (ast_id(parent) == TK_SEQ) &&
-    ast_checkflag(parent, AST_FLAG_IN_PARENS) &&
-    (ast_childcount(parent) == 1))
-  {
-    ast = parent;
-    parent = ast_parent(ast);
-  }
-
-  *outer = ast;
-  return parent;
-}
-
 static bool expr_contained_in_recover(ast_t* ast, ast_t* expected_recover)
 {
   token_id id = ast_id(ast);
@@ -278,19 +250,6 @@ static bool expr_contained_in_recover(ast_t* ast, ast_t* expected_recover)
         ast = ast_child(ast);
         id = ast_id(ast);
         continue;
-
-      case TK_SEQ:
-      {
-        // Parentheses around one expression don't change what it refers to.
-        ast_t* inner = strip_parens(ast);
-
-        if(inner == ast)
-          return false;
-
-        ast = inner;
-        id = ast_id(ast);
-        continue;
-      }
 
       case TK_LETREF:
       case TK_VARREF:
@@ -380,10 +339,9 @@ bool final_restricts_this(pass_opt_t* opt)
 // NULL, is the definition of `recv`'s type.
 static bool reads_field_of(ast_t* recv, ast_t* def)
 {
-  ast_t* outer;
-  ast_t* dot = parent_past_parens(recv, &outer);
+  ast_t* dot = ast_parent(recv);
 
-  if((dot == NULL) || (ast_id(dot) != TK_DOT) || (ast_child(dot) != outer))
+  if((ast_id(dot) != TK_DOT) || (ast_child(dot) != recv))
     return false;
 
   ast_t* field = (ast_t*)ast_data(dot);
@@ -412,11 +370,9 @@ static bool reads_field_of(ast_t* recv, ast_t* def)
 // the definition of `recv`'s type. The member lookup reports that error.
 static bool reads_unknown_member_of(ast_t* recv, ast_t* def)
 {
-  ast_t* outer;
-  ast_t* dot = parent_past_parens(recv, &outer);
+  ast_t* dot = ast_parent(recv);
 
-  if((def == NULL) || (dot == NULL) || (ast_id(dot) != TK_DOT) ||
-    (ast_child(dot) != outer))
+  if((def == NULL) || (ast_id(dot) != TK_DOT) || (ast_child(dot) != recv))
     return false;
 
   ast_t* right = ast_childidx(dot, 1);
@@ -424,63 +380,13 @@ static bool reads_unknown_member_of(ast_t* recv, ast_t* def)
     (lookup_member_def(def, ast_name(right)) == NULL);
 }
 
-// Whether `type` is a tuple type, written or behind a type alias.
-static bool is_tuple_type(ast_t* type)
-{
-  if(ast_id(type) == TK_TUPLETYPE)
-    return true;
-
-  if(ast_id(type) != TK_TYPEALIASREF)
-    return false;
-
-  ast_t* unfolded = typealias_unfold(type);
-  bool tuple = (unfolded != NULL) && (ast_id(unfolded) == TK_TUPLETYPE);
-  ast_free_unattached(unfolded);
-  return tuple;
-}
-
 // Whether a reference from outside a recover expression keeps its type
 // inside it, because it is a receiver: the method call, field read and tuple
-// element checks restrict it instead. `ast` is the reference and `type` is
-// its type. A receiver in parentheses keeps its type only for a field read or
-// a tuple element read. It doesn't for a method call: is_receiver_safe in
-// call.c doesn't check a receiver in parentheses, so that receiver must be a
-// tag.
-static bool is_recover_receiver(pass_opt_t* opt, ast_t* ast, ast_t* type)
+// element checks restrict it instead.
+static bool is_recover_receiver(ast_t* ast)
 {
-  ast_t* parent = ast_parent(ast);
-
-  if((ast_id(parent) == TK_DOT) || (ast_id(parent) == TK_CHAIN))
-    return true;
-
-  ast_t* outer;
-  ast_t* dot = parent_past_parens(ast, &outer);
-
-  if((dot == NULL) || (ast_id(dot) != TK_DOT) || (ast_child(dot) != outer))
-    return false;
-
-  // A `.` on a tuple can only read an element.
-  if(is_tuple_type(type))
-    return true;
-
-  ast_t* right = ast_childidx(dot, 1);
-
-  if(ast_id(right) != TK_ID)
-    return false;
-
-  // The member lookup of the `.` itself, from the same node, so both resolve
-  // the name the same way. It finds a private member too; the `.` reports
-  // that error.
-  deferred_reification_t* found = lookup_try(opt, dot, type, ast_name(right),
-    true);
-
-  if(found == NULL)
-    return false;
-
-  token_id id = ast_id(found->ast);
-  deferred_reify_free(found);
-
-  return (id == TK_FVAR) || (id == TK_FLET) || (id == TK_EMBED);
+  token_id parent = ast_id(ast_parent(ast));
+  return (parent == TK_DOT) || (parent == TK_CHAIN);
 }
 
 // Whether `ast`, alone or inside parentheses or a tuple, is the left side of
@@ -523,10 +429,8 @@ static bool assigned_to(ast_t* ast)
 // fields that starts at `this`.
 static bool receiver_is_this(ast_t* left)
 {
-  left = strip_parens(left);
-
   while(ast_id(left) == TK_EMBEDREF)
-    left = strip_parens(ast_child(left));
+    left = ast_child(left);
 
   return ast_id(left) == TK_THIS;
 }
@@ -635,11 +539,7 @@ void final_tag_note(pass_opt_t* opt, errorframe_t* frame, ast_t* expr)
   if((expr == NULL) || !final_restricts_this(opt))
     return;
 
-  ast_t* inner = strip_parens(expr);
-
-  // A positional argument is a sequence holding the expression.
-  if((ast_id(inner) == TK_SEQ) && (ast_childcount(inner) == 1))
-    inner = strip_parens(ast_child(inner));
+  ast_t* inner = unwrap_single_seq_expr(expr);
 
   switch(ast_id(inner))
   {
@@ -1220,19 +1120,6 @@ bool is_outer_reference(pass_opt_t* opt, ast_t* ast)
         ast = ast_child(ast);
         break;
 
-      case TK_SEQ:
-      {
-        // A parenthesised outer tuple keeps its type as the receiver of an
-        // element read, so the element is still an outer reference.
-        ast_t* inner = strip_parens(ast);
-
-        if(inner == ast)
-          return false;
-
-        ast = inner;
-        break;
-      }
-
       case TK_CALL:
       {
         ast_t* receiver = chain_receiver(ast);
@@ -1275,7 +1162,7 @@ ast_t* recover_outer_value(pass_opt_t* opt, ast_t* ast, ast_t* type)
   if(!is_outer_reference(opt, ast))
     return type;
 
-  if(sendable(type, opt) || is_recover_receiver(opt, ast, type))
+  if(sendable(type, opt) || is_recover_receiver(ast))
     return type;
 
   return recover_outer_tag(type, ast);
@@ -1569,7 +1456,7 @@ bool expr_localref(pass_opt_t* opt, ast_t* ast)
       else if(!sendable(type, opt))
       {
         ast_t* parent = ast_parent(ast);
-        if(!is_recover_receiver(opt, ast, type))
+        if(!is_recover_receiver(ast))
           type = recover_outer_tag(type, ast);
 
         if(ast_id(ast) == TK_VARREF)
@@ -1614,7 +1501,7 @@ bool expr_paramref(pass_opt_t* opt, ast_t* ast)
   type = typeparam_current(opt, type, ast);
 
   if(reads_outer_non_sendable(opt, def, type) &&
-    !is_recover_receiver(opt, ast, type))
+    !is_recover_receiver(ast))
     type = recover_outer_tag(type, ast);
 
   // Get the type of the parameter and attach it to our reference.
@@ -1942,16 +1829,9 @@ bool expr_this(pass_opt_t* opt, ast_t* ast)
     !reads_field_of(ast, opt->check.frame->type))
     cap = TK_TAG;
 
-  if(!cap_sendable(cap) && (opt->check.frame->recover != NULL))
-  {
-    // The same rule as is_recover_receiver. The type of `this` isn't built
-    // yet, so the field lookup uses the enclosing type.
-    ast_t* parent = ast_parent(ast);
-
-    if((ast_id(parent) != TK_DOT) && (ast_id(parent) != TK_CHAIN) &&
-      !reads_field_of(ast, opt->check.frame->type))
-      cap = TK_TAG;
-  }
+  if(!cap_sendable(cap) && (opt->check.frame->recover != NULL) &&
+    !is_recover_receiver(ast))
+    cap = TK_TAG;
 
   bool make_arrow = false;
 
