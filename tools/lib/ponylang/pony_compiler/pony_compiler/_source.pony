@@ -18,3 +18,9 @@ struct _Source
     """
     Length of the source, including the `'\0'` terminator.
     """
+
+  fun text_len(): USize =>
+    """
+    Length of the source without the terminator.
+    """
+    len - 1

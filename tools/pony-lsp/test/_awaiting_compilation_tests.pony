@@ -1,0 +1,776 @@
+use ".."
+use ws = "../workspace"
+use "collections"
+use "files"
+use "json"
+use "pony_compiler"
+use "pony_test"
+
+primitive \nodoc\ _AwaitingCompilationTests is TestList
+  """
+  What the client does while a compilation is running, and what later
+  compilations change. At the start, the package `b` uses the package `a`, and
+  `c` uses neither.
+  """
+  new make() =>
+    None
+
+  fun tag tests(test: PonyTest) =>
+    let text = _AwaitingSource()
+    let bad = _AwaitingSource("fun bad() => missing")
+    let added = _AwaitingSource("fun added(): U8 => 1")
+    let mismatch = _AwaitingSource("fun bad(): String => U8(1)")
+    let lib = "primitive Lib\n"
+    let more = "primitive More\n  fun f() => missing\n"
+    let uses_lib: String =
+      "use \"../a\"\n" + _AwaitingSource("fun f() => Lib")
+    let self: String =
+      text + "interface Self\n  fun me(): Self box => this\n"
+    let self_bad: String = self + "\nprimitive P\n  fun bad() => error\n"
+    let uses_a: String = "use \"../a\"\n" + text
+    let uses_self: String = "use \"../a\"\n" + text + "struct S is Self\n"
+    let uses_empty: String = "use \"../empty\"\n" + text
+
+    _test(
+      test,
+      "opened/other_package",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.open("c/main.pony") }, [])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.symbols("c/main.pony") }, ["symbols c: Main.create"])
+      ])
+    _test(
+      test,
+      "opened/used_package",
+      [ _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.open("a/main.pony") }, [])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.symbols("a/main.pony") }, ["symbols a: Main.create"])
+      ])
+    _test(
+      test,
+      "opened/failed_package",
+      [ _step({(c) => c.write("a/main.pony", bad) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.open("a/more.pony") }, [])
+        _step({(c) => c.finish() }, ["errors a/main.pony"])
+      ])
+    _test(
+      test,
+      "opened/new_file",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.write("a/new.pony", "primitive New\n") }, [])
+        _step({(c) => c.open("a/new.pony") }, [])
+        _step({(c) => c.finish() }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "opened/closed_again",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.open("c/main.pony") }, [])
+        _step({(c) => c.close("c/main.pony") }, [])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "opened/other_closed",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.open("b/main.pony") }, [])
+        _step({(c) => c.open("c/main.pony") }, [])
+        _step({(c) => c.close("b/main.pony") }, [])
+        _step({(c) => c.finish() }, ["compile c"])
+      ])
+    _test(
+      test,
+      "opened/one_of_two_closed",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.open("c/main.pony") }, [])
+        _step({(c) => c.open("c/main%2Epony") }, [])
+        _step({(c) => c.close("c/main.pony") }, [])
+        _step({(c) => c.finish() }, ["compile c"])
+      ])
+    _test(
+      test,
+      "opened/failed_other_package",
+      [ _step({(c) => c.write("a/main.pony", bad) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.open("c/main.pony") }, [])
+        _step({(c) => c.finish() }, ["errors a/main.pony"; "compile c"])
+      ])
+
+    _test(
+      test,
+      "saved/new_text",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.save("a/main.pony", added) }, [])
+        _step({(c) => c.finish() }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step(
+          {(c) => c.symbols("a/main.pony") },
+          ["symbols a: Main.create.added"])
+      ])
+    _test(
+      test,
+      "saved/same_text",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.save("a/main.pony", text) }, [])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "saved/without_text",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step(
+          {(c) => c.save("a/main.pony", text where send_text = false) }, [])
+        _step({(c) => c.finish() }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "saved/fixed",
+      [ _step({(c) => c.write("a/main.pony", bad) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.save("a/main.pony", text) }, [])
+        _step({(c) => c.finish() }, ["errors a/main.pony"; "compile a"])
+        _step({(c) => c.finish() }, ["no errors a/main.pony"])
+      ])
+    _test(
+      test,
+      "saved/closed",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.save("a/main.pony", added) }, [])
+        _step({(c) => c.close("a/main.pony") }, [])
+        _step({(c) => c.finish() }, ["compile a"])
+      ])
+    _test(
+      test,
+      "saved/two_files",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.save("a/main.pony", bad) }, [])
+        _step({(c) => c.save("a/more.pony", lib) }, [])
+        _step({(c) => c.finish() }, ["compile a"])
+        _step({(c) => c.finish() }, ["errors a/main.pony"])
+      ])
+    _test(
+      test,
+      "saved/again",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.save("a/main.pony", added) }, [])
+        _step({(c) => c.save("c/main.pony", added) }, [])
+        _step({(c) => c.finish() }, ["compile a"])
+        _step({(c) => c.save("a/main.pony", text) }, [])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.finish() }, ["compile a"])
+      ])
+    _test(
+      test,
+      "saved/several_packages",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.save("a/main.pony", added) }, [])
+        _step({(c) => c.save("b/main.pony", added) }, [])
+        _step({(c) => c.save("c/main.pony", added) }, [])
+        _step(
+          {(c) => c.finish_all() }, ["compile a"; "compile b"; "compile c"])
+      ])
+    _test(
+      test,
+      "saved/then_opened",
+      [ _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.open("a/main.pony") }, [])
+        _step({(c) => c.save("a/main.pony", added) }, [])
+        _step({(c) => c.open("a/main%2Epony") }, [])
+        _step({(c) => c.finish() }, ["compile a"])
+      ])
+
+    _test(
+      test,
+      "symbols/success",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.symbols("a/main.pony") }, [])
+        _step({(c) => c.finish() }, ["symbols a: Main.create"])
+      ])
+    _test(
+      test,
+      "symbols/failure",
+      [ _step({(c) => c.write("a/main.pony", bad) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.symbols("a/main.pony") }, [])
+        _step({(c) => c.finish() }, ["errors a/main.pony"; "symbols a:"])
+      ])
+    _test(
+      test,
+      "symbols/failed_before",
+      [ _step({(c) => c.write("a/main.pony", bad) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.finish() }, ["errors a/main.pony"])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.symbols("a/main.pony") }, ["symbols a:"])
+      ])
+    _test(
+      test,
+      "symbols/next_compilation",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.open("c/main.pony") }, [])
+        _step({(c) => c.symbols("c/main.pony") }, [])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.finish() }, ["symbols c: Main.create"])
+      ])
+    _test(
+      test,
+      "symbols/earlier_result",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.save("a/main.pony", added) }, ["compile a"])
+        _step({(c) => c.symbols("a/main.pony") }, ["symbols a: Main.create"])
+      ])
+    _test(
+      test,
+      "symbols/closed",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.symbols("a/main.pony") }, [])
+        _step({(c) => c.close("a/main.pony") }, [])
+        _step({(c) => c.finish() }, ["symbols a: none"])
+      ])
+
+    _test(
+      test,
+      "errors/two_programs",
+      [ _step({(c) => c.write("a/main.pony", mismatch) }, [])
+        _step({(c) => c.write("c/main.pony", mismatch) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step(
+          {(c) => c.finish() },
+          ["2 errors a/main.pony"; "2 errors unsigned.pony"])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step(
+          {(c) => c.finish() },
+          ["2 errors c/main.pony"; "4 errors unsigned.pony"])
+        _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
+        _step(
+          {(c) => c.finish() },
+          ["no errors a/main.pony"; "2 errors unsigned.pony"; "compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.save("c/main.pony", text) }, ["compile c"])
+        _step(
+          {(c) => c.finish() },
+          ["no errors c/main.pony"; "no errors unsigned.pony"])
+      ])
+    _test(
+      test,
+      "errors/fixed_in_used_package",
+      [ _step({(c) => c.write("b/main.pony", uses_lib) }, [])
+        _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.finish() }, ["errors b/main.pony"])
+        _step({(c) => c.save("a/main.pony", text + lib) }, ["compile a"])
+        _step({(c) => c.finish() }, ["compile b"])
+        _step({(c) => c.finish() }, ["no errors b/main.pony"])
+      ])
+    _test(
+      test,
+      "errors/fixed_in_broken_package",
+      [ _step({(c) => c.write("b/main.pony", uses_lib) }, [])
+        _step({(c) => c.write("a/more.pony", more) }, [])
+        _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step(
+          {(c) => c.finish() }, ["errors a/more.pony"; "errors b/main.pony"])
+        _step({(c) => c.save("a/main.pony", text + lib) }, ["compile a"])
+        _step({(c) => c.finish() }, ["compile b"])
+        _step({(c) => c.finish() }, ["no errors b/main.pony"])
+      ])
+    _test(
+      test,
+      "errors/in_used_package",
+      [ _step({(c) => c.write("a/main.pony", bad) }, [])
+        _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.finish() }, ["errors a/main.pony"])
+        _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
+        _step({(c) => c.finish() }, ["no errors a/main.pony"; "compile b"])
+        _step({(c) => c.symbols("b/main.pony") }, [])
+        _step({(c) => c.finish() }, ["symbols b: Main.create"])
+      ])
+    _test(
+      test,
+      "errors/save_failed",
+      [ _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.save("a/main.pony", bad) }, ["compile a"])
+        _step({(c) => c.finish() }, ["errors a/main.pony"; "compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
+        _step({(c) => c.finish() }, ["no errors a/main.pony"; "compile c"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "errors/save_compiled_by_user",
+      [ _step({(c) => c.write("c/main.pony", uses_lib) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.write("a/main.pony", text + lib) }, [])
+        _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.save("a/main.pony", text + lib) }, [])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.finish() }, ["no errors c/main.pony"])
+      ])
+    _test(
+      test,
+      "errors/reported_twice",
+      [ _step({(c) => c.write("a/main.pony", bad) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.finish() }, ["errors a/main.pony"])
+        _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.save("b/main.pony", "actor") }, ["compile b"])
+        _step({(c) => c.finish() }, ["errors b/main.pony"; "compile a"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "errors/message_once",
+      [ _step({(c) => c.write("c/main.pony", uses_empty) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["message"; "errors c/main.pony"])
+        _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.save("c/main.pony", uses_empty) }, ["compile c"])
+        _step({(c) => c.finish() }, ["message"])
+      ])
+    _test(
+      test,
+      "errors/new_message",
+      [ _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.delete("c/main.pony") }, [])
+        _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.finish() }, ["no errors c/main.pony"; "message"])
+        _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+      ])
+    _test(
+      test,
+      "errors/caused_by_user",
+      [ _step({(c) => c.write("a/main.pony", self) }, [])
+        _step({(c) => c.write("c/main.pony", uses_self) }, [])
+        _step({(c) => c.write("d/main.pony", uses_self) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step(
+          {(c) => c.finish() },
+          ["errors a/main.pony"; "2 errors c/main.pony"])
+        _step({(c) => c.open("d/main.pony") }, ["compile d"])
+        _step(
+          {(c) => c.finish() },
+          ["2 errors a/main.pony"; "2 errors d/main.pony"])
+        // `b` uses `a` too, and compiles. The errors come back when the
+        // programs that have them are compiled again.
+        _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step(
+          {(c) => c.finish_all() },
+          [ "no errors a/main.pony"
+            "no errors c/main.pony"
+            "no errors d/main.pony"
+            "compile c"
+            "compile d"
+            "errors a/main.pony"
+            "2 errors c/main.pony"
+            "2 errors a/main.pony"
+            "2 errors d/main.pony" ])
+      ])
+    _test(
+      test,
+      "errors/caused_by_user_package_failed",
+      [ _step({(c) => c.write("a/main.pony", self_bad) }, [])
+        _step({(c) => c.write("c/main.pony", uses_self) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step(
+          {(c) => c.finish() },
+          ["errors a/main.pony"; "2 errors c/main.pony"])
+        // Not main.pony, because opening it can change the URI of its errors.
+        _step({(c) => c.open("a/more.pony") }, ["compile a"])
+        _step({(c) => c.finish() }, ["3 errors a/main.pony"])
+        _step({(c) => c.save("b/main.pony", text) }, ["compile b"])
+        _step({(c) => c.finish_all() }, ["compile a"; "compile c"])
+      ])
+    _test(
+      test,
+      "rechecks/after_saves",
+      [ _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
+        _step({(c) => c.save("b/main.pony", text) }, [])
+        _step({(c) => c.save("c/main.pony", text) }, [])
+        _step({(c) => c.finish() }, ["compile b"])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.finish() }, ["no errors c/main.pony"])
+      ])
+    _test(
+      test,
+      "rechecks/both_saved",
+      [ _step({(c) => c.save("a/main.pony", bad) }, ["compile a"])
+        _step({(c) => c.finish() }, ["errors a/main.pony"])
+        _step({(c) => c.save("c/main.pony", bad) }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"; "compile a"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "rechecks/compiled_meanwhile",
+      [ _step({(c) => c.write("a/main.pony", bad) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.finish() }, ["errors a/main.pony"])
+        _step({(c) => c.save("c/main.pony", text) }, ["compile c"])
+        _step({(c) => c.open("b/main.pony") }, [])
+        _step({(c) => c.write("a/main.pony", text) }, [])
+        _step({(c) => c.finish() }, ["compile b"])
+        _step({(c) => c.finish() }, ["no errors a/main.pony"])
+      ])
+    _test(
+      test,
+      "rechecks/two_saved_in_program",
+      [ _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.save("a/main.pony", text) }, [])
+        _step({(c) => c.save("b/main.pony", uses_a) }, [])
+        _step({(c) => c.finish() }, ["errors c/main.pony"; "compile a"])
+        _step({(c) => c.finish() }, ["compile b"])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.write("d/main.pony", text) }, [])
+        _step({(c) => c.open("d/main.pony") }, ["compile d"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "rechecks/saved_meanwhile",
+      [ _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
+        _step({(c) => c.save("b/main.pony", text) }, [])
+        _step({(c) => c.finish() }, ["compile b"])
+        _step({(c) => c.save("c/main.pony", bad) }, [])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "rechecks/once",
+      [ _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
+        _step({(c) => c.save("b/main.pony", text) }, [])
+        _step({(c) => c.finish() }, ["compile b"])
+        _step({(c) => c.symbols("c/main.pony") }, [])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.finish() }, ["symbols c:"])
+        _step({(c) => c.open("a/main.pony") }, [])
+        _step({(c) => c.write("d/main.pony", text) }, [])
+        _step({(c) => c.open("d/main.pony") }, ["compile d"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "errors/deleted_program",
+      [ _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.delete("c") }, [])
+        _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
+        _step({(c) => c.finish() }, ["no errors c/main.pony"])
+      ])
+    _test(
+      test,
+      "errors/opened_again",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.save("a/main.pony", bad) }, ["compile a"])
+        _step({(c) => c.finish() }, ["errors a/main.pony"])
+        _step({(c) => c.open("a/main%2Epony") }, ["errors a/main%2Epony"])
+      ])
+
+  fun tag _test(
+    test: PonyTest,
+    name: String,
+    steps: Array[_AwaitingStep] val)
+  =>
+    test(WsTest(_AwaitingCompilationTest(name, steps)))
+
+  fun tag _step(
+    action: {(_AwaitingClient ref)} val,
+    expected: Array[String] val)
+    : _AwaitingStep
+  =>
+    _AwaitingStep(action, expected)
+
+primitive \nodoc\ _AwaitingSource
+  fun apply(member: String = ""): String =>
+    "actor Main\n  new create(env: Env) =>\n    None\n  " + member + "\n"
+
+class \nodoc\ val _AwaitingStep
+  let action: {(_AwaitingClient ref)} val
+  let expected: Array[String] val
+
+  new val create(
+    action': {(_AwaitingClient ref)} val,
+    expected': Array[String] val)
+  =>
+    action = action'
+    expected = expected'
+
+class \nodoc\ iso _AwaitingCompilationTest is WsUnitTest
+  """
+  Does each step, and checks what the server does after it.
+  """
+  let _name: String
+  let _steps: Array[_AwaitingStep] val
+
+  new iso create(name': String, steps: Array[_AwaitingStep] val) =>
+    _name = name'
+    _steps = steps
+
+  fun name(): String => "awaiting_compilation/" + _name
+
+  fun setup_workspace(builder: WorkspaceBuilder) =>
+    let text = _AwaitingSource()
+    builder.dir("a").file("main.pony", text)
+    builder.dir("b").file("main.pony", "use \"../a\"\n" + text)
+    builder.dir("c").file("main.pony", text)
+    builder.dir("d")
+    builder.dir("empty")
+
+  fun apply(dir: FilePath, h: TestHelper) ? =>
+    h.long_test(60_000_000_000)
+    let root = dir.canonical()?
+    let folders = ws.WorkspaceFolders(FileAuth(h.env.root), [root.path])?
+    _AwaitingClient(h, root, folders, _steps)
+
+actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
+  """
+  A client, and a compiler that compiles at once but keeps the result until a
+  step finishes the compilation.
+  """
+  let _h: TestHelper
+  let _root: FilePath
+  let _manager: ws.WorkspaceManager
+  let _steps: Array[_AwaitingStep] val
+  let _seen: Array[String] = Array[String]
+  let _shown: Map[String, String] = Map[String, String]
+  let _requests: Map[I64, String] = Map[I64, String]
+  var _step: USize = 0
+  var _run: USize = 0
+  var _finish_all: Bool = false
+  var _held:
+    ( (FilePath, (Program val | Array[Error val] val), CompilerNotify tag)
+    | None ) = None
+
+  new create(
+    h: TestHelper,
+    root: FilePath,
+    folders: ws.WorkspaceFolders,
+    steps: Array[_AwaitingStep] val)
+  =>
+    _h = h
+    _root = root
+    _steps = steps
+    let client =
+      JSONObject.update(
+        "capabilities",
+        JSONObject.update(
+          "textDocument",
+          JSONObject.update("publishDiagnostics", JSONObject)))
+    _manager =
+      ws.WorkspaceManager(
+        folders, FileAuth(h.env.root), this, this, Client.from(client), this)
+    _start_step()
+
+  fun ref write(file: String, text: String) =>
+    try
+      with f = File(_root.join(file)?) do
+        f.set_length(0)
+        _h.assert_true(f.write(text), file)
+      end
+    else
+      _h.fail("can't write " + file)
+    end
+
+  fun ref delete(path: String) =>
+    try
+      _h.assert_true(_root.join(path)?.remove(), path)
+    else
+      _h.fail("can't delete " + path)
+    end
+
+  fun ref open(file: String) =>
+    _manager.did_open(
+      _uri(file), Notification(Methods.text_document().did_open(), None))
+
+  fun ref save(file: String, text: String, send_text: Bool = true) =>
+    write(file, text)
+    let params =
+      if send_text then JSONObject.update("text", text) else JSONObject end
+    _manager.did_save(
+      _uri(file), Notification(Methods.text_document().did_save(), params))
+
+  fun ref close(file: String) =>
+    _manager.did_close(
+      _uri(file), Notification(Methods.text_document().did_close(), None))
+
+  fun ref symbols(file: String) =>
+    let id = _requests.size().i64() + 1
+    _requests(id) = Path.dir(file)
+    _manager.document_symbols(
+      _uri(file),
+      RequestMessage(id, Methods.text_document().document_symbol(), None))
+
+  fun ref finish() =>
+    match \exhaustive\ _held = None
+    | (let package: FilePath,
+      let result: (Program val | Array[Error val] val),
+      let notify: CompilerNotify tag)
+    =>
+      _run = _run + 1
+      notify.done_compiling(package, result, _run)
+    | None =>
+      _h.fail("no compilation to finish in step " + _step.string())
+    end
+
+  fun ref finish_all() =>
+    """
+    Finish this compilation, and each one that starts from now on.
+    """
+    _finish_all = true
+    finish()
+
+  fun _uri(file: String): String =>
+    _ClientSpelling.uri(_root.path) + "/" + file
+
+  fun _file(uri: String): String =>
+    """
+    Return the path in the workspace of a file, or the name of another file. The
+    server encodes the URI of a file that isn't open differently on Windows.
+    """
+    for root in [_uri(""); Uris.from_path(_root.path) + "/"].values() do
+      if uri.at(root) then return uri.substring(root.size().isize()) end
+    end
+    Path.base(uri)
+
+  fun _package(dir: String): String =>
+    try Path.rel(_root.path, dir)? else dir end
+
+  fun ref _start_step() =>
+    try
+      _steps(_step)?.action(this)
+      _barrier(5)
+    else
+      _h.complete(true)
+    end
+
+  fun ref _barrier(round_trips: I64) =>
+    """
+    Wait until the manager has handled what this actor sent to it, including the
+    results of up to `round_trips` compilations in a row.
+    """
+    _manager.workspace_symbol(
+      "",
+      RequestMessage(-round_trips, Methods.workspace().symbol(), None))
+
+  be send(msg: Message val) =>
+    match msg
+    | let response: ResponseMessage =>
+      match response.id
+      | let id: I64 if id < -1 => _barrier(-id - 1)
+      | -1 =>
+        try
+          let expected = _steps(_step)?.expected
+          let label: String = "step " + _step.string()
+          _h.assert_array_eq_unordered[String](expected, _seen, label)
+        end
+        _seen.clear()
+        _step = _step + 1
+        _start_step()
+      | let id: I64 =>
+        _seen.push(
+          "symbols " + _requests.get_or_else(id, "?") + ":" +
+          _symbol_names(response.result))
+      end
+    | let notification: Notification
+      if notification.method == Methods.window().show_message()
+    =>
+      _seen.push("message")
+    | let notification: Notification =>
+      try
+        let params = notification.params as JSONObject
+        let uri = params("uri")? as String
+        let file = _file(uri)
+        let diagnostics = params("diagnostics")? as JSONArray
+        let text: String = diagnostics.print()
+        if text != _shown.get_or_else(file, "[]") then
+          let count = diagnostics.size()
+          _seen.push(
+            if count == 0 then
+              "no errors " + file
+            elseif count == 1 then
+              "errors " + file
+            else
+              count.string() + " errors " + file
+            end)
+        end
+        _shown(file) = text
+      else
+        _h.fail("unexpected notification: " + notification.string())
+      end
+    end
+
+  fun _symbol_names(result: (JSONValue | None)): String =>
+    match result
+    | let symbols': JSONArray =>
+      let names = String
+      for symbol in symbols'.values() do
+        try
+          let object' = symbol as JSONObject
+          names.append(" ")
+          names.append(object'("name")? as String)
+          for child in (object'("children")? as JSONArray).values() do
+            names.append(".")
+            names.append((child as JSONObject)("name")? as String)
+          end
+        end
+      end
+      names.clone()
+    else
+      " none"
+    end
+
+  be compile(
+    package: FilePath,
+    paths: Array[FilePath] val,
+    notify: CompilerNotify tag)
+  =>
+    _seen.push("compile " + _package(package.path))
+    _h.assert_true(_held is None, "two compilations at once")
+    let stdlib = _DiagnosticErrors._stdlib()
+    let result =
+      Compiler.compile(package, [stdlib] where limit = PassFinaliser)
+    _held = (package, result, notify)
+    if _finish_all then finish() end
+
+  be log(data: String, message_type: MessageType = Debug) => None
+  be apply_settings(settings: (Settings | None)) => None
+  be set_notifier(notifier: Notifier tag) => None
+  be dispose() => None
+
+  be send_request(
+    method: String,
+    params: (JSONObject | JSONArray | None),
+    notify: (ResponseNotify | None) = None)
+  =>
+    None

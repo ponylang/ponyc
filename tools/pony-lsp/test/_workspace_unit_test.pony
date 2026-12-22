@@ -106,8 +106,9 @@ class \nodoc\ ref WorkspaceBuilder
     this._workspace_dir = workspace_dir
     // write dir-local files
     for (file_name, content) in this._files.pairs() do
-      let fd = workspace_dir.create_file(file_name)?
-      fd.write(content)
+      workspace_dir.create_file(file_name)?
+        .> write(content)
+        .dispose()
     end
     // build dir builders
     for dir_builder in this._dir_builders.values() do
@@ -150,8 +151,9 @@ class \nodoc\ ref WorkspaceDirBuilder
     let this_dir: Directory ref = parent_dir.open(this._path)?
     // populate local files
     for (file_name, content) in this._files.pairs() do
-      let fd = this_dir.create_file(file_name)?
-      fd.write(content)
+      this_dir.create_file(file_name)?
+        .> write(content)
+        .dispose()
     end
 
     // build sub dir builders

@@ -1,5 +1,5 @@
 use ws = "../workspace"
-use "json"
+use "pony_compiler"
 use "pony_test"
 
 primitive \nodoc\ _PublishedDiagnosticsTests is TestList
@@ -8,37 +8,79 @@ primitive \nodoc\ _PublishedDiagnosticsTests is TestList
 
   fun tag tests(test: PonyTest) =>
     test(_PublishedDiagnosticsTest)
+    test(_ProgramErrorsTest)
 
 class \nodoc\ iso _PublishedDiagnosticsTest is UnitTest
   fun name(): String => "published_diagnostics"
 
-  fun apply(h: TestHelper) ? =>
-    let some = JSONArray.push("a diagnostic")
+  fun apply(h: TestHelper) =>
     let published: ws.PublishedDiagnostics ref = ws.PublishedDiagnostics
-    let show =
-      {(diagnostics: JSONArray, uris: Array[String] val, program: String = "/p")
-      : ws.ShownDiagnostics
+    h.assert_array_eq[String]([], published.update("/a", ["x"; "y"]))
+    h.assert_array_eq[String]([], published.update("/b", []))
+    h.assert_array_eq[String](["/a"], _all(published.paths()))
+    h.assert_array_eq[String](["x"], published.update("/a", ["y"; "z"]))
+    h.assert_array_eq[String](["y"; "z"], published.update("/a", []))
+    h.assert_array_eq[String]([], _all(published.paths()))
+    h.assert_array_eq[String]([], published.update("/a", ["y"]))
+
+  fun _all(paths: Iterator[String]): Array[String] =>
+    Array[String] .> concat(paths)
+
+class \nodoc\ iso _ProgramErrorsTest is UnitTest
+  fun name(): String => "program_errors"
+
+  fun apply(h: TestHelper) =>
+    let errors: ws.ProgramErrors ref = ws.ProgramErrors
+    let check =
+      {ref(
+        expected: Array[String] val,
+        failed: Array[String] val,
+        loc: SourceLoc = __loc)
       =>
-        ws.ShownDiagnostics(diagnostics, program, uris)
+        let messages = Array[String]
+        for err in errors.errors().values() do messages.push(err.msg) end
+        h.assert_array_eq_unordered[String](expected, messages where loc = loc)
+        h.assert_array_eq_unordered[String](
+          failed, Array[String] .> concat(errors.failed_programs())
+          where loc = loc)
       }
-    h.assert_error({() ? => ws.PublishedDiagnostics("/a")? })
 
-    h.assert_array_eq[String](
-      [], published.update("/a", show(some, ["x"; "y"])))
-    h.assert_eq[USize](1, published("/a")?.diagnostics.size())
-    published.update("/b", show(JSONArray, ["z"]))
-    published.update("/c", show(some, ["z"], "/q"))
-    h.assert_array_eq[String](["/a"], published.paths_for("/p"))
-    h.assert_array_eq[String](["/c"], published.paths_for("/q"))
-    // A document in the program's directory, with diagnostics from another one.
-    published.update("/r/d", show(some, ["w"], "/q"))
-    h.assert_array_eq[String](["/r/d"], published.paths_for("/r"))
-    published.update("/r/d", show(JSONArray, ["w"], "/r"))
-    h.assert_array_eq_unordered[String](["/a"; "/c"], published.paths_in("/"))
-    h.assert_array_eq[String]([], published.paths_in("/a"))
+    errors.failed(
+      "/p", _errors([("/p/a", "1"); ("/p/a", "2"); ("/lib/x", "3")]), "")
+    check(["1"; "2"; "3"], ["/p"])
+    errors.failed("/q", _errors([("/q/a", "4"); ("/lib/y", "5")]), "")
+    check(["1"; "2"; "3"; "4"; "5"], ["/p"; "/q"])
 
-    h.assert_array_eq[String](["x"], published.update("/a", show(some, ["y"])))
-    h.assert_array_eq[String](
-      ["y"], published.update("/a", show(JSONArray, ["x"])))
-    h.assert_array_eq[String]([], published.paths_for("/p"))
-    h.assert_array_eq[String]([], published.update("/a", show(some, ["y"])))
+    // Both have errors in `/lib/x`.
+    errors.failed("/q", _errors([("/q/a", "4"); ("/lib/x", "6")]), "")
+    check(["1"; "2"; "3"; "4"; "6"], ["/p"; "/q"])
+    errors.failed("/q", _errors([("/q/a", "7")]), "")
+    check(["1"; "2"; "3"; "7"], ["/p"; "/q"])
+
+    // `/lib` compiled by itself, and has another error. The others stay.
+    errors.failed("/lib", _errors([("/lib/z", "8")]), "")
+    check(["1"; "2"; "3"; "7"; "8"], ["/p"; "/q"; "/lib"])
+
+    // `/r` uses `/lib` and has all files of it.
+    errors.failed("/s", _errors([("/lib/x", "9")]), "")
+    h.assert_array_eq_unordered[String](
+      ["/p"; "/s"], errors.succeeded("/r", ["/r"; "/lib"]))
+    check(["1"; "2"; "7"], ["/p"; "/q"; "/s"])
+
+    // Only errors without a file.
+    h.assert_eq[String]("", errors.message("/p"))
+    errors.failed("/p", _errors([]), "a message")
+    h.assert_eq[String]("a message", errors.message("/p"))
+    check(["7"], ["/p"; "/q"; "/s"])
+    h.assert_array_eq[String]([], errors.succeeded("/q", ["/q"]))
+    check([], ["/p"; "/s"])
+
+  fun _errors(
+    messages: Array[(String, String)] val)
+    : Array[(String, Error)]
+  =>
+    let errors = Array[(String, Error)]
+    for (file, message) in messages.values() do
+      errors.push((file, Error.message(message)))
+    end
+    errors

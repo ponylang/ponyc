@@ -321,8 +321,7 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
   fun box source_contents(): (String box | None) =>
     try
       let s = source()()?
-      // source_t.len includes the null terminator; exclude it.
-      String.from_cpointer(s.m, s.len - 1)
+      String.from_cpointer(s.m, s.text_len())
     end
 
   fun box module_data(): NullablePointer[_Package] =>

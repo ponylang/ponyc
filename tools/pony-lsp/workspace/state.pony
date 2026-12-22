@@ -127,7 +127,6 @@ class DocumentState
   var _diagnostics: FromCompilerRun[Array[Diagnostic] ref]
   var _position_index: FromCompilerRun[PositionIndex val]
   var _document_symbols: FromCompilerRun[Array[DocumentSymbol]]
-  var _hash: FromCompilerRun[USize]
   var _compiler_run_id: USize
 
   new create(path': String, channel': Channel) =>
@@ -137,7 +136,6 @@ class DocumentState
     _file = _file.empty()
     _position_index = _position_index.empty()
     _document_symbols = _document_symbols.empty()
-    _hash = _hash.empty()
     _compiler_run_id = 0
 
   fun ref update(run_id: USize, file': SourceFile val) =>
@@ -151,7 +149,6 @@ class DocumentState
       _document_symbols =
         FromCompilerRun[Array[DocumentSymbol]]
           .create(run_id, DocumentSymbols.from_file(file', _channel))
-      _hash.update(run_id, file'.hash())
     end
 
   fun ref add_diagnostic(run_id: USize, diagnostic: Diagnostic) =>
@@ -187,9 +184,6 @@ class DocumentState
 
   fun box position_index(): (PositionIndex val | None) =>
     _position_index.get(_compiler_run_id)
-
-  fun box module_hash(): (USize | None) =>
-    _hash.get(_compiler_run_id)
 
   fun ref document_symbols(): Array[DocumentSymbol] =>
     """

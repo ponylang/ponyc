@@ -235,7 +235,7 @@ actor \nodoc\ _DiagnosticObserver is (Channel & RequestSender)
           (uri == Uris.from_path(Path.join(_dir.path, "main.pony"))) or
           (uri == Uris.from_path(Path.join(_dir.path, "foo.pony"))), uri)
         let diagnostics = nav("diagnostics").as_array()?
-        if _phase >= 3 then _h.assert_eq[USize](0, diagnostics.size()) end
+        if _phase == 4 then _h.assert_eq[USize](0, diagnostics.size()) end
         diagnostic_count = diagnostic_count + diagnostics.size()
       else
         _h.fail("Unexpected notification: " + notification.string())
@@ -245,7 +245,7 @@ actor \nodoc\ _DiagnosticObserver is (Channel & RequestSender)
       shown)
     _h.assert_eq[USize](if _publish then 2 else 0 end, published)
     _h.assert_eq[USize](
-      if _publish and (_phase <= 2) then 4 else 0 end, diagnostic_count)
+      if _publish and (_phase <= 3) then 4 else 0 end, diagnostic_count)
     _h.assert_eq[USize](if (not _publish) and _refresh then 1 else 0 end,
       _refreshes)
 
