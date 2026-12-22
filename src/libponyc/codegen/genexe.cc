@@ -3664,278 +3664,287 @@ static void reach_exported_types(compile_t* c, ast_t* program)
   }
 }
 
-static bool generate_by_value_thunks(compile_t* c, ast_t* program)
+struct by_value_thunk_t
+{
+  ast_t* decl;
+  LLVMTypeRef type;
+};
+
+// Whether two declarations of one C function have the same number of
+// parameters, and `\by_value\` in the same places. Reports an error if they
+// don't. The types of the thunks can't show it. A struct is a pointer there,
+// and a struct result is another parameter.
+static bool same_by_value(compile_t* c, ast_t* decl, ast_t* other)
+{
+  AST_GET_CHILDREN(decl, id, result, params);
+  AST_GET_CHILDREN(other, other_id, other_result, other_params);
+  strtable_t* strtab = c->opt->strtab;
+  const char* conflict = "only one of them has \\by_value\\ here";
+  ast_t* differs = NULL;
+
+  if(ast_childcount(params) != ast_childcount(other_params))
+  {
+    conflict = "declarations have an incompatible number of parameters";
+    differs = decl;
+  }
+  else if(ast_has_annotation(ast_child(result), "by_value", strtab) !=
+    ast_has_annotation(ast_child(other_result), "by_value", strtab))
+  {
+    differs = ast_child(result);
+  }
+  else
+  {
+    ast_t* other_param = ast_child(other_params);
+
+    for(ast_t* param = ast_child(params); (param != NULL) && (differs == NULL);
+      param = ast_sibling(param))
+    {
+      if(ast_has_annotation(param, "by_value", strtab) !=
+        ast_has_annotation(other_param, "by_value", strtab))
+        differs = param;
+
+      other_param = ast_sibling(other_param);
+    }
+  }
+
+  if(differs == NULL)
+    return true;
+
+  ast_error(c->opt->check.errors, differs, "conflicting declarations for FFI "
+    "function: %s", conflict);
+  ast_error_continue(c->opt->check.errors, other, "first declaration is here");
+  return false;
+}
+
+// Generates a C function for each `\by_value\` declaration that a call uses.
+// Pony passes a struct as a pointer, and the C function passes the struct
+// itself.
+static bool generate_by_value_thunks(compile_t* c)
 {
   errors_t* errors = c->opt->check.errors;
-  bool any = false;
   bool ok = true;
+  std::vector<by_value_thunk_t> thunks;
 
-  for(ast_t* module = ast_child(program); module != NULL;
-    module = ast_sibling(module))
+  for(list_t* p = c->reach->by_value_ffi; p != NULL; p = ponyint_list_next(p))
   {
-    for(ast_t* file = ast_child(module); file != NULL;
-      file = ast_sibling(file))
-    {
-      for(ast_t* node = ast_child(file); node != NULL;
-        node = ast_sibling(node))
-      {
-        if(ast_id(node) != TK_USE)
-          continue;
+    ast_t* ffidecl = (ast_t*)ponyint_list_data(p);
+    codegen_switch_module(c, codegen_module_index_for_module(c,
+      ast_nearest(ffidecl, TK_MODULE)));
 
-        ast_t* ffidecl = NULL;
-        for(ast_t* child = ast_child(node); child != NULL;
-          child = ast_sibling(child))
+    AST_GET_CHILDREN(ffidecl, id, ret_typeargs, params);
+    ast_t* ret_type_ast = ast_child(ret_typeargs);
+    bool ret_by_value = ast_has_annotation(ret_type_ast, "by_value",
+      c->opt->strtab);
+    size_t param_count = ast_childcount(params);
+
+    const char* f_name = ast_name(id) + 1;
+
+    // TK_STRING names allow arbitrary text, which would inject C code
+    // into the generated thunk source.
+    bool valid_c_id = (f_name[0] != '\0') &&
+      (f_name[0] == '_' || (f_name[0] >= 'A' && f_name[0] <= 'Z') ||
+       (f_name[0] >= 'a' && f_name[0] <= 'z'));
+
+    for(const char* ch = f_name + 1; valid_c_id && *ch != '\0'; ch++)
+    {
+      if(*ch != '_' && !(*ch >= 'A' && *ch <= 'Z') &&
+        !(*ch >= 'a' && *ch <= 'z') && !(*ch >= '0' && *ch <= '9'))
+      {
+        valid_c_id = false;
+      }
+    }
+
+    if(!valid_c_id)
+    {
+      ast_error(errors, id,
+        "FFI name '%s' is not a valid C identifier and cannot be "
+        "used with \\by_value\\", f_name);
+      ok = false;
+      continue;
+    }
+
+    reach_type_t* ret_type = reach_type(c->reach, ret_type_ast, c->opt);
+    pony_assert(ret_type != NULL);
+    bool ret_is_struct = false;
+
+    if(ret_by_value)
+    {
+      if(is_pointer(ret_type->ast) || is_nullable_pointer(ret_type->ast))
+      {
+        ast_error(errors, ffidecl,
+          "Pointer/NullablePointer is already passed by reference and "
+          "cannot be used with \\by_value\\ FFI '%s'", f_name);
+        ok = false;
+        continue;
+      }
+
+      if(ret_type->underlying != TK_STRUCT)
+      {
+        ast_error(errors, ffidecl,
+          "\\by_value\\ on return type of '%s' requires a struct type",
+          f_name);
+        ok = false;
+        continue;
+      }
+
+      ret_is_struct = true;
+    }
+
+    reach_type_t** param_types = NULL;
+    bool* param_by_value = NULL;
+    size_t alloc_count = param_count;
+
+    if(param_count > 0)
+    {
+      param_types = (reach_type_t**)ponyint_pool_alloc_size(
+        alloc_count * sizeof(reach_type_t*));
+      param_by_value = (bool*)ponyint_pool_alloc_size(
+        alloc_count * sizeof(bool));
+
+      ast_t* param = ast_child(params);
+      bool params_ok = true;
+
+      for(size_t i = 0; i < param_count; i++)
+      {
+        param_by_value[i] = ast_has_annotation(param, "by_value",
+          c->opt->strtab);
+
+        if(ast_id(param) == TK_ELLIPSIS)
         {
-          if(ast_id(child) == TK_FFIDECL)
+          ast_error(errors, param,
+            "\\by_value\\ is not compatible with variadic FFI "
+            "declarations");
+          params_ok = false;
+          break;
+        }
+
+        ast_t* p_type = ast_childidx(param, 1);
+
+        if(p_type == NULL || ast_id(p_type) != TK_NOMINAL)
+        {
+          ast_error(errors, param,
+            "cannot resolve parameter type for \\by_value\\ FFI '%s'",
+            f_name);
+          params_ok = false;
+          break;
+        }
+
+        param_types[i] = reach_type(c->reach, p_type, c->opt);
+
+        pony_assert(param_types[i] != NULL);
+
+        if(param_by_value[i])
+        {
+          if(is_pointer(param_types[i]->ast) ||
+            is_nullable_pointer(param_types[i]->ast))
           {
-            ffidecl = child;
+            ast_error(errors, param,
+              "Pointer/NullablePointer is already passed by reference "
+              "and cannot be used with \\by_value\\ FFI '%s'", f_name);
+            params_ok = false;
+            break;
+          }
+
+          if(param_types[i]->underlying != TK_STRUCT)
+          {
+            ast_error(errors, param,
+              "\\by_value\\ on parameter of '%s' requires a struct type",
+              f_name);
+            params_ok = false;
             break;
           }
         }
 
-        if(ffidecl == NULL)
-          continue;
-
-        AST_GET_CHILDREN(ffidecl, id, ret_typeargs, params, named_params,
-          can_err);
-
-        ast_t* ret_type_ast = ast_child(ret_typeargs);
-        bool ret_by_value = (ret_type_ast != NULL) &&
-          ast_has_annotation(ret_type_ast, "by_value", c->opt->strtab);
-
-        size_t param_count = ast_childcount(params);
-        bool has_any_by_value = ret_by_value;
-
-        if(!has_any_by_value)
-        {
-          ast_t* param = ast_child(params);
-          for(size_t i = 0; i < param_count; i++)
-          {
-            if(ast_has_annotation(param, "by_value", c->opt->strtab))
-            {
-              has_any_by_value = true;
-              break;
-            }
-            param = ast_sibling(param);
-          }
-        }
-
-        if(!has_any_by_value)
-          continue;
-
-        any = true;
-
-        const char* f_name = ast_name(id) + 1;
-
-        // TK_STRING names allow arbitrary text, which would inject C code
-        // into the generated thunk source.
-        bool valid_c_id = (f_name[0] != '\0') &&
-          (f_name[0] == '_' || (f_name[0] >= 'A' && f_name[0] <= 'Z') ||
-           (f_name[0] >= 'a' && f_name[0] <= 'z'));
-
-        for(const char* ch = f_name + 1; valid_c_id && *ch != '\0'; ch++)
-        {
-          if(*ch != '_' && !(*ch >= 'A' && *ch <= 'Z') &&
-            !(*ch >= 'a' && *ch <= 'z') && !(*ch >= '0' && *ch <= '9'))
-          {
-            valid_c_id = false;
-          }
-        }
-
-        if(!valid_c_id)
-        {
-          ast_error(errors, id,
-            "FFI name '%s' is not a valid C identifier and cannot be "
-            "used with \\by_value\\", f_name);
-          ok = false;
-          continue;
-        }
-
-        // LLVMLinkModules2 rejects duplicate symbol definitions.
-        printbuf_t* dedup_buf = printbuf_new();
-        printbuf(dedup_buf, "__pony_thunk_%s", f_name);
-        bool already_linked =
-          LLVMGetNamedFunction(c->module, dedup_buf->m) != NULL;
-        printbuf_free(dedup_buf);
-
-        if(already_linked)
-          continue;
-
-        reach_type_t* ret_type = NULL;
-        bool ret_is_struct = false;
-
-        if(ret_type_ast != NULL)
-          ret_type = reach_type(c->reach, ret_type_ast, c->opt);
-
-        if(ret_type == NULL)
-          continue;
-
-        if(ret_by_value)
-        {
-          if(is_pointer(ret_type->ast) || is_nullable_pointer(ret_type->ast))
-          {
-            ast_error(errors, ffidecl,
-              "Pointer/NullablePointer is already passed by reference and "
-              "cannot be used with \\by_value\\ FFI '%s'", f_name);
-            ok = false;
-            continue;
-          }
-
-          if(ret_type->underlying != TK_STRUCT)
-          {
-            ast_error(errors, ffidecl,
-              "\\by_value\\ on return type of '%s' requires a struct type",
-              f_name);
-            ok = false;
-            continue;
-          }
-
-          ret_is_struct = true;
-        }
-
-        reach_type_t** param_types = NULL;
-        bool* param_by_value = NULL;
-        size_t alloc_count = param_count;
-
-        if(param_count > 0)
-        {
-          param_types = (reach_type_t**)ponyint_pool_alloc_size(
-            alloc_count * sizeof(reach_type_t*));
-          param_by_value = (bool*)ponyint_pool_alloc_size(
-            alloc_count * sizeof(bool));
-
-          ast_t* param = ast_child(params);
-          bool params_ok = true;
-          bool params_unreachable = false;
-
-          for(size_t i = 0; i < param_count; i++)
-          {
-            param_by_value[i] = ast_has_annotation(param, "by_value",
-              c->opt->strtab);
-
-            if(ast_id(param) == TK_ELLIPSIS)
-            {
-              ast_error(errors, param,
-                "\\by_value\\ is not compatible with variadic FFI "
-                "declarations");
-              params_ok = false;
-              break;
-            }
-
-            ast_t* p_type = ast_childidx(param, 1);
-
-            if(p_type == NULL || ast_id(p_type) != TK_NOMINAL)
-            {
-              ast_error(errors, param,
-                "cannot resolve parameter type for \\by_value\\ FFI '%s'",
-                f_name);
-              params_ok = false;
-              break;
-            }
-
-            param_types[i] = reach_type(c->reach, p_type, c->opt);
-
-            if(param_types[i] == NULL)
-            {
-              params_unreachable = true;
-              break;
-            }
-
-            if(param_by_value[i])
-            {
-              if(is_pointer(param_types[i]->ast) ||
-                is_nullable_pointer(param_types[i]->ast))
-              {
-                ast_error(errors, param,
-                  "Pointer/NullablePointer is already passed by reference "
-                  "and cannot be used with \\by_value\\ FFI '%s'", f_name);
-                params_ok = false;
-                break;
-              }
-
-              if(param_types[i]->underlying != TK_STRUCT)
-              {
-                ast_error(errors, param,
-                  "\\by_value\\ on parameter of '%s' requires a struct type",
-                  f_name);
-                params_ok = false;
-                break;
-              }
-            }
-
-            param = ast_sibling(param);
-          }
-
-          if(params_unreachable)
-          {
-            ponyint_pool_free_size(
-              alloc_count * sizeof(reach_type_t*), param_types);
-            ponyint_pool_free_size(
-              alloc_count * sizeof(bool), param_by_value);
-            continue;
-          }
-
-          if(!params_ok)
-          {
-            ponyint_pool_free_size(
-              alloc_count * sizeof(reach_type_t*), param_types);
-            ponyint_pool_free_size(
-              alloc_count * sizeof(bool), param_by_value);
-            ok = false;
-            continue;
-          }
-        }
-
-        printbuf_t* src_buf = printbuf_new();
-
-        if(!generate_thunk_source(src_buf, f_name, param_types,
-          param_by_value, param_count, ret_type, ret_is_struct, errors,
-          c->opt->strtab))
-        {
-          printbuf_free(src_buf);
-          if(param_types != NULL)
-            ponyint_pool_free_size(
-              alloc_count * sizeof(reach_type_t*), param_types);
-          if(param_by_value != NULL)
-            ponyint_pool_free_size(
-              alloc_count * sizeof(bool), param_by_value);
-          ok = false;
-          continue;
-        }
-
-        if(c->opt->verbosity >= VERBOSITY_INFO)
-          fprintf(stderr, " FFI thunk for %s\n", f_name);
-
-        LLVMModuleRef thunk_mod = compile_ffi_thunk(c, c->opt, src_buf->m);
-        printbuf_free(src_buf);
-
-        if(param_types != NULL)
-          ponyint_pool_free_size(
-            alloc_count * sizeof(reach_type_t*), param_types);
-        if(param_by_value != NULL)
-          ponyint_pool_free_size(
-            alloc_count * sizeof(bool), param_by_value);
-
-        if(thunk_mod == NULL)
-        {
-          ast_error(errors, ffidecl,
-            "failed to compile FFI thunk for '%s'", f_name);
-          ok = false;
-          continue;
-        }
-
-        if(LLVMLinkModules2(c->module, thunk_mod))
-        {
-          ast_error(errors, ffidecl,
-            "failed to merge FFI thunk module for '%s'", f_name);
-          ok = false;
-          continue;
-        }
+        param = ast_sibling(param);
       }
+
+      if(!params_ok)
+      {
+        ponyint_pool_free_size(
+          alloc_count * sizeof(reach_type_t*), param_types);
+        ponyint_pool_free_size(
+          alloc_count * sizeof(bool), param_by_value);
+        ok = false;
+        continue;
+      }
+    }
+
+    printbuf_t* src_buf = printbuf_new();
+
+    if(!generate_thunk_source(src_buf, f_name, param_types,
+      param_by_value, param_count, ret_type, ret_is_struct, errors,
+      c->opt->strtab))
+    {
+      printbuf_free(src_buf);
+      if(param_types != NULL)
+        ponyint_pool_free_size(
+          alloc_count * sizeof(reach_type_t*), param_types);
+      if(param_by_value != NULL)
+        ponyint_pool_free_size(
+          alloc_count * sizeof(bool), param_by_value);
+      ok = false;
+      continue;
+    }
+
+    if(c->opt->verbosity >= VERBOSITY_INFO)
+      fprintf(stderr, " FFI thunk for %s\n", f_name);
+
+    LLVMModuleRef thunk_mod = compile_ffi_thunk(c, c->opt, src_buf->m);
+    printbuf_free(src_buf);
+
+    if(param_types != NULL)
+      ponyint_pool_free_size(
+        alloc_count * sizeof(reach_type_t*), param_types);
+    if(param_by_value != NULL)
+      ponyint_pool_free_size(
+        alloc_count * sizeof(bool), param_by_value);
+
+    if(thunk_mod == NULL)
+    {
+      ast_error(errors, ffidecl,
+        "failed to compile FFI thunk for '%s'", f_name);
+      ok = false;
+      continue;
+    }
+
+    printbuf_t* c_name = printbuf_new();
+    printbuf(c_name, "__pony_thunk_%s", f_name);
+    LLVMValueRef thunk = LLVMGetNamedFunction(thunk_mod, c_name->m);
+    printbuf_free(c_name);
+    pony_assert(thunk != NULL);
+    const char* thunk_name = genname_ffi_thunk(c->reach, ffidecl,
+      c->opt->strtab);
+    LLVMSetValueName2(thunk, thunk_name, strlen(thunk_name));
+    LLVMTypeRef thunk_type = LLVMGlobalGetValueType(thunk);
+
+    for(const by_value_thunk_t& other : thunks)
+    {
+      if(ast_name(ast_child(other.decl)) != ast_name(id))
+        continue;
+
+      if(!same_by_value(c, ffidecl, other.decl) ||
+        !gencall_ffi_types_match(c, ffidecl, thunk_type, other.type,
+          other.decl))
+        ok = false;
+
+      break;
+    }
+
+    thunks.push_back({ffidecl, thunk_type});
+
+    if(LLVMLinkModules2(c->module, thunk_mod))
+    {
+      ast_error(errors, ffidecl,
+        "failed to merge FFI thunk module for '%s'", f_name);
+      ok = false;
+      continue;
     }
   }
 
-  if(any && c->opt->verbosity >= VERBOSITY_MINIMAL)
+  codegen_switch_module(c, 0);
+
+  if((c->reach->by_value_ffi != NULL) &&
+    (c->opt->verbosity >= VERBOSITY_MINIMAL))
     fprintf(stderr, "Generated FFI by-value thunks\n");
 
   return ok;
@@ -4044,7 +4053,7 @@ bool genexe(compile_t* c, ast_t* program)
     return true;
   }
 
-  if(!generate_by_value_thunks(c, program))
+  if(!generate_by_value_thunks(c))
   {
     ast_free(main_ast);
     ast_free(env_ast);

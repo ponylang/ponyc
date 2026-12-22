@@ -180,6 +180,10 @@ typedef struct reach_t
   // Whether any reach type has typeargs_differ set.
   bool any_typeargs_differ;
 
+  // The FFI declarations with `\by_value\` that reachable calls use, in the
+  // order that reach finds them.
+  list_t* by_value_ffi;
+
   // Set when reachability aborted because a generic instantiation exceeded
   // REACH_TYPE_DEPTH_LIMIT or REACH_TYPE_SIZE_LIMIT. Per-run and transient: a
   // run that sets it fails the build.
