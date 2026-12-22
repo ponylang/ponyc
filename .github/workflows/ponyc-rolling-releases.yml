@@ -2,7 +2,7 @@ name: "ponyc: Rolling Releases"
 
 on:
   schedule:
-    - cron: "0 12 * * *"
+    - cron: "0 12 * * 1,3,5"
 
 concurrency:
   group: "ponyc-rolling-releases"
@@ -47,7 +47,16 @@ jobs:
   build-and-test-arch:
     needs: rebuild-arch-builder
 
-    name: Build and Test ponyc on Arch
+    # One job for all four combinations can take longer than the 6 hours that
+    # GitHub allows.
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runtime: [debug, release]
+        codegen: [debug, release]
+
+    name: Build and Test ponyc on Arch (${{ matrix.runtime }} runtime, ${{ matrix.codegen }} codegen)
     runs-on: ubuntu-latest
     container:
       image: ${{ needs.rebuild-arch-builder.outputs.image }}
@@ -57,28 +66,23 @@ jobs:
         uses: actions/checkout@v6.0.2
       - name: Build Libs
         run: cmake -DJOBS=4 -P lib/build-libs.cmake
-      - name: Build Debug Runtime
+      - name: Build Runtime
         run: |
-          cmake --preset debug
-          cmake --build --preset debug
-      - name: Test with Debug Runtime
-        run: |
-          PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
-          export PONY_TEST_DEBUGGER
-          PONY_DEBUG=1 ctest --preset debug -L ci-core
-          PONY_DEBUG=1 ctest --preset debug -L ci-weekly
-          ctest --preset debug -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
-      - name: Build Release Runtime
-        run: |
-          cmake --preset release
-          cmake --build --preset release
-      - name: Test with Release Runtime
+          cmake --preset ${{ matrix.runtime }}
+          cmake --build --preset ${{ matrix.runtime }}
+      - name: Test with Debug Codegen
+        if: ${{ matrix.codegen == 'debug' }}
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
           export PONY_TEST_DEBUGGER
-          PONY_DEBUG=1 ctest --preset release -L ci-core
-          PONY_DEBUG=1 ctest --preset release -L ci-weekly
-          ctest --preset release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
+          PONY_DEBUG=1 ctest --preset ${{ matrix.runtime }} -L ci-core
+          PONY_DEBUG=1 ctest --preset ${{ matrix.runtime }} -L ci-weekly
+      - name: Test with Release Codegen
+        if: ${{ matrix.codegen == 'release' }}
+        run: |
+          PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
+          export PONY_TEST_DEBUGGER
+          ctest --preset ${{ matrix.runtime }} -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not failed.
       - name: Send alert on failure or cancellation
         if: ${{ failure() || cancelled() }}
@@ -128,7 +132,16 @@ jobs:
   build-and-test-tumbleweed:
     needs: rebuild-tumbleweed-builder
 
-    name: Build and Test ponyc on Tumbleweed
+    # One job for all four combinations can take longer than the 6 hours that
+    # GitHub allows.
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runtime: [debug, release]
+        codegen: [debug, release]
+
+    name: Build and Test ponyc on Tumbleweed (${{ matrix.runtime }} runtime, ${{ matrix.codegen }} codegen)
     runs-on: ubuntu-latest
     container:
       image: ${{ needs.rebuild-tumbleweed-builder.outputs.image }}
@@ -138,28 +151,23 @@ jobs:
         uses: actions/checkout@v6.0.2
       - name: Build Libs
         run: cmake -DJOBS=4 -P lib/build-libs.cmake
-      - name: Build Debug Runtime
+      - name: Build Runtime
         run: |
-          cmake --preset debug
-          cmake --build --preset debug
-      - name: Test with Debug Runtime
-        run: |
-          PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
-          export PONY_TEST_DEBUGGER
-          PONY_DEBUG=1 ctest --preset debug -L ci-core
-          PONY_DEBUG=1 ctest --preset debug -L ci-weekly
-          ctest --preset debug -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
-      - name: Build Release Runtime
-        run: |
-          cmake --preset release
-          cmake --build --preset release
-      - name: Test with Release Runtime
+          cmake --preset ${{ matrix.runtime }}
+          cmake --build --preset ${{ matrix.runtime }}
+      - name: Test with Debug Codegen
+        if: ${{ matrix.codegen == 'debug' }}
         run: |
           PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
           export PONY_TEST_DEBUGGER
-          PONY_DEBUG=1 ctest --preset release -L ci-core
-          PONY_DEBUG=1 ctest --preset release -L ci-weekly
-          ctest --preset release -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
+          PONY_DEBUG=1 ctest --preset ${{ matrix.runtime }} -L ci-core
+          PONY_DEBUG=1 ctest --preset ${{ matrix.runtime }} -L ci-weekly
+      - name: Test with Release Codegen
+        if: ${{ matrix.codegen == 'release' }}
+        run: |
+          PONY_TEST_DEBUGGER="$(.ci-scripts/test-debugger.sh lldb)"
+          export PONY_TEST_DEBUGGER
+          ctest --preset ${{ matrix.runtime }} -R "^(stdlib|full-programs|frontend-programs|inherit-programs)$"
       # cancelled() too: a job that hits its time limit ends cancelled, not failed.
       - name: Send alert on failure or cancellation
         if: ${{ failure() || cancelled() }}
