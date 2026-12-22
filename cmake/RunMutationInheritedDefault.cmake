@@ -43,8 +43,6 @@ run_case(instrumented 0 "true\nfalse\n5\n5\n6")
 
 # The closure is written once, in _Donor, so it has one set of mutants. Each
 # changes every closure the program makes, whatever type provides _Donor.
-# _Signature's \nomutate\ marks a declaration with no code, so it excludes
-# nothing.
 file(READ "${OUTPUT}/instrumented.mutants.json" _json)
 string(JSON _count LENGTH "${_json}" mutants)
 if(NOT _count EQUAL 2)

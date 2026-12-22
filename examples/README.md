@@ -36,7 +36,7 @@ Multiple definitions of the same method distinguished by `iftype` guards on type
 
 ### [noalloc](language-features/noalloc/)
 
-Uses the `\noalloc\` annotation on methods to guarantee they perform no heap allocation. An interface declares `\noalloc\` on `score()`, and two implementing classes provide `\noalloc\` implementations whose bodies contain no heap allocation.
+Uses the `\noalloc\` annotation on methods to guarantee they perform no heap allocation. A trait declares `\noalloc\` on `score()`, and two implementing classes provide `\noalloc\` implementations whose bodies contain no heap allocation.
 
 ### [printargs](language-features/printargs/)
 

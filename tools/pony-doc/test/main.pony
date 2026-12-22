@@ -50,6 +50,7 @@ actor \nodoc\ Main is TestList
 
     // Inherited method tests
     test(_TestInheritedMethodTypeParamNames)
+    test(_TestInheritedMethodNodoc)
 
     // Synthesized parameter tests
     test(_TestSynthesizedParamName)

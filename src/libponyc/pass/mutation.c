@@ -130,26 +130,6 @@ bool mutation_check_selector(pass_opt_t* opt, ast_t* annotation)
   return ok;
 }
 
-void mutation_inherit_body_selector(ast_t* method, ast_t* adopted_body)
-{
-  if(mutation_selector(adopted_body) != NULL)
-    return;
-
-  ast_t* selector = mutation_selector(method);
-  if(selector == NULL)
-    return;
-
-  // An adopted body and its receiving signature can come from different traits.
-  ast_t* annotations = ast_annotation(adopted_body);
-  if(annotations == NULL)
-  {
-    annotations = ast_from(selector, TK_ANNOTATION);
-    ast_setannotation(adopted_body, annotations);
-  }
-
-  ast_append(annotations, selector);
-}
-
 static uint16_t category_mask(ast_t* selector)
 {
   uint16_t mask = 0;
@@ -246,17 +226,15 @@ static bool resolve_scope(pass_opt_t* opt, ast_t* scope, ast_t* selector,
 bool mutation_resolve_method(pass_opt_t* opt,
   const mutation_type_policy_t* policy, ast_t* method)
 {
-  ast_t* method_selector = mutation_selector(method);
+  ast_t* selector = mutation_selector(method);
   ast_t* body = ast_childidx(method, 7);
-  ast_t* body_selector = mutation_selector(body);
 
   bool ok = true;
   if(ast_id(body) != TK_NONE)
-    ok = resolve_scope(opt, body,
-      body_selector != NULL ? body_selector : method_selector, policy);
+    ok = resolve_scope(opt, body, selector, policy);
 
   if(ok)
-    ok = resolve_scope(opt, ast_childidx(method, 3), method_selector, policy);
+    ok = resolve_scope(opt, ast_childidx(method, 3), selector, policy);
 
   return ok;
 }

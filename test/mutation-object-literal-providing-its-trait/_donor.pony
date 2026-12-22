@@ -1,5 +1,5 @@
 trait \nodoc\ _Signature
-  fun \nomutate\ get(): U64
+  fun get(): U64
 
 trait \nodoc\ _Donor
   fun get(): U64 => U64(1) + 2

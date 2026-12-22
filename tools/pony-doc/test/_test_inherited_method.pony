@@ -16,8 +16,8 @@ class \nodoc\ _TestInheritedMethodTypeParamNames is UnitTest
     try
       let program = _DefaultValueTestHelper._compile(h, source)?
       let docs = doc.Extractor(program, false)
-      let holder = _find_entity(docs, "Holder")?
-      let map = _find_function(holder, "map")?
+      let holder = _FindDocs.entity(docs, "Holder")?
+      let map = _FindDocs.function(holder, "map")?
       h.assert_eq[USize](1, map.type_params.size())
       h.assert_eq[String]("R", map.type_params(0)?.name)
       match map.params(0)?.param_type
@@ -29,16 +29,54 @@ class \nodoc\ _TestInheritedMethodTypeParamNames is UnitTest
       h.fail("extraction failed")
     end
 
-  fun _find_entity(docs: doc.DocProgram, entity: String): doc.DocEntity ? =>
+class \nodoc\ _TestInheritedMethodNodoc is UnitTest
+  """
+  A trait's `\nodoc\` method is missing from the trait's documentation, but is
+  in the documentation of a type that inherits it.
+  """
+  fun name(): String => "InheritedMethod/nodoc"
+
+  fun apply(h: TestHelper) =>
+    let source =
+      "trait Hidden\n" +
+      "  fun \\nodoc\\ single(): U8 => 1\n" +
+      "  fun \\nodoc\\ grouped[A: Any val](): U8 => 1\n" +
+      "  fun \\nodoc\\ grouped[A: Any val](): U8 iftype A <: U8 => 2\n" +
+      "  fun shown(): U8 => 1\n" +
+      "class Inherits is Hidden\n"
+    try
+      let program = _DefaultValueTestHelper._compile(h, source)?
+      let docs = doc.Extractor(program, false)
+      let hidden = _FindDocs.entity(docs, "Hidden")?
+      let inherits = _FindDocs.entity(docs, "Inherits")?
+      h.assert_eq[USize](0, _FindDocs.count(hidden, "single"))
+      h.assert_eq[USize](0, _FindDocs.count(hidden, "grouped"))
+      h.assert_eq[USize](1, _FindDocs.count(hidden, "shown"))
+      h.assert_eq[USize](1, _FindDocs.count(inherits, "single"))
+      h.assert_eq[USize](2, _FindDocs.count(inherits, "grouped"))
+      h.assert_eq[USize](1, _FindDocs.count(inherits, "shown"))
+    else
+      h.fail("extraction failed")
+    end
+
+primitive \nodoc\ _FindDocs
+  fun entity(docs: doc.DocProgram, name: String): doc.DocEntity ? =>
     for m in docs.modules.values() do
       for e in m.public_types.values() do
-        if e.name == entity then return e end
+        if e.name == name then return e end
       end
     end
     error
 
-  fun _find_function(entity: doc.DocEntity, method: String): doc.DocMethod ? =>
-    for f in entity.public_functions.values() do
-      if f.name == method then return f end
+  fun function(entity': doc.DocEntity, name: String): doc.DocMethod ? =>
+    for f in entity'.public_functions.values() do
+      if f.name == name then return f end
     end
     error
+
+  fun count(entity': doc.DocEntity, name: String): USize =>
+    var n: USize = 0
+    for f in entity'.public_functions.values() do
+      if f.name == name then n = n + 1 end
+    end
+    n
