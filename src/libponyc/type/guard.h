@@ -151,26 +151,53 @@ guard_rel_t guard_matches_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
   ast_t* b, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt);
 
 /**
+ * What a comparison of two iftype guards uses about type arguments.
+ * GUARD_TYPEARGS_SEPARATE compares the guards as written.
+ * GUARD_TYPEARGS_SHARED also compares them with one name for the type
+ * parameters that must have the same type argument, and for each combination of
+ * capabilities that the type arguments can have. With Z: C #read, where C is a
+ * class, and Y: Z, it finds that Y <: C val and Z <: C val hold for the same
+ * types, and that C val <: Z holds only when Z's type argument is a C val.
+ *
+ * GUARD_TYPEARGS_SHARED can be wrong for two kinds of type argument that the
+ * compiler accepts: one that isn't concrete for a constructable constraint
+ * (ponylang/ponyc#7988, #8105), and C iso^ for C iso
+ * (ponylang/ponyc#1931). So when a value can convert because of the result, use
+ * GUARD_TYPEARGS_SEPARATE.
+ */
+typedef enum guard_typeargs_t
+{
+  GUARD_TYPEARGS_SEPARATE,
+  GUARD_TYPEARGS_SHARED
+} guard_typeargs_t;
+
+/**
  * Guard coverage: whether, for every type that `later` holds for, one of the
  * `count` earlier guards holds. Each `or` alternative of `later` has to be
  * covered by one of the earlier guards, and it can be another one for each
- * alternative: `M <: T1` and `M <: T3` together cover
- * `M <: T1 or M <: T3`. When the result is GUARD_REL_YES, sets `which` to the
- * index of an earlier guard that covers an alternative, and `together` to
- * whether no single earlier guard covers all the alternatives. When the
- * result is GUARD_REL_INDETERMINATE, which is the result when a subtype check
- * stopped, sets `which` to the index of an earlier guard that couldn't be
- * compared with an alternative that nothing covers. `which` and `together`
- * can be NULL. Establishes a fresh non-monotone boundary.
+ * alternative: `M <: T1` and `M <: T3` together cover `M <: T1 or M <: T3`.
+ * When the result is GUARD_REL_YES, sets `which` to the index of an earlier
+ * guard that covers an alternative, and `together` to whether no single earlier
+ * guard covers all the alternatives. The result is GUARD_REL_INDETERMINATE when
+ * it depends on something that isn't known: a subtype check stopped, a guard
+ * has too many parts, or, with GUARD_TYPEARGS_SHARED, the types are too large
+ * once type parameters are replaced by their type arguments, or there are too
+ * many pairs of clauses to compare over all the combinations of capabilities.
+ * `which` is then the index of an earlier guard that couldn't be compared with
+ * an alternative that nothing covers. `typeargs` says what the comparison uses
+ * about type arguments. `which` and `together` can be NULL. Establishes a fresh
+ * non-monotone boundary.
  */
 guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
   ast_t** earlier_tps, size_t count, ast_t* later, ast_t* later_owner,
-  ast_t* later_tps, size_t* which, bool* together, pass_opt_t* opt);
+  ast_t* later_tps, guard_typeargs_t typeargs, size_t* which, bool* together,
+  pass_opt_t* opt);
 
 /**
  * Whether two guards hold for the same types: each covers the other. A local
- * specialization replaces an inherited one when their guards do. Establishes
- * a fresh non-monotone boundary.
+ * specialization replaces an inherited one when their guards do. Compares with
+ * GUARD_TYPEARGS_SHARED, so don't use this to decide whether a value converts.
+ * Establishes a fresh non-monotone boundary.
  */
 guard_rel_t guard_same_types_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
   ast_t* b, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt);
@@ -179,7 +206,10 @@ guard_rel_t guard_same_types_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
  * The clauses of one `and` alternative of a guard, made active as bounds: for
  * each clause `L <: R` whose `L` is a plain reference to a type parameter (no
  * `^`, no `!`, no recorded capability changes), a narrowed type parameter with
- * `R` added to its constraint. Several clauses on one type parameter add up.
+ * `R` added to its constraint. Several clauses on one type parameter add up. A
+ * clause whose right side names its own type parameter outside the type
+ * arguments of a named type and the left side of a viewpoint, such as `Z <: Z`
+ * or `Z <: (Z | None)`, adds nothing. `Z <: Y` with `Y: Z` does add a bound.
  */
 typedef struct guard_bounds_t guard_bounds_t;
 
@@ -194,10 +224,11 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
   pass_opt_t* opt);
 
 /**
- * Whether one of the clauses has a left side that isn't a plain reference to
- * a type parameter. The bounds leave such a clause out.
+ * Whether the bounds leave out one of the clauses: its left side isn't a plain
+ * reference to a type parameter, or its right side names that type parameter as
+ * in `Z <: (Z | None)`.
  */
-bool guard_bounds_has_other_subjects(guard_bounds_t* bounds);
+bool guard_bounds_omits_clause(guard_bounds_t* bounds);
 
 /**
  * Change `type` in place so that it names the narrowed type parameters. `type`
@@ -268,7 +299,7 @@ bool guard_conj_dependent(guard_conj_t* conj);
 
 /**
  * Whether `guard`, written with `tps`, holds for every type that satisfies
- * the clauses. Establishes no boundary.
+ * the clauses, with GUARD_TYPEARGS_SEPARATE. Establishes no boundary.
  */
 guard_rel_t guard_conj_covered_by(guard_conj_t* conj, ast_t* guard,
   ast_t* tps, ast_t* dst_tps, pass_opt_t* opt);

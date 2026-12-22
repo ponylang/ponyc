@@ -201,7 +201,7 @@ struct guard_bounds_t
   // it has one. typeparam_parent finds an earlier narrowing of the same type
   // parameter through this shape, as it does in a written `and` guard.
   ast_t* guard;
-  bool other_subjects;
+  bool omits_clause;
 };
 
 // The narrowing of `root` in the last clause of `guard` that has one.
@@ -235,11 +235,112 @@ static void bounds_narrow(ast_t* guard, ast_t* type)
   }
 }
 
+static ast_t* guard_flat_copy(ast_t* type);
+
+// bounds_reach, where `seen` holds the definitions already followed.
+static bool bounds_reach_within(ast_t* within, ast_t* root, ast_t* type,
+  astlist_t** seen)
+{
+  bool reaches = false;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if(typeparam_root(def) == root)
+      return true;
+
+    if((within == NULL) || (ast_parent(def) != within) ||
+      (astlist_find(*seen, def) != NULL))
+      return false;
+
+    *seen = astlist_push(*seen, def);
+    return bounds_reach_within(within, root, ast_childidx(def, 1), seen);
+  }
+
+  ast_t* flat = (ast_id(type) == TK_TYPEALIASREF) ? typealias_unfold(type) :
+    guard_flat_copy(type);
+
+  if(flat == NULL)
+    return false;
+
+  switch(ast_id(flat))
+  {
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+      reaches = bounds_reach_within(within, root, flat, seen);
+      break;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(flat); (child != NULL) && !reaches;
+        child = ast_sibling(child))
+        reaches = bounds_reach_within(within, root, child, seen);
+      break;
+
+    case TK_ARROW:
+      reaches = bounds_reach_within(within, root, ast_childidx(flat, 1), seen);
+      break;
+
+    default: {}
+  }
+
+  ast_free_unattached(flat);
+  return reaches;
+}
+
+// Whether `type` names the type parameter `root` outside the type arguments of
+// a named type and the left side of a viewpoint. If `within` isn't NULL, it is
+// a list of type parameters, and the constraint of each one that `type` names
+// counts too.
+static bool bounds_reach(ast_t* within, ast_t* root, ast_t* type)
+{
+  astlist_t* seen = NULL;
+  bool reaches = bounds_reach_within(within, root, type, &seen);
+  astlist_free(seen);
+  return reaches;
+}
+
+// Whether the type parameter that `ref` names would have no constraint if its
+// constraint were `type`, with the narrowings of `guard` applied. That is so
+// when `type` names a type parameter whose constraint leads back to the one
+// that `ref` names.
+static bool bounds_lose_constraint(ast_t* guard, ast_t* ref, ast_t* type,
+  pass_opt_t* opt)
+{
+  ast_t* constraint = ast_dup(type);
+  bounds_narrow(guard, constraint);
+  ast_t* def = (ast_t*)ast_data(ref);
+
+  BUILD(typeparam, def,
+    NODE(TK_TYPEPARAM,
+      ID(ast_name(ast_child(def)))
+      TREE(constraint)
+      NONE));
+
+  ast_setdata(typeparam, typeparam_root(def));
+  ast_t* new_ref = ast_dup(ref);
+  ast_setdata(new_ref, typeparam);
+  bool lost = typeparam_constraint(new_ref) == NULL;
+  ast_free_unattached(new_ref);
+  ast_free_unattached(typeparam);
+  return lost;
+}
+
+// Whether a clause with `sub` on its left bounds a type parameter: `sub` is a
+// plain reference to one. M! isn't, because a bound on M! doesn't bound M.
+static bool clause_can_bound(ast_t* sub)
+{
+  return (ast_id(sub) == TK_TYPEPARAMREF) && (type_eph(sub) == TK_NONE) &&
+    cap_series_empty(sub);
+}
+
 guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
   pass_opt_t* opt)
 {
   guard_bounds_t* bounds = POOL_ALLOC(guard_bounds_t);
-  bounds->other_subjects = false;
+  bounds->omits_clause = false;
   bounds->guard = NULL;
 
   for(size_t i = 0; i < count; i++)
@@ -252,8 +353,11 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
 
     ast_t* store = NULL;
 
-    if((ast_id(sub) == TK_TYPEPARAMREF) && (type_eph(sub) == TK_NONE) &&
-      cap_series_empty(sub))
+    // Z <: Z and Z <: (Z | None) give no bound. As a constraint, the right side
+    // would make Z bound itself, and a subtype check would never end. Z in a
+    // type argument, as in Z <: Get[Z] val, doesn't do that.
+    if(clause_can_bound(sub) &&
+      !bounds_reach(NULL, typeparam_root((ast_t*)ast_data(sub)), sup))
     {
       ast_t* def = (ast_t*)ast_data(sub);
       ast_t* root = typeparam_root(def);
@@ -271,6 +375,17 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
       if((constraint == current) || (constraint == sup))
         constraint = ast_dup(constraint);
 
+      // With Y: Z, the clause Z <: Y can make Z's constraint Y, and Y's is Z.
+      // Z would then have no constraint at all, not even its declared one. So
+      // write both bounds.
+      if(!self && bounds_lose_constraint(bounds->guard, sub, constraint, opt))
+      {
+        ast_free_unattached(constraint);
+        constraint = ast_from(sub, TK_ISECTTYPE);
+        ast_append(constraint, ast_dup(current));
+        ast_append(constraint, ast_dup(sup));
+      }
+
       ast_setflag_tree(constraint, AST_FLAG_SYNTHESIZED);
 
       BUILD(typeparam, def,
@@ -283,7 +398,7 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
       store = ast_from(sub, TK_TYPEPARAMS);
       ast_append(store, typeparam);
     } else {
-      bounds->other_subjects = true;
+      bounds->omits_clause = true;
     }
 
     BUILD(clause, sub,
@@ -305,9 +420,9 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
   return bounds;
 }
 
-bool guard_bounds_has_other_subjects(guard_bounds_t* bounds)
+bool guard_bounds_omits_clause(guard_bounds_t* bounds)
 {
-  return bounds->other_subjects;
+  return bounds->omits_clause;
 }
 
 void guard_bounds_apply(guard_bounds_t* bounds, ast_t* type)
@@ -1207,6 +1322,19 @@ static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
 static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   bool* indet, const refute_cycle_t* cycles, pass_opt_t* opt);
 
+// subtype_never_related, but sets `indet` when a stop decides the check.
+static bool never_related(ast_t* sub, ast_t* super, subtype_check_t* check,
+  bool* indet, pass_opt_t* opt)
+{
+  bool stopped = false;
+  bool never = subtype_never_related(sub, super, check, &stopped, opt);
+
+  if(stopped)
+    *indet = true;
+
+  return never;
+}
+
 // Return true when two non-union, non-isect, non-alias atoms cannot share a
 // common inhabitant under `cap_mode`.
 static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
@@ -1354,19 +1482,9 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
         !entity_provides_def(conc_def, abs_def))
         return true;
 
-      if(!cap_stripped && is_type_closed(conc, opt) && is_type_closed(abs, opt))
-      {
-        bool stopped = false;
-        bool ok = is_subtype_ignore_cap_noting_guard(conc, abs, &stopped, opt);
-
-        if(!ok && !stopped)
-          return true;
-
-        if(stopped)
-          *indet = true;
-      }
-
-      return false;
+      return !cap_stripped && is_type_closed(conc, opt) &&
+        is_type_closed(abs, opt) && never_related(conc, abs,
+          is_subtype_ignore_cap_noting_guard, indet, opt);
     }
 
     if(ast_id(abs_def) == TK_INTERFACE)
@@ -1375,24 +1493,13 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
         ast_has_annotation(conc_def, "nosupertype", opt->strtab))
         return true;
 
-      // Structural interface subtyping with iftype specializations is not
-      // transitive (C <: I1 and I1 <: I2 does not imply C <: I2), so skip
-      // structural refutation against an interface upper bound expanded from
-      // a right-side type parameter.
-      if(!abs_from_r_tp && !cap_stripped && is_type_closed(conc, opt) &&
-        is_type_closed(abs, opt))
-      {
-        bool stopped = false;
-        bool ok = is_subtype_ignore_cap_noting_guard(conc, abs, &stopped, opt);
-
-        if(!ok && !stopped)
-          return true;
-
-        if(stopped)
-          *indet = true;
-      }
-
-      return false;
+      // If the interface is the bound of a type parameter on the right side,
+      // the class isn't checked against it. That check can stop, and the
+      // comparison of two guards would then be undecided even when another
+      // bound shows that they differ.
+      return !abs_from_r_tp && !cap_stripped && is_type_closed(conc, opt) &&
+        is_type_closed(abs, opt) && never_related(conc, abs,
+          is_subtype_ignore_cap_noting_guard, indet, opt);
     }
   }
 
@@ -1867,18 +1974,18 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
   if(is_type_closed(l, opt) && is_type_closed(r, opt))
   {
-    bool stopped = false;
-    bool ok = (cap_mode == REFUTE_CAP_SUB) ?
-      is_subtype_noting_guard(l, r, &stopped, opt) :
-      is_subtype_constraint_noting_guard(l, r, &stopped, opt);
+    if(cap_mode == REFUTE_CAP_SUB)
+      return never_related(l, r, is_subtype_noting_guard, indet, opt);
 
-    if(!ok && !stopped)
-      return true;
+    // `l` is the type itself here, not a bound on it, so it doesn't matter
+    // whether a related type is in constraint `r`.
+    bool stopped = false;
+    bool ok = is_subtype_constraint_noting_guard(l, r, &stopped, opt);
 
     if(stopped)
       *indet = true;
 
-    return false;
+    return !ok && !stopped;
   }
 
   if(ast_id(l) == TK_UNIONTYPE)
@@ -2133,7 +2240,115 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 static iftype_eval_t guard_eval_flat_types(ast_t* l, ast_t* r,
   pass_opt_t* opt);
 
-static ast_t* guard_flat_copy(ast_t* type);
+// Whether `type` has no trait, interface, type parameter or lambda type in it,
+// so that a type equivalent to it is the same type written another way. Gives
+// false for some types that have none, such as a recursive type alias.
+static bool has_no_equivalent(ast_t* type, const alias_visit_t* visit)
+{
+  ast_t* parts;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      if(!is_concrete_nominal_def((ast_t*)ast_data(type)))
+        return false;
+
+      parts = ast_childidx(type, 2);
+      break;
+
+    case TK_UNIONTYPE:
+    case TK_TUPLETYPE:
+      parts = type;
+      break;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      ast_t* unfolded = alias_visit_has(visit, def) ? NULL :
+        typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      alias_visit_t next = { def, visit };
+      bool ok = has_no_equivalent(unfolded, &next);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    default:
+      return false;
+  }
+
+  for(ast_t* part = ast_child(parts); part != NULL; part = ast_sibling(part))
+  {
+    if(!has_no_equivalent(part, visit))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether each type that satisfies the bound `upper` fails against `r`, where
+// `upper` is one type that has_no_equivalent accepts, or a union of them. No
+// type between `upper` and `r` matters then, so a failed check is enough (see
+// subtype_never_related). Sets `indet` when a stop decides the result.
+static bool exact_bound_fails(ast_t* upper, ast_t* r, bool* indet,
+  pass_opt_t* opt)
+{
+  if(ast_id(upper) == TK_UNIONTYPE)
+  {
+    bool any_stopped = false;
+
+    for(ast_t* member = ast_child(upper); member != NULL;
+      member = ast_sibling(member))
+    {
+      bool stopped = false;
+
+      if(exact_bound_fails(member, r, &stopped, opt))
+        continue;
+
+      // This member doesn't fail, so it doesn't matter where another stops.
+      if(!stopped)
+        return false;
+
+      any_stopped = true;
+    }
+
+    if(any_stopped)
+      *indet = true;
+
+    return !any_stopped;
+  }
+
+  if((ast_id(upper) != TK_NOMINAL) || !has_no_equivalent(upper, NULL))
+    return false;
+
+  bool stopped = false;
+  bool ok = is_subtype_ignore_cap_noting_guard(upper, r, &stopped, opt);
+
+  if(stopped)
+    *indet = true;
+
+  return !ok && !stopped;
+}
+
+// exact_bound_fails, for the bound of the type parameter `l`.
+static bool exact_typeparam_fails(ast_t* l, ast_t* r, bool* indet,
+  pass_opt_t* opt)
+{
+  if((ast_id(l) != TK_TYPEPARAMREF) || !is_type_closed(r, opt))
+    return false;
+
+  bool owned = false;
+  ast_t* upper = extract_constraint_upper(l, &owned, opt);
+  bool fails = (upper != NULL) && exact_bound_fails(upper, r, indet, opt);
+
+  if(owned)
+    ast_free_unattached(upper);
+
+  return fails;
+}
 
 // Evaluate `l <: r`. The two types have no narrowings of the guard's own
 // method.
@@ -2168,7 +2383,8 @@ static iftype_eval_t guard_eval_flat_types(ast_t* l, ast_t* r,
 
   bool ref_indet = false;
 
-  if(guard_refute(l, r, REFUTE_CAP_CONSTRAINT, &ref_indet, NULL, opt))
+  if(guard_refute(l, r, REFUTE_CAP_CONSTRAINT, &ref_indet, NULL, opt) ||
+    exact_typeparam_fails(l, r, &ref_indet, opt))
     return IFTYPE_FALSE;
 
   return (prov_indet || ref_indet) ? IFTYPE_INDETERMINATE : IFTYPE_UNDECIDED;
@@ -4275,8 +4491,15 @@ static guard_rel_t guard_left_sides_equivalent(ast_t* a, ast_t* b,
 // `e`, or if it holds with the clauses of `l` as bounds on their type
 // parameters. Clauses that no type can satisfy cover nothing and aren't
 // covered.
-static guard_rel_t guard_parts_cover(guard_parts_t* e, guard_parts_t* l,
-  pass_opt_t* opt)
+//
+// If `holds` isn't NULL, it has the result so far for each clause of `e`, which
+// is GUARD_REL_NO at the start. The function skips a clause that is already a
+// yes. It compares every other clause, even after one is a no, because a later
+// call can find a yes for that one. It combines each new result with the one in
+// `holds` by guard_rel_or, and returns whether all the clauses hold by those
+// results. If no type satisfies `l`, it returns a no and leaves `holds` alone.
+static guard_rel_t guard_parts_cover_clauses(guard_parts_t* e,
+  guard_parts_t* l, guard_rel_t* holds, pass_opt_t* opt)
 {
   if(e->subs.count == 0)
     return e->cut_off ? GUARD_REL_INDETERMINATE : GUARD_REL_YES;
@@ -4297,13 +4520,17 @@ static guard_rel_t guard_parts_cover(guard_parts_t* e, guard_parts_t* l,
     l->subs.count, opt);
   guard_rel_t res = GUARD_REL_YES;
 
-  for(size_t i = 0; (i < e->subs.count) && (res != GUARD_REL_NO); i++)
+  for(size_t i = 0; (i < e->subs.count) &&
+    ((holds != NULL) || (res != GUARD_REL_NO)); i++)
   {
+    if((holds != NULL) && (holds[i] == GUARD_REL_YES))
+      continue;
+
     ast_t* e_sub = e->subs.items[i];
     ast_t* e_sup = e->sups.items[i];
-    guard_rel_t holds = GUARD_REL_NO;
+    guard_rel_t rel = GUARD_REL_NO;
 
-    for(size_t j = 0; (j < l->subs.count) && (holds != GUARD_REL_YES); j++)
+    for(size_t j = 0; (j < l->subs.count) && (rel != GUARD_REL_YES); j++)
     {
       guard_rel_t direct = guard_left_sides_equivalent(e_sub,
         l->subs.items[j], opt);
@@ -4311,21 +4538,30 @@ static guard_rel_t guard_parts_cover(guard_parts_t* e, guard_parts_t* l,
       if(direct == GUARD_REL_YES)
         direct = guard_constraint_subtype(l->sups.items[j], e_sup, opt);
 
-      holds = guard_rel_or(holds, direct);
+      rel = guard_rel_or(rel, direct);
     }
 
-    if(holds != GUARD_REL_YES)
+    if(rel != GUARD_REL_YES)
     {
       ast_t* n_sub = ast_dup(e_sub);
       ast_t* n_sup = ast_dup(e_sup);
       guard_bounds_apply(bounds, n_sub);
       guard_bounds_apply(bounds, n_sup);
-      holds = guard_rel_or(holds, guard_constraint_subtype(n_sub, n_sup, opt));
+      rel = guard_rel_or(rel, guard_constraint_subtype(n_sub, n_sup, opt));
       ast_free_unattached(n_sub);
       ast_free_unattached(n_sup);
     }
 
-    res = guard_rel_and(res, holds);
+    if((rel == GUARD_REL_NO) && (unsat == GUARD_REL_INDETERMINATE))
+      rel = GUARD_REL_INDETERMINATE;
+
+    if(holds != NULL)
+    {
+      holds[i] = guard_rel_or(holds[i], rel);
+      rel = holds[i];
+    }
+
+    res = guard_rel_and(res, rel);
   }
 
   subtype_temp_typeparam_leave();
@@ -4335,16 +4571,1061 @@ static guard_rel_t guard_parts_cover(guard_parts_t* e, guard_parts_t* l,
   if((res == GUARD_REL_YES) && e->cut_off)
     res = GUARD_REL_INDETERMINATE;
 
-  if((res == GUARD_REL_NO) && (unsat == GUARD_REL_INDETERMINATE))
+  return res;
+}
+
+// guard_parts_cover_clauses, for one comparison with the constraints as they
+// are.
+static guard_rel_t guard_parts_cover_as_written(guard_parts_t* e,
+  guard_parts_t* l, pass_opt_t* opt)
+{
+  return guard_parts_cover_clauses(e, l, NULL, opt);
+}
+
+// case_compare_each counts pairs of clauses, also for a combination of
+// capabilities that it then rules out. It stops before a combination if the
+// pairs of the two guards would bring the count above this.
+#define GUARD_CASE_LIMIT 65536
+
+// A type parameter that a comparison of two guards depends on.
+typedef struct case_typeparam_t
+{
+  // The root of its definitions, and the definition that the guards use.
+  ast_t* root;
+  ast_t* def;
+
+  // Whether the guards name it, or a constraint that they lead to does.
+  bool in_guards;
+
+  // Whether the type argument has to be concrete. If so, no other type argument
+  // is in a constraint that is a plain reference to this type parameter.
+  bool single;
+
+  // The type parameter that stands for this one in the comparison, because the
+  // two must have the same type argument. It is this one itself if none does.
+  struct case_typeparam_t* same;
+
+  // For one that stands for itself: the definition that the comparison uses,
+  // and whether the comparison takes its capabilities one at a time. If so,
+  // these are the capabilities and the index of the current one.
+  ast_t* case_def;
+  bool split;
+  token_id caps[6];
+  int cap_count;
+  int cap;
+
+  // Whether the comparison replaces it by its exact type, and whether
+  // case_mark_reached found it.
+  bool exact;
+  bool reached;
+
+  // The constraint that case_constraints_substitute replaced.
+  ast_t* replaced;
+
+  struct case_typeparam_t* next;
+} case_typeparam_t;
+
+static case_typeparam_t* case_typeparam_find(case_typeparam_t* list,
+  ast_t* def)
+{
+  ast_t* root = typeparam_root(def);
+
+  while((list != NULL) && (list->root != root))
+    list = list->next;
+
+  return list;
+}
+
+// Add the type parameter `def` at the end of the list, if it isn't there yet.
+static void case_typeparams_add(case_typeparam_t** list, ast_t* def)
+{
+  if(case_typeparam_find(*list, def) != NULL)
+    return;
+
+  case_typeparam_t* t = POOL_ALLOC(case_typeparam_t);
+  t->root = typeparam_root(def);
+  t->def = def;
+  t->in_guards = false;
+  t->single = is_constructable(ast_childidx(t->root, 1));
+  t->same = t;
+  t->case_def = NULL;
+  t->split = false;
+  t->cap_count = 0;
+  t->cap = 0;
+  t->exact = false;
+  t->reached = false;
+  t->replaced = NULL;
+  t->next = NULL;
+
+  while(*list != NULL)
+    list = &(*list)->next;
+
+  *list = t;
+}
+
+// Add every type parameter that `type` names, but not those that only their
+// constraints name.
+static void case_typeparams_add_named(case_typeparam_t** list, ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+    case_typeparams_add(list, (ast_t*)ast_data(type));
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+    case_typeparams_add_named(list, child);
+}
+
+static void case_typeparams_add_parts(case_typeparam_t** list,
+  guard_parts_t* parts)
+{
+  for(size_t i = 0; i < parts->subs.count; i++)
+  {
+    case_typeparams_add_named(list, parts->subs.items[i]);
+    case_typeparams_add_named(list, parts->sups.items[i]);
+  }
+}
+
+// Whether `type` names a type parameter in the list outside the type arguments
+// of a class, an actor, a primitive, a struct, a trait or an interface.
+static bool case_typeparams_named(case_typeparam_t* list, ast_t* type)
+{
+  if(ast_id(type) == TK_NOMINAL)
+    return false;
+
+  if((ast_id(type) == TK_TYPEPARAMREF) &&
+    (case_typeparam_find(list, (ast_t*)ast_data(type)) != NULL))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(case_typeparams_named(list, child))
+      return true;
+  }
+
+  return false;
+}
+
+// Add the type parameters that the constraints of `t` and of those after it
+// name.
+static void case_typeparams_add_constraints(case_typeparam_t** list,
+  case_typeparam_t* t)
+{
+  for(; t != NULL; t = t->next)
+    case_typeparams_add_named(list, ast_childidx(t->def, 1));
+}
+
+// Add each type parameter that is declared beside one in the list, if its
+// constraint names one in the list outside the type arguments of a named type.
+// Also add those that the constraints of the added ones name. X: (Z & W) can
+// require Z and W to have the same type argument.
+static void case_typeparams_add_related(case_typeparam_t** list)
+{
+  size_t count = 0;
+  size_t last;
+
+  do
+  {
+    last = count;
+    count = 0;
+
+    for(case_typeparam_t* t = *list; t != NULL; t = t->next)
+    {
+      ast_t* params = ast_parent(t->def);
+      count++;
+
+      if((params == NULL) || (ast_id(params) != TK_TYPEPARAMS))
+        continue;
+
+      for(ast_t* tp = ast_child(params); tp != NULL; tp = ast_sibling(tp))
+      {
+        if(case_typeparams_named(*list, ast_childidx(tp, 1)))
+          case_typeparams_add(list, tp);
+      }
+
+      case_typeparams_add_constraints(list, t);
+    }
+  } while(count != last);
+}
+
+static void case_typeparams_free(case_typeparam_t* list)
+{
+  while(list != NULL)
+  {
+    case_typeparam_t* next = list->next;
+    POOL_FREE(case_typeparam_t, list);
+    list = next;
+  }
+}
+
+// The type parameter in the list that `type` is a reference to. NULL if `type`
+// is anything else, or if its `!` or `^` can change the capability.
+static case_typeparam_t* case_plain_ref(case_typeparam_t* list, ast_t* type)
+{
+  if((ast_id(type) != TK_TYPEPARAMREF) || !cap_series_empty(type) ||
+    ((type_eph(type) != TK_NONE) && cap_tracks_eph(type_cap(type))))
+    return NULL;
+
+  return case_typeparam_find(list, (ast_t*)ast_data(type));
+}
+
+// Record that `t` and `required` have the same type argument, if
+// required->single. The caller found that `t`'s type argument has to be in
+// constraint `required`. Returns whether this joined two that were separate.
+static bool case_typeparams_join(case_typeparam_t* list, case_typeparam_t* t,
+  case_typeparam_t* required)
+{
+  if((t == NULL) || (required == NULL) || !required->single ||
+    (t->same == required->same))
+    return false;
+
+  case_typeparam_t* from = t->same;
+
+  for(case_typeparam_t* u = list; u != NULL; u = u->next)
+  {
+    if(u->same == from)
+    {
+      u->same = required->same;
+      u->single = true;
+    }
+  }
+
+  return true;
+}
+
+// The members of an intersection, or the type itself.
+static ast_t* case_first_member(ast_t* type)
+{
+  return (ast_id(type) == TK_ISECTTYPE) ? ast_child(type) : type;
+}
+
+static ast_t* case_next_member(ast_t* type, ast_t* member)
+{
+  return (member == type) ? NULL : ast_sibling(member);
+}
+
+// Append a copy of each member of `constraint` to `members`. A member that is
+// an alias is unfolded.
+static void case_constraint_members(ast_t* constraint, ast_t* members)
+{
+  ast_t* flat = guard_flat_copy(constraint);
+
+  for(ast_t* m = case_first_member(flat); m != NULL;
+    m = case_next_member(flat, m))
+  {
+    ast_t* unfolded = (ast_id(m) == TK_TYPEALIASREF) ? typealias_unfold(m) :
+      NULL;
+    ast_append(members, (unfolded != NULL) ? unfolded : ast_dup(m));
+  }
+
+  ast_free_unattached(flat);
+}
+
+// Find which type parameters must have the same type argument, with the same
+// capability, in every type that satisfies the clauses `l`. A constructable
+// constraint needs a concrete type argument, so when Z's declared constraint is
+// constructable, only Z's own type argument is in constraint Z. With
+// Z: C #read, where C is a class, Y: Z gives Y and Z the same type argument,
+// and so does the clause Y <: Z. X: (Z & W) does the same for Z and W when W's
+// declared constraint is constructable too.
+static void case_typeparams_join_all(case_typeparam_t* list, guard_parts_t* l)
+{
+  bool changed = true;
+
+  while(changed)
+  {
+    changed = false;
+
+    for(size_t i = 0; i < l->subs.count; i++)
+    {
+      changed = case_typeparams_join(list,
+        case_plain_ref(list, l->subs.items[i]),
+        case_plain_ref(list, l->sups.items[i])) || changed;
+    }
+
+    for(case_typeparam_t* t = list; t != NULL; t = t->next)
+    {
+      ast_t* members = ast_from(t->def, TK_TYPEARGS);
+      case_constraint_members(ast_childidx(t->def, 1), members);
+
+      for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+        changed = case_typeparams_join(list, t, case_plain_ref(list, m)) ||
+          changed;
+
+      ast_free_unattached(members);
+    }
+  }
+}
+
+// Keep the capabilities in `t` that the member `m` of its constraint allows. A
+// type argument for C iso! has the capability tag.
+static void case_typeparam_keep_caps(case_typeparam_t* t, ast_t* m)
+{
+  token_id caps[6];
+  int count = cap_set_members(type_cap(m), caps);
+  int kept = 0;
+
+  for(int i = 0; i < t->cap_count; i++)
+  {
+    bool found = false;
+
+    for(int j = 0; !found && (j < count); j++)
+    {
+      token_id cap = caps[j];
+      token_id eph = type_eph(m);
+      cap_aliasing(&cap, &eph);
+      found = t->caps[i] == cap;
+    }
+
+    if(found)
+      t->caps[kept++] = t->caps[i];
+  }
+
+  t->cap_count = kept;
+}
+
+// Make the definition of `t`, which stands for itself. Its constraint has the
+// members of the constraint of each type parameter that `t` stands for. A
+// concrete type argument has one capability, and each member has to allow it.
+// A type argument that isn't concrete can have more than one: with a trait T,
+// (T ref | T val) can be a type argument for T #read. When that is possible,
+// the constraint keeps its capabilities. It also keeps them when the guards
+// don't lead to the type parameter, because taking them one at a time would
+// multiply the combinations.
+static void case_typeparam_define(case_typeparam_t* list, case_typeparam_t* t,
+  ast_t* defs, pass_opt_t* opt)
+{
+  ast_t* constraint = ast_from(t->def, TK_ISECTTYPE);
+  bool in_guards = false;
+
+  for(case_typeparam_t* u = list; u != NULL; u = u->next)
+  {
+    if(u->same == t)
+    {
+      case_constraint_members(ast_childidx(u->def, 1), constraint);
+      in_guards = in_guards || u->in_guards;
+    }
+  }
+
+  bool has_nominal = false;
+  t->cap_count = cap_set_members(TK_CAP_ANY, t->caps);
+  ast_t* m = ast_child(constraint);
+
+  while(m != NULL)
+  {
+    ast_t* next = ast_sibling(m);
+    case_typeparam_t* named = case_plain_ref(list, m);
+
+    if((named != NULL) && (named->same == t))
+    {
+      ast_remove(m);
+    } else if(ast_id(m) == TK_NOMINAL) {
+      has_nominal = true;
+      case_typeparam_keep_caps(t, m);
+    }
+
+    m = next;
+  }
+
+  t->split = t->single && has_nominal && in_guards;
+
+  BUILD(def, t->def,
+    NODE(TK_TYPEPARAM,
+      ID(ast_name(ast_child(t->def)))
+      TREE(constraint)
+      NONE));
+
+  ast_setdata(def, t->root);
+  ast_append(defs, def);
+  t->case_def = def;
+}
+
+// Leave out each member of the constraint of `def`, one of `defs`, that leads
+// back to `def`, because a subtype check on it would never end. With
+// V: (Z | None) and X: (Z & V), where Z and X have the same type argument, the
+// constraint of Z would name V, and V's constraint names Z.
+static void case_constraint_finish(ast_t* defs, ast_t* def, pass_opt_t* opt)
+{
+  ast_t* constraint = ast_childidx(def, 1);
+  ast_t* root = typeparam_root(def);
+  ast_t* m = ast_child(constraint);
+
+  while(m != NULL)
+  {
+    ast_t* next = ast_sibling(m);
+
+    if(bounds_reach(defs, root, m))
+      ast_remove(m);
+
+    m = next;
+  }
+
+  if(ast_child(constraint) == NULL)
+  {
+    // A type parameter with no constraint has itself as its constraint.
+    BUILD(self, def,
+      NODE(TK_TYPEPARAMREF,
+        ID(ast_name(ast_child(def)))
+        NONE
+        NONE));
+
+    ast_setdata(self, def);
+    ast_replace(&constraint, self);
+  } else if(ast_childcount(constraint) == 1) {
+    ast_t* only = ast_pop(constraint);
+    ast_replace(&constraint, only);
+  }
+}
+
+// Make each reference in `type` name the case_def of its type parameter.
+static void case_typeparams_apply(case_typeparam_t* list, ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+    ast_setdata(type, case_typeparam_find(list,
+      (ast_t*)ast_data(type))->same->case_def);
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+    case_typeparams_apply(list, child);
+}
+
+// Give each reference in `type` the capability that its constraint has now.
+static void case_update_caps(ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+    typeparam_set_cap(type);
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+    case_update_caps(child);
+}
+
+static void case_parts_copy(case_typeparam_t* list, guard_parts_t* parts,
+  guard_parts_t* out)
+{
+  guard_parts_init(out);
+  out->cut_off = parts->cut_off;
+
+  for(size_t i = 0; i < parts->subs.count; i++)
+  {
+    ast_t* sub = ast_dup(parts->subs.items[i]);
+    ast_t* sup = ast_dup(parts->sups.items[i]);
+    case_typeparams_apply(list, sub);
+    case_typeparams_apply(list, sup);
+    ast_vec_push(&out->subs, sub);
+    ast_vec_push(&out->sups, sup);
+  }
+}
+
+static void case_parts_update_caps(guard_parts_t* parts)
+{
+  for(size_t i = 0; i < parts->subs.count; i++)
+  {
+    case_update_caps(parts->subs.items[i]);
+    case_update_caps(parts->sups.items[i]);
+  }
+}
+
+// A reference to the type parameter `def`, with the capability that its
+// constraint has now.
+static ast_t* case_ref_make(ast_t* def, pass_opt_t* opt)
+{
+  BUILD(ref, def,
+    NODE(TK_TYPEPARAMREF,
+      ID(ast_name(ast_child(def)))
+      NONE
+      NONE));
+
+  ast_setdata(ref, def);
+  typeparam_set_cap(ref);
+  return ref;
+}
+
+// Fill `out` with a clause for each member of a constraint in `defs` that is an
+// intersection, with its current capabilities. Z: (C #read & W) gives
+// Z <: C ref and Z <: W when Z's type argument is a C ref. The two can't both
+// hold with W: T val.
+static void case_constraint_parts(ast_t* defs, guard_parts_t* out,
+  pass_opt_t* opt)
+{
+  guard_parts_init(out);
+
+  for(ast_t* def = ast_child(defs); def != NULL; def = ast_sibling(def))
+  {
+    ast_t* constraint = ast_childidx(def, 1);
+
+    if(ast_id(constraint) != TK_ISECTTYPE)
+      continue;
+
+    for(ast_t* m = ast_child(constraint); m != NULL; m = ast_sibling(m))
+    {
+      ast_vec_push(&out->subs, case_ref_make(def, opt));
+      ast_vec_push(&out->sups, ast_dup(m));
+    }
+  }
+}
+
+// Go to the next combination of capabilities. Returns false after the last one.
+static bool case_next(case_typeparam_t* list)
+{
+  for(case_typeparam_t* t = list; t != NULL; t = t->next)
+  {
+    if(t->split && (++t->cap < t->cap_count))
+      return true;
+
+    t->cap = 0;
+  }
+
+  return false;
+}
+
+// Give the constraints in `defs` the current combination of capabilities.
+static void case_set_caps(case_typeparam_t* list)
+{
+  for(case_typeparam_t* t = list; t != NULL; t = t->next)
+  {
+    if(!t->split)
+      continue;
+
+    ast_t* constraint = ast_childidx(t->case_def, 1);
+
+    for(ast_t* m = case_first_member(constraint); m != NULL;
+      m = case_next_member(constraint, m))
+    {
+      if(ast_id(m) == TK_NOMINAL)
+      {
+        type_clear_changes(m);
+        type_set_start_cap(m, t->caps[t->cap]);
+        type_set_eph(m, TK_NONE);
+      }
+    }
+  }
+}
+
+// Give each reference in the definitions and the clauses the capability that
+// its constraint has now.
+static void case_refresh(ast_t* defs, guard_parts_t* e, guard_parts_t* l)
+{
+  // A reference in a constraint gets its capability from another constraint,
+  // which can depend on a third one. Once for each definition brings them all
+  // up to date.
+  for(ast_t* def = ast_child(defs); def != NULL; def = ast_sibling(def))
+    case_update_caps(defs);
+
+  case_parts_update_caps(e);
+  case_parts_update_caps(l);
+}
+
+// Whether each type parameter has a capability, with the constraints as they
+// are now. With Z: (C #any & (V val | V ref)), Z's type argument can't be a
+// C iso, so Z has no capability in the combination with C iso. The constraints
+// can still rule out a combination for another reason.
+static bool case_caps_possible(case_typeparam_t* list, pass_opt_t* opt)
+{
+  for(case_typeparam_t* t = list; t != NULL; t = t->next)
+  {
+    if(t->same != t)
+      continue;
+
+    // No capability is in every member of the constraint.
+    if(t->split && (t->cap_count == 0))
+      return false;
+
+    ast_t* ref = case_ref_make(t->case_def, opt);
+    bool possible = type_cap(ref) != TK_NONE;
+    ast_free_unattached(ref);
+
+    if(!possible)
+      return false;
+  }
+
+  return true;
+}
+
+// The class, actor or primitive that a constraint is, or that is a member of it
+// if it is an intersection. NULL if there is none, also when one is only in a
+// union. A struct can't be a type argument.
+static ast_t* case_class_member(ast_t* constraint)
+{
+  for(ast_t* m = case_first_member(constraint); m != NULL;
+    m = case_next_member(constraint, m))
+  {
+    if(ast_id(m) != TK_NOMINAL)
+      continue;
+
+    switch(ast_id((ast_t*)ast_data(m)))
+    {
+      case TK_CLASS:
+      case TK_ACTOR:
+      case TK_PRIMITIVE:
+        return m;
+
+      default: {}
+    }
+  }
+
+  return NULL;
+}
+
+// The class, actor or primitive in `t`'s constraint, which is the exact type of
+// its type argument for the current capability. Type parameters inside it
+// aren't replaced. NULL if there is none, or if the comparison doesn't take
+// `t`'s capabilities one at a time.
+static ast_t* case_exact_member(case_typeparam_t* t)
+{
+  return t->split ? case_class_member(ast_childidx(t->case_def, 1)) : NULL;
+}
+
+// Mark each type parameter that `type` names, also inside type arguments, if it
+// has an exact type. Also mark those that the exact types lead to.
+static void case_mark_reached(case_typeparam_t* list, ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    case_typeparam_t* t = case_typeparam_find(list,
+      (ast_t*)ast_data(type))->same;
+    ast_t* only = case_exact_member(t);
+
+    if((only != NULL) && !t->reached)
+    {
+      t->reached = true;
+      case_mark_reached(list, only);
+    }
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+    case_mark_reached(list, child);
+}
+
+// Find the type parameters that the comparison replaces by their exact types.
+// The comparison takes their capabilities one at a time, and their constraints
+// have a class, an actor or a primitive. So the type argument is one exact type
+// for each capability. With Z: (C #read & W), it is C val for val. With
+// Z: G[Z] ref, the exact type names Z, and replacing Z in it would never end.
+// Such a type parameter isn't replaced.
+static void case_find_exact(case_typeparam_t* list)
+{
+  for(case_typeparam_t* t = list; t != NULL; t = t->next)
+  {
+    ast_t* only = case_exact_member(t);
+
+    if(only == NULL)
+      continue;
+
+    for(case_typeparam_t* u = list; u != NULL; u = u->next)
+      u->reached = false;
+
+    case_mark_reached(list, only);
+    t->exact = !t->reached;
+  }
+}
+
+// case_exact_types stops when the types that it makes by replacing type
+// parameters have more nodes than this in all. A type can name another type
+// parameter twice, so the size can double with each type parameter.
+#define GUARD_EXACT_LIMIT 1024
+
+// Fill `params` with the type parameters that case_find_exact found, and `args`
+// with their exact types for the current combination of capabilities. Returns
+// false if the types are too large.
+static bool case_exact_types(case_typeparam_t* list, ast_t* params,
+  ast_t* args, pass_opt_t* opt)
+{
+  for(case_typeparam_t* t = list; t != NULL; t = t->next)
+  {
+    if(!t->exact)
+      continue;
+
+    BUILD(param, t->case_def,
+      NODE(TK_TYPEPARAM,
+        ID(ast_name(ast_child(t->case_def)))
+        NONE
+        NONE));
+
+    ast_setdata(param, t->root);
+    ast_append(params, param);
+    ast_append(args, ast_dup(case_exact_member(t)));
+  }
+
+  // case_find_exact left out each type parameter whose exact type leads back to
+  // it, so this ends.
+  size_t size = 0;
+  bool changed = true;
+
+  while(changed)
+  {
+    changed = false;
+
+    for(ast_t* arg = ast_child(args); arg != NULL; arg = ast_sibling(arg))
+    {
+      if(!guard_names_typeparam(arg, params))
+        continue;
+
+      ast_t* exact = reify(arg, params, args, opt, true);
+      size += guard_tree_size(exact);
+      ast_replace(&arg, exact);
+      changed = true;
+
+      if(size > GUARD_EXACT_LIMIT)
+        return false;
+    }
+  }
+
+  return true;
+}
+
+static void case_parts_substitute(guard_parts_t* parts, ast_t* params,
+  ast_t* args, guard_parts_t* out, pass_opt_t* opt)
+{
+  guard_parts_init(out);
+  out->cut_off = parts->cut_off;
+
+  for(size_t i = 0; i < parts->subs.count; i++)
+  {
+    ast_vec_push(&out->subs,
+      reify(parts->subs.items[i], params, args, opt, true));
+    ast_vec_push(&out->sups,
+      reify(parts->sups.items[i], params, args, opt, true));
+  }
+}
+
+// Replace the constraints by copies that have the exact types. Returns whether
+// one that is an intersection was replaced by the class, actor or primitive in
+// it.
+static bool case_constraints_substitute(case_typeparam_t* list, ast_t* params,
+  ast_t* args, pass_opt_t* opt)
+{
+  bool dropped = false;
+
+  for(case_typeparam_t* t = list; t != NULL; t = t->next)
+  {
+    if(t->same != t)
+      continue;
+
+    ast_t* constraint = ast_childidx(t->case_def, 1);
+    ast_t* only = case_exact_member(t);
+    dropped = dropped || ((only != NULL) && (only != constraint));
+    ast_t* exact = reify((only != NULL) ? only : constraint, params, args, opt,
+      true);
+    ast_swap(constraint, exact);
+    t->replaced = constraint;
+  }
+
+  return dropped;
+}
+
+// Put back the constraints that case_constraints_substitute replaced.
+static void case_constraints_restore(case_typeparam_t* list)
+{
+  for(case_typeparam_t* t = list; t != NULL; t = t->next)
+  {
+    if(t->replaced == NULL)
+      continue;
+
+    ast_t* exact = ast_childidx(t->case_def, 1);
+    ast_swap(exact, t->replaced);
+    ast_free_unattached(exact);
+    t->replaced = NULL;
+  }
+}
+
+// Whether the clauses can't all hold. This checks each clause, and the clauses
+// with the same left side together, so a no doesn't show that they can all
+// hold.
+static guard_rel_t case_never_holds(guard_parts_t* parts, pass_opt_t* opt)
+{
+  iftype_eval_t eval = guard_eval_parts(parts, opt);
+
+  if(eval == IFTYPE_FALSE)
+    return GUARD_REL_YES;
+
+  guard_rel_t unsat = guard_parts_unsatisfiable(parts->subs.items,
+    parts->sups.items, parts->subs.count, opt);
+
+  return guard_rel_or(unsat, (eval == IFTYPE_INDETERMINATE) ?
+    GUARD_REL_INDETERMINATE : GUARD_REL_NO);
+}
+
+// Whether the clauses rule out the current combination of capabilities. This
+// also checks them with their own bounds on the type parameters. With
+// A <: (C ref | None), E <: A and E <: C val can't both hold.
+static guard_rel_t case_excluded(guard_parts_t* parts, pass_opt_t* opt)
+{
+  guard_rel_t res = case_never_holds(parts, opt);
+
+  if((res == GUARD_REL_YES) || (parts->subs.count < 2))
+    return res;
+
+  subtype_temp_typeparam_enter();
+  guard_bounds_t* bounds = guard_bounds_make(parts->subs.items,
+    parts->sups.items, parts->subs.count, opt);
+  guard_parts_t bounded;
+  guard_parts_init(&bounded);
+
+  for(size_t i = 0; i < parts->subs.count; i++)
+  {
+    ast_t* sub = ast_dup(parts->subs.items[i]);
+    ast_t* sup = ast_dup(parts->sups.items[i]);
+    guard_bounds_apply(bounds, sub);
+    guard_bounds_apply(bounds, sup);
+    ast_vec_push(&bounded.subs, sub);
+    ast_vec_push(&bounded.sups, sup);
+  }
+
+  // Only a yes counts. With the bounds, a check can stop that gives a result
+  // without them.
+  if(case_never_holds(&bounded, opt) == GUARD_REL_YES)
+    res = GUARD_REL_YES;
+
+  guard_parts_free(&bounded);
+  subtype_temp_typeparam_leave();
+  guard_bounds_free(bounds);
+  return res;
+}
+
+// Whether replacing the left side of a clause by its exact type lost a bound.
+// With Z: C #read and the clause Z <: Y, Z is a subtype of Y. After Z is
+// replaced, the clause is C val <: Y, which isn't a bound on a type parameter.
+// A right side that is closed doesn't count, because the exact type can be
+// compared with it directly.
+static bool case_lost_bound(guard_parts_t* parts, guard_parts_t* exact,
+  pass_opt_t* opt)
+{
+  for(size_t i = 0; i < parts->subs.count; i++)
+  {
+    if(clause_can_bound(parts->subs.items[i]) &&
+      (ast_id(exact->subs.items[i]) != TK_TYPEPARAMREF) &&
+      !is_type_closed(exact->sups.items[i], opt))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether the clauses `e` cover the clauses `l` for the current combination of
+// capabilities. `params` and `args` are from case_exact_types. Sets `excluded`
+// to a yes if it finds that no type arguments give the combination, or that
+// none of them satisfy `l`. The result then means nothing.
+//
+// A clause of `e` holds if the comparison finds that it holds with the exact
+// types, or with the constraints and the clauses as they are. The second
+// comparison is needed if replacing the type parameters lost a bound or a
+// member of a constraint, or if the first one is undecided, such as when the
+// exact types nest too deep. One guard can need both. With Z: (C #read & W) and
+// the capability val, C val <: Z holds because Z's type argument is C val, and
+// Z <: W holds because W is in the constraint.
+static guard_rel_t case_compare(case_typeparam_t* list, ast_t* defs,
+  ast_t* params, ast_t* args, guard_parts_t* e, guard_parts_t* l,
+  size_t* pairs, guard_rel_t* excluded, pass_opt_t* opt)
+{
+  guard_parts_t constraints;
+  guard_parts_t exact_constraints;
+  guard_parts_t exact_e;
+  guard_parts_t exact_l;
+  case_constraint_parts(defs, &constraints, opt);
+  *pairs += constraints.subs.count * constraints.subs.count;
+  case_parts_substitute(&constraints, params, args, &exact_constraints, opt);
+  case_parts_substitute(e, params, args, &exact_e, opt);
+  case_parts_substitute(l, params, args, &exact_l, opt);
+  bool lost = case_constraints_substitute(list, params, args, opt) ||
+    case_lost_bound(l, &exact_l, opt);
+  case_refresh(defs, &exact_e, &exact_l);
+  case_parts_update_caps(&exact_constraints);
+
+  *excluded = case_excluded(&exact_l, opt);
+
+  if(*excluded != GUARD_REL_YES)
+    *excluded = guard_rel_or(*excluded,
+      case_never_holds(&exact_constraints, opt));
+
+  size_t count = e->subs.count;
+  size_t size = count * sizeof(guard_rel_t);
+  guard_rel_t* holds = (guard_rel_t*)ponyint_pool_alloc_size(size);
+  guard_rel_t res = GUARD_REL_NO;
+
+  for(size_t i = 0; i < count; i++)
+    holds[i] = GUARD_REL_NO;
+
+  if(*excluded != GUARD_REL_YES)
+    res = guard_parts_cover_clauses(&exact_e, &exact_l, holds, opt);
+
+  case_constraints_restore(list);
+
+  if((*excluded != GUARD_REL_YES) && (res != GUARD_REL_YES) &&
+    (lost || (res == GUARD_REL_INDETERMINATE)))
+  {
+    *pairs += count * l->subs.count;
+    res = guard_rel_or(res, guard_parts_cover_clauses(e, l, holds, opt));
+  }
+
+  ponyint_pool_free_size(size, holds);
+  guard_parts_free(&constraints);
+  guard_parts_free(&exact_constraints);
+  guard_parts_free(&exact_e);
+  guard_parts_free(&exact_l);
+  return res;
+}
+
+// Whether the clauses `e` cover the clauses `l` for each combination of
+// capabilities that the constraints in `defs` and `l` allow. It can be unknown
+// whether they allow a combination, such as when the check needs a method that
+// the compiler is still working on. A no for such a combination makes the
+// result undecided, unless the result is also a no without that combination.
+static guard_rel_t case_compare_each(case_typeparam_t* list, ast_t* defs,
+  guard_parts_t* e, guard_parts_t* l, pass_opt_t* opt)
+{
+  guard_rel_t res = GUARD_REL_NO;
+  bool any = false;
+  bool unknown_no = false;
+  size_t pairs = 0;
+
+  do
+  {
+    pairs += e->subs.count * l->subs.count;
+
+    if(pairs > GUARD_CASE_LIMIT)
+      return GUARD_REL_INDETERMINATE;
+
+    case_set_caps(list);
+    case_refresh(defs, e, l);
+
+    if(!case_caps_possible(list, opt))
+      continue;
+
+    ast_t* params = ast_from(defs, TK_TYPEPARAMS);
+    ast_t* args = ast_from(defs, TK_TYPEARGS);
+    bool fits = case_exact_types(list, params, args, opt);
+    guard_rel_t excluded = GUARD_REL_NO;
+    guard_rel_t rel = GUARD_REL_NO;
+
+    if(fits)
+      rel = case_compare(list, defs, params, args, e, l, &pairs, &excluded,
+        opt);
+
+    ast_free_unattached(params);
+    ast_free_unattached(args);
+
+    // The size is about the same for the other combinations.
+    if(!fits)
+      return GUARD_REL_INDETERMINATE;
+
+    if(excluded == GUARD_REL_YES)
+      continue;
+
+    if((excluded == GUARD_REL_INDETERMINATE) && (rel == GUARD_REL_NO))
+    {
+      unknown_no = true;
+      continue;
+    }
+
+    res = any ? guard_rel_and(res, rel) : rel;
+    any = true;
+  } while((!any || (res != GUARD_REL_NO)) && case_next(list));
+
+  if(unknown_no && (res == GUARD_REL_YES))
     res = GUARD_REL_INDETERMINATE;
 
   return res;
 }
 
+// Whether the clauses `e` cover the clauses `l`, with one name for the type
+// parameters that must have the same type argument, and for each combination of
+// capabilities that the type arguments can have. With Z: C #read, where C is a
+// class, A <: Z covers A <: C val and C val <: Z, because C val <: Z holds only
+// when Z's type argument is a C val.
+//
+// guard_typeargs_t says when a yes can be wrong. The comparison doesn't find
+// every pair of guards that hold for the same types. In a method with
+// X: (Z & W), where Z and W are the class's type parameters, Z and W have the
+// same type argument. That isn't used when the guards name none of the method's
+// type parameters. X: (Box[Z] ref & Box[W] ref) also requires Z and W to have
+// the same type argument. The comparison doesn't use that if the guards don't
+// lead to X.
+static guard_rel_t guard_parts_cover_by_case(guard_parts_t* e,
+  guard_parts_t* l, pass_opt_t* opt)
+{
+  case_typeparam_t* list = NULL;
+
+  // case_next changes the start of the list most often. The type parameters
+  // that the guards name go there, so a difference between the guards is found
+  // early.
+  case_typeparams_add_parts(&list, e);
+  case_typeparams_add_parts(&list, l);
+
+  if(list == NULL)
+    return GUARD_REL_NO;
+
+  case_typeparams_add_constraints(&list, list);
+
+  for(case_typeparam_t* t = list; t != NULL; t = t->next)
+    t->in_guards = true;
+
+  case_typeparams_add_related(&list);
+  case_typeparams_join_all(list, l);
+  subtype_temp_typeparam_enter();
+  ast_t* defs = ast_from(list->def, TK_TYPEPARAMS);
+
+  for(case_typeparam_t* t = list; t != NULL; t = t->next)
+  {
+    if(t->same == t)
+      case_typeparam_define(list, t, defs, opt);
+  }
+
+  for(ast_t* def = ast_child(defs); def != NULL; def = ast_sibling(def))
+    case_typeparams_apply(list, ast_childidx(def, 1));
+
+  for(ast_t* def = ast_child(defs); def != NULL; def = ast_sibling(def))
+    case_constraint_finish(defs, def, opt);
+
+  case_find_exact(list);
+
+  guard_parts_t case_e;
+  guard_parts_t case_l;
+  case_parts_copy(list, e, &case_e);
+  case_parts_copy(list, l, &case_l);
+
+  // If a type parameter has no capability, `l` never holds, and nothing covers
+  // it, as in guard_parts_cover_as_written. A yes from the first comparison is
+  // a yes for each combination. It saves comparing them when the guards differ
+  // only in the names of the type parameters.
+  guard_rel_t res = GUARD_REL_NO;
+  case_refresh(defs, &case_e, &case_l);
+  bool possible = case_caps_possible(list, opt);
+
+  if(possible)
+    res = guard_parts_cover_as_written(&case_e, &case_l, opt);
+
+  if(possible && (res != GUARD_REL_YES))
+    res = case_compare_each(list, defs, &case_e, &case_l, opt);
+
+  guard_parts_free(&case_e);
+  guard_parts_free(&case_l);
+  subtype_temp_typeparam_leave();
+  ast_free_unattached(defs);
+  case_typeparams_free(list);
+  return res;
+}
+
+// Whether the clauses `e` cover the clauses `l`, as in
+// guard_parts_cover_as_written. With GUARD_TYPEARGS_SHARED, also as in
+// guard_parts_cover_by_case.
+static guard_rel_t guard_parts_cover(guard_parts_t* e, guard_parts_t* l,
+  guard_typeargs_t typeargs, pass_opt_t* opt)
+{
+  guard_rel_t res = guard_parts_cover_as_written(e, l, opt);
+
+  if((res == GUARD_REL_YES) || (typeargs == GUARD_TYPEARGS_SEPARATE))
+    return res;
+
+  return guard_rel_or(res, guard_parts_cover_by_case(e, l, opt));
+}
+
 // Whether an alternative of `earlier` covers the clauses `l`. The type
 // parameters of `earlier_tps` are rebound to those of `dst_tps`.
 static guard_rel_t guard_covers_parts(ast_t* earlier, ast_t* earlier_owner,
-  ast_t* earlier_tps, ast_t* dst_tps, guard_parts_t* l, pass_opt_t* opt)
+  ast_t* earlier_tps, ast_t* dst_tps, guard_parts_t* l,
+  guard_typeargs_t typeargs, pass_opt_t* opt)
 {
   bool earlier_or = ast_id(earlier) == TK_IFTYPEGUARD_OR;
   guard_rel_t found = GUARD_REL_NO;
@@ -4355,7 +5636,7 @@ static guard_rel_t guard_covers_parts(ast_t* earlier, ast_t* earlier_owner,
   {
     guard_parts_t e;
     guard_alt_parts(e_alt, earlier_owner, earlier_tps, dst_tps, &e, opt);
-    found = guard_rel_or(found, guard_parts_cover(&e, l, opt));
+    found = guard_rel_or(found, guard_parts_cover(&e, l, typeargs, opt));
     guard_parts_free(&e);
   }
 
@@ -4363,11 +5644,11 @@ static guard_rel_t guard_covers_parts(ast_t* earlier, ast_t* earlier_owner,
 }
 
 // Guard coverage: whether every type that satisfies `later` also satisfies
-// `earlier`. Each alternative of `later` has to be covered by an alternative
-// of `earlier`.
+// `earlier`. Each alternative of `later` has to be covered by an alternative of
+// `earlier`.
 static guard_rel_t guard_covers(ast_t* earlier, ast_t* earlier_owner,
   ast_t* earlier_tps, ast_t* later, ast_t* later_owner, ast_t* later_tps,
-  pass_opt_t* opt)
+  guard_typeargs_t typeargs, pass_opt_t* opt)
 {
   bool later_or = ast_id(later) == TK_IFTYPEGUARD_OR;
   guard_rel_t res = GUARD_REL_YES;
@@ -4379,7 +5660,7 @@ static guard_rel_t guard_covers(ast_t* earlier, ast_t* earlier_owner,
     guard_parts_t l;
     guard_alt_parts(l_alt, later_owner, later_tps, earlier_tps, &l, opt);
     res = guard_rel_and(res, guard_covers_parts(earlier, earlier_owner, NULL,
-      NULL, &l, opt));
+      NULL, &l, typeargs, opt));
     guard_parts_free(&l);
   }
 
@@ -4503,7 +5784,7 @@ guard_rel_t guard_conj_covered_by(guard_conj_t* conj, ast_t* guard,
   bool saved_comparing = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
   guard_rel_t res = guard_covers_parts(guard, NULL, tps, dst_tps, &conj->parts,
-    opt);
+    GUARD_TYPEARGS_SEPARATE, opt);
   opt->check.comparing_methods = saved_comparing;
   return res;
 }
@@ -4524,7 +5805,7 @@ void guard_conj_free(guard_conj_t* conj)
 // boundary.
 static guard_rel_t guard_shadows_3val(ast_t* earlier, ast_t* earlier_owner,
   ast_t* earlier_tps, ast_t* later, ast_t* later_owner, ast_t* later_tps,
-  pass_opt_t* opt)
+  guard_typeargs_t typeargs, pass_opt_t* opt)
 {
   if((earlier_tps != NULL) && (later_tps != NULL) &&
     (ast_childcount(earlier_tps) != ast_childcount(later_tps)))
@@ -4535,7 +5816,7 @@ static guard_rel_t guard_shadows_3val(ast_t* earlier, ast_t* earlier_owner,
   subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
 
   guard_rel_t res = guard_covers(earlier, earlier_owner, earlier_tps,
-    later, later_owner, later_tps, opt);
+    later, later_owner, later_tps, typeargs, opt);
 
   subtype_non_monotone_end(saved_nm);
   opt->check.comparing_methods = saved_comparing;
@@ -4545,7 +5826,7 @@ static guard_rel_t guard_shadows_3val(ast_t* earlier, ast_t* earlier_owner,
 // Whether the earlier guard covers one alternative of the later guard.
 static guard_rel_t guard_covers_alt(ast_t* earlier, ast_t* earlier_owner,
   ast_t* e_tps, ast_t* l_alt, ast_t* later_owner, ast_t* later_tps,
-  pass_opt_t* opt)
+  guard_typeargs_t typeargs, pass_opt_t* opt)
 {
   if((e_tps != NULL) && (later_tps != NULL) &&
     (ast_childcount(e_tps) != ast_childcount(later_tps)))
@@ -4555,14 +5836,15 @@ static guard_rel_t guard_covers_alt(ast_t* earlier, ast_t* earlier_owner,
   guard_parts_t l;
   guard_alt_parts(l_alt, later_owner, later_tps, e_tps, &l, opt);
   guard_rel_t rel = guard_covers_parts(earlier, earlier_owner, NULL, NULL, &l,
-    opt);
+    typeargs, opt);
   guard_parts_free(&l);
   return rel;
 }
 
 guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
   ast_t** earlier_tps, size_t count, ast_t* later, ast_t* later_owner,
-  ast_t* later_tps, size_t* which, bool* together, pass_opt_t* opt)
+  ast_t* later_tps, guard_typeargs_t typeargs, size_t* which, bool* together,
+  pass_opt_t* opt)
 {
   size_t covers = SIZE_MAX;
   size_t undecided = SIZE_MAX;
@@ -4585,7 +5867,7 @@ guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
     for(size_t i = 0; (i < count) && (found != GUARD_REL_YES); i++)
     {
       guard_rel_t rel = guard_covers_alt(earlier[i], earlier_owners[i],
-        earlier_tps[i], l_alt, later_owner, later_tps, opt);
+        earlier_tps[i], l_alt, later_owner, later_tps, typeargs, opt);
 
       if(rel == GUARD_REL_YES)
       {
@@ -4619,7 +5901,7 @@ guard_rel_t guard_set_shadows_3val(ast_t** earlier, ast_t** earlier_owners,
       for(ast_t* l_alt = first_alt; (l_alt != NULL) && (all == GUARD_REL_YES);
         l_alt = later_or ? ast_sibling(l_alt) : NULL)
         all = guard_covers_alt(earlier[i], earlier_owners[i], earlier_tps[i],
-          l_alt, later_owner, later_tps, opt);
+          l_alt, later_owner, later_tps, typeargs, opt);
 
       if(all == GUARD_REL_YES)
       {
@@ -4650,13 +5932,13 @@ guard_rel_t guard_same_types_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
   ast_t* b, ast_t* b_owner, ast_t* b_tps, pass_opt_t* opt)
 {
   guard_rel_t ab = guard_shadows_3val(a, a_owner, a_tps, b, b_owner, b_tps,
-    opt);
+    GUARD_TYPEARGS_SHARED, opt);
 
   if(ab == GUARD_REL_NO)
     return ab;
 
   return guard_rel_and(ab, guard_shadows_3val(b, b_owner, b_tps, a, a_owner,
-    a_tps, opt));
+    a_tps, GUARD_TYPEARGS_SHARED, opt));
 }
 
 static guard_rel_t guard_matches_clause(ast_t* ca, ast_t* a_owner,

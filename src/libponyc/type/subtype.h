@@ -60,6 +60,26 @@ void subtype_append_provided(ast_t* type, ast_t* list, pass_opt_t* opt);
 bool is_subtype_constraint(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt);
 
+typedef bool subtype_check_t(ast_t* sub, ast_t* super, bool* guard_stopped,
+  pass_opt_t* opt);
+
+/**
+ * Whether `sub` fails `check` against `super`, and no type can be between
+ * them: a type `T` where `sub` passes against `T` and `T` passes against
+ * `super`.
+ *
+ * A failed check alone doesn't show that, because subtyping isn't always
+ * transitive. With C <: I1 and I1 <: I2, the check of C <: I2 can fail, because
+ * the compiler can't always show that two methods with iftype guards are never
+ * chosen for the same types. The result is false when the check fails only
+ * because of such methods.
+ *
+ * Sets `stopped` and gives false if a stop decides the result of the check
+ * (see is_subtype_noting_guard).
+ */
+bool subtype_never_related(ast_t* sub, ast_t* super, subtype_check_t* check,
+  bool* stopped, pass_opt_t* opt);
+
 /**
  * Like is_subtype_noting_guard, under constraint matching.
  */
@@ -100,6 +120,7 @@ typedef struct subtype_isolated_state_t
   size_t non_monotone_floor;
   size_t expansive_guard_stops;
   size_t non_monotone_guard_stops;
+  bool guard_failures_are_stops;
   size_t subtype_pushes;
   size_t method_comparisons;
   size_t temp_typeparam_depth;

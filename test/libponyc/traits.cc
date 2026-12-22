@@ -3,6 +3,7 @@
 
 #include <ast/ast.h>
 #include <type/cap.h>
+#include <type/subtype.h>
 
 #include "util.h"
 
@@ -6738,26 +6739,39 @@ TEST_F(TraitsTest, InheritedIftypeOrGuardDropNarrowsStoreConstraint)
 
 TEST_F(TraitsTest, InheritedIftypeUnionDefiniteSatBeatsIndetArm)
 {
-  // Arm `X` is satisfiable while arm `Flip` is indeterminate, so the guard
-  // stays undecided instead of reporting an indeterminate error.
-  const char* src =
-    "interface FlipI\n"
-    "  fun f[A: Flip](): U8\n"
+  // One arm is satisfiable while arm `Flip` is indeterminate, so the guard
+  // stays undecided instead of reporting an indeterminate error. The order of
+  // the arms doesn't matter.
+  const char* arms[] = {
+    "(X | Flip)", "(Flip | X)", "(Named | Flip)", "(Flip | Named)"};
 
-    "class Flip\n"
-    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
-    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+  for(const char* arm : arms)
+  {
+    std::string b = "  fun g[B: " + std::string(arm) + "](): U8";
+    std::string src =
+      "interface FlipI\n"
+      "  fun f[A: Flip](): U8\n"
 
-    "trait TUnion[X: Any ref]\n"
-    "  fun g[B: (X | Flip)](): U8 => 0\n"
-    "  fun g[B: (X | Flip)](): U8 iftype B <: FlipI => 1\n"
+      "interface Named\n"
+      "  fun name(): U8\n"
 
-    "class CUnion[X: Any ref] is TUnion[X]\n";
+      "class Flip\n"
+      "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+      "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
 
-  DO(test_compile(src, "verify"));
+      "trait TUnion[X: Any ref]\n" +
+      b + " => 0\n" +
+      b + " iftype B <: FlipI => 1\n"
 
-  ASSERT_EQ(ast_id(ast_get(lookup_type("CUnion"),
-    stringtab(opt.strtab, "g"), NULL)), TK_METHODGROUP);
+      "class CUnion[X: Any ref] is TUnion[X]\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+
+    ASSERT_EQ(ast_id(ast_get(lookup_type("CUnion"),
+      stringtab(opt.strtab, "g"), NULL)), TK_METHODGROUP);
+  }
 }
 
 TEST_F(TraitsTest, InheritedIftypeArrowRightThisTypeClosed)
@@ -8338,4 +8352,1892 @@ TEST_F(TraitsTest, NodocStaysOnTheMethodItIsWrittenOn)
   }
 
   EXPECT_TRUE(has("P", "f", "noinline"));
+}
+
+
+// Z, Y, X and W are type parameters of the primitive, or of its method. A
+// method can't have guards when one of its own type parameters has a constraint
+// such as C #read (ponylang/ponyc#6935). So the method's Z, Y and X are bounded
+// by the primitive's Q, and W by V.
+static std::string two_guards(const char* set, const char* first,
+  const char* second, bool on_method)
+{
+  std::string params = on_method ?
+    std::string("[Q: C ") + set + ", V: C " + set + ", A: Any #any]" :
+    std::string("[Z: C ") + set + ", Y: Z, X: Z, W: C " + set +
+      ", A: Any #any]";
+  std::string f = std::string("  fun f") +
+    (on_method ? "[Z: Q, Y: Q, X: Q, W: V]" : "") + "(): U8";
+  return "class C\ninterface Get[X: Any #any]\n  fun box get(): X\n"
+    "primitive P" + params + "\n" +
+    f + " => 3\n" +
+    f + " iftype A <: " + first + " => 1\n" +
+    f + " iftype A <: " + second + " => 2\n";
+}
+
+// Z's type argument can have any capability of its set, so A <: Z covers a
+// later guard only if it does for each one.
+TEST_F(TraitsTest, GuardOnTypeParamWithCapabilitySetDoesNotCoverAnotherType)
+{
+  const char* cases[][3] = {
+    {"#read", "Z", "C val"},
+    {"#send", "Z", "C val"},
+    {"#share", "Z", "C val"},
+    {"#alias", "Z", "C val"},
+    {"#any", "Z", "C val"},
+    {"#send", "Z", "Z!"},
+    {"#any", "Z", "Z!"},
+    {"#send", "Z!", "Z"},
+    {"#any", "Z!", "Z"},
+    {"#any", "Y", "Z!"},
+    {"#read", "Z", "W"},
+    {"#send", "Z", "W"},
+    {"#share", "Z", "W"},
+    {"#alias", "Z", "W"},
+    {"#any", "Z", "W"},
+    {"#read", "Get[Z] val", "Get[W] val"},
+    // The first guard doesn't match when W isn't Z.
+    {"#read", "W and W <: Z", "Z"},
+    // W can be C iso and Z C tag.
+    {"#any", "Z", "W and W! <: Z"},
+    {NULL, NULL, NULL}};
+
+  for(size_t i = 0; cases[i][0] != NULL; i++)
+  {
+    for(bool on_method : {false, true})
+    {
+      std::string src =
+        two_guards(cases[i][0], cases[i][1], cases[i][2], on_method);
+      SCOPED_TRACE(src);
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
+// C is a class, so X's and Y's type arguments are Z's.
+TEST_F(TraitsTest, GuardOnTypeParamWithCapabilitySetCoversTheSameTypeArgument)
+{
+  const char* sets[] = {"#read", "#send", "#share", "#alias", "#any", NULL};
+  const char* guards[][2] = {
+    {"Z", "Y"},
+    {"Y", "Z"},
+    {"X", "Y"},
+    {"Get[Z] val", "Get[Y] val"},
+    {"Get[Y] val", "Get[Z] val"},
+    {"(Z | None)", "(None | Y)"},
+    {"X", "Y or A <: Z"},
+    // A further clause doesn't stop the coverage.
+    {"X", "Y and Y <: C val"},
+    {NULL, NULL}};
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL};
+
+  for(size_t i = 0; sets[i] != NULL; i++)
+  {
+    for(size_t j = 0; guards[j][0] != NULL; j++)
+    {
+      for(bool on_method : {false, true})
+      {
+        std::string src =
+          two_guards(sets[i], guards[j][0], guards[j][1], on_method);
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        DO(test_expected_errors(src.c_str(), "verify", errs));
+      }
+    }
+  }
+}
+
+// a_in_b: the guard A <: b covers the guard A <: a. b_in_a: the reverse. A
+// later guard that the first one covers is an error.
+TEST_F(TraitsTest, GuardCoverageBetweenTypeParamsWithCapabilitySets)
+{
+  struct
+  {
+    const char* typeparams;
+    const char* a;
+    const char* b;
+    bool a_in_b;
+    bool b_in_a;
+  } cases[] = {
+    {"Z: C #read", "Z", "Z", true, true},
+    {"Z: C #any", "Z", "Z", true, true},
+    {"Z: C #any", "(Z | None)", "(None | Z)", true, true},
+    {"Z: C #read", "Get[box->Z] val", "Get[box->Z] val", true, true},
+    {"Z1: C val, Z2: C val", "Z1", "Z2", true, true},
+    {"Z1: C box, Z2: Z1", "Z2", "Z1", true, true},
+    // Only iso and trn differ with !.
+    {"Z: C #read", "Z", "Z!", true, true},
+    {"Z: C #share", "Z", "Z!", true, true},
+    {"Z: C #alias", "Z", "Z!", true, true},
+    {"Z: C #send", "Z", "Z!", false, false},
+    {"Z: C #any", "Z", "Z!", false, false},
+    // C is a class, so a type parameter bounded by Z has Z's type argument.
+    {"Z: C #read, Y: Z", "Y", "Z", true, true},
+    {"Z: C #any, Y: Z", "Y", "Z", true, true},
+    {"Z: C #any, Y: Z", "Y!", "Z!", true, true},
+    {"Z: C #read, Y: Z", "Y", "Z!", true, true},
+    {"Z: C #any, Y: Z", "Y", "Z!", false, false},
+    {"Z: C #any, Y: Z, X: Y", "X", "Z", true, true},
+    {"Z: C #any, Y: Z, X: Z", "X", "Y", true, true},
+    {"Z: C #any, Y: Z, X: Z, W: X", "W", "Y", true, true},
+    {"Z: C #read, Y: Id[Z]", "Y", "Z", true, true},
+    {"Z: C #any, Y: Id[Z], X: Id[Id[Z]]", "X", "Y", true, true},
+    {"Z: C #read, Y: (Z & T #read)", "Y", "Z", true, true},
+    {"Z: C #read, Y: (T #read & Id[Z]), X: Y", "X", "Z", true, true},
+    {"Z: C #read, Y: With[Z]", "Y", "Z", true, true},
+    {"Z: C #read, Y: Z!", "Y", "Z", true, true},
+    {"Z: C #share, Y: Z!, X: Z!", "Y", "X", true, true},
+    {"Z: (C #read & T #read), Y: Z", "Y", "Z", true, true},
+    {"Z: CC #read, Y: Z", "Y", "Z", true, true},
+    // Make has a constructor, so a type argument has to be a concrete type.
+    {"Z: Make #read, Y: Z", "Y", "Z", true, true},
+    {"Z: Make #read, Y: Z!", "Y", "Z", true, true},
+    {"Z: Make #read, Y: Id[Z]", "Y", "Z", true, true},
+    {"Z: Make #read, Y: (Z & T #read)", "Y", "Z", true, true},
+    {"Z: Make #read, W: Make #read, X: (Z & W)", "Z", "W", true, true},
+    {"Z: C #read, Y: Z", "Get[Y] val", "Get[Z] val", true, true},
+    {"Z: C #read, W: C #read", "Get[Z] val", "Get[W] val", false, false},
+    {"Z: C #any, Y: Z", "(Y | None)", "(None | Z)", true, true},
+    // The same in a viewpoint.
+    {"Z: C #read, Y: Z, W: C #read", "Get[W->Get[Y] ref] val",
+      "Get[W->Get[Z] ref] val", true, true},
+    {"Z: C #read, Y: Z, W: C val", "Get[Get[Y] val] val",
+      "Get[W->Get[Z] ref] val", true, true},
+    {"Z: C #read, Y: Z", "Get[box->Y] val", "Get[box->Z] val", true, true},
+    {"Z: C #read, Y: Z, W: C #read", "Get[W->Y] val", "Get[W->Z] val", true,
+      true},
+    {"Z: C #read, Y: Z", "Get[Y->D ref] val", "Get[Z->D ref] val", true, true},
+    {"Z: C #read, V: C #read, W: C #read", "Get[W->Get[V] ref] val",
+      "Get[W->Get[Z] ref] val", false, false},
+    // The same in the constraint of W.
+    {"Z: C #read, Y: Z, W: Box[Get[Y] val] ref", "W", "Box[Get[Z] val] ref",
+      true, true},
+    {"Z: C #read, Y: Z, W: Box[Get[Y] val] ref, V: W", "V",
+      "Box[Get[Z] val] ref", true, true},
+    // V's constraint names X, whose constraint names Y.
+    {"Z: C #read, Y: (Z & T val), X: (Y | None), V: Box[X] ref",
+      "Two[V, Get[Y] val] ref", "Two[Box[X] ref, Get[Z] val] ref", true, true},
+    {"V: Box[X] ref, X: (Y | None), Y: (Z & T val), Z: C #read",
+      "Two[V, Get[Y] val] ref", "Two[Box[X] ref, Get[Z] val] ref", true, true},
+    // Y can only be a C val here, so X's type argument is C val, None or
+    // (C val | None).
+    {"Z: C #read, Y: (Z & T val), X: (Y | None), V: Two[X, Y] ref", "V",
+      "Two[X, Z] ref", true, true},
+    {"V: Two[X, Y] ref, X: (Y | None), Y: (Z & T val), Z: C #read", "V",
+      "Two[X, Z] ref", true, true},
+    {"Z: C #read, Y: (Z & T val), W: (Y | None), X: (W | None), "
+      "V: Two[X, Y] ref", "V", "Two[X, Z] ref", true, true},
+    {"V: Two[X, Y] ref, X: (W | None), W: (Y | None), Y: (Z & T val), "
+      "Z: C #read", "V", "Two[X, Z] ref", true, true},
+    {"Z: C #read, X: C #read, W: Box[Get[X] val] ref", "W",
+      "Box[Get[Z] val] ref", false, false},
+    // The same in the type arguments of a class, and of interfaces with
+    // different names.
+    {"Z: C #read, Y: Z", "Box[Y] val", "Box[Z] val", true, true},
+    {"Z: C #read, W: C #read", "Box[W] val", "Box[Z] val", false, false},
+    {"Z: C #read, Y: Z", "Get[Y] val", "Get2[Z] val", true, true},
+    // X's type argument has to be Z's and W's.
+    {"Z: C #read, W: C #read, X: (Z & W)", "Z", "W", true, true},
+    {"Z: C #any, W: C #any, X: (Z & W), Y: W", "Z", "Y", true, true},
+    // T is a trait, so X's type argument can be a subtype of W's.
+    {"Z: T #read, W: T #read, X: (Z & W)", "Z", "W", false, false},
+    // X's type argument is Z's, and it has to be in constraint W.
+    {"Z: C #read, W: T #read, X: (Z & W)", "Z", "W", true, false},
+    {"Z: C #read, W: C #read, X: Both[Z, W]", "Z", "W", true, true},
+    // Each X requires two of the type parameters to have the same type
+    // argument.
+    {"X4: (M3 & M4), X3: (M2 & M3), X5: (M4 & M5), X2: (M1 & M2), "
+      "X6: (M5 & M6), X1: (Z & M1), X7: (M6 & W), Z: C #read, W: C #read, "
+      "M1: C #read, M2: C #read, M3: C #read, M4: C #read, M5: C #read, "
+      "M6: C #read", "Z", "W", true, true},
+    // Z can only be a C val here.
+    {"Z: C #read, Y: (Z & T val)", "Y", "Z", true, true},
+    {"Z: C #read, Y: (Z & T val)", "Z", "C val", true, true},
+    {"Z: C #read, Y: C val, X: (Z & Y)", "Z", "C val", true, true},
+    {"Z: C #read, Y: C val, X: (Y & Z)", "Z", "C val", true, true},
+    {"Z: (C #read & T val)", "Z", "C val", true, true},
+    {"Z: (C #read & (T val | None))", "Z", "C val", true, true},
+    // A type argument for C iso! is a C tag.
+    {"Z: C iso!, Y: (Z & C #any)", "Y", "C tag", true, true},
+    {"Z: C trn!, Y: (Z & C #any)", "Y", "C box", true, true},
+    // Y's type argument can differ from Z's: Alias[Z] is Z!, and a union allows
+    // another type.
+    {"Z: C #any, Y: Alias[Z]", "Y", "Z", false, false},
+    {"Z: C #read, Y: (Z | T #read)", "Y", "Z", false, false},
+    {"Z: (C val | D val), Y: Z", "Y", "Z", true, false},
+    // Y's type argument has the capability of Z's alias.
+    {"Z: C #any, Y: Z!", "Y", "Z", false, false},
+    {"Z: C #any, Y: Z!, X: Y", "X", "Y", true, true},
+    {"Z: C #any, Y: Z!, X: Z", "Y", "X", false, false},
+    // T is a trait, so a type parameter bounded by Z can have another type.
+    {"Z: T #read, Y: Z", "Y", "Z", true, false},
+    {"Z: T #read, Y: Z, X: Z", "X", "Y", false, false},
+    // No constraint relates Z and W.
+    {"Z: C #read, W: C #read", "Z", "W", false, false},
+    {"Z: C #send, W: C #share", "Z", "W", false, false},
+    {"Z: C #share, W: C #any", "Z", "W", false, false}};
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL};
+
+  for(auto& c : cases)
+  {
+    for(bool reverse : {false, true})
+    {
+      std::string src = std::string(
+        "trait T\nclass C is T\nclass D\ntrait Make\n  new ref create()\n"
+        "interface Get[X: Any #any]\n  fun box get(): X\n"
+        "interface Get2[X: Any #any]\n  fun box get(): X\n"
+        "class Box[X: Any #any]\n"
+        "class Two[X: Any #any, Y: Any #any]\n"
+        "type CC is C\n"
+        "type Id[X: Any #any] is X\n"
+        "type Alias[X: Any #any] is X!\n"
+        "type With[X: C #read] is (X & T box)\n"
+        "type Both[X: C #read, Y: C #read] is (X & Y)\n"
+        "primitive P[") + c.typeparams + ", A: Any #any]\n"
+        "  fun f(): U8 => 3\n"
+        "  fun f(): U8 iftype A <: " + (reverse ? c.a : c.b) + " => 1\n"
+        "  fun f(): U8 iftype A <: " + (reverse ? c.b : c.a) + " => 2\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(reverse ? c.b_in_a : c.a_in_b)
+      {
+        DO(test_expected_errors(src.c_str(), "verify", errs));
+      } else {
+        DO(test_compile(src.c_str(), "verify"));
+      }
+    }
+  }
+}
+
+// Z's type argument is the primitive's Q.
+TEST_F(TraitsTest, GuardOnMethodTypeParamCoversThePrimitivesTypeParam)
+{
+  const char* guards[][2] = {{"Z", "Q"}, {"Q", "Z"}, {NULL, NULL}};
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL};
+
+  for(size_t i = 0; guards[i][0] != NULL; i++)
+  {
+    std::string src = two_guards("#any", guards[i][0], guards[i][1], true);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+// T is a trait, so only the clause W <: Z makes W's type argument Z's, and with
+// it X's.
+TEST_F(TraitsTest, GuardClauseGivesTraitBoundedTypeParamOneTypeArgument)
+{
+  const char* guards[][2] = {
+    {"Z", "W and W <: Z"},
+    {"Get[Z] val", "Get[W] val and W <: Z"},
+    {"Get[Z] val", "Get[X] val and W <: Z"},
+    {"X", "Z and W <: Z"},
+    {NULL, NULL}};
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL};
+
+  for(size_t i = 0; guards[i][0] != NULL; i++)
+  {
+    std::string src = std::string(
+      "trait T\n"
+      "class C is T\n"
+      "interface Get[X: Any #any]\n"
+      "  fun box get(): X\n"
+      "primitive P[Z: C #read, W: T #read, X: W, A: Any #any]\n"
+      "  fun f(): U8 => 3\n"
+      "  fun f(): U8 iftype A <: ") + guards[i][0] + " => 1\n"
+      "  fun f(): U8 iftype A <: " + guards[i][1] + " => 2\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+// Make has a constructor, so a type argument for Z has to be concrete. W <: Z
+// gives W and Z the same type argument, and the constraints then give it to X
+// and V.
+TEST_F(TraitsTest, GuardClauseGivesOneTypeArgumentThroughOtherConstraints)
+{
+  const char* guards[][2] = {
+    {"A <: X", "A <: Z and W <: Z"},
+    {"A <: Box[X] val", "A <: Box[V] val and W <: Z"},
+    {"A <: Box[V] val", "A <: Box[Z] val and W <: Z"},
+    {NULL, NULL}};
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL};
+
+  for(size_t i = 0; guards[i][0] != NULL; i++)
+  {
+    std::string src = std::string(
+      "trait T\n"
+      "trait Make\n"
+      "  new ref create()\n"
+      "class Box[X: Any #any]\n"
+      "primitive P[Z: Make #read, W: T #read, X: W, V: X, A: Any #any]\n"
+      "  fun f(): U8 => 3\n"
+      "  fun f(): U8 iftype ") + guards[i][0] + " => 1\n"
+      "  fun f(): U8 iftype " + guards[i][1] + " => 2\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+// The first guard covers one alternative, and the second covers both. So the
+// error names one guard, not several together.
+TEST_F(TraitsTest, OneGuardThatCoversEachAlternativeIsReported)
+{
+  const char* src =
+    "class C\n"
+    "primitive P[Z: C #read, Y: Z, A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Y => 1\n"
+    "  fun f(): U8 iftype A <: (Y | None) => 2\n"
+    "  fun f(): U8 iftype A <: Z or A <: None => 3\n";
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// Type parameters that must have the same type argument get one constraint,
+// made from their declared ones. In each program, a declared constraint leads
+// back to one of those type parameters, through a union or through Z!. A
+// subtype check that followed it would never end.
+TEST_F(TraitsTest, GuardsOnTypeParamsWhoseConstraintsNameEachOtherAreCompared)
+{
+  const char* programs[][3] = {
+    // The type parameters, and the two guards.
+    {"Z: C #read, V: (Z | None)", "V <: C val", "V <: Z"},
+    {"V: (Z | None), Z: C #read", "V <: C val", "V <: Z"},
+    {"Z: C #read, V: (Z | None)", "A <: C val", "A <: Z and V <: Z"},
+    {"V: (Z | None), Z: C #read", "A <: C val", "A <: Z and V <: Z"},
+    {"Z: C #read, V: (Z | None), X: (V & Z)", "A <: C val", "A <: X"},
+    {"X: (Z & V), V: (Z | None), Z: C #read", "A <: C val", "A <: X"},
+    {"Z: C #read, V: (Z | None), X: (Z & V)", "A <: Z", "A <: String"},
+    {"Z: C #any, Y: Z!", "A <: C val", "A <: Y and Y <: Z"},
+    {"Z: C #any, Y: (Z! & T #any)", "A <: C val", "A <: Y and Y <: Z"},
+    {NULL, NULL, NULL}};
+
+  for(size_t i = 0; programs[i][0] != NULL; i++)
+  {
+    std::string src = std::string(
+      "trait T\n"
+      "class C is T\n"
+      "primitive P[") + programs[i][0] + ", A: Any #any]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype " + programs[i][1] + " => 1\n"
+      "  fun f(): U8 iftype " + programs[i][2] + " => 2\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+// K's type arguments for T give the clause A <: Z, and Z's constraint leads to
+// A. A subtype check that followed it would never end.
+TEST_F(TraitsTest, InheritedGuardOnATypeParamThatItsBoundNamesIsCompared)
+{
+  const char* src =
+    "class C\n"
+    "trait T[A: Any #any, P: Any #any, Q: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: P => 1\n"
+    "  fun f(): U8 iftype A <: Q => 2\n"
+    "class K[A: Any #any, W: (A | None), Z: (C #read & W)] is T[A, C val, Z]\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// With one name for X, Y and Z, the clauses of the second guard are
+// V <: (Z | None) and Z <: V, and each leads back to the other.
+TEST_F(TraitsTest, GuardClausesThatBoundEachOtherAreCompared)
+{
+  const char* src =
+    "class C\n"
+    "primitive P[Z: C #read, X: Z, Y: Z, V: Any #any]\n"
+    "  fun f(): U8 => 3\n"
+    "  fun f(): U8 iftype V <: C val => 1\n"
+    "  fun f(): U8 iftype V <: (X | None) and Y <: V => 2\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// Z's constraint makes Y and Z one type parameter, which V's constraint names.
+// The clause Y <: V bounds it by V, so each leads back to the other.
+TEST_F(TraitsTest, GuardClauseThatLeadsBackThroughAConstraintIsCompared)
+{
+  const char* src =
+    "class C\n"
+    "primitive P[Y: C #read, Z: Y, V: (Z | None), A: Any #any]\n"
+    "  fun f(): U8 => 3\n"
+    "  fun f(): U8 iftype A <: C val => 1\n"
+    "  fun f(): U8 iftype A <: V and Y <: V and Y <: Z => 2\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// In K, X's constraint names Y and makes X and Y one type parameter. T's guard
+// for R has the clause Y <: X, so X can be the name for both.
+TEST_F(TraitsTest, GuardClauseThatReversesAConstraintIsCompared)
+{
+  const char* src =
+    "trait V\n"
+    "class C is V\n"
+    "trait T[A, P, Q, R]\n"
+    "  fun f(): U8 => 3\n"
+    "  fun f(): U8 iftype A <: P => 1\n"
+    "  fun f(): U8 iftype A <: Q and R <: Q => 2\n"
+    "primitive K[Y: C #read, X: (Y & V #read), A: Any #any]\n"
+    "  is T[A, C val, X, Y]\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// C is a class, so C val <: Z holds only when Z's type argument is C val. K
+// needs a body for T's last f only if T's guard for R doesn't cover it.
+TEST_F(TraitsTest, GuardClauseLimitsTheTypeArgumentsToCompare)
+{
+  // K's type parameters, then T's type arguments for P, Q, R and S.
+  const char* covered[][2] = {
+    {"Z: C #read", "C val, Z, Z, C val"},
+    {"Z: C #read", "CV, Z, Z, CV"},
+    {"Z: C #read, Y: Z", "C val, Z, Y, C val"},
+    {"Y: C #read, Z: G[Y] #read", "G[Y] val, Z, Z, G[Y] val"},
+    {"Y: C #read, X: Y, Z: G[Y] #read", "G[X] val, Z, Z, G[Y] val"},
+    {"Z: C #read", "C val, Z, G[C val] val, G[Z] val"},
+    {"Z: C #read, Y: C val", "Y, Z, Z, C val"},
+    {"Z: C #read, Y: (C #read & V val)", "Y, Z, Z, C val"},
+    {"Z: C #read", "C val, Z!, Z, C val"},
+    {"Z: C #read", "C val, (Z | None), Z, C val"},
+    {"Z: C #read, Y: C #read", "Y!, Z, Z, Y"},
+    {"Z: C #read, Y: C #read", "G[Y] val, G[Z] val, Z, Y"},
+    {"Z: C #read, Y: C #read", "G[(Y | None)] val, G[(Z | None)] val, Z, Y"},
+    {"Z: C #read, Y: C #read", "G[Get[Y] val] val, G[Get[Z] val] val, Z, Y"},
+    {"Z: C #read, Y: C #read", "Tr[Y] val, Tr[Z] val, Z, Y"},
+    // Y1 and Y2 have the same type argument. It is a C tag when Z's is a C iso.
+    {"Z: C #any, Y1: Z!, Y2: Z!", "Z, Z, Y2, Y1"},
+    {"Z: (C #any & W), W: V #send, Y1: Z!, Y2: Z!", "Z, Z, Y2, Y1"},
+    // Y's type argument is Z's, and is also in constraint W.
+    {"Z: C #read, W: V #read, Y: (Z & W)", "C val, Z, Z, C val"},
+    {"Z: C #read, W: V #read, Y: (W & Z)", "C val, Z, Z, C val"},
+    {"Z: Act #any, W: V #any, Y: (Z & W)", "Act tag, Z, Z, Act tag"},
+    {"Z: Prim #read, W: V #read, Y: (Z & W)", "Prim val, Z, Z, Prim val"},
+    {"Z: (V #read & C #read), W: V #read, Y: (Z & W)", "C val, Z, Z, C val"},
+    // W allows only val, so Z can only be a C val.
+    {"Z: C #read, W: V val, Y: (Z & W)", "C ref, C ref, Z, C val"},
+    // Y has Z's type argument, so the comparison adds W to Z's constraint. Z
+    // then has the capability set #send when its type argument is a C tag.
+    {"Z: C #any, W: V #send, Y: (Z & W)", "C tag, Z, Z, C tag"},
+    // Boxed[C ref] is box->C ref, which is C box.
+    {"Z: Boxed[C ref]", "C box, Z, Z, C box"},
+    // The guards name Z but not Y, which Z's constraint names.
+    {"Y: C #read, Z: G[Y] #read", "G[C val] val, Z, Z, G[C val] val"},
+    // Z can't be a C iso, although one part of its constraint allows it.
+    {"Z: (C #any & (V val | V ref))", "C val, Z, Z, C val"},
+    // Z can only be a C val.
+    {"Z: (C #read & (V val | None)), Y: C #read", "C val, Y, Z, Y"},
+    // The constraints of B1 to B7 name Z, but say nothing about the guards.
+    // Their capabilities would give more combinations than the compiler
+    // compares.
+    {"Z: C #read, B1: ((Z | None) & C #any), B2: ((Z | None) & C #any), "
+      "B3: ((Z | None) & C #any), B4: ((Z | None) & C #any), "
+      "B5: ((Z | None) & C #any), B6: ((Z | None) & C #any), "
+      "B7: ((Z | None) & C #any)", "C val, Z, Z, C val"},
+    {NULL, NULL}};
+  const char* not_covered[][2] = {
+    // Nothing relates Z and W.
+    {"Z: C #read, W: C #read", "C val, Z, W, C val"},
+    // The second guard never holds, because Y's type argument has to be Z's.
+    // Nothing covers a guard that never holds.
+    {"Z: C #read, Y: Z", "(Y, Z), (C ref, C val), C ref, Z"},
+    // The same, because Z can't have the capabilities of both M and N.
+    {"Z: C #read, M: C ref, N: C val", "(M, N), (Z, Z), C ref, Z"},
+    {"Z: C #read, M: C box, N: C val", "(M, N), (Z, Z), C box, Z"},
+    {"Z: C #read, M: C val, N: C box", "(M, N), (Z, Z), C val, Z"},
+    {"Z: C #any, M: C tag, N: C val", "(M, N), (Z, Z), C tag, Z"},
+    // Id[Z] val is a C val, whatever Z's type argument is.
+    {"Z: C #read, W: C #read", "W, Id[Z] val, Z, W"},
+    // Z can be a (V ref | V val).
+    {"Z: V #read", "V val, Z, V val, Z"},
+    // Z can be a C val or a (C val | V box).
+    {"Z: (C val | V box)", "C val, Z, G[Z] val, G[C val] val"},
+    // When Z is C iso, the compiler takes C iso^ <: Z to hold
+    // (ponylang/ponyc#1931), but a C iso isn't in constraint C iso^.
+    {"Z: C #any", "C iso^, Z, C iso^, Z"},
+    {NULL, NULL}};
+  const char* errs[] = {"no body found for method 'f'", NULL};
+
+  std::string start =
+    "trait V\n"
+    "class C is V\n"
+    "class G[X: Any #any]\n"
+    "trait Tr[X: Any #any]\n"
+    "interface Get[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "actor Act is V\n"
+    "primitive Prim is V\n"
+    "type CV is C val\n"
+    "type Id[X: Any #any] is X\n"
+    "type Boxed[X: Any #any] is box->X\n"
+    "trait T[A: Any #any, P: Any #any, Q: Any #any, R: Any #any, "
+      "S: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: R => 1\n"
+    "  fun f(): U8 iftype A <: S and P <: Q\n"
+    "class K[";
+
+  for(size_t i = 0; covered[i][0] != NULL; i++)
+  {
+    std::string src = start + covered[i][0] + ", A: Any #any] is T[A, " +
+      covered[i][1] + "]\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+
+  for(size_t i = 0; not_covered[i][0] != NULL; i++)
+  {
+    std::string src = start + not_covered[i][0] + ", A: Any #any] is T[A, " +
+      not_covered[i][1] + "]\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+// In the clause Z <: Y, the constraints of Y and W name each other. A search
+// for Z's bound that followed them would never end.
+TEST_F(TraitsTest, GuardClauseWithAConstraintLoopOnItsRightIsCompared)
+{
+  const char* src =
+    "trait val T\n"
+    "primitive P[Z: W, Y: W, W: Y, A: Any #any]\n"
+    "  fun f(): U8 => 3\n"
+    "  fun f(): U8 iftype A <: T => 1\n"
+    "  fun f(): U8 iftype A <: Z and Z <: Y => 2\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// T's guard has the clause C val <: Z and K's has Z <: C val, so Z's type
+// argument is C val in both, and the guards match. The compiler finds that by
+// comparing them for each combination of the capabilities of Z and the Ws,
+// 3,888 in all. With 4 clauses in each guard that is 62,208 pairs of clauses,
+// and with 5 it is 97,200, which is more than the compiler compares. In the
+// last case the guards differ, and it finds that before it reaches the limit.
+TEST_F(TraitsTest, OwnGuardWithTooManyCapabilityCombinationsIsAnError)
+{
+  const char* undecided =
+    "cannot decide iftype specialization guard for inherited method 'f'";
+  const char* no_body = "no body found for method 'f'";
+
+  const struct { int clauses; const char* own; const char* error; } cases[] = {
+    {4, "C val, W1, W2, W3, W4", NULL},
+    {5, "C val, W1, W2, W3, W4", undecided},
+    {5, "C val, V, W2, W3, W4", no_body}};
+
+  for(auto& c : cases)
+  {
+    std::string declared, args, clause;
+
+    for(int i = 3; i <= c.clauses; i++)
+    {
+      std::string n = "D" + std::to_string(i);
+      declared += ", " + n + ": Any val";
+      args += ", " + n;
+      clause += " and " + n + " <: U8";
+    }
+
+    std::string src =
+      "class C\n"
+      "class Box[X1, X2, X3, X4, X5]\n"
+      "trait T[A: Any #any, P: Any #any, Q: Any #any, R: Any #any" +
+        declared + "]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype A <: P and Q <: R" + clause + "\n"
+      "class K[Z: C #read, W1: C #any, W2: C #any, W3: C #any, W4: C #any, "
+        "V: C #any, A: Any #any" + declared + "]\n"
+      "  is T[A, Box[Z, W1, W2, W3, W4] ref, C val, Z" + args + "]\n"
+      "  fun f(): U8 iftype A <: Box[" + c.own + "] ref and Z <: C val" +
+        clause + " => 2\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error != NULL)
+    {
+      const char* errs[] = {c.error, NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    } else {
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
+// No type argument satisfies Z's constraint, so the second guard never holds. A
+// guard that never holds isn't reported as unreachable.
+TEST_F(TraitsTest, GuardOnATypeParamWithNoPossibleCapabilityIsNotCovered)
+{
+  const char* src =
+    "trait T\n"
+    "class C is T\n"
+    "class Box[X: Any #any]\n"
+    "primitive P[Z: (T box & C ref), A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Box[C box] ref => 1\n"
+    "  fun f(): U8 iftype A <: Box[Z] ref => 2\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// The guards have 15,552 pairs of clauses, over all the combinations of
+// capabilities, which is under the limit. The clauses from the constraints of
+// W1 to W4 bring the count over it.
+TEST_F(TraitsTest, ConstraintClausesCountTowardTheGuardComparisonLimit)
+{
+  const char* src =
+    "trait V\n"
+    "class C is V\n"
+    "class Box[X1, X2, X3, X4, X5]\n"
+    "trait T[A: Any #any, P: Any #any, Q: Any #any, R: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: P and Q <: R => 1\n"
+    "class K[Z: C #read, W1: (C #any & V #any), W2: (C #any & V #any), "
+      "W3: (C #any & V #any), W4: (C #any & V #any), A: Any #any] "
+      "is T[A, Box[Z, W1, W2, W3, W4] ref, C val, Z]\n"
+    "  fun f(): U8 iftype A <: Box[C val, W1, W2, W3, W4] ref and "
+      "Z <: C val => 2\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// The check whether I2[Z] val is a subtype of I1[Z] val stops without a result.
+// The guards differ anyway, because U16 isn't a subtype of U8. Y has Z's type
+// argument, so the compiler adds W to Z's constraint, and compares the guards
+// with W there and without it. K's f doesn't replace T's, which needs a body.
+TEST_F(TraitsTest, GuardsThatDifferInOneClauseAreDecidedWhenAnotherIsnt)
+{
+  const char* guards[][2] = {
+    {"A <: P and B <: Q", "A <: I2[Z] val and B <: U16"},
+    {"B <: Q and A <: P", "B <: U16 and A <: I2[Z] val"},
+    {NULL, NULL}};
+  const char* errs[] = {"no body found for method 'f'", NULL};
+
+  for(size_t i = 0; guards[i][0] != NULL; i++)
+  {
+    std::string src =
+      "trait V\n"
+      "class C is V\n"
+      "interface I1[X: Any #any]\n"
+      "  fun box get(): X\n"
+      "  fun box next(): I1[Array[X] ref] val\n"
+      "interface I2[X: Any #any]\n"
+      "  fun box get(): X\n"
+      "  fun box next(): I2[Array[X] ref] val\n"
+      "trait T[A: Any #any, B: Any #any, P: Any #any, Q: Any #any]\n"
+      "  fun f(): U8 => 3\n"
+      "  fun f(): U8 iftype " + std::string(guards[i][0]) + "\n"
+      "class K[Z: C #read, W: V #read, Y: (Z & W), A: Any #any, "
+        "B: Any #any] is T[A, B, I1[Z] val, U8]\n"
+      "  fun f(): U8 iftype " + guards[i][1] + " => 2\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+// C val <: Z holds when Z's type argument is a C val. The compiler finds that
+// only without W in Z's constraint, and then the check whether I2[Z] val is a
+// subtype of I1[C val] val stops without a result.
+TEST_F(TraitsTest, GuardThatStopsWithOnlyTheClassInAConstraintIsAnError)
+{
+  // Only with W in Z's constraint does the compiler find that Z <: W holds.
+  const char* clauses[] = {"", " and Z <: W", NULL};
+  std::string start =
+    "trait V\n"
+    "class C is V\n"
+    "interface I1[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I1[Array[X] ref] val\n"
+    "interface I2[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I2[Array[X] ref] val\n"
+    "trait T[A: Any #any, P: Any #any, Q: Any #any, R: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: P and Q <: R => 1\n"
+    "class K[Z: (C #read & W), W: V #read, A: Any #any] "
+      "is T[A, I1[C val] val, C val, Z]\n"
+    "  fun f(): U8 iftype A <: I2[Z] val and Z <: C val";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL};
+
+  for(size_t i = 0; clauses[i] != NULL; i++)
+  {
+    std::string src = start + clauses[i] + " => 2\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+// With W in Z's constraint, the check whether I2[Z] val is a subtype of I1[(Z &
+// W)] val stops without a result. Without W, the results of get already differ.
+// That no doesn't settle the result, because the comparison with W could still
+// find a yes.
+TEST_F(TraitsTest, GuardThatStopsOnlyWithTheWholeConstraintIsAnError)
+{
+  const char* src =
+    "trait V\n"
+    "class C is V\n"
+    "interface I1[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I1[Array[X] ref] val\n"
+    "interface I2[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I2[Array[X] ref] val\n"
+    "trait T[A: Any #any, P: Any #any, Q: Any #any, R: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: P and Q <: R => 1\n"
+    "class K[Z: (C #read & W), W: V #read, A: Any #any] "
+      "is T[A, I1[(Z & W)] val, C val, Z]\n"
+    "  fun f(): U8 iftype A <: I2[Z] val and Z <: C val => 2\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// The guards match when Z's type argument is a D val and differ when it is a D
+// ref. It isn't known whether a D ref satisfies Z's constraint, because the
+// check whether it is an I1[U8] ref stops.
+TEST_F(TraitsTest, GuardThatDiffersForAnUndecidedCapabilityIsAnError)
+{
+  const char* src =
+    "interface I1[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I1[Array[X] ref] val\n"
+    "interface I2[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I2[Array[X] ref] val\n"
+    "class D\n"
+    "  fun box get(): U8 => 0\n"
+    "  fun box next(): I2[Array[U8] ref] val => next()\n"
+    "trait T[A: Any #any, P: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: P => 1\n"
+    "class K[Z: (D #read & (D val | I1[U8] ref)), A: Any #any] is T[A, Z]\n"
+    "  fun f(): U8 iftype A <: D val => 2\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// B <: None never holds, because None has no name method. So K needs no body
+// for that f.
+TEST_F(TraitsTest, GuardAgainstABoundThroughAnotherTypeParamNeverHolds)
+{
+  const char* src =
+    "interface Named\n"
+    "  fun name(): U8\n"
+    "trait T[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: None\n"
+    "class K[A: Named val, B: A] is T[B]\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// B <: C val never holds, because C isn't an I for a reason that no guard
+// changes: it has no method extra, or its m returns the wrong type. In the
+// first two interfaces, m's guard also makes the check of C and I fail. The
+// order of I's methods doesn't matter.
+TEST_F(TraitsTest, GuardAgainstAnUnrelatedInterfaceWithGuardsNeverHolds)
+{
+  const char* m =
+    "  fun box m[M: Any val, N: Any val](): (U8 | String)\n"
+    "  fun box m[M: Any val, N: Any val](): U8 iftype M <: N\n";
+  const char* wrong =
+    "  fun box m[M: Any val, N: Any val](): None\n"
+    "  fun box m[M: Any val, N: Any val](): None iftype M <: N\n";
+  const char* extra = "  fun box extra(): None\n";
+  std::string interfaces[] = {
+    std::string(m) + extra, std::string(extra) + m, wrong};
+
+  for(const std::string& methods : interfaces)
+  {
+    std::string src = "interface I\n" + methods +
+      "class C\n"
+      "  fun box m[M: Any val, N: Any val](): (U8 | String) => 0\n"
+      "trait T[A: Any val]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype A <: C val\n"
+      "class K[A: I val, B: A] is T[B]\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+// A's type argument can only be a class in its constraint or a union of them,
+// and none of the classes is an I. So the f for A <: I val can't run, and K
+// needs no body for it.
+TEST_F(TraitsTest, GuardThatEachClassInAConstraintFailsNeverHolds)
+{
+  const char* constraints[] = {
+    "C val", "G[U8] val", "(C val | G[C val] val)", "G[Num] val", "Both",
+    "G[(U8, Num)] val", "G[(U8 | None)] val"};
+
+  for(const char* constraint : constraints)
+  {
+    std::string src =
+      "interface I\n"
+      "  fun box m[X: Any val](): (String | None)\n"
+      "  fun box m[X: Any val](): String iftype X <: String\n"
+      "class C\n"
+      "  fun box m[X: Any val](): (String | None) => None\n"
+      "class G[E: Any val]\n"
+      "  fun box m[X: Any val](): (String | None) => None\n"
+      "type Num is U8\n"
+      "type Both is (C val | G[Num] val)\n"
+      "trait T[A: Any val]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype A <: I val\n"
+      "class K[A: " + std::string(constraint) + "] is T[A]\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+// A can be a Leaf val, which is a HasSize val. So it doesn't matter that Node's
+// own size can't be compared yet, and neither does the order of the union.
+TEST_F(TraitsTest, GuardThatOneClassInAConstraintPassesIsDecided)
+{
+  const char* constraints[] = {
+    "(Node[Leaf val] ref | Leaf val)", "(Leaf val | Node[Leaf val] ref)"};
+
+  for(const char* constraint : constraints)
+  {
+    std::string src =
+      "interface HasSize\n"
+      "  fun size(): USize\n"
+      "class Leaf\n"
+      "  fun size(): USize => 1\n"
+      "trait Sized[A: Any #any]\n"
+      "  fun size(): USize => 0\n"
+      "  fun size(): USize iftype A <: HasSize val => 1\n"
+      "class Node[A: " + std::string(constraint) + "] is Sized[A]\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+
+    ast_t* f = ast_get(lookup_type("Node"), stringtab(opt.strtab, "size"),
+      NULL);
+    ASSERT_ID(TK_METHODGROUP, f);
+    ASSERT_EQ(ast_childcount(f), 2u);
+  }
+}
+
+// The guard of each m names the interface and the class one level below. Twice
+// as many levels take less than four times the work. The compiler doesn't show
+// that K's guard never holds, so K keeps both of T's methods.
+TEST_F(TraitsTest, GuardsOnAChainOfInterfacesTakeLittleWork)
+{
+  size_t work[2];
+
+  for(int i = 0; i < 2; i++)
+  {
+    int levels = 3 * (i + 1);
+    std::string src =
+      "interface J0\n"
+      "  fun box m[M: Any val](): (U8 | String)\n"
+      "  fun box m[M: Any val](): U8 iftype M <: U8 val\n"
+      "class C0\n"
+      "  fun box m[M: Any val](): (U8 | String) => 0\n";
+
+    for(int n = 1; n <= levels; n++)
+    {
+      std::string to = std::to_string(n);
+      std::string from = std::to_string(n - 1);
+      std::string m = "  fun box m[M: J" + from + " val](): ";
+      std::string guard = " iftype M <: C" + from + " val";
+      src += "interface J" + to + "\n" +
+        m + "(U8 | String)\n" +
+        m + "U8" + guard + "\n" +
+        "class C" + to + "\n" +
+        m + "(U8 | String) => 0\n" +
+        m + "(U8 | String)" + guard + " => 0\n";
+    }
+
+    std::string last = std::to_string(levels);
+    src +=
+      "trait T[A: Any val]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype A <: C" + last + " val => 1\n"
+      "class K[A: J" + last + " val] is T[A]\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    subtype_count_work(true);
+    size_t before = subtype_work_count();
+    test_compile(src.c_str(), "verify");
+    work[i] = subtype_work_count() - before;
+    subtype_count_work(false);
+    ASSERT_FALSE(HasFatalFailure());
+
+    ast_t* f = ast_get(lookup_type("K"), stringtab(opt.strtab, "f"), NULL);
+    ASSERT_ID(TK_METHODGROUP, f);
+    ASSERT_EQ(ast_childcount(f), 2u);
+  }
+
+  ASSERT_LT(work[1], work[0] * 4);
+}
+
+// The guards match whether Z's type argument is a D val or a D ref. So it
+// doesn't matter that it isn't known whether a D ref satisfies Z's constraint.
+TEST_F(TraitsTest, GuardThatMatchesForAnUndecidedCapabilityReplaces)
+{
+  const char* src =
+    "interface I1[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I1[Array[X] ref] val\n"
+    "interface I2[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I2[Array[X] ref] val\n"
+    "class C\n"
+    "class D\n"
+    "  fun box get(): U8 => 0\n"
+    "  fun box next(): I2[Array[U8] ref] val => next()\n"
+    "trait T[A: Any #any, B: Any #any, P: Any #any, Q: Any #any, R: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: P and P <: Q and B <: R\n"
+    "class K[W: C #read, Z: (D #read & (D val | I1[U8] ref)), A: Any #any,\n"
+    "  B: Any #any] is T[A, B, C val, W, Z]\n"
+    "  fun f(): U8 iftype A <: W and A <: C val and B <: Z => 2\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// The guards differ when Z's type argument is a C ref. With B <: D val as a
+// bound on B, the check whether E can be a B and an I1[U8] val stops. That
+// doesn't make the result undecided.
+TEST_F(TraitsTest, GuardWithABoundThatStopsACheckIsDecided)
+{
+  const char* src =
+    "interface I1[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I1[Array[X] ref] val\n"
+    "interface I2[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I2[Array[X] ref] val\n"
+    "class C\n"
+    "class D\n"
+    "  fun box get(): U8 => 0\n"
+    "  fun box next(): I2[Array[U8] ref] val => next()\n"
+    "trait T[A: Any #any, B: Any #any, E: Any #any, P: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8\n"
+    "    iftype A <: P and B <: D val and E <: B and E <: I1[U8] val => 1\n"
+    "class K[Z: C #read, A: Any #any, B: Any #any, E: Any #any]\n"
+    "  is T[A, B, E, Z]\n"
+    "  fun f(): U8\n"
+    "    iftype A <: C val and B <: D val and E <: B and E <: I1[U8] val\n"
+    "  => 2\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// Whether a D[C val, C val] is a HasX[C ref] isn't known when the compiler
+// compares K's guards, because that depends on K's f. If a D is never a HasX,
+// the guards match, because V's constraint then gives Z and Y the same type
+// argument. The guard that D inherits also depends on K's f, so it is an error
+// too.
+TEST_F(TraitsTest, GuardThatDependsOnTheMethodInProgressIsAnError)
+{
+  const char* src =
+    "class C\n"
+    "interface HasF\n"
+    "  fun box f(): U8\n"
+    "interface HasX[X: Any #any]\n"
+    "  fun box f(): U16\n"
+    "trait S[A: Any #any, P: Any #any]\n"
+    "  fun box f(): U8 => 0\n"
+    "  fun box f(): U8 iftype A <: P => 1\n"
+    "class D[X: C #read, Y: C #read]\n"
+    "  is S[K[C val, C val, D[C val, C val] val, None, None, None] val,\n"
+    "    HasF val]\n"
+    "trait T[A: Any #any, B: Any #any, E: Any #any, P: Any #any, Q: Any #any]\n"
+    "  fun box f(): U8 => 0\n"
+    "  fun box f(): U8 iftype B <: None => 1\n"
+    "  fun box f(): U8 iftype A <: P and E <: Q => 2\n"
+    "class K[Z: C #read, Y: C #read,\n"
+    "  V: (D[C val, C val] val & (D[Z, Y] val | HasX[Z] val)),\n"
+    "  A: Any #any, B: Any #any, E: Any #any] is T[A, B, E, Z, V]\n"
+    "  fun box f(): U8 iftype A <: Y and E <: V => 4\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// The guards differ, because a D is never a C. Whether a D is a HasF isn't
+// known when the compiler compares them, because that depends on K's f.
+TEST_F(TraitsTest, GuardsThatDifferAreDecidedWhileAConstraintIsnt)
+{
+  const char* src =
+    "interface HasF\n"
+    "  fun box f(): U8\n"
+    "class C\n"
+    "trait T[A: Any #any, P: Any #any]\n"
+    "  fun box f(): U8 => 0\n"
+    "  fun box f(): U8 iftype A <: P => 1\n"
+    "class K[Z: (D #read & HasF #read), A: Any #any] is T[A, Z]\n"
+    "  fun box f(): U8 iftype A <: C val => 4\n"
+    "class D is T[K[D val, C val] val, HasF val]\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// The check whether a D val can be an I1[U8] val stops without a result, so it
+// isn't known whether the last guard can hold.
+TEST_F(TraitsTest, GuardThatMayNeverHoldIsAnErrorBehindAnotherGuard)
+{
+  const char* src =
+    "interface I1[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I1[Array[X] ref] val\n"
+    "interface I2[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I2[Array[X] ref] val\n"
+    "class D\n"
+    "  fun box get(): U8 => 0\n"
+    "  fun box next(): I2[Array[U8] ref] val => next()\n"
+    "primitive P[A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: None => 1\n"
+    "  fun f(): U8 iftype A <: D val and A <: I1[U8] val => 2\n";
+
+  const char* errs[] = {
+    "cannot decide whether a previous guard shadows this specialization",
+    NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// Over all the combinations of capabilities, the guards have 31,104 pairs of
+// clauses, and the clauses from Z's constraint have another 20,736. The total,
+// 51,840, is under the limit. The first comparison of the guards doesn't
+// find that Z <: X holds. The second one does, because X is in Z's constraint
+// there, but it brings the count over the limit.
+TEST_F(TraitsTest, SecondComparisonCountsTowardTheGuardComparisonLimit)
+{
+  const char* src =
+    "trait V\n"
+    "class C is V\n"
+    "class Box[X1, X2, X3, X4, X5, X6]\n"
+    "trait T[A: Any #any, P: Any #any, Q: Any #any, R: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: P and Q <: R => 1\n"
+    "class K[Z: (C val & X), X: V #read, W1: C #any, W2: C #any, W3: C #any, "
+      "W4: C #any, W5: C #alias, A: Any #any] "
+      "is T[A, Box[Z, W1, W2, W3, W4, W5] ref, C val, Z]\n"
+    "  fun f(): U8 iftype A <: Box[C val, W1, W2, W3, W4, W5] ref and "
+      "Z <: C val and Z <: X => 2\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// The guards differ, because Z's type argument can't be a U8, and so a U8 is
+// never in constraint Z.
+TEST_F(TraitsTest, GuardWithAConstraintThatNamesItselfCanBeCompared)
+{
+  const char* params[] = {
+    "Z: G[Z] ref",
+    "Z: G[Get[Z] val] #read",
+    "Z: G[Y] ref, Y: G[Z] #read",
+    NULL};
+  const char* errs[] = {"no body found for method 'f'", NULL};
+
+  for(size_t i = 0; params[i] != NULL; i++)
+  {
+    std::string src =
+      "class G[X: Any #any]\n"
+      "interface Get[X: Any #any]\n"
+      "  fun box get(): X\n"
+      "trait T[A: Any #any, P: Any #any]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype A <: P\n"
+      "class K[" + std::string(params[i]) + ", A: Any #any] is T[A, Z]\n"
+      "  fun f(): U8 iftype A <: U8 => 2\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+// Each type parameter names the one before it twice, so X12's exact type has
+// X0's 4,096 times, and X3's has it 8 times.
+TEST_F(TraitsTest, GuardWithATypeArgumentThatIsTooLargeToCompareIsAnError)
+{
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL};
+
+  for(int count = 3; count <= 12; count += 9)
+  {
+    std::string classes;
+    std::string params = "X0: C #read";
+
+    for(int i = 1; i <= count; i++)
+    {
+      std::string n = std::to_string(i);
+      std::string before = "X" + std::to_string(i - 1);
+      classes += "class G" + n + "[X: Any #any, Y: Any #any]\n";
+      params += ", X" + n + ": G" + n + "[" + before + ", " + before + "] ref";
+    }
+
+    std::string src =
+      "class C\n" + classes +
+      "trait T[A: Any #any, P: Any #any, Q: Any #any, R: Any #any]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype A <: P and Q <: R\n"
+      "class K[" + params + ", A: Any #any] is T[A, X" +
+        std::to_string(count) + ", C val, X0]\n"
+      "  fun f(): U8 iftype A <: X" + std::to_string(count) +
+        " and X0 <: C val => 2\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(count == 3)
+      DO(test_compile(src.c_str(), "verify"));
+    else
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+// The guards match, and with one name for Y and Z they are the same. The
+// compiler finds that without comparing them for each combination of
+// capabilities, which would be too many.
+TEST_F(TraitsTest, GuardsThatDifferOnlyInNamesAreCovered)
+{
+  const char* src =
+    "class C\n"
+    "class Box[X1, X2, X3, X4, X5, X6, X7, X8]\n"
+    "primitive P[Z: C #read, Y: Z, W1: C #any, W2: C #any, W3: C #any, "
+      "W4: C #any, W5: C #any, W6: C #any, W7: C #any, A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Box[Z, W1, W2, W3, W4, W5, W6, W7] ref => 1\n"
+    "  fun f(): U8 iftype A <: Box[Y, W1, W2, W3, W4, W5, W6, W7] ref => 2\n";
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// The method's X: (V & V2) relates V and V2, and the primitive's U1 and U2 then
+// relate those to Z and W.
+TEST_F(TraitsTest, GuardUsesConstraintsOfMethodAndTypeTogether)
+{
+  const char* src =
+    "class C\n"
+    "primitive P[Z: C #read, V: C #read, V2: C #read, W: C #read, "
+      "U1: (Z & V), U2: (V2 & W)]\n"
+    "  fun f[X: (V & V2), M: Any ref](): U8 => 3\n"
+    "  fun f[X: (V & V2), M: Any ref](): U8 iftype M <: Z => 1\n"
+    "  fun f[X: (V & V2), M: Any ref](): U8 iftype M <: W => 2\n";
+
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// The guards differ, because W can be a C val. X1 to X7 have 279,936
+// combinations of capabilities. If the compiler went through those before it
+// tried another capability for W, it would stop first.
+TEST_F(TraitsTest, GuardComparisonStartsWithTheTypeParamsThatTheGuardsName)
+{
+  const char* src =
+    "class C\n"
+    "class Two[X, Y]\n"
+    "class Box[X1, X2, X3, X4, X5, X6, X7]\n"
+    "trait T[A: Any #any, P: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: P => 1\n"
+    "class K[X1: C #any, X2: C #any, X3: C #any, X4: C #any, X5: C #any, "
+      "X6: C #any, X7: C #any, V: Box[X1, X2, X3, X4, X5, X6, X7] ref, "
+      "W: C #read, A: Any #any] is T[A, Two[V, W] ref]\n"
+    "  fun f(): U8 iftype A <: Two[V, C ref] ref => 2\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// Only type arguments of G name Z in the constraints of B1 to B7, so they say
+// nothing about the guards. Comparing the guards for each combination of their
+// capabilities too would be more than the compiler does.
+TEST_F(TraitsTest, OtherTypeParamsDontCountInAGuardComparison)
+{
+  const char* own[] = {"C ref", "C val", "Y", NULL};
+
+  for(size_t i = 0; own[i] != NULL; i++)
+  {
+    std::string src = std::string(
+      "trait V\n"
+      "class C is V\n"
+      "class G[X: Any #any]\n"
+      "trait T[A: Any #any, P: Any #any]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype A <: P => 1\n"
+      "class K[Z: (C #read & (V val | None)), Y: Z, B1: G[Z] #any, "
+        "B2: G[Z] #any, B3: G[Z] #any, B4: G[Z] #any, B5: G[Z] #any, "
+        "B6: G[Z] #any, B7: G[Z] #any, A: Any #any] is T[A, Z]\n"
+      "  fun f(): U8 iftype A <: ") + own[i] + " => 2\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+// Each guard has more parts than the compiler splits a guard into. So with one
+// name for Y and Z, it can't decide whether the first guard covers the second.
+// As written, Y <: C val already differs from Z <: C val.
+TEST_F(TraitsTest, GuardWithTooManyPartsIsNotFoundToCover)
+{
+  std::string declared, subs, sups;
+
+  for(int i = 0; i < 260; i++)
+  {
+    std::string name = "A" + std::to_string(i);
+    declared += ", " + name + ": Any val";
+    subs += ((i > 0) ? ", " : "") + name;
+    sups += (i > 0) ? ", U8" : "U8";
+  }
+
+  std::string clause = " and (" + subs + ") <: (" + sups + ")";
+  std::string src =
+    "class C\n"
+    "primitive P[Z: C #read, Y: Z" + declared + "]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype Y <: C val" + clause + " => 1\n"
+    "  fun f(): U8 iftype Z <: C val" + clause + " => 2\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+// The guards match. With X's exact type, G nests too deep in B's clauses for
+// the subtype check. With X as it is, the right sides of both B clauses name X.
+TEST_F(TraitsTest, GuardWithAnExactTypeThatNestsTooDeepCanBeCompared)
+{
+  const char* src =
+    "class C\n"
+    "class G[X: Any #any]\n"
+    "trait T[A: Any #any, B: Any #any, Q: Any #any, R: Any #any, S: Any #any]\n"
+    "  fun f(): U8 => 3\n"
+    "  fun f(): U8 iftype A <: R and R <: Q and B <: S\n"
+    "class K[Z: C #read, A: C #read, B: Any #any,\n"
+    "  X: G[G[G[G[C val] ref] ref] ref] ref]\n"
+    "  is T[A, B, Z, C val, (G[X] ref | None)]\n"
+    "  fun f(): U8\n"
+    "    iftype A <: Z and A <: C val and B <: (None | G[X] ref) => 4\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// W's constraint is large as it is written. It doesn't count toward the limit
+// on the size of the exact types, because it names no type parameter that the
+// comparison replaces.
+TEST_F(TraitsTest, GuardWithALargeWrittenConstraintCanBeCompared)
+{
+  std::string elements = "C val";
+
+  for(int i = 1; i < 200; i++)
+    elements += ", C val";
+
+  std::string src =
+    "class C\n"
+    "class G[X: Any #any]\n"
+    "class Two[X: Any #any, Y: Any #any]\n"
+    "trait T[A: Any #any, P: Any #any, Q: Any #any, R: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: P and Q <: R\n"
+    "class K[Z: C #read, Y: G[Z] ref, W: G[(" + elements + ")] ref, "
+      "A: Any #any] is T[A, Two[Y, W] ref, C val, Z]\n"
+    "  fun f(): U8 iftype A <: Two[Y, W] ref and Z <: C val => 2\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+// B <: G[Z] val holds only when Y and Z have the same type argument, so A <: Z
+// covers A <: Y. The first guard has more parts than the compiler splits a
+// guard into. A yes for such a guard counts as undecided, so the second guard
+// isn't reported as unreachable.
+TEST_F(TraitsTest, GuardWithTooManyPartsDoesNotCoverAShorterOne)
+{
+  std::string declared, subs, sups;
+
+  for(int i = 0; i < 260; i++)
+  {
+    std::string name = "D" + std::to_string(i);
+    declared += ", " + name + ": U8";
+    subs += ((i > 0) ? ", " : "") + name;
+    sups += (i > 0) ? ", U8" : "U8";
+  }
+
+  std::string src =
+    "class C\n"
+    "class G[X: Any #any]\n"
+    "primitive P[Z: C #read, Y: C #read, B: G[Y] val, A: Any #any" +
+      declared + "]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Z and (" + subs + ") <: (" + sups + ") => 1\n"
+    "  fun f(): U8 iftype A <: Y and B <: G[Z] val => 2\n";
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+// With one name for Y and Z, the comparison of I1 with I2 stops, because each
+// next has a larger type argument. As written, get's results already differ.
+TEST_F(TraitsTest, GuardComparisonThatStopsOnlyWithOneTypeArgumentIsNotAnError)
+{
+  const char* src =
+    "class C\n"
+    "interface I1[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I1[Array[X] ref] val\n"
+    "interface I2[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I2[Array[X] ref] val\n"
+    "primitive P[Z: C #read, Y: Z, A: Any #any]\n"
+    "  fun f(): U8 => 3\n"
+    "  fun f(): U8 iftype A <: I1[Y] val => 1\n"
+    "  fun f(): U8 iftype A <: I2[Z] val => 2\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// In N[Z, Y], the clause P <: Q is Z <: Y. Y's constraint names Z, and that
+// doesn't make Z bound itself. So the clause is a bound on Z beside Z's
+// declared one, and K's result Z fits the guarded f's result.
+TEST_F(TraitsTest, GuardClauseWithABoundedTypeParamOnItsRightIsABound)
+{
+  for(const char* constraint : {"Z", "(Z & I val)", "(Z | None)"})
+  {
+    for(const char* result : {"Q", "T"})
+    {
+      std::string src = std::string("interface I\n"
+        "trait val T\n"
+        "interface N[P: T, Q: Any val]\n"
+        "  fun f(x: P): Any val\n"
+        "  fun f(x: P): ") + result + " iftype P <: Q\n"
+        "class K[Z: T]\n"
+        "  fun f(x: Z): Z => x\n"
+        "primitive X\n"
+        "  fun g[Z: T, Y: " + constraint +
+        "](k: K[Z] box): N[Z, Y] box => k\n";
+      SCOPED_TRACE(src);
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
+// As in GuardComparisonThatStopsOnlyWithOneTypeArgumentIsNotAnError, the
+// comparison of T's two guards stops. That doesn't show that the second f can't
+// run, so its body and U's make f ambiguous.
+TEST_F(TraitsTest, InheritedMethodWhoseGuardComparisonStopsCanStillRun)
+{
+  const char* src =
+    "class C\n"
+    "interface I1[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I1[Array[X] ref] val\n"
+    "interface I2[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I2[Array[X] ref] val\n"
+    "trait T[A, P, Q]\n"
+    "  fun f(): U8 => 3\n"
+    "  fun f(): U8 iftype A <: P => 1\n"
+    "  fun f(): U8 iftype A <: Q => 2\n"
+    "trait U[A, Q]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype A <: Q => 6\n"
+    "class K[Z: C #read, Y: Z, A: Any #any]\n"
+    "  is (T[A, I1[Y] val, I2[Z] val] & U[A, I2[Z] val])\n";
+  const char* errs[] = {
+    "multiple possible bodies for method f, local disambiguation required",
+    NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// The comparison of K's guard with the inherited one stops only when it uses
+// that Y's type argument is Z's. If the guards match, K's f takes the place
+// of the inherited one, so K can't be compiled without an answer.
+TEST_F(TraitsTest, OwnGuardThatCannotBeComparedWithAnInheritedOneIsAnError)
+{
+  const char* src =
+    "class C\n"
+    "interface I1[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I1[Array[X] ref] val\n"
+    "interface I2[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I2[Array[X] ref] val\n"
+    "trait T[A, P]\n"
+    "  fun f(): U8 => 3\n"
+    "  fun f(): U8 iftype A <: P => 1\n"
+    "class K[Z: C #read, Y: Z, A: Any #any] is T[A, I1[Y] val]\n"
+    "  fun f(): U8 iftype A <: I2[Z] val => 2\n";
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'", NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// K's guard can't be compared with T's guard for Q. K's f doesn't take the
+// place of a method that T's guard for P covers, so that isn't an error.
+TEST_F(TraitsTest, OwnGuardIsNotComparedWithACoveredInheritedOne)
+{
+  const char* src =
+    "class C\n"
+    "interface I1[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I1[Array[X] ref] val\n"
+    "interface I2[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "  fun box next(): I2[Array[X] ref] val\n"
+    "trait T[A, P, Q]\n"
+    "  fun f(): U8 => 3\n"
+    "  fun f(): U8 iftype A <: (P | None) => 1\n"
+    "  fun f(): U8 iftype A <: Q => 2\n"
+    "class K[Z: C #read, Y: Z, A: Any #any] is T[A, I1[Y] val, I1[Z] val]\n"
+    "  fun f(): U8 iftype A <: I2[Z] val => 4\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// The guard for P covers the inherited method for Q, which has no body or two.
+// A type argument for Z that isn't concrete (ponylang/ponyc#8105) selects it.
+TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
+{
+  const char* provides[][2] = {
+    {"", "T[A, Y, Z]"},
+    {" => 1", "(T[A, Y, Z] & U[A, Z])"},
+    {NULL, NULL}};
+  const char* errs[] = {
+    "the type arguments of K[Make ref, C ref, X ref] ref select this "
+      "specialization of 'f', but its provides list gives this "
+      "specialization no body, or more than one",
+    NULL};
+  const char* frame[] = {
+    "giving K its own 'f' with the guard of that specialization resolves this",
+    NULL};
+  const char** frames[] = {frame, NULL};
+
+  for(size_t i = 0; provides[i][0] != NULL; i++)
+  {
+    std::string src = std::string(
+      "interface Make\n"
+      "  new ref create()\n"
+      "class C\n"
+      "  new ref create() => None\n"
+      "class X\n"
+      "  new ref create() => None\n"
+      "trait T[A: Any #read, P: Any #read, Q: Any #read]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype A <: P => 2\n"
+      "  fun f(): U8 iftype A <: Q") + provides[i][0] + "\n"
+      "trait U[A: Any #read, Q: Any #read]\n"
+      "  fun f(): U8\n"
+      "  fun f(): U8 iftype A <: Q => 5\n"
+      "class K[Z: Make #read, Y: Z, A: Any #read] is " + provides[i][1] + "\n"
+      "primitive G[B: Any ref, D: B]\n"
+      "  fun f() =>\n"
+      "    iftype B <: Make ref then\n"
+      "      iftype D <: Make ref then K[B, D, X ref].f() end\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) => G[Make ref, C ref].f()\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_error_frames(src.c_str(), "ir", errs, frames));
+  }
+}
+
+// The guard P <: Q and A <: P covers the next one in U, where P is Y and Q is
+// Z, because P <: Q gives both the same type argument. It doesn't in K. The
+// compiler takes C iso^ <: C iso to hold (ponylang/ponyc#1931), but a C iso
+// isn't in constraint C iso^. K then has two bodies for A <: C iso, in either
+// order.
+TEST_F(TraitsTest, CoveredInheritedMethodIsComparedAgainInEachType)
+{
+  const char* provides[] = {
+    "(V[A] & U[C iso, C iso^, A])",
+    "(U[C iso, C iso^, A] & V[A])",
+    NULL};
+  const char* errs[] = {
+    "multiple possible bodies for method f, local disambiguation required",
+    NULL};
+
+  for(size_t i = 0; provides[i] != NULL; i++)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "trait V[A: Any #any]\n"
+      "  fun f(): U8\n"
+      "  fun f(): U8 iftype A <: C iso => 7\n"
+      "trait T[A: Any #any, P: Any #any, Q: C #any]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype P <: Q and A <: P => 2\n"
+      "  fun f(): U8 iftype P <: Q and A <: Q => 1\n"
+      "trait U[Z: C #any, Y: Any #any, A: Any #any] is T[A, Y, Z]\n"
+      "class K[A: Any #any] is ") + provides[i] + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+// The guard narrows A from C tag to Y, so A's constraints lead to Z through
+// the narrowing and not through A's declaration. Y can be C tag when Z is
+// C iso.
+TEST_F(TraitsTest, GuardThatNarrowsToTypeParamWithAliasedConstraint)
+{
+  const char* src =
+    "class C\n"
+    "primitive P[Z: C #any, Y: Z!, A: C tag]\n"
+    "  fun f(): U8 => 3\n"
+    "  fun f(): U8 iftype A <: Z => 1\n"
+    "  fun f(): U8 iftype A <: Y => 2\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// K's guard matches the same types as both inherited ones, and K's f replaces
+// the one for P. The check of the provides list doesn't find that K's guard
+// also covers the one for Q. The default that K inherits returns C box, which
+// doesn't fit that one's C ref, so K must keep the one for Q.
+TEST_F(TraitsTest, OwnGuardKeepsTheOtherInheritedMethodThatItMatches)
+{
+  const char* src =
+    "class C\n"
+    "trait T[A, P, Q]\n"
+    "  fun box f(): C box => C\n"
+    "  fun box f(): C box iftype A <: P => C\n"
+    "  fun box f(): C ref iftype A <: Q => C\n"
+    "class K[Z: C #read, W: Z, X: Z, Y: Z, A: C #read] is T[A, X, Y]\n"
+    "  fun box f(): C ref iftype A <: W => C\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// The guards name only f's own type parameters, and V and W are the same type
+// because Y's type argument has to be Z's.
+TEST_F(TraitsTest, CoveredInheritedMethodThroughMethodTypeParamConstraints)
+{
+  const char* src =
+    "class C\n"
+    "class G[X: Any #any]\n"
+    "interface Get[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "trait T[P: Any #any, Q: Any #any]\n"
+    "  fun f[A: Any ref, V: G[Get[P] val] ref, W: G[Get[Q] val] ref](): U8 =>\n"
+    "    0\n"
+    "  fun f[A: Any ref, V: G[Get[P] val] ref, W: G[Get[Q] val] ref](): U8\n"
+    "    iftype A <: V => 1\n"
+    "  fun f[A: Any ref, V: G[Get[P] val] ref, W: G[Get[Q] val] ref](): U8\n"
+    "    iftype A <: W\n"
+    "class K[Z: C #read, Y: Z] is T[Y, Z]\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// The first clause makes A's constraint (J val & B). The second makes B's
+// (I val & A), and that A leads to B as it was declared. Both are bounds, so
+// B fits A.
+TEST_F(TraitsTest, GuardClausesInOppositeDirectionsAreBothBounds)
+{
+  const char* src =
+    "interface val I\n"
+    "  fun i(): None\n"
+    "interface val J\n"
+    "  fun j(): None\n"
+    "interface N[A: J val, B: I val]\n"
+    "  fun f(b: B): Any val\n"
+    "  fun f(b: B): A iftype B <: A\n"
+    "class K[A: J val, B: I val]\n"
+    "  fun f(b: B): B => b\n"
+    "  fun f(b: B): B iftype A <: B => b\n"
+    "primitive X\n"
+    "  fun g[A: J val, B: I val](k: K[A, B] box): N[A, B] box => k\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// T's guard for Q is Y <: box->Z, which becomes Z <: box->Z when it is compared
+// with the guard for P, or it is Z <: box->Z already. That must not make Z
+// bound itself.
+TEST_F(TraitsTest, GuardClauseWithAViewpointOfItsOwnTypeParamIsCompared)
+{
+  const char* args[] = {"Y, box->W, box->Z", "Z, box->W, box->Z", NULL};
+
+  for(size_t i = 0; args[i] != NULL; i++)
+  {
+    std::string src = std::string(
+      "trait T1\n"
+      "  new ref create()\n"
+      "trait T2\n"
+      "trait T[A, P, Q]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype A <: P => 1\n"
+      "  fun f(): U8 iftype A <: Q => 2\n"
+      "class K[Z: T1 #read, Y: Z, W: T2 #read] is T[") + args[i] + "]\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+// The guard P <: Q always holds, and Q <: P does only because Y's type argument
+// has to be Z's. The f for P <: Q takes the unguarded one's place, so its body
+// and V's make f ambiguous.
+TEST_F(TraitsTest, CoveredInheritedMethodThatAlwaysRunsCanBeAmbiguous)
+{
+  const char* provides[] = {"(V & T[Y, Z])", "(T[Y, Z] & V)", NULL};
+  const char* errs[] = {
+    "multiple possible bodies for method f, local disambiguation required",
+    NULL};
+
+  for(size_t i = 0; provides[i] != NULL; i++)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "trait V\n"
+      "  fun f(): U8 => 7\n"
+      "trait T[P, Q]\n"
+      "  fun f(): U8\n"
+      "  fun f(): U8 iftype Q <: P => 1\n"
+      "  fun f(): U8 iftype P <: Q => 2\n"
+      "class K[Z: C #read, Y: Z] is ") + provides[i] + "\n";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+// The f for P <: Q can't take the unguarded one's place, because the String
+// result of the f before it doesn't fit U8.
+TEST_F(TraitsTest, CoveredInheritedMethodThatAlwaysRunsStaysBesideAnother)
+{
+  const char* src =
+    "class C\n"
+    "trait T[P, Q]\n"
+    "  fun f(): (U8 | String)\n"
+    "  fun f(): String iftype Q <: P => \"\"\n"
+    "  fun f(): U8 iftype P <: Q => 2\n"
+    "class K[Z: C #read, Y: Z] is T[Y, Z]\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+// K also takes the unguarded f and the f for P from two sets of type arguments,
+// and that is an error. The f for Q can't run, so it doesn't count.
+TEST_F(TraitsTest, CoveredInheritedMethodIsNotCountedForTwoSetsOfTypeargs)
+{
+  const char* src =
+    "class C\n"
+    "trait T[A, P, Q, R]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: P => 1\n"
+    "  fun f(): U8 iftype A <: Q => 2\n"
+    "class K[Z: C #read, Y: Z, A: Any #any] is\n"
+    "  (T[A, Y, Z, U8] & T[A, Y, Z, U16])\n";
+
+  const char* errs[] = {
+    "K can't take T's method 'f' under two sets of type arguments", NULL};
+  const char* frame0[] = {
+    "T[A #any, Y #read, Z #read, U8 val] comes from here",
+    "T[A #any, Y #read, Z #read, U16 val] comes from here",
+    "the method is here",
+    "K takes 1 more of T's methods this way",
+    NULL};
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "verify", errs, frames));
+}
+
+// The guard A <: Get[Y] val always holds, because Y's type argument has to be
+// Z's. The compiler doesn't use that to decide whether a guard always holds
+// (ponylang/ponyc#7983), so the unguarded f needs a body.
+TEST_F(TraitsTest, GuardThatHoldsOnlyByASharedTypeArgumentIsNotAlwaysTrue)
+{
+  const char* src =
+    "class C\n"
+    "interface Get[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "trait T[A, P]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype A <: P => 1\n"
+    "class K[Z: C #read, Y: Z, A: Get[Z] val] is T[A, Get[Y] val]\n";
+  const char* errs[] = {"no body found for method 'f'", NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// The guards for P and Q match the same types, because every type parameter
+// bounded by Z has Z's type argument. The check of the provides list doesn't
+// use that, so K must keep the inherited method for Q, whose result differs.
+TEST_F(TraitsTest, InheritedGuardThatCannotRunKeepsItsMethod)
+{
+  const char* classes[] = {
+    "class K[Z: C #read, Y: Z, A: C #read] is T[A, Y, Z]\n",
+    "class K[Z: C #read, X: Z, Y: Z, A: C #read] is T[A, X, Y]\n",
+    NULL};
+
+  for(size_t i = 0; classes[i] != NULL; i++)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "trait T[A, P, Q]\n"
+      "  fun box f(): C box => C\n"
+      "  fun box f(): C val iftype A <: P => recover val C end\n"
+      "  fun box f(): C ref iftype A <: Q => C\n") + classes[i];
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+// With Y's type argument Z's, the clause for Y is Z <: (Z & C box). It must not
+// make Z bound itself.
+TEST_F(TraitsTest, GuardClauseWithAnIntersectionOfItsOwnTypeParamIsCompared)
+{
+  const char* src =
+    "class C\n"
+    "primitive P[Z: C #read, Y: Z, A: Any #any]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: Z => 1\n"
+    "  fun f(): U8 iftype Y <: (Z & C box) and A <: Y => 2\n";
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+// Y's type argument has to be Z's, so each guard here covers the other.
+TEST_F(TraitsTest, GuardCoverageThroughOtherClausesAndTypes)
+{
+  const char* guards[][2] = {
+    // The guards differ in their left sides.
+    {"Y <: C val", "Z <: C val"},
+    {"Y <: C val and A <: Z", "A <: Y and Z <: C val"},
+    // The guards name two interfaces whose methods differ only in Y and Z.
+    {"A <: Pair[Get[Y] val, G1[Y] val] val",
+      "A <: Pair[Get[Z] val, G2[Z] val] val"},
+    // The clauses make A's type argument Z's, and also W's.
+    {"A <: Z and W <: Z", "A <: W and W <: Y"},
+    // One clause names a type parameter on both sides once Y is Z.
+    {"A <: Y and Y <: Z", "A <: Z"},
+    {"A <: Z", "Y <: (Z | None) and A <: Y"},
+    // Each holds only when W and Z have the same type argument.
+    {"W <: Z", "Z <: W"},
+    // The comparison as written stops, and it doesn't once Y is Z.
+    {"A <: Grow[Y] val", "A <: Grow[Z] val"},
+    {NULL, NULL}};
+  const char* errs[] = {
+    "specialization is unreachable because a previous guard matches all the "
+      "same types",
+    NULL};
+
+  for(size_t i = 0; guards[i][0] != NULL; i++)
+  {
+    for(size_t first : {0, 1})
+    {
+      std::string src = std::string(
+        "class C\n"
+        "interface Get[X: Any #any]\n"
+        "  fun box get(): X\n"
+        "interface G1[X: C #read]\n"
+        "  fun box g(): Get[X] val\n"
+        "interface G2[X: C #read]\n"
+        "  fun box g(): Get[X] val\n"
+        "interface Pair[A: Any val, B: Any val]\n"
+        "  fun box a(): A\n"
+        "  fun box b(): B\n"
+        "interface Grow[X: Any #any]\n"
+        "  fun box next(): Grow[Array[X] ref] val\n"
+        "primitive P[Z: C #read, Y: Z, W: C #read, A: Any #any]\n"
+        "  fun f(): U8 => 0\n"
+        "  fun f(): U8 iftype ") + guards[i][first] + " => 1\n"
+        "  fun f(): U8 iftype " + guards[i][1 - first] + " => 2\n";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
 }

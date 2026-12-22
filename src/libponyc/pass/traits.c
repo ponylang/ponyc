@@ -48,9 +48,12 @@
  *    If multiple default bodies are provided for M then T.M is body ambiguous.
  *    If any types in T's provides list are body ambiguous for M then T.M is
  *    body ambiguous.
+ *    An iftype specialization with AST_FLAG_COVERED_SHARED doesn't make one
+ *    without that flag body ambiguous.
  * 4. Required body.
  *    If T is a concrete type then M must have a body. It is an error if it has
- *    no body or is body ambiguous.
+ *    no body or is body ambiguous. The exceptions are the methods that
+ *    can_lack_body accepts.
  *    If T is a trait or interface then it is fine for M to have no body or be
  *    body ambiguous.
  *
@@ -64,8 +67,9 @@
  * When T is a trait or interface and takes an abstract method from another
  * one, and the method is not body ambiguous, the data field is set to the type
  * the method's signature is written in, so the signature and its default
- * arguments are checked there. Any other method with no body (only in traits
- * and interfaces) has the containing type.
+ * arguments are checked there. The same goes for every method with no body and
+ * AST_FLAG_COVERED_SHARED, and for one with AST_FLAG_OVERRIDDEN_DEFAULT that is
+ * not body ambiguous. Any other method with no body has the containing type.
  */
 
 typedef struct method_t
@@ -166,6 +170,13 @@ static void setup_local_methods(ast_t* ast)
 }
 
 
+// Whether a concrete type accepts `method` in a TK_METHODGROUP without a body.
+static bool can_lack_body(ast_t* method)
+{
+  return (ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT) != 0) ||
+    (ast_checkflag(method, AST_FLAG_COVERED_SHARED) != 0);
+}
+
 static bool finish_method(ast_t* entity, ast_t* method, pass_opt_t* opt,
   const mutation_type_policy_t* policy)
 {
@@ -176,11 +187,13 @@ static bool finish_method(ast_t* entity, ast_t* method, pass_opt_t* opt,
   // A trait or interface that takes an abstract method from another one
   // takes its signature, default arguments included, as written there. The
   // signature is checked once, where it is written. A method that two traits
-  // give different bodies has no single place it is written.
+  // give different bodies has no single place it is written. One with
+  // AST_FLAG_COVERED_SHARED takes the signature from the first of them.
   if((body_donor == NULL) && (info->written_in != NULL) &&
-    ((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE) ||
-      ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT)) &&
-    !ast_checkflag(method, AST_FLAG_AMBIGUOUS))
+    (ast_checkflag(method, AST_FLAG_COVERED_SHARED) ||
+      (((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE) ||
+        ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT)) &&
+      !ast_checkflag(method, AST_FLAG_AMBIGUOUS))))
     body_donor = info->written_in;
 
   POOL_FREE(method_t, info);
@@ -1646,6 +1659,13 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
     (ast_id(method_body) != TK_NONE) &&
     !same_body_source;
 
+  // The guards before this specialization cover it, so its body isn't a second
+  // candidate.
+  if((multiple_bodies || ast_checkflag(method, AST_FLAG_AMBIGUOUS)) &&
+    ast_checkflag(method, AST_FLAG_COVERED_SHARED) &&
+    !ast_checkflag(existing_method, AST_FLAG_COVERED_SHARED))
+    return true;
+
   if(multiple_bodies ||
     ast_checkflag(existing_method, AST_FLAG_AMBIGUOUS) ||
     ast_checkflag(method, AST_FLAG_AMBIGUOUS))
@@ -2552,7 +2572,7 @@ static bool check_concrete_bodies_member(ast_t* entity, ast_t* p,
 
     for(ast_t* m = ast_child(p); m != NULL; m = ast_sibling(m))
     {
-      if(!defer_guarded && ast_checkflag(m, AST_FLAG_OVERRIDDEN_DEFAULT))
+      if(!defer_guarded && can_lack_body(m))
         continue;
 
       method_t* info = (method_t*)ast_data(m);
@@ -3153,9 +3173,6 @@ static bool provided_differently_below(ast_t* entity, ast_t* trait,
 static bool reports_two_sets(ast_t* entity, ast_t* trait, ast_t* method,
   pass_opt_t* opt)
 {
-  if(ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT))
-    return false;
-
   astlist_t* types = carried_types(entity, trait, method, NULL, opt);
   bool two = (astlist_length(types) > 1) &&
     (provided_body_member(astlist_data(types), method, opt) != NULL);
@@ -3179,8 +3196,7 @@ static size_t more_two_set_methods(ast_t* entity, ast_t* trait,
     for(; m != NULL; m = (ast_id(p) == TK_METHODGROUP) ? ast_sibling(m) : NULL)
     {
       if((m == method) || !is_method(m) || (ast_data(m) != trait) ||
-        ast_checkflag(m, AST_FLAG_OVERRIDDEN_DEFAULT) ||
-        (ast_id(ast_childidx(m, 7)) != TK_NONE))
+        can_lack_body(m) || (ast_id(ast_childidx(m, 7)) != TK_NONE))
         continue;
 
       if(reports_two_sets(entity, trait, m, opt))
@@ -3209,18 +3225,26 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
 
   // A trait or interface can take an abstract method, and then takes only its
   // checked signature. A concrete type defines each reachable method whose
-  // trait method is abstract, so its trait methods have bodies except for an
-  // overridden child-0 default (AST_FLAG_OVERRIDDEN_DEFAULT), whose body is
-  // discarded so it keeps only its checked signature.
-  bool overridden_default = (ast_checkflag(method,
-    AST_FLAG_OVERRIDDEN_DEFAULT) != 0);
+  // trait method is abstract, so its trait methods have bodies except for
+  // those that can_lack_body accepts. An overridden child-0 default never keeps
+  // its body. In a concrete type, a specialization with AST_FLAG_COVERED_SHARED
+  // has no body if its traits don't give it exactly one.
+  bool covered = ast_checkflag(method, AST_FLAG_COVERED_SHARED) != 0;
+  bool signature_only =
+    (ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT) != 0) ||
+    (covered && ((ast_checkflag(method, AST_FLAG_AMBIGUOUS) != 0) ||
+      (astlist_length(types) > 1)));
   ast_t* member = NULL;
 
   if(trait_ref != NULL)
   {
-    if(is_concrete_entity(entity) && !overridden_default)
+    if(is_concrete_entity(entity) && !signature_only)
       member = provided_body_member(trait_ref, method, opt);
-    else
+
+    if(is_concrete_entity(entity) && (member == NULL) && covered)
+      signature_only = true;
+
+    if((member == NULL) && (signature_only || !is_concrete_entity(entity)))
       member = provided_member(trait_ref, method, opt);
   }
 
@@ -3242,9 +3266,10 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   // The body was checked once, in its trait. Under two different sets of the
   // trait's type arguments it can mean two different things, and taking
   // either would depend on the order of the provides list, so the type has to
-  // define the method itself. An abstract method or an overridden default
-  // takes no body here; the entity takes its signature from the first set.
-  if(!overridden_default && (astlist_length(types) > 1) &&
+  // define the method itself. An abstract method, or one that keeps only its
+  // signature, takes no body here; the entity takes its signature from the
+  // first set.
+  if(!signature_only && (astlist_length(types) > 1) &&
     (ast_id(ast_childidx(member, 7)) != TK_NONE))
   {
     // When a trait or interface this type provides is itself provided the
@@ -3310,7 +3335,7 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   // type parameters, so those stay, and the checked parts are pointed at
   // them in place of the checked method's.
   static const size_t taken[] = {3, 4, 5, 7};
-  size_t take_count = overridden_default ? 3 :
+  size_t take_count = signature_only ? 3 :
     (sizeof(taken) / sizeof(taken[0]));
 
   for(size_t i = 0; i < take_count; i++)
@@ -3329,7 +3354,7 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
     ast_replace(&to, from);
   }
 
-  if(overridden_default)
+  if(signature_only)
   {
     ast_t* reified_body = ast_childidx(reified, 7);
 
@@ -4239,6 +4264,10 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
     if(m_origin == NULL)
       m_origin = m;
 
+    // The trait's type arguments can differ here, so clear the flag and compare
+    // again.
+    ast_clearflag(r_spec, AST_FLAG_COVERED_SHARED);
+
     ast_t* guard = ast_childidx(r_spec, 5);
     iftype_eval_t e = guard_eval(guard, r_spec, opt);
 
@@ -4277,10 +4306,17 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
 
     bool shadowed = false;
     bool shadow_indet = false;
+    bool covered = false;
 
     if(out->spec_count > 0)
     {
       // The earlier specializations together can shadow this one.
+      // simplify_reified_methodgroup (type/subtype.c) drops a specialization
+      // only by GUARD_TYPEARGS_SEPARATE. This has to drop the same ones, or the
+      // check of the provides list reports a missing method. One that only
+      // GUARD_TYPEARGS_SHARED finds covered stays and is marked. When the
+      // comparison with GUARD_TYPEARGS_SHARED stops, the specialization may be
+      // able to run, so it isn't marked.
       size_t size = out->spec_count * sizeof(ast_t*);
       ast_t** e_guards = (ast_t**)ponyint_pool_alloc_size(size);
       ast_t** e_tps = (ast_t**)ponyint_pool_alloc_size(size);
@@ -4291,9 +4327,22 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
         e_tps[prev] = ast_childidx(out->specs[prev], 2);
       }
 
+      ast_t* r_tps = ast_childidx(r_spec, 2);
       guard_rel_t rel = guard_set_shadows_3val(e_guards, out->specs, e_tps,
-        out->spec_count, guard, r_spec, ast_childidx(r_spec, 2), NULL, NULL,
-        opt);
+        out->spec_count, guard, r_spec, r_tps, GUARD_TYPEARGS_SHARED, NULL,
+        NULL, opt);
+
+      // GUARD_TYPEARGS_SHARED finds everything that GUARD_TYPEARGS_SEPARATE
+      // does.
+      if(rel != GUARD_REL_NO)
+      {
+        guard_rel_t separate = guard_set_shadows_3val(e_guards, out->specs,
+          e_tps, out->spec_count, guard, r_spec, r_tps,
+          GUARD_TYPEARGS_SEPARATE, NULL, NULL, opt);
+        covered = (rel == GUARD_REL_YES) && (separate == GUARD_REL_NO);
+        rel = separate;
+      }
+
       ponyint_pool_free_size(size, e_guards);
       ponyint_pool_free_size(size, e_tps);
 
@@ -4315,7 +4364,14 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
       return PER_TRAIT_INDET;
     }
 
-    if(e == IFTYPE_TRUE)
+    if(covered)
+      ast_setflag(r_spec, AST_FLAG_COVERED_SHARED);
+
+    // A specialization with AST_FLAG_COVERED_SHARED and no body doesn't take
+    // the unguarded method's place, because the type would then have no default
+    // that can run.
+    if((e == IFTYPE_TRUE) &&
+      !(covered && (ast_id(ast_childidx(r_spec, 7)) == TK_NONE)))
     {
       // Promote r_spec to child 0 only if every earlier specialization stays
       // compatible with it; otherwise keep out->default_method for its
@@ -4349,6 +4405,7 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
       if(can_promote)
       {
         guard_clear_on_method(r_spec, opt);
+        ast_clearflag(r_spec, AST_FLAG_COVERED_SHARED);
 
         if(out->default_method != NULL)
           ast_free_unattached(out->default_method);
@@ -4379,6 +4436,10 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
     out->specs[out->spec_count] = r_spec;
     out->spec_origins[out->spec_count] = m_origin;
     out->spec_count++;
+
+    // Nothing after a guard that always holds can run.
+    if(e == IFTYPE_TRUE)
+      break;
   }
 
   return PER_TRAIT_OK;
@@ -4637,9 +4698,18 @@ static bool try_install_local_spec_match(ast_t* entity, const char* name,
     for(ast_t* s = ast_sibling(ast_child(existing)); s != NULL;
       s = ast_sibling(s))
     {
+      // The inherited guards before this one cover it, so a local
+      // specialization in its place couldn't run.
+      if(ast_checkflag(s, AST_FLAG_COVERED_SHARED))
+        continue;
+
       guard_rel_t rel = guard_same_types_3val(l_guard, local_spec, l_tps,
         ast_childidx(s, 5), s, ast_childidx(s, 2), opt);
 
+      // A match puts the local specialization in this one's place, behind the
+      // inherited ones before it. If nothing matches, it goes in front of them
+      // all. So which method runs depends on the result, and this is an error
+      // even if only the comparison with GUARD_TYPEARGS_SHARED stops.
       if(rel == GUARD_REL_INDETERMINATE)
       {
         ast_error(opt->check.errors, l_guard,
@@ -4847,6 +4917,11 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
       for(size_t a = 0; compute_ok && (a < results[i].spec_count); a++)
       {
         ast_t* ma = results[i].specs[a];
+
+        // try_install_local_spec_match doesn't compare with this one.
+        if(ast_checkflag(ma, AST_FLAG_COVERED_SHARED))
+          continue;
+
         guard_rel_t rel = guard_same_types_3val(l_guard, local_decl, l_tps,
           ast_childidx(ma, 5), ma, ast_childidx(ma, 2), opt);
 

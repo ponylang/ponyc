@@ -330,18 +330,28 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
     }
   }
 
-  if(use_refuted)
-  {
-    assume_stack_t* refuted = &refuted_stacks[op];
-    for(size_t i = 0; i < refuted->len; i++)
-    {
-      if(entry_answers(&refuted->entries[i], a, b, refute_tag, NULL))
-        return TYPE_ASSUME_REFUTED;
-    }
-  }
+  if(use_refuted && type_assume_refuted(op, a, b, refute_tag))
+    return TYPE_ASSUME_REFUTED;
 
   push_entry(stack, a, b, tag, 0);
   return -1;
+}
+
+
+bool type_assume_refuted(type_assume_op_t op, ast_t* a, ast_t* b,
+  int refute_tag)
+{
+  pony_assert(op < TYPE_ASSUME_OP_COUNT);
+
+  assume_stack_t* refuted = &refuted_stacks[op];
+
+  for(size_t i = 0; i < refuted->len; i++)
+  {
+    if(entry_answers(&refuted->entries[i], a, b, refute_tag, NULL))
+      return true;
+  }
+
+  return false;
 }
 
 
