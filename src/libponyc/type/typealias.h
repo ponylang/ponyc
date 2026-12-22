@@ -111,6 +111,30 @@ bool typealias_keeping_isects();
 ast_t* typealias_unfold_defer_arrows(ast_t* typealiasref);
 
 /**
+ * Like typealias_unfold, but stops at a reference to a recursive alias. With
+ * `type Tree is (None | Array[Tree])` and `type Doc is Tree`, this gives `Tree`
+ * for `Doc`. `typealiasref` itself can't name a recursive alias. Returns NULL
+ * if the recursive alias's reference already has a capability, `^` or `!`, and
+ * the chain has another `^` or `!` to apply to it. If an alias applies a
+ * capability, `^` or `!` to its type parameter, and the type argument is a
+ * recursive alias, this unfolds the recursive alias too. With
+ * `type Id[X] is X`, that happens for `Id[Tree] val`.
+ */
+ast_t* typealias_unfold_keep_recursive(ast_t* typealiasref);
+
+/**
+ * Whether a type alias definition's body refers to the alias again, directly or
+ * through type arguments, other aliases or the signatures of lambda types. May
+ * only be called after the names in the whole program are resolved.
+ */
+bool typealias_is_recursive(ast_t* def);
+
+/**
+ * Whether `def` is the interface that the sugar pass makes for a lambda type.
+ */
+bool is_lambda_type_def(ast_t* def);
+
+/**
  * The definition of the class, struct or other nominal type that a type
  * stands for, after expanding type aliases. Returns NULL if the type, once
  * expanded, isn't a nominal type. May only be called after

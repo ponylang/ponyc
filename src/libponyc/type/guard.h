@@ -143,6 +143,15 @@ ast_t* guard_simplify_copy(ast_t* guard, ast_t* narrowing_owner,
   pass_opt_t* opt);
 
 /**
+ * Whether two types merge into one, as members of a union do: they are the same
+ * type, maybe written in different ways. An alias that isn't recursive is the
+ * same as what it names, and the order of a union's members doesn't matter. A
+ * recursive alias merges only with itself, and two interfaces with the same
+ * methods don't merge. False if the comparison can't decide.
+ */
+bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
+
+/**
  * Whether two guards are the same guard, by structural agreement of their
  * types. Only for the specializations that a type inherits from the types it
  * lists after `is`; subtyping uses guard coverage. Inherits any active

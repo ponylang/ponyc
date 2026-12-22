@@ -518,9 +518,105 @@ DEFINE_HASHMAP(unfold_memo_map, unfold_memo_map_t, unfold_memo_entry_t,
 
 static __pony_thread_local unfold_memo_map_t unfold_memo;
 
-static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows)
+bool is_lambda_type_def(ast_t* def)
+{
+  return (def != NULL) && (ast_id(def) == TK_INTERFACE) &&
+    (ast_name(ast_child(def))[0] == '$');
+}
+
+static size_t reached_hash(ast_t* def)
+{
+  return ponyint_hash_ptr(def);
+}
+
+static bool reached_cmp(ast_t* a, ast_t* b)
+{
+  return a == b;
+}
+
+// A set of definitions, which the program owns.
+DECLARE_HASHMAP(reached_defs, reached_defs_t, ast_t);
+DEFINE_HASHMAP(reached_defs, reached_defs_t, ast_t, reached_hash, reached_cmp,
+  NULL);
+
+// Add the type aliases and lambda types that `node` names to `reached`, and the
+// new ones to `work`.
+static void reach_defs(ast_t* node, reached_defs_t* reached, astlist_t** work)
+{
+  if((ast_id(node) == TK_TYPEALIASREF) || (ast_id(node) == TK_NOMINAL))
+  {
+    ast_t* def = (ast_t*)ast_data(node);
+    size_t index = HASHMAP_UNKNOWN;
+
+    if(((ast_id(node) == TK_TYPEALIASREF) || is_lambda_type_def(def)) &&
+      (reached_defs_get(reached, def, &index) == NULL))
+    {
+      reached_defs_put(reached, def);
+      *work = astlist_push(*work, def);
+    }
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
+    reach_defs(child, reached, work);
+}
+
+bool typealias_is_recursive(ast_t* def)
+{
+  pony_assert(ast_id(def) == TK_TYPE);
+
+  reached_defs_t reached;
+  reached_defs_init(&reached, 8);
+  astlist_t* work = NULL;
+  size_t index = HASHMAP_UNKNOWN;
+  reach_defs(ast_childidx(def, 3), &reached, &work);
+
+  while((work != NULL) && (reached_defs_get(&reached, def, &index) == NULL))
+  {
+    ast_t* next;
+    work = astlist_pop(work, &next);
+    // The body of an alias, or the members of a lambda type's interface. The
+    // interface also has a copy of the type parameters around the lambda type,
+    // and their constraints aren't part of an alias's body.
+    reach_defs(ast_childidx(next, (ast_id(next) == TK_TYPE) ? 3 : 4),
+      &reached, &work);
+    index = HASHMAP_UNKNOWN;
+  }
+
+  index = HASHMAP_UNKNOWN;
+  bool recursive = reached_defs_get(&reached, def, &index) != NULL;
+  astlist_free(work);
+  reached_defs_destroy(&reached);
+  return recursive;
+}
+
+// Whether an unfold that keeps recursive aliases stops at `type`.
+static bool is_recursive_ref(ast_t* type)
+{
+  return (ast_id(type) == TK_TYPEALIASREF) &&
+    typealias_is_recursive((ast_t*)ast_data(type));
+}
+
+// Apply a `^` or `!` written without a capability to a reference that an unfold
+// stops at. Returns false if the reference can't be written with it.
+static bool modify_ref(ast_t* typealiasref, token_id modifier)
+{
+  if(modifier == TK_NONE)
+    return true;
+
+  AST_GET_CHILDREN(typealiasref, id, typeargs, cap, eph);
+
+  if((ast_id(cap) != TK_NONE) || (ast_id(eph) != TK_NONE))
+    return false;
+
+  type_set_eph(typealiasref, modifier);
+  return true;
+}
+
+static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows,
+  bool keep_recursive)
 {
   pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
+  pony_assert(!defer_arrows || !keep_recursive);
 
   // Bare `!`/`^` modifiers must apply to reduced types so arrow viewpoints are
   // resolved before aliasing or consuming.
@@ -539,8 +635,9 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows)
   unfold_memo_entry_t key;
   key.ref = typealiasref;
   key.hash = 0;
+  bool use_memo = !defer_arrows && !keep_recursive;
 
-  if(!defer_arrows)
+  if(use_memo)
   {
     key.hash = type_tree_hash(typealiasref);
     size_t memo_index = HASHMAP_UNKNOWN;
@@ -593,7 +690,8 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows)
   // threads through a TK_NOMINAL typearg position whose head isn't
   // itself an alias — so the loop reaches a non-alias head in
   // finitely many steps for any input that passed legality.
-  while(r_alias != NULL && ast_id(r_alias) == TK_TYPEALIASREF)
+  while((r_alias != NULL) && (ast_id(r_alias) == TK_TYPEALIASREF) &&
+    !(keep_recursive && is_recursive_ref(r_alias)))
   {
     // Have we seen this reference before on this chain? If so, an alias-
     // only cycle escaped PASS_TYPEALIAS_RECURSION — a compiler bug.
@@ -646,6 +744,18 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows)
 
   mods[mod_count++] = kept;
 
+  if((r_alias != NULL) && (ast_id(r_alias) == TK_TYPEALIASREF))
+  {
+    while((mod_count > 0) && modify_ref(r_alias, mods[mod_count - 1]))
+      mod_count--;
+
+    if(mod_count > 0)
+    {
+      ast_free_unattached(r_alias);
+      r_alias = NULL;
+    }
+  }
+
   bool retry_reduced = false;
 
   if(defer_arrows && (r_alias != NULL))
@@ -690,7 +800,7 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows)
   ponyint_pool_free_size(cap * sizeof(unfold_def_t*), pushed);
 
   // Recorded before the position stamps, which belong to this reference.
-  if(!defer_arrows)
+  if(use_memo)
   {
     unfold_memo_entry_t* e = POOL_ALLOC(unfold_memo_entry_t);
     e->ref = ast_dup(typealiasref);
@@ -706,7 +816,7 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows)
   }
 
   if(retry_reduced)
-    return typealias_unfold_impl(typealiasref, false);
+    return typealias_unfold_impl(typealiasref, false, false);
 
   if(r_alias != NULL)
     stamp_private_types(r_alias, typealiasref);
@@ -716,7 +826,13 @@ static ast_t* typealias_unfold_impl(ast_t* typealiasref, bool defer_arrows)
 
 ast_t* typealias_unfold(ast_t* typealiasref)
 {
-  return typealias_unfold_impl(typealiasref, false);
+  return typealias_unfold_impl(typealiasref, false, false);
+}
+
+ast_t* typealias_unfold_keep_recursive(ast_t* typealiasref)
+{
+  pony_assert(!is_recursive_ref(typealiasref));
+  return typealias_unfold_impl(typealiasref, false, true);
 }
 
 static __pony_thread_local bool keeping_isects;
@@ -739,7 +855,7 @@ bool typealias_keeping_isects()
 
 ast_t* typealias_unfold_defer_arrows(ast_t* typealiasref)
 {
-  return typealias_unfold_impl(typealiasref, true);
+  return typealias_unfold_impl(typealiasref, true, false);
 }
 
 ast_t* typealias_nominal_def(ast_t* type)
