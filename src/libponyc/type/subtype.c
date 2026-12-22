@@ -359,8 +359,46 @@ static ast_t* counted_unfold(ast_t* type)
   return count_built(typealias_unfold(type));
 }
 
+// Reported at the declaration of a type parameter that isn't constructable.
+static const char why_not_constructable[] =
+  "this type parameter's constraint isn't constructable: it must be one "
+  "concrete type, an interface or trait with a constructor, a type parameter "
+  "with such a constraint, or an intersection with one of these; a union "
+  "doesn't count, and neither does narrowing";
+
+// Whether the method `sub` can take every type argument that the super method
+// takes for `super_typeparam`, one of `super_typeparams`: a caller that sees
+// only the super method can use any of them. It can't if `sub_typeparam` needs
+// a concrete type argument and `super_typeparam` doesn't.
+static bool is_typeparam_constructable_sub(ast_t* sub, ast_t* sub_typeparam,
+  ast_t* super_typeparam, ast_t* super_typeparams, errorframe_t* errorf,
+  pass_opt_t* opt)
+{
+  if(typeparam_constructable_agrees(sub_typeparam, super_typeparam,
+    ast_childidx(super_typeparam, 1), super_typeparams, opt))
+    return true;
+
+  if(errorf != NULL)
+  {
+    const char* name = ast_name(ast_child(sub_typeparam));
+    const char* needs = ast_print_type(
+      typeparam_written_constraint(sub_typeparam), opt->strtab);
+
+    ast_error_frame(errorf, sub,
+      "type parameter %s needs a concrete type argument, because its "
+      "constraint, %s, is constructable, but the supertype's method doesn't "
+      "need one for this type parameter", name, needs);
+    ast_error_frame(errorf, typeparam_root(super_typeparam), "%s",
+      why_not_constructable);
+  }
+
+  return false;
+}
+
+// `check_concrete` is false when it doesn't matter that `sub` needs a concrete
+// type argument where `super` doesn't.
 static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
-  errorframe_t* errorf, pass_opt_t* opt)
+  bool check_concrete, errorframe_t* errorf, pass_opt_t* opt)
 {
   AST_GET_CHILDREN(sub, sub_cap, sub_id, sub_typeparams, sub_params,
     sub_result, sub_guard, sub_throws);
@@ -475,6 +513,10 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
 
       return false;
     }
+
+    if(check_concrete && !is_typeparam_constructable_sub(sub, sub_typeparam,
+      super_typeparam, super_typeparams, errorf, opt))
+      return false;
 
     sub_typeparam = ast_sibling(sub_typeparam);
     super_typeparam = ast_sibling(super_typeparam);
@@ -668,8 +710,8 @@ bool method_shape_compatible(ast_t* sub, ast_t* super, bool same_param_count,
   return true;
 }
 
-static bool is_fun_sub_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
-  pass_opt_t* opt)
+static bool is_fun_sub_fun(ast_t* sub, ast_t* super, bool check_concrete,
+  errorframe_t* errorf, pass_opt_t* opt)
 {
   if(!method_shape_compatible(sub, super, true, errorf))
     return false;
@@ -681,7 +723,7 @@ static bool is_fun_sub_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
   opt->check.comparing_methods = true;
 
   ast_t* r_sub = reify_with_super_typeparams(sub, super, opt);
-  bool ok = is_reified_fun_sub_fun(r_sub, super, errorf, opt);
+  bool ok = is_reified_fun_sub_fun(r_sub, super, check_concrete, errorf, opt);
 
   opt->check.comparing_methods = saved_comparing;
 
@@ -2638,6 +2680,25 @@ static void check_method_structural_requirements(ast_t* sub_m, ast_t* super_m,
         }
       }
 
+      if(ok || stopped)
+      {
+        size_t saved_exp = expansive_guard_stops;
+        size_t saved_nm = non_monotone_guard_stops;
+
+        if(!is_typeparam_constructable_sub(sub_m, sub_tp, super_tp, super_tps,
+          errorf, opt))
+        {
+          if((expansive_guard_stops != saved_exp) ||
+            (non_monotone_guard_stops != saved_nm))
+            *indet_fail = true;
+          else
+            *definite_fail = true;
+        }
+
+        expansive_guard_stops = saved_exp;
+        non_monotone_guard_stops = saved_nm;
+      }
+
       sub_tp = ast_sibling(sub_tp);
       super_tp = ast_sibling(super_tp);
     }
@@ -2714,7 +2775,7 @@ static guard_rel_t fun_overrides_under_bounds(group_method_t* sub,
   size_t saved_exp = expansive_guard_stops;
   size_t saved_nm = non_monotone_guard_stops;
   bool saved_poisoned = subtype_cache_subtree_poisoned_get();
-  bool ok = is_reified_fun_sub_fun(n_sub, n_super, errorf, opt);
+  bool ok = is_reified_fun_sub_fun(n_sub, n_super, true, errorf, opt);
   bool exp_stopped = !ok && (expansive_guard_stops != saved_exp);
   bool nm_stopped = !ok && (non_monotone_guard_stops != saved_nm);
   expansive_guard_stops = saved_exp;
@@ -2896,7 +2957,7 @@ static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
       if(errorf != NULL)
       {
         is_fun_sub_fun(sub_g->effective_default,
-          super_g->effective_default, errorf, opt);
+          super_g->effective_default, true, errorf, opt);
 
         if(!sig_stopped)
         {
@@ -4129,8 +4190,8 @@ static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
   // Y's type argument can only be Z's: D[Y, Z] for class D[X, W: X]
   // (ponylang/ponyc#7983), and a conversion of Get[Z] to Get[Y] for an
   // interface Get with a method that returns its type parameter. Accepting them
-  // isn't safe while iftype narrowing lets a type argument that isn't concrete,
-  // such as (C ref | C val), satisfy Z's constraint (ponylang/ponyc#8105). A
+  // isn't safe while a viewpoint lets a type argument that isn't concrete, such
+  // as (C ref | C val), satisfy Z's constraint (ponylang/ponyc#8126). A
   // comparison of iftype guards can treat the two as one (guard_typeargs_t in
   // guard.h).
   if(errorf != NULL)
@@ -5597,7 +5658,7 @@ static bool is_fun_sub_fun_noting_guard(ast_t* sub, ast_t* super,
   size_t saved_exp = expansive_guard_stops;
   size_t saved_nm = non_monotone_guard_stops;
   bool saved_poisoned = subtype_cache_subtree_poisoned_get();
-  bool ok = is_fun_sub_fun(sub, super, NULL, opt);
+  bool ok = is_fun_sub_fun(sub, super, true, NULL, opt);
   *exp_stopped = !ok && (expansive_guard_stops != saved_exp);
   *nm_stopped = !ok && (non_monotone_guard_stops != saved_nm);
   expansive_guard_stops = saved_exp;
@@ -5672,7 +5733,13 @@ bool is_subtype_ignore_cap(ast_t* sub, ast_t* super, errorframe_t* errorf,
 bool is_subtype_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  return is_fun_sub_fun(sub, super, errorf, opt);
+  return is_fun_sub_fun(sub, super, true, errorf, opt);
+}
+
+bool is_subtype_fun_ignore_concrete(ast_t* sub, ast_t* super,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  return is_fun_sub_fun(sub, super, false, errorf, opt);
 }
 
 bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
@@ -5828,15 +5895,59 @@ bool is_signed(ast_t* type)
     is_literal(type, "ISize");
 }
 
-bool is_constructable(ast_t* type)
+// The type parameters that a walk through their constraints has passed.
+typedef struct seen_typeparam_t
 {
-  if(type == NULL)
+  ast_t* root;
+  struct seen_typeparam_t* prev;
+} seen_typeparam_t;
+
+static bool typeparam_seen(seen_typeparam_t* seen, ast_t* root)
+{
+  for(; seen != NULL; seen = seen->prev)
+  {
+    if(seen->root == root)
+      return true;
+  }
+
+  return false;
+}
+
+// A type alias whose body a walk is in, and the reference to it. The reference
+// is itself in the body of `outer`, or in a constraint if that is NULL.
+typedef struct alias_use_t
+{
+  ast_t* ref;
+  struct alias_use_t* outer;
+} alias_use_t;
+
+static bool declares_constructable(ast_t* typeparam, seen_typeparam_t* seen);
+
+// Whether `type` is written as a union in the source, even a redundant one that
+// has been reduced to one type. Only for a type parameter's written constraint
+// or a part of a type alias's body: elsewhere a type can be a copy of one that
+// was written as a union.
+static bool written_as_union(ast_t* type)
+{
+  return (ast_id(type) == TK_UNIONTYPE) ||
+    ast_checkflag(type, AST_FLAG_WRITTEN_AS_UNION);
+}
+
+// Whether `type`, written in a type parameter's constraint or in the body of
+// the alias that `use` refers to, makes the type parameter constructable. The
+// walk reads both where they are written: expanding an alias loses which types
+// were written as a union.
+static bool constructable(ast_t* type, alias_use_t* use,
+  seen_typeparam_t* seen)
+{
+  if((type == NULL) || written_as_union(type))
     return false;
 
   switch(ast_id(type))
   {
-    case TK_UNIONTYPE:
+    case TK_NONE:
     case TK_TUPLETYPE:
+    case TK_ARROW:
       return false;
 
     case TK_ISECTTYPE:
@@ -5845,7 +5956,7 @@ bool is_constructable(ast_t* type)
 
       while(child != NULL)
       {
-        if(is_constructable(child))
+        if(constructable(child, use, seen))
           return true;
 
         child = ast_sibling(child);
@@ -5898,19 +6009,43 @@ bool is_constructable(ast_t* type)
     }
 
     case TK_TYPEPARAMREF:
-      return is_constructable(typeparam_constraint(type));
+    {
+      ast_t* def = (ast_t*)ast_data(type);
 
-    case TK_ARROW:
-      return is_constructable(ast_childidx(type, 1));
+      if(use != NULL)
+      {
+        // The alias's own type parameter stands for the type argument.
+        ast_t* alias = (ast_t*)ast_data(use->ref);
+        int index = typeparam_root_index(ast_childidx(alias, 1),
+          typeparam_root(def));
+
+        if(index >= 0)
+        {
+          ast_t* arg = ast_childidx(ast_childidx(use->ref, 1), index);
+
+          // A default is written in the alias's declaration, and can name the
+          // type parameters before it.
+          if(ast_checkflag(arg, AST_FLAG_DEFAULT_TYPEARG))
+            return constructable(
+              ast_childidx(ast_childidx(ast_childidx(alias, 1), index), 2),
+              use, seen);
+
+          return constructable(arg, use->outer, seen);
+        }
+      }
+
+      return declares_constructable(def, seen);
+    }
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = counted_unfold(type);
-      if(unfolded == NULL)
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if((def == NULL) || (ast_id(def) != TK_TYPE))
         return false;
-      bool ok = is_constructable(unfolded);
-      ast_free_unattached(unfolded);
-      return ok;
+
+      alias_use_t inner = {type, use};
+      return constructable(typealias_body(def), &inner, seen);
     }
 
     default: {}
@@ -5918,6 +6053,157 @@ bool is_constructable(ast_t* type)
 
   pony_assert(0);
   return false;
+}
+
+static bool declares_constructable(ast_t* typeparam, seen_typeparam_t* seen)
+{
+  ast_t* root = typeparam_root(typeparam);
+
+  if((root == NULL) || typeparam_seen(seen, root))
+    return false;
+
+  seen_typeparam_t here = {root, seen};
+  return constructable(typeparam_written_constraint(root), NULL, &here);
+}
+
+bool is_constructable(ast_t* typeparam)
+{
+  return declares_constructable(typeparam, NULL);
+}
+
+void explain_not_constructable(ast_t* typeparam, pass_opt_t* opt)
+{
+  ast_error_continue(opt->check.errors, typeparam_root(typeparam), "%s",
+    why_not_constructable);
+}
+
+// Whether is_concrete holds for every type argument that fits the constraint
+// `type`, so that a constructable type parameter can take it. A capability set
+// or a union of types that differ admits a union of concrete types, which isn't
+// concrete. `siblings` are the type parameters that `type` can refer to. For a
+// reference to one of them, its constraint in `siblings` is checked too. False
+// when it can't tell.
+static bool guarantees_concrete(ast_t* type, ast_t* siblings,
+  seen_typeparam_t* seen, pass_opt_t* opt)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      switch(cap_single(type))
+      {
+        case TK_ISO:
+        case TK_TRN:
+        case TK_REF:
+        case TK_VAL:
+        case TK_BOX:
+        case TK_TAG:
+          return is_concrete(type);
+
+        default:
+          return false;
+      }
+
+    case TK_ISECTTYPE:
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        if(guarantees_concrete(m, siblings, seen, opt))
+          return true;
+      }
+      return false;
+
+    case TK_UNIONTYPE:
+    {
+      ast_t* first = ast_child(type);
+
+      if(!guarantees_concrete(first, siblings, seen, opt))
+        return false;
+
+      for(ast_t* m = ast_sibling(first); m != NULL; m = ast_sibling(m))
+      {
+        if(!is_eqtype(first, m, NULL, opt))
+          return false;
+      }
+      return true;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(is_constructable(def))
+        return true;
+
+      ast_t* root = typeparam_root(def);
+
+      if((root == NULL) || typeparam_seen(seen, root))
+        return false;
+
+      seen_typeparam_t here = {root, seen};
+      int index = (siblings != NULL) ?
+        typeparam_root_index(siblings, root) : -1;
+
+      // The constraint in `siblings` is the declared one with more filled in.
+      // Checking both would double the work for each type parameter in a chain.
+      if(((index < 0) || (def != root)) &&
+        guarantees_concrete(ast_childidx(def, 1), siblings, &here, opt))
+        return true;
+
+      return (index >= 0) &&
+        guarantees_concrete(ast_childidx(ast_childidx(siblings, index), 1),
+          siblings, &here, opt);
+    }
+
+    case TK_ARROW:
+    {
+      // An origin with one capability adapts one concrete type to another.
+      AST_GET_CHILDREN(type, left, right);
+
+      switch(ast_id(left))
+      {
+        case TK_THISTYPE:
+        case TK_ISO:
+        case TK_TRN:
+        case TK_REF:
+        case TK_VAL:
+        case TK_BOX:
+        case TK_TAG:
+          break;
+
+        default:
+          if(!guarantees_concrete(left, siblings, seen, opt))
+            return false;
+      }
+
+      return guarantees_concrete(right, siblings, seen, opt);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = counted_unfold(type);
+      bool ok = guarantees_concrete(unfolded, siblings, seen, opt);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
+bool admits_only_concrete(ast_t* type, pass_opt_t* opt)
+{
+  return guarantees_concrete(type, NULL, NULL, opt);
+}
+
+bool typeparam_constructable_agrees(ast_t* needs, ast_t* gives,
+  ast_t* gives_constraint, ast_t* siblings, pass_opt_t* opt)
+{
+  return !is_constructable(needs) || is_constructable(gives) ||
+    guarantees_concrete(gives_constraint, siblings, NULL, opt);
 }
 
 bool is_concrete(ast_t* type)
@@ -5971,7 +6257,7 @@ bool is_concrete(ast_t* type)
     }
 
     case TK_TYPEPARAMREF:
-      return is_constructable(typeparam_constraint(type));
+      return is_constructable((ast_t*)ast_data(type));
 
     case TK_ARROW:
       return is_concrete(ast_childidx(type, 1));

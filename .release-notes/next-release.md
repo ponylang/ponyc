@@ -74,7 +74,7 @@ class Box[A: Any val]
 
 `Box` still accepts a type argument that isn't `Stringable`, and `x` can still be used as an `A`.
 
-Some valid programs that combine a union with `&` in the condition of an `iftype`, or that use a generic type alias for a lambda type with an intersection of the alias's type parameters, no longer compile. Issue #TRACK# has examples and tracks accepting them again.
+Some valid programs that combine a union with `&` in the condition of an `iftype`, or that use a generic type alias for a lambda type with an intersection of the alias's type parameters, no longer compile. Issue #8227 has examples and tracks accepting them again.
 
 In the `http_client` package, the `Version` type alias is now `(HTTP10 | HTTP11)`. It holds the same two values as before.
 
@@ -110,6 +110,187 @@ actor Main
 ```
 
 `ponyc` now checks the class's method, so it reports `_final cannot create actors or send messages`. The order of the types in the constraint doesn't matter.
+
+## Fix compiler crashes when a type parameter that needs a concrete type gets another type
+
+A type parameter that you can call a constructor on, such as `A: Make val` below, needs a concrete type argument: a class, an actor or a primitive. `ponyc` accepted some programs that gave it another type, or that called a constructor on a type parameter that can be a union, and then crashed. It now reports an error for these programs.
+
+For example, `ponyc` crashed on this program:
+
+```pony
+interface val Make
+  new val create()
+
+class Maker[A: Make val]
+  fun make(): A => A.create()
+
+class Wrapper[A: Any val]
+  fun make(): Any val =>
+    iftype A <: Make val then
+      Maker[A].make()
+    else
+      None
+    end
+
+actor Main
+  new create(env: Env) =>
+    Wrapper[Make val].make()
+```
+
+Some programs that worked before are now errors too. See "Require a constructable constraint to call a constructor on a type parameter" and "Require methods to agree on whether a type parameter needs a concrete type argument".
+
+## Fix rejection of valid type arguments for generic methods of a generic type
+
+When a generic type was given an interface or trait that has a constructor, some of its generic methods couldn't be called. `ponyc` reported "a constructable constraint can only be fulfilled by a concrete type argument", even though the method's own declaration doesn't need a concrete type. For example, `chop` failed on an array of such an interface. This program now compiles:
+
+```pony
+interface val Make
+  new val create()
+
+actor Main
+  new create(env: Env) =>
+    let a = recover iso Array[Make val] end
+    (let left, let right) = (consume a).chop(1)
+```
+
+## Fix compiler crash when calling a generic method on an intersection type
+
+`ponyc` crashed when you called a generic method on an intersection, such as `(T1 & T2)`, when one member's method needs a concrete type argument, another member's doesn't, and the type argument isn't concrete. The crash needed another type in the program that provides only the member that needs a concrete type. This program now compiles:
+
+```pony
+interface val Make
+  new val create()
+
+trait val T1
+  fun f[A: Any val]()
+
+trait val T2
+  fun f[A: Make val]() => A.create()
+
+class val OnlyT2 is T2
+  new val create() => None
+
+class val Both is (T1 & T2)
+  new val create() => None
+  fun f[A: Any val]() => None
+
+actor Main
+  new create(env: Env) =>
+    let only: T2 = OnlyT2
+    let both: (T1 & T2) = Both
+    both.f[Make val]()
+```
+
+## Fix compiler crash when a union type argument is one type written two ways
+
+`ponyc` crashed when a method called a constructor on its type parameter and the type argument was a union of one type, written in two different ways. In this program, `W[(P1 | P2)]` and `W[(P2 | P1)]` are the same type, so `(Y | Z)` is that one type. It now compiles and prints `C`:
+
+```pony
+primitive P1
+primitive P2
+
+class val W[Z: Any val]
+  new val create() => None
+
+trait M[X: Any val]
+  fun g[A: X](): String
+
+class C is M[W[(P1 | P2)]]
+  new create() => None
+  fun g[A: W[(P1 | P2)]](): String =>
+    A.create()
+    "C"
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(call[W[(P1 | P2)], W[(P1 | P2)], W[(P2 | P1)]](C))
+
+  fun call[X: Any val, Y: X, Z: X](m: M[X]): String =>
+    m.g[(Y | Z)]()
+```
+
+## Require a constructable constraint to call a constructor on a type parameter
+
+You can call a constructor on a type parameter only if the constraint in its declaration is one of these:
+
+- one concrete type
+- an interface or trait with a constructor
+- another type parameter that meets this rule
+- an intersection with one of these
+
+A union doesn't meet the rule, even a union of one type with itself, such as `(Make val | Make val)`. Constraints such as `(Real[A] val & Number)` still do.
+
+Narrowing the type parameter with an `iftype` expression, or with the guard of an `iftype` method specialization, no longer makes a constructor call possible.
+
+The same rule applies when you pass a type parameter as a type argument that must be concrete, whether you write the type argument or the compiler infers it. For example, inside `iftype B <: U8`, write `Inc[U8](b)` instead of `Inc[B](b)` for `class Inc[X: U8]`.
+
+If you narrowed to a concrete type, name that type instead.
+
+Before:
+
+```pony
+primitive Zero
+  fun apply[A: (U8 | String)](a: A): String =>
+    iftype A <: U8 then
+      A(0).string()
+    else
+      "none"
+    end
+```
+
+After:
+
+```pony
+primitive Zero
+  fun apply[A: (U8 | String)](a: A): String =>
+    iftype A <: U8 then
+      U8(0).string()
+    else
+      "none"
+    end
+```
+
+If you narrowed to an interface or trait, there is no type to name. Put the interface or trait in the type parameter's declaration, or pass in an object or a function that makes the value.
+
+## Require methods to agree on whether a type parameter needs a concrete type argument
+
+A method can't implement a trait or interface method if it needs a concrete type argument and the trait's or interface's method also accepts others. The same applies when a type gets one method from two traits and only one of them needs a concrete type argument. A method and its `iftype` specializations must both need a concrete type argument, or neither can.
+
+When you call a generic method on a union, the type argument has to suit every member's method. If one member's method needs a concrete type argument, the call has to pass one.
+
+To fix a specialization, give its type parameter the same constraint as the method without a guard. For `fun f[A: X](a: A): A`, write `fun f[A: X](a: A): A iftype X <: U8`, not `fun f[A: U8](a: A): A iftype X <: U8`.
+
+Filling in a trait's type argument doesn't make its method need a concrete type argument. Below, `Factory[Make val]` still accepts `Make val` for `A`, so `Fresh` can't implement it. If the filled-in constraint leaves only one concrete type, as in `Factory[U8]`, a method that declares `A: U8` is still accepted.
+
+Before:
+
+```pony
+interface val Make
+  new val create()
+
+trait Factory[X: Any val]
+  fun make[A: X](a: A): A
+
+class Fresh is Factory[Make val]
+  fun make[A: Make val](a: A): A => A.create()
+```
+
+After:
+
+```pony
+interface val Make
+  new val create()
+
+trait Factory
+  fun make[A: Make val](a: A): A
+
+class Fresh is Factory
+  fun make[A: Make val](a: A): A => A.create()
+```
+
+A lambda type written through a type alias follows the same rule. With `type Lam[Z: Any val] is {[Y: Z](Y): Y} val`, `Lam[Make val]` accepts `Make val` for `Y`, so a lambda that declares `Y: Make val` no longer fits it. Write the lambda type without the alias instead: `{[Y: Make val](Y): Y} val`.
+
+These rules also change what some programs do without a compile error. A type that no longer implements an interface also no longer matches it, so a `match` or an `iftype` that tests for that interface can take another branch than before.
 
 ## Fix rejected `iftype` expressions whose branches each fit the declared type
 
@@ -1904,7 +2085,7 @@ primitive P
 
 This also fixes these related problems:
 
-- An `iftype` branch that creates an object of a generic class with the narrowed type parameter as its type argument, such as `Inc[B](b)` for `class Inc[X: U8 val] is Show` under `iftype B <: U8`, failed in code generation when the `iftype`'s value was used. Outside the branch, such a value now has the types its class provides (`Show`).
+- An `iftype` branch that creates an object of a generic class with the narrowed type parameter as its type argument, such as `Inc[B](b)` for `class Inc[X: (U8 | None)] is Show` under `iftype B <: U8`, failed in code generation when the `iftype`'s value was used. Outside the branch, such a value now has the types its class provides (`Show`).
 - A lambda, object literal, or partial application built in an `iftype` branch and used after it failed in code generation or crashed the compiler for type arguments where the branch doesn't run. Its type is now valid for every type argument: a captured narrowed value is a field of the condition's type.
 - Code that passed an `iftype`'s value to a generic method, such as `Show(v)` where `Show.apply` is `fun apply[T: Stringable val](t: T)`, failed in code generation when the type argument for `A` didn't meet the condition. It now compiles and runs.
 - A number literal in an `iftype`'s `else` branch was checked as if the condition held. `iftype A <: U16 then a else 300 end` returned `44` when `A` was `U8`, and `iftype A <: F32 then a else 1.5 end` crashed the compiler when `A` was `U8`. The literal now gets its type from the `then` branch's value outside the branch, as it would in an `if`: here `U16` and `F32`.
@@ -1948,7 +2129,7 @@ The type of a lambda, object literal, or partial application built in an `iftype
 
 A lambda that captures a narrowed value, or takes a parameter of type `A`, has the condition's type for it, so an `iftype` on `A` inside the lambda doesn't narrow that value. An `iftype` nested in the branch has only its own condition's type outside it: under `iftype A <: Bar`, the value of `iftype A <: Qux then a else ... end` is a `Qux`, not a `Bar`. To use both conditions, do the work inside the inner branch, where the value meets both, or test the value with `match`.
 
-A lambda, object literal, or partial application in the branch can't capture a value whose type has the narrowed `A` as a type argument of a class that requires the condition, such as a `Holder[A]` for `class Holder[X: U8 val]`, because the class built for it is defined outside the branch. Call the method in the branch and capture its result instead.
+A lambda, object literal, or partial application in the branch can't capture a value whose type has the narrowed `A` as a type argument of a class that requires the condition, such as a `Holder[A]` for `class Holder[X: (U8 | None)]`, because the class built for it is defined outside the branch. Call the method in the branch and capture its result instead.
 
 A number literal in one branch of an `iftype` now unifies with the types the other branches' values have outside the `iftype`, as in an `if`. Before, a literal in the `else` branch had the type `A`, so it took the type argument's type (`U16` for `P.f[U16]`). A program can now compute a different value, without a compile error:
 
@@ -1958,7 +2139,7 @@ primitive P
     (iftype A <: U8 then a else 250 + 10 end).string()
 ```
 
-`P.f[U16](0)` printed `260` and now prints `4`: the literal is a `U8`, so `250 + 10` wraps. Using such an `iftype` as an `A`, by returning it or binding it with `let x: A = ...`, is now a type error, because the `else` branch's `U8` isn't an `A`. With the same `A`, when the condition's type isn't a number type, as in `iftype A <: Integer[A] val then a else 300 end`, the literal now fails to compile with "could not infer literal type". Give the literal the type you want, such as `U16(250) + 10`. To produce an `A`, compute the value in a branch whose condition gives `A` a number type, such as `elseif A <: U16 then A(250) + 10`.
+`P.f[U16](0)` printed `260` and now prints `4`: the literal is a `U8`, so `250 + 10` wraps. Using such an `iftype` as an `A`, by returning it or binding it with `let x: A = ...`, is now a type error, because the `else` branch's `U8` isn't an `A`. With the same `A`, when the condition's type isn't a number type, as in `iftype A <: Integer[A] val then a else 300 end`, the literal now fails to compile with "could not infer literal type". Give the literal the type you want, such as `U16(250) + 10`. To produce an `A`, compute the value in a branch whose condition gives `A` a number type, such as `elseif A <: U16 then U16(250) + 10`.
 
 A type argument that the compiler infers from a value can also change without a compile error. A captured narrowed value, and an `iftype`'s value after the `iftype`, have the condition's type, so a generic method called with them infers that type instead of the narrowed `A`:
 

@@ -702,7 +702,9 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
     }
   }
 
-  ast_t* type = ast_type(ast);
+  // The type of a type parameter is the constraint it was declared with, which
+  // substitution doesn't change (typeparam_written_constraint).
+  ast_t* type = (ast_id(ast) != TK_TYPEPARAM) ? ast_type(ast) : NULL;
 
   if(type != NULL)
     reify_ast_impl(&type, typeparams, typeargs, false, opt);
@@ -1122,9 +1124,60 @@ bool typearg_meets_constraint(ast_t* typeparam, ast_t* typearg,
   return ok;
 }
 
-bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg)
+bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg,
+  pass_opt_t* opt)
 {
-  return !is_constructable(ast_childidx(typeparam, 1)) || is_concrete(typearg);
+  if(is_concrete(typearg))
+    return true;
+
+  if(is_constructable(typeparam))
+    return false;
+
+  return !admits_only_concrete(ast_childidx(typeparam, 1), opt) ||
+    admits_only_concrete(typearg, opt);
+}
+
+// Explain why `typearg` isn't concrete if it stands for a type parameter.
+static void explain_typearg_not_concrete(ast_t* typearg, pass_opt_t* opt)
+{
+  switch(ast_id(typearg))
+  {
+    case TK_TYPEPARAMREF:
+      explain_not_constructable((ast_t*)ast_data(typearg), opt);
+      return;
+
+    case TK_ARROW:
+      explain_typearg_not_concrete(ast_childidx(typearg, 1), opt);
+      return;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(typearg);
+
+      if(unfolded != NULL)
+      {
+        explain_typearg_not_concrete(unfolded, opt);
+        ast_free_unattached(unfolded);
+      }
+
+      return;
+    }
+
+    default: {}
+  }
+}
+
+void report_typearg_not_concrete(ast_t* orig, ast_t* typeparam,
+  ast_t* typearg, pass_opt_t* opt)
+{
+  ast_error(opt->check.errors, orig, "a constructable constraint can only be "
+    "fulfilled by a concrete type argument");
+  ast_error_continue(opt->check.errors, typearg, "argument: %s",
+    ast_print_type(typearg, opt->strtab));
+  ast_error_continue(opt->check.errors, typeparam, "constraint: %s",
+    ast_print_type(ast_childidx(typeparam, 1), opt->strtab));
+
+  explain_typearg_not_concrete(typearg, opt);
 }
 
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
@@ -1224,17 +1277,10 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
       return false;
     }
 
-    if(!typearg_concrete_if_required(typeparam, typearg))
+    if(!typearg_concrete_if_required(typeparam, typearg, opt))
     {
       if(report_errors)
-      {
-        ast_error(opt->check.errors, orig, "a constructable constraint can "
-          "only be fulfilled by a concrete type argument");
-        ast_error_continue(opt->check.errors, typearg, "argument: %s",
-          ast_print_type(typearg, opt->strtab));
-        ast_error_continue(opt->check.errors, typeparam, "constraint: %s",
-          ast_print_type(constraint, opt->strtab));
-      }
+        report_typearg_not_concrete(orig, typeparam, typearg, opt);
 
       return false;
     }

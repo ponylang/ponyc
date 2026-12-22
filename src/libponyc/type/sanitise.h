@@ -39,7 +39,9 @@ void own_collected_typeparams(ast_t* params);
  * there are no type parameters in scope, then both produced nodes will be
  * TK_NONEs, which keeps our AST consistent. Each collected parameter's data
  * points at the parameter it was made from until own_collected_typeparams is
- * called on them.
+ * called on them. A parameter made from a copy, such as an inherited method's
+ * or another literal's, records the constraint that the original was declared
+ * with (typeparam_record_written).
  */
 void collect_type_params(ast_t* ast, ast_t** out_params, ast_t** out_args, pass_opt_t* opt);
 

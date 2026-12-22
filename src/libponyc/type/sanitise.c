@@ -7,6 +7,22 @@
 #include "cap.h"
 
 
+// Whether `type` or a part of it is the one member left of a redundant union.
+static bool contains_reduced_union(ast_t* type)
+{
+  if(ast_checkflag(type, AST_FLAG_WRITTEN_AS_UNION))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(contains_reduced_union(child))
+      return true;
+  }
+
+  return false;
+}
+
+
 // Collect the given type parameter
 static void collect_type_param(ast_t* orig_param, ast_t* params, ast_t* args, pass_opt_t* opt)
 {
@@ -31,6 +47,17 @@ static void collect_type_param(ast_t* orig_param, ast_t* params, ast_t* args, pa
     // The new type param is directly bound to the original, so store the
     // original in the data field for use in subtyping checks.
     ast_setdata(new_param, orig_param);
+
+    // The declared constraint decides whether the new type parameter is
+    // constructable, so record it if the one above is or can become different.
+    // The original can be a narrowing, or a type parameter of an inherited
+    // method. And the passes that run on the new type can merge what is left of
+    // a redundant union into an intersection around it.
+    if((typeparam_root(orig_param) != orig_param) ||
+      (ast_type(orig_param) != NULL) ||
+      contains_reduced_union(ast_childidx(orig_param, 1)))
+      typeparam_record_written(new_param,
+        typeparam_written_constraint(orig_param));
 
     ast_append(params, new_param);
     ast_setid(params, TK_TYPEPARAMS);

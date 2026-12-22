@@ -1,13 +1,16 @@
 // Captured by name or as `j = i`, the Inc[B] value is stored in a field of
 // type Show, which Inc provides, so the lambdas' classes are valid for any B.
 // Expects "55" and "no".
+interface val Bits
+  fun popcount(): U8
+
 interface Show
   fun show(): String
 
-class val Inc[B: U8 val] is Show
+class val Inc[B: Bits] is Show
   let _b: B
   new val create(b: B) => _b = b
-  fun show(): String => (_b + 1).string()
+  fun show(): String => _b.popcount().string()
 
 primitive P
   fun make[B: Stringable val](b: B): String =>
@@ -22,5 +25,5 @@ primitive P
 
 actor Main
   new create(env: Env) =>
-    env.out.print(P.make[U8](4))
+    env.out.print(P.make[U8](31))
     env.out.print(P.make[String]("x"))

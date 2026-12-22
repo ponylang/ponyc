@@ -47,7 +47,7 @@ enum
   // On child 0 of a TK_METHODGROUP, the bit is AST_FLAG_OVERRIDDEN_DEFAULT.
   // On TK_VAR and TK_LET, the bit is AST_FLAG_INFERRED_TYPE.
   // On TK_VARREF, TK_LETREF and TK_PARAMREF, the bit is AST_FLAG_AUTO_CONSUMED.
-  // On a method's type argument, the bit is AST_FLAG_DEFAULT_TYPEARG.
+  // On a type, the bit is AST_FLAG_WRITTEN_AS_UNION.
   AST_FLAG_IMPORT       = 0x400000,
   // On child 0 of a TK_METHODGROUP only (disjoint from TK_USE): an unguarded
   // default retained only for its static signature because an inherited
@@ -63,12 +63,20 @@ enum
   // TK_METHODGROUP children, TK_VAR and TK_LET): a read of the local at this
   // reference consumes it.
   AST_FLAG_AUTO_CONSUMED = AST_FLAG_IMPORT,
-  // On the types in a method reference's TK_TYPEARGS only (disjoint from the
-  // nodes above): the program doesn't write this type argument, and the type is
-  // the type parameter's default. A copy of the type keeps the flag, so read it
-  // only there.
-  AST_FLAG_DEFAULT_TYPEARG = AST_FLAG_IMPORT,
-  AST_FLAG_MAY_BREAK    = 0x800000, // Loop part has a reachable break.
+  // On a type only (disjoint from the nodes above): the one member left of a
+  // union whose other members were redundant. It says how that place in the
+  // source is written. A copy of the type can be used for something else, so
+  // read it only in a type parameter's written constraint and in type alias
+  // bodies, as is_constructable does.
+  AST_FLAG_WRITTEN_AS_UNION = AST_FLAG_IMPORT,
+  // Loop part has a reachable break.
+  // On a type argument, the bit is AST_FLAG_DEFAULT_TYPEARG.
+  AST_FLAG_MAY_BREAK    = 0x800000,
+  // On the type arguments of a TK_TYPEALIASREF and the types in a method
+  // reference's TK_TYPEARGS only (disjoint from loop parts): the program
+  // doesn't write this type argument, and the type is the type parameter's
+  // default. A copy of the type keeps the flag, so read it only there.
+  AST_FLAG_DEFAULT_TYPEARG = AST_FLAG_MAY_BREAK,
   // On TK_VARREF, TK_LETREF, TK_PARAMREF and TK_THIS only: the refer pass
   // found the variable or `this` consumed at this reference. The
   // variable-state walker (verify/shortcircuit.c) decides whether a consume

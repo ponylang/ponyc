@@ -880,16 +880,13 @@ TEST_F(ChainTest, Chain_MemberConstraintUsesReceiverTypeArgs)
 
 TEST_F(ChainTest, Chain_EveryUnionMemberCountsWhateverItsConstraint)
 {
-  // The call checks its type argument against B's constraint only. A's method
-  // can still be the one that runs.
+  // The call checks its type argument against B's constraint. A's method can
+  // still be the one that runs.
   std::string prelude =
     "class Z\n"
     "trait val Mk\n"
-    "  new val create()\n"
     "class val P1 is Mk\n"
-    "  new val create() => None\n"
     "class val P2 is Mk\n"
-    "  new val create() => None\n"
     "interface A\n"
     "  fun ref m[T: Mk val](z: Z ref) => None\n"
     "  fun a() => None\n"
@@ -917,6 +914,45 @@ TEST_F(ChainTest, Chain_EveryUnionMemberCountsWhateverItsConstraint)
   TEST_ERRORS_2(bad.c_str(),
     "function body isn't the result type",
     "function body isn't the result type");
+}
+
+TEST_F(ChainTest, Chain_UnionMemberNeedsAConcreteTypeArgument)
+{
+  // B's method can take (P1 val | P2 val). A's needs a concrete type, so the
+  // call is an error whatever the order of the members.
+  const char* prelude =
+    "class Z\n"
+    "trait val Mk\n"
+    "  new val create()\n"
+    "class val P1 is Mk\n"
+    "  new val create() => None\n"
+    "class val P2 is Mk\n"
+    "  new val create() => None\n"
+    "interface A\n"
+    "  fun ref m[T: Mk val](z: Z ref) => None\n"
+    "  fun a() => None\n"
+    "class B\n"
+    "  fun ref m[T: (P1 val | P2 val)](z: Z ref) => None\n"
+    "primitive P\n";
+
+  std::string src = std::string(prelude) +
+    "  fun ab(x: (A ref | B ref), z: Z ref) =>\n"
+    "    x.>m[(P1 val | P2 val)](z)\n"
+    "  fun ba(x: (B ref | A ref), z: Z ref) =>\n"
+    "    x.>m[(P1 val | P2 val)](z)\n";
+
+  const char* err = "a constructable constraint can only be fulfilled by a "
+    "concrete type argument";
+  TEST_ERRORS_2(src.c_str(), err, err);
+
+  // Each member's method can take a concrete type.
+  src = std::string(prelude) +
+    "  fun ab(x: (A ref | B ref), z: Z ref) => x.>m[P1](z)\n"
+    "  fun ba(x: (B ref | A ref), z: Z ref) => x.m[P2](z)\n"
+    "  fun partial(x: (A ref | B ref), z: Z ref) => x~m[P1](z)()\n"
+    "  fun param[X: (A ref | B ref)](x: X, z: Z ref) => x.m[P1](z)\n";
+
+  TEST_COMPILE(src.c_str());
 }
 
 TEST_F(ChainTest, Chain_EveryUnionMemberCountsInAnIntersection)

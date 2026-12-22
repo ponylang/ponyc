@@ -239,6 +239,9 @@ static bool finish_methods(ast_t* entity, pass_opt_t* opt, bool composed)
 typedef enum
 {
   COMPARE_EXACT,
+  // COMPARE_EXACT, and also how the types are written: a redundant union or an
+  // alias's default type argument differs from the type it was reduced to.
+  COMPARE_AS_WRITTEN,
   COMPARE_GUARDS,
   COMPARE_INHERITED_SIGNATURE
 } signature_comparison_t;
@@ -393,6 +396,13 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
   if(a_id != ast_id(sig_b))
     return false;
 
+  if((comparison == COMPARE_AS_WRITTEN) &&
+    (((ast_checkflag(sig_a, AST_FLAG_WRITTEN_AS_UNION) != 0) !=
+      (ast_checkflag(sig_b, AST_FLAG_WRITTEN_AS_UNION) != 0)) ||
+    ((ast_checkflag(sig_a, AST_FLAG_DEFAULT_TYPEARG) != 0) !=
+      (ast_checkflag(sig_b, AST_FLAG_DEFAULT_TYPEARG) != 0))))
+    return false;
+
   switch(a_id)
   {
     case TK_BE:
@@ -488,7 +498,8 @@ static bool compare_nodes(alias_pair_t* pairs, ast_t* sig_a, ast_t* sig_b,
     {
       ast_t* root_a = typeparam_root((ast_t*)ast_data(sig_a));
       ast_t* root_b = typeparam_root((ast_t*)ast_data(sig_b));
-      if((comparison == COMPARE_EXACT) && (root_a != root_b))
+      if(((comparison == COMPARE_EXACT) ||
+        (comparison == COMPARE_AS_WRITTEN)) && (root_a != root_b))
         return false;
 
       if((root_a != NULL) && (root_a == root_b))
@@ -749,6 +760,15 @@ static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
     return NULL;
 
   ast_t* copy = ast_dup_closed(method);
+
+  // Whether a type parameter of the method is constructable doesn't depend on
+  // the trait's type arguments.
+  for(ast_t* p = ast_child(ast_childidx(copy, 2)); p != NULL;
+    p = ast_sibling(p))
+  {
+    if(ast_type(p) == NULL)
+      typeparam_record_written(p, ast_childidx(p, 1));
+  }
 
   // A narrowing of a trait parameter keeps its constraint when the argument is
   // a type parameter, or, for a checked body being attached or a class made
@@ -1516,6 +1536,58 @@ static ast_t* find_matching_spec(ast_t* first_spec, size_t limit,
   return matched;
 }
 
+// Append each member of the constraint `written` that `both`, a
+// TK_ISECTTYPE, doesn't have yet. A constraint that isn't an intersection is
+// its own only member.
+static void add_written_members(ast_t* both, ast_t* written)
+{
+  if((ast_id(written) == TK_ISECTTYPE) &&
+    !ast_checkflag(written, AST_FLAG_WRITTEN_AS_UNION))
+  {
+    for(ast_t* m = ast_child(written); m != NULL; m = ast_sibling(m))
+      add_written_members(both, m);
+
+    return;
+  }
+
+  for(ast_t* m = ast_child(both); m != NULL; m = ast_sibling(m))
+  {
+    if(compare_signature_nodes(m, written, COMPARE_AS_WRITTEN))
+      return;
+  }
+
+  ast_append(both, ast_dup(written));
+}
+
+// Two traits can provide one method with constraints that are equal only once
+// the traits' type arguments are substituted. A type parameter of the merged
+// method is constructable if the type parameter in either trait is, because the
+// merged method can take its body from either.
+static void merge_written_constraints(ast_t* existing_params, ast_t* params)
+{
+  ast_t* ex = ast_child(existing_params);
+  ast_t* p = ast_child(params);
+
+  for(; (ex != NULL) && (p != NULL); ex = ast_sibling(ex), p = ast_sibling(p))
+  {
+    ast_t* both = ast_from(ex, TK_ISECTTYPE);
+    add_written_members(both, typeparam_written_constraint(ex));
+    size_t count = ast_childcount(both);
+
+    // The incoming method can be freed, so the record names the existing
+    // method's type parameters.
+    ast_t* written = ast_dup(typeparam_written_constraint(p));
+    guard_rebind_method_typeparams(written, params, existing_params);
+    add_written_members(both, written);
+    ast_free_unattached(written);
+
+    if(ast_childcount(both) > count)
+      typeparam_record_written(ex, both);
+
+    ast_free_unattached(both);
+  }
+}
+
 // Whether `other` has every argument of `annotation`.
 static bool has_annotation_args(ast_t* annotation, ast_t* other)
 {
@@ -1645,6 +1717,8 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
     info->failed = true;
     return false;
   }
+
+  merge_written_constraints(ast_childidx(existing_method, 2), t_params);
 
   // Resolve bodies, if any.
   ast_t* existing_body = ast_childidx(existing_method, 7);

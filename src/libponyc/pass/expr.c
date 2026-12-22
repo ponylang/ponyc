@@ -902,7 +902,10 @@ static void fold_union(pass_opt_t* opt, ast_t** astp)
   child = ast_child(ast);
 
   if(ast_sibling(child) == NULL)
+  {
+    ast_setflag(child, AST_FLAG_WRITTEN_AS_UNION);
     ast_replace(astp, child);
+  }
 }
 
 void fold_unions(ast_t** astp, pass_opt_t* opt)

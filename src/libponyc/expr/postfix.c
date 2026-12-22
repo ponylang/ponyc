@@ -12,6 +12,7 @@
 #include "../type/assemble.h"
 #include "../type/lookup.h"
 #include "../type/typealias.h"
+#include "../type/subtype.h"
 #include "ponyassert.h"
 #include <string.h>
 #include <stdlib.h>
@@ -85,6 +86,17 @@ static bool constructor_type(pass_opt_t* opt, ast_t* ast, token_id cap,
 
     case TK_TYPEPARAMREF:
     {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      if(!is_constructable(def))
+      {
+        ast_error(opt->check.errors, ast,
+          "can't call a constructor on type parameter %s, because its "
+          "constraint isn't constructable", ast_name(ast_child(def)));
+        explain_not_constructable(def, opt);
+        return false;
+      }
+
       // Alter the return type of the method.
       type = ast_dup(type);
 
@@ -507,7 +519,7 @@ bool expr_qualify(pass_opt_t* opt, ast_t** astp)
       if(!add_default_typeargs(opt, typeparams, right))
         return false;
 
-      if(!check_constraints(left, typeparams, right, true, opt))
+      if(!check_method_typeargs(opt, left, right))
         return false;
 
       type = reify(type, typeparams, right, opt, true);

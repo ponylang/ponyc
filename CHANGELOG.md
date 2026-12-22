@@ -7,6 +7,10 @@ All notable changes to the Pony compiler and standard library will be documented
 ### Fixed
 
 - Fix `_final` methods that could send a message through a type parameter ([PR #8226](https://github.com/ponylang/ponyc/pull/8226))
+- Fix compiler crashes when a type parameter that needs a concrete type gets another type ([PR #8215](https://github.com/ponylang/ponyc/pull/8215))
+- Fix rejection of valid type arguments for generic methods of a generic type ([PR #8215](https://github.com/ponylang/ponyc/pull/8215))
+- Fix compiler crash when calling a generic method on an intersection type ([PR #8215](https://github.com/ponylang/ponyc/pull/8215))
+- Fix compiler crash when a union type argument is one type written two ways ([PR #8215](https://github.com/ponylang/ponyc/pull/8215))
 - Fix rejected `iftype` expressions whose branches each fit the declared type ([PR #8190](https://github.com/ponylang/ponyc/pull/8190))
 - Fix false errors for a consumed variable that is assigned again before it is used ([PR #8181](https://github.com/ponylang/ponyc/pull/8181))
 - Fix aliasing a viewpoint-adapted value keeping its `iso` or `trn` ([PR #8155](https://github.com/ponylang/ponyc/pull/8155))
@@ -443,6 +447,8 @@ All notable changes to the Pony compiler and standard library will be documented
 ### Changed
 
 - Restrict intersection types to traits and interfaces with the same capability ([PR #8226](https://github.com/ponylang/ponyc/pull/8226))
+- Require a constructable constraint to call a constructor on a type parameter ([PR #8215](https://github.com/ponylang/ponyc/pull/8215))
+- Require methods to agree on whether a type parameter needs a concrete type argument ([PR #8215](https://github.com/ponylang/ponyc/pull/8215))
 - Restrict the arguments that a `Pointer[None]` parameter of a bare function or bare lambda accepts ([PR #8190](https://github.com/ponylang/ponyc/pull/8190))
 - Change how `ponyc` reports consumed variables ([PR #8181](https://github.com/ponylang/ponyc/pull/8181))
 - Untyped locals bound to a read through a consumed `iso` or `trn` get the read's capability in generic code ([PR #8155](https://github.com/ponylang/ponyc/pull/8155))

@@ -2997,7 +2997,7 @@ static const char* inc_src =
   "interface Show\n"
   "  fun show(): None\n"
 
-  "class val Inc[B: U8 val]\n"
+  "class val Inc[B: (U8 | None)]\n"
   "  new val create(b: B) => None\n";
 
 static const char* inc_main_src =
@@ -3041,7 +3041,7 @@ TEST_F(IftypeTest, UsedResultWithAConstraintBreakingTypeArgumentIsRejected)
     "interface Show\n"
     "  fun show(): None\n"
 
-    "class val Inc[B: U8 val] is Show\n"
+    "class val Inc[B: (U8 | None)] is Show\n"
     "  new val create(b: B) => None\n"
     "  fun show(): None => None\n"
 
@@ -3065,7 +3065,7 @@ TEST_F(IftypeTest, ConditionTypeBreakingAConstraintFallsBackToTheParam)
   // outside the branch, so A's value is written as A: `w` is an (A | None)
   // and can take a plain A.
   const char* src =
-    "trait val Foo[Y: U8 val]\n"
+    "trait val Foo[Y: (U8 | None)]\n"
 
     "class val C is Foo[U8]\n"
     "  new val create() => None\n"
@@ -3209,9 +3209,9 @@ TEST_F(IftypeTest, ProvidedTypesThatBreakAConstraintAreLeftOut)
   // and Sized[B] breaks Sized's constraint and provides nothing, so it is
   // left out.
   std::string src = std::string(show_src) +
-    "trait val Sized[X: U8 val]\n"
+    "trait val Sized[X: (U8 | None)]\n"
 
-    "class val Inc[B: U8 val] is (Show & Sized[B])\n"
+    "class val Inc[B: (U8 | None)] is (Show & Sized[B])\n"
     "  new val create(b: B) => None\n"
     "  fun show(): None => None\n"
 
@@ -3229,9 +3229,9 @@ TEST_F(IftypeTest, ProvidedTypeThatBreaksAConstraintIsWrittenAsWhatItProvides)
   // Inc provides Shown[B], which breaks Shown's constraint outside the branch
   // and provides Show in turn.
   std::string src = std::string(show_src) +
-    "trait val Shown[X: U8 val] is Show\n"
+    "trait val Shown[X: (U8 | None)] is Show\n"
 
-    "class val Inc[B: U8 val] is Shown[B]\n"
+    "class val Inc[B: (U8 | None)] is Shown[B]\n"
     "  new val create(b: B) => None\n"
     "  fun show(): None => None\n"
 
@@ -3587,7 +3587,7 @@ TEST_F(IftypeTest, TraitLiteralTextBreakingAConstraintOutsideIsRejected)
   // field type Inc[B] is still written for the literal's class, where it
   // breaks Inc's constraint.
   const char* src =
-    "class val Inc[B: U8 val]\n"
+    "class val Inc[B: (U8 | None)]\n"
     "  new val create(b: B) => None\n"
 
     "trait T[B: (U8 | U16)]\n"

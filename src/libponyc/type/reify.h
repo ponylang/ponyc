@@ -113,11 +113,21 @@ bool typearg_meets_constraint(ast_t* typeparam, ast_t* typearg,
   ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt);
 
 /**
- * Whether `typearg` is concrete, or `typeparam`'s constraint doesn't need it to
- * be. A constraint with a constructor can only be fulfilled by a concrete type
- * argument.
+ * Whether `typearg` is concrete, or `typeparam` doesn't need it to be. A
+ * type parameter needs a concrete type argument if it is constructable
+ * (is_constructable), whatever its constraint has been reified to. If it isn't
+ * constructable but its constraint admits only concrete types
+ * (admits_only_concrete), the type argument has to admit only those too.
  */
-bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg);
+bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg,
+  pass_opt_t* opt);
+
+/**
+ * Report at `orig` that `typearg` fails typearg_concrete_if_required for
+ * `typeparam`.
+ */
+void report_typearg_not_concrete(ast_t* orig, ast_t* typeparam,
+  ast_t* typearg, pass_opt_t* opt);
 
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   bool report_errors, pass_opt_t* opt);

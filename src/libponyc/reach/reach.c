@@ -646,9 +646,116 @@ static const char* make_full_name(reach_type_t* t, reach_method_t* m, pass_opt_t
   return name;
 }
 
+static bool is_abstract(reach_type_t* t)
+{
+  switch(t->underlying)
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_INTERFACE:
+    case TK_TRAIT:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// A copy of one member if `type` is a union of equal concrete types, such as
+// (W[(A | B)] | W[(B | A)]), or NULL. The caller frees it.
+static ast_t* equal_union_member(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* unfolded = (ast_id(type) == TK_TYPEALIASREF) ?
+    typealias_unfold(type) : NULL;
+  ast_t* u = (unfolded != NULL) ? unfolded : type;
+  ast_t* member = NULL;
+
+  if(ast_id(u) == TK_UNIONTYPE)
+  {
+    ast_t* first = ast_child(u);
+    bool equal = is_concrete(first);
+
+    for(ast_t* m = ast_sibling(first); equal && (m != NULL);
+      m = ast_sibling(m))
+      equal = is_eqtype(first, m, NULL, opt);
+
+    if(equal)
+      member = ast_dup(first);
+  }
+
+  ast_free_unattached(unfolded);
+  return member;
+}
+
+// Whether the method `fun` needs a concrete type argument where `typeargs` has
+// another type. A generic call on an intersection can have such a member:
+// another member's method takes the type arguments, and this one has no part in
+// the call. Its body isn't valid for them, because it can call a constructor on
+// the type argument. A union of equal types is only one type, so it is valid.
+static bool needs_concrete_typearg(ast_t* fun, ast_t* typeargs,
+  pass_opt_t* opt)
+{
+  if(typeargs == NULL)
+    return false;
+
+  ast_t* typeparam = ast_child(ast_childidx(fun, 2));
+  ast_t* typearg = ast_child(typeargs);
+
+  while((typeparam != NULL) && (typearg != NULL))
+  {
+    if(is_constructable(typeparam) && !is_concrete(typearg))
+    {
+      ast_t* member = equal_union_member(typearg, opt);
+
+      if(member == NULL)
+        return true;
+
+      ast_free_unattached(member);
+    }
+
+    typeparam = ast_sibling(typeparam);
+    typearg = ast_sibling(typearg);
+  }
+
+  return false;
+}
+
+static bool has_abstract_typearg(ast_t* typeargs)
+{
+  for(ast_t* typearg = (typeargs != NULL) ? ast_child(typeargs) : NULL;
+    typearg != NULL; typearg = ast_sibling(typearg))
+  {
+    if(!is_concrete(typearg))
+      return true;
+  }
+
+  return false;
+}
+
 static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m, pass_opt_t* opt)
 {
+  // An abstract type gets the method in any case, because its subtypes can
+  // include the receiver of the call. A concrete type whose own method can't
+  // take the type arguments isn't the receiver.
+  if(!is_abstract(t) && has_abstract_typearg(m->typeargs))
+  {
+    deferred_reification_t* own = lookup_try(opt, NULL, t->ast, n->name,
+      false);
+
+    if(own != NULL)
+    {
+      // The member can have a method where this type has a field.
+      token_id id = ast_id(own->ast);
+      bool skip = ((id == TK_FUN) || (id == TK_BE) || (id == TK_NEW)) &&
+        needs_concrete_typearg(own->ast, m->typeargs, opt);
+      deferred_reify_free(own);
+
+      if(skip)
+        return;
+    }
+  }
+
   // Add the method to the type if it isn't already there.
   reach_method_name_t* n2 = add_method_name(t, n->name, false, opt);
 
@@ -1031,8 +1138,12 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     if(r->limit_exceeded)
       return m;
 
-    // Put on a stack of reachable methods to trace.
-    r->method_stack = reach_method_stack_push(r->method_stack, m);
+    // Put on a stack of reachable methods to trace. The body of an abstract
+    // type's method is never generated, so leave out one that isn't valid for
+    // the type arguments.
+    if(!is_abstract(t) ||
+      !needs_concrete_typearg(m->fun->ast, m->typeargs, opt))
+      r->method_stack = reach_method_stack_push(r->method_stack, m);
 
     // Add the method to any subtypes.
     add_rmethod_to_subtypes(r, t, n, m, opt);
@@ -2722,6 +2833,23 @@ reach_method_ref_t reach_method_ref(deferred_reification_t* reify,
     ref.typeargs = deferred_reify(reify, ast_childidx(method_ref, 1), opt);
 
   ast_t* type = deferred_reify(reify, ast_type(receiver), opt);
+
+  // In a constructor call on a type parameter, the receiver is the type
+  // argument. Code generation can't make an object of a union, so make one of
+  // the equal types. The type arguments above keep the union: the caller names
+  // the method's types with it.
+  if((ast_id(unqualified) == TK_NEWREF) ||
+    (ast_id(unqualified) == TK_NEWBEREF))
+  {
+    ast_t* member = equal_union_member(type, opt);
+
+    if(member != NULL)
+    {
+      ast_free_unattached(type);
+      type = member;
+    }
+  }
+
   ref.receiver_type = method_ref_effective_receiver_type(method_ref, type,
     opt);
 

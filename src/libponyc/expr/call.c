@@ -85,6 +85,37 @@ static size_t written_typeargs(ast_t* typeargs)
   return count;
 }
 
+bool check_method_typeargs(pass_opt_t* opt, ast_t* method, ast_t* typeargs)
+{
+  ast_t* type = ast_type(method);
+  pony_assert(ast_id(type) == TK_FUNTYPE);
+
+  if(!check_constraints(method, ast_childidx(type, 1), typeargs, true, opt))
+    return false;
+
+  switch(ast_id(method))
+  {
+    case TK_FUNREF:
+    case TK_BEREF:
+    case TK_FUNAPP:
+    case TK_BEAPP:
+    case TK_FUNCHAIN:
+    case TK_BECHAIN:
+    {
+      AST_GET_CHILDREN(method, receiver, id);
+      ast_t* r_type = ast_type(receiver);
+
+      return (r_type == NULL) || is_typecheck_error(r_type) ||
+        lookup_check_concrete(opt, method, r_type, ast_name(id), typeargs,
+          true);
+    }
+
+    default: {}
+  }
+
+  return true;
+}
+
 bool method_check_type_params(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* lhs = *astp;
@@ -107,7 +138,7 @@ bool method_check_type_params(pass_opt_t* opt, ast_t** astp)
     return false;
   }
 
-  if(!check_constraints(lhs, typeparams, typeargs, true, opt))
+  if(!check_method_typeargs(opt, lhs, typeargs))
   {
     ast_free_unattached(typeargs);
     return false;
@@ -141,7 +172,7 @@ bool apply_typeargs(pass_opt_t* opt, ast_t** astp, ast_t* typeargs,
   if(inferred_from != NULL)
     ast_setdata(typeargs, inferred_from);
 
-  if(!check_constraints(lhs, typeparams, typeargs, true, opt))
+  if(!check_method_typeargs(opt, lhs, typeargs))
   {
     if(inferred_from != NULL)
     {

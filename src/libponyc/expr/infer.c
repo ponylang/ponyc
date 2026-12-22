@@ -1599,7 +1599,7 @@ static bool reject_invalid_default(infer_call_t* call, ast_t* typeargs,
   {
     infer_record_t* rec = &call->records[i];
     rec->default_violates = rec->default_kept &&
-      (!typearg_concrete_if_required(rec->typeparam, typearg) ||
+      (!typearg_concrete_if_required(rec->typeparam, typearg, opt) ||
       !typearg_meets_constraint(rec->typeparam, typearg, call->typeparams,
         typeargs, NULL, opt));
   }

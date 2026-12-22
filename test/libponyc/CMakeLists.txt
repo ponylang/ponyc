@@ -21,6 +21,7 @@ add_executable(libponyc.tests
     codegen_debug_info.cc
     codegen_match_narrow.cc
     codegen_optimisation.cc
+    constructable.cc
     copy_stack_roots.cc
     create_file.cc
     cshim.cc

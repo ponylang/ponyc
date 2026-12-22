@@ -1,12 +1,22 @@
-// f's default argument has an iftype branch that calls A.max_value(), which
-// only a U8 A has. Main calls f through a Foo[String], so the default is copied
-// into the call with A as String and that branch can't run. The program must
-// compile and print "other".
-trait Foo[A: Any val]
-  fun f(s: String = iftype A <: U8 then A.max_value().string() else "other" end): String => s
-class Bar is Foo[String]
+// f's default argument has an iftype branch that calls A.special(), which only
+// a P has. Main calls f through a Foo[Q], so the default is copied into the
+// call with A as Q and that branch can't run. The program must compile and
+// print "other".
+interface val Make
+  new val create()
+
+primitive P
+  new create() => None
+  new special() => None
+  fun text(): String => "255"
+
+primitive Q
+
+trait Foo[A: Make]
+  fun f(s: String = iftype A <: P then A.special().text() else "other" end): String => s
+class Bar is Foo[Q]
   new create() => None
 actor Main
   new create(env: Env) =>
-    let t: Foo[String] = Bar
+    let t: Foo[Q] = Bar
     env.out.print(t.f())

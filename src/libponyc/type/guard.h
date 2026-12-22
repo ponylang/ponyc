@@ -50,7 +50,8 @@ typedef enum
 /**
  * Check whether `spec` satisfies methodgroup compatibility against
  * `default_method` (partialness, `noalloc`, receiver capability, method kind,
- * type parameter constraints, parameter types, and covariant return type).
+ * type parameter constraints, whether each type parameter is constructable,
+ * parameter types, and covariant return type).
  * When `report_errors` is true, emits diagnostics and returns on the first
  * mismatch or indeterminate check.
  */
@@ -161,7 +162,7 @@ guard_rel_t guard_matches_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
  *
  * GUARD_TYPEARGS_SHARED can be wrong for two kinds of type argument that the
  * compiler accepts: one that isn't concrete for a constructable constraint
- * (ponylang/ponyc#7988, #8105), and C iso^ for C iso
+ * (ponylang/ponyc#8126), and C iso^ for C iso
  * (ponylang/ponyc#1931). So when a value can convert because of the result, use
  * GUARD_TYPEARGS_SEPARATE.
  */
