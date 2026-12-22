@@ -1140,7 +1140,7 @@ static void trace_kind_append(printbuf_t* buf, ast_t* type)
 static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
 {
   // Generate the mangled name.
-  // cap_name[__Arg1_Arg2]_<args><result>[_p]
+  // cap_name[__Arg1_Arg2]_<args><result>[_p|_v]
   //
   // Each arg is its type mangle. In a behavior or constructor, its trace kinds
   // come first.
@@ -1179,7 +1179,14 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
   // still gets a wrapper, but via the forwarding mechanism (genfun_forward),
   // which lands the wrapper in the partial-only slot.
   //
-  // The marker is collision-free by construction, decided by the FINAL
+  // A bare method that returns a value gets a trailing "_v" for the same
+  // reason. A bare method whose result is None returns void, but None has the
+  // same result mangle as a type such as (U64 | None). The marker is on the
+  // methods that return a value because the runtime (libponyrt/sched/start.c)
+  // calls Main_runtime_override_defaults_oo, whose result is None, by that
+  // symbol name.
+  //
+  // The markers are collision-free by construction, decided by the FINAL
   // character of the mangle. For a non-internal method the result type's
   // mangle is appended last, and every type mangle ends in a character from
   // the fixed set {o, c, s, i, w, q, l, z, C, S, I, W, Q, L, Z, f, d, b} (the
@@ -1188,18 +1195,20 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
   // so a non-partial method's mangle never ends in 'p', while a partial
   // method's always ends in 'p' (the marker). The two are disjoint, so no
   // partial method can ever share a mangled name — hence a vtable slot — with
-  // a non-partial one.
+  // a non-partial one. 'v' isn't in the set either, so the same holds for the
+  // bare methods that return a value. A bare method is never partial, so no
+  // method has both markers.
   //
   // 'p' does appear EARLIER in some mangles: trace_kind_append emits 'p' for a
   // primitive parameter. That is harmless, because trace-kind characters are
   // only ever emitted just before a parameter's own type mangle, never as the
   // final character. Only the terminal character matters here. Internal
-  // methods omit the result mangle, but they are never partial (no fun, so
-  // is_partial stays false), so they never carry the marker either.
+  // methods omit the result mangle, but they are never partial and never bare,
+  // so they carry neither marker.
   //
-  // Do NOT change the marker to a letter that IS a type mangle character (e.g.
-  // 'q'), and do NOT add a t->mangle value ending in 'p', or this guarantee is
-  // lost. There is a reciprocal note at the t->mangle assignments.
+  // Do NOT change a marker to a letter that IS a type mangle character (e.g.
+  // 'q'), and do NOT add a t->mangle value ending in 'p' or 'v', or this
+  // guarantee is lost. There is a reciprocal note at the t->mangle assignments.
   bool include_trace_kind = false;
   bool is_partial = false;
 
@@ -1227,6 +1236,8 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
 
   if(is_partial)
     printbuf(buf, "_p");
+  else if((m->cap == TK_AT) && !reach_method_is_bare_void(m))
+    printbuf(buf, "_v");
 
   const char* name = stringtab(opt->strtab, buf->m);
   printbuf_free(buf);
@@ -1236,7 +1247,7 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
 static const char* make_full_name(reach_type_t* t, reach_method_t* m, pass_opt_t* opt)
 {
   // Generate the full mangled name.
-  // [pkg$]Type[_Arg1_Arg2]_cap_name[__Arg1_Arg2]_<args><result>[_p]
+  // [pkg$]Type[_Arg1_Arg2]_cap_name[__Arg1_Arg2]_<args><result>[_p|_v]
   //
   // C code calls the methods of a \c_api\ type by the name Type_method. With an
   // underscore after the type, the symbol of a val method add could be
@@ -2725,13 +2736,15 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
   // A mangle set here must be one character. It can't be '_', 'T', a digit or a
   // character from trace_kind_append. make_mangled_name says why.
   //
-  // INVARIANT: no t->mangle value may be, or end in, 'p'. make_mangled_name
-  // appends a trailing "_p" to partial methods so they get their own vtable
-  // slot, and relies on no non-partial mangle ever ending in 'p' to keep that
-  // marker collision-free. Assigning a mangle of "p" here (or any value whose
-  // final character is 'p') would let a non-partial method collide with a
-  // partial one in the same slot, reviving the calling-convention crash that
-  // segregation prevents. See the collision-free note in make_mangled_name.
+  // INVARIANT: no t->mangle value may be, or end in, 'p' or 'v'.
+  // make_mangled_name appends a trailing "_p" to partial methods, and "_v" to
+  // bare methods that return a value, so they get their own vtable slots. It
+  // relies on no other mangle ever ending in 'p' or 'v' to keep those markers
+  // collision-free. A mangle that ends in 'p' would let a non-partial method
+  // share a slot with a partial one, and the caller would use the wrong return
+  // type. A mangle that ends in 'v' would let a bare method that returns void
+  // share a slot with one that returns a value, and the caller would read a
+  // result that nobody set. See the collision-free note in make_mangled_name.
   const char* name = ast_name(id);
 
   if(name[0] == 'I')
@@ -3689,6 +3702,11 @@ bool reach_params_same_representation(reach_method_t* a, reach_method_t* b)
   }
 
   return true;
+}
+
+bool reach_method_is_bare_void(reach_method_t* m)
+{
+  return (m->cap == TK_AT) && is_none(m->result->ast);
 }
 
 // Whether a type that the concrete type lists after `is`, directly or through

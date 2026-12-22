@@ -1,0 +1,30 @@
+one: 142
+middle: 21042
+mixed: 1303
+mixed: none
+boxed result: 7
+several: none
+several: 3
+single: none
+returns union: none
+returns union: 9
+returns none: none
+returns both: none
+one member: 3 4
+generic none: none none
+generic union: none none
+own type parameter: none none
+own type parameter: 8 none
+union: 5
+union: none
+pair result: 2
+pair result: 3
+sum from C: 504
+several from C: none
+several from C: 3
+note: 601
+note from C: 702
+float: 3.5
+same signature: 11 12
+same signature: 13 14
+same signature: 15 16

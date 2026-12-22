@@ -118,17 +118,12 @@ static void make_signature(compile_t* c, reach_type_t* t,
   if(message_type)
     mparams = &tparams[count];
 
-  bool bare_void = false;
   compile_type_t* c_t = (compile_type_t*)t->c_type;
   compile_method_t* c_m = (compile_method_t*)m->c_method;
 
-  if(m->cap == TK_AT)
-  {
-    bare_void = is_none(m->result->ast);
-  } else {
-    // Get a type for the receiver.
+  // Get a type for the receiver.
+  if(m->cap != TK_AT)
     tparams[0] = c_t->use_type;
-  }
 
   // Get a type for each parameter.
   for(size_t i = 0; i < m->param_count; i++)
@@ -150,8 +145,8 @@ static void make_signature(compile_t* c, reach_type_t* t,
   // Bare methods returning None return void to maintain compatibility with C.
   // Class constructors return void to avoid clobbering nocapture information.
   // Partial functions wrap the return type with an error flag.
-  bool is_void_return = bare_void || (n->name == c->str__final) ||
-    is_class_constructor(t, m);
+  bool is_void_return = reach_method_is_bare_void(m) ||
+    (n->name == c->str__final) || is_class_constructor(t, m);
 
   if(is_void_return)
   {
@@ -637,11 +632,8 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
 
   if(value != GEN_NOVALUE)
   {
-    ast_t* r_result = deferred_reify(m->fun, result, c->opt);
-
-    if(finaliser || ((ast_id(cap) == TK_AT) && is_none(r_result)))
+    if(finaliser || reach_method_is_bare_void(m))
     {
-      ast_free_unattached(r_result);
       codegen_scope_lifetime_end(c);
       codegen_debugloc(c, ast_childlast(body));
 
@@ -658,7 +650,6 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
         LLVMValueRef ret = gen_assign_cast(c, unwrapped, value, body_type);
 
         ast_free_unattached(body_type);
-        ast_free_unattached(r_result);
 
         if(ret == NULL)
           return false;
@@ -675,7 +666,6 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
         if(ret == NULL)
         {
           ast_free_unattached(body_type);
-          ast_free_unattached(r_result);
           return false;
         }
 
@@ -689,11 +679,14 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
             suppress_rvr = true;
 
           if(!suppress_rvr)
+          {
+            ast_t* r_result = deferred_reify(m->fun, result, c->opt);
             ret = mutate_rvr(c, body, ret, r_result, body_type);
+            ast_free_unattached(r_result);
+          }
         }
 
         ast_free_unattached(body_type);
-        ast_free_unattached(r_result);
 
         gengc_exit_poll(c, ret, body, NULL);
         codegen_scope_lifetime_end(c);
@@ -1100,7 +1093,7 @@ static bool can_forward(reach_type_t* t, reach_method_t* m,
   if(reach_method_is_partial(m2) && !reach_method_is_partial(m))
     return false;
 
-  // One of the two returns a value, and the other doesn't.
+  // A class constructor returns no value, and its caller uses the receiver.
   if(is_class_constructor(t, m) != is_class_constructor(t, m2))
     return false;
 
@@ -1144,23 +1137,29 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
 
   compile_method_t* c_m2 = (compile_method_t*)m2->c_method;
 
-  int count = LLVMCountParams(c_m->func);
+  // A bare method has no receiver.
+  size_t offset = (m->cap == TK_AT) ? 0 : 1;
+  size_t count = m->param_count + offset;
+  pony_assert(count == LLVMCountParams(c_m->func));
   size_t buf_size = count * sizeof(LLVMValueRef);
 
   LLVMValueRef* args = (LLVMValueRef*)ponyint_pool_alloc_size(buf_size);
-  args[0] = LLVMGetParam(c_m->func, 0);
 
-  for(int i = 1; i < count; i++)
+  if(offset != 0)
+    args[0] = LLVMGetParam(c_m->func, 0);
+
+  for(size_t i = 0; i < m->param_count; i++)
   {
-    reach_type_t* param = m2->params[i - 1].type;
-    args[i] = forward_value(c, ((compile_type_t*)param->c_type)->use_type,
-      param, LLVMGetParam(c_m->func, i), m->params[i - 1].type);
+    reach_type_t* param = m2->params[i].type;
+    args[i + offset] = forward_value(c,
+      ((compile_type_t*)param->c_type)->use_type, param,
+      LLVMGetParam(c_m->func, (unsigned)(i + offset)), m->params[i].type);
   }
 
   codegen_debugloc(c, m2->fun->ast);
   LLVMValueRef fwd_fn = codegen_resolve_function(c, c_m2->func);
   LLVMValueRef ret = codegen_call(c, LLVMGlobalGetValueType(fwd_fn),
-    fwd_fn, args, count, m->cap != TK_AT);
+    fwd_fn, args, (int)count, m->cap != TK_AT);
   codegen_debugloc(c, NULL);
 
   if(c_m->is_partial)
@@ -1204,8 +1203,16 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
       }
     }
   }
+  else if(LLVMGetReturnType(c_m->func_type) == c->void_type)
+  {
+    genfun_build_ret_void(c);
+  }
   else
   {
+    // The call gave no value, so the wrapper returns the None instance.
+    if(reach_method_is_bare_void(m2))
+      ret = codegen_resolve_global(c, c->none_instance);
+
     ret = forward_value(c, ((compile_type_t*)m->result->c_type)->use_type,
       m->result, ret, m2->result);
     genfun_build_ret(c, ret);
@@ -1453,7 +1460,7 @@ static bool bare_lambda_forms_match(compile_t* c, reach_type_t* t)
     // as any pointer.
     if((m2 == NULL) || (reach_params_same_representation(m, m2) &&
       (strcmp(m->result->mangle, m2->result->mangle) == 0) &&
-      (is_none(m->result->ast) == is_none(m2->result->ast))))
+      (reach_method_is_bare_void(m) == reach_method_is_bare_void(m2))))
       continue;
 
     ast_error(c->opt->check.errors, m->fun->ast,

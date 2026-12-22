@@ -841,16 +841,17 @@ static bool ends_with(const char* s, const char* suffix)
 
 // The painter gives methods with one mangled name one vtable slot, so no two
 // methods of a type may share a mangled name. These methods would share one if
-// the parts of a mangled name weren't kept apart.
+// the parts of a mangled name weren't kept apart. The bare ones return None,
+// because a bare method that returns a value has a marker of its own.
 TEST_F(ReachTest, MethodsOfOneTypeHaveDifferentMangledNames)
 {
   const char* src =
     "class Q\n"
     "  new create() => None\n"
     "  new iso i() => None\n"
-    "  fun @iso_i(): Q => Q\n"
+    "  fun @iso_i() => None\n"
     "  new trn t() => None\n"
-    "  fun @trn_t(): Q => Q\n"
+    "  fun @trn_t() => None\n"
     "  fun ref r() => None\n"
     "  fun @ref_r() => None\n"
     "  fun box b() => None\n"
@@ -861,9 +862,9 @@ TEST_F(ReachTest, MethodsOfOneTypeHaveDifferentMangledNames)
     "primitive P\n"
     "  fun generic[A](x: U8): U8 => x\n"
     "  fun generic_U8_val(x: U8): U8 => x\n"
-    "  fun val f(x: U8): U8 => x\n"
-    "  fun @val_f(x: U8): U8 => x\n"
-    "  fun @at_val_f(x: U8): U8 => x\n"
+    "  fun val f(x: U8) => None\n"
+    "  fun @val_f(x: U8) => None\n"
+    "  fun @at_val_f(x: U8) => None\n"
     "  fun send(p: (P, U8)) => None\n"
     "  fun send_2(a: P, b: U8) => None\n"
     "  fun send_2T(a: P, b: U8) => None\n"
@@ -1263,16 +1264,44 @@ TEST_F(ReachTest, PartialAndNonPartialMangleDistinctly)
   ASSERT_FALSE(ends_with(non_partial, "_p"));
 }
 
-// The `_p` marker is collision-free only because no non-partial method's mangle
-// ends in 'p': a non-internal method's mangle ends in its result type's mangle,
-// and every type mangle ends in a character from a fixed set that excludes 'p'
-// (see the collision-free note in make_mangled_name). This pins that documented
-// mapping — each numeric type, Bool, and an object type maps to its expected
-// terminal character — so a change that remapped one of these onto 'p' fails
-// here. (It does NOT catch a brand-new type whose mangle ends in 'p'; that
-// broader guard, over every reached type including recursively-built tuple
-// mangles, is NoReachedTypeMangleEndsInMarker below.)
-TEST_F(ReachTest, NonPartialMangleNeverEndsInMarker)
+// A bare method whose result is None returns void, and None has the same result
+// mangle as (U64 | None). The void one has no marker, because the runtime calls
+// Main_runtime_override_defaults_oo by that symbol.
+TEST_F(ReachTest, BareVoidAndBareValueMangleDistinctly)
+{
+  const char* src =
+    "class C1\n"
+    "  fun @f(): (U64 | None) => None\n"
+
+    "class C2\n"
+    "  fun @f(): None => None\n"
+
+    "class C3\n"
+    "  fun f(): (U64 | None) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    C1.f()\n"
+    "    C2.f()\n"
+    "    C3.f()";
+
+  TEST_COMPILE(src, "reach");
+
+  reach_t* reach = compile->reach;
+
+  EXPECT_STREQ("f_o_v", any_mangled_name(reach, "C1", "f", &opt));
+  EXPECT_STREQ("f_o", any_mangled_name(reach, "C2", "f", &opt));
+
+  const char* ordinary = any_mangled_name(reach, "C3", "f", &opt);
+  ASSERT_NE(ordinary, (void*)NULL);
+  EXPECT_FALSE(ends_with(ordinary, "_v"));
+}
+
+// An unmarked mangle must not end in 'p' or 'v', or it could equal a marked
+// one. A non-internal method's mangle ends in its result type's mangle, so each
+// numeric type, Bool and an object type must have the character listed here.
+// See the collision-free note in make_mangled_name.
+TEST_F(ReachTest, UnmarkedMangleNeverEndsInMarker)
 {
   const char* src =
     "primitive R\n"
@@ -1330,22 +1359,18 @@ TEST_F(ReachTest, NonPartialMangleNeverEndsInMarker)
     EXPECT_EQ(terminal, cases[i].terminal)
       << "method " << cases[i].method << " mangled as " << mangled;
 
-    // ...which, in particular, is never the marker character.
+    // ...which, in particular, is never a marker character.
     EXPECT_NE(terminal, 'p')
+      << "method " << cases[i].method << " mangled as " << mangled;
+    EXPECT_NE(terminal, 'v')
       << "method " << cases[i].method << " mangled as " << mangled;
   }
 }
 
-// The collision-free guarantee rests on a reciprocal invariant documented at
-// the t->mangle assignments in reach.c ("no t->mangle value may be, or end in,
-// 'p'"): the partial marker `_p` is appended last, so it can only stay distinct
-// from a non-partial mangle if no type mangle — the final segment of a
-// non-partial method's mangle — ends in 'p'. NonPartialMangleNeverEndsInMarker
-// pins the documented per-type characters but, being enumerative, can't catch a
-// newly-added type whose mangle ends in 'p'. This guards the invariant at its
-// source: every reached type's mangle must not end in 'p'. The tuple result
-// below forces a reached tuple type, exercising the recursively-built tuple
-// mangle that the collision-free note calls out explicitly.
+// No reached type's mangle may end in 'p' or 'v', because an unmarked method's
+// mangle ends in its result type's mangle. See the t->mangle assignments in
+// reach.c. The tuple result forces a reached tuple type, whose mangle is built
+// from its elements' mangles.
 TEST_F(ReachTest, NoReachedTypeMangleEndsInMarker)
 {
   const char* src =
@@ -1373,8 +1398,12 @@ TEST_F(ReachTest, NoReachedTypeMangleEndsInMarker)
     size_t len = strlen(t->mangle);
 
     if(len > 0)
+    {
       EXPECT_NE(t->mangle[len - 1], 'p')
         << "type " << t->name << " mangled as " << t->mangle;
+      EXPECT_NE(t->mangle[len - 1], 'v')
+        << "type " << t->name << " mangled as " << t->mangle;
+    }
 
     if(t->underlying == TK_TUPLETYPE)
       saw_tuple = true;
