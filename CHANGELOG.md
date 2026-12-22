@@ -467,6 +467,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Show the method name of a lambda type in errors ([PR #8302](https://github.com/ponylang/ponyc/pull/8302))
 - Fix pony-lsp finding nothing in projects opened through a symlink ([PR #8317](https://github.com/ponylang/ponyc/pull/8317))
 - Fix wrong results of `is` and `isnt` for numbers and tuples ([PR #8318](https://github.com/ponylang/ponyc/pull/8318))
+- Fix pony-lsp compiling the directory of files that aren't Pony source ([PR #8330](https://github.com/ponylang/ponyc/pull/8330))
 
 ### Added
 
