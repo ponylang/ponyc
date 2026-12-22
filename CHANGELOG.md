@@ -522,6 +522,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Tracing a boxed tuple from C is no longer guaranteed to trace its elements ([PR #8087](https://github.com/ponylang/ponyc/pull/8087))
 - Require an unguarded declaration in a trait or interface with `iftype` specializations ([PR #8074](https://github.com/ponylang/ponyc/pull/8074))
 - Create new files with mode 0666 before the umask on every platform ([PR #8189](https://github.com/ponylang/ponyc/pull/8189))
+- Require a constructor when a program uses a type as a value ([PR #8224](https://github.com/ponylang/ponyc/pull/8224))
 
 ## [0.78.2] - 2026-11-12
 
