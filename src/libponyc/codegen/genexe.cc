@@ -3517,79 +3517,47 @@ static void gen_wrappers_for_exports(compile_t* c, ast_t* exported_pkg,
         continue;
 
       const char* bare_name = ast_name(ast_child(node));
-      ast_t* def;
-      token_id def_nid;
-      ast_t* typeargs;
-      ast_t* class_typeparams;
-
-      if(!resolve_export_alias(node, nid, &def, &def_nid, &typeargs,
-        &class_typeparams))
-        continue;
-
-      if(def_nid == TK_TRAIT || def_nid == TK_INTERFACE)
-        continue;
-
-      const char* def_name = ast_name(ast_child(def));
-      ast_t* nominal = type_builtin_args(c->opt, def, def_name,
-        typeargs);
+      ast_t* nominal = export_type(node, c->opt);
 
       if(nominal == NULL)
         continue;
 
+      ast_t* def = (ast_t*)ast_data(nominal);
       reach_type_t* t = reach_type(c->reach, nominal, c->opt);
 
       if(t == NULL)
       {
-        ast_free(nominal);
+        ast_free_unattached(nominal);
         continue;
       }
 
-      size_t i = HASHMAP_BEGIN;
-      reach_method_name_t* mn;
-
-      while((mn = reach_method_names_next(&t->methods, &i)) != NULL)
+      for(ast_t* member = ast_child(ast_childidx(def, 4)); member != NULL;
+        member = ast_sibling(member))
       {
-        if(mn->internal || mn->id == TK_NEW || mn->id == TK_BE)
+        deferred_reification_t* fun = export_method(nominal, member, c->opt);
+
+        if(fun == NULL)
           continue;
 
-        if(mn->name[0] == '_')
+        AST_GET_CHILDREN(fun->ast, cap, id);
+        const char* name = ast_name(id);
+        reach_method_t* m = reach_method(t, ast_id(cap), name, NULL, c->opt);
+        deferred_reify_free(fun);
+
+        if((m == NULL) || m->internal || m->intrinsic)
           continue;
 
-        size_t j = HASHMAP_BEGIN;
-        reach_method_t* m;
-        reach_method_t* best = NULL;
+        compile_method_t* c_m = (compile_method_t*)m->c_method;
 
-        while((m = reach_mangled_next(&mn->r_mangled, &j)) != NULL)
-        {
-          // A forwarding method has the signature of a supertype's method. The
-          // header has the signature of the type's own method.
-          if(m->internal || m->intrinsic || m->forwarding)
-            continue;
-
-          compile_method_t* c_m = (compile_method_t*)m->c_method;
-
-          if(c_m == NULL || c_m->func == NULL)
-            continue;
-
-          if(m->cap == mn->cap)
-            best = m;
-          else if(best == NULL)
-            best = m;
-        }
-
-        if(best == NULL)
-          continue;
-
-        if(!should_export_method(best->fun->ast, class_typeparams,
-          typeargs))
+        if((c_m == NULL) || (c_m->func == NULL))
           continue;
 
         printbuf_t* buf = printbuf_new();
 
         if(use_name[0] != '\0')
-          printbuf(buf, "%s_%s_%s", use_name, bare_name, mn->name);
+          printbuf(buf, "%s_%s_%s", use_name, bare_name, name);
         else
-          printbuf(buf, "%s_%s", bare_name, mn->name);
+          printbuf(buf, "%s_%s", bare_name, name);
 
         sanitize_c_name(buf->m);
         const char* export_name = stringtab(c->opt->strtab, buf->m);
@@ -3598,10 +3566,10 @@ static void gen_wrappers_for_exports(compile_t* c, ast_t* exported_pkg,
         if(LLVMGetNamedFunction(c->module, export_name) != NULL)
           continue;
 
-        gen_export_wrapper(c, t, best, export_name, def_nid == TK_PRIMITIVE);
+        gen_export_wrapper(c, t, m, export_name, ast_id(def) == TK_PRIMITIVE);
       }
 
-      ast_free(nominal);
+      ast_free_unattached(nominal);
     }
   }
 }
@@ -3669,51 +3637,27 @@ static void reach_exported_types(compile_t* c, ast_t* program)
         if(!ast_has_annotation(node, "c_api", c->opt->strtab))
           continue;
 
-        ast_t* def;
-        token_id def_nid;
-        ast_t* typeargs;
-        ast_t* class_typeparams;
-
-        if(!resolve_export_alias(node, nid, &def, &def_nid, &typeargs,
-          &class_typeparams))
-          continue;
-
-        if(def_nid == TK_TRAIT || def_nid == TK_INTERFACE)
-          continue;
-
-        const char* def_name = ast_name(ast_child(def));
-        ast_t* nominal = type_builtin_args(c->opt, def, def_name,
-          typeargs);
+        ast_t* nominal = export_type(node, c->opt);
 
         if(nominal == NULL)
           continue;
 
-        ast_t* members = ast_childidx(def, 4);
+        ast_t* def = (ast_t*)ast_data(nominal);
 
-        if(ast_id(members) == TK_NONE)
-        {
-          ast_free(nominal);
-          continue;
-        }
-
-        for(ast_t* member = ast_child(members); member != NULL;
+        for(ast_t* member = ast_child(ast_childidx(def, 4)); member != NULL;
           member = ast_sibling(member))
         {
-          ast_t* fun = member;
+          deferred_reification_t* fun = export_method(nominal, member, c->opt);
 
-          if(ast_id(fun) == TK_METHODGROUP)
-            fun = select_export_specialization(fun, class_typeparams, typeargs,
-              c->opt);
+          if(fun == NULL)
+            continue;
 
-          if(ast_id(fun) == TK_FUN &&
-            should_export_method(fun, class_typeparams, typeargs))
-          {
-            const char* method_name = ast_name(ast_childidx(fun, 1));
-            reach(c->reach, nominal, method_name, NULL, c->opt);
-          }
+          reach(c->reach, nominal, ast_name(ast_childidx(fun->ast, 1)), NULL,
+            c->opt);
+          deferred_reify_free(fun);
         }
 
-        ast_free(nominal);
+        ast_free_unattached(nominal);
       }
     }
   }

@@ -3,6 +3,7 @@
 
 #include <platform.h>
 #include "../pass/pass.h"
+#include "../type/reify.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -18,22 +19,20 @@ void sanitize_c_name(char* name);
 /** Extract the C-facing name from a use statement (alias or path basename). */
 const char* resolve_use_name(ast_t* use_node);
 
-/** Resolve a TK_TYPE alias to its underlying definition. For non-alias
- *  nodes, sets *def to node unchanged. Returns false when the alias
- *  cannot be resolved (caller should skip the node). */
-bool resolve_export_alias(ast_t* node, token_id nid, ast_t** def,
-  token_id* def_nid, ast_t** typeargs, ast_t** class_typeparams);
+/** Return the type that a \c_api\ class, primitive, struct, actor or type alias
+ *  names, looking through an alias of an alias. Return NULL if an alias isn't
+ *  for a single named type. An alias can name a type that can't be exported,
+ *  such as a trait. The caller frees the result with ast_free_unattached. */
+ast_t* export_type(ast_t* node, pass_opt_t* opt);
 
-/** Return true if the method should be exported: public, non-bare,
- *  non-generic, non-partial, no tuple types. */
-bool should_export_method(ast_t* method, ast_t* class_typeparams,
-  ast_t* typeargs);
-
-/** Select the method specialization to export from a TK_METHODGROUP for the
- *  given instantiation, falling back to the trailing IFTYPE_TRUE specialization
- *  when child 0 carries AST_FLAG_OVERRIDDEN_DEFAULT. */
-ast_t* select_export_specialization(ast_t* methodgroup,
-  ast_t* class_typeparams, ast_t* typeargs, pass_opt_t* opt);
+/** Return the method to export for a member of the definition of the exported
+ *  type `type`, for a receiver with the method's own capability. Return NULL if
+ *  the member isn't exported. An exported method is public, non-bare,
+ *  non-generic and non-partial, and each type in its signature has a C type.
+ *  `type` has to outlive the result. The caller frees the result with
+ *  deferred_reify_free. */
+deferred_reification_t* export_method(ast_t* type, ast_t* member,
+  pass_opt_t* opt);
 
 PONY_EXTERN_C_END
 

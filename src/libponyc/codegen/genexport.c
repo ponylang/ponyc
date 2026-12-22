@@ -4,8 +4,10 @@
 #include "../ast/printbuf.h"
 #include "../ast/stringtab.h"
 #include "../pkg/package.h"
+#include "../reach/reach.h"
+#include "../type/assemble.h"
 #include "../type/subtype.h"
-#include "../type/typeparam.h"
+#include "../type/typealias.h"
 #include "paths.h"
 #include "ponyassert.h"
 #include "../../common/create_file.h"
@@ -34,136 +36,43 @@ static const char* c_type_for_pony_name(const char* name)
   if(strcmp(name, "USize") == 0) return "size_t";
   if(strcmp(name, "F32") == 0) return "float";
   if(strcmp(name, "F64") == 0) return "double";
-  if(strcmp(name, "None") == 0) return "void";
   return NULL;
 }
 
-static ast_t* resolve_typearg(ast_t* type, ast_t* class_typeparams,
-  ast_t* typeargs)
+// `type`, from the signature of `fun`, with the type arguments of the exported
+// type in place. If that gives an alias, returns what the alias is for. The
+// caller frees the result with ast_free_unattached.
+static ast_t* export_signature_type(deferred_reification_t* fun, ast_t* type,
+  pass_opt_t* opt)
 {
-  if(type == NULL || class_typeparams == NULL || typeargs == NULL)
-    return type;
+  ast_t* r_type = deferred_reify(fun, type, opt);
 
-  if(ast_id(type) != TK_TYPEPARAMREF)
-    return type;
-
-  ast_t* ref_def = typeparam_root((ast_t*)ast_data(type));
-
-  if(ref_def == NULL)
-    return type;
-
-  size_t index = 0;
-
-  for(ast_t* tp = ast_child(class_typeparams); tp != NULL;
-    tp = ast_sibling(tp))
+  if(ast_id(r_type) == TK_TYPEALIASREF)
   {
-    if(typeparam_root(tp) == ref_def)
-    {
-      ast_t* arg = ast_childidx(typeargs, index);
-
-      if(arg != NULL)
-        return arg;
-
-      break;
-    }
-
-    index++;
+    ast_t* unfolded = typealias_unfold(r_type);
+    pony_assert(unfolded != NULL);
+    ast_free_unattached(r_type);
+    r_type = unfolded;
   }
 
-  return type;
+  return r_type;
 }
 
-static bool evaluate_export_guard(ast_t* guard, ast_t* class_typeparams,
-  ast_t* typeargs, pass_opt_t* opt)
+static void print_c_type(printbuf_t* buf, deferred_reification_t* fun,
+  ast_t* type, bool is_result, pass_opt_t* opt)
 {
-  switch(ast_id(guard))
-  {
-    case TK_IFTYPEGUARD:
-    {
-      ast_t* subtype = ast_child(guard);
-      ast_t* supertype = ast_sibling(subtype);
-      ast_t* r_sub = resolve_typearg(subtype, class_typeparams, typeargs);
-      ast_t* r_super = resolve_typearg(supertype, class_typeparams, typeargs);
-      return is_subtype_constraint(r_sub, r_super, NULL, opt);
-    }
+  ast_t* r_type = export_signature_type(fun, type, opt);
+  pony_assert((ast_id(r_type) != TK_ARROW) &&
+    (ast_id(r_type) != TK_TYPEPARAMREF));
+  const char* c_name = NULL;
 
-    case TK_IFTYPEGUARD_AND:
-    {
-      for(ast_t* child = ast_child(guard); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(!evaluate_export_guard(child, class_typeparams, typeargs, opt))
-          return false;
-      }
-      return true;
-    }
+  if(is_result && is_none(r_type))
+    c_name = "void";
+  else if(ast_id(r_type) == TK_NOMINAL)
+    c_name = c_type_for_pony_name(ast_name(ast_childidx(r_type, 1)));
 
-    case TK_IFTYPEGUARD_OR:
-    {
-      for(ast_t* child = ast_child(guard); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(evaluate_export_guard(child, class_typeparams, typeargs, opt))
-          return true;
-      }
-      return false;
-    }
-
-    default:
-      pony_assert(0);
-      return false;
-  }
-}
-
-ast_t* select_export_specialization(ast_t* methodgroup,
-  ast_t* class_typeparams, ast_t* typeargs, pass_opt_t* opt)
-{
-  ast_t* default_method = ast_child(methodgroup);
-  ast_t* fallback = ast_checkflag(default_method, AST_FLAG_OVERRIDDEN_DEFAULT) ?
-    ast_childlast(methodgroup) : default_method;
-
-  if(class_typeparams == NULL || typeargs == NULL)
-    return fallback;
-
-  for(ast_t* spec = ast_sibling(default_method); spec != NULL;
-    spec = ast_sibling(spec))
-  {
-    ast_t* guard = ast_childidx(spec, 5);
-
-    if(ast_id(guard) != TK_NONE &&
-      evaluate_export_guard(guard, class_typeparams, typeargs, opt))
-      return spec;
-  }
-
-  return fallback;
-}
-
-static void print_c_type(printbuf_t* buf, ast_t* type,
-  ast_t* class_typeparams, ast_t* typeargs)
-{
-  if(type == NULL || ast_id(type) == TK_NONE)
-  {
-    printbuf(buf, "void");
-    return;
-  }
-
-  type = resolve_typearg(type, class_typeparams, typeargs);
-
-  if(ast_id(type) == TK_NOMINAL)
-  {
-    ast_t* type_id = ast_childidx(type, 1);
-    const char* name = ast_name(type_id);
-    const char* c_name = c_type_for_pony_name(name);
-
-    if(c_name != NULL)
-      printbuf(buf, "%s", c_name);
-    else
-      printbuf(buf, "void*");
-  }
-  else
-  {
-    printbuf(buf, "void*");
-  }
+  printbuf(buf, "%s", (c_name != NULL) ? c_name : "void*");
+  ast_free_unattached(r_type);
 }
 
 bool module_has_exports(ast_t* module, pass_opt_t* opt)
@@ -188,113 +97,103 @@ bool module_has_exports(ast_t* module, pass_opt_t* opt)
   return false;
 }
 
-bool resolve_export_alias(ast_t* node, token_id nid, ast_t** def,
-  token_id* def_nid, ast_t** typeargs, ast_t** class_typeparams)
+ast_t* export_type(ast_t* node, pass_opt_t* opt)
 {
-  *def = node;
-  *def_nid = nid;
-  *typeargs = NULL;
-  *class_typeparams = NULL;
+  ast_t* def = node;
+  ast_t* typeargs = NULL;
+  ast_t* unfolded = NULL;
 
-  if(nid == TK_TYPE)
+  if(ast_id(node) == TK_TYPE)
   {
-    ast_t* provides = ast_childidx(node, 3);
+    ast_t* type = ast_child(ast_childidx(node, 3));
 
-    if(ast_id(provides) == TK_NONE)
-      return false;
+    if((type != NULL) && (ast_id(type) == TK_TYPEALIASREF))
+      type = unfolded = typealias_unfold(type);
 
-    ast_t* nominal = ast_child(provides);
-
-    if(nominal == NULL || ast_id(nominal) != TK_NOMINAL)
-      return false;
-
-    *def = (ast_t*)ast_data(nominal);
-
-    if(*def == NULL)
-      return false;
-
-    *def_nid = ast_id(*def);
-    *typeargs = ast_childidx(nominal, 2);
-
-    if(ast_id(*typeargs) == TK_NONE)
-      *typeargs = NULL;
-
-    *class_typeparams = ast_childidx(*def, 1);
-
-    if(ast_id(*class_typeparams) == TK_NONE)
-      *class_typeparams = NULL;
-  }
-
-  return true;
-}
-
-static bool export_has_tuple_types(ast_t* method, ast_t* class_typeparams,
-  ast_t* typeargs)
-{
-  ast_t* return_type = ast_childidx(method, 4);
-
-  if(return_type != NULL && ast_id(return_type) != TK_NONE)
-  {
-    ast_t* resolved = resolve_typearg(return_type, class_typeparams, typeargs);
-
-    if(ast_id(resolved) == TK_TUPLETYPE)
-      return true;
-  }
-
-  ast_t* params = ast_childidx(method, 3);
-
-  if(ast_id(params) != TK_NONE)
-  {
-    for(ast_t* param = ast_child(params); param != NULL;
-      param = ast_sibling(param))
+    if((type == NULL) || (ast_id(type) != TK_NOMINAL))
     {
-      ast_t* param_type = ast_childidx(param, 1);
-      ast_t* resolved = resolve_typearg(param_type, class_typeparams, typeargs);
+      if(unfolded != NULL)
+        ast_free_unattached(unfolded);
 
-      if(ast_id(resolved) == TK_TUPLETYPE)
-        return true;
+      return NULL;
     }
+
+    def = (ast_t*)ast_data(type);
+    typeargs = ast_childidx(type, 2);
   }
 
-  return false;
+  ast_t* nominal = type_builtin_args(opt, def, ast_name(ast_child(def)),
+    typeargs);
+
+  if(unfolded != NULL)
+    ast_free_unattached(unfolded);
+
+  return nominal;
 }
 
-bool should_export_method(ast_t* method, ast_t* class_typeparams,
-  ast_t* typeargs)
+// Whether `type`, from the signature of `fun`, has a C type. A tuple doesn't,
+// and neither does a viewpoint that gives no type, such as `tag->Foo`.
+static bool has_c_type(deferred_reification_t* fun, ast_t* type,
+  pass_opt_t* opt)
 {
-  ast_t* cap = ast_child(method);
-  ast_t* method_id = ast_childidx(method, 1);
-  ast_t* method_typeparams = ast_childidx(method, 2);
-  ast_t* question = ast_childidx(method, 6);
-  const char* method_name = ast_name(method_id);
+  ast_t* r_type = export_signature_type(fun, type, opt);
+  token_id id = ast_id(r_type);
+  ast_free_unattached(r_type);
+  return (id != TK_TUPLETYPE) && (id != TK_ARROW);
+}
 
-  if(ast_id(cap) == TK_AT)
+static bool should_export_method(deferred_reification_t* fun, pass_opt_t* opt)
+{
+  AST_GET_CHILDREN(fun->ast, cap, id, typeparams, params, result, guard,
+    can_error);
+
+  if((ast_id(cap) == TK_AT) || (ast_name(id)[0] == '_') ||
+    (ast_id(typeparams) != TK_NONE) || (ast_id(can_error) == TK_QUESTION))
     return false;
 
-  if(method_name[0] == '_')
+  if(!has_c_type(fun, result, opt))
     return false;
 
-  if(ast_id(method_typeparams) != TK_NONE)
-    return false;
-
-  if(ast_id(question) == TK_QUESTION)
-    return false;
-
-  if(export_has_tuple_types(method, class_typeparams, typeargs))
-    return false;
+  for(ast_t* param = ast_child(params); param != NULL;
+    param = ast_sibling(param))
+  {
+    if(!has_c_type(fun, ast_childidx(param, 1), opt))
+      return false;
+  }
 
   return true;
+}
+
+deferred_reification_t* export_method(ast_t* type, ast_t* member,
+  pass_opt_t* opt)
+{
+  ast_t* method = (ast_id(member) == TK_METHODGROUP) ?
+    ast_child(member) : member;
+
+  AST_GET_CHILDREN(method, cap, id);
+
+  // A bare function has no receiver.
+  if((ast_id(method) != TK_FUN) || (ast_id(cap) == TK_AT))
+    return NULL;
+
+  deferred_reification_t* fun = reach_selected_method(type, ast_id(cap),
+    ast_name(id), opt);
+
+  if((fun != NULL) && !should_export_method(fun, opt))
+  {
+    deferred_reify_free(fun);
+    return NULL;
+  }
+
+  return fun;
 }
 
 static void print_method_signature(printbuf_t* buf, const char* type_name,
-  ast_t* method, ast_t* class_typeparams, ast_t* typeargs, bool is_primitive)
+  deferred_reification_t* fun, bool is_primitive, pass_opt_t* opt)
 {
-  if(!should_export_method(method, class_typeparams, typeargs))
-    return;
-
-  ast_t* method_id = ast_childidx(method, 1);
-  ast_t* params = ast_childidx(method, 3);
-  ast_t* return_type = ast_childidx(method, 4);
+  ast_t* method_id = ast_childidx(fun->ast, 1);
+  ast_t* params = ast_childidx(fun->ast, 3);
+  ast_t* return_type = ast_childidx(fun->ast, 4);
   const char* method_name = ast_name(method_id);
   bool first_param = true;
 
@@ -304,7 +203,7 @@ static void print_method_signature(printbuf_t* buf, const char* type_name,
   sanitize_c_name(sanitized_method);
 
   printbuf(buf, "extern ");
-  print_c_type(buf, return_type, class_typeparams, typeargs);
+  print_c_type(buf, fun, return_type, true, opt);
   printbuf(buf, " %s_%s(", type_name, sanitized_method);
 
   if(!is_primitive)
@@ -330,7 +229,7 @@ static void print_method_signature(printbuf_t* buf, const char* type_name,
       sanitized_param[sizeof(sanitized_param) - 1] = '\0';
       sanitize_c_name(sanitized_param);
 
-      print_c_type(buf, param_type, class_typeparams, typeargs);
+      print_c_type(buf, fun, param_type, false, opt);
       printbuf(buf, " %s", sanitized_param);
       first_param = false;
     }
@@ -379,6 +278,7 @@ static bool gen_consumer_header(ast_t* exported_pkg, const char* header_name,
     "\n"
     "/* Auto-generated by ponyc -- do not edit. */\n"
     "\n"
+    "#include <stddef.h>\n"
     "#include <stdint.h>\n"
     "#include <stdbool.h>\n"
     "\n"
@@ -412,21 +312,27 @@ static bool gen_consumer_header(ast_t* exported_pkg, const char* header_name,
 
       const char* bare_name = ast_name(ast_child(node));
 
-      ast_t* def;
-      token_id def_nid;
-      ast_t* typeargs;
-      ast_t* class_typeparams;
+      ast_t* type = export_type(node, opt);
+      ast_t* def = (type != NULL) ? (ast_t*)ast_data(type) : NULL;
+      const char* not_exportable = NULL;
 
-      if(!resolve_export_alias(node, nid, &def, &def_nid, &typeargs,
-        &class_typeparams))
-        continue;
+      if(def == NULL)
+        not_exportable = "only type aliases for a single concrete type can be "
+          "exported";
+      else if(ast_id(def) == TK_TRAIT)
+        not_exportable = "type alias for \\c_api\\ must refer to a class, "
+          "primitive, struct, or actor, not a trait";
+      else if(ast_id(def) == TK_INTERFACE)
+        not_exportable = "type alias for \\c_api\\ must refer to a class, "
+          "primitive, struct, or actor, not an interface";
+      else if(is_machine_word(type))
+        not_exportable = "type alias for \\c_api\\ can't be for a number or "
+          "Bool";
 
-      if(def_nid == TK_TRAIT || def_nid == TK_INTERFACE)
+      if(not_exportable != NULL)
       {
-        ast_error(opt->check.errors, node,
-          "type alias for \\c_api\\ must refer to a class, primitive, "
-          "struct, or actor, not %s",
-          def_nid == TK_TRAIT ? "a trait" : "an interface");
+        ast_error(opt->check.errors, node, "%s", not_exportable);
+        ast_free_unattached(type);
         printbuf_free(buf);
         fclose(fp);
         remove(header_path);
@@ -445,36 +351,23 @@ static bool gen_consumer_header(ast_t* exported_pkg, const char* header_name,
 
       printbuf(buf, "/* %s */\n", type_name);
 
-      ast_t* members = ast_childidx(def, 4);
       int exported_count = 0;
 
-      if(ast_id(members) != TK_NONE)
+      for(ast_t* member = ast_child(ast_childidx(def, 4)); member != NULL;
+        member = ast_sibling(member))
       {
-        for(ast_t* member = ast_child(members); member != NULL;
-          member = ast_sibling(member))
-        {
-          if(ast_id(member) == TK_METHODGROUP)
-          {
-            ast_t* m = select_export_specialization(member,
-              class_typeparams, typeargs, opt);
+        deferred_reification_t* fun = export_method(type, member, opt);
 
-            if(ast_id(m) == TK_FUN &&
-              should_export_method(m, class_typeparams, typeargs))
-            {
-              print_method_signature(buf, type_name, m,
-                class_typeparams, typeargs, def_nid == TK_PRIMITIVE);
-              exported_count++;
-            }
-          }
-          else if(ast_id(member) == TK_FUN &&
-            should_export_method(member, class_typeparams, typeargs))
-          {
-            print_method_signature(buf, type_name, member,
-              class_typeparams, typeargs, def_nid == TK_PRIMITIVE);
-            exported_count++;
-          }
-        }
+        if(fun == NULL)
+          continue;
+
+        print_method_signature(buf, type_name, fun,
+          ast_id(def) == TK_PRIMITIVE, opt);
+        exported_count++;
+        deferred_reify_free(fun);
       }
+
+      ast_free_unattached(type);
 
       if(exported_count == 0)
       {

@@ -221,6 +221,16 @@ bool reach_same_nominal(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 reach_type_t* reach_type_name(reach_t* r, const char* name, pass_opt_t* opt);
 
+/**
+ * The method `name` of `type`, a concrete type, for a receiver with the
+ * capability `cap`: the `iftype` specialization that the type arguments select,
+ * or the default method if they select none. Returns NULL if `type` has no
+ * method with that name. `type` has to outlive the result. The caller frees the
+ * result with deferred_reify_free.
+ */
+deferred_reification_t* reach_selected_method(ast_t* type, token_id cap,
+  const char* name, pass_opt_t* opt);
+
 reach_method_t* reach_method(reach_type_t* t, token_id cap,
   const char* name, ast_t* typeargs, pass_opt_t* opt);
 
