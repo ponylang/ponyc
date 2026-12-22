@@ -447,6 +447,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix unions in constraints and `iftype` conditions losing members ([PR #8271](https://github.com/ponylang/ponyc/pull/8271))
 - Fix `iftype` method specializations when another type parameter's constraint mentions the guarded one ([PR #8274](https://github.com/ponylang/ponyc/pull/8274))
 - Fix pony-doc dropping parentheses in nested viewpoint types ([PR #8283](https://github.com/ponylang/ponyc/pull/8283))
+- Fix C code calling the wrong method of a `\c_api\` type ([PR #8279](https://github.com/ponylang/ponyc/pull/8279))
 
 ### Added
 
