@@ -487,6 +487,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash on a viewpoint through a type parameter with an invalid constraint ([PR #8336](https://github.com/ponylang/ponyc/pull/8336))
 - Fix slow compilation of nested type aliases that repeat an alias in an intersection ([PR #8356](https://github.com/ponylang/ponyc/pull/8356))
 - Fix field initialisers using the type parameters of constructors ([PR #8357](https://github.com/ponylang/ponyc/pull/8357))
+- Fix partial applications clashing with the names in a file ([PR #8358](https://github.com/ponylang/ponyc/pull/8358))
 
 ### Added
 
