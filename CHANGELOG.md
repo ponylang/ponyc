@@ -483,6 +483,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix pony-lsp not starting with a missing workspace folder or with projects that link to each other ([PR #8354](https://github.com/ponylang/ponyc/pull/8354))
 - Fix compiler errors and crashes for `\by_value\` FFI calls ([PR #8335](https://github.com/ponylang/ponyc/pull/8335))
 - Fix linking a runtime for the wrong word size on Linux ([PR #8345](https://github.com/ponylang/ponyc/pull/8345))
+- Fix a listener accepting after it closes itself in `_on_accept` ([PR #8348](https://github.com/ponylang/ponyc/pull/8348))
 
 ### Added
 
