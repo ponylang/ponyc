@@ -168,6 +168,9 @@ static bool set_scope(pass_opt_t* opt, ast_t* scope, ast_t* name, ast_t* value,
   if(!check_not_this_case(opt, name))
     return false;
 
+  if(is_partial_app_class(opt->check.frame->type, opt))
+    allow_shadowing = true;
+
   sym_status_t status = SYM_NONE;
 
   switch(ast_id(value))
@@ -378,7 +381,9 @@ static ast_result_t scope_entity(pass_opt_t* opt, ast_t* ast)
       case TK_FUN:
       {
         const char* name = ast_name(ast_childidx(member, 1));
-        ast_t* existing = ast_get(ast, name, NULL);
+        ast_t* existing = is_partial_app_class(ast, opt) ?
+          (ast_t*)symtab_find(ast_get_symtab(ast), name, NULL) :
+          ast_get(ast, name, NULL);
 
         if(existing == NULL)
         {

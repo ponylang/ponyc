@@ -262,11 +262,11 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     `token_value()` to show a name to a user: the compiler gives some IDs
     generated names, such as the names of the types it makes for object
     literals and lambdas, some of those types' type parameters, the
-    parameters of methods it adds, such as a primitive's `eq`, the
-    parameters of a partial application that the receiver's methods name
-    differently, and some fields and parameters that an actor object literal
-    makes for the variables, or fields of them, that its field initialisers
-    use.
+    parameters of methods it adds, such as a primitive's `eq`, the fields
+    that hold the bound arguments of a partial application, its parameters
+    that the receiver's methods name differently, and some fields and
+    parameters that an actor object literal makes for the variables, or
+    fields of them, that its field initialisers use.
     """
     recover val String.copy_cstring(@ast_nice_name(raw)) end
 

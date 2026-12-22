@@ -2884,6 +2884,12 @@ static bool literal_becomes_primitive(bool has_fields, bool has_behaviours,
       (cap_id == TK_VAL));
 }
 
+bool is_partial_app_class(ast_t* type, pass_opt_t* opt)
+{
+  return (type != NULL) &&
+    ast_has_annotation(type, PARTIAL_APP_ANNOTATION, opt->strtab);
+}
+
 bool expr_object(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
@@ -3006,6 +3012,9 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   // The class is outside every ifdef that the literal is in.
   data_models_mark(def, data_models_at(ast, opt), opt);
+
+  if(is_partial_app)
+    ast_add_internal_annotation(def, PARTIAL_APP_ANNOTATION, opt->strtab);
 
   ast_setflag(def, AST_FLAG_OBJECT_LITERAL);
 

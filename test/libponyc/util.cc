@@ -16,6 +16,7 @@
 
 #include "util.h"
 #include <string.h>
+#include <map>
 #include <string>
 
 // The number of errors in the list. errors_get_count also counts those that
@@ -196,8 +197,13 @@ void Main_runtime_override_defaults_oo(void* opt)
   return;
 }
 
+// The hygienic id in the expected AST that each one in the actual AST stands
+// for.
+typedef std::map<std::string, std::string> hygienic_ids_t;
+
 // Check whether the 2 given ASTs are identical
-static bool compare_asts(ast_t* expected, ast_t* actual, errors_t *errors)
+static bool compare_asts(ast_t* expected, ast_t* actual, hygienic_ids_t& ids,
+  errors_t *errors)
 {
   pony_assert(expected != NULL);
   pony_assert(actual != NULL);
@@ -214,16 +220,22 @@ static bool compare_asts(ast_t* expected, ast_t* actual, errors_t *errors)
     return false;
   }
 
-  // Even in 2 ASTS that we consider to be the same, hygenic ids might not
-  // match each other.
-  // To catch all possible error cases we should keep a mapping of the hygenic
-  // ids in the 2 trees and check for a 1 to 1 correlation.
-  // For now just let all hygenic ids match each other. This will allow some
-  // errors through, but it's much easier for now.
+  // Even in 2 ASTS that we consider to be the same, hygienic ids might not
+  // match each other. Each one in the actual AST has to stand for the same one
+  // in the expected AST everywhere. The reverse doesn't hold: a test can write
+  // an id that the compiler also gives to a package.
   if(ast_id(expected) == TK_ID && ast_name(actual)[0] == '$' &&
     ast_name(expected)[0] == '$')
   {
-    // Allow expected and actual hygenic names to match.
+    const std::string& stands_for =
+      ids.emplace(ast_name(actual), ast_name(expected)).first->second;
+
+    if(stands_for != ast_name(expected))
+    {
+      ast_error(errors, expected, "AST hygienic id mismatch, got %s for %s",
+        ast_name(actual), ast_name(expected));
+      return false;
+    }
   }
   else if(expected_id == TK_STRING)
   {
@@ -278,7 +290,7 @@ static bool compare_asts(ast_t* expected, ast_t* actual, errors_t *errors)
       return false;
     }
 
-    if(!compare_asts(expected_type, actual_type, errors))
+    if(!compare_asts(expected_type, actual_type, ids, errors))
       return false;
   }
 
@@ -288,7 +300,7 @@ static bool compare_asts(ast_t* expected, ast_t* actual, errors_t *errors)
 
   while(expected_child != NULL && actual_child != NULL)
   {
-    if(!compare_asts(expected_child, actual_child, errors))
+    if(!compare_asts(expected_child, actual_child, ids, errors))
       return false;
 
     expected_child = ast_sibling(expected_child);
@@ -434,7 +446,9 @@ void PassTest::check_ast_same(ast_t* expect, ast_t* actual)
 
   errors_t *errors = errors_alloc();
 
-  if(!compare_asts(expect, actual, errors))
+  hygienic_ids_t ids;
+
+  if(!compare_asts(expect, actual, ids, errors))
   {
     printf("Expected:\n");
     ast_print(expect, 80);

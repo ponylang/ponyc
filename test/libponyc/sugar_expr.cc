@@ -291,8 +291,8 @@ TEST_F(SugarExprTest, PartialSomeArgs)
     "class Foo\n"
     "  fun f(x: T) =>\n"
     "    {box(b: U32, d: U32)\n"
-    "      (a: U32 = (3), c: U32 = (4), $1 = x) =>\n"
-    "      $1.f(a, consume b, c, consume d)\n"
+    "      ($2: U32 = (3), $3: U32 = (4), $1 = x) =>\n"
+    "      $1.f($2, consume b, $3, consume d)\n"
     "    }";
 
   TEST_PARTIAL_EQUIV(short_form, full_form);
@@ -315,9 +315,9 @@ TEST_F(SugarExprTest, PartialAllArgs)
 
     "class Foo\n"
     "  fun f(x: T) =>\n"
-    "    {box()(a: U32 = (1), b: U32 = (2), c: U32 = (3),\n"
-    "      d: U32 = (4), $1 = x) =>\n"
-    "      $1.f(a, b, c, d)\n"
+    "    {box()($2: U32 = (1), $3: U32 = (2), $4: U32 = (3),\n"
+    "      $5: U32 = (4), $1 = x) =>\n"
+    "      $1.f($2, $3, $4, $5)\n"
     "    }";
 
   TEST_PARTIAL_EQUIV(short_form, full_form);
@@ -341,8 +341,8 @@ TEST_F(SugarExprTest, PartialDefaultArgs)
     "class Foo\n"
     "  fun f(x: T) =>\n"
     "    {box(b: U32 = 2, d: U32 = 4)\n"
-    "      (a: U32 = (5), c: U32 = (6), $1 = x) =>\n"
-    "      $1.f(a, consume b, c, consume d)\n"
+    "      ($2: U32 = (5), $3: U32 = (6), $1 = x) =>\n"
+    "      $1.f($2, consume b, $3, consume d)\n"
     "    }";
 
   TEST_PARTIAL_EQUIV(short_form, full_form);
@@ -431,7 +431,7 @@ TEST_F(SugarExprTest, PartialParameterTypeParameters)
 
     "class Foo[A: T #read]\n"
     "  fun f(t: T box, a: A) =>\n"
-    "    {box()(a: A = (a), $1 = t) => $1.f(a) }";
+    "    {box()($2: A = (a), $1 = t) => $1.f($2) }";
 
   TEST_PARTIAL_EQUIV(short_form, full_form);
 }
@@ -475,7 +475,7 @@ TEST_F(SugarExprTest, PartialFunctionTypeParameter)
 
     "class Foo\n"
     "  fun f(x: T) =>\n"
-    "    {box()(a: U32 = (3), $1 = x) => $1.f[U32](a) }";
+    "    {box()($2: U32 = (3), $1 = x) => $1.f[U32]($2) }";
 
   TEST_PARTIAL_EQUIV(short_form, full_form);
 }
@@ -745,8 +745,8 @@ TEST_F(SugarExprTest, PartialWhereReorderedArgsEquiv)
     "class Foo\n"
     "  fun f(x: T) =>\n"
     "    {box(b: U32, d: U32)\n"
-    "      (c: U32 = (4), a: U32 = (3), $1 = x) =>\n"
-    "      $1.f(a, consume b, c, consume d)\n"
+    "      ($3: U32 = (4), $2: U32 = (3), $1 = x) =>\n"
+    "      $1.f($2, consume b, $3, consume d)\n"
     "    }";
 
   TEST_PARTIAL_EQUIV(short_form, full_form);
@@ -771,8 +771,8 @@ TEST_F(SugarExprTest, PartialWhereArgCaptureOrderInLoweredCreate)
 
     "class Foo\n"
     "  fun f(t: Target) =>\n"
-    "    {box(b: U32)(c: U32 = (3), a: U32 = (1), $1 = t) =>\n"
-    "      $1.f(a, consume b, c)\n"
+    "    {box(b: U32)($3: U32 = (3), $2: U32 = (1), $1 = t) =>\n"
+    "      $1.f($2, consume b, $3)\n"
     "    }";
 
   TEST_PARTIAL_EQUIV(short_form, full_form);
