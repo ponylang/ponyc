@@ -4,6 +4,7 @@
 #include "../ast/stringtab.h"
 #include "../expr/call.h"
 #include "../expr/control.h"
+#include "../expr/lambda.h"
 #include "../expr/match.h"
 #include "../expr/operator.h"
 #include "../pass/expr.h"
@@ -91,8 +92,8 @@ typedef struct sc_ast_set_t
   size_t cap;
 } sc_ast_set_t;
 
-// A return in a constructor, with a record of the statuses of the fields of
-// `this` on its path.
+// A return, with a record of the statuses of the fields of `this` on its path
+// in a constructor. In a function or a behaviour the record is empty.
 typedef struct sc_return_site_t
 {
   ast_t* site;
@@ -143,6 +144,31 @@ typedef struct sc_exit_states_t
   sc_ast_set_t while_break_undef;
 } sc_exit_states_t;
 
+typedef enum sc_exit_kind_t
+{
+  SC_EXIT_ERROR,
+  SC_EXIT_RETURN,
+  SC_EXIT_JUMP
+} sc_exit_kind_t;
+
+// An exit of `kind` at `site` and a key (def, path).
+typedef struct sc_key_report_t
+{
+  ast_t* site;
+  sc_exit_kind_t kind;
+  // The scope of the loop part that a loop exit leaves, or NULL.
+  ast_t* part_scope;
+  ast_t* def;
+  const char* path;
+} sc_key_report_t;
+
+typedef struct sc_key_reports_t
+{
+  sc_key_report_t* items;
+  size_t count;
+  size_t cap;
+} sc_key_reports_t;
+
 typedef struct sc_frame_t
 {
   sc_frame_kind_t kind;
@@ -155,8 +181,18 @@ typedef struct sc_frame_t
   ast_t* part_scope;
   size_t loop_depth;
   bool in_body;
-  // The live returns that leave this frame, in a constructor.
+  // The live returns that leave this frame.
   sc_return_sites_t returns;
+  // For a `try` or a `with`: each live error or return that reaches the
+  // frame's cleanup with a key consumed that an assignment outside the frame
+  // owns, and that key. If an exit of that kind then leaves the assignment with
+  // the key consumed, the compile error is at the frame's node, and Info lines
+  // show these exits (sc_add_exit_infos). When the `then` clause of an inner
+  // `try` consumes the key, the returns that pass the clause are recorded here
+  // for it. The errors that pass it aren't, because a frame keeps only the
+  // joined state of its errors and not their sites. The compile error has no
+  // Info line for such an error.
+  sc_key_reports_t consumed_exits;
   // Uninitialized TK_VAR nodes owned by `ast` left undefined on any live
   // explicit jumping path leaving this scope after their declaration.
   sc_ast_set_t leaving_undef;
@@ -166,14 +202,29 @@ typedef struct sc_frame_t
   sc_exit_states_t dead;
 } sc_frame_t;
 
-typedef struct sc_loop_report_t
+// A key that a consume in an owner's assignment consumes (sc_owner_t).
+typedef struct sc_owned_t
 {
-  ast_t* site;
-  // The scope of the loop part that the exit leaves.
-  ast_t* part_scope;
   ast_t* def;
   const char* path;
-} sc_loop_report_t;
+  // A direct earlier field or capture of an object literal or a lambda that is
+  // still being built (see sc_blocked_exit_entry).
+  bool literal;
+} sc_owned_t;
+
+// An assignment that the walk is in and that a field consume paired with, and
+// the keys that those consumes consume. The walker checks each exit that leaves
+// the assignment against the statuses of those keys.
+typedef struct sc_owner_t
+{
+  ast_t* assign;
+  // The number of frames that the walk was in when it entered the
+  // assignment. The frames at this index and above are inside it.
+  size_t frame_count;
+  sc_owned_t* keys;
+  size_t count;
+  size_t cap;
+} sc_owner_t;
 
 typedef struct sc_ctx_t
 {
@@ -223,9 +274,16 @@ typedef struct sc_ctx_t
   // once, and each walk reports a triple at most once. The ends of a loop's
   // condition and body share the site, so the part tells them apart. `this` is
   // the key with a NULL def and a NULL path.
-  sc_loop_report_t* reported_loop_exits;
-  size_t reported_loop_exit_count;
-  size_t reported_loop_exit_cap;
+  sc_key_reports_t reported_loop_exits;
+  // The (site, kind, key) triples already reported as an error or a return
+  // (the kind) that leaves an assignment with a key it owns consumed.
+  sc_key_reports_t reported_owner_exits;
+  // The assignments that the walk is in and that own keys, innermost last,
+  // and the number of keys that they own.
+  sc_owner_t* owners;
+  size_t owner_count;
+  size_t owner_cap;
+  size_t owned_key_count;
 } sc_ctx_t;
 
 static sym_status_t default_status_for_key(ast_t* def, const char* path)
@@ -244,6 +302,18 @@ static sym_status_t status_meet(sym_status_t a, sym_status_t b)
   bool consumed = sym_status_is_consumed(a) || sym_status_is_consumed(b);
   return sym_status_make(undefined,
     consumed ? SYM_CONSUME_FULL : SYM_CONSUME_NONE);
+}
+
+// Orders two nodes by their position in the source.
+static int sc_pos_cmp(ast_t* a, ast_t* b)
+{
+  if(ast_line(a) != ast_line(b))
+    return (ast_line(a) < ast_line(b)) ? -1 : 1;
+
+  if(ast_pos(a) != ast_pos(b))
+    return (ast_pos(a) < ast_pos(b)) ? -1 : 1;
+
+  return 0;
 }
 
 static int sc_key_cmp(const ast_t* def_a, const char* path_a,
@@ -480,9 +550,7 @@ static sc_consume_t sc_consume_at(ast_t* witness, size_t part, bool reportable)
 
 // Whether the key of `e` is a local declared within `part_scope`, the scope of
 // a loop part. A field path always counts as declared outside: its object can
-// outlive a loop that declares the path's root. Keep the field-path rule in
-// sync with pass/refer.c (all_field_consumes_in_scope): diverging causes false
-// positives or missed loop-exit errors.
+// outlive a loop that declares the path's root.
 static bool sc_is_part_local(const sc_entry_t* e, ast_t* part_scope)
 {
   pony_assert(part_scope != NULL);
@@ -677,6 +745,13 @@ static void sc_state_append_sorted(sc_state_t* s, const sc_entry_t* src,
   sc_entry_set_status(e, status);
 }
 
+// A write to `def`, or to its field path `prefix`, makes every longer path of
+// `def` defined and not consumed. The owner rule (sc_check_owner_exits) reads
+// the consumed status of an owned path, so a write to the path's root or an
+// intermediate field inside the owner's assignment hides the consume from the
+// rule. pass/verify.c rejects that write in verify_assign_targets_not_parent.
+// Without that check, an error or a return can leave the assignment with the
+// field consumed and the program compiles.
 static void sc_state_reset_subfields(sc_state_t* s, ast_t* def,
   const char* prefix)
 {
@@ -704,8 +779,8 @@ static bool sc_entry_is_default(const sc_entry_t* e)
     (e->assigned_at == NULL);
 }
 
-// Whether two consume records decide the same reports: the loop rule reads
-// the part and the unreported depths. The consumes they name can differ.
+// Whether walks from two consume records report the same errors
+// (sc_state_equal). The consumes they name can differ.
 static bool sc_consume_equal(const sc_consume_t* a, const sc_consume_t* b)
 {
   return (a->part == b->part) && (a->unreported == b->unreported);
@@ -713,11 +788,19 @@ static bool sc_consume_equal(const sc_consume_t* a, const sc_consume_t* b)
 
 // Two equal states walk the same: they give the same results and report errors
 // at the same sites for the same keys. Only the records of which assignment
-// and which consume reach a point can differ (see sc_state_reuse), and only
-// Info lines name them. So reusing the walk of an equal state reports nothing
-// that a new walk would add: each loop-exit error is reported once for its
-// site, part and key (reported_loop_exits), each consumed read once for its
-// site (reported_consumed_reads), and the earlier walk reported it already.
+// and which consume reach a point can differ (see sc_state_reuse).
+//
+// Reusing the walk of an equal state misses no error that a new walk would add.
+// Each loop-exit error is reported once for its site, part and key
+// (reported_loop_exits), each error for an exit that leaves an assignment once
+// for its site, kind and key (reported_owner_exits), and each consumed read
+// once for its site (reported_consumed_reads). The earlier walk reported them
+// already. So it doesn't matter that a new walk could sort them in another
+// order, by the consumes in its own state (sc_pending_cmp).
+//
+// Which consume reaches a point also decides which exits get Info lines:
+// sc_record_consumed_exit checks whether the consume is in a `then` clause that
+// the returns passed. It never decides whether there is an error.
 static bool sc_state_equal(const sc_state_t* a, const sc_state_t* b)
 {
   if((a->reachable != b->reachable) || (a->jumps_away != b->jumps_away) ||
@@ -998,6 +1081,57 @@ static void sc_ast_set_free(sc_ast_set_t* set)
   set->cap = 0;
 }
 
+static void sc_key_reports_free(sc_key_reports_t* list)
+{
+  if(list->items != NULL)
+  {
+    ponyint_pool_free_size(list->cap * sizeof(sc_key_report_t), list->items);
+    list->items = NULL;
+  }
+
+  list->count = 0;
+  list->cap = 0;
+}
+
+// True when `list` doesn't hold the record (site, kind, part_scope, def, path)
+// yet; adds it.
+static bool sc_key_reports_add(sc_key_reports_t* list, ast_t* site,
+  sc_exit_kind_t kind, ast_t* part_scope, ast_t* def, const char* path)
+{
+  for(size_t i = 0; i < list->count; i++)
+  {
+    const sc_key_report_t* r = &list->items[i];
+
+    if((r->site == site) && (r->kind == kind) &&
+      (r->part_scope == part_scope) && (r->def == def) && (r->path == path))
+      return false;
+  }
+
+  if(list->count == list->cap)
+  {
+    size_t new_cap = (list->cap == 0) ? 4 : (list->cap * 2);
+    sc_key_report_t* next = (sc_key_report_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(sc_key_report_t));
+
+    if(list->count > 0)
+      memcpy(next, list->items, list->count * sizeof(sc_key_report_t));
+
+    if(list->items != NULL)
+      ponyint_pool_free_size(list->cap * sizeof(sc_key_report_t), list->items);
+
+    list->items = next;
+    list->cap = new_cap;
+  }
+
+  sc_key_report_t* r = &list->items[list->count++];
+  r->site = site;
+  r->kind = kind;
+  r->part_scope = part_scope;
+  r->def = def;
+  r->path = path;
+  return true;
+}
+
 static void sc_ctx_free(sc_ctx_t* ctx)
 {
   sc_ast_set_free(&ctx->reported_undef_vars);
@@ -1008,12 +1142,15 @@ static void sc_ctx_free(sc_ctx_t* ctx)
   sc_ast_set_free(&ctx->reported_undef_targets);
   sc_ast_set_free(&ctx->incomplete_this);
 
-  if(ctx->reported_loop_exits != NULL)
+  sc_key_reports_free(&ctx->reported_loop_exits);
+  sc_key_reports_free(&ctx->reported_owner_exits);
+  pony_assert(ctx->owner_count == 0);
+
+  if(ctx->owners != NULL)
   {
-    ponyint_pool_free_size(
-      ctx->reported_loop_exit_cap * sizeof(sc_loop_report_t),
-      ctx->reported_loop_exits);
-    ctx->reported_loop_exits = NULL;
+    ponyint_pool_free_size(ctx->owner_cap * sizeof(sc_owner_t), ctx->owners);
+    ctx->owners = NULL;
+    ctx->owner_cap = 0;
   }
 
   if(ctx->frames != NULL)
@@ -1152,6 +1289,9 @@ static void sc_frame_init(sc_frame_t* f, sc_frame_kind_t kind, ast_t* ast,
   f->loop_depth = loop_depth;
   f->in_body = true;
   sc_return_sites_init(&f->returns);
+  f->consumed_exits.items = NULL;
+  f->consumed_exits.count = 0;
+  f->consumed_exits.cap = 0;
   sc_ast_set_init(&f->leaving_undef);
   sc_exit_states_init(&f->live);
   sc_exit_states_init(&f->dead);
@@ -1160,6 +1300,7 @@ static void sc_frame_init(sc_frame_t* f, sc_frame_kind_t kind, ast_t* ast,
 static void sc_frame_free(sc_frame_t* f)
 {
   sc_return_sites_free(&f->returns);
+  sc_key_reports_free(&f->consumed_exits);
   sc_ast_set_free(&f->leaving_undef);
   sc_exit_states_free(&f->live);
   sc_exit_states_free(&f->dead);
@@ -1206,7 +1347,22 @@ static bool sc_all_fields_defined(sc_ctx_t* ctx, const sc_state_t* state)
   return true;
 }
 
+// Whether some path to `state` leaves a field of `this` unassigned. A field
+// that is assigned and then consumed isn't defined, but it isn't unassigned.
+static bool sc_has_unassigned_field(sc_ctx_t* ctx, const sc_state_t* state)
+{
+  for(size_t i = 0; i < ctx->field_count; i++)
+  {
+    if(sym_status_is_undefined(sc_state_get(state, NULL, ctx->field_names[i])))
+      return true;
+  }
+
+  return false;
+}
+
 static bool sc_first_report(sc_ctx_t* ctx, sc_ast_set_t* reported, ast_t* ast);
+static bool sc_consumed_fields_reported(sc_ctx_t* ctx,
+  const sc_state_t* state);
 
 static void sc_report_incomplete_return(sc_ctx_t* ctx, ast_t* site)
 {
@@ -1215,11 +1371,12 @@ static void sc_report_incomplete_return(sc_ctx_t* ctx, ast_t* site)
       "all fields must be defined before constructor returns");
 }
 
-// Report each return in `returns` whose path leaves a field undefined, and
-// free `returns`. `state` is the returns' joined state. A field that a cleanup
-// clause consumes is not defined in `state`, but a record keeps the field's
-// status from before the clause. So if `state` has a field that isn't defined
-// and no record does, report the first return.
+// Report each return in `returns` whose path leaves a field of `this`
+// unassigned, and free `returns`. `state` is the returns' joined state. The
+// check also fails for a field that is consumed in `state`, but adds no error
+// for it. Code can consume a field only in an assignment that writes the field,
+// so a path that brings it here consumed left that assignment or a loop part
+// inside it, and the check of that exit reported the field.
 static bool sc_check_constructor_returns(sc_ctx_t* ctx,
   const sc_state_t* state, sc_return_sites_t* returns)
 {
@@ -1227,7 +1384,7 @@ static bool sc_check_constructor_returns(sc_ctx_t* ctx,
 
   for(size_t i = 0; i < returns->count; i++)
   {
-    if(!sc_all_fields_defined(ctx, &returns->items[i].fields))
+    if(sc_has_unassigned_field(ctx, &returns->items[i].fields))
     {
       sc_report_incomplete_return(ctx, returns->items[i].site);
       ok = false;
@@ -1236,8 +1393,17 @@ static bool sc_check_constructor_returns(sc_ctx_t* ctx,
 
   if(ok && (returns->count > 0) && !sc_all_fields_defined(ctx, state))
   {
-    sc_report_incomplete_return(ctx, returns->items[0].site);
     ok = false;
+
+    // An exit must have reported each such field, or the compile fails with no
+    // error. A quiet walk records no reports.
+    if((ctx->quiet == 0) && !sc_consumed_fields_reported(ctx, state))
+    {
+      // With assertions compiled out (PONY_NDEBUG without PONY_ALWAYS_ASSERT),
+      // the code below reports a return.
+      pony_assert(false);
+      sc_report_incomplete_return(ctx, returns->items[0].site);
+    }
   }
 
   sc_return_sites_free(returns);
@@ -1270,17 +1436,18 @@ static sc_state_t sc_field_statuses(sc_ctx_t* ctx, const sc_state_t* state)
   return fields;
 }
 
-// Set each field that `out`, the joined return state after a cleanup clause,
-// has defined to defined in the record of each return in `returns`. A cleanup
-// clause assigns, consumes or keeps each field whatever the other
-// fields are, so a field that it leaves defined on the joined state is defined
-// after it on each return's path.
+// In the record of each return in `returns`, mark as defined each field that is
+// assigned in `out`, the joined return state after a cleanup clause. A cleanup
+// clause assigns, consumes or keeps each field whatever the other fields are,
+// so a field that is assigned in the joined state after the clause is assigned
+// after it on each return's path. That includes a field that the clause assigns
+// and then leaves consumed.
 static void sc_define_return_fields(sc_ctx_t* ctx, sc_return_sites_t* returns,
   const sc_state_t* out)
 {
   for(size_t i = 0; i < ctx->field_count; i++)
   {
-    if(sc_state_get(out, NULL, ctx->field_names[i]) != SYM_DEFINED)
+    if(sym_status_is_undefined(sc_state_get(out, NULL, ctx->field_names[i])))
       continue;
 
     for(size_t j = 0; j < returns->count; j++)
@@ -1343,11 +1510,7 @@ static void sc_push_var_scope_frame(sc_ctx_t* ctx, ast_t* scope_ast,
 // a statement.
 static bool sc_declared_after_jump(ast_t* def, ast_t* jump)
 {
-  if(ast_is_within(def, jump))
-    return false;
-
-  return (ast_line(def) > ast_line(jump)) ||
-    ((ast_line(def) == ast_line(jump)) && (ast_pos(def) > ast_pos(jump)));
+  return !ast_is_within(def, jump) && (sc_pos_cmp(def, jump) > 0);
 }
 
 static void sc_record_var_scope_jump(sc_ctx_t* ctx, size_t frame_idx,
@@ -1384,6 +1547,11 @@ static void sc_record_var_scope_jump(sc_ctx_t* ctx, size_t frame_idx,
   }
 }
 
+static bool sc_check_owner_exits(sc_ctx_t* ctx, size_t keep,
+  const sc_state_t* state, sc_exit_kind_t kind, ast_t* site, size_t part,
+  ast_t* part_scope, const sc_frame_t* from);
+static bool sc_is_noop_clause(ast_t* clause);
+
 // An error can leave loop parts on its way to the frame `frame_idx`. Code
 // doesn't have to reassign a variable that a part consumes before an error
 // leaves the part.
@@ -1407,10 +1575,167 @@ static void sc_route_error_to_frame(sc_ctx_t* ctx, size_t frame_idx,
   sc_accum_merge_at(ctx, to, state, f->loop_depth, false, frame_idx);
 }
 
-static void sc_route_error(sc_ctx_t* ctx, const sc_state_t* state,
-  bool is_explicit, ast_t* jump_site)
+// Whether an exit that leaves the `try` or `with` frame `f` runs code there: a
+// `then` clause that isn't a no-op, or `dispose()`.
+static bool sc_cleanup_runs_code(const sc_frame_t* f)
+{
+  pony_assert((f->kind == SC_FRAME_TRY) || (f->kind == SC_FRAME_DISPOSING));
+
+  if(f->kind == SC_FRAME_DISPOSING)
+    return true;
+
+  return !sc_is_noop_clause(ast_childidx(f->ast, 2));
+}
+
+// The index plus one of the innermost frame where an exit of `kind` stops or
+// runs code, or 0 when there is none: the number of frames that the exit
+// doesn't leave for the owner checks. An error stops in the body of a `try`,
+// and a break or continue at its loop. A `try` whose `then` clause is a no-op
+// runs nothing, so the exit is checked at its own site against the
+// assignments outside the `try` too.
+static size_t sc_owner_exit_keep(sc_ctx_t* ctx, sc_exit_kind_t kind)
+{
+  for(size_t i = ctx->frame_count; i > 0; i--)
+  {
+    const sc_frame_t* f = &ctx->frames[i - 1];
+
+    if(f->kind == SC_FRAME_LOOP)
+    {
+      if(kind == SC_EXIT_JUMP)
+        return i;
+
+      continue;
+    }
+
+    if(f->kind == SC_FRAME_VAR_SCOPE)
+      continue;
+
+    if(((kind == SC_EXIT_ERROR) && (f->kind == SC_FRAME_TRY) && f->in_body) ||
+      sc_cleanup_runs_code(f))
+      return i;
+  }
+
+  return 0;
+}
+
+// Whether an exit that has passed the cleanup of the `try` or `with` frame
+// `from`, or none when `from` is NULL, is checked against the owners. An exit
+// that passes a `then` clause that is a no-op was checked at its own site
+// against the owners outside it.
+static bool sc_owner_check_due(const sc_frame_t* from)
+{
+  return (from == NULL) || sc_cleanup_runs_code(from);
+}
+
+// Whether `consume` is in the `then` clause of the frame `f`.
+static bool sc_then_consumes(const sc_frame_t* f, ast_t* consume)
+{
+  return (f->kind == SC_FRAME_TRY) &&
+    ast_is_within(consume, ast_childidx(f->ast, 2));
+}
+
+// The entry in `state` of the owned key `k` if the key is consumed and so
+// blocks an exit of `kind` from leaving its assignment, or NULL. A return,
+// break or continue may leave with a direct earlier field or capture of an
+// object literal or lambda consumed, because the object doesn't exist yet. An
+// error may not: a `try` inside the initialiser can catch it, and construction
+// then completes with the field consumed.
+static const sc_entry_t* sc_blocked_exit_entry(const sc_owned_t* k,
+  sc_exit_kind_t kind, const sc_state_t* state)
+{
+  size_t idx = 0;
+
+  if((k->literal && (kind != SC_EXIT_ERROR)) ||
+    !sc_state_find(state, k->def, k->path, &idx) ||
+    !sym_status_is_consumed(state->entries[idx].status))
+    return NULL;
+
+  return &state->entries[idx];
+}
+
+// Record in `to`, the `try` or `with` frame that an exit of `kind` reaches
+// with `state`, the keys that the exit carries consumed out of the assignments
+// whose check waits for the frame's cleanup: those entered with fewer than
+// `keep` frames. An exit at `site` (`from` is NULL) carries each such key that
+// is consumed in `state`. The exits forwarded from the frame `from` carry those
+// of `from`'s records of `kind` whose key is still consumed in `state`, after
+// `from`'s cleanup. The returns in `returns`, which passed `from`'s cleanup,
+// also carry each key that `from`'s `then` clause consumed. `returns` is NULL
+// for an error.
+static void sc_record_consumed_exit(sc_ctx_t* ctx, sc_frame_t* to,
+  sc_exit_kind_t kind, const sc_frame_t* from, size_t keep,
+  const sc_state_t* state, ast_t* site, const sc_return_sites_t* returns)
+{
+  if(from != NULL)
+  {
+    for(size_t i = 0; i < from->consumed_exits.count; i++)
+    {
+      const sc_key_report_t* r = &from->consumed_exits.items[i];
+
+      if((r->kind == kind) &&
+        sym_status_is_consumed(sc_state_get(state, r->def, r->path)))
+        sc_key_reports_add(&to->consumed_exits, r->site, kind, NULL, r->def,
+          r->path);
+    }
+
+    if(returns == NULL)
+      return;
+  }
+
+  if(ctx->in_dead_code || !state->reachable || state->jumps_away)
+    return;
+
+  for(size_t i = ctx->owner_count; i > 0; i--)
+  {
+    const sc_owner_t* o = &ctx->owners[i - 1];
+
+    if(o->frame_count >= keep)
+      continue;
+
+    for(size_t j = 0; j < o->count; j++)
+    {
+      const sc_owned_t* k = &o->keys[j];
+      const sc_entry_t* e = sc_blocked_exit_entry(k, kind, state);
+
+      if(e == NULL)
+        continue;
+
+      if(from == NULL)
+      {
+        sc_key_reports_add(&to->consumed_exits, site, kind, NULL, k->def,
+          k->path);
+      }
+      else if(sc_then_consumes(from, e->consume.at))
+      {
+        for(size_t r = 0; r < returns->count; r++)
+        {
+          sc_key_reports_add(&to->consumed_exits, returns->items[r].site, kind,
+            NULL, k->def, k->path);
+        }
+      }
+    }
+  }
+}
+
+// Route an error that `error_site` raises, or that leaves the `try` or `with`
+// frame `from`, whose node is `error_site`, after its cleanup clause.
+static bool sc_route_error(sc_ctx_t* ctx, const sc_state_t* state,
+  bool is_explicit, ast_t* jump_site, ast_t* error_site,
+  const sc_frame_t* from)
 {
   pony_assert(is_explicit == (jump_site != NULL));
+  pony_assert((from == NULL) || (error_site == from->ast));
+  size_t keep = 0;
+  bool ok = true;
+
+  if(ctx->owned_key_count > 0)
+  {
+    keep = sc_owner_exit_keep(ctx, SC_EXIT_ERROR);
+
+    if(sc_owner_check_due(from))
+      ok = sc_check_owner_exits(ctx, keep, state, SC_EXIT_ERROR, error_site,
+        0, NULL, from);
+  }
 
   for(size_t i = ctx->frame_count; i > 0; i--)
   {
@@ -1427,17 +1752,42 @@ static void sc_route_error(sc_ctx_t* ctx, const sc_state_t* state,
     if((f->kind == SC_FRAME_TRY) || (f->kind == SC_FRAME_DISPOSING))
     {
       sc_route_error_to_frame(ctx, i - 1, state, is_explicit);
-      return;
+
+      // An error in the body of a `try` stops there; any other goes on
+      // through the frame's cleanup.
+      if((ctx->owned_key_count > 0) &&
+        ((f->kind != SC_FRAME_TRY) || !f->in_body) &&
+        (sc_frame_exits(ctx, i - 1) == &f->live))
+        sc_record_consumed_exit(ctx, f, SC_EXIT_ERROR, from, keep, state,
+          error_site, NULL);
+
+      return ok;
     }
   }
+
+  return ok;
 }
 
 // Route the returns in `returns`, whose joined state is `state`, to the
-// innermost `try` or `with`, or check them if there is none. Takes ownership of
+// innermost `try` or `with`, or check them if there is none. `from` is the
+// `try` or `with` frame whose cleanup the returns passed, and `order_site` its
+// node, or `from` is NULL and `order_site` is a return. Takes ownership of
 // `returns`.
 static bool sc_route_return(sc_ctx_t* ctx, const sc_state_t* state,
-  sc_return_sites_t* returns, ast_t* order_site)
+  sc_return_sites_t* returns, ast_t* order_site, const sc_frame_t* from)
 {
+  size_t keep = 0;
+  bool ok = true;
+
+  if(ctx->owned_key_count > 0)
+  {
+    keep = sc_owner_exit_keep(ctx, SC_EXIT_RETURN);
+
+    if(sc_owner_check_due(from))
+      ok = sc_check_owner_exits(ctx, keep, state, SC_EXIT_RETURN, order_site,
+        0, NULL, from);
+  }
+
   for(size_t i = ctx->frame_count; i > 0; i--)
   {
     sc_frame_t* f = &ctx->frames[i - 1];
@@ -1455,21 +1805,32 @@ static bool sc_route_return(sc_ctx_t* ctx, const sc_state_t* state,
         false, i - 1);
 
       if(exits == &f->live)
-        sc_return_sites_move(&f->returns, returns);
-      else
-        sc_return_sites_free(returns);
+      {
+        if(ctx->owned_key_count > 0)
+          sc_record_consumed_exit(ctx, f, SC_EXIT_RETURN, from, keep, state,
+            order_site, returns);
 
-      return true;
+        sc_return_sites_move(&f->returns, returns);
+      }
+      else
+      {
+        sc_return_sites_free(returns);
+      }
+
+      return ok;
     }
   }
 
   if(ctx->in_dead_code)
   {
     sc_return_sites_free(returns);
-    return true;
+    return ok;
   }
 
-  return sc_check_constructor_returns(ctx, state, returns);
+  if(!sc_check_constructor_returns(ctx, state, returns))
+    ok = false;
+
+  return ok;
 }
 
 static bool sc_is_assign_left(ast_t* ast)
@@ -1502,6 +1863,66 @@ static void sc_report_undef_var(sc_ctx_t* ctx, ast_t* def, const char* name)
     "Local variable %s is not assigned a value in all code paths", name);
 }
 
+// Locals to report as not assigned in all code paths, from a scan of a
+// symbol table.
+typedef struct sc_undef_vars_t
+{
+  symbol_t** items;
+  size_t count;
+  size_t cap;
+} sc_undef_vars_t;
+
+static void sc_undef_vars_push(sc_undef_vars_t* v, symbol_t* sym)
+{
+  if(v->count == v->cap)
+  {
+    size_t new_cap = (v->cap == 0) ? 4 : (v->cap * 2);
+    symbol_t** next = (symbol_t**)ponyint_pool_alloc_size(
+      new_cap * sizeof(symbol_t*));
+
+    if(v->count > 0)
+      memcpy(next, v->items, v->count * sizeof(symbol_t*));
+
+    if(v->items != NULL)
+      ponyint_pool_free_size(v->cap * sizeof(symbol_t*), v->items);
+
+    v->items = next;
+    v->cap = new_cap;
+  }
+
+  v->items[v->count++] = sym;
+}
+
+// Reports the locals in `v` in the order of their declarations, and frees
+// `v`. A symbol table's order depends on hashing, so it can't order the
+// errors. Returns whether `v` was empty.
+static bool sc_report_undef_vars(sc_ctx_t* ctx, sc_undef_vars_t* v)
+{
+  for(size_t i = 1; i < v->count; i++)
+  {
+    symbol_t* cur = v->items[i];
+    size_t j = i;
+
+    while((j > 0) && (sc_pos_cmp(v->items[j - 1]->def, cur->def) > 0))
+    {
+      v->items[j] = v->items[j - 1];
+      j--;
+    }
+
+    v->items[j] = cur;
+  }
+
+  for(size_t i = 0; i < v->count; i++)
+    sc_report_undef_var(ctx, v->items[i]->def, v->items[i]->name);
+
+  bool ok = v->count == 0;
+
+  if(v->items != NULL)
+    ponyint_pool_free_size(v->cap * sizeof(symbol_t*), v->items);
+
+  return ok;
+}
+
 static bool sc_has_uninit_var_within(ast_t* scope_ast, ast_t* within_ast)
 {
   symtab_t* symtab = ast_get_symtab(scope_ast);
@@ -1529,7 +1950,7 @@ static bool sc_check_scope_vars_defined_within(sc_ctx_t* ctx, ast_t* scope_ast,
   if(symtab == NULL)
     return true;
 
-  bool ok = true;
+  sc_undef_vars_t undef = {NULL, 0, 0};
   size_t i = HASHMAP_BEGIN;
   symbol_t* sym;
 
@@ -1540,13 +1961,10 @@ static bool sc_check_scope_vars_defined_within(sc_ctx_t* ctx, ast_t* scope_ast,
       continue;
 
     if(sym_status_is_undefined(sc_state_get(state, sym->def, NULL)))
-    {
-      sc_report_undef_var(ctx, sym->def, sym->name);
-      ok = false;
-    }
+      sc_undef_vars_push(&undef, sym);
   }
 
-  return ok;
+  return (undef.count == 0) || sc_report_undef_vars(ctx, &undef);
 }
 
 static bool sc_check_scope_vars_defined(sc_ctx_t* ctx, ast_t* scope_ast,
@@ -1566,7 +1984,7 @@ static bool sc_check_var_scope_jumps(sc_ctx_t* ctx, ast_t* scope_ast,
   if(symtab == NULL)
     return true;
 
-  bool ok = true;
+  sc_undef_vars_t undef = {NULL, 0, 0};
   size_t i = HASHMAP_BEGIN;
   symbol_t* sym;
 
@@ -1577,13 +1995,10 @@ static bool sc_check_var_scope_jumps(sc_ctx_t* ctx, ast_t* scope_ast,
       continue;
 
     if(sc_ast_set_contains(leaving_undef, sym->def))
-    {
-      sc_report_undef_var(ctx, sym->def, sym->name);
-      ok = false;
-    }
+      sc_undef_vars_push(&undef, sym);
   }
 
-  return ok;
+  return (undef.count == 0) || sc_report_undef_vars(ctx, &undef);
 }
 
 static bool sc_check_var_scope_part(sc_ctx_t* ctx, ast_t* scope_ast,
@@ -1656,7 +2071,7 @@ static bool sc_check_while_vars_defined(sc_ctx_t* ctx, ast_t* while_ast,
   bool body_live = body_then_cond->reachable && !body_then_cond->jumps_away;
   bool else_live = else_exit->reachable && !else_exit->jumps_away;
 
-  bool ok = true;
+  sc_undef_vars_t undef_vars = {NULL, 0, 0};
   size_t i = HASHMAP_BEGIN;
   symbol_t* sym;
 
@@ -1692,13 +2107,10 @@ static bool sc_check_while_vars_defined(sc_ctx_t* ctx, ast_t* while_ast,
     }
 
     if(undef)
-    {
-      sc_report_undef_var(ctx, sym->def, sym->name);
-      ok = false;
-    }
+      sc_undef_vars_push(&undef_vars, sym);
   }
 
-  return ok;
+  return (undef_vars.count == 0) || sc_report_undef_vars(ctx, &undef_vars);
 }
 
 static void sc_record_while_value_break(sc_frame_t* f,
@@ -1727,6 +2139,13 @@ static void sc_record_while_value_break(sc_frame_t* f,
     if(sym_status_is_undefined(sc_state_get(state, sym->def, NULL)))
       sc_ast_set_insert(&exits->while_break_undef, sym->def);
   }
+}
+
+// Whether `consume` holds a consume in a loop part at depth `part` or deeper
+// that no exit of a loop part has reported.
+static bool sc_unreported_in_part(const sc_consume_t* consume, size_t part)
+{
+  return (consume->unreported & sc_depths_from(part)) != 0;
 }
 
 // Whether a key or `this` in `status` with the record `consume` holds a
@@ -1877,9 +2296,12 @@ static bool sc_route_loop_jump_to_frame(sc_ctx_t* ctx, size_t frame_idx,
   return ok;
 }
 
+// Route a break or continue at `jump_site`, or one that leaves the `try` or
+// `with` frame `from` after its cleanup clause, to the innermost frame of its
+// loop.
 static bool sc_route_loop_jump(sc_ctx_t* ctx, const sc_state_t* state,
   bool is_continue, bool has_break_value, size_t target_loop_depth,
-  ast_t* jump_site)
+  ast_t* jump_site, const sc_frame_t* from)
 {
   for(size_t i = ctx->frame_count; i > 0; i--)
   {
@@ -1893,16 +2315,49 @@ static bool sc_route_loop_jump(sc_ctx_t* ctx, const sc_state_t* state,
 
     if(f->loop_depth == target_loop_depth)
     {
-      return sc_route_loop_jump_to_frame(ctx, i - 1, state, is_continue,
-        has_break_value, jump_site);
+      bool ok = true;
+
+      if((ctx->owned_key_count > 0) && sc_owner_check_due(from))
+      {
+        // The jump's loop frame or a frame inside it.
+        size_t keep = sc_owner_exit_keep(ctx, SC_EXIT_JUMP);
+        pony_assert((keep > 0) && (keep <= i) &&
+          (ctx->frames[keep - 1].loop_depth == target_loop_depth));
+        ok = sc_check_owner_exits(ctx, keep, state, SC_EXIT_JUMP, jump_site,
+          target_loop_depth, sc_loop_part_scope(ctx, i - 1, target_loop_depth),
+          NULL);
+      }
+
+      if(!sc_route_loop_jump_to_frame(ctx, i - 1, state, is_continue,
+        has_break_value, jump_site))
+        ok = false;
+
+      return ok;
     }
   }
 
   return true;
 }
 
-// Resolve a static field chain (this.f, this.a.b, local.a.b) into (def, path).
-// Returns false when the root is a dynamic expression (e.g. foo().f).
+// The name of the field or tuple element that `ref`, a field reference or a
+// tuple element reference, names: the field's name, or `_1`, `_2` and so on.
+static const char* sc_path_segment(pass_opt_t* opt, ast_t* ref)
+{
+  ast_t* right = ast_childidx(ref, 1);
+
+  if(ast_id(ref) != TK_TUPLEELEMREF)
+    return ast_name(right);
+
+  // The expr pass makes the index zero-based.
+  char buf[32];
+  snprintf(buf, sizeof(buf), "_%llu",
+    (unsigned long long)(ast_int(right)->low + 1));
+  return stringtab(opt->strtab, buf);
+}
+
+// Resolve a static field chain (this.f, this.a.b, local.a.b, local._1.b) into
+// (def, path). The chain ends at a field. Returns false when the root is a
+// dynamic expression (e.g. foo().f).
 static bool sc_field_key(pass_opt_t* opt, ast_t* ast, ast_t** out_def,
   const char** out_path)
 {
@@ -1912,9 +2367,10 @@ static bool sc_field_key(pass_opt_t* opt, ast_t* ast, ast_t** out_def,
   ast_t* cur = ast;
 
   while((cur != NULL) && ((ast_id(cur) == TK_FVARREF) ||
-    (ast_id(cur) == TK_FLETREF) || (ast_id(cur) == TK_EMBEDREF)))
+    (ast_id(cur) == TK_FLETREF) || (ast_id(cur) == TK_EMBEDREF) ||
+    ((ast_id(cur) == TK_TUPLEELEMREF) && (depth > 0))))
   {
-    const char* seg = ast_name(ast_childidx(cur, 1));
+    const char* seg = sc_path_segment(opt, cur);
     single_seg = seg;
     total += strlen(seg) + 1;
     depth++;
@@ -1959,7 +2415,7 @@ static bool sc_field_key(pass_opt_t* opt, ast_t* ast, ast_t** out_def,
 
   for(size_t i = 0; i < depth; i++)
   {
-    const char* seg = ast_name(ast_childidx(cur, 1));
+    const char* seg = sc_path_segment(opt, cur);
     size_t len = strlen(seg);
     pos -= len;
     memcpy(buf + pos, seg, len);
@@ -2191,15 +2647,17 @@ static bool sc_forward_cleanup_exits(sc_ctx_t* ctx, sc_frame_t* saved,
     &live))
     ok = false;
 
-  if(live)
-    sc_route_error(ctx, &exits->cleanup_error_state, false, NULL);
+  if(live && !sc_route_error(ctx, &exits->cleanup_error_state, false, NULL,
+    saved->ast, saved))
+    ok = false;
 
   if(!sc_run_cleanup_cached(ctx, cleanup, &exits->cleanup_explicit_error_state,
     cache, &live))
     ok = false;
 
-  if(live)
-    sc_route_error(ctx, &exits->cleanup_explicit_error_state, true, saved->ast);
+  if(live && !sc_route_error(ctx, &exits->cleanup_explicit_error_state, true,
+    saved->ast, saved->ast, saved))
+    ok = false;
 
   if(!sc_run_cleanup_cached(ctx, cleanup, &exits->return_state, cache, &live))
     ok = false;
@@ -2215,7 +2673,8 @@ static bool sc_forward_cleanup_exits(sc_ctx_t* ctx, sc_frame_t* saved,
       sc_return_sites_move(&returns, &saved->returns);
     }
 
-    if(!sc_route_return(ctx, &exits->return_state, &returns, saved->ast))
+    if(!sc_route_return(ctx, &exits->return_state, &returns, saved->ast,
+      saved))
       ok = false;
   }
 
@@ -2227,7 +2686,7 @@ static bool sc_forward_cleanup_exits(sc_ctx_t* ctx, sc_frame_t* saved,
       ok = false;
 
     if(live && !sc_route_loop_jump(ctx, &j->state, j->is_continue,
-      j->has_value, saved->loop_depth, j->site))
+      j->has_value, saved->loop_depth, j->site, saved))
       ok = false;
   }
 
@@ -3639,12 +4098,13 @@ static const char* sc_entry_display_name(sc_ctx_t* ctx, ast_t* def,
   return stringtab_consume(ctx->opt->strtab, buf, len);
 }
 
-// Whether an exit has reported the key (def, path).
-static bool sc_loop_exit_reported(sc_ctx_t* ctx, ast_t* def, const char* path)
+// Whether `list` holds a report for the key (def, path) at any site.
+static bool sc_key_reported(const sc_key_reports_t* list, ast_t* def,
+  const char* path)
 {
-  for(size_t i = 0; i < ctx->reported_loop_exit_count; i++)
+  for(size_t i = 0; i < list->count; i++)
   {
-    const sc_loop_report_t* r = &ctx->reported_loop_exits[i];
+    const sc_key_report_t* r = &list->items[i];
 
     if((r->def == def) && (r->path == path))
       return true;
@@ -3653,71 +4113,182 @@ static bool sc_loop_exit_reported(sc_ctx_t* ctx, ast_t* def, const char* path)
   return false;
 }
 
-// True when the exit at `site` of the loop part with the scope `part_scope`
-// isn't yet reported for the key (def, path); records it. A quiet walk reports
-// to its scratch list, so it always returns true and records nothing.
-static bool sc_first_loop_report(sc_ctx_t* ctx, ast_t* site,
-  ast_t* part_scope, ast_t* def, const char* path)
+// Whether an exit has reported each field of `this` that is consumed in
+// `state`. No field may be unassigned in `state`.
+static bool sc_consumed_fields_reported(sc_ctx_t* ctx,
+  const sc_state_t* state)
+{
+  for(size_t i = 0; i < ctx->field_count; i++)
+  {
+    const char* name = ctx->field_names[i];
+    sym_status_t st = sc_state_get(state, NULL, name);
+
+    if(st == SYM_DEFINED)
+      continue;
+
+    pony_assert(sym_status_is_consumed(st));
+
+    if(!sc_key_reported(&ctx->reported_owner_exits, NULL, name) &&
+      !sc_key_reported(&ctx->reported_loop_exits, NULL, name))
+      return false;
+  }
+
+  return true;
+}
+
+// True when `list` doesn't hold the report (site, kind, part_scope, def, path)
+// yet; records it. A quiet walk reports to its scratch list, so it always
+// returns true and records nothing.
+static bool sc_first_key_report(sc_ctx_t* ctx, sc_key_reports_t* list,
+  ast_t* site, sc_exit_kind_t kind, ast_t* part_scope, ast_t* def,
+  const char* path)
 {
   if(ctx->quiet > 0)
     return true;
 
-  for(size_t i = 0; i < ctx->reported_loop_exit_count; i++)
-  {
-    const sc_loop_report_t* r = &ctx->reported_loop_exits[i];
+  return sc_key_reports_add(list, site, kind, part_scope, def, path);
+}
 
-    if((r->site == site) && (r->part_scope == part_scope) &&
-      (r->def == def) && (r->path == path))
-      return false;
+// True when the exit at `site` of the loop part with the scope `part_scope`
+// isn't yet reported for the key (def, path); records it.
+static bool sc_first_loop_report(sc_ctx_t* ctx, ast_t* site,
+  ast_t* part_scope, ast_t* def, const char* path)
+{
+  return sc_first_key_report(ctx, &ctx->reported_loop_exits, site,
+    SC_EXIT_JUMP, part_scope, def, path);
+}
+
+static const char* sc_key_display_name(sc_ctx_t* ctx, ast_t* def,
+  const char* path)
+{
+  if((def == NULL) && (path == NULL))
+    return "this";
+
+  return sc_entry_display_name(ctx, def, path);
+}
+
+// Reports that `name` is consumed where a loop exit at `site` leaves its loop
+// part, with an Info line at `witness`.
+static void sc_report_consumed_at_loop_exit(sc_ctx_t* ctx, ast_t* site,
+  const char* name, ast_t* witness)
+{
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, site,
+    "identifier '%s' is consumed when the loop exits", name);
+  sc_add_consume_info(&frame, witness, name);
+  errorframe_report(&frame, ctx->opt->check.errors);
+}
+
+// A key to report at one site, with the consume an Info line names.
+typedef struct sc_pending_t
+{
+  ast_t* def;
+  const char* path;
+  const sc_consume_t* consume;
+  // The owner of the key, for a report that an exit leaves an assignment.
+  const sc_owner_t* owner;
+} sc_pending_t;
+
+typedef struct sc_pendings_t
+{
+  sc_pending_t* items;
+  size_t count;
+  size_t cap;
+} sc_pendings_t;
+
+static void sc_pendings_push(sc_pendings_t* p, ast_t* def, const char* path,
+  const sc_consume_t* consume, const sc_owner_t* owner)
+{
+  if(p->count == p->cap)
+  {
+    size_t new_cap = (p->cap == 0) ? 4 : (p->cap * 2);
+    sc_pending_t* next = (sc_pending_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(sc_pending_t));
+
+    if(p->count > 0)
+      memcpy(next, p->items, p->count * sizeof(sc_pending_t));
+
+    if(p->items != NULL)
+      ponyint_pool_free_size(p->cap * sizeof(sc_pending_t), p->items);
+
+    p->items = next;
+    p->cap = new_cap;
   }
 
-  if(ctx->reported_loop_exit_count == ctx->reported_loop_exit_cap)
+  sc_pending_t* e = &p->items[p->count++];
+  e->def = def;
+  e->path = path;
+  e->consume = consume;
+  e->owner = owner;
+}
+
+static void sc_pendings_free(sc_pendings_t* p)
+{
+  if(p->items != NULL)
+    ponyint_pool_free_size(p->cap * sizeof(sc_pending_t), p->items);
+
+  p->items = NULL;
+  p->count = 0;
+  p->cap = 0;
+}
+
+// Orders two reports at one site by the position of the consume that each
+// names, then by name. The walker's state is in pointer order, which depends
+// on allocation, so it can't order the errors.
+static int sc_pending_cmp(sc_ctx_t* ctx, const sc_pending_t* a,
+  const sc_pending_t* b)
+{
+  ast_t* wa = a->consume->at;
+  ast_t* wb = b->consume->at;
+
+  if((wa != NULL) && (wb != NULL))
   {
-    size_t new_cap = (ctx->reported_loop_exit_cap == 0) ? 4 :
-      (ctx->reported_loop_exit_cap * 2);
-    sc_loop_report_t* next = (sc_loop_report_t*)ponyint_pool_alloc_size(
-      new_cap * sizeof(sc_loop_report_t));
+    int cmp = sc_pos_cmp(wa, wb);
 
-    if(ctx->reported_loop_exit_count > 0)
-    {
-      memcpy(next, ctx->reported_loop_exits,
-        ctx->reported_loop_exit_count * sizeof(sc_loop_report_t));
-    }
-
-    if(ctx->reported_loop_exits != NULL)
-    {
-      ponyint_pool_free_size(
-        ctx->reported_loop_exit_cap * sizeof(sc_loop_report_t),
-        ctx->reported_loop_exits);
-    }
-
-    ctx->reported_loop_exits = next;
-    ctx->reported_loop_exit_cap = new_cap;
+    if(cmp != 0)
+      return cmp;
+  }
+  else if(wa != wb)
+  {
+    return (wa == NULL) ? 1 : -1;
   }
 
-  sc_loop_report_t* r =
-    &ctx->reported_loop_exits[ctx->reported_loop_exit_count++];
-  r->site = site;
-  r->part_scope = part_scope;
-  r->def = def;
-  r->path = path;
-  return true;
+  return strcmp(sc_key_display_name(ctx, a->def, a->path),
+    sc_key_display_name(ctx, b->def, b->path));
+}
+
+static void sc_pendings_sort(sc_ctx_t* ctx, sc_pendings_t* p)
+{
+  for(size_t i = 1; i < p->count; i++)
+  {
+    sc_pending_t cur = p->items[i];
+    size_t j = i;
+
+    while((j > 0) && (sc_pending_cmp(ctx, &p->items[j - 1], &cur) > 0))
+    {
+      p->items[j] = p->items[j - 1];
+      j--;
+    }
+
+    p->items[j] = cur;
+  }
 }
 
 // Report the key (def, path), or `this` for a NULL def and path, with the
 // record `consume`, at the exit `site` of the loop part at depth `part` with
 // the scope `part_scope`. The end of the part and a break or continue don't
 // report a consume that an exit of a loop inside the part already reported on
-// every path that brings it here, so that one consume in nested loops gets one
-// error.
+// every path that brings it here, so that an outer loop doesn't report the
+// consume again.
 static void sc_report_loop_exit(sc_ctx_t* ctx, ast_t* site, ast_t* part_scope,
   size_t part, ast_t* def, const char* path, const sc_consume_t* consume)
 {
-  if((consume->unreported & sc_depths_from(part)) == 0)
+  if(!sc_unreported_in_part(consume, part))
   {
     // The part fails the loop rule, so an exit must have reported the key, or
     // the compile fails with no error. A quiet walk records no reports.
-    if((ctx->quiet > 0) || sc_loop_exit_reported(ctx, def, path))
+    if((ctx->quiet > 0) ||
+      sc_key_reported(&ctx->reported_loop_exits, def, path))
       return;
 
     // With assertions compiled out (PONY_NDEBUG without PONY_ALWAYS_ASSERT),
@@ -3728,13 +4299,284 @@ static void sc_report_loop_exit(sc_ctx_t* ctx, ast_t* site, ast_t* part_scope,
   if(!sc_first_loop_report(ctx, site, part_scope, def, path))
     return;
 
-  const char* name = ((def == NULL) && (path == NULL)) ? "this" :
-    sc_entry_display_name(ctx, def, path);
+  sc_report_consumed_at_loop_exit(ctx, site,
+    sc_key_display_name(ctx, def, path), consume->at);
+}
+
+// Enter the owner frame of `assign`, an assignment that the walk is in. The
+// frames inside the assignment are those whose node is within it.
+static sc_owner_t* sc_push_owner(sc_ctx_t* ctx, ast_t* assign)
+{
+  if(ctx->owner_count == ctx->owner_cap)
+  {
+    size_t new_cap = (ctx->owner_cap == 0) ? 8 : (ctx->owner_cap * 2);
+    sc_owner_t* next = (sc_owner_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(sc_owner_t));
+
+    if(ctx->owner_count > 0)
+      memcpy(next, ctx->owners, ctx->owner_count * sizeof(sc_owner_t));
+
+    if(ctx->owners != NULL)
+      ponyint_pool_free_size(ctx->owner_cap * sizeof(sc_owner_t), ctx->owners);
+
+    ctx->owners = next;
+    ctx->owner_cap = new_cap;
+  }
+
+  size_t frame_count = ctx->frame_count;
+
+  while((frame_count > 0) &&
+    ast_is_within(ctx->frames[frame_count - 1].ast, assign))
+    frame_count--;
+
+  sc_owner_t* o = &ctx->owners[ctx->owner_count++];
+  o->assign = assign;
+  o->frame_count = frame_count;
+  o->keys = NULL;
+  o->count = 0;
+  o->cap = 0;
+  return o;
+}
+
+// Leave the assignment `assign`, and its owner frame if it has one.
+static void sc_leave_assign(sc_ctx_t* ctx, ast_t* assign)
+{
+  if((ctx->owner_count == 0) ||
+    (ctx->owners[ctx->owner_count - 1].assign != assign))
+    return;
+
+  sc_owner_t* o = &ctx->owners[--ctx->owner_count];
+  ctx->owned_key_count -= o->count;
+
+  if(o->keys != NULL)
+    ponyint_pool_free_size(o->cap * sizeof(sc_owned_t), o->keys);
+}
+
+// The consume `consume` of the key (def, path) pairs with the nearest
+// enclosing assignment that can pair with it (refer_can_pair_field_consume),
+// which the walk is in. pass/refer.c has already checked that the assignment
+// writes the key.
+static void sc_own_key(sc_ctx_t* ctx, ast_t* consume, ast_t* def,
+  const char* path, bool literal)
+{
+  ast_t* assign = ast_parent(consume);
+
+  while((assign != NULL) && !refer_can_pair_field_consume(ctx->opt, assign))
+  {
+    switch(ast_id(assign))
+    {
+      case TK_NEW:
+      case TK_BE:
+      case TK_FUN:
+        return;
+
+      default: {}
+    }
+
+    assign = ast_parent(assign);
+  }
+
+  if(assign == NULL)
+    return;
+
+  sc_owner_t* o = NULL;
+
+  if((ctx->owner_count > 0) &&
+    (ctx->owners[ctx->owner_count - 1].assign == assign))
+    o = &ctx->owners[ctx->owner_count - 1];
+  else
+    o = sc_push_owner(ctx, assign);
+
+  for(size_t i = 0; i < o->count; i++)
+  {
+    if((o->keys[i].def == def) && (o->keys[i].path == path))
+      return;
+  }
+
+  if(o->count == o->cap)
+  {
+    size_t new_cap = (o->cap == 0) ? 2 : (o->cap * 2);
+    sc_owned_t* next = (sc_owned_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(sc_owned_t));
+
+    if(o->count > 0)
+      memcpy(next, o->keys, o->count * sizeof(sc_owned_t));
+
+    if(o->keys != NULL)
+      ponyint_pool_free_size(o->cap * sizeof(sc_owned_t), o->keys);
+
+    o->keys = next;
+    o->cap = new_cap;
+  }
+
+  ctx->owned_key_count++;
+  sc_owned_t* k = &o->keys[o->count++];
+  k->def = def;
+  k->path = path;
+  k->literal = literal;
+}
+
+// The most Info lines that sc_add_exit_infos adds to one error.
+#define SC_MAX_EXIT_INFOS 3
+
+// Adds Info lines at the first SC_MAX_EXIT_INFOS exits of `kind`, in source
+// order, that reached the cleanup of `from` with the key of `r` consumed.
+// `name` is the key's name. When there are more exits, the last line counts the
+// rest.
+static void sc_add_exit_infos(errorframe_t* frame, const sc_frame_t* from,
+  sc_exit_kind_t kind, const sc_pending_t* r, const char* name)
+{
+  ast_t* first[SC_MAX_EXIT_INFOS];
+  size_t kept = 0;
+  size_t total = 0;
+
+  for(size_t i = 0; i < from->consumed_exits.count; i++)
+  {
+    const sc_key_report_t* c = &from->consumed_exits.items[i];
+
+    if((c->kind != kind) || (c->def != r->def) || (c->path != r->path))
+      continue;
+
+    total++;
+
+    if(kept < SC_MAX_EXIT_INFOS)
+      kept++;
+    else if(sc_pos_cmp(c->site, first[kept - 1]) >= 0)
+      continue;
+
+    size_t j = kept - 1;
+
+    while((j > 0) && (sc_pos_cmp(first[j - 1], c->site) > 0))
+    {
+      first[j] = first[j - 1];
+      j--;
+    }
+
+    first[j] = c->site;
+  }
+
+  const char* exit = (kind == SC_EXIT_ERROR) ? "error" : "return";
+  const char* clause = (from->kind == SC_FRAME_TRY) ? "the then clause" :
+    "the dispose() call";
+
+  for(size_t i = 0; i < kept; i++)
+  {
+    size_t others = (i == (SC_MAX_EXIT_INFOS - 1)) ? (total - kept) : 0;
+
+    if(others == 0)
+    {
+      ast_error_frame(frame, first[i], "this %s reaches %s with '%s' consumed",
+        exit, clause, name);
+    }
+    else
+    {
+      ast_error_frame(frame, first[i],
+        "this %s and " __zu " other%s reach %s with '%s' consumed", exit,
+        others, (others == 1) ? "" : "s", clause, name);
+    }
+  }
+}
+
+// Reports that the exit `site` of `kind` leaves the assignment of `r` while
+// the key of `r` is consumed. `part_scope` is the scope of the loop part that
+// a break or continue leaves. `from` is the `try` or `with` frame whose
+// cleanup an error or a return passed, or NULL.
+static void sc_report_owner_exit(sc_ctx_t* ctx, sc_exit_kind_t kind,
+  ast_t* site, ast_t* part_scope, const sc_frame_t* from,
+  const sc_pending_t* r)
+{
+  const char* name = sc_key_display_name(ctx, r->def, r->path);
+
+  if(kind == SC_EXIT_JUMP)
+  {
+    // The loop rule reports a key at the same site and part only once, so
+    // the jump's arrival at its loop doesn't report the key again.
+    if(sc_first_loop_report(ctx, site, part_scope, r->def, r->path))
+      sc_report_consumed_at_loop_exit(ctx, site, name, r->consume->at);
+
+    return;
+  }
+
+  if(!sc_first_key_report(ctx, &ctx->reported_owner_exits, site, kind, NULL,
+    r->def, r->path))
+    return;
+
   errorframe_t frame = NULL;
-  ast_error_frame(&frame, site,
-    "identifier '%s' is consumed when the loop exits", name);
-  sc_add_consume_info(&frame, consume->at, name);
+
+  if(from == NULL)
+  {
+    ast_error_frame(&frame, site,
+      "this %s leaves the assignment to '%s' while '%s' is consumed",
+      (kind == SC_EXIT_ERROR) ? "error" : "return", name, name);
+  }
+  else
+  {
+    ast_error_frame(&frame, site,
+      "%s that passes through %s leaves the assignment to '%s' while '%s' is "
+      "consumed", (kind == SC_EXIT_ERROR) ? "an error" : "a return",
+      (from->kind == SC_FRAME_TRY) ? "the then clause of this try" :
+        "the dispose() call of this with", name, name);
+  }
+
+  ast_error_frame(&frame, r->owner->assign, "the assignment to '%s' is here",
+    name);
+  sc_add_consume_info(&frame, r->consume->at, name);
+
+  if(from != NULL)
+    sc_add_exit_infos(&frame, from, kind, r, name);
+
   errorframe_report(&frame, ctx->opt->check.errors);
+}
+
+// An error, a return, or a break or continue can't leave an assignment while
+// a key that a consume in it paired with is consumed. Checks the exit of
+// `kind` at `site` with `state`, which goes to the frame at index `keep - 1`,
+// or out of the function when `keep` is 0. It leaves the assignments entered
+// with `keep` frames or more. A break or continue leaves the loop part at
+// depth `part` with the scope `part_scope`, and isn't an error for a consume
+// that has no unreported depth in the part: an exit of a loop inside the part
+// reported the consume, or the consume is outside the part, in an assignment
+// around the loop that the jump doesn't leave. `from` is the `try` or `with`
+// frame whose cleanup an error or a return passed, or NULL. An exit from a
+// clause that can't run leaves nothing.
+static bool sc_check_owner_exits(sc_ctx_t* ctx, size_t keep,
+  const sc_state_t* state, sc_exit_kind_t kind, ast_t* site, size_t part,
+  ast_t* part_scope, const sc_frame_t* from)
+{
+  if(ctx->in_dead_code || (ctx->owned_key_count == 0) || !state->reachable ||
+    state->jumps_away)
+    return true;
+
+  sc_pendings_t pending = {NULL, 0, 0};
+
+  for(size_t i = ctx->owner_count; i > 0; i--)
+  {
+    const sc_owner_t* o = &ctx->owners[i - 1];
+
+    if(o->frame_count < keep)
+      break;
+
+    for(size_t j = 0; j < o->count; j++)
+    {
+      const sc_owned_t* k = &o->keys[j];
+      const sc_entry_t* e = sc_blocked_exit_entry(k, kind, state);
+
+      if((e == NULL) || ((kind == SC_EXIT_JUMP) &&
+        !sc_unreported_in_part(&e->consume, part)))
+        continue;
+
+      sc_pendings_push(&pending, k->def, k->path, &e->consume, o);
+    }
+  }
+
+  bool ok = pending.count == 0;
+  sc_pendings_sort(ctx, &pending);
+
+  for(size_t i = 0; i < pending.count; i++)
+    sc_report_owner_exit(ctx, kind, site, part_scope, from, &pending.items[i]);
+
+  sc_pendings_free(&pending);
+  return ok;
 }
 
 // A loop part (a condition or a body) that consumes a variable declared
@@ -3751,27 +4593,30 @@ static bool sc_check_part_exit(sc_ctx_t* ctx, ast_t* site, ast_t* part_scope,
   if(!state->reachable || state->jumps_away)
     return true;
 
-  bool ok = true;
+  sc_pendings_t pending = {NULL, 0, 0};
 
   if(sc_consumed_in_part(state->this_status, &state->this_consume, part))
-  {
-    sc_report_loop_exit(ctx, site, part_scope, part, NULL, NULL,
-      &state->this_consume);
-    ok = false;
-  }
+    sc_pendings_push(&pending, NULL, NULL, &state->this_consume, NULL);
 
   for(size_t i = 0; i < state->count; i++)
   {
     const sc_entry_t* e = &state->entries[i];
 
-    if(!sc_part_checks_entry(e, part, part_scope))
-      continue;
-
-    sc_report_loop_exit(ctx, site, part_scope, part, e->def, e->path,
-      &e->consume);
-    ok = false;
+    if(sc_part_checks_entry(e, part, part_scope))
+      sc_pendings_push(&pending, e->def, e->path, &e->consume, NULL);
   }
 
+  bool ok = pending.count == 0;
+  sc_pendings_sort(ctx, &pending);
+
+  for(size_t i = 0; i < pending.count; i++)
+  {
+    const sc_pending_t* r = &pending.items[i];
+    sc_report_loop_exit(ctx, site, part_scope, part, r->def, r->path,
+      r->consume);
+  }
+
+  sc_pendings_free(&pending);
   return ok;
 }
 
@@ -3892,8 +4737,9 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       *state = merged;
     }
 
-    if(!state->jumps_away && (ast_id(question) == TK_QUESTION))
-      sc_route_error(ctx, state, false, NULL);
+    if(!state->jumps_away && (ast_id(question) == TK_QUESTION) &&
+      !sc_route_error(ctx, state, false, NULL, question, NULL))
+      ok = false;
 
     return ok;
   }
@@ -3967,8 +4813,9 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     }
   }
 
-  if(!state->jumps_away && (ast_id(question) == TK_QUESTION))
-    sc_route_error(ctx, state, false, NULL);
+  if(!state->jumps_away && (ast_id(question) == TK_QUESTION) &&
+    !sc_route_error(ctx, state, false, NULL, question, NULL))
+    ok = false;
 
   return ok;
 }
@@ -4697,6 +5544,20 @@ static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   return ok;
 }
 
+// Whether `consume`, which consumes the local `def`, consumes a direct earlier
+// field or capture of an object literal or a lambda that is still being
+// built, which expr/lambda.c makes a local. The consume that passes that local
+// to the literal's constructor isn't one.
+static bool sc_is_literal_field_consume(sc_ctx_t* ctx, ast_t* consume,
+  ast_t* def)
+{
+  ast_t* parent = ast_parent(consume);
+
+  return (literal_field_for_decl(ctx->opt, def) != NULL) &&
+    ((parent == NULL) || !ast_has_annotation(parent,
+      LITERAL_FIELD_BINDING_ANNOTATION, ctx->opt->strtab));
+}
+
 // Consume the key (def, path) at `witness`, in the loop part being walked.
 static void sc_consume_key(sc_ctx_t* ctx, sc_state_t* state, ast_t* def,
   const char* path, ast_t* witness)
@@ -4813,7 +5674,15 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
       if((ast_id(term) == TK_VARREF) || (ast_id(term) == TK_LETREF) ||
         (ast_id(term) == TK_PARAMREF))
-        return sc_walk_local(ctx, term, state, ast);
+      {
+        bool ok = sc_walk_local(ctx, term, state, ast);
+        ast_t* def = (ast_t*)ast_data(term);
+
+        if((def != NULL) && sc_is_literal_field_consume(ctx, ast, def))
+          sc_own_key(ctx, ast, def, NULL, true);
+
+        return ok;
+      }
 
       if(ast_id(term) == TK_FVARREF)
       {
@@ -4831,6 +5700,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
             ok = false;
 
           sc_consume_key(ctx, state, root_def, path, ast);
+          sc_own_key(ctx, ast, root_def, path, false);
         }
 
         return ok;
@@ -4846,17 +5716,13 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       // wrong.
       AST_GET_CHILDREN(ast, left, right);
       sc_preregister_assign_decls(ctx, left, state);
-
       bool ok = sc_walk(ctx, right, state);
 
-      if(state->jumps_away)
-        return ok;
-
-      bool need_value = is_result_needed(ast, ctx->opt);
-
-      if(!sc_walk_assign_lhs(ctx, left, need_value, state))
+      if(!state->jumps_away &&
+        !sc_walk_assign_lhs(ctx, left, is_result_needed(ast, ctx->opt), state))
         ok = false;
 
+      sc_leave_assign(ctx, ast);
       return ok;
     }
 
@@ -4892,8 +5758,9 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
         }
       }
 
-      if(!state->jumps_away && (ast_id(question) == TK_QUESTION))
-        sc_route_error(ctx, state, false, NULL);
+      if(!state->jumps_away && (ast_id(question) == TK_QUESTION) &&
+        !sc_route_error(ctx, state, false, NULL, question, NULL))
+        ok = false;
 
       return ok;
     }
@@ -4906,7 +5773,11 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       {
         bool is_explicit = !ast_has_annotation(ast,
           SYNTHETIC_AS_ERROR_ANNOTATION, ctx->opt->strtab);
-        sc_route_error(ctx, state, is_explicit, is_explicit ? ast : NULL);
+
+        if(!sc_route_error(ctx, state, is_explicit, is_explicit ? ast : NULL,
+          ast, NULL))
+          ok = false;
+
         state->jumps_away = true;
       }
 
@@ -4922,10 +5793,9 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
         sc_return_sites_t returns;
         sc_return_sites_init(&returns);
 
-        if(ctx->is_constructor)
-          sc_return_sites_push(&returns, ast, sc_field_statuses(ctx, state));
+        sc_return_sites_push(&returns, ast, sc_field_statuses(ctx, state));
 
-        if(!sc_route_return(ctx, state, &returns, ast))
+        if(!sc_route_return(ctx, state, &returns, ast, NULL))
           ok = false;
 
         state->jumps_away = true;
@@ -4943,7 +5813,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       if(!state->jumps_away)
       {
         if(!sc_route_loop_jump(ctx, state, false, has_value, ctx->loop_depth,
-          ast))
+          ast, NULL))
           ok = false;
 
         state->jumps_away = true;
@@ -4955,7 +5825,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     case TK_CONTINUE:
     {
       bool ok = sc_route_loop_jump(ctx, state, true, false, ctx->loop_depth,
-        ast);
+        ast, NULL);
       state->jumps_away = true;
       return ok;
     }

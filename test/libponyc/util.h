@@ -105,6 +105,41 @@ protected:
   void test_expected_error_with_frame(const char* src, const char* pass,
     const char* error, const char* frame);
 
+  // Checks the position of the error at `index` in the list.
+  void check_error_at(size_t index, size_t line, size_t pos);
+
+  // Checks the position of the error at `index` in the list, and the text and
+  // position of its first Info line.
+  void check_error_info(size_t index, size_t line, size_t pos,
+    const char* info, size_t info_line, size_t info_pos);
+
+  // Checks that the list has an error and that every error has the text
+  // `msg`.
+  void check_every_error(const char* msg);
+
+  // Whether the first error has an Info line with the text `info`.
+  bool has_info(const char* info);
+
+  // Checks that the first error has an Info line with the text `info` at the
+  // given position.
+  void check_info_at(const char* info, size_t line, size_t pos);
+
+  // Checks that the error at `index` in the list has an Info line with the
+  // text `info` at the given position.
+  void check_info_at(size_t index, const char* info, size_t line, size_t pos);
+
+  // Checks the text and position of the Info line at `n` (from 0) of the error
+  // at `index` in the list.
+  void check_nth_info(size_t index, size_t n, const char* info, size_t line,
+    size_t pos);
+
+  // Checks the number of Info lines of the error at `index` in the list.
+  void check_info_count(size_t index, size_t count);
+
+  // Checks that the errors are for the unassigned locals in `names`, one
+  // letter each, in that order, on successive lines from `line`.
+  void check_unassigned_order(const char* names, size_t line);
+
   // Check that the 2 given sources compile to give the same AST for the first
   // module
   void test_equiv(const char* actual_src, const char* actual_pass,
@@ -160,6 +195,13 @@ private:
   ast_t* type_of_within(ast_t* ast, const char* name);
 
   ast_t* numeric_literal_within(ast_t* ast, uint64_t num);
+
+  // The error at `index` in the list, or NULL.
+  errormsg_t* nth_error(size_t index);
+
+  // The first Info line with the text `info` of the error at `index` in the
+  // list, or NULL.
+  errormsg_t* find_info(size_t index, const char* info);
 };
 
 

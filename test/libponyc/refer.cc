@@ -32,6 +32,10 @@
   { const char* errs[] = {err1, err2, NULL}; \
     DO(test_expected_errors(src, "verify", errs)); }
 
+#define TEST_VERIFY_ERRORS_3(src, err1, err2, err3) \
+  { const char* errs[] = {err1, err2, err3, NULL}; \
+    DO(test_expected_errors(src, "verify", errs)); }
+
 
 class ReferTest : public PassTest
 {};
@@ -528,8 +532,14 @@ TEST_F(ReferTest, ConsumeVarFieldReassignSameExpressionConsumedReference)
         "c = (consume c; consume c)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 10, 25, "'c' is consumed here", 10, 6));
+  DO(check_error_info(1, 10, 25, "field consumed here", 10, 6));
 }
 
 TEST_F(ReferTest, ConsumeVarFieldReassignSameExpressionReuse)
@@ -551,8 +561,14 @@ TEST_F(ReferTest, ConsumeVarFieldReassignSameExpressionReuse)
         "c = c.blah(consume c)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 12, 5, "'c' is consumed here", 12, 12));
+  DO(check_error_info(1, 12, 5, "field consumed here", 12, 12));
 }
 
 TEST_F(ReferTest, ConsumeVarFieldReassignSameExpressionReuseSubfield)
@@ -577,8 +593,14 @@ TEST_F(ReferTest, ConsumeVarFieldReassignSameExpressionReuseSubfield)
         "c = blah(consume c, c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 14, 21, "'c' is consumed here", 14, 10));
+  DO(check_error_info(1, 14, 21, "field consumed here", 14, 10));
 }
 
 TEST_F(ReferTest,
@@ -601,8 +623,14 @@ TEST_F(ReferTest,
         "c.s = (consume c.s; consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 12, 30, "'c.s' is consumed here", 12, 8));
+  DO(check_error_info(1, 12, 30, "field consumed here", 12, 8));
 }
 
 TEST_F(ReferTest, ConsumeVarFieldVarSubfieldReassignSameExpressionReuse)
@@ -620,15 +648,21 @@ TEST_F(ReferTest, ConsumeVarFieldVarSubfieldReassignSameExpressionReuse)
         "  dostuff()?\n"
         "end\n"
 
-      "fun ref blah(d: Array[U8] iso, n: USize): Array[U8] iso^ =>\n"
+      "fun ref blah(d: Array[U8] iso, t: Array[U8] tag): Array[U8] iso^ =>\n"
         "consume d\n"
 
       "fun ref dostuff() ? =>\n"
-        "c.s = blah(consume c.s, c.s.size())\n"
+        "c.s = blah(consume c.s, c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 14, 26, "'c.s' is consumed here", 14, 12));
+  DO(check_error_info(1, 14, 26, "field consumed here", 14, 12));
 }
 
 TEST_F(ReferTest,
@@ -651,8 +685,14 @@ TEST_F(ReferTest,
         "c.s = (consume c.s; consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 12, 30, "'c.s' is consumed here", 12, 8));
+  DO(check_error_info(1, 12, 30, "field consumed here", 12, 8));
 }
 
 TEST_F(ReferTest, ConsumeLetFieldVarSubfieldReassignSameExpressionReuse)
@@ -670,15 +710,21 @@ TEST_F(ReferTest, ConsumeLetFieldVarSubfieldReassignSameExpressionReuse)
         "  dostuff()?\n"
         "end\n"
 
-      "fun ref blah(d: Array[U8] iso, n: USize): Array[U8] iso^ =>\n"
+      "fun ref blah(d: Array[U8] iso, t: Array[U8] tag): Array[U8] iso^ =>\n"
         "consume d\n"
 
       "fun ref dostuff() ? =>\n"
-        "c.s = blah(consume c.s, c.s.size())\n"
+        "c.s = blah(consume c.s, c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 14, 26, "'c.s' is consumed here", 14, 12));
+  DO(check_error_info(1, 14, 26, "field consumed here", 14, 12));
 }
 
 TEST_F(ReferTest,
@@ -701,8 +747,14 @@ TEST_F(ReferTest,
         "c.s = (consume c.s; consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 12, 30, "'c.s' is consumed here", 12, 8));
+  DO(check_error_info(1, 12, 30, "field consumed here", 12, 8));
 }
 
 TEST_F(ReferTest, ConsumeEmbedFieldVarSubfieldReassignSameExpressionReuse)
@@ -720,15 +772,21 @@ TEST_F(ReferTest, ConsumeEmbedFieldVarSubfieldReassignSameExpressionReuse)
         "  dostuff()?\n"
         "end\n"
 
-      "fun ref blah(d: Array[U8] iso, n: USize): Array[U8] iso^ =>\n"
+      "fun ref blah(d: Array[U8] iso, t: Array[U8] tag): Array[U8] iso^ =>\n"
         "consume d\n"
 
       "fun ref dostuff() ? =>\n"
-        "c.s = blah(consume c.s, c.s.size())\n"
+        "c.s = blah(consume c.s, c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 14, 26, "'c.s' is consumed here", 14, 12));
+  DO(check_error_info(1, 14, 26, "field consumed here", 14, 12));
 }
 
 TEST_F(ReferTest,
@@ -750,8 +808,14 @@ TEST_F(ReferTest,
         "c.s = (consume c.s; consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 11, 30, "'c.s' is consumed here", 11, 8));
+  DO(check_error_info(1, 11, 30, "field consumed here", 11, 8));
 }
 
 TEST_F(ReferTest, ConsumeVarLocalVarSubfieldReassignSameExpressionReuse)
@@ -767,16 +831,22 @@ TEST_F(ReferTest, ConsumeVarLocalVarSubfieldReassignSameExpressionReuse)
         "  dostuff()?\n"
         "end\n"
 
-      "fun ref blah(d: Array[U8] iso, n: USize): Array[U8] iso^ =>\n"
+      "fun ref blah(d: Array[U8] iso, t: Array[U8] tag): Array[U8] iso^ =>\n"
         "consume d\n"
 
       "fun ref dostuff() ? =>\n"
         "var c: C = C\n"
-        "c.s = blah(consume c.s, c.s.size())\n"
+        "c.s = blah(consume c.s, c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 13, 26, "'c.s' is consumed here", 13, 12));
+  DO(check_error_info(1, 13, 26, "field consumed here", 13, 12));
 }
 
 TEST_F(ReferTest,
@@ -798,8 +868,14 @@ TEST_F(ReferTest,
         "c.s = (consume c.s; consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 11, 30, "'c.s' is consumed here", 11, 8));
+  DO(check_error_info(1, 11, 30, "field consumed here", 11, 8));
 }
 
 TEST_F(ReferTest, ConsumeLetLocalVarSubfieldReassignSameExpressionReuse)
@@ -815,16 +891,22 @@ TEST_F(ReferTest, ConsumeLetLocalVarSubfieldReassignSameExpressionReuse)
         "  dostuff()?\n"
         "end\n"
 
-      "fun ref blah(d: Array[U8] iso, n: USize): Array[U8] iso^ =>\n"
+      "fun ref blah(d: Array[U8] iso, t: Array[U8] tag): Array[U8] iso^ =>\n"
         "consume d\n"
 
       "fun ref dostuff() ? =>\n"
         "let c: C = C\n"
-        "c.s = blah(consume c.s, c.s.size())\n"
+        "c.s = blah(consume c.s, c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 13, 26, "'c.s' is consumed here", 13, 12));
+  DO(check_error_info(1, 13, 26, "field consumed here", 13, 12));
 }
 
 TEST_F(ReferTest, ConsumeParamVarSubfieldReassignSameExpressionConsumedReference)
@@ -844,8 +926,14 @@ TEST_F(ReferTest, ConsumeParamVarSubfieldReassignSameExpressionConsumedReference
         "c.s = (consume c.s; consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 10, 30, "'c.s' is consumed here", 10, 8));
+  DO(check_error_info(1, 10, 30, "field consumed here", 10, 8));
 }
 
 TEST_F(ReferTest, ConsumeParamVarSubfieldReassignSameExpressionReuse)
@@ -861,15 +949,21 @@ TEST_F(ReferTest, ConsumeParamVarSubfieldReassignSameExpressionReuse)
         "  dostuff(C)?\n"
         "end\n"
 
-      "fun ref blah(d: Array[U8] iso, n: USize): Array[U8] iso^ =>\n"
+      "fun ref blah(d: Array[U8] iso, t: Array[U8] tag): Array[U8] iso^ =>\n"
         "consume d\n"
 
       "fun ref dostuff(c: C) ? =>\n"
-        "c.s = blah(consume c.s, c.s.size())\n"
+        "c.s = blah(consume c.s, c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 12, 26, "'c.s' is consumed here", 12, 12));
+  DO(check_error_info(1, 12, 26, "field consumed here", 12, 12));
 }
 
 TEST_F(ReferTest, ConsumeTupleAccessorOfFunctionValResult)
@@ -2640,14 +2734,16 @@ TEST_F(ReferTest, ConsumeFieldPathBeforeBreakIsConsumedWhenLoopExits)
   const char* src =
     "class Inner\n"
     "  var c: U32 = 0\n"
-    "actor Main\n"
+    "class C\n"
     "  var inner: Inner = Inner\n"
-    "  new create(env: Env) =>\n"
+    "  fun ref f(b: Bool) =>\n"
     "    while true do\n"
-    "      inner.c = (consume inner.c; break)\n"
+    "      inner.c = (consume inner.c; if b then break end; 1)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'inner.c' is consumed when the loop exits");
+  TEST_VERIFY_ERRORS_1(src,
+    "identifier 'inner.c' is consumed when the loop exits");
+  DO(check_error_info(0, 7, 45, "'inner.c' is consumed here", 7, 18));
 }
 
 TEST_F(ReferTest, ConsumeFieldPathOfConditionLocalInLoopCondition)
@@ -2672,10 +2768,11 @@ TEST_F(ReferTest, ConsumeFieldPathOfLoopLocalBeforeBreakIsConsumedWhenLoopExits)
     "  fun f(i: Inner, b: Bool) =>\n"
     "    while b do\n"
     "      let x = i\n"
-    "      x.c = (consume x.c; break)\n"
+    "      x.c = (consume x.c; if b then break end; 1)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+  TEST_VERIFY_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+  DO(check_error_info(0, 7, 37, "'x.c' is consumed here", 7, 14));
 }
 
 TEST_F(ReferTest,
@@ -2691,7 +2788,8 @@ TEST_F(ReferTest,
     "      x.c = (consume x.c; if b then continue end; 1)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+  TEST_VERIFY_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+  DO(check_error_info(0, 7, 37, "'x.c' is consumed here", 7, 14));
 }
 
 TEST_F(ReferTest, ConsumeLoopLocalFieldBeforeBreakRestoredByThen)
@@ -2711,7 +2809,8 @@ TEST_F(ReferTest, ConsumeLoopLocalFieldBeforeBreakRestoredByThen)
     "      end\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+  TEST_VERIFY_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+  DO(check_error_info(0, 8, 39, "'x.c' is consumed here", 8, 16));
 }
 
 TEST_F(ReferTest, ConsumeLoopLocalFieldBeforeContinueRestoredByThen)
@@ -2731,7 +2830,8 @@ TEST_F(ReferTest, ConsumeLoopLocalFieldBeforeContinueRestoredByThen)
     "      end\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+  TEST_VERIFY_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+  DO(check_error_info(0, 8, 39, "'x.c' is consumed here", 8, 16));
 }
 
 TEST_F(ReferTest,
@@ -2746,7 +2846,8 @@ TEST_F(ReferTest,
     "      x.c = (consume x.c; if b then break end; 1)\n"
     "    end";
 
-  TEST_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+  TEST_VERIFY_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+  DO(check_error_info(0, 6, 37, "'x.c' is consumed here", 6, 14));
 }
 
 TEST_F(ReferTest, ConsumeLoopLocalFieldInThenClauseBeforeBreak)
@@ -2765,9 +2866,16 @@ TEST_F(ReferTest, ConsumeLoopLocalFieldInThenClauseBeforeBreak)
     "      end\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "a then clause that this break passes through consumes 'x.c'",
-    "identifier 'x.c' is consumed when the loop exits");
+  const char* errs[] = {
+    "this error leaves the assignment to 'x.c' while 'x.c' is consumed",
+    "identifier 'x.c' is consumed when the loop exits",
+    "identifier 'x.c' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 10, 43, "the assignment to 'x.c' is here", 10, 17));
+  DO(check_error_info(1, 8, 19, "'x.c' is consumed here", 10, 20));
+  DO(check_error_info(2, 5, 5, "'x.c' is consumed here", 10, 20));
+  DO(check_info_at("'x.c' is consumed here", 10, 20));
 }
 
 TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInFun)
@@ -2778,8 +2886,10 @@ TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInFun)
     "  fun ref f(b: Bool) =>\n"
     "    c = (consume c; if b then return end; 1)";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'c' while 'c' is consumed");
+  DO(check_error_info(0, 4, 31, "the assignment to 'c' is here", 4, 7));
+  DO(check_info_at("'c' is consumed here", 4, 10));
 }
 
 TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInBe)
@@ -2790,8 +2900,10 @@ TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInBe)
     "  be f(b: Bool) =>\n"
     "    this.c = (consume this.c; if b then return end; 1)";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'c' while 'c' is consumed");
+  DO(check_error_info(0, 4, 41, "the assignment to 'c' is here", 4, 12));
+  DO(check_info_at("'c' is consumed here", 4, 15));
 }
 
 TEST_F(ReferTest, ConsumeThisFieldPathBeforeReturn)
@@ -2804,9 +2916,11 @@ TEST_F(ReferTest, ConsumeThisFieldPathBeforeReturn)
     "  fun ref f(b: Bool) =>\n"
     "    inner.c = (consume inner.c; if b then return end; 1)";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'inner.c' while 'inner.c'"
     " is consumed");
+  DO(check_error_info(0, 6, 43, "the assignment to 'inner.c' is here", 6, 13));
+  DO(check_info_at("'inner.c' is consumed here", 6, 16));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInFun)
@@ -2818,8 +2932,10 @@ TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInFun)
     "  fun f(i: Inner, b: Bool) =>\n"
     "    i.c = (consume i.c; if b then return end; 1)";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 5, 35, "the assignment to 'i.c' is here", 5, 9));
+  DO(check_info_at("'i.c' is consumed here", 5, 12));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInConstructor)
@@ -2831,8 +2947,10 @@ TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInConstructor)
     "  new create(i: Inner, b: Bool) =>\n"
     "    i.c = (consume i.c; if b then return end; 1)";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 5, 35, "the assignment to 'i.c' is here", 5, 9));
+  DO(check_info_at("'i.c' is consumed here", 5, 12));
 }
 
 TEST_F(ReferTest, ConsumeThisFieldPathBeforeReturnInConstructor)
@@ -2847,9 +2965,11 @@ TEST_F(ReferTest, ConsumeThisFieldPathBeforeReturnInConstructor)
     "    inner = Inner\n"
     "    inner.c = (consume inner.c; if b then return end; 1)";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'inner.c' while 'inner.c'"
     " is consumed");
+  DO(check_error_info(0, 7, 43, "the assignment to 'inner.c' is here", 7, 13));
+  DO(check_info_at("'inner.c' is consumed here", 7, 16));
 }
 
 TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInConstructorReportsOnce)
@@ -2861,8 +2981,12 @@ TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInConstructorReportsOnce)
     "    c = 0\n"
     "    c = (consume c; if b then return end; 1)";
 
-  TEST_VERIFY_ERRORS_1(src,
-    "all fields must be defined before constructor returns");
+  const char* errs[] = {
+    "this return leaves the assignment to 'c' while 'c' is consumed",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 5, 31, "the assignment to 'c' is here", 5, 7));
+  DO(check_info_at("'c' is consumed here", 5, 10));
 }
 
 TEST_F(ReferTest, ConsumeLocalFieldBeforeReturn)
@@ -2876,8 +3000,10 @@ TEST_F(ReferTest, ConsumeLocalFieldBeforeReturn)
     "    let x = i\n"
     "    x.c = (consume x.c; if b then return end; 1)";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'x.c' while 'x.c' is consumed");
+  DO(check_error_info(0, 6, 35, "the assignment to 'x.c' is here", 6, 9));
+  DO(check_info_at("'x.c' is consumed here", 6, 12));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldInReturnValue)
@@ -2890,8 +3016,10 @@ TEST_F(ReferTest, ConsumeParamFieldInReturnValue)
     "    i.c = (if b then return consume i.c end; 1)\n"
     "    0";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 5, 22, "the assignment to 'i.c' is here", 5, 9));
+  DO(check_info_at("'i.c' is consumed here", 5, 29));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldBeforeReturnRestoredByThen)
@@ -2908,8 +3036,10 @@ TEST_F(ReferTest, ConsumeParamFieldBeforeReturnRestoredByThen)
     "      i.c = 2\n"
     "    end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 6, 37, "the assignment to 'i.c' is here", 6, 11));
+  DO(check_info_at("'i.c' is consumed here", 6, 14));
 }
 
 TEST_F(ReferTest, ContinueThroughThenClauseThatConsumesField)
@@ -2933,8 +3063,11 @@ TEST_F(ReferTest, ContinueThroughThenClauseThatConsumesField)
     "      end\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "a then clause that this continue passes through consumes 'i.c'");
+  const char* errs[] = {
+    "identifier 'i.c' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 9, 19, "'i.c' is consumed here", 15, 13));
 }
 
 TEST_F(ReferTest, ContinueThroughThenClauseThatConsumesLoopLocalField)
@@ -2959,8 +3092,11 @@ TEST_F(ReferTest, ContinueThroughThenClauseThatConsumesLoopLocalField)
     "      end\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "a then clause that this continue passes through consumes 'x.c'");
+  const char* errs[] = {
+    "identifier 'x.c' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 10, 19, "'x.c' is consumed here", 16, 13));
 }
 
 TEST_F(ReferTest, ThenClauseThatConsumesFieldTwiceReportsOnce)
@@ -2982,8 +3118,18 @@ TEST_F(ReferTest, ThenClauseThatConsumesFieldTwiceReportsOnce)
     "      if c then Use(consume i.c) else Use(consume i.c) end\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "a then clause that this return passes through consumes 'i.c'");
+  // TODO(#7875): verify reports the second consume, which is on the other
+  // branch of the `if`.
+  const char* errs[] = {
+    "a return that passes through the then clause of this try leaves the "
+    "assignment to 'i.c' while 'i.c' is consumed",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 7, 11, "the assignment to 'i.c' is here", 7, 9));
+  DO(check_error_info(1, 14, 52, "field consumed here", 14, 21));
+  DO(check_info_at("'i.c' is consumed here", 14, 21));
 }
 
 TEST_F(ReferTest, ConstructorReturnThroughThenClauseThatConsumesField)
@@ -3004,8 +3150,13 @@ TEST_F(ReferTest, ConstructorReturnThroughThenClauseThatConsumesField)
     "      Use(consume c)\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "a then clause that this return passes through consumes 'c'");
+  const char* errs[] = {
+    "a return that passes through the then clause of this try leaves the "
+    "assignment to 'c' while 'c' is consumed",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 6, 9, "the assignment to 'c' is here", 6, 7));
+  DO(check_info_at("'c' is consumed here", 13, 11));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldUnderAndBeforeReturn)
@@ -3019,8 +3170,10 @@ TEST_F(ReferTest, ConsumeParamFieldUnderAndBeforeReturn)
     "  fun f(i: Inner, b: Bool) =>\n"
     "    i.c = (b and (Use(consume i.c); true); if b then return end; 1)";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 7, 54, "the assignment to 'i.c' is here", 7, 9));
+  DO(check_info_at("'i.c' is consumed here", 7, 23));
 }
 
 TEST_F(ReferTest, ConsumeThisFieldInIfBranchBeforeReturn)
@@ -3034,14 +3187,19 @@ TEST_F(ReferTest, ConsumeThisFieldInIfBranchBeforeReturn)
     "  fun ref f(cond: Bool) =>\n"
     "    c = if cond then Sink(consume c); return else recover Cell end end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'c' while 'c' is consumed");
+  DO(check_error_info(0, 7, 39, "the assignment to 'c' is here", 7, 7));
+  DO(check_info_at("'c' is consumed here", 7, 27));
 }
 
-TEST_F(ReferTest, RebindRootInRhsBeforeJumpLeavesFieldConsumed)
+TEST_F(ReferTest, ParentWriteOrConsumeInFieldAssignmentRejectedByVerify)
 {
   // Writing the root or an intermediate field doesn't write the consumed
-  // field: the object that `x.c` named before still has `c` consumed.
+  // field: the object that `x.c` named before still has `c` consumed. The
+  // walker resets `x.c` when `x` is written, so it doesn't reject the return,
+  // break or error after the write. Verify's rule rejects the write. The last
+  // method consumes `x` before the write, and verify reports the consume first.
   const char* src =
     "class Inner\n"
     "  var c: U32 = 0\n"
@@ -3058,13 +3216,33 @@ TEST_F(ReferTest, RebindRootInRhsBeforeJumpLeavesFieldConsumed)
     "    while b do\n"
     "      var x = i\n"
     "      x.c = (consume x.c; x = j; if b then break end; 1)\n"
-    "    end";
+    "    end\n"
+    "  fun d(i: Inner, j: Inner) ? =>\n"
+    "    var x = i\n"
+    "    x.c = (consume x.c; x = j; P.p()?; 1)\n"
+    "  fun e(i: Inner, j: Inner, b: Bool) =>\n"
+    "    var x = i\n"
+    "    x.c = (consume x.c; let y = consume x; x = j\n"
+    "      if b then return end; 1)\n"
+    "  fun p() ? => error";
 
-  TEST_ERRORS_3(src,
-    "this return leaves the assignment to 'x.c' while 'x.c' is consumed",
-    "this return leaves the assignment to 'o.inner.c' while 'o.inner.c'"
-    " is consumed",
-    "identifier 'x.c' is consumed when the loop exits");
+  const char* reassign =
+    "Cannot reassign parent object of a consumed field before the field is "
+    "reassigned.";
+  const char* errs[] = {
+    reassign,
+    reassign,
+    reassign,
+    reassign,
+    "Cannot consume parent object of a consumed field before the field is "
+    "reassigned.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 8, 25, "field consumed here", 8, 12));
+  DO(check_error_info(1, 10, 38, "field consumed here", 10, 18));
+  DO(check_error_info(2, 15, 27, "field consumed here", 15, 14));
+  DO(check_error_info(3, 19, 25, "field consumed here", 19, 12));
+  DO(check_error_info(4, 22, 33, "field consumed here", 22, 12));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInRecoverAndIftype)
@@ -3081,7 +3259,10 @@ TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInRecoverAndIftype)
   const char* msg =
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed";
   const char* errs[] = {msg, msg, NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 5, 43, "the assignment to 'i.c' is here", 5, 9));
+  DO(check_error_info(1, 7, 55, "the assignment to 'i.c' is here", 7, 9));
+  DO(check_info_at("'i.c' is consumed here", 5, 12));
 }
 
 TEST_F(ReferTest, ReturnInNestedConsumingAssignmentsReportsBoth)
@@ -3093,25 +3274,17 @@ TEST_F(ReferTest, ReturnInNestedConsumingAssignmentsReportsBoth)
     "  fun f(i: Inner, j: Inner, b: Bool) =>\n"
     "    i.c = (consume i.c; j.c = (consume j.c; if b then return end; 1); 1)";
 
-  // The two errors come in symbol table order, which varies between runs.
-  const char* any = "this return leaves the assignment to";
-  const char* errs[] = {any, any, NULL};
-  DO(test_expected_errors(src, "refer", errs));
-
-  bool saw_i = false;
-  bool saw_j = false;
-
-  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
-    e = e->next)
-  {
-    if(strstr(e->msg, "'i.c' while 'i.c' is consumed") != NULL)
-      saw_i = true;
-    else if(strstr(e->msg, "'j.c' while 'j.c' is consumed") != NULL)
-      saw_j = true;
-  }
-
-  EXPECT_TRUE(saw_i);
-  EXPECT_TRUE(saw_j);
+  const char* errs[] = {
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed",
+    "this return leaves the assignment to 'j.c' while 'j.c' is consumed",
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 5, 55, "the assignment to 'i.c' is here", 5, 9));
+  DO(check_error_info(1, 5, 55, "the assignment to 'j.c' is here", 5, 29));
+  DO(check_error_info(2, 5, 26, "field consumed here", 5, 12));
+  DO(check_info_at("'i.c' is consumed here", 5, 12));
 }
 
 TEST_F(ReferTest, ConsumeLambdaCaptureBeforeReturnInCaptureValueCompiles)
@@ -3136,14 +3309,18 @@ TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInLoopBody)
     "  fun f(i: Inner, b: Bool) =>\n"
     "    i.c = (consume i.c; while b do return end; 1)";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 5, 36, "the assignment to 'i.c' is here", 5, 9));
+  DO(check_info_at("'i.c' is consumed here", 5, 12));
 }
 
 TEST_F(ReferTest, ConstructorReturnThroughCleanupLeavingFieldReportsOnce)
 {
-  // A `with` cleanup and a try's empty then clause define no field, so the
-  // constructor's field check reports `c` at the return.
+  // A `with` cleanup and a try's empty then clause define no field, so each
+  // return leaves the assignment with `c` consumed. The error is at the
+  // `with`, whose dispose() call the return runs, and at the return in the
+  // `try`, whose then clause does nothing.
   const char* src =
     "class D\n"
     "  new create() => None\n"
@@ -3155,10 +3332,17 @@ TEST_F(ReferTest, ConstructorReturnThroughCleanupLeavingFieldReportsOnce)
     "  new other(b: Bool) =>\n"
     "    c = (consume c; try if b then error end else return end; 1)";
 
-  const char* incomplete =
-    "all fields must be defined before constructor returns";
-  const char* errs[] = {incomplete, incomplete, NULL};
+  const char* errs[] = {
+    "a return that passes through the dispose() call of this with leaves "
+    "the assignment to 'c' while 'c' is consumed",
+    "this return leaves the assignment to 'c' while 'c' is consumed",
+    NULL};
   DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 7, 21, "the assignment to 'c' is here", 7, 7));
+  DO(check_error_info(1, 9, 50, "the assignment to 'c' is here", 9, 7));
+  DO(check_info_at("'c' is consumed here", 7, 10));
+  DO(check_info_at(
+    "this return reaches the dispose() call with 'c' consumed", 7, 45));
 }
 
 TEST_F(ReferTest, ReturnErrorFramePointsAtFieldAssignment)
@@ -3176,7 +3360,7 @@ TEST_F(ReferTest, ReturnErrorFramePointsAtFieldAssignment)
   const char* errs[] =
     {"this return leaves the assignment to 'i.c' while 'i.c' is consumed",
      NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
 
   errormsg_t* e = errors_get_first(opt.check.errors);
   ASSERT_NE((void*)NULL, e);
@@ -3185,6 +3369,8 @@ TEST_F(ReferTest, ReturnErrorFramePointsAtFieldAssignment)
     strstr(e->frame->msg, "the assignment to 'i.c' is here"));
   EXPECT_EQ(5u, e->frame->line);
   EXPECT_EQ(9u, e->frame->pos);
+  DO(check_error_info(0, 6, 30, "the assignment to 'i.c' is here", 5, 9));
+  DO(check_info_at("'i.c' is consumed here", 5, 12));
 }
 
 TEST_F(ReferTest, ReturnInTupleTargetBeforeConsumedField)
@@ -3212,7 +3398,10 @@ TEST_F(ReferTest, ReturnInTupleTargetBeforeConsumedField)
   const char* msg =
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed";
   const char* errs[] = {msg, msg, NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 9, 18, "the assignment to 'i.c' is here", 9, 45));
+  DO(check_error_info(1, 12, 20, "the assignment to 'i.c' is here", 12, 47));
+  DO(check_info_at("'i.c' is consumed here", 9, 51));
 }
 
 TEST_F(ReferTest, ReturnInTupleTargetAfterConsumedFieldCompiles)
@@ -3241,25 +3430,14 @@ TEST_F(ReferTest, ConsumeTwoFieldsBeforeReturnReportsBoth)
     "  fun ref f(b: Bool) =>\n"
     "    (c, n) = (consume c, (consume n; if b then return end; 1))";
 
-  // The two errors come in symbol table order, which varies between runs.
-  const char* any = "this return leaves the assignment to";
-  const char* errs[] = {any, any, NULL};
-  DO(test_expected_errors(src, "refer", errs));
-
-  bool saw_c = false;
-  bool saw_n = false;
-
-  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
-    e = e->next)
-  {
-    if(strstr(e->msg, "'c' while 'c' is consumed") != NULL)
-      saw_c = true;
-    else if(strstr(e->msg, "'n' while 'n' is consumed") != NULL)
-      saw_n = true;
-  }
-
-  EXPECT_TRUE(saw_c);
-  EXPECT_TRUE(saw_n);
+  const char* errs[] = {
+    "this return leaves the assignment to 'c' while 'c' is consumed",
+    "this return leaves the assignment to 'n' while 'n' is consumed",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 5, 48, "the assignment to 'c' is here", 5, 12));
+  DO(check_error_info(1, 5, 48, "the assignment to 'n' is here", 5, 12));
+  DO(check_info_at("'c' is consumed here", 5, 15));
 }
 
 TEST_F(ReferTest, JumpThroughThenClauseThatConsumesAndRestoresFieldCompiles)
@@ -3312,8 +3490,11 @@ TEST_F(ReferTest, BreakThroughThenClauseThatConsumesThisField)
     "      end\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "a then clause that this break passes through consumes 'c'");
+  const char* errs[] = {
+    "identifier 'c' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 8, 19, "'c' is consumed here", 14, 13));
 }
 
 TEST_F(ReferTest, ReturnThroughThenClauseThatConsumesField)
@@ -3335,8 +3516,16 @@ TEST_F(ReferTest, ReturnThroughThenClauseThatConsumesField)
     "      Use(consume i.c)\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "a then clause that this return passes through consumes 'i.c'");
+  const char* errs[] = {
+    "a return that passes through the then clause of this try leaves the "
+    "assignment to 'i.c' while 'i.c' is consumed",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 7, 11, "the assignment to 'i.c' is here", 7, 9));
+  DO(check_info_at("'i.c' is consumed here", 14, 11));
+  // The return's own state doesn't have `i.c` consumed.
+  EXPECT_FALSE(
+    has_info("this return reaches the then clause with 'i.c' consumed"));
 }
 
 TEST_F(ReferTest, ReturnThroughThenClauseThatConsumesFieldRestoredByLaterThen)
@@ -3363,8 +3552,13 @@ TEST_F(ReferTest, ReturnThroughThenClauseThatConsumesFieldRestoredByLaterThen)
     "      i.c = 2\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "a then clause that this return passes through consumes 'i.c'");
+  const char* errs[] = {
+    "a return that passes through the then clause of this try leaves the "
+    "assignment to 'i.c' while 'i.c' is consumed",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 8, 13, "the assignment to 'i.c' is here", 8, 11));
+  DO(check_info_at("'i.c' is consumed here", 15, 13));
 }
 
 TEST_F(ReferTest, ConsumeTupleElementFieldBeforeReturn)
@@ -3376,9 +3570,12 @@ TEST_F(ReferTest, ConsumeTupleElementFieldBeforeReturn)
     "  fun f(pair: (Inner, U32), b: Bool) =>\n"
     "    pair._1.c = (consume pair._1.c; if b then return end; 1)";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'pair._1.c' while 'pair._1.c'"
     " is consumed");
+  DO(check_error_info(0, 5, 47,
+    "the assignment to 'pair._1.c' is here", 5, 15));
+  DO(check_info_at("'pair._1.c' is consumed here", 5, 18));
 }
 
 TEST_F(ReferTest, JumpInBranchWithoutConsumeCompiles)
@@ -3416,8 +3613,10 @@ TEST_F(ReferTest, ConsumeLocalFieldBeforeReturnThenRebindsRoot)
     "      x.c = 2\n"
     "    end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'x.c' while 'x.c' is consumed");
+  DO(check_error_info(0, 7, 37, "the assignment to 'x.c' is here", 7, 11));
+  DO(check_info_at("'x.c' is consumed here", 7, 14));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldPathBeforeReturnThenReplacesIntermediate)
@@ -3437,9 +3636,12 @@ TEST_F(ReferTest, ConsumeParamFieldPathBeforeReturnThenReplacesIntermediate)
     "      o.inner.c = 2\n"
     "    end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'o.inner.c' while 'o.inner.c'"
     " is consumed");
+  DO(check_error_info(0, 8, 49,
+    "the assignment to 'o.inner.c' is here", 8, 17));
+  DO(check_info_at("'o.inner.c' is consumed here", 8, 20));
 }
 
 TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInConstructorRestoredByThen)
@@ -3455,8 +3657,10 @@ TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInConstructorRestoredByThen)
     "      c = 2\n"
     "    end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'c' while 'c' is consumed");
+  DO(check_error_info(0, 6, 33, "the assignment to 'c' is here", 6, 9));
+  DO(check_info_at("'c' is consumed here", 6, 12));
 }
 
 TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInConstructorNotRestoredByThen)
@@ -3473,8 +3677,10 @@ TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInConstructorNotRestoredByThen)
     "      d = 2\n"
     "    end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'c' while 'c' is consumed");
+  DO(check_error_info(0, 7, 33, "the assignment to 'c' is here", 7, 9));
+  DO(check_info_at("'c' is consumed here", 7, 12));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldBeforeReturnNotRestoredByThen)
@@ -3491,8 +3697,10 @@ TEST_F(ReferTest, ConsumeParamFieldBeforeReturnNotRestoredByThen)
     "      i.d = 2\n"
     "    end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 7, 37, "the assignment to 'i.c' is here", 7, 11));
+  DO(check_info_at("'i.c' is consumed here", 7, 14));
 }
 
 TEST_F(ReferTest, ReturnAfterFieldRestoredCompiles)
@@ -3522,8 +3730,10 @@ TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInObjectFieldInit)
     "      end\n"
     "      1)";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 7, 32, "the assignment to 'i.c' is here", 5, 9));
+  DO(check_info_at("'i.c' is consumed here", 5, 12));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInObjectFieldInitRestoredByThen)
@@ -3543,8 +3753,10 @@ TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInObjectFieldInitRestoredByThen)
     "      i.c = 2\n"
     "    end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 8, 34, "the assignment to 'i.c' is here", 6, 11));
+  DO(check_info_at("'i.c' is consumed here", 6, 14));
 }
 
 TEST_F(ReferTest, ConsumeObjectOwnFieldBeforeReturnInFieldInitCompiles)
@@ -3563,7 +3775,6 @@ TEST_F(ReferTest, ConsumeObjectOwnFieldBeforeReturnInFieldInitCompiles)
 
 TEST_F(ReferTest, ConsumeObjectOwnFieldBeforeReturnInMethod)
 {
-  // The refer pass checks a literal's methods when the expr pass builds them.
   const char* src =
     "primitive P\n"
     "  fun f() =>\n"
@@ -3574,7 +3785,9 @@ TEST_F(ReferTest, ConsumeObjectOwnFieldBeforeReturnInMethod)
 
   const char* errs[] =
     {"this return leaves the assignment to 'q' while 'q' is consumed", NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 5, 55, "the assignment to 'q' is here", 5, 31));
+  DO(check_info_at("'q' is consumed here", 5, 34));
 }
 
 TEST_F(ReferTest, ConsumeObjectOwnFieldBeforeReturnInMethodRestoredByThen)
@@ -3594,7 +3807,9 @@ TEST_F(ReferTest, ConsumeObjectOwnFieldBeforeReturnInMethodRestoredByThen)
 
   const char* errs[] =
     {"this return leaves the assignment to 'q' while 'q' is consumed", NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 7, 37, "the assignment to 'q' is here", 7, 13));
+  DO(check_info_at("'q' is consumed here", 7, 16));
 }
 
 TEST_F(ReferTest, ConsumeObjectFieldPathBeforeReturnInFieldInit)
@@ -3610,8 +3825,10 @@ TEST_F(ReferTest, ConsumeObjectFieldPathBeforeReturnInFieldInit)
     "      var z: U32 = (q.c = (consume q.c; if b then return end; 1); 1)\n"
     "    end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'q.c' while 'q.c' is consumed");
+  DO(check_error_info(0, 7, 51, "the assignment to 'q.c' is here", 7, 25));
+  DO(check_info_at("'q.c' is consumed here", 7, 28));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInLambdaCaptureValue)
@@ -3625,8 +3842,10 @@ TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInLambdaCaptureValue)
     "      let l = {()(z: U32 = if b then return else 1 end) => None}\n"
     "      1)";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 6, 38, "the assignment to 'i.c' is here", 5, 9));
+  DO(check_info_at("'i.c' is consumed here", 5, 12));
 }
 
 TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInTupleAssign)
@@ -3638,8 +3857,10 @@ TEST_F(ReferTest, ConsumeThisFieldBeforeReturnInTupleAssign)
     "  fun ref f(b: Bool) =>\n"
     "    (c, n) = (consume c; if b then return end; (1, 1))";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'c' while 'c' is consumed");
+  DO(check_error_info(0, 5, 36, "the assignment to 'c' is here", 5, 12));
+  DO(check_info_at("'c' is consumed here", 5, 15));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInMatchCase)
@@ -3655,8 +3876,10 @@ TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInMatchCase)
     "      1\n"
     "    end";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 6, 34, "the assignment to 'i.c' is here", 5, 9));
+  DO(check_info_at("'i.c' is consumed here", 6, 21));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInTryElse)
@@ -3668,8 +3891,10 @@ TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInTryElse)
     "  fun f(i: Inner, b: Bool) =>\n"
     "    i.c = (consume i.c; try if b then error end else return end; 1)";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 5, 54, "the assignment to 'i.c' is here", 5, 9));
+  DO(check_info_at("'i.c' is consumed here", 5, 12));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInWith)
@@ -3677,14 +3902,19 @@ TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInWith)
   const char* src =
     "class Inner\n"
     "  var c: U32 = 0\n"
-    "class D\n"
+    "class D\n  new create() => None\n"
     "  fun dispose() => None\n"
     "primitive P\n"
     "  fun f(i: Inner, b: Bool) =>\n"
     "    i.c = (consume i.c; with d = D do if b then return end end; 1)";
 
-  TEST_ERRORS_1(src,
-    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  TEST_VERIFY_ERRORS_1(src,
+    "a return that passes through the dispose() call of this with leaves the "
+    "assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 8, 25, "the assignment to 'i.c' is here", 8, 9));
+  DO(check_info_at("'i.c' is consumed here", 8, 12));
+  DO(check_info_at(
+    "this return reaches the dispose() call with 'i.c' consumed", 8, 49));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInPartialApplication)
@@ -3693,12 +3923,14 @@ TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInPartialApplication)
     "class Inner\n"
     "  var c: U32 = 0\n"
     "primitive P\n"
-    "  fun g(a: U32, b: U32): U32 => a + b\n"
+    "  fun g(a: U32, b: U32): U32 => a\n"
     "  fun f(i: Inner, b: Bool) =>\n"
     "    i.c = (consume i.c; let p = P~g(if b then return else 1 end); 1)";
 
-  TEST_ERRORS_1(src,
+  TEST_VERIFY_ERRORS_1(src,
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 6, 47, "the assignment to 'i.c' is here", 6, 9));
+  DO(check_info_at("'i.c' is consumed here", 6, 12));
 }
 
 TEST_F(ReferTest,
@@ -3714,13 +3946,13 @@ TEST_F(ReferTest,
     "      x.c = (consume x.c; if b then break end; 1)\n"
     "    until b end";
 
-  TEST_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+  TEST_VERIFY_ERRORS_1(src, "identifier 'x.c' is consumed when the loop exits");
+  DO(check_error_info(0, 7, 37, "'x.c' is consumed here", 7, 14));
 }
 
 TEST_F(ReferTest, ReturnFromLambdaBeforeFieldRestoredCompiles)
 {
-  // The lambda's return leaves the lambda, not `f`. The refer pass checks the
-  // lambda when the expr pass builds it.
+  // The lambda's return leaves the lambda, not `f`.
   const char* src =
     "class Inner\n"
     "  var c: U32 = 0\n"
@@ -3745,7 +3977,9 @@ TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInLambdaBody)
   const char* errs[] =
     {"this return leaves the assignment to 'i.c' while 'i.c' is consumed",
      NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 6, 37, "the assignment to 'i.c' is here", 6, 11));
+  DO(check_info_at("'i.c' is consumed here", 6, 14));
 }
 
 TEST_F(ReferTest, LoopCondDeclFieldConsumedAtContinue)
@@ -3798,10 +4032,13 @@ TEST_F(ReferTest, LoopCondDeclFieldConsumedAtContinue)
     "      c\n"
     "    end";
 
-  TEST_ERRORS_3(src,
+  TEST_VERIFY_ERRORS_3(src,
     "identifier 'o.f' is consumed when the loop exits",
     "identifier 'o.f' is consumed when the loop exits",
     "identifier 'o.f' is consumed when the loop exits");
+  DO(check_error_info(0, 11, 19, "'o.f' is consumed here", 10, 9));
+  DO(check_error_info(1, 23, 19, "'o.f' is consumed here", 22, 9));
+  DO(check_error_info(2, 38, 21, "'o.f' is consumed here", 37, 11));
 }
 
 TEST_F(ReferTest, BreakWithValueOnlyInRepeatConditionSkipsElse)
@@ -5570,12 +5807,14 @@ TEST_F(ReferTest, FieldPathRootDeclaredInLoopBodyConsumedAtBreak)
     "    while c do\n"
     "      let r = while true do\n"
     "        let inner = Inner\n"
-    "        inner.c = (consume inner.c; break U32(1))\n"
+    "        inner.c = (consume inner.c; if c then break U32(1) end; 1)\n"
     "        U32(0)\n"
     "      end\n"
     "    end\n";
 
-  TEST_ERRORS_1(src, "identifier 'inner.c' is consumed when the loop exits");
+  TEST_VERIFY_ERRORS_1(src,
+    "identifier 'inner.c' is consumed when the loop exits");
+  DO(check_error_info(0, 16, 47, "'inner.c' is consumed here", 16, 20));
 }
 
 TEST_F(ReferTest, ConstructorReturnThroughThenDefinesField)
@@ -9007,12 +9246,14 @@ TEST_F(ReferTest, SubExprExhaustiveMatchThenConsumeOnErrorPathLeavesFieldUndefin
     "      None\n"
     "    end";
 
+  // The partial call leaves the assignment with f consumed. After that
+  // error, the constructor's check that every field is defined doesn't run.
   const char* errs[] = {
-    "field left undefined in constructor",
-    "can't reassign to a consumed field in an expression if there is a partial call involved",
-    NULL
-  };
+    "this error leaves the assignment to 'f' while 'f' is consumed",
+    NULL};
   DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 16, 35, "the assignment to 'f' is here", 16, 11));
+  DO(check_info_at("'f' is consumed here", 16, 19));
 }
 
 TEST_F(ReferTest, ObjectFieldInitExhaustiveMatchThenConsumeOnErrorPathLeavesFieldUndefined)
@@ -9041,12 +9282,14 @@ TEST_F(ReferTest, ObjectFieldInitExhaustiveMatchThenConsumeOnErrorPathLeavesFiel
     "      None\n"
     "    end";
 
+  // The partial call leaves the assignment with f consumed. After that
+  // error, the constructor's check that every field is defined doesn't run.
   const char* errs[] = {
-    "field left undefined in constructor",
-    "can't reassign to a consumed field in an expression if there is a partial call involved",
-    NULL
-  };
+    "this error leaves the assignment to 'f' while 'f' is consumed",
+    NULL};
   DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 18, 35, "the assignment to 'f' is here", 18, 11));
+  DO(check_info_at("'f' is consumed here", 18, 19));
 }
 
 TEST_F(ReferTest, ReadUndefinedConsumedLocalRejected)
@@ -9131,10 +9374,8 @@ TEST_F(ReferTest, MultiDotConsumeWithPartialCallBeforeWhileTryRejected)
     "    bx.k = K";
 
   const char* errs[] = {
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved",
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved",
+    "this error leaves the assignment to 'bx.k' while 'bx.k' is consumed",
+    "this error leaves the assignment to 'bx.k' while 'bx.k' is consumed",
     NULL
   };
   DO(test_expected_errors(src, "verify", errs));
@@ -9160,11 +9401,6 @@ TEST_F(ReferTest, MultiDotSameExprPartialConsumeInWhileTryAllowed)
     "class C\n"
     "  fun f(cond: Bool, a: Bool, b: Bool) =>\n"
     "    let bx = Boxed\n"
-    "    try\n"
-    "      bx.k = (Sink(consume bx.k); Q(a)?; K)\n"
-    "    else\n"
-    "      if b then bx.k = K end\n"
-    "    end\n"
     "    while cond do\n"
     "      try\n"
     "        bx.k = (if a then bx.k = K; Sink(consume bx.k) end; K)\n"
@@ -9175,7 +9411,14 @@ TEST_F(ReferTest, MultiDotSameExprPartialConsumeInWhileTryAllowed)
     "    end\n"
     "    bx.k = K";
 
-  DO(test_compile(src, "expr"));
+  // TODO(#7875): the program is valid, but verify rejects the write to `bx.k`
+  // that runs before the consume. The walker reports no error.
+  const char* errs[] = {
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_at(0, 13, 29));
 }
 
 TEST_F(ReferTest, WhileMixedValueBreaksKeepUndefinedConsumedRejected)

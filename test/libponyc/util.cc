@@ -546,6 +546,132 @@ void PassTest::test_expected_error_with_frame(const char* src,
 }
 
 
+void PassTest::check_error_at(size_t index, size_t line, size_t pos)
+{
+  errormsg_t* e = nth_error(index);
+  ASSERT_NE((void*)NULL, e);
+  EXPECT_EQ(line, e->line);
+  EXPECT_EQ(pos, e->pos);
+}
+
+
+void PassTest::check_error_info(size_t index, size_t line, size_t pos,
+  const char* info, size_t info_line, size_t info_pos)
+{
+  DO(check_error_at(index, line, pos));
+  errormsg_t* e = nth_error(index);
+  ASSERT_NE((void*)NULL, e->frame);
+  EXPECT_STREQ(info, e->frame->msg);
+  EXPECT_EQ(info_line, e->frame->line);
+  EXPECT_EQ(info_pos, e->frame->pos);
+}
+
+
+void PassTest::check_every_error(const char* msg)
+{
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((void*)NULL, e);
+
+  for(; e != NULL; e = e->next)
+    EXPECT_STREQ(msg, e->msg);
+}
+
+
+bool PassTest::has_info(const char* info)
+{
+  return find_info(0, info) != NULL;
+}
+
+
+void PassTest::check_info_at(const char* info, size_t line, size_t pos)
+{
+  check_info_at(0, info, line, pos);
+}
+
+
+void PassTest::check_info_at(size_t index, const char* info, size_t line,
+  size_t pos)
+{
+  errormsg_t* f = find_info(index, info);
+  ASSERT_NE((void*)NULL, f) << "No Info line: " << info;
+  EXPECT_EQ(line, f->line);
+  EXPECT_EQ(pos, f->pos);
+}
+
+
+void PassTest::check_nth_info(size_t index, size_t n, const char* info,
+  size_t line, size_t pos)
+{
+  errormsg_t* e = nth_error(index);
+  ASSERT_NE((void*)NULL, e);
+  errormsg_t* f = e->frame;
+
+  for(size_t i = 0; (i < n) && (f != NULL); i++)
+    f = f->frame;
+
+  ASSERT_NE((void*)NULL, f);
+  EXPECT_STREQ(info, f->msg);
+  EXPECT_EQ(line, f->line);
+  EXPECT_EQ(pos, f->pos);
+}
+
+
+void PassTest::check_info_count(size_t index, size_t count)
+{
+  errormsg_t* e = nth_error(index);
+  ASSERT_NE((void*)NULL, e);
+  size_t found = 0;
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+    found++;
+
+  EXPECT_EQ(count, found);
+}
+
+
+void PassTest::check_unassigned_order(const char* names, size_t line)
+{
+  size_t count = strlen(names);
+  ASSERT_EQ(count, errors_get_count(opt.check.errors));
+  errormsg_t* e = errors_get_first(opt.check.errors);
+
+  for(size_t i = 0; i < count; i++, e = e->next)
+  {
+    std::string msg = std::string("Local variable ") + names[i] +
+      " is not assigned a value in all code paths";
+    EXPECT_STREQ(msg.c_str(), e->msg);
+    EXPECT_EQ(line + i, e->line);
+  }
+}
+
+
+errormsg_t* PassTest::nth_error(size_t index)
+{
+  errormsg_t* e = errors_get_first(opt.check.errors);
+
+  for(size_t i = 0; (i < index) && (e != NULL); i++)
+    e = e->next;
+
+  return e;
+}
+
+
+errormsg_t* PassTest::find_info(size_t index, const char* info)
+{
+  errormsg_t* e = nth_error(index);
+  if(e == NULL)
+    return NULL;
+
+  for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+  {
+    if(strcmp(f->msg, info) == 0)
+      return f;
+  }
+
+  return NULL;
+}
+
+
 void PassTest::test_equiv(const char* actual_src, const char* actual_pass,
   const char* expect_src, const char* expect_pass)
 {

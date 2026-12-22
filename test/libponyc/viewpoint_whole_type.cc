@@ -874,7 +874,7 @@ TEST_F(ViewpointWholeTypeTest, ConsumeOwnedViewFieldWithReassignment)
     "  fun ref f(s: Sink ref, z: iso->A) =>\n"
     "    a = (s.put(consume ref a); consume z)";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(ViewpointWholeTypeTest, ChainIsoMethodOnConsumedReadThroughGenericIso)
