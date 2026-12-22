@@ -1,0 +1,2 @@
+main.pony:11:5: conflicting calls for FFI function: return values have incompatible types
+    main.pony:1:5: first declaration is here

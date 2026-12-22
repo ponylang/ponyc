@@ -10,6 +10,7 @@
 #include "../pass/pass.h"
 #include "../pass/sugar.h"
 #include "../pass/timing.h"
+#include "../pkg/ifdef.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/lookup.h"
@@ -3388,6 +3389,20 @@ static void reachable_ffi(reach_t* r, deferred_reification_t* reify,
   {
     ast_free_unattached(return_typeargs);
   }
+
+  if(ffi_is_by_value(decl, opt->strtab))
+  {
+    // The result type at the call can hide the declared one.
+    add_type(r, ast_child(decl_ret_typeargs), opt);
+
+    list_t* found = r->by_value_ffi;
+
+    while((found != NULL) && (ponyint_list_data(found) != decl))
+      found = ponyint_list_next(found);
+
+    if(found == NULL)
+      r->by_value_ffi = ponyint_list_append(r->by_value_ffi, decl);
+  }
 }
 
 static void reachable_expr(reach_t* r, reach_method_t* m,
@@ -3721,6 +3736,7 @@ reach_t* reach_new()
   r->trait_type_count = 0;
   r->limit_exceeded = false;
   r->any_typeargs_differ = false;
+  r->by_value_ffi = NULL;
   r->stopped = NULL;
   r->stopped_count = 0;
   r->stopped_size = 0;
@@ -3745,6 +3761,7 @@ void reach_free(reach_t* r)
   reach_type_cache_destroy(&r->concretes);
   reach_type_cache_destroy(&r->traits);
   reach_types_destroy(&r->types);
+  ponyint_list_free(r->by_value_ffi, NULL);
 
   if(r->stopped != NULL)
     ponyint_pool_free_size(r->stopped_size * sizeof(reach_stopped_pair_t),

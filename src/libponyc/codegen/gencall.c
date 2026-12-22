@@ -11,6 +11,7 @@
 #include "gentype.h"
 #include "genopt.h"
 #include "gentrace.h"
+#include "../pkg/ifdef.h"
 #include "../pkg/platformfuns.h"
 #include "../../common/lto_metadata.h"
 #include "../type/assemble.h"
@@ -2276,6 +2277,66 @@ static LLVMValueRef cast_ffi_arg(compile_t* c, ffi_decl_t* decl, ast_t* ast,
   return NULL;
 }
 
+static bool same_ffi_type(compile_t* c, LLVMTypeRef a, LLVMTypeRef b)
+{
+  if(a == b)
+    return true;
+
+  if((a == c->void_type) || (b == c->void_type))
+    return false;
+
+  return LLVMABISizeOfType(c->target_data, a) ==
+    LLVMABISizeOfType(c->target_data, b);
+}
+
+bool gencall_ffi_types_match(compile_t* c, ast_t* ast, LLVMTypeRef type,
+  LLVMTypeRef other_type, ast_t* other_decl)
+{
+  unsigned count = LLVMCountParamTypes(type);
+  const char* conflict = NULL;
+
+  if(count != LLVMCountParamTypes(other_type))
+  {
+    conflict = "conflicting declarations for FFI function: declarations have "
+      "an incompatible number of parameters";
+  }
+  else if(!same_ffi_type(c, LLVMGetReturnType(type),
+    LLVMGetReturnType(other_type)))
+  {
+    conflict = "conflicting calls for FFI function: return values have "
+      "incompatible types";
+  }
+  else
+  {
+    size_t size = count * sizeof(LLVMTypeRef);
+    LLVMTypeRef* params = (LLVMTypeRef*)ponyint_pool_alloc_size(size);
+    LLVMTypeRef* other_params = (LLVMTypeRef*)ponyint_pool_alloc_size(size);
+    LLVMGetParamTypes(type, params);
+    LLVMGetParamTypes(other_type, other_params);
+
+    for(unsigned i = 0; (i < count) && (conflict == NULL); i++)
+    {
+      if(!same_ffi_type(c, params[i], other_params[i]))
+        conflict = "conflicting calls for FFI function: parameters have "
+          "incompatible types";
+    }
+
+    ponyint_pool_free_size(size, params);
+    ponyint_pool_free_size(size, other_params);
+  }
+
+  if(conflict == NULL)
+    return true;
+
+  ast_error(c->opt->check.errors, ast, "%s", conflict);
+
+  if(other_decl != NULL)
+    ast_error_continue(c->opt->check.errors, other_decl,
+      "first declaration is here");
+
+  return false;
+}
+
 // Generates an argument of an FFI call and converts it to the parameter's type.
 // d_param is the declared parameter: NULL or TK_ELLIPSIS for an argument after
 // the declared ones. param is the parameter's LLVM type: NULL if the LLVM
@@ -2332,39 +2393,13 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
   pony_assert(t != NULL);
   ast_free_unattached(type);
 
-  // Must run before the function lookup below: the thunk module adds an
-  // extern declaration of the real C function to c->module.
+  // A call with a `\by_value\` declaration must not get to the function lookup
+  // below. It would find the C function itself, and not the one that passes the
+  // struct by value.
   ast_t* decl = (ast_t*)ast_data(ast);
-  bool by_value = false;
+  pony_assert(decl != NULL);
 
-  if(decl != NULL)
-  {
-    AST_GET_CHILDREN(decl, decl_id, decl_ret_typeargs, decl_params,
-      decl_named_params, decl_can_err);
-
-    ast_t* ret_type_node = ast_child(decl_ret_typeargs);
-    if(ret_type_node != NULL &&
-      ast_has_annotation(ret_type_node, "by_value", c->opt->strtab))
-    {
-      by_value = true;
-    }
-
-    if(!by_value)
-    {
-      ast_t* dparam = ast_child(decl_params);
-      while(dparam != NULL)
-      {
-        if(ast_has_annotation(dparam, "by_value", c->opt->strtab))
-        {
-          by_value = true;
-          break;
-        }
-        dparam = ast_sibling(dparam);
-      }
-    }
-  }
-
-  if(by_value)
+  if(ffi_is_by_value(decl, c->opt->strtab))
   {
     AST_GET_CHILDREN(decl, decl_id2, decl_ret2, decl_params2,
       decl_named2, decl_can_err2);
@@ -2372,41 +2407,28 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
 
     // The thunk has a fixed signature matching the declaration. Reject
     // call sites that vary the return type.
-    if(ret_ann != NULL)
-    {
-      reach_type_t* decl_t = reach_type(c->reach, ret_ann, c->opt);
-
-      if(decl_t != t)
-      {
-        ast_error(c->opt->check.errors, ast,
-          "conflicting calls for FFI function: return values have "
-          "incompatible types");
-        ast_error_continue(c->opt->check.errors, decl,
-          "first declaration is here");
-        return NULL;
-      }
-    }
-
-    bool ret_is_struct = (t->underlying == TK_STRUCT) &&
-      (ret_ann != NULL) &&
-      ast_has_annotation(ret_ann, "by_value", c->opt->strtab);
-
-    size_t name_len = strlen(f_name) + strlen("__pony_thunk_") + 1;
-    char* thunk_name = (char*)ponyint_pool_alloc_size(name_len);
-    snprintf(thunk_name, name_len, "__pony_thunk_%s", f_name);
-
-    LLVMValueRef thunk_func = LLVMGetNamedFunction(c->module, thunk_name);
-
-    if(thunk_func == NULL)
+    if(reach_type(c->reach, ret_ann, c->opt) != t)
     {
       ast_error(c->opt->check.errors, ast,
-        "FFI thunk '%s' not found; thunk generation may have failed",
-        thunk_name);
-      ponyint_pool_free_size(name_len, thunk_name);
+        "conflicting calls for FFI function: return values have "
+        "incompatible types");
+      ast_error_continue(c->opt->check.errors, decl,
+        "first declaration is here");
       return NULL;
     }
 
-    ponyint_pool_free_size(name_len, thunk_name);
+    bool ret_is_struct = (t->underlying == TK_STRUCT) &&
+      ast_has_annotation(ret_ann, "by_value", c->opt->strtab);
+
+    // The module of the declaration's package isn't always the active one: a
+    // default argument is generated in the module of the method's caller.
+    size_t index = codegen_module_index_for_module(c,
+      ast_nearest(decl, TK_MODULE));
+    LLVMValueRef thunk_func = LLVMGetNamedFunction(
+      c->per_module_states[index].module,
+      genname_ffi_thunk(c->reach, decl, c->opt->strtab));
+    pony_assert(thunk_func != NULL);
+    thunk_func = codegen_resolve_function(c, thunk_func);
 
     int count = (int)ast_childcount(args);
     int thunk_count = ret_is_struct ? count + 1 : count;
@@ -2478,6 +2500,22 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
   }
 
   // Normal (non-by_value) FFI path.
+  for(list_t* p = c->reach->by_value_ffi; p != NULL; p = ponyint_list_next(p))
+  {
+    ast_t* other = (ast_t*)ponyint_list_data(p);
+
+    if(ast_name(ast_child(other)) == ast_name(id))
+    {
+      ast_error(c->opt->check.errors, ast, "conflicting declarations for FFI "
+        "function: only one of them has \\by_value\\");
+      ast_error_continue(c->opt->check.errors, decl, "this call's declaration "
+        "is here");
+      ast_error_continue(c->opt->check.errors, other, "the declaration with "
+        "\\by_value\\ is here");
+      return NULL;
+    }
+  }
+
   ffi_decl_t* ffi_decl;
   bool is_func = false;
   LLVMValueRef func = LLVMGetNamedGlobal(c->module, f_name);
@@ -2490,9 +2528,6 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
 
   if(func == NULL)
   {
-    // Prototypes are mandatory, the declaration is already stored.
-    pony_assert(decl != NULL);
-
     func = declare_ffi(c, f_name, t, decl, intrinsic, riscv_c_abi);
 
     // With per-module, check other modules for a conflicting declaration
@@ -2514,90 +2549,19 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
 
           if((this_type != other_type) || riscv_c_abi)
           {
-            int this_count = (int)LLVMCountParamTypes(this_type);
-            int other_count = (int)LLVMCountParamTypes(other_type);
-
             ffi_decl_t kk;
             kk.func = other_func;
             size_t idx2 = HASHMAP_UNKNOWN;
             ffi_decl_t* other_decl = ffi_decls_get(
               &c->per_module_states[mi].ffi_decls, &kk, &idx2);
 
-            if(this_count != other_count)
-            {
-              ast_error(c->opt->check.errors, ast,
-                "conflicting declarations for FFI function: declarations "
-                "have an incompatible number of parameters");
-
-              if(other_decl != NULL)
-                ast_error_continue(c->opt->check.errors, other_decl->decl,
-                  "first declaration is here");
+            if(!gencall_ffi_types_match(c, ast, this_type, other_type,
+              (other_decl != NULL) ? other_decl->decl : NULL))
               return NULL;
-            }
-
-            LLVMTypeRef this_ret = LLVMGetReturnType(this_type);
-            LLVMTypeRef other_ret = LLVMGetReturnType(other_type);
-
-            bool ret_void_mismatch =
-              (this_ret == c->void_type) != (other_ret == c->void_type);
-            bool ret_size_mismatch = !ret_void_mismatch &&
-              (this_ret != other_ret) &&
-              (this_ret != c->void_type) &&
-              (LLVMABISizeOfType(c->target_data, this_ret) !=
-               LLVMABISizeOfType(c->target_data, other_ret));
-
-            if(ret_void_mismatch || ret_size_mismatch)
-            {
-              ast_error(c->opt->check.errors, ast,
-                "conflicting calls for FFI function: return values "
-                "have incompatible types");
-
-              if(other_decl != NULL)
-                ast_error_continue(c->opt->check.errors, other_decl->decl,
-                  "first declaration is here");
-              return NULL;
-            }
-
-            if((this_type != other_type) && (this_count > 0))
-            {
-              size_t psz = this_count * sizeof(LLVMTypeRef);
-              LLVMTypeRef* this_params =
-                (LLVMTypeRef*)ponyint_pool_alloc_size(psz);
-              LLVMTypeRef* other_params =
-                (LLVMTypeRef*)ponyint_pool_alloc_size(psz);
-              LLVMGetParamTypes(this_type, this_params);
-              LLVMGetParamTypes(other_type, other_params);
-
-              bool param_compat = true;
-              for(int pi = 0; pi < this_count; pi++)
-              {
-                if(this_params[pi] != other_params[pi] &&
-                  LLVMABISizeOfType(c->target_data, this_params[pi]) !=
-                  LLVMABISizeOfType(c->target_data, other_params[pi]))
-                {
-                  param_compat = false;
-                  break;
-                }
-              }
-
-              ponyint_pool_free_size(psz, this_params);
-              ponyint_pool_free_size(psz, other_params);
-
-              if(!param_compat)
-              {
-                ast_error(c->opt->check.errors, ast,
-                  "conflicting calls for FFI function: parameters "
-                  "have incompatible types");
-
-                if(other_decl != NULL)
-                  ast_error_continue(c->opt->check.errors, other_decl->decl,
-                    "first declaration is here");
-                return NULL;
-              }
-            }
 
             if(riscv_c_abi && (other_decl != NULL) &&
-              !ffi_extensions_match(func, other_func, this_count))
+              !ffi_extensions_match(func, other_func,
+                LLVMCountParamTypes(this_type)))
             {
               ast_error(c->opt->check.errors, ast,
                 "conflicting declarations for FFI function: incompatible "

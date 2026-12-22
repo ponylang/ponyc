@@ -1,0 +1,12 @@
+geometry/geometry.pony:6:5: conflicting calls for FFI function: return values have incompatible types
+    main.pony:7:5: first declaration is here
+geometry/geometry.pony:5:13: conflicting declarations for FFI function: only one of them has \by_value\ here
+    main.pony:6:5: first declaration is here
+geometry/geometry.pony:4:40: conflicting declarations for FFI function: only one of them has \by_value\ here
+    main.pony:5:5: first declaration is here
+geometry/geometry.pony:3:5: conflicting calls for FFI function: parameters have incompatible types
+    main.pony:4:5: first declaration is here
+geometry/geometry.pony:2:5: conflicting declarations for FFI function: declarations have an incompatible number of parameters
+    main.pony:3:5: first declaration is here
+geometry/geometry.pony:1:5: conflicting declarations for FFI function: declarations have an incompatible number of parameters
+    main.pony:2:5: first declaration is here

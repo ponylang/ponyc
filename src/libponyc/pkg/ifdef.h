@@ -49,6 +49,10 @@ int data_models_at(ast_t* ast, pass_opt_t* opt);
 bool ffi_get_decl(typecheck_t* t, ast_t* ast, ast_t** out_decl,
   pass_opt_t* opt);
 
+// Whether a parameter or the result of the given FFI declaration has the
+// annotation `by_value`.
+bool ffi_is_by_value(ast_t* decl, strtable_t* strtab);
+
 PONY_EXTERN_C_END
 
 #endif

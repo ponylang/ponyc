@@ -43,6 +43,13 @@ const char* genname_unsafe(const char* name, strtable_t* strtab);
 const char* genname_program_fn(const char* program, const char* name,
   strtable_t* strtab);
 
+/**
+ * The symbol of the function that passes structs by value to a C function, for
+ * the FFI declaration `decl`, one of `by_value_ffi` in `r`. Declarations of the
+ * same C function have different symbols.
+ */
+const char* genname_ffi_thunk(reach_t* r, ast_t* decl, strtable_t* strtab);
+
 PONY_EXTERN_C_END
 
 #endif

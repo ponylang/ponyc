@@ -57,6 +57,15 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast);
  */
 void gencall_extend_c_result(compile_t* c, LLVMValueRef func, ast_t* type);
 
+/**
+ * Whether two declarations of one C function can have the LLVM types `type` and
+ * `other_type`. They need the same number of parameters, and types of the same
+ * sizes. If they don't match, reports an error at `ast`. `other_decl` is the
+ * declaration that `other_type` is from, or NULL.
+ */
+bool gencall_ffi_types_match(compile_t* c, ast_t* ast, LLVMTypeRef type,
+  LLVMTypeRef other_type, ast_t* other_decl);
+
 LLVMValueRef gencall_runtime(compile_t* c, const char *name,
   LLVMValueRef* args, int count, const char* ret);
 

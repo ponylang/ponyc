@@ -1,0 +1,3 @@
+main.pony:9:32: conflicting declarations for FFI function: only one of them has \by_value\
+    main.pony:2:5: this call's declaration is here
+    handles/handles.pony:1:5: the declaration with \by_value\ is here

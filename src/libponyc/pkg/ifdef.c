@@ -644,3 +644,22 @@ bool ffi_get_decl(typecheck_t* t, ast_t* ast, ast_t** out_decl,
   *out_decl = decl;
   return true;
 }
+
+
+bool ffi_is_by_value(ast_t* decl, strtable_t* strtab)
+{
+  pony_assert(ast_id(decl) == TK_FFIDECL);
+  AST_GET_CHILDREN(decl, id, result, params);
+
+  if(ast_has_annotation(ast_child(result), "by_value", strtab))
+    return true;
+
+  for(ast_t* param = ast_child(params); param != NULL;
+    param = ast_sibling(param))
+  {
+    if(ast_has_annotation(param, "by_value", strtab))
+      return true;
+  }
+
+  return false;
+}

@@ -336,3 +336,29 @@ const char* genname_program_fn(const char* program, const char* name, strtable_t
 {
   return stringtab_two(program, name, strtab);
 }
+
+const char* genname_ffi_thunk(reach_t* r, ast_t* decl, strtable_t* strtab)
+{
+  const char* name = ast_name(ast_child(decl));
+  size_t earlier = 0;
+  list_t* p = r->by_value_ffi;
+
+  while((p != NULL) && (ponyint_list_data(p) != decl))
+  {
+    if(ast_name(ast_child((ast_t*)ponyint_list_data(p))) == name)
+      earlier++;
+
+    p = ponyint_list_next(p);
+  }
+
+  pony_assert(p != NULL);
+
+  printbuf_t* buf = printbuf_new();
+  // Skip the leading @.
+  printbuf(buf, "__pony_thunk_%s", name + 1);
+
+  if(earlier > 0)
+    printbuf(buf, "." __zu, earlier);
+
+  return stringtab_buf(buf, strtab);
+}
