@@ -10,8 +10,17 @@ PONY_EXTERN_C_BEGIN
 /** Marks an object literal that expr_lambda made from a lambda. */
 #define LAMBDA_OBJECT_ANNOTATION "ponyint_lambda_object"
 
-/** Marks a lambda or object literal synthesized by partial application. */
+/** Marks a lambda or object literal synthesized by partial application, and the
+ * class made from it.
+ */
 #define PARTIAL_APP_ANNOTATION "ponyint_partial_app"
+
+/** Whether `type`, which can be NULL, is the class made for a partial
+ * application. Its names come from the target method or from the compiler, not
+ * from the file it is in, so they don't clash with each other or with the names
+ * in the file.
+ */
+bool is_partial_app_class(ast_t* type, pass_opt_t* opt);
 
 /** Marks nested field-binding sequences emitted when lowering a literal with
  * declared fields or discarded capture values.

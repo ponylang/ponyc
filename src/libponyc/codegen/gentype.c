@@ -10,6 +10,7 @@
 #include "genreference.h"
 #include "gentrace.h"
 #include "../ast/id.h"
+#include "../expr/lambda.h"
 #include "../pkg/package.h"
 #include "../type/cap.h"
 #include "../type/reify.h"
@@ -557,7 +558,10 @@ static LLVMMetadataRef make_debug_field(compile_t* c, reach_type_t* t,
     ast_t* def = (ast_t*)ast_data(t->ast);
     ast_t* members = ast_childidx(def, 4);
     ast = ast_childidx(members, i);
-    name = ast_name(ast_child(ast));
+    // The field that holds a bound argument of a partial application has the
+    // parameter's name in the source.
+    name = is_partial_app_class(def, c->opt) ?
+      ast_nice_name(ast_child(ast)) : ast_name(ast_child(ast));
 
     if(is_name_private(name))
       flags = (LLVMDIFlags)(flags | LLVMDIFlagPrivate);

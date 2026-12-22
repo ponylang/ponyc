@@ -57,6 +57,7 @@ add_executable(libponyc.tests
     object.cc
     overlap.cc
     paint.cc
+    partial_application.cc
     parse_entity.cc
     parse_expr.cc
     polled_loops.cc

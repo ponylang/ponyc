@@ -2389,9 +2389,10 @@ static bool build_partial_call_receiver(ast_t** out, ast_t* receiver_type,
 }
 
 static void append_partial_capture(pass_opt_t* opt, ast_t* ast,
-  ast_t* captures, ast_t* target_param, ast_t* given_arg)
+  ast_t* captures, ast_t* target_param, const char* field_name,
+  ast_t* given_arg)
 {
-  const char* target_p_name = ast_name(ast_child(target_param));
+  ast_t* target_p_id = ast_child(target_param);
   ast_take(given_arg);
 
   // Inside an iftype, the captured value is passed straight to the method,
@@ -2403,7 +2404,7 @@ static void append_partial_capture(pass_opt_t* opt, ast_t* ast,
 
   BUILD(capture, given_arg,
     NODE(TK_LAMBDACAPTURE,
-      ID(target_p_name)
+      NICE_ID(field_name, ast_nice_name(target_p_id))
       NONE
       TREE(given_arg)));
 
@@ -2572,7 +2573,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
    *
    * Partial call is converted to:
    * ```pony
-   * {(b: B = b_default)(a = foo, $0 = recv): R => $0.f[T2](a, consume b) }
+   * {(b: B = b_default)($1 = foo, $0 = recv): R => $0.f[T2]($1, consume b) }
    * ```
    */
 
@@ -2745,6 +2746,8 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
   pony_assert(has_arg_order || (ast_id(namedargs) == TK_NONE));
   ast_t** arg_slots = NULL;
   ast_t** param_slots = NULL;
+  const char** name_slots = NULL;
+  size_t names_size = param_count * sizeof(const char*);
   size_t bound_count = 0;
 
   if(has_arg_order)
@@ -2752,6 +2755,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
     pony_assert(param_count > 0);
     arg_slots = (ast_t**)ponyint_pool_alloc_size(slots_size);
     param_slots = (ast_t**)ponyint_pool_alloc_size(slots_size);
+    name_slots = (const char**)ponyint_pool_alloc_size(names_size);
   }
 
   found_method_t* methods = methods_naming_params(opt, ast);
@@ -2839,15 +2843,23 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
     }
     else
     {
+      // A field with the parameter's name could be read and assigned through
+      // the result, as in `f.a`.
+      const char* field_name = module_hygienic_id(t, opt);
+
       // When not reordered, parameter order is written order; capture now.
       bound_count++;
-      if(!has_arg_order)
-        append_partial_capture(opt, ast, captures, target_param, given_arg);
+      if(has_arg_order)
+        name_slots[slot_idx] = field_name;
+      else
+        append_partial_capture(opt, ast, captures, target_param, field_name,
+          given_arg);
 
-      // Argument: `a`
+      // Argument: `$1`
       BUILD(target_arg, given_arg,
         NODE(TK_SEQ,
-          NODE(TK_REFERENCE, ID(target_p_name))));
+          NODE(TK_REFERENCE,
+            NICE_ID(field_name, ast_nice_name(ast_child(target_param))))));
 
       ast_append(lambda_call_args, target_arg);
       ast_setid(lambda_call_args, TK_POSITIONALARGS);
@@ -2872,7 +2884,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       pony_assert(arg_slots[idx] != NULL);
       pony_assert(ast_id(arg_slots[idx]) != TK_NONE);
       append_partial_capture(opt, ast, captures, param_slots[idx],
-        arg_slots[idx]);
+        name_slots[idx], arg_slots[idx]);
       arg_slots[idx] = NULL;
       captured_count++;
     }
@@ -2880,6 +2892,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
     pony_assert(captured_count == bound_count);
     ponyint_pool_free_size(slots_size, arg_slots);
     ponyint_pool_free_size(slots_size, param_slots);
+    ponyint_pool_free_size(names_size, (void*)name_slots);
   }
 
   if(!bare && (ast_id(receiver) != TK_TYPEREF))

@@ -422,3 +422,21 @@ TEST_F(CodegenDebugInfoTest, EachModuleGivesTheDebugInfoVersion)
       LLVMDebugMetadataVersion()) << "module " << i;
   }
 }
+
+TEST_F(CodegenDebugInfoTest, BoundArgumentHasTheNameOfItsParameter)
+{
+  // The field that holds the argument has a generated name in the compiler.
+  const char* src =
+    "primitive P\n"
+    "  fun f(first: U64, second: U64): U64 => first\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P~f(1)(2)";
+
+  TEST_COMPILE(src);
+
+  char* ir = LLVMPrintModuleToString(compile->module);
+  bool found = strstr(ir, "DW_TAG_member, name: \"first\"") != NULL;
+  LLVMDisposeMessage(ir);
+  ASSERT_TRUE(found);
+}
