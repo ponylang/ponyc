@@ -452,6 +452,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix pony-lsp signature help missing on reordered named arguments ([PR #8294](https://github.com/ponylang/ponyc/pull/8294))
 - Fix `is` and `isnt` on a tuple with a type alias ([PR #8290](https://github.com/ponylang/ponyc/pull/8290))
 - Speed up parsing ([PR #8303](https://github.com/ponylang/ponyc/pull/8303))
+- Fix `\likely\` and `\unlikely\` on match cases ([PR #8292](https://github.com/ponylang/ponyc/pull/8292))
 
 ### Added
 
