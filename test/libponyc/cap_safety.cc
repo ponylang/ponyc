@@ -615,7 +615,6 @@ TEST_F(CapSafetyTest, ReceiverErrorThroughTagViewpoint)
     "receiver type: tag->Foo ref",
     "target type: Foo ref",
     "tag->Foo ref is not a subtype of Foo ref",
-    "you are trying to change state in a box function",
     NULL
   };
   const char** frames[] = { frame0, NULL };
@@ -1293,6 +1292,267 @@ TEST_F(CapSafetyTest, RefMethodOnTrnFieldInBoxMethodExplainsViewpoint)
     "target type: Box ref",
     "Box box is not a subtype of Box ref",
     "you are trying to change state in a box function",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+// Each `body` has one call with a receiver that can't call the method. `hint`
+// is the note that names a change that makes the call valid, or NULL if there
+// is no such note. `fixed` is the body after that change.
+TEST_F(CapSafetyTest, ReceiverErrorHintNamesAChangeThatWorks)
+{
+  const char* sendable =
+    "this would be possible if the arguments and return value were all "
+    "sendable";
+  const char* ref_fun =
+    "you are trying to change state in a box function; this would be possible "
+    "in a ref function";
+  const char* both =
+    "you are trying to change state in a box function; this would be possible "
+    "in a ref function if the arguments and return value were all sendable";
+
+  struct
+  {
+    const char* body;
+    const char* hint;
+    const char* fixed;
+  } cases[] = {
+    // The receiver doesn't depend on `this`.
+    {"fun box f(b: Box iso, r: R ref) => b.put(r)", sendable,
+      "fun box f(b: Box iso, r: R val) => b.put_val(r)"},
+    {"fun ref f(b: Box iso, r: R ref) => b.put(r)", sendable,
+      "fun ref f(b: Box iso, r: R val) => b.put_val(r)"},
+    {"fun box f(b: Box iso, r: R ref) => b.>put(r)", sendable,
+      "fun box f(b: Box iso, r: R val) => b.>put_val(r)"},
+    {"fun box f(b: Box iso): R ref => b.get()", sendable,
+      "fun box f(b: Box iso): R val => b.get_val()"},
+    {"fun box f(b: Box trn, r: R ref) => b.put(r)", sendable,
+      "fun box f(b: Box trn, r: R val) => b.put_val(r)"},
+    {"fun box f(b: Box iso, r: R ref) => b.see(r)", sendable,
+      "fun box f(b: Box iso, r: R val) => b.see_val(r)"},
+    {"fun ref f(r: R ref) => (recover iso Box end)~put(r)", sendable,
+      "fun ref f(r: R val) => (recover iso Box end)~put_val(r)"},
+    {"new f(b: Box iso, r: R ref) => b.put(r)", sendable,
+      "new f(b: Box iso, r: R val) => b.put_val(r)"},
+    {"fun box f(b: Box val, r: R ref) => b.put(r)", NULL, NULL},
+    {"fun box f(b: Box box) => b.zero()", NULL, NULL},
+    {"fun box f(b: tag->Box ref) => b.zero()", NULL, NULL},
+    {"fun box f[A: Any #read](b: A->Box ref) => b.zero()", NULL, NULL},
+    // A field, seen through `this`.
+    {"fun box f() => b_ref.zero()", ref_fun, "fun ref f() => b_ref.zero()"},
+    {"fun box f(r: R ref) => b_ref.put(r)", ref_fun,
+      "fun ref f(r: R ref) => b_ref.put(r)"},
+    {"fun box f() => b_iso.zero()", ref_fun, "fun ref f() => b_iso.zero()"},
+    {"fun box f(r: R val) => b_iso.put_val(r)", ref_fun,
+      "fun ref f(r: R val) => b_iso.put_val(r)"},
+    {"fun box f(r: R ref) => b_iso.put(r)", both,
+      "fun ref f(r: R val) => b_iso.put_val(r)"},
+    {"fun box f(r: R ref) => b_trn.put(r)", both,
+      "fun ref f(r: R val) => b_trn.put_val(r)"},
+    {"fun box f(): R ref => b_iso.get()", both,
+      "fun ref f(): R val => b_iso.get_val()"},
+    {"fun ref f(r: R ref) => b_iso.put(r)", sendable,
+      "fun ref f(r: R val) => b_iso.put_val(r)"},
+    {"fun box f() => b_val.zero()", NULL, NULL},
+    {"fun ref f() => b_val.zero()", NULL, NULL},
+    // A local that has the type of a field.
+    {"fun box f() =>\n    let b = b_ref\n    b.zero()", ref_fun,
+      "fun ref f() =>\n    let b = b_ref\n    b.zero()"},
+    // A partial application calls the method on an alias of the receiver.
+    {"fun box f(b: Box iso, r: R ref) => b~put(r)", NULL, NULL},
+    {"fun box f() => b_iso~zero()", NULL, NULL},
+    {"fun box f() => b_ref~zero()", ref_fun, "fun ref f() => b_ref~zero()"},
+    // The arguments that it isn't given count too.
+    {"fun box g(): this->Box iso^ => recover iso Box end\n"
+      "  fun box f() => this.g()~put()", both,
+      "fun box g(): this->Box iso^ => recover iso Box end\n"
+      "  fun ref f() => this.g()~put_val()"},
+    // Nothing can be moved into or out of a box, so this never recovers.
+    {"fun box f(b: (Box iso | R box)): U8 => b.size()", NULL, NULL},
+    // In a recover expression, a receiver from outside needs sendable arguments
+    // and a sendable result.
+    {"fun box f(): R val => recover val this.get() end", both,
+      "fun ref f(): R val => recover val this.get_val() end"},
+    {"fun box f() => recover val this.zero() end", ref_fun,
+      "fun ref f() => recover val this.zero() end"},
+    // The note about a box function is only for ref methods in box functions.
+    {"fun box f() => b_iso.look()", NULL, NULL},
+    {"fun val f() => b_ref.zero()", NULL, NULL},
+    {"fun val f[A: Box ref](h: Hold[A] val) => h.b.zero()", NULL, NULL}
+  };
+
+  for(auto& test : cases)
+  {
+    std::string prefix =
+      "class R\n"
+      "  new create() => None\n"
+      "  fun box size(): U8 => 0\n"
+      "class Box\n"
+      "  var r: R ref = R\n"
+      "  new create() => None\n"
+      "  fun ref zero() => None\n"
+      "  fun ref put(r': R ref) => r = r'\n"
+      "  fun ref put_val(r': R val) => None\n"
+      "  fun ref get(): R ref => r\n"
+      "  fun ref get_val(): R val => recover val R end\n"
+      "  fun box look() => None\n"
+      "  fun box see(r': R ref) => None\n"
+      "  fun box see_val(r': R val) => None\n"
+      "  fun box size(): U8 => 0\n"
+      "class Hold[A: Box ref]\n"
+      "  var b: A\n"
+      "  new create(b': A) => b = b'\n"
+      "class Test\n"
+      "  var b_ref: Box ref = Box\n"
+      "  var b_iso: Box iso = recover iso Box end\n"
+      "  var b_trn: Box trn = recover trn Box end\n"
+      "  var b_val: Box val = recover val Box end\n"
+      "  fun ref zero() => None\n"
+      "  fun ref get(): R ref => R\n"
+      "  fun ref get_val(): R val => recover val R end\n"
+      "  ";
+    std::string src = prefix + test.body + "\n";
+    SCOPED_TRACE(src);
+
+    const char* errs[] =
+      {"receiver type is not a subtype of target type", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    ASSERT_NE((errormsg_t*)NULL, e);
+    const char* found = NULL;
+
+    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+    {
+      if((strstr(f->msg, "all sendable") != NULL) ||
+        (strstr(f->msg, "trying to change state") != NULL))
+      {
+        EXPECT_EQ((const char*)NULL, found);
+        found = f->msg;
+      }
+    }
+
+    EXPECT_STREQ(test.hint, found);
+
+    // Reset the compiler state between programs.
+    TearDown();
+    SetUp();
+
+    if(test.fixed != NULL)
+    {
+      DO(test_compile((prefix + test.fixed + "\n").c_str(), "expr"));
+      TearDown();
+      SetUp();
+    }
+  }
+}
+
+// A field's type can be a type parameter. With a #read constraint, the field can
+// be val or box in a ref function too.
+TEST_F(CapSafetyTest, ReceiverErrorHintForTypeParameterField)
+{
+  const char* prefix =
+    "class Box\n"
+    "  fun ref zero() => None\n"
+    "class C[A: Box ";
+  const char* suffix =
+    "]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "  fun ";
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* hint = "you are trying to change state in a box function; this "
+    "would be possible in a ref function";
+
+  std::string src = std::string(prefix) + "ref" + suffix +
+    "box f() => item.zero()\n";
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+  bool found = false;
+
+  for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != NULL;
+    f = f->frame)
+    found = found || (strcmp(f->msg, hint) == 0);
+
+  ASSERT_TRUE(found);
+
+  TearDown();
+  SetUp();
+  src = std::string(prefix) + "ref" + suffix + "ref f() => item.zero()\n";
+  DO(test_compile(src.c_str(), "expr"));
+
+  TearDown();
+  SetUp();
+  src = std::string(prefix) + "#read" + suffix + "box f() => item.zero()\n";
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+
+  for(errormsg_t* f = errors_get_first(opt.check.errors)->frame; f != NULL;
+    f = f->frame)
+    ASSERT_EQ((const char*)NULL, strstr(f->msg, "ref function"));
+}
+
+// `this` is never ref in a primitive.
+TEST_F(CapSafetyTest, ReceiverErrorHintInAPrimitiveDoesNotSuggestRef)
+{
+  const char* src =
+    "class Box\n"
+    "  fun ref zero() => None\n"
+    "primitive P\n"
+    "  fun box f(b: this->Box ref) => b.zero()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: this->Box ref (which becomes 'Box box' in this context)",
+    "target type: Box ref",
+    "Box box is not a subtype of Box ref",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+// A _final method must be box.
+TEST_F(CapSafetyTest, ReceiverErrorHintInFinalDoesNotSuggestRef)
+{
+  const char* src =
+    "class Box\n"
+    "  fun ref zero() => None\n"
+    "actor A\n"
+    "  var b: Box ref = Box\n"
+    "  fun _final() => b.zero()\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: this->Box ref (which becomes 'Box box' in this context)",
+    "target type: Box ref",
+    "Box box is not a subtype of Box ref",
+    NULL
+  };
+  const char** frames[] = { frame0, NULL };
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+// `addressof` checks the receiver without a call, so any value of a parameter's
+// type counts as an argument.
+TEST_F(CapSafetyTest, ReceiverErrorHintForAddressof)
+{
+  const char* src =
+    "use @foo[None](p: Pointer[None])\n"
+    "class R\n"
+    "class Box\n"
+    "  fun ref put(r: R ref) => None\n"
+    "class Test\n"
+    "  fun box f(b: Box iso) => @foo(addressof b.put)\n";
+
+  const char* errs[] = { "receiver type is not a subtype of target type", NULL };
+  const char* frame0[] = {
+    "receiver type: Box iso",
+    "target type: Box ref",
+    "Box iso is not a subtype of Box ref",
+    "this would be possible if the subcap were more ephemeral",
+    "this would be possible if the arguments and return value were all "
+      "sendable",
     NULL
   };
   const char** frames[] = { frame0, NULL };

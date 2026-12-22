@@ -25,6 +25,7 @@
 #include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
+#include <string.h>
 
 #define BARE_PARTIAL_ABSTRACT \
   "can't partially apply a bare method of an abstract type"
@@ -279,6 +280,15 @@ static ast_t* method_receiver_type(ast_t* method)
   return ast_type(method_receiver(method));
 }
 
+// The type that a method is called on when `lhs` refers to it through a receiver
+// of type `type`. A partial application calls the method on a field that holds
+// an alias of the receiver. Returns `type`, a new type, or NULL if the alias has
+// no type.
+static ast_t* called_receiver_type(pass_opt_t* opt, ast_t* lhs, ast_t* type)
+{
+  return (ast_id(lhs) == TK_FUNAPP) ? alias(type, opt) : type;
+}
+
 // Whether `call` might run `m` on its receiver. False only when the receiver's
 // capability rules it out whatever the arguments are. A constructor, a
 // behaviour and a bare function need no capability.
@@ -295,9 +305,7 @@ static bool call_may_run(pass_opt_t* opt, ast_t* call, found_method_t* m)
   {
     ast_t* type = astlist_data(t);
 
-    // A partial application calls the method on a field that holds an alias of
-    // the receiver.
-    ast_t* r_type = (ast_id(lhs) == TK_FUNAPP) ? alias(type, opt) : type;
+    ast_t* r_type = called_receiver_type(opt, lhs, type);
 
     ok = (r_type == NULL) ||
       receiver_type_may_call(opt, call, lhs, r_type, cap, true);
@@ -1288,20 +1296,216 @@ bool infix_receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver,
     target_def);
 }
 
+static bool is_receiver_safe(typecheck_t* t, ast_t* ast, pass_opt_t* opt)
+{
+  switch(ast_id(ast))
+  {
+     case TK_THIS:
+     case TK_FLETREF:
+     case TK_FVARREF:
+     case TK_EMBEDREF:
+     case TK_PARAMREF:
+     case TK_TUPLEELEMREF:
+     {
+       ast_t* type = ast_type(ast);
+       return sendable(type, opt);
+     }
+
+     case TK_CALL:
+       return !is_outer_reference(opt, ast) || sendable(ast_type(ast), opt);
+
+     case TK_LETREF:
+     case TK_VARREF:
+     {
+       ast_t* def = (ast_t*)ast_data(ast);
+       pony_assert(def != NULL);
+       ast_t* def_recover = ast_nearest(def, TK_RECOVER);
+       if(t->frame->recover == def_recover)
+         return true;
+       ast_t* type = ast_type(ast);
+       return sendable(type, opt);
+     }
+
+     default:
+       // Unsafe receivers inside expressions are catched before we get there.
+       // A receiver in parentheses also lands here. An outer reference in
+       // parentheses is already a tag unless it is the receiver of a field
+       // read or tuple element read: see is_recover_receiver and expr_this in
+       // reference.c.
+       return true;
+  }
+}
+
+static bool is_sendable(ast_t* context, ast_t* type, pass_opt_t* opt)
+{
+  (void)context;
+  return sendable(type, opt);
+}
+
+// Whether the call in `ast` obeys the rule about receivers from outside the
+// enclosing recover expression, if there is one. That rule needs sendable
+// arguments and a sendable result.
+static bool nonsendable_recover_allows(pass_opt_t* opt, ast_t* ast)
+{
+  if(opt->check.frame->recover == NULL)
+    return true;
+
+  AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
+
+  ast_t* type = ast_type(lhs);
+
+  AST_GET_CHILDREN(type, cap, typeparams, params, result);
+
+  // If the method is tag, the call is always safe.
+  if(ast_id(cap) == TK_TAG)
+    return true;
+
+  ast_t* receiver = ast_child(lhs);
+
+  // Dig through function qualification.
+  if((ast_id(receiver) == TK_FUNREF) || (ast_id(receiver) == TK_FUNAPP) ||
+     (ast_id(receiver) == TK_FUNCHAIN))
+    receiver = ast_child(receiver);
+
+  if(is_receiver_safe(&opt->check, receiver, opt))
+    return true;
+
+  for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+  {
+    // check_arg_types already rejected an argument without a valid type.
+    if((ast_id(arg) != TK_NONE) &&
+      !arg_type_safe(opt, arg, is_sendable, NULL))
+      return false;
+  }
+
+  return sendable(result, opt);
+}
+
+// Whether a ref or box method may treat a receiver of type `r_type` as ref when
+// it is iso or trn. `positional` holds the arguments of the call. When it is
+// NULL, code can call the function with any values of its parameter types, and
+// it gets the result, so recovery needs them all to be safe to move into or out
+// of the receiver.
+static bool receiver_can_recover(pass_opt_t* opt, ast_t* lhs, ast_t* r_type,
+  ast_t* positional)
+{
+  AST_GET_CHILDREN(ast_type(lhs), cap, typeparams, params, result);
+
+  if(positional != NULL)
+    return auto_recover_call(lhs, r_type, opt, positional, result);
+
+  bool can_recover = safe_to_autorecover(r_type, result, EXTRACT, false, opt);
+
+  for(ast_t* param = ast_child(params); can_recover && (param != NULL);
+    param = ast_sibling(param))
+  {
+    can_recover = safe_to_autorecover(r_type, ast_childidx(param, 1), WRITE,
+      false, opt);
+  }
+
+  return can_recover;
+}
+
+// Whether sendable arguments and a sendable result would let a receiver of type
+// `r_type` recover. They don't for every type: nothing can be moved into or out
+// of a box, so a union with a box member never recovers.
+static bool sendable_values_recover(pass_opt_t* opt, ast_t* ast, ast_t* r_type)
+{
+  ast_t* sendable = type_builtin(opt, ast, "None");
+  bool ok = safe_to_autorecover(r_type, sendable, EXTRACT, false, opt) &&
+    safe_to_autorecover(r_type, sendable, WRITE, false, opt);
+  ast_free_unattached(sendable);
+  return ok;
+}
+
+// Whether the call would be valid with a receiver of type `r_type`. When
+// `all_sendable` holds, the arguments and the result count as sendable.
+static bool receiver_change_works(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
+  ast_t* r_type, token_id cap, ast_t* positional, bool all_sendable)
+{
+  bool can_recover;
+
+  if(all_sendable)
+  {
+    can_recover = sendable_values_recover(opt, ast, r_type);
+  } else {
+    if((positional != NULL) && !nonsendable_recover_allows(opt, ast))
+      return false;
+
+    // A partial application's arguments count as any values of the parameter
+    // types, including the ones that it takes later.
+    can_recover = receiver_can_recover(opt, lhs, r_type,
+      (ast_id(lhs) == TK_FUNAPP) ? NULL : positional);
+  }
+
+  ast_t* called = called_receiver_type(opt, lhs, r_type);
+  bool ok = (called != NULL) &&
+    receiver_type_may_call(opt, ast, lhs, called, cap, can_recover);
+
+  if(called != r_type)
+    ast_free_unattached(called);
+
+  return ok;
+}
+
+// Adds a note that names a change that would make the call valid: sendable
+// arguments and a sendable result, a ref enclosing function, or both. Some
+// calls that a ref function would fix get no note. In a val function, the
+// receiver's type doesn't show whether it depends on `this`.
+static void receiver_change_note(pass_opt_t* opt, errorframe_t* frame,
+  ast_t* ast, ast_t* lhs, ast_t* r_type, token_id cap, ast_t* positional)
+{
+  if(receiver_change_works(opt, ast, lhs, r_type, cap, positional, true))
+  {
+    ast_error_frame(frame, ast,
+      "this would be possible if the arguments and return value "
+      "were all sendable");
+    return;
+  }
+
+  ast_t* fn = ast_nearest(lhs, TK_FUN);
+
+  if((cap != TK_REF) || (fn == NULL) || (ast_id(ast_child(fn)) != TK_BOX) ||
+    !type_contains_thistype(r_type) || !viewpoint_this_can_be_ref(opt))
+    return;
+
+  // A _final method must be box.
+  if(strcmp(ast_name(ast_childidx(fn, 1)), "_final") == 0)
+    return;
+
+  ast_t* this_ref = ast_from(r_type, TK_REF);
+  ast_t* ref_r_type = viewpoint_replacethis(r_type, this_ref, true, opt);
+  ast_free_unattached(this_ref);
+
+  if(receiver_change_works(opt, ast, lhs, ref_r_type, cap, positional, false))
+  {
+    ast_error_frame(frame, ast_child(fn),
+      "you are trying to change state in a box function; this would be "
+      "possible in a ref function");
+  } else if(receiver_change_works(opt, ast, lhs, ref_r_type, cap, positional,
+    true)) {
+    ast_error_frame(frame, ast_child(fn),
+      "you are trying to change state in a box function; this would be "
+      "possible in a ref function if the arguments and return value were all "
+      "sendable");
+  }
+
+  ast_free_unattached(ref_r_type);
+}
+
 // Checks that `r_type` (borrowed by this function) can call a method with
-// capability `cap` on `lhs`. When `can_recover` holds, a ref or box method may
-// treat an iso or trn receiver as ref. `ast` is where errors point. When
-// `unaliased_r_type` is non-NULL, `r_type` is the aliased receiver type of an
-// infix binary operator.
+// capability `cap` on `lhs`. `ast` is where errors point. `positional` holds
+// the arguments, or is NULL when there is no call. When `unaliased_r_type` is
+// non-NULL, `r_type` is the aliased receiver type of an infix binary operator.
 static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
-  ast_t* r_type, ast_t* cap, bool can_recover, ast_t* unaliased_r_type)
+  ast_t* r_type, ast_t* cap, ast_t* positional, ast_t* unaliased_r_type)
 {
   if(is_typecheck_error(r_type))
     return false;
 
   ast_t* t_type;
   ast_t* a_type;
-  bool cap_recover = cap_can_recover(ast_id(cap));
+  bool can_recover = receiver_can_recover(opt, lhs, r_type, positional);
 
   receiver_check_types(opt, ast, lhs, r_type, ast_id(cap), can_recover,
     &a_type, &t_type);
@@ -1359,10 +1563,8 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
     if(unaliased_r_type != NULL)
     {
-      ast_t* positional = ast_childidx(ast, 1);
-      ast_t* result = ast_childidx(ast_type(lhs), 3);
-      bool unaliased_recover = auto_recover_call(lhs, unaliased_r_type, opt,
-        positional, result);
+      bool unaliased_recover = receiver_can_recover(opt, lhs, unaliased_r_type,
+        positional);
 
       if(receiver_type_may_call(opt, ast, lhs, unaliased_r_type, ast_id(cap),
         unaliased_recover))
@@ -1373,29 +1575,8 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       }
     }
 
-    if(!can_recover && cap_recover && is_subtype(r_type, t_type, NULL, opt))
-    {
-      ast_error_frame(&frame, ast,
-        "this would be possible if the arguments and return value "
-        "were all sendable");
-    }
-
-    // An arrow with whole-type steps is a value's own type, so the box-function
-    // hint below doesn't apply to it.
-    ast_t* fn = ast_nearest(lhs, TK_FUN);
-    if (fn != NULL && ast_id(r_type) == TK_ARROW && arrow_mods_empty(r_type))
-    {
-      ast_t* iso = ast_child(fn);
-      pony_assert(iso != NULL);
-      token_id iso_id = ast_id(iso);
-
-      if (type_cap(t_type) == TK_REF &&
-        (iso_id == TK_BOX || iso_id == TK_VAL || iso_id == TK_TAG))
-      {
-        ast_error_frame(&frame, iso, "you are trying to change state in a %s function; this would be possible in a ref function", lexer_print(iso_id));
-      }
-    }
-
+    receiver_change_note(opt, &frame, ast, lhs, r_type, ast_id(cap),
+      positional);
     errorframe_report(&frame, opt->check.errors);
   }
 
@@ -1428,10 +1609,8 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast)
     return false;
 
   ast_t* unaliased_r = (effective_r != r_type) ? r_type : NULL;
-  bool can_recover = auto_recover_call(lhs, effective_r, opt, positional,
-    result);
   bool ok = check_receiver_subtype(opt, ast, lhs, effective_r, cap,
-    can_recover, unaliased_r);
+    positional, unaliased_r);
 
   if(effective_r != r_type)
     ast_free_unattached(effective_r);
@@ -1454,116 +1633,19 @@ bool check_method_ref_receiver(pass_opt_t* opt, ast_t* ast, ast_t* ref)
   if(is_typecheck_error(r_type))
     return false;
 
-  // Code can call the function with any values of its parameter types, and
-  // it gets the result, so recovery needs them all to be safe to move into or
-  // out of the receiver.
-  bool can_recover = safe_to_autorecover(r_type, result, EXTRACT, false, opt);
-
-  for(ast_t* param = ast_child(params); can_recover && (param != NULL);
-    param = ast_sibling(param))
-  {
-    can_recover = safe_to_autorecover(r_type, ast_childidx(param, 1), WRITE,
-      false, opt);
-  }
-
-  return check_receiver_subtype(opt, ast, ref, r_type, cap, can_recover, NULL);
-}
-
-static bool is_receiver_safe(typecheck_t* t, ast_t* ast, pass_opt_t* opt)
-{
-  switch(ast_id(ast))
-  {
-     case TK_THIS:
-     case TK_FLETREF:
-     case TK_FVARREF:
-     case TK_EMBEDREF:
-     case TK_PARAMREF:
-     case TK_TUPLEELEMREF:
-     {
-       ast_t* type = ast_type(ast);
-       return sendable(type, opt);
-     }
-
-     case TK_CALL:
-       return !is_outer_reference(opt, ast) || sendable(ast_type(ast), opt);
-
-     case TK_LETREF:
-     case TK_VARREF:
-     {
-       ast_t* def = (ast_t*)ast_data(ast);
-       pony_assert(def != NULL);
-       ast_t* def_recover = ast_nearest(def, TK_RECOVER);
-       if(t->frame->recover == def_recover)
-         return true;
-       ast_t* type = ast_type(ast);
-       return sendable(type, opt);
-     }
-
-     default:
-       // Unsafe receivers inside expressions are catched before we get there.
-       // A receiver in parentheses also lands here. An outer reference in
-       // parentheses is already a tag unless it is the receiver of a field
-       // read or tuple element read: see is_recover_receiver and expr_this in
-       // reference.c.
-       return true;
-  }
-}
-
-static bool is_sendable(ast_t* context, ast_t* type, pass_opt_t* opt)
-{
-  (void)context;
-  return sendable(type, opt);
+  return check_receiver_subtype(opt, ast, ref, r_type, cap, NULL, NULL);
 }
 
 static bool check_nonsendable_recover(pass_opt_t* opt, ast_t* ast)
 {
-  if(opt->check.frame->recover != NULL)
-  {
-    AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
+  if(nonsendable_recover_allows(opt, ast))
+    return true;
 
-    ast_t* type = ast_type(lhs);
-
-    AST_GET_CHILDREN(type, cap, typeparams, params, result);
-
-    // If the method is tag, the call is always safe.
-    if(ast_id(cap) == TK_TAG)
-      return true;
-
-    ast_t* receiver = ast_child(lhs);
-
-    // Dig through function qualification.
-    if((ast_id(receiver) == TK_FUNREF) || (ast_id(receiver) == TK_FUNAPP) ||
-       (ast_id(receiver) == TK_FUNCHAIN))
-      receiver = ast_child(receiver);
-
-    if(!is_receiver_safe(&opt->check, receiver, opt))
-    {
-      ast_t* arg = ast_child(positional);
-      bool args_sendable = true;
-      while(arg != NULL)
-      {
-        if(ast_id(arg) != TK_NONE)
-        {
-          // check_arg_types already rejected an argument without a valid type.
-          if(!arg_type_safe(opt, arg, is_sendable, NULL))
-          {
-            args_sendable = false;
-            break;
-          }
-        }
-        arg = ast_sibling(arg);
-      }
-      if(!args_sendable || !sendable(result, opt))
-      {
-        ast_error(opt->check.errors, ast, "can't call method on non-sendable "
-          "object inside of a recover expression");
-        ast_error_continue(opt->check.errors, ast, "this would be possible if "
-          "the arguments and return value were all sendable");
-        return false;
-      }
-    }
-  }
-  return true;
+  ast_error(opt->check.errors, ast, "can't call method on non-sendable "
+    "object inside of a recover expression");
+  ast_error_continue(opt->check.errors, ast, "this would be possible if "
+    "the arguments and return value were all sendable");
+  return false;
 }
 
 bool check_bare_receiver(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
