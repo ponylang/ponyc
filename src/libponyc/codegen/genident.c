@@ -241,18 +241,289 @@ static LLVMValueRef raw_is_box(compile_t* c, ast_t* left_type,
   return phi;
 }
 
-static LLVMValueRef tuple_element_is_box_unboxed_element(compile_t* c,
-  ast_t* l_field_type, LLVMValueRef l_field, LLVMValueRef r_field,
-  LLVMValueRef r_field_desc, int field_kind)
+// The size in bytes of the numeric primitive with the given type id.
+static LLVMValueRef numeric_size(compile_t* c, LLVMValueRef type_id)
+{
+  // Numeric type ids are consecutive multiples of four from zero, and each
+  // table entry is four bytes, so the type id is the entry's byte offset.
+  LLVMValueRef index = LLVMBuildZExt(c->builder, type_id, c->intptr, "");
+  LLVMValueRef size = LLVMBuildInBoundsGEP2(c->builder, c->i8,
+    codegen_resolve_global(c, c->numeric_sizes), &index, 1, "");
+  size = LLVMBuildLoad2(c->builder, c->i32, size, "");
+  LLVMSetAlignment(size, 4);
+  return LLVMBuildZExt(c->builder, size, c->intptr, "");
+}
+
+// Calls the __is function of the boxed tuple l_value, which has the abstract
+// type left_type and the descriptor l_desc. r_fields points to the elements of
+// a tuple with the descriptor r_desc and the same number of elements.
+static LLVMValueRef call_tuple_is(compile_t* c, reach_type_t* left_type,
+  LLVMValueRef l_value, LLVMValueRef l_desc, LLVMValueRef r_fields,
+  LLVMValueRef r_desc)
+{
+  reach_method_t* is_fn = reach_method(left_type, TK_BOX,
+    stringtab(c->opt->strtab, "__is"), NULL, c->opt);
+  pony_assert(is_fn != NULL);
+
+  LLVMValueRef func = gendesc_vtable(c, l_desc, is_fn->vtable_index);
+  LLVMTypeRef params[3] = {c->ptr, c->ptr, c->ptr};
+  LLVMTypeRef type = LLVMFunctionType(c->i1, params, 3, false);
+  LLVMValueRef args[3] = {l_value, r_fields, r_desc};
+  return codegen_call(c, type, func, args, 3, true);
+}
+
+// Whether l_value, which isn't tagged and has the descriptor l_desc, is the
+// number that r_number points to and that has the descriptor r_desc. Each can
+// be a value of any type, but if the descriptors are the same, both values must
+// be numbers. r_number doesn't need to be aligned.
+static LLVMValueRef box_is_raw_number(compile_t* c, LLVMValueRef l_value,
+  LLVMValueRef l_desc, LLVMValueRef r_number, LLVMValueRef r_desc)
+{
+  LLVMBasicBlockRef type_block = LLVMGetInsertBlock(c->builder);
+  LLVMBasicBlockRef value_block = codegen_block(c, "is_box_num_value");
+  LLVMBasicBlockRef post_block = codegen_block(c, "is_box_num_post");
+  LLVMMoveBasicBlockAfter(value_block, type_block);
+  LLVMMoveBasicBlockAfter(post_block, value_block);
+
+  LLVMValueRef same_type = LLVMBuildICmp(c->builder, LLVMIntEQ, l_desc, r_desc,
+    "");
+  LLVMBuildCondBr(c->builder, same_type, value_block, post_block);
+
+  LLVMPositionBuilderAtEnd(c->builder, value_block);
+  LLVMValueRef args[3];
+  args[0] = gendesc_ptr_to_fields(c, l_value, l_desc);
+  args[1] = r_number;
+  args[2] = numeric_size(c, gendesc_typeid(c, l_desc));
+  LLVMValueRef diff = gencall_runtime(c, "memcmp", args, 3, "");
+  LLVMValueRef same = LLVMBuildICmp(c->builder, LLVMIntEQ, diff,
+    LLVMConstInt(c->i32, 0, false), "");
+  LLVMBuildBr(c->builder, post_block);
+
+  LLVMPositionBuilderAtEnd(c->builder, post_block);
+  LLVMValueRef zero = LLVMConstInt(c->i1, 0, false);
+  LLVMValueRef phi = LLVMBuildPhi(c->builder, c->i1, "");
+  LLVMAddIncoming(phi, &zero, &type_block, 1);
+  LLVMAddIncoming(phi, &same, &value_block, 1);
+  return phi;
+}
+
+// Whether the number in the tagged pointer l_value is the value that r_number
+// points to and that has the descriptor r_desc. That can be a value of any
+// type. r_number doesn't need to be aligned.
+static LLVMValueRef tagged_is_raw_number(compile_t* c, LLVMValueRef l_value,
+  LLVMValueRef r_number, LLVMValueRef r_desc)
+{
+  LLVMBasicBlockRef type_block = LLVMGetInsertBlock(c->builder);
+  LLVMBasicBlockRef size_block = codegen_block(c, "is_tagged_num_size");
+  LLVMBasicBlockRef post_block = codegen_block(c, "is_tagged_num_post");
+  LLVMMoveBasicBlockAfter(size_block, type_block);
+  LLVMMoveBasicBlockAfter(post_block, size_block);
+
+  LLVMValueRef typeid = gentagged_typeid(c, l_value);
+  LLVMValueRef same_type = LLVMBuildICmp(c->builder, LLVMIntEQ, typeid,
+    gendesc_typeid(c, r_desc), "");
+  LLVMBuildCondBr(c->builder, same_type, size_block, post_block);
+
+  LLVMPositionBuilderAtEnd(c->builder, post_block);
+  LLVMValueRef zero = LLVMConstInt(c->i1, 0, false);
+  LLVMValueRef phi = LLVMBuildPhi(c->builder, c->i1, "");
+  LLVMAddIncoming(phi, &zero, &type_block, 1);
+
+  // A number in a tagged pointer has 1, 2 or 4 bytes.
+  LLVMTypeRef types[] = {c->i32, c->i16, c->i8};
+  LLVMBasicBlockRef blocks[3];
+
+  for(int i = 0; i < 3; i++)
+  {
+    blocks[i] = codegen_block(c, "is_tagged_num_value");
+    LLVMMoveBasicBlockBefore(blocks[i], post_block);
+  }
+
+  LLVMPositionBuilderAtEnd(c->builder, size_block);
+  LLVMValueRef payload = gentagged_payload(c, l_value, c->i64);
+  LLVMValueRef size = numeric_size(c, typeid);
+  LLVMValueRef size_switch = LLVMBuildSwitch(c->builder, size, blocks[0], 2);
+  LLVMAddCase(size_switch, LLVMConstInt(c->intptr, 2, false), blocks[1]);
+  LLVMAddCase(size_switch, LLVMConstInt(c->intptr, 1, false), blocks[2]);
+
+  for(int i = 0; i < 3; i++)
+  {
+    LLVMPositionBuilderAtEnd(c->builder, blocks[i]);
+    LLVMValueRef number = LLVMBuildLoad2(c->builder, types[i], r_number, "");
+    LLVMSetAlignment(number, 1);
+    number = LLVMBuildZExt(c->builder, number, c->i64, "");
+    LLVMValueRef same = LLVMBuildICmp(c->builder, LLVMIntEQ, payload, number,
+      "");
+    LLVMBuildBr(c->builder, post_block);
+    LLVMAddIncoming(phi, &same, &blocks[i], 1);
+  }
+
+  LLVMPositionBuilderAtEnd(c->builder, post_block);
+  return phi;
+}
+
+// Whether l_value, which has the abstract type left_type, is the number that
+// r_number points to and that has the descriptor r_desc.
+static LLVMValueRef abstract_is_raw_number(compile_t* c,
+  reach_type_t* left_type, LLVMValueRef l_value, LLVMValueRef r_number,
+  LLVMValueRef r_desc)
+{
+  if(!gentagged_has_taggable_subs(c, left_type))
+    return box_is_raw_number(c, l_value, gendesc_fetch(c, l_value), r_number,
+      r_desc);
+
+  LLVMBasicBlockRef tagged_block = codegen_block(c, "is_raw_num_tagged");
+  LLVMBasicBlockRef heap_block = codegen_block(c, "is_raw_num_heap");
+  LLVMBasicBlockRef post_block = codegen_block(c, "is_raw_num_post");
+  LLVMBuildCondBr(c->builder, gentagged_is_tagged(c, l_value), tagged_block,
+    heap_block);
+
+  LLVMPositionBuilderAtEnd(c->builder, tagged_block);
+  LLVMValueRef tagged_same = tagged_is_raw_number(c, l_value, r_number, r_desc);
+  LLVMBuildBr(c->builder, post_block);
+  tagged_block = LLVMGetInsertBlock(c->builder);
+
+  LLVMMoveBasicBlockAfter(heap_block, tagged_block);
+  LLVMPositionBuilderAtEnd(c->builder, heap_block);
+  LLVMValueRef heap_same = box_is_raw_number(c, l_value,
+    gendesc_fetch(c, l_value), r_number, r_desc);
+  LLVMBuildBr(c->builder, post_block);
+  heap_block = LLVMGetInsertBlock(c->builder);
+
+  LLVMMoveBasicBlockAfter(post_block, heap_block);
+  LLVMPositionBuilderAtEnd(c->builder, post_block);
+  LLVMValueRef phi = LLVMBuildPhi(c->builder, c->i1, "");
+  LLVMAddIncoming(phi, &tagged_same, &tagged_block, 1);
+  LLVMAddIncoming(phi, &heap_same, &heap_block, 1);
+  return phi;
+}
+
+// Whether l_value, which has the abstract type left_type, is the tuple with the
+// descriptor r_desc whose elements r_fields points to.
+static LLVMValueRef abstract_is_raw_tuple(compile_t* c,
+  reach_type_t* left_type, LLVMValueRef l_value, LLVMValueRef r_fields,
+  LLVMValueRef r_desc)
 {
   LLVMValueRef zero = LLVMConstInt(c->i1, 0, false);
+  LLVMBasicBlockRef post_block = codegen_block(c, "is_raw_tuple_post");
+  LLVMBasicBlockRef from[2];
+  unsigned int count = 0;
+
+  if(gentagged_has_taggable_subs(c, left_type))
+  {
+    // A tagged pointer is never a tuple.
+    LLVMBasicBlockRef heap_block = codegen_block(c, "is_raw_tuple_heap");
+    LLVMBuildCondBr(c->builder, gentagged_is_tagged(c, l_value), post_block,
+      heap_block);
+    from[count++] = LLVMGetInsertBlock(c->builder);
+    LLVMPositionBuilderAtEnd(c->builder, heap_block);
+  }
+
+  // This is false for a value that isn't a tuple: its descriptor has no
+  // elements.
+  LLVMValueRef l_desc = gendesc_fetch(c, l_value);
+  LLVMValueRef same_size = LLVMBuildICmp(c->builder, LLVMIntEQ,
+    gendesc_fieldcount(c, l_desc), gendesc_fieldcount(c, r_desc), "");
+
+  LLVMBasicBlockRef call_block = codegen_block(c, "is_raw_tuple_call");
+  LLVMBuildCondBr(c->builder, same_size, call_block, post_block);
+  from[count++] = LLVMGetInsertBlock(c->builder);
+
+  LLVMPositionBuilderAtEnd(c->builder, call_block);
+  LLVMValueRef same = call_tuple_is(c, left_type, l_value, l_desc, r_fields,
+    r_desc);
+  LLVMBuildBr(c->builder, post_block);
+  call_block = LLVMGetInsertBlock(c->builder);
+
+  LLVMMoveBasicBlockAfter(post_block, call_block);
+  LLVMPositionBuilderAtEnd(c->builder, post_block);
+  LLVMValueRef phi = LLVMBuildPhi(c->builder, c->i1, "");
+
+  for(unsigned int i = 0; i < count; i++)
+    LLVMAddIncoming(phi, &zero, &from[i], 1);
+
+  LLVMAddIncoming(phi, &same, &call_block, 1);
+  return phi;
+}
+
+// The kind of value that a tuple element holds, from its static type.
+typedef enum
+{
+  ELEMENT_NUMBER,
+  ELEMENT_TUPLE,
+  ELEMENT_POINTER,  // The address of an object or a struct, or the address in
+                    // a Pointer or a NullablePointer.
+  ELEMENT_ABSTRACT  // A pointer to an object or a boxed value, or a tagged
+                    // pointer.
+} element_kind_t;
+
+static element_kind_t element_kind(ast_t* type)
+{
+  ast_t* unfolded = NULL;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    unfolded = typealias_unfold(type);
+
+    if(unfolded != NULL)
+      type = unfolded;
+  }
+
+  element_kind_t kind = ELEMENT_ABSTRACT;
+
+  if(ast_id(type) == TK_TUPLETYPE)
+    kind = ELEMENT_TUPLE;
+  else if(is_machine_word(type))
+    kind = ELEMENT_NUMBER;
+  else if(is_known(type))
+    kind = ELEMENT_POINTER;
+
+  ast_free_unattached(unfolded);
+  return kind;
+}
+
+// Whether the number l_value of the type left_type is the number that r_field
+// points to and that has the descriptor r_desc.
+static LLVMValueRef number_is_raw_number(compile_t* c, ast_t* left_type,
+  LLVMValueRef l_value, LLVMValueRef r_field, LLVMValueRef r_desc)
+{
+  LLVMBasicBlockRef type_block = LLVMGetInsertBlock(c->builder);
+  LLVMBasicBlockRef value_block = codegen_block(c, "is_tuple_bothnum");
+  LLVMBasicBlockRef post_block = codegen_block(c, "is_tuple_num_post");
+
+  compile_type_t* c_t =
+    (compile_type_t*)reach_type(c->reach, left_type, c->opt)->c_type;
+  LLVMValueRef same_type = LLVMBuildICmp(c->builder, LLVMIntEQ, r_desc,
+    codegen_resolve_global(c, c_t->desc), "");
+  LLVMBuildCondBr(c->builder, same_type, value_block, post_block);
+
+  LLVMPositionBuilderAtEnd(c->builder, value_block);
+  LLVMValueRef r_value = LLVMBuildLoad2(c->builder, c_t->mem_type, r_field, "");
+  r_value = gen_assign_cast(c, c_t->use_type, r_value, left_type);
+  LLVMValueRef same = gen_is_value(c, left_type, left_type, l_value, r_value);
+  LLVMBuildBr(c->builder, post_block);
+  value_block = LLVMGetInsertBlock(c->builder);
+
+  LLVMPositionBuilderAtEnd(c->builder, post_block);
+  LLVMValueRef zero = LLVMConstInt(c->i1, 0, false);
+  LLVMValueRef phi = LLVMBuildPhi(c->builder, c->i1, "");
+  LLVMAddIncoming(phi, &zero, &type_block, 1);
+  LLVMAddIncoming(phi, &same, &value_block, 1);
+  return phi;
+}
+
+// Compares l_field with the element at r_field in a boxed tuple. That element
+// has a concrete type with the descriptor r_field_desc, so a number or a tuple
+// is stored in place.
+static LLVMValueRef tuple_element_is_box_unboxed_element(compile_t* c,
+  ast_t* l_field_type, LLVMValueRef l_field, LLVMValueRef r_field,
+  LLVMValueRef r_field_desc, element_kind_t kind)
+{
+  reach_type_t* l_reach = reach_type(c->reach, l_field_type, c->opt);
+  int abstract_kinds = (kind == ELEMENT_ABSTRACT) ?
+    subtype_kind(l_reach) : SUBTYPE_KIND_NONE;
 
   LLVMBasicBlockRef num_block = codegen_block(c, "is_tuple_num");
-  LLVMBasicBlockRef bothnum_block = NULL;
-
-  if(field_kind == SUBTYPE_KIND_NUMERIC)
-    bothnum_block = codegen_block(c, "is_tuple_bothnum");
-
   LLVMBasicBlockRef tuple_block = codegen_block(c, "is_tuple_tuple");
   LLVMBasicBlockRef nonbox_block = codegen_block(c, "is_tuple_nonbox");
   LLVMBasicBlockRef post_block = codegen_block(c, "is_tuple_post");
@@ -265,92 +536,58 @@ static LLVMValueRef tuple_element_is_box_unboxed_element(compile_t* c,
   LLVMAddCase(box_switch, LLVMConstInt(c->i32, 0, false), num_block);
   LLVMAddCase(box_switch, LLVMConstInt(c->i32, 2, false), tuple_block);
 
-  LLVMPositionBuilderAtEnd(c->builder, post_block);
-  LLVMValueRef phi = LLVMBuildPhi(c->builder, c->i1, "");
+  // The result is false unless a case below replaces it.
+  LLVMValueRef results[3];
+  LLVMBasicBlockRef from[3];
+
+  for(int i = 0; i < 3; i++)
+    results[i] = LLVMConstInt(c->i1, 0, false);
 
   LLVMPositionBuilderAtEnd(c->builder, num_block);
 
-  switch(field_kind)
+  if(kind == ELEMENT_NUMBER)
   {
-    case SUBTYPE_KIND_NUMERIC:
-    {
-      compile_type_t* c_t_left =
-        (compile_type_t*)reach_type(c->reach, l_field_type, c->opt)->c_type;
-      LLVMValueRef l_desc = codegen_resolve_global(c, c_t_left->desc);
-      LLVMValueRef same_type = LLVMBuildICmp(c->builder, LLVMIntEQ, l_desc,
-        r_field_desc, "");
-      LLVMBuildCondBr(c->builder, same_type, bothnum_block, post_block);
-      LLVMAddIncoming(phi, &zero, &num_block, 1);
-
-      LLVMPositionBuilderAtEnd(c->builder, bothnum_block);
-      LLVMValueRef r_value = LLVMBuildLoad2(c->builder, c_t_left->mem_type,
-        r_field, "");
-      r_value = gen_assign_cast(c, c_t_left->use_type, r_value, l_field_type);
-      LLVMValueRef same_identity = gen_is_value(c, l_field_type, l_field_type,
-        l_field, r_value);
-      LLVMBuildBr(c->builder, post_block);
-      pony_assert(LLVMGetInsertBlock(c->builder) == bothnum_block);
-      LLVMAddIncoming(phi, &same_identity, &bothnum_block, 1);
-      break;
-    }
-
-    default:
-    {
-      LLVMBuildBr(c->builder, post_block);
-      LLVMAddIncoming(phi, &zero, &num_block, 1);
-      break;
-    }
+    results[0] = number_is_raw_number(c, l_field_type, l_field, r_field,
+      r_field_desc);
+  } else if((abstract_kinds & SUBTYPE_KIND_NUMERIC) != 0) {
+    results[0] = abstract_is_raw_number(c, l_reach, l_field, r_field,
+      r_field_desc);
   }
 
+  LLVMBuildBr(c->builder, post_block);
+  from[0] = LLVMGetInsertBlock(c->builder);
+
+  LLVMMoveBasicBlockAfter(tuple_block, from[0]);
   LLVMPositionBuilderAtEnd(c->builder, tuple_block);
 
-  switch(field_kind)
+  if(kind == ELEMENT_TUPLE)
   {
-    case SUBTYPE_KIND_TUPLE:
-    {
-      LLVMValueRef same_identity = tuple_is_box(c, l_field_type, NULL, l_field,
-        r_field, r_field_desc, false, true);
-      LLVMBuildBr(c->builder, post_block);
-      LLVMBasicBlockRef cur_block = LLVMGetInsertBlock(c->builder);
-      LLVMAddIncoming(phi, &same_identity, &cur_block, 1);
-      break;
-    }
-
-    default:
-    {
-      LLVMBuildBr(c->builder, post_block);
-      LLVMAddIncoming(phi, &zero, &tuple_block, 1);
-      break;
-    }
+    results[1] = tuple_is_box(c, l_field_type, NULL, l_field, r_field,
+      r_field_desc, false, true);
+  } else if((abstract_kinds & SUBTYPE_KIND_TUPLE) != 0) {
+    results[1] = abstract_is_raw_tuple(c, l_reach, l_field, r_field,
+      r_field_desc);
   }
 
-  LLVMMoveBasicBlockAfter(nonbox_block, LLVMGetInsertBlock(c->builder));
+  LLVMBuildBr(c->builder, post_block);
+  from[1] = LLVMGetInsertBlock(c->builder);
+
+  LLVMMoveBasicBlockAfter(nonbox_block, from[1]);
   LLVMPositionBuilderAtEnd(c->builder, nonbox_block);
 
-  switch(field_kind)
+  if((kind != ELEMENT_NUMBER) && (kind != ELEMENT_TUPLE))
   {
-    case SUBTYPE_KIND_UNBOXED:
-    {
-      LLVMValueRef l_object = l_field;
-      LLVMValueRef r_object = LLVMBuildLoad2(c->builder, c->ptr, r_field,
-        "");
-      LLVMValueRef same_identity = LLVMBuildICmp(c->builder, LLVMIntEQ,
-        l_object, r_object, "");
-      LLVMBuildBr(c->builder, post_block);
-      LLVMAddIncoming(phi, &same_identity, &nonbox_block, 1);
-      break;
-    }
-
-    default:
-    {
-      LLVMBuildBr(c->builder, post_block);
-      LLVMAddIncoming(phi, &zero, &nonbox_block, 1);
-      break;
-    }
+    LLVMValueRef r_object = LLVMBuildLoad2(c->builder, c->ptr, r_field, "");
+    results[2] = LLVMBuildICmp(c->builder, LLVMIntEQ, l_field, r_object, "");
   }
 
-  LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
+  LLVMBuildBr(c->builder, post_block);
+  from[2] = LLVMGetInsertBlock(c->builder);
+
+  LLVMMoveBasicBlockAfter(post_block, from[2]);
   LLVMPositionBuilderAtEnd(c->builder, post_block);
+  LLVMValueRef phi = LLVMBuildPhi(c->builder, c->i1, "");
+  LLVMAddIncoming(phi, results, from, 3);
   return phi;
 }
 
@@ -387,28 +624,7 @@ static LLVMValueRef tuple_is_box_element(compile_t* c, ast_t* l_field_type,
   bool l_bare, LLVMValueRef l_field, LLVMValueRef r_fields,
   LLVMValueRef r_desc, size_t cardinality, unsigned int field_index)
 {
-  // Unfold type alias to determine field kind.
-  ast_t* check_field = l_field_type;
-  ast_t* field_unfolded = NULL;
-
-  if(ast_id(check_field) == TK_TYPEALIASREF)
-  {
-    field_unfolded = typealias_unfold(check_field);
-
-    if(field_unfolded != NULL)
-      check_field = field_unfolded;
-  }
-
-  int field_kind = SUBTYPE_KIND_UNBOXED;
-
-  if((ast_id(check_field) == TK_TUPLETYPE))
-    field_kind = SUBTYPE_KIND_TUPLE;
-  else if(is_machine_word(check_field))
-    field_kind = SUBTYPE_KIND_NUMERIC;
-
-  if(field_unfolded != NULL)
-    ast_free_unattached(field_unfolded);
-
+  element_kind_t kind = element_kind(l_field_type);
   LLVMValueRef r_field_info = gendesc_fieldinfo(c, r_desc, field_index);
   LLVMValueRef r_field_ptr = gendesc_fieldptr(c, r_fields, r_field_info);
 
@@ -452,22 +668,20 @@ static LLVMValueRef tuple_is_box_element(compile_t* c, ast_t* l_field_type,
     "");
   LLVMValueRef field_test;
 
-  switch(field_kind)
+  switch(kind)
   {
-    case SUBTYPE_KIND_NUMERIC:
+    case ELEMENT_NUMBER:
       field_test = raw_is_box(c, l_field_type, l_field, r_field);
       break;
 
-    case SUBTYPE_KIND_TUPLE:
+    case ELEMENT_TUPLE:
       field_test = tuple_is_box(c, l_field_type, NULL, l_field, r_field, NULL,
         true, true);
       break;
 
-    case SUBTYPE_KIND_UNBOXED:
+    default:
       field_test = gen_is_value(c, l_field_type, NULL, l_field, r_field);
       break;
-
-    default: {}
   }
 
   LLVMBuildBr(c->builder, continue_block);
@@ -478,7 +692,7 @@ static LLVMValueRef tuple_is_box_element(compile_t* c, ast_t* l_field_type,
   LLVMPositionBuilderAtEnd(c->builder, nonnull_block);
 
   field_test = tuple_element_is_box_unboxed_element(c, l_field_type, l_field,
-    r_field_ptr, r_field_desc, field_kind);
+    r_field_ptr, r_field_desc, kind);
   LLVMBuildBr(c->builder, continue_block);
   cur_block = LLVMGetInsertBlock(c->builder);
   LLVMAddIncoming(phi, &field_test, &cur_block, 1);
@@ -544,9 +758,6 @@ static LLVMValueRef tuple_is_box(compile_t* c, ast_t* left_type,
   LLVMValueRef phi = LLVMBuildPhi(c->builder, c->i1, "");
 
   LLVMPositionBuilderAtEnd(c->builder, this_block);
-
-  // If rhs_boxed is false, we're handling an unboxed tuple nested as a field
-  // in a boxed tuple.
 
   if(r_desc == NULL)
   {
@@ -635,15 +846,11 @@ static LLVMValueRef box_is_box(compile_t* c, reach_type_t* left_type,
   LLVMBasicBlockRef this_block = LLVMGetInsertBlock(c->builder);
   LLVMBasicBlockRef box_block = codegen_block(c, "is_box");
   LLVMBasicBlockRef num_block = NULL;
-  LLVMBasicBlockRef bothnum_block = NULL;
   LLVMBasicBlockRef tuple_block = NULL;
   LLVMBasicBlockRef bothtuple_block = NULL;
 
   if((sub_kind & SUBTYPE_KIND_NUMERIC) != 0)
-  {
     num_block = codegen_block(c, "is_num");
-    bothnum_block = codegen_block(c, "is_bothnum");
-  }
 
   if((sub_kind & SUBTYPE_KIND_TUPLE) != 0)
   {
@@ -664,6 +871,7 @@ static LLVMValueRef box_is_box(compile_t* c, reach_type_t* left_type,
   LLVMBasicBlockRef both_tagged_block = NULL;
   LLVMBasicBlockRef mixed_block = NULL;
   LLVMValueRef tagptr_eq = NULL;
+  LLVMValueRef mixed_eq = LLVMConstInt(c->i1, 0, false);
   LLVMBasicBlockRef switch_block = box_block;
 
   if(gentagged_has_any_taggable(c))
@@ -680,9 +888,8 @@ static LLVMValueRef box_is_box(compile_t* c, reach_type_t* left_type,
 
     // Tagged path: at least one side is tagged. If both are tagged, the raw
     // i64 representation encodes type and value, so a direct compare suffices.
-    // If only one is tagged, gen_box always tags a taggable type, so within
-    // one compilation unit a tagged value never meets a heap-boxed value of
-    // the same type. Return false rather than dereference the tagged pointer.
+    // If only one is tagged, the other can still be the same number in a box:
+    // a match that takes a number out of a boxed tuple boxes it without a tag.
     LLVMPositionBuilderAtEnd(c->builder, tagptr_block);
     LLVMValueRef both_tagged = LLVMBuildAnd(c->builder, l_tagged, r_tagged,
       "");
@@ -699,32 +906,53 @@ static LLVMValueRef box_is_box(compile_t* c, reach_type_t* left_type,
 
     LLVMMoveBasicBlockAfter(mixed_block, both_tagged_block);
     LLVMPositionBuilderAtEnd(c->builder, mixed_block);
+
+    if((sub_kind & SUBTYPE_KIND_NUMERIC) != 0)
+    {
+      LLVMValueRef tagged = LLVMBuildSelect(c->builder, l_tagged, l_value,
+        r_value, "");
+      LLVMValueRef boxed = LLVMBuildSelect(c->builder, l_tagged, r_value,
+        l_value, "");
+      LLVMValueRef desc = gendesc_fetch(c, boxed);
+      mixed_eq = tagged_is_raw_number(c, tagged,
+        gendesc_ptr_to_fields(c, boxed, desc), desc);
+    }
+
     LLVMBuildBr(c->builder, post_block);
+    mixed_block = LLVMGetInsertBlock(c->builder);
 
     // Heap path: neither side is tagged, use existing descriptor logic.
-    LLVMMoveBasicBlockAfter(heap_block, tagptr_block);
+    LLVMMoveBasicBlockAfter(heap_block, mixed_block);
     LLVMPositionBuilderAtEnd(c->builder, heap_block);
     switch_block = heap_block;
   }
 
   LLVMValueRef l_desc = NULL;
-  LLVMValueRef l_typeid = NULL;
-  bool has_unboxed_sub = (sub_kind & SUBTYPE_KIND_UNBOXED) != 0;
-  size_t mask_value = has_unboxed_sub ? 3 : 2;
+
+  // sub_kind leaves out numbers that only the left type has, so check the left
+  // value's kind before calling __is, which only tuples have. When sub_kind has
+  // only numbers, no check is needed: the number code compares the descriptors
+  // first.
+  int left_kind = subtype_kind(left_type);
+  bool only_numbers = sub_kind == SUBTYPE_KIND_NUMERIC;
+  bool only_tuples = (sub_kind == SUBTYPE_KIND_TUPLE) &&
+    (left_kind == SUBTYPE_KIND_TUPLE);
+  bool has_other_kind = !only_numbers &&
+    ((left_kind & ~(sub_kind & SUBTYPE_KIND_BOXED)) != 0);
+  size_t mask_value = has_other_kind ? 3 : 2;
   LLVMValueRef boxed_mask = LLVMConstInt(c->i32, mask_value, false);
 
-  if(sub_kind == SUBTYPE_KIND_NUMERIC)
+  if(only_numbers)
   {
     LLVMBuildBr(c->builder, num_block);
-  } else if(sub_kind == SUBTYPE_KIND_TUPLE) {
+  } else if(only_tuples) {
     LLVMBuildBr(c->builder, tuple_block);
   } else {
     l_desc = gendesc_fetch(c, l_value);
-    l_typeid = gendesc_typeid(c, l_desc);
-    LLVMValueRef left_boxed = LLVMBuildAnd(c->builder, l_typeid, boxed_mask,
-      "");
+    LLVMValueRef left_boxed = LLVMBuildAnd(c->builder,
+      gendesc_typeid(c, l_desc), boxed_mask, "");
     LLVMValueRef box_switch = LLVMBuildSwitch(c->builder, left_boxed,
-      has_unboxed_sub ? post_block : unreachable_block, 0);
+      has_other_kind ? post_block : unreachable_block, 0);
 
     if(num_block != NULL)
       LLVMAddCase(box_switch, LLVMConstInt(c->i32, 0, false), num_block);
@@ -733,7 +961,6 @@ static LLVMValueRef box_is_box(compile_t* c, reach_type_t* left_type,
       LLVMAddCase(box_switch, LLVMConstInt(c->i32, 2, false), tuple_block);
   }
 
-  LLVMValueRef args[3];
   LLVMValueRef is_num = NULL;
   if(num_block != NULL)
   {
@@ -743,45 +970,10 @@ static LLVMValueRef box_is_box(compile_t* c, reach_type_t* left_type,
       l_desc = gendesc_fetch(c, l_value);
 
     LLVMValueRef r_desc = gendesc_fetch(c, r_value);
-    LLVMValueRef same_type = LLVMBuildICmp(c->builder, LLVMIntEQ, l_desc,
-      r_desc, "");
-    LLVMBuildCondBr(c->builder, same_type, bothnum_block, post_block);
-
-    // Get the machine word size and memcmp without unboxing.
-    LLVMPositionBuilderAtEnd(c->builder, bothnum_block);
-
-    if(l_typeid == NULL)
-      l_typeid = gendesc_typeid(c, l_desc);
-
-    // There's a "clever" trick going on here that looks like a mistake
-    // unless you know the trick. Here we do a GEP into an LLVM array[i32]
-    // as if it were an array[i8] using the type descriptor id as the index.
-    //
-    // This works only because of the trick of how type ids are assigned:
-    // Numeric primitive types are assigned in multiples of four,
-    // starting at zero and going up in consecutive multiples of four.
-    //
-    // And we're using that as the index into an array[i32] that contains the
-    // size of every numeric type. So conceptually we want to transform
-    // a GEP argument from the domain {0, 4, 8, ... N*4} to {0, 1, 2, ... N}.
-    // We could use a bit shift to do this, but instead we do the "clever"
-    // thing and pretend the array[i32] is an array[i8].
-    args[0] = LLVMBuildZExt(c->builder, l_typeid, c->intptr, "");
-    LLVMValueRef size = LLVMBuildInBoundsGEP2(c->builder, c->i8,
-      codegen_resolve_global(c, c->numeric_sizes), args, 1, "");
-    size = LLVMBuildLoad2(c->builder, c->i32, size, "");
-    LLVMSetAlignment(size, 4);
-
-    LLVMValueRef one = LLVMConstInt(c->i32, 1, false);
-    args[0] = LLVMBuildInBoundsGEP2(c->builder, c->ptr, l_value, &one, 1,
-      "");
-    args[1] = LLVMBuildInBoundsGEP2(c->builder, c->ptr, r_value, &one, 1,
-      "");
-    args[2] = LLVMBuildZExt(c->builder, size, c->intptr, "");
-    is_num = gencall_runtime(c, "memcmp", args, 3, "");
-    is_num = LLVMBuildICmp(c->builder, LLVMIntEQ, is_num,
-      LLVMConstInt(c->i32, 0, false), "");
+    is_num = box_is_raw_number(c, l_value, l_desc,
+      gendesc_ptr_to_fields(c, r_value, r_desc), r_desc);
     LLVMBuildBr(c->builder, post_block);
+    num_block = LLVMGetInsertBlock(c->builder);
   }
 
   LLVMValueRef is_tuple = NULL;
@@ -799,23 +991,9 @@ static LLVMValueRef box_is_box(compile_t* c, reach_type_t* left_type,
       r_card, "");
     LLVMBuildCondBr(c->builder, card_test, bothtuple_block, post_block);
 
-    // Call the type-specific __is function, which will unbox the LHS.
     LLVMPositionBuilderAtEnd(c->builder, bothtuple_block);
-    reach_method_t* is_fn = reach_method(left_type, TK_BOX, stringtab(c->opt->strtab, "__is"),
-      NULL, c->opt);
-    pony_assert(is_fn != NULL);
-
-    LLVMValueRef func = gendesc_vtable(c, l_desc, is_fn->vtable_index);
-
-    LLVMTypeRef params[3];
-    params[0] = c->ptr;
-    params[1] = c->ptr;
-    params[2] = c->ptr;
-    LLVMTypeRef type = LLVMFunctionType(c->i1, params, 3, false);
-    args[0] = l_value;
-    args[1] = r_value;
-    args[2] = r_desc;
-    is_tuple = codegen_call(c, type, func, args, 3, true);
+    is_tuple = call_tuple_is(c, left_type, l_value, l_desc,
+      gendesc_ptr_to_fields(c, r_value, r_desc), r_desc);
     LLVMBuildBr(c->builder, post_block);
   }
 
@@ -831,22 +1009,19 @@ static LLVMValueRef box_is_box(compile_t* c, reach_type_t* left_type,
   if(tagptr_block != NULL)
   {
     LLVMAddIncoming(phi, &tagptr_eq, &both_tagged_block, 1);
-    LLVMAddIncoming(phi, &zero, &mixed_block, 1);
+    LLVMAddIncoming(phi, &mixed_eq, &mixed_block, 1);
   }
-
-  if(bothnum_block != NULL)
-    LLVMAddIncoming(phi, &is_num, &bothnum_block, 1);
 
   if(bothtuple_block != NULL)
     LLVMAddIncoming(phi, &is_tuple, &bothtuple_block, 1);
 
   if(num_block != NULL)
-    LLVMAddIncoming(phi, &zero, &num_block, 1);
+    LLVMAddIncoming(phi, &is_num, &num_block, 1);
 
   if(tuple_block != NULL)
     LLVMAddIncoming(phi, &zero, &tuple_block, 1);
 
-  if(has_unboxed_sub)
+  if(has_other_kind)
     LLVMAddIncoming(phi, &zero, &switch_block, 1);
 
   return phi;
@@ -948,9 +1123,16 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
     case LLVMDoubleTypeKind:
     {
       // F32 and F64 have different machine types, so the same machine type
-      // means the same type.
+      // means the same type. Two floats are the same value when their bits are
+      // the same, so 0.0 is not -0.0, and a NaN is itself.
       if(l_type == r_type)
-        return LLVMBuildFCmp(c->builder, LLVMRealOEQ, l_value, r_value, "");
+      {
+        LLVMTypeRef bits =
+          (LLVMGetTypeKind(l_type) == LLVMFloatTypeKind) ? c->i32 : c->i64;
+        l_value = LLVMBuildBitCast(c->builder, l_value, bits, "");
+        r_value = LLVMBuildBitCast(c->builder, r_value, bits, "");
+        return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
+      }
 
       // If left_type can be a subtype of right_type, ignoring capabilities,
       // check if r_value is a boxed numeric primitive.
@@ -1123,15 +1305,15 @@ void gen_is_tuple_fun(compile_t* c, reach_type_t* t)
 
   codegen_startfun(c, c_m->func, NULL, NULL, NULL, false);
   LLVMValueRef l_value = LLVMGetParam(codegen_fun(c), 0);
-  LLVMValueRef r_value = LLVMGetParam(codegen_fun(c), 1);
+  LLVMValueRef r_fields = LLVMGetParam(codegen_fun(c), 1);
   LLVMValueRef r_desc = LLVMGetParam(codegen_fun(c), 2);
 
   l_value = gen_unbox(c, t->ast_cap, l_value);
 
-  // We've already checked the cardinality in the checks generated by
-  // box_is_box(). Don't recheck it in tuple_is_box().
+  // The callers of __is have already checked the cardinality. Don't recheck it
+  // in tuple_is_box().
   LLVMValueRef same_identity = tuple_is_box(c, t->ast_cap, NULL, l_value,
-    r_value, r_desc, true, false);
+    r_fields, r_desc, false, false);
   genfun_build_ret(c, same_identity);
 
   codegen_finishfun(c);

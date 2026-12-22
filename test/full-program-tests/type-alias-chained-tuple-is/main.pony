@@ -12,10 +12,9 @@
 //   against descriptor field counts and then iterating alias children as
 //   tuple elements.
 //
-// - `tuple_is_box_element` (genident.c): classified `field_kind` via
-//   `ast_id(check_field) == TK_TUPLETYPE`. A chained alias fell through
-//   to SUBTYPE_KIND_UNBOXED, generating the wrong dispatch for later box
-//   comparisons.
+// - `tuple_is_box_element` (genident.c): picked how to compare an element
+//   from its type. A chained alias of a tuple wasn't recognized as a tuple,
+//   so the element was compared in the wrong way.
 //
 // See ponylang/ponyc#5195. The fix made typealias_unfold transitive.
 //

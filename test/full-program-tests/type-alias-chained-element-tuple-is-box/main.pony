@@ -1,14 +1,9 @@
 // Regression test for chained type aliases as tuple element types in
 // boxed tuple identity comparisons.
 //
-// `tuple_is_box_element` in `src/libponyc/codegen/genident.c:245-269`
-// classifies a tuple element's kind based on `ast_id(check_field)` after
-// a one-level unfold. If the element is a chained alias, the unfold
-// returns another TK_TYPEALIASREF, the TK_TUPLETYPE check at line 263
-// is false, `is_machine_word` is also false, and `field_kind` stays at
-// SUBTYPE_KIND_UNBOXED. The generated identity comparison then takes
-// the wrong branch (pointer equality instead of numeric equality on the
-// element), which is a silent miscompilation rather than a crash.
+// `element_kind` in `src/libponyc/codegen/genident.c` picks how to compare a
+// tuple element from the element's type. An element whose type is a chained
+// alias of a number has to be compared as that number.
 //
 // The `type-alias-chained-tuple-is` test covers `tuple_is` and
 // `tuple_is_box` at the outer tuple level, but those sites iterate
