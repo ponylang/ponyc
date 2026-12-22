@@ -25,6 +25,15 @@ class \nodoc\ iso _ASTSourceFile is UnitTest
         file.ast.source_file() as String)
       h.assert_true(program.ast.source_file() is None)
 
+      let text: String =
+        with contents = OpenFile(FilePath(FileAuth(h.env.root), file.file))
+          as File
+        do
+          contents.read_string(contents.size())
+        end
+      h.assert_eq[USize](text.size(), file.len)
+      h.assert_eq[USize](text.hash(), file.hash())
+
       // USize carries opaque C pointers without naming private wrapper types.
       let original_source = @ast_source(file.ast.raw.usize())
       let original_position = file.ast.position()

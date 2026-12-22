@@ -202,6 +202,7 @@ class \nodoc\ iso _TwoURIsTest is WsUnitTest
 
   fun setup_workspace(builder: WorkspaceBuilder) =>
     builder.dir("proj")
+      .> dir("user")
       .file("main.pony",
         "actor Main\n  new create(env: Env) =>\n    Foo(\"bad\")\n")
       .file("foo.pony", "class Foo\n  new create(number: U8) => None\n")
@@ -321,7 +322,10 @@ actor \nodoc\ _TwoURIsClient is (Channel & RequestSender)
       FilePath(auth, Path.join(proj.path, "other")),
       [Error.message("not about this package")],
       6)
-    _expect("unrelated program compiled", ["foo clear"], None)
+    _expect(
+      "unrelated program compiled",
+      ["first errors"; "second clear"; "foo errors"],
+      None)
 
     _open(_second)
     _expect("second open again", ["first clear"; "second errors"], _foo)
@@ -340,11 +344,15 @@ actor \nodoc\ _TwoURIsClient is (Channel & RequestSender)
     _manager.done_compiling(proj, program, 9)
     _expect(
       "package compiled", ["first clear"; "second clear"; "foo clear"], None)
+    // The program had errors in this package, so the server compiles it again.
+    // The compiler of this test ignores that.
+    _manager.done_compiling(user, program, 10)
+    _expect("user compiled again", ["foo clear"], None)
 
     _open(_second)
     compiler.expect_compilation()
     _manager.did_save(_second, Notification("textDocument/didSave", None))
-    _manager.done_compiling(proj, fileless, 10)
+    _manager.done_compiling(proj, fileless, 11)
     _expect("error without a file", ["second clear"; "foo clear"], _foo)
 
   fun _open(uri: String) =>
@@ -394,9 +402,11 @@ actor \nodoc\ _TwoURIsClient is (Channel & RequestSender)
         | Methods.progress() =>
           if nav("value")("kind").as_string()? == "begin" then
             let title = nav("value")("title").as_string()?
-            _h.assert_true(
-              title.at("Compiling " + Path.base(_client_dir) + " "), title)
-            _h.complete_action("progress")
+            if not title.at("Compiling user ") then
+              _h.assert_true(
+                title.at("Compiling " + Path.base(_client_dir) + " "), title)
+              _h.complete_action("progress")
+            end
           end
         | Methods.text_document().publish_diagnostics() =>
           let diagnostics = nav("diagnostics").as_array()?
@@ -453,8 +463,8 @@ actor \nodoc\ _TwoURIsClient is (Channel & RequestSender)
 
 actor \nodoc\ _TwoURIsCompiler is LspCompiler
   """
-  Checks that every compilation is of the same directory, and completes an
-  action at the first one after `expect_compilation`.
+  Checks that every compilation is of the package in `path` or its user, and
+  completes an action when that package is compiled after `expect_compilation`.
   """
   let _h: TestHelper
   let _path: String
@@ -475,5 +485,7 @@ actor \nodoc\ _TwoURIsCompiler is LspCompiler
     paths: Array[FilePath] val,
     notify: CompilerNotify tag)
   =>
-    _h.assert_eq[String](_path, package.path)
-    if _expecting then _h.complete_action("compiled") end
+    if package.path != Path.join(_path, "user") then
+      _h.assert_eq[String](_path, package.path)
+      if _expecting then _h.complete_action("compiled") end
+    end

@@ -29,13 +29,14 @@ actor WorkspaceManager
   let _compiler: LspCompiler
   let _modules: Map[String, ModuleState]
   var _compile_run: USize = 0
-  var _compiling: Bool = false
-  var _awaiting_compilation_for: Map[String, (USize | None)] =
-    _awaiting_compilation_for.create()
+  let _queue: CompileQueue = CompileQueue
+  var _symbol_requests: Array[(String, RequestMessage val)] =
+    Array[(String, RequestMessage val)]
     """
-    mapping of file_path to its hash (if any) that
-    got saved while a compilation was still running
+    The document symbols requests, with the document's path, that wait for a
+    compilation.
     """
+  let _errors: ProgramErrors = ProgramErrors
 
   new create(
     workspace_folders: WorkspaceFolders,
@@ -67,24 +68,68 @@ actor WorkspaceManager
         )
     end
 
-  fun ref _publish_diagnostics(
-    document_path: String,
-    diagnostics: JSONArray,
-    program_dir: String)
-  =>
+  fun ref _publish_diagnostics(document_path: String, diagnostics: JSONArray) =>
     """
-    Publish the diagnostics that a program has for a document to each URI it is
-    open under. If it isn't open, publish them to the URI that `ClientPaths` has
-    for it. Clears earlier diagnostics at other URIs.
+    Publish the diagnostics of a document to each URI it is open under. If it
+    isn't open, publish them to the URI that `ClientPaths` has for it. Clears
+    earlier diagnostics at other URIs.
     """
     let uris = this._paths.all_uris(document_path)
-    let shown = ShownDiagnostics(diagnostics, program_dir, uris)
+    let shown: Array[String] val =
+      if diagnostics.size() > 0 then uris else [] end
     for uri in this._published.update(document_path, shown).values() do
-      this._send_diagnostics(uri, JSONArray)
+      if not uris.contains(uri, {(a, b) => a == b }) then
+        this._send_diagnostics(uri, JSONArray)
+      end
     end
     for uri in uris.values() do
       this._send_diagnostics(uri, diagnostics)
     end
+
+  fun ref _publish_all_diagnostics() =>
+    """
+    Publish the diagnostics of each document that has some, that still shows
+    earlier ones, or that the server knows.
+    """
+    let by_document = this._diagnostics_by_document()
+    for mod in this._modules.values() do
+      for path in mod.document_paths() do
+        by_document.insert_if_absent(path, pc.Vec[JSONValue])
+      end
+    end
+    for path in this._published.paths() do
+      by_document.insert_if_absent(path, pc.Vec[JSONValue])
+    end
+    for (path, diagnostics) in by_document.pairs() do
+      this._publish_diagnostics(path, JSONArray(diagnostics))
+    end
+
+  fun _diagnostics_by_document(): Map[String, pc.Vec[JSONValue]] =>
+    """
+    Return the diagnostics from the errors of all programs, by the compiler's
+    path of the document they are in.
+    """
+    let by_document = Map[String, pc.Vec[JSONValue]]
+    // Programs that use the same package can report the same error in it.
+    let seen = Set[String]
+    for err in this._errors.errors().values() do
+      match CompilerDiagnostic(err, this._paths)
+      | let root: Diagnostic =>
+        let key: String =
+          root.file_uri() + JSONPrinter.print(root.to_json())
+        if seen.contains(key) then continue end
+        seen.set(key)
+        for diagnostic in root.expand_related().values() do
+          by_document.upsert(
+            this._paths.from_uri(diagnostic.file_uri()),
+            pc.Vec[JSONValue].push(diagnostic.to_json()),
+            {(current: pc.Vec[JSONValue], provided: pc.Vec[JSONValue]) =>
+              current.concat(provided.values())
+            })
+        end
+      end
+    end
+    by_document
 
   fun ref _send_diagnostics(uri: String, diagnostics: JSONArray) =>
     this._channel.send(
@@ -169,10 +214,7 @@ actor WorkspaceManager
         )
       )
     end
-    this._compiling = false
-    // TODO: check if we are awaiting compilation
-    // for some files and compare their hash against
-    // the current document hashes
+    let is_recheck = this._queue.finished()
     this._channel.log(
       "done compilation run " + run.string() +
       " of " + program_dir.path)
@@ -180,77 +222,33 @@ actor WorkspaceManager
     // ignore older compile runs
     if run > this._compile_run then
       this._compile_run = run
-      // group errors by file
-      let errors_by_file = Map[String, pc.Vec[JSONValue]].create(4)
-
-      if this._client.supports_publish_diagnostics() then
-        // Start with no errors for each known document, and for each document
-        // that still shows errors of this program or is in its package, so that
-        // old errors are cleared.
-        for mod in this._modules.values() do
-          for doc in mod.document_paths() do
-            errors_by_file(doc) = pc.Vec[JSONValue]
-          end
-        end
-        for doc in this._published.paths_for(program_dir.path).values() do
-          errors_by_file(doc) = pc.Vec[JSONValue]
-        end
-      end
-
       match \exhaustive\ result
       | let program: Program val =>
         this._channel.log("Successfully compiled " + program_dir.path)
         // create/update module states for every
         // module being part of the program
+        let packages = Array[Module val]
+        let package_dirs = Array[String]
         for mod in program.modules() do
-          // Another program can have reported errors in this module.
-          for doc in this._published.paths_in(mod.path).values() do
-            errors_by_file(doc) = pc.Vec[JSONValue]
-          end
-
+          packages.push(mod)
+          package_dirs.push(mod.path)
           let module_path = FilePath(this._file_auth, mod.path)
           let module_state = this._ensure_module(module_path)
           module_state.update(mod, run)
-
-          var requires_another_compilation = false
-          for (await_comp_file, await_comp_hash) in
-            this._awaiting_compilation_for.pairs()
-          do
-            let await_mod_path = Path.dir(await_comp_file)
-            if module_state.data.folder.path == await_mod_path then
-              try
-                // get the hash of the module file
-                // ponyc considered for compilation
-                let new_mod_hash =
-                  (module_state.get_document(await_comp_file) as DocumentState)
-                    .module_hash()
-                this._awaiting_compilation_for.remove(await_comp_file)?
-                requires_another_compilation =
-                  requires_another_compilation or
-                    match \exhaustive\ (await_comp_hash, new_mod_hash)
-                    | (None, None) => false
-                    | (None, let h: USize)
-                    | (let h: USize, None) => true
-                    | (let old_hash: USize, let new_hash: USize) =>
-                      old_hash != new_hash
-                    end
-              end
-            end
-          end
-          if requires_another_compilation then
-            this._channel.log(
-              program_dir.path + " needs another compilation...")
-            this._compile(module_state)
-          end
         end
+        let changed = this._errors.succeeded(program_dir.path, package_dirs)
+        this._queue.succeeded(
+          packages, this._errors.failed_programs(), changed)
       | let errors: Array[Error val] val =>
         this._channel.log(
           "Compilation failed with " + errors.size().string() + " errors")
 
-        let fileless_messages = String
+        let file_errors = Array[(String, Error)]
+        let fileless_messages = recover trn String end
         for err in errors.values() do
           match \exhaustive\ CompilerDiagnostic(err, this._paths)
           | let root: Diagnostic =>
+            file_errors.push((this._paths.from_uri(root.file_uri()), err))
             for diagnostic in root.expand_related().values() do
               this._channel.log(
                 "ERROR: " + diagnostic.message +
@@ -261,15 +259,6 @@ actor WorkspaceManager
               let module_state = this._ensure_module(err_module_path)
               let document_state = module_state.ensure_document(err_file)
               document_state.add_diagnostic(run, diagnostic)
-
-              if this._client.supports_publish_diagnostics() then
-                errors_by_file.upsert(
-                  err_file,
-                  pc.Vec[JSONValue].push(diagnostic.to_json()),
-                  {(current: pc.Vec[JSONValue], provided: pc.Vec[JSONValue]) =>
-                    current.concat(provided.values())
-                  })
-              end
             end
           | None =>
             fileless_messages.>append("\n").>append(err.msg)
@@ -287,7 +276,15 @@ actor WorkspaceManager
             end
           end
         end
-        if fileless_messages.size() > 0 then
+        let message: String = consume fileless_messages
+        // The user didn't start a recheck, so its message is only shown if it
+        // is a new one.
+        let is_shown =
+          is_recheck and
+            (this._errors.message(program_dir.path) == message)
+        this._errors.failed(program_dir.path, file_errors, message)
+        this._queue.failed(program_dir.path, this._errors.failed_programs())
+        if (message.size() > 0) and (not is_shown) then
           this._channel.send(
             Notification(
               Methods.window().show_message(),
@@ -296,16 +293,13 @@ actor WorkspaceManager
                 .update(
                   "message",
                   this._paths.to_client(program_dir.path) + ":" +
-                    consume fileless_messages)))
+                    message)))
         end
       end
 
+      this._errors.remove_missing(this._file_auth)
       if this._client.supports_publish_diagnostics() then
-        for (file, file_errors) in errors_by_file.pairs() do
-          this._publish_diagnostics(
-            file, JSONArray(file_errors), program_dir.path)
-        end
-
+        this._publish_all_diagnostics()
       elseif this._client.supports_workspace_diagnostic_refresh() then
         // we only need to issue a refresh if
         // the client doesn't support publish
@@ -333,12 +327,34 @@ actor WorkspaceManager
         " but already received results for run " + this._compile_run.string())
     end
 
+    this._compile_next()
+    this._answer_symbol_requests()
+
+  fun ref _compile_next() =>
+    """
+    Start the next compilation, unless one is running.
+    """
+    match this._queue.start_next(this._file_auth)
+    | let dir: String =>
+      this._compile(this._ensure_module(FilePath(this._file_auth, dir)))
+    end
+
+  fun ref _answer_symbol_requests() =>
+    """
+    Handle the waiting document symbols requests again. Those that still have to
+    wait are kept.
+    """
+    let requests =
+      this._symbol_requests = Array[(String, RequestMessage val)]
+    for (path, request) in requests.values() do
+      this._handle_document_symbols(path, request)
+    end
+
   fun ref _compile(module: ModuleState) =>
     """
-    Central entry point for triggering a compilation.
-
-    Does all the notifying and bookkeeping before
-    actually triggering the compilation.
+    Notify the client and compile. `module` must be the package that
+    `CompileQueue.start_next` returned, because the queue keeps track of the
+    running compilation.
     """
     this._channel.log("Compiling module " + module.data.string())
 
@@ -376,7 +392,6 @@ actor WorkspaceManager
       )
     end
     _compiler.compile(module.data.folder, module.data.dependencies, this)
-    _compiling = true
 
   fun _compilation_token(module: FilePath): String =>
     recover val
@@ -405,22 +420,16 @@ actor WorkspaceManager
       "did_open in pony module @ " + module_state.data.folder.path)
     let doc_state = module_state.ensure_document(document_path)
     if doc_state.needs_compilation() then
-      if this._compiling then
-        let current_hash = doc_state.module_hash()
-        this._awaiting_compilation_for.insert(document_path, current_hash)
-      else
-        _channel.log(
-          "No module found for document " + document_path +
-          ". Need to compile.")
-        this._compile(module_state)
-      end
+      this._queue.opened(document_path)
+      this._compile_next()
     else
       // Opening this document starts no compilation, so publish its known
       // errors to the new URI here.
-      try
-        let shown = this._published(document_path)?
-        this._publish_diagnostics(
-          document_path, shown.diagnostics, shown.program_dir)
+      if this._client.supports_publish_diagnostics() then
+        try
+          let diagnostics = this._diagnostics_by_document()(document_path)?
+          this._publish_diagnostics(document_path, JSONArray(diagnostics))
+        end
       end
     end
 
@@ -442,6 +451,7 @@ actor WorkspaceManager
       | let module_state: ModuleState =>
         try module_state.remove_document(document_path)? end
       end
+      this._queue.closed(document_path)
     end
 
   be did_save(document_uri: String, notification: Notification val) =>
@@ -455,19 +465,13 @@ actor WorkspaceManager
     end
     let document_path = this._paths.from_uri(document_uri)
     this._channel.log("handling did_save of " + document_path)
-    let module_path = FilePath(this._file_auth, Path.dir(document_path))
-    let module_state = this._ensure_module(module_path)
-    if this._compiling then
-      // put the hash of the doc at saving time
-      let text_content_hash =
-        try
-          (JSONPathParser.compile("$.text")?
-            .query_one(notification.params) as String).hash()
-        end
-      this._awaiting_compilation_for.insert(document_path, text_content_hash)
-    else
-      this._compile(module_state)
-    end
+    let text_hash =
+      try
+        (JSONPathParser.compile("$.text")?
+          .query_one(notification.params) as String).hash()
+      end
+    this._queue.saved(document_path, text_hash)
+    this._compile_next()
 
   be hover(document_uri: String, request: RequestMessage val) =>
     """
@@ -932,16 +936,29 @@ actor WorkspaceManager
     Handle textDocument/documentSymbol request.
     """
     this._channel.log("Handling textDocument/documentSymbol")
-    let document_path = this._paths.from_uri(document_uri)
-    try
+    this._handle_document_symbols(this._paths.from_uri(document_uri), request)
 
+  fun ref _handle_document_symbols(
+    document_path: String,
+    request: RequestMessage val)
+  =>
+    """
+    Answer a document symbols request. If the document has no result but its
+    package is about to get one, wait for it, because some editors don't ask
+    again.
+    """
+    try
       let mod_state: ModuleState = this._find_workspace_module(document_path)?
-      // this._channel.log(mod_state.debug())
       match \exhaustive\ mod_state.get_document(document_path)
       | let doc: DocumentState =>
-        let symbols = doc.document_symbols()
+        if (doc.file() is None) and
+          this._queue.is_expected(Path.dir(document_path))
+        then
+          this._symbol_requests.push((document_path, request))
+          return
+        end
         var json_arr = JSONArray
-        for symbol in symbols.values() do
+        for symbol in doc.document_symbols().values() do
           json_arr = json_arr.push(symbol.to_json())
         end
         this._channel.send(ResponseMessage(request.id, json_arr))

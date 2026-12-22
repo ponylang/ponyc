@@ -33,6 +33,7 @@ actor \nodoc\ Main is TestList
     _PublishedDiagnosticsTests.make().tests(test)
     _SymlinkIntegrationTests.make().tests(test)
     _IgnoredDocumentsTests.make().tests(test)
+    _AwaitingCompilationTests.make().tests(test)
     _SymbolKindsTests.make().tests(test)
     _HoverFormatterTests.make().tests(test)
     _DiagnosticTests.make().tests(test)

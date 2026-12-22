@@ -28,7 +28,7 @@ class val SourceFile is (Hashable & Equatable[SourceFile])
     let source: _Source = ast.source().apply()?
     let f_ptr = source.file
     file = recover val String.copy_cstring(f_ptr) end
-    len = source.len
+    len = source.text_len()
     _hash = @ponyint_hash_block(source.m, len)
 
   fun val create_position_index(): PositionIndex val =>
