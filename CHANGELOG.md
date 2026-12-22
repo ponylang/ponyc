@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix false errors for an error point in an assignment that consumes a field ([PR #8270](https://github.com/ponylang/ponyc/pull/8270))
 - Fix `_final` methods that could send a message through a type parameter ([PR #8226](https://github.com/ponylang/ponyc/pull/8226))
 - Fix rejected `iftype` expressions whose branches each fit the declared type ([PR #8190](https://github.com/ponylang/ponyc/pull/8190))
 - Fix false errors for a consumed variable that is assigned again before it is used ([PR #8181](https://github.com/ponylang/ponyc/pull/8181))
@@ -442,6 +443,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Change how `ponyc` reports errors for consumed fields ([PR #8270](https://github.com/ponylang/ponyc/pull/8270))
 - Restrict intersection types to traits and interfaces with the same capability ([PR #8226](https://github.com/ponylang/ponyc/pull/8226))
 - Restrict the arguments that a `Pointer[None]` parameter of a bare function or bare lambda accepts ([PR #8190](https://github.com/ponylang/ponyc/pull/8190))
 - Change how `ponyc` reports consumed variables ([PR #8181](https://github.com/ponylang/ponyc/pull/8181))
