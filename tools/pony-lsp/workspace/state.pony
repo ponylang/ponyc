@@ -10,9 +10,18 @@ class ModuleState
   """
   State of a compiled module, containing its files and document states.
   """
-  let data: ModuleData
+  var data: ModuleData
   let _documents: Map[String, DocumentState]
   let _channel: Channel
+  var is_folder_removed: Bool = false
+    """
+    Whether the client removed the workspace folder that the module was in.
+    """
+  var _outdated_since: (USize | None) = None
+    """
+    The number of compilations that were started before the module became
+    outdated, or None if it isn't.
+    """
   var _module: FromCompilerRun[Module]
   var _compiler_run_id: USize
 
@@ -22,6 +31,41 @@ class ModuleState
     _documents = _documents.create()
     _module = _module.empty()
     _compiler_run_id = 0
+
+  fun ref set_data(data': ModuleData) =>
+    """
+    Replace what is known about the module from a scan of the workspace.
+    """
+    data = data'
+    is_folder_removed = false
+
+  fun ref set_folder_removed() =>
+    is_folder_removed = true
+
+  fun ref set_outdated(compilations: USize) =>
+    """
+    Record that the module must be compiled when one of its documents is opened,
+    even if there is an earlier result. `compilations` is how many were started
+    until now.
+    """
+    _outdated_since = compilations
+
+  fun ref set_compiled(compilation: USize) =>
+    """
+    Record that a compilation included the module. `compilation` is how many
+    were started until then, with this one. One that was started before the
+    module became outdated doesn't count.
+    """
+    match _outdated_since
+    | let since: USize if compilation > since => _outdated_since = None
+    end
+
+  fun is_outdated(): Bool =>
+    """
+    Return whether the module must be compiled when one of its documents is
+    opened.
+    """
+    _outdated_since isnt None
 
   fun debug(): String val =>
     "Module " + this.data.folder.path + " (" + (

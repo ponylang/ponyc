@@ -9,6 +9,7 @@ class val Client
   let client_name: (String val | None)
   let client_version: (String val | None)
   let capabilities: JSONObject
+  let _supports_workspace_folders: Bool
   let _supports_configuration: Bool
   let _supports_configuration_dynamic_registration: Bool
   let _supports_publish_diagnostics: Bool
@@ -49,6 +50,14 @@ class val Client
           .query_one(initialize_params) as JSONObject
       else
         JSONObject
+      end
+    this._supports_workspace_folders =
+      try
+        JSONPathParser
+          .compile("$.workspace.workspaceFolders")?
+          .query_one(this.capabilities) as Bool
+      else
+        false
       end
     this._supports_configuration =
       try
@@ -115,6 +124,14 @@ class val Client
       else
         false
       end
+
+  fun supports_workspace_folders(): Bool =>
+    """
+    Returns `true` if the client supports workspace folders. If it sends a list
+    of them in the initialize request, `rootUri` and `rootPath` don't count,
+    even if the list is empty. It can add folders later.
+    """
+    this._supports_workspace_folders
 
   fun supports_configuration(): Bool =>
     """

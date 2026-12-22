@@ -46,6 +46,26 @@ class ref ProgramErrors
     """
     _reports(program_dir) = _ErrorReport(file_errors, message')
 
+  fun contains(program_dir: String): Bool =>
+    """
+    Return whether the last compilation of the program failed.
+    """
+    _reports.contains(program_dir)
+
+  fun ref remove(program_dir: String): Array[String] =>
+    """
+    Remove the program in `program_dir`. Return the directory of each package
+    that it had errors in.
+    """
+    let dirs = Array[String]
+    try
+      for (file, _) in _reports.remove(program_dir)?._2.file_errors.values() do
+        let dir = Path.dir(file)
+        if not dirs.contains(dir, {(a, b) => a == b }) then dirs.push(dir) end
+      end
+    end
+    dirs
+
   fun ref remove_missing(auth: FileAuth) =>
     """
     Remove the errors of each program whose directory doesn't exist anymore.

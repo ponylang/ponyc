@@ -38,6 +38,10 @@ actor LanguageServer is (Notifier & RequestSender)
   let _env: Env
   let _file_auth: FileAuth
   var _state: _LspState = _Uninitialized
+  var _locations: Array[String] = Array[String]
+    """
+    The workspace folders, or `rootUri` and `rootPath`, as the client sent them.
+    """
   var _expect_responses_for: Array[(RequestId, String, (ResponseNotify | None))]
   var _request_id_gen: I64
   var _client: (Client | None)
@@ -384,6 +388,13 @@ actor LanguageServer is (Notifier & RequestSender)
           "[" + n.method + "] No workspace found for '" +
           n.json().print() + "'")
       end
+    | Methods.workspace().did_change_workspace_folders() =>
+      try
+        this.handle_did_change_workspace_folders(
+          (n.params as JSONObject)("event")? as JSONObject)
+      else
+        this._channel.log("[" + n.method + "] Invalid or missing event")
+      end
     | Methods.workspace().did_change_configuration()
     =>
       try
@@ -416,54 +427,16 @@ actor LanguageServer is (Notifier & RequestSender)
       let client = Client.from(params)
       this._client = client
       this._channel.log("Connected to client: " + client.string())
-      // extract workspace folders, rootUri, rootPath in that order:
-      let locations = Array[String]
-      try
-        for workspace in JSONPathParser
-          .compile("$['workspaceFolders','rootUri','rootPath']")?
-          .query(params).values() do
-          match workspace
-          | let single_workspace: String val =>
-            locations.push(single_workspace)
-          | let multiple_workspaces: JSONArray =>
-            for workspace_obj in multiple_workspaces.values() do
-              try
-                let obj = workspace_obj as JSONObject
-                locations.push(obj("uri")? as String)
-              end
-            end
-          end
-        end
-      end
-      let folder_paths = recover trn Array[String val] end
-      for location in locations.values() do
-        match \exhaustive\ _folder_path(location)
-        | let path: String => folder_paths.push(path)
-        | None =>
-          this._channel.log(
-            "ignoring workspace folder, can't find it on this machine: " +
-            location,
-            Warning)
-        end
-      end
-      let workspace_folders =
-        WorkspaceFolders.create(this._file_auth, consume folder_paths)
+      this._locations = _initial_locations(client, params)
       this._mgr =
         WorkspaceManager.create(
-          workspace_folders,
           this._file_auth,
           this._channel,
           this,
           client,
           this._compiler
         )
-      let scanner = WorkspaceScanner.create(this._channel)
-      for workspace_folder in workspace_folders.folders.values() do
-        let workspace_modules = scanner.scan(workspace_folder.path)
-        try
-          (this._mgr as WorkspaceManager).add_modules(workspace_modules)
-        end
-      end
+      _set_folders()
       // update our request-id-gen to the first
       // message we received so we won't repeat it
       match msg.id
@@ -476,6 +449,7 @@ actor LanguageServer is (Notifier & RequestSender)
             .update(
               "capabilities",
               JSONObject
+                .update("workspace", _workspace_capabilities())
                 .update("documentHighlightProvider", true)
                 .update("hoverProvider", true)
                 .update(
@@ -523,6 +497,75 @@ actor LanguageServer is (Notifier & RequestSender)
         )
       )
       this._state = _Initialized
+    end
+
+  fun _workspace_capabilities(): JSONObject =>
+    let folders =
+      JSONObject.update("supported", true).update("changeNotifications", true)
+    JSONObject.update("workspaceFolders", folders)
+
+  fun _initial_locations(client: Client, params: JSONObject): Array[String] =>
+    """
+    Return the workspace folders from the initialize request. If the client
+    supports them and sent a list, only that list counts. It can be empty while
+    `rootUri` is a directory that isn't a project, such as the user's home.
+    """
+    let locations = Array[String]
+    try
+      let folders = params("workspaceFolders")? as JSONArray
+      _add_folder_uris(locations, folders)
+      if client.supports_workspace_folders() then return locations end
+    end
+    for key in ["rootUri"; "rootPath"].values() do
+      try locations.push(params(key)? as String) end
+    end
+    locations
+
+  fun _add_folder_uris(locations: Array[String], folders: JSONArray) =>
+    for folder in folders.values() do
+      try locations.push((folder as JSONObject)("uri")? as String) end
+    end
+
+  fun ref handle_did_change_workspace_folders(event: JSONObject) =>
+    """
+    Remove and add workspace folders. Removed ones are first, because a client
+    can send the same directory in both.
+    """
+    let removed = Array[String]
+    try _add_folder_uris(removed, event("removed")? as JSONArray) end
+    let locations = Array[String]
+    for location in this._locations.values() do
+      if not removed.contains(location, {(a, b) => a == b }) then
+        locations.push(location)
+      end
+    end
+    try _add_folder_uris(locations, event("added")? as JSONArray) end
+    this._locations = locations
+    _set_folders()
+
+  fun ref _set_folders() =>
+    """
+    Scan the workspace folders and pass them to the workspace manager.
+    """
+    let paths = recover trn Array[String] end
+    for location in this._locations.values() do
+      match \exhaustive\ _folder_path(location)
+      | let path: String => paths.push(path)
+      | None =>
+        this._channel.log(
+          "ignoring workspace folder, can't find it on this machine: " +
+          location,
+          Warning)
+      end
+    end
+    let folders = WorkspaceFolders(this._file_auth, consume paths)
+    let scanner = WorkspaceScanner(this._channel)
+    let modules = recover trn Array[ModuleData] end
+    for folder in folders.folders.values() do
+      modules.append(scanner.scan(folder.path))
+    end
+    try
+      (this._mgr as WorkspaceManager).set_folders(folders, consume modules)
     end
 
   fun _folder_path(location: String): (String | None) =>

@@ -71,6 +71,9 @@ primitive WorkspaceMethods
   fun did_change_configuration(): String val =>
     "workspace/didChangeConfiguration"
 
+  fun did_change_workspace_folders(): String val =>
+    "workspace/didChangeWorkspaceFolders"
+
   fun diagnostic(): WorkspaceDiagnosticMethods =>
     WorkspaceDiagnosticMethods
 

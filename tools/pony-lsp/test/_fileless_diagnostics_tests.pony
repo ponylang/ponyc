@@ -180,12 +180,12 @@ actor \nodoc\ _DiagnosticObserver is (Channel & RequestSender)
           end)
     let manager =
       ws.WorkspaceManager(
-        folders,
         auth,
         this,
         this,
         Client.from(JSONObject.update("capabilities", caps)),
         TestCompiler(h))
+    manager.set_folders(folders, [])
     let mixed =
       recover val
         Array[Error]

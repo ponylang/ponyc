@@ -281,21 +281,13 @@ actor \nodoc\ _TwoURIsClient is (Channel & RequestSender)
     h.expect_action("compiled")
     h.expect_action("progress")
     let compiler = _TwoURIsCompiler(h, proj.path)
-    _manager =
-      ws.WorkspaceManager(
-        folders,
-        auth,
-        this,
-        this,
-        Client.from(
-          JSONObject.update(
-            "capabilities",
-            JSONObject
-              .update("window", JSONObject.update("workDoneProgress", true))
-              .update(
-                "textDocument",
-                JSONObject.update("publishDiagnostics", JSONObject)))),
-        compiler)
+    let window = JSONObject.update("workDoneProgress", true)
+    let document = JSONObject.update("publishDiagnostics", JSONObject)
+    let capabilities =
+      JSONObject.update("window", window).update("textDocument", document)
+    let client = Client.from(JSONObject.update("capabilities", capabilities))
+    _manager = ws.WorkspaceManager(auth, this, this, client, compiler)
+    _manager.set_folders(folders, [])
 
     _open(_first)
     _manager.done_compiling(proj, errors, 1)
