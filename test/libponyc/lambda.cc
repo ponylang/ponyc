@@ -605,6 +605,63 @@ TEST_F(LambdaTest, CantInferFromAmbiguousLambdaChoices)
 }
 
 
+TEST_F(LambdaTest, PrintedTypeHasTheMethodNameUnlessItIsApply)
+{
+  // Assigns `lambda` to a variable of type `type`, which it doesn't fit. The
+  // error prints both types.
+  struct
+  {
+    const char* lambda;
+    const char* type;
+    const char* printed;
+  } cases[] = {
+    {"@{foo(x: U32): U32 => x}", "@{bar(U32): U32}",
+      "@{foo(U32): U32} val is not a subtype of @{bar(U32): U32} val"},
+    {"{foo(x: U32): U32 => x}", "{bar(U32): U32}",
+      "{foo(U32): U32} val is not a subtype of {bar(U32): U32} ref"},
+    {"{foo(x: U32): U32 => x}", "{ref bar(U32): U32}",
+      "{foo(U32): U32} val is not a subtype of {ref bar(U32): U32} ref"},
+    {"{foo() => None}", "{bar()?}",
+      "{foo()} val is not a subtype of {bar() ?} ref"},
+    {"@{(x: U32): U32 => x}", "@{bar(U32): U32}",
+      "@{(U32): U32} val is not a subtype of @{bar(U32): U32} val"},
+    {"@{apply(x: U32): U32 => x}", "@{apply(U64): U32}",
+      "@{(U32): U32} val is not a subtype of @{(U64): U32} val"},
+    {"{(x: U32): U32 => x}", "{ref(U64): U32}",
+      "{(U32): U32} val is not a subtype of {ref(U64): U32} ref"}
+  };
+
+  for(auto& test : cases)
+  {
+    std::string src = std::string(
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let f = ") + test.lambda + "\n"
+      "    let g: " + test.type + " = f\n";
+    SCOPED_TRACE(src);
+
+    TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    ASSERT_NE((errormsg_t*)NULL, e);
+    bool found = false;
+    std::string notes;
+
+    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+    {
+      notes += std::string(f->msg) + "\n";
+      found = found || (strstr(f->msg, test.printed) != NULL);
+    }
+
+    EXPECT_TRUE(found) << notes;
+
+    // Reset the compiler state between cases.
+    TearDown();
+    SetUp();
+  }
+}
+
+
 TEST_F(LambdaTest, InferWithTypeParamRefInLambdaTypeSignature)
 {
   const char* src =
