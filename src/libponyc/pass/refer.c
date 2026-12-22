@@ -1403,6 +1403,7 @@ static bool refer_moduleref_dot(pass_opt_t* opt, ast_t* ast)
   {
     ast_error(opt->check.errors, right, "can't find type '%s' in module '%s'",
       type_name, module_name);
+    explain_builtin_path(module, right, opt);
     return false;
   }
 

@@ -308,6 +308,10 @@ bool names_nominal(pass_opt_t* opt, ast_t* scope, ast_t** astp, bool expr)
   {
     ast_error(opt->check.errors, type_id,
       "can't find definition of '%s'", name);
+
+    if(!local_module)
+      explain_builtin_path(r_scope, type_id, opt);
+
     r = false;
   } else {
     // Check for a private type.

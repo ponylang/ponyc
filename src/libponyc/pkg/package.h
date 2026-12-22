@@ -97,6 +97,13 @@ ast_t* program_load(const char* path, pass_opt_t* opt);
 ast_t* module_load(ast_t* from, const char* path, pass_opt_t* opt);
 
 /**
+ * After an error that says that `module` doesn't have a name used at `from`: if
+ * `module` is the builtin of the standard library, and the module of `from` has
+ * a directory named builtin, add how to use that one.
+ */
+void explain_builtin_path(ast_t* module, ast_t* from, pass_opt_t* opt);
+
+/**
  * Create a module AST, set up its state and add it to the given program.
  * used by module_load. Should not be used elsewhere but for setting up fake
  * module for testing.

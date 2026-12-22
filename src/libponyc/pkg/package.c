@@ -441,6 +441,22 @@ static const char* try_module_path(const char* base, const char* path,
 }
 
 
+static const char* find_in_search_paths(const char* path,
+  bool* out_found_notdir, pass_opt_t* opt)
+{
+  for(strlist_t* p = opt->module_search_paths; p != NULL; p = strlist_next(p))
+  {
+    const char* result = try_path(strlist_data(p), path, out_found_notdir,
+      opt);
+
+    if(result != NULL)
+      return result;
+  }
+
+  return NULL;
+}
+
+
 // Attempt to find the specified module directory in our search path
 // @return The resulting directory path, which should not be deleted and is
 // valid indefinitely. NULL is directory cannot be found.
@@ -456,6 +472,11 @@ static const char* find_path(ast_t* from, const char* path,
   // First check for an absolute path
   if(is_path_absolute(path))
     return try_path(NULL, path, out_found_notdir, opt);
+
+  // The bare path "builtin" is reserved for the standard library, so look for
+  // it only in the search paths.
+  if(strcmp(path, "builtin") == 0)
+    return find_in_search_paths(path, out_found_notdir, opt);
 
   // Get the base directory
   const char* base;
@@ -505,18 +526,27 @@ static const char* find_path(ast_t* from, const char* path,
       }
     }
 
-    // Try the search paths
-    for(strlist_t* p = opt->module_search_paths; p != NULL;
-      p = strlist_next(p))
-    {
-      result = try_path(strlist_data(p), path, out_found_notdir, opt);
-
-      if(result != NULL)
-        return result;
-    }
+    return find_in_search_paths(path, out_found_notdir, opt);
   }
 
   return NULL;
+}
+
+
+void explain_builtin_path(ast_t* module, ast_t* from, pass_opt_t* opt)
+{
+  if(strcmp(module_name(module), "$0") != 0)
+    return;
+
+  module_t* user = (module_t*)ast_data(ast_nearest(from, TK_MODULE));
+  const char* dir = try_path(user->path, "builtin", NULL, opt);
+
+  if((dir == NULL) || (dir == module_path(module)))
+    return;
+
+  ast_error_continue(opt->check.errors, from,
+    "\"builtin\" is always the module of the standard library; use "
+    "\"./builtin\" for the one in %s", dir);
 }
 
 
@@ -1115,6 +1145,16 @@ ast_t* program_load(const char* path, pass_opt_t* opt)
 
   opt->program_pass = PASS_PARSE;
   opt->check.expr_fatal = false;
+
+  // The program to compile is named by its directory, so here "builtin" can be
+  // a directory in the current one.
+  if(strcmp(path, "builtin") == 0)
+  {
+    const char* dir = try_path(NULL, path, NULL, opt);
+
+    if(dir != NULL)
+      path = dir;
+  }
 
   // Always load builtin module first, then the specified one.
   if(module_load(program, stringtab(opt->strtab, "builtin"), opt) == NULL ||
