@@ -22,6 +22,7 @@
 #include "../type/lookup.h"
 #include "../type/viewpoint.h"
 #include "ponyassert.h"
+#include <string.h>
 
 bool expr_identity(pass_opt_t* opt, ast_t* ast)
 {
@@ -1230,6 +1231,75 @@ static bool safe_to_write_target(ast_t* left, ast_t* type, pass_opt_t* opt)
   return safe_to_move(left, type, WRITE, opt);
 }
 
+// The type that `ast` would have if `this` was ref, when `ast` is `this` or a
+// chain of fields that starts at `this`. NULL for anything else, or if a field
+// in the chain has no valid type. The caller frees the type.
+static ast_t* type_through_ref_this(pass_opt_t* opt, ast_t* ast)
+{
+  ast = unwrap_pattern(ast);
+
+  switch(ast_id(ast))
+  {
+    case TK_THIS:
+      return type_for_this(opt, ast, TK_REF, TK_NONE);
+
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+    {
+      AST_GET_CHILDREN(ast, origin, field);
+      ast_t* f_type = ast_type(field);
+      ast_t* o_type = type_through_ref_this(opt, origin);
+
+      if((o_type == NULL) || is_typecheck_error(f_type))
+      {
+        ast_free_unattached(o_type);
+        return NULL;
+      }
+
+      ast_t* type = viewpoint_type(o_type, f_type, opt);
+
+      if(type != o_type)
+        ast_free_unattached(o_type);
+
+      return type;
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+// Whether the field that the TK_FVARREF `ast` names could be written if `this`
+// was ref.
+static bool writable_through_ref_this(pass_opt_t* opt, ast_t* ast)
+{
+  ast_t* type = type_through_ref_this(opt, ast_child(ast));
+
+  if(type == NULL)
+    return false;
+
+  bool ok = receiver_type_mutable(type);
+  ast_free_unattached(type);
+  return ok;
+}
+
+// Whether a value of type `type` would be safe to write to the field that the
+// TK_FVARREF `ast` names if `this` was ref.
+static bool safe_to_write_through_ref_this(ast_t* ast, ast_t* type,
+  pass_opt_t* opt)
+{
+  AST_GET_CHILDREN(ast, origin, field);
+  ast_t* o_type = type_through_ref_this(opt, origin);
+
+  if(o_type == NULL)
+    return false;
+
+  bool ok = safe_to_move_field(o_type, ast_type(field), type, WRITE, opt);
+  ast_free_unattached(o_type);
+  return ok;
+}
+
 bool expr_assign(pass_opt_t* opt, ast_t* ast)
 {
   // Left and right are swapped in the AST to make sure we type check the
@@ -1350,46 +1420,29 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   {
     if(ast_id(unwrapped_left) == TK_FVARREF)
     {
-      // Walk the receiver chain through nested field references to see
-      // if the ultimate receiver is `this`.
-      ast_t* receiver = ast_child(unwrapped_left);
-      while(receiver != NULL)
+      ast_t* fn = ast_nearest(unwrapped_left, TK_FUN);
+      token_id cap_id = (fn != NULL) ? ast_id(ast_child(fn)) : TK_NONE;
+
+      if(((cap_id == TK_BOX) || (cap_id == TK_VAL) || (cap_id == TK_TAG)) &&
+        writable_through_ref_this(opt, unwrapped_left))
       {
-        receiver = unwrap_pattern(receiver);
-        token_id recv_id = ast_id(receiver);
-        if(recv_id == TK_THIS)
-          break;
-        if(recv_id == TK_FVARREF || recv_id == TK_FLETREF ||
-          recv_id == TK_EMBEDREF)
-        {
-          receiver = ast_child(receiver);
-        }
-        else
-        {
-          receiver = NULL;
-        }
-      }
+        // Only suggest a ref function if this value could be written in one.
+        // The value keeps the type it has here, so the advice can be wrong when
+        // the right side reads through `this`.
+        const char* advice = "";
 
-      if(receiver != NULL && ast_id(receiver) == TK_THIS)
-      {
-        ast_t* fn = ast_nearest(unwrapped_left, TK_FUN);
+        if(strcmp(ast_name(ast_childidx(fn, 1)), "_final") == 0)
+          advice = ", and a _final method must be box";
+        else if(value_type_safe(opt, right, r_type, true,
+          safe_to_write_through_ref_this, unwrapped_left))
+          advice = ". If you are trying to change state in a function use fun "
+            "ref";
 
-        if(fn != NULL)
-        {
-          ast_t* cap = ast_child(fn);
-          pony_assert(cap != NULL);
-          token_id cap_id = ast_id(cap);
-
-          if(cap_id == TK_BOX || cap_id == TK_VAL || cap_id == TK_TAG)
-          {
-            ast_error(opt->check.errors, ast,
-              "cannot write to a field in a %s function. If you are trying to "
-              "change state in a function use fun ref",
-              lexer_print(cap_id));
-            free_assign_types(fl_type, wl_type, recovered_left_type);
-            return false;
-          }
-        }
+        ast_error(opt->check.errors, ast,
+          "cannot write to a field in a %s function%s", lexer_print(cap_id),
+          advice);
+        free_assign_types(fl_type, wl_type, recovered_left_type);
+        return false;
       }
     }
 
