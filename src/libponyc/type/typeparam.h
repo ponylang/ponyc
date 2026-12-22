@@ -25,6 +25,22 @@ ast_t* typeparam_constraint(ast_t* typeparamref);
 // is.
 ast_t* typeparam_root(ast_t* def);
 
+// The constraint that a type parameter was declared with, which says whether
+// the type parameter is constructable. Substituting an enclosing type's
+// arguments and narrowing don't change it. For a method that two traits
+// provide with different constraints, it is the intersection of both. If the
+// root TK_TYPEPARAM has a type, that is the declared constraint; otherwise it
+// is the root's constraint. A type parameter reference in the root's type names
+// a root, which can be outside the scope of the type parameter. NULL if `def`
+// isn't a type parameter.
+ast_t* typeparam_written_constraint(ast_t* def);
+
+// Store a copy of `constraint` as the constraint that `def` was declared with,
+// in place of any earlier one. Does nothing if `constraint` is NULL or TK_NONE.
+// Only a root's record is read, so `def` has to be a root or become one
+// (own_collected_typeparams).
+void typeparam_record_written(ast_t* def, ast_t* constraint);
+
 // A narrowing is a type parameter that an iftype condition or a method guard
 // makes for the type parameter it tests, with a tighter constraint. The
 // iftype or guard keeps it in a typeparam store. This returns that store, or
@@ -65,8 +81,9 @@ ast_t* typeparam_parent(ast_t* def);
 // side of an arrow becomes a union or an intersection, the arrow's viewpoint
 // applies to each member. A type alias at the top level is written as what it
 // stands for. A nominal type whose rewritten type arguments break its
-// definition's constraints, such as `Inc[A]` for `class Inc[X: U8] is Show`,
-// becomes what its class provides (`Show`). NULL if that leaves nothing valid, or if a type inside a type
+// definition's constraints, such as `Inc[A]` for
+// `class Inc[X: (U8 | None)] is Show`, becomes what its class provides
+// (`Show`). NULL if that leaves nothing valid, or if a type inside a type
 // argument breaks its constraint, because then no type outside the branch
 // describes the value.
 ast_t* typeparam_write_outside(ast_t* type, ast_t* owner, pass_opt_t* opt);

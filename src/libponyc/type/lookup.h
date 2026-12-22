@@ -89,6 +89,15 @@ void found_method_free(found_method_t* list);
 int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, token_id* caps);
 
+// Whether the methods named `name` that a call on `type` can run can take
+// `typeargs`, as far as concrete type arguments go. `lookup` gives only one of
+// the methods of a union, and another member's can need a concrete type
+// argument when that one doesn't. In an intersection, one member whose method
+// can take them is enough, if they meet its constraints too. If `errors` is
+// true, reports an error at `from`.
+bool lookup_check_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
+  const char* name, ast_t* typeargs, bool errors);
+
 // Whether `type`, a nominal type or an arrow with a nominal type on the right,
 // has a member named `name`. Returns false for any other kind of type. When
 // `lookup` returns NULL for a type that has the member, it has already

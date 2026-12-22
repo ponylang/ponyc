@@ -7686,7 +7686,7 @@ TEST_F(LambdaTest, IftypeDontcareCaptureAllowed)
 TEST_F(LambdaTest, IftypeUnwritableExplicitCaptureRejected)
 {
   const char* src =
-    "class Inc[X: U8]\n"
+    "class Inc[X: (U8 | None)]\n"
     "  new create() => None\n"
     "\n"
     "class Test[B: Any val]\n"

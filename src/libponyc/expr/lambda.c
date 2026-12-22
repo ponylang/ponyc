@@ -2995,6 +2995,8 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
         ast_t* narrowed = sanitise_written_type(ast_childidx(current_def, 1),
           opt);
         ast_t* old_constraint = ast_childidx(tp, 1);
+        typeparam_record_written(tp,
+          typeparam_written_constraint(current_def));
         ast_swap(old_constraint, narrowed);
         ast_free(old_constraint);
       }

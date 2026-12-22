@@ -6,7 +6,7 @@
 // from generic code, or made to a guarded specialization. Expects 10 and 30
 // for a Bar type argument and then a U8 from a direct call, a generic caller,
 // and the guarded specialization provided by FromGuarded and by
-// GenericGuarded[U8]; then 255 and 7 for a U8 and a String from the
+// GenericGuarded[U8]; then 255 and 7 for a U8 and a U16 from the
 // constructor call.
 trait val Bar
 
@@ -22,8 +22,11 @@ trait T
   =>
     y
 
+interface val HasMax
+  new val max_value()
+
 trait Value
-  fun f[X: Any val](x: X,
+  fun f[X: HasMax](x: X,
     y: U64 = iftype X <: U8 then X.max_value().u64() else 7 end): U64
   =>
     y
@@ -55,4 +58,4 @@ actor Main
     env.out.print(GenericGuarded[U8].f[B](B).string() + " " +
       GenericGuarded[U8].f[U8](7).string())
     env.out.print(FromValue.f[U8](1).string() + " " +
-      FromValue.f[String]("s").string())
+      FromValue.f[U16](1).string())

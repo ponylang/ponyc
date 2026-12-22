@@ -2052,6 +2052,38 @@ ast_t* typeparam_root(ast_t* def)
   return def;
 }
 
+ast_t* typeparam_written_constraint(ast_t* def)
+{
+  ast_t* root = typeparam_root(def);
+
+  if((root == NULL) || (ast_id(root) != TK_TYPEPARAM))
+    return NULL;
+
+  ast_t* record = ast_type(root);
+  return (record != NULL) ? record : ast_childidx(root, 1);
+}
+
+static void refer_to_roots(ast_t* ast)
+{
+  if(ast_id(ast) == TK_TYPEPARAMREF)
+    ast_setdata(ast, typeparam_root((ast_t*)ast_data(ast)));
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+    refer_to_roots(child);
+}
+
+void typeparam_record_written(ast_t* def, ast_t* constraint)
+{
+  pony_assert(ast_id(def) == TK_TYPEPARAM);
+
+  if((constraint == NULL) || (ast_id(constraint) == TK_NONE))
+    return;
+
+  ast_t* record = ast_dup(constraint);
+  refer_to_roots(record);
+  ast_settype(def, record);
+}
+
 ast_t* typeparam_narrowing_store(ast_t* ast)
 {
   switch(ast_id(ast))

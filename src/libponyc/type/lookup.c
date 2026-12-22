@@ -1332,9 +1332,13 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
 
             ast_t* reified_r = deferred_reify_method_def(r, r->ast, opt);
 
-            if(!is_subtype_fun(reified_r, reified_result, pframe, opt))
+            // The members can disagree on whether they need a concrete type
+            // argument. lookup_check_concrete checks the call against each.
+            if(!is_subtype_fun_ignore_concrete(reified_r, reified_result,
+              pframe, opt))
             {
-              if(is_subtype_fun(reified_result, reified_r, pframe, opt))
+              if(is_subtype_fun_ignore_concrete(reified_result, reified_r,
+                pframe, opt))
               {
                 // Use the supertype function. Require the most specific
                 // arguments and return the least specific result.
@@ -1510,9 +1514,13 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
             ast_t* reified_r = deferred_reify_method_def(r, r->ast, opt);
             bool changed = false;
 
-            if(!is_subtype_fun(reified_result, reified_r, NULL, opt))
+            // Only the signatures choose the method. If they are equal, the
+            // first one stays, whichever needs a concrete type argument.
+            if(!is_subtype_fun_ignore_concrete(reified_result, reified_r, NULL,
+              opt))
             {
-              if(is_subtype_fun(reified_r, reified_result, NULL, opt))
+              if(is_subtype_fun_ignore_concrete(reified_r, reified_result,
+                NULL, opt))
               {
                 // Use the subtype function. Require the least specific
                 // arguments and return the most specific result.
@@ -1792,6 +1800,137 @@ int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
   }
 
   return count;
+}
+
+// Whether `type`'s method `name` can take `typeargs`, for a nominal `type`.
+static bool nominal_takes_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
+  const char* name, ast_t* typeargs, bool errors)
+{
+  deferred_reification_t* method = lookup_nominal(opt, from, type, type, name,
+    false, true, false);
+
+  if(method == NULL)
+    return true;
+
+  bool ok = true;
+
+  if((ast_id(method->ast) == TK_FUN) || (ast_id(method->ast) == TK_BE))
+  {
+    ast_t* r_method = deferred_reify_method_def(method, method->ast, opt);
+    ast_t* typeparam = ast_child(ast_childidx(r_method, 2));
+    ast_t* typearg = ast_child(typeargs);
+
+    while(ok && (typeparam != NULL) && (typearg != NULL))
+    {
+      ok = typearg_concrete_if_required(typeparam, typearg, opt);
+
+      if(!ok && errors)
+        report_typearg_not_concrete(from, typeparam, typearg, opt);
+
+      typeparam = ast_sibling(typeparam);
+      typearg = ast_sibling(typearg);
+    }
+
+    ast_free_unattached(r_method);
+  }
+
+  deferred_reify_free(method);
+  return ok;
+}
+
+// Whether `typeargs` meet the constraints of `method`. True if `method` has
+// another number of type parameters.
+static bool typeargs_fit(pass_opt_t* opt, deferred_reification_t* method,
+  ast_t* typeargs)
+{
+  if((ast_id(method->ast) != TK_FUN) && (ast_id(method->ast) != TK_BE))
+    return true;
+
+  ast_t* r_method = deferred_reify_method_def(method, method->ast, opt);
+  ast_t* typeparams = ast_childidx(r_method, 2);
+  bool ok = (ast_id(typeparams) == TK_NONE) ||
+    (ast_childcount(typeparams) != ast_childcount(typeargs)) ||
+    check_constraints(NULL, typeparams, typeargs, false, opt);
+  ast_free_unattached(r_method);
+  return ok;
+}
+
+bool lookup_check_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
+  const char* name, ast_t* typeargs, bool errors)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      return nominal_takes_concrete(opt, from, type, name, typeargs, errors);
+
+    case TK_UNIONTYPE:
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        if(!lookup_check_concrete(opt, from, m, name, typeargs, errors))
+          return false;
+      }
+
+      return true;
+
+    case TK_ISECTTYPE:
+    {
+      // The first member that needs a concrete type argument and gets another.
+      ast_t* first = NULL;
+
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        deferred_reification_t* method = lookup_base(opt, from, m, m, name,
+          false, true, NULL);
+
+        if(method == NULL)
+          continue;
+
+        bool fits = typeargs_fit(opt, method, typeargs);
+        deferred_reify_free(method);
+
+        if(!lookup_check_concrete(opt, from, m, name, typeargs, false))
+        {
+          if(first == NULL)
+            first = m;
+        } else if(fits) {
+          return true;
+        }
+      }
+
+      // Without errors, a second check of `first` could only repeat the first.
+      return (first == NULL) || (errors &&
+        lookup_check_concrete(opt, from, first, name, typeargs, true));
+    }
+
+    case TK_ARROW:
+      return lookup_check_concrete(opt, from, ast_childidx(type, 1), name,
+        typeargs, errors);
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+
+      return on_constraint_loop(def) || lookup_check_concrete(opt, from,
+        ast_childidx(def, 1), name, typeargs, errors);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return true;
+
+      bool ok = lookup_check_concrete(opt, from, unfolded, name, typeargs,
+        errors);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    default: {}
+  }
+
+  return true;
 }
 
 bool lookup_has_member(ast_t* type, const char* name)

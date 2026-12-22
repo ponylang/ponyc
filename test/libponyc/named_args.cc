@@ -319,7 +319,7 @@ TEST_F(NamedArgsTest, MethodThatRejectsTheTypeArgumentsDoesNotCount)
 
 // A call on a union has to work for every member, so a method counts even when
 // it rejects the type arguments. I1's does, because its type argument needs a
-// constructor.
+// constructor. That error comes before the one for the names.
 TEST_F(NamedArgsTest, UnionMemberThatRejectsTheTypeArgumentsCounts)
 {
   const char* prelude =
@@ -335,7 +335,11 @@ TEST_F(NamedArgsTest, UnionMemberThatRejectsTheTypeArgumentsCounts)
     "(D val | (I1 val & I2 val))"})
   {
     DO(check(std::string(prelude) + "  fun apply(x: " + type + ") =>\n"
-      "    x.f[(P1 val | P2 val)](where a = 1, b = 2)\n", disagree));
+      "    x.f[(P1 val | P2 val)](where a = 1, b = 2)\n",
+      "a constructable constraint can only be fulfilled by a concrete type "
+      "argument"));
+    DO(check(std::string(prelude) + "  fun apply(x: " + type + ") =>\n"
+      "    x.f[P1](where a = 1, b = 2)\n", disagree));
   }
 
   DO(check(std::string(prelude) + "  fun apply(x: I1 val) =>\n"

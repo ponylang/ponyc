@@ -90,6 +90,7 @@ RULE(type_params, ONE_OR_MORE(type_param), TK_TYPEPARAMS);
 
 RULE(type_param,
   HAS_DATA // Original typeparam definition
+  HAS_TYPE(type) // Written constraint, when it isn't the one below
   CHILD(id)
   CHILD(type, none)   // Constraint
   CHILD(type, none),  // Default

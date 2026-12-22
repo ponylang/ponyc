@@ -40,7 +40,7 @@ protected:
 };
 
 
-// TODO: is_literal, is_constructable, is_known
+// TODO: is_literal, is_known
 
 
 TEST_F(SubTypeTest, IsSubTypeClassTrait)
@@ -5537,8 +5537,8 @@ TEST_F(SubTypeTest, ProvidedMethodGuardsWithSwappedTypeArguments)
 }
 
 // This program is valid, because Y's type argument has to be Z's. But if K
-// provides T, every K converts to T. That includes a K made where iftype
-// narrowing lets Z's type argument be (C ref | C val) (ponylang/ponyc#8105).
+// provides T, every K converts to T. That includes a K made where a viewpoint
+// lets Z's type argument be (C ref | C val) (ponylang/ponyc#8126).
 // There Y's can be C ref, and accepting K would let a program write to a val.
 TEST_F(SubTypeTest, ProvidedMethodGuardOnTypeParamAndItsBoundIsRejected)
 {
@@ -5615,8 +5615,8 @@ TEST_F(SubTypeTest, InterfaceMethodGuardsRelatedThroughATypeParam)
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-// Y's type argument can be something other than Z's only because iftype
-// narrowing lets Z's be (C ref | C val) (ponylang/ponyc#8105).
+// Y's type argument can be something other than Z's only because a viewpoint
+// lets Z's be (C ref | C val) (ponylang/ponyc#8126).
 // ponylang/ponyc#7983 tracks accepting this program.
 TEST_F(SubTypeTest, TypeArgumentThatBoundsItsConstraintIsRejected)
 {

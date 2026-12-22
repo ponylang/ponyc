@@ -26,6 +26,7 @@ actor \nodoc\ Main is TestList
     test(_TestAddc)
     test(_TestArrayAppend)
     test(_TestArrayChop)
+    test(_TestArrayChopOfInterface)
     test(_TestArrayChopWithPush)
     test(_TestArrayCompactMinAlloc)
     test(_TestArrayCreateMinAlloc)
@@ -2316,6 +2317,30 @@ class \nodoc\ iso _TestArrayChop is UnitTest
     end
     h.assert_array_eq[U8](expected_left, consume left)
     h.assert_array_eq[U8](expected_right, consume right)
+
+interface \nodoc\ val _HasCreate
+  """
+  An interface with a constructor. It isn't a concrete type, so it can't be the
+  type argument for a constructable constraint.
+  """
+  new val create()
+
+primitive \nodoc\ _ChopElement is _HasCreate
+
+class \nodoc\ iso _TestArrayChopOfInterface is UnitTest
+  """
+  Chop an array whose elements have an interface type with a constructor.
+  """
+  fun name(): String => "builtin/Array.chop_of_interface"
+
+  fun apply(h: TestHelper) =>
+    let array = recover iso Array[_HasCreate] end
+    array.push(_ChopElement)
+    array.push(_ChopElement)
+    array.push(_ChopElement)
+    (let left, let right) = (consume array).chop(1)
+    h.assert_eq[USize](1, left.size())
+    h.assert_eq[USize](2, right.size())
 
 class \nodoc\ iso _TestArrayChopWithPush is UnitTest
   """

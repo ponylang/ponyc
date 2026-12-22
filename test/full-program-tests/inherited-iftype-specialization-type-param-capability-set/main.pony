@@ -282,52 +282,23 @@ class OwnMethodTypeParam[Z: C #read, A: Any #any]
   is MethodTypeParam[A, C val, Z!]
   fun f[X: Z](): U8 iftype A <: Get[X] val => 4
 
-interface Make
-  new ref create()
+// Y can be C iso^ when Z is C iso (ponylang/ponyc#1931), although Y's type
+// argument has to be Z's. Then A <: Y doesn't hold for C iso and A <: Z does.
+class EphemeralBounded[Z: C #any, Y: Z, A: C #any] is T[A, Y, Z]
 
-class M
-  new ref create() => None
-
-class N
-  new ref create() => None
-
-class NotConcrete[Z: Make #read, Y: Z, A: Any #read] is T[A, Y, Z]
-
-// Y can be M and Z can be Make here, although a type argument for Z has to be
-// concrete (ponylang/ponyc#8105). Then A <: Y doesn't hold and A <: Z does.
-primitive Narrowed[B: Any ref, D: B]
-  fun f(): U8 =>
-    iftype B <: Make ref then
-      iftype D <: Make ref then
-        NotConcrete[B, D, N ref].f()
-      else
-        8
-      end
-    else
-      9
-    end
-
-trait NotConcreteAbstract[Z: Make #read, Y: Z, A: Any #read]
+trait EphemeralAbstract[Z: C #any, Y: Z, A: C #any]
   is FirstOrNoneAbstract[A, Y, Z]
 
-class NotConcreteOwn[Z: Make #read, Y: Z, A: Any #read]
-  is NotConcreteAbstract[Z, Y, A]
+class EphemeralOwn[Z: C #any, Y: Z, A: C #any] is EphemeralAbstract[Z, Y, A]
   fun f(): U8 iftype A <: Z => 4
 
 // The call selects the trait's f for Z, which has no body. The class's own f
 // for Z has one.
-primitive NarrowedThroughTheTrait[B: Any ref, D: B]
+primitive EphemeralThroughTheTrait
   fun f(): U8 =>
-    iftype B <: Make ref then
-      iftype D <: Make ref then
-        let t: NotConcreteAbstract[B, D, N ref] = NotConcreteOwn[B, D, N ref]
-        t.f()
-      else
-        8
-      end
-    else
-      9
-    end
+    let t: EphemeralAbstract[C iso, C iso^, C iso] =
+      EphemeralOwn[C iso, C iso^, C iso]
+    t.f()
 
 // Y can be C tag when Z is C iso, so A <: Z doesn't cover A <: Y.
 class AliasedConstraint[Z: C #any, Y: Z!, A: C tag] is T[A, Z, Y]
@@ -666,9 +637,10 @@ actor Main
         OwnMethodTypeParam[C val, Get[C val] val].f[C val](), 1)
       ( "own method type parameter ref",
         OwnMethodTypeParam[C ref, Get[C ref] val].f[C ref](), 4)
-      ("not concrete", Narrowed[Make ref, M ref].f(), 2)
-      ( "not concrete through the trait",
-        NarrowedThroughTheTrait[Make ref, M ref].f(), 4)
+      ( "ephemeral bounded",
+        EphemeralBounded[C iso, C iso^, C iso].f(), 2)
+      ( "ephemeral through the trait",
+        EphemeralThroughTheTrait.f(), 4)
       ("aliased constraint", AliasedConstraint[C iso, C tag, C tag].f(), 2)
       ("own two clauses val", OwnTwoClauses[C val, C val, C val].f(), 1)
       ("own two clauses ref", OwnTwoClauses[C ref, C ref, C ref].f(), 4)

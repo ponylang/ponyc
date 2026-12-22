@@ -4646,7 +4646,7 @@ static void case_typeparams_add(case_typeparam_t** list, ast_t* def)
   t->root = typeparam_root(def);
   t->def = def;
   t->in_guards = false;
-  t->single = is_constructable(ast_childidx(t->root, 1));
+  t->single = is_constructable(t->root);
   t->same = t;
   t->case_def = NULL;
   t->split = false;
@@ -6257,18 +6257,55 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
   ast_t* d_tp = ast_child(d_tps);
   ast_t* s_tp = ast_child(s_tps);
 
+  // A call whose guard is undecided takes the default's signature and can run
+  // the specialization. So whether a type parameter needs a concrete type
+  // argument can't depend on the guard.
+  ast_t* open_tps = guard_dup_rebound_typeparams(s_tps);
+  guard_strip_method_narrowings(open_tps, spec);
+  ast_t* open_tp = ast_child(open_tps);
+
   while(d_tp != NULL)
   {
     ast_t* d_c_orig = ast_childidx(d_tp, 1);
     ast_t* s_c = ast_childidx(s_tp, 1);
     ast_t* d_c = ast_dup(d_c_orig);
-    guard_rebind_method_typeparams(d_c, d_tps, s_tps);
+    guard_rebind_method_typeparams(d_c, d_tps, open_tps);
+
+    // The type parameter that takes more than concrete type arguments where the
+    // other one takes only those.
+    ast_t* open = NULL;
+
+    if(!typeparam_constructable_agrees(s_tp, d_tp, d_c, open_tps, opt))
+      open = d_tp;
+    else if(!typeparam_constructable_agrees(d_tp, s_tp,
+      ast_childidx(open_tp, 1), open_tps, opt))
+      open = s_tp;
+
+    guard_rebind_method_typeparams(d_c, open_tps, s_tps);
 
     if(ast_id(s_guard) != TK_NONE)
       narrow_type_from_guard(d_c, s_guard);
 
     spec_compat_t r = eqtype_compat_3val(d_c, s_c, opt);
     ast_free_unattached(d_c);
+
+    if((r != SPEC_COMPAT_NO) && (open != NULL))
+    {
+      if(report_errors)
+      {
+        ast_error(opt->check.errors, s_c,
+          "type parameter %s must have a constructable constraint in both the "
+          "specialization and the default, or in neither",
+          ast_name(ast_child(s_tp)));
+        ast_error_continue(opt->check.errors, d_c_orig,
+          "default type parameter constraint is defined here");
+        explain_not_constructable(open, opt);
+      }
+
+      ast_free_unattached(open_tps);
+      opt->check.comparing_methods = saved_comparing;
+      return SPEC_COMPAT_NO;
+    }
 
     if((r == SPEC_COMPAT_NO) || (report_errors && (r == SPEC_COMPAT_INDET)))
     {
@@ -6281,6 +6318,7 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
           "default type parameter constraint is defined here");
       }
 
+      ast_free_unattached(open_tps);
       opt->check.comparing_methods = saved_comparing;
       return r;
     }
@@ -6290,7 +6328,10 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
 
     d_tp = ast_sibling(d_tp);
     s_tp = ast_sibling(s_tp);
+    open_tp = ast_sibling(open_tp);
   }
+
+  ast_free_unattached(open_tps);
 
   if(ast_childcount(d_params) != ast_childcount(s_params))
   {

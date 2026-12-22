@@ -1,7 +1,17 @@
 // A default argument holds an iftype on the class type parameter.
-// Bar[String] must get other and Bar[U8] must get 255.
-class Bar[A: Any val]
+// Bar[Q] must get other and Bar[P] must get 255.
+interface val Make
+  new val create()
+
+primitive P
   new create() => None
-  fun f(s: String = iftype A <: U8 then A.max_value().string() else "other" end): String => s
+  new special() => None
+  fun text(): String => "255"
+
+primitive Q
+
+class Bar[A: Make]
+  new create() => None
+  fun f(s: String = iftype A <: P then A.special().text() else "other" end): String => s
 actor Main
-  new create(env: Env) => env.out.print(Bar[String].f()); env.out.print(Bar[U8].f())
+  new create(env: Env) => env.out.print(Bar[Q].f()); env.out.print(Bar[P].f())

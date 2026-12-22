@@ -1,8 +1,11 @@
 // An iftype in a default argument is checked where the default is written
-// and copied into each call. Expects "3" and "no".
+// and copied into each call. Expects "255" and "no".
+interface val HasMax
+  new val max_value()
+
 primitive P
-  fun f[A: (U8 | U16)](a: A,
-    s: String = iftype A <: U8 then A(3).string() else "no" end): String
+  fun f[A: HasMax](a: A,
+    s: String = iftype A <: U8 then A.max_value().string() else "no" end): String
   =>
     s
 

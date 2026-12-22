@@ -701,7 +701,7 @@ TEST_F(BreakResultTest, DontcareBreakInUsedWhile)
 TEST_F(BreakResultTest, IftypeNarrowedBreakInDiscardedWhile)
 {
   const char* src =
-    "class val Inc[B: U8 val]\n"
+    "class val Inc[B: (U8 | None)]\n"
     "  new val create(b: B) => None\n"
     "primitive P\n"
     "  fun make[B: (U8 | U16)](b: B, c: Bool) =>\n"
@@ -720,7 +720,7 @@ TEST_F(BreakResultTest, IftypeNarrowedBreakInDiscardedWhile)
 TEST_F(BreakResultTest, IftypeNarrowedBreakInUsedWhile)
 {
   const char* src =
-    "class val Inc[B: U8 val]\n"
+    "class val Inc[B: (U8 | None)]\n"
     "  new val create(b: B) => None\n"
     "primitive P\n"
     "  fun make[B: (U8 | U16)](b: B, c: Bool): Any val =>\n"

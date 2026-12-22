@@ -1,8 +1,12 @@
 use @pony_exitcode[None](code: I32)
 
+interface val HasMin
+  new val min_value()
+
 primitive Example
-  fun check[A: Any val](): I32 => 10
-  fun check[B: Any val](): I32 iftype B <: U8 => B(42).i32()
+  fun check[A: HasMin](): I32 => 10
+  fun check[B: HasMin](): I32 iftype B <: U8 =>
+    B.min_value().i32() + 42
 
 actor Main
   new create(env: Env) =>

@@ -164,6 +164,13 @@ bool is_subtype_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt);
 
 /**
+ * Like is_subtype_fun, but `sub` can need a concrete type argument where
+ * `super` doesn't. For a caller that checks a call's type arguments separately.
+ */
+bool is_subtype_fun_ignore_concrete(ast_t* sub, ast_t* super,
+  errorframe_t* errorf, pass_opt_t* opt);
+
+/**
  * A count of the work the subtype checks have done on this thread: one for
  * each check, one for each check in progress or pair already proven that the
  * check compares itself with, and one for each node of each type or method
@@ -219,9 +226,41 @@ bool is_machine_word(ast_t* type);
 
 bool is_signed(ast_t* type);
 
-bool is_constructable(ast_t* type);
+// Whether a constructor can be called on `typeparam`, a TK_TYPEPARAM: its
+// constraint is one concrete type, an interface or trait with a constructor, a
+// constructable type parameter, or an intersection with such a member. A union
+// isn't constructable, even a redundant one, and neither is a viewpoint. This
+// is about the constraint that it was declared with
+// (typeparam_written_constraint), so neither a narrowing nor an enclosing
+// type's arguments change the answer.
+bool is_constructable(ast_t* typeparam);
 
+// Add to the last error what the constraint of `typeparam`, a TK_TYPEPARAM that
+// isn't constructable, would have to be.
+void explain_not_constructable(ast_t* typeparam, pass_opt_t* opt);
+
+// Whether `type` can be the type argument for a constructable type parameter.
+// A type parameter can if it is constructable.
 bool is_concrete(ast_t* type);
+
+// Whether the constraint `type` leaves only concrete types, as a class does.
+// False if it can't tell. A method that needs a concrete type argument can
+// implement one that has such a constraint, so typearg_concrete_if_required
+// rejects a type argument that fits the constraint but isn't concrete, such as
+// a type parameter with the constraint ((C & I1) | (C & I2)), for a class C
+// that is neither an I1 nor an I2. A type parameter in `type` counts by its own
+// declaration, not by what the call passes for it.
+bool admits_only_concrete(ast_t* type, pass_opt_t* opt);
+
+// Whether a method with the type parameter `needs` can take every type argument
+// that another method takes for `gives`, as far as concrete types go. False if
+// `needs` is constructable, `gives` isn't, and `gives_constraint` can admit a
+// type that isn't concrete. `gives_constraint` is the constraint of `gives`
+// where the methods are compared. `siblings` are the type parameters that it
+// can refer to, with the constraints to use for them. This checks one
+// direction. If both have to agree, call it again with the two swapped.
+bool typeparam_constructable_agrees(ast_t* needs, ast_t* gives,
+  ast_t* gives_constraint, ast_t* siblings, pass_opt_t* opt);
 
 bool is_known(ast_t* type);
 

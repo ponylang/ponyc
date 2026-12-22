@@ -5781,24 +5781,27 @@ TEST_F(TraitsTest, InheritedIftypeMultipleAndNarrowingsAndTypeReference)
     "interface val HasCreate\n"
     "  new val create()\n"
 
+    "interface val HasV\n"
+    "  fun val v(): U8\n"
+
     "primitive PVal\n"
     "  new create() => None\n"
     "  fun val v(): U8 => 42\n"
 
-    "trait T[A: Any val]\n"
+    "trait T[A: HasCreate]\n"
     "  fun f(): U8\n"
-    "  fun f(): U8 iftype A <: PVal and A <: HasCreate =>\n"
+    "  fun f(): U8 iftype A <: PVal and A <: HasV =>\n"
     "    A.create().v()\n"
 
     "class C is T[PVal]\n"
 
-    "trait TOpen[A: Any val, B: Any val]\n"
+    "trait TOpen[A: HasCreate, B: HasCreate]\n"
     "  fun f(): U8 => 0\n"
-    "  fun f(): U8 iftype A <: PVal and B <: HasCreate =>\n"
-    "    let _ = B.create()\n"
+    "  fun f(): U8 iftype A <: PVal and B <: HasV =>\n"
+    "    let _ = B.create().v()\n"
     "    A.create().v()\n"
 
-    "class COpen[X: Any val] is TOpen[PVal, X]\n";
+    "class COpen[X: HasCreate] is TOpen[PVal, X]\n";
 
   DO(test_compile(src, "verify"));
 
@@ -9879,7 +9882,8 @@ TEST_F(TraitsTest, OwnGuardIsNotComparedWithACoveredInheritedOne)
 }
 
 // The guard for P covers the inherited method for Q, which has no body or two.
-// A type argument for Z that isn't concrete (ponylang/ponyc#8105) selects it.
+// C iso^ as Y's type argument when Z's is C iso (ponylang/ponyc#1931) selects
+// it.
 TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
 {
   const char* provides[][2] = {
@@ -9887,7 +9891,7 @@ TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
     {" => 1", "(T[A, Y, Z] & U[A, Z])"},
     {NULL, NULL}};
   const char* errs[] = {
-    "the type arguments of K[Make ref, C ref, X ref] ref select this "
+    "the type arguments of K[C iso, C iso^, C iso] ref select this "
       "specialization of 'f', but its provides list gives this "
       "specialization no body, or more than one",
     NULL};
@@ -9899,27 +9903,17 @@ TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
   for(size_t i = 0; provides[i][0] != NULL; i++)
   {
     std::string src = std::string(
-      "interface Make\n"
-      "  new ref create()\n"
       "class C\n"
-      "  new ref create() => None\n"
-      "class X\n"
-      "  new ref create() => None\n"
-      "trait T[A: Any #read, P: Any #read, Q: Any #read]\n"
+      "trait T[A: Any #any, P: Any #any, Q: Any #any]\n"
       "  fun f(): U8 => 0\n"
       "  fun f(): U8 iftype A <: P => 2\n"
       "  fun f(): U8 iftype A <: Q") + provides[i][0] + "\n"
-      "trait U[A: Any #read, Q: Any #read]\n"
+      "trait U[A: Any #any, Q: Any #any]\n"
       "  fun f(): U8\n"
       "  fun f(): U8 iftype A <: Q => 5\n"
-      "class K[Z: Make #read, Y: Z, A: Any #read] is " + provides[i][1] + "\n"
-      "primitive G[B: Any ref, D: B]\n"
-      "  fun f() =>\n"
-      "    iftype B <: Make ref then\n"
-      "      iftype D <: Make ref then K[B, D, X ref].f() end\n"
-      "    end\n"
+      "class K[Z: C #any, Y: Z, A: Any #any] is " + provides[i][1] + "\n"
       "actor Main\n"
-      "  new create(env: Env) => G[Make ref, C ref].f()\n";
+      "  new create(env: Env) => K[C iso, C iso^, C iso].f()\n";
     SCOPED_TRACE(src);
     TearDown();
     SetUp();

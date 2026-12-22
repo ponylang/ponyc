@@ -88,11 +88,17 @@ static bool names_typealias(pass_opt_t* opt, ast_t** astp, ast_t* def,
   if(!resolve_default_typeargs(opt, typeparams, typeargs, ast))
     return false;
 
+  size_t written_args = ast_childcount(typeargs);
+
   if(!reify_defaults(typeparams, typeargs, true, opt))
     return false;
 
   if(!names_typeargs(opt, typeargs))
     return false;
+
+  for(ast_t* arg = ast_childidx(typeargs, written_args); arg != NULL;
+    arg = ast_sibling(arg))
+    ast_setflag(arg, AST_FLAG_DEFAULT_TYPEARG);
 
   if(expr)
   {
