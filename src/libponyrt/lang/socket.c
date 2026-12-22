@@ -689,7 +689,10 @@ PONY_API int pony_os_connect_tcp6(const char* host,
 
 PONY_API int pony_os_accept(asio_event_t* ev)
 {
-  if(!ponyint_asio_event_owned(ev))
+  // After its owner unsubscribes the event, the socket can be closed, and the
+  // system can give its descriptor to another socket. An accept blocks if that
+  // one is a blocking listener, and no flag of the call prevents it.
+  if(!ponyint_asio_event_subscribed(ev))
     return -1;
 
 #if defined(PLATFORM_IS_WINDOWS)

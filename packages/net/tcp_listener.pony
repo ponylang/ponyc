@@ -154,7 +154,8 @@ class TCPListener[TCP: TCPBackend ref = RuntimeBackend,
     match \exhaustive\ _enclosing
     | let e: TCPListenerActor[TCP, Asio] ref =>
       if _listening then
-        while not _at_connection_limit() do
+        // _on_accept can close the listener.
+        while _listening and not _at_connection_limit() do
           var fd = _tcp_ops().accept(_event)
 
           // 0: would block, -1: error

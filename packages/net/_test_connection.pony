@@ -1518,6 +1518,60 @@ class \nodoc\ iso _TestConnectionLimit is UnitTest
 
     h.long_test(5_000_000_000)
 
+class \nodoc\ iso _TestListenerCloseInOnAccept is UnitTest
+  """
+  A listener that closes itself in `_on_accept` accepts no more connections,
+  even if more of them are waiting.
+  """
+  fun name(): String => "net/ListenerCloseInOnAccept"
+
+  fun apply(h: TestHelper) =>
+    let a = _TestListenerCloseInOnAcceptActor(h)
+    h.dispose_when_done(a)
+
+    h.long_test(5_000_000_000)
+
+actor \nodoc\ _TestListenerCloseInOnAcceptActor
+  is TCPListenerActor[_FBListenOkMulti]
+  var _tcp_listener: TCPListener[_FBListenOkMulti] =
+    TCPListener[_FBListenOkMulti].none()
+  let _h: TestHelper
+  embed _accepted: Array[_TestServerStub[_FBListenOkMulti]] =
+    _accepted.create()
+
+  new create(h: TestHelper) =>
+    _h = h
+    // The backend always has another connection. The limit ends the loop if the
+    // listener doesn't.
+    match \exhaustive\ MakeMaxSpawn(3)
+    | let limit: MaxSpawn =>
+      _tcp_listener =
+        TCPListener[_FBListenOkMulti](
+          TCPListenAuth(_h.env.root),
+          "fake-host",
+          "12345",
+          this where limit = limit)
+    | let _: ValidationFailure =>
+      _h.fail("MakeMaxSpawn(3) failed")
+    end
+
+  fun ref _listener(): TCPListener[_FBListenOkMulti] =>
+    _tcp_listener
+
+  fun ref _on_accept(fd: U32): _TestServerStub[_FBListenOkMulti] =>
+    let stub = _TestServerStub[_FBListenOkMulti](fd, _h)
+    _accepted.push(stub)
+    _tcp_listener.close()
+    stub
+
+  fun ref _on_listening() =>
+    _tcp_listener._accept()
+    _h.assert_eq[USize](1, _accepted.size())
+    for stub in _accepted.values() do
+      stub.dispose()
+    end
+    _h.complete(true)
+
 actor \nodoc\ _TestConnectionLimitActor
   is TCPListenerActor[_FBListenOkMulti]
   var _tcp_listener: TCPListener[_FBListenOkMulti] =

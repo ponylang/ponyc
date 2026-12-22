@@ -129,7 +129,7 @@ PONY_API int pony_os_connect_tcp6(const char* host, const char* service,
   int max_events);
 
 // Returns the accepted socket, 0 when no connection is ready, or -1 on an
-// error, including an event the calling actor does not own.
+// error, including an event the calling actor does not own or has unsubscribed.
 PONY_API int pony_os_accept(asio_event_t* ev);
 
 PONY_API pony_socket_result_t pony_os_recv(asio_event_t* ev, char* buf,

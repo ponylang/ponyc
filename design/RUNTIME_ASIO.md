@@ -59,6 +59,8 @@ Every call on an event must come from the actor that owns it, not only its creat
 
 An event records that its owner has called unsubscribe for it. From then on, a second unsubscribe, a change to a timer, and a request to rearm the event all return without doing anything.
 
+`pony_os_accept` returns `-1` for an unsubscribed event and does not use its descriptor. The owner can have closed the socket, and the operating system can have given the descriptor to another socket.
+
 The asio thread must not get a request for an event after the request that ends with `ASIO_DISPOSABLE`. The owner frees the event when it gets that notification, and the asio thread could handle the later request after the event is freed.
 
 ## An event can be destroyed only after its owner receives its last notification
