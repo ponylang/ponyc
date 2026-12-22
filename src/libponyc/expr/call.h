@@ -65,6 +65,12 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp);
 // point.
 bool check_method_ref_receiver(pass_opt_t* opt, ast_t* ast, ast_t* ref);
 
+// Check that `type` is concrete, so that a bare method can be found from it
+// with no value. `type` is the type of `receiver`, or what that type is outside
+// an enclosing iftype. If it isn't concrete, report `msg` at `ast`, and why.
+bool check_bare_receiver(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
+  ast_t* type, const char* msg);
+
 // Report whether `receiver` of an infix binary operator can stay unaliased:
 // a local, parameter, or `this` (excluding lowered object-literal fields)
 // that `positional` does not consume, reassign, or pass to `addressof`.

@@ -1,3 +1,256 @@
+## Fix rejection of bare methods on type parameters with a constructable constraint
+
+You couldn't call a bare method on a type parameter, as in `A.f()`, when its constraint is an interface or trait with a constructor, even though its type argument is always a concrete type. You couldn't partially apply one, as in `A~f()` or `a~f()`, on any type parameter. The compiler reported "a bare method cannot be called on an abstract type reference" for each method of `Sides`:
+
+```pony
+trait val Shape
+  new val create()
+  fun @sides(): U64
+
+class val Triangle is Shape
+  new val create() => None
+  fun @sides(): U64 => 3
+
+primitive Sides[A: Shape]
+  fun call(): U64 => A.sides()
+
+  fun of_type(): U64 =>
+    let f = A~sides()
+    f()
+
+  fun of_value(a: A): U64 =>
+    let f = a~sides()
+    f()
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(Sides[Triangle].call().string())
+```
+
+They now compile when you can call a constructor on the type parameter. Some calls that worked before are now errors. See "Require a constructable constraint to call a bare method on a type parameter".
+
+## Fix rejection of partially applied bare methods on `this` and on fields
+
+In a method that isn't `ref`, partially applying a bare method on `this` or on a field could fail with "a bare method cannot be called on an abstract type reference", even though the type was a class:
+
+```pony
+class Logger
+  fun @write(): U64 => 1
+
+class Service
+  let _log: Logger = Logger
+
+  fun @ping(): U64 => 2
+
+  fun run(): U64 =>
+    let p = this~ping()
+    let w = _log~write()
+    p() + w()
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(Service.run().string())
+```
+
+This now compiles. The same error came up for other values whose type has a viewpoint, such as `val->A`, and for partially applying a constructor through a type alias for such a type. Both of those work now too.
+
+## Require a constructable constraint to call a bare method on a type parameter
+
+To call a bare method on a type parameter, as in `A.f()`, you now need to be able to call a constructor on the type parameter. That depends only on the constraint in its declaration, which has to be one of these:
+
+- one concrete type
+- an interface or trait with a constructor
+- another type parameter that meets this rule
+- an intersection with one of these
+
+A union doesn't meet the rule, even a union of one type with itself, such as `(Triangle val | Triangle val)`. Write the type once instead.
+
+Narrowing the type parameter with an `iftype` expression, or with the guard of an `iftype` method specialization, doesn't count. If you narrowed it to a concrete type, call the method on that type instead.
+
+Before:
+
+```pony
+primitive Triangle
+  fun @sides(): U64 => 3
+
+primitive Sides
+  fun apply[A: Any val](): U64 =>
+    iftype A <: Triangle then
+      A.sides()
+    else
+      0
+    end
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(Sides[Triangle]().string())
+```
+
+After:
+
+```pony
+primitive Triangle
+  fun @sides(): U64 => 3
+
+primitive Sides
+  fun apply[A: Any val](): U64 =>
+    iftype A <: Triangle then
+      Triangle.sides()
+    else
+      0
+    end
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(Sides[Triangle]().string())
+```
+
+## Fix compiler crash when taking the address of a bare method through an abstract type
+
+The compiler could crash when a program took the address of a bare method through a trait or an interface instead of through a value:
+
+```pony
+use @register[None](callback: Pointer[None])
+
+trait val Callback
+  fun @call(): None => None
+
+actor Main
+  new create(env: Env) =>
+    @register(addressof Callback.call)
+```
+
+It could also crash through a type alias for a union or an intersection, and through a type parameter whose type argument was a trait or an interface. The compiler now reports an error for these programs.
+
+Some programs that worked before are now errors too. See "Require a concrete type or a constructable constraint to take the address of a bare method on a type".
+
+## Require a concrete type or a constructable constraint to take the address of a bare method on a type
+
+In `addressof T.f`, where `f` is a bare method, `T` now needs to be a class, actor, primitive or struct, or a type parameter that you can call a constructor on. You can call a constructor on a type parameter only if the constraint in its declaration is one of these:
+
+- one concrete type
+- an interface or trait with a constructor
+- another type parameter that meets this rule
+- an intersection with one of these
+
+A union doesn't meet the rule, even a union of one type with itself, such as `(Make val | Make val)`. Narrowing the type parameter with an `iftype` expression, or with the guard of an `iftype` method specialization, doesn't count.
+
+`addressof a.f`, where `a` is a value, doesn't change.
+
+A trait, an interface, or a type alias for an abstract type was accepted when the program used exactly one type that implements it. Name that type instead.
+
+Before:
+
+```pony
+use @register[None](callback: Pointer[None])
+
+trait val Callback
+  fun @call(): None => None
+
+primitive OnEvent is Callback
+
+actor Main
+  new create(env: Env) =>
+    let c: Callback = OnEvent
+    @register(addressof Callback.call)
+```
+
+After:
+
+```pony
+use @register[None](callback: Pointer[None])
+
+trait val Callback
+  fun @call(): None => None
+
+primitive OnEvent is Callback
+
+actor Main
+  new create(env: Env) =>
+    let c: Callback = OnEvent
+    @register(addressof OnEvent.call)
+```
+
+A type parameter was accepted when its type argument was a concrete type. If its constraint doesn't meet the rule, pass a value and take the address through the value.
+
+Before:
+
+```pony
+use @register[None](callback: Pointer[None])
+
+trait val Callback
+  fun @call(): None => None
+
+primitive OnEvent is Callback
+
+primitive Registry
+  fun add[A: Callback]() =>
+    @register(addressof A.call)
+
+actor Main
+  new create(env: Env) =>
+    Registry.add[OnEvent]()
+```
+
+After:
+
+```pony
+use @register[None](callback: Pointer[None])
+
+trait val Callback
+  fun @call(): None => None
+
+primitive OnEvent is Callback
+
+primitive Registry
+  fun add(callback: Callback) =>
+    @register(addressof callback.call)
+
+actor Main
+  new create(env: Env) =>
+    Registry.add(OnEvent)
+```
+
+If you narrowed the type parameter to a concrete type, name that type instead. If you narrowed it to an interface or trait, there is no type to name, so take the address through a value.
+
+Before:
+
+```pony
+use @register[None](callback: Pointer[None])
+
+primitive OnEvent
+  fun @call(): None => None
+
+primitive Registry
+  fun add[A: Any val]() =>
+    iftype A <: OnEvent then
+      @register(addressof A.call)
+    end
+
+actor Main
+  new create(env: Env) =>
+    Registry.add[OnEvent]()
+```
+
+After:
+
+```pony
+use @register[None](callback: Pointer[None])
+
+primitive OnEvent
+  fun @call(): None => None
+
+primitive Registry
+  fun add[A: Any val]() =>
+    iftype A <: OnEvent then
+      @register(addressof OnEvent.call)
+    end
+
+actor Main
+  new create(env: Env) =>
+    Registry.add[OnEvent]()
+```
+
 ## Fix false errors for an error point in an assignment that consumes a field
 
 An assignment that consumes a field and assigns it again could fail with "can't reassign to a consumed field in an expression if there is a partial call involved" because of an error point (`error`, a call with `?`, or `as`) whose error never leaves the assignment while the field is consumed. The programs below now compile.

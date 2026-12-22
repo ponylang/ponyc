@@ -5,6 +5,7 @@
 
 #include "util.h"
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,16 @@
   { TearDown(); \
     SetUp(); \
     DO(test_expected_error_with_frame(src, "ir", err, frame)); }
+
+// Checks one rejected program with exactly these notes on its only error, from
+// a new fixture.
+#define TEST_ERROR_NOTES(src, err, ...) \
+  { TearDown(); \
+    SetUp(); \
+    const char* errs[] = {err, NULL}; \
+    const char* notes[] = {__VA_ARGS__}; \
+    const char** frames[] = {notes, NULL}; \
+    DO(test_expected_error_frames(src, "ir", errs, frames)); }
 
 #define BARE_IN_UNION \
   "@{(U32): U32} val is a bare type, so it can't be a member of a union type"
@@ -1404,6 +1415,920 @@ TEST_F(BareTest, BareCreate_BareMemberNeedsNoCreate)
     "  new create(env: Env) =>\n"
     "    T.g()\n"
     "    T + 1\n");
+}
+
+
+#define ADDRESSOF_ABSTRACT \
+  "can't take the address of a bare method on an abstract type reference"
+
+#define NOT_CONCRETE_NOTE "isn't a class, actor, primitive or struct"
+
+#define CONSTRAINT_NOTE \
+  "this type parameter's constraint isn't constructable"
+
+static const char* const static_receiver_types =
+  "use @sink[None](p: Pointer[None])\n"
+  "trait val HasBare\n"
+  "  fun @f(): None => None\n"
+  "  fun @g[X: Any val](): None => None\n"
+  "interface val IBare\n"
+  "  fun @f(): None => None\n"
+  "trait val Make is HasBare\n"
+  "  new val create()\n"
+  "class val C is Make\n"
+  "  new val create() => None\n"
+  "class val C2 is Make\n"
+  "  new val create() => None\n"
+  "primitive P\n"
+  "  fun @f(): None => None\n"
+  "struct S\n"
+  "  fun @f(): None => None\n"
+  "actor Act\n"
+  "  fun @f(): None => None\n"
+  "class Gen[X: Any val]\n"
+  "  fun @f(): None => None\n"
+  "type AliasC is C\n"
+  "type AliasTrait is HasBare\n"
+  "type AliasUnion is (C | C2)\n"
+  "type AliasCaps is (C ref | C val)\n"
+  "type AliasTraits is (HasBare & Make)\n"
+  "type AliasClassView is val->C ref\n"
+  "type Id[X: Make] is X\n"
+  "type IdBare[X: HasBare] is X\n"
+  "type View[X: Make] is val->X\n"
+  "type ViewBare[X: HasBare] is val->X\n"
+  "type ReadC[X: Any #read] is X->C ref\n"
+  "type ReadBare[X: Any #read] is X->HasBare ref\n";
+
+#define BARE_CALL_ABSTRACT \
+  "a bare method cannot be called on an abstract type reference"
+
+#define BARE_PARTIAL_ABSTRACT \
+  "can't partially apply a bare method of an abstract type"
+
+static const char* const bare_receiver_types =
+  "trait val NoMake\n"
+  "  fun @f(): U64 => 1\n"
+  "trait val Make is NoMake\n"
+  "  new val create()\n"
+  "  fun @g[X: Any val](x: X): (X | None) => x\n"
+  "  fun @wider(x: U8): (U64 | None) => 1\n"
+  "class val C is Make\n"
+  "  new val create() => None\n"
+  "  fun @f(): U64 => 2\n"
+  "  fun @g[X: Any val](x: X): X => x\n"
+  "  fun @wider(x: (U8 | U16)): U64 => 2\n"
+  "  fun @only_c(): U64 => 3\n"
+  "trait val Wide\n"
+  "  fun @wider(x: (U8 | U16)): (U64 | None) => 1\n"
+  "class val D\n"
+  "  new val create() => None\n"
+  "  fun @f(x: U8, y: U8): U64 => 4\n"
+  "class val E\n"
+  "  new val create() => None\n"
+  "  fun f(): U64 => 5\n"
+  "class val F\n"
+  "  new val create() => None\n"
+  "  fun @f[X: Any val = U8](x: X): X => x\n"
+  "class val Inc[X: C]\n"
+  "  new val create() => None\n"
+  "  fun @f(): U64 => 6\n"
+  "class val Gen[X: Any #share]\n"
+  "  new val create() => None\n"
+  "  fun @f(): U64 => 7\n"
+  "type AliasGen[X: Any #share] is Gen[X]\n"
+  "class val H\n"
+  "  new val create() => None\n"
+  "  fun @f[X: Any val](x: X): U64 => 9\n"
+  "trait val MakeDefault\n"
+  "  new val create()\n"
+  "  fun @f[X: Any val = U8](x: X): U64 => 10\n"
+  "type Same is (C val | C val)\n"
+  "type AliasTraits is (NoMake & Wide)\n"
+  "type BareFun is @{(): U64} val\n"
+  "type Id[X: Any val] is X\n"
+  "type View[X: Any val] is val->X\n";
+
+
+TEST_F(BareTest, AddressofBareMethod_AbstractTypeReference)
+{
+  const char* receivers[] = {"HasBare", "IBare", "Make", "AliasTrait",
+    "AliasUnion", "AliasCaps", "AliasTraits"};
+  const char* methods[] = {"f", "g[U8]"};
+
+  for(const char* receiver : receivers)
+  {
+    for(const char* method : methods)
+    {
+      // IBare has no g.
+      if((strcmp(receiver, "IBare") == 0) && (method[0] == 'g'))
+        continue;
+
+      std::string src = std::string(static_receiver_types) +
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    @sink(addressof " + receiver + "." + method + ")\n";
+
+      SCOPED_TRACE(src);
+      TEST_ERROR_NOTES(src.c_str(), ADDRESSOF_ABSTRACT, NOT_CONCRETE_NOTE,
+        NULL);
+    }
+  }
+}
+
+
+TEST_F(BareTest, AddressofBareMethod_AbstractTypeReferenceErrorPosition)
+{
+  std::string src = std::string(static_receiver_types) +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @sink(addressof HasBare.f)\n";
+
+  TEST_ERROR_NOTES(src.c_str(), ADDRESSOF_ABSTRACT,
+    "HasBare val isn't a class, actor, primitive or struct", NULL);
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  EXPECT_EQ(11u, e->pos);
+  EXPECT_EQ(e->line, e->frame->line);
+  EXPECT_EQ(21u, e->frame->pos);
+}
+
+
+TEST_F(BareTest, AddressofBareMethod_AbstractTypeReferenceWithOneSubtype)
+{
+  // Exactly one reachable type provides HasBare, so `addressof HasBare.f` has
+  // only one possible target.
+  TEST_ERROR_NOTES(
+    "use @sink[None](p: Pointer[None])\n"
+    "trait val HasBare\n"
+    "  fun @f(): None => None\n"
+    "primitive P is HasBare\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p: HasBare = P\n"
+    "    @sink(addressof HasBare.f)\n", ADDRESSOF_ABSTRACT, NOT_CONCRETE_NOTE,
+    NULL);
+}
+
+
+TEST_F(BareTest, AddressofBareMethod_ConcreteTypeReference)
+{
+  const char* receivers[] = {"C", "P", "S", "Act", "Gen[U8]", "AliasC",
+    "AliasClassView"};
+
+  for(const char* receiver : receivers)
+  {
+    std::string src = std::string(static_receiver_types) +
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    @sink(addressof " + receiver + ".f)\n";
+
+    SCOPED_TRACE(receiver);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(BareTest, AddressofBareMethod_TypeParameterNotConstructable)
+{
+  const struct
+  {
+    const char* constraint;
+    const char* argument;
+  } cases[] =
+  {
+    {"HasBare", "HasBare"},
+    {"HasBare", "C"},
+    {"IBare", "P"},
+    {"(C ref | C val)", "C"},
+    {"(C | C)", "C"},
+    {"(HasBare & IBare)", "C"},
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(static_receiver_types) +
+      "class G[A: " + c.constraint + "]\n"
+      "  fun go() => @sink(addressof A.f)\n"
+      "actor Main\n"
+      "  new create(env: Env) => G[" + c.argument + "].go()\n";
+
+    SCOPED_TRACE(src);
+    TEST_ERROR_NOTES(src.c_str(), ADDRESSOF_ABSTRACT, CONSTRAINT_NOTE, NULL);
+  }
+}
+
+
+TEST_F(BareTest, AddressofBareMethod_AliasViewpointOrConstraintLeadsToAbstract)
+{
+  std::string src = std::string(static_receiver_types) +
+    "class G[A: HasBare]\n"
+    "  fun go() => nested[A]()\n"
+    "  fun nested[B: A]() => @sink(addressof B.f)\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[C].go()\n";
+
+  TEST_ERROR_NOTES(src.c_str(), ADDRESSOF_ABSTRACT, CONSTRAINT_NOTE, NULL);
+
+  src = std::string(static_receiver_types) +
+    "class G[A: HasBare]\n"
+    "  fun go() => @sink(addressof A.g[U8])\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[C].go()\n";
+
+  TEST_ERROR_NOTES(src.c_str(), ADDRESSOF_ABSTRACT, CONSTRAINT_NOTE, NULL);
+
+  for(const char* alias : {"IdBare", "ViewBare"})
+  {
+    src = std::string(static_receiver_types) +
+      "class G[A: HasBare]\n"
+      "  fun go() => @sink(addressof " + alias + "[A].f)\n"
+      "actor Main\n"
+      "  new create(env: Env) => G[C].go()\n";
+
+    SCOPED_TRACE(alias);
+    TEST_ERROR_NOTES(src.c_str(), ADDRESSOF_ABSTRACT, CONSTRAINT_NOTE, NULL);
+  }
+
+  // The viewpoint leads to a trait, not to a type parameter.
+  src = std::string(static_receiver_types) +
+    "class G[A: Any #read]\n"
+    "  fun go() => @sink(addressof ReadBare[A].f)\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[C].go()\n";
+
+  TEST_ERROR_NOTES(src.c_str(), ADDRESSOF_ABSTRACT, NOT_CONCRETE_NOTE, NULL);
+}
+
+
+TEST_F(BareTest, AddressofBareMethod_NarrowingDoesNotMakeConstructable)
+{
+  const struct
+  {
+    const char* expr;
+    bool in_literal;
+  } uses[] =
+  {
+    {"@sink(addressof A.f)", false},
+    {"{() => @sink(addressof A.f)}()", true},
+    {"object fun x() => @sink(addressof A.f) end.x()", true},
+  };
+
+  for(const char* narrowed : {"Make", "C"})
+  {
+    for(const auto& use : uses)
+    {
+      std::string cond = std::string("iftype A <: ") + narrowed;
+      std::string bodies[] =
+      {
+        "  fun go() => " + cond + " then " + use.expr + " end\n",
+        "  fun go() => None\n"
+        "  fun go() " + cond + " => " + use.expr + "\n",
+      };
+
+      for(const std::string& body : bodies)
+      {
+        for(const char* params : {"[A: HasBare]", "[A]"})
+        {
+          // An iftype expression doesn't narrow A inside a literal, so an
+          // unconstrained A has no method f there.
+          if(use.in_literal && (strcmp(params, "[A]") == 0) &&
+            (body.find(" then ") != std::string::npos))
+            continue;
+
+          std::string src = std::string(static_receiver_types) +
+            "class G" + params + "\n" + body +
+            "actor Main\n"
+            "  new create(env: Env) => G[C].go()\n";
+
+          SCOPED_TRACE(src);
+
+          TEST_ERROR_NOTES(src.c_str(), ADDRESSOF_ABSTRACT, CONSTRAINT_NOTE,
+            NULL);
+        }
+      }
+    }
+  }
+}
+
+
+TEST_F(BareTest, AddressofBareMethod_NarrowedConstraintOfAnotherParameter)
+{
+  // The guard narrows A, and B's constraint names A.
+  std::string src = std::string(static_receiver_types) +
+    "class G[A: HasBare]\n"
+    "  fun go[B: A]() => None\n"
+    "  fun go[B: A]() iftype A <: Make => @sink(addressof B.f)\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[C].go[C]()\n";
+
+  TEST_ERROR_NOTES(src.c_str(), ADDRESSOF_ABSTRACT, CONSTRAINT_NOTE, NULL);
+}
+
+
+TEST_F(BareTest, AddressofBareMethod_TypeParameterConstructable)
+{
+  const char* uses[] =
+  {
+    "class G[A: Make]\n"
+    "  fun go() => @sink(addressof A.f)\n",
+
+    "class G[A: C]\n"
+    "  fun go() => @sink(addressof A.f)\n",
+
+    "class G[A: (IBare & Make)]\n"
+    "  fun go() => @sink(addressof A.f)\n",
+
+    "class G[A: Make]\n"
+    "  fun go() => nested[A]()\n"
+    "  fun nested[B: A]() => @sink(addressof B.f)\n",
+
+    "class G[A: Make]\n"
+    "  fun go() => @sink(addressof A.g[U8])\n",
+
+    "class G[A: Make]\n"
+    "  fun go() => @sink(addressof Id[A].f)\n",
+
+    "class G[A: Make]\n"
+    "  fun go() => @sink(addressof View[A].f)\n",
+
+    "class G[A: Any #read]\n"
+    "  fun go() => @sink(addressof ReadC[A].f)\n",
+
+    "class G[A: Make]\n"
+    "  fun go() => {() => @sink(addressof A.f)}()\n",
+
+    "class G[A: Make]\n"
+    "  fun go() => iftype A <: C then @sink(addressof A.f) end\n",
+
+    "class G[A: Make]\n"
+    "  fun go() => None\n"
+    "  fun go() iftype A <: C => {() => @sink(addressof A.f)}()\n",
+  };
+
+  for(const char* use : uses)
+  {
+    std::string src = std::string(static_receiver_types) + use +
+      "actor Main\n"
+      "  new create(env: Env) => G[C].go()\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(BareTest, AddressofBareMethod_AbstractValueReceiver)
+{
+  const char* uses[] =
+  {
+    // The value gives the function to use at run time.
+    "class G[A: HasBare]\n"
+    "  fun go(a: A) => @sink(addressof a.f)\n",
+
+    "class G[A: HasBare]\n"
+    "  fun go(a: HasBare) => @sink(addressof a.f)\n",
+
+    // A value whose type is a narrowed parameter, in a literal.
+    "class G[A: HasBare]\n"
+    "  fun go(a: A) => None\n"
+    "  fun go(a: A) iftype A <: Make =>\n"
+    "    {(b: A) => @sink(addressof b.f)}(a)\n",
+  };
+
+  for(const char* use : uses)
+  {
+    std::string src = std::string(static_receiver_types) + use +
+      "actor Main\n"
+      "  new create(env: Env) => G[C].go(C)\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(BareTest, BareReceiver_TypeParameterConstructable)
+{
+  const struct
+  {
+    const char* params;
+    const char* body;
+  } cases[] =
+  {
+    {"A: Make", "A.f()"},
+    {"A: Make", "let p: @{(): U64} val = A~f()"},
+    {"A: Make", "let p: @{(): U64} val = a~f()"},
+    {"A: Make", "A.g[U8](1)"},
+    {"A: Make", "let p: @{(U8): (U8 | None)} val = A~g[U8]()"},
+    {"A: Make", "let p: @{(U8): (U8 | None)} val = a~g[U8]()"},
+    {"A: C", "A.only_c()"},
+    {"A: C", "let p: @{(): U64} val = A~only_c()"},
+    {"A: C", "let p: @{(): U64} val = a~only_c()"},
+    {"A: (NoMake & Make)", "A.f()"},
+    {"A: (NoMake & Make)", "let p: @{(): U64} val = A~f()"},
+    {"A: (NoMake & Make)", "let p: @{(): U64} val = a~f()"},
+    {"A: Make", "nested[A](a)"},
+    {"A: Make", "Id[A].f()"},
+    {"A: Make", "let p: @{(): U64} val = Id[A]~f()"},
+    {"A: Make", "let i: Id[A] = a; let p: @{(): U64} val = i~f()"},
+    {"A: Make", "View[A].f()"},
+    {"A: Make", "let p: @{(): U64} val = View[A]~f()"},
+    {"A: Make", "let v: View[A] = a; let p: @{(): U64} val = v~f()"},
+    {"A: Make", "let p: @{(): U64} val = View[Id[A]]~f()"},
+    {"A: Make", "let p = View[A]~create(); let m: A = p()"},
+    {"A: Make", "let p: @{(): U64} val = _a~f()"},
+    {"A: Make", "let p: @{(): U64} val = _i~f()"},
+    {"A: Make", "{() => A.f(); let p: @{(): U64} val = A~f()}()"},
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(bare_receiver_types) +
+      "class G[" + c.params + "]\n"
+      "  let _a: A = A.create()\n"
+      "  let _i: Id[A] = A.create()\n"
+      "  fun go(a: A) => " + c.body + "\n"
+      "  fun nested[B: A](b: B) =>\n"
+      "    B.f()\n"
+      "    let p: @{(): U64} val = B~f()\n"
+      "    let q: @{(): U64} val = b~f()\n"
+      "actor Main\n"
+      "  new create(env: Env) => G[C].go(C)\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(BareTest, BareReceiver_InsideIftype)
+{
+  // The lambda of a partial application is defined outside the iftype, so it
+  // has the signature of the receiver's method there.
+  const char* bodies[] =
+  {
+    "iftype A <: C then let n: U64 = A.only_c() end",
+    "iftype A <: C then let p: @{(U8): (U64 | None)} val = A~wider() end",
+    "iftype A <: C then let p: @{((U8 | U16)): U64} val = a~wider() end",
+    "iftype A <: C then let p: @{(): U64} val = a~only_c() end",
+    "iftype A <: C then let p: @{(U8): (U8 | None)} val = A~g[U8]() end",
+    "iftype A <: C then let p: @{(U8): U8} val = a~g[U8]() end",
+    "iftype A <: C then let p = A~g[A](); p(a) end",
+    "iftype A <: D then let p: @{(): U64} val = A~f() end",
+    "iftype A <: D then let p: @{(U8, U8): U64} val = a~f() end",
+    "iftype A <: E then let p: @{(): U64} val = A~f() end",
+    "iftype A <: F then let p: @{(U8): U8} val = a~f() end",
+    "iftype A <: Wide then iftype A <: C then\n"
+    "    let p: @{(U8): (U64 | None)} val = A~wider()\n"
+    "    let q: @{((U8 | U16)): U64} val = a~wider()\n"
+    "    end end",
+  };
+
+  for(const char* body : bodies)
+  {
+    std::string src = std::string(bare_receiver_types) +
+      "class G[A: Make]\n"
+      "  fun go(a: A) => " + body + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => G[C].go(C)\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(BareTest, BareReceiver_InsideIftypeInGuardedMethod)
+{
+  // The guard holds for the whole method, so it still narrows A in the lambda.
+  std::string src = std::string(bare_receiver_types) +
+    "class G[A: Make]\n"
+    "  fun go(a: A) => None\n"
+    "  fun go(a: A) iftype A <: C =>\n"
+    "    iftype A <: Make then\n"
+    "      let p: @{((U8 | U16)): U64} val = A~wider()\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[C].go(C)\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+
+TEST_F(BareTest, BareReceiver_InsideIftypeErrors)
+{
+  const struct
+  {
+    const char* params;
+    const char* body;
+    const char* error;
+    const char* note;
+    const char* outside_note;
+  } cases[] =
+  {
+    // The outside type of `a` is what the iftype checks for.
+    {"A: C", "iftype A <: NoMake then a~f() end",
+      BARE_PARTIAL_ABSTRACT,
+      "NoMake val isn't a class, actor, primitive or struct",
+      "a partial application is defined outside the iftype, where this is "
+      "NoMake val"},
+    {"A: Make", "iftype A <: E then a~f() end",
+      "can't partially apply 'f', because it isn't a bare method outside the "
+      "iftype", "this is the method outside the iftype",
+      "a partial application is defined outside the iftype, where this is "
+      "E val"},
+    {"A: Make", "iftype A <: AliasTraits then a~f() end",
+      BARE_PARTIAL_ABSTRACT, NOT_CONCRETE_NOTE,
+      "a partial application is defined outside the iftype"},
+    {"A: Make", "iftype A <: H then a~f() end",
+      "not enough type arguments", "definition is here",
+      "a partial application is defined outside the iftype, where this is "
+      "H val"},
+    {"A: MakeDefault", "iftype A <: C then a~f() end",
+      "too many type arguments", "definition is here",
+      "a partial application is defined outside the iftype, where this is "
+      "C val"},
+    {"A: Make", "iftype A <: C then A~only_c() end",
+      "couldn't find 'only_c' in 'Make'",
+      "a partial application is defined outside the iftype, where this is "
+      "A val"},
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(bare_receiver_types) +
+      "class G[" + c.params + "]\n"
+      "  fun go(a: A) => " + c.body + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(src);
+    TEST_ERROR_NOTES(src.c_str(), c.error, c.note, c.outside_note, NULL);
+  }
+}
+
+
+TEST_F(BareTest, BareReceiver_Abstract)
+{
+  const struct
+  {
+    const char* params;
+    const char* expr;
+    const char* error;
+    const char* note;
+  } cases[] =
+  {
+    {"A: NoMake", "A.f()", BARE_CALL_ABSTRACT, CONSTRAINT_NOTE},
+    {"A: NoMake", "A~f()", BARE_PARTIAL_ABSTRACT, CONSTRAINT_NOTE},
+    {"A: NoMake", "a~f()", BARE_PARTIAL_ABSTRACT, CONSTRAINT_NOTE},
+    {"A: NoMake", "Id[A].f()", BARE_CALL_ABSTRACT, CONSTRAINT_NOTE},
+    {"A: NoMake", "View[A]~f()", BARE_PARTIAL_ABSTRACT, CONSTRAINT_NOTE},
+    {"A: (C val | C val)", "A.f()", BARE_CALL_ABSTRACT, CONSTRAINT_NOTE},
+    {"A: (C val | C val)", "A~f()", BARE_PARTIAL_ABSTRACT, CONSTRAINT_NOTE},
+    {"A: (C val | C val)", "a~f()", BARE_PARTIAL_ABSTRACT, CONSTRAINT_NOTE},
+    {"A: Same", "A.f()", BARE_CALL_ABSTRACT, CONSTRAINT_NOTE},
+    {"A: (C | NoMake)", "A~f()", BARE_PARTIAL_ABSTRACT, CONSTRAINT_NOTE},
+    {"A: AliasTraits", "A.f()", BARE_CALL_ABSTRACT, CONSTRAINT_NOTE},
+    {"A: NoMake", "AliasTraits.f()", BARE_CALL_ABSTRACT, NOT_CONCRETE_NOTE},
+    {"A: NoMake", "iftype A <: C then A.f() end", BARE_CALL_ABSTRACT,
+      CONSTRAINT_NOTE},
+    {"A: NoMake", "iftype A <: C then A~f() end", BARE_PARTIAL_ABSTRACT,
+      CONSTRAINT_NOTE},
+    {"A: NoMake", "iftype A <: C then a~f() end", BARE_PARTIAL_ABSTRACT,
+      CONSTRAINT_NOTE},
+    {"A: NoMake", "NoMake.f()", BARE_CALL_ABSTRACT, NOT_CONCRETE_NOTE},
+    {"A: NoMake", "NoMake~f()", BARE_PARTIAL_ABSTRACT, NOT_CONCRETE_NOTE},
+    {"A: NoMake", "t~f()", BARE_PARTIAL_ABSTRACT,
+      "NoMake val isn't a class, actor, primitive or struct"},
+    {"A: NoMake", "u~f()", BARE_PARTIAL_ABSTRACT, NOT_CONCRETE_NOTE},
+    {"A: NoMake", "i~f()", BARE_PARTIAL_ABSTRACT, NOT_CONCRETE_NOTE},
+    {"A: NoMake", "BareFun~apply()", BARE_PARTIAL_ABSTRACT, NOT_CONCRETE_NOTE},
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(bare_receiver_types) +
+      "class G[" + c.params + "]\n"
+      "  fun go(a: A, t: NoMake, u: (NoMake | C), i: (NoMake & Other)) =>\n"
+      "    " + c.expr + "\n"
+      "trait val Other\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(src);
+    TEST_ERROR_NOTES(src.c_str(), c.error, c.note, NULL);
+  }
+}
+
+
+TEST_F(BareTest, BareReceiver_NarrowedByGuard)
+{
+  for(const char* expr : {"A.f()", "A~f()", "a~f()"})
+  {
+    std::string src = std::string(bare_receiver_types) +
+      "class G[A: NoMake]\n"
+      "  fun go(a: A) => None\n"
+      "  fun go(a: A) iftype A <: C => " + expr + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => G[C].go(C)\n";
+
+    SCOPED_TRACE(src);
+    TEST_ERROR_NOTES(src.c_str(), (strchr(expr, '~') != NULL) ?
+      BARE_PARTIAL_ABSTRACT : BARE_CALL_ABSTRACT, CONSTRAINT_NOTE, NULL);
+  }
+}
+
+
+TEST_F(BareTest, BareReceiver_InsideIftypeThatChangesCapability)
+{
+  // The iftype narrows the capability of A from #share to val. Outside it, the
+  // capability of A is still #share.
+  const char* receivers[] = {"g", "Gen[A]", "this", "AliasGen[A]", "z"};
+
+  for(const char* receiver : receivers)
+  {
+    std::string src = std::string(bare_receiver_types) +
+      "class val G[A: Any #share]\n"
+      "  new val create() => None\n"
+      "  fun @f(): U64 => 8\n"
+      "  fun go(g: Gen[A], z: AliasGen[A]) =>\n"
+      "    iftype A <: U8 then\n"
+      "      let p: @{(): U64} val = " + receiver + "~f()\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) => G[U8].go(Gen[U8], Gen[U8])\n";
+
+    SCOPED_TRACE(receiver);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(BareTest, BareReceiver_TypeArgumentInvalidOutsideIftype)
+{
+  std::string types = std::string(bare_receiver_types) +
+    "class G[A: Make]\n";
+  std::string main =
+    "actor Main\n"
+    "  new create(env: Env) => G[C].go()\n";
+
+  std::string src;
+
+  for(const char* body : {"Inc[A]~f()", "let i = Inc[A]; i~f()"})
+  {
+    src = types + "  fun go() => iftype A <: C then " + body + " end\n" + main;
+
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+  }
+
+  // The outside type of `b` is Inc[A], where A is no longer narrowed.
+  src = types +
+    "  fun go() => None\n"
+    "  fun both[B: Any val](b: B) =>\n"
+    "    iftype A <: C then iftype B <: Inc[A] then b~f() end end\n" + main;
+
+  TEST_ERROR_NOTES(src.c_str(), BARE_PARTIAL_ABSTRACT, CONSTRAINT_NOTE, NULL);
+
+  src = types +
+    "  fun go() => None\n"
+    "  fun both[B: Make](b: B) =>\n"
+    "    iftype A <: C then iftype B <: Inc[A] then b~f() end end\n" + main;
+
+  TEST_ERROR_NOTES(src.c_str(),
+    "can't partially apply 'f', because its receiver's type isn't valid "
+    "outside the iftype", "has a type argument outside its constraint there",
+    NULL);
+}
+
+
+TEST_F(BareTest, BareReceiver_InvalidIntersection)
+{
+  // The parameter's type is an error, and the body is checked after it.
+  const char* params[] = {"[A: Make](r: (C & NoMake))",
+    "[A: Make](r: (A & NoMake))", "[A: Make](r: Both)"};
+
+  for(const char* param : params)
+  {
+    std::string src = std::string(bare_receiver_types) +
+      "type Both is (C & NoMake)\n"
+      "primitive Q\n"
+      "  fun go" + param + " => r~f()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    SCOPED_TRACE(param);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src.c_str(), "so it can't be a member of an intersection type");
+  }
+}
+
+
+TEST_F(BareTest, BareReceiver_ErrorPosition)
+{
+  const char* exprs[] = {"NoMake.f()", "NoMake~f()"};
+
+  for(const char* expr : exprs)
+  {
+    std::string src = std::string(bare_receiver_types) +
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    " + expr + "\n";
+
+    SCOPED_TRACE(expr);
+    TEST_ERROR_NOTES(src.c_str(), (strchr(expr, '~') != NULL) ?
+      BARE_PARTIAL_ABSTRACT : BARE_CALL_ABSTRACT, NOT_CONCRETE_NOTE, NULL);
+
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    EXPECT_EQ(11u, e->pos);
+    EXPECT_EQ(e->line, e->frame->line);
+    EXPECT_EQ(5u, e->frame->pos);
+  }
+}
+
+
+TEST_F(BareTest, BareReceiver_NoallocAndFinal)
+{
+  const struct
+  {
+    const char* method;
+    const char* error;
+  } cases[] =
+  {
+    {"  fun \\noalloc\\ go(): U64 => A.quiet()\n", NULL},
+    {"  fun \\noalloc\\ go(): U64 => A.loud()\n",
+      "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
+      "method"},
+    {"  fun go(): U64 => 1\n"
+     "  fun _final() => A.loud()\n",
+      "_final cannot create actors or send messages"},
+    {"  fun go(): U64 => 1\n"
+     "class F[A: C]\n"
+     "  fun _final() => A.loud()\n", NULL},
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "trait val Make\n"
+      "  new val create()\n"
+      "  fun \\noalloc\\ @quiet(): U64 => 1\n"
+      "  fun @loud(): U64 => 1\n"
+      "class val C is Make\n"
+      "  new val create() => None\n"
+      "class G[A: Make]\n") + c.method +
+      "actor Main\n"
+      "  new create(env: Env) => G[C].go()\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      const char* errs[] = {c.error, NULL};
+      DO(test_expected_errors(src.c_str(), "ir", errs));
+    }
+  }
+}
+
+
+TEST_F(BareTest, BareReceiver_PartialOnConcreteTypeWithViewpoint)
+{
+  // `this` and the field have viewpoint types in a box method.
+  std::string src = std::string(bare_receiver_types) +
+    "class Leaf\n"
+    "  fun @f(): U64 => 1\n"
+    "class Tree\n"
+    "  let _leaf: Leaf = Leaf\n"
+    "  fun @g(): U64 => 2\n"
+    "  fun box go() =>\n"
+    "    let p: @{(): U64} val = this~g()\n"
+    "    let q: @{(): U64} val = _leaf~f()\n"
+    "class GenTree[A: Any #read]\n"
+    "  let _leaf: Leaf = Leaf\n"
+    "  fun @g(): U64 => 3\n"
+    "  fun box go() =>\n"
+    "    let p: @{(): U64} val = this~g()\n"
+    "    let q: @{(): U64} val = _leaf~f()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Tree.go()\n"
+    "    GenTree[U8].go()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+
+TEST_F(BareTest, BareReceiver_PartialOnBareLambda)
+{
+  // The partial application of a bare lambda is the bare lambda itself.
+  std::string src = std::string(bare_receiver_types) +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let b: BareFun = @{(): U64 => 1}\n"
+    "    let p: @{(): U64} val = b~apply()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+
+TEST_F(BareTest, BareReceiver_InsideIftypeSameTypeOutside)
+{
+  // Gen's constraint names its own type parameter, so `Gen[A]` is valid only
+  // with the capability that A has outside the iftype.
+  std::string src =
+    "trait Self[T]\n"
+    "class val V is Self[V]\n"
+    "  new val create() => None\n"
+    "class val Gen[X: Self[X] #share]\n"
+    "  new val create() => None\n"
+    "  fun @f(): U64 => 7\n"
+    "class G[A: Self[A] #share]\n"
+    "  fun go(g: Gen[A]) =>\n"
+    "    iftype A <: V then let p: @{(): U64} val = g~f() end\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[V].go(Gen[V])\n";
+
+  TEST_COMPILE(src.c_str());
+
+  // The alias is public and the type that it names is private.
+  TearDown();
+  SetUp();
+  add_module("lib",
+    "type Pub[X: Any #share] is _Priv[X]\n"
+    "class val _Priv[X: Any #share]\n"
+    "  new val create() => None\n"
+    "  fun @f(): U64 => 1\n"
+    "primitive MakePub\n"
+    "  fun apply(): Pub[U8] => _Priv[U8]\n");
+
+  src =
+    "use \"lib\"\n"
+    "class G[A: Any #share]\n"
+    "  fun go(z: Pub[A]) =>\n"
+    "    iftype A <: U8 then let p: @{(): U64} val = z~f() end\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[U8].go(MakePub())\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+
+TEST_F(BareTest, BareReceiver_InsideIftypeDefaultTypeArgument)
+{
+  // The default of X is Gen's type parameter, which is A outside both iftypes.
+  std::string src = std::string(
+    "trait val Make\n"
+    "  new val create()\n"
+    "  fun @f(): U64 => 1\n"
+    "class val C is Make\n"
+    "  new val create() => None\n"
+    "class val Gen[T: Any #share]\n"
+    "  new val create() => None\n"
+    "  fun @f[X: Any #share = T](x: X): X => x\n"
+    "class G[A: Any #share, B: Make]\n"
+    "  fun go(b: B) =>\n"
+    "    iftype A <: U8 then iftype B <: Gen[A] then b~f() end end\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[U8, C].go(C)\n");
+
+  TEST_COMPILE(src.c_str());
+}
+
+
+TEST_F(BareTest, BareReceiver_IsoValue)
+{
+  const char* src =
+    "trait Make\n"
+    "  new iso create()\n"
+    "  fun @f(): U64 => 1\n"
+    "class C is Make\n"
+    "  new iso create() => None\n"
+    "class G[A: Make iso]\n"
+    "  fun go(a: A) => let p: @{(): U64} val = a~f()\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[C iso].go(C)\n";
+
+  TEST_COMPILE(src);
 }
 
 

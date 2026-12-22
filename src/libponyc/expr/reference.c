@@ -1820,8 +1820,14 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
       // Set the type to a bare lambda type equivalent to the function type.
       bool bare = ast_id(cap) == TK_AT;
 
-      if(!bare && !check_addressof_method_receiver(opt, ast, expr, receiver,
-        cap))
+      bool receiver_ok = bare ?
+        ((ast_id(receiver) != TK_TYPEREF) ||
+          check_bare_receiver(opt, ast, receiver, ast_type(receiver),
+            "can't take the address of a bare method on an abstract type "
+            "reference")) :
+        check_addressof_method_receiver(opt, ast, expr, receiver, cap);
+
+      if(!receiver_ok)
       {
         deferred_reify_free(def);
         return false;

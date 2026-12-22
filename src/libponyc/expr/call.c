@@ -26,6 +26,9 @@
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 
+#define BARE_PARTIAL_ABSTRACT \
+  "can't partially apply a bare method of an abstract type"
+
 static bool insert_apply(pass_opt_t* opt, ast_t** astp)
 {
   // Sugar .apply()
@@ -1621,6 +1624,22 @@ static bool check_nonsendable_recover(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+bool check_bare_receiver(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
+  ast_t* type, const char* msg)
+{
+  if(is_concrete(type))
+    return true;
+
+  ast_error(opt->check.errors, ast, "%s", msg);
+
+  if(!explain_not_concrete(type, opt))
+    ast_error_continue(opt->check.errors, receiver,
+      "%s isn't a class, actor, primitive or struct",
+      ast_print_type(type, opt->strtab));
+
+  return false;
+}
+
 static bool method_application(pass_opt_t* opt, ast_t* ast, bool partial)
 {
   AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
@@ -1705,12 +1724,14 @@ static bool method_application(pass_opt_t* opt, ast_t* ast, bool partial)
           receiver = ast_child(receiver);
 
         ast_t* recv_type = ast_type(receiver);
-        if(!is_known(recv_type) && (ast_id(receiver) == TK_TYPEREF))
-        {
-          ast_error(opt->check.errors, lhs, "a bare method cannot be called on "
-            "an abstract type reference");
+
+        // A call on a value finds the method at run time.
+        if(((ast_id(receiver) == TK_TYPEREF) ||
+          (partial && !is_bare(recv_type, opt))) &&
+          !check_bare_receiver(opt, lhs, receiver, recv_type,
+            partial ? BARE_PARTIAL_ABSTRACT :
+            "a bare method cannot be called on an abstract type reference"))
           return false;
-        }
       }
 
       break;
@@ -2221,12 +2242,12 @@ static token_id partial_application_cap(pass_opt_t* opt, ast_t* ftype,
 }
 
 // Build the call receiver AST for partial application from a receiver type.
-// Handles TK_TYPEALIASREF (named as the alias, so the type arguments written
-// on it apply), TK_NOMINAL (with or without type arguments), and
-// TK_TYPEPARAMREF.
+// Handles TK_TYPEALIASREF (an alias of a nominal type is named as the alias, so
+// the type arguments written on it apply), TK_NOMINAL (with or without type
+// arguments), TK_TYPEPARAMREF, and TK_ARROW (by its right side).
 // Returns false on error.
 static bool build_partial_call_receiver(ast_t** out, ast_t* receiver_type,
-  ast_t* ast, ast_t* method, bool bare, pass_opt_t* opt)
+  ast_t* ast, ast_t* method, pass_opt_t* opt)
 {
   ast_t* unfolded = NULL;
   const char* alias_name = NULL;
@@ -2298,7 +2319,7 @@ static bool build_partial_call_receiver(ast_t** out, ast_t* receiver_type,
           NODE(TK_DOT,
             NODE(TK_QUALIFY,
               TREE(type_ref)
-              TREE(ast_dup(targs)))
+              TREE(sanitise_written_type(targs, opt)))
             TREE(method)));
       } else {
         // `Type.f`
@@ -2313,14 +2334,6 @@ static bool build_partial_call_receiver(ast_t** out, ast_t* receiver_type,
 
     case TK_TYPEPARAMREF:
     {
-      if(bare)
-      {
-        ast_error(opt->check.errors, ast, "a bare method cannot be called on "
-          "an abstract type reference");
-        ok = false;
-        break;
-      }
-
       const char* param_name = ast_name(ast_child(receiver_type));
 
       BUILD_NO_DECL(*out, ast,
@@ -2332,13 +2345,17 @@ static bool build_partial_call_receiver(ast_t** out, ast_t* receiver_type,
       break;
     }
 
+    case TK_ARROW:
+      ok = build_partial_call_receiver(out, ast_childidx(receiver_type, 1), ast,
+        method, opt);
+      break;
+
     default:
-    {
-      ast_error(opt->check.errors, ast, "a bare method cannot be called on "
-        "an abstract type reference");
+      // An intersection with a concrete member. It isn't a valid type, but code
+      // that uses it is still checked.
+      pony_assert(errors_get_count(opt->check.errors) > 0);
       ok = false;
       break;
-    }
   }
 
   if(unfolded != NULL)
@@ -2375,6 +2392,145 @@ static void append_partial_capture(pass_opt_t* opt, ast_t* ast,
 
   ast_append(captures, capture);
   ast_setid(captures, TK_LAMBDACAPTURES);
+}
+
+// Whether `type` is a type parameter, or an alias or viewpoint that leads to
+// one.
+static bool leads_to_typeparam(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      return true;
+
+    case TK_ARROW:
+      return leads_to_typeparam(ast_childidx(type, 1));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool r = leads_to_typeparam(unfolded);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static void explain_partial_outside(pass_opt_t* opt, ast_t* receiver,
+  ast_t* outside)
+{
+  ast_error_continue(opt->check.errors, receiver,
+    "a partial application is defined outside the iftype, where this is %s",
+    ast_print_type(outside, opt->strtab));
+}
+
+// The lambda of a partial application is defined outside the iftypes around it.
+// For the bare method `name` of `receiver`, whose type an enclosing iftype
+// narrows, set `type` to the receiver's type outside them, and `fun` to that
+// type's method. Returns false after reporting an error.
+static bool bare_partial_outside(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
+  const char* name, ast_t** type, deferred_reification_t** fun)
+{
+  bool is_static = ast_id(receiver) == TK_TYPEREF;
+  ast_t* inside = ast_type(receiver);
+
+  // A value whose type is a narrowed type parameter has the type that the
+  // iftype checks for. Any other type is the same type outside, and the check
+  // of the lambda's body reports it if it isn't valid there.
+  ast_t* outside = (!is_static && leads_to_typeparam(inside)) ?
+    typeparam_write_literal_type(opt, inside, ast, true) :
+    typeparam_write_parents_leaving(inside, ast);
+
+  if(outside == NULL)
+  {
+    ast_error(opt->check.errors, ast,
+      "can't partially apply '%s', because its receiver's type isn't valid "
+      "outside the iftype", name);
+    ast_error_continue(opt->check.errors, receiver,
+      "%s has a type argument outside its constraint there",
+      ast_print_type(inside, opt->strtab));
+    return false;
+  }
+
+  deferred_reification_t* def = NULL;
+
+  // A type parameter is constructable outside if it is inside.
+  if(is_static || check_bare_receiver(opt, ast, receiver, outside,
+    BARE_PARTIAL_ABSTRACT))
+    def = lookup(opt, ast, outside, name);
+
+  if((def != NULL) && ((ast_id(def->ast) != TK_FUN) ||
+    (ast_id(ast_child(def->ast)) != TK_AT)))
+  {
+    ast_error(opt->check.errors, ast,
+      "can't partially apply '%s', because it isn't a bare method outside the "
+      "iftype", name);
+    ast_error_continue(opt->check.errors, def->ast,
+      "this is the method outside the iftype");
+    deferred_reify_free(def);
+    def = NULL;
+  }
+
+  if(def == NULL)
+  {
+    explain_partial_outside(opt, receiver, outside);
+    ast_free_unattached(outside);
+    return false;
+  }
+
+  *type = outside;
+  *fun = def;
+  return true;
+}
+
+// The function type of `fun`, a bare method. `type_args` are its method type
+// arguments, or NULL if none were found inside the iftype. Adds the defaults of
+// the ones that `fun` still needs. Leaves `positional` with an omitted argument
+// for each parameter. The caller owns the type. Returns NULL after reporting an
+// error.
+static ast_t* bare_partial_signature(pass_opt_t* opt, ast_t* ast,
+  deferred_reification_t* fun, ast_t** type_args, ast_t** positional)
+{
+  ast_t* r_fun = deferred_reify_method_def(fun, fun->ast, opt);
+  ast_t* type = type_for_fun(r_fun);
+  ast_free_unattached(r_fun);
+
+  ast_t* typeparams = ast_childidx(type, 1);
+
+  if((*type_args == NULL) && (ast_id(typeparams) != TK_NONE))
+    *type_args = ast_from(ast, TK_NONE);
+
+  if(*type_args != NULL)
+  {
+    if(!reify_defaults(typeparams, *type_args, true, opt))
+    {
+      ast_free_unattached(type);
+      return NULL;
+    }
+
+    ast_t* r_type = reify(type, typeparams, *type_args, opt, true);
+    ast_free_unattached(type);
+    type = r_type;
+  }
+
+  ast_t* args = ast_from(*positional, TK_NONE);
+
+  for(ast_t* param = ast_child(ast_childidx(type, 2)); param != NULL;
+    param = ast_sibling(param))
+  {
+    ast_append(args, ast_from(param, TK_NONE));
+    ast_setid(args, TK_POSITIONALARGS);
+  }
+
+  ast_replace(positional, args);
+  return type;
 }
 
 // Sugar for partial application, which we convert to a lambda.
@@ -2437,9 +2593,56 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
     return false;
   }
 
-  AST_GET_CHILDREN(type, cap, type_params, target_params, result);
+  bool bare = ast_id(ast_child(type)) == TK_AT;
+  ast_t* receiver_type = ast_type(receiver);
+  ast_t* outside_type = NULL;
 
-  bool bare = ast_id(cap) == TK_AT;
+  if(bare)
+  {
+    for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+    {
+      if(ast_id(arg) != TK_NONE)
+      {
+        ast_error(opt->check.errors, arg, "the partial application of a bare "
+          "method cannot take arguments");
+        deferred_reify_free(method_def);
+        return false;
+      }
+    }
+
+    if(is_bare(receiver_type, opt))
+    {
+      // Partial application on a bare object, simply return the object itself.
+      deferred_reify_free(method_def);
+      ast_take(receiver);
+      ast_replace(astp, receiver);
+      return true;
+    }
+
+    if(typeparam_names_enclosing_narrowing(receiver_type, ast))
+    {
+      deferred_reify_free(method_def);
+
+      if(!bare_partial_outside(opt, ast, receiver, ast_name(method),
+        &outside_type, &method_def))
+        return false;
+
+      receiver_type = outside_type;
+      method_ast = method_def->ast;
+      type = bare_partial_signature(opt, ast, method_def, &type_args,
+        &positional);
+
+      if(type == NULL)
+      {
+        explain_partial_outside(opt, receiver, outside_type);
+        ast_free_unattached(outside_type);
+        deferred_reify_free(method_def);
+        return false;
+      }
+    }
+  }
+
+  AST_GET_CHILDREN(type, cap, type_params, target_params, result);
 
   token_id apply_cap = TK_AT;
   if(!bare)
@@ -2461,39 +2664,19 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
 
   // Build lambda expression.
   ast_t* call_receiver = NULL;
-  if(bare)
+  if(bare || (ast_id(receiver) == TK_TYPEREF))
   {
-    ast_t* arg = ast_child(positional);
-    while(arg != NULL)
+    if(!build_partial_call_receiver(&call_receiver, receiver_type, ast, method,
+      opt))
     {
-      if(ast_id(arg) != TK_NONE)
+      if(outside_type != NULL)
       {
-        ast_error(opt->check.errors, arg, "the partial application of a bare "
-          "method cannot take arguments");
-        return false;
+        ast_free_unattached(outside_type);
+        ast_free_unattached(type);
       }
 
-      arg = ast_sibling(arg);
-    }
-
-    ast_t* receiver_type = ast_type(receiver);
-    if(is_bare(receiver_type, opt))
-    {
-      // Partial application on a bare object, simply return the object itself.
-      ast_take(receiver);
-      ast_replace(astp, receiver);
-      return true;
-    }
-
-    if(!build_partial_call_receiver(&call_receiver, receiver_type, ast,
-      method, bare, opt))
       return false;
-  } else if(ast_id(receiver) == TK_TYPEREF) {
-    ast_t* receiver_type = ast_type(receiver);
-
-    if(!build_partial_call_receiver(&call_receiver, receiver_type, ast,
-      method, bare, opt))
-      return false;
+    }
   } else {
     // `$0.f`
     BUILD_NO_DECL(call_receiver, ast,
@@ -2668,6 +2851,9 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
   {
     // The partial call has type args, add them to the actual call in apply().
     // `$0.f[T2]`
+    if(outside_type != NULL)
+      type_args = sanitise_written_type(type_args, opt);
+
     BUILD(qualified, type_args,
       NODE(TK_QUALIFY,
         TREE(call_receiver)
@@ -2696,6 +2882,13 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       NONE)); // Lambda reference capability.
 
   ast_free_unattached(result_written);
+
+  if(outside_type != NULL)
+  {
+    ast_free_unattached(outside_type);
+    ast_free_unattached(type);
+  }
+
   ast_add_internal_annotation(lambda, PARTIAL_APP_ANNOTATION, opt->strtab);
 
   // Need to preserve various lambda children.

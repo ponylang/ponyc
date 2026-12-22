@@ -68,6 +68,22 @@ class DefaultTypeArg[A: Any val]
   fun omitted(): I32 =>
     @addressof_generic_call_method(this, addressof this.add, 100)
 
+trait val Base
+  new val create()
+  fun @base(value: I32): I32
+
+class val Sixty is Base
+  new val create() => None
+  fun @base(value: I32): I32 => value + 60
+
+class val Seventy is Base
+  new val create() => None
+  fun @base(value: I32): I32 => value + 70
+
+class StaticTypeParam[A: Base]
+  fun bare(): I32 =>
+    @addressof_generic_call_bare(addressof A.base, 100)
+
 class val Views
   fun add[A: Any #read](value: I32): I32 =>
     value + 50 + iftype A <: Array[U8] val then 1 else 2 end
@@ -113,6 +129,9 @@ actor Main
     check("class U16", ClassTypeParam[U16].concrete(Tens), 112)
     check("default U8", DefaultTypeArg[U8].omitted(), 141)
     check("default U16", DefaultTypeArg[U16].omitted(), 142)
+
+    check("static Sixty", StaticTypeParam[Sixty].bare(), 160)
+    check("static Seventy", StaticTypeParam[Seventy].bare(), 170)
 
     let as_val: ThisViewTypeArg val = recover val ThisViewTypeArg end
     let as_ref: ThisViewTypeArg ref = ThisViewTypeArg

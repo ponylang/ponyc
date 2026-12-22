@@ -1137,33 +1137,31 @@ bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg,
     admits_only_concrete(typearg, opt);
 }
 
-// Explain why `typearg` isn't concrete if it stands for a type parameter.
-static void explain_typearg_not_concrete(ast_t* typearg, pass_opt_t* opt)
+bool explain_not_concrete(ast_t* type, pass_opt_t* opt)
 {
-  switch(ast_id(typearg))
+  switch(ast_id(type))
   {
     case TK_TYPEPARAMREF:
-      explain_not_constructable((ast_t*)ast_data(typearg), opt);
-      return;
+      explain_not_constructable((ast_t*)ast_data(type), opt);
+      return true;
 
     case TK_ARROW:
-      explain_typearg_not_concrete(ast_childidx(typearg, 1), opt);
-      return;
+      return explain_not_concrete(ast_childidx(type, 1), opt);
 
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = typealias_unfold(typearg);
+      ast_t* unfolded = typealias_unfold(type);
 
-      if(unfolded != NULL)
-      {
-        explain_typearg_not_concrete(unfolded, opt);
-        ast_free_unattached(unfolded);
-      }
+      if(unfolded == NULL)
+        return false;
 
-      return;
+      bool explained = explain_not_concrete(unfolded, opt);
+      ast_free_unattached(unfolded);
+      return explained;
     }
 
-    default: {}
+    default:
+      return false;
   }
 }
 
@@ -1177,7 +1175,7 @@ void report_typearg_not_concrete(ast_t* orig, ast_t* typeparam,
   ast_error_continue(opt->check.errors, typeparam, "constraint: %s",
     ast_print_type(ast_childidx(typeparam, 1), opt->strtab));
 
-  explain_typearg_not_concrete(typearg, opt);
+  explain_not_concrete(typearg, opt);
 }
 
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,

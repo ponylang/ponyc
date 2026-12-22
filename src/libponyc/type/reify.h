@@ -129,6 +129,13 @@ bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg,
 void report_typearg_not_concrete(ast_t* orig, ast_t* typeparam,
   ast_t* typearg, pass_opt_t* opt);
 
+/**
+ * For a `type` that isn't concrete (is_concrete). If it is a type parameter, or
+ * an alias or viewpoint that leads to one, adds to the last error what the
+ * constraint would have to be and returns true. Otherwise returns false.
+ */
+bool explain_not_concrete(ast_t* type, pass_opt_t* opt);
+
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   bool report_errors, pass_opt_t* opt);
 
