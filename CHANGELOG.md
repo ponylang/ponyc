@@ -436,6 +436,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `addressof` errors on methods whose signatures use type arguments ([PR #8254](https://github.com/ponylang/ponyc/pull/8254))
 - Fix error when overriding an inherited behavior that has an `iftype` specialization ([PR #8257](https://github.com/ponylang/ponyc/pull/8257))
 - Fix different types getting mixed up because of package names ([PR #8266](https://github.com/ponylang/ponyc/pull/8266))
+- Fix some `\noalloc\` violations going unreported depending on the order of calls ([PR #8269](https://github.com/ponylang/ponyc/pull/8269))
 
 ### Added
 
