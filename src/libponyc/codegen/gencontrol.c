@@ -501,8 +501,9 @@ LLVMValueRef gen_repeat(compile_t* c, ast_t* ast)
   LLVMMoveBasicBlockAfter(cond_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, cond_block);
 
-  if(ast_checkflag(body, AST_FLAG_MAY_CONTINUE) ||
-    ast_checkflag(cond, AST_FLAG_MAY_CONTINUE))
+  if(repeat_cond_reached(ast) &&
+    (ast_checkflag(body, AST_FLAG_MAY_CONTINUE) ||
+    ast_checkflag(cond, AST_FLAG_MAY_CONTINUE)))
   {
     LLVMValueRef i_value = gen_expr(c, cond);
 
@@ -832,6 +833,43 @@ LLVMValueRef gen_return(compile_t* c, ast_t* ast)
   return GEN_NOVALUE;
 }
 
+// Continue after the try `ast` with the values that its body and its else
+// clause give it. `body_from` and `else_from` are the blocks that they come from.
+static LLVMValueRef finish_try(compile_t* c, ast_t* ast,
+  compile_type_t* phi_type, LLVMBasicBlockRef post_block,
+  LLVMValueRef body_value, LLVMBasicBlockRef body_from,
+  LLVMValueRef else_value, LLVMBasicBlockRef else_from)
+{
+  // If the try jumps away, we return a sentinel value.
+  if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
+    return GEN_NOVALUE;
+
+  if((body_value == GEN_NOVALUE) && (else_value == GEN_NOVALUE))
+  {
+    LLVMDeleteBasicBlock(post_block);
+    return GEN_NOVALUE;
+  }
+
+  // Continue in the post block.
+  LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
+  LLVMPositionBuilderAtEnd(c->builder, post_block);
+
+  if(is_result_needed(ast, c->opt))
+  {
+    LLVMValueRef phi = LLVMBuildPhi(c->builder, phi_type->use_type, "");
+
+    if(body_value != GEN_NOVALUE)
+      LLVMAddIncoming(phi, &body_value, &body_from, 1);
+
+    if(else_value != GEN_NOVALUE)
+      LLVMAddIncoming(phi, &else_value, &else_from, 1);
+
+    return phi;
+  }
+
+  return GEN_NOTNEEDED;
+}
+
 LLVMValueRef gen_try(compile_t* c, ast_t* ast)
 {
   bool needed = is_result_needed(ast, c->opt);
@@ -896,6 +934,17 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
       block = LLVMGetInsertBlock(c->builder);
       LLVMBuildBr(c->builder, post_block);
     }
+  }
+
+  // Nothing reaches the implicit else of a `try ... then` whose body has no
+  // error point. Its None isn't in the type of the try.
+  if(!try_has_else(ast))
+  {
+    LLVMMoveBasicBlockAfter(else_block, LLVMGetInsertBlock(c->builder));
+    LLVMPositionBuilderAtEnd(c->builder, else_block);
+    LLVMBuildUnreachable(c->builder);
+    return finish_try(c, ast, phi_type, post_block, body_value, block,
+      GEN_NOVALUE, NULL);
   }
 
   // Else block. Error-flag branches land here directly. An error in the else
@@ -969,34 +1018,8 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
     }
   }
 
-  // If both sides return, we return a sentinel value.
-  if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
-    return GEN_NOVALUE;
-
-  if((body_value == GEN_NOVALUE) && (else_value == GEN_NOVALUE))
-  {
-    LLVMDeleteBasicBlock(post_block);
-    return GEN_NOVALUE;
-  }
-
-  // Continue in the post block.
-  LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
-  LLVMPositionBuilderAtEnd(c->builder, post_block);
-
-  if(needed)
-  {
-    LLVMValueRef phi = LLVMBuildPhi(c->builder, phi_type->use_type, "");
-
-    if(body_value != GEN_NOVALUE)
-      LLVMAddIncoming(phi, &body_value, &block, 1);
-
-    if(else_value != GEN_NOVALUE)
-      LLVMAddIncoming(phi, &else_value, &else_block, 1);
-
-    return phi;
-  }
-
-  return GEN_NOTNEEDED;
+  return finish_try(c, ast, phi_type, post_block, body_value, block, else_value,
+    else_block);
 }
 
 LLVMValueRef gen_disposing_block_can_error(compile_t* c, ast_t* ast)

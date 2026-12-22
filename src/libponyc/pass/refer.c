@@ -3008,26 +3008,6 @@ static void free_loop_break_statuses(ast_t* loop)
   ast_setdata(loop, NULL);
 }
 
-// Whether `ast` can raise an error where it is written. Every error point is
-// marked: an FFI call can't be partial, and a default argument can't raise an
-// error.
-static bool is_error_point(ast_t* ast)
-{
-  switch(ast_id(ast))
-  {
-    case TK_ERROR:
-    case TK_AS:
-      return true;
-
-    case TK_CALL:
-      return ast_id(ast_childidx(ast, 3)) == TK_QUESTION;
-
-    default: {}
-  }
-
-  return false;
-}
-
 // The `try` that an error raised in `from` reaches next, or NULL if it leaves
 // the method. An error in a body enters the `else` clause. An error in an
 // `else` clause enters the `then` clause. An error in a `then` clause leaves
@@ -3257,9 +3237,6 @@ static bool seq_jumps_away(ast_t* seq)
 
 static bool is_unreached_clause(refer_points_t* points, ast_t* node)
 {
-  if(ast_checkflag(node, AST_FLAG_UNREACHED_ELSE))
-    return true;
-
   for(astlist_t* p = points->unreached_clauses; p != NULL;
     p = astlist_next(p))
   {
@@ -3344,7 +3321,9 @@ static bool jump_is_reachable_in_scope(refer_points_t* points, ast_t* jump,
 // here are repeated in control_flag_jumps_away (expr/control.c), which applies
 // them again after expr_match flags exhaustive matches. Change both together:
 // a rule that flags less there leaves an expression without a type, and one
-// that flags more reports code that can run as unreachable.
+// that flags more reports code that can run as unreachable. The rule for a try
+// flags more there on purpose, when nothing reaches its implicit else: this
+// pass doesn't look for that.
 static bool refer_seq(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_SEQ);
@@ -4146,16 +4125,6 @@ static bool refer_recover(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// A continue, or a break without a value, runs the else clause of the repeat
-// loop it targets (gen_repeat).
-static void mark_repeat_else_reached(typecheck_t* t)
-{
-  ast_t* loop = t->frame->loop;
-
-  if((loop != NULL) && (ast_id(loop) == TK_REPEAT))
-    ast_clearflag(ast_childidx(loop, 2), AST_FLAG_UNREACHED_ELSE);
-}
-
 static bool refer_break(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_BREAK);
@@ -4173,17 +4142,11 @@ static bool refer_break(pass_opt_t* opt, ast_t* ast)
   bool has_value = ast_id(ast_child(ast)) != TK_NONE;
   bool cond_unreached = repeat_in_unreached_cond(loop, loop_part);
 
+  // A break without a value goes through the else clause instead of giving the
+  // loop a value.
   if(!cond_unreached)
-  {
-    ast_setflag(loop_part, AST_FLAG_MAY_BREAK);
-
-    // Record value breaks separately from AST_FLAG_MAY_BREAK because valueless
-    // breaks route through the else clause instead of yielding a loop value.
-    if(has_value)
-      ast_setflag(loop_part, AST_FLAG_MAY_BREAK_VALUE);
-    else
-      mark_repeat_else_reached(&opt->check);
-  }
+    ast_setflag(loop_part,
+      has_value ? AST_FLAG_MAY_BREAK_VALUE : AST_FLAG_MAY_BREAK);
 
   // break is always the last expression in a sequence
   pony_assert(ast_sibling(ast) == NULL);
@@ -4217,10 +4180,7 @@ static bool refer_continue(pass_opt_t* opt, ast_t* ast)
   bool cond_unreached = repeat_in_unreached_cond(loop, loop_part);
 
   if(!cond_unreached)
-  {
     ast_setflag(loop_part, AST_FLAG_MAY_CONTINUE);
-    mark_repeat_else_reached(&opt->check);
-  }
 
   // continue is always the last expression in a sequence
   pony_assert(ast_sibling(ast) == NULL);

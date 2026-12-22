@@ -520,7 +520,7 @@ static ast_result_t sugar_repeat(ast_t* ast, pass_opt_t* opt)
   if(ast_id(else_clause) == TK_NONE)
   {
     expand_none(else_clause, true, opt);
-    ast_setflag(else_clause, AST_FLAG_UNREACHED_ELSE);
+    ast_setflag(else_clause, AST_FLAG_IMPLICIT_ELSE);
   }
 
   return AST_OK;
@@ -532,8 +532,11 @@ static ast_result_t sugar_try(ast_t* ast, pass_opt_t* opt)
   AST_GET_CHILDREN(ast, ignore, else_clause, then_clause);
 
   if(ast_id(else_clause) == TK_NONE && ast_id(then_clause) != TK_NONE)
+  {
     // Then without else means we don't require a throwable in the try block
     ast_setid(ast, TK_TRY_NO_CHECK);
+    ast_setflag(else_clause, AST_FLAG_IMPLICIT_ELSE);
+  }
 
   expand_none(else_clause, true, opt);
   expand_none(then_clause, true, opt);

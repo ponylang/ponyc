@@ -4928,7 +4928,6 @@ let v = while true do
   then
     keep = consume x
   end
-  0
 else
   0
 end

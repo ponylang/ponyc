@@ -74,6 +74,71 @@ static bool may_continue(ast_t* loop_part)
   return ast_checkflag(loop_part, AST_FLAG_MAY_CONTINUE);
 }
 
+// Whether something runs the else clause of the repeat loop `ast`. The refer
+// pass set the condition's flags as if the condition runs, so read them only
+// when it does.
+static bool repeat_else_reached(ast_t* ast)
+{
+  AST_GET_CHILDREN(ast, body, cond);
+  return may_continue(body) || may_break(body) ||
+    (repeat_cond_reached(ast) && (may_continue(cond) || may_break(cond)));
+}
+
+bool is_error_point(ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_ERROR:
+    case TK_AS:
+      return true;
+
+    case TK_CALL:
+      return ast_id(ast_childidx(ast, 3)) == TK_QUESTION;
+
+    default: {}
+  }
+
+  return false;
+}
+
+// Whether a statically reachable expression in `ast` raises an error that
+// leaves `ast`. The verify pass records that in AST_FLAG_CAN_ERROR, but this is
+// needed before it runs.
+static bool raises_error(ast_t* ast)
+{
+  if(is_error_point(ast))
+    return true;
+
+  switch(ast_id(ast))
+  {
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+    {
+      AST_GET_CHILDREN(ast, body, else_clause, then_clause);
+      return raises_error(then_clause) ||
+        (raises_error(else_clause) && raises_error(body));
+    }
+
+    case TK_REPEAT:
+    {
+      AST_GET_CHILDREN(ast, body, cond, else_clause);
+      return raises_error(body) ||
+        (repeat_cond_reached(ast) && raises_error(cond)) ||
+        (repeat_else_reached(ast) && raises_error(else_clause));
+    }
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(raises_error(child))
+      return true;
+  }
+
+  return false;
+}
+
 size_t control_enclosing_iftypes(ast_t* ast, ast_t* method_body,
   ast_t*** nodes)
 {
@@ -144,7 +209,7 @@ void control_flag_jumps_away(ast_t* ast)
     case TK_TRY_NO_CHECK:
     {
       AST_GET_CHILDREN(ast, body, else_clause);
-      all_jump = jumps(body) && jumps(else_clause);
+      all_jump = jumps(body) && (jumps(else_clause) || !try_has_else(ast));
       break;
     }
 
@@ -162,19 +227,13 @@ void control_flag_jumps_away(ast_t* ast)
 
     case TK_REPEAT:
     {
-      // The refer pass set the condition's flags as if the condition runs, so
-      // read them only when it does. When the body jumps away, the condition
-      // runs only after a continue in the body, which already reaches the else
-      // clause, so the condition's continue and break terms in else_reached
-      // never change the result. They stay to match refer_repeat_statuses. A
-      // break with a value in a condition that runs still keeps the loop from
+      // A break with a value in a condition that runs keeps the loop from
       // jumping away.
       AST_GET_CHILDREN(ast, body, cond, else_clause);
-      bool cond_reached = repeat_cond_reached(ast);
-      bool else_reached = may_continue(body) || may_break(body) ||
-        (cond_reached && (may_continue(cond) || may_break(cond)));
-      all_jump = jumps(body) && (!else_reached || jumps(else_clause)) &&
-        !may_break_value(body) && !(cond_reached && may_break_value(cond));
+      all_jump = jumps(body) &&
+        (!repeat_else_reached(ast) || jumps(else_clause)) &&
+        !may_break_value(body) &&
+        !(repeat_cond_reached(ast) && may_break_value(cond));
       break;
     }
 
@@ -1301,7 +1360,16 @@ bool repeat_in_unreached_cond(ast_t* loop, ast_t* loop_part)
 bool repeat_has_else(ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_REPEAT);
-  return !ast_checkflag(ast_childidx(ast, 2), AST_FLAG_UNREACHED_ELSE);
+  return !ast_checkflag(ast_childidx(ast, 2), AST_FLAG_IMPLICIT_ELSE) ||
+    repeat_else_reached(ast);
+}
+
+bool try_has_else(ast_t* ast)
+{
+  pony_assert((ast_id(ast) == TK_TRY) || (ast_id(ast) == TK_TRY_NO_CHECK));
+  AST_GET_CHILDREN(ast, body, else_clause);
+  return !ast_checkflag(else_clause, AST_FLAG_IMPLICIT_ELSE) ||
+    raises_error(body);
 }
 
 bool expr_repeat(pass_opt_t* opt, ast_t* ast)
@@ -1412,7 +1480,7 @@ bool expr_try(pass_opt_t* opt, ast_t* ast)
     type = control_type_add_branch(opt, type, body);
   }
 
-  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY))
+  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY) && try_has_else(ast))
   {
     if(is_typecheck_error(ast_type(else_clause)))
     {

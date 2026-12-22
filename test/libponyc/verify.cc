@@ -18062,8 +18062,7 @@ TEST_F(VerifyTest, ShortCircuitTryReturnWithoutThenDefRejected)
     "      return\n"
     "    then\n"
     "      None\n"
-    "    end\n"
-    "    x = 3";
+    "    end";
 
   TEST_ERRORS_1(src, "all fields must be defined before constructor returns");
 }
@@ -18228,8 +18227,6 @@ TEST_F(VerifyTest, ShortCircuitNestedLoopBreakInsideTryAndElse)
     "      then\n"
     "        x = 2\n"
     "      end\n"
-    "      x = 4\n"
-    "      U32(0)\n"
     "    else\n"
     "      x = 3\n"
     "      U32(0)\n"
@@ -18256,8 +18253,6 @@ TEST_F(VerifyTest, ShortCircuitNestedLoopBreakInsideTryWithoutThenDefRejected)
     "      then\n"
     "        None\n"
     "      end\n"
-    "      x = 4\n"
-    "      U32(0)\n"
     "    else\n"
     "      x = 3\n"
     "      U32(0)\n"
@@ -19602,6 +19597,46 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisRepeatUnreachedElseAndSeqInit)
   TEST_COMPILE(src);
 }
 
+TEST_F(VerifyTest, ShortCircuitIncompleteThisRepeatUnreachedCondition)
+{
+  // The match always jumps away, so the type of the loop is that of `this`, and
+  // not of the break in the condition.
+  const char* src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(b: Bool, c: Bool) =>\n"
+    "    b and (a = 1; true)\n"
+    "    let p: (C tag, C tag) = (this,\n"
+    "      repeat\n"
+    "        match b\n"
+    "        | true => break this\n"
+    "        | false => a = 3; return\n"
+    "        end\n"
+    "      until\n"
+    "        if c then break U8(1) else true end\n"
+    "      end)\n"
+    "    a = 2\n"
+    "    let _ = p";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ShortCircuitIncompleteThisTryThenUnreachedElse)
+{
+  // Nothing reaches the else None of the try, so its type is only that of
+  // `this`.
+  const char* src =
+    "class C\n"
+    "  var a: U32\n"
+    "  new create(b: Bool) =>\n"
+    "    b and (a = 1; true)\n"
+    "    let p: (C tag, C tag) = (this, try this then None end)\n"
+    "    a = 2\n"
+    "    let _ = p";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(VerifyTest, ShortCircuitIncompleteThisBechainSiblingTupleRejected)
 {
   const char* src =
@@ -20735,7 +20770,7 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignDeclaredAfterTryReturnThenAllowed)
+  ShortCircuitDefiniteAssignDeclaredAfterTryReturnThenUnreachable)
 {
   const char* src =
     "class C\n"
@@ -20749,10 +20784,10 @@ TEST_F(VerifyTest,
     "    var k: U8\n"
     "    k = 1";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "unreachable code");
 }
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignTrailingAssignAfterTryReturnThenRejected)
+  ShortCircuitDefiniteAssignTryReturnThenLeavesUnassignedRejected)
 {
   // Every path that runs leaves the method with k unassigned.
   const char* src =
@@ -20764,8 +20799,7 @@ TEST_F(VerifyTest,
     "      return\n"
     "    then\n"
     "      None\n"
-    "    end\n"
-    "    k = 1";
+    "    end";
 
   TEST_ERRORS_1(src,
     "Local variable k is not assigned a value in all code paths");
@@ -20773,10 +20807,9 @@ TEST_F(VerifyTest,
 
 
 TEST_F(VerifyTest,
-  ShortCircuitDefiniteAssignTrailingCodeAfterTryReturnThenNotChecked)
+  ShortCircuitDefiniteAssignTrailingCodeAfterTryReturnThenUnreachable)
 {
   // Every path jumps away before the trailing code.
-  // TODO(#8060): expect "unreachable code" here.
   const char* src =
     "class C\n"
     "  fun f(c: Bool) =>\n"
@@ -20790,7 +20823,7 @@ TEST_F(VerifyTest,
     "      let b = c and (k = 1; true)\n"
     "    end";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "unreachable code");
 }
 
 TEST_F(VerifyTest,
@@ -27004,10 +27037,10 @@ TEST_F(VerifyTest,
   TEST_ERRORS_1(src, "can't reassign to a let field");
 }
 
-TEST_F(VerifyTest, LetFieldAssignedAfterTryThatAlwaysReturnsInMethodAllowed)
+TEST_F(VerifyTest, LetFieldAssignedAfterTryThatAlwaysReturnsInMethodUnreachable)
 {
-  // TODO(#8060): expect "unreachable code" here. The try body returns on every
-  // path and has no error point, so the assignment can't run.
+  // The try body returns on every path and has no error point, so the
+  // assignment can't run.
   const char* src =
     "class C\n"
     "  let f: U32 = 0\n"
@@ -27019,21 +27052,125 @@ TEST_F(VerifyTest, LetFieldAssignedAfterTryThatAlwaysReturnsInMethodAllowed)
     "    end\n"
     "    f = 1";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest,
-  LetFieldAssignedFromTryThatAlwaysReturnsInMethodAllowed)
+TEST_F(VerifyTest, LetFieldAssignedFromTryThatAlwaysReturnsInMethodRejected)
 {
-  // TODO(#8060): expect "unreachable code" here. The right side returns on
-  // every path, so the assignment can't run.
+  // The right side returns on every path, so it has no value to assign.
   const char* src =
     "class C\n"
     "  let f: (U32 | None) = None\n"
     "  fun ref g() =>\n"
     "    f = try return then None end";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src,
+    "right side must be something that can be assigned");
+}
+
+TEST_F(VerifyTest, TryThenWithoutErrorPointHasNoElse)
+{
+  // The compiler adds an else None to a try with only a then clause. It isn't
+  // in the type of a try whose body can't raise an error.
+  const char* bodies[] = {
+    "U8(1)",
+    "if b then return 1 else U8(2) end",
+    "(try e()? else U8(1) end)",
+    "(repeat break U8(1) until g()? end)",
+    "(repeat U8(1) until b else e()? end)",
+    "(try repeat U8(1) until b else error end else error end)",
+    "(for i in It do return i end; U8(1))"};
+
+  for(const char* body : bodies)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class It\n"
+      "  new create() => None\n"
+      "  fun has_next(): Bool => false\n"
+      "  fun next(): U8 ? => error\n"
+      "class C\n"
+      "  fun e(): U8 ? => error\n"
+      "  fun g(): Bool ? => error\n"
+      "  fun f(b: Bool): U8 =>\n"
+      "    let x: U8 = try ") + body + " then None end\n"
+      "    x";
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(VerifyTest, TryThenWithErrorPointHasElse)
+{
+  const char* bodies[] = {
+    "g()?",
+    "if g()? then error else true end",
+    "(b as Bool)",
+    "(try g()? else error end)",
+    "(try g()? else true then g()? end)",
+    "(while g()? do true else true end)",
+    "(repeat true until g()? end)",
+    "(repeat g()? until true end)",
+    "(repeat if true then continue end; true until true else g()? end)"};
+
+  for(const char* body : bodies)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class C\n"
+      "  fun g(): Bool ? => error\n"
+      "  fun f(b: (Bool | None)): Bool =>\n"
+      "    let x: Bool = try ") + body + " then None end\n"
+      "    x";
+    SCOPED_TRACE(src);
+    const char* errs[] = {"right side must be a subtype of left side", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(VerifyTest, RepeatImplicitElseIgnoresJumpsInAConditionThatCantRun)
+{
+  // From issue #8146. Only the expr pass finds out that the match always jumps
+  // away, after the refer pass looked at the condition.
+  for(const char* jump : {"continue", "break"})
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class C\n"
+      "  fun f(b: Bool, c: Bool): U8 =>\n"
+      "    let x: U8 = repeat\n"
+      "      match b\n"
+      "      | true => break U8(1)\n"
+      "      | false => return 0\n"
+      "      end\n"
+      "    until if c then ") + jump + " else true end end\n"
+      "    x";
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(VerifyTest, RepeatImplicitElseReachedFromTheCondition)
+{
+  for(const char* jump : {"continue", "break"})
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class C\n"
+      "  fun f(b: Bool, c: Bool): U8 =>\n"
+      "    let x: U8 = repeat\n"
+      "      if b then break U8(1) end\n"
+      "      U8(2)\n"
+      "    until if c then ") + jump + " else true end end\n"
+      "    x";
+    SCOPED_TRACE(src);
+    const char* errs[] = {"right side must be a subtype of left side", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
 }
 
 TEST_F(VerifyTest, LetFieldAssignedTwiceInMethodRejected)
@@ -27165,10 +27302,10 @@ TEST_F(VerifyTest,
 }
 
 TEST_F(VerifyTest,
-  LetFieldAssignedInLoopAfterTryThatAlwaysReturnsInMethodAllowed)
+  LetFieldAssignedInLoopAfterTryThatAlwaysReturnsInMethodUnreachable)
 {
-  // TODO(#8060): expect "unreachable code" here. The try body returns on every
-  // path and has no error point, so the loop can't run.
+  // The try body returns on every path and has no error point, so the loop
+  // can't run.
   const char* src =
     "class C\n"
     "  let f: U32 = 0\n"
@@ -27176,7 +27313,7 @@ TEST_F(VerifyTest,
     "    try return then None end\n"
     "    while c do f = 1 end";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "unreachable code");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedInOuterLoopBodyAfterInnerLoopRejected)
@@ -27282,10 +27419,10 @@ TEST_F(VerifyTest, LetFieldAssignedInThenClauseOfTryAroundLoopAllowed)
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, LetFieldAssignedInLoopAfterTryThatAlwaysContinuesAllowed)
+TEST_F(VerifyTest, LetFieldAssignedInLoopAfterTryThatAlwaysContinuesUnreachable)
 {
-  // TODO(#8060): expect "unreachable code" here. The try body continues on
-  // every path and has no error point, so the assignment can't run.
+  // The try body continues on every path and has no error point, so the
+  // assignment can't run.
   const char* src =
     "class C\n"
     "  let f: U32\n"
@@ -27296,14 +27433,14 @@ TEST_F(VerifyTest, LetFieldAssignedInLoopAfterTryThatAlwaysContinuesAllowed)
     "      f = 1\n"
     "    end";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "unreachable code");
 }
 
 TEST_F(VerifyTest,
-  LetFieldAssignedInLoopAfterTryThatAlwaysReturnsInConstructorAllowed)
+  LetFieldAssignedInLoopAfterTryThatAlwaysReturnsInConstructorUnreachable)
 {
-  // TODO(#8060): expect "unreachable code" here. The try body returns on every
-  // path and has no error point, so the loop can't run.
+  // The try body returns on every path and has no error point, so the loop
+  // can't run.
   const char* src =
     "class C\n"
     "  let f: U32 = 0\n"
@@ -27311,7 +27448,7 @@ TEST_F(VerifyTest,
     "    try return then None end\n"
     "    while c do f = 1 end";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "unreachable code");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedTwiceThroughThisPointsAtFieldName)
