@@ -418,6 +418,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `ProcessMonitor` pipe reads and writes of 4 GiB or more on Windows ([PR #8171](https://github.com/ponylang/ponyc/pull/8171))
 - Fix `FilePath.from` accepting a path on another volume ([PR #8184](https://github.com/ponylang/ponyc/pull/8184))
 - Fix auto-recovery accepting `box` method calls on `iso` fields in `box` methods ([PR #8187](https://github.com/ponylang/ponyc/pull/8187))
+- Fix `.>` letting you change a `val` after a `fun trn` call on an `iso` ([PR #8195](https://github.com/ponylang/ponyc/pull/8195))
 
 ### Added
 
