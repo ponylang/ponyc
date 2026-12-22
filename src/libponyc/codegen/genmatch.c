@@ -161,6 +161,19 @@ static void make_branchweights(compile_t* c, LLVMValueRef br,
   }
 }
 
+static match_weight_t case_weight(compile_t* c, ast_t* ast)
+{
+  ast_t* the_case = ast_nearest(ast, TK_CASE);
+
+  if(ast_has_annotation(the_case, "likely", c->opt->strtab))
+    return WEIGHT_LIKELY;
+
+  if(ast_has_annotation(the_case, "unlikely", c->opt->strtab))
+    return WEIGHT_UNLIKELY;
+
+  return WEIGHT_NONE;
+}
+
 static ast_t* eq_param_type(compile_t* c, ast_t* pattern)
 {
   ast_t* pattern_type = deferred_reify(c->frame->reify, ast_type(pattern),
@@ -248,7 +261,7 @@ static LLVMValueRef safe_ptr_to_fields(compile_t* c, LLVMValueRef object,
 }
 
 static void check_cardinality(compile_t* c, LLVMValueRef desc, size_t size,
-  LLVMBasicBlockRef next_block)
+  LLVMBasicBlockRef next_block, match_weight_t weight)
 {
   LLVMValueRef field_count = gendesc_fieldcount(c, desc);
   LLVMValueRef count = LLVMConstInt(c->i32, size, false);
@@ -259,7 +272,11 @@ static void check_cardinality(compile_t* c, LLVMValueRef desc, size_t size,
   if(next_block == NULL)
     next_block = continue_block;
 
-  LLVMBuildCondBr(c->builder, test, continue_block, next_block);
+  LLVMValueRef br = LLVMBuildCondBr(c->builder, test, continue_block,
+    next_block);
+
+  make_branchweights(c, br, weight);
+
   LLVMPositionBuilderAtEnd(c->builder, continue_block);
 }
 
@@ -268,7 +285,7 @@ static bool check_tuple(compile_t* c, LLVMValueRef ptr, LLVMValueRef desc,
 {
   // First check cardinality.
   size_t size = ast_childcount(pattern_type);
-  check_cardinality(c, desc, size, next_block);
+  check_cardinality(c, desc, size, next_block, weight);
 
   // If we get here, the match expression has the right cardinality.
   ast_t* pattern_child = ast_child(pattern_type);
@@ -412,7 +429,7 @@ static match_result_t check_value(compile_t* c, ast_t* pattern,
   LLVMValueRef br = LLVMBuildCondBr(c->builder, result, continue_block,
     next_block);
 
-  handle_branch_prediction_default(c->context, br, ast_parent(pattern), c);
+  make_branchweights(c, br, case_weight(c, pattern));
 
   LLVMPositionBuilderAtEnd(c->builder, continue_block);
   return MATCH_OK;
@@ -588,7 +605,7 @@ static match_result_t dynamic_tuple_ptr(compile_t* c, LLVMValueRef ptr,
   // First check cardinality.
   size_t size = ast_childcount(pattern);
   pony_assert((prefix == NULL) || (ast_id(*slotp) == TK_TUPLETYPE));
-  check_cardinality(c, desc, size, next_block);
+  check_cardinality(c, desc, size, next_block, case_weight(c, pattern));
 
   // If we get here, the match expression has the right cardinality.
   ast_t* pattern_child = ast_child(pattern);
@@ -672,18 +689,10 @@ static match_result_t dynamic_value_ptr(compile_t* c, LLVMValueRef ptr,
   LLVMValueRef desc, ast_t* pattern, ast_t* param_type,
   LLVMBasicBlockRef next_block)
 {
-  ast_t* the_case = ast_parent(pattern);
-  match_weight_t weight;
-  if(ast_has_annotation(the_case, "likely", c->opt->strtab))
-    weight = WEIGHT_LIKELY;
-  else if(ast_has_annotation(the_case, "unlikely", c->opt->strtab))
-    weight = WEIGHT_UNLIKELY;
-  else
-    weight = WEIGHT_NONE;
-
   // Check the runtime type. We pass a pointer to the fields because we may
   // still need to match a tuple type inside a type expression.
-  if(!check_type(c, ptr, desc, param_type, next_block, weight))
+  if(!check_type(c, ptr, desc, param_type, next_block,
+    case_weight(c, pattern)))
     return MATCH_ERR;
 
   LLVMValueRef value = load_tuple_field_value(c, ptr, desc, param_type);
@@ -695,18 +704,10 @@ static match_result_t dynamic_capture_ptr(compile_t* c, LLVMValueRef ptr,
   LLVMValueRef desc, ast_t* pattern, ast_t* pattern_type,
   LLVMBasicBlockRef next_block)
 {
-  ast_t* the_case = ast_parent(pattern);
-  match_weight_t weight;
-  if(ast_has_annotation(the_case, "likely", c->opt->strtab))
-    weight = WEIGHT_LIKELY;
-  else if(ast_has_annotation(the_case, "unlikely", c->opt->strtab))
-    weight = WEIGHT_UNLIKELY;
-  else
-    weight = WEIGHT_NONE;
-
   // Check the runtime type. We pass a pointer to the fields because we may
   // still need to match a tuple type inside a type expression.
-  if(!check_type(c, ptr, desc, pattern_type, next_block, weight))
+  if(!check_type(c, ptr, desc, pattern_type, next_block,
+    case_weight(c, pattern)))
     return MATCH_ERR;
 
   LLVMValueRef value = load_tuple_field_value(c, ptr, desc, pattern_type);
@@ -746,18 +747,10 @@ static match_result_t dynamic_value_object(compile_t* c, LLVMValueRef object,
 {
   LLVMValueRef ptr = safe_ptr_to_fields(c, object, desc);
 
-  ast_t* the_case = ast_parent(pattern);
-  match_weight_t weight;
-  if(ast_has_annotation(the_case, "likely", c->opt->strtab))
-    weight = WEIGHT_LIKELY;
-  else if(ast_has_annotation(the_case, "unlikely", c->opt->strtab))
-    weight = WEIGHT_UNLIKELY;
-  else
-    weight = WEIGHT_NONE;
-
   // Check the runtime type. We pass a pointer to the fields because we may
   // still need to match a tuple type inside a type expression.
-  if(!check_type(c, ptr, desc, param_type, next_block, weight))
+  if(!check_type(c, ptr, desc, param_type, next_block,
+    case_weight(c, pattern)))
     return MATCH_ERR;
 
   return check_value(c, pattern, param_type, param_type, object, next_block);
@@ -769,18 +762,10 @@ static match_result_t dynamic_capture_object(compile_t* c, LLVMValueRef object,
 {
   LLVMValueRef ptr = safe_ptr_to_fields(c, object, desc);
 
-  ast_t* the_case = ast_parent(pattern);
-  match_weight_t weight;
-  if(ast_has_annotation(the_case, "likely", c->opt->strtab))
-    weight = WEIGHT_LIKELY;
-  else if(ast_has_annotation(the_case, "unlikely", c->opt->strtab))
-    weight = WEIGHT_UNLIKELY;
-  else
-    weight = WEIGHT_NONE;
-
   // Check the runtime type. We pass a pointer to the fields because we may
   // still need to match a tuple type inside a type expression.
-  if(!check_type(c, ptr, desc, pattern_type, next_block, weight))
+  if(!check_type(c, ptr, desc, pattern_type, next_block,
+    case_weight(c, pattern)))
     return MATCH_ERR;
 
   // As long as the type is correct, we can assign it, with gen_assign_value()
@@ -1071,7 +1056,11 @@ static match_result_t guard_match(compile_t* c, ast_t* guard,
   if(next_block == NULL)
     next_block = continue_block;
 
-  LLVMBuildCondBr(c->builder, value, continue_block, next_block);
+  LLVMValueRef br = LLVMBuildCondBr(c->builder, value, continue_block,
+    next_block);
+
+  make_branchweights(c, br, case_weight(c, guard));
+
   LLVMPositionBuilderAtEnd(c->builder, continue_block);
   return MATCH_OK;
 }

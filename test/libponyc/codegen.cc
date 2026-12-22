@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <codegen/gencontrol.h>
 #include <codegen/gendesc.h>
 #include <codegen/gentype.h>
 #include "../../src/libponyrt/gc/embedflags.h"
@@ -42,6 +43,7 @@
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/ProfDataUtils.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/MCSubtargetInfo.h>
 #include <llvm/MC/TargetRegistry.h>
@@ -736,6 +738,161 @@ TEST_F(CodegenTest, RepeatLoopJumpsAwayWithExplicitElseInEnclosingLoops)
         "f(true); g(true); h(false)";
 
   TEST_COMPILE(src);
+}
+
+// The weights of each branch in Main's `f` that either continues a match case or
+// leaves it. The entry is empty for a branch without weights.
+static void case_branch_weights(llvm::Module* module,
+  std::vector<std::vector<uint32_t>>& weights)
+{
+  for(auto& function : *module)
+  {
+    if(function.getName().find("Main_box_f") == llvm::StringRef::npos)
+      continue;
+
+    for(auto& block : function)
+    {
+      auto* br = llvm::dyn_cast_or_null<llvm::CondBrInst>(
+        block.getTerminator());
+
+      if((br == nullptr) ||
+        !br->getSuccessor(0)->getName().starts_with("pattern_continue"))
+        continue;
+
+      llvm::SmallVector<uint32_t, 2> w;
+      llvm::extractBranchWeights(*br, w);
+      weights.push_back(std::vector<uint32_t>(w.begin(), w.end()));
+    }
+  }
+}
+
+static const std::vector<uint32_t> likely_weights =
+  {PONY_BRANCHWEIGHT_LIKELY, PONY_BRANCHWEIGHT_UNLIKELY};
+static const std::vector<uint32_t> unlikely_weights =
+  {PONY_BRANCHWEIGHT_UNLIKELY, PONY_BRANCHWEIGHT_LIKELY};
+
+TEST_F(CodegenTest, MatchCaseAnnotationWeightsEveryBranchOfTheCase)
+{
+  struct
+  {
+    const char* type;
+    const char* pattern;
+    const char* arg;
+  } cases[] = {
+    // A capture, with and without parentheses.
+    {"(U32 | None)", "let n: None", "None"},
+    {"(U32 | None)", "(let n: None)", "None"},
+    {"(U32 | None)", "((let n: None))", "None"},
+    // A value of a static type, with and without parentheses, and one of a
+    // dynamic type.
+    {"U32", "U32(1)", "1"},
+    {"U32", "(U32(1))", "1"},
+    {"(U32 | None)", "(U32(1))", "None"},
+    // A tuple that needs a test of its size.
+    {"((U32, String) | (U32, Bool) | None)", "(let u: U32, let s: String)",
+      "None"},
+    {"((U32, String) | (U32, Bool) | None)", "(U32(1), let s: String)",
+      "None"},
+    {"((U32, String) | (U32, Bool) | None)", "(_, _)", "None"},
+    {"(((U32, U32), U32) | None)", "((_, _), _)", "None"},
+    // A capture of a union, and a value whose eq takes a tuple.
+    {"((U32, String) | (U32, Bool) | None)", "let t: ((U32, String) | None)",
+      "None"},
+    {"((U32, String) | (U32, Bool) | None)", "P", "None"},
+    // A tuple of a known size.
+    {"(U32, (String | None))", "(let u: U32, let s: String)", "(1, None)"},
+    {"(U32, U32)", "(U32(1), _)", "(1, 2)"},
+    // A tuple in a tuple.
+    {"((U32, (U32 | None)), U32)", "((U32(1), let n: None), U32(2))",
+      "((1, None), 2)"},
+    // A guard, with patterns that need no test and one that does.
+    {"U32", "let u: U32 if u == 5", "1"},
+    {"(U32, U32)", "(let u: U32, _) if u == 5", "(1, 2)"},
+    {"(U32 | None)", "let u: U32 if u == 5", "None"}
+  };
+
+  for(auto& test : cases)
+  {
+    for(bool likely : {true, false})
+    {
+      std::string src = std::string("primitive P\n"
+        "  fun eq(that: (U32, String)): Bool => that._1 == 1\n"
+        "actor Main\n  fun f(x: ") + test.type +
+        "): U8 =>\n    match x\n    | " +
+        (likely ? "\\likely\\ " : "\\unlikely\\ ") + test.pattern +
+        " => 1\n    else 0 end\n"
+        "  new create(env: Env) => f(" + test.arg + ")\n";
+      SCOPED_TRACE(src);
+
+      TEST_COMPILE(src.c_str());
+
+      std::vector<std::vector<uint32_t>> weights;
+      case_branch_weights(llvm::unwrap(compile->module), weights);
+
+      EXPECT_FALSE(weights.empty());
+
+      for(auto& w : weights)
+        EXPECT_EQ(likely ? likely_weights : unlikely_weights, w);
+    }
+  }
+}
+
+TEST_F(CodegenTest, MatchCaseAnnotationLeavesOtherCasesAlone)
+{
+  const char* src =
+    "actor Main\n"
+    "  fun f(x: (U32 | (U32, String) | (U32, Bool))): U8 =>\n"
+    "    match x\n"
+    "    | \\likely\\ (let u: U32, let s: String) => 1\n"
+    "    | \\unlikely\\ (let u: U32, let b: Bool) => 2\n"
+    "    | (let u: U32) if u == 5 => 3\n"
+    "    else 0 end\n"
+    "  new create(env: Env) => f(1)\n";
+
+  TEST_COMPILE(src);
+
+  std::vector<std::vector<uint32_t>> weights;
+  case_branch_weights(llvm::unwrap(compile->module), weights);
+
+  // The branches come in the order of the cases.
+  auto it = weights.begin();
+  ASSERT_TRUE((it != weights.end()) && (*it == likely_weights));
+
+  while((it != weights.end()) && (*it == likely_weights))
+    it++;
+
+  ASSERT_TRUE((it != weights.end()) && (*it == unlikely_weights));
+
+  while((it != weights.end()) && (*it == unlikely_weights))
+    it++;
+
+  ASSERT_TRUE(it != weights.end());
+
+  for(; it != weights.end(); it++)
+    ASSERT_TRUE(it->empty());
+}
+
+TEST_F(CodegenTest, MatchCaseAnnotationLeavesNestedMatchesAlone)
+{
+  // The outer match is exhaustive and its pattern needs no test, so every branch
+  // that continues a case or leaves it is in the nested match.
+  const char* src =
+    "actor Main\n"
+    "  fun f(x: U32): U8 =>\n"
+    "    match x\n"
+    "    | \\likely\\ let u: U32 => match u | (U32(5)) => 1 else 0 end\n"
+    "    end\n"
+    "  new create(env: Env) => f(1)\n";
+
+  TEST_COMPILE(src);
+
+  std::vector<std::vector<uint32_t>> weights;
+  case_branch_weights(llvm::unwrap(compile->module), weights);
+
+  ASSERT_FALSE(weights.empty());
+
+  for(auto& w : weights)
+    ASSERT_TRUE(w.empty());
 }
 
 TEST_F(CodegenTest, RepeatLoopBodyContinueEmitsCondBlockBranch)
