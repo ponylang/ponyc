@@ -473,6 +473,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix wrong types in the C header for `\c_api\` types ([PR #8311](https://github.com/ponylang/ponyc/pull/8311))
 - Fix spurious viewpoint errors from captures, partial applications, and default type arguments ([PR #8312](https://github.com/ponylang/ponyc/pull/8312))
 - Fix compile errors when a directory is named `builtin` ([PR #8324](https://github.com/ponylang/ponyc/pull/8324))
+- Fix wrong values passed to C for small integers ([PR #8329](https://github.com/ponylang/ponyc/pull/8329))
 
 ### Added
 
