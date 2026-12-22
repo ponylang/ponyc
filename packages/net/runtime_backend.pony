@@ -77,7 +77,7 @@ class RuntimeBackend is TCPBackend
     """
     Accept one pending connection on the listening socket behind `event`.
     Returns the fd (> 0), 0 if none is ready, or -1 on error, including when
-    `event` is `AsioEvent.none()`.
+    `event` is `AsioEvent.none()` or an event that this actor has unsubscribed.
     """
     @pony_os_accept(event)
 
