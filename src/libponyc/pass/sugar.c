@@ -1563,13 +1563,28 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
 
   printbuf_t* buf = printbuf_new();
 
+  const char* fn_name = "apply";
+
+  if(ast_id(apply_name) == TK_ID)
+    fn_name = ast_name(apply_name);
+
   // Include the receiver capability or the bareness if appropriate.
+  bool has_cap = false;
+
   if(ast_id(apply_cap) == TK_AT)
-    printbuf(buf, "@{(");
-  else if(ast_id(apply_cap) != TK_NONE)
-    printbuf(buf, "{%s(", ast_print_type(apply_cap, opt->strtab));
-  else
-    printbuf(buf, "{(");
+  {
+    printbuf(buf, "@{");
+  } else if(ast_id(apply_cap) != TK_NONE) {
+    printbuf(buf, "{%s", ast_print_type(apply_cap, opt->strtab));
+    has_cap = true;
+  } else {
+    printbuf(buf, "{");
+  }
+
+  if(strcmp(fn_name, "apply") != 0)
+    printbuf(buf, "%s%s", has_cap ? " " : "", fn_name);
+
+  printbuf(buf, "(");
 
   // Convert parameter type list to a normal parameter list.
   int p_no = 1;
@@ -1603,11 +1618,6 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     printbuf(buf, " ?");
 
   printbuf(buf, "}");
-
-  const char* fn_name = "apply";
-
-  if(ast_id(apply_name) == TK_ID)
-    fn_name = ast_name(apply_name);
 
   // Attach the nice name to the original lambda.
   ast_setdata(ast_childidx(ast, 1), (void*)stringtab(opt->strtab, buf->m));

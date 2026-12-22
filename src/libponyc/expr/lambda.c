@@ -1085,7 +1085,8 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   ast_setflag(members, AST_FLAG_PRESERVE);
 
   printbuf_t* buf = printbuf_new();
-  printbuf(buf, bare ? "@{(" : "{(");
+  printbuf(buf, "%s%s(", bare ? "@{" : "{",
+    (strcmp(fn_name, "apply") != 0) ? fn_name : "");
   bool first = true;
 
   for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
