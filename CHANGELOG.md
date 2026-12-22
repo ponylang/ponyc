@@ -462,6 +462,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix consumed-field check falsely rejecting same-named types from other packages ([PR #6972](https://github.com/ponylang/ponyc/pull/6972))
 - Fix miscompilation when destructuring a union of tuples or matching a tuple ([PR #6971](https://github.com/ponylang/ponyc/pull/6971))
 - Fix extra errors after a bad argument to a call that infers type arguments ([PR #6927](https://github.com/ponylang/ponyc/pull/6927))
+- Fix a child process getting no stdin when your program had closed its own stdin ([PR #6925](https://github.com/ponylang/ponyc/pull/6925))
 
 ### Added
 
