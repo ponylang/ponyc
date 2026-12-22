@@ -724,8 +724,7 @@ TEST_F(SugarExprTest, PartialBareOnTypeParamError)
     "  fun apply(x: A) =>\n"
     "    let f = x~bare_fun()";
 
-  TEST_ERRORS_1(src, "a bare method cannot be called on an abstract type "
-    "reference");
+  TEST_ERRORS_1(src, "can't partially apply a bare method of an abstract type");
 }
 
 

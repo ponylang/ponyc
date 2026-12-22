@@ -241,8 +241,8 @@ void explain_not_constructable(ast_t* typeparam, pass_opt_t* opt);
 
 // Whether `type` can be the type argument for a constructable type parameter.
 // A type parameter can if it is constructable. This is also whether `type` can
-// be T in `addressof T.f` for a bare method f, which can't be a union, even one
-// of a single class.
+// be T in `T.f(...)`, `T~f()` and `addressof T.f`, or the type of r in `r~f()`,
+// for a bare method f. That can't be a union, even one of a single class.
 bool is_concrete(ast_t* type);
 
 // Whether the constraint `type` leaves only concrete types, as a class does.

@@ -1683,30 +1683,6 @@ static ast_t* addressof_part_type(ast_t* type, pass_opt_t* opt)
   return part;
 }
 
-// In `addressof T.f` for a bare method f, there is no value to find f with at
-// run time, so T must be concrete.
-static bool check_addressof_bare_receiver(pass_opt_t* opt, ast_t* ast,
-  ast_t* receiver)
-{
-  if(ast_id(receiver) != TK_TYPEREF)
-    return true;
-
-  ast_t* type = ast_type(receiver);
-
-  if(is_concrete(type))
-    return true;
-
-  ast_error(opt->check.errors, ast,
-    "can't take the address of a bare method on an abstract type reference");
-
-  if(!explain_not_concrete(type, opt))
-    ast_error_continue(opt->check.errors, receiver,
-      "%s isn't a class, actor, primitive or struct",
-      ast_print_type(type, opt->strtab));
-
-  return false;
-}
-
 bool expr_addressof(pass_opt_t* opt, ast_t* ast)
 {
   // Check if we're in an FFI call.
@@ -1845,7 +1821,10 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
       bool bare = ast_id(cap) == TK_AT;
 
       bool receiver_ok = bare ?
-        check_addressof_bare_receiver(opt, ast, receiver) :
+        ((ast_id(receiver) != TK_TYPEREF) ||
+          check_bare_receiver(opt, ast, receiver, ast_type(receiver),
+            "can't take the address of a bare method on an abstract type "
+            "reference")) :
         check_addressof_method_receiver(opt, ast, expr, receiver, cap);
 
       if(!receiver_ok)
