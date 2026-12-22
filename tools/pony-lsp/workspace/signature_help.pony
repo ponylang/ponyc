@@ -1,3 +1,4 @@
+use ".."
 use "pony_compiler"
 use "json"
 
@@ -138,12 +139,15 @@ primitive SignatureHelp
       cursor is on the callee expression, not inside the arg list.  For
       zero-arg calls the cursor is on the callee by definition, so the
       signature is returned immediately.
-    - Position gate: cursor is on the same line as the first arg but before
-      it (i.e. at the open paren of a same-line call).
+    - Position gate: cursor is on the same line as the first written arg but
+      before it. Without this skip, help would show calls that the compiler
+      builds: the receiver in `x~f(1)` is an argument of a compiler-generated
+      constructor call, and the `?` in `a +? b` belongs to the call to
+      `add_partial`.
 
-    Named arguments: after typecheck the compiler resolves named args into
-    positional order, so named-arg values are indistinguishable from
-    positional args in the AST and activeParameter is reported correctly.
+    Named arguments: after typecheck the compiler puts named-arg values in
+    tk_positionalargs in parameter order, so activeParameter is the index of
+    the value there.
     Named-arg name tokens (the identifiers before `=`) are not part of any
     arg slot; find_node_at returns None for them and no signature is shown.
     """
@@ -181,23 +185,16 @@ primitive SignatureHelp
             // Has args and cursor is on the callee — skip this call.
             pos_arg_child = None
           else
-            // Check position gate: cursor before first arg on same line.
             let before_first_arg: Bool =
               try
-                let first_seq = parent(1)?.child() as AST box
-                let first_arg = first_seq.child() as AST box
-                // Use span() so complex first args (e.g. a method call
-                // whose AST node sits at the dot, not at the leftmost
-                // token) are correctly bounded.
-                (let arg_start, _) = first_arg.span()
-                (cursor_line == arg_start.line()) and
-                  (cursor_col < arg_start.column())
+                let first_start = _first_arg_start(parent)?
+                (cursor_line == first_start.line()) and
+                  (cursor_col < first_start.column())
               else
                 false
               end
 
             if before_first_arg then
-              // Cursor is at the open paren — skip this call.
               pos_arg_child = None
             else
               let active: USize =
@@ -231,6 +228,32 @@ primitive SignatureHelp
       end
     end
     None
+
+  fun _first_arg_start(call: AST box): Position ? =>
+    """
+    Returns a position to compare with the cursor: a cursor on the same line
+    and left of it is before the written arguments of `call`. This is the start
+    of the first written argument, or of a default value if that is earlier.
+    Errors if the call has no arguments.
+    """
+    let first_seq = call(1)?.child() as AST box
+    let first_arg = first_seq.child() as AST box
+    // AST.span() starts at the operator for `x is y`, `x as T` and `x = y`.
+    let start =
+      match \exhaustive\ ASTSourceSpan(first_arg, call.source_file() as String)
+      | (let s: Position, _) => s
+      | None => first_arg.position()
+      end
+    // The arguments are in parameter order and include default values. If the
+    // written ones don't fill the first parameters in order, the call has a
+    // tk_argorder. Its first child is at the name of the first written
+    // argument, or at `where` if that argument is positional.
+    let named = call(2)?
+    if named.id() == TokenIds.tk_argorder() then
+      let written = (named.child() as AST box).position()
+      if written < start then return written end
+    end
+    start
 
   fun _extract_param_list(params: AST box): Array[String] =>
     """

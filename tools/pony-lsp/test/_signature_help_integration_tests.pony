@@ -32,6 +32,11 @@ primitive \nodoc\ _SignatureHelpIntegrationTests is TestList
     test(_SigHelpNestedTest.create(server))
     test(_SigHelpGenericTest.create(server))
     test(_SigHelpNamedArgTest.create(server))
+    test(_SigHelpReorderedNamedArgTest.create(server))
+    test(_SigHelpReorderedNestedCalleeTest.create(server))
+    test(_SigHelpDefaultRightOfCallTest.create(server))
+    test(_SigHelpCompilerBuiltCallTest.create(server))
+    test(_SigHelpOperatorArgTest.create(server))
     test(_SigHelpInheritedGenericTest.create(server))
     test(_SigHelpSynthesizedEqTest.create(server))
     test(_SigHelpLambdaTypeTest.create(server))
@@ -472,7 +477,7 @@ class \nodoc\ iso _SigHelpAfterOpenParenMultilineTest is UnitTest
 
 class \nodoc\ iso _SigHelpNestedTest is UnitTest
   """
-  Three cursor positions inside
+  Cursor positions inside
   `_SigTarget(_SigTarget(0).simple(1)).multi(2, "nested", false)`
   (line 69, 0-indexed).
 
@@ -490,9 +495,8 @@ class \nodoc\ iso _SigHelpNestedTest is UnitTest
     `create`, activeParameter=0.
   (69, 34) — `e`, last character of `simple` (still on the callee):
     same skip behaviour; `create`, activeParameter=0.
-  (69, 35) — `(` of `simple(1)`, before its first argument:
-    gate rejects `simple(1)`; outer constructor gives
-    `create`, activeParameter=0.
+  (69, 35) — `(` of `simple(1)`, before its first argument: the
+    outer constructor gives `create`, activeParameter=0.
   (69, 36) — `1` inside `simple(1)` (the outer constructor's argument):
     expects `simple`, activeParameter=0.
   (69, 46) — `2`, the first argument of the outermost `multi(...)` call:
@@ -582,6 +586,141 @@ class \nodoc\ iso _SigHelpNamedArgTest is UnitTest
         _SigHelpChecker(133, 45, "multi", 1)
         _SigHelpChecker(134, 36, "multi", 1)
         _SigHelpChecker(134, 32, None) ])
+
+class \nodoc\ iso _SigHelpReorderedNamedArgTest is UnitTest
+  """
+  `multi(where c = true, b = "hello", a = 1)` (line 207): the value for the
+  first parameter is written last.
+
+  (207, 34) — `true`: expects `multi`, activeParameter=2.
+  (207, 44) — `"hello"`: expects `multi`, activeParameter=1.
+  (207, 57) — `1`: expects `multi`, activeParameter=0.
+  (207, 40) — `b`, a named-arg name: expects no signature help.
+
+  `multi(1 where c = true, b = "hello")` (line 209): the first written
+  argument is positional.
+
+  (209, 24) — `1`: expects `multi`, activeParameter=0.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "signature_help/integration/reordered_named_arg"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "signature_help/signature_help.pony",
+      [ _SigHelpChecker(207, 34, "multi", 2)
+        _SigHelpChecker(207, 44, "multi", 1)
+        _SigHelpChecker(207, 57, "multi", 0)
+        _SigHelpChecker(207, 40, None)
+        _SigHelpChecker(209, 24, "multi", 0) ])
+
+class \nodoc\ iso _SigHelpReorderedNestedCalleeTest is UnitTest
+  """
+  Cursor on `simple` (line 208, col 48), the callee of a call inside the
+  first written argument of `multi`, which is for its last parameter.
+  Expects `multi`, activeParameter=2.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "signature_help/integration/reordered_nested_callee"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "signature_help/signature_help.pony",
+      [_SigHelpChecker(208, 48, "multi", 2)])
+
+class \nodoc\ iso _SigHelpDefaultRightOfCallTest is UnitTest
+  """
+  Cursor on `5` (line 222, col 39) in `target(where b = 5)`. The compiler fills
+  in the default value of the first parameter, which is written further right
+  on the same line. Expects `target`, activeParameter=1.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "signature_help/integration/default_right_of_call"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "signature_help/signature_help.pony",
+      [_SigHelpChecker(222, 39, "target", 1)])
+
+class \nodoc\ iso _SigHelpCompilerBuiltCallTest is UnitTest
+  """
+  The cursor is on part of a call that the compiler builds, to the left of
+  that call's first argument. Help must not show the compiler-built call.
+
+  (238, 4) — `target` in `target~multi(1)`, an argument of a
+    compiler-generated constructor call: expects no signature help.
+  (239, 7) — `?` in `n +? n`, part of the call to `add_partial`: expects no
+    signature help.
+  (240, 21) — `?` in `target.simple(n -? n)`, part of the call to
+    `sub_partial` inside the argument of `simple`: expects `simple`,
+    activeParameter=0.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "signature_help/integration/compiler_built_call"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "signature_help/signature_help.pony",
+      [ _SigHelpChecker(238, 4, None)
+        _SigHelpChecker(239, 7, None)
+        _SigHelpChecker(240, 21, "simple", 0) ])
+
+class \nodoc\ iso _SigHelpOperatorArgTest is UnitTest
+  """
+  The first argument is an operator expression whose AST node is at the
+  operator, and the cursor is on its left side. Expects `_take`,
+  activeParameter=0.
+
+  (257, 10) — `n` in `_take(n is None, m)`.
+  (258, 10) — `n` in `_take(n as U32, m)`.
+  (259, 10) — `v` in `_take(v = m, m)`.
+  (260, 10) — `n` in `_take(n isnt None, m)`.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "signature_help/integration/operator_arg"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "signature_help/signature_help.pony",
+      [ _SigHelpChecker(257, 10, "_take", 0)
+        _SigHelpChecker(258, 10, "_take", 0)
+        _SigHelpChecker(259, 10, "_take", 0)
+        _SigHelpChecker(260, 10, "_take", 0) ])
 
 class val _SigHelpChecker
   """
