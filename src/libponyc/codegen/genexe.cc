@@ -2143,8 +2143,9 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
 
   // Sysroot lets LLD resolve absolute paths in linker scripts (e.g.
   // libc.so referencing /lib/libpthread.so.0) by prepending the sysroot.
-  // Our patched LLD falls back to the original path when the
-  // sysroot-prefixed path doesn't exist, matching GNU ld behavior.
+  // Our patched LLD uses the path as it is when the prefixed path doesn't
+  // exist and the path is already in the sysroot, as in Debian's cross
+  // toolchains.
   snprintf(buf, sizeof(buf), "--sysroot=%s", sysroot);
   args.push_back(stringtab(c->opt->strtab, buf));
 
