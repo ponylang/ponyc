@@ -10714,7 +10714,7 @@ TEST_F(CodegenTest, AddressofGenericBehaviourPointsAtItsInstantiation)
   {
     SCOPED_TRACE(arg);
     auto* reg = find_defined_function_with_prefix(*module,
-      ("Caller_val_reg_" + arg + "_val").c_str());
+      ("Caller_val_reg__" + arg + "_val").c_str());
     ASSERT_NE(reg, nullptr);
 
     std::vector<std::string> pointers;
@@ -10735,7 +10735,7 @@ TEST_F(CodegenTest, AddressofGenericBehaviourPointsAtItsInstantiation)
 
     ASSERT_EQ(pointers.size(), 1u);
     EXPECT_TRUE(llvm::StringRef(pointers[0]).starts_with(
-      "Act_tag_id_" + arg + "_val")) << pointers[0];
+      "Act_tag_id__" + arg + "_val")) << pointers[0];
     EXPECT_TRUE(llvm::StringRef(pointers[0]).ends_with("__send"))
       << pointers[0];
   }
