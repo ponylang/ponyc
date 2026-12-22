@@ -454,6 +454,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Speed up parsing ([PR #8303](https://github.com/ponylang/ponyc/pull/8303))
 - Fix `\likely\` and `\unlikely\` on match cases ([PR #8292](https://github.com/ponylang/ponyc/pull/8292))
 - Fix wrong values passed to C for numbers in unions and interfaces ([PR #8291](https://github.com/ponylang/ponyc/pull/8291))
+- Fix swapped type labels in `as` errors ([PR #8293](https://github.com/ponylang/ponyc/pull/8293))
 
 ### Added
 
