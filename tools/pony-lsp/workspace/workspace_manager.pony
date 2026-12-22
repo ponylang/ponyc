@@ -197,15 +197,7 @@ actor WorkspaceManager
         end
       let has_new_dependencies = not data.has_same_dependencies(state.data)
       state.set_data(data)
-      if has_new_dependencies then
-        if this._has_open_document(state) or this._errors.contains(path) or
-          this._queue.is_compiling(path)
-        then
-          this._queue.outdated(path)
-        else
-          state.set_outdated(this._compilations)
-        end
-      end
+      if has_new_dependencies then this._outdate(path, state) end
     end
     for (path, data) in found.pairs() do
       if not this._modules.contains(path) then
@@ -215,6 +207,34 @@ actor WorkspaceManager
 
     if not is_first then this._update_client_diagnostics() end
     this._compile_next()
+
+  be settings_changed() =>
+    """
+    Handle new settings of the compiler.
+    """
+    for (path, state) in this._modules.pairs() do
+      if state.is_folder_removed and (not this._has_open_document(state)) then
+        state.set_outdated(this._compilations)
+      else
+        this._outdate(path, state)
+      end
+    end
+    this._compile_next()
+
+  fun ref _outdate(path: String, state: ModuleState) =>
+    """
+    Handle a change of something that the module in the directory `path` depends
+    on. Compile it again if it has an open document, if its last compilation
+    failed, or if it is being compiled. If not, compile it when one of its
+    documents is opened.
+    """
+    if this._has_open_document(state) or this._errors.contains(path) or
+      this._queue.is_compiling(path)
+    then
+      this._queue.outdated(path)
+    else
+      state.set_outdated(this._compilations)
+    end
 
   fun ref _drop_if_removed(path: String, state: ModuleState) =>
     """

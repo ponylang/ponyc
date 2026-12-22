@@ -683,6 +683,61 @@ primitive \nodoc\ _AwaitingCompilationTests is TestList
       ])
     _test(
       test,
+      "settings/open",
+      [ _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.change_settings() }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "settings/two_open",
+      [ _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.open("c/main.pony") }, [])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.change_settings() }, [])
+        _step({(c) => c.finish_all() }, ["compile a"; "compile c"])
+      ])
+    _test(
+      test,
+      "settings/closed",
+      [ _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.close("c/main.pony") }, [])
+        _step({(c) => c.change_settings() }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+      ])
+    _test(
+      test,
+      "settings/folder_removed",
+      [ _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.close("c/main.pony") }, [])
+        _step({(c) => c.set_folders(["a"]) }, [])
+        _step({(c) => c.change_settings() }, [])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "settings/folder_removed_while_open",
+      [ _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.set_folders(["a"]) }, [])
+        _step({(c) => c.change_settings() }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "settings/closed_with_errors",
+      [ _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.open("c/more.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.close("c/more.pony") }, [])
+        _step({(c) => c.change_settings() }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
       "rechecks/after_saves",
       [ _step({(c) => c.write("c/main.pony", bad) }, [])
         _step({(c) => c.open("c/main.pony") }, ["compile c"])
@@ -915,6 +970,9 @@ actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
     let folders = ws.WorkspaceFolders(FileAuth(_h.env.root), consume paths)
     _manager.set_folders(folders, consume modules)
 
+  fun ref change_settings() =>
+    _manager.settings_changed()
+
   fun _path(dir: String): FilePath =>
     try _root.join(dir)? else _root end
 
@@ -1078,7 +1136,7 @@ actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
     if _finish_all then finish() end
 
   be log(data: String, message_type: MessageType = Debug) => None
-  be apply_settings(settings: (Settings | None)) => None
+  be apply_settings(settings: Settings) => None
   be set_notifier(notifier: Notifier tag) => None
   be dispose() => None
 

@@ -480,7 +480,7 @@ actor \nodoc\ _TwoURIsCompiler is LspCompiler
   be expect_compilation() =>
     _expecting = true
 
-  be apply_settings(settings: (Settings | None)) =>
+  be apply_settings(settings: Settings) =>
     None
 
   be compile(

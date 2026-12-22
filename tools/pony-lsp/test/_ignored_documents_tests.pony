@@ -145,7 +145,7 @@ actor \nodoc\ _DocumentClient is (Channel & RequestSender & LspCompiler)
     _run = _run + 1
     notify.done_compiling(package, [Error.message("an error")], _run)
 
-  be apply_settings(settings: (Settings | None)) => None
+  be apply_settings(settings: Settings) => None
   be set_notifier(notifier: Notifier tag) => None
   be dispose() => None
 
