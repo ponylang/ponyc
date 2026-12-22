@@ -454,35 +454,75 @@ ast_t* alias_keep_ephemeral(ast_t* type, pass_opt_t* opt)
   return alias_impl(type, true, opt);
 }
 
-// `is_compat_type` on an aliased intersection compares each of its members
-// with the other argument, not those members with each other.
-bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt)
+// Adds each distinct member of `isect` to `members`. A nested intersection, or
+// an alias to one, adds its own members instead. Returns false if a member
+// isn't compatible with one already in `members`, or if an alias can't be
+// unfolded. `seen` has the aliases to intersections that were already added.
+// Other aliases aren't in it, because a member that repeats must be compatible
+// with itself.
+static bool add_compatible_members(ast_t* isect, ast_t* members,
+  alias_memo_t* seen, bool allow_ephemeral, pass_opt_t* opt)
 {
-  for(ast_t* a = ast_child(isect); a != NULL; a = ast_sibling(a))
+  for(ast_t* child = ast_child(isect); child != NULL;
+    child = ast_sibling(child))
   {
-    if(ast_id(a) == TK_TYPEALIASREF)
+    ast_t* member = child;
+
+    if(ast_id(child) == TK_TYPEALIASREF)
     {
-      ast_t* unfolded = typealias_unfold(a);
+      const void* ignored;
 
-      if(unfolded != NULL)
-      {
-        bool ok = (ast_id(unfolded) != TK_ISECTTYPE) ||
-          is_isect_compatible(unfolded, allow_ephemeral, opt);
-        ast_free_unattached(unfolded);
+      if(alias_memo_get(seen, child, &ignored))
+        continue;
 
-        if(!ok)
-          return false;
-      }
-    }
+      member = typealias_unfold(child);
 
-    for(ast_t* b = ast_sibling(a); b != NULL; b = ast_sibling(b))
-    {
-      if(!is_compat_type(a, b, allow_ephemeral, opt))
+      if(member == NULL)
         return false;
+
+      if(ast_id(member) == TK_ISECTTYPE)
+        alias_memo_put(seen, child, NULL);
     }
+
+    bool ok = true;
+
+    if(ast_id(member) == TK_ISECTTYPE)
+    {
+      ok = add_compatible_members(member, members, seen, allow_ephemeral, opt);
+    } else {
+      bool found = false;
+
+      for(ast_t* m = ast_child(members); ok && (m != NULL);
+        m = ast_sibling(m))
+      {
+        ok = is_compat_type(m, member, allow_ephemeral, opt);
+        found = found || type_same_tree(m, member);
+      }
+
+      if(ok && !found)
+        ast_append(members, member);
+    }
+
+    if(member != child)
+      ast_free_unattached(member);
+
+    if(!ok)
+      return false;
   }
 
   return true;
+}
+
+bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt)
+{
+  // With `type B is (A & A)`, `type C is (B & B)` and so on, each level doubles
+  // the number of members, so expand each alias to an intersection only once.
+  ast_t* members = ast_from(isect, TK_ISECTTYPE);
+  alias_memo_t* seen = alias_memo_create();
+  bool ok = add_compatible_members(isect, members, seen, allow_ephemeral, opt);
+  alias_memo_free(seen);
+  ast_free_unattached(members);
+  return ok;
 }
 
 ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt)

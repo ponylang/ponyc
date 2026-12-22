@@ -28,9 +28,11 @@ ast_t* apply_modifier(ast_t* type, token_id eph, pass_opt_t* opt);
 
 /**
  * Returns true if every pair of members in `isect` has compatible capabilities
- * (including members of any nested type-aliased intersection). When
- * `allow_ephemeral` is false, ephemeral capabilities (`iso^`, `trn^`, `#send^`,
- * `#any^`) are incompatible with every capability, including `tag`.
+ * (including members of any nested type-aliased intersection). If the same
+ * alias to an intersection is in `isect` more than once, only the first one
+ * counts. When `allow_ephemeral` is false, ephemeral capabilities (`iso^`,
+ * `trn^`, `#send^`, `#any^`) are incompatible with every capability, including
+ * `tag`.
  */
 bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt);
 

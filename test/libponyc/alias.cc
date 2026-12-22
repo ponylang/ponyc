@@ -2241,3 +2241,192 @@ TEST_F(AliasTest, UnionAliasReportsErrorOnceInMemberThatFoldKeeps)
 
   TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
+
+
+// Aliases where each one refers to both aliases of the level below, with
+// `bottom_a` as the body of A0 and `bottom_b` as the body of B0: 2^depth paths
+// from A<depth> to them.
+static std::string isect_fan_out(int depth, const char* bottom_a,
+  const char* bottom_b, const char* use)
+{
+  std::string src = std::string("trait T1\ntrait T2\ntrait T3\n") +
+    "type A0 is " + bottom_a + "\ntype B0 is " + bottom_b + "\n";
+
+  for(int i = 1; i <= depth; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    src += "type A" + n + " is (A" + p + " & B" + p + ")\n";
+    src += "type B" + n + " is (B" + p + " & A" + p + ")\n";
+  }
+
+  return src + use;
+}
+
+
+TEST_F(AliasTest, IsectCompatibleOnRepeatedAliasesInBoundedTime)
+{
+  std::string src = isect_fan_out(40, "(T1 val & T2 val)", "(T2 val & T3 val)",
+    "interface Test\n"
+    "  fun z(fan_out: A40)");
+
+  DO(test_compile(src.c_str(), "flatten"));
+  ast_t* type = type_of("fan_out");
+  ASSERT_ID(TK_TYPEALIASREF, type);
+
+  ast_t* isect = typealias_unfold(type);
+  ASSERT_ID(TK_ISECTTYPE, isect);
+  ASSERT_TRUE(is_isect_compatible(isect, false, &opt));
+  ast_free_unattached(isect);
+}
+
+
+TEST_F(AliasTest, IsectCompatibleOnExpandedRepeats)
+{
+  // consume_type leaves no alias in the type, so it has 2^16 members, and only
+  // two of them are different.
+  std::string src = isect_fan_out(15, "(T1 val & T2 val)", "(T2 val & T1 val)",
+    "interface Test\n"
+    "  fun z(fan_out: A15)");
+
+  DO(test_compile(src.c_str(), "flatten"));
+  ast_t* expanded = consume_type(type_of("fan_out"), TK_NONE, true, NULL, &opt);
+  ASSERT_ID(TK_ISECTTYPE, expanded);
+  ASSERT_TRUE(is_isect_compatible(expanded, true, &opt));
+  ast_free_unattached(expanded);
+}
+
+
+TEST_F(AliasTest, IsectIncompatibleMemberUnderRepeatedAliases)
+{
+  // Only T1 val and T3 ref aren't compatible, and no bottom alias has both.
+  std::string src = isect_fan_out(40, "(T1 val & T2 box)", "(T2 box & T3 ref)",
+    "interface Test\n"
+    "  fun z(fan_out: A40)");
+
+  DO(test_compile(src.c_str(), "flatten"));
+  ast_t* isect = typealias_unfold(type_of("fan_out"));
+  ASSERT_ID(TK_ISECTTYPE, isect);
+  ASSERT_FALSE(is_isect_compatible(isect, true, &opt));
+  ast_free_unattached(isect);
+}
+
+
+TEST_F(AliasTest, IsectIncompatibleMembersInsideOneAlias)
+{
+  // T3 box is compatible with both members of the alias, which aren't
+  // compatible with each other.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "type A is (T1 val & T2 ref)\n"
+    "interface Test\n"
+    "  fun z(alias_first: (A & T3 box), alias_last: (T3 box & A))";
+
+  DO(test_compile(src, "flatten"));
+  ASSERT_FALSE(is_isect_compatible(type_of("alias_first"), true, &opt));
+  ASSERT_FALSE(is_isect_compatible(type_of("alias_last"), true, &opt));
+}
+
+
+TEST_F(AliasTest, IsectEphemeralMembersCompatibleOnlyWhenAllowed)
+{
+  // A member that repeats counts as a pair, like two different members.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "type E is T1 iso^\n"
+    "interface Test\n"
+    "  fun z(two_members: (T1 iso^ & T2 iso^),\n"
+    "    one_repeated: (T1 iso^ & T1 iso^), alias_repeated: (E & E),\n"
+    "    no_ephemeral: (T1 iso & T1 iso))";
+
+  DO(test_compile(src, "flatten"));
+
+  for(const char* name : {"two_members", "one_repeated", "alias_repeated"})
+  {
+    ast_t* type = type_of(name);
+    ASSERT_ID(TK_ISECTTYPE, type);
+    ASSERT_TRUE(is_isect_compatible(type, true, &opt)) << name;
+    ASSERT_FALSE(is_isect_compatible(type, false, &opt)) << name;
+  }
+
+  ASSERT_TRUE(is_isect_compatible(type_of("no_ephemeral"), false, &opt));
+}
+
+
+TEST_F(AliasTest, IsectAliasWrittenDifferentlyIsNotRepeated)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "type Both is (T1 & T2)\n"
+    "type With[A] is (A & T2 box)\n"
+    "interface Test\n"
+    "  fun z(two_caps: (Both val & Both ref),\n"
+    "    two_args: (With[T1 val] & With[T1 ref]),\n"
+    "    two_ephs: (Both iso & Both iso^),\n"
+    "    same_cap: (Both val & Both val),\n"
+    "    same_arg: (With[T1 val] & With[T1 val]))";
+
+  DO(test_compile(src, "flatten"));
+  ASSERT_FALSE(is_isect_compatible(type_of("two_caps"), true, &opt));
+  ASSERT_FALSE(is_isect_compatible(type_of("two_args"), true, &opt));
+  ASSERT_FALSE(is_isect_compatible(type_of("two_ephs"), false, &opt));
+  ASSERT_TRUE(is_isect_compatible(type_of("two_ephs"), true, &opt));
+  ASSERT_TRUE(is_isect_compatible(type_of("same_cap"), true, &opt));
+  ASSERT_TRUE(is_isect_compatible(type_of("same_arg"), true, &opt));
+}
+
+
+TEST_F(AliasTest, IsectRepeatedAliasCountsOnce)
+{
+  // A union with an iso and a val member isn't compatible with itself, but a
+  // tag is compatible with both.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "type U is (T1 iso | T2 val)\n"
+    "type P is (U & T3 tag)\n"
+    "interface Test\n"
+    "  fun z(once: P, twice: (P & P), union_twice: (U & U))";
+
+  DO(test_compile(src, "flatten"));
+  ast_t* once = typealias_unfold(type_of("once"));
+  ASSERT_ID(TK_ISECTTYPE, once);
+  ASSERT_TRUE(is_isect_compatible(once, true, &opt));
+  ast_free_unattached(once);
+
+  ASSERT_TRUE(is_isect_compatible(type_of("twice"), true, &opt));
+  ASSERT_FALSE(is_isect_compatible(type_of("union_twice"), true, &opt));
+}
+
+
+TEST_F(AliasTest, RepeatedAliasesInParameterInBoundedTime)
+{
+  // The verify pass consumes the type of each parameter.
+  std::string src = isect_fan_out(16, "(T1 val & T2 val)", "(T2 val & T1 val)",
+    "class X\n"
+    "  fun f(x: A16) => None\n");
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+
+TEST_F(AliasTest, RepeatedAliasesInDestructiveRead)
+{
+  // Assigning to a field of an iso extracts the old value.
+  std::string src = isect_fan_out(12, "(T1 ref & T2 ref)", "(T2 ref & T1 ref)",
+    "class V is (T1 & T2)\n"
+    "class K\n"
+    "  var a: A12 = V\n"
+    "  new iso create() => None\n"
+    "class X\n"
+    "  fun f(k: K iso) =>\n"
+    "    let k' = consume k\n"
+    "    let old = k'.a = V\n");
+
+  DO(test_compile(src.c_str(), "verify"));
+}
