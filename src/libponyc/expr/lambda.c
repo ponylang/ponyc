@@ -792,6 +792,20 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
 }
 
 
+// Frees the list from find_possible_fun_defs and the methods that were made for
+// it. ast_free_unattached leaves a method that belongs to an interface alone.
+static void free_fun_defs(astlist_t* fun_defs)
+{
+  for(astlist_t* cursor = fun_defs; cursor != NULL;
+    cursor = astlist_next(cursor))
+  {
+    ast_free_unattached(astlist_data(cursor));
+  }
+
+  astlist_free(fun_defs);
+}
+
+
 bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 {
   pony_assert(astp != NULL);
@@ -863,6 +877,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       // Must have the same number of parameters.
       if(ast_childcount(params) != ast_childcount(def_params))
       {
+        ast_free_unattached(fun_def);
         ast_free_unattached(def_obj_cap);
         continue;
       }
@@ -873,6 +888,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
         ast_id(receiver_cap), TK_NONE)
         )
       {
+        ast_free_unattached(fun_def);
         ast_free_unattached(def_obj_cap);
         continue;
       }
@@ -881,6 +897,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       if((ast_id(obj_cap) != TK_NONE) &&
         !is_cap_sub_cap(ast_id(obj_cap), TK_NONE, ast_id(def_obj_cap), TK_NONE))
       {
+        ast_free_unattached(fun_def);
         ast_free_unattached(def_obj_cap);
         continue;
       }
@@ -939,8 +956,6 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
         def_param = ast_sibling(def_param);
       }
     }
-
-    ast_free_unattached(fun_def);
   }
 
   // Free the obj_cap nodes that ast_replace did not move into the tree.
@@ -963,7 +978,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     {
       if(antecedent_reported)
       {
-        astlist_free(possible_fun_defs);
+        free_fun_defs(possible_fun_defs);
         ast_free_unattached(annotation);
         return false;
       }
@@ -982,14 +997,14 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
         }
       }
 
-      astlist_free(possible_fun_defs);
+      free_fun_defs(possible_fun_defs);
       ast_free_unattached(annotation);
       return false;
     }
     param = ast_sibling(param);
   }
 
-  astlist_free(possible_fun_defs);
+  free_fun_defs(possible_fun_defs);
 
   bool bare = ast_id(ast) == TK_BARELAMBDA;
   ast_t* members = ast_from(ast, TK_MEMBERS);
