@@ -433,6 +433,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `iftype` method specializations in object literals ([PR #8247](https://github.com/ponylang/ponyc/pull/8247))
 - Fix ponyc crashing or hanging on some intersection and union types ([PR #8252](https://github.com/ponylang/ponyc/pull/8252))
 - Fix `\c_api\` functions that don't match the generated header ([PR #8256](https://github.com/ponylang/ponyc/pull/8256))
+- Fix `addressof` errors on methods whose signatures use type arguments ([PR #8254](https://github.com/ponylang/ponyc/pull/8254))
 
 ### Added
 
