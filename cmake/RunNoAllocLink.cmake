@@ -67,6 +67,7 @@ set(_methods_rejected
     "__escape_|a heap allocation"
     "__shared_|a heap allocation"
     "Holder_[a-z]+_create_|a heap allocation"
+    "__other_|a heap allocation"
     "__ffi_|an FFI call")
 set(_methods_rejected-runtime
     "_prim_make_|a heap allocation"
@@ -154,7 +155,7 @@ foreach(mode full thin debug)
         message(FATAL_ERROR "accepted (${mode}): exited ${run_rc}")
     endif()
     if(NOT stdout STREQUAL
-        "5\n8\nc\n7\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n")
+        "5\n8\nc\n7\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n")
         message(FATAL_ERROR "accepted (${mode}): unexpected output:\n${stdout}")
     endif()
 endforeach()

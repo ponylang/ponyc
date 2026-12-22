@@ -1,3 +1,4 @@
+use "other"
 use @getpid[I32]() if not windows
 use @_getpid[I32]() if windows
 
@@ -40,6 +41,7 @@ actor Main
     env.out.print(_shared(n.u64()).m.string())
     env.out.print(Holder(n).data.size().string())
     env.out.print(_ffi().string())
+    env.out.print(_other(n).size().string())
     env.out.print(_pure(n.u64()).string())
 
   fun \noalloc\ _make(n: USize): Array[U8] =>
@@ -53,6 +55,9 @@ actor Main
 
   fun \noalloc\ _shared(x: U64): Shared =>
     Shared(x)
+
+  fun \noalloc\ _other(n: USize): Array[U8] =>
+    Other(n)
 
   fun \noalloc\ _ffi(): I32 =>
     _pid()
