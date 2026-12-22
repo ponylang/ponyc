@@ -126,6 +126,63 @@ TEST_F(ProvidedMethodTest, ErrorInTraitLiteralReportedOnce)
   ASSERT_EQ("", notes[0]);
 }
 
+TEST_F(ProvidedMethodTest, ProviderErrorsPrintTheSameInImmediateMode)
+{
+  // One program for each check that depends on the type providing the method:
+  // the first has two errors in one method, the second an error with frames of
+  // its own, and the third an error that continues after the note.
+  const char* cases[][2] = {
+    {
+      "trait T\n"
+      "  fun ref _init() ? => error\n"
+
+      "primitive P is T\n",
+
+      "in method '_init' inherited by P from T"
+    },
+    {
+      "actor A\n"
+
+      "trait T\n"
+      "  fun _final() => A\n"
+
+      "class C is T\n",
+
+      "in method '_final' inherited by C from T"
+    },
+    {
+      "trait T\n"
+      "  fun f(): Any tag => this\n"
+
+      "struct S is T\n",
+
+      "in method 'f' inherited by S from T"
+    }
+  };
+
+  for(auto& test_case : cases)
+  {
+    SCOPED_TRACE(test_case[0]);
+    std::string printed[2];
+
+    for(int immediate = 0; immediate < 2; immediate++)
+    {
+      TearDown();
+      SetUp();
+      errors_set_immediate(opt.check.errors, immediate == 1);
+
+      testing::internal::CaptureStderr();
+      test_error(test_case[0], "final");
+      errors_print(opt.check.errors);
+      printed[immediate] = testing::internal::GetCapturedStderr();
+      ASSERT_FALSE(HasFatalFailure());
+    }
+
+    ASSERT_NE(std::string::npos, printed[0].find(test_case[1]));
+    ASSERT_EQ(printed[0], printed[1]);
+  }
+}
+
 TEST_F(ProvidedMethodTest, ProviderErrorHasNote)
 {
   // A ref _init is fine in T, but not in the primitive P that provides T.

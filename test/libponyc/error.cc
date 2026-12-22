@@ -10,8 +10,7 @@
 #include <string>
 
 // Immediate mode (`--immerr`) prints each error when the compiler reports it.
-// Buffered mode prints them all at the end. Both print the same text, except
-// the inherited-method note (ponylang/ponyc#7658).
+// Buffered mode prints them all at the end. Both print the same text.
 
 namespace
 {
@@ -321,30 +320,71 @@ TEST(ErrorTest, CaretAtPositionZeroIsInTheFirstColumn)
   ASSERT_NE(std::string::npos, text.find("let x = 1\n^\n"));
 }
 
-TEST(ErrorTest, ContinuationAfterAnInheritedMethodNoteHasItsInfoLine)
+TEST(ErrorTest, InheritedMethodNotePrintsTheSameInBothModes)
 {
-  // Immediate mode doesn't print the note, which is added to an error that is
-  // already printed (ponylang/ponyc#7658). The continuation after it still
-  // gets its "Info:" line.
+  // "first" is reported before the hold, so it gets no note. "third" has a
+  // frame before its note and one after it.
   report_t report = [](errors_t* errors)
   {
     errorf(errors, "a.pony", "first");
-    errors_add_provided_note(errors, 0, NULL, 0, 0, "%s", "the note");
-    errorf_continue(errors, "b.pony", "second");
+    errors_hold(errors);
+    errorf_continue(errors, "b.pony", "more on first");
+    errorf(errors, "c.pony", "second");
+    errorf(errors, "d.pony", "third");
+    errorf_continue(errors, "e.pony", "more on third");
+    errors_add_provided_note(errors, NULL, 0, 0, "%s", "the note");
+    errors_release(errors);
+    errorf_continue(errors, "f.pony", "still more on third");
+    errorf(errors, "g.pony", "fourth");
   };
 
-  ASSERT_EQ(
+  const char* expect =
     "Error:\n"
     "a.pony: first\n"
     "    Info:\n"
-    "    b.pony: second\n",
-    printed(true, report));
-
-  ASSERT_EQ(
+    "    b.pony: more on first\n"
     "Error:\n"
-    "a.pony: first\n"
+    "c.pony: second\n"
     "    Info:\n"
     "the note\n"
-    "    b.pony: second\n",
-    printed(false, report));
+    "Error:\n"
+    "d.pony: third\n"
+    "    Info:\n"
+    "    e.pony: more on third\n"
+    "the note\n"
+    "    f.pony: still more on third\n"
+    "Error:\n"
+    "g.pony: fourth\n";
+
+  ASSERT_EQ(expect, printed(false, report));
+  ASSERT_EQ(expect, printed(true, report));
+}
+
+TEST(ErrorTest, HoldBeforeTheFirstErrorPrintsTheSameInBothModes)
+{
+  report_t report = [](errors_t* errors)
+  {
+    errors_hold(errors);
+    ASSERT_FALSE(errors_any_held(errors));
+    errors_release(errors);
+
+    errors_hold(errors);
+    errorf(errors, "a.pony", "first");
+    ASSERT_TRUE(errors_any_held(errors));
+    errors_add_provided_note(errors, NULL, 0, 0, "%s", "the note");
+    errors_release(errors);
+
+    errors_hold(errors);
+    ASSERT_FALSE(errors_any_held(errors));
+    errors_release(errors);
+  };
+
+  const char* expect =
+    "Error:\n"
+    "a.pony: first\n"
+    "    Info:\n"
+    "the note\n";
+
+  ASSERT_EQ(expect, printed(false, report));
+  ASSERT_EQ(expect, printed(true, report));
 }

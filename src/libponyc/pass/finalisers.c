@@ -273,11 +273,11 @@ static bool entity_finaliser(pass_opt_t* opt, ast_t* entity, const char* final)
 
         if((r & FINAL_CAN_SEND) != 0 || (r & FINAL_MAY_SEND) != 0)
         {
-          size_t before = errors_get_count(opt->check.errors);
+          hold_provided_errors(opt);
           ast_error(opt->check.errors, child,
             "_final cannot create actors or send messages");
           show_send(opt, c_body);
-          note_provided_errors(entity, child, before, opt);
+          release_provided_errors(entity, child, opt);
           ok = false;
         }
       }
@@ -295,11 +295,11 @@ static bool entity_finaliser(pass_opt_t* opt, ast_t* entity, const char* final)
 
   if((r & FINAL_CAN_SEND) != 0 || (r & FINAL_MAY_SEND) != 0)
   {
-    size_t before = errors_get_count(opt->check.errors);
+    hold_provided_errors(opt);
     ast_error(opt->check.errors, ast,
       "_final cannot create actors or send messages");
     show_send(opt, body);
-    note_provided_errors(entity, ast, before, opt);
+    release_provided_errors(entity, ast, opt);
     return false;
   }
 
