@@ -488,6 +488,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix slow compilation of nested type aliases that repeat an alias in an intersection ([PR #8356](https://github.com/ponylang/ponyc/pull/8356))
 - Fix field initialisers using the type parameters of constructors ([PR #8357](https://github.com/ponylang/ponyc/pull/8357))
 - Fix partial applications clashing with the names in a file ([PR #8358](https://github.com/ponylang/ponyc/pull/8358))
+- Fix FFI calls in object literals and lambdas ignoring the `ifdef` around them ([PR #8363](https://github.com/ponylang/ponyc/pull/8363))
 
 ### Added
 
