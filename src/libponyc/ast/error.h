@@ -47,6 +47,7 @@ typedef struct errormsg_t
   const char* source;
   struct errormsg_t* frame;
   struct errormsg_t* next;
+  bool in_copy; // From code that the compiler copied. See errorv_in_copy.
 } errormsg_t;
 
 typedef errormsg_t* errorframe_t;
@@ -62,7 +63,8 @@ void errors_free(errors_t* errors);
 /// Return the first of the stored errors.
 errormsg_t* errors_get_first(errors_t* errors);
 
-/// Get the current number of stored errors.
+/// Get the number of errors reported so far. This includes errors that weren't
+/// stored because another copy of the same code had them (errorv_in_copy).
 size_t errors_get_count(errors_t* errors);
 
 /// Configure whether errors are printed when they are reported, instead of by
@@ -73,7 +75,8 @@ void errors_set_immediate(errors_t* errors, bool immediate);
 /// caller can add to them. Holds don't nest.
 void errors_hold(errors_t* errors);
 
-/// Whether an error has been reported since errors_hold.
+/// Whether an error has been stored since errors_hold. One that repeats an
+/// error in another copy of the same code isn't. See errorv_in_copy.
 bool errors_any_held(errors_t* errors);
 
 /// End the hold that errors_hold started. In immediate mode, print the errors
@@ -90,6 +93,13 @@ void errors_print(errors_t* errors);
 void errorv(errors_t* errors, source_t* source, size_t line, size_t pos,
   const char* fmt, va_list ap);
 
+/// As errorv, for an error in code that the compiler copied to several places,
+/// such as a field initialiser. If such code already had the same error, at the
+/// same position and with the same text, it isn't stored or printed again, and
+/// neither are the lines that continue it.
+void errorv_in_copy(errors_t* errors, source_t* source, size_t line,
+  size_t pos, const char* fmt, va_list ap);
+
 /// Emit a new error with a location and printf-style var args.
 void error(errors_t* errors, source_t* source, size_t line, size_t pos,
   const char* fmt, ...) __attribute__((format(printf, 5, 6)));
@@ -104,6 +114,11 @@ void error_continue(errors_t* errors, source_t* source, size_t line, size_t pos,
 
 /// Create or add to the given frame a new location and printf-style va_list.
 void errorframev(errorframe_t* frame, source_t* source, size_t line,
+  size_t pos, const char* fmt, va_list ap);
+
+/// As errorframev, for a location in code that the compiler copied to several
+/// places. See errorv_in_copy.
+void errorframev_in_copy(errorframe_t* frame, source_t* source, size_t line,
   size_t pos, const char* fmt, va_list ap);
 
 /// Create or add to the given frame a new location and printf-style va_list.

@@ -186,6 +186,10 @@ void collect_type_params(ast_t* ast, ast_t** out_params, ast_t** out_args, pass_
     method = ast_parent(method);
   }
 
+  // A field initialiser isn't nested in the constructor it was copied into.
+  if(ast_in_type_field_init(ast))
+    method = NULL;
+
   // Collect type parameters defined on the entity (if within an entity)
   if(entity != NULL)
   {

@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <ast/ast.h>
 #include <ast/error.h>
 #include <ast/source.h>
+#include <ast/token.h>
 
 #include "util.h"
 
@@ -118,6 +120,70 @@ TEST(ErrorTest, ContinuationWithASourcePrintsTheSameInBothModes)
 
   ASSERT_EQ(expect, buffered);
   ASSERT_EQ(expect, immediate);
+}
+
+TEST(ErrorTest, AnErrorInCopiedCodeIsReportedOnceInBothModes)
+{
+  source_t* source = source_open_string("let x = 1\n");
+  source->file = "a.pony";
+  source_t* other_source = source_open_string("let x = 1\n");
+  other_source->file = "b.pony";
+  token_t* token = token_new(TK_ID);
+  token_set_pos(token, source, 1, 5);
+  ast_t* written = ast_token(token);
+  token_t* other_token = token_new(TK_ID);
+  token_set_pos(other_token, other_source, 1, 5);
+  ast_t* other_file = ast_token(other_token);
+  ast_set_in_copy(other_file);
+  ast_t* copied = ast_dup(written);
+  ast_set_in_copy(copied);
+  size_t count = 0;
+
+  report_t report = [&](errors_t* errors)
+  {
+    // An error on `written` is in code that isn't copied. The second
+    // "one" of `copied` is in another copy. "two" is at the same place, and
+    // `other_file` has the same position in another file.
+    ast_error(errors, written, "one");
+    ast_error(errors, copied, "one");
+    ast_error_continue(errors, copied, "first");
+    ast_error(errors, copied, "two");
+    ast_error_continue(errors, copied, "second");
+    ast_error(errors, copied, "one");
+    ast_error_continue(errors, copied, "dropped");
+    ast_error(errors, written, "one");
+    ast_error_continue(errors, written, "third");
+    ast_error(errors, other_file, "one");
+    count = errors_get_count(errors);
+  };
+
+  std::string buffered = printed(false, report);
+
+  // The count includes the error that isn't reported again, so that a caller
+  // can see that something went wrong.
+  EXPECT_EQ(6U, count);
+
+  std::string immediate = printed(true, report);
+  source->file = NULL;
+  other_source->file = NULL;
+  ast_free(written);
+  ast_free(copied);
+  ast_free(other_file);
+  source_close(source);
+  source_close(other_source);
+
+  std::string code = "let x = 1\n    ^\n";
+  std::string info_code = "    let x = 1\n        ^\n";
+  std::string one = "Error:\na.pony:1:5: one\n" + code;
+  std::string expect =
+    one + one + "    Info:\n    a.pony:1:5: first\n" + info_code +
+    "Error:\na.pony:1:5: two\n" + code +
+    "    Info:\n    a.pony:1:5: second\n" + info_code +
+    one + "    Info:\n    a.pony:1:5: third\n" + info_code +
+    "Error:\nb.pony:1:5: one\n" + code;
+
+  EXPECT_EQ(expect, buffered);
+  EXPECT_EQ(expect, immediate);
 }
 
 TEST(ErrorTest, ContinuationWithNoErrorIsAnErrorInBothModes)

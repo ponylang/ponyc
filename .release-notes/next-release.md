@@ -9595,7 +9595,7 @@ actor Main
     if t._1 is t._2 then @pony_exitcode(42) end
 ```
 
-Now the compiler rejects the program with `Invalid type for field of assignment`, as it already rejected `let y: Inner iso^`. A note says that the type, or an element of it, is `iso^` or `trn^` for some type arguments or receiver. The compiler reports the error at each assignment to the local or field. A field initialiser counts as an assignment in each constructor, so the compiler reports it once for each constructor, at the field. The same rule covers:
+Now the compiler rejects the program with `Invalid type for field of assignment`, as it already rejected `let y: Inner iso^`. A note says that the type, or an element of it, is `iso^` or `trn^` for some type arguments or receiver. The compiler reports the error at each assignment to the local or field. For a field initialiser, it reports the error once, at the field. The same rule covers:
 
 - tuple and union types that contain such a type, such as `(T^, U8)` or `(T^ | None)`
 - a viewpoint type whose left side can be `ref`, `trn` or `iso`, such as `ref->T^`, `R->T^` for a type parameter `R: Any #read`, or `this->T^` in a `fun box` of a class or actor

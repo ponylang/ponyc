@@ -2209,12 +2209,10 @@ TEST_F(StableTypeTest, GenericEphemeralFieldInitialiserRejected)
     "  new create() => None\n"
     "  new other() => None\n";
 
-  const char* errs[] = {
-    "Invalid type for field of assignment",
-    "Invalid type for field of assignment",
-    NULL};
+  // Once, not once for each constructor.
+  const char* errs[] = {"Invalid type for field of assignment", NULL};
   const char* frame[] = {GENERIC_EPH_NOTE, NULL};
-  const char** frames[] = {frame, frame, NULL};
+  const char** frames[] = {frame, NULL};
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 

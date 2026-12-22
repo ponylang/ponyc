@@ -1118,15 +1118,15 @@ FIELD_INIT_CLASH_TEST(TheNameOfAnInheritedMethod, "inherited",
 
 TEST_F(SubExprScopeTest, FieldInitialiserLocalCantReuseTheNameOfAConstructor)
 {
-  // Each constructor gets a copy of the initialiser, and each copy is an
-  // error.
+  // Each constructor gets a copy of the initialiser, but the error is reported
+  // once.
   const char* src =
     "class T\n"
     "  let y: U64 = (let other: U64 = 1; other)\n"
     "  new create() => None\n"
     "  new other() => None";
 
-  TEST_ERRORS_2(src, "can't reuse name 'other'", "can't reuse name 'other'");
+  TEST_ERRORS_1(src, "can't reuse name 'other'");
 }
 
 TEST_F(SubExprScopeTest, FieldInitialiserLocalAndParameterDifferOnlyByCase)

@@ -29,15 +29,6 @@ PONY_EXTERN_C_BEGIN
 #define SUBEXPR_SCOPE_ANNOTATION "ponyint_subexpr_scope"
 
 /**
- * Marks the seq that the sugar pass wraps around a field initialiser of a
- * class, actor or struct when it moves the initialiser into each constructor.
- * The initialiser is not nested in the constructor: its locals are checked
- * against the type's names, not the constructor's. The scope pass makes the
- * seq a scope when the initialiser declares a local outside any nested scope.
- */
-#define TYPE_FIELD_INIT_ANNOTATION "ponyint_type_field_init"
-
-/**
  * Marks the FIELD_INIT_ANNOTATION seq when that seq is around a lambda's
  * capture value.
  */

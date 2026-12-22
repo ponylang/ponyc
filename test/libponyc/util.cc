@@ -18,6 +18,19 @@
 #include <string.h>
 #include <string>
 
+// The number of errors in the list. errors_get_count also counts those that
+// repeat an error in another copy of the same code.
+static size_t stored_errors(errors_t* errors)
+{
+  size_t count = 0;
+
+  for(errormsg_t* e = errors_get_first(errors); e != NULL; e = e->next)
+    count++;
+
+  return count;
+}
+
+
 using std::string;
 
 
@@ -482,7 +495,7 @@ void PassTest::test_expected_error_frames(const char* src, const char* pass,
     expected_count++;
   }
 
-  ASSERT_EQ(expected_count, errors_get_count(opt.check.errors));
+  ASSERT_EQ(expected_count, stored_errors(opt.check.errors));
 
   size_t frame = 0;
   errormsg_t* e = errors_get_first(opt.check.errors);
@@ -632,7 +645,7 @@ void PassTest::check_info_count(size_t index, size_t count)
 void PassTest::check_unassigned_order(const char* names, size_t line)
 {
   size_t count = strlen(names);
-  ASSERT_EQ(count, errors_get_count(opt.check.errors));
+  ASSERT_EQ(count, stored_errors(opt.check.errors));
   errormsg_t* e = errors_get_first(opt.check.errors);
 
   for(size_t i = 0; i < count; i++, e = e->next)
@@ -852,7 +865,7 @@ void PassTest::build_module(const char* pass, const char* src,
       expected_error = expected_errors[expected_count];
     }
 
-    ASSERT_EQ(expected_count, errors_get_count(opt.check.errors));
+    ASSERT_EQ(expected_count, stored_errors(opt.check.errors));
 
     errormsg_t* e = errors_get_first(opt.check.errors);
     for(size_t i = 0; i < expected_count; i++)

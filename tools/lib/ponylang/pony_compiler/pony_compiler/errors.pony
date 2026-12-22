@@ -91,6 +91,7 @@ struct val _ErrorMsg
     recover val source.create() end
   var frame: NullablePointer[_ErrorMsg] val = frame.none()
   var next: NullablePointer[_ErrorMsg] val = next.none()
+  var in_copy: Bool = false
 
 primitive _Errors
   """
