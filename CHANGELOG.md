@@ -542,6 +542,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Create new files with mode 0666 before the umask on every platform ([PR #8189](https://github.com/ponylang/ponyc/pull/8189))
 - Require a constructor when a program uses a type as a value ([PR #8224](https://github.com/ponylang/ponyc/pull/8224))
 - Require inherited method annotations to agree ([PR #8241](https://github.com/ponylang/ponyc/pull/8241))
+- Require the same signature when a bare lambda is used as a bare lambda type ([PR #8262](https://github.com/ponylang/ponyc/pull/8262))
 
 ## [0.78.2] - 2026-11-12
 
