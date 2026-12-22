@@ -1,6 +1,7 @@
 #include "isect.h"
 #include "cap.h"
 #include "reify.h"
+#include "subtype.h"
 #include "typealias.h"
 #include "typeparam.h"
 #include "viewpoint.h"
@@ -377,6 +378,9 @@ bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* ref)
 
 bool check_isect_types(pass_opt_t* opt, ast_t* ast)
 {
+  if(is_addressof_type(opt->check.frame->type, opt))
+    return true;
+
   pony_assert((ast_id(ast) == TK_ISECTTYPE) ||
     (ast_id(ast) == TK_TYPEALIASREF));
   amp_t amp;

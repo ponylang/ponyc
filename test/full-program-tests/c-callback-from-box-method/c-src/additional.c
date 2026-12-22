@@ -11,3 +11,9 @@ EXPORT_SYMBOL int codegentest_ccallback(void* self, codegentest_ccallback_fn cb,
 {
   return cb(self, value);
 }
+
+EXPORT_SYMBOL int codegentest_ccallback_fixed(void* self,
+  codegentest_ccallback_fn cb, int value)
+{
+  return cb(self, value);
+}

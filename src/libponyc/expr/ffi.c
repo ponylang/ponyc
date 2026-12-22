@@ -5,6 +5,9 @@
 #include "../pkg/ifdef.h"
 #include "../pass/expr.h"
 #include "../type/alias.h"
+#include "../type/lookup.h"
+#include "../type/viewpoint.h"
+#include "call.h"
 #include "ponyassert.h"
 #include <string.h>
 
@@ -34,6 +37,74 @@ static bool void_star_param(ast_t* param_type, ast_t* arg_type)
     return true;
 
   return false;
+}
+
+// Whether `type` names a private type of another package, which a program can't
+// write here.
+static bool names_private_type(pass_opt_t* opt, ast_t* type)
+{
+  if((ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEALIASREF))
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if(!lookup_check_private_type(opt, NULL, def, ast_name(ast_child(def)),
+      false))
+      return true;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(names_private_type(opt, child))
+      return true;
+  }
+
+  return false;
+}
+
+// Adds a note if `addressof r.m` doesn't fit `p_type` only because the type of
+// r views through `this`, and r can be assigned to a local that has the type
+// the method sees.
+static void addressof_this_note(pass_opt_t* opt, errorframe_t* frame,
+  ast_t* arg, ast_t* a_type, ast_t* p_type)
+{
+  ast_t* expr = unwrap_single_seq_expr(arg);
+
+  if(ast_id(expr) != TK_ADDRESS)
+    return;
+
+  ast_t* ref = ast_child(expr);
+
+  if((ast_id(ref) != TK_FUNREF) && (ast_id(ref) != TK_BEREF))
+    return;
+
+  ast_t* unqualified = method_ref_unqualified(ref);
+  ast_t* receiver_type = ast_type(ast_child(unqualified));
+
+  // A local can't change a `this->` in the method's type arguments.
+  if(!type_contains_thistype(receiver_type) || ((unqualified != ref) &&
+    type_contains_thistype(ast_childidx(ref, 1))))
+    return;
+
+  ast_t* a_seen = viewpoint_this_as_receiver(a_type, opt);
+  ast_t* r_seen = viewpoint_this_as_receiver(receiver_type, opt);
+  ast_t* r_alias = alias(receiver_type, opt);
+
+  if(is_subtype(a_seen, p_type, NULL, opt) &&
+    is_subtype(r_alias, r_seen, NULL, opt))
+  {
+    const char* name = ast_print_type(r_seen, opt->strtab);
+
+    // The name of a lambda type shows the type parameter that stands for its
+    // `this`, which a program can't write.
+    if((strstr(name, "$This") == NULL) && !names_private_type(opt, r_seen))
+      ast_error_frame(frame, arg, "the receiver is viewed through 'this': "
+        "assign it to a local of type %s and take the address through the "
+        "local", name);
+  }
+
+  ast_free_unattached(r_alias);
+  ast_free_unattached(r_seen);
+  ast_free_unattached(a_seen);
 }
 
 static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
@@ -84,6 +155,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
       ast_error_frame(&frame, param, "parameter type requires %s",
                       ast_print_type(p_type, opt->strtab));
       final_tag_note(opt, &frame, arg);
+      addressof_this_note(opt, &frame, arg, a_type, p_type);
       add_maybe_consumed_notes(&frame, &info, arg);
       errorframe_append(&frame, &info);
       errorframe_report(&frame, opt->check.errors);

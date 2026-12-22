@@ -1290,6 +1290,10 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     ast_setid(interface_cap, TK_VAL);
   }
 
+  // expr_addressof attaches the type before it runs this pass.
+  bool is_addressof = (ast_parent(ast) != NULL) &&
+    (ast_id(ast_parent(ast)) == TK_ADDRESS);
+
   // Walk enclosing entity and method in collect_type_params order.
   ast_t* entity = ast;
 
@@ -1643,10 +1647,13 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     ast_setannotation(def, bare_annotation);
   }
 
+  if(is_addressof)
+    ast_add_internal_annotation(def, ADDRESSOF_TYPE_ANNOTATION, opt->strtab);
+
   // Add new type to current file and bring it up to date with passes.
   ast_t* file = ast_nearest(ast, TK_FILE);
   ast_append(file, def);
-  program_record_anon(def, ast, opt);
+  program_record_anon(def, ast);
 
   if(!ast_passes_type(&def, opt, opt->program_pass))
     return AST_FATAL;

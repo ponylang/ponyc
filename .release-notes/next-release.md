@@ -5245,7 +5245,20 @@ class C
     @register(this, addressof this.apply)
 ```
 
-This now compiles. The function pointer takes the receiver as the method sees it, here a `C box`.
+This now compiles.
+
+An FFI parameter can also name the receiver's type, as in `@{(C box, I32): I32}`. In a `box` method of a class, actor, struct or trait, `this` and a `ref` field that you read from it can be `ref`, `val` or `box`, depending on the object, so they don't fit a parameter that names a `box` receiver. Assign the receiver to a local of the type that the error message gives, here `C box`, and take the address through the local:
+
+```pony
+use @register_fixed[None](self: C box, cb: @{(C box, I32): I32})
+
+class C
+  fun apply(value: I32): I32 => value * 2
+
+  fun setup() =>
+    let self: C box = this
+    @register_fixed(self, addressof self.apply)
+```
 
 ## Reject type parameters that shadow visible types by case or when unused
 

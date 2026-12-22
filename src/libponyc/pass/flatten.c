@@ -898,6 +898,14 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
       break;
     }
 
+    case TK_NOMINAL:
+      // The compiler can view a type parameter through a class, but a program
+      // can't write that.
+      if(is_addressof_type(opt->check.frame->type, opt))
+        return AST_OK;
+
+      break;
+
     default: {}
   }
 
@@ -1038,6 +1046,9 @@ ast_result_t pass_flatten(ast_t** astp, pass_opt_t* options)
 
     case TK_TYPEALIASREF:
     {
+      if(is_addressof_type(options->check.frame->type, options))
+        break;
+
       AST_GET_CHILDREN(ast, id, typeargs, cap, eph);
       bool in_constraint = (options->check.frame->constraint != NULL) ||
         (options->check.frame->iftype_constraint != NULL);

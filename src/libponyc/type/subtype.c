@@ -6387,6 +6387,12 @@ ast_t* concrete_type(ast_t* type)
   }
 }
 
+bool is_addressof_type(ast_t* def, pass_opt_t* opt)
+{
+  return (def != NULL) &&
+    ast_has_annotation(def, ADDRESSOF_TYPE_ANNOTATION, opt->strtab);
+}
+
 bool is_bare(ast_t* type, pass_opt_t* opt)
 {
   // opt must be non-NULL: the TK_NOMINAL case interns "ponyint_bare" into

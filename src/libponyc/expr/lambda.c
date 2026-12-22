@@ -3246,7 +3246,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   // Add new type to the written file and bring it up to date with passes.
   ast_append(written_file, def);
-  program_record_anon(def, ast, opt);
+  program_record_anon(def, ast);
 
   // Turn any free variables into fields.
   ast_t* captures = ast_from(ast, TK_MEMBERS);
