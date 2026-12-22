@@ -1071,8 +1071,7 @@ bool infix_receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver,
 // `unaliased_r_type` is non-NULL, `r_type` is the aliased receiver type of an
 // infix binary operator.
 static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
-  ast_t* r_type, ast_t* cap, bool can_recover, bool* recovered,
-  ast_t* unaliased_r_type)
+  ast_t* r_type, ast_t* cap, bool can_recover, ast_t* unaliased_r_type)
 {
   if(is_typecheck_error(r_type))
     return false;
@@ -1100,17 +1099,9 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   }
 
   if(can_recover && cap_recover)
-  {
     a_type = unisolated(r_type, ast, opt);
-    if(recovered != NULL)
-      *recovered = true;
-  }
   else
-  {
     a_type = r_type;
-    if(recovered != NULL)
-      *recovered = false;
-  }
 
   errorframe_t info = NULL;
   bool ok = is_subtype(a_type, t_type, &info, opt);
@@ -1219,7 +1210,7 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
   return ok;
 }
 
-static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast, bool* recovered)
+static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast)
 {
   AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
 
@@ -1244,7 +1235,7 @@ static bool check_receiver_cap(pass_opt_t* opt, ast_t* ast, bool* recovered)
   bool can_recover = auto_recover_call(lhs, effective_r, opt, positional,
     result);
   bool ok = check_receiver_subtype(opt, ast, lhs, effective_r, cap,
-    can_recover, recovered, unaliased_r);
+    can_recover, unaliased_r);
 
   if(effective_r != r_type)
     ast_free_unattached(effective_r);
@@ -1279,8 +1270,7 @@ bool check_method_ref_receiver(pass_opt_t* opt, ast_t* ast, ast_t* ref)
       false, opt);
   }
 
-  return check_receiver_subtype(opt, ast, ref, r_type, cap, can_recover, NULL,
-    NULL);
+  return check_receiver_subtype(opt, ast, ref, r_type, cap, can_recover, NULL);
 }
 
 static bool is_receiver_safe(typecheck_t* t, ast_t* ast, pass_opt_t* opt)
@@ -1450,7 +1440,7 @@ static bool method_application(pass_opt_t* opt, ast_t* ast, bool partial)
     case TK_FUNAPP:
       if(!bare)
       {
-        if(!check_receiver_cap(opt, ast, NULL))
+        if(!check_receiver_cap(opt, ast))
           return false;
 
         if(!check_nonsendable_recover(opt, ast))
@@ -2468,6 +2458,70 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
   return ast_passes_subtree(astp, opt, PASS_EXPR);
 }
 
+// The type that a receiver of type `type` has after the `.>` call `ast`. Each
+// member of a union chains by its own methods, unless the union is nested in an
+// intersection, which chains as a whole. Returns NULL after reporting an error
+// when a method is bare. Also returns NULL when an alias can't be unfolded.
+static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type)
+{
+  AST_GET_CHILDREN(ast, lhs, positional);
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded == NULL)
+      return NULL;
+
+    ast_t* c_type = chain_receiver_type(opt, ast, unfolded);
+    ast_free_unattached(unfolded);
+    return c_type;
+  }
+
+  if(ast_id(type) == TK_UNIONTYPE)
+  {
+    ast_t* c_type = ast_from(type, TK_UNIONTYPE);
+
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+    {
+      ast_t* c_child = chain_receiver_type(opt, ast, child);
+
+      if(c_child == NULL)
+      {
+        ast_free_unattached(c_type);
+        return NULL;
+      }
+
+      ast_append(c_type, c_child);
+    }
+
+    return c_type;
+  }
+
+  ast_t* method = method_ref_unqualified(lhs);
+  ast_t* typeargs = (method != lhs) ? ast_childidx(lhs, 1) : NULL;
+  token_id caps[FUN_CAP_MAX];
+  int count = lookup_method_caps(opt, method, type,
+    ast_name(ast_childidx(method, 1)), typeargs, caps);
+
+  // The call's own lookup found a method. Without its capability, chain_type
+  // would keep a type that the call can weaken.
+  pony_assert(count > 0);
+
+  for(int i = 0; i < count; i++)
+  {
+    if(caps[i] == TK_AT)
+    {
+      ast_error(opt->check.errors, ast, "a bare method cannot be chained");
+      return NULL;
+    }
+  }
+
+  return chain_type(type, caps, count,
+    chain_keeps_unique(type, positional, opt), ast, opt);
+}
+
 static bool method_chain(pass_opt_t* opt, ast_t* ast)
 {
   if(!method_application(opt, ast, false))
@@ -2482,8 +2536,6 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  // We check the receiver cap now instead of in method_application because
-  // we need to know whether the receiver was recovered.
   ast_t* r_type = method_receiver_type(lhs);
 
   ast_t* noalloc_r_type = NULL;
@@ -2496,24 +2548,16 @@ static bool method_chain(pass_opt_t* opt, ast_t* ast)
   if(!check_noalloc_virtual_call(opt, ast, lhs, noalloc_r_type))
     return false;
 
-  if(ast_id(lhs) == TK_FUNCHAIN)
-  {
-    bool recovered;
-    if(!check_receiver_cap(opt, ast, &recovered))
-      return false;
+  if((ast_id(lhs) == TK_FUNCHAIN) &&
+    (!check_receiver_cap(opt, ast) || !check_nonsendable_recover(opt, ast)))
+    return false;
 
-    if(!check_nonsendable_recover(opt, ast))
-      return false;
+  ast_t* c_type = chain_receiver_type(opt, ast, r_type);
 
-    ast_t* f_type = ast_type(lhs);
-    token_id f_cap = ast_id(ast_child(f_type));
+  if(c_type == NULL)
+    return false;
 
-    bool keep_unique = recovered && chain_keeps_unique(r_type, positional, opt);
-    ast_t* c_type = chain_type(r_type, f_cap, keep_unique, ast, opt);
-    ast_settype(ast, recover_outer_value(opt, ast, c_type));
-  } else {
-    ast_settype(ast, recover_outer_value(opt, ast, r_type));
-  }
+  ast_settype(ast, recover_outer_value(opt, ast, c_type));
 
   AST_GET_CHILDREN(type, cap, typeparams, params, result);
   coerce_tuple_args(opt, params, positional, false);

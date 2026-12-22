@@ -18,8 +18,77 @@
     DO(test_expected_errors(src, "ir", errs)); }
 
 
+enum { ISO, TRN, REF, BOX, VAL, TAG, ISO_EPH, TRN_EPH, NOT_CALLABLE };
+static const char* const caps[] = {"iso", "trn", "ref", "box", "val", "tag"};
+
+// The rules for one method in design/PONY_LANGUAGE_DESIGN.md, "Chaining
+// receivers (`.>`)": chained[no argument][trn^ receiver][method]. The first
+// half is for an argument that isn't safe to write into the receiver.
+static const int chained[2][2][6] =
+{
+  {
+    {TAG, BOX, REF, BOX, VAL, ISO_EPH},
+    {NOT_CALLABLE, BOX, REF, TRN_EPH, VAL, TRN_EPH}
+  },
+  {
+    {TAG, BOX, ISO_EPH, ISO_EPH, VAL, ISO_EPH},
+    {NOT_CALLABLE, BOX, TRN_EPH, TRN_EPH, VAL, TRN_EPH}
+  }
+};
+
+static bool is_unique(int cap)
+{
+  return (cap == ISO_EPH) || (cap == TRN_EPH);
+}
+
+// Whether a value with capability `cap` can be used as a `to`.
+static bool converts(int cap, int to)
+{
+  if(is_unique(cap))
+    return (cap == ISO_EPH) || (to != ISO);
+
+  return (to == TAG) || (to == cap) || ((to == BOX) && (cap != TAG));
+}
+
+static const char* const wrong_result = "function body isn't the result type";
+static const char* const wrong_let =
+  "right side must be a subtype of left side";
+static const char* const wrong_receiver =
+  "receiver type is not a subtype of target type";
+
+struct rejected_t
+{
+  std::string name;
+  const char* message;
+};
+
 class ChainTest : public PassTest
-{};
+{
+protected:
+  // `src` is `prelude` and then one case on each line. `cases` holds the cases,
+  // in order. Each case has exactly one error.
+  void every_case_is_an_error(const std::string& prelude,
+    const std::string& src, const std::vector<rejected_t>& cases)
+  {
+    DO(test_error(src.c_str(), "expr"));
+
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    size_t line = 1;
+
+    for(char c : prelude)
+      line += (c == '\n') ? 1 : 0;
+
+    for(auto& c : cases)
+    {
+      ASSERT_NE((void*)NULL, e) << c.name;
+      ASSERT_EQ(line++, e->line) << c.name;
+      ASSERT_STREQ(c.message, e->msg) << c.name;
+      e = e->next;
+    }
+
+    ASSERT_EQ((void*)NULL, e);
+  }
+};
 
 
 TEST_F(ChainTest, Chain_AliasRefcap)
@@ -126,26 +195,8 @@ TEST_F(ChainTest, Chain_IsoTrnMethodIsNotMutable)
   TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
 }
 
-// `chained` copies the rules in design/PONY_LANGUAGE_DESIGN.md, "Chaining
-// receivers (`.>`)".
 TEST_F(ChainTest, Chain_UniqueReceiversFollowDesignRules)
 {
-  enum { ISO, TRN, REF, BOX, VAL, TAG, ISO_EPH, TRN_EPH, NOT_CALLABLE };
-  const char* caps[] = {"iso", "trn", "ref", "box", "val", "tag"};
-
-  // chained[no argument][trn^ receiver][method]. The first half is for an
-  // argument that isn't safe to write into the receiver.
-  const int chained[2][2][6] = {
-    {
-      {TAG, BOX, REF, BOX, VAL, ISO_EPH},
-      {NOT_CALLABLE, BOX, REF, TRN_EPH, VAL, TRN_EPH}
-    },
-    {
-      {TAG, BOX, ISO_EPH, ISO_EPH, VAL, ISO_EPH},
-      {NOT_CALLABLE, BOX, TRN_EPH, TRN_EPH, VAL, TRN_EPH}
-    }
-  };
-
   struct { const char* params; const char* type; const char* expr; bool trn; }
     receivers[] =
   {
@@ -181,16 +232,17 @@ TEST_F(ChainTest, Chain_UniqueReceiversFollowDesignRules)
 
   std::string valid = prelude;
   std::string invalid = prelude;
-  std::vector<std::string> rejected;
+  std::vector<rejected_t> rejected;
   int id = 0;
 
-  auto add = [&](const char* params, const std::string& body, bool ok)
+  auto add = [&](const char* params, const std::string& body, bool ok,
+    const char* message)
   {
     std::string test = std::string(params) + " " + body;
     (ok ? valid : invalid) += "class T" + std::to_string(id++) + test + "\n";
 
     if(!ok)
-      rejected.push_back(test);
+      rejected.push_back({test, message});
   };
 
   for(auto& r : receivers)
@@ -205,43 +257,453 @@ TEST_F(ChainTest, Chain_UniqueReceiversFollowDesignRules)
 
       if(cap == NOT_CALLABLE)
       {
-        add(r.params, fun + chain, false);
+        add(r.params, fun + chain, false, wrong_receiver);
         continue;
       }
 
-      bool is_eph = (cap == ISO_EPH) || (cap == TRN_EPH);
-
       for(int to = ISO; to <= TAG; to++)
       {
-        bool converts = is_eph ? ((cap == ISO_EPH) || (to != ISO)) :
-          ((to == TAG) || (to == cap) || ((to == BOX) && (cap != TAG)));
-
         std::string t = std::string(" ") + caps[to];
         add(r.params, fun + "let y: (K" + t + " | L" + t + " | I" + t + ") = " +
-          chain, converts);
-        add(r.params, fun + chain + "." + caps[to] + "_m()", converts);
+          chain, converts(cap, to), wrong_let);
+        add(r.params, fun + chain + "." + caps[to] + "_m()",
+          converts(cap, to), wrong_receiver);
       }
     }
   }
 
   TEST_COMPILE(valid.c_str());
-  DO(test_error(invalid.c_str(), "expr"));
+  DO(every_case_is_an_error(prelude, invalid, rejected));
+}
 
-  // Each case is on its own line, after the prelude.
-  errormsg_t* e = errors_get_first(opt.check.errors);
-  size_t line = 1;
+// Two members of an intersection that have the same method, for each pair of
+// method capabilities. Also two members of a union, for each pair that a call
+// accepts.
+TEST_F(ChainTest, Chain_EveryMemberMethodCounts)
+{
+  std::string prelude = "class Z\n";
 
-  for(char c : prelude)
-    line += (c == '\n') ? 1 : 0;
-
-  for(auto& test : rejected)
+  for(auto cap : caps)
   {
-    ASSERT_NE((void*)NULL, e) << test;
-    ASSERT_EQ(line++, e->line) << test;
-    e = e->next;
+    std::string methods = std::string("  fun ") + cap + " m() => None\n  fun " +
+      cap + " arg(z: Z ref) => None\n";
+    std::string c = cap;
+    prelude += "interface I" + c + "\n" + methods + "  fun i() => None\n";
+    prelude += "interface J" + c + "\n" + methods + "  fun j() => None\n";
+    prelude += "class C" + c + "\n" + methods;
+    prelude += "class D" + c + "\n" + methods;
   }
 
-  ASSERT_EQ((void*)NULL, e);
+  std::string valid = prelude;
+  std::string invalid = prelude;
+  std::vector<rejected_t> rejected;
+  int id = 0;
+
+  auto add = [&](const std::string& from, const std::string& to,
+    const char* call, bool ok)
+  {
+    std::string test = " fun f(x: " + from + ", z: Z ref): " + to +
+      " => (consume x).>" + call;
+    (ok ? valid : invalid) += "class T" + std::to_string(id++) + test + "\n";
+
+    if(!ok)
+      rejected.push_back({test, wrong_result});
+  };
+
+  for(int n = 0; n < 2 * 2 * 36; n++)
+  {
+    int no_arg = n / 72;
+    int trn = (n / 36) % 2;
+    int a = (n / 6) % 6;
+    int b = n % 6;
+    int cap_a = chained[no_arg][trn][a];
+    int cap_b = chained[no_arg][trn][b];
+    const char* call = no_arg ? "m()" : "arg(z)";
+    std::string from = trn ? " trn" : " iso";
+
+    // TODO(#8199): remove this skip. The call is rejected when the first member
+    // has the method that the receiver can't call.
+    if(cap_a == NOT_CALLABLE)
+      continue;
+
+    for(int to = ISO; to <= TAG; to++)
+    {
+      std::string t = std::string(" ") + caps[to] +
+        ((to <= TRN) ? "^" : "");
+      std::string ca = caps[a];
+      std::string cb = caps[b];
+
+      // An intersection's chain gives the least capability that covers each
+      // member's result, so it converts to `to` only when each result does.
+      add("(I" + ca + from + " & J" + cb + from + ")",
+        "(I" + ca + t + " & J" + cb + t + ")", call,
+        converts(cap_a, to) &&
+        ((cap_b == NOT_CALLABLE) || converts(cap_b, to)));
+
+      // ponyc accepts a union call only when one method can stand in for the
+      // other. A tag method stands in for any, and a box method for a trn, ref
+      // or val one.
+      if((a != b) && (b != TAG) && ((b != BOX) || (a == ISO)))
+        continue;
+
+      add("(C" + ca + from + " | D" + cb + from + ")",
+        "(C" + ca + t + " | D" + cb + " tag)", call, converts(cap_a, to));
+      add("(D" + cb + from + " | C" + ca + from + ")",
+        "(D" + cb + t + " | C" + ca + " tag)", call, converts(cap_b, to));
+    }
+  }
+
+  TEST_COMPILE(valid.c_str());
+  DO(every_case_is_an_error(prelude, invalid, rejected));
+}
+
+// The tag method accepts every capability that the receiver can have, so the
+// chain's type has to cover all of them, not only the ones that the other
+// method accepts.
+TEST_F(ChainTest, Chain_WeakenedTypeCoversEveryCapabilityOfReceiver)
+{
+  std::string prelude =
+    "class Z\n"
+    "class O\n"
+    "interface Tag\n"
+    "  fun tag m(z: Z ref) => None\n";
+
+  for(auto cap : {"iso", "trn", "ref", "box", "val"})
+    prelude += std::string("interface W") + cap + "\n  fun " + cap +
+      " m(z: Z ref) => None\n  fun w() => None\n";
+
+  // `least` is the least capability that covers every capability the receiver
+  // can have. `more` is a capability that `least` doesn't convert to.
+  struct
+  {
+    const char* params;
+    const char* type;
+    const char* least;
+    const char* more;
+    // The receiver's own type, which the chain has to weaken. NULL for a
+    // receiver that can't be an iso^ or a trn^, because its chain keeps its
+    // type.
+    const char* kept;
+  } receivers[] =
+  {
+    {"[A: (Tag #any & W #any)]", "A", "tag", "box", "A^"},
+    {"[A: (W #any & Tag #any)]", "A", "tag", "box", "A^"},
+    {"[A: (Tag #send & W #send)]", "A", "tag", "box", "A^"},
+    {"[A: ((Tag #any & W #any) | Tag #any)]", "A", "tag", "box", "A^"},
+    {"[B: O #read]", "B->(Tag iso & W iso)", "tag", "box",
+      "B->(Tag iso^ & W iso^)"},
+    {"[A: O box, B: (Tag iso & W iso)]", "A->B", "tag", "box", NULL},
+    {"[A: O box, B: (Tag trn & W trn)]", "A->B", "box", "val", NULL},
+    {"[A: O box, B: (Tag trn & W trn)]", "A->B", "box", "ref", NULL}
+  };
+
+  // Replace each `W` in `text` with the name of the interface whose method has
+  // the capability `cap`.
+  auto with_cap = [](std::string text, const std::string& cap)
+  {
+    for(size_t at = text.find("W "); at != std::string::npos;
+      at = text.find("W ", at + 1))
+      text.insert(at + 1, cap);
+
+    return text;
+  };
+
+  std::string valid = prelude;
+  std::string invalid = prelude;
+  std::vector<rejected_t> rejected;
+  int id = 0;
+
+  for(auto& r : receivers)
+  {
+    for(auto cap : {"iso", "trn", "ref", "box", "val"})
+    {
+      std::string fun = std::string(r.params) + " fun f(x: " + r.type +
+        ", z: Z ref)";
+      std::string head = with_cap(fun, cap) + " => let y: Any ";
+      std::string test = head + r.more + " = (consume x).>m(z)";
+      valid += "class T" + std::to_string(id++) + head + r.least +
+        " = (consume x).>m(z)\n";
+      invalid += "class T" + std::to_string(id++) + test + "\n";
+      rejected.push_back({test, wrong_let});
+
+      if(r.kept == NULL)
+        continue;
+
+      test = with_cap(fun + ": " + r.kept, cap) + " => (consume x).>m(z)";
+      invalid += "class T" + std::to_string(id++) + test + "\n";
+      rejected.push_back({test, wrong_result});
+    }
+  }
+
+  TEST_COMPILE(valid.c_str());
+  DO(every_case_is_an_error(prelude, invalid, rejected));
+}
+
+// The members of an intersection are the same object, so what a method of the
+// iso^ member does to it holds for the trn^ member too.
+// TODO(#7705): these types become illegal, and this test can go.
+TEST_F(ChainTest, Chain_IntersectionMembersWithDifferentCapsChainTogether)
+{
+  std::string prelude = "class Z\ninterface B\n  fun b() => None\n";
+
+  for(auto cap : caps)
+    prelude += std::string("interface A") + cap + "\n  fun " + cap +
+      " m() => None\n  fun " + cap + " arg(z: Z ref) => None\n";
+
+  std::string valid = prelude;
+  std::string invalid = prelude;
+  std::vector<rejected_t> rejected;
+  int id = 0;
+
+  for(int n = 0; n < 2 * 2 * 6 * 6; n++)
+  {
+    int no_arg = n / 72;
+    bool swap = ((n / 36) % 2) != 0;
+    int m = (n / 6) % 6;
+    int to = n % 6;
+    bool ok = converts(chained[no_arg][0][m], to);
+
+    std::string a = std::string("A") + caps[m];
+    std::string t = std::string(" ") + caps[to] + ((to <= TRN) ? "^" : "");
+    std::string from = swap ? ("(B trn^ & " + a + " iso^)") :
+      ("(" + a + " iso^ & B trn^)");
+    std::string test = " fun f(z: Z ref): (" + a + t + " & B" + t +
+      ") => make().>" + (no_arg ? "m()" : "arg(z)") + " fun make(): " + from;
+
+    (ok ? valid : invalid) += "trait T" + std::to_string(id++) + test + "\n";
+
+    if(!ok)
+      rejected.push_back({test, wrong_result});
+  }
+
+  TEST_COMPILE(valid.c_str());
+  DO(every_case_is_an_error(prelude, invalid, rejected));
+}
+
+TEST_F(ChainTest, Chain_EveryMemberMethodCountsInNestedTypes)
+{
+  std::string prelude =
+    "class Z\n"
+    "interface I\n"
+    "  fun tag m(z: Z ref) => None\n"
+    "interface J\n"
+    "  fun ref m(z: Z ref) => None\n"
+    "  fun j() => None\n"
+    "interface K\n"
+    "  fun val m(z: Z ref) => None\n"
+    "  fun k() => None\n"
+    "class C\n"
+    "  fun tag m(z: Z ref) => None\n"
+    "class D\n"
+    "  fun ref m(z: Z ref) => None\n"
+    "interface X\n"
+    "  fun x() => None\n"
+    "type JIso is J iso\n"
+    "type UIso is (C iso | D iso)\n";
+
+  struct { const char* from; const char* least; const char* more; } cases[] =
+  {
+    {"(I iso & J iso & K iso)", "(I box & J box & K box)",
+      "(I ref & J ref & K ref)"},
+    {"(I iso & JIso)", "(I ref & J ref)", "(I iso^ & J iso^)"},
+    {"UIso", "(C iso^ | D ref)", "(C iso^ | D iso^)"},
+    {"((I iso & J iso) | C iso)", "((I ref & J ref) | C iso^)",
+      "((I iso^ & J iso^) | C iso^)"},
+    {"((I iso & J iso) | C iso)", "((I ref & J ref) | C iso^)",
+      "((I val & J val) | C iso^)"},
+    // The members of a union in an intersection don't chain separately.
+    {"((I iso | J iso) & X iso)", "((I ref | J ref) & X ref)",
+      "((I iso^ | J ref) & X ref)"},
+    // X has no `m`, so the union doesn't have one, and only I's counts.
+    {"(I iso & (K iso | X iso))", "(I iso^ & (K iso^ | X iso^))", NULL}
+  };
+
+  std::string valid = prelude;
+  std::string invalid = prelude;
+  std::vector<rejected_t> rejected;
+  int id = 0;
+
+  for(auto& c : cases)
+  {
+    std::string head = std::string(" fun f(x: ") + c.from + ", z: Z ref): ";
+    valid += "class T" + std::to_string(id++) + head + c.least +
+      " => (consume x).>m(z)\n";
+
+    if(c.more == NULL)
+      continue;
+
+    std::string test = head + c.more + " => (consume x).>m(z)";
+    invalid += "class T" + std::to_string(id++) + test + "\n";
+    rejected.push_back({test, wrong_result});
+  }
+
+  TEST_COMPILE(valid.c_str());
+  DO(every_case_is_an_error(prelude, invalid, rejected));
+}
+
+TEST_F(ChainTest, Chain_GenericMemberMethodCounts)
+{
+  std::string prelude =
+    "class Z\n"
+    "interface I\n"
+    "  fun tag g[A: Any #any](a: A) => None\n"
+    "interface J\n"
+    "  fun ref g[A: Any #any](a: A) => None\n"
+    "  fun j() => None\n"
+    "class C\n"
+    "  fun iso g[A: Any #any](a: A) => None\n"
+    "class T\n";
+
+  auto src = [&](const char* isect, const char* single)
+  {
+    return prelude +
+      "  fun f(x: (I iso & J iso), z: Z ref): (I " + isect + " & J " + isect +
+      ") =>\n    (consume x).>g[Z ref](z)\n"
+      "  fun g(x: (J iso & I iso), z: Z ref): (I " + isect + " & J " + isect +
+      ") =>\n    (consume x).>g[Z ref](z)\n"
+      "  fun h(x: C iso, z: Z ref): C " + single + " =>\n"
+      "    (consume x).>g[Z ref](z)\n";
+  };
+
+  std::string good = src("ref", "tag");
+  TEST_COMPILE(good.c_str());
+
+  std::string bad = src("iso^", "iso^");
+  const char* errs[] =
+  {
+    "function body isn't the result type",
+    "function body isn't the result type",
+    "function body isn't the result type",
+    NULL
+  };
+  DO(test_expected_errors(bad.c_str(), "ir", errs));
+}
+
+TEST_F(ChainTest, Chain_ConstraintOfMemberMethodUsesReceiver)
+{
+  // `this->` in a constraint is the receiver's viewpoint, and `B` in J's
+  // constraint is J's type argument.
+  std::string prelude =
+    "class Z\n"
+    "interface Src[X]\n"
+    "  fun box get(): X\n"
+    "class C\n"
+    "  fun box n[B: Array[this->Z ref] #read]() => None\n"
+    "  fun box each[B: Src[this->Z ref]](b: B) => None\n"
+    "interface I1\n"
+    "  fun box n[B: Array[this->Z ref] #read](z: Z ref) => None\n"
+    "interface I2\n"
+    "  fun tag n[B: Any #any](z: Z ref) => None\n"
+    "interface I\n"
+    "  fun tag g[A: Any #any](a: A) => None\n"
+    "interface J[B: Any #any]\n"
+    "  fun val g[A: B](a: A) => None\n"
+    "  fun j() => None\n"
+    "class Cell[T]\n"
+    "  var item: T\n"
+    "  new create(t: T) => item = consume t\n";
+
+  std::string good = prelude +
+    "class H\n"
+    "  let c: C ref = C\n"
+    "  fun box field() => c.>n[Array[this->Z ref] ref]()\n"
+    "  fun box inferred(s: Src[this->Z ref]) => c.>each(s)\n"
+    "primitive P\n"
+    "  fun param[A: C #read](x: A) => x.>n[Array[A->Z ref] ref]()\n"
+    "  fun arrow[A: H #read](x: A->C ref) => x.>n[Array[A->Z ref] ref]()\n"
+    "  fun trn_view[B: C ref, A: Cell[B] trn](x: A) =>\n"
+    "    (consume x).item.>n[Array[Z box] ref]()\n"
+    "  fun trn_view_inferred[B: C ref, A: Cell[B] trn](x: A,\n"
+    "    s: Src[Z box] ref)\n"
+    "  =>\n"
+    "    (consume x).item.>each(s)\n"
+    "  fun isect[A: (I1 #read & I2 #read)](x: A, z: Z ref): A =>\n"
+    "    x.>n[Array[A->Z ref] ref](z)\n"
+    "  fun view[B: (I2 iso & I1 iso), A: Cell[B] trn](x: A, z: Z ref):\n"
+    "    Any box => (consume x).item.>n[Array[Z box] ref](z)\n"
+    // Array[Z ref] doesn't meet I1's constraint, so only I2's method counts.
+    "  fun view_ref[B: (I2 iso & I1 iso), A: Cell[B] trn](x: A, z: Z ref):\n"
+    "    B^ => (consume x).item.>n[Array[Z ref] ref](z)\n"
+    "  fun meets(x: (I iso & J[Any ref] iso), z: Z ref):\n"
+    "    (I val & J[Any ref] val) => (consume x).>g[Z ref](z)\n"
+    "  fun fails(x: (I iso & J[Any val] iso), z: Z ref):\n"
+    "    (I iso^ & J[Any val] iso^) => (consume x).>g[Z ref](z)";
+  TEST_COMPILE(good.c_str());
+
+  std::string bad = prelude +
+    "primitive P\n"
+    "  fun meets(x: (I iso & J[Any ref] iso), z: Z ref):\n"
+    "    (I iso^ & J[Any ref] iso^) => (consume x).>g[Z ref](z)\n"
+    "  fun view[B: (I2 iso & I1 iso), A: Cell[B] trn](x: A, z: Z ref):\n"
+    "    B^ => (consume x).item.>n[Array[Z box] ref](z)\n"
+    "  fun nested[E: I2 iso, B: (E & I1 iso), A: Cell[B] trn](x: A,\n"
+    "    z: Z ref): B^ => (consume x).item.>n[Array[Z box] ref](z)";
+  const char* errs[] = {wrong_result, wrong_result, wrong_result, NULL};
+  DO(test_expected_errors(bad.c_str(), "expr", errs));
+}
+
+// TODO(#7705): these types become illegal, and this test can go.
+TEST_F(ChainTest, Chain_IntersectionWithTupleMember)
+{
+  const char* src =
+    "class Z\n"
+    "interface I\n"
+    "  fun tag t() => None\n"
+    "  be b()\n"
+    "  fun box x() => None\n"
+    "  fun val v() => None\n"
+    "trait T\n"
+    "  fun f(x: (I tag & (U8, U8))): I tag => x.>t()\n"
+    "  fun g(x: (I tag & (U8, U8))): I tag => x.>b()\n"
+    "  fun h(x: (I val & (U8, U8))): I val => x.>x()\n"
+    "  fun i(): I val => make().>v()\n"
+    "  fun make(): (I iso^ & (Z iso^, Z iso^))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ChainTest, Chain_NonEphemeralIntersectionKeepsItsType)
+{
+  const char* src =
+    "interface I\n"
+    "  fun tag m() => None\n"
+    "interface J\n"
+    "  fun val m() => None\n"
+    "  fun ref j() => None\n"
+    "class T\n"
+    "  fun f(x: (I ref & J ref)): (I ref & J ref) => x.>m()\n"
+    // A box or a tag can't call `j`.
+    "  fun g(x: (I iso & J iso)) => x.>m().j()\n"
+    "  fun h(x: (I trn & J trn)) => x.>m().j()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ChainTest, Chain_LocalWithoutTypeGetsEachUnionMembersType)
+{
+  // The chain keeps B as an iso^. A local without a written type is then an
+  // (A ref | B iso), and `keep` can't take a ref argument on an iso.
+  const char* prelude =
+    "class Z\n"
+    "class A\n"
+    "  fun ref m(z: Z ref) => None\n"
+    "  fun ref keep(z: Z ref) => None\n"
+    "class B\n"
+    "  fun tag m(z: Z ref) => None\n"
+    "  fun ref keep(z: Z ref) => None\n"
+    "class T\n"
+    "  fun f(x: (A iso | B iso), z: Z ref) =>\n";
+
+  std::string good = std::string(prelude) +
+    "    let y: (A ref | B ref) = (consume x).>m(z)\n"
+    "    y.keep(z)";
+  TEST_COMPILE(good.c_str());
+
+  std::string bad = std::string(prelude) +
+    "    let y = (consume x).>m(z)\n"
+    "    y.keep(z)";
+  TEST_ERRORS_1(bad.c_str(),
+    "receiver type is not a subtype of target type");
 }
 
 TEST_F(ChainTest, Chain_UnionMembersChainSeparately)
@@ -263,6 +725,368 @@ TEST_F(ChainTest, Chain_UnionMembersChainSeparately)
     "  fun f(x: (C iso | D trn), c: C ref): (C ref | D trn) =>\n"
     "    (consume x).>b(c)";
   TEST_ERRORS_1(bad.c_str(), "function body isn't the result type");
+}
+
+TEST_F(ChainTest, Chain_ArgumentSafetyIsCheckedForEachUnionMember)
+{
+  // A trn is safe to write into a trn, but not into an iso.
+  const char* prelude =
+    "class Z\n"
+    "class C\n"
+    "  fun ref m(z: Z trn) => None\n"
+    "class D\n"
+    "  fun ref m(z: Z trn) => None\n"
+    "class T\n"
+    "  fun f(x: (C iso | D trn), z: Z trn): ";
+
+  std::string good = std::string(prelude) +
+    "(C ref | D trn^) => (consume x).>m(consume z)";
+  TEST_COMPILE(good.c_str());
+
+  std::string bad = std::string(prelude) +
+    "(C iso^ | D trn^) => (consume x).>m(consume z)";
+  TEST_ERRORS_1(bad.c_str(), "function body isn't the result type");
+}
+
+TEST_F(ChainTest, Chain_OtherMembersCountWhenOneHasABehaviour)
+{
+  const char* prelude =
+    "interface I\n"
+    "  be m()\n"
+    "interface J\n"
+    "  fun val m() => None\n"
+    "  fun j() => None\n"
+    "class T\n";
+
+  std::string good = std::string(prelude) +
+    "  fun f(x: (I iso & J iso)): (I val & J val) => (consume x).>m()\n"
+    "  fun g(x: (J iso & I iso)): (I val & J val) => (consume x).>m()";
+  TEST_COMPILE(good.c_str());
+
+  std::string bad = std::string(prelude) +
+    "  fun f(x: (I iso & J iso)): (I iso^ & J iso^) => (consume x).>m()\n"
+    "  fun g(x: (J iso & I iso)): (I iso^ & J iso^) => (consume x).>m()";
+  TEST_ERRORS_2(bad.c_str(),
+    "function body isn't the result type",
+    "function body isn't the result type");
+}
+
+TEST_F(ChainTest, Chain_MemberBareMethodIsAnError)
+{
+  const char* src =
+    "interface I\n"
+    "  fun ref m() => None\n"
+    "interface J\n"
+    "  fun @m() => None\n"
+    "class T\n"
+    "  fun f(x: (I iso & J iso)) => (consume x).>m()\n"
+    "  fun g(x: (J iso & I iso)) => (consume x).>m()";
+
+  TEST_ERRORS_2(src,
+    "a bare method cannot be chained",
+    "a bare method cannot be chained");
+}
+
+TEST_F(ChainTest, Chain_GenericMemberBareMethodIsAnError)
+{
+  // J's method doesn't accept the type argument in `g`.
+  const char* src =
+    "class Z\n"
+    "interface I\n"
+    "  fun ref m[A: Any #any](z: Z ref) => None\n"
+    "interface J\n"
+    "  fun @m[A: Any val](z: Z ref) => None\n"
+    "class T\n"
+    "  fun f(x: (I ref & J ref), z: Z ref) => x.>m[U8](z)\n"
+    "  fun g(x: (I ref & J ref), z: Z ref) => x.>m[Z ref](z)";
+
+  TEST_ERRORS_2(src,
+    "a bare method cannot be chained",
+    "a bare method cannot be chained");
+}
+
+TEST_F(ChainTest, Chain_MemberMethodTheCallCannotUseDoesNotCount)
+{
+  // `_m` in the other package is private to it.
+  add_module("other",
+    "trait J\n"
+    "  fun val _m() => None\n"
+    "  fun j() => None\n");
+
+  // A Z ref isn't an Any val, so the call can't use K's `g`.
+  const char* src =
+    "use \"other\"\n"
+    "class Z\n"
+    "trait I\n"
+    "  fun tag _m() => None\n"
+    "  fun tag g[A: Any #any](a: A) => None\n"
+    "interface K\n"
+    "  fun val g[A: Any val](a: A) => None\n"
+    "  fun k() => None\n"
+    "class T\n"
+    "  fun private(x: (I iso & J iso)): (I iso^ & J iso^) =>\n"
+    "    (consume x).>_m()\n"
+    "  fun constraint(x: (I iso & K iso), z: Z ref): (I iso^ & K iso^) =>\n"
+    "    (consume x).>g[Z ref](z)";
+
+  TEST_COMPILE(src);
+}
+
+// The design guide makes these calls an error, because the methods don't all
+// have the same number of type parameters.
+TEST_F(ChainTest, Chain_MemberMethodWithOtherTypeParamCountDoesNotCount)
+{
+  const char* src =
+    "interface I\n"
+    "  fun tag g[A: Any #any]() => None\n"
+    "interface J\n"
+    "  fun val g[A: Any #any, B: Any #any]() => None\n"
+    "  fun j() => None\n"
+    "interface K\n"
+    "  fun val g() => None\n"
+    "  fun k() => None\n"
+    "class T\n"
+    "  fun two(x: (I iso & J iso)): (I iso^ & J iso^) => (consume x).>g[U8]()\n"
+    "  fun none(x: (I iso & K iso)): (I iso^ & K iso^) =>\n"
+    "    (consume x).>g[U8]()\n"
+    "  fun generic(x: (L iso & J iso)): (L iso^ & J iso^) => (consume x).>g()\n"
+    "interface L\n"
+    "  fun tag g() => None\n"
+    "  fun l() => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ChainTest, Chain_MembersWithEveryReceiverCapability)
+{
+  std::string prelude = "interface Bare\n  fun @m() => None\n";
+  std::string isect;
+
+  for(auto cap : caps)
+  {
+    prelude += std::string("interface I") + cap + "\n  fun " + cap +
+      " m() => None\n  fun " + cap + "_only() => None\n";
+    isect += std::string("I") + cap + " iso & ";
+  }
+
+  std::string good = prelude + "class T\n  fun f(x: (" +
+    isect.substr(0, isect.size() - 3) + ")): Any tag => (consume x).>m()";
+  TEST_COMPILE(good.c_str());
+
+  std::string bad = prelude + "class T\n  fun f(x: (" + isect +
+    "Bare iso)) => (consume x).>m()";
+  TEST_ERRORS_1(bad.c_str(), "a bare method cannot be chained");
+}
+
+TEST_F(ChainTest, Chain_MemberConstraintUsesReceiverTypeArgs)
+{
+  // The type argument `T` of the receiver isn't the `T` of the method `m`.
+  std::string prelude =
+    "interface I[X: Any #any]\n"
+    "  fun i(x: X): None\n"
+    "class W[X: Any #any]\n"
+    "  fun i(x: X): None => None\n"
+    "interface J\n"
+    "  fun tag m[T: Any #any, U: Any #any](z: Array[U8] ref) => None\n"
+    "  fun j() => None\n"
+    "interface E[A: Any #any]\n"
+    "  fun ref m[T: Any #any, U: I[A] ref](z: Array[U8] ref) =>\n"
+    "    None\n"
+    "class C[A: Any #any]\n"
+    "  fun ref m[T: Any #any, U: I[A] ref](z: Array[U8] ref) =>\n"
+    "    C[T].>m[U8, W[T] ref](z)\n"
+    "trait F[A: Any #any]\n"
+    "  fun mk[T: Any #any](): (E[T] iso^ & J iso^)\n";
+
+  std::string good = prelude +
+    "  fun ref m[T: Any #any, U: I[A] ref](z: Array[U8] ref):\n"
+    "    (E[T] ref & J ref) => mk[T]().>m[U8, W[T] ref](z)";
+  TEST_COMPILE(good.c_str());
+
+  std::string bad = prelude +
+    "  fun ref m[T: Any #any, U: I[A] ref](z: Array[U8] ref):\n"
+    "    (E[T] iso^ & J iso^) => mk[T]().>m[U8, W[T] ref](z)";
+  TEST_ERRORS_1(bad.c_str(), "function body isn't the result type");
+}
+
+TEST_F(ChainTest, Chain_EveryUnionMemberCountsWhateverItsConstraint)
+{
+  // The call checks its type argument against B's constraint only. A's method
+  // can still be the one that runs.
+  std::string prelude =
+    "class Z\n"
+    "trait val Mk\n"
+    "  new val create()\n"
+    "class val P1 is Mk\n"
+    "  new val create() => None\n"
+    "class val P2 is Mk\n"
+    "  new val create() => None\n"
+    "interface A\n"
+    "  fun ref m[T: Mk val](z: Z ref) => None\n"
+    "  fun a() => None\n"
+    "class B\n"
+    "  fun ref m[T: (P1 val | P2 val)](z: Z ref) => None\n"
+    "interface D\n"
+    "  fun d() => None\n"
+    "primitive P\n";
+
+  auto src = [&](const char* a)
+  {
+    std::string call = " =>\n    (consume x).>m[(P1 val | P2 val)](z)\n";
+    std::string cap = a;
+    return prelude +
+      "  fun member(x: (A iso | B iso), z: Z ref): (A " + cap + " | B " +
+      cap + ")" + call +
+      "  fun isect(x: ((A iso & D iso) | B iso), z: Z ref):\n    ((A " + cap +
+      " & D " + cap + ") | B " + cap + ")" + call;
+  };
+
+  std::string good = src("ref");
+  TEST_COMPILE(good.c_str());
+
+  std::string bad = src("iso^");
+  TEST_ERRORS_2(bad.c_str(),
+    "function body isn't the result type",
+    "function body isn't the result type");
+}
+
+TEST_F(ChainTest, Chain_EveryUnionMemberCountsInAnIntersection)
+{
+  // K's method accepts the call's type argument, and A's doesn't. The union's
+  // methods still count.
+  std::string prelude =
+    "class Z\n"
+    "trait val Mk\n"
+    "  new val create()\n"
+    "class val P1 is Mk\n"
+    "  new val create() => None\n"
+    "class val P2 is Mk\n"
+    "  new val create() => None\n"
+    "interface A\n"
+    "  fun ref m[T: Mk val](z: Z ref) => None\n"
+    "  fun a() => None\n"
+    "interface B\n"
+    "  fun ref m[T: (P1 val | P2 val)](z: Z ref) => None\n"
+    "  fun b() => None\n"
+    "interface D\n"
+    "  fun d() => None\n"
+    // Without A's method, E's gives the union two different signatures.
+    "interface E\n"
+    "  fun ref m[T: Any val](z: Z ref): U8 => 0\n"
+    "  fun e() => None\n"
+    "interface K\n"
+    "  fun tag m[T: Any #any](z: Z ref) => None\n"
+    "  fun k() => None\n";
+
+  const char* constraints[] =
+  {
+    "(((A iso & D iso) | B iso) & K iso)",
+    "(K iso & ((A iso & D iso) | B iso))",
+    "(K iso & (B iso | (A iso & D iso)))",
+    "(((A iso & E iso) | B iso) & K iso)",
+    // The same constraint as the first, distributed.
+    "((A iso & D iso & K iso) | (B iso & K iso))"
+  };
+
+  std::string valid = prelude;
+  std::string invalid = prelude;
+  std::vector<rejected_t> rejected;
+  int id = 0;
+
+  for(auto c : constraints)
+  {
+    std::string head = std::string(" fun f[S: ") + c + "](x: S, z: Z ref): ";
+    std::string call = " => (consume x).>m[(P1 val | P2 val)](z)";
+    valid += "class T" + std::to_string(id++) + head + "Any ref" + call + "\n";
+    invalid += "class T" + std::to_string(id++) + head + "S^" + call + "\n";
+    rejected.push_back({head + "S^" + call, wrong_result});
+  }
+
+  // The same on a value, where every member gets the one capability.
+  for(auto cap : {"ref", "iso^"})
+  {
+    std::string c = cap;
+    std::string test =
+      " fun f(x: (((A iso & D iso) | B iso) & K iso), z: Z ref): (((A " +
+      c + " & D " + c + ") | B " + c + ") & K " + c + ")"
+      " => (consume x).>m[(P1 val | P2 val)](z)";
+    std::string& src = (c == "ref") ? valid : invalid;
+    src += "class T" + std::to_string(id++) + test + "\n";
+
+    if(c != "ref")
+      rejected.push_back({test, wrong_result});
+  }
+
+  TEST_COMPILE(valid.c_str());
+  DO(every_case_is_an_error(prelude, invalid, rejected));
+}
+
+TEST_F(ChainTest, Chain_UnionInConstraintCountsWithThisInSignature)
+{
+  // `this` in a signature is a different type for each member of the union.
+  std::string prelude =
+    "class Z\n"
+    "class C\n"
+    "class It[T]\n"
+    "interface I1\n"
+    "  fun box m(z: Z ref): (It[this->C] ref | None) => None\n"
+    "  fun box k(): (It[this->C] ref | None) => None\n"
+    "  fun p1() => None\n"
+    "interface I2\n"
+    "  fun box m(z: Z ref): (It[this->C] ref | None) => None\n"
+    "  fun box k(): (It[this->C] ref | None) => None\n"
+    "  fun p2() => None\n"
+    "interface I3\n"
+    "  fun p3() => None\n"
+    "interface I4\n"
+    "  fun tag m(z: Z ref): None => None\n"
+    "  fun tag k(): None => None\n"
+    "  fun p4() => None\n"
+    "interface G\n"
+    "  fun iso k[T: Any #any]() => None\n"
+    "  fun g() => None\n";
+
+  const char* constraints[] =
+  {
+    "(I4 #any & (I1 iso | I2 ref))",
+    "(I4 #any & (I1 iso | (I2 ref & I3 ref)))",
+    "(I4 #any & ((I2 ref & I3 ref) | I1 iso))",
+    "((I1 iso | (I2 ref & I3 ref)) & I4 #any)"
+  };
+
+  std::string valid = prelude;
+  std::string invalid = prelude;
+  std::vector<rejected_t> rejected;
+  int id = 0;
+
+  for(auto c : constraints)
+  {
+    std::string head = std::string(" fun f[A: ") + c + "](x: A, z: Z ref): ";
+    std::string call = " => (consume x).>m(z)";
+    valid += "class T" + std::to_string(id++) + head + "Any tag" + call + "\n";
+    invalid += "class T" + std::to_string(id++) + head + "A^" + call + "\n";
+    rejected.push_back({head + "A^" + call, wrong_result});
+  }
+
+  // The call has no type arguments, so G's method doesn't count.
+  valid += "class T" + std::to_string(id++) +
+    " fun f[A: (I4 #any & (I1 iso | (I2 ref & G ref)))](x: A): A^ =>"
+    " (consume x).>k()\n";
+
+  TEST_COMPILE(valid.c_str());
+  DO(every_case_is_an_error(prelude, invalid, rejected));
+}
+
+TEST_F(ChainTest, Chain_DefaultArgumentCanChainItsOwnMethod)
+{
+  // The call in the default passes `a`, so the default doesn't need itself.
+  const char* src =
+    "class C\n"
+    "  fun ref m(a: U8 = C.>m(1).get()): U8 => a\n"
+    "  fun ref g[A: Any #any](a: U8 = C.>g[U8](1).get()): U8 => a\n"
+    "  fun get(): U8 => 3";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(ChainTest, Chain_WeakenedCapLeavesIftype)
