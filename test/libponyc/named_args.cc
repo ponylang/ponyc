@@ -198,8 +198,8 @@ TEST_F(NamedArgsTest, NestedMembersMustAgree)
     "fun apply(x: (Both[$A, $B] & I3 val)) => $C",
     "fun apply(x: (I3 val & Both[$A, $B])) => $C",
     "fun apply(x: (I3 val & $A & $B)) => $C",
-    "fun apply(x: (($A | $B) & I3 val)) => $C",
-    "fun apply(x: (I3 val & ($A | $B))) => $C",
+    "fun apply[X: (($A | $B) & I3 val)](x: X) => $C",
+    "fun apply[X: (I3 val & ($A | $B))](x: X) => $C",
     "fun apply(x: (Both[$A, $B] | D val)) => $C",
     "fun apply(x: (D val | ($A & $B))) => $C",
     "fun apply[X: ($A & $B)](x: X) => $C",
@@ -423,7 +423,7 @@ TEST_F(NamedArgsTest, UnionMembersInAnIntersectionCountSeparately)
     "fun apply[X: ($A & (N val | $B))](x: X) => $C",
     "fun apply[X: ($A | N val)](x: X) => iftype X <: $B then $C end",
     "fun apply[X: $A](x: X) => iftype X <: ($B | N val) then $C end",
-    "fun apply(x: (($A | N val) & $B)) => $C",
+    "fun apply[X: (N val & ($A | $B))](x: X) => $C",
     // No one signature fits both members of the union.
     "fun apply[X: (($A | Other val) & $B)](x: X) => $C"
   };
@@ -444,14 +444,14 @@ TEST_F(NamedArgsTest, UnionMembersInAnIntersectionCountSeparately)
     "fun f[T: Any val](b: U8, a: U8)", "x.f[U16](where a = 1, b = 2)",
     disagree};
   DO(check_both(typearg, decls,
-    "fun apply(x: (($A | OnlyU8 val) & $B)) => $C", "val"));
+    "fun apply[X: (($A | OnlyU8 val) & $B)](x: X) => $C", "val"));
 
   // Only the member that rejects the type argument has other names.
   DO(check(std::string(decls) +
     "interface I1\n  fun f[T: Any val](b: U8, a: U8)\n  fun one()\n"
     "interface I2\n  fun f[T: Any val](b: U8, a: U8)\n  fun two()\n"
     "primitive P\n"
-    "  fun apply(x: (I1 val & (I2 val | OnlyU8 val))) =>\n"
+    "  fun apply[X: (I1 val & (I2 val | OnlyU8 val))](x: X) =>\n"
     "    x.f[U16](where a = 1, b = 2)\n", NULL));
 
   // One signature fits both members of the union, but only with A's default.
@@ -506,7 +506,7 @@ TEST_F(NamedArgsTest, UnionMemberHasTheCapabilityOfTheReceiver)
   // The arrow on I3 doesn't apply to the members next to it.
   DO(check_both(val_methods, std::string(decls) +
     "interface I3\n  fun val f(a: U8, b: U8)\n  fun three()\n",
-    "fun apply[X: Any box](x: (X->I3 val & (($A & $B) | E val))) => $C",
+    "fun apply[X: Any box](x: ((X->I3 val & $A & $B) | E val)) => $C",
     "val"));
 
   // The constraint is iso, but the call is on iso^. D stops the whole receiver
@@ -534,13 +534,13 @@ TEST_F(NamedArgsTest, UnionMemberHasTheCapabilityOfTheReceiver)
     "interface I3\n  fun one()\n  fun val f(a: U8, b: U8)\n";
   const char* box_d = "class D\n  fun box f(a: U8, b: U8) => None\n";
   DO(check_both(val_methods, i3,
-    "fun apply(x: (I3 val & ($A | $B))) => $C", "box"));
+    "fun apply[X: (I3 val & ($A | $B))](x: X) => $C", "box"));
   const named_arg_case_t one_val_method = {"fun box f(a: U8, b: U8)",
     "fun val f(b: U8, a: U8)", call, disagree};
   const std::string box_i3 =
     "interface I3\n  fun one()\n  fun box f(a: U8, b: U8)\n";
   DO(check_both(one_val_method, box_i3 + box_d,
-    "fun apply(x: ((I3 val & ($A | $B)) | D box)) => $C", "box"));
+    "fun apply[X: ((I3 val & ($A | $B)) | D box)](x: X) => $C", "box"));
   DO(check_both(one_val_method, box_i3 + box_d,
     "fun apply[X: (I3 val & ($A | $B))](x: (X | D box)) => $C", "box"));
 }
@@ -670,7 +670,7 @@ TEST_F(NamedArgsTest, UnionMemberThatTheReceiverCannotCallDoesNotCount)
 
   // I2 isn't in the union before it, so D's capability doesn't let it run.
   DO(check(prelude + "primitive P\n"
-    "  fun apply(x: ((I1 box | D ref) & I2 box)) =>\n"
+    "  fun apply[X: ((I1 box | D ref) & I2 box)](x: X) =>\n"
     "    x.f(where a = 1, b = 2)\n", NULL));
 }
 

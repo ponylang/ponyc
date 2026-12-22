@@ -39,11 +39,12 @@ typedef struct type_stack_t
 // is true when an intersection's member only counts if its method accepts the
 // first `written` of `typeargs`, with its own defaults for the rest. `in_isect`
 // is true while the lookup is on a member of an intersection. `called_on` has
-// the types for found_method_t's `called_on`. It's NULL when the lookup doesn't
-// need them. `views` has the type parameters and arrows that the lookup is
-// inside. During a lookup on a type parameter's constraint, `receiver` is that
-// type parameter, or an arrow or an alias to it. When one type parameter
-// constrains another, it's the outermost one. Otherwise it's NULL.
+// the types for found_method_t's `called_on`. It's NULL when the lookup is for a
+// `.>` chain, which has its own rules for the methods that count. `views` has
+// the type parameters and arrows that the lookup is inside. During a lookup on a
+// type parameter's constraint, `receiver` is that type parameter, or an arrow or
+// an alias to it. When one type parameter constrains another, it's the outermost
+// one. Otherwise it's NULL.
 typedef struct found_methods_t
 {
   ast_t* typeargs;
