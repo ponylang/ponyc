@@ -8029,3 +8029,313 @@ TEST_F(TraitsTest, InheritedIftypePrimitiveThisViewpointCompat)
 
   DO(test_compile(src, "verify"));
 }
+
+// Two traits that declare f with these annotations. A has no body.
+static std::string annotated_traits(const char* a, const char* b)
+{
+  return std::string("trait A\n  fun ") + a + " f(): U8\n"
+    "trait B\n  fun " + b + " f(): U8 => 1\n";
+}
+
+// Check that `src` has one error, the clash, and that its second note has the
+// text `note`.
+#define TEST_ANNOTATION_CLASH(src, pass, note) \
+  { \
+    const char* errs[] = {"clashing definitions for method 'f' provided, " \
+      "local disambiguation required", NULL}; \
+    const char* frame[] = {"provided here", note, NULL}; \
+    const char** frames[] = {frame, NULL}; \
+    errors_free(opt.check.errors); \
+    opt.check.errors = errors_alloc(); \
+    DO(test_expected_error_frames(src, pass, errs, frames)); \
+  }
+
+TEST_F(TraitsTest, InheritedAnnotationsThatDifferClash)
+{
+  const char* pairs[][3] = {
+    {"\\noalloc\\", "", "noalloc"},
+    {"\\nomutate\\", "", "nomutate"},
+    {"\\mutate_only(aor)\\", "", "mutate_only"},
+    {"\\mutate_only(aor)\\", "\\mutate_only(ror)\\", "mutate_only"},
+    {"\\mutate_only(aor, ror)\\", "\\mutate_only(ror)\\", "mutate_only"},
+    {"\\mutate_except(aor)\\", "\\mutate_except(ror)\\", "mutate_except"},
+    {"\\inline\\", "", "inline"},
+    {"\\inline\\", "\\inline(5)\\", "inline"},
+    {"\\inline(5)\\", "\\inline(6)\\", "inline"},
+    {"\\noinline\\", "", "noinline"},
+    {"\\mine\\", "", "mine"},
+    {"\\mine\\", "\\mine, yours\\", "yours"}
+  };
+
+  for(auto& pair : pairs)
+  {
+    SCOPED_TRACE(std::string(pair[0]) + " " + pair[1]);
+    std::string traits = annotated_traits(pair[0], pair[1]);
+    std::string note = std::string("and here, where the '") + pair[2] +
+      "' annotation is different";
+
+    for(const char* provides : {"(A & B)", "(B & A)"})
+    {
+      std::string src = traits + "primitive P is " + provides + "\n";
+      TEST_ANNOTATION_CLASH(src.c_str(), "traits", note.c_str());
+    }
+  }
+}
+
+TEST_F(TraitsTest, InheritedAnnotationsOfDifferentKindsClash)
+{
+  // Which of the two the note names depends on the order.
+  for(const char* provides : {"(A & B)", "(B & A)"})
+  {
+    std::string src =
+      annotated_traits("\\mutate_only(aor)\\", "\\mutate_except(aor)\\") +
+      "primitive P is " + provides + "\n";
+    TEST_ANNOTATION_CLASH(src.c_str(), "traits",
+      "and here, where the 'mutate_");
+  }
+}
+
+TEST_F(TraitsTest, InheritedAnnotationsThatAgreeCompile)
+{
+  const char* pairs[][2] = {
+    {"\\noalloc, inline\\", "\\inline, noalloc\\"},
+    {"\\noalloc\\", "\\noalloc, noalloc\\"},
+    {"\\mutate_only(aor, ror)\\", "\\mutate_only(ror, aor)\\"},
+    {"\\mutate_except(aor)\\", "\\mutate_except(aor, aor)\\"},
+    {"\\inline(5)\\", "\\inline(5)\\"},
+    {"\\mine\\", "\\mine\\"},
+    {"\\nodoc\\", ""},
+    {"\\nodoc, noinline\\", "\\noinline\\"}
+  };
+
+  for(auto& pair : pairs)
+  {
+    SCOPED_TRACE(std::string(pair[0]) + " " + pair[1]);
+
+    for(const char* provides : {"(A & B)", "(B & A)"})
+    {
+      std::string src = annotated_traits(pair[0], pair[1]) +
+        "primitive P is " + provides + "\n";
+      DO(test_compile(src.c_str(), "traits"));
+    }
+  }
+}
+
+TEST_F(TraitsTest, LocalMethodResolvesInheritedAnnotationClash)
+{
+  std::string src = annotated_traits("\\noalloc\\", "\\noinline\\") +
+    "primitive P is (A & B)\n"
+    "  fun \\noalloc\\ f(): U8 => 2\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(TraitsTest, InheritedAnnotationClashOfBehavior)
+{
+  const char* src =
+    "trait tag A\n"
+    "  be \\noalloc\\ f()\n"
+    "trait tag B\n"
+    "  be f() => None\n"
+    "actor Act is (A & B)\n";
+
+  TEST_ANNOTATION_CLASH(src, "traits",
+    "and here, where the 'noalloc' annotation is different");
+}
+
+TEST_F(TraitsTest, InheritedAnnotationClashOfThirdTrait)
+{
+  for(const char* provides : {"(A & B & D)", "(D & A & B)", "(A & D & B)"})
+  {
+    SCOPED_TRACE(provides);
+    std::string src = annotated_traits("\\noalloc\\", "\\noalloc\\") +
+      "trait D\n"
+      "  fun f(): U8\n"
+      "trait T is " + provides + "\n";
+    TEST_ANNOTATION_CLASH(src.c_str(), "traits",
+      "and here, where the 'noalloc' annotation is different");
+  }
+}
+
+TEST_F(TraitsTest, InheritedAnnotationClashOfTwoBodies)
+{
+  // Without the clash, T would have an ambiguous body, which isn't an error.
+  const char* src =
+    "trait A\n"
+    "  fun \\noalloc\\ f(): U8 => 1\n"
+    "trait B\n"
+    "  fun f(): U8 => 2\n"
+    "trait T is (A & B)\n";
+
+  TEST_ANNOTATION_CLASH(src, "traits",
+    "and here, where the 'noalloc' annotation is different");
+}
+
+TEST_F(TraitsTest, InheritedAnnotationClashInSubtrait)
+{
+  for(const char* provides : {"(A & B)", "(B & A)"})
+  {
+    std::string src =
+      "trait A\n"
+      "  fun \\noalloc\\ f(): U8\n"
+      "trait B\n"
+      "  fun f(): U8\n"
+      "trait T is " + std::string(provides) + "\n";
+    TEST_ANNOTATION_CLASH(src.c_str(), "traits",
+      "and here, where the 'noalloc' annotation is different");
+  }
+}
+
+TEST_F(TraitsTest, InheritedNoallocBesideInterfaceClashes)
+{
+  // The annotation can't be written on an interface's method.
+  for(const char* provides : {"(A & I)", "(I & A)"})
+  {
+    std::string src =
+      "trait A\n"
+      "  fun \\noalloc\\ f(): U8 => 1\n"
+      "interface I\n"
+      "  fun f(): U8\n"
+      "primitive P is " + std::string(provides) + "\n";
+    TEST_ANNOTATION_CLASH(src.c_str(), "traits",
+      "and here, where the 'noalloc' annotation is different");
+  }
+}
+
+TEST_F(TraitsTest, SameAnnotatedMethodThroughTwoTraitsCompiles)
+{
+  const char* src =
+    "trait Root\n"
+    "  fun \\noalloc, nodoc\\ f(): U8 => 1\n"
+    "trait A is Root\n"
+    "trait B is Root\n"
+    "primitive P is (A & B)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TraitsTest, InheritedAnnotationClashInObjectLiteral)
+{
+  std::string src = annotated_traits("\\noalloc\\", "") +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    object is (B & A) end\n";
+
+  TEST_ANNOTATION_CLASH(src.c_str(), "expr",
+      "and here, where the 'noalloc' annotation is different");
+}
+
+// Each trait has a method group for f, and the annotations are on the
+// unguarded f and on the guarded f of A.
+static std::string annotated_groups(const char* unguarded, const char* guarded,
+  const char* provides)
+{
+  return std::string("trait A[X: Any val]\n  fun ") + unguarded +
+    " f(): U8\n  fun " + guarded + " f(): U8 iftype X <: U8\n"
+    "trait B[X: Any val]\n"
+    "  fun f(): U8 => 1\n"
+    "  fun f(): U8 iftype X <: U8 => 2\n"
+    "primitive P[X: Any val] is " + provides + "\n";
+}
+
+TEST_F(TraitsTest, InheritedAnnotationClashInMethodGroup)
+{
+  for(const char* provides : {"(A[X] & B[X])", "(B[X] & A[X])"})
+  {
+    SCOPED_TRACE(provides);
+    std::string unguarded = annotated_groups("\\noinline\\", "", provides);
+    std::string guarded = annotated_groups("", "\\noinline\\", provides);
+    std::string nodoc = annotated_groups("\\nodoc\\", "\\nodoc\\", provides);
+
+    TEST_ANNOTATION_CLASH(unguarded.c_str(), "expr",
+      "and here, where the 'noinline' annotation is different");
+    TEST_ANNOTATION_CLASH(guarded.c_str(), "expr",
+      "and here, where the 'noinline' annotation is different");
+    TEST_COMPILE(nodoc.c_str());
+  }
+}
+
+TEST_F(TraitsTest, AnnotationOfReplacedMethodDoesNotClash)
+{
+  // With X as U8, the guarded f replaces the unguarded one in both traits.
+  for(const char* provides : {"(A[U8] & B[U8])", "(B[U8] & A[U8])"})
+  {
+    std::string src = annotated_groups("\\noinline\\", "", "B[X]") +
+      "primitive Q is " + provides + "\n";
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(TraitsTest, AnnotationOfMethodKeptForItsSignatureClashes)
+{
+  // The f that X guards always applies, but returns less than the unguarded
+  // one. So the unguarded one stays, for its signature.
+  for(const char* provides : {"(A[U8, Y] & B[U8, Y])", "(B[U8, Y] & A[U8, Y])"})
+  {
+    std::string src =
+      "trait A[X: Any val, Y: Any val]\n"
+      "  fun \\noinline\\ f(): (U8 | U16) => U8(0)\n"
+      "  fun f(): U8 iftype Y <: U8 => 1\n"
+      "  fun f(): U16 iftype X <: U8 => 2\n"
+      "trait B[X: Any val, Y: Any val]\n"
+      "  fun f(): (U8 | U16)\n"
+      "  fun f(): U8 iftype Y <: U8\n"
+      "  fun f(): U16 iftype X <: U8\n"
+      "primitive P[Y: Any val] is " + std::string(provides) + "\n";
+    TEST_ANNOTATION_CLASH(src.c_str(), "expr",
+      "and here, where the 'noinline' annotation is different");
+  }
+}
+
+TEST_F(TraitsTest, LocalGuardedMethodResolvesAnnotationClashOfItsGuard)
+{
+  std::string src =
+    annotated_groups("", "\\noinline\\", "(A[X] & B[X])") +
+    "  fun f(): U8 iftype X <: U8 => 3\n";
+  std::string other_clash =
+    annotated_groups("\\noinline\\", "", "(A[X] & B[X])") +
+    "  fun f(): U8 iftype X <: U8 => 3\n";
+
+  TEST_COMPILE(src.c_str());
+  TEST_ANNOTATION_CLASH(other_clash.c_str(), "expr",
+    "and here, where the 'noinline' annotation is different");
+}
+
+TEST_F(TraitsTest, NodocStaysOnTheMethodItIsWrittenOn)
+{
+  const char* src =
+    "trait T[X: Any val]\n"
+    "  fun \\nodoc, noinline\\ f(): U8 => 1\n"
+    "  fun \\nodoc\\ g(): U8 => 1\n"
+    "  fun \\nodoc\\ h(): U8 => 1\n"
+    "  fun \\nodoc\\ h(): U8 iftype X <: U8 => 2\n"
+    "trait Sub[X: Any val] is T[X]\n"
+    "primitive P[X: Any val] is Sub[X]\n";
+
+  DO(test_compile(src, "traits"));
+
+  auto has = [this](const char* type, const char* method, const char* name)
+  {
+    ast_t* def = ast_get(lookup_type(type), stringtab(opt.strtab, method),
+      NULL);
+
+    if(ast_id(def) == TK_METHODGROUP)
+    {
+      ast_t* unguarded = ast_child(def);
+      EXPECT_EQ(ast_has_annotation(unguarded, name, opt.strtab),
+        ast_has_annotation(ast_sibling(unguarded), name, opt.strtab));
+      def = unguarded;
+    }
+
+    return ast_has_annotation(def, name, opt.strtab);
+  };
+
+  for(const char* method : {"f", "g", "h"})
+  {
+    EXPECT_TRUE(has("T", method, "nodoc")) << method;
+    EXPECT_FALSE(has("Sub", method, "nodoc")) << method;
+    EXPECT_FALSE(has("P", method, "nodoc")) << method;
+  }
+
+  EXPECT_TRUE(has("P", "f", "noinline"));
+}

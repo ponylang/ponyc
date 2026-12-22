@@ -42,7 +42,8 @@
  *    If T does NOT get an M from either (1) or (2) then we use "identical"
  *    inheritance.
  *    All Ms from T's provides list must have identical signatures when
- *    compared using the declared type parameter capabilities.
+ *    compared using the declared type parameter capabilities, and the same
+ *    annotations, except for nodoc.
  *    If exactly one default body is provided for M then T.M uses that.
  *    If multiple default bodies are provided for M then T.M is body ambiguous.
  *    If any types in T's provides list are body ambiguous for M then T.M is
@@ -964,6 +965,39 @@ static bool check_add_method(ast_t* entity, ast_t* trait_ref,
 }
 
 
+// A docstring and a `nodoc` annotation apply only to the method that they are
+// written on, so take them off an inherited copy.
+static void strip_local_docs(ast_t* method, pass_opt_t* opt)
+{
+  ast_t* doc = ast_childidx(method, 8);
+
+  if((doc != NULL) && (ast_id(doc) == TK_STRING))
+  {
+    ast_set_name(doc, "", opt->strtab);
+    ast_setid(doc, TK_NONE);
+    ast_settype(doc, NULL);
+  }
+
+  ast_t* annotations = ast_annotation(method);
+
+  if(annotations == NULL)
+    return;
+
+  ast_t* next;
+
+  for(ast_t* a = ast_child(annotations); a != NULL; a = next)
+  {
+    next = ast_sibling(a);
+
+    if(strcmp(ast_name(a), "nodoc") == 0)
+      ast_remove(a);
+  }
+
+  if(ast_child(annotations) == NULL)
+    ast_setannotation(method, NULL);
+}
+
+
 // Add a new method to the given entity, based on the specified method from
 // the specified type.
 // The trait_ref is the entry in the provides list that causes this
@@ -982,16 +1016,8 @@ static ast_t* add_method(ast_t* entity, ast_t* trait_ref, ast_t* basis_method,
   if(!check_add_method(entity, trait_ref, basis_method, name, opt))
     return NULL;
 
-  AST_GET_CHILDREN(basis_method, cap, id, typeparams, params, result,
-    guard, can_error, body, doc);
-
-  // Ignore docstring.
-  if(ast_id(doc) == TK_STRING)
-  {
-    ast_set_name(doc, "", opt->strtab);
-    ast_setid(doc, TK_NONE);
-    ast_settype(doc, NULL);
-  }
+  ast_t* body = ast_childidx(basis_method, 7);
+  strip_local_docs(basis_method, opt);
 
   ast_t* local = ast_append(ast_childidx(entity, 4), basis_method);
   bool set = ast_set(entity, name, local, SYM_DEFINED, false, opt->strtab);
@@ -1371,18 +1397,6 @@ static bool is_local_methodgroup(ast_t* group)
     first_info->local_define && second_info->local_define;
 }
 
-static void strip_method_docstring(ast_t* method, pass_opt_t* opt)
-{
-  ast_t* doc = ast_childidx(method, 8);
-
-  if((doc != NULL) && (ast_id(doc) == TK_STRING))
-  {
-    ast_set_name(doc, "", opt->strtab);
-    ast_setid(doc, TK_NONE);
-    ast_settype(doc, NULL);
-  }
-}
-
 static void attach_inherited_method_meta(ast_t* entity, ast_t* method,
   ast_t* trait_ref, ast_t* origin, pass_opt_t* opt)
 {
@@ -1400,7 +1414,7 @@ static void attach_inherited_method_meta(ast_t* entity, ast_t* method,
   if(origin != NULL)
     program_set_provided_origin(entity, method, origin);
 
-  strip_method_docstring(method, opt);
+  strip_local_docs(method, opt);
   rescope_copied_method(&method, entity, opt);
 }
 
@@ -1489,6 +1503,62 @@ static ast_t* find_matching_spec(ast_t* first_spec, size_t limit,
   return matched;
 }
 
+// Whether `other` has every argument of `annotation`.
+static bool has_annotation_args(ast_t* annotation, ast_t* other)
+{
+  for(ast_t* a = ast_child(annotation); a != NULL; a = ast_sibling(a))
+  {
+    bool found = false;
+
+    for(ast_t* b = ast_child(other); !found && (b != NULL); b = ast_sibling(b))
+      found = compare_signature_nodes(a, b, COMPARE_EXACT);
+
+    if(!found)
+      return false;
+  }
+
+  return true;
+}
+
+
+// The name of an annotation on `method` that `other` doesn't have with the same
+// arguments, or NULL. Ignores `nodoc` and annotations that the compiler added.
+static const char* unmatched_annotation(ast_t* method, ast_t* other)
+{
+  ast_t* annotations = ast_annotation(method);
+  ast_t* others = ast_annotation(other);
+
+  if(annotations == NULL)
+    return NULL;
+
+  for(ast_t* a = ast_child(annotations); a != NULL; a = ast_sibling(a))
+  {
+    const char* name = ast_name(a);
+
+    if((strcmp(name, "nodoc") == 0) ||
+      (strncmp(name, "ponyint", strlen("ponyint")) == 0))
+      continue;
+
+    bool found = false;
+
+    if(others != NULL)
+    {
+      for(ast_t* b = ast_child(others); !found && (b != NULL);
+        b = ast_sibling(b))
+      {
+        found = (name == ast_name(b)) && has_annotation_args(a, b) &&
+          has_annotation_args(b, a);
+      }
+    }
+
+    if(!found)
+      return name;
+  }
+
+  return NULL;
+}
+
+
 // The provided method must already be reified.
 static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   ast_t* method, ast_t* trait_ref, ast_t* origin,
@@ -1513,8 +1583,14 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
   if(info->local_define)
     return true;
 
-  if(!compare_signature_nodes(existing_method, method,
-    COMPARE_INHERITED_SIGNATURE))
+  bool same_signature = compare_signature_nodes(existing_method, method,
+    COMPARE_INHERITED_SIGNATURE);
+  const char* annotation = unmatched_annotation(existing_method, method);
+
+  if(annotation == NULL)
+    annotation = unmatched_annotation(method, existing_method);
+
+  if(!same_signature || (annotation != NULL))
   {
     // During pass_traits, defer clashes involving guarded methods or method
     // groups until post-PASS_TRAITS simplification resolves dead defaults.
@@ -1538,12 +1614,20 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
       "clashing definitions for method '%s' provided, local disambiguation "
       "required",
       method_name);
-    ast_error_continue(opt->check.errors, trait_ref,
-      "provided here, type: %s",
-      ast_print_type(method, opt->strtab));
-    ast_error_continue(opt->check.errors, info->trait_ref,
-      "and here, type: %s",
-      ast_print_type(existing_method, opt->strtab));
+
+    if(!same_signature)
+    {
+      ast_error_continue(opt->check.errors, trait_ref,
+        "provided here, type: %s",
+        ast_print_type(method, opt->strtab));
+      ast_error_continue(opt->check.errors, info->trait_ref,
+        "and here, type: %s",
+        ast_print_type(existing_method, opt->strtab));
+    } else {
+      ast_error_continue(opt->check.errors, trait_ref, "provided here");
+      ast_error_continue(opt->check.errors, info->trait_ref,
+        "and here, where the '%s' annotation is different", annotation);
+    }
 
     info->failed = true;
     return false;
@@ -1596,7 +1680,6 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
     ast_childidx(existing_method, 2), opt);
   graft_body_params(existing_body, ast_childidx(method, 3),
     ast_childidx(existing_method, 3));
-  mutation_inherit_body_selector(method, existing_body);
 
   rescope_copied_method(&existing_method, entity, opt);
 

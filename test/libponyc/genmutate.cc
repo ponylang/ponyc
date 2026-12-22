@@ -1833,10 +1833,10 @@ TEST_F(GenMutateCodegenTest, NomutateOnInheritedDefaultSuppressesMutation)
     "    Mixed.calculate()\n"
     "    Reversed.calculate(1)\n"
     "    Chained.calculate(1)\n"
-    "    Plain.calculate(1)\n"
+    "    Plain.calculate()\n"
     "\n"
     "trait Signature\n"
-    "  fun calculate(x: U64 = U64(5) + 1): U64\n"
+    "  fun \\nomutate\\ calculate(x: U64 = U64(5) + 1): U64\n"
     "\n"
     "trait Suppressed\n"
     "  fun \\nomutate\\ calculate(x: U64 = U64(5) + 1): U64 =>\n"
@@ -1851,15 +1851,18 @@ TEST_F(GenMutateCodegenTest, NomutateOnInheritedDefaultSuppressesMutation)
     "primitive Reversed is (Suppressed & Signature)\n"
     "trait Combined is (Signature & Suppressed)\n"
     "primitive Chained is Combined\n"
-    "primitive Plain is (Signature & Unsuppressed)\n";
+    "trait PlainSignature\n"
+    "  fun calculate(x: U64 = U64(5) + 1): U64\n"
+    "primitive Plain is (PlainSignature & Unsuppressed)\n";
 
   opt.mutate = true;
   opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_RVR;
   DO(test_compile(src, "ir"));
 
-  // Each primitive's default argument is the one in the trait whose body it
-  // takes, so Signature's default (line 10) is used by none of them.
-  EXPECT_EQ(count_category_at_file("", 10, "aor"), 0u);
+  // Plain's default argument is the one in the trait whose body it takes, so
+  // PlainSignature's default (line 26) isn't used.
+  EXPECT_EQ(count_category_at_file("", 26, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 17, "aor"), 0u);
   EXPECT_EQ(count_category_at_file("", 14, "aor"), 0u);
   EXPECT_EQ(count_category_at_file("", 14, "rvr"), 0u);
   EXPECT_GT(count_category_at_file("", 18, "aor"), 0u);
@@ -1867,9 +1870,9 @@ TEST_F(GenMutateCodegenTest, NomutateOnInheritedDefaultSuppressesMutation)
 }
 
 
-// Signature's \nomutate\ marks a declaration with no code. The lambdas are
-// written in Donor, whose annotations alone decide their mutants.
-TEST_F(GenMutateCodegenTest, NomutateOnBodilessSignatureLeavesTraitLambdas)
+// The lambdas in Donor's method keep their mutants when a type also provides
+// Signature.
+TEST_F(GenMutateCodegenTest, BodyBesideSignatureKeepsTraitLambdas)
 {
   const char* src =
     "interface val Inner\n"
@@ -1877,7 +1880,7 @@ TEST_F(GenMutateCodegenTest, NomutateOnBodilessSignatureLeavesTraitLambdas)
     "interface val Outer\n"
     "  fun apply(): Inner\n"
     "trait Signature\n"
-    "  fun \\nomutate\\ get(): Outer\n"
+    "  fun get(): Outer\n"
     "trait Donor\n"
     "  fun get(): Outer =>\n"
     "    {(): Inner => {(x: U64): Bool =>\n"
@@ -1887,16 +1890,10 @@ TEST_F(GenMutateCodegenTest, NomutateOnBodilessSignatureLeavesTraitLambdas)
     "    }}\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    unmarked()\n"
-    "    marked()\n"
+    "    with_signature()\n"
     "    let plain = {(x: U64): Bool => (x + 1) > 5}\n"
     "    plain(8)\n"
-    "  fun unmarked() =>\n"
-    "    let obj = object is Donor end\n"
-    "    let outer = obj.get()\n"
-    "    let inner = outer()\n"
-    "    inner(8)\n"
-    "  fun marked() =>\n"
+    "  fun with_signature() =>\n"
     "    let obj = object is (Signature & Donor) end\n"
     "    let outer = obj.get()\n"
     "    let inner = outer()\n"
@@ -1909,14 +1906,14 @@ TEST_F(GenMutateCodegenTest, NomutateOnBodilessSignatureLeavesTraitLambdas)
   EXPECT_GT(count_category_at_file("", 11, "aor"), 0u);
   EXPECT_GT(count_category_at_file("", 11, "ror"), 0u);
   EXPECT_GT(count_category_at_file("", 12, "ror"), 0u);
-  EXPECT_GT(count_category_at_file("", 18, "aor"), 0u);
-  EXPECT_GT(count_category_at_file("", 18, "ror"), 0u);
+  EXPECT_GT(count_category_at_file("", 17, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 17, "ror"), 0u);
 }
 
 
-// Marked's \nomutate\ marks a declaration with no code, so the lambda
-// written in Maker keeps its mutants.
-TEST_F(GenMutateCodegenTest, NomutateOnBodilessSignatureLeavesRecursiveLambda)
+// An object literal in Maker's method provides Signature and Maker. The lambda
+// in the method keeps its mutants.
+TEST_F(GenMutateCodegenTest, BodyBesideSignatureKeepsRecursiveLambda)
 {
   const char* src =
     "trait Maker\n"
@@ -1924,10 +1921,10 @@ TEST_F(GenMutateCodegenTest, NomutateOnBodilessSignatureLeavesRecursiveLambda)
     "    if rounds == 0 then\n"
     "      {(x: U64): U64 => x + 1}(rounds)\n"
     "    else\n"
-    "      object is (Marked & Maker) end\n"
+    "      object is (Signature & Maker) end\n"
     "    end\n"
-    "trait Marked\n"
-    "  fun \\nomutate\\ make(rounds: U64): (Maker val | U64)\n"
+    "trait Signature\n"
+    "  fun make(rounds: U64): (Maker val | U64)\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let initial = object is Maker end\n"
@@ -1973,33 +1970,6 @@ TEST_F(GenMutateCodegenTest, CopiedLiteralDefaultsCombineNestedExclusions)
   EXPECT_EQ(count_category_at_file("", 6, "aor"), 0u);
   EXPECT_EQ(count_category_at_file("", 6, "ror"), 0u);
   EXPECT_GT(count_category_at_file("", 6, "cr"), 0u);
-}
-
-
-TEST_F(GenMutateCodegenTest, UnreachableAdoptedDefaultDoesNotSuppressLambda)
-{
-  const char* src =
-    "interface val Closure\n"
-    "  fun apply(x: U64): U64\n"
-    "trait Signature\n"
-    "  fun \\nomutate\\ get(): Closure\n"
-    "trait Donor\n"
-    "  fun get(): Closure => {(x: U64): U64 => x + 1}\n"
-    "primitive Unused\n"
-    "  fun apply(): Closure =>\n"
-    "    let obj = object is (Signature & Donor) end\n"
-    "    obj.get()\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let obj = object is Donor end\n"
-    "    let closure = obj.get()\n"
-    "    closure(4)\n";
-
-  opt.mutate = true;
-  opt.mutate_operators = MUTATE_OP_AOR;
-  DO(test_compile(src, "ir"));
-
-  EXPECT_EQ(count_category_at_file("", 6, "aor"), 2u);
 }
 
 
@@ -7298,9 +7268,11 @@ TEST_F(GenMutateCodegenTest, MutationSelectorFollowsInheritedBody)
 {
   const char* src =
     "trait Signature\n"
-    "  fun check(x: U64 = U64(5) + 1): Bool\n"
+    "  fun \\mutate_only(ror)\\ check("
+    "x: U64 = if (U64(5) + 1) > 2 then 6 else 7 end): Bool\n"
     "trait Donor\n"
-    "  fun \\mutate_only(ror)\\ check(x: U64 = U64(5) + 1): Bool =>\n"
+    "  fun \\mutate_only(ror)\\ check("
+    "x: U64 = if (U64(5) + 1) > 2 then 6 else 7 end): Bool =>\n"
     "    (x + 1) > 5\n"
     "primitive \\nomutate\\ Direct is Donor\n"
     "primitive Mixed is (Signature & Donor)\n"
@@ -7346,11 +7318,13 @@ TEST_F(GenMutateCodegenTest, MutationSelectorFollowsInheritedBody)
   EXPECT_EQ(owners(14, "aor"), std::set<std::string>{"Narrowable"});
   EXPECT_EQ(owners(14, "ror"), std::set<std::string>{"Narrowable"});
   EXPECT_TRUE(owners(14, "uoi").empty());
-  // Mixed, Reversed and Chained take Donor's default argument (line 4), with
-  // Donor's selector, not Signature's (line 2).
+  // Mixed, Reversed and Chained take Donor's default argument (line 4), not
+  // Signature's (line 2).
   EXPECT_EQ(count_category_at_file("", 2, "aor"), 0u);
+  EXPECT_EQ(count_category_at_file("", 2, "ror"), 0u);
   EXPECT_EQ(count_category_at_file("", 2, "uoi"), 0u);
   EXPECT_EQ(count_category_at_file("", 4, "aor"), 0u);
+  EXPECT_GT(count_category_at_file("", 4, "ror"), 0u);
   EXPECT_EQ(count_category_at_file("", 4, "uoi"), 0u);
 }
 
@@ -7499,14 +7473,16 @@ TEST_F(GenMutateCodegenTest, MutationSelectorFollowsConstructorInitializers)
 TEST_F(GenMutateCodegenTest, MutationSelectorKeepsSignatureDefaultsSeparate)
 {
   const char* src =
-    "trait Signature\n"
-    "  fun \\nomutate\\ apply(x: U64 = U64(5) + 1): U64\n"
+    "trait SelectedSignature\n"
+    "  fun \\mutate_only(aor)\\ apply(x: U64 = U64(5) + 1): U64\n"
     "trait Selected\n"
     "  fun \\mutate_only(aor)\\ apply(x: U64 = U64(5) + 1): U64 => x + 1\n"
     "trait Bare\n"
     "  fun apply(x: U64 = U64(5) + 1): U64 => x + 1\n"
-    "primitive SelectedBody is (Signature & Selected)\n"
-    "primitive BareBody is (Signature & Bare)\n"
+    "trait BareSignature\n"
+    "  fun apply(x: U64 = U64(5) + 1): U64\n"
+    "primitive SelectedBody is (SelectedSignature & Selected)\n"
+    "primitive BareBody is (BareSignature & Bare)\n"
     "actor Main\n"
     "  new create(env: Env) => SelectedBody(); BareBody(); BareBody(7)\n";
 
@@ -7516,10 +7492,12 @@ TEST_F(GenMutateCodegenTest, MutationSelectorKeepsSignatureDefaultsSeparate)
 
   // Each primitive's default argument is the one in the trait whose body it
   // takes, under that trait's selector: SelectedBody's is Selected's (aor
-  // only), BareBody's is Bare's (unselected). Signature's (line 2) is used by
-  // neither.
+  // only), BareBody's is Bare's (unselected). The ones in the signatures (lines
+  // 2 and 8) aren't used.
   EXPECT_EQ(count_category_at_file("", 2, "aor"), 0u);
   EXPECT_EQ(count_category_at_file("", 2, "uoi"), 0u);
+  EXPECT_EQ(count_category_at_file("", 8, "aor"), 0u);
+  EXPECT_EQ(count_category_at_file("", 8, "uoi"), 0u);
   EXPECT_GT(count_category_at_file("", 4, "aor"), 0u);
   EXPECT_EQ(count_category_at_file("", 4, "uoi"), 0u);
   EXPECT_GT(count_category_at_file("", 6, "aor"), 0u);
@@ -7601,54 +7579,6 @@ TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessBehaviorDefault)
   EXPECT_GT(count_category_at_file("", 4, "uoi"), 0u);
 }
 
-
-// A selector on a signature without a body applies only to that signature's
-// default, which a call through Sig uses. The body and default that Body
-// supplies keep both aor and ror mutants. Each order of Sig and Body in the
-// `is` list gets its own program, so a count from one order can't satisfy an
-// assertion for the other.
-static std::string bodiless_selector_order_src(const char* provides)
-{
-  return std::string(
-    "trait Sig\n"
-    "  fun \\mutate_only(ror)\\ f(x: Bool = (U64(5) + 1) > 2): Bool\n"
-    "trait Body\n"
-    "  fun f(x: Bool = (U64(5) + 1) > 2): Bool =>\n"
-    "    x and ((U64(1) + 2) > 1)\n"
-    "primitive P is ") + provides + "\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    P.f()\n"
-    "    let s: Sig val = P; s.f()\n";
-}
-
-TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessSignatureSigFirst)
-{
-  opt.mutate = true;
-  opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_ROR;
-  DO(test_compile(bodiless_selector_order_src("(Sig & Body)").c_str(), "ir"));
-
-  EXPECT_EQ(count_category_at_file("", 2, "aor"), 0u);
-  EXPECT_GT(count_category_at_file("", 2, "ror"), 0u);
-  EXPECT_GT(count_category_at_file("", 4, "aor"), 0u);
-  EXPECT_GT(count_category_at_file("", 4, "ror"), 0u);
-  EXPECT_GT(count_category_at_file("", 5, "aor"), 0u);
-  EXPECT_GT(count_category_at_file("", 5, "ror"), 0u);
-}
-
-TEST_F(GenMutateCodegenTest, MutationSelectorOnBodilessSignatureBodyFirst)
-{
-  opt.mutate = true;
-  opt.mutate_operators = MUTATE_OP_AOR | MUTATE_OP_ROR;
-  DO(test_compile(bodiless_selector_order_src("(Body & Sig)").c_str(), "ir"));
-
-  EXPECT_EQ(count_category_at_file("", 2, "aor"), 0u);
-  EXPECT_GT(count_category_at_file("", 2, "ror"), 0u);
-  EXPECT_GT(count_category_at_file("", 4, "aor"), 0u);
-  EXPECT_GT(count_category_at_file("", 4, "ror"), 0u);
-  EXPECT_GT(count_category_at_file("", 5, "aor"), 0u);
-  EXPECT_GT(count_category_at_file("", 5, "ror"), 0u);
-}
 
 // A trait that provides Sig without redeclaring f keeps Sig's selector on
 // Sig's default, for a call through that trait.

@@ -2,7 +2,7 @@ interface \nodoc\ _Closure
   fun apply(x: U64): U64
 
 trait \nodoc\ _Signature
-  fun \nomutate\ get(): _Closure val
+  fun get(): _Closure val
 
 trait \nodoc\ _Donor[A: Any val]
   fun get(): _Closure val =>

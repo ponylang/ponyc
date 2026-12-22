@@ -409,18 +409,13 @@ TEST_F(AnnotationsTest, MutationSelectorOnConcreteMethodWithoutBody)
   DO(test_expected_errors(src, "syntax", errs));
 }
 
-// A type's mutation limit doesn't apply to a selector on a signature without
-// a body that the type inherits. The (Sig & Donor) order is left out: it
-// reports a false limit error, tracked in
-// https://github.com/ponylang/ponyc/discussions/6763.
+// A type's mutation limit doesn't apply to a selector on a method without a
+// body in a trait that the type provides.
 TEST_F(AnnotationsTest, MutationSelectorOnBodilessSignatureIgnoresTypeLimit)
 {
   const char* src =
     "trait Sig\n"
     "  fun \\mutate_only(aor)\\ check(x: U64 = U64(5) + 1): Bool\n"
-    "trait Donor\n"
-    "  fun check(x: U64 = U64(5) + 1): Bool => (x + 1) > 5\n"
-    "primitive \\mutate_only(ror)\\ DonorFirst is (Donor & Sig)\n"
     "primitive \\mutate_only(ror)\\ Local is Sig\n"
     "  fun check(x: U64 = U64(5) + 1): Bool => (x + 1) > 5\n";
 
@@ -443,7 +438,7 @@ TEST_F(AnnotationsTest, MutationSelectorChecksUnusedMethodsAndDefaults)
 {
   const char* src =
     "trait Signature\n"
-    "  fun check(x: U64): Bool\n"
+    "  fun \\mutate_only(ror, aor)\\ check(x: U64): Bool\n"
     "trait Default\n"
     "  fun \\mutate_only(aor, ror)\\ check(x: U64): Bool => (x + 1) > 0\n"
     "primitive \\mutate_except(ror)\\ Mixed is (Signature & Default)\n"
@@ -466,7 +461,7 @@ TEST_F(AnnotationsTest, MutationSelectorChecksUnusedMethodsAndDefaults)
   DO(test_expected_error_frames(src, "traits", errs, frames));
 
   errormsg_t* inherited = errors_get_first(opt.check.errors);
-  EXPECT_EQ(inherited->line, 4u);
+  EXPECT_EQ(inherited->line, 2u);
   EXPECT_EQ(inherited->frame->line, 5u);
   EXPECT_EQ(inherited->next->line, 8u);
   EXPECT_EQ(inherited->next->frame->line, 6u);
