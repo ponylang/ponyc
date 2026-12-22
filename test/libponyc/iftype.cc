@@ -2455,8 +2455,7 @@ TEST_F(IftypeTest, GuardNarrowsDefaultInLiteralText)
   // not the enclosing iftype's narrowing, because the default is used only
   // where g's guard holds. A in g's parameter type names the enclosing
   // iftype's narrowing, as a specialization's parameter types must equal the
-  // unguarded method's. g can't be called yet (#6727), so this only checks
-  // that the literal compiles.
+  // unguarded method's.
   const char* src =
     "trait val Bar\n"
     "trait val Qux\n"
@@ -2466,13 +2465,13 @@ TEST_F(IftypeTest, GuardNarrowsDefaultInLiteralText)
     "  fun v(): U8 => 1\n"
 
     "class C[A: Any val]\n"
-    "  fun f(): U8 =>\n"
+    "  fun f(a: A): U8 =>\n"
     "    iftype A <: Qux then\n"
     "      let o = object\n"
     "        fun g(z: A, x: U8 = NeedBar[A].v()): U8 iftype A <: Bar => x\n"
     "        fun g(z: A, x: U8 = 0): U8 => 100\n"
     "      end\n"
-    "      0\n"
+    "      o.g(a)\n"
     "    else\n"
     "      0\n"
     "    end\n"

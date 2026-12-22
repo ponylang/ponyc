@@ -12452,6 +12452,124 @@ TEST_F(LambdaTest, ActorObjectLiteralConstructorReturnsTag)
   DO(test_first_info_at("receiver type: object literal tag", 11, 5));
 }
 
+// Each constructor in a group takes the literal's defaults, as a constructor
+// on its own does.
+TEST_F(LambdaTest, ActorObjectLiteralGroupedConstructorReturnsTag)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = object\n"
+    "      new make[A: Any val]() => None\n"
+    "      new make[A: Any val]() iftype A <: U8 => None\n"
+    "      be b() => None\n"
+    "      fun ref bump(): U64 => 1\n"
+    "    end\n"
+    "    let r = a.make[U8]()\n"
+    "    r.b()\n"
+    "    r.bump()\n"
+    "    let s = a.make[U16]()\n"
+    "    s.b()\n"
+    "    s.bump()";
+
+  const char* errs[] = {"receiver type is not a subtype of target type",
+    "receiver type is not a subtype of target type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(LambdaTest, PrimitiveObjectLiteralGroupedConstructorReturnsVal)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p = object\n"
+    "      new make[A: Any val]() => None\n"
+    "      new make[A: Any val]() iftype A <: U8 => None\n"
+    "    end\n"
+    "    let u: Any val = p.make[U8]()\n"
+    "    let v: Any val = p.make[U16]()";
+
+  TEST_COMPILE(src);
+}
+
+// An object literal has a generated create, so it can't declare one, with or
+// without a guard.
+TEST_F(LambdaTest, ObjectLiteralCreateRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      fun get(): U32 => 7\n"
+    "      new create() => None\n"
+    "    end";
+
+  const char* errs[] = {"can't reuse name 'create'", NULL};
+  DO(test_errors_at(src, errs, 5, 7));
+}
+
+TEST_F(LambdaTest, ObjectLiteralCreateFunctionRejected)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      fun get(): U32 => 7\n"
+    "      fun create(): U32 => 1\n"
+    "    end";
+
+  const char* errs[] = {"can't reuse name 'create'", NULL};
+  DO(test_errors_at(src, errs, 5, 7));
+}
+
+TEST_F(LambdaTest, ObjectLiteralGuardedCreateRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any val](): U32 =>\n"
+    "    let o = object\n"
+    "      fun get(): U32 => 7\n"
+    "      new create() iftype A <: U8 => None\n"
+    "    end\n"
+    "    o.get()";
+
+  const char* errs[] = {"can't reuse name 'create'", NULL};
+  DO(test_errors_at(src, errs, 5, 7));
+}
+
+// With a capture, the generated create has a parameter and sets a field.
+TEST_F(LambdaTest, ObjectLiteralGuardedCreateWithCaptureRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any val](n: U32): U32 =>\n"
+    "    let o = object\n"
+    "      fun get(): U32 => n\n"
+    "      new create() iftype A <: U8 => None\n"
+    "    end\n"
+    "    o.get()";
+
+  const char* errs[] = {"can't reuse name 'create'", NULL};
+  DO(test_errors_at(src, errs, 5, 7));
+}
+
+// The method group's name is the literal's own name for its other methods, as
+// a method's name is.
+TEST_F(LambdaTest, ObjectLiteralMethodGroupNameClashesWithParameter)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let o = object\n"
+    "      fun g[A: Any val](): U8 => 0\n"
+    "      fun g[A: Any val](): U8 iftype A <: U8 => 2\n"
+    "      fun h(g: U8): U8 => g\n"
+    "    end";
+
+  const char* errs[] = {"can't reuse name 'g'", NULL};
+  DO(test_errors_at(src, errs, 6, 13));
+}
+
 TEST_F(LambdaTest, ActorObjectLiteralConstructorResultHidesFields)
 {
   const char* src =

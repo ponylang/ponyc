@@ -447,6 +447,11 @@ static ast_result_t scope_entity(pass_opt_t* opt, ast_t* ast)
       }
 
       case TK_METHODGROUP:
+        // The first scope pass over an object literal made this group. The
+        // literal's symbols are cleared before the pass runs again.
+        if(!set_scope(opt, members, ast_childidx(ast_child(member), 1), member,
+          false))
+          return AST_ERROR;
         break;
 
       default:
