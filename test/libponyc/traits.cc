@@ -178,9 +178,9 @@ TEST_F(TraitsTest, MultiInheritNoLocalParamTypeFail)
     "trait T2\n"
     "  fun f(x: B)\n"
 
-    "trait T3 is T1, T2";
+    "trait T3 is (T1 & T2)";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "clashing definitions for method 'f' provided");
 }
 
 
@@ -195,9 +195,9 @@ TEST_F(TraitsTest, MultiInheritNoLocalParamNameFail)
     "trait T2\n"
     "  fun f(y: A)\n"
 
-    "trait T3 is T1, T2";
+    "trait T3 is (T1 & T2)";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "clashing definitions for method 'f' provided");
 }
 
 
@@ -210,9 +210,9 @@ TEST_F(TraitsTest, MultiInheritNoLocalParamDefaultValueFail)
     "trait T2\n"
     "  fun f(x: U32 = 2)\n"
 
-    "trait T3 is T1, T2";
+    "trait T3 is (T1 & T2)";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "clashing definitions for method 'f' provided");
 }
 
 
@@ -228,9 +228,9 @@ TEST_F(TraitsTest, MultiInheritNoLocalReturnTypeFail)
     "trait T2\n"
     "  fun f(): B\n"
 
-    "trait T3 is T1, T2";
+    "trait T3 is (T1 & T2)";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "clashing definitions for method 'f' provided");
 }
 
 
@@ -243,9 +243,9 @@ TEST_F(TraitsTest, MultiInheritNoLocalErrorsFail)
     "trait T2\n"
     "  fun f()\n"
 
-    "trait T3 is T1, T2";
+    "trait T3 is (T1 & T2)";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "clashing definitions for method 'f' provided");
 }
 
 
@@ -258,9 +258,9 @@ TEST_F(TraitsTest, MultiInheritNoLocalCapFail)
     "trait T2\n"
     "  fun ref f()\n"
 
-    "trait T3 is T1, T2";
+    "trait T3 is (T1 & T2)";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "clashing definitions for method 'f' provided");
 }
 
 
@@ -747,21 +747,46 @@ TEST_F(TraitsTest, TypeParamRefBeforeTypeParam)
 }
 
 
-TEST_F(TraitsTest, InterfaceStructuralMissingSpecializations)
+TEST_F(TraitsTest, UnguardedMethodCoversInterfaceSpecialization)
 {
+  // Container has no specialization, but its method has the result that the
+  // interface's specialization needs.
   const char* src =
+    "trait val Marker\n"
+
     "interface Describable[A: Any val]\n"
     "  fun describe(): None\n"
-    "  fun describe(): None iftype A <: Stringable val\n"
+    "  fun describe(): None iftype A <: Marker\n"
 
     "class Container[A: Any val]\n"
     "  fun describe(): None => None\n"
 
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let c: Describable[U32] = Container[U32]";
+    "primitive P[A: Any val]\n"
+    "  fun apply(c: Container[A]): Describable[A] => c";
 
-  TEST_ERROR(src);
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(TraitsTest, UnguardedMethodDoesntCoverInterfaceSpecialization)
+{
+  const char* src =
+    "trait val Marker\n"
+
+    "interface Describable[A: Any val]\n"
+    "  fun describe(): (U8 | None)\n"
+    "  fun describe(): U8 iftype A <: Marker\n"
+
+    "class Container[A: Any val]\n"
+    "  fun describe(): (U8 | None) => None\n"
+
+    "primitive P[A: Any val]\n"
+    "  fun apply(c: Container[A]): Describable[A] => c";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "function body isn't the result type",
+    "isn't a subtype of the supertype's method below, and ponyc can't show "
+    "that the two are never chosen for the same types"));
 }
 
 
@@ -1676,24 +1701,25 @@ TEST_F(TraitsTest, ParamShadowsInheritedBehaviour)
 {
   const char* src =
     "trait Foo\n"
-    "  be run()\n"
+    "  be run() => None\n"
 
     "actor Bar is Foo\n"
-    "  be run() => None\n"
     "  fun foo(run: U32) => None";
 
-  TEST_ERROR(src);
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'run'", "previous use of 'run'");
 }
 
-TEST_F(TraitsTest, ParamShadowsInheritedMethodGroup)
+TEST_F(TraitsTest, ParamShadowsMethodGroup)
 {
   const char* src =
+    "trait val Marker\n"
+
     "class Foo[A: Any val]\n"
     "  fun bar(): None => None\n"
-    "  fun bar(): None iftype A <: Stringable val => None\n"
+    "  fun bar(): None iftype A <: Marker => None\n"
     "  fun baz(bar: U32) => None";
 
-  TEST_ERROR(src);
+  TEST_ERROR_WITH_NOTE(src, "can't reuse name 'bar'", "previous use of 'bar'");
 }
 
 

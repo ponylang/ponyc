@@ -316,12 +316,11 @@ TEST_F(LiteralTest, CantInfer_Match_InvalidElse)
     "  fun test(q: Bool): I16 => \n"
     "    match q\n"
     "    | true => 1\n"
-    "    | false => 1\n"
     "    else\n"
     "      7.0\n"
     "    end\n";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "Inferred possibly integer type I16 for float literal");
 }
 
 
@@ -343,10 +342,10 @@ TEST_F(LiteralTest, CantInfer_While_InvalidReturnValue)
     "    while true do\n"
     "      72\n"
     "    else\n"
-    "      ""\n"
+    "      \"\"\n"
     "    end\n";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
 }
 
 
@@ -356,12 +355,12 @@ TEST_F(LiteralTest, CantInfer_While_InvalidElseValue )
     "class Foo14c\n"
     "  fun test(): String =>\n"
     "    while true do\n"
-    "      ""\n"
+    "      \"\"\n"
     "    else\n"
     "      63\n"
     "    end\n";
 
-  TEST_ERROR(src);
+  TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
 }
 
 // See #3531, inference wasn't being done across partial functions
