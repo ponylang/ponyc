@@ -482,6 +482,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crashes when using a tuple as an interface ([PR #8346](https://github.com/ponylang/ponyc/pull/8346))
 - Fix pony-lsp not starting with a missing workspace folder or with projects that link to each other ([PR #8354](https://github.com/ponylang/ponyc/pull/8354))
 - Fix compiler errors and crashes for `\by_value\` FFI calls ([PR #8335](https://github.com/ponylang/ponyc/pull/8335))
+- Fix linking a runtime for the wrong word size on Linux ([PR #8345](https://github.com/ponylang/ponyc/pull/8345))
 
 ### Added
 
