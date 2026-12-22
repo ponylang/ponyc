@@ -21,6 +21,7 @@ actor \nodoc\ Main is TestList
     test(_EqHashTest)
     test(_ParallelCompilerTest)
     test(_ASTSourceFile)
+    test(_ErrorInfos)
     test(_ASTEndPosInheritedTypeParam)
     test(_ASTEndPosRenamedCapture)
     test(_ASTVisitSkipsInheritedCode)
