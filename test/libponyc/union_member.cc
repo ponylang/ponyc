@@ -1127,14 +1127,18 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithDifferentSignaturesOfEachForm)
 
 TEST_F(UnionMemberTest, BareLambdaBranchesThatFitDeclaredType)
 {
-  // The branches have different signatures, and each one fits the declared
-  // type, so the value has the declared type.
+  // Each signature is equivalent to the one of the declared type, but the
+  // parameter types aren't the same kind of type, so the branches don't combine
+  // on their own.
   const char* src =
-    "class C\n"
+    "trait val T1\n"
+    "trait val T2 is T1\n"
+    "class val C is T2\n"
     "primitive P\n"
     "  fun f(c: Bool): U32 =>\n"
-    "    let g: @{(C ref): U32} =\n"
-    "      if c then @{(x: C ref): U32 => 0} else @{(x: C box): U32 => 0} end\n"
+    "    let g: @{(T2 val): U32} =\n"
+    "      if c then @{(x: T2 val): U32 => 0} "
+    "else @{(x: (T1 val & T2 val)): U32 => 0} end\n"
     "    g(C)\n"
     MAIN_CALLS_F;
 
@@ -1145,9 +1149,12 @@ TEST_F(UnionMemberTest, BareLambdaBranchesThatFitDeclaredType)
 TEST_F(UnionMemberTest, BareLambdaBranchesThatFitDeclaredResultType)
 {
   const char* src =
+    "trait val T1\n"
+    "trait val T2 is T1\n"
     "primitive P\n"
-    "  fun f(c: Bool): @{(P ref): U32} =>\n"
-    "    if c then @{(x: P ref): U32 => 0} else @{(x: P box): U32 => 0} end\n"
+    "  fun f(c: Bool): @{(T2 val): U32} =>\n"
+    "    if c then @{(x: T2 val): U32 => 0} "
+    "else @{(x: (T1 val & T2 val)): U32 => 0} end\n"
     MAIN_CALLS_F;
 
   TEST_COMPILE(src);
@@ -1157,11 +1164,13 @@ TEST_F(UnionMemberTest, BareLambdaBranchesThatFitDeclaredResultType)
 TEST_F(UnionMemberTest, BareLambdaBranchesThatFitParameterType)
 {
   const char* src =
+    "trait val T1\n"
+    "trait val T2 is T1\n"
     "primitive P\n"
-    "  fun g(h: @{(P ref): U32}) => None\n"
+    "  fun g(h: @{(T2 val): U32}) => None\n"
     "  fun f(c: Bool) =>\n"
-    "    g(if c then @{(x: P ref): U32 => 0} else @{(x: P box): U32 => 0} "
-    "end)\n"
+    "    g(if c then @{(x: T2 val): U32 => 0} "
+    "else @{(x: (T1 val & T2 val)): U32 => 0} end)\n"
     MAIN_CALLS_F;
 
   TEST_COMPILE(src);
@@ -1178,6 +1187,49 @@ TEST_F(UnionMemberTest, BareLambdaBranchesThatDontFitDeclaredType)
 
   TEST_ERROR_WITH_INFOS(src, BARE_LAMBDAS_DIFFER,
     EXPECTED_TYPE_INFO("@{(U32): U32} val"), NULL);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaBranchThatWouldNeedConversion)
+{
+  // The declared result type is a pointer. The first branch returns a machine
+  // word.
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let g: @{(U32): (U32 | None)} =\n"
+    "      if c then " L1 " else @{(x: U32): (U32 | None) => x} end\n"
+    MAIN;
+
+  TEST_ERROR_WITH_INFOS(src, BARE_LAMBDAS_DIFFER,
+    EXPECTED_TYPE_INFO("@{(U32): (U32 | None)} val"), NULL);
+}
+
+
+TEST_F(UnionMemberTest, BareLambdaTypeBranchesThatWouldNeedConversion)
+{
+  // Neither branch's type is a subtype of the other, so no branch's type stands
+  // for both.
+  const char* exprs[] = {
+    "if c then t else u end",
+    "if c then u else t end",
+    "if c then " L1 " else u end",
+    NULL
+  };
+
+  for(size_t i = 0; exprs[i] != NULL; i++)
+  {
+    SCOPED_TRACE(exprs[i]);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "primitive P\n"
+      "  fun f(c: Bool, t: @{(U32): U32}, u: @{(U32): (U32 | None)}) =>\n"
+      "    let g = ") + exprs[i] + "\n"
+      MAIN;
+
+    TEST_ERRORS_1(src.c_str(), BARE_LAMBDAS_DIFFER);
+  }
 }
 
 
@@ -1336,25 +1388,26 @@ TEST_F(UnionMemberTest, BareLambdaBranchesDifferMessageListsTheTypes)
 }
 
 
-// The context of each of these values expects the type @{(C ref): U32}. The
-// branches have different signatures, and each one fits that type.
+// The context of each of these values expects the type @{(T2 val): U32}. Each
+// branch fits that type, but the branches don't combine on their own.
 #define FIT_VALUE \
-  "(if c then @{(x: C ref): U32 => 0} else @{(x: C box): U32 => 0} end)"
+  "(if c then @{(x: T2 val): U32 => 0} " \
+  "else @{(x: (T1 val & T2 val)): U32 => 0} end)"
 
 TEST_F(UnionMemberTest, BareLambdaBranchesThatFitTheExpectedTypeOfEachContext)
 {
   const char* bodies[] = {
-    "var g: @{(C ref): U32} = _g; g = " FIT_VALUE,
+    "var g: @{(T2 val): U32} = _g; g = " FIT_VALUE,
     "_g = " FIT_VALUE,
     "take(where h = " FIT_VALUE ")",
-    "let t: (Bool, @{(C ref): U32}) = (c, " FIT_VALUE ")",
-    "let g: @{(C ref): U32} = recover " FIT_VALUE " end",
-    "let g: @{(C ref): U32} = if c then " FIT_VALUE " else _g end",
+    "let t: (Bool, @{(T2 val): U32}) = (c, " FIT_VALUE ")",
+    "let g: @{(T2 val): U32} = recover " FIT_VALUE " end",
+    "let g: @{(T2 val): U32} = if c then " FIT_VALUE " else _g end",
     "result(c)",
     "early(c)",
     "loop(c)",
     "default()",
-    "let k = {(): @{(C ref): U32} => " FIT_VALUE "}",
+    "let k = {(): @{(T2 val): U32} => " FIT_VALUE "}",
     NULL
   };
 
@@ -1365,19 +1418,20 @@ TEST_F(UnionMemberTest, BareLambdaBranchesThatFitTheExpectedTypeOfEachContext)
     SCOPED_TRACE(bodies[i]);
     char src[2048];
     snprintf(src, sizeof(src),
-      "class C\n"
+      "trait val T1\n"
+      "trait val T2 is T1\n"
       "class D\n"
-      "  var _g: @{(C ref): U32} = @{(x: C ref): U32 => 0}\n"
-      "  fun ref take(h: @{(C ref): U32}) => None\n"
-      "  fun ref result(c: Bool): @{(C ref): U32} => " FIT_VALUE "\n"
-      "  fun ref early(c: Bool): @{(C ref): U32} =>\n"
+      "  var _g: @{(T2 val): U32} = @{(x: T2 val): U32 => 0}\n"
+      "  fun ref take(h: @{(T2 val): U32}) => None\n"
+      "  fun ref result(c: Bool): @{(T2 val): U32} => " FIT_VALUE "\n"
+      "  fun ref early(c: Bool): @{(T2 val): U32} =>\n"
       "    if c then return " FIT_VALUE " end\n"
       "    _g\n"
-      "  fun ref loop(c: Bool): @{(C ref): U32} =>\n"
+      "  fun ref loop(c: Bool): @{(T2 val): U32} =>\n"
       "    while c do break " FIT_VALUE " else _g end\n"
       "  fun ref default(\n"
-      "    h: @{(C ref): U32} = ifdef linux then @{(x: C ref): U32 => 0} "
-      "else @{(x: C box): U32 => 0} end)\n"
+      "    h: @{(T2 val): U32} = ifdef linux then @{(x: T2 val): U32 => 0} "
+      "else @{(x: (T1 val & T2 val)): U32 => 0} end)\n"
       "  =>\n"
       "    None\n"
       "  fun ref f(c: Bool) =>\n"

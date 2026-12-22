@@ -1,0 +1,7 @@
+locals: 6 7
+results: 3 none
+callbacks: 6 9
+equivalent: 3 8
+branches: 1 2
+match: yes
+match: no

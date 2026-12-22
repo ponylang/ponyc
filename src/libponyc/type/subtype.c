@@ -2950,16 +2950,35 @@ static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
     bool sig_nm = false;
     bool sig_ok = is_fun_sub_fun_noting_guard(sub_g->effective_default,
       super_g->effective_default, &sig_exp, &sig_nm, opt);
+
+    // A value of a bare type is a C function pointer. Nothing can convert the
+    // arguments or the result of a call to it, so each signature has to be a
+    // subtype of the other.
+    bool bare_differs = sig_ok && is_bare(super, opt) &&
+      !is_fun_sub_fun_noting_guard(super_g->effective_default,
+        sub_g->effective_default, &sig_exp, &sig_nm, opt);
     bool sig_stopped = sig_exp || sig_nm;
 
-    if(!sig_ok)
+    if(!sig_ok || bare_differs)
     {
       if(errorf != NULL)
       {
-        is_fun_sub_fun(sub_g->effective_default,
-          super_g->effective_default, true, errorf, opt);
+        if(bare_differs)
+          is_fun_sub_fun(super_g->effective_default,
+            sub_g->effective_default, true, errorf, opt);
+        else
+          is_fun_sub_fun(sub_g->effective_default,
+            super_g->effective_default, true, errorf, opt);
 
-        if(!sig_stopped)
+        if(!sig_stopped && bare_differs)
+        {
+          ast_error_frame(errorf, sub_g->effective_default_src,
+            "%s is not a subtype of %s: two bare lambda types must have the "
+            "same parameter types and result type",
+            ast_print_type(sub, opt->strtab),
+            ast_print_type(super, opt->strtab));
+        }
+        else if(!sig_stopped)
         {
           ast_error_frame(errorf, sub_g->effective_default_src,
             "%s is not a subtype of %s: "
