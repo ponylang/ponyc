@@ -426,6 +426,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix segfaults and failed matches with traits and interfaces for some type and method names ([PR #8228](https://github.com/ponylang/ponyc/pull/8228))
 - Fix named arguments going to the wrong parameters on intersection types ([PR #8233](https://github.com/ponylang/ponyc/pull/8233))
 - Fix wrong code when a type alias is declared after code that depends on it ([PR #8237](https://github.com/ponylang/ponyc/pull/8237))
+- Fix `iftype` method specializations in object literals ([PR #8247](https://github.com/ponylang/ponyc/pull/8247))
 
 ### Added
 
