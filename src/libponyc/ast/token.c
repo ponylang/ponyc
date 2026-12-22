@@ -17,6 +17,7 @@ struct token_t
   char* printed;
   uint16_t mutation_exclusions;
   bool newline;
+  bool in_copy;
 
   union
   {
@@ -98,6 +99,19 @@ token_id token_get_id(token_t* token)
 uint16_t token_mutation_exclusions(token_t* token)
 {
   return token->mutation_exclusions;
+}
+
+bool token_in_copy(token_t* token)
+{
+  return token->in_copy;
+}
+
+void token_set_in_copy(token_t* token)
+{
+#ifndef PONY_NDEBUG
+  pony_assert(!token->frozen);
+#endif
+  token->in_copy = true;
 }
 
 void token_set_mutation_exclusions(token_t* token, uint16_t exclusions)

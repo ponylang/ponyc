@@ -40,6 +40,9 @@ typedef struct errors_t
   errormsg_t* tail;
   size_t count;
   bool immediate_report;
+  // Whether the last error reported was one that another copy of the same code
+  // already had, so it isn't stored.
+  bool repeated;
   // Between errors_hold and errors_release. `before_held` is the last error
   // reported before errors_hold, or NULL if there was none.
   bool held;
@@ -170,8 +173,38 @@ static void error_print(errormsg_t* e, FILE* fp)
     error_print_frame(ef, ef == e->frame, fp);
 }
 
+static bool same_text(const char* a, const char* b)
+{
+  return ((a == NULL) || (b == NULL)) ? (a == b) : (strcmp(a, b) == 0);
+}
+
+// Whether another copy of the code that `e` is in already had the same error.
+static bool is_repeated(errors_t* errors, errormsg_t* e)
+{
+  if(!e->in_copy)
+    return false;
+
+  for(errormsg_t* p = errors->head; p != NULL; p = p->next)
+  {
+    if(p->in_copy && (p->line == e->line) && (p->pos == e->pos) &&
+      same_text(p->file, e->file) && same_text(p->msg, e->msg))
+      return true;
+  }
+
+  return false;
+}
+
 static void errors_push(errors_t* errors, errormsg_t* e)
 {
+  errors->count++;
+  errors->repeated = is_repeated(errors, e);
+
+  if(errors->repeated)
+  {
+    error_free(e);
+    return;
+  }
+
   if(errors->immediate_report && !errors->held)
     error_print(e, errors->output_stream);
 
@@ -185,7 +218,6 @@ static void errors_push(errors_t* errors, errormsg_t* e)
   }
 
   e->next = NULL;
-  errors->count++;
 }
 
 // Appends to the tail of the frame chain. Walks p->frame to find the
@@ -215,6 +247,12 @@ static void append_to_frame(errorframe_t* frame, errormsg_t* e)
 // already printed, print the frame now.
 static void errors_continue(errors_t* errors, errormsg_t* e)
 {
+  if(errors->repeated)
+  {
+    error_free(e);
+    return;
+  }
+
   if(errors->tail == NULL)
   {
     errors_push(errors, e);
@@ -229,7 +267,7 @@ static void errors_continue(errors_t* errors, errormsg_t* e)
     error_print_frame(e, first, errors->output_stream);
 }
 
-// The first error reported since errors_hold, or NULL.
+// The first error stored since errors_hold, or NULL.
 static errormsg_t* first_held(errors_t* errors)
 {
   pony_assert(errors->held);
@@ -329,6 +367,14 @@ void errorv(errors_t* errors, source_t* source, size_t line, size_t pos,
   errors_push(errors, make_errorv(source, line, pos, fmt, ap));
 }
 
+void errorv_in_copy(errors_t* errors, source_t* source, size_t line,
+  size_t pos, const char* fmt, va_list ap)
+{
+  errormsg_t* e = make_errorv(source, line, pos, fmt, ap);
+  e->in_copy = true;
+  errors_push(errors, e);
+}
+
 void errorv_continue(errors_t* errors, source_t* source, size_t line,
   size_t pos, const char* fmt, va_list ap)
 {
@@ -358,6 +404,15 @@ void errorframev(errorframe_t* frame, source_t* source, size_t line,
 {
   pony_assert(frame != NULL);
   append_to_frame(frame, make_errorv(source, line, pos, fmt, ap));
+}
+
+void errorframev_in_copy(errorframe_t* frame, source_t* source, size_t line,
+  size_t pos, const char* fmt, va_list ap)
+{
+  pony_assert(frame != NULL);
+  errormsg_t* e = make_errorv(source, line, pos, fmt, ap);
+  e->in_copy = true;
+  append_to_frame(frame, e);
 }
 
 void errorframe(errorframe_t* frame, source_t* source, size_t line, size_t pos,

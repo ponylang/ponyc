@@ -1182,7 +1182,7 @@ bool refer_ended_local_info(pass_opt_t* opt, ast_t* inits, ast_t* from,
   if(ast_has_annotation(seq, CAPTURE_VALUE_ANNOTATION, opt->strtab))
     where = "capture value";
   else if(ast_has_annotation(seq, FIELD_INIT_ANNOTATION, opt->strtab) ||
-    ast_has_annotation(seq, TYPE_FIELD_INIT_ANNOTATION, opt->strtab))
+    ast_is_type_field_init(seq))
     where = "field initialiser";
 
   ast_error_continue(opt->check.errors,

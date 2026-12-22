@@ -254,18 +254,18 @@ static ast_result_t sugar_entity(pass_opt_t* opt, ast_t* ast, bool add_create,
           ast_swap(f_init, ast_from(f_init, TK_NONE));
 
           // A field initialiser isn't nested in the constructor that it is
-          // moved into.
+          // copied into.
           BUILD(marked_init, f_init,
             NODE(TK_SEQ,
               TREE(f_init)));
-          ast_add_internal_annotation(marked_init, TYPE_FIELD_INIT_ANNOTATION,
-            opt->strtab);
+          ast_setflag(marked_init, AST_FLAG_TYPE_FIELD_INIT);
 
           // id = init
           BUILD(init, member,
             NODE(TK_ASSIGN,
               NODE(TK_REFERENCE, TREE(f_id))
               TREE(marked_init)));
+          ast_set_in_copy(init);
 
           ast_add(init_seq, init);
         }
@@ -1313,6 +1313,10 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     method = ast_parent(method);
   }
 
+  // A field initialiser isn't nested in the constructor it was copied into.
+  if(ast_in_type_field_init(ast))
+    method = NULL;
+
   // Build a positional drop mask so the generated interface captures only the
   // enclosing type parameters that the lambda type references or that a type
   // parameter declared in it shadows, plus those that a retained parameter's
@@ -1377,15 +1381,6 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
       }
     }
 
-    // Every constructor's body holds the field initialisers, and an
-    // initialiser can't see the constructor's type parameters, so in a
-    // constructor's body those aren't checked for shadowing.
-    size_t shadow_end = drop_count;
-
-    if((method != NULL) && (ast_id(method) == TK_NEW) &&
-      ast_is_within(ast, ast_childidx(method, 7)))
-      shadow_end = entity_tp_count;
-
     for(size_t i = 0; i < drop_count; i++)
     {
       if(drop_mask[i])
@@ -1395,10 +1390,9 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
         if(subtree_names_param(apply_t_params, name) ||
           subtree_names_param(params, name) ||
           subtree_names_param(ret_type, name) ||
-          ((i < shadow_end) &&
-            (declares_typeparam_named(apply_t_params, name, opt) ||
-            declares_typeparam_named(params, name, opt) ||
-            declares_typeparam_named(ret_type, name, opt))))
+          declares_typeparam_named(apply_t_params, name, opt) ||
+          declares_typeparam_named(params, name, opt) ||
+          declares_typeparam_named(ret_type, name, opt))
         {
           drop_mask[i] = false;
         }

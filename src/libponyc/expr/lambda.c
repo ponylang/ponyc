@@ -1457,32 +1457,6 @@ static bool is_inside(ast_t* ast, ast_t* outer)
   return false;
 }
 
-// Whether ast is in a field initialiser that the sugar pass moved into a
-// constructor.
-static bool in_type_field_init(pass_opt_t* opt, ast_t* ast)
-{
-  for(ast_t* p = ast; p != NULL; p = ast_parent(p))
-  {
-    switch(ast_id(p))
-    {
-      case TK_NEW:
-      case TK_BE:
-      case TK_FUN:
-        return false;
-
-      case TK_SEQ:
-        if(ast_has_annotation(p, TYPE_FIELD_INIT_ANNOTATION, opt->strtab))
-          return true;
-
-        break;
-
-      default: {}
-    }
-  }
-
-  return false;
-}
-
 // Whether a bare eq or ne written at `site` names a variable a literal there
 // could capture. `refdef` is what the name means at `site`. A lookup from an
 // enclosing literal's method reaches the enclosing literal's members and then
@@ -1507,7 +1481,7 @@ static bool is_comparable_variable(pass_opt_t* opt, ast_t* site,
     ast_t* method = opt->check.frame->method;
 
     if((opt->check.frame->def_arg != NULL) || ((method != NULL) &&
-      (((ast_id(method) == TK_NEW) && !in_type_field_init(opt, site)) ||
+      (((ast_id(method) == TK_NEW) && !ast_in_type_field_init(site)) ||
         (ast_id(ast_child(method)) == TK_AT))))
       return false;
 
@@ -1814,7 +1788,7 @@ static bool capture_from_field_inits(pass_opt_t* opt, capture_scan_t* scan,
 
     AST_GET_CHILDREN(e, left, right);
 
-    if(!ast_has_annotation(right, TYPE_FIELD_INIT_ANNOTATION, opt->strtab))
+    if(!ast_is_type_field_init(right))
       continue;
 
     const char* fname = ast_name(ast_child(left));
@@ -2446,7 +2420,7 @@ static void drop_self_typearg(ast_t* ast, ast_t* def, size_t index)
 // or a type parameter declared in it shadows, with any parameter their
 // constraints mention, and drop the matching type arguments of the call that
 // makes it.
-static void drop_unused_typeparams(pass_opt_t* opt, ast_t* literal,
+static void drop_unused_typeparams(pass_opt_t* opt,
   ast_t* def, ast_t* t_params, ast_t* call)
 {
   size_t count = ast_childcount(t_params);
@@ -2458,20 +2432,12 @@ static void drop_unused_typeparams(pass_opt_t* opt, ast_t* literal,
 
   // The scope pass checks a nested literal's text only inside this anonymous
   // type. Keep each collected type parameter that a type parameter declared
-  // in the members shadows, so the scope pass can report the shadowing. Every
-  // constructor's body holds the field initialisers, and an initialiser can't
-  // see the constructor's type parameters, so in a body those aren't kept.
+  // in the members shadows, so the scope pass can report the shadowing.
   size_t k = 0;
 
   for(ast_t* p = ast_child(t_params); p != NULL; p = ast_sibling(p), k++)
   {
-    ast_t* orig = (ast_t*)ast_data(p);
-    ast_t* method = (orig != NULL) ? ast_parent(ast_parent(orig)) : NULL;
-    bool in_constructor_body = (method != NULL) &&
-      (ast_id(method) == TK_NEW) &&
-      ast_is_within(literal, ast_childidx(method, 7));
-
-    if(!used[k] && !in_constructor_body &&
+    if(!used[k] &&
       declares_typeparam_named(ast_childidx(def, 4), ast_name(ast_child(p)),
         opt))
       used[k] = true;
@@ -3335,7 +3301,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
     // A literal takes only the type parameters it mentions, and those a type
     // parameter declared in it shadows.
-    drop_unused_typeparams(opt, ast, def, t_params, call);
+    drop_unused_typeparams(opt, def, t_params, call);
   }
 
   if(ast_id(t_params) == TK_TYPEPARAMS)

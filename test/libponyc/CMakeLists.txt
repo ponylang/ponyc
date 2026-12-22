@@ -28,6 +28,7 @@ add_executable(libponyc.tests
     dontcare.cc
     error.cc
     ffi.cc
+    field_init.cc
     final_this.cc
     finalisers.cc
     gc_calls.cc

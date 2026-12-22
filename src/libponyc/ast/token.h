@@ -327,6 +327,11 @@ token_id token_get_id(token_t* token);
 uint16_t token_mutation_exclusions(token_t* token);
 void token_set_mutation_exclusions(token_t* token, uint16_t exclusions);
 
+/// Whether the token's text is in code that the compiler copied to several
+/// places. A duplicate of the token keeps this. See errorv_in_copy.
+bool token_in_copy(token_t* token);
+void token_set_in_copy(token_t* token);
+
 /** Report the given token's literal value.
  * Only valid for TK_STRING and TK_ID tokens.
  * The returned string must not be deleted and is valid for the lifetime of the

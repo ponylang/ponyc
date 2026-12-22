@@ -230,8 +230,8 @@ static bool set_scope(pass_opt_t* opt, ast_t* scope, ast_t* name, ast_t* value,
           ast_nearest(p, TK_FILE), name, s, value, status);
 
       // A field initialiser of a named type or an actor literal: the names of
-      // the constructor it was moved into aren't checked.
-      if(ast_has_annotation(p, TYPE_FIELD_INIT_ANNOTATION, opt->strtab))
+      // the constructor it was copied into aren't checked.
+      if(ast_is_type_field_init(p))
       {
         ast_t* method = ast_nearest(p, TK_NEW);
         pony_assert(method != NULL);
@@ -1431,7 +1431,7 @@ static void scope_subexpr(pass_opt_t* opt, ast_t* decl)
     if(ast_id(p) != TK_SEQ)
       continue;
 
-    if(ast_has_annotation(p, TYPE_FIELD_INIT_ANNOTATION, opt->strtab))
+    if(ast_is_type_field_init(p))
     {
       ast_scope(p);
       return;
@@ -1445,7 +1445,7 @@ static void scope_subexpr(pass_opt_t* opt, ast_t* decl)
     ast_t* parent = ast_parent(p);
 
     if(ast_has_annotation(parent, FIELD_INIT_ANNOTATION, opt->strtab) ||
-      ast_has_annotation(parent, TYPE_FIELD_INIT_ANNOTATION, opt->strtab))
+      ast_is_type_field_init(parent))
       continue;
 
     ast_scope(p);
@@ -1458,7 +1458,7 @@ bool scope_ends_names_only(pass_opt_t* opt, ast_t* ast)
 {
   return ast_has_scope(ast) &&
     (ast_has_annotation(ast, SUBEXPR_SCOPE_ANNOTATION, opt->strtab) ||
-      ast_has_annotation(ast, TYPE_FIELD_INIT_ANNOTATION, opt->strtab));
+      ast_is_type_field_init(ast));
 }
 
 bool scope_is_subexpr_scope(pass_opt_t* opt, ast_t* ast)

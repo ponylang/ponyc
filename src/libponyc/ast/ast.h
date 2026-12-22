@@ -48,6 +48,7 @@ enum
   // On TK_VAR and TK_LET, the bit is AST_FLAG_INFERRED_TYPE.
   // On TK_VARREF, TK_LETREF and TK_PARAMREF, the bit is AST_FLAG_AUTO_CONSUMED.
   // On a type, the bit is AST_FLAG_WRITTEN_AS_UNION.
+  // On a TK_SEQ, the bit is AST_FLAG_TYPE_FIELD_INIT.
   AST_FLAG_IMPORT       = 0x400000,
   // On child 0 of a TK_METHODGROUP only (disjoint from TK_USE): an unguarded
   // default retained only for its static signature because an inherited
@@ -69,6 +70,13 @@ enum
   // read it only in a type parameter's written constraint and in type alias
   // bodies, as is_constructable does.
   AST_FLAG_WRITTEN_AS_UNION = AST_FLAG_IMPORT,
+  // The sequence around a field initialiser of a class, actor or struct that
+  // the sugar pass copied into a constructor. The initialiser isn't nested in
+  // the constructor. A lookup that starts in it skips what the constructor
+  // declares (ast_get), and its locals are checked against the type's names.
+  // The scope pass makes the sequence a scope when the initialiser declares a
+  // local outside any nested scope.
+  AST_FLAG_TYPE_FIELD_INIT = AST_FLAG_IMPORT,
   // Loop part has a reachable break.
   // On a type argument, the bit is AST_FLAG_DEFAULT_TYPEARG.
   AST_FLAG_MAY_BREAK    = 0x800000,
@@ -300,6 +308,24 @@ ast_t* ast_previous(ast_t* ast);
 size_t ast_index(ast_t* ast);
 
 ast_t* ast_get(ast_t* ast, const char* name, sym_status_t* status);
+
+/** Whether `ast` is the sequence that the sugar pass puts around a copy of a
+ * field initialiser. See AST_FLAG_TYPE_FIELD_INIT.
+ */
+bool ast_is_type_field_init(ast_t* ast);
+
+/** Whether `ast` is in a field initialiser that the sugar pass copied into a
+ * constructor, and not in a method inside that initialiser.
+ */
+bool ast_in_type_field_init(ast_t* ast);
+
+/** Mark `ast` and its children as code that the compiler copies to several
+ * places, so that an error that is the same in each copy is reported once. A
+ * node made from a marked one, such as a literal's anonymous type, is marked
+ * too.
+ */
+void ast_set_in_copy(ast_t* ast);
+
 ast_t* ast_get_case(ast_t* ast, const char* name, sym_status_t* status,
   strtable_t* strtab);
 bool ast_set(ast_t* ast, const char* name, ast_t* value, sym_status_t status,

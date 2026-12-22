@@ -1,11 +1,13 @@
 #include "ast.h"
 #include "frame.h"
+#include "id.h"
 #include "symtab.h"
 #include "token.h"
 #include "stringtab.h"
 #include "printbuf.h"
 #include "../expr/literal.h"
 #include "../type/cap.h"
+#include "../type/typeparam.h"
 #include "../pass/pass.h"
 #include "../pkg/program.h"
 #include "../pkg/package.h"
@@ -1561,27 +1563,68 @@ size_t ast_index(ast_t* ast)
   return idx;
 }
 
-ast_t* ast_get(ast_t* ast, const char* name, sym_status_t* status)
+bool ast_is_type_field_init(ast_t* ast)
 {
-  // Searches all parent scopes, but not the program scope, because the name
-  // space for paths is separate from the name space for all other IDs.
-  // If called directly on the program scope, searches it.
+  return (ast_id(ast) == TK_SEQ) &&
+    ast_checkflag(ast, AST_FLAG_TYPE_FIELD_INIT);
+}
+
+// Whether a constructor's scope maps a name to `def` without declaring it. A
+// guard narrows a type parameter of the type, and the narrowing also holds for
+// the field initialisers.
+static bool is_narrowed_by_constructor(ast_t* def)
+{
+  if(ast_id(def) != TK_TYPEPARAM)
+    return false;
+
+  ast_t* root = typeparam_root(def);
+  return ast_id(ast_parent(ast_parent(root))) != TK_NEW;
+}
+
+// Search the scopes from `ast` outwards for `name`, also with another case if
+// `strtab` isn't NULL. A field initialiser that was copied into a constructor
+// isn't nested in it, so the names that the constructor declares are skipped.
+// The constructor's scopes also hold the status of the type's fields, without a
+// definition, and that does count. A name that the compiler made up counts too:
+// when an actor literal's initialiser consumes an outer variable, the variable
+// is passed as a parameter with such a name.
+//
+// The program's own scope is searched only when `ast` is the program, because
+// the names in it are package paths.
+static ast_t* lookup_name(ast_t* ast, const char* name, sym_status_t* status,
+  strtable_t* strtab)
+{
+  bool in_init = false;
+
   if(status != NULL)
     *status = SYM_NONE;
 
   do
   {
+    token_id id = token_get_id(ast->t);
+
     if(ast->symtab != NULL)
     {
       sym_status_t status2;
-      ast_t* value = (ast_t*)symtab_find(ast->symtab, name, &status2);
+      ast_t* value = (ast_t*)((strtab == NULL) ?
+        symtab_find(ast->symtab, name, &status2) :
+        symtab_find_case(ast->symtab, name, &status2, strtab));
 
-      if((status != NULL) && (*status == SYM_NONE))
-        *status = status2;
+      if(!in_init || (value == NULL) || is_name_internal_test(name) ||
+        is_narrowed_by_constructor(value))
+      {
+        if((status != NULL) && (*status == SYM_NONE))
+          *status = status2;
 
-      if(value != NULL)
-        return value;
+        if(value != NULL)
+          return value;
+      }
     }
+
+    if(ast_is_type_field_init(ast))
+      in_init = true;
+    else if(id == TK_NEW)
+      in_init = false;
 
     ast = ast->parent;
   } while((ast != NULL) && (token_get_id(ast->t) != TK_PROGRAM));
@@ -1589,32 +1632,46 @@ ast_t* ast_get(ast_t* ast, const char* name, sym_status_t* status)
   return NULL;
 }
 
+ast_t* ast_get(ast_t* ast, const char* name, sym_status_t* status)
+{
+  return lookup_name(ast, name, status, NULL);
+}
+
 ast_t* ast_get_case(ast_t* ast, const char* name, sym_status_t* status,
   strtable_t* strtab)
 {
-  // Same as ast_get, but matches with symtab_find_case.
-  if(status != NULL)
-    *status = SYM_NONE;
+  return lookup_name(ast, name, status, strtab);
+}
 
-  do
+void ast_set_in_copy(ast_t* ast)
+{
+  token_set_in_copy(ast->t);
+
+  for(ast_t* child = ast->child; child != NULL; child = child->sibling)
+    ast_set_in_copy(child);
+}
+
+bool ast_in_type_field_init(ast_t* ast)
+{
+  for(; ast != NULL; ast = ast->parent)
   {
-    if(ast->symtab != NULL)
+    switch(token_get_id(ast->t))
     {
-      sym_status_t status2;
-      ast_t* value = (ast_t*)symtab_find_case(ast->symtab, name, &status2,
-        strtab);
+      case TK_NEW:
+      case TK_BE:
+      case TK_FUN:
+        return false;
 
-      if((status != NULL) && (*status == SYM_NONE))
-        *status = status2;
+      case TK_SEQ:
+        if(ast_checkflag(ast, AST_FLAG_TYPE_FIELD_INIT))
+          return true;
+        break;
 
-      if(value != NULL)
-        return value;
+      default: {}
     }
+  }
 
-    ast = ast->parent;
-  } while((ast != NULL) && (token_get_id(ast->t) != TK_PROGRAM));
-
-  return NULL;
+  return false;
 }
 
 bool ast_set(ast_t* ast, const char* name, ast_t* value, sym_status_t status,
@@ -2454,7 +2511,8 @@ void ast_error(errors_t* errors, ast_t* ast, const char* fmt, ...)
 {
   va_list ap;
   va_start(ap, fmt);
-  errorv(errors, token_source(ast->t), token_line_number(ast->t),
+  (token_in_copy(ast->t) ? errorv_in_copy : errorv)(errors,
+    token_source(ast->t), token_line_number(ast->t),
     token_line_position(ast->t), fmt, ap);
   va_end(ap);
 }
@@ -2476,7 +2534,8 @@ void ast_error_frame(errorframe_t* frame, ast_t* ast, const char* fmt, ...)
 
   va_list ap;
   va_start(ap, fmt);
-  errorframev(frame, token_source(ast->t), token_line_number(ast->t),
+  (token_in_copy(ast->t) ? errorframev_in_copy : errorframev)(frame,
+    token_source(ast->t), token_line_number(ast->t),
     token_line_position(ast->t), fmt, ap);
   va_end(ap);
 }
