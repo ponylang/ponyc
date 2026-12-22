@@ -41,7 +41,14 @@ static LLVMValueRef tuple_is(compile_t* c, ast_t* left_type, ast_t* right_type,
 
   pony_assert(ast_id(left_type) == TK_TUPLETYPE);
   pony_assert(ast_id(right_type) == TK_TUPLETYPE);
-  pony_assert(ast_childcount(left_type) == ast_childcount(right_type));
+
+  // Tuples of different sizes can't have the same identity.
+  if(ast_childcount(left_type) != ast_childcount(right_type))
+  {
+    ast_free_unattached(unfolded_l);
+    ast_free_unattached(unfolded_r);
+    return LLVMConstInt(c->i1, 0, false);
+  }
 
   // Pairwise comparison.
   LLVMBasicBlockRef this_block = LLVMGetInsertBlock(c->builder);
@@ -97,6 +104,8 @@ static LLVMValueRef tuple_is(compile_t* c, ast_t* left_type, ast_t* right_type,
   LLVMValueRef one = LLVMConstInt(c->i1, 1, false);
   LLVMAddIncoming(phi, &one, &this_block, 1);
 
+  ast_free_unattached(unfolded_l);
+  ast_free_unattached(unfolded_r);
   return phi;
 }
 
@@ -613,6 +622,7 @@ static LLVMValueRef tuple_is_box(compile_t* c, ast_t* left_type,
 
   LLVMMoveBasicBlockAfter(post_block, next_block);
   LLVMPositionBuilderAtEnd(c->builder, post_block);
+  ast_free_unattached(unfolded_left);
   return phi;
 }
 
@@ -955,9 +965,7 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
     {
       if(LLVMGetTypeKind(r_type) == LLVMStructTypeKind)
       {
-        // Pairwise comparison.
-        if(ast_childcount(left_type) == ast_childcount(right_type))
-          return tuple_is(c, left_type, right_type, l_value, r_value);
+        return tuple_is(c, left_type, right_type, l_value, r_value);
       } else if(right_null || !is_known(right_type)) {
         reach_type_t* r_right = reach_type(c->reach, right_type, c->opt);
 
