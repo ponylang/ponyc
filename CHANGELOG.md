@@ -544,6 +544,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Require a constructor when a program uses a type as a value ([PR #8224](https://github.com/ponylang/ponyc/pull/8224))
 - Require inherited method annotations to agree ([PR #8241](https://github.com/ponylang/ponyc/pull/8241))
 - Require the same signature when a bare lambda is used as a bare lambda type ([PR #8262](https://github.com/ponylang/ponyc/pull/8262))
+- Reject conflicting `iftype` specializations from two provided types ([PR #8260](https://github.com/ponylang/ponyc/pull/8260))
 
 ## [0.78.2] - 2026-11-12
 
