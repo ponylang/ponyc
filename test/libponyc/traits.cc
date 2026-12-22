@@ -9809,11 +9809,12 @@ TEST_F(TraitsTest, InheritedMethodWhoseGuardComparisonStopsCanStillRun)
     "  fun f(): U8 => 3\n"
     "  fun f(): U8 iftype A <: P => 1\n"
     "  fun f(): U8 iftype A <: Q => 2\n"
-    "trait U[A, Q]\n"
+    "trait U[A, P, Q]\n"
     "  fun f(): U8\n"
+    "  fun f(): U8 iftype A <: P\n"
     "  fun f(): U8 iftype A <: Q => 6\n"
     "class K[Z: C #read, Y: Z, A: Any #any]\n"
-    "  is (T[A, I1[Y] val, I2[Z] val] & U[A, I2[Z] val])\n";
+    "  is (T[A, I1[Y] val, I2[Z] val] & U[A, I1[Y] val, I2[Z] val])\n";
   const char* errs[] = {
     "multiple possible bodies for method f, local disambiguation required",
     NULL};
@@ -9869,12 +9870,13 @@ TEST_F(TraitsTest, OwnGuardIsNotComparedWithACoveredInheritedOne)
 
 // The guard for P covers the inherited method for Q, which has no body or two.
 // C iso^ as Y's type argument when Z's is C iso (ponylang/ponyc#1931) selects
-// it.
+// it. U has both guards, because the types that K lists must have the same
+// ones.
 TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
 {
   const char* provides[][2] = {
     {"", "T[A, Y, Z]"},
-    {" => 1", "(T[A, Y, Z] & U[A, Z])"},
+    {" => 1", "(T[A, Y, Z] & U[A, Y, Z])"},
     {NULL, NULL}};
   const char* errs[] = {
     "the type arguments of K[C iso, C iso^, C iso] ref select this "
@@ -9894,8 +9896,9 @@ TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
       "  fun f(): U8 => 0\n"
       "  fun f(): U8 iftype A <: P => 2\n"
       "  fun f(): U8 iftype A <: Q") + provides[i][0] + "\n"
-      "trait U[A: Any #any, Q: Any #any]\n"
+      "trait U[A: Any #any, P: Any #any, Q: Any #any]\n"
       "  fun f(): U8\n"
+      "  fun f(): U8 iftype A <: P\n"
       "  fun f(): U8 iftype A <: Q => 5\n"
       "class K[Z: C #any, Y: Z, A: Any #any] is " + provides[i][1] + "\n"
       "actor Main\n"
@@ -9915,8 +9918,8 @@ TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
 TEST_F(TraitsTest, CoveredInheritedMethodIsComparedAgainInEachType)
 {
   const char* provides[] = {
-    "(V[A] & U[C iso, C iso^, A])",
-    "(U[C iso, C iso^, A] & V[A])",
+    "(V[A, C iso^] & U[C iso, C iso^, A])",
+    "(U[C iso, C iso^, A] & V[A, C iso^])",
     NULL};
   const char* errs[] = {
     "multiple possible bodies for method f, local disambiguation required",
@@ -9926,8 +9929,9 @@ TEST_F(TraitsTest, CoveredInheritedMethodIsComparedAgainInEachType)
   {
     std::string src = std::string(
       "class C\n"
-      "trait V[A: Any #any]\n"
+      "trait V[A: Any #any, P: Any #any]\n"
       "  fun f(): U8\n"
+      "  fun f(): U8 iftype A <: P\n"
       "  fun f(): U8 iftype A <: C iso => 7\n"
       "trait T[A: Any #any, P: Any #any, Q: C #any]\n"
       "  fun f(): U8 => 0\n"
@@ -10046,7 +10050,7 @@ TEST_F(TraitsTest, GuardClauseWithAViewpointOfItsOwnTypeParamIsCompared)
 // and V's make f ambiguous.
 TEST_F(TraitsTest, CoveredInheritedMethodThatAlwaysRunsCanBeAmbiguous)
 {
-  const char* provides[] = {"(V & T[Y, Z])", "(T[Y, Z] & V)", NULL};
+  const char* provides[] = {"(V[Y, Z] & T[Y, Z])", "(T[Y, Z] & V[Y, Z])", NULL};
   const char* errs[] = {
     "multiple possible bodies for method f, local disambiguation required",
     NULL};
@@ -10055,8 +10059,9 @@ TEST_F(TraitsTest, CoveredInheritedMethodThatAlwaysRunsCanBeAmbiguous)
   {
     std::string src = std::string(
       "class C\n"
-      "trait V\n"
+      "trait V[P, Q]\n"
       "  fun f(): U8 => 7\n"
+      "  fun f(): U8 iftype Q <: P\n"
       "trait T[P, Q]\n"
       "  fun f(): U8\n"
       "  fun f(): U8 iftype Q <: P => 1\n"
@@ -10258,8 +10263,9 @@ TEST_F(TraitsTest, NonActorTakesOverrideOfBehaviorGroupFromSubtrait)
 
 TEST_F(TraitsTest, NonActorWithFunctionGroupBesideBehaviorGroup)
 {
-  // F comes first, so the guarded ping of T joins F's group. Its guard is false
-  // for C, and undecided for D.
+  // F comes first, so the guarded ping of T joins F's group. Both guards are
+  // false for C. They are undecided for D, and they differ, which is an error
+  // before D's behaviors are checked.
   const char* function_group =
     "trait F[A: Any val]\n"
     "  fun tag ping() => None\n"
@@ -10275,7 +10281,9 @@ TEST_F(TraitsTest, NonActorWithFunctionGroupBesideBehaviorGroup)
     "class E is (F[U16] & T[U16])\n";
 
   TEST_COMPILE(dead.c_str());
-  TEST_ERRORS_1(undecided.c_str(), "cannot add a behaviour (ping) to a class");
+  TEST_ERRORS_1(undecided.c_str(),
+    "provided types have different iftype specializations of method 'ping', "
+    "local unguarded method and specialization required");
 
   errors_free(opt.check.errors);
   opt.check.errors = errors_alloc();
@@ -10674,11 +10682,11 @@ TEST_F(ProvidedSpecializationsTest, ObjectLiteralMethodGroupResolves)
 }
 
 
-// With Z for P and Y for Q, L's first guard covers its second, so the second
-// specialization can't run. M and N have the same specializations as L without
-// it.
+// With Y for P and Z for Q, L's first guard covers its second, because C is a
+// class and Y's type argument has to be Z's. So the second specialization can't
+// run. M has L's specializations without that one. N has another last guard.
 static std::string covered_specialization(const char* args_of_l,
-  const char* other, const char* body)
+  const char* other)
 {
   std::string x = std::string("L[") + args_of_l + "]";
   std::string params = "[A: Any #any, Z: C #read, Y: Z, W: C #read]";
@@ -10696,19 +10704,19 @@ static std::string covered_specialization(const char* args_of_l,
     "  fun k(): U8\n"
     "  fun k(): U8 iftype A <: P\n"
     "  fun k(): U8 iftype A <: U16\n") +
-    "class F" + params + " is (" + x + " & " + other + ")\n" + body +
-    "class G" + params + " is (" + other + " & " + x + ")\n" + body;
+    "class F" + params + " is (" + x + " & " + other + ")\n"
+    "class G" + params + " is (" + other + " & " + x + ")\n";
 }
 
 TEST_F(ProvidedSpecializationsTest, SpecializationThatCannotRunIsIgnored)
 {
-  std::string src = covered_specialization("A, Z, Y", "M[A, Z]", "");
+  std::string src = covered_specialization("A, Y, Z", "M[A, Y]");
   DO(test_compile(src.c_str(), "verify"));
 }
 
 TEST_F(ProvidedSpecializationsTest, LaterGuardDiffersAfterOneThatCannotRun)
 {
-  std::string src = covered_specialization("A, Z, Y", "N[A, Z]", "");
+  std::string src = covered_specialization("A, Y, Z", "N[A, Y]");
   const char* error =
     "provided types have different iftype specializations of method 'k', "
     "local unguarded method and specialization required";
@@ -10716,10 +10724,10 @@ TEST_F(ProvidedSpecializationsTest, LaterGuardDiffersAfterOneThatCannotRun)
   DO(test_expected_errors(src.c_str(), "traits", errs));
 }
 
-// W isn't Z, so L's second specialization can run.
+// W's type argument can differ from Y's, so L's second specialization can run.
 TEST_F(ProvidedSpecializationsTest, SpecializationThatCanRunIsNotIgnored)
 {
-  std::string src = covered_specialization("A, Z, W", "M[A, Z]", "");
+  std::string src = covered_specialization("A, Y, W", "M[A, Y]");
   const char* error =
     "provided types have different iftype specializations of method 'k', "
     "local unguarded method and specialization required";
