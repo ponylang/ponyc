@@ -3334,3 +3334,308 @@ TEST_F(TypeParamsTest, ConstraintCycleOfThreeHasNoMethods)
 
   TEST_ERRORS_1(src, "couldn't find 'show' in 'B'");
 }
+
+TEST_F(TypeParamsTest, UnionConstraintKeepsMemberThatAdmitsMore)
+{
+  // `I1 ref` is a subtype of `(I1 tag & I2 box)`, but only `I1 ref` admits
+  // `C ref`.
+  const char* src =
+    "interface I1\n"
+    "interface I2\n"
+    "class C\n"
+    "primitive P\n"
+    "  fun u[T: ((I1 tag & I2 box) | I1 ref)](x: T): None => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.u[C ref](C)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, UnionConstraintOfTwoCapabilitiesAdmitsBoth)
+{
+  const char* src =
+    "class C\n"
+    "primitive P[A: (C ref | C box)]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P[C ref]\n"
+    "    P[C box]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, UnionInIntersectionConstraintAdmitsEachMember)
+{
+  const char* src =
+    "interface I1\n"
+    "  fun a(): U8\n"
+    "interface I2\n"
+    "  fun b(): U8\n"
+    "class C\n"
+    "  fun a(): U8 => 1\n"
+    "  fun b(): U8 => 2\n"
+    "primitive P[A: ((I1 ref | I1 box) & I2 #read)]\n"
+    "  fun f(x: A): U8 => x.a() + x.b()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P[C ref]\n"
+    "    P[C box]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, UnionConstraintDoesNotAdmitOtherCapability)
+{
+  const char* src =
+    "class C\n"
+    "primitive P[A: (C ref | C box)]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P[C val]\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, FieldReadThroughUnionConstraintOfTwoCapabilitiesRejected)
+{
+  // Each member has the field, but ponyc can't read a field through a union.
+  const char* src =
+    "class C\n"
+    "  let n: U32 = 7\n"
+    "primitive P[A: (C ref | C box)]\n"
+    "  fun f(x: A): U32 => x.n\n";
+
+  const char* errs[] = {
+    "can't lookup field n in C ref in a union type",
+    "can't lookup field n in C box in a union type",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TypeParamsTest, OrGuardOfTwoCapabilitiesDoesNotNarrowToOne)
+{
+  // In f's guarded body, A can be `C ref`. If A were narrowed to `C box`
+  // alone, Cast[A] would return a `box`, here a `val`, as a `C ref`.
+  const char* src =
+    "class C\n"
+    "  var n: U32 = 1\n"
+    "primitive Cast[X: C box]\n"
+    "  fun apply(b: C box): X => b\n"
+    "primitive P[A: Any #read]\n"
+    "  fun f(b: C box, a: A): A => a\n"
+    "  fun f(b: C box, a: A): A iftype A <: C ref or A <: C box =>\n"
+    "    Cast[A](b)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let v: C val = recover val C end\n"
+    "    let w: C ref = P[C ref].f(v, C)\n"
+    "    w.n = 99\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, UnionInIntersectionInUnionConstraintAdmitsEachMember)
+{
+  const char* src =
+    "interface I1\n"
+    "  fun a(): U8\n"
+    "interface I2\n"
+    "  fun b(): U8\n"
+    "class C\n"
+    "  fun a(): U8 => 1\n"
+    "  fun b(): U8 => 2\n"
+    "class D\n"
+    "primitive P[A: (((I1 ref | I1 box) & I2 #read) | D ref)]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P[C ref]\n"
+    "    P[C box]\n"
+    "    P[D ref]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, UnionConstraintDropsMemberThatAdmitsNothingMore)
+{
+  // The constraint is one type, and its fields can be read.
+  const char* src =
+    "class C\n"
+    "  let n: U32 = 7\n"
+    "type Same is C ref\n"
+    "primitive First[A: (C ref | Same)]\n"
+    "  fun f(x: A): U32 => x.n\n"
+    "primitive Last[A: (Same | C ref)]\n"
+    "  fun f(x: A): U32 => x.n\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, UnionConstraintKeepsMemberThatIsNotSubtype)
+{
+  // `I #read` admits `C ref`, but `C ref` isn't a subtype of it. If the
+  // constraint were `I #read` alone, it would be constructable, and `I ref`
+  // wouldn't fit it.
+  const char* src =
+    "interface I\n"
+    "  new create()\n"
+    "class C\n"
+    "  new create() => None\n"
+    "primitive P[A: (C ref | I #read)]\n"
+    "primitive Q\n"
+    "  fun f() => P[I ref]\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, UnionInTypeArgumentThroughAliasIsNotAConstraint)
+{
+  // W has its type parameter in a type argument of G, so the union isn't a
+  // constraint, and is `C box`.
+  const char* src =
+    "type W[X: Any #read] is G[X] ref\n"
+    "class C\n"
+    "  var n: U32 = 1\n"
+    "interface H[X: Any #read]\n"
+    "  fun f[T: X](b: C box): T\n"
+    "primitive J\n"
+    "  fun f[T: C box](b: C box): T => b\n"
+    "class G[X: Any #read]\n"
+    "  let h: H[X] val\n"
+    "  new create(h': H[X] val) => h = h'\n"
+    "primitive P[Y: W[(C ref | C box)]]\n"
+    "  fun go(y: Y, b: C box): C ref => y.h.f[C ref](b)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let g: G[C box] ref = G[C box](J)\n"
+    "    let v: C val = recover val C end\n"
+    "    let w: C ref = P[G[C box] ref].go(g, v)\n"
+    "    w.n = 99\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, UnionInTypeArgumentOfConstraintIsNotAConstraint)
+{
+  // G's type argument is `C box`, which doesn't admit `C ref`.
+  const char* src =
+    "class C\n"
+    "class G[X: Any #read]\n"
+    "  fun get[Y: X](y: Y): Y => y\n"
+    "primitive P[A: G[(C ref | C box)] ref]\n"
+    "  fun f(x: A, c: C ref): C ref => x.get[C ref](c)\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(TypeParamsTest, UnionConstraintOfMethodInUnionAlias)
+{
+  // f in I takes `C ref`, and so does f in K, so K is a subtype of I, and
+  // `Either` is `I`. A K is still an Either.
+  const char* src =
+    "class C\n"
+    "interface val I\n"
+    "  fun f[X: C ref](x: X): None\n"
+    "primitive K\n"
+    "  fun f[X: (C ref | C box)](x: X): None => None\n"
+    "type Either is (I | K)\n"
+    "primitive P\n"
+    "  fun g(): Either => K\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, UnionConstraintOfAliasAdmitsEachMember)
+{
+  const char* src =
+    "class C\n"
+    "class G[X]\n"
+    "type Only[X: (C ref | C box)] is G[X]\n"
+    "primitive P\n"
+    "  fun f(a: Only[C ref], b: Only[C box]) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, BoxIsNotAnyTypeInUnionConstraint)
+{
+  // A can be `C ref`.
+  const char* src =
+    "class C\n"
+    "primitive P[A: (C ref | C box)]\n"
+    "  fun f(b: C box): A => b\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, MethodWithNarrowerConstraintThanUnionRejected)
+{
+  // I's f takes `C ref`, and P's doesn't.
+  const char* src =
+    "class C\n"
+    "interface val I\n"
+    "  fun f[A: (C ref | C box)](): None\n"
+    "primitive P\n"
+    "  fun f[A: C box](): None => None\n"
+    "primitive Q\n"
+    "  fun g(): I => P\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, GuardAfterUnionGuardOfTwoCapabilitiesUnreachable)
+{
+  const char* src =
+    "class C\n"
+    "primitive P[A: Any #read]\n"
+    "  fun f(): U8 iftype A <: (C ref | C box) => 1\n"
+    "  fun f(): U8 iftype A <: C ref => 2\n"
+    "  fun f(): U8 => 0\n";
+
+  TEST_ERRORS_1(src, "unreachable");
+}
+
+TEST_F(TypeParamsTest, UnionConstraintOfLambdaAdmitsEachMember)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f(r: C ref, b: C box) =>\n"
+    "    let l = {[A: (C ref | C box)](x: A) => None}\n"
+    "    l[C ref](r)\n"
+    "    l[C box](b)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, UnionConstraintOfTwoCapabilitiesIsNotConstructable)
+{
+  // `(I ref | I box)` admits I itself, which has no code for its constructor.
+  const char* src =
+    "interface I\n"
+    "  new create()\n"
+    "primitive P[A: (I ref | I box)]\n"
+    "  fun f() => A.create()\n"
+    "primitive Q\n"
+    "  fun f() => P[I ref].f(); P[I box].f()\n";
+
+  TEST_ERRORS_1(src, "can't call a constructor on type parameter A, because "
+    "its constraint isn't constructable");
+}
+
+TEST_F(TypeParamsTest, UnionConstraintWithDefaultCapabilitiesAdmitsEachMember)
+{
+  // The union is `(I box | C ref)`.
+  const char* src =
+    "interface box I\n"
+    "  fun a(): U8\n"
+    "class C\n"
+    "  fun a(): U8 => 1\n"
+    "primitive P[A: (I | C)]\n"
+    "primitive Q\n"
+    "  fun f() => P[C]; P[I]\n";
+
+  TEST_COMPILE(src);
+}

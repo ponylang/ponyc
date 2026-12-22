@@ -863,7 +863,45 @@ ast_t* find_value_antecedent_type(pass_opt_t* opt, ast_t* ast,
   return antecedent_type(opt, ast, NULL, out_owner, true);
 }
 
-static void fold_union(pass_opt_t* opt, ast_t** astp)
+// Whether `ast`, a written type or a member of one, is a constraint: that of a
+// type parameter, or the right side of an `iftype` condition or guard.
+static bool in_constraint(ast_t* ast)
+{
+  ast_t* child = ast;
+
+  for(ast_t* p = ast_parent(ast); p != NULL; child = p, p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_UNIONTYPE:
+      case TK_ISECTTYPE:
+      case TK_TUPLETYPE:
+        break;
+
+      case TK_TYPEPARAM:
+      case TK_IFTYPE:
+      case TK_IFTYPEGUARD:
+        return child == ast_childidx(p, 1);
+
+      default:
+        return false;
+    }
+  }
+
+  return false;
+}
+
+// Whether a union that has `other` doesn't need `member`. In a constraint,
+// `other` also has to admit every type that `member` does: `C box` doesn't
+// admit `C ref`, though `C ref` is a subtype of `C box`.
+static bool is_redundant(ast_t* member, ast_t* other, bool constraint,
+  pass_opt_t* opt)
+{
+  return is_subtype_exact_dontcare(member, other, opt) &&
+    (!constraint || is_subtype_constraint(member, other, NULL, opt));
+}
+
+static void fold_union(pass_opt_t* opt, ast_t** astp, bool constraint)
 {
   ast_t* ast = *astp;
 
@@ -876,12 +914,12 @@ static void fold_union(pass_opt_t* opt, ast_t** astp)
 
     while(next != NULL)
     {
-      if(is_subtype_exact_dontcare(next, child, opt))
+      if(is_redundant(next, child, constraint, opt))
       {
         ast_t* tmp = next;
         next = ast_sibling(next);
         ast_remove(tmp);
-      } else if(is_subtype_exact_dontcare(child, next, opt)) {
+      } else if(is_redundant(child, next, constraint, opt)) {
         remove = true;
         break;
       } else {
@@ -919,7 +957,7 @@ void fold_unions(ast_t** astp, pass_opt_t* opt)
   }
 
   if(ast_id(*astp) == TK_UNIONTYPE)
-    fold_union(opt, astp);
+    fold_union(opt, astp, false);
 }
 
 ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options)
@@ -1122,7 +1160,7 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
       break;
 
     case TK_UNIONTYPE:
-      fold_union(options, astp);
+      fold_union(options, astp, in_constraint(ast));
       break;
 
     case TK_INT:
@@ -1159,7 +1197,7 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
   // If the ast's type is a union type, we may need to fold it here.
   ast_t* type = ast_type(*astp);
   if(type && (ast_id(type) == TK_UNIONTYPE))
-    fold_union(options, &type);
+    fold_union(options, &type, false);
 
   return AST_OK;
 }

@@ -54,7 +54,7 @@ ast_t* find_value_antecedent_type(pass_opt_t* opt, ast_t* ast,
 
 /**
  * Remove each member of a union in `*astp` that is a subtype of another member,
- * as the expr pass does, without any other check.
+ * as the expr pass does outside a constraint, without any other check.
  */
 void fold_unions(ast_t** astp, pass_opt_t* opt);
 
