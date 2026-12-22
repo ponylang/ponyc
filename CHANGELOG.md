@@ -425,6 +425,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix some crashes and wrong values when a type implements a trait's method with a different signature ([PR #8223](https://github.com/ponylang/ponyc/pull/8223))
 - Fix segfaults and failed matches with traits and interfaces for some type and method names ([PR #8228](https://github.com/ponylang/ponyc/pull/8228))
 - Fix named arguments going to the wrong parameters on intersection types ([PR #8233](https://github.com/ponylang/ponyc/pull/8233))
+- Fix wrong code when a type alias is declared after code that depends on it ([PR #8237](https://github.com/ponylang/ponyc/pull/8237))
 
 ### Added
 
