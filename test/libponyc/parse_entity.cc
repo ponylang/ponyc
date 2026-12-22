@@ -1118,3 +1118,46 @@ TEST_F(ParseEntityTest, ThisViewpointInLambdaInConstructor)
 
   TEST_COMPILE(src);
 }
+
+
+TEST_F(ParseEntityTest, SyntaxErrorsNameTheExpectedAndTheLastMatched)
+{
+  struct
+  {
+    const char* src;
+    const char* error;
+  } cases[] = {
+    // After a keyword, a symbol, an identifier, a string and a rule.
+    {"class", "syntax error: expected name after class"},
+    {"use \"a\" if", "syntax error: expected use condition after if"},
+    {"class C fun f(", "syntax error: expected ) after ("},
+    {"class C let x:", "syntax error: expected field type after :"},
+    {"class C let x",
+      "syntax error: expected mandatory type declaration on field after x"},
+    {"class C fun f() => g(where x 2)", "syntax error: expected = after x"},
+    {"class C fun f() => @\"foo\"", "syntax error: expected ( after foo"},
+    {"class C fun f(x: U8 y: U8) => None",
+      "syntax error: expected ) after parameters"},
+    // The expected token is a keyword, and its description isn't given.
+    {"class C fun f() => for x y do None end",
+      "syntax error: expected in after iterator name"},
+    // A token that ends a structure.
+    {"class C fun f() => if true then 1",
+      "syntax error: unterminated if expression"},
+    // Nothing matched.
+    {")", "syntax error: no code found"}
+  };
+
+  for(auto& test : cases)
+  {
+    SCOPED_TRACE(test.src);
+
+    const char* errs[] = {test.error, NULL};
+    DO(test_expected_errors(test.src, "parse", errs));
+    ASSERT_STREQ(test.error, errors_get_first(opt.check.errors)->msg);
+
+    // Reset the compiler state between programs.
+    TearDown();
+    SetUp();
+  }
+}
