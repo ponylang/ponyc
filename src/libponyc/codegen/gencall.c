@@ -2208,36 +2208,64 @@ static LLVMValueRef cast_ffi_arg(compile_t* c, ffi_decl_t* decl, ast_t* ast,
   if(param == arg_type)
     return arg;
 
-  if((LLVMABISizeOfType(c->target_data, param) !=
-    LLVMABISizeOfType(c->target_data, arg_type)))
+  if(LLVMABISizeOfType(c->target_data, param) ==
+    LLVMABISizeOfType(c->target_data, arg_type))
   {
-    report_ffi_type_err(c, decl, ast, name);
-    return NULL;
-  }
+    LLVMTypeKind param_kind = LLVMGetTypeKind(param);
+    LLVMTypeKind arg_kind = LLVMGetTypeKind(arg_type);
 
-  switch(LLVMGetTypeKind(param))
-  {
-    case LLVMPointerTypeKind:
-      if(LLVMGetTypeKind(arg_type) == LLVMIntegerTypeKind)
-        return LLVMBuildIntToPtr(c->builder, arg, param, "");
-      else
-        return arg;
+    if((param_kind == LLVMPointerTypeKind) &&
+      (arg_kind == LLVMIntegerTypeKind))
+      return LLVMBuildIntToPtr(c->builder, arg, param, "");
 
-    case LLVMIntegerTypeKind:
-      if(LLVMGetTypeKind(arg_type) == LLVMPointerTypeKind)
-        return LLVMBuildPtrToInt(c->builder, arg, param, "");
+    if((param_kind == LLVMIntegerTypeKind) &&
+      (arg_kind == LLVMPointerTypeKind))
+      return LLVMBuildPtrToInt(c->builder, arg, param, "");
 
-      break;
-
-    case LLVMStructTypeKind:
-      pony_assert(LLVMGetTypeKind(arg_type) == LLVMStructTypeKind);
+    if((param_kind == LLVMStructTypeKind) && (arg_kind == LLVMStructTypeKind))
       return arg;
-
-    default: {}
   }
 
-  pony_assert(false);
+  report_ffi_type_err(c, decl, ast, name);
   return NULL;
+}
+
+// Generates an argument of an FFI call and converts it to the parameter's type.
+// d_param is the declared parameter: NULL or TK_ELLIPSIS for an argument after
+// the declared ones. param is the parameter's LLVM type: NULL if the LLVM
+// function has no parameter at this position.
+static LLVMValueRef gen_ffi_arg(compile_t* c, ffi_decl_t* ffi_decl, ast_t* ast,
+  ast_t* arg, ast_t* d_param, LLVMTypeRef param)
+{
+  LLVMValueRef value = gen_expr(c, arg);
+
+  if((value == NULL) || (value == GEN_NOVALUE))
+    return value;
+
+  if((d_param != NULL) && (ast_id(d_param) != TK_ELLIPSIS))
+  {
+    deferred_reification_t* reify = c->frame->reify;
+    ast_t* p_type = deferred_reify(reify, ast_childidx(d_param, 1), c->opt);
+    reach_type_t* pt = reach_type(c->reach, p_type, c->opt);
+    pony_assert(pt != NULL);
+
+    // A USize given to a Pointer[None] parameter is an address, not a value to
+    // box.
+    if(!is_pointer(pt->ast))
+    {
+      ast_t* arg_type = deferred_reify(reify, ast_type(arg), c->opt);
+      value = gen_assign_cast(c, ((compile_type_t*)pt->c_type)->use_type, value,
+        arg_type);
+      ast_free_unattached(arg_type);
+    }
+
+    ast_free_unattached(p_type);
+  }
+
+  if(param == NULL)
+    return value;
+
+  return cast_ffi_arg(c, ffi_decl, ast, value, param, "parameters");
 }
 
 LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
@@ -2342,6 +2370,7 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
     int arg_offset = ret_is_struct ? 1 : 0;
 
     ast_t* arg = ast_child(args);
+    ast_t* d_param = ast_child(decl_params2);
 
     LLVMTypeRef thunk_type = LLVMGlobalGetValueType(thunk_func);
     size_t params_size = (size_t)thunk_count * sizeof(LLVMTypeRef);
@@ -2351,7 +2380,8 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
 
     for(int i = 0; i < count; i++)
     {
-      LLVMValueRef val = gen_expr(c, arg);
+      LLVMValueRef val = gen_ffi_arg(c, NULL, ast, arg, d_param,
+        f_params[i + arg_offset]);
 
       if((val == NULL) || (val == GEN_NOVALUE))
       {
@@ -2360,17 +2390,9 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
         return val;
       }
 
-      f_args[i + arg_offset] = cast_ffi_arg(c, NULL, ast,
-        val, f_params[i + arg_offset], "parameters");
-
-      if(f_args[i + arg_offset] == NULL)
-      {
-        ponyint_pool_free_size(params_size, f_params);
-        ponyint_pool_free_size(buf_size, f_args);
-        return NULL;
-      }
-
+      f_args[i + arg_offset] = val;
       arg = ast_sibling(arg);
+      d_param = ast_sibling(d_param);
     }
 
     LLVMValueRef ret_ptr = NULL;
@@ -2584,58 +2606,50 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
   LLVMValueRef* f_args = (LLVMValueRef*)ponyint_pool_alloc_size(buf_size);
 
   LLVMTypeRef f_type = LLVMGlobalGetValueType(func);
-  LLVMTypeRef* f_params = NULL;
-  bool vararg = (LLVMIsFunctionVarArg(f_type) != 0);
+  int param_count = (int)LLVMCountParamTypes(f_type);
 
-  if(!vararg)
+  if((count < param_count) ||
+    ((count > param_count) && !LLVMIsFunctionVarArg(f_type)))
   {
-    if(count != (int)LLVMCountParamTypes(f_type))
-    {
-      ast_error(c->opt->check.errors, ast,
-        "conflicting declarations for FFI function: declarations have an "
-        "incompatible number of parameters");
+    ast_error(c->opt->check.errors, ast,
+      "conflicting declarations for FFI function: declarations have an "
+      "incompatible number of parameters");
 
-      if(ffi_decl != NULL)
-        ast_error_continue(c->opt->check.errors, ffi_decl->decl, "first "
-          "declaration is here");
+    if(ffi_decl != NULL)
+      ast_error_continue(c->opt->check.errors, ffi_decl->decl, "first "
+        "declaration is here");
 
-      return NULL;
-    }
-
-    f_params = (LLVMTypeRef*)ponyint_pool_alloc_size(buf_size);
-    LLVMGetParamTypes(f_type, f_params);
+    ponyint_pool_free_size(buf_size, f_args);
+    return NULL;
   }
 
+  size_t params_size = param_count * sizeof(LLVMTypeRef);
+  LLVMTypeRef* f_params = (LLVMTypeRef*)ponyint_pool_alloc_size(params_size);
+  LLVMGetParamTypes(f_type, f_params);
+
   ast_t* arg = ast_child(args);
+  ast_t* d_param = ast_child(ast_childidx(decl, 2));
 
   for(int i = 0; i < count; i++)
   {
-    LLVMValueRef val = gen_expr(c, arg);
+    LLVMValueRef val = gen_ffi_arg(c, ffi_decl, ast, arg, d_param,
+      (i < param_count) ? f_params[i] : NULL);
 
     if((val == NULL) || (val == GEN_NOVALUE))
     {
       ponyint_pool_free_size(buf_size, f_args);
-      if(!vararg)
-        ponyint_pool_free_size(buf_size, f_params);
+      ponyint_pool_free_size(params_size, f_params);
       return val;
     }
 
     f_args[i] = val;
-
-    if(!vararg)
-      f_args[i] = cast_ffi_arg(c, ffi_decl, ast, f_args[i], f_params[i],
-        "parameters");
-
-    if(f_args[i] == NULL)
-    {
-      ponyint_pool_free_size(buf_size, f_args);
-      if(!vararg)
-        ponyint_pool_free_size(buf_size, f_params);
-      return NULL;
-    }
-
     arg = ast_sibling(arg);
+
+    if(d_param != NULL)
+      d_param = ast_sibling(d_param);
   }
+
+  ponyint_pool_free_size(params_size, f_params);
 
   if(!is_pure_scalar_intrinsic(func) &&
     !gengc_noncapturing_ffi(c, f_name))
@@ -2647,9 +2661,6 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
 
   codegen_debugloc(c, NULL);
   ponyint_pool_free_size(buf_size, f_args);
-
-  if(!vararg)
-    ponyint_pool_free_size(buf_size, f_params);
 
   compile_type_t* c_t = (compile_type_t*)t->c_type;
 

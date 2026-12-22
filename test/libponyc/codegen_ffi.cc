@@ -341,6 +341,60 @@ TEST_F(CodegenFFITest, DeclParameterCountConflict)
 }
 
 
+// ponyc declares memcmp and puts in every module, before the program does.
+TEST_F(CodegenFFITest, RuntimeDeclParameterCountConflict)
+{
+  const char* too_few =
+    "use @memcmp[I32](a: USize, b: USize)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @memcmp(0, 0)";
+
+  TEST_ERRORS_1(too_few, "conflicting declarations for FFI function: "
+    "declarations have an incompatible number of parameters");
+
+  const char* too_many =
+    "use @puts[I32](s: USize, n: I32)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @puts(0, 0)";
+
+  TEST_ERRORS_1(too_many, "conflicting declarations for FFI function: "
+    "declarations have an incompatible number of parameters");
+}
+
+
+TEST_F(CodegenFFITest, RuntimeDeclParameterKindConflict)
+{
+  const char* number_for_pointer =
+    "use @puts[I32](s: F64)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @puts(F64(1))";
+
+  TEST_ERRORS_1(number_for_pointer, "conflicting calls for FFI function: "
+    "parameters have incompatible types");
+}
+
+
+TEST_F(CodegenFFITest, CallReturnKindConflict)
+{
+  const char* src =
+    "use @foo[I64]()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @foo()\n"
+    "    @foo[F64]()";
+
+  TEST_ERRORS_1(src, "conflicting calls for FFI function: return values have "
+    "incompatible types");
+}
+
+
 TEST_F(CodegenFFITest, DeclParameterTypeConflict)
 {
   const char* pkg =
