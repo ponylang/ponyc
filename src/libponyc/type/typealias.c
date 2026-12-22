@@ -719,6 +719,24 @@ ast_t* typealias_unfold(ast_t* typealiasref)
   return typealias_unfold_impl(typealiasref, false);
 }
 
+static __pony_thread_local bool keeping_isects;
+
+ast_t* typealias_unfold_keep_isects(ast_t* typealiasref)
+{
+  // An unfold in progress can already have replaced an intersection with its
+  // only member.
+  pony_assert(unfold_depth == 0);
+  keeping_isects = true;
+  ast_t* unfolded = typealias_unfold(typealiasref);
+  keeping_isects = false;
+  return unfolded;
+}
+
+bool typealias_keeping_isects()
+{
+  return keeping_isects;
+}
+
 ast_t* typealias_unfold_defer_arrows(ast_t* typealiasref)
 {
   return typealias_unfold_impl(typealiasref, true);

@@ -203,7 +203,7 @@ TEST_F(ChainTest, Chain_UniqueReceiversFollowDesignRules)
     {"", "K iso", "consume x", false},
     {"", "K trn", "consume x", true},
     {"", "Alias", "consume x", false},
-    {"", "(K iso & I iso)", "consume x", false},
+    {"", "(I iso & J iso)", "consume x", false},
     {"", "(K iso | L iso)", "consume x", false},
     {"[A: K iso]", "A", "consume x", false},
     {"[A: K trn]", "A", "consume x", true},
@@ -225,7 +225,8 @@ TEST_F(ChainTest, Chain_UniqueReceiversFollowDesignRules)
   }
 
   std::string prelude = "class Z\nclass K\n" + methods + "class L\n" + methods +
-    "interface I\n" + methods + "type Alias is K iso\n"
+    "interface I\n" + methods + "interface J\n" + methods +
+    "type Alias is K iso\n"
     "class Cell[A]\n"
     "  var item: A\n"
     "  new create(a: A) => item = consume a\n";
@@ -439,47 +440,6 @@ TEST_F(ChainTest, Chain_WeakenedTypeCoversEveryCapabilityOfReceiver)
   DO(every_case_is_an_error(prelude, invalid, rejected));
 }
 
-// The members of an intersection are the same object, so what a method of the
-// iso^ member does to it holds for the trn^ member too.
-// TODO(#7705): these types become illegal, and this test can go.
-TEST_F(ChainTest, Chain_IntersectionMembersWithDifferentCapsChainTogether)
-{
-  std::string prelude = "class Z\ninterface B\n  fun b() => None\n";
-
-  for(auto cap : caps)
-    prelude += std::string("interface A") + cap + "\n  fun " + cap +
-      " m() => None\n  fun " + cap + " arg(z: Z ref) => None\n";
-
-  std::string valid = prelude;
-  std::string invalid = prelude;
-  std::vector<rejected_t> rejected;
-  int id = 0;
-
-  for(int n = 0; n < 2 * 2 * 6 * 6; n++)
-  {
-    int no_arg = n / 72;
-    bool swap = ((n / 36) % 2) != 0;
-    int m = (n / 6) % 6;
-    int to = n % 6;
-    bool ok = converts(chained[no_arg][0][m], to);
-
-    std::string a = std::string("A") + caps[m];
-    std::string t = std::string(" ") + caps[to] + ((to <= TRN) ? "^" : "");
-    std::string from = swap ? ("(B trn^ & " + a + " iso^)") :
-      ("(" + a + " iso^ & B trn^)");
-    std::string test = " fun f(z: Z ref): (" + a + t + " & B" + t +
-      ") => make().>" + (no_arg ? "m()" : "arg(z)") + " fun make(): " + from;
-
-    (ok ? valid : invalid) += "trait T" + std::to_string(id++) + test + "\n";
-
-    if(!ok)
-      rejected.push_back({test, wrong_result});
-  }
-
-  TEST_COMPILE(valid.c_str());
-  DO(every_case_is_an_error(prelude, invalid, rejected));
-}
-
 TEST_F(ChainTest, Chain_EveryMemberMethodCountsInNestedTypes)
 {
   std::string prelude =
@@ -510,12 +470,7 @@ TEST_F(ChainTest, Chain_EveryMemberMethodCountsInNestedTypes)
     {"((I iso & J iso) | C iso)", "((I ref & J ref) | C iso^)",
       "((I iso^ & J iso^) | C iso^)"},
     {"((I iso & J iso) | C iso)", "((I ref & J ref) | C iso^)",
-      "((I val & J val) | C iso^)"},
-    // The members of a union in an intersection don't chain separately.
-    {"((I iso | J iso) & X iso)", "((I ref | J ref) & X ref)",
-      "((I iso^ | J ref) & X ref)"},
-    // X has no `m`, so the union doesn't have one, and only I's counts.
-    {"(I iso & (K iso | X iso))", "(I iso^ & (K iso^ | X iso^))", NULL}
+      "((I val & J val) | C iso^)"}
   };
 
   std::string valid = prelude;
@@ -529,13 +484,23 @@ TEST_F(ChainTest, Chain_EveryMemberMethodCountsInNestedTypes)
     valid += "class T" + std::to_string(id++) + head + c.least +
       " => (consume x).>m(z)\n";
 
-    if(c.more == NULL)
-      continue;
-
     std::string test = head + c.more + " => (consume x).>m(z)";
     invalid += "class T" + std::to_string(id++) + test + "\n";
     rejected.push_back({test, wrong_result});
   }
+
+  // The members of a union in an intersection don't chain separately.
+  std::string head = " fun f[S: ((I iso | J iso) & X iso)](x: S, z: Z ref): ";
+  valid += "class T" + std::to_string(id++) + head +
+    "Any ref => (consume x).>m(z)\n";
+  std::string test = head + "S^ => (consume x).>m(z)";
+  invalid += "class T" + std::to_string(id++) + test + "\n";
+  rejected.push_back({test, wrong_result});
+
+  // X has no `m`, so the union doesn't have one, and only I's counts.
+  valid += "class T" + std::to_string(id++) +
+    " fun f[S: (I iso & (K iso | X iso))](x: S, z: Z ref): S^ =>"
+    " (consume x).>m(z)\n";
 
   TEST_COMPILE(valid.c_str());
   DO(every_case_is_an_error(prelude, invalid, rejected));
@@ -642,8 +607,9 @@ TEST_F(ChainTest, Chain_ConstraintOfMemberMethodUsesReceiver)
   DO(test_expected_errors(bad.c_str(), "expr", errs));
 }
 
-// TODO(#7705): these types become illegal, and this test can go.
-TEST_F(ChainTest, Chain_IntersectionWithTupleMember)
+// A tuple can't be a member of an intersection type. The methods that use such
+// a type are still checked, and their chains give no other errors.
+TEST_F(ChainTest, Chain_IntersectionWithTupleMemberIsOnlyAMemberError)
 {
   const char* src =
     "class Z\n"
@@ -659,7 +625,10 @@ TEST_F(ChainTest, Chain_IntersectionWithTupleMember)
     "  fun i(): I val => make().>v()\n"
     "  fun make(): (I iso^ & (Z iso^, Z iso^))";
 
-  TEST_COMPILE(src);
+  const char* tuple = "is a tuple type, so it can't be a member of an "
+    "intersection type: only traits and interfaces can";
+  const char* errs[] = {tuple, tuple, tuple, tuple, NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(ChainTest, Chain_NonEphemeralIntersectionKeepsItsType)
@@ -1000,21 +969,6 @@ TEST_F(ChainTest, Chain_EveryUnionMemberCountsInAnIntersection)
     valid += "class T" + std::to_string(id++) + head + "Any ref" + call + "\n";
     invalid += "class T" + std::to_string(id++) + head + "S^" + call + "\n";
     rejected.push_back({head + "S^" + call, wrong_result});
-  }
-
-  // The same on a value, where every member gets the one capability.
-  for(auto cap : {"ref", "iso^"})
-  {
-    std::string c = cap;
-    std::string test =
-      " fun f(x: (((A iso & D iso) | B iso) & K iso), z: Z ref): (((A " +
-      c + " & D " + c + ") | B " + c + ") & K " + c + ")"
-      " => (consume x).>m[(P1 val | P2 val)](z)";
-    std::string& src = (c == "ref") ? valid : invalid;
-    src += "class T" + std::to_string(id++) + test + "\n";
-
-    if(c != "ref")
-      rejected.push_back({test, wrong_result});
   }
 
   TEST_COMPILE(valid.c_str());
@@ -1413,19 +1367,24 @@ TEST_F(ChainTest, Chain_AliasedReceiverIsNotUnique)
   TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
-// A member of an intersection can be iso or trn while another member allows
-// the call without recovering it. The chain keeps the whole type.
+// A trn can call a box method and a ref can call a ref method without recovery,
+// so `r` doesn't have to be safe to write into the receiver. The chain keeps
+// every member of the intersection.
 TEST_F(ChainTest, Chain_IntersectionReceiverNotRecovered)
 {
   const char* src =
-    "class A\n"
-    "  fun box g(o: A ref) => None\n"
-    "  fun ref f(o: A ref) => None\n"
+    "trait T1\n"
+    "  fun box g(o: H ref) => None\n"
+    "  fun ref f(o: H ref) => None\n"
+    "trait T2\n"
+    "class H\n"
     "primitive P\n"
-    "  fun a(x: (A iso & A box), r: A ref) =>\n"
-    "    x.>g(r)\n"
-    "  fun b(x: (A iso! & A ref), r: A ref) =>\n"
-    "    let z: (A iso! & A ref) = x.>f(r)\n";
+    "  fun a(x: (T1 trn & T2 trn), r: H ref) =>\n"
+    "    let z: (T1 box & T2 box) = x.>g(r)\n"
+    "  fun b(x: (T1 ref & T2 ref), r: H ref) =>\n"
+    "    let z: (T1 ref & T2 ref) = x.>f(r)\n"
+    "  fun c(x: (T1 trn & T2 trn), r: H ref) =>\n"
+    "    let z: (T1 trn & T2 trn) = (consume x).>g(r)\n";
 
   TEST_COMPILE(src);
 }
@@ -1587,44 +1546,43 @@ TEST_F(ChainTest, Chain_UniqueEphNonSendableResultInferredIsUnique)
   TEST_COMPILE(src);
 }
 
-// The call compiles when an argument is safe to write into one member of an
-// intersection receiver, but the chain stays unique only when the argument is
-// safe to write into every member. See #7981.
-TEST_F(ChainTest, Chain_IntersectionEphArgSafeForOneMemberIsNotUnique)
+// A call on an iso^ or trn^ intersection compiles without recovery, but the
+// chain isn't unique when an argument isn't safe to write into the receiver.
+// See #7981.
+TEST_F(ChainTest, Chain_IntersectionEphUnsafeArgIsNotUnique)
 {
   const char* src =
     "class H\n"
-    "class A\n"
-    "  var s: String ref = String\n"
-    "  var h: (H trn | H ref | None) = None\n"
-    "  fun ref keep(o: H trn) => h = consume o\n"
-    "  fun ref keep2(v: String val, o: H trn) => h = consume o\n"
-    "  fun ref keep_r(o: H trn): String ref => h = consume o; s\n"
-    "  fun ref keep_ref(o: H ref) => h = o\n"
+    "trait T1\n"
+    "  fun ref keep(o: H trn) => None\n"
+    "  fun ref keep2(v: String val, o: H trn) => None\n"
+    "  fun ref keep_r(o: H trn): String ref => String\n"
+    "  fun ref keep_ref(o: H ref) => None\n"
+    "trait T2\n"
+    "class A is (T1 & T2)\n"
     "class B\n"
     "  var h: (H trn | None) = None\n"
     "  fun ref keep(o: H trn) => h = consume o\n"
-    "type AI is (A iso^ & A trn^)\n"
+    "type AI is (T1 iso^ & T2 iso^)\n"
     "primitive P\n"
-    "  fun mk(): (A iso^ & A trn^) => recover iso A end\n"
-    "  fun mk_rev(): (A trn^ & A iso^) => recover iso A end\n"
-    "  fun mk_ref(): (A iso^ & A ref^) => recover iso A end\n"
+    "  fun mk(): (T1 iso^ & T2 iso^) => recover iso A end\n"
+    "  fun mk_rev(): (T2 iso^ & T1 iso^) => recover iso A end\n"
     "  fun mk_alias(): AI => recover iso A end\n"
-    "  fun mk_union(): ((A iso^ & A trn^) | B trn^) => recover iso A end\n"
-    "  fun mk_trn_ref(): (A trn^ & A ref^) => recover trn A end\n"
+    "  fun mk_union(): ((T1 iso^ & T2 iso^) | B iso^) => recover iso A end\n"
+    "  fun mk_trn(): (T1 trn^ & T2 trn^) => recover trn A end\n"
     "  fun apply(t: H trn, t2: H trn, t3: H trn, t4: H trn, t5: H trn,\n"
     "    t6: H trn, r: H ref)\n"
     "  =>\n"
-    "    let a: A iso = mk().>keep(consume t)\n"
-    // The method's String ref result is discarded, so the call is recovered,
-    // and the chain still can't keep iso^.
-    "    let b: A iso = mk().>keep_r(consume t2)\n"
-    "    let c: A iso = mk_ref().>keep_ref(r)\n"
-    "    let d: A iso = mk_rev().>keep(consume t3)\n"
-    "    let e: A iso = mk().>keep2(\"x\", consume t4)\n"
-    "    let f: A iso = mk_alias().>keep(consume t5)\n"
-    "    let g: (A iso | B trn) = mk_union().>keep(consume t6)\n"
-    "    let h: A trn = mk_trn_ref().>keep_ref(r)";
+    "    let a: T1 iso = mk().>keep(consume t)\n"
+    // The method's String ref result is discarded, and the chain still can't
+    // keep iso^.
+    "    let b: T1 iso = mk().>keep_r(consume t2)\n"
+    "    let c: T1 iso = mk().>keep_ref(r)\n"
+    "    let d: T1 iso = mk_rev().>keep(consume t3)\n"
+    "    let e: T1 iso = mk().>keep2(\"x\", consume t4)\n"
+    "    let f: T1 iso = mk_alias().>keep(consume t5)\n"
+    "    let g: (T1 iso | B iso) = mk_union().>keep(consume t6)\n"
+    "    let h: T1 trn = mk_trn().>keep_ref(r)";
 
   const char* errs[] = {
     "right side must be a subtype of left side",
@@ -1638,10 +1596,10 @@ TEST_F(ChainTest, Chain_IntersectionEphArgSafeForOneMemberIsNotUnique)
     NULL};
   DO(test_expected_errors(src, "expr", errs));
 
-  // One error for each binding, a through h, on lines 23 to 30.
+  // One error for each binding, a through h, on lines 22 to 29.
   errormsg_t* e = errors_get_first(opt.check.errors);
 
-  for(size_t line = 23; line <= 30; line++)
+  for(size_t line = 22; line <= 29; line++)
   {
     ASSERT_NE((void*)NULL, e);
     EXPECT_EQ(line, e->line);
@@ -1649,30 +1607,34 @@ TEST_F(ChainTest, Chain_IntersectionEphArgSafeForOneMemberIsNotUnique)
   }
 }
 
-TEST_F(ChainTest, Chain_IntersectionEphArgSafeForEveryMemberIsUnique)
+TEST_F(ChainTest, Chain_IntersectionEphSafeArgIsUnique)
 {
   const char* src =
-    "class A\n"
-    "  var s: String ref = String\n"
-    "  fun ref put(v: String val): String ref => s\n"
-    "  fun ref put2(v: String val, w: String val): String ref => s\n"
+    "class H\n"
+    "trait T1\n"
+    "  fun ref put(v: String val): String ref => String\n"
+    "  fun ref put2(v: String val, w: String val): String ref => String\n"
+    "  fun ref keep(o: H trn) => None\n"
+    "trait T2\n"
+    "class A is (T1 & T2)\n"
     "class B\n"
     "  var s: String ref = String\n"
     "  fun ref put(v: String val): String ref => s\n"
-    "type AI is (A iso^ & A trn^)\n"
+    "type AI is (T1 iso^ & T2 iso^)\n"
     "primitive P\n"
-    "  fun mk(): (A iso^ & A trn^) => recover iso A end\n"
+    "  fun mk(): (T1 iso^ & T2 iso^) => recover iso A end\n"
     "  fun mk_alias(): AI => recover iso A end\n"
-    "  fun mk_union(): ((A iso^ & A trn^) | B trn^) => recover iso A end\n"
-    "  fun mk_rev(): (A trn^ & A iso^) => recover iso A end\n"
-    "  fun mk_trn_ref(): (A trn^ & A ref^) => recover trn A end\n"
-    "  fun apply() =>\n"
-    "    let a: A iso = mk().>put(\"x\")\n"
-    "    let b: A iso = mk_alias().>put(\"x\")\n"
-    "    let c: (A iso | B trn) = mk_union().>put(\"x\")\n"
-    "    let d: A iso = mk_rev().>put(\"x\")\n"
-    "    let e: A iso = mk().>put2(\"x\", \"y\")\n"
-    "    let f: A trn = mk_trn_ref().>put(\"x\")";
+    "  fun mk_union(): ((T1 iso^ & T2 iso^) | B trn^) => recover iso A end\n"
+    "  fun mk_rev(): (T2 iso^ & T1 iso^) => recover iso A end\n"
+    "  fun mk_trn(): (T1 trn^ & T2 trn^) => recover trn A end\n"
+    "  fun apply(t: H trn) =>\n"
+    "    let a: (T1 iso & T2 iso) = mk().>put(\"x\")\n"
+    "    let b: (T1 iso & T2 iso) = mk_alias().>put(\"x\")\n"
+    "    let c: (T1 iso | B trn) = mk_union().>put(\"x\")\n"
+    "    let d: (T1 iso & T2 iso) = mk_rev().>put(\"x\")\n"
+    "    let e: (T1 iso & T2 iso) = mk().>put2(\"x\", \"y\")\n"
+    "    let f: (T1 trn & T2 trn) = mk_trn().>put(\"x\")\n"
+    "    let g: (T1 trn & T2 trn) = mk_trn().>keep(consume t)";
 
   TEST_COMPILE(src);
 }

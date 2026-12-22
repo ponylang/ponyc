@@ -38,6 +38,7 @@ add_executable(libponyc.tests
     iftype.cc
     inherited_literal.cc
     inline_remaining_alloc.cc
+    isect.cc
     lambda.cc
     lexer.cc
     lexint.cc

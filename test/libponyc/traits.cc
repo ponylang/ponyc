@@ -1849,7 +1849,7 @@ TEST_F(TraitsTest, SpecializationGuardOnDifferentTypeParamWithSameResultInIsect)
     "interface J\n"
     "  fun g(): U8\n"
 
-    "class C\n"
+    "trait C\n"
     "  fun f[B: Any val, A: Any val](a: B, b: A): U8 => 0\n"
     "  fun f[B: Any val, A: Any val](a: B, b: A): U8 iftype A <: U32 val => 1\n"
     "  fun g(): U8 => 2\n"
@@ -5522,7 +5522,7 @@ TEST_F(TraitsTest,
     "trait val Other\n"
     "  fun other(): U8 => 0\n"
 
-    "primitive C[A: Any val]\n"
+    "trait val C[A: Any val]\n"
     "  fun f[B: Any val](): (U8 | String) => \"d\"\n"
     "  fun f[B: Any val](): (U8 | String) iftype B <: U8 => \"oops\"\n"
     "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
@@ -5544,7 +5544,7 @@ TEST_F(TraitsTest,
     "trait val Other\n"
     "  fun other(): U8 => 0\n"
 
-    "primitive C[A: Any val]\n"
+    "trait val C[A: Any val]\n"
     "  fun f[B: Any val](): (U8 | String) => \"d\"\n"
     "  fun f[B: Any val](): U8 iftype B <: U8 => 2\n"
     "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
@@ -6808,8 +6808,8 @@ TEST_F(TraitsTest, InheritedIftypeRefuteIntersectionLHS)
     "class CDropIsectTrait[B: Any val] is TIsectTrait[(I1[B] val & I2 val)]\n"
     "class CDropIsectTuple[B: Any val] is"
     "  TIsectTuple[Array[(Empty1[B] & Empty2)] ref]\n"
-    "class CKeepIsectOpen[B: Any val, X: Any val] is"
-    "  TIsectConc[(I1[B] val & X)]\n";
+    "class CKeepIsectOpen[B: Any val, X: Any val, Y: (I1[B] val & X)] is"
+    "  TIsectConc[Y]\n";
 
   DO(test_compile(src, "verify"));
 
@@ -7035,8 +7035,9 @@ TEST_F(TraitsTest, InheritedIftypeTupleDefiniteFailBeatsIndetElement)
 
 TEST_F(TraitsTest, InheritedIftypeIsectAndUnionGuardPropagation)
 {
-  // `(Flip & Other) <: FlipI` promotes to true; `((Flip | Bad) & Unrelated)`
-  // refutes to false via union NO > INDET.
+  // `(Flip & Other) <: FlipI` promotes to true;
+  // `((Flip & Unrelated) | (Bad & Unrelated))` refutes to false via union
+  // NO > INDET.
   const char* ok_src =
     "interface FlipI\n"
     "  fun f[A: Flip](): U8\n"
@@ -7065,7 +7066,7 @@ TEST_F(TraitsTest, InheritedIftypeIsectAndUnionGuardPropagation)
     "  fun g(): U8 iftype X <: (FlipI & String ref)\n"
 
     "class COk is TCheck[(Flip & Other)]\n"
-    "class CDrop is TDrop[((Flip | Bad) & Unrelated)]\n"
+    "class CDrop is TDrop[((Flip & Unrelated) | (Bad & Unrelated))]\n"
     "class CDropUnion is TDrop[(Flip | Bad)]\n"
     "class CDropIsectSuper is TDropIsectSuper[Flip]\n";
 
@@ -7621,7 +7622,7 @@ TEST_F(TraitsTest, InheritedIftypeSpecCompatNoPrecedesIndet)
   ASSERT_EQ(ast_childcount(f), (size_t)4);
 }
 
-TEST_F(TraitsTest, InheritedIftypeMixedCapIntersectionTypeargRejected)
+TEST_F(TraitsTest, InheritedIftypeMixedCapIntersectionConstraintRejected)
 {
   const char* src =
     "trait T1\n"
@@ -7633,9 +7634,9 @@ TEST_F(TraitsTest, InheritedIftypeMixedCapIntersectionTypeargRejected)
 
     "class Sub[X: T1 box] is Runner[X]\n"
 
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let s: Runner[(T1 box & T2 ref)] = Sub[(T1 box & T2 ref)]\n"
+    "primitive P\n"
+    "  fun apply[X: (T1 box & T2 ref)]() =>\n"
+    "    let s: Runner[X] = Sub[X]\n"
     "    s.f()\n";
 
   const char* errs[] = {
@@ -7664,14 +7665,18 @@ TEST_F(TraitsTest, InheritedIftypeIncomparableCapIntersectionTypeargRejected)
     "    s.f()\n";
 
   const char* errs[] = {
+    "T1 ref and T2 val can't be members of the same intersection type: every "
+      "member must have the same capability and ephemerality",
     "unsatisfiable or mixed-capability intersection",
+    "T1 ref and T2 val can't be members of the same intersection type: every "
+      "member must have the same capability and ephemerality",
     "unsatisfiable or mixed-capability intersection",
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(TraitsTest, InheritedIftypeMultiConcreteIntersectionTypeargRejected)
+TEST_F(TraitsTest, InheritedIftypeMultiConcreteIntersectionConstraintRejected)
 {
   const char* src =
     "trait Runner[A: U8 val]\n"
@@ -7680,9 +7685,9 @@ TEST_F(TraitsTest, InheritedIftypeMultiConcreteIntersectionTypeargRejected)
 
     "class Sub[X: U8 val] is Runner[X]\n"
 
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let s: Runner[(U8 val & String val)] = Sub[(U8 val & String val)]\n"
+    "primitive P\n"
+    "  fun apply[X: (U8 val & String val)]() =>\n"
+    "    let s: Runner[X] = Sub[X]\n"
     "    s.f()\n";
 
   const char* errs[] = {
@@ -7691,34 +7696,6 @@ TEST_F(TraitsTest, InheritedIftypeMultiConcreteIntersectionTypeargRejected)
     NULL
   };
   DO(test_expected_errors(src, "expr", errs));
-}
-
-TEST_F(TraitsTest, InheritedIftypeIndirectIntersectionReachRejected)
-{
-  const char* src =
-    "trait T1\n"
-    "trait T2\n"
-
-    "trait Runner[A: T1 box]\n"
-    "  fun f(): (U64 | String) => \"default\"\n"
-    "  fun f(): U64 iftype A <: T2 ref => 42\n"
-
-    "class Sub[X: T1 box] is Runner[X]\n"
-
-    "class Outer[Y: T1 box]\n"
-    "  fun run(): (U64 | String) =>\n"
-    "    let s: Runner[Y] = Sub[Y]\n"
-    "    s.f()\n"
-
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    Outer[(T1 box & T2 ref)].run()\n";
-
-  const char* errs[] = {
-    "unsatisfiable or mixed-capability intersection",
-    NULL
-  };
-  DO(test_expected_errors(src, "reach", errs));
 }
 
 TEST_F(TraitsTest, InheritedIftypeInhabitedIntersectionTypeargAccepted)
@@ -7733,19 +7710,30 @@ TEST_F(TraitsTest, InheritedIftypeInhabitedIntersectionTypeargAccepted)
 
     "class Sub[X: T1 ref] is Runner[X]\n"
 
+    "trait RefRunner[A: T1 ref]\n"
+    "  fun h(): (U64 | String) => \"default\"\n"
+    "  fun h(): U64 iftype A <: T2 ref => 42\n"
+
+    "class RefSub[X: T1 ref] is RefRunner[X]\n"
+
     "trait AnyRunner[A: Any #any]\n"
     "  fun g(): U64 => 1\n"
     "  fun g(): U64 iftype A <: Any val => 2\n"
 
     "class AnySub[X: Any #any] is AnyRunner[X]\n"
 
+    "primitive Mixed\n"
+    "  fun apply[X: (T1 ref & T2 box)](): (U64 | String) =>\n"
+    "    let s: Runner[X] = Sub[X]\n"
+    "    s.f()\n"
+
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let s1: Runner[(T1 ref & T2 ref)] = Sub[(T1 ref & T2 ref)]\n"
     "    let n1: (U64 | String) = s1.f()\n"
-    "    let s2: Runner[(T1 ref & T2 box)] = Sub[(T1 ref & T2 box)]\n"
-    "    let n2: U64 = s2.f()\n"
-    "    let s3: AnyRunner[(T1 ref & T2 box)] = AnySub[(T1 ref & T2 box)]\n"
+    "    let s2: RefRunner[(T1 ref & T2 ref)] = RefSub[(T1 ref & T2 ref)]\n"
+    "    let n2: U64 = s2.h()\n"
+    "    let s3: AnyRunner[(T1 ref & T2 ref)] = AnySub[(T1 ref & T2 ref)]\n"
     "    let n3: U64 = s3.g()\n";
 
   DO(test_compile(src, "reach"));
@@ -7770,19 +7758,42 @@ TEST_F(TraitsTest, InheritedIftypeGuardEvalSingleUnsatisfiableIsect)
   DO(test_expected_errors(src, "traits", errs));
 }
 
-TEST_F(TraitsTest, InheritedIftypeMethodTypeargIntersectionRejected)
+TEST_F(TraitsTest, InheritedIftypeGuardEvalUnsatisfiableConstraint)
 {
   const char* src =
-    "trait T1\n"
-    "trait T2\n"
+    "trait T[A: Any val]\n"
+    "  fun f(): U64 => 0\n"
+    "  fun f(): U64 iftype A <: String => 42\n"
 
+    "class C[X: (U8 & String)] is T[X]\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
+
+  // A type can satisfy this constraint.
+  const char* ok_src =
+    "trait T[A: Any val]\n"
+    "  fun f(): U64 => 0\n"
+    "  fun f(): U64 iftype A <: String => 42\n"
+
+    "class C[X: (Any val & String)] is T[X]\n";
+
+  DO(test_compile(ok_src, "verify"));
+}
+
+TEST_F(TraitsTest, InheritedIftypeMethodTypeargIntersectionConstraintRejected)
+{
+  const char* src =
     "class C\n"
     "  fun f[A: Any #any](): U64 => 0\n"
-    "  fun f[A: Any #any](): U64 iftype A <: T2 val => 42\n"
+    "  fun f[A: Any #any](): U64 iftype A <: String val => 42\n"
 
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    C.f[(T1 ref & T2 val)]()\n";
+    "primitive P\n"
+    "  fun apply[X: (U8 val & String val)]() =>\n"
+    "    C.f[X]()\n";
 
   const char* errs[] = {
     "unsatisfiable or mixed-capability intersection",
@@ -7791,7 +7802,7 @@ TEST_F(TraitsTest, InheritedIftypeMethodTypeargIntersectionRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(TraitsTest, InheritedIftypeAliasAndTypeparamIntersectionRejected)
+TEST_F(TraitsTest, InheritedIftypeAliasIntersectionConstraintRejected)
 {
   const char* alias_src =
     "trait T1\n"
@@ -7805,7 +7816,7 @@ TEST_F(TraitsTest, InheritedIftypeAliasAndTypeparamIntersectionRejected)
     "type MyRunner[A: T1 box] is Runner[A]\n"
 
     "primitive P\n"
-    "  fun check(x: MyRunner[Bad]) => None\n";
+    "  fun check[X: Bad](x: MyRunner[X]) => None\n";
 
   const char* errs[] = {
     "unsatisfiable or mixed-capability intersection",
@@ -7833,21 +7844,18 @@ TEST_F(TraitsTest, InheritedIftypeTypeparamConstraintIntersectionRejected)
   DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(TraitsTest, InheritedIftypeNestedTupleIntersectionRejected)
+TEST_F(TraitsTest, InheritedIftypeNestedTupleIntersectionConstraintRejected)
 {
   const char* src =
-    "trait T1\n"
-    "trait T2\n"
-
     "trait Runner[A: Any #any]\n"
     "  fun f(): U64 => 0\n"
     "  fun f(): U64 iftype A <: Any val => 42\n"
 
     "class Sub[X: Any #any] is Runner[X]\n"
 
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let s: Sub[(U8, (T1 ref & T2 val))] = Sub[(U8, (T1 ref & T2 val))]\n";
+    "primitive P\n"
+    "  fun apply[X: (U8 val & String val)]() =>\n"
+    "    let s: Sub[(U8, X)] = Sub[(U8, X)]\n";
 
   const char* errs[] = {
     "unsatisfiable or mixed-capability intersection",

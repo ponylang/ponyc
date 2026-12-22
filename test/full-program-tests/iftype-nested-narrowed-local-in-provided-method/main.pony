@@ -1,15 +1,18 @@
 // In a trait's default method, a local or parameter declared before two
 // nested iftypes, or a match capture of the narrowed type parameter, is used
 // in the inner then branch. In the provider's copy of the method, its type
-// there is an intersection with the narrowed constraints, which no
-// declaration has. Code generation looks up that type in reach for each use:
-// a `let`, a `var` read and assigned, a `match` operand, an element of a
-// tuple parameter, a `let` where the trait gets a type parameter for one type
-// parameter and a concrete type for the other, a `match` on a parameter whose
-// argument is a tagged U8, and match captures, named and `_`, of the narrowed
-// type. Each use narrows to a different trait, so no two uses have the same
-// narrowed type, and reach adding one use's type does not add another's.
-// Expects "1 2 three 4 5", then "u8 6 named", then "captured skipped".
+// there is an intersection with the narrowed constraints. With a trait as the
+// type argument, no declaration has that type, and code generation looks it up
+// in reach for each use: a `let`, a `var` read and assigned, a `match` operand,
+// an element of a tuple parameter, a `let` where the trait gets a type
+// parameter for one type parameter and a trait for the other, and match
+// captures, named and `_`, of the narrowed type. Each use narrows to a
+// different trait, so no two uses have the same narrowed type, and reach adding
+// one use's type does not add another's. With a class or a union as the type
+// argument, code generation uses the type argument instead, including in a
+// `match` on a parameter whose argument is a tagged U8.
+// Expects "1 2 three 4 5" and "captured skipped" with a trait, the same with a
+// class, then "u8 6 named".
 trait val Bar
 trait val Q1
 trait val Q2
@@ -20,7 +23,9 @@ trait val Q5
 trait val Q6
 trait val Q7
 
-class val Baz is (Bar & Q1 & Q2 & Q3 & Q4 & Q5 & Q6 & Q7)
+trait val All is (Bar & Q1 & Q2 & Q3 & Q4 & Q5 & Q6 & Q7)
+
+class val Baz is All
   new val create() => None
   fun three(): String => "three"
 
@@ -128,9 +133,9 @@ class SameArgs[T: Any val] is Shared[T, T]
   new create(t: T) => _t = t
   fun b(): T => _t
 
-class DifferentArgs[T: Any val] is Shared[T, Baz]
+class DifferentArgs[T: Any val] is Shared[T, All]
   new create() => None
-  fun b(): Baz => Baz
+  fun b(): All => Baz
 
 trait ParamMatch[A: Any val, B: Any val]
   fun with_param(p: B): String =>
@@ -156,10 +161,15 @@ class val Named is Stringable
 
 actor Main
   new create(env: Env) =>
-    let same = SameArgs[Baz](Baz)
-    env.out.print(same.with_let() + " " + same.with_var(Baz) + " " +
-      same.with_match() + " " + same.with_tuple_param((Baz, 4)) + " " +
+    let traits = SameArgs[All](Baz)
+    env.out.print(traits.with_let() + " " + traits.with_var(Baz) + " " +
+      traits.with_match() + " " + traits.with_tuple_param((Baz, 4)) + " " +
+      DifferentArgs[All].with_different_args())
+    env.out.print(traits.with_capture(Baz) + " " + traits.with_dontcare(Baz))
+    let classes = SameArgs[Baz](Baz)
+    env.out.print(classes.with_let() + " " + classes.with_var(Baz) + " " +
+      classes.with_match() + " " + classes.with_tuple_param((Baz, 4)) + " " +
       DifferentArgs[Baz].with_different_args())
+    env.out.print(classes.with_capture(Baz) + " " + classes.with_dontcare(Baz))
     let matcher = ParamMatcher[(U8 | Named)]
     env.out.print(matcher.with_param(U8(6)) + " " + matcher.with_param(Named))
-    env.out.print(same.with_capture(Baz) + " " + same.with_dontcare(Baz))

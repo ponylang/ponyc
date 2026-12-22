@@ -1,5 +1,7 @@
 primitive Tag
 
+interface Marker
+
 class Foo
   var v: U32
 
@@ -152,9 +154,9 @@ actor Main
     _union_narrowing((U32(1), Foo(3)))
     _union_narrowing((true, Foo(3)))
 
-    // 5. Intersection containing a union of tuples.
-    _isect_union((TagA, Foo(4)))
-    _isect_union((TagB, Foo(4)))
+    // 5. Union of tuples whose second elements are intersections.
+    _isect_elem_union((TagA, Foo(4)))
+    _isect_elem_union((TagB, Foo(4)))
 
     // 6. Arity mismatch and non-tuple operands skip element 0.
     _generic_any[(U32, U32, U32)]("ar", (1, 2, 3))
@@ -258,8 +260,9 @@ actor Main
       _out.print("un:else")
     end
 
-  fun _isect_union(
-    x: (Any ref & ((TagA ref, Foo ref) | (TagB ref, Foo box))))
+  fun _isect_elem_union(
+    x: ( (TagA ref, (Any ref & Marker ref))
+       | (TagB ref, (Any box & Marker box)) ))
   =>
     match x
     | (Helpers.tag_a(_out, "iu:0"), let f: Foo ref) =>

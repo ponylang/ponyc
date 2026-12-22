@@ -1,13 +1,20 @@
-// x.greet() omits its argument, with x typed (Hi & A) in r1 and (A & Hi) in
-// r2, where A is bounded by Greeter. r1 must use Hi's default and r2
-// Greeter's: the program prints Hi default / iface default.
+// x.greet() omits its argument. x is typed (Waver & Greeter) in r1 and
+// (Greeter & Waver) in r2, and as a type parameter bounded by the same
+// intersections in r3 and r4. Each call must use the default of the first
+// member that is written, not Hi's: the program prints
+// Waver default / Greeter default, twice.
 interface val Greeter
-  fun greet(x: String = "iface default"): String
-primitive Hi is Greeter
+  fun greet(x: String = "Greeter default"): String
+interface val Waver
+  fun greet(x: String = "Waver default"): String
+primitive Hi is (Greeter & Waver)
   fun greet(x: String = "Hi default"): String => x
-class G[A: Greeter val]
-  fun r1(x: (Hi & A)): String => x.greet()
-  fun r2(x: (A & Hi)): String => x.greet()
+primitive G
+  fun r1(x: (Waver & Greeter)): String => x.greet()
+  fun r2(x: (Greeter & Waver)): String => x.greet()
+  fun r3[A: (Waver & Greeter)](x: A): String => x.greet()
+  fun r4[A: (Greeter & Waver)](x: A): String => x.greet()
 actor Main
   new create(env: Env) =>
-    env.out.print(G[Hi].r1(Hi) + " / " + G[Hi].r2(Hi))
+    env.out.print(G.r1(Hi) + " / " + G.r2(Hi))
+    env.out.print(G.r3[Hi](Hi) + " / " + G.r4[Hi](Hi))

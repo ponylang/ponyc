@@ -1278,8 +1278,9 @@ static void chain_result_add_type(chain_result_t* result, ast_t* type,
       break;
 
     case TK_TUPLETYPE:
-      // TODO(#7705): remove this case when a tuple in an intersection is an
-      // error. A tuple has no methods, so the other members decide.
+      // A tuple can't be a member of an intersection type. That error is
+      // already reported, and the method that uses the type is still checked. A
+      // tuple has no methods, so the other members decide.
       return;
 
     default:
@@ -1299,8 +1300,8 @@ static ast_t* chain_convert(ast_t* type, token_id cap, ast_t* pos)
 {
   switch(ast_id(type))
   {
-    // TODO(#7705): remove the tuple case when a tuple in an intersection is an
-    // error.
+    // A tuple is only here as a member of an intersection type, which is an
+    // error that is already reported.
     case TK_TUPLETYPE:
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:

@@ -209,8 +209,8 @@ LLVMValueRef gen_iftype(compile_t* c, ast_t* ast)
 
   deferred_reification_t* reify = c->frame->reify;
 
-  ast_t* r_sub = deferred_reify(reify, subtype, c->opt);
-  ast_t* r_super = deferred_reify(reify, supertype, c->opt);
+  ast_t* r_sub = deferred_reify_keep_isects(reify, subtype, c->opt);
+  ast_t* r_super = deferred_reify_keep_isects(reify, supertype, c->opt);
 
   bool is_sub = iftype_condition_holds(c->opt, r_sub, r_super);
 

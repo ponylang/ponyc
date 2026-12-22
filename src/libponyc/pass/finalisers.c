@@ -145,13 +145,17 @@ static int check_call_send(pass_opt_t* opt, ast_t* ast, bool in_final)
   // Use lookup_try to resolve the method, which handles inherited methods
   // from the provides chain. ast_get only searches the entity's own scope.
   ast_t* effective_type = method_ref_effective_receiver_type(lhs, type, opt);
-  deferred_reification_t* method_ref = lookup_try(opt, NULL, effective_type,
+  ast_t* run_type = concrete_type(effective_type);
+
+  if(effective_type != type)
+    ast_free_unattached(effective_type);
+
+  deferred_reification_t* method_ref = lookup_try(opt, NULL, run_type,
     method_name, true);
 
   if(method_ref == NULL)
   {
-    if(effective_type != type)
-      ast_free_unattached(effective_type);
+    ast_free_unattached(run_type);
     return FINAL_MAY_SEND;
   }
 
@@ -159,13 +163,11 @@ static int check_call_send(pass_opt_t* opt, ast_t* ast, bool in_final)
   int r = FINAL_NO_SEND;
 
   for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
-    r |= check_method_send(opt, astlist_data(p), effective_type);
+    r |= check_method_send(opt, astlist_data(p), run_type);
 
   astlist_free(methods);
   deferred_reify_free(method_ref);
-
-  if(effective_type != type)
-    ast_free_unattached(effective_type);
+  ast_free_unattached(run_type);
 
   if(r == FINAL_NO_SEND)
   {

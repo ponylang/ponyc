@@ -1,4 +1,7 @@
-type _PrimIsect is (U8 & Any val)
+interface val _HasU8
+  fun u8(): U8
+
+type _AliasIsect is (_HasU8 & Any val)
 
 interface val _Empty
 
@@ -38,7 +41,9 @@ class _IftypeWrapper[A: Any val]
   fun box run_empty(): A =>
     _v
 
-  fun box run_isect(fail: Bool = false): (A & _Empty) iftype A <: _Empty ? =>
+  fun box run_isect(fail: Bool = false): A
+    iftype A <: (_Empty & Any val) ?
+  =>
     if fail then error end
     let o = object
       let copy: A = _v
@@ -46,7 +51,7 @@ class _IftypeWrapper[A: Any val]
     end
     o.get()
 
-  fun box run_isect(fail: Bool = false): (A & _Empty) ? =>
+  fun box run_isect(fail: Bool = false): A ? =>
     error
 
 class _ThisFieldShadow
@@ -118,12 +123,13 @@ actor Main
     // `x`, and omitted default arguments declaring locals compile and run.
     env.out.print("partial=" + _partial_test().string())
 
-    // Primitive intersections, alias intersections, iftype tuple captures,
-    // and union-of-tuples intersected with an interface.
+    // Fields with an intersection type, written out and through an alias, and
+    // iftype captures of tuples and of a union of tuples, with a condition that
+    // is an interface or an intersection.
     let isect = object
-      let a: (U8 & Any val) = U8(7)
-      let b: _PrimIsect = U8(11)
-      let sum: U8 = a + b
+      let a: (_HasU8 & Any val) = U8(7)
+      let b: _AliasIsect = U8(11)
+      let sum: U8 = a.u8() + b.u8()
       fun get(): U8 => sum
     end
     let w_u8 = _IftypeWrapper[U8](3)

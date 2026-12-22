@@ -18,6 +18,7 @@
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
+#include "../type/isect.h"
 #include "../type/reify.h"
 #include "../type/viewpoint.h"
 #include "ponyassert.h"
@@ -1018,7 +1019,11 @@ static ast_result_t expr_node(ast_t** astp, pass_opt_t* options)
 
     case TK_NOMINAL:    r = expr_nominal(options, astp); break;
     case TK_TYPEALIASREF:
-      r = check_alias_ref_constraints(options, ast);
+      r = check_alias_ref_constraints(options, ast) &&
+        check_isect_types(options, ast);
+      break;
+    case TK_ISECTTYPE:
+      r = check_isect_types(options, ast);
       break;
     case TK_FVAR:
     case TK_FLET:

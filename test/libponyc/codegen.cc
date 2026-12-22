@@ -7698,11 +7698,10 @@ TEST_F(CodegenTest, TraceObjectModeLeavesActorsAndMachineWordsToTheDefault)
   EXPECT_EQ(switch_target(sw, id("U64")), sw->getDefaultDest());
 }
 
-// A holder with an intersection over a union part has a mode for each member
-// of the union that distributing the intersection gives. A K, which is a T1
-// and a U, is held through (T1 box & U val), which is ref; a Q, which is an X
-// and a U, through (X tag & U val), which is val.
-TEST_F(CodegenTest, TraceObjectModeDistributesIntersectionOverUnion)
+// Each intersection member of a holder has its own mode. A K, which is a T1
+// and a U, is held through (T1 box & U box), which is ref; a Q, which is an X
+// and a U, through (X val & U val), which is val.
+TEST_F(CodegenTest, TraceObjectModePerIntersectionMember)
 {
   const char* src =
     "trait T1\n"
@@ -7715,11 +7714,11 @@ TEST_F(CodegenTest, TraceObjectModeDistributesIntersectionOverUnion)
     "class Q is (X & U)\n"
     "class R is (T1 & X & U)\n"
     "class Hold\n"
-    "  var x: ((T1 box | X tag) & U val)\n"
-    "  new create(x': ((T1 box | X tag) & U val)) => x = x'\n"
+    "  var x: ((T1 box & U box) | (X val & U val))\n"
+    "  new create(x': ((T1 box & U box) | (X val & U val))) => x = x'\n"
     "class HoldWeakFirst\n"
-    "  var x: ((X tag | T1 box) & U val)\n"
-    "  new create(x': ((X tag | T1 box) & U val)) => x = x'\n"
+    "  var x: ((X val & U val) | (T1 box & U box))\n"
+    "  new create(x': ((X val & U val) | (T1 box & U box))) => x = x'\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    Hold(recover val K end); Hold(recover val Q end)\n"
@@ -7733,8 +7732,8 @@ TEST_F(CodegenTest, TraceObjectModeDistributesIntersectionOverUnion)
   EXPECT_EQ(modes["K"], only_mutable);
   EXPECT_EQ(modes["Q"], only_immutable);
 
-  // R is held through both members of the distributed union, so it gets ref
-  // and val, which is mutable, though the first member alone gives val.
+  // R is held through both intersections, so it gets ref and val, which is
+  // mutable, though the first member alone gives val.
   auto weak_first = object_modes(compile, &opt, *module,
     "HoldWeakFirst_Trace", {"R", "Q"});
   EXPECT_EQ(weak_first["R"], only_mutable);
@@ -7772,9 +7771,9 @@ TEST_F(CodegenTest, TraceObjectModeListsOnlyExceptions)
   EXPECT_EQ(trace_block_modes(switch_target(sw, c->type_id)), only_opaque);
 }
 
-// A field held as an intersection of a val and a box part is ref, so Hold's
-// trace function traces it as mutable.
-TEST_F(CodegenTest, TraceValAndBoxIntersectionInlineIsMutable)
+// A field held as an intersection of box parts is ref, so Hold's trace
+// function traces it as mutable, even when it holds a val object.
+TEST_F(CodegenTest, TraceBoxIntersectionInlineIsMutable)
 {
   const char* src =
     "trait T\n"
@@ -7783,8 +7782,8 @@ TEST_F(CodegenTest, TraceValAndBoxIntersectionInlineIsMutable)
     "  fun u(): U8 => 0\n"
     "class C is (T & U)\n"
     "class Hold\n"
-    "  var x: (T val & U box)\n"
-    "  new create(x': (T val & U box)) => x = x'\n"
+    "  var x: (T box & U box)\n"
+    "  new create(x': (T box & U box)) => x = x'\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    Hold(recover val C end)";
@@ -8032,10 +8031,9 @@ static size_t calls_containing(llvm::Function* fn, const char* part,
 }
 
 // An alias in a holder counts as the type it names: as a member, as a member
-// that names an intersection, and as a part of an intersection with a union
-// part. An intersection with a union part is traced through the holder trace
-// function. An alias to an intersection can also be a part of another
-// intersection.
+// that names an intersection, as a member that names a union of
+// intersections, and as a part of an intersection. An alias to an
+// intersection can also be a part of another intersection.
 TEST_F(CodegenTest, TraceObjectModeUnfoldsAliasMembers)
 {
   const char* src =
@@ -8051,9 +8049,9 @@ TEST_F(CodegenTest, TraceObjectModeUnfoldsAliasMembers)
     "  fun x(): U8 => 0\n"
     "type UV is U val\n"
     "type Both is (T1 ref & T2 ref)\n"
-    "type UA is (T1 box | X tag)\n"
+    "type UB is U box\n"
     "type BothBox is (T1 box & T2 box)\n"
-    "type AB is ((T1 box | X tag) & Any val)\n"
+    "type AB is ((T1 box & U box) | (X val & U val))\n"
     "class B is U\n"
     "class C1 is T\n"
     "class C2 is T\n"
@@ -8069,22 +8067,22 @@ TEST_F(CodegenTest, TraceObjectModeUnfoldsAliasMembers)
     "  var x: (Both | U val)\n"
     "  new create(x': (Both | U val)) => x = x'\n"
     "class HoldPart\n"
-    "  var x: (UA & U val)\n"
-    "  new create(x': (UA & U val)) => x = x'\n"
+    "  var x: ((T1 box & UB) | (X val & UV))\n"
+    "  new create(x': ((T1 box & UB) | (X val & UV))) => x = x'\n"
     "class HoldNested\n"
-    "  var x: ((BothBox | X tag) & U val)\n"
-    "  new create(x': ((BothBox | X tag) & U val)) => x = x'\n"
-    "class HoldAliasIsect\n"
-    "  var x: (AB & U val)\n"
-    "  new create(x': (AB & U val)) => x = x'\n"
+    "  var x: ((BothBox & U box) | X val)\n"
+    "  new create(x': ((BothBox & U box) | X val)) => x = x'\n"
+    "class HoldAliasUnion\n"
+    "  var x: (AB | None)\n"
+    "  new create(x': (AB | None)) => x = x'\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    HoldMember(recover val B end); HoldMember(C1); HoldMember(C2)\n"
     "    HoldIsect(recover val C end); HoldIsect(E)\n"
     "    HoldPart(recover val K end); HoldPart(recover val Q end)\n"
     "    HoldNested(recover val F end); HoldNested(recover val Q end)\n"
-    "    HoldAliasIsect(recover val K end)\n"
-    "    HoldAliasIsect(recover val Q end)";
+    "    HoldAliasUnion(recover val K end)\n"
+    "    HoldAliasUnion(recover val Q end)";
 
   TEST_COMPILE(src);
 
@@ -8110,10 +8108,10 @@ TEST_F(CodegenTest, TraceObjectModeUnfoldsAliasMembers)
   EXPECT_EQ(nested["F"], only_mutable);
   EXPECT_EQ(nested["Q"], only_immutable);
 
-  auto alias_isect = object_modes(compile, &opt, *module,
-    "HoldAliasIsect_Trace", {"K", "Q"});
-  EXPECT_EQ(alias_isect["K"], only_mutable);
-  EXPECT_EQ(alias_isect["Q"], only_immutable);
+  auto alias_union = object_modes(compile, &opt, *module,
+    "HoldAliasUnion_Trace", {"K", "Q"});
+  EXPECT_EQ(alias_union["K"], only_mutable);
+  EXPECT_EQ(alias_union["Q"], only_immutable);
 }
 
 // In a holder that can also hold a box, an object goes through the switch on
@@ -8495,12 +8493,11 @@ TEST_F(CodegenTest, TraceMarksDifferingTypeArgs)
   }
 }
 
-// An intersection with a union part is traced through the holder trace
-// function, which gives each member of the distributed union its mode, even
-// when the union part alone is traced inline: a K, which is a T1 and a U, is
-// traced as opaque through ((T1 tag | X tag) & U tag) and as mutable through
-// ((T1 box | X box) & U val).
-TEST_F(CodegenTest, TraceIntersectionWithUnionPartUsesHolderFunction)
+// A union of intersections that all have one mode is traced inline. A union of
+// intersections with different modes is traced through the holder trace
+// function: a K, which is a T1 and a U, is traced there as mutable through
+// (T1 box & U box).
+TEST_F(CodegenTest, TraceUnionOfIntersectionsInlineOrHolderFunction)
 {
   const char* src =
     "trait T1\n"
@@ -8511,11 +8508,11 @@ TEST_F(CodegenTest, TraceIntersectionWithUnionPartUsesHolderFunction)
     "  fun u(): U8 => 0\n"
     "class K is (T1 & U)\n"
     "class HoldTag\n"
-    "  var x: ((T1 tag | X tag) & U tag)\n"
-    "  new create(x': ((T1 tag | X tag) & U tag)) => x = x'\n"
+    "  var x: ((T1 tag & U tag) | (X tag & U tag))\n"
+    "  new create(x': ((T1 tag & U tag) | (X tag & U tag))) => x = x'\n"
     "class HoldRefVal\n"
-    "  var x: ((T1 box | X box) & U val)\n"
-    "  new create(x': ((T1 box | X box) & U val)) => x = x'\n"
+    "  var x: ((T1 box & U box) | (X val & U val))\n"
+    "  new create(x': ((T1 box & U box) | (X val & U val))) => x = x'\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    HoldTag(K); HoldRefVal(recover val K end)";
@@ -8523,8 +8520,9 @@ TEST_F(CodegenTest, TraceIntersectionWithUnionPartUsesHolderFunction)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* tag = only_holder_trace(*module, "HoldTag_Trace");
+  auto* tag = find_defined_function_with_prefix(*module, "HoldTag_Trace");
   ASSERT_NE(tag, nullptr);
+  EXPECT_TRUE(holder_traces_called(tag).empty());
   EXPECT_EQ(trace_modes(tag), only_opaque);
 
   auto* ref_val = only_holder_trace(*module, "HoldRefVal_Trace");
@@ -8533,28 +8531,27 @@ TEST_F(CodegenTest, TraceIntersectionWithUnionPartUsesHolderFunction)
 }
 
 // In a program where a type is used with type arguments that differ only in
-// ephemerality, an intersection keeps the trace it had before
-// trace_isect_cap: ((Tr[String iso] ref | Q ref) & R2[String iso] ref) is
-// traced inline as mutable, not through a holder function, which tests reach's
-// trait bitmaps, and reach left K out of Tr's subtypes because it found
-// K[String iso^] first.
+// ephemerality, an intersection is traced inline by its parts:
+// (Tr[String iso] ref & R2[String iso] ref) is traced as mutable, not through
+// a holder function. A holder function tests reach's trait bitmaps, and reach
+// leaves K out of Tr's subtypes because it finds K[String iso^] first.
 TEST_F(CodegenTest, TraceIntersectionKeepsInlineTraceWhenTypeArgsDiffer)
 {
   const char* src =
     "trait Tr[A]\n"
     "trait R2[A]\n"
-    "trait Q\n"
     "class K[A] is (Tr[A] & R2[A])\n"
     "  var s: String ref = String\n"
     "class Hold\n"
     "  var early: (K[String iso^] tag | None) = None\n"
-    "  var x: ((Tr[String iso] ref | Q ref) & R2[String iso] ref)\n"
+    "  var x: (Tr[String iso] ref & R2[String iso] ref)\n"
     "  new create(x': K[String iso] ref) => x = x'\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    Hold(K[String iso])";
 
   TEST_COMPILE(src);
+  ASSERT_TRUE(compile->reach->any_typeargs_differ);
 
   auto* module = llvm::unwrap(compile->module);
   auto* fn = find_defined_function_with_prefix(*module, "Hold_Trace");
@@ -10518,11 +10515,11 @@ TEST_F(CodegenTest, TraceHolderKeysIgnoreMemberOrderOutsideTypeArguments)
     "class G[P]\n"
     "type GA[P] is G[P]\n"
     "class Isect1\n"
-    "  var x: ((T1 box | X box) & U val)\n"
-    "  new create(x': ((T1 box | X box) & U val)) => x = x'\n"
+    "  var x: ((T1 box & U box) | (X val & U val))\n"
+    "  new create(x': ((T1 box & U box) | (X val & U val))) => x = x'\n"
     "class Isect2\n"
-    "  var x: (U val & (X box | T1 box))\n"
-    "  new create(x': (U val & (X box | T1 box))) => x = x'\n"
+    "  var x: ((U val & X val) | (U box & T1 box))\n"
+    "  new create(x': ((U val & X val) | (U box & T1 box))) => x = x'\n"
     "class Tuple1\n"
     "  var x: (((A val | B val), C val) | None)\n"
     "  new create(x': (((A val | B val), C val) | None)) => x = x'\n"

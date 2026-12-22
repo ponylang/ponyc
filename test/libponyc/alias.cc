@@ -592,9 +592,11 @@ TEST_F(AliasTest, ConsumeAliasedGenericCapSetRejectsInvalidCaps)
 
 TEST_F(AliasTest, ConsumeAliasedCompoundTypesRejectInvalidCaps)
 {
-  // Each compound sibling is val-consumable so consume val fails specifically
-  // on the aliased iso! or trn! component. The trn! cases place the aliased
-  // member second so cleanup after partial consumption is also exercised.
+  // Each union and tuple sibling is val-consumable so consume val fails
+  // specifically on the aliased iso! or trn! component. The trn! cases place
+  // the aliased member second so cleanup after partial consumption is also
+  // exercised. An intersection's members have one capability, so consuming its
+  // first member fails.
   const char* src =
     "class A\n"
     "class B\n"
@@ -606,12 +608,12 @@ TEST_F(AliasTest, ConsumeAliasedCompoundTypesRejectInvalidCaps)
     "  fun f_iso_union(x: (A iso! | None)) => consume val x\n"
     "  fun f_iso_tuple(x: (A iso!, B val)) => consume val x\n"
     "  fun f_iso_alias(x: AI) => consume val x\n"
-    "  fun f_iso_isect(x: (T1 iso! & T2 val)) => consume val x\n"
+    "  fun f_iso_isect(x: (T1 iso! & T2 iso!)) => consume val x\n"
     "  fun box f_iso_arrow(x: this->A iso!) => consume val x\n"
     "  fun f_trn_union(x: (None | A trn!)) => consume val x\n"
     "  fun f_trn_tuple(x: (B val, A trn!)) => consume val x\n"
     "  fun f_trn_alias(x: AT) => consume val x\n"
-    "  fun f_trn_isect(x: (T2 val & T1 trn!)) => consume val x\n"
+    "  fun f_trn_isect(x: (T2 trn! & T1 trn!)) => consume val x\n"
     "  fun box f_trn_arrow(x: this->A trn!) => consume val x\n";
 
   const char* errs[] = {
@@ -648,7 +650,7 @@ TEST_F(AliasTest, ConsumeAliasedCompoundTypesValidConversions)
     "    let y: (A tag, B tag) = consume tag x\n"
     "  fun f_iso_alias(x: AI) =>\n"
     "    let y: A tag = consume tag x\n"
-    "  fun f_iso_isect(x: (T1 iso! & T2 val)) =>\n"
+    "  fun f_iso_isect(x: (T1 iso! & T2 iso!)) =>\n"
     "    let y: (T1 tag & T2 tag) = consume tag x\n"
     "  fun box f_iso_arrow(x: this->A iso!) =>\n"
     "    let y: A tag = consume tag x\n"
@@ -658,7 +660,7 @@ TEST_F(AliasTest, ConsumeAliasedCompoundTypesValidConversions)
     "    let y: (B box, A box) = consume box x\n"
     "  fun f_trn_alias(x: AT) =>\n"
     "    let y: A box = consume box x\n"
-    "  fun f_trn_isect(x: (T2 val & T1 trn!)) =>\n"
+    "  fun f_trn_isect(x: (T2 trn! & T1 trn!)) =>\n"
     "    let y: (T2 box & T1 box) = consume box x\n"
     "  fun box f_trn_arrow(x: this->A trn!) =>\n"
     "    let y: A box = consume box x\n";
@@ -873,14 +875,14 @@ TEST_F(AliasTest, BareModifierOnRecursiveAlias)
 
 TEST_F(AliasTest, BareEphemeralOnIntersectionWithThisViewpoint)
 {
-  // W[this->Foo ref]^ consumes an intersection with a `this->` member while
-  // the alias unfolds, outside any method's typechecker frame.
+  // W[this->Foo ref, this->Bar ref]^ consumes an intersection with `this->`
+  // members while the alias unfolds, outside any method's typechecker frame.
   const char* src =
+    "trait Foo\n"
     "trait Bar\n"
-    "class Foo is Bar\n"
-    "type W[X] is (X & Bar ref)\n"
+    "type W[X, Y] is (X & Y)\n"
     "class C\n"
-    "  fun h(): (W[this->Foo ref]^ | None) => None";
+    "  fun h(): (W[this->Foo ref, this->Bar ref]^ | None) => None";
 
   TEST_COMPILE(src);
 }
@@ -1168,11 +1170,13 @@ TEST_F(AliasTest, CapOnViewpointOverTupleIsTupleAlias)
 TEST_F(AliasTest, CapOnViewpointRightInIntersection)
 {
   const char* src =
-    "type I is (box->String ref & Any ref)\n"
-    "type I2[T] is (box->T & Any ref)\n"
+    "trait T1\n"
+    "trait T2\n"
+    "type I is (box->T1 ref & box->T2 ref)\n"
+    "type I2[T] is (box->T & box->T2 ref)\n"
     "primitive Q\n"
-    "  fun a(x: I iso): I2[String ref] iso => x\n"
-    "  fun b(x: I2[String ref] iso): I iso => x";
+    "  fun a(x: I iso): I2[T1 ref] iso => x\n"
+    "  fun b(x: I2[T1 ref] iso): I iso => x";
 
   TEST_COMPILE(src);
 }

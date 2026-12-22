@@ -606,6 +606,10 @@ static void preserve_narrowed_constraint(ast_t** astp, ast_t* donor)
 
     ast_t* constraint = ast_dup(ast_childidx(def, 1));
     preserve_narrowed_constraint(&constraint, donor);
+
+    // The type parameter has to be first. use_narrowed_typeargs in reify.c uses
+    // the first member as the type argument. If the condition came first, code
+    // generation would use the wrong type for the value.
     BUILD(intersection, ast,
       NODE(TK_ISECTTYPE,
         TREE(ast_dup(ast))
@@ -747,10 +751,10 @@ static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
       {
         // In a provided body, a narrowing of a parameter whose argument is
         // a type parameter Y becomes Y's narrowing, so its checked types say
-        // "Y narrowed" rather than an intersection with Y, which reach would
-        // turn into an intersection with a machine word. When one Y stands
+        // "Y narrowed" rather than an intersection with Y. When one Y stands
         // for several parameters, their narrowings can't all become Y's, and
-        // the intersections stay.
+        // the intersections stay. deferred_reify replaces them unless
+        // Y's type argument is a trait or an interface.
         if(distinct_param_args(type_args))
           reify_narrowed_params(copy, type_params, type_args, true, opt);
 

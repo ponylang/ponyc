@@ -116,16 +116,16 @@ TEST_F(TraceModeTest, HolderTypes)
     "    val_trn: (U val | T trn),\n"
     "    trn_alias_val: (T trn! | U val),\n"
     "    ref_val: (T ref | U val),\n"
-    "    isect_iso_alias_val: (T iso! & U val),\n"
-    "    isect_iso_trn_val: ((T iso & U trn) | V val),\n"
-    "    isect_iso_ref_val: ((T iso & U ref) | V val),\n"
-    "    isect_string_iso_tag: (String iso & Any tag),\n"
-    "    isect_marker_show: (Marker tag & Show val),\n"
-    "    isect_string_box_box: (String box & Any box),\n"
-    "    isect_tag_tag: (T tag & U tag),\n"
-    "    isect_val_box: (T val & U box),\n"
-    "    isect_iso_val: (T iso & U val),\n"
-    "    isect_trn_val: (T trn & U val),\n"
+    "    isect_iso_alias: (T iso! & U iso!),\n"
+    "    isect_trn_alias: (T trn! & U trn!),\n"
+    "    isect_iso: (T iso & Marker iso),\n"
+    "    isect_trn: (T trn & U trn),\n"
+    "    isect_ref: (T ref & U ref),\n"
+    "    isect_val: (Marker val & Show val),\n"
+    "    isect_box: (T box & Marker box),\n"
+    "    isect_tag: (T tag & U tag),\n"
+    "    isect_iso_val: ((T iso & U iso) | V val),\n"
+    "    isect_ref_val: ((T ref & U ref) | V val),\n"
     "    eph_iso_val: (T iso^ | U val),\n"
     "    eph_trn_ref: (T trn^ | U ref))";
 
@@ -142,29 +142,30 @@ TEST_F(TraceModeTest, HolderTypes)
   ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("trn_alias_val")));
   ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("ref_val")));
 
-  // The iso! part counts as tag, so the intersection is val.
-  ASSERT_EQ(TK_VAL, trace_member_cap(type_of("isect_iso_alias_val")));
-  ASSERT_EQ(PONY_TRACE_IMMUTABLE,
-    mode_all_live(type_of("isect_iso_alias_val")));
-  ASSERT_EQ(PONY_TRACE_IMMUTABLE,
-    mode_all_live(type_of("isect_iso_trn_val")));
-  ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("isect_iso_ref_val")));
+  // In an intersection too, an alias of an iso is a tag and an alias of a trn
+  // is a box.
+  ASSERT_EQ(TK_TAG, trace_member_cap(type_of("isect_iso_alias")));
+  ASSERT_EQ(PONY_TRACE_OPAQUE, mode_all_live(type_of("isect_iso_alias")));
+  ASSERT_EQ(TK_REF, trace_member_cap(type_of("isect_trn_alias")));
+  ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("isect_trn_alias")));
 
-  // Code can take a (String iso & Any tag) out as a String iso and write to
-  // it, so the tag part doesn't make it opaque.
-  ASSERT_EQ(PONY_TRACE_MUTABLE,
-    mode_all_live(type_of("isect_string_iso_tag")));
-  ASSERT_EQ(PONY_TRACE_IMMUTABLE,
-    mode_all_live(type_of("isect_marker_show")));
-  ASSERT_EQ(PONY_TRACE_MUTABLE,
-    mode_all_live(type_of("isect_string_box_box")));
-  ASSERT_EQ(PONY_TRACE_OPAQUE, mode_all_live(type_of("isect_tag_tag")));
+  // A trn intersection counts as iso, and a box one counts as ref.
+  ASSERT_EQ(TK_ISO, trace_member_cap(type_of("isect_iso")));
+  ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("isect_iso")));
+  ASSERT_EQ(TK_ISO, trace_member_cap(type_of("isect_trn")));
+  ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("isect_trn")));
+  ASSERT_EQ(TK_REF, trace_member_cap(type_of("isect_ref")));
+  ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("isect_ref")));
+  ASSERT_EQ(TK_VAL, trace_member_cap(type_of("isect_val")));
+  ASSERT_EQ(PONY_TRACE_IMMUTABLE, mode_all_live(type_of("isect_val")));
+  ASSERT_EQ(TK_REF, trace_member_cap(type_of("isect_box")));
+  ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("isect_box")));
+  ASSERT_EQ(TK_TAG, trace_member_cap(type_of("isect_tag")));
+  ASSERT_EQ(PONY_TRACE_OPAQUE, mode_all_live(type_of("isect_tag")));
 
-  // An intersection that mixes val with another capability has a writable
-  // part or a box part, so it counts as ref.
-  ASSERT_EQ(TK_REF, trace_member_cap(type_of("isect_val_box")));
-  ASSERT_EQ(TK_REF, trace_member_cap(type_of("isect_iso_val")));
-  ASSERT_EQ(TK_REF, trace_member_cap(type_of("isect_trn_val")));
+  // An intersection beside a val member.
+  ASSERT_EQ(PONY_TRACE_IMMUTABLE, mode_all_live(type_of("isect_iso_val")));
+  ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("isect_ref_val")));
 
   // ^ is dropped.
   ASSERT_EQ(PONY_TRACE_IMMUTABLE, mode_all_live(type_of("eph_iso_val")));
@@ -176,19 +177,20 @@ TEST_F(TraceModeTest, TypeAliasMember)
   const char* src =
     "trait T\n"
     "trait U\n"
-    "type Unique is (T iso & U trn)\n"
+    "trait V\n"
+    "type Unique is (T iso & U iso)\n"
     "interface Test\n"
     "  fun z(\n"
     "    aliased: (Unique | U val),\n"
     "    aliased_alias: (Unique! | U val),\n"
     "    aliased_val: (Unique val | U ref),\n"
-    "    isect_alias: (Unique & U tag))";
+    "    isect_alias: (Unique & V iso))";
 
   TEST_COMPILE(src);
 
   ASSERT_EQ(PONY_TRACE_IMMUTABLE, mode_all_live(type_of("aliased")));
-  // Unique! unfolds to (T iso! & U trn!): tag and box, so ref.
-  ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("aliased_alias")));
+  // Unique! unfolds to (T iso! & U iso!), which is tag.
+  ASSERT_EQ(PONY_TRACE_OPAQUE, mode_all_live(type_of("aliased_alias")));
   ASSERT_EQ(PONY_TRACE_MUTABLE, mode_all_live(type_of("aliased_val")));
   ASSERT_EQ(TK_ISO, trace_member_cap(type_of("isect_alias")));
 }
@@ -204,21 +206,18 @@ TEST_F(TraceModeTest, HolderSplit)
     "  fun show(): None\n"
     "type Pair is (Foo ref, U8)\n"
     "type AnyVal is Any val\n"
+    "interface Empty\n"
+    "interface Blank\n"
     "interface Test\n"
     "  fun z(\n"
     "    plain: ((Foo ref, U8) | Foo val | Any val | Show box | None),\n"
-    "    tag_isect: ((Foo ref, U8) & Any tag),\n"
-    "    union_isect: (((Foo ref, U8) | (U8, U8, U8)) & Any val),\n"
-    "    tuple_isect: ((Foo ref, U8) & (Any val, U8)),\n"
-    "    arity_isect: ((Foo ref, U8) & (U8, U8, U8)),\n"
-    "    nonempty_isect: ((Foo ref, U8) & Show val),\n"
-    "    object_isect: ((Foo ref, U8) & Foo val),\n"
-    "    iface_isect: ((Any val & Any tag) | (T val & Any val)),\n"
+    "    tuple_of_isects: ((Any val & Empty val), U8),\n"
+    "    nonempty_isect: (Any val & Show val),\n"
+    "    iface_isect: ((Any val & Empty val) | (T ref & Any ref)),\n"
     "    aliased: (Pair | Any iso),\n"
-    "    nested: (((Foo ref, U8) | None) & (Any box | T ref)),\n"
-    "    nested_isect: ((Foo ref, U8) & ((Any val & Any tag) | T val)),\n"
-    "    alias_tuple_part: (Pair & Any val),\n"
-    "    alias_iface_part: ((Foo ref, U8) & AnyVal),\n"
+    "    nested: (((Foo ref, U8) | None) | ((Any trn & Empty trn) | T ref)),\n"
+    "    nested_isect: (Any val & (Empty val & Blank val)),\n"
+    "    alias_iface_part: (Empty val & AnyVal),\n"
     "    tag_beside: (Any tag | (NoSup ref, U8)),\n"
     "    trn_beside: (Any trn | (Foo ref, U8)))";
 
@@ -247,45 +246,25 @@ TEST_F(TraceModeTest, HolderSplit)
   // A class, a non-empty interface and a primitive can't hold a tuple.
   EXPECT_EQ("T: (Foo ref, U8 val) I: Any val", split("plain"));
 
-  // An empty interface intersected with a tuple goes into each element.
-  EXPECT_EQ("T: ((Foo ref & Any tag), (U8 val & Any tag)) I:",
-    split("tag_isect"));
+  // An intersection in a tuple element stays there.
+  EXPECT_EQ("T: ((Any val & Empty val), U8 val) I:",
+    split("tuple_of_isects"));
 
-  // Distributed over the union first.
-  EXPECT_EQ("T: ((Foo ref & Any val), (U8 val & Any val)) "
-    "((U8 val & Any val), (U8 val & Any val), (U8 val & Any val)) I:",
-    split("union_isect"));
-
-  // Two tuples of one arity intersect element by element.
-  EXPECT_EQ("T: ((Foo ref & Any val), (U8 val & U8 val)) I:",
-    split("tuple_isect"));
-
-  // Tuples of different arities, or a tuple and a non-empty interface or a
-  // class, can't hold a tuple together.
-  EXPECT_EQ("T: I:", split("arity_isect"));
+  // An intersection of empty interfaces holds a tuple whole; one with a
+  // non-empty interface or a trait can't.
   EXPECT_EQ("T: I:", split("nonempty_isect"));
-  EXPECT_EQ("T: I:", split("object_isect"));
-
-  // An intersection of empty interfaces holds a tuple whole; one with a trait
-  // can't.
-  EXPECT_EQ("T: I: (Any val & Any tag)", split("iface_isect"));
+  EXPECT_EQ("T: I: (Any val & Empty val)", split("iface_isect"));
 
   EXPECT_EQ("T: (Foo ref, U8 val) I: Any iso", split("aliased"));
 
-  // ((A | None) & (B | C)): only the (tuple & Any box) combination remains.
-  EXPECT_EQ("T: ((Foo ref & Any box), (U8 val & Any box)) I:",
-    split("nested"));
+  // Members of a nested union count as members of the holder.
+  EXPECT_EQ("T: (Foo ref, U8 val) I: (Any trn & Empty trn)", split("nested"));
 
-  // An intersection of empty interfaces chosen from a union part goes into
-  // each element as its parts.
-  EXPECT_EQ("T: ((Foo ref & Any val & Any tag), "
-    "(U8 val & Any val & Any tag)) I:", split("nested_isect"));
+  // Parts of a nested intersection count as parts of the outer one.
+  EXPECT_EQ("T: I: (Any val & Empty val & Blank val)", split("nested_isect"));
 
   // An alias as an intersection part counts as the type it names.
-  EXPECT_EQ("T: ((Foo ref & Any val), (U8 val & Any val)) I:",
-    split("alias_tuple_part"));
-  EXPECT_EQ("T: ((Foo ref & Any val), (U8 val & Any val)) I:",
-    split("alias_iface_part"));
+  EXPECT_EQ("T: I: (Empty val & Any val)", split("alias_iface_part"));
 
   // An empty interface beside a tuple member is split out whatever its
   // capability. A union of Any tag and a tuple that is a subtype of Any tag
@@ -410,15 +389,13 @@ protected:
       }
     }
 
-    // Intersections of three parts, alone and beside a val member.
-    for(const char* a : caps)
+    // Intersections of three parts, alone and beside a ref or val member.
+    for(const char* c : caps)
     {
-      for(const char* b : caps)
-      {
-        std::string x = std::string("(T ") + a + " & U " + b + " & V val)";
-        add_shape(x, true);
-        add_shape("(" + x + " | V ref)", false);
-      }
+      std::string x = std::string("(T ") + c + " & U " + c + " & V " + c + ")";
+      add_shape(x, true);
+      add_shape("(" + x + " | V ref)", false);
+      add_shape("(" + x + " | V val)", false);
     }
 
     // Type aliases of intersections, as written and with a capability or !.
@@ -432,25 +409,22 @@ protected:
     }
 
     // Intersections: alone, beside None, and beside one other member.
-    for(const char* a : caps)
+    for(const char* c : caps)
     {
-      for(const char* b : caps)
-      {
-        std::string x = std::string("(T ") + a + " & U " + b + ")";
-        add_shape(x, true);
-        add_shape("(" + x + " | None)", false);
-        add_shape("(" + x + " | V val)", false);
-        add_shape("(" + x + " | V ref)", false);
-        add_shape("(" + x + " | V tag)", false);
-      }
+      std::string x = std::string("(T ") + c + " & U " + c + ")";
+      add_shape(x, true);
+      add_shape("(" + x + " | None)", false);
+
+      for(const char* other : caps)
+        add_shape("(" + x + " | V " + other + ")", false);
     }
   }
 
   std::string build_source()
   {
     std::string src = "trait T\ntrait U\ntrait V\n"
-      "type TU is (T iso & U trn)\n"
-      "type TUAlias is (T iso! & U val)\n";
+      "type TU is (T iso & U iso)\n"
+      "type TUAlias is (T iso! & U iso!)\n";
 
     // One class for each subset of {T, U, V}, including the empty one.
     const char* traits[] = {"T", "U", "V"};
@@ -506,14 +480,12 @@ protected:
   bool extracts_consumed(ast_t* holder, ast_t* pattern)
   {
     ast_t* consumed = consume_type(holder, TK_NONE, true, NULL, &opt);
-    bool r;
+    EXPECT_NE((void*)NULL, consumed);
 
-    // An intersection with incompatible parts can't be consumed. Code can
-    // only use the holder itself.
     if(consumed == NULL)
-      return extracts(holder, pattern);
+      return false;
 
-    r = extracts(consumed, pattern);
+    bool r = extracts(consumed, pattern);
 
     if(consumed != holder)
       ast_free_unattached(consumed);
@@ -537,18 +509,11 @@ protected:
       return r;
     }
 
-    ast_t* consumed = consume_type(isect, TK_NONE, true, NULL, &opt);
-    bool can_consume = consumed != NULL;
-
-    if((consumed != NULL) && (consumed != isect))
-      ast_free_unattached(consumed);
-
     for(ast_t* part = ast_child(isect); part != NULL;
       part = ast_sibling(part))
     {
-      // With incompatible parts, code can only assign the alias.
-      ast_t* assigned = can_consume ?
-        consume_type(part, TK_NONE, true, NULL, &opt) : alias(part, &opt);
+      ast_t* assigned = consume_type(part, TK_NONE, true, NULL, &opt);
+      EXPECT_NE((void*)NULL, assigned);
 
       if(assigned == NULL)
         continue;

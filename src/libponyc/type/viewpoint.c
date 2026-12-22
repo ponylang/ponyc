@@ -1148,8 +1148,8 @@ static unsigned int whole_bound_non_sendable_leaves(ast_t* type,
 // sendable and a non-sendable one non-sendable, and never makes a type a
 // tuple.
 //
-// This assumes an intersection type argument has one capability, which the
-// compiler doesn't enforce everywhere (#6895, #7705).
+// This relies on check_isect_types: every member of an intersection type
+// argument has the same capability.
 static unsigned int bound_non_sendable_leaves(ast_t* bound,
   const type_visit_t* visited, pass_opt_t* opt)
 {

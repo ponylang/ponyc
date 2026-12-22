@@ -1,16 +1,20 @@
 use @pony_exitcode[None](code: I32)
 
 // Assigning t boxes it with its own type, ((String val, USize), U32), so the
-// box holds the inner tuple inline, though the field's element type is the
-// intersection ((String val, USize) & Any tag). Code can widen the field and
-// match the String out, so Main's GC has to trace the String inside that
-// inline tuple. If it doesn't, the GC frees the String while Main still holds
-// it, and the Strings that churn allocates reuse its memory.
+// box holds the inner tuple inline, though the field's element type is a union
+// of that tuple and the intersection (T1 val & T2 val). A tuple can't provide a
+// trait, so the inner tuple can only be the union's tuple member. Main's GC has
+// to trace the String inside that inline tuple. If it doesn't, the GC frees the
+// String while Main still holds it, and the Strings that churn allocates reuse
+// its memory.
+
+trait T1
+trait T2
 
 actor Main
   let _expected: String val =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz"
-  var _held: ((((String val, USize) & Any tag), U32) | None)
+  var _held: ((((String val, USize) | (T1 val & T2 val)), U32) | None)
 
   new create(env: Env) =>
     let s: String val = recover val String .> append(_expected) end
@@ -29,8 +33,7 @@ actor Main
     if n < 200 then
       churn(n + 1)
     else
-      let w: (((String val, USize), U32) | None) = _held
-      match w
+      match _held
       | ((let s: String val, let k: USize), let j: U32) =>
         @pony_exitcode(if s == _expected then 0 else 1 end)
       else

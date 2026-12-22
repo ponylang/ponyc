@@ -74,7 +74,24 @@ deferred_reification_t* deferred_reify_new(ast_t* ast, ast_t* typeparams,
 void deferred_reify_add_method_typeparams(deferred_reification_t* deferred,
   ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt);
 
+/**
+ * `ast` with the type arguments of `deferred` in place of its type parameters.
+ * In `ast` itself, and in the members of a union, an intersection whose first
+ * member isn't a trait or an interface becomes that member. Code can't write
+ * such a type outside a constraint: it is the narrowed type of a type parameter
+ * in an inherited method, and the first member is the type argument. The caller
+ * frees the result with ast_free_unattached.
+ */
 ast_t* deferred_reify(deferred_reification_t* deferred, ast_t* ast,
+  pass_opt_t* opt);
+
+/**
+ * deferred_reify, but intersections stay as they are. Use this for the subject
+ * and the supertype of an iftype condition or a method guard. A condition needs
+ * the exact capability of each member, so `C val` doesn't meet
+ * `(C val & I box)`, although it is a subtype of both members.
+ */
+ast_t* deferred_reify_keep_isects(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt);
 
 ast_t* deferred_reify_method_def(deferred_reification_t* deferred, ast_t* ast,

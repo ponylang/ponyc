@@ -7,8 +7,8 @@ class _UnionTypes
     let u: (U32 | None) = 0
     // hints: " val" (U32), " val" (Bool)
     let t: (U32, Bool) = (0, false)
-    // hints: " val" (None), " box" (Stringable)
-    let i: (None & Stringable) = None
+    // hints: " box" (Stringable), " box" (_Named)
+    let i: (Stringable & _Named) = _Name
     None
 
 actor _BeNewExclusion
@@ -17,3 +17,10 @@ actor _BeNewExclusion
 
   new create(x: U32) =>
     None
+
+interface box _Named
+  fun name(): String
+
+primitive _Name is (Stringable & _Named)
+  fun name(): String => "name"
+  fun string(): String iso^ => name().clone()

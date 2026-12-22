@@ -1,3 +1,116 @@
+## Restrict intersection types to traits and interfaces with the same capability
+
+An intersection type can now combine only traits and interfaces, and every member must have the same reference capability and ephemerality. `ponyc` used to accept other intersection types, and some programs that used them crashed, gave wrong results, or could change an object that another reference held as a `val`.
+
+A class, primitive, actor, tuple, union, or type parameter can't be a member any more:
+
+```pony
+class Foo is Stringable
+  fun string(): String iso^ => "foo".clone()
+
+actor Main
+  new create(env: Env) =>
+    let foo: (Foo val & Stringable val) = recover Foo end
+    env.out.print(foo.string())
+```
+
+A class that already provides the trait or interface doesn't need the intersection. Use the class by itself:
+
+```pony
+class Foo is Stringable
+  fun string(): String iso^ => "foo".clone()
+
+actor Main
+  new create(env: Env) =>
+    let foo: Foo val = recover Foo end
+    env.out.print(foo.string())
+```
+
+Members with different capabilities are rejected too:
+
+```pony
+trait Named
+  fun name(): String
+
+trait Sized
+  fun size(): USize
+
+primitive Show
+  fun apply(x: (Named val & Sized box)): String =>
+    x.name() + " " + x.size().string()
+```
+
+Give every member the same capability:
+
+```pony
+trait Named
+  fun name(): String
+
+trait Sized
+  fun size(): USize
+
+primitive Show
+  fun apply(x: (Named val & Sized val)): String =>
+    x.name() + " " + x.size().string()
+```
+
+A member written without a capability gets its type's default, so an intersection can mix capabilities without showing any. `Hashable` defaults to `ref` and `Stringable` defaults to `box`, so `(Hashable & Stringable)` is an error. Write `(Hashable box & Stringable box)`.
+
+An `&` in the constraint of a type parameter or in the condition of an `iftype` combines constraints. It isn't an intersection type, so it can still combine classes, primitives, actors, unions and type parameters, and members with different capabilities. The list of types that a class provides hasn't changed.
+
+To accept a value that must fit both a type parameter and another type, put both in the constraint of a type parameter. Replace this:
+
+```pony
+class Box[A: Any val]
+  fun show(x: (A & Stringable val)): String => x.string()
+```
+
+with this:
+
+```pony
+class Box[A: Any val]
+  fun show[B: (A & Stringable val) = A](x: B): String => x.string()
+```
+
+`Box` still accepts a type argument that isn't `Stringable`, and `x` can still be used as an `A`.
+
+Some valid programs that combine a union with `&` in the condition of an `iftype`, or that use a generic type alias for a lambda type with an intersection of the alias's type parameters, no longer compile. Issue #TRACK# has examples and tracks accepting them again.
+
+In the `http_client` package, the `Version` type alias is now `(HTTP10 | HTTP11)`. It holds the same two values as before.
+
+## Fix `_final` methods that could send a message through a type parameter
+
+A `_final` method can't create actors or send messages. `ponyc` missed a call that sends a message when it was made on a type parameter whose constraint combines a trait and a class, with the trait first. It checked the trait's version of the method instead of the class's, which is the one that runs. This program compiled:
+
+```pony
+actor Counter
+  be ping() => None
+
+trait val Greeter
+  fun greet(c: Counter) => None
+
+class val Host is Greeter
+  new val create() => None
+  fun greet(c: Counter) => c.ping()
+
+actor Holder[A: (Greeter val & Host val)]
+  let _host: A
+  let _counter: Counter
+
+  new create(host: A, counter: Counter) =>
+    _host = host
+    _counter = counter
+
+  fun _final() =>
+    _host.greet(_counter)
+
+actor Main
+  new create(env: Env) =>
+    Holder[Host](Host, Counter)
+```
+
+`ponyc` now checks the class's method, so it reports `_final cannot create actors or send messages`. The order of the types in the constraint doesn't matter.
+
 ## Fix rejected `iftype` expressions whose branches each fit the declared type
 
 When the value of an `iftype` goes directly to a variable, a field, a method or lambda parameter, or a method result with a declared type, each branch only has to fit the declared type. `ponyc` rejected some programs where each branch does. These programs now compile.
@@ -720,24 +833,6 @@ primitive P
   fun f[M: Any val](): U8 iftype M <: (U8 | U16) and M <: Any val => 1
 ```
 
-`ponyc` now rejects an intersection type that no type can satisfy, such as `(U8 & String)` or `(T1 ref & T2 val)`, as a type argument to a type or method that has `iftype` specializations. No value has such a type, and `ponyc` can't evaluate a guard on it. This program compiled before:
-
-```pony
-class G[A: Any val]
-  fun f(): U8 => 0
-  fun f(): U8 iftype A <: U8 => 1
-
-primitive Q
-  fun g(): U8 => G[(U8 & String)].f()
-```
-
-Use a type that a value can have:
-
-```pony
-primitive Q
-  fun g(): U8 => G[U8].f()
-```
-
 `ponyc` can't yet compare two different guards on types that nest the same generic type five or more levels deep. It rejects a method that has two such guards with "cannot decide whether a previous guard shadows this specialization". See [#7553](https://github.com/ponylang/ponyc/issues/7553). This program compiled before, and `ponyc` now rejects it:
 
 ```pony
@@ -766,12 +861,6 @@ actor Main
 ```
 
 A multi-step chain such as `b.>get_ref().>get_ref()` was rejected even on its own line, because each step's value is the receiver of the next. These chains now compile.
-
-## Fix `.>` chains on intersection receivers keeping `iso^` or `trn^` after storing an unsafe argument
-
-A `.>` chain on an ephemeral intersection receiver such as `(A iso^ & A trn^)` kept the receiver's `iso^` even when an argument was safe to store only in the `trn^` member. That let a program store a `trn` object inside a value the compiler still typed `A iso`, keep a `box` alias of the stored object, and send the `A iso` to another actor, which could then change the object while the first actor read it. A `(A trn^ & A ref^)` receiver could keep `trn^` the same way after storing a `ref` argument. The chain now keeps `iso^` or `trn^` only when every argument is safe to store in every member of the receiver.
-
-So code that binds such a chain to an `iso` or `trn` type can stop compiling. With `mk(): (A iso^ & A trn^)`, `fun ref keep(o: Holder trn)` and `t: Holder trn`, `let a: A trn = mk().>keep(consume t)` is now an error. On a `(C iso^ & Any tag)` receiver, a chained call that takes any argument loses `iso^`, so binding its value to `C iso` is an error. The language design already doesn't allow intersection types whose members have different capabilities; give the receiver one capability instead, such as `A trn^`.
 
 ## Some programs that infer a type from a `.>` chain on an `iso^` or `trn^` receiver now fail to compile or behave differently
 
@@ -1628,7 +1717,7 @@ actor Main
 
 This printed `imm=immutable-MUTATED`. It's now a compile error, because `String val` isn't an `Any ref`. Splitting a tuple held as `Any iso` into two `iso` references with a `match` is also a compile error now. So is a tuple type argument whose viewpoint element, such as `K->String trn`, can give a capability that the constraint doesn't allow.
 
-Issue #7657 tracks remaining cases where a match pattern uses a type parameter or an intersection, or where the matched value is an intersection of a tuple and an empty interface.
+Issue #7657 tracks remaining cases where a match pattern uses a type parameter or an intersection.
 
 ## Check each tuple element against an empty interface's capability
 
@@ -1811,7 +1900,7 @@ primitive P
     end
 ```
 
-`P.f[String]("a")` crashed. The type of an `iftype` now works the way a `match` expression's type does: where the `then` branch's value has the narrowed type `A`, the `iftype`'s type has the condition's type instead. Here `w` is a `(U8 | String)`, so `w = U8(200)` stores a `U8` in a variable whose type allows one, and the program prints `other`. A `break` value from inside an `iftype` branch gets its type the same way.
+`P.f[String]("a")` crashed. The type of an `iftype` now works the way a `match` expression's type does: where the `then` branch's value has the narrowed type `A`, the `iftype`'s type has the condition's type instead. Here `w` is a `(U8 | String)`, so `w = U8(200)` stores a `U8` in a variable whose type allows one, and the program prints `other`. A `break` value from inside an `iftype` branch gets its type the same way. When the condition has an `&` that isn't a valid intersection type, the value gets the closest type that is valid, or keeps `A` if there is none.
 
 This also fixes these related problems:
 
@@ -3081,19 +3170,6 @@ actor Main
 
 It now reports `default argument of parameter 'x' of 'P.f' uses itself through default arguments`.
 
-## Fix numeric literals typed by an intersection with one machine word type
-
-A numeric literal assigned to an intersection that holds one machine word type was rejected with `Multiple possible types for literal`:
-
-```pony
-actor Main
-  new create(env: Env) =>
-    let x: (U8 & Stringable val) = 3
-    env.out.print(x.string())
-```
-
-The literal is now a `U8`, and the program prints `3`.
-
 ## Fix compiler crash on a call through a type parameter whose constraint has a wider result type
 
 The compiler failed an assertion while generating code for this program. `G[A]` calls `get()` through its type parameter, whose constraint declares `get(): (U64 | None)`, and the type argument `Hi`'s `get()` returns the narrower `U64`:
@@ -3694,18 +3770,14 @@ Now ponyc removes whatever is at the name and creates a new file. It never write
 
 ## Fix compiler crash when a function returns a parameter whose type can't be consumed
 
-The compiler crashed with an assertion failure, instead of reporting an error, when a function returned one of its parameters and that parameter's type can't be consumed. An intersection of incompatible capabilities is one such type, and an ephemeral `iso^` type is another:
+The compiler crashed with an assertion failure, instead of reporting an error, when a function returned one of its parameters and that parameter's type can't be consumed. An ephemeral `iso^` type is one such type:
 
 ```pony
-trait Other
-trait M
-
 primitive P
-  fun g(x: (Other val & M ref)): M ref => x
   fun h(x: String iso^): String iso^ => x
 ```
 
-The compiler now reports "illegal type for parameter" for these parameters.
+The compiler now reports "illegal type for parameter" for this parameter.
 
 The same crash happened in two other cases, and both now get an error too: returning a match capture of such a type with `return`, and returning a parameter whose type an `iftype` narrows to such a type.
 
@@ -3799,36 +3871,6 @@ The calls that the check accepts depend on how your ponyc was built. Some builds
 With a ponyc build without runtime bitcode, the check can miss a `\noalloc\` method that the compiler inlines into every caller, for example a method on a primitive or a struct, or a behaviour. Such a method links even if it allocates. This is not new: `--thin-lto` already behaved this way. With a ponyc build with runtime bitcode, the check covers these methods, except in programs linked with `--static`, where the check can miss them in the same way.
 
 This fix also corrects two wrong errors from ponyc builds without runtime bitcode. These builds rejected a `\noalloc\` method as an FFI call when the compiler moved its allocation to the stack, when the method stored a pointer (for example into an `Array[String]` element or a struct field), or when the method converted a pointer to an integer with `Pointer.usize()`. These builds also reported a method that did allocate as an FFI call instead of a heap allocation. Before this fix, these wrong errors appeared only with `--thin-lto`.
-
-## Reject intersections of incompatible capabilities regardless of member order
-
-The compiler rejects an intersection type whose members have incompatible capabilities, such as `(TQ ref & TM val)`, because no value can safely be both. It checked only the first two members, so with the incompatible member third or later, the type was accepted, and a program could mutate a `val`:
-
-```pony
-trait TQ
-  fun ref set(n: U64)
-trait TO
-trait TM
-  fun val get(): U64
-
-class C is (TQ & TO & TM)
-  var _n: U64 = 0
-  fun ref set(n: U64) => _n = n
-  fun val get(): U64 => _n
-
-actor Main
-  new create(env: Env) =>
-    g(recover C end)
-
-  fun g(x: (TQ ref & TO ref & TM val)) =>
-    let v: TM val = x
-    let r: TQ ref = x
-    r.set(42)
-```
-
-The compiler now checks every pair of members. It also checks the members of a member that is a type alias of an intersection, such as `QV` in `(QV & TO box)` with `type QV is (TQ ref & TM val)`. The example above now fails with "argument not assignable to parameter", the same error as with `(TQ ref & TM val)`. Parameters, locals, fields and lambda parameters of such a type, values passed to a parameter whose type comes from such a type argument, such as `push` on an `Array[(TQ ref & TO ref & TM val)]`, and match captures of such a type get the errors that a two-member intersection of incompatible capabilities already gets.
-
-A program that compiled before can now behave differently at run time: a generic match pattern such as `(T & U & V)` no longer matches when its type arguments have incompatible capabilities, such as `TQ ref`, `TO ref` and `TM val`. A two-member pattern such as `(T & U)` already didn't match in that case.
 
 ## Fix child processes inheriting the program's open files and sockets
 
@@ -3946,18 +3988,17 @@ The compiler now checks every member of a union receiver, including unions in ty
 
 Previously, ponyc dropped invalid members from union and intersection types instead of rejecting those types. In positions where types must be non-ephemeral (parameters, locals, fields, match captures, and array element types), ponyc dropped ephemeral members such as `iso^` and `trn^`. In `consume <cap>` expressions on a union or intersection, ponyc dropped members whose capability could not convert to `<cap>`.
 
-Dropping those members caused three bugs:
+Dropping those members caused two bugs:
 
 - ponyc crashed with a segmentation fault when compiling a function that returns a parameter typed as a union of ephemeral types, such as `(String iso^ | Array[U8] iso^)`.
-- ponyc accepted a parameter typed as an `iso^` intersection, such as `(String iso^ & Stringable tag)`, so a program could duplicate an `iso` reference.
 - ponyc dropped an unconvertible member in `consume <cap>` on a union, typing `consume box` on `(A ref | B tag)` as `A box^` even when the runtime value was a `B`.
 
-ponyc now rejects any union or intersection type that contains an invalid member in non-ephemeral positions or in `consume <cap>` expressions. Previously, `consume <cap>` on an intersection with an unconvertible member compiled because ponyc dropped that member. ponyc now rejects that expression with `can't consume to this capability`. Narrow the variable to the convertible type before consuming, or consume to a capability that all members can convert to, such as `tag`.
+ponyc now rejects any union or intersection type that contains an invalid member in non-ephemeral positions or in `consume <cap>` expressions. Previously, `consume <cap>` on a union with an unconvertible member compiled because ponyc dropped that member. ponyc now rejects that expression with `can't consume to this capability`. Narrow the variable to the convertible type before consuming, or consume to a capability that all members can convert to, such as `tag`.
 
 Before:
 
 ```pony
-let x: (A iso & B tag) = recover C end
+let x: (A iso | B tag) = recover C end
 let y = consume val x
 ```
 
@@ -3968,7 +4009,7 @@ let x: A iso = recover C end
 let y = consume val x
 ```
 
-For destructive field assignment on an ephemeral receiver, such as `(consume c).f = ...` where `f` has type `(U8 | A ref)`, ponyc now preserves ephemeral union members (such as `A iso^` or `A trn^`) in the assignment's result type instead of dropping them. When the adapted result type is an incompatible intersection, ponyc now reports an error instead of aborting.
+For destructive field assignment on an ephemeral receiver, such as `(consume c).f = ...` where `f` has type `(U8 | A ref)`, ponyc now preserves ephemeral union members (such as `A iso^` or `A trn^`) in the assignment's result type instead of dropping them.
 
 ## Fix duplicate scope errors in lambdas and object literals
 
@@ -4049,28 +4090,14 @@ The compiler now compares full guard subject types, including ephemerality, alia
 
 ## Fix ephemeral intersection compatibility and viewpoint-adapted generic checks
 
-Previously, assigning to a `var` field of a compatible intersection type through an ephemeral receiver, such as `(consume c).f = consume ab`, failed when viewpoint adaptation produced ephemeral `iso^` or `trn^` capabilities on multiple intersection members. `ponyc` aborted compilation on bare intersection fields and dropped the intersection member when the field was a union. Instantiating a generic `T^` with an intersection where some members are ephemeral and others are not (such as `(A iso^ & B iso)`) left the non-ephemeral members unconsumed. Compatible viewpoint-adapted intersections such as `(B box & this->A trn)` or `(B box & T->A trn)` (where `T: Any #read`) also failed to compile.
+Previously, assigning to a `var` field of a compatible intersection type through an ephemeral receiver, such as `(consume c).f = consume ab`, failed when viewpoint adaptation produced ephemeral `iso^` or `trn^` capabilities on multiple intersection members. `ponyc` aborted compilation on bare intersection fields and dropped the intersection member when the field was a union.
 
-These assignments, generic instantiations, and compatible viewpoint-adapted intersections now compile with their ephemeral or viewpoint-adapted types. `ponyc` reports a compile error for assignments whose viewpoint-adapted intersection is incompatible. For example, assigning to a field of type `(A ref & B box)` through an ephemeral `C iso^` or `C trn^` receiver adapts the field type to `(A iso^ & B val)` or `(A trn^ & B val)`, so the assignment fails to compile.
+These assignments now compile.
 
-`ponyc` now also rejects several intersection and generic viewpoint cases that previously compiled:
+`ponyc` now also rejects some generic viewpoint cases that previously compiled:
 
-- `ponyc` now requires every branch of a union inside an intersection to be capability-compatible with the other intersection members. As a result, `ponyc` rejects unsound types such as `((A iso | B val) & D iso)`. `ponyc` also rejects intersections whose union includes a disjoint branch with an incompatible capability, such as `((C ref | None) & T ref)`. Remove the incompatible branch from the intersection or move it outside the intersection.
-- In positions where types must be non-ephemeral (such as parameters, locals, and fields), `ponyc` rejects intersections combining an ephemeral type parameter constrained to `#any` or `#send` with `tag` or `#alias`, such as `(T^ & A tag)` or `(T^ & T!)`.
 - For a generic value recovered to `val` (such as `let v = recover val get_t() end` where `T: I[T] #read`), `ponyc` now rejects assigning the `this->T` result of a `box` method on `v` back to `T`.
 - When you instantiate a generic type with an aliased or ephemeral form of `T` alongside an unaliased `T` (such as `C[T!, T]` or `C[T^, T]` for `T: Any #send`), `ponyc` now rejects passing `T!` to a `this->T` parameter on `C[T!, T] trn` and rejects returning `this->T` as `T^` on `C[T^, T] trn`.
-
-Before:
-
-```pony
-let x: ((C ref | None) & T ref) = C
-```
-
-After:
-
-```pony
-let x: (C ref & T ref) = C
-```
 
 ## Fix compiler abort when accessing nested fields on a type, package, or `__loc`
 
@@ -4113,27 +4140,22 @@ inner.c = transform(consume inner.c)
 
 ## Fix subtyping of intersections with `\nosupertype\`, struct, or bare lambda members
 
-`ponyc` accepted some intersection types as subtypes of an interface although no member of the intersection was one. A `\nosupertype\` class, a struct, or a bare lambda can't be a subtype of a non-bare interface on its own. But an intersection of them was accepted as a subtype of `Any` or of any other interface with no methods. For example, with a `\nosupertype\` class `N1`, a value of type `(N1 & N1)` could be assigned to `Any`. In a generic function, `iftype A <: Any #any` was true when `A` was `(N1 & N1)` and false when `A` was `N1`. A `match` pattern such as `let x: Box[(N1 & N2)]` compiled, although `ponyc` rejects `let x: Box[N1]` with `this pattern can never match`.
-
-Against an interface `I` with methods, a `\nosupertype\`, struct, or bare lambda member could also give the intersection a capability that no other member has. For example, with a struct `S` and a class `T` that provides `I`'s methods, `(S ref & T box)` was accepted as `I ref`. But `T box` is the only member that provides `I`'s methods, and `box` is not a subtype of `ref`. An `iftype` condition on such a type, such as `iftype A <: I ref` with `A` set to `(N ref & T box)` for a `\nosupertype\` class `N`, was true and is now false.
-
-No value can have an intersection type that includes a struct or a bare lambda, so only the `\nosupertype\` case let a value escape at run time.
+`ponyc` accepted a value as `Any`, or as another interface with no methods, when the constraint of its type parameter combined only `\nosupertype\` classes. A `\nosupertype\` class can't be a subtype of a non-bare interface on its own, and neither can a combination of them.
 
 `ponyc` now rejects these programs. For example, this code no longer compiles:
 
 ```pony
 class \nosupertype\ N1
+class \nosupertype\ N2
 
 primitive P
-  fun apply(n: (N1 & N1)): Any =>
+  fun apply[T: (N1 val & N2 val)](n: T): Any val =>
     n
 ```
 
 `ponyc` reports a subtype error at the conversion, such as `function body isn't the result type` or `right side must be a subtype of left side`.
 
-A `\nosupertype\`, struct, or bare lambda member also no longer changes the result through its position in the intersection. `(S val & T1 ref & T2 ref)`, where `T1` and `T2` together provide `I`'s methods, is now accepted as `I ref`, as `(T1 ref & T2 ref & S val)` already was.
-
-`ponyc` also no longer rejects some `match` patterns that can match. In a generic function with type parameters `X: Any #any`, `A`, and `B`, matching a `Box[X]` against `let x: Box[(A | B)]` failed with `this pattern can never match`, although `A`, `B`, and `X` can all be the same type. The same happened for some intersections and arrows that contain type parameters, such as `let x: Box[(A & D)]` when `X`'s constraint requires a method that `D` lacks. These patterns now compile, and the match is decided at run time.
+`ponyc` also no longer rejects some `match` patterns that can match. In a generic function with type parameters `X: Any #any`, `A`, and `B`, matching a `Box[X]` against `let x: Box[(A | B)]` failed with `this pattern can never match`, although `A`, `B`, and `X` can all be the same type. The same happened for some arrows that contain type parameters. These patterns now compile, and the match is decided at run time.
 
 ## Fix ponyc merging runtime bitcode built for another target
 
@@ -4436,8 +4458,6 @@ primitive P
       false
     end
 ```
-
-A pattern type argument that is an intersection with an unconstrained type parameter, such as `(A & Empty)` in `Box[(A & Empty)]`, was rejected against a concrete operand type argument, such as `C` in `Box[C]`. An unconstrained type parameter can be any type, so with `A = C` the pattern matches. The same error is fixed for a constrained type parameter in the intersection, such as `X` in `Box[(X & Empty)]` with `X: HasM`, when the operand's type argument holds a type parameter that could satisfy the constraint, such as `Box[Bar[T]]`.
 
 Against an interface constraint, `ponyc` no longer reports some patterns that can never match, such as `Box[Bar2[A]]` against `Box[X]` with `X: HasM` when `Bar2` has no `m`. Those patterns now compile and never match at run time.
 
@@ -5428,7 +5448,7 @@ primitive P
     y
 ```
 
-The compiler reported `right side must be a subtype of left side`. In those methods and constructors, the compiler now treats `this` in `this->` as only `val` or `box`, and the example compiles. The compiler also accepts an intersection such as `(this->String ref & String val)` as a parameter type. It used to report `illegal type for parameter`. A trait's default method is still checked in the trait, where `this` can be `ref`, even when only primitives provide the trait. When the compiler compares two method signatures, for example to check that a primitive provides an interface, it still treats `this` as possibly `ref`.
+The compiler reported `right side must be a subtype of left side`. In those methods and constructors, the compiler now treats `this` in `this->` as only `val` or `box`, and the example compiles. A trait's default method is still checked in the trait, where `this` can be `ref`, even when only primitives provide the trait. When the compiler compares two method signatures, for example to check that a primitive provides an interface, it still treats `this` as possibly `ref`.
 
 ## Fix a hang at exit when a pinned actor receives an I/O event during shutdown
 
@@ -5841,7 +5861,7 @@ In generic code, when a member's guard can't be decided yet, the call now takes 
 
 Destructuring assignment rejected a union of tuples when one member was a type alias for another union of tuples. With `type Inner is ((U8, U8) | (U16, U16))`, `(let a, let b) = x` with `x: (Inner | (I32, I32))` was rejected with "can't destructure a union using assignment", and the same union at a nested position crashed `ponyc`. Both now compile and destructure the value, the same as when the alias's union is written in its place.
 
-A tuple pattern nested inside another, such as `(let a, (let b, let c)) = x`, also crashed `ponyc` when the inner position held an intersection of tuples. It's now rejected with "can't destructure an intersection using assignment", as at the top level. A union of tuples with an intersection member is now reported as an intersection too, where it was reported as a union.
+A tuple pattern nested inside another, such as `(let a, (let b, let c)) = x`, also crashed `ponyc` when the inner position held an intersection of tuples. That's now an error, because a tuple can't be a member of an intersection type.
 
 ## Fix viewpoints such as `box->A` letting a `val` or `iso` hold mutable data
 
@@ -5897,30 +5917,7 @@ actor Main
     let i: I = x
 ```
 
-Such a member now provides the methods of the type it stands for: an alias its body, a type parameter its constraint, and an arrow its upper bound. A member that's a union, written out or through an alias, provides a method when every type in the union does.
-
-An intersection with two members whose capabilities are unrelated, where neither is a subcapability of the other, could match an interface in one member order and not the other. Now it matches in neither order. This compiled before and is now rejected with "type argument is outside its constraint":
-
-```pony
-interface I
-  fun f(): U8
-  fun o(): None
-
-trait Other
-  fun o(): None => None
-
-trait M
-  fun f(): U8 => 0
-
-primitive P
-  fun z[T: I val]() => None
-
-actor Main
-  new create(env: Env) =>
-    P.z[(Other val & M ref)]()
-```
-
-Give the members the same capability, as in `(Other val & M val)`, and it compiles.
+Such a member now provides the methods of the type it stands for: an alias its body, and an arrow its upper bound. In the constraint of a type parameter, an `&` can also combine type parameters and unions. There, a type parameter provides the methods of its own constraint, and a union, written out or through an alias, provides a method when every type in the union does.
 
 An intersection also didn't match an interface whose method has `iftype` specializations when the first member with that method lacked the specializations and a later member had them. Now a later member provides them, whatever the order of the members.
 
@@ -6594,24 +6591,9 @@ end
 
 A value pattern on such an operand, such as `| "quit" =>` before `| let s: String iso =>`, is also rejected: the pattern passes the operand to `eq()` as `String box`, and `box` and `iso` can't refer to the same object. Capture once and compare in the body instead: `| let s: String iso => if s == "quit" then ... else ... end`.
 
-## Fix tuple intersections and garbage collection of values in unions and intersections
+## Fix garbage collection of tuples in unions
 
-Pony rejected an intersection of a tuple with a type that isn't a tuple, such as `Any val`, as an invalid type, even when every element of the tuple is compatible with the other type:
-
-```pony
-actor Main
-  new create(env: Env) =>
-    let t: (USize, USize) = (1, 2)
-    let x: ((USize, USize) & Any val) = t
-```
-
-The compiler rejected the assignment with "Invalid type for field of assignment". A tuple has no capability of its own, so Pony now accepts the intersection when each element's capability is compatible with the other type's capability, and this program compiles. An intersection with an element that isn't compatible, such as `((String ref, USize) & Any val)`, is still an invalid type.
-
-A value of such an intersection works like the tuple when you assign it, pass it, send it, or store it. You can match on it too, though a capture can't take a capability that the other type doesn't allow, such as `String ref` from `((String ref, USize) & Any box)`. As with any intersection with `Any tag`, a match can't capture `((String val, USize) & Any tag)` out of a union. You can't read its elements (`x._1`) or destructure it directly, and you can't assign an untyped tuple literal such as `(1, 2)` to it directly; go through the tuple type first.
-
-The garbage collector didn't trace some objects that a program could still reach through an intersection with `Any tag`. It missed them when the intersection's other member was a tuple that holds objects, as in a generic `(T & Any tag)` with `T` a tuple, or a union whose members have different capabilities, such as `((String ref | Array[U8] val) & Any tag)`. It also missed them when the intersection was inside a union or a tuple, as in a generic `((T & Any tag) | None)` or in `(((String iso & Any tag), U8) | None)`. It could free those objects while the program still used them, and the program then read freed memory. These objects are now kept alive, both in an actor's own fields and when the value is sent to another actor. A method call on a matched capture of an intersection with a tuple, such as `| let y: ((U8, U8) & Named val) => y.name()`, also crashed the compiler, and now compiles.
-
-A related problem happened without an intersection. When a union held a tuple with an element whose type is an interface or trait, such as `Any val`, or a union with a tuple member, such as `((String val, USize) | None)`, and the program assigned it a tuple whose element is itself a tuple, the garbage collector didn't trace the objects in that element, in an actor's own fields or when the value was sent:
+When a union held a tuple with an element whose type is an interface or trait, such as `Any val`, or a union with a tuple member, such as `((String val, USize) | None)`, and the program assigned it a tuple whose element is itself a tuple, the garbage collector didn't trace the objects in that element, in an actor's own fields or when the value was sent:
 
 ```pony
 let t: ((String val, USize), U32) = ((s, 1), 7)
@@ -6694,8 +6676,6 @@ actor Holder
     end
 ```
 
-A tuple pattern also can't match an intersection that includes `Any tag`, such as `((Foo tag, Foo tag) & Any tag)`, even though the tuple member could supply the elements.
-
 Generic code that matches a tuple out of an unconstrained type parameter still compiles. When the type argument is an empty interface with a `tag` capability, such as `Any tag`, that case no longer matches at runtime.
 
 ## Fix crashes when socket calls are given `AsioEvent.none()`
@@ -6722,14 +6702,14 @@ On Linux, when a program stopped a timer at the moment it expired, the runtime c
 
 `is` returned `false` for the same object or value seen through two different types in these cases:
 
-- an intersection with a concrete type and that concrete type, such as `(String & Stringable)` and `String`
 - two spellings of the type arguments of a generic class, actor, or struct, such as `G[(String val | None)]` and `G[(None | String val)]`
 - a concrete type and an abstract type with a different capability, such as `C box` and `Any ref`, or `U32 box` and `Any val`
 
 ```pony
-let s: String = "a"
-let t: (String & Stringable) = s
-env.out.print((t is s).string()) // printed false
+let c: C ref = C
+let a: C box = c
+let b: Any ref = c
+env.out.print((a is b).string()) // printed false
 ```
 
 In each of these cases, `is` now returns `true` when the two sides hold the same object or value.
@@ -8698,7 +8678,6 @@ The compiler now rejects these unsound forms with `this capture is unsound`:
 
 - Matching a union containing an ephemeral member (or a consumed `val`, `ref`, `box`, or `tag` member) alongside a non-ephemeral `iso` or `trn` member that can match the capture.
 - Matching a `val`, `ref`, `box`, or `tag` operand (consumed or unconsumed) against a viewpoint-adapted `iso` or `trn` capture or a type-parameter capture, except for existing `(A^ | None)`-style unions with `None` or a stateless sentinel primitive alongside an ephemeral member for the same unconstrained type parameter `A`.
-- Matching an intersection that combines an ephemeral member with a non-ephemeral `iso` or `trn` member.
 - Matching a tuple, a union of tuples, or a tuple of unions that contains a non-ephemeral `iso` or `trn` element.
 - Using an explicit ephemeral capture (`let y: A^`), a parenthesized capture (`(let y: ...)`), a whole-tuple capture (`let t: (iso->A, U32)`), a typed don't-care capture (`let _: ...`), or a value pattern whose `eq` parameter requires an ephemeral value on a non-ephemeral operand.
 - Matching a tuple pattern containing a capture that requires an ephemeral operand against a union or non-tuple operand whose matching value is not ephemeral, other than the empty-interface `val` operands described below.
@@ -8738,7 +8717,7 @@ actor Main
   new create(env: Env) => None
 ```
 
-Valid matches where an `iso` or `trn` member in a capture union (or in a union inside an intersection capture) cannot match the operand now compile.
+Valid matches where an `iso` or `trn` member in a capture union cannot match the operand now compile.
 
 When matching a union with an unconsumed `iso` or `trn` member, consume that value. When the capture does not need an ephemeral value, use a capability that does not require an ephemeral operand, such as `box`, `tag`, or an aliased (`!`) capability.
 
@@ -9395,7 +9374,7 @@ For always-ephemeral receivers (`C iso^`, `C trn^`, or `A^` for `A: C iso`), `po
 The compiler now rejects these directly at the `addressof` expression:
 
 - For `addressof` on a `fun iso` or `fun trn` method, `ponyc` reports `can't take the address of a 'fun iso' method` or `can't take the address of a 'fun trn' method`.
-- For `addressof` on a non-bare method, `ponyc` reports `invalid receiver type for addressof` when the receiver type is ephemeral or is an incompatible intersection. It reports the same error when the receiver type can instantiate to `iso^` or `trn^` for some type arguments or enclosing receiver, including inside unions, intersections, type aliases, and viewpoints such as `ref->A^` or `this->A^` in a class `fun box`.
+- For `addressof` on a non-bare method, `ponyc` reports `invalid receiver type for addressof` when the receiver type is ephemeral. It reports the same error when the receiver type can instantiate to `iso^` or `trn^` for some type arguments or enclosing receiver, including inside unions, intersections, type aliases, and viewpoints such as `ref->A^` or `this->A^` in a class `fun box`.
 
 Generic code that took the address of a non-bare method on a consumed receiver whose type parameter can be `iso` or `trn` no longer compiles, even when instantiated only with `val` or `tag`. Keep the receiver unconsumed when taking the method's address:
 

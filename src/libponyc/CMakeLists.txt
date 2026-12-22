@@ -94,6 +94,7 @@ add_library(libponyc STATIC
     type/cap.c
     type/compattype.c
     type/guard.c
+    type/isect.c
     type/lookup.c
     type/matchtype.c
     type/overlap.c

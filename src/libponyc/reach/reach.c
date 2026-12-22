@@ -12,7 +12,6 @@
 #include "../pass/timing.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
-#include "../type/guard.h"
 #include "../type/lookup.h"
 #include "../type/reify.h"
 #include "../type/subtype.h"
@@ -747,43 +746,6 @@ static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
   }
 }
 
-static bool check_reified_isect_typeargs(ast_t* typeparams, ast_t* typeargs,
-  ast_t* guard, pass_opt_t* opt)
-{
-  if((typeparams == NULL) || (typeargs == NULL))
-    return true;
-
-  ast_t* tp = ast_child(typeparams);
-  ast_t* ta = ast_child(typeargs);
-
-  while((tp != NULL) && (ta != NULL))
-  {
-    ast_t* tp_constraint = ast_childidx(tp, 1);
-    ast_t* r_constraint = (ast_id(tp_constraint) != TK_NONE) ?
-      reify(tp_constraint, typeparams, typeargs, opt, true) : NULL;
-    bool bad = guard_type_has_unsatisfiable_isect(ta, r_constraint, opt);
-    ast_free_unattached(r_constraint);
-
-    if(bad)
-    {
-      if(errors_get_count(opt->check.errors) == 0)
-      {
-        ast_error(opt->check.errors, guard,
-          "unsatisfiable or mixed-capability intersection '%s' cannot be "
-          "evaluated in an iftype specialization guard",
-          ast_print_type(ta, opt->strtab));
-      }
-
-      return false;
-    }
-
-    tp = ast_sibling(tp);
-    ta = ast_sibling(ta);
-  }
-
-  return true;
-}
-
 static bool evaluate_guard(deferred_reification_t* fun, ast_t* guard,
   pass_opt_t* opt)
 {
@@ -792,37 +754,8 @@ static bool evaluate_guard(deferred_reification_t* fun, ast_t* guard,
     case TK_IFTYPEGUARD:
     {
       AST_GET_CHILDREN(guard, subtype, supertype);
-      ast_t* r_sub = deferred_reify(fun, subtype, opt);
-      ast_t* r_super = deferred_reify(fun, supertype, opt);
-
-      // Temporary gate while #7705 and #6895 remain open: an indirect generic
-      // wrapper can pass an unsatisfiable or constraint-mismatched
-      // intersection here without hitting check_constraints on a type with
-      // iftype specializations.
-      if(!check_reified_isect_typeargs(fun->type_typeparams,
-          fun->type_typeargs, guard, opt) ||
-        !check_reified_isect_typeargs(fun->method_typeparams,
-          fun->method_typeargs, guard, opt))
-      {
-        ast_free_unattached(r_sub);
-        ast_free_unattached(r_super);
-        return false;
-      }
-
-      if(guard_type_has_unsatisfiable_isect(r_sub, NULL, opt))
-      {
-        if(errors_get_count(opt->check.errors) == 0)
-        {
-          ast_error(opt->check.errors, guard,
-            "unsatisfiable or mixed-capability intersection '%s' cannot be "
-            "evaluated in an iftype specialization guard",
-            ast_print_type(r_sub, opt->strtab));
-        }
-
-        ast_free_unattached(r_sub);
-        ast_free_unattached(r_super);
-        return false;
-      }
+      ast_t* r_sub = deferred_reify_keep_isects(fun, subtype, opt);
+      ast_t* r_super = deferred_reify_keep_isects(fun, supertype, opt);
 
       bool matches = is_subtype_constraint(r_sub, r_super, NULL, opt);
       ast_free_unattached(r_sub);
@@ -2366,8 +2299,8 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
           ast_free_unattached(type);
         }
 
-        ast_t* r_sub = deferred_reify(reify, sub, opt);
-        ast_t* r_super = deferred_reify(reify, super, opt);
+        ast_t* r_sub = deferred_reify_keep_isects(reify, sub, opt);
+        ast_t* r_super = deferred_reify_keep_isects(reify, super, opt);
 
         if(is_subtype_constraint(r_sub, r_super, NULL, opt))
           stack = ponyint_stack_push(stack, left);

@@ -86,6 +86,21 @@ alias_paths_t alias_paths_with(alias_paths_t paths, int need);
 ast_t* typealias_unfold(ast_t* typealiasref);
 
 /**
+ * Like typealias_unfold, but an intersection whose members all become the same
+ * type stays an intersection, with that type as its only member. With
+ * `type Both[X, Y] is (X & Y)`, typealias_unfold gives `C` for `Both[C, C]`,
+ * and this gives a TK_ISECTTYPE with the child `C`. For checking the
+ * intersections that an alias's body has. May not be called during another
+ * unfold.
+ */
+ast_t* typealias_unfold_keep_isects(ast_t* typealiasref);
+
+/**
+ * Whether typealias_unfold_keep_isects is running on this thread.
+ */
+bool typealias_keeping_isects();
+
+/**
  * Like typealias_unfold, but leaves TK_ARROW nodes at the top level and
  * inside unions, tuples, intersections, alias type arguments, and arrow
  * right-hand sides unreduced (when no bare `!`/`^` modifier applies) so an

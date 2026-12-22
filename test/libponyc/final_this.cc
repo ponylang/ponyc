@@ -259,8 +259,11 @@ TEST_F(FinalThisTest, CantReadAUnionOfPrimitives)
 TEST_F(FinalThisTest, CantReadAnIntersectionField)
 {
   const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "primitive P is (T1 & T2)\n"
     "class C\n"
-    "  let _x: (I32 & Any val) = 0\n"
+    "  let _x: (T1 val & T2 val) = P\n"
     "  fun _final() =>\n"
     "    let x = _x";
 

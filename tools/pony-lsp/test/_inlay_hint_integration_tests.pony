@@ -283,8 +283,8 @@ class \nodoc\ iso _InlayHintUnionTupleTest is UnitTest
             (6, 22, " val")           // u: None cap
             (8, 15, " val")           // t: U32 cap
             (8, 21, " val")           // t: Bool cap
-            (10, 16, " val")          // i: None cap
-            (10, 29, " box") ]        // i: Stringable cap
+            (10, 22, " box")          // i: Stringable cap
+            (10, 31, " box") ]        // i: _Named cap
           where range = (0, 0, 12, 0)) ])
 
 class \nodoc\ iso _InlayHintBeNewExclusionTest is UnitTest

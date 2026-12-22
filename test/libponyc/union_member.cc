@@ -661,10 +661,10 @@ TEST_F(UnionMemberTest, UsedValueOfBareTypeAndIntersection)
 {
   // The intersection is a member that isn't bare.
   const char* src =
-    "class C1\n"
-    "class C2\n"
+    "trait T1\n"
+    "trait T2\n"
     "primitive P\n"
-    "  fun f(c: Bool, i: (C1 & C2)) =>\n"
+    "  fun f(c: Bool, i: (T1 & T2)) =>\n"
     "    let x = if c then @{(x: U32): U32 => x} else i end\n"
     MAIN;
 
@@ -1006,6 +1006,8 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithNamedMethod)
   TEST_F(UnionMemberTest, BareLambdaBranchesWith##name) \
   { \
     const char* src = \
+      "trait T1\n" \
+      "trait T2 is T1\n" \
       "primitive P\n" \
       "  fun f(c: Bool, d: Bool, t: @{(U32): U32}, u: @{(Bool): U32}) =>\n" \
       "    let g = " expr "\n" \
@@ -1063,22 +1065,23 @@ BARE_LAMBDAS_DIFFER_TEST(NarrowerResultType,
 BARE_LAMBDAS_DIFFER_TEST(NarrowerResultTypeFirst,
   "if c then " L1 " else @{(x: U32): (U32 | None) => x} end")
 
-// U32 and (U32 & Any val) are subtypes of each other. The first is a machine
-// word and the second is a pointer to an object.
-BARE_LAMBDAS_DIFFER_TEST(ResultTypeOfAnotherRepresentation,
-  "if c then @{(x: U32): (U32 & Any val) => x} else " L1 " end")
+// T2 provides T1, so T2 val and (T1 val & T2 val) are subtypes of each other.
+// The two aren't the same kind of type: only the second is an intersection.
+BARE_LAMBDAS_DIFFER_TEST(ResultTypeOfAnotherKind,
+  "if c then @{(x: T2 val): (T1 val & T2 val) => x} else "
+  "@{(x: T2 val): T2 val => x} end")
 
-BARE_LAMBDAS_DIFFER_TEST(ParameterTypeOfAnotherRepresentation,
-  "if c then @{(x: (U32 & Any val)): U32 => 0} else " L1 " end")
+BARE_LAMBDAS_DIFFER_TEST(ParameterTypeOfAnotherKind,
+  "if c then @{(x: (T1 val & T2 val)): U32 => 0} else "
+  "@{(x: T2 val): U32 => 0} end")
 
-BARE_LAMBDAS_DIFFER_TEST(TupleElementOfAnotherRepresentation,
-  "if c then @{(x: (U32, (U32 & Any val))): U32 => 0} else "
-  "@{(x: (U32, U32)): U32 => 0} end")
+BARE_LAMBDAS_DIFFER_TEST(TupleElementOfAnotherKind,
+  "if c then @{(x: (U32, (T1 val & T2 val))): U32 => 0} else "
+  "@{(x: (U32, T2 val)): U32 => 0} end")
 
-// The first array holds machine words and the second holds pointers.
-BARE_LAMBDAS_DIFFER_TEST(TypeArgumentOfAnotherRepresentation,
-  "if c then @{(x: Array[U32]): U32 => 0} else "
-  "@{(x: Array[(U32 & Any val)]): U32 => 0} end")
+BARE_LAMBDAS_DIFFER_TEST(TypeArgumentOfAnotherKind,
+  "if c then @{(x: Array[T2 val]): U32 => 0} else "
+  "@{(x: Array[(T1 val & T2 val)]): U32 => 0} end")
 
 BARE_LAMBDAS_DIFFER_TEST(DifferentParameterCapability,
   "if c then @{(x: P ref): U32 => 0} else @{(x: P box): U32 => 0} end")
@@ -1302,14 +1305,16 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithStructuralTypesInSignature)
 
 
 TEST_F(UnionMemberTest,
-  BareLambdaBranchesWithViewpointTypeOfAnotherRepresentation)
+  BareLambdaBranchesWithViewpointTypeOfAnotherKind)
 {
-  // box->A and box->(A & Any box) are subtypes of each other.
+  // A->T2 ref and A->(T1 ref & T2 ref) are subtypes of each other.
   const char* src =
+    "trait T1\n"
+    "trait T2 is T1\n"
     "class C[A: Any #read]\n"
     "  fun f(c: Bool) =>\n"
-    "    let g = if c then @{(x: box->A): U32 => 0} else "
-    "@{(y: box->(A & Any box)): U32 => 0} end\n"
+    "    let g = if c then @{(x: A->T2 ref): U32 => 0} else "
+    "@{(y: A->(T1 ref & T2 ref)): U32 => 0} end\n"
     MAIN;
 
   TEST_ERRORS_1(src, BARE_LAMBDAS_DIFFER);

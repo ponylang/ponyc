@@ -1,1 +1,2 @@
-Hi default / iface default
+Waver default / Greeter default
+Waver default / Greeter default

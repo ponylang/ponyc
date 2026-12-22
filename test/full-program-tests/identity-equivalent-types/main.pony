@@ -1,13 +1,14 @@
 use @pony_exitcode[None](code: I32)
 
-// An intersection with a concrete type holds only values of that type, so a
-// value of the intersection can be the same object as a value of the concrete
-// type. G[(String val | None)] and G[(None | String val)] are the same type,
-// so their values can be the same object too. So are G[String iso!] and
-// G[String tag]. Capabilities don't change identity either: C box and Any ref
-// can be the same object, and U32 box and Any val can be the same value.
+// A value of an intersection of interfaces can be the same object as a value of
+// a concrete type that provides each member. G[(String val | None)] and
+// G[(None | String val)] are the same type, so their values can be the same
+// object too. So are G[String iso!] and G[String tag]. Capabilities don't
+// change identity either: C box and Any ref can be the same object, and U32 box
+// and Any val can be the same value.
 
-class C
+trait TC
+class C is TC
 class G[A]
 struct S[A]
   new create() => None
@@ -21,7 +22,7 @@ interface I2
 trait Tr
 class D is Tr
 
-type CA is (C & Any ref)
+type CA is (TC & Any ref)
 
 class H[A]
   fun make(): G[A!] ref => G[A!]
@@ -38,26 +39,26 @@ actor Main
 
   fun ref check(): I32 =>
     let s: String = "a"
-    let t: (String & Stringable) = s
+    let t: (ReadSeq[U8] & Stringable) = s
     if not (t is s) then return 1 end
     if not (s is t) then return 2 end
 
     let c: C ref = C
-    let i: (C & Any ref) = c
+    let i: (TC & Any ref) = c
     if not (i is c) then return 3 end
     if not (c is i) then return 4 end
 
-    let n: (None & Any val) = None
+    let n: (Stringable val & Any val) = None
     if not (n is None) then return 5 end
 
     let ca: CA = c
     if not (ca is c) then return 6 end
     if not (c is ca) then return 7 end
 
-    let ta: (String & Any val) = s
+    let ta: (ReadSeq[U8] val & Any val) = s
     if not (t is ta) then return 8 end
 
-    let nested: ((String & Stringable) & Any val) = s
+    let nested: ((ReadSeq[U8] val & Stringable val) & Any val) = s
     if not (nested is s) then return 9 end
 
     let k: K ref = K
@@ -68,8 +69,8 @@ actor Main
     if not (g is h) then return 11 end
     if not (h is g) then return 12 end
 
-    let gc: G[C] ref = G[C]
-    let gi: G[(C & Any ref)] ref = gc
+    let gc: G[TC] ref = G[TC]
+    let gi: G[(TC & Any ref)] ref = gc
     if not (gc is gi) then return 13 end
 
     let g1: G[I1] ref = G[I1]

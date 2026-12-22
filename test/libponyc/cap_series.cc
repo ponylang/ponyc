@@ -5604,6 +5604,7 @@ TEST_F(CapSeriesTest, EphemeralNarrowedChainsValid)
 {
   const char* prelude =
     "interface I\n"
+    "trait J\n"
     "class A is I\n"
     "class B is I\n"
     "primitive P\n";
@@ -5623,15 +5624,15 @@ TEST_F(CapSeriesTest, EphemeralNarrowedChainsValid)
     "      None\n"
     "    end\n",
 
-    "  fun ok_eph_order_1[T, U](u: U): ((A iso & I iso) | None) =>\n"
-    "    iftype (T, U) <: ((A iso{^} & I #any), T!) then\n"
+    "  fun ok_eph_order_1[T, U](u: U): ((J iso & I iso) | None) =>\n"
+    "    iftype (T, U) <: ((J iso{^} & I #any), T!) then\n"
     "      consume u\n"
     "    else\n"
     "      None\n"
     "    end\n",
 
-    "  fun ok_eph_order_2[T, U](u: U): ((A iso & I iso) | None) =>\n"
-    "    iftype (T, U) <: ((A #any & I iso{^}), T!) then\n"
+    "  fun ok_eph_order_2[T, U](u: U): ((J iso & I iso) | None) =>\n"
+    "    iftype (T, U) <: ((J #any & I iso{^}), T!) then\n"
     "      consume u\n"
     "    else\n"
     "      None\n"
@@ -5663,6 +5664,7 @@ TEST_F(CapSeriesTest, EphemeralTypeParamRefNarrowingsValid)
 {
   const char* prelude =
     "interface I\n"
+    "trait J\n"
     "class A is I\n"
     "class B\n"
     "class C\n"
@@ -5677,8 +5679,8 @@ TEST_F(CapSeriesTest, EphemeralTypeParamRefNarrowingsValid)
     "      None\n"
     "    end\n",
 
-    "  fun ok_isect[R, T](t: T): ((A iso & I iso) | None) =>\n"
-    "    iftype (R, T) <: (A iso{^}, (R! & I #any)) then\n"
+    "  fun ok_isect[R, T](t: T): ((J iso & I iso) | None) =>\n"
+    "    iftype (R, T) <: (J iso{^}, (R! & I #any)) then\n"
     "      consume t\n"
     "    else\n"
     "      None\n"

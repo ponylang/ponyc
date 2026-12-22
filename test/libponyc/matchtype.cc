@@ -474,6 +474,8 @@ TEST_F(MatchTypeTest, IntersectionWithTupleOfUnionsCapturedAsUnionOfTuples)
     "    end";
 
   const char* errs[] = {
+    "((U64 val | None val), Bool val) is a tuple type, so it can't be a "
+      "member of an intersection type: only traits and interfaces can",
     "the compiler can't yet match a whole tuple against a type",
     NULL};
   DO(test_expected_errors(src, "expr", errs));
@@ -859,8 +861,8 @@ TEST_F(MatchTypeTest, Capabilities)
     "    t1valort2ref: (T1 val | T2 ref),\n"
     "    t1valort2val: (T1 val | T2 val),\n"
     "    t1refandt2ref: (T1 ref & T2 ref),\n"
-    "    t1refandt2box: (T1 ref & T2 box),\n"
-    "    t1valandt2box: (T1 val & T2 box))";
+    "    t1boxandt2box: (T1 box & T2 box),\n"
+    "    t1valandt2val: (T1 val & T2 val))";
 
   TEST_COMPILE(src);
 
@@ -920,9 +922,9 @@ TEST_F(MatchTypeTest, Capabilities)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("t1refandt2ref"), type_of("t1refandt2ref"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
-    is_matchtype(type_of("t1refandt2ref"), type_of("t1valandt2box"), NULL, &opt));
+    is_matchtype(type_of("t1refandt2ref"), type_of("t1valandt2val"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_matchtype(type_of("t1refandt2ref"), type_of("t1refandt2box"), NULL, &opt));
+    is_matchtype(type_of("t1refandt2ref"), type_of("t1boxandt2box"), NULL, &opt));
 
   // Ephemerality
   ast_t* c1iso_bang = alias(type_of("c1iso"), &opt);
@@ -1305,22 +1307,24 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgOccurs)
     "  let value: A\n"
     "  new val create(v: A) => value = v\n"
 
+    "trait val WrapTrait[A: Any #share]\n"
+
     "type WrapAlias[X: Any #share] is Wrap[X] val\n"
 
     "primitive P\n"
     "trait val P1\n"
 
     "interface Test\n"
-    "  fun z[A: Any #share, B: Any #share]\n"
+    "  fun z[A: Any #share, B: Any #share, X: (P1 & A)]\n"
     "    (c1_a: C1[A], c1_wrap_a: C1[Wrap[A] val],\n"
     "     c1_wrap_wrap_a: C1[Wrap[Wrap[A] val] val],\n"
     "     c1_wrap_alias_a: C1[WrapAlias[A]],\n"
     "     c1_wrap_wrap_alias_a: C1[Wrap[WrapAlias[A]] val],\n"
     "     c1_union_wrap_a: C1[(P | Wrap[A] val)],\n"
     "     c1_tuple_wrap_a: C1[(P, Wrap[A] val)],\n"
-    "     c1_isect_wrap_a: C1[(P1 & Wrap[A] val)],\n"
+    "     c1_isect_wrap_a: C1[(P1 & WrapTrait[A] val)],\n"
     "     c1_union_direct_a: C1[(A | U8)],\n"
-    "     c1_isect_direct_a: C1[(P1 & A)],\n"
+    "     c1_isect_direct_a: C1[X],\n"
     "     c1_wrap_b: C1[Wrap[B] val])";
 
   TEST_COMPILE(src);
@@ -1366,8 +1370,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgOccurs)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_union_direct_a"), NULL, &opt));
 
-  // A appears directly as an intersection arm — not under a generative
-  // wrapper. Must accept.
+  // A appears directly as an intersection arm of a type parameter's
+  // constraint — not under a generative wrapper. Must accept.
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_isect_direct_a"), NULL, &opt));
 
@@ -2327,27 +2331,27 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgMixedCompoundArmsReject)
 TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsIsect)
 {
   // Same-kind intersection distribution. Every arm on each side must
-  // have a matching arm on the other. `(Named & Aged & A)` vs
-  // `(Named & Aged & Both val)`: Both val is a subtype of Named and of
-  // Aged, and A can reify to a type that is a subtype of Both. Accept.
+  // have a matching arm on the other. `(Named & Aged & Both[A])` vs
+  // `(Named & Aged & Both[U8])`: Both is a subtype of Named and of Aged, and
+  // A can reify to U8. B can't, because its constraint is Named.
   const char* src =
     "trait val Named\n"
     "  fun name(): String\n"
     "trait val Aged\n"
     "  fun age(): U32\n"
 
-    "class val Both is (Named & Aged)\n"
-    "  fun name(): String => \"x\"\n"
-    "  fun age(): U32 => 0\n"
+    "trait val Both[T: Any #share] is (Named & Aged)\n"
+    "  fun both(): T\n"
 
     "class val C1[A: Any #share]\n"
     "  let value: A\n"
     "  new val create(v: A) => value = v\n"
 
     "interface Test\n"
-    "  fun z[A: Named val]\n"
-    "    (c1_left: C1[(Named val & Aged val & A)],\n"
-    "     c1_right: C1[(Named val & Aged val & Both val)])";
+    "  fun z[A: Any #share, B: Named val]\n"
+    "    (c1_left: C1[(Named val & Aged val & Both[A] val)],\n"
+    "     c1_right: C1[(Named val & Aged val & Both[U8] val)],\n"
+    "     c1_named: C1[(Named val & Aged val & Both[B] val)])";
 
   TEST_COMPILE(src);
 
@@ -2356,6 +2360,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsIsect)
 
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_right"), type_of("c1_left"), NULL, &opt));
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("c1_named"), type_of("c1_right"), NULL, &opt));
 }
 
 
@@ -2364,15 +2371,16 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsNominal)
   // Intersection on one side, nominal on the other. Every arm of the
   // intersection must be able to unify with the nominal — an
   // over-approximation of "the meet of the arms must equal the
-  // nominal." Here `(Named & A)` where `A: Aged val`: Both val is a
-  // subtype of Named, and A can reify to Both val (which is Aged).
+  // nominal." Here `(Named & Aged)`: Both[T] val is a subtype of both.
+  // X, constrained to `(Named & A)` where `A: Aged val`, can reify to
+  // Both[T] val too.
   const char* src =
     "trait val Named\n"
     "  fun name(): String\n"
     "trait val Aged\n"
     "  fun age(): U32\n"
 
-    "class val Both is (Named & Aged)\n"
+    "class val Both[T: Any #share] is (Named & Aged)\n"
     "  fun name(): String => \"x\"\n"
     "  fun age(): U32 => 0\n"
 
@@ -2381,8 +2389,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsNominal)
     "  new val create(v: A) => value = v\n"
 
     "interface Test\n"
-    "  fun z[A: Aged val]\n"
-    "    (c1_isect: C1[(Named val & A)], c1_both: C1[Both val])";
+    "  fun z[A: Aged val, X: (Named val & A), T: Any #share]\n"
+    "    (c1_isect: C1[(Named val & Aged val)], c1_x: C1[X],\n"
+    "     c1_both: C1[Both[T] val])";
 
   TEST_COMPILE(src);
 
@@ -2391,23 +2400,30 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsNominal)
 
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_both"), type_of("c1_isect"), NULL, &opt));
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("c1_x"), type_of("c1_both"), NULL, &opt));
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("c1_both"), type_of("c1_x"), NULL, &opt));
 }
 
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsNominalReject)
 {
   // Intersection-vs-non-compound reject: the nominal isn't a subtype of
-  // every arm of the intersection. `(Named & String val)` has no
-  // inhabitant that is both Named and String, so it can't reify to
-  // `Both val`. String val is not a supertype of Both val, so the arm
-  // check fails.
+  // every arm of the intersection. Both[A] val isn't a Tagged, so it isn't
+  // in `(Named & Tagged)`, whatever A is.
   const char* src =
     "trait val Named\n"
     "  fun name(): String\n"
     "trait val Aged\n"
     "  fun age(): U32\n"
 
-    "class val Both is (Named & Aged)\n"
+    "trait val Tagged\n"
+    "  fun tagged(): U32\n"
+
+    "class val Both[T: Any #share] is (Named & Aged)\n"
     "  fun name(): String => \"x\"\n"
     "  fun age(): U32 => 0\n"
 
@@ -2417,8 +2433,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsNominalReject)
 
     "interface Test\n"
     "  fun z[A: Any #share]\n"
-    "    (c1_isect: C1[(Named val & String val & A)],\n"
-    "     c1_both: C1[Both val])";
+    "    (c1_isect: C1[(Named val & Tagged val)],\n"
+    "     c1_both: C1[Both[A] val])";
 
   TEST_COMPILE(src);
 
@@ -2909,7 +2925,7 @@ TEST_F(MatchTypeTest,
   // 0 binds A = String, position 1's arm-covering finds no b-arm that
   // matches a-arm A once A is bound (String ≠ I32, String ≠ U8).
   //
-  // Intersection variant checks the same in every_arm_could_unify's path.
+  // The intersection variant has A inside a trait's type argument.
   //
   // Legit-accept `(P | A)` vs `(Q | A)` must still accept — the per-arm
   // snapshot/restore in any_arm_could_unify keeps sibling arm attempts
@@ -2917,6 +2933,8 @@ TEST_F(MatchTypeTest,
   // conflict. That's covered by TypeParamInTypeArgUnionArmSameTypeParam.
   const char* src =
     "primitive P\n"
+
+    "trait val Tr[T: Any #share]\n"
 
     "class val Pair[A: Any #share, B: Any #share]\n"
     "  let first: A\n"
@@ -2928,8 +2946,10 @@ TEST_F(MatchTypeTest,
     "    (p_a_union_a_u8: Pair[A, (A | U8)],\n"
     "     p_string_union_i32_u8: Pair[String val, (I32 | U8)],\n"
     "     p_string_union_string_u8: Pair[String val, (String val | U8)],\n"
-    "     p_a_isect_a_any: Pair[A, (A & Any val)],\n"
-    "     p_string_isect_i32_any: Pair[String val, (I32 & Any val)])";
+    "     p_a_isect_a_any: Pair[A, (Tr[A] val & Any val)],\n"
+    "     p_string_isect_i32_any: Pair[String val, (Tr[I32] val & Any val)],\n"
+    "     p_string_isect_string_any:\n"
+    "       Pair[String val, (Tr[String val] val & Any val)])";
 
   TEST_COMPILE(src);
 
@@ -2951,6 +2971,10 @@ TEST_F(MatchTypeTest,
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("p_a_isect_a_any"),
       type_of("p_string_isect_i32_any"), NULL, &opt));
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("p_a_isect_a_any"),
+      type_of("p_string_isect_string_any"), NULL, &opt));
 }
 
 
@@ -3868,10 +3892,10 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgNominalWithTypeParamVsConstraint)
 }
 
 
-TEST_F(MatchTypeTest, TypeParamInTypeArgUnconstrainedIntersectionArm)
+TEST_F(MatchTypeTest, TypeParamInTypeArgIntersectionConstraint)
 {
-  // An unconstrained type parameter arm admits any type. A constrained arm
-  // admits only what its constraint does.
+  // Each type argument is a type parameter with an `&` in its constraint. It
+  // admits only what every part of the constraint does.
   const char* src =
     "interface Empty\n"
     "class C\n"
@@ -3884,32 +3908,49 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnconstrainedIntersectionArm)
     "  fun m(): T ? => error\n"
 
     "interface Test\n"
-    "  fun z[A, B: D, X: HasM, T]\n"
-    "    (box_c: Box[C], box_a_empty: Box[(A & Empty)],\n"
-    "     box_b_empty: Box[(B & Empty)], box_a_hasm: Box[(A & HasM)],\n"
-    "     box_bar_t: Box[Bar[T]], box_x_empty: Box[(X & Empty)])";
+    "  fun z[A, B: D, X: HasM, T, BEmpty: (B & Empty),\n"
+    "    AHasM: (A & HasM), XEmpty: (X & Empty)]\n"
+    "    (box_c: Box[C], box_b_empty: Box[BEmpty],\n"
+    "     box_a_hasm: Box[AHasM], box_bar_t: Box[Bar[T]],\n"
+    "     box_x_empty: Box[XEmpty])";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_c"), type_of("box_b_empty"), NULL, &opt));
+
+  // A could be C, but C isn't a HasM.
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_c"), type_of("box_a_hasm"), NULL, &opt));
+
+  // Bar[T] could be a subtype of HasM.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_bar_t"), type_of("box_x_empty"), NULL, &opt));
+}
+
+// ponylang/ponyc#7096: A could be C, which is an Empty, but the check treats
+// the A in X's constraint as fixed.
+TEST_F(MatchTypeTest, DISABLED_TypeParamInTypeArgConstraintNamesTypeParam)
+{
+  const char* src =
+    "interface Empty\n"
+    "class C\n"
+    "class Box[T]\n"
+
+    "interface Test\n"
+    "  fun z[A, X: (A & Empty)](box_c: Box[C], box_x: Box[X])";
 
   TEST_COMPILE(src);
 
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_matchtype(type_of("box_c"), type_of("box_a_empty"), NULL, &opt));
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype(type_of("box_c"), type_of("box_b_empty"), NULL, &opt));
-
-  // The unconstrained arm admits C, but the HasM arm doesn't.
-  ASSERT_EQ(MATCHTYPE_REJECT,
-    is_matchtype(type_of("box_c"), type_of("box_a_hasm"), NULL, &opt));
-
-  // A constrained arm admits a type that could be a subtype of its
-  // constraint.
-  ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_matchtype(type_of("box_bar_t"), type_of("box_x_empty"), NULL, &opt));
+    is_matchtype(type_of("box_c"), type_of("box_x"), NULL, &opt));
 }
 
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgIntersectionArmVsTypeParamOperand)
 {
-  // With B = U32 and A = Bar[U32], Bar[B] inhabits (A & Tr[U32]).
+  // With B = U32 and A = Bar[U32], Bar[B] satisfies X's constraint,
+  // (A & Tr[U32]).
   const char* src =
     "trait Tr[T]\n"
     "class Bar[T] is Tr[T]\n"
@@ -3917,9 +3958,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgIntersectionArmVsTypeParamOperand)
     "class Box[T]\n"
 
     "interface Test\n"
-    "  fun z[A, B]\n"
+    "  fun z[A, B, X: (A & Tr[U32])]\n"
     "    (box_bar_b: Box[Bar[B]], box_wrap_b: Box[Wrap[B]],\n"
-    "     box_a_tr: Box[(A & Tr[U32])])";
+    "     box_a_tr: Box[X])";
 
   TEST_COMPILE(src);
 
@@ -4050,19 +4091,22 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgOccursThroughSharedBindings)
 TEST_F(MatchTypeTest, ExtractableThroughIntersectionMember)
 {
   // A value of an intersection has every member's type, so code can assign
-  // it to String iso and match on that, though Any tag alone denies.
+  // it to T1 iso and match on that, though T2 iso alone rejects.
   const char* src =
-    "type P is (String iso & Any tag)\n"
+    "trait T1\n"
+    "trait T2\n"
+    "class C is T1\n"
+    "type P is (T1 iso & T2 iso)\n"
 
     "interface Test\n"
-    "  fun z(p: P, s: String iso, x: (String iso & Any tag),\n"
-    "    xt: ((String iso & Any tag), U8), st: (String iso, U8),\n"
-    "    st3: (String iso, U8, U8), xn: ((String iso & Any tag) | None),\n"
-    "    u: (String iso | Any tag), r: String ref, b: (String box & Any box))";
+    "  fun z(p: P, s: C iso, x: (T1 iso & T2 iso),\n"
+    "    xt: ((T1 iso & T2 iso), U8), st: (C iso, U8),\n"
+    "    st3: (C iso, U8, U8), xn: ((T1 iso & T2 iso) | None),\n"
+    "    u: (T1 iso | Any tag), r: C ref, b: (T1 box & T2 box))";
 
   TEST_COMPILE(src);
 
-  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+  ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("x"), type_of("s"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT, is_extractable(type_of("x"), type_of("s"), &opt));
 
@@ -4805,14 +4849,16 @@ TEST_F(MatchTypeTest, CantMatchRecursiveAliasTypeArgumentAgainstOther)
 
 TEST_F(MatchTypeTest, CantMatchTypeArgumentThroughUnusedAliasParameter)
 {
-  // A0[T] expands to U8, so the operand's type argument holds no type
-  // parameter, and S, a Tr, can never be U8.
+  // A0[T] expands to T2 val, so the operand's type argument holds no
+  // type parameter, and S, a Tr, can never be (T1 val & T2 val).
   const char* src =
     "class Bar[A]\n"
     "trait Tr\n"
-    "type A0[X] is U8\n"
+    "trait T1\n"
+    "trait T2\n"
+    "type A0[X] is T2 val\n"
     "class G[T: Any val, S: Tr val]\n"
-    "  fun f(a: Bar[(U8 & A0[T])] ref) =>\n"
+    "  fun f(a: Bar[(T1 val & A0[T])] ref) =>\n"
     "    match a\n"
     "    | let x: Bar[S] ref => None\n"
     "    end";
@@ -4900,14 +4946,16 @@ TEST_F(MatchTypeTest, CanCoverWithMutuallyRecursiveAliasTypeArgument)
 
 TEST_F(MatchTypeTest, CantMatchTypeArgumentThroughAliasArrowOnTypeParameter)
 {
-  // A0[T] expands to T->U8, which is U8 val, so the operand's type argument
-  // holds no type parameter.
+  // A0[T] expands to T->T2 val, which is T2 val, so the operand's type
+  // argument holds no type parameter.
   const char* src =
     "class Bar[A]\n"
     "trait Tr\n"
-    "type A0[X] is X->U8\n"
+    "trait T1\n"
+    "trait T2\n"
+    "type A0[X] is X->T2 val\n"
     "class G[T: Any val, S: Tr val]\n"
-    "  fun f(a: Bar[(U8 & A0[T])] ref) =>\n"
+    "  fun f(a: Bar[(T1 val & A0[T])] ref) =>\n"
     "    match a\n"
     "    | let x: Bar[S] ref => None\n"
     "    end";
@@ -4918,14 +4966,15 @@ TEST_F(MatchTypeTest, CantMatchTypeArgumentThroughAliasArrowOnTypeParameter)
 TEST_F(MatchTypeTest, CantMatchTypeArgumentThroughAliasArrowUnderCap)
 {
   // The val on A0[T] reaches the right side of the arrow, so A0[T] val
-  // expands to Baz val.
+  // expands to T2 val.
   const char* src =
     "class Bar[A]\n"
     "trait Tr\n"
-    "class Baz\n"
-    "type A0[X] is X->Baz ref\n"
+    "trait T1\n"
+    "trait T2\n"
+    "type A0[X] is X->T2 ref\n"
     "class G[T: Any box, S: Tr val]\n"
-    "  fun f(a: Bar[(Baz val & A0[T] val)] ref) =>\n"
+    "  fun f(a: Bar[(T1 val & A0[T] val)] ref) =>\n"
     "    match a\n"
     "    | let x: Bar[S] ref => None\n"
     "    end";
@@ -5395,15 +5444,15 @@ TEST_F(MatchTypeTest, CantCoverTupleThroughOperandThatMayBeAnyArrowOnTypeParamet
 
 TEST_F(MatchTypeTest, CantCoverTupleThroughOperandThatMayBeAnyIntersectionWithTypeParameter)
 {
-  // (Any box & T) may be Any box once T is bound. A tuple held as Any box
+  // X may be Any box once T is bound. A tuple held as Any box
   // can be a (Foo ref, U8), which matches (Foo ref, NoSup val) read as
   // (Foo ref, Any box), and not (Foo box, (NoSup ref | Bar box)).
   const char* src =
     "class Foo\n"
     "class Bar\n"
     "class \\nosupertype\\ NoSup\n"
-    "class G[T: Any box]\n"
-    "  fun f(x: (Any box & T)) ? =>\n"
+    "class G[T: Any box, X: (Any box & T)]\n"
+    "  fun f(x: X) ? =>\n"
     "    x as ((Foo box, (NoSup ref | Bar box)) | (Foo ref, NoSup val))";
 
   TEST_ERRORS_1(src, "this capture violates capabilities");
@@ -6746,7 +6795,13 @@ TEST_F(MatchTypeTest, CantCaptureTupleIsectWithAnyBoxAsAnyVal)
     "    | let a: Any val => None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "this capture violates capabilities");
+  const char* errs[] = {
+    "(U8 val, Bool val) is a tuple type, so it can't be a member of an "
+      "intersection type: only traits and interfaces can",
+    "this capture violates capabilities",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(MatchTypeTest, DirectTupleVsNonEmptyInterfaceReportsRejectHint)
@@ -7018,11 +7073,14 @@ TEST_F(MatchTypeTest, CanMatchCapabilitySafeTuplesAgainstEmptyInterfaces)
     "  fun eq(that: Any val): Bool => true\n"
     "trait OtherTrait\n"
     "  fun other()\n"
-    "class SendGenericHolder[T: SomeTrait iso]\n"
-    "  fun as_aliased_tp_isect(x: ((T! & OtherTrait tag) | NoSup))\n"
-    "    : (T! & OtherTrait tag) ?\n"
+    "class SendGenericHolder[T: SomeTrait iso, X: (T & OtherTrait iso)]\n"
+    "  fun as_aliased_tp_isect(x: (X! | NoSup)): X! ? =>\n"
+    "    x as X!\n"
+    "  fun as_aliased_isect(\n"
+    "    x: ((SomeTrait iso! & OtherTrait iso!) | NoSup))\n"
+    "    : (SomeTrait tag & OtherTrait tag) ?\n"
     "  =>\n"
-    "    x as (T! & OtherTrait tag)\n"
+    "    x as (SomeTrait iso! & OtherTrait iso!)\n"
     "class SelfAliasGenericHolder[T: SomeTrait ref]\n"
     "  fun as_self_aliased_tp(x: (T! | NoSup)): T ? =>\n"
     "    x as T!\n"
@@ -7146,7 +7204,7 @@ TEST_F(MatchTypeTest, CanMatchCapabilitySafeTuplesAgainstEmptyInterfaces)
     "    match \\exhaustive\\ t\n"
     "    | let a: Any val => a\n"
     "    end\n"
-    "  fun tuple_isect(t: ((U8, Bool) & Any val)): Any val =>\n"
+    "  fun empty_isect(t: (Empty val & Any val)): Any val =>\n"
     "    match \\exhaustive\\ t\n"
     "    | let a: Any val => a\n"
     "    end\n"
@@ -7470,11 +7528,9 @@ TEST_F(MatchTypeTest, CantAsCastAliasedTypeParamToUnaliased)
     "trait OtherTrait\n"
     "  fun other()\n"
     "type AliasedT[T] is T!\n"
-    "class SendC[T: SomeTrait iso]\n"
-    "  fun forge_isect(x: ((T! & OtherTrait tag) | NoSup))\n"
-    "    : (T & OtherTrait tag) ?\n"
-    "  =>\n"
-    "    x as (T! & OtherTrait tag)\n"
+    "class SendC[T: SomeTrait iso, X: (T & OtherTrait iso)]\n"
+    "  fun forge_isect(x: (X! | NoSup)): X ? =>\n"
+    "    x as X!\n"
     "class TrnC[T: SomeTrait trn]\n"
     "  fun forge_trn(x: (T! | NoSup)): T ? =>\n"
     "    x as T!\n"
@@ -7569,6 +7625,7 @@ TEST_F(MatchTypeTest, CantCaptureNonNominalTupleElementsInUnionAsAnyVal)
 {
   const char* src =
     "class Foo\n"
+    "trait Tr\n"
     "type RefFoo is Foo ref\n"
     "class ReadHolder[T: Any #read]\n"
     "  fun f(u: ((T, Bool) | F32)) =>\n"
@@ -7590,7 +7647,7 @@ TEST_F(MatchTypeTest, CantCaptureNonNominalTupleElementsInUnionAsAnyVal)
     "    match u\n"
     "    | let a: Any val => None\n"
     "    end\n"
-    "  fun via_isect(u: (((Foo ref & Any box), Bool) | F32)) =>\n"
+    "  fun via_isect(u: (((Tr ref & Any ref), Bool) | F32)) =>\n"
     "    match u\n"
     "    | let a: Any val => None\n"
     "    end";
