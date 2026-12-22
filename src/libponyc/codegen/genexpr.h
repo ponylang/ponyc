@@ -16,6 +16,13 @@ LLVMValueRef gen_expr(compile_t* c, ast_t* ast);
 LLVMValueRef gen_assign_cast(compile_t* c, LLVMTypeRef l_type,
   LLVMValueRef r_value, ast_t* type);
 
+/**
+ * Returns whether gen_assign_cast can convert a value of type from to a value
+ * of type to. Reach has to be complete, and the types need their code
+ * generation data.
+ */
+bool can_assign_cast(reach_type_t* from, reach_type_t* to);
+
 PONY_EXTERN_C_END
 
 #endif

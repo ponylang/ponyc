@@ -2420,6 +2420,16 @@ LLVMBasicBlockRef codegen_block(compile_t* c, const char* name)
   return LLVMAppendBasicBlockInContext(c->context, c->frame->fun, name);
 }
 
+void codegen_trap(compile_t* c)
+{
+  unsigned trap_id = LLVMLookupIntrinsicID("llvm.trap", 9);
+  LLVMValueRef trap = LLVMGetIntrinsicDeclaration(c->module, trap_id, NULL,
+    0);
+  LLVMBuildCall2(c->builder, LLVMIntrinsicGetType(c->context, trap_id, NULL,
+    0), trap, NULL, 0, "");
+  LLVMBuildUnreachable(c->builder);
+}
+
 LLVMValueRef codegen_call(compile_t* c, LLVMTypeRef fun_type, LLVMValueRef fun,
   LLVMValueRef* args, size_t count, bool pony_abi)
 {

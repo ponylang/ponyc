@@ -3254,17 +3254,6 @@ static LLVMValueRef tuple_walk_fields_fun(compile_t* c, int mode,
 // each element with the mode for the capabilities of the element's holders:
 // the matching tuple members' element types and the live interface members.
 
-// Ends the current block with a trap.
-static void build_trap(compile_t* c)
-{
-  unsigned trap_id = LLVMLookupIntrinsicID("llvm.trap", 9);
-  LLVMValueRef trap = LLVMGetIntrinsicDeclaration(c->module, trap_id, NULL,
-    0);
-  LLVMBuildCall2(c->builder, LLVMIntrinsicGetType(c->context, trap_id, NULL,
-    0), trap, NULL, 0, "");
-  LLVMBuildUnreachable(c->builder);
-}
-
 // Capability bits of a trace mask, one for each field of trace_caps_t.
 #define MASK_TAG 1
 #define MASK_LOCAL 2
@@ -4595,7 +4584,7 @@ static void box_level_body(box_gen_t* g, LLVMValueRef box,
     LLVMBasicBlockRef held = codegen_block(c, "held");
     LLVMBuildCondBr(c->builder, none, trap_block, held);
     box_continue(c, trap_block);
-    build_trap(c);
+    codegen_trap(c);
     box_continue(c, held);
   }
 
@@ -5312,7 +5301,7 @@ static void tuple_walk_fields_body(compile_t* c, int mode)
     LLVMBasicBlockRef traced_block = codegen_block(c, "traced");
     LLVMBuildCondBr(c->builder, is_struct, trap_block, traced_block);
     LLVMPositionBuilderAtEnd(c->builder, trap_block);
-    build_trap(c);
+    codegen_trap(c);
     LLVMPositionBuilderAtEnd(c->builder, traced_block);
   }
 

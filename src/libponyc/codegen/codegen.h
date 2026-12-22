@@ -498,6 +498,9 @@ LLVMValueRef codegen_fun(compile_t* c);
 
 LLVMBasicBlockRef codegen_block(compile_t* c, const char* name);
 
+// Ends the current block with a trap.
+void codegen_trap(compile_t* c);
+
 LLVMValueRef codegen_call(compile_t* c, LLVMTypeRef fun_type, LLVMValueRef fun,
   LLVMValueRef* args, size_t count, bool pony_abi);
 
