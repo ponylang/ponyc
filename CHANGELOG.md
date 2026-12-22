@@ -421,6 +421,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `.>` letting you change a `val` after a `fun trn` call on an `iso` ([PR #8195](https://github.com/ponylang/ponyc/pull/8195))
 - Fix `Directory.rename` failing on FreeBSD ([PR #8177](https://github.com/ponylang/ponyc/pull/8177))
 - Fix compiler crash on `addressof` a generic method inside generic code ([PR #8201](https://github.com/ponylang/ponyc/pull/8201))
+- Fix string literal folding changing calls to `add` and `add_partial` ([PR #8202](https://github.com/ponylang/ponyc/pull/8202))
 
 ### Added
 
