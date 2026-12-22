@@ -2838,15 +2838,7 @@ static ast_t* sc_union_owned(pass_opt_t* opt, ast_t* acc, ast_t* next)
     return acc;
   }
 
-  ast_t* u = type_union(opt, acc, next);
-
-  if(u != acc)
-    ast_free_unattached(acc);
-
-  if(u != next)
-    ast_free_unattached(next);
-
-  return u;
+  return type_union_owned(opt, acc, next);
 }
 
 static bool sc_eval_branch_with_tag_this(const sc_ctx_t* ctx, ast_t* branch,

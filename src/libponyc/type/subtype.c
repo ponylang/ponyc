@@ -6298,6 +6298,36 @@ bool is_concrete(ast_t* type)
   return false;
 }
 
+bool has_isect(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+      return true;
+
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(has_isect(child))
+          return true;
+      }
+
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool r = (unfolded != NULL) && has_isect(unfolded);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default:
+      return false;
+  }
+}
+
 bool is_known(ast_t* type)
 {
   if(type == NULL)

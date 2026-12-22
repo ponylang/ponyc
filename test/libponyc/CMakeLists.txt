@@ -41,6 +41,7 @@ add_executable(libponyc.tests
     inherited_literal.cc
     inline_remaining_alloc.cc
     isect.cc
+    isect_call.cc
     lambda.cc
     lexer.cc
     lexint.cc

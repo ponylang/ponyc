@@ -61,6 +61,12 @@ ast_t* control_type_add_type(pass_opt_t* opt, ast_t* control_type,
 ast_t* type_union(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
 
 /**
+ * Like type_union, but takes ownership of both types. It frees each one that
+ * isn't the result, unless it has a parent.
+ */
+ast_t* type_union_owned(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);
+
+/**
  * Build a type that is the intersection of these two types.
  */
 ast_t* type_isect(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);

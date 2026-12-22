@@ -5069,6 +5069,67 @@ The runtime now rejects all of these, and values too large to represent such as 
 
 Very large finite factors, such as `1e300`, are still accepted. With such a factor, an actor effectively never collects garbage again after its first collection, as before.
 
+## Fix some rejected calls, crashes and lost messages with intersection types
+
+When two members of an intersection had the same method with different receiver capabilities, `ponyc` could reject a call that one of them allows. Listing the members in the other order made the same call compile:
+
+```pony
+interface Reset
+  fun ref set(x: U8)
+  fun name(): String
+interface Share
+  fun val set(x: U8)
+  fun size(): USize
+
+primitive P
+  fun a(x: (Reset ref & Share ref)) => x.set(1) // compiled
+  fun b(x: (Share ref & Reset ref)) => x.set(1) // "receiver type is not a subtype of target type"
+```
+
+Now `ponyc` uses the method of a member that the receiver is allowed to call, so both compile. That includes the `eq` method that `match` calls when a pattern is a value whose type is an intersection. When the receiver can call more than one of them and they take different types, the order of the members can still decide which arguments the call accepts.
+
+In generic code, a call on an intersection could also crash `ponyc`, crash your program, or lose a message to an actor, for some type arguments. We fixed the cases that came from using one member's method for the whole intersection.
+
+`ponyc` also crashed if one member had the method as a bare function (`fun @set`) and another had it as an ordinary one, or if only one of them had type parameters. Those programs now compile.
+
+## Fix compiler crash when a `fun tag` implements an interface's `fun iso` or `fun trn`
+
+`ponyc` could crash when you called a `fun iso` or `fun trn` method through an interface or a trait and the class behind it had a `fun tag` that returns a narrower type or takes a wider one:
+
+```pony
+interface Closer
+  fun iso close(): (Bool | None)
+
+class File
+  fun tag close(): Bool => true
+
+primitive P
+  fun apply(x: Closer iso) => (consume x).close()
+```
+
+Programs like this now compile.
+
+## Fix wrong values and crashes when two interfaces pass different unions of tuples to one method
+
+When a class's method took a tuple, and the program called that method through two interfaces whose own methods each took a union of different tuples, one of the calls could pass garbage to the method or crash the program:
+
+```pony
+interface Named
+  fun ref add(x: ((U8, (String | None)) | ((U8 | None), String)))
+
+interface Numbered
+  fun ref add(x: ((None, (String | None)) | ((U16 | None), None)))
+
+class Table
+  fun ref add(x: ((U8 | U16 | None), (String | None))) => None
+
+primitive P
+  fun name(x: Named ref) => x.add((7, "seven"))
+  fun number(x: Numbered ref) => x.add((U16(9), None)) // could pass garbage
+```
+
+Now each tuple reaches the method with the values that you passed.
+
 ## Record the SDK version in macOS programs
 
 ponyc linked macOS programs without an SDK version, so `otool -l` showed `sdk n/a` in the program's `LC_BUILD_VERSION`. At run time, macOS system libraries compare that version against fixed SDK versions to select a behavior, and a program with no SDK version got the oldest behavior. ponyc now records the version of the SDK it links against. If the SDK has no valid `SDKSettings.json`, ponyc records the macOS version the program targets instead, and it prints a warning when the file exists but is not valid.

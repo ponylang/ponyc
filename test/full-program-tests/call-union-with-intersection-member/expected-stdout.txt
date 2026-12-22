@@ -1,0 +1,24 @@
+P1.first(C): a
+P1.first(D): a
+P1.last(C): a
+P1.last(D): a
+P2.first(C): none
+P2.first(D): none
+P2.last(C): none
+P2.last(D): none
+P3.first(C): a
+P3.first(D): a
+P3.last(C): a
+P3.last(D): a
+P4.first(C): a
+P4.first(D): a
+P4.last(C): a
+P4.last(D): a
+P5.first(C): U8 3
+P5.first(D): U8 3
+P6.f(C6): 9
+P6.f(D6): error
+P7.f(C7): 3
+P7.f(D7): none
+P8.f(C8): C8
+P8.f(D8): D8

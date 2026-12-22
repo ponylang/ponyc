@@ -9,7 +9,8 @@ PONY_EXTERN_C_BEGIN
 void gen_send_message(compile_t* c, reach_method_t* m, LLVMValueRef args[],
   ast_t* args_ast);
 
-LLVMValueRef gen_funptr(compile_t* c, ast_t* ast);
+/// The function pointer for `address`, the addressof expression of a method.
+LLVMValueRef gen_funptr(compile_t* c, ast_t* address);
 
 // True if gen_call compiles this call to inline instructions instead of a
 // method call.
@@ -46,7 +47,7 @@ LLVMValueRef gen_call(compile_t* c, ast_t* ast);
 LLVMValueRef gen_call_narrow(compile_t* c, ast_t* ast, ast_t** narrow);
 
 LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern,
-  LLVMValueRef r_value, bool emit_ror);
+  LLVMValueRef r_value, ast_t* r_type, bool emit_ror);
 
 LLVMValueRef gen_ffi(compile_t* c, ast_t* ast);
 

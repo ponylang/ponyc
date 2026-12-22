@@ -290,6 +290,12 @@ bool is_bare(ast_t* type, pass_opt_t* opt);
 bool is_addressof_type(ast_t* def, pass_opt_t* opt);
 
 /**
+ * Returns true if the type is an intersection, or a union with one in it, once
+ * type aliases are expanded.
+ */
+bool has_isect(ast_t* type);
+
+/**
  * What a type is as a member of a union or intersection type: allowed, a
  * struct, or a bare type. A struct and a bare type are not allowed, because
  * their values have no object header that identifies their type at runtime.

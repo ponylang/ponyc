@@ -335,7 +335,7 @@ LLVMValueRef gen_addressof(compile_t* c, ast_t* ast)
 
     case TK_FUNREF:
     case TK_BEREF:
-      return gen_funptr(c, expr);
+      return gen_funptr(c, ast);
 
     default: {}
   }

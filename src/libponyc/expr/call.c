@@ -279,73 +279,15 @@ static ast_t* method_receiver_type(ast_t* method)
   return ast_type(method_receiver(method));
 }
 
-// Whether a method with capability `cap` can be called on an iso or trn
-// receiver as if it were ref.
-static bool cap_can_recover(token_id cap)
-{
-  switch(cap)
-  {
-    case TK_ISO:
-    case TK_TRN:
-    case TK_VAL:
-    case TK_TAG:
-      return false;
-
-    case TK_REF:
-    case TK_BOX:
-      return true;
-
-    default:
-      pony_assert(0);
-      return false;
-  }
-}
-
-// The types to compare to tell whether a method with capability `cap` can be
-// called on a receiver of type `r_type`: it can when `*a_type` is a subtype of
-// `*t_type`. When `can_recover` holds, a ref or box method may treat an iso or
-// trn receiver as ref. `call` and `lhs` are where the capability changes are
-// recorded. The caller frees `*t_type`, and frees `*a_type` when it isn't
-// `r_type`.
-static void receiver_check_types(pass_opt_t* opt, ast_t* call, ast_t* lhs,
-  ast_t* r_type, token_id cap, bool can_recover, ast_t** a_type,
-  ast_t** t_type)
-{
-  *t_type = convert_cap_and_ephemeral(r_type, cap, TK_EPHEMERAL, CAPENTRY_NEED,
-    lhs);
-
-  if(can_recover && cap_can_recover(cap))
-    *a_type = unisolated(r_type, call, opt);
-  else
-    *a_type = r_type;
-}
-
-static bool receiver_type_may_call(pass_opt_t* opt, ast_t* call, ast_t* lhs,
-  ast_t* r_type, token_id cap, bool can_recover)
-{
-  ast_t* a_type;
-  ast_t* t_type;
-  receiver_check_types(opt, call, lhs, r_type, cap, can_recover, &a_type,
-    &t_type);
-  bool ok = is_subtype(a_type, t_type, NULL, opt);
-
-  if(a_type != r_type)
-    ast_free_unattached(a_type);
-
-  ast_free_unattached(t_type);
-  return ok;
-}
-
 // Whether `call` might run `m` on its receiver. False only when the receiver's
 // capability rules it out whatever the arguments are. A constructor, a
 // behaviour and a bare function need no capability.
 static bool call_may_run(pass_opt_t* opt, ast_t* call, found_method_t* m)
 {
-  token_id cap = ast_id(ast_child(m->method));
-
-  if((ast_id(m->method) != TK_FUN) || (cap == TK_AT))
+  if(!method_checks_receiver(m->method))
     return true;
 
+  token_id cap = ast_id(ast_child(m->method));
   ast_t* lhs = ast_child(call);
   bool ok = false;
 
