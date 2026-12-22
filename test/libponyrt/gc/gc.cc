@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -70,7 +71,10 @@ const Deep VAL = {"val", PONY_TRACE_IMMUTABLE, false};
 const Deep VAL_MIGHT_REFERENCE_ACTOR =
   {"val-might-reference-actor", PONY_TRACE_IMMUTABLE, true};
 const Deep ISO = {"iso", PONY_TRACE_MUTABLE, false};
-const Deep deep_cases[] = {VAL, VAL_MIGHT_REFERENCE_ACTOR, ISO};
+const Deep ISO_MIGHT_REFERENCE_ACTOR =
+  {"iso-might-reference-actor", PONY_TRACE_MUTABLE, true};
+const Deep deep_cases[] =
+  {VAL, VAL_MIGHT_REFERENCE_ACTOR, ISO, ISO_MIGHT_REFERENCE_ACTOR};
 
 bool is_val(const Deep& d)
 {
@@ -124,6 +128,67 @@ struct Seed
   size_t rc;
   bool immutable;
 };
+
+// The mutability of each visit to one object in one trace.
+using Mutabilities = std::vector<int>;
+
+// Every sequence of up to three visits that has a mutable one.
+std::vector<Mutabilities> mutable_sequences()
+{
+  const int modes[] =
+    {PONY_TRACE_MUTABLE, PONY_TRACE_IMMUTABLE, PONY_TRACE_OPAQUE};
+  std::vector<Mutabilities> out;
+  std::vector<Mutabilities> shorter = {{}};
+  for(size_t len = 1; len <= 3; len++)
+  {
+    std::vector<Mutabilities> longer;
+    for(const Mutabilities& s : shorter)
+    {
+      for(int mode : modes)
+      {
+        longer.push_back(s);
+        longer.back().push_back(mode);
+      }
+    }
+
+    for(const Mutabilities& s : longer)
+    {
+      if(std::count(s.begin(), s.end(), PONY_TRACE_MUTABLE) > 0)
+        out.push_back(s);
+    }
+
+    shorter = longer;
+  }
+  return out;
+}
+
+bool immutable_before_mutable(const Mutabilities& s)
+{
+  for(int mutability : s)
+  {
+    if(mutability == PONY_TRACE_MUTABLE)
+      return false;
+    if(mutability == PONY_TRACE_IMMUTABLE)
+      return true;
+  }
+  return false;
+}
+
+std::string describe(pony_type_t* t, const Mutabilities& s)
+{
+  std::string out = t->might_reference_actor ?
+    "might reference an actor:" : "can't reference an actor:";
+  for(int mutability : s)
+    out += (mutability == PONY_TRACE_MUTABLE) ? " mutable" :
+      (mutability == PONY_TRACE_IMMUTABLE) ? " immutable" : " opaque";
+  return out;
+}
+
+std::string describe(const Seed& seed)
+{
+  return ", seed rc " + std::to_string(seed.rc) +
+    (seed.immutable ? ", recorded as immutable" : "");
+}
 
 // An actor that already held a counted reference must trace the fields
 // until the owner receives its first immutable acquire for the object.
@@ -222,6 +287,14 @@ protected:
     ponyint_gc_handlestack(ctx);
   }
 
+  void trace_as(Parent* p, const Mutabilities& sequence)
+  {
+    parent_traced = 0;
+    for(int mutability : sequence)
+      pony_traceknown(ctx, p, p->type, mutability);
+    ponyint_gc_handlestack(ctx);
+  }
+
   // These actors have no scheduler to deliver acquire messages.
   void end_epoch()
   {
@@ -285,39 +358,49 @@ TEST_F(GcAliasOrder, SendLocal)
   {
     for(const Sequence& s : all_sequences())
     {
-      SCOPED_TRACE(describe(d, s));
-      Parent* p = alloc_parent(&a, d);
-      size_t actor_rc = a.gc.rc;
-
-      pony_gc_send(ctx, &b);
-      trace(p, d, s);
-
-      object_t* obj = local(p);
-      ASSERT_NE(nullptr, obj);
-      EXPECT_EQ(1u, obj->rc);
-      EXPECT_EQ(actor_rc + 1, a.gc.rc);
-
-      object_t* child = local(p->child);
-
-      if(has_deep(s))
+      // A box field of an iso is traced as mutable and can hold a val, so a
+      // mutable visit can find an object already recorded as immutable.
+      for(bool recorded : {false, true})
       {
-        EXPECT_EQ(is_val(d), obj->immutable);
-        EXPECT_EQ(traces_fields(d) ? 1u : 0u, parent_traced);
+        SCOPED_TRACE(describe(d, s) +
+          (recorded ? ", recorded as immutable" : ""));
+        Parent* p = alloc_parent(&a, d);
+        size_t actor_rc = a.gc.rc;
 
-        if(traces_fields(d))
+        if(recorded)
+          ponyint_objectmap_getorput(&a.gc.local, p, type_for(d))->immutable =
+            true;
+
+        pony_gc_send(ctx, &b);
+        trace(p, d, s);
+
+        object_t* obj = local(p);
+        ASSERT_NE(nullptr, obj);
+        EXPECT_EQ(1u, obj->rc);
+        EXPECT_EQ(actor_rc + 1, a.gc.rc);
+
+        object_t* child = local(p->child);
+
+        if(has_deep(s))
         {
-          ASSERT_NE(nullptr, child);
-          EXPECT_EQ(1u, child->rc);
+          EXPECT_EQ(is_val(d) || recorded, obj->immutable);
+          EXPECT_EQ(traces_fields(d) ? 1u : 0u, parent_traced);
+
+          if(traces_fields(d))
+          {
+            ASSERT_NE(nullptr, child);
+            EXPECT_EQ(1u, child->rc);
+          } else {
+            EXPECT_EQ(nullptr, child);
+          }
         } else {
+          EXPECT_EQ(recorded, obj->immutable);
+          EXPECT_EQ(0u, parent_traced);
           EXPECT_EQ(nullptr, child);
         }
-      } else {
-        EXPECT_FALSE(obj->immutable);
-        EXPECT_EQ(0u, parent_traced);
-        EXPECT_EQ(nullptr, child);
-      }
 
-      end_epoch();
+        end_epoch();
+      }
     }
   }
 }
@@ -328,40 +411,45 @@ TEST_F(GcAliasOrder, RecvLocal)
   {
     for(const Sequence& s : all_sequences())
     {
-      SCOPED_TRACE(describe(d, s));
-      Parent* p = alloc_parent(&a, d);
-
-      // The receive supplies the missing parent descriptor. It consumes the
-      // child's reference only if it traces the parent's fields.
-      object_t* obj = ponyint_objectmap_getorput(&a.gc.local, p, nullptr);
-      obj->rc = 1;
-      object_t* child = ponyint_objectmap_getorput(&a.gc.local, p->child,
-        &child_type);
-      child->rc = 1;
-      a.gc.rc++;
-      size_t actor_rc = a.gc.rc;
-
-      pony_gc_recv(ctx);
-      trace(p, d, s);
-
-      // A later untyped visit must preserve the descriptor.
-      pony_trace(ctx, p);
-      EXPECT_EQ(type_for(d), obj->type);
-      EXPECT_EQ(0u, obj->rc);
-      EXPECT_EQ(actor_rc - 1, a.gc.rc);
-
-      if(has_deep(s))
+      for(bool recorded : {false, true})
       {
-        EXPECT_EQ(is_val(d), obj->immutable);
-        EXPECT_EQ(traces_fields(d) ? 1u : 0u, parent_traced);
-        EXPECT_EQ(traces_fields(d) ? 0u : 1u, child->rc);
-      } else {
-        EXPECT_FALSE(obj->immutable);
-        EXPECT_EQ(0u, parent_traced);
-        EXPECT_EQ(1u, child->rc);
-      }
+        SCOPED_TRACE(describe(d, s) +
+          (recorded ? ", recorded as immutable" : ""));
+        Parent* p = alloc_parent(&a, d);
 
-      end_epoch();
+        // The receive supplies the missing parent descriptor. It consumes the
+        // child's reference only if it traces the parent's fields.
+        object_t* obj = ponyint_objectmap_getorput(&a.gc.local, p, nullptr);
+        obj->rc = 1;
+        obj->immutable = recorded;
+        object_t* child = ponyint_objectmap_getorput(&a.gc.local, p->child,
+          &child_type);
+        child->rc = 1;
+        a.gc.rc++;
+        size_t actor_rc = a.gc.rc;
+
+        pony_gc_recv(ctx);
+        trace(p, d, s);
+
+        // A later untyped visit must preserve the descriptor.
+        pony_trace(ctx, p);
+        EXPECT_EQ(type_for(d), obj->type);
+        EXPECT_EQ(0u, obj->rc);
+        EXPECT_EQ(actor_rc - 1, a.gc.rc);
+
+        if(has_deep(s))
+        {
+          EXPECT_EQ(is_val(d) || recorded, obj->immutable);
+          EXPECT_EQ(traces_fields(d) ? 1u : 0u, parent_traced);
+          EXPECT_EQ(traces_fields(d) ? 0u : 1u, child->rc);
+        } else {
+          EXPECT_EQ(recorded, obj->immutable);
+          EXPECT_EQ(0u, parent_traced);
+          EXPECT_EQ(1u, child->rc);
+        }
+
+        end_epoch();
+      }
     }
   }
 }
@@ -443,10 +531,6 @@ TEST_F(GcAliasOrder, RecvRemoteAlreadyHeld)
   {
     for(const Seed& seed : {Seed{1, false}, Seed{1, true}})
     {
-      // An actor can't hold an iso of an object it holds as immutable.
-      if(!is_val(d) && seed.immutable)
-        continue;
-
       for(const Sequence& s : all_sequences())
       {
         if(!has_deep(s))
@@ -465,9 +549,9 @@ TEST_F(GcAliasOrder, RecvRemoteAlreadyHeld)
         EXPECT_EQ(seed.rc + 1, obj->rc);
         EXPECT_EQ(is_val(d) || seed.immutable, obj->immutable);
 
-        bool traced = !obj->immutable || d.might_reference_actor;
-        EXPECT_EQ(traced ? 1u : 0u, parent_traced);
-        EXPECT_EQ(traced ? chunk_size(p->child) : 0, a.heap.used - used);
+        EXPECT_EQ(traces_fields(d) ? 1u : 0u, parent_traced);
+        EXPECT_EQ(traces_fields(d) ? chunk_size(p->child) : 0,
+          a.heap.used - used);
         end_epoch();
       }
     }
@@ -485,12 +569,7 @@ TEST_F(GcAliasOrder, SendRemote)
     {
       for(const Sequence& s : all_sequences())
       {
-        // An actor can't send an iso of an object it holds as immutable.
-        if(!is_val(d) && seed.immutable)
-          continue;
-
-        SCOPED_TRACE(describe(d, s) + " seed rc " + std::to_string(seed.rc) +
-          (seed.immutable ? " immutable" : " mutable"));
+        SCOPED_TRACE(describe(d, s) + describe(seed));
         Parent* p = alloc_parent(&b, d);
         object_t* obj = seed_foreign(p, d, seed.rc, seed.immutable);
         size_t owner_rc = foreign_ref()->rc;
@@ -546,6 +625,166 @@ TEST_F(GcAliasOrder, SendRemote)
   }
 }
 
+// A trace with a mutable visit of an object traces the object's fields once, on
+// both ends of a message, whatever other visits the trace makes. The owner, b,
+// sends the object to a, for each combination of whether a and b have recorded
+// it as immutable. Then a records the object as immutable and sends it back.
+TEST_F(GcAliasOrder, MessageWithAMutableVisitTracesFieldsOnBothEnds)
+{
+  for(const Deep& d : {ISO, ISO_MIGHT_REFERENCE_ACTOR})
+  {
+    for(const Mutabilities& sequence : mutable_sequences())
+    {
+      for(int recorded = 0; recorded < 4; recorded++)
+      {
+        bool a_immutable = (recorded & 1) != 0;
+        bool b_immutable = (recorded & 2) != 0;
+        SCOPED_TRACE(describe(type_for(d), sequence) +
+          (a_immutable ? ", a recorded it as immutable" : "") +
+          (b_immutable ? ", b recorded it as immutable" : ""));
+        Parent* p = alloc_parent(&b, d);
+        size_t index = HASHMAP_UNKNOWN;
+        size_t a_rc = a_immutable ? 1 : 0;
+        object_t* a_obj = seed_foreign(p, d, a_rc, a_immutable);
+        object_t* b_obj = ponyint_objectmap_getorput(&b.gc.local, p, p->type);
+        b_obj->immutable = b_immutable;
+
+        ctx->current = &b;
+        pony_gc_send(ctx, &a);
+        trace_as(p, sequence);
+        EXPECT_EQ(1u, parent_traced);
+        object_t* b_child = ponyint_objectmap_getobject(&b.gc.local, p->child,
+          &index);
+        ASSERT_NE(nullptr, b_child);
+        EXPECT_EQ(1u, b_obj->rc);
+        EXPECT_EQ(1u, b_child->rc);
+        EXPECT_EQ(b_immutable || immutable_before_mutable(sequence),
+          b_obj->immutable);
+        ponyint_gc_done(&b.gc);
+
+        ctx->current = &a;
+        pony_gc_recv(ctx);
+        trace_as(p, sequence);
+        EXPECT_EQ(1u, parent_traced);
+        ASSERT_NE(nullptr, foreign(p->child));
+        EXPECT_EQ(a_rc + 1, a_obj->rc);
+        EXPECT_EQ(1u, foreign(p->child)->rc);
+        EXPECT_EQ(a_immutable || immutable_before_mutable(sequence),
+          a_obj->immutable);
+        end_epoch();
+
+        // Give a two references, so that it sends one of its own, and record
+        // the object as immutable in a, so that an immutable visit acquires
+        // nothing.
+        a_obj->rc = 2;
+        a_obj->immutable = true;
+        foreign(p->child)->rc = 2;
+        foreign_ref()->rc = 2;
+        pony_gc_send(ctx, &b);
+        trace_as(p, sequence);
+        EXPECT_EQ(1u, parent_traced);
+        EXPECT_EQ(1u, a_obj->rc);
+        EXPECT_EQ(1u, foreign(p->child)->rc);
+        end_epoch();
+
+        ctx->current = &b;
+        pony_gc_recv(ctx);
+        trace_as(p, sequence);
+        EXPECT_EQ(1u, parent_traced);
+        EXPECT_EQ(0u, b_obj->rc);
+        EXPECT_EQ(0u, b_child->rc);
+        ponyint_gc_done(&b.gc);
+        ctx->current = &a;
+        end_epoch();
+      }
+    }
+  }
+}
+
+// The sender doesn't own the object, so it may first acquire references from
+// the owner. A trace with a mutable visit still traces the fields once.
+TEST_F(GcAliasOrder, RemoteSendWithAMutableVisitTracesFields)
+{
+  for(const Deep& d : {ISO, ISO_MIGHT_REFERENCE_ACTOR})
+  {
+    for(const Mutabilities& sequence : mutable_sequences())
+    {
+      for(const Seed& seed : {Seed{0, false}, Seed{1, false}, Seed{2, false},
+        Seed{1, true}, Seed{2, true}})
+      {
+        SCOPED_TRACE(describe(type_for(d), sequence) + describe(seed));
+        Parent* p = alloc_parent(&b, d);
+        object_t* obj = seed_foreign(p, d, seed.rc, seed.immutable);
+
+        pony_gc_send(ctx, &b);
+        trace_as(p, sequence);
+        EXPECT_EQ(1u, parent_traced);
+
+        // The sender acquires references when it has fewer than two, so that it
+        // can send one and keep one. It also acquires when it first records the
+        // object as immutable, because the owner records that from the acquire.
+        bool newly_immutable =
+          !seed.immutable && immutable_before_mutable(sequence);
+        size_t more = ((seed.rc <= 1) || newly_immutable) ? GC_INC_MORE : 0;
+        EXPECT_EQ(more, acquired_rc(p));
+        EXPECT_EQ(seed.rc + more - 1, obj->rc);
+        EXPECT_EQ(seed.immutable || newly_immutable, obj->immutable);
+
+        if(newly_immutable)
+        {
+          ASSERT_NE(nullptr, acquired(p));
+          EXPECT_TRUE(acquired(p)->immutable);
+        }
+
+        ASSERT_NE(nullptr, foreign(p->child));
+        EXPECT_EQ(static_cast<size_t>(GC_INC_MORE), acquired_rc(p->child));
+        EXPECT_EQ(static_cast<size_t>(GC_INC_MORE - 1),
+          foreign(p->child)->rc);
+        end_epoch();
+      }
+    }
+  }
+}
+
+TEST_F(GcAliasOrder, RemoteMarkWithAMutableVisitTracesFields)
+{
+  for(const Deep& d : {ISO, ISO_MIGHT_REFERENCE_ACTOR})
+  {
+    for(const Mutabilities& sequence : mutable_sequences())
+    {
+      for(const Seed& seed : {Seed{0, false}, Seed{GC_INC_MORE, false},
+        Seed{GC_INC_MORE, true}})
+      {
+        SCOPED_TRACE(describe(type_for(d), sequence) + describe(seed));
+        Parent* p = alloc_parent(&b, d);
+        object_t* obj = seed_foreign(p, d, seed.rc, seed.immutable);
+
+        ponyint_gc_mark(ctx);
+        trace_as(p, sequence);
+        EXPECT_EQ(1u, parent_traced);
+
+        bool newly_immutable =
+          !seed.immutable && immutable_before_mutable(sequence);
+        size_t more = ((seed.rc == 0) || newly_immutable) ? GC_INC_MORE : 0;
+        EXPECT_EQ(more, acquired_rc(p));
+        EXPECT_EQ(seed.rc + more, obj->rc);
+        EXPECT_EQ(seed.immutable || newly_immutable, obj->immutable);
+
+        if(newly_immutable)
+        {
+          ASSERT_NE(nullptr, acquired(p));
+          EXPECT_TRUE(acquired(p)->immutable);
+        }
+
+        ASSERT_NE(nullptr, foreign(p->child));
+        EXPECT_EQ(static_cast<size_t>(GC_INC_MORE), foreign(p->child)->rc);
+        EXPECT_EQ(static_cast<size_t>(GC_INC_MORE), acquired_rc(p->child));
+        end_epoch();
+      }
+    }
+  }
+}
+
 TEST_F(GcAliasOrder, MarkRemote)
 {
   const Seed seeds[] = {{0, false}, {GC_INC_MORE, false}, {GC_INC_MORE, true}};
@@ -554,9 +793,6 @@ TEST_F(GcAliasOrder, MarkRemote)
   {
     for(const Seed& seed : seeds)
     {
-      if(!is_val(d) && seed.immutable)
-        continue;
-
       Parent* reference = alloc_parent(&b, d);
       seed_foreign(reference, d, seed.rc, seed.immutable);
       size_t used = a.heap.used;
@@ -595,8 +831,7 @@ TEST_F(GcAliasOrder, MarkRemote)
 
       for(const Sequence& s : all_sequences())
       {
-        SCOPED_TRACE(describe(d, s) + " seed rc " + std::to_string(seed.rc) +
-          (seed.immutable ? " immutable" : " mutable"));
+        SCOPED_TRACE(describe(d, s) + describe(seed));
         Parent* p = alloc_parent(&b, d);
         object_t* obj = seed_foreign(p, d, seed.rc, seed.immutable);
         size_t owner_rc = seed.rc;
@@ -684,6 +919,25 @@ TEST_F(GcAliasOrder, TagOnlyEpochDoesNotCarryOver)
 
   EXPECT_EQ(3u, local(p)->rc);
   EXPECT_EQ(2u, local(p->child)->rc);
+}
+
+TEST_F(GcAliasOrder, SkippedFieldsDoNotCarryOver)
+{
+  Parent* p = alloc_parent(&a, VAL);
+
+  pony_gc_send(ctx, &b);
+  trace_as(p, {PONY_TRACE_IMMUTABLE});
+  end_epoch();
+  EXPECT_EQ(0u, parent_traced);
+
+  pony_gc_send(ctx, &b);
+  trace_as(p, {PONY_TRACE_MUTABLE});
+  end_epoch();
+  EXPECT_EQ(1u, parent_traced);
+
+  EXPECT_EQ(2u, local(p)->rc);
+  ASSERT_NE(nullptr, local(p->child));
+  EXPECT_EQ(1u, local(p->child)->rc);
 }
 
 TEST_F(GcAliasOrder, SweepKeepsCurrentOpaqueMarks)

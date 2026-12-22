@@ -174,6 +174,7 @@ typedef enum
   MARK_OPAQUE,
   MARK_BORROWED_WITHOUT_REFERENCE,
   MARK_BORROWED_WITH_REFERENCE,
+  MARK_FIELDS_SKIPPED,
   MARK_COUNT
 } mark_offset_t;
 
@@ -184,10 +185,13 @@ typedef enum
   VISIT_AFTER_OPAQUE = MARK_OPAQUE,
   VISIT_AFTER_FIRST_BORROW = MARK_BORROWED_WITHOUT_REFERENCE,
   VISIT_AFTER_REBORROW = MARK_BORROWED_WITH_REFERENCE,
+  VISIT_AFTER_FIELDS_SKIPPED = MARK_FIELDS_SKIPPED,
   VISIT_FIRST = MARK_COUNT
 } visit_t;
 
-enum { GC_EPOCH_STRIDE = MARK_COUNT };
+enum { GC_EPOCH_STRIDE = 8 };
+pony_static_assert(GC_EPOCH_STRIDE >= (int)MARK_COUNT,
+  "A mark offset must not reach the next epoch");
 pony_static_assert((GC_EPOCH_STRIDE & (GC_EPOCH_STRIDE - 1)) == 0,
   "The epoch stride must be a power of two to wrap at zero");
 
@@ -205,8 +209,35 @@ static visit_t begin_visit(gc_t* gc, object_t* obj, int mutability)
     return VISIT_SKIP;
 
   visit_t visit = (visit_t)(obj->mark - gc->mark);
+
+  if((visit == VISIT_AFTER_FIELDS_SKIPPED) &&
+    (mutability == PONY_TRACE_IMMUTABLE))
+    return VISIT_SKIP;
+
   obj->mark = gc->mark;
   return visit;
+}
+
+// Traces p's fields, unless the visit is opaque or can leave them to the owner.
+// An immutable visit that leaves them records that, so that a later mutable
+// visit in this epoch traces them.
+//
+// A mutable visit goes without tracing the fields only when this epoch has
+// already traced them, never because this actor has recorded the object as
+// immutable. The sender and the receiver of a message each keep their own
+// record, so if one skipped the fields because of its record, the two could
+// count different references for the message. A mark follows the same rule, so
+// that this actor keeps the references it reaches through a mutable path.
+static void visit_fields(pony_ctx_t* ctx, gc_t* gc, object_t* obj, void* p,
+  pony_type_t* t, int mutability)
+{
+  if(mutability == PONY_TRACE_OPAQUE)
+    return;
+
+  if((mutability == PONY_TRACE_MUTABLE) || traced_by_holders(t))
+    recurse(ctx, p, t->trace);
+  else
+    obj->mark = gc->mark + MARK_FIELDS_SKIPPED;
 }
 
 // An opaque borrow has a pending acquire for this object until the epoch ends.
@@ -399,14 +430,10 @@ static PONY_FORCEINLINE void send_local_object(pony_ctx_t* ctx, void* p,
     obj->rc++;
   }
 
-  if(mutability == PONY_TRACE_OPAQUE)
-    return;
-
   if(mutability == PONY_TRACE_IMMUTABLE)
     obj->immutable = true;
 
-  if(!obj->immutable || traced_by_holders(t))
-    recurse(ctx, p, t->trace);
+  visit_fields(ctx, gc, obj, p, t, mutability);
 }
 
 static PONY_FORCEINLINE void recv_local_object(pony_ctx_t* ctx, void* p,
@@ -431,14 +458,10 @@ static PONY_FORCEINLINE void recv_local_object(pony_ctx_t* ctx, void* p,
     obj->rc--;
   }
 
-  if(mutability == PONY_TRACE_OPAQUE)
-    return;
-
   if(mutability == PONY_TRACE_IMMUTABLE)
     obj->immutable = true;
 
-  if(!obj->immutable || traced_by_holders(t))
-    recurse(ctx, p, t->trace);
+  visit_fields(ctx, gc, obj, p, t, mutability);
 }
 
 // Pushes t's trace function for p onto the trace stack on the first visit to p
@@ -598,11 +621,7 @@ static PONY_FORCEINLINE void send_remote_object(pony_ctx_t* ctx,
       mutability = PONY_TRACE_MUTABLE;
   }
 
-  if(mutability == PONY_TRACE_OPAQUE)
-    return;
-
-  if(mutability == PONY_TRACE_MUTABLE || traced_by_holders(t))
-    recurse(ctx, p, t->trace);
+  visit_fields(ctx, gc, obj, p, t, mutability);
 }
 
 static PONY_FORCEINLINE void recv_remote_object(pony_ctx_t* ctx,
@@ -667,18 +686,14 @@ static PONY_FORCEINLINE void recv_remote_object(pony_ctx_t* ctx,
   } else if((visit != VISIT_SKIP) && (obj->rc == 1) &&
     (mutability == PONY_TRACE_IMMUTABLE) && !traced_by_holders(t)) {
     // The earlier tag visit supplied this actor's only reference. Account
-    // for the memory reachable through fields this actor won't trace.
+    // for the memory reachable through fields this visit doesn't trace.
     ponyint_heap_used(ponyint_actor_heap(ctx->current), GC_IMMUT_HEAP_EQUIV);
   }
-
-  if(mutability == PONY_TRACE_OPAQUE)
-    return;
 
   if(mutability == PONY_TRACE_IMMUTABLE)
     obj->immutable = true;
 
-  if(!obj->immutable || traced_by_holders(t))
-    recurse(ctx, p, t->trace);
+  visit_fields(ctx, gc, obj, p, t, mutability);
 }
 
 static PONY_FORCEINLINE void mark_remote_object(pony_ctx_t* ctx,
@@ -745,11 +760,7 @@ static PONY_FORCEINLINE void mark_remote_object(pony_ctx_t* ctx,
     acquire_object(ctx, actor, obj);
   }
 
-  if(mutability == PONY_TRACE_OPAQUE)
-    return;
-
-  if(mutability == PONY_TRACE_MUTABLE || traced_by_holders(t))
-    recurse(ctx, p, t->trace);
+  visit_fields(ctx, gc, obj, p, t, mutability);
 }
 
 // The actor whose allocation holds p, for an object with no heap chunk; NULL
