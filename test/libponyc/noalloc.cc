@@ -1219,6 +1219,163 @@ TEST_F(NoAllocLTOTest, NoAllocCallingAllocatingBareMethodFails)
   ASSERT_TRUE(all_errors_report("a heap allocation")) << errors_text();
 }
 
+TEST_F(NoAllocLTOTest, NoAllocForwardingMethodOfTwoTraitsFails)
+{
+  // C has one forwarding method for T1.f and T2.f, because the two take the
+  // same types. It boxes the U128, and only T2.f is \noalloc\. The boxing must
+  // be reported whichever of the two ponyc finds first.
+  const char* traits =
+    "trait T1\n"
+    "  fun ref f(n: U128): U64\n"
+    "\n"
+    "trait T2\n"
+    "  fun \\noalloc\\ ref f(n: U128): U64\n"
+    "\n"
+    "class C is (T1 & T2)\n"
+    "  var last: Any val = None\n"
+    "  fun \\noalloc\\ ref f(n: Any val): U64 =>\n"
+    "    last = n\n"
+    "    1\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let n: U128 = 3\n";
+  const char* calls =
+    "\n"
+    "  fun one(t: T1, n: U128): U64 => t.f(n)\n"
+    "  fun two(t: T2, n: U128): U64 => t.f(n)";
+
+  for(const char* order : {"    one(C, n)\n    two(C, n)\n",
+    "    two(C, n)\n    one(C, n)\n"})
+  {
+    SCOPED_TRACE(order);
+    std::string src = std::string(traits) + order + calls;
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_TRUE(run_noalloc_check());
+    EXPECT_TRUE(all_errors_report("a heap allocation")) << errors_text();
+  }
+
+  // Without a call through T2, the allocation is allowed.
+  std::string src = std::string(traits) + "    one(C, n)\n" + calls;
+  TEST_COMPILE(src.c_str());
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocOfAnotherIntersectionMemberPasses)
+{
+  // OnlyT1 has no \noalloc\ in it or in T1. A call through (T3 & T1) gives T1 a
+  // method with the types of T3.f, and OnlyT1 gets it from T1.
+  const char* src =
+    "trait T1\n"
+    "  fun ref f(n: (U128 | None)): U64\n"
+    "\n"
+    "trait T3\n"
+    "  fun \\noalloc\\ ref f(n: U128): U64\n"
+    "\n"
+    "class Both is (T1 & T3)\n"
+    "  fun \\noalloc\\ ref f(n: (U128 | None)): U64 => 1\n"
+    "\n"
+    "class OnlyT1 is T1\n"
+    "  var last: Any val = None\n"
+    "  fun ref f(n: (U128 | None)): U64 =>\n"
+    "    last = n\n"
+    "    2\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let n: U128 = 3\n"
+    "    isect(None, n)\n"
+    "    later(n)\n"
+    "\n"
+    "  fun isect(x: ((T3 & T1) | None), n: U128) =>\n"
+    "    match x\n"
+    "    | let y: (T3 & T1) => y.f(n)\n"
+    "    end\n"
+    "\n"
+    "  fun later(n: U128) =>\n"
+    "    let t: T1 = OnlyT1\n"
+    "    t.f(n)\n";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  ASSERT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocOfAnotherMemberOnSharedMethodPasses)
+{
+  // D implements A and E, and only B.f is \noalloc\. A gets one method for
+  // calls through (A & E) and (A & B), and D gets it from A. It boxes D's U128.
+  const char* src =
+    "trait A\n"
+    "  fun ref f(x: U64): Any val\n"
+    "\n"
+    "trait B\n"
+    "  fun \\noalloc\\ ref f(x: Any val): Any val\n"
+    "\n"
+    "trait E\n"
+    "  fun ref f(x: Any val): Any val\n"
+    "\n"
+    "class C is (A & B)\n"
+    "  fun \\noalloc\\ ref f(x: Any val): Any val => x\n"
+    "\n"
+    "class G is (A & E)\n"
+    "  fun ref f(x: Any val): Any val => x\n"
+    "\n"
+    "class D is (A & E)\n"
+    "  var n: U128 = 0\n"
+    "  fun ref f(x: Any val): U128 => n = n + 1\n"
+    "\n"
+    "actor Main\n"
+    "  var _e: (E | None) = None\n"
+    "\n"
+    "  new create(env: Env) =>\n"
+    "    _e = D\n"
+    "    let ab: (A & B) = C\n"
+    "    ab.f(\"\")\n"
+    "    let ae: (A & E) = G\n"
+    "    ae.f(\"\")\n"
+    "    go()\n"
+    "\n"
+    "  be go() =>\n"
+    "    match _e\n"
+    "    | let e: E => e.f(\"\")\n"
+    "    end\n";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  ASSERT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocCallThroughIntersectionFails)
+{
+  // C implements both members, so the \noalloc\ of T2.f applies to it.
+  const char* src =
+    "trait T1\n"
+    "  fun ref f(n: U128): U64\n"
+    "\n"
+    "trait T2\n"
+    "  fun \\noalloc\\ ref f(n: U128): U64\n"
+    "\n"
+    "class C is (T1 & T2)\n"
+    "  var last: Any val = None\n"
+    "  fun \\noalloc\\ ref f(n: Any val): U64 =>\n"
+    "    last = n\n"
+    "    1\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    f(C, 3)\n"
+    "\n"
+    "  fun f(x: (T1 & T2), n: U128): U64 => x.f(n)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  ASSERT_TRUE(run_noalloc_check());
+  ASSERT_TRUE(all_errors_report("a heap allocation")) << errors_text();
+}
+
 TEST_F(NoAllocLTOTest, NoAllocMatchingUnannotatedBodyFails)
 {
   // A.make and Z.make have the same body, and only Z.make is \noalloc\.

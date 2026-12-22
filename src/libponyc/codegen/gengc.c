@@ -1013,7 +1013,7 @@ static bool method_eligible(compile_t* c, reach_type_t* t, reach_method_t* m)
   if(m->intrinsic || m->forwarding || m->cap == TK_AT ||
     ast_id(m->fun->ast) != TK_FUN ||
     ast_name(ast_childidx(m->fun->ast, 1)) == c->str__final ||
-    ast_has_annotation(m->fun->ast, "noalloc", c->opt->strtab))
+    m->noalloc)
     return false;
   AST_GET_CHILDREN(t->ast, module, id);
   if(ast_name(module) == c->str_builtin &&

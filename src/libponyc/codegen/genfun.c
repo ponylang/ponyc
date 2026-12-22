@@ -433,8 +433,7 @@ static void make_prototype(compile_t* c, reach_type_t* t,
   if(m->forwarding && (n->id == TK_BE))
     target = NULL;
 
-  if((target != NULL) &&
-    ast_has_annotation(m->fun->ast, "noalloc", c->opt->strtab))
+  if((target != NULL) && m->noalloc)
   {
     // A function attribute rather than metadata: MergeFunctions compares
     // attributes but ignores metadata, so a \noalloc\ function never merges

@@ -764,12 +764,23 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
 
   add_rmethod(r, t, n2, m->cap, m->typeargs, opt, false);
 
+  // If m is a forwarding method, it can come from a call through an
+  // intersection, and t can be a type that doesn't implement every member. The
+  // member that has `noalloc` gives its own method to the types that implement
+  // it, so `noalloc` is only taken from a method that isn't a forwarding one.
+  bool noalloc = m->noalloc && !m->forwarding;
+
   // Add this mangling to the type if it isn't already there.
   size_t index = HASHMAP_UNKNOWN;
   reach_method_t* mangled = reach_mangled_get(&n2->r_mangled, m, &index);
 
   if(mangled != NULL)
+  {
+    if(mangled->forwarding && noalloc)
+      mangled->noalloc = true;
+
     return;
+  }
 
   mangled = POOL_ALLOC(reach_method_t);
   memset(mangled, 0, sizeof(reach_method_t));
@@ -788,6 +799,7 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
     mangled->typeargs = ast_dup(m->typeargs);
 
   mangled->forwarding = true;
+  mangled->noalloc = noalloc;
 
   mangled->param_count = m->param_count;
   mangled->params = (reach_param_t*)ponyint_pool_alloc_size(
@@ -1102,6 +1114,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     }
 
     m->fun = fun;
+    m->noalloc = ast_has_annotation(fun->ast, "noalloc", opt->strtab);
     set_method_types(r, m, opt);
   }
 
