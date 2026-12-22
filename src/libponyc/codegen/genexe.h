@@ -57,7 +57,7 @@ const char* dynamic_linker_path(pass_opt_t* opt);
 
 /** The crt object directory and the static runtime for an ELF link. By default,
  * on Linux, ponyc takes the runtime by full path from the first program lib
- * path (c->lib_paths) with crt objects for the target's ELF machine, if that
+ * path (c->lib_paths) with crt objects for the target's architecture, if that
  * directory holds it; otherwise the link finds it by name on -L. If that
  * runtime's directory is known to be built for another target, ponyc takes, by
  * full path, the first one that isn't: on Linux among the program lib paths,

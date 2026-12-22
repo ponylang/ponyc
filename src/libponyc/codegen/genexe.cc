@@ -446,26 +446,42 @@ static bool arch_prefix_matches(const char* dirname, const char* arch_prefix,
   return strncmp(dirname, arch_prefix, prefix_len) == 0;
 }
 
-static uint16_t expected_elf_machine(char* target_triple)
+// The architecture of an ELF object: its e_machine, and its class (EI_CLASS, 1
+// for 32-bit and 2 for 64-bit) in the bits above it. Neither is enough alone.
+// riscv32 and riscv64 have the same e_machine, and so do x32 and x86-64.
+static int elf_arch_of(int elf_class, int machine)
+{
+  return (elf_class << 16) | machine;
+}
+
+// The architecture of the ELF objects for the target, or 0 if it isn't known.
+static int expected_elf_arch(char* target_triple)
 {
   llvm::Triple triple(target_triple);
+  int machine;
 
   switch(triple.getArch())
   {
-    case llvm::Triple::x86_64:  return 62;   // EM_X86_64
-    case llvm::Triple::aarch64: return 183;  // EM_AARCH64
-    case llvm::Triple::riscv64: return 243;  // EM_RISCV
-    case llvm::Triple::x86:     return 3;    // EM_386
-    case llvm::Triple::riscv32: return 243;  // EM_RISCV
+    case llvm::Triple::x86_64:  machine = 62; break;   // EM_X86_64
+    case llvm::Triple::aarch64: machine = 183; break;  // EM_AARCH64
+    case llvm::Triple::riscv64: machine = 243; break;  // EM_RISCV
+    case llvm::Triple::x86:     machine = 3; break;    // EM_386
+    case llvm::Triple::riscv32: machine = 243; break;  // EM_RISCV
     case llvm::Triple::arm:
-    case llvm::Triple::thumb:   return 40;   // EM_ARM
+    case llvm::Triple::thumb:   machine = 40; break;   // EM_ARM
     default:                    return 0;
   }
+
+  // x32 and AArch64 ILP32 have 32-bit objects, but LLVM counts x86_64 and
+  // aarch64 as 64-bit architectures.
+  bool is_32bit = triple.isArch32Bit() || triple.isX32() ||
+    (triple.getEnvironment() == llvm::Triple::GNUILP32);
+  return elf_arch_of(is_32bit ? 1 : 2, machine);
 }
 
-// The e_machine of the ELF object at path, or -1 when path isn't a readable
+// The architecture of the ELF object at path, or -1 when path isn't a readable
 // ELF object.
-static int elf_machine(const char* path)
+static int elf_arch(const char* path)
 {
   FILE* f = fopen(path, "rb");
   if(f == NULL)
@@ -484,20 +500,21 @@ static int elf_machine(const char* path)
     return -1;
 
   // e_machine is at offset 18, 2 bytes, in the ELF header's native
-  // byte order. hdr[5] == 1 means little-endian, 2 means big-endian.
-  if(hdr[5] == 1)
-    return (int)hdr[18] | ((int)hdr[19] << 8);
+  // byte order. hdr[5] == 1 means little-endian, 2 means big-endian. The class
+  // is at offset 4.
+  int machine = (hdr[5] == 1) ?
+    ((int)hdr[18] | ((int)hdr[19] << 8)) : (((int)hdr[18] << 8) | (int)hdr[19]);
 
-  return ((int)hdr[18] << 8) | (int)hdr[19];
+  return elf_arch_of(hdr[4], machine);
 }
 
-static bool elf_matches_target(const char* path, uint16_t target_machine)
+static bool elf_matches_target(const char* path, int target_arch)
 {
   // If we can't determine the architecture, accept the file.
-  if(target_machine == 0)
+  if(target_arch == 0)
     return true;
 
-  return elf_machine(path) == (int)target_machine;
+  return elf_arch(path) == target_arch;
 }
 
 // The standard sysroot library directories, in search order, where a target's
@@ -530,7 +547,7 @@ static void libc_lib_dirs(const char* sysroot, const char* sys_triple,
 }
 
 static const char* find_libc_crt_dir(const char* sysroot,
-  const char* sys_triple, uint16_t target_machine, pass_opt_t* opt)
+  const char* sys_triple, int target_arch, pass_opt_t* opt)
 {
   // Per candidate directory, try crt1.o first (Linux/FreeBSD/DragonFly), then
   // crt0.o (OpenBSD, which has no crt1.o at all). The sentinel is validated
@@ -552,7 +569,7 @@ static const char* find_libc_crt_dir(const char* sysroot,
     for(size_t j = 0; j < sizeof(sentinels) / sizeof(sentinels[0]); j++)
     {
       snprintf(buf, sizeof(buf), "%s/%s", candidates[i], sentinels[j]);
-      if(file_exists(buf) && elf_matches_target(buf, target_machine))
+      if(file_exists(buf) && elf_matches_target(buf, target_arch))
         return candidates[i];
     }
   }
@@ -567,7 +584,7 @@ static const char* find_libc_crt_dir(const char* sysroot,
       for(size_t j = 0; j < sizeof(sentinels) / sizeof(sentinels[0]); j++)
       {
         snprintf(buf, sizeof(buf), "%s/%s", nix.lib_dirs[i], sentinels[j]);
-        if(file_exists(buf) && elf_matches_target(buf, target_machine))
+        if(file_exists(buf) && elf_matches_target(buf, target_arch))
           return nix.lib_dirs[i];
       }
     }
@@ -802,24 +819,24 @@ static const char* crt_object_name(pass_opt_t* opt)
   return opt->staticbin ? "crtbeginT.o" : "crtbeginS.o";
 }
 
-// True if dir holds the link mode's crt object for the target's ELF machine.
+// True if dir holds the link mode's crt object for the target's architecture.
 static bool has_target_crt(pass_opt_t* opt, const char* dir)
 {
   char buf[PATH_MAX];
   snprintf(buf, sizeof(buf), "%s/%s", dir, crt_object_name(opt));
   return file_exists(buf) &&
-    elf_matches_target(buf, expected_elf_machine(opt->triple));
+    elf_matches_target(buf, expected_elf_arch(opt->triple));
 }
 
 // True if dir holds the link mode's crt object as an ELF object for another
-// ELF machine.
+// architecture.
 static bool has_other_crt(pass_opt_t* opt, const char* dir)
 {
   char buf[PATH_MAX];
   snprintf(buf, sizeof(buf), "%s/%s", dir, crt_object_name(opt));
-  int machine = elf_machine(buf);
-  int target = expected_elf_machine(opt->triple);
-  return (machine >= 0) && (target != 0) && (machine != target);
+  int arch = elf_arch(buf);
+  int target = expected_elf_arch(opt->triple);
+  return (arch >= 0) && (target != 0) && (arch != target);
 }
 
 // The first program lib path that may supply crt objects for the target, or
@@ -903,7 +920,7 @@ static std::vector<const char*> runtime_link_order(compile_t* c,
 // True if the static runtime in dir is known to be built for another target,
 // with why set to the refusal: when its triple (see check_runtime_dir) is for
 // another target, or, on Linux, when it has no triple and dir holds the link
-// mode's crt object for another ELF machine. *checked, if not NULL, is set to
+// mode's crt object for another architecture. *checked, if not NULL, is set to
 // check_runtime_dir's result.
 static bool known_other_target(pass_opt_t* opt, const char* dir, bool bsd,
   bool target_is_musl, refused_dir_t* why, runtime_dir_t* checked)
@@ -970,7 +987,7 @@ static const char* first_holder(pass_opt_t* opt, bool bsd,
 // Sets in->runtime_dir and in->archive to the first directory in dirs that
 // holds the archive and isn't known to be built for another target, and
 // returns true; false if there is none. On Linux the directory also needs crt
-// objects for the target's ELF machine, unless its runtime is known to be
+// objects for the target's architecture, unless its runtime is known to be
 // built for the target. Each directory passed over that holds the archive, or
 // a libponyrt.bc for another target, is added to in->refused.
 static bool find_other_runtime(compile_t* c, bool bsd, bool target_is_musl,
@@ -1607,7 +1624,7 @@ const char* find_cross_toolchain_sysroot(pass_opt_t* opt, errors_t* errors)
   // directory inside it by the multiarch tuple.
   const char* sys_triple = system_triple(opt);
   const char* toolchain_triple = cross_toolchain_triple(opt);
-  uint16_t target_machine = expected_elf_machine(opt->triple);
+  int target_arch = expected_elf_arch(opt->triple);
 
   const char* candidates[4];
   char buf[PATH_MAX];
@@ -1626,7 +1643,7 @@ const char* find_cross_toolchain_sysroot(pass_opt_t* opt, errors_t* errors)
 
   for(int i = 0; i < 4; i++)
   {
-    if(find_libc_crt_dir(candidates[i], sys_triple, target_machine, opt)
+    if(find_libc_crt_dir(candidates[i], sys_triple, target_arch, opt)
       != NULL)
       return candidates[i];
   }
@@ -1661,12 +1678,12 @@ const char* find_cross_toolchain_sysroot(pass_opt_t* opt, errors_t* errors)
 static const char* resolve_sysroot(compile_t* c, const char* sys_triple,
   errors_t* errors)
 {
-  uint16_t target_machine = expected_elf_machine(c->opt->triple);
+  int target_arch = expected_elf_arch(c->opt->triple);
 
   // If user specified --sysroot, validate it.
   if(c->opt->sysroot != NULL && c->opt->sysroot[0] != '\0')
   {
-    if(find_libc_crt_dir(c->opt->sysroot, sys_triple, target_machine, c->opt)
+    if(find_libc_crt_dir(c->opt->sysroot, sys_triple, target_arch, c->opt)
       != NULL)
       return c->opt->sysroot;
 
@@ -1929,9 +1946,9 @@ static bool link_exe_lld_elf(compile_t* c, const link_inputs_t* inputs)
   }
 
   // Find CRT directories.
-  uint16_t target_machine = expected_elf_machine(c->opt->triple);
+  int target_arch = expected_elf_arch(c->opt->triple);
   const char* libc_crt_dir = find_libc_crt_dir(sysroot, sys_triple,
-    target_machine, c->opt);
+    target_arch, c->opt);
   if(libc_crt_dir == NULL)
   {
     errorf(errors, NULL,
