@@ -9,6 +9,7 @@
 #include "genreference.h"
 #include "genname.h"
 #include "gentype.h"
+#include "../pass/expr.h"
 #include "../pass/sugar.h"
 #include "../pkg/platformfuns.h"
 #include "../reach/reach.h"
@@ -2453,6 +2454,12 @@ LLVMValueRef gen_assign(compile_t* c, ast_t* ast)
   ast_t* type = deferred_reify(c->frame->reify, ast_type(right), c->opt);
   LLVMValueRef result = assign_rvalue(c, left, type, r_value);
   ast_free_unattached(type);
+
+  // The result is the old value, which can have other capabilities than the
+  // target.
+  if(is_result_needed(ast, c->opt))
+    result = gen_expr_cast(c, ast, result, ast_type(left));
+
   codegen_debugloc(c, NULL);
   return result;
 }

@@ -3163,24 +3163,36 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
         break;
       }
 
-      // Code generation loads a local or a tuple element with the reference's
-      // own type, which in a provided method's copy can differ from the
-      // declaration's.
+      // Code generation gives the value of a reference or a consume the type of
+      // that expression. It can differ from the type of the declaration or of
+      // the consumed reference.
       case TK_LET:
       case TK_VAR:
       case TK_LETREF:
       case TK_VARREF:
+      case TK_PARAMREF:
       case TK_TUPLEELEMREF:
       case TK_FLETREF:
       case TK_FVARREF:
       case TK_EMBEDREF:
       case TK_TUPLE:
+      case TK_CONSUME:
       {
         ast_t* type = deferred_reify(reify, ast_type(ast), opt);
         add_type(r, type, opt);
         ast_free_unattached(type);
         break;
       }
+
+      // The result is the old value, as the type of the assignment expression.
+      case TK_ASSIGN:
+        if(is_result_needed(ast, opt))
+        {
+          ast_t* type = deferred_reify(reify, ast_type(ast), opt);
+          add_type(r, type, opt);
+          ast_free_unattached(type);
+        }
+        break;
 
       case TK_CASE:
       {
