@@ -486,6 +486,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a listener accepting after it closes itself in `_on_accept` ([PR #8348](https://github.com/ponylang/ponyc/pull/8348))
 - Fix compiler crash on a viewpoint through a type parameter with an invalid constraint ([PR #8336](https://github.com/ponylang/ponyc/pull/8336))
 - Fix slow compilation of nested type aliases that repeat an alias in an intersection ([PR #8356](https://github.com/ponylang/ponyc/pull/8356))
+- Fix field initialisers using the type parameters of constructors ([PR #8357](https://github.com/ponylang/ponyc/pull/8357))
 
 ### Added
 
