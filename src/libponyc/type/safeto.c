@@ -100,6 +100,38 @@ static bool safe_field_move(token_id cap, ast_t* type, direction direction,
   return false;
 }
 
+// The capability of a receiver of type `type`, or TK_NONE if no field can be
+// written through it whatever its capability is, as with an arrow or a type
+// parameter.
+static token_id field_receiver_cap(ast_t* type)
+{
+  ast_t* unfolded = NULL;
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    unfolded = typealias_unfold(type);
+
+    if(unfolded != NULL)
+      type = unfolded;
+  }
+
+  token_id cap = (ast_id(type) == TK_NOMINAL) ? cap_single(type) : TK_NONE;
+  ast_free_unattached(unfolded);
+  return cap;
+}
+
+bool safe_to_move_field(ast_t* receiver_type, ast_t* field_type, ast_t* type,
+  direction direction, pass_opt_t* opt)
+{
+  token_id cap = field_receiver_cap(receiver_type);
+
+  // If the field type (without adaptation) is safe, then it's ok as well. So
+  // iso.tag = ref should be allowed.
+  return (cap != TK_NONE) &&
+    (safe_field_move(cap, type, direction, direction == WRITE, opt) ||
+      safe_field_move(cap, field_type, direction, false, opt));
+}
+
 bool safe_to_move(ast_t* ast, ast_t* type, direction direction, pass_opt_t* opt)
 {
   switch(ast_id(ast))
@@ -123,41 +155,7 @@ bool safe_to_move(ast_t* ast, ast_t* type, direction direction, pass_opt_t* opt)
       AST_GET_CHILDREN(ast, left, right);
       ast_t* l_type = ast_type(left);
 
-      // For an alias-typed receiver, ast_type carries the
-      // TK_TYPEALIASREF; unfold to the concrete head so the
-      // TK_NOMINAL check below works.
-      ast_t* unfolded = NULL;
-      if(ast_id(l_type) == TK_TYPEALIASREF)
-      {
-        unfolded = typealias_unfold(l_type);
-        if(unfolded != NULL)
-          l_type = unfolded;
-      }
-
-      // Any viewpoint adapted type will not be safe to write to.
-      if(ast_id(l_type) != TK_NOMINAL)
-      {
-        if(unfolded != NULL)
-          ast_free_unattached(unfolded);
-        return false;
-      }
-
-      token_id l_cap = cap_single(l_type);
-
-      if(safe_field_move(l_cap, type, direction, direction == WRITE, opt))
-      {
-        if(unfolded != NULL)
-          ast_free_unattached(unfolded);
-        return true;
-      }
-
-      // If the field type (without adaptation) is safe, then it's ok as
-      // well. So iso.tag = ref should be allowed.
-      ast_t* r_type = ast_type(right);
-      bool ok = safe_field_move(l_cap, r_type, direction, false, opt);
-      if(unfolded != NULL)
-        ast_free_unattached(unfolded);
-      return ok;
+      return safe_to_move_field(l_type, ast_type(right), type, direction, opt);
     }
 
     case TK_TUPLE:
@@ -285,6 +283,12 @@ bool safe_to_autorecover(ast_t* receiver_type, ast_t* type, direction direction,
   return false;
 }
 
+bool receiver_type_mutable(ast_t* type)
+{
+  token_id cap = field_receiver_cap(type);
+  return (cap != TK_NONE) && cap_mutable(cap);
+}
+
 bool safe_to_mutate(ast_t* ast)
 {
   switch (ast_id(ast))
@@ -308,30 +312,7 @@ bool safe_to_mutate(ast_t* ast)
       AST_GET_CHILDREN(ast, left, right);
       ast_t* l_type = ast_type(left);
 
-      // For an alias-typed receiver, ast_type carries the
-      // TK_TYPEALIASREF; unfold to the concrete head so the
-      // TK_NOMINAL check below works.
-      ast_t* unfolded = NULL;
-      if(ast_id(l_type) == TK_TYPEALIASREF)
-      {
-        unfolded = typealias_unfold(l_type);
-        if(unfolded != NULL)
-          l_type = unfolded;
-      }
-
-      // Any viewpoint adapted type will not be safe to write to.
-      if(ast_id(l_type) != TK_NOMINAL)
-      {
-        if(unfolded != NULL)
-          ast_free_unattached(unfolded);
-        return false;
-      }
-
-      token_id l_cap = cap_single(l_type);
-      bool ok = cap_mutable(l_cap);
-      if(unfolded != NULL)
-        ast_free_unattached(unfolded);
-      return ok;
+      return receiver_type_mutable(l_type);
     }
 
     case TK_TUPLE:

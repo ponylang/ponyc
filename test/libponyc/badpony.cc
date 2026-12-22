@@ -7985,6 +7985,203 @@ TEST_F(BadPonyTest, WriteNestedFieldInValFunction)
   TEST_ERRORS_1(src, "cannot write to a field in a val function");
 }
 
+// Each `target` is a field that can't be written in the function. `advice` says
+// whether the error suggests a ref function. If it does, the write has to
+// compile in one. If it doesn't, the write has to fail in one too.
+TEST_F(BadPonyTest, WriteFieldAdviceIsTrue)
+{
+  struct
+  {
+    const char* cap;
+    const char* target;
+    bool advice;
+  } cases[] = {
+    {"box", "n", true},
+    {"val", "n", true},
+    {"box", "b_ref.x", true},
+    {"val", "b_ref.x", true},
+    {"box", "b_embed.x", true},
+    {"box", "h_ref.b_ref.x", true},
+    {"val", "h_ref.b_ref.x", true},
+    {"box", "(this.b_ref).x", true},
+    {"box", "a_ref.x", true},
+    {"val", "a_ref.x", true},
+    {"box", "a_val.x", false},
+    {"box", "b_val.x", false},
+    {"val", "b_val.x", false},
+    {"box", "b_box.x", false},
+    {"box", "h_val.b_ref.x", false},
+    {"val", "h_val.b_ref.x", false},
+    {"box", "h_ref.b_val.x", false},
+    // A field can't be written through a type parameter.
+    {"box", "item.x", false},
+    {"val", "item.x", false}
+  };
+
+  for(auto& test : cases)
+  {
+    std::string prefix =
+      "class B\n"
+      "  var x: U8 = 0\n"
+      "  new create() => None\n"
+      "class H\n"
+      "  var b_ref: B ref = B\n"
+      "  var b_val: B val = recover val B end\n"
+      "  new create() => None\n"
+      "type ARef is B ref\n"
+      "type AVal is B val\n"
+      "class T[A: B ref]\n"
+      "  var n: U8 = 0\n"
+      "  var a_ref: ARef = B\n"
+      "  var a_val: AVal = recover val B end\n"
+      "  var b_ref: B ref = B\n"
+      "  var b_val: B val = recover val B end\n"
+      "  var b_box: B box = B\n"
+      "  embed b_embed: B = B\n"
+      "  var h_ref: H ref = H\n"
+      "  var h_val: H val = recover val H end\n"
+      "  var item: A\n"
+      "  new create(a: A) => item = a\n"
+      "  fun ";
+    std::string body = std::string(" f() => ") + test.target + " = 1\n";
+    SCOPED_TRACE(std::string(test.cap) + body);
+
+    std::string src = prefix + test.cap + body;
+    std::string advice = std::string("cannot write to a field in a ") +
+      test.cap + " function. If you are trying to change state in a function "
+      "use fun ref";
+    const char* immutable = "left side is immutable";
+    const char* errs[] = {test.advice ? advice.c_str() : immutable, NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+
+    // Reset the compiler state between programs.
+    TearDown();
+    SetUp();
+
+    src = prefix + "ref" + body;
+
+    if(test.advice)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      const char* ref_errs[] = {immutable, NULL};
+      DO(test_expected_errors(src.c_str(), "expr", ref_errs));
+    }
+
+    TearDown();
+    SetUp();
+  }
+}
+
+// A ref function can write to a field of a trn or iso, but not every value.
+TEST_F(BadPonyTest, WriteFieldAdviceDependsOnTheValue)
+{
+  struct
+  {
+    const char* cap;
+    const char* write;
+    bool advice;
+  } cases[] = {
+    {"box", "b_trn.r = r_val", true},
+    {"box", "b_trn.t = r_ref", true},
+    {"box", "b_trn.r = r_ref", false},
+    {"val", "b_iso.v = r_val", true},
+    {"val", "b_iso.r = r_ref", false},
+    {"box", "b_ref.r = r_ref", true}
+  };
+
+  for(auto& test : cases)
+  {
+    std::string prefix =
+      "class R\n"
+      "  new create() => None\n"
+      "class B\n"
+      "  var r: (R ref | R val) = R\n"
+      "  var t: R tag = R\n"
+      "  var v: R val = recover val R end\n"
+      "  new create() => None\n"
+      "class T\n"
+      "  var b_ref: B ref = B\n"
+      "  var b_trn: B trn = recover trn B end\n"
+      "  var b_iso: B iso = recover iso B end\n"
+      "  fun ";
+    std::string body = std::string(" f(r_ref: R ref, r_val: R val) => ") +
+      test.write + "\n";
+    SCOPED_TRACE(std::string(test.cap) + body);
+
+    std::string src = prefix + test.cap + body;
+    std::string error = std::string("cannot write to a field in a ") +
+      test.cap + " function";
+
+    if(test.advice)
+      error += ". If you are trying to change state in a function use fun ref";
+
+    const char* errs[] = {error.c_str(), NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+    EXPECT_STREQ(error.c_str(), errors_get_first(opt.check.errors)->msg);
+
+    // Reset the compiler state between programs.
+    TearDown();
+    SetUp();
+
+    src = prefix + "ref" + body;
+
+    if(test.advice)
+    {
+      DO(test_compile(src.c_str(), "expr"));
+    } else {
+      const char* ref_errs[] =
+        {"not safe to write right side to left side", NULL};
+      DO(test_expected_errors(src.c_str(), "expr", ref_errs));
+    }
+
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(BadPonyTest, WriteFieldInFinalDoesNotSuggestRef)
+{
+  const char* src =
+    "actor A\n"
+    "  var n: U8 = 0\n"
+    "  fun _final() =>\n"
+    "    n = 1";
+
+  TEST_ERRORS_1(src,
+    "cannot write to a field in a box function, and a _final method must be "
+    "box");
+}
+
+TEST_F(BadPonyTest, WriteValFieldInFinalIsNotAboutFinal)
+{
+  const char* src =
+    "class B\n"
+    "  var x: U8 = 0\n"
+    "  new create() => None\n"
+    "actor A\n"
+    "  var b: B val = recover val B end\n"
+    "  fun _final() =>\n"
+    "    b.x = 1";
+
+  TEST_ERRORS_1(src, "left side is immutable");
+}
+
+// A tag function can't read most fields, but it gets as far as the write for a
+// field with a union type.
+TEST_F(BadPonyTest, WriteUnionFieldInTagFunction)
+{
+  const char* src =
+    "class A\n"
+    "  var u: (U8 | None) = None\n"
+    "  fun tag f() =>\n"
+    "    u = None";
+
+  TEST_ERRORS_1(src,
+    "cannot write to a field in a tag function. If you are trying to change "
+    "state in a function use fun ref");
+}
+
 TEST_F(BadPonyTest, WriteNestedEmbedFieldInBoxFunction)
 {
   const char* src =

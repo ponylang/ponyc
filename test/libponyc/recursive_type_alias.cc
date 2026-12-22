@@ -425,11 +425,9 @@ TEST_F(RecursiveTypeAliasTest, FieldAccessOnAliasTypedReceiver)
 
 TEST_F(RecursiveTypeAliasTest, FieldAssignmentOnAliasTypedReceiver)
 {
-  // type/safeto.c::safe_to_move and safe_to_mutate both early-return
-  // false when ast_id(l_type) != TK_NOMINAL for FVARREF/FLETREF/EMBEDREF.
-  // For an alias-typed receiver, l_type is TK_TYPEALIASREF, and the
-  // assignment was rejected as "left side is immutable" even when the
-  // alias resolves to a class. Both call sites now unfold first.
+  // A field can only be written through a receiver whose type is a class,
+  // struct or actor. The receiver's type here is an alias for a class, so
+  // field_receiver_cap in type/safeto.c has to unfold it.
   const char* src =
     "class Foo\n"
     "  var x: U32 = 0\n"

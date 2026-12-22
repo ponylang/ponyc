@@ -12,7 +12,16 @@ PONY_EXTERN_C_BEGIN
 // aliases `type` before checking; for EXTRACT, checks `type` directly.
 bool safe_to_move(ast_t* ast, ast_t* type, direction direction,
   pass_opt_t* opt);
+
+// Whether `type` is safe to move into or out of a field of type `field_type`
+// (without adaptation) through a receiver of type `receiver_type`. For WRITE,
+// aliases `type` before checking; for EXTRACT, checks `type` directly.
+bool safe_to_move_field(ast_t* receiver_type, ast_t* field_type, ast_t* type,
+  direction direction, pass_opt_t* opt);
 bool safe_to_mutate(ast_t* ast);
+
+// Whether a field can be written through a receiver of type `type`.
+bool receiver_type_mutable(ast_t* type);
 
 // Checks whether `type` is safe to move into or out of `receiver` for
 // automatic recovery. Pass `alias_type = true` for call-site arguments and
