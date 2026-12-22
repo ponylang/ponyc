@@ -1011,6 +1011,239 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallsIsectConstraintWithUnionWithNonNoAllo
     "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
 }
 
+TEST_F(NoAllocVirtualCallTest,
+  NoAllocCallsIsectConstraintWithUnionWithoutCommonSignatureError)
+{
+  // The union inside the constraint has no method that `lookup` finds, because
+  // A's doesn't agree with C's. The call uses B's.
+  const char* src =
+    "trait val Marker\n"
+    "\n"
+    "trait val A\n"
+    "  fun m(x: (U8 | None)): (U8 | None)\n"
+    "\n"
+    "trait val B\n"
+    "  fun m(x: U8): U8\n"
+    "\n"
+    "trait val C\n"
+    "  fun m(x: U8): U8\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run[X: (((A & B) | C) & Marker)](x: X): U8 => x.m(1)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest,
+  NoAllocCallsIsectConstraintWithUnionWithMemberWithoutMethodError)
+{
+  // B has no method m, so an object that is a B and a C has only C's, which
+  // isn't noalloc.
+  const char* src =
+    "trait val A\n"
+    "  fun \\noalloc\\ m(): U8\n"
+    "\n"
+    "trait val B\n"
+    "  fun other(): U8\n"
+    "\n"
+    "trait val C\n"
+    "  fun m(): U8\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run[X: ((A | B) & C)](x: X): U8 => x.m()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest,
+  NoAllocCallsIsectWithNoAllocMethodForOtherTypeArgsError)
+{
+  // A's method is noalloc, but it can't take the type argument. So an object
+  // can run a specialization or a default method that isn't noalloc.
+  const char* src =
+    "primitive P\n"
+    "\n"
+    "trait A\n"
+    "  fun \\noalloc\\ box f[T: P](): U32\n"
+    "  fun box one(): U32\n"
+    "\n"
+    "trait B\n"
+    "  fun box f[T: Any val](): (U32 | None)\n"
+    "  fun box two(): U32\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run(x: (A box & B box)): None =>\n"
+    "    x.f[U8]()\n"
+    "    None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest,
+  NoAllocCallsIsectWithNoAllocMethodForOtherTypeArgsLastError)
+{
+  // A's method is noalloc, but it can't take the type argument. So an object
+  // can run a specialization or a default method that isn't noalloc.
+  const char* src =
+    "primitive P\n"
+    "\n"
+    "trait A\n"
+    "  fun \\noalloc\\ box f[T: P](): U32\n"
+    "  fun box one(): U32\n"
+    "\n"
+    "trait B\n"
+    "  fun box f[T: Any val](): (U32 | None)\n"
+    "  fun box two(): U32\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run(x: (B box & A box)): None =>\n"
+    "    x.f[U8]()\n"
+    "    None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest,
+  NoAllocCallsIsectWithNoAllocMethodWithThisForOtherTypeArgsError)
+{
+  // As above, with `this` in the constraint.
+  const char* src =
+    "class C\n"
+    "\n"
+    "interface Hold[T]\n"
+    "  fun hold(x: T)\n"
+    "\n"
+    "class HoldC\n"
+    "  fun hold(x: C box) => None\n"
+    "\n"
+    "trait A\n"
+    "  fun \\noalloc\\ box f[T: Hold[this->C ref]](): U32\n"
+    "  fun box one(): U32\n"
+    "\n"
+    "trait B\n"
+    "  fun box f[T: Any #any](): (U32 | None)\n"
+    "  fun box two(): U32\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run(x: (B box & A box)): None =>\n"
+    "    x.f[U8]()\n"
+    "    None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
+TEST_F(NoAllocVirtualCallTest,
+  NoAllocCallsIsectWithNoAllocMethodWithThisForTypeArgs)
+{
+  // `this` is a box here, and HoldC can hold a C box.
+  const char* src =
+    "class C\n"
+    "\n"
+    "interface Hold[T]\n"
+    "  fun hold(x: T)\n"
+    "\n"
+    "class HoldC\n"
+    "  fun hold(x: C box) => None\n"
+    "\n"
+    "trait A\n"
+    "  fun \\noalloc\\ box f[T: Hold[this->C ref] ref](): U32\n"
+    "  fun box one(): U32\n"
+    "\n"
+    "trait B\n"
+    "  fun box f[T: Any #any](): (U32 | None)\n"
+    "  fun box two(): U32\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run(x: (B box & A box)): None =>\n"
+    "    x.f[HoldC ref]()\n"
+    "    None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(NoAllocVirtualCallTest,
+  NoAllocCallsIsectConstraintWithNoAllocMethodWithThis)
+{
+  // `this` stands for X, and X->C can be a C ref or a C box.
+  const char* src =
+    "class C\n"
+    "\n"
+    "interface Hold[T]\n"
+    "  fun hold(x: T)\n"
+    "\n"
+    "class HoldC\n"
+    "  fun hold(x: C box) => None\n"
+    "\n"
+    "trait A\n"
+    "  fun \\noalloc\\ box f[T: Hold[this->C ref] ref](): U32\n"
+    "  fun box one(): U32\n"
+    "\n"
+    "trait B\n"
+    "  fun box f[T: Any #any](): (U32 | None)\n"
+    "  fun box two(): U32\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run[X: (B #read & A #read)](x: X): None =>\n"
+    "    x.f[Hold[X->C ref] ref]()\n"
+    "    None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(NoAllocVirtualCallTest,
+  NoAllocCallsIsectWithNoAllocMethodThatNeedsConcrete)
+{
+  // A's method needs a concrete type argument and doesn't get one. The object's
+  // own method is still a subtype of it, so it's noalloc.
+  const char* src =
+    "interface val Make\n"
+    "  new val create()\n"
+    "\n"
+    "trait A\n"
+    "  fun \\noalloc\\ box f[T: Make val](): U32\n"
+    "  fun box one(): U32\n"
+    "\n"
+    "trait B\n"
+    "  fun box f[T: Any val](): (U32 | None)\n"
+    "  fun box two(): U32\n"
+    "\n"
+    "primitive Caller\n"
+    "  fun \\noalloc\\ run(x: (A box & B box)): None =>\n"
+    "    x.f[Make val]()\n"
+    "    None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(NoAllocVirtualCallTest, NoAllocCallsUnionWhoseMembersRunNoAllocSpecializations)
 {
   // work[U8] runs a noalloc specialization on each member.

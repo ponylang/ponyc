@@ -9032,6 +9032,301 @@ TEST_F(BadPonyTest, FieldOnReceiverWithIntersectionConstraintIsNotFound)
   TEST_ERRORS_1(src, "couldn't find 'f'");
 }
 
+TEST_F(BadPonyTest, GenericCallOnIntersectionThatNoMemberTakes)
+{
+  // No member's method can take the type argument.
+  const char* src =
+    "interface val Make\n"
+    "  new val create()\n"
+
+    "class val Made is Make\n"
+    "  new val create() => None\n"
+
+    "interface A\n"
+    "  fun ref f[T: Make val]()\n"
+    "  fun box one()\n"
+
+    "interface B\n"
+    "  fun ref f[T: Made]()\n"
+    "  fun box two()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun call(x: (A & B)) => x.f[Make val]()";
+
+  TEST_ERRORS_1(src,
+    "a constructable constraint can only be fulfilled by a concrete type "
+    "argument");
+}
+
+TEST_F(BadPonyTest, GenericCallOnUnionChecksDefaultsOfMethodThatItUses)
+{
+  // The call uses C's method, so the second type argument is that method's
+  // default, Make. A's method needs one with a constructor to call. Its own
+  // default has one, but the call doesn't use that.
+  const char* src =
+    "interface val Make\n"
+    "  new val create()\n"
+
+    "class val Made is Make\n"
+    "  new val create() => None\n"
+
+    "interface A\n"
+    "  fun ref f[T: Any val, U: Make val = Made](): U32\n"
+    "  fun box one()\n"
+
+    "interface B\n"
+    "  fun box two()\n"
+
+    "interface C[Z: Any val]\n"
+    "  fun ref f[T: Any val, U: Z = Z](): (U32 | None)\n"
+    "  fun box three()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun call(x: ((A & B) | C[Make val])) => x.f[Made]()";
+
+  TEST_ERRORS_1(src,
+    "a constructable constraint can only be fulfilled by a concrete type "
+    "argument");
+}
+
+TEST_F(BadPonyTest, GenericCallOnIntersectionThatStartsWithBareMethod)
+{
+  // B's method can take the type argument, but a call can't use it when the
+  // first member's method is bare.
+  const char* src =
+    "interface val Make\n"
+    "  new val create()\n"
+
+    "class val Made is Make\n"
+    "  new val create() => None\n"
+
+    "interface A\n"
+    "  fun @f[T: Made](x: (U32 | None)): (U32 | None)\n"
+    "  fun box one()\n"
+
+    "interface B\n"
+    "  fun box f[T: String](x: U32): U32\n"
+    "  fun box two()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun call(x: (A & B)) => x.f[String](7)";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(BadPonyTest, GenericCallOnIntersectionDoesNotUseBareMethodOfLaterMember)
+{
+  // B's method could take the type argument, but it's bare.
+  const char* src =
+    "interface val Make\n"
+    "  new val create()\n"
+
+    "class val Made is Make\n"
+    "  new val create() => None\n"
+
+    "interface A\n"
+    "  fun box f[T: Made](x: (U32 | None)): (U32 | None)\n"
+    "  fun box one()\n"
+
+    "interface B\n"
+    "  fun @f[T: String](x: U32): U32\n"
+    "  fun box two()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun call(x: (A & B)) => x.f[String](7)";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
+TEST_F(BadPonyTest, CallOnUnionThatNoMethodOfIntersectionSuits)
+{
+  // Neither A's method nor B's agrees with C's.
+  const char* src =
+    "interface A\n"
+    "  fun ref f(): U32\n"
+    "  fun box one()\n"
+
+    "interface B\n"
+    "  fun ref f(): (U32 | None)\n"
+    "  fun box two()\n"
+
+    "interface C\n"
+    "  fun ref f(): String\n"
+    "  fun box three()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun call(x: ((A & B) | C)) => x.f()";
+
+  TEST_ERRORS_1(src,
+    "a member of the union type has an incompatible method signature");
+}
+
+TEST_F(BadPonyTest, CallOnUnionUsesNoMethodThatReceiverCannotCall)
+{
+  // Only B's method agrees with C's, and the receiver can't call it.
+  const char* src =
+    "interface A\n"
+    "  fun box f(): (U32 | None)\n"
+    "  fun box one()\n"
+
+    "interface B\n"
+    "  fun ref f(): (U32 | String)\n"
+    "  fun box two()\n"
+
+    "interface C\n"
+    "  fun box f(): String\n"
+    "  fun box three()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun call(x: ((A box & B box) | C box)) => x.f()";
+
+  TEST_ERRORS_1(src,
+    "a member of the union type has an incompatible method signature");
+}
+
+TEST_F(BadPonyTest, GenericCallOnIntersectionOfOtherPackageUsesNoPrivateMethod)
+{
+  const char* other =
+    "interface val Make\n"
+    "  new val create()\n"
+
+    "interface A\n"
+    "  fun ref _f[T: Make val](): (U32 | None)\n"
+    "  fun box one()\n"
+
+    "interface B\n"
+    "  fun ref _f[T: Any val](): U32\n"
+    "  fun box two()\n";
+
+  const char* src =
+    "use \"other\"\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun call(x: (A & B)) => x._f[Make val]()";
+
+  add_module("other", other);
+  TEST_ERRORS_1(src, "couldn't find '_f'");
+}
+
+TEST_F(BadPonyTest, GenericCallOnIntersectionWithUnionMemberThatNeedsConcrete)
+{
+  // The object can be an A, and A's method needs a concrete type argument. B's
+  // takes the same types and doesn't need a concrete one.
+  const char* src =
+    "interface val Make\n"
+    "  new val create()\n"
+
+    "class val Made is Make\n"
+    "  new val create() => None\n"
+
+    "interface A\n"
+    "  fun f[T: Make val](): U32\n"
+    "  fun one()\n"
+
+    "interface B\n"
+    "  fun f[T: (Make val | Made val)](): (U32 | None)\n"
+    "  fun two()\n"
+
+    "interface C\n"
+    "  fun three()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun call[X: ((A val | B val) & C val)](x: X) => x.f[Make val]()";
+
+  TEST_ERRORS_1(src, "a constructable constraint can only be fulfilled by a "
+    "concrete type argument");
+}
+
+TEST_F(BadPonyTest, CallOnUnionDoesNotInferTypeArgsForLaterMethod)
+{
+  // B's method agrees with C's. The program doesn't write the type argument,
+  // and it isn't known before a method is chosen.
+  const char* src =
+    "interface A\n"
+    "  fun ref f[T: Any val](x: (T | None)): (U32 | None)\n"
+    "  fun box one()\n"
+
+    "interface B\n"
+    "  fun ref f[T: Any val](x: T): U32\n"
+    "  fun box two()\n"
+
+    "interface C\n"
+    "  fun ref f[T: Any val](x: T): U32\n"
+    "  fun box three()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun call(x: ((A & B) | C)) => x.f(U32(1))";
+
+  TEST_ERRORS_1(src,
+    "a member of the union type has an incompatible method signature");
+}
+
+TEST_F(BadPonyTest, CallOnUnionWithoutIntersectionUsesFirstMethods)
+{
+  // C's method has the result types of the others, but the lookup compares each
+  // method with the ones before it. Only a union with an intersection in it can
+  // use another method.
+  const char* src =
+    "interface A\n"
+    "  fun ref f(): U32\n"
+    "  fun box one()\n"
+
+    "interface B\n"
+    "  fun ref f(): String\n"
+    "  fun box two()\n"
+
+    "interface C\n"
+    "  fun ref f(): (U32 | String)\n"
+    "  fun box three()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun call(x: (A | B | C)) => x.f()";
+
+  TEST_ERRORS_1(src,
+    "a member of the union type has an incompatible method signature");
+}
+
+TEST_F(BadPonyTest, CallOnUnionChecksDefaultArgOfMethodBehindSpecialization)
+{
+  // The object runs the specialization, and the call uses the default argument
+  // of the method without a guard. That's the only error, although A's method
+  // can't take the type argument. Main comes first, so that the call checks the
+  // default argument before the compiler gets to B.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun call(x: ((A & B[U8]) | C)) => x.f[Make val]()\n"
+
+    "interface val Make\n"
+    "  new val create()\n"
+
+    "interface A\n"
+    "  fun ref f[T: Make val](x: (U32 | None) = 1): (U32 | None)\n"
+    "  fun box one()\n"
+
+    "interface B[X: Any val]\n"
+    "  fun ref f[T: Any val](x: U32 = 1): U32 iftype X <: U8\n"
+    "  fun ref f[T: Any val](x: U32 = \"\"): (U32 | None)\n"
+    "  fun box two()\n"
+
+    "interface C\n"
+    "  fun ref f[T: Any val](x: (U32 | None) = 1): U32\n"
+    "  fun box three()\n";
+
+  TEST_ERRORS_1(src,
+    "default argument is not a subtype of the parameter type");
+}
+
 TEST_F(BadPonyTest, BadDefaultArgOnUnionReceiverStillReportsMissingMember)
 {
   // A has m with a bad default and B has no m: both are reported, B's as it

@@ -13,6 +13,10 @@ PONY_EXTERN_C_BEGIN
 // parameter that needs one has no default.
 bool add_default_typeargs(pass_opt_t* opt, ast_t* typeparams, ast_t* typeargs);
 
+// How many of a method reference's `typeargs` the program writes, or 0 when
+// they are inferred. `typeargs` can be NULL.
+size_t written_typeargs(ast_t* typeargs);
+
 // Whether `typeargs` can be the type arguments of `method`, a reference to a
 // method without type arguments. Reports an error if they can't.
 bool check_method_typeargs(pass_opt_t* opt, ast_t* method, ast_t* typeargs);
@@ -22,6 +26,10 @@ bool method_check_type_params(pass_opt_t* opt, ast_t** astp);
 // Returns ref without its type arguments. A reference to a generic method
 // wraps the unqualified reference and its type arguments.
 ast_t* method_ref_unqualified(ast_t* ref);
+
+// The type arguments of `ref`, a reference to a method, or NULL when it has
+// none.
+ast_t* method_ref_typeargs(ast_t* ref);
 
 // The receiver of `call` when `call` is a method chain (x.>m()), or NULL.
 ast_t* chain_receiver(ast_t* call);

@@ -378,10 +378,9 @@ static ast_t* call_funtype(pass_opt_t* opt, ast_t* receiver, ast_t* recv_type)
   if(ast_id(recv_type) == TK_FUNTYPE)
     return recv_type;
 
-  // lookup_try: a missing apply is reported by the call's own lookup,
-  // not duplicated here.
-  deferred_reification_t* fun = lookup_try(opt, receiver, recv_type,
-    stringtab(opt->strtab, "apply"), false);
+  // A missing apply is reported by the call's own lookup, not duplicated here.
+  deferred_reification_t* fun = lookup_call(opt, receiver, recv_type,
+    stringtab(opt->strtab, "apply"), NULL, false, false);
 
   if(fun == NULL)
     return NULL;

@@ -113,6 +113,14 @@ bool typearg_meets_constraint(ast_t* typeparam, ast_t* typearg,
   ast_t* typeparams, ast_t* typeargs, errorframe_t* errorf, pass_opt_t* opt);
 
 /**
+ * Whether each of `typeargs` satisfies the constraint of its type parameter, as
+ * for typearg_meets_constraint. Both lists must have the same length. This
+ * doesn't check that a type argument is concrete where it has to be.
+ */
+bool typeargs_meet_constraints(ast_t* typeparams, ast_t* typeargs,
+  pass_opt_t* opt);
+
+/**
  * Whether `typearg` is concrete, or `typeparam` doesn't need it to be. A
  * type parameter needs a concrete type argument if it is constructable
  * (is_constructable), whatever its constraint has been reified to. If it isn't

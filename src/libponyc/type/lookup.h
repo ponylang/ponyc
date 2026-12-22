@@ -22,6 +22,24 @@ deferred_reification_t* lookup(pass_opt_t* opt, ast_t* from, ast_t* type,
 deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, bool allow_private);
 
+// The method or field named `name` that a call at `from` on `type` uses.
+// `typeargs` is the call's method type arguments, or NULL when the call has
+// none or they aren't known yet. The result is that of `lookup`, unless
+// `lookup` finds nothing, or finds a method that isn't bare and that the
+// receiver can't call or that can't take `typeargs`. Then it's another method
+// that can take them and that the receiver can call, if there is one:
+//
+// * On an intersection, any member's method.
+// * On a union, a member's method when every member has a subtype of it.
+//
+// The other method is never bare. There can only be one when `type`, or the
+// constraint of a type parameter in it, has an intersection. If there's none,
+// the result is that of `lookup`, so the caller still has to check the receiver
+// and the type arguments. With `errors`, reports an error when it gives NULL.
+// Without, it's like lookup_try.
+deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
+  const char* name, ast_t* typeargs, bool errors, bool allow_private);
+
 // Like lookup_try, but gives the method without a guard when a method has
 // specializations, even if the guard of one of them holds.
 deferred_reification_t* lookup_try_default(pass_opt_t* opt, ast_t* from,
@@ -66,6 +84,10 @@ typedef struct found_method_t
 //   through an alias, an arrow or a type parameter's constraint, and no member
 //   of it accepts the type arguments.
 //
+// If the list would be empty, each member of a union that has the method and
+// accepts the type arguments counts, whatever the others have. lookup_call can
+// find a method on a union whose members don't agree on a signature.
+//
 // The method ASTs belong to their definitions. Free the list with
 // found_method_free. Reports no errors.
 found_method_t* lookup_methods(pass_opt_t* opt, ast_t* from, ast_t* type,
@@ -85,7 +107,9 @@ void found_method_free(found_method_t* list);
 // accepts `typeargs`, or when its method is bare. If that finds nothing on
 // `type`, or on a union inside it, every member there that has the method
 // counts. A union inside an intersection still counts only when the method that
-// lookup gives for the union accepts `typeargs`. A bare method gives TK_AT, and
+// lookup gives for the union accepts `typeargs`. If all of this gives nothing
+// for `type`, each member of a union that has the method counts, whatever the
+// others have. A bare method gives TK_AT, and
 // a behaviour gives TK_TAG. A field or a constructor gives nothing. The
 // receiver's own capability isn't checked, so the result can include a method
 // that the receiver can't call. `caps` has room for FUN_CAP_MAX entries.
@@ -112,6 +136,19 @@ bool lookup_check_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
 // none. Reports no errors.
 ast_t* lookup_total_constructor(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs);
+
+// Whether `type` has a method named `name`, private or not: every member of
+// a union needs one, and one member of an intersection is enough. Unlike
+// lookup_try, this doesn't need the members of a union to agree on a signature.
+bool lookup_has_method(ast_t* type, const char* name);
+
+// Whether `typeargs`, all the method type arguments of a call, meet the
+// constraints of `method`. Doesn't check that a type argument is concrete where
+// it has to be. True when `typeargs` is NULL. `receiver` is what `this` stands
+// for in a constraint: one member of a union or an intersection, or the type
+// parameter whose constraint has the method.
+bool lookup_typeargs_fit(pass_opt_t* opt, ast_t* from, ast_t* receiver,
+  deferred_reification_t* method, ast_t* typeargs);
 
 // Whether `type`, a nominal type or an arrow with a nominal type on the right,
 // has a member named `name`. Returns false for any other kind of type. When

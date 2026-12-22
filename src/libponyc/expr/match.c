@@ -807,8 +807,8 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
   }
 
   // Structural equality, pattern.eq(match).
-  deferred_reification_t* fun = lookup(opt, pattern, pattern_type,
-    stringtab(opt->strtab, "eq"));
+  deferred_reification_t* fun = lookup_call(opt, pattern, pattern_type,
+    stringtab(opt->strtab, "eq"), NULL, true, false);
 
   if(fun == NULL)
   {
