@@ -471,6 +471,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix wrong results of `is` and `isnt` for numbers and tuples ([PR #8318](https://github.com/ponylang/ponyc/pull/8318))
 - Fix pony-lsp compiling the directory of files that aren't Pony source ([PR #8330](https://github.com/ponylang/ponyc/pull/8330))
 - Fix wrong types in the C header for `\c_api\` types ([PR #8311](https://github.com/ponylang/ponyc/pull/8311))
+- Fix spurious viewpoint errors from captures, partial applications, and default type arguments ([PR #8312](https://github.com/ponylang/ponyc/pull/8312))
 
 ### Added
 
