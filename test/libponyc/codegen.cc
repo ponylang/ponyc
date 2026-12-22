@@ -10354,9 +10354,9 @@ TEST_F(CodegenTest, TraceHolderOfUntracedBoxesVisitsOnceAndTestsTheFlag)
 }
 
 // Every TraceAs and TraceTag function walks a box through ponyint_trace_tuple,
-// so a box reached many times in one trace is walked once. Each one tests the
-// descriptor's PONY_TUPLE_HAS_TRACED_ELEMENT first, and visits a box without a
-// traced element only as opaque.
+// so a box reached many times in one trace isn't walked each time. Each one
+// tests the descriptor's PONY_TUPLE_HAS_TRACED_ELEMENT first, and visits a box
+// without a traced element only as opaque.
 TEST_F(CodegenTest, TraceAsAndTraceTagWalkThroughTheRuntime)
 {
   const char* src =

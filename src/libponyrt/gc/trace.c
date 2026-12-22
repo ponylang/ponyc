@@ -51,7 +51,8 @@ void ponyint_gc_mark(pony_ctx_t* ctx)
   ctx->trace_object = ponyint_gc_markobject;
   ctx->trace_routed = ponyint_gc_markrouted;
   ctx->trace_actor = ponyint_gc_markactor;
-  ctx->trace_walk = ponyint_gc_walktuple;
+  ctx->trace_walk = ponyint_gc_markwalktuple;
+  ctx->marked_walk = NULL;
 }
 
 void ponyint_trace_box_cache_clear(pony_ctx_t* ctx)

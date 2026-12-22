@@ -168,6 +168,39 @@ void ponyint_gc_walktuple(pony_ctx_t* ctx, void* box, pony_trace_fn walk)
     recurse(ctx, box, (void*)walk);
 }
 
+void ponyint_gc_markwalktuple(pony_ctx_t* ctx, void* box, pony_trace_fn walk)
+{
+  // The visit set costs an entry for each box. So for the first walk of a box
+  // in this actor's own heap, use the mark of its allocation. The mark can only
+  // stand for one kind of walk, and that's the first one that needs it in this
+  // collection. A box whose type has a trace function can't use the mark,
+  // because a visit that runs the function needs it.
+  //
+  // If the mark is already set, the visit set decides. C code can visit a box
+  // with a mode that isn't opaque, which sets the mark but walks nothing. So a
+  // box that the same walk reaches again is walked a second time, and then no
+  // more.
+  if(((ctx->marked_walk == NULL) || (ctx->marked_walk == walk)) &&
+    ((*(pony_type_t**)box)->trace == NULL))
+  {
+    pony_actor_t* actor = NULL;
+    chunk_t* chunk = ponyint_pagemap_get(box, &actor);
+
+    if((chunk != NULL) && (actor == ctx->current))
+    {
+      ctx->marked_walk = walk;
+
+      if(ponyint_heap_mark_plain(chunk, box) == HEAP_MARK_NEW)
+      {
+        recurse(ctx, box, (void*)walk);
+        return;
+      }
+    }
+  }
+
+  ponyint_gc_walktuple(ctx, box, walk);
+}
+
 typedef enum
 {
   MARK_HANDLED,

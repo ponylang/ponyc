@@ -3513,7 +3513,7 @@ static void box_walk(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
     box_continue(c, boxed);
 
     // A nested box can be reached from many paths, so its walk goes
-    // through the runtime, which runs each (box, walk) pair once.
+    // through the runtime, which limits how often a walk runs on a box.
     LLVMValueRef walk = (fixed >= 0) ? tuple_walk_fun(c, fixed) :
       LLVMBuildSelect(c->builder, is_mut,
         tuple_walk_fun(c, PONY_TRACE_MUTABLE),
@@ -4804,7 +4804,7 @@ static LLVMValueRef mode_fun(compile_t* c, LLVMValueRef* fun, const char* name,
 // Returns the function that traces a value with the mode `mode`, whatever its
 // run-time type. That function visits a boxed tuple as opaque and, if the
 // tuple has a traced element, walks its elements with `mode` through the
-// runtime, which runs each (box, walk) pair once per trace. For opaque, it's
+// runtime, which limits how often a walk runs on a box. For opaque, it's
 // TraceTag.
 static LLVMValueRef trace_as_fun(compile_t* c, int mode, bool routed)
 {
