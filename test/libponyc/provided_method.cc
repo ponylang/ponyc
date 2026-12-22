@@ -522,9 +522,9 @@ TEST_F(ProvidedMethodTest, TwoSetsInTraitForGuardedMethodAlone)
 
 TEST_F(ProvidedMethodTest, TwoSetsInTraitForOneOfTwoGuardsMadeEqual)
 {
-  // S has an f guarded by `X <: U8 and T <: U8`, and one guarded by `T <: U8`.
-  // C's type arguments make those the same. In the first two lists the second
-  // one is under two sets, and in the others the first one is.
+  // One T0 gives S an f guarded by `X <: U8 and T <: U8`, and another gives it
+  // one guarded by `T <: U8`. C's type arguments make those the same, but the
+  // types S lists must have the same guards in S's own terms.
   for(const char* provides : {
     "(T0[X, U16] & T0[U8, U16] & T0[U8, Y])",
     "(T0[U8, U16] & T0[U8, Y] & T0[X, U16])",
@@ -544,6 +544,38 @@ TEST_F(ProvidedMethodTest, TwoSetsInTraitForOneOfTwoGuardsMadeEqual)
       "  fun f[T: Any val](): U8 => 4\n";
 
     const char* errs[] = {
+      "provided types have different iftype specializations of method 'f', "
+        "local unguarded method and specialization required", NULL};
+
+    errors_free(opt.check.errors);
+    opt.check.errors = errors_alloc();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(ProvidedMethodTest, TwoSetsInTraitForOneOfTwoGuardsInTheSameOrder)
+{
+  // Both types S lists have the same guards in the same order, but the bodies
+  // are under two sets of type arguments.
+  for(const char* provides : {
+    "(T0[X, U16, U8] & T0[X, Y, U8])",
+    "(T0[X, Y, U8] & T0[X, U16, U8])"})
+  {
+    SCOPED_TRACE(provides);
+    std::string src =
+      "trait T0[A: Any val, B: Any val, D: Any val]\n"
+      "  fun f[T: Any val](): U8 => 1\n"
+      "  fun f[T: Any val](): U8 iftype A <: U8 and T <: U8 =>\n"
+      "    iftype B <: U16 then 2 else 3 end\n"
+      "  fun f[T: Any val](): U8 iftype D <: U8 and T <: U8 =>\n"
+      "    iftype B <: U16 then 5 else 6 end\n"
+
+      "trait S[X: Any val, Y: Any val] is " + std::string(provides) + "\n"
+
+      "class C is S[U8, U32]\n"
+      "  fun f[T: Any val](): U8 => 4\n";
+
+    const char* errs[] = {
       "C can't take T0's method 'f', because S provides it under two sets of "
         "type arguments", NULL};
 
@@ -555,8 +587,9 @@ TEST_F(ProvidedMethodTest, TwoSetsInTraitForOneOfTwoGuardsMadeEqual)
 
 TEST_F(ProvidedMethodTest, TwoSetsFromTwoMethodsOfTraitThatProviderMakesOne)
 {
-  // S has T0's guarded f once for X and once for Y, each under one set. C's
-  // type arguments make both guards hold, so C gets one f under two sets.
+  // S gets T0's guarded f once for X and once for Y. With C's type arguments
+  // both guards hold, so the order of the list would decide which f runs.
+  // That's an error in S.
   for(const char* provides : {"(T0[X] & T0[Y])", "(T0[Y] & T0[X])"})
   {
     std::string src =
@@ -571,7 +604,8 @@ TEST_F(ProvidedMethodTest, TwoSetsFromTwoMethodsOfTraitThatProviderMakesOne)
       "class C is S[U8, U16]\n";
 
     const char* errs[] = {
-      "C can't take T0's method 'f' under two sets of type arguments", NULL};
+      "provided types have different iftype specializations of method 'f', "
+        "local unguarded method and specialization required", NULL};
 
     errors_free(opt.check.errors);
     opt.check.errors = errors_alloc();

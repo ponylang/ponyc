@@ -423,6 +423,7 @@ TEST_P(ConstructableMergeTest, DefaultAndSpecializationAreRejected)
     "  fun other() => None\n"
     "trait T1[X: Any val]\n"
     "  fun f[A: X](a: A): A => a\n"
+    "  fun f[A: X](a: A): A iftype A <: HasOther val\n"
     "trait T2\n"
     "  fun f[A: Make val](a: A): A\n"
     "  fun f[A: Make val](a: A): A iftype A <: HasOther val => A.create()\n"

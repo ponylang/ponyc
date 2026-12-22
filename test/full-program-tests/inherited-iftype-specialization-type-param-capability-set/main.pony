@@ -122,39 +122,44 @@ trait Always[P, Q]
 // The guard Y <: Z always holds, and that f still can't run.
 class UnreachedAlways[Z: C #read, Y: Z] is Always[Y, Z]
 
-trait NoDefault[A, P]
+// The types that a class lists must have the same guards, so this one has
+// FirstOrNone's.
+trait NoDefault[A, P, Q]
   fun f(): U8
-  fun f(): U8 iftype A <: P => 6
+  fun f(): U8 iftype A <: (P | None)
+  fun f(): U8 iftype A <: Q => 6
 
-// FirstOrNone's f for Z can't run, so the two bodies for Z don't make f
-// ambiguous.
+// The f for Z can't run, so its two bodies don't make f ambiguous. The order of
+// the two traits doesn't matter.
 class UnreachedAndAnother[Z: C #read, Y: Z, A: Any #any]
-  is (FirstOrNone[A, Y, Z] & NoDefault[A, Z])
+  is (FirstOrNone[A, Y, Z] & NoDefault[A, Y, Z])
 
 class UnreachedAbstractAndAnother[Z: C #read, Y: Z, A: Any #any]
-  is (FirstOrNoneAbstract[A, Y, Z] & NoDefault[A, Z])
+  is (FirstOrNoneAbstract[A, Y, Z] & NoDefault[A, Y, Z])
 
 class AnotherAndUnreached[Z: C #read, Y: Z, A: Any #any]
-  is (NoDefault[A, Z] & FirstOrNone[A, Y, Z])
+  is (NoDefault[A, Y, Z] & FirstOrNone[A, Y, Z])
 
 class OwnUnreachedAndAnother[Z: C #read, Y: Z, A: Any #any]
-  is (FirstOrNone[A, Y, Z] & NoDefault[A, Z])
+  is (FirstOrNone[A, Y, Z] & NoDefault[A, Y, Z])
   fun f(): U8 iftype A <: Z => 4
 
 class OwnAnotherAndUnreached[Z: C #read, Y: Z, A: Any #any]
-  is (NoDefault[A, Z] & FirstOrNone[A, Y, Z])
+  is (NoDefault[A, Y, Z] & FirstOrNone[A, Y, Z])
   fun f(): U8 iftype A <: Z => 4
 
-trait AbstractFor[A, P]
+trait AbstractFor[A, P, Q]
   fun f(): U8
-  fun f(): U8 iftype A <: P
+  fun f(): U8 iftype A <: (P | None)
+  fun f(): U8 iftype A <: Q
 
-// FirstOrNone gives AbstractFor's f for Z its body.
+// FirstOrNone gives AbstractFor's methods their bodies. The f for Z still can't
+// run.
 class AbstractAndUnreached[Z: C #read, Y: Z, A: Any #any]
-  is (AbstractFor[A, Z] & FirstOrNone[A, Y, Z])
+  is (AbstractFor[A, Y, Z] & FirstOrNone[A, Y, Z])
 
 class UnreachedAndAbstract[Z: C #read, Y: Z, A: Any #any]
-  is (FirstOrNone[A, Y, Z] & AbstractFor[A, Z])
+  is (FirstOrNone[A, Y, Z] & AbstractFor[A, Y, Z])
 
 trait AlwaysWithBody[P, Q]
   fun f(): U8
@@ -176,13 +181,14 @@ trait WithExtra[A, P, Q, R]
   fun f(): U8 iftype A <: P => 1
   fun f(): U8 iftype A <: Q => 2
 
-trait Three
+trait Three[A, P]
   fun f(): U8 => 3
+  fun f(): U8 iftype A <: P
 
 // The f for Y can't run, so it isn't an error that it comes from WithExtra with
 // two sets of type arguments.
 class OwnTwoSets[Z: C #read, Y: Z, A: Any #any]
-  is (Three & WithExtra[A, Z, Y, U8] & WithExtra[A, Z, Y, U16])
+  is (Three[A, Z] & WithExtra[A, Z, Y, U8] & WithExtra[A, Z, Y, U16])
   fun f(): U8 iftype A <: Z => 4
 
 trait Partial[A, P, Q]
@@ -202,14 +208,15 @@ trait Middle[Z: C #read, Y: Z, A: Any #any] is FirstOrNoneAbstract[A, Y, Z]
 // The f for Z also can't run in a class that inherits it through Middle.
 class UnreachedThroughMiddle[Z: C #read, Y: Z, A: Any #any] is Middle[Z, Y, A]
 
-trait NarrowerNoDefault[A, P]
+trait NarrowerNoDefault[A, P, Q]
   fun f(): U8
-  fun f(): U8 iftype A <: P and A <: Empty box => 6
+  fun f(): U8 iftype A <: (P | None)
+  fun f(): U8 iftype A <: Q and A <: Empty box => 6
 
 // FirstOrNone's f for Z can't run, so it doesn't make the inherited f after it
 // an error.
 class OwnBeforeNarrower[Z: C #read, Y: Z, A: Any #any]
-  is (FirstOrNone[A, Y, Z] & NarrowerNoDefault[A, Z])
+  is (FirstOrNone[A, Y, Z] & NarrowerNoDefault[A, Y, Z])
   fun f(): U8 iftype A <: C val => 4
 
 trait Base[A, P, Q]
@@ -592,13 +599,13 @@ actor Main
       ( "unreached abstract and another",
         UnreachedAbstractAndAnother[C ref, C ref, C ref].f(), 1)
       ( "another and unreached",
-        AnotherAndUnreached[C ref, C ref, C ref].f(), 6)
+        AnotherAndUnreached[C ref, C ref, C ref].f(), 1)
       ( "own unreached and another",
         OwnUnreachedAndAnother[C ref, C ref, C ref].f(), 4)
       ( "own another and unreached",
         OwnAnotherAndUnreached[C ref, C ref, C ref].f(), 4)
       ( "abstract and unreached",
-        AbstractAndUnreached[C ref, C ref, C ref].f(), 2)
+        AbstractAndUnreached[C ref, C ref, C ref].f(), 1)
       ( "unreached and abstract",
         UnreachedAndAbstract[C ref, C ref, C ref].f(), 1)
       ("always default", AlwaysDefault[C ref, C ref].f(), 1)

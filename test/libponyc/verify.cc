@@ -12186,13 +12186,10 @@ TEST_F(VerifyTest,
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest,
-  MethodGroupGuardSubjectInheritedAliasFromSiblingTraitShadowsLocalTypeParam)
+TEST_F(VerifyTest, MethodGroupGuardSubjectAliasInSiblingTraitConflicts)
 {
-  // When two separate provided traits supply `P <: Any val` and `Q <: U32 val`,
-  // neither trait drops its own specialization, so T2's local `A <: U32 val`
-  // replaces T3's specialization behind T1's `Id[A] <: Any val` and is
-  // rejected as shadowed.
+  // The guards are `A <: Any val` and `A <: U32 val`. One local specialization
+  // doesn't resolve the conflict.
   const char* src =
     "type Id[X] is X\n"
 
@@ -12208,8 +12205,7 @@ TEST_F(VerifyTest,
     "  fun foo(): U32 iftype A <: U32 val\n";
 
   TEST_ERRORS_1(src,
-    "specialization is unreachable because a previous guard "
-    "matches all the same types");
+    "provided types have different iftype specializations of method 'foo'");
 }
 
 TEST_F(VerifyTest, MethodGroupGuardSubjectTypeAliasCapOverrideNotShadowed)

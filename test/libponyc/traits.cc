@@ -959,8 +959,7 @@ TEST_F(TraitsTest, LambdaTypeGuardWithOtherConstraintRejected)
 TEST_F(TraitsTest, GuardSubjectOnMutualSubtypeInterfacesRejected)
 {
   // I1 and I2 are subtypes of each other. The guards `I1 <: N` and `I2 <: N`
-  // aren't written the same way, so C inherits two specializations, and T1's
-  // has no body.
+  // aren't written the same way, so T1 and T2 have different specializations.
   const char* src =
     "interface val I1\n"
     "  fun g[M: Any val, N: Any val](): U8 iftype N <: U16\n"
@@ -980,7 +979,10 @@ TEST_F(TraitsTest, GuardSubjectOnMutualSubtypeInterfacesRejected)
     "  fun f(): (A val | B val) => recover val B end\n"
     "primitive C[N: Any val] is (T2[I1, N] & T1[I2, N])\n";
 
-  const char* errs[] = {"no body found for method", NULL};
+  const char* errs[] = {
+    "provided types have different iftype specializations of method 'f'",
+    NULL
+  };
   DO(test_expected_errors(src, "verify", errs));
 }
 
@@ -5220,18 +5222,7 @@ TEST_F(TraitsTest, InheritedIftypeDiamondAndMultiLevelInheritance)
     "trait DropPath is TOpt[U16]\n"
     "trait KeepPath is TOpt[U8]\n"
     "class SiblingKeep is (DropPath & KeepPath)\n"
-    "  fun g[B: Any val](): U8 => 0\n"
-
-    "trait TA\n"
-    "  fun h[B: Any val](): U8 => 0\n"
-    "  fun h[B: Any val](): U8 iftype B <: U8 => 1\n"
-
-    "trait TB\n"
-    "  fun h[B: Any val](): U8 => 0\n"
-    "  fun h[B: Any val](): U8 iftype B <: U16 => 2\n"
-
-    "class LocalDefTwoTraits is (TA & TB)\n"
-    "  fun h[B: Any val](): U8 => 9\n";
+    "  fun g[B: Any val](): U8 => 0\n";
 
   DO(test_compile(src, "verify"));
 
@@ -5248,11 +5239,6 @@ TEST_F(TraitsTest, InheritedIftypeDiamondAndMultiLevelInheritance)
     stringtab(opt.strtab, "g"), NULL);
   ASSERT_EQ(ast_id(sib), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(sib), 2u);
-
-  ast_t* ldt = ast_get(lookup_type("LocalDefTwoTraits"),
-    stringtab(opt.strtab, "h"), NULL);
-  ASSERT_EQ(ast_id(ldt), TK_METHODGROUP);
-  ASSERT_EQ(ast_childcount(ldt), 3u);
 }
 
 TEST_F(TraitsTest, InheritedIftypeSubtraitAbstractDiscardsPromotedBody)
@@ -6190,28 +6176,27 @@ TEST_F(TraitsTest, InheritedIftypeStructuralMismatchBeatsIndeterminateGuard)
 
 TEST_F(TraitsTest, InheritedIftypeSameTraitDifferentInstDistinctSpecs)
 {
+  // The guards are `B <: U8` and `B <: U16`. C's unguarded method doesn't
+  // replace them.
   const char* src =
     "trait T[A: Any val]\n"
     "  fun f[B: Any val](): U8\n"
     "  fun f[B: Any val](): U8 iftype B <: A val => 1\n"
 
+    "trait Mid[A: Any val] is T[A]\n"
+
     "class C is (T[U8] & T[U16])\n"
     "  fun f[B: Any val](): U8 => 0\n"
-
-    "trait Mid[A: Any val] is T[A]\n"
 
     "class CMid is (Mid[U8] & Mid[U16])\n"
     "  fun f[B: Any val](): U8 => 0\n";
 
-  DO(test_compile(src, "verify"));
-
-  ast_t* cf = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"), NULL);
-  ASSERT_EQ(ast_id(cf), TK_METHODGROUP);
-  ASSERT_EQ(ast_childcount(cf), 3u);
-
-  ast_t* cmidf = ast_get(lookup_type("CMid"), stringtab(opt.strtab, "f"), NULL);
-  ASSERT_EQ(ast_id(cmidf), TK_METHODGROUP);
-  ASSERT_EQ(ast_childcount(cmidf), 3u);
+  const char* errs[] = {
+    "provided types have different iftype specializations of method 'f'",
+    "provided types have different iftype specializations of method 'f'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
 }
 
 TEST_F(TraitsTest, InheritedIftypeRefuteAliasedTypeparamIsoTrn)
@@ -7231,15 +7216,11 @@ TEST_F(TraitsTest, InheritedIftypeCrossTraitInterfaceGuardsDontMatch)
 
     "class C is (T1 & T2[Flip])\n";
 
-  DO(test_compile(src, "verify"));
-
-  // The default and both specializations.
-  ast_t* c = lookup_type("C");
-  ASSERT_NE(c, nullptr);
-  ast_t* group = ast_get(c, stringtab(opt.strtab, "g"), NULL);
-  ASSERT_NE(group, nullptr);
-  ASSERT_EQ(ast_id(group), TK_METHODGROUP);
-  ASSERT_EQ(ast_childcount(group), 3u);
+  const char* errs[] = {
+    "provided types have different iftype specializations of method 'g'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
 }
 
 TEST_F(TraitsTest, InheritedIftypeLocalSpecIndetMatchRejected)
@@ -7503,10 +7484,12 @@ TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMergeAmbiguousOrder1)
     "  fun f[B: Any val](): String iftype B <: String ? => error\n"
     "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
 
-    "trait T2\n"
-    "  fun f[B: Any val](): U8 => 2\n"
+    "trait T2[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ?\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 2\n"
 
-    "class C is (T1[U8] & T2)\n";
+    "class C is (T1[U8] & T2[U8])\n";
 
   const char* errs[] = {
     "multiple possible bodies for method f, local disambiguation required",
@@ -7523,10 +7506,12 @@ TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMergeAmbiguousOrder2)
     "  fun f[B: Any val](): String iftype B <: String ? => error\n"
     "  fun f[B: Any val](): U8 iftype A <: U8 => 1\n"
 
-    "trait T2\n"
-    "  fun f[B: Any val](): U8 => 2\n"
+    "trait T2[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ?\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 2\n"
 
-    "class C is (T2 & T1[U8])\n";
+    "class C is (T2[U8] & T1[U8])\n";
 
   const char* errs[] = {
     "multiple possible bodies for method f, local disambiguation required",
@@ -7545,6 +7530,7 @@ TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMergeClashOrder1)
 
     "trait T3\n"
     "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ?\n"
 
     "class C is (T1[U8] & T3)\n";
 
@@ -7566,6 +7552,7 @@ TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMergeClashOrder2)
 
     "trait T3\n"
     "  fun f[B: Any val](): (U8 | String) ? => error\n"
+    "  fun f[B: Any val](): String iftype B <: String ?\n"
 
     "class C is (T3 & T1[U8])\n";
 
@@ -7919,16 +7906,14 @@ TEST_F(TraitsTest,
     "  fun f[B: Any val](): String iftype B <: String ? => error\n"
     "  fun f[B: Any val](): U8 iftype A <: U8\n"
 
-    "trait T2\n"
-    "  fun f[B: Any val](): U8 => 2\n"
+    "trait T2[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ?\n"
+    "  fun f[B: Any val](): String iftype B <: String ?\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 2\n"
 
-    "class C is (T1[U8] & T2)\n";
+    "class C is (T1[U8] & T2[U8])\n";
 
-  const char* errs[] = {
-    "type does not implement its provides list",
-    NULL
-  };
-  DO(test_expected_errors(src, "verify", errs));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(TraitsTest,
@@ -7940,19 +7925,17 @@ TEST_F(TraitsTest,
     "  fun f[B: Any val](): String iftype B <: String ? => error\n"
     "  fun f[B: Any val](): U8 iftype A <: U8\n"
 
-    "trait T2\n"
-    "  fun f[B: Any val](): U8 => 2\n"
+    "trait T2[A: Any val]\n"
+    "  fun f[B: Any val](): (U8 | String) ?\n"
+    "  fun f[B: Any val](): String iftype B <: String ?\n"
+    "  fun f[B: Any val](): U8 iftype A <: U8 => 2\n"
 
-    "class C is (T2 & T1[U8])\n";
+    "class C is (T2[U8] & T1[U8])\n";
 
-  const char* errs[] = {
-    "type does not implement its provides list",
-    NULL
-  };
-  DO(test_expected_errors(src, "verify", errs));
+  DO(test_compile(src, "verify"));
 }
 
-TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMethodgroupMergeOrder1)
+TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMethodgroupConflictOrder1)
 {
   const char* src =
     "trait T1[A: Any val]\n"
@@ -7967,13 +7950,13 @@ TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMethodgroupMergeOrder1)
     "class C is (T1[U8] & T2)\n";
 
   const char* errs[] = {
-    "multiple possible bodies for method f, local disambiguation required",
+    "provided types have different iftype specializations of method 'f'",
     NULL
   };
   DO(test_expected_errors(src, "verify", errs));
 }
 
-TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMethodgroupMergeOrder2)
+TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMethodgroupConflictOrder2)
 {
   const char* src =
     "trait T1[A: Any val]\n"
@@ -7988,14 +7971,14 @@ TEST_F(TraitsTest, InheritedIftypeOverriddenDefaultMethodgroupMergeOrder2)
     "class C is (T2 & T1[U8])\n";
 
   const char* errs[] = {
-    "multiple possible bodies for method f, local disambiguation required",
+    "provided types have different iftype specializations of method 'f'",
     NULL
   };
   DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(TraitsTest,
-  InheritedIftypeOverriddenDefaultMergesAbstractMethodgroupOrder1)
+  InheritedIftypeOverriddenDefaultAbstractMethodgroupConflictOrder1)
 {
   const char* src =
     "trait T1[A: Any val]\n"
@@ -8010,14 +7993,14 @@ TEST_F(TraitsTest,
     "class C is (T1[U8] & T2)\n";
 
   const char* errs[] = {
-    "type does not implement its provides list",
+    "provided types have different iftype specializations of method 'f'",
     NULL
   };
   DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(TraitsTest,
-  InheritedIftypeOverriddenDefaultMergesAbstractMethodgroupOrder2)
+  InheritedIftypeOverriddenDefaultAbstractMethodgroupConflictOrder2)
 {
   const char* src =
     "trait T1[A: Any val]\n"
@@ -8032,7 +8015,7 @@ TEST_F(TraitsTest,
     "class C is (T2 & T1[U8])\n";
 
   const char* errs[] = {
-    "type does not implement its provides list",
+    "provided types have different iftype specializations of method 'f'",
     NULL
   };
   DO(test_expected_errors(src, "verify", errs));
@@ -9854,11 +9837,12 @@ TEST_F(TraitsTest, InheritedMethodWhoseGuardComparisonStopsCanStillRun)
     "  fun f(): U8 => 3\n"
     "  fun f(): U8 iftype A <: P => 1\n"
     "  fun f(): U8 iftype A <: Q => 2\n"
-    "trait U[A, Q]\n"
+    "trait U[A, P, Q]\n"
     "  fun f(): U8\n"
+    "  fun f(): U8 iftype A <: P\n"
     "  fun f(): U8 iftype A <: Q => 6\n"
     "class K[Z: C #read, Y: Z, A: Any #any]\n"
-    "  is (T[A, I1[Y] val, I2[Z] val] & U[A, I2[Z] val])\n";
+    "  is (T[A, I1[Y] val, I2[Z] val] & U[A, I1[Y] val, I2[Z] val])\n";
   const char* errs[] = {
     "multiple possible bodies for method f, local disambiguation required",
     NULL};
@@ -9914,12 +9898,13 @@ TEST_F(TraitsTest, OwnGuardIsNotComparedWithACoveredInheritedOne)
 
 // The guard for P covers the inherited method for Q, which has no body or two.
 // C iso^ as Y's type argument when Z's is C iso (ponylang/ponyc#1931) selects
-// it.
+// it. U has both guards, because the types that K lists must have the same
+// ones.
 TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
 {
   const char* provides[][2] = {
     {"", "T[A, Y, Z]"},
-    {" => 1", "(T[A, Y, Z] & U[A, Z])"},
+    {" => 1", "(T[A, Y, Z] & U[A, Y, Z])"},
     {NULL, NULL}};
   const char* errs[] = {
     "the type arguments of K[C iso, C iso^, C iso] ref select this "
@@ -9939,8 +9924,9 @@ TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
       "  fun f(): U8 => 0\n"
       "  fun f(): U8 iftype A <: P => 2\n"
       "  fun f(): U8 iftype A <: Q") + provides[i][0] + "\n"
-      "trait U[A: Any #any, Q: Any #any]\n"
+      "trait U[A: Any #any, P: Any #any, Q: Any #any]\n"
       "  fun f(): U8\n"
+      "  fun f(): U8 iftype A <: P\n"
       "  fun f(): U8 iftype A <: Q => 5\n"
       "class K[Z: C #any, Y: Z, A: Any #any] is " + provides[i][1] + "\n"
       "actor Main\n"
@@ -9960,8 +9946,8 @@ TEST_F(TraitsTest, InheritedMethodWithoutOneBodyThatIsSelectedIsAnError)
 TEST_F(TraitsTest, CoveredInheritedMethodIsComparedAgainInEachType)
 {
   const char* provides[] = {
-    "(V[A] & U[C iso, C iso^, A])",
-    "(U[C iso, C iso^, A] & V[A])",
+    "(V[A, C iso^] & U[C iso, C iso^, A])",
+    "(U[C iso, C iso^, A] & V[A, C iso^])",
     NULL};
   const char* errs[] = {
     "multiple possible bodies for method f, local disambiguation required",
@@ -9971,8 +9957,9 @@ TEST_F(TraitsTest, CoveredInheritedMethodIsComparedAgainInEachType)
   {
     std::string src = std::string(
       "class C\n"
-      "trait V[A: Any #any]\n"
+      "trait V[A: Any #any, P: Any #any]\n"
       "  fun f(): U8\n"
+      "  fun f(): U8 iftype A <: P\n"
       "  fun f(): U8 iftype A <: C iso => 7\n"
       "trait T[A: Any #any, P: Any #any, Q: C #any]\n"
       "  fun f(): U8 => 0\n"
@@ -10091,7 +10078,7 @@ TEST_F(TraitsTest, GuardClauseWithAViewpointOfItsOwnTypeParamIsCompared)
 // and V's make f ambiguous.
 TEST_F(TraitsTest, CoveredInheritedMethodThatAlwaysRunsCanBeAmbiguous)
 {
-  const char* provides[] = {"(V & T[Y, Z])", "(T[Y, Z] & V)", NULL};
+  const char* provides[] = {"(V[Y, Z] & T[Y, Z])", "(T[Y, Z] & V[Y, Z])", NULL};
   const char* errs[] = {
     "multiple possible bodies for method f, local disambiguation required",
     NULL};
@@ -10100,8 +10087,9 @@ TEST_F(TraitsTest, CoveredInheritedMethodThatAlwaysRunsCanBeAmbiguous)
   {
     std::string src = std::string(
       "class C\n"
-      "trait V\n"
+      "trait V[P, Q]\n"
       "  fun f(): U8 => 7\n"
+      "  fun f(): U8 iftype Q <: P\n"
       "trait T[P, Q]\n"
       "  fun f(): U8\n"
       "  fun f(): U8 iftype Q <: P => 1\n"
@@ -10303,8 +10291,9 @@ TEST_F(TraitsTest, NonActorTakesOverrideOfBehaviorGroupFromSubtrait)
 
 TEST_F(TraitsTest, NonActorWithFunctionGroupBesideBehaviorGroup)
 {
-  // F comes first, so the guarded ping of T joins F's group. Its guard is false
-  // for C, and undecided for D.
+  // F comes first, so the guarded ping of T joins F's group. Both guards are
+  // false for C. They are undecided for D, and they differ, which is an error
+  // before D's behaviors are checked.
   const char* function_group =
     "trait F[A: Any val]\n"
     "  fun tag ping() => None\n"
@@ -10320,7 +10309,9 @@ TEST_F(TraitsTest, NonActorWithFunctionGroupBesideBehaviorGroup)
     "class E is (F[U16] & T[U16])\n";
 
   TEST_COMPILE(dead.c_str());
-  TEST_ERRORS_1(undecided.c_str(), "cannot add a behaviour (ping) to a class");
+  TEST_ERRORS_1(undecided.c_str(),
+    "provided types have different iftype specializations of method 'ping', "
+    "local unguarded method and specialization required");
 
   errors_free(opt.check.errors);
   opt.check.errors = errors_alloc();
@@ -10405,4 +10396,369 @@ TEST_F(TraitsTest, NonActorOverridingOnlyGuardedBehaviorRejected)
     "  fun tag ping() iftype B <: U8 => None\n";
 
   TEST_ERRORS_1(src, "cannot add a behaviour (ping) to a class");
+}
+
+
+
+// The types that a type lists must have the same iftype specializations of a
+// method. Each program lists two types in both orders, because the order can't
+// change what a program means.
+class ProvidedSpecializationsTest : public TraitsTest
+{
+protected:
+  std::string source(const std::string& decls, const char* x, const char* y,
+    const std::string& body)
+  {
+    return decls +
+      "class F[A: Any val] is (" + x + " & " + y + ")\n" + body +
+      "class G[A: Any val] is (" + y + " & " + x + ")\n" + body;
+  }
+
+  void accepted(const std::string& decls, const char* x, const char* y,
+    const std::string& body = "")
+  {
+    std::string src = source(decls, x, y, body);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+
+  void rejected(const std::string& decls, const char* x, const char* y,
+    const std::string& body = "")
+  {
+    std::string src = source(decls, x, y, body);
+    const char* error =
+      "provided types have different iftype specializations of method 'k', "
+      "local unguarded method and specialization required";
+    const char* errs[] = {error, error, NULL};
+    DO(test_expected_errors(src.c_str(), "traits", errs));
+  }
+};
+
+static const std::string base_and_left =
+  "trait B\n"
+  "  fun k(): U8 => 4\n"
+  "trait L[A: Any val] is B\n"
+  "  fun k(): U8 iftype A <: U8 => 1\n";
+
+TEST_F(ProvidedSpecializationsTest, OnlyOneHasASpecialization)
+{
+  DO(rejected(base_and_left, "L[A]", "B"));
+}
+
+static const std::string overlapping = base_and_left +
+  "trait R[A: Any val] is B\n"
+  "  fun k(): U8 iftype A <: (U8 | U16) => 2\n";
+
+TEST_F(ProvidedSpecializationsTest, OverlappingGuards)
+{
+  DO(rejected(overlapping, "L[A]", "R[A]"));
+}
+
+// One local method, guarded or not, leaves the traits' other specializations
+// in the order of the provides list.
+TEST_F(ProvidedSpecializationsTest, LocalUnguardedMethodAloneIsNotEnough)
+{
+  DO(rejected(overlapping, "L[A]", "R[A]", "  fun k(): U8 => 5\n"));
+}
+
+TEST_F(ProvidedSpecializationsTest, LocalSpecializationAloneIsNotEnough)
+{
+  DO(rejected(overlapping, "L[A]", "R[A]",
+    "  fun k(): U8 iftype A <: U8 => 6\n"));
+}
+
+TEST_F(ProvidedSpecializationsTest, LocalMethodGroupResolvesTheConflict)
+{
+  DO(accepted(overlapping, "L[A]", "R[A]",
+    "  fun k(): U8 => 5\n"
+    "  fun k(): U8 iftype A <: U8 => 6\n"));
+}
+
+TEST_F(ProvidedSpecializationsTest, OneHasMoreSpecializations)
+{
+  DO(rejected(
+    "trait L[A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: U8 => 1\n"
+    "trait R[A: Any val]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: U8\n"
+    "  fun k(): U8 iftype A <: U16 => 2\n",
+    "L[A]", "R[A]"));
+}
+
+TEST_F(ProvidedSpecializationsTest, SecondGuardDiffers)
+{
+  DO(rejected(
+    "trait L[A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: U8 => 1\n"
+    "  fun k(): U8 iftype A <: U16 => 2\n"
+    "trait R[A: Any val]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: U8\n"
+    "  fun k(): U8 iftype A <: U32 => 3\n",
+    "L[A]", "R[A]"));
+}
+
+TEST_F(ProvidedSpecializationsTest, SameGuardsInOtherOrder)
+{
+  DO(rejected(
+    "trait L[A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: U8 => 1\n"
+    "  fun k(): U8 iftype A <: U16\n"
+    "trait R[A: Any val]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: U16\n"
+    "  fun k(): U8 iftype A <: U8\n",
+    "L[A]", "R[A]"));
+}
+
+TEST_F(ProvidedSpecializationsTest, SignatureBetweenConflictingTypes)
+{
+  DO(rejected(overlapping +
+    "trait S\n"
+    "  fun k(): U8\n",
+    "L[A] & S", "R[A]"));
+}
+
+TEST_F(ProvidedSpecializationsTest, TypeParameterCountsDiffer)
+{
+  DO(rejected(
+    "trait L[A: Any val]\n"
+    "  fun k[M: Any val](): U8\n"
+    "  fun k[M: Any val](): U8 iftype A <: U8 => 1\n"
+    "trait R[A: Any val]\n"
+    "  fun k[M: Any val, N: Any val](): U8 => 0\n"
+    "  fun k[M: Any val, N: Any val](): U8 iftype A <: U8\n",
+    "L[A]", "R[A]"));
+}
+
+TEST_F(ProvidedSpecializationsTest, SameSpecializationsByTwoPaths)
+{
+  std::string decls = base_and_left +
+    "trait M[A: Any val] is L[A]\n"
+    "trait N[A: Any val] is L[A]\n";
+  DO(accepted(decls, "M[A]", "N[A]"));
+}
+
+TEST_F(ProvidedSpecializationsTest, DefaultArgumentsDifferWithinAGroup)
+{
+  const char* decls =
+    "trait T\n"
+    "  fun k[M: Any val](x: U8 = 1): U8\n"
+    "  fun k[M: Any val](x: U8 = 2): U8 iftype M <: U8\n"
+    "trait L is T\n"
+    "trait R is T\n"
+    "trait S is (L & R)\n"
+    "trait S2 is (R & L)\n";
+  DO(test_compile(decls, "verify"));
+}
+
+TEST_F(ProvidedSpecializationsTest, TypeArgumentRemovesTheSpecialization)
+{
+  DO(accepted(base_and_left, "L[String]", "B"));
+}
+
+TEST_F(ProvidedSpecializationsTest, GuardThatHoldsIsTheUnguardedMethod)
+{
+  // L[U8]'s specialization replaces its unguarded method, so the two bodies
+  // conflict.
+  std::string src = source(base_and_left, "L[U8]", "B", "");
+  const char* error =
+    "multiple possible bodies for method k, local disambiguation required";
+  const char* errs[] = {error, error, NULL};
+  DO(test_expected_errors(src.c_str(), "traits", errs));
+}
+
+TEST_F(ProvidedSpecializationsTest, SignatureOnlyTypeIsNoConflict)
+{
+  std::string decls = base_and_left +
+    "trait S\n"
+    "  fun k(): U8\n";
+  DO(accepted(decls, "L[A]", "S"));
+}
+
+TEST_F(ProvidedSpecializationsTest, AmbiguousBodyIsNotSignatureOnly)
+{
+  const char* decls =
+    "trait X\n"
+    "  fun k(): U8 => 1\n"
+    "trait Y\n"
+    "  fun k(): U8 => 2\n"
+    "trait T is (X & Y)\n"
+    "trait L[A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: U8 => 3\n";
+  DO(rejected(decls, "T", "L[A]", "  fun k(): U8 => 5\n"));
+}
+
+TEST_F(ProvidedSpecializationsTest, ConflictInATraitIsReportedOnce)
+{
+  std::string decls = base_and_left +
+    "trait T[A: Any val] is (L[A] & B)\n"
+    "class C is T[U8]\n"
+    "class D[A: Any val] is T[A]\n";
+  const char* errs[] = {
+    "provided types have different iftype specializations of method 'k'",
+    NULL
+  };
+  DO(test_expected_errors(decls.c_str(), "traits", errs));
+}
+
+static const std::string and_guards =
+  "trait L[A: Any val]\n"
+  "  fun k[M: Any val](): U8\n"
+  "  fun k[M: Any val](): U8 iftype A <: U8 and M <: U16 => 1\n"
+  "trait R[A: Any val, C: Any val]\n"
+  "  fun k[N: Any val](): U8 => 0\n"
+  "  fun k[N: Any val](): U8 iftype N <: U16 and A <: U8 and\n"
+  "    C <: (U8 | U32)\n";
+
+TEST_F(ProvidedSpecializationsTest, AndGuardsMatchInAnyClauseOrder)
+{
+  // R's last clause holds for U32, so its guard is the same as L's.
+  DO(accepted(and_guards, "L[A]", "R[A, U32]"));
+}
+
+TEST_F(ProvidedSpecializationsTest, AndGuardWithAnotherUndecidedClause)
+{
+  DO(rejected(and_guards, "L[A]", "R[A, A]"));
+}
+
+static const std::string matching = base_and_left +
+  "trait R[A: Any val] is B\n"
+  "  fun k(): U8 iftype A <: U8 => 2\n";
+
+TEST_F(ProvidedSpecializationsTest, LocalUnguardedMethodKeepsMatchingOnes)
+{
+  DO(accepted(base_and_left +
+    "trait R[A: Any val]\n"
+    "  fun k(): U8 => 3\n"
+    "  fun k(): U8 iftype A <: U8\n",
+    "L[A]", "R[A]", "  fun k(): U8 => 9\n"));
+
+  ast_t* group = ast_get(lookup_type("F"), stringtab(opt.strtab, "k"), NULL);
+  ASSERT_EQ(ast_id(group), TK_METHODGROUP);
+  ASSERT_EQ(ast_childcount(group), 2u);
+}
+
+TEST_F(ProvidedSpecializationsTest, LocalSpecializationReplacesMatchingOnes)
+{
+  DO(accepted(matching, "L[A]", "R[A]", "  fun k(): U8 iftype A <: U8 => 6\n"));
+}
+
+// The local guard holds for the same types as the traits' guard, but has
+// another clause.
+TEST_F(ProvidedSpecializationsTest, LocalGuardWrittenDifferentlyReplacesAll)
+{
+  DO(accepted(matching, "L[A]", "R[A]",
+    "  fun k(): U8 iftype A <: U8 and A <: (U8 | U16) => 6\n"));
+
+  for(const char* type : {"F", "G"})
+  {
+    ast_t* group = ast_get(lookup_type(type), stringtab(opt.strtab, "k"),
+      NULL);
+    ASSERT_EQ(ast_id(group), TK_METHODGROUP);
+    ASSERT_EQ(ast_childcount(group), 2u);
+  }
+}
+
+TEST_F(ProvidedSpecializationsTest, LocalSpecializationReplacesTheSecondOfTwo)
+{
+  DO(accepted(
+    "trait L[A: Any val]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: U8 => 1\n"
+    "  fun k(): U8 iftype A <: U16 => 2\n"
+    "  fun k(): U8 iftype A <: U32 => 3\n"
+    "trait R[A: Any val]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: U8\n"
+    "  fun k(): U8 iftype A <: U16 => 4\n"
+    "  fun k(): U8 iftype A <: U32\n",
+    "L[A]", "R[A]",
+    "  fun k(): U8 iftype A <: U16 and A <: (U8 | U16) => 6\n"));
+
+  ast_t* group = ast_get(lookup_type("G"), stringtab(opt.strtab, "k"), NULL);
+  ASSERT_EQ(ast_childcount(group), 4u);
+}
+
+TEST_F(ProvidedSpecializationsTest, ConflictInObjectLiteral)
+{
+  std::string src = base_and_left +
+    "primitive P[A: Any val]\n"
+    "  fun f(): U8 =>\n"
+    "    object is (L[A] & B) end.k()\n";
+  const char* errs[] = {
+    "provided types have different iftype specializations of method 'k'",
+    NULL
+  };
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+}
+
+TEST_F(ProvidedSpecializationsTest, ObjectLiteralMethodGroupResolves)
+{
+  std::string src = base_and_left +
+    "primitive P[A: Any val]\n"
+    "  fun f(): U8 =>\n"
+    "    object is (L[A] & B)\n"
+    "      fun k(): U8 => 5\n"
+    "      fun k(): U8 iftype A <: U16 => 6\n"
+    "    end.k()\n";
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+
+// With Y for P and Z for Q, L's first guard covers its second, because C is a
+// class and Y's type argument has to be Z's. So the second specialization can't
+// run. M has L's specializations without that one. N has another last guard.
+static std::string covered_specialization(const char* args_of_l,
+  const char* other)
+{
+  std::string x = std::string("L[") + args_of_l + "]";
+  std::string params = "[A: Any #any, Z: C #read, Y: Z, W: C #read]";
+  return std::string("class C\n"
+    "trait L[A: Any #any, P: C #read, Q: C #read]\n"
+    "  fun k(): U8 => 0\n"
+    "  fun k(): U8 iftype A <: P => 1\n"
+    "  fun k(): U8 iftype A <: Q => 2\n"
+    "  fun k(): U8 iftype A <: U8 => 3\n"
+    "trait M[A: Any #any, P: C #read]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: P\n"
+    "  fun k(): U8 iftype A <: U8\n"
+    "trait N[A: Any #any, P: C #read]\n"
+    "  fun k(): U8\n"
+    "  fun k(): U8 iftype A <: P\n"
+    "  fun k(): U8 iftype A <: U16\n") +
+    "class F" + params + " is (" + x + " & " + other + ")\n"
+    "class G" + params + " is (" + other + " & " + x + ")\n";
+}
+
+TEST_F(ProvidedSpecializationsTest, SpecializationThatCannotRunIsIgnored)
+{
+  std::string src = covered_specialization("A, Y, Z", "M[A, Y]");
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(ProvidedSpecializationsTest, LaterGuardDiffersAfterOneThatCannotRun)
+{
+  std::string src = covered_specialization("A, Y, Z", "N[A, Y]");
+  const char* error =
+    "provided types have different iftype specializations of method 'k', "
+    "local unguarded method and specialization required";
+  const char* errs[] = {error, error, NULL};
+  DO(test_expected_errors(src.c_str(), "traits", errs));
+}
+
+// W's type argument can differ from Y's, so L's second specialization can run.
+TEST_F(ProvidedSpecializationsTest, SpecializationThatCanRunIsNotIgnored)
+{
+  std::string src = covered_specialization("A, Y, W", "M[A, Y]");
+  const char* error =
+    "provided types have different iftype specializations of method 'k', "
+    "local unguarded method and specialization required";
+  const char* errs[] = {error, error, NULL};
+  DO(test_expected_errors(src.c_str(), "traits", errs));
 }

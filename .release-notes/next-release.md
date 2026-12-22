@@ -5238,7 +5238,7 @@ class C[A: Any val] is T
 
 `C[U8].f()` returns `1`, and `C[U32].f()` now returns `0` instead of `1`.
 
-Some programs that compiled before are now rejected. If a trait's method is abstract and the type writes or inherits only a specialization, `ponyc` reports "no body found for method". If two traits each provide a default and the type adds a specialization, it reports "multiple possible bodies for method". If a type adds a specialization to a plain default from one trait, and another trait in its provides list brings a method group with its own specialization, the type is rejected with "multiple possible bodies for method" when the plain default's trait comes first in the provides list. Putting the trait that brings the method group first works around this. In the other cases, write a default method in the type.
+Some programs that compiled before are now rejected. If a trait's method is abstract and the type writes or inherits only a specialization, `ponyc` reports "no body found for method". If two traits each provide a default and the type adds a specialization, it reports "multiple possible bodies for method". If a type adds a specialization to a plain default from one trait, and another trait in its provides list brings a method group with its own specialization, it reports "provided types have different iftype specializations of method". To fix that, write the default method and every specialization in the type. In the other cases, write a default method in the type.
 
 ## Fix false syntax errors in lambdas and partial application
 

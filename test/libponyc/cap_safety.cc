@@ -8636,7 +8636,7 @@ TEST_F(CapSafetyTest, EphemeralLookupIsoOverTrnReceiverValidAndTagRejected)
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
 
-TEST_F(CapSafetyTest, EphemeralFlaggedArrowTraitsDistinctGuardsValid)
+TEST_F(CapSafetyTest, EphemeralFlaggedArrowTraitsDistinctGuardsRejected)
 {
   const char* src =
     "class Pair\n"
@@ -8649,7 +8649,11 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowTraitsDistinctGuardsValid)
     "class C[X, T: Pair #any] is (A[X, T] & B[X, T])\n"
     "  fun f(): U8 => 0\n";
 
-  DO(test_compile(src, "traits"));
+  const char* errs[] = {
+    "provided types have different iftype specializations of method 'f'",
+    NULL
+  };
+  DO(test_expected_errors(src, "traits", errs));
 }
 
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowTraitsDiamondConflictRejected)
