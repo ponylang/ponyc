@@ -4766,9 +4766,36 @@ TEST_F(TraitsTest, EarlierGuardOnTypeArgumentWrittenDifferentlyRejected)
 TEST_F(TraitsTest,
   EarlierGuardOnTypeArgumentWrittenDifferentlyUndecidedRejected)
 {
-  // Both guards stay undecided because `X` and `Y` are open. The earlier guard
-  // subjects `(X, (Foo val | Foo box))` and `(X, Foo box)` do not match under
-  // constraint-exact matching, so structural subtyping rejects C as I.
+  // `Any box` admits `Foo box` and not `(Foo val | Foo box)`, so C can select
+  // its first specialization where I doesn't.
+  const char* src =
+    "class Foo\n"
+    "interface val I[A: Any #read, B: Any val]\n"
+    "  fun f[X: Any val](): (U8 | String)\n"
+    "    iftype (X, A) <: (U8, Any box)\n"
+    "  fun f[X: Any val](): U8 iftype B <: U8\n"
+    "  fun f[X: Any val](): (U8 | String)\n"
+
+    "primitive C[A: Any #read, B: Any val]\n"
+    "  fun f[X: Any val](): (U8 | String)\n"
+    "    iftype (X, A) <: (U8, Any box) => \"oops\"\n"
+    "  fun f[X: Any val](): U8 iftype B <: U8 => 2\n"
+    "  fun f[X: Any val](): (U8 | String) => 0\n"
+
+    "primitive P\n"
+    "  fun apply[Y: Any val]() =>\n"
+    "    let i: I[(Foo val | Foo box), Y] = C[Foo box, Y]\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest,
+  EarlierGuardOnTypeArgumentWrittenDifferentlyUndecidedAccepted)
+{
+  // `(Any val | Any box)` admits both `(Foo val | Foo box)` and `Foo box`, so
+  // C and I select the same specialization for every `X`.
   const char* src =
     "class Foo\n"
     "interface val I[A: Any #read, B: Any val]\n"
@@ -4787,9 +4814,7 @@ TEST_F(TraitsTest,
     "  fun apply[Y: Any val]() =>\n"
     "    let i: I[(Foo val | Foo box), Y] = C[Foo box, Y]\n";
 
-  const char* errs[] = {"right side must be a subtype of left side", NULL};
-
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_compile(src, "expr"));
 }
 
 TEST_F(TraitsTest, EarlierGuardOnOtherTypeArgumentRejected)
