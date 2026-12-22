@@ -231,6 +231,14 @@ bool viewpoint_left_is_ephemeral_isolated(ast_t* l_type,
 bool viewpoint_defers_arrow_container(ast_t* ast);
 
 /**
+ * Whether the flatten pass accepts the left side of `arrow` as a viewpoint: a
+ * capability, `this` or a type parameter; a class type or a viewpoint that the
+ * compiler built (ast_arrow_has_unbuilt_left); or an alias that stands for a
+ * type parameter, or for a class type or a viewpoint that the compiler built.
+ */
+bool viewpoint_left_side_ok(ast_t* arrow);
+
+/**
  * Returns whether the left side of `arrow` can instantiate to a mutable
  * capability (`iso`, `trn`, or `ref`). An `iso^` or `trn^` that the arrow
  * adapts as `val` (viewpoint_arrow_downgrade) does not count.

@@ -200,7 +200,8 @@ TEST_F(AnnotationsTest, AnnotatedObjectLiteralBreakingAConstraint)
     "  new create() => None\n";
 
   const char* errs[] = {
-    "the literal's class is defined outside the enclosing iftype",
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
     NULL
   };
 

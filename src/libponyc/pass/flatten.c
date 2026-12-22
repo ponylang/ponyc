@@ -818,100 +818,46 @@ static ast_result_t flatten_arrow(pass_opt_t* opt, ast_t** astp)
 {
   AST_GET_CHILDREN(*astp, left, right);
 
-  // Keep arrows inside an enclosing arrow's RHS or a type alias body until
-  // the outermost arrow adapts them top-down or alias unfolding reduces them.
-  bool keep = in_enclosing_arrow_or_alias_body(*astp);
-
-  switch(ast_id(left))
-  {
-    case TK_ARROW:
-    {
-      // A left-nested viewpoint in source is an error. One the compiler builds
-      // has AST_FLAG_SYNTHESIZED or whole-type steps on its left side.
-      bool built = ast_checkflag(*astp, AST_FLAG_SYNTHESIZED) ||
-        !arrow_mods_empty(left);
-
 #ifndef PONY_NDEBUG
-      // TODO(#7989): remove with AST_FLAG_ARROW_EPH_VAL.
-      pony_assert(built || (!viewpoint_arrow_eph_val_shadow(*astp) &&
-        arrow_mods_empty(left)));
+  // TODO(#7989): remove with AST_FLAG_ARROW_EPH_VAL.
+  if((ast_id(left) == TK_ARROW) || (ast_id(left) == TK_NOMINAL))
+    pony_assert(!ast_arrow_has_unbuilt_left(*astp) ||
+      !viewpoint_arrow_eph_val_shadow(*astp));
 #endif
 
-      if(!built)
-        break;
-    }
-      // fall-through
-    case TK_ISO:
-    case TK_TRN:
-    case TK_REF:
-    case TK_VAL:
-    case TK_BOX:
-    case TK_TAG:
-    case TK_THISTYPE:
-    case TK_TYPEPARAMREF:
-    {
-      if(keep)
-        return AST_OK;
-
-      ast_t* r_ast = viewpoint_rebuild_arrow(*astp, left, right,
-        VIEWPOINT_REBUILD_KEEP, opt);
-
-      if(r_ast == NULL)
-        return AST_ERROR;
-
-      if(ast_checkflag(*astp, AST_FLAG_SYNTHESIZED))
-        ast_setflag_tree(r_ast, AST_FLAG_SYNTHESIZED);
-
-      defer_adapted(opt, right);
-      ast_replace(astp, r_ast);
-      return AST_OK;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      // An alias whose body is a type parameter is a viewpoint. Any other
-      // body gets the error that writing the body would get.
-      ast_t* unfolded = typealias_unfold(left);
-
-      if((unfolded != NULL) && (ast_id(unfolded) == TK_TYPEPARAMREF))
-      {
-        if(keep)
-        {
-          ast_free_unattached(unfolded);
-          return AST_OK;
-        }
-
-        ast_t* r_ast = viewpoint_rebuild_arrow(*astp, unfolded, right,
-          VIEWPOINT_REBUILD_KEEP, opt);
-        ast_free_unattached(unfolded);
-
-        if(r_ast == NULL)
-          return AST_ERROR;
-
-        defer_whole(opt, left);
-        defer_adapted(opt, right);
-        ast_replace(astp, r_ast);
-        return AST_OK;
-      }
-
-      ast_free_unattached(unfolded);
-      break;
-    }
-
-    case TK_NOMINAL:
-      // The compiler can view a type parameter through a class, but a program
-      // can't write that.
-      if(is_addressof_type(opt->check.frame->type, opt))
-        return AST_OK;
-
-      break;
-
-    default: {}
+  if(!viewpoint_left_side_ok(*astp))
+  {
+    ast_error(opt->check.errors, left,
+      "only 'this', refcaps, and type parameters can be viewpoints");
+    return AST_ERROR;
   }
 
-  ast_error(opt->check.errors, left,
-    "only 'this', refcaps, and type parameters can be viewpoints");
-  return AST_ERROR;
+  // Keep arrows inside an enclosing arrow's RHS or a type alias body until
+  // the outermost arrow adapts them top-down or alias unfolding reduces them.
+  if(in_enclosing_arrow_or_alias_body(*astp))
+    return AST_OK;
+
+  // An alias is a viewpoint as what it stands for.
+  bool alias = ast_id(left) == TK_TYPEALIASREF;
+  ast_t* origin = alias ? typealias_unfold(left) : left;
+  ast_t* r_ast = viewpoint_rebuild_arrow(*astp, origin, right,
+    VIEWPOINT_REBUILD_KEEP, opt);
+
+  if(alias)
+    ast_free_unattached(origin);
+
+  if(r_ast == NULL)
+    return AST_ERROR;
+
+  if(ast_checkflag(*astp, AST_FLAG_SYNTHESIZED))
+    ast_setflag_tree(r_ast, AST_FLAG_SYNTHESIZED);
+
+  if(alias)
+    defer_whole(opt, left);
+
+  defer_adapted(opt, right);
+  ast_replace(astp, r_ast);
+  return AST_OK;
 }
 
 // Process the given provides type

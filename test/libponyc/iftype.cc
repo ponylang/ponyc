@@ -16,6 +16,9 @@
   { const char* errs[] = {err, NULL}; \
     DO(test_expected_errors(src, "ir", errs)); }
 
+#define TEST_COMPILE_IN_DEFAULTS(decls, method) \
+  DO(compile_in_defaults(decls, method))
+
 // Checks one rejected program. The errors of an earlier program in the same
 // test would add to its own, so this starts from a new fixture.
 #define TEST_ERROR_FRAME(src, err, frame) \
@@ -24,9 +27,25 @@
     DO(test_expected_error_with_frame(src, "ir", err, frame)); }
 
 
+// A program whose trait or interface `T1`, as `kind` says, has the default
+// method `method`, which class U1 inherits. `decls` come first.
+static std::string in_default(const char* kind, const char* decls,
+  const char* method)
+{
+  return std::string(decls) + kind + " T1\n" + method +
+    "class U1 is T1\nactor Main\n  new create(env: Env) => None\n";
+}
+
 class IftypeTest : public PassTest
 {
 protected:
+  // Compiles `method` as the default method of a trait and of an interface.
+  void compile_in_defaults(const char* decls, const char* method)
+  {
+    DO(test_compile(in_default("trait", decls, method).c_str(), "ir"));
+    DO(test_compile(in_default("interface", decls, method).c_str(), "ir"));
+  }
+
   void check_merged_trait_copy(const char* nested_param,
     const char* nested_value);
 };
@@ -3583,9 +3602,8 @@ TEST_F(IftypeTest, MethodTypeParameterConstraintInLiteralKeepsTheParameter)
 
 TEST_F(IftypeTest, TraitLiteralTextBreakingAConstraintOutsideIsRejected)
 {
-  // In a trait default, a pass has already resolved the literal's text. The
-  // field type Inc[B] is still written for the literal's class, where it
-  // breaks Inc's constraint.
+  // The field type Inc[B] is written for the literal's class, outside the
+  // iftype, where it breaks Inc's constraint.
   const char* src =
     "class val Inc[B: (U8 | None)]\n"
     "  new val create(b: B) => None\n"
@@ -3609,7 +3627,9 @@ TEST_F(IftypeTest, TraitLiteralTextBreakingAConstraintOutsideIsRejected)
     "  new create(env: Env) =>\n"
     "    C.make(4)\n";
 
-  TEST_ERROR(src, "the literal's class is defined outside the enclosing iftype");
+  const char* errs[] = {"type argument is outside its constraint",
+    "type argument is outside its constraint", NULL};
+  DO(test_expected_errors(src, "ir", errs));
 }
 
 TEST_F(IftypeTest, NarrowingOnTheRightOfAnArrowIsWrittenAsTheCondition)
@@ -4731,6 +4751,607 @@ TEST_F(IftypeTest, FieldThroughIntersectionSupertypeKeepsViewpoint)
     "    iftype U <: (A ref & I ref) then x else C end\n";
 
   TEST_ERROR(src, "function body isn't the result type");
+}
+
+// A lambda's or object literal's text inside an iftype is written for the
+// literal's class before the flatten pass processes it. An arrow in that text
+// whose right side is a union, as written or once the narrowing is written as
+// its supertype, stays an arrow until flatten in the literal's class applies
+// it to each member.
+TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: B->(A | None)) => None}\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeObjectMethodParameterViewpointOverUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read](a: A) =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let o = object fun g(x: B->(A | None)) => None end\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeLambdaParameterNestedViewpointOverUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read, D: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: D->((B->A) | None)) => None}\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverNestedUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read, D: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: D->(B->(A | None))) => None}\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverNarrowingUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "    iftype A <: (Foo ref | None) then\n"
+    "      let l = {(x: B->A) => None}\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeObjectFieldViewpointOverUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let o = object let x: B->(A | None) = None end\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+// An explicit capture type and the type of a captured value are written out
+// of the iftype with the narrowing written as its union supertype.
+TEST_F(IftypeTest, IftypeCaptureTypeViewpointOverNarrowingUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read](a: A) =>\n"
+    "    iftype A <: (Foo ref | None) then\n"
+    "      let l = {()(y: box->A = a) => None}\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => P.f[Foo ref](Foo)\n";
+
+  TEST_COMPILE(src);
+}
+
+// The number `3` is coerced to the written capture type where the lambda is
+// written, before the lambda's class is flattened, so the capture type's arrow
+// over a union is applied to each member when it is written out.
+TEST_F(IftypeTest, IftypeCaptureTypeViewpointOverNarrowingUnionLiteralValue)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: Any #read](a: A) =>\n"
+    "    iftype A <: (U8 val | None) then\n"
+    "      let l = {()(y: box->A = 3): None => None}\n"
+    "      l()\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => P.f[U8](0)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeCaptureViewpointOverNarrowingUnion)
+{
+  const char* src =
+    "class A\n"
+    "class H[U: (A ref | None)]\n"
+    "  let x: U\n"
+    "  new create(x': U) => x = x'\n"
+    "  fun get(): Bool =>\n"
+    "    iftype U <: (A ref | None) then\n"
+    "      let v: box->U = x\n"
+    "      let l = {()(v): Bool => v is None}\n"
+    "      l()\n"
+    "    else\n"
+    "      false\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => H[A ref](A).get()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverIntersection)
+{
+  const char* src =
+    "trait Foo\n"
+    "trait Bar\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "    iftype A <: Foo box then\n"
+    "      let l = {(x: B->(A & Bar box)) => None}\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverNarrowingIntersection)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "    iftype A <: (Foo ref & Any ref) then\n"
+    "      let l = {(x: B->A) => None}\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverUnionInNestedIftypes)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read, C: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      iftype B <: Bar ref then\n"
+    "        let l = {(x: C->(A | B | None)) => None}\n"
+    "      end\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeNestedLambdaParameterViewpointOverUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {() => {(x: B->(A | None)) => None}}\n"
+    "    end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+// The constraints of the type arguments in a literal's text are checked in the
+// literal's class, after the flatten pass has applied each arrow to the
+// members of its right side, a tuple included.
+TEST_F(IftypeTest, IftypeDefaultLambdaTypeArgViewpointOverTupleInUnion)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "class Foo\n"
+    "class Bag[X: Any #read]\n",
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Bag[box->((A, U8) | None)]) => None}\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaArrayTypeArgViewpointOverTupleInUnion)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "class Foo\n",
+    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Array[B->((A, U8) | None)]) => None}\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaTypeArgViewpointOverAliasInUnion)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "class Foo\n"
+    "class Bag[X: Any #read]\n"
+    "type Opt[X] is (X | None)\n",
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Bag[box->(Opt[A] | None)]) => None}\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaTypeArgViewpointOverTuple)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "class Foo\n"
+    "class Bag[X: Any #read]\n",
+    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Bag[B->(A, None)]) => None}\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaTypeArgViewpointOverUnionWithTuple)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "class Foo\n"
+    "class Bag[X: Any #read]\n",
+    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Bag[B->(A | (A, None))]) => None}\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaTypeArgViewpointOverTupleAlias)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "class Foo\n"
+    "class Bag[X: Any #read]\n"
+    "type Tp[X] is (X, None)\n",
+    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Bag[B->Tp[A]]) => None}\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaTypeArgViewpointOverNestedMember)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "class Foo\n"
+    "class Bag[X: Any #read]\n",
+    "  fun f[A: Any #read, D: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Bag[D->((box->(A | None)) | U8)]) => None}\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaTypeArgViewpointOverIntersection)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "class Foo\n"
+    "trait Foo2\n"
+    "trait Bar2\n"
+    "class Bag[X: Bar2 box, Y: Any #read]\n",
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Bag[box->(Foo2 box & Bar2 box), A]) => None}\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaTypeArgValViewpointOverUnion)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "class Foo\n"
+    "class Bag[X: Any val]\n",
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Bag[val->(A | Foo ref)]) => None}\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaTypeArgBreakingAConstraintIsRejected)
+{
+  const char* errs[] = {"type argument is outside its constraint", NULL};
+  const char* decls =
+    "class Foo\n"
+    "class Bag[X: Any val]\n";
+  const char* method =
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Bag[box->(None | A)]) => None}\n"
+    "    end\n";
+
+  DO(test_expected_errors(in_default("trait", decls, method).c_str(), "ir",
+    errs));
+  TearDown();
+  SetUp();
+  DO(test_expected_errors(in_default("interface", decls, method).c_str(),
+    "ir", errs));
+}
+
+// At the top level of a value's type, an alias in the literal's text is
+// written as what it stands for, so the iftype's narrowing in it is kept.
+TEST_F(IftypeTest, IftypeDefaultLambdaAliasInTupleKeepsNarrowing)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "interface Named\n"
+    "  fun name(): String\n"
+    "type Id[X] is X\n",
+    "  fun f[A: Any #read](a: A): String =>\n"
+    "    iftype A <: Named box then\n"
+    "      let l = {(p: (Id[A], U8)): String => p._1.name()}\n"
+    "      l((a, 0))\n"
+    "    else\n"
+    "      \"\"\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaViewpointOfAliasKeepsNarrowing)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "interface Named\n"
+    "  fun name(): String\n"
+    "type Pair[X] is (X, U8)\n",
+    "  fun f[A: Any #read](a: A): String =>\n"
+    "    iftype A <: Named box then\n"
+    "      let l = {(p: box->Pair[A]): String => p._1.name()}\n"
+    "      l((a, 0))\n"
+    "    else\n"
+    "      \"\"\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaAliasUnderViewpointKeepsNarrowing)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "interface Foo\n"
+    "  fun foo(): None => None\n"
+    "type Al[X] is X\n",
+    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "    iftype A <: Foo box then\n"
+    "      let l = {(x: B->Al[A]) => x.foo()}\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaConstrainedAliasKeepsNarrowing)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "interface Foo\n"
+    "  fun foo(): None => None\n"
+    "type Al[X: Foo #read] is X\n",
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo box then\n"
+    "      let l = {(x: (Al[A] | None)) => None}\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaAliasOfClassTypeKeepsNarrowing)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "interface Named\n"
+    "  fun name(): String val\n"
+    "type Many[X: Named val] is Array[X]\n",
+    "  fun f[A: Any val]() =>\n"
+    "    iftype A <: Named val then\n"
+    "      let l = {(x: (Many[A] | None)) => None}\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaTupleAliasInTupleKeepsNarrowing)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "interface Foo\n"
+    "  fun foo(): None => None\n"
+    "type Pair[X] is (X, X)\n",
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo box then\n"
+    "      let l = {(x: (Pair[A], U8)) => x._1._1.foo()}\n"
+    "    end\n");
+}
+
+// An alias of a type parameter is a viewpoint's left side the flatten pass
+// accepts, so the alias holding that viewpoint is unfolded too.
+TEST_F(IftypeTest, IftypeDefaultLambdaAliasHoldingAliasViewpointKeepsNarrowing)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "interface Foo\n"
+    "  fun foo(): None => None\n"
+    "type Al[X] is X\n"
+    "type Id[X] is X\n",
+    "  fun f[A: Any #read, B: Any #read]() =>\n"
+    "    iftype A <: Foo box then\n"
+    "      let l = {(x: (Al[Id[B]->A], U8)) => x._1.foo()}\n"
+    "    end\n");
+}
+
+TEST_F(IftypeTest, IftypeDefaultLambdaUnionAliasKeepsNarrowing)
+{
+  TEST_COMPILE_IN_DEFAULTS(
+    "interface Foo\n"
+    "  fun foo(): None => None\n"
+    "type Opt[X] is (X | None)\n",
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo box then\n"
+    "      let l = {(x: (Opt[A] | U8)): (Foo box | None | U8) => x}\n"
+    "    end\n");
+}
+
+// In a trait default, the type names in the literal's text are already
+// resolved when it is written out of the iftype. The constraints of their type
+// arguments are checked in the literal's class, after the flatten pass applies
+// each arrow to the members of its right side.
+TEST_F(IftypeTest, IftypeTraitLambdaTypeArgViewpointOverUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bag[X: Any #read]\n"
+    "trait T1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Bag[box->(A | None)]) => None}\n"
+    "    end\n"
+    "class U1 is T1\n"
+    "actor Main\n"
+    "  new create(env: Env) => U1.f[Foo ref]()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeInterfaceLambdaTypeArgViewpointOverUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bag[X: Any #read]\n"
+    "interface T1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Bag[box->(A | None)]) => None}\n"
+    "    end\n"
+    "class U1 is T1\n"
+    "actor Main\n"
+    "  new create(env: Env) => U1.f[Foo ref]()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeTraitObjectTypeArgViewpointOverUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bag[X: Any #read]\n"
+    "trait T1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = object fun g(x: Bag[box->(A | None)]) => None end\n"
+    "    end\n"
+    "class U1 is T1\n"
+    "actor Main\n"
+    "  new create(env: Env) => U1.f[Foo ref]()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeTraitLambdaTypeArgViewpointOverIntersection)
+{
+  const char* src =
+    "trait Foo\n"
+    "trait Bar\n"
+    "class Bag[X: Any #read, Y: Any #read]\n"
+    "trait T1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo box then\n"
+    "      let l = {(x: Bag[box->(Foo box & Bar box), A]) => None}\n"
+    "    end\n"
+    "class U1 is T1\n"
+    "actor Main\n"
+    "  new create(env: Env) => U1.f[Foo box]()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeTraitLambdaNestedTypeArgViewpointOverUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bag[X: Any #read]\n"
+    "trait T1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Bag[Bag[box->(A | None)] box]) => None}\n"
+    "    end\n"
+    "class U1 is T1\n"
+    "actor Main\n"
+    "  new create(env: Env) => U1.f[Foo ref]()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeTraitLambdaUnconstrainedTypeArgViewpointOverUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "trait T1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Array[box->(A | None)]) => None}\n"
+    "    end\n"
+    "class U1 is T1\n"
+    "actor Main\n"
+    "  new create(env: Env) => U1.f[Foo ref]()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, IftypeTraitLambdaTypeArgTraitParamViewpointOverUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bag[X: Any #read]\n"
+    "trait T1[B: Any #read]\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Bag[B->(A | None)]) => None}\n"
+    "    end\n"
+    "class U1 is T1[Foo box]\n"
+    "actor Main\n"
+    "  new create(env: Env) => U1.f[Foo ref]()\n";
+
+  TEST_COMPILE(src);
+}
+
+// In a class method the type names in the literal's text aren't resolved yet
+// when it is written out of the iftype.
+TEST_F(IftypeTest, IftypeClassLambdaTypeArgViewpointOverUnion)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bag[X: Any #read]\n"
+    "class U1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Bag[box->(A | None)]) => None}\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => U1.f[Foo ref]()";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(IftypeTest, ReturnInDeepIftypeNesting)

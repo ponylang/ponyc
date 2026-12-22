@@ -2469,7 +2469,8 @@ static bool bare_partial_outside(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
   // iftype checks for. Any other type is the same type outside, and the check
   // of the lambda's body reports it if it isn't valid there.
   ast_t* outside = (!is_static && leads_to_typeparam(inside)) ?
-    typeparam_write_literal_type(opt, inside, ast, true) :
+    typeparam_write_literal_type(opt, inside, ast, true,
+      TYPEPARAM_FLATTENED) :
     typeparam_write_parents_leaving(inside, ast);
 
   if(outside == NULL)

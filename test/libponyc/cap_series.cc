@@ -7647,8 +7647,9 @@ TEST_F(CapSeriesTest, ArrowLeftCapsFollowsDowngrade)
 }
 
 // Reifying a deferred arrow can turn its left side into an arrow without
-// rebuilding the arrow. reify_ast_impl then sets AST_FLAG_SYNTHESIZED on a
-// flagged arrow, so the flatten pass accepts that left side.
+// rebuilding the arrow. Substitution replaced the left side, so reify_ast_impl
+// sets AST_FLAG_ARROW_BUILT on the arrow, with or without
+// AST_FLAG_ARROW_EPH_VAL, and the flatten pass accepts that left side.
 TEST_F(CapSeriesTest, ReifyKeptArrowMarksProvenance)
 {
   const char* src =
@@ -7674,24 +7675,102 @@ TEST_F(CapSeriesTest, ReifyKeptArrowMarksProvenance)
     if(flagged)
       ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
 
-    // The left side is a type parameter, so AST_FLAG_SYNTHESIZED stays clear.
+    // The left side is a type parameter, so AST_FLAG_ARROW_BUILT stays clear.
     ast_arrow_mark_provenance(arrow);
-    ASSERT_FALSE(ast_checkflag(arrow, AST_FLAG_SYNTHESIZED));
+    ASSERT_FALSE(ast_checkflag(arrow, AST_FLAG_ARROW_BUILT));
 
     ast_t* r = reify_defer_arrows(arrow, typeparams, typeargs, &opt, false);
     ASSERT_EQ(TK_ARROW, ast_id(r));
     ASSERT_EQ(TK_ARROW, ast_id(ast_child(r)));
-    ASSERT_EQ(flagged != 0, ast_checkflag(r, AST_FLAG_SYNTHESIZED) != 0);
+    ASSERT_TRUE(ast_checkflag(r, AST_FLAG_ARROW_BUILT));
 
     ast_free_unattached(r);
   }
 }
 
-// An arrow that ast_from_arrow builds from an arrow with
-// AST_FLAG_ARROW_EPH_VAL has that flag too, and with an arrow as its left side
-// it also gets AST_FLAG_SYNTHESIZED, so the flatten pass accepts that left
-// side.
-TEST_F(CapSeriesTest, FromArrowWithArrowLeftMarksProvenance)
+// Reification marks an arrow whose left side it replaced, here a class type
+// substituted for `T`. A class-type left side that it copies unchanged keeps
+// the arrow unmarked.
+TEST_F(CapSeriesTest, ReifyMarksOnlySubstitutedLeftProvenance)
+{
+  const char* src =
+    "class Foo\n"
+    "class H[T: Any #any]\n"
+    "  fun f(x: T->Foo ref) => None\n"
+    "primitive U\n"
+    "  fun g(h: H[Foo box]) => None";
+
+  TEST_COMPILE(src);
+
+  ast_t* h_type = type_of("h");
+  ASSERT_EQ(TK_NOMINAL, ast_id(h_type));
+  ast_t* h_def = (ast_t*)ast_data(h_type);
+  ast_t* typeparams = ast_childidx(h_def, 1);
+  ast_t* typeargs = ast_childidx(h_type, 2);
+
+  ast_t* arrow = reify_defer_arrows(type_of("x"), typeparams, typeargs, &opt,
+    true);
+  ASSERT_EQ(TK_ARROW, ast_id(arrow));
+  ast_t* left = ast_child(arrow);
+  ASSERT_EQ(TK_NOMINAL, ast_id(left));
+  ASSERT_TRUE(ast_checkflag(arrow, AST_FLAG_ARROW_BUILT));
+
+  // Reify the result in place again: its left side has no type parameter.
+  ast_clearflag(arrow, AST_FLAG_ARROW_BUILT);
+  ASSERT_EQ(arrow, reify_defer_arrows(arrow, typeparams, typeargs, &opt,
+    false));
+  ASSERT_EQ(left, ast_child(arrow));
+  ASSERT_FALSE(ast_checkflag(arrow, AST_FLAG_ARROW_BUILT));
+
+  ast_free_unattached(arrow);
+}
+
+// Reification changes the type arguments of an alias on an arrow's left side
+// in place. It marks the arrow when that changes what the alias stands for,
+// and leaves an alias whose type arguments it doesn't change unmarked.
+TEST_F(CapSeriesTest, ReifyMarksChangedAliasLeftProvenance)
+{
+  const char* src =
+    "class Cell[Z: Any #any]\n"
+    "type E[Z: Any #any] is Cell[Z] box\n"
+    "class Foo\n"
+    "class H[S: Any #any]\n"
+    "  fun f[T: Any #any](a: E[S], b: E[T], r: Foo ref) => None\n"
+    "class H2[X]\n"
+    "primitive U\n"
+    "  fun g(h: H2[Foo box]) => None";
+
+  TEST_COMPILE(src);
+
+  ast_t* a = type_of("a");
+  ast_t* b = type_of("b");
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(a));
+  ASSERT_EQ(TK_TYPEALIASREF, ast_id(b));
+  ast_t* typeparams = ast_childidx(ast_nearest(a, TK_FUN), 2);
+  ast_t* typeargs = ast_childidx(type_of("h"), 2);
+
+  ast_t* unchanged = make_test_arrow(a, type_of("r"));
+  ast_t* left = ast_child(unchanged);
+  ASSERT_EQ(unchanged, reify_defer_arrows(unchanged, typeparams, typeargs,
+    &opt, false));
+  ASSERT_EQ(left, ast_child(unchanged));
+  ASSERT_FALSE(ast_checkflag(unchanged, AST_FLAG_ARROW_BUILT));
+  ast_free_unattached(unchanged);
+
+  ast_t* changed = make_test_arrow(b, type_of("r"));
+  left = ast_child(changed);
+  ASSERT_EQ(changed, reify_defer_arrows(changed, typeparams, typeargs, &opt,
+    false));
+  ASSERT_EQ(left, ast_child(changed));
+  ASSERT_EQ(TK_NOMINAL, ast_id(ast_childidx(ast_childidx(left, 1), 0)));
+  ASSERT_TRUE(ast_checkflag(changed, AST_FLAG_ARROW_BUILT));
+  ast_free_unattached(changed);
+}
+
+// ast_from_arrow copies AST_FLAG_ARROW_BUILT from `orig`, whatever the left
+// side, and with or without AST_FLAG_ARROW_EPH_VAL. AST_FLAG_SYNTHESIZED on
+// `orig` doesn't give the new arrow AST_FLAG_ARROW_BUILT.
+TEST_F(CapSeriesTest, FromArrowKeepsProvenance)
 {
   const char* src =
     "class Foo\n"
@@ -7703,21 +7782,110 @@ TEST_F(CapSeriesTest, FromArrowWithArrowLeftMarksProvenance)
   ast_t* x = type_of("x");
   ASSERT_EQ(TK_ARROW, ast_id(x));
 
-  for(int flagged = 0; flagged < 2; flagged++)
+  for(int arrow_left = 0; arrow_left < 2; arrow_left++)
   {
-    ast_t* orig = ast_dup(x);
+    for(int flagged = 0; flagged < 2; flagged++)
+    {
+      for(int built = 0; built < 2; built++)
+      {
+        ast_t* orig = ast_dup(x);
 
-    if(flagged)
-      ast_setflag(orig, AST_FLAG_ARROW_EPH_VAL);
+        if(flagged)
+          ast_setflag(orig, AST_FLAG_ARROW_EPH_VAL);
 
-    ast_t* arrow = ast_from_arrow(orig, ast_dup(x),
-      ast_dup(ast_childidx(x, 1)));
-    ASSERT_EQ(TK_ARROW, ast_id(ast_child(arrow)));
-    ASSERT_EQ(flagged != 0,
-      ast_checkflag(arrow, AST_FLAG_ARROW_EPH_VAL) != 0);
-    ASSERT_EQ(flagged != 0, ast_checkflag(arrow, AST_FLAG_SYNTHESIZED) != 0);
+        if(built)
+          ast_setflag(orig, AST_FLAG_ARROW_BUILT);
 
-    ast_free_unattached(arrow);
-    ast_free_unattached(orig);
+        ast_t* left = arrow_left ? ast_dup(x) : ast_dup(ast_child(x));
+        ast_t* arrow = ast_from_arrow(orig, left,
+          ast_dup(ast_childidx(x, 1)));
+        ASSERT_EQ(flagged != 0,
+          ast_checkflag(arrow, AST_FLAG_ARROW_EPH_VAL) != 0);
+        ASSERT_EQ(built != 0, ast_checkflag(arrow, AST_FLAG_ARROW_BUILT) != 0);
+
+        ast_free_unattached(arrow);
+        ast_free_unattached(orig);
+      }
+    }
   }
+
+  ast_t* orig = ast_dup(x);
+  ast_setflag(orig, AST_FLAG_SYNTHESIZED);
+  ast_t* arrow = ast_from_arrow(orig, ast_dup(x), ast_dup(ast_childidx(x, 1)));
+  ASSERT_FALSE(ast_checkflag(arrow, AST_FLAG_ARROW_BUILT));
+  ast_free_unattached(arrow);
+  ast_free_unattached(orig);
+}
+
+// viewpoint_type keeps a class type as the left side of the arrow it builds
+// and marks that arrow. An arrow with a capability left side gets no mark.
+TEST_F(CapSeriesTest, ViewpointWithClassOriginMarksProvenance)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[T](xs: Seq[T] box) ? =>\n"
+    "    let x = xs(0)?";
+
+  TEST_COMPILE(src);
+
+  ast_t* xs = type_of("xs");
+  ASSERT_EQ(TK_NOMINAL, ast_id(xs));
+  ast_t* x = type_of("x");
+  ASSERT_EQ(TK_ARROW, ast_id(x));
+  ast_t* t = ast_childidx(x, 1);
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(t));
+
+  ast_t* arrow = viewpoint_type(xs, t, &opt);
+  ASSERT_EQ(TK_ARROW, ast_id(arrow));
+  ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(arrow)));
+  ASSERT_TRUE(ast_checkflag(arrow, AST_FLAG_ARROW_BUILT));
+  ast_free_unattached(arrow);
+
+  ast_t* box = ast_from(xs, TK_BOX);
+  arrow = viewpoint_type(box, t, &opt);
+  ASSERT_EQ(TK_ARROW, ast_id(arrow));
+  ASSERT_EQ(TK_BOX, ast_id(ast_child(arrow)));
+  ASSERT_FALSE(ast_checkflag(arrow, AST_FLAG_ARROW_BUILT));
+  ast_free_unattached(arrow);
+  ast_free_unattached(box);
+}
+
+// The flatten pass rejects an arrow with a class-type or left-nested left side
+// unless the compiler built that left side. AST_FLAG_SYNTHESIZED doesn't count
+// as built.
+TEST_F(CapSeriesTest, UnbuiltLeftPredicateProvenance)
+{
+  const char* src =
+    "class Foo\n"
+    "class H[T: Any #any]\n"
+    "  fun f(x: T->Foo ref) => None\n"
+    "primitive P\n"
+    "  fun g[T](xs: Seq[T] box) ? =>\n"
+    "    let y = xs(0)?";
+
+  TEST_COMPILE(src);
+
+  ast_t* x = type_of("x");
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(ast_child(x)));
+  ASSERT_FALSE(ast_arrow_has_unbuilt_left(x));
+
+  ast_t* nominal = ast_dup(type_of("y"));
+  ASSERT_EQ(TK_ARROW, ast_id(nominal));
+  ASSERT_EQ(TK_NOMINAL, ast_id(ast_child(nominal)));
+  ast_clearflag(nominal, AST_FLAG_ARROW_BUILT);
+  ASSERT_TRUE(ast_arrow_has_unbuilt_left(nominal));
+  ast_setflag(nominal, AST_FLAG_SYNTHESIZED);
+  ASSERT_TRUE(ast_arrow_has_unbuilt_left(nominal));
+  ast_setflag(nominal, AST_FLAG_ARROW_BUILT);
+  ASSERT_FALSE(ast_arrow_has_unbuilt_left(nominal));
+  ast_free_unattached(nominal);
+
+  ast_t* nested = ast_from_arrow(x, ast_dup(x), ast_dup(ast_childidx(x, 1)));
+  ASSERT_EQ(TK_ARROW, ast_id(ast_child(nested)));
+  ASSERT_TRUE(ast_arrow_has_unbuilt_left(nested));
+  ast_setflag(nested, AST_FLAG_SYNTHESIZED);
+  ASSERT_TRUE(ast_arrow_has_unbuilt_left(nested));
+  ast_setflag(nested, AST_FLAG_ARROW_BUILT);
+  ASSERT_FALSE(ast_arrow_has_unbuilt_left(nested));
+  ast_free_unattached(nested);
 }

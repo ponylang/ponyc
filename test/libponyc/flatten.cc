@@ -2,6 +2,7 @@
 #include <platform.h>
 
 #include <string>
+#include <vector>
 
 #include <ast/ast.h>
 #include <ast/error.h>
@@ -24,15 +25,21 @@
 class FlattenTest: public PassTest
 {
 protected:
-  // Check that `src` fails at the flatten pass with exactly one error, `msg`,
-  // on line `line`.
-  void expect_one_error_at(const char* src, const char* msg, size_t line)
+  // Check that `src` fails at `pass` with exactly `count` errors, each
+  // `msg` at `line`:`column`.
+  void expect_errors_at(const char* src, const char* msg, size_t count,
+    size_t line, size_t column, const char* pass = "flatten")
   {
-    const char* errs[] = {msg, NULL};
-    DO(test_expected_errors(src, "flatten", errs));
-    errormsg_t* e = errors_get_first(opt.check.errors);
-    ASSERT_NE((void*)NULL, e);
-    ASSERT_EQ(line, e->line);
+    std::vector<const char*> errs(count, msg);
+    errs.push_back(NULL);
+    DO(test_expected_errors(src, pass, errs.data()));
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+    {
+      ASSERT_EQ(line, e->line);
+      ASSERT_EQ(column, e->pos);
+    }
   }
 };
 
@@ -755,6 +762,17 @@ TEST_F(FlattenTest, ViewpointRightAliasChecksConstraints)
   TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
 
+TEST_F(FlattenTest, AliasViewpointRightAliasChecksConstraints)
+{
+  const char* src =
+    "type Id[X: Any #any] is X\n"
+    "type C[T: Any val] is (T | None)\n"
+    "primitive P\n"
+    "  fun f[T: Any #read](x: Id[T]->C[String ref]) => None";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}
+
 TEST_F(FlattenTest, ViewpointRightAliasInUnionChecksConstraints)
 {
   const char* src =
@@ -1451,13 +1469,13 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointRejected)
     "class C[A: Any #any, B: Any #any]\n"
     "  fun f(x: (A->B)->Foo ref) => None";
 
-  DO(expect_one_error_at(src, left_nested_viewpoint_error, 3));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 3, 13));
 }
 
 // The scope pass copies an iftype's supertype into a narrowed type
-// parameter's constraint and marks the copy compiler-written. Flatten reports
-// the left-nested viewpoint where the program wrote it, once.
-TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeTypeArgReportedOnce)
+// parameter's constraint. Flatten checks the copy as the program's text, so it
+// reports the left-nested viewpoint at the written position twice.
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeTypeArgRejectedTwice)
 {
   const char* src =
     "class Foo\n"
@@ -1468,10 +1486,10 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeTypeArgReportedOnce)
     "      None\n"
     "    end";
 
-  DO(expect_one_error_at(src, left_nested_viewpoint_error, 5));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 5, 23));
 }
 
-TEST_F(FlattenTest, WrittenLeftNestedViewpointInMethodGuardTypeArgReportedOnce)
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInMethodGuardTypeArgRejectedTwice)
 {
   const char* src =
     "class Foo\n"
@@ -1480,10 +1498,10 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInMethodGuardTypeArgReportedOnce)
     "  fun f(): U8 iftype A <: Box2[(B->C)->Foo ref] => 1\n"
     "  fun f(): U8 => 0";
 
-  DO(expect_one_error_at(src, left_nested_viewpoint_error, 4));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 4, 33));
 }
 
-TEST_F(FlattenTest, WrittenLeftNestedViewpointInOrGuardTypeArgReportedOnce)
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInOrGuardTypeArgRejectedTwice)
 {
   const char* src =
     "class Foo\n"
@@ -1492,10 +1510,10 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInOrGuardTypeArgReportedOnce)
     "  fun f(): U8 iftype A <: Box2[(B->C)->Foo ref] or A <: Foo ref => 1\n"
     "  fun f(): U8 => 0";
 
-  DO(expect_one_error_at(src, left_nested_viewpoint_error, 4));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 4, 33));
 }
 
-TEST_F(FlattenTest, WrittenLeftNestedViewpointInTupleIftypeReportedOnce)
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInTupleIftypeRejectedTwice)
 {
   const char* src =
     "class Foo\n"
@@ -1506,5 +1524,1327 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInTupleIftypeReportedOnce)
     "      None\n"
     "    end";
 
-  DO(expect_one_error_at(src, left_nested_viewpoint_error, 5));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 5, 29));
+}
+
+// A value read through a class type has a viewpoint type whose left side is
+// that class type, such as `Seq[T] box->T`. A lambda, an object literal or a
+// partial application that captures the value, or takes a parameter or result
+// of that type, places the type in its class, which the flatten pass then
+// processes. The compiler built that left side, so the program compiles.
+TEST_F(FlattenTest, ClassOriginViewpointCapturedByObjectLiteral)
+{
+  const char* src =
+    "interface A[T]\n"
+    "primitive P\n"
+    "  fun a[T](xs: Seq[T] box): A[T] ? =>\n"
+    "    let x = xs(0)?\n"
+    "    object\n"
+    "      fun apply(): box->T => x\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ClassOriginViewpointCapturedByLambda)
+{
+  const char* src =
+    "interface A[T]\n"
+    "primitive P\n"
+    "  fun a[T](xs: Seq[T] box): A[T] ? =>\n"
+    "    let x = xs(0)?\n"
+    "    {()(x): box->T => x}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ClassOriginViewpointCapturedByValue)
+{
+  const char* src =
+    "interface Foo\n"
+    "  fun foo(): None\n"
+    "primitive P\n"
+    "  fun f[T: Foo #read](xs: Seq[T] box) ? =>\n"
+    "    let x = xs(0)?\n"
+    "    let l = {()(y = x) => y.foo()}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ClassOriginViewpointPartialApplicationReceiver)
+{
+  const char* src =
+    "interface Foo\n"
+    "  fun foo(): None\n"
+    "primitive P\n"
+    "  fun f[T: Foo #read](xs: Seq[T] box) ? =>\n"
+    "    let x = xs(0)?\n"
+    "    let g = x~foo()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ClassOriginViewpointPartialApplicationParameter)
+{
+  const char* src =
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "  fun same(x: this->A): None => None\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](c: Cell[A] box) =>\n"
+    "    let g = c~same()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ClassOriginViewpointPartialApplicationResult)
+{
+  const char* src =
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "  fun get(): this->A => item\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](c: Cell[A] box) =>\n"
+    "    let g = c~get()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ClassOriginViewpointConsumedIntoActorLiteral)
+{
+  const char* src =
+    "interface Foo\n"
+    "  fun foo(): None\n"
+    "primitive P\n"
+    "  fun f[T: Foo val](xs: Seq[T] box) ? =>\n"
+    "    var x = xs(0)?\n"
+    "    let o = object tag\n"
+    "      let y: T = consume x\n"
+    "      be go() => y.foo()\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ClassOriginViewpointThroughAliasReceiver)
+{
+  const char* src =
+    "type S[T] is Seq[T] box\n"
+    "interface Foo\n"
+    "  fun foo(): None\n"
+    "primitive P\n"
+    "  fun f[T: Foo #read](xs: S[T]) ? =>\n"
+    "    let x = xs(0)?\n"
+    "    let l = {()(x) => x.foo()}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ClassOriginViewpointThroughUnionReceiverCaptured)
+{
+  const char* src =
+    "interface Foo\n"
+    "  fun foo(): None\n"
+    "primitive P\n"
+    "  fun f[T: Foo #read](xs: (Seq[T] box | Array[T] box)) ? =>\n"
+    "    let x = xs(0)?\n"
+    "    let l = {()(x) => x.foo()}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ClassOriginViewpointCapturedInIftype)
+{
+  const char* src =
+    "interface Named\n"
+    "  fun name(): String\n"
+    "primitive P\n"
+    "  fun f[T: Any #read](xs: Seq[T] box) ? =>\n"
+    "    iftype T <: Named #read then\n"
+    "      let x = xs(0)?\n"
+    "      let l = {()(x) => None}\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ClassOriginViewpointChainCaptured)
+{
+  const char* src =
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "primitive P\n"
+    "  fun f[U: Any #read, T: Cell[U] #read](xs: Seq[T] box) ? =>\n"
+    "    let x = xs(0)?.item\n"
+    "    let l = {()(x) => None}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ClassOriginViewpointPartialApplicationOfResult)
+{
+  const char* src =
+    "class A\n"
+    "  fun get(): U64 => 0\n"
+    "\n"
+    "class W[X: A #read]\n"
+    "  var f: X\n"
+    "  new create(x: X) => f = consume x\n"
+    "  fun box get(): this->X => f\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[T: A #read](h: W[T] box): U64 =>\n"
+    "    let a = h.get()\n"
+    "    let pa = a~get()\n"
+    "    pa()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[A ref](W[A ref](A))";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, ClassOriginViewpointPartialApplicationThroughAliasReceiver)
+{
+  const char* src =
+    "type CB[A] is Cell[A] box\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "  fun same(x: this->A): None => None\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](c: CB[A]) =>\n"
+    "    let g = c~same()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest,
+  ClassOriginViewpointPartialApplicationResultThroughAliasReceiver)
+{
+  const char* src =
+    "type CB[A] is Cell[A] box\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "  fun get(): this->A => item\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](c: CB[A]) =>\n"
+    "    let g = c~get()";
+
+  TEST_COMPILE(src);
+}
+
+// An ephemeral class-type origin keeps its `^`, so `x` is `val` and can call
+// a `box` method; a capability token in its place would make it `tag`.
+TEST_F(FlattenTest, EphemeralClassOriginCapturedByLambda)
+{
+  const char* src =
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "interface NonTupleX\n"
+    "  fun foo(): None\n"
+    "primitive P\n"
+    "  fun f[A: NonTupleX box](h: Cell[A] iso) =>\n"
+    "    let x = (consume h).item\n"
+    "    let l = {()(x) => x.foo()}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, EphemeralClassOriginCapturedByValue)
+{
+  const char* src =
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "interface NonTupleX\n"
+    "  fun foo(): None\n"
+    "primitive P\n"
+    "  fun f[A: NonTupleX ref](h: Cell[A] iso) =>\n"
+    "    let x = (consume h).item\n"
+    "    let l = {()(y = x) => None}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, EphemeralClassOriginPartialApplication)
+{
+  const char* src =
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n"
+    "interface NonTupleX\n"
+    "  fun foo(): None\n"
+    "primitive P\n"
+    "  fun f[A: NonTupleX box](h: Cell[A] iso) =>\n"
+    "    let x = (consume h).item\n"
+    "    let g = x~foo()";
+
+  TEST_COMPILE(src);
+}
+
+// The names pass substitutes the type arguments into a default type argument
+// such as `B = T->A`. A class type or a viewpoint for `T` becomes the left
+// side of that viewpoint.
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfClassDefault)
+{
+  const char* src =
+    "class Foo\n"
+    "class C[A: Any ref, T = Foo box, B = T->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: C[A]) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfViewpointDefault)
+{
+  const char* src =
+    "class C[X: Any #read, A: Any ref, T = X->A, U = T->A]\n"
+    "primitive P\n"
+    "  fun f[X: Any #read, A: Any ref](x: C[X, A]) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenClassTypeArg)
+{
+  const char* src =
+    "class Foo\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: C[A, Foo box]) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenViewpointTypeArg)
+{
+  const char* src =
+    "class C[X: Any #read, A: Any ref, T, U = T->A]\n"
+    "primitive P\n"
+    "  fun f[X: Any #read, A: Any ref](x: C[X, A, X->A]) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenEphemeralClassTypeArg)
+{
+  const char* src =
+    "class Foo\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "  new create() => None\n"
+    "primitive P\n"
+    "  fun f[A: Any ref]() =>\n"
+    "    let c: C[A, Foo iso^] = C[A, Foo iso^]";
+
+  TEST_COMPILE(src);
+}
+
+// In the lambda's `box` apply, reading the captured value gives a `box->`
+// viewpoint, not `T`.
+TEST_F(FlattenTest, ClassOriginViewpointCaptureKeepsViewpointRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun a[T](xs: Seq[T] box): {(): T} ? =>\n"
+    "    let x = xs(0)?\n"
+    "    {()(x): T => x}";
+
+  DO(expect_errors_at(src, "function body isn't the result type", 1, 4, 18,
+    "expr"));
+}
+
+// In a `ref` apply, reading the captured field gives the field's type. That
+// type is still `Seq[T] box->T`, not `T`.
+TEST_F(FlattenTest,
+  ClassOriginViewpointCaptureInRefLambdaKeepsViewpointRejected)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun a[T](xs: Seq[T] box): {ref(): T} ? =>\n"
+    "    let x = xs(0)?\n"
+    "    {ref()(x): T => x}";
+
+  DO(expect_errors_at(src, "function body isn't the result type", 1, 4, 21,
+    "expr"));
+}
+
+// A class type that the program writes as a viewpoint is rejected where it
+// is written, wherever the compiler later copies it.
+TEST_F(FlattenTest, WrittenClassOriginViewpointRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: Foo ref->A) => None";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 3, 24));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointInLocalRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](a: A) =>\n"
+    "    let x: Foo box->A = a";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 4, 12));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointInLambdaParameterRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any ref]() =>\n"
+    "    let l = {(x: Foo box->A) => None}";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 4, 18, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointInLambdaCaptureTypeRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](a: A) =>\n"
+    "    let l = {()(x: Foo box->A = a) => None}";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 4, 20));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointInObjectLiteralFieldRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](a: A) =>\n"
+    "    let o = object let x: Foo box->A = a end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 4, 27, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeCaptureTypeRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read](a: A) =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {()(x: Foo box->A = a) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 22));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointInAliasBodyRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "type Al[A] is (Foo box->A)\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: Al[A]) => None";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 2, 16));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointInDefaultTypeArgRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "class C[A: Any ref, B = Foo box->A]";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 2, 25));
+}
+
+// A literal's text inside an iftype is written for the literal's class,
+// outside the iftype. Flatten checks the written copy where the class is
+// processed, and reports at the position of the type's root.
+TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeLambdaParameterRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Foo box->A) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 27, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeObjectFieldRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read](a: A) =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let o = object let x: Foo box->A = a end\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 36, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeLambdaResultRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read](a: A) =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {()(a): Foo box->A => a}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 30, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeLambdaBodyRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read](a: A) =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {() => let z: (Foo box->A | None) = None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 41, "expr"));
+}
+
+TEST_F(FlattenTest,
+  WrittenClassOriginViewpointInIftypeObjectMethodParameterRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read](a: A) =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let o = object fun g(x: Foo box->A) => None end\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 38, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeUnionRightRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Foo box->(A | None)) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 27, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeLambdaParameterRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read, C: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: (B->C)->A) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 26, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeLambdaBodyRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read, C: Any #read](a: A) =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {() => let z: ((B->C)->A | None) = None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 40, "expr"));
+}
+
+TEST_F(FlattenTest,
+  WrittenLeftNestedViewpointInIftypeObjectMethodParameterRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read, C: Any #read](a: A) =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let o = object fun g(x: (B->C)->A) => None end\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 37, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeLambdaResultRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read, C: Any #read](a: A) =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {()(a): (B->C)->A => a}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 29, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeObjectFieldRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read, C: Any #read](a: A) =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let o = object let x: (B->C)->A = a end\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 35, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeTupleRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read, C: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: ((B->C)->A, None)) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 30, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeNestedLambdaRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read, C: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {() => {(x: (B->C)->A) => None}}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 33, "expr"));
+}
+
+// The right side of these arrows is a union or an intersection, as written or
+// once the narrowing is written as its supertype. Flatten checks each member
+// in the literal's class before it applies the arrow to the members.
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeUnionRightRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read, C: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: (B->C)->(A | None)) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 26, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointNestedInIftypeUnionRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, D: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: D->((Foo box->A) | None)) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 21, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenLeftNestedViewpointNestedInIftypeUnionRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read, C: Any #read, D: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: D->(((B->C)->A) | None)) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 21, "expr"));
+}
+
+TEST_F(FlattenTest,
+  WrittenLeftNestedViewpointNestedInIftypeUnionUnderCapRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read, B: Any #read, C: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: box->(((B->C)->A) | None)) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 23, "expr"));
+}
+
+TEST_F(FlattenTest,
+  WrittenClassOriginViewpointNestedInIftypeUnionUnderCapRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: box->((Foo box->A) | None)) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 23, "expr"));
+}
+
+TEST_F(FlattenTest,
+  WrittenClassOriginViewpointNestedInIftypeTypeArgUnionRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "class Box2[X: Any #read]\n"
+    "primitive P\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: Box2[box->((Foo box->A) | None)]) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 20, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointOverNarrowingUnionRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: (Foo ref | None) then\n"
+    "      let l = {(x: Foo box->A) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 27, "expr"));
+}
+
+TEST_F(FlattenTest,
+  WrittenClassOriginViewpointNestedInIftypeIntersectionUnderCapRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(x: box->((Foo box->A) & Any box)) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 23, "expr"));
+}
+
+// The names pass substitutes a copy of the type argument, reduced to
+// `Bar box`, into `B = T->A`. The written argument stays `Foo box->Bar ref`,
+// so its forbidden viewpoint is reported once.
+TEST_F(FlattenTest, WrittenForbiddenTypeArgInDefaultReportedOnce)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](c: C[A, Foo box->Bar ref]) => None";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 29));
+}
+
+// The scope pass copies a written supertype, in an iftype condition or a
+// method guard, into a narrowed constraint. Flatten checks the original and
+// the copy, so it reports the viewpoint at the written position twice.
+TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeTypeArgRejectedTwice)
+{
+  const char* src =
+    "class Foo\n"
+    "class Box2[X]\n"
+    "primitive P\n"
+    "  fun test[A: Any #any, C: Any #any]() =>\n"
+    "    iftype A <: Box2[Foo box->C] then\n"
+    "      None\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 5, 22));
+}
+
+TEST_F(FlattenTest,
+  WrittenClassOriginViewpointInMethodGuardTypeArgRejectedTwice)
+{
+  const char* src =
+    "class Foo\n"
+    "class Box2[X]\n"
+    "class G[A: Any #any, C: Any #any]\n"
+    "  fun f(): U8 iftype A <: Box2[Foo box->C] => 1\n"
+    "  fun f(): U8 => 0";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 4, 32));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointInOrGuardTypeArgRejectedTwice)
+{
+  const char* src =
+    "class Foo\n"
+    "class Box2[X]\n"
+    "class G[A: Any #any, C: Any #any]\n"
+    "  fun f(): U8 iftype A <: Box2[Foo box->C] or A <: Foo ref => 1\n"
+    "  fun f(): U8 => 0";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 4, 32));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointInTupleIftypeRejectedTwice)
+{
+  const char* src =
+    "class Foo\n"
+    "class Box2[X]\n"
+    "primitive P\n"
+    "  fun test[A: Any #any, C: Any #any]() =>\n"
+    "    iftype (A, C) <: (Box2[Foo box->C], Foo ref) then\n"
+    "      None\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 5, 28));
+}
+
+// Writing a trait default's literal text out of the iftype leaves a top-level
+// alias as written when its type arguments hold a viewpoint that the flatten
+// pass rejects. The flatten pass then reports that viewpoint in the literal's
+// class, as it does for a class method's literal.
+TEST_F(FlattenTest, WrittenClassOriginViewpointInTraitLiteralAliasArgRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "type Al[Q, R] is (Q | R)\n"
+    "trait T1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(y: (Al[Foo box->Foo ref, A] | U8)) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 45, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenViewpointUnderArrowInTraitLiteralAliasArgRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "type Al[Q, R] is (Q | R)\n"
+    "trait T1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(y: (Al[box->(Foo box->Foo ref), A] | U8)) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 52, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenViewpointInUnionInTraitLiteralAliasArgRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "type Al[Q, R] is (Q | R)\n"
+    "trait T1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(y: (Al[(Foo box->Foo ref | None), A] | U8)) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 54, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenViewpointInTraitLiteralSecondAliasArgRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "type Al[Q, R] is (Q | R)\n"
+    "trait T1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(y: (Al[A, Foo box->Foo ref] | U8)) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 45, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenAliasViewpointInTraitLiteralAliasArgRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "type Al[Q, R] is (Q | R)\n"
+    "type FA is Foo box\n"
+    "trait T1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(y: (Al[FA->Foo ref, A] | U8)) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 7, 40, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenClassOriginViewpointInLiteralAliasArgRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "type Al[Q, R] is (Q | R)\n"
+    "class C1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    iftype A <: Foo ref then\n"
+    "      let l = {(y: (Al[Foo box->Foo ref, A] | U8)) => None}\n"
+    "    end";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 45, "expr"));
+}
+
+// A literal's class is made during the expr pass, when the definitions it
+// names can already be past the flatten pass. A default type argument copied
+// from such a definition goes through the literal class's flatten pass like
+// the rest of its text, so the type parameter substituted into it gets its
+// capability.
+TEST_F(FlattenTest, DefaultTypeArgViewpointInLambdaParameter)
+{
+  const char* src =
+    "class C2[A: Any #read, B = box->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    let l = {(x: C2[A]) => None}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, SecondDefaultTypeArgViewpointInLambdaParameter)
+{
+  const char* src =
+    "class C2[A: Any #read, B = U8, D = box->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    let l = {(x: C2[A]) => None}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointInObjectLiteralField)
+{
+  const char* src =
+    "class C2[A: Any #read, B = box->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    let o = object let x: (C2[A] | None) = None end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointInObjectLiteralMethod)
+{
+  const char* src =
+    "class C2[A: Any #read, B = box->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    let o = object fun g(x: C2[A]) => None end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointInLambdaBodyLocal)
+{
+  const char* src =
+    "class C2[A: Any #read, B = box->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    let l = {() => let y: (C2[A] | None) = None}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointInLambdaParameterMeetsConstraint)
+{
+  const char* src =
+    "class C2[A: Any #any, B: Any #any = box->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any val]() =>\n"
+    "    let l = {(x: C2[A]) => None}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenClassTypeArgInLambda)
+{
+  const char* src =
+    "class Foo\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref]() =>\n"
+    "    let l = {(c: C[A, Foo box]) => None}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointInTraitLambdaParameter)
+{
+  const char* src =
+    "class C2[A: Any #read, B = box->A]\n"
+    "trait T1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    let l = {(x: C2[A]) => None}\n"
+    "class U1 is T1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointInInterfaceLambdaParameter)
+{
+  const char* src =
+    "class C2[A: Any #read, B = box->A]\n"
+    "interface I1\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    let l = {(x: C2[A]) => None}\n"
+    "class U1 is I1";
+
+  TEST_COMPILE(src);
+}
+
+// The default of a provided trait's type parameter is resolved in the
+// literal's class, like any other type in its text.
+TEST_F(FlattenTest, DefaultTypeArgViewpointInObjectLiteralProvides)
+{
+  const char* src =
+    "trait Tr[A: Any #read, B: Any #any = box->A]\n"
+    "  fun m(x: B) => None\n"
+    "primitive P\n"
+    "  fun f[A: Any #read]() =>\n"
+    "    let o = object is Tr[A] end";
+
+  TEST_COMPILE(src);
+}
+
+// An alias substituted into a default viewpoint's left side is accepted when
+// its body would be.
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenAliasTypeArg)
+{
+  const char* src =
+    "class Foo\n"
+    "type FA is Foo box\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: C[A, FA]) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasDefault)
+{
+  const char* src =
+    "class Foo\n"
+    "type FA is Foo box\n"
+    "class C[A: Any ref, T = FA, B = T->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: C[A]) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasOfViewpoint)
+{
+  const char* src =
+    "type V[X, Y] is X->Y\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "primitive P\n"
+    "  fun f[X: Any #read, A: Any ref](x: C[A, V[X, A]]) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasOfCapabilityViewpoint)
+{
+  const char* src =
+    "type AR[Z: Any #any] is box->Z\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: C[A, AR[A]]) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfGenericAlias)
+{
+  const char* src =
+    "class Foo\n"
+    "type W[Z] is Z\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: C[A, W[Foo box]]) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasInAliasBody)
+{
+  const char* src =
+    "class Foo\n"
+    "type FA is Foo box\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "type AL[A: Any ref] is C[A, FA]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: AL[A]) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasInNominalDefault)
+{
+  const char* src =
+    "class Foo\n"
+    "type FA is Foo box\n"
+    "class Box2[X: Any #any]\n"
+    "class D[A: Any ref, T: Any #read, B: Any #any = Box2[T->A]]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: D[A, FA]) => None";
+
+  TEST_COMPILE(src);
+}
+
+// Substitution changes the type argument of the alias on the default's left
+// side in place, so the alias then stands for a class type.
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasLeftChangedInPlace)
+{
+  const char* src =
+    "class Foo\n"
+    "type E[Z] is Z\n"
+    "class C[A: Any ref, T, B = E[T]->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: C[A, Foo box]) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfEphemeralAliasLeftChangedInPlace)
+{
+  const char* src =
+    "class Foo\n"
+    "type E[Z] is Z^\n"
+    "class C[A: Any ref, T, B = E[T]->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: C[A, Foo box]) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasInTrait)
+{
+  const char* src =
+    "class Foo\n"
+    "type FA is Foo box\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "trait T1\n"
+    "  fun f[A: Any ref](x: C[A, FA]) => None\n"
+    "class U1 is T1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasInInterface)
+{
+  const char* src =
+    "class Foo\n"
+    "type FA is Foo box\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "interface I1\n"
+    "  fun f[A: Any ref](x: C[A, FA]) => None\n"
+    "class U1 is I1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasInClass)
+{
+  const char* src =
+    "class Foo\n"
+    "type FA is Foo box\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "class U1\n"
+    "  fun f[A: Any ref](x: C[A, FA]) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasInLambda)
+{
+  const char* src =
+    "class Foo\n"
+    "type FA is Foo box\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref]() =>\n"
+    "    let l = {(c: C[A, FA]) => None}";
+
+  TEST_COMPILE(src);
+}
+
+// An alias the program writes as a viewpoint is a viewpoint only when its
+// body is a type parameter.
+TEST_F(FlattenTest, WrittenAliasOfClassTypeViewpointRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "type FA is Foo box\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: FA->A) => None";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 4, 24));
+}
+
+TEST_F(FlattenTest, WrittenAliasOfClassTypeViewpointInLambdaRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "type FA is Foo box\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](a: A) =>\n"
+    "    let l = {(x: FA->A) => None}";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 18, "expr"));
+}
+
+TEST_F(FlattenTest, WrittenAliasOfClassTypeViewpointInDefaultRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "type FA is Foo box\n"
+    "class C[A: Any ref, B = FA->A]";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 3, 25));
+}
+
+// An alias of a union, a tuple or an intersection is rejected when it is
+// substituted into a default viewpoint's left side.
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasOfUnionRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "type FU is (Foo box | Bar val)\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: C[A, FU]) => None";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 29));
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasOfTupleRejected)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "type FT is (Foo box, Bar box)\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: C[A, FT]) => None";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 29));
+}
+
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasOfIntersectionRejected)
+{
+  const char* src =
+    "trait Tr\n"
+    "trait Tr2\n"
+    "type FI is (Tr box & Tr2 box)\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: C[A, FI]) => None";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 29));
+}
+
+// The default `B = T->A` keeps `Foo box` as its origin, so a field of type
+// `B` read through `x` is not an `A`.
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfWrittenClassTypeArgKeepsViewpoint)
+{
+  const char* src =
+    "class Foo\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "  let b: B\n"
+    "  new create(b': B) => b = consume b'\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: C[A, Foo box]): A => x.b";
+
+  DO(expect_errors_at(src, "function body isn't the result type", 1, 6, 46,
+    "expr"));
+}
+
+TEST_F(FlattenTest,
+  DefaultTypeArgViewpointOfWrittenViewpointTypeArgKeepsViewpoint)
+{
+  const char* src =
+    "class C[X: Any #read, A: Any ref, T, B = T->A]\n"
+    "  let b: B\n"
+    "  new create(b': B) => b = consume b'\n"
+    "primitive P\n"
+    "  fun f[X: Any #read, A: Any ref](x: C[X, A, X->A]): A => x.b";
+
+  DO(expect_errors_at(src, "function body isn't the result type", 1, 5, 60,
+    "expr"));
+}
+
+// The default `B = T->A` keeps what the alias stands for as its origin, so a
+// field of type `B` read through `x` is not an `A`.
+TEST_F(FlattenTest, DefaultTypeArgViewpointOfAliasTypeArgKeepsViewpoint)
+{
+  const char* src =
+    "class Foo\n"
+    "type FA is Foo box\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "  let b: B\n"
+    "  new create(b': B) => b = consume b'\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: C[A, FA]): A => x.b";
+
+  DO(expect_errors_at(src, "function body isn't the result type", 1, 7, 41,
+    "expr"));
+}
+
+TEST_F(FlattenTest,
+  DefaultTypeArgViewpointOfViewpointAliasTypeArgKeepsViewpoint)
+{
+  const char* src =
+    "type V[X, Y] is X->Y\n"
+    "class C[A: Any ref, T, B = T->A]\n"
+    "  let b: B\n"
+    "  new create(b': B) => b = consume b'\n"
+    "primitive P\n"
+    "  fun f[X: Any #read, A: Any ref](x: C[A, V[X, A]]): A => x.b";
+
+  DO(expect_errors_at(src, "function body isn't the result type", 1, 6, 60,
+    "expr"));
+}
+
+// Substitution changes the alias's type argument in the names pass's copy of
+// the default, so the copy is the compiler's. The written default is still
+// rejected where it is written, once.
+TEST_F(FlattenTest, WrittenAliasOfClassTypeViewpointInDefaultReportedOnce)
+{
+  const char* src =
+    "class Foo\n"
+    "class Bar\n"
+    "type E2[Z] is Foo box\n"
+    "class C[A: Any ref, T, B = E2[T]->A]\n"
+    "primitive P\n"
+    "  fun f[A: Any ref](x: C[A, Bar box]) => None";
+
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 4, 28));
 }

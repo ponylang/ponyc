@@ -534,7 +534,9 @@ bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast)
     else if(!is_dontcare && (opt->check.frame->iftype_body != NULL) &&
       typeparam_names_enclosing_narrowing(type, ast))
     {
-      ast_t* written = typeparam_write_literal_type(opt, type, ast, true);
+      // The flatten pass checks an explicit capture type where it is written.
+      ast_t* written = typeparam_write_literal_type(opt, type, ast, true,
+        TYPEPARAM_FLATTENED);
 
       if(written == NULL)
       {
@@ -2631,25 +2633,18 @@ static void refer_to_narrowings(ast_t** astp, ast_t* at, ast_t* literal)
   }
 }
 
-static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
+static void write_literal_text(pass_opt_t* opt, ast_t** astp,
   ast_t* literal, bool top);
 
-static bool write_literal_text_children(pass_opt_t* opt, ast_t* ast,
+static void write_literal_text_children(pass_opt_t* opt, ast_t* ast,
   ast_t* literal, bool top)
 {
-  bool ok = true;
-
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
     ast_t* c = child;
-
-    if(!write_literal_text(opt, &c, literal, top))
-      ok = false;
-
+    write_literal_text(opt, &c, literal, top);
     child = c;
   }
-
-  return ok;
 }
 
 // Gives each node in the subtree at `ast` the source position of `pos`.
@@ -2670,7 +2665,7 @@ static void set_position(ast_t* ast, ast_t* pos)
 // an iftype's subject and supertype and a method's guard, which name the
 // parameter they narrow, and a field initialiser of `literal` itself, when it
 // isn't an actor, because it runs where the literal is written.
-static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
+static void write_literal_text(pass_opt_t* opt, ast_t** astp,
   ast_t* literal, bool top)
 {
   ast_t* ast = *astp;
@@ -2692,62 +2687,55 @@ static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
       if(!typeparam_names_enclosing_narrowing(type, literal))
       {
         ast_free_unattached(type);
-        return true;
+        return;
       }
 
-      ast_t* written = typeparam_write_literal_type(opt, type, literal, top);
+      // The flatten pass processes this text only in the literal's class.
+      ast_t* written = typeparam_write_literal_type(opt, type, literal, top,
+        TYPEPARAM_UNFLATTENED);
       ast_free_unattached(type);
-
-      if(written == NULL)
-      {
-        errorframe_t frame = NULL;
-        ast_error_frame(&frame, literal,
-          "the literal's class is defined outside the enclosing iftype, and "
-          "there a type in the literal has a type argument outside its "
-          "constraint");
-        ast_error_frame(&frame, ast, "this type names a type parameter that "
-          "the iftype narrows: %s", ast_print_type(ast, opt->strtab));
-        errorframe_report(&frame, opt->check.errors);
-        return false;
-      }
+      pony_assert(written != NULL);
 
       ast_t* clean = sanitise_written_type(written, opt);
       ast_free_unattached(written);
       set_position(clean, ast);
       ast_replace(astp, clean);
-      return true;
+      return;
     }
 
     case TK_TYPEARGS:
     case TK_TYPEPARAMS:
-      return write_literal_text_children(opt, ast, literal, false);
+      write_literal_text_children(opt, ast, literal, false);
+      return;
 
     case TK_IFTYPE:
     {
       ast_t* body = ast_childidx(ast, 2);
-      return write_literal_text(opt, &body, literal, top);
+      write_literal_text(opt, &body, literal, top);
+      return;
     }
 
     case TK_CASE:
     {
       AST_GET_CHILDREN(ast, pattern, guard, body);
-      bool ok = write_literal_text(opt, &pattern, literal, false);
-      ok = write_literal_text(opt, &guard, literal, top) && ok;
-      return write_literal_text(opt, &body, literal, top) && ok;
+      write_literal_text(opt, &pattern, literal, false);
+      write_literal_text(opt, &guard, literal, top);
+      write_literal_text(opt, &body, literal, top);
+      return;
     }
 
     case TK_AS:
     {
       AST_GET_CHILDREN(ast, value, type);
-      bool ok = write_literal_text(opt, &value, literal, top);
-      return write_literal_text(opt, &type, literal, false) && ok;
+      write_literal_text(opt, &value, literal, top);
+      write_literal_text(opt, &type, literal, false);
+      return;
     }
 
     case TK_FUN:
     case TK_BE:
     case TK_NEW:
     {
-      bool ok = true;
       ast_t* guard = ast_childidx(ast, 5);
 
       for(ast_t* child = ast_child(ast); child != NULL;
@@ -2757,14 +2745,11 @@ static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
           continue;
 
         ast_t* c = child;
-
-        if(!write_literal_text(opt, &c, literal, true))
-          ok = false;
-
+        write_literal_text(opt, &c, literal, true);
         child = c;
       }
 
-      return ok;
+      return;
     }
 
     case TK_FVAR:
@@ -2772,10 +2757,10 @@ static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
     case TK_EMBED:
     {
       if(is_name_dontcare(ast_name(ast_child(ast))))
-        return true;
+        return;
 
       ast_t* type = ast_childidx(ast, 1);
-      bool ok = write_literal_text(opt, &type, literal, true);
+      write_literal_text(opt, &type, literal, true);
 
       // Only a non-actor literal's own field initialisers run where the
       // literal is written. Any other is text of the class.
@@ -2783,14 +2768,15 @@ static bool write_literal_text(pass_opt_t* opt, ast_t** astp,
         object_literal_is_actor(literal))
       {
         ast_t* init = ast_childidx(ast, 2);
-        ok = write_literal_text(opt, &init, literal, true) && ok;
+        write_literal_text(opt, &init, literal, true);
       }
 
-      return ok;
+      return;
     }
 
     default:
-      return write_literal_text_children(opt, ast, literal, top);
+      write_literal_text_children(opt, ast, literal, top);
+      return;
   }
 }
 
@@ -3022,14 +3008,10 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
     }
   }
 
-  if((opt->check.frame->iftype_body != NULL) &&
-    (!write_literal_text(opt, &provides, ast, true) ||
-      !write_literal_text(opt, &members, ast, true)))
+  if(opt->check.frame->iftype_body != NULL)
   {
-    ast_free_unattached(annotation);
-    ast_free_unattached(t_params);
-    ast_free_unattached(t_args);
-    return false;
+    write_literal_text(opt, &provides, ast, true);
+    write_literal_text(opt, &members, ast, true);
   }
 
   const char* nice_id = (const char*)ast_data(ast);
