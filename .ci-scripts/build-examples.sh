@@ -1,7 +1,8 @@
 #!/bin/sh
 #
 # Compile every example package under examples/. Directories whose path
-# contains "ffi-" are skipped (they need C libraries the runner may not have).
+# contains "ffi-" link against a C library that the reader builds by hand, so
+# they are only checked with `--pass verify`, which doesn't link.
 #
 # Usage: build-examples.sh <ponyc> <ssl-flag>
 #
@@ -17,10 +18,14 @@ SSL_FLAG="$2"
 failed=""
 for dir in $(find examples -name '*.pony' | sed 's|/[^/]*$||' | sort -u); do
   [ "$dir" = "examples" ] && continue
-  echo "$dir" | grep -q 'ffi-' && continue
 
   echo "--- $dir ---"
-  if "$PONYC" -d -s --checktree "$SSL_FLAG" -o "$dir" "$dir"; then
+  case "$dir" in
+    *ffi-*) set -- --pass verify ;;
+    *) set -- -d -s -o "$dir" ;;
+  esac
+
+  if "$PONYC" "$@" --checktree "$SSL_FLAG" "$dir"; then
     :
   else
     failed="$failed $dir"

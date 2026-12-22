@@ -1,9 +1,3 @@
-"""
-Example of the syntax used to pass Pony functions as callbacks
-to C functions. First, build the C file as a library, then
-build the Pony program.
-"""
-
 // This is a bare lambda type, used to interface with C function pointer types.
 // The equivalent C type for this lambda type is `void(*)(Env*, int)` (bare
 // lambdas returning `None` are used for C functions returning `void`).

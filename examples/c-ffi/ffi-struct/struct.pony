@@ -1,13 +1,3 @@
-"""
-Example of the syntax used to pass structs in FFI calls.
-First, build the C file as a library, then build the Pony
-program.
-
-How to make shared library:
-gcc -c -Wall -Werror -fpic struct.c
-gcc -shared -o libffi-struct.so struct.o
-"""
-
 // Unlike classes, Pony structs have the same binary layout as C structs and
 // can be transparently used in C functions.
 // Struct values have no object header and carry no per-value runtime type
