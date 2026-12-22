@@ -1,0 +1,6 @@
+box receiver: 1 2
+argument: 1 2
+returned: 1 2
+generic: 7 6
+nested: 3 true false
+val receiver: 4 5

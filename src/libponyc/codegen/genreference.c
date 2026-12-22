@@ -58,7 +58,8 @@ LLVMValueRef gen_param(compile_t* c, ast_t* ast)
   if(!c->frame->bare_function)
     index++;
 
-  return LLVMGetParam(codegen_fun(c), index);
+  LLVMValueRef value = LLVMGetParam(codegen_fun(c), index);
+  return gen_expr_cast(c, ast, value, ast_type(def));
 }
 
 static LLVMValueRef make_fieldptr(compile_t* c, LLVMValueRef l_value,
@@ -138,7 +139,7 @@ LLVMValueRef gen_fieldload(compile_t* c, ast_t* ast)
 
   field = LLVMBuildLoad2(c->builder, c_t->mem_type, field, "");
 
-  return gen_assign_cast(c, c_t->use_type, field, t->ast_cap);
+  return gen_expr_cast(c, ast, field, ast_type(right));
 }
 
 
@@ -311,14 +312,9 @@ LLVMValueRef gen_localload(compile_t* c, ast_t* ast)
   if(local_ptr == NULL)
     return NULL;
 
-  ast_t* type = deferred_reify(c->frame->reify, ast_type(ast), c->opt);
-  reach_type_t* t = reach_type(c->reach, type, c->opt);
-  ast_free_unattached(type);
-  compile_type_t* c_t = (compile_type_t*)t->c_type;
-
   LLVMValueRef value = LLVMBuildLoad2(c->builder,
     LLVMGetAllocatedType(local_ptr), local_ptr, "");
-  return gen_assign_cast(c, c_t->use_type, value, t->ast_cap);
+  return gen_expr_cast(c, ast, value, ast_type((ast_t*)ast_data(ast)));
 }
 
 LLVMValueRef gen_addressof(compile_t* c, ast_t* ast)

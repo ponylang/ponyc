@@ -17,6 +17,16 @@ LLVMValueRef gen_assign_cast(compile_t* c, LLVMTypeRef l_type,
   LLVMValueRef r_value, ast_t* type);
 
 /**
+ * Casts `value` from the type `from` to the type of the expression `ast`. Pass
+ * `from` unreified. Reach must have the type of `ast`.
+ *
+ * The two types can differ in their capabilities. A tuple then has a different
+ * LLVM type.
+ */
+LLVMValueRef gen_expr_cast(compile_t* c, ast_t* ast, LLVMValueRef value,
+  ast_t* from);
+
+/**
  * Returns whether gen_assign_cast can convert a value of type from to a value
  * of type to. Reach has to be complete, and the types need their code
  * generation data.

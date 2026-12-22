@@ -626,17 +626,7 @@ LLVMValueRef gen_recover(compile_t* c, ast_t* ast)
     return GEN_NOVALUE;
 
   if(is_result_needed(ast, c->opt))
-  {
-    deferred_reification_t* reify = c->frame->reify;
-
-    ast_t* type = deferred_reify(reify, ast_type(ast), c->opt);
-    compile_type_t* c_t = (compile_type_t*)reach_type(c->reach, type, c->opt)->c_type;
-    ast_free_unattached(type);
-
-    type = deferred_reify(reify, ast_type(body), c->opt);
-    ret = gen_assign_cast(c, c_t->use_type, ret, type);
-    ast_free_unattached(type);
-  }
+    ret = gen_expr_cast(c, ast, ret, ast_type(body));
 
   return ret;
 }

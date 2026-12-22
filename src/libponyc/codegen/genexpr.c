@@ -121,6 +121,8 @@ LLVMValueRef gen_expr(compile_t* c, ast_t* ast)
           pony_assert(0);
           break;
       }
+
+      ret = gen_expr_cast(c, ast, ret, ast_type(ref));
       break;
     }
 
@@ -430,6 +432,27 @@ LLVMValueRef gen_unbox_tuple(compile_t* c, reach_type_t* t,
   }
 
   return tuple_switch_finish(c, &s);
+}
+
+LLVMValueRef gen_expr_cast(compile_t* c, ast_t* ast, LLVMValueRef value,
+  ast_t* from)
+{
+  deferred_reification_t* reify = c->frame->reify;
+
+  ast_t* type = deferred_reify(reify, ast_type(ast), c->opt);
+  reach_type_t* t = reach_type(c->reach, type, c->opt);
+  pony_assert(t != NULL);
+  ast_free_unattached(type);
+  LLVMTypeRef use_type = ((compile_type_t*)t->c_type)->use_type;
+
+  if((value <= GEN_NOVALUE) ||
+    ((value != GEN_NOTNEEDED) && (LLVMTypeOf(value) == use_type)))
+    return value;
+
+  from = deferred_reify(reify, from, c->opt);
+  value = gen_assign_cast(c, use_type, value, from);
+  ast_free_unattached(from);
+  return value;
 }
 
 // Update can_assign_cast when this can do another conversion.
