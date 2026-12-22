@@ -5575,12 +5575,15 @@ TEST_F(LambdaTest, WhileBreakWithShadowingLocalInLiteralInit)
   DO(test_compile(src, "ir"));
 }
 
-TEST_F(LambdaTest, ObjectLiteralInitPrimitiveIsectAndIftypeChainedCapture)
+TEST_F(LambdaTest, ObjectLiteralInitBoxedIsectAndIftypeChainedCapture)
 {
   const char* src =
-    "type PrimIsect is (U8 & Any val)\n"
+    "type BoxedIsect is (HasMul & Any val)\n"
     "\n"
     "interface val Empty\n"
+    "\n"
+    "interface val HasMul\n"
+    "  fun mul(a: U8): U8\n"
     "\n"
     "trait T1\n"
     "  fun a(): U8 => 1\n"
@@ -5613,10 +5616,10 @@ TEST_F(LambdaTest, ObjectLiteralInitPrimitiveIsectAndIftypeChainedCapture)
     "  new create(env: Env) =>\n"
     "    let both: (T1 & T2) = Both\n"
     "    let o = object\n"
-    "      let a: (U8 & Any val) = U8(7)\n"
-    "      let b: PrimIsect = U8(11)\n"
+    "      let a: (HasMul & Any val) = U8(7)\n"
+    "      let b: BoxedIsect = U8(11)\n"
     "      let c: (T1 & T2) = both\n"
-    "      let sum: U8 = a + b + c.a() + c.b()\n"
+    "      let sum: U8 = a.mul(1) + b.mul(1) + c.a() + c.b()\n"
     "      fun get(): U8 => sum\n"
     "    end\n"
     "    o.get() + Wrapper[U8](3).run_u8() + Wrapper[(U8, U8)]((4, 5)).run_u8()\n"
@@ -6966,10 +6969,13 @@ TEST_F(LambdaTest, InheritedTraitDefaultArgWithLocalCodegen)
 TEST_F(LambdaTest, IftypeIsectConstraintAndAliasIntersectionCodegen)
 {
   const char* src =
-    "type PrimIsect is (U8 & Any val)\n"
+    "type BoxedIsect is (HasMul & Any val)\n"
     "type PairAlias is (U8, U8)\n"
     "\n"
     "interface val Empty\n"
+    "\n"
+    "interface val HasMul\n"
+    "  fun mul(a: U8): U8\n"
     "\n"
     "trait val T1\n"
     "  fun a(): U8 => 1\n"
@@ -6981,7 +6987,7 @@ TEST_F(LambdaTest, IftypeIsectConstraintAndAliasIntersectionCodegen)
     "\n"
     "class Wrapper[A: Any val]\n"
     "  let _v: A\n"
-    "  let _i: (A & Any val)\n"
+    "  let _i: (Empty & Any val)\n"
     "  new create(v: A) => _v = v; _i = v\n"
     "\n"
     "  fun run_both(): U8 =>\n"
@@ -6992,7 +6998,7 @@ TEST_F(LambdaTest, IftypeIsectConstraintAndAliasIntersectionCodegen)
     "      0\n"
     "    end\n"
     "\n"
-    "  fun run_pair(fail: Bool = false): (A & Empty) iftype A <: Empty ? =>\n"
+    "  fun run_pair(fail: Bool = false): A iftype A <: Empty ? =>\n"
     "    if fail then error end\n"
     "    let o = object\n"
     "      let pr: A = _v\n"
@@ -7000,14 +7006,14 @@ TEST_F(LambdaTest, IftypeIsectConstraintAndAliasIntersectionCodegen)
     "    end\n"
     "    o.get()\n"
     "\n"
-    "  fun run_pair(fail: Bool = false): (A & Empty) ? =>\n"
+    "  fun run_pair(fail: Bool = false): A ? =>\n"
     "    error\n"
     "\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let o = object\n"
-    "      let p: (PrimIsect & Any val) = U8(3)\n"
-    "      let q: U8 = p\n"
+    "      let p: (BoxedIsect & Empty) = U8(3)\n"
+    "      let q: U8 = p.mul(1)\n"
     "      fun get(): U8 => q\n"
     "    end\n"
     "    try\n"
@@ -7039,7 +7045,7 @@ TEST_F(LambdaTest, StatefulLiteralAllowsEqAndNeLocalsAndMultipleDontcareCaptures
   DO(test_compile(src, "ir"));
 }
 
-TEST_F(LambdaTest, AbstractAndMixedTupleIntersectionsCodegen)
+TEST_F(LambdaTest, AbstractTupleAndTupleIntersectionElementCodegen)
 {
   const char* src =
     "interface val Empty\n"
@@ -7048,7 +7054,7 @@ TEST_F(LambdaTest, AbstractAndMixedTupleIntersectionsCodegen)
     "  let _u: A\n"
     "  new create(u: A) => _u = u\n"
     "\n"
-    "  fun run(fail: Bool = false): (A & Empty) iftype A <: Empty ? =>\n"
+    "  fun run(fail: Bool = false): A iftype A <: Empty ? =>\n"
     "    if fail then error end\n"
     "    let o = object\n"
     "      let x: A = _u\n"
@@ -7056,7 +7062,7 @@ TEST_F(LambdaTest, AbstractAndMixedTupleIntersectionsCodegen)
     "    end\n"
     "    o.get()\n"
     "\n"
-    "  fun run(fail: Bool = false): (A & Empty) ? =>\n"
+    "  fun run(fail: Bool = false): A ? =>\n"
     "    error\n"
     "\n"
     "actor Main\n"
@@ -7068,9 +7074,9 @@ TEST_F(LambdaTest, AbstractAndMixedTupleIntersectionsCodegen)
     "        Wrapper[(U8, U8)]((U8(3), U8(4))).run()?\n"
     "      let b3: (U8 | U16, U8 | U16) =\n"
     "        Wrapper[((U8, U8) | (U16, U16))]((U8(5), U8(6))).run()?\n"
-    "      let c: ((U8, Any val) & (U8, U8)) = (U8(7), U8(8))\n"
-    "      let b4: (U8, U8) = c\n"
-    "      b1._1 + b2._1 + b2._2 + b4._1 + b4._2\n"
+    "      let c: (U8, (Any val & Empty)) = (U8(7), U8(8))\n"
+    "      let b4: (U8, Any val) = c\n"
+    "      b1._1 + b2._1 + b2._2 + b4._1\n"
     "      b3._1\n"
     "    end";
 
@@ -11589,13 +11595,15 @@ TEST_F(LambdaTest, NestedLambdaBareCaptureReferencedByLaterCaptureCompiles)
   DO(test_compile(src, "ir"));
 }
 
-TEST_F(LambdaTest, TupleIntersectionBoxingIsOrderIndependent)
+TEST_F(LambdaTest, TupleBoxedAsIntersectionInEitherOrder)
 {
   const char* src =
+    "interface val Empty\n"
+    "\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: ((U8, Any val) & (U8, U8)) = (U8(1), U8(2))\n"
-    "    let b: ((U8, U8) & (U8, Any val)) = (U8(3), U8(4))\n"
+    "    let a: (Any val & Empty) = (U8(1), U8(2))\n"
+    "    let b: (Empty & Any val) = (U8(3), U8(4))\n"
     "    let x: Any val = a\n"
     "    let y: Any val = b\n"
     "    (x, y)";

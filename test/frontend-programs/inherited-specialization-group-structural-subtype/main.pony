@@ -1,8 +1,8 @@
 // Types that inherit a generic method group with a specialization from a trait
 // or interface are subtypes of an interface with the same method group: a
-// class, the class through an intersection, a generic class whose type
-// parameter has the same name as the method's, a primitive and an object
-// literal.
+// class, the class through an intersection with the trait, a generic class
+// whose type parameter has the same name as the method's, a primitive and an
+// object literal.
 use @pony_exitcode[None](code: I32)
 
 interface I
@@ -36,7 +36,7 @@ actor Main
     let i: I = C
     if i.f[U32](1) != 1 then @pony_exitcode(1) end
     if i.f[U8](1) != 0 then @pony_exitcode(2) end
-    let cj: (C & J) = C
+    let cj: (T & J) = C
     let i2: I = cj
     if i2.f[U32](1) != 1 then @pony_exitcode(3) end
     let i3: I = D[U32]

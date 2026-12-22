@@ -1,12 +1,12 @@
 use @pony_exitcode[None](code: I32)
 
-// Holder's field has type (T & Any val), with T a tuple whose first element is
-// a union of tuples of 2 and 3 elements. The GC traces the field through each
-// member of that union, so for each it has to check the element's number of
-// fields first. If it doesn't, tracing the 2-element tuple as the 3-element
-// one reads the USize 4096 as a pointer, and the program crashes.
+// Holder's field has type (T | None), with T a tuple whose first element is a
+// union of tuples of 2 and 3 elements. The GC traces that element through the
+// member with its number of fields, so it has to check that number first. If it
+// doesn't, tracing the 2-element tuple as the 3-element one reads the USize
+// 4096 as a pointer, and the program crashes.
 class Holder[T: Any val]
-  var held: (T & Any val)
+  var held: (T | None)
 
   new create(t: T) =>
     held = t

@@ -1,6 +1,8 @@
 #include "typeparam.h"
 #include "assemble.h"
 #include "cap.h"
+#include "isect.h"
+#include "overlap.h"
 #include "subtype.h"
 #include "matchtype.h"
 #include "typealias.h"
@@ -2365,39 +2367,16 @@ static bool constraints_hold(ast_t* type, pass_opt_t* opt)
   return true;
 }
 
-// `super`, the condition's supertype of an iftype, written as the type that a
-// value of `ref`, a reference to the narrowed type parameter, has outside the
-// then branch. A type parameter in `super` is written as reification writes
-// it for `ref`: it keeps its own start capability and gets `ref`'s recorded
-// capability changes and `!` or `^`. A nominal type gets
-// `ref`'s capability, a set made concrete, and `ref`'s ephemerality.
-static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, pass_opt_t* opt)
+// `type`, which is not a union, an intersection or a type alias, written for a
+// value of `ref`, a reference to a type parameter that an iftype narrows. A
+// type parameter is written as reification writes it for `ref`: it keeps its
+// own start capability and gets `ref`'s recorded capability changes and `!`
+// or `^`. A nominal type gets `ref`'s capability, a set made concrete, and
+// `ref`'s ephemerality.
+static ast_t* write_narrowed_leaf(ast_t* type, ast_t* ref, pass_opt_t* opt)
 {
-  switch(ast_id(super))
+  switch(ast_id(type))
   {
-    case TK_UNIONTYPE:
-    case TK_ISECTTYPE:
-    {
-      ast_t* r = ast_from(super, ast_id(super));
-
-      for(ast_t* c = ast_child(super); c != NULL; c = ast_sibling(c))
-        ast_append(r, write_narrowed_value(c, ref, opt));
-
-      return r;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(super);
-
-      if(unfolded == NULL)
-        break;
-
-      ast_t* r = write_narrowed_value(unfolded, ref, opt);
-      ast_free_unattached(unfolded);
-      return r;
-    }
-
     case TK_TYPEPARAMREF:
     {
       // Its start capability is left as written. Narrowing it to the value's
@@ -2405,7 +2384,7 @@ static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, pass_opt_t* opt)
       // capability, but reification ignores the start capability and keeps
       // every member of the type argument, and a union type argument can have
       // members of other capabilities.
-      ast_t* arg = ast_dup(super);
+      ast_t* arg = ast_dup(type);
       ast_t* r = reify_typeparamref_typearg(ref, arg, opt);
 
       if(r != arg)
@@ -2419,7 +2398,7 @@ static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, pass_opt_t* opt)
 
   // An unfolded alias can hold a nominal with a recorded view, such as
   // `box->A`. `ref`'s capability replaces that view.
-  ast_t* plain = ast_dup(super);
+  ast_t* plain = ast_dup(type);
 
   if(ast_id(plain) == TK_NOMINAL)
     type_clear_changes(plain);
@@ -2430,11 +2409,375 @@ static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, pass_opt_t* opt)
   return r;
 }
 
+typedef enum
+{
+  // Every value: nothing is known about the type.
+  VALUES_ALL,
+
+  // No value.
+  VALUES_NONE,
+
+  // The values of `type`, which is a type, an intersection of types, or a
+  // union of those. A union can have members that other members cover until
+  // merge_members leaves them out.
+  VALUES_OF,
+
+  // There are more than VALUES_SIZE_MAX combinations.
+  VALUES_TOO_MANY
+} values_kind_t;
+
+typedef struct values_t
+{
+  values_kind_t kind;
+  ast_t* type;
+
+  // The number of union members once each `&` is applied, counting repeats and
+  // members that are left out later. Unlike the number of members in `type`,
+  // this doesn't depend on the order of the members.
+  size_t size;
+} values_t;
+
+// The intersection of `l` and `r`. The caller frees it.
+static ast_t* both_types(ast_t* l, ast_t* r, pass_opt_t* opt)
+{
+  ast_t* both = type_isect(opt, l, r);
+  return ((both == l) || (both == r)) ? ast_dup(both) : both;
+}
+
+static ast_t* first_member(ast_t* type)
+{
+  return (ast_id(type) == TK_UNIONTYPE) ? ast_child(type) : type;
+}
+
+static ast_t* next_member(ast_t* type, ast_t* member)
+{
+  return (member == type) ? NULL : ast_sibling(member);
+}
+
+// The union of the members of `l` and `r`, with every member kept. Frees both.
+static ast_t* append_members(ast_t* l, ast_t* r)
+{
+  if(ast_id(l) != TK_UNIONTYPE)
+  {
+    ast_t* u = ast_from(l, TK_UNIONTYPE);
+    ast_append(u, l);
+    l = u;
+  }
+
+  for(ast_t* m = first_member(r); m != NULL; m = next_member(r, m))
+    ast_append(l, m);
+
+  ast_free_unattached(r);
+  return l;
+}
+
+// `type` without the union members that another member covers. Frees `type`.
+// type_union gives the same members, but adding them to it one at a time
+// compares every pair again for each one.
+static ast_t* merge_members(ast_t* type, pass_opt_t* opt)
+{
+  if((type == NULL) || (ast_id(type) != TK_UNIONTYPE))
+    return type;
+
+  ast_t* merged = ast_from(type, TK_UNIONTYPE);
+
+  for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+  {
+    bool covered = false;
+    ast_t* next;
+
+    for(ast_t* k = ast_child(merged); !covered && (k != NULL); k = next)
+    {
+      next = ast_sibling(k);
+
+      if(is_subtype_exact_dontcare(m, k, opt))
+        covered = true;
+      else if(is_subtype_exact_dontcare(k, m, opt))
+        ast_remove(k);
+    }
+
+    if(!covered)
+      ast_append(merged, m);
+  }
+
+  ast_free_unattached(type);
+
+  if(ast_childcount(merged) > 1)
+    return merged;
+
+  ast_t* only = ast_dup(ast_child(merged));
+  ast_free_unattached(merged);
+  return only;
+}
+
+// The most members that one `&` of unions can give, or that a union can have
+// once constraints have taken the place of type parameters. A union written in
+// the condition has no limit of its own.
+#define VALUES_SIZE_MAX 128
+
+// Frees `v`.
+static values_t values_too_many(values_t v)
+{
+  ast_free_unattached(v.type);
+  return (values_t){VALUES_TOO_MANY, NULL, 1};
+}
+
+// The values in `l` or `r`. Frees both.
+static values_t values_either(values_t l, values_t r)
+{
+  if(l.kind == VALUES_TOO_MANY)
+  {
+    ast_free_unattached(r.type);
+    return l;
+  }
+
+  if(r.kind == VALUES_TOO_MANY)
+  {
+    ast_free_unattached(l.type);
+    return r;
+  }
+
+  size_t size = l.size + r.size;
+
+  if((l.kind == VALUES_NONE) || (r.kind == VALUES_ALL))
+  {
+    ast_free_unattached(l.type);
+    l = r;
+  } else if((r.kind == VALUES_NONE) || (l.kind == VALUES_ALL)) {
+    ast_free_unattached(r.type);
+  } else {
+    l.type = append_members(l.type, r.type);
+  }
+
+  l.size = size;
+  return l;
+}
+
+// The values in both `l` and `r`, with the `&` applied to each pair of union
+// members. Leaves out a pair that no value can have. Frees both.
+static values_t values_both(values_t l, values_t r, pass_opt_t* opt)
+{
+  if(l.kind == VALUES_TOO_MANY)
+  {
+    ast_free_unattached(r.type);
+    return l;
+  }
+
+  if(r.kind == VALUES_TOO_MANY)
+  {
+    ast_free_unattached(l.type);
+    return r;
+  }
+
+  size_t size = l.size * r.size;
+
+  if((size > VALUES_SIZE_MAX) && (l.size > 1) && (r.size > 1))
+  {
+    ast_free_unattached(r.type);
+    return values_too_many(l);
+  }
+
+  values_t result = {VALUES_NONE, NULL, 0};
+
+  if((l.kind == VALUES_ALL) || (r.kind == VALUES_NONE))
+  {
+    ast_free_unattached(l.type);
+    result = r;
+  } else if((r.kind == VALUES_ALL) || (l.kind == VALUES_NONE)) {
+    ast_free_unattached(r.type);
+    result = l;
+  } else {
+    for(ast_t* a = first_member(l.type); a != NULL;
+      a = next_member(l.type, a))
+    {
+      for(ast_t* b = first_member(r.type); b != NULL;
+        b = next_member(r.type, b))
+      {
+        if(could_overlap(a, b, opt) == OVERLAP_NO)
+          continue;
+
+        values_t pair = {VALUES_OF,
+          both_types(a, b, opt), 1};
+        result = values_either(result, pair);
+      }
+    }
+
+    ast_free_unattached(l.type);
+    ast_free_unattached(r.type);
+  }
+
+  result.size = size;
+  return result;
+}
+
+// Appends to `members` the unions and the types that `super` applies `&` to.
+// With `unfold`, a type parameter stands for its constraint. `unfolded` gets
+// each type parameter that this replaces, and one that it already holds adds
+// nothing. That also ends a constraint cycle.
+static void collect_both(ast_t* super, ast_t* members, bool unfold,
+  astlist_t** unfolded)
+{
+  switch(ast_id(super))
+  {
+    case TK_ISECTTYPE:
+      for(ast_t* c = ast_child(super); c != NULL; c = ast_sibling(c))
+        collect_both(c, members, unfold, unfolded);
+
+      return;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* body = typealias_unfold(super);
+
+      if(body == NULL)
+        return;
+
+      collect_both(body, members, unfold, unfolded);
+      ast_free_unattached(body);
+      return;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      if(!unfold)
+        break;
+
+      ast_t* def = (ast_t*)ast_data(super);
+      ast_t* constraint = ast_childidx(def, 1);
+      ast_t* root = typeparam_root(def);
+
+      if((ast_id(constraint) == TK_NONE) ||
+        (astlist_find(*unfolded, root) != NULL))
+        return;
+
+      *unfolded = astlist_push(*unfolded, root);
+      collect_both(constraint, members, unfold, unfolded);
+      return;
+    }
+
+    default: {}
+  }
+
+  ast_append(members, ast_dup(super));
+}
+
+// The values of `super`, with each type in it written for a value of `ref` by
+// write_narrowed_leaf. With `unfold`, a type parameter stands for its
+// constraint. The constraint's own capabilities, and a `!` or `^` on the type
+// parameter, don't matter then: each type in it gets `ref`'s capability.
+// `unfolded` holds the type parameters that already limit the values.
+static values_t values_of(ast_t* super, ast_t* ref, bool unfold,
+  astlist_t* unfolded, pass_opt_t* opt)
+{
+  // Find every type parameter that limits all the values before working out a
+  // union, which can name one of them again. Otherwise the number of members
+  // that the union gives would depend on which comes first.
+  astlist_t* limits = unfolded;
+  ast_t* members = ast_from(super, TK_ISECTTYPE);
+  collect_both(super, members, unfold, &limits);
+  values_t result = {VALUES_ALL, NULL, 1};
+
+  for(ast_t* m = ast_child(members);
+    (m != NULL) && (result.kind != VALUES_TOO_MANY); m = ast_sibling(m))
+  {
+    values_t member = {VALUES_NONE, NULL, 0};
+
+    if(ast_id(m) != TK_UNIONTYPE)
+    {
+      member = (values_t){VALUES_OF, write_narrowed_leaf(m, ref, opt), 1};
+    } else {
+      bool grew = false;
+
+      for(ast_t* c = ast_child(m);
+        (c != NULL) && (member.kind != VALUES_TOO_MANY); c = ast_sibling(c))
+      {
+        values_t part = values_of(c, ref, unfold, limits, opt);
+        grew = grew || (part.size > 1);
+        member = values_either(member, part);
+      }
+
+      // Constraints that name the same type parameters in more than one union
+      // member can double the number of members with each type parameter.
+      if(unfold && grew && (member.size > VALUES_SIZE_MAX))
+        member = values_too_many(member);
+    }
+
+    result = values_both(result, member, opt);
+  }
+
+  ast_free_unattached(members);
+
+  while(limits != unfolded)
+  {
+    ast_t* ignored;
+    limits = astlist_pop(limits, &ignored);
+  }
+
+  return result;
+}
+
+// `super`, the condition's supertype of an iftype, written as the type that a
+// value of `ref`, a reference to the narrowed type parameter, has outside the
+// then branch. An `&` in `super` can combine constraints that no intersection
+// type can, so it is applied to each member of a union in it, a union member
+// that no value can have is left out, and a type parameter is replaced by its
+// constraint where it can't be a member. NULL if no value can have the type, if
+// the condition doesn't limit the values, if there are more than
+// VALUES_SIZE_MAX combinations, or if the result isn't a valid type.
+static ast_t* write_narrowed_value(ast_t* super, ast_t* ref, pass_opt_t* opt)
+{
+  values_t written = values_of(super, ref, false, NULL, opt);
+  written.type = merge_members(written.type, opt);
+
+  if((written.kind != VALUES_OF) || isect_types_valid(written.type, opt))
+    return written.type;
+
+  values_t result = {VALUES_NONE, NULL, 0};
+  bool joined = ast_id(written.type) == TK_UNIONTYPE;
+  bool grew = false;
+
+  for(ast_t* m = first_member(written.type);
+    (m != NULL) && (result.kind != VALUES_TOO_MANY);
+    m = next_member(written.type, m))
+  {
+    values_t member = {VALUES_OF, NULL, 1};
+
+    if(isect_types_valid(m, opt))
+    {
+      member.type = ast_dup(m);
+    } else {
+      member = values_of(m, ref, true, NULL, opt);
+      grew = grew || (member.size > 1);
+    }
+
+    result = values_either(result, member);
+  }
+
+  ast_free_unattached(written.type);
+
+  // The limit is for what all the members give together too.
+  if(joined && grew && (result.size > VALUES_SIZE_MAX))
+  {
+    ast_free_unattached(result.type);
+    return NULL;
+  }
+
+  result.type = merge_members(result.type, opt);
+
+  if((result.kind == VALUES_OF) && !isect_types_valid(result.type, opt))
+  {
+    ast_free_unattached(result.type);
+    return NULL;
+  }
+
+  return result.type;
+}
+
 // The type, outside the then branch of the iftype `owner`, of a value of
 // `ref`, a reference to a narrowed type parameter: the condition's supertype
 // for the narrowing, with the iftype's own narrowings replaced by their
 // parents, written by write_narrowed_value. NULL if the supertype breaks a
-// constraint once the narrowings are replaced.
+// constraint once the narrowings are replaced, or has no valid type to write.
 static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   pass_opt_t* opt)
 {

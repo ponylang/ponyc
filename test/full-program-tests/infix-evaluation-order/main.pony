@@ -84,9 +84,6 @@ class _SideDefaultNum
     _Log(_env, "sdef.body:" + x.string() + "+" + d.string())
     x + d
 
-class val _Never
-  new val _none() => None
-
 class _SpecFoo
   var v: U64 = 1
 
@@ -122,9 +119,6 @@ interface val _HasWideAnd
 
 interface val _HasWideAddI16
   fun box add(y: I16): Any val
-
-interface val _TagA
-interface val _TagB
 
 type _MyBool is Bool
 
@@ -260,13 +254,13 @@ actor Main
     l() and r()
 
   fun _sc_union(
-    l: {(): ((Bool & _TagA) | (Bool & _TagB))},
-    r: {(): ((Bool & _TagA) | (Bool & _TagB))})
+    l: {(): (Bool val | Bool ref)},
+    r: {(): Bool})
     : Bool
   =>
-    l() and r()
+    l() and (let boxed: (Bool val | Bool iso) = r(); consume boxed)
 
-  fun _sc_wide(l: {(): (Bool & _HasWideAnd)}, r: {(): Bool}): Any val =>
+  fun _sc_wide[T: (Bool & _HasWideAnd)](l: {(): T}, r: {(): Bool}): Any val =>
     l() or r()
 
   fun _sc_iftype[T](l: {(): T}, r: {(): Bool}): Bool =>
@@ -296,27 +290,27 @@ actor Main
       {(): Bool => _Log(env, "iftype.R"); true })
 
     let r8 = _sc_union(
-      {(): ((Bool & _TagA) | (Bool & _TagB)) =>
+      {(): (Bool val | Bool ref) =>
         _Log(env, "union.f.L")
         false
       },
-      {(): ((Bool & _TagA) | (Bool & _TagB)) =>
+      {(): Bool =>
         _Log(env, "union.f.R")
         true
       })
 
     let r9 = _sc_union(
-      {(): ((Bool & _TagA) | (Bool & _TagB)) =>
+      {(): (Bool val | Bool ref) =>
         _Log(env, "union.t.L")
         true
       },
-      {(): ((Bool & _TagA) | (Bool & _TagB)) =>
+      {(): Bool =>
         _Log(env, "union.t.R")
         true
       })
 
-    let r10 = _sc_wide(
-      {(): (Bool & _HasWideAnd) => _Log(env, "wide.L"); true },
+    let r10 = _sc_wide[Bool](
+      {(): Bool => _Log(env, "wide.L"); true },
       {(): Bool => _Log(env, "wide.R"); false })
 
     _Log(_env, r1.string() + "," + r2.string() + "," + r3.string() + "," +
@@ -355,12 +349,6 @@ actor Main
   fun _iftype_jump_sc[A](flag: Bool): Bool =>
     flag and (iftype A <: U64 then return true else false end)
 
-  fun _uninhabited_sc(x: (_HasWideAnd & Bool & _Never val)): Any val =>
-    x and true
-
-  fun _make_uninhabited(): (_HasWideAnd & Bool & _Never val) ? =>
-    error
-
   fun _add_wide_match[T: _HasWideAddI16](a: T, b: I16) =>
     match a + b
     | let x: I16 val => _Log(_env, "match.wide=" + x.string())
@@ -377,20 +365,18 @@ actor Main
     let _ = tag_i
     _add_wide_match[I16](10, 20)
 
-    // Reach uninhabited intersection short-circuit call.
-    try
-      let _ = _uninhabited_sc(_make_uninhabited()?)
-    end
-
     // Non-short-circuiting boxed union RHS and non-deciding constant LHS with
     // boxed RHS.
-    let boxed_b: ((Bool & _TagA) | (Bool & _TagB)) = true
-    let boxed_u: ((U64 & _TagA) | (U64 & _TagB)) = U64(5)
-    let b1 = true.op_and(boxed_b)
-    let b2 = true xor boxed_b
-    let u1 = U64(1) + boxed_u
-    let b3 = true and boxed_b
-    let b4 = false or boxed_b
+    let boxed_b1: (Bool val | Bool iso) = true
+    let boxed_b2: (Bool val | Bool iso) = true
+    let boxed_b3: (Bool val | Bool iso) = true
+    let boxed_b4: (Bool val | Bool iso) = true
+    let boxed_u: (U64 val | U64 iso) = U64(5)
+    let b1 = true.op_and(consume boxed_b1)
+    let b2 = true xor consume boxed_b2
+    let u1 = U64(1) + consume boxed_u
+    let b3 = true and consume boxed_b3
+    let b4 = false or consume boxed_b4
     _Log(_env, b1.string() + "," + b2.string() + "," + u1.string() + "," +
       b3.string() + "," + b4.string())
 

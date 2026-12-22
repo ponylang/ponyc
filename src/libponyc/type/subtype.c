@@ -5993,6 +5993,41 @@ bool is_known(ast_t* type)
   return false;
 }
 
+ast_t* concrete_type(ast_t* type)
+{
+  pony_assert(is_known(type));
+
+  switch(ast_id(type))
+  {
+    case TK_ISECTTYPE:
+    {
+      ast_t* child = ast_child(type);
+
+      while(!is_known(child))
+        child = ast_sibling(child);
+
+      return concrete_type(child);
+    }
+
+    case TK_ARROW:
+      return concrete_type(ast_childidx(type, 1));
+
+    case TK_TYPEPARAMREF:
+      return concrete_type(typeparam_constraint(type));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      ast_t* r = concrete_type(unfolded);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default:
+      return ast_dup(type);
+  }
+}
+
 bool is_bare(ast_t* type, pass_opt_t* opt)
 {
   // opt must be non-NULL: the TK_NOMINAL case interns "ponyint_bare" into

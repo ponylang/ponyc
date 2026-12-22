@@ -573,7 +573,11 @@ static void flatten_substituted(ast_t** astp, ast_t** before, size_t count)
 
   ponyint_pool_free_size(cap * sizeof(bool), subst);
 
-  if(ast_childcount(flat) == 1)
+  // Not a parameter, because unfolding an alias can unfold other aliases
+  // through functions that don't know why, and they have to keep them too.
+  bool keep = (ast_id(flat) == TK_ISECTTYPE) && typealias_keeping_isects();
+
+  if((ast_childcount(flat) == 1) && !keep)
   {
     ast_t* only = ast_dup(ast_child(flat));
     ast_free(flat);
@@ -945,7 +949,66 @@ void deferred_reify_add_method_typeparams(deferred_reification_t* deferred,
   deferred->method_typeparams = r_typeparams;
 }
 
-ast_t* deferred_reify(deferred_reification_t* deferred, ast_t* ast,
+static bool is_trait_or_interface(ast_t* type)
+{
+  if(ast_id(type) == TK_ARROW)
+    return is_trait_or_interface(ast_childidx(type, 1));
+
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+    bool r = (unfolded != NULL) && is_trait_or_interface(unfolded);
+    ast_free_unattached(unfolded);
+    return r;
+  }
+
+  if(ast_id(type) != TK_NOMINAL)
+    return false;
+
+  token_id def = ast_id((ast_t*)ast_data(type));
+  return (def == TK_TRAIT) || (def == TK_INTERFACE);
+}
+
+// The inherited body of a trait's method can have the intersection of a type
+// parameter and what an iftype condition says about it as the type of an
+// expression. preserve_narrowed_constraint in traits.c makes it, with the type
+// parameter first. With a machine word or a tuple as the type argument, a value
+// of that intersection would be boxed, and a value of the type argument isn't.
+// With a class, code generation can't make an object of the intersection. The
+// branch only runs if the type argument meets the condition, so use the type
+// argument, even if it isn't a subtype of the condition: `U64 val` meets
+// `Any #any`. An intersection that starts with a trait or an interface stays,
+// because it can be a type that the code declares.
+static void use_narrowed_typeargs(ast_t** astp)
+{
+  ast_t* ast = *astp;
+
+  if((ast_id(ast) != TK_UNIONTYPE) && (ast_id(ast) != TK_ISECTTYPE))
+    return;
+
+  size_t count = ast_childcount(ast);
+  ast_t** before = (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+  size_t i = 0;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    before[i++] = child;
+    use_narrowed_typeargs(&child);
+  }
+
+  if(ast_id(ast) == TK_UNIONTYPE)
+  {
+    // The type argument can repeat a member, or be a union itself.
+    flatten_substituted(astp, before, count);
+  } else if(!is_trait_or_interface(ast_child(ast)) &&
+    (ast_id(ast_child(ast)) != TK_ISECTTYPE)) {
+    ast_replace(astp, ast_dup(ast_child(ast)));
+  }
+
+  ponyint_pool_free_size(count * sizeof(ast_t*), before);
+}
+
+ast_t* deferred_reify_keep_isects(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt)
 {
   ast_t* r_ast = ast_dup(ast);
@@ -962,6 +1025,14 @@ ast_t* deferred_reify(deferred_reification_t* deferred, ast_t* ast,
     r_ast = reify(r_ast, deferred->method_typeparams, deferred->method_typeargs,
       opt, false);
 
+  return r_ast;
+}
+
+ast_t* deferred_reify(deferred_reification_t* deferred, ast_t* ast,
+  pass_opt_t* opt)
+{
+  ast_t* r_ast = deferred_reify_keep_isects(deferred, ast, opt);
+  use_narrowed_typeargs(&r_ast);
   return r_ast;
 }
 
@@ -1071,8 +1142,8 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
       return false;
     }
 
-    // A type parameter can be a member of a union or intersection type, so a
-    // type argument can't be a struct.
+    // A type parameter can be a member of a union type, so a type argument
+    // can't be a struct.
     if(type_union_member(typearg, opt) == UNION_MEMBER_STRUCT)
     {
       if(report_errors)
@@ -1084,9 +1155,9 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
       return false;
     }
 
-    // Temporary gate while #7705 and #6895 remain open: constructive
-    // refutation treats these intersections as uninhabited, so allowing them
-    // here causes specialization selection to diverge at runtime.
+    // `typearg` can be a type parameter whose constraint no type satisfies.
+    // Constructive refutation treats that constraint as uninhabited, so it can
+    // select a different specialization from the one that runs.
     ast_t* owner = ast_parent(typeparams);
 
     if(owner != NULL)

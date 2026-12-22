@@ -4701,17 +4701,18 @@ TEST_F(IftypeTest, FieldThroughIntersectionSupertypeInBoxMethod)
   const char* src =
     "interface I\n"
     "  fun hi(): String\n"
-    "class A\n"
+    "trait A\n"
+    "class C is A\n"
     "  fun hi(): String => \"hi\"\n"
     "class H[U: A ref]\n"
     "  let x: U\n"
     "  new create(x': U) => x = x'\n"
     "  fun get(): (A box & I box) =>\n"
-    "    iftype U <: (A ref & I ref) then x else A end\n"
+    "    iftype U <: (A ref & I ref) then x else C end\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    H[A ref](A).get().hi()\n";
+    "    H[C ref](C).get().hi()\n";
 
   TEST_COMPILE(src);
 }
@@ -4721,13 +4722,14 @@ TEST_F(IftypeTest, FieldThroughIntersectionSupertypeKeepsViewpoint)
   const char* src =
     "interface I\n"
     "  fun hi(): String\n"
-    "class A\n"
+    "trait A\n"
+    "class C is A\n"
     "  fun hi(): String => \"hi\"\n"
     "class H[U: A ref]\n"
     "  let x: U\n"
     "  new create(x': U) => x = x'\n"
     "  fun get(): (A ref & I ref) =>\n"
-    "    iftype U <: (A ref & I ref) then x else A end\n";
+    "    iftype U <: (A ref & I ref) then x else C end\n";
 
   TEST_ERROR(src, "function body isn't the result type");
 }
@@ -5454,15 +5456,15 @@ TEST_F(IftypeTest, ArgumentWithSafeCombinedType)
 
 TEST_F(IftypeTest, UnsafeWriteToTupleOfFields)
 {
-  // One branch is an intersection of tuples, which can't be destructured by
-  // itself.
+  // One branch is a union of tuples.
   const char* src =
-    "class R\n"
+    "trait R\n"
+    "class S is R\n"
     "class H\n"
-    "  var r: R ref = R\n"
-    "  var s: R ref = R\n"
+    "  var r: R ref = S\n"
+    "  var s: R ref = S\n"
     "primitive P\n"
-    "  fun f[A: Any val](h: H iso, t: ((R ref, R ref) & (R ref, R ref)),\n"
+    "  fun f[A: Any val](h: H iso, t: ((R ref, R ref) | (R ref, S ref)),\n"
     "    u: (R ref, R ref))\n"
     "  =>\n"
     "    (h.r, h.s) = iftype A <: U8 then t else u end\n";

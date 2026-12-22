@@ -4665,23 +4665,28 @@ TEST_F(CodegenOptimisationTest, InfixAliasedTrnFieldIftypeSpecializationReachesB
   EXPECT_FALSE(calls_ref_add);
 }
 
-TEST_F(CodegenOptimisationTest, UninhabitedIntersectionShortCircuitCompilesToIR)
+TEST_F(CodegenOptimisationTest, IntersectionConstraintShortCircuits)
 {
   const char* src =
     "interface val _HasWideAnd\n"
     "  fun box op_and(y: Bool): Any val\n"
-    "class val _Never\n"
-    "  new val _none() => None\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    try\n"
-    "      let _ = run(make()?)\n"
-    "    end\n"
-    "  fun make(): (_HasWideAnd & Bool & _Never val) ? => error\n"
-    "  fun run(x: (_HasWideAnd & Bool & _Never val)): Any val =>\n"
+    "    run[Bool](true)\n"
+    "  fun run[X: (_HasWideAnd & Bool)](x: X): Any val =>\n"
     "    x and x\n";
 
   TEST_COMPILE(src);
+  auto runs = functions_named("Main_box_run_", "");
+  ASSERT_FALSE(runs.empty());
+  for(auto* fn : runs)
+  {
+    bool short_circuits = false;
+    for(auto& block : *fn)
+      if(block.getName().starts_with("sc_right"))
+        short_circuits = true;
+    EXPECT_TRUE(short_circuits);
+  }
 }
 
 TEST_F(CodegenOptimisationTest, MarksOnlyDispatchFunctionsAndHandlers)

@@ -5,6 +5,7 @@
 #include <type/alias.h>
 #include <type/assemble.h>
 #include <type/type_assume.h>
+#include "ponyassert.h"
 #include "util.h"
 
 // Asserts that `check`, a statement, leaves the subtype assumption stack
@@ -22,7 +23,21 @@
     DO(test_expected_errors(src, "expr", errs)); }
 
 class SubTypeTest: public PassTest
-{};
+{
+protected:
+  // The constraint, as written, of the type parameter that is the type of
+  // `name`. An `&` in a constraint can combine types that can't be members of
+  // one intersection type, such as two classes, or types with different
+  // capabilities. Checking the type parameter itself reads its upper bound,
+  // which leaves out the members that don't have the type parameter's
+  // capability.
+  ast_t* constraint_of(const char* name)
+  {
+    ast_t* type = type_of(name);
+    pony_assert((type != NULL) && (ast_id(type) == TK_TYPEPARAMREF));
+    return ast_childidx((ast_t*)ast_data(type), 1);
+  }
+};
 
 
 // TODO: is_literal, is_constructable, is_known
@@ -339,7 +354,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersect)
     "  fun g() => None\n"
 
     "interface Test\n"
-    "  fun z(c1: C1, c2: C2, c3: C3,\n"
+    "  fun z[V: (T1 val & T2 box), R: (T1 ref & T2 box)](\n"
+    "    c1: C1, c2: C2, c3: C3,\n"
     "    t1: T1, t2: T2, t3: T3,\n"
     "    t1and2: (T1 & T2),\n"
     "    t3iso: T3 iso,\n"
@@ -347,10 +363,13 @@ TEST_F(SubTypeTest, IsSubTypeIntersect)
     "    t1val: T1 val,\n"
     "    t1isoand2iso: (T1 iso & T2 iso),\n"
     "    t1trnand2trn: (T1 trn & T2 trn),\n"
-    "    t1valand2box: (T1 val & T2 box),\n"
-    "    t1refand2box: (T1 ref & T2 box))";
+    "    v: V, r: R)";
 
   TEST_COMPILE(src);
+
+  // Only a constraint can combine two capabilities.
+  ast_t* t1valand2box = constraint_of("v");
+  ast_t* t1refand2box = constraint_of("r");
 
   pass_opt_t opt;
   pass_opt_init(&opt);
@@ -365,33 +384,33 @@ TEST_F(SubTypeTest, IsSubTypeIntersect)
   ASSERT_FALSE(is_subtype(type_of("t1and2"), type_of("c3"), NULL, &opt));
   ASSERT_FALSE(is_subtype(type_of("t1val"), type_of("t1"), NULL, &opt));
   ASSERT_FALSE(is_subtype(type_of("t1"), type_of("t1val"), NULL, &opt));
-  ASSERT_FALSE(is_subtype(type_of("t1"), type_of("t1refand2box"), NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("t1"), t1refand2box, NULL, &opt));
 
-  ASSERT_FALSE(is_subtype(type_of("t3iso"), type_of("t1refand2box"), NULL, &opt));
-  ASSERT_FALSE(is_subtype(type_of("t3iso"), type_of("t1valand2box"), NULL, &opt));
-  ASSERT_FALSE(is_subtype(type_of("t3trn"), type_of("t1refand2box"), NULL, &opt));
-  ASSERT_FALSE(is_subtype(type_of("t3trn"), type_of("t1valand2box"), NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("t3iso"), t1refand2box, NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("t3iso"), t1valand2box, NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("t3trn"), t1refand2box, NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("t3trn"), t1valand2box, NULL, &opt));
 
-  ASSERT_FALSE(is_subtype(type_of("t1val"), type_of("t1valand2box"), NULL, &opt));
-  ASSERT_TRUE(is_subtype(type_of("t1refand2box"), type_of("t1"), NULL, &opt));
-  ASSERT_TRUE(is_subtype(type_of("t1valand2box"), type_of("t1val"), NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("t1val"), t1valand2box, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t1refand2box, type_of("t1"), NULL, &opt));
+  ASSERT_TRUE(is_subtype(t1valand2box, type_of("t1val"), NULL, &opt));
 
   // ephemerals
   ast_t* t3isohat = consume_type(type_of("t3iso"), TK_NONE, true, NULL, &opt);
   ast_t* t3trnhat = consume_type(type_of("t3trn"), TK_NONE, true, NULL, &opt);
-  ASSERT_TRUE(is_subtype(t3isohat, type_of("t1refand2box"), NULL, &opt));
-  ASSERT_TRUE(is_subtype(t3isohat, type_of("t1valand2box"), NULL, &opt));
-  ASSERT_TRUE(is_subtype(t3trnhat, type_of("t1refand2box"), NULL, &opt));
-  ASSERT_TRUE(is_subtype(t3trnhat, type_of("t1valand2box"), NULL, &opt));
+  ASSERT_TRUE(is_subtype(t3isohat, t1refand2box, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t3isohat, t1valand2box, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t3trnhat, t1refand2box, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t3trnhat, t1valand2box, NULL, &opt));
   ast_free_unattached(t3isohat);
   ast_free_unattached(t3trnhat);
 
   ast_t* t1t2iso = consume_type(type_of("t1isoand2iso"), TK_NONE, true, NULL, &opt);
   ast_t* t1t2trn = consume_type(type_of("t1trnand2trn"), TK_NONE, true, NULL, &opt);
-  ASSERT_TRUE(is_subtype(t1t2iso, type_of("t1refand2box"), NULL, &opt));
-  ASSERT_TRUE(is_subtype(t1t2trn, type_of("t1refand2box"), NULL, &opt));
-  ASSERT_TRUE(is_subtype(t1t2iso, type_of("t1valand2box"), NULL, &opt));
-  ASSERT_TRUE(is_subtype(t1t2trn, type_of("t1valand2box"), NULL, &opt));
+  ASSERT_TRUE(is_subtype(t1t2iso, t1refand2box, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t1t2trn, t1refand2box, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t1t2iso, t1valand2box, NULL, &opt));
+  ASSERT_TRUE(is_subtype(t1t2trn, t1valand2box, NULL, &opt));
   ast_free_unattached(t1t2iso);
   ast_free_unattached(t1t2trn);
 
@@ -419,9 +438,10 @@ TEST_F(SubTypeTest, IsSubTypeIntersectSubUnionMember)
     "class C2\n"
 
     "interface Test\n"
-    "  fun z[X: (C1 box | C2 box)](t1valand2val: (T1 val & T2 val),\n"
+    "  fun z[X: (C1 box | C2 box), Y: (X & T2 box)](\n"
+    "    t1valand2val: (T1 val & T2 val),\n"
     "    t1boxand2box: (T1 box & T2 box),\n"
-    "    xand2box: (X & T2 box),\n"
+    "    y: Y,\n"
     "    t1boxand2box_or_c1: ((T1 box & T2 box) | C1 box),\n"
     "    t1valand2val_or_c1: ((T1 val & T2 val) | C1 box),\n"
     "    i_or_c1: (I box | C1 box),\n"
@@ -445,10 +465,9 @@ TEST_F(SubTypeTest, IsSubTypeIntersectSubUnionMember)
   ASSERT_FALSE(is_subtype(type_of("t1boxand2box"),
     type_of("t1valand2val_or_c1"), NULL, &opt));
 
-  // No member of the union is a supertype of the intersection, but its
+  // No member of the union is a supertype of Y's upper bound, but the bound's
   // element X is a subtype of the whole union.
-  ASSERT_TRUE(is_subtype(type_of("xand2box"), type_of("c1_or_c2"), NULL,
-    &opt));
+  ASSERT_TRUE(is_subtype(type_of("y"), type_of("c1_or_c2"), NULL, &opt));
 
   ASSERT_FALSE(is_subtype(type_of("t1valand2val"), type_of("c1_or_c2"), NULL,
     &opt));
@@ -503,14 +522,15 @@ TEST_F(SubTypeTest, IsSubTypeIntersectClassesInterface)
     "  fun bar(): U32 => 2\n"
 
     "interface Test\n"
-    "  fun z(i: I, foobar: (HasFoo & HasBar))";
+    "  fun z[X: (HasFoo & HasBar)](i: I, foobar: X)";
 
   TEST_COMPILE(src);
 
   pass_opt_t opt;
   pass_opt_init(&opt);
 
-  // (HasFoo & HasBar) <: I — aggregate methods cover the interface
+  // X's upper bound, (HasFoo & HasBar), is a subtype of I: its members
+  // together cover the interface.
   ASSERT_TRUE(is_subtype(type_of("foobar"), type_of("i"), NULL, &opt));
 
   pass_opt_init(&opt);
@@ -525,10 +545,10 @@ TEST_F(SubTypeTest, IsSubTypeIntersectPartialCoverage)
     "  fun bar(): U32\n"
     "  fun baz(): U32\n"
 
-    "class HasFoo\n"
+    "trait HasFoo\n"
     "  fun foo(): U32 => 1\n"
 
-    "class HasBar\n"
+    "trait HasBar\n"
     "  fun bar(): U32 => 2\n"
 
     "interface Test\n"
@@ -552,10 +572,10 @@ TEST_F(SubTypeTest, IsSubTypeIntersectSingleMemberSatisfies)
     "interface I\n"
     "  fun foo(): U32\n"
 
-    "class HasFoo\n"
+    "trait HasFoo\n"
     "  fun foo(): U32 => 1\n"
 
-    "class HasBar\n"
+    "trait HasBar\n"
     "  fun bar(): U32 => 2\n"
 
     "interface Test\n"
@@ -580,10 +600,10 @@ TEST_F(SubTypeTest, IsSubTypeIntersectCapMismatch)
     "  fun foo(): U32\n"
     "  fun bar(): U32\n"
 
-    "class HasFoo\n"
+    "trait HasFoo\n"
     "  fun foo(): U32 => 1\n"
 
-    "class HasBar\n"
+    "trait HasBar\n"
     "  fun bar(): U32 => 2\n"
 
     "interface Test\n"
@@ -614,13 +634,13 @@ TEST_F(SubTypeTest, IsSubTypeIntersectThreeMembers)
     "  fun bar(): U32\n"
     "  fun baz(): U32\n"
 
-    "class HasFoo\n"
+    "trait HasFoo\n"
     "  fun foo(): U32 => 1\n"
 
-    "class HasBar\n"
+    "trait HasBar\n"
     "  fun bar(): U32 => 2\n"
 
-    "class HasBaz\n"
+    "trait HasBaz\n"
     "  fun baz(): U32 => 3\n"
 
     "interface Test\n"
@@ -644,10 +664,10 @@ TEST_F(SubTypeTest, IsSubTypeIntersectSignatureMismatch)
     "interface I\n"
     "  fun foo(): U32\n"
 
-    "class WrongFoo\n"
+    "trait WrongFoo\n"
     "  fun foo(): U64 => 1\n"
 
-    "class RightFoo\n"
+    "trait RightFoo\n"
     "  fun foo(): U32 => 1\n"
 
     "interface Test\n"
@@ -678,19 +698,19 @@ TEST_F(SubTypeTest, IsSubTypeIntersectOfUnion)
     "class C3\n"
 
     "interface Test\n"
-    "  fun z(c1: C1, c2: C2, c3: C3,\n"
-    "    iofu: ((C1 | C2) & (C1 | C3)))";
+    "  fun z[X: ((C1 | C2) & (C1 | C3))](c1: C1, c2: C2, c3: C3, x: X)";
 
   TEST_COMPILE(src);
 
   pass_opt_t opt;
   pass_opt_init(&opt);
 
-  ASSERT_TRUE(is_subtype(type_of("c1"), type_of("iofu"), NULL, &opt));
+  ast_t* iofu = constraint_of("x");
+  ASSERT_TRUE(is_subtype(type_of("c1"), iofu, NULL, &opt));
 
   // TODO: Fix this, intersect of non-independent and combinable types
   // ((C1 | C2) & (C1 | C3)) <: C1
-  //ASSERT_TRUE(is_subtype(type_of("iofu"), type_of("c1"), NULL, &opt));
+  //ASSERT_TRUE(is_subtype(iofu, type_of("c1"), NULL, &opt));
 
   pass_opt_init(&opt);
 }
@@ -852,16 +872,16 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNoEligibleMember)
 
     "interface Test\n"
     "  fun z[X: Any #any](x: X,\n"
-    "    nn: (N1 & N1), n1n2: (N1 & N2),\n"
     "    n1: N1, n2: N2, s1: S1, s2: S2, b1: @{(U32): U32},\n"
     "    b2: @{(U64): U64},\n"
     "    any: Any, empty: Empty, empty_tag: Empty tag, empty_val: Empty val)";
 
   TEST_COMPILE(src);
 
-  // A program can't write an intersection with a struct or bare member, but
-  // an iftype condition can narrow a type parameter's bound to one.
-  ast_t* isects[] = {type_of("nn"), type_of("n1n2"),
+  // A program can't write an intersection type with these members, but an
+  // iftype condition can narrow a type parameter's bound to one.
+  ast_t* isects[] = {typeexpr_of(TK_ISECTTYPE, {"n1", "n1"}),
+    typeexpr_of(TK_ISECTTYPE, {"n1", "n2"}),
     typeexpr_of(TK_ISECTTYPE, {"s1", "s2"}),
     typeexpr_of(TK_ISECTTYPE, {"s1", "n1"}),
     typeexpr_of(TK_ISECTTYPE, {"n1", "s1", "n2"}),
@@ -913,19 +933,22 @@ TEST_F(SubTypeTest, IsSubTypeIgnoreCapIntersectNonNominalMembers)
     "interface Empty\n"
 
     "interface Test\n"
-    "  fun z[A, B](tn: (TN1 & TN2), ab: (A & B),\n"
-    "    arr: (this->N1 & this->N1), n1c: (N1 & C),\n"
-    "    any: Any, empty: Empty)";
+    "  fun z[A, B, TN: (TN1 & TN2), AB: (A & B), N1C: (N1 & C)](\n"
+    "    tn: TN, ab: AB, n1c: N1C, this_n1: this->N1, any: Any,\n"
+    "    empty: Empty)";
 
   TEST_COMPILE(src);
 
-  for(const char* sub : {"tn", "ab", "arr"})
+  // This check compares a type parameter as its constraint. A constraint
+  // can't have a viewpoint in it.
+  for(ast_t* sub : {type_of("tn"), type_of("ab"),
+    typeexpr_of(TK_ISECTTYPE, {"this_n1", "this_n1"})})
   {
     for(const char* super : {"any", "empty"})
     {
-      SCOPED_TRACE(std::string(sub) + " <: " + super);
-      ASSERT_FALSE(is_subtype_ignore_cap(type_of(sub), type_of(super), NULL,
-        &opt));
+      SCOPED_TRACE(std::string(ast_print_type(sub, opt.strtab)) + " <: " +
+        super);
+      ASSERT_FALSE(is_subtype_ignore_cap(sub, type_of(super), NULL, &opt));
     }
   }
 
@@ -949,17 +972,18 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberCapNotCounted)
     "  fun box m(): U32\n"
 
     "interface Test\n"
-    "  fun z(s: SM ref, t: T box, n_t: (NM ref & T box),\n"
-    "    t_n: (T box & NM ref), b: @{(U32): U32},\n"
+    "  fun z(s: SM ref, t: T box, n: NM ref, b: @{(U32): U32},\n"
     "    ir: IR ref, ir_box: IR box, iv: IV val, iv_box: IV box)";
 
   TEST_COMPILE(src);
 
-  // A program can't write an intersection with a struct or bare member, but
-  // an iftype condition can narrow a type parameter's bound to one.
+  // A program can't write an intersection type with these members, but an
+  // iftype condition can narrow a type parameter's bound to one.
   // The struct or nosupertype member's `ref` doesn't make T's `box` a `ref`.
   for(ast_t* sub : {typeexpr_of(TK_ISECTTYPE, {"s", "t"}),
-    typeexpr_of(TK_ISECTTYPE, {"t", "s"}), type_of("n_t"), type_of("t_n")})
+    typeexpr_of(TK_ISECTTYPE, {"t", "s"}),
+    typeexpr_of(TK_ISECTTYPE, {"n", "t"}),
+    typeexpr_of(TK_ISECTTYPE, {"t", "n"})})
   {
     SCOPED_TRACE(ast_print_type(sub, opt.strtab));
     ASSERT_FALSE(is_subtype(sub, type_of("ir"), NULL, &opt));
@@ -1005,9 +1029,9 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberIsNeutral)
     "  fun box m2(): U32 => 1\n"
     "class T\n"
     "  fun box m(): U32 => 1\n"
-    "class T1\n"
+    "trait T1\n"
     "  fun box m1(): U32 => 1\n"
-    "class T2\n"
+    "trait T2\n"
     "  fun box m2(): U32 => 1\n"
     "class C\n"
     "interface Empty\n"
@@ -1064,9 +1088,9 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberIsNeutral)
 
           for(const char* order : {"xe", "ex"})
           {
-            // A program can't write an intersection with a struct or bare
-            // member, but an iftype condition can narrow a type parameter's
-            // bound to one.
+            // A program can't write an intersection type with these members,
+            // but an iftype condition can narrow a type parameter's bound to
+            // one.
             ast_t* sub = (order[0] == 'x') ?
               typeexpr_of(TK_ISECTTYPE, {xname.c_str(), base.c_str()}) :
               typeexpr_of(TK_ISECTTYPE, {base.c_str(), xname.c_str()});
@@ -1099,13 +1123,14 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberProvidesNoMethod)
     "  fun ref m(): U32\n"
 
     "interface Test\n"
-    "  fun z(n_c: (NM ref & C ref), s: SM ref, c: C ref, ir: IR ref)";
+    "  fun z(n: NM ref, s: SM ref, c: C ref, ir: IR ref)";
 
   TEST_COMPILE(src);
 
-  // A program can't write an intersection with a struct member, but an iftype
-  // condition can narrow a type parameter's bound to one.
-  for(ast_t* sub : {type_of("n_c"), typeexpr_of(TK_ISECTTYPE, {"s", "c"})})
+  // A program can't write an intersection type with these members, but an
+  // iftype condition can narrow a type parameter's bound to one.
+  for(ast_t* sub : {typeexpr_of(TK_ISECTTYPE, {"n", "c"}),
+    typeexpr_of(TK_ISECTTYPE, {"s", "c"})})
   {
     SCOPED_TRACE(ast_print_type(sub, opt.strtab));
     ASSERT_FALSE(is_subtype(sub, type_of("ir"), NULL, &opt));
@@ -1117,8 +1142,9 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberProvidesNoMethod)
 
 TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberWithCombinedMethods)
 {
-  // In n_fb and fb_n, HasFoo and HasBar together provide I's methods, so only
-  // the aggregate structural check can make them subtypes of I.
+  // In NFB's and FBN's upper bounds, HasFoo and HasBar together provide I's
+  // methods, so only the aggregate structural check can make them subtypes of
+  // I.
   const char* src =
     "class \\nosupertype\\ N1\n"
     "struct S1\n"
@@ -1134,14 +1160,15 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberWithCombinedMethods)
     "interface Empty\n"
 
     "interface Test\n"
-    "  fun z(n_fb: (N1 & HasFoo & HasBar), fb_n: (HasFoo & HasBar & N1),\n"
+    "  fun z[NFB: (N1 & HasFoo & HasBar), FBN: (HasFoo & HasBar & N1)](\n"
+    "    n_fb: NFB, fb_n: FBN,\n"
     "    sm: SM ref, f: HasFoo box, b: HasBar box, n1: N1, s1: S1, c: C,\n"
     "    i: I, i_box: I box, empty: Empty)";
 
   TEST_COMPILE(src);
 
-  // A program can't write an intersection with a struct member, but an iftype
-  // condition can narrow a type parameter's bound to one.
+  // A program can't write an intersection type with these members, but an
+  // iftype condition can narrow a type parameter's bound to one.
   ast_t* s_fb = typeexpr_of(TK_ISECTTYPE, {"sm", "f", "b"});
   ast_t* nsc = typeexpr_of(TK_ISECTTYPE, {"n1", "s1", "c"});
 
@@ -1170,8 +1197,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectIneligibleMemberWithCombinedMethods)
 
 TEST_F(SubTypeTest, IsSubTypeIntersectNonNominalMemberSatisfiesInterface)
 {
-  // TC and E are subtypes of Empty on their own, so an intersection with
-  // either is one too.
+  // TC and E are subtypes of Empty on their own, so an upper bound that
+  // combines either with N1 is one too.
   const char* src =
     "class \\nosupertype\\ N1\n"
     "class C\n"
@@ -1179,7 +1206,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNonNominalMemberSatisfiesInterface)
     "interface Empty\n"
 
     "interface Test\n"
-    "  fun z[E: Empty](tcn: (TC & N1), en: (E & N1), empty: Empty)";
+    "  fun z[E: Empty, TCN: (TC & N1), EN: (E & N1)](tcn: TCN, en: EN,\n"
+    "    empty: Empty)";
 
   TEST_COMPILE(src);
 
@@ -1253,7 +1281,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectUnionMember)
     "type AO is (A | Other)\n"
 
     "interface Test\n"
-    "  fun z(aa_b: (AA & B), written: ((A | A2) & B), ao_b: (AO & B), i: I,\n"
+    "  fun z[AAB: (AA & B), W: ((A | A2) & B), AOB: (AO & B)](\n"
+    "    aa_b: AAB, written: W, ao_b: AOB, i: I,\n"
     "    split: ((A & B) | (A2 & B)))";
 
   TEST_COMPILE(src);
@@ -1283,8 +1312,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectTypeparamMemberProvidesMethods)
     ISECT_PROVIDERS
 
     "interface Test\n"
-    "  fun z[T: HasF ref, U](t_b: (T & B ref), b_t: (B ref & T),\n"
-    "    u_b: (U & B ref), i: I)";
+    "  fun z[T: HasF ref, U, TB: (T & B ref), BT: (B ref & T),\n"
+    "    UB: (U & B ref)](t_b: TB, b_t: BT, u_b: UB, i: I)";
 
   TEST_COMPILE(src);
 
@@ -1314,18 +1343,18 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNominalMembersProvideAllMethods)
     ISECT_PROVIDERS
 
     "interface Test\n"
-    "  fun z[F: Other #any](opt: ((Other | None) & A & B), f: (F & A & B),\n"
-    "    i: I)";
+    "  fun z[F: Other #any, X: ((Other | None) & A & B), Y: (F & A & B)](\n"
+    "    x: X, y: Y, i: I)";
 
   TEST_COMPILE(src);
 
-  for(const char* sub : {"opt", "f"})
+  for(const char* sub : {"x", "y"})
   {
     SCOPED_TRACE(sub);
-    ASSERT_TRUE(is_subtype(type_of(sub), type_of("i"), NULL, &opt));
-    ASSERT_TRUE(is_subtype_constraint(type_of(sub), type_of("i"), NULL,
+    ASSERT_TRUE(is_subtype(constraint_of(sub), type_of("i"), NULL, &opt));
+    ASSERT_TRUE(is_subtype_constraint(constraint_of(sub), type_of("i"), NULL,
       &opt));
-    ASSERT_TRUE(is_subtype_ignore_cap(type_of(sub), type_of("i"), NULL,
+    ASSERT_TRUE(is_subtype_ignore_cap(constraint_of(sub), type_of("i"), NULL,
       &opt));
   }
 }
@@ -1333,7 +1362,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNominalMembersProvideAllMethods)
 
 TEST_F(SubTypeTest, IsSubTypeIntersectDeepConstraintChain)
 {
-  // T20's upper bound reaches A through twenty constraints.
+  // X's upper bound has T20 in it, which reaches A through twenty
+  // constraints.
   const char* src =
     ISECT_PROVIDERS
     "trait E\n"
@@ -1346,7 +1376,7 @@ TEST_F(SubTypeTest, IsSubTypeIntersectDeepConstraintChain)
     "    T12: (T11 & E ref), T13: (T12 & E ref), T14: (T13 & E ref),\n"
     "    T15: (T14 & E ref), T16: (T15 & E ref), T17: (T16 & E ref),\n"
     "    T18: (T17 & E ref), T19: (T18 & E ref),\n"
-    "    T20: (T19 & E ref)](x: (T20 & B ref), i: I)";
+    "    T20: (T19 & E ref), X: (T20 & B ref)](x: X, i: I)";
 
   TEST_COMPILE(src);
 
@@ -1364,8 +1394,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectUnionAlternativeWithoutCap)
     "type AN is (A ref | N box)\n"
 
     "interface Test\n"
-    "  fun z(written: ((A ref | N box) & N box), aliased: (AN & N box),\n"
-    "    any_ref: Any ref, any_box: Any box)";
+    "  fun z[W: ((A ref | N box) & N box), AL: (AN & N box)](written: W,\n"
+    "    aliased: AL, any_ref: Any ref, any_box: Any box)";
 
   TEST_COMPILE(src);
 
@@ -1375,9 +1405,9 @@ TEST_F(SubTypeTest, IsSubTypeIntersectUnionAlternativeWithoutCap)
     for(const char* super : {"any_ref", "any_box"})
     {
       SCOPED_TRACE(std::string(sub) + " <: " + super);
-      ASSERT_FALSE(is_subtype(type_of(sub), type_of(super), NULL, &opt));
-      ASSERT_FALSE(is_subtype_constraint(type_of(sub), type_of(super), NULL,
-        &opt));
+      ASSERT_FALSE(is_subtype(constraint_of(sub), type_of(super), NULL, &opt));
+      ASSERT_FALSE(is_subtype_constraint(constraint_of(sub), type_of(super),
+        NULL, &opt));
     }
   }
 }
@@ -1402,15 +1432,16 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNestedIntersectionCap)
     "  fun box g(): U8\n"
 
     "interface Test\n"
-    "  fun z(top: ((N box | A val) & C val & E val),\n"
-    "    nested: ((((N box | A val) & C val) | D val) & E val), i: I val)";
+    "  fun z[T: ((N box | A val) & C val & E val),\n"
+    "    U: ((((N box | A val) & C val) | D val) & E val)](top: T,\n"
+    "    nested: U, i: I val)";
 
   TEST_COMPILE(src);
 
   for(const char* sub : {"top", "nested"})
   {
     SCOPED_TRACE(sub);
-    ASSERT_TRUE(is_subtype(type_of(sub), type_of("i"), NULL, &opt));
+    ASSERT_TRUE(is_subtype(constraint_of(sub), type_of("i"), NULL, &opt));
   }
 }
 
@@ -1423,14 +1454,17 @@ TEST_F(SubTypeTest, IsSubTypeIntersectEphemeralCapIsSameCap)
     ISECT_PROVIDERS
 
     "interface Test\n"
-    "  fun z(x: (A ref^ & B ref), y: ((A ref^ | A2 ref) & B ref), i: I ref)";
+    "  fun z(x: (A ref^ & B ref), aa: (A ref^ | A2 ref), b: B ref,\n"
+    "    i: I ref)";
 
   TEST_COMPILE(src);
 
-  for(const char* sub : {"x", "y"})
+  // An intersection type can't have a union in it, and a constraint can't
+  // have a `^`.
+  for(ast_t* sub : {type_of("x"), typeexpr_of(TK_ISECTTYPE, {"aa", "b"})})
   {
-    SCOPED_TRACE(sub);
-    ASSERT_TRUE(is_subtype(type_of(sub), type_of("i"), NULL, &opt));
+    SCOPED_TRACE(ast_print_type(sub, opt.strtab));
+    ASSERT_TRUE(is_subtype(sub, type_of("i"), NULL, &opt));
   }
 }
 
@@ -1456,8 +1490,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectConstraintDag)
     "    Q17: (Q16 | P16), P18: (P17 | Q17), Q18: (Q17 | P17),\n"
     "    P19: (P18 | Q18), Q19: (Q18 | P18), P20: (P19 | Q19),\n"
     "    Q20: (Q19 | P19), P21: (P20 | Q20), Q21: (Q20 | P20),\n"
-    "    P22: (P21 | Q21), Q22: (Q21 | P21)](x: (P22 & B ref),\n"
-    "    i: I)";
+    "    P22: (P21 | Q21), Q22: (Q21 | P21),\n"
+    "    X: (P22 & B ref)](x: X, i: I)";
 
   TEST_COMPILE(src);
 
@@ -1474,8 +1508,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectSameGenericCap)
 
     "interface Test\n"
     "  fun z[R: (A #read & B #read), N: (A #any & B #any), IR: I #read,\n"
-    "    IA: I #any, RA: A #read, SB: B #share](r: R, n: N,\n"
-    "    rs: (RA & SB), i_box: I box, i_tag: I tag, i_ref: I ref, ir: IR,\n"
+    "    IA: I #any, RA: A #read, SB: B #share, RS: (RA & SB)](r: R, n: N,\n"
+    "    rs: RS, i_box: I box, i_tag: I tag, i_ref: I ref, ir: IR,\n"
     "    ia: IA)";
 
   TEST_COMPILE(src);
@@ -1490,14 +1524,14 @@ TEST_F(SubTypeTest, IsSubTypeIntersectSameGenericCap)
   ASSERT_TRUE(is_subtype_constraint(type_of("n"), i_any, NULL, &opt));
 
   // Different generic capabilities aren't the same capability.
-  ASSERT_FALSE(is_subtype(type_of("rs"), type_of("i_tag"), NULL, &opt));
+  ASSERT_FALSE(is_subtype(constraint_of("rs"), type_of("i_tag"), NULL, &opt));
   ASSERT_FALSE(is_subtype(type_of("r"), type_of("i_ref"), NULL, &opt));
 }
 
 
 TEST_F(SubTypeTest, IsSubTypeIntersectMixedCapsRejectedInEitherOrder)
 {
-  // The members of an intersection type must have the same capability. T's
+  // The members of an intersection must have a lowest capability. T's
   // capability is #alias, and neither #alias nor box is a subcap of the
   // other. Neither val nor ref is a subcap of the other. So neither
   // intersection is a subtype of I, in either order, though the members
@@ -1508,22 +1542,24 @@ TEST_F(SubTypeTest, IsSubTypeIntersectMixedCapsRejectedInEitherOrder)
     "  fun box o(): None => None\n"
 
     "interface Test\n"
-    "  fun z[T: HasF #alias](t_b: (T & B box), b_t: (B box & T),\n"
-    "    a_bv: (A ref & Bv val), bv_a: (Bv val & A ref), i_box: I box,\n"
+    "  fun z[T: HasF #alias, TB: (T & B box), BT: (B box & T)](\n"
+    "    t_b: TB, b_t: BT, a: A ref, bv: Bv val, i_box: I box,\n"
     "    i: I ref, i_val: I val)";
 
   TEST_COMPILE(src);
 
-  for(const char* sub : {"t_b", "b_t", "a_bv", "bv_a"})
+  // No capability is both ref and val, so a constraint can't combine them.
+  for(ast_t* sub : {constraint_of("t_b"), constraint_of("b_t"),
+    typeexpr_of(TK_ISECTTYPE, {"a", "bv"}),
+    typeexpr_of(TK_ISECTTYPE, {"bv", "a"})})
   {
     for(const char* super : {"i_box", "i", "i_val"})
     {
-      SCOPED_TRACE(std::string(sub) + " <: " + super);
-      ASSERT_TRUE(is_subtype_ignore_cap(type_of(sub), type_of(super), NULL,
-        &opt));
-      ASSERT_FALSE(is_subtype(type_of(sub), type_of(super), NULL, &opt));
-      ASSERT_FALSE(is_subtype_constraint(type_of(sub), type_of(super), NULL,
-        &opt));
+      SCOPED_TRACE(std::string(ast_print_type(sub, opt.strtab)) + " <: " +
+        super);
+      ASSERT_TRUE(is_subtype_ignore_cap(sub, type_of(super), NULL, &opt));
+      ASSERT_FALSE(is_subtype(sub, type_of(super), NULL, &opt));
+      ASSERT_FALSE(is_subtype_constraint(sub, type_of(super), NULL, &opt));
     }
   }
 }
@@ -1539,8 +1575,9 @@ TEST_F(SubTypeTest, IsSubTypeIntersectUsesLowestCap)
     "type AB is (A ref & B box)\n"
 
     "interface Test\n"
-    "  fun z(a_bb: (A ref & BB box), bb_a: (BB box & A ref), i: I ref,\n"
-    "    i_box: I box, ab_q: (AB & Other box))";
+    "  fun z[ABB: (A ref & BB box), BBA: (BB box & A ref),\n"
+    "    ABQ: (AB & Other box)](a_bb: ABB, bb_a: BBA, ab_q: ABQ, i: I ref,\n"
+    "    i_box: I box)";
 
   TEST_COMPILE(src);
 
@@ -1549,12 +1586,12 @@ TEST_F(SubTypeTest, IsSubTypeIntersectUsesLowestCap)
   for(const char* sub : {"a_bb", "bb_a", "ab_q"})
   {
     SCOPED_TRACE(sub);
-    ASSERT_TRUE(is_subtype(type_of(sub), type_of("i"), NULL, &opt));
-    ASSERT_TRUE(is_subtype_constraint(type_of(sub), type_of("i"), NULL,
+    ASSERT_TRUE(is_subtype(constraint_of(sub), type_of("i"), NULL, &opt));
+    ASSERT_TRUE(is_subtype_constraint(constraint_of(sub), type_of("i"), NULL,
       &opt));
-    ASSERT_TRUE(is_subtype(type_of(sub), type_of("i_box"), NULL, &opt));
-    ASSERT_FALSE(is_subtype_constraint(type_of(sub), type_of("i_box"), NULL,
-      &opt));
+    ASSERT_TRUE(is_subtype(constraint_of(sub), type_of("i_box"), NULL, &opt));
+    ASSERT_FALSE(is_subtype_constraint(constraint_of(sub), type_of("i_box"),
+      NULL, &opt));
   }
 }
 
@@ -1603,8 +1640,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectManyUnionMembersOthersProvideMethods)
     "type Alt12 is (X12 | Y12)\n"
 
     "interface Test\n"
-    "  fun z(x: (A & B & Alt1 & Alt2 & Alt3 & Alt4 & Alt5 & Alt6 & Alt7 &\n"
-    "    Alt8 & Alt9 & Alt10 & Alt11 & Alt12), i: I)";
+    "  fun z[X: (A & B & Alt1 & Alt2 & Alt3 & Alt4 & Alt5 & Alt6 & Alt7 &\n"
+    "    Alt8 & Alt9 & Alt10 & Alt11 & Alt12)](x: X, i: I)";
 
   TEST_COMPILE(src);
 
@@ -1641,10 +1678,11 @@ TEST_F(SubTypeTest, IsSubTypeIntersectManyUnionsIndependentOfGrouping)
     "type AABig is (AA & Big)\n"
 
     "interface Test\n"
-    "  fun z(a_big: (AA & Big & B), big_a: (Big & AA & B), i: I,\n"
-    "    grouped: (AABig & B), written: (AA & B & (X1 | Y1) & (X2 | Y2) &\n"
-    "      (X3 | Y3) & (X4 | Y4) & (X5 | Y5) & (X6 | Y6) & (X7 | Y7) &\n"
-    "      (X8 | Y8)), big_or_a: (BigOrA & B), big_only: (Big & B))";
+    "  fun z[T1: (AA & Big & B), T2: (Big & AA & B), T3: (AABig & B),\n"
+    "    T4: (AA & B & (X1 | Y1) & (X2 | Y2) & (X3 | Y3) & (X4 | Y4) &\n"
+    "      (X5 | Y5) & (X6 | Y6) & (X7 | Y7) & (X8 | Y8)),\n"
+    "    T5: (BigOrA & B), T6: (Big & B)](a_big: T1, big_a: T2,\n"
+    "    grouped: T3, written: T4, big_or_a: T5, big_only: T6, i: I)";
 
   TEST_COMPILE(src);
 
@@ -1663,9 +1701,9 @@ TEST_F(SubTypeTest, IsSubTypeIntersectManyUnionsIndependentOfGrouping)
 
 TEST_F(SubTypeTest, IsSubTypeIntersectNestedIndependentOfMethodOrder)
 {
-  // Comparing Ua's a with an interface's a checks a type with many unions
-  // inside the check of (Ua & Ub). The result is the same whichever of a and
-  // b the interface declares first.
+  // Comparing Ua's a with an interface's a checks a type whose upper bound has
+  // many unions inside the check of (Ua[X] & Ub[Y]). The result is the same
+  // whichever of a and b the interface declares first.
   const char* src =
     ISECT_PROVIDERS
     "type AA is (A | A2)\n"
@@ -1687,10 +1725,10 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNestedIndependentOfMethodOrder)
     "trait X6\n"
     "trait Y6\n"
     "type Alt6 is (X6 | Y6)\n"
-    "trait Ua\n"
-    "  fun box a(): (A & B & Alt1 & Alt2 & Alt3 & Alt4 & Alt5 & Alt6)\n"
-    "trait Ub\n"
-    "  fun box b(): (AA & B)\n"
+    "trait Ua[X: (A & B & Alt1 & Alt2 & Alt3 & Alt4 & Alt5 & Alt6)]\n"
+    "  fun box a(): X\n"
+    "trait Ub[X: (AA & B)]\n"
+    "  fun box b(): X\n"
     "interface KAB\n"
     "  fun box a(): I\n"
     "  fun box b(): I\n"
@@ -1699,7 +1737,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNestedIndependentOfMethodOrder)
     "  fun box a(): I\n"
 
     "interface Test\n"
-    "  fun z(x: (Ua & Ub), kab: KAB, kba: KBA)";
+    "  fun z[X: (A & B & Alt1 & Alt2 & Alt3 & Alt4 & Alt5 & Alt6),\n"
+    "    Y: (AA & B)](x: (Ua[X] & Ub[Y]), kab: KAB, kba: KBA)";
 
   TEST_COMPILE(src);
 
@@ -1802,12 +1841,12 @@ TEST_F(SubTypeTest, IsSubTypeIntersectNonBareMemberBareInterface)
     "primitive D\n"
 
     "interface Test\n"
-    "  fun z(pd: (P & D), d: D, bare: @{(U32): U32})";
+    "  fun z[PD: (P & D)](pd: PD, d: D, bare: @{(U32): U32})";
 
   TEST_COMPILE(src);
 
-  // A program can't write an intersection with a bare member, but an iftype
-  // condition can narrow a type parameter's bound to one.
+  // A program can't write an intersection type with these members, but an
+  // iftype condition can narrow a type parameter's bound to one.
   ast_t* bd = typeexpr_of(TK_ISECTTYPE, {"bare", "d"});
 
   // P and D aren't bare, so neither can be a subtype of a bare interface,
@@ -1830,7 +1869,7 @@ TEST_F(SubTypeTest, NosupertypeIntersectNotAny)
     "class \\nosupertype\\ N1\n"
 
     "primitive P\n"
-    "  fun apply(n: (N1 & N1)): Any =>\n"
+    "  fun apply[X: (N1 & N1)](n: X): Any =>\n"
     "    n";
 
   TEST_ERRORS_1(src, "function body isn't the result type");
@@ -2164,27 +2203,28 @@ TEST_F(SubTypeTest, IsSubTypeIntersectGrowingRecursionEnds)
 }
 
 
-TEST_F(SubTypeTest, IsSubTypeIntersectGrowingMembersRecursionEnds)
+TEST_F(SubTypeTest, IntersectGrowingMembersRejected)
 {
-  // From the second level on, each level's intersection has one more member
-  // than the last, all of them referring to A, B or Q, so the
-  // recursion-divergence guard ends the recursion. Its answer is false; what
-  // matters is that the check ends.
+  // The result type of A.f has a type parameter as a member, so it is
+  // rejected. If it weren't, each level of comparing (A[Q] & Q) with a
+  // recursive interface would give an intersection with one more member than
+  // the last.
   const char* src =
-    "interface I\n"
-    "  fun f(): I\n"
     "trait Q\n"
     "trait B[X: Any ref]\n"
     "trait A[T: Any ref]\n"
     "  fun f(): (A[(T & B[T])] & T)\n"
 
     "interface Test\n"
-    "  fun z(aq: (A[Q] & Q), i: I)";
+    "  fun z(aq: (A[Q] & Q))";
 
-  TEST_COMPILE(src);
-
-  ASSERT_LEAVES_NO_ASSUMPTIONS(
-    ASSERT_FALSE(is_subtype(type_of("aq"), type_of("i"), NULL, &opt)));
+  const char* errs[] = {
+    "T ref is a type parameter, so it can't be a member of an intersection "
+      "type: only traits and interfaces can",
+    "T ref is a type parameter, so it can't be a member of an intersection "
+      "type: only traits and interfaces can",
+    NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 
@@ -2328,32 +2368,40 @@ TEST_F(SubTypeTest, IsSubTypeIntersectThreeGenericMembersRecursionEnds)
 TEST_F(SubTypeTest,
   IsSubTypeIntersectFailingChainWithMixedCapsEndsInBoundedTime)
 {
-  // As IsSubTypeIntersectFailingChainEndsInBoundedTime, with a val member W
-  // at each level, so the members' capabilities don't agree and the
-  // aggregate check falls back to the nominal members alone.
-  std::string src = "trait val V\ntype W is V val\n";
+  // A chain of forty intersection checks whose last level closes on the
+  // first and lacks z. Each level compares the constraint of a method's type
+  // parameter. Neither #alias nor W's box is a subcap of the other, so the
+  // members' capabilities don't agree and the aggregate check falls back to
+  // the nominal members alone. The check ends with false. Without the
+  // refuted-pair memo, each level doubles the work, so a regression would not
+  // finish.
+  std::string src = "trait V\ntype W is V box\n";
   const int k_max = 40;
 
   for(int k = 0; k < k_max; k++)
   {
     std::string n = std::to_string(k);
     std::string next = std::to_string(k + 1);
-    std::string ret = "(S" + next + " & T" + next + " & W)";
-    src += "interface J" + n + "\n  fun f(): J" + next + "\n";
-    src += "trait S" + n + "\n  fun f(): " + ret + "\n";
-    src += "trait T" + n + "\n  fun f(): " + ret + "\n";
+    std::string f = "\n  fun f[X: J" + next + " #alias]()\n";
+    src += "interface J" + n + "\n  fun f[X: (S" + next + " #alias & T" +
+      next + " #alias & W)]()\n";
+    src += "trait S" + n + f;
+    src += "trait T" + n + f;
   }
 
   std::string last = std::to_string(k_max);
-  src += "interface J" + last + "\n  fun g(): J0\n  fun z()\n";
-  src += "trait S" + last + "\n  fun g(): (S0 & T0 & W)\n";
-  src += "trait T" + last + "\n  fun g(): (S0 & T0 & W)\n";
-  src += "interface Test\n  fun z(st: (S0 & T0 & W), j: J0)";
+  src += "interface J" + last +
+    "\n  fun g[X: (S0 #alias & T0 #alias & W)]()\n  fun z()\n";
+  src += "trait S" + last + "\n  fun g[X: J0 #alias]()\n";
+  src += "trait T" + last + "\n  fun g[X: J0 #alias]()\n";
+  src += "interface Test\n"
+    "  fun z[X: (S0 #alias & T0 #alias & W), Y: J0 #alias](st: X, j: Y)";
 
   TEST_COMPILE(src.c_str());
 
   ASSERT_LEAVES_NO_ASSUMPTIONS(
-    ASSERT_FALSE(is_subtype(type_of("st"), type_of("j"), NULL, &opt)));
+    ASSERT_FALSE(is_subtype_constraint(constraint_of("st"),
+      constraint_of("j"), NULL, &opt)));
 }
 
 
@@ -2670,7 +2718,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectChainChangingMembersEnds)
 {
   // G's type arguments are permuted by cycles of 3, 5, 7, 11 and 13, so the
   // chain of checks repeats only after 15015 steps, and the intersection's
-  // other members change with them at every step.
+  // other members change with them at every step. The intersection is the
+  // upper bound of f's type parameter.
   const int cycles[] = {3, 5, 7, 11, 13};
   std::string perm[39];
   std::string heads;
@@ -2703,11 +2752,11 @@ TEST_F(SubTypeTest, IsSubTypeIntersectChainChangingMembersEnds)
 
   src +=
     "trait G[" + params + "]\n"
-    "  fun f(): (G[" + args + "]" + heads + ")\n"
-    "interface J\n"
-    "  fun f(): J\n"
+    "  fun f[Y: (G[" + args + "]" + heads + ")](): Y\n"
+    "interface J[" + params + "]\n"
+    "  fun f[Y: (G[" + args + "]" + heads + ")](): J[" + args + "]\n"
     "interface Test\n"
-    "  fun z(x: (G[" + qs + "]" + q_heads + "), j: J)";
+    "  fun z(x: (G[" + qs + "]" + q_heads + "), j: J[" + qs + "])";
 
   TEST_COMPILE(src.c_str());
 
@@ -2915,12 +2964,12 @@ TEST_F(SubTypeTest, IsNone)
     "primitive P1\n"
 
     "interface Test\n"
-    "  fun z(none: None, bool: Bool,\n"
+    "  fun z[X: (Bool & None)](none: None, bool: Bool,\n"
     "    u8: U8, u16: U16, u32: U32, usize: USize, u64: U64, u128: U128,\n"
     "    i8: I8, i16: I16, i32: I32, isize: ISize, i64: I64, i128: I128,\n"
     "    f32: F32, f64: F64,\n"
     "    c1: C1, p1: P1, t1: T1,\n"
-    "    union: (Bool | None), intersect: (Bool & None))";
+    "    union: (Bool | None), intersect: X)";
 
   TEST_COMPILE(src);
 
@@ -2947,7 +2996,7 @@ TEST_F(SubTypeTest, IsNone)
   ASSERT_FALSE(is_none(type_of("p1")));
   ASSERT_FALSE(is_none(type_of("t1")));
   ASSERT_FALSE(is_none(type_of("union")));
-  ASSERT_FALSE(is_none(type_of("intersect")));
+  ASSERT_FALSE(is_none(constraint_of("intersect")));
 
   pass_opt_init(&opt);
 }
@@ -2961,12 +3010,12 @@ TEST_F(SubTypeTest, IsBool)
     "primitive P1\n"
 
     "interface Test\n"
-    "  fun z(none: None, bool: Bool,\n"
+    "  fun z[X: (Bool & None)](none: None, bool: Bool,\n"
     "    u8: U8, u16: U16, u32: U32, usize: USize, u64: U64, u128: U128,\n"
     "    i8: I8, i16: I16, i32: I32, isize: ISize, i64: I64, i128: I128,\n"
     "    f32: F32, f64: F64,\n"
     "    c1: C1, p1: P1, t1: T1,\n"
-    "    union: (Bool | None), intersect: (Bool & None))";
+    "    union: (Bool | None), intersect: X)";
 
   TEST_COMPILE(src);
 
@@ -2993,7 +3042,7 @@ TEST_F(SubTypeTest, IsBool)
   ASSERT_FALSE(is_bool(type_of("p1")));
   ASSERT_FALSE(is_bool(type_of("t1")));
   ASSERT_FALSE(is_bool(type_of("union")));
-  ASSERT_FALSE(is_bool(type_of("intersect")));
+  ASSERT_FALSE(is_bool(constraint_of("intersect")));
 
   pass_opt_init(&opt);
 }
@@ -3007,13 +3056,13 @@ TEST_F(SubTypeTest, IsFloat)
     "primitive P1\n"
 
     "interface Test\n"
-    "  fun z(none: None, bool: Bool,\n"
+    "  fun z[X: (F32 & None), Y: (F32 & F64)](none: None, bool: Bool,\n"
     "    u8: U8, u16: U16, u32: U32, usize: USize, u64: U64, u128: U128,\n"
     "    i8: I8, i16: I16, i32: I32, isize: ISize, i64: I64, i128: I128,\n"
     "    f32: F32, f64: F64,\n"
     "    c1: C1, p1: P1, t1: T1,\n"
-    "    f32ornone: (F32 | None), f32andnone: (F32 & None),\n"
-    "    f32or64: (F32 | F64), f32and64: (F32 & F64))";
+    "    f32ornone: (F32 | None), f32andnone: X,\n"
+    "    f32or64: (F32 | F64), f32and64: Y)";
 
   TEST_COMPILE(src);
 
@@ -3040,9 +3089,9 @@ TEST_F(SubTypeTest, IsFloat)
   ASSERT_FALSE(is_float(type_of("p1")));
   ASSERT_FALSE(is_float(type_of("t1")));
   ASSERT_FALSE(is_float(type_of("f32ornone")));
-  ASSERT_FALSE(is_float(type_of("f32andnone")));
+  ASSERT_FALSE(is_float(constraint_of("f32andnone")));
   ASSERT_FALSE(is_float(type_of("f32or64")));
-  ASSERT_FALSE(is_float(type_of("f32and64")));
+  ASSERT_FALSE(is_float(constraint_of("f32and64")));
 
   pass_opt_init(&opt);
 }
@@ -3056,13 +3105,13 @@ TEST_F(SubTypeTest, IsInteger)
     "primitive P1\n"
 
     "interface Test\n"
-    "  fun z(none: None, bool: Bool,\n"
+    "  fun z[X: (U8 & None), Y: (U8 & I32)](none: None, bool: Bool,\n"
     "    u8: U8, u16: U16, u32: U32, usize: USize, u64: U64, u128: U128,\n"
     "    i8: I8, i16: I16, i32: I32, isize: ISize, i64: I64, i128: I128,\n"
     "    f32: F32, f64: F64,\n"
     "    c1: C1, p1: P1, t1: T1,\n"
-    "    u8ornone: (U8 | None), u8andnone: (U8 & None),\n"
-    "    u8ori32: (U8 | I32), u8andi32: (U8 & I32))";
+    "    u8ornone: (U8 | None), u8andnone: X,\n"
+    "    u8ori32: (U8 | I32), u8andi32: Y)";
 
   TEST_COMPILE(src);
 
@@ -3089,9 +3138,9 @@ TEST_F(SubTypeTest, IsInteger)
   ASSERT_FALSE(is_integer(type_of("p1")));
   ASSERT_FALSE(is_integer(type_of("t1")));
   ASSERT_FALSE(is_integer(type_of("u8ornone")));
-  ASSERT_FALSE(is_integer(type_of("u8andnone")));
+  ASSERT_FALSE(is_integer(constraint_of("u8andnone")));
   ASSERT_FALSE(is_integer(type_of("u8ori32")));
-  ASSERT_FALSE(is_integer(type_of("u8andi32")));
+  ASSERT_FALSE(is_integer(constraint_of("u8andi32")));
 
   pass_opt_init(&opt);
 }
@@ -3105,13 +3154,13 @@ TEST_F(SubTypeTest, IsMachineWord)
     "primitive P1\n"
 
     "interface Test\n"
-    "  fun z(none: None, bool: Bool,\n"
+    "  fun z[X: (U8 & None), Y: (U8 & I32)](none: None, bool: Bool,\n"
     "    u8: U8, u16: U16, u32: U32, usize: USize, u64: U64, u128: U128,\n"
     "    i8: I8, i16: I16, i32: I32, isize: ISize, i64: I64, i128: I128,\n"
     "    f32: F32, f64: F64,\n"
     "    c1: C1, p1: P1, t1: T1,\n"
-    "    u8ornone: (U8 | None), u8andnone: (U8 & None),\n"
-    "    u8ori32: (U8 | I32), u8andi32: (U8 & I32))";
+    "    u8ornone: (U8 | None), u8andnone: X,\n"
+    "    u8ori32: (U8 | I32), u8andi32: Y)";
 
   TEST_COMPILE(src);
 
@@ -3138,9 +3187,9 @@ TEST_F(SubTypeTest, IsMachineWord)
   ASSERT_FALSE(is_machine_word(type_of("p1")));
   ASSERT_FALSE(is_machine_word(type_of("t1")));
   ASSERT_FALSE(is_machine_word(type_of("u8ornone")));
-  ASSERT_FALSE(is_machine_word(type_of("u8andnone")));
+  ASSERT_FALSE(is_machine_word(constraint_of("u8andnone")));
   ASSERT_FALSE(is_machine_word(type_of("u8ori32")));
-  ASSERT_FALSE(is_machine_word(type_of("u8andi32")));
+  ASSERT_FALSE(is_machine_word(constraint_of("u8andi32")));
 
   pass_opt_init(&opt);
 }
@@ -3154,13 +3203,13 @@ TEST_F(SubTypeTest, IsConcrete)
     "primitive P1\n"
 
     "interface Test\n"
-    "  fun z(none: None, bool: Bool,\n"
+    "  fun z[X: (T1 val & None), Y: (C1 & T1)](none: None, bool: Bool,\n"
     "    u8: U8, u16: U16, u32: U32, usize: USize, u64: U64, u128: U128,\n"
     "    i8: I8, i16: I16, i32: I32, isize: ISize, i64: I64, i128: I128,\n"
     "    f32: F32, f64: F64,\n"
     "    c1: C1, p1: P1, t1: T1,\n"
-    "    t1ornone: (T1 | None), t1andnone: (T1 val & None),\n"
-    "    c1ort1: (C1 | T1), c1andt1: (C1 & T1))";
+    "    t1ornone: (T1 | None), t1andnone: X,\n"
+    "    c1ort1: (C1 | T1), c1andt1: Y)";
 
   TEST_COMPILE(src);
 
@@ -3187,9 +3236,9 @@ TEST_F(SubTypeTest, IsConcrete)
   ASSERT_TRUE(is_concrete(type_of("p1")));
   ASSERT_FALSE(is_concrete(type_of("t1")));
   ASSERT_FALSE(is_concrete(type_of("t1ornone")));
-  ASSERT_TRUE(is_concrete(type_of("t1andnone")));
+  ASSERT_TRUE(is_concrete(constraint_of("t1andnone")));
   ASSERT_FALSE(is_concrete(type_of("c1ort1")));
-  ASSERT_TRUE(is_concrete(type_of("c1andt1")));
+  ASSERT_TRUE(is_concrete(constraint_of("c1andt1")));
 
   pass_opt_init(&opt);
 }
@@ -3285,7 +3334,7 @@ TEST_F(SubTypeTest, IsTypeparamSubIntersect)
 {
   const char* src =
     "class B\n"
-    "  fun f[A: (I32 & Real[A])](a: A, b: (I32 & Real[A])) =>\n"
+    "  fun f[A: (I32 & Real[A])](a: A) =>\n"
     "    None";
 
   TEST_COMPILE(src);
@@ -3293,8 +3342,9 @@ TEST_F(SubTypeTest, IsTypeparamSubIntersect)
   pass_opt_t opt;
   pass_opt_init(&opt);
 
-  ASSERT_TRUE(is_subtype(type_of("a"), type_of("b"), NULL, &opt));
-  ASSERT_TRUE(is_subtype(type_of("b"), type_of("a"), NULL, &opt));
+  ast_t* constraint = constraint_of("a");
+  ASSERT_TRUE(is_subtype(type_of("a"), constraint, NULL, &opt));
+  ASSERT_TRUE(is_subtype(constraint, type_of("a"), NULL, &opt));
 
   pass_opt_init(&opt);
 }
@@ -4303,13 +4353,14 @@ TEST_F(SubTypeTest, DontcareSubtypingAndExactDontcare)
 TEST_F(SubTypeTest, FunSubFunUnconsumableParam)
 {
   const char* src =
-    "class A\n"
+    "trait A\n"
+    "trait B\n"
 
     "interface IValid\n"
     "  fun f(x: U8)\n"
 
     "interface IInvalid\n"
-    "  fun f(x: (A iso & A val))\n"
+    "  fun f(x: (A iso^ & B iso^))\n"
 
     "interface Test\n"
     "  fun z(i_valid: IValid, i_invalid: IInvalid)";
@@ -4403,7 +4454,7 @@ TEST_F(SubTypeTest, ClassIntersectionNotSubInterfaceWithThisArrowResult)
     "  fun get(): this->X box => x\n"
     "  fun h(): U8 => 1\n"
     "primitive P\n"
-    "  fun apply(c: (C ref & J ref)): I => c";
+    "  fun apply[X1: (C ref & J ref)](c: X1): I => c";
 
   const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
@@ -4426,7 +4477,7 @@ TEST_F(SubTypeTest,
     "  fun get[A: Any val](a: A): this->X box iftype A <: U32 val => y\n"
     "  fun h(): U8 => 1\n"
     "primitive P\n"
-    "  fun apply(c: (C ref & J ref)): I => c";
+    "  fun apply[X1: (C ref & J ref)](c: X1): I => c";
 
   const char* errs[] = {"function body isn't the result type", NULL};
   DO(test_expected_errors(src, "expr", errs));
@@ -4445,16 +4496,16 @@ TEST_F(SubTypeTest, CachedThisArrowResultInPrimitiveNotReusedForMethods)
     "  fun box get(): this->X box\n"
     "interface I2\n"
     "  fun box get(): this->X ref\n"
-    "class G0[T]\n"
-    "class G1[T]\n"
-    "class G2[T]\n"
-    "class G3[T]\n"
-    "class G4[T]\n"
-    "class G5[T]\n"
-    "class G6[T]\n"
-    "class G7[T]\n"
-    "class G8[T]\n"
-    "class G9[T]\n"
+    "trait G0[T]\n"
+    "trait G1[T]\n"
+    "trait G2[T]\n"
+    "trait G3[T]\n"
+    "trait G4[T]\n"
+    "trait G5[T]\n"
+    "trait G6[T]\n"
+    "trait G7[T]\n"
+    "trait G8[T]\n"
+    "trait G9[T]\n"
     "interface Q\n"
     "primitive P\n"
     "  fun box f(\n"

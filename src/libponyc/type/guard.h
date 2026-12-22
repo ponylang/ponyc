@@ -62,8 +62,9 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
  * `(T1 ref & T2 val)` or `(U8 val & String val)`), or an intersection whose
  * capability members have no common capability satisfying `constraint` when
  * `constraint` is non-NULL (such as `(T1 box & T2 ref)` for a `T1 box`
- * constraint). Temporary gate while #7705 and #6895 remain open: constructive
- * refutation treats these intersections as uninhabited.
+ * constraint). Constructive refutation treats these intersections as
+ * uninhabited. check_isect_types rejects one as a type, but it can be a type
+ * parameter's constraint.
  */
 bool guard_type_has_unsatisfiable_isect(ast_t* type, ast_t* constraint,
   pass_opt_t* opt);

@@ -12684,36 +12684,6 @@ TEST_F(VerifyTest,
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasIsectCapOverrideArgNotShadowed)
-{
-  const char* src =
-    "type Id[X] is X\n"
-    "type Both[X, Y] is (X & Y)\n"
-
-    "trait T1[P]\n"
-    "  fun foo(): U32\n"
-    "  fun foo(): U32 iftype P <: U32 val\n"
-
-    "trait T2[A: Any box] is T1[Both[A, Id[A] box]]\n"
-    "  fun foo(): U32 iftype A <: Any val\n";
-
-  TEST_COMPILE(src);
-}
-
-TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasIsectAliasedArgNotShadowed)
-{
-  const char* src =
-    "type Id[X] is X\n"
-    "type Both[X, Y] is (X & Y)\n"
-    "trait T1[P]\n"
-    "  fun foo(): U32\n"
-    "  fun foo(): U32 iftype P <: U32 val\n"
-    "trait T2[A: Any box] is T1[Both[A, Id[A]!]]\n"
-    "  fun foo(): U32 iftype A <: Any val\n";
-
-  TEST_COMPILE(src);
-}
-
 TEST_F(VerifyTest, MethodGroupGuardSubjectOpenAliasParamBodyBlockedArgNotShadowed)
 {
   const char* src =
@@ -13113,16 +13083,14 @@ TEST_F(VerifyTest, ConsumeVarFieldIsectContainingUnionMarker)
 
     "actor Main is Marker\n"
     "  var c: C\n"
-    "  var u: ((O | Main ref) & Marker ref)\n"
     "  new create(env: Env) =>\n"
     "    c = C\n"
-    "    u = O\n"
-    "    dostuff()\n"
+    "    dostuff[Main ref](this)\n"
     "  fun ref do2() => c\n"
     "  fun ref do1(z: C iso): C iso^ =>\n"
     "    do2()\n"
     "    consume z\n"
-    "  fun ref dostuff() =>\n"
+    "  fun ref dostuff[U: ((O | Main ref) & Marker ref)](u: U) =>\n"
     "    c = u.do1(consume c)";
 
   TEST_ERRORS_1(src,
@@ -13143,16 +13111,14 @@ TEST_F(VerifyTest, ConsumeVarFieldIsectContainingUnionAndTrait)
 
     "actor Main is T\n"
     "  var c: C\n"
-    "  var u: ((O | Main ref) & T ref)\n"
     "  new create(env: Env) =>\n"
     "    c = C\n"
-    "    u = O\n"
-    "    dostuff()\n"
+    "    dostuff[Main ref](this)\n"
     "  fun ref do2() => c\n"
     "  fun ref do1(z: C iso): C iso^ =>\n"
     "    do2()\n"
     "    consume z\n"
-    "  fun ref dostuff() =>\n"
+    "  fun ref dostuff[U: ((O | Main ref) & T ref)](u: U) =>\n"
     "    c = u.do1(consume c)";
 
   TEST_ERRORS_1(src,
@@ -13173,14 +13139,10 @@ TEST_F(VerifyTest, ConsumeVarFieldIsectWithConcreteSafeBothOrders)
 
     "actor Main\n"
     "  var c: C\n"
-    "  var u1: (O & T ref)\n"
-    "  var u2: (T ref & O)\n"
     "  new create(env: Env) =>\n"
     "    c = C\n"
-    "    u1 = O\n"
-    "    u2 = O\n"
-    "    dostuff()\n"
-    "  fun ref dostuff() =>\n"
+    "    dostuff[O ref, O ref](O, O)\n"
+    "  fun ref dostuff[U1: (O & T ref), U2: (T ref & O)](u1: U1, u2: U2) =>\n"
     "    c = u1.do1(consume c)\n"
     "    c = u2.do1(consume c)";
 
@@ -13380,7 +13342,7 @@ TEST_F(VerifyTest, ConsumeVarFieldIsectUnsafeClassAndInterfaceBe)
     "  fun tag do1(z: C iso) =>\n"
     "    let f = Foo\n"
     "    f.c\n"
-    "  fun ref dostuff(u: (Foo ref & I tag)) =>\n"
+    "  fun ref dostuff[U: (Foo ref & I ref)](u: U) =>\n"
     "    c = (u.do1(consume c); C)\n"
 
     "actor Main\n"
@@ -13473,12 +13435,12 @@ TEST_F(VerifyTest, ConsumeVarFieldIsectTrialMapIsolation)
     "  var c: C\n"
     "  new create(env: Env) =>\n"
     "    c = C\n"
-    "    dostuff(this)\n"
+    "    dostuff[Main ref](this)\n"
     "  fun ref do2() => c\n"
     "  fun ref do1(z: C iso): C iso^ =>\n"
     "    do2()\n"
     "    consume z\n"
-    "  fun ref dostuff(u: ((O | Main ref) & (P | Main ref))) =>\n"
+    "  fun ref dostuff[U: ((O | Main ref) & (P | Main ref))](u: U) =>\n"
     "    c = u.do1(consume c)";
 
   TEST_ERRORS_1(src,

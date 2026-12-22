@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix `_final` methods that could send a message through a type parameter ([PR #8226](https://github.com/ponylang/ponyc/pull/8226))
 - Fix rejected `iftype` expressions whose branches each fit the declared type ([PR #8190](https://github.com/ponylang/ponyc/pull/8190))
 - Fix false errors for a consumed variable that is assigned again before it is used ([PR #8181](https://github.com/ponylang/ponyc/pull/8181))
 - Fix aliasing a viewpoint-adapted value keeping its `iso` or `trn` ([PR #8155](https://github.com/ponylang/ponyc/pull/8155))
@@ -17,7 +18,6 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix false "undefined variable" and "not assigned" errors for variables assigned on every path ([PR #8077](https://github.com/ponylang/ponyc/pull/8077))
 - Fix wrongly rejected types that inherit `iftype` method specializations ([PR #7906](https://github.com/ponylang/ponyc/pull/7906))
 - Fix rejected `.>` chains on `iso` and `trn` receivers whose value is used ([PR #7993](https://github.com/ponylang/ponyc/pull/7993))
-- Fix `.>` chains on intersection receivers keeping `iso^` or `trn^` after storing an unsafe argument ([PR #7993](https://github.com/ponylang/ponyc/pull/7993))
 - Fix capability errors on union patterns where one member covers another ([PR #7916](https://github.com/ponylang/ponyc/pull/7916))
 - Fix compiler crash when a matched class's type argument is a recursive type alias ([PR #7916](https://github.com/ponylang/ponyc/pull/7916))
 - Fix garbage collection skipping objects in union elements inside tuples paired with `Any` ([PR #7822](https://github.com/ponylang/ponyc/pull/7822))
@@ -141,7 +141,6 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix debug info for inherited methods ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Fix errors in a trait's code being reported again for each inheriting type ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Fix compiler crash on a default argument that uses itself ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
-- Fix numeric literals typed by an intersection with one machine word type ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Fix compiler crash on a call through a type parameter whose constraint has a wider result type ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Fix `_final` rejected for calling a generic method whose sending branch can't run ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Fix cycle detector crash when actors form overlapping reference cycles ([PR #6796](https://github.com/ponylang/ponyc/pull/6796))
@@ -163,7 +162,6 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix ponyc deleting files outside the output directory on macOS ([PR #6854](https://github.com/ponylang/ponyc/pull/6854))
 - Fix type argument inference errors that described the wrong cause ([PR #6891](https://github.com/ponylang/ponyc/pull/6891))
 - Check `\noalloc\` methods in default release builds ([PR #6861](https://github.com/ponylang/ponyc/pull/6861))
-- Reject intersections of incompatible capabilities regardless of member order ([PR #6894](https://github.com/ponylang/ponyc/pull/6894))
 - Fix child processes inheriting the program's open files and sockets ([PR #6870](https://github.com/ponylang/ponyc/pull/6870))
 - Fix misleading errors and a crash when type arguments can't be inferred ([PR #6905](https://github.com/ponylang/ponyc/pull/6905))
 - Fix a compiler crash when an object literal provides a trait that has an error ([PR #6916](https://github.com/ponylang/ponyc/pull/6916))
@@ -298,7 +296,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `recover` lifting an outer reference through a tuple element or `.>` ([PR #7589](https://github.com/ponylang/ponyc/pull/7589))
 - Fix a crash when clearing a String that has no allocated memory ([PR #7602](https://github.com/ponylang/ponyc/pull/7602))
 - Fix `match` letting a later case alias an `iso` that an earlier case exposed ([PR #7614](https://github.com/ponylang/ponyc/pull/7614))
-- Fix tuple intersections and garbage collection of values in unions and intersections ([PR #7613](https://github.com/ponylang/ponyc/pull/7613))
+- Fix garbage collection of tuples in unions ([PR #7613](https://github.com/ponylang/ponyc/pull/7613))
 - Fix memory corruption when reading a Unix domain socket's address ([PR #7626](https://github.com/ponylang/ponyc/pull/7626))
 - Reject `this->` viewpoints in behaviours and constructors ([PR #7623](https://github.com/ponylang/ponyc/pull/7623))
 - Fix `RuntimeBackend.sendv` sending uninitialized memory for an out-of-range `from` and `count` ([PR #7627](https://github.com/ponylang/ponyc/pull/7627))
@@ -439,6 +437,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Restrict intersection types to traits and interfaces with the same capability ([PR #8226](https://github.com/ponylang/ponyc/pull/8226))
 - Restrict the arguments that a `Pointer[None]` parameter of a bare function or bare lambda accepts ([PR #8190](https://github.com/ponylang/ponyc/pull/8190))
 - Change how `ponyc` reports consumed variables ([PR #8181](https://github.com/ponylang/ponyc/pull/8181))
 - Untyped locals bound to a read through a consumed `iso` or `trn` get the read's capability in generic code ([PR #8155](https://github.com/ponylang/ponyc/pull/8155))

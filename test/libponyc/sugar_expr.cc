@@ -2904,11 +2904,11 @@ TEST_F(SugarExprTest, StringConcatChainFoldsForStringReceivers)
       "type S is String\n"
       "interface HasAdd\n"
       "  fun box add(that: String box): Stringable\n"
-      "class Foo[A: String val]\n"
+      "class Foo[A: String val, I: (HasAdd val & String val)]\n"
       "  let field: String = \"\"\n"
       "  fun f(param: String, alias: S, typeparam: A,\n"
       "    caps: (String val | String box), viewpoint: this->String ref,\n"
-      "    isect: (HasAdd val & String val))\n"
+      "    isect: I)\n"
       "    : String\n"
       "  =>\n"
       "    ";
@@ -2959,7 +2959,7 @@ TEST_F(SugarExprTest, StringConcatChainKeepsWrittenCalls)
     "  fun other_type(x: Log): Log => x + \"a\" + \"b\"\n"
     "  fun union_type(x: (String | Other)): String => x + \"a\" + \"b\"\n"
     "  fun generic(x: Generic): Generic => x + \"a\" + \"b\"\n"
-    "  fun partial_first(x: (HasPartial val & String val)): String ? =>\n"
+    "  fun partial_first[A: (HasPartial val & String val)](x: A): String ? =>\n"
     "    x +? \"a\" + \"b\"\n"
     "  fun inner_not_literal(x: String): String => x + x + \"b\"\n"
     "  fun outer_not_literal(x: String): String => x + \"a\" + x\n";
@@ -2999,9 +2999,9 @@ TEST_F(SugarExprTest, StringConcatChainOnIntersectionKeepsResultType)
     "  fun tag add(that: String box): String val\n"
 
     "class Foo\n"
-    "  fun other(x: (HasA val & String val)): Stringable =>\n"
+    "  fun other[A: (HasA val & String val)](x: A): Stringable =>\n"
     "    x + \"a\" + \"b\"\n"
-    "  fun other_cap(x: (HasVal val & String val)): String iso^ =>\n"
+    "  fun other_cap[A: (HasVal val & String val)](x: A): String iso^ =>\n"
     "    x + \"a\" + \"b\"\n";
 
   // The test builtin's String has no add method.
@@ -3013,20 +3013,22 @@ TEST_F(SugarExprTest, StringConcatChainOnIntersectionKeepsResultType)
 TEST_F(SugarExprTest, StringConcatChainOnAliasedIntersectionKeepsResultType)
 {
   // An infix call aliases a trn field to box. The box view of `x` finds
-  // HasThis.add, and the trn view finds String.add.
+  // HasThis.add, not String.add, because S is a subtype of String.add's result.
+  // T does the same for HasExtra.add.
   const char* src =
     "interface Extra\n"
     "  fun box extra(): None\n"
 
-    "interface HasExtra\n"
-    "  fun box add(that: String box): (String iso^ & Extra)\n"
+    "interface HasExtra[T: (String iso & Extra iso)]\n"
+    "  fun box add(that: String box): T^\n"
 
-    "interface HasThis\n"
-    "  fun box add(that: this->String ref): (String iso^ & HasExtra)\n"
+    "interface HasThis[S: String iso]\n"
+    "  fun box add(that: this->String ref): S^\n"
 
-    "class Foo\n"
-    "  let x: (String trn & HasThis trn)\n"
-    "  new create(x': (String trn & HasThis trn)) => x = consume x'\n"
+    "class Foo[T: (String iso & Extra iso), S: (HasExtra[T] iso & String iso),\n"
+    "  A: (HasThis[S] trn & String trn)]\n"
+    "  let x: A\n"
+    "  new create(x': A) => x = consume x'\n"
     "  fun ref f(): Extra => x + \"a\" + \"b\"\n";
 
   // The test builtin's String has no add method.
@@ -3039,14 +3041,14 @@ TEST_F(SugarExprTest, StringConcatChainIgnoresUnusedDefaultArgument)
 {
   // The chain is the default of the parameter that its own calls supply.
   const char* src =
-    "interface HasA\n"
-    "  fun add(that: String box = Make() + \"a\" + \"b\"): String iso^\n"
+    "interface HasA[A: (HasA[A] val & String val)]\n"
+    "  fun add(that: String box = Make[A]() + \"a\" + \"b\"): String iso^\n"
 
-    "primitive Make\n"
-    "  fun apply(): (HasA val & String val) => \"z\"\n"
+    "primitive Make[A: Any val]\n"
+    "  fun apply(): A => apply()\n"
 
-    "class Foo\n"
-    "  fun f(x: (HasA val & String val)): String => x + \"c\"\n";
+    "class Foo[A: (HasA[A] val & String val)]\n"
+    "  fun f(x: A): String => x + \"c\"\n";
 
   // The test builtin's String has no add method.
   set_builtin(NULL);
@@ -3067,7 +3069,7 @@ TEST_F(SugarExprTest, StringConcatChainOnIntersectionKeepsPartialCheck)
     "  fun tag add(s: String box): HasPartial\n"
 
     "class Foo\n"
-    "  fun f(x: (HasA val & String val)): HasPartial ? =>\n"
+    "  fun f[A: (HasA val & String val)](x: A): HasPartial ? =>\n"
     "    x + \"a\" + \"b\"\n";
 
   // The test builtin's String has no add method.

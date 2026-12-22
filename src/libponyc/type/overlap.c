@@ -4131,11 +4131,9 @@ static size_t* same_bindings(query_t* q, const class_read_t* a,
 // subtype of each of the other's constraints. When neither class occurs in
 // the other's bindings, the classes are linked, so the root's bindings
 // become both classes' bindings, and its constraints both classes'
-// constraints. Linking two classes with no bindings checks no constraints:
-// until ponylang/ponyc#7705 rejects intersections of classes as type
-// arguments, any two constraints can share an instantiation, such as
-// `(C1 & C2)`. After it, linking can check that the constraints have a
-// common subtype.
+// constraints. Linking two classes with no bindings checks no constraints, so
+// two type parameters whose constraints no type satisfies together give
+// MAYBE.
 //
 // An occurrence reached through tuple elements alone needs an infinite type,
 // so the pair is NO. After any other occurrence, a link would let a binding
@@ -5426,12 +5424,9 @@ static overlap_t sub_step(query_t* q, ast_t* a, ast_t* b)
 
   // A type parameter is each of its bindings, so it is a subtype of `b` only
   // if each of them is. This comes before a union super is split, because
-  // the type parameter can be the whole union. Until ponylang/ponyc#7705
-  // rejects intersections of classes as type arguments, an unbound type
-  // parameter can be an intersection such as `(C1 & C2)`, which is a subtype
-  // of more than its constraint shows, so a class with no term to read gives
-  // MAYBE. After it, a concrete super can be unified with the type parameter
-  // instead.
+  // the type parameter can be the whole union. An unbound type parameter can
+  // be an intersection such as `(T1 & T2)`, which is a subtype of more than
+  // its constraint shows, so a class with no term to read gives MAYBE.
   if(ra != NULL)
   {
     class_read_t r;

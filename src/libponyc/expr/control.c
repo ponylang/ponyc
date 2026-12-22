@@ -307,10 +307,10 @@ static ast_t* bare_method(pass_opt_t* opt, ast_t* from, ast_t* type)
 }
 
 // Whether `a` and `b`, two types that are subtypes of each other, also have
-// one representation in generated code. `U32` is a machine word, and
-// `(U32 & Any val)` is a pointer to an object. The two types have to be the
-// same kind of type, which also refuses some pairs with one representation,
-// such as a type parameter and the one type that fits its constraint.
+// one representation in generated code, such as a machine word or a pointer to
+// an object. The two types have to be the same kind of type, which also refuses
+// some pairs with one representation, such as a type parameter and the one type
+// that fits its constraint.
 static bool same_representation(ast_t* a, ast_t* b)
 {
   if(ast_id(b) == TK_TYPEALIASREF)
@@ -368,8 +368,8 @@ static bool same_representation(ast_t* a, ast_t* b)
       if(ast_data(a) != ast_data(b))
         return true;
 
-      // `Array[U32]` holds machine words, and `Array[(U32 & Any val)]` holds
-      // pointers.
+      // The type arguments decide what the object holds: an `Array[U32]` holds
+      // machine words.
       for(ast_t* ac = ast_child(ast_childidx(a, 2)),
         *bc = ast_child(ast_childidx(b, 2)); (ac != NULL) && (bc != NULL);
         ac = ast_sibling(ac), bc = ast_sibling(bc))

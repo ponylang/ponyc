@@ -518,8 +518,10 @@ TEST_F(FlattenTest, AliasCapOnRecursiveConcreteAliasIsAllowed)
   TEST_COMPILE(src);
 }
 
-TEST_F(FlattenTest, AliasCapOnTypeParamInIntersectionAllowed)
+TEST_F(FlattenTest, AliasCapOnTypeParamInIntersectionIsOnlyAMemberError)
 {
+  // The capability is allowed. The type parameter can't be a member of the
+  // intersection, whatever its capability is.
   const char* src =
     "interface HasName\n"
     "  fun name(): String\n"
@@ -528,7 +530,9 @@ TEST_F(FlattenTest, AliasCapOnTypeParamInIntersectionAllowed)
     "class C[A]\n"
     "  fun f(x: I[A] val) => None";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src,
+    "A val is a type parameter, so it can't be a member of an intersection "
+    "type: only traits and interfaces can");
 }
 
 TEST_F(FlattenTest, AliasCapOnTypeParamLastInUnionAllowed)
@@ -542,8 +546,10 @@ TEST_F(FlattenTest, AliasCapOnTypeParamLastInUnionAllowed)
   TEST_COMPILE(src);
 }
 
-TEST_F(FlattenTest, AliasCapOnTypeParamLastInIntersectionAllowed)
+TEST_F(FlattenTest, AliasCapOnTypeParamLastInIntersectionIsOnlyAMemberError)
 {
+  // The capability is allowed. The type parameter can't be a member of the
+  // intersection, whatever its capability is.
   const char* src =
     "interface HasName\n"
     "  fun name(): String\n"
@@ -554,7 +560,9 @@ TEST_F(FlattenTest, AliasCapOnTypeParamLastInIntersectionAllowed)
     "class C[A]\n"
     "  fun f(x: I[A] val) => None";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src,
+    "A val is a type parameter, so it can't be a member of an intersection "
+    "type: only traits and interfaces can");
 }
 
 TEST_F(FlattenTest, AliasCapOnTypeParamInConstraintIsError)

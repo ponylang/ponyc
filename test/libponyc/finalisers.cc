@@ -235,7 +235,7 @@ TEST_F(FinalisersTest, CannotLookupInitThroughIntersection)
   std::string src = std::string(init_trait_src) +
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let h: (P & HasInit val) = P\n"
+    "    let h: (Any val & HasInit val) = P\n"
     "    h._init()";
 
   TEST_ERRORS_1(src.c_str(), "couldn't find '_init'");
@@ -742,4 +742,48 @@ TEST_F(FinalisersTest,
     "  fun _final() => CHelper[X].helper[B]()\n";
 
   TEST_ERRORS_1(bad_caller_src, "_final cannot create actors or send messages");
+}
+
+// ponylang/ponyc#7550: a receiver with a trait and a class in its constraint
+// runs the class's method, whichever is first.
+TEST_F(FinalisersTest, ConstraintWithATraitAndAClass)
+{
+  for(const char* typeparams : {"A: (Tr val & C val)", "A: (C val & Tr val)",
+    "A: Both", "A: (Tr val & Al)", "B: (Tr val & C val), A: B",
+    "B: (Tr val & C val), A: (Tr val & B)"})
+  {
+    for(bool sends : {false, true})
+    {
+      TearDown();
+      SetUp();
+
+      std::string src = std::string(
+        "actor Ping\n"
+        "  be ping() => None\n"
+
+        "trait Tr\n"
+        "  fun m(p: Ping) => ") + (sends ? "None" : "p.ping()") + "\n"
+
+        "class val C is Tr\n"
+        "  new val create() => None\n"
+        "  fun m(p: Ping) => " + (sends ? "p.ping()" : "None") + "\n"
+
+        "type Al is C\n"
+        "type Both is (Tr val & C val)\n"
+
+        "actor Holder[" + typeparams + "]\n"
+        "  let _c: A\n"
+        "  let _p: Ping\n"
+        "  new create(p: Ping, c: A) => _p = p; _c = c\n"
+        "  fun _final() => _c.m(_p)\n";
+
+      if(sends)
+      {
+        TEST_ERRORS_1(src.c_str(),
+          "_final cannot create actors or send messages");
+      } else {
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
 }

@@ -39,6 +39,17 @@
     const char** frames[] = {frame_strs, NULL}; \
     DO(test_expected_error_frames(src, "ir", errs, frames)); }
 
+// The error for a type that can't be a member of an intersection type.
+#define ISECT_KIND_ERROR(type, kind) \
+  type " is " kind ", so it can't be a member of an intersection type: only " \
+  "traits and interfaces can"
+
+// The error for two members of an intersection type that differ in capability
+// or ephemerality.
+#define ISECT_CAPS_ERROR(first, second) \
+  first " and " second " can't be members of the same intersection type: " \
+  "every member must have the same capability and ephemerality"
+
 
 class BadPonyTest : public PassTest
 {};
@@ -1297,8 +1308,11 @@ TEST_F(BadPonyTest, CallConstructorOnTypeIntersection)
   // From issue #1398
   const char* src =
     "interface Foo\n"
+    "  new create()\n"
+    "interface Bar\n"
+    "  new create()\n"
 
-    "type Isect is (None & Foo)\n"
+    "type Isect is (Bar & Foo)\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -3859,8 +3873,87 @@ TEST_F(BadPonyTest, MatchIsectMixedEphemeralAndNonEphemeralRejected)
     "  new create(env: Env) => None";
 
   const char* errs[] = {
+    ISECT_KIND_ERROR("T1 #send ^", "a type parameter"),
+    ISECT_KIND_ERROR("T1 trn ^", "a type parameter"),
+    ISECT_KIND_ERROR("T1 #send ^", "a type parameter"),
+    ISECT_KIND_ERROR("T1 #send ^", "a type parameter"),
+    ISECT_KIND_ERROR("T1 #send ^", "a type parameter"),
+    ISECT_KIND_ERROR("T1 #send ^", "a type parameter"),
+    ISECT_KIND_ERROR("T1 #send ^", "a type parameter"),
+    ISECT_KIND_ERROR("(I2 iso, I3 iso)", "a tuple type"),
     "this capture is unsound",
     "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+
+  // Each error after the ones for the members has the hint.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+
+  for(int i = 0; i < 8; i++)
+    e = e->next;
+
+  for(; e != NULL; e = e->next)
+  {
+    bool has_hint = false;
+
+    for(errormsg_t* ef = e->frame; ef != NULL; ef = ef->frame)
+      has_hint |= strstr(ef->msg, "consume the match expression") != NULL;
+
+    ASSERT_TRUE(has_hint);
+  }
+}
+
+TEST_F(BadPonyTest, MatchIsectNonEphemeralRejected)
+{
+  const char* src =
+    "trait I1\n"
+    "trait I2\n"
+    "trait I3\n"
+    "type IsoI2 is iso->I2 ref\n"
+    "type AliasI2Iso is I2 iso\n"
+    "type IsectI2 is (I2 iso & I3 iso)\n"
+    "class Holder\n"
+    "  fun get_iso(): (I1 iso & I2 iso) ? => error\n"
+    "  fun get_trn(): (I1 trn & I2 trn) ? => error\n"
+    "  fun get_view(): (I1 iso & IsoI2) ? => error\n"
+    "  fun get_arrow[B: Any iso](): (I1 iso & B->I2 ref) ? => error\n"
+    "  fun get_alias(): (I1 iso & AliasI2Iso) ? => error\n"
+    "  fun get_isect(): (I1 iso & IsectI2) ? => error\n"
+    "  fun box bad_iso() ? =>\n"
+    "    match get_iso()?\n"
+    "    | let y: this->I2 iso => None\n"
+    "    end\n"
+    "  fun box bad_trn() ? =>\n"
+    "    match get_trn()?\n"
+    "    | let y: this->I2 trn => None\n"
+    "    end\n"
+    "  fun box bad_view() ? =>\n"
+    "    match get_view()?\n"
+    "    | let y: this->I2 iso => None\n"
+    "    end\n"
+    "  fun box bad_arrow[B: Any iso]() ? =>\n"
+    "    match get_arrow[B]()?\n"
+    "    | let y: this->I2 iso => None\n"
+    "    end\n"
+    "  fun box bad_alias() ? =>\n"
+    "    match get_alias()?\n"
+    "    | let y: this->I2 iso => None\n"
+    "    end\n"
+    "  fun box bad_isect() ? =>\n"
+    "    match get_isect()?\n"
+    "    | let y: this->I2 iso => None\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {
     "this capture is unsound",
     "this capture is unsound",
     "this capture is unsound",
@@ -3878,6 +3971,7 @@ TEST_F(BadPonyTest, MatchUnionAsymmetricGenericTraitOverlapRejected)
   const char* src =
     "trait I1[X]\n"
     "trait I2[Y]\n"
+    "trait I12[X, Y] is (I1[X] & I2[Y])\n"
     "class C[X, Y] is (I1[X] & I2[Y])\n"
     "class Wrap[X]\n"
     "class Inner\n"
@@ -3896,12 +3990,12 @@ TEST_F(BadPonyTest, MatchUnionAsymmetricGenericTraitOverlapRejected)
     "    | let y: this->Wrap[Inner ref] iso => None\n"
     "    end\n"
     "  fun box both_isects[T1: Any #any, T2: Any #any](\n"
-    "    x: (I1[T1] iso & C[T1, U8] iso),\n"
-    "    y: (I2[T2] iso & C[U8, T2] iso),\n"
+    "    x: (I1[T1] iso & I12[T1, U8] iso),\n"
+    "    y: (I2[T2] iso & I12[U8, T2] iso),\n"
     "    b: Bool)\n"
     "  =>\n"
     "    match (if b then x else consume y end)\n"
-    "    | let z: this->(I2[T2] iso & C[U8, T2] iso) => None\n"
+    "    | let z: this->(I2[T2] iso & I12[U8, T2] iso) => None\n"
     "    end\n"
     "  fun box arrow_in_union[B: Any #send, A: I1[U8] ref](\n"
     "    x: I1[U8] iso, v: Other val, b: Bool)\n"
@@ -4118,11 +4212,11 @@ TEST_F(BadPonyTest, MatchUnionValidEphemeralAndDisjointArmsAllowed)
     "    match x\n"
     "    | let y: (A box | Holder iso) => consume y\n"
     "    end\n"
-    "  fun box isect_iso_tag(x: (I1 iso & I2 tag)): (this->I1 iso^ | None) =>\n"
+    "  fun box isect_iso(x: (I1 iso & I2 iso)): (this->I1 iso^ | None) =>\n"
     "    match consume x\n"
     "    | let y: this->I1 iso => consume y\n"
     "    end\n"
-    "  fun box isect_trn_box(x: (I1 trn & I2 box)): (this->I1 trn^ | None) =>\n"
+    "  fun box isect_trn(x: (I1 trn & I2 trn)): (this->I1 trn^ | None) =>\n"
     "    match consume x\n"
     "    | let y: this->I1 trn => consume y\n"
     "    end\n"
@@ -4498,7 +4592,6 @@ TEST_F(BadPonyTest, MatchTypeparamConsumedAsCastRejected)
 TEST_F(BadPonyTest, MatchTypeparamUnconsumedNoneWithEphemeralArmAllowed)
 {
   const char* src =
-    "trait I\n"
     "type EphT[T] is T^\n"
     "actor Main\n"
     "  fun ok_unconsumed_none[T](t: T, b: Bool): (T^ | None) =>\n"
@@ -4512,6 +4605,18 @@ TEST_F(BadPonyTest, MatchTypeparamUnconsumedNoneWithEphemeralArmAllowed)
     "    | let y: T => consume y\n"
     "    | None => None\n"
     "    end\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "expr"));
+}
+
+TEST_F(BadPonyTest, MatchTypeparamFromIsectWithNoneIsOnlyAMemberError)
+{
+  // The capture is allowed. The only error is for the type parameter, which
+  // can't be a member of an intersection.
+  const char* src =
+    "trait I\n"
+    "actor Main\n"
     "  fun get_isect_eph[T](): ((T^ & I tag) | None) ? => error\n"
     "  fun ok_isect_eph[T](): (T^ | None) ? =>\n"
     "    match get_isect_eph[T]()?\n"
@@ -4520,18 +4625,22 @@ TEST_F(BadPonyTest, MatchTypeparamUnconsumedNoneWithEphemeralArmAllowed)
     "    end\n"
     "  new create(env: Env) => None";
 
-  DO(test_compile(src, "expr"));
+  const char* errs[] = {
+    ISECT_KIND_ERROR("T #any ^", "a type parameter"),
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
 }
 
-TEST_F(BadPonyTest, MatchIsectCaptureWithUnionMemberSoundness)
+TEST_F(BadPonyTest, MatchUnionOfIsectsCaptureSoundness)
 {
   const char* ok_src =
     "trait I1\n"
     "trait I2\n"
     "trait I3\n"
     "trait I4\n"
-    "type U is (I1 iso | I2 val)\n"
-    "type InnerIsect is (U & I3 tag)\n"
+    "type InnerIsect is (I1 iso & I3 iso)\n"
+    "type U is (InnerIsect | (I2 val & I3 val))\n"
     "class A is (I2 & I3 & I4)\n"
     "class B is (I1 & I3 & I4)\n"
     "class C is I1\n"
@@ -4539,31 +4648,31 @@ TEST_F(BadPonyTest, MatchIsectCaptureWithUnionMemberSoundness)
     "class Holder\n"
     "  fun ok_val(x: A val) =>\n"
     "    match x\n"
-    "    | let y: ((I1 iso | I2 val) & I3 tag) => None\n"
+    "    | let y: ((I1 iso & I3 iso) | (I2 val & I3 val)) => None\n"
     "    end\n"
     "  fun ok_consumed_val(x: A val) =>\n"
     "    match consume x\n"
-    "    | let y: ((I1 iso | I2 val) & I3 tag) => None\n"
+    "    | let y: ((I1 iso & I3 iso) | (I2 val & I3 val)) => None\n"
     "    end\n"
     "  fun ok_consumed_iso(x: B iso) =>\n"
     "    match consume x\n"
-    "    | let y: ((I1 iso | I2 val) & I3 tag) => None\n"
+    "    | let y: ((I1 iso & I3 iso) | (I2 val & I3 val)) => None\n"
     "    end\n"
     "  fun ok_union_consumed_iso(x: B iso, v: A val, b: Bool) =>\n"
     "    match (if b then consume x else v end)\n"
-    "    | let y: ((I1 iso | I2 val) & I3 tag) => None\n"
+    "    | let y: ((I1 iso & I3 iso) | (I2 val & I3 val)) => None\n"
     "    end\n"
     "  fun ok_alias_union(x: A val) =>\n"
     "    match x\n"
-    "    | let y: (U & I3 tag) => None\n"
+    "    | let y: U => None\n"
     "    end\n"
     "  fun ok_alias_nested_isect(x: A val) =>\n"
     "    match x\n"
-    "    | let y: (InnerIsect & I4 tag) => None\n"
+    "    | let y: ((InnerIsect & I4 iso) | (I2 val & I4 val)) => None\n"
     "    end\n"
     "  fun box ok_disjoint_sibling(x: Other iso, c: C iso, b: Bool) =>\n"
     "    match (if b then x else consume c end)\n"
-    "    | let y: (this->Any iso & I1 tag) => None\n"
+    "    | let y: (this->Any iso & this->I1 iso) => None\n"
     "    end\n"
     "actor Main\n"
     "  new create(env: Env) => None";
@@ -4575,26 +4684,26 @@ TEST_F(BadPonyTest, MatchIsectCaptureWithUnionMemberSoundness)
     "trait I2\n"
     "trait I3\n"
     "trait I4\n"
-    "type U is (I1 iso | I2 val)\n"
-    "type InnerIsect is (U & I3 tag)\n"
+    "type InnerIsect is (I1 iso & I3 iso)\n"
+    "type U is (InnerIsect | (I2 val & I3 val))\n"
     "class A is (I2 & I3 & I4)\n"
     "class B is (I1 & I3 & I4)\n"
     "actor Main\n"
     "  fun bad_iso(x: B iso) =>\n"
     "    match x\n"
-    "    | let y: ((I1 iso | I2 val) & I3 tag) => None\n"
+    "    | let y: ((I1 iso & I3 iso) | (I2 val & I3 val)) => None\n"
     "    end\n"
     "  fun bad_union_iso(x: B iso, v: A val, b: Bool) =>\n"
     "    match (if b then x else v end)\n"
-    "    | let y: ((I1 iso | I2 val) & I3 tag) => None\n"
+    "    | let y: ((I1 iso & I3 iso) | (I2 val & I3 val)) => None\n"
     "    end\n"
     "  fun bad_alias_union(x: B iso) =>\n"
     "    match x\n"
-    "    | let y: (U & I3 tag) => None\n"
+    "    | let y: U => None\n"
     "    end\n"
     "  fun bad_alias_nested_isect(x: B iso) =>\n"
     "    match x\n"
-    "    | let y: (InnerIsect & I4 tag) => None\n"
+    "    | let y: ((InnerIsect & I4 iso) | (I2 val & I4 val)) => None\n"
     "    end\n"
     "  new create(env: Env) => None";
 
@@ -4608,22 +4717,36 @@ TEST_F(BadPonyTest, MatchIsectCaptureWithUnionMemberSoundness)
   DO(test_expected_errors(bad_src, "expr", errs));
 }
 
-TEST_F(BadPonyTest, MatchIsectCaptureDistributionBudgetExceededRejected)
+TEST_F(BadPonyTest, MatchIsectCaptureFlatteningBudgetExceededRejected)
 {
-  const char* src =
-    "trait J0\n"
-    "trait Base0\n"
-    "trait Base1\n"
-    "class A is (Base0 & Base1)\n"
-    "type M is (J0 iso | Base0 tag | Base1 tag)\n"
-    "actor Main\n"
-    "  fun bad_budget(x: A tag) =>\n"
-    "    match x\n"
-    "    | let y: (M & M & M & M & M & M & M & M & M) => None\n"
-    "    end\n"
-    "  new create(env: Env) => None";
+  // Each alias to an intersection in the capture type uses some of the budget
+  // for flattening the type. The capture is sound with any number of aliases:
+  // the member of the match type that isn't ephemeral is disjoint from it. The
+  // check rejects the capture when the budget runs out.
+  auto src = [](int aliases)
+  {
+    std::string capture = "M";
 
-  TEST_ERRORS_1(src, "this capture is unsound");
+    for(int i = 1; i < aliases; i++)
+      capture += " & M";
+
+    return std::string(
+      "trait T1\n"
+      "trait T2\n"
+      "class C is (T1 & T2)\n"
+      "class Other\n"
+      "type M is (T1 iso & T2 iso)\n"
+      "actor Main\n"
+      "  fun f(x: Other iso, c: C iso, b: Bool) =>\n"
+      "    match (if b then x else consume c end)\n"
+      "    | let y: (") + capture + ") => None\n"
+      "    end\n"
+      "  new create(env: Env) => None";
+  };
+
+  DO(test_compile(src(100).c_str(), "ir"));
+
+  TEST_ERRORS_1(src(300).c_str(), "this capture is unsound");
 }
 
 TEST_F(BadPonyTest, MatchTupleAndParenthesizedCaptureSoundness)
@@ -4631,6 +4754,7 @@ TEST_F(BadPonyTest, MatchTupleAndParenthesizedCaptureSoundness)
   const char* ok_src =
     "class Inner\n"
     "class Other\n"
+    "interface J\n"
     "type Pair[A: Inner ref] is (iso->A, U32)\n"
     "type PairEph is (Inner iso^, U32)\n"
     "class Holder\n"
@@ -4666,7 +4790,7 @@ TEST_F(BadPonyTest, MatchTupleAndParenthesizedCaptureSoundness)
     "    match consume x\n"
     "    | (let y: this->Inner iso, let z: Inner tag) => None\n"
     "    end\n"
-    "  fun get_isect_ok(): ((Inner iso^, Inner iso^) & Any iso^) ? => error\n"
+    "  fun get_isect_ok(): (J iso^ & Any iso^) ? => error\n"
     "  fun box ok_tuple_isect() ? =>\n"
     "    match get_isect_ok()?\n"
     "    | (let y: this->Inner iso, let z: Inner tag) => None\n"
@@ -4681,9 +4805,9 @@ TEST_F(BadPonyTest, MatchTupleAndParenthesizedCaptureSoundness)
     "    match (if b then (consume x, U32(1)) else v end)\n"
     "    | let t: (Pair[A] | Other val) => None\n"
     "    end\n"
-    "  fun ok_isect_tuple_cap(x: Inner iso) =>\n"
-    "    match (consume x, U32(1))\n"
-    "    | let t: ((Inner iso, U32) & Any) => None\n"
+    "  fun box ok_isect_tuple_cap(x: Inner iso, y: Inner iso) =>\n"
+    "    match (consume x, consume y)\n"
+    "    | let t: (this->J iso & this->Any iso) => None\n"
     "    end\n"
     "actor Main\n"
     "  new create(env: Env) => None";
@@ -4693,8 +4817,10 @@ TEST_F(BadPonyTest, MatchTupleAndParenthesizedCaptureSoundness)
   const char* bad_src =
     "class Inner\n"
     "class Other\n"
+    "interface J\n"
     "type Pair[A: Inner ref] is (iso->A, U32)\n"
     "type PairNonEph is (Inner iso, U32)\n"
+    "type IsectNonEph is (J iso & Any iso)\n"
     "class Holder\n"
     "  fun bad_parens[A: Inner ref](x: Inner iso, v: Other val, b: Bool) =>\n"
     "    match (if b then x else consume v end)\n"
@@ -4728,12 +4854,12 @@ TEST_F(BadPonyTest, MatchTupleAndParenthesizedCaptureSoundness)
     "    match consume x\n"
     "    | (let y: this->Inner iso, let n: U32) => None\n"
     "    end\n"
-    "  fun get_isect_bad1(): ((Inner iso^, Inner iso^) & Any iso) ? => error\n"
+    "  fun get_isect_bad1(): (J iso & Any iso) ? => error\n"
     "  fun box bad_tuple_isect1() ? =>\n"
     "    match get_isect_bad1()?\n"
     "    | (let y: this->Inner iso, let z: Inner tag) => None\n"
     "    end\n"
-    "  fun get_isect_bad2(): ((Inner iso, Inner iso^) & Any iso^) ? => error\n"
+    "  fun get_isect_bad2(): (IsectNonEph & J iso) ? => error\n"
     "  fun box bad_tuple_isect2() ? =>\n"
     "    match get_isect_bad2()?\n"
     "    | (let y: this->Inner iso, let z: Inner tag) => None\n"
@@ -4746,9 +4872,9 @@ TEST_F(BadPonyTest, MatchTupleAndParenthesizedCaptureSoundness)
     "    match (x, U32(1))\n"
     "    | let y: ((iso->A, U32) | Other val) => None\n"
     "    end\n"
-    "  fun bad_isect_tuple_cap[A: Inner ref](x: Inner iso) =>\n"
-    "    match (x, U32(1))\n"
-    "    | let t: ((iso->A, U32) & Any) => None\n"
+    "  fun box bad_isect_tuple_cap(x: Inner iso, y: Inner iso) =>\n"
+    "    match (x, consume y)\n"
+    "    | let t: (this->J iso & this->Any iso) => None\n"
     "    end\n"
     "actor Main\n"
     "  new create(env: Env) => None";
@@ -4765,7 +4891,7 @@ TEST_F(BadPonyTest, MatchTupleAndParenthesizedCaptureSoundness)
     "this capture is unsound",
     "this capture violates capabilities",
     "this capture violates capabilities",
-    "this capture violates capabilities",
+    "this capture is unsound",
     NULL
   };
   DO(test_expected_errors(bad_src, "expr", errs));
@@ -4773,7 +4899,94 @@ TEST_F(BadPonyTest, MatchTupleAndParenthesizedCaptureSoundness)
 
 TEST_F(BadPonyTest, MatchTupleIsectProjectionSoundness)
 {
+  // A tuple can be a value of an intersection of interfaces with no methods.
   const char* ok_src =
+    "class Inner\n"
+    "class Other\n"
+    "interface J\n"
+    "type IsectEph is (J iso^ & Any iso^)\n"
+    "class Holder\n"
+    "  fun get_isect(): (J iso^ & Any iso^) ? => error\n"
+    "  fun get_nested(): (IsectEph & J iso^) ? => error\n"
+    "  fun ok_pattern[A: Inner ref]() ? =>\n"
+    "    match get_isect()?\n"
+    "    | (let y: iso->A, let _: Inner tag) => None\n"
+    "    end\n"
+    "  fun ok_second_elem[A: Inner ref]() ? =>\n"
+    "    match get_isect()?\n"
+    "    | (let _: Inner tag, let y: iso->A) => None\n"
+    "    end\n"
+    "  fun box ok_whole() ? =>\n"
+    "    match get_isect()?\n"
+    "    | let t: ((this->Inner iso, Inner tag) | Other val) => None\n"
+    "    end\n"
+    "  fun ok_nested[A: Inner ref]() ? =>\n"
+    "    match get_nested()?\n"
+    "    | (let y: iso->A, let _: Inner tag) => None\n"
+    "    end\n"
+    "  fun box ok_nested_whole() ? =>\n"
+    "    match get_nested()?\n"
+    "    | let t: ((this->Inner iso, Inner tag) | Other val) => None\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(ok_src, "expr"));
+
+  const char* bad_src =
+    "class Inner\n"
+    "class Other\n"
+    "interface J\n"
+    "type IsectNonEph is (J iso & Any iso)\n"
+    "class Holder\n"
+    "  fun get_isect(): (J iso & Any iso) ? => error\n"
+    "  fun get_nested(): (IsectNonEph & J iso) ? => error\n"
+    "  fun get_arrows[B: Any iso](): (B->J ref & B->Any ref) ? => error\n"
+    "  fun box bad_pattern() ? =>\n"
+    "    match get_isect()?\n"
+    "    | (let y: this->Inner iso, let _: Inner tag) => None\n"
+    "    end\n"
+    "  fun box bad_whole() ? =>\n"
+    "    match get_isect()?\n"
+    "    | let t: ((this->Inner iso, Inner tag) | Other tag) => None\n"
+    "    end\n"
+    "  fun box bad_nested() ? =>\n"
+    "    match get_nested()?\n"
+    "    | (let y: this->Inner iso, let _: Inner tag) => None\n"
+    "    end\n"
+    "  fun box bad_arrows[B: Any iso]() ? =>\n"
+    "    match get_arrows[B]()?\n"
+    "    | (let y: this->Inner iso, let _: Inner tag) => None\n"
+    "    end\n"
+    "  fun box bad_arrows_whole[B: Any iso]() ? =>\n"
+    "    match get_arrows[B]()?\n"
+    "    | let t: ((this->Inner iso, Inner tag) | Other tag) => None\n"
+    "    end\n"
+    "  fun bad_val[V](x: (J val & Any val)) =>\n"
+    "    match consume x\n"
+    "    | (let y: V, let _: U32) => None\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    "this capture is unsound",
+    NULL
+  };
+  DO(test_expected_errors(bad_src, "expr", errs));
+}
+
+TEST_F(BadPonyTest, MatchTupleIsectProjectionWithInvalidMembersAllowed)
+{
+  // Each intersection has a tuple or a union, which can't be a member, and is
+  // still projected onto the elements of the tuple pattern. The only errors are
+  // for those members: the captures are sound.
+  const char* src =
     "class Inner\n"
     "class Other\n"
     "class Other2\n"
@@ -4843,9 +5056,31 @@ TEST_F(BadPonyTest, MatchTupleIsectProjectionSoundness)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  DO(test_compile(ok_src, "expr"));
+  const char* errs[] = {
+    ISECT_KIND_ERROR("(Inner iso^, Inner iso)", "a tuple type"),
+    ISECT_KIND_ERROR("(U32 val, Inner iso^)", "a tuple type"),
+    ISECT_KIND_ERROR("((Inner iso^, U32 val) | Other iso)", "a union type"),
+    ISECT_KIND_ERROR("(UEph | Other2 ref)", "a union type"),
+    ISECT_KIND_ERROR(
+      "(((Inner iso^, U32 val) & (Any iso^, U32 val)) | Other ref)",
+      "a union type"),
+    ISECT_KIND_ERROR("((Inner iso, U32 val, Bool val) | (Inner iso^, U32 val))",
+      "a union type"),
+    ISECT_KIND_ERROR("((Inner iso^, U32 val) | B #read->Other ref)",
+      "a union type"),
+    ISECT_KIND_ERROR("T #any", "a type parameter"),
+    ISECT_KIND_ERROR("T #any", "a type parameter"),
+    NULL
+  };
+  DO(test_expected_errors(src, "expr", errs));
+}
 
-  const char* bad_src =
+TEST_F(BadPonyTest, MatchTupleIsectProjectionWithInvalidMembersRejected)
+{
+  // Each intersection has a tuple or a union, which can't be a member, and is
+  // still projected onto the elements of the tuple pattern. The captures are
+  // unsound.
+  const char* src =
     "class Inner\n"
     "class Other\n"
     "class Other2\n"
@@ -4928,59 +5163,73 @@ TEST_F(BadPonyTest, MatchTupleIsectProjectionSoundness)
     "  new create(env: Env) => None";
 
   const char* errs[] = {
+    ISECT_KIND_ERROR("(Inner iso, Inner iso^)", "a tuple type"),
     "this capture is unsound",
+    ISECT_KIND_ERROR("(U | Other2 ref)", "a union type"),
     "this capture violates capabilities",
+    ISECT_KIND_ERROR(
+      "(((Inner iso, U32 val) & (Any iso^, U32 val)) | Other ref)",
+      "a union type"),
     "this capture violates capabilities",
+    ISECT_KIND_ERROR("(Inner val, U32 val)", "a tuple type"),
+    "this capture is unsound",
+    ISECT_KIND_ERROR("(Inner iso^, U32 val)", "a tuple type"),
     "this capture is unsound",
     "this capture is unsound",
+    ISECT_KIND_ERROR("T #any", "a type parameter"),
     "this capture is unsound",
+    ISECT_KIND_ERROR("T #any", "a type parameter"),
     "this capture is unsound",
+    ISECT_KIND_ERROR("T #any", "a type parameter"),
     "this capture is unsound",
-    "this capture is unsound",
+    ISECT_KIND_ERROR("(Inner iso^, Inner iso^)", "a tuple type"),
     "this capture violates capabilities",
+    ISECT_KIND_ERROR("(Inner iso^, Inner iso^)", "a tuple type"),
     "this capture violates capabilities",
+    ISECT_KIND_ERROR("((Inner iso, U32 val) | T #any ^)", "a union type"),
     "this capture violates capabilities",
     NULL
   };
-  DO(test_expected_errors(bad_src, "expr", errs));
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(BadPonyTest, MatchTupleIsectDeepProjectionFailClosedRejected)
 {
-  const char* src =
-    "class Inner\n"
-    "class Other\n"
-    "type A0 is (Inner iso^, U32)\n"
-    "type A1 is (A0 & (Inner iso^, U32))\n"
-    "type A2 is (A1 & (Inner iso^, U32))\n"
-    "type A3 is (A2 & (Inner iso^, U32))\n"
-    "type A4 is (A3 & (Inner iso^, U32))\n"
-    "type A5 is (A4 & (Inner iso^, U32))\n"
-    "type A6 is (A5 & (Inner iso^, U32))\n"
-    "type A7 is (A6 & (Inner iso^, U32))\n"
-    "type A8 is (A7 & (Inner iso^, U32))\n"
-    "type A9 is (A8 & (Inner iso^, U32))\n"
-    "type A10 is (A9 & (Inner iso^, U32))\n"
-    "type A11 is (A10 & (Inner iso^, U32))\n"
-    "type A12 is (A11 & (Inner iso^, U32))\n"
-    "type A13 is (A12 & (Inner iso^, U32))\n"
-    "type A14 is (A13 & (Inner iso^, U32))\n"
-    "type A15 is (A14 & (Inner iso^, U32))\n"
-    "type A16 is (A15 & (Inner iso^, U32))\n"
-    "class Holder\n"
-    "  fun get_deep(): (A16 & (Inner iso^, U32)) ? => error\n"
-    "  fun bad_deep_proj[A: Inner ref]() ? =>\n"
-    "    match get_deep()?\n"
-    "    | (let y: iso->A, let _: U32) => None\n"
-    "    end\n"
-    "  fun bad_deep_proj_whole[A: Inner ref]() ? =>\n"
-    "    match get_deep()?\n"
-    "    | let t: ((iso->A, U32) | Other val) => None\n"
-    "    end\n"
-    "actor Main\n"
-    "  new create(env: Env) => None";
+  // The captures are sound at any depth. The check rejects them when the
+  // aliases are nested too deeply to project the intersection onto the
+  // elements of a tuple.
+  auto src = [](int depth)
+  {
+    std::string s =
+      "class Inner\n"
+      "class Other\n"
+      "interface J\n"
+      "type A0 is Any iso^\n";
 
-  TEST_ERRORS_2(src,
+    for(int i = 1; i <= depth; i++)
+    {
+      s += "type A" + std::to_string(i) + " is (A" + std::to_string(i - 1) +
+        " & J iso^)\n";
+    }
+
+    return s +
+      "class Holder\n"
+      "  fun get_deep(): (A" + std::to_string(depth) + " & J iso^) ? => error\n"
+      "  fun deep_proj[A: Inner ref]() ? =>\n"
+      "    match get_deep()?\n"
+      "    | (let y: iso->A, let _: Inner tag) => None\n"
+      "    end\n"
+      "  fun deep_proj_whole[A: Inner ref]() ? =>\n"
+      "    match get_deep()?\n"
+      "    | let t: ((iso->A, Inner tag) | Other val) => None\n"
+      "    end\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+  };
+
+  DO(test_compile(src(4).c_str(), "ir"));
+
+  TEST_ERRORS_2(src(20).c_str(),
     "this capture is unsound",
     "this capture is unsound");
   ASSERT_FALSE(error_frame_has(&opt, "consume the match expression"));
@@ -5401,7 +5650,7 @@ TEST_F(BadPonyTest, MatchDontcareValidAndIsectAliasEphemeralSoundness)
     "    match x\n"
     "    | let _: Inner tag => None\n"
     "    end\n"
-    "  fun get_isect(): (I1IsoEph & I2 tag) ? => error\n"
+    "  fun get_isect(): (I1IsoEph & I2 iso^) ? => error\n"
     "  fun box ok_isect_alias_eph() ? =>\n"
     "    match get_isect()?\n"
     "    | let y: this->I1 iso => None\n"
@@ -5415,7 +5664,7 @@ TEST_F(BadPonyTest, MatchDontcareValidAndIsectAliasEphemeralSoundness)
     "trait I1\n"
     "trait I2\n"
     "class Holder\n"
-    "  fun box bad_consumed_val_isect(x: (I1 val & I2 tag)) =>\n"
+    "  fun box bad_consumed_val_isect(x: (I1 val & I2 val)) =>\n"
     "    match consume x\n"
     "    | let y: this->I1 iso => None\n"
     "    end\n"
@@ -5746,24 +5995,18 @@ TEST_F(BadPonyTest, RecursiveTypeParameterConstraintCompiles)
 
 TEST_F(BadPonyTest, FBoundedInterfaceWithIntersectionCompiles)
 {
-  // Project-level regression guard for ponylang/ponyc#2399. The
-  // original issue report describes a segfault on this program, but
-  // the program already compiles cleanly on the parent of this PR's
-  // first commit — some earlier change incidentally fixed it. This
-  // test is kept as a guard against the shape regressing in future
-  // work, not as proof that this PR is what fixes #2399.
-  //
-  // The program is well-formed and must compile successfully.
+  // From issue #2399. X's type argument C is an alias that refers back to X
+  // through intersections, and A and B provide X[C].
   const char* src =
     "interface val X[Y: X[Y]]\n"
     "  fun apply(y: X[Y])\n"
 
-    "type C is ((A | B) & X[(A | B)])\n"
+    "type C is ((A & X[(A | B)]) | (B & X[(A | B)]))\n"
 
-    "primitive A is X[C]\n"
+    "trait val A is X[C]\n"
     "  fun apply(y: X[C]) => None\n"
 
-    "primitive B is X[C]\n"
+    "trait val B is X[C]\n"
     "  fun apply(y: X[C]) => None\n"
 
     "actor Main\n"
@@ -7810,15 +8053,15 @@ TEST_F(BadPonyTest, PartialApplicationLookupShowsAnonymousType)
     "it has a method named 'apply'");
 }
 
-TEST_F(BadPonyTest, ReturnParamOfIncompatibleIntersection)
+TEST_F(BadPonyTest, ReturnParamOfUnconsumableIntersection)
 {
-  // From issue #6848
+  // From issue #6848. A value of an ephemeral type can't be consumed again.
   const char* src =
     "trait Other\n"
     "trait M\n"
 
     "primitive P\n"
-    "  fun g(x: (Other val & M ref)): M ref => x\n"
+    "  fun g(x: (Other iso^ & M iso^)): M ref => x\n"
 
     "actor Main\n"
     "  new create(env: Env) => None";
@@ -7826,7 +8069,7 @@ TEST_F(BadPonyTest, ReturnParamOfIncompatibleIntersection)
   TEST_ERRORS_1(src, "illegal type for parameter");
 }
 
-TEST_F(BadPonyTest, ReturnParamOfIncompatibleIntersectionFromLambda)
+TEST_F(BadPonyTest, ReturnParamOfUnconsumableIntersectionFromLambda)
 {
   // A variant of issue #6848.
   const char* src =
@@ -7835,12 +8078,12 @@ TEST_F(BadPonyTest, ReturnParamOfIncompatibleIntersectionFromLambda)
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let f = {(x: (Other val & M ref)): M ref => x}";
+    "    let f = {(x: (Other iso^ & M iso^)): M ref => x}";
 
   TEST_ERRORS_1(src, "illegal type for parameter");
 }
 
-TEST_F(BadPonyTest, ReturnParamOfIncompatibleThreeMemberIntersection)
+TEST_F(BadPonyTest, ReturnParamOfUnconsumableThreeMemberIntersection)
 {
   // A variant of issue #6848.
   const char* src =
@@ -7849,7 +8092,7 @@ TEST_F(BadPonyTest, ReturnParamOfIncompatibleThreeMemberIntersection)
     "trait M\n"
 
     "primitive P\n"
-    "  fun g(x: (Q ref & M val & Other ref)): M val => x\n"
+    "  fun g(x: (Q iso^ & M iso^ & Other iso^)): M val => x\n"
 
     "actor Main\n"
     "  new create(env: Env) => None";
@@ -7857,16 +8100,17 @@ TEST_F(BadPonyTest, ReturnParamOfIncompatibleThreeMemberIntersection)
   TEST_ERRORS_1(src, "illegal type for parameter");
 }
 
-TEST_F(BadPonyTest, ReturnParamOfIncompatibleIntersectionAsIso)
+TEST_F(BadPonyTest, ReturnParamOfUnconsumableIntersectionAsAnotherType)
 {
   // A variant of issue #6848. The unconsumed parameter type isn't a subtype
-  // of `M iso`, so the expr pass reports the mismatch and verify doesn't run.
+  // of `Q iso`, so the expr pass reports the mismatch and verify doesn't run.
   const char* src =
+    "trait Q\n"
     "trait Other\n"
     "trait M\n"
 
     "primitive P\n"
-    "  fun g(x: (Other val & M ref)): M iso => x\n"
+    "  fun g(x: (Other iso^ & M iso^)): Q iso => x\n"
 
     "actor Main\n"
     "  new create(env: Env) => None";
@@ -7874,7 +8118,7 @@ TEST_F(BadPonyTest, ReturnParamOfIncompatibleIntersectionAsIso)
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-TEST_F(BadPonyTest, ExplicitReturnParamOfIncompatibleIntersection)
+TEST_F(BadPonyTest, ExplicitReturnParamOfUnconsumableIntersection)
 {
   // A variant of issue #6848.
   const char* src =
@@ -7882,7 +8126,7 @@ TEST_F(BadPonyTest, ExplicitReturnParamOfIncompatibleIntersection)
     "trait M\n"
 
     "primitive P\n"
-    "  fun g(x: (Other val & M ref), y: M ref, b: Bool): M ref =>\n"
+    "  fun g(x: (Other iso^ & M iso^), y: M ref, b: Bool): M ref =>\n"
     "    if b then return x end\n"
     "    y\n"
 
@@ -7958,8 +8202,8 @@ TEST_F(BadPonyTest, ReturnLocalOfIncompatibleIntersection)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_2(src, "returned value isn't the return type",
-    "this pattern can never match");
+  TEST_ERRORS_3(src, ISECT_CAPS_ERROR("Other val", "M ref"),
+    "returned value isn't the return type", "this pattern can never match");
 }
 
 TEST_F(BadPonyTest, IncompatibleThirdIsectMemberIsRejected)
@@ -7984,7 +8228,8 @@ TEST_F(BadPonyTest, IncompatibleThirdIsectMemberIsRejected)
     "    let r: TQ ref = x\n"
     "    r.set(42)\n";
 
-  TEST_ERRORS_1(src, "argument not assignable to parameter");
+  TEST_ERRORS_2(src, "argument not assignable to parameter",
+    ISECT_CAPS_ERROR("TQ ref", "TM val"));
 }
 
 TEST_F(BadPonyTest, IncompatibleIsectThroughAliasMemberIsRejected)
@@ -8010,34 +8255,43 @@ TEST_F(BadPonyTest, IncompatibleIsectThroughAliasMemberIsRejected)
     "    let r: TQ ref = x\n"
     "    r.set(42)\n";
 
-  TEST_ERRORS_1(src, "argument not assignable to parameter");
+  TEST_ERRORS_2(src, "argument not assignable to parameter",
+    ISECT_CAPS_ERROR("TQ ref", "TM val"));
 }
 
 TEST_F(BadPonyTest, IncompatibleThirdIsectMemberTypeArgIsRejected)
 {
   // From issue #6880.
   const char* src =
-    "class A\n"
+    "trait TQ\n"
+    "trait TO\n"
+    "trait TM\n"
+    "class C is (TQ & TO & TM)\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: Array[(A ref & A box & A val)] =\n"
-    "      Array[(A ref & A box & A val)]\n"
-    "    a.push(recover A end)\n";
+    "    let a: Array[(TQ ref & TO ref & TM val)] =\n"
+    "      Array[(TQ ref & TO ref & TM val)]\n"
+    "    a.push(recover C end)\n";
 
-  TEST_ERRORS_1(src, "argument not assignable to parameter");
+  TEST_ERRORS_3(src, ISECT_CAPS_ERROR("TQ ref", "TM val"),
+    ISECT_CAPS_ERROR("TQ ref", "TM val"),
+    "argument not assignable to parameter");
 }
 
 TEST_F(BadPonyTest, IncompatibleThirdIsectMemberLambdaParamIsRejected)
 {
   // From issue #6880.
   const char* src =
-    "class A\n"
+    "trait TQ\n"
+    "trait TO\n"
+    "trait TM\n"
+    "class C is (TQ & TO & TM)\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let f = {(a: (A ref & A box & A val)) => None}\n"
-    "    f(recover A end)\n";
+    "    let f = {(a: (TQ ref & TO ref & TM val)) => None}\n"
+    "    f(recover C end)\n";
 
-  TEST_ERRORS_1(src, "argument not assignable to parameter");
+  TEST_ERRORS_1(src, ISECT_CAPS_ERROR("TQ ref", "TM val"));
 }
 
 TEST_F(BadPonyTest, IncompatibleThirdIsectMemberMatchPatternIsRejected)
@@ -8063,7 +8317,8 @@ TEST_F(BadPonyTest, IncompatibleThirdIsectMemberMatchPatternIsRejected)
     "      r.set(42)\n"
     "    end\n";
 
-  TEST_ERRORS_1(src, "this pattern can never match");
+  TEST_ERRORS_2(src, ISECT_CAPS_ERROR("TQ ref", "TM val"),
+    "this pattern can never match");
 }
 
 TEST_F(BadPonyTest, IncompatibleIsectThroughAliasMatchPatternIsRejected)
@@ -8088,7 +8343,8 @@ TEST_F(BadPonyTest, IncompatibleIsectThroughAliasMatchPatternIsRejected)
     "    | let y: (TO box & QV) => None\n"
     "    end\n";
 
-  TEST_ERRORS_1(src, "this pattern can never match");
+  TEST_ERRORS_2(src, ISECT_CAPS_ERROR("TO box", "TQ ref"),
+    "this pattern can never match");
 }
 
 TEST_F(BadPonyTest, NosupertypeIsectTypeArgPatternCanNeverMatch)
@@ -8110,25 +8366,27 @@ TEST_F(BadPonyTest, NosupertypeIsectTypeArgPatternCanNeverMatch)
     "    | let x: Box[(TN1 & TN2)] => None\n"
     "    end\n";
 
-  TEST_ERRORS_1(src, "this pattern can never match");
+  TEST_ERRORS_2(src, ISECT_KIND_ERROR("N1 ref", "a class"),
+    "this pattern can never match");
 }
 
-TEST_F(BadPonyTest, IsectOfTypeParamsTypeArgPatternCanMatch)
+TEST_F(BadPonyTest, IsectTypeArgPatternCanMatch)
 {
   const char* src =
     "interface Empty\n"
     "class Box[T]\n"
-    "class C\n"
+    "trait T1\n"
+    "trait T2\n"
 
     "primitive P\n"
-    "  fun test[X: Empty #any, A, B](b: Box[X]) =>\n"
+    "  fun test[X: Empty #any](b: Box[X]) =>\n"
     "    match b\n"
-    "    | let x: Box[(A & B)] => None\n"
+    "    | let x: Box[(T1 & T2)] => None\n"
     "    end\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    P.test[C, C, C](Box[C])\n";
+    "    P.test[(T1 & T2)](Box[(T1 & T2)])\n";
 
   TEST_COMPILE(src);
 }
@@ -8153,42 +8411,45 @@ TEST_F(BadPonyTest, UnionOfTypeParamsTypeArgPatternCanMatch)
   TEST_COMPILE(src);
 }
 
-TEST_F(BadPonyTest, NestedCompoundOfTypeParamsTypeArgPatternCanMatch)
+TEST_F(BadPonyTest, NestedCompoundTypeArgPatternCanMatch)
 {
   const char* src =
     "interface Empty\n"
     "class Box[T]\n"
-    "class C\n"
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
 
     "primitive P\n"
-    "  fun test[X: Empty #any, A, B](b: Box[X]) =>\n"
+    "  fun test[X: Empty #any](b: Box[X]) =>\n"
     "    match b\n"
-    "    | let x: Box[((A | B) & (B | A))] => None\n"
+    "    | let x: Box[((T1 & T2) | (T2 & T3))] => None\n"
     "    end\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    P.test[C, C, C](Box[C])\n";
+    "    P.test[(T1 & T2)](Box[(T1 & T2)])\n";
 
   TEST_COMPILE(src);
 }
 
-TEST_F(BadPonyTest, IsectOfArrowTypeParamsTypeArgPatternCanMatch)
+TEST_F(BadPonyTest, IsectOfArrowsTypeArgPatternCanMatch)
 {
   const char* src =
     "interface Empty\n"
     "class Box[T]\n"
-    "class C\n"
+    "trait T1\n"
+    "trait T2\n"
 
     "primitive P\n"
-    "  fun test[X: Empty #any, A, B](b: Box[X]) =>\n"
+    "  fun test[X: Empty #any](b: Box[X]) =>\n"
     "    match b\n"
-    "    | let x: Box[(this->A & this->B)] => None\n"
+    "    | let x: Box[(this->T1 ref & this->T2 ref)] => None\n"
     "    end\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    P.test[C, C, C](Box[C])\n";
+    "    P.test[(T1 & T2)](Box[(T1 & T2)])\n";
 
   TEST_COMPILE(src);
 }
@@ -8213,22 +8474,23 @@ TEST_F(BadPonyTest, ArrowOfTypeParamTypeArgPatternCanMatch)
   TEST_COMPILE(src);
 }
 
-TEST_F(BadPonyTest, TypeParamPatternAgainstIsectOfTypeParamsCanMatch)
+TEST_F(BadPonyTest, TypeParamPatternAgainstIsectCanMatch)
 {
   const char* src =
     "interface Empty\n"
     "class Box[T]\n"
-    "class C\n"
+    "trait T1\n"
+    "trait T2\n"
 
     "primitive P\n"
-    "  fun test[A, B, X: Empty #any](b: Box[(A & B)]) =>\n"
+    "  fun test[X: Empty #any](b: Box[(T1 & T2)]) =>\n"
     "    match b\n"
     "    | let x: Box[X] => None\n"
     "    end\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    P.test[C, C, C](Box[C])\n";
+    "    P.test[(T1 & T2)](Box[(T1 & T2)])\n";
 
   TEST_COMPILE(src);
 }
@@ -8279,25 +8541,25 @@ TEST_F(BadPonyTest, UnionWithAliasOfTypeParamTypeArgPatternCanMatch)
   TEST_COMPILE(src);
 }
 
-TEST_F(BadPonyTest, IsectWithTypeParamTypeArgPatternCanMeetConstraint)
+TEST_F(BadPonyTest, IsectWithOneMemberInsideConstraintTypeArgPatternCanMatch)
 {
   const char* src =
     "interface HasM\n"
     "  fun m(): U32\n"
     "class Box[T]\n"
-    "class C\n"
-    "  fun m(): U32 => 1\n"
-    "class D\n"
+    "trait T1\n"
+    "trait T2\n"
+    "  fun m(): U32\n"
 
     "primitive P\n"
-    "  fun test[X: HasM, A](b: Box[X]) =>\n"
+    "  fun test[X: HasM](b: Box[X]) =>\n"
     "    match b\n"
-    "    | let x: Box[(A & D)] => None\n"
+    "    | let x: Box[(T1 & T2)] => None\n"
     "    end\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    P.test[C, C](Box[C])\n";
+    "    P.test[(T1 & T2)](Box[(T1 & T2)])\n";
 
   TEST_COMPILE(src);
 }
@@ -8388,7 +8650,8 @@ TEST_F(BadPonyTest, IncompatibleThirdIsectMemberMatchNonIsoOperand)
     "    | let y: (TQ ref & TO ref & TM val) => None\n"
     "    end\n";
 
-  TEST_ERRORS_1(src, "this pattern can never match");
+  TEST_ERRORS_2(src, ISECT_CAPS_ERROR("TQ ref", "TM val"),
+    "this pattern can never match");
 }
 
 // A default argument that doesn't type-check makes the lookup of its method
@@ -8416,14 +8679,17 @@ TEST_F(BadPonyTest, BadDefaultArgOnIntersectionReceiverIsTheOnlyError)
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let ab: (A & Named) = A\n"
+    "    let ab: (HasM & Named) = A\n"
     "    ab.m()\n"
     "\n"
     "interface Named\n"
     "  fun name(): None\n"
     "\n"
-    "class A is Named\n"
-    "  fun m(x: U8 = \"str\"): None => None\n"
+    "trait HasM\n"
+    "  fun m(x: U8 = \"str\"): None\n"
+    "\n"
+    "class A is (HasM & Named)\n"
+    "  fun m(x: U8 = 0): None => None\n"
     "  fun name(): None => None";
 
   TEST_ERRORS_1(src, "default argument is not a subtype of the parameter type");
@@ -8490,13 +8756,16 @@ TEST_F(BadPonyTest, BadDefaultArgOnEmptyArrayLiteralValuesIsTheOnlyError)
   TEST_ERRORS_1(src, "default argument is not a subtype of the parameter type");
 }
 
-TEST_F(BadPonyTest, FieldOnIntersectionReceiverIsNotFound)
+TEST_F(BadPonyTest, FieldOnReceiverWithIntersectionConstraintIsNotFound)
 {
-  // A field on an intersection receiver is still not found.
+  // The receiver's type parameter is constrained by a class with a field and
+  // by an interface. The field isn't found.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let ab: (A & Named) = A\n"
+    "    g[A](A)\n"
+    "\n"
+    "  fun g[X: (A & Named)](ab: X) =>\n"
     "    ab.f\n"
     "\n"
     "interface Named\n"
@@ -8827,11 +9096,15 @@ TEST_F(BadPonyTest, AddressOfMethodOnIntersectionFieldInBoxMethod)
     "interface I\n"
     "  fun h()\n"
 
+    "interface J\n"
+    "  fun j()\n"
+
     "class X\n"
     "  fun h() => None\n"
+    "  fun j() => None\n"
 
     "actor Main\n"
-    "  var x: (I & X) = X\n"
+    "  var x: (I & J) = X\n"
 
     "  new create(env: Env) =>\n"
     "    g()\n"
@@ -9618,9 +9891,15 @@ TEST_F(BadPonyTest, AddressOfMethodWithIncompatibleIsectReceiver)
     "  new create(env: Env) =>\n"
     "    @sink(addressof P.make().m)";
 
-  TEST_ADDRESSOF_ERROR_AT_LINE(src,
+  const char* errs[] = {
+    ISECT_CAPS_ERROR("T1 ref", "T2 val"),
     "invalid receiver type for addressof:",
-    addressof_param_note, 11U);
+    NULL};
+  const char* no_frame[] = {NULL};
+  const char* frame[] = {addressof_param_note, NULL};
+  const char** frames[] = {no_frame, frame, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+  ASSERT_EQ(11U, errors_get_first(opt.check.errors)->next->line);
 }
 
 TEST_F(BadPonyTest, AddressOfMethodWithConsumedIsoTypeParamReceiver)
@@ -10304,7 +10583,8 @@ TEST_F(BadPonyTest, DestructureNestedIntersectionOfTuples)
     "  new create(env: Env) =>\n"
     "    None";
 
-  TEST_ERRORS_1(src,
+  TEST_ERRORS_2(src,
+    ISECT_KIND_ERROR("(U8 val, U8 val)", "a tuple type"),
     "can't destructure an intersection using assignment, use pattern matching "
     "instead");
 }
@@ -10320,11 +10600,15 @@ TEST_F(BadPonyTest, DestructureNestedIntersectionOfTuplesInParentheses)
     "  new create(env: Env) =>\n"
     "    None";
 
-  TEST_ERRORS_2(src,
+  const char* errs[] = {
+    ISECT_KIND_ERROR("(U8 val, U8 val)", "a tuple type"),
     "can't destructure an intersection using assignment, use pattern matching "
     "instead",
+    ISECT_KIND_ERROR("(U8 val, U8 val)", "a tuple type"),
     "can't destructure an intersection using assignment, use pattern matching "
-    "instead");
+    "instead",
+    NULL};
+  DO(test_expected_errors(src, "ir", errs));
 }
 
 TEST_F(BadPonyTest, DestructureNestedIntersectionOfTuplesThroughAlias)
@@ -10338,7 +10622,8 @@ TEST_F(BadPonyTest, DestructureNestedIntersectionOfTuplesThroughAlias)
     "  new create(env: Env) =>\n"
     "    None";
 
-  TEST_ERRORS_1(src,
+  TEST_ERRORS_2(src,
+    ISECT_KIND_ERROR("(U8 val, U8 val)", "a tuple type"),
     "can't destructure an intersection using assignment, use pattern matching "
     "instead");
 }
@@ -10352,7 +10637,8 @@ TEST_F(BadPonyTest, DestructureNestedIntersectionOfTuplesInUnion)
     "  new create(env: Env) =>\n"
     "    None";
 
-  TEST_ERRORS_1(src,
+  TEST_ERRORS_2(src,
+    ISECT_KIND_ERROR("(U8 val, U8 val)", "a tuple type"),
     "can't destructure an intersection using assignment, use pattern matching "
     "instead");
 }
@@ -10366,7 +10652,8 @@ TEST_F(BadPonyTest, DestructureUnionWithIntersectionMember)
     "  new create(env: Env) =>\n"
     "    None";
 
-  TEST_ERRORS_1(src,
+  TEST_ERRORS_2(src,
+    ISECT_KIND_ERROR("(U8 val, U8 val)", "a tuple type"),
     "can't destructure an intersection using assignment, use pattern matching "
     "instead");
 }
@@ -10625,18 +10912,18 @@ TEST_F(BadPonyTest, IntersectionInterfaceChecksDeepInChainCompile)
 TEST_F(BadPonyTest, IntersectionWithArrowMemberMeetsConstraint)
 {
   // Under a constraint check, the aggregate check gives the arrow member no
-  // methods, but X->Y alone has I's f, so the intersection meets T's
+  // methods, but X->A alone has I's f, so the intersection meets T's
   // constraint.
   const char* src =
     "interface box I\n"
     "  fun f(): None\n"
-    "class A\n"
-    "  fun f(): None => None\n"
+    "trait A\n"
+    "  fun f(): None\n"
     "trait box B\n"
     "  fun g(): None\n"
     "class Foo[T: I #read]\n"
-    "class D[X: Any box, Y: A box]\n"
-    "  fun h(): Foo[(X->Y & B)] => Foo[(X->Y & B)]\n"
+    "class D[X: Any box]\n"
+    "  fun h(): Foo[(X->A box & B)] => Foo[(X->A box & B)]\n"
 
     "actor Main\n"
     "  new create(env: Env) => None";
@@ -10705,6 +10992,7 @@ TEST_F(BadPonyTest, ProvenSubtypeCheckDoesNotAnswerConstraintCheck)
 
 TEST_F(BadPonyTest, IntersectionWithOtherMemberProvidingMethodCompiles)
 {
+  // C is a subtype of O if the constraint (A & W) is a subtype of I #read.
   // A's ref and W's val don't agree, so the aggregate check uses A alone,
   // which lacks f. W provides f, so the per-member rule still runs.
   const char* src =
@@ -10715,10 +11003,13 @@ TEST_F(BadPonyTest, IntersectionWithOtherMemberProvidingMethodCompiles)
     "type W is V val\n"
     "trait A\n"
     "  fun g(): None\n"
-    "class Foo[T: I #read]\n"
+    "interface O\n"
+    "  fun m[T: (A & W)]()\n"
+    "class C\n"
+    "  fun m[T: I #read]() => None\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    Foo[(A & W)]";
+    "    let o: O = C";
 
   TEST_COMPILE(src);
 }
@@ -10735,9 +11026,12 @@ TEST_F(BadPonyTest, IntersectionWithTypeParameterProvidingMethodCompiles)
     "  fun f(): None\n"
     "trait A\n"
     "  fun g(): None\n"
-    "class Foo[T: I #read]\n"
+    "interface O[X: V val]\n"
+    "  fun m[T: (A & X)]()\n"
+    "class C\n"
+    "  fun m[T: I #read]() => None\n"
     "class D[X: V val]\n"
-    "  fun z(): Foo[(A & X)] => Foo[(A & X)]\n"
+    "  fun z(c: C): O[X] => c\n"
     "actor Main\n"
     "  new create(env: Env) => None";
 
@@ -10745,10 +11039,11 @@ TEST_F(BadPonyTest, IntersectionWithTypeParameterProvidingMethodCompiles)
 }
 
 
-TEST_F(BadPonyTest, IntersectionWithArrowsInUnionMeetsConstraint)
+TEST_F(BadPonyTest, IntersectionWithArrowsInUnionIsOnlyAMemberError)
 {
   // Under a constraint check, the aggregate check can't look through the
-  // arrows in the union, so it leaves the per-member rule to decide.
+  // arrows in the union, so it leaves the per-member rule to decide. The only
+  // errors are for the union, which can't be a member of an intersection.
   const char* src =
     "interface box I\n"
     "  fun f(): None\n"
@@ -10764,25 +11059,27 @@ TEST_F(BadPonyTest, IntersectionWithArrowsInUnionMeetsConstraint)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_2(src,
+    ISECT_KIND_ERROR("(X box->Y box | X box->Z box)", "a union type"),
+    ISECT_KIND_ERROR("(X box->Y box | X box->Z box)", "a union type"));
 }
 
 
-TEST_F(BadPonyTest, IntersectionWithAliasOfArrowUnionMeetsConstraint)
+TEST_F(BadPonyTest, IntersectionWithAliasOfArrowMeetsConstraint)
 {
   // Under a constraint check, the aggregate check can't look through the
   // arrow in U's body, so it leaves the per-member rule to decide.
   const char* src =
     "interface box I\n"
     "  fun f(): None\n"
-    "class A\n"
-    "  fun f(): None => None\n"
+    "trait A\n"
+    "  fun f(): None\n"
     "trait box B\n"
     "  fun g(): None\n"
-    "type U[X: Any box, Y: A box] is (X->Y | A box)\n"
-    "class D[X: Any box, Y: A box]\n"
+    "type U[X: Any box] is X->A box\n"
+    "class D[X: Any box]\n"
     "  fun m[T: I box]() => None\n"
-    "  fun h() => m[(B & U[X, Y])]()\n"
+    "  fun h() => m[(B & U[X])]()\n"
     "actor Main\n"
     "  new create(env: Env) => None";
 
@@ -10977,17 +11274,20 @@ TEST_F(BadPonyTest, NestedUnionsOfDifferentClassesCompileInBoundedTime)
 }
 
 
-TEST_F(BadPonyTest, TupleIntersectionWithCompatibleTypesIsValid)
+TEST_F(BadPonyTest, TupleIntersectionWithCompatibleTypesIsOnlyAMemberError)
 {
-  // A tuple has no capability of its own, so it is compatible with a type
-  // that isn't a tuple when each element is: here Any box, a type parameter
-  // whose every capability is compatible with val, an arrow, a nested tuple,
-  // and a tuple behind an alias.
+  // A tuple can't be a member of an intersection. It has no capability of its
+  // own, so it is compatible with a type that isn't a tuple when each element
+  // is: here Any box, a type parameter whose every capability is compatible
+  // with val, an arrow, a nested tuple, and a tuple behind an alias. The only
+  // errors are for the tuples as members.
   const char* src =
     "type Pair is (USize, USize)\n"
     "class C[T: Any #share]\n"
-    "  fun f(x: ((USize, USize) & T)) => None\n"
-    "  fun box g(x: ((USize, USize) & this->Any box)) => None\n"
+    "  fun f(t: ((USize, USize) & T)) =>\n"
+    "    let x: ((USize, USize) & T) = t\n"
+    "  fun box g(t: (USize, USize)) =>\n"
+    "    let x: ((USize, USize) & this->Any box) = t\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let t: (USize, USize) = (1, 2)\n"
@@ -10996,7 +11296,16 @@ TEST_F(BadPonyTest, TupleIntersectionWithCompatibleTypesIsValid)
     "    let b: ((USize, (String val, USize)) & Any val) = n\n"
     "    let c: (Pair & Any val) = t";
 
-  TEST_COMPILE(src);
+  const char* errs[] = {
+    ISECT_KIND_ERROR("(USize val, USize val)", "a tuple type"),
+    ISECT_KIND_ERROR("(USize val, USize val)", "a tuple type"),
+    ISECT_KIND_ERROR("(USize val, USize val)", "a tuple type"),
+    ISECT_KIND_ERROR("(USize val, USize val)", "a tuple type"),
+    ISECT_KIND_ERROR("(USize val, (String val, USize val))", "a tuple type"),
+    ISECT_KIND_ERROR("(USize val, USize val)", "a tuple type"),
+    NULL
+  };
+  DO(test_expected_errors(src, "ir", errs));
 }
 
 
@@ -11009,7 +11318,9 @@ TEST_F(BadPonyTest, TupleIntersectionWithIncompatibleElementIsInvalid)
     "    let t: (String ref, USize) = (String, 1)\n"
     "    let x: ((String ref, USize) & Any val) = t";
 
-  TEST_ERRORS_1(src, "Invalid type for field of assignment");
+  TEST_ERRORS_2(src,
+    ISECT_KIND_ERROR("(String ref, USize val)", "a tuple type"),
+    "Invalid type for field of assignment");
 }
 
 
@@ -11029,7 +11340,8 @@ TEST_F(BadPonyTest, TupleIntersectionWithStructIsInvalid)
 
 TEST_F(BadPonyTest, TupleIntersectionWithTraitIsNotSupertypeOfTuple)
 {
-  // The intersection is a valid type, but no tuple provides the trait.
+  // The tuple can't be a member of the intersection, and no tuple provides
+  // the trait.
   const char* src =
     "trait T\n"
     "actor Main\n"
@@ -11037,7 +11349,9 @@ TEST_F(BadPonyTest, TupleIntersectionWithTraitIsNotSupertypeOfTuple)
     "    let t: (USize, USize) = (1, 2)\n"
     "    let x: ((USize, USize) & T val) = t";
 
-  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+  TEST_ERRORS_2(src,
+    ISECT_KIND_ERROR("(USize val, USize val)", "a tuple type"),
+    "right side must be a subtype of left side");
 }
 
 
@@ -11047,9 +11361,14 @@ TEST_F(BadPonyTest, TupleIntersectionWithIncompatibleArrowIsInvalid)
   // with val.
   const char* src =
     "class C[T: Any #read]\n"
-    "  fun f(x: ((USize, String ref) & T->Any val)) => None";
+    "  fun f(t: (USize, String ref)) =>\n"
+    "    let x: ((USize, String ref) & T->Any val) = t\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src, "illegal type for parameter");
+  TEST_ERRORS_2(src,
+    ISECT_KIND_ERROR("(USize val, String ref)", "a tuple type"),
+    "Invalid type for field of assignment");
 }
 
 
@@ -11058,7 +11377,12 @@ TEST_F(BadPonyTest, TupleIntersectionWithIncompatibleTypeParameterIsInvalid)
   // T can be val, and String ref isn't compatible with val.
   const char* src =
     "class C[T: Any #share]\n"
-    "  fun f(x: ((String ref, USize) & T)) => None";
+    "  fun f(t: (String ref, USize)) =>\n"
+    "    let x: ((String ref, USize) & T) = t\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src, "illegal type for parameter");
+  TEST_ERRORS_2(src,
+    ISECT_KIND_ERROR("(String ref, USize val)", "a tuple type"),
+    "Invalid type for field of assignment");
 }

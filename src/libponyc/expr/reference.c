@@ -19,6 +19,7 @@
 #include "../type/typeparam.h"
 #include "../type/typealias.h"
 #include "../type/guard.h"
+#include "../type/isect.h"
 #include "../ast/astbuild.h"
 #include "../ast/lexer.h"
 #include "../../libponyrt/mem/pool.h"
@@ -2105,7 +2106,7 @@ bool expr_nominal(pass_opt_t* opt, ast_t** astp)
       // Constraint checking is handled by names_typealias(expr=true) for
       // the direct-call paths (expr_typeref, expr_this), and by pass_expr
       // for nodes created during the names pass. Keep the alias in place.
-      return true;
+      return check_isect_types(opt, ast);
 
     case TK_NOMINAL:
       break;

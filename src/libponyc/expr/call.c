@@ -775,55 +775,13 @@ static bool auto_recover_call(ast_t* ast, ast_t* receiver_type, pass_opt_t* opt,
   return true;
 }
 
-// safe_to_autorecover accepts an intersection receiver when an argument is safe
-// to write into any one member, but a chain that stays unique keeps every
-// member's iso^ or trn^. So each argument must be safe to write into every
-// member.
-// TODO(#7705): once every member of an intersection value type must share one
-// capability, one member being safe means every member is, and this function
-// can go.
-static bool arg_safe_for_every_member(ast_t* receiver_type, ast_t* arg_type,
-  pass_opt_t* opt)
-{
-  switch(ast_id(receiver_type))
-  {
-    case TK_ISECTTYPE:
-    case TK_UNIONTYPE:
-    {
-      for(ast_t* child = ast_child(receiver_type); child != NULL;
-        child = ast_sibling(child))
-      {
-        if(!arg_safe_for_every_member(child, arg_type, opt))
-          return false;
-      }
-
-      return true;
-    }
-
-    case TK_TYPEALIASREF:
-    {
-      ast_t* unfolded = typealias_unfold(receiver_type);
-
-      if(unfolded == NULL)
-        return false;
-
-      bool ok = arg_safe_for_every_member(unfolded, arg_type, opt);
-      ast_free_unattached(unfolded);
-      return ok;
-    }
-
-    default:
-      return safe_to_autorecover(receiver_type, arg_type, WRITE, true, opt);
-  }
-}
-
 static bool chain_keeps_unique(ast_t* receiver_type, ast_t* positional,
   pass_opt_t* opt)
 {
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
     if((ast_id(arg) != TK_NONE) &&
-      !arg_type_safe(opt, arg, arg_safe_for_every_member, receiver_type))
+      !arg_type_safe(opt, arg, safe_to_write_receiver, receiver_type))
       return false;
   }
 

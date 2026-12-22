@@ -2151,9 +2151,9 @@ static iftype_eval_t guard_eval_types(ast_t* l, ast_t* r, pass_opt_t* opt)
 static iftype_eval_t guard_eval_flat_types(ast_t* l, ast_t* r,
   pass_opt_t* opt)
 {
-  // Temporary gate while #7705 and #6895 remain open: return
-  // IFTYPE_INDETERMINATE when `l` has an unsatisfiable intersection, which
-  // constructive refutation treats as uninhabited.
+  // A type parameter in `l` can have a constraint that no type satisfies.
+  // Constructive refutation treats that as uninhabited, which decides nothing
+  // about `r`.
   if(guard_type_has_unsatisfiable_isect(l, NULL, opt))
     return IFTYPE_INDETERMINATE;
 

@@ -942,12 +942,6 @@ TEST_F(RecursiveTypeAliasTest, GenericAliasWithNumberLiteralCompiles)
     "    let x: W[U8] = 42\n"
     "    let y: U8 = x",
 
-    "type I[A, B] is (A & B)\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let x: I[U32, U32] = 42\n"
-    "    let y: U32 = x",
-
     "type Q1[X] is X\n"
     "type P[A, B] is (A | B)\n"
     "actor Main\n"

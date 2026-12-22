@@ -985,9 +985,9 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallsUnionAliasWithNonNoAllocMemberError)
     "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
 }
 
-TEST_F(NoAllocVirtualCallTest, NoAllocCallsIsectWithUnionWithNonNoAllocMemberError)
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsIsectConstraintWithUnionWithNonNoAllocMemberError)
 {
-  // A receiver of the intersection can be an A, whose U8 specialization
+  // A type that satisfies the constraint can be an A, whose U8 specialization
   // isn't noalloc.
   const char* src =
     "trait val Marker\n"
@@ -1001,7 +1001,7 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallsIsectWithUnionWithNonNoAllocMemberErr
     "  fun m[T: Any val](): USize\n"
     "\n"
     "primitive Caller\n"
-    "  fun \\noalloc\\ run(x: (Marker & (B | A))): USize => x.m[U8]()\n"
+    "  fun \\noalloc\\ run[X: (Marker & (B | A))](x: X): USize => x.m[U8]()\n"
     "\n"
     "actor Main\n"
     "  new create(env: Env) => None";

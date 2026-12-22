@@ -1,0 +1,38 @@
+#ifndef TYPE_ISECT_H
+#define TYPE_ISECT_H
+
+#include <platform.h>
+#include "../ast/ast.h"
+#include "../pass/pass.h"
+
+PONY_EXTERN_C_BEGIN
+
+/**
+ * Checks the intersection types that `ast`, a TK_ISECTTYPE or a
+ * TK_TYPEALIASREF in the tree, puts in the program: every member must be a
+ * trait or an interface, and all of them must have the same capability and
+ * ephemerality. Reports an error and returns false for one that breaks a
+ * rule. An `&` in a provides list or a constraint is not an intersection
+ * type, so it passes. An `&` in a type alias's definition passes too, because
+ * the check covers each use of the alias.
+ */
+bool check_isect_types(pass_opt_t* opt, ast_t* ast);
+
+/**
+ * Checks the intersection types in the expansion of `ref`, an alias reference
+ * that a viewpoint was applied to. A viewpoint can turn `(C & C)` into `C`, so
+ * the tree no longer shows that a class was a member. Outside nominal types,
+ * this checks only what kind of type each member is, because the viewpoint
+ * changes the capabilities there.
+ */
+bool check_viewed_alias_isects(pass_opt_t* opt, ast_t* ref);
+
+/**
+ * Whether every intersection type in `type`, the type of a value, follows the
+ * rules that check_isect_types checks. Reports nothing.
+ */
+bool isect_types_valid(ast_t* type, pass_opt_t* opt);
+
+PONY_EXTERN_C_END
+
+#endif

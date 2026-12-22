@@ -204,6 +204,15 @@ bool is_concrete(ast_t* type);
 
 bool is_known(ast_t* type);
 
+/**
+ * The class, actor, primitive or struct that every value of `type` is an
+ * instance of. is_known(type) has to be true. The caller frees the result. An
+ * intersection can hold a concrete type and also traits that have the same
+ * method with another body, so looking a method up on the intersection can
+ * find one that never runs.
+ */
+ast_t* concrete_type(ast_t* type);
+
 bool is_bare(ast_t* type, pass_opt_t* opt);
 
 /**

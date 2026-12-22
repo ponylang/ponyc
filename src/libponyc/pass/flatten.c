@@ -3,6 +3,7 @@
 #include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/compattype.h"
+#include "../type/isect.h"
 #include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
@@ -591,9 +592,10 @@ static ast_result_t flatten_async(pass_opt_t* opt, ast_t* ast)
   return flatten_sendable_params(opt, params);
 }
 
-// Each entry in the deferred list is either a type removed with everything in
-// it, or a TK_NONE holding an alias reference removed without its type
-// arguments. Entries are in the order flatten removed them.
+// Each entry in the deferred list is a type removed with everything in it, a
+// TK_NONE holding an alias reference removed without its type arguments, or a
+// TK_TYPEARGS holding a type argument that the alias's expansion doesn't
+// contain. Entries are in the order flatten removed them.
 static void defer_entry(pass_opt_t* opt, ast_t* entry)
 {
   if(opt->deferred_viewpoint_types == NULL)
@@ -605,6 +607,13 @@ static void defer_entry(pass_opt_t* opt, ast_t* entry)
 static void defer_whole(pass_opt_t* opt, ast_t* type)
 {
   defer_entry(opt, ast_dup(type));
+}
+
+static void defer_unused_typearg(pass_opt_t* opt, ast_t* arg)
+{
+  ast_t* entry = ast_blank(TK_TYPEARGS);
+  ast_add(entry, ast_dup(arg));
+  defer_entry(opt, entry);
 }
 
 static void defer_ref_only(pass_opt_t* opt, ast_t* ref)
@@ -651,7 +660,7 @@ static void defer_adapted(pass_opt_t* opt, ast_t* type)
         if(paths != 0)
           defer_adapted(opt, arg);
         else
-          defer_whole(opt, arg);
+          defer_unused_typearg(opt, arg);
       }
       return;
     }
@@ -671,14 +680,16 @@ static void defer_adapted(pass_opt_t* opt, ast_t* type)
   }
 }
 
-static bool check_whole(pass_opt_t* opt, ast_t* type)
+// `isects` says whether to check the intersection types that an alias gives.
+static bool check_whole(pass_opt_t* opt, ast_t* type, bool isects)
 {
   bool ok = true;
 
   switch(ast_id(type))
   {
     case TK_TYPEALIASREF:
-      ok = check_alias_ref_constraints(opt, type);
+      ok = check_alias_ref_constraints(opt, type) &&
+        (!isects || check_isect_types(opt, type));
       break;
 
     case TK_NOMINAL:
@@ -691,7 +702,7 @@ static bool check_whole(pass_opt_t* opt, ast_t* type)
   for(ast_t* child = ast_child(type); child != NULL;
     child = ast_sibling(child))
   {
-    if(!check_whole(opt, child))
+    if(!check_whole(opt, child, isects))
       ok = false;
   }
 
@@ -714,9 +725,16 @@ bool flatten_check_deferred_types(pass_opt_t* opt)
     bool entry_ok;
 
     if(ast_id(entry) == TK_NONE)
-      entry_ok = check_alias_ref_constraints(opt, ast_child(entry));
-    else
-      entry_ok = check_whole(opt, entry);
+    {
+      entry_ok = check_alias_ref_constraints(opt, ast_child(entry)) &&
+        check_viewed_alias_isects(opt, ast_child(entry));
+    } else if(ast_id(entry) == TK_TYPEARGS) {
+      // An alias and its expansion mean the same, so an `&` in a type argument
+      // that the expansion doesn't contain isn't an intersection type.
+      entry_ok = check_whole(opt, ast_child(entry), false);
+    } else {
+      entry_ok = check_whole(opt, entry, true);
+    }
 
     if(!entry_ok)
       ok = false;

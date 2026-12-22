@@ -585,10 +585,8 @@ TEST_F(MatchFallthroughTest, NonBoolGuardSuppressesFallthroughCheck)
   TEST_ERRORS_1(src.c_str(), "guard must be a boolean expression");
 }
 
-TEST_F(MatchFallthroughTest, MixedIsectOperandSiblingElements)
+TEST_F(MatchFallthroughTest, MixedIsectOperandRejected)
 {
-  // Every value of the intersection is a (C iso, C iso), whose elements are
-  // two objects, so the cases use different objects.
   std::string src = with_prelude(
     "primitive P\n"
     "  fun f(x: ((C iso, C iso) & Any iso)) =>\n"
@@ -597,15 +595,18 @@ TEST_F(MatchFallthroughTest, MixedIsectOperandSiblingElements)
     "    | (_, let i: C iso) => None\n"
     "    end");
 
-  TEST_COMPILE(src.c_str());
+  TEST_ERRORS_1(src.c_str(),
+    "(C iso, C iso) is a tuple type, so it can't be a member of an "
+    "intersection type: only traits and interfaces can");
 }
 
-TEST_F(MatchFallthroughTest, MixedIsectOperandSameElement)
+TEST_F(MatchFallthroughTest, EmptyIsectOperandSameElement)
 {
-  // Both cases use element 0.
+  // A tuple can be an (Any iso & E iso). Both cases use element 0.
   std::string src = with_prelude(
+    "interface E\n"
     "primitive P\n"
-    "  fun f(x: ((C iso, C iso) & Any iso)) =>\n"
+    "  fun f(x: (Any iso & E iso)) =>\n"
     "    match consume x\n"
     "    | (let b: C box, _) if Steal(b) => None\n"
     "    | (let i: C iso, _) => None\n"
@@ -614,26 +615,28 @@ TEST_F(MatchFallthroughTest, MixedIsectOperandSameElement)
   TEST_ERRORS_1(src.c_str(), conflict);
 }
 
-TEST_F(MatchFallthroughTest, MixedIsectTrnOperandSiblingElements)
+TEST_F(MatchFallthroughTest, EmptyIsectTrnOperandSiblingElements)
 {
-  // The tuple member's trn elements are two objects.
+  // The operand doesn't show that its elements are two objects.
   std::string src = with_prelude(
+    "interface E\n"
     "primitive P\n"
-    "  fun f(x: ((C trn, C trn) & Any trn)) =>\n"
+    "  fun f(x: (Any trn & E trn)) =>\n"
     "    match consume x\n"
     "    | (let r: C ref, _) if Steal(r) => None\n"
     "    | (_, let v: C val) => None\n"
     "    end");
 
-  TEST_COMPILE(src.c_str());
+  TEST_ERRORS_1(src.c_str(), conflict);
 }
 
-TEST_F(MatchFallthroughTest, MixedIsectOperandEmptyInterfaceElement)
+TEST_F(MatchFallthroughTest, TupleOperandEmptyIsectElement)
 {
-  // Element 1 is an Any iso, whose own elements can be one object.
+  // Element 1 is an (Any iso & E iso), whose own elements can be one object.
   std::string src = with_prelude(
+    "interface E\n"
     "primitive P\n"
-    "  fun f(x: ((C iso, Any iso) & Any iso)) =>\n"
+    "  fun f(x: (C iso, (Any iso & E iso))) =>\n"
     "    match consume x\n"
     "    | (_, (let b: C box, _)) if Steal(b) => None\n"
     "    | (_, (_, let i: C iso)) => None\n"
@@ -642,34 +645,20 @@ TEST_F(MatchFallthroughTest, MixedIsectOperandEmptyInterfaceElement)
   TEST_ERRORS_1(src.c_str(), conflict);
 }
 
-TEST_F(MatchFallthroughTest, MixedIsectInTupleOperandSiblingElements)
+TEST_F(MatchFallthroughTest, IsectInTupleOperandSiblingElements)
 {
-  // The same holds for an intersection at a tuple element.
+  // The tuple's elements are two objects, so the cases use different objects.
   std::string src = with_prelude(
+    "trait T1\n"
+    "trait T2\n"
     "primitive P\n"
-    "  fun f(x: (((C iso, C iso) & Any iso), D iso)) =>\n"
+    "  fun f(x: ((T1 iso & T2 iso), D iso)) =>\n"
     "    match consume x\n"
-    "    | ((let b: C box, _), _) if Steal(b) => None\n"
-    "    | ((_, let i: C iso), _) => None\n"
+    "    | (let b: T1 box, _) if Steal(b) => None\n"
+    "    | (_, let i: D iso) => None\n"
     "    end");
 
   TEST_COMPILE(src.c_str());
-}
-
-TEST_F(MatchFallthroughTest, MixedIsectOperandCaseCheckedAgainstTupleMember)
-{
-  // A case is checked against every member of an operand intersection, so a
-  // C iso can't come out of the tuple member's C tag, though Any iso allows
-  // it. The fallthrough check relies on this when it takes positions from
-  // the tuple member.
-  std::string src = with_prelude(
-    "primitive P\n"
-    "  fun f(x: ((C tag, C tag) & Any iso)) =>\n"
-    "    match consume x\n"
-    "    | (_, let i: C iso) => None\n"
-    "    end");
-
-  TEST_ERRORS_1(src.c_str(), "this capture violates capabilities");
 }
 
 TEST_F(MatchFallthroughTest, AnyCaseDisjointFromNosupertypeTupleAlternative)

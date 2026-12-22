@@ -1,6 +1,10 @@
 // An unconstrained type parameter admits any type, so with A = C the pattern's
-// type argument (A & Empty) is (C & Empty), which the operand's C satisfies.
-interface Empty
+// type argument (Get[A] & Named) is the operand's (Get[C] & Named).
+trait Get[A]
+  fun get(): A^
+
+interface Named
+  fun name(): String
 
 class C
 
@@ -8,11 +12,11 @@ class Box[T]
 
 actor Main
   new create(env: Env) =>
-    test[C](Box[C], env)
+    test[C](Box[(Get[C] & Named)], env)
 
-  fun test[A](b: Box[C], env: Env) =>
+  fun test[A](b: Box[(Get[C] & Named)], env: Env) =>
     match b
-    | let x: Box[(A & Empty)] => env.out.print("matched")
+    | let x: Box[(Get[A] & Named)] => env.out.print("matched")
     else
       env.out.print("no match")
     end

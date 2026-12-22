@@ -433,8 +433,8 @@ static guard_result_t lookup_evaluate_guard(deferred_reification_t* fun,
       if(guard_type_open_this(supertype))
         return GUARD_UNDECIDED;
 
-      ast_t* r_sub = deferred_reify(fun, subtype, opt);
-      ast_t* r_super = deferred_reify(fun, supertype, opt);
+      ast_t* r_sub = deferred_reify_keep_isects(fun, subtype, opt);
+      ast_t* r_super = deferred_reify_keep_isects(fun, supertype, opt);
       guard_result_t result;
 
       if(guard_type_open(r_super) ||
