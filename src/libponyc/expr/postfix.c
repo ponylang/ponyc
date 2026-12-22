@@ -263,7 +263,7 @@ static bool type_access(pass_opt_t* opt, ast_t** astp)
       ast_add(call, ast_from(ast, TK_NONE)); // positional
       ast_add(call, dot);
 
-      if(!expr_dot(opt, &dot))
+      if(!expr_implicit_create(opt, &dot))
         return false;
 
       if(!expr_call(opt, &call))
@@ -595,6 +595,30 @@ static bool entity_access(pass_opt_t* opt, ast_t** astp)
 bool expr_dot(pass_opt_t* opt, ast_t** astp)
 {
   return entity_access(opt, astp);
+}
+
+bool expr_implicit_create(pass_opt_t* opt, ast_t** dot)
+{
+  ast_t* name = ast_childidx(*dot, 1);
+
+  if(!expr_dot(opt, dot))
+    return false;
+
+  // expr_dot accepts a bare create, because the source can write T.create().
+  if((ast_id(*dot) != TK_NEWREF) && (ast_id(*dot) != TK_NEWBEREF))
+  {
+    ast_error(opt->check.errors, name,
+      "create is not a constructor on this type");
+
+    // Undo what expr_dot set. The error type stops the check of the enclosing
+    // call. With TK_DOT, an argument of `T(...)` can still get its type from
+    // create, as it can after any other failed lookup.
+    ast_setid(*dot, TK_DOT);
+    ast_settype(*dot, ast_from(*dot, TK_ERRORTYPE));
+    return false;
+  }
+
+  return true;
 }
 
 bool expr_tilde(pass_opt_t* opt, ast_t** astp)
