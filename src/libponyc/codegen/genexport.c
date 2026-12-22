@@ -11,11 +11,103 @@
 #include "paths.h"
 #include "ponyassert.h"
 #include "../../common/create_file.h"
+#include "../../libponyrt/ds/hash.h"
+#include "../../libponyrt/mem/pool.h"
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
 # define PATH_SLASH '/'
+
+// The name of a generated header, or of a C function in one.
+typedef struct c_name_t
+{
+  const char* name;
+
+  // The package that the header or the function is for.
+  ast_t* package;
+
+  // The `use` of the package that the name comes from, or NULL for the
+  // program's own package.
+  ast_t* use;
+} c_name_t;
+
+static size_t c_name_hash(c_name_t* n)
+{
+  return ponyint_hash_ptr(n->name);
+}
+
+static bool c_name_cmp(c_name_t* a, c_name_t* b)
+{
+  return a->name == b->name;
+}
+
+static void c_name_free(c_name_t* n)
+{
+  POOL_FREE(c_name_t, n);
+}
+
+DECLARE_HASHMAP(c_names, c_names_t, c_name_t);
+DEFINE_HASHMAP(c_names, c_names_t, c_name_t, c_name_hash, c_name_cmp,
+  c_name_free);
+
+// Record the name of a header or of a function for `package`. Report an error
+// and return false if another package has that name. `name` has to be in the
+// string table. `use` is NULL for the program's own package. Add the names of
+// that package last, because an error about one of them is reported at the
+// `use` of the other package.
+static bool add_c_name(c_names_t* names, const char* name, bool is_header,
+  ast_t* package, ast_t* use, pass_opt_t* opt)
+{
+  c_name_t key = {name, NULL, NULL};
+  size_t index = HASHMAP_UNKNOWN;
+  c_name_t* other = c_names_get(names, &key, &index);
+
+  if(other == NULL)
+  {
+    c_name_t* n = POOL_ALLOC(c_name_t);
+    n->name = name;
+    n->package = package;
+    n->use = use;
+    c_names_put(names, n);
+    return true;
+  }
+
+  if(other->package == package)
+    return true;
+
+  errors_t* errors = opt->check.errors;
+  const char* kind = is_header ? "header" : "function";
+  ast_t* at = (use != NULL) ? use : other->use;
+  const char* path = ast_name(ast_childidx(at, 1));
+  const char* new_name =
+    (strcmp(resolve_use_name(at), "other") == 0) ? "another" : "other";
+
+  if(use != NULL)
+  {
+    ast_error(errors, at, "two packages have the same C %s '%s': %s and %s",
+      kind, name, module_path(other->package), module_path(package));
+    ast_error_continue(errors, other->use, "the other package is used here");
+    ast_error_continue(errors, at,
+      "use one of them by a different name, as in: use %s = \"%s\"",
+      new_name, path);
+  } else {
+    ast_error(errors, at, "package %s has the same C %s '%s' as the program",
+      module_path(other->package), kind, name);
+    ast_error_continue(errors, at,
+      "use the package by a different name, as in: use %s = \"%s\"",
+      new_name, path);
+  }
+
+  ast_error_continue(errors, at, "C code then has to include %s_export.h for "
+    "it, and call functions that start with %s_", new_name, new_name);
+
+  if((use == NULL) && is_header)
+    ast_error_continue(errors, at,
+      "or give the program a different name with --bin-name");
+
+  return false;
+}
 
 static const char* c_type_for_pony_name(const char* name)
 {
@@ -188,23 +280,16 @@ deferred_reification_t* export_method(ast_t* type, ast_t* member,
   return fun;
 }
 
-static void print_method_signature(printbuf_t* buf, const char* type_name,
+static void print_method_signature(printbuf_t* buf, const char* c_name,
   deferred_reification_t* fun, bool is_primitive, pass_opt_t* opt)
 {
-  ast_t* method_id = ast_childidx(fun->ast, 1);
   ast_t* params = ast_childidx(fun->ast, 3);
   ast_t* return_type = ast_childidx(fun->ast, 4);
-  const char* method_name = ast_name(method_id);
   bool first_param = true;
-
-  char sanitized_method[256];
-  strncpy(sanitized_method, method_name, sizeof(sanitized_method) - 1);
-  sanitized_method[sizeof(sanitized_method) - 1] = '\0';
-  sanitize_c_name(sanitized_method);
 
   printbuf(buf, "extern ");
   print_c_type(buf, fun, return_type, true, opt);
-  printbuf(buf, " %s_%s(", type_name, sanitized_method);
+  printbuf(buf, " %s(", c_name);
 
   if(!is_primitive)
   {
@@ -251,12 +336,37 @@ void sanitize_c_name(char* name)
   }
 }
 
-static bool gen_consumer_header(ast_t* exported_pkg, const char* header_name,
-  const char* sym_prefix, const char* output, pass_opt_t* opt)
+const char* export_c_name(const char* prefix, const char* type,
+  const char* method, pass_opt_t* opt)
 {
+  printbuf_t* buf = printbuf_new();
+
+  if(prefix[0] != '\0')
+    printbuf(buf, "%s_", prefix);
+
+  printbuf(buf, "%s_%s", type, method);
+  sanitize_c_name(buf->m);
+  const char* name = stringtab(opt->strtab, buf->m);
+  printbuf_free(buf);
+  return name;
+}
+
+// `use` is NULL for the program's own package.
+static bool gen_consumer_header(ast_t* exported_pkg, ast_t* use,
+  const char* use_name, const char* sym_prefix, const char* output,
+  c_names_t* headers, c_names_t* functions, pass_opt_t* opt)
+{
+  printbuf_t* header_buf = printbuf_new();
+  printbuf(header_buf, "%s_export.h", use_name);
+  const char* header_name = stringtab(opt->strtab, header_buf->m);
+  printbuf_free(header_buf);
+
+  if(!add_c_name(headers, header_name, true, exported_pkg, use, opt))
+    return false;
+
   char header_path[FILENAME_MAX];
-  int written = snprintf(header_path, sizeof(header_path), "%s%c%s_export.h",
-    output, PATH_SLASH, header_name);
+  int written = snprintf(header_path, sizeof(header_path), "%s%c%s", output,
+    PATH_SLASH, header_name);
 
   if((written < 0) || ((size_t)written >= sizeof(header_path)))
   {
@@ -352,17 +462,21 @@ static bool gen_consumer_header(ast_t* exported_pkg, const char* header_name,
       printbuf(buf, "/* %s */\n", type_name);
 
       int exported_count = 0;
+      bool ok = true;
 
-      for(ast_t* member = ast_child(ast_childidx(def, 4)); member != NULL;
-        member = ast_sibling(member))
+      for(ast_t* member = ast_child(ast_childidx(def, 4));
+        ok && (member != NULL); member = ast_sibling(member))
       {
         deferred_reification_t* fun = export_method(type, member, opt);
 
         if(fun == NULL)
           continue;
 
-        print_method_signature(buf, type_name, fun,
-          ast_id(def) == TK_PRIMITIVE, opt);
+        const char* c_name = export_c_name(sym_prefix, bare_name,
+          ast_name(ast_childidx(fun->ast, 1)), opt);
+        ok = add_c_name(functions, c_name, false, exported_pkg, use, opt);
+        print_method_signature(buf, c_name, fun, ast_id(def) == TK_PRIMITIVE,
+          opt);
         exported_count++;
         deferred_reify_free(fun);
       }
@@ -373,6 +487,11 @@ static bool gen_consumer_header(ast_t* exported_pkg, const char* header_name,
       {
         ast_error(opt->check.errors, node,
           "exported type '%s' has no exportable methods", bare_name);
+        ok = false;
+      }
+
+      if(!ok)
+      {
         printbuf_free(namebuf);
         printbuf_free(buf);
         fclose(fp);
@@ -447,6 +566,11 @@ bool genexport_header(ast_t* program, pass_opt_t* opt)
   bool ok = true;
   const char* output = (opt->output != NULL) ? opt->output : ".";
 
+  c_names_t headers;
+  c_names_t functions;
+  c_names_init(&headers, 8);
+  c_names_init(&functions, 64);
+
   pony_mkdir(output);
 
   for(ast_t* module = ast_child(program); module != NULL;
@@ -480,7 +604,8 @@ bool genexport_header(ast_t* program, pass_opt_t* opt)
         printbuf(prefix_buf, "%s", use_name);
         sanitize_c_name(prefix_buf->m);
 
-        if(!gen_consumer_header(used_mod, use_name, prefix_buf->m, output, opt))
+        if(!gen_consumer_header(used_mod, node, use_name, prefix_buf->m,
+          output, &headers, &functions, opt))
           ok = false;
 
         printbuf_free(prefix_buf);
@@ -499,9 +624,12 @@ bool genexport_header(ast_t* program, pass_opt_t* opt)
 
     module_set_needs_export_include(main_mod);
 
-    if(!gen_consumer_header(main_mod, main_name, "", output, opt))
+    if(!gen_consumer_header(main_mod, NULL, main_name, "", output, &headers,
+      &functions, opt))
       ok = false;
   }
 
+  c_names_destroy(&headers);
+  c_names_destroy(&functions);
   return ok;
 }

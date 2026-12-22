@@ -27,6 +27,7 @@ add_executable(libponyc.tests
     cshim.cc
     dontcare.cc
     error.cc
+    export_names.cc
     ffi.cc
     final_this.cc
     finalisers.cc

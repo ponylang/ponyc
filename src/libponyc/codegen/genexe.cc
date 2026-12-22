@@ -3580,17 +3580,11 @@ static void gen_wrappers_for_exports(compile_t* c, ast_t* exported_pkg,
         if((c_m == NULL) || (c_m->func == NULL))
           continue;
 
-        printbuf_t* buf = printbuf_new();
+        const char* export_name = export_c_name(use_name, bare_name, name,
+          c->opt);
 
-        if(use_name[0] != '\0')
-          printbuf(buf, "%s_%s_%s", use_name, bare_name, name);
-        else
-          printbuf(buf, "%s_%s", bare_name, name);
-
-        sanitize_c_name(buf->m);
-        const char* export_name = stringtab(c->opt->strtab, buf->m);
-        printbuf_free(buf);
-
+        // A program can use a package by the same name more than once.
+        // genexport_header rejects two packages with the same function name.
         if(LLVMGetNamedFunction(c->module, export_name) != NULL)
           continue;
 
