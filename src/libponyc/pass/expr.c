@@ -905,6 +905,20 @@ static void fold_union(pass_opt_t* opt, ast_t** astp)
     ast_replace(astp, child);
 }
 
+void fold_unions(ast_t** astp, pass_opt_t* opt)
+{
+  ast_t* next;
+
+  for(ast_t* child = ast_child(*astp); child != NULL; child = next)
+  {
+    next = ast_sibling(child);
+    fold_unions(&child, opt);
+  }
+
+  if(ast_id(*astp) == TK_UNIONTYPE)
+    fold_union(opt, astp);
+}
+
 ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;

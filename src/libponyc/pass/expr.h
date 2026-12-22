@@ -52,6 +52,12 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
 ast_t* find_value_antecedent_type(pass_opt_t* opt, ast_t* ast,
   ast_t** out_owner);
 
+/**
+ * Remove each member of a union in `*astp` that is a subtype of another member,
+ * as the expr pass does, without any other check.
+ */
+void fold_unions(ast_t** astp, pass_opt_t* opt);
+
 // Whether `call`, a TK_CALL whose receiver has its type, calls a bare function
 // or a bare lambda.
 bool is_bare_call(pass_opt_t* opt, ast_t* call);
