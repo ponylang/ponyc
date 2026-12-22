@@ -3561,7 +3561,9 @@ static void gen_wrappers_for_exports(compile_t* c, ast_t* exported_pkg,
 
         while((m = reach_mangled_next(&mn->r_mangled, &j)) != NULL)
         {
-          if(m->internal || m->intrinsic)
+          // A forwarding method has the signature of a supertype's method. The
+          // header has the signature of the type's own method.
+          if(m->internal || m->intrinsic || m->forwarding)
             continue;
 
           compile_method_t* c_m = (compile_method_t*)m->c_method;
