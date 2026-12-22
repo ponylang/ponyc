@@ -1,0 +1,7 @@
+ephemeral in member: ran
+ephemeral in alias: ran
+aliased iso: ran
+union: HolderReceiver AnyRefReceiver
+generic: HolderReceiver
+behavior: created
+behavior: ran

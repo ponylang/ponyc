@@ -1,0 +1,16 @@
+constructor: Both Both OnlyNeedsMake
+partial application: Both
+default body: DefaultBoth
+alias: AliasAll
+bare: 2
+view: ViewBoth
+second type argument: SecondBoth
+nested: NestedBoth
+no method: NoMethodBoth
+union: Both OnlyNeedsMake
+default body with constructor: DefaultNeedsWrapBoth
+only in class: WrapBoth OnlyWrap
+alias argument: SmallBoth OnlySmall
+recursive alias: TreeBoth
+large alias: LargeBoth
+behavior: SendBoth

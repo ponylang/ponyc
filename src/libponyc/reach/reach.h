@@ -63,8 +63,9 @@ struct reach_method_t
   bool forwarding;
 
   // Mark as true if the method has the annotation `noalloc`. A forwarding
-  // method can stand for methods of several supertypes, and is `noalloc` if any
-  // of them is.
+  // method can stand for methods of several supertypes. It is `noalloc` if any
+  // of them is, except one that reach left out because it can't take the type
+  // arguments.
   bool noalloc;
 
   // Linked list of instantiations that use the same func.

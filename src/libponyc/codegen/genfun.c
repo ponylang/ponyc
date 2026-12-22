@@ -1082,7 +1082,7 @@ static bool can_forward_value(reach_type_t* from, reach_type_t* to)
 
 // Whether genfun_forward can make a method of t with the signature of m that
 // calls m2, t's own method. m2 is NULL when t's own method takes another number
-// of type arguments.
+// of type arguments, or when reach left it out because it can't take m's.
 static bool can_forward(reach_type_t* t, reach_method_t* m,
   reach_method_t* m2)
 {
