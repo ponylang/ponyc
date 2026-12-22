@@ -82,6 +82,7 @@ typedef struct name_record_t
   uint64_t* type_map;     // Bitmap of types using this name
   uint32_t callback_colour;
   bool needs_c_callback;
+  bool address_taken;
 } name_record_t;
 
 
@@ -192,6 +193,7 @@ static name_record_t* add_name(painter_t* painter, const char* name)
   n->colour = UNASSIGNED_COLOUR;
   n->callback_colour = UNASSIGNED_COLOUR;
   n->needs_c_callback = false;
+  n->address_taken = false;
   n->typemap_size = painter->typemap_size;
   n->type_map = (uint64_t*)ponyint_pool_alloc_size(map_byte_count);
   memset(n->type_map, 0, map_byte_count);
@@ -300,6 +302,7 @@ static void find_names_types_use(painter_t* painter, reach_types_t* types)
         // Mark this name as using the current type
         name_rec->type_map[typemap_index] |= typemap_mask;
         name_rec->needs_c_callback |= m->needs_c_callback;
+        name_rec->address_taken |= m->address_taken;
       }
     }
 
@@ -384,6 +387,7 @@ static void distribute_info(painter_t* painter, reach_types_t* types)
         uint32_t colour = name_rec->colour;
         m->vtable_index = colour;
         m->c_callback_index = name_rec->callback_colour;
+        m->address_taken = name_rec->address_taken;
 
         if(colour > max_colour)
           max_colour = colour;

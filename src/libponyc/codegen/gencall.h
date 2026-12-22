@@ -51,6 +51,12 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern,
 
 LLVMValueRef gen_ffi(compile_t* c, ast_t* ast);
 
+/**
+ * Makes `func`, a Pony function that C can call, extend its result as C expects
+ * for the Pony type `type`.
+ */
+void gencall_extend_c_result(compile_t* c, LLVMValueRef func, ast_t* type);
+
 LLVMValueRef gencall_runtime(compile_t* c, const char *name,
   LLVMValueRef* args, int count, const char* ret);
 

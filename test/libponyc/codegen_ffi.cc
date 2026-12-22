@@ -1,7 +1,12 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 #include <codegen/codegen.h>
+#include <codegen/genexe.h>
+#include <codegen/genfun.h>
+#include <codegen/genname.h>
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "util.h"
 
@@ -34,12 +39,40 @@ protected:
     ASSERT_TRUE(codegen_pass_init(&opt));
   }
 
+  // Returns `z` if a Pony function that C can call has zeroext on its result,
+  // `s` for signext and `-` for neither. The function must not rely on C to
+  // extend its parameters.
+  char pony_result_extension(LLVMValueRef function)
+  {
+    unsigned zeroext = LLVMGetEnumAttributeKindForName("zeroext", 7);
+    unsigned signext = LLVMGetEnumAttributeKindForName("signext", 7);
+
+    for(unsigned i = 1; i <= LLVMCountParams(function); i++)
+    {
+      EXPECT_EQ(LLVMGetEnumAttributeAtIndex(function, i, zeroext), nullptr);
+      EXPECT_EQ(LLVMGetEnumAttributeAtIndex(function, i, signext), nullptr);
+    }
+
+    if(LLVMGetEnumAttributeAtIndex(function, LLVMAttributeReturnIndex, zeroext))
+      return 'z';
+
+    if(LLVMGetEnumAttributeAtIndex(function, LLVMAttributeReturnIndex, signext))
+      return 's';
+
+    return '-';
+  }
+
+  // `extensions` has a character for the result and for each parameter: `z` for
+  // zeroext, `s` for signext and `-` for neither. A variadic call has an `I8`
+  // after the parameters. Only RISC-V has them on the declaration, and on the
+  // result of a call.
   void check_extensions(const char* name, const char* extensions,
     unsigned call_count, unsigned variadic_call_count = 0)
   {
     SCOPED_TRACE(name);
     LLVMValueRef function = LLVMGetNamedFunction(compile->module, name);
     ASSERT_NE(function, nullptr);
+    bool riscv = GetParam().riscv;
     unsigned zeroext = LLVMGetEnumAttributeKindForName("zeroext", 7);
     unsigned signext = LLVMGetEnumAttributeKindForName("signext", 7);
     unsigned param_count = LLVMCountParams(function);
@@ -49,9 +82,9 @@ protected:
     {
       SCOPED_TRACE(index);
       EXPECT_EQ(LLVMGetEnumAttributeAtIndex(function, index, zeroext) != nullptr,
-        extensions[index] == 'z');
+        riscv && (extensions[index] == 'z'));
       EXPECT_EQ(LLVMGetEnumAttributeAtIndex(function, index, signext) != nullptr,
-        extensions[index] == 's');
+        riscv && (extensions[index] == 's'));
     }
 
     unsigned calls = 0;
@@ -74,7 +107,11 @@ protected:
       for(unsigned index = 0; index <= arg_count; index++)
       {
         SCOPED_TRACE(index);
-        char extension = index <= param_count ? extensions[index] : '-';
+        char extension = index <= param_count ? extensions[index] : 's';
+
+        if((index == 0) && !riscv)
+          extension = '-';
+
         EXPECT_EQ(LLVMGetCallSiteEnumAttribute(call, index, zeroext) != nullptr,
           extension == 'z');
         EXPECT_EQ(LLVMGetCallSiteEnumAttribute(call, index, signext) != nullptr,
@@ -89,7 +126,9 @@ protected:
 INSTANTIATE_TEST_SUITE_P(Target, CodegenFFIExtensionTest, testing::Values(
   FFIExtensionTarget{"riscv32-unknown-linux-gnu", true, false},
   FFIExtensionTarget{"riscv64-unknown-linux-gnu", true, true},
-  FFIExtensionTarget{"x86_64-unknown-linux-gnu", false, false}));
+  FFIExtensionTarget{"x86_64-unknown-linux-gnu", false, false},
+  FFIExtensionTarget{"armv7-unknown-linux-gnueabihf", false, false},
+  FFIExtensionTarget{"arm64-apple-macosx", false, false}));
 
 TEST_P(CodegenFFIExtensionTest, FixedIntegerParametersAndResults)
 {
@@ -101,22 +140,199 @@ TEST_P(CodegenFFIExtensionTest, FixedIntegerParametersAndResults)
     "use @\"llvm.bswap.i16\"[U16](value: U16)\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    @ffi_scalar[I16](1, -2, 3, -4, true, 5, -6, 7, U8(255))\n"
+    "    @ffi_scalar[I16](1, -2, 3, -4, true, 5, -6, 7, I8(-1))\n"
     "    @ffi_scalar(1, -2, 3, -4, false, 5, -6, 7)\n"
     "    @ffi_signed()\n"
     "    @ffi_width_override[U8]()\n"
     "    @\"llvm.bswap.i16\"(U16(0x1234))";
 
   TEST_COMPILE(src);
-  const auto& target = GetParam();
-  const char* scalar_extensions = "---------";
-  if(target.riscv)
-    scalar_extensions = target.rv64 ? "zzszszss-" : "zzszsz---";
 
-  check_extensions("ffi_scalar", scalar_extensions, 2, 1);
-  check_extensions("ffi_signed", target.riscv ? "s" : "-", 1);
+  check_extensions("ffi_scalar", GetParam().rv64 ? "zzszszss-" : "zzszsz---", 2,
+    1);
+  check_extensions("ffi_signed", "s", 1);
   check_extensions("ffi_width_override", "-", 1);
   check_extensions("llvm.bswap.i16", "--", 1);
+}
+
+// C can call a bare function, and Pony can call a C function through a bare
+// lambda type.
+TEST_P(CodegenFFIExtensionTest, BareFunctionResultsAndFunctionPointerArguments)
+{
+  const char* src =
+    "use @get[@{(I8, Bool, U16, I32): None}]()\n"
+    "use @set[None](f: @{(I32): I8}, g: @{(I32): U16}, h: @{(): Bool})\n"
+    "primitive P\n"
+    "  fun @small_i8(x: I32): I8 => 1\n"
+    "  fun @small_u16(x: I32): U16 => 1\n"
+    "  fun @small_bool(): Bool => true\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = @get()\n"
+    "    f(1, true, 2, 3)\n"
+    "    @set(P~small_i8(), P~small_u16(), P~small_bool())";
+
+  TEST_COMPILE(src);
+
+  unsigned zeroext = LLVMGetEnumAttributeKindForName("zeroext", 7);
+  unsigned signext = LLVMGetEnumAttributeKindForName("signext", 7);
+
+  auto bare_result = [&](const char* name)
+  {
+    reach_type_t* t = reach_type_name(compile->reach, "P", &opt);
+    reach_method_t* m = reach_method(t, TK_AT, stringtab(opt.strtab, name),
+      NULL, &opt);
+    LLVMValueRef func = ((compile_method_t*)m->c_method)->func;
+
+    return pony_result_extension(func);
+  };
+
+  EXPECT_EQ(bare_result("small_i8"), 's');
+  EXPECT_EQ(bare_result("small_u16"), 'z');
+  EXPECT_EQ(bare_result("small_bool"), 'z');
+
+  // The call through f is the only indirect call with four arguments.
+  std::string found;
+
+  for(LLVMValueRef func = LLVMGetFirstFunction(compile->module);
+    func != nullptr; func = LLVMGetNextFunction(func))
+  {
+    for(LLVMBasicBlockRef block = LLVMGetFirstBasicBlock(func);
+      block != nullptr; block = LLVMGetNextBasicBlock(block))
+    {
+      for(LLVMValueRef inst = LLVMGetFirstInstruction(block);
+        inst != nullptr; inst = LLVMGetNextInstruction(inst))
+      {
+        if((LLVMIsACallInst(inst) == nullptr) ||
+          (LLVMIsAFunction(LLVMGetCalledValue(inst)) != nullptr) ||
+          (LLVMGetNumArgOperands(inst) != 4))
+          continue;
+
+        for(unsigned i = 1; i <= 4; i++)
+        {
+          if(LLVMGetCallSiteEnumAttribute(inst, i, zeroext) != nullptr)
+            found += 'z';
+          else if(LLVMGetCallSiteEnumAttribute(inst, i, signext) != nullptr)
+            found += 's';
+          else
+            found += '-';
+        }
+      }
+    }
+  }
+
+  EXPECT_EQ(found, GetParam().rv64 ? "szzs" : "szz-");
+}
+
+// C can call a method through the address that `addressof` gives. If the
+// receiver isn't concrete, any type's method in the slot can be the one.
+TEST_P(CodegenFFIExtensionTest, MethodAddressResults)
+{
+  const char* src =
+    "use @call[None](f: Pointer[None])\n"
+    "trait T\n"
+    "  fun slot(): I8\n"
+    "trait TagT\n"
+    "  fun tag tag_slot(): I8\n"
+    "class A is (T & TagT)\n"
+    "  fun slot(): I8 => 1\n"
+    "  fun taken(): U16 => 1\n"
+    "  fun not_taken(): U16 => 1\n"
+    "  fun tag tag_taken(): U16 => 1\n"
+    "  fun tag tag_slot(): I8 => 1\n"
+    "class B is T\n"
+    "  fun slot(): I8 => 2\n"
+    "class TagB is TagT\n"
+    "  fun tag tag_slot(): I8 => 2\n"
+    "interface Greater\n"
+    "  fun gt(a: U64): Bool\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: A ref = A\n"
+    "    @call(addressof a.taken)\n"
+    "    @call(addressof a.tag_taken)\n"
+    "    a.not_taken()\n"
+    "    a.tag_slot()\n"
+    "    take_tag(a)\n"
+    "    take_tag(TagB)\n"
+    "    take(a)\n"
+    "    take(B)\n"
+    "    take_boxed(U64(1))\n"
+    "  fun take(t: T) => @call(addressof t.slot)\n"
+    "  fun take_tag(t: TagT) => @call(addressof t.tag_slot)\n"
+    "  fun take_boxed(g: Greater box) => @call(addressof g.gt)";
+
+  TEST_COMPILE(src);
+
+  auto result = [&](const char* type, const char* name)
+  {
+    reach_type_t* t = reach_type_name(compile->reach, type, &opt);
+    reach_method_t* m = reach_method(t, TK_REF, stringtab(opt.strtab, name),
+      NULL, &opt);
+    return pony_result_extension(((compile_method_t*)m->c_method)->func);
+  };
+
+  EXPECT_EQ(result("A", "taken"), 'z');
+  EXPECT_EQ(result("A", "not_taken"), '-');
+  EXPECT_EQ(result("A", "tag_taken"), 'z');
+  EXPECT_EQ(result("A", "slot"), 's');
+  EXPECT_EQ(result("A", "tag_slot"), 's');
+  EXPECT_EQ(result("TagB", "tag_slot"), 's');
+  EXPECT_EQ(result("B", "slot"), 's');
+
+  // A boxed number's slot has a function that unboxes the receiver.
+  reach_type_t* t = reach_type_name(compile->reach, "U64", &opt);
+  reach_method_t* m = reach_method(t, TK_BOX, stringtab(opt.strtab, "gt"), NULL,
+    &opt);
+  ASSERT_NE(m, nullptr);
+  LLVMValueRef func = ((compile_method_t*)m->c_method)->func;
+  LLVMValueRef unbox = LLVMGetNamedFunction(LLVMGetGlobalParent(func),
+    genname_unbox(m->full_name, opt.strtab));
+  ASSERT_NE(unbox, nullptr);
+  EXPECT_EQ(pony_result_extension(unbox), 'z');
+}
+
+TEST_P(CodegenFFIExtensionTest, ExportedMethodResults)
+{
+  // The compiler writes a header for the exported type.
+  std::string dir = testing::TempDir();
+  std::string bin_name = std::string("ponyc_ffi_extension_") +
+    GetParam().triple;
+  opt.output = dir.c_str();
+  opt.bin_name = bin_name.c_str();
+
+  const char* src =
+    "primitive \\c_api\\ N\n"
+    "  fun i8(x: I32): I8 => -1\n"
+    "  fun u16(x: I32): U16 => 1\n"
+    "  fun bool(x: I32): Bool => true\n"
+    "  fun u32(x: U64): U32 => 1\n"
+    "  fun u64(x: U32): U64 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    N.i8(1)\n"
+    "    N.u16(1)\n"
+    "    N.bool(1)\n"
+    "    N.u32(1)\n"
+    "    N.u64(1)";
+
+  TEST_COMPILE(src);
+  std::remove((dir + "/" + bin_name + "_export.h").c_str());
+  gen_export_wrappers(compile, program);
+
+  auto result = [&](const std::string& name)
+  {
+    LLVMValueRef func = LLVMGetNamedFunction(compile->module,
+      ("N_" + name).c_str());
+    EXPECT_NE(func, nullptr) << name;
+    return (func != nullptr) ? pony_result_extension(func) : '?';
+  };
+
+  EXPECT_EQ(result("i8"), 's');
+  EXPECT_EQ(result("u16"), 'z');
+  EXPECT_EQ(result("bool"), 'z');
+  EXPECT_EQ(result("u32"), GetParam().rv64 ? 's' : '-');
+  EXPECT_EQ(result("u64"), '-');
 }
 
 TEST_P(CodegenFFIExtensionTest, ConflictingParameterExtensions)

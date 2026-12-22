@@ -3459,6 +3459,7 @@ static void gen_export_wrapper(compile_t* c, reach_type_t* t,
   LLVMSetFunctionCallConv(wrapper, LLVMCCallConv);
   LLVMSetLinkage(wrapper, LLVMExternalLinkage);
   LLVMSetUnnamedAddr(wrapper, false);
+  gencall_extend_c_result(c, wrapper, m->result->ast);
 
   LLVMBasicBlockRef block = LLVMAppendBasicBlockInContext(c->context,
     wrapper, "");
@@ -3574,7 +3575,7 @@ static void gen_wrappers_for_exports(compile_t* c, ast_t* exported_pkg,
   }
 }
 
-static void gen_export_wrappers(compile_t* c, ast_t* program)
+void gen_export_wrappers(compile_t* c, ast_t* program)
 {
   for(ast_t* module = ast_child(program); module != NULL;
     module = ast_sibling(module))

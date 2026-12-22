@@ -2959,6 +2959,9 @@ static reach_type_t* reachable_fun(reach_t* r, deferred_reification_t* reify,
   bool c_callback = (address != NULL) && t->is_trait &&
     target_is_x86(opt->triple) && target_is_ilp32(opt->triple);
 
+  if((address != NULL) && (m != NULL) && t->is_trait)
+    m->address_taken = true;
+
   if(c_callback && (m != NULL) && (m->cap != TK_AT) && is_float(m->result->ast))
     m->needs_c_callback = true;
 
