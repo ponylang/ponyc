@@ -748,6 +748,10 @@ class \nodoc\ iso _ScannerLayoutTest is WsUnitTest
   let _scanned: String
   let _module: String
   let _expected: Array[String] val
+    """
+    The first one must be first, because it is from the nearest project. The
+    order of the others doesn't matter.
+    """
 
   new iso link_first() =>
     """
@@ -764,7 +768,7 @@ class \nodoc\ iso _ScannerLayoutTest is WsUnitTest
     _scanned = ""
     _module = "c/b/sub"
     // l and c/b are the same directory. Different projects depend on each.
-    _expected = ["l"; "c"; "c/b"; "c/b/sub"; "_corral/github_com_x_y"]
+    _expected = ["_corral/github_com_x_y"; "l"; "c"; "c/b"; "c/b/sub"]
 
   new iso cycle_outside() =>
     """
@@ -879,6 +883,7 @@ class \nodoc\ iso _ScannerLayoutTest is WsUnitTest
           paths.push(dependency.path)
         end
         h.assert_array_eq_unordered[String](expected, paths)
+        h.assert_eq[String](expected(0)?, paths(0)?)
       end
     end
     h.assert_true(found, "module not found")
