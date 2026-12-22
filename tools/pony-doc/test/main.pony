@@ -51,6 +51,7 @@ actor \nodoc\ Main is TestList
     // Inherited method tests
     test(_TestInheritedMethodTypeParamNames)
     test(_TestInheritedMethodNodoc)
+    test(_TestInheritedMethodLeftNestedArrow)
 
     // Synthesized parameter tests
     test(_TestSynthesizedParamName)
@@ -68,6 +69,8 @@ actor \nodoc\ Main is TestList
     test(_TestRenderTuple)
     test(_TestRenderArrow)
     test(_TestRenderArrowWithLink)
+    test(_TestRenderArrowLeftNested)
+    test(_TestRenderArrowRightNested)
     test(_TestRenderThis)
     test(_TestRenderCapability)
     test(_TestRenderTypeParamRef)
