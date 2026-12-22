@@ -9,6 +9,7 @@
 #include "genname.h"
 #include "genoperator.h"
 #include "genreference.h"
+#include "gentype.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../../libponyrt/mem/pool.h"
@@ -312,6 +313,77 @@ static LLVMValueRef assign_union_to_tuple(compile_t* c, LLVMTypeRef l_type,
   return phi;
 }
 
+// If t is a union and its only reached subtype is a number type or Bool,
+// returns that subtype. Otherwise, returns NULL. t is NULL for a type of an
+// expression that reach doesn't have.
+static reach_type_t* only_number(reach_type_t* t)
+{
+  if((t == NULL) || (t->underlying != TK_UNIONTYPE) ||
+    (reach_type_cache_size(&t->subtypes) != 1))
+    return NULL;
+
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* sub = reach_type_cache_next(&t->subtypes, &i);
+  return is_machine_word(sub->ast) ? sub : NULL;
+}
+
+// This has to follow the cases in gen_assign_cast. If it's false for a
+// conversion that gen_assign_cast can do, a valid call can run a trap. If it's
+// true for one that gen_assign_cast can't do, ponyc crashes or never finishes.
+bool can_assign_cast(reach_type_t* from, reach_type_t* to)
+{
+  LLVMTypeRef from_type = ((compile_type_t*)from->c_type)->use_type;
+  LLVMTypeRef to_type = ((compile_type_t*)to->c_type)->use_type;
+
+  if(from_type == to_type)
+    return true;
+
+  LLVMTypeKind from_kind = LLVMGetTypeKind(from_type);
+  LLVMTypeKind to_kind = LLVMGetTypeKind(to_type);
+
+  if(to_kind == LLVMPointerTypeKind)
+    return true;
+
+  if((to_kind == LLVMIntegerTypeKind) && (from_kind == LLVMIntegerTypeKind))
+    return true;
+
+  if(to->underlying != TK_TUPLETYPE)
+  {
+    reach_type_t* number = only_number(from);
+    return (number != NULL) && can_assign_cast(number, to);
+  }
+
+  if(from->underlying == TK_TUPLETYPE)
+  {
+    // If from has fewer elements, gen_assign_cast leaves the rest undefined.
+    if(from->field_count > to->field_count)
+      return false;
+
+    for(uint32_t i = 0; i < from->field_count; i++)
+    {
+      if(!can_assign_cast(from->fields[i].type, to->fields[i].type))
+        return false;
+    }
+
+    return true;
+  }
+
+  if((from->underlying != TK_UNIONTYPE) && (from->underlying != TK_ISECTTYPE))
+    return false;
+
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* sub;
+
+  while((sub = reach_type_cache_next(&from->subtypes, &i)) != NULL)
+  {
+    if(!can_assign_cast(sub, to))
+      return false;
+  }
+
+  return true;
+}
+
+// Update can_assign_cast when this can do another conversion.
 LLVMValueRef gen_assign_cast(compile_t* c, LLVMTypeRef l_type,
   LLVMValueRef r_value, ast_t* type)
 {
@@ -358,13 +430,20 @@ LLVMValueRef gen_assign_cast(compile_t* c, LLVMTypeRef l_type,
     case LLVMHalfTypeKind:
     case LLVMFloatTypeKind:
     case LLVMDoubleTypeKind:
+    {
       pony_assert(LLVMGetTypeKind(r_type) == LLVMPointerTypeKind);
+      reach_type_t* number = only_number(reach_type(c->reach, type, c->opt));
+
+      if(number != NULL)
+        type = number->ast_cap;
+
       r_value = gen_unbox(c, type, r_value);
       pony_assert(LLVMGetTypeKind(LLVMTypeOf(r_value)) != LLVMPointerTypeKind);
       // The value could be needed in either its value representation type or
       // its memory representation type. Cast the unboxed value to ensure the
       // final type is correct.
       return gen_assign_cast(c, l_type, r_value, type);
+    }
 
     case LLVMPointerTypeKind:
       r_value = gen_box(c, type, r_value);

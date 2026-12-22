@@ -86,6 +86,11 @@ static void name_params(compile_t* c, reach_type_t* t, reach_method_t* m,
   }
 }
 
+static bool is_class_constructor(reach_type_t* t, reach_method_t* m)
+{
+  return (t->underlying == TK_CLASS) && (ast_id(m->fun->ast) == TK_NEW);
+}
+
 static void make_signature(compile_t* c, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m, bool message_type)
 {
@@ -146,7 +151,7 @@ static void make_signature(compile_t* c, reach_type_t* t,
   // Class constructors return void to avoid clobbering nocapture information.
   // Partial functions wrap the return type with an error flag.
   bool is_void_return = bare_void || (n->name == c->str__final) ||
-    ((ast_id(m->fun->ast) == TK_NEW) && (t->underlying == TK_CLASS));
+    is_class_constructor(t, m);
 
   if(is_void_return)
   {
@@ -1032,6 +1037,33 @@ static bool genfun_allocator(compile_t* c, reach_type_t* t)
   return true;
 }
 
+// Whether genfun_forward can make a method of t with the signature of m that
+// calls m2, t's own method.
+static bool can_forward(reach_type_t* t, reach_method_t* m,
+  reach_method_t* m2)
+{
+  if(m->param_count != m2->param_count)
+    return false;
+
+  if(reach_method_is_partial(m2) && !reach_method_is_partial(m))
+    return false;
+
+  // One of the two returns a value, and the other doesn't.
+  if(is_class_constructor(t, m) != is_class_constructor(t, m2))
+    return false;
+
+  if(!can_assign_cast(m2->result, m->result))
+    return false;
+
+  for(size_t i = 0; i < m->param_count; i++)
+  {
+    if(!can_assign_cast(m->params[i].type, m2->params[i].type))
+      return false;
+  }
+
+  return true;
+}
+
 static bool genfun_forward(compile_t* c, reach_type_t* t,
   reach_method_name_t* n, reach_method_t* m)
 {
@@ -1046,6 +1078,22 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
   codegen_startfun(c, c_m->func, c_m->di_file, c_m->di_method, m->fun,
     m->cap == TK_AT);
   c->frame->is_partial = c_m->is_partial;
+
+  // Reach gives a method of an intersection to each member that has a method
+  // with its name, and from there to types that don't implement the other
+  // members. So m can be for a call that never has a t as its receiver, and t's
+  // own method can't always take that call.
+  //
+  // TODO(#8205): a valid call can still run the trap. Methods with one mangled
+  // name share m, and m has the signature of the first one that reach found.
+  if(!can_forward(t, m, m2))
+  {
+    codegen_debugloc(c, m2->fun->ast);
+    codegen_trap(c);
+    codegen_debugloc(c, NULL);
+    codegen_finishfun(c);
+    return true;
+  }
 
   int count = LLVMCountParams(c_m->func);
   size_t buf_size = count * sizeof(LLVMValueRef);
