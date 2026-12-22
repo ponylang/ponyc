@@ -20,6 +20,8 @@ actor WorkspaceManager
   """
 
   let _folders: WorkspaceFolders
+  let _paths: ClientPaths = ClientPaths
+  let _published: PublishedDiagnostics = PublishedDiagnostics
   let _file_auth: FileAuth
   let _client: Client
   let _channel: Channel
@@ -50,6 +52,9 @@ actor WorkspaceManager
     _request_sender = request_sender'
     _compiler = compiler'
     _modules = _modules.create()
+    for folder in workspace_folders.folders.values() do
+      _paths.add_folder(folder.path.path, folder.client_path)
+    end
 
   fun ref _ensure_module(module_path: FilePath): ModuleState =>
     try
@@ -62,6 +67,33 @@ actor WorkspaceManager
         )
     end
 
+  fun ref _publish_diagnostics(
+    document_path: String,
+    diagnostics: JSONArray,
+    program_dir: String)
+  =>
+    """
+    Publish the diagnostics that a program has for a document to each URI it is
+    open under. If it isn't open, publish them to the URI that `ClientPaths` has
+    for it. Clears earlier diagnostics at other URIs.
+    """
+    let uris = this._paths.all_uris(document_path)
+    let shown = ShownDiagnostics(diagnostics, program_dir, uris)
+    for uri in this._published.update(document_path, shown).values() do
+      this._send_diagnostics(uri, JSONArray)
+    end
+    for uri in uris.values() do
+      this._send_diagnostics(uri, diagnostics)
+    end
+
+  fun ref _send_diagnostics(uri: String, diagnostics: JSONArray) =>
+    this._channel.send(
+      Notification.create(
+        Methods.text_document().publish_diagnostics(),
+        JSONObject
+          .update("uri", uri)
+          .update("diagnostics", diagnostics)))
+
   fun _get_module(module_path: FilePath): (this->ModuleState | None) =>
     try
       this._modules(module_path.path)?
@@ -70,13 +102,16 @@ actor WorkspaceManager
     end
 
   be add_modules(mods: Array[ModuleData val] val) =>
-    // lets not overwrite here
     for data in mods.values() do
-      if not this._modules.contains(data.folder.path) then
-        this._modules.insert(
-          data.folder.path,
-          ModuleState.create(data, this._channel)
-        )
+      let path = data.folder.path
+      try
+        let known = this._modules(path)?.data
+        let best = known.or_better(data)
+        if best isnt known then
+          this._modules(path) = ModuleState.create(best, this._channel)
+        end
+      else
+        this._modules(path) = ModuleState.create(data, this._channel)
       end
     end
 
@@ -149,12 +184,16 @@ actor WorkspaceManager
       let errors_by_file = Map[String, pc.Vec[JSONValue]].create(4)
 
       if this._client.supports_publish_diagnostics() then
-        // pre-fill with empty list of errors for
-        // all files for which we have errors now
+        // Start with no errors for each known document, and for each document
+        // that still shows errors of this program or is in its package, so that
+        // old errors are cleared.
         for mod in this._modules.values() do
           for doc in mod.document_paths() do
             errors_by_file(doc) = pc.Vec[JSONValue]
           end
+        end
+        for doc in this._published.paths_for(program_dir.path).values() do
+          errors_by_file(doc) = pc.Vec[JSONValue]
         end
       end
 
@@ -164,6 +203,11 @@ actor WorkspaceManager
         // create/update module states for every
         // module being part of the program
         for mod in program.modules() do
+          // Another program can have reported errors in this module.
+          for doc in this._published.paths_in(mod.path).values() do
+            errors_by_file(doc) = pc.Vec[JSONValue]
+          end
+
           let module_path = FilePath(this._file_auth, mod.path)
           let module_state = this._ensure_module(module_path)
           module_state.update(mod, run)
@@ -205,14 +249,15 @@ actor WorkspaceManager
 
         let fileless_messages = String
         for err in errors.values() do
-          match \exhaustive\ CompilerDiagnostic(err)
+          match \exhaustive\ CompilerDiagnostic(err, this._paths)
           | let root: Diagnostic =>
             for diagnostic in root.expand_related().values() do
               this._channel.log(
                 "ERROR: " + diagnostic.message +
                 " in file " + diagnostic.file_uri())
-              let err_file = Uris.to_path(diagnostic.file_uri())
-              let err_module_path = FilePath(this._file_auth, Path.dir(err_file))
+              let err_file = this._paths.from_uri(diagnostic.file_uri())
+              let err_module_path =
+                FilePath(this._file_auth, Path.dir(err_file))
               let module_state = this._ensure_module(err_module_path)
               let document_state = module_state.ensure_document(err_file)
               document_state.add_diagnostic(run, diagnostic)
@@ -233,7 +278,7 @@ actor WorkspaceManager
               match info.file
               | let file: String if file.size() > 0 =>
                 fileless_messages
-                  .>append(file)
+                  .>append(this._paths.to_client(file))
                   .>append(":")
                   .>append(info.position.string())
                   .>append(": ")
@@ -248,26 +293,17 @@ actor WorkspaceManager
               Methods.window().show_message(),
               JSONObject
                 .update("type", I64(1))
-                .update("message", program_dir.path + ":" +
-                  consume fileless_messages)))
+                .update(
+                  "message",
+                  this._paths.to_client(program_dir.path) + ":" +
+                    consume fileless_messages)))
         end
       end
 
-      // notify client about errors, if any
-      // create (or clear) error diagnostics
-      // message for each open file
       if this._client.supports_publish_diagnostics() then
-        for file in errors_by_file.keys() do
-          try
-            let file_errors: pc.Vec[JSONValue] = errors_by_file(file)?
-            let msg =
-              Notification.create(
-                Methods.text_document().publish_diagnostics(),
-                JSONObject
-                  .update("uri", Uris.from_path(file))
-                  .update("diagnostics", JSONArray(consume file_errors)))
-            this._channel.send(msg)
-          end
+        for (file, file_errors) in errors_by_file.pairs() do
+          this._publish_diagnostics(
+            file, JSONArray(file_errors), program_dir.path)
         end
 
       elseif this._client.supports_workspace_diagnostic_refresh() then
@@ -321,7 +357,8 @@ actor WorkspaceManager
                 .update("kind", "begin")
                 .update(
                   "title",
-                  "Compiling " + Path.base(module.data.folder.path) +
+                  "Compiling " +
+                  Path.base(this._paths.to_client(module.data.folder.path)) +
                   " (" + this._compile_run.string() + ")")
                 .update("cancellable", false)
             )
@@ -354,7 +391,7 @@ actor WorkspaceManager
     """
     Handling the textDocument/didOpen notification.
     """
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.open(document_uri)
     this._channel.log("handling did_open of " + document_path)
 
     let module_path = FilePath(this._file_auth, Path.dir(document_path))
@@ -372,26 +409,36 @@ actor WorkspaceManager
           ". Need to compile.")
         this._compile(module_state)
       end
+    else
+      // Opening this document starts no compilation, so publish its known
+      // errors to the new URI here.
+      try
+        let shown = this._published(document_path)?
+        this._publish_diagnostics(
+          document_path, shown.diagnostics, shown.program_dir)
+      end
     end
 
   be did_close(document_uri: String, notification: Notification val) =>
     """
     Handling the textDocument/didClose notification.
     """
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.close(document_uri)
     this._channel.log("handling did_close of " + document_path)
 
-    let module_path = FilePath(this._file_auth, Path.dir(document_path))
-    let module_state: ModuleState = this._ensure_module(module_path)
-    try
-      module_state.remove_document(document_path)?
+    if not this._paths.is_open(document_path) then
+      match this._get_module(
+        FilePath(this._file_auth, Path.dir(document_path)))
+      | let module_state: ModuleState =>
+        try module_state.remove_document(document_path)? end
+      end
     end
 
   be did_save(document_uri: String, notification: Notification val) =>
     """
     Handling the textDocument/didSave notification.
     """
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     this._channel.log("handling did_save of " + document_path)
     let module_path = FilePath(this._file_auth, Path.dir(document_path))
     let module_state = this._ensure_module(module_path)
@@ -418,7 +465,7 @@ actor WorkspaceManager
       | None => return // Error already sent
       end
 
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
 
     // Find AST node at the position
     match \exhaustive\ _find_node_and_file(document_path, line, column)
@@ -628,7 +675,7 @@ actor WorkspaceManager
       | (let l: I64, let c: I64) => (l, c)
       | None => return
       end
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     match _find_node_and_file(document_path, line, column)
     | (let node: AST box, let f: SourceFile val) =>
       let highlights = DocumentHighlights.collect(node, f)
@@ -661,11 +708,15 @@ actor WorkspaceManager
       else
         true
       end
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     match _find_node_and_file(document_path, line, column)
     | (let node: AST box, _) =>
       let locations =
-        References.collect(node, this._modules, include_declaration)
+        References.collect(
+          node,
+          this._modules,
+          include_declaration,
+          this._paths)
       var json_arr = JSONArray
       for loc in locations.values() do
         json_arr = json_arr.push(loc.to_json())
@@ -690,7 +741,7 @@ actor WorkspaceManager
       | (let l: I64, let c: I64) => (l, c)
       | None => return
       end
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     match _find_node_and_file(document_path, line, column)
     | (let node: AST box, _) =>
       let target: AST val =
@@ -771,15 +822,15 @@ actor WorkspaceManager
             "newName is not a valid Pony identifier")))
       return
     end
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     match _find_node_and_file(document_path, line, column)
     | (let node: AST box, _) =>
       match \exhaustive\ Rename.collect(
         node,
         this._modules,
         new_name,
-        this._folders)
-
+        this._folders,
+        this._paths)
       | let workspace_edit: JSONObject val =>
         this._channel.send(ResponseMessage(request.id, workspace_edit))
       | let err_msg: String val =>
@@ -803,7 +854,7 @@ actor WorkspaceManager
       | (let l: I64, let c: I64) => (l, c)
       | None => return
       end
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     match \exhaustive\ _find_node_and_file(document_path, line, column)
     | (let ast: AST box, _) =>
       this._channel.log(ast.debug())
@@ -837,7 +888,7 @@ actor WorkspaceManager
       | (let l: I64, let c: I64) => (l, c)
       | None => return
       end
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     match \exhaustive\ _find_node_and_file(document_path, line, column)
     | (let ast: AST box, _) =>
       this._channel.log(ast.debug())
@@ -866,7 +917,7 @@ actor WorkspaceManager
     Handle textDocument/documentSymbol request.
     """
     this._channel.log("Handling textDocument/documentSymbol")
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     try
 
       let mod_state: ModuleState = this._find_workspace_module(document_path)?
@@ -904,7 +955,7 @@ actor WorkspaceManager
     var results = JSONArray
     for pkg_state in this._modules.values() do
       for doc_state in pkg_state.document_states() do
-        let file_uri = Uris.from_path(doc_state.path)
+        let file_uri = this._paths.to_uri(doc_state.path)
         let top_symbols = doc_state.document_symbols()
         for symbol in top_symbols.values() do
           if _symbol_matches(symbol.name, query_lower) then
@@ -953,7 +1004,7 @@ actor WorkspaceManager
         | let r: LspPositionRange => r
         | None => error
         end
-      LspLocation(Uris.from_path(doc_path), range)
+      LspLocation(this._paths.to_uri(doc_path), range)
     else
       None
     end
@@ -979,7 +1030,7 @@ actor WorkspaceManager
     Handle textDocument/diagnostic request.
     """
     this._channel.log("Handling textDocument/diagnostic")
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     var diagnostics = pc.Vec[JSONValue]
     try
       let mod_state: ModuleState = this._find_workspace_module(document_path)?
@@ -1018,7 +1069,7 @@ actor WorkspaceManager
     Handle textDocument/inlayHint request.
     """
     this._channel.log("Handling textDocument/inlayHint")
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     try
       let mod_state: ModuleState = this._find_workspace_module(document_path)?
       match \exhaustive\ mod_state.get_document(document_path)
@@ -1062,7 +1113,7 @@ actor WorkspaceManager
     Handle textDocument/foldingRange request.
     """
     this._channel.log("Handling textDocument/foldingRange")
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     try
       let mod_state: ModuleState = this._find_workspace_module(document_path)?
       match \exhaustive\ mod_state.get_document(document_path)
@@ -1101,7 +1152,7 @@ actor WorkspaceManager
     position. Returns null if the request has no valid `positions` array.
     """
     this._channel.log("Handling textDocument/selectionRange")
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
 
     // Each position maps to one response entry (null when no node found), so
     // the output array is always parallel to the input positions array.
@@ -1146,7 +1197,7 @@ actor WorkspaceManager
       | (let l: I64, let c: I64) => (l, c)
       | None => return
       end
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     // Convert LSP 0-based cursor to 1-based AST coordinates.
     let cursor_line = USize.from[I64](line + 1)
     let cursor_col  = USize.from[I64](column + 1)
@@ -1189,10 +1240,10 @@ actor WorkspaceManager
       | (let l: I64, let c: I64) => (l, c)
       | None => return
       end
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     match \exhaustive\ _find_node_and_file(document_path, line, column)
     | (let node: AST box, _) =>
-      match CallHierarchy.prepare(node)
+      match CallHierarchy.prepare(node, this._paths)
       | let result: JSONArray =>
         this._channel.send(ResponseMessage(request.id, result))
         return
@@ -1211,10 +1262,10 @@ actor WorkspaceManager
     Handle callHierarchy/incomingCalls request.
     """
     this._channel.log("Handling callHierarchy/incomingCalls")
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     match _find_method_node(document_path, sel_line, sel_col)
     | let node: AST box =>
-      match CallHierarchy.incoming_calls(node, this._modules)
+      match CallHierarchy.incoming_calls(node, this._modules, this._paths)
       | let result: JSONArray =>
         this._channel.send(ResponseMessage(request.id, result))
         return
@@ -1232,10 +1283,10 @@ actor WorkspaceManager
     Handle callHierarchy/outgoingCalls request.
     """
     this._channel.log("Handling callHierarchy/outgoingCalls")
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     match _find_method_node(document_path, sel_line, sel_col)
     | let node: AST box =>
-      match CallHierarchy.outgoing_calls(node, this._modules)
+      match CallHierarchy.outgoing_calls(node, this._modules, this._paths)
       | let result: JSONArray =>
         this._channel.send(ResponseMessage(request.id, result))
         return
@@ -1256,10 +1307,10 @@ actor WorkspaceManager
       | (let l: I64, let c: I64) => (l, c)
       | None => return
       end
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     match \exhaustive\ _find_node_and_file(document_path, line, column)
     | (let node: AST box, _) =>
-      match TypeHierarchy.prepare(node)
+      match TypeHierarchy.prepare(node, this._paths)
       | let result: JSONArray =>
         this._channel.send(ResponseMessage(request.id, result))
         return
@@ -1278,10 +1329,10 @@ actor WorkspaceManager
     Handle typeHierarchy/supertypes request.
     """
     this._channel.log("Handling typeHierarchy/supertypes")
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     match _find_entity_node(document_path, sel_line, sel_col)
     | let node: AST box =>
-      match TypeHierarchy.supertypes(node)
+      match TypeHierarchy.supertypes(node, this._paths)
       | let result: JSONArray =>
         this._channel.send(ResponseMessage(request.id, result))
         return
@@ -1299,10 +1350,10 @@ actor WorkspaceManager
     Handle typeHierarchy/subtypes request.
     """
     this._channel.log("Handling typeHierarchy/subtypes")
-    let document_path = Uris.to_path(document_uri)
+    let document_path = this._paths.from_uri(document_uri)
     match _find_entity_node(document_path, sel_line, sel_col)
     | let node: AST box =>
-      match TypeHierarchy.subtypes(node, this._modules)
+      match TypeHierarchy.subtypes(node, this._modules, this._paths)
       | let result: JSONArray =>
         this._channel.send(ResponseMessage(request.id, result))
         return

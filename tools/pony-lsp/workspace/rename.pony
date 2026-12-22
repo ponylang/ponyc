@@ -13,7 +13,8 @@ primitive Rename
     node: AST box,
     modules: Map[String, ModuleState] box,
     new_name: String,
-    workspace_folders: WorkspaceFolders)
+    workspace_folders: WorkspaceFolders,
+    paths: ClientPaths box)
     : (JSONObject val | String val)
   =>
     """
@@ -42,7 +43,7 @@ primitive Rename
     end
 
     // Collect all occurrences including the declaration.
-    let locations = References.collect(node, modules, true)
+    let locations = References.collect(node, modules, true, paths)
 
     // Group TextEdit objects by file URI and build the WorkspaceEdit.
     let by_uri = Map[String, Array[LspLocation]]

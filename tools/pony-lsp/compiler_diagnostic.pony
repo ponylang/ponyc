@@ -4,7 +4,7 @@ primitive CompilerDiagnostic
   """
   Converts compiler errors with source files to LSP diagnostics.
   """
-  fun apply(err: Error): (Diagnostic | None) =>
+  fun apply(err: Error, paths: ClientPaths box): (Diagnostic | None) =>
     """
     Returns None when the error has no source file. The caller must report
     that error separately from document diagnostics.
@@ -29,14 +29,14 @@ primitive CompilerDiagnostic
       related.push(
         DiagnosticRelatedInformation(
           LspLocation(
-            Uris.from_path(info_path),
+            paths.to_uri(info_path),
             LspPositionRange.from_single_pos(
               LspPosition.from_ast_pos(info.position))),
           info.msg))
     end
     Diagnostic(
       LspLocation(
-        Uris.from_path(file_path),
+        paths.to_uri(file_path),
         LspPositionRange.from_single_pos(
           LspPosition.from_ast_pos(err.position))),
       DiagnosticSeverities.err(),

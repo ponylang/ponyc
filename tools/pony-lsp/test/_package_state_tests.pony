@@ -21,7 +21,7 @@ class \nodoc\ iso _ModuleStateRemoveDocumentTest is UnitTest
   fun apply(h: TestHelper) ? =>
     let file_auth = FileAuth(h.env.root)
     let path = FilePath(file_auth, "/fake/path")
-    let mod_data = ModuleData.create("fake", path)
+    let mod_data = ModuleDataBuilder.from_path(path)
     let mod = ModuleState.create(mod_data, FakeChannel)
     let doc_path = "/fake/path/main.pony"
     mod.ensure_document(doc_path)
@@ -35,7 +35,7 @@ class \nodoc\ iso _ModuleStateRemoveDocumentMissingTest is UnitTest
   fun apply(h: TestHelper) =>
     let file_auth = FileAuth(h.env.root)
     let path = FilePath(file_auth, "/fake/path")
-    let mod_data = ModuleData.create("fake", path)
+    let mod_data = ModuleDataBuilder.from_path(path)
     let mod = ModuleState.create(mod_data, FakeChannel)
     var errored = false
     try
@@ -51,7 +51,7 @@ class \nodoc\ iso _ModuleStateDocumentPathsTest is UnitTest
   fun apply(h: TestHelper) =>
     let file_auth = FileAuth(h.env.root)
     let path = FilePath(file_auth, "/fake/path")
-    let mod_data = ModuleData.create("fake", path)
+    let mod_data = ModuleDataBuilder.from_path(path)
     let mod = ModuleState.create(mod_data, FakeChannel)
     mod.ensure_document("/fake/path/a.pony")
     mod.ensure_document("/fake/path/b.pony")
@@ -70,7 +70,7 @@ class \nodoc\ iso _ModuleStateDocumentStatesTest is UnitTest
   fun apply(h: TestHelper) =>
     let file_auth = FileAuth(h.env.root)
     let path = FilePath(file_auth, "/fake/path")
-    let mod_data = ModuleData.create("fake", path)
+    let mod_data = ModuleDataBuilder.from_path(path)
     let mod = ModuleState.create(mod_data, FakeChannel)
     mod.ensure_document("/fake/path/a.pony")
     mod.ensure_document("/fake/path/b.pony")

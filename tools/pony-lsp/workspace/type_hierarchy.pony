@@ -9,33 +9,37 @@ primitive TypeHierarchy
   and typeHierarchy/subtypes.
   """
 
-  fun prepare(node: AST box): (JSONArray | None) =>
+  fun prepare(node: AST box, paths: ClientPaths box): (JSONArray | None) =>
     """
     Resolve the entity at `node` and build a one-element TypeHierarchyItem
     array, or None if no entity is found at the cursor.
     """
     match \exhaustive\ _entity_for_node(node)
     | let entity: AST val =>
-      match \exhaustive\ _build_item(entity)
+      match \exhaustive\ _build_item(entity, paths)
       | let item: JSONObject => JSONArray.push(item)
       | None => None
       end
     | None => None
     end
 
-  fun supertypes(node: AST box): (JSONArray | None) =>
+  fun supertypes(
+    node: AST box,
+    paths: ClientPaths box): (JSONArray | None)
+  =>
     """
     Resolve the entity at `node` and return TypeHierarchyItems for each
     type in its provides list (direct supertypes only).
     """
     match \exhaustive\ _entity_for_node(node)
-    | let entity: AST val => _collect_supertypes(entity)
+    | let entity: AST val => _collect_supertypes(entity, paths)
     | None => None
     end
 
   fun subtypes(
     node: AST box,
-    modules: Map[String, ModuleState] box): (JSONArray | None)
+    modules: Map[String, ModuleState] box,
+    paths: ClientPaths box): (JSONArray | None)
   =>
     """
     Resolve the entity at `node`, then cross-module walk to collect all
@@ -43,7 +47,7 @@ primitive TypeHierarchy
     """
     match \exhaustive\ _entity_for_node(node)
     | let entity: AST val =>
-      let collector = _SubtypeCollector(entity)
+      let collector = _SubtypeCollector(entity, paths)
       _WorkspaceWalk(modules, collector)
       collector.result()
     | None => None
@@ -83,7 +87,10 @@ primitive TypeHierarchy
       SymbolKinds.sk_class()
     end
 
-  fun _build_item(entity: AST box): (JSONObject | None) =>
+  fun _build_item(
+    entity: AST box,
+    paths: ClientPaths box): (JSONObject | None)
+  =>
     """
     Build a LSP TypeHierarchyItem JSON object for the given entity AST node.
     """
@@ -95,7 +102,7 @@ primitive TypeHierarchy
       let name = id_node.token_value() as String
       let kind = _symbol_kind(entity.id())
       let file = entity.source_file() as String val
-      let uri = Uris.from_path(file)
+      let uri = paths.to_uri(file)
 
       // child 0 is tk_id — its span covers only the declared name, which is
       // what editors highlight when the user selects this item.
@@ -124,7 +131,10 @@ primitive TypeHierarchy
       None
     end
 
-  fun _collect_supertypes(entity: AST box): JSONArray =>
+  fun _collect_supertypes(
+    entity: AST box,
+    paths: ClientPaths box): JSONArray
+  =>
     """
     Walk the entity's provides node and build TypeHierarchyItems for each
     directly referenced supertype.
@@ -144,7 +154,7 @@ primitive TypeHierarchy
           continue
         end
         seen.set(def)
-        match _build_item(def)
+        match _build_item(def, paths)
         | let item: JSONObject => result = result.push(item)
         end
       end
@@ -214,14 +224,16 @@ class ref _SubtypeCollector is ASTVisitor
   the target entity.
   """
   let _target: AST val
+  let _paths: ClientPaths box
   // Name prefilter: _provides_defs calls definitions() which is an expensive
   // recursive type-table descent. Skip it when no nominal in the provides
   // clause even mentions the target name. Mirrors _IncomingCallCollector.
   let _target_name: String val
   var _result: JSONArray
 
-  new ref create(target: AST val) =>
+  new ref create(target: AST val, paths: ClientPaths box) =>
     _target = target
+    _paths = paths
     _target_name =
       try
         target(0)?.token_value() as String val
@@ -252,7 +264,7 @@ class ref _SubtypeCollector is ASTVisitor
         // Pointer identity is valid here: within a single compile graph each
         // entity has a unique AST node, so == is an exact match.
         if def == _target then
-          match TypeHierarchy._build_item(ast)
+          match TypeHierarchy._build_item(ast, _paths)
           | let item: JSONObject => _result = _result.push(item)
           end
           return Continue

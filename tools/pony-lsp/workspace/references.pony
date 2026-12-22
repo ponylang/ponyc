@@ -11,7 +11,8 @@ primitive References
   fun collect(
     node: AST box,
     modules: Map[String, ModuleState] box,
-    include_declaration: Bool): Array[LspLocation]
+    include_declaration: Bool,
+    paths: ClientPaths box): Array[LspLocation]
   =>
     """
     Walk all module ASTs across all modules and return the source locations of
@@ -24,7 +25,7 @@ primitive References
       | None => return []
       end
 
-    let collector = _ReferenceCollector(target)
+    let collector = _ReferenceCollector(target, paths)
     if not include_declaration then
       // Pre-populate the deduplication set with the declaration's key so that
       // the declaration site and any sub-nodes that produce the same span
@@ -50,11 +51,13 @@ class ref _ReferenceCollector is ASTVisitor
   given target definition AST node, across all modules.
   """
   let _target: AST val
+  let _paths: ClientPaths box
   let _results: Array[LspLocation] ref
   let _seen: Set[String]
 
-  new ref create(target: AST val) =>
+  new ref create(target: AST val, paths: ClientPaths box) =>
     _target = target
+    _paths = paths
     _results = Array[LspLocation].create()
     _seen = Set[String].create()
 
@@ -136,7 +139,7 @@ class ref _ReferenceCollector is ASTVisitor
         _seen.set(key)
         _results.push(
           LspLocation(
-            Uris.from_path(file),
+            _paths.to_uri(file),
             LspPositionRange(
               LspPosition.from_ast_pos(start_pos),
               LspPosition.from_ast_pos_end(end_pos))))

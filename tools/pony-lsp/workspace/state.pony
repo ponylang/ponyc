@@ -99,7 +99,6 @@ class ModuleState
       // for each open document, update the
       // document state if we have a module for it
       for (doc_path, doc_state) in _documents.pairs() do
-        // TODO: ensure both file and module-state paths are normalised
         match \exhaustive\ result.find_file(doc_path)
         | let f: SourceFile val => doc_state.update(run_id, f)
         | None => _channel.log("No file found for " + doc_path)

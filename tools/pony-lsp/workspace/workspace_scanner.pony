@@ -165,9 +165,11 @@ class WorkspaceScanner
       recover val
         Iter[FilePath]((consume dependencies).values()).collect(Array[FilePath].create(num_deps))
       end
+    let project_path = CompilerPath.of_dir(top_level_dir.path)
     for module in all_modules.values() do
       try
-        let mdir = corral_dir.join(module)?
+        // Modules are looked up by the compiler's path.
+        let mdir = corral_dir.join(module)?.canonical()?
         let name =
           if module.at("_corral" + Path.sep()) then
             // strip _corral prefix
@@ -181,22 +183,26 @@ class WorkspaceScanner
           else
             module
           end
+        let origin =
+          if CompilerPath.contains(project_path, mdir.path) then
+            InProject
+          else
+            LinkedFromProject
+          end
         result.push(ModuleData(
           name,
           mdir,
-          dependencies_val
+          dependencies_val,
+          origin
         ))
       end
     end
 
     result
 
-  fun scan(
-    folder: FilePath,
-    workspace_name: (String | None) = None
-  ): Array[ModuleData] val =>
+  fun scan(folder: FilePath): Array[ModuleData] val =>
     """
-    Scan a folder for Pony modules.
+    Scan a folder for Pony modules. `folder` must have the compiler's path.
 
     A module is a directory with .pony files in it.
 
@@ -230,8 +236,15 @@ class WorkspaceScanner
                     visited = visited
                   )?
                   for module in corral_modules.values() do
-                    // let corral data overwrite other stuff
-                    modules.insert(module.folder.path, module)
+                    // A project in the directory of another one is scanned
+                    // after it, and has the right dependencies.
+                    let best =
+                      try
+                        module.or_better(modules(module.folder.path)?)
+                      else
+                        module
+                      end
+                    modules.insert(best.folder.path, best)
                   end
                 end
                 // if no `corral.json` could be found, search for `.pony` files
@@ -244,7 +257,8 @@ class WorkspaceScanner
                     else
                       Path.rel(folder.path, dir_path.path)?
                     end
-                  let module = ModuleData(main_workspace_name, dir_path)
+                  let module =
+                    ModuleData(main_workspace_name, dir_path, [], NoProject)
                   modules.insert_if_absent(
                     dir_path.path,
                     module

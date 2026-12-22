@@ -9,7 +9,7 @@ primitive CallHierarchy
   and callHierarchy/outgoingCalls.
   """
 
-  fun prepare(node: AST box): (JSONArray | None) =>
+  fun prepare(node: AST box, paths: ClientPaths box): (JSONArray | None) =>
     """
     Resolve the method at `node` and build a CallHierarchyItem array.
     Returns one item for a declaration or one item per definition for a
@@ -18,7 +18,7 @@ primitive CallHierarchy
     var found = false
     var arr = JSONArray
     for method in _methods_for_node(node).values() do
-      match \exhaustive\ _build_item(method)
+      match \exhaustive\ _build_item(method, paths)
       | let item: JSONObject =>
         arr = arr.push(item)
         found = true
@@ -33,7 +33,8 @@ primitive CallHierarchy
 
   fun incoming_calls(
     node: AST box,
-    modules: Map[String, ModuleState] box): (JSONArray | None)
+    modules: Map[String, ModuleState] box,
+    paths: ClientPaths box): (JSONArray | None)
   =>
     """
     Resolve the method at `node`, then cross-module walk to collect all
@@ -41,7 +42,7 @@ primitive CallHierarchy
     """
     match \exhaustive\ _method_for_node(node)
     | let target: AST val =>
-      let collector = _IncomingCallCollector(target)
+      let collector = _IncomingCallCollector(target, paths)
       _WorkspaceWalk(modules, collector)
       collector.result()
     | None => None
@@ -49,7 +50,8 @@ primitive CallHierarchy
 
   fun outgoing_calls(
     node: AST box,
-    modules: Map[String, ModuleState] box): (JSONArray | None)
+    modules: Map[String, ModuleState] box,
+    paths: ClientPaths box): (JSONArray | None)
   =>
     """
     Resolve the method at `node`, then walk its AST body to collect all
@@ -63,7 +65,7 @@ primitive CallHierarchy
         else
           ""
         end
-      let collector = _OutgoingCallCollector(method_file)
+      let collector = _OutgoingCallCollector(method_file, paths)
       method.visit(collector)
       collector.result()
     | None => None
@@ -164,7 +166,10 @@ primitive CallHierarchy
       ""
     end
 
-  fun _build_item(method: AST box): (JSONObject | None) =>
+  fun _build_item(
+    method: AST box,
+    paths: ClientPaths box): (JSONObject | None)
+  =>
     """
     Build a LSP CallHierarchyItem JSON object for the given method AST node.
     """
@@ -178,7 +183,7 @@ primitive CallHierarchy
       let detail = _entity_name(method)
       let kind = _symbol_kind(method.id())
       let file = method.source_file() as String val
-      let uri = Uris.from_path(file)
+      let uri = paths.to_uri(file)
 
       // child 1 is tk_id — its span covers only the declared name.
       (let sel_start, let sel_end) = id_node.span()
@@ -215,6 +220,7 @@ class ref _IncomingCallCollector is ASTVisitor
   AST visitor that collects all call sites of a target method across all
   modules, grouped by the enclosing caller method.
   """
+  let _paths: ClientPaths box
   // FilePosition-based identity rather than pointer equality so that trait
   // default bodies grafted onto concrete types (different AST pointers,
   // same file+position) are correctly matched.
@@ -227,7 +233,8 @@ class ref _IncomingCallCollector is ASTVisitor
   let _callers: Map[String, (AST val, Array[LspPositionRange] ref)]
   let _seen_ranges: Set[String]
 
-  new ref create(target: AST val) =>
+  new ref create(target: AST val, paths: ClientPaths box) =>
+    _paths = paths
     let target_file =
       try
         target.source_file() as String val
@@ -365,7 +372,7 @@ class ref _IncomingCallCollector is ASTVisitor
   fun ref result(): JSONArray =>
     var arr = JSONArray
     for (caller, ranges) in _callers.values() do
-      match CallHierarchy._build_item(caller)
+      match CallHierarchy._build_item(caller, _paths)
       | let item: JSONObject =>
         var from_ranges = JSONArray
         for r in ranges.values() do
@@ -391,6 +398,7 @@ class ref _OutgoingCallCollector is ASTVisitor
   hierarchy, not the concrete method's.
   """
   let _method_file: String
+  let _paths: ClientPaths box
   // Maps callee method identity (file+position) to (method_ast, call_ranges).
   let _callees: Map[String, (AST val, Array[LspPositionRange] ref)]
   let _seen_ranges: Set[String]
@@ -401,8 +409,9 @@ class ref _OutgoingCallCollector is ASTVisitor
   // Stop would abort the entire traversal, not just the subtree).
   var _nested_depth: USize = 0
 
-  new ref create(method_file: String) =>
+  new ref create(method_file: String, paths: ClientPaths box) =>
     _method_file = method_file
+    _paths = paths
     _callees = Map[String, (AST val, Array[LspPositionRange] ref)].create()
     _seen_ranges = Set[String].create()
 
@@ -487,7 +496,7 @@ class ref _OutgoingCallCollector is ASTVisitor
   fun ref result(): JSONArray =>
     var arr = JSONArray
     for (callee, ranges) in _callees.values() do
-      match CallHierarchy._build_item(callee)
+      match CallHierarchy._build_item(callee, _paths)
       | let item: JSONObject =>
         var from_ranges = JSONArray
         for r in ranges.values() do

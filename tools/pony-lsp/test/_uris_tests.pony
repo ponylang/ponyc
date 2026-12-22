@@ -170,8 +170,7 @@ class \nodoc\ iso _URIFromPathAlreadyURITest is UnitTest
 
 class \nodoc\ iso _URIRoundTripTest is UnitTest
   """
-  CompilerDiagnostic turns a compiler path into a URI with from_path and
-  WorkspaceManager turns it back with to_path, so the pair has to be lossless.
+  A path that is turned into a URI and back has to be unchanged.
   A file named "50%20off.pony" comes back as "50 off.pony" if the encode side
   does not escape '%'.
   """
