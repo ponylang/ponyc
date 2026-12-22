@@ -16,6 +16,14 @@ primitive \nodoc\ _WorkspaceScannerTests is TestList
     test(WsTest(_WorkspaceWithBrokenCorral))
     test(WsTest(_WorkspaceWithoutCorral))
     test(WsTest(_WorkspaceWithoutCorralDir))
+    test(WsTest(_WorkspaceModuleAtRootTest))
+    ifdef not windows then
+      // On Windows, neither the compiler nor the server resolves symlinks.
+      test(WsTest(_ScannerLinkedPackageTest))
+      test(WsTest(_ScannerSharedPackageTest.linked_dependency()))
+      test(WsTest(_ScannerSharedPackageTest.linked_package()))
+      test(WsTest(_ScannerSharedPackageTest.without_project()))
+    end
 
 class \nodoc\ iso _WorkspaceWithCorralJsonTest is WsUnitTest
   fun name(): String => "workspace/scanner/corral/single"
@@ -504,3 +512,144 @@ class \nodoc\ iso _WorkspaceWithoutCorralDir is WsUnitTest
     )
     AssertDependenciesEq(h,
   [workspace.join("_corral/github_com_ponylang_package1")?], p0.dependencies)
+
+class \nodoc\ iso _WorkspaceModuleAtRootTest is WsUnitTest
+  """
+  A module in the scanned folder itself is named after the folder.
+  """
+  fun name(): String => "workspace/scanner/module_at_root"
+
+  fun setup_workspace(ws: WorkspaceBuilder) =>
+    ws.file("main.pony", PonyMainSrc())
+
+  fun apply(workspace: FilePath, h: TestHelper) ? =>
+    let auth = FileAuth(h.env.root)
+    for path in [workspace.path; workspace.path + "/"].values() do
+      let folder = WorkspaceFolders(auth, [path])?.folders(0)?.path
+      let modules = WorkspaceScanner(FakeChannel).scan(folder)
+      h.assert_eq[USize](1, modules.size())
+      h.assert_eq[String](Path.base(workspace.path), modules(0)?.name)
+    end
+
+class \nodoc\ iso _ScannerLinkedPackageTest is WsUnitTest
+  """
+  A package in corral.json that is a symlink is found by the path the compiler
+  reports for it, with the project's dependencies.
+  """
+  fun name(): String => "workspace/scanner/corral/linked_package"
+
+  fun setup_workspace(builder: WorkspaceBuilder) =>
+    builder.dir("elsewhere").file("foo.pony", "primitive Foo\n")
+    let proj = builder.dir("proj")
+    proj.file("corral.json", """
+      {
+        "packages": ["foo"],
+        "deps": [ { "locator": "github.com/ponylang/dep.git" } ]
+      }
+      """)
+    proj.dir("_corral").dir("github_com_ponylang_dep")
+      .file("dep.pony", "primitive Dep\n")
+
+  fun apply(dir: FilePath, h: TestHelper) ? =>
+    let elsewhere = dir.join("elsewhere")?.canonical()?
+    let proj = dir.join("proj")?
+    h.assert_true(elsewhere.symlink(proj.join("foo")?))
+    let dep = proj.join("_corral/github_com_ponylang_dep")?
+    var found = false
+    for data in WorkspaceScanner(FakeChannel).scan(proj).values() do
+      if data.name == "foo" then
+        found = true
+        h.assert_true(data.origin is LinkedFromProject)
+        h.assert_eq[String](elsewhere.path, data.folder.path)
+        AssertDependenciesEq(h, [dep], data.dependencies)
+      end
+    end
+    h.assert_true(found, "package foo wasn't found")
+
+class \nodoc\ iso _ScannerSharedPackageTest is WsUnitTest
+  """
+  Several projects reach the package foo through symlinks. If a project contains
+  foo, foo has the dependencies of that project. Otherwise, it has those of all
+  projects that have a symlink to it.
+  """
+  // The order in which the projects are found depends on the file system. In
+  // the order of their names or their creation, foo is between these.
+  let _before: Array[String] val = ["a_app"; "b_app"; "c_app"]
+  let _after: Array[String] val = ["x_app"; "y_app"; "z_app"]
+  let _has_project: Bool
+  let _as_dependency: Bool
+
+  new iso linked_dependency() =>
+    """
+    foo is in a project. The other projects list it as their package, and also
+    have its project as a dependency.
+    """
+    _has_project = true
+    _as_dependency = true
+
+  new iso linked_package() =>
+    """
+    foo is in a project, and the other projects list it as their package.
+    """
+    _has_project = true
+    _as_dependency = false
+
+  new iso without_project() =>
+    """
+    foo isn't in a project, and the projects list it as their package.
+    """
+    _has_project = false
+    _as_dependency = false
+
+  fun name(): String =>
+    "workspace/scanner/corral/shared_package/" +
+      if not _has_project then
+        "without_project"
+      elseif _as_dependency then
+        "linked_dependency"
+      else
+        "linked_package"
+      end
+
+  fun setup_workspace(builder: WorkspaceBuilder) =>
+    for app in _before.values() do _setup_app(builder, app) end
+    let foo = builder.dir("foo")
+    if _has_project then _setup_project(foo, "foo", "bar") end
+    foo.dir("foo").file("foo.pony", "primitive Foo\n")
+    for app in _after.values() do _setup_app(builder, app) end
+
+  fun _setup_app(builder: WorkspaceBuilder, app: String) =>
+    _setup_project(builder.dir(app), "foo", "foo")
+
+  fun _setup_project(dir: WorkspaceDirBuilder, package: String, dep: String) =>
+    dir.file(
+      "corral.json",
+      "{\"packages\": [\"" + package + "\"], \"deps\": " +
+        "[{\"locator\": \"github.com/ponylang/" + dep + ".git\"}]}")
+    dir.dir("_corral")
+
+  fun apply(dir: FilePath, h: TestHelper) ? =>
+    let root = dir.canonical()?
+    let foo = root.join("foo")?
+    let expected = Array[FilePath]
+    for apps in [_before; _after].values() do
+      for app in apps.values() do
+        // The scanner rejects a project if a listed package doesn't exist.
+        h.assert_true(foo.join("foo")?.symlink(root.join(app + "/foo")?))
+        let dep = root.join(app + "/_corral/github_com_ponylang_foo")?
+        if _as_dependency then h.assert_true(foo.symlink(dep)) end
+        expected.push(dep)
+      end
+    end
+    if _has_project then
+      expected.clear()
+      expected.push(foo.join("_corral/github_com_ponylang_bar")?)
+    end
+    var found = false
+    for data in WorkspaceScanner(FakeChannel).scan(root).values() do
+      if data.folder.path == foo.join("foo")?.path then
+        found = true
+        AssertDependenciesEq(h, expected, data.dependencies)
+      end
+    end
+    h.assert_true(found, "package foo wasn't found")

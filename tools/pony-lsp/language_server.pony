@@ -419,8 +419,6 @@ actor LanguageServer is (Notifier & RequestSender)
       // extract workspace folders, rootUri, rootPath in that order:
       let workspace_folders_builder: Array[String val] trn =
         Array[String val].create(3)
-      let workspace_names: Map[String val, String val] =
-        Map[String val, String val].create(3)
       try
         for workspace in JSONPathParser
           .compile("$['workspaceFolders','rootUri','rootPath']")?
@@ -432,11 +430,8 @@ actor LanguageServer is (Notifier & RequestSender)
             for workspace_obj in multiple_workspaces.values() do
               try
                 let obj = workspace_obj as JSONObject
-                let name = obj("name")? as String
                 let uri = obj("uri")? as String
-                let path = Uris.to_path(uri)
-                workspace_folders_builder.push(path)
-                workspace_names.insert(path, name)
+                workspace_folders_builder.push(Uris.to_path(uri))
               end
             end
           end
@@ -474,12 +469,7 @@ actor LanguageServer is (Notifier & RequestSender)
         )
       let scanner = WorkspaceScanner.create(this._channel)
       for workspace_folder in workspace_folders.folders.values() do
-        let workspace_name = try workspace_names(workspace_folder.path)? end
-        let workspace_modules =
-          scanner.scan(
-            workspace_folder,
-            workspace_name
-          )
+        let workspace_modules = scanner.scan(workspace_folder.path)
         try
           (this._mgr as WorkspaceManager).add_modules(workspace_modules)
         end

@@ -65,12 +65,13 @@ class \nodoc\ iso _CompilerDiagnosticTest is UnitTest
   fun name(): String => "diagnostics/optional_compiler_location"
 
   fun apply(h: TestHelper) ? =>
-    h.assert_true(CompilerDiagnostic(Error.message("no file")) is None)
+    h.assert_true(
+      CompilerDiagnostic(Error.message("no file"), ClientPaths) is None)
     let dir = FilePath(FileAuth(h.env.root),
       Path.join(Path.dir(__loc.file()), "error_workspace"))
     let main_uri = Uris.from_path(Path.join(dir.path, "main.pony"))
     let errors = _DiagnosticErrors(h, dir)?
-    let root = CompilerDiagnostic(errors(0)?) as Diagnostic
+    let root = CompilerDiagnostic(errors(0)?, ClientPaths) as Diagnostic
     h.assert_eq[String](main_uri, root.file_uri())
     h.assert_eq[String]("argument not assignable to parameter", root.message)
     h.assert_eq[I64](1, root.severity)
@@ -83,15 +84,15 @@ class \nodoc\ iso _CompilerDiagnosticTest is UnitTest
 
     let empty = _DiagnosticErrors(h, dir, "main.pony", "")?
     h.assert_eq[String]("", empty(0)?.file as String)
-    h.assert_true(CompilerDiagnostic(empty(0)?) is None)
+    h.assert_true(CompilerDiagnostic(empty(0)?, ClientPaths) is None)
     let missing = _DiagnosticErrors(h, dir, "main.pony")?
     h.assert_true(missing(0)?.file is None)
-    h.assert_true(CompilerDiagnostic(missing(0)?) is None)
+    h.assert_true(CompilerDiagnostic(missing(0)?, ClientPaths) is None)
     h.assert_eq[USize](3, missing(0)?.infos.size())
 
     for filename in [as (String | None): None; ""].values() do
       let fallback = _DiagnosticErrors(h, dir, "frombnicator.pony", filename)?
-      let diag = CompilerDiagnostic(fallback(0)?) as Diagnostic
+      let diag = CompilerDiagnostic(fallback(0)?, ClientPaths) as Diagnostic
       let info = diag.related_information(1)?
       h.assert_eq[String](main_uri, info.location.uri)
       h.assert_eq[String]("parameter type requires U8 val^", info.message)
