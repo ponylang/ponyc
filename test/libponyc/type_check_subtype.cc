@@ -5246,3 +5246,385 @@ TEST_F(SubTypeTest, MethodShapeFunAgainstConstructorFrames)
   const char** frames[] = {frame, NULL};
   DO(test_expected_error_frames(src, "expr", errs, frames));
 }
+
+static std::string converts_interface(const char* typeparams, const char* from,
+  const char* to)
+{
+  return std::string(
+    "class C\n"
+    "interface Put[X: Any #any]\n"
+    "  fun box put(x: X)\n"
+    "interface Get[X: Any #any]\n"
+    "  fun box get(): X\n"
+    "primitive P\n"
+    "  fun up[") + typeparams + "](a: " + from + " box): " + to + " box => a\n";
+}
+
+// Z1's type argument can have one capability of the set and Z2's another.
+TEST_F(SubTypeTest, InterfaceOverTwoTypeParamsWithOneCapabilitySet)
+{
+  const char* sets[] = {"#read", "#send", "#share", "#alias", "#any", NULL};
+  const char* pairs[][2] = {
+    {"Put[Z1]", "Put[Z2]"},
+    {"Get[Z1]", "Get[Z2]"},
+    {"Put[(Z1 | None)]", "Put[(Z2 | None)]"},
+    {"Get[(Z1 | None)]", "Get[(Z2 | None)]"},
+    {"Put[Get[Z1] val]", "Put[Get[Z2] val]"},
+    {"Put[(Z1, U8)]", "Put[(Z2, U8)]"},
+    {"Get[box->Z1]", "Get[box->Z2]"},
+    {NULL, NULL}};
+
+  for(size_t i = 0; sets[i] != NULL; i++)
+  {
+    std::string params = std::string("Z1: C ") + sets[i] + ", Z2: C " + sets[i];
+
+    for(size_t j = 0; pairs[j][0] != NULL; j++)
+    {
+      std::string src =
+        converts_interface(params.c_str(), pairs[j][0], pairs[j][1]);
+      SCOPED_TRACE(src);
+      // Each program starts with no errors from the one before it.
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+    }
+  }
+}
+
+// Z's type argument can be iso, and Z! is then tag.
+TEST_F(SubTypeTest, InterfaceOverTypeParamAndItsAlias)
+{
+  const char* cases[][3] = {
+    {"Z: C #send", "Put[Z]", "Put[Z!]"},
+    {"Z: C #send", "Get[Z!]", "Get[Z]"},
+    {"Z: C #any", "Put[Z]", "Put[Z!]"},
+    {"Z: C #any", "Get[Z!]", "Get[Z]"},
+    {NULL, NULL, NULL}};
+
+  for(size_t i = 0; cases[i][0] != NULL; i++)
+  {
+    std::string src =
+      converts_interface(cases[i][0], cases[i][1], cases[i][2]);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+TEST_F(SubTypeTest, InterfaceOverEquivalentTypeArguments)
+{
+  const char* cases[][3] = {
+    {"Z: C #read", "Put[Z]", "Put[Z]"},
+    {"Z: C #any", "Get[Z]", "Get[Z]"},
+    {"Z: C #any", "Put[(Z | None)]", "Put[(None | Z)]"},
+    {"Z: C #read", "Put[box->Z]", "Put[box->Z]"},
+    {"Z: C #any", "Get[Put[Z] val]", "Get[Put[Z] val]"},
+    // A single capability gives both type parameters the same type argument.
+    {"Z1: C val, Z2: C val", "Put[Z1]", "Put[Z2]"},
+    {"Z1: C val, Z2: C val", "Get[Z1]", "Get[Z2]"},
+    {"Z1: C box, Z2: Z1", "Put[Z2]", "Put[Z1]"},
+    {"Z1: C box, Z2: Z1", "Get[Z1]", "Get[Z2]"},
+    {NULL, NULL, NULL}};
+
+  for(size_t i = 0; cases[i][0] != NULL; i++)
+  {
+    std::string src =
+      converts_interface(cases[i][0], cases[i][1], cases[i][2]);
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+// A method whose parameters a and b have the two types.
+static std::string method_with_types(const char* typeparams,
+  const char* a, const char* b)
+{
+  return std::string(
+    "class C\nprimitive P\n  fun m[") +
+    typeparams + "](a: " + a + ", b: " + b + ") => None\n";
+}
+
+// The subtype check doesn't use the fact that Y's type argument has to be Z's.
+TEST_F(SubTypeTest, ExactConstraintBetweenTypeParamsWithCapabilitySets)
+{
+  struct
+  {
+    const char* typeparams;
+    const char* a;
+    const char* b;
+    bool a_in_b;
+    bool b_in_a;
+  } cases[] = {
+    {"Z: C #any", "Z", "Z", true, true},
+    // Only iso and trn differ with ! or ^.
+    {"Z: C #read", "Z", "Z^", true, true},
+    {"Z: C #read", "Z", "Z!", true, true},
+    {"Z: C #share", "Z", "Z!", true, true},
+    {"Z: C #alias", "Z", "Z!", true, true},
+    {"Z: C #send", "Z", "Z!", false, false},
+    {"Z: C #any", "Z", "Z!", false, false},
+    {"Z: C #send", "Z", "Z^", false, false},
+    {"Z: C #any", "Z", "Z^", false, false},
+    {"Z1: C val, Z2: C val", "Z1", "Z2", true, true},
+    {"Z: C #read, Y: Z", "Y", "Z", true, false},
+    {"Z: C #any, Y: Z, X: Z", "X", "Y", false, false},
+    {"Z: C #read, W: C #read, X: (Z & W)", "Z", "W", false, false}};
+
+  for(auto& c : cases)
+  {
+    std::string src = method_with_types(c.typeparams, c.a, c.b);
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+    bool exp = false;
+    bool nm = false;
+    EXPECT_EQ(c.a_in_b, is_subtype_constraint_exact_eph_noting_stops(
+      type_of("a"), type_of("b"), &exp, &nm, &opt));
+    ASSERT_FALSE(exp || nm);
+    EXPECT_EQ(c.b_in_a, is_subtype_constraint_exact_eph_noting_stops(
+      type_of("b"), type_of("a"), &exp, &nm, &opt));
+    ASSERT_FALSE(exp || nm);
+  }
+}
+
+// These conversions are valid, because the type parameters must have the same
+// type argument. ponylang/ponyc#7983 tracks the same rejection for type
+// arguments.
+TEST_F(SubTypeTest, InterfaceOverTypeParamsWithOneTypeArgumentIsRejected)
+{
+  const char* cases[][3] = {
+    {"Z: C #read, Y: Z", "Put[Y]", "Put[Z]"},
+    {"Z: C #read, Y: Z", "Get[Z]", "Get[Y]"},
+    {"Z: C #any, Y: Z, X: Z", "Put[X]", "Put[Y]"},
+    {"Z: C #any, Y: Z, X: Z", "Get[X]", "Get[Y]"},
+    {"Z: C #read, W: C #read, X: (Z & W)", "Get[Z]", "Get[W]"},
+    {NULL, NULL, NULL}};
+
+  for(size_t i = 0; cases[i][0] != NULL; i++)
+  {
+    std::string src =
+      converts_interface(cases[i][0], cases[i][1], cases[i][2]);
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  }
+}
+
+// S[R, Q].m is m[Z: R](): Get[Z], and G[R, Q].m returns Get[Q]. S declares m
+// with Z: Q, which must not make Z and Q the same type here.
+TEST_F(SubTypeTest, InterfaceMethodTypeParamWithSwappedTypeArguments)
+{
+  const char* src =
+    "class C\n"
+    "interface Get[X: C #read]\n"
+    "  fun box get(): X\n"
+    "class G[A: C #read, B: C #read]\n"
+    "  let g: Get[B] box\n"
+    "  new create(g': Get[B] box) => g = g'\n"
+    "  fun box m[Z: A](): Get[B] box => g\n"
+    "  fun box up(g': G[B, A] box): S[B, A] box => up(g')\n"
+    "interface S[Q: C #read, R: C #read]\n"
+    "  fun box m[Z: Q](): Get[Z] box\n"
+    "  fun box up(g: G[R, Q] box): S[R, Q] box => g\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// In G[R, Q, T], Z's type argument is R's and B is Q, so T <: Z and T <: B
+// don't match the same types. If they did, G's m that returns C ref would be
+// left out of the comparison with S's m that returns C val.
+TEST_F(SubTypeTest, InterfaceMethodGuardsWithSwappedTypeArguments)
+{
+  const char* src =
+    "class C\n"
+    "interface S[Q: C #read, R: C #read, T: C #read]\n"
+    "  fun box m[Z: Q](): C box => C\n"
+    "  fun box m[Z: Q](): C val iftype T <: R => recover val C end\n"
+    "  fun box up(g: G[R, Q, T] box): S[R, Q, T] box => g\n"
+    "class G[A: C #read, B: C #read, T: C #read]\n"
+    "  fun box m[Z: A](): C box => C\n"
+    "  fun box m[Z: A](): C val iftype T <: Z => recover val C end\n"
+    "  fun box m[Z: A](): C ref iftype T <: B => C\n"
+    "  fun box up(g: G[B, A, T] box): S[B, A, T] box => up(g)\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// This program is valid: K's method for A <: Y fits I's method for A <: Z,
+// because Y's type argument has to be Z's. A check of whether a value converts
+// doesn't use that fact, so it rejects the program (ponylang/ponyc#7983).
+TEST_F(SubTypeTest, InterfaceMethodGuardOnTypeParamAndItsBoundIsRejected)
+{
+  const char* src =
+    "class C\n"
+    "interface I[Z: C #read, A: C #read]\n"
+    "  fun f(): C box => C\n"
+    "  fun f(): C ref iftype A <: Z => C\n"
+    "class K[Y: C #read, A: C #read]\n"
+    "  fun f(): C box => C\n"
+    "  fun f(): C ref iftype A <: Y => C\n"
+    "primitive P\n"
+    "  fun up[Z: C #read, Y: Z, A: C #read](k: K[Y, A] box): I[Z, A] box =>\n"
+    "    k\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// This program is valid: A <: Y and A <: Z match the same types, so I's method
+// for A <: Z can't run. A check of whether a value converts doesn't use that
+// fact, so K needs a method that fits it (ponylang/ponyc#7983).
+TEST_F(SubTypeTest, InterfaceMethodGuardThatCannotRunIsStillCompared)
+{
+  const char* src =
+    "class C\n"
+    "interface I[Y: C #read, Z: C #read, A: C #read]\n"
+    "  fun f(): C box => C\n"
+    "  fun f(): C ref iftype A <: Y => C\n"
+    "  fun f(): C val iftype A <: Z => recover val C end\n"
+    "class K[Y: C #read, A: C #read]\n"
+    "  fun f(): C box => C\n"
+    "  fun f(): C ref iftype A <: Y => C\n"
+    "primitive P\n"
+    "  fun up[Z: C #read, Y: Z, A: C #read](k: K[Y, A] box)\n"
+    "    : I[Y, Z, A] box\n"
+    "  =>\n"
+    "    k\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// The iftype narrows A from C tag to Y, so A leads to Z through the narrowing,
+// and not through A's declaration.
+TEST_F(SubTypeTest, NarrowingToTypeParamWithAliasedConstraint)
+{
+  const char* src =
+    "class C\n"
+    "primitive P\n"
+    "  fun f[Z: C #any, Y: Z!, A: C tag](a: A, z: Z!): Z! =>\n"
+    "    iftype A <: Y then a else consume z end\n";
+
+  TEST_COMPILE(src);
+
+  // Z can be C iso, and then a C tag isn't a Z.
+  const char* bad =
+    "class C\n"
+    "primitive P\n"
+    "  fun f[Z: C #any, Y: Z!, A: C tag](a: A, z: Z): Z =>\n"
+    "    iftype A <: Y then a else consume z end\n";
+
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1(bad, "function body isn't the result type");
+}
+
+// K provides I[B, A, T], so I's guarded m is for T <: A. X's type argument is
+// B's, so T <: X doesn't match every type that T <: A does, and K's m that
+// returns C ref doesn't fit I's m that returns C val.
+TEST_F(SubTypeTest, ProvidedMethodGuardsWithSwappedTypeArguments)
+{
+  const char* src =
+    "class C\n"
+    "interface I[Q: C #read, R: C #read, T: C #read]\n"
+    "  fun box m[X: Q](): C box => C\n"
+    "  fun box m[X: Q](): C val iftype T <: R => recover val C end\n"
+    "class K[A: C #read, B: C #read, T: C #read] is I[B, A, T]\n"
+    "  fun box m[X: B](): C box => C\n"
+    "  fun box m[X: B](): C val iftype T <: X => recover val C end\n"
+    "  fun box m[X: B](): C ref iftype T <: A => C\n";
+
+  TEST_ERRORS_1(src, "type does not implement its provides list");
+}
+
+// This program is valid, because Y's type argument has to be Z's. But if K
+// provides T, every K converts to T. That includes a K made where iftype
+// narrowing lets Z's type argument be (C ref | C val) (ponylang/ponyc#8105).
+// There Y's can be C ref, and accepting K would let a program write to a val.
+TEST_F(SubTypeTest, ProvidedMethodGuardOnTypeParamAndItsBoundIsRejected)
+{
+  const char* src =
+    "class C\n"
+    "trait T[Z: Any #read, A: Any #read]\n"
+    "  fun box f(): C box => C\n"
+    "  fun box f(): C ref iftype A <: Z => C\n"
+    "class K[Z: C #read, Y: Z, A: C #read] is T[Z, A]\n"
+    "  let c: C val\n"
+    "  new create(c': C val) => c = c'\n"
+    "  fun box f(): C box => c\n"
+    "  fun box f(): C ref iftype A <: Y => C\n";
+
+  TEST_ERRORS_1(src, "type does not implement its provides list");
+}
+
+// This program is valid: A and B are C #read, so A <: B and B <: A each hold
+// only when A and B have the same type argument. ponylang/ponyc#7983 tracks
+// the same rejection for type arguments.
+TEST_F(SubTypeTest, InterfaceMethodGuardsInOppositeDirections)
+{
+  const char* src =
+    "class C\n"
+    "interface I[A: C #read, B: C #read]\n"
+    "  fun f(): C box => C\n"
+    "  fun f(): C ref iftype A <: B => C\n"
+    "class K[A: C #read, B: C #read]\n"
+    "  fun f(): C box => C\n"
+    "  fun f(): C ref iftype B <: A => C\n"
+    "primitive P\n"
+    "  fun up[A: C #read, B: C #read](k: K[A, B] box): I[A, B] box => k\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// With N = OnlyHasG val and M = C val, both of K's guards hold, so K's method
+// gives a String where I's gives a U8. The compiler doesn't find that a C is an
+// OnlyGives, but an OnlyHasG is one, and a C is an OnlyHasG.
+TEST_F(SubTypeTest, InterfaceMethodGuardsRelatedThroughATypeParam)
+{
+  const char* src =
+    "class NoG\n"
+    "interface HasG\n"
+    "  fun box g(): Any val\n"
+    "interface Gives[X: Any val]\n"
+    "  fun box g(): X\n"
+    "interface OnlyGives\n"
+    "  fun box m[A: Any val, B: Any val](): (U8 | String)\n"
+    "  fun box m[A: Any val, B: Any val](): U8 iftype A <: Gives[B] val\n"
+    "interface OnlyHasG\n"
+    "  fun box m[A: Any val, B: Any val](): (U8 | String)\n"
+    "  fun box m[A: Any val, B: Any val](): U8 iftype A <: HasG val\n"
+    "class C\n"
+    "  fun box m[A: Any val, B: Any val](): (U8 | String) => 0\n"
+    "  fun box m[A: Any val, B: Any val](): (U8 | String) iftype A <: NoG val\n"
+    "    => 0\n"
+    "  fun box m[A: Any val, B: Any val](): U8 iftype A <: HasG val => 1\n"
+    "interface CLike\n"
+    "  fun box m[A: Any val, B: Any val](): (U8 | String)\n"
+    "  fun box m[A: Any val, B: Any val](): (U8 | String) iftype A <: NoG val\n"
+    "  fun box m[A: Any val, B: Any val](): U8 iftype A <: HasG val\n"
+    "interface I\n"
+    "  fun box f[N: OnlyGives val, M: N](): (U8 | String)\n"
+    "  fun box f[N: OnlyGives val, M: N](): U8 iftype M <: CLike val\n"
+    "class K\n"
+    "  fun box f[N: OnlyGives val, M: N](): (U8 | String) => 0\n"
+    "  fun box f[N: OnlyGives val, M: N](): (U8 | String) iftype M <: C val\n"
+    "    => \"\"\n"
+    "  fun box f[N: OnlyGives val, M: N](): U8 iftype M <: CLike val => 1\n"
+    "primitive P\n"
+    "  fun up(k: K val): I val => k\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// Y's type argument can be something other than Z's only because iftype
+// narrowing lets Z's be (C ref | C val) (ponylang/ponyc#8105).
+// ponylang/ponyc#7983 tracks accepting this program.
+TEST_F(SubTypeTest, TypeArgumentThatBoundsItsConstraintIsRejected)
+{
+  const char* src =
+    "class C\n"
+    "class D[Y: C #any, X: Y]\n"
+    "primitive P\n"
+    "  fun m[Z: C #any, Y: Z]() => D[Y, Z]\n";
+
+  TEST_ERRORS_1(src, "type argument is outside its constraint");
+}

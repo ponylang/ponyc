@@ -82,6 +82,8 @@ enum
   AST_FLAG_MAY_CONTINUE = 0x8000000, // Loop part has a reachable continue.
   // On a desugared array literal's TK_SEQ: eligible for constant array codegen.
   // On TK_ARROW, the bit is AST_FLAG_ARROW_EPH_VAL.
+  // On a specialization in a TK_METHODGROUP, the bit is
+  // AST_FLAG_COVERED_SHARED.
   AST_FLAG_CONST_ARRAY  = 0x10000000,
   // On TK_ARROW only (disjoint from TK_SEQ): ephemeral iso^ and trn^ left
   // viewpoints adapt as val instead of iso^ or trn^. Rebuild a TK_ARROW from
@@ -90,6 +92,12 @@ enum
   // again, copy the arrow and replace the side. After replacing the left
   // side, call ast_arrow_mark_provenance.
   AST_FLAG_ARROW_EPH_VAL = AST_FLAG_CONST_ARRAY,
+  // On an inherited specialization in a TK_METHODGROUP only (disjoint from
+  // TK_SEQ and TK_ARROW): the specializations before it match every type that
+  // it matches, but the compiler finds that only with GUARD_TYPEARGS_SHARED. It
+  // stays for the check of the provides list, and can lack a body. A call can
+  // still select it (see guard_typeargs_t in type/guard.h).
+  AST_FLAG_COVERED_SHARED = AST_FLAG_CONST_ARRAY,
   // Compiler-generated: an add_comparable eq/ne method, or a type that the
   // compiler writes from types the program wrote. A program can write a
   // TK_ARROW whose left side is a TK_ARROW, and the flatten pass rejects that

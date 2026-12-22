@@ -954,6 +954,27 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
     if(spec != NULL)
     {
+      // In a concrete type, only a specialization with AST_FLAG_COVERED_SHARED
+      // can lack a body. Only a type argument that isn't concrete, or one such
+      // as C iso^ (ponylang/ponyc#1931), selects it.
+      bool concrete = (t->underlying == TK_PRIMITIVE) ||
+        (t->underlying == TK_STRUCT) || (t->underlying == TK_CLASS) ||
+        (t->underlying == TK_ACTOR);
+
+      if(concrete && ast_checkflag(spec, AST_FLAG_COVERED_SHARED) &&
+        (ast_id(ast_childidx(spec, 7)) == TK_NONE) &&
+        (errors_get_count(opt->check.errors) == 0))
+      {
+        ast_error(opt->check.errors, spec,
+          "the type arguments of %s select this specialization of '%s', but "
+          "its provides list gives this specialization no body, or more than "
+          "one", ast_print_type(t->ast, opt->strtab), n->name);
+        ast_t* def = (ast_t*)ast_data(t->ast);
+        ast_error_continue(opt->check.errors, def,
+          "giving %s its own '%s' with the guard of that specialization "
+          "resolves this", ast_name(ast_child(def)), n->name);
+      }
+
       fun->ast = spec;
 
       // The specialization may name its type parameters differently from the

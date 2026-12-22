@@ -271,10 +271,18 @@ void type_assume_restore_state(type_assume_op_t op, type_assume_saved_t saved);
  * check, whatever happens to the checks it was made in. That holds only when
  * the answer depends on nothing but the pair and 'refute_tag', which must
  * then hold all the context the answer depends on, even where the
- * assumption's tag leaves some out. The caller refutes only a pair whose
- * failure isn't a conservative answer, such as a bound on the recursion.
+ * assumption's tag leaves some out. A failure that is only a
+ * conservative answer, such as a bound on the recursion, needs a 'refute_tag'
+ * of its own, which only a caller that treats it as one looks up.
  */
 void type_assume_leave_refuted(type_assume_op_t op, int refute_tag);
+
+/**
+ * Whether type_assume_leave_refuted recorded '(a, b)' under 'refute_tag'
+ * earlier in the current check. This doesn't use 'implies'.
+ */
+bool type_assume_refuted(type_assume_op_t op, ast_t* a, ast_t* b,
+  int refute_tag);
 
 /**
  * Discard the proven and refuted pairs for op, when a top-level check starts

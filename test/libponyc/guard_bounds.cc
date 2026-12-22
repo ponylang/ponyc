@@ -47,7 +47,14 @@ static const char* bounds_src =
   "    iftype M <: I1 then\n"
   "      k[M](m)\n"
   "    end\n"
-  "  fun k[P: I1](p: P) => None\n";
+  "  fun k[P: I1](p: P) => None\n"
+  "  fun j[M: Any val, N: (M | I1)](m: M, n: N, u: (M | I1),\n"
+  "    a: OrI1[M], v: box->M, p: (M, I1), d: Id[M]) => None\n"
+  "  fun l[M: I1, N: I2](m: M, n: N, i1: I1, i2: I2) => None\n"
+  "  fun o[M: Any val, N: M](m: M, n: N) => None\n"
+  "  fun q[M: Any #read](m: M, v: M->I1) => None\n"
+  "type OrI1[X: Any val] is (X | I1)\n"
+  "type Id[X: Any val] is X\n";
 
 TEST_F(GuardBoundsTest, ClauseBoundsItsTypeParameter)
 {
@@ -62,7 +69,7 @@ TEST_F(GuardBoundsTest, ClauseBoundsItsTypeParameter)
   ast_t* sups[] = {i1};
   guard_bounds_t* bounds = guard_bounds_make(subs, sups, 1, &opt);
 
-  ASSERT_FALSE(guard_bounds_has_other_subjects(bounds));
+  ASSERT_FALSE(guard_bounds_omits_clause(bounds));
   ASSERT_TRUE(narrowed_subtype(bounds, m, i1));
 
   // The clause says nothing about N, or about I2.
@@ -160,7 +167,7 @@ TEST_F(GuardBoundsTest, ClauseOrderDoesntMatter)
   guard_bounds_free(bounds);
 }
 
-TEST_F(GuardBoundsTest, OtherSubjectsAreReported)
+TEST_F(GuardBoundsTest, ClausesWithOtherSubjectsAreLeftOut)
 {
   DO(test_compile(bounds_src, "expr"));
   ast_t* m = param_type("f", 0);
@@ -171,7 +178,7 @@ TEST_F(GuardBoundsTest, OtherSubjectsAreReported)
   ast_t* subs[] = {u, m};
   ast_t* sups[] = {i1, i1};
   guard_bounds_t* bounds = guard_bounds_make(subs, sups, 2, &opt);
-  ASSERT_TRUE(guard_bounds_has_other_subjects(bounds));
+  ASSERT_TRUE(guard_bounds_omits_clause(bounds));
   ASSERT_TRUE(narrowed_subtype(bounds, m, i1));
   guard_bounds_free(bounds);
 
@@ -179,8 +186,109 @@ TEST_F(GuardBoundsTest, OtherSubjectsAreReported)
   ast_t* subs2[] = {aliased};
   ast_t* sups2[] = {i1};
   bounds = guard_bounds_make(subs2, sups2, 1, &opt);
-  ASSERT_TRUE(guard_bounds_has_other_subjects(bounds));
+  ASSERT_TRUE(guard_bounds_omits_clause(bounds));
   ASSERT_FALSE(narrowed_subtype(bounds, m, i1));
+  guard_bounds_free(bounds);
+}
+
+// M <: M would make M bound itself.
+TEST_F(GuardBoundsTest, ClauseWithItsTypeParameterOnTheRightIsLeftOut)
+{
+  DO(test_compile(bounds_src, "expr"));
+  ast_t* m = param_type("f", 0);
+  ast_t* i1 = param_type("f", 2);
+
+  ast_t* subs[] = {m, m};
+  ast_t* sups[] = {m, i1};
+  guard_bounds_t* bounds = guard_bounds_make(subs, sups, 2, &opt);
+  ASSERT_TRUE(guard_bounds_omits_clause(bounds));
+  ASSERT_TRUE(narrowed_subtype(bounds, m, i1));
+  guard_bounds_free(bounds);
+
+  // M in a union, an alias for one, a viewpoint and a tuple, and an alias for
+  // M.
+  for(size_t i : {2, 3, 4, 5, 6})
+  {
+    ast_t* subs2[] = {param_type("j", 0)};
+    ast_t* sups2[] = {param_type("j", i)};
+    bounds = guard_bounds_make(subs2, sups2, 1, &opt);
+    ASSERT_TRUE(guard_bounds_omits_clause(bounds));
+    guard_bounds_free(bounds);
+  }
+}
+
+// N <: M bounds N by M, and M <: N then bounds M by that N, whose constraint
+// names M as it was declared. f's M and N have the same constraint, and l's
+// don't.
+TEST_F(GuardBoundsTest, ClausesInOppositeDirectionsAreBothBounds)
+{
+  DO(test_compile(bounds_src, "expr"));
+
+  const struct { const char* method; bool different; } cases[] = {
+    {"f", false},
+    {"l", true}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.method);
+    ast_t* m = param_type(c.method, 0);
+    ast_t* n = param_type(c.method, 1);
+
+    ast_t* subs[] = {n, m};
+    ast_t* sups[] = {m, n};
+    guard_bounds_t* bounds = guard_bounds_make(subs, sups, 2, &opt);
+    ASSERT_FALSE(guard_bounds_omits_clause(bounds));
+    ASSERT_TRUE(narrowed_subtype(bounds, m, n));
+    ASSERT_EQ(c.different, narrowed_subtype(bounds, n, param_type("g", 1)));
+    ASSERT_EQ(c.different, narrowed_subtype(bounds, m, param_type("g", 2)));
+    guard_bounds_free(bounds);
+  }
+}
+
+// N's declared constraint names M, and that constraint doesn't bound M.
+TEST_F(GuardBoundsTest, ClauseWithRightSideBoundedByTheLeftIsABound)
+{
+  DO(test_compile(bounds_src, "expr"));
+  ast_t* m = param_type("j", 0);
+  ast_t* n = param_type("j", 1);
+  ASSERT_FALSE(is_subtype(m, n, NULL, &opt));
+
+  ast_t* subs[] = {m};
+  ast_t* sups[] = {n};
+  guard_bounds_t* bounds = guard_bounds_make(subs, sups, 1, &opt);
+  ASSERT_FALSE(guard_bounds_omits_clause(bounds));
+  ASSERT_TRUE(narrowed_subtype(bounds, m, n));
+  guard_bounds_free(bounds);
+}
+
+// M's only constraint is Any val, which N <: M gives to N too. With N as its
+// bound, M keeps it.
+TEST_F(GuardBoundsTest, ClauseThatReversesAConstraintIsABound)
+{
+  DO(test_compile(bounds_src, "expr"));
+  ast_t* m = param_type("o", 0);
+  ast_t* n = param_type("o", 1);
+  ASSERT_FALSE(is_subtype(m, n, NULL, &opt));
+
+  ast_t* subs[] = {m};
+  ast_t* sups[] = {n};
+  guard_bounds_t* bounds = guard_bounds_make(subs, sups, 1, &opt);
+  ASSERT_FALSE(guard_bounds_omits_clause(bounds));
+  ASSERT_TRUE(narrowed_subtype(bounds, m, n));
+  guard_bounds_free(bounds);
+}
+
+// The left side of a viewpoint doesn't make M bound itself.
+TEST_F(GuardBoundsTest, ClauseWithItsTypeParameterLeftOfAViewpointIsABound)
+{
+  DO(test_compile(bounds_src, "expr"));
+  ast_t* m = param_type("q", 0);
+  ast_t* v = param_type("q", 1);
+
+  ast_t* subs[] = {m};
+  ast_t* sups[] = {v};
+  guard_bounds_t* bounds = guard_bounds_make(subs, sups, 1, &opt);
+  ASSERT_FALSE(guard_bounds_omits_clause(bounds));
   guard_bounds_free(bounds);
 }
 

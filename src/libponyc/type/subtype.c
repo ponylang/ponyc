@@ -35,6 +35,13 @@ static bool is_check_cap_constraint(check_cap_t check_cap)
     (check_cap == CHECK_CAP_EQ_EXACT_EPH);
 }
 
+static cap_compare_t* constraint_cap_compare(check_cap_t check_cap)
+{
+  pony_assert(is_check_cap_constraint(check_cap));
+  return (check_cap == CHECK_CAP_EQ) ?
+    is_cap_sub_cap_constraint : is_cap_sub_cap_constraint_exact_eph;
+}
+
 
 // Counts of stops that cut short a subtype check: expansive_guard_stops tracks
 // pure recursion-divergence stops (#1216); non_monotone_guard_stops tracks
@@ -42,6 +49,10 @@ static bool is_check_cap_constraint(check_cap_t check_cap)
 // iftype specialization guards.
 static __pony_thread_local size_t expansive_guard_stops = 0;
 static __pony_thread_local size_t non_monotone_guard_stops = 0;
+
+// Whether a pair of methods that fails because of an iftype guard counts as a
+// stop. See subtype_never_related.
+static __pony_thread_local bool guard_failures_are_stops = false;
 
 static const char** snapshot_member_names(ast_t* members,
   const char** stack_buf, size_t stack_cap, size_t* out_count,
@@ -199,12 +210,8 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
     case CHECK_CAP_EQ:
     case CHECK_CAP_EQ_EXACT_EPH:
     {
-      bool ok = (check_cap == CHECK_CAP_EQ_EXACT_EPH) ?
-        is_cap_sub_cap_constraint_exact_eph(sub_cap, sub_eph, super_cap,
-          super_eph) :
-        is_cap_sub_cap_constraint(sub_cap, sub_eph, super_cap, super_eph);
-
-      if(ok)
+      if(constraint_cap_compare(check_cap)(sub_cap, sub_eph, super_cap,
+        super_eph))
         return true;
 
       cap_not_in_constraint_frame(sub, super, errorf, opt);
@@ -932,7 +939,7 @@ static ast_t* upper_bound_for_check(ast_t* type, check_cap_t check_cap,
 }
 
 // The type that an aggregate check looks through `type` to: an alias's body,
-// or a type parameter's or an arrow's upper bound. Under CHECK_CAP_EQ an
+// or a type parameter's or an arrow's upper bound. Under a constraint check an
 // arrow's upper bound doesn't prove the arrow's capability, so an arrow gives
 // nothing. Sets *def to a type parameter's definition, which the caller adds
 // to the path, and sets *owned when the caller must free the result. Returns
@@ -1345,11 +1352,8 @@ static bool isect_cap_passes(token_id cap, token_id eph, token_id super_cap,
       return is_cap_sub_cap(cap, eph, super_cap, super_eph);
 
     case CHECK_CAP_EQ:
-      return is_cap_sub_cap_constraint(cap, eph, super_cap, super_eph);
-
     case CHECK_CAP_EQ_EXACT_EPH:
-      return is_cap_sub_cap_constraint_exact_eph(cap, eph, super_cap,
-        super_eph);
+      return constraint_cap_compare(check_cap)(cap, eph, super_cap, super_eph);
 
     case CHECK_CAP_BOUND:
       return is_cap_sub_cap_bound(cap, eph, super_cap, super_eph);
@@ -2439,14 +2443,19 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
       if(out->spec_count > 0)
       {
         // The earlier specializations together can shadow this one. Their
-        // guards are simplified copies, with no narrowings to strip.
+        // guards are simplified copies, with no narrowings to strip. Whether a
+        // value converts can depend on the result, so this comparison needs
+        // GUARD_TYPEARGS_SEPARATE (guard.h). simplify_per_trait_member
+        // (pass/traits.c) must drop a specialization by the same comparison.
+        // If it drops more, the check of the provides list reports them as
+        // missing.
         size_t size = out->spec_count * sizeof(ast_t*);
         ast_t** owners = (ast_t**)ponyint_pool_alloc_size(size);
         memset(owners, 0, size);
 
         guard_rel_t rel = guard_set_shadows_3val(out->spec_guards, owners,
           out->spec_tps, out->spec_count, simp_guard, NULL, effective_tps,
-          NULL, NULL, opt);
+          GUARD_TYPEARGS_SEPARATE, NULL, NULL, opt);
         ponyint_pool_free_size(size, owners);
 
         shadowed = (rel == GUARD_REL_YES);
@@ -2719,12 +2728,12 @@ static guard_rel_t fun_overrides_under_bounds(group_method_t* sub,
   if(ok)
     return GUARD_REL_YES;
 
-  // The bounds leave out a clause whose left side isn't a plain type
-  // parameter, so a failed check doesn't show that the signature is wrong.
-  if(exp_stopped || nm_stopped || guard_bounds_has_other_subjects(bounds))
+  // The bounds can leave out a clause, so a failed check doesn't show that the
+  // signature is wrong.
+  if(exp_stopped || nm_stopped || guard_bounds_omits_clause(bounds))
   {
     *expansive_only = exp_stopped && !nm_stopped &&
-      !guard_bounds_has_other_subjects(bounds);
+      !guard_bounds_omits_clause(bounds);
     return GUARD_REL_INDETERMINATE;
   }
 
@@ -2955,6 +2964,15 @@ static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
         else
           *indet_fail = true;
 
+        continue;
+      }
+
+      // The compiler can't always show that two guarded methods are never
+      // chosen for the same types, so this failure doesn't rule out a type
+      // between `sub` and `super`.
+      if(guard_failures_are_stops)
+      {
+        *indet_fail = true;
         continue;
       }
 
@@ -3615,15 +3633,15 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   //
   // This rejects some valid programs. Z's set can hold capabilities that no
   // type argument can have: with Z: A #read, iftype Z <: (A ref | A tag)
-  // still gives Z #read. And in C[Y, Z] with Y: Z, sub is Z's bound A #any,
-  // which fails each of Y's instances.
-  if((check_cap == CHECK_CAP_EQ) && is_cap_set(type_start_cap(super)) &&
+  // still gives Z #read. It also rejects Z in constraint Y with Y: Z, where Y's
+  // type argument can only be Z's (see is_typeparam_sub_typeparam).
+  if(is_check_cap_constraint(check_cap) && is_cap_set(type_start_cap(super)) &&
     !cap_series_has_conversion(super) &&
     is_x_sub_x(sub, super_lower, check_cap, NULL, opt))
   {
     ast_free_unattached(super_lower);
     ast_t* r_super = viewpoint_reifytypeparam(super, super, opt);
-    bool ok = is_x_sub_each_instance(sub, super, NULL, r_super, CHECK_CAP_EQ,
+    bool ok = is_x_sub_each_instance(sub, super, NULL, r_super, check_cap,
       true, errorf, opt);
     ast_free_unattached(r_super);
     return ok;
@@ -3909,10 +3927,10 @@ static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
 
     // Comparing the two capability sets on their own would put X! in
     // constraint X, as #alias is in #any, but iso! isn't in constraint iso.
-    if(check_cap == CHECK_CAP_EQ)
+    if(is_check_cap_constraint(check_cap))
     {
-      if(same_typeparam_caps_fit(sub, super, is_cap_sub_cap_constraint, &k,
-        &missing))
+      if(same_typeparam_caps_fit(sub, super, constraint_cap_compare(check_cap),
+        &k, &missing))
         return true;
 
       if(k != TK_NONE)
@@ -3945,9 +3963,9 @@ static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
 
   switch(check_cap)
   {
-    case CHECK_CAP_EQ: cmp = is_cap_sub_cap_constraint; break;
+    case CHECK_CAP_EQ:
     case CHECK_CAP_EQ_EXACT_EPH:
-      cmp = is_cap_sub_cap_constraint_exact_eph;
+      cmp = constraint_cap_compare(check_cap);
       break;
     case CHECK_CAP_BOUND: cmp = is_cap_sub_cap_bound; break;
     default: cmp = is_cap_sub_cap; break;
@@ -3978,21 +3996,22 @@ static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
 }
 
 // Whether sub's type parameter is super's, or is bounded by it through a chain
-// of constraints. When it is and `unchanged` isn't NULL, sets *unchanged to
-// whether each constraint in the chain is the next type parameter as written,
-// with no `!`, `^` or recorded changes. When *unchanged is true, sub's type
-// argument has super's capability. With Y: X!, Y's type argument has X's
-// capability aliased, which differs when X can be iso or trn. A recorded
-// change in a constraint also sets *unchanged to false.
-static bool typeparam_bounded_by(ast_t* sub, ast_t* super, bool* unchanged)
+// of constraints. A constraint in the chain can change the capability: with
+// Y: X!, Y's type argument has X's capability aliased, which differs when X can
+// be iso or trn. When the result is true and `first_step` isn't NULL, sets
+// *first_step to NULL if no constraint in the chain has a `!`, a `^` or a
+// recorded change. sub's type argument then has super's capability. Otherwise
+// sets it to the definition whose constraint is the first step of the chain:
+// the definition that sub names, or an earlier one that it narrows.
+static bool typeparam_bounded_by(ast_t* sub, ast_t* super, ast_t** first_step)
 {
   // Dig through defs if there are multiple layers of directly-bound
   // type params (created through the collect_type_params function).
   ast_t* sub_def = typeparam_root((ast_t*)ast_data(sub));
   ast_t* super_def = typeparam_root((ast_t*)ast_data(super));
 
-  if(unchanged != NULL)
-    *unchanged = true;
+  if(first_step != NULL)
+    *first_step = NULL;
 
   if(sub_def == super_def)
     return true;
@@ -4002,6 +4021,7 @@ static bool typeparam_bounded_by(ast_t* sub, ast_t* super, bool* unchanged)
   // constraints rather than the original unreified definition.
   ast_t* walk = (ast_t*)ast_data(sub);
   astlist_t* visited = astlist_push(NULL, walk);
+  ast_t* first = NULL;
   bool found = false;
 
   while(true)
@@ -4025,9 +4045,12 @@ static bool typeparam_bounded_by(ast_t* sub, ast_t* super, bool* unchanged)
       break;
     }
 
-    if((unchanged != NULL) && ((type_eph(constraint) != TK_NONE) ||
+    if(first == NULL)
+      first = walk;
+
+    if((first_step != NULL) && ((type_eph(constraint) != TK_NONE) ||
       !cap_series_empty(constraint)))
-      *unchanged = false;
+      *first_step = first;
 
     ast_t* next_def = (ast_t*)ast_data(constraint);
 
@@ -4048,13 +4071,13 @@ static bool typeparam_bounded_by(ast_t* sub, ast_t* super, bool* unchanged)
   return found;
 }
 
-// Returns sub's constraint, a reference to the next type parameter in the
+// Returns def's constraint, a reference to the next type parameter in sub's
 // chain, with sub's recorded changes and `!` or `^` applied. The result is an
 // upper bound of sub that still names that type parameter. The caller frees
 // the result.
-static ast_t* typeparam_ref_as_constraint(ast_t* sub, pass_opt_t* opt)
+static ast_t* typeparam_ref_as_constraint(ast_t* sub, ast_t* def,
+  pass_opt_t* opt)
 {
-  ast_t* def = typeparam_root((ast_t*)ast_data(sub));
   ast_t* constraint = ast_childidx(def, 1);
   pony_assert(ast_id(constraint) == TK_TYPEPARAMREF);
 
@@ -4065,26 +4088,25 @@ static ast_t* typeparam_ref_as_constraint(ast_t* sub, pass_opt_t* opt)
 static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
-  bool unchanged;
+  ast_t* first_step;
 
-  if(typeparam_bounded_by(sub, super, &unchanged))
+  if(typeparam_bounded_by(sub, super, &first_step))
   {
-    if(!unchanged && (check_cap != CHECK_CAP_IGNORE))
+    if((first_step != NULL) && (check_cap != CHECK_CAP_IGNORE))
     {
       // A constraint in the chain changes the capability, such as the ! in
       // Y: X!, so compare one step along the chain. sub's chain to super is
       // then one constraint shorter, so the recursion ends.
-      ast_t* r_sub = typeparam_ref_as_constraint(sub, opt);
+      ast_t* r_sub = typeparam_ref_as_constraint(sub, first_step, opt);
       bool ok = is_x_sub_x(r_sub, super, check_cap, errorf, opt);
 
       if(!ok && (errorf != NULL))
       {
-        ast_t* def = typeparam_root((ast_t*)ast_data(sub));
         ast_error_frame(errorf, sub,
           "%s is not a subtype of %s: %s's constraint is %s",
           ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
-          ast_name(ast_child(def)),
-          ast_print_type(ast_childidx(def, 1), opt->strtab));
+          ast_name(ast_child(first_step)),
+          ast_print_type(ast_childidx(first_step, 1), opt->strtab));
       }
 
       ast_free_unattached(r_sub);
@@ -4103,6 +4125,14 @@ static bool is_typeparam_sub_typeparam(ast_t* sub, ast_t* super,
     return is_same_typeparam_sub_cap(sub, super, check_cap, errorf, opt);
   }
 
+  // When Z's capability is a set, this rejects valid programs with Y: Z, where
+  // Y's type argument can only be Z's: D[Y, Z] for class D[X, W: X]
+  // (ponylang/ponyc#7983), and a conversion of Get[Z] to Get[Y] for an
+  // interface Get with a method that returns its type parameter. Accepting them
+  // isn't safe while iftype narrowing lets a type argument that isn't concrete,
+  // such as (C ref | C val), satisfy Z's constraint (ponylang/ponyc#8105). A
+  // comparison of iftype guards can treat the two as one (guard_typeargs_t in
+  // guard.h).
   if(errorf != NULL)
   {
     ast_error_frame(errorf, sub,
@@ -4295,8 +4325,7 @@ static bool arrow_caps_meet_constraint(ast_t* arrow, token_id super_cap,
   if(!viewpoint_possible_caps(arrow, caps, ephs, &count, opt))
     return false;
 
-  cap_compare_t* cmp = (check_cap == CHECK_CAP_EQ_EXACT_EPH) ?
-    is_cap_sub_cap_constraint_exact_eph : is_cap_sub_cap_constraint;
+  cap_compare_t* cmp = constraint_cap_compare(check_cap);
 
   for(int i = 0; i < count; i++)
   {
@@ -4642,6 +4671,22 @@ static void subtype_record_expansive_stop(void)
   subtype_cache_subtree_poisoned_set(true);
 }
 
+bool subtype_never_related(ast_t* sub, ast_t* super, subtype_check_t* check,
+  bool* stopped, pass_opt_t* opt)
+{
+  if(check(sub, super, stopped, opt) || *stopped)
+    return false;
+
+  if(guard_failures_are_stops)
+    return true;
+
+  guard_failures_are_stops = true;
+  bool can_be_related = false;
+  bool ok = check(sub, super, &can_be_related, opt);
+  guard_failures_are_stops = false;
+  return !ok && !can_be_related;
+}
+
 subtype_non_monotone_state_t subtype_non_monotone_begin(void)
 {
   subtype_non_monotone_state_t saved = { non_monotone_floor, dontcare_exact };
@@ -4663,6 +4708,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.non_monotone_floor = non_monotone_floor;
   saved.expansive_guard_stops = expansive_guard_stops;
   saved.non_monotone_guard_stops = non_monotone_guard_stops;
+  saved.guard_failures_are_stops = guard_failures_are_stops;
   saved.subtype_pushes = subtype_pushes;
   saved.method_comparisons = method_comparisons;
   saved.temp_typeparam_depth = temp_typeparam_depth;
@@ -4676,6 +4722,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   non_monotone_floor = 0;
   expansive_guard_stops = 0;
   non_monotone_guard_stops = 0;
+  guard_failures_are_stops = false;
   subtype_pushes = 0;
   method_comparisons = 0;
   temp_typeparam_depth = 0;
@@ -4695,6 +4742,7 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   non_monotone_floor = saved.non_monotone_floor;
   expansive_guard_stops = saved.expansive_guard_stops;
   non_monotone_guard_stops = saved.non_monotone_guard_stops;
+  guard_failures_are_stops = saved.guard_failures_are_stops;
   subtype_pushes = saved.subtype_pushes;
   method_comparisons = saved.method_comparisons;
   temp_typeparam_depth = saved.temp_typeparam_depth;
@@ -4814,17 +4862,25 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
 // the same definitions that differ in more than capabilities can stack before
 // the recursion-divergence guard stops the check; see is_x_sub_x.
 
-// The bits of is_x_sub_x's cache mode: the check kind, whether `this` can be
-// ref, and whether is_subtype_exact_dontcare is running. The cache mode is
-// also the tag of each subtype assumption, apart from the structure
-// assumptions below.
-#define CACHE_MODE_CHECK_CAP 0x3f
+// The bits of is_x_sub_x's cache mode: the check kind, whether
+// guard_failures_are_stops is set, whether `this` can be ref, and whether
+// is_subtype_exact_dontcare is running. The cache mode is also the tag of each
+// subtype assumption, apart from the structure assumptions below.
+#define CACHE_MODE_CHECK_CAP 0x1f
+#define CACHE_MODE_GUARD_STOPS 0x20
 #define CACHE_MODE_THIS_CAN_BE_REF 0x40
 #define CACHE_MODE_DONTCARE_EXACT 0x80
 
 // The tag of an assumption about a nominal type's structure alone, with no
 // capabilities; see is_capless_assumption.
 #define ASSUME_TAG_CAPLESS 0x100
+
+// Added to the cache mode to tag a pair whose check stopped while
+// guard_failures_are_stops was set. A stop there can only make
+// subtype_never_related give false, which is always safe, so later queries
+// reuse it. Without that, a chain of interfaces with iftype guards takes
+// exponential time.
+#define REFUTED_TAG_STOPPED 0x200
 
 // Whether the subtype check of two nominal types is a capability comparison
 // together with a check of the structure that ignores both capabilities and
@@ -5056,6 +5112,7 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   uint8_t cache_mode =
     (uint8_t)((uint8_t)check_cap |
       (dontcare_exact ? CACHE_MODE_DONTCARE_EXACT : 0) |
+      (guard_failures_are_stops ? CACHE_MODE_GUARD_STOPS : 0) |
       (viewpoint_this_can_be_ref(opt) ? CACHE_MODE_THIS_CAN_BE_REF : 0));
 
   // Skip the cache when the caller is collecting diagnostics. Two
@@ -5095,6 +5152,7 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
         if(subtype_cache_min_match_idx_get() > 0)
           subtype_cache_min_match_idx_set(0);
       }
+
       return hit.result;
     }
   }
@@ -5172,15 +5230,26 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     bool structural = is_capless_assumption(sub, super, opt);
     int tag = structural ?
       (ASSUME_TAG_CAPLESS | (cache_mode &
-        (CACHE_MODE_THIS_CAN_BE_REF | CACHE_MODE_DONTCARE_EXACT))) :
+        (CACHE_MODE_THIS_CAN_BE_REF | CACHE_MODE_DONTCARE_EXACT |
+          CACHE_MODE_GUARD_STOPS))) :
       cache_mode;
 
     // A call that reports errors or mentions temporary type parameters doesn't
     // use refuted pairs.
+    bool use_refuted = (errorf == NULL) && !mentions_temp;
+
+    if(guard_failures_are_stops && use_refuted &&
+      type_assume_refuted(TYPE_ASSUME_SUBTYPE, sub, super,
+        cache_mode | REFUTED_TAG_STOPPED))
+    {
+      subtype_record_guard_stop();
+      return false;
+    }
+
     int rests_on = INT_MAX;
     int matched = type_assume_enter_tagged(TYPE_ASSUME_SUBTYPE, sub, super,
-      tag, assumption_implies, (errorf == NULL) && !mentions_temp, cache_mode,
-      non_monotone_floor, &rests_on);
+      tag, assumption_implies, use_refuted, cache_mode, non_monotone_floor,
+      &rests_on);
 
     if(matched == TYPE_ASSUME_REFUTED)
       return false;
@@ -5240,8 +5309,9 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     // which reach places the same way. The guard doesn't try that route for
     // a check above it: there the values can be other types that reach can't
     // place (ponylang/ponyc#7653). The guard's `false` is marked as poisoned,
-    // so nothing caches it or records it as refuted, and counted in
-    // expansive_guard_stops or non_monotone_guard_stops.
+    // so nothing caches it or records it as refuted (REFUTED_TAG_STOPPED
+    // records it as a stop), and counted in expansive_guard_stops or
+    // non_monotone_guard_stops.
     //
     // The four call sites in is_reified_fun_sub_fun (covariant result
     // for TK_NEW and TK_FUN/TK_BE, contravariant type-parameter
@@ -5346,6 +5416,9 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
       // capability comparison uses it. A poisoned failure is a conservative
       // answer, not a refutation.
       type_assume_leave_refuted(TYPE_ASSUME_SUBTYPE, cache_mode);
+    } else if(guard_failures_are_stops) {
+      type_assume_leave_refuted(TYPE_ASSUME_SUBTYPE,
+        cache_mode | REFUTED_TAG_STOPPED);
     } else {
       type_assume_leave(TYPE_ASSUME_SUBTYPE);
     }
