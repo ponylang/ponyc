@@ -23,6 +23,7 @@
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
 #include "../type/viewpoint.h"
+#include "../pkg/ifdef.h"
 #include "../pkg/package.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -3036,6 +3037,9 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
   if(no_comparable)
     ast_add_internal_annotation(def, NO_COMPARABLE_ANNOTATION, opt->strtab);
+
+  // The class is outside every ifdef that the literal is in.
+  data_models_mark(def, data_models_at(ast, opt), opt);
 
   ast_setflag(def, AST_FLAG_OBJECT_LITERAL);
 

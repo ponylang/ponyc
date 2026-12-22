@@ -226,6 +226,13 @@ bool is_machine_word(ast_t* type);
 
 bool is_signed(ast_t* type);
 
+/** The smallest number of bits that an integer type has on the platforms with
+ * one of the given data models (a set of data_model_t). For an empty set, a
+ * platform-sized type has 32 bits. The type must be one that is_integer
+ * accepts.
+ */
+uint32_t integer_min_width(ast_t* type, int data_models);
+
 // Whether a constructor can be called on `typeparam`, a TK_TYPEPARAM: its
 // constraint is one concrete type, an interface or trait with a constructor, a
 // constructable type parameter, or an intersection with such a member. A union

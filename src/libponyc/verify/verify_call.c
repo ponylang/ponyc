@@ -1,9 +1,12 @@
 #include "verify_call.h"
 #include "../ast/id.h"
 #include "../expr/call.h"
+#include "../pkg/ifdef.h"
 #include "../pkg/package.h"
 #include "../type/lookup.h"
+#include "../type/subtype.h"
 #include "ponyassert.h"
+#include <string.h>
 
 
 // The call that a method reference `ast` is called by, with the reference's
@@ -231,4 +234,84 @@ bool verify_ffi_call(pass_opt_t* opt, ast_t* ast)
   }
 
   return true;
+}
+
+bool verify_shift_count(pass_opt_t* opt, ast_t* call)
+{
+  pony_assert(ast_id(call) == TK_CALL);
+  AST_GET_CHILDREN(call, method_ref, positional);
+
+  if((ast_id(method_ref) != TK_FUNREF) && (ast_id(method_ref) != TK_FUNCHAIN))
+    return true;
+
+  AST_GET_CHILDREN(method_ref, receiver, method);
+
+  if(ast_id(method) != TK_ID)
+    return true;
+
+  const char* name = ast_name(method);
+
+  if((strcmp(name, "shl") != 0) && (strcmp(name, "shr") != 0) &&
+    (strcmp(name, "shl_unsafe") != 0) && (strcmp(name, "shr_unsafe") != 0))
+    return true;
+
+  // A field with a box type that is read through `this` has a viewpoint, which
+  // doesn't matter for the width.
+  ast_t* type = ast_type(receiver);
+
+  while((type != NULL) && (ast_id(type) == TK_ARROW))
+    type = ast_childidx(type, 1);
+
+  if((type == NULL) || !is_integer(type))
+    return true;
+
+  // A literal in parentheses is in one more sequence.
+  ast_t* count = ast_child(positional);
+
+  while((count != NULL) && (ast_id(count) == TK_SEQ) &&
+    (ast_childcount(count) == 1))
+    count = ast_child(count);
+
+  if((count == NULL) || (ast_id(count) != TK_INT))
+    return true;
+
+  // Most counts are less than the width on every platform.
+  uint32_t width = integer_min_width(type, 0);
+
+  if(lexint_cmp64(ast_int(count), width) < 0)
+    return true;
+
+  int models = data_models_at(call, opt);
+  width = integer_min_width(type, models);
+
+  if(lexint_cmp64(ast_int(count), width) < 0)
+    return true;
+
+  ast_error(opt->check.errors, count, "shift amount must be less than the type's width");
+
+  uint32_t max_width = integer_min_width(type, DATA_MODEL_LP64);
+
+  if((width < max_width) && (lexint_cmp64(ast_int(count), max_width) < 0))
+  {
+    // The name without a capability or the name of an alias.
+    const char* names[] = {"ISize", "USize", "ILong", "ULong"};
+    const char* type_name = NULL;
+
+    for(size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+    {
+      if(is_literal(type, names[i]))
+        type_name = names[i];
+    }
+
+    pony_assert(type_name != NULL);
+    bool only_lp64 = integer_min_width(type, DATA_MODEL_LLP64) < max_width;
+
+    ast_error_continue(opt->check.errors, call,
+      "%s has only %u bits on some platforms; use %s, or put a shift by %u or "
+      "more in 'ifdef %s'", type_name, width,
+      is_signed(type) ? "I64" : "U64", width,
+      only_lp64 ? "lp64" : "not ilp32");
+  }
+
+  return false;
 }

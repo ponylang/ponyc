@@ -68,6 +68,7 @@ add_executable(libponyc.tests
     refer.cc
     remove_tree.cc
     scope.cc
+    shift_count.cc
     source.cc
     stable_type.cc
     subexpr_scope.cc

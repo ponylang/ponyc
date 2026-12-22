@@ -11,6 +11,12 @@ bool verify_function_call(pass_opt_t* opt, ast_t* ast);
 bool verify_behaviour_call(pass_opt_t* opt, ast_t* ast);
 bool verify_ffi_call(pass_opt_t* opt, ast_t* ast);
 
+/** Check that a call doesn't shift a value of a concrete integer type by an
+ * integer literal that isn't less than the type's width. For a platform-sized
+ * type, that is its smallest width on the data models that can reach the call.
+ */
+bool verify_shift_count(pass_opt_t* opt, ast_t* call);
+
 PONY_EXTERN_C_END
 
 #endif

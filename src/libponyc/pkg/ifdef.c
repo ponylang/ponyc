@@ -439,6 +439,153 @@ bool ifdef_cond_normalise(ast_t** astp, pass_opt_t* opt)
 }
 
 
+// The values that a condition can have.
+typedef struct cond_values_t
+{
+  bool can_be_true;
+  bool can_be_false;
+} cond_values_t;
+
+// The values that the given condition can have for the given data model.
+static cond_values_t cond_values(ast_t* ast, data_model_t model)
+{
+  cond_values_t r = {true, true};
+
+  switch(ast_id(ast))
+  {
+    case TK_IFDEFAND:
+    case TK_IFDEFOR:
+    {
+      AST_GET_CHILDREN(ast, left, right);
+      cond_values_t a = cond_values(left, model);
+      cond_values_t b = cond_values(right, model);
+
+      if(ast_id(ast) == TK_IFDEFAND)
+      {
+        r.can_be_true = a.can_be_true && b.can_be_true;
+        r.can_be_false = a.can_be_false || b.can_be_false;
+      } else {
+        r.can_be_true = a.can_be_true || b.can_be_true;
+        r.can_be_false = a.can_be_false && b.can_be_false;
+      }
+      break;
+    }
+
+    case TK_IFDEFNOT:
+    {
+      cond_values_t a = cond_values(ast_child(ast), model);
+      r.can_be_true = a.can_be_false;
+      r.can_be_false = a.can_be_true;
+      break;
+    }
+
+    case TK_IFDEFFLAG:
+    {
+      const char* name = ast_name(ast_child(ast));
+      data_model_t flag = DATA_MODEL_ALL;
+
+      if(strcmp(name, OS_ILP32_NAME) == 0)
+        flag = DATA_MODEL_ILP32;
+      else if(strcmp(name, OS_LLP64_NAME) == 0)
+        flag = DATA_MODEL_LLP64;
+      else if(strcmp(name, OS_LP64_NAME) == 0)
+        flag = DATA_MODEL_LP64;
+
+      if(flag != DATA_MODEL_ALL)
+      {
+        r.can_be_true = flag == model;
+        r.can_be_false = flag != model;
+      }
+      break;
+    }
+
+    default:
+      pony_assert(0);
+      break;
+  }
+
+  return r;
+}
+
+
+static const struct
+{
+  data_model_t model;
+  const char* excluded_annotation;
+} data_models[] =
+{
+  { DATA_MODEL_ILP32, "ponyint_not_ilp32" },
+  { DATA_MODEL_LLP64, "ponyint_not_llp64" },
+  { DATA_MODEL_LP64, "ponyint_not_lp64" }
+};
+
+static const size_t data_model_count =
+  sizeof(data_models) / sizeof(data_models[0]);
+
+
+int ifdef_data_models(ast_t* cond)
+{
+  pony_assert(cond != NULL);
+
+  int models = 0;
+
+  for(size_t i = 0; i < data_model_count; i++)
+  {
+    if(cond_values(cond, data_models[i].model).can_be_true)
+      models |= data_models[i].model;
+  }
+
+  return models;
+}
+
+
+void data_models_mark(ast_t* ast, int models, pass_opt_t* opt)
+{
+  pony_assert(ast != NULL);
+
+  for(size_t i = 0; i < data_model_count; i++)
+  {
+    if((models & data_models[i].model) == 0)
+      ast_add_internal_annotation(ast, data_models[i].excluded_annotation,
+        opt->strtab);
+  }
+}
+
+
+int data_models_at(ast_t* ast, pass_opt_t* opt)
+{
+  pony_assert(ast != NULL);
+
+  int models = DATA_MODEL_ALL;
+
+  for(; ast != NULL; ast = ast_parent(ast))
+  {
+    for(size_t i = 0; i < data_model_count; i++)
+    {
+      if(ast_has_annotation(ast, data_models[i].excluded_annotation,
+        opt->strtab))
+        models &= ~data_models[i].model;
+    }
+
+    // The expr pass marks the branches of an ifdef when it removes the ifdef,
+    // which is after it has checked them.
+    ast_t* parent = ast_parent(ast);
+
+    if((parent != NULL) && (ast_id(parent) == TK_IFDEF))
+    {
+      AST_GET_CHILDREN(parent, cond, then_clause, else_clause, else_cond);
+
+      if(ast == then_clause)
+        models &= ifdef_data_models(cond);
+      else if(ast == else_clause)
+        models &= ifdef_data_models(else_cond);
+    }
+  }
+
+  return models;
+}
+
+
 bool ifdef_cond_eval(ast_t* ast, pass_opt_t* opt)
 {
   pony_assert(ast != NULL);

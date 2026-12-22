@@ -1463,7 +1463,7 @@ LLVMValueRef gen_shl(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
     if(is_always_true(too_wide))
     {
       ast_error(c->opt->check.errors, right,
-        "shift amount greater than type width");
+        "shift amount must be less than the type's width");
       return NULL;
     }
   }
@@ -1564,7 +1564,7 @@ LLVMValueRef gen_shr(compile_t* c, ast_t* call, ast_t* left, ast_t* right,
     if(is_always_true(too_wide))
     {
       ast_error(c->opt->check.errors, right,
-        "shift amount greater than type width");
+        "shift amount must be less than the type's width");
       return NULL;
     }
   }

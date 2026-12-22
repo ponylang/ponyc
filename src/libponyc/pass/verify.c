@@ -1205,6 +1205,10 @@ ast_result_t pass_verify(ast_t** astp, pass_opt_t* options)
     case TK_BECHAIN:
     case TK_NEWBEREF:     r = verify_behaviour_call(options, ast); break;
     case TK_FFICALL:      r = verify_ffi_call(options, ast); break;
+    case TK_CALL:
+                          ast_inheritflags(ast);
+                          r = verify_shift_count(options, ast);
+                          break;
     case TK_PARAM:        r = verify_param(options, ast); break;
     case TK_TRY:
     case TK_TRY_NO_CHECK: r = verify_try(options, ast); break;

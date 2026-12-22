@@ -13,6 +13,7 @@
 #include "../ast/astbuild.h"
 #include "../expr/literal.h"
 #include "../pass/traits.h"
+#include "../pkg/ifdef.h"
 #include "../pkg/program.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -5912,6 +5913,37 @@ bool is_signed(ast_t* type)
     is_literal(type, "I128") ||
     is_literal(type, "ILong") ||
     is_literal(type, "ISize");
+}
+
+uint32_t integer_min_width(ast_t* type, int data_models)
+{
+  static const struct
+  {
+    const char* name;
+    uint32_t width;
+  } fixed[] =
+  {
+    { "I8", 8 }, { "U8", 8 },
+    { "I16", 16 }, { "U16", 16 },
+    { "I32", 32 }, { "U32", 32 },
+    { "I64", 64 }, { "U64", 64 },
+    { "I128", 128 }, { "U128", 128 }
+  };
+
+  for(size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++)
+  {
+    if(is_literal(type, fixed[i].name))
+      return fixed[i].width;
+  }
+
+  int narrow = DATA_MODEL_ILP32;
+
+  if(is_literal(type, "ILong") || is_literal(type, "ULong"))
+    narrow |= DATA_MODEL_LLP64;
+  else
+    pony_assert(is_literal(type, "ISize") || is_literal(type, "USize"));
+
+  return ((data_models == 0) || ((data_models & narrow) != 0)) ? 32 : 64;
 }
 
 // The type parameters that a walk through their constraints has passed.
