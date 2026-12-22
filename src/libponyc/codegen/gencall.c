@@ -1676,7 +1676,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       args[0] = gen_constructor_receiver(c, t, ast, embed_field);
       is_new_call = true;
 
-      if((ast_id(postfix) == TK_NEWREF) && (t->underlying == TK_CLASS) &&
+      if((t->underlying == TK_CLASS) &&
         (((compile_type_t*)t->c_type)->final_fn != NULL) &&
         (embed_field == NULL))
         final_object = args[0];

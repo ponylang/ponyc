@@ -2684,6 +2684,30 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
   deferred_reify_free(method_def);
 
   token_id can_error = ast_id(ast_childidx(method_ast, 6));
+
+  if(ast_id(lhs) == TK_NEWAPP)
+  {
+    // The lambda's body is a separate method, so the narrowings of the iftypes
+    // around the partial application don't apply in it.
+    ast_t* outside = ast;
+
+    for(ast_t* p = typeparam_then_iftype(ast, NULL); p != NULL;
+      p = typeparam_then_iftype(p, NULL))
+      outside = ast_parent(p);
+
+    ast_t* body_type = typeparam_write_parents_leaving(receiver_type, ast);
+    ast_t* body_typeargs = (type_args != NULL) ?
+      typeparam_write_parents_leaving(type_args, ast) : NULL;
+
+    can_error = (lookup_total_constructor(opt, outside, body_type,
+      ast_name(method), body_typeargs) != NULL) ? TK_NONE : TK_QUESTION;
+
+    ast_free_unattached(body_type);
+
+    if(body_typeargs != NULL)
+      ast_free_unattached(body_typeargs);
+  }
+
   const char* recv_name = module_hygienic_id(t, opt);
 
   // Build lambda expression.

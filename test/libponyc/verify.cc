@@ -33333,3 +33333,691 @@ TEST_F(VerifyTest, MatchGuardOrPatternConsumeWithExitBeforeItCompiles)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_WithQuestionMark)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "class C\n"
+    "  new ref make() ? => error\n"
+    "primitive P\n"
+    "  fun iface[B: Maker ref](): B ? => B.make()?\n"
+    "  fun cls[B: C ref](): B ? => B.make()?\n"
+    "  fun isect[B: (C ref & Maker ref)](): B ? => B.make()?\n"
+    "  fun value[B: Maker ref](b: B): B ? => b.make()?\n"
+    "  fun in_try[B: Maker ref](): (B | None) => try B.make()? else None end\n"
+    "  fun lam[B: Maker ref](): {(): B ?} => {(): B ? => B.make()?}\n"
+    "  fun recovered[B: Maker ref](): B ? => recover B.make()? end\n"
+    "  fun obj[B: Maker ref]() ? =>\n"
+    "    object\n"
+    "      let x: B = B.make()?\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_SugaredForms)
+{
+  const char* src =
+    "interface val Num\n"
+    "  new val create(x: U8) ?\n"
+    "  new val add_partial(x: U8) ?\n"
+    "primitive P\n"
+    "  fun call[B: Num](): B ? => B(1)?\n"
+    "  fun op[B: Num](): B ? => B +? 1";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_SugaredCallNoQuestionMark)
+{
+  const char* src =
+    "interface val Num\n"
+    "  new val create(x: U8) ?\n"
+    "  new val add_partial(x: U8) ?\n"
+    "primitive P\n"
+    "  fun f[B: Num](): B ? => B(1)";
+
+  TEST_ERRORS_1(src,
+    "call is not partial but the method is - a question mark is required "
+    "after this call");
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_ExplicitCreate)
+{
+  const char* src =
+    "interface val Maker\n"
+    "  new val create() ?\n"
+    "  fun size(): USize\n"
+    "primitive P\n"
+    "  fun f[B: Maker](): B ? => B.create()?\n"
+    "  fun g[B: Maker](): USize ? => B.create()?.size()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_ImplicitCreateValue)
+{
+  const char* src =
+    "interface val Maker\n"
+    "  new val create() ?\n"
+    "  fun size(): USize\n"
+    "primitive P\n"
+    "  fun f[B: Maker](): B ? => B";
+
+  TEST_ERRORS_1(src,
+    "call is not partial but the method is - a question mark is required "
+    "after this call");
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_ImplicitCreateReceiver)
+{
+  const char* src =
+    "interface val Maker\n"
+    "  new val create() ?\n"
+    "  fun size(): USize\n"
+    "primitive P\n"
+    "  fun f[B: Maker](): USize ? => B.size()";
+
+  TEST_ERRORS_1(src,
+    "call is not partial but the method is - a question mark is required "
+    "after this call");
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_Generic)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make[X: Any val](x: X) ?\n"
+    "primitive P\n"
+    "  fun written[B: Maker ref](): B ? => B.make[U8](1)?\n"
+    "  fun inferred[B: Maker ref](): B ? => B.make(U8(1))?\n"
+    "  fun applied[B: Maker ref](): {(U8): B ?} => B~make[U8]()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_GenericNotPartial)
+{
+  const char* src =
+    "interface MakerN\n"
+    "  new ref make[X: Any val](x: X)\n"
+    "interface Default\n"
+    "  new ref make[X: Any val = U8]()\n"
+    "class C\n"
+    "  new make[X: Any val](x: X) => None\n"
+    "primitive P\n"
+    "  fun written[B: MakerN ref](): B => B.make[U8](1)\n"
+    "  fun inferred[B: MakerN ref](): B => B.make(U8(1))\n"
+    "  fun applied[B: MakerN ref](): {(U8): B} => B~make[U8]()\n"
+    "  fun default[B: Default ref](): B => B.make()\n"
+    "  fun default_applied[B: Default ref](): {(): B} => B~make()\n"
+    "  fun cls(): {(U8): C} => C~make[U8]()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_Specialized)
+{
+  // The constraint's type argument selects the specialization, and the call is
+  // partial if that one is.
+  const char* src =
+    "class C[T: Any val]\n"
+    "  new ref make() ? => error\n"
+    "  new ref make() iftype T <: U8 => None\n"
+    "primitive P\n"
+    "  fun selected[B: C[U8] ref](): B => B.make()\n"
+    "  fun not_selected[B: C[U16] ref](): B ? => B.make()?\n"
+    "  fun undecided[T: Any val, B: C[T] ref](): B ? => B.make()?";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_PartialApplication)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "primitive P\n"
+    "  fun static_receiver[B: Maker ref](): {(): B ?} => B~make()\n"
+    "  fun value[B: Maker ref](b: B): {(): B ?} => b~make()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_PartialApplicationIsPartial)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "primitive P\n"
+    "  fun f[B: Maker ref](): {(): B} => B~make()";
+
+  TEST_ERRORS_1(src,
+    "function body isn't the result type");
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_NoQuestionMarkInterface)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "primitive P\n"
+    "  fun f[B: Maker ref](): B ? => B.make()";
+
+  TEST_ERRORS_1(src,
+    "call is not partial but the method is - a question mark is required "
+    "after this call");
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_NoQuestionMarkClass)
+{
+  const char* src =
+    "class C\n"
+    "  new ref make() ? => error\n"
+    "primitive P\n"
+    "  fun f[B: C ref](): B ? => B.make()";
+
+  TEST_ERRORS_1(src,
+    "call is not partial but the method is - a question mark is required "
+    "after this call");
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_NoQuestionMarkIntersection)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "class C\n"
+    "  new ref make() ? => error\n"
+    "primitive P\n"
+    "  fun f[B: (C ref & Maker ref)](): B ? => B.make()";
+
+  TEST_ERRORS_1(src,
+    "call is not partial but the method is - a question mark is required "
+    "after this call");
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_NoQuestionMarkInDefault)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref create() ?\n"
+    "primitive P\n"
+    "  fun f[B: Maker ref](x: B = B.create()) => None";
+
+  TEST_ERRORS_2(src,
+    "call is not partial but the method is - a question mark is required "
+    "after this call",
+    "a default argument can't raise an error");
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_NotPartial)
+{
+  const char* src =
+    "interface MakerN\n"
+    "  new ref make()\n"
+    "primitive P\n"
+    "  fun f[B: MakerN ref](): B ? => B.make()?";
+
+  TEST_ERRORS_2(src,
+    "call is partial but the method is not - this question mark should be "
+    "removed",
+    "function signature is marked as partial but the function body cannot "
+    "raise an error");
+}
+
+TEST_F(VerifyTest, PartialCallToActorConstructor)
+{
+  const char* src =
+    "actor A\n"
+    "  new make() => None\n"
+    "primitive P\n"
+    "  fun f(): A ? => A.make()?";
+
+  TEST_ERRORS_2(src,
+    "call is partial but the method is not - this question mark should be "
+    "removed",
+    "function signature is marked as partial but the function body cannot "
+    "raise an error");
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_OneMemberNotPartial)
+{
+  // A type argument has to fit both members, so its constructor can't raise an
+  // error. Neither member is a subtype of the other.
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "  fun a()\n"
+    "interface MakerN\n"
+    "  new ref make()\n"
+    "  fun b()\n"
+    "primitive P\n"
+    "  fun f[B: (Maker ref & MakerN ref)](): B => B.make()\n"
+    "  fun g[B: (MakerN ref & Maker ref)](): B => B.make()\n"
+    "  fun f_applied[B: (Maker ref & MakerN ref)](): {(): B} => B~make()\n"
+    "  fun g_applied[B: (MakerN ref & Maker ref)](): {(): B} => B~make()\n"
+    "  fun narrowed[B: Maker ref](): (B | None) =>\n"
+    "    iftype B <: MakerN ref then B.make() end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_OtherMemberHasFunction)
+{
+  // A function with the constructor's name isn't one, so it doesn't count.
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "interface F\n"
+    "  fun make()\n"
+    "primitive P\n"
+    "  fun f[B: (Maker ref & F ref)](): B ? => B.make()?";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_IndirectConstraint)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "  fun a()\n"
+    "interface MakerN\n"
+    "  new ref make()\n"
+    "  fun b()\n"
+    "type Both is (Maker ref & MakerN ref)\n"
+    "primitive P\n"
+    "  fun alias[B: Both](): B => B.make()\n"
+    "  fun chain[A: Both, B: A](): B => B.make()\n"
+    "  fun unconstrained[X, B: (X & Maker ref)](): B ? => B.make()?\n"
+    "class W[B: Both]\n"
+    "  let b: B\n"
+    "  new create(b': B) => b = consume b'\n"
+    "  fun f(): Any => b.make()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_IndirectNarrowing)
+{
+  // B has to fit A, so it is narrowed where A is.
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "  fun a()\n"
+    "interface MakerN\n"
+    "  new ref make()\n"
+    "  fun b()\n"
+    "primitive P\n"
+    "  fun f[A: Maker ref, B: A](): (B | None) =>\n"
+    "    iftype A <: MakerN ref then B.make() end\n"
+    "  fun nested[A: Maker ref, B: A, D: B](): (D | None) =>\n"
+    "    iftype A <: MakerN ref then D.make() end\n"
+    "  fun loop[A: Maker ref, B: A](): (B | None) ? =>\n"
+    "    iftype A <: B then B.make()? end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_IndirectNarrowingEndsAtLambda)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "  fun a()\n"
+    "interface MakerN\n"
+    "  new ref make()\n"
+    "  fun b()\n"
+    "primitive P\n"
+    "  fun f[A: Maker ref, B: A](): ({(): B ?} | None) =>\n"
+    "    iftype A <: MakerN ref then B~make() end\n"
+    "  fun nested[A: Maker ref, B: A, D: Maker ref](): ({(): B ?} | None) =>\n"
+    "    iftype A <: MakerN ref then\n"
+    "      iftype D <: MakerN ref then B~make() end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_UnionMemberWithoutConstructor)
+{
+  // The type argument can be a Y whose constructor raises an error.
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "interface X\n"
+    "  new ref make()\n"
+    "  fun x()\n"
+    "interface Y\n"
+    "  fun y()\n"
+    "primitive P\n"
+    "  fun f[B: Maker ref](): (B | None) ? =>\n"
+    "    iftype B <: (X ref | Y ref) then B.make() else error end";
+
+  TEST_ERRORS_1(src,
+    "call is not partial but the method is - a question mark is required "
+    "after this call");
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_GuardUnionWithoutConstructor)
+{
+  // The type argument can be a Y whose constructor raises an error.
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "interface X\n"
+    "  new ref make()\n"
+    "  fun x()\n"
+    "interface Y\n"
+    "  fun y()\n"
+    "primitive P\n"
+    "  fun f[B: Maker ref](): (B | None) ? => error\n"
+    "  fun f[B: Maker ref](): (B | None) iftype B <: X ref or B <: Y ref ? =>\n"
+    "    B.make()";
+
+  TEST_ERRORS_1(src,
+    "call is not partial but the method is - a question mark is required "
+    "after this call");
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_UnionMemberPartial)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "interface X\n"
+    "  new ref make()\n"
+    "  fun x()\n"
+    "interface Y\n"
+    "  new ref make() ?\n"
+    "  fun y()\n"
+    "primitive P\n"
+    "  fun f[B: Maker ref](): (B | None) ? =>\n"
+    "    iftype B <: (X ref | Y ref) then B.make() else error end";
+
+  TEST_ERRORS_1(src,
+    "call is not partial but the method is - a question mark is required "
+    "after this call");
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_UnionMembersNotPartial)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "interface X\n"
+    "  new ref make()\n"
+    "  fun x()\n"
+    "interface Y\n"
+    "  new ref make()\n"
+    "  fun y()\n"
+    "primitive P\n"
+    "  fun f[B: Maker ref](): (B | None) =>\n"
+    "    iftype B <: (X ref | Y ref) then B.make() end\n"
+    "  fun g[B: Maker ref](): (B | None) => None\n"
+    "  fun g[B: Maker ref](): (B | None) iftype B <: X ref or B <: Y ref =>\n"
+    "    B.make()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_UnionMemberRejectsTypeArgument)
+{
+  // Y's constructor doesn't accept U16, so a Y's call can use the partial one.
+  const char* src =
+    "interface Maker\n"
+    "  new ref make[T: Any #any](z: T) ?\n"
+    "interface X\n"
+    "  new ref make[T: Any #any](z: T)\n"
+    "  fun x()\n"
+    "interface Y\n"
+    "  new ref make[T: U8](z: T)\n"
+    "  fun y()\n"
+    "primitive P\n"
+    "  fun f[B: Maker ref](): (B | None) ? =>\n"
+    "    iftype B <: (X ref | Y ref) then B.make[U16](1) else error end";
+
+  TEST_ERRORS_1(src,
+    "call is not partial but the method is - a question mark is required "
+    "after this call");
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_MemberRejectsTypeArgument)
+{
+  // Only the partial constructor accepts U16.
+  const char* src =
+    "interface Maker\n"
+    "  new ref make[T: Any val](z: T) ?\n"
+    "interface Other\n"
+    "  new ref make[T: U8](z: T)\n"
+    "  fun b()\n"
+    "primitive P\n"
+    "  fun f[B: (Maker ref & Other ref)](): B ? => B.make[U16](1)?";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_PartialApplicationInIftype)
+{
+  // The lambda can leave the branch. Outside it, B is only a Maker.
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "  fun a()\n"
+    "interface MakerN\n"
+    "  new ref make()\n"
+    "  fun b()\n"
+    "primitive P\n"
+    "  fun f[B: Maker ref](): (None | {(): B ?}) =>\n"
+    "    iftype B <: MakerN ref then B~make() end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_TypeArgumentInIftype)
+{
+  // Outside the branch, A can be a type that only the partial constructor
+  // accepts.
+  const char* src =
+    "interface Maker\n"
+    "  new ref make[T: Any val](z: T) ?\n"
+    "interface val Named\n"
+    "  fun name(): String\n"
+    "interface Other\n"
+    "  new ref make[T: Named](z: T)\n"
+    "  fun b()\n"
+    "primitive P\n"
+    "  fun f[A: Any val, B: (Maker ref & Other ref)]():\n"
+    "    ({(A): B ?} | None)\n"
+    "  =>\n"
+    "    iftype A <: Named then B~make[A]() end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_LambdaInIftype)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "  fun a()\n"
+    "interface MakerN\n"
+    "  new ref make()\n"
+    "  fun b()\n"
+    "primitive P\n"
+    "  fun f[B: Maker ref]() =>\n"
+    "    iftype B <: MakerN ref then {() ? => B.make()?} end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_LambdaInIftypeNoQuestionMark)
+{
+  // The iftype's narrowing doesn't apply in the lambda's body.
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "  fun a()\n"
+    "interface MakerN\n"
+    "  new ref make()\n"
+    "  fun b()\n"
+    "primitive P\n"
+    "  fun f[B: Maker ref]() =>\n"
+    "    iftype B <: MakerN ref then {() ? => B.make()} end";
+
+  TEST_ERRORS_1(src,
+    "call is not partial but the method is - a question mark is required "
+    "after this call");
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_ObjectInIftype)
+{
+  // The field is initialised in the branch. The method is outside it.
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "  fun a()\n"
+    "interface MakerN\n"
+    "  new ref make()\n"
+    "  fun b()\n"
+    "primitive P\n"
+    "  fun f[B: Maker ref]() =>\n"
+    "    iftype B <: MakerN ref then\n"
+    "      object\n"
+    "        let x: Any = B.make()\n"
+    "        fun m(): Any ? => B.make()?\n"
+    "      end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_IsIndependentOfRecursion)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "primitive P\n"
+    "  fun f[B: Maker ref](b: B): B ? => f[B](b)?.make()?";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_NoteAtFirstMember)
+{
+  // The note is at the constructor that can't raise an error.
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "  fun a()\n"
+    "interface MakerN\n"
+    "  new ref make()\n"
+    "  fun b()\n"
+    "primitive P\n"
+    "  fun f[B: (MakerN ref & Maker ref)](): B ? => B.make()?";
+
+  TEST_ERRORS_2(src,
+    "call is partial but the method is not - this question mark should be "
+    "removed",
+    "function signature is marked as partial but the function body cannot "
+    "raise an error");
+
+  errormsg_t* note = errors_get_first(opt.check.errors)->frame;
+  ASSERT_NE((void*)NULL, note);
+  ASSERT_EQ((size_t)5, note->line);
+}
+
+TEST_F(VerifyTest, TypeParamPartialConstructor_NoteAtSecondMember)
+{
+  // The note is at the constructor that can't raise an error.
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "  fun a()\n"
+    "interface MakerN\n"
+    "  new ref make()\n"
+    "  fun b()\n"
+    "primitive P\n"
+    "  fun f[B: (Maker ref & MakerN ref)](): B ? => B.make()?";
+
+  TEST_ERRORS_2(src,
+    "call is partial but the method is not - this question mark should be "
+    "removed",
+    "function signature is marked as partial but the function body cannot "
+    "raise an error");
+
+  errormsg_t* note = errors_get_first(opt.check.errors)->frame;
+  ASSERT_NE((void*)NULL, note);
+  ASSERT_EQ((size_t)5, note->line);
+}
+
+TEST_F(VerifyTest, DefaultArgWithIftype_ConstructorInGenericCaller)
+{
+  // The default can't raise an error where it is written, so its copy in the
+  // caller can't either.
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "interface MakerN\n"
+    "  new ref make()\n"
+    "trait T[A: Maker ref]\n"
+    "  fun inherited(\n"
+    "    x: Bool = iftype A <: MakerN ref then A.make(); true else false end)\n"
+    "  => None\n"
+    "class I[Z: Maker ref] is T[Z]\n"
+    "  fun f() => inherited()\n"
+    "primitive P\n"
+    "  fun f[A: Maker ref](\n"
+    "    x: Bool = iftype A <: MakerN ref then A.make(); true else false end)\n"
+    "  => None\n"
+    "  fun direct[Z: Maker ref]() => P.f[Z]()\n"
+    "  fun applied[Z: Maker ref]() => (P~f[Z]())()\n"
+    "  fun lam[Z: Maker ref]() => {() => P.f[Z]()}()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, DefaultArgWithIftype_MethodInGenericCaller)
+{
+  // The default can't raise an error where it is written, so its copy in the
+  // caller can't either.
+  const char* src =
+    "interface Runner\n"
+    "  new ref make()\n"
+    "  fun run() ?\n"
+    "interface RunnerN\n"
+    "  new ref make()\n"
+    "  fun run()\n"
+    "primitive P\n"
+    "  fun f[A: Runner ref](\n"
+    "    x: Bool =\n"
+    "      iftype A <: RunnerN ref then A.make().run(); true else false end)\n"
+    "  => None\n"
+    "  fun caller[Z: Runner ref]() => P.f[Z]()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, DefaultArgWithIftype_PartialCaller)
+{
+  const char* src =
+    "interface Runner\n"
+    "  new ref make()\n"
+    "  fun run() ?\n"
+    "interface RunnerN\n"
+    "  new ref make()\n"
+    "  fun run()\n"
+    "primitive P\n"
+    "  fun f[A: Runner ref](\n"
+    "    x: Bool =\n"
+    "      iftype A <: RunnerN ref then A.make().run(); true else false end)\n"
+    "  => None\n"
+    "  fun caller[Z: Runner ref]() ? => P.f[Z]()";
+
+  TEST_ERRORS_1(src,
+    "function signature is marked as partial but the function body cannot "
+    "raise an error");
+}

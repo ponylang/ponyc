@@ -58,7 +58,7 @@ static bool is_sugared_receiver(ast_t* receiver)
 static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_FUNREF) || (ast_id(ast) == TK_FUNCHAIN) ||
-    (ast_id(ast) == TK_NEWREF));
+    (ast_id(ast) == TK_NEWREF) || (ast_id(ast) == TK_NEWBEREF));
 
   ast_t* receiver;
   ast_t* method;
@@ -69,12 +69,35 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
 
   ast_t* call_error = ast_childidx(call, 3);
 
+  // The calls in a copied default argument or a provided method's body were
+  // checked where they are written, so the ones that can raise an error have a
+  // `?`. Looking the method up again can give another answer, because an iftype
+  // in a default argument doesn't narrow the type arguments that the copy has.
+  if(opt->verify_flags_only)
+  {
+    if(ast_id(call_error) == TK_QUESTION)
+      ast_seterror(ast);
+
+    return true;
+  }
+
   // Look up the original method definition for this method call.
   ast_t* recv_type = ast_type(receiver);
   ast_t* effective_recv_type = method_ref_effective_receiver_type(ast,
     recv_type, opt);
   deferred_reification_t* method_def = lookup_try(opt, receiver,
     effective_recv_type, ast_name(method), true); // allow private types
+
+  // The members of a type parameter's constraint can disagree on whether the
+  // constructor can raise an error.
+  ast_t* total = NULL;
+
+  if(ast_id(ast) == TK_NEWBEREF)
+  {
+    bool qualified = ast_id(ast_child(ast)) == ast_id(ast);
+    total = lookup_total_constructor(opt, receiver, effective_recv_type,
+      ast_name(method), qualified ? ast_childidx(ast, 1) : NULL);
+  }
 
   if(effective_recv_type != recv_type)
     ast_free_unattached(effective_recv_type);
@@ -93,12 +116,18 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(method_ast) == TK_FUN || ast_id(method_ast) == TK_BE ||
     ast_id(method_ast) == TK_NEW);
 
+  if(total != NULL)
+    method_ast = total;
+
   bool sugared = is_sugared_receiver(receiver);
 
   // Verify that the call partiality matches that of the method.
   bool r = true;
   ast_t* method_error = ast_childidx(method_ast, 6);
-  if(ast_id(method_error) == TK_QUESTION)
+  bool can_error = (ast_id(ast) == TK_NEWBEREF) ?
+    (total == NULL) : (ast_id(method_error) == TK_QUESTION);
+
+  if(can_error)
   {
     ast_seterror(ast);
 
@@ -160,8 +189,13 @@ bool verify_behaviour_call(pass_opt_t* opt, ast_t* ast)
   ast_inheritflags(ast);
   ast_setsend(ast);
 
-  // A behaviour or actor constructor can't be partial, because the caller
-  // doesn't wait for it to finish.
+  // A constructor called on a type parameter can be a class's, which can raise
+  // an error.
+  if(ast_id(ast) == TK_NEWBEREF)
+    return check_partial_function_call(opt, ast);
+
+  // A behaviour can't be partial, because the caller doesn't wait for it to
+  // finish.
   ast_t* receiver;
   ast_t* method;
   ast_t* call = method_ref_call(ast, &receiver, &method);
