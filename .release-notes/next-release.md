@@ -1,3 +1,149 @@
+## Fix compiler crash when taking the address of a bare method through an abstract type
+
+The compiler could crash when a program took the address of a bare method through a trait or an interface instead of through a value:
+
+```pony
+use @register[None](callback: Pointer[None])
+
+trait val Callback
+  fun @call(): None => None
+
+actor Main
+  new create(env: Env) =>
+    @register(addressof Callback.call)
+```
+
+It could also crash through a type alias for a union or an intersection, and through a type parameter whose type argument was a trait or an interface. The compiler now reports an error for these programs.
+
+Some programs that worked before are now errors too. See "Require a concrete type or a constructable constraint to take the address of a bare method on a type".
+
+## Require a concrete type or a constructable constraint to take the address of a bare method on a type
+
+In `addressof T.f`, where `f` is a bare method, `T` now needs to be a class, actor, primitive or struct, or a type parameter that you can call a constructor on. You can call a constructor on a type parameter only if the constraint in its declaration is one of these:
+
+- one concrete type
+- an interface or trait with a constructor
+- another type parameter that meets this rule
+- an intersection with one of these
+
+A union doesn't meet the rule, even a union of one type with itself, such as `(Make val | Make val)`. Narrowing the type parameter with an `iftype` expression, or with the guard of an `iftype` method specialization, doesn't count.
+
+`addressof a.f`, where `a` is a value, doesn't change.
+
+A trait, an interface, or a type alias for an abstract type was accepted when the program used exactly one type that implements it. Name that type instead.
+
+Before:
+
+```pony
+use @register[None](callback: Pointer[None])
+
+trait val Callback
+  fun @call(): None => None
+
+primitive OnEvent is Callback
+
+actor Main
+  new create(env: Env) =>
+    let c: Callback = OnEvent
+    @register(addressof Callback.call)
+```
+
+After:
+
+```pony
+use @register[None](callback: Pointer[None])
+
+trait val Callback
+  fun @call(): None => None
+
+primitive OnEvent is Callback
+
+actor Main
+  new create(env: Env) =>
+    let c: Callback = OnEvent
+    @register(addressof OnEvent.call)
+```
+
+A type parameter was accepted when its type argument was a concrete type. If its constraint doesn't meet the rule, pass a value and take the address through the value.
+
+Before:
+
+```pony
+use @register[None](callback: Pointer[None])
+
+trait val Callback
+  fun @call(): None => None
+
+primitive OnEvent is Callback
+
+primitive Registry
+  fun add[A: Callback]() =>
+    @register(addressof A.call)
+
+actor Main
+  new create(env: Env) =>
+    Registry.add[OnEvent]()
+```
+
+After:
+
+```pony
+use @register[None](callback: Pointer[None])
+
+trait val Callback
+  fun @call(): None => None
+
+primitive OnEvent is Callback
+
+primitive Registry
+  fun add(callback: Callback) =>
+    @register(addressof callback.call)
+
+actor Main
+  new create(env: Env) =>
+    Registry.add(OnEvent)
+```
+
+If you narrowed the type parameter to a concrete type, name that type instead. If you narrowed it to an interface or trait, there is no type to name, so take the address through a value.
+
+Before:
+
+```pony
+use @register[None](callback: Pointer[None])
+
+primitive OnEvent
+  fun @call(): None => None
+
+primitive Registry
+  fun add[A: Any val]() =>
+    iftype A <: OnEvent then
+      @register(addressof A.call)
+    end
+
+actor Main
+  new create(env: Env) =>
+    Registry.add[OnEvent]()
+```
+
+After:
+
+```pony
+use @register[None](callback: Pointer[None])
+
+primitive OnEvent
+  fun @call(): None => None
+
+primitive Registry
+  fun add[A: Any val]() =>
+    iftype A <: OnEvent then
+      @register(addressof OnEvent.call)
+    end
+
+actor Main
+  new create(env: Env) =>
+    Registry.add[OnEvent]()
+```
+
 ## Fix false errors for an error point in an assignment that consumes a field
 
 An assignment that consumes a field and assigns it again could fail with "can't reassign to a consumed field in an expression if there is a partial call involved" because of an error point (`error`, a call with `?`, or `as`) whose error never leaves the assignment while the field is consumed. The programs below now compile.
