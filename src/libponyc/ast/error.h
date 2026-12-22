@@ -69,6 +69,17 @@ size_t errors_get_count(errors_t* errors);
 /// errors_print. Set it before the first error is reported.
 void errors_set_immediate(errors_t* errors, bool immediate);
 
+/// Until errors_release, don't print the errors that are reported, so that the
+/// caller can add to them. Holds don't nest.
+void errors_hold(errors_t* errors);
+
+/// Whether an error has been reported since errors_hold.
+bool errors_any_held(errors_t* errors);
+
+/// End the hold that errors_hold started. In immediate mode, print the errors
+/// reported since then.
+void errors_release(errors_t* errors);
+
 /// Configure the stream to which errors will be printed (stderr by default).
 void errors_set_output_stream(errors_t* errors, FILE* fp);
 
@@ -160,11 +171,11 @@ void errorframe_remove(errorframe_t* frame, const char* msg);
 #define PROVIDED_NOTE_INHERITED "' inherited by "
 
 /** Add the note naming the inherited method and the types it was inherited
- * through to each error after the first `since` errors that has no such note
- * yet.
+ * through to each error reported since errors_hold that has no such note yet.
+ * Call it between errors_hold and errors_release.
  */
-void errors_add_provided_note(errors_t* errors, size_t since, source_t* source,
-  size_t line, size_t pos, const char* fmt, ...);
+void errors_add_provided_note(errors_t* errors, source_t* source, size_t line,
+  size_t pos, const char* fmt, ...);
 
 PONY_EXTERN_C_END
 

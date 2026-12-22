@@ -40,10 +40,10 @@ typedef struct errors_t
   errormsg_t* tail;
   size_t count;
   bool immediate_report;
-  // In immediate mode: whether the "Info:" header of the last error has been
-  // printed. Not the same as "the last error has a frame":
-  // errors_add_provided_note adds a frame and doesn't print it.
-  bool info_printed;
+  // Between errors_hold and errors_release. `before_held` is the last error
+  // reported before errors_hold, or NULL if there was none.
+  bool held;
+  errormsg_t* before_held;
   FILE* output_stream;
 } errors_t;
 
@@ -172,11 +172,8 @@ static void error_print(errormsg_t* e, FILE* fp)
 
 static void errors_push(errors_t* errors, errormsg_t* e)
 {
-  if(errors->immediate_report)
-  {
+  if(errors->immediate_report && !errors->held)
     error_print(e, errors->output_stream);
-    errors->info_printed = (e->frame != NULL);
-  }
 
   if(errors->head == NULL)
   {
@@ -214,8 +211,8 @@ static void append_to_frame(errorframe_t* frame, errormsg_t* e)
 }
 
 // Add `e` to the last error as a frame that continues it. With no error to
-// continue, `e` is an error itself. In immediate mode the last error is
-// already printed, so print the frame now.
+// continue, `e` is an error itself. In immediate mode, if the last error is
+// already printed, print the frame now.
 static void errors_continue(errors_t* errors, errormsg_t* e)
 {
   if(errors->tail == NULL)
@@ -224,13 +221,46 @@ static void errors_continue(errors_t* errors, errormsg_t* e)
     return;
   }
 
+  bool first = errors->tail->frame == NULL;
   append_to_frame(&errors->tail, e);
+
+  if(errors->immediate_report &&
+    (!errors->held || (errors->tail == errors->before_held)))
+    error_print_frame(e, first, errors->output_stream);
+}
+
+// The first error reported since errors_hold, or NULL.
+static errormsg_t* first_held(errors_t* errors)
+{
+  pony_assert(errors->held);
+  return (errors->before_held != NULL) ?
+    errors->before_held->next : errors->head;
+}
+
+void errors_hold(errors_t* errors)
+{
+  pony_assert(!errors->held);
+  errors->held = true;
+  errors->before_held = errors->tail;
+}
+
+bool errors_any_held(errors_t* errors)
+{
+  return first_held(errors) != NULL;
+}
+
+void errors_release(errors_t* errors)
+{
+  pony_assert(errors->held);
 
   if(errors->immediate_report)
   {
-    error_print_frame(e, !errors->info_printed, errors->output_stream);
-    errors->info_printed = true;
+    for(errormsg_t* e = first_held(errors); e != NULL; e = e->next)
+      error_print(e, errors->output_stream);
   }
+
+  errors->held = false;
+  errors->before_held = NULL;
 }
 
 void errors_print(errors_t *errors)
@@ -489,14 +519,10 @@ static bool is_provided_note(errormsg_t* e)
     (strstr(e->msg, PROVIDED_NOTE_INHERITED) != NULL);
 }
 
-void errors_add_provided_note(errors_t* errors, size_t since, source_t* source,
-  size_t line, size_t pos, const char* fmt, ...)
+void errors_add_provided_note(errors_t* errors, source_t* source, size_t line,
+  size_t pos, const char* fmt, ...)
 {
-  errormsg_t* e = errors->head;
-  for(size_t index = 0; (index < since) && (e != NULL); index++)
-    e = e->next;
-
-  for(; e != NULL; e = e->next)
+  for(errormsg_t* e = first_held(errors); e != NULL; e = e->next)
   {
     // An error gets one note, after its other notes.
     errormsg_t* prev = e;

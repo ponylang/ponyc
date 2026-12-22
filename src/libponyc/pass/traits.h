@@ -75,13 +75,19 @@ bool method_written_in_trait(ast_t* entity, ast_t* method);
  */
 ast_t* method_entity(ast_t* method);
 
-/** Give each error reported after the first `since` errors, in a check of
- * `method` that depends on `entity` providing it, the note "in method 'M'
- * inherited by C from T", at the provides entry the method arrived through.
- * Does nothing for a method that is `entity`'s own.
+/** Hold back the errors of a check of a method that depends on the type
+ * providing it, as errors_hold does. Holds don't nest. Call
+ * release_provided_errors on every path.
  */
-void note_provided_errors(ast_t* entity, ast_t* method, size_t since,
-  pass_opt_t* opt);
+void hold_provided_errors(pass_opt_t* opt);
+
+/** Give each error reported since hold_provided_errors, in a check of `method`
+ * that depends on `entity` providing it, the note "in method 'M' inherited by
+ * C from T", at the provides entry the method arrived through. The errors of a
+ * method that is `entity`'s own get no note. Then end the hold, as
+ * errors_release does.
+ */
+void release_provided_errors(ast_t* entity, ast_t* method, pass_opt_t* opt);
 
 /** Attach to each type of the program the methods it is provided, as checked
  * where they are written, in place of the unchecked copies the traits pass

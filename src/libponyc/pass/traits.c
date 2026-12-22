@@ -2761,25 +2761,31 @@ ast_t* method_entity(ast_t* method)
   return (members != NULL) ? ast_parent(members) : NULL;
 }
 
-void note_provided_errors(ast_t* entity, ast_t* method, size_t since,
-  pass_opt_t* opt)
+void hold_provided_errors(pass_opt_t* opt)
 {
-  if(errors_get_count(opt->check.errors) == since)
-    return;
+  errors_hold(opt->check.errors);
+}
 
-  if(!method_written_in_trait(entity, method))
-    return;
+void release_provided_errors(ast_t* entity, ast_t* method, pass_opt_t* opt)
+{
+  errors_t* errors = opt->check.errors;
 
-  ast_t* donor = (ast_t*)ast_data(method);
-  ast_t* at = provided_through(entity, method, donor, opt);
-  if(at == NULL)
-    return;
+  if(errors_any_held(errors) && method_written_in_trait(entity, method))
+  {
+    ast_t* donor = (ast_t*)ast_data(method);
+    ast_t* at = provided_through(entity, method, donor, opt);
 
-  errors_add_provided_note(opt->check.errors, since, ast_source(at),
-    ast_line(at), ast_pos(at),
-    PROVIDED_NOTE_START "%s" PROVIDED_NOTE_INHERITED "%s from %s",
-    ast_name(ast_childidx(method, 1)), provider_name(entity),
-    ast_name(ast_child(donor)));
+    if(at != NULL)
+    {
+      errors_add_provided_note(errors, ast_source(at), ast_line(at),
+        ast_pos(at),
+        PROVIDED_NOTE_START "%s" PROVIDED_NOTE_INHERITED "%s from %s",
+        ast_name(ast_childidx(method, 1)), provider_name(entity),
+        ast_name(ast_child(donor)));
+    }
+  }
+
+  errors_release(errors);
 }
 
 static bool is_trait_literal_class(ast_t* entity, pass_opt_t* opt)
@@ -3856,10 +3862,10 @@ static bool check_struct_this(ast_t* method, ast_t* entity, pass_opt_t* opt)
   if(value == NULL)
     return true;
 
-  size_t before = errors_get_count(opt->check.errors);
+  hold_provided_errors(opt);
   ast_error(opt->check.errors, value,
     "a struct can't inherit a method that uses 'this' as a value");
-  note_provided_errors(entity, method, before, opt);
+  release_provided_errors(entity, method, opt);
   ast_error_continue(opt->check.errors, ast_child(entity),
     "giving %s its own '%s' resolves this", ast_name(ast_child(entity)),
     ast_name(ast_childidx(method, 1)));

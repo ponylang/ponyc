@@ -1128,9 +1128,9 @@ ast_result_t pass_pre_verify(ast_t** astp, pass_opt_t* options)
   // stops after verify when the error count has grown.
   if(is_provided_method(*astp, options))
   {
-    size_t before = errors_get_count(options->check.errors);
+    hold_provided_errors(options);
     verify_special_methods(options, *astp);
-    note_provided_errors(options->check.frame->type, *astp, before, options);
+    release_provided_errors(options->check.frame->type, *astp, options);
 
     // Verify also records on each expression of the body whether it can
     // raise an error or send a message, which the finaliser pass and code
