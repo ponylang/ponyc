@@ -2,6 +2,7 @@
 #include "reference.h"
 #include "literal.h"
 #include "../type/subtype.h"
+#include "../type/typealias.h"
 #include "../pkg/ifdef.h"
 #include "../pass/expr.h"
 #include "../type/alias.h"
@@ -17,6 +18,15 @@ static bool void_star_param(ast_t* param_type, ast_t* arg_type)
 {
   pony_assert(param_type != NULL);
   pony_assert(arg_type != NULL);
+
+  if(ast_id(param_type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(param_type);
+    pony_assert(unfolded != NULL);
+    bool r = void_star_param(unfolded, arg_type);
+    ast_free_unattached(unfolded);
+    return r;
+  }
 
   if(!is_pointer(param_type))
     return false;
@@ -107,6 +117,19 @@ static void addressof_this_note(pass_opt_t* opt, errorframe_t* frame,
   ast_free_unattached(a_seen);
 }
 
+// Whether `type` is a tuple, directly or through an alias.
+static bool is_tuple(ast_t* type)
+{
+  if(ast_id(type) != TK_TYPEALIASREF)
+    return ast_id(type) == TK_TUPLETYPE;
+
+  ast_t* unfolded = typealias_unfold(type);
+  pony_assert(unfolded != NULL);
+  bool r = is_tuple(unfolded);
+  ast_free_unattached(unfolded);
+  return r;
+}
+
 static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
 {
   pony_assert(call != NULL);
@@ -136,34 +159,50 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     if(is_typecheck_error(arg_type))
       return false;
 
-    if(ast_id(arg_type) == TK_TUPLETYPE)
+    if(is_tuple(arg_type))
     {
       ast_error(opt->check.errors, arg, "cannot pass tuples as FFI arguments");
       return false;
     }
 
-    ast_t* a_type = alias(arg_type, opt);
-    errorframe_t info = NULL;
+    // As for any other call, a value that nothing else refers to, such as a new
+    // object, can go to a parameter with a weaker capability.
+    ast_t* target = consume_type(p_type, TK_NONE, false, NULL, opt);
+    ast_t* a_type = arg_type;
 
-    if(!void_star_param(p_type, a_type) &&
-      !is_subtype(a_type, p_type, &info, opt))
+    // An FFI declaration can have a type that can't be consumed, such as a
+    // union with an `iso^` in it.
+    if(target == NULL)
+    {
+      target = p_type;
+      a_type = alias(arg_type, opt);
+    }
+
+    errorframe_t info = NULL;
+    bool fits = void_star_param(p_type, a_type) ||
+      is_subtype(a_type, target, &info, opt);
+
+    if(!fits)
     {
       errorframe_t frame = NULL;
       ast_error_frame(&frame, arg, "argument not a assignable to parameter");
       ast_error_frame(&frame, arg, "argument type is %s",
                       ast_print_type(a_type, opt->strtab));
       ast_error_frame(&frame, param, "parameter type requires %s",
-                      ast_print_type(p_type, opt->strtab));
+                      ast_print_type(target, opt->strtab));
       final_tag_note(opt, &frame, arg);
-      addressof_this_note(opt, &frame, arg, a_type, p_type);
+      addressof_this_note(opt, &frame, arg, a_type, target);
       add_maybe_consumed_notes(&frame, &info, arg);
       errorframe_append(&frame, &info);
       errorframe_report(&frame, opt->check.errors);
-      ast_free_unattached(a_type);
-      return false;
     }
 
+    ast_free_unattached(target);
     ast_free_unattached(a_type);
+
+    if(!fits)
+      return false;
+
     arg = ast_sibling(arg);
     param = ast_sibling(param);
   }
@@ -203,7 +242,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
   bool intrinsic = !strncmp(f_name, "llvm.", 5) ||
     !strncmp(f_name, "internal.", 9);
 
-  if(!intrinsic && (ast_id(decl_ret_type) == TK_TUPLETYPE))
+  if(!intrinsic && is_tuple(decl_ret_type))
   {
     ast_error(opt->check.errors, decl_ret_type, "an FFI function cannot return "
       "a tuple");
@@ -212,7 +251,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
 
   // The return type at the call site might be different from declaration
   if(!intrinsic &&
-    (call_ret_type != NULL) && (ast_id(call_ret_type) == TK_TUPLETYPE))
+    (call_ret_type != NULL) && is_tuple(call_ret_type))
   {
     ast_error(opt->check.errors, call_ret_type, "an FFI function cannot return "
       "a tuple");

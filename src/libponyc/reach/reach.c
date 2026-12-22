@@ -3390,7 +3390,8 @@ static void reachable_ffi(reach_t* r, deferred_reification_t* reify,
     ast_free_unattached(return_typeargs);
   }
 
-  if(ffi_is_by_value(decl, opt->strtab))
+  if(ffi_is_by_value(decl, opt->strtab) &&
+    !ifdef_excludes_ffi_call(reify->ast, decl, opt))
   {
     // The result type at the call can hide the declared one.
     add_type(r, ast_child(decl_ret_typeargs), opt);

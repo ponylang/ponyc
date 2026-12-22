@@ -160,6 +160,176 @@ TEST_F(FFITest, DeclarationVoidStarNotPointer)
 }
 
 
+TEST_F(FFITest, DeclarationVoidStarAlias)
+{
+  const char* src =
+    "use @foo[None](x: VoidStar)\n"
+    "\n"
+    "type VoidStar is Pointer[None] tag\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: USize = 0\n"
+    "    @foo(x)\n"
+    "\n"
+    "  fun f(y: Pointer[U8]) =>\n"
+    "    @foo(y)\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(FFITest, DeclarationVoidStarAliasNotPointer)
+{
+  const char* src =
+    "use @foo[None](x: VoidStar)\n"
+
+    "type VoidStar is Pointer[None] tag\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: U8 = 0\n"
+    "    @foo(x)";
+
+  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+}
+
+
+TEST_F(FFITest, DeclarationPointerAliasOtherElement)
+{
+  const char* src =
+    "use @foo[None](x: Bytes)\n"
+
+    "type Bytes is Pointer[U8] tag\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    None\n"
+
+    "  fun f(y: Pointer[U32]) =>\n"
+    "    @foo(y)";
+
+  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+}
+
+
+TEST_F(FFITest, TupleAliasArgument)
+{
+  const char* src =
+    "use @foo[None](x: Pair)\n"
+    "\n"
+    "type Pair is (U32, U32)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: Pair = (1, 2)\n"
+    "    @foo(x)\n";
+
+  TEST_ERRORS_1(src, "cannot pass tuples as FFI arguments");
+}
+
+
+TEST_F(FFITest, TupleAliasDeclarationResult)
+{
+  const char* src =
+    "use @foo[Pair]()\n"
+    "\n"
+    "type Pair is (U32, U32)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @foo()\n";
+
+  TEST_ERRORS_1(src, "an FFI function cannot return a tuple");
+}
+
+
+TEST_F(FFITest, TupleAliasCallResult)
+{
+  const char* src =
+    "use @foo[U64]()\n"
+    "\n"
+    "type Pair is (U32, U32)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @foo[Pair]()\n";
+
+  TEST_ERRORS_1(src, "an FFI function cannot return a tuple");
+}
+
+
+TEST_F(FFITest, EphemeralArgument)
+{
+  const char* src =
+    "use @foo[None](x: C ref)\n"
+    "use @bar[None](x: C val, y: C box)\n"
+    "\n"
+    "class C\n"
+    "  new iso create() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @foo(C.create())\n"
+    "    let c: C iso = C.create()\n"
+    "    @foo(consume c)\n"
+    "    @bar(C.create(), C.create())\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(FFITest, IsoArgumentWithoutConsume)
+{
+  const char* src =
+    "use @foo[None](x: C ref)\n"
+    "\n"
+    "class C\n"
+    "  new iso create() => None\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C iso = C.create()\n"
+    "    @foo(c)\n";
+
+  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+}
+
+
+TEST_F(FFITest, ConsumedArgumentForUnionWithEphemeral)
+{
+  const char* src =
+    "use @foo[None](x: (C iso^ | D iso))\n"
+
+    "class C\n"
+    "class D\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let d: D iso = D\n"
+    "    @foo(consume d)";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(FFITest, IsoArgumentWithoutConsumeForUnionWithEphemeral)
+{
+  const char* src =
+    "use @foo[None](x: (C iso^ | D iso))\n"
+
+    "class C\n"
+    "class D\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let d: D iso = D\n"
+    "    @foo(d)";
+
+  TEST_ERRORS_1(src, "argument not a assignable to parameter");
+}
+
+
 TEST_F(FFITest, DeclarationEllipsisNoArgs)
 {
   const char* src =

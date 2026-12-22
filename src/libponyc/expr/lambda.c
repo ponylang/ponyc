@@ -3228,6 +3228,11 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   ast_append(written_file, def);
   program_record_anon(def, ast);
 
+  ast_t* enclosing_cond = ifdef_enclosing_cond(&opt->check, opt);
+
+  if(enclosing_cond != NULL)
+    program_set_literal_ifdef(def, enclosing_cond);
+
   // Turn any free variables into fields.
   ast_t* captures = ast_from(ast, TK_MEMBERS);
   ast_t* last_capture = NULL;
