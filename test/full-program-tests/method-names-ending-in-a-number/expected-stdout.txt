@@ -1,0 +1,8 @@
+send a 1
+send_2 b 2
+f
+2
+D
+D
+D
+0

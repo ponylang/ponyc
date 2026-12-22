@@ -465,6 +465,8 @@ static void set_method_types(reach_t* r, reach_method_t* m,
   ast_free_unattached(r_result);
 }
 
+// No type mangle may start with a character written here. make_mangled_name
+// says why.
 static void trace_kind_append(printbuf_t* buf, ast_t* type)
 {
   switch(ast_id(type))
@@ -486,7 +488,7 @@ static void trace_kind_append(printbuf_t* buf, ast_t* type)
         default:
           switch(type_cap(type))
           {
-            case TK_VAL: printbuf(buf, "i"); return;
+            case TK_VAL: printbuf(buf, "a"); return;
             case TK_TAG: printbuf(buf, "t"); return;
             default:     printbuf(buf, "m"); return;
           }
@@ -541,7 +543,28 @@ static void trace_kind_append(printbuf_t* buf, ast_t* type)
 static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
 {
   // Generate the mangled name.
-  // cap_name[_Arg1_Arg2]_[<trace_kind>]<args>_result
+  // cap_name[__Arg1_Arg2]_<args><result>[_p]
+  //
+  // Each arg is its type mangle. In a behavior or constructor, its trace kinds
+  // come first.
+  //
+  // The painter gives every method with one mangled name the same vtable slot.
+  // Methods whose parameters or results are passed differently must get
+  // different names, and so must methods of one type with different names. So a
+  // name must split into its parts in only one way:
+  // - genname_fun separates the method's name from its type arguments.
+  // - No trace kind or type mangle contains '_', so the '_' before them ends
+  //   the method's name and type arguments. With '_' after a tuple's element
+  //   count, send(p: (A, B)) and send_2(a: A, b: B) would have one name.
+  // - Every type mangle except a tuple's is one character, and a tuple's
+  //   element count ends in 'T', so mangles need nothing between them. Without
+  //   the 'T', 22 could be two counts of 2.
+  // - A type mangle never starts with a trace kind character, so the trace
+  //   kinds of a parameter end where its mangle starts.
+  //
+  // Types that are passed the same way can share a mangle, as any two classes
+  // do. Methods with one name also share one forwarding method, so a name says
+  // nothing about whether that method suits the types of both.
   //
   // Trace kind characters are only included for behaviors and constructors,
   // since those are the only methods where a trace-kind mismatch between
@@ -616,7 +639,7 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
 static const char* make_full_name(reach_type_t* t, reach_method_t* m, pass_opt_t* opt)
 {
   // Generate the full mangled name.
-  // pkg_Type[_Arg1_Arg2]_cap_name[_Arg1_Arg2]_[<trace_kind>]<args>_result
+  // pkg_Type[_Arg1_Arg2]_cap_name[__Arg1_Arg2]_<args><result>[_p]
   printbuf_t* buf = printbuf_new();
   printbuf(buf, "%s_%s", t->name, m->mangled_name);
   const char* name = stringtab(opt->strtab, buf->m);
@@ -1668,7 +1691,7 @@ static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
   add_internal(r, t, "__digestof", opt);
 
   printbuf_t* mangle = printbuf_new();
-  printbuf(mangle, "%d", t->field_count);
+  printbuf(mangle, "%dT", t->field_count);
 
   ast_t* child = ast_child(t->ast_cap);
   size_t index = 0;
@@ -1888,6 +1911,9 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
   if(strcmp(ast_name(pkg), "$0"))
     return t;
 
+  // A mangle set here must be one character. It can't be '_', 'T', a digit or a
+  // character from trace_kind_append. make_mangled_name says why.
+  //
   // INVARIANT: no t->mangle value may be, or end in, 'p'. make_mangled_name
   // appends a trailing "_p" to partial methods so they get their own vtable
   // slot, and relies on no non-partial mangle ever ending in 'p' to keep that

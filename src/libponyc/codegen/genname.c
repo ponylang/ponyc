@@ -236,14 +236,43 @@ const char* genname_instance(const char* type, strtable_t* strtab)
   return stringtab_two(type, "Inst", strtab);
 }
 
+// Whether a method name starts with a prefix that genname_fun adds.
+static bool starts_with_prefix(const char* name)
+{
+  static const char* const prefixes[] =
+    {"iso_", "trn_", "ref_", "val_", "box_", "tag_", "at_"};
+
+  for(size_t i = 0; i < (sizeof(prefixes) / sizeof(prefixes[0])); i++)
+  {
+    if(!strncmp(name, prefixes[i], strlen(prefixes[i])))
+      return true;
+  }
+
+  return false;
+}
+
 const char* genname_fun(token_id cap, const char* name, ast_t* typeargs, strtable_t* strtab)
 {
-  // cap_name[_Arg1_Arg2]
+  // cap_name[__Arg1_Arg2]
+  //
+  // A bare method has no receiver capability. If its name starts with one of
+  // the prefixes, it gets at_, so that @val_f and a val method f get different
+  // names. Bare methods don't all get at_, because the runtime calls
+  // Main_runtime_override_defaults_oo.
+  //
+  // A method name in Pony source can't contain "__" or end in '_', so "__"
+  // before the type arguments keeps f[U8] apart from a method called f_U8_val.
   printbuf_t* buf = printbuf_new();
-  if(cap == TK_AT)
-    printbuf(buf, "%s", name);
-  else
-    printbuf(buf, "%s_%s", lexer_print(cap), name);
+  if(cap != TK_AT)
+    printbuf(buf, "%s_", lexer_print(cap));
+  else if(starts_with_prefix(name))
+    printbuf(buf, "at_");
+
+  printbuf(buf, "%s", name);
+
+  if((typeargs != NULL) && (ast_childcount(typeargs) > 0))
+    printbuf(buf, "_");
+
   types_append(buf, typeargs);
   return stringtab_buf(buf, strtab);
 }

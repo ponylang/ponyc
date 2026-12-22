@@ -7,7 +7,10 @@
 #include "util.h"
 
 #include <cstring>
+#include <map>
 #include <memory>
+#include <set>
+#include <string>
 
 
 #define TEST_COMPILE(src, pass) DO(test_compile(src, pass))
@@ -797,6 +800,207 @@ static bool ends_with(const char* s, const char* suffix)
 
   return (s_len >= suffix_len) &&
     (strcmp(s + (s_len - suffix_len), suffix) == 0);
+}
+
+// The painter gives methods with one mangled name one vtable slot, so no two
+// methods of a type may share a mangled name. These methods would share one if
+// the parts of a mangled name weren't kept apart.
+TEST_F(ReachTest, MethodsOfOneTypeHaveDifferentMangledNames)
+{
+  const char* src =
+    "class Q\n"
+    "  new create() => None\n"
+    "  new iso i() => None\n"
+    "  fun @iso_i(): Q => Q\n"
+    "  new trn t() => None\n"
+    "  fun @trn_t(): Q => Q\n"
+    "  fun ref r() => None\n"
+    "  fun @ref_r() => None\n"
+    "  fun box b() => None\n"
+    "  fun @box_b() => None\n"
+    "  fun tag g() => None\n"
+    "  fun @tag_g() => None\n"
+
+    "primitive P\n"
+    "  fun generic[A](x: U8): U8 => x\n"
+    "  fun generic_U8_val(x: U8): U8 => x\n"
+    "  fun val f(x: U8): U8 => x\n"
+    "  fun @val_f(x: U8): U8 => x\n"
+    "  fun @at_val_f(x: U8): U8 => x\n"
+    "  fun send(p: (P, U8)) => None\n"
+    "  fun send_2(a: P, b: U8) => None\n"
+    "  fun send_2T(a: P, b: U8) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.generic[U8](0)\n"
+    "    P.generic_U8_val(0)\n"
+    "    P.f(0)\n"
+    "    P.val_f(0)\n"
+    "    P.at_val_f(0)\n"
+    "    P.send((P, 0))\n"
+    "    P.send_2(P, 0)\n"
+    "    P.send_2T(P, 0)\n"
+    "    Q.i()\n"
+    "    Q.t()\n"
+    "    let q = Q\n"
+    "    q.iso_i()\n"
+    "    q.trn_t()\n"
+    "    q.r()\n"
+    "    q.ref_r()\n"
+    "    q.b()\n"
+    "    q.box_b()\n"
+    "    q.g()\n"
+    "    q.tag_g()";
+
+  TEST_COMPILE(src, "reach");
+
+  const std::map<const char*, std::set<std::string>> expected = {
+    {"P", {"generic", "generic_U8_val", "f", "val_f", "at_val_f", "send",
+      "send_2", "send_2T"}},
+    {"Q", {"i", "iso_i", "t", "trn_t", "r", "ref_r", "b", "box_b", "g",
+      "tag_g"}}};
+
+  for(const auto& type : expected)
+  {
+    reach_type_t* t = reach_type_name(compile->reach, type.first, &opt);
+    ASSERT_NE(t, (void*)NULL) << type.first;
+
+    std::map<std::string, const char*> names;
+    std::set<std::string> methods;
+    size_t i = HASHMAP_BEGIN;
+    reach_method_name_t* n;
+
+    while((n = reach_method_names_next(&t->methods, &i)) != NULL)
+    {
+      size_t j = HASHMAP_BEGIN;
+      reach_method_t* m;
+
+      while((m = reach_mangled_next(&n->r_mangled, &j)) != NULL)
+      {
+        auto added = names.insert({m->mangled_name, n->name});
+        EXPECT_TRUE(added.second) << n->name << " and "
+          << added.first->second << " are both " << m->mangled_name;
+        methods.insert(n->name);
+      }
+    }
+
+    for(const auto& name : type.second)
+      EXPECT_EQ(methods.count(name), (size_t)1) << name;
+  }
+}
+
+// A class or actor that implements both traits gets one forwarding method for
+// each different name, so parameters that are passed differently must give
+// different names.
+TEST_F(ReachTest, DifferentParametersGiveDifferentMangledNames)
+{
+  // Without the 'T' after an element count, both tuples would be 22oo22 and 22
+  // o's.
+  std::string c19, c22;
+
+  for(int i = 0; i < 22; i++)
+  {
+    c22 += (i > 0) ? ", C" : "C";
+
+    if(i < 19)
+      c19 += ", C";
+  }
+
+  // If a val object's trace kind were 'i', the mangle of I32, both parameter
+  // lists of b would be piiopiio.
+  std::string src =
+    "class val C\n"
+
+    "trait tag T1\n"
+    "  fun tag f(p: (C, C, ((C, C), C)" + c19 + ")) => None\n"
+    "  be b(x: (None | C | String), y: I32, z: C) => None\n"
+
+    "trait tag T2\n"
+    "  fun tag f(p: ((C, C), (" + c22 + "))) => None\n"
+    "  be b(x: I32, y: C, z: (None | C | String)) => None\n"
+
+    "actor A1 is T1\n"
+    "actor A2 is T2\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t1: T1 = A1\n"
+    "    let t2: T2 = A2\n"
+    "    t1.b(None, 0, C)\n"
+    "    t2.b(0, C, None)\n"
+    "    t1.f((C, C, ((C, C), C)" + c19 + "))\n"
+    "    t2.f(((C, C), (" + c22 + ")))";
+
+  TEST_COMPILE(src.c_str(), "reach");
+
+  reach_type_t* t1 = reach_type_name(compile->reach, "T1", &opt);
+  reach_type_t* t2 = reach_type_name(compile->reach, "T2", &opt);
+  ASSERT_NE(t1, (void*)NULL);
+  ASSERT_NE(t2, (void*)NULL);
+
+  for(const char* name : {"f", "b"})
+  {
+    name = stringtab(opt.strtab, name);
+    reach_method_t* m1 = reach_method(t1, TK_TAG, name, NULL, &opt);
+    reach_method_t* m2 = reach_method(t2, TK_TAG, name, NULL, &opt);
+    ASSERT_NE(m1, (void*)NULL) << name;
+    ASSERT_NE(m2, (void*)NULL) << name;
+    EXPECT_STRNE(m1->mangled_name, m2->mangled_name);
+  }
+}
+
+// Checks the rules for type mangles that make_mangled_name gives.
+TEST_F(ReachTest, TypeManglesStayApartFromOtherPartsOfAName)
+{
+  const char* src =
+    "primitive R\n"
+    "  fun signed(): (I8, I16, I32, I64, I128, ILong, ISize) =>\n"
+    "    (0, 0, 0, 0, 0, 0, 0)\n"
+    "  fun unsigned(): (U8, U16, U32, U64, U128, ULong, USize) =>\n"
+    "    (0, 0, 0, 0, 0, 0, 0)\n"
+    "  fun others(): (F32, (F64, Bool), (R | None)) => (0, (0, true), R)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    R.signed()\n"
+    "    R.unsigned()\n"
+    "    R.others()";
+
+  TEST_COMPILE(src, "reach");
+
+  std::set<std::string> single;
+  size_t tuples = 0;
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_types_next(&compile->reach->types, &i)) != NULL)
+  {
+    std::string mangle = t->mangle;
+
+    if(t->underlying == TK_TUPLETYPE)
+    {
+      std::string count = std::to_string(t->field_count) + "T";
+      EXPECT_EQ(mangle.compare(0, count.size(), count), 0)
+        << t->name << " mangled as " << mangle;
+      EXPECT_EQ(mangle.find('_'), std::string::npos)
+        << t->name << " mangled as " << mangle;
+      tuples++;
+      continue;
+    }
+
+    ASSERT_EQ(mangle.size(), (size_t)1) << t->name << " mangled as " << mangle;
+
+    // The trace kinds, the mark after an element count, the separator and the
+    // digits of an element count.
+    EXPECT_EQ(std::string("tpamxT_0123456789").find(mangle), std::string::npos)
+      << t->name << " mangled as " << mangle;
+    single.insert(mangle);
+  }
+
+  // One for each number type and Bool, and one for pointers.
+  EXPECT_EQ(single.size(), (size_t)18);
+  EXPECT_GE(tuples, (size_t)4);
 }
 
 // Partiality is part of a method's calling convention (a partial method returns
