@@ -322,7 +322,7 @@ bool file_passes(ast_t* module, pass_opt_t* options, source_t* source)
 typedef struct alias_t
 {
   ast_t* def;
-  ast_t* written; // The body before any fold.
+  ast_t* written; // A copy from before any fold.
   struct alias_t* next;
 } alias_t;
 
@@ -340,7 +340,7 @@ static alias_t** find_aliases(ast_t* ast, alias_t** end)
       (ast_checkflag(child, AST_FLAG_PASS_MASK) < PASS_EXPR)) {
       alias_t* alias = POOL_ALLOC(alias_t);
       alias->def = child;
-      alias->written = ast_dup(typealias_body(child));
+      alias->written = ast_dup(child);
       alias->next = NULL;
       *end = alias;
       end = &alias->next;
@@ -400,7 +400,7 @@ static bool fold_aliases(alias_t* aliases, pass_opt_t* options)
   for(alias_t* a = aliases; a != NULL; a = a->next)
   {
     count++;
-    max_rounds += count_union_members(a->written);
+    max_rounds += count_union_members(typealias_body(a->written));
   }
 
   if(count == 0)
@@ -421,7 +421,7 @@ static bool fold_aliases(alias_t* aliases, pass_opt_t* options)
     ast_t* body = typealias_body(by_name[i]->def);
     fold_unions(&body, options);
 
-    if(!type_same_tree(body, by_name[i]->written))
+    if(!type_same_tree(body, typealias_body(by_name[i]->written)))
       changed = by_name[i]->def;
   }
 
@@ -434,7 +434,7 @@ static bool fold_aliases(alias_t* aliases, pass_opt_t* options)
     for(size_t i = 0; i < count; i++)
     {
       ast_t* body = typealias_body(by_name[i]->def);
-      ast_t* folded = ast_dup(by_name[i]->written);
+      ast_t* folded = ast_dup(typealias_body(by_name[i]->written));
       fold_unions(&folded, options);
 
       if(type_same_tree(body, folded))
@@ -484,9 +484,11 @@ static bool check_aliases(ast_t* program, pass_opt_t* options)
     aliases = a->next;
 
     // An error in a member that the fold removed is still an error, so check
-    // the body as it was written, and only mark the folded one as done.
+    // the body in the copy. Check the rest of the alias in the program.
     ast_t* body = typealias_body(a->def);
+    ast_t* typeparams = ast_childidx(a->written, 1);
     ast_visit_scope(&body, mark_done, NULL, options, PASS_EXPR);
+    ast_visit_scope(&typeparams, mark_done, NULL, options, PASS_EXPR);
 
     if(ast_visit_scope(&a->def, pass_pre_expr, pass_expr, options,
       PASS_EXPR) != AST_OK)
