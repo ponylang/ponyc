@@ -291,6 +291,15 @@ reach_method_t* reach_method_for_slot(reach_type_t* t, const char* name,
  */
 bool reach_params_same_representation(reach_method_t* a, reach_method_t* b);
 
+/** Return true if a method is bare and its result is None.
+ *
+ * Such a method has the ABI of a C `void` function: a call to it gives no
+ * value, and the caller supplies None. Every other bare method returns a value.
+ * Any decision that depends on that difference must use this function or read
+ * the method's LLVM return type. Requires m->result to be set.
+ */
+bool reach_method_is_bare_void(reach_method_t* m);
+
 /** Return true if reachability analysis aborted because a generic instantiation
  * exceeded the maximum type depth or size.
  *

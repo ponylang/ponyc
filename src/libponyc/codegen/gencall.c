@@ -1828,7 +1828,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
 
   // Bare methods with None return type return void, special case a None return
   // value.
-  if(bare && is_none(m->result->ast))
+  if(reach_method_is_bare_void(m))
     r = codegen_resolve_global(c, c->none_instance);
 
   // Class constructors return void, expression result is the receiver.
@@ -1855,7 +1855,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   // (gen_call_narrow). reachable_call (reach/reach.c) reaches that type;
   // without it, rt in finish_call_result is NULL and the value isn't converted.
   if((r != NULL) && !is_constructor && !is_chain &&
-    (ast_id(postfix) != TK_BEREF) && !(bare && is_none(m->result->ast)))
+    (ast_id(postfix) != TK_BEREF) && !reach_method_is_bare_void(m))
   {
     if(m->combined_result != NULL)
       r = finish_call_result(c, ast, r, m->result, m->combined_result, NULL,

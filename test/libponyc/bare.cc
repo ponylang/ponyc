@@ -1,10 +1,12 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <codegen/codegen.h>
 #include <type/subtype.h>
 
 #include "util.h"
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -2592,4 +2594,222 @@ TEST_F(BareTest, BareFunction_OverrideCanHaveAnotherSignature)
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let t: T = C\n");
+}
+
+
+typedef std::vector<std::string> Slots;
+
+class BareVtableTest : public BareTest
+{
+protected:
+  // The result type and the parameter types of each function in the type's
+  // vtable whose name starts with prefix, sorted, such as "ptr(i8)".
+  Slots slots(const char* type, const char* prefix)
+  {
+    Slots found;
+    std::string desc = std::string(type) + "_Desc";
+    LLVMValueRef init = NULL;
+
+    for(LLVMModuleRef from : modules())
+    {
+      LLVMValueRef global = LLVMGetNamedGlobal(from, desc.c_str());
+
+      if((init == NULL) && (global != NULL))
+        init = LLVMGetInitializer(global);
+    }
+
+    if(init == NULL)
+    {
+      ADD_FAILURE() << "no descriptor " << desc;
+      return found;
+    }
+
+    LLVMValueRef vtable = LLVMGetOperand(init, LLVMGetNumOperands(init) - 1);
+
+    for(int i = 0; i < LLVMGetNumOperands(vtable); i++)
+    {
+      LLVMValueRef fn = LLVMIsAFunction(LLVMGetOperand(vtable, i));
+
+      if(fn == NULL)
+        continue;
+
+      size_t len = 0;
+      const char* name = LLVMGetValueName2(fn, &len);
+
+      if(std::string(name, len).rfind(prefix, 0) != 0)
+        continue;
+
+      // addressof gives the function in the slot to C.
+      EXPECT_EQ(LLVMGetFunctionCallConv(fn), (unsigned)LLVMCCallConv)
+        << std::string(name, len);
+
+      char* printed = LLVMPrintTypeToString(LLVMGlobalGetValueType(fn));
+      std::string text(printed);
+      LLVMDisposeMessage(printed);
+      text.erase(std::remove(text.begin(), text.end(), ' '), text.end());
+      found.push_back(text);
+    }
+
+    std::sort(found.begin(), found.end());
+    return found;
+  }
+
+  // LLVM's verifier reports a wrapper that passes or returns a value of the
+  // wrong type. The "ir" pass doesn't run it.
+  void verify_modules()
+  {
+    for(LLVMModuleRef from : modules())
+    {
+      char* msg = NULL;
+      EXPECT_FALSE(LLVMVerifyModule(from, LLVMReturnStatusAction, &msg)) << msg;
+      LLVMDisposeMessage(msg);
+    }
+  }
+
+private:
+  // Each package has its own module.
+  std::vector<LLVMModuleRef> modules()
+  {
+    std::vector<LLVMModuleRef> all;
+    all.push_back(compile->module);
+
+    for(size_t i = 0; i < compile->per_module_count; i++)
+    {
+      if(compile->per_module_states[i].module != compile->module)
+        all.push_back(compile->per_module_states[i].module);
+    }
+
+    return all;
+  }
+};
+
+TEST_F(BareVtableTest, WiderParameterGetsWrapperWithTraitSignature)
+{
+  TEST_COMPILE(
+    "trait T\n"
+    "  fun @one(x: U8): U64\n"
+    "  fun @middle(a: U64, x: U8, b: U32): U64\n"
+    "  fun @tuple(x: (U8, U16)): U64\n"
+    "  fun @result(): Any val\n"
+    "class C is T\n"
+    "  fun @one(x: Any val): U64 => 1\n"
+    "  fun @middle(a: U64, x: Any val, b: U32): U64 => a\n"
+    "  fun @tuple(x: Any val): U64 => 1\n"
+    "  fun @result(): U64 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T val = C\n"
+    "    t.one(1)\n"
+    "    t.middle(1, 2, 3)\n"
+    "    t.tuple((1, 2))\n"
+    "    t.result()\n");
+
+  verify_modules();
+  EXPECT_EQ(slots("C", "C_one"), Slots({"i64(i8)", "i64(ptr)"}));
+  EXPECT_EQ(slots("C", "C_middle"),
+    Slots({"i64(i64,i8,i32)", "i64(i64,ptr,i32)"}));
+  Slots tuple = slots("C", "C_tuple");
+  EXPECT_EQ(tuple.size(), (size_t)2);
+  EXPECT_EQ(std::count(tuple.begin(), tuple.end(), "i64(ptr)"), 1);
+  EXPECT_EQ(slots("C", "C_result"), Slots({"i64()", "ptr()"}));
+}
+
+
+TEST_F(BareVtableTest, NoneOverrideOfUnionResultGetsItsOwnSlot)
+{
+  TEST_COMPILE(
+    "type Nothing is None\n"
+    "trait T\n"
+    "  fun @union(): (U64 | None)\n"
+    "  fun @alias(): (U64 | None)\n"
+    "  fun @any(): Any val\n"
+    "class C is T\n"
+    "  fun @union(): None => None\n"
+    "  fun @alias(): Nothing => None\n"
+    "  fun @any(): None => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T val = C\n"
+    "    t.union()\n"
+    "    t.alias()\n"
+    "    t.any()\n");
+
+  verify_modules();
+  EXPECT_EQ(slots("C", "C_union"), Slots({"ptr()", "void()"}));
+  EXPECT_EQ(slots("C", "C_alias"), Slots({"ptr()", "void()"}));
+  EXPECT_EQ(slots("C", "C_any"), Slots({"ptr()", "void()"}));
+}
+
+
+TEST_F(BareVtableTest, TwoTraitsWithVoidAndUnionResultsGetTwoWrappers)
+{
+  TEST_COMPILE(
+    "trait T1\n"
+    "  fun @f(x: U8): (U64 | None)\n"
+    "trait T2\n"
+    "  fun @f(x: U8): None\n"
+    "class C is (T1 & T2)\n"
+    "  fun @f(x: Any val): None => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t1: T1 val = C\n"
+    "    let t2: T2 val = C\n"
+    "    t1.f(1)\n"
+    "    t2.f(1)\n");
+
+  verify_modules();
+  EXPECT_EQ(slots("C", "C_f"), Slots({"ptr(i8)", "void(i8)", "void(ptr)"}));
+}
+
+
+TEST_F(BareVtableTest, SameSignatureHasOneSlot)
+{
+  TEST_COMPILE(
+    "trait T\n"
+    "  fun @value(x: U8): (U64 | None)\n"
+    "  fun @none(x: U8): None\n"
+    "class C is T\n"
+    "  fun @value(x: U8): (U64 | None) => None\n"
+    "  fun @none(x: U8): None => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T val = C\n"
+    "    t.value(1)\n"
+    "    t.none(1)\n");
+
+  verify_modules();
+  EXPECT_EQ(slots("C", "C_value"), Slots({"ptr(i8)"}));
+  EXPECT_EQ(slots("C", "C_none"), Slots({"void(i8)"}));
+}
+
+
+TEST_F(BareVtableTest, BoxedPrimitiveHasNoUnboxWrapper)
+{
+  // An unbox wrapper takes the boxed receiver as its first parameter.
+  std::string builtin = default_builtin();
+  std::string u8 = "  new create(a: U8 = 0) => a\n";
+  size_t pos = builtin.find(u8);
+  ASSERT_NE(pos, std::string::npos);
+  builtin.insert(pos + u8.size(),
+    "  fun @no_parameters(): U64 => 1\n"
+    "  fun @byte(x: U8): U8 => x\n"
+    "  fun @wider(x: Any val): U64 => 1\n");
+  set_builtin(builtin.c_str());
+
+  TEST_COMPILE(
+    "interface val T\n"
+    "  fun @no_parameters(): U64\n"
+    "  fun @byte(x: U8): U8\n"
+    "  fun @wider(x: U16): U64\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T = U8(3)\n"
+    "    t.no_parameters()\n"
+    "    t.byte(1)\n"
+    "    t.wider(2)\n");
+
+  verify_modules();
+  EXPECT_EQ(slots("U8", "U8_no_parameters"), Slots({"i64()"}));
+  EXPECT_EQ(slots("U8", "U8_byte"), Slots({"i8(i8)"}));
+  EXPECT_EQ(slots("U8", "U8_wider"), Slots({"i64(i16)", "i64(ptr)"}));
 }

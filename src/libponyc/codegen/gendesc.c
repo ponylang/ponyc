@@ -17,7 +17,9 @@
 static LLVMValueRef make_unbox_function(compile_t* c, reach_type_t* t,
   reach_method_t* m)
 {
-  // Create a new unboxing function that forwards to the real function.
+  // Create a new unboxing function that forwards to the real function. A bare
+  // method has no receiver to unbox.
+  pony_assert(m->cap != TK_AT);
   compile_method_t* c_m = (compile_method_t*)m->c_method;
   LLVMValueRef resolved_func = codegen_resolve_function(c, c_m->func);
   LLVMTypeRef f_type = LLVMGlobalGetValueType(resolved_func);
@@ -79,7 +81,7 @@ static LLVMValueRef make_unbox_function(compile_t* c, reach_type_t* t,
   }
 
   LLVMValueRef result = codegen_call(c, LLVMGlobalGetValueType(resolved_func),
-    resolved_func, args, count, m->cap != TK_AT);
+    resolved_func, args, count, true);
 
   genfun_build_ret(c, result);
 
@@ -315,7 +317,7 @@ static LLVMValueRef make_vtable(compile_t* c, reach_type_t* t)
       pony_assert(vtable[index] == NULL);
       compile_method_t* c_m = (compile_method_t*)m->c_method;
 
-      if((c_t->primitive != NULL) && !m->internal)
+      if((c_t->primitive != NULL) && !m->internal && (m->cap != TK_AT))
         vtable[index] = make_unbox_function(c, t, m);
       else
         vtable[index] = make_desc_ptr(c,
