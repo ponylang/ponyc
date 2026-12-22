@@ -193,15 +193,33 @@ bool typeparam_names_enclosing_narrowing(ast_t* type, ast_t* at);
 // holds `at` replaced by typeparam_parent of it, innermost iftype first.
 ast_t* typeparam_write_parents_leaving(ast_t* type, ast_t* at);
 
+typedef enum typeparam_form_t
+{
+  // In the form the flatten pass leaves: type parameter references have their
+  // capabilities, and forbidden viewpoints have been rejected.
+  TYPEPARAM_FLATTENED,
+
+  // Literal text that the flatten pass hasn't processed yet. Narrowings in it
+  // are replaced, but its arrows aren't applied to union or intersection
+  // members, its type arguments' constraints aren't checked, and an alias
+  // whose type arguments hold a viewpoint the flatten pass rejects isn't
+  // unfolded. In the literal's class, the flatten pass applies the arrows and
+  // reports the rejected viewpoints, and the type arguments of each class type
+  // left in the text are checked after it.
+  TYPEPARAM_UNFLATTENED
+} typeparam_form_t;
+
 // A copy of `type`, a type in the text of the literal at `scope`, with the
 // narrowings that the iftypes enclosing `scope` in its method make written as
 // typeparam_write_outside writes them, innermost first, except that a nominal
 // type that breaks its constraint is never replaced by what it provides. Each
 // reference in `type` must already name the narrowing it means. `top` says
 // whether the type is at the top level of a value's type; a type argument
-// isn't.
+// isn't. `form` says whether `type` has been through the flatten pass. NULL
+// only for TYPEPARAM_FLATTENED text, when the written type isn't valid, as
+// when a type argument breaks its constraint.
 ast_t* typeparam_write_literal_type(pass_opt_t* opt, ast_t* type,
-  ast_t* scope, bool top);
+  ast_t* scope, bool top, typeparam_form_t form);
 
 /**
  * Whether a type refers to a type parameter anywhere in it. NULL refers to

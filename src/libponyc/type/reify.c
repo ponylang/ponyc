@@ -686,8 +686,19 @@ static void reify_ast_impl(ast_t** astp, ast_t* typeparams, ast_t* typeargs,
     // arrow adapts them top-down.
     ast_t* left = child;
     ast_t* right = ast_sibling(left);
+    ast_t* alias = (ast_id(left) == TK_TYPEALIASREF) ? ast_dup(left) : NULL;
     reify_ast_impl(&left, typeparams, typeargs, false, opt);
-    ast_arrow_mark_provenance(*astp);
+
+    // A left side that reification replaced, by substitution or by rebuilding
+    // an inner arrow, is the compiler's, and so is what an alias stands for
+    // once reification has changed its type arguments in place. A left side
+    // copied unchanged stays unmarked, so the flatten pass still checks it.
+    if((left != child) ||
+      ((alias != NULL) && !type_written_same(alias, left)))
+      ast_arrow_mark_provenance(*astp);
+
+    ast_free_unattached(alias);
+
     reify_ast_impl(&right, typeparams, typeargs, true, opt);
 
     reify_env_t env = {typeparams, typeargs, opt};

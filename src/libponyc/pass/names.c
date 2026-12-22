@@ -163,7 +163,19 @@ static bool names_typeparam(pass_opt_t* opt, ast_t** astp, ast_t* def)
   return true;
 }
 
-static bool names_type(pass_opt_t* opt, ast_t** astp, ast_t* def)
+// A default type argument is a copy of its definition's default, which can be
+// marked as past later passes than the type it is added to, as in a literal's
+// class made during the expr pass. Mark the defaults that reify_defaults added
+// after the first `written` type arguments as past name resolution only, so
+// the later passes visit them.
+static void reset_added_defaults(ast_t* typeargs, size_t written)
+{
+  for(ast_t* arg = ast_childidx(typeargs, written); arg != NULL;
+    arg = ast_sibling(arg))
+    ast_resetpass(arg, PASS_NAME_RESOLUTION);
+}
+
+static bool names_type(pass_opt_t* opt, ast_t** astp, ast_t* def, bool expr)
 {
   ast_t* ast = *astp;
   AST_GET_CHILDREN(ast, mod_id, id, typeargs, cap, eph);
@@ -187,11 +199,16 @@ static bool names_type(pass_opt_t* opt, ast_t** astp, ast_t* def)
   if(!resolve_default_typeargs(opt, typeparams, typeargs, ast))
     return false;
 
+  size_t written = ast_childcount(typeargs);
+
   if(!reify_defaults(typeparams, typeargs, true, opt))
     return false;
 
   if(!names_typeargs(opt, typeargs))
     return false;
+
+  if(!expr)
+    reset_added_defaults(typeargs, written);
 
   return true;
 }
@@ -324,7 +341,7 @@ bool names_nominal_def(pass_opt_t* opt, ast_t** astp, ast_t* def, bool expr)
     case TK_STRUCT:
     case TK_CLASS:
     case TK_ACTOR:
-      return names_type(opt, astp, def);
+      return names_type(opt, astp, def, expr);
 
     default:
     {

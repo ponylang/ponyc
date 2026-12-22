@@ -83,7 +83,15 @@ enum
   // reaches the reference; the refer pass can find a consume that doesn't, so
   // the flag only changes the wording of a hint and never whether a program
   // compiles.
+  // On TK_ARROW, the bit is AST_FLAG_ARROW_BUILT.
   AST_FLAG_MAYBE_CONSUMED = 0x1000000,
+  // On TK_ARROW only (disjoint from TK_VARREF, TK_LETREF, TK_PARAMREF and
+  // TK_THIS): the flatten pass accepts this arrow's left side when it is a
+  // TK_ARROW, a TK_NOMINAL, or an alias that stands for either, which a
+  // program can't write there. Set it only through ast_arrow_mark_provenance,
+  // which says when that is allowed, and call that after replacing an arrow's
+  // left side. ast_dup and ast_from_arrow copy it.
+  AST_FLAG_ARROW_BUILT = AST_FLAG_MAYBE_CONSUMED,
   AST_FLAG_FCNSM_REASGN = 0x2000000, // A field is reassigned after a consume in the same expression
   // Loop part has a reachable value break.
   AST_FLAG_MAY_BREAK_VALUE = 0x4000000,
@@ -97,8 +105,7 @@ enum
   // viewpoints adapt as val instead of iso^ or trn^. Rebuild a TK_ARROW from
   // new sides with viewpoint_rebuild_arrow, which keeps this flag. To replace
   // a side with a type that has the same capabilities, without adapting
-  // again, copy the arrow and replace the side. After replacing the left
-  // side, call ast_arrow_mark_provenance.
+  // again, copy the arrow and replace the side.
   AST_FLAG_ARROW_EPH_VAL = AST_FLAG_CONST_ARRAY,
   // On an inherited specialization in a TK_METHODGROUP only (disjoint from
   // TK_SEQ and TK_ARROW): the specializations before it match every type that
@@ -107,11 +114,9 @@ enum
   // still select it (see guard_typeargs_t in type/guard.h).
   AST_FLAG_COVERED_SHARED = AST_FLAG_CONST_ARRAY,
   // Compiler-generated: an add_comparable eq/ne method, or a type that the
-  // compiler writes from types the program wrote. A program can write a
-  // TK_ARROW whose left side is a TK_ARROW, and the flatten pass rejects that
-  // left side unless the arrow has this flag or the left side has whole-type
-  // steps. Read this flag only on methods and types: on a repeat loop's else
-  // clause the same bit is AST_FLAG_UNREACHED_ELSE.
+  // compiler writes from types the program wrote. Read this flag only on
+  // methods and types: on a repeat loop's else clause the same bit is
+  // AST_FLAG_UNREACHED_ELSE.
   AST_FLAG_SYNTHESIZED  = 0x20000000,
   // On the else None that the sugar pass writes for a repeat loop without an
   // else clause: no statically reachable continue or valueless break targets
@@ -129,10 +134,11 @@ ast_t* ast_from(ast_t* ast, token_id id);
 
 /**
  * Create a new TK_ARROW node at the position of `orig` with children `left`
- * and `right`. If `orig` has AST_FLAG_ARROW_EPH_VAL, the new arrow gets it,
- * and ast_arrow_mark_provenance marks the new arrow. If `orig` has a view
- * context, the new arrow gets a copy. Parented `left` and `right` nodes are
- * duplicated; unattached nodes are attached directly. `orig` must have no
+ * and `right`. If `orig` has AST_FLAG_ARROW_EPH_VAL or AST_FLAG_ARROW_BUILT,
+ * the new arrow gets it. If `orig` has a view context, the new arrow gets a
+ * copy. Parented `left` and `right` nodes are duplicated; unattached nodes are
+ * attached directly. A `left` that isn't `orig`'s own left side is the
+ * caller's to mark with ast_arrow_mark_provenance. `orig` must have no
  * whole-type `!` or `^` steps: rebuild such an arrow with
  * viewpoint_rebuild_arrow.
  */
@@ -162,14 +168,22 @@ ast_t* ast_arrow_view_ctx(ast_t* arrow);
 void ast_arrow_set_view_ctx(ast_t* arrow, ast_t* view_ctx);
 
 /**
- * If `arrow` has AST_FLAG_ARROW_EPH_VAL and its left side is a TK_ARROW, set
- * AST_FLAG_SYNTHESIZED on `arrow`. Without AST_FLAG_SYNTHESIZED, the flatten
- * pass accepts that left side only if it has whole-type steps. Call this after
- * setting AST_FLAG_ARROW_EPH_VAL on an arrow, and after replacing the left
- * side of an arrow in place. An arrow that already has AST_FLAG_SYNTHESIZED
- * is not written to.
+ * Set AST_FLAG_ARROW_BUILT on `arrow` if its left side is a TK_ARROW, a
+ * TK_NOMINAL or a TK_TYPEALIASREF. The flatten pass then accepts a class type
+ * or a viewpoint there, written directly or through an alias. Call it only
+ * when the compiler made the left side, or when the arrow is a copy of a
+ * written one whose original the flatten pass checks. An arrow that already
+ * has the flag is not written to.
  */
 void ast_arrow_mark_provenance(ast_t* arrow);
+
+/**
+ * Whether the left side of `arrow` is a TK_ARROW, a TK_NOMINAL or a
+ * TK_TYPEALIASREF that the compiler didn't build: the arrow has no
+ * AST_FLAG_ARROW_BUILT. The flatten pass rejects such a left side, except an
+ * alias that stands for a type parameter.
+ */
+bool ast_arrow_has_unbuilt_left(ast_t* arrow);
 ast_t* ast_from_string(ast_t* ast, const char* name, strtable_t* strtab);
 ast_t* ast_from_int(ast_t* ast, uint64_t value);
 

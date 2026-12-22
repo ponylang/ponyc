@@ -48,6 +48,44 @@ bool viewpoint_defers_arrow_container(ast_t* ast)
   }
 }
 
+bool viewpoint_left_side_ok(ast_t* arrow)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+  ast_t* left = ast_child(arrow);
+
+  switch(ast_id(left))
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    case TK_THISTYPE:
+    case TK_TYPEPARAMREF:
+      return true;
+
+    case TK_ARROW:
+    case TK_NOMINAL:
+      return !ast_arrow_has_unbuilt_left(arrow);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(left);
+      token_id body = (unfolded != NULL) ? ast_id(unfolded) : TK_NONE;
+      ast_free_unattached(unfolded);
+
+      return (body == TK_TYPEPARAMREF) ||
+        (((body == TK_NOMINAL) || (body == TK_ARROW)) &&
+          !ast_arrow_has_unbuilt_left(arrow));
+    }
+
+    default: {}
+  }
+
+  return false;
+}
+
 typedef struct type_visit_t
 {
   ast_t* key;
@@ -2135,10 +2173,9 @@ static ast_t* viewpoint_type_impl(ast_t* l_type, ast_t* r_type,
       TREE((r_owned != NULL) ? r_owned : ast_dup(r_type))));
 
   if(mode == VIEWPOINT_EPH_VAL)
-  {
     ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
-    ast_arrow_mark_provenance(arrow);
-  }
+
+  ast_arrow_mark_provenance(arrow);
 
   if(upper != VIEW_UPPER_NO)
   {
@@ -3242,7 +3279,17 @@ static void replace_type_impl(ast_t** astp, ast_t* target, ast_t* with,
     ast_t* left = child;
     ast_t* right = ast_sibling(left);
     replace_type_impl(&left, target, with, false, opt);
-    ast_arrow_mark_provenance(*astp);
+
+    // A left side that this replaced, by substitution or by rebuilding an
+    // inner arrow, is the compiler's. A left side copied unchanged stays
+    // unmarked, so the flatten pass still checks it. This replaces a type
+    // parameter with the same parameter, or `this` with a receiver type or a
+    // capability. None of these can make an alias that stands for a type
+    // parameter stand for anything else, so an alias left side that this
+    // changes in place needs no mark.
+    if(left != child)
+      ast_arrow_mark_provenance(*astp);
+
     replace_type_impl(&right, target, with, true, opt);
 
     replace_env_t env = {target, with, opt};

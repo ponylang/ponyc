@@ -514,10 +514,10 @@ ast_t* ast_from_arrow(ast_t* orig, ast_t* left, ast_t* right)
   ast_append(arrow, right);
 
   if(ast_checkflag(orig, AST_FLAG_ARROW_EPH_VAL))
-  {
     ast_setflag(arrow, AST_FLAG_ARROW_EPH_VAL);
-    ast_arrow_mark_provenance(arrow);
-  }
+
+  if(ast_checkflag(orig, AST_FLAG_ARROW_BUILT))
+    ast_setflag(arrow, AST_FLAG_ARROW_BUILT);
 
   ast_t* view_ctx = ast_arrow_view_ctx(orig);
 
@@ -552,15 +552,47 @@ void ast_arrow_set_view_ctx(ast_t* arrow, ast_t* view_ctx)
   ast_append(arrow, view_ctx);
 }
 
+// Left sides that need AST_FLAG_ARROW_BUILT. The parser accepts them, but a
+// program can't use a class type or a viewpoint as a viewpoint. An alias is
+// included because it can stand for either. The flatten pass accepts an alias
+// of a type parameter without the flag.
+static bool left_needs_provenance(ast_t* arrow)
+{
+  switch(ast_id(ast_child(arrow)))
+  {
+    case TK_ARROW:
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
+      return true;
+
+    default: {}
+  }
+
+  return false;
+}
+
 void ast_arrow_mark_provenance(ast_t* arrow)
 {
   pony_assert(ast_id(arrow) == TK_ARROW);
 
   // ast_setflag asserts on a frozen node, so write only when needed.
-  if(ast_checkflag(arrow, AST_FLAG_ARROW_EPH_VAL) &&
-    (ast_id(ast_child(arrow)) == TK_ARROW) &&
-    !ast_checkflag(arrow, AST_FLAG_SYNTHESIZED))
-    ast_setflag(arrow, AST_FLAG_SYNTHESIZED);
+  if(left_needs_provenance(arrow) &&
+    !ast_checkflag(arrow, AST_FLAG_ARROW_BUILT))
+    ast_setflag(arrow, AST_FLAG_ARROW_BUILT);
+}
+
+bool ast_arrow_has_unbuilt_left(ast_t* arrow)
+{
+  pony_assert(ast_id(arrow) == TK_ARROW);
+
+  if(!left_needs_provenance(arrow) ||
+    ast_checkflag(arrow, AST_FLAG_ARROW_BUILT))
+    return false;
+
+  // A program can't write whole-type steps on a viewpoint.
+  pony_assert((ast_id(ast_child(arrow)) != TK_ARROW) ||
+    arrow_mods_empty(ast_child(arrow)));
+  return true;
 }
 
 ast_t* ast_from_string(ast_t* ast, const char* name, strtable_t* strtab)

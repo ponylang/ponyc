@@ -1,0 +1,5 @@
+object
+lambda
+value capture
+partial application
+method result
