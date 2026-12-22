@@ -477,6 +477,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `--sysroot` builds linking against the build machine's libraries ([PR #8325](https://github.com/ponylang/ponyc/pull/8325))
 - Fix generic calls on intersections failing because of code that never runs ([PR #8332](https://github.com/ponylang/ponyc/pull/8332))
 - Fix pony-lsp losing files and errors when it compiles more than once ([PR #8339](https://github.com/ponylang/ponyc/pull/8339))
+- Fix crashes and wrong values from tuples and numbers in methods called through a trait or interface ([PR #8340](https://github.com/ponylang/ponyc/pull/8340))
 
 ### Added
 
