@@ -24,6 +24,7 @@
 #include "../pkg/program.h"
 #include "../pkg/buildflagset.h"
 #include "../plugin/plugin.h"
+#include "../type/typealias.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 
@@ -318,6 +319,193 @@ bool file_passes(ast_t* module, pass_opt_t* options, source_t* source)
 }
 
 
+typedef struct alias_t
+{
+  ast_t* def;
+  ast_t* written; // A copy from before any fold.
+  struct alias_t* next;
+} alias_t;
+
+
+// Add the type aliases that aren't checked yet to the end of a list, in the
+// order of the program. Returns the new end.
+static alias_t** find_aliases(ast_t* ast, alias_t** end)
+{
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if((ast_id(child) == TK_MODULE) || (ast_id(child) == TK_FILE))
+    {
+      end = find_aliases(child, end);
+    } else if((ast_id(child) == TK_TYPE) &&
+      (ast_checkflag(child, AST_FLAG_PASS_MASK) < PASS_EXPR)) {
+      alias_t* alias = POOL_ALLOC(alias_t);
+      alias->def = child;
+      alias->written = ast_dup(child);
+      alias->next = NULL;
+      *end = alias;
+      end = &alias->next;
+    }
+  }
+
+  return end;
+}
+
+
+static int compare_alias_names(const void* a, const void* b)
+{
+  ast_t* def_a = (*(alias_t* const*)a)->def;
+  ast_t* def_b = (*(alias_t* const*)b)->def;
+  ast_t* module_a = ast_nearest(def_a, TK_MODULE);
+  ast_t* module_b = ast_nearest(def_b, TK_MODULE);
+  int order = strcmp(module_qualified_name(module_a),
+    module_qualified_name(module_b));
+
+  // Different paths can give two packages the same qualified name.
+  if(order == 0)
+    order = strcmp(module_path(module_a), module_path(module_b));
+
+  if(order != 0)
+    return order;
+
+  return strcmp(ast_name(ast_child(def_a)), ast_name(ast_child(def_b)));
+}
+
+
+static size_t count_union_members(ast_t* type)
+{
+  size_t count = (ast_id(type) == TK_UNIONTYPE) ? ast_childcount(type) : 0;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    count += count_union_members(child);
+
+  return count;
+}
+
+
+// Fold the unions in the bodies of the aliases. Whether a member is redundant
+// can depend on the body of any alias that its type or its methods name, so
+// fold what was written again until no body changes. Then each fold agrees with
+// the bodies that the rest of the compiler sees.
+//
+// Two members, also of different aliases, can depend on each other so that
+// either one is redundant, but not both. The first one that is folded goes, and
+// the first round removes members one at a time so that the other one stays. Go
+// through the aliases by name, so that the order of their declarations doesn't
+// decide which one that is.
+static bool fold_aliases(alias_t* aliases, pass_opt_t* options)
+{
+  size_t count = 0;
+  size_t max_rounds = 1;
+
+  for(alias_t* a = aliases; a != NULL; a = a->next)
+  {
+    count++;
+    max_rounds += count_union_members(typealias_body(a->written));
+  }
+
+  if(count == 0)
+    return true;
+
+  size_t size = count * sizeof(alias_t*);
+  alias_t** by_name = (alias_t**)ponyint_pool_alloc_size(size);
+  alias_t** end = by_name;
+
+  for(alias_t* a = aliases; a != NULL; a = a->next)
+    *end++ = a;
+
+  qsort(by_name, count, sizeof(alias_t*), compare_alias_names);
+  ast_t* changed = NULL;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    ast_t* body = typealias_body(by_name[i]->def);
+    fold_unions(&body, options);
+
+    if(!type_same_tree(body, typealias_body(by_name[i]->written)))
+      changed = by_name[i]->def;
+  }
+
+  // If the members depend on each other in a chain, each round settles at least
+  // one more of them, and the last round changes nothing.
+  for(size_t round = 0; (changed != NULL) && (round < max_rounds); round++)
+  {
+    changed = NULL;
+
+    for(size_t i = 0; i < count; i++)
+    {
+      ast_t* body = typealias_body(by_name[i]->def);
+      ast_t* folded = ast_dup(typealias_body(by_name[i]->written));
+      fold_unions(&folded, options);
+
+      if(type_same_tree(body, folded))
+      {
+        ast_free_unattached(folded);
+      } else {
+        ast_replace(&body, folded);
+        changed = by_name[i]->def;
+      }
+    }
+  }
+
+  ponyint_pool_free_size(size, by_name);
+
+  if(changed == NULL)
+    return true;
+
+  // Any other error could come from a body that isn't settled.
+  ast_error(options->check.errors, changed,
+    "can't decide which members of the unions in type alias '%s' are "
+    "redundant: the answer depends on itself", ast_name(ast_child(changed)));
+  options->check.expr_fatal = true;
+  return false;
+}
+
+
+static ast_result_t mark_done(ast_t** astp, pass_opt_t* options)
+{
+  (void)astp;
+  (void)options;
+  return AST_OK;
+}
+
+
+// Check each type alias in the program before the code that names it, because
+// all code has to see the folded body. Checking an alias can read any other
+// alias, also through a class that it names, so fold them all first.
+static bool check_aliases(ast_t* program, pass_opt_t* options)
+{
+  alias_t* aliases = NULL;
+  find_aliases(program, &aliases);
+  bool ok = fold_aliases(aliases, options);
+
+  while(aliases != NULL)
+  {
+    alias_t* a = aliases;
+    aliases = a->next;
+
+    // An error in a member that the fold removed is still an error, so check
+    // the body in the copy. Check the rest of the alias in the program.
+    ast_t* body = typealias_body(a->def);
+    ast_t* typeparams = ast_childidx(a->written, 1);
+    ast_visit_scope(&body, mark_done, NULL, options, PASS_EXPR);
+    ast_visit_scope(&typeparams, mark_done, NULL, options, PASS_EXPR);
+
+    if(ast_visit_scope(&a->def, pass_pre_expr, pass_expr, options,
+      PASS_EXPR) != AST_OK)
+      ok = false;
+
+    if(ast_visit_scope(&a->written, pass_pre_expr, pass_expr, options,
+      PASS_EXPR) != AST_OK)
+      ok = false;
+
+    ast_free_unattached(a->written);
+    POOL_FREE(alias_t, a);
+  }
+
+  return ok;
+}
+
+
 // Peform the AST passes on the given AST up to the specified last pass
 static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
 {
@@ -388,11 +576,26 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
   if(is_program)
     plugin_visit_ast(*astp, options, PASS_REFER);
 
+  bool aliases_ok = true;
+
+  if(is_program && (last >= PASS_EXPR) && (options->limit >= PASS_EXPR))
+  {
+    pass_timers_start(options->timers, PASS_TIMERS_PROGRAM_MOD, "aliases");
+    aliases_ok = check_aliases(*astp, options);
+    pass_timers_stop(options->timers, PASS_TIMERS_PROGRAM_MOD, "aliases");
+
+    if(options->check.expr_fatal)
+      return false;
+  }
+
   bool deferred_ok = (last < PASS_EXPR) || (options->limit < PASS_EXPR) ||
     flatten_check_deferred_types(options);
 
   if(!visit_pass(astp, options, last, &r, PASS_EXPR, pass_pre_expr, pass_expr))
     return r && deferred_ok;
+
+  if(!aliases_ok)
+    return false;
 
   if(!deferred_ok)
     return false;

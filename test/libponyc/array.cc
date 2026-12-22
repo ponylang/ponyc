@@ -588,7 +588,7 @@ TEST_F(ArrayTest, InferElementTypeEmptyArraySingleUnconsumableCompiles)
 }
 
 
-TEST_F(ArrayTest, InferElementTypeUnfoldedUnionInForwardTypeAlias)
+TEST_F(ArrayTest, InferElementTypeUnionInForwardTypeAlias)
 {
   const char* src =
     "actor Main\n"
