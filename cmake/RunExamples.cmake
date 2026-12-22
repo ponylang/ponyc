@@ -4,9 +4,9 @@ cmake_minimum_required(VERSION 3.25)
 # ponyc. Each example directory holding .pony files is compiled with
 # `-s --checktree -o <dir> <dir>` plus any flags from the PONY_DEBUG and
 # PONY_THIN_LTO environment variables. Directories whose path below examples/
-# contains "ffi-" are skipped: those examples link against C the stock
-# toolchain may not have, so they are excluded from the build check. Every
-# other example must have a .gitignore entry for its binary.
+# contains "ffi-" link against a C library that the reader builds by hand, so
+# they are only checked with `--pass verify`, which doesn't link. Every other
+# example must have a .gitignore entry for its binary.
 #
 # Args (passed with -D): PONYC, EXAMPLES (the examples directory), WORKDIR (the
 # output directory to run ponyc from), PONY_SSL_FLAG (the SSL -D flag for the
@@ -47,6 +47,13 @@ foreach(_d ${_dirs})
     endif()
     file(RELATIVE_PATH _rel "${EXAMPLES}" "${_d}")
     if(_rel MATCHES "ffi-")
+        execute_process(
+            COMMAND "${PONYC}" --checktree --pass verify "${_d}"
+            WORKING_DIRECTORY "${WORKDIR}"
+            RESULT_VARIABLE _rc)
+        if(NOT _rc EQUAL 0)
+            message(FATAL_ERROR "checking example ${_d} failed (exit ${_rc})")
+        endif()
         continue()
     endif()
     # ponyc writes the binary into the example's directory (-o below).
