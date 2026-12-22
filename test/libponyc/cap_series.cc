@@ -4190,12 +4190,13 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
 
     ast_t* c_iso = chain_type(t_iso, TK_ISO, false, t_iso, &opt);
     ASSERT_EQ(TK_TAG, type_cap(c_iso));
-    ASSERT_TRUE(cap_series_can_be_aliased(c_iso));
+    ASSERT_EQ(TK_NONE, type_eph(c_iso));
+    ASSERT_FALSE(cap_series_ends_in_view(c_iso));
     ast_free_unattached(c_iso);
 
-    // Concrete iso^->Holder ref chained with fun trn converts to trn, not tag.
+    // Concrete iso^->Holder ref chained with fun trn converts to box.
     ast_t* c_iso_trn = chain_type(n_iso_eph, TK_TRN, false, n_iso_eph, &opt);
-    ASSERT_EQ(TK_TRN, type_cap(c_iso_trn));
+    ASSERT_EQ(TK_BOX, type_cap(c_iso_trn));
     ASSERT_EQ(TK_NONE, type_eph(c_iso_trn));
     ASSERT_FALSE(cap_series_ends_in_view(c_iso_trn));
     ast_free_unattached(c_iso_trn);
@@ -4211,7 +4212,8 @@ TEST_F(CapSeriesTest, TrailingViewPredicatesChainAndMatchSoundness)
 
     ast_t* c_trn_trn = chain_type(t_trn, TK_TRN, false, t_trn, &opt);
     ASSERT_EQ(TK_BOX, type_cap(c_trn_trn));
-    ASSERT_TRUE(cap_series_can_be_aliased(c_trn_trn));
+    ASSERT_EQ(TK_NONE, type_eph(c_trn_trn));
+    ASSERT_FALSE(cap_series_ends_in_view(c_trn_trn));
     ast_free_unattached(c_trn_trn);
   }
 

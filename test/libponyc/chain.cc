@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <string>
+#include <vector>
+
 #include "util.h"
 
 
@@ -103,6 +106,216 @@ TEST_F(ChainTest, Chain_UniqueEphSameMethodCap)
   TEST_ERRORS_2(src,
     "right side must be a subtype of left side",
     "right side must be a subtype of left side");
+}
+
+TEST_F(ChainTest, Chain_IsoTrnMethodIsNotMutable)
+{
+  // `keep` stores the receiver as a val, so nothing can change it afterwards.
+  const char* src =
+    "class C\n"
+    "  var n: U64 = 0\n"
+    "  new iso create() => None\n"
+    "  fun trn keep(d: D ref) => d.c = consume this\n"
+    "  fun ref set(n': U64) => n = n'\n"
+    "class D\n"
+    "  var c: (C val | None) = None\n"
+
+    "  fun ref apply() =>\n"
+    "    C.>keep(this).>set(1)";
+
+  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+}
+
+// `chained` copies the rules in design/PONY_LANGUAGE_DESIGN.md, "Chaining
+// receivers (`.>`)".
+TEST_F(ChainTest, Chain_UniqueReceiversFollowDesignRules)
+{
+  enum { ISO, TRN, REF, BOX, VAL, TAG, ISO_EPH, TRN_EPH, NOT_CALLABLE };
+  const char* caps[] = {"iso", "trn", "ref", "box", "val", "tag"};
+
+  // chained[no argument][trn^ receiver][method]. The first half is for an
+  // argument that isn't safe to write into the receiver.
+  const int chained[2][2][6] = {
+    {
+      {TAG, BOX, REF, BOX, VAL, ISO_EPH},
+      {NOT_CALLABLE, BOX, REF, TRN_EPH, VAL, TRN_EPH}
+    },
+    {
+      {TAG, BOX, ISO_EPH, ISO_EPH, VAL, ISO_EPH},
+      {NOT_CALLABLE, BOX, TRN_EPH, TRN_EPH, VAL, TRN_EPH}
+    }
+  };
+
+  struct { const char* params; const char* type; const char* expr; bool trn; }
+    receivers[] =
+  {
+    {"", "K iso", "consume x", false},
+    {"", "K trn", "consume x", true},
+    {"", "Alias", "consume x", false},
+    {"", "(K iso & I iso)", "consume x", false},
+    {"", "(K iso | L iso)", "consume x", false},
+    {"[A: K iso]", "A", "consume x", false},
+    {"[A: K trn]", "A", "consume x", true},
+    {"[A: K trn]", "iso->A", "consume x", false},
+    {"[A: K iso]", "trn->A", "consume x", false},
+    {"[A: K trn]", "trn->A", "consume x", true},
+    {"[A: Any trn]", "A->K iso", "consume x", false},
+    {"[A: Any trn]", "A->K trn", "consume x", true},
+    {"[A: K trn]", "Cell[A] iso", "(consume x).item", false},
+    {"[A: K trn]", "Cell[A] trn", "(consume x).item", true}
+  };
+
+  std::string methods;
+  for(auto cap : caps)
+  {
+    methods += std::string("  fun ") + cap + " " + cap + "_m() => None\n";
+    methods += std::string("  fun ") + cap + " " + cap +
+      "_arg(z: Z ref) => None\n";
+  }
+
+  std::string prelude = "class Z\nclass K\n" + methods + "class L\n" + methods +
+    "interface I\n" + methods + "type Alias is K iso\n"
+    "class Cell[A]\n"
+    "  var item: A\n"
+    "  new create(a: A) => item = consume a\n";
+
+  std::string valid = prelude;
+  std::string invalid = prelude;
+  std::vector<std::string> rejected;
+  int id = 0;
+
+  auto add = [&](const char* params, const std::string& body, bool ok)
+  {
+    std::string test = std::string(params) + " " + body;
+    (ok ? valid : invalid) += "class T" + std::to_string(id++) + test + "\n";
+
+    if(!ok)
+      rejected.push_back(test);
+  };
+
+  for(auto& r : receivers)
+  {
+    for(int m = 0; m < 12; m++)
+    {
+      bool no_arg = m >= 6;
+      int cap = chained[no_arg ? 1 : 0][r.trn ? 1 : 0][m % 6];
+      std::string fun = std::string("fun f(x: ") + r.type + ", z: Z ref) => ";
+      std::string chain = std::string("(") + r.expr + ").>" + caps[m % 6] +
+        (no_arg ? "_m()" : "_arg(z)");
+
+      if(cap == NOT_CALLABLE)
+      {
+        add(r.params, fun + chain, false);
+        continue;
+      }
+
+      bool is_eph = (cap == ISO_EPH) || (cap == TRN_EPH);
+
+      for(int to = ISO; to <= TAG; to++)
+      {
+        bool converts = is_eph ? ((cap == ISO_EPH) || (to != ISO)) :
+          ((to == TAG) || (to == cap) || ((to == BOX) && (cap != TAG)));
+
+        std::string t = std::string(" ") + caps[to];
+        add(r.params, fun + "let y: (K" + t + " | L" + t + " | I" + t + ") = " +
+          chain, converts);
+        add(r.params, fun + chain + "." + caps[to] + "_m()", converts);
+      }
+    }
+  }
+
+  TEST_COMPILE(valid.c_str());
+  DO(test_error(invalid.c_str(), "expr"));
+
+  // Each case is on its own line, after the prelude.
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  size_t line = 1;
+
+  for(char c : prelude)
+    line += (c == '\n') ? 1 : 0;
+
+  for(auto& test : rejected)
+  {
+    ASSERT_NE((void*)NULL, e) << test;
+    ASSERT_EQ(line++, e->line) << test;
+    e = e->next;
+  }
+
+  ASSERT_EQ((void*)NULL, e);
+}
+
+TEST_F(ChainTest, Chain_UnionMembersChainSeparately)
+{
+  // A box method weakens the iso^ member and keeps the trn^ member.
+  const char* prelude =
+    "class C\n"
+    "  fun box b(c: C ref) => None\n"
+    "class D\n"
+    "  fun box b(c: C ref) => None\n"
+    "class T\n";
+
+  std::string good = std::string(prelude) +
+    "  fun f(x: (C iso | D trn), c: C ref): (C box | D trn) =>\n"
+    "    (consume x).>b(c)";
+  TEST_COMPILE(good.c_str());
+
+  std::string bad = std::string(prelude) +
+    "  fun f(x: (C iso | D trn), c: C ref): (C ref | D trn) =>\n"
+    "    (consume x).>b(c)";
+  TEST_ERRORS_1(bad.c_str(), "function body isn't the result type");
+}
+
+TEST_F(ChainTest, Chain_WeakenedCapLeavesIftype)
+{
+  const char* src =
+    "class C\n"
+    "  fun iso i() => None\n"
+    "  fun trn t() => None\n"
+    "class T\n"
+    "  fun iso_method[A: C iso, B: C #any](x: A): (C tag | None) =>\n"
+    "    let y = iftype A <: B then (consume x).>i() else None end\n"
+    "    y\n"
+    "  fun trn_method[A: C trn, B: C #any](x: A): (C box | None) =>\n"
+    "    let y = iftype A <: B then (consume x).>t() else None end\n"
+    "    y\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ChainTest, Chain_WeakenedCapLeavesIftypeIsNotTypeParamAlias)
+{
+  // Outside the iftype, B can be any capability, so B! can be a ref. The chain
+  // made the value a tag or a box.
+  const char* src =
+    "class C\n"
+    "  fun iso i() => None\n"
+    "  fun trn t() => None\n"
+    "class T\n"
+    "  fun iso_method[A: C iso, B: C #any](x: A): (B! | None) =>\n"
+    "    let y = iftype A <: B then (consume x).>i() else None end\n"
+    "    y\n"
+    "  fun trn_method[A: C trn, B: C #any](x: A): (B! | None) =>\n"
+    "    let y = iftype A <: B then (consume x).>t() else None end\n"
+    "    y\n";
+
+  TEST_ERRORS_2(src,
+    "function body isn't the result type",
+    "function body isn't the result type");
+}
+
+TEST_F(ChainTest, Chain_WeakenedTypeParamCaptured)
+{
+  const char* src =
+    "class C\n"
+    "  fun iso i() => None\n"
+    "  fun trn t() => None\n"
+    "  fun box b() => None\n"
+    "  fun tag g() => None\n"
+    "class T\n"
+    "  fun f[A: C iso](x: A) => {()(y = (consume x).>i()) => y.g() }\n"
+    "  fun g[A: C trn](x: A) => {()(y = (consume x).>t()) => y.b() }\n";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(ChainTest, Chain_UniqueEphNoRecoverCall)
