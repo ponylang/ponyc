@@ -428,6 +428,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix wrong code when a type alias is declared after code that depends on it ([PR #8237](https://github.com/ponylang/ponyc/pull/8237))
 - Fix `iftype` method specializations in object literals ([PR #8247](https://github.com/ponylang/ponyc/pull/8247))
 - Fix ponyc crashing or hanging on some intersection and union types ([PR #8252](https://github.com/ponylang/ponyc/pull/8252))
+- Fix `\c_api\` functions that don't match the generated header ([PR #8256](https://github.com/ponylang/ponyc/pull/8256))
 
 ### Added
 
