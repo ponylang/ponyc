@@ -4,6 +4,7 @@
 #include "../type/cap.h"
 #include "../ast/stringtab.h"
 #include "../ast/lexer.h"
+#include "../ast/id.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -28,6 +29,45 @@ static bool unfold_seen(ast_t* def)
       return true;
   }
   return false;
+}
+
+// Appends the package of a type and a '$', or nothing for a type of the program
+// or a public type of builtin.
+//
+// type_append separates the parts of a name with '_', and types can follow each
+// other in a name. To keep two lists of types from getting the same name, a
+// package has to be a part that nothing else can look like. A symbol has only
+// a-z, 0-9 and '_' in it (string_to_symbol in package.c), and here a '$' stands
+// for each '_'. So the package goes up to the last '$' before the name of the
+// type. That name starts with A-Z or '_', or it is "$<number>$<number>" for a
+// type that ponyc makes.
+//
+// '$' is one of the characters that a C identifier can have in clang. gencshim
+// uses these names in C code.
+static void package_append(printbuf_t* buf, ast_t* module, const char* name)
+{
+  const char* symbol = module_symbol(module);
+
+  if(symbol == NULL)
+  {
+    // Neither builtin, which ponyc loads first, nor the program has a symbol. A
+    // program can't have a type with the name of a public type of builtin, but
+    // it can have one with the name of a private type. No other package gets
+    // the symbol "builtin" (symbol_in_use in package.c).
+    if((module_load_index(module) != 0) || !is_name_private(name))
+      return;
+
+    symbol = "builtin";
+  }
+
+  size_t start = buf->offset;
+  printbuf(buf, "%s$", symbol);
+
+  for(char* p = buf->m + start; *p != '\0'; p++)
+  {
+    if(*p == '_')
+      *p = '$';
+  }
 }
 
 static void type_append(printbuf_t* buf, ast_t* type, bool first)
@@ -60,16 +100,11 @@ static void type_append(printbuf_t* buf, ast_t* type, bool first)
 
     case TK_NOMINAL:
     {
-      // pkg_Type[_Arg1_Arg2]_cap
+      // [pkg$]Type[_Arg1_Arg2]_cap
       AST_GET_CHILDREN(type, module, name, typeargs);
 
       ast_t* def = (ast_t*)ast_data(type);
-      ast_t* pkg = ast_nearest(def, TK_MODULE);
-      const char* pkg_name = module_symbol(pkg);
-
-      if(pkg_name != NULL)
-        printbuf(buf, "%s_", pkg_name);
-
+      package_append(buf, ast_nearest(def, TK_MODULE), ast_name(name));
       printbuf(buf, "%s", ast_name(name));
       types_append(buf, typeargs);
 
@@ -175,7 +210,7 @@ static const char* stringtab_two(const char* a, const char* b, strtable_t* strta
 
 const char* genname_type(ast_t* ast, strtable_t* strtab)
 {
-  // module_Type[_Arg1_Arg2]
+  // [module$]Type[_Arg1_Arg2]
   printbuf_t* buf = printbuf_new();
   type_append(buf, ast, true);
   return stringtab_buf(buf, strtab);
@@ -183,7 +218,7 @@ const char* genname_type(ast_t* ast, strtable_t* strtab)
 
 const char* genname_type_and_cap(ast_t* ast, strtable_t* strtab)
 {
-  // module_Type[_Arg1_Arg2]_cap
+  // [module$]Type[_Arg1_Arg2]_cap
   printbuf_t* buf = printbuf_new();
   type_append(buf, ast, false);
   return stringtab_buf(buf, strtab);

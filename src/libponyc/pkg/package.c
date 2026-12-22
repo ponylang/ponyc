@@ -540,6 +540,12 @@ static const char* string_to_symbol(const char* string, pass_opt_t* opt);
 static bool symbol_in_use(ast_t* program, const char* symbol,
   pass_opt_t* opt)
 {
+  // package_append in genname.c uses this one for private types of builtin. The
+  // check below doesn't always find it, because the directory of builtin can be
+  // a link to one with another name.
+  if(symbol == stringtab(opt->strtab, "builtin"))
+    return true;
+
   uint32_t index = 0;
   ast_t* module = ast_child(program);
 
@@ -573,6 +579,8 @@ static bool symbol_in_use(ast_t* program, const char* symbol,
 }
 
 
+// The symbol has only a-z, 0-9 and '_' in it. package_append in genname.c needs
+// that to give different types different names.
 static const char* string_to_symbol(const char* string, pass_opt_t* opt)
 {
   bool prefix = false;
@@ -592,7 +600,7 @@ static const char* string_to_symbol(const char* string, pass_opt_t* opt)
   if(prefix)
     buf[0] = '_';
 
-  for(size_t i = prefix; i < len; i++)
+  for(size_t i = prefix; i < (len + prefix); i++)
   {
     if(
       (buf[i] == '_') ||
