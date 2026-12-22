@@ -9259,12 +9259,14 @@ TEST_F(TraitsTest, GuardThatEachClassInAConstraintFailsNeverHolds)
   }
 }
 
-// A can be a Leaf val, which is a HasSize val. So it doesn't matter that Node's
-// own size can't be compared yet, and neither does the order of the union.
+// A can be a Leaf val, which is a HasSize val. None of these matter: Node's own
+// size can't be compared yet, a NoSize val is never a HasSize val, and the order
+// of the union.
 TEST_F(TraitsTest, GuardThatOneClassInAConstraintPassesIsDecided)
 {
   const char* constraints[] = {
-    "(Node[Leaf val] ref | Leaf val)", "(Leaf val | Node[Leaf val] ref)"};
+    "(Node[Leaf val] ref | Leaf val)", "(Leaf val | Node[Leaf val] ref)",
+    "(NoSize val | Leaf val)", "(Leaf val | NoSize val)"};
 
   for(const char* constraint : constraints)
   {
@@ -9273,6 +9275,7 @@ TEST_F(TraitsTest, GuardThatOneClassInAConstraintPassesIsDecided)
       "  fun size(): USize\n"
       "class Leaf\n"
       "  fun size(): USize => 1\n"
+      "class NoSize\n"
       "trait Sized[A: Any #any]\n"
       "  fun size(): USize => 0\n"
       "  fun size(): USize iftype A <: HasSize val => 1\n"

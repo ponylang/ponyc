@@ -1405,3 +1405,266 @@ TEST_F(BareTest, BareCreate_BareMemberNeedsNoCreate)
     "    T.g()\n"
     "    T + 1\n");
 }
+
+
+// Declarations that the bare lambda types in the tests below use.
+#define SIGNATURE_TYPES \
+  "trait val T1\n" \
+  "trait val T2 is T1\n" \
+  "class C\n" \
+  "interface val Fn[A: Any val]\n" \
+  "  fun apply(x: A)\n"
+
+TEST_F(BareTest, BareLambdaTypes_EquivalentSignatures)
+{
+  // In each pair, every parameter type and the result type is a subtype of the
+  // matching type in the other signature, and the reverse.
+  const char* pairs[][2] =
+  {
+    {"@{(U32): U32}", "@{(U32): U32}"},
+    {"@{(U32): None}", "@{(U32)}"},
+    {"@{((U32 | None)): None}", "@{((None | U32)): None}"},
+    {"@{(): (U32 | None)}", "@{(): (None | U32)}"},
+    {"@{(T2): None}", "@{((T1 & T2)): None}"},
+    {"@{(): T2}", "@{(): (T1 & T2)}"},
+    {"@{((U32, T2)): None}", "@{((U32, (T1 & T2))): None}"},
+    {"@{(C box): None}", "@{((C ref | C box)): None}"},
+    {"@{(@{(T2): None}): None}", "@{(@{((T1 & T2)): None}): None}"}
+  };
+
+  for(const auto& pair : pairs)
+  {
+    std::string src = std::string(
+      SIGNATURE_TYPES
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun to(x: ") + pair[0] + "): " + pair[1] + " => x\n"
+      "  fun from(x: " + pair[1] + "): " + pair[0] + " => x\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(BareTest, BareLambdaTypes_OtherSignatures)
+{
+  // Neither type of a pair is a subtype of the other. As ordinary lambda types,
+  // one of them would be.
+  const char* pairs[][2] =
+  {
+    // A machine word against a pointer.
+    {"@{(): U32}", "@{(): (U32 | None)}"},
+    {"@{((U32 | None))}", "@{(U32)}"},
+    {"@{(U64, String): U32}", "@{(U64, String): Any val}"},
+    {"@{(U64, Any val): U32}", "@{(U64, U32): U32}"},
+    {"@{(): (U32, U32)}", "@{(): (U32, Any val)}"},
+    // No result against a pointer.
+    {"@{(): None}", "@{(): Any val}"},
+    // Pointers.
+    {"@{(): T2}", "@{(): T1}"},
+    {"@{(T1)}", "@{(T2)}"},
+    // Capabilities.
+    {"@{(C box)}", "@{(C ref)}"},
+    {"@{(): C iso^}", "@{(): C iso}"},
+    {"@{(): C iso^}", "@{(): C val}"},
+    // Types inside the signature.
+    {"@{({(T2)} val)}", "@{({(T1)} val)}"},
+    {"@{(): Fn[T1]}", "@{(): Fn[T2]}"}
+  };
+
+  for(const auto& pair : pairs)
+  {
+    std::string src = std::string(
+      SIGNATURE_TYPES
+      "type First is ") + pair[0] + "\n"
+      "type Second is " + pair[1] + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun z(first: First, second: Second,\n"
+      "    plain_first: " + (pair[0] + 1) + " val,\n"
+      "    plain_second: " + (pair[1] + 1) + " val) => None\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+
+    ast_t* plain_first = type_of("plain_first");
+    ast_t* plain_second = type_of("plain_second");
+    EXPECT_NE(is_subtype(plain_first, plain_second, NULL, &opt),
+      is_subtype(plain_second, plain_first, NULL, &opt));
+
+    ast_t* first = type_of("first");
+    ast_t* second = type_of("second");
+    EXPECT_FALSE(is_subtype(first, second, NULL, &opt));
+    EXPECT_FALSE(is_subtype(second, first, NULL, &opt));
+    EXPECT_FALSE(is_subtype_constraint(first, second, NULL, &opt));
+    EXPECT_FALSE(is_subtype_constraint(second, first, NULL, &opt));
+    EXPECT_FALSE(is_subtype_ignore_cap(first, second, NULL, &opt));
+    EXPECT_FALSE(is_subtype_ignore_cap(second, first, NULL, &opt));
+  }
+}
+
+
+#define OTHER_SIGNATURE \
+  "two bare lambda types must have the same parameter types and result type"
+
+TEST_F(BareTest, BareLambda_OtherSignatureIsAnError)
+{
+  struct
+  {
+    const char* expr;
+    const char* expected;
+    const char* why;
+  } cases[] =
+  {
+    // As an ordinary method, each signature would be a subtype of the expected
+    // one.
+    {"@{(x: U32): U32 => x}", "@{(U32): (U32 | None)}",
+      "None val is not a subtype of U32 val"},
+    {"@{(x: (U32 | None)): U32 => 0}", "@{(U32): U32}",
+      "None val^ is not a subtype of U32 val^"},
+    {"P~narrow()", "@{(U32): (U32 | None)}",
+      "None val is not a subtype of U32 val"},
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "primitive P\n"
+      "  fun @narrow(x: U32): U32 => x\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let f: ") + c.expected + " = " + c.expr + "\n";
+
+    SCOPED_TRACE(src);
+    TEST_ERROR_FRAME(src.c_str(), "right side must be a subtype of left side",
+      c.why);
+    TEST_ERROR_FRAME(src.c_str(), "right side must be a subtype of left side",
+      OTHER_SIGNATURE);
+  }
+}
+
+
+TEST_F(BareTest, BareLambda_OtherSignatureFromAddressof)
+{
+  // The receiver of `addressof c.m` is the first parameter.
+  TEST_ERROR_FRAME(
+    "use @take[None](f: @{(C ref): None})\n"
+    "class C\n"
+    "  fun box m(): None => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C box = C\n"
+    "    @take(addressof c.m)\n",
+    "argument not a assignable to parameter", OTHER_SIGNATURE);
+}
+
+
+TEST_F(BareTest, BareLambda_NarrowedTypeParameterInIftype)
+{
+  // The compiler writes the lambda's A as T, but not the A in the type of g. T
+  // isn't a subtype of A. A number that fits T is a machine word as an A and a
+  // pointer as a T.
+  TEST_ERROR_FRAME(
+    "interface val T\n"
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) =>\n"
+    "    iftype A <: T then\n"
+    "      let g: @{(A): U32} = @{(x: A): U32 => 0}\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n",
+    "right side must be a subtype of left side", OTHER_SIGNATURE);
+}
+
+
+TEST_F(BareTest, BareLambda_IftypeConditionTypeInBoth)
+{
+  // The trait or the interface in both the lambda and its type.
+  TEST_COMPILE(
+    "interface val T\n"
+    "  fun f(): U32\n"
+    "class val C\n"
+    "  new val create() => None\n"
+    "  fun f(): U32 => 1\n"
+    "primitive P\n"
+    "  fun f[A: Any val](a: A): U32 =>\n"
+    "    iftype A <: T then\n"
+    "      let g: @{(T): U32} = @{(x: T): U32 => x.f()}\n"
+    "      g(a)\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[C](C)\n");
+}
+
+
+TEST_F(BareTest, BareLambda_OtherSignatureInAMethodOfAnInterface)
+{
+  TEST_ERROR_FRAME(
+    "interface val HasCallback\n"
+    "  fun callback(): @{(U32): (U32 | None)}\n"
+    "class val C\n"
+    "  new val create() => None\n"
+    "  fun callback(): @{(U32): U32} => @{(x: U32): U32 => x}\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let h: HasCallback = C\n",
+    "right side must be a subtype of left side", OTHER_SIGNATURE);
+}
+
+
+TEST_F(BareTest, BareLambda_EquivalentSignatureInAnotherForm)
+{
+  // P[U32] is (U32 | U32 box), which is a pointer. The U32 box that it is
+  // equivalent to is a machine word. The same goes for the tuples. A result
+  // type None is void, and the equivalent union is a pointer.
+  const char* bodies[] =
+  {
+    "let f: @{(U32): P[U32]} = @{(n: U32): U32 box => n}",
+    "let f: @{(P[U32]): None} = @{(n: U32 box): None => None}",
+    "let f: @{(U8, P[U32]): None} = @{(a: U8, n: U32 box): None => None}",
+    "let f: @{(): Q[(U32, (U8 | None))]} =\n"
+    "      @{(): (U32, (U8 | None)) => (1, None)}",
+    "let f: @{(): R[None]} = @{(): None box => None}",
+    NULL
+  };
+
+  for(size_t i = 0; bodies[i] != NULL; i++)
+  {
+    std::string src = std::string(
+      "type P[A] is (A | U32 box)\n"
+      "type Q[A] is (A | (U32, None))\n"
+      "type R[A] is (A | None box)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    ") + bodies[i] + "\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERROR(src.c_str(), "can't compile this bare lambda: the program also "
+      "uses an equivalent bare lambda type");
+  }
+}
+
+
+TEST_F(BareTest, BareFunction_OverrideCanHaveAnotherSignature)
+{
+  // A bare function called through a trait goes through the vtable, which can
+  // hold a function that converts the arguments and the result.
+  TEST_COMPILE(
+    "trait T\n"
+    "  fun @f(x: U32): (U32 | None)\n"
+    "class C is T\n"
+    "  fun @f(x: (U32 | None)): U32 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T = C\n");
+}

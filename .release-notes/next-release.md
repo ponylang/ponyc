@@ -7476,7 +7476,7 @@ let f = if c then @{(n: U32): U32 => n + 1} else @{(n: U32): U32 => n + 2} end
 
 When the branches are bare lambdas with the same signature, the value now has the bare lambda type of that signature, here `@{(U32): U32}`. Both programs compile and run. A branch can also be a variable that holds a bare lambda or has a bare lambda type.
 
-When the branches have different bare lambda types and every branch fits the declared type of the variable, parameter or result that takes the value, the value has that type, as before. That includes a parameter of an FFI function. If nothing declares a type that every branch fits and the program uses the value, the compiler now reports "the branches of this expression have different bare lambda types":
+When the branches have different bare lambda types and every branch fits the declared type of the variable, parameter or result that takes the value, the value has that type. That includes a parameter of an FFI function. If nothing declares a type that every branch fits and the program uses the value, the compiler now reports "the branches of this expression have different bare lambda types":
 
 ```pony
 // Error: the branches of this expression have different bare lambda types

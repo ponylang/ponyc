@@ -1380,6 +1380,44 @@ bool genfun_method_sigs(compile_t* c, reach_type_t* t)
   return true;
 }
 
+// A value of a bare lambda type is the lambda's function, so a call through any
+// bare lambda type that the lambda fits has to use that function's C signature.
+// The type checker accepts only equivalent signatures. Two equivalent types can
+// still have different C forms: the compiler doesn't simplify a union that a
+// type argument fills in, so (U32 | U32 box) is a pointer and U32 box is a
+// machine word.
+static bool bare_lambda_forms_match(compile_t* c, reach_type_t* t)
+{
+  reach_method_t* m = t->bare_method;
+
+  if(m == NULL)
+    return true;
+
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* super;
+
+  while((super = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+  {
+    reach_method_t* m2 = super->bare_method;
+
+    // A bare method whose result is None returns void. None has the same mangle
+    // as any pointer.
+    if((m2 == NULL) || (reach_params_same_representation(m, m2) &&
+      (strcmp(m->result->mangle, m2->result->mangle) == 0) &&
+      (is_none(m->result->ast) == is_none(m2->result->ast))))
+      continue;
+
+    ast_error(c->opt->check.errors, m->fun->ast,
+      "can't compile this bare lambda: the program also uses an equivalent "
+      "bare lambda type that passes a parameter or the result in another way");
+    ast_error_continue(c->opt->check.errors, m2->fun->ast,
+      "the other bare lambda type is here");
+    return false;
+  }
+
+  return true;
+}
+
 bool genfun_method_bodies(compile_t* c, reach_type_t* t)
 {
   switch(t->underlying)
@@ -1393,6 +1431,9 @@ bool genfun_method_bodies(compile_t* c, reach_type_t* t)
     default:
       return true;
   }
+
+  if(!bare_lambda_forms_match(c, t))
+    return false;
 
   size_t i = HASHMAP_BEGIN;
   reach_method_name_t* n;
