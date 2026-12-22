@@ -76,11 +76,12 @@ void deferred_reify_add_method_typeparams(deferred_reification_t* deferred,
 
 /**
  * `ast` with the type arguments of `deferred` in place of its type parameters.
- * In `ast` itself, and in the members of a union, an intersection whose first
- * member isn't a trait or an interface becomes that member. Code can't write
- * such a type outside a constraint: it is the narrowed type of a type parameter
- * in an inherited method, and the first member is the type argument. The caller
- * frees the result with ast_free_unattached.
+ * In `ast` itself, and in the members of a union, an intersection becomes its
+ * first member, unless that member is a trait, an interface or an intersection,
+ * directly or through an alias or a viewpoint. Code can't write such a type
+ * outside a constraint: it is the narrowed type of a type parameter in an
+ * inherited method, and the first member is the type argument. The caller frees
+ * the result with ast_free_unattached.
  */
 ast_t* deferred_reify(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt);

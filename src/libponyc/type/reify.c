@@ -949,18 +949,24 @@ void deferred_reify_add_method_typeparams(deferred_reification_t* deferred,
   deferred->method_typeparams = r_typeparams;
 }
 
-static bool is_trait_or_interface(ast_t* type)
+// Whether an intersection type that a program wrote can start with `type`: a
+// trait, an interface or an intersection, directly or through an alias or a
+// viewpoint.
+static bool can_start_isect(ast_t* type)
 {
   if(ast_id(type) == TK_ARROW)
-    return is_trait_or_interface(ast_childidx(type, 1));
+    return can_start_isect(ast_childidx(type, 1));
 
   if(ast_id(type) == TK_TYPEALIASREF)
   {
     ast_t* unfolded = typealias_unfold(type);
-    bool r = (unfolded != NULL) && is_trait_or_interface(unfolded);
+    bool r = (unfolded != NULL) && can_start_isect(unfolded);
     ast_free_unattached(unfolded);
     return r;
   }
+
+  if(ast_id(type) == TK_ISECTTYPE)
+    return true;
 
   if(ast_id(type) != TK_NOMINAL)
     return false;
@@ -977,8 +983,7 @@ static bool is_trait_or_interface(ast_t* type)
 // With a class, code generation can't make an object of the intersection. The
 // branch only runs if the type argument meets the condition, so use the type
 // argument, even if it isn't a subtype of the condition: `U64 val` meets
-// `Any #any`. An intersection that starts with a trait or an interface stays,
-// because it can be a type that the code declares.
+// `Any #any`. An intersection stays if the code can have declared it.
 static void use_narrowed_typeargs(ast_t** astp)
 {
   ast_t* ast = *astp;
@@ -1000,8 +1005,7 @@ static void use_narrowed_typeargs(ast_t** astp)
   {
     // The type argument can repeat a member, or be a union itself.
     flatten_substituted(astp, before, count);
-  } else if(!is_trait_or_interface(ast_child(ast)) &&
-    (ast_id(ast_child(ast)) != TK_ISECTTYPE)) {
+  } else if(!can_start_isect(ast_child(ast))) {
     ast_replace(astp, ast_dup(ast_child(ast)));
   }
 
