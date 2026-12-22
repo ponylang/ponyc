@@ -5,6 +5,27 @@ struct Pointer[A]
   Pointer[A] cannot be a member of a union or intersection type, or a subtype
   of any trait or interface. Most functions on a Pointer[A] are private to
   maintain memory safety.
+
+  The garbage collector traces every Pointer that an actor can reach. That keeps
+  the Pony heap allocation that it points into alive, but not the objects that
+  the allocation references. To keep the elements of an Array alive, hold a
+  readable reference to the Array, not only its `cpointer()`. A Pointer into an
+  actor itself, such as at one of its fields, doesn't keep the actor alive. Hold
+  a reference to the actor for that.
+
+  The garbage collector also traces a Pointer that you never use. Tracing it can
+  corrupt memory in these cases:
+
+  * Its memory has been freed, or was a local variable of a function that has
+    returned.
+  * It points outside its allocation. That includes the address just past the
+    end.
+  * It points into another actor's heap, and this actor got it neither in a
+    message nor from a readable object that it received in a message. For
+    example, C code stored the Pointer and gave it to this actor.
+
+  If C code frees the memory, replace every copy of the Pointer before or when
+  that happens, for example with a null pointer.
   """
   new create() =>
     """
