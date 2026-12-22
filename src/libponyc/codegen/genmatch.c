@@ -15,6 +15,7 @@
 #include "../type/subtype.h"
 #include "../type/matchtype.h"
 #include "../type/alias.h"
+#include "../type/cap.h"
 #include "../type/typealias.h"
 #include "../type/lookup.h"
 #include "ponyassert.h"
@@ -164,6 +165,17 @@ static ast_t* eq_param_type(compile_t* c, ast_t* pattern)
 {
   ast_t* pattern_type = deferred_reify(c->frame->reify, ast_type(pattern),
     c->opt);
+
+  if(has_isect(pattern_type))
+  {
+    // gen_pattern_eq can call a method that takes more types than the eq method
+    // that the type checker used. A runtime type test ignores capabilities, and
+    // the type checker compared the operand's capabilities only with the
+    // parameter of the method that it used. So test for that parameter's type.
+    ast_free_unattached(pattern_type);
+    return reach_pattern_eq_type(c->frame->reify, pattern, c->opt);
+  }
+
   // Pass from=NULL so lookup skips its private-access checks (which are gated on
   // from != NULL && opt != NULL). Codegen must not re-enforce access control,
   // which is why this historically passed a NULL opt; but opt is now needed so
@@ -384,7 +396,7 @@ static match_result_t check_value(compile_t* c, ast_t* pattern,
   if(r_value == NULL)
     return MATCH_ERR;
 
-  LLVMValueRef result = gen_pattern_eq(c, pattern, r_value,
+  LLVMValueRef result = gen_pattern_eq(c, pattern, r_value, param_type,
     next_block != NULL);
 
   if(result == NULL)

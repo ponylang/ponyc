@@ -1,0 +1,10 @@
+number: true false
+only_text_can_be_called: true false
+pointers: true false
+pair: true false
+in_a_tuple: true false
+in_an_unknown_tuple: true false
+alias: true false
+union: true false
+other_is_val: true false
+1 0

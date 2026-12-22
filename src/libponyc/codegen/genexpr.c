@@ -266,6 +266,64 @@ static LLVMValueRef assign_to_tuple(compile_t* c, LLVMTypeRef l_type,
   return result;
 }
 
+typedef struct tuple_switch_t
+{
+  LLVMTypeRef l_type;
+  LLVMValueRef r_value;
+  LLVMValueRef type_switch;
+  LLVMValueRef phi;
+  LLVMBasicBlockRef unreachable_block;
+  LLVMBasicBlockRef post_block;
+} tuple_switch_t;
+
+// Start a switch over the type of the boxed tuple r_value. Each case casts it
+// to l_type.
+static tuple_switch_t tuple_switch_start(compile_t* c, LLVMTypeRef l_type,
+  LLVMValueRef r_value)
+{
+  LLVMValueRef r_desc = gendesc_fetch(c, r_value);
+  LLVMValueRef r_typeid = gendesc_typeid(c, r_desc);
+
+  tuple_switch_t s;
+  s.l_type = l_type;
+  s.r_value = r_value;
+  s.unreachable_block = codegen_block(c, "unreachable");
+  s.post_block = codegen_block(c, "assign_union_tuple_post");
+  s.type_switch = LLVMBuildSwitch(c->builder, r_typeid, s.unreachable_block, 0);
+
+  LLVMPositionBuilderAtEnd(c->builder, s.post_block);
+  s.phi = LLVMBuildPhi(c->builder, l_type, "");
+  return s;
+}
+
+static void tuple_switch_case(compile_t* c, tuple_switch_t* s,
+  reach_type_t* sub)
+{
+  pony_assert(sub->underlying == TK_TUPLETYPE);
+
+  LLVMBasicBlockRef sub_block = codegen_block(c, "assign_union_tuple_sub");
+  LLVMAddCase(s->type_switch, LLVMConstInt(c->i32, sub->type_id, false),
+    sub_block);
+  LLVMPositionBuilderAtEnd(c->builder, sub_block);
+
+  LLVMValueRef r_unbox = gen_unbox(c, sub->ast_cap, s->r_value);
+  r_unbox = assign_to_tuple(c, s->l_type, r_unbox, sub->ast_cap);
+  LLVMBasicBlockRef this_block = LLVMGetInsertBlock(c->builder);
+  LLVMAddIncoming(s->phi, &r_unbox, &this_block, 1);
+  LLVMBuildBr(c->builder, s->post_block);
+}
+
+static LLVMValueRef tuple_switch_finish(compile_t* c, tuple_switch_t* s)
+{
+  LLVMMoveBasicBlockAfter(s->unreachable_block, LLVMGetInsertBlock(c->builder));
+  LLVMPositionBuilderAtEnd(c->builder, s->unreachable_block);
+  LLVMBuildUnreachable(c->builder);
+
+  LLVMMoveBasicBlockAfter(s->post_block, s->unreachable_block);
+  LLVMPositionBuilderAtEnd(c->builder, s->post_block);
+  return s->phi;
+}
+
 static LLVMValueRef assign_union_to_tuple(compile_t* c, LLVMTypeRef l_type,
   LLVMValueRef r_value, ast_t* type)
 {
@@ -274,43 +332,14 @@ static LLVMValueRef assign_union_to_tuple(compile_t* c, LLVMTypeRef l_type,
   pony_assert((t->underlying == TK_UNIONTYPE) ||
     (t->underlying == TK_ISECTTYPE));
 
-  LLVMValueRef r_desc = gendesc_fetch(c, r_value);
-  LLVMValueRef r_typeid = gendesc_typeid(c, r_desc);
-
-  LLVMBasicBlockRef unreachable_block = codegen_block(c, "unreachable");
-  LLVMBasicBlockRef post_block = codegen_block(c, "assign_union_tuple_post");
-  LLVMValueRef type_switch = LLVMBuildSwitch(c->builder, r_typeid,
-    unreachable_block, 0);
-
-  LLVMPositionBuilderAtEnd(c->builder, post_block);
-  LLVMValueRef phi = LLVMBuildPhi(c->builder, l_type, "");
-
+  tuple_switch_t s = tuple_switch_start(c, l_type, r_value);
   reach_type_t* sub;
   size_t i = HASHMAP_BEGIN;
 
   while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
-  {
-    pony_assert(sub->underlying == TK_TUPLETYPE);
+    tuple_switch_case(c, &s, sub);
 
-    LLVMBasicBlockRef sub_block = codegen_block(c, "assign_union_tuple_sub");
-    LLVMAddCase(type_switch, LLVMConstInt(c->i32, sub->type_id, false),
-      sub_block);
-    LLVMPositionBuilderAtEnd(c->builder, sub_block);
-
-    LLVMValueRef r_unbox = gen_unbox(c, sub->ast_cap, r_value);
-    r_unbox = assign_to_tuple(c, l_type, r_unbox, sub->ast_cap);
-    LLVMBasicBlockRef this_block = LLVMGetInsertBlock(c->builder);
-    LLVMAddIncoming(phi, &r_unbox, &this_block, 1);
-    LLVMBuildBr(c->builder, post_block);
-  }
-
-  LLVMMoveBasicBlockAfter(unreachable_block, LLVMGetInsertBlock(c->builder));
-  LLVMPositionBuilderAtEnd(c->builder, unreachable_block);
-  LLVMBuildUnreachable(c->builder);
-
-  LLVMMoveBasicBlockAfter(post_block, unreachable_block);
-  LLVMPositionBuilderAtEnd(c->builder, post_block);
-  return phi;
+  return tuple_switch_finish(c, &s);
 }
 
 // If t is a union and its only reached subtype is a number type or Bool,
@@ -381,6 +410,26 @@ bool can_assign_cast(reach_type_t* from, reach_type_t* to)
   }
 
   return true;
+}
+
+LLVMValueRef gen_unbox_tuple(compile_t* c, reach_type_t* t,
+  LLVMValueRef r_value)
+{
+  pony_assert(t->underlying == TK_TUPLETYPE);
+
+  tuple_switch_t s = tuple_switch_start(c,
+    ((compile_type_t*)t->c_type)->use_type, r_value);
+  reach_type_t* sub;
+  size_t i = HASHMAP_BEGIN;
+
+  while((sub = reach_types_next(&c->reach->types, &i)) != NULL)
+  {
+    if((sub->underlying == TK_TUPLETYPE) &&
+      is_subtype_ignore_cap(sub->ast, t->ast, NULL, c->opt))
+      tuple_switch_case(c, &s, sub);
+  }
+
+  return tuple_switch_finish(c, &s);
 }
 
 // Update can_assign_cast when this can do another conversion.

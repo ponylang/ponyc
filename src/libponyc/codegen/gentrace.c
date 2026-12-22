@@ -3900,35 +3900,6 @@ static LLVMValueRef value_match(box_gen_t* g, LLVMValueRef fields,
 static void box_level(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
   LLVMValueRef desc, box_holder_t* holder);
 
-// Whether type, with aliases unfolded and unions flattened, has an
-// intersection member.
-static bool has_isect_member(ast_t* type)
-{
-  ast_t* unfolded;
-  type = unfold_alias(type, &unfolded);
-  bool r = false;
-
-  switch(ast_id(type))
-  {
-    case TK_ISECTTYPE:
-      r = true;
-      break;
-
-    case TK_UNIONTYPE:
-      for(ast_t* child = ast_child(type); child != NULL;
-        child = ast_sibling(child))
-        r |= has_isect_member(child);
-      break;
-
-    default: {}
-  }
-
-  if(unfolded != NULL)
-    ast_free_unattached(unfolded);
-
-  return r;
-}
-
 // The struct type at the end of a chain of NullablePointers, and the
 // capability to trace it with for a holder member of type, or TK_NONE if
 // type isn't a struct.
@@ -4621,7 +4592,7 @@ static void box_level(box_gen_t* g, LLVMValueRef box, LLVMValueRef fields,
     // needs no test here.
     bool matched = holder->members[m].matched &&
       (ast_childcount(t) == 1) && (ast_childcount(in) == 0) &&
-      !has_isect_member(holder->members[m].type);
+      !has_isect(holder->members[m].type);
 
     for(ast_t* x = ast_child(t); x != NULL; x = ast_sibling(x))
     {

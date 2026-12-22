@@ -60,9 +60,12 @@ typedef struct found_methods_t
 // When `found` isn't NULL, the lookup adds to it and doesn't check default
 // arguments. A lookup that returns NULL adds nothing, except from a union that
 // counts_union_members holds for.
+// `orig` is the type of the method's `this`. `call_type` is the type that the
+// call is on. When it's NULL, the method of an intersection is chosen without
+// checking that the receiver can call it.
 static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
-  ast_t* orig, ast_t* type, const char* name, bool errors, bool allow_private,
-  found_methods_t* found);
+  ast_t* orig, ast_t* call_type, ast_t* type, const char* name, bool errors,
+  bool allow_private, found_methods_t* found);
 
 static bool arrow_right_can_be_box_or_tag(ast_t* right, pass_opt_t* opt)
 {
@@ -1208,8 +1211,8 @@ static bool call_can_use(found_methods_t* found, deferred_reification_t* method,
 }
 
 static deferred_reification_t* lookup_typeparam(pass_opt_t* opt, ast_t* from,
-  ast_t* orig, ast_t* type, const char* name, bool errors, bool allow_private,
-  found_methods_t* found)
+  ast_t* orig, ast_t* call_type, ast_t* type, const char* name, bool errors,
+  bool allow_private, found_methods_t* found)
 {
   ast_t* def = (ast_t*)ast_data(type);
   ast_t* constraint = ast_childidx(def, 1);
@@ -1238,8 +1241,8 @@ static deferred_reification_t* lookup_typeparam(pass_opt_t* opt, ast_t* from,
     found->views = &view;
 
   // Lookup on the constraint instead.
-  deferred_reification_t* result = lookup_base(opt, from, orig, constraint,
-    name, errors, allow_private, found);
+  deferred_reification_t* result = lookup_base(opt, from, orig, call_type,
+    constraint, name, errors, allow_private, found);
 
   if(found != NULL)
     found->views = view.outer;
@@ -1256,10 +1259,19 @@ static deferred_reification_t* lookup_typeparam(pass_opt_t* opt, ast_t* from,
   return result;
 }
 
+static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
+  ast_t* call_type, ast_t* type, const char* name, bool errors,
+  bool allow_private, found_methods_t* found);
+
 static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
-  ast_t* from, ast_t* type, const char* name, bool errors,
-  bool allow_private, found_methods_t* found)
+  ast_t* from, ast_t* orig, ast_t* call_type, ast_t* type, const char* name,
+  bool errors, bool allow_private, found_methods_t* found)
 {
+  // A type parameter or an arrow around the union can give its members another
+  // capability than the one they're written with. call_type is NULL when
+  // a type parameter or an arrow is around a type that contains this union.
+  bool written_cap = (call_type == orig) &&
+    (ast_id(orig) != TK_TYPEPARAMREF) && (ast_id(orig) != TK_ARROW);
   ast_t* child = ast_child(type);
   deferred_reification_t* result = NULL;
   ast_t* reified_result = NULL;
@@ -1277,8 +1289,8 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
       found->called_on = &called_on;
     }
 
-    deferred_reification_t* r = lookup_base(opt, from, child, child, name,
-      errors, allow_private, found);
+    deferred_reification_t* r = lookup_base(opt, from, child,
+      written_cap ? child : NULL, child, name, errors, allow_private, found);
 
     if(need_called_on)
     {
@@ -1395,8 +1407,8 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
 // specializations satisfy its own default, so whichever one a member selects
 // at full instantiation can run behind the default's signature.
 static deferred_reification_t* lookup_union(pass_opt_t* opt, ast_t* from,
-  ast_t* type, const char* name, bool errors, bool allow_private,
-  found_methods_t* found)
+  ast_t* orig, ast_t* call_type, ast_t* type, const char* name, bool errors,
+  bool allow_private, found_methods_t* found)
 {
   found_method_t* found_first = (found != NULL) ? found->first : NULL;
   found_method_t* selected = found_first;
@@ -1405,8 +1417,8 @@ static deferred_reification_t* lookup_union(pass_opt_t* opt, ast_t* from,
   {
     bool outer_undecided = lookup_saw_undecided_guard;
     lookup_saw_undecided_guard = false;
-    deferred_reification_t* r = lookup_union_members(opt, from, type, name,
-      false, allow_private, found);
+    deferred_reification_t* r = lookup_union_members(opt, from, orig, call_type,
+      type, name, false, allow_private, found);
     bool undecided = lookup_saw_undecided_guard;
     lookup_saw_undecided_guard = outer_undecided || undecided;
 
@@ -1428,8 +1440,8 @@ static deferred_reification_t* lookup_union(pass_opt_t* opt, ast_t* from,
 
   bool outer = lookup_member_defaults;
   lookup_member_defaults = true;
-  deferred_reification_t* r = lookup_union_members(opt, from, type, name,
-    errors, allow_private, found);
+  deferred_reification_t* r = lookup_union_members(opt, from, orig, call_type,
+    type, name, errors, allow_private, found);
   lookup_member_defaults = outer;
 
   if(selected != found_first)
@@ -1453,7 +1465,8 @@ static deferred_reification_t* lookup_union(pass_opt_t* opt, ast_t* from,
       // Another member can be an intersection whose methods don't accept them,
       // and any of its methods can be the one that runs.
       found->check_typeargs = false;
-      r = lookup_union(opt, from, type, name, errors, allow_private, found);
+      r = lookup_union(opt, from, orig, call_type, type, name, errors,
+        allow_private, found);
       found->check_typeargs = true;
     }
   }
@@ -1461,95 +1474,185 @@ static deferred_reification_t* lookup_union(pass_opt_t* opt, ast_t* from,
   return r;
 }
 
-static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
-  ast_t* type, const char* name, bool errors, bool allow_private,
+bool cap_can_recover(token_id cap)
+{
+  switch(cap)
+  {
+    case TK_ISO:
+    case TK_TRN:
+    case TK_VAL:
+    case TK_TAG:
+      return false;
+
+    case TK_REF:
+    case TK_BOX:
+      return true;
+
+    default:
+      pony_assert(0);
+      return false;
+  }
+}
+
+void receiver_check_types(pass_opt_t* opt, ast_t* call, ast_t* lhs,
+  ast_t* r_type, token_id cap, bool can_recover, ast_t** a_type,
+  ast_t** t_type)
+{
+  *t_type = convert_cap_and_ephemeral(r_type, cap, TK_EPHEMERAL, CAPENTRY_NEED,
+    lhs);
+
+  if(can_recover && cap_can_recover(cap))
+    *a_type = unisolated(r_type, call, opt);
+  else
+    *a_type = r_type;
+}
+
+bool receiver_type_may_call(pass_opt_t* opt, ast_t* call, ast_t* lhs,
+  ast_t* r_type, token_id cap, bool can_recover)
+{
+  ast_t* a_type;
+  ast_t* t_type;
+  receiver_check_types(opt, call, lhs, r_type, cap, can_recover, &a_type,
+    &t_type);
+  bool ok = is_subtype(a_type, t_type, NULL, opt);
+
+  if(a_type != r_type)
+    ast_free_unattached(a_type);
+
+  ast_free_unattached(t_type);
+  return ok;
+}
+
+bool method_checks_receiver(ast_t* method)
+{
+  return (ast_id(method) == TK_FUN) && (ast_id(ast_child(method)) != TK_AT);
+}
+
+// Whether a call on `receiver` can run `method`. A call whose arguments rule
+// out recovering the receiver can still fail.
+static bool receiver_may_run(ast_t* receiver, deferred_reification_t* method,
+  ast_t* from, pass_opt_t* opt)
+{
+  return !method_checks_receiver(method->ast) ||
+    receiver_type_may_call(opt, from, from, receiver,
+      ast_id(ast_child(method->ast)), true);
+}
+
+// The method of one member of an intersection: the first member's, or a later
+// one's when that is a subtype of it. When `receiver` isn't NULL, only methods
+// that it can call count.
+static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
+  ast_t* type, ast_t* receiver, const char* name, bool allow_private,
   found_methods_t* found)
 {
-  size_t error_count = errors_get_count(opt->check.errors);
-  ast_t* child = ast_child(type);
   deferred_reification_t* result = NULL;
   ast_t* reified_result = NULL;
-  bool ok = true;
-  bool outer_isect = (found != NULL) && found->in_isect;
 
-  if(found != NULL)
-    found->in_isect = true;
-
-  while(child != NULL)
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
   {
     found_method_t* found_first = (found != NULL) ? found->first : NULL;
-    deferred_reification_t* r = lookup_base(opt, from, child, child, name,
-      false, allow_private, found);
+    deferred_reification_t* r = lookup_base(opt, from, child, receiver, child,
+      name, false, allow_private, found);
 
-    if((r != NULL) && (found != NULL) && !call_can_use(found, r, from, opt))
+    if(r == NULL)
+      continue;
+
+    if((found != NULL) && !call_can_use(found, r, from, opt))
     {
       if(!counts_union_members(found))
         drop_methods(found, found_first);
 
       deferred_reify_free(r);
-      r = NULL;
+      continue;
     }
 
-    if(r != NULL)
+    token_id id = ast_id(r->ast);
+
+    // Ignore fields, and methods that the receiver can't call.
+    if((id == TK_FVAR) || (id == TK_FLET) || (id == TK_EMBED) ||
+      ((receiver != NULL) && !receiver_may_run(receiver, r, from, opt)))
     {
-      switch(ast_id(r->ast))
-      {
-        case TK_FVAR:
-        case TK_FLET:
-        case TK_EMBED:
-          // Ignore fields.
-          deferred_reify_free(r);
-          break;
-
-        default:
-          if(result == NULL)
-          {
-            // If we don't have a result yet, use this one.
-            result = r;
-          } else {
-            if(reified_result == NULL)
-              reified_result = deferred_reify_method_def(result, result->ast,
-                opt);
-
-            ast_t* reified_r = deferred_reify_method_def(r, r->ast, opt);
-            bool changed = false;
-
-            // Only the signatures choose the method. If they are equal, the
-            // first one stays, whichever needs a concrete type argument.
-            if(!is_subtype_fun_ignore_concrete(reified_result, reified_r, NULL,
-              opt))
-            {
-              if(is_subtype_fun_ignore_concrete(reified_r, reified_result,
-                NULL, opt))
-              {
-                // Use the subtype function. Require the least specific
-                // arguments and return the most specific result.
-                ast_free_unattached(reified_result);
-                deferred_reify_free(result);
-                reified_result = reified_r;
-                result = r;
-                changed = true;
-              }
-
-              // TODO(#6992): combine the members' default arguments, also when
-              // neither function is a subtype of the other.
-            }
-
-            if(!changed)
-            {
-              ast_free_unattached(reified_r);
-              deferred_reify_free(r);
-            }
-          }
-          break;
-      }
+      deferred_reify_free(r);
+      continue;
     }
 
-    child = ast_sibling(child);
+    // If we don't have a result yet, use this one.
+    if(result == NULL)
+    {
+      result = r;
+      continue;
+    }
+
+    if(reified_result == NULL)
+      reified_result = deferred_reify_method_def(result, result->ast, opt);
+
+    ast_t* reified_r = deferred_reify_method_def(r, r->ast, opt);
+
+    // Only the signatures choose the method. If they are equal, the first one
+    // stays, whichever needs a concrete type argument.
+    // TODO(#6992): combine the members' default arguments, also when neither
+    // function is a subtype of the other.
+    if(!is_subtype_fun_ignore_concrete(reified_result, reified_r, NULL, opt) &&
+      is_subtype_fun_ignore_concrete(reified_r, reified_result, NULL, opt))
+    {
+      // Use the subtype function. Require the least specific arguments and
+      // return the most specific result.
+      ast_free_unattached(reified_result);
+      deferred_reify_free(result);
+      reified_result = reified_r;
+      result = r;
+    } else {
+      ast_free_unattached(reified_r);
+      deferred_reify_free(r);
+    }
   }
 
+  ast_free_unattached(reified_result);
+  return result;
+}
+
+static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
+  ast_t* call_type, ast_t* type, const char* name, bool errors,
+  bool allow_private, found_methods_t* found)
+{
+  size_t error_count = errors_get_count(opt->check.errors);
+  bool outer_isect = (found != NULL) && found->in_isect;
+
   if(found != NULL)
+    found->in_isect = true;
+
+  deferred_reification_t* result = isect_pick(opt, from, type, NULL, name,
+    allow_private, found);
+
+  if(found != NULL)
+  {
     found->in_isect = outer_isect;
+
+    // With `found`, isect_pick skips methods that reject the call's type
+    // arguments, so it can return another method than it does without `found`.
+    // A union compares the returned method with those of its other members, so
+    // return the one that a lookup without `found` gives.
+    if(result != NULL)
+    {
+      deferred_reify_free(result);
+      result = isect_pick(opt, from, type, NULL, name, allow_private, NULL);
+    }
+  }
+
+  // If the receiver can't call that method, use one that it can. Without `from`
+  // the lookup isn't for a call in the source, so there's no receiver to check.
+  if((result != NULL) && (call_type != NULL) && (from != NULL) &&
+    !receiver_may_run(call_type, result, from, opt))
+  {
+    deferred_reification_t* callable = isect_pick(opt, from, type, call_type,
+      name, allow_private, NULL);
+
+    if(callable != NULL)
+    {
+      deferred_reify_free(result);
+      result = callable;
+    }
+  }
 
   // Each type was looked up without errors, so only a found method whose
   // default argument doesn't type-check reported anything, and then that is
@@ -1558,29 +1661,22 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
     (errors_get_count(opt->check.errors) == error_count))
     ast_error(opt->check.errors, from, "couldn't find '%s'", name);
 
-  if(reified_result != NULL)
-    ast_free_unattached(reified_result);
-
-  if(!ok)
-  {
-    deferred_reify_free(result);
-    result = NULL;
-  }
-
   return result;
 }
 
 static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
-  ast_t* orig, ast_t* type, const char* name, bool errors, bool allow_private,
-  found_methods_t* found)
+  ast_t* orig, ast_t* call_type, ast_t* type, const char* name, bool errors,
+  bool allow_private, found_methods_t* found)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
-      return lookup_union(opt, from, type, name, errors, allow_private, found);
+      return lookup_union(opt, from, orig, call_type, type, name, errors,
+        allow_private, found);
 
     case TK_ISECTTYPE:
-      return lookup_isect(opt, from, type, name, errors, allow_private, found);
+      return lookup_isect(opt, from, call_type, type, name, errors,
+        allow_private, found);
 
     case TK_TUPLETYPE:
       if(errors)
@@ -1614,7 +1710,7 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
       if(found != NULL)
         found->views = &view;
 
-      deferred_reification_t* result = lookup_base(opt, from, orig,
+      deferred_reification_t* result = lookup_base(opt, from, orig, call_type,
         ast_childidx(type, 1), name, errors, allow_private, found);
 
       if(found != NULL)
@@ -1624,7 +1720,7 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
     }
 
     case TK_TYPEPARAMREF:
-      return lookup_typeparam(opt, from, orig, type, name, errors,
+      return lookup_typeparam(opt, from, orig, call_type, type, name, errors,
         allow_private, found);
 
     case TK_TYPEALIASREF:
@@ -1634,8 +1730,8 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
       if(unfolded == NULL)
         return NULL;
 
-      deferred_reification_t* result = lookup_base(opt, from, orig, unfolded,
-        name, errors, allow_private, found);
+      deferred_reification_t* result = lookup_base(opt, from, orig, call_type,
+        unfolded, name, errors, allow_private, found);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -1713,8 +1809,8 @@ static found_method_t* find_methods(pass_opt_t* opt, ast_t* from, ast_t* type,
   type_stack_t whole = {type, NULL};
   found_methods_t found = {typeargs, written, check_typeargs, false,
     need_called_on ? &whole : NULL, NULL, NULL, NULL};
-  deferred_reify_free(lookup_base(opt, from, type, type, name, false, false,
-    &found));
+  deferred_reify_free(lookup_base(opt, from, type, type, type, name, false,
+    false, &found));
 
   found_method_t* list = NULL;
 
@@ -1879,8 +1975,8 @@ bool lookup_check_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
 
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
-        deferred_reification_t* method = lookup_base(opt, from, m, m, name,
-          false, true, NULL);
+        deferred_reification_t* method = lookup_base(opt, from, m, NULL, m,
+          name, false, true, NULL);
 
         if(method == NULL)
           continue;
@@ -1955,13 +2051,24 @@ bool lookup_has_member(ast_t* type, const char* name)
 deferred_reification_t* lookup(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name)
 {
-  return lookup_base(opt, from, type, type, name, true, false, NULL);
+  return lookup_base(opt, from, type, type, type, name, true, false, NULL);
 }
 
 deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, bool allow_private)
 {
-  return lookup_base(opt, from, type, type, name, false, allow_private, NULL);
+  return lookup_base(opt, from, type, type, type, name, false, allow_private,
+    NULL);
+}
+
+deferred_reification_t* lookup_try_default(pass_opt_t* opt, ast_t* from,
+  ast_t* type, const char* name, bool allow_private)
+{
+  bool outer = lookup_member_defaults;
+  lookup_member_defaults = true;
+  deferred_reification_t* r = lookup_try(opt, from, type, name, allow_private);
+  lookup_member_defaults = outer;
+  return r;
 }
 
 bool lookup_check_private_type(pass_opt_t* opt, ast_t* from, ast_t* def,

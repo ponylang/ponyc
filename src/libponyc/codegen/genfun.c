@@ -1036,12 +1036,65 @@ static bool genfun_allocator(compile_t* c, reach_type_t* t)
   return true;
 }
 
+// Cast an argument or the result of a forwarding method from the type `from` to
+// l_type, the type of `to`. Methods of several supertypes can share the
+// forwarding method, so a boxed tuple can be one that `from` can't hold.
+static LLVMValueRef forward_value(compile_t* c, LLVMTypeRef l_type,
+  reach_type_t* to, LLVMValueRef value, reach_type_t* from)
+{
+  if((to->underlying != TK_TUPLETYPE) || (LLVMTypeOf(value) == l_type))
+    return gen_assign_cast(c, l_type, value, from->ast_cap);
+
+  if(LLVMGetTypeKind(LLVMTypeOf(value)) == LLVMPointerTypeKind)
+    return gen_unbox_tuple(c, to, value);
+
+  pony_assert(from->field_count == to->field_count);
+  LLVMValueRef result = LLVMGetUndef(l_type);
+
+  for(uint32_t i = 0; i < to->field_count; i++)
+  {
+    LLVMValueRef element = forward_value(c, LLVMStructGetTypeAtIndex(l_type, i),
+      to->fields[i].type, LLVMBuildExtractValue(c->builder, value, i, ""),
+      from->fields[i].type);
+    result = LLVMBuildInsertValue(c->builder, result, element, i, "");
+  }
+
+  return result;
+}
+
+// Whether forward_value can cast a value from the type `from` to the type `to`.
+static bool can_forward_value(reach_type_t* from, reach_type_t* to)
+{
+  LLVMTypeRef from_type = ((compile_type_t*)from->c_type)->use_type;
+  LLVMTypeRef to_type = ((compile_type_t*)to->c_type)->use_type;
+
+  if((to->underlying != TK_TUPLETYPE) || (from_type == to_type))
+    return can_assign_cast(from, to);
+
+  if(LLVMGetTypeKind(from_type) == LLVMPointerTypeKind)
+    return true;
+
+  if((from->underlying != TK_TUPLETYPE) ||
+    (from->field_count != to->field_count))
+    return false;
+
+  for(uint32_t i = 0; i < to->field_count; i++)
+  {
+    if(!can_forward_value(from->fields[i].type, to->fields[i].type))
+      return false;
+  }
+
+  return true;
+}
+
 // Whether genfun_forward can make a method of t with the signature of m that
-// calls m2, t's own method.
+// calls m2, t's own method. m2 is NULL when t's own method takes another number
+// of type arguments.
 static bool can_forward(reach_type_t* t, reach_method_t* m,
   reach_method_t* m2)
 {
-  if(m->param_count != m2->param_count)
+  if((m2 == NULL) || (m->param_count != m2->param_count) ||
+    ((m->cap == TK_AT) != (m2->cap == TK_AT)))
     return false;
 
   if(reach_method_is_partial(m2) && !reach_method_is_partial(m))
@@ -1051,16 +1104,13 @@ static bool can_forward(reach_type_t* t, reach_method_t* m,
   if(is_class_constructor(t, m) != is_class_constructor(t, m2))
     return false;
 
-  if(!can_assign_cast(m2->result, m->result))
-    return false;
-
   for(size_t i = 0; i < m->param_count; i++)
   {
-    if(!can_assign_cast(m->params[i].type, m2->params[i].type))
+    if(!can_forward_value(m->params[i].type, m2->params[i].type))
       return false;
   }
 
-  return true;
+  return can_forward_value(m2->result, m->result);
 }
 
 static bool genfun_forward(compile_t* c, reach_type_t* t,
@@ -1070,9 +1120,7 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
   pony_assert(c_m->func != NULL);
 
   reach_method_t* m2 = reach_method(t, m->cap, n->name, m->typeargs, c->opt);
-  pony_assert(m2 != NULL);
   pony_assert(m2 != m);
-  compile_method_t* c_m2 = (compile_method_t*)m2->c_method;
 
   codegen_startfun(c, c_m->func, c_m->di_file, c_m->di_method, m->fun,
     m->cap == TK_AT);
@@ -1087,12 +1135,14 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
   // name share m, and m has the signature of the first one that reach found.
   if(!can_forward(t, m, m2))
   {
-    codegen_debugloc(c, m2->fun->ast);
+    codegen_debugloc(c, m->fun->ast);
     codegen_trap(c);
     codegen_debugloc(c, NULL);
     codegen_finishfun(c);
     return true;
   }
+
+  compile_method_t* c_m2 = (compile_method_t*)m2->c_method;
 
   int count = LLVMCountParams(c_m->func);
   size_t buf_size = count * sizeof(LLVMValueRef);
@@ -1102,10 +1152,9 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
 
   for(int i = 1; i < count; i++)
   {
-    LLVMValueRef value = LLVMGetParam(c_m->func, i);
-    args[i] = gen_assign_cast(c,
-      ((compile_type_t*)m2->params[i - 1].type->c_type)->use_type, value,
-      m->params[i - 1].type->ast_cap);
+    reach_type_t* param = m2->params[i - 1].type;
+    args[i] = forward_value(c, ((compile_type_t*)param->c_type)->use_type,
+      param, LLVMGetParam(c_m->func, i), m->params[i - 1].type);
   }
 
   codegen_debugloc(c, m2->fun->ast);
@@ -1142,14 +1191,14 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
         // Both partial: unwrap target result, cast, re-wrap.
         LLVMValueRef error_flag = unwrap_error(c, ret);
         LLVMValueRef value = unwrap_result(c, ret);
-        value = gen_assign_cast(c, unwrapped, value, m2->result->ast_cap);
+        value = forward_value(c, unwrapped, m->result, value, m2->result);
         value = wrap_result(c, value, error_flag);
         genfun_build_ret(c, value);
       }
       else
       {
         // Target is non-partial: cast result, wrap with false (no error).
-        ret = gen_assign_cast(c, unwrapped, ret, m2->result->ast_cap);
+        ret = forward_value(c, unwrapped, m->result, ret, m2->result);
         ret = wrap_result(c, ret, LLVMConstInt(c->i1, 0, false));
         genfun_build_ret(c, ret);
       }
@@ -1157,8 +1206,8 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
   }
   else
   {
-    ret = gen_assign_cast(c, ((compile_type_t*)m->result->c_type)->use_type,
-      ret, m2->result->ast_cap);
+    ret = forward_value(c, ((compile_type_t*)m->result->c_type)->use_type,
+      m->result, ret, m2->result);
     genfun_build_ret(c, ret);
   }
 

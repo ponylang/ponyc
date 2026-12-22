@@ -1,0 +1,6 @@
+struct 1
+pointer true
+nullable pointer true
+struct 1
+pointer true
+nullable pointer true

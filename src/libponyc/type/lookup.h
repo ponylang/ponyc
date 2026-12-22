@@ -22,6 +22,11 @@ deferred_reification_t* lookup(pass_opt_t* opt, ast_t* from, ast_t* type,
 deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, bool allow_private);
 
+// Like lookup_try, but gives the method without a guard when a method has
+// specializations, even if the guard of one of them holds.
+deferred_reification_t* lookup_try_default(pass_opt_t* opt, ast_t* from,
+  ast_t* type, const char* name, bool allow_private);
+
 // The methods of the method group holding `fun->ast` that a call with method
 // type arguments `typeargs` (NULL when the call has none) can run, judged
 // before full instantiation: in declaration order, each specialization whose
@@ -120,6 +125,28 @@ bool lookup_check_private_method(pass_opt_t* opt, ast_t* from, ast_t* def,
 // Unwraps a `TK_METHODGROUP` to its default method. Returns NULL when `def`
 // has no such member.
 ast_t* lookup_member_def(ast_t* def, const char* name);
+
+// Whether a method with capability `cap` can be called on an iso or trn
+// receiver as if it were ref.
+bool cap_can_recover(token_id cap);
+
+// The types to compare to tell whether a method with capability `cap` can be
+// called on a receiver of type `r_type`: it can when `*a_type` is a subtype of
+// `*t_type`. When `can_recover` holds, a ref or box method may treat an iso or
+// trn receiver as ref. `call` and `lhs` are where the capability changes are
+// recorded. The caller frees `*t_type`, and frees `*a_type` when it isn't
+// `r_type`.
+void receiver_check_types(pass_opt_t* opt, ast_t* call, ast_t* lhs,
+  ast_t* r_type, token_id cap, bool can_recover, ast_t** a_type,
+  ast_t** t_type);
+
+// Whether a call to `method` checks the capability of its receiver.
+bool method_checks_receiver(ast_t* method);
+
+// Whether a method with capability `cap` can be called on a receiver of type
+// `r_type`. The other arguments are those of receiver_check_types.
+bool receiver_type_may_call(pass_opt_t* opt, ast_t* call, ast_t* lhs,
+  ast_t* r_type, token_id cap, bool can_recover);
 
 PONY_EXTERN_C_END
 

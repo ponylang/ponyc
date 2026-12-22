@@ -134,7 +134,7 @@ TEST_F(NamedArgsTest, IntersectionMembersMustAgree)
 
 TEST_F(NamedArgsTest, NameThatOneMemberDoesNotHave)
 {
-  // TODO(#8199): expect one error for both orders. A call takes its names from
+  // TODO(#8246): expect one error for both orders. A call takes its names from
   // one member, and which one depends on their order, so the error can also be
   // that there is no such parameter.
   const char* names[] = {"b", "c"};
@@ -306,7 +306,7 @@ TEST_F(NamedArgsTest, MethodThatRejectsTheTypeArgumentsDoesNotCount)
     disagree};
   DO(check_both(accepts, "", "fun apply(x: ($A & $B)) => $C", "val"));
 
-  // TODO(#8199): check both orders. A call takes the first member's method even
+  // TODO(#8246): check both orders. A call takes the first member's method even
   // when that rejects the type arguments.
   const char* src =
     "interface I1\n  fun f[T: Any val](a: U8, b: U8)\n"
@@ -602,9 +602,7 @@ TEST_F(NamedArgsTest, PartialApplicationCallsAnAliasOfTheReceiver)
       std::string unbound = "(let p = " + std::string(c.receiver) +
         "~f(); p(where a = 1, b = 2))";
 
-      // TODO(#8199): check both orders for a method that can't run. A call
-      // takes the first member's method even then.
-      for(int order = runs ? 0 : 1; order < 2; order++)
+      for(int order = 0; order < 2; order++)
       {
         std::string members = order ?
           std::string("I1 ") + c.cap + " & I2 " + c.cap :
@@ -676,6 +674,39 @@ TEST_F(NamedArgsTest, UnionMemberThatTheReceiverCannotCallDoesNotCount)
   DO(check(prelude + "primitive P\n"
     "  fun apply[X: ((I1 box | D ref) & I2 box)](x: X) =>\n"
     "    x.f(where a = 1, b = 2)\n", NULL));
+}
+
+TEST_F(NamedArgsTest, UnionWithAnIntersectionTheReceiverCanCallPartOf)
+{
+  // The ref receiver can't call the method of A, and that method has another
+  // signature than D's.
+  const char* types =
+    "interface A\n  fun val f(x: U8)\n  fun one()\n"
+    "interface B\n  fun ref f(x: String)\n  fun two()\n"
+    "class D\n  fun box f(x: String) => None\n"
+    "class E\n  fun box f(y: String) => None\n"
+    "primitive P\n  fun apply(x: ";
+
+  const char* unions[] =
+  {
+    "((A ref & B ref) | $D ref)",
+    "((B ref & A ref) | $D ref)",
+    "($D ref | (A ref & B ref))",
+    "($D ref | (B ref & A ref))"
+  };
+
+  for(std::string type : unions)
+  {
+    size_t name = type.find("$D");
+    std::string same = std::string(type).replace(name, 2, "D");
+    std::string other = std::string(type).replace(name, 2, "E");
+    DO(check(types + same + ") => x.f(where x = \"a\")\n", NULL));
+    DO(check(types + same + ") => x~f(\"a\")()\n", NULL));
+    DO(check(types + other + ") => x.f(\"a\")\n", NULL));
+    // The parameter names of B and E differ.
+    DO(check(types + other + ") => x~f(\"a\")()\n", NULL));
+    DO(check(types + other + ") => x.f(where x = \"a\")\n", disagree));
+  }
 }
 
 // An iftype branch makes the receiver an intersection.

@@ -295,6 +295,19 @@ ast_t* type_union(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
   return type_typeexpr(opt, TK_UNIONTYPE, l_type, r_type);
 }
 
+ast_t* type_union_owned(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
+{
+  ast_t* type = type_union(opt, l_type, r_type);
+
+  if(type != l_type)
+    ast_free_unattached(l_type);
+
+  if(type != r_type)
+    ast_free_unattached(r_type);
+
+  return type;
+}
+
 ast_t* type_isect(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
 {
   return type_typeexpr(opt, TK_ISECTTYPE, l_type, r_type);

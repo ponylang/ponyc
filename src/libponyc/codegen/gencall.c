@@ -282,7 +282,11 @@ static LLVMValueRef finish_call_result(compile_t* c, ast_t* ast,
   bool boxed = (result_c->primitive != NULL) ||
     (result_type->underlying == TK_TUPLETYPE);
 
-  if((narrow != NULL) && boxed && (rt != NULL) && (rt != result_type))
+  // meet_types in reach.c can't always give a combined result that is a subtype
+  // of what each member's method returns.
+  if((narrow != NULL) && boxed && (rt != NULL) && (rt != result_type) &&
+    ((narrow_reify != NULL) ||
+      is_subtype(declared_result_ast, call_type, NULL, c->opt)))
   {
     *narrow = (narrow_reify != NULL) ?
       deferred_reify(narrow_reify, declared_result_ast, c->opt) :
@@ -1119,8 +1123,9 @@ static LLVMValueRef gen_constructor_receiver(compile_t* c, reach_type_t* t,
   }
 }
 
-LLVMValueRef gen_funptr(compile_t* c, ast_t* ast)
+LLVMValueRef gen_funptr(compile_t* c, ast_t* address)
 {
+  ast_t* ast = ast_child(address);
   pony_assert((ast_id(ast) == TK_FUNREF) || (ast_id(ast) == TK_BEREF));
   reach_method_ref_t ref = reach_method_ref(c->frame->reify, ast, c->opt);
 
@@ -1138,6 +1143,7 @@ LLVMValueRef gen_funptr(compile_t* c, ast_t* ast)
 
   token_id cap = cap_dispatch(ref.receiver_type);
   reach_method_t* m = reach_method(t, cap, ref.name, ref.typeargs, c->opt);
+  m = reach_funptr_method(c->reach, t, m, c->frame->reify, address, c->opt);
   LLVMValueRef funptr;
 
   if(c->x86_32 && t->is_trait && (t->bare_method != m) &&
@@ -1462,6 +1468,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
 
   token_id cap = cap_dispatch(ref.receiver_type);
   reach_method_t* m = reach_method(t, cap, method_name, ref.typeargs, c->opt);
+  pony_assert(m != NULL);
 
   reach_method_ref_free(&ref);
 
@@ -1492,34 +1499,32 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   LLVMBasicBlockRef vcr_merge = NULL;
 
   if(c->opt->mutate && !is_constructor && !is_chain
-    && is_none(m->result->ast)
+    && !m->conflict && is_none(m->result->ast)
     && !mutate_subtree_has_definition(receiver, c->opt->strtab)
     && !mutate_subtree_has_definition(positional, c->opt->strtab))
   {
     vcr_active = mutate_vcr_begin(c, ast, &vcr_skip, &vcr_merge);
   }
 
-  size_t count = m->param_count + 1;
+  size_t param_count = ast_childcount(positional);
+  pony_assert(m->conflict || (param_count == m->param_count));
+
+  size_t count = param_count + 1;
   size_t buf_size = count * sizeof(void*);
-  size_t arg_nodes_size = m->param_count * sizeof(ast_t*);
+  size_t arg_nodes_size = param_count * sizeof(ast_t*);
 
   LLVMValueRef* args = (LLVMValueRef*)ponyint_pool_alloc_size(buf_size);
   memset(args, 0, buf_size);
 
   ast_t** arg_nodes = NULL;
-  if(m->param_count > 0)
+  if(param_count > 0)
   {
     arg_nodes = (ast_t**)ponyint_pool_alloc_size(arg_nodes_size);
     size_t idx = 0;
 
     for(ast_t* arg = ast_child(positional); arg != NULL;
       arg = ast_sibling(arg), idx++)
-    {
-      pony_assert(idx < m->param_count);
       arg_nodes[idx] = arg;
-    }
-
-    pony_assert(idx == m->param_count);
   }
 
   bool is_infix = ast_has_annotation(ast, INFIX_BINOP_ANNOTATION,
@@ -1553,7 +1558,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       goto abort_call;
 
     // Never push c->gc_arguments here: the receiver is already live.
-    status = gen_call_provided_args(c, ast, arg_nodes, m->param_count, args,
+    status = gen_call_provided_args(c, ast, arg_nodes, param_count, args,
       false);
     if(status != CALL_EVAL_OK)
       goto abort_call;
@@ -1567,7 +1572,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       for(ast_t* ord = ast_child(named); ord != NULL; ord = ast_sibling(ord))
       {
         size_t idx = (size_t)ast_int(ord)->low;
-        pony_assert(idx < m->param_count);
+        pony_assert(idx < param_count);
         pony_assert(args[idx + 1] == NULL);
         pony_assert(!ast_has_annotation(arg_nodes[idx],
           COPIED_DEFAULT_ANNOTATION, c->opt->strtab));
@@ -1594,7 +1599,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     {
       pony_assert(ast_id(named) == TK_NONE);
 
-      status = gen_call_provided_args(c, ast, arg_nodes, m->param_count, args,
+      status = gen_call_provided_args(c, ast, arg_nodes, param_count, args,
         true);
       if(status != CALL_EVAL_OK)
         goto abort_call;
@@ -1605,8 +1610,33 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       goto abort_call;
   }
 
+  // No object can have the method, so evaluating the receiver can't give a
+  // value.
+  if(m->conflict)
+  {
+    codegen_trap(c);
+    LLVMPositionBuilderAtEnd(c->builder, codegen_block(c, "unreachable"));
+
+    if(is_chain)
+    {
+      r = args[0];
+    } else {
+      ast_t* type = deferred_reify(reify, ast_type(ast), c->opt);
+      reach_type_t* r_t = reach_type(c->reach, type, c->opt);
+      ast_free_unattached(type);
+      r = LLVMConstNull((r_t != NULL) ?
+        ((compile_type_t*)r_t->c_type)->use_type : c->ptr);
+    }
+
+    if(arg_nodes != NULL)
+      ponyint_pool_free_size(arg_nodes_size, arg_nodes);
+
+    ponyint_pool_free_size(buf_size, args);
+    return r;
+  }
+
   // Evaluate omitted callee default arguments in parameter order.
-  for(size_t idx = 0; idx < m->param_count; idx++)
+  for(size_t idx = 0; idx < param_count; idx++)
   {
     if(args[idx + 1] != NULL)
       continue;
@@ -1674,7 +1704,9 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       case TK_ISECTTYPE:
       case TK_INTERFACE:
       case TK_TRAIT:
-        if(m->cap == TK_TAG)
+        // The method can be a function when the call was checked against
+        // another member's behavior. Then there's no dispatch case for it.
+        if((m->cap == TK_TAG) && (ast_id(m->fun->ast) == TK_BE))
           is_message = can_inline_message_send(t, m, method_name, c);
         break;
 
@@ -1816,17 +1848,21 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     r = args[0];
 
   // The call was type-checked with the result type its receiver's type
-  // declares. The method reached can declare a narrower one (an override, or
-  // a type argument that narrows the declared result), so finish_call_result
-  // converts the value to the call's own type unless the caller asked for the
-  // narrow value (gen_call_narrow). reachable_call (reach/reach.c) reaches
-  // that type; without it, rt in finish_call_result is NULL and the value
-  // isn't converted.
+  // declares. The method reached can have a narrower one (an override, a type
+  // argument that narrows the declared result, or the combined results of an
+  // intersection's members), so finish_call_result converts the value to the
+  // call's own type unless the caller asked for the narrow value
+  // (gen_call_narrow). reachable_call (reach/reach.c) reaches that type;
+  // without it, rt in finish_call_result is NULL and the value isn't converted.
   if((r != NULL) && !is_constructor && !is_chain &&
     (ast_id(postfix) != TK_BEREF) && !(bare && is_none(m->result->ast)))
   {
-    r = finish_call_result(c, ast, r, m->result,
-      ast_childidx(m->fun->ast, 4), m->fun, narrow);
+    if(m->combined_result != NULL)
+      r = finish_call_result(c, ast, r, m->result, m->combined_result, NULL,
+        narrow);
+    else
+      r = finish_call_result(c, ast, r, m->result,
+        ast_childidx(m->fun->ast, 4), m->fun, narrow);
   }
 
   if(vcr_active && (r != NULL))
@@ -1856,7 +1892,7 @@ LLVMValueRef gen_call_narrow(compile_t* c, ast_t* ast, ast_t** narrow)
 }
 
 LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
-  bool emit_ror)
+  ast_t* r_type, bool emit_ror)
 {
   // This is used for structural equality in pattern matching.
   ast_t* pattern_type = deferred_reify(c->frame->reify, ast_type(pattern),
@@ -1928,6 +1964,15 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
   // Static or virtual dispatch.
   token_id cap = cap_dispatch(pattern_type);
   reach_method_t* m = reach_method(t, cap, c->str_eq, NULL, c->opt);
+
+  if(m->conflict)
+  {
+    ast_free_unattached(pattern_type);
+    codegen_trap(c);
+    LLVMPositionBuilderAtEnd(c->builder, codegen_block(c, "unreachable"));
+    return LLVMConstNull(c->i1);
+  }
+
   LLVMValueRef func = dispatch_function(c, t, m, l_value, c->str_eq);
 
   ast_free_unattached(pattern_type);
@@ -1943,7 +1988,8 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
 
   LLVMValueRef args[2];
   args[0] = l_value;
-  args[1] = r_value;
+  args[1] = gen_assign_cast(c,
+    ((compile_type_t*)m->params[0].type->c_type)->use_type, r_value, r_type);
 
   codegen_debugloc(c, pattern);
   LLVMValueRef result = codegen_call(c, func_type, func, args, 2, true);

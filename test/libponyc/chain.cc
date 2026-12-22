@@ -301,14 +301,14 @@ TEST_F(ChainTest, Chain_EveryMemberMethodCounts)
   int id = 0;
 
   auto add = [&](const std::string& from, const std::string& to,
-    const char* call, bool ok)
+    const char* call, bool ok, const char* message)
   {
     std::string test = " fun f(x: " + from + ", z: Z ref): " + to +
       " => (consume x).>" + call;
     (ok ? valid : invalid) += "class T" + std::to_string(id++) + test + "\n";
 
     if(!ok)
-      rejected.push_back({test, wrong_result});
+      rejected.push_back({test, message});
   };
 
   for(int n = 0; n < 2 * 2 * 36; n++)
@@ -322,10 +322,8 @@ TEST_F(ChainTest, Chain_EveryMemberMethodCounts)
     const char* call = no_arg ? "m()" : "arg(z)";
     std::string from = trn ? " trn" : " iso";
 
-    // TODO(#8199): remove this skip. The call is rejected when the first member
-    // has the method that the receiver can't call.
-    if(cap_a == NOT_CALLABLE)
-      continue;
+    bool no_a = cap_a == NOT_CALLABLE;
+    bool no_b = cap_b == NOT_CALLABLE;
 
     for(int to = ISO; to <= TAG; to++)
     {
@@ -335,22 +333,26 @@ TEST_F(ChainTest, Chain_EveryMemberMethodCounts)
       std::string cb = caps[b];
 
       // An intersection's chain gives the least capability that covers each
-      // member's result, so it converts to `to` only when each result does.
+      // member's result, so it converts to `to` only when each result does. A
+      // method that the receiver can't call doesn't count.
       add("(I" + ca + from + " & J" + cb + from + ")",
         "(I" + ca + t + " & J" + cb + t + ")", call,
-        converts(cap_a, to) &&
-        ((cap_b == NOT_CALLABLE) || converts(cap_b, to)));
+        !(no_a && no_b) && (no_a || converts(cap_a, to)) &&
+        (no_b || converts(cap_b, to)),
+        (no_a && no_b) ? wrong_receiver : wrong_result);
 
       // ponyc accepts a union call only when one method can stand in for the
       // other. A tag method stands in for any, and a box method for a trn, ref
       // or val one.
-      if((a != b) && (b != TAG) && ((b != BOX) || (a == ISO)))
+      if(no_a || ((a != b) && (b != TAG) && ((b != BOX) || (a == ISO))))
         continue;
 
       add("(C" + ca + from + " | D" + cb + from + ")",
-        "(C" + ca + t + " | D" + cb + " tag)", call, converts(cap_a, to));
+        "(C" + ca + t + " | D" + cb + " tag)", call, converts(cap_a, to),
+        wrong_result);
       add("(D" + cb + from + " | C" + ca + from + ")",
-        "(D" + cb + t + " | C" + ca + " tag)", call, converts(cap_b, to));
+        "(D" + cb + t + " | C" + ca + " tag)", call, converts(cap_b, to),
+        wrong_result);
     }
   }
 

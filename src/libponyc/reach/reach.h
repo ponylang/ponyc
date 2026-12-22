@@ -74,6 +74,19 @@ struct reach_method_t
   reach_param_t* params;
   reach_type_t* result;
 
+  // The type `result` was made from, for a method of an intersection, or of a
+  // union with one in it, whose signature combines its members' methods. NULL
+  // for any other method, including one that forwards for such a method.
+  ast_t* combined_result;
+
+  // The methods that this one combines take different numbers of arguments,
+  // have a parameter whose types no method can accept together, or have results
+  // with no value in common. No object can have them all, so a call never runs.
+  bool conflict;
+
+  // A call to the method can raise an error.
+  bool partial;
+
   // The parts of the body that reach traverses contain a `while` or `repeat`
   // loop.
   bool has_loop;
@@ -189,6 +202,14 @@ void reach_free(reach_t* r);
 void reach(reach_t* r, ast_t* type, const char* name, ast_t* typeargs,
   pass_opt_t* opt);
 
+/**
+ * Returns the type of the operand that the type checker approved for a value
+ * pattern whose type has an intersection. It's the parameter of the eq method
+ * that the pattern was checked with. The caller frees it.
+ */
+ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
+  pass_opt_t* opt);
+
 reach_type_t* reach_type(reach_t* r, ast_t* type, pass_opt_t* opt);
 
 /** Returns whether the nominal types a and b are the same nominal type: they
@@ -202,6 +223,17 @@ reach_type_t* reach_type_name(reach_t* r, const char* name, pass_opt_t* opt);
 
 reach_method_t* reach_method(reach_type_t* t, token_id cap,
   const char* name, ast_t* typeargs, pass_opt_t* opt);
+
+/**
+ * The method that the function pointer made by `address`, a TK_ADDRESS node,
+ * points at. m is the method that a call reaches. C code calls the pointer with
+ * the signature in its type, and m's can combine the signatures of several
+ * members of an intersection. Then this is a method with the pointer's
+ * signature, which reach adds the first time.
+ */
+reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
+  reach_method_t* m, deferred_reification_t* reify, ast_t* address,
+  pass_opt_t* opt);
 
 reach_method_name_t* reach_method_name(reach_type_t* t,
   const char* name);
