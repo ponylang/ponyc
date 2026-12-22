@@ -3321,6 +3321,29 @@ static size_t more_two_set_methods(ast_t* entity, ast_t* trait,
   return count;
 }
 
+// Give each of `method`'s type parameters the constraint and default argument
+// that it has in `reified`.
+static void take_typeparam_types(ast_t* method, ast_t* reified, pass_opt_t* opt)
+{
+  ast_t* m_tps = ast_childidx(method, 2);
+  ast_t* r_tps = ast_childidx(reified, 2);
+  ast_t* r_tp = ast_child(r_tps);
+
+  for(ast_t* m_tp = ast_child(m_tps); m_tp != NULL; m_tp = ast_sibling(m_tp))
+  {
+    for(size_t i = 1; i <= 2; i++)
+    {
+      ast_t* from = ast_childidx(r_tp, i);
+      ast_t* to = ast_childidx(m_tp, i);
+      graft_body_typeparams(from, r_tps, m_tps, opt);
+      ast_swap(from, ast_from(from, TK_NONE));
+      ast_replace(&to, from);
+    }
+
+    r_tp = ast_sibling(r_tp);
+  }
+}
+
 // `reported` holds the traits for which `entity` has already had the error for
 // a method under two sets of type arguments, so each trait gets one such error
 // at `entity`, however many of its methods `entity` takes.
@@ -3466,7 +3489,8 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   // guard and body into the method node the type's own code already refers
   // to. Code checked against the signature also refers to the method's own
   // type parameters, so those stay, and the checked parts are pointed at
-  // them in place of the checked method's.
+  // them in place of the checked method's. With a guard, they take the
+  // checked constraints and default arguments.
   static const size_t taken[] = {3, 4, 5, 7};
   signature_only = signature_only || two_sets;
   size_t take_count = signature_only ? 3 :
@@ -3486,6 +3510,13 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
       ast_childidx(method, 2), opt);
     ast_swap(from, ast_from(from, TK_NONE));
     ast_replace(&to, from);
+
+    // A type parameter's constraint and default argument can refer to a type
+    // parameter that the guard narrows. The narrowed type parameter belongs to
+    // the guard, so take the constraints and default arguments that refer to
+    // the new guard's.
+    if((taken[i] == 5) && (ast_id(from) != TK_NONE))
+      take_typeparam_types(method, reified, opt);
   }
 
   if(signature_only)
