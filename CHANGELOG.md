@@ -6,6 +6,8 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix partial constructors called through a type parameter ([PR #8309](https://github.com/ponylang/ponyc/pull/8309))
+- Fix `iftype` in a default argument used by generic code ([PR #8309](https://github.com/ponylang/ponyc/pull/8309))
 - Fix false errors for an error point in an assignment that consumes a field ([PR #8270](https://github.com/ponylang/ponyc/pull/8270))
 - Fix rejection of bare methods on type parameters with a constructable constraint ([PR #8275](https://github.com/ponylang/ponyc/pull/8275))
 - Fix rejection of partially applied bare methods on `this` and on fields ([PR #8275](https://github.com/ponylang/ponyc/pull/8275))
@@ -465,6 +467,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Require a `?` on calls to a partial constructor through a type parameter ([PR #8309](https://github.com/ponylang/ponyc/pull/8309))
 - Change how `ponyc` reports errors for consumed fields ([PR #8270](https://github.com/ponylang/ponyc/pull/8270))
 - Require a constructable constraint to call a bare method on a type parameter ([PR #8275](https://github.com/ponylang/ponyc/pull/8275))
 - Require a concrete type or a constructable constraint to take the address of a bare method on a type ([PR #8273](https://github.com/ponylang/ponyc/pull/8273))
