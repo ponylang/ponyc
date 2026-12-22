@@ -2042,8 +2042,8 @@ TEST_F(BadPonyTest, UnionTypeMethodsWithDifferentParamNamesNamedParams)
     "    uni.bar(where x = 80, y = 8)\n\n";
 
     TEST_ERRORS_2(src,
-      "methods of this union type have different parameter names",
-      "methods of this union type have different parameter names");
+      "don't agree on which parameter has that name",
+      "don't agree on which parameter has that name");
 }
 
 TEST_F(BadPonyTest, UnionTypeMethodsWithDifferentParamNamesPositional)

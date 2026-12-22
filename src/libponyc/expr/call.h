@@ -7,6 +7,12 @@
 
 PONY_EXTERN_C_BEGIN
 
+// Add the defaults of a method's `typeparams` that `typeargs`, the type
+// arguments that the program writes, leaves out. Each one that this adds has
+// AST_FLAG_DEFAULT_TYPEARG. Reports an error and returns false when a type
+// parameter that needs one has no default.
+bool add_default_typeargs(pass_opt_t* opt, ast_t* typeparams, ast_t* typeargs);
+
 bool method_check_type_params(pass_opt_t* opt, ast_t** astp);
 
 // Returns ref without its type arguments. A reference to a generic method

@@ -32,6 +32,42 @@ deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
 astlist_t* lookup_reachable_methods(pass_opt_t* opt,
   deferred_reification_t* fun, ast_t* typeargs);
 
+// A method that a lookup finds. `called_on` lists the types that a call runs it
+// on: the whole receiver, and each union member around the method, with the
+// capability that the member has there. A receiver that satisfies the method's
+// capability as any one of them can run it, as long as the members of every
+// intersection around the method have the same capability.
+typedef struct found_method_t
+{
+  ast_t* method;
+  astlist_t* called_on;
+  struct found_method_t* next;
+} found_method_t;
+
+// The methods named `name`, constructors included, that a call at `from` on
+// `type` can resolve to, in the order that `type` lists its members. Doesn't
+// check them against the receiver's capability. `typeargs` is the call's method
+// type arguments, or NULL when the call has none. The program writes the first
+// `written` of them. Which members of a union or an intersection count is the
+// same as for lookup_method_caps, with these exceptions:
+//
+// * A method accepts the type arguments when it accepts the written ones, with
+//   its own defaults for the rest. When the program writes none, methods count
+//   whatever type parameters they have.
+// * Each member of a union inside an intersection counts when it has the method
+//   and the method accepts the type arguments, whatever the union's other
+//   members have.
+// * This gives an empty list when `type` is an intersection, directly or
+//   through an alias, an arrow or a type parameter's constraint, and no member
+//   of it accepts the type arguments.
+//
+// The method ASTs belong to their definitions. Free the list with
+// found_method_free. Reports no errors.
+found_method_t* lookup_methods(pass_opt_t* opt, ast_t* from, ast_t* type,
+  const char* name, ast_t* typeargs, size_t written);
+
+void found_method_free(found_method_t* list);
+
 // The most entries that lookup_method_caps gives: a method has one of six
 // capabilities, or is bare.
 #define FUN_CAP_MAX 7

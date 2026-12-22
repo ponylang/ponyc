@@ -161,8 +161,8 @@ TEST_F(SugarTraitTest, PrimitiveEqParamCantBeNamed)
     "    P.eq(where that = P)";
 
   const char* errs[] = {
-    "'that' is a parameter of a method the compiler adds, so it can't be "
-    "passed by name; pass it by position", NULL};
+    "'that' can't be passed by name to this method; pass it by position",
+    NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
 
@@ -193,7 +193,7 @@ TEST_F(SugarTraitTest, PrimitiveEqParamCantBeNamedInPartialApplication)
     "    P~eq(where that = P)";
 
   const char* errs[] = {
-    "'that' is a parameter of a method the compiler adds, so it can't be "
-    "passed by name; pass it by position", NULL};
+    "'that' can't be passed by name to this method; pass it by position",
+    NULL};
   DO(test_expected_errors(src, "expr", errs));
 }

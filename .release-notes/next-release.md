@@ -7624,7 +7624,7 @@ cb(1)
 The compiler now rejects a call that passes one of these parameters by name with this error:
 
 ```text
-'that' is a parameter of a method the compiler adds, so it can't be passed by name; pass it by position
+'that' can't be passed by name to this method; pass it by position
 ```
 
 ## Fix `--immerr` dropping `Info:` lines, and a `^` line read from past the source line shown

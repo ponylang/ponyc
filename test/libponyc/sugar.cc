@@ -2901,7 +2901,6 @@ TEST_F(SugarTest, LambdaTypeParamCantBeNamed)
     "  fun f(cb: {(U8): None}) => cb(where p1 = 1)";
 
   const char* errs[] = {
-    "'p1' is a parameter of a method the compiler adds, so it can't be "
-    "passed by name; pass it by position", NULL};
+    "'p1' can't be passed by name to this method; pass it by position", NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
