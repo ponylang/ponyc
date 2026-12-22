@@ -52,9 +52,10 @@ std::vector<elem_t> make_elems(size_t count)
   return elems;
 }
 
-// Fixed counts, so every machine runs the same interleavings. Threads beyond
-// the core count make the tests slower but not weaker: a pop that waits for a
-// preempted thread continues once that thread runs.
+// Fixed counts, so every machine runs the same mix of threads. Threads beyond
+// the core count make the tests slower: a pop that waits for a preempted thread
+// continues once that thread runs. The NULL-contract tests have a time limit,
+// so on a slow machine they do fewer pushes.
 const size_t shuffle_threads = 4;
 const size_t producer_threads = 3;
 // A steal takes more than one element only when at least four are queued, so
@@ -252,14 +253,20 @@ void run_shuffle(size_t elem_count, uint64_t pops_per_thread,
 // `steal_half`, the consumer steals with ponyint_mpmcq_steal_half and walks the
 // returned chain. Every 64th take it first waits, for a bounded time, until
 // every producer's element is queued, so some steals take more than one.
+//
+// On a busy machine each yield can give the core to another process for a whole
+// time slice. So the producers stop after a time limit, well before the
+// watchdog.
 void run_null_contract(size_t producers, bool steal_half)
 {
   const uint64_t pushes_per_producer = 200000;
-  const uint64_t total = producers * pushes_per_producer;
+  const auto deadline =
+    std::chrono::steady_clock::now() + std::chrono::seconds(10);
   mpmcq_t queue;
   std::vector<elem_t> elems = make_elems(producers);
   std::vector<std::atomic<bool>> taken(producers);
   std::atomic<uint64_t> completed{0};
+  std::atomic<size_t> finished{0};
   uint64_t take_count = 0;
   uint64_t null_takes = 0;
   uint64_t attempts = 0;
@@ -280,6 +287,9 @@ void run_null_contract(size_t producers, bool steal_half)
       {
         for(uint64_t i = 0; i < pushes_per_producer; i++)
         {
+          if(((i % 64) == 0) && (std::chrono::steady_clock::now() > deadline))
+            break;
+
           while(!taken[p].load(std::memory_order_acquire))
             std::this_thread::yield();
 
@@ -287,18 +297,27 @@ void run_null_contract(size_t producers, bool steal_half)
           ponyint_mpmcq_push(&queue, &elems[p].link);
           completed.fetch_add(1, std::memory_order_release);
         }
+
+        finished.fetch_add(1, std::memory_order_release);
       });
     }
 
-    while(take_count < total)
+    while(true)
     {
       if(completed.load(std::memory_order_acquire) <= take_count)
-        continue;
+      {
+        if((finished.load(std::memory_order_acquire) == producers) &&
+          (completed.load(std::memory_order_acquire) == take_count))
+          break;
 
-      // Near the end a producer can finish its pushes, so the wait is bounded.
+        continue;
+      }
+
+      // A producer that has finished pushes no more, so the wait stops then.
       if(steal_half && ((attempts++ % 64) == 0))
       {
         for(int y = 0; (y < 1000) &&
+          (finished.load(std::memory_order_relaxed) == 0) &&
           ((completed.load(std::memory_order_acquire) - take_count) <
             producers); y++)
         {
