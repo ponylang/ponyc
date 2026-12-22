@@ -3041,6 +3041,110 @@ TEST_F(CodegenTest, ExportHeaderUsesNiceNameOfSynthesizedParam)
     << text;
 }
 
+// The name of an export has only letters, digits and underscores, so it can't
+// be the name of one of these functions.
+TEST_F(CodegenTest, ExportedTypeSymbolsAreNotExportNames)
+{
+  char tmpl[] = "/tmp/ponyc_export_symbols_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string dir = tmpl;
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{dir};
+  opt.output = dir.c_str();
+  opt.bin_name = "symbols";
+
+  const char* src =
+    "trait T\n"
+    "  fun f(x: U8): Any val\n"
+
+    "class \\c_api\\ Exported is T\n"
+    "  fun f(x: (U8 | None)): Any val => x\n"
+    "  fun ref g() => None\n"
+    "  fun @bare() => None\n"
+
+    "actor \\c_api\\ ExportedActor\n"
+    "  be behaviour() => None\n"
+    "  fun tag h() => None\n"
+
+    "primitive P\n"
+    "  fun _init() => None\n"
+    "  fun _final() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let e: Exported ref = Exported\n"
+    "    let t: T ref = e\n"
+    "    t.f(1)\n"
+    "    e.f(None)\n"
+    "    e.g()\n"
+    "    Exported.bare()\n"
+    "    let a = ExportedActor\n"
+    "    a.behaviour()\n"
+    "    a.h()\n"
+    "    P";
+
+  TEST_COMPILE(src);
+
+  auto can_be_export = [](const std::string& name)
+  {
+    return name.find_first_not_of(
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") ==
+      std::string::npos;
+  };
+
+  bool forwarding = false;
+  bool bare = false;
+  bool behaviour = false;
+  bool constructor = false;
+  bool function = false;
+
+  for(const char* name : {"Exported", "ExportedActor"})
+  {
+    reach_type_t* t = reach_type_name(compile->reach, name, &opt);
+    ASSERT_NE(t, nullptr) << name;
+
+    size_t i = HASHMAP_BEGIN;
+    reach_method_name_t* n;
+
+    while((n = reach_method_names_next(&t->methods, &i)) != NULL)
+    {
+      size_t j = HASHMAP_BEGIN;
+      reach_method_t* m;
+
+      while((m = reach_mangled_next(&n->r_mangled, &j)) != NULL)
+      {
+        EXPECT_FALSE(can_be_export(m->full_name)) << m->full_name;
+
+        if(m->forwarding)
+          forwarding = true;
+        else if(m->cap == TK_AT)
+          bare = true;
+        else if(n->id == TK_BE)
+          behaviour = true;
+        else if(n->id == TK_NEW)
+          constructor = true;
+        else
+          function = true;
+      }
+    }
+  }
+
+  EXPECT_TRUE(forwarding);
+  EXPECT_TRUE(bare);
+  EXPECT_TRUE(behaviour);
+  EXPECT_TRUE(constructor);
+  EXPECT_TRUE(function);
+
+  for(LLVMValueRef fun : {compile->primitives_init, compile->primitives_final})
+  {
+    ASSERT_NE(fun, nullptr);
+    EXPECT_FALSE(can_be_export(LLVMGetValueName(fun))) << LLVMGetValueName(fun);
+  }
+}
+
 TEST_F(CodegenTest, ExportHeaderOverriddenDefaultUsesLiveSpecialization)
 {
   char tmpl[] = "/tmp/ponyc_export_overridden_XXXXXX";

@@ -1593,7 +1593,10 @@ void genfun_primitive_calls(compile_t* c)
   if(need_primitive_call(c, c->str__init))
   {
     fn_type = LLVMFunctionType(c->void_type, NULL, 0, false);
-    const char* fn_name = genname_program_fn(c->filename, "primitives_init", c->opt->strtab);
+    // The dot keeps these names apart from the name of an export, which has
+    // only letters, digits and underscores.
+    const char* fn_name = genname_program_fn(c->filename, ".primitives_init",
+      c->opt->strtab);
     c->primitives_init = LLVMAddFunction(c->module, fn_name, fn_type);
 
     codegen_startfun(c, c->primitives_init, NULL, NULL, NULL, false);
@@ -1606,7 +1609,8 @@ void genfun_primitive_calls(compile_t* c)
   {
     if(fn_type == NULL)
       fn_type = LLVMFunctionType(c->void_type, NULL, 0, false);
-    const char* fn_name = genname_program_fn(c->filename, "primitives_final", c->opt->strtab);
+    const char* fn_name = genname_program_fn(c->filename, ".primitives_final",
+      c->opt->strtab);
     c->primitives_final = LLVMAddFunction(c->module, fn_name, fn_type);
 
     codegen_startfun(c, c->primitives_final, NULL, NULL, NULL, false);

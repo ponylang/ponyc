@@ -1237,8 +1237,23 @@ static const char* make_full_name(reach_type_t* t, reach_method_t* m, pass_opt_t
 {
   // Generate the full mangled name.
   // [pkg$]Type[_Arg1_Arg2]_cap_name[__Arg1_Arg2]_<args><result>[_p]
+  //
+  // C code calls the methods of a \c_api\ type by the name Type_method. With an
+  // underscore after the type, the symbol of a val method add could be
+  // Type_val_add_www, and that's also the export name of a method called
+  // val_add_www. An export name has only letters, digits and underscores, so
+  // these types get a $ instead. The runtime calls
+  // Main_runtime_override_defaults_oo, so that name stays the same.
+  const char* separator = "_";
+
+  if((ast_id(t->ast) == TK_NOMINAL) &&
+    ast_has_annotation((ast_t*)ast_data(t->ast), "c_api", opt->strtab) &&
+    !((strcmp(t->name, "Main") == 0) &&
+      (strcmp(m->mangled_name, "runtime_override_defaults_oo") == 0)))
+    separator = "$";
+
   printbuf_t* buf = printbuf_new();
-  printbuf(buf, "%s_%s", t->name, m->mangled_name);
+  printbuf(buf, "%s%s%s", t->name, separator, m->mangled_name);
   const char* name = stringtab(opt->strtab, buf->m);
   printbuf_free(buf);
   return name;
