@@ -1,0 +1,3 @@
+main.pony:10:39: this error leaves the assignment to 'a' while 'a' is consumed
+    main.pony:10:7: the assignment to 'a' is here
+    main.pony:10:17: 'a' is consumed here

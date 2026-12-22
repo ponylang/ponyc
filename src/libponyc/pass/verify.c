@@ -303,6 +303,13 @@ static bool is_consumed_field_root(const consume_field_ctx_t* ctx,
     (ast_data(node) == ast_data(ctx->consumed_root));
 }
 
+// The owner rule in verify/shortcircuit.c (sc_check_owner_exits) depends on
+// this check. A write to the root or an intermediate field of a consumed field
+// path resets the path in the walker (sc_state_reset_subfields), so the rule
+// no longer finds the field consumed in the assignment that consumed it. If
+// this check is removed or narrowed while the walker still resets the path, an
+// error or a return can leave the assignment with the field consumed and the
+// program compiles.
 static bool verify_assign_targets_not_parent(pass_opt_t* opt, ast_t* lhs,
   const consume_field_ctx_t* ctx, bool in_callee)
 {
@@ -744,24 +751,10 @@ static bool verify_consume_field_not_referenced(pass_opt_t* opt,
 {
   token_id tk = ast_id(ast);
 
-  // pass/refer.c (check_assigned_same_expression) pairs each field consume
-  // only with its nearest enclosing TK_ASSIGN that isn't a moved-subexpression
-  // assignment; if that changes, stopping at a nested TK_ASSIGN skips
-  // verifying the consume. Synthetic assignments inside a
-  // LITERAL_FIELDS_ANNOTATION sequence wrap field initialisers and lambda
-  // captures after refer, so keep walking through them to avoid missing
-  // references to a consumed outer field in later initialisers. Keep walking
-  // through moved-subexpression assignments too, because a field consume
-  // inside one pairs with assign_ast.
-  if((ast != assign_ast) && (tk == TK_ASSIGN))
-  {
-    ast_t* parent = ast_parent(ast);
-
-    if(((parent == NULL) ||
-      !ast_has_annotation(parent, LITERAL_FIELDS_ANNOTATION, opt->strtab)) &&
-      !refer_is_moved_subexpr_assign(opt, ast))
-      return true;
-  }
+  // A field consume inside a nested assignment that can pair with one pairs
+  // with that assignment, whose own walk covers it.
+  if((ast != assign_ast) && refer_can_pair_field_consume(opt, ast))
+    return true;
 
   if(tk == TK_CONSUME)
   {
@@ -798,7 +791,8 @@ static bool verify_consume_field_not_referenced(pass_opt_t* opt,
     }
 
     // Lowered literal var fields have no receiver object yet and cannot be
-    // aliased via method calls; PASS_REFER already rejects post-consume reads.
+    // aliased via method calls. The variable-state walker in
+    // verify/shortcircuit.c rejects a read after the consume.
     if(is_literal_field_var)
       return true;
 
@@ -867,32 +861,16 @@ static bool verify_consume_field_not_referenced(pass_opt_t* opt,
   return true;
 }
 
-// pass/refer.c (no_field_consumed_at_return) relies on this rejecting each
-// error exit that leaves a field consumed: relaxing it lets a later return
-// leave the field consumed.
 static bool verify_reassign_consumed(pass_opt_t* opt, ast_t* ast)
 {
   if(!ast_checkflag(ast, AST_FLAG_FCNSM_REASGN))
     return true;
 
-  if(ast_checkflag(ast, AST_FLAG_CAN_ERROR))
-  {
-    ast_error(opt->check.errors, ast,
-      "can't reassign to a consumed field in an expression if there is a partial"
-      " call involved");
-    return false;
-  }
-  else
-  {
-    // No field consume pairs with a moved-subexpression assignment, because
-    // its target is a hidden local. The walk from the enclosing paired
-    // assignment covers its subtree.
-    if(!refer_is_moved_subexpr_assign(opt, ast) &&
-      !verify_consume_field_not_referenced(opt, ast, ast))
-      return false;
-  }
-
-  return true;
+  // No field consume pairs with a moved-subexpression assignment, because its
+  // target is a hidden local. The walk from the enclosing paired assignment
+  // covers its subtree.
+  return refer_is_moved_subexpr_assign(opt, ast) ||
+    verify_consume_field_not_referenced(opt, ast, ast);
 }
 
 // Sets this node's error and send flags before any check that can fail.

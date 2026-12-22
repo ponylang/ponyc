@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix false errors for an error point in an assignment that consumes a field ([PR #8270](https://github.com/ponylang/ponyc/pull/8270))
 - Fix `_final` methods that could send a message through a type parameter ([PR #8226](https://github.com/ponylang/ponyc/pull/8226))
 - Fix compiler crashes when a type parameter that needs a concrete type gets another type ([PR #8215](https://github.com/ponylang/ponyc/pull/8215))
 - Fix rejection of valid type arguments for generic methods of a generic type ([PR #8215](https://github.com/ponylang/ponyc/pull/8215))
@@ -451,6 +452,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Change how `ponyc` reports errors for consumed fields ([PR #8270](https://github.com/ponylang/ponyc/pull/8270))
 - Restrict intersection types to traits and interfaces with the same capability ([PR #8226](https://github.com/ponylang/ponyc/pull/8226))
 - Require a constructable constraint to call a constructor on a type parameter ([PR #8215](https://github.com/ponylang/ponyc/pull/8215))
 - Require methods to agree on whether a type parameter needs a concrete type argument ([PR #8215](https://github.com/ponylang/ponyc/pull/8215))

@@ -23,82 +23,7 @@
 
 
 class VerifyTest : public PassTest
-{
-protected:
-  // Checks the position of the error at `index` in the list, and the text and
-  // position of its first Info line.
-  void check_error_info(size_t index, size_t line, size_t pos,
-    const char* info, size_t info_line, size_t info_pos)
-  {
-    DO(check_error_at(index, line, pos));
-    errormsg_t* e = errors_get_first(opt.check.errors);
-
-    for(size_t i = 0; i < index; i++)
-      e = e->next;
-
-    ASSERT_NE((void*)NULL, e->frame);
-    EXPECT_STREQ(info, e->frame->msg);
-    EXPECT_EQ(info_line, e->frame->line);
-    EXPECT_EQ(info_pos, e->frame->pos);
-  }
-
-  // Checks the position of the error at `index` in the list.
-  void check_error_at(size_t index, size_t line, size_t pos)
-  {
-    errormsg_t* e = errors_get_first(opt.check.errors);
-
-    for(size_t i = 0; (i < index) && (e != NULL); i++)
-      e = e->next;
-
-    ASSERT_NE((void*)NULL, e);
-    EXPECT_EQ(line, e->line);
-    EXPECT_EQ(pos, e->pos);
-  }
-
-  // Checks that the list has an error and that every error has the text
-  // `msg`.
-  void check_every_error(const char* msg)
-  {
-    errormsg_t* e = errors_get_first(opt.check.errors);
-    ASSERT_NE((void*)NULL, e);
-
-    for(; e != NULL; e = e->next)
-      EXPECT_STREQ(msg, e->msg);
-  }
-
-  // Whether the first error has an Info line with the text `info`.
-  bool has_info(const char* info)
-  {
-    return find_info(info) != NULL;
-  }
-
-  // Checks that the first error has an Info line with the text `info` at the
-  // given position.
-  void check_info_at(const char* info, size_t line, size_t pos)
-  {
-    errormsg_t* f = find_info(info);
-    ASSERT_NE((void*)NULL, f);
-    EXPECT_EQ(line, f->line);
-    EXPECT_EQ(pos, f->pos);
-  }
-
-private:
-  errormsg_t* find_info(const char* info)
-  {
-    errormsg_t* e = errors_get_first(opt.check.errors);
-
-    if(e == NULL)
-      return NULL;
-
-    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
-    {
-      if(strcmp(f->msg, info) == 0)
-        return f;
-    }
-
-    return NULL;
-  }
-};
+{};
 
 
 TEST_F(VerifyTest, MainActorFunCreate)
@@ -1524,12 +1449,14 @@ TEST_F(VerifyTest, ConsumeVarFieldReassignTrySameExpressionPartial)
         "  c = P(consume c) ?\n"
         "end\n";
 
-  // The error path leaves the else clause with c consumed, so the constructor
-  // can end with c undefined.
-  TEST_ERRORS_2(src,
-    "field left undefined in constructor",
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  // The partial call raises an error that leaves the assignment with c
+  // consumed.
+  const char* errs[] = {
+    "this error leaves the assignment to 'c' while 'c' is consumed",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 9, 20, "the assignment to 'c' is here", 9, 5));
+  DO(check_info_at("'c' is consumed here", 9, 9));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldReassignTrySameExpression)
@@ -1582,7 +1509,7 @@ TEST_F(VerifyTest, ConsumeVarFieldReassignTrySameExpressionTryError)
   TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest, ConsumeVarFieldReassignTrySameExpressionIfError)
+TEST_F(VerifyTest, ConsumeVarFieldReassignTrySameExpressionIfErrorCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -1595,12 +1522,10 @@ TEST_F(VerifyTest, ConsumeVarFieldReassignTrySameExpressionIfError)
         "  c = if true then error else consume c end\n"
         "end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeVarFieldReassignTrySameExpressionAs)
+TEST_F(VerifyTest, ConsumeVarFieldReassignTrySameExpressionAsCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -1614,9 +1539,7 @@ TEST_F(VerifyTest, ConsumeVarFieldReassignTrySameExpressionAs)
         "  c = (x as C; consume c)\n"
         "end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldReassignTry)
@@ -1659,8 +1582,7 @@ TEST_F(VerifyTest, ConsumeVarFieldReassignSameExpressionPartial)
         "c = P(consume c) ?";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    "this error leaves the assignment to 'c' while 'c' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldReassignSameExpression)
@@ -1722,7 +1644,7 @@ TEST_F(VerifyTest, ConsumeVarFieldReassignSameExpressionTryError)
   TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest, ConsumeVarFieldReassignSameExpressionIfError)
+TEST_F(VerifyTest, ConsumeVarFieldReassignSameExpressionIfErrorCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -1738,12 +1660,10 @@ TEST_F(VerifyTest, ConsumeVarFieldReassignSameExpressionIfError)
       "fun ref dostuff() ? =>\n"
         "c = if true then error else consume c end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeVarFieldReassignSameExpressionAs)
+TEST_F(VerifyTest, ConsumeVarFieldReassignSameExpressionAsCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -1760,9 +1680,7 @@ TEST_F(VerifyTest, ConsumeVarFieldReassignSameExpressionAs)
         "var x: (C | None) = None\n"
         "c = (x as C; consume c)";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldReassign)
@@ -2502,7 +2420,13 @@ TEST_F(VerifyTest, ConsumeLocalFieldCtorShorthandRejected)
     "    let h = Holder\n"
     "    h.f = (consume h.f; h.f.create())";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 8, 26, "'h.f' is consumed here", 8, 12));
+  DO(check_error_info(1, 8, 26, "field consumed here", 8, 12));
 }
 
 TEST_F(VerifyTest, ConsumeParamFieldCtorShorthandRejected)
@@ -2520,7 +2444,13 @@ TEST_F(VerifyTest, ConsumeParamFieldCtorShorthandRejected)
     "  new create(env: Env) =>\n"
     "    Reset(Holder)";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 7, 26, "'h.f' is consumed here", 7, 12));
+  DO(check_error_info(1, 7, 26, "field consumed here", 7, 12));
 }
 
 TEST_F(VerifyTest, ConsumeNestedFieldCtorShorthandRejected)
@@ -2539,7 +2469,13 @@ TEST_F(VerifyTest, ConsumeNestedFieldCtorShorthandRejected)
     "  new create(env: Env) =>\n"
     "    Holder.reset()";
 
-  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 8, 26, "'a.f' is consumed here", 8, 12));
+  DO(check_error_info(1, 8, 26, "field consumed here", 8, 12));
 }
 
 TEST_F(VerifyTest, ConsumeParamFieldCtorOnThisFieldRejected)
@@ -2850,8 +2786,7 @@ TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignTrySameExpressionPartial)
         "end\n";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    "this error leaves the assignment to 'c.s' while 'c.s' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignTrySameExpression)
@@ -2910,7 +2845,8 @@ TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignTrySameExpressionTryError)
   TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignTrySameExpressionIfError)
+TEST_F(VerifyTest,
+  ConsumeVarFieldVarSubfieldReassignTrySameExpressionIfErrorCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -2925,12 +2861,11 @@ TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignTrySameExpressionIfError)
         "  c.s = if true then error else consume c.s end\n"
         "end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignTrySameExpressionAs)
+TEST_F(VerifyTest,
+  ConsumeVarFieldVarSubfieldReassignTrySameExpressionAsCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -2946,9 +2881,7 @@ TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignTrySameExpressionAs)
         "  c.s = (x as C; consume c.s)\n"
         "end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignTry)
@@ -2995,8 +2928,7 @@ TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignSameExpressionPartial)
         "c.s = P(consume c.s) ?";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    "this error leaves the assignment to 'c.s' while 'c.s' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignSameExpression)
@@ -3064,7 +2996,8 @@ TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignSameExpressionTryError)
   TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignSameExpressionIfError)
+TEST_F(VerifyTest,
+  ConsumeVarFieldVarSubfieldReassignSameExpressionIfErrorCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -3082,12 +3015,10 @@ TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignSameExpressionIfError)
       "fun ref dostuff() ? =>\n"
         "c.s = if true then error else consume c.s end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignSameExpressionAs)
+TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignSameExpressionAsCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -3106,9 +3037,7 @@ TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignSameExpressionAs)
         "var x: (C | None) = None\n"
         "c.s = (x as C; consume c.s)";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassign)
@@ -3638,8 +3567,7 @@ TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignTrySameExpressionPartial)
         "end\n";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    "this error leaves the assignment to 'c.s' while 'c.s' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignTrySameExpression)
@@ -3698,7 +3626,8 @@ TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignTrySameExpressionTryError)
   TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignTrySameExpressionIfError)
+TEST_F(VerifyTest,
+  ConsumeLetFieldVarSubfieldReassignTrySameExpressionIfErrorCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -3713,12 +3642,11 @@ TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignTrySameExpressionIfError)
         "  c.s = if true then error else consume c.s end\n"
         "end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignTrySameExpressionAs)
+TEST_F(VerifyTest,
+  ConsumeLetFieldVarSubfieldReassignTrySameExpressionAsCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -3734,9 +3662,7 @@ TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignTrySameExpressionAs)
         "  c.s = (x as C; consume c.s)\n"
         "end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignTry)
@@ -3783,8 +3709,7 @@ TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignSameExpressionPartial)
         "c.s = P(consume c.s) ?";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    "this error leaves the assignment to 'c.s' while 'c.s' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignSameExpression)
@@ -3852,7 +3777,8 @@ TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignSameExpressionTryError)
   TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignSameExpressionIfError)
+TEST_F(VerifyTest,
+  ConsumeLetFieldVarSubfieldReassignSameExpressionIfErrorCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -3870,12 +3796,10 @@ TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignSameExpressionIfError)
       "fun ref dostuff() ? =>\n"
         "c.s = if true then error else consume c.s end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignSameExpressionAs)
+TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignSameExpressionAsCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -3894,9 +3818,7 @@ TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignSameExpressionAs)
         "var x: (C | None) = None\n"
         "c.s = (x as C; consume c.s)";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassign)
@@ -4426,8 +4348,7 @@ TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignTrySameExpressionPartial)
         "end\n";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    "this error leaves the assignment to 'c.s' while 'c.s' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignTrySameExpression)
@@ -4487,7 +4408,8 @@ TEST_F(VerifyTest,
   TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignTrySameExpressionIfError)
+TEST_F(VerifyTest,
+  ConsumeEmbedFieldVarSubfieldReassignTrySameExpressionIfErrorCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -4502,12 +4424,11 @@ TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignTrySameExpressionIfError)
         "  c.s = if true then error else consume c.s end\n"
         "end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignTrySameExpressionAs)
+TEST_F(VerifyTest,
+  ConsumeEmbedFieldVarSubfieldReassignTrySameExpressionAsCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -4523,9 +4444,7 @@ TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignTrySameExpressionAs)
         "  c.s = (x as C; consume c.s)\n"
         "end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignTry)
@@ -4572,8 +4491,7 @@ TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignSameExpressionPartial)
         "c.s = P(consume c.s) ?";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    "this error leaves the assignment to 'c.s' while 'c.s' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignSameExpression)
@@ -4641,7 +4559,8 @@ TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignSameExpressionTryError)
   TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignSameExpressionIfError)
+TEST_F(VerifyTest,
+  ConsumeEmbedFieldVarSubfieldReassignSameExpressionIfErrorCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -4659,12 +4578,10 @@ TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignSameExpressionIfError)
       "fun ref dostuff() ? =>\n"
         "c.s = if true then error else consume c.s end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignSameExpressionAs)
+TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignSameExpressionAsCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -4683,9 +4600,7 @@ TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignSameExpressionAs)
         "var x: (C | None) = None\n"
         "c.s = (x as C; consume c.s)";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassign)
@@ -5209,8 +5124,7 @@ TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignTrySameExpressionPartial)
         "end\n";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    "this error leaves the assignment to 'c.s' while 'c.s' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignTrySameExpression)
@@ -5266,7 +5180,8 @@ TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignTrySameExpressionTryError)
   TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignTrySameExpressionIfError)
+TEST_F(VerifyTest,
+  ConsumeVarLocalVarSubfieldReassignTrySameExpressionIfErrorCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -5280,12 +5195,11 @@ TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignTrySameExpressionIfError)
         "  c.s = if true then error else consume c.s end\n"
         "end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignTrySameExpressionAs)
+TEST_F(VerifyTest,
+  ConsumeVarLocalVarSubfieldReassignTrySameExpressionAsCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -5300,9 +5214,7 @@ TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignTrySameExpressionAs)
         "  c.s = (x as C; consume c.s)\n"
         "end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignTry)
@@ -5347,8 +5259,7 @@ TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignSameExpressionPartial)
         "c.s = P(consume c.s) ?";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    "this error leaves the assignment to 'c.s' while 'c.s' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignSameExpression)
@@ -5413,7 +5324,8 @@ TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignSameExpressionTryError)
   TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignSameExpressionIfError)
+TEST_F(VerifyTest,
+  ConsumeVarLocalVarSubfieldReassignSameExpressionIfErrorCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -5430,12 +5342,10 @@ TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignSameExpressionIfError)
         "var c = C\n"
         "c.s = if true then error else consume c.s end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignSameExpressionAs)
+TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignSameExpressionAsCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -5453,9 +5363,7 @@ TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignSameExpressionAs)
         "var x: (C | None) = None\n"
         "c.s = (x as C; consume c.s)";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassign)
@@ -5966,8 +5874,7 @@ TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignTrySameExpressionPartial)
         "end\n";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    "this error leaves the assignment to 'c.s' while 'c.s' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignTrySameExpression)
@@ -6023,7 +5930,8 @@ TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignTrySameExpressionTryError)
   TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignTrySameExpressionIfError)
+TEST_F(VerifyTest,
+  ConsumeLetLocalVarSubfieldReassignTrySameExpressionIfErrorCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -6037,12 +5945,11 @@ TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignTrySameExpressionIfError)
         "  c.s = if true then error else consume c.s end\n"
         "end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignTrySameExpressionAs)
+TEST_F(VerifyTest,
+  ConsumeLetLocalVarSubfieldReassignTrySameExpressionAsCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -6057,9 +5964,7 @@ TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignTrySameExpressionAs)
         "  c.s = (x as C; consume c.s)\n"
         "end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignTry)
@@ -6104,8 +6009,7 @@ TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignSameExpressionPartial)
         "c.s = P(consume c.s) ?";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    "this error leaves the assignment to 'c.s' while 'c.s' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignSameExpression)
@@ -6170,7 +6074,8 @@ TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignSameExpressionTryError)
   TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignSameExpressionIfError)
+TEST_F(VerifyTest,
+  ConsumeLetLocalVarSubfieldReassignSameExpressionIfErrorCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -6187,12 +6092,10 @@ TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignSameExpressionIfError)
         "let c = C\n"
         "c.s = if true then error else consume c.s end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignSameExpressionAs)
+TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignSameExpressionAsCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -6210,9 +6113,7 @@ TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignSameExpressionAs)
         "var x: (C | None) = None\n"
         "c.s = (x as C; consume c.s)";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassign)
@@ -6727,8 +6628,7 @@ TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignTrySameExpressionPartial)
         "end\n";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    "this error leaves the assignment to 'c.s' while 'c.s' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignTrySameExpression)
@@ -6791,7 +6691,8 @@ TEST_F(VerifyTest,
   TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignTrySameExpressionIfError)
+TEST_F(VerifyTest,
+  ConsumeParamLocalVarSubfieldReassignTrySameExpressionIfErrorCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -6807,12 +6708,11 @@ TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignTrySameExpressionIfError)
         "  c.s = if true then error else consume c.s end\n"
         "end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignTrySameExpressionAs)
+TEST_F(VerifyTest,
+  ConsumeParamLocalVarSubfieldReassignTrySameExpressionAsCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -6829,9 +6729,7 @@ TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignTrySameExpressionAs)
         "  c.s = (x as C; consume c.s)\n"
         "end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignTry)
@@ -6877,8 +6775,7 @@ TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignSameExpressionPartial)
         "c.s = P(consume c.s) ?";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    "this error leaves the assignment to 'c.s' while 'c.s' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignSameExpression)
@@ -6940,7 +6837,8 @@ TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignSameExpressionTryError)
   TEST_ERRORS_1(src, "unreachable code");
 }
 
-TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignSameExpressionIfError)
+TEST_F(VerifyTest,
+  ConsumeParamLocalVarSubfieldReassignSameExpressionIfErrorCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -6956,12 +6854,10 @@ TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignSameExpressionIfError)
       "fun ref dostuff(c: C) ? =>\n"
         "c.s = if true then error else consume c.s end";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignSameExpressionAs)
+TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignSameExpressionAsCompiles)
 {
   const char* src =
     "class iso C\n"
@@ -6978,9 +6874,7 @@ TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignSameExpressionAs)
         "var x: (C | None) = None\n"
         "c.s = (x as C; consume c.s)";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassign)
@@ -15195,8 +15089,7 @@ TEST_F(VerifyTest, ConsumeVarFieldCombinedLocalPartialCallRejected)
     "    error";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a partial"
-    " call involved");
+    "this error leaves the assignment to 'c' while 'c' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeParentArrayLiteralWrapperReassign)
@@ -17899,9 +17792,8 @@ TEST_F(VerifyTest, ShortCircuitRhsConsumeAndRestoreCompiles)
 
 TEST_F(VerifyTest, ConsumeFieldWithPartialCallThenReturnOutsideAssignment)
 {
-  // The field is consumed at the return only after an error left its
-  // assignment, so verify reports the assignment's partial call, and refer
-  // does not report the return.
+  // The error that leaves the assignment is reported, and the later return
+  // isn't.
   const char* src =
     "class Inner\n"
     "  var c: U32 = 0\n"
@@ -17926,8 +17818,7 @@ TEST_F(VerifyTest, ConsumeFieldWithPartialCallThenReturnOutsideAssignment)
     "    i.c = (if b then return end; 1)";
 
   const char* partial =
-    "can't reassign to a consumed field in an expression if there is a"
-    " partial call involved";
+    "this error leaves the assignment to 'i.c' while 'i.c' is consumed";
   const char* errs[] = {partial, partial, partial, partial, NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
@@ -17954,8 +17845,7 @@ TEST_F(VerifyTest, JumpInLoopInsideConsumingAssignmentCompiles)
 
 TEST_F(VerifyTest, ErrorThroughThenClauseThatConsumesField)
 {
-  // Verify reports an `error` that runs a consuming then clause as a partial
-  // call. Refer reports only jumps.
+  // The error runs a then clause that consumes the field.
   const char* src =
     "class Inner\n"
     "  var c: U32 = 0\n"
@@ -17975,14 +17865,14 @@ TEST_F(VerifyTest, ErrorThroughThenClauseThatConsumesField)
     "    end";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if there is a"
-    " partial call involved");
+    "an error that passes through the then clause of this try leaves the "
+    "assignment to 'i.c' while 'i.c' is consumed");
 }
 
 TEST_F(VerifyTest, ShortCircuitConsumeThisFieldNamesFieldAtLoopExit)
 {
-  // Refer counts `c = 2` under `and` as a reassignment, so only the
-  // short-circuit check in verify reports the loop exit.
+  // `b and (...)` assigns the field on only one path, so the break leaves it
+  // consumed.
   const char* src =
     "class C\n"
     "  var c: U32 = 0\n"
@@ -17999,8 +17889,6 @@ TEST_F(VerifyTest, ShortCircuitConsumeThisFieldNamesFieldAtLoopExit)
 
 TEST_F(VerifyTest, ShortCircuitRestoreInRhsBeforeReturnRejected)
 {
-  // Verify rejects the write under `and`, so refer's return check needs no
-  // short-circuit counterpart.
   const char* src =
     "class Inner\n"
     "  var c: U32 = 0\n"
@@ -18008,9 +17896,16 @@ TEST_F(VerifyTest, ShortCircuitRestoreInRhsBeforeReturnRejected)
     "  fun f(i: Inner, b: Bool) =>\n"
     "    i.c = (consume i.c; b and (i.c = 2; true); if b then return end; 1)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after"
-    " consume or in any function called.");
+  // The return leaves the assignment with i.c consumed. Verify also rejects
+  // the write under `and`.
+  const char* errs[] = {
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed",
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 5, 58, "the assignment to 'i.c' is here", 5, 9));
+  DO(check_error_info(1, 5, 33, "field consumed here", 5, 12));
+  DO(check_info_at("'i.c' is consumed here", 5, 12));
 }
 
 TEST_F(VerifyTest, ShortCircuitReexecutedLoopCondDeclReadsNewField)
@@ -18080,8 +17975,8 @@ TEST_F(VerifyTest, ShortCircuitReexecutedLoopCondDeclReadsNewField)
 
 TEST_F(VerifyTest, ShortCircuitConsumeLoopLocalFieldNamesPathAtLoopExit)
 {
-  // Refer counts `x.c = 2` under `and` as a reassignment, so only the
-  // short-circuit check in verify reports the loop exit.
+  // `b and (...)` assigns the field on only one path, so the break leaves it
+  // consumed.
   const char* src =
     "class Inner\n"
     "  var c: U32 = 0\n"
@@ -25110,8 +25005,13 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenReadInBody)
     "    s = (with r = Mk(consume s) do s end\n"
     "      recover iso String end)";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 11, 36, "'s' is consumed here", 11, 22));
+  DO(check_error_info(1, 11, 36, "field consumed here", 11, 22));
 }
 
 TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenCallReadsFieldInBody)
@@ -25156,8 +25056,8 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenErrorInBody)
     "      recover iso String end)";
 
   TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if"
-    " there is a partial call involved");
+    "an error that passes through the dispose() call of this with leaves the "
+    "assignment to 's' while 's' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenReturnInBody)
@@ -25172,12 +25072,13 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenReturnInBody)
     "actor Main\n"
     "  var s: String iso = recover iso String end\n"
     "  new create(env: Env) => None\n"
-    "  fun ref m() =>\n"
-    "    s = (with r = Mk(consume s) do return end\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    s = (with r = Mk(consume s) do if c then return end end\n"
     "      recover iso String end)";
 
   TEST_ERRORS_1(src,
-    "this return leaves the assignment to 's' while 's' is consumed");
+    "a return that passes through the dispose() call of this with leaves the "
+    "assignment to 's' while 's' is consumed");
 }
 
 TEST_F(VerifyTest, ConsumeFieldIntoLocalInWithInitialiser)
@@ -25326,13 +25227,14 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenErrorInInitialiser)
     "    s = (with r = Mk(consume s, F()?) do None end\n"
     "      recover iso String end)";
 
-  // The compiler reports the partial call at both the hidden initialiser
-  // assignment and the enclosing assignment.
-  TEST_ERRORS_2(src,
-    "can't reassign to a consumed field in an expression if"
-    " there is a partial call involved",
-    "can't reassign to a consumed field in an expression if"
-    " there is a partial call involved");
+  // The error raised in the initialiser leaves the enclosing assignment
+  // with s consumed. The hidden initialiser assignment owns no field.
+  const char* errs[] = {
+    "this error leaves the assignment to 's' while 's' is consumed",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 13, 36, "the assignment to 's' is here", 13, 7));
+  DO(check_info_at("'s' is consumed here", 13, 22));
 }
 
 TEST_F(VerifyTest, ConsumeObjectLiteralFieldInWithInitialiserReassigned)
@@ -25435,8 +25337,13 @@ TEST_F(VerifyTest, ConsumeFieldPathInWithInitialiserThenReadInBody)
     "    h.s = (with r = Mk(consume h.s) do h.s end\n"
     "      recover iso String end)";
 
-  TEST_ERRORS_1(src,
-    "can't use a consumed local or field in an expression");
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 13, 41, "'h.s' is consumed here", 13, 24));
+  DO(check_error_info(1, 13, 41, "field consumed here", 13, 24));
 }
 
 TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenBreakInBody)
@@ -25450,9 +25357,9 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenBreakInBody)
     "\n"
     "class Foo\n"
     "  var s: String iso = recover iso String end\n"
-    "  fun ref m() =>\n"
+    "  fun ref m(c: Bool) =>\n"
     "    while true do\n"
-    "      s = (with r = Mk(consume s) do break end\n"
+    "      s = (with r = Mk(consume s) do if c then break end end\n"
     "        recover iso String end)\n"
     "    end";
 
@@ -25508,12 +25415,8 @@ TEST_F(VerifyTest, ConsumeFieldInMultiIteratorForCompiles)
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, PartialWithInitialiserInTryAfterFieldConsume)
+TEST_F(VerifyTest, PartialWithInitialiserInTryAfterFieldConsumeCompiles)
 {
-  // TODO(#6965): the compiler reports the partial call at the hidden
-  // initialiser assignment, even though the `try` keeps the error inside the
-  // enclosing assignment. A `let` with a partial initialiser gets the same
-  // error.
   const char* src =
     "class Res\n"
     "  fun dispose() => None\n"
@@ -25530,9 +25433,7 @@ TEST_F(VerifyTest, PartialWithInitialiserInTryAfterFieldConsume)
     "    s = (Mk(consume s); try with r = MkR()? do None end end\n"
     "      recover iso String end)";
 
-  TEST_ERRORS_1(src,
-    "can't reassign to a consumed field in an expression if"
-    " there is a partial call involved");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeLambdaCaptureInWithInitialiserThenReadInBody)
@@ -25589,9 +25490,9 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenContinueInBody)
     "\n"
     "class Foo\n"
     "  var s: String iso = recover iso String end\n"
-    "  fun ref m() =>\n"
+    "  fun ref m(c: Bool) =>\n"
     "    while true do\n"
-    "      s = (with r = Mk(consume s) do continue end\n"
+    "      s = (with r = Mk(consume s) do if c then continue end end\n"
     "        recover iso String end)\n"
     "    end";
 
@@ -29849,27 +29750,16 @@ TEST_F(VerifyTest, LoopPartInnermostConsumesEachOuterBodyLocalRejected)
 
   DO(test_error(src.c_str(), "verify"));
   ASSERT_EQ((size_t)depth, errors_get_count(opt.check.errors));
-  std::vector<bool> seen(depth, false);
+  errormsg_t* e = errors_get_first(opt.check.errors);
 
-  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
-    e = e->next)
+  // The errors come in the order of the consumes that they name.
+  for(int k = 0; k < depth; k++, e = e->next)
   {
     EXPECT_EQ((size_t)(4 + (2 * depth)), e->line);
     EXPECT_EQ((size_t)5, e->pos);
-    int k = -1;
-
-    for(int i = 0; i < depth; i++)
-    {
-      std::string msg = "identifier 'v" + std::to_string(i) +
-        "' is consumed when the loop exits";
-
-      if(msg == e->msg)
-        k = i;
-    }
-
-    ASSERT_NE(-1, k);
-    EXPECT_FALSE(seen[k]);
-    seen[k] = true;
+    std::string msg = "identifier 'v" + std::to_string(k) +
+      "' is consumed when the loop exits";
+    EXPECT_STREQ(msg.c_str(), e->msg);
     ASSERT_NE((void*)NULL, e->frame);
     EXPECT_STREQ(("'v" + std::to_string(k) + "' is consumed here").c_str(),
       e->frame->msg);
@@ -31377,4 +31267,2073 @@ TEST_F(VerifyTest, LoopPartForBodyConsumeRejected)
 
   TEST_ERRORS_1(src.c_str(), loop_exit_msg);
   check_error_info(0, 10, 5, "'k' is consumed here", 11, 12);
+}
+
+static const char* owner_header =
+  "class iso K\n"
+  "primitive Sink\n"
+  "  fun apply(k: K iso) => None\n"
+  "  fun g() ? => error\n"
+  "class C\n"
+  "  var a: K iso = K\n";
+
+static const char* owner_error_msg =
+  "this error leaves the assignment to 'a' while 'a' is consumed";
+
+static const char* owner_return_msg =
+  "this return leaves the assignment to 'a' while 'a' is consumed";
+
+static const char* owner_then_error_msg =
+  "an error that passes through the then clause of this try leaves the"
+  " assignment to 'a' while 'a' is consumed";
+
+static const char* owner_then_return_msg =
+  "a return that passes through the then clause of this try leaves the"
+  " assignment to 'a' while 'a' is consumed";
+
+static const char* owner_then_return_info =
+  "this return reaches the then clause with 'a' consumed";
+
+TEST_F(VerifyTest, FieldConsumeErrorBeforeConsumeOrOnOtherBranchCompiles)
+{
+  // Issue #7959: neither error leaves the assignment with `c` consumed.
+  const char* src =
+    "class iso C\n"
+    "actor Main\n"
+    "  var c: C\n"
+    "  new create(env: Env) =>\n"
+    "    c = C\n"
+    "    var x: (C | None) = None\n"
+    "    try\n"
+    "      c = if true then error else consume c end\n"
+    "      c = (x as C; consume c)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorAfterConsumeRejected)
+{
+  // The error is at the error point, with the assignment and the consume as
+  // Info lines.
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool) ? =>\n"
+    "    a = (Sink(consume a); if c then error end; K)";
+
+  TEST_ERRORS_1(src.c_str(), owner_error_msg);
+  DO(check_error_info(0, 8, 37, "the assignment to 'a' is here", 8, 7));
+  DO(check_info_at("'a' is consumed here", 8, 15));
+}
+
+TEST_F(VerifyTest, FieldConsumePartialCallAfterConsumeRejected)
+{
+  // The error point is the `?` of the call that the inner `try` doesn't
+  // catch.
+  std::string src = std::string(owner_header) +
+    "  fun ref f() =>\n"
+    "    try\n"
+    "      a = (Sink(consume a); try Sink.g()? end; Sink.g()?; K)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), owner_error_msg);
+  DO(check_error_info(0, 9, 56, "the assignment to 'a' is here", 9, 9));
+  DO(check_info_at("'a' is consumed here", 9, 17));
+}
+
+TEST_F(VerifyTest, FieldConsumeAsAfterConsumeRejected)
+{
+  // The error is the one that the `as` raises when the type doesn't match.
+  std::string src = std::string(owner_header) +
+    "  fun ref f(x: (U8 | None)) ? =>\n"
+    "    a = (Sink(consume a); x as U8; K)";
+
+  TEST_ERRORS_1(src.c_str(), owner_error_msg);
+  DO(check_error_info(0, 8, 29, "the assignment to 'a' is here", 8, 7));
+  DO(check_info_at("'a' is consumed here", 8, 15));
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorLeavingTwoConsumedFieldsNamesEach)
+{
+  std::string src = std::string(owner_header) +
+    "  var b: K iso = K\n"
+    "  fun ref f() ? =>\n"
+    "    (b, a) = (Sink(consume b); Sink(consume a); Sink.g()?; (K, K))";
+
+  const char* errs[] = {
+    "this error leaves the assignment to 'b' while 'b' is consumed",
+    owner_error_msg,
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  DO(check_error_info(0, 9, 57, "the assignment to 'b' is here", 9, 12));
+  DO(check_error_info(1, 9, 57, "the assignment to 'a' is here", 9, 12));
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorCaughtOutsideAssignmentRejected)
+{
+  // The else clause runs outside the assignment, while `a` is consumed.
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool) =>\n"
+    "    try\n"
+    "      a = (Sink(consume a); if c then error end; K)\n"
+    "    else\n"
+    "      a = K\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), owner_error_msg);
+  DO(check_error_info(0, 9, 39, "the assignment to 'a' is here", 9, 9));
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorCaughtInsideAssignmentCompiles)
+{
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool) =>\n"
+    "    a = (Sink(consume a); try Sink.g()? end; K)\n"
+    "  fun ref h() =>\n"
+    "    a = try\n"
+    "      Sink(consume a)\n"
+    "      Sink.g()?\n"
+    "      K\n"
+    "    else\n"
+    "      K\n"
+    "    end\n"
+    "    None";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorInNestedAssignmentCaughtInsideCompiles)
+{
+  // Issue #6965: the error leaves only the inner assignment, which owns no
+  // field, and the inner `try` catches it.
+  std::string src = std::string(owner_header) +
+    "  fun ref f() =>\n"
+    "    a = (try var x: U32 = (Sink.g()?; 1) end; Sink(consume a); K)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorInEarlierTupleTargetRejected)
+{
+  // The earlier target raises the error before `c` is written.
+  const char* src =
+    "primitive P\n"
+    "  fun apply(s: String iso): String iso^ => consume s\n"
+    "  fun h(): H ref ? => error\n"
+    "class H\n"
+    "  var d: String iso = recover iso String end\n"
+    "class C\n"
+    "  var c: String iso = recover iso String end\n"
+    "  fun ref m() ? =>\n"
+    "    (P.h()?.d, c) = (recover iso String end, P(consume c))";
+
+  TEST_ERRORS_1(src,
+    "this error leaves the assignment to 'c' while 'c' is consumed");
+  DO(check_error_info(0, 9, 11, "the assignment to 'c' is here", 9, 19));
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorInLaterTupleTargetCompiles)
+{
+  // The later target raises the error after `c` is written.
+  const char* src =
+    "primitive P\n"
+    "  fun apply(s: String iso): String iso^ => consume s\n"
+    "  fun h(): H ref ? => error\n"
+    "class H\n"
+    "  var d: String iso = recover iso String end\n"
+    "class C\n"
+    "  var c: String iso = recover iso String end\n"
+    "  fun ref m() ? =>\n"
+    "    (c, P.h()?.d) = (P(consume c), recover iso String end)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorThroughConsumingThenClauseRejected)
+{
+  // The then clause inside the assignment consumes `a`, so the error leaves
+  // the assignment with `a` consumed. The error is at the `try`.
+  std::string src = std::string(owner_header) +
+    "  fun ref f() ? =>\n"
+    "    a = (try Sink.g()? else error then Sink(consume a) end; K)";
+
+  TEST_ERRORS_1(src.c_str(), owner_then_error_msg);
+  DO(check_error_info(0, 8, 10, "the assignment to 'a' is here", 8, 7));
+  DO(check_info_at("'a' is consumed here", 8, 45));
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorThroughReassigningThenClauseCompiles)
+{
+  // The then clause consumes `a` in its own assignment, which writes `a`.
+  std::string src = std::string(owner_header) +
+    "  fun ref f() ? =>\n"
+    "    try Sink.g()? else error then a = (Sink(consume a); K) end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorInClauseThatCantRunCompiles)
+{
+  // The `else` clause of `repeat ... until true` can't run.
+  std::string src = std::string(owner_header) +
+    "  fun ref f() ? =>\n"
+    "    a = (Sink(consume a); repeat None until true else error end; K)";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnBeforeConsumeCompiles)
+{
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool) =>\n"
+    "    a = (if c then return end; Sink(consume a); K)\n"
+    "  fun ref h(c: Bool) =>\n"
+    "    a = if c then return else Sink(consume a); K end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnInClauseThatCantRunCompiles)
+{
+  // Issue #7913: the `else` clause of `repeat ... until true` can't run.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner) =>\n"
+    "    i.c = (consume i.c; repeat None until true else return end; 1)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnInClauseThatCanRunRejected)
+{
+  // The partner of FieldConsumeReturnInClauseThatCantRunCompiles: the `else`
+  // clause of `repeat ... until c` can run.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(i: Inner, c: Bool) =>\n"
+    "    i.c = (consume i.c\n"
+    "      repeat if c then continue end until c else return end; 1)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed");
+  DO(check_error_info(0, 6, 50, "the assignment to 'i.c' is here", 5, 9));
+}
+
+TEST_F(VerifyTest, FieldConsumeBreakBeforeConsumeCompiles)
+{
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool) =>\n"
+    "    while c do\n"
+    "      a = (if c then break end; Sink(consume a); K)\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, FieldConsumeContinueAfterConsumeRejected)
+{
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool) =>\n"
+    "    while c do\n"
+    "      a = (Sink(consume a); if c then continue end; K)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(),
+    "identifier 'a' is consumed when the loop exits");
+  DO(check_error_info(0, 9, 39, "'a' is consumed here", 9, 17));
+}
+
+TEST_F(VerifyTest, FieldConsumeOuterBreakAfterInnerLoopReportsOnce)
+{
+  // The inner loop's body ends with `a` consumed. The break then leaves the
+  // outer loop with the same consume, which isn't reported again.
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool) =>\n"
+    "    while c do\n"
+    "      a = (\n"
+    "        while c do Sink(consume a) end\n"
+    "        if c then break end\n"
+    "        K)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(),
+    "identifier 'a' is consumed when the loop exits");
+  DO(check_error_info(0, 10, 9, "'a' is consumed here", 10, 25));
+}
+
+TEST_F(VerifyTest, FieldConsumeBreakStaysInOuterConsumingAssignment)
+{
+  // The consume that reaches the break is the first one. Its assignment holds
+  // the loop, so the break doesn't leave it. The writes of a consumed field
+  // are errors.
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool, d: Bool) =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      while c do\n"
+    "        a = (if d then a = K; Sink(consume a) else break end; K)\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_2(src.c_str(),
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED);
+}
+
+TEST_F(VerifyTest, FieldConsumeBreakInOuterLoopStaysInOuterConsumingAssignment)
+{
+  // The consume that reaches the break is in the outer loop and in an
+  // assignment that the break doesn't leave. The writes of a consumed field are
+  // errors.
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool, d: Bool) =>\n"
+    "    while c do\n"
+    "      a = (\n"
+    "        Sink(consume a)\n"
+    "        while c do\n"
+    "          a = (if d then a = K; Sink(consume a) else break end; K)\n"
+    "        end\n"
+    "        K)\n"
+    "    end";
+
+  TEST_ERRORS_2(src.c_str(),
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED);
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnOrErrorAfterInnerLoopReportsBoth)
+{
+  // The end of the inner loop's body reports the consume, and the return and
+  // the error that leave the assignment report it again.
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool) =>\n"
+    "    a = (\n"
+    "      while c do Sink(consume a) end\n"
+    "      if c then return end\n"
+    "      K)\n"
+    "  fun ref g(c: Bool) ? =>\n"
+    "    a = (\n"
+    "      while c do Sink(consume a) end\n"
+    "      if c then error end\n"
+    "      K)\n"
+    "  fun ref h(c: Bool) =>\n"
+    "    while c do\n"
+    "      a = (\n"
+    "        while c do Sink(consume a) end\n"
+    "        if c then return end\n"
+    "        K)\n"
+    "    end";
+
+  const char* loop_msg = "identifier 'a' is consumed when the loop exits";
+  const char* errs[] = {
+    loop_msg,
+    owner_return_msg,
+    loop_msg,
+    owner_error_msg,
+    loop_msg,
+    owner_return_msg,
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  DO(check_error_info(0, 9, 7, "'a' is consumed here", 9, 23));
+  DO(check_error_info(1, 10, 17, "the assignment to 'a' is here", 8, 7));
+  DO(check_error_info(2, 14, 7, "'a' is consumed here", 14, 23));
+  DO(check_error_info(3, 15, 17, "the assignment to 'a' is here", 13, 7));
+  DO(check_error_info(4, 20, 9, "'a' is consumed here", 20, 25));
+  DO(check_error_info(5, 21, 19, "the assignment to 'a' is here", 19, 9));
+}
+
+TEST_F(VerifyTest, ConstructorReturnLeavingFieldConsumedThroughThenReportsOnce)
+{
+  // The then clause outside the assignment writes `a`, so every field is
+  // defined when the constructor returns, but the return leaves the
+  // assignment with `a` consumed.
+  std::string src = std::string(owner_header) +
+    "  new create(c: Bool) =>\n"
+    "    try\n"
+    "      a = (Sink(consume a); if c then return end; K)\n"
+    "    then\n"
+    "      a = K\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), owner_return_msg);
+  DO(check_error_info(0, 9, 39, "the assignment to 'a' is here", 9, 9));
+}
+
+TEST_F(VerifyTest, ConstructorReturnLeavingFieldPathConsumedGetsFieldErrorToo)
+{
+  // The return leaves `i.a` consumed and `u` unassigned.
+  std::string src = std::string(owner_header) +
+    "class D\n"
+    "  var i: C = C\n"
+    "  var u: U8\n"
+    "  new create(c: Bool) =>\n"
+    "    i.a = (Sink(consume i.a); if c then return end; K)\n"
+    "    u = 1";
+
+  TEST_ERRORS_2(src.c_str(),
+    "this return leaves the assignment to 'i.a' while 'i.a' is consumed",
+    "all fields must be defined before constructor returns");
+  DO(check_error_at(0, 11, 41));
+  DO(check_error_at(1, 11, 41));
+}
+
+TEST_F(VerifyTest, ConstructorReturnLeavingParamFieldConsumedGetsFieldErrorToo)
+{
+  std::string src = std::string(owner_header) +
+    "class D\n"
+    "  var u: U8\n"
+    "  new create(i: C, c: Bool) =>\n"
+    "    i.a = (Sink(consume i.a); if c then return end; K)\n"
+    "    u = 1";
+
+  TEST_ERRORS_2(src.c_str(),
+    "this return leaves the assignment to 'i.a' while 'i.a' is consumed",
+    "all fields must be defined before constructor returns");
+  DO(check_error_at(0, 10, 41));
+  DO(check_error_at(1, 10, 41));
+}
+
+TEST_F(VerifyTest, ConstructorReturnConsumedByInnerThenClauseReportsOnce)
+{
+  // The inner then clause consumes `a`, and the second return goes on through
+  // the outer then clause. The first return doesn't pass the inner clause.
+  std::string src = std::string(owner_header) +
+    "class D\n"
+    "  var a: K iso\n"
+    "  var b: K iso\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    a = K; b = K\n"
+    "    a = (\n"
+    "      try\n"
+    "        if d then return end\n"
+    "        try\n"
+    "          if c then return end\n"
+    "        then\n"
+    "          Sink(consume a)\n"
+    "        end\n"
+    "      then\n"
+    "        Sink(K)\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_1(src.c_str(), owner_then_return_msg);
+  DO(check_error_info(0, 13, 7, "the assignment to 'a' is here", 12, 7));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 18, 16));
+  DO(check_nth_info(0, 2, owner_then_return_info, 16, 21));
+  DO(check_info_count(0, 3));
+}
+
+TEST_F(VerifyTest, ConstructorReturnConsumedByThenClauseInsideWithReportsOnce)
+{
+  std::string src = std::string(owner_header) +
+    "class R\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class D\n"
+    "  var a: K iso\n"
+    "  new create(c: Bool) =>\n"
+    "    a = K\n"
+    "    a = (\n"
+    "      with r = R do\n"
+    "        try\n"
+    "          if c then return end\n"
+    "        then\n"
+    "          Sink(consume a)\n"
+    "        end\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_1(src.c_str(),
+    "a return that passes through the dispose() call of this with leaves the "
+    "assignment to 'a' while 'a' is consumed");
+  DO(check_error_info(0, 15, 7, "the assignment to 'a' is here", 14, 7));
+  DO(check_nth_info(0, 2,
+    "this return reaches the dispose() call with 'a' consumed", 17, 21));
+  DO(check_info_count(0, 3));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnConsumedByInnerThenClauseInfoAtReturn)
+{
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool, d: Bool) =>\n"
+    "    a = (\n"
+    "      try\n"
+    "        if d then return end\n"
+    "        try\n"
+    "          if c then return end\n"
+    "        then\n"
+    "          Sink(consume a)\n"
+    "        end\n"
+    "      then\n"
+    "        Sink(K)\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_1(src.c_str(), owner_then_return_msg);
+  DO(check_error_info(0, 9, 7, "the assignment to 'a' is here", 8, 7));
+  DO(check_nth_info(0, 2, owner_then_return_info, 12, 21));
+  DO(check_info_count(0, 3));
+}
+
+TEST_F(VerifyTest, ConstructorReturnBeforeConsumedReturnReportsOnce)
+{
+  // The first return leaves with every field defined.
+  std::string src = std::string(owner_header) +
+    "class D\n"
+    "  var a: K iso\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    a = K\n"
+    "    a = try\n"
+    "      Sink.g()?\n"
+    "      if c then return end\n"
+    "      try\n"
+    "        Sink.g()?\n"
+    "        if c then return end\n"
+    "      else\n"
+    "        None\n"
+    "      then\n"
+    "        Sink(consume a)\n"
+    "      end\n"
+    "      K\n"
+    "    else\n"
+    "      K\n"
+    "    then\n"
+    "      Sink(K)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), owner_then_return_msg);
+  DO(check_error_info(0, 11, 9, "the assignment to 'a' is here", 11, 7));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 20, 14));
+  DO(check_nth_info(0, 2, owner_then_return_info, 16, 19));
+  DO(check_info_count(0, 3));
+}
+
+TEST_F(VerifyTest, ConstructorReturnInLoopAfterLoopReportReportsOnce)
+{
+  // The second iteration can reach the return with `a` consumed. The end of the
+  // loop's body reports the consume.
+  std::string src = std::string(owner_header) +
+    "class D\n"
+    "  var a: K iso\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    a = K\n"
+    "    try\n"
+    "      Sink.g()?\n"
+    "      a = (\n"
+    "        while c do\n"
+    "          if d then return end\n"
+    "          Sink(consume a)\n"
+    "        end\n"
+    "        K)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(),
+    "identifier 'a' is consumed when the loop exits");
+  DO(check_error_info(0, 14, 9, "'a' is consumed here", 16, 16));
+}
+
+TEST_F(VerifyTest, ConstructorReturnThroughTwoThenClausesReportsOnce)
+{
+  // Only the second return leaves `a` consumed.
+  std::string src = std::string(owner_header) +
+    "class D\n"
+    "  var a: K iso\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    a = K\n"
+    "    a = (\n"
+    "      try\n"
+    "        try\n"
+    "          if d then return end\n"
+    "          Sink(consume a)\n"
+    "          if c then return end\n"
+    "        then\n"
+    "          Sink(K)\n"
+    "        end\n"
+    "      then\n"
+    "        Sink(K)\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_1(src.c_str(), owner_then_return_msg);
+  DO(check_error_info(0, 12, 7, "the assignment to 'a' is here", 11, 7));
+  DO(check_nth_info(0, 2, owner_then_return_info, 16, 21));
+  DO(check_info_count(0, 3));
+}
+
+TEST_F(VerifyTest, ConstructorReturnsConsumedByInnerThenClauseReportsOnce)
+{
+  std::string src = std::string(owner_header) +
+    "class D\n"
+    "  var a: K iso\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    a = K\n"
+    "    a = (\n"
+    "      try\n"
+    "        try\n"
+    "          if c then return end\n"
+    "          if d then return end\n"
+    "        then\n"
+    "          Sink(consume a)\n"
+    "        end\n"
+    "      then\n"
+    "        Sink(K)\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_1(src.c_str(), owner_then_return_msg);
+  DO(check_error_info(0, 12, 7, "the assignment to 'a' is here", 11, 7));
+  DO(check_nth_info(0, 2, owner_then_return_info, 14, 21));
+  DO(check_nth_info(0, 3, owner_then_return_info, 15, 21));
+  DO(check_info_count(0, 4));
+}
+
+TEST_F(VerifyTest, ConstructorReturnsThroughConsumingThenClauseReportsOnce)
+{
+  // No return reaches the then clause with `a` consumed, so neither gets an
+  // Info line.
+  std::string src = std::string(owner_header) +
+    "class D\n"
+    "  var a: K iso\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    a = K\n"
+    "    a = (\n"
+    "      try\n"
+    "        if c then return end\n"
+    "        if d then return end\n"
+    "      then\n"
+    "        Sink(consume a)\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_1(src.c_str(), owner_then_return_msg);
+  DO(check_error_info(0, 12, 7, "the assignment to 'a' is here", 11, 7));
+  DO(check_info_count(0, 2));
+}
+
+TEST_F(VerifyTest, ConstructorReturnThroughThenThatAssignsAndConsumesOneError)
+{
+  // The then clause assigns `b`, and the error then leaves it consumed. The
+  // return leaves no field unassigned.
+  std::string src = std::string(owner_header) +
+    "class D\n"
+    "  var a: K iso\n"
+    "  var b: K iso\n"
+    "  new create(c: Bool) =>\n"
+    "    a = K\n"
+    "    try\n"
+    "      if c then return end\n"
+    "      Sink.g()?\n"
+    "    then\n"
+    "      b = K\n"
+    "      try\n"
+    "        b = (Sink(consume b); Sink.g()?; K)\n"
+    "      end\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(),
+    "this error leaves the assignment to 'b' while 'b' is consumed");
+  DO(check_error_info(0, 18, 39, "the assignment to 'b' is here", 18, 11));
+}
+
+TEST_F(VerifyTest, ConstructorReturnLeavingUnassignedFieldConsumedGetsBoth)
+{
+  // `a` is unassigned on the path where `c` is false.
+  std::string src = std::string(owner_header) +
+    "class D\n"
+    "  var a: K iso\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    let x = c and (a = K; true)\n"
+    "    a = (Sink(consume a); if d then return end; K)";
+
+  TEST_ERRORS_3(src.c_str(),
+    "can't use an undefined variable in an expression",
+    owner_return_msg,
+    "all fields must be defined before constructor returns");
+  DO(check_error_at(0, 11, 23));
+  DO(check_error_at(1, 11, 37));
+  DO(check_error_at(2, 11, 37));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnRestoredByInnerThenClauseGetsNoInfo)
+{
+  // The inner then clause assigns `a` again, so only the second return reaches
+  // the outer then clause with `a` consumed. The write itself is an error.
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool, d: Bool) =>\n"
+    "    a = (\n"
+    "      try\n"
+    "        try\n"
+    "          Sink(consume a)\n"
+    "          if c then return end\n"
+    "        then\n"
+    "          a = K\n"
+    "        end\n"
+    "        Sink(consume a)\n"
+    "        if d then return end\n"
+    "      then\n"
+    "        Sink(K)\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_2(src.c_str(),
+    owner_then_return_msg,
+    CONSUMED_FIELD_REFERENCED);
+  DO(check_error_info(0, 9, 7, "the assignment to 'a' is here", 8, 7));
+  DO(check_nth_info(0, 2, owner_then_return_info, 17, 19));
+  DO(check_info_count(0, 3));
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorRestoredByInnerThenClauseGetsNoInfo)
+{
+  std::string src = std::string(owner_header) +
+    "class R\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class D\n"
+    "  var b: K iso = K\n"
+    "  fun ref f(c: Bool, d: Bool) ? =>\n"
+    "    b = (\n"
+    "      with r = R do\n"
+    "        try\n"
+    "          Sink.g()?\n"
+    "        else\n"
+    "          Sink(consume b)\n"
+    "          if c then error end\n"
+    "        then\n"
+    "          b = K\n"
+    "        end\n"
+    "        Sink(consume b)\n"
+    "        if d then error end\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_2(src.c_str(),
+    "an error that passes through the dispose() call of this with leaves the "
+    "assignment to 'b' while 'b' is consumed",
+    CONSUMED_FIELD_REFERENCED);
+  DO(check_error_info(0, 14, 7, "the assignment to 'b' is here", 13, 7));
+  DO(check_nth_info(0, 2,
+    "this error reaches the dispose() call with 'b' consumed", 24, 19));
+  DO(check_info_count(0, 3));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnThroughWithAndThenClauseInfoAtReturn)
+{
+  // The first return passes the dispose() call before the consume.
+  std::string src = std::string(owner_header) +
+    "class R\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class D\n"
+    "  var b: K iso = K\n"
+    "  fun ref f(c: Bool, d: Bool) =>\n"
+    "    b = (\n"
+    "      try\n"
+    "        with r = R do\n"
+    "          if d then return end\n"
+    "          Sink(consume b)\n"
+    "          if c then return end\n"
+    "        end\n"
+    "      then\n"
+    "        Sink(K)\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_1(src.c_str(),
+    "a return that passes through the then clause of this try leaves the "
+    "assignment to 'b' while 'b' is consumed");
+  DO(check_nth_info(0, 0, "the assignment to 'b' is here", 13, 7));
+  DO(check_nth_info(0, 1, "'b' is consumed here", 17, 16));
+  DO(check_nth_info(0, 2,
+    "this return reaches the then clause with 'b' consumed", 18, 21));
+  DO(check_info_count(0, 3));
+}
+
+TEST_F(VerifyTest, FieldConsumesInBodyAndInnerThenClauseInfoForEachKey)
+{
+  // The return reaches the inner then clause with `a` consumed, and that clause
+  // consumes `b`.
+  std::string src = std::string(owner_header) +
+    "  var b: K iso = K\n"
+    "  fun ref f(c: Bool) =>\n"
+    "    (a, b) = (\n"
+    "      try\n"
+    "        try\n"
+    "          Sink(consume a)\n"
+    "          if c then return end\n"
+    "        then\n"
+    "          Sink(consume b)\n"
+    "        end\n"
+    "      then\n"
+    "        Sink(K)\n"
+    "      end\n"
+    "      (K, K))";
+
+  TEST_ERRORS_2(src.c_str(),
+    owner_then_return_msg,
+    "a return that passes through the then clause of this try leaves the "
+    "assignment to 'b' while 'b' is consumed");
+  DO(check_nth_info(0, 2, owner_then_return_info, 13, 21));
+  DO(check_info_count(0, 3));
+  DO(check_nth_info(1, 2,
+    "this return reaches the then clause with 'b' consumed", 13, 21));
+  DO(check_info_count(1, 3));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnAndErrorThroughThenClauseAndWithInfoAtEach)
+{
+  std::string src = std::string(owner_header) +
+    "class R\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class D\n"
+    "  var b: K iso = K\n"
+    "  fun ref f(c: Bool) ? =>\n"
+    "    b = (\n"
+    "      with r = R do\n"
+    "        try\n"
+    "          Sink.g()?\n"
+    "        else\n"
+    "          Sink(consume b)\n"
+    "          if c then return end\n"
+    "          error\n"
+    "        then\n"
+    "          Sink(K)\n"
+    "        end\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_2(src.c_str(),
+    "an error that passes through the dispose() call of this with leaves the "
+    "assignment to 'b' while 'b' is consumed",
+    "a return that passes through the dispose() call of this with leaves the "
+    "assignment to 'b' while 'b' is consumed");
+  DO(check_nth_info(0, 2,
+    "this error reaches the dispose() call with 'b' consumed", 20, 11));
+  DO(check_info_count(0, 3));
+  DO(check_nth_info(1, 2,
+    "this return reaches the dispose() call with 'b' consumed", 19, 21));
+  DO(check_info_count(1, 3));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnAndErrorFromInnerTryKeepTheirKinds)
+{
+  // The inner `try` forwards the return. Its error stops at the outer `else`
+  // clause, whose own error reaches the outer then clause.
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool) ? =>\n"
+    "    a = (\n"
+    "      try\n"
+    "        try\n"
+    "          Sink.g()?\n"
+    "        else\n"
+    "          Sink(consume a)\n"
+    "          if c then return end\n"
+    "          error\n"
+    "        then\n"
+    "          Sink(K)\n"
+    "        end\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        Sink(K)\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_2(src.c_str(), owner_then_error_msg, owner_then_return_msg);
+  DO(check_error_info(0, 9, 7, "the assignment to 'a' is here", 8, 7));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 13, 16));
+  DO(check_nth_info(0, 2,
+    "this error reaches the then clause with 'a' consumed", 20, 9));
+  DO(check_info_count(0, 3));
+  DO(check_error_info(1, 9, 7, "the assignment to 'a' is here", 8, 7));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 13, 16));
+  DO(check_nth_info(1, 2, owner_then_return_info, 14, 21));
+  DO(check_info_count(1, 3));
+}
+
+TEST_F(VerifyTest, ConstructorReturnUnassignedConsumedThroughTwoThenClausesInfo)
+{
+  // `a` is unassigned on the path where `c` is false, so after the consume it
+  // is both unassigned and consumed.
+  std::string src = std::string(owner_header) +
+    "class D\n"
+    "  var a: K iso\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    let x = c and (a = K; true)\n"
+    "    a = (\n"
+    "      try\n"
+    "        try\n"
+    "          Sink(consume a)\n"
+    "          if d then return end\n"
+    "        then\n"
+    "          Sink(K)\n"
+    "        end\n"
+    "      then\n"
+    "        Sink(K)\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_3(src.c_str(),
+    "can't use an undefined variable in an expression",
+    owner_then_return_msg,
+    "all fields must be defined before constructor returns");
+  DO(check_error_at(0, 14, 24));
+  DO(check_error_info(1, 12, 7, "the assignment to 'a' is here", 11, 7));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 14, 16));
+  DO(check_nth_info(1, 2, owner_then_return_info, 15, 21));
+  DO(check_info_count(1, 3));
+  DO(check_error_at(2, 15, 21));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnFromInnerAssignmentNotInOuterInfo)
+{
+  // The first return is an error for the inner assignment, so the error for the
+  // outer one names only the second return. The inner write is an error too.
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool, d: Bool) =>\n"
+    "    a = (\n"
+    "      try\n"
+    "        a = (Sink(consume a); if c then return end; K)\n"
+    "        Sink(consume a)\n"
+    "        if d then return end\n"
+    "      then\n"
+    "        Sink(K)\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_3(src.c_str(),
+    owner_return_msg,
+    owner_then_return_msg,
+    CONSUMED_FIELD_REFERENCED);
+  DO(check_error_info(0, 10, 41, "the assignment to 'a' is here", 10, 11));
+  DO(check_error_info(1, 9, 7, "the assignment to 'a' is here", 8, 7));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 10, 19));
+  DO(check_nth_info(1, 2, owner_then_return_info, 12, 19));
+  DO(check_info_count(1, 3));
+  DO(check_error_at(2, 10, 9));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnsWithSameFieldNameInfoAtEachObjectsReturns)
+{
+  // `x.a` and `y.a` have the same path from different parameters.
+  std::string src = std::string(owner_header) +
+    "class iso L\n"
+    "class E\n"
+    "  var a: L iso = L\n"
+    "primitive P\n"
+    "  fun apply(l: L iso) => None\n"
+    "  fun f(x: C, y: E, c: Bool, d: Bool) =>\n"
+    "    (x.a, y.a) = (\n"
+    "      try\n"
+    "        Sink(consume x.a)\n"
+    "        if c then return end\n"
+    "        P(consume y.a)\n"
+    "        if d then return end\n"
+    "      then\n"
+    "        Sink(K)\n"
+    "      end\n"
+    "      (K, L))";
+
+  TEST_ERRORS_2(src.c_str(),
+    "a return that passes through the then clause of this try leaves the "
+    "assignment to 'x.a' while 'x.a' is consumed",
+    "a return that passes through the then clause of this try leaves the "
+    "assignment to 'y.a' while 'y.a' is consumed");
+  DO(check_nth_info(0, 2,
+    "this return reaches the then clause with 'x.a' consumed", 16, 19));
+  DO(check_nth_info(0, 3,
+    "this return reaches the then clause with 'x.a' consumed", 18, 19));
+  DO(check_info_count(0, 4));
+  DO(check_nth_info(1, 2,
+    "this return reaches the then clause with 'y.a' consumed", 18, 19));
+  DO(check_info_count(1, 3));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnInThenClauseReportedOnce)
+{
+  // The return in the then clause is reached from the body's end and from the
+  // return in the body.
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool, d: Bool, z: K iso) =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      try\n"
+    "        if c then Sink(consume z); return end\n"
+    "      then\n"
+    "        if d then return end\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_2(src.c_str(), owner_return_msg, owner_then_return_msg);
+  DO(check_error_at(0, 13, 19));
+  DO(check_error_at(1, 10, 7));
+}
+
+TEST_F(VerifyTest, FieldConsumeBreakInThenClauseReportedOnce)
+{
+  // The break in the then clause is reached from the body's end and from the
+  // break in the body.
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool, d: Bool) =>\n"
+    "    while c do\n"
+    "      let z: K iso = K\n"
+    "      a = (\n"
+    "        Sink(consume a)\n"
+    "        try\n"
+    "          if c then Sink(consume z); break end\n"
+    "        then\n"
+    "          if d then break end\n"
+    "        end\n"
+    "        K)\n"
+    "    end";
+
+  TEST_ERRORS_2(src.c_str(),
+    "identifier 'a' is consumed when the loop exits",
+    "identifier 'a' is consumed when the loop exits");
+  DO(check_error_at(0, 15, 21));
+  DO(check_error_at(1, 13, 38));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnsWithTwoKeysInfoAtEachKeysReturns)
+{
+  // Both returns leave `a` consumed, and only the second leaves `b` consumed.
+  std::string src = std::string(owner_header) +
+    "  var b: K iso = K\n"
+    "  fun ref f(c: Bool, d: Bool) =>\n"
+    "    (a, b) = (\n"
+    "      try\n"
+    "        Sink(consume a)\n"
+    "        if c then return end\n"
+    "        Sink(consume b)\n"
+    "        if d then return end\n"
+    "      then\n"
+    "        Sink(K)\n"
+    "      end\n"
+    "      (K, K))";
+
+  TEST_ERRORS_2(src.c_str(),
+    owner_then_return_msg,
+    "a return that passes through the then clause of this try leaves the "
+    "assignment to 'b' while 'b' is consumed");
+  DO(check_nth_info(0, 2, owner_then_return_info, 12, 19));
+  DO(check_nth_info(0, 3, owner_then_return_info, 14, 19));
+  DO(check_info_count(0, 4));
+  DO(check_nth_info(1, 2,
+    "this return reaches the then clause with 'b' consumed", 14, 19));
+  DO(check_info_count(1, 3));
+}
+
+TEST_F(VerifyTest, FieldConsumeFourReturnsInfoAtFirstThreeInSourceOrder)
+{
+  std::string src = std::string(owner_header) +
+    "  fun ref f(c: Bool, d: Bool) =>\n"
+    "    a = (\n"
+    "      try\n"
+    "        try\n"
+    "          Sink(consume a)\n"
+    "          if c then return end\n"
+    "        then\n"
+    "          if d then return end\n"
+    "          if d then return end\n"
+    "          if d then return end\n"
+    "        end\n"
+    "      then\n"
+    "        Sink(K)\n"
+    "      end\n"
+    "      K)";
+
+  TEST_ERRORS_1(src.c_str(), owner_then_return_msg);
+  DO(check_nth_info(0, 2, owner_then_return_info, 12, 21));
+  DO(check_nth_info(0, 3, owner_then_return_info, 14, 21));
+  DO(check_nth_info(0, 4,
+    "this return and 1 other reach the then clause with 'a' consumed", 15, 21));
+  DO(check_info_count(0, 5));
+}
+
+TEST_F(VerifyTest, FieldConsumeThreeErrorsInfoAtEach)
+{
+  std::string src = std::string(owner_header) +
+    "  fun ref f() ? =>\n"
+    "    a = (\n"
+    "      try\n"
+    "        Sink.g()?\n"
+    "      else\n"
+    "        Sink(consume a)\n"
+    "        Sink.g()?\n"
+    "        Sink.g()?\n"
+    "        Sink.g()?\n"
+    "      then\n"
+    "        Sink(K)\n"
+    "      end\n"
+    "      K)";
+
+  const char* info = "this error reaches the then clause with 'a' consumed";
+  TEST_ERRORS_1(src.c_str(), owner_then_error_msg);
+  DO(check_nth_info(0, 2, info, 13, 17));
+  DO(check_nth_info(0, 3, info, 14, 17));
+  DO(check_nth_info(0, 4, info, 15, 17));
+  DO(check_info_count(0, 5));
+}
+
+TEST_F(VerifyTest, FieldConsumeFiveErrorsInfoAtFirstThree)
+{
+  std::string src = std::string(owner_header) +
+    "class R\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive P\n"
+    "  fun f(x: C) ? =>\n"
+    "    x.a = (\n"
+    "      with r = R do\n"
+    "        Sink(consume x.a)\n"
+    "        Sink.g()?\n"
+    "        Sink.g()?\n"
+    "        Sink.g()?\n"
+    "        Sink.g()?\n"
+    "        Sink.g()?\n"
+    "      end\n"
+    "      K)";
+
+  const char* info =
+    "this error reaches the dispose() call with 'x.a' consumed";
+  TEST_ERRORS_1(src.c_str(),
+    "an error that passes through the dispose() call of this with leaves the "
+    "assignment to 'x.a' while 'x.a' is consumed");
+  DO(check_nth_info(0, 2, info, 15, 17));
+  DO(check_nth_info(0, 3, info, 16, 17));
+  DO(check_nth_info(0, 4,
+    "this error and 2 others reach the dispose() call with 'x.a' consumed",
+    17, 17));
+  DO(check_info_count(0, 5));
+}
+
+TEST_F(VerifyTest, LiteralFieldConsumeReturnCompiles)
+{
+  // The return leaves before the literal exists.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    let o = object\n"
+    "      var a: K iso = K\n"
+    "      var b: U8 = (a = (Sink(consume a); if c then return end; K); 0)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LiteralFieldConsumeOuterLoopBreakCompiles)
+{
+  // The break leaves before the literal exists.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    while c do\n"
+    "      let o = object\n"
+    "        var a: K iso = K\n"
+    "        var b: U8 = (a = (Sink(consume a); if c then break end; K); 0)\n"
+    "      end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, LiteralFieldConsumeErrorRejected)
+{
+  // A `try` in a later field initialiser could catch the error and build the
+  // literal with `a` consumed.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) ? =>\n"
+    "    let o = object\n"
+    "      var a: K iso = K\n"
+    "      var b: U8 = (a = (Sink(consume a); if c then error end; K); 0)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, owner_error_msg);
+  DO(check_error_info(0, 8, 52, "the assignment to 'a' is here", 8, 22));
+}
+
+TEST_F(VerifyTest, LiteralFieldConsumeErrorThroughThenClauseInfoAtError)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun g() ? => error\n"
+    "class C\n"
+    "  fun f() ? =>\n"
+    "    let o = object\n"
+    "      var a: K iso = K\n"
+    "      var b: U8 = (a = (\n"
+    "        Sink(consume a)\n"
+    "        try\n"
+    "          Sink.g()?\n"
+    "        else\n"
+    "          error\n"
+    "        then\n"
+    "          Sink(K)\n"
+    "        end\n"
+    "        K); 0)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, owner_then_error_msg);
+  DO(check_error_info(0, 11, 9, "the assignment to 'a' is here", 9, 22));
+  DO(check_nth_info(0, 2,
+    "this error reaches the then clause with 'a' consumed", 14, 11));
+  DO(check_info_count(0, 3));
+}
+
+TEST_F(VerifyTest, LiteralFieldConsumeErrorThroughWithInfoAtError)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class R\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class C\n"
+    "  fun f(c: Bool) ? =>\n"
+    "    let o = object\n"
+    "      var a: K iso = K\n"
+    "      var b: U8 = (a = (\n"
+    "        with r = R do\n"
+    "          Sink(consume a)\n"
+    "          if c then error end\n"
+    "        end\n"
+    "        K); 0)\n"
+    "    end";
+
+  TEST_ERRORS_1(src,
+    "an error that passes through the dispose() call of this with leaves the "
+    "assignment to 'a' while 'a' is consumed");
+  DO(check_error_info(0, 12, 9, "the assignment to 'a' is here", 11, 22));
+  DO(check_nth_info(0, 2,
+    "this error reaches the dispose() call with 'a' consumed", 14, 21));
+  DO(check_info_count(0, 3));
+}
+
+TEST_F(VerifyTest, LiteralFieldConsumeInnerLoopRejected)
+{
+  // The loop inside the initialiser ends its body with `a` consumed.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f(c: Bool) =>\n"
+    "    let o = object\n"
+    "      var a: K iso = K\n"
+    "      var b: U8 = (a = (while c do\n"
+    "        Sink(consume a); if c then break end; a = K end; K); 0)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 'a' is consumed when the loop exits");
+  DO(check_error_info(0, 9, 36, "'a' is consumed here", 9, 14));
+}
+
+TEST_F(VerifyTest, ForIteratorFieldConsumeBreakCompiles)
+{
+  // Issue #7960: the `for` loop's iterator consumes `s` once, before the
+  // loop, and its `break` and `continue` stay inside the assignment.
+  const char* src =
+    "class Iter\n"
+    "  fun has_next(): Bool => false\n"
+    "  fun ref next(): U8 ? => error\n"
+    "class Res\n"
+    "  fun dispose() => None\n"
+    "primitive MkI\n"
+    "  fun apply(x: String iso): Iter => Iter\n"
+    "primitive MkR\n"
+    "  fun apply(x: String iso): Res => Res\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    s = (for x in MkI(consume s) do\n"
+    "      if c then break end; continue end; recover iso String end)\n"
+    "  fun ref w() =>\n"
+    "    s = (with r = MkR(consume s) do None end; recover iso String end)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ForIteratorFieldConsumeOuterBreakRejected)
+{
+  // The break leaves the assignment, and the loop, with `s` consumed.
+  const char* src =
+    "class Iter\n"
+    "  fun has_next(): Bool => false\n"
+    "  fun ref next(): U8 ? => error\n"
+    "primitive MkI\n"
+    "  fun apply(x: String iso): Iter => Iter\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    while c do\n"
+    "      s = (for x in MkI(consume s) do None end\n"
+    "        if c then break end; recover iso String end)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 's' is consumed when the loop exits");
+  DO(check_error_info(0, 11, 19, "'s' is consumed here", 10, 25));
+}
+
+TEST_F(VerifyTest, ForIteratorFieldConsumeBodyReadRejected)
+{
+  const char* src =
+    "class Iter\n"
+    "  fun has_next(): Bool => false\n"
+    "  fun ref next(): U8 ? => error\n"
+    "primitive MkI\n"
+    "  fun apply(x: String iso): Iter => Iter\n"
+    "class Foo\n"
+    "  var s: String iso = recover iso String end\n"
+    "  fun ref m() =>\n"
+    "    s = (for x in MkI(consume s) do\n"
+    "      let t: String tag = s end; recover iso String end)";
+
+  TEST_ERRORS_2(src,
+    "can't use a consumed local or field in an expression",
+    CONSUMED_FIELD_REFERENCED);
+  DO(check_error_info(0, 10, 27, "'s' is consumed here", 9, 23));
+}
+
+TEST_F(VerifyTest, FieldLoopExitsAtOneBreakReportedInConsumeOrder)
+{
+  // The errors at one exit come in the order of the consumes that they name,
+  // whatever the order of the walker's state.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var e: K iso = K\n"
+    "  var d: K iso = K\n"
+    "  var b: K iso = K\n"
+    "  var a: K iso = K\n"
+    "  fun ref f(c: Bool) =>\n"
+    "    while c do\n"
+    "      a = (Sink(consume a); b = (Sink(consume b)\n"
+    "        d = (Sink(consume d); e = (Sink(consume e)\n"
+    "          if c then break end; K); K); K); K)\n"
+    "    end";
+
+  const char* errs[] = {
+    "identifier 'a' is consumed when the loop exits",
+    "identifier 'b' is consumed when the loop exits",
+    "identifier 'd' is consumed when the loop exits",
+    "identifier 'e' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 13, 21, "'a' is consumed here", 11, 17));
+  DO(check_error_info(1, 13, 21, "'b' is consumed here", 11, 39));
+  DO(check_error_info(2, 13, 21, "'d' is consumed here", 12, 19));
+  DO(check_error_info(3, 13, 21, "'e' is consumed here", 12, 41));
+}
+
+TEST_F(VerifyTest, UnassignedLocalsReportedInDeclarationOrder)
+{
+  // A symbol table's order depends on hashing, so the scope's end reports
+  // its locals in the order of their declarations.
+  const char* src =
+    "primitive P\n"
+    "  fun run() =>\n"
+    "    var h: U8\n"
+    "    var a: U8\n"
+    "    var g: U8\n"
+    "    var b: U8\n"
+    "    var f: U8\n"
+    "    var c: U8\n"
+    "    var e: U8\n"
+    "    var d: U8\n"
+    "    None";
+
+  DO(test_error(src, "verify"));
+  DO(check_unassigned_order("hagbfced", 3));
+}
+
+TEST_F(VerifyTest, UnassignedLocalsAtJumpReportedInDeclarationOrder)
+{
+  // Every path leaves the scope at the break or the continue.
+  const char* src =
+    "primitive P\n"
+    "  fun run(c: Bool) =>\n"
+    "    while c do\n"
+    "      var h: U8\n"
+    "      var a: U8\n"
+    "      var g: U8\n"
+    "      var b: U8\n"
+    "      var f: U8\n"
+    "      var i: U8\n"
+    "      var e: U8\n"
+    "      var d: U8\n"
+    "      if c then break else continue end\n"
+    "    end";
+
+  DO(test_error(src, "verify"));
+  DO(check_unassigned_order("hagbfied", 4));
+}
+
+TEST_F(VerifyTest, UnassignedWhileConditionLocalsReportedInDeclarationOrder)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun run(c: Bool) =>\n"
+    "    while\n"
+    "      var h: U8\n"
+    "      var a: U8\n"
+    "      var g: U8\n"
+    "      var b: U8\n"
+    "      var f: U8\n"
+    "      var i: U8\n"
+    "      var e: U8\n"
+    "      var d: U8\n"
+    "      c\n"
+    "    do\n"
+    "      None\n"
+    "    end";
+
+  DO(test_error(src, "verify"));
+  DO(check_unassigned_order("hagbfied", 4));
+}
+
+TEST_F(VerifyTest, TupleElementFieldConsumeThenReadThroughOtherElementCompiles)
+{
+  // `pair._1.c` and `pair._2.c` are different fields.
+  const char* src =
+    "class A\n"
+    "  var c: U32 = 0\n"
+    "class B\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(pair: (A, B)) => pair._1.c = (consume pair._1.c; pair._2.c)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, TupleElementFieldPathReadAfterConsumeRejected)
+{
+  // A field path through a tuple element is a key of its own.
+  const char* src =
+    "class Inner\n"
+    "  var c: U32 = 0\n"
+    "primitive P\n"
+    "  fun f(pair: (Inner, U32)) =>\n"
+    "    pair._1.c = (consume pair._1.c; pair._1.c)";
+
+  TEST_ERRORS_2(src,
+    "can't use a consumed local or field in an expression",
+    CONSUMED_FIELD_REFERENCED);
+  DO(check_error_info(0, 5, 44, "'pair._1.c' is consumed here", 5, 18));
+}
+
+static const char* cleanup_header =
+  "class C\n"
+  "  var c: String iso = recover iso String end\n"
+  "actor Sink\n"
+  "  be take(s: String iso) => None\n"
+  "primitive P\n"
+  "  fun f() ? => error\n"
+  "\n";
+
+static const char* try_return_msg =
+  "this return leaves the assignment to 'x.c' while 'x.c' is consumed";
+
+static const char* try_error_msg =
+  "this error leaves the assignment to 'x.c' while 'x.c' is consumed";
+
+static const char* then_error_msg =
+  "an error that passes through the then clause of this try leaves the"
+  " assignment to 'x.c' while 'x.c' is consumed";
+
+static const char* with_error_msg =
+  "an error that passes through the dispose() call of this with leaves the"
+  " assignment to 'x.c' while 'x.c' is consumed";
+
+static const char* then_return_msg =
+  "a return that passes through the then clause of this try leaves the"
+  " assignment to 'x.c' while 'x.c' is consumed";
+
+static const char* then_return_info =
+  "this return reaches the then clause with 'x.c' consumed";
+
+TEST_F(VerifyTest, FieldConsumeReturnInTryBodyWithoutThenRejectedAtReturn)
+{
+  // A `try` without a `then` clause runs nothing when the return leaves it,
+  // so the error is at the return.
+  std::string src = std::string(cleanup_header) +
+    "primitive T\n"
+    "  fun apply(k: Sink, x: C ref, b: Bool) =>\n"
+    "    x.c = (\n"
+    "      k.take(consume x.c)\n"
+    "      try\n"
+    "        if b then return end\n"
+    "        P.f()?\n"
+    "      end\n"
+    "      recover String end)";
+
+  TEST_ERRORS_1(src.c_str(), try_return_msg);
+  DO(check_error_info(0, 13, 19, "the assignment to 'x.c' is here", 10, 9));
+  DO(check_info_at("'x.c' is consumed here", 11, 14));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnInTryElseWithoutThenRejectedAtReturn)
+{
+  std::string src = std::string(cleanup_header) +
+    "primitive T\n"
+    "  fun apply(k: Sink, x: C ref, b: Bool) =>\n"
+    "    x.c = (\n"
+    "      k.take(consume x.c)\n"
+    "      try\n"
+    "        P.f()?\n"
+    "      else\n"
+    "        if b then return end\n"
+    "      end\n"
+    "      recover String end)";
+
+  TEST_ERRORS_1(src.c_str(), try_return_msg);
+  DO(check_error_info(0, 15, 19, "the assignment to 'x.c' is here", 10, 9));
+  DO(check_info_at("'x.c' is consumed here", 11, 14));
+}
+
+TEST_F(VerifyTest, ConstructorFieldConsumeReturnInTryWithoutThenRejectedAtReturn)
+{
+  // One error for the return, the specific one.
+  std::string src = std::string(cleanup_header) +
+    "class C2\n"
+    "  var c: String iso\n"
+    "  new create(k: Sink, b: Bool) =>\n"
+    "    c = recover String end\n"
+    "    c = (\n"
+    "      k.take(consume c)\n"
+    "      try\n"
+    "        if b then return end\n"
+    "        P.f()?\n"
+    "      end\n"
+    "      recover String end)";
+
+  TEST_ERRORS_1(src.c_str(),
+    "this return leaves the assignment to 'c' while 'c' is consumed");
+  DO(check_error_info(0, 15, 19, "the assignment to 'c' is here", 12, 7));
+  DO(check_info_at("'c' is consumed here", 13, 14));
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorInTryElseWithoutThenRejectedAtError)
+{
+  std::string src = std::string(cleanup_header) +
+    "class W\n"
+    "  var w: C = C\n"
+    "primitive T\n"
+    "  fun apply(k: Sink, x: W) ? =>\n"
+    "    x.w.c = (k.take(consume x.w.c); try P.f()? else error end\n"
+    "      recover String end)";
+
+  TEST_ERRORS_1(src.c_str(),
+    "this error leaves the assignment to 'x.w.c' while 'x.w.c' is consumed");
+  DO(check_error_info(0, 12, 53, "the assignment to 'x.w.c' is here", 12, 11));
+  DO(check_info_at("'x.w.c' is consumed here", 12, 21));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnAndErrorInTryWithoutThenRejectedAtEach)
+{
+  std::string src = std::string(cleanup_header) +
+    "primitive T\n"
+    "  fun apply(k: Sink, x: C ref, b: Bool) ? =>\n"
+    "    x.c = (\n"
+    "      k.take(consume x.c)\n"
+    "      try\n"
+    "        if b then return end\n"
+    "        P.f()?\n"
+    "      else\n"
+    "        error\n"
+    "      end\n"
+    "      recover String end)";
+
+  const char* errs[] = {try_return_msg, try_error_msg, NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  DO(check_error_info(0, 13, 19, "the assignment to 'x.c' is here", 10, 9));
+  DO(check_error_info(1, 16, 9, "the assignment to 'x.c' is here", 10, 9));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnAndErrorThroughOneThenClauseBothRejected)
+{
+  // The return and the error both pass the then clause, and each gets an
+  // error at the `try`.
+  std::string src = std::string(cleanup_header) +
+    "primitive T\n"
+    "  fun apply(k: Sink, x: C ref, b: Bool) ? =>\n"
+    "    x.c = (\n"
+    "      k.take(consume x.c)\n"
+    "      try\n"
+    "        if b then return end\n"
+    "        P.f()?\n"
+    "      else\n"
+    "        error\n"
+    "      then\n"
+    "        k.take(recover String end)\n"
+    "      end\n"
+    "      recover String end)";
+
+  const char* errs[] = {then_error_msg, then_return_msg, NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  DO(check_error_info(0, 12, 7, "the assignment to 'x.c' is here", 10, 9));
+  DO(check_error_info(1, 12, 7, "the assignment to 'x.c' is here", 10, 9));
+  DO(check_info_at(1, "'x.c' is consumed here", 11, 14));
+  DO(check_info_at(1, then_return_info, 13, 19));
+  DO(check_info_at(0, "this error reaches the then clause with 'x.c' consumed",
+    16, 9));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnsThroughThenClauseInfoAtConsumedReturn)
+{
+  // Only the second return has `x.c` consumed when it reaches the then
+  // clause.
+  std::string src = std::string(cleanup_header) +
+    "primitive T\n"
+    "  fun apply(k: Sink, x: C ref, b: Bool) =>\n"
+    "    x.c = (\n"
+    "      try\n"
+    "        if b then return end\n"
+    "        k.take(consume x.c)\n"
+    "        if b then return end\n"
+    "      then\n"
+    "        k.take(recover String end)\n"
+    "      end\n"
+    "      recover String end)";
+
+  TEST_ERRORS_1(src.c_str(), then_return_msg);
+  DO(check_error_info(0, 11, 7, "the assignment to 'x.c' is here", 10, 9));
+  DO(check_info_at("'x.c' is consumed here", 13, 16));
+  DO(check_info_at(then_return_info, 14, 19));
+}
+
+TEST_F(VerifyTest, FieldConsumeReturnThroughTwoThenClausesInfoAtReturn)
+{
+  // The inner `try` is inside the outer one, which is inside the assignment.
+  // The error is at the outer `try`, and the Info line is at the return.
+  std::string src = std::string(cleanup_header) +
+    "primitive T\n"
+    "  fun apply(k: Sink, x: C ref, b: Bool) =>\n"
+    "    x.c = (\n"
+    "      k.take(consume x.c)\n"
+    "      try\n"
+    "        try\n"
+    "          if b then return end\n"
+    "        then\n"
+    "          k.take(recover String end)\n"
+    "        end\n"
+    "      then\n"
+    "        k.take(recover String end)\n"
+    "      end\n"
+    "      recover String end)";
+
+  TEST_ERRORS_1(src.c_str(), then_return_msg);
+  DO(check_error_info(0, 12, 7, "the assignment to 'x.c' is here", 10, 9));
+  DO(check_info_at(then_return_info, 14, 21));
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorsThroughThenClauseInfoAtConsumedError)
+{
+  // Both errors in the `else` clause pass the then clause. Only the second
+  // has `x.c` consumed when it reaches the clause.
+  std::string src = std::string(cleanup_header) +
+    "primitive T\n"
+    "  fun apply(k: Sink, x: C ref, b: Bool) ? =>\n"
+    "    x.c = (\n"
+    "      try\n"
+    "        P.f()?\n"
+    "      else\n"
+    "        if b then\n"
+    "          k.take(consume x.c)\n"
+    "        else\n"
+    "          error\n"
+    "        end\n"
+    "        error\n"
+    "      then\n"
+    "        k.take(recover String end)\n"
+    "      end\n"
+    "      recover String end)";
+
+  TEST_ERRORS_1(src.c_str(), then_error_msg);
+  DO(check_error_info(0, 11, 7, "the assignment to 'x.c' is here", 10, 9));
+  DO(check_info_at("'x.c' is consumed here", 15, 18));
+  DO(check_info_at("this error reaches the then clause with 'x.c' consumed",
+    19, 9));
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorsThroughWithInfoAtConsumedError)
+{
+  // Both partial calls in the body of the `with` pass its dispose() call.
+  // Only the second has `x.c` consumed when it reaches the call.
+  std::string src = std::string(cleanup_header) +
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive T\n"
+    "  fun apply(k: Sink, x: C ref) ? =>\n"
+    "    x.c = (\n"
+    "      with d = D do\n"
+    "        P.f()?\n"
+    "        k.take(consume x.c)\n"
+    "        P.f()?\n"
+    "      end\n"
+    "      recover String end)";
+
+  TEST_ERRORS_1(src.c_str(), with_error_msg);
+  DO(check_error_info(0, 14, 7, "the assignment to 'x.c' is here", 13, 9));
+  DO(check_info_at("'x.c' is consumed here", 16, 16));
+  DO(check_info_at(
+    "this error reaches the dispose() call with 'x.c' consumed", 17, 14));
+}
+
+TEST_F(VerifyTest, FieldConsumeJumpsThroughThenClauseThatWritesFieldOnlyVerifyError)
+{
+  // The then clause writes `c` before each jump leaves the assignment, so the
+  // walker reports neither jump. Verify's rule against a reference to a
+  // consumed field rejects the write.
+  std::string src = std::string(cleanup_header) +
+    "class W\n"
+    "  var c: String iso = recover iso String end\n"
+    "  fun ref m(k: Sink, b: Bool) =>\n"
+    "    while b do\n"
+    "      c = (\n"
+    "        k.take(consume c)\n"
+    "        try\n"
+    "          if b then break end\n"
+    "          if b then continue end\n"
+    "        then\n"
+    "          c = recover String end\n"
+    "        end\n"
+    "        recover String end)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(),
+    "Cannot reference consumed field or a field of the same type after "
+    "consume or in any function called.");
+  DO(check_error_at(0, 18, 11));
+}
+
+TEST_F(VerifyTest, FieldConsumeJumpThroughNoopThenClauseReportsInConsumeOrder)
+{
+  // The break leaves the assignment to `d` inside the `try` and the one to
+  // `c` outside it. The `try` runs nothing when the break leaves it, so both
+  // reports are at the break, in the order of the consumes.
+  std::string src = std::string(cleanup_header) +
+    "class W\n"
+    "  var c: String iso = recover iso String end\n"
+    "  var d: String iso = recover iso String end\n"
+    "  fun ref m(k: Sink, b: Bool) =>\n"
+    "    while b do\n"
+    "      c = (\n"
+    "        k.take(consume c)\n"
+    "        try\n"
+    "          d = (k.take(consume d); if b then break end\n"
+    "            recover String end)\n"
+    "        then\n"
+    "          None\n"
+    "        end\n"
+    "        recover String end)\n"
+    "    end";
+
+  const char* errs[] = {
+    "identifier 'c' is consumed when the loop exits",
+    "identifier 'd' is consumed when the loop exits",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  DO(check_error_info(0, 16, 45, "'c' is consumed here", 14, 16));
+  DO(check_error_info(1, 16, 45, "'d' is consumed here", 16, 23));
+}
+
+TEST_F(VerifyTest, FieldConsumeErrorThroughThenClauseAndWithInfoAtError)
+{
+  // The error passes the then clause of the inner `try` and then the
+  // dispose() call of the `with`. The error is at the `with`, and the Info
+  // line is at the error.
+  std::string src = std::string(cleanup_header) +
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "primitive T\n"
+    "  fun apply(k: Sink, x: C ref) ? =>\n"
+    "    x.c = (\n"
+    "      k.take(consume x.c)\n"
+    "      with d = D do\n"
+    "        try\n"
+    "          P.f()?\n"
+    "        else\n"
+    "          error\n"
+    "        then\n"
+    "          k.take(recover String end)\n"
+    "        end\n"
+    "      end\n"
+    "      recover String end)";
+
+  TEST_ERRORS_1(src.c_str(), with_error_msg);
+  DO(check_error_info(0, 15, 7, "the assignment to 'x.c' is here", 13, 9));
+  DO(check_info_at(
+    "this error reaches the dispose() call with 'x.c' consumed", 19, 11));
+}
+
+TEST_F(VerifyTest, ConstructorReturnLeavingConsumedAndUnassignedGetsBoth)
+{
+  // Each return leaves `b` unassigned. The second also leaves `a` consumed.
+  std::string src = std::string(cleanup_header) +
+    "class Foo\n"
+    "  var a: String iso\n"
+    "  var b: String iso\n"
+    "  new create(k: Sink, c: Bool, d: Bool) =>\n"
+    "    a = recover String end\n"
+    "    a = (\n"
+    "      try\n"
+    "        if d then return end\n"
+    "        k.take(consume a)\n"
+    "        if c then return end\n"
+    "        P.f()?\n"
+    "      then\n"
+    "        k.take(recover String end)\n"
+    "      end\n"
+    "      recover String end)\n"
+    "    b = recover String end";
+
+  const char* errs[] = {
+    "a return that passes through the then clause of this try leaves the "
+    "assignment to 'a' while 'a' is consumed",
+    "all fields must be defined before constructor returns",
+    "all fields must be defined before constructor returns",
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  DO(check_error_info(0, 14, 7, "the assignment to 'a' is here", 13, 7));
+  DO(check_nth_info(0, 2,
+    "this return reaches the then clause with 'a' consumed", 17, 19));
+  DO(check_info_count(0, 3));
+  DO(check_error_at(1, 15, 19));
+  DO(check_error_at(2, 17, 19));
+}
+
+// Issue #7030: a consume in a `match` guard or pattern value runs on the path
+// to every later case.
+static const char* match_header =
+  "class Holder\n"
+  "  var s: String iso = recover iso String end\n"
+  "\n"
+  "actor Stealer\n"
+  "  be take(s: String iso) => None\n"
+  "\n";
+
+TEST_F(VerifyTest, MatchGuardConsumeThenReturnInLaterCaseRejected)
+{
+  std::string src = std::string(match_header) +
+    "primitive Leak\n"
+    "  fun apply(h: Holder, st: Stealer, c: Bool, x: U8) =>\n"
+    "    h.s = (match x\n"
+    "      | let y: U8 if (st.take(consume h.s); false) => None\n"
+    "      | let z: U8 => if c then return end\n"
+    "      end; recover iso String end)";
+
+  TEST_ERRORS_1(src.c_str(),
+    "this return leaves the assignment to 'h.s' while 'h.s' is consumed");
+  DO(check_error_info(0, 11, 32, "the assignment to 'h.s' is here", 9, 9));
+  DO(check_info_at("'h.s' is consumed here", 10, 31));
+}
+
+TEST_F(VerifyTest, MatchPatternValueConsumeThenReturnInLaterCaseRejected)
+{
+  std::string src = std::string(match_header) +
+    "primitive V\n"
+    "  fun apply(st: Stealer, s: String iso): U8 => st.take(consume s); 2\n"
+    "\n"
+    "primitive Leak\n"
+    "  fun apply(h: Holder, st: Stealer, c: Bool, x: U8) =>\n"
+    "    h.s = (match x\n"
+    "      | V(st, consume h.s) => None\n"
+    "      | let z: U8 => if c then return end\n"
+    "      end; recover iso String end)";
+
+  TEST_ERRORS_1(src.c_str(),
+    "this return leaves the assignment to 'h.s' while 'h.s' is consumed");
+  DO(check_error_info(0, 14, 32, "the assignment to 'h.s' is here", 12, 9));
+  DO(check_info_at("'h.s' is consumed here", 13, 15));
+}
+
+TEST_F(VerifyTest, MatchGuardConsumeThenReturnInElseRejected)
+{
+  std::string src = std::string(match_header) +
+    "primitive Leak\n"
+    "  fun apply(h: Holder, st: Stealer, c: Bool, x: U8) =>\n"
+    "    h.s = (match x\n"
+    "      | let y: U8 if (st.take(consume h.s); false) => None\n"
+    "      else\n"
+    "        if c then return end\n"
+    "      end; recover iso String end)";
+
+  TEST_ERRORS_1(src.c_str(),
+    "this return leaves the assignment to 'h.s' while 'h.s' is consumed");
+  DO(check_error_info(0, 12, 19, "the assignment to 'h.s' is here", 9, 9));
+  DO(check_info_at("'h.s' is consumed here", 10, 31));
+}
+
+TEST_F(VerifyTest, MatchGuardConsumeOfThisFieldThenReturnInLaterCaseRejected)
+{
+  const char* src =
+    "actor Stealer\n"
+    "  be take(s: String iso) => None\n"
+    "\n"
+    "class Holder\n"
+    "  var s: String iso = recover iso String end\n"
+    "\n"
+    "  fun ref apply(st: Stealer, c: Bool, x: U8) =>\n"
+    "    s = (match x\n"
+    "      | let y: U8 if (st.take(consume s); false) => None\n"
+    "      | let z: U8 => if c then return end\n"
+    "      end; recover iso String end)";
+
+  TEST_ERRORS_1(src,
+    "this return leaves the assignment to 's' while 's' is consumed");
+  DO(check_error_info(0, 10, 32, "the assignment to 's' is here", 8, 7));
+  DO(check_info_at("'s' is consumed here", 9, 31));
+}
+
+TEST_F(VerifyTest, MatchGuardConsumeThenBreakInLaterCaseRejected)
+{
+  std::string src = std::string(match_header) +
+    "primitive Leak\n"
+    "  fun apply(h: Holder, st: Stealer, c: Bool, x: U8) =>\n"
+    "    while true do\n"
+    "      h.s = (match x\n"
+    "        | let y: U8 if (st.take(consume h.s); false) => None\n"
+    "        | let z: U8 => if c then break end\n"
+    "        end; recover iso String end)\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), "identifier 'h.s' is consumed when the loop exits");
+  DO(check_error_info(0, 12, 34, "'h.s' is consumed here", 11, 33));
+}
+
+TEST_F(VerifyTest, MatchGuardConsumeThenContinueInElseRejected)
+{
+  const char* src =
+    "actor Stealer\n"
+    "  be take(s: String iso) => None\n"
+    "\n"
+    "class Holder\n"
+    "  var s: String iso = recover iso String end\n"
+    "\n"
+    "  fun ref apply(st: Stealer, c: Bool, x: U8) =>\n"
+    "    while true do\n"
+    "      this.s = (match x\n"
+    "        | let y: U8 if (st.take(consume this.s); false) => None\n"
+    "        else\n"
+    "          if c then continue end\n"
+    "        end; recover iso String end)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "identifier 's' is consumed when the loop exits");
+  DO(check_error_info(0, 12, 21, "'s' is consumed here", 10, 33));
+}
+
+TEST_F(VerifyTest, MatchGuardConsumeThenErrorInLaterCaseRejectedAtError)
+{
+  std::string src = std::string(match_header) +
+    "primitive P\n"
+    "  fun f() ? => error\n"
+    "\n"
+    "primitive Leak\n"
+    "  fun apply(h: Holder, st: Stealer, c: Bool, x: U8) ? =>\n"
+    "    h.s = (match x\n"
+    "      | let y: U8 if (st.take(consume h.s); false) => None\n"
+    "      | let z: U8 => P.f()?\n"
+    "      end; recover iso String end)";
+
+  TEST_ERRORS_1(src.c_str(),
+    "this error leaves the assignment to 'h.s' while 'h.s' is consumed");
+  DO(check_error_info(0, 14, 27, "the assignment to 'h.s' is here", 12, 9));
+  DO(check_info_at("'h.s' is consumed here", 13, 31));
+}
+
+TEST_F(VerifyTest, MatchGuardConsumeOfFieldThenReadInLaterCaseRejected)
+{
+  std::string src = std::string(match_header) +
+    "primitive Use\n"
+    "  fun apply(s: String tag) => None\n"
+    "primitive Leak\n"
+    "  fun apply(h: Holder, st: Stealer, x: U8) =>\n"
+    "    let r = recover iso String end\n"
+    "    h.s = (match x\n"
+    "      | let y: U8 if (st.take(consume h.s); false) => None\n"
+    "      | let z: U8 => Use(h.s)\n"
+    "      end; consume r)";
+
+  TEST_ERRORS_2(src.c_str(),
+    "can't use a consumed local or field in an expression",
+    CONSUMED_FIELD_REFERENCED);
+  DO(check_error_info(0, 14, 27, "'h.s' is consumed here", 13, 31));
+}
+
+TEST_F(VerifyTest, MatchGuardOrPatternConsumeWithExitBeforeItCompiles)
+{
+  // The partners of the #7030 tests: each exit is in a case that comes before
+  // the consume, or the error is caught inside the assignment.
+  const char* src =
+    "actor Stealer\n"
+    "  be take(s: String iso) => None\n"
+    "\n"
+    "class Holder\n"
+    "  var s: String iso = recover iso String end\n"
+    "\n"
+    "  fun ref own(st: Stealer, c: Bool, x: U8) =>\n"
+    "    s = (match x\n"
+    "      | let z: U8 if c => return\n"
+    "      | let y: U8 if (st.take(consume s); false) => None\n"
+    "      end; recover iso String end)\n"
+    "\n"
+    "primitive V\n"
+    "  fun apply(st: Stealer, s: String iso): U8 => st.take(consume s); 2\n"
+    "\n"
+    "primitive P\n"
+    "  fun f() ? => error\n"
+    "\n"
+    "primitive Leak\n"
+    "  fun guard(h: Holder, st: Stealer, c: Bool, x: U8) =>\n"
+    "    h.s = (match x\n"
+    "      | let z: U8 if c => return\n"
+    "      | let y: U8 if (st.take(consume h.s); false) => None\n"
+    "      else\n"
+    "        None\n"
+    "      end; recover iso String end)\n"
+    "\n"
+    "  fun pattern(h: Holder, st: Stealer, c: Bool, x: U8) =>\n"
+    "    h.s = (match x\n"
+    "      | let z: U8 if c => return\n"
+    "      | V(st, consume h.s) => None\n"
+    "      end; recover iso String end)\n"
+    "\n"
+    "  fun jumps(h: Holder, st: Stealer, c: Bool, x: U8) =>\n"
+    "    while c do\n"
+    "      h.s = (match x\n"
+    "        | let z: U8 if c => break\n"
+    "        | let w: U8 if c => continue\n"
+    "        | let y: U8 if (st.take(consume h.s); false) => None\n"
+    "        end; recover iso String end)\n"
+    "    end\n"
+    "\n"
+    "  fun err(h: Holder, st: Stealer, x: U8) =>\n"
+    "    h.s = (match x\n"
+    "      | let y: U8 if (st.take(consume h.s); false) => None\n"
+    "      | let z: U8 => try P.f()? end\n"
+    "      end; recover iso String end)";
+
+  TEST_COMPILE(src);
 }

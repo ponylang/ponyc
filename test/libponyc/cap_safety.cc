@@ -3317,7 +3317,7 @@ TEST_F(CapSafetyTest, DestructiveReadNestedFieldAndTypeAliasOrigin)
     "  fun ok_alias_iso_consume(o: OuterIso) =>\n"
     "    o.inner = take_tag(consume o.inner)\n";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(CapSafetyTest, NoDestructiveReadCompoundAndAliasedFieldsAsIso)
@@ -4273,7 +4273,7 @@ TEST_F(CapSafetyTest, ConsumeFieldUsesExtractingViewpoint)
     "  fun ok_generic_read_iso_tag[A: Any #read](b: BoxOpt[A] iso) =>\n"
     "    b.f = take_opt_tag(consume tag b.f)\n";
 
-  TEST_COMPILE(src);
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(CapSafetyTest, NoWriteTagToIsoBoxFieldInTupleOrParens)

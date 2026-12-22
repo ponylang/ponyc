@@ -1,3 +1,99 @@
+## Fix false errors for an error point in an assignment that consumes a field
+
+An assignment that consumes a field and assigns it again could fail with "can't reassign to a consumed field in an expression if there is a partial call involved" because of an error point (`error`, a call with `?`, or `as`) whose error never leaves the assignment while the field is consumed. The programs below now compile.
+
+An error before the `consume`, or on a branch that doesn't consume the field:
+
+```pony
+class iso C
+
+actor Main
+  var c: C
+
+  new create(env: Env) =>
+    c = C
+    var x: (C | None) = None
+    try
+      c = if true then error else consume c end
+      c = (x as C; consume c)
+    end
+```
+
+An error in a tuple target after the field's own target, which runs after the assignment writes the field:
+
+```pony
+class Holder
+  var d: String iso = recover iso String end
+
+primitive P
+  fun apply(s: String iso): String iso^ => consume s
+  fun h(): Holder ref ? => error
+
+class C
+  var c: String iso = recover iso String end
+
+  fun ref m() ? =>
+    (c, P.h()?.d) = (P(consume c), recover iso String end)
+```
+
+An error in an assignment inside the right side, when a `try` inside the right side catches it:
+
+```pony
+primitive Q
+  fun partial(): U32 ? => error
+
+class Foo
+  var c: String iso = recover String end
+
+  fun ref test() =>
+    c = (try var x: U32 = Q.partial()? end; consume c)
+```
+
+## Change how `ponyc` reports errors for consumed fields
+
+When an error leaves an assignment while a field that the assignment consumes is still consumed, `ponyc` now reports "this error leaves the assignment to 's' while 's' is consumed". Before, it reported "can't reassign to a consumed field in an expression if there is a partial call involved" at the assignment's `=`. The new error is at the error point, or at the `try` or `with` whose `then` clause or `dispose()` call the error runs on its way out. A `try` without a `then` clause runs nothing, so it doesn't change the position. Info lines show the assignment and the consume.
+
+At a `try` or `with`, the message is "an error that passes through the then clause of this try leaves the assignment to 's' while 's' is consumed" or "an error that passes through the dispose() call of this with leaves …". At most three more Info lines show the error points that reach the `then` clause or the `dispose()` call with the field consumed: "this error reaches the then clause with 's' consumed". If more than three error points reach it, the third line counts the rest: "this error and 2 others reach the then clause with 's' consumed".
+
+```pony
+primitive P
+  fun apply(s: String iso) => None
+  fun f(): U8 ? => error
+
+class C
+  var s: String iso = recover iso String end
+
+  fun ref m() ? =>
+    s = (P(consume s); P.f()?; recover iso String end)
+```
+
+Before:
+
+```
+main.pony:9:7: can't reassign to a consumed field in an expression if there is a partial call involved
+    s = (P(consume s); P.f()?; recover iso String end)
+      ^
+```
+
+Now:
+
+```
+main.pony:9:29: this error leaves the assignment to 's' while 's' is consumed
+    s = (P(consume s); P.f()?; recover iso String end)
+                            ^
+    Info:
+    main.pony:9:7: the assignment to 's' is here
+        s = (P(consume s); P.f()?; recover iso String end)
+          ^
+    main.pony:9:12: 's' is consumed here
+        s = (P(consume s); P.f()?; recover iso String end)
+               ^
+```
+
+A `return` in a constructor that leaves such an assignment while a field of `this` is consumed now gets "this return leaves the assignment to 's' while 's' is consumed", with the same Info lines. If the `return` runs a `then` clause or a `dispose()` call inside the assignment on its way out, the error is at that `try` or `with`, and it says "a return that passes through the then clause of this try leaves …" or "a return that passes through the dispose() call of this with leaves …". Before, the `return` got "all fields must be defined before constructor returns", or compiled when the `then` clause consumed the field. A `return` that also leaves a field unassigned on some path gets both errors. That field can be the consumed field itself.
+
+For a field, `ponyc` no longer reports "the left side is consumed but its value is used" beside "can't use a consumed local or field in an expression", and the second error now has an Info line at the consume. A read of a consumed field can also get "Cannot reference consumed field or a field of the same type after consume or in any function called". `ponyc` now checks consumed fields after type checking, as it does for locals. For a field, a type error now hides "can't use a consumed local or field in an expression" and "identifier 's' is consumed when the loop exits" until you fix it, and `ponyc --pass=expr` and `pony-lint` don't report them.
+
 ## Restrict intersection types to traits and interfaces with the same capability
 
 An intersection type can now combine only traits and interfaces, and every member must have the same reference capability and ephemerality. `ponyc` used to accept other intersection types, and some programs that used them crashed, gave wrong results, or could change an object that another reference held as a `val`.
@@ -487,7 +583,7 @@ actor Main
 
 ## Change how `ponyc` reports consumed variables
 
-The condition and the body of a loop must assign again each variable declared outside them that they consume, before they end and before a `break` or `continue` leaves them. For a local, a parameter, a `match` capture or `this` that breaks this rule, `ponyc` now reports the error where the condition or body ends or a jump leaves it: at the `break` or `continue`, or at the loop's keyword (`while`, `repeat` or `for`) when the condition or body ends. An Info line shows the consume. Before, the error for a local, a parameter or a `match` capture consumed in a `while` or `repeat` body was at the jump or at the body's first expression (at the end of a `for` loop's body, the error was already at `for`), and the Info line showed the declaration of the variable. An error for a field keeps its old position and Info line.
+The condition and the body of a loop must assign again each field that they consume, and each variable declared outside them that they consume, before they end and before a `break` or `continue` leaves them. For a local, a parameter, a field, a `match` capture or `this` that breaks this rule, `ponyc` now reports the error where the condition or body ends or a jump leaves it: at the `break` or `continue`, or at the loop's keyword (`while`, `repeat` or `for`) when the condition or body ends. An Info line shows the consume. Before, the error for a local, a parameter, a field of `this` or a `match` capture consumed in a `while` or `repeat` body was at the jump or at the body's first expression (at the end of a `for` loop's body, the error was already at `for`), and the Info line showed the declaration of the variable or field.
 
 ```pony
 class K
@@ -4305,7 +4401,7 @@ Previously, statement-position control flow with an untyped `_` branch (or a tup
 
 ## Fix consumed-field parent check allowing iso duplication and falsely rejecting unrelated fields
 
-When a program consumes and reassigns a nested `var` field such as `inner.c`, the compiler previously allowed code to mutate or consume a parent object before reassigning `inner.c`. Code compiled when it reassigned or destructively read a parent field or local variable (such as `inner = repl`), consumed a parent through an alias, parameter, intermediate owner, local binding, or `this`, or mutated a parent in an earlier element of a tuple assignment. Because an assignment evaluates the right-hand side before the left-hand side, replacing `inner` with `repl` wrote the new value into `repl` and left the original `inner` holding a duplicate `iso` reference. Code also compiled without reassigning a consumed field when it consumed a field on the left-hand side of an assignment or assigned to a different field with the same name. When a field consume appeared inside an array literal, explicit lambda capture, or partial application, code could read the consumed field or mutate or consume a parent before reassignment. In addition, when an assignment combined a consumed field, a consumed local variable, and a partial call, the compiler skipped the partial-call error. The compiler now rejects all of these invalid programs.
+When a program consumes and reassigns a nested `var` field such as `inner.c`, the compiler previously allowed code to mutate or consume a parent object before reassigning `inner.c`. Code compiled when it reassigned or destructively read a parent field or local variable (such as `inner = repl`), consumed a parent through an alias, parameter, intermediate owner, local binding, or `this`, or mutated a parent in an earlier element of a tuple assignment. Because an assignment evaluates the right-hand side before the left-hand side, replacing `inner` with `repl` wrote the new value into `repl` and left the original `inner` holding a duplicate `iso` reference. Code also compiled without reassigning a consumed field when it consumed a field on the left-hand side of an assignment or assigned to a different field with the same name. When a field consume appeared inside an array literal, explicit lambda capture, or partial application, code could read the consumed field or mutate or consume a parent before reassignment. In addition, the compiler crashed when an assignment consumed and assigned again both a field and a local variable, and made a partial call after the field's `consume` whose error could leave the assignment. The compiler now rejects all of these invalid programs.
 
 Several valid programs also previously failed to compile or crashed the compiler. Consuming an unrelated field whose name is a prefix of a consumed nested field's name (such as consuming `a` while `ab.c` is consumed) failed to compile. Nesting an assignment that consumes and reassigns a field inside the right-hand side of another such assignment could also fail to compile. Consuming an unrelated local variable in the same assignment or consuming a field through a tuple element (such as `pair._1.c`) could crash the compiler. All of these valid programs now compile.
 
@@ -5395,7 +5491,7 @@ actor Main
     env.out.print(y)
 ```
 
-A `break` or `continue` that leaves a `try` runs its `then` clause on the way out. The state on that path now includes what the `then` clause does. If the clause consumes a local, a parameter, a `match` capture or `this` from outside the loop, the compiler now reports "identifier 'y' is consumed when the loop exits" at the jump, with an Info line at the consume in the clause. Before, a program that consumed a local, a parameter or a `match` capture there compiled, and code after the loop could use the consumed value. If the clause consumes a field, the compiler reports "a then clause that this break passes through consumes 'y'" at the jump, with an Info line at the consume in the clause. An assignment in the `then` clause now counts on the path of a `break` in a loop's condition or a `break` with a value, and on the path of a `return` from a constructor. The compiler checks that every field is defined after the last `then` clause the `return` runs, so this now compiles:
+A `break` or `continue` that leaves a `try` runs its `then` clause on the way out. The state on that path now includes what the `then` clause does. If the clause consumes a field, `this`, or a local, a parameter or a `match` capture from outside the loop, the compiler now reports "identifier 'y' is consumed when the loop exits" at the jump, with an Info line at the consume in the clause. Before, a program that consumed a local, a parameter, a `match` capture or a field there compiled, and code after the loop could use the consumed value. An assignment in the `then` clause now counts on the path of a `break` in a loop's condition or a `break` with a value, and on the path of a `return` from a constructor. The compiler checks that every field is defined after the last `then` clause the `return` runs, so this now compiles:
 
 ```pony
 class C
@@ -8848,9 +8944,9 @@ Q(while c do break [as U32: 1] else Array[U32] end)
 
 ## Reject `return`, `break`, and `continue` that leave a field consumed
 
-The compiler accepted a `return` inside the right side of an assignment that consumes a `var` field, after the `consume` and before the assignment writes the field back. The field stayed consumed in an object that can outlive the method, so a program could hold two `iso` references to the same object. This applied to a field of `this` in a `fun` or `be`, to a field reached through a field of `this`, and to a field reached through a parameter or a local, in any method. It also applied when the `return` ran a `try ... then` clause that consumed the field. A `then` clause that reassigned the field afterward did not make the `return` safe: the clause runs while the field is consumed, and it can assign a different object to `x` in `x.f` before it writes `x.f`. A `break` or `continue` had the same problem when the field was reached through a local declared inside the loop, including a `for` loop's variable, because that local can refer to an object that outlives the loop.
+The compiler accepted a `return` inside the right side of an assignment that consumes a `var` field, after the `consume` and before the assignment writes the field back. The field stayed consumed in an object that can outlive the method, so a program could hold two `iso` references to the same object. This applied to a field of `this` in a `fun` or `be`, to a field reached through a field of `this`, and to a field reached through a parameter or a local, in any method. It also applied when the `return` ran a `try ... then` clause that consumed the field. A `then` clause that reassigned the field afterward did not make the `return` safe: the clause runs while the field is consumed, and it can assign a different object to `x` in `x.f` before it writes `x.f`. A `break` or `continue` had the same problem when the field was reached through a local declared inside the loop, including a `for` loop's variable, because that local can refer to an object that outlives the loop. This applied when a `then` clause that the jump ran consumed the field, and when a `match` guard or value pattern consumed it and a later case or the `else` clause jumped. In other cases, the compiler crashed on such a `break` or `continue`.
 
-The compiler now rejects a `return`, `break`, or `continue` that leaves the assignment while the field is consumed, including when a `try ... then` clause that the jump runs consumes the field or reassigns it afterward. The compiler doesn't track what a local refers to, so it rejects this for a field reached through any local, even one that holds a new object. The one exception is a field of an object literal inside that literal's own field initialisers: a jump there leaves before the literal exists.
+The compiler now rejects a `return`, `break`, or `continue` that leaves the assignment while the field is consumed, including when a `try ... then` clause that the jump runs consumes the field or reassigns it afterward, and when a `match` guard or value pattern consumes the field and a later case or the `else` clause jumps. The compiler doesn't track what a local refers to, so it rejects this for a field reached through any local, even one that holds a new object. The one exception is a field of an object literal inside that literal's own field initialisers: a jump there leaves before the literal exists.
 
 Before, this compiled:
 
@@ -8874,6 +8970,8 @@ primitive NoLeak
     h.s = (st.take(consume h.s); recover iso String end)
     if c then return end
 ```
+
+A `return` that runs a `then` clause or a `dispose()` call inside the assignment on its way out fails at that `try` or `with` instead, with `a return that passes through the then clause of this try leaves the assignment to 'h.s' while 'h.s' is consumed` or `a return that passes through the dispose() call of this with leaves …`, and Info lines at up to three of the `return`s that reach the clause or the call with the field consumed. If there are more than three, the third line counts the rest. A `try` without a `then` clause runs nothing, so a `return` inside one gets the error at the `return`.
 
 ## Fix unsound match captures that need an ephemeral operand
 
@@ -9281,7 +9379,7 @@ class Foo
   fun make_res(x: String iso): Res => Res
 ```
 
-The rest of the assignment follows the same rules as for any other consume of that field. Code can't read the field, including from the `with` object's `dispose()` or another called method. Code can't leave the assignment through an error from a partial call, or through `return`, `break`, or `continue`, before the field gets its new value.
+The rest of the assignment follows the same rules as for any other consume of that field. Code can't read the field, including from the `with` object's `dispose()` or another called method. After the `consume`, code can't leave the assignment through an error from a partial call, or through `return`, `break`, or `continue`, before the field gets its new value.
 
 Consuming the field in a `for` loop's iterator also works when the iterator is a class. When the iterator's type is an interface, such as `Iterator[U8]`, `ponyc` reports "Cannot call functions on traits or interfaces after field consume or in any function called". An assignment whose `with` initialiser consumes the field and that runs a loop after the `consume` also works.
 
