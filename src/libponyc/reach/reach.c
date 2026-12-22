@@ -1669,6 +1669,38 @@ static bool use_specialization(deferred_reification_t* fun, pass_opt_t* opt)
   return true;
 }
 
+// The method `name` of `type` for a receiver with the capability `cap`, which
+// is the capability of `this` in the method's types. The types in the
+// reification are scoped to `type`.
+static deferred_reification_t* lookup_for_cap(ast_t* type, token_id cap,
+  const char* name, pass_opt_t* opt)
+{
+  ast_t* r_type = replace_cap_and_ephemeral(type, cap, TK_NONE);
+  deferred_reification_t* fun = lookup_try(opt, NULL, r_type, name, false);
+
+  if(fun != NULL)
+  {
+    if(fun->type_typeargs != NULL)
+      ast_set_scope(fun->type_typeargs, type);
+
+    ast_set_scope(fun->thistype, type);
+  }
+
+  ast_free_unattached(r_type);
+  return fun;
+}
+
+deferred_reification_t* reach_selected_method(ast_t* type, token_id cap,
+  const char* name, pass_opt_t* opt)
+{
+  deferred_reification_t* fun = lookup_for_cap(type, cap, name, opt);
+
+  if(fun != NULL)
+    use_specialization(fun, opt);
+
+  return fun;
+}
+
 static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, token_id cap, ast_t* typeargs, pass_opt_t* opt,
   bool internal)
@@ -1710,14 +1742,12 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
   if(!internal && (m->fun == NULL))
   {
-    ast_t* r_ast = replace_cap_and_ephemeral(t->ast, cap, TK_NONE);
-    deferred_reification_t* fun = lookup_try(opt, NULL, r_ast, n->name, false);
+    deferred_reification_t* fun = lookup_for_cap(t->ast, cap, n->name, opt);
 
     // The members' methods can have a common signature for only some receiver
     // capabilities, because `this->` gives them different types.
     if((fun == NULL) && has_isect(t->ast))
     {
-      ast_free_unattached(r_ast);
       POOL_FREE(reach_method_t, m);
       return NULL;
     }
@@ -1732,19 +1762,9 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
       ((typeargs != NULL) ? ast_childcount(typeargs) : 0))
     {
       deferred_reify_free(fun);
-      ast_free_unattached(r_ast);
       POOL_FREE(reach_method_t, m);
       return NULL;
     }
-
-    // The typeargs and thistype are in the scope of r_ast but we're going to
-    // free it. Change the scope to a durable AST.
-    if(fun->type_typeargs != NULL)
-      ast_set_scope(fun->type_typeargs, t->ast);
-
-    ast_set_scope(fun->thistype, t->ast);
-
-    ast_free_unattached(r_ast);
 
     if(typeargs != NULL)
     {

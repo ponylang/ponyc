@@ -7130,6 +7130,98 @@ TEST_F(BadPonyTest, ExportAnnotationOnIntersectionTypeAlias)
     "only type aliases for a single concrete type can be exported");
 }
 
+TEST_F(BadPonyTest, ExportAnnotationOnAliasOfUnionTypeAlias)
+{
+  const char* src =
+    "class val Foo\n"
+    "  fun val get(): I64 => 42\n"
+
+    "class val Bar\n"
+    "  fun val get(): I64 => 43\n"
+
+    "type Either is (Foo | Bar)\n"
+    "type \\c_api\\ Exported is Either\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "only type aliases for a single concrete type can be exported");
+}
+
+TEST_F(BadPonyTest, ExportAnnotationOnAliasOfTraitTypeAlias)
+{
+  const char* src =
+    "trait val Foo\n"
+    "  fun val get(): I64\n"
+
+    "type Middle is Foo\n"
+    "type \\c_api\\ Exported is Middle\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "must refer to a class, primitive, struct, or actor, not a trait");
+}
+
+TEST_F(BadPonyTest, ExportAnnotationOnAliasOfInterfaceTypeAlias)
+{
+  const char* src =
+    "interface val Foo\n"
+    "  fun val get(): I64\n"
+
+    "type Middle is Foo\n"
+    "type \\c_api\\ Exported is Middle\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "must refer to a class, primitive, struct, or actor, not an interface");
+}
+
+TEST_F(BadPonyTest, ExportAnnotationOnNumberTypeAlias)
+{
+  const char* src =
+    "type \\c_api\\ Exported is F64\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "can't be for a number or Bool");
+}
+
+TEST_F(BadPonyTest, ExportAnnotationOnAliasOfBoolTypeAlias)
+{
+  const char* src =
+    "type Middle is Bool\n"
+    "type \\c_api\\ Exported is Middle\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "can't be for a number or Bool");
+}
+
+TEST_F(BadPonyTest, ExportAnnotationOnlyTupleBehindAlias)
+{
+  const char* src =
+    "type Pair is (U8, U8)\n"
+
+    "primitive \\c_api\\ Exported\n"
+    "  fun eq(that: Pair): Bool => true\n"
+    "  fun ne(that: Pair): Bool => true\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "exported type 'Exported' has no exportable methods");
+}
+
 TEST_F(BadPonyTest, ExportAnnotationOnBareTypeAlias)
 {
   const char* src =

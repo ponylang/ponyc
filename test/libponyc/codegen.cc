@@ -3145,6 +3145,45 @@ TEST_F(CodegenTest, ExportedTypeSymbolsAreNotExportNames)
   }
 }
 
+// `tag->Foo` gives no type, so C has none for it either.
+TEST_F(CodegenTest, ExportSkipsMethodWithTagViewpoint)
+{
+  char tmpl[] = "/tmp/ponyc_export_viewpoint_XXXXXX";
+  ASSERT_NE(mkdtemp(tmpl), nullptr);
+  std::string dir = tmpl;
+  struct Cleanup
+  {
+    std::string dir;
+    ~Cleanup() { remove_tree(dir); }
+  } cleanup{dir};
+  opt.output = dir.c_str();
+  opt.bin_name = "viewpoint";
+
+  const char* src =
+    "class Foo\n"
+
+    "class \\c_api\\ Sink\n"
+    "  fun takes_number(x: U8): U8 => x\n"
+    "  fun takes_viewpoint(x: tag->Foo ref): U8 => 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+
+  FILE* fp = fopen((dir + "/viewpoint_export.h").c_str(), "r");
+  ASSERT_NE(fp, nullptr);
+  std::string text;
+  char buf[256];
+  size_t n;
+  while((n = fread(buf, 1, sizeof(buf), fp)) > 0)
+    text.append(buf, n);
+  fclose(fp);
+
+  EXPECT_NE(text.find("Sink_takes_number("), std::string::npos) << text;
+  EXPECT_EQ(text.find("Sink_takes_viewpoint("), std::string::npos) << text;
+}
+
 TEST_F(CodegenTest, ExportHeaderOverriddenDefaultUsesLiveSpecialization)
 {
   char tmpl[] = "/tmp/ponyc_export_overridden_XXXXXX";
