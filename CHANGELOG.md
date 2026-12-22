@@ -450,6 +450,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix C code calling the wrong method of a `\c_api\` type ([PR #8279](https://github.com/ponylang/ponyc/pull/8279))
 - Fix rejection of valid generic calls that need a concrete type argument ([PR #8281](https://github.com/ponylang/ponyc/pull/8281))
 - Fix pony-lsp signature help missing on reordered named arguments ([PR #8294](https://github.com/ponylang/ponyc/pull/8294))
+- Fix `is` and `isnt` on a tuple with a type alias ([PR #8290](https://github.com/ponylang/ponyc/pull/8290))
 
 ### Added
 
