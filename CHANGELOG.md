@@ -420,6 +420,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix auto-recovery accepting `box` method calls on `iso` fields in `box` methods ([PR #8187](https://github.com/ponylang/ponyc/pull/8187))
 - Fix `.>` letting you change a `val` after a `fun trn` call on an `iso` ([PR #8195](https://github.com/ponylang/ponyc/pull/8195))
 - Fix `Directory.rename` failing on FreeBSD ([PR #8177](https://github.com/ponylang/ponyc/pull/8177))
+- Fix compiler crash on `addressof` a generic method inside generic code ([PR #8201](https://github.com/ponylang/ponyc/pull/8201))
 
 ### Added
 
