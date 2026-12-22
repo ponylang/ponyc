@@ -103,6 +103,16 @@ int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
 bool lookup_check_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, bool errors);
 
+// Finds a constructor `name` on `type` that has no `?` and accepts `typeargs`.
+// If there is one, a call at `from` can't raise an error. Returns NULL if there
+// is none. One member of an intersection is enough, because the object that the
+// call makes fits every member. Every member of a union needs one. The iftypes
+// around `from` narrow `type` and the type parameters in its constraint.
+// `typeargs` is all of the call's method type arguments, or NULL when it has
+// none. Reports no errors.
+ast_t* lookup_total_constructor(pass_opt_t* opt, ast_t* from, ast_t* type,
+  const char* name, ast_t* typeargs);
+
 // Whether `type`, a nominal type or an arrow with a nominal type on the right,
 // has a member named `name`. Returns false for any other kind of type. When
 // `lookup` returns NULL for a type that has the member, it has already

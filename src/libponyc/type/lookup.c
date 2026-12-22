@@ -1832,6 +1832,109 @@ found_method_t* lookup_methods(pass_opt_t* opt, ast_t* from, ast_t* type,
     true);
 }
 
+static ast_t* total_constructor(pass_opt_t* opt, ast_t* from, ast_t* type,
+  const char* name, found_methods_t* call, type_stack_t* followed)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    {
+      ast_t* first = NULL;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* total = total_constructor(opt, from, child, name, call,
+          followed);
+
+        if(total == NULL)
+          return NULL;
+
+        if(first == NULL)
+          first = total;
+      }
+
+      return first;
+    }
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        ast_t* total = total_constructor(opt, from, child, name, call,
+          followed);
+
+        if(total != NULL)
+          return total;
+      }
+
+      return NULL;
+
+    case TK_NOMINAL:
+    {
+      deferred_reification_t* fun = lookup_nominal(opt, from, type, type, name,
+        false, true, false);
+
+      if(fun == NULL)
+        return NULL;
+
+      ast_t* method = fun->ast;
+      bool total = (ast_id(method) == TK_NEW) &&
+        (ast_id(ast_childidx(method, 6)) != TK_QUESTION) &&
+        call_can_use(call, fun, from, opt);
+      deferred_reify_free(fun);
+      return total ? method : NULL;
+    }
+
+    case TK_ARROW:
+      return total_constructor(opt, from, ast_childidx(type, 1), name, call,
+        followed);
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = typeparam_resolve(type, from, opt->strtab);
+
+      // Constraints and narrowings can lead back to the same type parameter:
+      // `B: A` where `A <: B` holds.
+      for(type_stack_t* f = followed; f != NULL; f = f->outer)
+      {
+        if(f->type == def)
+          return NULL;
+      }
+
+      type_stack_t follow = {def, followed};
+      return total_constructor(opt, from, ast_childidx(def, 1), name, call,
+        &follow);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* total = total_constructor(opt, from, unfolded, name, call,
+        followed);
+      ast_free_unattached(unfolded);
+      return total;
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+ast_t* lookup_total_constructor(pass_opt_t* opt, ast_t* from, ast_t* type,
+  const char* name, ast_t* typeargs)
+{
+  type_stack_t whole = {type, NULL};
+  size_t written = (typeargs != NULL) ? ast_childcount(typeargs) : 0;
+  found_methods_t call = {typeargs, written, true, false, &whole, NULL, NULL,
+    NULL};
+  return total_constructor(opt, from, type, name, &call, NULL);
+}
+
 void found_method_free(found_method_t* list)
 {
   found_methods_t found = {NULL, 0, false, false, NULL, NULL, NULL, list};

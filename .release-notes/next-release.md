@@ -1,3 +1,87 @@
+## Fix partial constructors called through a type parameter
+
+You couldn't call a partial constructor through a type parameter. With the `?`, `ponyc` rejected the function:
+
+```pony
+interface Maker
+  new make() ?
+
+primitive P
+  fun make[B: Maker ref](): B ? => B.make()?
+```
+
+```
+function signature is marked as partial but the function body cannot raise an error
+```
+
+If you removed both `?`s, the program passed type checking. `ponyc` could then crash if you used a type argument with a partial constructor.
+
+You can now make the call, and it needs the `?`. A partial application such as `B~make()` works too, and gives you a partial lambda.
+
+## Require a `?` on calls to a partial constructor through a type parameter
+
+A call to a partial constructor through a type parameter is now an error without the `?`. Some programs with such a call compiled before, and they worked if no type argument had a partial constructor. Add the `?`, and handle the error or make the function partial:
+
+```pony
+interface Maker
+  new make() ?
+
+primitive P
+  // Before
+  fun make[B: Maker ref](): B => B.make()
+
+  // After
+  fun make[B: Maker ref](): B ? => B.make()?
+```
+
+When `ponyc` calls `create` for you, as in `B` or `B.size()`, and `create` is partial, write the call yourself: `B.create()?` or `B.create()?.size()`. A default argument can't raise an error, so `x: B = B.create()` no longer compiles when `create` is partial. Give the parameter a type with a value for the failure, as in `x: (B | None) = try B.create()? else None end`, or remove the default and pass the argument at each call.
+
+Inside an `iftype`, the body of a lambda and the methods of an object literal use the type parameter's constraint from outside the `iftype`. If that constraint's constructor is partial, a call there needs the `?`, even when the type in the `iftype` has a constructor that isn't partial. For example:
+
+```pony
+interface MakerN
+  new make()
+
+primitive P
+  // Before
+  fun run[B: Maker ref]() =>
+    iftype B <: MakerN ref then {() => B.make()}() end
+
+  // After
+  fun run[B: Maker ref]() ? =>
+    iftype B <: MakerN ref then {() ? => B.make()?}()? end
+```
+
+A partial application follows the same rule: `B~make()` there is now a `{(): B ?}`, so you need the `?` when you call the lambda. So do the field initialisers of an object literal that is an actor. An actor's constructor can't raise an error, so put the call in a `try`.
+
+## Fix `iftype` in a default argument used by generic code
+
+`ponyc` could reject a valid call from a generic method or a generic class when it used a default argument with an `iftype` in it. Here the call to `run` can't raise an error, because `A` is a `Safe` there:
+
+```pony
+interface Runner
+  new ref create()
+  fun run() ?
+
+interface Safe
+  new ref create()
+  fun run()
+
+primitive P
+  fun f[A: Runner ref](
+    ran: Bool = iftype A <: Safe ref then A.create().run(); true else false end)
+  =>
+    None
+
+  fun g[B: Runner ref]() => f[B]()
+```
+
+```
+function signature is not marked as partial but the function body can raise an error
+```
+
+If the default called a method that only the `iftype`'s type has, `ponyc` crashed. Both are fixed.
+
 ## Fix rejection of bare methods on type parameters with a constructable constraint
 
 You couldn't call a bare method on a type parameter, as in `A.f()`, when its constraint is an interface or trait with a constructor, even though its type argument is always a concrete type. You couldn't partially apply one, as in `A~f()` or `a~f()`, on any type parameter. The compiler reported "a bare method cannot be called on an abstract type reference" for each method of `Sides`:

@@ -128,10 +128,19 @@ class _OwnFinal
     inner = _PartialInner(fail)?
   fun _final() => @record_final(5)
 
+interface _Maker
+  new create(fail: Bool) ?
+
 primitive _Make
   // The error leaves this function without a try around the constructor call.
   fun outer(fail: Bool): _Outer ? =>
     _Outer(fail)?
+
+  fun typeparam[A: _Maker ref](fail: Bool): A ? =>
+    A(fail)?
+
+  fun typeparam_in_try[A: _Maker ref](fail: Bool): (A | None) =>
+    try A(fail)? else None end
 
 actor Main
   let _env: Env
@@ -148,6 +157,9 @@ actor Main
       try _Big(fail)? end
       try _OwnFinal(fail)? end
       try _Make.outer(fail)? end
+      try _Make.typeparam[_Outer](fail)? end
+      try _Make.typeparam[_Big](fail)? end
+      _Make.typeparam_in_try[_Outer](fail)
       i = i + 1
     end
     saved.clear()
@@ -156,14 +168,15 @@ actor Main
 
   be _finish() =>
     // Constructors succeed only when i is 0 or 3, so each construction site
-    // leaves two objects to finalise. _Outer has two construction sites.
+    // leaves two objects to finalise. _Outer has four construction sites, and
+    // _Big has two.
     let outer = @final_count(0)
     let inner = @final_count(1)
     let escaped = @final_count(2)
     let big = @final_count(3)
     let partial_inner = @final_count(4)
     let own_final = @final_count(5)
-    if (outer == 4) and (inner == 2) and (escaped == 2) and (big == 2) and
+    if (outer == 8) and (inner == 2) and (escaped == 2) and (big == 4) and
       (partial_inner == 2) and (own_final == 2)
     then
       _env.exitcode(1)

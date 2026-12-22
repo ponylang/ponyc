@@ -684,7 +684,7 @@ static bool receiver_passes_own_typeparams(pass_opt_t* opt, ast_t* type)
 static bool is_call_to_method(pass_opt_t* opt, ast_t* ast, ast_t* method)
 {
   pony_assert((ast_id(ast) == TK_FUNREF) || (ast_id(ast) == TK_FUNCHAIN) ||
-    (ast_id(ast) == TK_NEWREF));
+    (ast_id(ast) == TK_NEWREF) || (ast_id(ast) == TK_NEWBEREF));
 
   AST_GET_CHILDREN(ast, receiver, method_name);
   ast_t* typeargs = NULL;
@@ -767,7 +767,7 @@ static bool has_independent_error(pass_opt_t* opt, ast_t* ast, ast_t* method)
       return true;
 
     if((ast_id(ast) == TK_FUNREF) || (ast_id(ast) == TK_FUNCHAIN) ||
-      (ast_id(ast) == TK_NEWREF))
+      (ast_id(ast) == TK_NEWREF) || (ast_id(ast) == TK_NEWBEREF))
       return !is_call_to_method(opt, ast, method);
 
     if(!found_child_error)
