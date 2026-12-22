@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix `_final` methods that could send a message through a type parameter ([PR #8226](https://github.com/ponylang/ponyc/pull/8226))
 - Fix rejected `iftype` expressions whose branches each fit the declared type ([PR #8190](https://github.com/ponylang/ponyc/pull/8190))
 - Fix false errors for a consumed variable that is assigned again before it is used ([PR #8181](https://github.com/ponylang/ponyc/pull/8181))
 - Fix aliasing a viewpoint-adapted value keeping its `iso` or `trn` ([PR #8155](https://github.com/ponylang/ponyc/pull/8155))
@@ -436,6 +437,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Restrict intersection types to traits and interfaces with the same capability ([PR #8226](https://github.com/ponylang/ponyc/pull/8226))
 - Restrict the arguments that a `Pointer[None]` parameter of a bare function or bare lambda accepts ([PR #8190](https://github.com/ponylang/ponyc/pull/8190))
 - Change how `ponyc` reports consumed variables ([PR #8181](https://github.com/ponylang/ponyc/pull/8181))
 - Untyped locals bound to a read through a consumed `iso` or `trn` get the read's capability in generic code ([PR #8155](https://github.com/ponylang/ponyc/pull/8155))
