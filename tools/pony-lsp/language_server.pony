@@ -417,21 +417,19 @@ actor LanguageServer is (Notifier & RequestSender)
       this._client = client
       this._channel.log("Connected to client: " + client.string())
       // extract workspace folders, rootUri, rootPath in that order:
-      let workspace_folders_builder: Array[String val] trn =
-        Array[String val].create(3)
+      let locations = Array[String]
       try
         for workspace in JSONPathParser
           .compile("$['workspaceFolders','rootUri','rootPath']")?
           .query(params).values() do
           match workspace
           | let single_workspace: String val =>
-            workspace_folders_builder.push(Uris.to_path(single_workspace))
+            locations.push(single_workspace)
           | let multiple_workspaces: JSONArray =>
             for workspace_obj in multiple_workspaces.values() do
               try
                 let obj = workspace_obj as JSONObject
-                let uri = obj("uri")? as String
-                workspace_folders_builder.push(Uris.to_path(uri))
+                locations.push(obj("uri")? as String)
               end
             end
           end
@@ -439,10 +437,17 @@ actor LanguageServer is (Notifier & RequestSender)
       end
       let workspace_folders =
         try
-          WorkspaceFolders.create(
-            this._file_auth,
-            consume workspace_folders_builder
-          )?
+          let folder_paths = recover trn Array[String val] end
+          for location in locations.values() do
+            match \exhaustive\ _folder_path(location)
+            | let path: String => folder_paths.push(path)
+            | None =>
+              this._channel.log(
+                "ignoring workspace folder, not on this machine: " + location,
+                Warning)
+            end
+          end
+          WorkspaceFolders.create(this._file_auth, consume folder_paths)?
         else
           this._channel.send(
             ResponseMessage.create(
@@ -533,6 +538,25 @@ actor LanguageServer is (Notifier & RequestSender)
         )
       )
       this._state = _Initialized
+    end
+
+  fun _folder_path(location: String): (String | None) =>
+    """
+    Return the path of a workspace location from the client, or None if it isn't
+    on this machine. A relative path is relative to the server's working
+    directory. Some clients send it as a URI, such as `file://.`.
+    """
+    match \exhaustive\ Uris.file_path(location)
+    | let path: String => path
+    | None =>
+      let relative =
+        if location.at("file://") then
+          PercentEncoding.decode(location.trim(7))
+        else
+          location
+        end
+      let path = Path.abs(relative)
+      if FilePath(_file_auth, path).exists() then path end
     end
 
   fun ref _next_request_id(): RequestId =>

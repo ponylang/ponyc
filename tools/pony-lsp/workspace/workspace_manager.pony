@@ -391,6 +391,11 @@ actor WorkspaceManager
     """
     Handling the textDocument/didOpen notification.
     """
+    if not Uris.is_pony_file(document_uri) then
+      this._channel.log(
+        "ignoring did_open of " + document_uri + ": not a Pony file")
+      return
+    end
     let document_path = this._paths.open(document_uri)
     this._channel.log("handling did_open of " + document_path)
 
@@ -423,6 +428,11 @@ actor WorkspaceManager
     """
     Handling the textDocument/didClose notification.
     """
+    if not Uris.is_pony_file(document_uri) then
+      this._channel.log(
+        "ignoring did_close of " + document_uri + ": not a Pony file")
+      return
+    end
     let document_path = this._paths.close(document_uri)
     this._channel.log("handling did_close of " + document_path)
 
@@ -438,6 +448,11 @@ actor WorkspaceManager
     """
     Handling the textDocument/didSave notification.
     """
+    if not Uris.is_pony_file(document_uri) then
+      this._channel.log(
+        "ignoring did_save of " + document_uri + ": not a Pony file")
+      return
+    end
     let document_path = this._paths.from_uri(document_uri)
     this._channel.log("handling did_save of " + document_path)
     let module_path = FilePath(this._file_auth, Path.dir(document_path))

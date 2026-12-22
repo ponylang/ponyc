@@ -42,12 +42,10 @@ primitive CompilerPath
   fun from_uri(uri: String): String =>
     """
     Return the compiler's path for the document at a client's `uri`. A URI that
-    doesn't name an absolute path, such as `untitled:Untitled-1`, is returned as
-    `Uris.to_path` returns it.
+    doesn't name a local file, such as `untitled:Untitled-1`, is returned
+    unchanged.
     """
-    let path = Uris.to_path(uri)
-    if Path.is_abs(path) then
-      Path.join(of_dir(Path.dir(path)), Path.base(path))
-    else
-      path
+    match \exhaustive\ Uris.file_path(uri)
+    | let path: String => Path.join(of_dir(Path.dir(path)), Path.base(path))
+    | None => uri
     end

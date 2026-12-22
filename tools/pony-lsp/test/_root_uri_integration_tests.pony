@@ -10,6 +10,7 @@ primitive \nodoc\ _RootURIIntegrationTests is TestList
   fun tag tests(test: PonyTest) =>
     test(_RootURIRoutesToWorkspaceTest)
     test(_RootPathRoutesToWorkspaceTest)
+    test(WsTest(_WorkspaceLocationsTest))
 
 class \nodoc\ iso _RootURIRoutesToWorkspaceTest is UnitTest
   """
@@ -32,7 +33,7 @@ class \nodoc\ iso _RootURIRoutesToWorkspaceTest is UnitTest
     let document_uri =
       _ClientSpelling.uri(Path.join(workspace_dir, "main.pony"))
 
-    // A URI with no scheme would leave nothing for to_path to strip.
+    // Without a scheme, this would test a path instead of a URI.
     h.assert_true(
       workspace_uri.contains("://"),
       "expected a URI with a scheme, got " + workspace_uri)
@@ -109,11 +110,6 @@ class \nodoc\ iso _RootPathRoutesToWorkspaceTest is UnitTest
     let document_uri =
       _ClientSpelling.uri(Path.join(workspace_dir, "main.pony"))
 
-    // A workspace path holding a scheme separator would not survive the
-    // conversion this test covers.
-    h.assert_false(
-      workspace_dir.contains("://"),
-      "checkout path contains a scheme separator: " + workspace_dir)
     // _ClientSpelling escapes a space and a drive colon and nothing else, so a
     // checkout path holding a '%' would spell a URI for a different directory.
     h.assert_false(
@@ -165,3 +161,75 @@ class \nodoc\ iso _RootPathRoutesToWorkspaceTest is UnitTest
         where
           send_workspace_folders = false,
           send_root_uri = false))
+
+class \nodoc\ iso _WorkspaceLocationsTest is WsUnitTest
+  """
+  The initialize request can have any form of a `file` URI or a relative path
+  for the workspace. A location that isn't on this machine is left out.
+  """
+  fun name(): String => "uris/integration/workspace_locations"
+
+  fun setup_workspace(builder: WorkspaceBuilder) =>
+    builder.file("main.pony", PonyMainSrc())
+
+  fun apply(dir: FilePath, h: TestHelper) ? =>
+    h.long_test(20_000_000_000)
+    let path = dir.canonical()?.path
+    h.assert_false(path.contains("%"), "path needs escaping: " + path)
+    let root = ifdef windows then "/" + path else path end
+    let working_dir = FilePath(FileAuth(h.env.root), Path.cwd()).canonical()?
+    let relative = Path.rel(working_dir.path, path)?
+    let remote = "vscode-vfs://github/a/b"
+    let forms =
+      [ as (JSONObject, (String | None)):
+        (JSONObject.update("rootUri", "file:" + root), path)
+        (JSONObject.update("rootUri", "file://localhost" + root), path)
+        (JSONObject.update("rootUri", "file://" + relative), path)
+        (JSONObject.update("rootPath", relative), path)
+        (JSONObject.update("workspaceFolders",
+          JSONArray
+            .push(JSONObject.update("uri", remote))
+            .push(JSONObject.update("uri", "file://" + root))), path)
+        (JSONObject.update("rootUri", remote), None) ]
+    for (params, _) in forms.values() do h.expect_action(params.print()) end
+    for (params, folder) in forms.values() do
+      let client = _InitializeClient(h, params.print(), folder)
+      LanguageServer(client, h.env, TestCompiler(h)).handle_message(
+        RequestMessage(
+          I64(1),
+          Methods.initialize(),
+          params.update("capabilities", JSONObject)))
+    end
+
+actor \nodoc\ _InitializeClient is Channel
+  """
+  Checks that the initialize request succeeds and that one module is found in
+  `folder`, or no folder is scanned if it is None. Then completes an action.
+  """
+  let _h: TestHelper
+  let _action: String
+  let _expected: Array[String] val
+  let _found: Array[String] = Array[String]
+
+  new create(h: TestHelper, action: String, folder: (String | None)) =>
+    _h = h
+    _action = action
+    _expected =
+      match \exhaustive\ folder
+      | let path: String => ["1 Modules found in " + path]
+      | None => []
+      end
+
+  be log(data: String, message_type: MessageType = Debug) =>
+    if data.contains(" Modules found in ") then _found.push(data) end
+
+  be send(msg: Message val) =>
+    match msg
+    | let response: ResponseMessage =>
+      _h.assert_true(response.err is None, _action)
+      _h.assert_array_eq[String](_expected, _found, _action)
+      _h.complete_action(_action)
+    end
+
+  be set_notifier(notifier: Notifier tag) => None
+  be dispose() => None
