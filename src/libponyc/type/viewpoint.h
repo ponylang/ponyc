@@ -239,6 +239,14 @@ bool viewpoint_defers_arrow_container(ast_t* ast);
 bool viewpoint_left_side_ok(ast_t* arrow);
 
 /**
+ * Returns whether every type parameter reference in `ast` has a capability, so
+ * `viewpoint_rebuild_arrow` can reduce it. A reference has none before the
+ * flatten pass visits it, or after that visit fails because the type
+ * parameter's constraint is invalid.
+ */
+bool viewpoint_arrow_ready_to_reduce(ast_t* ast);
+
+/**
  * Returns whether the left side of `arrow` can instantiate to a mutable
  * capability (`iso`, `trn`, or `ref`). An `iso^` or `trn^` that the arrow
  * adapts as `val` (viewpoint_arrow_downgrade) does not count.

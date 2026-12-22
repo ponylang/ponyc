@@ -21,6 +21,10 @@
   { const char* errs[] = {err1, err2, NULL}; \
     DO(test_expected_errors(src, "expr", errs)); }
 
+#define TEST_ERRORS_3(src, err1, err2, err3) \
+  { const char* errs[] = {err1, err2, err3, NULL}; \
+    DO(test_expected_errors(src, "expr", errs)); }
+
 
 class FlattenTest: public PassTest
 {
@@ -2847,4 +2851,273 @@ TEST_F(FlattenTest, WrittenAliasOfClassTypeViewpointInDefaultReportedOnce)
     "  fun f[A: Any ref](x: C[A, Bar box]) => None";
 
   DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 4, 28));
+}
+
+TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_Iftype)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "class X\n"
+    "  fun f[T: Any val](x: T) =>\n"
+    "    iftype T <: Any ref then\n"
+    "      let g: T->T1 ref = C\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "type parameter constraint has no valid capability",
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_Constraint)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "class X\n"
+    "  fun f[T: (String val & String ref)](x: T) =>\n"
+    "    let g: T->T1 ref = C";
+
+  TEST_ERRORS_2(src,
+    "type parameter constraint has no valid capability",
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_MethodGuard)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "class X\n"
+    "  fun f[T: Any val](x: T->T1 ref) iftype T <: Any ref => None\n"
+    "  fun f[T: Any val](x: T->T1 ref) => None";
+
+  TEST_ERRORS_2(src,
+    "type parameter constraint has no valid capability",
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_Behaviour)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "actor X\n"
+    "  be f[T: (String val & String ref)](x: T->T1 ref) => None";
+
+  TEST_ERRORS_2(src,
+    "type parameter constraint has no valid capability",
+    "this parameter must be sendable");
+}
+
+TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_LambdaBody)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "class X\n"
+    "  fun f[T: Any val](x: T) =>\n"
+    "    let k = {(z: String) =>\n"
+    "      iftype T <: Any ref then\n"
+    "        let g: T->T1 ref = C\n"
+    "      end }";
+
+  TEST_ERRORS_2(src,
+    "type parameter constraint has no valid capability",
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_Aliased)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "class X\n"
+    "  fun f[T: Any val](x: T) =>\n"
+    "    iftype T <: Any ref then\n"
+    "      let g: T!->T1 ref = C\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "type parameter constraint has no valid capability",
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_AliasOfTypeParam)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "type V[T: Any #any] is T\n"
+    "class X\n"
+    "  fun f[T: Any val](x: T) =>\n"
+    "    iftype T <: Any ref then\n"
+    "      let g: V[T]->T1 ref = C\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "type parameter constraint has no valid capability",
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_NestedArrow)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "class X\n"
+    "  fun f[T: Any val](x: T) =>\n"
+    "    iftype T <: Any ref then\n"
+    "      let g: ref->(T->T1 ref) = C\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "type parameter constraint has no valid capability",
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_NestedArrowInUnion)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "class X\n"
+    "  fun f[T: Any val](x: T) =>\n"
+    "    iftype T <: Any ref then\n"
+    "      let g: this->(T->T1 ref | None) = None\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "type parameter constraint has no valid capability",
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_NestedArrowInAlias)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "type V[T: Any #any] is T->T1 ref\n"
+    "class X\n"
+    "  fun f[T: Any val](x: T) =>\n"
+    "    iftype T <: Any ref then\n"
+    "      let g: ref->V[T] = C\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "type parameter constraint has no valid capability",
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_Tuple)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "class X\n"
+    "  fun f[T: Any val](x: T) =>\n"
+    "    iftype T <: Any ref then\n"
+    "      let g: T->(T1 ref, T1 val) = (C, C)\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "type parameter constraint has no valid capability",
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_TypeArgument)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "class G[A]\n"
+    "class X\n"
+    "  fun f[T: Any val](x: T) =>\n"
+    "    iftype T <: Any ref then\n"
+    "      let g: ref->G[T->T1 ref] = G[T->T1 ref]\n"
+    "    end";
+
+  TEST_ERRORS_3(src,
+    "type parameter constraint has no valid capability",
+    "type parameter constraint has no valid capability",
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_NestedArrowUnderAlias)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "type W[E: Any #any] is E\n"
+    "class X\n"
+    "  fun f[T: Any val, Y: Any ref](x: T) =>\n"
+    "    iftype T <: Any ref then\n"
+    "      let g: W[Y]->(T->T1 ref) = C\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "type parameter constraint has no valid capability",
+    "type parameter constraint has no valid capability");
+}
+
+TEST_F(FlattenTest, ViewpointThroughTypeParamWithTupleAliasConstraint)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "type Tup is (U8, U8)\n"
+    "class X\n"
+    "  fun f[T: Tup](x: T->T1 ref) => None";
+
+  TEST_ERRORS_1(src,
+    "constraint contains a tuple; tuple types can't be used as type "
+    "constraints");
+}
+
+TEST_F(FlattenTest, ViewpointThroughTypeParamWithArrowAliasConstraint)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "type Bx[E: Any #any] is box->E\n"
+    "class X\n"
+    "  fun f[U: T1 val, T: Bx[U]](x: T->T1 ref) => None";
+
+  TEST_ERRORS_1(src,
+    "constraint contains an arrow type; arrow types can't be used as "
+    "type constraints");
+}
+
+TEST_F(FlattenTest, ViewpointThroughTypeParamNarrowedToTuple)
+{
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "class X\n"
+    "  fun f[T: Any #any](x: T) =>\n"
+    "    iftype T <: (U8, U8) then\n"
+    "      let g: T->T1 ref = C\n"
+    "    end";
+
+  TEST_ERRORS_2(src,
+    "constraint contains a tuple; tuple types can't be used as type "
+    "constraints",
+    "constraint contains a tuple; tuple types can't be used as type "
+    "constraints");
+}
+
+TEST_F(FlattenTest, ViewpointThroughLaterTypeParamWithTupleAliasConstraint)
+{
+  // Flatten visits the arrow before it reports the error at B.
+  const char* src =
+    "trait T1\n"
+    "class C is T1\n"
+    "type Tup is (U8, U8)\n"
+    "class G[A]\n"
+    "class X\n"
+    "  fun f[A: G[B->T1 ref] ref, B: Tup](x: A) => None";
+
+  TEST_ERRORS_1(src,
+    "constraint contains a tuple; tuple types can't be used as type "
+    "constraints");
 }

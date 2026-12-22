@@ -87,31 +87,12 @@ static bool type_has_deferred_arrow(ast_t* ast)
   return false;
 }
 
-// Whether every TK_TYPEPARAMREF in `ast` has already been flattened (so its
-// capability is populated and viewpoint_rebuild_arrow can reduce `ast` safely).
-static bool arrow_ready_to_reduce(ast_t* ast)
-{
-  if(ast == NULL)
-    return true;
-
-  if((ast_id(ast) == TK_TYPEPARAMREF) && (type_cap(ast) == TK_NONE))
-    return false;
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-  {
-    if(!arrow_ready_to_reduce(child))
-      return false;
-  }
-
-  return true;
-}
-
 static void reify_arrow(ast_t** astp, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
   pony_assert(ast_id(ast) == TK_ARROW);
 
-  if(!arrow_ready_to_reduce(ast))
+  if(!viewpoint_arrow_ready_to_reduce(ast))
     return;
 
   AST_GET_CHILDREN(ast, left, right);
@@ -129,7 +110,7 @@ static void reduce_deferred_arrows(ast_t** astp, pass_opt_t* opt)
 
   if(ast_id(ast) == TK_ARROW)
   {
-    if(!arrow_ready_to_reduce(ast))
+    if(!viewpoint_arrow_ready_to_reduce(ast))
       return;
 
     ast_t* left = ast_child(ast);
