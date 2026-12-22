@@ -504,7 +504,7 @@ bool expr_qualify(pass_opt_t* opt, ast_t** astp)
       pony_assert(ast_id(type) == TK_FUNTYPE);
       ast_t* typeparams = ast_childidx(type, 1);
 
-      if(!reify_defaults(typeparams, right, true, opt))
+      if(!add_default_typeargs(opt, typeparams, right))
         return false;
 
       if(!check_constraints(left, typeparams, right, true, opt))

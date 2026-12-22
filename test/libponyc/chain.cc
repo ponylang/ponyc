@@ -1031,6 +1031,22 @@ TEST_F(ChainTest, Chain_UnionInConstraintCountsWithThisInSignature)
   DO(every_case_is_an_error(prelude, invalid, rejected));
 }
 
+TEST_F(ChainTest, Chain_MethodWithMoreTypeParametersDoesNotCount)
+{
+  // The call has one type argument. P's method needs two, and its default for
+  // the second doesn't make it count.
+  const char* src =
+    "trait Q\n"
+    "  fun box m[T: Any val]() => None\n"
+    "trait P\n"
+    "  fun val m[T: Any val, U: Any val = U8]() => None\n"
+    "class C\n"
+    "  fun f(x: (Q iso & P iso)): (Q iso^ & P iso^) =>\n"
+    "    (consume x).>m[U8]()";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(ChainTest, Chain_DefaultArgumentCanChainItsOwnMethod)
 {
   // The call in the default passes `a`, so the default doesn't need itself.
