@@ -295,8 +295,7 @@ TEST_F(ProvidedMethodTest, PrivateNameInAbstractDefaultFromOtherPackage)
 
 TEST_F(ProvidedMethodTest, AbstractMethodUnderTwoSetsOfTypeArgumentsInTrait)
 {
-  // S takes T0 under two sets of type arguments. g has no body that could
-  // mean two different things, so S compiles.
+  // S takes T0 under two sets of type arguments, and takes only g's signature.
   const char* src =
     "trait T0[A]\n"
     "  fun g(x: U8 = 1): U8\n"
@@ -327,29 +326,281 @@ TEST_F(ProvidedMethodTest,
   ASSERT_EQ(3U, errors_get_first(opt.check.errors)->line);
 }
 
-TEST_F(ProvidedMethodTest, AbstractMethodNotCountedUnderTwoSetsOfTypeArguments)
+TEST_F(ProvidedMethodTest, OtherMethodsCountedUnderTwoSetsOfTypeArguments)
 {
-  // S takes T0 under two sets of type arguments. f's body could mean two
-  // different things, so S needs its own f. g is abstract, so S needs no g,
-  // and the error doesn't count it.
+  // C gets T0's methods under two sets of type arguments, through S. It defines
+  // g and h, and neither f nor i. h is abstract in T0.
   const char* src =
     "trait T0[A]\n"
     "  fun f(): U8 => 1\n"
-    "  fun g(x: U8 = 1): U8\n"
+    "  fun g(): U8 => 1\n"
+    "  fun h(x: U8 = 1): U8\n"
+    "  fun i(): U8 => 1\n"
 
-    "trait S is (T0[U8] & T0[U16])\n";
+    "trait S is (T0[U8] & T0[U16])\n"
+
+    "class C is S\n"
+    "  fun g(): U8 => 2\n"
+    "  fun h(x: U8 = 1): U8 => x\n";
 
   const char* errs[] = {
-    "S can't take T0's method 'f' under two sets of type arguments", NULL};
+    "C can't take T0's method 'f', because S provides it under two sets of "
+      "type arguments, T0[U8 val] and T0[U16 val]", NULL};
   const char* frame0[] = {
     "T0[U8 val] comes from here",
     "T0[U16 val] comes from here",
-    "the method is here; giving S its own 'f' resolves this",
+    "the method is here; giving C its own 'f' resolves this",
+    "C takes 1 more of T0's methods this way",
     NULL
   };
   const char** frames[] = {frame0, NULL};
 
   DO(test_expected_error_frames(src, "verify", errs, frames));
+}
+
+TEST_F(ProvidedMethodTest, MethodUnderTwoSetsOfTypeArgumentsInTrait)
+{
+  // S and I have no body for f, and C defines it.
+  const char* src =
+    "trait T0[A]\n"
+    "  fun f(): U8 => 1\n"
+
+    "trait S is (T0[U8] & T0[U16])\n"
+    "interface I is S\n"
+
+    "class C is (I & S)\n"
+    "  new create() => None\n"
+    "  fun f(): U8 => 2\n"
+
+    "primitive P\n"
+    "  fun f(s: S, i: I): U8 => s.f() + i.f()\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => P.f(C, C)\n";
+
+  DO(test_compile(src, "reach"));
+}
+
+TEST_F(ProvidedMethodTest, TraitHasNoBodyForMethodUnderTwoSets)
+{
+  const char* src =
+    "trait T0[A]\n"
+    "  fun f(): U8 => 1\n"
+
+    "trait S is (T0[U8] & T0[U16])\n"
+    "interface I is S\n"
+    "trait One is T0[U8]\n";
+
+  DO(test_compile(src, "completeness"));
+
+  auto body = [this](const char* name)
+  {
+    ast_t* f = ast_get(lookup_type(name), stringtab(opt.strtab, "f"), NULL);
+    return ast_id(ast_childidx(f, 7));
+  };
+
+  EXPECT_EQ(TK_NONE, body("S"));
+  EXPECT_EQ(TK_NONE, body("I"));
+  EXPECT_NE(TK_NONE, body("One"));
+}
+
+TEST_F(ProvidedMethodTest, EachTypeGetsTheErrorForTwoSetsInItsTrait)
+{
+  const char* src =
+    "trait T0[A]\n"
+    "  fun f(): U8 => 1\n"
+
+    "trait S is (T0[U8] & T0[U16])\n"
+
+    "class C is S\n"
+    "primitive P is (S & T0[U8])\n"
+    "primitive Q is (T0[U32] & S)\n"
+    "struct R is S\n"
+    "actor Act is S\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    object is S end\n";
+
+  const char* errs[] = {
+    "C can't take T0's method 'f', because S provides it under two sets of "
+      "type arguments",
+    "P can't take T0's method 'f', because S provides it under two sets of "
+      "type arguments",
+    "Q can't take T0's method 'f', because S provides it under two sets of "
+      "type arguments",
+    "R can't take T0's method 'f', because S provides it under two sets of "
+      "type arguments",
+    "Act can't take T0's method 'f', because S provides it under two sets of "
+      "type arguments",
+    "an object literal can't take T0's method 'f', because S provides it under "
+      "two sets of type arguments", NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(ProvidedMethodTest, TraitThatDeclaresMethodEndsTwoSetsBelowIt)
+{
+  // M declares f again, without a body, so C doesn't get the f that has two
+  // sets in S. C gets T0's body beside M's declaration, which ponyc should
+  // reject too: https://github.com/ponylang/ponyc/issues/7850
+  const char* src =
+    "trait T0[A]\n"
+    "  fun f(): U8 => 1\n"
+
+    "trait S is (T0[U8] & T0[U16])\n"
+    "trait M is S\n"
+    "  fun f(): U8\n"
+
+    "class C is (M & T0[U8])\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ProvidedMethodTest, TwoSetsInTraitWithGuardThatProviderDecides)
+{
+  // C's type arguments decide T0's guard. The body in T0 depends on A, and S
+  // gets it for A and for U8.
+  for(const char* provides :
+    {"(T0[A, B] & T0[U8, B])", "(T0[U8, B] & T0[A, B])"})
+  {
+    std::string src =
+      "trait T0[A: Any val, B: Any val]\n"
+      "  fun f(): U8 => 1\n"
+      "  fun f(): U8 iftype B <: U8 => iftype A <: U8 then 2 else 3 end\n"
+
+      "trait S[A: Any val, B: Any val] is " + std::string(provides) + "\n"
+
+      "class C is S[U16, U8]\n"
+      "class D is S[U8, U8]\n";
+
+    const char* errs[] = {
+      "C can't take T0's method 'f', because S provides it under two sets of "
+        "type arguments",
+      "D can't take T0's method 'f', because S provides it under two sets of "
+        "type arguments", NULL};
+
+    errors_free(opt.check.errors);
+    opt.check.errors = errors_alloc();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(ProvidedMethodTest, TwoSetsInTraitForGuardedMethodAlone)
+{
+  // C defines the unguarded f. The guarded f is under two sets in S, and C's
+  // type arguments make its guard `T <: U8`.
+  for(const char* provides : {"(T0[X, Y] & T0[X, Z])", "(T0[X, Z] & T0[X, Y])"})
+  {
+    std::string src =
+      "trait T0[A: Any val, B: Any val]\n"
+      "  fun f[T: Any val](): U8 => 1\n"
+      "  fun f[T: Any val](): U8 iftype T <: A =>\n"
+      "    iftype B <: U16 then 2 else 3 end\n"
+
+      "trait S[X: Any val, Y: Any val, Z: Any val] is " +
+        std::string(provides) + "\n"
+
+      "class C is S[U8, U16, U32]\n"
+      "  fun f[T: Any val](): U8 => 4\n";
+
+    const char* errs[] = {
+      "C can't take T0's method 'f', because S provides it under two sets of "
+        "type arguments", NULL};
+    const char* frame0[] = {
+      "comes from here",
+      "comes from here",
+      "the method is here; giving C its own 'f' with this guard resolves this",
+      NULL
+    };
+    const char** frames[] = {frame0, NULL};
+
+    errors_free(opt.check.errors);
+    opt.check.errors = errors_alloc();
+    DO(test_expected_error_frames(src.c_str(), "verify", errs, frames));
+  }
+}
+
+TEST_F(ProvidedMethodTest, TwoSetsInTraitForOneOfTwoGuardsMadeEqual)
+{
+  // S has an f guarded by `X <: U8 and T <: U8`, and one guarded by `T <: U8`.
+  // C's type arguments make those the same. In the first two lists the second
+  // one is under two sets, and in the others the first one is.
+  for(const char* provides : {
+    "(T0[X, U16] & T0[U8, U16] & T0[U8, Y])",
+    "(T0[U8, U16] & T0[U8, Y] & T0[X, U16])",
+    "(T0[U8, U16] & T0[X, U16] & T0[X, Y])",
+    "(T0[X, U16] & T0[X, Y] & T0[U8, U16])"})
+  {
+    SCOPED_TRACE(provides);
+    std::string src =
+      "trait T0[A: Any val, B: Any val]\n"
+      "  fun f[T: Any val](): U8 => 1\n"
+      "  fun f[T: Any val](): U8 iftype A <: U8 and T <: U8 =>\n"
+      "    iftype B <: U16 then 2 else 3 end\n"
+
+      "trait S[X: Any val, Y: Any val] is " + std::string(provides) + "\n"
+
+      "class C is S[U8, U16]\n"
+      "  fun f[T: Any val](): U8 => 4\n";
+
+    const char* errs[] = {
+      "C can't take T0's method 'f', because S provides it under two sets of "
+        "type arguments", NULL};
+
+    errors_free(opt.check.errors);
+    opt.check.errors = errors_alloc();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(ProvidedMethodTest, TwoSetsFromTwoMethodsOfTraitThatProviderMakesOne)
+{
+  // S has T0's guarded f once for X and once for Y, each under one set. C's
+  // type arguments make both guards hold, so C gets one f under two sets.
+  for(const char* provides : {"(T0[X] & T0[Y])", "(T0[Y] & T0[X])"})
+  {
+    std::string src =
+      "trait T0[A: Any val]\n"
+      "  fun f(): U8 => 1\n"
+      "  fun f(): U8 iftype A <: (U8 | U16) =>\n"
+      "    iftype A <: U8 then 2 else 3 end\n"
+
+      "trait S[X: Any val, Y: Any val] is " + std::string(provides) + "\n"
+      "  fun f(): U8 => 4\n"
+
+      "class C is S[U8, U16]\n";
+
+    const char* errs[] = {
+      "C can't take T0's method 'f' under two sets of type arguments", NULL};
+
+    errors_free(opt.check.errors);
+    opt.check.errors = errors_alloc();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(ProvidedMethodTest, TwoSetsInTraitBesideAbstractMethod)
+{
+  for(const char* provides : {"(S & Abstract)", "(Abstract & S)"})
+  {
+    std::string src =
+      "trait T0[A]\n"
+      "  fun f(): U8 => 1\n"
+
+      "trait S is (T0[U8] & T0[U16])\n"
+      "trait Abstract\n"
+      "  fun f(): U8\n"
+
+      "class C is " + std::string(provides) + "\n";
+
+    const char* errs[] = {
+      "C can't take T0's method 'f', because S provides it under two sets of "
+      "type arguments", NULL};
+
+    errors_free(opt.check.errors);
+    opt.check.errors = errors_alloc();
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
 }
 
 TEST_F(ProvidedMethodTest, SuppliedArgumentForAbstractDefaultThroughSubtrait)

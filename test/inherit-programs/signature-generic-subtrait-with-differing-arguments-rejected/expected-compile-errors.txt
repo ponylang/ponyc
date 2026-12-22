@@ -1,0 +1,8 @@
+main.pony:10:17: Direct can't take Gen's method 'label', because Pair provides it under two sets of type arguments, Gen[A val] and Gen[B val]
+    main.pony:7:40: Gen[A val] comes from here
+    main.pony:7:49: Gen[B val] comes from here
+    main.pony:5:3: the method is here; giving Direct its own 'label' resolves this
+main.pony:13:22: Through can't take Gen's method 'label', because Pair provides it under two sets of type arguments, Gen[A val] and Gen[B val]
+    main.pony:7:40: Gen[A val] comes from here
+    main.pony:7:49: Gen[B val] comes from here
+    main.pony:5:3: the method is here; giving Through its own 'label' resolves this

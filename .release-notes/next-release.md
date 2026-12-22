@@ -3588,7 +3588,7 @@ This prints `trait class`.
 
 ## Reject inheriting a default method from a trait provided with two sets of type arguments
 
-A type that provides one trait twice with different type arguments, and takes a default method from that trait without defining the method itself, is now rejected. On 0.78.2 it compiled, and when the method's body used the type arguments, which ones it used depended on the order of the provides list:
+A class, actor, struct, primitive or object literal that provides one trait twice with different type arguments, and takes a default method from that trait without defining the method itself, is now rejected. On 0.78.2 it compiled, and when the method's body used the type arguments, which ones it used depended on the order of the provides list:
 
 ```pony
 primitive Name
@@ -3624,6 +3624,17 @@ class C2 is (S2 & S1)
   new create() => None
   fun label(): String => Name[String]()
 ```
+
+A trait or interface can provide `T` twice without defining the method. A class, actor, struct, primitive or object literal that gets the method from it has to define the method:
+
+```pony
+trait S is (T[U8] & T[String])
+
+class C is S
+  new create() => None
+```
+
+This is rejected with `C can't take T's method 'label', because S provides it under two sets of type arguments, T[U8 val] and T[String val]`. If `S` is generic, `C` is rejected even if the type arguments it gives `S` make the two sets the same.
 
 ## `use` aliases in a trait's file no longer leak into inheriting types' files
 
@@ -3768,7 +3779,7 @@ As a result:
 - pony-lsp hover inside a trait's default method shows the trait's types.
 - pony-agent-server's implementors list shows the class made from a literal in a trait method once.
 
-A type's method that comes from a trait's default method has no body when the program is compiled with a limit of `PassExpr`. It gets the trait's body when compiling goes on to `PassCompleteness` or later. Two errors are found only when a type gets the trait's body, so a session that stops at `PassExpr`, as pony-lint does, doesn't report them: a type taking a trait's default method under two sets of type arguments, and a struct taking a default method that uses `this` as a value.
+A type's method that comes from a trait's default method has no body when the program is compiled with a limit of `PassExpr`. It gets the trait's body when compiling goes on to `PassCompleteness` or later. Two errors are found only when a type gets the trait's body, so a session that stops at `PassExpr`, as pony-lint does, doesn't report them: a class, actor, struct, primitive or object literal taking a trait's default method under two sets of type arguments, and a struct taking a default method that uses `this` as a value.
 
 ## Numeric literals typed by a trait's type parameter are no longer range-checked for each type argument
 

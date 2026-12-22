@@ -1,6 +1,6 @@
-// C, declared first, provides S, which provides T as both T[U8] and
-// T[String] and takes T's f() under both. The error is reported once, for S,
-// and not again for C. Expects one error.
+// C, declared first, provides S, which provides T as both T[U8] and T[String]
+// and gets T's f() under both. So S has no body for f, and C doesn't define it.
+// Expects one error, for C.
 class C is S
   new create() => None
 

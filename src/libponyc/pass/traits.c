@@ -70,6 +70,9 @@
  * arguments are checked there. The same goes for every method with no body and
  * AST_FLAG_COVERED_SHARED, and for one with AST_FLAG_OVERRIDDEN_DEFAULT that is
  * not body ambiguous. Any other method with no body has the containing type.
+ * After the expr pass, a trait or interface also has no body for a method that
+ * it takes under two sets of type arguments (attach_body). The data field still
+ * has the donor of the body.
  */
 
 typedef struct method_t
@@ -3215,48 +3218,83 @@ static ast_t* carried_type_of(ast_t* entity, ast_t* trait, ast_t* method,
   return first;
 }
 
-// Whether a trait or interface `entity` provides itself takes `trait`'s body
-// for `method` under more than one set of type arguments, and so gets the
-// error about it.
-static bool provided_differently_below(ast_t* entity, ast_t* trait,
-  ast_t* method, pass_opt_t* opt)
+// A type, and the method that its provides list gives it under two sets of type
+// arguments of the trait that wrote the method.
+typedef struct two_sets_t
 {
+  ast_t* provider;
+  ast_t* method;
+} two_sets_t;
+
+// Find where `method`, which `entity` takes from `trait`, is under two sets of
+// type arguments: in a trait or interface that `entity` provides, directly or
+// not, or else in `entity`. Returns false if it isn't. `seen` has the methods
+// already searched.
+//
+// A trait's own terms decide, not the type arguments it is provided with. Those
+// can make its two sets the same, but the method is still ambiguous in it. They
+// can also decide the method's guard, so search with the trait's own method.
+// They can make several guards in the trait the same, so search each of them.
+static bool find_two_sets(ast_t* entity, ast_t* trait, ast_t* method,
+  astlist_t** seen, two_sets_t* found, pass_opt_t* opt)
+{
+  const char* name = ast_name(ast_childidx(method, 1));
+
   for(ast_t* ref = ast_child(ast_childidx(entity, 3)); ref != NULL;
     ref = ast_sibling(ref))
   {
     ast_t* def = (ast_t*)ast_data(ref);
 
-    if((def == NULL) ||
+    if((def == NULL) || (def == trait) ||
       ((ast_id(def) != TK_TRAIT) && (ast_id(def) != TK_INTERFACE)) ||
       !carries_method_of(ref, trait, method, opt))
       continue;
 
-    astlist_t* types = carried_types(def, trait, method, NULL, opt);
-    bool differs = astlist_length(types) > 1;
-    free_types(types);
+    ast_t* member = find_method(def, name);
+    bool group = (member != NULL) && (ast_id(member) == TK_METHODGROUP);
+    ast_t* m = group ? ast_child(member) : member;
 
-    if(differs)
-      return true;
+    for(; m != NULL; m = group ? ast_sibling(m) : NULL)
+    {
+      if((ast_data(m) != trait) || (astlist_find(*seen, m) != NULL) ||
+        !guard_matches_method(ref, m, method, opt))
+        continue;
+
+      *seen = astlist_push(*seen, m);
+
+      if(find_two_sets(def, trait, m, seen, found, opt))
+        return true;
+    }
   }
 
-  return false;
-}
-
-// Whether `entity` itself gets the error for taking `trait`'s body for
-// `method` under more than one set of type arguments.
-static bool reports_two_sets(ast_t* entity, ast_t* trait, ast_t* method,
-  pass_opt_t* opt)
-{
   astlist_t* types = carried_types(entity, trait, method, NULL, opt);
-  bool two = (astlist_length(types) > 1) &&
-    (provided_body_member(astlist_data(types), method, opt) != NULL);
+  bool two_sets = astlist_length(types) > 1;
   free_types(types);
-  return two && !provided_differently_below(entity, trait, method, opt);
+
+  if(two_sets)
+  {
+    found->provider = entity;
+    found->method = method;
+  }
+
+  return two_sets;
 }
 
-// The number of `entity`'s methods other than `method` that also take a body
-// from `trait` and get the error that `entity` takes it under more than one
-// set of type arguments.
+static bool has_two_sets(ast_t* entity, ast_t* trait, ast_t* method,
+  two_sets_t* found, pass_opt_t* opt)
+{
+  if(ast_id(ast_childidx(trait, 1)) == TK_NONE)
+    return false;
+
+  astlist_t* seen = NULL;
+  bool two_sets = find_two_sets(entity, trait, method, &seen, found, opt);
+  astlist_free(seen);
+  return two_sets;
+}
+
+// The number of `entity`'s methods other than `method` that also come from
+// `trait`, and that `entity` or a trait it provides takes under two sets of
+// type arguments.
 static size_t more_two_set_methods(ast_t* entity, ast_t* trait,
   ast_t* method, pass_opt_t* opt)
 {
@@ -3273,7 +3311,9 @@ static size_t more_two_set_methods(ast_t* entity, ast_t* trait,
         can_lack_body(m) || (ast_id(ast_childidx(m, 7)) != TK_NONE))
         continue;
 
-      if(reports_two_sets(entity, trait, m, opt))
+      two_sets_t found;
+
+      if(has_two_sets(entity, trait, m, &found, opt))
         count++;
     }
   }
@@ -3281,10 +3321,9 @@ static size_t more_two_set_methods(ast_t* entity, ast_t* trait,
   return count;
 }
 
-// `reported` holds the traits for which `entity` has already had the error
-// for taking a body under more than one set of type arguments, so each trait
-// gets one such error at `entity`, however many of its methods `entity`
-// takes.
+// `reported` holds the traits for which `entity` has already had the error for
+// a method under two sets of type arguments, so each trait gets one such error
+// at `entity`, however many of its methods `entity` takes.
 static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   pass_opt_t* opt)
 {
@@ -3339,27 +3378,47 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
 
   // The body was checked once, in its trait. Under two different sets of the
   // trait's type arguments it can mean two different things, and taking
-  // either would depend on the order of the provides list, so the type has to
-  // define the method itself. An abstract method, or one that keeps only its
-  // signature, takes no body here; the entity takes its signature from the
-  // first set.
-  if(!signature_only && (astlist_length(types) > 1) &&
-    (ast_id(ast_childidx(member, 7)) != TK_NONE))
+  // either would depend on the order of the provides list, so a concrete type
+  // has to define the method itself. A trait or interface takes only the
+  // signature. So does an entity that takes an abstract method, or one that
+  // keeps only its signature. The signature is the same for each set, so use
+  // the first.
+  two_sets_t found;
+  bool two_sets = !signature_only &&
+    (ast_id(ast_childidx(member, 7)) != TK_NONE) &&
+    has_two_sets(entity, written_in, method, &found, opt);
+
+  if(two_sets && !covered && is_concrete_entity(entity))
   {
-    // When a trait or interface this type provides is itself provided the
-    // trait twice, the error is reported for that trait or interface only.
-    if(!provided_differently_below(entity, written_in, method, opt) &&
-      (astlist_find(*reported, written_in) == NULL))
+    if(astlist_find(*reported, written_in) == NULL)
     {
       *reported = astlist_push(*reported, written_in);
-      ast_t* a = astlist_data(types);
-      ast_t* b = astlist_data(astlist_next(types));
-      ast_error(opt->check.errors, ast_childidx(entity, 3),
-        "%s can't take %s's method '%s' under two sets of type arguments, "
-        "%s and %s", provider_name(entity), ast_name(ast_child(written_in)),
-        ast_name(ast_childidx(method, 1)),
-        ast_print_type_no_cap(a, opt->strtab),
-        ast_print_type_no_cap(b, opt->strtab));
+
+      if(found.provider != entity)
+      {
+        free_types(types);
+        astlist_free(entries);
+        entries = NULL;
+        types = carried_types(found.provider, written_in, found.method,
+          &entries, opt);
+      }
+
+      const char* a = ast_print_type_no_cap(astlist_data(types), opt->strtab);
+      const char* b = ast_print_type_no_cap(
+        astlist_data(astlist_next(types)), opt->strtab);
+
+      if(found.provider == entity)
+        ast_error(opt->check.errors, ast_childidx(entity, 3),
+          "%s can't take %s's method '%s' under two sets of type arguments, "
+          "%s and %s", provider_name(entity), ast_name(ast_child(written_in)),
+          name, a, b);
+      else
+        ast_error(opt->check.errors, ast_childidx(entity, 3),
+          "%s can't take %s's method '%s', because %s provides it under two "
+          "sets of type arguments, %s and %s", provider_name(entity),
+          ast_name(ast_child(written_in)), name,
+          provider_name(found.provider), a, b);
+
       astlist_t* t = types;
       astlist_t* e = entries;
       for(size_t i = 0; i < 2; i++)
@@ -3409,6 +3468,7 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   // type parameters, so those stay, and the checked parts are pointed at
   // them in place of the checked method's.
   static const size_t taken[] = {3, 4, 5, 7};
+  signature_only = signature_only || two_sets;
   size_t take_count = signature_only ? 3 :
     (sizeof(taken) / sizeof(taken[0]));
 

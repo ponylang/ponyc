@@ -86,15 +86,17 @@ void note_provided_errors(ast_t* entity, ast_t* method, size_t since,
 /** Attach to each type of the program the methods it is provided, as checked
  * where they are written, in place of the unchecked copies the traits pass
  * made: the checked signature and body of each method with a body, and, in a
- * trait or interface, the checked signature of each abstract method. Call it
- * after the expr pass. Later calls on the same program return the first
- * call's result.
+ * trait or interface, the checked signature of each abstract method and of each
+ * method that it takes under two sets of type arguments. Call it after the expr
+ * pass. Later calls on the same program return the first call's result.
  */
 bool attach_provided_bodies(ast_t* program, pass_opt_t* opt);
 
 /** For a provided method, the method of the trait it is written in, which
  * holds its body. NULL for the type's own methods, and for a provided method
- * with no body (see provided_signature_source).
+ * with no body (see provided_signature_source). For a method that a trait or
+ * interface takes under two sets of type arguments, it's the method with the
+ * body too, although the trait or interface has no body for it.
  */
 ast_t* provided_source(ast_t* method, pass_opt_t* opt);
 
