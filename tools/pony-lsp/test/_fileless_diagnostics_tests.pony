@@ -131,7 +131,7 @@ class \nodoc\ _FilelessDiagnosticTest is WsUnitTest
     let program = Compiler.compile(dir, [_DiagnosticErrors._stdlib()]
       where limit = PassFinaliser) as Program
     let auth = FileAuth(h.env.root)
-    let folders = ws.WorkspaceFolders(auth, [dir.path])?
+    let folders = ws.WorkspaceFolders(auth, [dir.path])
     _DiagnosticObserver(h, auth, folders, dir, located, fileless, program,
       _publish, _refresh)
 

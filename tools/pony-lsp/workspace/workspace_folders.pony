@@ -1,5 +1,4 @@
 use ".."
-use "assert"
 use "collections"
 use "files"
 
@@ -25,19 +24,16 @@ class val WorkspaceFolders
   """
   let folders: Array[WorkspaceFolder] val
 
-  new val create(file_auth: FileAuth, client_paths: Array[String] val) ? =>
+  new val create(file_auth: FileAuth, client_paths: Array[String] val) =>
     """
     Construct a `WorkspaceFolders` instance from the client's paths. A folder
     given more than once, even by different paths, is included once, with the
     first path given.
-
-    Errors if any folder in `client_paths` does not exist.
     """
     let folders' = recover trn Array[WorkspaceFolder](client_paths.size()) end
     let seen = Set[String]
     for s in client_paths.values() do
       let client_folder = FilePath(file_auth, s)
-      Fact(client_folder.exists(), client_folder.path + " does not exist")?
       let folder = FilePath(file_auth, CompilerPath.of_dir(client_folder.path))
       if not seen.contains(folder.path) then
         seen.set(folder.path)

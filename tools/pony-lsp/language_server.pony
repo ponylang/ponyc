@@ -435,34 +435,19 @@ actor LanguageServer is (Notifier & RequestSender)
           end
         end
       end
-      let workspace_folders =
-        try
-          let folder_paths = recover trn Array[String val] end
-          for location in locations.values() do
-            match \exhaustive\ _folder_path(location)
-            | let path: String => folder_paths.push(path)
-            | None =>
-              this._channel.log(
-                "ignoring workspace folder, not on this machine: " + location,
-                Warning)
-            end
-          end
-          WorkspaceFolders.create(this._file_auth, consume folder_paths)?
-        else
-          this._channel.send(
-            ResponseMessage.create(
-              msg.id,
-              None,
-              ResponseError(
-                ErrorCodes.request_failed(),
-                "Invalid or non-existent workspaceFolders, rootUri or rootPath"
-          )))
-          // cleanup
-          this._client = None
-          this._mgr = None
-          this._state = _Uninitialized
-          return
+      let folder_paths = recover trn Array[String val] end
+      for location in locations.values() do
+        match \exhaustive\ _folder_path(location)
+        | let path: String => folder_paths.push(path)
+        | None =>
+          this._channel.log(
+            "ignoring workspace folder, can't find it on this machine: " +
+            location,
+            Warning)
         end
+      end
+      let workspace_folders =
+        WorkspaceFolders.create(this._file_auth, consume folder_paths)
       this._mgr =
         WorkspaceManager.create(
           workspace_folders,
@@ -542,22 +527,23 @@ actor LanguageServer is (Notifier & RequestSender)
 
   fun _folder_path(location: String): (String | None) =>
     """
-    Return the path of a workspace location from the client, or None if it isn't
-    on this machine. A relative path is relative to the server's working
-    directory. Some clients send it as a URI, such as `file://.`.
+    Return the path of a workspace location from the client, or None if it
+    doesn't exist or isn't on this machine. A relative path is relative to the
+    server's working directory. Some clients send it as a URI, such as
+    `file://.`.
     """
-    match \exhaustive\ Uris.file_path(location)
-    | let path: String => path
-    | None =>
-      let relative =
-        if location.at("file://") then
-          PercentEncoding.decode(location.trim(7))
-        else
-          location
-        end
-      let path = Path.abs(relative)
-      if FilePath(_file_auth, path).exists() then path end
-    end
+    let path =
+      match \exhaustive\ Uris.file_path(location)
+      | let absolute: String => absolute
+      | None =>
+        Path.abs(
+          if location.at("file://") then
+            PercentEncoding.decode(location.trim(7))
+          else
+            location
+          end)
+      end
+    if FilePath(_file_auth, path).exists() then path end
 
   fun ref _next_request_id(): RequestId =>
     this._request_id_gen = this._request_id_gen + 1

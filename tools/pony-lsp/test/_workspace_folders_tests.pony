@@ -27,15 +27,13 @@ class \nodoc\ iso _WorkspaceFoldersLinkTest is WsUnitTest
     (let proj, let link) = _LinkedProject(dir, h)?
     let auth = FileAuth(h.env.root)
     let other = dir.join("other")?.canonical()?.path
-    let folders = ws.WorkspaceFolders(auth, [link; proj; other; link + "/"])?
+    let folders = ws.WorkspaceFolders(auth, [link; proj; other; link + "/"])
     h.assert_eq[USize](2, folders.folders.size())
     h.assert_eq[String](proj, folders.folders(0)?.path.path)
     h.assert_eq[String](link, folders.folders(0)?.client_path)
     h.assert_eq[String](other, folders.folders(1)?.path.path)
     h.assert_eq[String](other, folders.folders(1)?.client_path)
     h.assert_true(folders.contains(proj + "/sub/a.pony"))
-    h.assert_error(
-      {() ? => ws.WorkspaceFolders(auth, [link; link + "/missing"])? })
 
 class \nodoc\ iso _LinkedFoldersTest is WsUnitTest
   """
@@ -90,7 +88,7 @@ class \nodoc\ iso _LinkedFoldersTest is WsUnitTest
         ("app first", [app.path; lib.path])
         ("lib first", [lib.path; app.path]) ].values()
     do
-      let folders = ws.WorkspaceFolders(auth, paths)?
+      let folders = ws.WorkspaceFolders(auth, paths)
       let manager =
         ws.WorkspaceManager(folders, auth, FakeChannel, _NoRequests,
           Client.from(JSONObject), _DependenciesCompiler(h, dependency, action))

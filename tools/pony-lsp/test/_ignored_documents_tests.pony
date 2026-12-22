@@ -36,7 +36,7 @@ class \nodoc\ iso _IgnoredDocumentTest is WsUnitTest
   fun setup_workspace(builder: WorkspaceBuilder) =>
     None
 
-  fun apply(dir: FilePath, h: TestHelper) ? =>
+  fun apply(dir: FilePath, h: TestHelper) =>
     h.long_test(20_000_000_000)
     let uri: String =
       if _document.contains(":") then
@@ -44,7 +44,7 @@ class \nodoc\ iso _IgnoredDocumentTest is WsUnitTest
       else
         _ClientSpelling.uri(dir.path + "/" + _document)
       end
-    _DocumentClient(h, ws.WorkspaceFolders(FileAuth(h.env.root), [dir.path])?)
+    _DocumentClient(h, ws.WorkspaceFolders(FileAuth(h.env.root), [dir.path]))
       .>expect(["ignoring did_open"; "ignoring did_save"; "ignoring did_close"])
       .>send_document(uri)
 
@@ -58,10 +58,10 @@ class \nodoc\ iso _PonyDocumentTest is WsUnitTest
   fun setup_workspace(builder: WorkspaceBuilder) =>
     None
 
-  fun apply(dir: FilePath, h: TestHelper) ? =>
+  fun apply(dir: FilePath, h: TestHelper) =>
     h.long_test(20_000_000_000)
     let publications = "textDocument/publishDiagnostics"
-    _DocumentClient(h, ws.WorkspaceFolders(FileAuth(h.env.root), [dir.path])?)
+    _DocumentClient(h, ws.WorkspaceFolders(FileAuth(h.env.root), [dir.path]))
       .>expect(
         [ "compile"; publications; "window/showMessage"
           "compile"; publications; "window/showMessage" ])

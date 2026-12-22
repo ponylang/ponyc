@@ -232,7 +232,7 @@ class \nodoc\ iso _TwoURIsTest is WsUnitTest
       Compiler.compile(proj, [_DiagnosticErrors._stdlib()]
         where limit = PassFinaliser) as Program
     let auth = FileAuth(h.env.root)
-    let folders = ws.WorkspaceFolders(auth, [client_dir])?
+    let folders = ws.WorkspaceFolders(auth, [client_dir])
     _TwoURIsClient(
       h,
       auth,

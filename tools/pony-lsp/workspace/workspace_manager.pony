@@ -151,7 +151,7 @@ actor WorkspaceManager
       let path = data.folder.path
       try
         let known = this._modules(path)?.data
-        let best = known.or_better(data)
+        let best = known.combine(data)
         if best isnt known then
           this._modules(path) = ModuleState.create(best, this._channel)
         end

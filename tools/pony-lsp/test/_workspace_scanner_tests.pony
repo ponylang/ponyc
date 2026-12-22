@@ -2,6 +2,7 @@ use "collections"
 use "files"
 use "itertools"
 use "pony_test"
+use ".."
 use "../workspace"
 
 primitive \nodoc\ _WorkspaceScannerTests is TestList
@@ -17,12 +18,20 @@ primitive \nodoc\ _WorkspaceScannerTests is TestList
     test(WsTest(_WorkspaceWithoutCorral))
     test(WsTest(_WorkspaceWithoutCorralDir))
     test(WsTest(_WorkspaceModuleAtRootTest))
+    test(WsTest(_ScannerDiamondTest))
+    test(WsTest(_ScannerLayoutTest.broken_dependency()))
+    test(WsTest(_ScannerLayoutTest.between()))
     ifdef not windows then
       // On Windows, neither the compiler nor the server resolves symlinks.
       test(WsTest(_ScannerLinkedPackageTest))
       test(WsTest(_ScannerSharedPackageTest.linked_dependency()))
       test(WsTest(_ScannerSharedPackageTest.linked_package()))
       test(WsTest(_ScannerSharedPackageTest.without_project()))
+      test(WsTest(_ScannerProjectCycleTest))
+      test(WsTest(_ScannerLayoutTest.link_first()))
+      test(WsTest(_ScannerLayoutTest.cycle_outside()))
+      test(WsTest(_ScannerLayoutTest.nested()))
+      test(WsTest(_ScannerLayoutTest.linked_package()))
     end
 
 class \nodoc\ iso _WorkspaceWithCorralJsonTest is WsUnitTest
@@ -306,7 +315,8 @@ class \nodoc\ iso _WorkspaceWithCorralAndCyclicDependencies is WsUnitTest
       p1_path.join("p1")?.path,
       p1.folder.path
     )
-    AssertDependenciesEq(h, [p2_path], p1.dependencies)
+    // A package of p2 that p1 uses can use p1.
+    AssertDependenciesEq(h, [p1_path; p2_path], p1.dependencies)
 
     // p2 depending on p1
     let p2 = modules.shift()?
@@ -315,7 +325,7 @@ class \nodoc\ iso _WorkspaceWithCorralAndCyclicDependencies is WsUnitTest
       p2_path.join("p2")?.path,
       p2.folder.path
     )
-    AssertDependenciesEq(h, [p1_path], p2.dependencies)
+    AssertDependenciesEq(h, [p1_path; p2_path], p2.dependencies)
 
     // - cyclic  - with correct dependencies (p1, p2)
     let p0 = modules.shift()?
@@ -525,7 +535,7 @@ class \nodoc\ iso _WorkspaceModuleAtRootTest is WsUnitTest
   fun apply(workspace: FilePath, h: TestHelper) ? =>
     let auth = FileAuth(h.env.root)
     for path in [workspace.path; workspace.path + "/"].values() do
-      let folder = WorkspaceFolders(auth, [path])?.folders(0)?.path
+      let folder = WorkspaceFolders(auth, [path]).folders(0)?.path
       let modules = WorkspaceScanner(FakeChannel).scan(folder)
       h.assert_eq[USize](1, modules.size())
       h.assert_eq[String](Path.base(workspace.path), modules(0)?.name)
@@ -653,3 +663,274 @@ class \nodoc\ iso _ScannerSharedPackageTest is WsUnitTest
       end
     end
     h.assert_true(found, "package foo wasn't found")
+
+class \nodoc\ iso _ScannerProjectCycleTest is WsUnitTest
+  """
+  Two projects depend on each other through symlinks. The scan starts from each
+  of them, and reads both once each time. Each project has the other one and
+  itself as a dependency.
+
+  With three projects, a scan that follows the links in circles doesn't end, so
+  the test would never fail.
+  """
+  let _names: Array[String] val = ["m1"; "m2"]
+
+  fun name(): String => "workspace/scanner/corral/project_cycle"
+
+  fun setup_workspace(builder: WorkspaceBuilder) =>
+    for name' in _names.values() do
+      let deps = Array[String]
+      for other in _names.values() do
+        if other != name' then
+          deps.push("{\"locator\": \"./" + other + "\"}")
+        end
+      end
+      builder.dir(name')
+        .file("corral.json", "{\"deps\": [" + ", ".join(deps.values()) + "]}")
+        .file(name' + ".pony", "primitive P\n")
+    end
+
+  fun apply(workspace: FilePath, h: TestHelper) ? =>
+    h.long_test(20_000_000_000)
+    let root = workspace.canonical()?
+    for name' in _names.values() do
+      for other in _names.values() do
+        if other != name' then
+          let link = root.join(name')?.join(other)?
+          h.assert_true(root.join(other)?.symlink(link), link.path)
+        end
+      end
+    end
+
+    let channel = _CorralReads(h)
+    let modules = WorkspaceScanner(channel).scan(root)
+    h.assert_eq[USize](2, modules.size())
+    for module in modules.values() do
+      let resolved = Array[String]
+      for dependency in module.dependencies.values() do
+        h.assert_ne[String](module.folder.path, dependency.path)
+        resolved.push(Path.base(dependency.canonical()?.path))
+      end
+      h.assert_array_eq_unordered[String](_names, resolved, module.name)
+    end
+    channel.expect(4)
+
+actor \nodoc\ _CorralReads is Channel
+  """
+  Counts how many times a `corral.json` is read.
+  """
+  let _h: TestHelper
+  var _reads: USize = 0
+
+  new create(h: TestHelper) =>
+    _h = h
+
+  be expect(reads: USize) =>
+    _h.assert_eq[USize](reads, _reads)
+    _h.complete(true)
+
+  be log(data: String, message_type: MessageType = Debug) =>
+    if data.at("corral.json @ ") then _reads = _reads + 1 end
+
+  be send(msg: Message val) => None
+  be set_notifier(notifier: Notifier tag) => None
+  be dispose() => None
+
+class \nodoc\ iso _ScannerLayoutTest is WsUnitTest
+  """
+  Checks the dependencies of one module in a workspace. All paths are relative
+  to the workspace. Each project has one package in its directory. A symlink in
+  a project is also in the list of its packages.
+  """
+  let _name: String
+  let _projects: Array[(String, Array[String] val)] val
+  let _links: Array[(String, String)] val
+  let _scanned: String
+  let _module: String
+  let _expected: Array[String] val
+    """
+    The first one must be first, because it is from the nearest project. The
+    order of the others doesn't matter.
+    """
+
+  new iso link_first() =>
+    """
+    The project gets to c/b by a link before it gets there by its own path. sub
+    is in c/b, and still has the dependencies of the scanned project.
+    """
+    _name = "link_first"
+    _projects =
+      [ ("", ["./l"; "./c"])
+        ("c", ["./b"])
+        ("c/b", ["./sub"])
+        ("c/b/sub", ["github.com/x/y.git"]) ]
+    _links = [("l", "c/b")]
+    _scanned = ""
+    _module = "c/b/sub"
+    // l and c/b are the same directory. Different projects depend on each.
+    _expected = ["_corral/github_com_x_y"; "l"; "c"; "c/b"; "c/b/sub"]
+
+  new iso cycle_outside() =>
+    """
+    Two projects use each other, and only one of them is scanned.
+    """
+    _name = "cycle_outside"
+    _projects = [("m1", ["./m2"]); ("m2", ["./m1"])]
+    _links = [("m1/m2", "m2"); ("m2/m1", "m1")]
+    _scanned = "m1"
+    _module = "m2"
+    _expected = ["m1/m2/m1"; "m1/m2"]
+
+  new iso nested() =>
+    """
+    b is in the directory of a, but isn't a dependency of it. b has its own
+    dependencies.
+    """
+    _name = "nested"
+    let corral = "_corral/github_com_x_"
+    _projects =
+      [ ("", ["github.com/x/a.git"; "github.com/x/c.git"])
+        (corral + "a", [])
+        (corral + "a/b", ["github.com/x/y.git"])
+        (corral + "c", ["./l"]) ]
+    _links = [(corral + "c/l", corral + "a/b")]
+    _scanned = ""
+    _module = corral + "a/b"
+    _expected = [corral + "y"]
+
+  new iso linked_package() =>
+    """
+    z has a link to a package that a contains. Only a has its dependencies.
+    """
+    _name = "linked_package_in_dependency"
+    let corral = "_corral/github_com_x_"
+    _projects =
+      [ ("", ["github.com/x/r.git"])
+        (corral + "r", ["./z"; "./a"])
+        (corral + "r/a", ["github.com/x/y.git"])
+        (corral + "r/z", []) ]
+    _links = [(corral + "r/z/link", corral + "r/a")]
+    _scanned = ""
+    _module = corral + "r/a"
+    _expected =
+      [corral + "y"; corral + "r/z"; corral + "r/a"]
+
+  new iso between() =>
+    """
+    a contains a dependency of the project, but doesn't have it as its own.
+    """
+    _name = "between"
+    _projects =
+      [("", ["./a/m"]); ("a", []); ("a/m", ["./n"]); ("a/m/n", [])]
+    _links = []
+    _scanned = ""
+    _module = "a/m"
+    _expected = ["a/m/n"; "a/m"]
+
+  new iso broken_dependency() =>
+    """
+    The corral.json of a dependency is invalid. The other one is still found.
+    """
+    _name = "broken_dependency"
+    _projects = [("", ["./a"; "./b"]); ("a", ["\""]); ("b", ["./c"])]
+    _links = []
+    _scanned = ""
+    _module = ""
+    _expected = ["a"; "b"; "b/c"]
+
+  fun name(): String => "workspace/scanner/corral/" + _name
+
+  fun setup_workspace(builder: WorkspaceBuilder) =>
+    None
+
+  fun apply(workspace: FilePath, h: TestHelper) ? =>
+    let root = workspace.canonical()?
+    for (dir, locators) in _projects.values() do
+      let deps = Array[String]
+      for locator in locators.values() do
+        deps.push("{\"locator\": \"" + locator + "\"}")
+      end
+      let path = _join(root, dir)
+      h.assert_true(path.mkdir(), path.path)
+      // The scan doesn't follow symlinks to look for packages.
+      let packages = Array[String]
+      for (link, _) in _links.values() do
+        if (Path.dir(link) == dir) or ((dir == "") and (Path.dir(link) == "."))
+        then
+          packages.push("\"" + Path.base(link) + "\"")
+        end
+      end
+      _write(
+        path.join("corral.json")?,
+        "{\"packages\": [" + ", ".join(packages.values()) + "], \"deps\": [" +
+          ", ".join(deps.values()) + "]}")?
+      _write(path.join("p.pony")?, "primitive P\n")?
+    end
+    for (link, target) in _links.values() do
+      h.assert_true(root.join(target)?.symlink(root.join(link)?), link)
+    end
+
+    let expected = Array[String]
+    for path in _expected.values() do expected.push(_join(root, path).path) end
+    var found = false
+    for module in
+      WorkspaceScanner(FakeChannel).scan(_join(root, _scanned)).values()
+    do
+      if module.folder.path == _join(root, _module).path then
+        found = true
+        let paths = Array[String]
+        for dependency in module.dependencies.values() do
+          paths.push(dependency.path)
+        end
+        h.assert_array_eq_unordered[String](expected, paths)
+        h.assert_eq[String](expected(0)?, paths(0)?)
+      end
+    end
+    h.assert_true(found, "module not found")
+
+  fun _join(root: FilePath, path: String): FilePath =>
+    try root.join(path)? else root end
+
+  fun _write(path: FilePath, text: String) ? =>
+    with file = CreateFile(path) as File do file.write(text) end
+
+class \nodoc\ iso _ScannerDiamondTest is WsUnitTest
+  """
+  Two dependencies of a project use the same one. Both have its dependencies.
+  """
+  fun name(): String => "workspace/scanner/corral/diamond"
+
+  fun setup_workspace(builder: WorkspaceBuilder) =>
+    builder.file("corral.json", _deps(["a"; "b"]))
+    let corral = builder.dir("_corral")
+    for (name', deps) in
+      [ as (String, Array[String] val):
+        ("a", ["c"]); ("b", ["c"]); ("c", ["d"]); ("d", []) ].values()
+    do
+      corral.dir("github_com_x_" + name')
+        .file("corral.json", _deps(deps))
+        .file("p.pony", "primitive P\n")
+    end
+
+  fun _deps(names: Array[String] val): String =>
+    let locators = Array[String]
+    for name' in names.values() do
+      locators.push("{\"locator\": \"github.com/x/" + name' + ".git\"}")
+    end
+    "{\"deps\": [" + ", ".join(locators.values()) + "]}"
+
+  fun apply(workspace: FilePath, h: TestHelper) ? =>
+    let root = workspace.canonical()?
+    var checked: USize = 0
+    for module in WorkspaceScanner(FakeChannel).scan(root).values() do
+      let name' = Path.base(module.folder.path)
+      if (name' == "github_com_x_a") or (name' == "github_com_x_b") then
+        AssertDependenciesEq(
+          h,
+          [ root.join("_corral/github_com_x_c")?
+            root.join("_corral/github_com_x_d")? ],
+          module.dependencies)
+        checked = checked + 1
+      end
+    end
+    h.assert_eq[USize](2, checked)
