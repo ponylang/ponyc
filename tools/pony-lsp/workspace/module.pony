@@ -11,8 +11,8 @@ type ModuleOrigin is (InProject | LinkedFromProject | NoProject)
 
 primitive InProject
   """
-  The module is in the directory of a project with a `corral.json`. That
-  project has the right dependencies for it.
+  The module is in the directory of a project with a `corral.json`, which is the
+  project that the scan started from or is in its directory.
   """
   fun rank(): U8 => 2
 
@@ -45,37 +45,55 @@ class val ModuleData is Comparable[ModuleData val]
   // dependencies, full paths
   let dependencies: Array[FilePath] val
   let origin: ModuleOrigin
+  let project: String
+    """
+    The compiler's path of the project that it was found in, or an empty string.
+    """
 
   new val create(
     name': String,
     folder': FilePath,
     dependencies': Array[FilePath] val,
-    origin': ModuleOrigin)
+    origin': ModuleOrigin,
+    project': String)
   =>
     name = name'
     folder = folder'
     dependencies = dependencies'
     origin = origin'
+    project = project'
 
-  fun val or_better(that: ModuleData): ModuleData =>
+  fun val combine(that: ModuleData): ModuleData =>
     """
     Combine this with `that`, which is for the same folder. A project that
-    contains the module wins over a project that reaches it through a symlink,
-    and both win over no project. If both are from projects that reach it
-    through a symlink, the result has the dependencies of both, because the
-    module can be used in either. Otherwise, the result of a tie is this.
+    contains the module wins over a project that only has a symlink to it, and
+    both win over no project.
+
+    Several projects can contain the module, if one is in another. Then the
+    result has the dependencies of all of them, those of the nearest one first.
+    The module can use a package that only an outer project depends on. The same
+    applies to several projects with a symlink to it.
     """
-    if that.origin.rank() > origin.rank() then
-      return that
+    if origin.rank() != that.origin.rank() then
+      return if origin.rank() > that.origin.rank() then this else that end
     end
-    if (that.origin is LinkedFromProject) and (origin is LinkedFromProject) then
-      let all = recover trn Array[FilePath] end
-      for list in [dependencies; that.dependencies].values() do
-        for dependency in list.values() do all.push(dependency) end
+    (let first, let second) =
+      if that.project.size() > project.size() then
+        (that, this)
+      else
+        (this, that)
       end
-      return ModuleData(name, folder, consume all, origin)
+    let all = recover trn Array[FilePath] end
+    let paths = Set[String]
+    for list in [first.dependencies; second.dependencies].values() do
+      for dependency in list.values() do
+        if not paths.contains(dependency.path) then
+          paths.set(dependency.path)
+          all.push(dependency)
+        end
+      end
     end
-    this
+    ModuleData(first.name, folder, consume all, origin, first.project)
 
   fun debug(): String =>
     """
@@ -129,7 +147,7 @@ primitive ModuleDataBuilder
   """
   fun from_path(folder: FilePath): ModuleData =>
     let name = Path.base(folder.path)
-    ModuleData.create(name, folder, [], NoProject)
+    ModuleData.create(name, folder, [], NoProject, "")
 
 
 

@@ -550,7 +550,7 @@ class \nodoc\ iso _AwaitingCompilationTest is WsUnitTest
   fun apply(dir: FilePath, h: TestHelper) ? =>
     h.long_test(60_000_000_000)
     let root = dir.canonical()?
-    let folders = ws.WorkspaceFolders(FileAuth(h.env.root), [root.path])?
+    let folders = ws.WorkspaceFolders(FileAuth(h.env.root), [root.path])
     _AwaitingClient(h, root, folders, _steps)
 
 actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
