@@ -6289,7 +6289,7 @@ TEST_F(CodegenTest, IftypeJumpInOperatorsReferencesAndAssignments)
 
   auto* module = llvm::unwrap(compile->module);
   auto* fn_jump = find_defined_function_with_prefix(
-    *module, "Main_box_union_tuple_assign_used_U32");
+    *module, "Main_box_union_tuple_assign_used__U32");
   ASSERT_NE(fn_jump, nullptr);
   const auto* y_jump = find_entry_alloca(*fn_jump, "y");
   ASSERT_NE(y_jump, nullptr);
@@ -6300,7 +6300,7 @@ TEST_F(CodegenTest, IftypeJumpInOperatorsReferencesAndAssignments)
   EXPECT_FALSE(audit_jump.end_while_dead);
 
   auto* fn_ok = find_defined_function_with_prefix(
-    *module, "Main_box_union_tuple_assign_used_String");
+    *module, "Main_box_union_tuple_assign_used__String");
   ASSERT_NE(fn_ok, nullptr);
   const auto* y_ok = find_entry_alloca(*fn_ok, "y");
   ASSERT_NE(y_ok, nullptr);

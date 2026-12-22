@@ -3478,7 +3478,7 @@ TEST_F(GenMutateCodegenTest, AmrDivAndRemOnlyInIntegerInstantiation)
     auto functions = selecting_functions(records[0]->id);
     EXPECT_FALSE(functions.empty()) << line;
     for(const auto& name : functions)
-      EXPECT_NE(name.find("_apply_U64_"), std::string::npos) << line
+      EXPECT_NE(name.find("_apply__U64_"), std::string::npos) << line
         << ": " << name;
   }
 }
