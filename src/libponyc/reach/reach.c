@@ -2743,6 +2743,32 @@ bool reach_method_is_partial(reach_method_t* m)
   return partial;
 }
 
+reach_method_t* reach_method_for_slot(reach_type_t* t, const char* name,
+  reach_method_t* m)
+{
+  reach_method_name_t* n = reach_method_name(t, name);
+
+  if(n == NULL)
+    return NULL;
+
+  size_t index = HASHMAP_UNKNOWN;
+  return reach_mangled_get(&n->r_mangled, m, &index);
+}
+
+bool reach_params_same_representation(reach_method_t* a, reach_method_t* b)
+{
+  if(a->param_count != b->param_count)
+    return false;
+
+  for(size_t i = 0; i < a->param_count; i++)
+  {
+    if(strcmp(a->params[i].type->mangle, b->params[i].type->mangle) != 0)
+      return false;
+  }
+
+  return true;
+}
+
 // Whether a type that the concrete type lists after `is`, directly or through
 // another listed type, is a subtype of the abstract type, alone or together
 // with the others. The program may never reach those types: a value can pass

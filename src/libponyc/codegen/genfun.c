@@ -1118,34 +1118,25 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
   codegen_finishfun(c);
   ponyint_pool_free_size(buf_size, args);
 
-  // For forwarding behaviors/constructors on actors, add a dispatch case that
-  // traces with the forwarding method's params (the trait's capabilities) but
-  // calls the concrete method's handler.
+  // On an actor, add a dispatch case that calls the concrete method's handler,
+  // so that a send through the supertype can be traced at the send site. The
+  // case casts the arguments to the handler's parameter types and traces them
+  // as m's, so both methods must take their parameters with the same
+  // representations. Both must be behaviors or constructors: a concrete fun has
+  // no handler, and a supertype's fun has no message type.
   //
-  // Only do this when all parameter types are structurally equivalent between
-  // the forwarding and concrete methods — i.e. the forwarding was created
-  // solely because of a trace-kind (cap) difference. We compare mangles
-  // rather than reach_type_t pointers because compound types with different
-  // capabilities (e.g. (B iso, A iso) vs (B val, A val)) produce different
-  // reach_type_t instances but identical mangles. When the types themselves
-  // differ (e.g. a tuple vs Any), the LLVM types are incompatible and the
-  // existing forwarding sender path handles dispatch correctly without a
-  // separate dispatch case.
+  // can_inline_message_send must reject a send that has no case here, which
+  // would be undefined behavior, and a send from a method with this mangled
+  // name whose parameters trace differently from m's.
   if(t->underlying == TK_ACTOR)
   {
     token_id fun_id = ast_id(m->fun->ast);
+    token_id fun_id2 = ast_id(m2->fun->ast);
 
-    if((fun_id == TK_BE) || (fun_id == TK_NEW))
+    if(((fun_id == TK_BE) || (fun_id == TK_NEW)) &&
+      ((fun_id2 == TK_BE) || (fun_id2 == TK_NEW)))
     {
-      bool types_match = (m->param_count == m2->param_count);
-
-      for(size_t i = 0; types_match && (i < m->param_count); i++)
-      {
-        if(strcmp(m->params[i].type->mangle, m2->params[i].type->mangle) != 0)
-          types_match = false;
-      }
-
-      if(types_match)
+      if(reach_params_same_representation(m, m2))
       {
         pony_assert(c_m2->func_handler != NULL);
         add_dispatch_case(c, t, m->params, m->vtable_index,
@@ -1243,6 +1234,13 @@ void genfun_param_attrs(compile_t* c, reach_type_t* t, reach_method_t* m,
 
   while(param != NULL)
   {
+    // One forwarding method can stand for methods of several supertypes, whose
+    // parameters can have different capabilities and types from m's. So m's
+    // parameters don't show whether an argument is unaliased or how many of its
+    // bytes are dereferenceable. The receiver always has type t.
+    if(m->forwarding && (i > 0))
+      return;
+
     LLVMTypeRef m_type = LLVMTypeOf(param);
     if(LLVMGetTypeKind(m_type) == LLVMPointerTypeKind)
     {
