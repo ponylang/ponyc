@@ -17,7 +17,6 @@
 #include "../type/alias.h"
 #include "../type/cap.h"
 #include "../type/typealias.h"
-#include "../type/lookup.h"
 #include "ponyassert.h"
 
 typedef enum
@@ -172,39 +171,6 @@ static match_weight_t case_weight(compile_t* c, ast_t* ast)
     return WEIGHT_UNLIKELY;
 
   return WEIGHT_NONE;
-}
-
-static ast_t* eq_param_type(compile_t* c, ast_t* pattern)
-{
-  ast_t* pattern_type = deferred_reify(c->frame->reify, ast_type(pattern),
-    c->opt);
-
-  if(has_isect(pattern_type))
-  {
-    // gen_pattern_eq can call a method that takes more types than the eq method
-    // that the type checker used. A runtime type test ignores capabilities, and
-    // the type checker compared the operand's capabilities only with the
-    // parameter of the method that it used. So test for that parameter's type.
-    ast_free_unattached(pattern_type);
-    return reach_pattern_eq_type(c->frame->reify, pattern, c->opt);
-  }
-
-  // Pass from=NULL so lookup skips its private-access checks (which are gated on
-  // from != NULL && opt != NULL). Codegen must not re-enforce access control,
-  // which is why this historically passed a NULL opt; but opt is now needed so
-  // the subtype machinery (is_bare) can intern into this compilation's table.
-  deferred_reification_t* fun = lookup(c->opt, NULL, pattern_type, c->str_eq);
-
-  AST_GET_CHILDREN(fun->ast, cap, id, typeparams, params, result, guard,
-    partial);
-  ast_t* param = ast_child(params);
-  ast_t* type = ast_childidx(param, 1);
-
-  ast_t* r_type = deferred_reify(fun, type, c->opt);
-
-  ast_free_unattached(pattern_type);
-  deferred_reify_free(fun);
-  return r_type;
 }
 
 static bool check_nominal(compile_t* c, LLVMValueRef desc, ast_t* pattern_type,
@@ -514,7 +480,7 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
       break;
 
     default:
-      leaf_type = eq_param_type(c, pattern);
+      leaf_type = reach_pattern_eq_type(c->frame->reify, pattern, c->opt);
 
       if(!prefix_check_leaf(c, prefix, slotp, leaf_type))
       {
@@ -1053,7 +1019,8 @@ static match_result_t static_value(compile_t* c, LLVMValueRef value,
   LLVMBasicBlockRef next_block)
 {
   // Get the type of the right-hand side of the pattern's eq() function.
-  ast_t* param_type = eq_param_type(c, pattern);
+  ast_t* param_type = reach_pattern_eq_type(c->frame->reify, pattern,
+    c->opt);
 
   if(!prefix_check_leaf(c, prefix, slotp, param_type))
   {

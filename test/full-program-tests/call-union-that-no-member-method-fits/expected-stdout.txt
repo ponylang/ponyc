@@ -1,0 +1,16 @@
+1 4,3 2 6 7 error 8
+1 3,b b b 7 70 8
+2 4,5 2 7 8 71 8
+1 3,b b b 7 70 8
+1 4,3 2 6 7 error 8
+1 4,3 2 6 7 error 8
+1
+2
+1
+9
+9
+9
+yes no no
+13 3 13 3
+true true true true
+670

@@ -508,10 +508,10 @@ static void incompatible_method_error(reach_type_t* t, const char* name,
     name, ast_print_type(t->ast, opt->strtab));
 }
 
-// Whether a type can have no method for a receiver capability although the type
-// checker accepts a call for another one. The members' methods can have a common
-// signature for only some receiver capabilities, because `this->` gives them
-// different types.
+// Whether a type has members whose methods can differ. It can have no method
+// for a receiver capability although the type checker accepts a call for
+// another one. A constraint that uses `this->` can reject the type arguments
+// for only some receiver capabilities.
 static bool can_lack_method(reach_type_t* t)
 {
   return (t->underlying == TK_UNIONTYPE) || has_isect(t->ast);
@@ -552,10 +552,11 @@ static reach_method_name_t* add_method_name(reach_type_t* t, const char* name,
         return NULL;
       }
 
-      // The lookup can fail on a union when a call doesn't, because it doesn't
-      // have the receiver, and because it uses one member's method for an
-      // intersection. Treat an ordinary method as a box function then, which
-      // has an entry for each of ref, val and box.
+      // The lookup can fail on a union when a call doesn't. It doesn't have the
+      // receiver, it uses one member's method for an intersection, and it needs
+      // one member's method to be a supertype of the others. Treat an ordinary
+      // method as a box function then, which has an entry for each of ref, val
+      // and box.
       n->id = (fun != NULL) ? ast_id(fun->ast) : TK_FUN;
       n->cap = (fun != NULL) ? ast_id(ast_child(fun->ast)) :
         (lookup_is_bare(t->ast, name) ? TK_AT : TK_BOX);
@@ -630,6 +631,11 @@ typedef struct callable_t
 {
   deferred_reification_t* fun;
   ast_t* signature;
+  // Whether `signature` combines those of a union's members. `fun` is then the
+  // method of one of them.
+  bool combined;
+  // Whether no call can run a method with a combined signature.
+  bool conflict;
   // When this is the method of a union's member, whether a call on the union
   // can be checked against it, and whether an earlier method in the union has
   // the same signature.
@@ -692,6 +698,8 @@ static callable_t* new_callable(deferred_reification_t* fun, bool bare,
   callable_t* c = POOL_ALLOC(callable_t);
   c->fun = fun;
   c->signature = deferred_reify_method_def(fun, fun->ast, opt);
+  c->combined = false;
+  c->conflict = false;
   c->use = true;
   c->repeated = false;
   c->next = NULL;
@@ -797,16 +805,19 @@ static bool is_repeated(callable_t** members, size_t i, callable_t* c,
   return false;
 }
 
+static callable_t* union_callable(callable_t** members, size_t count,
+  pass_opt_t* opt);
+
 // The methods that a call on `type` can be checked against, in the order of the
 // members. For an intersection, those are the methods of each member. For a
 // union, a member's method counts only if every member has a method that is a
-// subtype of it, and equal signatures are listed once. The method of an object
-// that satisfies `type` is a subtype of them all. The list has only bare
-// methods when `cap` is TK_AT, and only ordinary ones otherwise.
-// union_candidates in lookup.c applies the same rule for unions to choose the
-// method that a call is checked against. If callable_methods leaves out
-// a method that union_candidates accepts, a valid call can fail with "can't
-// find a compatible '...' method on type '...'".
+// subtype of it, and equal signatures are listed once. If no method
+// counts, the list has one method that combines the members'. The call can
+// have been checked against a supertype of the union, or for another receiver
+// capability. The method of an object that satisfies `type` is a subtype of all
+// the methods in the list, except that a combined method's parameters can have
+// weaker capabilities. The list has only bare methods when `cap` is TK_AT,
+// and only ordinary ones otherwise.
 static callable_t* callable_methods(ast_t* type, ast_t* scope, token_id cap,
   const char* name, ast_t* typeargs, bool specialize, pass_opt_t* opt)
 {
@@ -845,20 +856,28 @@ static callable_t* callable_methods(ast_t* type, ast_t* scope, token_id cap,
     child = ast_sibling(child);
   }
 
+  callable_t* list = NULL;
+  callable_t** end = &list;
+
   // any_is_subtype reads the members' lists, so decide for every method before
   // moving any.
   if(ast_id(type) == TK_UNIONTYPE)
   {
+    bool any = false;
+
     for(size_t i = 0; i < count; i++)
     {
       for(callable_t* c = members[i]; c != NULL; c = c->next)
+      {
         c->use = !is_repeated(members, i, c, opt) &&
           every_member_has_subtype(members, count, c, opt);
+        any = any || c->use;
+      }
     }
-  }
 
-  callable_t* list = NULL;
-  callable_t** end = &list;
+    if(!any)
+      list = union_callable(members, count, opt);
+  }
 
   for(size_t i = 0; i < count; i++)
   {
@@ -1074,7 +1093,7 @@ static bool has_no_descriptor(ast_t* type, pass_opt_t* opt)
 }
 
 // A type that can hold every `a` and every `b`, both of which this takes
-// ownership of. Sets *conflict when no method can take both.
+// ownership of. Sets *conflict when there's no such type.
 static ast_t* join_types(ast_t* a, ast_t* b, bool* conflict, pass_opt_t* opt)
 {
   bool a_raw = has_no_descriptor(a, opt);
@@ -1103,8 +1122,8 @@ static ast_t* join_types(ast_t* a, ast_t* b, bool* conflict, pass_opt_t* opt)
     (ast_data(a_type) != ast_data(b_type)))
     *conflict = true;
 
-  // An argument is ephemeral when the method gets it, so a method that takes a
-  // val can implement one that takes an iso.
+  // An argument is ephemeral when the method gets it, and so is a result when
+  // the caller gets it. So a val can hold an iso.
   token_id cap, eph, b_cap, b_eph;
   single_cap(a_type, &cap, &eph);
   single_cap(b_type, &b_cap, &b_eph);
@@ -1116,89 +1135,156 @@ static ast_t* join_types(ast_t* a, ast_t* b, bool* conflict, pass_opt_t* opt)
   return r;
 }
 
-// A call is checked against one of the methods in `list`, and the one that runs
-// is a subtype of them all. So take what any of them takes, return what all of
-// them return, and raise an error only when all of them can. This doesn't
-// depend on which one the call was checked against. When they have no such
-// signature, no object satisfies the type, and codegen doesn't generate a call.
+// When `join` is true, replaces `type` with a type that can hold every value of
+// `type` and every value of `other`. Otherwise, replaces it with a type that
+// can hold every value that is in both. Sets *conflict if there's no such type.
+static void combine_type(ast_t* type, ast_t* other, bool join, bool* conflict,
+  pass_opt_t* opt)
+{
+  ast_t* r = join ?
+    join_types(ast_dup(type), ast_dup(other), conflict, opt) :
+    meet_types(type, other, opt);
+
+  if(r != NULL)
+    ast_replace(&type, r);
+  else
+    *conflict = true;
+}
+
+// Combines `other` into `signature`. When `isect` is true, the method that runs
+// is a subtype of both. So take what either takes, return what both return, and
+// raise an error only when both can. Otherwise, the method that runs is a
+// subtype of one of them, and it isn't known which. So take what both take,
+// return what either returns, and raise an error when either can.
+static void combine_signature(ast_t* signature, ast_t* other, bool isect,
+  bool* conflict, pass_opt_t* opt)
+{
+  AST_GET_CHILDREN(signature, cap, id, typeparams, params, result, guard,
+    can_error);
+  AST_GET_CHILDREN(other, o_cap, o_id, o_typeparams, o_params, o_result,
+    o_guard, o_can_error);
+
+  if(ast_childcount(params) != ast_childcount(o_params))
+  {
+    *conflict = true;
+    return;
+  }
+
+  ast_t* param = ast_child(params);
+  ast_t* o_param = ast_child(o_params);
+
+  while(param != NULL)
+  {
+    combine_type(ast_childidx(param, 1), ast_childidx(o_param, 1), isect,
+      conflict, opt);
+    param = ast_sibling(param);
+    o_param = ast_sibling(o_param);
+  }
+
+  combine_type(result, o_result, !isect, conflict, opt);
+
+  if((ast_id(o_can_error) == TK_QUESTION) != isect)
+    ast_setid(can_error, isect ? TK_NONE : TK_QUESTION);
+}
+
+// The signature for a call that is checked against one of the methods in
+// `list`. The one that runs is a subtype of them all. The signature doesn't
+// depend on which one the call was checked against. Sets *conflict when they
+// have no such signature. No call can run then.
+static ast_t* list_signature(callable_t* list, bool* conflict, pass_opt_t* opt)
+{
+  ast_t* signature = ast_dup(list->signature);
+  *conflict = *conflict || list->conflict;
+
+  for(callable_t* c = list->next; c != NULL; c = c->next)
+  {
+    *conflict = *conflict || c->conflict;
+    combine_signature(signature, c->signature, true, conflict, opt);
+  }
+
+  return signature;
+}
+
+// A method of a union that combines its members' methods. members[i] is the
+// list for one member. Returns NULL if a member has no method that the call can
+// use.
+//
+// The capability of a parameter can be weaker than that of the argument. If one
+// member takes an iso and another takes a val, the combined method takes a val.
+// So a message can't be traced with these types. The actor's own method sends
+// it.
+static callable_t* union_callable(callable_t** members, size_t count,
+  pass_opt_t* opt)
+{
+  for(size_t i = 0; i < count; i++)
+  {
+    if(members[i] == NULL)
+      return NULL;
+  }
+
+  callable_t* c = POOL_ALLOC(callable_t);
+  memset(c, 0, sizeof(callable_t));
+  c->combined = true;
+  c->use = true;
+
+  bool has_objects = false;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    // No call can run the method of a member whose methods conflict, but objects
+    // can satisfy the other members of the union.
+    bool no_object = false;
+    ast_t* signature = list_signature(members[i], &no_object, opt);
+
+    if(!has_objects)
+    {
+      deferred_reify_free(c->fun);
+      ast_free_unattached(c->signature);
+      c->fun = deferred_reify_dup(members[i]->fun);
+      c->signature = signature;
+      has_objects = !no_object;
+      continue;
+    }
+
+    if(!no_object)
+      combine_signature(c->signature, signature, false, &c->conflict, opt);
+
+    ast_free_unattached(signature);
+  }
+
+  c->conflict = c->conflict || !has_objects;
+  return c;
+}
+
+// Gives m the parameters, result and partiality of the methods in `list`.
 static void set_combined_types(reach_t* r, reach_method_t* m, callable_t* list,
   pass_opt_t* opt)
 {
-  ast_t* params = ast_childidx(m->fun->ast, 3);
-  size_t count = ast_childcount(params);
-  size_t size = count * sizeof(ast_t*);
-  ast_t** types = NULL;
+  ast_t* signature = list_signature(list, &m->conflict, opt);
+  AST_GET_CHILDREN(signature, cap, id, typeparams, params, result, guard,
+    can_error);
 
-  m->partial = true;
-  m->param_count = count;
+  m->partial = ast_id(can_error) == TK_QUESTION;
+  m->param_count = ast_childcount(params);
 
-  if(count > 0)
-  {
-    types = (ast_t**)ponyint_pool_alloc_size(size);
-    memset(types, 0, size);
-  }
-
-  for(callable_t* c = list; c != NULL; c = c->next)
-  {
-    AST_GET_CHILDREN(c->fun->ast, cap, id, typeparams, c_params, result, guard,
-      can_error);
-
-    if(ast_childcount(c_params) != count)
-    {
-      m->conflict = true;
-      continue;
-    }
-
-    m->partial = m->partial && (ast_id(can_error) == TK_QUESTION);
-    ast_t* param = ast_child(c_params);
-
-    for(size_t i = 0; i < count; i++)
-    {
-      ast_t* type = deferred_reify(c->fun, ast_type(param), opt);
-      types[i] = (types[i] == NULL) ? type :
-        join_types(types[i], type, &m->conflict, opt);
-      param = ast_sibling(param);
-    }
-
-    ast_t* c_result = deferred_reify(c->fun, result, opt);
-
-    if(m->combined_result == NULL)
-    {
-      m->combined_result = c_result;
-      continue;
-    }
-
-    ast_t* both = meet_types(m->combined_result, c_result, opt);
-    ast_free_unattached(c_result);
-
-    if(both == NULL)
-    {
-      m->conflict = true;
-      continue;
-    }
-
-    ast_free_unattached(m->combined_result);
-    m->combined_result = both;
-  }
-
-  if(count > 0)
+  if(m->param_count > 0)
   {
     m->params = (reach_param_t*)ponyint_pool_alloc_size(
-      count * sizeof(reach_param_t));
+      m->param_count * sizeof(reach_param_t));
     ast_t* param = ast_child(params);
 
-    for(size_t i = 0; i < count; i++)
+    for(size_t i = 0; i < m->param_count; i++)
     {
       m->params[i].name = ast_name(ast_child(param));
-      set_param_type(r, &m->params[i], types[i], opt);
+      set_param_type(r, &m->params[i], ast_dup(ast_childidx(param, 1)), opt);
       param = ast_sibling(param);
     }
-
-    ponyint_pool_free_size(size, types);
   }
 
+  m->combined_result = ast_dup(result);
   ast_set_scope(m->combined_result, NULL);
   m->result = add_type(r, m->combined_result, opt);
+  ast_free_unattached(signature);
 }
 
 // No type mangle may start with a character written here. make_mangled_name
@@ -2159,7 +2245,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
   deferred_reification_t* fun = NULL;
 
-  if(!internal && has_isect(t->ast))
+  if(!internal && can_lack_method(t))
   {
     bool bare = cap == TK_AT;
     bool specialize = t->underlying != TK_UNIONTYPE;
@@ -2167,14 +2253,17 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
     m->conflict = lookup_mixes_kinds(t->ast, n->name);
 
-    // A bare method has the types of one member's method. A call that they
-    // don't fit gets its own method from reach_bare_call_method. So use the
-    // method that lookup gives, even if `typeargs` don't meet its constraints.
-    if(bare)
+    // The method that lookup gives for a union is a supertype of the other
+    // members' methods. A bare method of an intersection has the types of one
+    // member's method. A call that they don't fit gets its own method from
+    // reach_bare_call_method. So use the method that lookup gives, even if
+    // `typeargs` don't meet its constraints.
+    if(bare || !has_isect(t->ast))
     {
       fun = lookup_for_cap(t->ast, cap, n->name, opt);
 
-      if((fun != NULL) && ((ast_id(ast_child(fun->ast)) != TK_AT) ||
+      if((fun != NULL) &&
+        (((ast_id(ast_child(fun->ast)) == TK_AT) != bare) ||
         !takes_typearg_count(fun, typeargs)))
       {
         deferred_reify_free(fun);
@@ -2197,7 +2286,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
       m->fun = list->fun;
       m->typeargs = m->fun->method_typeargs;
 
-      if(bare)
+      if(bare && !list->combined)
       {
         m->noalloc = ast_has_annotation(m->fun->ast, "noalloc", opt->strtab);
         set_method_types(r, m, opt);
@@ -2205,10 +2294,11 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
         // m->fun can be ordinary, but then no object has m.
         m->partial = false;
       } else {
-        // This leaves m->noalloc false. Types that don't implement the member
-        // with `noalloc` can get m too. That member's own method gives
-        // `noalloc` to the types that do, unless add_rmethod_to_subtype leaves
-        // it out.
+        // This leaves m->noalloc false. Calling an object's own method through
+        // m can box a value. Types that don't implement the member with
+        // `noalloc` can get m too. For an intersection, that member's own
+        // method gives `noalloc` to the types that do, unless
+        // add_rmethod_to_subtype leaves it out.
         set_combined_types(r, m, list, opt);
       }
 
@@ -3742,9 +3832,26 @@ static reach_type_t* add_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
   pass_opt_t* opt)
 {
+  // The type checker has already checked that the pattern can use private types.
+  const char* name = stringtab(opt->strtab, "eq");
   ast_t* type = ast_type(pattern);
-  deferred_reification_t* eq = lookup_call(opt, pattern, type,
-    stringtab(opt->strtab, "eq"), NULL, true, false);
+  ast_t* pattern_type = deferred_reify(reify, type, opt);
+  deferred_reification_t* eq = NULL;
+
+  if(!has_isect(pattern_type))
+    eq = lookup_try(opt, NULL, pattern_type, name, true);
+
+  if(eq != NULL)
+  {
+    ast_t* param = ast_child(ast_childidx(eq->ast, 3));
+    ast_t* r_type = deferred_reify(eq, ast_childidx(param, 1), opt);
+    ast_free_unattached(pattern_type);
+    deferred_reify_free(eq);
+    return r_type;
+  }
+
+  ast_free_unattached(pattern_type);
+  eq = lookup_call(opt, pattern, type, name, NULL, false, true);
   pony_assert(eq != NULL);
 
   ast_t* param = ast_child(ast_childidx(eq->ast, 3));
@@ -3767,19 +3874,11 @@ static void reachable_value_pattern(reach_t* r, reach_method_t* m,
     // type will be reified in reachable_method
     reachable_method(r, m->fun, type, stringtab(opt->strtab, "eq"), NULL, opt);
 
-    ast_t* pattern_type = deferred_reify(m->fun, type, opt);
+    // Codegen tests the operand for this type.
+    ast_t* eq_type = reach_pattern_eq_type(m->fun, ast, opt);
+    add_type(r, eq_type, opt);
+    ast_free_unattached(eq_type);
 
-    if(has_isect(pattern_type))
-    {
-      // The combined eq method can take more types than the one that the type
-      // checker used. Codegen tests the operand for the parameter type of the
-      // type checker's method.
-      ast_t* eq_type = reach_pattern_eq_type(m->fun, ast, opt);
-      add_type(r, eq_type, opt);
-      ast_free_unattached(eq_type);
-    }
-
-    ast_free_unattached(pattern_type);
     reachable_expr(r, m, ast, opt);
   }
 }

@@ -2286,9 +2286,7 @@ static bool is_repeated(method_call_t* call, candidate_t** members, size_t i,
 }
 
 // A member's method can be used for a call on the union when every member has
-// one that is a subtype of it. callable_methods in reach.c applies the same
-// rule to choose what the generated code can call. If this accepts a method
-// that callable_methods leaves out, a valid call can fail there.
+// one that is a subtype of it.
 static candidate_t* union_candidates(pass_opt_t* opt, method_call_t* call,
   ast_t* type)
 {
