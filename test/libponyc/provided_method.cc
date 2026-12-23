@@ -2,6 +2,7 @@
 #include <platform.h>
 
 #include <ast/error.h>
+#include <pkg/package.h>
 
 #include <string.h>
 
@@ -790,4 +791,82 @@ TEST_F(ProvidedMethodTest, LoneSpecializationReportedWhereWritten)
   errormsg_t* e = errors_get_first(opt.check.errors);
   ASSERT_NE((errormsg_t*)NULL, e);
   ASSERT_EQ((size_t)2, e->line);
+}
+
+TEST_F(ProvidedMethodTest, NoteShowsTypeThatGivesMethodWhenGuardDiffers)
+{
+  // The guard of f isn't the same in S as in T after it is simplified. The note
+  // still points to T in S's provides list, and not to U.
+  const char* src =
+    "trait U\n"
+
+    "trait T[P: Any val]\n"
+    "  fun f[X: P](): Any tag => None\n"
+    "  fun f[X: P](): Any tag iftype P <: U8 and X <: U8 => this\n"
+
+    "struct S[P: Any val] is\n"
+    "  (U &\n"
+    "  T[P])\n";
+
+  const char* errs[] = {
+    "a struct can't inherit a method that uses 'this' as a value", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((errormsg_t*)NULL, e->frame);
+  ASSERT_STREQ("in method 'f' inherited by S from T", e->frame->msg);
+  ASSERT_EQ((size_t)7, e->frame->line);
+}
+
+TEST_F(ProvidedMethodTest, DefaultArgumentFromTraitWhenGuardDiffers)
+{
+  // T's specialization always holds in T[String, String], so a type that
+  // provides that directly doesn't get the unguarded f. Through N, C gets both.
+  // The default argument has to be checked in T, because only T's package has
+  // _Default.
+  const char* pkg =
+    "primitive _Default\n"
+    "  fun apply(): U8 => 7\n"
+
+    "trait T[P: Any #any, S: Any #any]\n"
+    "  fun f[X: P, Y: X](n: U8 = _Default()): U8 => n\n"
+    "  fun f[X: P, Y: X](n: U8 = _Default()): U8\n"
+    "    iftype X <: P and S <: X => 1\n"
+
+    "trait N[A: Any #any] is T[A, A]\n";
+
+  const char* src =
+    "use \"pkg\"\n"
+
+    "class C is N[String]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => C.f[String, String]()\n";
+
+  module_add_magic_src("pkg", pkg, &opt);
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(ProvidedMethodTest, NoteShowsTypeArgumentsThatGiveMethodWhenGuardDiffers)
+{
+  // Only T[P, U8] gives S the specialization with a body.
+  const char* src =
+    "trait T[P: Any val, Z: Any val]\n"
+    "  fun f[X: P](): Any tag => None\n"
+    "  fun f[X: P](): Any tag iftype Z <: String and P <: U8 and X <: U8\n"
+    "  fun f[X: P](): Any tag iftype Z <: U8 and P <: U8 and X <: U8 => this\n"
+
+    "struct S[P: Any val] is\n"
+    "  (T[P, String] &\n"
+    "  T[P, U8])\n"
+    "  fun f[X: P](): Any tag => None\n";
+
+  const char* errs[] = {
+    "a struct can't inherit a method that uses 'this' as a value", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((errormsg_t*)NULL, e->frame);
+  ASSERT_STREQ("in method 'f' inherited by S from T", e->frame->msg);
+  ASSERT_EQ((size_t)7, e->frame->line);
 }

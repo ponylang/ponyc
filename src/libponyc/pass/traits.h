@@ -98,8 +98,10 @@ void release_provided_errors(ast_t* entity, ast_t* method, pass_opt_t* opt);
  * where they are written, in place of the unchecked copies the traits pass
  * made: the checked signature and body of each method with a body, and, in a
  * trait or interface, the checked signature of each abstract method and of each
- * method that it takes under two sets of type arguments. Call it after the expr
- * pass. Later calls on the same program return the first call's result.
+ * method that it takes under two sets of type arguments. A trait or interface
+ * keeps its own signature of a method whose guard differs from the guard in the
+ * trait where it is written. Call it after the expr pass. Later calls on the
+ * same program return the first call's result.
  */
 bool attach_provided_bodies(ast_t* program, pass_opt_t* opt);
 
@@ -113,7 +115,8 @@ ast_t* provided_source(ast_t* method, pass_opt_t* opt);
 
 /** For a provided method, the method of the trait it is written in, which
  * holds its signature and default arguments. The returned method can be
- * abstract. NULL for the type's own methods.
+ * abstract. NULL for the type's own methods, and for a method of a trait or
+ * interface whose guard differs from the guard in the trait it is written in.
  */
 ast_t* provided_signature_source(ast_t* method, pass_opt_t* opt);
 
