@@ -504,6 +504,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix RISC-V programs that never exit ([PR #8389](https://github.com/ponylang/ponyc/pull/8389))
 - Fix pony-doc leaving out #any and #alias ([PR #8400](https://github.com/ponylang/ponyc/pull/8400))
 - Fix signature help in pony-lsp for partial applications and default values ([PR #8394](https://github.com/ponylang/ponyc/pull/8394))
+- Fix crashes when a function provides a behavior ([PR #8401](https://github.com/ponylang/ponyc/pull/8401))
 
 ### Added
 
