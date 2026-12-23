@@ -3968,6 +3968,9 @@ bool take_provided_default(ast_t* method, ast_t* param, pass_opt_t* opt)
   if(from == NULL)
     return false;
 
+  // A default of a specialization can refer to a type parameter as its guard
+  // narrows it. That one belongs to the trait's guard, which isn't in the copy.
+  guard_drop_narrowed_refs(from, ast_childidx(member, 5));
   graft_body_typeparams(from, ast_childidx(member, 2), ast_childidx(method, 2),
     opt);
 

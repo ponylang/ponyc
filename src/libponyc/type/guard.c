@@ -2859,6 +2859,28 @@ static void rewrite_tp_refs_in_tree(ast_t* node, ast_t* old_tp, ast_t* new_tp)
     rewrite_tp_refs_in_tree(child, old_tp, new_tp);
 }
 
+void guard_drop_narrowed_refs(ast_t* ast, ast_t* guard)
+{
+  if((guard == NULL) || (ast_id(guard) == TK_NONE))
+    return;
+
+  if(ast_id(guard) != TK_IFTYPEGUARD)
+  {
+    for(ast_t* c = ast_child(guard); c != NULL; c = ast_sibling(c))
+      guard_drop_narrowed_refs(ast, c);
+
+    return;
+  }
+
+  ast_t* store = typeparam_narrowing_store(guard);
+
+  if((store == NULL) || (ast_id(store) != TK_TYPEPARAMS))
+    return;
+
+  for(ast_t* tp = ast_child(store); tp != NULL; tp = ast_sibling(tp))
+    rewrite_tp_refs_in_tree(ast, tp, typeparam_root(tp));
+}
+
 static void rewrite_removed_guard_store(ast_t* method, ast_t* removed_store,
   ast_t* surviving_guard, pass_opt_t* opt)
 {
