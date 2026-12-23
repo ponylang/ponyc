@@ -11,8 +11,10 @@ namespace pony {
 // This pass runs before the inliner. It keeps calls to C functions from being
 // inlined, but only in the Pony code that a \noalloc\ method can reach. For an
 // indirect call, that is every method whose address is taken and whose
-// parameters have the same representation as the arguments of the call. It also
-// keeps the bodies of the functions that ThinLTO imported for the check.
+// parameters have the same representation as the arguments of the call. If
+// codegen marked the call with PONY_ATTR_NOALLOC, the method must have that
+// attribute too. The pass also keeps the bodies of the functions that ThinLTO
+// imported for the check.
 class KeepNoAllocCalls : public llvm::PassInfoMixin<KeepNoAllocCalls>
 {
 public:

@@ -2104,6 +2104,35 @@ TEST_F(NoAllocIRTest, KeepsCCallsBehindAnIndirectCall)
   EXPECT_FALSE(kept("other_type", "c_function"));
 }
 
+TEST_F(NoAllocIRTest, KeepsCCallsBehindAMarkedIndirectCall)
+{
+  // LTO can find out what a marked call runs. If ThinLTO imported that
+  // function, LTO can inline it into the caller, whose body gets checked.
+  parse(
+    "define void @c_function() { ret void }\n"
+    "@vtable = constant [2 x ptr] [ptr @target, ptr @other]\n"
+    "define void @method(ptr %fn) #0 {\n"
+    "  call void %fn(ptr null) #2\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @target(ptr %this) #0 {\n"
+    "  call void @c_function()\n"
+    "  ret void\n"
+    "}\n"
+    "define void @other(ptr %this) #1 {\n"
+    "  call void @c_function()\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n"
+    "attributes #2 = { \"pony.noalloc\" }\n");
+  run<pony::KeepNoAllocCalls>();
+
+  EXPECT_TRUE(kept("target", "c_function"));
+  // Codegen only marks a call that can run this if it can't allocate.
+  EXPECT_FALSE(kept("other", "c_function"));
+}
+
 TEST_F(NoAllocIRTest, KeepsCCallsInMergedFunctions)
 {
   // LLVM can merge a method that takes an integer into one that takes a

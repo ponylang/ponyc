@@ -47,6 +47,136 @@ actor Receiver is Sink
   be \noalloc\ put(s: String tag) =>
     None
 
+// With this many implementers, a call through the trait goes through the
+// vtable.
+trait val Shape
+  fun \noalloc\ area(scale: U64): U64
+
+  fun \noalloc\ eq(that: Shape box): Bool =>
+    area(1) == that.area(1)
+
+  fun \noalloc\ checked(scale: U64): U64 ? =>
+    if scale == 0 then error end
+    area(scale)
+
+class val Triangle is Shape
+  fun \noalloc\ area(scale: U64): U64 => 1 * scale
+
+class val Square is Shape
+  fun \noalloc\ area(scale: U64): U64 => 2 * scale
+
+class val Circle is Shape
+  fun \noalloc\ area(scale: U64): U64 => 3 * scale
+
+class val Sized is Shape
+  let _size: U64
+
+  new val create(size: U64) =>
+    _size = size
+
+  fun \noalloc\ area(scale: U64): U64 => _size * scale
+
+  // A call through Shape reaches a wrapper, because this isn't partial.
+  fun \noalloc\ checked(scale: U64): U64 => 99
+
+primitive Unit is Shape
+  fun \noalloc\ area(scale: U64): U64 => 5 * scale
+
+// This isn't a Shape. A call through Shape can't run its method, which
+// allocates.
+class Plot
+  fun area(scale: U64): U64 =>
+    Array[U8].init(0, scale.usize()).size().u64()
+
+trait val Named
+  fun \noalloc\ name(): U64 => 6
+
+class val Star is (Shape & Named)
+  fun \noalloc\ area(scale: U64): U64 => 6 * scale
+
+class val Moon is (Shape & Named)
+  fun \noalloc\ area(scale: U64): U64 => 7 * scale
+
+class val Sun is (Shape & Named)
+  fun \noalloc\ area(scale: U64): U64 => 8 * scale
+
+class val Cloud is (Shape & Named)
+  fun \noalloc\ area(scale: U64): U64 => 9 * scale
+
+class val Rain is (Shape & Named)
+  fun \noalloc\ area(scale: U64): U64 => 10 * scale
+
+type AnyShape is (Triangle | Square | Circle | Sized | Unit)
+
+primitive Shapes
+  fun \noalloc\ area(s: Shape): U64 =>
+    s.area(2)
+
+  fun \noalloc\ in_union(s: (AnyShape | Star)): U64 =>
+    s.area(3)
+
+  fun \noalloc\ in_intersection(s: (Shape & Named)): U64 =>
+    s.area(1) + s.name()
+
+  fun \noalloc\ checked(s: Shape): U64 =>
+    try s.checked(0)? else 7 end
+
+  fun \noalloc\ chained(s: Shape): U64 =>
+    s.>area(1).area(7)
+
+  fun \noalloc\ matches(s: Shape, pattern: Shape): Bool =>
+    match s
+    | pattern => true
+    else
+      false
+    end
+
+// These calls go through the vtable with fewer implementers.
+trait val Checked
+  fun \noalloc\ check(x: U64): U64 ?
+
+class val Unchecked is Checked
+  fun \noalloc\ check(x: U64): U64 => x + 1
+
+trait val Bare
+  fun \noalloc\ @bare(x: U64): U64
+
+primitive Bare1 is Bare
+  fun \noalloc\ @bare(x: U64): U64 => x + 10
+
+primitive Bare2 is Bare
+  fun \noalloc\ @bare(x: U64): U64 => x + 20
+
+trait val Paired
+  fun \noalloc\ pair(p: (U64, U64)): U64
+
+class val First is Paired
+  fun \noalloc\ pair(p: (U64, U64)): U64 => p._1
+
+class val Second is Paired
+  fun \noalloc\ pair(p: (U64, U64)): U64 => p._2
+
+// Nothing implements this.
+trait val Unused
+  fun \noalloc\ unused(): U64
+
+primitive Few
+  fun \noalloc\ check(c: Checked, x: U64): U64 =>
+    try c.check(x)? else 0 end
+
+  fun \noalloc\ bare(b: Bare, x: U64): U64 =>
+    b.bare(x)
+
+  fun \noalloc\ pair(p: Paired, x: U64): U64 =>
+    p.pair((x, x + 1))
+
+  fun \noalloc\ unused(u: (Unused | None)): U64 =>
+    match u
+    | let u': Unused => u'.unused()
+    else
+      3
+    end
+
 // Calls that the compiler makes, and calls to C functions that don't allocate.
 primitive Calls
   fun \noalloc\ boxes(a: Any val, b: Any val): Bool =>
@@ -106,6 +236,27 @@ actor Main
     Worker.run()
     let sink: Sink = Receiver
     sink.put("x")
+    let sized = Sized(n)
+    let shapes: Array[Shape] = [Triangle; Square; Circle; sized; Unit]
+    for shape in shapes.values() do
+      env.out.print(
+        "area " + Shapes.area(shape).string() +
+        ", checked " + Shapes.checked(shape).string() +
+        ", chained " + Shapes.chained(shape).string() +
+        ", is a square " + Shapes.matches(shape, Square).string())
+    end
+    env.out.print("in union " + Shapes.in_union(sized).string())
+    let named: Array[(Shape & Named)] = [Star; Moon; Sun; Cloud; Rain]
+    for shape in named.values() do
+      env.out.print("in intersection " + Shapes.in_intersection(shape).string())
+    end
+    env.out.print("plot " + Plot.area(n).string())
+    env.out.print("check " + Few.check(Unchecked, n).string())
+    let bare: Bare = if n > 4 then Bare1 else Bare2 end
+    env.out.print("bare " + Few.bare(bare, n).string())
+    let paired: Paired = if n > 4 then First else Second end
+    env.out.print("pair " + Few.pair(paired, n).string())
+    env.out.print("unused " + Few.unused(None).string())
 
   be \noalloc\ bump(n: U64) =>
     _count = n

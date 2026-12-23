@@ -13,6 +13,7 @@
 #include "gentrace.h"
 #include "../pkg/ifdef.h"
 #include "../pkg/platformfuns.h"
+#include "../../common/lto_attributes.h"
 #include "../../common/lto_metadata.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
@@ -737,6 +738,10 @@ reach_method_t* gencall_gc_concrete(compile_t* c, reach_type_t* sub,
   return concrete;
 }
 
+static void mark_virtual_call(compile_t* c, reach_type_t* t,
+  reach_method_t* m, const char* method_name, LLVMValueRef func,
+  LLVMValueRef call);
+
 LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
   reach_method_t* m, bool loop_polls)
 {
@@ -783,7 +788,10 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
         fallback, 0);
       LLVMPositionBuilderAtEnd(c->builder, fallback);
       LLVMValueRef fn = gendesc_vtable(c, desc, m->vtable_index);
-      return_call(c, codegen_call(c, ordinary, fn, args, n, true));
+      LLVMValueRef call = codegen_call(c, ordinary, fn, args, n, true);
+      mark_virtual_call(c, t, m, ast_name(ast_childidx(m->fun->ast, 1)), fn,
+        call);
+      return_call(c, call);
     }
     LLVMBasicBlockRef branch = codegen_block(c, "collecting");
     LLVMAddCase(dispatch, LLVMConstInt(c->i32, sub->type_id, false), branch);
@@ -993,6 +1001,162 @@ static LLVMValueRef gen_guarded_devirt_call(compile_t* c, reach_type_t* t,
 #endif
 
   return result;
+}
+
+// Whether the definition def lists the trait after `is`, directly or through
+// another definition.
+static bool provides_trait(ast_t* def, ast_t* trait)
+{
+  ast_t* provides = ast_childidx(def, 3);
+
+  for(ast_t* p = ast_child(provides); p != NULL; p = ast_sibling(p))
+  {
+    ast_t* provided = (ast_t*)ast_data(p);
+
+    if((provided == trait) || provides_trait(provided, trait))
+      return true;
+  }
+
+  return false;
+}
+
+// False if no object of a type with the definition def can have the type
+// `type`, whatever their type arguments are. This doesn't use is_subtype, which
+// can return false for a type that is a subtype.
+//
+// A false here holds only while subtype.c's nominal_provides_trait,
+// is_interface_sub_trait and is_nominal_sub_entity have the same rules. If a
+// type can become a subtype in another way, mark_virtual_call can mark a call
+// that allocates.
+static bool can_have_type(ast_t* def, ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      ast_t* type_def = (ast_t*)ast_data(type);
+
+      switch(ast_id(type_def))
+      {
+        case TK_INTERFACE:
+          return true;
+
+        case TK_TRAIT:
+          return provides_trait(def, type_def);
+
+        default:
+          return def == type_def;
+      }
+    }
+
+    case TK_UNIONTYPE:
+    {
+      for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
+      {
+        if(can_have_type(def, p))
+          return true;
+      }
+
+      return false;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
+      {
+        if(!can_have_type(def, p))
+          return false;
+      }
+
+      return true;
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      bool ok = (unfolded == NULL) || can_have_type(def, unfolded);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    default:
+      return true;
+  }
+}
+
+// Looks at the function that sub has in the vtable slot of m, if it has one.
+// Clears *noalloc if the function doesn't have PONY_ATTR_NOALLOC, and sets
+// *can_send if it's for a behaviour.
+static void look_at_target(reach_type_t* sub, reach_method_t* m,
+  const char* method_name, bool* noalloc, bool* can_send)
+{
+  // An object doesn't have the type of a trait, and a struct has no vtable.
+  if(sub->is_trait || (sub->underlying == TK_STRUCT))
+    return;
+
+  reach_method_t* target = reach_method_for_slot(sub, method_name, m);
+
+  if(target == NULL)
+    return;
+
+  LLVMValueRef func = ((compile_method_t*)target->c_method)->func;
+
+  if(LLVMGetStringAttributeAtIndex(func, LLVMAttributeFunctionIndex,
+    PONY_ATTR_NOALLOC, sizeof(PONY_ATTR_NOALLOC) - 1) == NULL)
+    *noalloc = false;
+
+  if(reach_method_name(sub, method_name)->id == TK_BE)
+    *can_send = true;
+}
+
+// Tells NoAllocCheck (src/libponylto/noalloc_check.cc) about `call`, which
+// calls method m of a t through the vtable of its receiver. The check can't
+// follow such a call, but it checks each function that has PONY_ATTR_NOALLOC.
+// So if every function that the call can run has that attribute, the check can
+// skip the call. The function that sends a behaviour's message never has it.
+static void mark_virtual_call(compile_t* c, reach_type_t* t,
+  reach_method_t* m, const char* method_name, LLVMValueRef func,
+  LLVMValueRef call)
+{
+  // The check only runs in release builds. A direct call needs no mark, and
+  // nothing is known about what a bare lambda runs.
+  if(!c->opt->release || (LLVMIsAFunction(func) != NULL) ||
+    (t->bare_method == m))
+    return;
+
+  bool noalloc = true;
+  bool can_send = false;
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* sub;
+
+  while((noalloc || !can_send) &&
+    ((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL))
+    look_at_target(sub, m, method_name, &noalloc, &can_send);
+
+  // t's subtypes can leave out a type of the receiver, because is_subtype can
+  // return false for a type that is a subtype. But the call can only run a
+  // function that a type has in the vtable slot. So look at every type with one
+  // before marking the call.
+  i = HASHMAP_BEGIN;
+
+  while(noalloc && ((sub = reach_types_next(&c->reach->types, &i)) != NULL))
+  {
+    if((ast_id(sub->ast) != TK_NOMINAL) ||
+      can_have_type((ast_t*)ast_data(sub->ast), t->ast))
+      look_at_target(sub, m, method_name, &noalloc, &can_send);
+  }
+
+  if(noalloc)
+  {
+    codegen_mark_noalloc_call(c, call);
+    return;
+  }
+
+  const char* value = can_send ? PONY_VIRTUAL_CALL_CAN_SEND : "";
+  LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
+    PONY_ATTR_VIRTUAL_CALL, sizeof(PONY_ATTR_VIRTUAL_CALL) - 1, value,
+    (unsigned)strlen(value));
+  LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, attr);
 }
 
 // If the callee is partial, extract the error flag from r, branch to the
@@ -1924,6 +2088,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
           !LLVMHasMetadataStr(func, PONY_MD_ABI)))
           gencall_runtime(c, "ponyint_gc_native_alias", NULL, 0, "");
         r = codegen_call(c, func_type, func, args + arg_offset, i, !bare);
+        mark_virtual_call(c, t, m, method_name, func, r);
 
         if(bare)
         {
@@ -2114,6 +2279,7 @@ LLVMValueRef gen_pattern_eq(compile_t* c, ast_t* pattern, LLVMValueRef r_value,
 
   codegen_debugloc(c, pattern);
   LLVMValueRef result = codegen_call(c, func_type, func, args, 2, true);
+  mark_virtual_call(c, t, m, c->str_eq, func, result);
   codegen_debugloc(c, NULL);
 
   return result;

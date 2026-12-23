@@ -3318,7 +3318,8 @@ static bool is_nominal_sub_interface(ast_t* sub, ast_t* super,
   // type/overlap.c's nominal_sub_no gives NO for a struct under any other
   // definition, so a change to this rule, or to is_struct_sub_trait, needs
   // the same change there, or could_overlap can say that two types never
-  // overlap when they do.
+  // overlap when they do. codegen/gencall.c's look_at_target leaves out structs
+  // by this rule too.
   ast_t* sub_def = (ast_t*)ast_data(sub);
   ast_t* super_def = (ast_t*)ast_data(super);
 
@@ -3452,9 +3453,9 @@ static bool nominal_provides_trait(ast_t* type, ast_t* trait,
 
   // Check traits, depth first. type/overlap.c's provided_traits follows the
   // provides lists as this loop does, and its nominal_sub_no gives NO for a
-  // type under a trait that the walk doesn't find. A change to which entries
-  // of a provides list make a type a subtype of a trait needs the same change
-  // there.
+  // type under a trait that the walk doesn't find. codegen/gencall.c's
+  // can_have_type has the same rule. A change to which entries of a provides
+  // list make a type a subtype of a trait needs the same change there.
   ast_t* child = ast_child(traits);
 
   while(child != NULL)
