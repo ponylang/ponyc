@@ -660,6 +660,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject more uses of expressions that have no value ([PR #8461](https://github.com/ponylang/ponyc/pull/8461))
 - Report a `None` that can't be reached ([PR #8480](https://github.com/ponylang/ponyc/pull/8480))
 - Require an `iftype` specialization to use the default method's parameter names ([PR #8496](https://github.com/ponylang/ponyc/pull/8496))
+- Report more partial functions that can't raise an error ([PR #8522](https://github.com/ponylang/ponyc/pull/8522))
 
 ## [0.78.2] - 2026-11-12
 
