@@ -232,6 +232,13 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
         "Cannot pass number literals as unchecked FFI arguments");
       return false;
     }
+
+    // If this is a type parameter, code generation checks its type argument.
+    if((a_type != NULL) && is_tuple(a_type))
+    {
+      ast_error(opt->check.errors, arg, "cannot pass tuples as FFI arguments");
+      return false;
+    }
   }
 
   // Check return types

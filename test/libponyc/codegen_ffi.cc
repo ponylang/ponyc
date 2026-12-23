@@ -1096,3 +1096,60 @@ TEST_F(CodegenFFITest, CFunctionNamedLikeATypeAndAnUnderscore)
 
   TEST_COMPILE(src);
 }
+
+
+TEST_F(CodegenFFITest, TupleTypeArgumentAfterEllipsis)
+{
+  // Only code generation knows that the argument is a tuple.
+  for(const char* arg : {"P.f[(U32, U32)]((1, 2))", "P.f[Pair]((1, 2))",
+    "Q[(U32, U32)]((1, 2)).f()", "P.i[(U32, U32)]((1, 2))"})
+  {
+    SCOPED_TRACE(arg);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("use @foo[None](x: U32, ...)\n"
+      "use @\"llvm.donothing\"[None](x: U32, ...)\n"
+      "type Pair is (U32, U32)\n"
+      "primitive P\n"
+      "  fun f[A: Any val](a: A) => @foo(1, a)\n"
+      "  fun i[A: Any val](a: A) => @\"llvm.donothing\"(1, a)\n"
+      "class Q[A: Any val]\n"
+      "  let _a: A\n"
+      "  new create(a: A) => _a = a\n"
+      "  fun f() => @foo(1, _a)\n"
+      "actor Main\n"
+      "  new create(env: Env) => ") + arg;
+
+    TEST_ERRORS_1(src.c_str(), "cannot pass tuples as FFI arguments");
+  }
+}
+
+
+TEST_F(CodegenFFITest, TypeParamAfterEllipsis)
+{
+  // Nothing generates the call in g for a tuple.
+  const char* src =
+    "use @foo[None](x: U32, ...)\n"
+    "primitive P\n"
+    "  fun f[A: Any val](a: A) => @foo(1, a)\n"
+    "  fun g[A: Any val](a: A) => iftype A <: U32 then @foo(1, a) end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U32](1); P.f[None](None); P.g[U32](1); P.g[(U32, U32)]((1, 2))";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(CodegenFFITest, TupleTypeArgumentAsResult)
+{
+  const char* src =
+    "use @foo[U32](x: U32)\n"
+    "primitive P\n"
+    "  fun f[A: Any val](): A => @foo[A](1)\n"
+    "actor Main\n"
+    "  new create(env: Env) => P.f[(U32, U32)]()";
+
+  TEST_ERRORS_1(src, "an FFI function cannot return a tuple");
+}
