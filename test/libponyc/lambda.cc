@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "consumed_field_errors.h"
 #include "util.h"
 
 #include <cstring>
@@ -5793,14 +5794,13 @@ TEST_F(LambdaTest, MultiDotConsumeOuterLocalNotClearedByInnerFieldInitLocal)
     "    None";
 
   const char* errs[] = {
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
+    CANT_CALL("create", "a.f"),
+    CANT_USE_SAME_NAME("a.f"),
     "can't use a consumed local or field in an expression",
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 2, 3, "'a.f' is consumed here", 11, 20));
+  DO(check_error_info(0, 14, 34, INFO_USES_FIELD("f"), 2, 3));
+  DO(check_nth_info(0, 1, "'a.f' is consumed here", 11, 20));
   DO(check_error_info(1, 15, 40, "'a.f' is consumed here", 11, 20));
   DO(check_error_info(2, 10, 9, "'a.f' is consumed here", 11, 20));
 }
@@ -5831,14 +5831,13 @@ TEST_F(LambdaTest, MultiDotConsumeOuterLocalNotClearedByNestedIfFieldInitLocal)
     "    None";
 
   const char* errs[] = {
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
+    CANT_CALL("create", "a.f"),
+    CANT_USE_SAME_NAME("a.f"),
     "can't use a consumed local or field in an expression",
     NULL};
   DO(test_expected_errors(if_src, "verify", errs));
-  DO(check_error_info(0, 2, 3, "'a.f' is consumed here", 11, 20));
+  DO(check_error_info(0, 15, 36, INFO_USES_FIELD("f"), 2, 3));
+  DO(check_nth_info(0, 1, "'a.f' is consumed here", 11, 20));
   DO(check_error_info(1, 16, 42, "'a.f' is consumed here", 11, 20));
   DO(check_error_info(2, 10, 9, "'a.f' is consumed here", 11, 20));
 }
@@ -5867,14 +5866,13 @@ TEST_F(LambdaTest, MultiDotConsumeOuterLocalNotClearedByEarlierLiteralField)
     "    None";
 
   const char* errs[] = {
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
+    CANT_CALL("create", "a.f"),
+    CANT_USE_SAME_NAME("a.f"),
     "can't use a consumed local or field in an expression",
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 2, 3, "'a.f' is consumed here", 11, 20));
+  DO(check_error_info(0, 13, 32, INFO_USES_FIELD("f"), 2, 3));
+  DO(check_nth_info(0, 1, "'a.f' is consumed here", 11, 20));
   DO(check_error_info(1, 15, 40, "'a.f' is consumed here", 11, 20));
   DO(check_error_info(2, 10, 9, "'a.f' is consumed here", 11, 20));
 }
@@ -6607,10 +6605,11 @@ TEST_F(LambdaTest, VerifyConsumeEnclosingFieldReferencedInLiteralInitRejected)
     "      recover Box end)";
 
   const char* errs[] = {
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.",
+    CANT_CALL("read_f", "_f"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 12, 26, INFO_USES_FIELD("_f"), 7, 32));
+  DO(check_nth_info(0, 1, "'_f' is consumed here", 11, 32));
 }
 
 TEST_F(LambdaTest, VerifyConsumeEnclosingFieldReferencedInLambdaCaptureRejected)
@@ -6629,10 +6628,11 @@ TEST_F(LambdaTest, VerifyConsumeEnclosingFieldReferencedInLambdaCaptureRejected)
     "      recover Box end)";
 
   const char* errs[] = {
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.",
+    CANT_CALL("read_f", "_f"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 10, 60, INFO_USES_FIELD("_f"), 7, 32));
+  DO(check_nth_info(0, 1, "'_f' is consumed here", 10, 30));
 }
 
 TEST_F(LambdaTest, EarlierObjectFieldConsumedInTryBeforeErrorRejected)
@@ -6987,8 +6987,7 @@ TEST_F(LambdaTest, ScopedMultiDotOuterConsumeBreakInShadowingInitRejected)
 
   const char* errs[] = {
     "identifier 'a.f' is consumed when the loop exits",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
+    CANT_ASSIGN("a.f"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 17, 30, "'a.f' is consumed here", 14, 23));
@@ -7024,10 +7023,8 @@ TEST_F(LambdaTest, ScopedMultiDotBreakSnapshotKeepsConsumedStatusRejected)
     "    end";
 
   const char* errs[] = {
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
+    CANT_ASSIGN("a.f"),
+    CANT_ASSIGN("a.f"),
     "can't use a consumed local or field in an expression",
     NULL};
   DO(test_expected_errors(src, "verify", errs));

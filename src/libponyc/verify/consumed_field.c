@@ -1,5 +1,4 @@
 #include "consumed_field.h"
-#include "../ast/stringtab.h"
 #include "../expr/call.h"
 #include "../expr/control.h"
 #include "../pass/traits.h"
@@ -9,28 +8,7 @@
 #include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
-#include <stdio.h>
 #include <string.h>
-
-#define CONSUMED_FIELD_USE_ERROR \
-  "Cannot reference consumed field or a field of the same type after consume " \
-  "or in any function called."
-#define CONSUMED_FIELD_PARENT_WRITE_ERROR \
-  "Cannot reassign parent object of a consumed field before the field is " \
-  "reassigned."
-#define CONSUMED_FIELD_PARENT_CONSUME_ERROR \
-  "Cannot consume parent object of a consumed field before the field is " \
-  "reassigned."
-#define CONSUMED_FIELD_PARENT_CONSUME_IN_CALL_ERROR \
-  "Cannot consume parent object of a consumed field in function call tree."
-#define CONSUMED_FIELD_TRAIT_CALL_ERROR \
-  "Cannot call functions on traits or interfaces after field consume or in " \
-  "any function called."
-#define CONSUMED_FIELD_UNRESOLVED_ERROR \
-  "internal error: the method '%s' referred to here does not resolve on its " \
-  "receiver"
-#define CONSUMED_FIELD_IFTYPE_SOURCE_ERROR \
-  "internal error: this iftype isn't in the default argument it is a copy of"
 
 typedef enum checked_status_t
 {
@@ -172,15 +150,29 @@ static bool can_be_same_type(ast_t* a, ast_t* b)
   return (a == NULL) || (b == NULL) || (a == b);
 }
 
-const char* consumed_field_use_error(const consumed_field_t* f, ast_t* fvar)
+// Sets `error`. Always returns true.
+static bool set_error(consumed_field_error_t* error, ast_t* at,
+  consumed_field_error_kind_t kind)
+{
+  error->at = at;
+  error->kind = kind;
+  return true;
+}
+
+// Whether the `var` field `fvar` can be the consumed field.
+static bool can_be_consumed(const consumed_field_t* f, ast_t* fvar)
 {
   pony_assert(ast_id(fvar) == TK_FVARREF);
 
-  if((field_ref_name(fvar) != f->name) || !can_be_same_type(f->type_def,
-    typeparam_nominal_def(ast_type(ast_child(fvar)))))
-    return NULL;
+  return (field_ref_name(fvar) == f->name) && can_be_same_type(f->type_def,
+    typeparam_nominal_def(ast_type(ast_child(fvar))));
+}
 
-  return CONSUMED_FIELD_USE_ERROR;
+bool consumed_field_use_error(const consumed_field_t* f, ast_t* fvar,
+  consumed_field_error_t* error)
+{
+  return can_be_consumed(f, fvar) &&
+    set_error(error, fvar, CONSUMED_FIELD_USE);
 }
 
 // Whether the `var` field `fvar` can be one that the consumed field was reached
@@ -217,27 +209,28 @@ static bool is_root(const consumed_field_t* f, ast_t* ref)
     ((ast_data(ref) != NULL) && (ast_data(ref) == ast_data(f->root)));
 }
 
-const char* consumed_field_write_error(const consumed_field_t* f,
-  ast_t* target)
+bool consumed_field_write_error(const consumed_field_t* f, ast_t* target,
+  consumed_field_error_t* error)
 {
+  bool is_parent = false;
+
   switch(ast_id(target))
   {
     case TK_FVARREF:
-    {
-      const char* error = consumed_field_use_error(f, target);
+      if(consumed_field_use_error(f, target, error))
+        return true;
 
-      if((error == NULL) && is_parent_field(f, target))
-        error = CONSUMED_FIELD_PARENT_WRITE_ERROR;
-
-      return error;
-    }
+      is_parent = is_parent_field(f, target);
+      break;
 
     case TK_VARREF:
-      return is_root(f, target) ? CONSUMED_FIELD_PARENT_WRITE_ERROR : NULL;
+      is_parent = is_root(f, target);
+      break;
 
-    default:
-      return NULL;
+    default: {}
   }
+
+  return is_parent && set_error(error, target, CONSUMED_FIELD_PARENT_WRITE);
 }
 
 bool consumed_field_consume_error(const consumed_field_t* f, ast_t* consume,
@@ -248,35 +241,22 @@ bool consumed_field_consume_error(const consumed_field_t* f, ast_t* consume,
   bool is_var_field = ast_id(term) == TK_FVARREF;
 
   if(is_var_field ? is_parent_field(f, term) : is_root(f, term))
-  {
-    error->at = consume;
-    error->message = CONSUMED_FIELD_PARENT_CONSUME_ERROR;
-    return true;
-  }
+    return set_error(error, consume, CONSUMED_FIELD_PARENT_CONSUME);
 
-  if(!is_var_field)
-    return false;
-
-  error->at = term;
-  error->message = consumed_field_use_error(f, term);
-  return error->message != NULL;
+  return is_var_field && consumed_field_use_error(f, term, error);
 }
 
 // Records the error that the current pass stops at. Always returns false.
-static bool found_error(consumed_field_t* f, ast_t* at, const char* message)
+static bool found_error(consumed_field_t* f, ast_t* at,
+  consumed_field_error_kind_t kind)
 {
-  f->error.at = at;
-  f->error.message = message;
+  set_error(&f->error, at, kind);
   return false;
 }
 
-static bool unresolved_method(consumed_field_t* f, pass_opt_t* opt,
-  ast_t* method_ref, const char* name)
+static bool unresolved_method(consumed_field_t* f, ast_t* method_ref)
 {
-  size_t len = strlen(CONSUMED_FIELD_UNRESOLVED_ERROR) + strlen(name) + 1;
-  char* buf = (char*)ponyint_pool_alloc_size(len);
-  snprintf(buf, len, CONSUMED_FIELD_UNRESOLVED_ERROR, name);
-  return found_error(f, method_ref, stringtab_consume(opt->strtab, buf, len));
+  return found_error(f, method_ref, CONSUMED_FIELD_UNRESOLVED_METHOD);
 }
 
 static checked_t* get_checked(consumed_field_t* f, ast_t* ast)
@@ -454,7 +434,7 @@ static bool check_method(consumed_field_t* f, pass_opt_t* opt,
   // The method that runs is a concrete type's, with its own body and default
   // arguments. It can be synchronous even if this one is a behaviour.
   if((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE))
-    return found_error(f, method_ref, CONSUMED_FIELD_TRAIT_CALL_ERROR);
+    return found_error(f, method_ref, CONSUMED_FIELD_UNKNOWN_METHOD);
 
   return (param == METHOD_BODY) ? check_body(f, opt, method) :
     check_param_default(f, opt, method, param);
@@ -488,7 +468,7 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
       // That is enough for the default argument that the language runs, but not
       // for the one that codegen evaluates because of ponylang/ponyc#7243. The
       // callers check that one too (check_omitted_arg).
-      consumed_field_error_t first = {NULL, NULL};
+      consumed_field_error_t first = {NULL, CONSUMED_FIELD_NO_ERROR};
       bool found = false;
 
       for(ast_t* member = ast_child(type); member != NULL;
@@ -508,7 +488,7 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
       }
 
       if(!found)
-        return unresolved_method(f, opt, method_ref, name);
+        return unresolved_method(f, method_ref);
 
       f->error = first;
       return false;
@@ -519,7 +499,7 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
-        return unresolved_method(f, opt, method_ref, name);
+        return unresolved_method(f, method_ref);
 
       bool ok = check_call_on_type(f, opt, method_ref, receiver, unfolded,
         name, param);
@@ -536,7 +516,7 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
       ast_t* constraint = typeparam_constraint(type);
 
       if(constraint == NULL)
-        return unresolved_method(f, opt, method_ref, name);
+        return unresolved_method(f, method_ref);
 
       return check_call_on_type(f, opt, method_ref, receiver, constraint,
         name, param);
@@ -551,7 +531,7 @@ static bool check_call_on_type(consumed_field_t* f, pass_opt_t* opt,
         lookup_try(opt, receiver, type, name, true) : NULL;
 
       if(method == NULL)
-        return unresolved_method(f, opt, method_ref, name);
+        return unresolved_method(f, method_ref);
 
       astlist_t* methods = lookup_reachable_methods(opt, method,
         method_ref_typeargs(method_ref));
@@ -702,7 +682,7 @@ static bool check_iftype(consumed_field_t* f, pass_opt_t* opt, ast_t* iftype)
   ast_t* written = written_iftype(opt, iftype);
 
   if(written == NULL)
-    return found_error(f, iftype, CONSUMED_FIELD_IFTYPE_SOURCE_ERROR);
+    return found_error(f, iftype, CONSUMED_FIELD_IFTYPE_SOURCE);
 
   // Check only the written iftype. The code that runs is that iftype with a
   // type argument for each type parameter. Each argument meets the parameter's
@@ -736,7 +716,7 @@ static bool check_callee_targets(consumed_field_t* f, ast_t* target)
   }
 
   if((ast_id(target) == TK_FVARREF) && is_parent_field(f, target))
-    return found_error(f, target, CONSUMED_FIELD_PARENT_WRITE_ERROR);
+    return found_error(f, target, CONSUMED_FIELD_PARENT_WRITE);
 
   return true;
 }
@@ -753,13 +733,9 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt, ast_t* ast)
   switch(ast_id(ast))
   {
     case TK_FVARREF:
-    {
-      const char* error = consumed_field_use_error(f, ast);
-
-      if(error != NULL)
-        return found_error(f, ast, error);
+      if(can_be_consumed(f, ast))
+        return found_error(f, ast, CONSUMED_FIELD_USE);
       break;
-    }
 
     case TK_IFTYPE_SET:
       return check_iftype(f, opt, ast);
@@ -769,8 +745,7 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt, ast_t* ast)
       ast_t* term = unwrap_single_seq_expr(ast_childidx(ast, 1));
 
       if((ast_id(term) == TK_FVARREF) && is_parent_field(f, term))
-        return found_error(f, ast,
-          CONSUMED_FIELD_PARENT_CONSUME_IN_CALL_ERROR);
+        return found_error(f, ast, CONSUMED_FIELD_PARENT_CONSUME);
       break;
     }
 

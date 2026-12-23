@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include "consumed_field_errors.h"
 #include "util.h"
 #include <string>
 #include <string.h>
@@ -22,8 +23,52 @@
     DO(test_expected_errors(src, "verify", errs)); }
 
 
+struct expected_info_t
+{
+  size_t line;
+  size_t pos;
+  const char* msg;
+};
+
+struct expected_error_t
+{
+  size_t line;
+  size_t pos;
+  const char* msg;
+  std::vector<expected_info_t> infos;
+};
+
 class VerifyTest : public PassTest
-{};
+{
+protected:
+  // Checks that `src` has exactly the errors `expected`, in that order, each
+  // with exactly its Info lines.
+  void check_all_errors(const char* src,
+    const std::vector<expected_error_t>& expected)
+  {
+    std::vector<const char*> msgs;
+
+    for(const expected_error_t& e : expected)
+      msgs.push_back(e.msg);
+
+    msgs.push_back(NULL);
+    DO(test_expected_errors(src, "verify", msgs.data()));
+
+    for(size_t i = 0; i < expected.size(); i++)
+    {
+      const expected_error_t& e = expected[i];
+      EXPECT_STREQ(e.msg, nth_error(i)->msg);
+      DO(check_error_at(i, e.line, e.pos));
+      DO(check_info_count(i, e.infos.size()));
+
+      for(size_t j = 0; j < e.infos.size(); j++)
+      {
+        const expected_info_t& f = e.infos[j];
+        DO(check_nth_info(i, j, f.msg, f.line, f.pos));
+      }
+    }
+  }
+};
 
 
 TEST_F(VerifyTest, MainActorFunCreate)
@@ -1727,9 +1772,9 @@ TEST_F(VerifyTest,
         "c = consume c\n"
         "consume d";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("blah", "c"));
+  DO(check_error_info(0, 10, 5, INFO_USES_FIELD("c"), 13, 1));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 10, 10));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldReassignSameExpressionFunctionReference)
@@ -1755,9 +1800,9 @@ TEST_F(VerifyTest, ConsumeVarFieldReassignSameExpressionFunctionReference)
         "c = do1(consume c)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
+  DO(check_error_info(0, 14, 5, INFO_USES_FIELD("c"), 9, 18));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 14, 9));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldReassignSameExpressionTraitFunctionReference)
@@ -1784,9 +1829,7 @@ TEST_F(VerifyTest, ConsumeVarFieldReassignSameExpressionTraitFunctionReference)
         "c = d.do1(consume c)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c"));
 }
 
 TEST_F(VerifyTest,
@@ -1842,9 +1885,7 @@ TEST_F(VerifyTest,
         "c = d.do1(consume c)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c"));
 }
 
 TEST_F(VerifyTest,
@@ -1874,10 +1915,6 @@ TEST_F(VerifyTest,
 
   TEST_COMPILE(src);
 }
-
-#define CONSUMED_FIELD_REFERENCED \
-  "Cannot reference consumed field or a field of the same type after consume" \
-  " or in any function called."
 
 TEST_F(VerifyTest, CtorShorthandOnUnassignedLocalAllowed)
 {
@@ -2514,7 +2551,7 @@ TEST_F(VerifyTest, ConsumeVarFieldCtorOnCallResultFieldRejected)
     "  new create(env: Env) =>\n"
     "    Holder.reset()";
 
-  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src, CANT_USE_NO_PATH("f", "f"));
 }
 
 TEST_F(VerifyTest, ConsumeLocalFieldCtorOnParenthesisedLocalRejected)
@@ -2606,7 +2643,7 @@ TEST_F(VerifyTest, ConsumeParamFieldCtorOnThisFieldRejected)
     "  new create(env: Env) =>\n"
     "    Holder.reset(Holder)";
 
-  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src, CANT_USE("f", "h.f"));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldCtorOnOtherObjectFieldRejected)
@@ -2626,7 +2663,7 @@ TEST_F(VerifyTest, ConsumeVarFieldCtorOnOtherObjectFieldRejected)
     "  new create(env: Env) =>\n"
     "    Holder.reset()";
 
-  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src, CANT_USE("h.f", "f"));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldCtorInCalledFunctionRejected)
@@ -2645,11 +2682,9 @@ TEST_F(VerifyTest, ConsumeVarFieldCtorInCalledFunctionRejected)
     "  new create(env: Env) =>\n"
     "    Holder.reset()";
 
-  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
-
-  errormsg_t* e = errors_get_first(opt.check.errors);
-  ASSERT_NE(nullptr, e);
-  ASSERT_EQ(5u, e->line);
+  TEST_ERRORS_1(src, CANT_CALL("helper", "f"));
+  DO(check_error_info(0, 7, 21, INFO_USES_FIELD("f"), 5, 31));
+  DO(check_nth_info(0, 1, "'f' is consumed here", 7, 10));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandArgumentReadRejected)
@@ -2666,12 +2701,11 @@ TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandArgumentReadRejected)
     "  new create(env: Env) =>\n"
     "    Holder.reset()";
 
-  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src, CANT_CALL("peek", "f"));
 
   // The read is in `peek`, not the constructor shorthand's receiver.
-  errormsg_t* e = errors_get_first(opt.check.errors);
-  ASSERT_NE(nullptr, e);
-  ASSERT_EQ(5u, e->line);
+  DO(check_error_info(0, 7, 35, INFO_USES_FIELD("f"), 5, 37));
+  DO(check_nth_info(0, 1, "'f' is consumed here", 7, 10));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandBodyReadRejected)
@@ -2688,12 +2722,11 @@ TEST_F(VerifyTest, ConsumeVarFieldCtorShorthandBodyReadRejected)
     "  new create(env: Env) =>\n"
     "    Holder.reset()";
 
-  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src, CANT_CALL("peek", "f"));
 
   // The read is in the constructor's body, not its receiver.
-  errormsg_t* e = errors_get_first(opt.check.errors);
-  ASSERT_NE(nullptr, e);
-  ASSERT_EQ(3u, e->line);
+  DO(check_error_info(0, 7, 22, INFO_USES_FIELD("f"), 3, 52));
+  DO(check_nth_info(0, 1, "'f' is consumed here", 7, 10));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldReadInIftypeInTraitDefaultMethod)
@@ -2724,9 +2757,9 @@ TEST_F(VerifyTest, ConsumeVarFieldReadInIftypeInTraitDefaultMethod)
         "let h = Holder\n"
         "b.c = r.steal(b, consume b.c, h)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "b.c"));
+  DO(check_error_info(0, 23, 8, INFO_USES_FIELD("c"), 13, 10));
+  DO(check_nth_info(0, 1, "'b.c' is consumed here", 23, 18));
 }
 
 TEST_F(VerifyTest,
@@ -2759,9 +2792,9 @@ TEST_F(VerifyTest,
         "let h = Holder\n"
         "b.c = r.steal(b, consume b.c, h)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "b.c"));
+  DO(check_error_info(0, 23, 8, INFO_USES_FIELD("c"), 13, 10));
+  DO(check_nth_info(0, 1, "'b.c' is consumed here", 23, 18));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldReadInNestedIftypeInTraitDefaultMethod)
@@ -2795,9 +2828,9 @@ TEST_F(VerifyTest, ConsumeVarFieldReadInNestedIftypeInTraitDefaultMethod)
         "let h = Holder\n"
         "b.c = r.steal(b, consume b.c, h)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "b.c"));
+  DO(check_error_info(0, 25, 8, INFO_USES_FIELD("c"), 14, 13));
+  DO(check_nth_info(0, 1, "'b.c' is consumed here", 25, 18));
 }
 
 TEST_F(VerifyTest,
@@ -2833,9 +2866,9 @@ TEST_F(VerifyTest,
         "let h = Holder\n"
         "b.c = r.steal(b, consume b.c, h)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "b.c"));
+  DO(check_error_info(0, 24, 8, INFO_USES_FIELD("c"), 14, 10));
+  DO(check_nth_info(0, 1, "'b.c' is consumed here", 24, 18));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldEmbedSubfieldReassignSameExpression)
@@ -3202,9 +3235,9 @@ TEST_F(VerifyTest,
         "c.s = consume c.s\n"
         "consume d";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("blah", "c.s"));
+  DO(check_error_info(0, 12, 7, INFO_USES_FIELD("s"), 15, 2));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 12, 12));
 }
 
 TEST_F(VerifyTest,
@@ -3233,9 +3266,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 16, 7, INFO_USES_FIELD("s"), 11, 19));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 16, 11));
 }
 
 TEST_F(VerifyTest,
@@ -3263,9 +3296,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 16, 7, INFO_USES_FIELD("s"), 4, 18));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 16, 11));
 }
 
 TEST_F(VerifyTest,
@@ -3295,9 +3328,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 18, 7, INFO_USES_FIELD("s"), 4, 18));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 18, 11));
 }
 
 TEST_F(VerifyTest,
@@ -3327,9 +3360,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 18, 7, INFO_USES_FIELD("s"), 15, 2));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 18, 11));
 }
 
 TEST_F(VerifyTest,
@@ -3358,8 +3391,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field in function call tree.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 17, 7, INFO_CONSUMES_PARENT("c.s"), 14, 5));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 17, 11));
 }
 
 TEST_F(VerifyTest,
@@ -3459,9 +3493,7 @@ TEST_F(VerifyTest, ConsumeVarFieldVarSubfieldReassignSameExpressionFunction)
         "(c.s, d.s) = do1(consume c.s, consume d.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_USE("d.s", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -3498,9 +3530,7 @@ TEST_F(VerifyTest,
         "c.s = e.do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -3574,9 +3604,7 @@ TEST_F(VerifyTest,
         "c.s = e.do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -3983,9 +4011,9 @@ TEST_F(VerifyTest,
         "c.s = consume c.s\n"
         "consume d";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("blah", "c.s"));
+  DO(check_error_info(0, 12, 7, INFO_USES_FIELD("s"), 15, 2));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 12, 12));
 }
 
 TEST_F(VerifyTest,
@@ -4014,9 +4042,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 16, 7, INFO_USES_FIELD("s"), 11, 19));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 16, 11));
 }
 
 TEST_F(VerifyTest,
@@ -4044,9 +4072,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 16, 7, INFO_USES_FIELD("s"), 4, 18));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 16, 11));
 }
 
 TEST_F(VerifyTest,
@@ -4076,9 +4104,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 18, 7, INFO_USES_FIELD("s"), 4, 18));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 18, 11));
 }
 
 TEST_F(VerifyTest,
@@ -4108,9 +4136,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 18, 7, INFO_USES_FIELD("s"), 15, 2));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 18, 11));
 }
 
 TEST_F(VerifyTest,
@@ -4239,9 +4267,7 @@ TEST_F(VerifyTest, ConsumeLetFieldVarSubfieldReassignSameExpressionFunction)
         "(c.s, d.s) = do1(consume c.s, consume d.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_USE("d.s", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -4278,9 +4304,7 @@ TEST_F(VerifyTest,
         "c.s = e.do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -4354,9 +4378,7 @@ TEST_F(VerifyTest,
         "c.s = e.do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -4765,9 +4787,9 @@ TEST_F(VerifyTest,
         "c.s = consume c.s\n"
         "consume d";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("blah", "c.s"));
+  DO(check_error_info(0, 12, 7, INFO_USES_FIELD("s"), 15, 2));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 12, 12));
 }
 
 TEST_F(VerifyTest,
@@ -4796,9 +4818,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 16, 7, INFO_USES_FIELD("s"), 11, 19));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 16, 11));
 }
 
 TEST_F(VerifyTest,
@@ -4826,9 +4848,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 16, 7, INFO_USES_FIELD("s"), 4, 18));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 16, 11));
 }
 
 TEST_F(VerifyTest,
@@ -4858,9 +4880,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 18, 7, INFO_USES_FIELD("s"), 4, 18));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 18, 11));
 }
 
 TEST_F(VerifyTest,
@@ -4890,9 +4912,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 18, 7, INFO_USES_FIELD("s"), 15, 2));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 18, 11));
 }
 
 TEST_F(VerifyTest,
@@ -5021,9 +5043,7 @@ TEST_F(VerifyTest, ConsumeEmbedFieldVarSubfieldReassignSameExpressionFunction)
         "(c.s, d.s) = do1(consume c.s, consume d.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_USE("d.s", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -5060,9 +5080,7 @@ TEST_F(VerifyTest,
         "c.s = e.do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -5136,9 +5154,7 @@ TEST_F(VerifyTest,
         "c.s = e.do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -5527,9 +5543,9 @@ TEST_F(VerifyTest,
         "c.s = consume c.s\n"
         "consume d";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("blah", "c.s"));
+  DO(check_error_info(0, 11, 7, INFO_USES_FIELD("s"), 3, 21));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 11, 12));
 }
 
 TEST_F(VerifyTest,
@@ -5559,9 +5575,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 17, 7, INFO_USES_FIELD("s"), 3, 21));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 17, 11));
 }
 
 TEST_F(VerifyTest,
@@ -5587,9 +5603,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s, c.do3())\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do3", "c.s"));
+  DO(check_error_info(0, 14, 25, INFO_USES_FIELD("s"), 4, 18));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 14, 11));
 }
 
 TEST_F(VerifyTest,
@@ -5618,9 +5634,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 17, 7, INFO_USES_FIELD("s"), 4, 18));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 17, 11));
 }
 
 TEST_F(VerifyTest,
@@ -5649,9 +5665,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 17, 7, INFO_USES_FIELD("s"), 13, 2));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 17, 11));
 }
 
 TEST_F(VerifyTest,
@@ -5679,8 +5695,7 @@ TEST_F(VerifyTest,
         "error";
 
   TEST_ERRORS_2(src,
-    "Cannot consume parent object of a consumed field before the field is "
-    "reassigned.",
+    CANT_CONSUME_PARENT("c", "c.s"),
     "can't use a consumed local or field in an expression");
 }
 
@@ -5775,9 +5790,7 @@ TEST_F(VerifyTest, ConsumeVarLocalVarSubfieldReassignSameExpressionFunction)
         "(c.s, d.s) = do1(consume c.s, consume d.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_USE("d.s", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -5813,9 +5826,7 @@ TEST_F(VerifyTest,
         "c.s = e.do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -5887,9 +5898,7 @@ TEST_F(VerifyTest,
         "c.s = e.do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -6277,9 +6286,9 @@ TEST_F(VerifyTest,
         "c.s = consume c.s\n"
         "consume d";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("blah", "c.s"));
+  DO(check_error_info(0, 11, 7, INFO_USES_FIELD("s"), 3, 21));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 11, 12));
 }
 
 TEST_F(VerifyTest,
@@ -6309,9 +6318,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 17, 7, INFO_USES_FIELD("s"), 3, 21));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 17, 11));
 }
 
 TEST_F(VerifyTest,
@@ -6337,9 +6346,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s, c.do3())\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do3", "c.s"));
+  DO(check_error_info(0, 14, 25, INFO_USES_FIELD("s"), 4, 18));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 14, 11));
 }
 
 TEST_F(VerifyTest,
@@ -6368,9 +6377,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 17, 7, INFO_USES_FIELD("s"), 4, 18));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 17, 11));
 }
 
 TEST_F(VerifyTest,
@@ -6399,9 +6408,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 17, 7, INFO_USES_FIELD("s"), 13, 2));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 17, 11));
 }
 
 TEST_F(VerifyTest,
@@ -6429,8 +6438,7 @@ TEST_F(VerifyTest,
         "error";
 
   TEST_ERRORS_2(src,
-    "Cannot consume parent object of a consumed field before the field is "
-    "reassigned.",
+    CANT_CONSUME_PARENT("c", "c.s"),
     "can't use a consumed local or field in an expression");
 }
 
@@ -6525,9 +6533,7 @@ TEST_F(VerifyTest, ConsumeLetLocalVarSubfieldReassignSameExpressionFunction)
         "(c.s, d.s) = do1(consume c.s, consume d.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_USE("d.s", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -6563,9 +6569,7 @@ TEST_F(VerifyTest,
         "c.s = e.do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -6637,9 +6641,7 @@ TEST_F(VerifyTest,
         "c.s = e.do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -7036,9 +7038,9 @@ TEST_F(VerifyTest,
         "c.s = consume c.s\n"
         "consume d";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("blah", "c.s"));
+  DO(check_error_info(0, 10, 7, INFO_USES_FIELD("s"), 3, 21));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 10, 12));
 }
 
 TEST_F(VerifyTest,
@@ -7067,9 +7069,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 16, 7, INFO_USES_FIELD("s"), 3, 21));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 16, 11));
 }
 
 TEST_F(VerifyTest,
@@ -7094,9 +7096,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s, c.do3())\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do3", "c.s"));
+  DO(check_error_info(0, 13, 25, INFO_USES_FIELD("s"), 4, 18));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 13, 11));
 }
 
 TEST_F(VerifyTest,
@@ -7124,9 +7126,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 16, 7, INFO_USES_FIELD("s"), 4, 18));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 16, 11));
 }
 
 TEST_F(VerifyTest,
@@ -7154,9 +7156,9 @@ TEST_F(VerifyTest,
         "c.s = do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c.s"));
+  DO(check_error_info(0, 16, 7, INFO_USES_FIELD("s"), 13, 2));
+  DO(check_nth_info(0, 1, "'c.s' is consumed here", 16, 11));
 }
 
 TEST_F(VerifyTest,
@@ -7183,8 +7185,7 @@ TEST_F(VerifyTest,
         "error";
 
   TEST_ERRORS_2(src,
-    "Cannot consume parent object of a consumed field before the field is "
-    "reassigned.",
+    CANT_CONSUME_PARENT("c", "c.s"),
     "can't use a consumed local or field in an expression");
 }
 
@@ -7276,9 +7277,7 @@ TEST_F(VerifyTest, ConsumeParamLocalVarSubfieldReassignSameExpressionFunction)
         "(c.s, d.s) = do1(consume c.s, consume d.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_USE("d.s", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -7313,9 +7312,7 @@ TEST_F(VerifyTest,
         "c.s = e.do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -7385,9 +7382,7 @@ TEST_F(VerifyTest,
         "c.s = e.do1(consume c.s)\n"
         "error";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c.s"));
 }
 
 TEST_F(VerifyTest,
@@ -13269,9 +13264,9 @@ TEST_F(VerifyTest, ConsumeVarFieldUnionReceiverFirstSafeSecondUnsafe)
     "  fun ref dostuff() =>\n"
     "    c = u.do1(consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
+  DO(check_error_info(0, 17, 10, INFO_USES_FIELD("c"), 12, 20));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 17, 15));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldUnionReceiverFirstUnsafeSecondSafe)
@@ -13297,9 +13292,9 @@ TEST_F(VerifyTest, ConsumeVarFieldUnionReceiverFirstUnsafeSecondSafe)
     "  fun ref dostuff() =>\n"
     "    c = u.do1(consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
+  DO(check_error_info(0, 17, 10, INFO_USES_FIELD("c"), 12, 20));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 17, 15));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldUnionReceiverBothSafe)
@@ -13347,9 +13342,7 @@ TEST_F(VerifyTest, ConsumeVarFieldUnionReceiverWithTrait)
     "  fun ref dostuff() =>\n"
     "    c = u.do1(consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c"));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldTypeAliasUnionReceiver)
@@ -13376,9 +13369,9 @@ TEST_F(VerifyTest, ConsumeVarFieldTypeAliasUnionReceiver)
     "  fun ref dostuff() =>\n"
     "    c = u.do1(consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
+  DO(check_error_info(0, 17, 10, INFO_USES_FIELD("c"), 12, 20));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 17, 15));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldIsectContainingUnionMarker)
@@ -13403,9 +13396,9 @@ TEST_F(VerifyTest, ConsumeVarFieldIsectContainingUnionMarker)
     "  fun ref dostuff[U: ((O | Main ref) & Marker ref)](u: U) =>\n"
     "    c = u.do1(consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
+  DO(check_error_info(0, 15, 10, INFO_USES_FIELD("c"), 10, 20));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 15, 15));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldIsectContainingUnionWithoutCommonSignature)
@@ -13439,9 +13432,7 @@ TEST_F(VerifyTest, ConsumeVarFieldIsectContainingUnionWithoutCommonSignature)
     "    c = take(consume c, x.m(9))\n"
     "  fun take(t: Token, u: U8): Token^ => consume t";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in "
-    "any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("m", "c"));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldIsectContainingUnionAndTrait)
@@ -13467,9 +13458,9 @@ TEST_F(VerifyTest, ConsumeVarFieldIsectContainingUnionAndTrait)
     "  fun ref dostuff[U: ((O | Main ref) & T ref)](u: U) =>\n"
     "    c = u.do1(consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
+  DO(check_error_info(0, 16, 10, INFO_USES_FIELD("c"), 11, 20));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 16, 15));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldIsectWithConcreteSafeBothOrders)
@@ -13515,9 +13506,9 @@ TEST_F(VerifyTest, ConsumeVarFieldTypeParamUnionConstraint)
     "  fun ref dostuff[U: (O ref | Main ref)](u: U) =>\n"
     "    c = u.do1(consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
+  DO(check_error_info(0, 14, 10, INFO_USES_FIELD("c"), 9, 20));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 14, 15));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldArrowUnionReceiver)
@@ -13540,9 +13531,9 @@ TEST_F(VerifyTest, ConsumeVarFieldArrowUnionReceiver)
     "  fun ref dostuff[A: Any #read](u: A->(O | Main ref)) =>\n"
     "    c = u.do1(consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
+  DO(check_error_info(0, 14, 10, INFO_USES_FIELD("c"), 9, 20));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 14, 15));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldTraitMethodGroup)
@@ -13567,9 +13558,7 @@ TEST_F(VerifyTest, ConsumeVarFieldTraitMethodGroup)
     "  fun ref dostuff() =>\n"
     "    c = t.do1[U32](consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c"));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldUnionBeAndTraitTag)
@@ -13593,9 +13582,7 @@ TEST_F(VerifyTest, ConsumeVarFieldUnionBeAndTraitTag)
     "  fun ref dostuff() =>\n"
     "    c = (u.do1(consume c); C)";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c"));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldUnionBeChainAndTraitTag)
@@ -13619,9 +13606,7 @@ TEST_F(VerifyTest, ConsumeVarFieldUnionBeChainAndTraitTag)
     "  fun ref dostuff() =>\n"
     "    c = (u.>do1(consume c); C)";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c"));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldUnionTraitTagAndBe)
@@ -13645,9 +13630,7 @@ TEST_F(VerifyTest, ConsumeVarFieldUnionTraitTagAndBe)
     "  fun ref dostuff() =>\n"
     "    c = (u.do1(consume c); C)";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("do1", "c"));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldUnionBeAndSafeFunTag)
@@ -13694,9 +13677,9 @@ TEST_F(VerifyTest, ConsumeVarFieldIsectUnsafeClassAndInterfaceBe)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
+  DO(check_error_info(0, 11, 11, INFO_USES_FIELD("c"), 6, 19));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 11, 16));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldBoxMethodRead)
@@ -13715,9 +13698,9 @@ TEST_F(VerifyTest, ConsumeVarFieldBoxMethodRead)
     "  fun ref dostuff() =>\n"
     "    c = do1(consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
+  DO(check_error_info(0, 11, 9, INFO_USES_FIELD("c"), 8, 5));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 11, 13));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldTypeAliasReceiverRead)
@@ -13739,9 +13722,9 @@ TEST_F(VerifyTest, ConsumeVarFieldTypeAliasReceiverRead)
     "  fun ref dostuff() =>\n"
     "    c = do1(consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
+  DO(check_error_info(0, 13, 9, INFO_USES_FIELD("c"), 10, 6));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 13, 13));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldTypeParamLocalReadInCallee)
@@ -13761,9 +13744,9 @@ TEST_F(VerifyTest, ConsumeVarFieldTypeParamLocalReadInCallee)
     "  fun ref dostuff[H: Main ref](h: H) =>\n"
     "    c = do1[H](h, consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
+  DO(check_error_info(0, 12, 12, INFO_USES_FIELD("c"), 9, 6));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 12, 19));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldIsectTrialMapIsolation)
@@ -13789,9 +13772,9 @@ TEST_F(VerifyTest, ConsumeVarFieldIsectTrialMapIsolation)
     "  fun ref dostuff[U: ((O | Main ref) & (P | Main ref))](u: U) =>\n"
     "    c = u.do1(consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
+  DO(check_error_info(0, 16, 10, INFO_USES_FIELD("c"), 11, 20));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 16, 15));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldTypeParamClassConstructorUnsafe)
@@ -13813,9 +13796,9 @@ TEST_F(VerifyTest, ConsumeVarFieldTypeParamClassConstructorUnsafe)
     "  fun ref dostuff[A: Maker ref]() =>\n"
     "    c = (A.make(this, consume c); C)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("make", "c"));
+  DO(check_error_info(0, 13, 11, INFO_USES_FIELD("c"), 11, 23));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 13, 23));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldTypeParamTraitConstructor)
@@ -13837,9 +13820,7 @@ TEST_F(VerifyTest, ConsumeVarFieldTypeParamTraitConstructor)
     "  fun ref dostuff[A: Maker ref]() =>\n"
     "    c = (A.make(consume c); C)";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in"
-    " any function called.");
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("make", "c"));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldActorConstructorSafe)
@@ -13879,9 +13860,9 @@ TEST_F(VerifyTest, ConsumeVarFieldParamReceiverRead)
     "    let r: Reader ref = Reader\n"
     "    c = r.read_param(this, consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("read_param", "c"));
+  DO(check_error_info(0, 11, 10, INFO_USES_FIELD("c"), 5, 6));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 11, 28));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldCallReceiverRead)
@@ -13902,9 +13883,9 @@ TEST_F(VerifyTest, ConsumeVarFieldCallReceiverRead)
     "    let r: Reader ref = Reader\n"
     "    c = r.read_call(this, consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("read_call", "c"));
+  DO(check_error_info(0, 12, 10, INFO_USES_FIELD("c"), 6, 16));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 12, 27));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldTupleElemReceiverRead)
@@ -13924,9 +13905,9 @@ TEST_F(VerifyTest, ConsumeVarFieldTupleElemReceiverRead)
     "    let r: Reader ref = Reader\n"
     "    c = r.read_tuple((this, 1), consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("read_tuple", "c"));
+  DO(check_error_info(0, 11, 10, INFO_USES_FIELD("c"), 5, 9));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 11, 33));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldControlExprReceiverRead)
@@ -13946,9 +13927,9 @@ TEST_F(VerifyTest, ConsumeVarFieldControlExprReceiverRead)
     "    let r: Reader ref = Reader\n"
     "    c = r.read_if(true, this, consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("read_if", "c"));
+  DO(check_error_info(0, 11, 10, INFO_USES_FIELD("c"), 5, 29));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 11, 31));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldParamReceiverUnrelatedType)
@@ -14024,9 +14005,9 @@ TEST_F(VerifyTest, ConsumeVarFieldCallReceiverUnrelatedTypeUnsafeCall)
     "    let r: Reader ref = Reader\n"
     "    c = r.read_other(this, consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("read_other", "c"));
+  DO(check_error_info(0, 17, 10, INFO_USES_FIELD("c"), 14, 23));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 17, 28));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldNestedArrowReceiverRead)
@@ -14048,9 +14029,9 @@ TEST_F(VerifyTest, ConsumeVarFieldNestedArrowReceiverRead)
     "    let holder: Holder box = Holder(this)\n"
     "    c = holder.read_nested(consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("read_nested", "c"));
+  DO(check_error_info(0, 13, 15, INFO_USES_FIELD("c"), 7, 11));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 13, 28));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldNestedArrowReceiverUnrelatedType)
@@ -14094,9 +14075,9 @@ TEST_F(VerifyTest, ConsumeVarFieldTypeParamParamReceiverRead)
     "  fun ref dostuff[H: Main ref](h: H) =>\n"
     "    c = do1[H](h, consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("do1", "c"));
+  DO(check_error_info(0, 11, 12, INFO_USES_FIELD("c"), 8, 6));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 11, 19));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldTypeAliasParamReceiverRead)
@@ -14118,9 +14099,9 @@ TEST_F(VerifyTest, ConsumeVarFieldTypeAliasParamReceiverRead)
     "    let r: Reader ref = Reader\n"
     "    c = r.read_alias(this, consume c)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("read_alias", "c"));
+  DO(check_error_info(0, 12, 10, INFO_USES_FIELD("c"), 6, 6));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 12, 28));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldSameExprParamReceiverRead)
@@ -14137,9 +14118,7 @@ TEST_F(VerifyTest, ConsumeVarFieldSameExprParamReceiverRead)
     "  new create(env: Env) =>\n"
     "    dostuff(this)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_USE("m.c", "c"));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldSameExprParamReceiverUnrelatedType)
@@ -14325,9 +14304,9 @@ TEST_F(VerifyTest, ConsumeVarFieldGenericSameEntityRead)
     "  new create(env: Env) =>\n"
     "    Box[U8].f(Box[U32])";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("helper", "c"));
+  DO(check_error_info(0, 9, 15, INFO_USES_FIELD("c"), 6, 6));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 9, 32));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldSameEntityParentConsume)
@@ -14349,9 +14328,9 @@ TEST_F(VerifyTest, ConsumeVarFieldSameEntityParentConsume)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field in function call tree.");
-  DO(check_error_info(0, 6, 13, "'inner.c' is consumed here", 11, 22));
+  TEST_ERRORS_1(src, CANT_CALL("helper", "inner.c"));
+  DO(check_error_info(0, 11, 15, INFO_CONSUMES_PARENT("inner.c"), 6, 13));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 11, 22));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldCrossPackageSameEntityCalleeRead)
@@ -14374,9 +14353,9 @@ TEST_F(VerifyTest, ConsumeVarFieldCrossPackageSameEntityCalleeRead)
     "  new create(env: Env) => None";
 
   add_module("other", other_src);
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("helper", "b.c"));
+  DO(check_error_info(0, 6, 11, INFO_USES_FIELD("c"), 3, 22));
+  DO(check_nth_info(0, 1, "'b.c' is consumed here", 6, 18));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldConsumedSideTypeAliasRead)
@@ -14398,9 +14377,7 @@ TEST_F(VerifyTest, ConsumeVarFieldConsumedSideTypeAliasRead)
     "  new create(env: Env) => None";
 
   add_module("other", other_src);
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_USE("o.c", "b.c"));
 }
 
 TEST_F(VerifyTest, ConsumeParentReassignFieldWithoutConsume)
@@ -14426,9 +14403,9 @@ TEST_F(VerifyTest, ConsumeParentReassignFieldWithoutConsume)
     "    inner = repl\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "inner.c"));
+  DO(check_error_info(0, 11, 15, INFO_ASSIGNS_PARENT("inner.c"), 14, 5));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 11, 21));
 }
 
 TEST_F(VerifyTest, ConsumeParentDestructiveReadIsoField)
@@ -14458,9 +14435,9 @@ TEST_F(VerifyTest, ConsumeParentDestructiveReadIsoField)
     "    end\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "inner.c"));
+  DO(check_error_info(0, 12, 15, INFO_ASSIGNS_PARENT("inner.c"), 16, 16));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 12, 21));
 }
 
 TEST_F(VerifyTest, ConsumeParentDestructiveReadTrnField)
@@ -14490,9 +14467,9 @@ TEST_F(VerifyTest, ConsumeParentDestructiveReadTrnField)
     "    end\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "inner.c"));
+  DO(check_error_info(0, 12, 15, INFO_ASSIGNS_PARENT("inner.c"), 16, 16));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 12, 21));
 }
 
 TEST_F(VerifyTest, ConsumeParentLocalVarReassignSameExpr)
@@ -14517,9 +14494,7 @@ TEST_F(VerifyTest, ConsumeParentLocalVarReassignSameExpr)
     "  fun ref steal(c: Cell iso, unused: (Inner | None)): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_ASSIGN_PARENT("local_inner", "local_inner.c"));
 }
 
 TEST_F(VerifyTest, ConsumeParentConsumeLetRootInOtherBranchCompiles)
@@ -14669,8 +14644,9 @@ TEST_F(VerifyTest, ConsumeParentThroughParamConsume)
     "    (m.inner, m.other) = (consume m.other, consume m.inner)\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field in function call tree.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "inner.c"));
+  DO(check_error_info(0, 10, 15, INFO_CONSUMES_PARENT("inner.c"), 12, 44));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 10, 27));
 }
 
 TEST_F(VerifyTest, ConsumeParentThroughParamReassign)
@@ -14694,9 +14670,9 @@ TEST_F(VerifyTest, ConsumeParentThroughParamReassign)
     "    m.inner = repl\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "inner.c"));
+  DO(check_error_info(0, 10, 15, INFO_ASSIGNS_PARENT("inner.c"), 12, 6));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 10, 27));
 }
 
 TEST_F(VerifyTest, ConsumeParentReverseConsume)
@@ -14725,8 +14701,9 @@ TEST_F(VerifyTest, ConsumeParentReverseConsume)
     "    m.swap()\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field in function call tree.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "m.inner.c"));
+  DO(check_error_info(0, 15, 17, INFO_CONSUMES_PARENT("m.inner.c"), 11, 38));
+  DO(check_nth_info(0, 1, "'m.inner.c' is consumed here", 15, 26));
 }
 
 TEST_F(VerifyTest, ConsumeParentReverseReassign)
@@ -14754,9 +14731,9 @@ TEST_F(VerifyTest, ConsumeParentReverseReassign)
     "    m.swap()\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "m.inner.c"));
+  DO(check_error_info(0, 14, 17, INFO_ASSIGNS_PARENT("m.inner.c"), 10, 5));
+  DO(check_nth_info(0, 1, "'m.inner.c' is consumed here", 14, 26));
 }
 
 TEST_F(VerifyTest, ConsumeParentIntermediateOwnerConsume)
@@ -14786,8 +14763,9 @@ TEST_F(VerifyTest, ConsumeParentIntermediateOwnerConsume)
     "    a.swap()\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field in function call tree.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "a.b.c"));
+  DO(check_error_info(0, 15, 13, INFO_CONSUMES_PARENT("a.b.c"), 11, 34));
+  DO(check_nth_info(0, 1, "'a.b.c' is consumed here", 15, 19));
 }
 
 TEST_F(VerifyTest, ConsumeParentIntermediateOwnerReassign)
@@ -14816,9 +14794,9 @@ TEST_F(VerifyTest, ConsumeParentIntermediateOwnerReassign)
     "    a.swap()\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "a.b.c"));
+  DO(check_error_info(0, 14, 13, INFO_ASSIGNS_PARENT("a.b.c"), 10, 5));
+  DO(check_nth_info(0, 1, "'a.b.c' is consumed here", 14, 19));
 }
 
 TEST_F(VerifyTest, ConsumeParentAliasedPathConsume)
@@ -14850,8 +14828,9 @@ TEST_F(VerifyTest, ConsumeParentAliasedPathConsume)
     "    (b.inner, b.other) = (consume b.other, consume b.inner)\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field in function call tree.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "a.inner.c"));
+  DO(check_error_info(0, 17, 17, INFO_CONSUMES_PARENT("a.inner.c"), 19, 44));
+  DO(check_nth_info(0, 1, "'a.inner.c' is consumed here", 17, 23));
 }
 
 TEST_F(VerifyTest, ConsumeParentAliasedPathReassign)
@@ -14882,9 +14861,9 @@ TEST_F(VerifyTest, ConsumeParentAliasedPathReassign)
     "    b.inner = b.repl\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "a.inner.c"));
+  DO(check_error_info(0, 16, 17, INFO_ASSIGNS_PARENT("a.inner.c"), 18, 6));
+  DO(check_nth_info(0, 1, "'a.inner.c' is consumed here", 16, 23));
 }
 
 TEST_F(VerifyTest, ConsumeParentThroughLetIntermediate)
@@ -14911,9 +14890,9 @@ TEST_F(VerifyTest, ConsumeParentThroughLetIntermediate)
     "    a = repl\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "a.b.c"));
+  DO(check_error_info(0, 12, 13, INFO_ASSIGNS_PARENT("a.b.c"), 14, 5));
+  DO(check_nth_info(0, 1, "'a.b.c' is consumed here", 12, 19));
 }
 
 TEST_F(VerifyTest, ConsumeParentThroughEmbedIntermediate)
@@ -14940,9 +14919,9 @@ TEST_F(VerifyTest, ConsumeParentThroughEmbedIntermediate)
     "    a = repl\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "a.b.c"));
+  DO(check_error_info(0, 12, 13, INFO_ASSIGNS_PARENT("a.b.c"), 14, 5));
+  DO(check_nth_info(0, 1, "'a.b.c' is consumed here", 12, 19));
 }
 
 TEST_F(VerifyTest, ConsumeParentLambdaCalledMutatesParent)
@@ -14968,9 +14947,9 @@ TEST_F(VerifyTest, ConsumeParentLambdaCalledMutatesParent)
     "    f()\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "inner.c"));
+  DO(check_error_info(0, 10, 15, INFO_ASSIGNS_PARENT("inner.c"), 13, 25));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 10, 21));
 }
 
 TEST_F(VerifyTest, ConsumeParentTupleAssignInCallee)
@@ -14994,9 +14973,9 @@ TEST_F(VerifyTest, ConsumeParentTupleAssignInCallee)
     "    (_, (_, inner)) = (U64(2), (U64(1), repl))\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "inner.c"));
+  DO(check_error_info(0, 10, 15, INFO_ASSIGNS_PARENT("inner.c"), 12, 13));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 10, 21));
 }
 
 TEST_F(VerifyTest, ConsumeParentTupleLhsParentField)
@@ -15019,9 +14998,7 @@ TEST_F(VerifyTest, ConsumeParentTupleLhsParentField)
     "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_ASSIGN_PARENT("inner", "inner.c"));
 }
 
 TEST_F(VerifyTest, ConsumeParentTupleLhsNestedParentField)
@@ -15045,9 +15022,7 @@ TEST_F(VerifyTest, ConsumeParentTupleLhsNestedParentField)
     "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_ASSIGN_PARENT("inner", "inner.c"));
 }
 
 TEST_F(VerifyTest, ConsumeParentTupleLhsLocalVar)
@@ -15069,9 +15044,7 @@ TEST_F(VerifyTest, ConsumeParentTupleLhsLocalVar)
     "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_ASSIGN_PARENT("local_inner", "local_inner.c"));
 }
 
 TEST_F(VerifyTest, ConsumeParentTupleLhsReceiverMutatesParent)
@@ -15102,9 +15075,9 @@ TEST_F(VerifyTest, ConsumeParentTupleLhsReceiverMutatesParent)
     "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("mutate_inner", "inner.c"));
+  DO(check_error_info(0, 13, 6, INFO_ASSIGNS_PARENT("inner.c"), 15, 5));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 13, 45));
 }
 
 TEST_F(VerifyTest, ConsumeParentTupleLhsReceiverReadsConsumedField)
@@ -15134,9 +15107,9 @@ TEST_F(VerifyTest, ConsumeParentTupleLhsReceiverReadsConsumedField)
     "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("read_inner_c", "inner.c"));
+  DO(check_error_info(0, 12, 6, INFO_USES_FIELD("c"), 14, 30));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 12, 45));
 }
 
 TEST_F(VerifyTest, ConsumeParentTupleLhsPrecedingSameTypeField)
@@ -15159,9 +15132,7 @@ TEST_F(VerifyTest, ConsumeParentTupleLhsPrecedingSameTypeField)
     "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_USE("other.c", "inner.c"));
 }
 
 TEST_F(VerifyTest, ConsumeParentTypeAliasReceiver)
@@ -15190,9 +15161,9 @@ TEST_F(VerifyTest, ConsumeParentTypeAliasReceiver)
     "    h.inner = repl\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "h.inner.c"));
+  DO(check_error_info(0, 13, 17, INFO_ASSIGNS_PARENT("h.inner.c"), 15, 6));
+  DO(check_nth_info(0, 1, "'h.inner.c' is consumed here", 13, 26));
 }
 
 TEST_F(VerifyTest, ConsumeParentConsumedSideTypeAlias)
@@ -15221,9 +15192,9 @@ TEST_F(VerifyTest, ConsumeParentConsumedSideTypeAlias)
     "    h.inner = repl\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "h.inner.c"));
+  DO(check_error_info(0, 13, 17, INFO_ASSIGNS_PARENT("h.inner.c"), 15, 6));
+  DO(check_nth_info(0, 1, "'h.inner.c' is consumed here", 13, 26));
 }
 
 TEST_F(VerifyTest, ConsumeParentGenericSameEntityReassign)
@@ -15249,9 +15220,9 @@ TEST_F(VerifyTest, ConsumeParentGenericSameEntityReassign)
     "  new create(env: Env) =>\n"
     "    Box[U8].f(Box[U32])";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("swap", "inner.c"));
+  DO(check_error_info(0, 13, 19, INFO_ASSIGNS_PARENT("inner.c"), 10, 6));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 13, 36));
 }
 
 TEST_F(VerifyTest, ConsumeParentPrefixNameConsumeAllowed)
@@ -15556,9 +15527,9 @@ TEST_F(VerifyTest, ConsumeParentArrayLiteralWrapperReassign)
     "    inner = repl\n"
     "    recover Cell end";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "inner.c"));
+  DO(check_error_info(0, 10, 15, INFO_ASSIGNS_PARENT("inner.c"), 12, 5));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 10, 35));
 }
 
 TEST_F(VerifyTest, ConsumeParentLambdaExplicitCaptureReassign)
@@ -15584,9 +15555,9 @@ TEST_F(VerifyTest, ConsumeParentLambdaExplicitCaptureReassign)
     "    inner = repl\n"
     "    recover Cell end";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "inner.c"));
+  DO(check_error_info(0, 10, 15, INFO_ASSIGNS_PARENT("inner.c"), 14, 5));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 10, 40));
 }
 
 TEST_F(VerifyTest, ConsumeParentPartialApplicationReassign)
@@ -15613,9 +15584,9 @@ TEST_F(VerifyTest, ConsumeParentPartialApplicationReassign)
     "    inner = repl\n"
     "    recover Cell end";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "inner.c"));
+  DO(check_error_info(0, 10, 15, INFO_ASSIGNS_PARENT("inner.c"), 14, 5));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 10, 31));
 }
 
 TEST_F(VerifyTest, ConsumeParentNestedFieldAssignInOuterFieldAssignAllowed)
@@ -15745,9 +15716,9 @@ TEST_F(VerifyTest, ConsumeParentTupleElemFieldReassignParentRejected)
     "    pair = repl\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "pair._1.c"));
+  DO(check_error_info(0, 10, 17, INFO_ASSIGNS_PARENT("pair._1.c"), 12, 5));
+  DO(check_nth_info(0, 1, "'pair._1.c' is consumed here", 10, 23));
 }
 
 TEST_F(VerifyTest, ConsumeParentTupleElemLocalVarReassignRejected)
@@ -15770,9 +15741,7 @@ TEST_F(VerifyTest, ConsumeParentTupleElemLocalVarReassignRejected)
     "  fun ref steal(c: Cell iso, unused: (Inner, U64)): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_ASSIGN_PARENT("local_pair", "local_pair._1.c"));
 }
 
 TEST_F(VerifyTest, ConsumeParentTupleElemLocalLetConsumeInOtherBranchCompiles)
@@ -15830,9 +15799,7 @@ TEST_F(VerifyTest, ConsumeParentMultiHopLocalVarThroughVar)
     "  fun ref steal(c: Cell iso, unused: Outer ref): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_ASSIGN_PARENT("local_outer", "local_outer.b.c"));
 }
 
 TEST_F(VerifyTest, ConsumeParentMultiHopLocalVarThroughLet)
@@ -15858,9 +15825,7 @@ TEST_F(VerifyTest, ConsumeParentMultiHopLocalVarThroughLet)
     "  fun ref steal(c: Cell iso, unused: Outer ref): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_ASSIGN_PARENT("local_outer", "local_outer.b.c"));
 }
 
 TEST_F(VerifyTest, ConsumeParentMultiHopLocalVarThroughEmbed)
@@ -15886,9 +15851,7 @@ TEST_F(VerifyTest, ConsumeParentMultiHopLocalVarThroughEmbed)
     "  fun ref steal(c: Cell iso, unused: Outer ref): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_ASSIGN_PARENT("local_outer", "local_outer.b.c"));
 }
 
 TEST_F(VerifyTest, ConsumeParentMultiHopConsumeLetRootInOtherBranchCompiles)
@@ -15986,9 +15949,9 @@ TEST_F(VerifyTest, ConsumeParentGrandparentVarReassign)
     "    a = repl\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "a.b.c"));
+  DO(check_error_info(0, 12, 13, INFO_ASSIGNS_PARENT("a.b.c"), 14, 5));
+  DO(check_nth_info(0, 1, "'a.b.c' is consumed here", 12, 19));
 }
 
 TEST_F(VerifyTest, ConsumeParentGrandparentVarConsume)
@@ -16016,8 +15979,9 @@ TEST_F(VerifyTest, ConsumeParentGrandparentVarConsume)
     "    (a, other) = (consume other, consume a)\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field in function call tree.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "a.b.c"));
+  DO(check_error_info(0, 13, 13, INFO_CONSUMES_PARENT("a.b.c"), 15, 34));
+  DO(check_nth_info(0, 1, "'a.b.c' is consumed here", 13, 19));
 }
 
 TEST_F(VerifyTest, ConsumeParentUnrelatedLocalVarReassignAllowed)
@@ -16155,9 +16119,9 @@ TEST_F(VerifyTest, ConsumeParentRecursiveCalleeLocalVarNotFlaggedAsParent)
     "    local_inner.c = run(depth - 1, a, b, consume local_inner.c)\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume"
-    " or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("run", "local_inner.c"));
+  DO(check_error_info(0, 15, 21, INFO_USES_FIELD("c"), 15, 16));
+  DO(check_nth_info(0, 1, "'local_inner.c' is consumed here", 15, 42));
 }
 
 TEST_F(VerifyTest, ConsumeParentTupleLhsAfterTargetThroughLetAllowed)
@@ -16309,9 +16273,7 @@ TEST_F(VerifyTest, ConsumeParentTupleElemIndexMismatchRejected)
     "  fun ref id(c: Cell iso): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_ASSIGN_PARENT("pair", "pair._1.c"));
 }
 
 TEST_F(VerifyTest, ConsumeParentLhsReceiverConsumeNestedFieldRejected)
@@ -16613,9 +16575,9 @@ TEST_F(VerifyTest, ConsumeParentGrandparentVarThroughLetAndVar)
     "    a = repl\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "a.b.d.c"));
+  DO(check_error_info(0, 14, 15, INFO_ASSIGNS_PARENT("a.b.d.c"), 16, 5));
+  DO(check_nth_info(0, 1, "'a.b.d.c' is consumed here", 14, 21));
 }
 
 TEST_F(VerifyTest, ConsumeParentGrandparentVarThroughEmbedAndVar)
@@ -16645,9 +16607,9 @@ TEST_F(VerifyTest, ConsumeParentGrandparentVarThroughEmbedAndVar)
     "    a = repl\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "a.b.d.c"));
+  DO(check_error_info(0, 14, 15, INFO_ASSIGNS_PARENT("a.b.d.c"), 16, 5));
+  DO(check_nth_info(0, 1, "'a.b.d.c' is consumed here", 14, 21));
 }
 
 TEST_F(VerifyTest, ConsumeParentGrandparentVarThroughTupleElemAndVar)
@@ -16674,9 +16636,9 @@ TEST_F(VerifyTest, ConsumeParentGrandparentVarThroughTupleElemAndVar)
     "    pair = repl\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "pair._1.d.c"));
+  DO(check_error_info(0, 12, 19, INFO_ASSIGNS_PARENT("pair._1.d.c"), 14, 5));
+  DO(check_nth_info(0, 1, "'pair._1.d.c' is consumed here", 12, 25));
 }
 
 TEST_F(VerifyTest, ConsumeParentUnrelatedTupleAssignInCalleeAllowed)
@@ -16728,9 +16690,9 @@ TEST_F(VerifyTest, ConsumeParentSameFieldNameOuterAncestorReassign)
     "    x = repl\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "x.x.c"));
+  DO(check_error_info(0, 12, 13, INFO_ASSIGNS_PARENT("x.x.c"), 14, 5));
+  DO(check_nth_info(0, 1, "'x.x.c' is consumed here", 12, 19));
 }
 
 TEST_F(VerifyTest, ConsumeParentConsumeFieldBeforeConsumeCompiles)
@@ -16838,9 +16800,9 @@ TEST_F(VerifyTest, ConsumeParentMultipleFieldConsumesSecondFails)
     "  fun ref id_u(u: U64): U64 =>\n"
     "    u";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "inner.c"));
+  DO(check_error_info(0, 13, 50, INFO_ASSIGNS_PARENT("inner.c"), 15, 5));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 13, 56));
 }
 
 TEST_F(VerifyTest, ConsumeParentNestedFieldAssignInOuterFieldAssignRejected)
@@ -16871,9 +16833,9 @@ TEST_F(VerifyTest, ConsumeParentNestedFieldAssignInOuterFieldAssignRejected)
     "  fun ref id_u(u: U64): U64 =>\n"
     "    u";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_CALL("steal", "inner.c"));
+  DO(check_error_info(0, 13, 20, INFO_ASSIGNS_PARENT("inner.c"), 15, 5));
+  DO(check_nth_info(0, 1, "'inner.c' is consumed here", 13, 26));
 }
 
 TEST_F(VerifyTest, ConsumeParentTupleLhsDistinctLocalVarPathRejected)
@@ -16901,9 +16863,7 @@ TEST_F(VerifyTest, ConsumeParentTupleLhsDistinctLocalVarPathRejected)
     "  fun ref id(c: Cell iso): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_ERRORS_1(src, CANT_ASSIGN_PARENT("local_inner", "local_inner.c"));
 }
 
 TEST_F(VerifyTest, ConsumeParentArrayLiteralWrapperAllowed)
@@ -17813,8 +17773,9 @@ TEST_F(VerifyTest, ConsumedFieldReadInUndecidedSpecialization)
     "  new create(env: Env) =>\n"
     "    run[U32]()";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type after consume");
+  TEST_ERRORS_1(src, CANT_CALL("read_it", "c"));
+  DO(check_error_info(0, 16, 10, INFO_USES_FIELD("c"), 13, 5));
+  DO(check_nth_info(0, 1, "'c' is consumed here", 16, 25));
 }
 
 TEST_F(VerifyTest, ConsumedFieldReadOnlyInUnreachableDefault)
@@ -18472,8 +18433,7 @@ TEST_F(VerifyTest, ShortCircuitConsumeThisFieldNamesFieldAtLoopExit)
     "    end";
 
   TEST_ERRORS_2(src,
-    "Cannot reference consumed field or a field of the same type after"
-    " consume or in any function called.",
+    CANT_ASSIGN("c"),
     "identifier 'c' is consumed when the loop exits");
 }
 
@@ -18489,7 +18449,7 @@ TEST_F(VerifyTest, ShortCircuitRestoreInRhsBeforeReturnRejected)
   // The return leaves the assignment with i.c consumed. The write under `and`
   // is an error too.
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
+    CANT_ASSIGN("i.c"),
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed",
     NULL};
   DO(test_expected_errors(src, "verify", errs));
@@ -18554,16 +18514,13 @@ TEST_F(VerifyTest, ShortCircuitReexecutedLoopCondDeclReadsNewField)
     "      c\n"
     "    end";
 
-  const char* consumed_ref =
-    "Cannot reference consumed field or a field of the same type after"
-    " consume or in any function called.";
   const char* loop_exit = "identifier 'o.f' is consumed when the loop exits";
   const char* errs[] = {
-    consumed_ref,
+    CANT_ASSIGN("o.f"),
     loop_exit,
-    consumed_ref,
+    CANT_ASSIGN("o.f"),
     loop_exit,
-    consumed_ref,
+    CANT_ASSIGN("o.f"),
     loop_exit,
     NULL};
   DO(test_expected_errors(src, "verify", errs));
@@ -18584,8 +18541,7 @@ TEST_F(VerifyTest, ShortCircuitConsumeLoopLocalFieldNamesPathAtLoopExit)
     "    end";
 
   TEST_ERRORS_2(src,
-    "Cannot reference consumed field or a field of the same type after"
-    " consume or in any function called.",
+    CANT_ASSIGN("x.c"),
     "identifier 'x.c' is consumed when the loop exits");
 }
 
@@ -25059,9 +25015,9 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenCallReadsFieldInBody)
     "      recover iso String end)\n"
     "  fun box peek(): USize => digestof s";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type"
-    " after consume or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("peek", "s"));
+  DO(check_error_info(0, 11, 36, INFO_USES_FIELD("s"), 13, 37));
+  DO(check_nth_info(0, 1, "'s' is consumed here", 11, 22));
 }
 
 TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenErrorInBody)
@@ -25232,9 +25188,9 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenDisposeReadsField)
     "    s = (with r = Res(this, consume s) do None end\n"
     "      recover iso String end)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type"
-    " after consume or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("dispose", "s"));
+  DO(check_error_info(0, 9, 15, INFO_USES_FIELD("s"), 4, 32));
+  DO(check_nth_info(0, 1, "'s' is consumed here", 9, 29));
 }
 
 TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenErrorInInitialiser)
@@ -25411,9 +25367,7 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenForLoopInBody)
     "    end\n"
     "    recover iso String end)";
 
-  TEST_ERRORS_1(src,
-    "Cannot call functions on traits or interfaces after field consume or in "
-    "any function called.");
+  TEST_ERRORS_1(src, CANT_ITERATE_UNKNOWN("s"));
   DO(check_error_info(0, 11, 7, "'s' is consumed here", 10, 22));
 }
 
@@ -25498,9 +25452,9 @@ TEST_F(VerifyTest, ConsumeFieldPathInWithInitialiserThenCallReadsFieldInBody)
     "    h.s = (with r = Mk(consume h.s) do h.peek() end\n"
     "      recover iso String end)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type"
-    " after consume or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("peek", "h.s"));
+  DO(check_error_info(0, 14, 41, INFO_USES_FIELD("s"), 9, 33));
+  DO(check_nth_info(0, 1, "'h.s' is consumed here", 14, 24));
 }
 
 TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenContinueInBody)
@@ -25610,9 +25564,9 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserInObjectLiteralThenCallReadsFiel
     "      peek()\n"
     "      recover iso String end)";
 
-  TEST_ERRORS_1(src,
-    "Cannot reference consumed field or a field of the same type"
-    " after consume or in any function called.");
+  TEST_ERRORS_1(src, CANT_CALL("peek", "s"));
+  DO(check_error_info(0, 17, 7, INFO_USES_FIELD("s"), 12, 37));
+  DO(check_nth_info(0, 1, "'s' is consumed here", 15, 36));
 }
 
 TEST_F(VerifyTest, ConsumeFieldInWithInitialiserOfFieldInitialiserReassigned)
@@ -31531,7 +31485,7 @@ TEST_F(VerifyTest, FieldConsumeBreakStaysInOuterConsumingAssignment)
     "      end\n"
     "      K)";
 
-  TEST_ERRORS_1(src.c_str(), CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src.c_str(), CANT_ASSIGN("a"));
   DO(check_error_info(0, 11, 24, "'a' is consumed here", 9, 12));
 }
 
@@ -31551,7 +31505,7 @@ TEST_F(VerifyTest, FieldConsumeBreakInOuterLoopStaysInOuterConsumingAssignment)
     "        K)\n"
     "    end";
 
-  TEST_ERRORS_1(src.c_str(), CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src.c_str(), CANT_ASSIGN("a"));
   DO(check_error_info(0, 12, 26, "'a' is consumed here", 10, 14));
 }
 
@@ -31930,7 +31884,7 @@ TEST_F(VerifyTest, FieldConsumeReturnRestoredByInnerThenClauseGetsNoInfo)
     "      K)";
 
   TEST_ERRORS_2(src.c_str(),
-    CONSUMED_FIELD_REFERENCED,
+    CANT_ASSIGN("a"),
     owner_then_return_msg);
   DO(check_error_info(1, 9, 7, "the assignment to 'a' is here", 8, 7));
   DO(check_nth_info(1, 2, owner_then_return_info, 17, 19));
@@ -31962,7 +31916,7 @@ TEST_F(VerifyTest, FieldConsumeErrorRestoredByInnerThenClauseGetsNoInfo)
     "      K)";
 
   TEST_ERRORS_2(src.c_str(),
-    CONSUMED_FIELD_REFERENCED,
+    CANT_ASSIGN("b"),
     "an error that passes through the dispose() call of this with leaves the "
     "assignment to 'b' while 'b' is consumed");
   DO(check_error_info(1, 14, 7, "the assignment to 'b' is here", 13, 7));
@@ -32967,9 +32921,7 @@ TEST_F(VerifyTest, FieldConsumeJumpsThroughThenClauseThatWritesFieldRejected)
     "        recover String end)\n"
     "    end";
 
-  TEST_ERRORS_1(src.c_str(),
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.");
+  TEST_ERRORS_1(src.c_str(), CANT_ASSIGN("c"));
   DO(check_error_at(0, 18, 11));
 }
 
@@ -33972,24 +33924,12 @@ TEST_F(VerifyTest, DefaultArgWithIftype_PartialCaller)
     "raise an error");
 }
 
-static const char* consumed_field_parent_write =
-  "Cannot reassign parent object of a consumed field before the field is"
-  " reassigned.";
-
 static const char* consumed_read =
   "can't use a consumed local or field in an expression";
-
-static const char* consumed_field_trait_call =
-  "Cannot call functions on traits or interfaces after field consume or in any"
-  " function called.";
 
 static const char* consumed_field_unresolved_call =
   "internal error: the method 'f' referred to here does not resolve on its"
   " receiver";
-
-static const char* consumed_field_parent_consume =
-  "Cannot consume parent object of a consumed field before the field is"
-  " reassigned.";
 
 TEST_F(VerifyTest, FieldReadBeforeConsumeCompiles)
 {
@@ -34055,15 +33995,16 @@ TEST_F(VerifyTest, FieldReadAfterConsumeRejected)
 
   const char* errs[] = {
     consumed_read,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("peek", "f"),
     consumed_read,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_USE("c.f", "f"),
     consumed_read,
     consumed_read,
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 14, 34, "'f' is consumed here", 14, 14));
-  DO(check_error_info(1, 12, 37, "'f' is consumed here", 16, 14));
+  DO(check_error_info(1, 16, 25, INFO_USES_FIELD("f"), 12, 37));
+  DO(check_nth_info(1, 1, "'f' is consumed here", 16, 14));
   DO(check_error_info(2, 18, 25, "'f' is consumed here", 18, 14));
   DO(check_error_info(3, 20, 35, "'f' is consumed here", 20, 14));
   DO(check_error_info(4, 22, 34, "'l.k' is consumed here", 22, 20));
@@ -34125,11 +34066,11 @@ TEST_F(VerifyTest, FieldUseOnPathWithConsumeRejected)
     "    a = (a = (Sink(consume a); i.i(); K); consume a)";
 
   const char* errs[] = {
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    consumed_field_trait_call,
+    CANT_CALL_UNKNOWN("i", "a"),
+    CANT_CALL_UNKNOWN("i", "a"),
+    CANT_CALL_UNKNOWN("i", "a"),
+    CANT_CALL_UNKNOWN("i", "a"),
+    CANT_CALL_UNKNOWN("i", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 11, 42, "'a' is consumed here", 11, 25));
@@ -34180,11 +34121,11 @@ TEST_F(VerifyTest, FieldWriteAfterConsumeRejected)
     "  fun ref id(c: C): C => c";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_ASSIGN("a"),
+    CANT_USE("c.a", "a"),
+    CANT_USE_NO_PATH("a", "a"),
+    CANT_USE("c.a", "a"),
+    CANT_ASSIGN("a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 8, 27, "'a' is consumed here", 8, 15));
@@ -34225,17 +34166,17 @@ TEST_F(VerifyTest, ParentConsumeAfterFieldConsumeRejected)
     "    x._1.c = (Sink(consume x._1.c); t(consume x); K)";
 
   const char* errs[] = {
-    consumed_field_parent_consume,
+    CANT_CONSUME_PARENT("this", "b.c"),
     "can't use a consumed 'this' in an expression",
-    consumed_field_parent_consume,
+    CANT_CONSUME_PARENT("x", "x.c"),
     consumed_read,
-    consumed_field_parent_consume,
+    CANT_CONSUME_PARENT("x", "x.c"),
     consumed_read,
-    consumed_field_parent_consume,
+    CANT_CONSUME_PARENT("x", "x.c"),
     consumed_read,
-    consumed_field_parent_consume,
+    CANT_CONSUME_PARENT("x", "x.b.c"),
     consumed_read,
-    consumed_field_parent_consume,
+    CANT_CONSUME_PARENT("x", "x._1.c"),
     consumed_read,
     NULL};
   DO(test_expected_errors(src, "verify", errs));
@@ -34291,23 +34232,22 @@ TEST_F(VerifyTest, TraitCallAfterConsumeRejected)
     "  fun ref lambdas_before(f: {()}, g: @{()}) =>\n"
     "    a = (f(); g(); call(g); Sink(consume a); K)";
 
-  const char* errs[] = {
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 14, 11, "'a' is consumed here", 14, 18));
-  DO(check_error_info(1, 16, 10, "'a' is consumed here", 16, 13));
-  DO(check_error_info(2, 18, 28, "'a' is consumed here", 18, 15));
-  DO(check_error_info(3, 18, 40, "'a' is consumed here", 18, 15));
-  DO(check_error_info(4, 24, 28, "'a' is consumed here", 24, 15));
-  DO(check_error_info(5, 26, 28, "'a' is consumed here", 26, 15));
-  DO(check_error_info(6, 29, 26, "'a' is consumed here", 28, 15));
+  DO(check_all_errors(src, {
+    {14, 11, CANT_CALL_UNKNOWN("print", "a"),
+      {{14, 18, "'a' is consumed here"}}},
+    {16, 10, CANT_CALL_UNKNOWN("t", "a"),
+      {{16, 13, "'a' is consumed here"}}},
+    {18, 28, CANT_CALL_UNKNOWN("print", "a"),
+      {{18, 15, "'a' is consumed here"}}},
+    {18, 40, CANT_CALL_UNKNOWN("t", "a"),
+      {{18, 15, "'a' is consumed here"}}},
+    {24, 28, CANT_CALL_UNKNOWN("apply", "a"),
+      {{24, 15, "'a' is consumed here"}}},
+    {26, 28, CANT_CALL_UNKNOWN("apply", "a"),
+      {{26, 15, "'a' is consumed here"}}},
+    {28, 27, CANT_CALL("call", "a"),
+      {{29, 26, INFO_UNKNOWN_METHOD("apply")},
+        {28, 15, "'a' is consumed here"}}}}));
 }
 
 TEST_F(VerifyTest, FieldUseBreakingRulesForTwoFieldsReportsOnce)
@@ -34330,8 +34270,8 @@ TEST_F(VerifyTest, FieldUseBreakingRulesForTwoFieldsReportsOnce)
     "    a = (Sink(consume a); b = (Sink(consume b); i.i(); K); K)";
 
   const char* errs[] = {
-    consumed_field_trait_call,
-    consumed_field_trait_call,
+    CANT_CALL_UNKNOWN("i", "b"),
+    CANT_CALL_UNKNOWN("i", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 10, 50, "'b' is consumed here", 10, 20));
@@ -34342,9 +34282,10 @@ TEST_F(VerifyTest, FieldUseBreakingRulesForTwoFieldsReportsOnce)
   DO(check_info_count(1, 2));
 }
 
-TEST_F(VerifyTest, CalledMethodUsingTwoFieldsReportsEach)
+TEST_F(VerifyTest, CalledMethodUsingTwoFieldsReportedOnce)
 {
-  // The errors are at two places in the called method, so there are two.
+  // One call is one error. It has the place in the called method and the
+  // consume for each field.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -34357,20 +34298,20 @@ TEST_F(VerifyTest, CalledMethodUsingTwoFieldsReportsEach)
     "    (a, b) = (Sink(consume a); Sink(consume b); w(); (K, K))";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("w", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 7, 18, "'a' is consumed here", 9, 20));
-  DO(check_error_info(1, 7, 25, "'b' is consumed here", 9, 37));
+  DO(check_error_info(0, 9, 49, INFO_USES_FIELD("a"), 7, 18));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 9, 20));
+  DO(check_nth_info(0, 2, INFO_USES_FIELD("b"), 7, 25));
+  DO(check_nth_info(0, 3, "'b' is consumed here", 9, 37));
+  DO(check_info_count(0, 4));
 }
 
-TEST_F(VerifyTest, CalledMethodErrorReportedOncePerAssignment)
+TEST_F(VerifyTest, CalledMethodErrorReportedAtEachCall)
 {
-  // Two calls in one assignment run the same code after the same consume. The
-  // second assignment has a consume of its own. In `first_of_two`, the first
-  // assignment also finds the error of `E2`, and the second one still gets the
-  // error of `E1`, at its own place.
+  // Each call that runs the bad code is an error, although several of them run
+  // the same code.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -34390,18 +34331,26 @@ TEST_F(VerifyTest, CalledMethodErrorReportedOncePerAssignment)
     "  fun f() => C.a = K";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("w", "a"),
+    CANT_CALL("w", "a"),
+    CANT_CALL("w", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 6, 18, "'a' is consumed here", 8, 15));
-  DO(check_error_info(1, 6, 18, "'a' is consumed here", 9, 15));
-  DO(check_error_info(2, 14, 15, "'a' is consumed here", 11, 15));
-  DO(check_error_info(3, 16, 15, "'a' is consumed here", 11, 15));
-  DO(check_error_info(4, 14, 15, "'a' is consumed here", 12, 15));
+  DO(check_error_info(0, 8, 27, INFO_USES_FIELD("a"), 6, 18));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 8, 15));
+  DO(check_error_info(1, 8, 32, INFO_USES_FIELD("a"), 6, 18));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 8, 15));
+  DO(check_error_info(2, 9, 27, INFO_USES_FIELD("a"), 6, 18));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 9, 15));
+  DO(check_error_info(3, 11, 29, INFO_USES_FIELD("a"), 14, 15));
+  DO(check_nth_info(3, 1, "'a' is consumed here", 11, 15));
+  DO(check_error_info(4, 11, 37, INFO_USES_FIELD("a"), 16, 15));
+  DO(check_nth_info(4, 1, "'a' is consumed here", 11, 15));
+  DO(check_error_info(5, 12, 29, INFO_USES_FIELD("a"), 14, 15));
+  DO(check_nth_info(5, 1, "'a' is consumed here", 12, 15));
 }
 
 TEST_F(VerifyTest, ForLoopsOnInterfaceIteratorsReportedOnceEach)
@@ -34431,10 +34380,10 @@ TEST_F(VerifyTest, ForLoopsOnInterfaceIteratorsReportedOnceEach)
     "      K)";
 
   const char* errs[] = {
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    consumed_field_trait_call,
+    CANT_ITERATE_UNKNOWN("a"),
+    CANT_ITERATE_UNKNOWN("a"),
+    CANT_ITERATE_UNKNOWN("a"),
+    CANT_ITERATE_UNKNOWN("a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 12, 7, "'a' is consumed here", 11, 12));
@@ -34443,7 +34392,7 @@ TEST_F(VerifyTest, ForLoopsOnInterfaceIteratorsReportedOnceEach)
   DO(check_error_info(3, 19, 9, "'a' is consumed here", 17, 12));
 }
 
-TEST_F(VerifyTest, FieldUsesAtSamePositionInTwoFilesReportedEach)
+TEST_F(VerifyTest, CallsOfCodeInOtherPackagesReportedEach)
 {
   const char* defs =
     "class iso K\n"
@@ -34475,12 +34424,14 @@ TEST_F(VerifyTest, FieldUsesAtSamePositionInTwoFilesReportedEach)
   add_module("two", two);
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("f", "c.a"),
+    CANT_CALL("f", "c.a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 19, "'c.a' is consumed here", 7, 17));
-  DO(check_error_info(1, 3, 19, "'c.a' is consumed here", 7, 17));
+  DO(check_error_info(0, 7, 34, INFO_USES_FIELD("a"), 3, 19));
+  DO(check_nth_info(0, 1, "'c.a' is consumed here", 7, 17));
+  DO(check_error_info(1, 7, 44, INFO_USES_FIELD("a"), 3, 19));
+  DO(check_nth_info(1, 1, "'c.a' is consumed here", 7, 17));
 }
 
 TEST_F(VerifyTest, FieldWriteBreakingTwoRulesReportsBoth)
@@ -34502,11 +34453,10 @@ TEST_F(VerifyTest, FieldWriteBreakingTwoRulesReportsBoth)
     "    (q.h.a, p.h) = (Sink(consume q.h.a); h(consume p.h); o.h = z; (K, z))";
 
   const char* errs[] = {
-    consumed_field_parent_consume,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.",
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CONSUME_PARENT("p.h", "q.h.a"),
+    CANT_ASSIGN_PARENT("o.h", "q.h.a"),
+    CANT_USE("o.h", "p.h"),
+    CANT_USE("q.h", "p.h"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 11, 44, "'q.h.a' is consumed here", 11, 26));
@@ -34536,10 +34486,10 @@ TEST_F(VerifyTest, SecondConsumeOfRootReportsOnlyConsumedRead)
     "    x.a = (S(consume x.a); h(consume x); h(consume x); K)";
 
   const char* errs[] = {
-    consumed_field_parent_consume,
+    CANT_CONSUME_PARENT("this", "a"),
     "can't use a consumed 'this' in an expression",
     "can't use a consumed 'this' in an expression",
-    consumed_field_parent_consume,
+    CANT_CONSUME_PARENT("x", "x.a"),
     consumed_read,
     consumed_read,
     NULL};
@@ -34569,7 +34519,7 @@ TEST_F(VerifyTest, WriteWhoseOldValueIsConsumedReportsOnlyConsumedRead)
 
   const char* errs[] = {
     consumed_read,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_USE("c.a", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 7, 43, "'a' is consumed here", 7, 15));
@@ -34618,23 +34568,30 @@ TEST_F(VerifyTest, CtorInThenClauseAfterConsumeRejected)
     "    a = (try Sink(consume a); Sink.e()? then M end; K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    consumed_field_trait_call,
+    CANT_CALL("create", "a"),
+    CANT_CALL("create", "a"),
+    CANT_CALL("create", "a"),
+    CANT_CALL("create", "a"),
+    CANT_CALL("create", "a"),
+    CANT_CALL("create", "a"),
+    CANT_CALL("create", "a"),
+    CANT_CALL_UNKNOWN("create", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 6, 20, "'a' is consumed here", 17, 19));
-  DO(check_error_info(1, 6, 20, "'a' is consumed here", 19, 19));
-  DO(check_error_info(2, 6, 20, "'a' is consumed here", 21, 19));
-  DO(check_error_info(3, 8, 20, "'a' is consumed here", 23, 19));
-  DO(check_error_info(4, 6, 20, "'a' is consumed here", 25, 15));
-  DO(check_error_info(5, 6, 20, "'a' is consumed here", 27, 15));
-  DO(check_error_info(6, 6, 20, "'a' is consumed here", 31, 28));
+  DO(check_error_info(0, 17, 46, INFO_USES_FIELD("a"), 6, 20));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 17, 19));
+  DO(check_error_info(1, 19, 50, INFO_USES_FIELD("a"), 6, 20));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 19, 19));
+  DO(check_error_info(2, 21, 48, INFO_USES_FIELD("a"), 6, 20));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 21, 19));
+  DO(check_error_info(3, 23, 46, INFO_USES_FIELD("a"), 8, 20));
+  DO(check_nth_info(3, 1, "'a' is consumed here", 23, 19));
+  DO(check_error_info(4, 25, 38, INFO_USES_FIELD("a"), 6, 20));
+  DO(check_nth_info(4, 1, "'a' is consumed here", 25, 15));
+  DO(check_error_info(5, 27, 53, INFO_USES_FIELD("a"), 6, 20));
+  DO(check_nth_info(5, 1, "'a' is consumed here", 27, 15));
+  DO(check_error_info(6, 32, 12, INFO_USES_FIELD("a"), 6, 20));
+  DO(check_nth_info(6, 1, "'a' is consumed here", 31, 28));
   DO(check_error_info(7, 35, 46, "'a' is consumed here", 35, 19));
 }
 
@@ -34675,57 +34632,61 @@ TEST_F(VerifyTest, FieldUseAfterConsumeFoundInEachConstruct)
 {
   // Each entry runs code that uses a field that can be the consumed one. After
   // the consume it is an error, and before the consume it is valid.
-  const char* uses[] = {
-    "try P.e()? then Evil end",
-    "try P.e()? then Evil.create() end",
-    "try P.e()? then PrimEvil end",
-    "while b do try break then Evil end end",
-    "while b do try if b then continue end then Evil end end",
-    "try P.e()? else Evil end",
-    "try (x as U8); None else Evil end",
-    "while b do None else Evil end",
-    "while false do Evil end",
-    "while h.qb() do None end",
-    "repeat if b then break end until b else Evil end",
-    "repeat if b then continue end until b else Evil end",
-    "repeat None until h.qb() end",
-    "(repeat if b then break end until false end; Evil)",
-    "if true then None else Evil end",
-    "if false then Evil end",
-    "ifdef windows then Evil else None end",
-    "ifdef windows then None else Evil end",
-    "iftype T <: U8 then Evil end",
-    "iftype T <: U8 then None else Evil end",
-    "match x | None => Evil end",
-    "match x | None if h.qb() => None end",
-    "match h.n | h.q() => None end",
-    "match h.n | 0 => None else Evil end",
-    "b and h.qb()",
-    "h.qb() or b",
-    "with d = DispEvil do None end",
-    "with d = DispDefault do None end",
-    "for y in HasNextEvil do None end",
-    "for y in NextEvil do None end",
-    "for y in NextDefault do None end",
-    "object let z: U8 = h.q() end",
-    "object let z: InitEvil = InitEvil end",
-    "{()(z = h.q()) => None }",
-    "{() => Evil }()",
-    "{(y: U8 = P.q()) => None }()",
-    "@{() => Evil }()",
-    "recover val Evil end",
-    "[as U8: 0; h.q()]",
-    "P.u(where z = h.q(), x = 1)",
-    "P.u(h.q() where z = 1)",
-    "(P~u(h.q()); None)",
-    "InitEvil",
-    "CtorDefault",
-    "ActorDefault",
-    "o.f()",
-    "o.>f()",
-    "o + 1",
-    "o(0)",
-    "o(0) = 1"
+  struct { const char* use; const char* error; } uses[] = {
+    {"try P.e()? then Evil end", CANT_CALL("create", "h.a")},
+    {"try P.e()? then Evil.create() end", CANT_CALL("create", "h.a")},
+    {"try P.e()? then PrimEvil end", CANT_CALL("create", "h.a")},
+    {"while b do try break then Evil end end", CANT_CALL("create", "h.a")},
+    {"while b do try if b then continue end then Evil end end",
+      CANT_CALL("create", "h.a")},
+    {"try P.e()? else Evil end", CANT_CALL("create", "h.a")},
+    {"try (x as U8); None else Evil end", CANT_CALL("create", "h.a")},
+    {"while b do None else Evil end", CANT_CALL("create", "h.a")},
+    {"while false do Evil end", CANT_CALL("create", "h.a")},
+    {"while h.qb() do None end", CANT_CALL("qb", "h.a")},
+    {"repeat if b then break end until b else Evil end",
+      CANT_CALL("create", "h.a")},
+    {"repeat if b then continue end until b else Evil end",
+      CANT_CALL("create", "h.a")},
+    {"repeat None until h.qb() end", CANT_CALL("qb", "h.a")},
+    {"(repeat if b then break end until false end; Evil)",
+      CANT_CALL("create", "h.a")},
+    {"if true then None else Evil end", CANT_CALL("create", "h.a")},
+    {"if false then Evil end", CANT_CALL("create", "h.a")},
+    {"ifdef windows then Evil else None end", CANT_CALL("create", "h.a")},
+    {"ifdef windows then None else Evil end", CANT_CALL("create", "h.a")},
+    {"iftype T <: U8 then Evil end", CANT_CALL("create", "h.a")},
+    {"iftype T <: U8 then None else Evil end", CANT_CALL("create", "h.a")},
+    {"match x | None => Evil end", CANT_CALL("create", "h.a")},
+    {"match x | None if h.qb() => None end", CANT_CALL("qb", "h.a")},
+    {"match h.n | h.q() => None end", CANT_CALL("q", "h.a")},
+    {"match h.n | 0 => None else Evil end", CANT_CALL("create", "h.a")},
+    {"b and h.qb()", CANT_CALL("qb", "h.a")},
+    {"h.qb() or b", CANT_CALL("qb", "h.a")},
+    {"with d = DispEvil do None end", CANT_CALL("dispose", "h.a")},
+    {"with d = DispDefault do None end", CANT_CALL("dispose", "h.a")},
+    {"for y in HasNextEvil do None end", CANT_ITERATE("h.a")},
+    {"for y in NextEvil do None end", CANT_ITERATE("h.a")},
+    {"for y in NextDefault do None end", CANT_ITERATE("h.a")},
+    {"object let z: U8 = h.q() end", CANT_CALL("q", "h.a")},
+    {"object let z: InitEvil = InitEvil end", CANT_CALL("create", "h.a")},
+    {"{()(z = h.q()) => None }", CANT_CALL("q", "h.a")},
+    {"{() => Evil }()", CANT_CALL("apply", "h.a")},
+    {"{(y: U8 = P.q()) => None }()", CANT_CALL("apply", "h.a")},
+    {"@{() => Evil }()", CANT_CALL("apply", "h.a")},
+    {"recover val Evil end", CANT_CALL("create", "h.a")},
+    {"[as U8: 0; h.q()]", CANT_CALL("q", "h.a")},
+    {"P.u(where z = h.q(), x = 1)", CANT_CALL("q", "h.a")},
+    {"P.u(h.q() where z = 1)", CANT_CALL("q", "h.a")},
+    {"(P~u(h.q()); None)", CANT_CALL("q", "h.a")},
+    {"InitEvil", CANT_CALL("create", "h.a")},
+    {"CtorDefault", CANT_CALL("create", "h.a")},
+    {"ActorDefault", CANT_CALL("create", "h.a")},
+    {"o.f()", CANT_CALL("f", "h.a")},
+    {"o.>f()", CANT_CALL("f", "h.a")},
+    {"o + 1", CANT_CALL("add", "h.a")},
+    {"o(0)", CANT_CALL("apply", "h.a")},
+    {"o(0) = 1", CANT_CALL("update", "h.a")}
   };
 
   std::string header =
@@ -34786,22 +34747,29 @@ TEST_F(VerifyTest, FieldUseAfterConsumeFoundInEachConstruct)
     TEST_COMPILE(src.c_str());
   };
 
-  auto has_error = [&](const std::string& src)
+  // The errors of the earlier constructs are still in the list.
+  auto has_error = [&](const std::string& src, const char* error)
   {
+    size_t earlier = errors_get_count(opt.check.errors);
     DO(test_error(src.c_str(), "verify"));
-    DO(check_every_error(CONSUMED_FIELD_REFERENCED));
+    ASSERT_EQ(earlier + 1, errors_get_count(opt.check.errors));
+    errormsg_t* e = nth_error(earlier);
+    ASSERT_NE((void*)NULL, e);
+    EXPECT_STREQ(error, e->msg);
+    ASSERT_NE((void*)NULL, e->frame);
+    EXPECT_STREQ(INFO_USES_FIELD("a"), e->frame->msg);
   };
 
-  for(const char* use : uses)
+  for(const auto& u : uses)
   {
-    SCOPED_TRACE(std::string("before the consume: ") + use);
-    compiles(header + use + "; P.eat(consume h.a); K)");
+    SCOPED_TRACE(std::string("before the consume: ") + u.use);
+    compiles(header + u.use + "; P.eat(consume h.a); K)");
   }
 
-  for(const char* use : uses)
+  for(const auto& u : uses)
   {
-    SCOPED_TRACE(std::string("after the consume: ") + use);
-    has_error(header + "P.eat(consume h.a); " + use + "; K)");
+    SCOPED_TRACE(std::string("after the consume: ") + u.use);
+    has_error(header + "P.eat(consume h.a); " + u.use + "; K)", u.error);
   }
 }
 
@@ -34844,9 +34812,9 @@ TEST_F(VerifyTest, FieldUseInCodeWalkedAgainReportedOnce)
     "      K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_USE("d.a", "a"),
+    CANT_USE("d.a", "a"),
+    CANT_USE("d.a", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 10, 15, "'a' is consumed here", 9, 12));
@@ -34854,10 +34822,10 @@ TEST_F(VerifyTest, FieldUseInCodeWalkedAgainReportedOnce)
   DO(check_error_info(2, 29, 12, "'a' is consumed here", 19, 12));
 }
 
-TEST_F(VerifyTest, InitialiserCopiedIntoTwoConstructorsReportedOnce)
+TEST_F(VerifyTest, InitialiserCopiedIntoTwoConstructorsReportedAtEachCall)
 {
-  // The initialiser of `y` is in both constructors, so the two calls have the
-  // same error at the same place.
+  // The initialiser of `y` is in both constructors, so the errors of the two
+  // calls show the same place.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -34874,8 +34842,889 @@ TEST_F(VerifyTest, InitialiserCopiedIntoTwoConstructorsReportedOnce)
     "  fun ref m() =>\n"
     "    a = (Sink(consume a); D.one(); D.two(); K)";
 
-  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
-  DO(check_error_info(0, 7, 21, "'a' is consumed here", 14, 15));
+  TEST_ERRORS_2(src, CANT_CALL("one", "a"), CANT_CALL("two", "a"));
+  DO(check_error_info(0, 14, 28, INFO_USES_FIELD("a"), 7, 21));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 14, 15));
+  DO(check_error_info(1, 14, 37, INFO_USES_FIELD("a"), 7, 21));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 14, 15));
+}
+
+TEST_F(VerifyTest, ErrorInCalledMethodReportedAtEachCall)
+{
+  // The write in `w` is correct code. The calls are the mistakes.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref w() => a = K\n"
+    "  fun ref one() => a = (Sink(consume a); w(); K)\n"
+    "  fun ref two() => a = (Sink(consume a); w(); w(); K)";
+
+  DO(check_all_errors(src, {
+    {7, 42, CANT_CALL("w", "a"),
+      {{6, 18, INFO_USES_FIELD("a")},
+        {7, 30, "'a' is consumed here"}}},
+    {8, 42, CANT_CALL("w", "a"),
+      {{6, 18, INFO_USES_FIELD("a")},
+        {8, 30, "'a' is consumed here"}}},
+    {8, 47, CANT_CALL("w", "a"),
+      {{6, 18, INFO_USES_FIELD("a")},
+        {8, 30, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, TraitCallWithOmittedArgReportedOnce)
+{
+  // The compiler can't tell which `foo` runs, nor which default runs for the
+  // omitted argument. That is one mistake, the call.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface I\n"
+    "  fun foo(x: U8 = 1): None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref one(i: I) => a = (Sink(consume a); i.foo(); K)";
+
+  DO(check_all_errors(src, {
+    {8, 47, CANT_CALL_UNKNOWN("foo", "a"),
+      {{8, 34, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, DefaultsAndBodyOfCallReportedOnce)
+{
+  // Both defaults of `w` write the field, and so does its body. That is one
+  // error, for the first place.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive D1\n"
+    "  fun apply(): C => C\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref w(x: Bool = D1().p(), y: Bool = D1().p()) => a = K\n"
+    "  fun ref p(): Bool => a = K; true\n"
+    "  fun ref one() => a = (Sink(consume a); w(); K)";
+
+  DO(check_all_errors(src, {
+    {10, 42, CANT_CALL("w", "a"),
+      {{9, 24, INFO_USES_FIELD("a")},
+        {10, 30, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, DefaultAndBodyForTwoFieldsReportedOnce)
+{
+  // The default constructs a `C`, which writes `b`, and calls `wa`, which writes
+  // `a`. The body of `wb` writes `b` too, and adds nothing to the error.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  var b: K iso = K\n"
+    "  fun ref wa(): U8 => a = K; 1\n"
+    "  fun ref wb(x: U8 = Z.go()) => b = K\n"
+    "  fun ref one() => (a, b) = (Sink(consume a); Sink(consume b); wb(); "
+      "(K, K))\n"
+    "primitive Z\n"
+    "  fun go(): U8 => C.wa()";
+
+  DO(check_all_errors(src, {
+    {9, 64, CANT_CALL("wb", "a"),
+      {{7, 23, INFO_USES_FIELD("a")},
+        {9, 35, "'a' is consumed here"},
+        {6, 3, INFO_USES_FIELD("b")},
+        {9, 52, "'b' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, CallForTwoConsumingAssignmentsReportedOnce)
+{
+  // Two assignments have a field consumed at the call, and the called method
+  // uses both.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  let h: H = H\n"
+    "  fun ref w() => a = K; h.a = K\n"
+    "  fun ref one() => a = (Sink(consume a); h.a = (Sink(consume h.a); w(); "
+      "K); K)";
+
+  DO(check_all_errors(src, {
+    {10, 68, CANT_CALL("w", "a"),
+      {{9, 18, INFO_USES_FIELD("a")},
+        {10, 30, "'a' is consumed here"},
+        {9, 26, INFO_USES_FIELD("a")},
+        {10, 54, "'h.a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, DefaultAndBodyForTwoAssignmentsReportedOnce)
+{
+  // The default writes the field that the outer assignment consumed. The body
+  // writes the one that the inner assignment consumed.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "  var b: K iso = K\n"
+    "  new create() => None\n"
+    "  fun ref wa(): U8 => a = K; 1\n"
+    "  fun ref wb(x: U8 = Z.go()) => b = K\n"
+    "primitive Z\n"
+    "  fun go(): U8 => W.go(Q())\n"
+    "primitive Q\n"
+    "  fun apply(): (H | None) => None\n"
+    "primitive W\n"
+    "  fun go(h: (H | None)): U8 => match h | let x: H => x.wa() else 0 end\n"
+    "class C\n"
+    "  let h: H\n"
+    "  new create(h': H) => h = h'\n"
+    "  fun ref one() => h.a = (Sink(consume h.a); h.b = (Sink(consume h.b); "
+      "h.wb(); K); K)";
+
+  DO(check_all_errors(src, {
+    {19, 73, CANT_CALL("wb", "h.a"),
+      {{8, 23, INFO_USES_FIELD("a")},
+        {19, 32, "'h.a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, CreateAndApplyOfOneCallReportedEach)
+{
+  // `C()` is `C.create().apply()`. The two calls are at one place.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  new create() => None\n"
+    "  fun ref apply() => a = K\n"
+    "class D\n"
+    "  var c: C = C\n"
+    "  fun ref one() => c.a = (Sink(consume c.a); C(); K)";
+
+  DO(check_all_errors(src, {
+    {10, 46, CANT_CALL("create", "c.a"),
+      {{5, 3, INFO_USES_FIELD("a")},
+        {10, 32, "'c.a' is consumed here"}}},
+    {10, 46, CANT_CALL("apply", "c.a"),
+      {{7, 22, INFO_USES_FIELD("a")},
+        {10, 32, "'c.a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, ForOverClassReportedOnce)
+{
+  // The `for` calls `has_next` and `next`. In `one`, both break a rule. In
+  // `three`, so does the constructor call that makes the iterator. That is an
+  // error of its own.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class It\n"
+    "  var a: K iso = K\n"
+    "  var n: U8 = 0\n"
+    "  let s: Stringable = Text\n"
+    "  fun ref has_next(): Bool => a = K; true\n"
+    "  fun ref next(): U8 ? => s.string(); error\n"
+    "class It2\n"
+    "  var a: K iso = K\n"
+    "  fun ref has_next(): Bool => true\n"
+    "  fun ref next(): U8 ? => a = K; error\n"
+    "class C\n"
+    "  var it: It = It\n"
+    "  var it2: It2 = It2\n"
+    "  fun ref one() => it.a = (Sink(consume it.a); for x in it do None end; "
+      "K)\n"
+    "  fun ref two() => it2.a = (Sink(consume it2.a); for x in it2 do None "
+      "end; K)\n"
+    "  fun ref three() => it2.a = (Sink(consume it2.a); for x in It2 do None "
+      "end; K)\n"
+    "interface Stringable\n"
+    "  fun string(): String\n"
+    "class Text\n"
+    "  new create() => None\n"
+    "  fun string(): String => \"\"";
+
+  DO(check_all_errors(src, {
+    {17, 48, CANT_ITERATE("it.a"),
+      {{8, 31, INFO_USES_FIELD("a")},
+        {17, 33, "'it.a' is consumed here"}}},
+    {18, 50, CANT_ITERATE("it2.a"),
+      {{13, 27, INFO_USES_FIELD("a")},
+        {18, 34, "'it2.a' is consumed here"}}},
+    {19, 61, CANT_CALL("create", "it2.a"),
+      {{11, 3, INFO_USES_FIELD("a")},
+        {19, 36, "'it2.a' is consumed here"}}},
+    {19, 52, CANT_ITERATE("it2.a"),
+      {{13, 27, INFO_USES_FIELD("a")},
+        {19, 36, "'it2.a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, ForOverTwoIteratorsReportedForEach)
+{
+  // Each iterator has its own error, at its expression.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref one(i: Iterator[U8], j: Iterator[U8]) => a = (Sink(consume a); "
+      "for (x, y) in (i, j) do None end; K)";
+
+  DO(check_all_errors(src, {
+    {6, 89, CANT_ITERATE_UNKNOWN("a"),
+      {{6, 62, "'a' is consumed here"}}},
+    {6, 92, CANT_ITERATE_UNKNOWN("a"),
+      {{6, 62, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, WithCallOfDisposeNamed)
+{
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class W\n"
+    "  let c: C\n"
+    "  new create(c': C) => c = c'\n"
+    "  fun ref dispose() => c.a = K\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref one() =>\n"
+    "    let me: C = this\n"
+    "    a = (Sink(consume a); with x = W(me) do None end; K)";
+
+  DO(check_all_errors(src, {
+    {12, 32, CANT_CALL("dispose", "a"),
+      {{7, 25, INFO_USES_FIELD("a")},
+        {12, 15, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, AddressOfInterfaceMethodRejected)
+{
+  const char* src =
+    "use @foo[None](p: Pointer[None])\n"
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface I\n"
+    "  fun ref w()\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref one(i: I) => a = (Sink(consume a); @foo(addressof i.w); K)";
+
+  DO(check_all_errors(src, {
+    {9, 62, CANT_TAKE_ADDRESS_UNKNOWN("w", "a"),
+      {{9, 34, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, AddressOfMethodWithTypeArgsRejected)
+{
+  const char* src =
+    "use @foo[None](p: Pointer[None])\n"
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref g[A]() => a = K\n"
+    "  fun ref one() => a = (Sink(consume a); @foo(addressof this.g[U8]); K)";
+
+  DO(check_all_errors(src, {
+    {8, 63, CANT_TAKE_ADDRESS("g", "a"),
+      {{7, 21, INFO_USES_FIELD("a")},
+        {8, 30, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, CallWrittenAsOperatorNamesMethod)
+{
+  // A call that the program doesn't write as a call has an error too, which
+  // names the method.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref add(o: C): U8 => a = K; 1\n"
+    "  fun ref update(i: U8, value: U8) => a = K\n"
+    "  fun ref apply(i: U8): U8 => a = K; 1\n"
+    "  fun ref neg(): U8 => a = K; 1\n"
+    "  fun ref gen[A](): U8 => a = K; 1\n"
+    "  fun ref one(x: C) => a = (Sink(consume a); x + x; x(1) = 2; x(1); -x; "
+      "x.gen[U8](); x.>add(x).>add(x); K)\n"
+    "  fun ref two(x: C) => a = (Sink(consume a); C; C.create(); K)";
+
+  DO(check_all_errors(src, {
+    {11, 48, CANT_CALL("add", "a"),
+      {{6, 28, INFO_USES_FIELD("a")},
+        {11, 34, "'a' is consumed here"}}},
+    {11, 58, CANT_CALL("update", "a"),
+      {{7, 39, INFO_USES_FIELD("a")},
+        {11, 34, "'a' is consumed here"}}},
+    {11, 64, CANT_CALL("apply", "a"),
+      {{8, 31, INFO_USES_FIELD("a")},
+        {11, 34, "'a' is consumed here"}}},
+    {11, 69, CANT_CALL("neg", "a"),
+      {{9, 24, INFO_USES_FIELD("a")},
+        {11, 34, "'a' is consumed here"}}},
+    {11, 78, CANT_CALL("gen", "a"),
+      {{10, 27, INFO_USES_FIELD("a")},
+        {11, 34, "'a' is consumed here"}}},
+    {11, 87, CANT_CALL("add", "a"),
+      {{6, 28, INFO_USES_FIELD("a")},
+        {11, 34, "'a' is consumed here"}}},
+    {11, 95, CANT_CALL("add", "a"),
+      {{6, 28, INFO_USES_FIELD("a")},
+        {11, 34, "'a' is consumed here"}}},
+    {12, 46, CANT_CALL("create", "a"),
+      {{5, 3, INFO_USES_FIELD("a")},
+        {12, 34, "'a' is consumed here"}}},
+    {12, 50, CANT_CALL("create", "a"),
+      {{5, 3, INFO_USES_FIELD("a")},
+        {12, 34, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, ConstructorOfNewObjectAfterConsumeRejected)
+{
+  // The compiler can't tell the new object from the one with the consumed
+  // field. The write in the constructor has an error at the call, and the write
+  // after it has one of its own.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref one() => a = (Sink(consume a); let n = C; n.a = K; K)";
+
+  DO(check_all_errors(src, {
+    {7, 50, CANT_CALL("create", "a"),
+      {{6, 19, INFO_USES_FIELD("a")},
+        {7, 30, "'a' is consumed here"}}},
+    {7, 54, CANT_USE("n.a", "a"),
+      {{7, 30, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, UseErrorNamesPath)
+{
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref one(o: C ref) => a = (Sink(consume a); o.a = K; K)\n"
+    "  fun ref self() => a = (Sink(consume a); a = K; K)";
+
+  DO(check_all_errors(src, {
+    {6, 51, CANT_USE("o.a", "a"),
+      {{6, 38, "'a' is consumed here"}}},
+    {7, 43, CANT_ASSIGN("a"),
+      {{7, 31, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, UseErrorWithoutPathNamesField)
+{
+  // The object that has the field is the value of an expression, so there is no
+  // path to name.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "class C\n"
+    "  var h: H = H\n"
+    "  fun ref me(): C => this\n"
+    "  fun ref one() => h.a = (Sink(consume h.a); let q = me(); (if true then "
+      "this else this end).h = q.h; (if true then this else this end).h.a = "
+      "K; K)";
+
+  DO(check_all_errors(src, {
+    {9, 93, CANT_ASSIGN_PARENT_NO_PATH("h", "h.a"),
+      {{9, 32, "'h.a' is consumed here"}}},
+    {9, 138, CANT_USE_NO_PATH("a", "h.a"),
+      {{9, 32, "'h.a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, ParentWriteErrorNamesPath)
+{
+  // In `two`, the call of `wh` runs the initialiser of `H`, which writes `a`.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "class C\n"
+    "  var h: H = H\n"
+    "  fun ref one(o: C ref) => h.a = (Sink(consume h.a); o.h = H; K)\n"
+    "  fun ref wh() => h = H\n"
+    "  fun ref two() => h.a = (Sink(consume h.a); wh(); K)";
+
+  DO(check_all_errors(src, {
+    {8, 60, CANT_CALL("create", "h.a"),
+      {{5, 3, INFO_USES_FIELD("a")},
+        {8, 40, "'h.a' is consumed here"}}},
+    {8, 55, CANT_ASSIGN_PARENT("o.h", "h.a"),
+      {{8, 40, "'h.a' is consumed here"}}},
+    {10, 46, CANT_CALL("wh", "h.a"),
+      {{5, 3, INFO_USES_FIELD("a")},
+        {10, 32, "'h.a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, ParentConsumeErrorNamesPath)
+{
+  // In `one`, the write of `o.h` has no error, because its consume has one.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "  new iso create() => None\n"
+    "primitive SinkH\n"
+    "  fun apply(k: H iso) => None\n"
+    "class C\n"
+    "  var h: H iso = H\n"
+    "  fun ref one(o: C ref) => h.a = (Sink(consume h.a); o.h = "
+      "(SinkH(consume o.h); H); K)\n"
+    "  fun ref w() => h = (SinkH(consume h); H)\n"
+    "  fun ref two(o: C ref) => h.a = (Sink(consume h.a); w(); K)\n"
+    "  fun ref three(p: H iso) => p.a = (Sink(consume p.a); SinkH(consume p); "
+      "K)";
+
+  DO(check_all_errors(src, {
+    {11, 67, CANT_CONSUME_PARENT("o.h", "h.a"),
+      {{11, 40, "'h.a' is consumed here"}}},
+    {11, 81, CANT_CALL("create", "h.a"),
+      {{5, 3, INFO_USES_FIELD("a")},
+        {11, 40, "'h.a' is consumed here"}}},
+    {13, 54, CANT_CALL("w", "h.a"),
+      {{12, 29, INFO_CONSUMES_PARENT("h.a")},
+        {13, 40, "'h.a' is consumed here"}}},
+    {14, 62, CANT_CONSUME_PARENT("p", "p.a"),
+      {{14, 42, "'p.a' is consumed here"}}},
+    {14, 30, consumed_read,
+      {{14, 62, "'p' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, ParentConsumeForTwoFieldsReportedOnce)
+{
+  // The write of `p` has no error for either field, because its consume has one
+  // for both.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "  var b: K iso = K\n"
+    "primitive P\n"
+    "  fun id(h: H): H => h\n"
+    "  fun one(h: H) =>\n"
+    "    var p = h\n"
+    "    (p.a, p.b) = (Sink(consume p.a); Sink(consume p.b); p = id(consume "
+      "p); (K, K))";
+
+  DO(check_all_errors(src, {
+    {11, 64, CANT_CONSUME_PARENT("p", "p.a"),
+      {{11, 24, "'p.a' is consumed here"},
+        {11, 43, "'p.b' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, CallOnTypeParamAfterConsumeRejected)
+{
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref one[A: Stringable #read](x: A) => a = (Sink(consume a); "
+      "x.string(); K)\n"
+    "interface Stringable\n"
+    "  fun string(): String";
+
+  DO(check_all_errors(src, {
+    {6, 68, CANT_CALL_UNKNOWN("string", "a"),
+      {{6, 55, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, UnknownMethodInCalledMethodRejected)
+{
+  const char* src =
+    "use @foo[None](p: Pointer[None])\n"
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface I\n"
+    "  fun ref w()\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref g(i: I) => @foo(addressof i.w)\n"
+    "  fun ref f(it: Iterator[U8]) => for x in it do None end\n"
+    "  fun ref one(i: I, it: Iterator[U8]) => a = (Sink(consume a); g(i); "
+      "f(it); K)";
+
+  DO(check_all_errors(src, {
+    {11, 64, CANT_CALL("g", "a"),
+      {{9, 38, INFO_UNKNOWN_METHOD("w")},
+        {11, 52, "'a' is consumed here"}}},
+    {11, 70, CANT_CALL("f", "a"),
+      {{10, 34, INFO_UNKNOWN_LOOP_METHODS},
+        {11, 52, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, TraitCallThatBreaksRuleForOneFieldReportedOnce)
+{
+  // For `a`, the first method of the union breaks a rule. For `b`, it doesn't,
+  // and the compiler can't tell which method the other one is.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface I\n"
+    "  fun ref m()\n"
+    "  fun ref z()\n"
+    "class J\n"
+    "  let c: C\n"
+    "  new create(c': C) => c = c'\n"
+    "  fun ref m() => c.a = K\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  var b: K iso = K\n"
+    "  fun ref one(u: (J | I)) => (a, b) = (Sink(consume a); Sink(consume b); "
+      "u.m(); (K, K))";
+
+  DO(check_all_errors(src, {
+    {14, 75, CANT_CALL("m", "a"),
+      {{10, 19, INFO_USES_FIELD("a")},
+        {14, 45, "'a' is consumed here"},
+        {14, 62, "'b' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, WriteThatBreaksRuleForTwoFieldsReportedOnce)
+{
+  // The write is of `a` itself for one consume, and of a field that can be
+  // `o.a` for the other. The target `a` is also a use while `o.a` is consumed.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref one(o: C, c: Bool) => (a, o.a) = (if c then Sink(consume a) "
+      "else Sink(consume o.a) end; a = K; (K, K))";
+
+  DO(check_all_errors(src, {
+    {6, 99, CANT_ASSIGN("a"),
+      {{6, 60, "'a' is consumed here"},
+        {6, 81, "'o.a' is consumed here"}}},
+    {6, 34, CANT_USE("a", "o.a"),
+      {{6, 81, "'o.a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, WriteThatBreaksTwoRulesReportedForEach)
+{
+  // The write of `o.h` can be a write of `h`, and `o.h.a` is reached through
+  // it. These are two errors.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun h(k: H iso) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  var h: H iso = H\n"
+    "  fun ref one(o: C) =>\n"
+    "    (h, o.h.a) = (Sink.h(consume h); Sink(consume o.h.a); o.h = H; (H, "
+      "K))";
+
+  DO(check_all_errors(src, {
+    {11, 52, CANT_USE("o.h", "h"),
+      {{11, 26, "'h' is consumed here"}}},
+    {11, 65, CANT_CALL("create", "o.h.a"),
+      {{6, 3, INFO_USES_FIELD("a")},
+        {11, 43, "'o.h.a' is consumed here"}}},
+    {11, 60, CANT_USE("o.h", "h"),
+      {{11, 26, "'h' is consumed here"}}},
+    {11, 60, CANT_ASSIGN_PARENT("o.h", "o.h.a"),
+      {{11, 43, "'o.h.a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, ParentWriteAfterUnreportedConsumeReported)
+{
+  // The consume of `o.h` breaks a rule only when the loop repeats. The compiler
+  // doesn't report that, because the first time through the loop already has
+  // errors. So the write of `o.h` still needs its error.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun h(k: H iso) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  var h: H iso = H\n"
+    "  fun ref one(o: C, x: H iso) =>\n"
+    "    (o.h, h.a) = (while go(0) do\n"
+    "      if go(1) then Sink.h(consume o.h); break end\n"
+    "      Sink(consume h.a)\n"
+    "    end; (consume x, K))\n"
+    "  fun go(x: U8): Bool => true";
+
+  DO(check_all_errors(src, {
+    {12, 42, "identifier 'o.h' is consumed when the loop exits",
+      {{12, 28, "'o.h' is consumed here"}}},
+    {11, 19, "identifier 'h.a' is consumed when the loop exits",
+      {{13, 12, "'h.a' is consumed here"}}},
+    {11, 7, CANT_ASSIGN_PARENT("o.h", "h.a"),
+      {{13, 12, "'h.a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, OtherConsumeOfParentDoesntHideWriteError)
+{
+  // The consume of `z.h` has an error because `x.h.a` is consumed. The write of
+  // `z.h` has one for another consumed field: the same field of another object
+  // in the first method, and another field of the same object in the second.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun h(k: H) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "  var b: K iso = K\n"
+    "class G\n"
+    "  var h: H = H\n"
+    "primitive P\n"
+    "  fun other_object(x: G, y: G, z: G, h: H) =>\n"
+    "    (z.h, x.h.a, y.h.a) =\n"
+    "      (Sink(consume x.h.a); Sink.h(consume z.h); Sink(consume y.h.a); "
+      "(h, K, K))\n"
+    "  fun other_field(x: G, z: G, h: H) =>\n"
+    "    (z.h, x.h.a, x.h.b) =\n"
+    "      (Sink(consume x.h.a); Sink.h(consume z.h); Sink(consume x.h.b); "
+      "(h, K, K))";
+
+  DO(check_all_errors(src, {
+    {13, 36, CANT_CONSUME_PARENT("z.h", "x.h.a"),
+      {{13, 13, "'x.h.a' is consumed here"}}},
+    {13, 64, CANT_USE("y.h", "z.h"),
+      {{13, 36, "'z.h' is consumed here"}}},
+    {13, 66, CANT_USE("y.h.a", "x.h.a"),
+      {{13, 13, "'x.h.a' is consumed here"}}},
+    {12, 7, CANT_ASSIGN_PARENT("z.h", "y.h.a"),
+      {{13, 55, "'y.h.a' is consumed here"}}},
+    {16, 36, CANT_CONSUME_PARENT("z.h", "x.h.a"),
+      {{16, 13, "'x.h.a' is consumed here"}}},
+    {16, 64, CANT_USE("x.h", "z.h"),
+      {{16, 36, "'z.h' is consumed here"}}},
+    {15, 7, CANT_ASSIGN_PARENT("z.h", "x.h.b"),
+      {{16, 55, "'x.h.b' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, ErrorNamesFirstConsumedFieldInSource)
+{
+  // The arguments of `t` run before its receiver, so `b` is consumed first.
+  const char* src =
+    "class K\n"
+    "primitive P\n"
+    "  fun r(k: K iso): P => P\n"
+    "  fun t(k: K iso) => None\n"
+    "interface I\n"
+    "  fun i()\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  var b: K iso = K\n"
+    "  fun ref one(i: I) => (a, b) = (P.r(consume a).t(consume b); i.i(); (K, "
+      "K))";
+
+  DO(check_all_errors(src, {
+    {10, 64, CANT_CALL_UNKNOWN("i", "a"),
+      {{10, 38, "'a' is consumed here"},
+        {10, 51, "'b' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, UseOfOtherPathWithSameNameRejected)
+{
+  // Inside the object literal, `x` is another local.
+  const char* src =
+    "class K\n"
+    "class Y\n"
+    "  var q: K iso = K\n"
+    "  new iso create() => None\n"
+    "class X\n"
+    "  var q: Y iso = Y\n"
+    "  new create() => None\n"
+    "class W\n"
+    "  var q: X = X\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun y(k: Y iso) => None\n"
+    "primitive P\n"
+    "  fun write(x: X, w: W, y: Y iso) =>\n"
+    "    x.q.q = (\n"
+    "      Sink(consume x.q.q)\n"
+    "      object\n"
+    "        let b: U8 = (let x: W = w; x.q.q = consume y; 0)\n"
+    "      end\n"
+    "      K)\n"
+    "  fun cons(x: X, w: W, y: Y iso) =>\n"
+    "    x.q.q = (\n"
+    "      Sink(consume x.q.q)\n"
+    "      object\n"
+    "        let b: U8 = (let x: W = w; x.q.q = (Sink.y(consume x.q.q); "
+      "consume y); 0)\n"
+    "      end\n"
+    "      K)\n"
+    "  fun use_it(x: X, w: X) =>\n"
+    "    x.q.q = (\n"
+    "      Sink(consume x.q.q)\n"
+    "      object\n"
+    "        let b: U8 = (let x: X = w; x.q.q = K; 0)\n"
+    "      end\n"
+    "      K)";
+
+  DO(check_all_errors(src, {
+    {18, 39, CANT_ASSIGN_PARENT_SAME_NAME("x.q.q"),
+      {{16, 12, "'x.q.q' is consumed here"}}},
+    {25, 52, CANT_CONSUME_PARENT_SAME_NAME("x.q.q"),
+      {{23, 12, "'x.q.q' is consumed here"}}},
+    {32, 39, CANT_USE_SAME_NAME("x.q.q"),
+      {{30, 12, "'x.q.q' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, FieldInitialiserInTwoConstructorsReportedOnce)
+{
+  // The initialiser of `z` is in both constructors.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "  new create() => None\n"
+    "  fun ref w() => a = K\n"
+    "class C\n"
+    "  let h: H = H\n"
+    "  var z: K iso = (h.a = (Sink(consume h.a); h.w(); K); K)\n"
+    "  new create() => None\n"
+    "  new two() => None";
+
+  DO(check_all_errors(src, {
+    {10, 46, CANT_CALL("w", "h.a"),
+      {{7, 18, INFO_USES_FIELD("a")},
+        {10, 31, "'h.a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, CallInTraitMethodReportedOnce)
+{
+  // Each class has a copy of `f`.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "  fun ref w() => a = K\n"
+    "trait T\n"
+    "  fun f(h: H) => h.a = (Sink(consume h.a); h.w(); K)\n"
+    "class A is T\n"
+    "class B is T";
+
+  DO(check_all_errors(src, {
+    {8, 45, CANT_CALL("w", "h.a"),
+      {{6, 18, INFO_USES_FIELD("a")},
+        {8, 30, "'h.a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, CallInLoopReportedOnce)
+{
+  // The compiler checks the `then` clause and the loop more than once.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun g() ? => error\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref w() => a = K\n"
+    "  fun ref n(c: Bool) =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      var y: Bool\n"
+    "      while c do\n"
+    "        try\n"
+    "          if c then continue end\n"
+    "          y = c\n"
+    "          Sink.g()?\n"
+    "        else\n"
+    "          y = c\n"
+    "        then\n"
+    "          w()\n"
+    "        end\n"
+    "      end\n"
+    "      y = c\n"
+    "      K)";
+
+  DO(check_all_errors(src, {
+    {20, 11, CANT_CALL("w", "a"),
+      {{7, 18, INFO_USES_FIELD("a")},
+        {10, 12, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, CallInLoopWithLaterConsumeReportedOnce)
+{
+  // The second time through the loop, `h.b` can be consumed too. The call
+  // already has an error.
+  const char* src =
+    "class K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "  var b: K iso = K\n"
+    "  new create() => None\n"
+    "  fun ref w() => a = K; b = K\n"
+    "class C\n"
+    "  let h: H\n"
+    "  new create(h': H) => h = h'\n"
+    "  fun ref one(n: USize) =>\n"
+    "    (h.a, h.b) = (Sink(consume h.a)\n"
+    "      var i: USize = 0\n"
+    "      while go(0) do\n"
+    "        h.w()\n"
+    "        if go(10) then Sink(consume h.b) end\n"
+    "        i = 1\n"
+    "      end\n"
+    "      (K, K))\n"
+    "  fun go(x: U8): Bool => true";
+
+  DO(check_all_errors(src, {
+    {16, 10, CANT_CALL("w", "h.a"),
+      {{8, 18, INFO_USES_FIELD("a")},
+        {13, 24, "'h.a' is consumed here"}}},
+    {15, 7, "identifier 'h.b' is consumed when the loop exits",
+      {{17, 29, "'h.b' is consumed here"}}}}));
 }
 
 TEST_F(VerifyTest, DefaultArgAfterConsumeRejected)
@@ -34904,18 +35753,23 @@ TEST_F(VerifyTest, DefaultArgAfterConsumeRejected)
     "    a = (Sink(consume a); b.b(); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("f", "a"),
+    CANT_CALL("g", "a"),
+    CANT_CALL("b", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'a' is consumed here", 15, 13));
-  DO(check_error_info(1, 3, 23, "'a' is consumed here", 17, 23));
-  DO(check_error_info(2, 3, 23, "'a' is consumed here", 19, 15));
+  DO(check_error_info(0, 15, 10, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 15, 13));
+  DO(check_error_info(1, 17, 10, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 17, 23));
+  DO(check_error_info(2, 19, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 19, 15));
 }
 
-TEST_F(VerifyTest, DefaultArgAndCallErrorsBothReported)
+TEST_F(VerifyTest, DefaultArgAndCallErrorsReportedOnce)
 {
+  // The default writes the field, and the compiler can't tell which `f` runs.
+  // The default is checked first, so its error is the one that is reported.
   const char* src =
     "class iso K\n"
     "primitive W\n"
@@ -34931,12 +35785,12 @@ TEST_F(VerifyTest, DefaultArgAndCallErrorsBothReported)
     "    a = (Sink(consume a); i.f(); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    consumed_field_trait_call,
+    CANT_CALL("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'a' is consumed here", 12, 15));
-  DO(check_error_info(1, 12, 28, "'a' is consumed here", 12, 15));
+  DO(check_error_info(0, 12, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 12, 15));
+  DO(check_info_count(0, 2));
 }
 
 TEST_F(VerifyTest, DefaultArgBeforeConsumeOrNotUsedCompiles)
@@ -35031,35 +35885,48 @@ TEST_F(VerifyTest, DefaultArgOfEveryMethodThatCallCanRunRejected)
     "    a = (Sink(consume a); d.f(); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    consumed_field_trait_call,
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("apply", "a"),
+    CANT_CALL("apply", "a"),
+    CANT_CALL("omitted", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL_UNKNOWN("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'a' is consumed here", 29, 15));
-  DO(check_error_info(1, 3, 23, "'a' is consumed here", 31, 15));
-  DO(check_error_info(2, 3, 23, "'a' is consumed here", 33, 15));
-  DO(check_error_info(3, 3, 23, "'a' is consumed here", 35, 15));
-  DO(check_error_info(4, 3, 23, "'a' is consumed here", 37, 15));
-  DO(check_error_info(5, 3, 23, "'a' is consumed here", 39, 15));
-  DO(check_error_info(6, 3, 23, "'a' is consumed here", 41, 15));
-  DO(check_error_info(7, 3, 23, "'a' is consumed here", 43, 15));
-  DO(check_error_info(8, 3, 23, "'a' is consumed here", 45, 15));
-  DO(check_error_info(9, 3, 23, "'a' is consumed here", 47, 15));
-  DO(check_error_info(10, 3, 23, "'a' is consumed here", 49, 15));
-  DO(check_error_info(11, 3, 23, "'a' is consumed here", 51, 15));
-  DO(check_error_info(12, 3, 23, "'a' is consumed here", 53, 15));
+  DO(check_error_info(0, 29, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 29, 15));
+  DO(check_error_info(1, 31, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 31, 15));
+  DO(check_error_info(2, 33, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 33, 15));
+  DO(check_error_info(3, 35, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(3, 1, "'a' is consumed here", 35, 15));
+  DO(check_error_info(4, 37, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(4, 1, "'a' is consumed here", 37, 15));
+  DO(check_error_info(5, 39, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(5, 1, "'a' is consumed here", 39, 15));
+  DO(check_error_info(6, 41, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(6, 1, "'a' is consumed here", 41, 15));
+  DO(check_error_info(7, 43, 44, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(7, 1, "'a' is consumed here", 43, 15));
+  DO(check_error_info(8, 45, 63, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(8, 1, "'a' is consumed here", 45, 15));
+  DO(check_error_info(9, 47, 31, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(9, 1, "'a' is consumed here", 47, 15));
+  DO(check_error_info(10, 49, 30, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(10, 1, "'a' is consumed here", 49, 15));
+  DO(check_error_info(11, 51, 30, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(11, 1, "'a' is consumed here", 51, 15));
+  DO(check_error_info(12, 53, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(12, 1, "'a' is consumed here", 53, 15));
   DO(check_error_info(13, 55, 28, "'a' is consumed here", 55, 15));
 }
 
@@ -35237,38 +36104,53 @@ TEST_F(VerifyTest, IftypeThenBranchThatTypeArgsAllowRejected)
   std::string src = iftype_program("Evil", "0", "Evil", false);
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("chained", "a"),
+    CANT_CALL("concrete", "a"),
+    CANT_CALL("apply", "a"),
+    CANT_CALL("apply", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("chained", "a"),
+    CANT_CALL("omitted", "a"),
+    CANT_CALL("apply", "a"),
+    CANT_CALL("apply", "a"),
     NULL};
   DO(test_expected_errors(src.c_str(), "verify", errs));
-  DO(check_error_info(0, 7, 23, "'a' is consumed here", 42, 15));
-  DO(check_error_info(1, 7, 23, "'a' is consumed here", 44, 15));
-  DO(check_error_info(2, 7, 23, "'a' is consumed here", 46, 15));
-  DO(check_error_info(3, 7, 23, "'a' is consumed here", 48, 15));
-  DO(check_error_info(4, 7, 23, "'a' is consumed here", 50, 15));
-  DO(check_error_info(5, 7, 23, "'a' is consumed here", 52, 15));
-  DO(check_error_info(6, 7, 23, "'a' is consumed here", 54, 15));
-  DO(check_error_info(7, 7, 23, "'a' is consumed here", 56, 15));
-  DO(check_error_info(8, 7, 23, "'a' is consumed here", 58, 15));
-  DO(check_error_info(9, 7, 23, "'a' is consumed here", 60, 15));
-  DO(check_error_info(10, 7, 23, "'a' is consumed here", 62, 15));
-  DO(check_error_info(11, 7, 23, "'a' is consumed here", 64, 15));
-  DO(check_error_info(12, 7, 23, "'a' is consumed here", 66, 15));
-  DO(check_error_info(13, 7, 23, "'a' is consumed here", 68, 15));
-  DO(check_error_info(14, 7, 23, "'a' is consumed here", 70, 15));
+  DO(check_error_info(0, 42, 28, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 42, 15));
+  DO(check_error_info(1, 44, 28, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 44, 15));
+  DO(check_error_info(2, 46, 30, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 46, 15));
+  DO(check_error_info(3, 48, 28, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(3, 1, "'a' is consumed here", 48, 15));
+  DO(check_error_info(4, 50, 36, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(4, 1, "'a' is consumed here", 50, 15));
+  DO(check_error_info(5, 52, 31, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(5, 1, "'a' is consumed here", 52, 15));
+  DO(check_error_info(6, 54, 48, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(6, 1, "'a' is consumed here", 54, 15));
+  DO(check_error_info(7, 56, 56, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(7, 1, "'a' is consumed here", 56, 15));
+  DO(check_error_info(8, 58, 28, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(8, 1, "'a' is consumed here", 58, 15));
+  DO(check_error_info(9, 60, 28, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(9, 1, "'a' is consumed here", 60, 15));
+  DO(check_error_info(10, 62, 30, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(10, 1, "'a' is consumed here", 62, 15));
+  DO(check_error_info(11, 64, 36, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(11, 1, "'a' is consumed here", 64, 15));
+  DO(check_error_info(12, 66, 39, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(12, 1, "'a' is consumed here", 66, 15));
+  DO(check_error_info(13, 68, 46, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(13, 1, "'a' is consumed here", 68, 15));
+  DO(check_error_info(14, 70, 54, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(14, 1, "'a' is consumed here", 70, 15));
 }
 
 TEST_F(VerifyTest, IftypeElseBranchThatTypeArgsAllowRejected)
@@ -35277,38 +36159,53 @@ TEST_F(VerifyTest, IftypeElseBranchThatTypeArgsAllowRejected)
   std::string src = iftype_program("Good", "W.w(C)", "Other", false);
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("chained", "a"),
+    CANT_CALL("concrete", "a"),
+    CANT_CALL("apply", "a"),
+    CANT_CALL("apply", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("chained", "a"),
+    CANT_CALL("omitted", "a"),
+    CANT_CALL("apply", "a"),
+    CANT_CALL("apply", "a"),
     NULL};
   DO(test_expected_errors(src.c_str(), "verify", errs));
-  DO(check_error_info(0, 7, 23, "'a' is consumed here", 42, 15));
-  DO(check_error_info(1, 7, 23, "'a' is consumed here", 44, 15));
-  DO(check_error_info(2, 7, 23, "'a' is consumed here", 46, 15));
-  DO(check_error_info(3, 7, 23, "'a' is consumed here", 48, 15));
-  DO(check_error_info(4, 7, 23, "'a' is consumed here", 50, 15));
-  DO(check_error_info(5, 7, 23, "'a' is consumed here", 52, 15));
-  DO(check_error_info(6, 7, 23, "'a' is consumed here", 54, 15));
-  DO(check_error_info(7, 7, 23, "'a' is consumed here", 56, 15));
-  DO(check_error_info(8, 7, 23, "'a' is consumed here", 58, 15));
-  DO(check_error_info(9, 7, 23, "'a' is consumed here", 60, 15));
-  DO(check_error_info(10, 7, 23, "'a' is consumed here", 62, 15));
-  DO(check_error_info(11, 7, 23, "'a' is consumed here", 64, 15));
-  DO(check_error_info(12, 7, 23, "'a' is consumed here", 66, 15));
-  DO(check_error_info(13, 7, 23, "'a' is consumed here", 68, 15));
-  DO(check_error_info(14, 7, 23, "'a' is consumed here", 70, 15));
+  DO(check_error_info(0, 42, 28, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 42, 15));
+  DO(check_error_info(1, 44, 28, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 44, 15));
+  DO(check_error_info(2, 46, 30, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 46, 15));
+  DO(check_error_info(3, 48, 28, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(3, 1, "'a' is consumed here", 48, 15));
+  DO(check_error_info(4, 50, 36, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(4, 1, "'a' is consumed here", 50, 15));
+  DO(check_error_info(5, 52, 31, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(5, 1, "'a' is consumed here", 52, 15));
+  DO(check_error_info(6, 54, 48, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(6, 1, "'a' is consumed here", 54, 15));
+  DO(check_error_info(7, 56, 56, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(7, 1, "'a' is consumed here", 56, 15));
+  DO(check_error_info(8, 58, 28, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(8, 1, "'a' is consumed here", 58, 15));
+  DO(check_error_info(9, 60, 28, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(9, 1, "'a' is consumed here", 60, 15));
+  DO(check_error_info(10, 62, 30, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(10, 1, "'a' is consumed here", 62, 15));
+  DO(check_error_info(11, 64, 36, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(11, 1, "'a' is consumed here", 64, 15));
+  DO(check_error_info(12, 66, 39, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(12, 1, "'a' is consumed here", 66, 15));
+  DO(check_error_info(13, 68, 46, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(13, 1, "'a' is consumed here", 68, 15));
+  DO(check_error_info(14, 70, 54, INFO_USES_FIELD("a"), 7, 23));
+  DO(check_nth_info(14, 1, "'a' is consumed here", 70, 15));
 }
 
 TEST_F(VerifyTest, IftypeInDefaultOfUnionCheckedForEachMember)
@@ -35348,16 +36245,20 @@ TEST_F(VerifyTest, IftypeInDefaultOfUnionCheckedForEachMember)
     "    a = (Sink(consume a); d.f(); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("apply", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'a' is consumed here", 22, 15));
-  DO(check_error_info(1, 3, 23, "'a' is consumed here", 24, 15));
-  DO(check_error_info(2, 3, 23, "'a' is consumed here", 26, 15));
-  DO(check_error_info(3, 3, 23, "'a' is consumed here", 28, 15));
+  DO(check_error_info(0, 22, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 22, 15));
+  DO(check_error_info(1, 24, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 24, 15));
+  DO(check_error_info(2, 26, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 26, 15));
+  DO(check_error_info(3, 28, 43, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(3, 1, "'a' is consumed here", 28, 15));
 }
 
 TEST_F(VerifyTest, IftypeInCopiedDefaultCheckedAsWritten)
@@ -35404,13 +36305,13 @@ TEST_F(VerifyTest, IftypeInCopiedDefaultCheckedAsWritten)
     "  fun ref not_known[A: New val, B: Any val]() =>\n"
     "    a = (Sink(consume a); D.known[A, B](); K)";
 
-  const char* errs[] = {
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 14, 43, "'a' is consumed here", 28, 15));
-  DO(check_error_info(1, 14, 43, "'a' is consumed here", 32, 15));
+  DO(check_all_errors(src, {
+    {28, 34, CANT_CALL("known", "a"),
+      {{14, 43, INFO_UNKNOWN_METHOD("create")},
+        {28, 15, "'a' is consumed here"}}},
+    {32, 34, CANT_CALL("known", "a"),
+      {{14, 43, INFO_UNKNOWN_METHOD("create")},
+        {32, 15, "'a' is consumed here"}}}}));
 }
 
 TEST_F(VerifyTest, IftypeThatDependsOnThisViewpointRejected)
@@ -35446,14 +36347,17 @@ TEST_F(VerifyTest, IftypeThatDependsOnThisViewpointRejected)
     "    a = (Sink(consume a); h.copied(); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("g", "c.a"),
+    CANT_CALL("provided", "a"),
+    CANT_CALL("copied", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'c.a' is consumed here", 19, 17));
-  DO(check_error_info(1, 3, 23, "'a' is consumed here", 24, 15));
-  DO(check_error_info(2, 3, 23, "'a' is consumed here", 26, 15));
+  DO(check_error_info(0, 19, 34, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'c.a' is consumed here", 19, 17));
+  DO(check_error_info(1, 24, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 24, 15));
+  DO(check_error_info(2, 26, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 26, 15));
 }
 
 TEST_F(VerifyTest, IftypeThatDependsOnThisViewpointWithSafeBranchesCompiles)
@@ -35544,18 +36448,23 @@ TEST_F(VerifyTest, IftypeInDefaultOfReplacedReceiverTypeRejected)
     "    a = (Sink(consume a); d.f(); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("in_union", "a"),
+    CANT_CALL("in_interface", "a"),
+    CANT_CALL("in_intersection", "a"),
+    CANT_CALL("in_partial_application", "a"),
+    CANT_CALL("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'a' is consumed here", 37, 15));
-  DO(check_error_info(1, 3, 23, "'a' is consumed here", 39, 15));
-  DO(check_error_info(2, 3, 23, "'a' is consumed here", 41, 15));
-  DO(check_error_info(3, 3, 23, "'a' is consumed here", 43, 15));
-  DO(check_error_info(4, 3, 23, "'a' is consumed here", 45, 15));
+  DO(check_error_info(0, 37, 37, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 37, 15));
+  DO(check_error_info(1, 39, 41, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 39, 15));
+  DO(check_error_info(2, 41, 44, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 41, 15));
+  DO(check_error_info(3, 43, 51, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(3, 1, "'a' is consumed here", 43, 15));
+  DO(check_error_info(4, 45, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(4, 1, "'a' is consumed here", 45, 15));
 }
 
 TEST_F(VerifyTest, IftypeInDefaultOfReplacedReceiverTypeCompiles)
@@ -35668,16 +36577,20 @@ TEST_F(VerifyTest, DefaultArgOfReplacedReceiverTypeRejected)
     "    a = (Sink(consume a); d.f(); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("in_interface", "a"),
+    CANT_CALL("in_union", "a"),
+    CANT_CALL("other_type_args", "a"),
+    CANT_CALL("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'a' is consumed here", 40, 15));
-  DO(check_error_info(1, 3, 23, "'a' is consumed here", 42, 15));
-  DO(check_error_info(2, 3, 23, "'a' is consumed here", 44, 15));
-  DO(check_error_info(3, 3, 23, "'a' is consumed here", 46, 15));
+  DO(check_error_info(0, 40, 41, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 40, 15));
+  DO(check_error_info(1, 42, 37, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 42, 15));
+  DO(check_error_info(2, 44, 44, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 44, 15));
+  DO(check_error_info(3, 46, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(3, 1, "'a' is consumed here", 46, 15));
 }
 
 TEST_F(VerifyTest, DefaultArgOfRecursiveProvidedMethod)
@@ -35715,12 +36628,14 @@ TEST_F(VerifyTest, DefaultArgOfRecursiveProvidedMethod)
     "    a = (Sink(consume a); d.f(true, 1); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'a' is consumed here", 26, 15));
-  DO(check_error_info(1, 3, 23, "'a' is consumed here", 28, 15));
+  DO(check_error_info(0, 26, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 26, 15));
+  DO(check_error_info(1, 28, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 28, 15));
 }
 
 TEST_F(VerifyTest, IftypeOnTupleInCopiedDefaultCheckedAsWritten)
@@ -35752,8 +36667,10 @@ TEST_F(VerifyTest, IftypeOnTupleInCopiedDefaultCheckedAsWritten)
     "  fun ref m[B: Any val]() =>\n"
     "    a = (Sink(consume a); D.k[L, B](); K)";
 
-  TEST_ERRORS_1(src, consumed_field_trait_call);
-  DO(check_error_info(0, 14, 21, "'a' is consumed here", 20, 15));
+  DO(check_all_errors(src, {
+    {20, 30, CANT_CALL("k", "a"),
+      {{14, 21, INFO_UNKNOWN_METHOD("f")},
+        {20, 15, "'a' is consumed here"}}}}));
 }
 
 TEST_F(VerifyTest, FieldReadInIftypeOfCopiedDefaultRejected)
@@ -35796,20 +36713,26 @@ TEST_F(VerifyTest, FieldReadInIftypeOfCopiedDefaultRejected)
     "    a = (Sink(consume a); d.f(); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("read", "a"),
+    CANT_CALL("read", "a"),
+    CANT_CALL("outer", "a"),
+    CANT_CALL("apply", "a"),
+    CANT_CALL("caller", "a"),
+    CANT_CALL("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 9, 67, "'a' is consumed here", 21, 15));
-  DO(check_error_info(1, 9, 67, "'a' is consumed here", 23, 15));
-  DO(check_error_info(2, 9, 67, "'a' is consumed here", 25, 15));
-  DO(check_error_info(3, 9, 67, "'a' is consumed here", 27, 15));
-  DO(check_error_info(4, 9, 67, "'a' is consumed here", 29, 15));
-  DO(check_error_info(5, 9, 67, "'a' is consumed here", 31, 15));
+  DO(check_error_info(0, 21, 33, INFO_USES_FIELD("a"), 9, 67));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 21, 15));
+  DO(check_error_info(1, 23, 33, INFO_USES_FIELD("a"), 9, 67));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 23, 15));
+  DO(check_error_info(2, 25, 34, INFO_USES_FIELD("a"), 9, 67));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 25, 15));
+  DO(check_error_info(3, 27, 49, INFO_USES_FIELD("a"), 9, 67));
+  DO(check_nth_info(3, 1, "'a' is consumed here", 27, 15));
+  DO(check_error_info(4, 29, 35, INFO_USES_FIELD("a"), 9, 67));
+  DO(check_nth_info(4, 1, "'a' is consumed here", 29, 15));
+  DO(check_error_info(5, 31, 28, INFO_USES_FIELD("a"), 9, 67));
+  DO(check_nth_info(5, 1, "'a' is consumed here", 31, 15));
 }
 
 TEST_F(VerifyTest, FieldReadInIftypeOfCopiedDefaultCompiles)
@@ -35900,16 +36823,20 @@ TEST_F(VerifyTest, FieldReadOnTypeParamInProvidedMethodRejected)
     "    a = (Sink(consume a); d.viewpoint(x); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("viewpoint", "a"),
+    CANT_CALL("alias", "a"),
+    CANT_CALL("default", "a"),
+    CANT_CALL("viewpoint", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 13, 53, "'a' is consumed here", 27, 15));
-  DO(check_error_info(1, 15, 53, "'a' is consumed here", 29, 15));
-  DO(check_error_info(2, 18, 35, "'a' is consumed here", 31, 15));
-  DO(check_error_info(3, 13, 53, "'a' is consumed here", 33, 15));
+  DO(check_error_info(0, 27, 28, INFO_USES_FIELD("a"), 13, 53));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 27, 15));
+  DO(check_error_info(1, 29, 28, INFO_USES_FIELD("a"), 15, 53));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 29, 15));
+  DO(check_error_info(2, 31, 28, INFO_USES_FIELD("a"), 18, 35));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 31, 15));
+  DO(check_error_info(3, 33, 28, INFO_USES_FIELD("a"), 13, 53));
+  DO(check_nth_info(3, 1, "'a' is consumed here", 33, 15));
 }
 
 TEST_F(VerifyTest, FieldReadOnInterfaceInBranchThatCannotRunCompiles)
@@ -35972,12 +36899,14 @@ TEST_F(VerifyTest, SecondIftypeInCopiedDefaultRejected)
     "    a = (Sink(consume a); D.one_column[B](); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("one_line", "a"),
+    CANT_CALL("one_column", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'a' is consumed here", 23, 15));
-  DO(check_error_info(1, 3, 23, "'a' is consumed here", 25, 15));
+  DO(check_error_info(0, 23, 37, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 23, 15));
+  DO(check_error_info(1, 25, 39, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 25, 15));
 }
 
 TEST_F(VerifyTest, DefaultArgOfOverridingMethodRejected)
@@ -36024,16 +36953,20 @@ TEST_F(VerifyTest, DefaultArgOfOverridingMethodRejected)
     "    a = (Sink(consume a); d.g(); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("k", "a"),
+    CANT_CALL("g", "a"),
+    CANT_CALL("g", "a"),
+    CANT_CALL("g", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'a' is consumed here", 31, 15));
-  DO(check_error_info(1, 3, 23, "'a' is consumed here", 33, 15));
-  DO(check_error_info(2, 3, 23, "'a' is consumed here", 35, 15));
-  DO(check_error_info(3, 3, 23, "'a' is consumed here", 37, 15));
+  DO(check_error_info(0, 31, 30, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 31, 15));
+  DO(check_error_info(1, 33, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 33, 15));
+  DO(check_error_info(2, 35, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 35, 15));
+  DO(check_error_info(3, 37, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(3, 1, "'a' is consumed here", 37, 15));
 }
 
 TEST_F(VerifyTest, PartialApplicationInUnionReceiverRejected)
@@ -36067,12 +37000,14 @@ TEST_F(VerifyTest, PartialApplicationInUnionReceiverRejected)
     "      K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("apply", "a"),
+    CANT_CALL("apply", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'a' is consumed here", 15, 12));
-  DO(check_error_info(1, 3, 23, "'a' is consumed here", 21, 12));
+  DO(check_error_info(0, 17, 8, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 15, 12));
+  DO(check_error_info(1, 23, 8, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 21, 12));
 }
 
 TEST_F(VerifyTest, DefaultArgOfReceiverWithOneMethodCompiles)
@@ -36204,16 +37139,20 @@ TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureRejected)
     "    a = (Sink(consume a); x.f[B](1, 2); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("f", "a"),
+    CANT_CALL("apply", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'a' is consumed here", 32, 15));
-  DO(check_error_info(1, 3, 23, "'a' is consumed here", 36, 15));
-  DO(check_error_info(2, 3, 23, "'a' is consumed here", 40, 15));
-  DO(check_error_info(3, 3, 23, "'a' is consumed here", 44, 15));
+  DO(check_error_info(0, 32, 30, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 32, 15));
+  DO(check_error_info(1, 36, 50, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 36, 15));
+  DO(check_error_info(2, 40, 30, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 40, 15));
+  DO(check_error_info(3, 44, 30, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(3, 1, "'a' is consumed here", 44, 15));
 }
 
 TEST_F(VerifyTest, IftypeInDefaultOfBareMethodCompiles)
@@ -36286,18 +37225,23 @@ TEST_F(VerifyTest, IftypeInDefaultOfBareMethodRejected)
     "      K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("f", "a"),
+    CANT_CALL("apply", "a"),
+    CANT_CALL("f", "a"),
+    CANT_CALL("apply", "a"),
+    CANT_CALL("apply", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'a' is consumed here", 18, 15));
-  DO(check_error_info(1, 3, 23, "'a' is consumed here", 20, 15));
-  DO(check_error_info(2, 3, 23, "'a' is consumed here", 22, 15));
-  DO(check_error_info(3, 3, 23, "'a' is consumed here", 24, 15));
-  DO(check_error_info(4, 3, 23, "'a' is consumed here", 27, 12));
+  DO(check_error_info(0, 18, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 18, 15));
+  DO(check_error_info(1, 20, 43, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 20, 15));
+  DO(check_error_info(2, 22, 31, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 22, 15));
+  DO(check_error_info(3, 24, 46, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(3, 1, "'a' is consumed here", 24, 15));
+  DO(check_error_info(4, 28, 52, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(4, 1, "'a' is consumed here", 27, 12));
 }
 
 TEST_F(VerifyTest, IftypeInDefaultOfLaterParameterOrConstructorCompiles)
@@ -36396,14 +37340,17 @@ TEST_F(VerifyTest, ArrayLiteralInCopiedDefaultRejected)
     "    a = (Sink(consume a); let g = D~f(); g(); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("f", "a"),
+    CANT_CALL("with_iftype", "a"),
+    CANT_CALL("apply", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'a' is consumed here", 19, 15));
-  DO(check_error_info(1, 3, 23, "'a' is consumed here", 21, 15));
-  DO(check_error_info(2, 3, 23, "'a' is consumed here", 23, 15));
+  DO(check_error_info(0, 19, 28, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 19, 15));
+  DO(check_error_info(1, 21, 40, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 21, 15));
+  DO(check_error_info(2, 23, 43, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 23, 15));
 }
 
 TEST_F(VerifyTest, FieldWithMethodNameInProvidedMethodRejected)
@@ -36447,15 +37394,16 @@ TEST_F(VerifyTest, FieldWithMethodNameInProvidedMethodRejected)
     "  fun ref embed_field[B: Any val](d: TakenEmbed[B]) =>\n"
     "    a = (Sink(consume a); d.g(); K)";
 
-  const char* errs[] = {
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 20, 59, "'a' is consumed here", 28, 15));
-  DO(check_error_info(1, 20, 59, "'a' is consumed here", 30, 15));
-  DO(check_error_info(2, 20, 59, "'a' is consumed here", 32, 15));
+  DO(check_all_errors(src, {
+    {28, 28, CANT_CALL("g", "a"),
+      {{20, 59, INFO_UNKNOWN_METHOD("f")},
+        {28, 15, "'a' is consumed here"}}},
+    {30, 28, CANT_CALL("g", "a"),
+      {{20, 59, INFO_UNKNOWN_METHOD("f")},
+        {30, 15, "'a' is consumed here"}}},
+    {32, 28, CANT_CALL("g", "a"),
+      {{20, 59, INFO_UNKNOWN_METHOD("f")},
+        {32, 15, "'a' is consumed here"}}}}));
 }
 
 TEST_F(VerifyTest, FieldWithMethodNameBehindViewpointOrAliasRejected)
@@ -36679,13 +37627,13 @@ TEST_F(VerifyTest, InnerAssignmentWithConsumeThatCannotRunRejected)
     "      K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_ASSIGN("h.a"),
+    CANT_ASSIGN("h.a"),
+    CANT_ASSIGN("h.a"),
+    CANT_ASSIGN("g.h.a"),
+    CANT_ASSIGN("h.a"),
+    CANT_ASSIGN("h.a"),
+    CANT_ASSIGN("h.a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 14, 8, "'h.a' is consumed here", 13, 12));
@@ -36719,7 +37667,7 @@ TEST_F(VerifyTest, InnerAssignmentWithConsumeOnOnePathRejected)
 
   const char* errs[] = {
     consumed_read,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_ASSIGN("a"),
     consumed_read,
     NULL};
   DO(test_expected_errors(src, "verify", errs));
@@ -36786,8 +37734,8 @@ TEST_F(VerifyTest, FieldUseInElseClauseThatRunsRejected)
     "      K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    consumed_field_trait_call,
+    CANT_USE("c.a", "a"),
+    CANT_CALL_UNKNOWN("i", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 11, 54, "'a' is consumed here", 10, 12));
@@ -36815,8 +37763,8 @@ TEST_F(VerifyTest, ConstructorShorthandOnlyOnConsumedFieldOfThis)
     "    c.a = (consume c.a; a.create())";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_USE("c.a", "a"),
+    CANT_USE("a", "c.a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 12, 22, "'a' is consumed here", 12, 10));
@@ -36856,7 +37804,8 @@ TEST_F(VerifyTest, FieldPathWithRepeatedNameReassigned)
 {
   // `n.next.next` goes through a field with its own name and type. The target
   // that writes the consumed field can read the path to it. The other methods
-  // use a `next` that isn't on that path, or write the one that is.
+  // use a `next` that isn't on that path, or write the one that is. In `both`,
+  // the write has no error, because the consume of its target has one.
   const char* src =
     "class N\n"
     "  var next: N\n"
@@ -36868,15 +37817,20 @@ TEST_F(VerifyTest, FieldPathWithRepeatedNameReassigned)
     "  fun read(n: N, m: N) =>\n"
     "    n.next.next = (P.id(consume n.next.next); m.next)\n"
     "  fun write(n: N, m: N) =>\n"
-    "    n.next.next = (P.id(consume n.next.next); n.next = m; m)";
+    "    n.next.next = (P.id(consume n.next.next); n.next = m; m)\n"
+    "  fun both(n: N, m: N) =>\n"
+    "    n.next.next = (P.id(consume n.next.next); n.next = P.id(consume "
+      "n.next); m)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_USE("m.next", "n.next.next"),
+    CANT_USE("n.next", "n.next.next"),
+    CANT_CONSUME_PARENT("n.next", "n.next.next"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 9, 48, "'n.next.next' is consumed here", 9, 25));
   DO(check_error_info(1, 11, 48, "'n.next.next' is consumed here", 11, 25));
+  DO(check_error_info(2, 13, 61, "'n.next.next' is consumed here", 13, 25));
 }
 
 TEST_F(VerifyTest, LiteralInAssignmentUsesConsumedFieldRules)
@@ -36914,14 +37868,16 @@ TEST_F(VerifyTest, LiteralInAssignmentUsesConsumedFieldRules)
     "    a = {ref(k: K iso)(c): K iso^ => c.a = K; consume k}(consume a)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_USE("c.a", "a"),
+    CANT_CALL("go", "a"),
+    CANT_CALL("apply", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 17, 26, "'a' is consumed here", 16, 24));
-  DO(check_error_info(1, 24, 26, "'a' is consumed here", 23, 24));
-  DO(check_error_info(2, 28, 39, "'a' is consumed here", 28, 58));
+  DO(check_error_info(1, 25, 10, INFO_USES_FIELD("a"), 24, 26));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 23, 24));
+  DO(check_error_info(2, 28, 57, INFO_USES_FIELD("a"), 28, 39));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 28, 58));
 }
 
 TEST_F(VerifyTest, ChainOrInterfaceBehaviourInCalledMethodRejected)
@@ -36947,15 +37903,16 @@ TEST_F(VerifyTest, ChainOrInterfaceBehaviourInCalledMethodRejected)
     "  fun ref chained_behaviour(o: Out) =>\n"
     "    a = (Sink(consume a); P.chained_behaviour(o); K)";
 
-  const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    consumed_field_trait_call,
-    consumed_field_trait_call,
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 12, 22, "'a' is consumed here", 15, 15));
-  DO(check_error_info(1, 7, 29, "'a' is consumed here", 17, 15));
-  DO(check_error_info(2, 8, 37, "'a' is consumed here", 19, 15));
+  DO(check_all_errors(src, {
+    {15, 27, CANT_CALL("chained_write", "a"),
+      {{12, 22, INFO_USES_FIELD("a")},
+        {15, 15, "'a' is consumed here"}}},
+    {17, 28, CANT_CALL("behaviour", "a"),
+      {{7, 29, INFO_UNKNOWN_METHOD("print")},
+        {17, 15, "'a' is consumed here"}}},
+    {19, 28, CANT_CALL("chained_behaviour", "a"),
+      {{8, 37, INFO_UNKNOWN_METHOD("print")},
+        {19, 15, "'a' is consumed here"}}}}));
 }
 
 TEST_F(VerifyTest, LaterMethodOfGroupRejected)
@@ -36984,12 +37941,14 @@ TEST_F(VerifyTest, LaterMethodOfGroupRejected)
     "    a = (Sink(consume a); d.f[B](); K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("f", "a"),
+    CANT_CALL("f", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 3, 23, "'a' is consumed here", 17, 15));
-  DO(check_error_info(1, 3, 23, "'a' is consumed here", 19, 15));
+  DO(check_error_info(0, 17, 30, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 17, 15));
+  DO(check_error_info(1, 19, 30, INFO_USES_FIELD("a"), 3, 23));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 19, 15));
 }
 
 TEST_F(VerifyTest, RecursiveCallsAfterConsumeFindError)
@@ -37015,12 +37974,14 @@ TEST_F(VerifyTest, RecursiveCallsAfterConsumeFindError)
     "  fun bad2(c: C, n: Bool) => bad(c, n); c.a = K";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("bad", "a"),
+    CANT_CALL("bad2", "a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 16, 42, "'a' is consumed here", 9, 15));
-  DO(check_error_info(1, 16, 42, "'a' is consumed here", 11, 15));
+  DO(check_error_info(0, 9, 47, INFO_USES_FIELD("a"), 16, 42));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 9, 15));
+  DO(check_error_info(1, 11, 28, INFO_USES_FIELD("a"), 16, 42));
+  DO(check_nth_info(1, 1, "'a' is consumed here", 11, 15));
 }
 
 TEST_F(VerifyTest, IntersectionMemberReachesErrorOfFailedMember)
@@ -37049,8 +38010,9 @@ TEST_F(VerifyTest, IntersectionMemberReachesErrorOfFailedMember)
     "class M4\n"
     "  fun m() => None";
 
-  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
-  DO(check_error_info(0, 5, 22, "'a' is consumed here", 16, 15));
+  TEST_ERRORS_1(src, CANT_CALL("m", "a"));
+  DO(check_error_info(0, 16, 28, INFO_USES_FIELD("a"), 5, 22));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 16, 15));
 }
 
 TEST_F(VerifyTest, IntersectionMemberReachesErrorOfFailedMemberDefaultArg)
@@ -37076,8 +38038,9 @@ TEST_F(VerifyTest, IntersectionMemberReachesErrorOfFailedMemberDefaultArg)
     "  fun ref n[U: ((M3 | M1) & (M3 | M2))](u: U) =>\n"
     "    a = (Sink(consume a); u.f(); K)";
 
-  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
-  DO(check_error_info(0, 5, 28, "'a' is consumed here", 16, 15));
+  TEST_ERRORS_1(src, CANT_CALL("f", "a"));
+  DO(check_error_info(0, 16, 28, INFO_USES_FIELD("a"), 5, 28));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 16, 15));
 }
 
 TEST_F(VerifyTest, TypeParamAsIntersectionMemberCompiles)
@@ -37116,8 +38079,9 @@ TEST_F(VerifyTest, AddressOfMethodFollowsCallRules)
     "  fun ref before(c: C) =>\n"
     "    a = (@f(addressof c.w); Sink(consume a); K)";
 
-  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
-  DO(check_error_info(0, 7, 18, "'a' is consumed here", 9, 15));
+  TEST_ERRORS_1(src, CANT_TAKE_ADDRESS("w", "a"));
+  DO(check_error_info(0, 9, 41, INFO_USES_FIELD("a"), 7, 18));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 9, 15));
 }
 
 TEST_F(VerifyTest, AddressOfFieldFollowsReadRules)
@@ -37135,7 +38099,7 @@ TEST_F(VerifyTest, AddressOfFieldFollowsReadRules)
     "  fun ref before(c: C) =>\n"
     "    a = (@f(addressof c.a); Sink(consume a); @f(addressof c.b); K)";
 
-  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src, CANT_USE("c.a", "a"));
   DO(check_error_info(0, 9, 41, "'a' is consumed here", 9, 15));
 }
 
@@ -37153,7 +38117,7 @@ TEST_F(VerifyTest, InterfaceBeCallAfterConsumeInArgumentRejected)
     "  fun ref m(out: Printer, c: Bool) =>\n"
     "    a = (out.print(consume a); while c do try P.f()? end end; K)";
 
-  TEST_ERRORS_1(src, consumed_field_trait_call);
+  TEST_ERRORS_1(src, CANT_CALL_UNKNOWN("print", "a"));
   DO(check_error_info(0, 9, 13, "'a' is consumed here", 9, 20));
 }
 
@@ -37183,8 +38147,8 @@ TEST_F(VerifyTest, WriteToTargetConsumedOnOtherPathRejected)
     "      (i, K))";
 
   const char* errs[] = {
-    consumed_field_parent_write,
-    consumed_field_parent_write,
+    CANT_ASSIGN_PARENT("h", "h.a"),
+    CANT_ASSIGN_PARENT("x.h", "y.h.a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 14, 7, "'h.a' is consumed here", 13, 45));
@@ -37214,9 +38178,9 @@ TEST_F(VerifyTest, WriteAfterRejectedConsumeOfTargetReportsOnce)
     "    (x.a, y.a) = (Sink(consume x.a); Sink(consume y.a); (K, K))";
 
   const char* errs[] = {
-    consumed_field_parent_consume,
-    consumed_field_parent_consume,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CONSUME_PARENT("h", "h.a"),
+    CANT_CONSUME_PARENT("g.h", "g.h.a"),
+    CANT_USE("y.a", "x.a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 12, 38, "'h.a' is consumed here", 12, 17));
@@ -37263,10 +38227,11 @@ TEST_F(VerifyTest, ActorCallsThatUseFieldAfterConsumeCompiles)
 
 TEST_F(VerifyTest, ErrorOfOuterConsumeNotRepeatedInInnerAssignment)
 {
-  // Both calls of `w` run after the outer consume, so they have the same error,
-  // the write in `w`. It is reported once, although the inner assignment
-  // consumes the field again between the calls. That second consume is an
-  // error, and so is the write by the inner assignment when `c` is true.
+  // Both calls of `w` run after the outer consume, so each is an error. The
+  // inner assignment consumes the field again between them, so both assignments
+  // have it consumed at the second call. That error still shows the field only
+  // once. The second consume is an error, and so is the write by the inner
+  // assignment when `c` is true.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -37281,14 +38246,20 @@ TEST_F(VerifyTest, ErrorOfOuterConsumeNotRepeatedInInnerAssignment)
     "      K)";
 
   const char* errs[] = {
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("w", "a"),
     consumed_read,
-    CONSUMED_FIELD_REFERENCED,
+    CANT_CALL("w", "a"),
+    CANT_ASSIGN("a"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 6, 18, "'a' is consumed here", 9, 12));
+  DO(check_error_info(0, 10, 12, INFO_USES_FIELD("a"), 6, 18));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 9, 12));
   DO(check_error_info(1, 10, 50, "'a' is consumed here", 9, 12));
-  DO(check_error_info(2, 10, 7, "'a' is consumed here", 9, 12));
+  DO(check_error_info(2, 10, 58, INFO_USES_FIELD("a"), 6, 18));
+  DO(check_nth_info(2, 1, "'a' is consumed here", 9, 12));
+  DO(check_info_count(2, 2));
+  DO(check_error_info(3, 10, 7, "'a' is consumed here", 9, 12));
+  DO(check_info_count(3, 1));
 }
 
 TEST_F(VerifyTest, IntersectionMembersCheckedOnceInNestedCalls)

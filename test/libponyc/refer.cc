@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include "consumed_field_errors.h"
 #include "util.h"
 
 
@@ -3194,16 +3195,12 @@ TEST_F(ReferTest, ParentWriteOrConsumeInFieldAssignmentRejected)
     "      if b then return end; 1)\n"
     "  fun p() ? => error";
 
-  const char* reassign =
-    "Cannot reassign parent object of a consumed field before the field is "
-    "reassigned.";
   const char* errs[] = {
-    reassign,
-    reassign,
-    reassign,
-    reassign,
-    "Cannot consume parent object of a consumed field before the field is "
-    "reassigned.",
+    CANT_ASSIGN_PARENT("x", "x.c"),
+    CANT_ASSIGN_PARENT("o.inner", "o.inner.c"),
+    CANT_ASSIGN_PARENT("x", "x.c"),
+    CANT_ASSIGN_PARENT("x", "x.c"),
+    CANT_CONSUME_PARENT("x", "x.c"),
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 8, 25, "'x.c' is consumed here", 8, 12));
@@ -3243,8 +3240,7 @@ TEST_F(ReferTest, ReturnInNestedConsumingAssignmentsReportsBoth)
     "    i.c = (consume i.c; j.c = (consume j.c; if b then return end; 1); 1)";
 
   const char* errs[] = {
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
+    CANT_USE("j.c", "i.c"),
     "this return leaves the assignment to 'i.c' while 'i.c' is consumed",
     "this return leaves the assignment to 'j.c' while 'j.c' is consumed",
     NULL};
