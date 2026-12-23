@@ -499,6 +499,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `--sysroot` builds linking the build machine's file when the sysroot lacks one ([PR #8371](https://github.com/ponylang/ponyc/pull/8371))
 - Fix equivalent types being treated as different types, and different types as one ([PR #8370](https://github.com/ponylang/ponyc/pull/8370))
 - Fix C passing wrong arguments to Pony methods on RISC-V ([PR #8382](https://github.com/ponylang/ponyc/pull/8382))
+- Fix pony-lsp not finding some dependencies in corral.json ([PR #8391](https://github.com/ponylang/ponyc/pull/8391))
 
 ### Added
 
