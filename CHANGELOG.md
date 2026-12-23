@@ -527,6 +527,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `match` and `as` reading a tuple with the wrong layout ([PR #8437](https://github.com/ponylang/ponyc/pull/8437))
 - Fix compiler crash on a method call on a union with `this->` in a parameter ([PR #8453](https://github.com/ponylang/ponyc/pull/8453))
 - Fix C code calling the wrong function instead of a `\c_api\` method ([PR #8432](https://github.com/ponylang/ponyc/pull/8432))
+- Fix calling a generic `apply` on a type parameter ([PR #8458](https://github.com/ponylang/ponyc/pull/8458))
 
 ### Added
 
