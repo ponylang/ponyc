@@ -2,13 +2,15 @@ actor \nodoc\ _DeepRecursion
   """
   Most of these behaviors recurse deeper than the stack allows if each level
   keeps a stack frame. After its recursive call, each method does nothing, or
-  only returns a value that it already has. `return_this_often` recurses a few
-  levels many times, and checks that the object that comes back stays alive.
+  only returns a value that it already has. `return_this_often` and
+  `return_this_or_another` recurse a few levels many times, and check that the
+  object that comes back stays alive.
 
   Each call from a behavior is a statement of its own: the actor can't collect
   during a call in the condition of an `if`.
   """
   embed _chains: Array[_Chain] = Array[_Chain]
+  embed _links: Array[_LastReturnsAnother] = Array[_LastReturnsAnother]
 
   be count(depth: USize) =>
     let counter = _Counter
@@ -97,6 +99,12 @@ actor \nodoc\ _DeepRecursion
       @pony_exitcode(126)
     end
 
+  be pass_the_result_on(depth: USize) =>
+    let levels = _CannotJump.counted(depth)
+    if levels != depth then @pony_exitcode(132) end
+    let last = _CannotJump.matched(depth)
+    if last != 42 then @pony_exitcode(133) end
+
   be return_this_in_turns(depth: USize) =>
     let turns: _ThisInTurns ref = _ThisInTurns
     let same = turns.first(depth)
@@ -118,6 +126,26 @@ actor \nodoc\ _DeepRecursion
         end
       else
         _chains.push(chain)
+      end
+      i = i + 1
+    end
+
+  be return_this_or_another(times: USize) =>
+    // As in return_this_often. The last recursive call returns another object,
+    // so it can't keep the first one alive for its callers.
+    var i: USize = 0
+    while i < times do
+      let result = _LastReturnsAnother(i.u8()).walk((i % 7) + 1)
+      match result
+      | let link: _LastReturnsAnother =>
+        try
+          let old = _links(i % 64)? = link
+          if not old.is_complete() then @pony_exitcode(130) end
+        else
+          _links.push(link)
+        end
+      else
+        @pony_exitcode(131)
       end
       i = i + 1
     end
@@ -146,6 +174,27 @@ class \nodoc\ _Chain
       if value != _id then return false end
     end
     (_length == length) and (_buffer.size() == 64)
+
+class \nodoc\ _LastReturnsAnother
+  let _id: U8
+  var _buffer: Array[U8] = Array[U8]
+
+  new create(id: U8) =>
+    _id = id
+
+  fun ref walk(n: USize): (_LastReturnsAnother | Array[U8]) =>
+    _buffer = Array[U8].init(_id, 64)
+    if n == 0 then
+      return if _id < 255 then return Array[U8].init(0, 64) else this end
+    end
+    walk(n - 1)
+    this
+
+  fun is_complete(): Bool =>
+    for value in _buffer.values() do
+      if value != _id then return false end
+    end
+    _buffer.size() == 64
 
 primitive \nodoc\ _Fills
   fun apply(n: USize, array: Array[U8]): Array[U8] =>
@@ -237,6 +286,19 @@ primitive \nodoc\ _CannotJump
   =>
     Array[U8].init(0, ((d + e + f + g + h) % 8) + 64)
     if n == 0 then a + b + c else few(n - 1, a, b, c) end
+
+  fun counted(n: USize): USize =>
+    Array[U8].init(0, (n % 8) + 64)
+    if n > 0 then _plus_one(counted(n - 1)) else 0 end
+
+  fun _plus_one(n: USize): USize => n + 1
+
+  fun matched(n: USize): USize =>
+    Array[U8].init(0, (n % 8) + 64)
+    if n == 0 then return 42 end
+    match \exhaustive\ matched(n - 1)
+    | let result: USize => result
+    end
 
   fun make(n: USize): Array[U8] =>
     let array = Array[U8].init((n % 8).u8(), 1)

@@ -4398,6 +4398,27 @@ TEST_F(CodegenOptimisationTest, CallNotInTailPositionPassesItsFrame)
     const char* result;
   } const programs[] = {
     {"    if n == 0 then return end\n    WALK\n    use_it(a)", "None"},
+    {"    if n == 0 then return end\n    WALK\n    a.push(n)", "None"},
+    {"    if n == 0 then return end\n    WALK\n    ignores(a)\n"
+      "  fun ignores(a: Array[U64]) => None", "None"},
+    // LLVM can't make a loop if these use the result.
+    {"    if n > 0 then twice(WALK) else 0 end\n"
+      "  fun twice(x: U64): U64 => x + x", "U64"},
+    {"    if n > 0 then twice_plus(WALK) else 0 end\n"
+      "  fun twice_plus(x: U64): U64 => (x * 2) + 1", "U64"},
+    {"    if n > 0 then plus_two(WALK) else 0 end\n"
+      "  fun \\noinline\\ plus_two(x: U64): U64 => x + 2", "U64"},
+    {"    if n > 0 then plus_two(WALK) else 0 end\n"
+      "  fun plus_two(x: F64): F64 => x + 2", "F64"},
+    {"    if n > 0 then larger(WALK, n) else 0 end\n"
+      "  fun larger(x: U64, y: U64): U64 => if x > y then x else y end",
+      "U64"},
+    {"    if n > 0 then sum(WALK, count_it(a)) else 0 end\n"
+      "  fun sum(x: U64, y: U64): U64 => x + y", "U64"},
+    {"    match WALK\n    | let x: Array[U64] => x\n    | None => a\n    end",
+      "(Array[U64] | None)"},
+    {"    if n > 0 then allocates(WALK) else 0 end\n"
+      "  fun ref allocates(x: U64): U64 => Array[U64]; x + x", "U64"},
     {"    if n == 0 then return end\n    let r = WALK\n    use_it(a)", "None"},
     {"    if n == 0 then return Holder(a) end\n    WALK\n    Holder(a)",
       "Holder"},
@@ -4546,6 +4567,19 @@ TEST_F(CodegenOptimisationTest, CallBeforeAReadIsOrdinaryInAReleaseBuild)
       "    let r = WALK\n    b", "Array[U64]"},
     // If the call doesn't run, `r` is still `a` when the branch polls.
     {"    var r = a\n    if n > 0 then r = WALK end\n    r", "Array[U64]"},
+    // The inner `return` returns another object, and doesn't keep `this` alive.
+    {"    if n == 0 then\n"
+      "      return if f == 1 then return Array[U64] else this end\n"
+      "    end\n    WALK\n    this", "(Walker | Array[U64])"},
+    // LLVM can still make a loop if these run after the call.
+    {"    if n > 0 then plus_two(WALK) else 0 end\n"
+      "  fun plus_two(x: U64): U64 => x + 2", "U64"},
+    {"    if n > 0 then both(WALK, n) else 0 end\n"
+      "  fun both(x: U64, y: U64): U64 => x xor y", "U64"},
+    {"    if n > 0 then WALK end\n    nothing()\n  fun nothing() => None",
+      "None"},
+    {"    match WALK\n    | let x: Array[U64] => x\n"
+      "    | let x: None => x\n    end", "(Array[U64] | None)"},
     // other could keep `this` or `a` alive, but that isn't checked.
     {"    if n > 0 then other(n - 1, a) end\n    this\n"
       "  fun ref other(n: U64, a: Array[U64]): Walker =>\n"

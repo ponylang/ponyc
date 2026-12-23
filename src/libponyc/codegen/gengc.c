@@ -11,6 +11,7 @@
 #include "../../common/lto_metadata.h"
 #include "../../common/runtime_names.h"
 #include <string.h>
+#include "../type/cap.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../pass/expr.h"
@@ -816,6 +817,14 @@ static bool creates_primitive(compile_t* c, ast_t* call)
 // In place of the name of one parameter: every parameter and local, and `this`.
 static const char any_name[] = "*";
 
+// The same, in the body of a method that the current one calls.
+static const char any_name_in_callee[] = "**";
+
+static bool reads_any_name(const char* readable)
+{
+  return (readable == any_name) || (readable == any_name_in_callee);
+}
+
 // True if ast reads the parameter or `this` that name names.
 static bool reads_name(compile_t* c, ast_t* ast, const char* name)
 {
@@ -903,7 +912,83 @@ static bool value_is_name(compile_t* c, ast_t* ast, const char* name)
 // and reads no receiver, parameter or local variable that the collector has to
 // know about, other than the local that result declares. readable, if it isn't
 // NULL, is any_name or the name of a parameter or `this`, which ast can read
-// too.
+// too. If it's any_name, ast can also call a small_method. The arguments then
+// have to be numbers or other values that the collector doesn't trace, or
+// `this`.
+static bool needs_no_frame(compile_t* c, ast_t* ast, ast_t* result,
+  const char* readable);
+
+static ast_t* only_child(ast_t* ast)
+{
+  while((ast_id(ast) == TK_SEQ) && (ast_childcount(ast) == 1))
+    ast = ast_child(ast);
+
+  return ast;
+}
+
+// The method that call runs, if it only computes with values that it gets, and
+// its receiver is `this` or isn't an object. Otherwise NULL. LLVM inlines such
+// a method.
+static reach_method_t* small_method(compile_t* c, ast_t* call)
+{
+  AST_GET_CHILDREN(call, postfix, positional, named, question);
+  if((ast_id(postfix) != TK_FUNREF) || (ast_id(named) != TK_NONE) ||
+    (ast_id(question) == TK_QUESTION) ||
+    !needs_no_frame(c, ast_child(postfix), NULL, c->str_this))
+    return NULL;
+
+  deferred_reification_t* reify = c->frame->reify;
+  reach_method_ref_t ref = reach_method_ref(reify, postfix, c->opt);
+  reach_type_t* t = reach_type(c->reach, ref.receiver_type, c->opt);
+  reach_method_t* m = (t == NULL) ? NULL : reach_method(t,
+    cap_dispatch(ref.receiver_type), ref.name, ref.typeargs, c->opt);
+  reach_method_ref_free(&ref);
+  if((m == NULL) || !gencall_is_concrete(t) || m->intrinsic ||
+    (m->fun == NULL) || (ast_id(m->fun->ast) != TK_FUN) ||
+    ast_has_annotation(m->fun->ast, "noinline", c->opt->strtab))
+    return NULL;
+
+  c->frame->reify = m->fun;
+  bool small = needs_no_frame(c, ast_childidx(m->fun->ast, 7), NULL,
+    any_name_in_callee);
+  c->frame->reify = reify;
+  return small ? m : NULL;
+}
+
+// True if LLVM can make a loop of recursion that passes each result to call: it
+// adds, multiplies or combines the bits of integers. LLVM makes none of `max`.
+static bool is_accumulator(compile_t* c, ast_t* call)
+{
+  reach_method_t* m = small_method(c, call);
+  if((m == NULL) || (LLVMGetTypeKind(LLVMGetReturnType(
+    ((compile_method_t*)m->c_method)->func_type)) != LLVMIntegerTypeKind))
+    return false;
+
+  ast_t* body = only_child(ast_childidx(m->fun->ast, 7));
+  if(ast_id(body) != TK_CALL)
+    return false;
+
+  ast_t* postfix = ast_child(body);
+  ast_t* arg = only_child(ast_child(ast_childidx(body, 1)));
+  ast_t* receiver = only_child(ast_child(postfix));
+  // `x + x` isn't one: it uses the result twice.
+  if((ast_id(receiver) == TK_PARAMREF) && (ast_id(arg) == TK_PARAMREF) &&
+    (ast_name(ast_child(receiver)) == ast_name(ast_child(arg))))
+    return false;
+
+  static const char* const names[] = {"add", "mul", "op_and", "op_or",
+    "op_xor"};
+  const char* name = ast_name(ast_childidx(postfix, 1));
+  for(size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+  {
+    if(strcmp(name, names[i]) == 0)
+      return ((ast_id(receiver) == TK_PARAMREF) ||
+        (ast_id(receiver) == TK_THIS) || (ast_id(receiver) == TK_INT)) &&
+        ((ast_id(arg) == TK_PARAMREF) || (ast_id(arg) == TK_INT));
+  }
+  return false;
+}
+
 static bool needs_no_frame(compile_t* c, ast_t* ast, ast_t* result,
   const char* readable)
 {
@@ -928,7 +1013,7 @@ static bool needs_no_frame(compile_t* c, ast_t* ast, ast_t* result,
     case TK_LETREF:
     case TK_VARREF:
     {
-      if(readable == any_name)
+      if(reads_any_name(readable))
         return true;
 
       ast_t* type = deferred_reify(c->frame->reify, ast_type(ast), c->opt);
@@ -952,11 +1037,19 @@ static bool needs_no_frame(compile_t* c, ast_t* ast, ast_t* result,
       if(creates_primitive(c, ast))
         return true;
 
+      if((readable == any_name) && (small_method(c, ast) != NULL))
+        return needs_no_frame(c, positional, result, c->str_this);
+
       return gencall_is_inline(c->opt, c->frame->reify, ast) &&
         (ast_id(question) != TK_QUESTION) && (ast_id(named) == TK_NONE) &&
         needs_no_frame(c, ast_child(postfix), result, readable) &&
         needs_no_frame(c, positional, result, readable);
     }
+
+    case TK_IF:
+      if(readable != any_name_in_callee)
+        return false;
+      // fallthrough
 
     case TK_NONE:
     case TK_POSITIONALARGS:
@@ -971,6 +1064,24 @@ static bool needs_no_frame(compile_t* c, ast_t* ast, ast_t* result,
     default:
       return false;
   }
+}
+
+// True if each case of match gives the value that it captures.
+static bool gives_operand(ast_t* match)
+{
+  AST_GET_CHILDREN(match, operand, cases, else_clause);
+  for(ast_t* the_case = ast_child(cases); the_case != NULL;
+    the_case = ast_sibling(the_case))
+  {
+    AST_GET_CHILDREN(the_case, pattern, guard, body);
+    pattern = only_child(pattern);
+    body = only_child(body);
+    if((ast_id(pattern) != TK_MATCH_CAPTURE) || (ast_id(guard) != TK_NONE) ||
+      (ast_id(body) != TK_LETREF) ||
+      (ast_name(ast_child(pattern)) != ast_name(ast_child(body))))
+      return false;
+  }
+  return ast_id(else_clause) == TK_NONE;
 }
 
 // The declaration of the local that stmt assigns, or NULL.
@@ -1056,8 +1167,9 @@ static bool polls_with_local(compile_t* c, ast_t* decl)
 
 static bool only_returns_name(compile_t* c, ast_t* ast, const char* name)
 {
-  if(ast_id(ast) == TK_RETURN)
-    return value_is_name(c, ast_child(ast), name);
+  // The expression of a `return` can contain another one.
+  if((ast_id(ast) == TK_RETURN) && !value_is_name(c, ast_child(ast), name))
+    return false;
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
@@ -1103,9 +1215,10 @@ static const char* returned_name(compile_t* c)
 //
 // readable, if it isn't NULL, is the name of a parameter or `this`, which the
 // code that runs in between can read too. If it's any_name, that code can read
-// any parameter or local, and ast can be in the `else` clause of a loop. That's
-// not enough for a collecting call: it doesn't keep those values alive, and
-// both ways out of a loop share one poll after it.
+// any parameter or local, and ast can be in the `else` clause of a loop, an
+// argument of an is_accumulator, or the operand of a `match` that gives it.
+// LLVM can make a loop then, but not of a collecting call: it doesn't keep
+// those values alive, and the method polls after a loop, a call or a `match`.
 static bool tail_position(compile_t* c, ast_t* ast, ast_t* within,
   const char* readable)
 {
@@ -1160,10 +1273,25 @@ static bool tail_position(compile_t* c, ast_t* ast, ast_t* within,
         break;
 
       case TK_MATCH:
-        if(ast != ast_childidx(parent, 2))
+        if((ast != ast_childidx(parent, 2)) && ((readable != any_name) ||
+          (ast != ast_child(parent)) || !gives_operand(parent)))
           return false;
         ast = parent;
         break;
+
+      case TK_POSITIONALARGS:
+      {
+        ast_t* call = ast_parent(parent);
+        if((readable != any_name) || !is_accumulator(c, call))
+          return false;
+        for(ast_t* arg = ast_sibling(ast); arg != NULL; arg = ast_sibling(arg))
+        {
+          if(!needs_no_frame(c, arg, NULL, c->str_this))
+            return false;
+        }
+        ast = call;
+        break;
+      }
 
       case TK_TRY:
       case TK_TRY_NO_CHECK:
