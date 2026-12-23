@@ -3018,6 +3018,45 @@ static void add_members_to_reach_types(reach_t* r, ast_t* type,
   }
 }
 
+// Whether no value of `type`, a member of a union, exists for our target,
+// because it's made of an object literal that an ifdef leaves out.
+static bool is_left_out(ast_t* type, pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      return ifdef_excludes_literal((ast_t*)ast_data(type), opt);
+
+    case TK_TUPLETYPE:
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(is_left_out(child, opt))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+// The type of an ifdef has the literals of every branch. A tuple with a literal
+// that is left out has no value either, but its other elements are types that
+// the program can match on.
+static void add_union_member(reach_t* r, ast_t* type, pass_opt_t* opt)
+{
+  if(!is_left_out(type, opt))
+  {
+    add_type(r, type, opt);
+  } else if(ast_id(type) == TK_TUPLETYPE) {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+      add_union_member(r, child, opt);
+  }
+}
+
 static reach_type_t* add_isect_or_union(reach_t* r, ast_t* type,
   pass_opt_t* opt)
 {
@@ -3048,13 +3087,8 @@ static reach_type_t* add_isect_or_union(reach_t* r, ast_t* type,
   if(t->type_id == (uint32_t)-1)
     t->type_id = get_new_trait_id(r);
 
-  ast_t* child = ast_child(type);
-
-  while(child != NULL)
-  {
-    add_type(r, child, opt);
-    child = ast_sibling(child);
-  }
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    add_union_member(r, child, opt);
 
   return t;
 }
@@ -3766,8 +3800,7 @@ static void reachable_ffi(reach_t* r, deferred_reification_t* reify,
     ast_free_unattached(return_typeargs);
   }
 
-  if(ffi_is_by_value(decl, opt->strtab) &&
-    !ifdef_excludes_ffi_call(reify->ast, decl, opt))
+  if(ffi_is_by_value(decl, opt->strtab))
   {
     // The result type at the call can hide the declared one.
     add_type(r, ast_child(decl_ret_typeargs), opt);
@@ -4096,6 +4129,10 @@ static void handle_method_stack(reach_t* r, pass_opt_t* opt)
 
     reach_method_t* m;
     r->method_stack = reach_method_stack_pop(r->method_stack, &m);
+
+    // Codegen doesn't generate this body either (gen_method_body).
+    if(ifdef_excludes_method(m->fun->ast, opt))
+      continue;
 
     ast_t* body = ast_childidx(m->fun->ast, 7);
     reachable_expr(r, m, body, opt);

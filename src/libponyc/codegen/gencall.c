@@ -2452,15 +2452,6 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
   ast_t* decl = (ast_t*)ast_data(ast);
   pony_assert(decl != NULL);
 
-  if(ifdef_excludes_ffi_call(reify->ast, decl, c->opt))
-  {
-    codegen_debugloc(c, ast);
-    codegen_trap(c);
-    codegen_debugloc(c, NULL);
-    LLVMPositionBuilderAtEnd(c->builder, codegen_block(c, "unreachable"));
-    return LLVMConstNull(((compile_type_t*)t->c_type)->use_type);
-  }
-
   // A call with a `\by_value\` declaration must not get to the function lookup
   // below. It would find the C function itself, and not the one that passes the
   // struct by value.

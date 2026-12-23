@@ -671,16 +671,8 @@ bool ffi_get_decl(typecheck_t* t, ast_t* ast, ast_t** out_decl,
 }
 
 
-bool ifdef_excludes_method(ast_t* method, pass_opt_t* opt)
+bool ifdef_excludes_literal(ast_t* def, pass_opt_t* opt)
 {
-  ast_t* def = ast_parent(method);
-
-  if((def != NULL) && (ast_id(def) == TK_METHODGROUP))
-    def = ast_parent(def);
-
-  if((def != NULL) && (ast_id(def) == TK_MEMBERS))
-    def = ast_parent(def);
-
   if((def == NULL) || !ast_checkflag(def, AST_FLAG_OBJECT_LITERAL))
     return false;
 
@@ -703,14 +695,17 @@ bool ifdef_excludes_method(ast_t* method, pass_opt_t* opt)
 }
 
 
-bool ifdef_excludes_ffi_call(ast_t* method, ast_t* decl, pass_opt_t* opt)
+bool ifdef_excludes_method(ast_t* method, pass_opt_t* opt)
 {
-  pony_assert(ast_id(decl) == TK_FFIDECL);
-  ast_t* use = ast_parent(decl);
-  pony_assert(ast_id(use) == TK_USE);
+  ast_t* def = ast_parent(method);
 
-  return !ifdef_cond_eval(ast_childidx(use, 2), opt) &&
-    ifdef_excludes_method(method, opt);
+  if((def != NULL) && (ast_id(def) == TK_METHODGROUP))
+    def = ast_parent(def);
+
+  if((def != NULL) && (ast_id(def) == TK_MEMBERS))
+    def = ast_parent(def);
+
+  return ifdef_excludes_literal(def, opt);
 }
 
 
