@@ -1,0 +1,11 @@
+same 2
+same text
+field 2
+number 3
+string text
+named 4
+default argument 9
+argument 7
+of method 6
+in lambda 7
+in default 8
