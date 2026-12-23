@@ -2691,14 +2691,55 @@ TEST_F(ReferTest, BreakWithValueInRepeatConditionAfterContinueInsideIf)
 TEST_F(ReferTest, ConsumeThisInLoopIsConsumedWhenLoopExits)
 {
   const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
+    "class C\n"
+    "  fun iso f() =>\n"
     "    while true do\n"
     "      consume this\n"
     "    end";
 
   TEST_VERIFY_ERRORS_1(src,
     "identifier 'this' is consumed when the loop exits");
+}
+
+TEST_F(ReferTest, ConsumeThisInConstructorRejected)
+{
+  for(const char* member : {
+    "new create() => let x: C ref = consume this",
+    "new create() => consume this",
+    "new iso create() => consume tag this",
+    "new val create() => (consume this)",
+    "new create(b: Bool) ? => if b then consume this; error end",
+    "new create(b: Bool) => let x: C ref = consume this; if b then return end",
+    // The value of a capture and a field's initialiser are evaluated in the
+    // constructor.
+    "new create() => {()(x = consume this) => None}",
+    "new create() => object let x: Any tag = consume this end"})
+  {
+    SCOPED_TRACE(member);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("class C\n  ") + member;
+    TEST_VERIFY_ERRORS_1(src.c_str(), "can't consume 'this' in a constructor");
+  }
+}
+
+TEST_F(ReferTest, ConsumeThisOutsideConstructorAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var n: C2 iso = C2\n"
+    "  new create() =>\n"
+    // The `this` in these is that of the literals.
+    "    {iso() => consume this} iso\n"
+    "    object iso fun iso g() => consume this end\n"
+    // This consumes a field.
+    "    this.n = (consume this.n; C2)\n"
+    "  fun iso f(): C iso^ => consume this\n"
+    "  fun ref h() => consume this\n"
+    "class C2";
+
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, ConsumeFieldPathBeforeBreakIsConsumedWhenLoopExits)

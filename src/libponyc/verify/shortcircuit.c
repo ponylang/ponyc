@@ -3334,32 +3334,6 @@ static ast_t* sc_eval_expr_type_with_tag_this(const sc_ctx_t* ctx, ast_t* expr,
       return r_type;
     }
 
-    case TK_CONSUME:
-    {
-      bool inner_changed = false;
-      ast_t* inner = sc_eval_expr_type_with_tag_this(ctx,
-        ast_childidx(expr, 1), tag_this, &inner_changed);
-
-      if(!inner_changed)
-      {
-        ast_free_unattached(inner);
-        return (orig != NULL) ? ast_dup(orig) : NULL;
-      }
-
-      *changed = true;
-
-      if(inner == NULL)
-        return NULL;
-
-      ast_t* c_type = consume_type(inner, ast_id(ast_child(expr)), false,
-        expr, ctx->opt);
-
-      if(c_type != inner)
-        ast_free_unattached(inner);
-
-      return c_type;
-    }
-
     case TK_TUPLEELEMREF:
     {
       AST_GET_CHILDREN(expr, left, right);
@@ -3693,19 +3667,6 @@ static bool sc_incomplete_this_expr_ok(const sc_ctx_t* ctx, ast_t* this_ast,
           break;
 
         ast_free_unattached(r_type);
-        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
-      }
-      break;
-
-    case TK_CONSUME:
-      if(cur == ast_childidx(parent, 1))
-      {
-        ast_t* c_type = sc_eval_sink_type(ctx, this_ast, parent);
-
-        if(c_type == NULL)
-          break;
-
-        ast_free_unattached(c_type);
         return sc_incomplete_this_result_ok(ctx, this_ast, parent);
       }
       break;
