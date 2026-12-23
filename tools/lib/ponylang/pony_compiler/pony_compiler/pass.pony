@@ -106,8 +106,9 @@ primitive PassExpr
 primitive PassCompleteness
   """
   Checks definite assignment, consumes and constructor field completeness in
-  method bodies and default arguments. Runs after provided method bodies are
-  attached and before verification.
+  method bodies and default arguments. While a field is consumed, also checks
+  the code that runs, including the methods it calls. Runs after provided method
+  bodies are attached and before verification.
   """
   fun apply(): I32 => 11
 

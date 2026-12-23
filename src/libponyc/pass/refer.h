@@ -65,20 +65,14 @@ bool refer_ended_local_info(pass_opt_t* opt, ast_t* inits, ast_t* from,
   const char* name);
 
 /**
- * Whether `ast` is an assignment that the sugar pass made to evaluate a `for`
- * loop's iterator or a `with` block's initialiser.
- */
-bool refer_is_moved_subexpr_assign(pass_opt_t* opt, ast_t* ast);
-
-/**
  * Whether a consume of a field, or of a direct earlier field or capture of an
  * object literal or lambda, inside `ast` can pair with `ast`: `ast` is an
  * assignment that the program writes. The assignments that the sugar pass
- * makes for a `for` loop's iterator or a `with` block's initialiser
- * (refer_is_moved_subexpr_assign) and those that expr/lambda.c makes for an
- * object literal's fields and captures can't. Refer pairs each such consume
- * with the nearest enclosing assignment that can, and rejects the consume
- * when that assignment doesn't write the field. Passes after refer find the
+ * makes for a `for` loop's iterator or a `with` block's initialiser and those
+ * that expr/lambda.c makes for an object literal's fields and captures can't.
+ * Refer pairs each such consume with the nearest enclosing assignment that
+ * can, and rejects the consume when it is on the left side of that assignment
+ * or that assignment doesn't write the field. Passes after refer find the
  * same assignment for a consume as the nearest enclosing one that can pair.
  */
 bool refer_can_pair_field_consume(pass_opt_t* opt, ast_t* ast);

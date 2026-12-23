@@ -521,12 +521,12 @@ static LLVMValueRef special_case_operator(compile_t* c, ast_t* ast,
 // A constructor's receiver that names a local or a field can name storage that
 // isn't set yet or is consumed: pass/refer.c (refer_def_names_constructor)
 // allows an unassigned or consumed local or field as the receiver of a
-// constructor on its type, and pass/verify.c
-// (is_consumed_field_ctor_receiver) allows a consumed `this.f` inside the
-// expression that reassigns it. Such a receiver must not be read at
-// runtime, or codegen reads uninitialized or consumed storage. A receiver that
-// names a type, this, a local, a parameter, or a field of one of those has no
-// side effects, so skipping it is safe.
+// constructor on its type, and verify/shortcircuit.c (sc_field_use_error,
+// SC_USE_CTOR_RECEIVER) allows a consumed `this.f` inside the expression that
+// reassigns it. Such a receiver must not be read at runtime, or codegen reads
+// uninitialized or consumed storage. A receiver that names a type, this, a
+// local, a parameter, or a field of one of those has no side effects, so
+// skipping it is safe.
 static bool receiver_has_no_effects(ast_t* receiver)
 {
   switch(ast_id(receiver))

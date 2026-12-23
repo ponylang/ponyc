@@ -532,14 +532,9 @@ TEST_F(ReferTest, ConsumeVarFieldReassignSameExpressionConsumedReference)
         "c = (consume c; consume c)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 10, 25, "'c' is consumed here", 10, 6));
-  DO(check_error_info(1, 10, 25, "field consumed here", 10, 6));
 }
 
 TEST_F(ReferTest, ConsumeVarFieldReassignSameExpressionReuse)
@@ -561,14 +556,9 @@ TEST_F(ReferTest, ConsumeVarFieldReassignSameExpressionReuse)
         "c = c.blah(consume c)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 12, 5, "'c' is consumed here", 12, 12));
-  DO(check_error_info(1, 12, 5, "field consumed here", 12, 12));
 }
 
 TEST_F(ReferTest, ConsumeVarFieldReassignSameExpressionReuseSubfield)
@@ -593,14 +583,9 @@ TEST_F(ReferTest, ConsumeVarFieldReassignSameExpressionReuseSubfield)
         "c = blah(consume c, c.s)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 14, 21, "'c' is consumed here", 14, 10));
-  DO(check_error_info(1, 14, 21, "field consumed here", 14, 10));
 }
 
 TEST_F(ReferTest,
@@ -623,14 +608,9 @@ TEST_F(ReferTest,
         "c.s = (consume c.s; consume c.s)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 12, 30, "'c.s' is consumed here", 12, 8));
-  DO(check_error_info(1, 12, 30, "field consumed here", 12, 8));
 }
 
 TEST_F(ReferTest, ConsumeVarFieldVarSubfieldReassignSameExpressionReuse)
@@ -655,14 +635,9 @@ TEST_F(ReferTest, ConsumeVarFieldVarSubfieldReassignSameExpressionReuse)
         "c.s = blah(consume c.s, c.s)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 14, 26, "'c.s' is consumed here", 14, 12));
-  DO(check_error_info(1, 14, 26, "field consumed here", 14, 12));
 }
 
 TEST_F(ReferTest,
@@ -685,14 +660,9 @@ TEST_F(ReferTest,
         "c.s = (consume c.s; consume c.s)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 12, 30, "'c.s' is consumed here", 12, 8));
-  DO(check_error_info(1, 12, 30, "field consumed here", 12, 8));
 }
 
 TEST_F(ReferTest, ConsumeLetFieldVarSubfieldReassignSameExpressionReuse)
@@ -717,14 +687,9 @@ TEST_F(ReferTest, ConsumeLetFieldVarSubfieldReassignSameExpressionReuse)
         "c.s = blah(consume c.s, c.s)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 14, 26, "'c.s' is consumed here", 14, 12));
-  DO(check_error_info(1, 14, 26, "field consumed here", 14, 12));
 }
 
 TEST_F(ReferTest,
@@ -747,14 +712,9 @@ TEST_F(ReferTest,
         "c.s = (consume c.s; consume c.s)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 12, 30, "'c.s' is consumed here", 12, 8));
-  DO(check_error_info(1, 12, 30, "field consumed here", 12, 8));
 }
 
 TEST_F(ReferTest, ConsumeEmbedFieldVarSubfieldReassignSameExpressionReuse)
@@ -779,14 +739,9 @@ TEST_F(ReferTest, ConsumeEmbedFieldVarSubfieldReassignSameExpressionReuse)
         "c.s = blah(consume c.s, c.s)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 14, 26, "'c.s' is consumed here", 14, 12));
-  DO(check_error_info(1, 14, 26, "field consumed here", 14, 12));
 }
 
 TEST_F(ReferTest,
@@ -808,14 +763,9 @@ TEST_F(ReferTest,
         "c.s = (consume c.s; consume c.s)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 11, 30, "'c.s' is consumed here", 11, 8));
-  DO(check_error_info(1, 11, 30, "field consumed here", 11, 8));
 }
 
 TEST_F(ReferTest, ConsumeVarLocalVarSubfieldReassignSameExpressionReuse)
@@ -839,14 +789,9 @@ TEST_F(ReferTest, ConsumeVarLocalVarSubfieldReassignSameExpressionReuse)
         "c.s = blah(consume c.s, c.s)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 13, 26, "'c.s' is consumed here", 13, 12));
-  DO(check_error_info(1, 13, 26, "field consumed here", 13, 12));
 }
 
 TEST_F(ReferTest,
@@ -868,14 +813,9 @@ TEST_F(ReferTest,
         "c.s = (consume c.s; consume c.s)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 11, 30, "'c.s' is consumed here", 11, 8));
-  DO(check_error_info(1, 11, 30, "field consumed here", 11, 8));
 }
 
 TEST_F(ReferTest, ConsumeLetLocalVarSubfieldReassignSameExpressionReuse)
@@ -899,14 +839,9 @@ TEST_F(ReferTest, ConsumeLetLocalVarSubfieldReassignSameExpressionReuse)
         "c.s = blah(consume c.s, c.s)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 13, 26, "'c.s' is consumed here", 13, 12));
-  DO(check_error_info(1, 13, 26, "field consumed here", 13, 12));
 }
 
 TEST_F(ReferTest, ConsumeParamVarSubfieldReassignSameExpressionConsumedReference)
@@ -926,14 +861,9 @@ TEST_F(ReferTest, ConsumeParamVarSubfieldReassignSameExpressionConsumedReference
         "c.s = (consume c.s; consume c.s)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 10, 30, "'c.s' is consumed here", 10, 8));
-  DO(check_error_info(1, 10, 30, "field consumed here", 10, 8));
 }
 
 TEST_F(ReferTest, ConsumeParamVarSubfieldReassignSameExpressionReuse)
@@ -956,14 +886,9 @@ TEST_F(ReferTest, ConsumeParamVarSubfieldReassignSameExpressionReuse)
         "c.s = blah(consume c.s, c.s)\n"
         "error";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 12, 26, "'c.s' is consumed here", 12, 12));
-  DO(check_error_info(1, 12, 26, "field consumed here", 12, 12));
 }
 
 TEST_F(ReferTest, ConsumeTupleAccessorOfFunctionValResult)
@@ -3164,17 +3089,14 @@ TEST_F(ReferTest, ThenClauseThatConsumesFieldTwiceReportsOnce)
     "      if c then Use(consume i.c) else Use(consume i.c) end\n"
     "    end";
 
-  // TODO(#7875): verify reports the second consume, which is on the other
-  // branch of the `if`.
+  // The two consumes are on different branches, so neither uses a consumed
+  // field.
   const char* errs[] = {
     "a return that passes through the then clause of this try leaves the "
     "assignment to 'i.c' while 'i.c' is consumed",
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
     NULL};
   DO(test_expected_errors(src, "verify", errs));
   DO(check_error_info(0, 7, 11, "the assignment to 'i.c' is here", 7, 9));
-  DO(check_error_info(1, 14, 52, "field consumed here", 14, 21));
   DO(check_info_at("'i.c' is consumed here", 14, 21));
 }
 
@@ -3239,13 +3161,13 @@ TEST_F(ReferTest, ConsumeThisFieldInIfBranchBeforeReturn)
   DO(check_info_at("'c' is consumed here", 7, 27));
 }
 
-TEST_F(ReferTest, ParentWriteOrConsumeInFieldAssignmentRejectedByVerify)
+TEST_F(ReferTest, ParentWriteOrConsumeInFieldAssignmentRejected)
 {
   // Writing the root or an intermediate field doesn't write the consumed
-  // field: the object that `x.c` named before still has `c` consumed. The
-  // walker resets `x.c` when `x` is written, so it doesn't reject the return,
-  // break or error after the write. Verify's rule rejects the write. The last
-  // method consumes `x` before the write, and verify reports the consume first.
+  // field: the object that `x.c` named before still has `c` consumed. After the
+  // write, `x.c` names a field that isn't consumed, so the return, the break
+  // and the error after it aren't errors. The last method consumes `x` before
+  // it writes it, which is one mistake with one error, at the consume.
   const char* src =
     "class Inner\n"
     "  var c: U32 = 0\n"
@@ -3284,11 +3206,11 @@ TEST_F(ReferTest, ParentWriteOrConsumeInFieldAssignmentRejectedByVerify)
     "reassigned.",
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 8, 25, "field consumed here", 8, 12));
-  DO(check_error_info(1, 10, 38, "field consumed here", 10, 18));
-  DO(check_error_info(2, 15, 27, "field consumed here", 15, 14));
-  DO(check_error_info(3, 19, 25, "field consumed here", 19, 12));
-  DO(check_error_info(4, 22, 33, "field consumed here", 22, 12));
+  DO(check_error_info(0, 8, 25, "'x.c' is consumed here", 8, 12));
+  DO(check_error_info(1, 10, 38, "'o.inner.c' is consumed here", 10, 18));
+  DO(check_error_info(2, 15, 27, "'x.c' is consumed here", 15, 14));
+  DO(check_error_info(3, 19, 25, "'x.c' is consumed here", 19, 12));
+  DO(check_error_info(4, 22, 33, "'x.c' is consumed here", 22, 12));
 }
 
 TEST_F(ReferTest, ConsumeParamFieldBeforeReturnInRecoverAndIftype)
@@ -3321,16 +3243,16 @@ TEST_F(ReferTest, ReturnInNestedConsumingAssignmentsReportsBoth)
     "    i.c = (consume i.c; j.c = (consume j.c; if b then return end; 1); 1)";
 
   const char* errs[] = {
-    "this return leaves the assignment to 'i.c' while 'i.c' is consumed",
-    "this return leaves the assignment to 'j.c' while 'j.c' is consumed",
     "Cannot reference consumed field or a field of the same type after "
     "consume or in any function called.",
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed",
+    "this return leaves the assignment to 'j.c' while 'j.c' is consumed",
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 5, 55, "the assignment to 'i.c' is here", 5, 9));
-  DO(check_error_info(1, 5, 55, "the assignment to 'j.c' is here", 5, 29));
-  DO(check_error_info(2, 5, 26, "field consumed here", 5, 12));
-  DO(check_info_at("'i.c' is consumed here", 5, 12));
+  DO(check_error_info(0, 5, 41, "'i.c' is consumed here", 5, 12));
+  DO(check_error_info(1, 5, 55, "the assignment to 'i.c' is here", 5, 9));
+  DO(check_info_at(1, "'i.c' is consumed here", 5, 12));
+  DO(check_error_info(2, 5, 55, "the assignment to 'j.c' is here", 5, 29));
 }
 
 TEST_F(ReferTest, ConsumeLambdaCaptureBeforeReturnInCaptureValueCompiles)
@@ -9448,14 +9370,7 @@ TEST_F(ReferTest, MultiDotSameExprPartialConsumeInWhileTryAllowed)
     "    end\n"
     "    bx.k = K";
 
-  // TODO(#7875): the program is valid, but verify rejects the write to `bx.k`
-  // that runs before the consume. The walker reports no error.
-  const char* errs[] = {
-    "Cannot reference consumed field or a field of the same type after "
-    "consume or in any function called.",
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_at(0, 13, 29));
+  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, WhileMixedValueBreaksKeepUndefinedConsumedRejected)
@@ -11610,3 +11525,35 @@ TEST_F(ReferTest,
     "can't use an undefined variable in an expression");
 }
 
+TEST_F(ReferTest, ConsumeFieldOnLeftSideRejected)
+{
+  // A later target writes the field in the first method and in the literal. In
+  // the second method no later target does.
+  const char* src =
+    "class iso K\n"
+    "primitive S\n"
+    "  fun apply(k: K iso): K iso^ => consume k\n"
+    "class H\n"
+    "  var k: K iso = K\n"
+    "  var j: H\n"
+    "  new create(h: H) => j = h\n"
+    "primitive P\n"
+    "  fun field(x: H) =>\n"
+    "    ((S(consume x.k); x.j).k, x.k) = (K, K)\n"
+    "  fun not_written_after(x: H) =>\n"
+    "    (x.k, (S(consume x.k); x.j).k) = (K, K)\n"
+    "  fun literal(h: H) =>\n"
+    "    object\n"
+    "      var a: K iso = K\n"
+    "      let b: U8 = (((S(consume a); h).k, a) = (K, K); 1)\n"
+    "    end";
+
+  TEST_ERRORS_3(src,
+    "Cannot consume a field on the left-hand side of an assignment.",
+    "consuming a field is only allowed if it is reassigned in the same "
+    "expression",
+    "Cannot consume a field on the left-hand side of an assignment.");
+  DO(check_error_at(0, 10, 9));
+  DO(check_error_at(1, 12, 14));
+  DO(check_error_at(2, 16, 24));
+}

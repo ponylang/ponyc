@@ -110,8 +110,15 @@ RULE(param,
   HAS_TYPE(type)
   CHILD(id)
   CHILD(type)
-  CHILD(seq, none),
+  CHILD(default_arg, none),
   TK_PARAM);
+
+RULE(default_arg,
+  IS_SCOPE  // name -> local ID node
+  HAS_TYPE(type)
+  HAS_DATA  // The method it was copied from.
+  ONE_OR_MORE(jump, intrinsic, compile_error, expr, semi),
+  TK_SEQ);
 
 RULE(seq,
   IS_SCOPE  // name -> local ID node
@@ -128,7 +135,7 @@ RULE(rawseq,
 RULE(seq_or_rawseq,
   MAYBE_SCOPE
   HAS_TYPE(type)
-  HAS_DATA  // Array literal marker.
+  HAS_DATA  // Array literal marker, or the method a default is copied from.
   ONE_OR_MORE(jump, intrinsic, compile_error, expr, semi),
   TK_SEQ);
 
@@ -425,7 +432,7 @@ RULE(lambda_param,
   HAS_TYPE(type)
   CHILD(id)
   CHILD(type, none)
-  CHILD(seq, none),
+  CHILD(default_arg, none),
   TK_PARAM);
 
 RULE(lambda_captures, ONE_OR_MORE(lambda_capture), TK_LAMBDACAPTURES);

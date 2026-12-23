@@ -169,7 +169,8 @@ Checks definite assignment, consumes, single assignment of let and embed
 fields, and constructor field completeness on every method body and default
 argument, using the types the expression pass gave them. It runs after
 provided method bodies are attached, and checks each body and default argument
-once, where it is written.
+once, where it is written. While a field is consumed, it also checks the code
+that runs, including the bodies and default arguments of the methods called.
 
 Does not mutate the AST.
 

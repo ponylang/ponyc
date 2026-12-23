@@ -2042,6 +2042,43 @@ ast_t* typeparam_constraint(ast_t* typeparamref)
   return typeparam_constraint_with_eph(typeparamref, NULL);
 }
 
+ast_t* typeparam_nominal_def(ast_t* type)
+{
+  if(type == NULL)
+    return NULL;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      return (ast_t*)ast_data(type);
+
+    case TK_ARROW:
+      return typeparam_nominal_def(ast_childidx(type, 1));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      ast_t* def = typeparam_nominal_def(unfolded);
+      ast_free_unattached(unfolded);
+      return def;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* def = typeparam_nominal_def(typeparam_constraint(type));
+
+      if((def != NULL) &&
+        ((ast_id(def) == TK_TRAIT) || (ast_id(def) == TK_INTERFACE)))
+        return NULL;
+
+      return def;
+    }
+
+    default:
+      return NULL;
+  }
+}
+
 ast_t* typeparam_root(ast_t* def)
 {
   while((def != NULL) && (ast_data(def) != NULL) &&

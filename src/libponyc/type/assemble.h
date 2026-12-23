@@ -100,9 +100,13 @@ ast_t* type_for_this(pass_opt_t* opt, ast_t* ast, token_id cap,
   token_id ephemeral);
 
 /**
- * Build a type to describe a function signature.
+ * Build a type to describe the signature of `method`, which can be a reified
+ * copy. `source` is the method that the copy is of. The type's parameters have
+ * it as the ast_data of their default arguments. They have the method and not
+ * its parameter, because attaching a provided method replaces the method's
+ * parameters after the expr pass (attach_body in pass/traits.c).
  */
-ast_t* type_for_fun(ast_t* ast);
+ast_t* type_for_fun(ast_t* method, ast_t* source);
 
 /**
  * Return a copy of a type whose capability is changed to `cap` and whose
