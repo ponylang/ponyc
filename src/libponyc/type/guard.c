@@ -150,7 +150,7 @@ static bool is_direct_child_of(ast_t* node, ast_t* list)
   return false;
 }
 
-static void rebind_method_tp_pass2(ast_t* ast, ast_t* dst_tps)
+void guard_refresh_method_typeparam_caps(ast_t* ast, ast_t* typeparams)
 {
   if(ast == NULL)
     return;
@@ -159,12 +159,12 @@ static void rebind_method_tp_pass2(ast_t* ast, ast_t* dst_tps)
   {
     ast_t* def = (ast_t*)ast_data(ast);
 
-    if((def != NULL) && is_direct_child_of(def, dst_tps))
+    if((def != NULL) && is_direct_child_of(def, typeparams))
       typeparam_set_cap(ast);
   }
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-    rebind_method_tp_pass2(child, dst_tps);
+    guard_refresh_method_typeparam_caps(child, typeparams);
 }
 
 void guard_rebind_method_typeparams(ast_t* ast, ast_t* src_tps,
@@ -179,7 +179,7 @@ void guard_rebind_method_typeparams(ast_t* ast, ast_t* src_tps,
     return;
 
   rebind_method_tp_pass1(ast, src_tps, dst_tps, dst_count);
-  rebind_method_tp_pass2(ast, dst_tps);
+  guard_refresh_method_typeparam_caps(ast, dst_tps);
 }
 
 ast_t* guard_dup_rebound_typeparams(ast_t* tps)
