@@ -177,6 +177,25 @@ primitive Few
       3
     end
 
+primitive Steps
+  // LTO finds out that this runs Step1's method.
+  fun \noalloc\ first(n: U64): U64 =>
+    let s: Step = Step1
+    s.step(n)
+
+  fun \noalloc\ any(s: Step, n: U64): U64 =>
+    s.step(n)
+
+  // Makes ThinLTO import Step1's method.
+  fun direct(n: U64): U64 =>
+    Step1.step(n)
+
+primitive Opaque
+  fun \noalloc\ apply(n: U64): U64 =>
+    DoNotOptimise[U64](n)
+    DoNotOptimise.observe()
+    n
+
 // Calls that the compiler makes, and calls to C functions that don't allocate.
 primitive Calls
   fun \noalloc\ boxes(a: Any val, b: Any val): Bool =>
@@ -257,6 +276,13 @@ actor Main
     let paired: Paired = if n > 4 then First else Second end
     env.out.print("pair " + Few.pair(paired, n).string())
     env.out.print("unused " + Few.unused(None).string())
+    env.out.print("first step " + Steps.first(n).string() + " " +
+      Steps.direct(n).string())
+    let steps: Array[Step] = [Step1; Step2; Step3; Step4; Step5]
+    for step in steps.values() do
+      env.out.print("step " + Steps.any(step, n).string())
+    end
+    env.out.print("opaque " + Opaque(n).string())
 
   be \noalloc\ bump(n: U64) =>
     _count = n

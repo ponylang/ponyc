@@ -44,3 +44,29 @@ primitive Marked
 primitive OnlyFromMarked
   fun \noinline\ apply(n: U64): U64 =>
     n * 2
+
+// With this many implementers, a call through the trait goes through the
+// vtable. LTO can still find out which method it runs, and inline that into a
+// \noalloc\ method of another package. Then that package has to see Tripled
+// too.
+trait val Step
+  fun \noalloc\ step(n: U64): U64
+
+primitive Step1 is Step
+  fun \noalloc\ step(n: U64): U64 => Tripled(n) + 1
+
+primitive Step2 is Step
+  fun \noalloc\ step(n: U64): U64 => Tripled(n) + 2
+
+primitive Step3 is Step
+  fun \noalloc\ step(n: U64): U64 => Tripled(n) + 3
+
+primitive Step4 is Step
+  fun \noalloc\ step(n: U64): U64 => Tripled(n) + 4
+
+primitive Step5 is Step
+  fun \noalloc\ step(n: U64): U64 => Tripled(n) + 5
+
+primitive Tripled
+  fun \noinline\ apply(n: U64): U64 =>
+    n * 3

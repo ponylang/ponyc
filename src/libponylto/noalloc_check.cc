@@ -1,5 +1,6 @@
 #include "noalloc_check.h"
 #include "gc_calls.h"
+#include "../common/call_targets.h"
 #include "../common/lto_attributes.h"
 #include "../common/lto_metadata.h"
 #include "../common/runtime_names.h"
@@ -138,48 +139,6 @@ static bool is_non_alloc_function(StringRef name)
 static Function* called_function(const CallBase& call)
 {
   return dyn_cast<Function>(call.getCalledOperand());
-}
-
-// Whether LLVM can take a value of one type for a value of the other when it
-// merges functions. It compares the elements of structs, which are our tuples.
-static bool same_representation(Type* a, Type* b, const DataLayout& layout)
-{
-  auto* a_struct = dyn_cast<StructType>(a);
-  auto* b_struct = dyn_cast<StructType>(b);
-
-  if((a_struct == nullptr) || (b_struct == nullptr))
-    return CastInst::isBitOrNoopPointerCastable(a, b, layout);
-
-  if((a_struct->getNumElements() != b_struct->getNumElements()) ||
-    (a_struct->isPacked() != b_struct->isPacked()))
-    return false;
-
-  for(unsigned i = 0; i < a_struct->getNumElements(); i++)
-  {
-    if(!same_representation(a_struct->getElementType(i),
-      b_struct->getElementType(i), layout))
-      return false;
-  }
-
-  return true;
-}
-
-// Whether an indirect call with the type `call` can turn out to be a call of a
-// function with the type `target`. The types can differ for the reason above.
-static bool can_be_target(FunctionType* call, FunctionType* target,
-  const DataLayout& layout)
-{
-  if(call->getNumParams() != target->getNumParams())
-    return false;
-
-  for(unsigned i = 0; i < call->getNumParams(); i++)
-  {
-    if(!same_representation(call->getParamType(i), target->getParamType(i),
-      layout))
-      return false;
-  }
-
-  return true;
 }
 
 static const char* user_facing_name(StringRef name)
