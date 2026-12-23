@@ -232,6 +232,12 @@ ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
 
 reach_type_t* reach_type(reach_t* r, ast_t* type, pass_opt_t* opt);
 
+/** Returns whether a type is larger, or nested more deeply, than reach accepts.
+ * A program that uses such a type can't be compiled. It usually comes from a
+ * generic method that calls itself with type arguments that keep growing.
+ */
+bool reach_type_over_limit(ast_t* type);
+
 /** Returns whether the nominal types a and b are the same nominal type: they
  * have the same reach type, or reach types that are linked by next_same, such
  * as S[(A | B)] and S[(B | A)], or the same definition and equivalent type

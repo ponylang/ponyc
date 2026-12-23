@@ -927,3 +927,275 @@ TEST_F(FinalisersTest, IftypeDecidedByTypeArgsChecksOnlyTheBranchThatRuns)
   TEST_ERRORS_1((std::string(before) + "R ref]]()\n").c_str(),
     "_final cannot create actors or send messages");
 }
+
+TEST_F(FinalisersTest, FinalCallsBehaviourOfTraitThatIsAFunction)
+{
+  // clean_all is checked in Cleans, where cleanup is a behaviour. In C, it runs
+  // a function.
+  const char* src =
+    "trait tag Cleans\n"
+    "  be cleanup()\n"
+    "  fun tag clean_all() => cleanup()\n"
+
+    "class C is Cleans\n"
+    "  fun tag cleanup() => None\n"
+    "  fun _final() => clean_all()\n"
+
+    "primitive P is Cleans\n"
+    "  fun tag cleanup() => None\n"
+
+    "class D\n"
+    "  fun _final() => P.clean_all()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FinalisersTest, FinalCallsBehaviourOfTraitThatIsAFunctionThatSends)
+{
+  const char* src =
+    "actor A\n"
+    "  be ping() => None\n"
+
+    "trait tag Cleans\n"
+    "  be cleanup()\n"
+    "  fun tag clean_all() => cleanup()\n"
+
+    "class C is Cleans\n"
+    "  fun tag cleanup() => A\n"
+    "  fun _final() => clean_all()\n";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest, FinalCallsBehaviourOfTraitThatIsABehaviour)
+{
+  const char* src =
+    "trait tag Cleans\n"
+    "  be cleanup()\n"
+    "  fun tag clean_all() => cleanup()\n"
+
+    "actor C is Cleans\n"
+    "  be cleanup() => None\n"
+    "  fun _final() => clean_all()\n";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest, FinalCallsBehaviourOnTrait)
+{
+  // Nothing says what the value is.
+  const char* src =
+    "trait tag Cleans\n"
+    "  be cleanup()\n"
+
+    "actor C\n"
+    "  let _c: Cleans\n"
+    "  new create(c: Cleans) => _c = c\n"
+    "  fun _final() => _c.cleanup()\n";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest, FinalCallsConstructorOfTypeParameter)
+{
+  // The type argument decides whether make creates an actor.
+  const char* prefix =
+    "trait tag Make\n"
+    "  new tag create()\n"
+
+    "primitive Factory[A: Make]\n"
+    "  fun make() => A\n"
+
+    "class Cls is Make\n"
+    "  new tag create() => None\n"
+
+    "actor Act is Make\n"
+    "  new create() => None\n";
+
+  std::string ok = std::string(prefix) +
+    "class C\n"
+    "  fun _final() => Factory[Cls tag].make()\n";
+  TEST_COMPILE(ok.c_str());
+
+  TearDown();
+  SetUp();
+  std::string bad = std::string(prefix) +
+    "class C\n"
+    "  fun _final() => Factory[Act].make()\n";
+  TEST_ERRORS_1(bad.c_str(), "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest, FinalCallsQualifiedBehaviour)
+{
+  const char* prefix =
+    "trait tag T\n"
+    "  be cleanup[X: Any val](x: X)\n"
+    "  fun tag clean_all() => cleanup[U8](1)\n"
+
+    "actor A is T\n"
+    "  new create() => None\n"
+    "  new make[X: Any val](x: X) => None\n"
+    "  be cleanup[X: Any val](x: X) => None\n"
+
+    "primitive K is T\n"
+    "  fun tag cleanup[X: Any val](x: X) => None\n"
+
+    "actor C\n"
+    "  let a: A = A\n"
+    "  fun _final() => ";
+
+  for(const char* body : {"a.cleanup[U8](1)", "a.>cleanup[U8](1)",
+    "A.make[U8](1)", "a.clean_all()"})
+  {
+    TearDown();
+    SetUp();
+    SCOPED_TRACE(body);
+    std::string src = std::string(prefix) + body + "\n";
+    TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+  }
+
+  TearDown();
+  SetUp();
+  std::string src = std::string(prefix) + "K.clean_all()\n";
+  TEST_COMPILE(src.c_str());
+}
+
+// make calls a make of F, with the type arguments in `make`.
+static std::string recursion(const char* make, const char* final_body)
+{
+  return std::string(
+    "trait tag Make\n"
+    "  new tag create()\n"
+    "class Cls is Make\n"
+    "  new tag create() => None\n"
+    "class Other is Make\n"
+    "  new tag create() => None\n"
+    "actor Act is Make\n"
+    "  new create() => None\n"
+    "class Box[A: Make] is Make\n"
+    "  new tag create() => None\n"
+    "primitive F[A: Make]\n"
+    "  fun make(n: Bool) =>\n"
+    "    A\n"
+    "    if n then ") + make + " end\n"
+    "class C\n"
+    "  fun _final() => " + final_body + "\n";
+}
+
+TEST_F(FinalisersTest, RecursionWithOtherTypeArgumentsThatCreatesActor)
+{
+  std::string src = recursion("F[Act].make(false)", "F[Cls tag].make(true)");
+  TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest, RecursionWithOtherTypeArgumentsThatCreatesNoActor)
+{
+  std::string src =
+    recursion("F[Other tag].make(false)", "F[Cls tag].make(true)");
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(FinalisersTest, RecursionWithGrowingTypeArguments)
+{
+  // Each call has larger type arguments. The check has to end, and it can't say
+  // that nothing sends.
+  std::string src =
+    recursion("F[Box[A] tag].make(false)", "F[Cls tag].make(true)");
+  TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest, RecursionWithTwoGrowingTypeArguments)
+{
+  // There are twice as many types at each step.
+  const char* src =
+    "class Node[A, B]\n"
+    "class Tree[A]\n"
+    "  new create() => None\n"
+    "  fun walk(n: Bool) =>\n"
+    "    if n then\n"
+    "      Tree[Node[A, None]].walk(n)\n"
+    "      Tree[Node[None, A]].walk(n)\n"
+    "    end\n"
+    "class C\n"
+    "  fun _final() => Tree[None].walk(true)\n";
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest, RecursionWithTypeArgumentsThatGrowOnce)
+{
+  const char* src =
+    "class Box[A]\n"
+    "primitive F[A: Any #any]\n"
+    "  fun make(n: Bool) =>\n"
+    "    iftype A <: U8 then F[Box[U8]].make(n) else F[U8].make(n) end\n"
+    "class C\n"
+    "  fun _final() => F[U8].make(true)\n";
+  TEST_COMPILE(src);
+}
+
+TEST_F(FinalisersTest, RecursionWithManyTypeArguments)
+{
+  // The calls reach each order of the type arguments, in many ways. Each has to
+  // be checked only once.
+  const char* prefix =
+    "class T1\n"
+    "class T2\n"
+    "class T3\n"
+    "class T4\n"
+    "class T5\n"
+    "actor A\n"
+    "primitive F[P: Any #any, Q: Any #any, R: Any #any, S: Any #any,\n"
+    "  T: Any #any]\n"
+    "  fun make(n: Bool) =>\n"
+    "    F[Q, P, R, S, T].make(n)\n"
+    "    F[Q, R, S, T, P].make(n)\n";
+  const char* suffix =
+    "class C\n"
+    "  fun _final() => F[T1, T2, T3, T4, T5].make(true)\n";
+
+  std::string src = std::string(prefix) + suffix;
+  TEST_COMPILE(src.c_str());
+
+  TearDown();
+  SetUp();
+  src = std::string(prefix) + "    iftype T <: T3 then A end\n" + suffix;
+  TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest, ArgumentOfCallThatDoesntSendCreatesActor)
+{
+  // The first check finds out that f doesn't send. The second one still has to
+  // look at the argument.
+  const char* src =
+    "actor A\n"
+    "primitive H\n"
+    "  fun f(a: A) => None\n"
+    "class C\n"
+    "  fun _final() => H.f(A)\n"
+    "class D\n"
+    "  fun _final() => H.f(A)\n"
+    "class E\n"
+    "  fun g() => H.f(A)\n"
+    "class G\n"
+    "  fun _final() => E.g()\n"
+    "class I\n"
+    "  fun _final() => E.g()\n";
+
+  const char* err = "_final cannot create actors or send messages";
+  const char* errs[] = {err, err, err, err, NULL};
+  DO(test_expected_errors(src, "final", errs));
+}
+
+TEST_F(FinalisersTest, AddressOfBehaviourInFinal)
+{
+  // C can call it.
+  const char* src =
+    "use @cb[None](f: @{(A): None}, a: A)\n"
+    "actor A\n"
+    "  be go() => None\n"
+    "actor C\n"
+    "  let a: A = A\n"
+    "  fun _final() => @cb(addressof a.go, a)\n";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
