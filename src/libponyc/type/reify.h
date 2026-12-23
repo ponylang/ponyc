@@ -100,6 +100,17 @@ ast_t* deferred_reify_method_def(deferred_reification_t* deferred, ast_t* ast,
 
 deferred_reification_t* deferred_reify_dup(deferred_reification_t* deferred);
 
+/**
+ * A copy of `deferred` to reify another method of the same type with. Its
+ * method type arguments are `typeargs`, for that method's own `typeparams`,
+ * because a specialization can name its type parameters differently from the
+ * default. It has none if `typeargs` is NULL or `typeparams` is TK_NONE. The
+ * copy's `ast` is still the method of `deferred`, so pass the other method to
+ * the reify function. The caller frees the result with deferred_reify_free.
+ */
+deferred_reification_t* deferred_reify_dup_for(deferred_reification_t* deferred,
+  ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt);
+
 void deferred_reify_free(deferred_reification_t* deferred);
 
 /**

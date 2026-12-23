@@ -2016,13 +2016,8 @@ static ast_t* select_specialization(deferred_reification_t* fun,
       // The specialization may name its type parameters differently from the
       // default. Rebind using the specialization's own type parameter list so
       // the guard's references resolve to the concrete type arguments.
-      deferred_reification_t* spec_fun = deferred_reify_dup(fun);
-      ast_free_unattached(spec_fun->method_typeparams);
-      spec_fun->method_typeparams = NULL;
-      ast_free_unattached(spec_fun->method_typeargs);
-      spec_fun->method_typeargs = NULL;
-      deferred_reify_add_method_typeparams(spec_fun, spec_typeparams,
-        fun->method_typeargs, opt);
+      deferred_reification_t* spec_fun = deferred_reify_dup_for(fun,
+        spec_typeparams, fun->method_typeargs, opt);
       matches = evaluate_guard(spec_fun, guard, opt);
       deferred_reify_free(spec_fun);
     }
@@ -4487,11 +4482,12 @@ reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, deferred_reification_t* reify, ast_t* address,
   pass_opt_t* opt)
 {
-  if((m->cap == TK_AT) || !has_isect(t->ast))
+  if(!has_isect(t->ast))
     return m;
 
-  // The type checker can have used one member's bare method when another
-  // member's method isn't bare. Then no object satisfies the type.
+  // `m` can be bare when the method that the type checker used isn't, or the
+  // other way around, if the members of the intersection differ in that. Then
+  // no object satisfies the type.
   reach_method_ref_t ref = reach_method_ref(reify, ast_child(address), opt);
   deferred_reification_t* checked = lookup_call(opt, ref.receiver,
     ast_type(ref.receiver), ref.name, method_ref_typeargs(ast_child(address)),
@@ -4501,22 +4497,23 @@ reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   deferred_reify_free(checked);
   reach_method_ref_free(&ref);
 
-  if(bare)
+  if(bare != (m->cap == TK_AT))
     return m;
 
-  // The type of the function pointer is a bare lambda type. Its first parameter
-  // is the receiver.
+  // The type of the function pointer is a bare lambda type. If the method isn't
+  // bare, the lambda type's first parameter is the receiver.
   ast_t* type = deferred_reify(reify, ast_type(address), opt);
   deferred_reification_t* fun = lookup_try(opt, NULL, type,
     stringtab(opt->strtab, "apply"), true);
   pony_assert(fun != NULL);
 
   AST_GET_CHILDREN(fun->ast, cap, id, typeparams, params, result);
-  ast_t* param = ast_childidx(params, 1);
+  size_t receivers = bare ? 0 : 1;
+  ast_t* param = ast_childidx(params, receivers);
 
   reach_method_t* f = new_forwarding_method(m);
   f->partial = false;
-  f->param_count = ast_childcount(params) - 1;
+  f->param_count = ast_childcount(params) - receivers;
 
   if(f->param_count > 0)
     f->params = (reach_param_t*)ponyint_pool_alloc_size(

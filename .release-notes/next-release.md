@@ -217,9 +217,11 @@ In `addressof T.f`, where `f` is a bare method, `T` now needs to be a class, act
 - another type parameter that meets this rule
 - an intersection with one of these
 
+For `addressof`, a type parameter also has to meet the rule in "Fix `addressof` passing C a function with the wrong signature", so an interface or trait with a constructor isn't enough by itself.
+
 A union doesn't meet the rule, even a union of one type with itself, such as `(Make val | Make val)`. Narrowing the type parameter with an `iftype` expression, or with the guard of an `iftype` method specialization, doesn't count.
 
-`addressof a.f`, where `a` is a value, doesn't change.
+This rule doesn't apply to `addressof a.f`, where `a` is a value. If the type of `a` is a type parameter, see "Fix `addressof` passing C a function with the wrong signature".
 
 A trait, an interface, or a type alias for an abstract type was accepted when the program used exactly one type that implements it. Name that type instead.
 
@@ -255,7 +257,7 @@ actor Main
     @register(addressof OnEvent.call)
 ```
 
-A type parameter was accepted when its type argument was a concrete type. If its constraint doesn't meet the rule, pass a value and take the address through the value.
+A type parameter was accepted when its type argument was a concrete type. If its constraint doesn't meet the rule, pass a value whose type isn't a type parameter and take the address through the value.
 
 Before:
 
@@ -295,7 +297,7 @@ actor Main
     Registry.add(OnEvent)
 ```
 
-If you narrowed the type parameter to a concrete type, name that type instead. If you narrowed it to an interface or trait, there is no type to name, so take the address through a value.
+If you narrowed the type parameter to a concrete type, name that type instead. If you narrowed it to an interface or trait, there is no type to name, so take the address through a value whose type isn't a type parameter.
 
 Before:
 

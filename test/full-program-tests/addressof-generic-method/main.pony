@@ -82,7 +82,7 @@ class val Seventy is Base
 
 class StaticTypeParam[A: Base]
   fun bare(): I32 =>
-    @addressof_generic_call_bare(addressof A.base, 100)
+    @addressof_generic_call_bare(A~base(), 100)
 
 class val Views
   fun add[A: Any #read](value: I32): I32 =>

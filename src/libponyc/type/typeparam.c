@@ -3529,6 +3529,23 @@ static ast_t* write_for_literal(pass_opt_t* opt, ast_t* type, ast_t* scope,
   return r;
 }
 
+bool type_mentions_one_typeparam(ast_t* type, ast_t* typeparam)
+{
+  if(type == NULL)
+    return false;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+    return typeparam_root((ast_t*)ast_data(type)) == typeparam_root(typeparam);
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(type_mentions_one_typeparam(child, typeparam))
+      return true;
+  }
+
+  return false;
+}
+
 bool type_mentions_typeparam(ast_t* type)
 {
   if(type == NULL)

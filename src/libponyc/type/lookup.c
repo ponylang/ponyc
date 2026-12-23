@@ -1850,18 +1850,8 @@ astlist_t* lookup_reachable_methods(pass_opt_t* opt,
   {
     // A specialization can name its type parameters differently from the
     // default, so bind the call's type arguments to its own.
-    deferred_reification_t* spec_fun = deferred_reify_dup(fun);
-    ast_free_unattached(spec_fun->method_typeparams);
-    spec_fun->method_typeparams = NULL;
-    ast_free_unattached(spec_fun->method_typeargs);
-    spec_fun->method_typeargs = NULL;
-
-    ast_t* spec_typeparams = ast_childidx(spec, 2);
-
-    if((typeargs != NULL) && (ast_id(spec_typeparams) != TK_NONE))
-      deferred_reify_add_method_typeparams(spec_fun, spec_typeparams, typeargs,
-        opt);
-
+    deferred_reification_t* spec_fun = deferred_reify_dup_for(fun,
+      ast_childidx(spec, 2), typeargs, opt);
     guard_result_t r = lookup_evaluate_guard(spec_fun, ast_childidx(spec, 5),
       opt);
     deferred_reify_free(spec_fun);

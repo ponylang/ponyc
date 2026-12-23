@@ -1089,6 +1089,21 @@ deferred_reification_t* deferred_reify_dup(deferred_reification_t* deferred)
   return copy;
 }
 
+deferred_reification_t* deferred_reify_dup_for(deferred_reification_t* deferred,
+  ast_t* typeparams, ast_t* typeargs, pass_opt_t* opt)
+{
+  deferred_reification_t* copy = deferred_reify_dup(deferred);
+  ast_free_unattached(copy->method_typeparams);
+  copy->method_typeparams = NULL;
+  ast_free_unattached(copy->method_typeargs);
+  copy->method_typeargs = NULL;
+
+  if((typeargs != NULL) && (ast_id(typeparams) != TK_NONE))
+    deferred_reify_add_method_typeparams(copy, typeparams, typeargs, opt);
+
+  return copy;
+}
+
 void deferred_reify_free(deferred_reification_t* deferred)
 {
   if(deferred != NULL)

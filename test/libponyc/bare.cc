@@ -1734,32 +1734,32 @@ TEST_F(BareTest, AddressofBareMethod_TypeParameterConstructable)
 {
   const char* uses[] =
   {
-    "class G[A: Make]\n"
+    "class G[A: (Make & C)]\n"
     "  fun go() => @sink(addressof A.f)\n",
 
     "class G[A: C]\n"
     "  fun go() => @sink(addressof A.f)\n",
 
-    "class G[A: (IBare & Make)]\n"
+    "class G[A: (IBare & Make & C)]\n"
     "  fun go() => @sink(addressof A.f)\n",
 
-    "class G[A: Make]\n"
+    "class G[A: (Make & C)]\n"
     "  fun go() => nested[A]()\n"
     "  fun nested[B: A]() => @sink(addressof B.f)\n",
 
-    "class G[A: Make]\n"
+    "class G[A: (Make & C)]\n"
     "  fun go() => @sink(addressof A.g[U8])\n",
 
-    "class G[A: Make]\n"
+    "class G[A: (Make & C)]\n"
     "  fun go() => @sink(addressof Id[A].f)\n",
 
-    "class G[A: Make]\n"
+    "class G[A: (Make & C)]\n"
     "  fun go() => @sink(addressof View[A].f)\n",
 
     "class G[A: Any #read]\n"
     "  fun go() => @sink(addressof ReadC[A].f)\n",
 
-    "class G[A: Make]\n"
+    "class G[A: (Make & C)]\n"
     "  fun go() => {() => @sink(addressof A.f)}()\n",
 
     "class G[A: Make]\n"
@@ -1788,17 +1788,18 @@ TEST_F(BareTest, AddressofBareMethod_AbstractValueReceiver)
 {
   const char* uses[] =
   {
-    // The value gives the function to use at run time.
-    "class G[A: HasBare]\n"
+    // C and C2 have the same signature for f.
+    "class G[A: (C | C2)]\n"
     "  fun go(a: A) => @sink(addressof a.f)\n",
 
+    // The value gives the function to use at run time.
     "class G[A: HasBare]\n"
     "  fun go(a: HasBare) => @sink(addressof a.f)\n",
 
     // A value whose type is a narrowed parameter, in a literal.
     "class G[A: HasBare]\n"
     "  fun go(a: A) => None\n"
-    "  fun go(a: A) iftype A <: Make =>\n"
+    "  fun go(a: A) iftype A <: C =>\n"
     "    {(b: A) => @sink(addressof b.f)}(a)\n",
   };
 
