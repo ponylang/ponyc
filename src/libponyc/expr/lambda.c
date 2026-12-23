@@ -20,6 +20,7 @@
 #include "../pass/traits.h"
 #include "../pkg/program.h"
 #include "../type/subtype.h"
+#include "../type/guard.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
 #include "../type/viewpoint.h"
@@ -795,6 +796,81 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
 }
 
 
+static void join_type(pass_opt_t* opt, ast_t* type, ast_t* other)
+{
+  ast_t* joined = type_union(opt, type, other);
+
+  if(joined != type)
+    ast_replace(&type, joined);
+}
+
+static bool infers_param_type(ast_t* param)
+{
+  AST_GET_CHILDREN(param, id, type);
+  return (ast_id(type) == TK_NONE) || is_name_dontcare(ast_name(id));
+}
+
+// Combines `a` and `b`, two methods that a lambda could get its types from. For
+// each type that the lambda leaves out, the result has the union of the two, so
+// their order doesn't matter. Returns NULL if types_can_combine is false for
+// one of those types, or if the lambda would get a different capability from
+// each method. `a_cap` and `b_cap` are the capabilities of the methods'
+// interfaces. The caller frees the result.
+static ast_t* join_fun_defs(pass_opt_t* opt, ast_t* lambda, ast_t* a,
+  ast_t* a_cap, ast_t* b, ast_t* b_cap)
+{
+  AST_GET_CHILDREN(lambda, receiver_cap, name, t_params, params, captures,
+    ret_type, raises, body, obj_cap);
+
+  if((ast_id(obj_cap) == TK_NONE) && (ast_id(a_cap) != ast_id(b_cap)))
+    return NULL;
+
+  if((ast_id(receiver_cap) == TK_NONE) &&
+    (ast_id(ast_child(a)) != ast_id(ast_child(b))))
+    return NULL;
+
+  bool infers_ret = ast_id(ret_type) == TK_NONE;
+
+  if(infers_ret &&
+    !types_can_combine(ast_childidx(a, 4), ast_childidx(b, 4), opt))
+    return NULL;
+
+  ast_t* a_param = ast_child(ast_childidx(a, 3));
+  ast_t* b_param = ast_child(ast_childidx(b, 3));
+
+  for(ast_t* param = ast_child(params); param != NULL;
+    param = ast_sibling(param))
+  {
+    if(infers_param_type(param) && !types_can_combine(
+      ast_childidx(a_param, 1), ast_childidx(b_param, 1), opt))
+      return NULL;
+
+    a_param = ast_sibling(a_param);
+    b_param = ast_sibling(b_param);
+  }
+
+  ast_t* joined = ast_dup(a);
+
+  if(infers_ret)
+    join_type(opt, ast_childidx(joined, 4), ast_childidx(b, 4));
+
+  a_param = ast_child(ast_childidx(joined, 3));
+  b_param = ast_child(ast_childidx(b, 3));
+
+  for(ast_t* param = ast_child(params); param != NULL;
+    param = ast_sibling(param))
+  {
+    if(infers_param_type(param))
+      join_type(opt, ast_childidx(a_param, 1), ast_childidx(b_param, 1));
+
+    a_param = ast_sibling(a_param);
+    b_param = ast_sibling(b_param);
+  }
+
+  return joined;
+}
+
+
 // Frees the list from find_possible_fun_defs and the methods that were made for
 // it. ast_free_unattached leaves a method that belongs to an interface alone.
 static void free_fun_defs(astlist_t* fun_defs)
@@ -850,8 +926,9 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       &possible_obj_caps);
 
   // If there's more than one possible fun defs, rule out impossible ones by
-  // comparing each fun def by some basic criteria against the lambda,
-  // creating a new list containing only the remaining possibilities.
+  // comparing each fun def by some basic criteria against the lambda, and
+  // combine those that join_fun_defs can. Create a new list containing only the
+  // remaining possibilities.
   if(astlist_length(possible_fun_defs) > 1)
   {
     astlist_t* new_fun_defs = NULL;
@@ -909,6 +986,35 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       // compatibility checks, but checks involving subtyping here would be
       // difficult, because the lambda's AST is not caught up yet in the passes.
 
+      astlist_t* other_fun_defs = NULL;
+      astlist_t* other_obj_caps = NULL;
+      astlist_t* def = new_fun_defs;
+      astlist_t* cap = new_obj_caps;
+
+      for(; def != NULL; def = astlist_next(def), cap = astlist_next(cap))
+      {
+        ast_t* other_def = astlist_data(def);
+        ast_t* other_cap = astlist_data(cap);
+        ast_t* joined = join_fun_defs(opt, ast, other_def, other_cap, fun_def,
+          def_obj_cap);
+
+        if(joined != NULL)
+        {
+          ast_free_unattached(other_def);
+          ast_free_unattached(other_cap);
+          ast_free_unattached(fun_def);
+          fun_def = joined;
+        } else {
+          other_fun_defs = astlist_push(other_fun_defs, other_def);
+          other_obj_caps = astlist_push(other_obj_caps, other_cap);
+        }
+      }
+
+      astlist_free(new_fun_defs);
+      astlist_free(new_obj_caps);
+      new_fun_defs = other_fun_defs;
+      new_obj_caps = other_obj_caps;
+
       new_fun_defs = astlist_push(new_fun_defs, fun_def);
       new_obj_caps = astlist_push(new_obj_caps, def_obj_cap);
     }
@@ -943,10 +1049,15 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
         ast_t* param_id = ast_child(param);
         ast_t* param_type = ast_sibling(param_id);
 
-        // Convert a "_" parameter to whatever the expected parameter is.
+        // A method can't have a parameter named "_". The name of the expected
+        // parameter could be the name of another parameter here, or a name that
+        // the body uses.
         if(is_name_dontcare(ast_name(param_id)))
         {
-          ast_replace(&param_id, ast_child(def_param));
+          ast_t* new_id = ast_from_string(param_id,
+            module_hygienic_id(&opt->check, opt), opt->strtab);
+          ast_set_nice_name(new_id, "_", opt->strtab);
+          ast_replace(&param_id, new_id);
           ast_replace(&param_type, ast_childidx(def_param, 1));
         }
         // Give a type-unspecified parameter the type of the expected parameter.

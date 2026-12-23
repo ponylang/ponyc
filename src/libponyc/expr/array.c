@@ -10,6 +10,7 @@
 #include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/cap.h"
+#include "../type/guard.h"
 #include "../type/lookup.h"
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
@@ -391,6 +392,77 @@ static ast_t* consume_candidate_type(pass_opt_t* opt, ast_t* candidate)
   return consumed;
 }
 
+// Combines the candidates that are subtypes of each other, so that their order
+// doesn't matter. Those that are one type are replaced by one of them. Others,
+// such as two interfaces that name a parameter differently, are replaced by
+// their union, which is a subtype of each. Different structs or bare types
+// can't be in a union, so they stay as they are. Frees `candidates`, and adds
+// each union to `unions`, which the caller frees.
+static astlist_t* combine_equivalent_types(pass_opt_t* opt,
+  astlist_t* candidates, astlist_t** unions)
+{
+  astlist_t* combined = NULL;
+
+  for(astlist_t* cursor = candidates; cursor != NULL;
+    cursor = astlist_next(cursor))
+  {
+    ast_t* candidate = astlist_data(cursor);
+    astlist_t* rest = NULL;
+    bool same = false;
+
+    for(astlist_t* c = combined; c != NULL; c = astlist_next(c))
+    {
+      ast_t* other = astlist_data(c);
+
+      if(guard_types_merge(candidate, other, opt))
+      {
+        same = true;
+      } else if(types_can_combine(candidate, other, opt)) {
+        ast_t* joined = type_union(opt, other, candidate);
+
+        if((joined != other) && (joined != candidate))
+          *unions = astlist_push(*unions, joined);
+
+        candidate = joined;
+        continue;
+      }
+
+      rest = astlist_push(rest, other);
+    }
+
+    if(!same)
+      rest = astlist_push(rest, candidate);
+
+    astlist_free(combined);
+    combined = rest;
+  }
+
+  astlist_free(candidates);
+  return combined;
+}
+
+static bool all_equivalent(pass_opt_t* opt, astlist_t* types)
+{
+  ast_t* first = astlist_data(types);
+
+  for(astlist_t* c = astlist_next(types); c != NULL; c = astlist_next(c))
+  {
+    if(!is_eqtype(first, astlist_data(c), NULL, opt))
+      return false;
+  }
+
+  return true;
+}
+
+static void free_unions(astlist_t* unions)
+{
+  // ast_free_unattached leaves the one that became the element type alone.
+  for(astlist_t* c = unions; c != NULL; c = astlist_next(c))
+    ast_free_unattached(astlist_data(c));
+
+  astlist_free(unions);
+}
+
 static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
   ast_t** type_spec_p, ast_t* antecedent_type)
 {
@@ -417,31 +489,12 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
 
   bool has_elements = (ast_child(ast_childidx(ast, 1)) != NULL);
 
-  // If there's more than one possible element type, remove equivalent types.
+  astlist_t* unions = NULL;
+
   if(astlist_length(possible_element_types) > 1)
   {
-    astlist_t* new_list = NULL;
-
-    astlist_t* left_cursor = possible_element_types;
-    for(; left_cursor != NULL; left_cursor = astlist_next(left_cursor))
-    {
-      bool eqtype_of_any_remaining = false;
-
-      astlist_t* right_cursor = astlist_next(left_cursor);
-      for(; right_cursor != NULL; right_cursor = astlist_next(right_cursor))
-      {
-        ast_t* left = astlist_data(left_cursor);
-        ast_t* right = astlist_data(right_cursor);
-        if((right_cursor == left_cursor) || is_eqtype(right, left, NULL, opt))
-          eqtype_of_any_remaining = true;
-      }
-
-      if(!eqtype_of_any_remaining)
-        new_list = astlist_push(new_list, astlist_data(left_cursor));
-    }
-
-    astlist_free(possible_element_types);
-    possible_element_types = new_list;
+    possible_element_types = combine_equivalent_types(opt,
+      possible_element_types, &unions);
   }
 
   // For a non-empty array literal with multiple candidates, drop any candidate
@@ -472,7 +525,8 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
   }
 
   // If there's still more than one possible element type, choose the most
-  // specific type (removing types that are supertypes of one or more others).
+  // specific type (removing types that are strict supertypes of one or more
+  // others).
   if(astlist_length(possible_element_types) > 1)
   {
     astlist_t* new_list = NULL;
@@ -485,8 +539,11 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
       astlist_t* sub_cursor = possible_element_types;
       for(; sub_cursor != NULL; sub_cursor = astlist_next(sub_cursor))
       {
-        if((sub_cursor != super_cursor) && is_subtype(astlist_data(sub_cursor),
-          astlist_data(super_cursor), NULL, opt))
+        ast_t* sub = astlist_data(sub_cursor);
+        ast_t* super = astlist_data(super_cursor);
+
+        if((sub_cursor != super_cursor) && is_subtype(sub, super, NULL, opt) &&
+          !is_subtype(super, sub, NULL, opt))
           supertype_of_any = true;
       }
 
@@ -524,6 +581,7 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
             ast_free_unattached(cursor_type);
           astlist_free(new_list);
           astlist_free(possible_element_types);
+          free_unions(unions);
           if(dot_owner != NULL)
             ast_free_unattached(dot_owner);
           return false;
@@ -548,11 +606,15 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
     possible_element_types = new_list;
   }
 
-  // If there's exactly one possible element type remaining, use it.
-  if(astlist_length(possible_element_types) == 1)
+  // If more than one possible type remains, the elements were checked without
+  // one of them as context. So if they are all subtypes of each other, any of
+  // them gives the same program.
+  if((possible_element_types != NULL) &&
+    all_equivalent(opt, possible_element_types))
     ast_replace(type_spec_p, astlist_data(possible_element_types));
 
   astlist_free(possible_element_types);
+  free_unions(unions);
 
   if(dot_owner != NULL)
     ast_free_unattached(dot_owner);

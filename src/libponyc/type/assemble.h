@@ -56,6 +56,28 @@ ast_t* control_type_add_type(pass_opt_t* opt, ast_t* control_type,
   ast_t* type);
 
 /**
+ * Whether a union or intersection that has `other` doesn't need `member`. `t`
+ * is TK_UNIONTYPE or TK_ISECTTYPE. A union drops a strict subtype of another
+ * member, an intersection drops a strict supertype of another member, and both
+ * drop a type that is the same as another member. Two types that are subtypes
+ * of each other but aren't the same both stay, because they can have different
+ * parameter names and default arguments, and dropping one would make the order
+ * of the members matter. Two such tuples don't both stay. If `member` or
+ * `other` is itself a `t`, or an alias for one, this is true if each of the
+ * members that guard_typeexpr_members gives for `member` is dropped for one of
+ * those it gives for `other`.
+ */
+bool typeexpr_drops_member(token_id t, ast_t* member, ast_t* other,
+  pass_opt_t* opt);
+
+/**
+ * Whether type_union(opt, a, b) is a type that is a subtype of `a` and of `b`
+ * and that each of them is a subtype of. It isn't if they are different structs
+ * or different bare types, because those can't be in a union.
+ */
+bool types_can_combine(ast_t* a, ast_t* b, pass_opt_t* opt);
+
+/**
  * Build a type that is the union of these two types.
  */
 ast_t* type_union(pass_opt_t* opt, ast_t* l_type, ast_t* r_type);

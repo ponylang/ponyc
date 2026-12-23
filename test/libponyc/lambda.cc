@@ -594,7 +594,9 @@ TEST_F(LambdaTest, InferFromUnionOfGenericLambdaInterfaces)
 {
   // The compiler makes a method for each generic interface. The first three
   // functions each rule one out: by the number of parameters, the receiver
-  // capability and the object capability. In `both`, neither is ruled out.
+  // capability and the object capability. In `combined`, the lambda writes
+  // every type that differs between the two, so they become one. In `both`,
+  // their capabilities differ, so both remain.
   const char* src =
     "interface val One[A]\n"
     "  fun apply(a: A): None\n"
@@ -612,6 +614,8 @@ TEST_F(LambdaTest, InferFromUnionOfGenericLambdaInterfaces)
     "  fun object_cap() =>\n"
     "    let f: (One[U8] | Iso[U8]) = {(a) => None} val\n"
     "  fun both() =>\n"
+    "    let f: (One[U8] | RefFun[U8]) = {(a: U8): None => None}\n"
+    "  fun combined() =>\n"
     "    let f: (One[U8] | One[U16]) = {(a: U8): None => None}\n";
 
   TEST_COMPILE(src);
@@ -14289,4 +14293,131 @@ TEST_F(LambdaTest, LambdaInErrorHasItsTypeParameters)
     DO(test_expected_error_with_frame(src.c_str(), "expr",
       "argument not assignable to parameter", frame.c_str()));
   }
+}
+
+
+TEST_F(LambdaTest, InferFromEquivalentInterfaces)
+{
+  // P1 and P2 differ in the names of their parameters. The parameters of R1, R2
+  // and R3, the results of S1 and S2, the bare parameters of B1 and B2, and the
+  // struct parameters of T1 and T2 differ in the same way. The results of N1
+  // and N2 are R1 and R2. V, X and M have different object capabilities, and W1
+  // and W2 have different receiver capabilities. The results of G1 and G2, and
+  // the parameters of H1 and H2, aren't subtypes of each other.
+  const char* prelude =
+    "interface val P1\n  fun apply(a: U8, b: U8): U8\n"
+    "interface val P2\n  fun apply(b: U8, a: U8): U8\n"
+    "interface val R1\n  fun apply(x: P1): U8\n"
+    "interface val R2\n  fun apply(x: P2): U8\n"
+    "interface val R3\n  fun apply(x: (P1 | P2)): U8\n"
+    "interface val S1\n  fun apply(p: (P1 & P2)): P1\n"
+    "interface val S2\n  fun apply(p: (P1 & P2)): P2\n"
+    "interface val B1\n  fun apply(x: @{(P1): U8}): U8\n"
+    "interface val B2\n  fun apply(x: @{(P2): U8}): U8\n"
+    "struct S[A: Any val]\n  let v: U8 = 0\n"
+    "interface val T1\n  fun apply(x: S[P1]): U8\n"
+    "interface val T2\n  fun apply(x: S[P2]): U8\n"
+    "interface val N1\n  fun apply(): R1\n"
+    "interface val N2\n  fun apply(): R2\n"
+    "interface val V\n  fun apply(a: U8): U8\n"
+    "interface box X\n  fun apply(a: U8): U16\n"
+    "interface ref M\n  fun apply(a: U8): U8\n"
+    "interface ref W1\n  fun box apply(a: U8): (U8 | None)\n"
+    "interface ref W2\n  fun ref apply(a: U8): U8\n"
+    "interface val G1\n  fun apply(): (U8 | None)\n"
+    "interface val G2\n  fun apply(): (U16 | None)\n"
+    "interface val H1\n  fun apply(a: U8): U8\n"
+    "interface val H2\n  fun apply(a: U16): U8\n"
+    "primitive T\n  fun apply(): ";
+  const char* main = "\nactor Main\n  new create(env: Env) => None\n";
+
+  const char* valid[] =
+  {
+    "(P1 | P2) => {(x, y) => x + y}",
+    "(P2 | P1) => {(x, y) => x + y}",
+    "(P1 & P2) => {(x, y) => x + y}",
+    "(P1 | None | P2) => {(x, y) => x + y}",
+    // The names of the expected parameters aren't used for `_`.
+    "(P1 | P2) => {(_, b) => b}",
+    "(P2 | P1) => {(_, b) => b}",
+    "P2 => {(_, b) => b}",
+    "P2 => {(_, _) => 1}",
+    "(R1 | R2) => {(x) => x(1, 2)}",
+    "(R2 | R1) => {(x) => x(1, 2)}",
+    "(R1 | R2) => {(_) => 1}",
+    "(R1 | R2) => {(_: P1): U8 => 1}",
+    "(R2 | R1) => {(_: P1): U8 => 1}",
+    "(R1 | R2) => {(x: P1) => x(where a = 1, b = 2)}",
+    "(S1 | S2) => {(p) => p}",
+    "(S2 | S1) => {(p) => p}",
+    "(S1 | S2) => {(p): P1 => p}",
+    "(N1 | N2) => {() => {(x) => x(1, 2)}}",
+    "(B1 | B2) => {(x: @{(P1): U8}) => 1}",
+    "(T1 | T2) => {(x: S[P1]) => x.v}",
+    "(V | X) => {(a): U8 => a} val",
+    "(X | V) => {(a): U8 => a} val",
+    // The result type isn't inferred, so it's None.
+    "(G1 | G2) => {() => None}",
+    "(G2 | G1) => {() => None}",
+    "ref->(W1 | W2) => {(a: U8): (U8 | None) => None} ref",
+    "ref->(W2 | W1) => {(a: U8): (U8 | None) => None} ref"
+  };
+
+  for(auto& fun : valid)
+  {
+    std::string src = std::string(prelude) + fun + main;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  const char* no_type =
+    "a lambda parameter must specify a type or be inferable from context";
+  const char* disagree = "can't pass 'a' by name, the 'apply' methods of ";
+  const struct { const char* fun; const char* error; } invalid[] =
+  {
+    // `x` can be either interface, in every order.
+    {"(R1 | R3 | R2) => {(x) => x(where a = 1, b = 2)}", disagree},
+    {"(R3 | R2 | R1) => {(x) => x(where a = 1, b = 2)}", disagree},
+    {"(R1 | R2) => {(x) => x(where a = 1, b = 2)}", disagree},
+    {"(R2 | R1) => {(x) => x(where a = 1, b = 2)}", disagree},
+    {"(N1 | N2) => {() => {(x) => x(where a = 1, b = 2)}}", disagree},
+    {"(N2 | N1) => {() => {(x) => x(where a = 1, b = 2)}}", disagree},
+    {"(H1 | H2) => {(_: U8): U8 => 1}", "parameter name cannot be \"_\""},
+    // Different structs and bare types can't be combined, and neither can
+    // capabilities.
+    {"(T1 | T2) => {(x) => x.v}", no_type},
+    {"(T2 | T1) => {(x) => x.v}", no_type},
+    {"(B1 | B2) => {(x) => 1}", no_type},
+    {"(B2 | B1) => {(x) => 1}", no_type},
+    {"(V | M) => {(a) => a}", no_type},
+    {"(M | V) => {(a) => a}", no_type}
+  };
+
+  for(auto& i : invalid)
+  {
+    std::string src = std::string(prelude) + i.fun + main;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_error(src.c_str(), "expr"));
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    ASSERT_NE((void*)NULL, e);
+    EXPECT_NE((void*)NULL, strstr(e->msg, i.error)) << e->msg;
+  }
+}
+
+
+TEST_F(LambdaTest, UnusedParameterDoesNotHideAnOuterName)
+{
+  const char* src =
+    "interface val P2\n"
+    "  fun apply(b: U8, a: U8): U8\n"
+    "primitive T\n"
+    "  fun apply(): P2 => {(_, x) => b + x}\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_ERRORS_1(src, "cannot capture \"b\", variable not defined");
 }

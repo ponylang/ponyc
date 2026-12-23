@@ -29,6 +29,7 @@ primitive \nodoc\ _HoverIntegrationTests is TestList
     test(_HoverIntegrationInheritedLiteralTest.create(server))
     test(_HoverIntegrationSynthesizedEqTest.create(server))
     test(_HoverIntegrationActorLiteralCaptureTest.create(server))
+    test(_HoverIntegrationIgnoredParameterTest.create(server))
     test(_HoverIntegrationTypeFormsTest.create(server))
     test(_HoverIntegrationUnwrittenNamesTest.create(server))
 
@@ -889,6 +890,24 @@ class \nodoc\ iso _HoverIntegrationActorLiteralCaptureTest is UnitTest
       _server,
       "hover/_actor_literal_capture.pony",
       [_HoverChecker(4, 19, ["k: U32 val"], ["$"])])
+
+class \nodoc\ iso _HoverIntegrationIgnoredParameterTest is UnitTest
+  """
+  Hover on a lambda's `_` parameter, which gets a generated name, shows `_`.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "hover/integration/ignored-parameter"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "hover/_ignored_parameter.pony",
+      [_HoverChecker(5, 35, ["_: U32 val"], ["$"])])
 
 class \nodoc\ iso _HoverIntegrationTypeFormsTest is UnitTest
   """

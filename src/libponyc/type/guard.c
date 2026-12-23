@@ -370,8 +370,7 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
       ast_t* constraint = self ? ast_dup(sup) :
         type_isect(opt, current, sup);
 
-      // type_isect gives back one of its arguments when that argument is a
-      // subtype of the other.
+      // type_isect can give back one of its arguments.
       if((constraint == current) || (constraint == sup))
         constraint = ast_dup(constraint);
 
@@ -3614,6 +3613,20 @@ typedef struct guard_shared_t
   guard_differ_t* differ;
 } guard_shared_t;
 
+typedef enum
+{
+  // Two types agree if they are the same type.
+  AGREE_SAME,
+
+  // The same, but a recursive alias is compared as written, not by what it
+  // names.
+  AGREE_MERGE,
+
+  // As AGREE_SAME, for two types that are subtypes of each other. Viewpoints,
+  // and the capabilities of type parameters, don't count.
+  AGREE_EQUIVALENT
+} guard_agree_mode_t;
+
 // What two types are compared under.
 typedef struct guard_agree_t
 {
@@ -3627,8 +3640,7 @@ typedef struct guard_agree_t
 
   guard_shared_t* shared;
 
-  // Compare a recursive alias as written, not by what it names.
-  bool keep_recursive;
+  guard_agree_mode_t mode;
 } guard_agree_t;
 
 static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
@@ -3664,6 +3676,18 @@ static guard_rel_t guard_typeparamrefs_agree(ast_t* a, ast_t* b,
 
     if((a_index >= 0) && (a_index == b_index))
       possible = true;
+  }
+
+  if(with->mode == AGREE_EQUIVALENT)
+  {
+    if((a_count == 0) && (b_count == 0))
+      return (a_root == b_root) ? GUARD_REL_YES : GUARD_REL_NO;
+
+    if(!possible)
+      return GUARD_REL_NO;
+
+    return ((a_count > 1) || (b_count > 1)) ?
+      GUARD_REL_INDETERMINATE : GUARD_REL_YES;
   }
 
   if((a_count == 0) && (b_count == 0))
@@ -4010,17 +4034,17 @@ static bool guard_has_same_tree(astlist_t* list, ast_t* type)
 // Whether a comparison looks at what `alias` names. Unfolding some aliases that
 // have a type parameter as a type argument loses the type parameter's
 // capability.
-static bool guard_alias_opens(ast_t* alias, bool keep_recursive)
+static bool guard_alias_opens(ast_t* alias, guard_agree_mode_t mode)
 {
-  if(keep_recursive && typealias_is_recursive((ast_t*)ast_data(alias)))
+  if((mode == AGREE_MERGE) && typealias_is_recursive((ast_t*)ast_data(alias)))
     return false;
 
-  return subj_open_alias_can_unfold(alias);
+  return (mode == AGREE_EQUIVALENT) || subj_open_alias_can_unfold(alias);
 }
 
-static ast_t* guard_unfold(ast_t* alias, bool keep_recursive)
+static ast_t* guard_unfold(ast_t* alias, guard_agree_mode_t mode)
 {
-  return keep_recursive ?
+  return (mode == AGREE_MERGE) ?
     typealias_unfold_keep_recursive(alias) : typealias_unfold(alias);
 }
 
@@ -4028,33 +4052,33 @@ static ast_t* guard_unfold(ast_t* alias, bool keep_recursive)
 // once. Aliases can name the same alias in more than one way, so without
 // `seen`, the number of members can double with each level.
 static void guard_collect_members(ast_t* node, token_id kind,
-  bool keep_recursive, astlist_t** members, astlist_t** owned,
+  guard_agree_mode_t mode, astlist_t** members, astlist_t** owned,
   astlist_t** seen)
 {
   if(ast_id(node) == kind)
   {
     for(ast_t* child = ast_child(node); child != NULL;
       child = ast_sibling(child))
-      guard_collect_members(child, kind, keep_recursive, members, owned, seen);
+      guard_collect_members(child, kind, mode, members, owned, seen);
 
     return;
   }
 
   if((ast_id(node) == TK_TYPEALIASREF) &&
-    guard_alias_opens(node, keep_recursive))
+    guard_alias_opens(node, mode))
   {
     if(guard_has_same_tree(*seen, node))
       return;
 
     *seen = astlist_push(*seen, node);
-    ast_t* unfolded = guard_unfold(node, keep_recursive);
+    ast_t* unfolded = guard_unfold(node, mode);
 
     if(unfolded != NULL)
     {
       if(ast_id(unfolded) == kind)
       {
         *owned = astlist_push(*owned, unfolded);
-        guard_collect_members(unfolded, kind, keep_recursive, members, owned,
+        guard_collect_members(unfolded, kind, mode, members, owned,
           seen);
         return;
       }
@@ -4067,6 +4091,14 @@ static void guard_collect_members(ast_t* node, token_id kind,
     *members = astlist_push(*members, node);
 }
 
+void guard_typeexpr_members(ast_t* type, token_id t, astlist_t** members,
+  astlist_t** owned)
+{
+  astlist_t* seen = NULL;
+  guard_collect_members(type, t, AGREE_MERGE, members, owned, &seen);
+  astlist_free(seen);
+}
+
 // Whether every member of each compound type agrees with one of the other.
 static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b,
   const guard_agree_t* with, pass_opt_t* opt)
@@ -4076,9 +4108,9 @@ static guard_rel_t guard_compounds_agree(ast_t* a, ast_t* b,
   astlist_t* owned = NULL;
   astlist_t* seen_a = NULL;
   astlist_t* seen_b = NULL;
-  guard_collect_members(a, ast_id(a), with->keep_recursive, &members_a, &owned,
+  guard_collect_members(a, ast_id(a), with->mode, &members_a, &owned,
     &seen_a);
-  guard_collect_members(b, ast_id(b), with->keep_recursive, &members_b, &owned,
+  guard_collect_members(b, ast_id(b), with->mode, &members_b, &owned,
     &seen_b);
   astlist_free(seen_a);
   astlist_free(seen_b);
@@ -4203,9 +4235,9 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
 
   // An alias that doesn't open agrees only with the same alias.
   bool unfold_a = (ast_id(a) == TK_TYPEALIASREF) &&
-    guard_alias_opens(a, with->keep_recursive);
+    guard_alias_opens(a, with->mode);
   bool unfold_b = !unfold_a && (ast_id(b) == TK_TYPEALIASREF) &&
-    guard_alias_opens(b, with->keep_recursive);
+    guard_alias_opens(b, with->mode);
 
   if(!unfold_a && !unfold_b)
   {
@@ -4218,7 +4250,7 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
       opt);
   }
 
-  ast_t* unfolded = guard_unfold(unfold_a ? a : b, with->keep_recursive);
+  ast_t* unfolded = guard_unfold(unfold_a ? a : b, with->mode);
 
   if(unfolded == NULL)
     return GUARD_REL_NO;
@@ -4271,6 +4303,15 @@ static guard_rel_t guard_types_agree_rec(ast_t* a, ast_t* b,
 {
   if(!guard_spend_work(with, 1))
     return GUARD_REL_INDETERMINATE;
+
+  if(with->mode == AGREE_EQUIVALENT)
+  {
+    while(ast_id(a) == TK_ARROW)
+      a = ast_childidx(a, 1);
+
+    while(ast_id(b) == TK_ARROW)
+      b = ast_childidx(b, 1);
+  }
 
   if((ast_id(a) == TK_TYPEALIASREF) || (ast_id(b) == TK_TYPEALIASREF))
     return guard_aliases_agree(a, b, with, opt);
@@ -4364,19 +4405,30 @@ static guard_rel_t guard_types_agree(ast_t* a, ast_t* a_tps, ast_t* b,
   ast_t* b_tps, pass_opt_t* opt)
 {
   guard_shared_t shared = {GUARD_WORK_LIMIT, NULL};
-  guard_agree_t with = {a_tps, b_tps, NULL, NULL, &shared, false};
+  guard_agree_t with = {a_tps, b_tps, NULL, NULL, &shared, AGREE_SAME};
   guard_rel_t res = guard_types_agree_rec(a, b, &with, opt);
   guard_shared_free(&shared);
   return res;
 }
 
-bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
+static bool guard_types_agree_in(ast_t* a, ast_t* b, guard_agree_mode_t mode,
+  pass_opt_t* opt)
 {
   guard_shared_t shared = {GUARD_WORK_LIMIT, NULL};
-  guard_agree_t with = {NULL, NULL, NULL, NULL, &shared, true};
+  guard_agree_t with = {NULL, NULL, NULL, NULL, &shared, mode};
   guard_rel_t res = guard_types_agree_rec(a, b, &with, opt);
   guard_shared_free(&shared);
   return res == GUARD_REL_YES;
+}
+
+bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return guard_types_agree_in(a, b, AGREE_MERGE, opt);
+}
+
+bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return guard_types_agree_in(a, b, AGREE_EQUIVALENT, opt);
 }
 
 // The parts of one alternative of a guard: the clauses of an `and` guard, or
@@ -4431,8 +4483,8 @@ static ast_t* guard_flat_copy_within(ast_t* type, size_t* left)
   astlist_t* members = NULL;
   astlist_t* owned = NULL;
   astlist_t* seen = NULL;
-  guard_collect_members(compound, ast_id(compound), false, &members, &owned,
-    &seen);
+  guard_collect_members(compound, ast_id(compound), AGREE_SAME, &members,
+    &owned, &seen);
   astlist_free(seen);
   ast_t* flat = ast_from(type, ast_id(compound));
 

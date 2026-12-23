@@ -895,7 +895,7 @@ static bool in_constraint(ast_t* ast)
 static bool is_redundant(ast_t* member, ast_t* other, bool constraint,
   pass_opt_t* opt)
 {
-  return is_subtype_exact_dontcare(member, other, opt) &&
+  return typeexpr_drops_member(TK_UNIONTYPE, member, other, opt) &&
     (!constraint || is_subtype_constraint(member, other, NULL, opt));
 }
 
