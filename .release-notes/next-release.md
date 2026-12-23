@@ -13250,3 +13250,17 @@ This compiles now. The same goes for a constructor that's called on a type param
 
 The check also missed some finalisers that do send a message. If a method of a generic type called itself with other type arguments, only the first ones were checked. You get the error for those now.
 
+## Fix an error in the type of an `iftype` condition being reported twice
+
+If the type on the right of an `iftype` condition, or of a method's `iftype` guard, had an error in it, you got the same error twice:
+
+```pony
+class G[X: U8]
+
+primitive P
+  fun f[A: Any #any]() =>
+    iftype A <: G[String] then None end
+```
+
+You get "type argument is outside its constraint" once now.
+
