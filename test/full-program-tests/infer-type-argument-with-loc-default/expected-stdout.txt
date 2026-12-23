@@ -1,0 +1,10 @@
+written Main.create 45:34
+inferred Main.create 46:31
+named Main.create 47:31
+two a Main.create 48:28
+two b Main.create 48:28
+class Main.create 51:26
+constructor Main.create 52:32
+behaviour Main.behaviours 57:11
+chain Main.behaviours 58:12
+chain again Main.behaviours 58:31
