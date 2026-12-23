@@ -1262,7 +1262,12 @@ static void ast_vec_free(ast_vec_t* v)
 typedef struct conj_atom_t
 {
   ast_t* type;
+  size_t hash;
   bool from_r_tp;
+
+  // There is more than one of these. That matters because a type can be
+  // unsatisfiable together with itself, such as Foo[P] when no type fits P.
+  bool repeated;
 } conj_atom_t;
 
 typedef struct conj_atom_vec_t
@@ -1280,8 +1285,22 @@ static void conj_atom_vec_init(conj_atom_vec_t* v)
   v->cap = 32;
 }
 
-static void conj_atom_vec_push(conj_atom_vec_t* v, ast_t* type, bool from_r_tp)
+// Adds `type`. If it's already in `v` with the same `from_r_tp`, sets
+// `repeated` on that one instead.
+static void conj_atom_vec_add(conj_atom_vec_t* v, ast_t* type, bool from_r_tp)
 {
+  size_t hash = type_tree_hash(type);
+
+  for(size_t i = 0; i < v->count; i++)
+  {
+    if((v->items[i].hash == hash) && (v->items[i].from_r_tp == from_r_tp) &&
+      type_same_tree(v->items[i].type, type))
+    {
+      v->items[i].repeated = true;
+      return;
+    }
+  }
+
   if(v->count == v->cap)
   {
     size_t new_cap = v->cap * 2;
@@ -1302,7 +1321,9 @@ static void conj_atom_vec_push(conj_atom_vec_t* v, ast_t* type, bool from_r_tp)
   }
 
   v->items[v->count].type = type;
+  v->items[v->count].hash = hash;
   v->items[v->count].from_r_tp = from_r_tp;
+  v->items[v->count].repeated = false;
   v->count++;
 }
 
@@ -1506,9 +1527,22 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
   return false;
 }
 
-static void collect_conjunction_atoms(ast_t* type, bool is_r_side,
+// The aliases to intersections whose members collect_conjunction_atoms has
+// already added, for each value of from_r_tp.
+typedef struct conj_seen_t
+{
+  alias_memo_t* once[2];
+  alias_memo_t* twice[2];
+
+  // An alias or a type parameter wasn't expanded, because it is inside its own
+  // expansion.
+  bool stopped;
+} conj_seen_t;
+
+static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
   bool from_r_tp, conj_atom_vec_t* atoms, ast_vec_t* owned,
-  const alias_visit_t* visit, const alias_visit_t* tp_visit, pass_opt_t* opt)
+  conj_seen_t* seen, const alias_visit_t* visit, const alias_visit_t* tp_visit,
+  pass_opt_t* opt)
 {
   if(type == NULL)
     return;
@@ -1517,16 +1551,44 @@ static void collect_conjunction_atoms(ast_t* type, bool is_r_side,
   {
     ast_t* def = (ast_t*)ast_data(type);
 
-    if((def != NULL) && !alias_visit_has(visit, def))
+    if(alias_visit_has(visit, def))
+      seen->stopped = true;
+    else if(def != NULL)
     {
+      // The second time sets `repeated` on the members, so the third time
+      // changes nothing.
+      size_t side = from_r_tp ? 1 : 0;
+      const void* ignored;
+
+      if((seen->twice[side] != NULL) &&
+        alias_memo_get(seen->twice[side], type, &ignored))
+        return;
+
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded != NULL)
       {
         ast_vec_push(owned, unfolded);
         alias_visit_t next = { def, visit };
-        collect_conjunction_atoms(unfolded, is_r_side, from_r_tp, atoms, owned,
-          &next, tp_visit, opt);
+        bool stopped = seen->stopped;
+        seen->stopped = false;
+        collect_conjunction_atoms_rec(unfolded, is_r_side, from_r_tp, atoms,
+          owned, seen, &next, tp_visit, opt);
+
+        // Somewhere else, an expansion that stopped can have more members.
+        if((ast_id(unfolded) == TK_ISECTTYPE) && !seen->stopped)
+        {
+          bool again = (seen->once[side] != NULL) &&
+            alias_memo_get(seen->once[side], type, &ignored);
+          alias_memo_t** memo = again ? &seen->twice[side] : &seen->once[side];
+
+          if(*memo == NULL)
+            *memo = alias_memo_create();
+
+          alias_memo_put(*memo, type, NULL);
+        }
+
+        seen->stopped = seen->stopped || stopped;
         return;
       }
     }
@@ -1537,7 +1599,9 @@ static void collect_conjunction_atoms(ast_t* type, bool is_r_side,
     ast_t* def = (ast_t*)ast_data(type);
     ast_t* root = (def != NULL) ? typeparam_root(def) : NULL;
 
-    if((root != NULL) && !alias_visit_has(tp_visit, root))
+    if(alias_visit_has(tp_visit, root))
+      seen->stopped = true;
+    else if(root != NULL)
     {
       bool u_owned = false;
       ast_t* upper = extract_constraint_upper(type, &u_owned, opt);
@@ -1548,8 +1612,8 @@ static void collect_conjunction_atoms(ast_t* type, bool is_r_side,
           ast_vec_push(owned, upper);
 
         alias_visit_t next_tp = { root, tp_visit };
-        collect_conjunction_atoms(upper, is_r_side, from_r_tp || is_r_side,
-          atoms, owned, visit, &next_tp, opt);
+        collect_conjunction_atoms_rec(upper, is_r_side, from_r_tp || is_r_side,
+          atoms, owned, seen, visit, &next_tp, opt);
         return;
       }
     }
@@ -1559,13 +1623,36 @@ static void collect_conjunction_atoms(ast_t* type, bool is_r_side,
   {
     for(ast_t* child = ast_child(type); child != NULL;
       child = ast_sibling(child))
-      collect_conjunction_atoms(child, is_r_side, from_r_tp, atoms, owned,
-        visit, tp_visit, opt);
+      collect_conjunction_atoms_rec(child, is_r_side, from_r_tp, atoms, owned,
+        seen, visit, tp_visit, opt);
 
     return;
   }
 
-  conj_atom_vec_push(atoms, type, from_r_tp);
+  conj_atom_vec_add(atoms, type, from_r_tp);
+}
+
+// Adds each different member of `type` to `atoms`: those of an intersection, an
+// alias's type or a type parameter's constraint in place of the type itself.
+// With `type B is (A & A)`, `type C is (B & B)` and so on, each level doubles
+// the number of members, so an alias to an intersection is completely expanded
+// at most twice.
+static void collect_conjunction_atoms(ast_t* type, bool is_r_side,
+  bool from_r_tp, conj_atom_vec_t* atoms, ast_vec_t* owned,
+  const alias_visit_t* visit, pass_opt_t* opt)
+{
+  conj_seen_t seen = { { NULL, NULL }, { NULL, NULL }, false };
+  collect_conjunction_atoms_rec(type, is_r_side, from_r_tp, atoms, owned,
+    &seen, visit, NULL, opt);
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    if(seen.once[i] != NULL)
+      alias_memo_free(seen.once[i]);
+
+    if(seen.twice[i] != NULL)
+      alias_memo_free(seen.twice[i]);
+  }
 }
 
 static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
@@ -1674,10 +1761,8 @@ static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
   conj_atom_vec_init(&atoms);
   ast_vec_init(&owned);
 
-  collect_conjunction_atoms(a, false, a_from_r_tp, &atoms, &owned, visit,
-    NULL, opt);
-  collect_conjunction_atoms(b, true, b_from_r_tp, &atoms, &owned, visit,
-    NULL, opt);
+  collect_conjunction_atoms(a, false, a_from_r_tp, &atoms, &owned, visit, opt);
+  collect_conjunction_atoms(b, true, b_from_r_tp, &atoms, &owned, visit, opt);
 
   bool unsat = false;
 
@@ -1697,7 +1782,7 @@ static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
 
         for(size_t j = 0; !member_unsat && (j < atoms.count); j++)
         {
-          if(j == i)
+          if((j == i) && !atoms.items[i].repeated)
             continue;
 
           if(conjunction_unsatisfiable(member, atoms.items[i].from_r_tp,
@@ -1729,7 +1814,8 @@ static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
     if(ast_id(atoms.items[i].type) == TK_UNIONTYPE)
       continue;
 
-    for(size_t j = i + 1; !unsat && (j < atoms.count); j++)
+    for(size_t j = atoms.items[i].repeated ? i : i + 1;
+      !unsat && (j < atoms.count); j++)
     {
       if(ast_id(atoms.items[j].type) == TK_UNIONTYPE)
         continue;
@@ -6571,8 +6657,7 @@ static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
   ast_vec_t owned;
   conj_atom_vec_init(&atoms);
   ast_vec_init(&owned);
-  collect_conjunction_atoms(isect, false, false, &atoms, &owned, visit,
-    NULL, opt);
+  collect_conjunction_atoms(isect, false, false, &atoms, &owned, visit, opt);
 
   bool any_eph = false;
   bool any_capped_atom = false;
