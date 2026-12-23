@@ -1953,6 +1953,127 @@ TEST_F(IftypeTest, InheritedBareConstraintsRemainValid)
 }
 
 
+TEST_F(IftypeTest, InheritedSpecializationWithTypeParameterGivenTwice)
+{
+  // C gives T the same type parameter for both of its own. The guard narrows
+  // the capability of the type parameter in the parameters and the result.
+  struct { const char* set; const char* f; const char* guard; } cases[] =
+  {
+    {"Any #any", "(t: P): None", "P <: U8"},
+    {"Any #any", "(t: Q): None", "Q <: U8"},
+    {"Any #send", "(t: P): None", "P <: U8"},
+    {"Any #read", "(t: P): None", "P <: U8"},
+    {"Any #share", "(t: P): None", "P <: U8"},
+    {"Any val", "(t: P): None", "P <: U8"},
+    {"Any #any", "(t: Array[P] box): None", "P <: U8"},
+    {"Any #any", "(t: P, u: Q): None", "P <: Any val and Q <: U8"},
+    {"Any #any", "(t: P): None", "P <: U8 or P <: U16"},
+    {"Any #any", "(t: P): (P | None)", "P <: Any val"},
+    {"Any #any", "[X: P](t: X): None", "P <: U8"},
+    // The guard narrows f's own type parameter.
+    {"Any #any", "[X: Any #any](t: X): None", "X <: U8"},
+    {"Any #any", "[X: P](t: X): None", "X <: U8"},
+    {"Any #any", "[X: P](t: X): None", "X <: U8 and P <: U8"},
+    // With P and Q the same, a narrowed one in a constraint would be a
+    // constraint that refers to itself.
+    {"Any #any", "[X: P, Y: Q](t: P): None", "Y <: Q and Q <: X"},
+    {"Any #any", "[X: P, Y: Q](t: P): None", "P <: Y or P <: Any val"},
+    {"Any #any", "[X: P, Y: X](t: P): None", "Q <: Y or Q <: X"}};
+
+  for(auto& t : cases)
+  {
+    for(const char* provides : {"T[P, P]", "T2[P]"})
+    {
+      SCOPED_TRACE(t.set);
+      SCOPED_TRACE(t.f);
+      SCOPED_TRACE(provides);
+      TearDown();
+      SetUp();
+
+      std::string set(t.set);
+      std::string f = std::string("  fun f") + t.f;
+      std::string src = "trait val T[P: " + set + ", Q: " + set + "]\n" +
+        f + " => None\n" +
+        f + " iftype " + t.guard + " => None\n"
+        "trait val T2[P: " + set + "] is T[P, P]\n"
+        "primitive C[P: " + set + "] is " + provides + "\n"
+        "actor Main\n"
+        "  new create(env: Env) => C[U8]; C[None]";
+
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(IftypeTest, InheritedSpecializationWithTypeParameterInTypeArgument)
+{
+  for(const char* provides : {"T[P, Array[P] ref]", "T[P, (P | None)]",
+    "T[P, Array[Array[P] ref] ref]", "T[Array[P] ref, P]", "T[P!, P]",
+    "T[P!, U8]", "T[P^, U8]"})
+  {
+    SCOPED_TRACE(provides);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("trait val T[P: Any #any, Q: Any #any]\n"
+      "  fun f(t: P, u: Q): (Q | None) => None\n"
+      "  fun f(t: P, u: Q): (Q | None) iftype P <: U8 => None\n"
+      "  fun f(t: P, u: Q): (Q | None) iftype Q <: U8 => None\n"
+      "primitive C[P: Any #any] is ") + provides + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => C[U8]; C[None]";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IftypeTest, ObjectLiteralInheritsSpecializationThatNarrowsTwice)
+{
+  // Both clauses narrow the same type parameter of V. The literal is in a
+  // trait's method, so C gets a copy of it.
+  const char* params_and_provides[][3] = {
+    {"P: Any #any", "P", "T[P, P]"},
+    {"P: Any #any, R: Any #any", "P, R", "T[P, R]"},
+    {"P: Any #read, R: Any #read", "P, R", "T[P, R]"}};
+
+  for(auto& c : params_and_provides)
+  {
+    for(const char* guard : {"Q <: U8 and Q <: Any val",
+      "Q <: Any val and Q <: U8", "P <: Any val and Q <: U8"})
+    {
+      SCOPED_TRACE(std::string(c[0]) + " " + guard);
+      TearDown();
+      SetUp();
+
+      std::string src = std::string("trait val T[P: Any #any, Q: Any #any]\n"
+        "  fun f(t: Q): (Q | None) => None\n"
+        "  fun f(t: Q): (Q | None) iftype ") + guard + " => t\n"
+        "trait val V[" + c[0] + "]\n"
+        "  fun v(): Any val => object val is " + c[2] + " end\n"
+        "primitive C[" + c[0] + "] is V[" + c[1] + "]\n"
+        "actor Main\n"
+        "  new create(env: Env) => None";
+
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(IftypeTest, InheritedSpecializationOtherParameterThanDefaultRejected)
+{
+  // The unguarded f is C's own.
+  const char* src =
+    "trait val T[P: Any #any, Q: Any #any]\n"
+    "  fun f(t: P): None => None\n"
+    "  fun f(t: P): None iftype P <: U8 => None\n"
+    "primitive C[P: Any #any] is T[P, P]\n"
+    "  fun f(t: (P | None)): None => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERROR(src, "specialization parameter type does not match the default");
+}
+
 TEST_F(IftypeTest, InheritedDefaultBodyUpdatesExplicitLocalType)
 {
   const char* src =

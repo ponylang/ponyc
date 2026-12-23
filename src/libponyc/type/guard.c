@@ -2835,7 +2835,7 @@ static ast_t* find_last_surviving_narrowing(ast_t* surviving_guard,
   return found;
 }
 
-static void rewrite_tp_refs_in_tree(ast_t* node, ast_t* old_tp, ast_t* new_tp)
+void guard_replace_typeparam(ast_t* node, ast_t* old_tp, ast_t* new_tp)
 {
   if(node == NULL)
     return;
@@ -2853,10 +2853,10 @@ static void rewrite_tp_refs_in_tree(ast_t* node, ast_t* old_tp, ast_t* new_tp)
   ast_t* type = ast_type(node);
 
   if((type != NULL) && (type != node))
-    rewrite_tp_refs_in_tree(type, old_tp, new_tp);
+    guard_replace_typeparam(type, old_tp, new_tp);
 
   for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
-    rewrite_tp_refs_in_tree(child, old_tp, new_tp);
+    guard_replace_typeparam(child, old_tp, new_tp);
 }
 
 void guard_drop_narrowed_refs(ast_t* ast, ast_t* guard)
@@ -2878,7 +2878,7 @@ void guard_drop_narrowed_refs(ast_t* ast, ast_t* guard)
     return;
 
   for(ast_t* tp = ast_child(store); tp != NULL; tp = ast_sibling(tp))
-    rewrite_tp_refs_in_tree(ast, tp, typeparam_root(tp));
+    guard_replace_typeparam(ast, tp, typeparam_root(tp));
 }
 
 static void rewrite_removed_guard_store(ast_t* method, ast_t* removed_store,
@@ -2943,7 +2943,7 @@ static void rewrite_removed_guard_store(ast_t* method, ast_t* removed_store,
     }
 
     if(ast_type(method) != NULL)
-      rewrite_tp_refs_in_tree(ast_type(method), tp, rep);
+      guard_replace_typeparam(ast_type(method), tp, rep);
 
     static const size_t child_idxs[5] = { 2, 3, 4, 5, 7 };
 
@@ -2952,7 +2952,7 @@ static void rewrite_removed_guard_store(ast_t* method, ast_t* removed_store,
       ast_t* c = ast_childidx(method, child_idxs[ci]);
 
       if(c != NULL)
-        rewrite_tp_refs_in_tree(c, tp, rep);
+        guard_replace_typeparam(c, tp, rep);
     }
   }
 }
@@ -3178,7 +3178,7 @@ iftype_eval_t guard_simplify_on_method(ast_t* method, pass_opt_t* opt)
               ast_replace(&old_constraint, new_constraint);
 
               if(ast_type(method) != NULL)
-                rewrite_tp_refs_in_tree(ast_type(method), narrowed, narrowed);
+                guard_replace_typeparam(ast_type(method), narrowed, narrowed);
 
               static const size_t child_idxs[5] = { 2, 3, 4, 5, 7 };
 
@@ -3187,7 +3187,7 @@ iftype_eval_t guard_simplify_on_method(ast_t* method, pass_opt_t* opt)
                 ast_t* mc = ast_childidx(method, child_idxs[ci]);
 
                 if(mc != NULL)
-                  rewrite_tp_refs_in_tree(mc, narrowed, narrowed);
+                  guard_replace_typeparam(mc, narrowed, narrowed);
               }
             }
 
@@ -6310,7 +6310,7 @@ guard_rel_t guard_matches_3val(ast_t* a, ast_t* a_owner, ast_t* a_tps,
   return res;
 }
 
-static void narrow_type_from_guard(ast_t* type, ast_t* guard)
+void guard_narrow_type(ast_t* type, ast_t* guard)
 {
   switch(ast_id(guard))
   {
@@ -6327,12 +6327,12 @@ static void narrow_type_from_guard(ast_t* type, ast_t* guard)
     {
       for(ast_t* child = ast_child(guard); child != NULL;
         child = ast_sibling(child))
-        narrow_type_from_guard(type, child);
+        guard_narrow_type(type, child);
       break;
     }
 
     case TK_IFTYPEGUARD_OR:
-      narrow_type_from_guard(type, ast_child(guard));
+      guard_narrow_type(type, ast_child(guard));
       break;
 
     default:
@@ -6498,8 +6498,8 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
 
       if(ast_id(s_guard) != TK_NONE)
       {
-        narrow_type_from_guard(d_c, s_guard);
-        narrow_type_from_guard(s_c_cmp, s_guard);
+        guard_narrow_type(d_c, s_guard);
+        guard_narrow_type(s_c_cmp, s_guard);
       }
 
       // A capability set in a constraint is the same as itself only in this
@@ -6576,8 +6576,8 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
 
   if(ast_id(s_guard) != TK_NONE)
   {
-    narrow_type_from_guard(d_params_cmp, s_guard);
-    narrow_type_from_guard(d_result_cmp, s_guard);
+    guard_narrow_type(d_params_cmp, s_guard);
+    guard_narrow_type(d_result_cmp, s_guard);
   }
 
   ast_t* dp = ast_child(d_params_cmp);

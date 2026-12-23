@@ -96,6 +96,18 @@ void guard_rebind_method_typeparams(ast_t* ast, ast_t* src_tps,
 ast_t* guard_dup_rebound_typeparams(ast_t* tps);
 
 /**
+ * Point each reference in `node` to the type parameter `old_tp`, or to that
+ * narrowing of one, at `new_tp`.
+ */
+void guard_replace_typeparam(ast_t* node, ast_t* old_tp, ast_t* new_tp);
+
+/**
+ * Point the references in `type` to each type parameter that `guard` narrows at
+ * the narrowed one. For an `or` guard, that is the one of the first clause.
+ */
+void guard_narrow_type(ast_t* type, ast_t* guard);
+
+/**
  * Strip type-parameter narrowings whose origin lies under `narrowing_owner`
  * (a method node: TK_FUN, TK_BE, or TK_NEW) from `ast` in place.
  */
