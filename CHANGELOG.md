@@ -524,6 +524,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `File.sync` and `File.datasync` reporting an error on success on Windows ([PR #8450](https://github.com/ponylang/ponyc/pull/8450))
 - Fix `_final` being rejected when it can't send a message ([PR #8454](https://github.com/ponylang/ponyc/pull/8454))
 - Fix an error in the type of an `iftype` condition being reported twice ([PR #8452](https://github.com/ponylang/ponyc/pull/8452))
+- Fix `match` and `as` reading a tuple with the wrong layout ([PR #8437](https://github.com/ponylang/ponyc/pull/8437))
 
 ### Added
 
