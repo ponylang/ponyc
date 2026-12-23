@@ -3639,3 +3639,37 @@ TEST_F(TypeParamsTest, UnionConstraintWithDefaultCapabilitiesAdmitsEachMember)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(TypeParamsTest, TypeArgumentsOnTypeParameterInExpression)
+{
+  // In an expression, they are the type arguments of `apply`.
+  const char* prefix =
+    "trait HasApply\n"
+    "  new val create()\n"
+    "  fun apply[X: Any val](x: X): X => x\n"
+    "trait NoCreate\n"
+    "  fun apply[X: Any val](x: X): X => x\n"
+    "class G[A: HasApply val, N: NoCreate val, U]\n";
+
+  const char* tests[][2] = {
+    {"fun f(): U8 => A[U8](1)", NULL},
+    {"fun f() => A[U8]", "can't reference a method without calling it"},
+    {"fun f() => A[U8, U8](1)", "too many type arguments"},
+    {"fun f() => N[U8](1)", "couldn't find 'create' in 'NoCreate'"},
+    {"fun f() => U[U8](1)", "couldn't find 'apply' in 'U'"},
+    {"fun f(x: A[U8]) => None",
+      "can't qualify a type parameter with type arguments"}};
+
+  for(auto test : tests)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(prefix) + "  " + test[0] + "\n";
+
+    if(test[1] == NULL)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), test[1]);
+  }
+}

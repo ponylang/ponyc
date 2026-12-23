@@ -1480,6 +1480,11 @@ static bool qualify_typeref(pass_opt_t* opt, ast_t* ast)
   ast_t* def = (ast_t*)ast_data(typeref);
   pony_assert(def != NULL);
 
+  // A type parameter can't get type args either. Its second child is its
+  // constraint.
+  if(ast_id(def) == TK_TYPEPARAM)
+    return true;
+
   // If the type isn't polymorphic it can't get type args at all, so we'll
   // leave as TK_QUALIFY, so expr pass will sugar as qualified call to apply.
   ast_t* typeparams = ast_childidx(def, 1);
