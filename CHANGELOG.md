@@ -538,6 +538,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash when a call infers its type argument and leaves out a `__loc` argument ([PR #8482](https://github.com/ponylang/ponyc/pull/8482))
 - Fix `addressof` passing C a function with the wrong signature ([PR #8490](https://github.com/ponylang/ponyc/pull/8490))
 - Fix pony-lsp and pony-lint ignoring some specialized methods ([PR #8498](https://github.com/ponylang/ponyc/pull/8498))
+- Fix compiler crash on `this->` written in a bare lambda ([PR #8492](https://github.com/ponylang/ponyc/pull/8492))
 
 ### Added
 
