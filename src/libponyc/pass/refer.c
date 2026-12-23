@@ -4978,12 +4978,12 @@ static bool refer_lambda_capture(pass_opt_t* opt, ast_t* ast)
 // the parser's tree, or a `for` or `with`. For a local in the body of a `match` case
 // that an earlier case shares, the part is the cases of the `match`, because
 // sugar_case (pass/sugar.c) copies the shared body into each earlier case that
-// has none. The refer pass sees an actor literal's field initialisers before
+// has none. This function sees an actor literal's field initialisers before
 // sugar and the scope pass run on them. Those passes may make the local's scope
 // smaller than this part, but sugar_for, sugar_with, sugar_match_capture,
 // sugar_case (pass/sugar.c) and scope_subexpr (pass/scope.c) keep it inside.
-// If a local were visible outside this part, a consume of it there would
-// become a consuming capture of the outer variable of that name.
+// If a local were visible outside this part, a use of it there would become a
+// capture of the outer variable of that name.
 static ast_t* local_region(ast_t* init, ast_t* decl)
 {
   for(ast_t* p = ast_parent(decl); p != init; p = ast_parent(p))
@@ -5014,11 +5014,11 @@ static ast_t* local_region(ast_t* init, ast_t* decl)
 }
 
 // Whether `ast`, in the field initialiser `init`, declares a local or a lambda
-// capture called `name` that may be visible at `consume`. A local may be
+// capture called `name` that may be visible at `site`. A local may be
 // visible anywhere in its local_region. A lambda capture is visible in the
 // values of the lambda's later captures. Doesn't look in a nested object
 // literal, or in a lambda apart from its captures.
-static bool declares_local_at(ast_t* init, ast_t* ast, ast_t* consume,
+static bool declares_local_at(ast_t* init, ast_t* ast, ast_t* site,
   const char* name)
 {
   switch(ast_id(ast))
@@ -5028,7 +5028,7 @@ static bool declares_local_at(ast_t* init, ast_t* ast, ast_t* consume,
 
     case TK_LAMBDA:
     case TK_BARELAMBDA:
-      return declares_local_at(init, ast_childidx(ast, 4), consume, name);
+      return declares_local_at(init, ast_childidx(ast, 4), site, name);
 
     case TK_LAMBDACAPTURES:
       for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
@@ -5038,12 +5038,12 @@ static bool declares_local_at(ast_t* init, ast_t* ast, ast_t* consume,
           for(ast_t* later = ast_sibling(c); later != NULL;
             later = ast_sibling(later))
           {
-            if(ast_is_within(consume, later))
+            if(ast_is_within(site, later))
               return true;
           }
         }
 
-        if(declares_local_at(init, ast_childidx(c, 2), consume, name))
+        if(declares_local_at(init, ast_childidx(c, 2), site, name))
           return true;
       }
 
@@ -5053,7 +5053,7 @@ static bool declares_local_at(ast_t* init, ast_t* ast, ast_t* consume,
     case TK_LET:
     case TK_MATCH_CAPTURE:
       if((ast_name(ast_child(ast)) == name) &&
-        ast_is_within(consume, local_region(init, ast)))
+        ast_is_within(site, local_region(init, ast)))
         return true;
 
       break;
@@ -5063,25 +5063,21 @@ static bool declares_local_at(ast_t* init, ast_t* ast, ast_t* consume,
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(declares_local_at(init, child, consume, name))
+    if(declares_local_at(init, child, site, name))
       return true;
   }
 
   return false;
 }
 
-// Whether `name`, consumed by `consume` in the initialiser of `field` of the
-// actor literal `literal`, is a variable from outside the literal: a local, a
-// parameter, a match capture, a capture of an enclosing lambda or a field of
-// the enclosing object. A name of an earlier field, a method that the literal
-// declares or inherits, or a local or lambda capture of the initialiser that
-// may be visible at `consume` is not.
-static bool is_outer_variable_in_field_init(ast_t* literal, ast_t* field,
-  ast_t* consume, const char* name)
+// Whether `name`, used at `site` in the initialiser of `field` of the object
+// literal `literal`, may be something the literal declares: an earlier field, a
+// local or lambda capture of the initialiser that may be visible at `site` or,
+// in an actor literal, a method that the literal declares or inherits.
+static bool literal_field_init_declares(ast_t* literal, ast_t* field,
+  ast_t* site, const char* name)
 {
-  if(is_name_dontcare(name))
-    return false;
-
+  bool is_actor = object_literal_is_actor(literal);
   bool earlier = true;
 
   for(ast_t* m = ast_child(ast_childidx(literal, 2)); m != NULL;
@@ -5095,15 +5091,15 @@ static bool is_outer_variable_in_field_init(ast_t* literal, ast_t* field,
         if(m == field)
           earlier = false;
         else if(earlier && (ast_name(ast_child(m)) == name))
-          return false;
+          return true;
 
         break;
 
       case TK_NEW:
       case TK_BE:
       case TK_FUN:
-        if(ast_name(ast_childidx(m, 1)) == name)
-          return false;
+        if(is_actor && (ast_name(ast_childidx(m, 1)) == name))
+          return true;
 
         break;
 
@@ -5113,7 +5109,10 @@ static bool is_outer_variable_in_field_init(ast_t* literal, ast_t* field,
 
   ast_t* init = ast_childidx(field, 2);
 
-  if(declares_local_at(init, init, consume, name))
+  if(declares_local_at(init, init, site, name))
+    return true;
+
+  if(!is_actor)
     return false;
 
   // An inherited method is visible in the initialiser, as a declared one is.
@@ -5122,8 +5121,43 @@ static bool is_outer_variable_in_field_init(ast_t* literal, ast_t* field,
   sym_status_t inherited;
   symtab_find(provided, name, &inherited);
   symtab_free(provided);
+  return inherited != SYM_NONE;
+}
 
-  if(inherited != SYM_NONE)
+bool literal_declares_at(ast_t* site, ast_t* outermost, const char* name)
+{
+  for(ast_t* p = site; (p != NULL) && (p != outermost); p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_FVAR:
+      case TK_FLET:
+      case TK_EMBED:
+      {
+        ast_t* literal = ast_parent(ast_parent(p));
+
+        if((ast_id(literal) == TK_OBJECT) &&
+          literal_field_init_declares(literal, p, site, name))
+          return true;
+
+        break;
+      }
+
+      default: {}
+    }
+  }
+
+  return false;
+}
+
+// Whether `name`, consumed by `consume` in a field initialiser of the actor
+// literal `literal` or of a literal nested in one, is a variable from outside
+// `literal`: a local, a parameter, a match capture, a capture of an enclosing
+// lambda or a field of the enclosing object.
+static bool is_outer_variable_in_field_init(ast_t* literal, ast_t* consume,
+  const char* name)
+{
+  if(is_name_dontcare(name) || literal_declares_at(consume, literal, name))
     return false;
 
   ast_t* def = ast_get(literal, name, NULL);
@@ -5146,37 +5180,52 @@ static ast_t* find_consuming_capture(pass_opt_t* opt, ast_t* members,
 }
 
 // Add a consuming capture to `literal` for each outer variable, or field path
-// from one such as `h.b`, that `ast`, in the initialiser of `field`, consumes.
-// `last` is the capture added last, so the captures stay in the order the
-// consumes are written.
+// from one such as `h.b`, that `ast`, in one of its field initialisers,
+// consumes. `last` is the capture added last, so the captures stay in the order
+// the consumes are written.
 static void add_consuming_captures_in(pass_opt_t* opt, ast_t* literal,
-  ast_t* field, ast_t* ast, ast_t** last)
+  ast_t* ast, ast_t** last)
 {
   switch(ast_id(ast))
   {
     case TK_OBJECT:
-      // The capture scan doesn't look in a nested literal's members, so a
-      // name there doesn't reach a variable from outside this literal.
+      // A nested literal that isn't an actor has its field initialisers run
+      // where it is written. One that is an actor has only its consuming
+      // captures run there.
+      for(ast_t* m = ast_child(ast_childidx(ast, 2)); m != NULL;
+        m = ast_sibling(m))
+      {
+        switch(ast_id(m))
+        {
+          case TK_FVAR:
+          case TK_FLET:
+          case TK_EMBED:
+            add_consuming_captures_in(opt, literal, ast_childidx(m, 2), last);
+            break;
+
+          default: {}
+        }
+      }
+
       return;
 
     case TK_LAMBDA:
     case TK_BARELAMBDA:
       // Only a lambda's capture values run where the lambda is written.
-      add_consuming_captures_in(opt, literal, field, ast_childidx(ast, 4),
-        last);
+      add_consuming_captures_in(opt, literal, ast_childidx(ast, 4), last);
       return;
 
     case TK_CONSUME:
     {
       ast_t* term = ast_childidx(ast, 1);
       ast_t* members = ast_childidx(literal, 2);
-      const char* root;
+      ast_t* root;
       const char* path = literal_consume_path(opt, term, &root);
 
       if(path == NULL)
         break;
 
-      if(!is_outer_variable_in_field_init(literal, field, ast, root) ||
+      if(!is_outer_variable_in_field_init(literal, ast, ast_name(root)) ||
         (find_consuming_capture(opt, members, path) != NULL))
         return;
 
@@ -5209,13 +5258,15 @@ static void add_consuming_captures_in(pass_opt_t* opt, ast_t* literal,
   }
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-    add_consuming_captures_in(opt, literal, field, child, last);
+    add_consuming_captures_in(opt, literal, child, last);
 }
 
 // A field initialiser of an actor literal runs in the actor, but a consume in
 // it of an outer variable runs where the literal is written, like the consume
 // in an argument to a named actor's constructor. Add a member to the literal
-// for each thing consumed (CONSUMING_CAPTURE_ANNOTATION).
+// for each thing consumed (CONSUMING_CAPTURE_ANNOTATION). When the literal
+// consumes a variable itself, a field path from it is a path from the parameter
+// that holds the variable, so it gets no member.
 static void add_consuming_captures(pass_opt_t* opt, ast_t* literal)
 {
   ast_t* last = NULL;
@@ -5229,13 +5280,31 @@ static void add_consuming_captures(pass_opt_t* opt, ast_t* literal)
       case TK_FLET:
       case TK_EMBED:
         if(!ast_has_annotation(p, CONSUMING_CAPTURE_ANNOTATION, opt->strtab))
-          add_consuming_captures_in(opt, literal, p, ast_childidx(p, 2),
-            &last);
+          add_consuming_captures_in(opt, literal, ast_childidx(p, 2), &last);
 
         break;
 
       default: {}
     }
+  }
+
+  ast_t* members = ast_childidx(literal, 2);
+  ast_t* next;
+
+  for(ast_t* m = ast_child(members); m != NULL; m = next)
+  {
+    next = ast_sibling(m);
+
+    if(!ast_has_annotation(m, CONSUMING_CAPTURE_ANNOTATION, opt->strtab))
+      continue;
+
+    ast_t* term = ast_childidx(ast_child(ast_childidx(m, 2)), 1);
+    ast_t* root;
+    literal_consume_path(opt, term, &root);
+
+    if((ast_id(term) == TK_DOT) &&
+      (find_consuming_capture(opt, members, ast_nice_name(root)) != NULL))
+      ast_remove(m);
   }
 }
 
