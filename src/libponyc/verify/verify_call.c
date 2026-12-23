@@ -9,10 +9,7 @@
 #include <string.h>
 
 
-// The call that a method reference `ast` is called by, with the reference's
-// receiver and method name. Returns NULL when another node checks the call,
-// or when the reference isn't called.
-static ast_t* method_ref_call(ast_t* ast, ast_t** receiver, ast_t** method)
+ast_t* method_ref_call(ast_t* ast, ast_t** receiver, ast_t** method)
 {
   // When a method is qualified with type arguments (e.g. `f1[U32](42)`),
   // the qualification wraps the original reference in another node of the

@@ -1,4 +1,5 @@
 #include "fun.h"
+#include "verify_call.h"
 #include "../expr/call.h"
 #include "../pass/traits.h"
 #include "../pkg/program.h"
@@ -782,7 +783,17 @@ static bool has_independent_error(pass_opt_t* opt, ast_t* ast, ast_t* method)
 
     if((ast_id(ast) == TK_FUNREF) || (ast_id(ast) == TK_FUNCHAIN) ||
       (ast_id(ast) == TK_NEWREF) || (ast_id(ast) == TK_NEWBEREF))
-      return !is_call_to_method(opt, ast, method);
+    {
+      ast_t* receiver;
+      ast_t* name;
+      ast_t* call = method_ref_call(ast, &receiver, &name);
+
+      // Without a `?`, only the receiver can raise an error. If there is an
+      // error already, it can be that the `?` is missing.
+      if((call != NULL) && ((ast_id(ast_childidx(call, 3)) == TK_QUESTION) ||
+        (errors_get_count(opt->check.errors) > 0)))
+        return !is_call_to_method(opt, ast, method);
+    }
 
     if(!found_child_error)
       return true;
@@ -891,27 +902,24 @@ bool verify_fun(pass_opt_t* opt, ast_t* ast)
     // traits and interfaces - they are allowed to give a default implementation
     // of the method that does or does not have the potential to raise an error
     // - and for a method with no body in a methodgroup
-    // (AST_FLAG_OVERRIDDEN_DEFAULT, AST_FLAG_COVERED_SHARED).
+    // (AST_FLAG_OVERRIDDEN_DEFAULT, AST_FLAG_COVERED_SHARED). The body of a
+    // compile_intrinsic doesn't show whether it can raise an error. A body that
+    // always jumps away has no type.
+    ast_t* body_type = ast_type(body);
     bool skip_partial_body =
       (ast_id(opt->check.frame->type) == TK_TRAIT) ||
       (ast_id(opt->check.frame->type) == TK_INTERFACE) ||
-      (ast_id(body) == TK_NONE);
+      (ast_id(body) == TK_NONE) ||
+      ((body_type != NULL) && (ast_id(body_type) == TK_COMPILE_INTRINSIC));
 
-    if(!skip_partial_body &&
-      !ast_canerror(body) &&
-      ((ast_type(body) == NULL) ||
-        (ast_id(ast_type(body)) != TK_COMPILE_INTRINSIC)))
+    if(!skip_partial_body && !ast_canerror(body))
     {
       ast_error(opt->check.errors, can_error, "function signature is marked as "
         "partial but the function body cannot raise an error");
       return false;
     }
 
-    if(!skip_partial_body &&
-      ast_canerror(body) &&
-      (ast_type(body) != NULL) &&
-      (ast_id(ast_type(body)) != TK_COMPILE_INTRINSIC) &&
-      !has_independent_error(opt, body, ast))
+    if(!skip_partial_body && !has_independent_error(opt, body, ast))
     {
       ast_error(opt->check.errors, can_error, "function signature is marked as "
         "partial but the function body cannot raise an error");

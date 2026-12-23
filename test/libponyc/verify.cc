@@ -442,6 +442,147 @@ TEST_F(VerifyTest, PartialFunctionSelfRecursiveInBranch)
     "body cannot raise an error");
 }
 
+TEST_F(VerifyTest, PartialFunctionCallOnSelfRecursiveResult)
+{
+  // The call on the result of f can't raise an error itself.
+  const char* decls =
+    "primitive R\n"
+    "  fun add(n: U8): R => R\n"
+    "  fun id[A](): R => R\n"
+    "  fun err(): R ? => error\n"
+    "  fun err_id[A](): R ? => error\n"
+    "primitive P\n"
+    "  fun f(c: Bool): R ? =>\n"
+    "    ";
+
+  for(const char* body : {
+    "if c then f(c)? + 1 else R end",
+    "if c then return f(c)? + 1 else return R end",
+    "if c then f(c)?.>add(1) else R end",
+    "if c then f(c)?.id[U8]() else R end"})
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(decls) + body;
+
+    TEST_ERRORS_1(src.c_str(), "function signature is marked as partial but "
+      "the function body cannot raise an error");
+  }
+}
+
+TEST_F(VerifyTest, PartialFunctionPartialCallOnSelfRecursiveResult)
+{
+  const char* decls =
+    "primitive R\n"
+    "  fun add(n: U8): R => R\n"
+    "  fun id[A](): R => R\n"
+    "  fun err(): R ? => error\n"
+    "  fun err_id[A](): R ? => error\n"
+    "primitive P\n"
+    "  fun f(c: Bool): R ? =>\n"
+    "    ";
+
+  for(const char* body : {
+    "if c then f(c)?.err()? else R end",
+    "if c then return f(c)?.err()? else return R end",
+    "if c then f(c)?.>err()? else R end",
+    "if c then f(c)?.err_id[U8]()? else R end",
+    "if c then (f(c)? + 1).err()? else R end"})
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(decls) + body;
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(VerifyTest, PartialFunctionMissingQuestionMarkOnSelfRecursiveResult)
+{
+  // The body can raise an error, so the missing `?` is the only error.
+  const char* src =
+    "primitive R\n"
+    "  fun err(): R ? => error\n"
+    "primitive P\n"
+    "  fun f(c: Bool): R ? =>\n"
+    "    if c then f(c)?.err() else R end";
+
+  TEST_ERRORS_1(src, "call is not partial but the method is");
+}
+
+TEST_F(VerifyTest, PartialFunctionCompileIntrinsic)
+{
+  // The body doesn't show whether it can raise an error.
+  const char* src =
+    "primitive P\n"
+    "  fun f(): U8 ? => compile_intrinsic";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, PartialFunctionSelfRecursiveInBodyThatJumpsAway)
+{
+  // The body has no type when every path jumps away.
+  for(const char* body : {
+    "if c then return f(c)? else return 1 end",
+    "if c then return f(c)? else return f(not c)? end",
+    "try error else return f(c)? end",
+    "try return f(c)? else return f(not c)? end",
+    "match c | true => return f(c)? | false => return 1 end"})
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("primitive P\n"
+      "  fun f(c: Bool): U8 ? =>\n"
+      "    ") + body;
+
+    TEST_ERRORS_1(src.c_str(), "function signature is marked as partial but "
+      "the function body cannot raise an error");
+  }
+}
+
+TEST_F(VerifyTest, PartialFunctionWithOtherErrorInBodyThatJumpsAway)
+{
+  for(const char* body : {
+    "error",
+    "if c then return f(c)? else error end",
+    "if c then return f(c)? else return g()? end",
+    "if c then return f(c)? else return (x as U8) end",
+    "if c then return f(c)? else return Q.f(c)? end",
+    "try return f(c)? else return g()? end"})
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("primitive Q\n"
+      "  fun f(c: Bool): U8 ? => error\n"
+      "primitive P\n"
+      "  fun g(): U8 ? => error\n"
+      "  fun f(c: Bool, x: (U8 | None) = None): U8 ? =>\n"
+      "    ") + body;
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(VerifyTest, PartialConstructorSelfRecursiveInBodyThatJumpsAway)
+{
+  const char* src =
+    "class C\n"
+    "  new create(c: Bool) ? =>\n"
+    "    if c then C(false)?; return else return end";
+
+  TEST_ERRORS_1(src, "function signature is marked as partial but the function "
+    "body cannot raise an error");
+}
+
 TEST_F(VerifyTest, PartialFunctionSelfRecursiveDifferentArgs)
 {
   const char* src =
