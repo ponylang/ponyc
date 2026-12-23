@@ -547,6 +547,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix captures that lost the alias of a type parameter ([PR #8527](https://github.com/ponylang/ponyc/pull/8527))
 - Accept `this` in a `repeat` condition that can't run during construction ([PR #8536](https://github.com/ponylang/ponyc/pull/8536))
 - Fix false compile errors on deeply nested types ([PR #8540](https://github.com/ponylang/ponyc/pull/8540))
+- Fix compiler crash when calling a bare method on an intersection ([PR #8546](https://github.com/ponylang/ponyc/pull/8546))
 
 ### Added
 
