@@ -603,18 +603,41 @@ static bool compile_shim(pass_opt_t* opt, ast_t* module, const char* src,
 }
 
 
-// Append the cc1 target/ABI arguments derived from the pass options: the target
-// triple, CPU, target features (one -target-feature per comma-separated entry
-// in the LLVM target-machine string), ABI, and PIC relocation model. These must
-// match what the Pony codegen targets, or the shim object is ABI-incompatible
-// with the program it links into. Factored out of gencshim so CShimTest can
-// assert the exact argv -- in particular that an empty CPU omits -target-cpu
-// entirely (codegen.c defaults a cross build's CPU to ""), and that a
-// comma-separated feature string round-trips to one -target-feature each. The
-// rest of the cc1 invocation (optimization level, debug info, unwind/frame
-// hygiene) is not ABI-determining and stays inline in gencshim.
+// Whether `char` is signed in the system's C libraries. This has the rules of
+// isSignedCharDefault in clang/lib/Driver/ToolChains/Clang.cpp for the
+// architectures that Pony supports.
+static bool is_char_signed(const llvm::Triple& triple)
+{
+  if(triple.isRISCV())
+    return false;
+
+  return !(triple.isARM() || triple.isThumb() || triple.isAArch64()) ||
+    triple.isOSDarwin() || triple.isOSWindows();
+}
+
+// Whether C's math functions report an error in errno. This has the rules of
+// IsMathErrnoDefault in clang/lib/Driver/ToolChains for the systems that Pony
+// supports.
+static bool has_math_errno(pass_opt_t* opt, const llvm::Triple& triple)
+{
+  return triple.isOSWindows() ||
+    (triple.isOSLinux() && !triple.isAndroid() && !target_libc_is_musl(opt));
+}
+
+// Append the cc1 arguments derived from the pass options: the target triple,
+// CPU, target features (one -target-feature per comma-separated entry in the
+// LLVM target-machine string), ABI and PIC relocation model. These must match
+// what the Pony codegen targets, or the shim object is ABI-incompatible with
+// the program it links into. Also append the platform's defaults for C code, so
+// that a shim compiles as it does with the clang command. Factored out of
+// gencshim so CShimTest can assert the exact argv -- in particular that an
+// empty CPU omits -target-cpu entirely (codegen.c defaults a cross build's CPU
+// to ""), and that a comma-separated feature string round-trips to one
+// -target-feature each. The optimization level, debug info and unwind/frame
+// hygiene stay inline in gencshim.
 void cshim_target_args(pass_opt_t* opt, std::vector<const char*>& args)
 {
+  llvm::Triple triple(opt->triple);
   args.push_back("-triple");
   args.push_back(opt->triple);
 
@@ -658,13 +681,29 @@ void cshim_target_args(pass_opt_t* opt, std::vector<const char*>& args)
     // cc1 doesn't choose Apple's calling convention from the triple. With the
     // default convention, values passed between this C code and Pony code or
     // the system's C libraries can be wrong.
-    llvm::Triple triple(opt->triple);
-
     if(triple.isOSDarwin() && triple.isAArch64())
     {
       args.push_back("-target-abi");
       args.push_back("darwinpcs");
     }
+  }
+
+  // cc1 doesn't choose these from the triple either. The clang command does.
+  if(!is_char_signed(triple))
+    args.push_back("-fno-signed-char");
+
+  if(has_math_errno(opt, triple))
+    args.push_back("-fmath-errno");
+
+  // Microsoft's compiler never assumes that pointers to different types point
+  // to different memory.
+  if(triple.isWindowsMSVCEnvironment())
+    args.push_back("-relaxed-aliasing");
+
+  if(triple.isOSDarwin())
+  {
+    args.push_back("-fdefine-target-os-macros");
+    args.push_back("-fblocks");
   }
 
   if(opt->pic)
@@ -783,8 +822,7 @@ bool gencshim(ast_t* program, pass_opt_t* opt)
   std::vector<const char*> common;
   char buf[FILENAME_MAX];
 
-  // Target/ABI flags (must match the Pony codegen target). Factored out so it
-  // has an asserting test -- see cshim_target_args above.
+  // Factored out so it has an asserting test -- see cshim_target_args above.
   cshim_target_args(opt, common);
 
   common.push_back(opt->release ? "-O2" : "-O0");

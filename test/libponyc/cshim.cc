@@ -1072,7 +1072,7 @@ TEST_F(CShimTest, ShimTargetArgsDerivation)
 
   opt.triple = triple_buf;
 
-  // Empty CPU/features/ABI, no PIC: only -triple, nothing else. The empty-CPU
+  // Empty CPU/features/ABI, no PIC: no options for any of them. The empty-CPU
   // omission is exactly what CrossCompileDefaultsCpuToTargetGeneric relies on
   // (a cross build defaults opt.cpu to "").
   char empty[] = "";
@@ -1174,6 +1174,57 @@ TEST_F(CShimTest, ShimTargetArgsDerivation)
   opt.features = saved_features;
   opt.abi = saved_abi;
   opt.pic = saved_pic;
+}
+
+TEST_F(CShimTest, ShimTargetArgsHaveThePlatformsDefaults)
+{
+  // The options that the clang command adds for each target.
+  struct
+  {
+    const char* triple;
+    bool unsigned_char;
+    bool math_errno;
+    bool relaxed_aliasing;
+    bool apple;
+  } targets[] = {
+    {"x86_64-unknown-linux-gnu", false, true, false, false},
+    {"x86_64-unknown-linux", false, true, false, false},
+    {"i686-unknown-linux-gnu", false, true, false, false},
+    {"x86_64-unknown-linux-musl", false, false, false, false},
+    {"aarch64-unknown-linux-gnu", true, true, false, false},
+    {"aarch64-unknown-linux-musl", true, false, false, false},
+    {"aarch64-unknown-linux-android", true, false, false, false},
+    {"armv7-unknown-linux-gnueabihf", true, true, false, false},
+    {"armv7-unknown-linux-musleabihf", true, false, false, false},
+    {"thumbv7-unknown-linux-gnueabihf", true, true, false, false},
+    {"riscv64-unknown-linux-gnu", true, true, false, false},
+    {"riscv32-unknown-linux-gnu", true, true, false, false},
+    {"aarch64-unknown-freebsd14.0", true, false, false, false},
+    {"x86_64-unknown-dragonfly6.4", false, false, false, false},
+    {"x86_64-unknown-openbsd7.8", false, false, false, false},
+    {"x86_64-pc-windows-msvc", false, true, true, false},
+    {"aarch64-pc-windows-msvc", false, true, true, false},
+    {"arm64-apple-macosx14.0.0", false, false, false, true},
+    {"x86_64-apple-darwin23.0.0", false, false, false, true}};
+  pass_opt_t opt;
+  memset(&opt, 0, sizeof(opt));
+  // The triple names the C library, so nothing looks for this system's.
+  opt.user_triple = true;
+
+  for(auto& target : targets)
+  {
+    SCOPED_TRACE(target.triple);
+    std::string triple = target.triple;
+    opt.triple = &triple[0];
+    std::vector<const char*> args;
+    cshim_target_args(&opt, args);
+    EXPECT_EQ(target.unsigned_char, cshim_args_has(args, "-fno-signed-char"));
+    EXPECT_EQ(target.math_errno, cshim_args_has(args, "-fmath-errno"));
+    EXPECT_EQ(target.relaxed_aliasing,
+      cshim_args_has(args, "-relaxed-aliasing"));
+    EXPECT_EQ(target.apple, cshim_args_has(args, "-fdefine-target-os-macros"));
+    EXPECT_EQ(target.apple, cshim_args_has(args, "-fblocks"));
+  }
 }
 
 TEST_F(CShimTest, ShimObjectGoesToCreatedOutputDir)
