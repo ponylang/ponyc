@@ -630,8 +630,8 @@ static void callables_free(callable_t* list)
 }
 
 // A callable_t for `fun`, which this takes ownership of. Returns NULL when
-// `fun` is bare, isn't a function or a behavior, or doesn't accept the method
-// type arguments `typeargs`.
+// `fun` is bare, isn't a function or a behavior, has another number of type
+// parameters than `typeargs`, or has a constraint that `typeargs` don't meet.
 static callable_t* new_callable(deferred_reification_t* fun, ast_t* typeargs,
   bool specialize, pass_opt_t* opt)
 {
@@ -649,7 +649,11 @@ static callable_t* new_callable(deferred_reification_t* fun, ast_t* typeargs,
     {
       deferred_reify_add_method_typeparams(fun, typeparams, typeargs, opt);
       ast_t* r_typeparams = deferred_reify(fun, typeparams, opt);
-      ok = check_constraints(NULL, r_typeparams, typeargs, false, opt);
+
+      // A member of an intersection whose method needs a concrete type argument
+      // still counts: the object's own method accepts `typeargs`, because
+      // another member's does, and it's a subtype of both.
+      ok = typeargs_meet_constraints(r_typeparams, typeargs, opt);
       ast_free_unattached(r_typeparams);
     }
   }
@@ -774,6 +778,10 @@ static bool is_repeated(callable_t** members, size_t i, callable_t* c,
 // each member. For a union, a member's method counts only if every member has a
 // method that is a subtype of it, and equal signatures are listed once. The
 // method of an object that satisfies `type` is a subtype of them all.
+// union_candidates in lookup.c applies the same rule for unions to choose the
+// method that a call is checked against. If callable_methods leaves out
+// a method that union_candidates accepts, a valid call can fail with "can't
+// find a compatible '...' method on type '...'".
 static callable_t* callable_methods(ast_t* type, ast_t* scope, token_id cap,
   const char* name, ast_t* typeargs, bool specialize, pass_opt_t* opt)
 {
@@ -1417,18 +1425,19 @@ static ast_t* equal_union_member(ast_t* type, pass_opt_t* opt)
   return member;
 }
 
-// Whether the method `fun` needs a concrete type argument where `typeargs` has
-// another type. A generic call on an intersection can have such a member:
-// another member's method takes the type arguments, and this one has no part in
-// the call. Its body isn't valid for them, because it can call a constructor on
-// the type argument. A union of equal types is only one type, so it is valid.
-static bool needs_concrete_typearg(ast_t* fun, ast_t* typeargs,
+// Whether one of `typeparams` needs a concrete type argument where `typeargs`
+// has another type. A generic call on an intersection can have a member with
+// such a method: another member's method takes the type arguments, and this one
+// has no part in the call. Its body isn't valid for them, because it can call
+// a constructor on the type argument. A union of equal types is only one type,
+// so it is valid.
+static bool needs_concrete_typearg(ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt)
 {
   if(typeargs == NULL)
     return false;
 
-  ast_t* typeparam = ast_child(ast_childidx(fun, 2));
+  ast_t* typeparam = ast_child(typeparams);
   ast_t* typearg = ast_child(typeargs);
 
   while((typeparam != NULL) && (typearg != NULL))
@@ -1445,6 +1454,62 @@ static bool needs_concrete_typearg(ast_t* fun, ast_t* typeargs,
 
     typeparam = ast_sibling(typeparam);
     typearg = ast_sibling(typearg);
+  }
+
+  return false;
+}
+
+// Whether `type` is or has in it a class, or another type that isn't abstract,
+// with another type where a type argument has to be concrete. The type checker
+// rejects a type like that, but the signature of an intersection member's
+// method can still have one. No program can create an object of such a class,
+// or of a class with one in its type arguments, and their methods can be
+// invalid.
+static bool has_invalid_class(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* members = type;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      members = ast_childidx(type, 2);
+
+      if(is_concrete(type) &&
+        needs_concrete_typearg(ast_childidx(def, 1), members, opt))
+        return true;
+
+      break;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      break;
+
+    case TK_TYPEALIASREF:
+    {
+      // What the alias stands for is valid for every type argument that the
+      // alias takes. It can contain the alias again, so don't unfold it.
+      ast_t* def = (ast_t*)ast_data(type);
+      members = ast_childidx(type, 1);
+
+      if(needs_concrete_typearg(ast_childidx(def, 1), members, opt))
+        return true;
+
+      break;
+    }
+
+    default:
+      return false;
+  }
+
+  for(ast_t* member = ast_child(members); member != NULL;
+    member = ast_sibling(member))
+  {
+    if(has_invalid_class(member, opt))
+      return true;
   }
 
   return false;
@@ -1659,7 +1724,8 @@ static bool leaves_out_own_method(reach_type_t* t, reach_method_name_t* n,
 
     if(own != NULL)
     {
-      bool needs_concrete = needs_concrete_typearg(own->ast, m->typeargs, opt);
+      bool needs_concrete = needs_concrete_typearg(ast_childidx(own->ast, 2),
+        m->typeargs, opt);
       deferred_reify_free(own);
 
       if(needs_concrete)
@@ -2161,7 +2227,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     // type's method is never generated, so leave out one that isn't valid for
     // the type arguments.
     if(!is_abstract(t) ||
-      !needs_concrete_typearg(m->fun->ast, m->typeargs, opt))
+      !needs_concrete_typearg(ast_childidx(m->fun->ast, 2), m->typeargs, opt))
       r->method_stack = reach_method_stack_push(r->method_stack, m);
 
     // Add the method to any subtypes.
@@ -3261,7 +3327,12 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
   if(r->limit_exceeded)
     return t;
 
-  reach_index_type(r, t);
+  // Without objects, no call can run one of its methods. So it isn't a subtype
+  // of anything here, and gets no methods and no fields.
+  bool no_objects = !is_abstract(t) && has_invalid_class(type, opt);
+
+  if(!no_objects)
+    reach_index_type(r, t);
 
   ast_t* typearg = ast_child(ast_childidx(type, 2));
 
@@ -3271,7 +3342,7 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
     typearg = ast_sibling(typearg);
   }
 
-  switch(t->underlying)
+  switch(no_objects ? TK_NONE : t->underlying)
   {
     case TK_INTERFACE:
     case TK_TRAIT:
@@ -3400,8 +3471,8 @@ ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
   pass_opt_t* opt)
 {
   ast_t* type = ast_type(pattern);
-  deferred_reification_t* eq = lookup(opt, pattern, type,
-    stringtab(opt->strtab, "eq"));
+  deferred_reification_t* eq = lookup_call(opt, pattern, type,
+    stringtab(opt->strtab, "eq"), NULL, true, false);
   pony_assert(eq != NULL);
 
   ast_t* param = ast_child(ast_childidx(eq->ast, 3));
@@ -4191,8 +4262,9 @@ reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   // The type checker can have used one member's bare method when another
   // member's method isn't bare. Then no object satisfies the type.
   reach_method_ref_t ref = reach_method_ref(reify, ast_child(address), opt);
-  deferred_reification_t* checked = lookup(opt, ref.receiver,
-    ast_type(ref.receiver), ref.name);
+  deferred_reification_t* checked = lookup_call(opt, ref.receiver,
+    ast_type(ref.receiver), ref.name, method_ref_typeargs(ast_child(address)),
+    false, true);
   pony_assert(checked != NULL);
   bool bare = ast_id(ast_child(checked->ast)) == TK_AT;
   deferred_reify_free(checked);

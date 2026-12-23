@@ -191,6 +191,21 @@ static bool method_access(pass_opt_t* opt, ast_t* ast, ast_t* method)
   return is_method_called(opt, ast);
 }
 
+// Look up the right side of `ast`, a `.`, `.>` or `~`, on `type`.
+static deferred_reification_t* lookup_member(pass_opt_t* opt, ast_t* ast,
+  ast_t* type)
+{
+  ast_t* parent = ast_parent(ast);
+  ast_t* typeargs = NULL;
+
+  if((parent != NULL) && (ast_id(parent) == TK_QUALIFY) &&
+    (ast_child(parent) == ast))
+    typeargs = ast_childidx(parent, 1);
+
+  return lookup_call(opt, ast, type, ast_name(ast_childidx(ast, 1)), typeargs,
+    true, false);
+}
+
 static bool type_access(pass_opt_t* opt, ast_t** astp)
 {
   ast_t* ast = *astp;
@@ -206,7 +221,7 @@ static bool type_access(pass_opt_t* opt, ast_t** astp)
   pony_assert(ast_id(left) == TK_TYPEREF);
   pony_assert(ast_id(right) == TK_ID);
 
-  deferred_reification_t* find = lookup(opt, ast, type, ast_name(right));
+  deferred_reification_t* find = lookup_member(opt, ast, type);
 
   if(find == NULL)
     return false;
@@ -373,7 +388,7 @@ static bool member_access(pass_opt_t* opt, ast_t* ast)
   if(is_typecheck_error(type))
     return false;
 
-  deferred_reification_t* find = lookup(opt, ast, type, ast_name(right));
+  deferred_reification_t* find = lookup_member(opt, ast, type);
 
   if(find == NULL)
     return false;
@@ -404,7 +419,7 @@ static bool member_access(pass_opt_t* opt, ast_t* ast)
         ast_add_internal_annotation(ast, INFIX_ALIASED_RECEIVER_ANNOTATION,
           opt->strtab);
         deferred_reify_free(find);
-        find = lookup(opt, ast, aliased_type, ast_name(right));
+        find = lookup_member(opt, ast, aliased_type);
         ast_free_unattached(aliased_type);
 
         if(find == NULL)

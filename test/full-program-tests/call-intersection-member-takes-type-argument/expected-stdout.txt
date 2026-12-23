@@ -1,0 +1,25 @@
+first: 1
+last: 1
+both: 1
+alias: 1
+nested: 1
+nested alias: 1
+inferred: 10
+class that needs a concrete type argument: 11 11 3 pool chain
+chain: 1
+partial application: 1
+address: true true
+iftype: 1
+type parameter: 2
+type parameter of field: 2
+partial application on box: 2
+constructor: 2
+best: 1 1
+view: 0 7
+default: 3 8
+partial application capability: 9
+partial: 4
+total: 4 4
+apply: 5
+capability: 6
+behavior

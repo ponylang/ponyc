@@ -1798,8 +1798,8 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
       if(ast_id(receiver) == ast_id(expr))
         AST_GET_CHILDREN_NO_DECL(receiver, receiver, method);
 
-      deferred_reification_t* def = lookup(opt, expr, ast_type(receiver),
-        ast_name(method));
+      deferred_reification_t* def = lookup_call(opt, expr, ast_type(receiver),
+        ast_name(method), method_ref_typeargs(expr), true, false);
       pony_assert((ast_id(def->ast) == TK_FUN) || (ast_id(def->ast) == TK_BE));
 
       AST_GET_CHILDREN(def->ast, cap, id, typeparams, def_params, def_result,

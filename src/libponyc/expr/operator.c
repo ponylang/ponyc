@@ -923,8 +923,8 @@ static bool viewpoint_changed_type(pass_opt_t* opt, ast_t* expr,
       const char* method_name = ast_name(method_name_node);
       ast_t* effective_recv = method_ref_effective_receiver_type(lhs,
         receiver_type, opt);
-      deferred_reification_t* find = lookup_try(opt, expr, effective_recv,
-        method_name, true);
+      deferred_reification_t* find = lookup_call(opt, expr, effective_recv,
+        method_name, method_ref_typeargs(lhs), false, true);
 
       if(effective_recv != receiver_type)
         ast_free_unattached(effective_recv);

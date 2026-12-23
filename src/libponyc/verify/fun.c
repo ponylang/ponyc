@@ -80,6 +80,20 @@ static bool verify_runtime_override_receiver(pass_opt_t* opt, ast_t* ast,
 
   if(method_def == NULL)
   {
+    // lookup_try finds nothing when the method is on a union whose members
+    // don't agree on its signature. Check the member of the intersection that
+    // has the method. For a union, that checks each of the union's members.
+    if(ast_id(type) == TK_ISECTTYPE)
+    {
+      for(ast_t* member = ast_child(type); member != NULL;
+        member = ast_sibling(member))
+      {
+        if(lookup_has_method(member, name))
+          return verify_runtime_override_receiver(opt, ast, member, name,
+            typeargs, visited);
+      }
+    }
+
     ast_error(opt->check.errors, ast,
       "internal error: the method '%s' referred to here does not resolve "
       "on its receiver", name);

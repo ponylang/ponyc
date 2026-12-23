@@ -1116,6 +1116,24 @@ bool typearg_meets_constraint(ast_t* typeparam, ast_t* typearg,
   return ok;
 }
 
+bool typeargs_meet_constraints(ast_t* typeparams, ast_t* typeargs,
+  pass_opt_t* opt)
+{
+  ast_t* typearg = ast_child(typeargs);
+
+  for(ast_t* typeparam = ast_child(typeparams); typeparam != NULL;
+    typeparam = ast_sibling(typeparam))
+  {
+    if(!typearg_meets_constraint(typeparam, typearg, typeparams, typeargs, NULL,
+      opt))
+      return false;
+
+    typearg = ast_sibling(typearg);
+  }
+
+  return true;
+}
+
 bool typearg_concrete_if_required(ast_t* typeparam, ast_t* typearg,
   pass_opt_t* opt)
 {

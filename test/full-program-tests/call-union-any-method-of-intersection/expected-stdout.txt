@@ -1,0 +1,35 @@
+written: 2 11
+reversed: 2 11
+aliased: 2 11
+named: 2 11
+infix: 3 21
+lambda: 4 31
+chain: 3 12
+partial application: 2 11
+address: true true
+generic: 2 11
+generic with the union: 2 11
+generic chain: 5 14
+field: 2 11
+box field: 3 13
+infix on alias: 4 14
+partial: 2 11
+type argument: 1 G2
+narrow type argument: 1 G2
+apply: 41 51
+capability: 6 TextD
+capability in constraint: 5 15
+specialized: 7 None
+default argument: 7 8
+concrete type argument: 8 18
+concrete type argument, swapped: 8 18
+concrete type argument, last: 8 18
+concrete type argument, swapped, last: 8 18
+nested concrete type argument: 8 18
+view of type parameter: 1 ViewD
+view of type parameter, swapped: 1 ViewD
+value pattern: 1 0
+value pattern, other value: 0 1
+named argument: 3 NameD
+default type argument: 1 11
+unchanged: 1

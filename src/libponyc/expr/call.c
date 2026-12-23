@@ -72,8 +72,7 @@ bool add_default_typeargs(pass_opt_t* opt, ast_t* typeparams, ast_t* typeargs)
   return true;
 }
 
-// How many of a method reference's `typeargs` the program writes.
-static size_t written_typeargs(ast_t* typeargs)
+size_t written_typeargs(ast_t* typeargs)
 {
   // apply_typeargs sets the data on inferred type arguments.
   if((typeargs == NULL) || (ast_data(typeargs) != NULL))
@@ -357,7 +356,7 @@ static found_method_t* methods_naming_params(pass_opt_t* opt, ast_t* call)
   if(ast_id(r_type) == TK_NOMINAL)
     return NULL;
 
-  ast_t* typeargs = (method != lhs) ? ast_childidx(lhs, 1) : NULL;
+  ast_t* typeargs = method_ref_typeargs(lhs);
   found_method_t* methods = lookup_methods(opt, method, r_type, ast_name(id),
     typeargs, written_typeargs(typeargs));
 
@@ -1079,6 +1078,11 @@ ast_t* method_ref_unqualified(ast_t* ref)
     return child;
 
   return ref;
+}
+
+ast_t* method_ref_typeargs(ast_t* ref)
+{
+  return (method_ref_unqualified(ref) != ref) ? ast_childidx(ref, 1) : NULL;
 }
 
 ast_t* chain_receiver(ast_t* call)
@@ -1829,9 +1833,11 @@ static bool check_noalloc_bare_call(pass_opt_t* opt, ast_t* ast,
 
 // Whether every method a call on a receiver of `type` can run is a 'noalloc'
 // function. Each member of a union is checked on its own. Reports an error at
-// `ast` for the first method that is not.
+// `ast` for the first method that is not. `self` is what `this` stands for in
+// a method of `type`. With `keep_self`, it stays the same for the members of
+// `type`, because `type` is in the constraint of the type parameter `self`.
 static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
-  ast_t* type, const char* name, ast_t* typeargs)
+  ast_t* type, ast_t* self, bool keep_self, const char* name, ast_t* typeargs)
 {
   switch(ast_id(type))
   {
@@ -1840,7 +1846,8 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       for(ast_t* member = ast_child(type); member != NULL;
         member = ast_sibling(member))
       {
-        if(!check_noalloc_receiver(opt, ast, lhs, member, name, typeargs))
+        if(!check_noalloc_receiver(opt, ast, lhs, member,
+          keep_self ? self : member, keep_self, name, typeargs))
           return false;
       }
 
@@ -1857,21 +1864,16 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       for(ast_t* member = ast_child(type); member != NULL;
         member = ast_sibling(member))
       {
-        deferred_reification_t* found = lookup_try(opt, lhs, member, name,
-          true);
-
-        if(found == NULL)
+        if(!lookup_has_method(member, name))
           continue;
-
-        deferred_reify_free(found);
 
         if(first == NULL)
           first = member;
 
         errors_t* saved_errors = opt->check.errors;
         opt->check.errors = errors_alloc();
-        bool ok = check_noalloc_receiver(opt, ast, lhs, member, name,
-          typeargs);
+        bool ok = check_noalloc_receiver(opt, ast, lhs, member,
+          keep_self ? self : member, keep_self, name, typeargs);
         errors_free(opt->check.errors);
         opt->check.errors = saved_errors;
 
@@ -1880,15 +1882,15 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       }
 
       if(first != NULL)
-        return check_noalloc_receiver(opt, ast, lhs, first, name,
-          typeargs);
+        return check_noalloc_receiver(opt, ast, lhs, first,
+          keep_self ? self : first, keep_self, name, typeargs);
 
       break;
     }
 
     case TK_ARROW:
       return check_noalloc_receiver(opt, ast, lhs, ast_childidx(type, 1),
-        name, typeargs);
+        self, keep_self, name, typeargs);
 
     case TK_TYPEALIASREF:
     {
@@ -1897,8 +1899,8 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       if(unfolded == NULL)
         return true;
 
-      bool ok = check_noalloc_receiver(opt, ast, lhs, unfolded, name,
-        typeargs);
+      bool ok = check_noalloc_receiver(opt, ast, lhs, unfolded, self,
+        keep_self, name, typeargs);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -1908,8 +1910,8 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
       ast_t* constraint = typeparam_constraint(type);
 
       if(constraint != NULL)
-        return check_noalloc_receiver(opt, ast, lhs, constraint, name,
-          typeargs);
+        return check_noalloc_receiver(opt, ast, lhs, constraint, self, true,
+          name, typeargs);
 
       break;
     }
@@ -1921,6 +1923,20 @@ static bool check_noalloc_receiver(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
   if(callee == NULL)
     return true;
+
+  // The method of an intersection's member is only noalloc for the type
+  // arguments that it accepts. The object can run a method that isn't noalloc
+  // for others.
+  if(!lookup_typeargs_fit(opt, lhs, self, callee, typeargs))
+  {
+    ast_error(opt->check.errors, ast,
+      "a 'noalloc' method cannot make a virtual call to a non-'noalloc' "
+      "method");
+    ast_error_continue(opt->check.errors, callee->ast,
+      "this method doesn't accept the type arguments of the call");
+    deferred_reify_free(callee);
+    return false;
+  }
 
   astlist_t* methods = lookup_reachable_methods(opt, callee, typeargs);
   bool ok = true;
@@ -1978,11 +1994,10 @@ static bool check_noalloc_virtual_call(pass_opt_t* opt, ast_t* ast,
 
   if(in_noalloc_method(opt, ast))
   {
-    ast_t* unqualified = method_ref_unqualified(lhs);
-    const char* name = ast_name(ast_childidx(unqualified, 1));
-    ast_t* typeargs = (unqualified != lhs) ? ast_childidx(lhs, 1) : NULL;
+    const char* name = ast_name(ast_childidx(method_ref_unqualified(lhs), 1));
 
-    if(!check_noalloc_receiver(opt, ast, lhs, r_type, name, typeargs))
+    if(!check_noalloc_receiver(opt, ast, lhs, r_type, r_type, false, name,
+      method_ref_typeargs(lhs)))
       return false;
   }
 
@@ -2602,8 +2617,8 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
   }
 
   // Look up the original method definition for this method call.
-  deferred_reification_t* method_def = lookup(opt, lhs, ast_type(receiver),
-    ast_name(method));
+  deferred_reification_t* method_def = lookup_call(opt, lhs,
+    ast_type(receiver), ast_name(method), type_args, true, false);
   ast_t* method_ast = method_def->ast;
 
   pony_assert(ast_id(method_ast) == TK_FUN || ast_id(method_ast) == TK_BE ||
@@ -3018,7 +3033,7 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type)
   }
 
   ast_t* method = method_ref_unqualified(lhs);
-  ast_t* typeargs = (method != lhs) ? ast_childidx(lhs, 1) : NULL;
+  ast_t* typeargs = method_ref_typeargs(lhs);
   token_id caps[FUN_CAP_MAX];
   int count = lookup_method_caps(opt, method, type,
     ast_name(ast_childidx(method, 1)), typeargs, caps);

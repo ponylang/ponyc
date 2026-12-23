@@ -370,21 +370,6 @@ static void report_unresolved_method(pass_opt_t* opt, ast_t* call_ast,
     "its receiver", method_name);
 }
 
-static bool is_method_member_in_type(pass_opt_t* opt, ast_t* receiver,
-  ast_t* member, const char* method_name)
-{
-  deferred_reification_t* probe = lookup_try(opt, receiver, member,
-    method_name, true);
-
-  if(probe == NULL)
-    return false;
-
-  token_id id = ast_id(probe->ast);
-  deferred_reify_free(probe);
-
-  return (id != TK_FVAR) && (id != TK_FLET) && (id != TK_EMBED);
-}
-
 static bool verify_method_field_not_referenced(pass_opt_t* opt,
   ast_t* call_ast, ast_t* fun_def, const consume_field_ctx_t* ctx,
   consume_funs_t* consume_funs_map)
@@ -456,7 +441,7 @@ static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
       for(ast_t* member = ast_child(receiver_type); member != NULL;
         member = ast_sibling(member))
       {
-        if(is_method_member_in_type(opt, receiver, member, method_name))
+        if(lookup_has_method(member, method_name))
         {
           if(first_match == NULL)
             first_match = member;
@@ -482,7 +467,7 @@ static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
       for(ast_t* member = ast_child(receiver_type); member != NULL;
         member = ast_sibling(member))
       {
-        if(!is_method_member_in_type(opt, receiver, member, method_name))
+        if(!lookup_has_method(member, method_name))
           continue;
 
         consume_funs_t trial_map;
@@ -559,8 +544,7 @@ static bool verify_receiver_type_field_not_referenced(pass_opt_t* opt,
         return false;
       }
 
-      ast_t* typeargs = (ast_id(ast_child(call_ast)) == ast_id(call_ast)) ?
-        ast_childidx(call_ast, 1) : NULL;
+      ast_t* typeargs = method_ref_typeargs(call_ast);
       astlist_t* methods = lookup_reachable_methods(opt, method_def,
         typeargs);
       deferred_reify_free(method_def);

@@ -12984,6 +12984,42 @@ TEST_F(VerifyTest, ConsumeVarFieldIsectContainingUnionMarker)
     " or in any function called.");
 }
 
+TEST_F(VerifyTest, ConsumeVarFieldIsectContainingUnionWithoutCommonSignature)
+{
+  // `lookup` finds no method for the union, because A's doesn't agree with C's.
+  // The call uses B's.
+  const char* src =
+    "interface A\n"
+    "  fun ref m(x: (U8 | None)): (U8 | None)\n"
+    "  fun one()\n"
+
+    "interface B\n"
+    "  fun ref m(x: U8): U8\n"
+    "  fun two()\n"
+
+    "interface C\n"
+    "  fun ref m(x: U8): U8\n"
+    "  fun three()\n"
+
+    "interface D\n"
+    "  fun four()\n"
+
+    "type Union is ((A & B) | C)\n"
+
+    "class iso Token\n"
+
+    "actor Main\n"
+    "  var c: Token\n"
+    "  new create(env: Env) => c = Token\n"
+    "  fun ref go[X: (Union & D)](x: X) =>\n"
+    "    c = take(consume c, x.m(9))\n"
+    "  fun take(t: Token, u: U8): Token^ => consume t";
+
+  TEST_ERRORS_1(src,
+    "Cannot call functions on traits or interfaces after field consume or in "
+    "any function called.");
+}
+
 TEST_F(VerifyTest, ConsumeVarFieldIsectContainingUnionAndTrait)
 {
   const char* src =
@@ -17440,6 +17476,45 @@ TEST_F(VerifyTest, RuntimeOverrideDefaultsSkipsUnreachableDefault)
     "    Helper.configure[U8](rto)";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, RuntimeOverrideDefaultsCallsUnionWithoutCommonSignature)
+{
+  // `lookup` finds no method for the union, because A's doesn't agree with C's.
+  // The call uses B's.
+  const char* src =
+    "interface val A\n"
+    "  fun m(x: (U8 | None)): (U8 | None)\n"
+    "  fun one()\n"
+
+    "interface val B\n"
+    "  fun m(x: U8): U8\n"
+    "  fun two()\n"
+
+    "interface val C\n"
+    "  fun m(x: U8): U8\n"
+    "  fun three()\n"
+
+    "interface val D\n"
+    "  fun four()\n"
+
+    "primitive P\n"
+    "  fun apply[X: (((A & B) | C) & D)](x: X): U8 => x.m(9)\n"
+
+    "primitive Q\n"
+    "  fun m(x: (U8 | None)): U8 => 8\n"
+    "  fun one() => None\n"
+    "  fun two() => None\n"
+    "  fun three() => None\n"
+    "  fun four() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) => P[Q](Q)";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
 }
 
 TEST_F(VerifyTest, RuntimeOverrideDefaultsCallsUnionMemberOnNonPrimitive)

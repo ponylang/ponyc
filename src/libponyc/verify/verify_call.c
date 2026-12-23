@@ -88,19 +88,17 @@ static bool check_partial_function_call(pass_opt_t* opt, ast_t* ast)
   ast_t* recv_type = ast_type(receiver);
   ast_t* effective_recv_type = method_ref_effective_receiver_type(ast,
     recv_type, opt);
-  deferred_reification_t* method_def = lookup_try(opt, receiver,
-    effective_recv_type, ast_name(method), true); // allow private types
+  ast_t* typeargs = method_ref_typeargs(ast);
+  deferred_reification_t* method_def = lookup_call(opt, receiver,
+    effective_recv_type, ast_name(method), typeargs, false, true);
 
   // The members of a type parameter's constraint can disagree on whether the
   // constructor can raise an error.
   ast_t* total = NULL;
 
   if(ast_id(ast) == TK_NEWBEREF)
-  {
-    bool qualified = ast_id(ast_child(ast)) == ast_id(ast);
     total = lookup_total_constructor(opt, receiver, effective_recv_type,
-      ast_name(method), qualified ? ast_childidx(ast, 1) : NULL);
-  }
+      ast_name(method), typeargs);
 
   if(effective_recv_type != recv_type)
     ast_free_unattached(effective_recv_type);
