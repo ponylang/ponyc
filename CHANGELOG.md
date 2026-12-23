@@ -534,6 +534,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix false errors for code that runs before a field's `consume` ([PR #8462](https://github.com/ponylang/ponyc/pull/8462))
 - Fix pony-lsp using the wrong columns after a character that isn't ASCII ([PR #8471](https://github.com/ponylang/ponyc/pull/8471))
 - Fix pony-lsp hover marking the wrong text ([PR #8475](https://github.com/ponylang/ponyc/pull/8475))
+- Fix pony-lsp ranges that end in the wrong place ([PR #8478](https://github.com/ponylang/ponyc/pull/8478))
 
 ### Added
 
