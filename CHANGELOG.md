@@ -539,6 +539,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `addressof` passing C a function with the wrong signature ([PR #8490](https://github.com/ponylang/ponyc/pull/8490))
 - Fix pony-lsp and pony-lint ignoring some specialized methods ([PR #8498](https://github.com/ponylang/ponyc/pull/8498))
 - Fix compiler crash on `this->` written in a bare lambda ([PR #8492](https://github.com/ponylang/ponyc/pull/8492))
+- Fix call that passed arguments to the wrong parameters on a union of equivalent types ([PR #8483](https://github.com/ponylang/ponyc/pull/8483))
 
 ### Added
 
