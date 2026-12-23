@@ -12825,3 +12825,11 @@ For a method with type parameters, this works only when the call writes at least
 
 The `\noalloc\` check had a related problem. A `\noalloc\` method could make a generic call on an intersection when only one type's method was `\noalloc\`, even if that method couldn't take the call's type arguments. The object could then run a method that allocates. That call is now an error.
 
+## Fix pony-lsp leaving guards and default values out of signatures
+
+Hover and signature help in pony-lsp didn't show the default values of parameters and type parameters, so you couldn't see which arguments you can leave out. They now show each default value as you wrote it, or `...` if it has more than one line.
+
+Hover on the declaration of a method didn't show its guard. Now it does, for example `iftype A <: U8 val`.
+
+If you called a method that has specialized versions, such as `Array.clone`, there was no hover and no signature help. You now get those of the version without a guard.
+
