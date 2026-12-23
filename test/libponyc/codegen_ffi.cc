@@ -292,6 +292,159 @@ TEST_P(CodegenFFIExtensionTest, MethodAddressResults)
   EXPECT_EQ(pony_result_extension(unbox), 'z');
 }
 
+// C gets a wrapper with its own convention for a Pony method where the two
+// conventions can differ. Of these targets, that's only 64-bit RISC-V.
+TEST_P(CodegenFFIExtensionTest, MethodAddressConvention)
+{
+  const char* src =
+    "use @call[None](f: Pointer[None])\n"
+    "trait T\n"
+    "  fun slot(a: F64, b: I8): I8\n"
+    "class A is T\n"
+    "  fun slot(a: F64, b: I8): I8 => b\n"
+    "  fun none() => None\n"
+    "  fun float(a: F64): F64 => a\n"
+    "  fun small(a: U16): U16 => a\n"
+    "  fun wide(a: U128, b: (U64, U128)): U128 => a\n"
+    "  fun not_taken(): U8 => 1\n"
+    "  fun @bare(a: U64): U64 => a\n"
+    "class B is T\n"
+    "  fun slot(a: F64, b: I8): I8 => 1\n"
+    // The constructor of N shares its vtable name with the method of M.
+    "trait M\n"
+    "  fun ref make()\n"
+    "class MA is M\n"
+    "  fun ref make() => None\n"
+    "class N\n"
+    "  new make() => None\n"
+    "interface Greater\n"
+    "  fun gt(a: U64): Bool\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    N.make()\n"
+    "    take_make(MA)\n"
+    "    take_boxed(U64(1))\n"
+    "    @call(addressof this.run)\n"
+    "    let a: A ref = A\n"
+    "    @call(addressof a.none)\n"
+    "    @call(addressof a.float)\n"
+    "    @call(addressof a.small)\n"
+    "    @call(addressof a.small)\n"
+    "    @call(addressof a.wide)\n"
+    "    @call(addressof a.bare)\n"
+    "    a.not_taken()\n"
+    "    take(a)\n"
+    "    take(B)\n"
+    "  fun take(t: T) => @call(addressof t.slot)\n"
+    "  fun take_make(m: M) => @call(addressof m.make)\n"
+    "  fun take_boxed(g: Greater box) => @call(addressof g.gt)\n"
+    "  be run() => None";
+
+  TEST_COMPILE(src);
+  bool rv64 = GetParam().rv64;
+
+  auto method = [&](const char* type, const char* name, token_id cap)
+  {
+    reach_type_t* t = reach_type_name(compile->reach, type, &opt);
+    return reach_method(t, cap, stringtab(opt.strtab, name), NULL, &opt);
+  };
+
+  unsigned void_wrappers = 0;
+
+  auto check_function = [&](LLVMValueRef func, bool wrapped, char extension)
+  {
+    ASSERT_NE(func, nullptr);
+    LLVMValueRef wrapper = LLVMGetNamedFunction(LLVMGetGlobalParent(func),
+      genname_program_fn(LLVMGetValueName(func), ".c_callback", opt.strtab));
+    ASSERT_EQ(wrapper != nullptr, wrapped && rv64);
+
+    if(wrapper == nullptr)
+      return;
+
+    EXPECT_NE(LLVMGetFirstUse(wrapper), nullptr);
+    EXPECT_EQ(LLVMGetFunctionCallConv(wrapper), (unsigned)LLVMCCallConv);
+    EXPECT_EQ(pony_result_extension(wrapper), extension);
+
+    LLVMValueRef call = LLVMGetFirstInstruction(
+      LLVMGetEntryBasicBlock(wrapper));
+    ASSERT_NE(LLVMIsACallInst(call), nullptr);
+    EXPECT_EQ(LLVMGetCalledValue(call), func);
+    EXPECT_EQ(LLVMGetInstructionCallConv(call), LLVMGetFunctionCallConv(func));
+    EXPECT_TRUE(LLVMIsTailCall(call));
+    LLVMValueRef ret = LLVMGetNextInstruction(call);
+    ASSERT_NE(LLVMIsAReturnInst(ret), nullptr);
+    bool is_void = LLVMGetTypeKind(LLVMTypeOf(call)) == LLVMVoidTypeKind;
+    EXPECT_EQ(LLVMGetNumOperands(ret), is_void ? 0 : 1);
+    void_wrappers += is_void;
+  };
+
+  auto check = [&](const char* type, const char* name, token_id cap,
+    bool wrapped, char extension)
+  {
+    SCOPED_TRACE(std::string(type) + "." + name);
+    reach_method_t* m = method(type, name, cap);
+    ASSERT_NE(m, nullptr);
+    check_function(((compile_method_t*)m->c_method)->func, wrapped, extension);
+  };
+
+  check("A", "none", TK_REF, true, '-');
+  check("A", "float", TK_REF, true, '-');
+  check("A", "small", TK_REF, true, 'z');
+  check("A", "wide", TK_REF, true, '-');
+  check("A", "not_taken", TK_REF, false, '-');
+  check("A", "bare", TK_AT, false, '-');
+  check("A", "slot", TK_REF, true, 's');
+  check("B", "slot", TK_REF, true, 's');
+
+  check("N", "make", TK_REF, true, '-');
+  check("Main", "run", TK_TAG, true, '-');
+
+  // A boxed number's slot has a function that unboxes the receiver.
+  reach_method_t* boxed = method("U64", "gt", TK_BOX);
+  ASSERT_NE(boxed, nullptr);
+  LLVMValueRef gt = ((compile_method_t*)boxed->c_method)->func;
+  check_function(LLVMGetNamedFunction(LLVMGetGlobalParent(gt),
+    genname_unbox(boxed->full_name, opt.strtab)), true, 'z');
+
+  EXPECT_EQ(void_wrappers, rv64 ? 1u : 0u);
+
+  // The address of a trait's method comes from the slot for C.
+  reach_method_t* slot = method("T", "slot", TK_REF);
+  ASSERT_NE(slot, nullptr);
+  EXPECT_EQ(slot->c_callback_index != UINT32_MAX, rv64);
+
+  reach_method_t* take = method("Main", "take", TK_REF);
+  ASSERT_NE(take, nullptr);
+  LLVMValueRef take_func = ((compile_method_t*)take->c_method)->func;
+  unsigned calls = 0;
+
+  for(LLVMBasicBlockRef block = LLVMGetFirstBasicBlock(take_func);
+    block != nullptr; block = LLVMGetNextBasicBlock(block))
+  {
+    for(LLVMValueRef inst = LLVMGetFirstInstruction(block); inst != nullptr;
+      inst = LLVMGetNextInstruction(inst))
+    {
+      if((LLVMIsACallInst(inst) == nullptr) ||
+        (LLVMGetCalledValue(inst) !=
+        LLVMGetNamedFunction(LLVMGetGlobalParent(take_func), "call")))
+        continue;
+
+      calls++;
+      LLVMValueRef load = LLVMGetOperand(inst, 0);
+      ASSERT_NE(LLVMIsALoadInst(load), nullptr);
+      LLVMValueRef address = LLVMGetOperand(load, 0);
+      ASSERT_NE(LLVMIsAGetElementPtrInst(address), nullptr);
+      LLVMValueRef index = LLVMGetOperand(address,
+        LLVMGetNumOperands(address) - 1);
+      ASSERT_NE(LLVMIsAConstantInt(index), nullptr);
+      EXPECT_EQ(LLVMConstIntGetZExtValue(index),
+        rv64 ? slot->c_callback_index : slot->vtable_index);
+    }
+  }
+
+  EXPECT_EQ(calls, 1u);
+}
+
 TEST_P(CodegenFFIExtensionTest, ExportedMethodResults)
 {
   // The compiler writes a header for the exported type.

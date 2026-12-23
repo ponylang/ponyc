@@ -1486,8 +1486,7 @@ void codegen_cleanup(compile_t* c)
 
   mutate_cleanup(&c->mutate);
   shadow_map_destroy(&c->shadow_map);
-  if(c->x86_32)
-    callback_map_destroy(&c->c_callbacks);
+  callback_map_destroy(&c->c_callbacks);
 
   holder_traces_destroy(&c->holder_traces);
 }
@@ -1973,13 +1972,22 @@ void codegen_mark_noalloc_call(compile_t* c, LLVMValueRef call)
 
 LLVMValueRef codegen_c_callback(compile_t* c, LLVMValueRef fun)
 {
-  if(!c->x86_32)
-    return codegen_resolve_function(c, fun);
+  LLVMAttributeRef ret = NULL;
 
-  unsigned inreg = LLVMGetEnumAttributeKindForName("inreg", 5);
-  LLVMAttributeRef ret = LLVMGetEnumAttributeAtIndex(fun,
-    LLVMAttributeReturnIndex, inreg);
-  if(ret == NULL)
+  if(c->x86_32)
+  {
+    unsigned inreg = LLVMGetEnumAttributeKindForName("inreg", 5);
+    ret = LLVMGetEnumAttributeAtIndex(fun, LLVMAttributeReturnIndex, inreg);
+  }
+
+  // On RISC-V, fastcc has more argument registers than C, and it chooses float
+  // registers by the CPU's features, where C goes by the ABI. reachable_fun in
+  // reach.c gives a trait's methods a slot for the wrapper on the same targets.
+  // Without the slot, C gets the method itself.
+  bool riscv_fast = (LLVMGetFunctionCallConv(fun) == LLVMFastCallConv) &&
+    target_is_riscv(c->opt->triple);
+
+  if((ret == NULL) && !riscv_fast)
     return codegen_resolve_function(c, fun);
 
   callback_entry_t key = { .method = fun };
@@ -2007,8 +2015,34 @@ LLVMValueRef codegen_c_callback(compile_t* c, LLVMValueRef fun)
   LLVMValueRef* args = (LLVMValueRef*)ponyint_pool_alloc_size(size);
   LLVMGetParams(wrapper, args);
   LLVMValueRef result = LLVMBuildCall2(builder, type, fun, args, count, "");
-  LLVMAddCallSiteAttribute(result, LLVMAttributeReturnIndex, ret);
-  LLVMBuildRet(builder, result);
+  LLVMSetInstructionCallConv(result, LLVMGetFunctionCallConv(fun));
+  LLVMSetTailCall(result, true);
+
+  if(ret != NULL)
+    LLVMAddCallSiteAttribute(result, LLVMAttributeReturnIndex, ret);
+
+  // C relies on the extension of the wrapper's result. The call needs it too to
+  // be a tail call.
+  static const char* const c_extensions[] = { "zeroext", "signext", NULL };
+
+  for(const char* const* name = c_extensions; *name != NULL; name++)
+  {
+    LLVMAttributeRef extension = LLVMGetEnumAttributeAtIndex(fun,
+      LLVMAttributeReturnIndex,
+      LLVMGetEnumAttributeKindForName(*name, strlen(*name)));
+
+    if(extension != NULL)
+    {
+      LLVMAddAttributeAtIndex(wrapper, LLVMAttributeReturnIndex, extension);
+      LLVMAddCallSiteAttribute(result, LLVMAttributeReturnIndex, extension);
+    }
+  }
+
+  if(LLVMGetTypeKind(LLVMGetReturnType(type)) == LLVMVoidTypeKind)
+    LLVMBuildRetVoid(builder);
+  else
+    LLVMBuildRet(builder, result);
+
   ponyint_pool_free_size(size, args);
   LLVMDisposeBuilder(builder);
 

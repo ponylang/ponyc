@@ -402,6 +402,9 @@ LLVMValueRef codegen_addfun(compile_t* c, const char* name, LLVMTypeRef type,
 
 void codegen_use_c_abi(compile_t* c, LLVMValueRef fun);
 
+// Returns the function that C must call to call the Pony method `fun`: a wrapper
+// with the C convention where the two conventions can differ, or `fun` itself.
+// Set the extension of `fun`'s result first.
 LLVMValueRef codegen_c_callback(compile_t* c, LLVMValueRef fun);
 
 /**
