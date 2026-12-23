@@ -2919,8 +2919,8 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   // The anonymous type goes in the file where the literal is written, so the
   // names in its text resolve there, and takes its name from that module.
   ast_t* written_file = ast_nearest(ast, TK_FILE);
-  ast_t* written_module = ast_nearest(written_file, TK_MODULE);
-  const char* c_id = module_hygienic_id_in(written_module, opt);
+  const char* c_id = module_hygienic_id_in(
+    ast_nearest(written_file, TK_MODULE), opt);
 
   ast_t* t_params;
   ast_t* t_args;
@@ -3023,10 +3023,10 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   ast_setflag(def, AST_FLAG_OBJECT_LITERAL);
 
   // A bare lambda, `__loc` and a partial application have no `create`. Their
-  // constructor gets a generated name, which can't clash with a name in the
-  // file.
-  const char* create_name = not_user_written ?
-    module_hygienic_id_in(written_module, opt) : "create";
+  // constructor has a name that a program can't write, so it can't clash with a
+  // name in the file. A hygienic id would shift the numbers in the names of the
+  // literals after this one, which a program can see through `__loc`.
+  const char* create_name = not_user_written ? "$create" : "create";
 
   // We will have a constructor in the type.
   BUILD(create, members,
