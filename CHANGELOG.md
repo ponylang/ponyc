@@ -509,6 +509,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid method calls on intersection types being rejected ([PR #8384](https://github.com/ponylang/ponyc/pull/8384))
 - Fix pony-lsp leaving guards and default values out of signatures ([PR #8417](https://github.com/ponylang/ponyc/pull/8417))
 - Fix C code compiled by ponyc using the wrong calling convention on Apple silicon ([PR #8414](https://github.com/ponylang/ponyc/pull/8414))
+- Fix release builds rejecting some `\noalloc\` calls through a trait ([PR #8406](https://github.com/ponylang/ponyc/pull/8406))
 
 ### Added
 
