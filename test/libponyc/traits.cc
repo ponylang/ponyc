@@ -10788,3 +10788,28 @@ TEST_F(ProvidedSpecializationsTest, SpecializationThatCanRunIsNotIgnored)
   const char* errs[] = {error, error, NULL};
   DO(test_expected_errors(src.c_str(), "traits", errs));
 }
+
+TEST_F(TraitsTest, OverrideOfSpecializedMethodWithLiteral)
+{
+  // The override goes back into the class when the inherited specializations are
+  // known. What is in its literals must still get every pass.
+  for(const char* method : {
+    "fun box f(y: U8 = 0): U8 => {(): U8 => try error else 0 end}()",
+    "fun box f(y: U8 = 0): U8 =>\n"
+    "    object fun g(): U8 => let z: U8 = 0; z end.g()",
+    "fun box f(y: U8 = 0): U8 => {(): U8 => while true do None end; 0}()",
+    "fun box f(y: U8 =\n"
+    "    object let z: U8 = {(): U8 => 0}() fun g(): U8 => z end.g()): U8 => y"})
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "trait T[A: Any val]\n"
+      "  fun box f(y: U8 = 0): U8 => 0\n"
+      "  fun box f(y: U8 = 0): U8 iftype A <: U8 => 1\n"
+      "class K is T[String]\n"
+      "  ") + method;
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}

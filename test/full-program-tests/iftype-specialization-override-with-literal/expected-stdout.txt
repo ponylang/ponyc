@@ -1,0 +1,7 @@
+default 3
+loops 9
+specialized 42
+unguarded 0
+bare 6
+inherits 0
+g 4 9
