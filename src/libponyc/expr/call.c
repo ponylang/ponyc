@@ -1292,7 +1292,7 @@ static bool result_safe_to_recover(pass_opt_t* opt, ast_t* lhs,
 {
   // The result of a chained method is always unused, even when the chain's
   // value, which is its receiver, is used.
-  return (ast_id(lhs) == TK_FUNCHAIN) ||
+  return (ast_id(lhs) == TK_FUNCHAIN) || (ast_id(lhs) == TK_BECHAIN) ||
     !is_result_needed(ast_parent(lhs), opt) ||
     safe_to_autorecover(receiver_type, result, EXTRACT, false, opt);
 }

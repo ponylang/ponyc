@@ -797,6 +797,17 @@ TEST_F(NamedArgsTest, ResultThatRulesOutRecovery)
       "\n", c.error));
   }
 
+  // A chain drops the result, also when the call resolves to a behaviour.
+  for(const char* type : {"(I1 iso & I2 iso)", "(I2 iso & I1 iso)",
+    "(I1 trn & I2 trn)", "(I2 trn & I1 trn)"})
+  {
+    DO(check(std::string(
+      "interface I1\n  fun tag one()\n  be f(a: U8, b: U8)\n"
+      "interface I2\n  fun ref f(b: U8, a: U8): (None | Any ref)\n"
+      "primitive P\n  fun apply(x: ") + type +
+      ") =>\n    x.>f(where a = 1, b = 2).one()\n", disagree));
+  }
+
   // The result depends on `this`. I2's method counts when the receiver can call
   // it on its own.
   struct { const char* cap; const char* result; bool can_call; } views[] =
