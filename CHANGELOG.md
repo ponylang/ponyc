@@ -513,6 +513,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiling object literals and lambdas for another platform ([PR #8421](https://github.com/ponylang/ponyc/pull/8421))
 - Fix compiler crash on a field whose type is a union with a redundant member ([PR #8419](https://github.com/ponylang/ponyc/pull/8419))
 - Fix pony-lsp ranges of methods that reach into other methods ([PR #8425](https://github.com/ponylang/ponyc/pull/8425))
+- Fix lambda types missing their type parameters in errors ([PR #8426](https://github.com/ponylang/ponyc/pull/8426))
 
 ### Added
 
