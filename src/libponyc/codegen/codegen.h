@@ -159,6 +159,8 @@ typedef struct compile_frame_t
   bool gc_entry_declined;
   // The last call whose every target is a recursive collecting copy.
   LLVMValueRef gc_recursive_result;
+  // That call goes to a collecting dispatch.
+  bool gc_recursive_dispatch;
   bool is_function;
   // True for lexical scope frames; false for loop and try frames, which do not
   // hold locals.

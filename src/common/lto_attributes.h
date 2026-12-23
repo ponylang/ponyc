@@ -19,6 +19,17 @@
 // says that no function the call can reach allocates.
 #define PONY_ATTR_NOALLOC "pony.noalloc"
 
+// Marks a call to a collecting copy, or to a dispatch that calls one, whose
+// caller doesn't poll before it returns, because the copy does. OptimizeGcCalls
+// (src/libponylto/gc_calls.cc) must not send a marked call to the ordinary
+// method, which doesn't poll.
+//
+// Every collecting copy that such a call can reach has the attribute too. LLVM
+// can merge two equal copies and turn one into a function that only calls the
+// other. That call gets the attributes of the function it calls, so it has the
+// mark.
+#define PONY_ATTR_GC_NEEDS_POLL "pony.gc.needs_poll"
+
 // Marks a function that ponyc generated. LTO can also see the definitions of C
 // functions, from the runtime or from a C library that is built for LTO.
 #define PONY_ATTR_GENERATED "pony.generated"

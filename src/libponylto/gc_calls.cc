@@ -64,6 +64,19 @@ bool isAllocationFunction(const Function* callee)
   return false;
 }
 
+// Whether an instruction in `f` that writes to `address` can write state that a
+// collection depends on. A write to the function's own stack slot can't. When
+// `early` is set, link-time inlining hasn't run, so a Pony function contains no
+// runtime code, and its own writes can't either. Later, it can contain runtime
+// code.
+static bool can_write_gc_state(const Function& f, const Value* address,
+  bool early)
+{
+  if(early && f.getMetadata(PONY_MD_ABI) != nullptr)
+    return false;
+  return !isa<AllocaInst>(getUnderlyingObject(address));
+}
+
 static bool can_allocate(Function* root, bool early,
   SmallPtrSetImpl<Function*>& allocation_free)
 {
@@ -86,11 +99,8 @@ static bool can_allocate(Function* root, bool early,
           if(inst.mayWriteToMemory())
           {
             auto* store = dyn_cast<StoreInst>(&inst);
-            if(store == nullptr)
-              return true;
-            bool pony_store = early && f->getMetadata(PONY_MD_ABI) != nullptr;
-            if(!pony_store &&
-              !isa<AllocaInst>(getUnderlyingObject(store->getPointerOperand())))
+            if(store == nullptr ||
+              can_write_gc_state(*f, store->getPointerOperand(), early))
               return true;
           }
           continue;
@@ -106,7 +116,11 @@ static bool can_allocate(Function* root, bool early,
           continue;
         if(callee->isIntrinsic())
         {
-          if(call->mayWriteToMemory() && !isa<LifetimeIntrinsic>(call))
+          if(!call->mayWriteToMemory() || isa<LifetimeIntrinsic>(call))
+            continue;
+          auto* intrinsic = dyn_cast<MemIntrinsic>(call);
+          if(intrinsic == nullptr ||
+            can_write_gc_state(*f, intrinsic->getRawDest(), early))
             return true;
           continue;
         }
@@ -197,11 +211,15 @@ static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
   // that some redirected call passes poison or undef for.
   SmallVector<bool, 8> strip(ordinary->arg_size(), false);
   SmallVector<bool, 8> poisoned(ordinary->arg_size(), false);
+  // Read the mark from the call's own attributes. CallBase::hasFnAttr also
+  // reads the called function's attributes, and every recursive copy has this
+  // one.
   for(User* user : collecting.users())
   {
     auto* call = dyn_cast<CallInst>(user);
     if(call == nullptr || call->getCalledFunction() != &collecting ||
-      call->hasOperandBundles() || call->isMustTailCall())
+      call->hasOperandBundles() || call->isMustTailCall() ||
+      call->getAttributes().hasFnAttr(PONY_ATTR_GC_NEEDS_POLL))
       continue;
     auto meaningless_unused =
       attributes_to_drop_on_redirect(*call, collecting, *ordinary);

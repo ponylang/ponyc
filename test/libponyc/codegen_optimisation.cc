@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <platform.h>
+#include <pkg/package.h>
 
 #include <algorithm>
 #include <fstream>
@@ -3917,6 +3918,40 @@ TEST_F(CodegenOptimisationTest, DispatchTailCallToNonRecursiveKeepsExitPoll)
   EXPECT_EQ(3u, polls_in("Main_ref_walk_", ".gc"));
 }
 
+TEST_F(CodegenOptimisationTest, DispatchTailCallToRecursiveSkipsExitPoll)
+{
+  // Every step that the call can reach is recursive and polls before it
+  // returns, also Other's, which isn't in a call cycle with walk. So walk needs
+  // no exit poll. With one, LLVM couldn't turn the call into a jump, and walk
+  // and Back's step would need stack for every level.
+  const char* src =
+    "actor Main\n"
+    "  var _v: Visitor ref = Back\n"
+    "  new create(env: Env) =>\n"
+    "    run(3)\n"
+    "    swap()\n"
+    "  be swap() => _v = Other\n"
+    "  be run(n: U64) => walk(n)\n"
+    "  fun ref walk(n: U64): U64 =>\n"
+    "    if n == 0 then return 0 end\n"
+    "    Array[U64]\n"
+    "    _v.step(this, n - 1)\n"
+    "interface Visitor\n"
+    "  fun ref step(main: Main ref, n: U64): U64\n"
+    "class Back\n"
+    "  fun ref step(main: Main ref, n: U64): U64 =>\n"
+    "    Array[U64]\n"
+    "    main.walk(n)\n"
+    "class Other\n"
+    "  fun ref step(main: Main ref, n: U64): U64 =>\n"
+    "    if n == 0 then return 0 end\n"
+    "    Array[U64]\n"
+    "    step(main, n - 1)";
+  TEST_COMPILE(src);
+  // Entry and `return 0`.
+  EXPECT_EQ(2u, polls_in("Main_ref_walk_", ".gc"));
+}
+
 TEST_F(CodegenOptimisationTest, NestedReturnedBranchesPollOnce)
 {
   // The inner `if` is the value of the outer match's first case, so only its
@@ -5212,6 +5247,186 @@ static void count_borrows(llvm::Function& fn, const char* descriptor,
           if(store->getValueOperand() == borrow)
             (*stored)++;
     }
+}
+
+TEST_F(CodegenOptimisationTest, PostLinkKeepsTheTailCallThatPollsForItsCaller)
+{
+  // climb makes garbage at every level and doesn't poll before it returns,
+  // because it ends in a call to a recursive method's collecting copy, which
+  // polls. drop doesn't allocate. The call must stay on the copy all the same,
+  // or no poll runs while the recursion unwinds.
+  struct { const char* name; const char* receiver; const char* debug; } cases[]
+    = {
+      {"direct", "", ""},
+      {"dispatched", "_dropper.", ""},
+      // Reach finds drop's call to climb, but the release build leaves it out.
+      {"cycle only in debug", "",
+        "    if Platform.debug() then climb(0) end\n"}};
+  set_builtin(nullptr);
+  for(auto& test : cases)
+  {
+    SCOPED_TRACE(test.name);
+    std::string drop =
+      "  fun \\noinline\\ ref drop(n: USize): USize =>\n"
+      "    if n == 0 then return 0 end\n" + std::string(test.debug) +
+      "    drop(n - 1)\n";
+    std::string src =
+      "actor Main\n"
+      "  var _scratch: Array[U8] = Array[U8]\n"
+      "  let _dropper: Dropper = Down\n"
+      "  new create(env: Env) =>\n"
+      "    run(env, env.args.size())\n"
+      "  be run(env: Env, n: USize) =>\n"
+      "    let level = climb(n)\n"
+      "    env.out.print(level.string() + Up.drop(n).string())\n"
+      "  fun ref climb(n: USize): USize =>\n"
+      "    if n > 0 then\n"
+      "      climb(n - 1)\n"
+      "      _scratch = Array[U8].init(0, 1000)\n"
+      "    end\n"
+      "    " + std::string(test.receiver) + "drop(n)\n" + drop +
+      "interface Dropper\n"
+      "  fun ref drop(n: USize): USize\n"
+      "class Down\n"
+      "  fun \\noinline\\ ref drop(n: USize): USize =>\n"
+      "    if n == 0 then return 0 end\n"
+      "    drop(n - 1)\n"
+      "class Up\n"
+      "  fun \\noinline\\ ref drop(n: USize): USize =>\n"
+      "    if n == 0 then return 1 end\n"
+      "    drop(n - 1)\n";
+    // The calls to drop in climb's copy, and in a dispatcher that isn't inlined
+    // into it.
+    auto inspect = [](llvm::Module& module, Lto)
+    {
+      size_t calls = 0;
+      for(auto& function : module)
+      {
+        llvm::StringRef caller = function.getName();
+        if(!(caller.contains("_climb_") && caller.ends_with(".gc")) &&
+          !caller.ends_with(".gc.dispatch"))
+          continue;
+        for(auto& block : function)
+          for(auto& inst : block)
+          {
+            auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+            if(call == nullptr || call->getCalledFunction() == nullptr)
+              continue;
+            llvm::StringRef name = call->getCalledFunction()->getName();
+            if(!name.contains("_drop_"))
+              continue;
+            EXPECT_TRUE(name.contains(".gc"))
+              << caller.str() << " calls " << name.str();
+            calls++;
+          }
+      }
+      EXPECT_GT(calls, 0u);
+    };
+    DO(post_link(src.c_str(), inspect, RootCopies::made, Modules::all));
+  }
+}
+
+TEST_F(CodegenOptimisationTest, PostLinkKeepsATailCallToAMergedCopy)
+{
+  // The two instantiations of drop are equal. LLVM turns the copy of one into a
+  // function that only calls the copy of the other. The calls come from another
+  // package, so one of them reaches drop through that function. The copy polls
+  // for its caller, as in PostLinkKeepsTheTailCallThatPollsForItsCaller.
+  module_add_magic_src("dn",
+    "primitive Down\n"
+    "  fun \\noinline\\ drop[A: Any val](n: USize): USize =>\n"
+    "    if n == 0 then return 0 end\n"
+    "    drop[A](n - 1)\n", &opt);
+  const char* src =
+    "use \"dn\"\n"
+    "actor Main\n"
+    "  var _scratch: Array[U8] = Array[U8]\n"
+    "  new create(env: Env) =>\n"
+    "    run(env, env.args.size())\n"
+    "  be run(env: Env, n: USize) =>\n"
+    "    let a = climb_a(n)\n"
+    "    let b = climb_b(n)\n"
+    "    env.out.print(a.string() + b.string())\n"
+    "  fun ref climb_a(n: USize): USize =>\n"
+    "    if n > 0 then\n"
+    "      climb_a(n - 1)\n"
+    "      _scratch = Array[U8].init(0, 1000)\n"
+    "    end\n"
+    "    Down.drop[U8](n)\n"
+    "  fun ref climb_b(n: USize): USize =>\n"
+    "    if n > 0 then\n"
+    "      climb_b(n - 1)\n"
+    "      _scratch = Array[U8].init(0, 1000)\n"
+    "    end\n"
+    "    Down.drop[U64](n)";
+  set_builtin(nullptr);
+  auto inspect = [](llvm::Module& module, Lto)
+  {
+    size_t calls = 0;
+    for(auto& function : module)
+    {
+      if(!function.getName().ends_with(".gc"))
+        continue;
+      for(auto& block : function)
+        for(auto& inst : block)
+        {
+          auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+          if(call == nullptr || call->getCalledFunction() == nullptr)
+            continue;
+          llvm::StringRef name = call->getCalledFunction()->getName();
+          if(!name.contains("_drop_"))
+            continue;
+          EXPECT_TRUE(name.ends_with(".gc"))
+            << function.getName().str() << " calls " << name.str();
+          calls++;
+        }
+    }
+    EXPECT_GT(calls, 0u);
+  };
+  DO(post_link(src, inspect, RootCopies::made, Modules::all));
+}
+
+TEST_F(CodegenOptimisationTest, PostLinkMovesMemoryInTheOrdinaryMethod)
+{
+  // Array.remove moves the elements with llvm.memmove. Neither it nor drain
+  // allocates, so the calls to drain go to the ordinary method, which has no
+  // polls.
+  const char* src =
+    "class Shifter\n"
+    "  fun \\noinline\\ drain(a: Array[U8] ref, k: USize) =>\n"
+    "    var i: USize = 0\n"
+    "    while i < k do\n"
+    "      a.remove(0, 1)\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(env, env.args.size())\n"
+    "  be run(env: Env, k: USize) =>\n"
+    "    let a = Array[U8].init(1, 100)\n"
+    "    Shifter.drain(a, k)\n"
+    "    env.out.print(a.size().string())";
+  set_builtin(nullptr);
+  auto inspect = [](llvm::Module& module, Lto)
+  {
+    size_t calls = 0;
+    for(auto& function : module)
+      for(auto& block : function)
+        for(auto& inst : block)
+        {
+          auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+          if(call == nullptr || call->getCalledFunction() == nullptr)
+            continue;
+          llvm::StringRef name = call->getCalledFunction()->getName();
+          if(!name.contains("_drain_"))
+            continue;
+          EXPECT_FALSE(name.contains(".gc"))
+            << function.getName().str() << " calls " << name.str();
+          calls++;
+        }
+    EXPECT_GT(calls, 0u);
+  };
+  DO(post_link(src, inspect, RootCopies::made, Modules::all));
 }
 
 // A program whose recursive method _rec keeps an object of `fields` U64 fields
