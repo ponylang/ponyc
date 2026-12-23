@@ -665,6 +665,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Require an `iftype` specialization to use the default method's parameter names ([PR #8496](https://github.com/ponylang/ponyc/pull/8496))
 - Report more partial functions that can't raise an error ([PR #8522](https://github.com/ponylang/ponyc/pull/8522))
 - Reject `consume this` in constructors ([PR #8524](https://github.com/ponylang/ponyc/pull/8524))
+- Reject tuples after `...` in FFI calls ([PR #8534](https://github.com/ponylang/ponyc/pull/8534))
 
 ## [0.78.2] - 2026-11-12
 
