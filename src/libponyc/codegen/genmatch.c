@@ -17,7 +17,6 @@
 #include "../type/alias.h"
 #include "../type/cap.h"
 #include "../type/typealias.h"
-#include "../type/lookup.h"
 #include "ponyassert.h"
 
 typedef enum
@@ -174,37 +173,14 @@ static match_weight_t case_weight(compile_t* c, ast_t* ast)
   return WEIGHT_NONE;
 }
 
+// The type that a value pattern tests the operand for. In generic code, the eq
+// method that gen_pattern_eq calls can take more types than the one that the
+// type checker used. A runtime type test ignores capabilities, and the type
+// checker compared the operand's capabilities only with the parameter of the
+// method that it used. So test for that parameter's type.
 static ast_t* eq_param_type(compile_t* c, ast_t* pattern)
 {
-  ast_t* pattern_type = deferred_reify(c->frame->reify, ast_type(pattern),
-    c->opt);
-
-  if(has_isect(pattern_type))
-  {
-    // gen_pattern_eq can call a method that takes more types than the eq method
-    // that the type checker used. A runtime type test ignores capabilities, and
-    // the type checker compared the operand's capabilities only with the
-    // parameter of the method that it used. So test for that parameter's type.
-    ast_free_unattached(pattern_type);
-    return reach_pattern_eq_type(c->frame->reify, pattern, c->opt);
-  }
-
-  // Pass from=NULL so lookup skips its private-access checks (which are gated on
-  // from != NULL && opt != NULL). Codegen must not re-enforce access control,
-  // which is why this historically passed a NULL opt; but opt is now needed so
-  // the subtype machinery (is_bare) can intern into this compilation's table.
-  deferred_reification_t* fun = lookup(c->opt, NULL, pattern_type, c->str_eq);
-
-  AST_GET_CHILDREN(fun->ast, cap, id, typeparams, params, result, guard,
-    partial);
-  ast_t* param = ast_child(params);
-  ast_t* type = ast_childidx(param, 1);
-
-  ast_t* r_type = deferred_reify(fun, type, c->opt);
-
-  ast_free_unattached(pattern_type);
-  deferred_reify_free(fun);
-  return r_type;
+  return reach_pattern_eq_type(c->frame->reify, pattern, c->opt);
 }
 
 static bool check_nominal(compile_t* c, LLVMValueRef desc, ast_t* pattern_type,

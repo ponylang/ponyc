@@ -88,18 +88,16 @@ struct reach_method_t
   reach_param_t* params;
   reach_type_t* result;
 
-  // The type `result` was made from, for a method of an intersection, or of a
-  // union with one in it, whose signature combines its members' methods or is
-  // that of one call or one `addressof`. NULL for any other method. A method
-  // that forwards for such a method has NULL too, until a call or an
-  // `addressof` on its own type shares it.
+  // The type `result` was made from, for a method of a union or an intersection
+  // whose signature combines its members' methods or is that of one call or one
+  // `addressof`. NULL for any other method. A method that forwards for such a
+  // method has NULL too, until a call or an `addressof` on its own type shares
+  // it.
   ast_t* combined_result;
 
-  // No object can have this method, so a call never runs. Either the methods
-  // that this one combines take different numbers of arguments, have a
-  // parameter whose types no method can accept together, or have results with
-  // no value in common. Or an object would need both a bare and an ordinary
-  // method of this name.
+  // No call can run this method. Either the methods that it combines take
+  // different numbers of arguments, or have types that no method can combine.
+  // Or an object would need both a bare and an ordinary method of this name.
   bool conflict;
 
   // A call to the method can raise an error.
@@ -257,8 +255,8 @@ void reach(reach_t* r, ast_t* type, const char* name, ast_t* typeargs,
 
 /**
  * Returns the type of the operand that the type checker approved for a value
- * pattern whose type has an intersection. It's the parameter of the eq method
- * that the pattern was checked with. The caller frees it.
+ * pattern. It's the parameter of the eq method that the pattern was checked
+ * with. The caller frees it.
  */
 ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
   pass_opt_t* opt);
@@ -342,10 +340,11 @@ reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
 /**
  * The method that `call`, a TK_CALL node, uses. m is the method that the call
  * reaches. If m is a bare method of an intersection, or of a union with one in
- * it, m has the types of one member's method. `call` can be checked against
- * another member's. When m's types don't fit the call's arguments or result,
- * this is a method that has m's type for each part that fits, and a type that
- * the value fits for each other part. Reach adds it if t doesn't have one.
+ * it, m can have the types of one member's method while `call` was checked
+ * against another member's. When m's types don't fit the call's arguments or
+ * result, this is a method that has m's type for each part that fits, and a
+ * type that the value fits for each other part. Reach adds it if t doesn't have
+ * one.
  */
 reach_method_t* reach_bare_call_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, deferred_reification_t* reify, ast_t* call,

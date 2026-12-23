@@ -2185,9 +2185,9 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
 
   // The call was type-checked with the result type its receiver's type
   // declares. The method reached can have a narrower one (an override, a type
-  // argument that narrows the declared result, or the combined results of an
-  // intersection's members), so finish_call_result converts the value to the
-  // call's own type unless the caller asked for the narrow value
+  // argument that narrows the declared result, or the combined results of the
+  // members of a union or an intersection), so finish_call_result converts the
+  // value to the call's own type unless the caller asked for the narrow value
   // (gen_call_narrow). reachable_call (reach/reach.c) reaches that type;
   // without it, rt in finish_call_result is NULL and the value isn't converted.
   if((r != NULL) && !is_constructor && !is_chain &&

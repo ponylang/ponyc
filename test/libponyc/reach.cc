@@ -509,6 +509,53 @@ TEST_F(ReachTest, IsectMethodReachedOnMembersThatHaveIt)
   ASSERT_FALSE(foo_reached("other"));
 }
 
+// No member's method fits the others, so the union's method takes what they all
+// take and returns what any of them returns.
+TEST_F(ReachTest, UnionMethodCombinesMembersMethods)
+{
+  const char* src =
+    "class A\n"
+    "  fun foo(a: (U32 | None)): U8 => 1\n"
+
+    "class B\n"
+    "  fun foo(a: (U32 | String)): (U8 | String) ? => error\n"
+
+    "interface I\n"
+    "  fun foo(a: U32): (U8 | String) ?\n"
+
+    "primitive P\n"
+    "  fun apply[X: I ref](x: X) => try x.foo(1)? end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let ab: (A | B) = A\n"
+    "    let ba: (B | A) = A\n"
+    "    P[(A | B)](ab)\n"
+    "    P[(B | A)](ba)";
+
+  TEST_COMPILE(src, "reach");
+
+  const char* names[] = {"ab", "ba"};
+  const char* results[] = {"(U8 ref | String ref)", "(U8 ref | String ref)"};
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    const char* name = names[i];
+    SCOPED_TRACE(name);
+    ast_t* ast = type_of(name);
+    ASSERT_NE(ast, (void*)NULL);
+    reach_type_t* t = reach_type(compile->reach, ast, &opt);
+    ASSERT_NE(t, (void*)NULL);
+    reach_method_t* m = reach_method(t, TK_REF, stringtab(opt.strtab, "foo"),
+      NULL, &opt);
+    ASSERT_NE(m, (void*)NULL);
+    ASSERT_EQ(m->param_count, (size_t)1);
+    ASSERT_STREQ("U32 val", ast_print_type(m->params[0].ast, opt.strtab));
+    ASSERT_STREQ(results[i], ast_print_type(m->result->ast, opt.strtab));
+    ASSERT_TRUE(m->partial);
+  }
+}
+
 // A generic function that instantiates itself with an ever-deeper type
 // argument (Bar.apply[A] calls Bar.apply[Pair[A]]) requires an unbounded number
 // of reachable types/methods. Reachability used to chase this until it ran out
