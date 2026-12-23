@@ -621,8 +621,7 @@ typedef struct partial_widen_ctx_t
 
 // True if widening a bound partial-application element to union `vc_resolved`
 // preserves capture aliasing and the whole-argument sendability and box apply
-// invariants recorded in `partial`. Paired with `partial_application_cap` in
-// `call.c`, which tests `box->arg <: param` to pick `box` vs `ref` apply.
+// invariants recorded in `partial`.
 static bool can_widen_partial_capture(pass_opt_t* opt, ast_t* vc_resolved,
   const partial_widen_ctx_t* partial)
 {
@@ -856,7 +855,7 @@ void coerce_tuple_to_target(pass_opt_t* opt, ast_t* expr,
 }
 
 void coerce_tuple_to_target_for_partial(pass_opt_t* opt, ast_t* expr,
-  ast_t* target_type)
+  ast_t* target_type, bool fits_box)
 {
   if((expr == NULL) || (target_type == NULL))
     return;
@@ -868,7 +867,7 @@ void coerce_tuple_to_target_for_partial(pass_opt_t* opt, ast_t* expr,
 
   partial_widen_ctx_t partial;
   partial.preserve_sendable = sendable(orig_type, opt);
-  partial.preserve_box = false;
+  partial.preserve_box = fits_box;
 
   if(!partial.preserve_sendable)
   {
@@ -876,18 +875,6 @@ void coerce_tuple_to_target_for_partial(pass_opt_t* opt, ast_t* expr,
     partial.preserve_sendable =
       safe_to_autorecover(val_type, orig_type, WRITE, true, opt);
     ast_free_unattached(val_type);
-  }
-
-  ast_t* box_cap = ast_from(orig_type, TK_BOX);
-  ast_t* box_orig = viewpoint_type(box_cap, orig_type, opt);
-  ast_free_unattached(box_cap);
-
-  if(box_orig != NULL)
-  {
-    partial.preserve_box = is_subtype(box_orig, target_type, NULL, opt);
-
-    if(box_orig != orig_type)
-      ast_free_unattached(box_orig);
   }
 
   coerce_tuple_to_target_impl(opt, expr, target_type, false, &partial);

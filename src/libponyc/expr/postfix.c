@@ -38,6 +38,41 @@ static bool is_method_called(pass_opt_t* opt, ast_t* ast)
   return false;
 }
 
+ast_t* typeparam_constructor_result(ast_t* type, token_id cap, ast_t* ast)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+    {
+      ast_t* result = ast_dup(type);
+
+      type_convert(result, CAPENTRY_CONSTRUCTOR, cap, cap, TK_NONE,
+        type_eph(result), ast);
+
+      type_set_eph(result, TK_EPHEMERAL);
+      return result;
+    }
+
+    case TK_ARROW:
+      return typeparam_constructor_result(ast_childidx(type, 1), cap, ast);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return NULL;
+
+      ast_t* result = typeparam_constructor_result(unfolded, cap, ast);
+      ast_free_unattached(unfolded);
+      return result;
+    }
+
+    default:
+      return NULL;
+  }
+}
+
 static bool constructor_type(pass_opt_t* opt, ast_t* ast, token_id cap,
   ast_t* type, ast_t** resultp)
 {
@@ -98,13 +133,7 @@ static bool constructor_type(pass_opt_t* opt, ast_t* ast, token_id cap,
       }
 
       // Alter the return type of the method.
-      type = ast_dup(type);
-
-      type_convert(type, CAPENTRY_CONSTRUCTOR, cap, cap, TK_NONE,
-        type_eph(type), ast);
-
-      type_set_eph(type, TK_EPHEMERAL);
-      ast_replace(resultp, type);
+      ast_replace(resultp, typeparam_constructor_result(type, cap, ast));
 
       // This could this be an actor.
       ast_setid(ast, TK_NEWBEREF);

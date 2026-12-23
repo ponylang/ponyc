@@ -196,6 +196,26 @@ static ast_t* capture_type_unwritable(pass_opt_t* opt, ast_t* capture,
   return NULL;
 }
 
+ast_t* captured_value_type(pass_opt_t* opt, ast_t* type, ast_t* scope)
+{
+  // The type becomes a field's type in the literal's object, where `this` is
+  // the object. A viewpoint of `this` in it means the enclosing method's
+  // receiver, so it takes that receiver's capability.
+  ast_t* r_type = viewpoint_this_as_receiver(type, opt);
+  ast_t* a_type = alias(r_type, opt);
+
+  if(a_type != r_type)
+    ast_free_unattached(r_type);
+
+  if(is_typecheck_error(a_type))
+    return a_type;
+
+  // The field is in the literal's class, outside every iftype.
+  ast_t* written = typeparam_write_for_literal(opt, a_type, scope);
+  ast_free_unattached(a_type);
+  return written;
+}
+
 // For an enclosing-type field definition, return the aliased type as seen
 // through `this` in the current method (viewpoint-adapted). For a local,
 // parameter, or earlier literal field/capture, return its aliased type,
@@ -494,35 +514,16 @@ bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast)
     }
     else
     {
-      // The type becomes a field's type in the lambda's object, where `this`
-      // is the lambda. A viewpoint of `this` in it means the enclosing method's
-      // receiver, so it takes that receiver's capability.
-      ast_t* r_type = viewpoint_this_as_receiver(ast_type(value), opt);
-      computed_type = alias(r_type, opt);
+      computed_type = captured_value_type(opt, ast_type(value), ast);
 
-      if(computed_type != r_type)
-        ast_free_unattached(r_type);
-
-      if(is_typecheck_error(computed_type))
+      if(computed_type == NULL)
       {
+        capture_type_unwritable(opt, ast, ast_type(value));
         ok = false;
       }
-      else
+      else if(is_typecheck_error(computed_type))
       {
-        // The field is in the literal's class, outside every iftype.
-        ast_t* written = typeparam_write_for_literal(opt, computed_type, ast);
-        ast_free_unattached(computed_type);
-
-        if(written == NULL)
-        {
-          capture_type_unwritable(opt, ast, ast_type(value));
-          ok = false;
-          computed_type = NULL;
-        }
-        else
-        {
-          computed_type = written;
-        }
+        ok = false;
       }
     }
   }
