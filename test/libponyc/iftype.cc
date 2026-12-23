@@ -6273,3 +6273,66 @@ TEST_F(IftypeTest, InheritedSpecializationTypeParamRefersToGuardedOne)
     ASSERT_TRUE(typeparam_refs_match_guard(ast_childidx(spec, 2), spec));
   }
 }
+
+TEST_F(IftypeTest, ErrorInTypeOfConditionIsReportedOnce)
+{
+  // The type is copied into the constraint of the narrowed type parameter.
+  const char* arg = "type argument is outside its constraint";
+  const char* view =
+    "only 'this', refcaps, and type parameters can be viewpoints";
+
+  struct
+  {
+    const char* method;
+    const char* err;
+  } const cases[] = {
+    {"  fun f[A: Any #any]() =>\n"
+      "    iftype A <: G[String] then None end\n", arg},
+    {"  fun f[A: Any #any]() => None\n"
+      "  fun f[A: Any #any]() iftype A <: G[String] => None\n", arg},
+    {"  fun f[A: Any #any]() => None\n"
+      "  fun f[A: Any #any]() iftype A <: U8 or A <: G[String] => None\n",
+      arg},
+    {"  fun f[A: Any #any]() =>\n"
+      "    iftype A <: H[Foo box->Foo ref] then None end\n", view},
+    {"  fun f[A: Any #any]() => None\n"
+      "  fun f[A: Any #any]() iftype A <: H[Foo box->Foo ref] => None\n",
+      view},
+    {"  fun f[A: Any #any]() =>\n"
+      "    {() => iftype A <: G[String] then None end}\n", arg},
+    {"  fun f[A: H[Foo box->Foo ref]]() =>\n"
+      "    iftype A <: Any ref then None end\n", view},
+    {"  fun f[A: G[String]]() =>\n"
+      "    iftype A <: Any ref then None end\n"
+      "    iftype A <: Any ref then None end\n", arg},
+    {"  fun f[A: Any #any]() =>\n"
+      "    iftype A <: U8 then None elseif A <: G[String] then None end\n",
+      arg},
+    {"  fun f[A: Any #any, B: Any #any]() =>\n"
+      "    iftype (A, B) <: (U8, G[String]) then None end\n", arg}};
+
+  for(auto& test : cases)
+  {
+    TearDown();
+    SetUp();
+    SCOPED_TRACE(test.method);
+    std::string src = std::string(
+      "class Foo\n"
+      "class G[X: U8]\n"
+      "class H[X]\n"
+      "primitive P\n") + test.method;
+    TEST_ERROR(src.c_str(), test.err);
+  }
+
+  // Two errors in one type are still two.
+  TearDown();
+  SetUp();
+  const char* src =
+    "class Foo\n"
+    "class G[X: U8]\n"
+    "primitive P\n"
+    "  fun f[A: Any #any]() =>\n"
+    "    iftype A <: (G[String] | G[Foo]) then None end\n";
+  const char* errs[] = {arg, arg, NULL};
+  DO(test_expected_errors(src, "ir", errs));
+}
