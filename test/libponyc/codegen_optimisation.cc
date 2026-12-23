@@ -121,6 +121,11 @@ protected:
   // attribute that LLVM would infer for it.
   void run_function_attrs()
   {
+    run_function_attrs_on(*llvm::unwrap(compile->module));
+  }
+
+  static void run_function_attrs_on(llvm::Module& module)
+  {
     llvm::PassBuilder PB;
     llvm::LoopAnalysisManager LAM;
     llvm::FunctionAnalysisManager FAM;
@@ -141,7 +146,7 @@ protected:
     llvm::ModulePassManager MPM;
     MPM.addPass(
       llvm::createModuleToPostOrderCGSCCPassAdaptor(std::move(CGPM)));
-    MPM.run(*llvm::unwrap(compile->module), MAM);
+    MPM.run(module, MAM);
   }
 
   static void run_heap_to_stack_on(llvm::Module& module)
@@ -2776,6 +2781,97 @@ TEST_F(CodegenOptimisationTest,
   check_declarations(*module, Walk::after_optimise);
   check_unknown(*module);
   check_narrow(*module);
+}
+
+TEST_F(CodegenOptimisationTest, RuntimeMemoryAttributesCoverTheRuntimeCode)
+{
+#if !PONY_RUNTIME_BITCODE
+  GTEST_SKIP() << "this build makes no runtime bitcode";
+#elif defined(PONY_SANITIZER)
+  GTEST_SKIP() << "a sanitizer adds calls to the runtime bitcode";
+#else
+  // The memory attribute that ponyc gives a runtime function must allow
+  // everything that the function does, or LLVM can move or remove a call that
+  // it must keep. The test compares each one with what LLVM infers from the
+  // runtime's code. It doesn't check the attributes of parameters: LLVM infers
+  // no readnone for a pointer that a function only stores.
+  opt.release = true;
+
+  // Consecutive sends of traced arguments make the optimiser declare
+  // pony_chain.
+  const char* src =
+    "actor Sink\n"
+    "  be take(s: String) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s = Sink\n"
+    "    s.take(\"aa\")\n"
+    "    s.take(\"bbb\")\n"
+    "    s.take(\"cccc\")";
+  TEST_COMPILE(src);
+  DO(optimise());
+  auto* program = llvm::unwrap(compile->module);
+
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic diagnostic;
+  auto runtime = llvm::parseIRFile(PONY_RUNTIME_BITCODE_PATH, diagnostic,
+    context);
+  ASSERT_NE(nullptr, runtime) << PONY_RUNTIME_BITCODE_PATH << ": "
+    << diagnostic.getMessage().str();
+
+  // What a failed assertion does isn't counted. The comment above
+  // codegen_set_runtime_attrs gives the reason.
+  if(auto* fail = runtime->getFunction("ponyint_assert_fail"))
+  {
+    fail->deleteBody();
+    fail->setDoesNotAccessMemory();
+  }
+
+  run_function_attrs_on(*runtime);
+
+  std::set<std::string> compared;
+  for(auto& declaration : *program)
+  {
+    std::string name = declaration.getName().str();
+    auto claimed = declaration.getMemoryEffects();
+    auto* definition = runtime->getFunction(name);
+    if(!declaration.isDeclaration() || (definition == nullptr) ||
+      definition->isDeclaration() ||
+      (claimed == llvm::MemoryEffects::unknown()))
+      continue;
+
+    compared.insert(name);
+    auto inferred = definition->getMemoryEffects();
+    std::string effects;
+    llvm::raw_string_ostream(effects) << "claimed " << claimed <<
+      ", inferred " << inferred;
+
+    if(name != "pony_ctx")
+    {
+      EXPECT_TRUE((claimed | inferred) == claimed) << name << ": " << effects;
+      continue;
+    }
+
+    // The attribute of pony_ctx leaves out its read of this_scheduler. The
+    // comment in codegen_set_runtime_attrs says why that's safe.
+    EXPECT_TRUE(inferred.onlyReadsMemory()) << name << ": " << effects;
+    for(auto& inst : llvm::instructions(*definition))
+    {
+      if(!inst.mayReadFromMemory())
+        continue;
+      auto* load = llvm::dyn_cast<llvm::LoadInst>(&inst);
+      ASSERT_NE(nullptr, load) << "pony_ctx reads memory without a load";
+      EXPECT_EQ("this_scheduler", llvm::getUnderlyingObject(
+        load->getPointerOperand())->getName().str());
+    }
+  }
+
+  // The loop skips a function that isn't declared, has no memory attribute, or
+  // has no definition in the runtime. This fails if it skipped one of these.
+  EXPECT_EQ((std::set<std::string>{"pony_chain", "pony_ctx", "pony_gc_recv",
+    "pony_gc_send", "ponyint_become"}), compared);
+#endif
 }
 
 TEST_F(CodegenOptimisationTest, ArrayLiteralHasNoGrowPath)
