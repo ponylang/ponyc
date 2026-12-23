@@ -21,6 +21,12 @@ ast_t* typeparam_constraint(ast_t* typeparamref);
 // that is a subtype of it, so the result is NULL for that too.
 ast_t* typeparam_nominal_def(ast_t* type);
 
+// Whether a type argument for the type parameter `def` could be a `member`,
+// a member of a union in its constraint. False only when no type argument can,
+// because an iftype or a guard narrowed `def`, or because of the rest of the
+// constraint.
+bool typeparam_can_be(ast_t* def, ast_t* member, pass_opt_t* opt);
+
 // Resolve a type-parameter definition (TK_TYPEPARAM) to the canonical root of
 // its ast_data chain. Every TK_TYPEPARAM's data points one step toward the
 // original definition set during the scope pass; copies — made via ast_dup or

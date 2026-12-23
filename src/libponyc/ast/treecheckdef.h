@@ -638,7 +638,11 @@ RULE(type_cap,
 // One recorded change. Its fields are packed into its integer value.
 RULE(cap_entry, LEAF, TK_CAPENTRY);
 RULE(arg_order, ONE_OR_MORE(arg_index), TK_ARGORDER);
+
+// While the expr pass works on a call, this can have the TK_NAMEDARG or
+// TK_UPDATEARG of its argument as a child. check_disputed_names removes it.
 RULE(arg_index, LEAF, TK_ARGINDEX);
+
 RULE(id, HAS_TYPE(type) HAS_DATA, TK_ID);
 RULE(int_literal, HAS_TYPE(type), TK_INT);
 RULE(literal_type, LEAF, TK_LITERAL, TK_LITERALBRANCH);

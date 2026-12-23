@@ -4,6 +4,7 @@
 #include <platform.h>
 #include "../ast/ast.h"
 #include "../pass/pass.h"
+#include "../type/reify.h"
 
 PONY_EXTERN_C_BEGIN
 
@@ -45,6 +46,13 @@ typedef struct infer_names_t
 ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* params, ast_t* positional,
   ast_t* error_at, const infer_names_t* names);
+
+// Whether `typeargs`, inferred for the method `from`, are the only ones that
+// the same call can get from inference for the method `to`, when each argument
+// is at the same position in both. If so, and if `to` rejects them, inference
+// can't make the call work with `to`. False when that isn't certain.
+bool infer_gives_same(pass_opt_t* opt, ast_t* typeargs,
+  deferred_reification_t* from, deferred_reification_t* to);
 
 // True when a parameter at this position is bindable: the type mentions at
 // least one type parameter from the given list in a direct or nested position.
