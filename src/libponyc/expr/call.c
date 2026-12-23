@@ -908,16 +908,12 @@ static bool apply_default_arg(pass_opt_t* opt, ast_t* receiver_type,
 
   if(ast_id(ast_child(def_arg)) == TK_LOCATION)
   {
-    // Default argument is __loc. Expand call location.
-    ast_t* arg = *argp;
-    ast_t* location = expand_location(arg, opt);
-    ast_add(arg, location);
-    ast_setid(arg, TK_SEQ);
-
+    // Default argument is __loc. Expand call location. The omitted argument can
+    // have been through the expr pass already, and then the pass skips it.
+    ast_t* arg = ast_from(*argp, TK_SEQ);
+    ast_add(arg, expand_location(*argp, opt));
     ast_exclude_mutations(arg, ast_mutation_exclusions(def_arg));
-
-    if(!ast_passes_subtree(&location, opt, PASS_EXPR))
-      return false;
+    ast_replace(argp, arg);
   }
   else
   {
