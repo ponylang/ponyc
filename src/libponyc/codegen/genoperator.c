@@ -654,6 +654,22 @@ static LLVMValueRef assign_local(compile_t* c, LLVMValueRef l_value,
   return result;
 }
 
+// Whether `ast` is the object that the current method constructs, or an object
+// embedded in it. A constructor only runs on memory that the runtime just
+// allocated: an object of its own, or an embed field of an object that is being
+// constructed.
+static bool is_object_in_construction(compile_t* c, ast_t* ast)
+{
+  while(ast_id(ast) == TK_EMBEDREF)
+    ast = ast_child(ast);
+
+  // A nested block has a frame of its own, without the method.
+  reach_method_t* m = c->frame->function->reach_method;
+
+  return (ast_id(ast) == TK_THIS) && (m != NULL) &&
+    (ast_id(m->fun->ast) == TK_NEW);
+}
+
 static LLVMValueRef assign_field(compile_t* c, LLVMValueRef l_value,
   LLVMValueRef r_value, ast_t* l_type, ast_t* r_type,
   bool owner_has_finaliser, bool native_storage)
@@ -841,8 +857,11 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
       bool has_finaliser = (p_t != NULL) &&
         (((compile_type_t*)p_t->c_type)->final_fn != NULL);
 
+      bool native_storage = (p_t != NULL) && (p_t->underlying == TK_STRUCT) &&
+        !is_object_in_construction(c, ast_child(left));
+
       LLVMValueRef ret = assign_field(c, l_value, r_value, l_type, r_type,
-        has_finaliser, p_t != NULL && p_t->underlying == TK_STRUCT);
+        has_finaliser, native_storage);
 
       ast_free_unattached(p_type);
       ast_free_unattached(l_type);

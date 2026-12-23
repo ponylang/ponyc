@@ -2112,16 +2112,12 @@ TEST_F(CodegenOptimisationTest, CheckedStoreInCalleeKeepsCallerObjectOnHeap)
   EXPECT_EQ(1u, count_alloc_calls(*run));
 }
 
-// The two check counts record a limit of the pass, not a requirement. The
-// pass removes a constructor's check only when the inliner has put the
-// constructor in the function that allocates the object. A later store into
-// the object keeps its check too: the constructor call returns the object,
-// and the store's address comes from that result. A pass that removed checks
-// at link time would change the two counts. The allocation count is a
-// requirement: whenever a check remains, the object must stay on the heap. A
-// constructor can't have a \noinline\ annotation, so the test marks the
-// constructor's function.
-TEST_F(CodegenOptimisationTest, ConstructorNotInlinedKeepsCheckAndHeap)
+// A constructor only runs on new memory, so a store into a field of `this`
+// needs no check there, whether or not the constructor is inlined. A later
+// store into the object needs none either: its address comes from the
+// allocation, not from the result of the constructor call. A constructor can't
+// have a \noinline\ annotation, so the test marks the constructor's function.
+TEST_F(CodegenOptimisationTest, ConstructorNotInlinedHasNoStoreChecks)
 {
   DO(compile_slot_methods(
     "  fun run(p: Payload, n: U64): Payload =>\n"
@@ -2133,14 +2129,128 @@ TEST_F(CodegenOptimisationTest, ConstructorNotInlinedKeepsCheckAndHeap)
 
   auto* create = function_containing("Slot_ref_create");
   ASSERT_NE(nullptr, create);
-  EXPECT_EQ(1u, count_store_checks(*create));
+  EXPECT_EQ(0u, count_store_checks(*create));
   auto* run = function_containing("Runner_box_run");
   ASSERT_NE(nullptr, run);
-  EXPECT_EQ(1u, count_store_checks(*run));
-  ASSERT_EQ(1u, count_alloc_calls(*run));
-  DO(run_function_attrs());
-  DO(run_heap_to_stack());
+  EXPECT_EQ(0u, count_store_checks(*run));
   EXPECT_EQ(1u, count_alloc_calls(*run));
+}
+
+// Codegen leaves the check out before any pass runs. It only does that for a
+// store through `this`, into the object in construction or an object embedded
+// in it.
+TEST_F(CodegenOptimisationTest, OnlyStoresThroughThisInConstructorsHaveNoCheck)
+{
+  const char* src =
+    "class Payload\n"
+    "struct Inner\n"
+    "  var payload: Payload\n"
+    "  new create(p: Payload) => payload = p\n"
+    "struct Outer\n"
+    "  embed inner: Inner\n"
+    "  var payload: Payload\n"
+    "  new create(p: Payload) =>\n"
+    "    inner = Inner(p)\n"
+    "    payload = p\n"
+    "    inner.payload = p\n"
+    "    this.inner.payload = p\n"
+    "  new nested(p: Payload, n: U64) =>\n"
+    "    inner = Inner(p)\n"
+    "    if n == 1 then payload = p else payload = p end\n"
+    "    while n == 2 do payload = p end\n"
+    "    try payload = p; error else payload = p end\n"
+    "    match n | 3 => payload = p else inner.payload = p end\n"
+    "  new other_object(p: Payload, that: Outer) =>\n"
+    "    inner = Inner(p)\n"
+    "    payload = p\n"
+    "    that.payload = p\n"
+    "    if true then that.inner.payload = p end\n"
+    "  new partial(p: Payload) ? =>\n"
+    "    inner = Inner(p)\n"
+    "    payload = p\n"
+    "    if false then error end\n"
+    "  fun ref set(p: Payload) =>\n"
+    "    payload = p\n"
+    "    inner.payload = p\n"
+    "class Holder\n"
+    "  embed inner: Inner\n"
+    "  new create(p: Payload) =>\n"
+    "    inner = Inner(p)\n"
+    "    inner.payload = p\n"
+    "actor Main\n"
+    "  embed inner: Inner\n"
+    "  new create(env: Env) =>\n"
+    "    let p: Payload ref = Payload\n"
+    "    inner = Inner(p)\n"
+    "    inner.payload = p\n"
+    "    let o: Outer ref = Outer(p)\n"
+    "    Outer.nested(p, 1)\n"
+    "    Outer.other_object(p, o)\n"
+    "    try Outer.partial(p)? end\n"
+    "    o.set(p)\n"
+    "    Holder(p)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+
+  // An actor's constructor has two functions with this name.
+  auto checks = [&](const char* name) -> size_t
+  {
+    size_t functions = 0;
+    size_t count = 0;
+
+    for(auto& function : *llvm::unwrap(compile->module))
+    {
+      if(function.isDeclaration() || !function.getName().contains(name))
+        continue;
+
+      functions++;
+      count += count_store_checks(function);
+    }
+
+    EXPECT_NE(0u, functions) << name;
+    return count;
+  };
+
+  EXPECT_EQ(0u, checks("Inner_ref_create"));
+  EXPECT_EQ(0u, checks("Outer_ref_create"));
+  EXPECT_EQ(0u, checks("Outer_ref_nested"));
+  EXPECT_EQ(2u, checks("Outer_ref_other_object"));
+  EXPECT_EQ(0u, checks("Outer_ref_partial"));
+  EXPECT_EQ(2u, checks("Outer_ref_set"));
+  EXPECT_EQ(0u, checks("Holder_ref_create"));
+  EXPECT_EQ(0u, checks("Main_tag_create"));
+}
+
+// The value of a partial constructor call is the new object too.
+TEST_F(CodegenOptimisationTest, StoreAfterPartialConstructorHasNoCheck)
+{
+  const char* src =
+    "class Payload\n"
+    "struct Slot\n"
+    "  var payload: Payload\n"
+    "  new partial(p: Payload, n: U64) ? =>\n"
+    "    payload = p\n"
+    "    if n == 1 then error end\n"
+    "class Runner\n"
+    "  fun run(p: Payload, n: U64): Payload ? =>\n"
+    "    let s = Slot.partial(p, n)?\n"
+    "    s.payload = p\n"
+    "    s.payload\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    try Runner.run(Payload, 3)? end";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  auto* constructor = function_containing("Slot_ref_partial");
+  ASSERT_NE(nullptr, constructor);
+  constructor->addFnAttr(llvm::Attribute::NoInline);
+  DO(optimise());
+
+  auto* run = function_containing("Runner_box_run");
+  ASSERT_NE(nullptr, run);
+  EXPECT_EQ(0u, count_store_checks(*run));
 }
 
 // HeapToStack keeps an object on the heap when a call to

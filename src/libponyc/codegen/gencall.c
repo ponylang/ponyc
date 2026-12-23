@@ -1896,9 +1896,12 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   if(reach_method_is_bare_void(m))
     r = codegen_resolve_global(c, c->none_instance);
 
-  // Class constructors return void, expression result is the receiver.
-  if(((ast_id(postfix) == TK_NEWREF) || (ast_id(postfix) == TK_NEWBEREF)) &&
-     (t->underlying == TK_CLASS))
+  // The value of a class or struct constructor call is the receiver. A class
+  // constructor returns void. A struct constructor returns the receiver, but
+  // its result hides from RemoveNativeStoreChecksOfNewObjects that a later
+  // store goes to the new object.
+  if(is_new_call &&
+    ((t->underlying == TK_CLASS) || (t->underlying == TK_STRUCT)))
   {
     r = args[0];
     if(final_object != NULL)
