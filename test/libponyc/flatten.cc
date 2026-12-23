@@ -1477,9 +1477,9 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointRejected)
 }
 
 // The scope pass copies an iftype's supertype into a narrowed type
-// parameter's constraint. Flatten checks the copy as the program's text, so it
-// reports the left-nested viewpoint at the written position twice.
-TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeTypeArgRejectedTwice)
+// parameter's constraint. Flatten checks both, and the error at the written
+// position is reported once.
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeTypeArgRejected)
 {
   const char* src =
     "class Foo\n"
@@ -1490,10 +1490,10 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeTypeArgRejectedTwice)
     "      None\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 5, 23));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 23));
 }
 
-TEST_F(FlattenTest, WrittenLeftNestedViewpointInMethodGuardTypeArgRejectedTwice)
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInMethodGuardTypeArgRejected)
 {
   const char* src =
     "class Foo\n"
@@ -1502,10 +1502,10 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInMethodGuardTypeArgRejectedTwice)
     "  fun f(): U8 iftype A <: Box2[(B->C)->Foo ref] => 1\n"
     "  fun f(): U8 => 0";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 4, 33));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 4, 33));
 }
 
-TEST_F(FlattenTest, WrittenLeftNestedViewpointInOrGuardTypeArgRejectedTwice)
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInOrGuardTypeArgRejected)
 {
   const char* src =
     "class Foo\n"
@@ -1514,10 +1514,10 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInOrGuardTypeArgRejectedTwice)
     "  fun f(): U8 iftype A <: Box2[(B->C)->Foo ref] or A <: Foo ref => 1\n"
     "  fun f(): U8 => 0";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 4, 33));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 4, 33));
 }
 
-TEST_F(FlattenTest, WrittenLeftNestedViewpointInTupleIftypeRejectedTwice)
+TEST_F(FlattenTest, WrittenLeftNestedViewpointInTupleIftypeRejected)
 {
   const char* src =
     "class Foo\n"
@@ -1528,7 +1528,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInTupleIftypeRejectedTwice)
     "      None\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 5, 29));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 29));
 }
 
 // A value read through a class type has a viewpoint type whose left side is
@@ -2272,8 +2272,8 @@ TEST_F(FlattenTest, WrittenForbiddenTypeArgInDefaultReportedOnce)
 
 // The scope pass copies a written supertype, in an iftype condition or a
 // method guard, into a narrowed constraint. Flatten checks the original and
-// the copy, so it reports the viewpoint at the written position twice.
-TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeTypeArgRejectedTwice)
+// the copy, and the error at the written position is reported once.
+TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeTypeArgRejected)
 {
   const char* src =
     "class Foo\n"
@@ -2284,11 +2284,11 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeTypeArgRejectedTwice)
     "      None\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 5, 22));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 22));
 }
 
 TEST_F(FlattenTest,
-  WrittenClassOriginViewpointInMethodGuardTypeArgRejectedTwice)
+  WrittenClassOriginViewpointInMethodGuardTypeArgRejected)
 {
   const char* src =
     "class Foo\n"
@@ -2297,10 +2297,10 @@ TEST_F(FlattenTest,
     "  fun f(): U8 iftype A <: Box2[Foo box->C] => 1\n"
     "  fun f(): U8 => 0";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 4, 32));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 4, 32));
 }
 
-TEST_F(FlattenTest, WrittenClassOriginViewpointInOrGuardTypeArgRejectedTwice)
+TEST_F(FlattenTest, WrittenClassOriginViewpointInOrGuardTypeArgRejected)
 {
   const char* src =
     "class Foo\n"
@@ -2309,10 +2309,10 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointInOrGuardTypeArgRejectedTwice)
     "  fun f(): U8 iftype A <: Box2[Foo box->C] or A <: Foo ref => 1\n"
     "  fun f(): U8 => 0";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 4, 32));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 4, 32));
 }
 
-TEST_F(FlattenTest, WrittenClassOriginViewpointInTupleIftypeRejectedTwice)
+TEST_F(FlattenTest, WrittenClassOriginViewpointInTupleIftypeRejected)
 {
   const char* src =
     "class Foo\n"
@@ -2323,7 +2323,7 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointInTupleIftypeRejectedTwice)
     "      None\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 2, 5, 28));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 28));
 }
 
 // Writing a trait default's literal text out of the iftype leaves a top-level
@@ -2864,8 +2864,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_Iftype)
     "      let g: T->T1 ref = C\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "type parameter constraint has no valid capability",
+  TEST_ERRORS_1(src,
     "type parameter constraint has no valid capability");
 }
 
@@ -2892,8 +2891,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_MethodGuard)
     "  fun f[T: Any val](x: T->T1 ref) iftype T <: Any ref => None\n"
     "  fun f[T: Any val](x: T->T1 ref) => None";
 
-  TEST_ERRORS_2(src,
-    "type parameter constraint has no valid capability",
+  TEST_ERRORS_1(src,
     "type parameter constraint has no valid capability");
 }
 
@@ -2922,8 +2920,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_LambdaBody)
     "        let g: T->T1 ref = C\n"
     "      end }";
 
-  TEST_ERRORS_2(src,
-    "type parameter constraint has no valid capability",
+  TEST_ERRORS_1(src,
     "type parameter constraint has no valid capability");
 }
 
@@ -2938,8 +2935,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_Aliased)
     "      let g: T!->T1 ref = C\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "type parameter constraint has no valid capability",
+  TEST_ERRORS_1(src,
     "type parameter constraint has no valid capability");
 }
 
@@ -2955,8 +2951,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_AliasOfTypeParam)
     "      let g: V[T]->T1 ref = C\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "type parameter constraint has no valid capability",
+  TEST_ERRORS_1(src,
     "type parameter constraint has no valid capability");
 }
 
@@ -2971,8 +2966,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_NestedArrow)
     "      let g: ref->(T->T1 ref) = C\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "type parameter constraint has no valid capability",
+  TEST_ERRORS_1(src,
     "type parameter constraint has no valid capability");
 }
 
@@ -2987,8 +2981,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_NestedArrowInUnion)
     "      let g: this->(T->T1 ref | None) = None\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "type parameter constraint has no valid capability",
+  TEST_ERRORS_1(src,
     "type parameter constraint has no valid capability");
 }
 
@@ -3004,8 +2997,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_NestedArrowInAlias)
     "      let g: ref->V[T] = C\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "type parameter constraint has no valid capability",
+  TEST_ERRORS_1(src,
     "type parameter constraint has no valid capability");
 }
 
@@ -3020,8 +3012,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_Tuple)
     "      let g: T->(T1 ref, T1 val) = (C, C)\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "type parameter constraint has no valid capability",
+  TEST_ERRORS_1(src,
     "type parameter constraint has no valid capability");
 }
 
@@ -3037,9 +3028,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_TypeArgument)
     "      let g: ref->G[T->T1 ref] = G[T->T1 ref]\n"
     "    end";
 
-  TEST_ERRORS_3(src,
-    "type parameter constraint has no valid capability",
-    "type parameter constraint has no valid capability",
+  TEST_ERRORS_1(src,
     "type parameter constraint has no valid capability");
 }
 
@@ -3055,8 +3044,7 @@ TEST_F(FlattenTest, ViewpointThroughImpossibleTypeParam_NestedArrowUnderAlias)
     "      let g: W[Y]->(T->T1 ref) = C\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "type parameter constraint has no valid capability",
+  TEST_ERRORS_1(src,
     "type parameter constraint has no valid capability");
 }
 
@@ -3099,9 +3087,7 @@ TEST_F(FlattenTest, ViewpointThroughTypeParamNarrowedToTuple)
     "      let g: T->T1 ref = C\n"
     "    end";
 
-  TEST_ERRORS_2(src,
-    "constraint contains a tuple; tuple types can't be used as type "
-    "constraints",
+  TEST_ERRORS_1(src,
     "constraint contains a tuple; tuple types can't be used as type "
     "constraints");
 }

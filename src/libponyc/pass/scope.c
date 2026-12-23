@@ -581,7 +581,12 @@ static ast_t* make_iftype_typeparam(pass_opt_t* opt, ast_t* subtype,
     return NULL;
   }
 
+  // The later passes check both the types that are written and the copies in the
+  // new constraint. Report an error in both only once.
   ast_t* current_constraint = ast_childidx(def, 1);
+  ast_set_in_copy(supertype);
+  ast_set_in_copy(current_constraint);
+
   ast_t* new_constraint = ast_dup(supertype);
   if(!constraint_is_self(current_constraint, def, name))
   {
@@ -969,7 +974,9 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
   const char* name = ast_name(ast_childidx(first_sub, 1));
 
   // Build union of supertypes from all branches. All branches must constrain
-  // the same type parameter.
+  // the same type parameter. An error in a supertype and in its copy is reported
+  // only once.
+  ast_set_in_copy(first_super);
   ast_t* union_super = ast_dup(first_super);
 
   ast_t* other = ast_sibling(first);
@@ -996,6 +1003,8 @@ static ast_result_t scope_iftype_guard_or(pass_opt_t* opt, ast_t* ast)
       ast_free_unattached(union_super);
       return AST_ERROR;
     }
+
+    ast_set_in_copy(o_super);
 
     BUILD(u, union_super,
       NODE(TK_UNIONTYPE,
