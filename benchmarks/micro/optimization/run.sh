@@ -30,7 +30,8 @@ trap 'rm -rf "$WORK"' EXIT
 [[ -x "$PONYC_A" ]] || die "not executable: $PONYC_A"
 [[ -x "$PONYC_B" ]] || die "not executable: $PONYC_B"
 
-BENCHMARKS=(heap2stack inline-heap2stack compute vec-math cross-package message-send)
+BENCHMARKS=(heap2stack inline-heap2stack compute vec-math cross-package
+  cross-package-store message-send)
 
 echo "A: $PONYC_A"
 echo "B: $PONYC_B"
