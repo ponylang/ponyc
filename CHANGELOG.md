@@ -523,6 +523,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix pony-lsp rename overwriting code and missing methods ([PR #8455](https://github.com/ponylang/ponyc/pull/8455))
 - Fix `File.sync` and `File.datasync` reporting an error on success on Windows ([PR #8450](https://github.com/ponylang/ponyc/pull/8450))
 - Fix `_final` being rejected when it can't send a message ([PR #8454](https://github.com/ponylang/ponyc/pull/8454))
+- Fix an error in the type of an `iftype` condition being reported twice ([PR #8452](https://github.com/ponylang/ponyc/pull/8452))
 
 ### Added
 
