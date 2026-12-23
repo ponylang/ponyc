@@ -4674,7 +4674,7 @@ let w: U32 = (var _: U32)
 
 A Pony program can consume a `var` field and reassign it in the same expression. Previously, the compiler aborted with an assertion failure when the reassignment expression or a called method accessed a `var` field of the same name on a parameter or an expression receiver (such as `m.c` or `get_obj().c`). This abort happened even when the receiver had a different type with the same field name.
 
-The compiler now compiles these `var` field accesses on different types instead of aborting. For an access on the consumed field's owner type that runs after the `consume`, the compiler reports `Cannot reference consumed field or a field of the same type after consume or in any function called.` instead of aborting.
+The compiler now compiles these `var` field accesses on different types instead of aborting. For an access on the consumed field's owner type that runs after the `consume`, the compiler reports an error, such as `can't use 'm.c' while 'c' is consumed, because the compiler can't tell them apart`, instead of aborting.
 
 ## Fix a trait's abstract method default argument being checked again in every subtrait
 
@@ -9774,7 +9774,7 @@ class Foo
 
 The rest of the assignment follows the same rules as for any other consume of that field. After the `consume`, code can't read the field, including from the `with` object's `dispose()` or another called method. It also can't leave the assignment through an error from a partial call, or through `return`, `break`, or `continue`, before the field gets its new value.
 
-Consuming the field in a `for` loop's iterator also works when the iterator is a class. When the iterator's type is an interface, such as `Iterator[U8]`, `ponyc` reports "Cannot call functions on traits or interfaces after field consume or in any function called". An assignment whose `with` initialiser consumes the field and that runs a loop after the `consume` also works.
+Consuming the field in a `for` loop's iterator also works when the iterator is a class. When the iterator's type is an interface, such as `Iterator[U8]`, `ponyc` reports "can't iterate here while 's' is consumed, because the compiler can't tell which methods this loop calls". An assignment whose `with` initialiser consumes the field and that runs a loop after the `consume` also works.
 
 ## Require an auth to make a `net` backend
 
@@ -13530,7 +13530,7 @@ To fix it, pass the argument:
     f = (Take.drop(consume f); d.go(0); recover C end)
 ```
 
-The errors for code that uses the field after the `consume`, such as "Cannot reference consumed field or a field of the same type after consume or in any function called", now name the field in their Info line: "'f' is consumed here". Before, the line said "field consumed here". `ponyc` now reports each such place in the assignment. Before, it reported only the first one. In a called method, it still reports only the first place for each consumed field.
+The errors for code that uses the field after the `consume`, such as "can't assign to 'f' while it's consumed", now name the field in their Info line: "'f' is consumed here". Before, the line said "field consumed here". `ponyc` now reports each such place in the assignment. Before, it reported only the first one. For a call, it reports one error, at the call. It doesn't show every place in the called code.
 
 ## Fix pony-lsp using the wrong columns after a character that isn't ASCII
 

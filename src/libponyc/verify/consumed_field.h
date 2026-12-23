@@ -16,11 +16,38 @@ PONY_EXTERN_C_BEGIN
 // that it calls while the field is consumed.
 typedef struct consumed_field_t consumed_field_t;
 
-// An error message and the node it is for.
+// Why code can't run while a field is consumed.
+typedef enum consumed_field_error_kind_t
+{
+  CONSUMED_FIELD_NO_ERROR,
+  // It uses a field that can be the consumed one.
+  CONSUMED_FIELD_USE,
+  // It writes something that the consumed field was reached through.
+  CONSUMED_FIELD_PARENT_WRITE,
+  // It consumes something that the consumed field was reached through.
+  CONSUMED_FIELD_PARENT_CONSUME,
+  // It refers to a method of a trait or an interface, so the method that runs
+  // isn't known.
+  CONSUMED_FIELD_UNKNOWN_METHOD,
+  // Internal error: it refers to a method that its receiver doesn't have.
+  CONSUMED_FIELD_UNRESOLVED_METHOD,
+  // Internal error: it is an iftype in a copy of a default argument, and the
+  // default argument doesn't have the iftype.
+  CONSUMED_FIELD_IFTYPE_SOURCE
+} consumed_field_error_kind_t;
+
+// The kind of an error and the node that has it. The node can be in called
+// code. It is:
+// - a TK_FVARREF for CONSUMED_FIELD_USE
+// - a TK_FVARREF or a TK_VARREF for CONSUMED_FIELD_PARENT_WRITE
+// - a TK_CONSUME for CONSUMED_FIELD_PARENT_CONSUME
+// - a method reference for CONSUMED_FIELD_UNKNOWN_METHOD and
+//   CONSUMED_FIELD_UNRESOLVED_METHOD
+// - a TK_IFTYPE_SET for CONSUMED_FIELD_IFTYPE_SOURCE
 typedef struct consumed_field_error_t
 {
   ast_t* at;
-  const char* message;
+  consumed_field_error_kind_t kind;
 } consumed_field_error_t;
 
 // `field` is the TK_FVARREF that a TK_CONSUME consumes. Free the result with
@@ -29,16 +56,18 @@ consumed_field_t* consumed_field_new(ast_t* field);
 
 void consumed_field_free(consumed_field_t* f);
 
-// Why the method that consumed the field can't use `fvar`, a TK_FVARREF: it has
-// the name of the consumed field, and its object can have the same type, so it
-// can be the same field. NULL if it can use it.
-const char* consumed_field_use_error(const consumed_field_t* f, ast_t* fvar);
+// Returns true and sets `error` if the method that consumed the field can't use
+// `fvar`, a TK_FVARREF: it has the name of the consumed field, and its object
+// can have the same type, so it can be the same field.
+bool consumed_field_use_error(const consumed_field_t* f, ast_t* fvar,
+  consumed_field_error_t* error);
 
-// Why the method that consumed the field can't write the assignment target
-// `target`: it can be the consumed field, or the local, the parameter or a
-// `var` field that the consumed field was reached through. NULL if it can.
-const char* consumed_field_write_error(const consumed_field_t* f,
-  ast_t* target);
+// Returns true and sets `error` if the method that consumed the field can't
+// write the assignment target `target`: it can be the consumed field, or the
+// local, the parameter or a `var` field that the consumed field was reached
+// through.
+bool consumed_field_write_error(const consumed_field_t* f, ast_t* target,
+  consumed_field_error_t* error);
 
 // Returns true and sets `error` if the method that consumed the field can't run
 // `consume`, a TK_CONSUME: it can consume the same field, or `this`, the local,

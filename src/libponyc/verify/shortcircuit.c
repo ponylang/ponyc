@@ -15,6 +15,7 @@
 #include "../type/alias.h"
 #include "../type/assemble.h"
 #include "../type/subtype.h"
+#include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <stdint.h>
@@ -237,22 +238,80 @@ typedef enum sc_field_use_t
   SC_USE_DEFAULT_ARG
 } sc_field_use_t;
 
-// An error for a use of a node while the key (def, path) is consumed by a
-// consume that pairs with `assign`.
+// What an error for a use of a consumed field is about.
+typedef enum sc_use_group_t
+{
+  // A use, a write or a consume of a field that can be the consumed one.
+  SC_REPORT_FIELD,
+  // A write to, and a consume of, something that the consumed field was reached
+  // through.
+  SC_REPORT_PARENT_WRITE,
+  SC_REPORT_PARENT_CONSUME,
+  // A call of a method, or its address.
+  SC_REPORT_METHOD,
+  // The calls that a `for` makes on one iterator.
+  SC_REPORT_ITERATOR,
+  SC_REPORT_INTERNAL_ERROR
+} sc_use_group_t;
+
+// Identifies an error for a use of a consumed field.
 typedef struct sc_use_report_t
 {
-  consumed_field_error_t error;
-  ast_t* assign;
-  ast_t* def;
-  const char* path;
+  sc_use_group_t group;
+  // The node that the error is at. For SC_REPORT_ITERATOR, the hidden local
+  // that holds the iterator.
+  ast_t* at;
 } sc_use_report_t;
 
-typedef struct sc_use_reports_t
+static bool sc_same_use_report(sc_use_report_t* a, sc_use_report_t* b)
 {
-  sc_use_report_t* items;
-  size_t count;
-  size_t cap;
-} sc_use_reports_t;
+  return (a->group == b->group) && (a->at == b->at);
+}
+
+static size_t sc_use_report_hash(sc_use_report_t* r)
+{
+  return ponyint_hash_ptr(r->at) ^ (size_t)r->group;
+}
+
+static void sc_use_report_free(sc_use_report_t* r)
+{
+  POOL_FREE(sc_use_report_t, r);
+}
+
+DECLARE_HASHMAP(sc_use_reports, sc_use_reports_t, sc_use_report_t);
+
+DEFINE_HASHMAP(sc_use_reports, sc_use_reports_t, sc_use_report_t,
+  sc_use_report_hash, sc_same_use_report, sc_use_report_free);
+
+// A TK_CONSUME that has an error because the key (def, path) is consumed.
+typedef struct sc_bad_consume_t
+{
+  ast_t* consume;
+  ast_t* def;
+  const char* path;
+} sc_bad_consume_t;
+
+static bool sc_same_bad_consume(sc_bad_consume_t* a, sc_bad_consume_t* b)
+{
+  return (a->consume == b->consume) && (a->def == b->def) &&
+    (a->path == b->path);
+}
+
+static size_t sc_bad_consume_hash(sc_bad_consume_t* c)
+{
+  const void* key[] = {c->consume, c->def, c->path};
+  return ponyint_hash_block(key, sizeof(key));
+}
+
+static void sc_bad_consume_free(sc_bad_consume_t* c)
+{
+  POOL_FREE(sc_bad_consume_t, c);
+}
+
+DECLARE_HASHMAP(sc_bad_consumes, sc_bad_consumes_t, sc_bad_consume_t);
+
+DEFINE_HASHMAP(sc_bad_consumes, sc_bad_consumes_t, sc_bad_consume_t,
+  sc_bad_consume_hash, sc_same_bad_consume, sc_bad_consume_free);
 
 // An assignment that the walk is in and that a field consume paired with, and
 // the keys that those consumes consume. The walker checks each exit that leaves
@@ -321,8 +380,10 @@ typedef struct sc_ctx_t
   // (the kind) that leaves an assignment with a key it owns consumed.
   sc_key_reports_t reported_owner_exits;
   // The errors already reported for a use of a consumed field. A node can be
-  // walked more than once, and more than one call can run a called method.
+  // walked more than once.
   sc_use_reports_t reported_field_uses;
+  // The consumes that have such an error.
+  sc_bad_consumes_t bad_consumes;
   // The field paths consumed so far. An assignment that is walked again
   // consumes the same ones.
   sc_consumed_field_t* consumed_fields;
@@ -843,13 +904,11 @@ static bool sc_consume_equal(const sc_consume_t* a, const sc_consume_t* b)
 // already. So it doesn't matter that a new walk could sort them in another
 // order, by the consumes in its own state (sc_pending_cmp).
 //
-// Each error for a use of a consumed field is reported once for its place, key,
-// message and assignment (sc_first_use_report). The assignment is the one that
-// the consume in the state belongs to. So a new walk could report the error for
-// another assignment, but the earlier walk already reported one at the same
-// place. Which consume is in the state also decides whether the target of an
-// assignment can use the key (sc_is_written_again). That matters only on the
-// path of fields to the target, which has no clause or loop in it.
+// Each error for a use of a consumed field is reported once, whatever keys are
+// consumed there (sc_same_use_report). Which consume is in the state also
+// decides whether the target of an assignment can use the key
+// (sc_is_written_again). That matters only on the path of fields to the target,
+// which has no clause or loop in it.
 //
 // Which consume reaches a point also decides which exits get Info lines:
 // sc_record_consumed_exit checks whether the consume is in a `then` clause that
@@ -1199,13 +1258,8 @@ static void sc_ctx_free(sc_ctx_t* ctx)
   sc_key_reports_free(&ctx->reported_owner_exits);
   pony_assert(ctx->owner_count == 0);
 
-  if(ctx->reported_field_uses.items != NULL)
-  {
-    ponyint_pool_free_size(
-      ctx->reported_field_uses.cap * sizeof(sc_use_report_t),
-      ctx->reported_field_uses.items);
-    ctx->reported_field_uses.items = NULL;
-  }
+  sc_use_reports_destroy(&ctx->reported_field_uses);
+  sc_bad_consumes_destroy(&ctx->bad_consumes);
 
   if(ctx->consumed_fields != NULL)
   {
@@ -4346,12 +4400,11 @@ static sc_pending_t* sc_pendings_push(sc_pendings_t* p, ast_t* def,
   }
 
   sc_pending_t* e = &p->items[p->count++];
+  memset(e, 0, sizeof(sc_pending_t));
   e->def = def;
   e->path = path;
   e->consume = consume;
   e->owner = owner;
-  e->error.at = NULL;
-  e->error.message = NULL;
   return e;
 }
 
@@ -4797,90 +4850,347 @@ static ast_t* sc_hidden_receiver(ast_t* ast)
   }
 }
 
-// Whether two errors are for the same place in the source. The program writes
-// one `for`, so an error for each call on its iterator is one error.
-static bool sc_same_use_error(const consumed_field_error_t* a,
-  const consumed_field_error_t* b)
+// Records that `consume` has an error because the key (def, path) is consumed.
+static void sc_add_bad_consume(sc_ctx_t* ctx, ast_t* consume, ast_t* def,
+  const char* path)
 {
-  if(strcmp(a->message, b->message) != 0)
-    return false;
+  sc_bad_consume_t key = {consume, def, path};
+  size_t index = HASHMAP_UNKNOWN;
 
-  if((ast_source(a->at) == ast_source(b->at)) &&
-    (sc_pos_cmp(a->at, b->at) == 0))
-    return true;
+  if(sc_bad_consumes_get(&ctx->bad_consumes, &key, &index) != NULL)
+    return;
 
-  ast_t* receiver = sc_hidden_receiver(a->at);
-  return (receiver != NULL) && (receiver == sc_hidden_receiver(b->at));
+  sc_bad_consume_t* added = POOL_ALLOC(sc_bad_consume_t);
+  *added = key;
+  sc_bad_consumes_putindex(&ctx->bad_consumes, added, index);
 }
 
-// True when the error of `r` isn't reported yet; records it. Two nodes at one
-// place in the source are copies of the same code, such as a field initialiser
-// in two constructors.
-static bool sc_first_use_report(sc_ctx_t* ctx, const sc_pending_t* r)
+// Whether sc_add_bad_consume recorded `consume` for the key (def, path).
+static bool sc_is_bad_consume(sc_ctx_t* ctx, ast_t* consume, ast_t* def,
+  const char* path)
 {
-  ast_t* assign = sc_paired_assign(ctx, r->consume->at);
-  sc_use_reports_t* list = &ctx->reported_field_uses;
+  sc_bad_consume_t key = {consume, def, path};
+  size_t index = HASHMAP_UNKNOWN;
+  return sc_bad_consumes_get(&ctx->bad_consumes, &key, &index) != NULL;
+}
 
-  for(size_t i = 0; i < list->count; i++)
+// The reference to the method that the use of `node` calls or takes the address
+// of, or NULL for a direct use of a field, a local or `this`.
+static ast_t* sc_used_method_ref(sc_field_use_t use, ast_t* node)
+{
+  switch(use)
   {
-    const sc_use_report_t* u = &list->items[i];
+    case SC_USE_CALL:
+      return node;
 
-    if((u->assign == assign) && (u->def == r->def) &&
-      (u->path == r->path) && sc_same_use_error(&u->error, &r->error))
-      return false;
+    case SC_USE_DEFAULT_ARG:
+      pony_assert(ast_id(ast_parent(node)) == TK_POSITIONALARGS);
+      return ast_child(ast_parent(ast_parent(node)));
+
+    default:
+      return NULL;
+  }
+}
+
+static const char* sc_method_ref_name(ast_t* method_ref)
+{
+  return ast_name(ast_childidx(method_ref_unqualified(method_ref), 1));
+}
+
+// The error to report for `error`. `method_ref` is what sc_used_method_ref
+// returns for the use. An error in called code is reported at the call.
+static sc_use_report_t sc_use_report(const consumed_field_error_t* error,
+  ast_t* method_ref)
+{
+  sc_use_report_t r = {SC_REPORT_FIELD, error->at};
+
+  switch(error->kind)
+  {
+    case CONSUMED_FIELD_UNRESOLVED_METHOD:
+    case CONSUMED_FIELD_IFTYPE_SOURCE:
+      r.group = SC_REPORT_INTERNAL_ERROR;
+      return r;
+
+    default: {}
   }
 
-  if(list->count == list->cap)
+  if(method_ref != NULL)
   {
-    size_t new_cap = (list->cap == 0) ? 4 : (list->cap * 2);
-    sc_use_report_t* next = (sc_use_report_t*)ponyint_pool_alloc_size(
-      new_cap * sizeof(sc_use_report_t));
+    ast_t* iterator = sc_hidden_receiver(method_ref);
 
-    if(list->cap > 0)
+    if(iterator != NULL)
     {
-      memcpy(next, list->items, list->count * sizeof(sc_use_report_t));
-      ponyint_pool_free_size(list->cap * sizeof(sc_use_report_t), list->items);
+      r.group = SC_REPORT_ITERATOR;
+      r.at = iterator;
+    }
+    else
+    {
+      r.group = SC_REPORT_METHOD;
+      r.at = method_ref;
     }
 
-    list->items = next;
-    list->cap = new_cap;
+    return r;
   }
 
-  sc_use_report_t* u = &list->items[list->count++];
-  u->error = r->error;
-  u->assign = assign;
-  u->def = r->def;
-  u->path = r->path;
+  if(error->kind == CONSUMED_FIELD_PARENT_WRITE)
+    r.group = SC_REPORT_PARENT_WRITE;
+  else if(error->kind == CONSUMED_FIELD_PARENT_CONSUME)
+    r.group = SC_REPORT_PARENT_CONSUME;
+
+  return r;
+}
+
+// True when the error `r` isn't reported yet; records it.
+static bool sc_first_use_report(sc_ctx_t* ctx, const sc_use_report_t* r)
+{
+  sc_use_report_t key = *r;
+  size_t index = HASHMAP_UNKNOWN;
+
+  if(sc_use_reports_get(&ctx->reported_field_uses, &key, &index) != NULL)
+    return false;
+
+  sc_use_report_t* added = POOL_ALLOC(sc_use_report_t);
+  *added = *r;
+  sc_use_reports_putindex(&ctx->reported_field_uses, added, index);
   return true;
 }
 
-// Reports the error of item `i` of `pending`, unless it is already reported.
-// Later items can have the same error for other consumed fields. They share the
-// error, which gets an Info line at each consume. A quiet walk reports nothing.
+// Adds the error for a direct use of a field, a local or `this` to `frame`.
+// `name` is the consumed field's name.
+static void sc_add_direct_use(sc_ctx_t* ctx, errorframe_t* frame,
+  const sc_pending_t* r, const sc_use_report_t* report, const char* name)
+{
+  ast_t* at = report->at;
+  ast_t* used = (report->group == SC_REPORT_PARENT_CONSUME) ?
+    unwrap_single_seq_expr(ast_childidx(at, 1)) : at;
+  ast_t* def = NULL;
+  const char* path = NULL;
+  bool has_name = true;
+
+  switch(ast_id(used))
+  {
+    case TK_THIS:
+      break;
+
+    case TK_VARREF:
+    case TK_LETREF:
+    case TK_PARAMREF:
+      def = (ast_t*)ast_data(used);
+      break;
+
+    default:
+      has_name = sc_field_key(ctx->opt, used, &def, &path);
+  }
+
+  const char* used_name = has_name ? sc_key_display_name(ctx, def, path) :
+    ast_name(ast_childidx(used, 1));
+  bool same_key = has_name && (def == r->def) && (path == r->path);
+  // A local in an object literal can have the name of one outside it.
+  bool same_name = has_name && !same_key && (strcmp(used_name, name) == 0);
+
+  switch(report->group)
+  {
+    case SC_REPORT_PARENT_WRITE:
+      if(same_name)
+        ast_error_frame(frame, at,
+          "can't assign to this '%s' while another '%s' is consumed, because "
+          "the consumed one can be reached through it", used_name, name);
+      else if(has_name)
+        ast_error_frame(frame, at,
+          "can't assign to '%s' while '%s' is consumed, because '%s' can be "
+          "reached through it", used_name, name, name);
+      else
+        ast_error_frame(frame, at,
+          "can't assign to field '%s' of this expression while '%s' is "
+          "consumed, because '%s' can be reached through it", used_name, name,
+          name);
+      break;
+
+    // Only a field that is reached from a local, a parameter or `this` can be
+    // consumed, so the consumed one has a name.
+    case SC_REPORT_PARENT_CONSUME:
+      pony_assert(has_name);
+
+      if(same_name)
+        ast_error_frame(frame, at,
+          "can't consume this '%s' while another '%s' is consumed, because "
+          "the consumed one can be reached through it", used_name, name);
+      else
+        ast_error_frame(frame, at,
+          "can't consume '%s' while '%s' is consumed, because '%s' can be "
+          "reached through it", used_name, name, name);
+      break;
+
+    default:
+      // A read or a consume of the consumed field itself is an error of
+      // sc_check_status_read, so this is a write.
+      if(same_key)
+        ast_error_frame(frame, at, "can't assign to '%s' while it's consumed",
+          name);
+      else if(same_name)
+        ast_error_frame(frame, at,
+          "can't use this '%s' while another '%s' is consumed, because the "
+          "compiler can't tell them apart", used_name, name);
+      else if(has_name)
+        ast_error_frame(frame, at,
+          "can't use '%s' while '%s' is consumed, because the compiler can't "
+          "tell them apart", used_name, name);
+      else
+        ast_error_frame(frame, at,
+          "can't use field '%s' of this expression while '%s' is consumed, "
+          "because the compiler can't tell them apart", used_name, name);
+  }
+}
+
+// Adds an Info line at the place in the called code that has the error `error`.
+// `name` is the consumed field's name.
+static void sc_add_callee_info(errorframe_t* frame,
+  const consumed_field_error_t* error, const char* name)
+{
+  switch(error->kind)
+  {
+    case CONSUMED_FIELD_USE:
+      ast_error_frame(frame, error->at,
+        "this uses field '%s', which the compiler can't tell apart from the "
+        "consumed field", ast_name(ast_childidx(error->at, 1)));
+      break;
+
+    case CONSUMED_FIELD_PARENT_WRITE:
+      ast_error_frame(frame, error->at,
+        "this can assign to a field that '%s' was consumed through", name);
+      break;
+
+    case CONSUMED_FIELD_PARENT_CONSUME:
+      ast_error_frame(frame, error->at,
+        "this can consume a field that '%s' was consumed through", name);
+      break;
+
+    case CONSUMED_FIELD_UNKNOWN_METHOD:
+      if(sc_hidden_receiver(error->at) != NULL)
+        ast_error_frame(frame, error->at,
+          "the compiler can't tell which methods this loop calls");
+      else
+        ast_error_frame(frame, error->at,
+          "the compiler can't tell which method '%s' is here",
+          sc_method_ref_name(error->at));
+      break;
+
+    default:
+      pony_assert(false);
+  }
+}
+
+// Adds the error for a call of `method_ref`, or for its address, to `frame`.
+// `unknown` is true when the error is that the method that runs isn't known.
+// `name` is the consumed field's name.
+static void sc_add_method_use(errorframe_t* frame, ast_t* at,
+  ast_t* method_ref, bool unknown, const char* name)
+{
+  const char* method = sc_method_ref_name(method_ref);
+
+  if(ast_id(ast_parent(method_ref)) != TK_ADDRESS)
+    ast_error_frame(frame, at, "can't call '%s' while '%s' is consumed%s",
+      method, name,
+      unknown ? ", because the compiler can't tell which method runs" : "");
+  else if(unknown)
+    ast_error_frame(frame, at,
+      "can't take the address of '%s' while '%s' is consumed, because the "
+      "compiler can't tell which method '%s' is here", method, name, method);
+  else
+    ast_error_frame(frame, at,
+      "can't take the address of '%s' while '%s' is consumed", method, name);
+}
+
+// Reports the error of `pending[i]`. Later items with the same error share it.
+// For each consumed field there is an Info line at the place in the called
+// code, unless that place is the call itself, and one at the consume.
+// `method_ref` is as for sc_use_report.
 static void sc_report_field_use(sc_ctx_t* ctx, const sc_pendings_t* pending,
-  size_t i)
+  size_t i, sc_use_report_t* report, ast_t* method_ref)
 {
   const sc_pending_t* first = &pending->items[i];
-
-  if((ctx->quiet > 0) || !sc_first_use_report(ctx, first))
-    return;
-
+  const char* name = sc_key_display_name(ctx, first->def, first->path);
+  bool unknown = (first->error.kind == CONSUMED_FIELD_UNKNOWN_METHOD) &&
+    (first->error.at == method_ref);
+  bool in_callee = false;
   errorframe_t frame = NULL;
-  ast_error_frame(&frame, first->error.at, "%s", first->error.message);
+
+  switch(report->group)
+  {
+    case SC_REPORT_FIELD:
+    case SC_REPORT_PARENT_WRITE:
+    case SC_REPORT_PARENT_CONSUME:
+      sc_add_direct_use(ctx, &frame, first, report, name);
+      break;
+
+    case SC_REPORT_METHOD:
+      in_callee = true;
+      sc_add_method_use(&frame, report->at, method_ref, unknown, name);
+      break;
+
+    case SC_REPORT_ITERATOR:
+      in_callee = true;
+      ast_error_frame(&frame, report->at,
+        "can't iterate here while '%s' is consumed%s", name, unknown ?
+          ", because the compiler can't tell which methods this loop calls" :
+          "");
+      break;
+
+    case SC_REPORT_INTERNAL_ERROR:
+      if(first->error.kind == CONSUMED_FIELD_UNRESOLVED_METHOD)
+        ast_error_frame(&frame, report->at,
+          "internal error: the method '%s' referred to here does not resolve "
+          "on its receiver", sc_method_ref_name(report->at));
+      else
+        ast_error_frame(&frame, report->at,
+          "internal error: this iftype isn't in the default argument it is a "
+          "copy of");
+      break;
+  }
 
   for(; i < pending->count; i++)
   {
     const sc_pending_t* r = &pending->items[i];
+    sc_use_report_t other = sc_use_report(&r->error, method_ref);
 
-    if((r != first) && (!sc_same_use_error(&r->error, &first->error) ||
-      !sc_first_use_report(ctx, r)))
+    if(!sc_same_use_report(&other, report))
       continue;
 
-    sc_add_consume_info(&frame, r->consume->at,
-      sc_key_display_name(ctx, r->def, r->path));
+    // More than one of the assignments that the walk is in can own the key.
+    // Those items are next to each other, and have the same error.
+    if((i > 0) && (pending->items[i - 1].def == r->def) &&
+      (pending->items[i - 1].path == r->path))
+      continue;
+
+    name = sc_key_display_name(ctx, r->def, r->path);
+
+    if(in_callee && (r->error.at != method_ref))
+      sc_add_callee_info(&frame, &r->error, name);
+
+    sc_add_consume_info(&frame, r->consume->at, name);
   }
 
   errorframe_report(&frame, ctx->opt->check.errors);
+}
+
+// `pending` has the errors for the use of `node`. Reports each one that isn't
+// reported yet.
+static void sc_report_field_uses(sc_ctx_t* ctx, const sc_pendings_t* pending,
+  sc_field_use_t use, ast_t* node)
+{
+  ast_t* method_ref = sc_used_method_ref(use, node);
+
+  for(size_t i = 0; i < pending->count; i++)
+  {
+    const sc_pending_t* r = &pending->items[i];
+    sc_use_report_t report = sc_use_report(&r->error, method_ref);
+
+    if(use == SC_USE_CONSUME)
+      sc_add_bad_consume(ctx, node, r->def, r->path);
+
+    if(sc_first_use_report(ctx, &report))
+      sc_report_field_use(ctx, pending, i, &report, method_ref);
+  }
 }
 
 // Whether the use of `node` is an error because the key `k`, a field path, is
@@ -4888,14 +5198,10 @@ static void sc_report_field_use(sc_ctx_t* ctx, const sc_pendings_t* pending,
 static bool sc_field_use_error(sc_ctx_t* ctx, const sc_owned_t* k,
   sc_field_use_t use, ast_t* node, consumed_field_error_t* error)
 {
-  error->at = node;
-  error->message = NULL;
-
   switch(use)
   {
     case SC_USE_READ:
-      error->message = consumed_field_use_error(k->field, node);
-      break;
+      return consumed_field_use_error(k->field, node, error);
 
     case SC_USE_CTOR_RECEIVER:
     {
@@ -4912,13 +5218,11 @@ static bool sc_field_use_error(sc_ctx_t* ctx, const sc_owned_t* k,
           (path == k->path)))
         return false;
 
-      error->message = consumed_field_use_error(k->field, node);
-      break;
+      return consumed_field_use_error(k->field, node, error);
     }
 
     case SC_USE_WRITE:
-      error->message = consumed_field_write_error(k->field, node);
-      break;
+      return consumed_field_write_error(k->field, node, error);
 
     case SC_USE_CONSUME:
       return consumed_field_consume_error(k->field, node, error);
@@ -4931,25 +5235,7 @@ static bool sc_field_use_error(sc_ctx_t* ctx, const sc_owned_t* k,
       return consumed_field_default_arg_error(k->field, ctx->opt, node, error);
   }
 
-  return error->message != NULL;
-}
-
-// Whether `consume`, or what it consumes, already has an error because the key
-// (def, path) is consumed.
-static bool sc_consume_use_reported(sc_ctx_t* ctx, ast_t* consume, ast_t* def,
-  const char* path)
-{
-  ast_t* term = unwrap_single_seq_expr(ast_childidx(consume, 1));
-
-  for(size_t i = 0; i < ctx->reported_field_uses.count; i++)
-  {
-    const sc_use_report_t* u = &ctx->reported_field_uses.items[i];
-
-    if((u->def == def) && (u->path == path) &&
-      ((u->error.at == consume) || (u->error.at == term)))
-      return true;
-  }
-
+  pony_assert(false);
   return false;
 }
 
@@ -4971,8 +5257,8 @@ static bool sc_target_consume_reported(sc_ctx_t* ctx, ast_t* node,
   ast_t* consume = sc_state_consumed_at(state, def, path);
 
   return (consume != NULL) &&
-    (sc_consume_use_reported(ctx, consume, k->def, k->path) ||
-      sc_consume_use_reported(ctx, k_consume, def, path));
+    (sc_is_bad_consume(ctx, consume, k->def, k->path) ||
+      sc_is_bad_consume(ctx, k_consume, def, path));
 }
 
 // Whether the walk is in the target that writes the key (def, path) again after
@@ -5047,10 +5333,13 @@ static bool sc_check_field_use(sc_ctx_t* ctx, sc_field_use_t use, ast_t* node,
   }
 
   bool ok = pending.count == 0;
-  sc_pendings_sort(ctx, &pending);
 
-  for(size_t i = 0; i < pending.count; i++)
-    sc_report_field_use(ctx, &pending, i);
+  // A quiet walk reports nothing.
+  if(!ok && (ctx->quiet == 0))
+  {
+    sc_pendings_sort(ctx, &pending);
+    sc_report_field_uses(ctx, &pending, use, node);
+  }
 
   sc_pendings_free(&pending);
   return ok;
