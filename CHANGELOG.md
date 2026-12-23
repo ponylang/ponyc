@@ -502,6 +502,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix pony-lsp not finding some dependencies in corral.json ([PR #8391](https://github.com/ponylang/ponyc/pull/8391))
 - Fix pony-lsp not compiling anything for some editors ([PR #8392](https://github.com/ponylang/ponyc/pull/8392))
 - Fix RISC-V programs that never exit ([PR #8389](https://github.com/ponylang/ponyc/pull/8389))
+- Fix pony-doc leaving out #any and #alias ([PR #8400](https://github.com/ponylang/ponyc/pull/8400))
 
 ### Added
 
