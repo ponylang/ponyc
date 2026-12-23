@@ -556,6 +556,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Add an `AST` method to identify inherited code ([PR #6751](https://github.com/ponylang/ponyc/pull/6751))
 - Debian 13 added as a supported platform ([PR #7312](https://github.com/ponylang/ponyc/pull/7312))
 - Allow `digestof` on any expression ([PR #7732](https://github.com/ponylang/ponyc/pull/7732))
+- Compile C shims with a stack protector on macOS and OpenBSD ([PR #8528](https://github.com/ponylang/ponyc/pull/8528))
 
 ### Changed
 
