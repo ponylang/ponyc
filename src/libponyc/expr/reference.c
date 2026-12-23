@@ -1070,7 +1070,7 @@ bool expr_dontcare(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_DONTCARE) || (ast_id(ast) == TK_DONTCAREREF));
 
-  if(is_result_needed(ast, opt) && !is_legal_no_value_use(ast))
+  if(!is_legal_no_value_use(ast))
   {
     ast_error(opt->check.errors, ast, "can't read from '_'");
     ast_settype(ast, ast_from(ast, TK_ERRORTYPE));

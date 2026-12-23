@@ -655,7 +655,7 @@ TEST_F(BreakResultTest, DontcareBreakInDiscardedWhile)
     "    end\n"
     "    None";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "can't read from '_'");
 }
 
 TEST_F(BreakResultTest, DontcareBreakInDiscardedRepeat)
@@ -668,7 +668,7 @@ TEST_F(BreakResultTest, DontcareBreakInDiscardedRepeat)
     "    until true end\n"
     "    None";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "can't read from '_'");
 }
 
 TEST_F(BreakResultTest, DontcareBreakInDiscardedRecover)
@@ -683,7 +683,7 @@ TEST_F(BreakResultTest, DontcareBreakInDiscardedRecover)
     "    end\n"
     "    None";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "can't read from '_'");
 }
 
 TEST_F(BreakResultTest, DontcareBreakInUsedWhile)

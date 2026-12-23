@@ -244,6 +244,29 @@ void control_flag_jumps_away(ast_t* ast)
     ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
 }
 
+// Whether `type` is the type of a control expression with a branch that has no
+// value, or of an assignment that has none.
+static bool may_have_no_value(ast_t* type)
+{
+  if(type == NULL)
+    return false;
+
+  if(ast_id(type) == TK_DONTCARETYPE)
+    return true;
+
+  if(ast_id(type) != TK_UNIONTYPE)
+    return false;
+
+  for(ast_t* member = ast_child(type); member != NULL;
+    member = ast_sibling(member))
+  {
+    if(ast_id(member) == TK_DONTCARETYPE)
+      return true;
+  }
+
+  return false;
+}
+
 bool expr_seq(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_SEQ);
@@ -293,6 +316,21 @@ bool expr_seq(pass_opt_t* opt, ast_t* ast)
 
   if((type != NULL) && !coerce_literals(&last, type, opt))
     return false;
+
+  // A control expression has no value if one of its branches has none. It can't
+  // supply a type to a literal in a branch of an outer one then, but its own
+  // literals can use the types of its other branches. An elseif isn't in a
+  // sequence, so it's a branch of the whole `if` here.
+  if(is_type_literal(ast_type(last)) &&
+    may_have_no_value(ast_type(ast_type(last))) &&
+    !coerce_literals_to_siblings(last, opt))
+    return false;
+
+  if((type == NULL) && may_have_no_value(ast_type(last)))
+  {
+    ast_settype(ast, ast_from(ast, TK_DONTCARETYPE));
+    return true;
+  }
 
   // Type is unioned with the type of the last child.
   type = control_type_add_branch(opt, type, last);

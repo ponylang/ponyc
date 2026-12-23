@@ -1970,7 +1970,7 @@ TEST_F(BadPonyTest, DontCareUnusedBranchValue)
     "      _\n"
     "    end";
 
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "can't read from '_'");
 }
 
 TEST_F(BadPonyTest, ForwardTuple)

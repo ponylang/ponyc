@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include "util.h"
 
+#include <string>
+
 // Literal type inference and limit checks.
 
 #define TEST_ERROR(src) DO(test_error(src, "expr"))
@@ -1053,4 +1055,169 @@ TEST_F(LiteralTest, Let_NestedViewpoint)
 
   const char* errs[] = {"right side must be a subtype of left side", NULL};
   DO(test_expected_errors(src, "expr", errs));
+}
+
+// Each % in these is a branch, and the 2 is a literal in another one. The
+// result isn't used.
+static const char* const discarded_branches[] = {
+  "if c then % else 2 end",
+  "if c then 2 else % end",
+  "if c then 2 elseif d then % else None end",
+  "if c then % elseif d then 2 else None end",
+  "match c | true => % else 2 end",
+  "match c | true => 2 else % end",
+  "ifdef linux then % else 2 end",
+  "iftype A <: U8 then % else 2 end",
+  "try if c then error end; % else 2 end",
+  "while c do 2 else % end",
+  "while c do if d then break (%) end; 2 else None end",
+  "while c do if d then break 2 end; % else None end",
+  "repeat if d then continue end; 2 until c else % end",
+  "for i in a.values() do % else 2 end",
+  "if c then (if d then % else U8(3) end) else 2 end",
+  "if c then if d then U8(3) else % end else 2 end",
+  "if c then match d | true => % else U8(3) end else 2 end",
+  "if c then while d do U8(3) else % end else 2 end"};
+
+static std::string discarded_branch(const char* control, const char* branch)
+{
+  std::string src =
+    "class C\n"
+    "  var f: U8\n"
+    "  var g: U8 = 0\n"
+    "  new create[A](c: Bool, d: Bool, a: Array[U8]) =>\n"
+    "    var unassigned: U8\n"
+    "    var assigned: U8 = 0\n"
+    "    var consumed: U8 = 0\n"
+    "    consume consumed\n"
+    "    ";
+  std::string s = control;
+  s.replace(s.find('%'), 1, branch);
+  return src + s + "\n"
+    "    consumed = 0\n"
+    "    unassigned = 0\n"
+    "    f = unassigned + assigned\n";
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchWithNoValueGivesNoType)
+{
+  for(const char* control : discarded_branches)
+  {
+    for(const char* branch : {"let x: U8 = 1", "var x: U8 = 1", "let x = U8(1)",
+      "_ = U8(1)", "let _: U8 = 1", "(let x: U8, let y: U8) = (1, 1)",
+      "(assigned, _) = (1, U8(1))", "(assigned, let x: U8) = (1, 1)",
+      "((let x: U8)) = 1", "unassigned = 1",
+      "consumed = 1", "f = 1", "(let x: U8 = 1)",
+      "None; let x: U8 = 1"})
+    {
+      SCOPED_TRACE(std::string(control) + " with " + branch);
+      TearDown();
+      SetUp();
+
+      TEST_ERRORS_1(discarded_branch(control, branch).c_str(),
+        "Cannot infer type of unused literal");
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchWithValueGivesType)
+{
+  for(const char* control : discarded_branches)
+  {
+    for(const char* branch : {"U8(1)", "assigned = 1", "g = 1",
+      "let x: U8 = 1; x"})
+    {
+      SCOPED_TRACE(std::string(control) + " with " + branch);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(discarded_branch(control, branch).c_str());
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchWithNoValueLeavesOtherBranches)
+{
+  // The type comes from another branch of the same expression, or from a branch
+  // of an outer one.
+  for(const char* control : {
+    "if c then 2 elseif d then U8(3) else % end",
+    "if c then % elseif d then 2 else U8(3) end",
+    "match assigned | 1 => 2 | 2 => % else U8(3) end",
+    "if c then (if d then 2 elseif c then U8(3) else % end) else None end",
+    "if c then (if d then 2 elseif c then U8(3) else % end) else \"a\" end",
+    "if c then (if d then 2 elseif c then U8(3) else % end) else U8(4) end",
+    "if c then (if d then 2 else % end) else U8(3) end",
+    "if c then (if d then 2 else % end) elseif d then \"a\" else U8(3) end",
+    "if c then (2, U8(3)) elseif d then % else (U8(4), U8(5)) end"})
+  {
+    for(const char* branch : {"let x: U16 = 1", "_ = U16(1)", "f = 1"})
+    {
+      SCOPED_TRACE(std::string(control) + " with " + branch);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(discarded_branch(control, branch).c_str());
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchAfterMatchOnEveryValue)
+{
+  // Each of these assigns x on every path. The refer pass can't tell, because
+  // it runs before the types are known.
+  for(const char* assign : {
+    "match u | let n: U8 => x = n | None => x = 0 end",
+    "match u | let n: U8 => x = n | None => return end",
+    "match c | true => x = 1 | false => x = 0 end",
+    "repeat None until (x = 1; c) end",
+    "if c then x = 1 else match u | let n: U8 => return | None => return end "
+      "end",
+    "if c then match u | let n: U8 => return | None => return end else x = 1 "
+      "end",
+    "try if c then x = 1 else match u | let n: U8 => error | None => error end "
+      "end else x = 1 end",
+    "while true do match u | let n: U8 => x = n; break | None => x = 1; break "
+      "end end"})
+  {
+    for(const char* state : {"var x: U8\n", "var x: U8 = 0; consume x\n",
+      ""})
+    {
+      SCOPED_TRACE(std::string(state) + assign);
+      TearDown();
+      SetUp();
+
+      // With no local, x is a field that the constructor has to assign.
+      std::string src = std::string(
+        "class C\n") + ((state[0] == '\0') ? "  var x: U8\n" : "") +
+        "  new create(c: Bool, u: (U8 | None)) =>\n"
+        "    " + ((state[0] == '\0') ? "None\n" : state) +
+        "    " + assign + "\n"
+        "    if c then x = 1 else 2 end\n"
+        "    if c then 2 else x = 1 end\n";
+
+      if((state[0] == '\0') && (strstr(assign, "return") != NULL))
+        continue;
+
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchWithNoValueLeavesTupleForOuterBranch)
+{
+  const char* src =
+    "class C\n"
+    "  new create(c: Bool, d: Bool) =>\n"
+    "    if c then\n"
+    "      (if d then (1, \"a\") elseif c then U8(3) else let x: U16 = 1 end)\n"
+    "    else\n"
+    "      (U8(2), \"b\")\n"
+    "    end\n"
+    "    None\n";
+
+  TEST_COMPILE(src);
 }

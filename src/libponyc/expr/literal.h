@@ -20,6 +20,12 @@ bool is_type_literal(ast_t* type);
 ///   already have been reported.
 bool coerce_literals(ast_t** astp, ast_t* target_type, pass_opt_t* options);
 
+/** `ast` is a control expression with literals in it that have no type yet. If
+ * its other values have a type that they all can take, gives them that type.
+ * Returns false after an error.
+ */
+bool coerce_literals_to_siblings(ast_t* ast, pass_opt_t* opt);
+
 /// Report whether coerce_literals could give the given AST, which has a literal
 /// type, a type from the given target type. Doesn't check literal ranges.
 /// Reports no errors and leaves the AST as it is.
