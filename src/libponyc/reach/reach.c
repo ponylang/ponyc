@@ -3833,9 +3833,25 @@ ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
   pass_opt_t* opt)
 {
   // The type checker has already checked that the pattern can use private types.
+  const char* name = stringtab(opt->strtab, "eq");
   ast_t* type = ast_type(pattern);
-  deferred_reification_t* eq = lookup_call(opt, pattern, type,
-    stringtab(opt->strtab, "eq"), NULL, false, true);
+  ast_t* pattern_type = deferred_reify(reify, type, opt);
+  deferred_reification_t* eq = NULL;
+
+  if(!has_isect(pattern_type))
+    eq = lookup_try(opt, NULL, pattern_type, name, true);
+
+  if(eq != NULL)
+  {
+    ast_t* param = ast_child(ast_childidx(eq->ast, 3));
+    ast_t* r_type = deferred_reify(eq, ast_childidx(param, 1), opt);
+    ast_free_unattached(pattern_type);
+    deferred_reify_free(eq);
+    return r_type;
+  }
+
+  ast_free_unattached(pattern_type);
+  eq = lookup_call(opt, pattern, type, name, NULL, false, true);
   pony_assert(eq != NULL);
 
   ast_t* param = ast_child(ast_childidx(eq->ast, 3));
@@ -3858,9 +3874,7 @@ static void reachable_value_pattern(reach_t* r, reach_method_t* m,
     // type will be reified in reachable_method
     reachable_method(r, m->fun, type, stringtab(opt->strtab, "eq"), NULL, opt);
 
-    // The eq method can take more types than the one that the type checker used.
-    // Codegen tests the operand for the parameter type of the type checker's
-    // method.
+    // Codegen tests the operand for this type.
     ast_t* eq_type = reach_pattern_eq_type(m->fun, ast, opt);
     add_type(r, eq_type, opt);
     ast_free_unattached(eq_type);

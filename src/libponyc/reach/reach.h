@@ -254,9 +254,12 @@ void reach(reach_t* r, ast_t* type, const char* name, ast_t* typeargs,
   pass_opt_t* opt);
 
 /**
- * Returns the type of the operand that the type checker approved for a value
- * pattern. It's the parameter of the eq method that the pattern was checked
- * with. The caller frees it.
+ * The type that a value pattern tests the operand for. It's the parameter of the
+ * eq method of the pattern's type. An intersection, or a union where no
+ * member's method fits the others, doesn't have one such method. Then it's the
+ * parameter of the method that the pattern was checked with. A runtime type test
+ * ignores capabilities, and the type checker compared the operand's
+ * capabilities only with that parameter. The caller frees it.
  */
 ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
   pass_opt_t* opt);

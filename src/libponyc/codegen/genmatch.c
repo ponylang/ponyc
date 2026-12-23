@@ -173,16 +173,6 @@ static match_weight_t case_weight(compile_t* c, ast_t* ast)
   return WEIGHT_NONE;
 }
 
-// The type that a value pattern tests the operand for. In generic code, the eq
-// method that gen_pattern_eq calls can take more types than the one that the
-// type checker used. A runtime type test ignores capabilities, and the type
-// checker compared the operand's capabilities only with the parameter of the
-// method that it used. So test for that parameter's type.
-static ast_t* eq_param_type(compile_t* c, ast_t* pattern)
-{
-  return reach_pattern_eq_type(c->frame->reify, pattern, c->opt);
-}
-
 static bool check_nominal(compile_t* c, LLVMValueRef desc, ast_t* pattern_type,
   LLVMBasicBlockRef next_block, match_weight_t weight)
 {
@@ -490,7 +480,7 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
       break;
 
     default:
-      leaf_type = eq_param_type(c, pattern);
+      leaf_type = reach_pattern_eq_type(c->frame->reify, pattern, c->opt);
 
       if(!prefix_check_leaf(c, prefix, slotp, leaf_type))
       {
@@ -1029,7 +1019,8 @@ static match_result_t static_value(compile_t* c, LLVMValueRef value,
   LLVMBasicBlockRef next_block)
 {
   // Get the type of the right-hand side of the pattern's eq() function.
-  ast_t* param_type = eq_param_type(c, pattern);
+  ast_t* param_type = reach_pattern_eq_type(c->frame->reify, pattern,
+    c->opt);
 
   if(!prefix_check_leaf(c, prefix, slotp, param_type))
   {
