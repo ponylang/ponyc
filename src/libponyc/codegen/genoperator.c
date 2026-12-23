@@ -670,12 +670,13 @@ static bool is_object_in_construction(compile_t* c, ast_t* ast)
     (ast_id(m->fun->ast) == TK_NEW);
 }
 
+// The field or element is stored as `t`, whose type in the AST is `stored`.
 static LLVMValueRef assign_field(compile_t* c, LLVMValueRef l_value,
-  LLVMValueRef r_value, ast_t* l_type, ast_t* r_type,
-  bool owner_has_finaliser, bool native_storage)
+  LLVMValueRef r_value, ast_t* l_type, reach_type_t* t, ast_t* stored,
+  ast_t* r_type, bool owner_has_finaliser, bool native_storage)
 {
-  reach_type_t* t = reach_type(c->reach, l_type, c->opt);
-  pony_assert(t != NULL);
+  reach_type_t* l_t = reach_type(c->reach, l_type, c->opt);
+  pony_assert((t != NULL) && (l_t != NULL));
   compile_type_t* c_t = (compile_type_t*)t->c_type;
 
   LLVMValueRef result = LLVMBuildLoad2(c->builder, c_t->mem_type, l_value, "");
@@ -699,7 +700,8 @@ static LLVMValueRef assign_field(compile_t* c, LLVMValueRef l_value,
   if(owner_has_finaliser)
     LLVMSetVolatile(store, true);
 
-  return gen_assign_cast(c, c_t->use_type, result, l_type);
+  return gen_assign_cast(c, ((compile_type_t*)l_t->c_type)->use_type, result,
+    stored);
 }
 
 static bool tuple_lhs_has_non_readable(ast_t* ast)
@@ -845,7 +847,8 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
     case TK_FLETREF:
     {
       // The result is the previous value of the field.
-      LLVMValueRef l_value = gen_fieldptr(c, left);
+      reach_field_t* field;
+      LLVMValueRef l_value = gen_fieldptr(c, left, &field);
 
       if((l_value == NULL) || (l_value == GEN_NOVALUE))
         return l_value;
@@ -860,8 +863,8 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
       bool native_storage = (p_t != NULL) && (p_t->underlying == TK_STRUCT) &&
         !is_object_in_construction(c, ast_child(left));
 
-      LLVMValueRef ret = assign_field(c, l_value, r_value, l_type, r_type,
-        has_finaliser, native_storage);
+      LLVMValueRef ret = assign_field(c, l_value, r_value, l_type,
+        field->type, field->ast, r_type, has_finaliser, native_storage);
 
       ast_free_unattached(p_type);
       ast_free_unattached(l_type);
@@ -879,8 +882,8 @@ static LLVMValueRef assign_rvalue(compile_t* c, ast_t* left, ast_t* r_type,
       ast_t* p_type = deferred_reify(reify, ast_type(ast_child(left)), c->opt);
       ast_t* l_type = deferred_reify(reify, ast_type(left), c->opt);
 
-      LLVMValueRef r = assign_field(c, l_value, r_value, l_type, r_type,
-        false, false);
+      LLVMValueRef r = assign_field(c, l_value, r_value, l_type,
+        reach_type(c->reach, l_type, c->opt), l_type, r_type, false, false);
 
       ast_free_unattached(p_type);
       ast_free_unattached(l_type);
