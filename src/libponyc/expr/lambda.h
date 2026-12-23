@@ -7,14 +7,21 @@
 
 PONY_EXTERN_C_BEGIN
 
-/** Marks an object literal that expr_lambda made from a lambda. */
+/** Marks an object literal that expr_lambda made from a lambda, and the class
+ * made from it.
+ * Matched by `CallHierarchy._is_lambda` in
+ * `tools/pony-lsp/workspace/call_hierarchy.pony`; if this string drifts, the
+ * call hierarchy shows a lambda as a caller of its own.
+ */
 #define LAMBDA_OBJECT_ANNOTATION "ponyint_lambda_object"
 
 /** Marks a lambda or object literal synthesized by partial application, and the
  * class made from it.
  * Matched by `SignatureHelp._applied_method` in
  * `tools/pony-lsp/workspace/signature_help.pony`, which also reads the fields,
- * the constructor and `apply` of the class.
+ * the constructor and `apply` of the class, and by
+ * `_OutgoingCallCollector._visit_literal` in
+ * `tools/pony-lsp/workspace/call_hierarchy.pony`.
  */
 #define PARTIAL_APP_ANNOTATION "ponyint_partial_app"
 

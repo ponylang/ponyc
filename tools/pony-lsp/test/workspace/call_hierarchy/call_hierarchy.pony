@@ -12,7 +12,7 @@ Fixture layout:
 - _TCallD declares f_d() which calls f_a() twice from separate call sites.
 - _TCallActor (actor) declares new create() and be act(), where act calls f_a.
 - _TCallLambda declares f_lambda() which calls f_a() twice — once before an
-  embedded object literal and once after, exercising the nested-method guard.
+  embedded object literal and once after.
 - _TPolyA and _TPolyB both declare poly_method(); _TPolyUser calls each via
   a typed receiver, exercising position-based disambiguation for same-named
   methods in the same file.
@@ -64,8 +64,8 @@ Expected call hierarchy behaviour:
   `f_lambda` in `_TCallLambda`:
     - Prepare: one item for `f_lambda` with detail `_TCallLambda`
     - Incoming calls: none
-    - Outgoing calls: `f_a` (two call sites — call inside nested object is
-      excluded; only the two outer calls appear)
+    - Outgoing calls: `f_a` (two call sites — before and after the object
+      literal)
 
   `poly_method` in `_TPolyA` (cursor on line 2):
     - Incoming calls: `call_a` in `_TPolyUser` (one call site)
