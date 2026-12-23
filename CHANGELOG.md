@@ -543,6 +543,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix wrong numbers passed to C after `...` ([PR #8501](https://github.com/ponylang/ponyc/pull/8501))
 - Fix valid object literals rejected when they use an outer variable or field ([PR #8513](https://github.com/ponylang/ponyc/pull/8513))
 - Show the call in errors for the use of a consumed field ([PR #8512](https://github.com/ponylang/ponyc/pull/8512))
+- Fix programs crashing at startup on OpenBSD on recent CPUs ([PR #8514](https://github.com/ponylang/ponyc/pull/8514))
 
 ### Added
 
