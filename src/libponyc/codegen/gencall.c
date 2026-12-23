@@ -242,12 +242,35 @@ bool gencall_is_inline(pass_opt_t* opt, deferred_reification_t* reify,
   return inline_call(opt, reify, call) != INLINE_NONE;
 }
 
-bool gencall_gc_routable(ast_t* call, reach_type_t* t, reach_method_t* m)
+bool gencall_gc_routable(ast_t* call, reach_type_t* t, reach_method_t* m,
+  pass_opt_t* opt)
 {
   if((m == NULL) || (m->fun == NULL) || (m->cap == TK_AT) ||
-    (ast_id(m->fun->ast) != TK_FUN) ||
-    (ast_id(ast_child(call)) == TK_FUNCHAIN))
+    (ast_id(m->fun->ast) != TK_FUN))
     return false;
+
+  // The value of a chained call is its receiver. If the value is used, the
+  // receiver is in use after the call. A collecting call's roots are only the
+  // caller's receiver, parameters and local variables, so the collector could
+  // free a receiver that isn't one of those.
+  switch(ast_id(ast_child(call)))
+  {
+    case TK_FUNCHAIN:
+      // This isn't a collecting call even if the value isn't used. A collecting
+      // call that has roots gets an address in the caller's frame, so LLVM
+      // can't make it a tail call, and deep recursion through chains could
+      // overflow the stack.
+      return false;
+
+    case TK_BECHAIN:
+      // m is a function that provides the behavior that the call was checked
+      // against.
+      if(is_result_needed(call, opt))
+        return false;
+      break;
+
+    default: {}
+  }
 
   switch(t->underlying)
   {
@@ -1773,8 +1796,13 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
 
   is_message = false;
 
-  if((ast_id(postfix) == TK_NEWBEREF) || (ast_id(postfix) == TK_BEREF) ||
-    (ast_id(postfix) == TK_BECHAIN))
+  // A TK_BEREF or a TK_BECHAIN was checked against a behavior, but m can be a
+  // function that provides the behavior. That happens in a generic body, in a
+  // default body from an interface or a trait, or when another member of a
+  // union or an intersection has the behavior. A function has no message.
+  if((ast_id(postfix) == TK_NEWBEREF) ||
+    (((ast_id(postfix) == TK_BEREF) || (ast_id(postfix) == TK_BECHAIN)) &&
+      (ast_id(m->fun->ast) == TK_BE)))
   {
     switch(t->underlying)
     {
@@ -1790,9 +1818,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       case TK_ISECTTYPE:
       case TK_INTERFACE:
       case TK_TRAIT:
-        // The method can be a function when the call was checked against
-        // another member's behavior. Then there's no dispatch case for it.
-        if((m->cap == TK_TAG) && (ast_id(m->fun->ast) == TK_BE))
+        if(m->cap == TK_TAG)
           is_message = can_inline_message_send(t, m, method_name, c);
         break;
 
@@ -1846,9 +1872,9 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
       i--;
     }
 
-    if(!bare && ast_id(postfix) != TK_FUNCHAIN)
+    if(!bare)
     {
-      pony_assert(!gencall_gc_routable(ast, t, m) ||
+      pony_assert(!gencall_gc_routable(ast, t, m, c->opt) ||
         gengc_call_recorded(c, t, m));
       codegen_debugloc(c, ast);
       r = gengc_call(c, ast, t, m, args, (unsigned)i);

@@ -20,7 +20,8 @@ bool gencall_is_inline(pass_opt_t* opt, deferred_reification_t* reify,
 // True if this call, which resolves to method m on a receiver of type t, is
 // of a kind gen_call can route to a collecting copy or a collecting dispatch.
 // Doesn't exclude calls gen_call compiles inline; see gencall_is_inline.
-bool gencall_gc_routable(ast_t* call, reach_type_t* t, reach_method_t* m);
+bool gencall_gc_routable(ast_t* call, reach_type_t* t, reach_method_t* m,
+  pass_opt_t* opt);
 
 // True if t is a class, actor or primitive.
 bool gencall_is_concrete(reach_type_t* t);
