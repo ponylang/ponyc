@@ -1,0 +1,16 @@
+function run call
+function run one
+function run two
+true
+function run partially
+function give 3
+function go 1 2 7
+function go 3 4 7
+function go 5 6 9
+equivalent run call
+class run call
+class run one
+class run two
+true
+end of create
+behavior run call

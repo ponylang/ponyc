@@ -1278,7 +1278,7 @@ LLVMValueRef gengc_call(compile_t* c, ast_t* site, reach_type_t* t,
   reach_method_t* m, LLVMValueRef* args, unsigned n)
 {
   if(!c->frame->function->gc_may_collect ||
-    !gencall_gc_routable(site, t, m) || contains_local(site) ||
+    !gencall_gc_routable(site, t, m, c->opt) || contains_local(site) ||
     (gencall_is_concrete(t) && !gengc_method_has_copy(c, t, m)))
     return NULL;
   stack_root_t* roots = NULL;

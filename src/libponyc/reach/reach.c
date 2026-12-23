@@ -3571,7 +3571,7 @@ static void exclude_literal_mutations(reach_type_t* literal,
 static void record_callee(reach_method_t* m, ast_t* call, reach_type_t* t,
   reach_method_t* callee, pass_opt_t* opt)
 {
-  if(!gencall_gc_routable(call, t, callee) ||
+  if(!gencall_gc_routable(call, t, callee, opt) ||
     gencall_is_inline(opt, m->fun, call))
     return;
 
