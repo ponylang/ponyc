@@ -12645,3 +12645,17 @@ It's now an error, as it already was with `Array[A]` in place of `Batch[A]`. A t
 
 Some types that the type checker accepts for each other are still separate in the running program, and a `match` between them can still take the wrong branch. The main ones are a type argument with `X iso!` where the other type has `X tag`, `X trn!` where the other has `X box`, and a union that gets a redundant member through a type alias or a type argument. With `type OrBox[X] is (X | C box)`, `Box[OrBox[C ref]]` is still separate from `Box[C box]`. The reverse is still true of types that differ only in a `^`: `Box[String iso]` and `Box[String iso^]` are one type in the running program.
 
+## Fix `--sysroot` builds linking the build machine's file when the sysroot lacks one
+
+Some libraries in a sysroot are linker scripts, which are text files that name other files by absolute path. glibc's `libc.so` is one, and it names `/usr/lib/libc.so.6`. With `--sysroot`, that means the file in the sysroot. If it wasn't there, `ponyc` linked the file with the same path on the build machine, without telling you.
+
+Now you get an error that names the missing file:
+
+```
+cannot find /usr/lib/libc.so.6 inside /path/to/sysroot
+```
+
+If your build gets this error, your sysroot is incomplete, or its linker scripts name files outside it. Add the missing file to the sysroot. If the error names a path in `/lib`, a symbolic link may be missing that a root filesystem unpacked from packages doesn't have. Make it a relative link, such as `ln -s usr/lib /path/to/sysroot/lib`. A link to `/usr/lib` would lead to the build machine's files again.
+
+Paths that already start with the sysroot, as in Debian's cross-compilers, work as before.
+
