@@ -104,8 +104,8 @@ TEST(CpuSleepTest, SleepsAtLeastTheRequest)
   ponyint_cpu_sleep_ns(20 * 1000 * 1000);
   uint64_t after = ponyint_cpu_tick();
 
-  // A cycle-counting tick (x86, RISC-V, the AArch32 PMU) counts at least 15M
-  // in 15ms at 1GHz or faster. A nanosecond tick counts exactly 15M.
+  // A cycle-counting tick (x86, the AArch32 PMU) counts at least 15M in 15ms
+  // at 1GHz or faster. A nanosecond tick counts exactly 15M.
   uint64_t floor_ticks = UINT64_C(15000000);
 
   ASSERT_GE(ponyint_cpu_tick_diff(before, after), floor_ticks);

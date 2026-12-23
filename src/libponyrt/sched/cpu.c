@@ -722,15 +722,23 @@ uint64_t ponyint_cpu_tick()
 #elif defined PLATFORM_IS_EMSCRIPTEN
   return (uint64_t)(emscripten_get_now() * 1e6);
 #elif defined PLATFORM_IS_RISCV
-  uint64_t cycles;
-  asm("rdcycle %0" : "=r"(cycles));
-  return cycles;
+  // Linux doesn't let a program read the cycle counter by default. A program can
+  // read the time counter, but the hardware sets its rate, and that's only a few
+  // MHz on some boards. The scheduler's thresholds are scaled for about 2 ticks
+  // per ns.
+  struct timespec ts;
+# if defined(PLATFORM_IS_LINUX)
+  clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+# else
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+# endif
+  return (ts.tv_sec * 1000000000) + ts.tv_nsec;
 #endif
 }
 
 // Width, in bits, of the value ponyint_cpu_tick() returns. Every path is an
 // effectively non-wrapping 64-bit value (rdtsc, clock_gettime nanoseconds,
-// QueryPerformanceCounter nanoseconds, rdcycle, emscripten) except the AArch32
+// QueryPerformanceCounter nanoseconds, emscripten) except the AArch32
 // hardware PMU path, which returns a 32-bit PMCCNTR scaled to 38 bits and wraps
 // every 2^38 cycles (a couple of minutes at GHz clocks). This condition must
 // stay byte-identical to the one guarding the `pmccntr` return in
