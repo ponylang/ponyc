@@ -49,6 +49,7 @@
 #include <llvm/IR/Dominators.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/IRReader/IRReader.h>
+#include <llvm/LTO/LTO.h>
 #include <llvm/Linker/Linker.h>
 #include <llvm/Plugins/PassPlugin.h>
 #include <llvm/Support/MemoryBuffer.h>
@@ -7294,6 +7295,26 @@ static void link_runtime(llvm::Module& module, compile_t* c)
   linked.module = llvm::wrap(&module);
   codegen_set_runtime_attrs(&linked);
   stamp_target_attrs(module, c);
+}
+
+// HeapToStack reads the size of an object from the call that allocates it. LLVM
+// can remove that argument if the function is local to the program. A static
+// link can make a runtime function local, but not one that is marked `used`.
+TEST_F(CodegenOptimisationTest, RuntimeAllocatorsStayExternalInAStaticLink)
+{
+  auto buffer = llvm::MemoryBuffer::getFile(PONY_RUNTIME_BITCODE_PATH);
+  ASSERT_TRUE(!!buffer) << PONY_RUNTIME_BITCODE_PATH;
+  auto input = llvm::lto::InputFile::create(**buffer);
+  ASSERT_TRUE(!!input) << llvm::toString(input.takeError());
+
+  std::set<std::string> kept;
+  for(const auto& symbol : (*input)->symbols())
+    if(symbol.isUsed())
+      kept.insert(symbol.getIRName().str());
+
+  for(const char* name :
+    {"pony_alloc", "pony_alloc_small", "pony_alloc_small_shared_start"})
+    EXPECT_EQ(1u, kept.count(name)) << name;
 }
 #endif
 
