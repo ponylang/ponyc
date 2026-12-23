@@ -820,3 +820,83 @@ TEST_F(FinalisersTest, SendInRepeatConditionThatNothingRuns)
     }
   }
 }
+
+TEST_F(FinalisersTest, IftypeOnThisViewpointInDefaultArgThatSendsRejected)
+{
+  // _final's receiver is box, so the condition holds and the first branch runs.
+  // The finaliser check doesn't use the receiver's capability, so a send in
+  // either branch is an error.
+  for(const char* branches :
+    {"(Ping.ping(); 1) else 0", "0 else (Ping.ping(); 1)"})
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "actor Ping\n"
+      "  be ping() => None\n"
+      "class R\n"
+      "class Wrap[A]\n"
+      "primitive D\n"
+      "  fun f[A: Any #any](\n"
+      "    x: U8 = iftype A <: Wrap[R box] #any then ") + branches + " end)\n"
+      "  => None\n"
+      "class H\n"
+      "  fun _final() => D.f[Wrap[this->R]]()\n";
+
+    TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+  }
+}
+
+TEST_F(FinalisersTest, IftypeOnThisViewpointInProvidedMethodThatSendsRejected)
+{
+  const char* src =
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class R\n"
+    "class Wrap[A]\n"
+    "trait T[A: Any #any]\n"
+    "  fun box f() => iftype A <: Wrap[this->R] #any then Ping.ping() end\n"
+    "class C is T[Wrap[R ref]]\n"
+    "class H\n"
+    "  fun _final() => C.f()\n";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest, IftypeOnThisViewpointThatDoesNotSendCompiles)
+{
+  const char* src =
+    "class R\n"
+    "class Wrap[A]\n"
+    "primitive D\n"
+    "  fun f[A: Any #any](\n"
+    "    x: U8 = iftype A <: Wrap[R box] #any then 1 else 0 end)\n"
+    "  => None\n"
+    "class H\n"
+    "  fun _final() => D.f[Wrap[this->R]]()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FinalisersTest, IftypeDecidedByTypeArgsChecksOnlyTheBranchThatRuns)
+{
+  const char* before =
+    "actor Ping\n"
+    "  be ping() => None\n"
+    "class R\n"
+    "class Wrap[A]\n"
+    "primitive D\n"
+    "  fun f[A: Any #any](\n"
+    "    x: U8 =\n"
+    "      iftype A <: Wrap[R ref] #any then (Ping.ping(); 1) else 0 end)\n"
+    "  => None\n"
+    "class H\n"
+    "  fun _final() => D.f[Wrap[";
+
+  TEST_COMPILE((std::string(before) + "R box]]()\n").c_str());
+  TearDown();
+  SetUp();
+  TEST_ERRORS_1((std::string(before) + "R ref]]()\n").c_str(),
+    "_final cannot create actors or send messages");
+}

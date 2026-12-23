@@ -1150,9 +1150,9 @@ ast_result_t pass_pre_verify(ast_t** astp, pass_opt_t* options)
     return AST_IGNORE;
   }
 
-  // In a provided body or a copied default, an iftype whose condition names
-  // no type parameter runs one branch for these types; the flags record only
-  // what that branch can do.
+  // In a provided body or a copied default, type arguments can decide which
+  // branch of an iftype runs. Then the flags record only what that branch can
+  // do.
   if(options->verify_flags_only && (ast_id(*astp) == TK_IFTYPE_SET))
   {
     ast_t* taken = iftype_decided_branch(options, *astp);

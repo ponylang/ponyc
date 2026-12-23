@@ -18,6 +18,7 @@
 #include "../type/alias.h"
 #include "../type/cap.h"
 #include "../type/typeparam.h"
+#include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -1803,7 +1804,8 @@ ast_t* iftype_decided_branch(pass_opt_t* opt, ast_t* iftype_set)
   AST_GET_CHILDREN(iftype_set, left_control, right);
   AST_GET_CHILDREN(left_control, sub, super, left);
 
-  if(type_mentions_typeparam(sub) || type_mentions_typeparam(super))
+  if(type_mentions_typeparam(sub) || type_mentions_typeparam(super) ||
+    type_contains_thistype(sub) || type_contains_thistype(super))
     return NULL;
 
   return iftype_condition_holds(opt, sub, super) ? left : right;
