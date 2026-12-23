@@ -13534,3 +13534,7 @@ The errors for code that uses the field after the `consume`, such as "Cannot ref
 
 If a line had a character like `é` or `☺` in it, pony-lsp used the wrong columns for everything after it on that line. A rename changed the wrong code there, an error was marked too far to the right, and hover or go to definition could be about something other than what's at your cursor. Now the columns are right. Only an error far into a very long line, after more than 1,000 bytes, can still be marked too far to the right.
 
+## Fix pony-lsp hover marking the wrong text
+
+If you hovered over the `U32` in `U32(1)`, your editor marked `U32(1)`. For the `None` in `do None end`, it marked `None e`, and a longer name was only marked in part. The variable of a `with` and the parameter types of a lambda type had the same problem. Now it's the whole name and nothing else.
+
