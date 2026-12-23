@@ -6315,6 +6315,124 @@ TEST_F(ReferTest, BreakThroughConsumingThenLocalBeforeLoop)
   TEST_VERIFY_ERRORS_1(src, "identifier 'x' is consumed when the loop exits");
 }
 
+TEST_F(ReferTest, TryThenSeesConsumeAfterLastErrorPoint)
+{
+  // The then clause also runs when the body ends without an error, and x is
+  // consumed on that path.
+  const char* src =
+    "class iso K\n"
+    "primitive S\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let x: K iso = K\n"
+    "    try\n"
+    "      if c then error end\n"
+    "      S(consume x)\n"
+    "    then\n"
+    "      S(consume x)\n"
+    "    end";
+
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+  DO(check_error_at(0, 11, 17));
+}
+
+TEST_F(ReferTest, TryInAssignedValueReassignsTargetAfterErrorRejected)
+{
+  // The error skips the inner assignment. The outer one stores only after its
+  // whole value has run, so x is still consumed at the second consume.
+  const char* src =
+    "class iso K\n"
+    "primitive S\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun part() ? => error\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    var x: K iso = K\n"
+    "    x = (\n"
+    "      try\n"
+    "        S(consume x)\n"
+    "        S.part()?\n"
+    "        x = K\n"
+    "      end\n"
+    "      S(consume x)\n"
+    "      K)";
+
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+  DO(check_error_at(0, 14, 17));
+}
+
+TEST_F(ReferTest, TryConsumeBesideSameNameOnLeftSideRejected)
+{
+  // The left side of each first assignment in a try has the name x in it, but
+  // the assignment doesn't store to the local x. The error then skips x = K, so
+  // x is still consumed after the try.
+  const char* src =
+    "class iso K\n"
+    "class E\n"
+    "  var y: K iso = K\n"
+    "class D\n"
+    "  var x: K iso = K\n"
+    "primitive P\n"
+    "  fun part(): U32 ? => error\n"
+    "  fun eat(k: K iso): E => E\n"
+    "  fun get(x: U32): E => E\n"
+    "  fun field(d: D) =>\n"
+    "    var x: K iso = K\n"
+    "    try d.x = consume x; part()?; x = K end\n"
+    "    eat(consume x)\n"
+    "  fun named_argument() =>\n"
+    "    var x: K iso = K\n"
+    "    try get(where x = 1).y = consume x; part()?; x = K end\n"
+    "    eat(consume x)\n"
+    "  fun argument() =>\n"
+    "    var x: K iso = K\n"
+    "    try eat(consume x).y = K; part()?; x = K end\n"
+    "    eat(consume x)\n"
+    "  fun tuple(d: D) =>\n"
+    "    var x: K iso = K\n"
+    "    var n: U32 = 0\n"
+    "    try (d.x, n) = (consume x, 1); part()?; x = K end\n"
+    "    eat(consume x)";
+
+  const char* err = "can't use a consumed local or field in an expression";
+  const char* errs[] = {err, err, err, err, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_at(0, 13, 17));
+  DO(check_error_at(1, 17, 17));
+  DO(check_error_at(2, 21, 17));
+  DO(check_error_at(3, 26, 17));
+}
+
+TEST_F(ReferTest, TryPartialCallInAssignmentWithConsumeCompiles)
+{
+  // A partial call in an assignment that consumes x is allowed, because nothing
+  // uses x while it's consumed.
+  const char* src =
+    "class iso K\n"
+    "class E\n"
+    "  var y: K iso = K\n"
+    "class D\n"
+    "  var x: K iso = K\n"
+    "primitive P\n"
+    "  fun part(): U32 ? => error\n"
+    "  fun eat(k: K iso): E => E\n"
+    "  fun make(k: K iso): K iso^ ? => error\n"
+    "  fun field(d: D) =>\n"
+    "    let x: K iso = K\n"
+    "    try d.x = (part()?; consume x) end\n"
+    "  fun argument() =>\n"
+    "    let x: K iso = K\n"
+    "    try eat(consume x).y = (part()?; K) end\n"
+    "  fun target() =>\n"
+    "    var x: K iso = K\n"
+    "    x = (try make(consume x)? else K end)";
+
+  TEST_VERIFY_COMPILE(src);
+}
+
 TEST_F(ReferTest, ThenReassignmentVisibleAfterTry)
 {
   // An assignment in then is visible after the try.
