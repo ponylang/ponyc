@@ -35,7 +35,7 @@ bool can_assign_cast(reach_type_t* from, reach_type_t* to);
 
 /**
  * Returns the boxed tuple r_value as a value of the tuple type `t`. r_value can
- * hold any reached tuple that is a subtype of `t`, ignoring capabilities.
+ * hold any reached tuple that gen_assign_cast can convert to `t`.
  */
 LLVMValueRef gen_unbox_tuple(compile_t* c, reach_type_t* t,
   LLVMValueRef r_value);

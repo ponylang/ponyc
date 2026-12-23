@@ -74,9 +74,9 @@ set(_methods_rejected-virtual
     "Callers_[a-z]+_call_notify_|a message send"
     "Callers_[a-z]+_call_put_|a message send"
     "Callers_[a-z]+_call_plain_|a virtual call that can allocate"
-    "Callers_[a-z]+_call_hidden_|a virtual call that can allocate"
-    "Callers_[a-z]+_call_face_|a virtual call that can allocate"
-    "Callers_[a-z]+_call_trait_face_|a virtual call that can allocate")
+    "Callers_[a-z]+_call_hidden_|a heap allocation"
+    "Callers_[a-z]+_call_face_|a heap allocation"
+    "Callers_[a-z]+_call_trait_face_|a heap allocation")
 set(_methods_rejected-recursive
     "Callers_[a-z]+_call_|a virtual call that can allocate")
 set(_methods_rejected-runtime

@@ -11258,6 +11258,55 @@ TEST_F(CodegenTest, ReorderedUnionWithAnotherTraceTypeCallsSender)
   }
 }
 
+// A call through a trait can go straight to the class's method when the two
+// take different tuple types with the same representation. Their mangled names
+// differ, but a direct call boxes nothing. In a \noalloc\ caller, a call
+// through the vtable would be a link error.
+TEST_F(CodegenTest, TraitCallWithAnotherTupleTypeIsDirect)
+{
+  const char* src =
+    "class val Foo\n"
+    "trait val T\n"
+    "  fun f(p: (Foo, Foo)): USize\n"
+    "class val C is T\n"
+    "  fun f(p: (Any val, Foo)): USize => 1\n"
+    "class val D is T\n"
+    "  fun f(p: (Foo, Any val)): USize => 2\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    run(C)\n"
+    "    run(D)\n"
+    "  fun run(t: T): USize => t.f((Foo, Foo))";
+
+  TEST_COMPILE(src);
+
+  auto* module = llvm::unwrap(compile->module);
+  auto* run = find_defined_function_with_prefix(*module, "Main_box_run");
+  ASSERT_NE(run, nullptr);
+
+  size_t direct = 0;
+
+  for(auto& block : *run)
+  {
+    for(auto& inst : block)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+
+      if(call == nullptr)
+        continue;
+
+      // getCalledFunction gives NULL here, because the two tuples have
+      // different LLVM types.
+      llvm::StringRef name = call->getCalledOperand()->getName();
+
+      if(name.starts_with("C_val_f_") || name.starts_with("D_val_f_"))
+        direct++;
+    }
+  }
+
+  EXPECT_EQ(direct, (size_t)2);
+}
+
 // A send through a trait whose behaviour takes (Foo iso | Bar val | Baz iso),
 // to an actor whose behaviour takes (Baz iso | Bar val | Foo iso), traces at
 // the send site: the two parameter types trace the same way, so the sender and

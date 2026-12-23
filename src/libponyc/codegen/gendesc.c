@@ -107,7 +107,7 @@ static LLVMValueRef* trait_bitmap32(compile_t* c, reach_type_t* t)
   size_t i = HASHMAP_BEGIN;
   reach_type_t* provide;
 
-  while((provide = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+  while((provide = reach_type_cache_next(&t->match_supertypes, &i)) != NULL)
   {
     pony_assert(provide->type_id != (uint32_t)-1);
     uint32_t index = provide->type_id >> 5;
@@ -137,7 +137,7 @@ static LLVMValueRef* trait_bitmap64(compile_t* c, reach_type_t* t)
   size_t i = HASHMAP_BEGIN;
   reach_type_t* provide;
 
-  while((provide = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+  while((provide = reach_type_cache_next(&t->match_supertypes, &i)) != NULL)
   {
     pony_assert(provide->type_id != (uint32_t)-1);
     uint64_t index = provide->type_id >> 6;

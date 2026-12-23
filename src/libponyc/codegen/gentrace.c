@@ -2878,13 +2878,12 @@ static void object_type_destroy(object_type_t* n)
 
 // Whether an object of the run-time type k matches the nominal n, ignoring
 // capabilities, as a match on n does at run time. For a trait or interface,
-// that's whether reach counts k among its subtypes, which is what the trait
-// bitmap records. For a class, actor or primitive, it's whether k is its reach
-// type or the same nominal type.
+// that's what the trait bitmap records. For a class, actor or primitive, it's
+// whether k is its reach type or the same nominal type.
 static bool object_leaf_live(compile_t* c, object_type_t* n, reach_type_t* k)
 {
   if(n->abstract)
-    return (n->t != NULL) && reach_has_subtype(n->t, k);
+    return (n->t != NULL) && reach_matches(n->t, k);
 
   if(n->t == k)
     return true;

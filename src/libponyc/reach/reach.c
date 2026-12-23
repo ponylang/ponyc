@@ -431,8 +431,11 @@ static void reach_type_free(reach_type_t* t)
 {
   ast_free(t->ast);
   ast_free(t->ast_cap);
+  ast_free(t->ast_plain);
+  ast_free(t->ast_ephemeral);
   reach_method_names_destroy(&t->methods);
   reach_type_cache_destroy(&t->subtypes);
+  reach_type_cache_destroy(&t->match_supertypes);
   ponyint_list_free(t->nested_literals, NULL);
 
   if(t->field_count > 0)
@@ -1251,13 +1254,14 @@ static void trace_kind_append(printbuf_t* buf, ast_t* type)
   }
 }
 
-static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
+// Sets m's mangled name and representation name.
+static void make_mangled_name(reach_method_t* m, pass_opt_t* opt)
 {
   // Generate the mangled name.
-  // cap_name[__Arg1_Arg2]_<args><result>[_p|_v]
+  // cap_name[__Arg1_Arg2]_<args><result>[_p|_v][.<tuple1>.][.<tuple2>.]...
   //
   // Each arg is its type mangle. In a behavior or constructor, its trace kinds
-  // come first.
+  // come first. The names of the types of tuple parameters are at the end.
   //
   // The painter gives every method with one mangled name the same vtable slot.
   // Methods whose parameters or results are passed differently must get
@@ -1266,7 +1270,7 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
   // - genname_fun separates the method's name from its type arguments.
   // - No trace kind or type mangle contains '_', so the '_' before them ends
   //   the method's name and type arguments. With '_' after a tuple's element
-  //   count, send(p: (A, B)) and send_2(a: A, b: B) would have one name.
+  //   count, send(): (A, B) and send_2(a: A): B would have one name.
   // - Every type mangle except a tuple's is one character, and a tuple's
   //   element count ends in 'T', so mangles need nothing between them. Without
   //   the 'T', 22 could be two counts of 2.
@@ -1274,8 +1278,28 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
   //   kinds of a parameter end where its mangle starts.
   //
   // Types that are passed the same way can share a mangle, as any two classes
-  // do. Methods with one name also share one forwarding method, so a name says
-  // nothing about whether that method suits the types of both.
+  // do. In each type that needs one, methods with one name share one forwarding
+  // method, built from the types of one of them. It must convert the arguments
+  // and results of all of them correctly. forward_value unboxes a tuple by its
+  // descriptor, and a number as the type it goes to: an argument goes to the
+  // type in the type's own method, and the mangle gives a result's type. A
+  // tuple passed by value has no descriptor. If the forwarding method boxes it,
+  // it gets the descriptor of the forwarding method's own parameter type, and a
+  // match reads the types of the elements from that. So the name ends with the
+  // name of each tuple parameter's type, between two '.'. Nothing else in a
+  // name contains '.', and the part before the first one says which parameters
+  // are tuples. That part is the representation name.
+  //
+  // The last '.' keeps a name from ending in the name of a type.
+  // DispatchPonyCtx (genopt.cc) takes a function whose name ends in "_Dispatch"
+  // for an actor's dispatch function, and a tuple type's name can end in that:
+  // genname writes only the name of an alias that it doesn't unfold
+  // (GENNAME_MAX_UNFOLDS).
+  //
+  // A forwarding method's dispatch case traces a message as that method's
+  // parameter types. Another method with the same name can need another trace.
+  // actor_handles_message compares the two, and if they differ, the send calls
+  // the sender in the actor's vtable.
   //
   // Trace kind characters are only included for behaviors and constructors,
   // since those are the only methods where a trace-kind mismatch between
@@ -1283,28 +1307,28 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
   // dispatch cases, and their symbol names may be hard-coded in the runtime
   // (e.g. Main_runtime_override_defaults).
   //
-  // Partiality IS included (via a trailing "_p"): the painter assigns vtable
-  // indices by mangled name, so partial and non-partial methods that would
-  // otherwise match here are kept in separate vtable slots. This matters
-  // because partiality is part of a method's calling convention — a partial
-  // function returns `{T, i1}` while a non-partial one returns `T`. Keeping
-  // them in distinct slots means the slot's calling convention is never
-  // ambiguous. A non-partial concrete reached through a partial interface
-  // still gets a wrapper, but via the forwarding mechanism (genfun_forward),
-  // which lands the wrapper in the partial-only slot.
+  // Partiality IS included (as "_p" at the end of the representation name): the
+  // painter assigns vtable indices by mangled name, so partial and non-partial
+  // methods that would otherwise match here are kept in separate vtable slots.
+  // This matters because partiality is part of a method's calling convention —
+  // a partial function returns `{T, i1}` while a non-partial one returns `T`.
+  // Keeping them in distinct slots means the slot's calling convention is never
+  // ambiguous. A non-partial concrete reached through a partial interface still
+  // gets a wrapper, but via the forwarding mechanism (genfun_forward), which
+  // lands the wrapper in the partial-only slot.
   //
-  // A bare method that returns a value gets a trailing "_v" for the same
-  // reason. A bare method whose result is None returns void, but None has the
-  // same result mangle as a type such as (U64 | None). The marker is on the
-  // methods that return a value because the runtime (libponyrt/sched/start.c)
-  // calls Main_runtime_override_defaults_oo, whose result is None, by that
-  // symbol name.
+  // The representation name of a bare method that returns a value ends in "_v"
+  // for the same reason. A bare method whose result is None returns void, but
+  // None has the same result mangle as a type such as (U64 | None). The marker
+  // is on the methods that return a value because the runtime
+  // (libponyrt/sched/start.c) calls Main_runtime_override_defaults_oo, whose
+  // result is None, by that symbol name.
   //
   // The markers are collision-free by construction, decided by the FINAL
-  // character of the mangle. For a non-internal method the result type's
-  // mangle is appended last, and every type mangle ends in a character from
-  // the fixed set {o, c, s, i, w, q, l, z, C, S, I, W, Q, L, Z, f, d, b} (see
-  // primitive_mangles and type_mangle_append; a tuple's mangle ends in its
+  // character of the representation name. For a non-internal method the result
+  // type's mangle is appended last, and every type mangle ends in a character
+  // from the fixed set {o, c, s, i, w, q, l, z, C, S, I, W, Q, L, Z, f, d, b}
+  // (see primitive_mangles and type_mangle_append; a tuple's mangle ends in its
   // last field's mangle, recursively in that same set). 'p' is not in the set,
   // so a non-partial method's mangle never ends in 'p', while a partial
   // method's always ends in 'p' (the marker). The two are disjoint, so no
@@ -1353,15 +1377,24 @@ static const char* make_mangled_name(reach_method_t* m, pass_opt_t* opt)
   else if((m->cap == TK_AT) && !reach_method_is_bare_void(m))
     printbuf(buf, "_v");
 
-  const char* name = stringtab(opt->strtab, buf->m);
+  m->representation_name = stringtab(opt->strtab, buf->m);
+
+  for(size_t i = 0; i < m->param_count; i++)
+  {
+    reach_type_t* type = m->params[i].type;
+
+    if(type->underlying == TK_TUPLETYPE)
+      printbuf(buf, ".%s.", type->name);
+  }
+
+  m->mangled_name = stringtab(opt->strtab, buf->m);
   printbuf_free(buf);
-  return name;
 }
 
 static const char* make_full_name(reach_type_t* t, reach_method_t* m, pass_opt_t* opt)
 {
   // Generate the full mangled name.
-  // [pkg$]Type[_Arg1_Arg2]_cap_name[__Arg1_Arg2]_<args><result>[_p|_v]
+  // [pkg$]Type[_Arg1_Arg2]_<mangled name>
   //
   // C code calls the methods of a \c_api\ type by the name Type_method. With an
   // underscore after the type, the symbol of a val method add could be
@@ -1682,7 +1715,7 @@ static bool rejects_typeargs(ast_t* type, reach_method_name_t* n,
 }
 
 // A forwarding method with m's name, capability and partiality. The caller sets
-// its parameters, result, and mangled and full names.
+// its parameters, result, and mangled, representation and full names.
 static reach_method_t* new_forwarding_method(reach_method_t* m)
 {
   reach_method_t* f = POOL_ALLOC(reach_method_t);
@@ -1780,6 +1813,7 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
 
   mangled = new_forwarding_method(m);
   mangled->mangled_name = m->mangled_name;
+  mangled->representation_name = m->representation_name;
   mangled->full_name = make_full_name(t, mangled, opt);
   mangled->noalloc = noalloc;
 
@@ -2190,7 +2224,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     set_method_types(r, m, opt);
   }
 
-  m->mangled_name = make_mangled_name(m, opt);
+  make_mangled_name(m, opt);
   m->full_name = make_full_name(t, m, opt);
 
   // Add to both tables.
@@ -2388,11 +2422,17 @@ static bool has_all_method_names(ast_t* sub_def, ast_t* super_def)
   return true;
 }
 
-typedef struct reach_stopped_pair_t
+typedef struct reach_pending_pair_t
 {
   reach_type_t* concrete;
   reach_type_t* abstract;
-} reach_stopped_pair_t;
+
+  // The recursion-divergence guard stopped the check of their ASTs.
+  bool stopped;
+
+  // The result of is_subtype_for_calls.
+  bool calls;
+} reach_pending_pair_t;
 
 bool reach_has_subtype(reach_type_t* abstract, reach_type_t* concrete)
 {
@@ -2400,11 +2440,25 @@ bool reach_has_subtype(reach_type_t* abstract, reach_type_t* concrete)
   return reach_type_cache_get(&abstract->subtypes, concrete, &index) != NULL;
 }
 
+bool reach_matches(reach_type_t* abstract, reach_type_t* concrete)
+{
+  size_t index = HASHMAP_UNKNOWN;
+  return reach_type_cache_get(&concrete->match_supertypes, abstract,
+    &index) != NULL;
+}
+
+// With `matches`, a match on the abstract type accepts an object of the
+// concrete type. Without it, the abstract type is only a supertype for calls
+// (match_supertypes in reach.h).
 static void add_subtype_edge(reach_t* r, reach_type_t* abstract,
-  reach_type_t* concrete, pass_opt_t* opt)
+  reach_type_t* concrete, bool matches, pass_opt_t* opt)
 {
   reach_type_cache_put(&abstract->subtypes, concrete);
   reach_type_cache_put(&concrete->subtypes, abstract);
+
+  if(matches)
+    reach_type_cache_put(&concrete->match_supertypes, abstract);
+
   add_methods_to_type(r, abstract, concrete, opt);
 
   if(concrete->underlying == TK_TUPLETYPE)
@@ -2418,44 +2472,95 @@ static void add_subtype_edge(reach_t* r, reach_type_t* abstract,
   // accept one and not the other when its recursion-divergence guard stops it.
   for(reach_type_t* s = concrete->next_same; s != concrete; s = s->next_same)
   {
-    if(!reach_has_subtype(abstract, s))
-      add_subtype_edge(r, abstract, s, opt);
+    if(!reach_has_subtype(abstract, s) ||
+      (matches && !reach_matches(abstract, s)))
+      add_subtype_edge(r, abstract, s, matches, opt);
   }
 }
 
+// Gives the ASTs of two reach types with every inner ^, or without any. Returns
+// false if those are the types' own ASTs.
+static bool asts_for_calls(bool ephemeral, ast_t** sub_ast, ast_t** super_ast,
+  reach_type_t* sub, reach_type_t* super)
+{
+  ast_t* a = ephemeral ? sub->ast_ephemeral : sub->ast_plain;
+  ast_t* b = ephemeral ? super->ast_ephemeral : super->ast_plain;
+
+  *sub_ast = (a != NULL) ? a : sub->ast;
+  *super_ast = (b != NULL) ? b : super->ast;
+  return (a != NULL) || (b != NULL);
+}
+
+// Whether `sub` is a subtype of `super` when both have no ^ inside them, or
+// when both have every inner ^. Each reach type stands for all types that
+// differ only in those ^, such as G[String iso] and G[String iso^]. A trait can
+// be a supertype of only one of those, and the program can use that one after
+// reach checks the ASTs of the two reach types. This misses a pair that needs
+// the ^ in one place and not in another. If the result is false because the
+// recursion-divergence guard stopped a check, `*stopped` is set to true.
+static bool is_subtype_for_calls(reach_type_t* sub, reach_type_t* super,
+  bool* stopped, pass_opt_t* opt)
+{
+  for(int i = 0; i < 2; i++)
+  {
+    ast_t* sub_ast = NULL;
+    ast_t* super_ast = NULL;
+
+    if(!asts_for_calls(i == 1, &sub_ast, &super_ast, sub, super))
+      continue;
+
+    bool this_stopped = false;
+
+    if(is_subtype_noting_expansive_guard(sub_ast, super_ast, &this_stopped,
+      opt))
+      return true;
+
+    *stopped = *stopped || this_stopped;
+  }
+
+  return false;
+}
+
+// Two kinds of pairs go on r->pending, for reach_finish to add an edge later.
 // A pair whose check stopped solely due to the recursion-divergence guard
-// (never a non-monotone boundary or indeterminate iftype guard) goes on
-// r->stopped for reach_finish to retry via provides-list transitivity. A
-// struct is never a subtype of an abstract type, even one it lists after `is`,
-// so its pairs don't.
+// (never a non-monotone boundary or indeterminate iftype guard) is retried via
+// provides-list transitivity. A pair that is a subtype only for calls has to
+// wait: its methods can name types that the rest of the program names with
+// another ^, and a match uses the AST that reach sees first. A struct is never
+// a subtype of an abstract type, even one it lists after `is`, so its pairs
+// don't go there.
 static void check_subtype_edge(reach_t* r, reach_type_t* abstract,
   reach_type_t* concrete, pass_opt_t* opt)
 {
-  bool stopped = false;
+  reach_pending_pair_t pair = {concrete, abstract, false, false};
 
-  if(is_subtype_noting_expansive_guard(concrete->ast, abstract->ast, &stopped,
-    opt))
+  if(is_subtype_noting_expansive_guard(concrete->ast, abstract->ast,
+    &pair.stopped, opt))
   {
-    add_subtype_edge(r, abstract, concrete, opt);
+    add_subtype_edge(r, abstract, concrete, true, opt);
     return;
   }
 
-  if(!stopped || (concrete->underlying == TK_STRUCT))
+  if(concrete->underlying == TK_STRUCT)
     return;
 
-  if(r->stopped_count == r->stopped_size)
+  bool calls_stopped = false;
+  pair.calls = is_subtype_for_calls(concrete, abstract, &calls_stopped, opt);
+
+  if(!pair.stopped && !pair.calls && !calls_stopped)
+    return;
+
+  if(r->pending_count == r->pending_size)
   {
-    size_t old_size = r->stopped_size * sizeof(reach_stopped_pair_t);
-    size_t new_count = (r->stopped_size == 0) ? 8 : (r->stopped_size * 2);
-    size_t new_size = new_count * sizeof(reach_stopped_pair_t);
-    r->stopped = (reach_stopped_pair_t*)ponyint_pool_realloc_size(old_size,
-      new_size, r->stopped);
-    r->stopped_size = new_count;
+    size_t old_size = r->pending_size * sizeof(reach_pending_pair_t);
+    size_t new_count = (r->pending_size == 0) ? 8 : (r->pending_size * 2);
+    size_t new_size = new_count * sizeof(reach_pending_pair_t);
+    r->pending = (reach_pending_pair_t*)ponyint_pool_realloc_size(old_size,
+      new_size, r->pending);
+    r->pending_size = new_count;
   }
 
-  r->stopped[r->stopped_count].concrete = concrete;
-  r->stopped[r->stopped_count].abstract = abstract;
-  r->stopped_count++;
+  r->pending[r->pending_count++] = pair;
 }
 
 static void add_types_to_trait(reach_t* r, reach_type_t* t,
@@ -2788,12 +2893,13 @@ typedef struct primitive_mangle_t
 // character from trace_kind_append. make_mangled_name says why.
 //
 // INVARIANT: no type mangle may end in 'p' or 'v'. make_mangled_name ends the
-// name of a partial method with "_p", and that of a bare method that returns a
-// value with "_v". A type mangle that ends in 'p' would let a non-partial
-// method share a vtable slot with a partial one, and the caller would use the
-// wrong return type. One that ends in 'v' would let a bare method that returns
-// void share a slot with one that returns a value, and the caller would read a
-// result that nobody set. See the collision-free note in make_mangled_name.
+// representation name of a partial method with "_p", and that of a bare method
+// that returns a value with "_v". A type mangle that ends in 'p' would let a
+// non-partial method share a vtable slot with a partial one, and the caller
+// would use the wrong return type. One that ends in 'v' would let a bare
+// method that returns void share a slot with one that returns a value, and the
+// caller would read a result that nobody set. See the collision-free note in
+// make_mangled_name.
 static const primitive_mangle_t primitive_mangles[] =
 {
   {"I8", "c"},
@@ -2894,6 +3000,69 @@ static const char* make_type_mangle(ast_t* type, pass_opt_t* opt)
   return mangle;
 }
 
+// Gives each `iso` and `trn` type inside type the ephemerality `eph`, and
+// returns whether that changes one. An alias can name such a type, so this
+// unfolds an alias and the aliases in what it stands for, down to `unfolds`
+// levels. It can't unfold them all, because a recursive alias has no last
+// level.
+static bool set_inner_ephemerality(ast_t* type, token_id eph, uint32_t unfolds)
+{
+  bool changed = false;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    uint32_t child_unfolds = unfolds;
+
+    if((ast_id(child) == TK_TYPEALIASREF) && (unfolds > 0))
+    {
+      ast_t* unfolded = typealias_unfold(child);
+
+      if(unfolded != NULL)
+      {
+        type_normalize_caps(unfolded);
+        ast_replace(&child, unfolded);
+        child_unfolds--;
+      }
+    }
+
+    if(ast_id(child) == TK_NOMINAL)
+    {
+      token_id cap = type_cap(child);
+
+      // X iso! and X trn! have reach types of their own.
+      if(((cap == TK_ISO) || (cap == TK_TRN)) &&
+        !cap_is_aliased_iso_or_trn(cap, type_eph(child)) &&
+        (type_eph(child) != eph))
+      {
+        type_set_eph(child, eph);
+        changed = true;
+      }
+    }
+
+    if(set_inner_ephemerality(child, eph, child_unfolds))
+      changed = true;
+  }
+
+  return changed;
+}
+
+// A copy of type with the ephemerality `eph` on each `iso` and `trn` type
+// inside it, or NULL if that's type itself.
+static ast_t* with_inner_ephemerality(ast_t* type, token_id eph)
+{
+  ast_t* copy = ast_dup(type);
+
+  if(!set_inner_ephemerality(copy, eph, 2))
+  {
+    ast_free_unattached(copy);
+    return NULL;
+  }
+
+  ast_set_scope(copy, NULL);
+  return copy;
+}
+
 static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 {
   reach_type_t* t = POOL_ALLOC(reach_type_t);
@@ -2907,6 +3076,8 @@ static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   type_normalize_caps(t->ast);
   t->ast_cap = ast_dup(type);
   type_normalize_caps(t->ast_cap);
+  t->ast_plain = with_inner_ephemerality(t->ast, TK_NONE);
+  t->ast_ephemeral = with_inner_ephemerality(t->ast, TK_EPHEMERAL);
   t->type_id = (uint32_t)-1;
   t->next_same = t;
 
@@ -2915,6 +3086,7 @@ static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 
   reach_method_names_init(&t->methods, 0);
   reach_type_cache_init(&t->subtypes, 0);
+  reach_type_cache_init(&t->match_supertypes, 0);
   reach_types_put(&r->types, t);
 
   return t;
@@ -3122,6 +3294,8 @@ static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
   if(r->limit_exceeded)
     return t;
 
+  // make_mangled_name reads this, so set it before anything that can add a
+  // method.
   t->underlying = TK_TUPLETYPE;
   t->type_id = get_new_tuple_id(r);
   t->can_be_boxed = true;
@@ -3246,8 +3420,11 @@ static void link_same_types(reach_t* r, reach_type_t* t, reach_type_t* s,
 
     for(size_t j = 0; j < count; j++)
     {
-      if(!reach_has_subtype(supertypes[j], to[i]))
-        add_subtype_edge(r, supertypes[j], to[i], opt);
+      bool matches = reach_matches(supertypes[j], from[i]);
+
+      if(!reach_has_subtype(supertypes[j], to[i]) ||
+        (matches && !reach_matches(supertypes[j], to[i])))
+        add_subtype_edge(r, supertypes[j], to[i], matches, opt);
     }
 
     free_items(supertypes, count);
@@ -4152,9 +4329,9 @@ reach_t* reach_new()
   r->any_typeargs_differ = false;
   r->by_value_ffi = NULL;
   r->identities = type_identities_new();
-  r->stopped = NULL;
-  r->stopped_count = 0;
-  r->stopped_size = 0;
+  r->pending = NULL;
+  r->pending_count = 0;
+  r->pending_size = 0;
   reach_types_init(&r->types, 64);
   reach_type_cache_init(&r->concretes, 1024);
   reach_type_cache_init(&r->traits, 128);
@@ -4179,9 +4356,9 @@ void reach_free(reach_t* r)
   reach_types_destroy(&r->types);
   ponyint_list_free(r->by_value_ffi, NULL);
 
-  if(r->stopped != NULL)
-    ponyint_pool_free_size(r->stopped_size * sizeof(reach_stopped_pair_t),
-      r->stopped);
+  if(r->pending != NULL)
+    ponyint_pool_free_size(r->pending_size * sizeof(reach_pending_pair_t),
+      r->pending);
 
   POOL_FREE(reach_t, r);
 }
@@ -4342,7 +4519,7 @@ reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   deferred_reify_free(fun);
   ast_free_unattached(type);
 
-  f->mangled_name = make_mangled_name(f, opt);
+  make_mangled_name(f, opt);
   f->full_name = make_full_name(t, f, opt);
 
   reach_method_name_t* n = reach_method_name(t,
@@ -4472,11 +4649,10 @@ bool reach_method_is_bare_void(reach_method_t* m)
 // with the others. The program may never reach those types: a value can pass
 // to the abstract type through a type parameter constrained by one of them,
 // or through a trait's default method.
-static bool has_provided_sub(reach_type_t* concrete, reach_type_t* abstract,
-  pass_opt_t* opt)
+static bool has_provided_sub(ast_t* concrete, ast_t* abstract, pass_opt_t* opt)
 {
-  ast_t* provided = ast_from(concrete->ast, TK_ISECTTYPE);
-  subtype_append_provided(concrete->ast, provided, opt);
+  ast_t* provided = ast_from(concrete, TK_ISECTTYPE);
+  subtype_append_provided(concrete, provided, opt);
 
   for(ast_t* p = ast_child(provided); p != NULL; p = ast_sibling(p))
   {
@@ -4487,66 +4663,107 @@ static bool has_provided_sub(reach_type_t* concrete, reach_type_t* abstract,
   bool ok = false;
 
   for(ast_t* p = ast_child(provided); (p != NULL) && !ok; p = ast_sibling(p))
-    ok = is_subtype(p, abstract->ast, NULL, opt);
+    ok = is_subtype(p, abstract, NULL, opt);
 
   if(!ok && (ast_childcount(provided) > 1))
-    ok = is_subtype(provided, abstract->ast, NULL, opt);
+    ok = is_subtype(provided, abstract, NULL, opt);
 
   ast_free(provided);
   return ok;
 }
 
-// Whether a type that reach recorded as a supertype of the concrete type (a
-// concrete type's `subtypes` holds its supertypes), or a type it lists after
-// `is`, is a subtype of the abstract type. Reach's checks or the concrete
-// type's declaration establish each of those, so the concrete type is a
-// subtype of the abstract type by transitivity, even where the direct check
-// needs more nested levels than the recursion-divergence guard allows.
+// Whether a type that reach recorded as a supertype of the concrete type, or a
+// type it lists after `is`, is a subtype of the abstract type. Reach's checks
+// or the concrete type's declaration establish each of those, so the concrete
+// type is a subtype of the abstract type by transitivity, even where the direct
+// check needs more nested levels than the recursion-divergence guard allows.
 static bool has_supertype_sub(reach_type_t* concrete, reach_type_t* abstract,
   pass_opt_t* opt)
 {
   size_t i = HASHMAP_BEGIN;
   reach_type_t* super;
 
-  while((super = reach_type_cache_next(&concrete->subtypes, &i)) != NULL)
+  while((super = reach_type_cache_next(&concrete->match_supertypes, &i)) !=
+    NULL)
   {
     if((super != abstract) && is_subtype(super->ast, abstract->ast, NULL, opt))
       return true;
   }
 
-  return has_provided_sub(concrete, abstract, opt);
+  return has_provided_sub(concrete->ast, abstract->ast, opt);
+}
+
+// As has_supertype_sub, but for an edge that is only for calls. It also uses
+// the supertypes that are only for calls, and the ASTs of asts_for_calls.
+static bool has_supertype_sub_for_calls(reach_type_t* concrete,
+  reach_type_t* abstract, pass_opt_t* opt)
+{
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* super;
+
+  while((super = reach_type_cache_next(&concrete->subtypes, &i)) != NULL)
+  {
+    bool stopped = false;
+
+    if((super != abstract) && (is_subtype(super->ast, abstract->ast, NULL,
+      opt) || is_subtype_for_calls(super, abstract, &stopped, opt)))
+      return true;
+  }
+
+  for(int k = 0; k < 2; k++)
+  {
+    ast_t* sub_ast = NULL;
+    ast_t* super_ast = NULL;
+
+    if(asts_for_calls(k == 1, &sub_ast, &super_ast, concrete, abstract) &&
+      has_provided_sub(sub_ast, super_ast, opt))
+      return true;
+  }
+
+  return false;
+}
+
+// Adds an edge for each pending pair that needs one, and returns whether it
+// added any. With `matches`, it adds the edges that a match uses too, and
+// otherwise the edges that are only for calls.
+static bool add_pending_edges(reach_t* r, bool matches, pass_opt_t* opt)
+{
+  bool added = false;
+
+  // add_subtype_edge can reach new types, and their checks can append to the
+  // list, so the loop reads the count and the pair each time.
+  for(size_t i = 0; (i < r->pending_count) && !r->limit_exceeded; i++)
+  {
+    reach_pending_pair_t pair = r->pending[i];
+    bool add;
+
+    if(matches)
+      add = pair.stopped && !reach_matches(pair.abstract, pair.concrete) &&
+        has_supertype_sub(pair.concrete, pair.abstract, opt);
+    else
+      add = !reach_has_subtype(pair.abstract, pair.concrete) &&
+        (pair.calls ||
+        has_supertype_sub_for_calls(pair.concrete, pair.abstract, opt));
+
+    if(add)
+    {
+      add_subtype_edge(r, pair.abstract, pair.concrete, matches, opt);
+      added = true;
+    }
+  }
+
+  return added;
 }
 
 void reach_finish(reach_t* r, pass_opt_t* opt)
 {
   pass_timers_start(opt->timers, PASS_TIMERS_PROGRAM_MOD, pass_name(PASS_REACH));
-  bool changed = true;
 
-  while(changed && !r->limit_exceeded)
-  {
-    changed = false;
-
-    // add_subtype_edge can reach new types, and their checks can append to
-    // the list, so the loop reads the count each time.
-    for(size_t i = 0; (i < r->stopped_count) && !r->limit_exceeded; i++)
-    {
-      reach_type_t* concrete = r->stopped[i].concrete;
-      reach_type_t* abstract = r->stopped[i].abstract;
-
-      size_t index = HASHMAP_UNKNOWN;
-
-      if(reach_type_cache_get(&abstract->subtypes, concrete, &index) != NULL)
-        continue;
-
-      if(has_supertype_sub(concrete, abstract, opt))
-      {
-        add_subtype_edge(r, abstract, concrete, opt);
-        changed = true;
-      }
-    }
-
+  // The edges for calls come after everything else that the program reaches
+  // (check_subtype_edge).
+  while(!r->limit_exceeded && (add_pending_edges(r, true, opt) ||
+    add_pending_edges(r, false, opt)))
     handle_method_stack(r, opt);
-  }
 
   pass_timers_stop(opt->timers, PASS_TIMERS_PROGRAM_MOD, pass_name(PASS_REACH));
 }

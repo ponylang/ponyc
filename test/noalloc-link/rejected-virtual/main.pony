@@ -66,8 +66,10 @@ class val Plain4 is Plain
 class val Plain5 is Plain
   fun plain(n: USize): USize => Array[U8].init(0, n).size()
 
-// ponyc doesn't record Face1 and Face2 as subtypes of Face. The types with iso
-// and iso^ as type arguments have the same name.
+// Face[String iso] and Face[String iso^] have the same name. Face1 and Face2
+// are subtypes of only one of them, but ponyc records both primitives. So the
+// call through Face is a direct call to each of them, and the error is about
+// what they do.
 class val Wrap[X]
 
 interface val Face[X]

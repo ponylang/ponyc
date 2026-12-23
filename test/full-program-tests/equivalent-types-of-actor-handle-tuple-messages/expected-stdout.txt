@@ -1,0 +1,12 @@
+w1: A 1
+w1: A B 2
+w1: B None 3
+w1: B 4
+w1: B A 5
+w1: A 6
+w2: A 1
+w2: A B 2
+w2: B None 3
+w2: B 4
+w2: B A 5
+w2: A 6
