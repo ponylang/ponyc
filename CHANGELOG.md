@@ -530,6 +530,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix calling a generic `apply` on a type parameter ([PR #8458](https://github.com/ponylang/ponyc/pull/8458))
 - Fix `is` for tuples with different structs or pointers ([PR #8459](https://github.com/ponylang/ponyc/pull/8459))
 - Fix pony-lsp ranges of methods that end with a lambda or an object literal ([PR #8457](https://github.com/ponylang/ponyc/pull/8457))
+- Fix rejected `iftype` specializations on type parameters with a capability set or no constraint ([PR #8460](https://github.com/ponylang/ponyc/pull/8460))
 
 ### Added
 
