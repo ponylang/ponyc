@@ -2642,19 +2642,30 @@ static LLVMValueRef gen_ffi_arg(compile_t* c, ffi_decl_t* ffi_decl, ast_t* ast,
     }
 
     ast_free_unattached(p_type);
+  } else {
+    ast_t* arg_type = deferred_reify(reify, ast_type(arg), c->opt);
+    reach_type_t* at = reach_type(c->reach, arg_type, c->opt);
+
+    // The expr pass doesn't see a tuple that is the type argument for a type
+    // parameter.
+    if((at != NULL) && (at->underlying == TK_TUPLETYPE))
+    {
+      ast_error(c->opt->check.errors, arg,
+        "cannot pass tuples as FFI arguments");
+      ast_error_continue(c->opt->check.errors, arg, "argument type is %s",
+        ast_print_type(arg_type, c->opt->strtab));
+      ast_free_unattached(arg_type);
+      return NULL;
+    }
+
+    if((param == NULL) && !intrinsic)
+      value = promote_c_arg(c, value, arg_type);
+
+    ast_free_unattached(arg_type);
   }
 
   if(param == NULL)
-  {
-    if(!declared && !intrinsic)
-    {
-      ast_t* arg_type = deferred_reify(reify, ast_type(arg), c->opt);
-      value = promote_c_arg(c, value, arg_type);
-      ast_free_unattached(arg_type);
-    }
-
     return value;
-  }
 
   return cast_ffi_arg(c, ffi_decl, ast, value, param, "parameters");
 }
@@ -2675,6 +2686,19 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
   ast_t* type = deferred_reify(reify, ast_type(ast), c->opt);
   reach_type_t* t = reach_type(c->reach, type, c->opt);
   pony_assert(t != NULL);
+
+  // The expr pass doesn't see a tuple that is the type argument for a type
+  // parameter.
+  if(!intrinsic && (t->underlying == TK_TUPLETYPE))
+  {
+    ast_error(c->opt->check.errors, ast,
+      "an FFI function cannot return a tuple");
+    ast_error_continue(c->opt->check.errors, ast, "return type is %s",
+      ast_print_type(type, c->opt->strtab));
+    ast_free_unattached(type);
+    return NULL;
+  }
+
   ast_free_unattached(type);
 
   ast_t* decl = (ast_t*)ast_data(ast);

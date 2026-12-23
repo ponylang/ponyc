@@ -229,6 +229,43 @@ TEST_F(FFITest, TupleAliasArgument)
 }
 
 
+TEST_F(FFITest, TupleAfterEllipsis)
+{
+  for(const char* arg : {"(U32(1), U32(2))", "x", "y", "y._2"})
+  {
+    SCOPED_TRACE(arg);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("use @foo[None](x: U32, ...)\n"
+      "\n"
+      "type Pair is (U32, U32)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let x: Pair = (1, 2)\n"
+      "    let y: (U32, Pair) = (1, x)\n"
+      "    @foo(1, U32(2), ") + arg + ")\n";
+
+    TEST_ERRORS_1(src.c_str(), "cannot pass tuples as FFI arguments");
+  }
+}
+
+
+TEST_F(FFITest, TupleElementAfterEllipsis)
+{
+  const char* src =
+    "use @foo[None](x: U32, ...)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let x: (U32, U32) = (1, 2)\n"
+    "    @foo(1, x._1, x._2)\n";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(FFITest, TupleAliasDeclarationResult)
 {
   const char* src =
