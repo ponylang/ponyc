@@ -666,6 +666,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Report more partial functions that can't raise an error ([PR #8522](https://github.com/ponylang/ponyc/pull/8522))
 - Reject `consume this` in constructors ([PR #8524](https://github.com/ponylang/ponyc/pull/8524))
 - Reject tuples after `...` in FFI calls ([PR #8534](https://github.com/ponylang/ponyc/pull/8534))
+- Reject `iso` and `trn` values in `with` blocks ([PR #8523](https://github.com/ponylang/ponyc/pull/8523))
 
 ## [0.78.2] - 2026-11-12
 
