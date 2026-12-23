@@ -157,7 +157,8 @@ string(CONCAT _virtual_calls
     "in union 12\n"
     "in intersection 12\nin intersection 13\nin intersection 14\n"
     "in intersection 15\nin intersection 16\n"
-    "plot 4\ncheck 5\nbare 24\npair 5\nunused 3\n")
+    "plot 4\ncheck 5\nbare 24\npair 5\nunused 3\n"
+    "first step 13 13\nstep 13\nstep 14\nstep 15\nstep 16\nstep 17\nopaque 4\n")
 
 foreach(mode full thin debug)
     compile(accepted ${mode})

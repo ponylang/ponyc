@@ -11,6 +11,7 @@
 #include "../pass/names.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
+#include "../../common/lto_attributes.h"
 #include "../../libponyrt/mem/heap.h"
 #include "ponyassert.h"
 
@@ -625,6 +626,16 @@ void genprim_nullable_pointer_methods(compile_t* c, reach_type_t* t)
   BOX_FUNCTION(nullable_pointer_is_none, t);
 }
 
+// Tells the link-time \noalloc\ check that DoNotOptimise's method `fun` doesn't
+// allocate, and that it can skip `call`, the inline assembly in it.
+static void mark_noalloc(compile_t* c, LLVMValueRef fun, LLVMValueRef call)
+{
+  LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
+    PONY_ATTR_NOALLOC, sizeof(PONY_ATTR_NOALLOC) - 1, "", 0);
+  LLVMAddAttributeAtIndex(fun, LLVMAttributeFunctionIndex, attr);
+  codegen_mark_noalloc_call(c, call);
+}
+
 static void donotoptimise_apply(compile_t* c, reach_type_t* t,
   reach_method_t* m)
 {
@@ -656,6 +667,7 @@ static void donotoptimise_apply(compile_t* c, reach_type_t* t,
   // object's loads and stores across the call.
   LLVM_DECLARE_ATTRIBUTEREF(nounwind_attr, nounwind, 0);
   LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, nounwind_attr);
+  mark_noalloc(c, c_m->func, call);
 
   genfun_build_ret(c, t_result->instance);
   codegen_finishfun(c);
@@ -676,6 +688,7 @@ static void donotoptimise_observe(compile_t* c, reach_type_t* t, token_id cap)
   // No memory attribute, for the reason in donotoptimise_apply.
   LLVM_DECLARE_ATTRIBUTEREF(nounwind_attr, nounwind, 0);
   LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, nounwind_attr);
+  mark_noalloc(c, c_m->func, call);
 
   genfun_build_ret(c, t_result->instance);
   codegen_finishfun(c);

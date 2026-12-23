@@ -18,6 +18,8 @@
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Transforms/Utils/AssignGUID.h>
 
+#include "../../common/call_targets.h"
+
 #include "llvm_config_end.h"
 
 #include "../../libponyrt/mem/pool.h"
@@ -41,12 +43,13 @@ typedef SmallPtrSet<Function*, 16> function_set_t;
 
 // The functions that the \noalloc\ methods of one module can reach in another
 // one. A ThinLTO link checks each module by itself, so it needs the body of
-// every such function in the module of the method. Functions behind an indirect
-// call aren't included.
+// every such function in the module of the method. That includes the functions
+// behind an indirect call that only runs \noalloc\ functions.
 static function_set_t find_noalloc_imports(compile_t* c)
 {
   StringMap<Function*> definitions;
   SmallVector<Module*, 8> checked;
+  SmallVector<Function*, 16> noalloc_functions;
 
   for(size_t i = 0; i < c->per_module_count; i++)
   {
@@ -58,7 +61,11 @@ static function_set_t find_noalloc_imports(compile_t* c)
       if(f.isDeclaration() || !f.hasFnAttribute(PONY_ATTR_GENERATED))
         continue;
 
-      has_noalloc |= f.hasFnAttribute(PONY_ATTR_NOALLOC);
+      if(f.hasFnAttribute(PONY_ATTR_NOALLOC))
+      {
+        has_noalloc = true;
+        noalloc_functions.push_back(&f);
+      }
 
       if(!f.hasLocalLinkage())
         definitions[f.getName()] = &f;
@@ -73,6 +80,7 @@ static function_set_t find_noalloc_imports(compile_t* c)
   for(Module* mod : checked)
   {
     function_set_t seen;
+    SmallPtrSet<FunctionType*, 8> types;
     SmallVector<Function*, 16> work;
 
     for(Function& f : *mod)
@@ -94,6 +102,22 @@ static function_set_t find_noalloc_imports(compile_t* c)
 
         if((callee != nullptr) && callee->isDeclaration())
           callee = definitions.lookup(callee->getName());
+
+        // LTO can find out what this call runs, and inline it here. Each
+        // function that it can run has the attribute too, or is one that
+        // codegen made for `is` or `digestof`, which needs no import.
+        if((call != nullptr) && call->isIndirectCall() &&
+          call->hasFnAttr(PONY_ATTR_NOALLOC) &&
+          types.insert(call->getFunctionType()).second)
+        {
+          for(Function* target : noalloc_functions)
+          {
+            if(pony::can_be_target(call->getFunctionType(),
+              target->getFunctionType(), mod->getDataLayout()) &&
+              seen.insert(target).second)
+              work.push_back(target);
+          }
+        }
 
         if((callee == nullptr) || !callee->hasFnAttribute(PONY_ATTR_GENERATED)
           || !seen.insert(callee).second)

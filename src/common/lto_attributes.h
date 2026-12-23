@@ -15,9 +15,10 @@
 // ponyint_gc_finish in src/libponyrt/gc/marklocal.c give the contract.
 #define PONY_ATTR_GC_FINISH_ROOTS "pony.gc.finish_roots"
 
-// Marks a function that the Pony source annotates with \noalloc\. On a call, it
-// says that NoAllocCheck can skip the call: each function that the call can run
-// can't allocate or has this attribute too, and so gets its own check.
+// Marks a function that NoAllocCheck checks: one that the Pony source annotates
+// with \noalloc\, or a method of DoNotOptimise. On a call, it says that
+// NoAllocCheck can skip the call: each function that the call can run can't
+// allocate or has this attribute too, and so gets its own check.
 #define PONY_ATTR_NOALLOC "pony.noalloc"
 
 // Marks a call to a collecting copy, or to a dispatch that calls one, whose
