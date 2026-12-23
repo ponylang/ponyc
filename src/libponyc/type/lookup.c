@@ -2575,9 +2575,25 @@ static bool typeargs_fit(pass_opt_t* opt, deferred_reification_t* method,
   return ok;
 }
 
+static bool all_concrete(ast_t* typeargs)
+{
+  for(ast_t* typearg = ast_child(typeargs); typearg != NULL;
+    typearg = ast_sibling(typearg))
+  {
+    if(!is_concrete(typearg))
+      return false;
+  }
+
+  return true;
+}
+
 bool lookup_check_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, bool errors)
 {
+  // No method can reject these. Looking at each one is slow for a big union.
+  if(all_concrete(typeargs))
+    return true;
+
   switch(ast_id(type))
   {
     case TK_NOMINAL:
