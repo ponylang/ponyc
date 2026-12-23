@@ -8395,19 +8395,27 @@ TEST_F(TraitsTest, NodocStaysOnTheMethodItIsWrittenOn)
 }
 
 
-// Z, Y, X and W are type parameters of the primitive, or of its method. A
-// method can't have guards when one of its own type parameters has a constraint
-// such as C #read (ponylang/ponyc#6935). So the method's Z, Y and X are bounded
-// by the primitive's Q, and W by V.
-static std::string two_guards(const char* set, const char* first,
-  const char* second, bool on_method)
+typedef enum
 {
-  std::string params = on_method ?
-    std::string("[Q: C ") + set + ", V: C " + set + ", A: Any #any]" :
-    std::string("[Z: C ") + set + ", Y: Z, X: Z, W: C " + set +
-      ", A: Any #any]";
+  // Z, Y, X and W are type parameters of the primitive.
+  SETS_ON_TYPE,
+  // They're type parameters of the method, and those of the primitive are their
+  // constraints.
+  SETS_ON_TYPE_FOR_METHOD,
+  // They're type parameters of the method.
+  SETS_ON_METHOD
+} sets_place_t;
+
+static std::string two_guards(const char* set, const char* first,
+  const char* second, sets_place_t place)
+{
+  std::string own = std::string("Z: C ") + set + ", Y: Z, X: Z, W: C " + set;
+  std::string params = (place == SETS_ON_TYPE) ? "[" + own + ", A: Any #any]" :
+    (place == SETS_ON_METHOD) ? "[A: Any #any]" :
+    std::string("[Q: C ") + set + ", V: C " + set + ", A: Any #any]";
   std::string f = std::string("  fun f") +
-    (on_method ? "[Z: Q, Y: Q, X: Q, W: V]" : "") + "(): U8";
+    ((place == SETS_ON_TYPE) ? "" : (place == SETS_ON_METHOD) ?
+      "[" + own + "]" : "[Z: Q, Y: Q, X: Q, W: V]") + "(): U8";
   return "class C\ninterface Get[X: Any #any]\n  fun box get(): X\n"
     "primitive P" + params + "\n" +
     f + " => 3\n" +
@@ -8444,10 +8452,11 @@ TEST_F(TraitsTest, GuardOnTypeParamWithCapabilitySetDoesNotCoverAnotherType)
 
   for(size_t i = 0; cases[i][0] != NULL; i++)
   {
-    for(bool on_method : {false, true})
+    for(sets_place_t place : {SETS_ON_TYPE, SETS_ON_TYPE_FOR_METHOD,
+      SETS_ON_METHOD})
     {
       std::string src =
-        two_guards(cases[i][0], cases[i][1], cases[i][2], on_method);
+        two_guards(cases[i][0], cases[i][1], cases[i][2], place);
       SCOPED_TRACE(src);
       DO(test_compile(src.c_str(), "verify"));
     }
@@ -8478,10 +8487,11 @@ TEST_F(TraitsTest, GuardOnTypeParamWithCapabilitySetCoversTheSameTypeArgument)
   {
     for(size_t j = 0; guards[j][0] != NULL; j++)
     {
-      for(bool on_method : {false, true})
+      for(sets_place_t place : {SETS_ON_TYPE, SETS_ON_TYPE_FOR_METHOD,
+      SETS_ON_METHOD})
       {
         std::string src =
-          two_guards(sets[i], guards[j][0], guards[j][1], on_method);
+          two_guards(sets[i], guards[j][0], guards[j][1], place);
         SCOPED_TRACE(src);
         TearDown();
         SetUp();
@@ -8670,7 +8680,8 @@ TEST_F(TraitsTest, GuardOnMethodTypeParamCoversThePrimitivesTypeParam)
 
   for(size_t i = 0; guards[i][0] != NULL; i++)
   {
-    std::string src = two_guards("#any", guards[i][0], guards[i][1], true);
+    std::string src = two_guards("#any", guards[i][0], guards[i][1],
+      SETS_ON_TYPE_FOR_METHOD);
     SCOPED_TRACE(src);
     TearDown();
     SetUp();
@@ -10787,6 +10798,34 @@ TEST_F(ProvidedSpecializationsTest, SpecializationThatCanRunIsNotIgnored)
     "local unguarded method and specialization required";
   const char* errs[] = {error, error, NULL};
   DO(test_expected_errors(src.c_str(), "traits", errs));
+}
+
+TEST_F(TraitsTest, SpecializationWithLiteralAddedToInheritedMethod)
+{
+  // The unguarded method comes from the trait. A literal in the specialization
+  // can use its own parameters and type parameters.
+  for(const char* body : {
+    "{(w: U8): U8 => w + 1 }(x)",
+    "object val\n"
+      "      fun m[W: Any val](w: W): Any val =>\n"
+      "        object val\n"
+      "          let c: W = w\n"
+      "        end\n"
+      "    end"})
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "trait T1\n"
+      "  fun f[A: Any val](x: U8): Any val => None\n"
+      "trait T2 is T1\n"
+      "  fun f[A: Any val](x: U8): Any val iftype A <: U8 =>\n"
+      "    ") + body + "\n"
+      "class C is T2\n";
+
+    TEST_COMPILE(src.c_str());
+  }
 }
 
 TEST_F(TraitsTest, OverrideOfSpecializedMethodWithLiteral)

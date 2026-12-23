@@ -159,6 +159,16 @@ static bool names_typeparam(pass_opt_t* opt, ast_t** astp, ast_t* def)
   if(opt->check.frame->iftype_body != NULL)
     def = ast_get(ast, name, NULL);
 
+  // The constraint of a type parameter with no written one is the type
+  // parameter itself. In a method with an iftype guard, the name finds the
+  // narrowed type parameter, which would make the guard hold for every type
+  // argument.
+  ast_t* parent = ast_parent(ast);
+
+  if((ast_id(parent) == TK_TYPEPARAM) && (typeparam_root(parent) == parent) &&
+    (typeparam_root(def) == parent))
+    def = parent;
+
   ast_setdata(*astp, def);
   return true;
 }
