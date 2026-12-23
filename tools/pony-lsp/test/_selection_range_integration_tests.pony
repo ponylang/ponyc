@@ -20,6 +20,7 @@ primitive \nodoc\ _SelectionRangeIntegrationTests is TestList
     test(_SelectionRangeWrittenTypesTest.create(server))
     test(_SelectionRangeTypeArgumentsTest.create(server))
     test(_SelectionRangeSpecializedMethodTest.create(server))
+    test(_SelectionRangeLiteralsTest.create(server))
 
 class \nodoc\ iso _SelectionRangeTokenTest is UnitTest
   """
@@ -521,6 +522,96 @@ class \nodoc\ iso _SelectionRangeSpecializedMethodTest is UnitTest
           (3, 4), [(3, 4, 3, 5); (1, 2, 3, 5); (0, 0, 16, 5)])
         _SelectionRangeChainChecker(
           (10, 6), [(10, 6, 10, 7); (8, 2, 12, 7); (0, 0, 16, 5)]) ])
+
+class \nodoc\ iso _SelectionRangeLiteralsTest is UnitTest
+  """
+  The compiler moves the code of a lambda and of an object literal to a type of
+  its own. The selection grows from that code to the method that it is written
+  in, and the range of the method includes it. A block in a literal has a fold.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "selection_range/integration/literals"
+
+  fun apply(h: TestHelper) =>
+    let entity: _SrRange = (4, 0, 48, 8)
+    _RunLspChecks(
+      h,
+      _server,
+      "selection_range/_sr_literals.pony",
+      [ _SelectionRangeChainChecker(
+          (9, 8), [(9, 8, 9, 9); (7, 4, 11, 9); (5, 2, 11, 9); entity])
+        _SelectionRangeChainChecker(
+          (18, 10),
+          [ (18, 8, 19, 13)
+            (17, 6, 21, 18)
+            (16, 4, 21, 18)
+            (15, 2, 21, 18)
+            entity ])
+        // The types of the parameters of this lambda aren't written.
+        _SelectionRangeChainChecker(
+          (41, 6), [(41, 6, 41, 7); (40, 11, 41, 11); (39, 2, 41, 11); entity])
+        _SelectionRangeChainChecker(
+          (45, 9), [(45, 4, 45, 24); (44, 2, 45, 24); entity])
+        // The compiler makes a type for a lambda type too.
+        _SelectionRangeChainChecker(
+          (5, 24), [(5, 23, 5, 26); (5, 2, 11, 9); entity])
+        _DocSymRangeChecker(
+          "with_lambda",
+          "_SrLiterals",
+          (5, 2, 11, 9),
+          (5, 6, 5, 17))
+        _DocSymRangeChecker(
+          "with_object",
+          "_SrLiterals",
+          (15, 2, 21, 18),
+          (15, 6, 15, 17))
+        _DocSymRangeChecker(
+          "with_inherited",
+          "_SrLiterals",
+          (24, 2, 27, 9),
+          (24, 6, 24, 20))
+        _DocSymRangeChecker(
+          "with_constructor",
+          "_SrLiterals",
+          (30, 2, 35, 14),
+          (30, 6, 30, 22))
+        _DocSymRangeChecker(
+          "with_inferred",
+          "_SrLiterals",
+          (39, 2, 41, 11),
+          (39, 6, 39, 19))
+        _DocSymRangeChecker(
+          "with_partial",
+          "_SrLiterals",
+          (44, 2, 45, 24),
+          (44, 6, 44, 18))
+        _FoldingRangeChecker(
+          [ (0, 2)     // trait _SrLiteralTrait
+            (1, 2)     // inherited
+            (4, 48)    // class _SrLiterals
+            (5, 11)    // with_lambda
+            (7, 11)    // lambda
+            (8, 11)    // if
+            (15, 21)   // with_object
+            (16, 21)   // object
+            (17, 21)   // string
+            (18, 19)   // lambda
+            (24, 27)   // with_inherited
+            (25, 27)   // object
+            (26, 27)   // own
+            (30, 35)   // with_constructor
+            (31, 35)   // object
+            (33, 35)   // make
+            (34, 35)   // if
+            (39, 41)   // with_inferred
+            (40, 41)   // lambda
+            (44, 45)   // with_partial
+            (47, 48) ]) ])// _apply
 
 // (startLine, startChar, endLine, endChar)
 type _SrRange is (I64, I64, I64, I64)

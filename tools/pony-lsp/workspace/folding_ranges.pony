@@ -123,23 +123,39 @@ primitive FoldingRanges
     line equals the entity's line (synthetic default constructors injected by
     ponyc) and any member whose body does not extend past its declaration line
     (synthetic single-line methods such as eq, ne, hash added for primitives).
+    In a type made for a literal, a member on the line of the type has no range
+    of its own, but the expressions in its body do.
 
     The range of a member ends before the line of the closest member that is
     written after it.
     """
     let entity_line = entity.line()
     let is_literal = DocumentSymbols.is_synthetic_entity(entity)
+    // The methods of these types aren't in the source.
+    if
+      Literals.is_partial_application(entity) or Literals.is_location(entity)
+    then
+      return
+    end
     for member in Members(entity).values() do
       if member.is_inherited_code() then continue end
-      // A literal can't have a constructor in the source. The compiler adds
-      // one that sets the variables that the literal captures.
-      if is_literal and (member.id() == TokenIds.tk_new()) then continue end
+      // The compiler adds a constructor to the type that it makes for a
+      // literal. It sets the variables that the literal captures.
+      if
+        is_literal and
+        (member.id() == TokenIds.tk_new()) and
+        (not Literals.is_written_constructor(member))
+      then
+        continue
+      end
       match member.id()
       | TokenIds.tk_fun()
       | TokenIds.tk_be()
       | TokenIds.tk_new() =>
         let sl = member.line()
-        if sl > entity_line then
+        // The method of a lambda is at the position of the lambda, so the same
+        // line doesn't mean that the compiler added it.
+        if is_literal or (sl > entity_line) then
           let cap =
             match SiblingBound(member)
             | let next: Position => next.line()
@@ -148,10 +164,13 @@ primitive FoldingRanges
             end
           let el = _end_line(member, cap)
           if el > sl then
-            ranges.push(
-              JSONObject
-                .update("startLine", sl.i64() - 1)
-                .update("endLine", el.i64() - 1))
+            // The literal has a range of its own already.
+            if sl > entity_line then
+              ranges.push(
+                JSONObject
+                  .update("startLine", sl.i64() - 1)
+                  .update("endLine", el.i64() - 1))
+            end
             _collect_body(member, ranges, el + 1)
           end
         end
