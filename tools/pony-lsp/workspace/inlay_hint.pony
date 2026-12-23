@@ -53,10 +53,11 @@ class ref _InlayHintCollector is ASTVisitor
     Invariant: nodes must be visited in non-decreasing source line order
     for _byte_offset's forward-only cursor to work correctly. This holds
     because AST.children() reorders children into source order for class,
-    fun, and other compound nodes, and _add_nominal_hints processes each
-    outer type name before its type arguments (which always appear later
-    in source). A change to either traversal order would silently produce
-    missing hints via the error path in _byte_offset.
+    fun, and other compound nodes, AST.visit() skips the default arguments
+    that the compiler copied into calls, and _add_nominal_hints processes
+    each outer type name before its type arguments (which always appear later
+    in source). A change to any of these would silently produce missing hints
+    via the error path in _byte_offset.
     """
     match node.id()
     | TokenIds.tk_let() | TokenIds.tk_var()

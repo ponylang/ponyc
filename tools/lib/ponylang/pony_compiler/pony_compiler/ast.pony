@@ -486,11 +486,12 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     """
     Visit all child nodes of this node, not this node itself. Skips nodes for
     which `is_inherited_code()` is true (their text is visited in the trait or
-    interface where it is written), as well as synthetic bindings and wrapper
-    assignments generated when lowering object literal fields and lambda
-    captures (the anonymous type holds the declared `TK_FLET`/`TK_FVAR`/
-    `TK_EMBED` nodes, and user-authored initialiser expressions are still
-    visited).
+    interface where it is written), default arguments that the compiler copied
+    into a call (their text is visited in the parameter), as well as synthetic
+    bindings and wrapper assignments generated when lowering object literal
+    fields and lambda captures (the anonymous type holds the declared `TK_FLET`/
+    `TK_FVAR`/`TK_EMBED` nodes, and user-authored initialiser expressions are
+    still visited).
     """
     let source' = source_file()
     // skip nodes not being set i.e. TK_NONE
@@ -516,6 +517,7 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     for child' in children() do
       if child'._from_same_source(source') and
         not child'.is_inherited_code() and
+        not child'._is_copied_default() and
         not child'._is_synthetic_literal_field_node()
       then
         if filter_none and (child'.id() == TokenIds.tk_none()) then

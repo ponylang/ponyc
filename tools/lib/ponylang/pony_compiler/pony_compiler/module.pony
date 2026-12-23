@@ -118,12 +118,10 @@ class val PositionIndex
 
     Like AST.visit(), it skips code a type holds because it inherited it
     (AST.is_inherited_code()): that text is indexed where it is written, in
-    the trait. It also skips synthetic literal-field lowering nodes and wrapper
-    assignments while still indexing the user initialiser expressions
-    underneath.
-
-    Unlike AST.visit(), it skips the default arguments that the compiler copied
-    into calls: that text is indexed where it is written, in the parameter.
+    the trait. It also skips default arguments that the compiler copied into a
+    call: that text is indexed in the parameter. And it skips synthetic
+    literal-field lowering nodes and wrapper assignments while still indexing
+    the user initialiser expressions underneath.
     """
     let filter_none = _is_filter_none_parent(ast.id())
     for child' in ast.children() do
