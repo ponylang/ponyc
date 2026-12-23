@@ -253,7 +253,7 @@ TEST_F(DontcareTest, CannotReadStandaloneTypedVarDontcare)
     "  new create(env: Env) =>\n"
     "    let y: U32 = (var _: String)";
 
-  TEST_ERRORS_1(src, "can't read from '_'");
+  TEST_ERRORS_1(src, "can't declare '_' without assigning to it");
 }
 
 
@@ -264,7 +264,7 @@ TEST_F(DontcareTest, CannotReadStandaloneUntypedLetDontcare)
     "  new create(env: Env) =>\n"
     "    let y: U32 = (let _)";
 
-  TEST_ERRORS_1(src, "can't read from '_'");
+  TEST_ERRORS_1(src, "can't declare '_' without assigning to it");
 }
 
 
@@ -275,7 +275,48 @@ TEST_F(DontcareTest, CannotReadStandaloneUntypedVarDontcare)
     "  new create(env: Env) =>\n"
     "    let y: U32 = (var _)";
 
-  TEST_ERRORS_1(src, "can't read from '_'");
+  TEST_ERRORS_1(src, "can't declare '_' without assigning to it");
+}
+
+
+TEST_F(DontcareTest, CannotUseStandaloneDontcare)
+{
+  // The value isn't needed in any of these.
+  const char* places[] = {
+    "    %\n    None\n",
+    "    (%)\n    None\n",
+    "    if true then % else None end\n    None\n",
+    "    if true then None else % end\n    None\n",
+    "    match U32(1) | 1 => % end\n    None\n",
+    "    try error else % end\n    None\n",
+    "    try error then % end\n    None\n",
+    "    while true do break % end\n    None\n",
+    "    let x: U32 = try error else U32(2) then % end\n",
+    "    recover % end\n    None\n",
+    "    %\n"};
+
+  const char* forms[][2] = {
+    {"_", "can't read from '_'"},
+    {"let _", "can't declare '_' without assigning to it"},
+    {"let _: U32", "can't declare '_' without assigning to it"},
+    {"var _", "can't declare '_' without assigning to it"},
+    {"var _: U32", "can't declare '_' without assigning to it"},
+    {"var _: String iso^", "can't declare '_' without assigning to it"}};
+
+  for(const char* place : places)
+  {
+    for(auto form : forms)
+    {
+      TearDown();
+      SetUp();
+
+      std::string src = std::string("actor Main\n"
+        "  new create(env: Env) =>\n") + place;
+      src.replace(src.find('%'), 1, form[0]);
+
+      TEST_ERRORS_1(src.c_str(), form[1]);
+    }
+  }
 }
 
 
@@ -288,7 +329,7 @@ TEST_F(DontcareTest, CannotUseTypedVarDontcareInMatchTuplePattern)
     "    | ((None; var _: U32), 2) => None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "can't read from '_'");
+  TEST_ERRORS_1(src, "can't declare '_' without assigning to it");
 }
 
 
@@ -329,7 +370,9 @@ TEST_F(DontcareTest, CanUseDontcareInStatementAndParenthesizedPositions)
     "    ((let _: U32)) = U32(1)\n"
     "    (_) = U32(1)\n"
     "    (let _: U32, let x: U32) = (U32(1), U32(2))\n"
-    "    var _: U32\n"
+    "    (var _, (_, var y)) = (U32(1), (U32(2), U32(3)))\n"
+    "    for _ in [as U32: 1].values() do None end\n"
+    "    for (_, z) in [as (U32, U32): (1, 2)].values() do None end\n"
     "    match (U32(1), U32(2))\n"
     "    | ((_), 2) => None\n"
     "    end\n"
@@ -384,7 +427,7 @@ TEST_F(DontcareTest, CannotReadStandaloneTypedVarDontcareInArrayNonFinalElement)
     "  new create(env: Env) =>\n"
     "    let a = [var _: U32; U32(2)]";
 
-  TEST_ERRORS_1(src, "can't read from '_'");
+  TEST_ERRORS_1(src, "can't declare '_' without assigning to it");
 }
 
 
@@ -394,135 +437,67 @@ TEST_F(DontcareTest, CanUseDontcareInTryThenInValuePosition)
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let x: U32 = try error else U32(2) then let _: U32 = U32(3) end\n"
-    "    let y: U32 = try error else U32(2) then var _: U32 end\n"
     "    let z: U32 = try error else U32(2) then _ = U32(3) end";
 
   DO(test_compile(src, "ir"));
 }
 
 
-TEST_F(DontcareTest, CanUseDontcareInRecoverInStatementPosition)
+TEST_F(DontcareTest, CannotUseDontcareInRecoverInStatementPosition)
+{
+  // The body of a recover is always used, even if the recover isn't.
+  for(const char* statement : {
+    "recover _ = U32(1) end",
+    "recover let _ = U32(1) end",
+    "recover var _ = U32(1) end",
+    "recover (_ = U32(1)) end",
+    "recover iso _ = U32(1) end",
+    "recover trn _ = U32(1) end",
+    "recover ref _ = U32(1) end",
+    "recover val _ = U32(1) end",
+    "recover box _ = U32(1) end",
+    "recover tag _ = U32(1) end",
+    "recover recover _ = U32(1) end end",
+    "recover None; _ = U32(1) end",
+    "recover if true then U32(2) else _ = U32(1) end end",
+    "recover if true then _ = U32(1) else U32(2) end end",
+    "recover match U32(1) | 2 => _ = U32(1) else None end end",
+    "recover match U32(1) | 2 => None else _ = U32(1) end end",
+    "recover while true do _ = U32(1) else U32(2) end end",
+    "recover while true do U32(1) else _ = U32(2) end end",
+    "recover while true do break (_ = U32(1)) end end",
+    "recover repeat _ = U32(1) until true end end",
+    "recover try error else _ = U32(1) end end",
+    "recover iso (let a, (_, let b)) = (U32(1), (U32(2), U32(3))) end",
+    "recover (_, let a) = (U32(1), U32(2)) end",
+    "recover (let a, _) = (U32(1), U32(2)) end",
+    "let x: U32 = try error else U32(2) then recover _ = U32(3) end end"})
+  {
+    for(const char* method : {"new create(env: Env) =>\n",
+      "new create(env: Env) => None\n  be action() =>\n",
+      "new create(env: Env) => None\n  fun f() =>\n"})
+    {
+      SCOPED_TRACE(statement);
+      TearDown();
+      SetUp();
+      std::string src = std::string("actor Main\n  ") + method + "    " +
+        statement + "\n";
+      TEST_ERRORS_1(src.c_str(), "can't read from '_'");
+    }
+  }
+}
+
+
+TEST_F(DontcareTest, CanUseDontcareInRecoverBeforeItsResult)
 {
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    recover _ = U32(1) end\n"
-    "    recover let _ = U32(1) end\n"
-    "    recover var _ = U32(1) end\n"
-    "    recover var _ end\n"
-    "    recover _ end\n"
-    "    recover (_ = U32(1)) end\n"
-    "    recover iso _ = U32(1) end\n"
-    "    recover trn _ = U32(1) end\n"
-    "    recover ref _ = U32(1) end\n"
-    "    recover val _ = U32(1) end\n"
-    "    recover box _ = U32(1) end\n"
-    "    recover tag _ = U32(1) end\n"
-    "    recover recover _ = U32(1) end end\n"
-    "    recover iso recover val _ = U32(1) end end\n"
-    "    recover if true then _ = U32(1) else _ = U32(2) end end\n"
-    "    recover if true then U32(2) else _ = U32(1) end end\n"
-    "    recover\n"
-    "      if true then (_, let a) = (U32(1), U32(2)) else U32(3) end\n"
-    "    end\n"
-    "    let x: U32 = try error else U32(2) then recover _ = U32(3) end end\n"
-    "    recover _ = U32(1) end\n"
-    "  be action() =>\n"
-    "    recover _ = U32(1) end";
+    "    recover _ = U32(1); U32(2) end\n"
+    "    recover try error else U32(2) then _ = U32(3) end end\n"
+    "    let x = recover val (_, let a) = (U32(1), U32(2)); a end";
 
   DO(test_compile(src, "ir"));
-}
-
-
-TEST_F(DontcareTest, CanUseDontcareInTupleDestructureInRecover)
-{
-  const char* src =
-    "class C\n"
-    "  new ref create() => None\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover (_, let a) = (U32(1), U32(2)) end\n"
-    "    recover val (_, let b) = (U32(1), U32(2)) end\n"
-    "    recover iso (_, let c) = (U32(1), C) end\n"
-    "    recover iso (let e, _) = (C, U32(1)) end\n"
-    "    recover iso (_, _) = (U32(1), U32(2)) end\n"
-    "    recover (_, (_, let d)) = (U32(1), (U32(2), U32(3))) end";
-
-  DO(test_compile(src, "ir"));
-}
-
-
-TEST_F(DontcareTest, CantRecoverInvalidCapSiblingWithDontcareInTuple)
-{
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso (_, let a) = (U32(1), U32(2)) end";
-
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverInvalidCapUnionWithDontcareTuple)
-{
-  const char* src =
-    "class C\n"
-    "  new ref create() => None\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso\n"
-    "      if true then (_, let a) = (U32(1), C) else U32(3) end\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverMultipleMutableSiblingsWithDontcareInTuple)
-{
-  const char* src =
-    "class C\n"
-    "  new ref create() => None\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso\n"
-    "      let y: C = C\n"
-    "      (_, let a, let b) = (U32(1), y, y)\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverMultipleMutableSiblingsSeparatedByDontcare)
-{
-  const char* src =
-    "class C\n"
-    "  new ref create() => None\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso\n"
-    "      let y: C = C\n"
-    "      (let a, _, let b) = (y, U32(1), y)\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverMultipleMutableSiblingsInNestedDontcareTuple)
-{
-  const char* src =
-    "class C\n"
-    "  new ref create() => None\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso\n"
-    "      let y: C = C\n"
-    "      (_, (_, let a, let b)) = (U32(1), (U32(2), y, y))\n"
-    "    end";
-
-  TEST_ERRORS_1(src, "can't recover to this capability");
 }
 
 
@@ -568,16 +543,6 @@ TEST_F(DontcareTest, LiteralInferenceWithDontcareBranchOrderIndependent)
     "    if true then 1 elseif false then U32(2) else _ = U32(1) end\n"
     "    if true then 1 elseif false then _ = U32(1) else U32(2) end\n"
     "    if true then\n"
-    "      if true then _ = U32(1) else U32(2) end\n"
-    "    else\n"
-    "      1\n"
-    "    end\n"
-    "    if true then\n"
-    "      if true then U32(2) else _ = U32(1) end\n"
-    "    else\n"
-    "      1\n"
-    "    end\n"
-    "    if true then\n"
     "      1\n"
     "    elseif false then\n"
     "      \"a\"\n"
@@ -594,20 +559,6 @@ TEST_F(DontcareTest, LiteralInferenceWithDontcareBranchOrderIndependent)
     "      U32(2)\n"
     "    else\n"
     "      _ = U32(1)\n"
-    "    end\n"
-    "    if true then\n"
-    "      (1, U32(2))\n"
-    "    elseif false then\n"
-    "      (let a: U32, _) = (U32(1), U32(2))\n"
-    "    else\n"
-    "      (_, let b: U32) = (U32(1), U32(2))\n"
-    "    end\n"
-    "    if true then\n"
-    "      (1, U32(2))\n"
-    "    elseif false then\n"
-    "      (_, let b: U32) = (U32(1), U32(2))\n"
-    "    else\n"
-    "      (let a: U32, _) = (U32(1), U32(2))\n"
     "    end\n"
     "    None\n"
     "  be order_a() =>\n"
@@ -616,421 +567,4 @@ TEST_F(DontcareTest, LiteralInferenceWithDontcareBranchOrderIndependent)
     "    if true then 1 elseif false then _ = U32(1) else U32(2) end";
 
   DO(test_compile(src, "ir"));
-}
-
-
-TEST_F(DontcareTest, RecoverDefaultCapWithDontcareBothOrders)
-{
-  // From issue #6970.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover if true then U32(2) else _ = U32(1) end end\n"
-    "    recover if true then _ = U32(1) else U32(2) end end\n"
-    "    recover if true then _ = U32(1) else _ = U32(2) end end";
-
-  DO(test_compile(src, "ir"));
-}
-
-
-TEST_F(DontcareTest, CantRecoverIsoIfDontcareOrderA)
-{
-  // From issue #6970.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso if true then U32(2) else _ = U32(1) end end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverIsoIfDontcareOrderB)
-{
-  // From issue #6970.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso if true then _ = U32(1) else U32(2) end end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverIsoIftypeDontcareOrderA)
-{
-  // From issue #6970.
-  const char* src =
-    "class C[A]\n"
-    "  fun f() =>\n"
-    "    recover iso iftype A <: U32 then U32(2) else _ = U32(1) end end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverIsoIftypeDontcareOrderB)
-{
-  // From issue #6970.
-  const char* src =
-    "class C[A]\n"
-    "  fun f() =>\n"
-    "    recover iso iftype A <: U32 then _ = U32(1) else U32(2) end end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverIsoMatchDontcareOrderA)
-{
-  // From issue #6970.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso match U32(1) | 1 => U32(2) else _ = U32(1) end end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverIsoMatchDontcareOrderB)
-{
-  // From issue #6970.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso match U32(1) | 1 => _ = U32(1) else U32(2) end end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverIsoWhileDontcareOrderA)
-{
-  // From issue #6970.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso\n"
-    "      while true do U32(2) else _ = U32(1) end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverIsoWhileDontcareOrderB)
-{
-  // From issue #6970.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso\n"
-    "      while true do _ = U32(1) else U32(2) end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverIsoWhileBreakDontcare)
-{
-  // From issue #6970.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso\n"
-    "      while true do break U32(2) else _ = U32(1) end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverIsoRepeatDontcareOrderA)
-{
-  // From issue #6970.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso\n"
-    "      repeat if true then break end; U32(2) until true\n"
-    "      else _ = U32(1) end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverIsoRepeatDontcareOrderB)
-{
-  // From issue #6970.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso\n"
-    "      repeat if true then break end; _ = U32(1) until true\n"
-    "      else U32(2) end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverIsoTryDontcareOrderA)
-{
-  // From issue #6970.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso try U32(2) else _ = U32(1) end end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverIsoTryDontcareOrderB)
-{
-  // From issue #6970.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso try _ = U32(1) else U32(2) end end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverComplementaryDontcareTuplesRefOrderA)
-{
-  // From issue #6970.
-  const char* src =
-    "class C\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let t: C tag = C\n"
-    "    recover ref\n"
-    "      if true then\n"
-    "        (_, let a: C tag) = (C, t)\n"
-    "      else\n"
-    "        (let b: C ref, _) = (C, t)\n"
-    "      end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverComplementaryDontcareTuplesRefOrderB)
-{
-  // From issue #6970.
-  const char* src =
-    "class C\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let t: C tag = C\n"
-    "    recover ref\n"
-    "      if true then\n"
-    "        (let b: C ref, _) = (C, t)\n"
-    "      else\n"
-    "        (_, let a: C tag) = (C, t)\n"
-    "      end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverComplementaryDontcareTuplesIso3OrderA)
-{
-  // From issue #6970.
-  const char* src =
-    "class C\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso\n"
-    "      if true then\n"
-    "        (let a: C ref, let b: C ref, _) = (C, C, C)\n"
-    "      else\n"
-    "        (_, _, let c: C ref) = (C, C, C)\n"
-    "      end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverComplementaryDontcareTuplesIso3OrderB)
-{
-  // From issue #6970.
-  const char* src =
-    "class C\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso\n"
-    "      if true then\n"
-    "        (_, _, let c: C ref) = (C, C, C)\n"
-    "      else\n"
-    "        (let a: C ref, let b: C ref, _) = (C, C, C)\n"
-    "      end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverConcreteAndDontcareTupleOrderA)
-{
-  // From issue #6970.
-  const char* src =
-    "class C\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let t: C tag = C\n"
-    "    recover iso\n"
-    "      if true then\n"
-    "        (let a: C tag, let b: C ref) = (t, C)\n"
-    "      else\n"
-    "        (_, let c: C ref) = (U32(1), C)\n"
-    "      end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverConcreteAndDontcareTupleOrderB)
-{
-  // From issue #6970.
-  const char* src =
-    "class C\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let t: C tag = C\n"
-    "    recover iso\n"
-    "      if true then\n"
-    "        (_, let c: C ref) = (U32(1), C)\n"
-    "      else\n"
-    "        (let a: C tag, let b: C ref) = (t, C)\n"
-    "      end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverNestedUnionDontcareTuplesOrderA)
-{
-  // From issue #6970.
-  const char* src =
-    "class C1\n"
-    "class C2\n"
-    "class C3\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let t: C3 tag = C3\n"
-    "    recover ref\n"
-    "      if true then\n"
-    "        if true then\n"
-    "          (let a: C1 ref, let b: C2 ref) = (C1, C2)\n"
-    "        else\n"
-    "          (_, let c: C3 tag) = (C1, t)\n"
-    "        end\n"
-    "      else\n"
-    "        if true then\n"
-    "          (let d: C2 ref, let e: C1 ref) = (C2, C1)\n"
-    "        else\n"
-    "          (let f: C3 ref, _) = (C3, t)\n"
-    "        end\n"
-    "      end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverNestedUnionDontcareTuplesOrderB)
-{
-  // From issue #6970.
-  const char* src =
-    "class C1\n"
-    "class C2\n"
-    "class C3\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let t: C3 tag = C3\n"
-    "    recover ref\n"
-    "      if true then\n"
-    "        if true then\n"
-    "          (let d: C2 ref, let e: C1 ref) = (C2, C1)\n"
-    "        else\n"
-    "          (let f: C3 ref, _) = (C3, t)\n"
-    "        end\n"
-    "      else\n"
-    "        if true then\n"
-    "          (let a: C1 ref, let b: C2 ref) = (C1, C2)\n"
-    "        else\n"
-    "          (_, let c: C3 tag) = (C1, t)\n"
-    "        end\n"
-    "      end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverDontcareTupleUnionedWithAnyRefOrderA)
-{
-  // From issue #6970.
-  const char* src =
-    "class C\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso\n"
-    "      if true then\n"
-    "        (_, let a: U32) = (U32(1), U32(2))\n"
-    "      else\n"
-    "        let x: Any ref = C\n"
-    "        x\n"
-    "      end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverDontcareTupleUnionedWithAnyRefOrderB)
-{
-  // From issue #6970.
-  const char* src =
-    "class C\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    recover iso\n"
-    "      if true then\n"
-    "        let x: Any ref = C\n"
-    "        x\n"
-    "      else\n"
-    "        (_, let a: U32) = (U32(1), U32(2))\n"
-    "      end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverDontcareTupleUnionedWithAnyBoxOrderA)
-{
-  // From issue #6970.
-  const char* src =
-    "class C\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let t: C tag = C\n"
-    "    recover val\n"
-    "      if true then\n"
-    "        (_, let a: C tag) = (C, t)\n"
-    "      else\n"
-    "        let x: Any box = C\n"
-    "        x\n"
-    "      end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
-}
-
-
-TEST_F(DontcareTest, CantRecoverDontcareTupleUnionedWithAnyBoxOrderB)
-{
-  // From issue #6970.
-  const char* src =
-    "class C\n"
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    let t: C tag = C\n"
-    "    recover val\n"
-    "      if true then\n"
-    "        let x: Any box = C\n"
-    "        x\n"
-    "      else\n"
-    "        (_, let a: C tag) = (C, t)\n"
-    "      end\n"
-    "    end";
-  TEST_ERRORS_1(src, "can't recover to this capability");
 }

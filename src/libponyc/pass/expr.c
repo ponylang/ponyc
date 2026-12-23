@@ -158,7 +158,6 @@ bool is_result_needed(ast_t* ast, pass_opt_t* opt)
 
     case TK_CASES:
     case TK_IFTYPE_SET:
-    case TK_RECOVER:
       // Only if parent needed.
       return is_result_needed(parent, opt);
 

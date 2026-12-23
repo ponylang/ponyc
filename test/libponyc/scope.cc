@@ -277,8 +277,8 @@ TEST_F(ScopeTest, CanShadowDontcare)
   const char* src =
     "actor A\n"
     "  fun foo() =>\n"
-    "    var _: None\n"
-    "    var _: None";
+    "    var _: None = None\n"
+    "    var _: None = None";
 
   TEST_COMPILE(src);
 }

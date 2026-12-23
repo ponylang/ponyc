@@ -49,6 +49,7 @@ enum
   // On TK_VARREF, TK_LETREF and TK_PARAMREF, the bit is AST_FLAG_AUTO_CONSUMED.
   // On a type, the bit is AST_FLAG_WRITTEN_AS_UNION.
   // On a TK_SEQ, the bit is AST_FLAG_TYPE_FIELD_INIT.
+  // On a TK_ASSIGN, the bit is AST_FLAG_NO_PREVIOUS_VALUE.
   AST_FLAG_IMPORT       = 0x400000,
   // On child 0 of a TK_METHODGROUP only (disjoint from TK_USE): an unguarded
   // default retained only for its static signature because an inherited
@@ -56,6 +57,9 @@ enum
   // discarded, and the trailing IFTYPE_TRUE specialization stays at
   // ast_childlast of the methodgroup.
   AST_FLAG_OVERRIDDEN_DEFAULT = AST_FLAG_IMPORT,
+  // On TK_ASSIGN only: a target is `_`, a new local, or something that isn't
+  // assigned yet or is consumed. The assignment has no value then.
+  AST_FLAG_NO_PREVIOUS_VALUE = AST_FLAG_IMPORT,
   // On TK_VAR and TK_LET only (disjoint from TK_USE and TK_METHODGROUP
   // children): the source gives no type for the local, and the type child
   // holds the type that the expr pass inferred. Matched by its value in

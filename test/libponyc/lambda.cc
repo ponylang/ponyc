@@ -214,7 +214,7 @@ TEST_F(LambdaTest, LambdaCaptureDontcareFree)
   const char* src =
     "class Foo\n"
     "  fun f() =>\n"
-    "    {() => _}";
+    "    {() => _ = None}";
 
   TEST_COMPILE(src);
 }

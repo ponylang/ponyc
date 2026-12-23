@@ -1519,7 +1519,10 @@ bool refer_qualify(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-static lvalue_t assign_multi_dot(pass_opt_t* opt, ast_t* ast)
+static bool is_status_uncertain(pass_opt_t* opt, const char* name);
+
+static lvalue_t assign_multi_dot(pass_opt_t* opt, ast_t* assign_ast,
+  ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_DOT);
 
@@ -1531,6 +1534,10 @@ static lvalue_t assign_multi_dot(pass_opt_t* opt, ast_t* ast)
     return LVALUE;
 
   sym_status_t status = get_multi_dot_status(opt, ast, name, root_def);
+
+  if((status != SYM_DEFINED) && (status != SYM_NONE) &&
+    !is_status_uncertain(opt, name))
+    ast_setflag(assign_ast, AST_FLAG_NO_PREVIOUS_VALUE);
 
   switch(status)
   {
@@ -1561,7 +1568,8 @@ static lvalue_t assign_multi_dot(pass_opt_t* opt, ast_t* ast)
   return NOT_LVALUE;
 }
 
-static lvalue_t assign_id(pass_opt_t* opt, ast_t* ast, bool is_this_field)
+static lvalue_t assign_id(pass_opt_t* opt, ast_t* assign_ast, ast_t* ast,
+  bool is_this_field)
 {
   pony_assert(ast_id(ast) == TK_ID);
   const char* name = ast_name(ast);
@@ -1571,6 +1579,9 @@ static lvalue_t assign_id(pass_opt_t* opt, ast_t* ast, bool is_this_field)
     status = get_this_field_status(opt, ast, name);
   else
     ast_get(ast, name, &status);
+
+  if((status != SYM_DEFINED) && !is_status_uncertain(opt, name))
+    ast_setflag(assign_ast, AST_FLAG_NO_PREVIOUS_VALUE);
 
   switch(status)
   {
@@ -1614,18 +1625,22 @@ static ast_t* unwrap_single_seq(ast_t* ast)
   return ast;
 }
 
-static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
+static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* assign_ast, ast_t* ast,
+  bool need_value)
 {
   switch(ast_id(ast))
   {
     case TK_DONTCARE:
     case TK_DONTCAREREF:
+      ast_setflag(assign_ast, AST_FLAG_NO_PREVIOUS_VALUE);
+
       // Can only assign to it if we don't need the value.
       return need_value ? NOT_LVALUE : LVALUE;
 
     case TK_VAR:
     case TK_LET:
-      return assign_id(opt, ast_child(ast), false);
+      ast_setflag(assign_ast, AST_FLAG_NO_PREVIOUS_VALUE);
+      return assign_id(opt, assign_ast, ast_child(ast), false);
 
     case TK_VARREF:
     {
@@ -1635,7 +1650,7 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
         return ERR_LVALUE;
 
       ast_t* id = ast_child(ast);
-      return assign_id(opt, id, false);
+      return assign_id(opt, assign_ast, id, false);
     }
 
     case TK_LETREF:
@@ -1682,7 +1697,7 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
             case TK_FVAR:
             case TK_FLET:
             case TK_EMBED:
-              return assign_id(opt, right, true) ?
+              return assign_id(opt, assign_ast, right, true) ?
                 LVALUE : NOT_LVALUE;
             default:
               return NOT_LVALUE;
@@ -1693,7 +1708,7 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
         case TK_PARAMREF:
         case TK_DOT:
         {
-          return assign_multi_dot(opt, ast);
+          return assign_multi_dot(opt, assign_ast, ast);
         }
         default: {}
       }
@@ -1710,7 +1725,7 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
       if(ast_sibling(child) != NULL)
         return NOT_LVALUE;
 
-      return is_lvalue(opt, child, need_value);
+      return is_lvalue(opt, assign_ast, child, need_value);
     }
 
     default: {}
@@ -1790,7 +1805,7 @@ static bool refer_assign_lhs(pass_opt_t* opt, ast_t* assign_ast, ast_t** nodep,
   bool ok = ast_passes_subtree(nodep, opt, PASS_REFER);
   ast_t* node = *nodep;
 
-  switch(is_lvalue(opt, node, need_value))
+  switch(is_lvalue(opt, assign_ast, node, need_value))
   {
     case LVALUE:
       break;
@@ -2375,12 +2390,24 @@ static bool refer_local(pass_opt_t* opt, ast_t* ast)
   AST_GET_CHILDREN(ast, id, type);
   pony_assert(type != NULL);
 
-  bool is_dontcare = is_name_dontcare(ast_name(id));
+  if(is_name_dontcare(ast_name(id)))
+  {
+    // Nothing can assign to it or read it later.
+    if(!is_assigned_to(opt, ast, false))
+    {
+      ast_error(opt->check.errors, ast, "can't declare '_' without assigning "
+        "to it");
+      return false;
+    }
+
+    ast_setid(ast, TK_DONTCARE);
+    return true;
+  }
 
   if(ast_id(type) == TK_NONE)
   {
     // No type specified, infer it later
-    if(!is_dontcare && !is_assigned_to(opt, ast, false))
+    if(!is_assigned_to(opt, ast, false))
     {
       ast_error(opt->check.errors, ast,
         "locals must specify a type or be assigned a value");
@@ -2397,9 +2424,6 @@ static bool refer_local(pass_opt_t* opt, ast_t* ast)
       return false;
     }
   }
-
-  if(is_dontcare)
-    ast_setid(ast, TK_DONTCARE);
 
   return true;
 }
@@ -2474,6 +2498,13 @@ struct refer_points_t
   refer_point_t* head;
   // Statically unreached TK_REPEAT and TK_TRY/TK_TRY_NO_CHECK else clauses.
   astlist_t* unreached_clauses;
+
+  // Variables and fields that can have a worse status here than they have in
+  // the variable-state walker in verify/shortcircuit.c.
+  strlist_t* uncertain;
+
+  // Whether any of them can.
+  bool all_uncertain;
 };
 
 // Where a record enters a `try`: its `else` clause or its `then` clause.
@@ -2534,6 +2565,8 @@ static refer_points_t* points_new()
   refer_points_t* points = POOL_ALLOC(refer_points_t);
   points->head = NULL;
   points->unreached_clauses = NULL;
+  points->uncertain = NULL;
+  points->all_uncertain = false;
   return points;
 }
 
@@ -2550,7 +2583,50 @@ static void points_free(refer_points_t* points)
   }
 
   astlist_free(points->unreached_clauses);
+  strlist_free(points->uncertain);
   POOL_FREE(refer_points_t, points);
+}
+
+// The name in a status key, without what says where the name belongs.
+static const char* status_key_name(pass_opt_t* opt, const char* key)
+{
+  if(is_this_field_key(key))
+    return this_field_name(opt->strtab, key);
+
+  if(is_scoped_key(key))
+    return stringtab(opt->strtab, scoped_multi_dot_path(key));
+
+  return key;
+}
+
+// Records that the statuses set in `scope` may not be right after it.
+static void add_uncertain_statuses(pass_opt_t* opt, ast_t* scope)
+{
+  refer_points_t* points = opt->check.frame->refer_points;
+
+  if((points == NULL) || !ast_has_scope(scope))
+    return;
+
+  size_t i = HASHMAP_BEGIN;
+  symbol_t* sym;
+
+  while((sym = symtab_next(ast_get_symtab(scope), &i)) != NULL)
+  {
+    if((sym->def != NULL) || (sym->status == SYM_NONE))
+      continue;
+
+    const char* name = status_key_name(opt, sym->name);
+
+    if(strlist_find(points->uncertain, name) == NULL)
+      points->uncertain = strlist_push(points->uncertain, name);
+  }
+}
+
+static bool is_status_uncertain(pass_opt_t* opt, const char* name)
+{
+  refer_points_t* points = opt->check.frame->refer_points;
+  return (points == NULL) || points->all_uncertain ||
+    (strlist_find(points->uncertain, name) != NULL);
 }
 
 // Canonical key used inside `refer_point_t.snapshot` and `then_consume_t`:
@@ -3657,6 +3733,9 @@ static bool refer_repeat_statuses(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(ast) == TK_REPEAT);
   AST_GET_CHILDREN(ast, body, cond, else_clause);
 
+  // The statuses that the condition sets aren't pushed to the parent scope.
+  add_uncertain_statuses(opt, cond);
+
   size_t branch_count = 0;
   bool body_falls_through = !ast_checkflag(body, AST_FLAG_JUMPS_AWAY);
 
@@ -3724,7 +3803,15 @@ static bool refer_match(pass_opt_t* opt, ast_t* ast)
 
   if(ast_id(else_clause) == TK_NONE)
   {
+    // The cases might match every value. That isn't known yet. If they do and
+    // all of them jump away, nothing after the match is reached, so the
+    // statuses here don't count where the paths join.
     branch_count++;
+    add_uncertain_statuses(opt, cases);
+
+    if(ast_checkflag(cases, AST_FLAG_JUMPS_AWAY) &&
+      (opt->check.frame->refer_points != NULL))
+      opt->check.frame->refer_points->all_uncertain = true;
   }
   else if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY))
   {

@@ -1012,6 +1012,18 @@ static bool unify(ast_t* ast, pass_opt_t* opt, bool report_errors)
 }
 
 
+bool coerce_literals_to_siblings(ast_t* ast, pass_opt_t* opt)
+{
+  pony_assert(is_type_literal(ast_type(ast)));
+  ast_t* siblings = ast_type(ast_type(ast));
+
+  if((siblings == NULL) || !literal_fits_type(ast, siblings, opt))
+    return true;
+
+  return unify(ast, opt, true);
+}
+
+
 bool literal_member_access(ast_t* ast, pass_opt_t* opt)
 {
   pony_assert(ast != NULL);

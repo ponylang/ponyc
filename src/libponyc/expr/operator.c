@@ -1489,6 +1489,16 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     !mark_embed_constructor_results(opt, left, right))
     return false;
 
+  // Its result isn't needed, so it's all right that there's no value. The type
+  // of the left side would look like the type of a value to the other branches
+  // of a control expression.
+  if(ast_checkflag(ast, AST_FLAG_NO_PREVIOUS_VALUE) &&
+    !is_result_needed(ast, opt))
+  {
+    ast_settype(ast, ast_from(ast, TK_DONTCARETYPE));
+    return true;
+  }
+
   ast_t* r_l_type = assign_result_type(left, opt);
 
   if(r_l_type == NULL)

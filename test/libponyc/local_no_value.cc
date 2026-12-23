@@ -318,3 +318,74 @@ TEST_F(LocalNoValueTest, ParenthesisedAssignmentTargetAllowed)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(LocalNoValueTest, RecoverBodyIsUsed)
+{
+  // Nothing uses the recover. Its body is used all the same.
+  const char* tests[][2] = {
+    {"recover let x: U8 = 1 end",
+      "the left side is undefined but its value is used"},
+    {"recover var x: U8 = 1 end",
+      "the left side is undefined but its value is used"},
+    {"recover unassigned = 1 end",
+      "the left side is undefined but its value is used"},
+    {"recover None; let x: U8 = 1 end",
+      "the left side is undefined but its value is used"},
+    {"recover if c then let x: U8 = 1 else U8(2) end end",
+      "the left side is undefined but its value is used"},
+    {"recover while c do let x: U8 = 1 end end",
+      "the left side is undefined but its value is used"},
+    {"recover var x: U8 end",
+      "can't use a local declaration without an initialiser as a value"},
+    {"recover consume s; s = recover String end end",
+      "can't use a consumed local or field in an expression"},
+    {"recover i.h() end",
+      "receiver type is not a subtype of target type"},
+    {"recover if c then S else None end end",
+      "a struct can't be a member of a union type"}};
+
+  for(auto test : tests)
+  {
+    SCOPED_TRACE(test[0]);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "struct S\n"
+      "class I\n"
+      "  new iso create() => None\n"
+      "  fun ref h(): I => I\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let c = true\n"
+      "    let i: I iso = I\n"
+      "    var s: String iso = recover String end\n"
+      "    var unassigned: U8\n"
+      "    ") + test[0] + "\n"
+      "    unassigned = 1\n";
+    TEST_ERRORS_1(src.c_str(), test[1]);
+  }
+}
+
+TEST_F(LocalNoValueTest, DiscardedRecoverWithValueAllowed)
+{
+  const char* src =
+    "class I\n"
+    "  new iso create() => None\n"
+    "  fun ref h(): I => I\n"
+    "  fun ref g() => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c = true\n"
+    "    let i: I iso = I\n"
+    "    var x: U8 = 0\n"
+    "    recover x = 1 end\n"
+    "    recover i.g() end\n"
+    "    recover val I end\n"
+    "    recover if c then U8(1) else return end end\n"
+    "    recover let y: U8 = 1; y end\n"
+    "    recover while c do x = 2 end end\n"
+    "    i.h()\n";
+
+  TEST_COMPILE(src);
+}
