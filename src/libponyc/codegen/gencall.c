@@ -1152,13 +1152,13 @@ LLVMValueRef gen_funptr(compile_t* c, ast_t* address)
     gencall_extend_c_result(c, ((compile_method_t*)m->c_method)->func,
       m->result->ast);
 
-  if(c->x86_32 && t->is_trait && (t->bare_method != m) &&
+  if(t->is_trait && (t->bare_method != m) &&
     (m->c_callback_index != UINT32_MAX))
   {
     LLVMValueRef desc = gentagged_fetch_desc_or_heap(c, value, t, "dispatch");
     funptr = gendesc_vtable(c, desc, m->c_callback_index);
   }
-  else if(c->x86_32 && !t->is_trait && (t->bare_method != m))
+  else if(!t->is_trait && (t->bare_method != m))
   {
     compile_method_t* c_m = (compile_method_t*)m->c_method;
     funptr = codegen_c_callback(c, c_m->func);
