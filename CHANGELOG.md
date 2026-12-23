@@ -525,6 +525,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `_final` being rejected when it can't send a message ([PR #8454](https://github.com/ponylang/ponyc/pull/8454))
 - Fix an error in the type of an `iftype` condition being reported twice ([PR #8452](https://github.com/ponylang/ponyc/pull/8452))
 - Fix `match` and `as` reading a tuple with the wrong layout ([PR #8437](https://github.com/ponylang/ponyc/pull/8437))
+- Fix compiler crash on a method call on a union with `this->` in a parameter ([PR #8453](https://github.com/ponylang/ponyc/pull/8453))
 
 ### Added
 
