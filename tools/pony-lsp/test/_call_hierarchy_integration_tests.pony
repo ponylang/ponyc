@@ -25,7 +25,7 @@ use "json"
 // f_lambda  name (1,6)..(1,14)  full (1,2)..(9,8)
 // a.f_a()  first call site f_a (2,6)..(2,9)
 // a.f_a()  second call site f_a (8,6)..(8,9) — after the object literal
-// object literal g() has no calls  [nested method; excluded by _nested_depth]
+// object literal g() has no calls
 // _t_poly.pony  _TPolyA, _TPolyB, _TPolyUser (same-name method, two entities)
 // _TPolyA.poly_method  name (1,6)..(1,17)  full (1,2)..(1,33)
 // _TPolyB.poly_method  name (4,6)..(4,17)  full (4,2)..(4,33)
@@ -48,6 +48,7 @@ use "json"
 // _t_call_default.pony  class _TCallDefault, primitive _TDefaultValue
 // The positions are in _CallsInDefaultValueTest.
 // _t_call_inferred.pony  the positions are in _PrepareInferredTypeTest.
+// _t_call_callers.pony  the positions are in _CallsInMovedCodeTest.
 
 primitive \nodoc\ _CallHierarchyIntegrationTests is TestList
   new make() => None
@@ -67,13 +68,14 @@ primitive \nodoc\ _CallHierarchyIntegrationTests is TestList
     test(_PrepareBeKindTest.create(server))
     test(_OutgoingCallsForActTest.create(server))
     test(_PrepareFromCallRefTest.create(server))
-    test(_OutgoingCallsNoLambdaCallsTest.create(server))
+    test(_OutgoingCallsAroundObjectLiteralTest.create(server))
     test(_IncomingCallsPolyATest.create(server))
     test(_IncomingCallsPolyBTest.create(server))
     test(_OutgoingCallsCrossModuleTest.create(server))
     test(_OutgoingCallsForFNewExplicitTest.create(server))
     test(_OutgoingCallsFromConstructorTest.create(server))
     test(_CallsInDefaultValueTest.create(server))
+    test(_CallsInMovedCodeTest.create(server))
     test(_PrepareInferredTypeTest.create(server))
 
 class val _CHierItem
@@ -869,17 +871,10 @@ class \nodoc\ iso _PrepareFromCallRefTest is UnitTest
             (1, 6, 1, 9),
             (1, 2, 1, 25))) ])
 
-class \nodoc\ iso _OutgoingCallsNoLambdaCallsTest is UnitTest
+class \nodoc\ iso _OutgoingCallsAroundObjectLiteralTest is UnitTest
   """
-  Outgoing calls for f_lambda — the method body calls f_a twice (before and
-  after an object literal containing g) and g has no calls of its own.
-  Both outer calls to f_a must appear; no calls from inside g must appear.
-
-  Regression test for the _OutgoingCallCollector nested-method fix: without
-  the _nested_depth / leave() guard, returning Stop on a nested method node
-  aborts the entire traversal — so the second a.f_a() (after the object
-  literal) is silently dropped. With the fix both call sites are recorded and
-  calls inside g are excluded.
+  Outgoing calls for f_lambda, which calls f_a before and after an object
+  literal. Both calls must appear.
   """
   let _server: _LspTestServer
 
@@ -887,7 +882,7 @@ class \nodoc\ iso _OutgoingCallsNoLambdaCallsTest is UnitTest
     _server = server
 
   fun name(): String =>
-    "call_hierarchy/integration/outgoing_calls_no_lambda_calls"
+    "call_hierarchy/integration/outgoing_calls_around_object_literal"
 
   fun apply(h: TestHelper) =>
     let workspace_dir = Path.join(Path.dir(__loc.file()), "workspace")
@@ -1315,3 +1310,341 @@ class \nodoc\ iso _PrepareInferredTypeTest is UnitTest
             file,
             (29, 6, 29, 13),
             (29, 2, 30, 6))) ])
+
+class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
+  """
+  The compiler moves the initializer of a field into each constructor, and the
+  body of a lambda into a type of its own. The caller is where the call is
+  written: the type with the field, or the method with the lambda. A method of
+  an object literal is a caller of its own, and the initializers of its fields
+  belong to the method that has the literal.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "call_hierarchy/integration/calls_in_moved_code"
+
+  fun apply(h: TestHelper) =>
+    let workspace_dir = Path.join(Path.dir(__loc.file()), "workspace")
+    let file = "call_hierarchy/_t_call_callers.pony"
+    let uri = Uris.from_path(Path.join(workspace_dir, file))
+    _RunLspChecks(
+      h,
+      _server,
+      file,
+      [ _CHierCallsChecker(
+          Methods.call_hierarchy().incoming_calls(),
+          "from",
+          uri,
+          (1, 6),
+          [ _CHierExpected(
+              _CHierItem(
+                "_TCallInitializers",
+                5,
+                "",
+                workspace_dir,
+                file,
+                (3, 6, 3, 24),
+                (3, 0, 11, 24)),
+              [(4, 29, 4, 35); (5, 46, 5, 52)])
+            _CHierExpected(
+              _CHierItem(
+                "other",
+                9,
+                "_TCallInitializers",
+                workspace_dir,
+                file,
+                (10, 6, 10, 11),
+                (10, 2, 11, 24)),
+              [(11, 17, 11, 23)])
+            _CHierExpected(
+              _CHierItem(
+                "_TCallInitializerOnly",
+                5,
+                "",
+                workspace_dir,
+                file,
+                (13, 6, 13, 27),
+                (13, 0, 14, 36)),
+              [(14, 29, 14, 35)])
+            _CHierExpected(
+              _CHierItem(
+                "inherited",
+                6,
+                "_TCallInheritedLambda",
+                workspace_dir,
+                file,
+                (17, 6, 17, 15),
+                (17, 2, 19, 7)),
+              [(18, 37, 18, 43)])
+            _CHierExpected(
+              _CHierItem(
+                "nested",
+                6,
+                "_TCallLambdas",
+                workspace_dir,
+                file,
+                (24, 6, 24, 12),
+                (24, 2, 28, 26)),
+              [(26, 39, 26, 45); (28, 19, 28, 25)])
+            _CHierExpected(
+              _CHierItem(
+                "generic",
+                6,
+                "_TCallLambdas",
+                workspace_dir,
+                file,
+                (30, 6, 30, 13),
+                (30, 2, 32, 8)),
+              [(31, 41, 31, 47)])
+            _CHierExpected(
+              _CHierItem(
+                "partial_application",
+                6,
+                "_TCallLambdas",
+                workspace_dir,
+                file,
+                (34, 6, 34, 25),
+                (34, 2, 36, 7)),
+              [(35, 25, 35, 31)])
+            _CHierExpected(
+              _CHierItem(
+                "object_literal",
+                6,
+                "_TCallLambdas",
+                workspace_dir,
+                file,
+                (38, 6, 38, 20),
+                (38, 2, 47, 16)),
+              [(41, 38, 41, 44)])
+            _CHierExpected(
+              _CHierItem(
+                "in_object",
+                6,
+                "object literal",
+                workspace_dir,
+                file,
+                (43, 12, 43, 21),
+                (43, 8, 45, 36)),
+              [(44, 43, 44, 49); (45, 29, 45, 35)])
+            _CHierExpected(
+              _CHierItem(
+                "returned",
+                6,
+                "_TCallLambdas",
+                workspace_dir,
+                file,
+                (49, 6, 49, 14),
+                (49, 2, 50, 10)),
+              [(50, 24, 50, 30)])
+            _CHierExpected(
+              _CHierItem(
+                "specialized",
+                6,
+                "_TCallLambdas",
+                workspace_dir,
+                file,
+                (55, 6, 55, 17),
+                (55, 2, 56, 24)),
+              [(56, 17, 56, 23)])
+            _CHierExpected(
+              _CHierItem(
+                "actor_literal",
+                6,
+                "_TCallLambdas",
+                workspace_dir,
+                file,
+                (58, 6, 58, 19),
+                (58, 2, 59, 10)),
+              [(60, 36, 60, 42)])
+            _CHierExpected(
+              _CHierItem(
+                "behavior",
+                6,
+                "object literal",
+                workspace_dir,
+                file,
+                (62, 9, 62, 17),
+                (62, 6, 63, 28)),
+              [(63, 21, 63, 27)])
+            _CHierExpected(
+              _CHierItem(
+                "default_value",
+                6,
+                "_TCallLambdas",
+                workspace_dir,
+                file,
+                (66, 6, 66, 19),
+                (66, 2, 67, 8)),
+              [(66, 59, 66, 65)])
+            _CHierExpected(
+              _CHierItem(
+                "applied",
+                6,
+                "_TCallLambdas",
+                workspace_dir,
+                file,
+                (72, 6, 72, 13),
+                (72, 2, 73, 9)),
+              [(72, 44, 72, 50)]) ])
+        // The type has the calls of the initializers, and only those.
+        _CHierCallsChecker(
+          Methods.call_hierarchy().outgoing_calls(),
+          "to",
+          uri,
+          (3, 6),
+          [ _CHierExpected(
+              _CHierItem(
+                "target",
+                6,
+                "_TCallTarget",
+                workspace_dir,
+                file,
+                (1, 6, 1, 12),
+                (1, 2, 1, 24)),
+              [(4, 29, 4, 35); (5, 46, 5, 52)]) ])
+        _CHierCallsChecker(
+          Methods.call_hierarchy().outgoing_calls(),
+          "to",
+          uri,
+          (7, 6),
+          [])
+        _CHierCallsChecker(
+          Methods.call_hierarchy().outgoing_calls(),
+          "to",
+          uri,
+          (10, 6),
+          [ _CHierExpected(
+              _CHierItem(
+                "target",
+                6,
+                "_TCallTarget",
+                workspace_dir,
+                file,
+                (1, 6, 1, 12),
+                (1, 2, 1, 24)),
+              [(11, 17, 11, 23)]) ])
+        _CHierCallsChecker(
+          Methods.call_hierarchy().outgoing_calls(),
+          "to",
+          uri,
+          (38, 6),
+          [ _CHierExpected(
+              _CHierItem(
+                "target",
+                6,
+                "_TCallTarget",
+                workspace_dir,
+                file,
+                (1, 6, 1, 12),
+                (1, 2, 1, 24)),
+              [(41, 38, 41, 44)])
+            _CHierExpected(
+              _CHierItem(
+                "in_object",
+                6,
+                "object literal",
+                workspace_dir,
+                file,
+                (43, 12, 43, 21),
+                (43, 8, 45, 36)),
+              [(47, 6, 47, 15)]) ])
+        _CHierCallsChecker(
+          Methods.call_hierarchy().outgoing_calls(),
+          "to",
+          uri,
+          (49, 6),
+          [ _CHierExpected(
+              _CHierItem(
+                "target",
+                6,
+                "_TCallTarget",
+                workspace_dir,
+                file,
+                (1, 6, 1, 12),
+                (1, 2, 1, 24)),
+              [(50, 24, 50, 30)]) ])
+        _CHierCallsChecker(
+          Methods.call_hierarchy().outgoing_calls(),
+          "to",
+          uri,
+          (58, 6),
+          [ _CHierExpected(
+              _CHierItem(
+                "target",
+                6,
+                "_TCallTarget",
+                workspace_dir,
+                file,
+                (1, 6, 1, 12),
+                (1, 2, 1, 24)),
+              [(60, 36, 60, 42)]) ])
+        _CHierCallsChecker(
+          Methods.call_hierarchy().outgoing_calls(),
+          "to",
+          uri,
+          (69, 6),
+          [ _CHierExpected(
+              _CHierItem(
+                "apply",
+                6,
+                "{(this->A!): U32}",
+                workspace_dir,
+                file,
+                (69, 19, 69, 24),
+                (69, 19, 69, 35)),
+              [(70, 5, 70, 10)]) ])
+        // The default value of the applied method isn't a call here.
+        _CHierCallsChecker(
+          Methods.call_hierarchy().outgoing_calls(),
+          "to",
+          uri,
+          (75, 6),
+          [ _CHierExpected(
+              _CHierItem(
+                "apply",
+                6,
+                "{box(U32 val): U32 val}",
+                workspace_dir,
+                file,
+                (76, 24, 76, 29),
+                (76, 24, 76, 27)),
+              [(77, 5, 77, 10)]) ])
+        // A lambda in the default value of a method applies the same method.
+        _CHierCallsChecker(
+          Methods.call_hierarchy().outgoing_calls(),
+          "to",
+          uri,
+          (80, 6),
+          [ _CHierExpected(
+              _CHierItem(
+                "apply",
+                6,
+                "{box({(): U8} val): U8 val}",
+                workspace_dir,
+                file,
+                (80, 65, 80, 70),
+                (80, 65, 80, 76)),
+              [(80, 67, 80, 72)])
+            _CHierExpected(
+              _CHierItem(
+                "apply",
+                6,
+                "{(): U8}",
+                workspace_dir,
+                file,
+                (80, 15, 80, 20),
+                (80, 15, 80, 23)),
+              [(81, 5, 81, 10)])
+            _CHierExpected(
+              _CHierItem(
+                "apply",
+                6,
+                "_TCallRecursiveDefault",
+                workspace_dir,
+                file,
+                (80, 6, 80, 11),
+                (80, 2, 81, 7)),
+              [(80, 60, 80, 65)]) ]) ])

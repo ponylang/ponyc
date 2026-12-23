@@ -1421,7 +1421,12 @@ actor WorkspaceManager
     """
     this._channel.log("Handling callHierarchy/outgoingCalls")
     let document_path = this._paths.from_uri(document_uri)
-    match _find_method_node(document_path, sel_line, sel_col)
+    let caller =
+      match \exhaustive\ _find_method_node(document_path, sel_line, sel_col)
+      | let method: AST box => method
+      | None => _find_entity_node(document_path, sel_line, sel_col)
+      end
+    match caller
     | let node: AST box =>
       match CallHierarchy.outgoing_calls(node, this._modules, this._paths)
       | let result: JSONArray =>
