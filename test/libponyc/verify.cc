@@ -11176,6 +11176,102 @@ TEST_F(VerifyTest, MethodGroupPartialityMismatch)
     "specialization is partial but the default is not");
 }
 
+TEST_F(VerifyTest, MethodGroupTypeParamWithCapabilitySet)
+{
+  // The set is the same in both methods. A guard can narrow the type parameter
+  // or name it on the right.
+  for(const char* set : {"#read", "#send", "#share", "#alias", "#any"})
+  {
+    for(const char* guard : {"A <: U8", "A <: Any val", "B <: A",
+      "A <: U8 and B <: U16", "A <: U8 or A <: U16"})
+    {
+      TearDown();
+      SetUp();
+
+      std::string sig = std::string("  fun f[A: Any ") + set + ", B: Any " +
+        set + "](a: A, b: Array[B] tag): (A^ | None)";
+      std::string src = "class Foo\n" + sig + " => None\n" + sig +
+        " iftype " + guard + " => None\n";
+
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(VerifyTest, MethodGroupTypeParamCapabilitySetMismatch)
+{
+  const char* pairs[][2] = {
+    {"Any #any", "Any #read"}, {"Any #read", "Any #any"},
+    {"Any #share", "Any val"}, {"Any val", "Any #share"},
+    {"Any #read", "Foo #read"}, {"Foo #read", "Any #read"},
+    // Each is a subtype of the other as the type of a value.
+    {"(Foo iso | Any tag)", "Any tag"}, {"Any tag", "(Foo iso | Any tag)"}};
+
+  for(auto pair : pairs)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("class Foo\n  fun f[A: ") + pair[0] +
+      "](): None => None\n  fun f[A: " + pair[1] +
+      "](): None iftype A <: U8 => None\n";
+
+    TEST_ERRORS_1(src.c_str(),
+      "specialization type parameter constraint does not match the default");
+  }
+
+  // One of the two has no constraint.
+  const char* one_unconstrained[][2] = {
+    {"A, B", "A: U8, B"}, {"A, B", "A: Any val, B"}, {"A, B", "A: Any #any, B"},
+    {"A, B", "A: B, B"}, {"A: U8, B", "A, B"}, {"A: Any #any, B", "A, B"},
+    {"A: B, B", "A, B"}};
+
+  for(auto pair : one_unconstrained)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("class Foo\n  fun f[") + pair[0] +
+      "](): None => None\n  fun f[" + pair[1] +
+      "](): None iftype B <: U16 => None\n";
+
+    TEST_ERRORS_1(src.c_str(),
+      "specialization type parameter constraint does not match the default");
+  }
+}
+
+TEST_F(VerifyTest, MethodGroupUnconstrainedTypeParamGuards)
+{
+  // Whether A <: B holds isn't known, so it doesn't cover the later guard.
+  for(const char* params : {"A, B", "B, A", "A, B: Any val", "A, B: A"})
+  {
+    for(const char* later : {"A <: U8", "A <: Array[U8] ref",
+      "A <: U8 and B <: U16"})
+    {
+      TearDown();
+      SetUp();
+
+      std::string sig = std::string("  fun f[") + params + "](): None";
+      std::string src = "class Foo\n" + sig + " => None\n" + sig +
+        " iftype A <: B => None\n" + sig + " iftype " + later + " => None\n";
+
+      TEST_COMPILE(src.c_str());
+    }
+  }
+
+  // The same guard again does cover it.
+  TearDown();
+  SetUp();
+
+  TEST_ERRORS_1(
+    "class Foo\n"
+    "  fun f[A, B](): None => None\n"
+    "  fun f[A, B](): None iftype A <: B => None\n"
+    "  fun f[A, B](): None iftype A <: B => None\n",
+    "specialization is unreachable because a previous guard matches all the "
+    "same types");
+}
+
 TEST_F(VerifyTest, MethodGroupReceiverCapMismatch)
 {
   const char* src =

@@ -1450,9 +1450,6 @@ TEST_F(FlattenTest, EphemeralOnIftypeRightSideForUnconstrainedTypeParamCompiles)
 
 TEST_F(FlattenTest, EphemeralInIftypeGuardForUnconstrainedTypeParamCompiles)
 {
-  // The verify pass rejects an iftype guard on an unconstrained type parameter
-  // for a reason unrelated to `^`, so this test keeps to the expr pass like the
-  // rest of this file.
   const char* src =
     "type Ephem is String iso^\n"
     "primitive P\n"

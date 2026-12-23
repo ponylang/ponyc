@@ -1763,9 +1763,8 @@ static ast_t* typeparam_constraint_with_eph(ast_t* typeparamref,
   ast_t* def = (ast_t*)ast_data(typeparamref);
   ast_t* constraint = ast_childidx(def, 1);
   eph_map_t accumulated = eph_map_identity();
-  // Track roots so a root typeparam's self-constraint (which scope_iftype_guard
-  // can bind to a narrowed TK_TYPEPARAM of the same root) still terminates as
-  // unconstrained rather than inheriting the guard's narrowed constraint.
+  // Track roots, so a type parameter that has itself as its constraint ends the
+  // walk as unconstrained.
   astlist_t* def_list = astlist_push(NULL, typeparam_root(def));
 
   // A constraint that is a type parameter with recorded changes came from a

@@ -6179,12 +6179,21 @@ static void narrow_type_from_guard(ast_t* type, ast_t* guard)
   }
 }
 
-static spec_compat_t eqtype_compat_3val(ast_t* a, ast_t* b, pass_opt_t* opt)
+// Whether `constraint` is the type parameter `tp` itself. That is the
+// constraint of a type parameter with no written one.
+static bool is_own_constraint(ast_t* constraint, ast_t* tp)
+{
+  return (ast_id(constraint) == TK_TYPEPARAMREF) &&
+    (typeparam_root((ast_t*)ast_data(constraint)) == typeparam_root(tp));
+}
+
+static spec_compat_t eqtype_compat_3val(ast_t* a, ast_t* b,
+  subtype_check_t* check, pass_opt_t* opt)
 {
   bool g1 = false;
   bool g2 = false;
-  bool ok1 = is_subtype_noting_guard(a, b, &g1, opt);
-  bool ok2 = is_subtype_noting_guard(b, a, &g2, opt);
+  bool ok1 = check(a, b, &g1, opt);
+  bool ok2 = check(b, a, &g2, opt);
 
   if((!ok1 && !g1) || (!ok2 && !g2))
     return SPEC_COMPAT_NO;
@@ -6310,10 +6319,35 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
 
     guard_rebind_method_typeparams(d_c, open_tps, s_tps);
 
-    if(ast_id(s_guard) != TK_NONE)
-      narrow_type_from_guard(d_c, s_guard);
+    // d_c names s_tp now if the default's type parameter is unconstrained. A
+    // comparison would then use the constraint of s_tp for it.
+    spec_compat_t r = SPEC_COMPAT_NO;
+    bool d_unconstrained = is_own_constraint(d_c, s_tp);
 
-    spec_compat_t r = eqtype_compat_3val(d_c, s_c, opt);
+    if(d_unconstrained || is_own_constraint(s_c, s_tp))
+    {
+      if(d_unconstrained && is_own_constraint(s_c, s_tp))
+        r = SPEC_COMPAT_YES;
+    } else {
+      // In an inherited method, a reference to a type parameter can still have
+      // the capability from the trait's own constraint. Rebinding corrects that
+      // in d_c, so do the same here.
+      ast_t* s_c_cmp = ast_dup(s_c);
+      guard_rebind_method_typeparams(s_c_cmp, s_tps, s_tps);
+
+      if(ast_id(s_guard) != TK_NONE)
+      {
+        narrow_type_from_guard(d_c, s_guard);
+        narrow_type_from_guard(s_c_cmp, s_guard);
+      }
+
+      // A capability set in a constraint is the same as itself only in this
+      // check. As the capability of a value, `#any` isn't a subtype of `#any`.
+      r = eqtype_compat_3val(d_c, s_c_cmp, is_subtype_constraint_noting_guard,
+        opt);
+      ast_free_unattached(s_c_cmp);
+    }
+
     ast_free_unattached(d_c);
 
     if((r != SPEC_COMPAT_NO) && (open != NULL))
@@ -6393,7 +6427,8 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
   {
     ast_t* dpt = ast_childidx(dp, 1);
     ast_t* spt = ast_childidx(sp, 1);
-    spec_compat_t r = eqtype_compat_3val(dpt, spt, opt);
+    spec_compat_t r = eqtype_compat_3val(dpt, spt, is_subtype_noting_guard,
+      opt);
 
     if((r == SPEC_COMPAT_NO) || (report_errors && (r == SPEC_COMPAT_INDET)))
     {
