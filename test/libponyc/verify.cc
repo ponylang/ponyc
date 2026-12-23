@@ -11405,6 +11405,111 @@ TEST_F(VerifyTest, MethodGroupParamTypeMismatch)
     "specialization parameter type does not match the default");
 }
 
+TEST_F(VerifyTest, MethodGroupParamNameMismatch)
+{
+  const char* src =
+    "actor Foo[A: Any val]\n"
+    "  new create(x: U32, y: U32) => None\n"
+    "  new create(y: U32, x: U32) iftype A <: U8 => None\n"
+    "  be bar(x: U32, y: U32) => None\n"
+    "  be bar(x: U32, z: U32) iftype A <: U8 => None\n"
+    "  fun foo(x: U32, y: U32) => None\n"
+    "  fun foo(x: U32, y: U32) iftype A <: U8 => None\n"
+    "  fun foo(y: U32, x: U32) iftype A <: U16 => None";
+
+  const char* err = "specialization parameter name does not match the default";
+  TEST_ERRORS_3(src, err, err, err);
+
+  const char* info = "default parameter name is defined here";
+  DO(check_error_info(0, 3, 14, info, 2, 14));
+  DO(check_error_info(1, 5, 18, info, 4, 18));
+  DO(check_error_info(2, 8, 11, info, 6, 11));
+}
+
+TEST_F(VerifyTest, MethodGroupInheritedSpecializationParamNameMismatch)
+{
+  // The local default replaces only the trait's default.
+  const char* src =
+    "trait T[A: Any val]\n"
+    "  fun foo(x: U32) => None\n"
+    "  fun foo(x: U32) iftype A <: U8 => None\n"
+
+    "class Foo[A: Any val] is T[A]\n"
+    "  fun foo(y: U32) => None";
+
+  TEST_ERRORS_1(src,
+    "specialization parameter name does not match the default");
+
+  DO(check_error_info(0, 3, 11, "default parameter name is defined here", 5,
+    11));
+}
+
+TEST_F(VerifyTest, MethodGroupInheritedDefaultParamNameMismatch)
+{
+  const char* src =
+    "trait T\n"
+    "  fun foo(x: U32) => None\n"
+
+    "class Foo[A: Any val] is T\n"
+    "  fun foo(y: U32) iftype A <: U8 => None";
+
+  TEST_ERRORS_1(src,
+    "specialization parameter name does not match the default");
+
+  DO(check_error_info(0, 4, 11, "default parameter name is defined here", 2,
+    11));
+}
+
+TEST_F(VerifyTest, MethodGroupDefaultFromLambdaTypeHasNoParamNames)
+{
+  const char* src =
+    "type F is {(U32): U32}\n"
+
+    "trait T[A: Any val] is F\n"
+    "  fun apply(x: U32): U32 iftype A <: U8 => x";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupSpecializationsOfLambdaTypeCanDifferInParamNames)
+{
+  // S's guard always holds in C, but its specialization can't become the
+  // default, because T's has other parameter names.
+  const char* src =
+    "type F is {(U32, U32): U32}\n"
+
+    "trait S[B: Any val] is F\n"
+    "  fun apply(y: U32, x: U32): U32 iftype B <: U16 => x\n"
+
+    "trait T[A: Any val, B: Any val] is S[B]\n"
+    "  fun apply(x: U32, y: U32): U32 iftype A <: U8 => x\n"
+
+    "class C[A: Any val] is T[A, U16]";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, MethodGroupOverrideCanRenameParams)
+{
+  // The guard always holds for T[U8], so T[U8] has one foo, and Foo's replaces
+  // it. Bar only has to be a subtype. Type parameters are matched by position.
+  const char* src =
+    "interface T[A: Any val]\n"
+    "  fun foo[B: Any val](x: U32) => None\n"
+    "  fun foo[C: Any val](x: U32) iftype A <: U8 => None\n"
+
+    "class Foo is T[U8]\n"
+    "  fun foo[B: Any val](y: U32) => None\n"
+
+    "class Bar\n"
+    "  fun foo[B: Any val](z: U32) => None\n"
+
+    "class Baz\n"
+    "  let t: T[U8] = Bar";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(VerifyTest, MethodGroupReturnTypeNotSubtype)
 {
   const char* src =
@@ -12369,7 +12474,7 @@ TEST_F(VerifyTest, MethodGroupLocalGuardOnClassTypeParamNotShadowing)
     "  fun f[X: Any val](x: X): U8 iftype X <: U16 val => 2\n"
 
     "class C[X: Any val] is T\n"
-    "  fun f[Y: Any val](y: Y): U8 iftype X <: (U32 val | U16 val) => 22";
+    "  fun f[Y: Any val](x: Y): U8 iftype X <: (U32 val | U16 val) => 22";
 
   TEST_COMPILE(src);
 }
