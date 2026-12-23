@@ -536,6 +536,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix pony-lsp hover marking the wrong text ([PR #8475](https://github.com/ponylang/ponyc/pull/8475))
 - Fix pony-lsp ranges that end in the wrong place ([PR #8478](https://github.com/ponylang/ponyc/pull/8478))
 - Fix compiler crash when a call infers its type argument and leaves out a `__loc` argument ([PR #8482](https://github.com/ponylang/ponyc/pull/8482))
+- Fix `addressof` passing C a function with the wrong signature ([PR #8490](https://github.com/ponylang/ponyc/pull/8490))
 
 ### Added
 
