@@ -101,7 +101,11 @@ enum
   // which says when that is allowed, and call that after replacing an arrow's
   // left side. ast_dup and ast_from_arrow copy it.
   AST_FLAG_ARROW_BUILT = AST_FLAG_MAYBE_CONSUMED,
-  AST_FLAG_FCNSM_REASGN = 0x2000000, // A field is reassigned after a consume in the same expression
+  // On an argument's TK_SEQ only, a default argument copied into a call or the
+  // argument that a partial application's lambda passes on: every method that
+  // the call can run is the one that the default was copied from, with the type
+  // arguments that the copy has.
+  AST_FLAG_ONLY_DEFAULT = 0x2000000,
   // Loop part has a reachable value break.
   AST_FLAG_MAY_BREAK_VALUE = 0x4000000,
   AST_FLAG_MAY_CONTINUE = 0x8000000, // Loop part has a reachable continue.
@@ -219,8 +223,9 @@ ast_t* ast_dup(ast_t* ast);
 /** Copy a subtree so that the copy refers to its own nodes: every data pointer
  * and symbol table entry that points at a node of the original subtree points
  * at the corresponding node of the copy. Pointers that leave the subtree are
- * kept. A plain ast_dup keeps them pointing into the original, except inside
- * TK_PARAM default-argument expressions.
+ * kept, and so is the data of a TK_SEQ, which can be the method that a default
+ * argument was copied from. A plain ast_dup keeps them pointing into the
+ * original, except inside TK_PARAM default-argument expressions.
  */
 ast_t* ast_dup_closed(ast_t* ast);
 

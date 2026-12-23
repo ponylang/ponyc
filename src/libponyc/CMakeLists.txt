@@ -109,6 +109,7 @@ add_library(libponyc STATIC
     type/typealias.c
     type/typeparam.c
     type/viewpoint.c
+    verify/consumed_field.c
     verify/verify_call.c
     verify/verify_control.c
     verify/fun.c

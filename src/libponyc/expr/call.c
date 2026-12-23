@@ -648,7 +648,34 @@ static void assert_default_arg_closed(ast_t* root, ast_t* node)
 }
 #endif
 
-static bool apply_default_arg(pass_opt_t* opt, ast_t* param, ast_t** argp)
+// Whether every call on `receiver_type` that finds `method` runs `method`, with
+// the type arguments that the lookup found. In a union, another member's method
+// can run, or this one with other type arguments.
+static bool runs_only(ast_t* receiver_type, ast_t* method)
+{
+  ast_t* entity = method_entity(method);
+
+  return (ast_id(entity) != TK_TRAIT) && (ast_id(entity) != TK_INTERFACE) &&
+    (ast_id(ast_parent(method)) != TK_METHODGROUP) &&
+    (typeparam_nominal_def(receiver_type) == entity);
+}
+
+// Records on `arg` the method that `param`'s default argument is from. `arg` is
+// the argument that a call on `receiver_type` omits.
+static void record_default_source(ast_t* arg, ast_t* param,
+  ast_t* receiver_type)
+{
+  // type_for_fun set it.
+  ast_t* source = (ast_t*)ast_data(ast_childidx(param, 2));
+  pony_assert(source != NULL);
+  ast_setdata(arg, source);
+
+  if(runs_only(receiver_type, source))
+    ast_setflag(arg, AST_FLAG_ONLY_DEFAULT);
+}
+
+static bool apply_default_arg(pass_opt_t* opt, ast_t* receiver_type,
+  ast_t* param, ast_t** argp)
 {
   // Pick up a default argument.
   AST_GET_CHILDREN(param, id, type, def_arg);
@@ -684,6 +711,7 @@ static bool apply_default_arg(pass_opt_t* opt, ast_t* param, ast_t** argp)
     // into its lambda's parameter, and ast_visit skips a flagged subtree. This
     // copy is evaluated, so the passes after expr must visit it.
     ast_clearflag(*argp, AST_FLAG_PRESERVE);
+    record_default_source(*argp, param, receiver_type);
 #ifndef PONY_NDEBUG
     assert_default_arg_closed(*argp, *argp);
 #endif
@@ -906,8 +934,8 @@ bool value_type_fits(ast_t* type, ast_t* target, bool bare_arg,
   return ok;
 }
 
-static bool check_arg_types(pass_opt_t* opt, ast_t* params, ast_t* positional,
-  bool partial, bool is_bare)
+static bool check_arg_types(pass_opt_t* opt, ast_t* receiver_type,
+  ast_t* params, ast_t* positional, bool partial, bool is_bare)
 {
   // Check positional args vs params.
   ast_t* param = ast_child(params);
@@ -925,7 +953,7 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* params, ast_t* positional,
         continue;
       } else {
         // Pick up a default argument if we can.
-        if(!apply_default_arg(opt, param, &arg))
+        if(!apply_default_arg(opt, receiver_type, param, &arg))
           return false;
       }
     }
@@ -1068,6 +1096,23 @@ static bool chain_keeps_unique(ast_t* receiver_type, ast_t* positional,
   }
 
   return true;
+}
+
+bool is_method_ref(ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_FUNREF:
+    case TK_BEREF:
+    case TK_NEWREF:
+    case TK_NEWBEREF:
+    case TK_FUNCHAIN:
+    case TK_BECHAIN:
+      return true;
+
+    default:
+      return false;
+  }
 }
 
 ast_t* method_ref_unqualified(ast_t* ref)
@@ -1725,7 +1770,8 @@ static bool method_application(pass_opt_t* opt, ast_t* ast, bool partial)
       return false;
   }
 
-  if(!check_arg_types(opt, params, positional, partial, bare))
+  if(!check_arg_types(opt, method_receiver_type(lhs), params, positional,
+    partial, bare))
     return false;
 
   switch(ast_id(lhs))
@@ -2536,7 +2582,7 @@ static ast_t* bare_partial_signature(pass_opt_t* opt, ast_t* ast,
   deferred_reification_t* fun, ast_t** type_args, ast_t** positional)
 {
   ast_t* r_fun = deferred_reify_method_def(fun, fun->ast, opt);
-  ast_t* type = type_for_fun(r_fun);
+  ast_t* type = type_for_fun(r_fun, fun->ast);
   ast_free_unattached(r_fun);
 
   ast_t* typeparams = ast_childidx(type, 1);
@@ -2834,7 +2880,9 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       // literal-operator default (e.g. `USize = -1` -> `(1).neg()`).
       // is_partial_application_default also relies on this mark. Without it,
       // the completeness pass checks the copy again and repeats the default
-      // argument's errors.
+      // argument's errors. A call of the lambda while a field is consumed would
+      // also have only the copy checked, and not the defaults of the methods
+      // that the lambda calls (verify/consumed_field.c).
       ast_t* lambda_default = ast_childidx(lambda_param, 2);
       if(ast_id(lambda_default) != TK_NONE)
         ast_setflag(lambda_default, AST_FLAG_PRESERVE);
@@ -2848,6 +2896,9 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
           NODE(TK_CONSUME,
             NONE
             NODE(TK_REFERENCE, ID(target_p_name)))));
+
+      if(ast_id(p_default) != TK_NONE)
+        record_default_source(target_arg, target_param, receiver_type);
 
       ast_append(lambda_call_args, target_arg);
       ast_setid(lambda_call_args, TK_POSITIONALARGS);

@@ -738,10 +738,13 @@ static ast_t* mapped_node(node_map_t* map, ast_t* node)
 
 // Point every data pointer and symbol table entry of `ast` and the nodes below
 // it that refers to a node of the original at the corresponding node of the
-// copy.
+// copy. The data of a TK_SEQ stays: it can be the method that a default
+// argument was copied from. When that method is the one being copied, the copy
+// can be temporary (attach_body in pass/traits.c frees it), so the data has to
+// stay the original.
 static void remap_tree(node_map_t* map, ast_t* ast)
 {
-  if(ast->data != NULL)
+  if((ast->data != NULL) && (ast_id(ast) != TK_SEQ))
   {
     ast_t* to = mapped_node(map, (ast_t*)ast->data);
     if(to != NULL)

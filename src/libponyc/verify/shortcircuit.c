@@ -1,4 +1,5 @@
 #include "shortcircuit.h"
+#include "consumed_field.h"
 #include "../ast/astbuild.h"
 #include "../ast/id.h"
 #include "../ast/stringtab.h"
@@ -202,15 +203,56 @@ typedef struct sc_frame_t
   sc_exit_states_t dead;
 } sc_frame_t;
 
+// A field path that the method consumes, with what the walk has learned about
+// the methods it calls while the field is consumed (consumed_field.h).
+typedef struct sc_consumed_field_t
+{
+  ast_t* def;
+  const char* path;
+  consumed_field_t* field;
+} sc_consumed_field_t;
+
 // A key that a consume in an owner's assignment consumes (sc_owner_t).
 typedef struct sc_owned_t
 {
   ast_t* def;
   const char* path;
-  // A direct earlier field or capture of an object literal or a lambda that is
-  // still being built (see sc_blocked_exit_entry).
-  bool literal;
+  // NULL for a direct earlier field or capture of an object literal or a lambda
+  // that is still being built. No object holds it yet, so code can't reach it
+  // another way, and a jump can leave it consumed (sc_blocked_exit_entry).
+  consumed_field_t* field;
+  // The walk is in the owner's target that writes the key.
+  bool being_written;
 } sc_owned_t;
+
+// How code uses a node while a field is consumed (sc_check_field_use).
+typedef enum sc_field_use_t
+{
+  SC_USE_READ,
+  // The receiver of a constructor call that only names the type to construct.
+  SC_USE_CTOR_RECEIVER,
+  SC_USE_WRITE,
+  SC_USE_CONSUME,
+  SC_USE_CALL,
+  SC_USE_DEFAULT_ARG
+} sc_field_use_t;
+
+// An error for a use of a node while the key (def, path) is consumed by a
+// consume that pairs with `assign`.
+typedef struct sc_use_report_t
+{
+  consumed_field_error_t error;
+  ast_t* assign;
+  ast_t* def;
+  const char* path;
+} sc_use_report_t;
+
+typedef struct sc_use_reports_t
+{
+  sc_use_report_t* items;
+  size_t count;
+  size_t cap;
+} sc_use_reports_t;
 
 // An assignment that the walk is in and that a field consume paired with, and
 // the keys that those consumes consume. The walker checks each exit that leaves
@@ -278,6 +320,14 @@ typedef struct sc_ctx_t
   // The (site, kind, key) triples already reported as an error or a return
   // (the kind) that leaves an assignment with a key it owns consumed.
   sc_key_reports_t reported_owner_exits;
+  // The errors already reported for a use of a consumed field. A node can be
+  // walked more than once, and more than one call can run a called method.
+  sc_use_reports_t reported_field_uses;
+  // The field paths consumed so far. An assignment that is walked again
+  // consumes the same ones.
+  sc_consumed_field_t* consumed_fields;
+  size_t consumed_field_count;
+  size_t consumed_field_cap;
   // The assignments that the walk is in and that own keys, innermost last,
   // and the number of keys that they own.
   sc_owner_t* owners;
@@ -746,12 +796,7 @@ static void sc_state_append_sorted(sc_state_t* s, const sc_entry_t* src,
 }
 
 // A write to `def`, or to its field path `prefix`, makes every longer path of
-// `def` defined and not consumed. The owner rule (sc_check_owner_exits) reads
-// the consumed status of an owned path, so a write to the path's root or an
-// intermediate field inside the owner's assignment hides the consume from the
-// rule. pass/verify.c rejects that write in verify_assign_targets_not_parent.
-// Without that check, an error or a return can leave the assignment with the
-// field consumed and the program compiles.
+// `def` defined and not consumed: the paths now start at another object.
 static void sc_state_reset_subfields(sc_state_t* s, ast_t* def,
   const char* prefix)
 {
@@ -797,6 +842,14 @@ static bool sc_consume_equal(const sc_consume_t* a, const sc_consume_t* b)
 // once for its site (reported_consumed_reads). The earlier walk reported them
 // already. So it doesn't matter that a new walk could sort them in another
 // order, by the consumes in its own state (sc_pending_cmp).
+//
+// Each error for a use of a consumed field is reported once for its place, key,
+// message and assignment (sc_first_use_report). The assignment is the one that
+// the consume in the state belongs to. So a new walk could report the error for
+// another assignment, but the earlier walk already reported one at the same
+// place. Which consume is in the state also decides whether the target of an
+// assignment can use the key (sc_is_written_again). That matters only on the
+// path of fields to the target, which has no clause or loop in it.
 //
 // Which consume reaches a point also decides which exits get Info lines:
 // sc_record_consumed_exit checks whether the consume is in a `then` clause that
@@ -1145,6 +1198,25 @@ static void sc_ctx_free(sc_ctx_t* ctx)
   sc_key_reports_free(&ctx->reported_loop_exits);
   sc_key_reports_free(&ctx->reported_owner_exits);
   pony_assert(ctx->owner_count == 0);
+
+  if(ctx->reported_field_uses.items != NULL)
+  {
+    ponyint_pool_free_size(
+      ctx->reported_field_uses.cap * sizeof(sc_use_report_t),
+      ctx->reported_field_uses.items);
+    ctx->reported_field_uses.items = NULL;
+  }
+
+  if(ctx->consumed_fields != NULL)
+  {
+    for(size_t i = 0; i < ctx->consumed_field_count; i++)
+      consumed_field_free(ctx->consumed_fields[i].field);
+
+    ponyint_pool_free_size(
+      ctx->consumed_field_cap * sizeof(sc_consumed_field_t),
+      ctx->consumed_fields);
+    ctx->consumed_fields = NULL;
+  }
 
   if(ctx->owners != NULL)
   {
@@ -1575,9 +1647,10 @@ static void sc_route_error_to_frame(sc_ctx_t* ctx, size_t frame_idx,
   sc_accum_merge_at(ctx, to, state, f->loop_depth, false, frame_idx);
 }
 
-// Whether an exit that leaves the `try` or `with` frame `f` runs code there: a
-// `then` clause that isn't a no-op, or `dispose()`.
-static bool sc_cleanup_runs_code(const sc_frame_t* f)
+// Whether an exit that leaves the `try` or `with` frame `f` passes code there
+// that can change its state or stop it: a `then` clause that isn't a no-op, or
+// `dispose()`.
+static bool sc_cleanup_changes_exit(const sc_frame_t* f)
 {
   pony_assert((f->kind == SC_FRAME_TRY) || (f->kind == SC_FRAME_DISPOSING));
 
@@ -1588,11 +1661,11 @@ static bool sc_cleanup_runs_code(const sc_frame_t* f)
 }
 
 // The index plus one of the innermost frame where an exit of `kind` stops or
-// runs code, or 0 when there is none: the number of frames that the exit
-// doesn't leave for the owner checks. An error stops in the body of a `try`,
-// and a break or continue at its loop. A `try` whose `then` clause is a no-op
-// runs nothing, so the exit is checked at its own site against the
-// assignments outside the `try` too.
+// passes code that can change it (sc_cleanup_changes_exit), or 0 when there is
+// none: the number of frames that the exit doesn't leave for the owner checks.
+// An error stops in the body of a `try`, and a break or continue at its loop. A
+// `then` clause that is a no-op changes no exit, so the exit is checked at its
+// own site against the assignments outside the `try` too.
 static size_t sc_owner_exit_keep(sc_ctx_t* ctx, sc_exit_kind_t kind)
 {
   for(size_t i = ctx->frame_count; i > 0; i--)
@@ -1611,7 +1684,7 @@ static size_t sc_owner_exit_keep(sc_ctx_t* ctx, sc_exit_kind_t kind)
       continue;
 
     if(((kind == SC_EXIT_ERROR) && (f->kind == SC_FRAME_TRY) && f->in_body) ||
-      sc_cleanup_runs_code(f))
+      sc_cleanup_changes_exit(f))
       return i;
   }
 
@@ -1624,7 +1697,7 @@ static size_t sc_owner_exit_keep(sc_ctx_t* ctx, sc_exit_kind_t kind)
 // against the owners outside it.
 static bool sc_owner_check_due(const sc_frame_t* from)
 {
-  return (from == NULL) || sc_cleanup_runs_code(from);
+  return (from == NULL) || sc_cleanup_changes_exit(from);
 }
 
 // Whether `consume` is in the `then` clause of the frame `f`.
@@ -1632,6 +1705,13 @@ static bool sc_then_consumes(const sc_frame_t* f, ast_t* consume)
 {
   return (f->kind == SC_FRAME_TRY) &&
     ast_is_within(consume, ast_childidx(f->ast, 2));
+}
+
+// Whether a path can reach the code that `state` is for. The rules for a
+// consumed field hold only there.
+static bool sc_is_live(const sc_ctx_t* ctx, const sc_state_t* state)
+{
+  return !ctx->in_dead_code && state->reachable && !state->jumps_away;
 }
 
 // The entry in `state` of the owned key `k` if the key is consumed and so
@@ -1645,7 +1725,7 @@ static const sc_entry_t* sc_blocked_exit_entry(const sc_owned_t* k,
 {
   size_t idx = 0;
 
-  if((k->literal && (kind != SC_EXIT_ERROR)) ||
+  if(((k->field == NULL) && (kind != SC_EXIT_ERROR)) ||
     !sc_state_find(state, k->def, k->path, &idx) ||
     !sym_status_is_consumed(state->entries[idx].status))
     return NULL;
@@ -1682,7 +1762,7 @@ static void sc_record_consumed_exit(sc_ctx_t* ctx, sc_frame_t* to,
       return;
   }
 
-  if(ctx->in_dead_code || !state->reachable || state->jumps_away)
+  if(!sc_is_live(ctx, state))
     return;
 
   for(size_t i = ctx->owner_count; i > 0; i--)
@@ -2443,6 +2523,8 @@ static bool sc_walk_dead_clause_state(sc_ctx_t* ctx, ast_t* clause,
   sc_state_t* state);
 static bool sc_walk_dead_clause(sc_ctx_t* ctx, ast_t* clause,
   const sc_state_t* seed);
+static bool sc_check_field_use(sc_ctx_t* ctx, sc_field_use_t use, ast_t* node,
+  const sc_state_t* state);
 
 // A type, or a local or field that refer_def_names_constructor accepts, only
 // names the type to construct, and codegen/gencall.c (receiver_has_no_effects)
@@ -2472,7 +2554,14 @@ static bool sc_walk_ctor_receiver(sc_ctx_t* ctx, ast_t* receiver,
     case TK_EMBEDREF:
       if(refer_def_names_constructor((ast_t*)ast_data(receiver),
         ast_sibling(receiver)))
-        return sc_walk(ctx, ast_child(receiver), state);
+      {
+        bool ok = sc_walk(ctx, ast_child(receiver), state);
+
+        if(!sc_check_field_use(ctx, SC_USE_CTOR_RECEIVER, receiver, state))
+          ok = false;
+
+        return ok;
+      }
       break;
 
     default: {}
@@ -2481,6 +2570,8 @@ static bool sc_walk_ctor_receiver(sc_ctx_t* ctx, ast_t* receiver,
   return sc_walk(ctx, receiver, state);
 }
 
+// Whether a walk of `clause`, a `then` or `else` clause, leaves every state as
+// it is and has no exit. The clause can still run a constructor.
 static bool sc_is_noop_clause(ast_t* clause)
 {
   if((clause == NULL) || (ast_id(clause) == TK_NONE))
@@ -2594,7 +2685,9 @@ static bool sc_run_cleanup_cached(sc_ctx_t* ctx, ast_t* cleanup,
   if(!state->reachable || state->jumps_away)
     return true;
 
-  if(sc_is_noop_clause(cleanup))
+  // While a field is consumed, the rules for called methods apply to a
+  // constructor that the clause runs.
+  if((ctx->owned_key_count == 0) && sc_is_noop_clause(cleanup))
   {
     *still_live = true;
     return true;
@@ -3890,8 +3983,32 @@ static bool sc_check_target_value(sc_ctx_t* ctx, ast_t* node,
   return sc_report_undef_target(ctx, report_at, NULL);
 }
 
-static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
-  sc_state_t* state)
+// Sets `being_written` for the key (def, path) if `assign`, the innermost
+// assignment that the walk is in, owns it, and returns whether it does.
+static bool sc_set_being_written(sc_ctx_t* ctx, ast_t* assign, ast_t* def,
+  const char* path, bool being_written)
+{
+  if((ctx->owner_count == 0) ||
+    (ctx->owners[ctx->owner_count - 1].assign != assign))
+    return false;
+
+  sc_owner_t* o = &ctx->owners[ctx->owner_count - 1];
+
+  for(size_t i = 0; i < o->count; i++)
+  {
+    if((o->keys[i].def == def) && (o->keys[i].path == path))
+    {
+      o->keys[i].being_written = being_written;
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// Walk `node`, a target or a tuple of targets of `assign`.
+static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
+  bool need_value, sc_state_t* state)
 {
   if(node == NULL)
     return true;
@@ -3904,7 +4021,8 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
 
     case TK_SEQ:
       if(ast_childcount(node) == 1)
-        return sc_walk_assign_lhs(ctx, ast_child(node), need_value, state);
+        return sc_walk_assign_lhs(ctx, assign, ast_child(node), need_value,
+          state);
       return sc_walk(ctx, node, state);
 
     case TK_TUPLE:
@@ -3914,7 +4032,7 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
       for(ast_t* child = ast_child(node); child != NULL;
         child = ast_sibling(child))
       {
-        if(!sc_walk_assign_lhs(ctx, child, need_value, state))
+        if(!sc_walk_assign_lhs(ctx, assign, child, need_value, state))
           ok = false;
 
         if(state->jumps_away)
@@ -3954,6 +4072,9 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
           sc_note_local_reported(ctx, def, sc_state_get(state, def, NULL));
       }
 
+      if(!sc_check_field_use(ctx, SC_USE_WRITE, node, state))
+        ok = false;
+
       sc_state_set(state, def, NULL, SYM_DEFINED);
       sc_state_reset_subfields(state, def, NULL);
       return ok;
@@ -3963,24 +4084,33 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* node, bool need_value,
     case TK_FLETREF:
     case TK_EMBEDREF:
     {
-      ast_t* recv = ast_child(node);
-      bool ok = sc_walk(ctx, recv, state);
+      ast_t* root_def = NULL;
+      const char* path = NULL;
+      bool keyed = sc_field_key(ctx->opt, node, &root_def, &path);
+      bool owned = keyed &&
+        sc_set_being_written(ctx, assign, root_def, path, true);
+      bool ok = sc_walk(ctx, ast_child(node), state);
+      bool value_ok = true;
+
+      if(!state->jumps_away)
+      {
+        if(keyed && need_value)
+          value_ok = sc_check_target_value(ctx, node, ast_childidx(node, 1),
+            state, root_def, path);
+
+        if(!value_ok || ((ast_id(node) == TK_FVARREF) &&
+          !sc_check_field_use(ctx, SC_USE_WRITE, node, state)))
+          ok = false;
+      }
+
+      if(owned)
+        sc_set_being_written(ctx, assign, root_def, path, false);
 
       if(state->jumps_away)
         return ok;
 
-      ast_t* root_def = NULL;
-      const char* path = NULL;
-
-      if(sc_field_key(ctx->opt, node, &root_def, &path))
+      if(keyed)
       {
-        if(need_value)
-        {
-          if(!sc_check_target_value(ctx, node, ast_childidx(node, 1), state,
-            root_def, path))
-            ok = false;
-        }
-
         if(sc_is_single_assignment_key(node, root_def, path))
         {
           if(!sc_check_single_assignment(ctx, node, root_def, path, state))
@@ -4185,6 +4315,8 @@ typedef struct sc_pending_t
   const sc_consume_t* consume;
   // The owner of the key, for a report that an exit leaves an assignment.
   const sc_owner_t* owner;
+  // For a node that uses a consumed field.
+  consumed_field_error_t error;
 } sc_pending_t;
 
 typedef struct sc_pendings_t
@@ -4194,8 +4326,8 @@ typedef struct sc_pendings_t
   size_t cap;
 } sc_pendings_t;
 
-static void sc_pendings_push(sc_pendings_t* p, ast_t* def, const char* path,
-  const sc_consume_t* consume, const sc_owner_t* owner)
+static sc_pending_t* sc_pendings_push(sc_pendings_t* p, ast_t* def,
+  const char* path, const sc_consume_t* consume, const sc_owner_t* owner)
 {
   if(p->count == p->cap)
   {
@@ -4218,6 +4350,9 @@ static void sc_pendings_push(sc_pendings_t* p, ast_t* def, const char* path,
   e->path = path;
   e->consume = consume;
   e->owner = owner;
+  e->error.at = NULL;
+  e->error.message = NULL;
+  return e;
 }
 
 static void sc_pendings_free(sc_pendings_t* p)
@@ -4336,26 +4471,36 @@ static sc_owner_t* sc_push_owner(sc_ctx_t* ctx, ast_t* assign)
   return o;
 }
 
-// Leave the assignment `assign`, and its owner frame if it has one.
-static void sc_leave_assign(sc_ctx_t* ctx, ast_t* assign)
+// Leave the assignment `assign` with `state`, and its owner frame if it has
+// one.
+static void sc_leave_assign(sc_ctx_t* ctx, ast_t* assign,
+  const sc_state_t* state)
 {
   if((ctx->owner_count == 0) ||
     (ctx->owners[ctx->owner_count - 1].assign != assign))
     return;
 
   sc_owner_t* o = &ctx->owners[--ctx->owner_count];
+
+  // The assignment writes each key that it owns (pair_field_consume in
+  // pass/refer.c).
+  for(size_t i = 0; i < o->count; i++)
+  {
+    pony_assert(state->jumps_away || !sym_status_is_consumed(
+      sc_state_get(state, o->keys[i].def, o->keys[i].path)));
+  }
+
+  (void)state;
   ctx->owned_key_count -= o->count;
 
   if(o->keys != NULL)
     ponyint_pool_free_size(o->cap * sizeof(sc_owned_t), o->keys);
 }
 
-// The consume `consume` of the key (def, path) pairs with the nearest
-// enclosing assignment that can pair with it (refer_can_pair_field_consume),
-// which the walk is in. pass/refer.c has already checked that the assignment
-// writes the key.
-static void sc_own_key(sc_ctx_t* ctx, ast_t* consume, ast_t* def,
-  const char* path, bool literal)
+// The assignment that `consume`, a consume of a field, pairs with: the nearest
+// enclosing one that can pair with it (refer_can_pair_field_consume). NULL if
+// there is none.
+static ast_t* sc_paired_assign(sc_ctx_t* ctx, ast_t* consume)
 {
   ast_t* assign = ast_parent(consume);
 
@@ -4366,13 +4511,28 @@ static void sc_own_key(sc_ctx_t* ctx, ast_t* consume, ast_t* def,
       case TK_NEW:
       case TK_BE:
       case TK_FUN:
-        return;
+        return NULL;
 
       default: {}
     }
 
     assign = ast_parent(assign);
   }
+
+  return assign;
+}
+
+// Record that the assignment that `consume` pairs with, which the walk is in,
+// owns the key (def, path). pass/refer.c has already checked that the
+// assignment writes the key. `field` is as for sc_owned_t. The assignment
+// doesn't own the key of a consume that can't run.
+static void sc_own_key(sc_ctx_t* ctx, const sc_state_t* state, ast_t* consume,
+  ast_t* def, const char* path, consumed_field_t* field)
+{
+  if(!sc_is_live(ctx, state))
+    return;
+
+  ast_t* assign = sc_paired_assign(ctx, consume);
 
   if(assign == NULL)
     return;
@@ -4411,7 +4571,45 @@ static void sc_own_key(sc_ctx_t* ctx, ast_t* consume, ast_t* def,
   sc_owned_t* k = &o->keys[o->count++];
   k->def = def;
   k->path = path;
-  k->literal = literal;
+  k->field = field;
+  k->being_written = false;
+}
+
+// The consumed field (def, path), which `ref` refers to.
+static consumed_field_t* sc_get_consumed_field(sc_ctx_t* ctx, ast_t* ref,
+  ast_t* def, const char* path)
+{
+  for(size_t i = 0; i < ctx->consumed_field_count; i++)
+  {
+    sc_consumed_field_t* f = &ctx->consumed_fields[i];
+
+    if((f->def == def) && (f->path == path))
+      return f->field;
+  }
+
+  if(ctx->consumed_field_count == ctx->consumed_field_cap)
+  {
+    size_t cap = ctx->consumed_field_cap;
+    size_t new_cap = (cap == 0) ? 4 : (cap * 2);
+    sc_consumed_field_t* next = (sc_consumed_field_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(sc_consumed_field_t));
+
+    if(cap > 0)
+    {
+      memcpy(next, ctx->consumed_fields, cap * sizeof(sc_consumed_field_t));
+      ponyint_pool_free_size(cap * sizeof(sc_consumed_field_t),
+        ctx->consumed_fields);
+    }
+
+    ctx->consumed_fields = next;
+    ctx->consumed_field_cap = new_cap;
+  }
+
+  sc_consumed_field_t* f = &ctx->consumed_fields[ctx->consumed_field_count++];
+  f->def = def;
+  f->path = path;
+  f->field = consumed_field_new(ref);
+  return f->field;
 }
 
 // The most Info lines that sc_add_exit_infos adds to one error.
@@ -4541,8 +4739,7 @@ static bool sc_check_owner_exits(sc_ctx_t* ctx, size_t keep,
   const sc_state_t* state, sc_exit_kind_t kind, ast_t* site, size_t part,
   ast_t* part_scope, const sc_frame_t* from)
 {
-  if(ctx->in_dead_code || (ctx->owned_key_count == 0) || !state->reachable ||
-    state->jumps_away)
+  if((ctx->owned_key_count == 0) || !sc_is_live(ctx, state))
     return true;
 
   sc_pendings_t pending = {NULL, 0, 0};
@@ -4572,6 +4769,288 @@ static bool sc_check_owner_exits(sc_ctx_t* ctx, size_t keep,
 
   for(size_t i = 0; i < pending.count; i++)
     sc_report_owner_exit(ctx, kind, site, part_scope, from, &pending.items[i]);
+
+  sc_pendings_free(&pending);
+  return ok;
+}
+
+// The hidden local that is the receiver of the method reference `ast`, or NULL.
+// The calls that a `for` makes on its iterator have one.
+static ast_t* sc_hidden_receiver(ast_t* ast)
+{
+  switch(ast_id(ast))
+  {
+    case TK_FUNREF:
+    case TK_BEREF:
+    {
+      ast_t* receiver = ast_child(method_ref_unqualified(ast));
+
+      if(((ast_id(receiver) == TK_LETREF) || (ast_id(receiver) == TK_VARREF)) &&
+        is_name_internal_test(ast_name(ast_child(receiver))))
+        return (ast_t*)ast_data(receiver);
+
+      return NULL;
+    }
+
+    default:
+      return NULL;
+  }
+}
+
+// Whether two errors are for the same place in the source. The program writes
+// one `for`, so an error for each call on its iterator is one error.
+static bool sc_same_use_error(const consumed_field_error_t* a,
+  const consumed_field_error_t* b)
+{
+  if(strcmp(a->message, b->message) != 0)
+    return false;
+
+  if((ast_source(a->at) == ast_source(b->at)) &&
+    (sc_pos_cmp(a->at, b->at) == 0))
+    return true;
+
+  ast_t* receiver = sc_hidden_receiver(a->at);
+  return (receiver != NULL) && (receiver == sc_hidden_receiver(b->at));
+}
+
+// True when the error of `r` isn't reported yet; records it. Two nodes at one
+// place in the source are copies of the same code, such as a field initialiser
+// in two constructors.
+static bool sc_first_use_report(sc_ctx_t* ctx, const sc_pending_t* r)
+{
+  ast_t* assign = sc_paired_assign(ctx, r->consume->at);
+  sc_use_reports_t* list = &ctx->reported_field_uses;
+
+  for(size_t i = 0; i < list->count; i++)
+  {
+    const sc_use_report_t* u = &list->items[i];
+
+    if((u->assign == assign) && (u->def == r->def) &&
+      (u->path == r->path) && sc_same_use_error(&u->error, &r->error))
+      return false;
+  }
+
+  if(list->count == list->cap)
+  {
+    size_t new_cap = (list->cap == 0) ? 4 : (list->cap * 2);
+    sc_use_report_t* next = (sc_use_report_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(sc_use_report_t));
+
+    if(list->cap > 0)
+    {
+      memcpy(next, list->items, list->count * sizeof(sc_use_report_t));
+      ponyint_pool_free_size(list->cap * sizeof(sc_use_report_t), list->items);
+    }
+
+    list->items = next;
+    list->cap = new_cap;
+  }
+
+  sc_use_report_t* u = &list->items[list->count++];
+  u->error = r->error;
+  u->assign = assign;
+  u->def = r->def;
+  u->path = r->path;
+  return true;
+}
+
+// Reports the error of item `i` of `pending`, unless it is already reported.
+// Later items can have the same error for other consumed fields. They share the
+// error, which gets an Info line at each consume. A quiet walk reports nothing.
+static void sc_report_field_use(sc_ctx_t* ctx, const sc_pendings_t* pending,
+  size_t i)
+{
+  const sc_pending_t* first = &pending->items[i];
+
+  if((ctx->quiet > 0) || !sc_first_use_report(ctx, first))
+    return;
+
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, first->error.at, "%s", first->error.message);
+
+  for(; i < pending->count; i++)
+  {
+    const sc_pending_t* r = &pending->items[i];
+
+    if((r != first) && (!sc_same_use_error(&r->error, &first->error) ||
+      !sc_first_use_report(ctx, r)))
+      continue;
+
+    sc_add_consume_info(&frame, r->consume->at,
+      sc_key_display_name(ctx, r->def, r->path));
+  }
+
+  errorframe_report(&frame, ctx->opt->check.errors);
+}
+
+// Whether the use of `node` is an error because the key `k`, a field path, is
+// consumed.
+static bool sc_field_use_error(sc_ctx_t* ctx, const sc_owned_t* k,
+  sc_field_use_t use, ast_t* node, consumed_field_error_t* error)
+{
+  error->at = node;
+  error->message = NULL;
+
+  switch(use)
+  {
+    case SC_USE_READ:
+      error->message = consumed_field_use_error(k->field, node);
+      break;
+
+    case SC_USE_CTOR_RECEIVER:
+    {
+      // `f.create()` and `this.f.create()` only use the type of the consumed
+      // field `f`. Codegen must not read such a receiver
+      // (receiver_has_no_effects in codegen/gencall.c), or it reads the
+      // consumed field.
+      ast_t* def = NULL;
+      const char* path = NULL;
+
+      if((ast_id(node) != TK_FVARREF) ||
+        ((ast_id(ast_child(node)) == TK_THIS) &&
+          sc_field_key(ctx->opt, node, &def, &path) && (def == k->def) &&
+          (path == k->path)))
+        return false;
+
+      error->message = consumed_field_use_error(k->field, node);
+      break;
+    }
+
+    case SC_USE_WRITE:
+      error->message = consumed_field_write_error(k->field, node);
+      break;
+
+    case SC_USE_CONSUME:
+      return consumed_field_consume_error(k->field, node, error);
+
+    case SC_USE_CALL:
+      return is_method_ref(node) &&
+        consumed_field_call_error(k->field, ctx->opt, node, error);
+
+    case SC_USE_DEFAULT_ARG:
+      return consumed_field_default_arg_error(k->field, ctx->opt, node, error);
+  }
+
+  return error->message != NULL;
+}
+
+// Whether `consume`, or what it consumes, already has an error because the key
+// (def, path) is consumed.
+static bool sc_consume_use_reported(sc_ctx_t* ctx, ast_t* consume, ast_t* def,
+  const char* path)
+{
+  ast_t* term = unwrap_single_seq_expr(ast_childidx(consume, 1));
+
+  for(size_t i = 0; i < ctx->reported_field_uses.count; i++)
+  {
+    const sc_use_report_t* u = &ctx->reported_field_uses.items[i];
+
+    if((u->def == def) && (u->path == path) &&
+      ((u->error.at == consume) || (u->error.at == term)))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether the target `node`, a local or a `var` field, is consumed in `state`,
+// and its consume or the consume `k_consume` of the key `k` has an error
+// because of the other. The write to `node` then has no error of its own, as in
+// `h = f(consume h)`: the consume is the mistake.
+static bool sc_target_consume_reported(sc_ctx_t* ctx, ast_t* node,
+  const sc_state_t* state, const sc_owned_t* k, ast_t* k_consume)
+{
+  ast_t* def = NULL;
+  const char* path = NULL;
+
+  if(ast_id(node) == TK_VARREF)
+    def = (ast_t*)ast_data(node);
+  else if(!sc_field_key(ctx->opt, node, &def, &path))
+    return false;
+
+  ast_t* consume = sc_state_consumed_at(state, def, path);
+
+  return (consume != NULL) &&
+    (sc_consume_use_reported(ctx, consume, k->def, k->path) ||
+      sc_consume_use_reported(ctx, k_consume, def, path));
+}
+
+// Whether the walk is in the target that writes the key (def, path) again after
+// `consume`, and so can use the key: the target of an assignment that `consume`
+// is in. The target of an assignment nested in that one can't. It writes a
+// field that is still consumed.
+//
+// Both assignments can consume the key, on different paths. Where the paths
+// join, the state names only one of the consumes. If it names the one in the
+// inner assignment, this returns true and the write gets no error, although the
+// outer consume reaches it on the other path. The program is rejected all the
+// same: the outer consume also reaches the inner one, which has an error.
+static bool sc_is_written_again(const sc_ctx_t* ctx, ast_t* def,
+  const char* path, ast_t* consume)
+{
+  for(size_t i = 0; i < ctx->owner_count; i++)
+  {
+    const sc_owner_t* o = &ctx->owners[i];
+
+    for(size_t j = 0; j < o->count; j++)
+    {
+      const sc_owned_t* k = &o->keys[j];
+
+      if(k->being_written && (k->def == def) && (k->path == path) &&
+        ast_is_within(consume, o->assign))
+        return true;
+    }
+  }
+
+  return false;
+}
+
+// Checks the use of `node` in `state` against the rules of consumed_field.h for
+// each field that is consumed there. A clause that can't run uses nothing.
+static bool sc_check_field_use(sc_ctx_t* ctx, sc_field_use_t use, ast_t* node,
+  const sc_state_t* state)
+{
+  if((ctx->owned_key_count == 0) || !sc_is_live(ctx, state))
+    return true;
+
+  sc_pendings_t pending = {NULL, 0, 0};
+
+  for(size_t i = 0; i < ctx->owner_count; i++)
+  {
+    const sc_owner_t* o = &ctx->owners[i];
+
+    for(size_t j = 0; j < o->count; j++)
+    {
+      const sc_owned_t* k = &o->keys[j];
+      size_t idx = 0;
+      consumed_field_error_t error;
+
+      if((k->field == NULL) ||
+        !sc_state_find(state, k->def, k->path, &idx) ||
+        !sym_status_is_consumed(state->entries[idx].status))
+        continue;
+
+      const sc_consume_t* consume = &state->entries[idx].consume;
+
+      if(sc_is_written_again(ctx, k->def, k->path, consume->at) ||
+        !sc_field_use_error(ctx, k, use, node, &error))
+        continue;
+
+      if((use == SC_USE_WRITE) &&
+        sc_target_consume_reported(ctx, node, state, k, consume->at))
+        continue;
+
+      sc_pending_t* r = sc_pendings_push(&pending, k->def, k->path, consume,
+        NULL);
+      r->error = error;
+    }
+  }
+
+  bool ok = pending.count == 0;
+  sc_pendings_sort(ctx, &pending);
+
+  for(size_t i = 0; i < pending.count; i++)
+    sc_report_field_use(ctx, &pending, i);
 
   sc_pendings_free(&pending);
   return ok;
@@ -4716,6 +5195,7 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   // consumed.
   if(is_short_circuit)
   {
+    // The method is Bool's, so the call can't use a consumed field.
     pony_assert(ast_id(named) == TK_NONE);
 
     if(!sc_walk(ctx, receiver, state))
@@ -4809,6 +5289,22 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
         ok = false;
       }
     }
+  }
+
+  if(ctx->owned_key_count > 0)
+  {
+    // The default arguments run after the receiver. They were walked where they
+    // are written, but the code they run can still use a consumed field.
+    for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
+    {
+      if(ast_has_annotation(arg, COPIED_DEFAULT_ANNOTATION,
+        ctx->opt->strtab) &&
+        !sc_check_field_use(ctx, SC_USE_DEFAULT_ARG, arg, state))
+        ok = false;
+    }
+
+    if(!sc_check_field_use(ctx, SC_USE_CALL, lhs, state))
+      ok = false;
   }
 
   if(!state->jumps_away && (ast_id(question) == TK_QUESTION) &&
@@ -5534,6 +6030,9 @@ static bool sc_walk_local(sc_ctx_t* ctx, ast_t* ref, sc_state_t* state,
 
   bool ok = sc_check_local_read(ctx, ref, def, state);
 
+  if(ok && (consumed_at != NULL) && (ast_id(consumed_at) == TK_CONSUME))
+    ok = sc_check_field_use(ctx, SC_USE_CONSUME, consumed_at, state);
+
   if(consumed_at != NULL)
     sc_consume_key(ctx, state, def, NULL, consumed_at);
 
@@ -5596,11 +6095,13 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       ast_t* root_def = NULL;
       const char* path = NULL;
 
-      if(sc_field_key(ctx->opt, ast, &root_def, &path))
-      {
-        if(!sc_check_status_read(ctx, ast, state, root_def, path))
-          ok = false;
-      }
+      if(sc_field_key(ctx->opt, ast, &root_def, &path) &&
+        !sc_check_status_read(ctx, ast, state, root_def, path))
+        return false;
+
+      if((ast_id(ast) == TK_FVARREF) &&
+        !sc_check_field_use(ctx, SC_USE_READ, ast, state))
+        ok = false;
 
       return ok;
     }
@@ -5614,7 +6115,8 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
       if(ast_id(term) == TK_THIS)
       {
-        bool ok = sc_check_this_use(ctx, term, state);
+        bool ok = sc_check_this_use(ctx, term, state) &&
+          sc_check_field_use(ctx, SC_USE_CONSUME, ast, state);
         sc_state_consume_this(state, ast, ctx->loop_depth);
         return ok;
       }
@@ -5626,7 +6128,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
         ast_t* def = (ast_t*)ast_data(term);
 
         if((def != NULL) && sc_is_literal_field_consume(ctx, ast, def))
-          sc_own_key(ctx, ast, def, NULL, true);
+          sc_own_key(ctx, state, ast, def, NULL, NULL);
 
         return ok;
       }
@@ -5641,15 +6143,21 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
         ast_t* root_def = NULL;
         const char* path = NULL;
 
-        if(sc_field_key(ctx->opt, term, &root_def, &path))
-        {
-          if(!sc_check_status_read(ctx, term, state, root_def, path))
-            ok = false;
+        // The refer pass rejects a consume of a field that isn't reached from a
+        // local, a parameter or `this` (generate_multi_dot_name).
+        bool keyed = sc_field_key(ctx->opt, term, &root_def, &path);
+        pony_assert(keyed);
 
-          sc_consume_key(ctx, state, root_def, path, ast);
-          sc_own_key(ctx, ast, root_def, path, false);
-        }
+        if(!keyed)
+          return ok;
 
+        if(!sc_check_status_read(ctx, term, state, root_def, path) ||
+          !sc_check_field_use(ctx, SC_USE_CONSUME, ast, state))
+          ok = false;
+
+        sc_consume_key(ctx, state, root_def, path, ast);
+        sc_own_key(ctx, state, ast, root_def, path,
+          sc_get_consumed_field(ctx, term, root_def, path));
         return ok;
       }
 
@@ -5666,10 +6174,11 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       bool ok = sc_walk(ctx, right, state);
 
       if(!state->jumps_away &&
-        !sc_walk_assign_lhs(ctx, left, is_result_needed(ast, ctx->opt), state))
+        !sc_walk_assign_lhs(ctx, ast, left, is_result_needed(ast, ctx->opt),
+          state))
         ok = false;
 
-      sc_leave_assign(ctx, ast);
+      sc_leave_assign(ctx, ast, state);
       return ok;
     }
 
@@ -5874,6 +6383,17 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     case TK_NEWBEREF:
     case TK_FUNCHAIN:
     case TK_BECHAIN:
+    {
+      // Not a call: sc_walk_call walks a call's receiver itself. The address of
+      // a method follows the rules for a call of the method.
+      bool ok = sc_walk(ctx, ast_child(method_ref_unqualified(ast)), state);
+
+      if(!sc_check_field_use(ctx, SC_USE_CALL, ast, state))
+        ok = false;
+
+      return ok;
+    }
+
     case TK_TUPLEELEMREF:
       return sc_walk(ctx, ast_child(ast), state);
 

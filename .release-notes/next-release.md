@@ -429,7 +429,7 @@ main.pony:9:29: this error leaves the assignment to 's' while 's' is consumed
 
 A `return` in a constructor that leaves such an assignment while a field of `this` is consumed now gets "this return leaves the assignment to 's' while 's' is consumed", with the same Info lines. If the `return` runs a `then` clause or a `dispose()` call inside the assignment on its way out, the error is at that `try` or `with`, and it says "a return that passes through the then clause of this try leaves …" or "a return that passes through the dispose() call of this with leaves …". Before, the `return` got "all fields must be defined before constructor returns", or compiled when the `then` clause consumed the field. A `return` that also leaves a field unassigned on some path gets both errors. That field can be the consumed field itself.
 
-For a field, `ponyc` no longer reports "the left side is consumed but its value is used" beside "can't use a consumed local or field in an expression", and the second error now has an Info line at the consume. A read of a consumed field can also get "Cannot reference consumed field or a field of the same type after consume or in any function called". `ponyc` now checks consumed fields after type checking, as it does for locals. For a field, a type error now hides "can't use a consumed local or field in an expression" and "identifier 's' is consumed when the loop exits" until you fix it, and `ponyc --pass=expr` and `pony-lint` don't report them.
+For a field, `ponyc` no longer reports "the left side is consumed but its value is used" beside "can't use a consumed local or field in an expression", and the second error now has an Info line at the consume. `ponyc` now checks consumed fields after type checking, as it does for locals. For a field, a type error now hides "can't use a consumed local or field in an expression" and "identifier 's' is consumed when the loop exits" until you fix it, and `ponyc --pass=expr` and `pony-lint` don't report them.
 
 ## Restrict intersection types to traits and interfaces with the same capability
 
@@ -4672,7 +4672,7 @@ let w: U32 = (var _: U32)
 
 A Pony program can consume a `var` field and reassign it in the same expression. Previously, the compiler aborted with an assertion failure when the reassignment expression or a called method accessed a `var` field of the same name on a parameter or an expression receiver (such as `m.c` or `get_obj().c`). This abort happened even when the receiver had a different type with the same field name.
 
-The compiler now compiles these `var` field accesses on different types instead of aborting. For accesses on the consumed field's owner type, the compiler reports `Cannot reference consumed field or a field of the same type after consume or in any function called.` instead of aborting.
+The compiler now compiles these `var` field accesses on different types instead of aborting. For an access on the consumed field's owner type that runs after the `consume`, the compiler reports `Cannot reference consumed field or a field of the same type after consume or in any function called.` instead of aborting.
 
 ## Fix a trait's abstract method default argument being checked again in every subtrait
 
@@ -4733,23 +4733,24 @@ Previously, statement-position control flow with an untyped `_` branch (or a tup
 
 ## Fix consumed-field parent check allowing iso duplication and falsely rejecting unrelated fields
 
-When a program consumes and reassigns a nested `var` field such as `inner.c`, the compiler previously allowed code to mutate or consume a parent object before reassigning `inner.c`. Code compiled when it reassigned or destructively read a parent field or local variable (such as `inner = repl`), consumed a parent through an alias, parameter, intermediate owner, local binding, or `this`, or mutated a parent in an earlier element of a tuple assignment. Because an assignment evaluates the right-hand side before the left-hand side, replacing `inner` with `repl` wrote the new value into `repl` and left the original `inner` holding a duplicate `iso` reference. Code also compiled without reassigning a consumed field when it consumed a field on the left-hand side of an assignment or assigned to a different field with the same name. When a field consume appeared inside an array literal, explicit lambda capture, or partial application, code could read the consumed field or mutate or consume a parent before reassignment. In addition, the compiler crashed when an assignment consumed and assigned again both a field and a local variable, and made a partial call after the field's `consume` whose error could leave the assignment. The compiler now rejects all of these invalid programs.
+When a program consumes and reassigns a nested `var` field such as `inner.c`, the compiler previously allowed code to mutate or consume a parent object after consuming `inner.c` and before reassigning it. Code compiled when it reassigned or destructively read a parent field or local variable (such as `inner = repl`), consumed a parent through an alias, parameter, intermediate owner, local binding, or `this`, or mutated a parent in an earlier element of a tuple assignment. Because an assignment evaluates the right-hand side before the left-hand side, replacing `inner` with `repl` wrote the new value into `repl` and left the original `inner` holding a duplicate `iso` reference. Code also compiled without reassigning a consumed field when it consumed a field on the left-hand side of an assignment or assigned to a different field with the same name. When a field consume appeared inside an array literal, explicit lambda capture, or partial application, code could read the consumed field or mutate or consume a parent before reassignment. In addition, the compiler crashed when an assignment consumed and assigned again both a field and a local variable, and made a partial call after the field's `consume` whose error could leave the assignment. The compiler now rejects all of these invalid programs.
 
 Several valid programs also previously failed to compile or crashed the compiler. Consuming an unrelated field whose name is a prefix of a consumed nested field's name (such as consuming `a` while `ab.c` is consumed) failed to compile. Nesting an assignment that consumes and reassigns a field inside the right-hand side of another such assignment could also fail to compile. Consuming an unrelated local variable in the same assignment or consuming a field through a tuple element (such as `pair._1.c`) could crash the compiler. All of these valid programs now compile.
 
-The compiler also conservatively rejects reassigning or consuming a parent field with the same name on another instance of the same type (including a different generic instantiation, such as `Box[U32]` while consuming a field on `Box[U8]`) in the same assignment or in a called function. It rejects mutating or consuming a parent before the field is consumed or in another branch of the same assignment. If existing code fails with these errors, move the parent mutation or consume outside the assignment that consumes the field:
+The compiler also conservatively rejects reassigning or consuming a parent field with the same name on another instance of the same type (including a different generic instantiation, such as `Box[U32]` while consuming a field on `Box[U8]`) in the same assignment or in a called function, after the `consume`. If existing code fails with these errors, move the parent mutation or consume outside the assignment that consumes the field:
 
 Before:
 
 ```pony
-inner.c = (inner = repl; transform(consume inner.c))
+inner.c = (store(consume inner.c); inner = repl; make_c())
 ```
 
 After:
 
 ```pony
+inner.c = (store(consume inner.c); make_c())
 inner = repl
-inner.c = transform(consume inner.c)
+inner.c = make_c()
 ```
 
 ## Fix unsound consume capability conversions on aliased references
@@ -9769,7 +9770,7 @@ class Foo
   fun make_res(x: String iso): Res => Res
 ```
 
-The rest of the assignment follows the same rules as for any other consume of that field. Code can't read the field, including from the `with` object's `dispose()` or another called method. After the `consume`, code can't leave the assignment through an error from a partial call, or through `return`, `break`, or `continue`, before the field gets its new value.
+The rest of the assignment follows the same rules as for any other consume of that field. After the `consume`, code can't read the field, including from the `with` object's `dispose()` or another called method. It also can't leave the assignment through an error from a partial call, or through `return`, `break`, or `continue`, before the field gets its new value.
 
 Consuming the field in a `for` loop's iterator also works when the iterator is a class. When the iterator's type is an interface, such as `Iterator[U8]`, `ponyc` reports "Cannot call functions on traits or interfaces after field consume or in any function called". An assignment whose `with` initialiser consumes the field and that runs a loop after the `consume` also works.
 
@@ -11697,7 +11698,7 @@ These `recover` blocks now compile. For a tuple assignment containing `_`, the c
 
 A Pony program can consume a `var` field and reassign it in the same expression. Previously, if a type `Box` consumed a field `c` and another package defined a different `Box` with a `var c` field, accessing `c` on an `other.Box` instance in the reassignment expression or in a called function failed with `Cannot reference consumed field or a field of the same type after consume or in any function called.`. Similarly, if `Box` consumed a nested field `inner.c`, consuming `inner` on an `other.Box` instance in a called function failed with `Cannot consume parent object of a consumed field in function call tree.`.
 
-The compiler now compiles both cases when the types come from different packages. The compiler still rejects accessing a `var` field of the same name on the consumed field's owner type and consuming a parent field on the enclosing type.
+The compiler now compiles both cases when the types come from different packages. After the `consume`, the compiler still rejects accessing a `var` field of the same name on the consumed field's owner type and consuming a parent field on the enclosing type.
 
 ## Fix miscompilation when destructuring a union of tuples or matching a tuple
 

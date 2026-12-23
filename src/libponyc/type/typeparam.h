@@ -14,6 +14,13 @@ PONY_EXTERN_C_BEGIN
 // type parameter it has passed.
 ast_t* typeparam_constraint(ast_t* typeparamref);
 
+// The definition of the nominal type that `type` stands for, or NULL if it is a
+// union, an intersection or another type that isn't one nominal type. Looks
+// through aliases and viewpoints, and at the constraint of a type parameter. A
+// type parameter constrained by a trait or an interface can stand for any type
+// that is a subtype of it, so the result is NULL for that too.
+ast_t* typeparam_nominal_def(ast_t* type);
+
 // Resolve a type-parameter definition (TK_TYPEPARAM) to the canonical root of
 // its ast_data chain. Every TK_TYPEPARAM's data points one step toward the
 // original definition set during the scope pass; copies — made via ast_dup or

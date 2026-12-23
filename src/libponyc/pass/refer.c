@@ -2092,7 +2092,9 @@ static bool assign_lhs_reassigned_after(pass_opt_t* opt, ast_t* lhs,
   return false;
 }
 
-bool refer_is_moved_subexpr_assign(pass_opt_t* opt, ast_t* ast)
+// Whether `ast` is an assignment that the sugar pass made to evaluate a `for`
+// loop's iterator or a `with` block's initialiser.
+static bool is_moved_subexpr_assign(pass_opt_t* opt, ast_t* ast)
 {
   return (ast_id(ast) == TK_ASSIGN) &&
     ast_has_annotation(ast_childidx(ast, 1), MOVED_SUBEXPR_ANNOTATION,
@@ -2101,7 +2103,7 @@ bool refer_is_moved_subexpr_assign(pass_opt_t* opt, ast_t* ast)
 
 bool refer_can_pair_field_consume(pass_opt_t* opt, ast_t* ast)
 {
-  if((ast_id(ast) != TK_ASSIGN) || refer_is_moved_subexpr_assign(opt, ast))
+  if((ast_id(ast) != TK_ASSIGN) || is_moved_subexpr_assign(opt, ast))
     return false;
 
   ast_t* parent = ast_parent(ast);
@@ -2109,10 +2111,12 @@ bool refer_can_pair_field_consume(pass_opt_t* opt, ast_t* ast)
     !ast_has_annotation(parent, LITERAL_FIELDS_ANNOTATION, opt->strtab);
 }
 
-// Pairs a field consume with its nearest enclosing assignment that can pair
-// with one (refer_can_pair_field_consume).
-static bool check_assigned_same_expression(pass_opt_t* opt, ast_t* term,
-  ast_t* term_def, const char* name, ast_t** ret_assign_ast)
+// Pairs `consume`, a consume of the field `term`, with its nearest enclosing
+// assignment that can pair with one (refer_can_pair_field_consume). Reports an
+// error if there is none, if it doesn't write the field after the consume, or
+// if the consume is on its left side.
+static bool pair_field_consume(pass_opt_t* opt, ast_t* consume, ast_t* term,
+  ast_t* term_def, const char* name)
 {
   ast_t* stop_boundary = NULL;
 
@@ -2138,64 +2142,34 @@ static bool check_assigned_same_expression(pass_opt_t* opt, ast_t* term,
     assign_ast = ast_parent(assign_ast);
   }
 
-  *ret_assign_ast = assign_ast;
+  bool on_left = false;
+  bool paired = false;
 
-  if(assign_ast == NULL)
+  if(assign_ast != NULL)
+  {
+    ast_t* assign_left = ast_child(assign_ast);
+    on_left = assign_branch == assign_left;
+    paired = on_left ?
+      assign_lhs_reassigned_after(opt, assign_left, term, term_def, name) :
+      ast_get_child(opt, assign_left, term, term_def, name);
+  }
+
+  if(!paired)
+  {
+    ast_error(opt->check.errors, consume,
+      "consuming a field is only allowed if it is reassigned in the same"
+      " expression");
     return false;
-
-  ast_t* assign_left = ast_child(assign_ast);
-
-  if(assign_branch == assign_left)
-    return assign_lhs_reassigned_after(opt, assign_left, term, term_def, name);
-
-  return ast_get_child(opt, assign_left, term, term_def, name);
-}
-
-static void set_flag_recursive(pass_opt_t* opt, ast_t* outer, uint32_t flag)
-{
-  pony_assert(outer != NULL);
-
-  // The methods of an object literal, an actor literal's field initialisers,
-  // and the parts of a lambda marked PRESERVE, are not evaluated when outer
-  // is. An actor literal's consuming captures are.
-  switch(ast_id(outer))
-  {
-    case TK_NEW:
-    case TK_BE:
-    case TK_FUN:
-    case TK_METHODGROUP:
-      return;
-
-    case TK_FVAR:
-    case TK_FLET:
-    case TK_EMBED:
-    {
-      ast_t* literal = ast_parent(ast_parent(outer));
-
-      if((ast_id(literal) == TK_OBJECT) && object_literal_is_actor(literal) &&
-        !ast_has_annotation(outer, CONSUMING_CAPTURE_ANNOTATION,
-          opt->strtab))
-        return;
-
-      break;
-    }
-
-    default: {}
   }
 
-  ast_setflag(outer, flag);
-
-  bool lambda = (ast_id(outer) == TK_LAMBDA) ||
-    (ast_id(outer) == TK_BARELAMBDA);
-  ast_t* child = ast_child(outer);
-
-  while(child != NULL)
+  if(on_left)
   {
-    if(!lambda || !ast_checkflag(child, AST_FLAG_PRESERVE))
-      set_flag_recursive(opt, child, flag);
-
-    child = ast_sibling(child);
+    ast_error(opt->check.errors, consume,
+      "Cannot consume a field on the left-hand side of an assignment.");
+    return false;
   }
+
+  return true;
 }
 
 static bool refer_consume(pass_opt_t* opt, ast_t* ast)
@@ -2216,7 +2190,6 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
       ast_t* id = ast_child(term);
       ast_t* def = (ast_t*)ast_data(term);
       name = ast_name(id);
-      ast_t* assign_ast = NULL;
 
       if(is_literal_field_def(def))
       {
@@ -2227,15 +2200,8 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
           return false;
         }
 
-        if(!check_assigned_same_expression(opt, term, def, name, &assign_ast))
-        {
-          ast_error(opt->check.errors, ast,
-            "consuming a field is only allowed if it is reassigned in the same"
-            " expression");
+        if(!pair_field_consume(opt, ast, term, def, name))
           return false;
-        }
-
-        ast_setflag(assign_ast, AST_FLAG_FCNSM_REASGN);
       }
 
       break;
@@ -2295,18 +2261,8 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
 
       pony_assert(name != NULL);
 
-      ast_t* assign_ast = NULL;
-
-      if(!check_assigned_same_expression(opt, term, def, name, &assign_ast))
-      {
-        ast_error(opt->check.errors, ast,
-          "consuming a field is only allowed if it is reassigned in the same"
-          " expression");
+      if(!pair_field_consume(opt, ast, term, def, name))
         return false;
-      }
-
-      // assign flag to assign_ast and all children
-      set_flag_recursive(opt, assign_ast, AST_FLAG_FCNSM_REASGN);
 
       break;
     }
@@ -5153,11 +5109,6 @@ static void add_consuming_captures_in(pass_opt_t* opt, ast_t* literal,
       // Fields come before methods, so the captures go first.
       *last = (*last == NULL) ? ast_add(members, capture) :
         ast_add_sibling(*last, capture);
-
-      // An earlier consume in the enclosing assignment marked the code that
-      // runs in it, before this capture existed.
-      if(ast_checkflag(literal, AST_FLAG_FCNSM_REASGN))
-        set_flag_recursive(opt, *last, AST_FLAG_FCNSM_REASGN);
 
       return;
     }

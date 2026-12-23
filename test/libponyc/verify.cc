@@ -2369,9 +2369,8 @@ TEST_F(VerifyTest, ConsumeVarFieldCtorOnParenthesisedThisRejected)
     "  new create(env: Env) =>\n"
     "    Holder.reset()";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(VerifyTest, ConsumeObjectLiteralFieldCtorOnParenthesisedFieldRejected)
@@ -2459,9 +2458,7 @@ TEST_F(VerifyTest, ConsumeFieldThroughParenthesesUsedAfterRejected)
     "  new create(env: Env) => None";
 
   const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    CONSUMED_FIELD_REFERENCED,
-    NULL};
+    "can't use a consumed local or field in an expression", NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
 
@@ -2532,9 +2529,8 @@ TEST_F(VerifyTest, ConsumeLocalFieldCtorOnParenthesisedLocalRejected)
     "    let h = Holder\n"
     "    h.f = (consume h.f; (h).f.create())";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(VerifyTest, ConsumeLocalFieldCtorShorthandRejected)
@@ -2550,13 +2546,9 @@ TEST_F(VerifyTest, ConsumeLocalFieldCtorShorthandRejected)
     "    let h = Holder\n"
     "    h.f = (consume h.f; h.f.create())";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    CONSUMED_FIELD_REFERENCED,
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 8, 26, "'h.f' is consumed here", 8, 12));
-  DO(check_error_info(1, 8, 26, "field consumed here", 8, 12));
 }
 
 TEST_F(VerifyTest, ConsumeParamFieldCtorShorthandRejected)
@@ -2574,13 +2566,9 @@ TEST_F(VerifyTest, ConsumeParamFieldCtorShorthandRejected)
     "  new create(env: Env) =>\n"
     "    Reset(Holder)";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    CONSUMED_FIELD_REFERENCED,
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 7, 26, "'h.f' is consumed here", 7, 12));
-  DO(check_error_info(1, 7, 26, "field consumed here", 7, 12));
 }
 
 TEST_F(VerifyTest, ConsumeNestedFieldCtorShorthandRejected)
@@ -2599,13 +2587,9 @@ TEST_F(VerifyTest, ConsumeNestedFieldCtorShorthandRejected)
     "  new create(env: Env) =>\n"
     "    Holder.reset()";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    CONSUMED_FIELD_REFERENCED,
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 8, 26, "'a.f' is consumed here", 8, 12));
-  DO(check_error_info(1, 8, 26, "field consumed here", 8, 12));
 }
 
 TEST_F(VerifyTest, ConsumeParamFieldCtorOnThisFieldRejected)
@@ -5695,9 +5679,9 @@ TEST_F(VerifyTest,
         "error";
 
   TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
     "Cannot consume parent object of a consumed field before the field is "
-    "reassigned.");
+    "reassigned.",
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(VerifyTest,
@@ -6445,9 +6429,9 @@ TEST_F(VerifyTest,
         "error";
 
   TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
     "Cannot consume parent object of a consumed field before the field is "
-    "reassigned.");
+    "reassigned.",
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(VerifyTest,
@@ -7199,9 +7183,9 @@ TEST_F(VerifyTest,
         "error";
 
   TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
     "Cannot consume parent object of a consumed field before the field is "
-    "reassigned.");
+    "reassigned.",
+    "can't use a consumed local or field in an expression");
 }
 
 TEST_F(VerifyTest,
@@ -14056,6 +14040,7 @@ TEST_F(VerifyTest, ConsumeVarFieldSameEntityParentConsume)
 
   TEST_ERRORS_1(src,
     "Cannot consume parent object of a consumed field in function call tree.");
+  DO(check_error_info(0, 6, 13, "'inner.c' is consumed here", 11, 22));
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldCrossPackageSameEntityCalleeRead)
@@ -14226,7 +14211,7 @@ TEST_F(VerifyTest, ConsumeParentLocalVarReassignSameExpr)
     " reassigned.");
 }
 
-TEST_F(VerifyTest, ConsumeParentConsumeLetRootInBranch)
+TEST_F(VerifyTest, ConsumeParentConsumeLetRootInOtherBranchCompiles)
 {
   const char* src =
     "class Cell\n"
@@ -14255,12 +14240,10 @@ TEST_F(VerifyTest, ConsumeParentConsumeLetRootInBranch)
     "      Steal(consume l.c)\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeParentConsumeVarRootInBranch)
+TEST_F(VerifyTest, ConsumeParentConsumeVarRootInOtherBranchCompiles)
 {
   const char* src =
     "class Cell\n"
@@ -14289,12 +14272,10 @@ TEST_F(VerifyTest, ConsumeParentConsumeVarRootInBranch)
     "      Steal(consume l.c)\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeParentConsumeParamRootInBranch)
+TEST_F(VerifyTest, ConsumeParentConsumeParamRootInOtherBranchCompiles)
 {
   const char* src =
     "class Cell\n"
@@ -14322,12 +14303,10 @@ TEST_F(VerifyTest, ConsumeParentConsumeParamRootInBranch)
     "      Steal(consume p.c)\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeParentConsumeThisRootInBranch)
+TEST_F(VerifyTest, ConsumeParentConsumeThisRootInOtherBranchCompiles)
 {
   const char* src =
     "class Cell\n"
@@ -14355,9 +14334,7 @@ TEST_F(VerifyTest, ConsumeParentConsumeThisRootInBranch)
     "  new create(env: Env) =>\n"
     "    Inner.run(true)";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeParentThroughParamConsume)
@@ -15144,7 +15121,7 @@ TEST_F(VerifyTest, ConsumeParentCrossPackageSameNameReassignAllowed)
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeParentConsumeLetRootInEarlierBranch)
+TEST_F(VerifyTest, ConsumeParentConsumeLetRootInLaterBranchCompiles)
 {
   const char* src =
     "class Cell\n"
@@ -15164,18 +15141,16 @@ TEST_F(VerifyTest, ConsumeParentConsumeLetRootInEarlierBranch)
     "  fun ref run(cond: Bool) =>\n"
     "    let l: Inner iso = Inner\n"
     "    l.c = if cond then\n"
+    "      steal(consume l.c)\n"
+    "    else\n"
     "      ReceiverB(consume l)\n"
     "      return\n"
-    "    else\n"
-    "      steal(consume l.c)\n"
     "    end\n"
 
     "  fun ref steal(c: Cell iso): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeParentUnrelatedLocalConsumeBeforeFieldAllowed)
@@ -15489,7 +15464,7 @@ TEST_F(VerifyTest, ConsumeParentTupleElemLocalVarReassignRejected)
     " reassigned.");
 }
 
-TEST_F(VerifyTest, ConsumeParentTupleElemLocalLetConsumeRejected)
+TEST_F(VerifyTest, ConsumeParentTupleElemLocalLetConsumeInOtherBranchCompiles)
 {
   const char* src =
     "class Cell\n"
@@ -15518,9 +15493,7 @@ TEST_F(VerifyTest, ConsumeParentTupleElemLocalLetConsumeRejected)
     "      Steal(consume local_pair._1.c)\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeParentMultiHopLocalVarThroughVar)
@@ -15607,7 +15580,7 @@ TEST_F(VerifyTest, ConsumeParentMultiHopLocalVarThroughEmbed)
     " reassigned.");
 }
 
-TEST_F(VerifyTest, ConsumeParentMultiHopConsumeLetRoot)
+TEST_F(VerifyTest, ConsumeParentMultiHopConsumeLetRootInOtherBranchCompiles)
 {
   const char* src =
     "class Cell\n"
@@ -15640,12 +15613,10 @@ TEST_F(VerifyTest, ConsumeParentMultiHopConsumeLetRoot)
     "      Steal(consume l.b.c)\n"
     "    end";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeParentMultiHopConsumeThisRoot)
+TEST_F(VerifyTest, ConsumeParentMultiHopConsumeThisRootInOtherBranchCompiles)
 {
   const char* src =
     "class Cell\n"
@@ -15677,9 +15648,7 @@ TEST_F(VerifyTest, ConsumeParentMultiHopConsumeThisRoot)
     "  new create(env: Env) =>\n"
     "    Outer.run(true)";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeParentGrandparentVarReassign)
@@ -16453,7 +16422,7 @@ TEST_F(VerifyTest, ConsumeParentSameFieldNameOuterAncestorReassign)
     " reassigned.");
 }
 
-TEST_F(VerifyTest, ConsumeParentConsumeFieldInSameExpr)
+TEST_F(VerifyTest, ConsumeParentConsumeFieldBeforeConsumeCompiles)
 {
   const char* src =
     "class Cell\n"
@@ -16475,12 +16444,10 @@ TEST_F(VerifyTest, ConsumeParentConsumeFieldInSameExpr)
     "  fun ref id(c: Cell iso): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot consume parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ConsumeParentReassignFieldBeforeConsumeInSameExpr)
+TEST_F(VerifyTest, ConsumeParentReassignFieldBeforeConsumeCompiles)
 {
   const char* src =
     "class Cell\n"
@@ -16500,9 +16467,7 @@ TEST_F(VerifyTest, ConsumeParentReassignFieldBeforeConsumeInSameExpr)
     "  fun ref id(c: Cell iso): Cell iso^ =>\n"
     "    consume c";
 
-  TEST_ERRORS_1(src,
-    "Cannot reassign parent object of a consumed field before the field is"
-    " reassigned.");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeParentMultipleFieldConsumesAllowed)
@@ -18196,9 +18161,9 @@ TEST_F(VerifyTest, ShortCircuitConsumeThisFieldNamesFieldAtLoopExit)
     "    end";
 
   TEST_ERRORS_2(src,
-    "identifier 'c' is consumed when the loop exits",
     "Cannot reference consumed field or a field of the same type after"
-    " consume or in any function called.");
+    " consume or in any function called.",
+    "identifier 'c' is consumed when the loop exits");
 }
 
 TEST_F(VerifyTest, ShortCircuitRestoreInRhsBeforeReturnRejected)
@@ -18210,16 +18175,16 @@ TEST_F(VerifyTest, ShortCircuitRestoreInRhsBeforeReturnRejected)
     "  fun f(i: Inner, b: Bool) =>\n"
     "    i.c = (consume i.c; b and (i.c = 2; true); if b then return end; 1)";
 
-  // The return leaves the assignment with i.c consumed. Verify also rejects
-  // the write under `and`.
+  // The return leaves the assignment with i.c consumed. The write under `and`
+  // is an error too.
   const char* errs[] = {
-    "this return leaves the assignment to 'i.c' while 'i.c' is consumed",
     CONSUMED_FIELD_REFERENCED,
+    "this return leaves the assignment to 'i.c' while 'i.c' is consumed",
     NULL};
   DO(test_expected_errors(src, "verify", errs));
-  DO(check_error_info(0, 5, 58, "the assignment to 'i.c' is here", 5, 9));
-  DO(check_error_info(1, 5, 33, "field consumed here", 5, 12));
-  DO(check_info_at("'i.c' is consumed here", 5, 12));
+  DO(check_error_info(0, 5, 33, "'i.c' is consumed here", 5, 12));
+  DO(check_error_info(1, 5, 58, "the assignment to 'i.c' is here", 5, 9));
+  DO(check_info_at(1, "'i.c' is consumed here", 5, 12));
 }
 
 TEST_F(VerifyTest, ShortCircuitReexecutedLoopCondDeclReadsNewField)
@@ -18282,8 +18247,14 @@ TEST_F(VerifyTest, ShortCircuitReexecutedLoopCondDeclReadsNewField)
     "Cannot reference consumed field or a field of the same type after"
     " consume or in any function called.";
   const char* loop_exit = "identifier 'o.f' is consumed when the loop exits";
-  const char* errs[] = {loop_exit, loop_exit, loop_exit, consumed_ref,
-    consumed_ref, consumed_ref, NULL};
+  const char* errs[] = {
+    consumed_ref,
+    loop_exit,
+    consumed_ref,
+    loop_exit,
+    consumed_ref,
+    loop_exit,
+    NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
 
@@ -18302,9 +18273,9 @@ TEST_F(VerifyTest, ShortCircuitConsumeLoopLocalFieldNamesPathAtLoopExit)
     "    end";
 
   TEST_ERRORS_2(src,
-    "identifier 'x.c' is consumed when the loop exits",
     "Cannot reference consumed field or a field of the same type after"
-    " consume or in any function called.");
+    " consume or in any function called.",
+    "identifier 'x.c' is consumed when the loop exits");
 }
 
 TEST_F(VerifyTest, ShortCircuitTryElseSeesUnrestoredConsume)
@@ -24755,13 +24726,9 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenReadInBody)
     "    s = (with r = Mk(consume s) do s end\n"
     "      recover iso String end)";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    CONSUMED_FIELD_REFERENCED,
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 11, 36, "'s' is consumed here", 11, 22));
-  DO(check_error_info(1, 11, 36, "field consumed here", 11, 22));
 }
 
 TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenCallReadsFieldInBody)
@@ -25087,13 +25054,9 @@ TEST_F(VerifyTest, ConsumeFieldPathInWithInitialiserThenReadInBody)
     "    h.s = (with r = Mk(consume h.s) do h.s end\n"
     "      recover iso String end)";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    CONSUMED_FIELD_REFERENCED,
-    NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 13, 41, "'h.s' is consumed here", 13, 24));
-  DO(check_error_info(1, 13, 41, "field consumed here", 13, 24));
 }
 
 TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenBreakInBody)
@@ -25119,10 +25082,9 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenBreakInBody)
 
 TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenForLoopInBody)
 {
-  // The `for` loop's desugaring calls `has_next()` and `next()` on an
-  // interface while s is consumed (the test builtin's `values()` returns an
-  // `Iterator`). TODO(#8009): decide whether the language design allows the
-  // call.
+  // The `for` loop calls `has_next()` and `next()` on an interface while s is
+  // consumed (the test builtin's `values()` returns an `Iterator`). The program
+  // writes one `for`, so there is one error.
   const char* src =
     "class Res\n"
     "  fun dispose() => None\n"
@@ -25141,6 +25103,7 @@ TEST_F(VerifyTest, ConsumeFieldInWithInitialiserThenForLoopInBody)
   TEST_ERRORS_1(src,
     "Cannot call functions on traits or interfaces after field consume or in "
     "any function called.");
+  DO(check_error_info(0, 11, 7, "'s' is consumed here", 10, 22));
 }
 
 TEST_F(VerifyTest, ConsumeFieldInMultiIteratorForCompiles)
@@ -31246,8 +31209,8 @@ TEST_F(VerifyTest, FieldConsumeOuterBreakAfterInnerLoopReportsOnce)
 TEST_F(VerifyTest, FieldConsumeBreakStaysInOuterConsumingAssignment)
 {
   // The consume that reaches the break is the first one. Its assignment holds
-  // the loop, so the break doesn't leave it. The writes of a consumed field
-  // are errors.
+  // the loop, so the break doesn't leave it. The first write to the consumed
+  // field is an error.
   std::string src = std::string(owner_header) +
     "  fun ref f(c: Bool, d: Bool) =>\n"
     "    a = (\n"
@@ -31257,16 +31220,15 @@ TEST_F(VerifyTest, FieldConsumeBreakStaysInOuterConsumingAssignment)
     "      end\n"
     "      K)";
 
-  TEST_ERRORS_2(src.c_str(),
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src.c_str(), CONSUMED_FIELD_REFERENCED);
+  DO(check_error_info(0, 11, 24, "'a' is consumed here", 9, 12));
 }
 
 TEST_F(VerifyTest, FieldConsumeBreakInOuterLoopStaysInOuterConsumingAssignment)
 {
   // The consume that reaches the break is in the outer loop and in an
-  // assignment that the break doesn't leave. The writes of a consumed field are
-  // errors.
+  // assignment that the break doesn't leave. The first write to the consumed
+  // field is an error.
   std::string src = std::string(owner_header) +
     "  fun ref f(c: Bool, d: Bool) =>\n"
     "    while c do\n"
@@ -31278,9 +31240,8 @@ TEST_F(VerifyTest, FieldConsumeBreakInOuterLoopStaysInOuterConsumingAssignment)
     "        K)\n"
     "    end";
 
-  TEST_ERRORS_2(src.c_str(),
-    CONSUMED_FIELD_REFERENCED,
-    CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src.c_str(), CONSUMED_FIELD_REFERENCED);
+  DO(check_error_info(0, 12, 26, "'a' is consumed here", 10, 14));
 }
 
 TEST_F(VerifyTest, FieldConsumeReturnOrErrorAfterInnerLoopReportsBoth)
@@ -31658,11 +31619,11 @@ TEST_F(VerifyTest, FieldConsumeReturnRestoredByInnerThenClauseGetsNoInfo)
     "      K)";
 
   TEST_ERRORS_2(src.c_str(),
-    owner_then_return_msg,
-    CONSUMED_FIELD_REFERENCED);
-  DO(check_error_info(0, 9, 7, "the assignment to 'a' is here", 8, 7));
-  DO(check_nth_info(0, 2, owner_then_return_info, 17, 19));
-  DO(check_info_count(0, 3));
+    CONSUMED_FIELD_REFERENCED,
+    owner_then_return_msg);
+  DO(check_error_info(1, 9, 7, "the assignment to 'a' is here", 8, 7));
+  DO(check_nth_info(1, 2, owner_then_return_info, 17, 19));
+  DO(check_info_count(1, 3));
 }
 
 TEST_F(VerifyTest, FieldConsumeErrorRestoredByInnerThenClauseGetsNoInfo)
@@ -31690,13 +31651,13 @@ TEST_F(VerifyTest, FieldConsumeErrorRestoredByInnerThenClauseGetsNoInfo)
     "      K)";
 
   TEST_ERRORS_2(src.c_str(),
+    CONSUMED_FIELD_REFERENCED,
     "an error that passes through the dispose() call of this with leaves the "
-    "assignment to 'b' while 'b' is consumed",
-    CONSUMED_FIELD_REFERENCED);
-  DO(check_error_info(0, 14, 7, "the assignment to 'b' is here", 13, 7));
-  DO(check_nth_info(0, 2,
+    "assignment to 'b' while 'b' is consumed");
+  DO(check_error_info(1, 14, 7, "the assignment to 'b' is here", 13, 7));
+  DO(check_nth_info(1, 2,
     "this error reaches the dispose() call with 'b' consumed", 24, 19));
-  DO(check_info_count(0, 3));
+  DO(check_info_count(1, 3));
 }
 
 TEST_F(VerifyTest, FieldConsumeReturnThroughWithAndThenClauseInfoAtReturn)
@@ -31871,7 +31832,8 @@ TEST_F(VerifyTest, ConstructorReturnUnassignedConsumedThroughTwoThenClausesInfo)
 TEST_F(VerifyTest, FieldConsumeReturnFromInnerAssignmentNotInOuterInfo)
 {
   // The first return is an error for the inner assignment, so the error for the
-  // outer one names only the second return. The inner write is an error too.
+  // outer one names only the second return. The inner write comes before the
+  // outer assignment's own consume, so it isn't an error.
   std::string src = std::string(owner_header) +
     "  fun ref f(c: Bool, d: Bool) =>\n"
     "    a = (\n"
@@ -31884,16 +31846,14 @@ TEST_F(VerifyTest, FieldConsumeReturnFromInnerAssignmentNotInOuterInfo)
     "      end\n"
     "      K)";
 
-  TEST_ERRORS_3(src.c_str(),
+  TEST_ERRORS_2(src.c_str(),
     owner_return_msg,
-    owner_then_return_msg,
-    CONSUMED_FIELD_REFERENCED);
+    owner_then_return_msg);
   DO(check_error_info(0, 10, 41, "the assignment to 'a' is here", 10, 11));
   DO(check_error_info(1, 9, 7, "the assignment to 'a' is here", 8, 7));
   DO(check_nth_info(1, 1, "'a' is consumed here", 10, 19));
   DO(check_nth_info(1, 2, owner_then_return_info, 12, 19));
   DO(check_info_count(1, 3));
-  DO(check_error_at(2, 10, 9));
 }
 
 TEST_F(VerifyTest, FieldConsumeReturnsWithSameFieldNameInfoAtEachObjectsReturns)
@@ -32284,9 +32244,8 @@ TEST_F(VerifyTest, ForIteratorFieldConsumeBodyReadRejected)
     "    s = (for x in MkI(consume s) do\n"
     "      let t: String tag = s end; recover iso String end)";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 10, 27, "'s' is consumed here", 9, 23));
 }
 
@@ -32413,9 +32372,8 @@ TEST_F(VerifyTest, TupleElementFieldPathReadAfterConsumeRejected)
     "  fun f(pair: (Inner, U32)) =>\n"
     "    pair._1.c = (consume pair._1.c; pair._1.c)";
 
-  TEST_ERRORS_2(src,
-    "can't use a consumed local or field in an expression",
-    CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 5, 44, "'pair._1.c' is consumed here", 5, 18));
 }
 
@@ -32678,11 +32636,10 @@ TEST_F(VerifyTest, FieldConsumeErrorsThroughWithInfoAtConsumedError)
     "this error reaches the dispose() call with 'x.c' consumed", 17, 14));
 }
 
-TEST_F(VerifyTest, FieldConsumeJumpsThroughThenClauseThatWritesFieldOnlyVerifyError)
+TEST_F(VerifyTest, FieldConsumeJumpsThroughThenClauseThatWritesFieldRejected)
 {
-  // The then clause writes `c` before each jump leaves the assignment, so the
-  // walker reports neither jump. Verify's rule against a reference to a
-  // consumed field rejects the write.
+  // The then clause writes `c` before each jump leaves the assignment, so
+  // neither jump is an error. The write is.
   std::string src = std::string(cleanup_header) +
     "class W\n"
     "  var c: String iso = recover iso String end\n"
@@ -32955,9 +32912,8 @@ TEST_F(VerifyTest, MatchGuardConsumeOfFieldThenReadInLaterCaseRejected)
     "      | let z: U8 => Use(h.s)\n"
     "      end; consume r)";
 
-  TEST_ERRORS_2(src.c_str(),
-    "can't use a consumed local or field in an expression",
-    CONSUMED_FIELD_REFERENCED);
+  TEST_ERRORS_1(src.c_str(),
+    "can't use a consumed local or field in an expression");
   DO(check_error_info(0, 14, 27, "'h.s' is consumed here", 13, 31));
 }
 
@@ -33703,4 +33659,3391 @@ TEST_F(VerifyTest, DefaultArgWithIftype_PartialCaller)
   TEST_ERRORS_1(src,
     "function signature is marked as partial but the function body cannot "
     "raise an error");
+}
+
+static const char* consumed_field_parent_write =
+  "Cannot reassign parent object of a consumed field before the field is"
+  " reassigned.";
+
+static const char* consumed_read =
+  "can't use a consumed local or field in an expression";
+
+static const char* consumed_field_trait_call =
+  "Cannot call functions on traits or interfaces after field consume or in any"
+  " function called.";
+
+static const char* consumed_field_unresolved_call =
+  "internal error: the method 'f' referred to here does not resolve on its"
+  " receiver";
+
+static const char* consumed_field_parent_consume =
+  "Cannot consume parent object of a consumed field before the field is"
+  " reassigned.";
+
+TEST_F(VerifyTest, FieldReadBeforeConsumeCompiles)
+{
+  // #7875: each read runs before the consume, so the field is assigned.
+  const char* src =
+    "class iso K\n"
+    "  new iso create() => None\n"
+    "  fun box m(): USize => 0\n"
+    "primitive Take\n"
+    "  fun apply(n: USize, k: K iso): K iso^ => consume k\n"
+    "  fun two(n: K iso, k: K iso): K iso^ => consume k\n"
+    "class H\n"
+    "  var k: K iso = K\n"
+    "class C\n"
+    "  var f: K iso = K\n"
+    "  var h: H = H\n"
+    "  fun box peek(): USize => digestof f\n"
+    "  fun ref read() =>\n"
+    "    f = Take(digestof f, consume f)\n"
+    "  fun ref read_in_call() =>\n"
+    "    f = Take(peek(), consume f)\n"
+    "  fun ref call_on_field() =>\n"
+    "    f = Take(f.m(), consume f)\n"
+    "  fun ref other_object(c: C) =>\n"
+    "    f = Take(digestof c.f, consume f)\n"
+    "  fun ref constructor(l: H) =>\n"
+    "    l.k = Take.two(l.k.create(), consume l.k)\n"
+    "  fun ref constructor_on_path() =>\n"
+    "    h.k = Take.two(h.k.create(), consume h.k)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, FieldReadAfterConsumeRejected)
+{
+  // The methods of FieldReadBeforeConsumeCompiles with the read after the
+  // consume. A read of the consumed field itself gets one error.
+  const char* src =
+    "class iso K\n"
+    "  new iso create() => None\n"
+    "  fun box m(): USize => 0\n"
+    "primitive Take\n"
+    "  fun apply(k: K iso, n: USize): K iso^ => consume k\n"
+    "  fun two(k: K iso, n: K iso): K iso^ => consume k\n"
+    "class H\n"
+    "  var k: K iso = K\n"
+    "class C\n"
+    "  var f: K iso = K\n"
+    "  var h: H = H\n"
+    "  fun box peek(): USize => digestof f\n"
+    "  fun ref read() =>\n"
+    "    f = Take(consume f, digestof f)\n"
+    "  fun ref read_in_call() =>\n"
+    "    f = Take(consume f, peek())\n"
+    "  fun ref call_on_field() =>\n"
+    "    f = Take(consume f, f.m())\n"
+    "  fun ref other_object(c: C) =>\n"
+    "    f = Take(consume f, digestof c.f)\n"
+    "  fun ref constructor(l: H) =>\n"
+    "    l.k = Take.two(consume l.k, l.k.create())\n"
+    "  fun ref constructor_on_path() =>\n"
+    "    h.k = Take.two(consume h.k, h.k.create())";
+
+  const char* errs[] = {
+    consumed_read,
+    CONSUMED_FIELD_REFERENCED,
+    consumed_read,
+    CONSUMED_FIELD_REFERENCED,
+    consumed_read,
+    consumed_read,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 14, 34, "'f' is consumed here", 14, 14));
+  DO(check_error_info(1, 12, 37, "'f' is consumed here", 16, 14));
+  DO(check_error_info(2, 18, 25, "'f' is consumed here", 18, 14));
+  DO(check_error_info(3, 20, 35, "'f' is consumed here", 20, 14));
+  DO(check_error_info(4, 22, 34, "'l.k' is consumed here", 22, 20));
+  DO(check_error_info(5, 24, 34, "'h.k' is consumed here", 24, 20));
+}
+
+TEST_F(VerifyTest, FieldUseOnPathWithoutConsumeCompiles)
+{
+  // #7875: no path runs the consume before the use, except in
+  // `after_inner_assignment`. There the inner assignment has written the field
+  // again before the use.
+  const char* src =
+    "class iso K\n"
+    "interface I\n"
+    "  fun i()\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun g() ? => error\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref w() => a = K\n"
+    "  fun ref branch(c: Bool, i: I) =>\n"
+    "    a = (if c then Sink(consume a) else a = K; w(); i.i() end; K)\n"
+    "  fun ref returns(c: Bool, i: I) =>\n"
+    "    a = (if c then w(); i.i(); return end; Sink(consume a); K)\n"
+    "  fun ref error_before(i: I) =>\n"
+    "    a = (try Sink.g()?; Sink(consume a) else w(); i.i() end; K)\n"
+    "  fun ref loop(c: Bool, i: I) =>\n"
+    "    a = (while c do w(); i.i(); a = K end; Sink(consume a); K)\n"
+    "  fun ref after_inner_assignment(i: I) =>\n"
+    "    a = (a = (Sink(consume a); K); w(); i.i(); consume a)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, FieldUseOnPathWithConsumeRejected)
+{
+  // The methods of FieldUseOnPathWithoutConsumeCompiles, changed so that a
+  // path runs the consume before the use.
+  const char* src =
+    "class iso K\n"
+    "interface I\n"
+    "  fun i()\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun g() ? => error\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref w() => a = K\n"
+    "  fun ref branch(c: Bool, i: I) =>\n"
+    "    a = (if c then Sink(consume a) end; i.i(); K)\n"
+    "  fun ref returns(c: Bool, i: I) =>\n"
+    "    a = (if c then i.i() end; Sink(consume a); if c then i.i() end; K)\n"
+    "  fun ref error_after(i: I) =>\n"
+    "    a = (try Sink(consume a); Sink.g()? else i.i() end; K)\n"
+    "  fun ref loop(c: Bool, i: I) =>\n"
+    "    a = (Sink(consume a); while c do i.i() end; K)\n"
+    "  fun ref in_inner_assignment(i: I) =>\n"
+    "    a = (a = (Sink(consume a); i.i(); K); consume a)";
+
+  const char* errs[] = {
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 11, 42, "'a' is consumed here", 11, 25));
+  DO(check_error_info(1, 13, 59, "'a' is consumed here", 13, 36));
+  DO(check_error_info(2, 15, 47, "'a' is consumed here", 15, 19));
+  DO(check_error_info(3, 17, 39, "'a' is consumed here", 17, 15));
+  DO(check_error_info(4, 19, 33, "'a' is consumed here", 19, 20));
+}
+
+TEST_F(VerifyTest, FieldWriteBeforeConsumeCompiles)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref same_field() =>\n"
+    "    a = (a = K; Sink(consume a); K)\n"
+    "  fun ref other_object(c: C) =>\n"
+    "    a = (c.a = K; Sink(consume a); K)\n"
+    "  fun ref through_call(c: C) =>\n"
+    "    a = (id(c).a = K; Sink(consume a); K)\n"
+    "  fun ref id(c: C): C => c";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, FieldWriteAfterConsumeRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  var b: K iso = K\n"
+    "  fun ref same_field() =>\n"
+    "    a = (Sink(consume a); a = K; K)\n"
+    "  fun ref other_object(c: C) =>\n"
+    "    a = (Sink(consume a); c.a = K; K)\n"
+    "  fun ref through_call(c: C) =>\n"
+    "    a = (Sink(consume a); id(c).a = K; K)\n"
+    "  fun ref earlier_target(c: C) =>\n"
+    "    (c.a, a) = (Sink(consume a); (K, K))\n"
+    "  fun ref inner_target() =>\n"
+    "    a = (Sink(consume a); (a, b) = (Sink(consume b); (K, K)); K)\n"
+    "  fun ref id(c: C): C => c";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 8, 27, "'a' is consumed here", 8, 15));
+  DO(check_error_info(1, 10, 28, "'a' is consumed here", 10, 15));
+  DO(check_error_info(2, 12, 32, "'a' is consumed here", 12, 15));
+  DO(check_error_info(3, 14, 7, "'a' is consumed here", 14, 22));
+  DO(check_error_info(4, 16, 28, "'a' is consumed here", 16, 15));
+}
+
+TEST_F(VerifyTest, ParentConsumeAfterFieldConsumeRejected)
+{
+  // The rejected partners of the ConsumeParent...InOtherBranchCompiles tests.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class Inner\n"
+    "  var c: K iso = K\n"
+    "class Outer\n"
+    "  var b: Inner = Inner\n"
+    "  fun iso this_root() =>\n"
+    "    b.c = (Sink(consume b.c); P.o(consume this); K)\n"
+    "primitive P\n"
+    "  fun i(x: Inner) => None\n"
+    "  fun o(x: Outer iso) => None\n"
+    "  fun t(x: (Inner, U8)) => None\n"
+    "  fun let_root(y: Inner) =>\n"
+    "    let x = y\n"
+    "    x.c = (Sink(consume x.c); i(consume x); K)\n"
+    "  fun var_root(y: Inner) =>\n"
+    "    var x = y\n"
+    "    x.c = (Sink(consume x.c); i(consume x); K)\n"
+    "  fun param_root(x: Inner) =>\n"
+    "    x.c = (Sink(consume x.c); i(consume x); K)\n"
+    "  fun path_root(x: Outer iso) =>\n"
+    "    x.b.c = (Sink(consume x.b.c); o(consume x); K)\n"
+    "  fun tuple_root(x: (Inner, U8)) =>\n"
+    "    x._1.c = (Sink(consume x._1.c); t(consume x); K)";
+
+  const char* errs[] = {
+    consumed_field_parent_consume,
+    "can't use a consumed 'this' in an expression",
+    consumed_field_parent_consume,
+    consumed_read,
+    consumed_field_parent_consume,
+    consumed_read,
+    consumed_field_parent_consume,
+    consumed_read,
+    consumed_field_parent_consume,
+    consumed_read,
+    consumed_field_parent_consume,
+    consumed_read,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 9, 35, "'b.c' is consumed here", 9, 17));
+  DO(check_error_info(1, 9, 5, "'this' is consumed here", 9, 35));
+  DO(check_error_info(2, 16, 33, "'x.c' is consumed here", 16, 17));
+  DO(check_error_info(3, 16, 5, "'x' is consumed here", 16, 33));
+  DO(check_error_info(4, 19, 33, "'x.c' is consumed here", 19, 17));
+  DO(check_error_info(5, 19, 5, "'x' is consumed here", 19, 33));
+  DO(check_error_info(6, 21, 33, "'x.c' is consumed here", 21, 17));
+  DO(check_error_info(7, 21, 5, "'x' is consumed here", 21, 33));
+  DO(check_error_info(8, 23, 37, "'x.b.c' is consumed here", 23, 19));
+  DO(check_error_info(9, 23, 5, "'x' is consumed here", 23, 37));
+  DO(check_error_info(10, 25, 39, "'x._1.c' is consumed here", 25, 20));
+  DO(check_error_info(11, 25, 5, "'x' is consumed here", 25, 39));
+}
+
+TEST_F(VerifyTest, TraitCallAfterConsumeRejected)
+{
+  // A trait or interface `be` can be a class's `fun tag`, so after the consume
+  // only the calls on the concrete actor are valid. A lambda type or a bare
+  // lambda type can be any lambda.
+  const char* src =
+    "class iso K\n"
+    "interface tag Out\n"
+    "  be print(k: K iso)\n"
+    "actor A\n"
+    "  be print(k: K iso) => None\n"
+    "  new make(k: K iso) => None\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "trait T\n"
+    "  fun t(k: K iso): K iso^\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref interface_be(o: Out) =>\n"
+    "    a = (o.print(consume a); K)\n"
+    "  fun ref trait_fun(t: T) =>\n"
+    "    a = t.t(consume a)\n"
+    "  fun ref after(o: Out, t: T) =>\n"
+    "    a = (Sink(consume a); o.print(K); t.t(K))\n"
+    "  fun ref actors(o: A) =>\n"
+    "    a = (o.print(consume a); o.print(K); A.make(K); K)\n"
+    "  fun ref before(o: Out, t: T) =>\n"
+    "    a = (o.print(K); t.t(K); consume a)\n"
+    "  fun ref lambda_after(f: {()}) =>\n"
+    "    a = (Sink(consume a); f(); K)\n"
+    "  fun ref bare_lambda_after(f: @{()}) =>\n"
+    "    a = (Sink(consume a); f(); K)\n"
+    "  fun ref bare_lambda_called(f: @{()}) =>\n"
+    "    a = (Sink(consume a); call(f); K)\n"
+    "  fun call(f: @{()}) => f()\n"
+    "  fun ref lambdas_before(f: {()}, g: @{()}) =>\n"
+    "    a = (f(); g(); call(g); Sink(consume a); K)";
+
+  const char* errs[] = {
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 14, 11, "'a' is consumed here", 14, 18));
+  DO(check_error_info(1, 16, 10, "'a' is consumed here", 16, 13));
+  DO(check_error_info(2, 18, 28, "'a' is consumed here", 18, 15));
+  DO(check_error_info(3, 18, 40, "'a' is consumed here", 18, 15));
+  DO(check_error_info(4, 24, 28, "'a' is consumed here", 24, 15));
+  DO(check_error_info(5, 26, 28, "'a' is consumed here", 26, 15));
+  DO(check_error_info(6, 29, 26, "'a' is consumed here", 28, 15));
+}
+
+TEST_F(VerifyTest, FieldUseBreakingRulesForTwoFieldsReportsOnce)
+{
+  // One call breaks the rule for both consumed fields: one error, with an
+  // Info line at each consume. The second method consumes them in two
+  // assignments.
+  const char* src =
+    "class iso K\n"
+    "interface I\n"
+    "  fun i()\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  var b: K iso = K\n"
+    "  fun ref one(i: I) =>\n"
+    "    (a, b) = (Sink(consume b); Sink(consume a); i.i(); (K, K))\n"
+    "  fun ref two(i: I) =>\n"
+    "    a = (Sink(consume a); b = (Sink(consume b); i.i(); K); K)";
+
+  const char* errs[] = {
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 10, 50, "'b' is consumed here", 10, 20));
+  DO(check_nth_info(0, 1, "'a' is consumed here", 10, 37));
+  DO(check_info_count(0, 2));
+  DO(check_error_info(1, 12, 50, "'a' is consumed here", 12, 15));
+  DO(check_nth_info(1, 1, "'b' is consumed here", 12, 37));
+  DO(check_info_count(1, 2));
+}
+
+TEST_F(VerifyTest, CalledMethodUsingTwoFieldsReportsEach)
+{
+  // The errors are at two places in the called method, so there are two.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  var b: K iso = K\n"
+    "  fun ref w() => a = K; b = K\n"
+    "  fun ref m() =>\n"
+    "    (a, b) = (Sink(consume a); Sink(consume b); w(); (K, K))";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 7, 18, "'a' is consumed here", 9, 20));
+  DO(check_error_info(1, 7, 25, "'b' is consumed here", 9, 37));
+}
+
+TEST_F(VerifyTest, CalledMethodErrorReportedOncePerAssignment)
+{
+  // Two calls in one assignment run the same code after the same consume. The
+  // second assignment has a consume of its own. In `first_of_two`, the first
+  // assignment also finds the error of `E2`, and the second one still gets the
+  // error of `E1`, at its own place.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref w() => a = K\n"
+    "  fun ref m() =>\n"
+    "    a = (Sink(consume a); w(); w(); K)\n"
+    "    a = (Sink(consume a); w(); K)\n"
+    "  fun ref first_of_two() =>\n"
+    "    a = (Sink(consume a); E1.f(); E2.f(); K)\n"
+    "    a = (Sink(consume a); E1.f(); K)\n"
+    "primitive E1\n"
+    "  fun f() => C.a = K\n"
+    "primitive E2\n"
+    "  fun f() => C.a = K";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 6, 18, "'a' is consumed here", 8, 15));
+  DO(check_error_info(1, 6, 18, "'a' is consumed here", 9, 15));
+  DO(check_error_info(2, 14, 15, "'a' is consumed here", 11, 15));
+  DO(check_error_info(3, 16, 15, "'a' is consumed here", 11, 15));
+  DO(check_error_info(4, 14, 15, "'a' is consumed here", 12, 15));
+}
+
+TEST_F(VerifyTest, ForLoopsOnInterfaceIteratorsReportedOnceEach)
+{
+  // Each `for` calls two methods of its iterator, which is one error.
+  const char* src =
+    "class iso K\n"
+    "interface I\n"
+    "  fun ref has_next(): Bool\n"
+    "  fun ref next(): U8 ?\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref in_sequence(i: I) =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      for x in i do None end\n"
+    "      for y in i do None end\n"
+    "      K)\n"
+    "  fun ref nested(i: I) =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      for x in i do\n"
+    "        for y in i do None end\n"
+    "      end\n"
+    "      K)";
+
+  const char* errs[] = {
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 12, 7, "'a' is consumed here", 11, 12));
+  DO(check_error_info(1, 13, 7, "'a' is consumed here", 11, 12));
+  DO(check_error_info(2, 18, 7, "'a' is consumed here", 17, 12));
+  DO(check_error_info(3, 19, 9, "'a' is consumed here", 17, 12));
+}
+
+TEST_F(VerifyTest, FieldUsesAtSamePositionInTwoFilesReportedEach)
+{
+  const char* defs =
+    "class iso K\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K";
+
+  const char* one =
+    "use \"defs\"\n"
+    "primitive One\n"
+    "  fun f(c: C) => c.a = K";
+
+  const char* two =
+    "use \"defs\"\n"
+    "primitive Two\n"
+    "  fun f(c: C) => c.a = K";
+
+  const char* src =
+    "use \"defs\"\n"
+    "use \"one\"\n"
+    "use \"two\"\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun m(c: C, d: C) =>\n"
+    "    c.a = (Sink(consume c.a); One.f(d); Two.f(d); K)";
+
+  add_module("defs", defs);
+  add_module("one", one);
+  add_module("two", two);
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 19, "'c.a' is consumed here", 7, 17));
+  DO(check_error_info(1, 3, 19, "'c.a' is consumed here", 7, 17));
+}
+
+TEST_F(VerifyTest, FieldWriteBreakingTwoRulesReportsBoth)
+{
+  // `o.h` can be `p.h`, which is consumed, and it can be the parent of
+  // `q.h.a`, which is consumed too. Those are two different errors at one
+  // place. The target `q.h.a` also reads a field that can be `p.h`.
+  const char* src =
+    "class iso K\n"
+    "class H\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "class G\n"
+    "  var h: H = H\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun h(x: H) => None\n"
+    "  fun f(q: G, p: G, o: G, z: H) =>\n"
+    "    (q.h.a, p.h) = (Sink(consume q.h.a); h(consume p.h); o.h = z; (K, z))";
+
+  const char* errs[] = {
+    consumed_field_parent_consume,
+    "Cannot reassign parent object of a consumed field before the field is"
+    " reassigned.",
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 11, 44, "'q.h.a' is consumed here", 11, 26));
+  DO(check_error_info(1, 11, 59, "'q.h.a' is consumed here", 11, 26));
+  DO(check_error_info(2, 11, 59, "'p.h' is consumed here", 11, 44));
+  DO(check_error_info(3, 11, 7, "'p.h' is consumed here", 11, 44));
+}
+
+TEST_F(VerifyTest, SecondConsumeOfRootReportsOnlyConsumedRead)
+{
+  // The first consume of the root breaks the rule for the consumed field. The
+  // second one reads a local, a parameter or a `this` that is consumed.
+  const char* src =
+    "class iso K\n"
+    "class iso C\n"
+    "  var a: K iso = K\n"
+    "  fun iso this_root() =>\n"
+    "    a = (S(consume a); S.c(consume this); S.c(consume this); K)\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "primitive S\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun c(x: C iso) => None\n"
+    "  fun h(x: H) => None\n"
+    "  fun local_root(y: H) =>\n"
+    "    var x = y\n"
+    "    x.a = (S(consume x.a); h(consume x); h(consume x); K)";
+
+  const char* errs[] = {
+    consumed_field_parent_consume,
+    "can't use a consumed 'this' in an expression",
+    "can't use a consumed 'this' in an expression",
+    consumed_field_parent_consume,
+    consumed_read,
+    consumed_read,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 5, 28, "'a' is consumed here", 5, 12));
+  DO(check_error_info(1, 5, 55, "'this' is consumed here", 5, 28));
+  DO(check_error_info(2, 5, 5, "'this' is consumed here", 5, 47));
+  DO(check_error_info(3, 14, 30, "'x.a' is consumed here", 14, 14));
+  DO(check_error_info(4, 14, 52, "'x' is consumed here", 14, 30));
+  DO(check_error_info(5, 14, 5, "'x' is consumed here", 14, 44));
+}
+
+TEST_F(VerifyTest, WriteWhoseOldValueIsConsumedReportsOnlyConsumedRead)
+{
+  // The value of `a = K` is the old value of the field. The other write breaks
+  // the rule for the consumed field, and its old value can be read.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref same() =>\n"
+    "    a = (Sink(consume a); let o: K iso = (a = K); K)\n"
+    "  fun ref other(c: C) =>\n"
+    "    a = (Sink(consume a); let o: K iso = (c.a = K); K)";
+
+  const char* errs[] = {
+    consumed_read,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 7, 43, "'a' is consumed here", 7, 15));
+  DO(check_error_info(1, 9, 44, "'a' is consumed here", 9, 15));
+}
+
+TEST_F(VerifyTest, CtorInThenClauseAfterConsumeRejected)
+{
+  // The clause is only a constructor call without arguments, which can run any
+  // code. In `jump`, only the `break` reaches the clause.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun e() ? => error\n"
+    "class Evil\n"
+    "  new create() => C.a = K\n"
+    "primitive PrimEvil\n"
+    "  new create() => C.a = K\n"
+    "class D\n"
+    "  fun tag dispose() => None\n"
+    "interface Maker\n"
+    "  new val create()\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref type_name() =>\n"
+    "    a = (try Sink(consume a); Sink.e()? then Evil end; K)\n"
+    "  fun ref create_call() =>\n"
+    "    a = (try Sink(consume a); Sink.e()? then Evil.create() end; K)\n"
+    "  fun ref parens() =>\n"
+    "    a = (try Sink(consume a); Sink.e()? then ((Evil)) end; K)\n"
+    "  fun ref primitive_ctor() =>\n"
+    "    a = (try Sink(consume a); Sink.e()? then PrimEvil end; K)\n"
+    "  fun ref no_error() =>\n"
+    "    a = (Sink(consume a); try D then Evil end; K)\n"
+    "  fun ref jump(b: Bool) =>\n"
+    "    a = (Sink(consume a); while b do try break then Evil end end; K)\n"
+    "  fun ref through_with() =>\n"
+    "    a = (\n"
+    "      try\n"
+    "        with d = D do Sink(consume a); Sink.e()? end\n"
+    "      then Evil end\n"
+    "      K)\n"
+    "  fun ref interface_ctor[M: Maker val]() =>\n"
+    "    a = (try Sink(consume a); Sink.e()? then M end; K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    consumed_field_trait_call,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 6, 20, "'a' is consumed here", 17, 19));
+  DO(check_error_info(1, 6, 20, "'a' is consumed here", 19, 19));
+  DO(check_error_info(2, 6, 20, "'a' is consumed here", 21, 19));
+  DO(check_error_info(3, 8, 20, "'a' is consumed here", 23, 19));
+  DO(check_error_info(4, 6, 20, "'a' is consumed here", 25, 15));
+  DO(check_error_info(5, 6, 20, "'a' is consumed here", 27, 15));
+  DO(check_error_info(6, 6, 20, "'a' is consumed here", 31, 28));
+  DO(check_error_info(7, 35, 46, "'a' is consumed here", 35, 19));
+}
+
+TEST_F(VerifyTest, CtorInThenClauseCompiles)
+{
+  // The partner of CtorInThenClauseAfterConsumeRejected. The constructor uses
+  // no field that is consumed, or runs before the consume. An actor's
+  // constructor runs asynchronously, and can't reach the consumed field.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun e() ? => error\n"
+    "class Evil\n"
+    "  new create() => C.a = K\n"
+    "class Good\n"
+    "  new create() => None\n"
+    "actor A\n"
+    "  new create() => C.a = K\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref none() =>\n"
+    "    a = (try Sink(consume a); Sink.e()? then None end; K)\n"
+    "  fun ref good() =>\n"
+    "    a = (try Sink(consume a); Sink.e()? then Good end; K)\n"
+    "  fun ref good_create() =>\n"
+    "    a = (try Sink(consume a); Sink.e()? then Good.create() end; K)\n"
+    "  fun ref actor_ctor() =>\n"
+    "    a = (try Sink(consume a); Sink.e()? then A end; K)\n"
+    "  fun ref before() =>\n"
+    "    a = (try Sink.e()? then Evil end; Sink(consume a); K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, FieldUseAfterConsumeFoundInEachConstruct)
+{
+  // Each entry runs code that uses a field that can be the consumed one. After
+  // the consume it is an error, and before the consume it is valid.
+  const char* uses[] = {
+    "try P.e()? then Evil end",
+    "try P.e()? then Evil.create() end",
+    "try P.e()? then PrimEvil end",
+    "while b do try break then Evil end end",
+    "while b do try if b then continue end then Evil end end",
+    "try P.e()? else Evil end",
+    "try (x as U8); None else Evil end",
+    "while b do None else Evil end",
+    "while false do Evil end",
+    "while h.qb() do None end",
+    "repeat if b then break end until b else Evil end",
+    "repeat if b then continue end until b else Evil end",
+    "repeat None until h.qb() end",
+    "(repeat if b then break end until false end; Evil)",
+    "if true then None else Evil end",
+    "if false then Evil end",
+    "ifdef windows then Evil else None end",
+    "ifdef windows then None else Evil end",
+    "iftype T <: U8 then Evil end",
+    "iftype T <: U8 then None else Evil end",
+    "match x | None => Evil end",
+    "match x | None if h.qb() => None end",
+    "match h.n | h.q() => None end",
+    "match h.n | 0 => None else Evil end",
+    "b and h.qb()",
+    "h.qb() or b",
+    "with d = DispEvil do None end",
+    "with d = DispDefault do None end",
+    "for y in HasNextEvil do None end",
+    "for y in NextEvil do None end",
+    "for y in NextDefault do None end",
+    "object let z: U8 = h.q() end",
+    "object let z: InitEvil = InitEvil end",
+    "{()(z = h.q()) => None }",
+    "{() => Evil }()",
+    "{(y: U8 = P.q()) => None }()",
+    "@{() => Evil }()",
+    "recover val Evil end",
+    "[as U8: 0; h.q()]",
+    "P.u(where z = h.q(), x = 1)",
+    "P.u(h.q() where z = 1)",
+    "(P~u(h.q()); None)",
+    "InitEvil",
+    "CtorDefault",
+    "ActorDefault",
+    "o.f()",
+    "o.>f()",
+    "o + 1",
+    "o(0)",
+    "o(0) = 1"
+  };
+
+  std::string header =
+    "class iso K\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  var n: U8 = 0\n"
+    "  new create() => a = K\n"
+    "  fun ref q(): U8 => a = K; 0\n"
+    "  fun ref qb(): Bool => a = K; true\n"
+    "primitive P\n"
+    "  fun eat(k: K iso) => None\n"
+    "  fun e() ? => error\n"
+    "  fun q(): U8 => C.a = K; 0\n"
+    "  fun u(x: U8 = 0, y: U8 = 0, z: U8 = 0) => None\n"
+    "class Evil\n"
+    "  new create() => C.a = K\n"
+    "primitive PrimEvil\n"
+    "  new create() => C.a = K\n"
+    "class InitEvil\n"
+    "  let z: U8 = P.q()\n"
+    "class CtorDefault\n"
+    "  new create(x: U8 = P.q()) => None\n"
+    "actor ActorDefault\n"
+    "  new create(x: U8 = P.q()) => None\n"
+    "class DispEvil\n"
+    "  new create() => None\n"
+    "  fun dispose() => C.a = K\n"
+    "class DispDefault\n"
+    "  new create() => None\n"
+    "  fun dispose(x: U8 = P.q()) => None\n"
+    "class HasNextEvil\n"
+    "  new create() => None\n"
+    "  fun ref has_next(): Bool => C.a = K; false\n"
+    "  fun ref next(): U8 => 0\n"
+    "class NextEvil\n"
+    "  new create() => None\n"
+    "  fun ref has_next(): Bool => false\n"
+    "  fun ref next(): U8 => C.a = K; 0\n"
+    "class NextDefault\n"
+    "  new create() => None\n"
+    "  fun ref has_next(): Bool => false\n"
+    "  fun ref next(x: U8 = P.q()): U8 => 0\n"
+    "class Op\n"
+    "  new create() => None\n"
+    "  fun f(x: U8 = P.q()) => None\n"
+    "  fun add(o: U8, x: U8 = P.q()): U8 => 0\n"
+    "  fun apply(i: U8, x: U8 = P.q()): U8 => 0\n"
+    "  fun ref update(i: U8, x: U8 = P.q(), value: U8): U8 => 0\n"
+    "primitive M\n"
+    "  fun m[T](h: C, b: Bool, x: (U8 | None), o: Op) =>\n"
+    "    h.a = (";
+
+  // A fatal failure returns from the lambda, so the loop goes on and one run
+  // lists every construct that fails.
+  auto compiles = [&](const std::string& src)
+  {
+    TEST_COMPILE(src.c_str());
+  };
+
+  auto has_error = [&](const std::string& src)
+  {
+    DO(test_error(src.c_str(), "verify"));
+    DO(check_every_error(CONSUMED_FIELD_REFERENCED));
+  };
+
+  for(const char* use : uses)
+  {
+    SCOPED_TRACE(std::string("before the consume: ") + use);
+    compiles(header + use + "; P.eat(consume h.a); K)");
+  }
+
+  for(const char* use : uses)
+  {
+    SCOPED_TRACE(std::string("after the consume: ") + use);
+    has_error(header + "P.eat(consume h.a); " + use + "; K)");
+  }
+}
+
+TEST_F(VerifyTest, FieldUseInCodeWalkedAgainReportedOnce)
+{
+  // More than one path reaches each write to `d.a`. Each write gets one error.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun g() ? => error\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref m(c: Bool, d: C) =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      while (d.a = K; c) do\n"
+    "        while c do\n"
+    "          d.a = K\n"
+    "          if c then continue end\n"
+    "        end\n"
+    "      end\n"
+    "      K)\n"
+    "  fun ref n(c: Bool, d: C) =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      var y: Bool\n"
+    "      while c do\n"
+    "        try\n"
+    "          if c then continue end\n"
+    "          y = c\n"
+    "          Sink.g()?\n"
+    "        else\n"
+    "          y = c\n"
+    "        then\n"
+    "          d.a = K\n"
+    "        end\n"
+    "      end\n"
+    "      y = c\n"
+    "      K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 10, 15, "'a' is consumed here", 9, 12));
+  DO(check_error_info(1, 12, 12, "'a' is consumed here", 9, 12));
+  DO(check_error_info(2, 29, 12, "'a' is consumed here", 19, 12));
+}
+
+TEST_F(VerifyTest, InitialiserCopiedIntoTwoConstructorsReportedOnce)
+{
+  // The initialiser of `y` is in both constructors, so the two calls have the
+  // same error at the same place.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive W\n"
+    "  fun c(): C => c()\n"
+    "class D\n"
+    "  var y: U8 = (W.c().a = K; 1)\n"
+    "  new one() => None\n"
+    "  new two() => None\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref m() =>\n"
+    "    a = (Sink(consume a); D.one(); D.two(); K)";
+
+  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+  DO(check_error_info(0, 7, 21, "'a' is consumed here", 14, 15));
+}
+
+TEST_F(VerifyTest, DefaultArgAfterConsumeRejected)
+{
+  // The default runs after the arguments and the receiver of the call, and
+  // not when the call has an argument for it. A call on an actor runs it too.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "class D\n"
+    "  fun f(k: (K iso | None), x: U8 = W.w(C)): K iso^ => K\n"
+    "  fun g(x: U8 = W.w(C), k: (K iso | None) = None): K iso^ => K\n"
+    "actor A\n"
+    "  be b(x: U8 = W.w(C)) => None\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref last(d: D) =>\n"
+    "    a = d.f(consume a)\n"
+    "  fun ref first(d: D) =>\n"
+    "    a = d.g(where k = consume a)\n"
+    "  fun ref actor_call(b: A) =>\n"
+    "    a = (Sink(consume a); b.b(); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'a' is consumed here", 15, 13));
+  DO(check_error_info(1, 3, 23, "'a' is consumed here", 17, 23));
+  DO(check_error_info(2, 3, 23, "'a' is consumed here", 19, 15));
+}
+
+TEST_F(VerifyTest, DefaultArgAndCallErrorsBothReported)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "interface I\n"
+    "  fun f(x: U8 = W.w(C))\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref m(i: I) =>\n"
+    "    a = (Sink(consume a); i.f(); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    consumed_field_trait_call,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'a' is consumed here", 12, 15));
+  DO(check_error_info(1, 12, 28, "'a' is consumed here", 12, 15));
+}
+
+TEST_F(VerifyTest, DefaultArgBeforeConsumeOrNotUsedCompiles)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "class D\n"
+    "  fun f(k: (K iso | None), x: U8 = W.w(C)): K iso^ => K\n"
+    "  fun g() => f(None, 1)\n"
+    "actor A\n"
+    "  be b(x: U8 = W.w(C)) => None\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref before(d: D, b: A) =>\n"
+    "    a = (d.f(None); b.b(); Sink(consume a); K)\n"
+    "  fun ref given(d: D, b: A) =>\n"
+    "    a = (Sink(consume a); d.f(None, 1); d.g(); b.b(2); K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, DefaultArgOfEveryMethodThatCallCanRunRejected)
+{
+  // The default that should run is the one of the receiver's own method. The one
+  // that does run is the copy in the call, which can be another method's (issue
+  // #7243). So every default of a union has to be valid. An intersection needs,
+  // for each omitted argument, a valid copy and one member whose default for it
+  // is valid. That can be another member for each argument. In
+  // `intersection_copy`, `copied_default` and `trait_copy`, only the copy breaks
+  // the rule. A trait's default says nothing about the receiver's.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "class Safe\n"
+    "  fun f(x: U8 = 0, y: U8 = 0) => None\n"
+    "class Bad\n"
+    "  fun f(x: U8 = 0, y: U8 = W.w(C)) => None\n"
+    "class Other\n"
+    "  fun f(x: U8 = 1, y: U8 = 1) => None\n"
+    "class Group\n"
+    "  fun f[T: Any val](x: U8 = 0) => None\n"
+    "  fun f[T: Any val](x: U8 = W.w(C)) iftype T <: U8 => None\n"
+    "class CopiedDefault\n"
+    "  fun f[T: Any val](x: U8 = W.w(C)) => None\n"
+    "  fun f[T: Any val](x: U8 = 0) iftype T <: U8 => None\n"
+    "type Alias is (Safe | Bad)\n"
+    "trait SafeTrait\n"
+    "  fun f(x: U8 = 0, y: U8 = 0)\n"
+    "trait BadTrait\n"
+    "  fun f(x: U8 = 0, y: U8 = W.w(C))\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Call\n"
+    "  fun omitted(d: (Safe | Bad)) => d.f()\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref union(d: (Safe | Bad)) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref union_in_other_order(d: (Bad | Safe)) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref one_omitted(d: (Safe | Bad)) =>\n"
+    "    a = (Sink(consume a); d.f(1); K)\n"
+    "  fun ref type_param[T: (Safe | Bad)](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref alias(d: Alias) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref intersection[T: ((Safe | Bad) & (Other | Bad))](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref intersection_copy"
+    "[T: ((Bad | Other) & (Safe | Other))](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref partial_application(d: (Safe | Bad)) =>\n"
+    "    a = (Sink(consume a); let g = d~f(1); g(); K)\n"
+    "  fun ref nested_partial_application(d: (Safe | Bad)) =>\n"
+    "    a = (Sink(consume a); let g = d~f(); let h = g~apply(1); h(); K)\n"
+    "  fun ref called(d: (Safe | Bad)) =>\n"
+    "    a = (Sink(consume a); Call.omitted(d); K)\n"
+    "  fun ref specialization(d: Group) =>\n"
+    "    a = (Sink(consume a); d.f[U8](); K)\n"
+    "  fun ref copied_default(d: CopiedDefault) =>\n"
+    "    a = (Sink(consume a); d.f[U8](); K)\n"
+    "  fun ref trait_copy[T: (BadTrait & Safe)](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref trait_default[T: (SafeTrait & (Safe | Bad))](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    consumed_field_trait_call,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'a' is consumed here", 29, 15));
+  DO(check_error_info(1, 3, 23, "'a' is consumed here", 31, 15));
+  DO(check_error_info(2, 3, 23, "'a' is consumed here", 33, 15));
+  DO(check_error_info(3, 3, 23, "'a' is consumed here", 35, 15));
+  DO(check_error_info(4, 3, 23, "'a' is consumed here", 37, 15));
+  DO(check_error_info(5, 3, 23, "'a' is consumed here", 39, 15));
+  DO(check_error_info(6, 3, 23, "'a' is consumed here", 41, 15));
+  DO(check_error_info(7, 3, 23, "'a' is consumed here", 43, 15));
+  DO(check_error_info(8, 3, 23, "'a' is consumed here", 45, 15));
+  DO(check_error_info(9, 3, 23, "'a' is consumed here", 47, 15));
+  DO(check_error_info(10, 3, 23, "'a' is consumed here", 49, 15));
+  DO(check_error_info(11, 3, 23, "'a' is consumed here", 51, 15));
+  DO(check_error_info(12, 3, 23, "'a' is consumed here", 53, 15));
+  DO(check_error_info(13, 55, 28, "'a' is consumed here", 55, 15));
+}
+
+TEST_F(VerifyTest, DefaultArgThatNoCallRunsCompiles)
+{
+  // The partner of DefaultArgOfEveryMethodThatCallCanRunRejected. Each call has
+  // an argument for the parameter, or can only run methods whose default is
+  // valid there.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "class Safe\n"
+    "  fun f(x: U8 = 0, y: U8 = 0) => None\n"
+    "class Bad\n"
+    "  fun f(x: U8 = 0, y: U8 = W.w(C)) => None\n"
+    "class BadFirst\n"
+    "  fun f(x: U8 = W.w(C), y: U8 = 0) => None\n"
+    "class NoParam\n"
+    "  fun f() => None\n"
+    "class NoDefault\n"
+    "  fun f(x: U8, y: U8) => None\n"
+    "class Other\n"
+    "  fun f(x: U8 = 1, y: U8 = 1) => None\n"
+    "class Group\n"
+    "  fun f[T: Any val](x: U8 = 0) => None\n"
+    "  fun f[T: Any val](x: U8 = W.w(C)) iftype T <: U8 => None\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Call\n"
+    "  fun given(d: (Safe | Bad)) => d.f(1, 1)\n"
+    "  fun omitted[T: ((Safe | Other) & (Bad | Other))](d: T) => d.f()\n"
+    "trait SafeTrait\n"
+    "  fun f(x: U8 = 0, y: U8 = 0)\n"
+    "trait BadTrait\n"
+    "  fun f(x: U8 = 0, y: U8 = W.w(C))\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref union(d: (Safe | Bad)) =>\n"
+    "    a = (Sink(consume a); d.f(1, 1); d.f(where y = 1); K)\n"
+    "  fun ref type_param[T: (Safe | Bad)](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(1, 1); K)\n"
+    "  fun ref intersection[T: ((Safe | Other) & (Bad | Other))](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); let g = d~f(); g(); K)\n"
+    "  fun ref intersection_called[T: ((Safe | Other) & (Bad | Other))](d: T) =>\n"
+    "    a = (Sink(consume a); Call.omitted[T](d); K)\n"
+    "  fun ref intersection_given[T: ((Bad | Other) & (Safe | Other))](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(1, 1); K)\n"
+    "  fun ref member_for_each_argument"
+    "[T: ((Safe | Bad) & (Safe | BadFirst))](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref safe_then_trait[T: (Safe & BadTrait)](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref trait_then_safe[T: (SafeTrait & Safe)](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref partial_application(d: (Safe | Bad)) =>\n"
+    "    a = (Sink(consume a); let g = d~f(1); g(1); K)\n"
+    "  fun ref bound_argument(d: (Safe | Bad)) =>\n"
+    "    a = (Sink(consume a); let g = d~f(where y = 1); g(); K)\n"
+    "  fun ref called(d: (Safe | Bad)) =>\n"
+    "    a = (Sink(consume a); Call.given(d); K)\n"
+    "  fun ref safe_defaults(d: (Safe | Other)) =>\n"
+    "    a = (Sink(consume a); d.f(); let g = d~f(); g(); K)\n"
+    "  fun ref no_param[T: ((Safe | Bad) & NoParam)](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref no_default[T: ((Safe | Bad) & NoDefault)](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref other_specialization(d: Group) =>\n"
+    "    a = (Sink(consume a); d.f[String](); K)";
+
+  TEST_COMPILE(src);
+}
+
+// A program that runs an iftype after a consume, in each kind of code that has
+// type arguments in place of its type parameters: a provided body, and a
+// default argument copied into a call. The iftype checks whether `A` is a
+// subtype of `super`. Its `then` branch calls `g` on an `A`, and its `else`
+// branch is `else_code`. In the first methods of `C`, `A` is `type_arg`. In the
+// others, which `exact` leaves out, a type parameter still decides the iftype.
+static std::string iftype_program(const std::string& super,
+  const std::string& else_code, const std::string& type_arg, bool exact)
+{
+  std::string src = "type Super is " + super + "\n"
+    "type Arg is " + type_arg + "\n"
+    "primitive Else\n"
+    "  fun apply(): U8 => " + else_code + "\n"
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "  fun g(): U8 => 0\n"
+    "class val Evil\n"
+    "  new val create() => None\n"
+    "  fun g(): U8 => W.w(C)\n"
+    "class val Other\n"
+    "  new val create() => None\n"
+    "trait Body[A: New val]\n"
+    "  fun f(z: A): U8 => iftype A <: Super val then z.g() else Else() end\n"
+    "class ConcreteBody is Body[Arg]\n"
+    "class GenericBody[B: New val] is Body[B]\n"
+    "trait Default[A: New val]\n"
+    "  fun f\n"
+    "    (y: U8 = iftype A <: Super val then A.create().g() else Else() end)\n"
+    "    : U8 => y\n"
+    "class ConcreteDefault is Default[Arg]\n"
+    "class GenericDefault[B: New val] is Default[B]\n"
+    "primitive D\n"
+    "  fun f[A: New val]\n"
+    "    (y: U8 = iftype A <: Super val then A.create().g() else Else() end)\n"
+    "    : U8 => y\n"
+    "  fun chained[A: New val](y: U8 = D.f[A]()): U8 => y\n"
+    "primitive Call\n"
+    "  fun omitted[B: New val](): U8 => D.f[B]()\n"
+    "  fun concrete(): U8 => D.f[Arg]()\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref provided_body(d: ConcreteBody) =>\n"
+    "    a = (Sink(consume a); d.f(Arg); K)\n"
+    "  fun ref provided_default(d: ConcreteDefault) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref concrete_default() =>\n"
+    "    a = (Sink(consume a); D.f[Arg](); K)\n"
+    "  fun ref type_param[T: ConcreteDefault](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref chained_default() =>\n"
+    "    a = (Sink(consume a); D.chained[Arg](); K)\n"
+    "  fun ref default_in_called_method() =>\n"
+    "    a = (Sink(consume a); Call.concrete(); K)\n"
+    "  fun ref partial_application() =>\n"
+    "    a = (Sink(consume a); let l = D~f[Arg](); l(); K)\n"
+    "  fun ref nested_partial_application() =>\n"
+    "    a = (Sink(consume a); let n = D~f[Arg]()~apply(); n(); K)\n";
+
+  if(exact)
+    return src;
+
+  return src +
+    "  fun ref generic_provided_body[B: New val](d: GenericBody[B], z: B) =>\n"
+    "    a = (Sink(consume a); d.f(z); K)\n"
+    "  fun ref generic_provided_default[B: New val](d: GenericDefault[B]) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref generic_default[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.f[B](); K)\n"
+    "  fun ref generic_chained_default[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.chained[B](); K)\n"
+    "  fun ref generic_default_in_called_method() =>\n"
+    "    a = (Sink(consume a); Call.omitted[Arg](); K)\n"
+    "  fun ref generic_partial_application[B: New val]() =>\n"
+    "    a = (Sink(consume a); let l = D~f[B](); l(); K)\n"
+    "  fun ref generic_nested_partial_application[B: New val]() =>\n"
+    "    a = (Sink(consume a); let n = D~f[B]()~apply(); n(); K)\n";
+}
+
+TEST_F(VerifyTest, IftypeBranchThatTypeArgsExcludeCompiles)
+{
+  // `Other` has no `g`, so a check of the branch that calls it finds no method.
+  TEST_COMPILE(iftype_program("Good", "0", "Other", false).c_str());
+
+  // The branch that doesn't run writes the field.
+  TEST_COMPILE(iftype_program("Evil", "0", "Other", true).c_str());
+  TEST_COMPILE(iftype_program("Good", "W.w(C)", "Good", true).c_str());
+}
+
+TEST_F(VerifyTest, IftypeThenBranchThatTypeArgsAllowRejected)
+{
+  // The partner of IftypeBranchThatTypeArgsExcludeCompiles. The `then` branch
+  // writes the field, and it runs or a type parameter decides whether it does.
+  std::string src = iftype_program("Evil", "0", "Evil", false);
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  DO(check_error_info(0, 7, 23, "'a' is consumed here", 42, 15));
+  DO(check_error_info(1, 7, 23, "'a' is consumed here", 44, 15));
+  DO(check_error_info(2, 7, 23, "'a' is consumed here", 46, 15));
+  DO(check_error_info(3, 7, 23, "'a' is consumed here", 48, 15));
+  DO(check_error_info(4, 7, 23, "'a' is consumed here", 50, 15));
+  DO(check_error_info(5, 7, 23, "'a' is consumed here", 52, 15));
+  DO(check_error_info(6, 7, 23, "'a' is consumed here", 54, 15));
+  DO(check_error_info(7, 7, 23, "'a' is consumed here", 56, 15));
+  DO(check_error_info(8, 7, 23, "'a' is consumed here", 58, 15));
+  DO(check_error_info(9, 7, 23, "'a' is consumed here", 60, 15));
+  DO(check_error_info(10, 7, 23, "'a' is consumed here", 62, 15));
+  DO(check_error_info(11, 7, 23, "'a' is consumed here", 64, 15));
+  DO(check_error_info(12, 7, 23, "'a' is consumed here", 66, 15));
+  DO(check_error_info(13, 7, 23, "'a' is consumed here", 68, 15));
+  DO(check_error_info(14, 7, 23, "'a' is consumed here", 70, 15));
+}
+
+TEST_F(VerifyTest, IftypeElseBranchThatTypeArgsAllowRejected)
+{
+  // As IftypeThenBranchThatTypeArgsAllowRejected, for the `else` branch.
+  std::string src = iftype_program("Good", "W.w(C)", "Other", false);
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src.c_str(), "verify", errs));
+  DO(check_error_info(0, 7, 23, "'a' is consumed here", 42, 15));
+  DO(check_error_info(1, 7, 23, "'a' is consumed here", 44, 15));
+  DO(check_error_info(2, 7, 23, "'a' is consumed here", 46, 15));
+  DO(check_error_info(3, 7, 23, "'a' is consumed here", 48, 15));
+  DO(check_error_info(4, 7, 23, "'a' is consumed here", 50, 15));
+  DO(check_error_info(5, 7, 23, "'a' is consumed here", 52, 15));
+  DO(check_error_info(6, 7, 23, "'a' is consumed here", 54, 15));
+  DO(check_error_info(7, 7, 23, "'a' is consumed here", 56, 15));
+  DO(check_error_info(8, 7, 23, "'a' is consumed here", 58, 15));
+  DO(check_error_info(9, 7, 23, "'a' is consumed here", 60, 15));
+  DO(check_error_info(10, 7, 23, "'a' is consumed here", 62, 15));
+  DO(check_error_info(11, 7, 23, "'a' is consumed here", 64, 15));
+  DO(check_error_info(12, 7, 23, "'a' is consumed here", 66, 15));
+  DO(check_error_info(13, 7, 23, "'a' is consumed here", 68, 15));
+  DO(check_error_info(14, 7, 23, "'a' is consumed here", 70, 15));
+}
+
+TEST_F(VerifyTest, IftypeInDefaultOfUnionCheckedForEachMember)
+{
+  // The copy in the call has the type argument of one member. The default that
+  // should run is the one of the receiver's own type.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "  fun g(): U8 => 0\n"
+    "class val Evil\n"
+    "  new val create() => None\n"
+    "  fun g(): U8 => W.w(C)\n"
+    "class val Other\n"
+    "  new val create() => None\n"
+    "class D[A: New val]\n"
+    "  fun f(y: U8 = iftype A <: Good val then W.w(C) else 0 end): U8 => y\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref union(d: (D[Other] | D[Good])) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref union_in_other_order(d: (D[Good] | D[Other])) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref type_param[T: (D[Other] | D[Good])](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref partial_application(d: (D[Other] | D[Good])) =>\n"
+    "    a = (Sink(consume a); let l = d~f(); l(); K)\n"
+    "  fun ref only_other(d: D[Other]) =>\n"
+    "    a = (Sink(consume a); d.f(); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'a' is consumed here", 22, 15));
+  DO(check_error_info(1, 3, 23, "'a' is consumed here", 24, 15));
+  DO(check_error_info(2, 3, 23, "'a' is consumed here", 26, 15));
+  DO(check_error_info(3, 3, 23, "'a' is consumed here", 28, 15));
+}
+
+TEST_F(VerifyTest, IftypeInCopiedDefaultCheckedAsWritten)
+{
+  // The conditions of the iftypes still name the type parameter `B`, so the
+  // compiler checks both branches. It checks the default as it is written, and
+  // not the copy in the call. In `narrowed`, only the written default has the
+  // narrowed type, a class with a constructor. `known` is valid, because `A` is
+  // `Good` in the call. In the written default, `A` is an interface, and a call
+  // on it is an error. In `not_known`, it's an interface in the call too. The
+  // call in `later_member` has a copy of the default of `S1`. As it is written,
+  // that default is safe, and so is the default of `S2`.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "  fun g(): U8 => 0\n"
+    "primitive D\n"
+    "  fun narrowed[A: New val]\n"
+    "    (y: U8 = iftype A <: Good val then A.create(); 0 else 0 end)\n"
+    "    : U8 => y\n"
+    "  fun known[A: New val, X: Any val]\n"
+    "    (y: U8 = iftype X <: String val then A.create(); 0 else 0 end)\n"
+    "    : U8 => y\n"
+    "class S1\n"
+    "  fun f[A: New val]\n"
+    "    (y: U8 = iftype A <: Good val then A.create().g() else 0 end)\n"
+    "    : U8 => y\n"
+    "class S2\n"
+    "  fun f[A: New val](y: U8 = 0): U8 => y\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref narrowed[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.narrowed[B](); K)\n"
+    "  fun ref known[B: Any val]() =>\n"
+    "    a = (Sink(consume a); D.known[Good, B](); K)\n"
+    "  fun ref later_member[B: New val, T: ((S1 | S2) & (S2 | S1))](d: T) =>\n"
+    "    a = (Sink(consume a); d.f[B](); K)\n"
+    "  fun ref not_known[A: New val, B: Any val]() =>\n"
+    "    a = (Sink(consume a); D.known[A, B](); K)";
+
+  const char* errs[] = {
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 14, 43, "'a' is consumed here", 28, 15));
+  DO(check_error_info(1, 14, 43, "'a' is consumed here", 32, 15));
+}
+
+TEST_F(VerifyTest, IftypeThatDependsOnThisViewpointRejected)
+{
+  // The receiver's capability decides each iftype. With `H` as `val`, the then
+  // branch runs.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class R\n"
+    "class val P[A: Any #any]\n"
+    "  new val create() => None\n"
+    "primitive D\n"
+    "  fun g[A: Any #any]\n"
+    "    (y: U8 = iftype A <: P[R val] val then W.w(C) else 0 end)\n"
+    "    : U8 => y\n"
+    "trait T[A: Any #any]\n"
+    "  fun box provided(): U8 =>\n"
+    "    iftype A <: Array[this->R] #any then W.w(C) else 0 end\n"
+    "class H is T[Array[R val]]\n"
+    "  fun box copied(): U8 => D.g[P[this->R]]()\n"
+    "  fun box in_consumer(c: C) =>\n"
+    "    c.a = (Sink(consume c.a); D.g[P[this->R]](); K)\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref provided_method(h: H val) =>\n"
+    "    a = (Sink(consume a); h.provided(); K)\n"
+    "  fun ref copied_default(h: H val) =>\n"
+    "    a = (Sink(consume a); h.copied(); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'c.a' is consumed here", 19, 17));
+  DO(check_error_info(1, 3, 23, "'a' is consumed here", 24, 15));
+  DO(check_error_info(2, 3, 23, "'a' is consumed here", 26, 15));
+}
+
+TEST_F(VerifyTest, IftypeThatDependsOnThisViewpointWithSafeBranchesCompiles)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class R\n"
+    "class val P[A: Any #any]\n"
+    "  new val create() => None\n"
+    "primitive D\n"
+    "  fun g[A: Any #any]\n"
+    "    (y: U8 = iftype A <: P[R val] val then 1 else 0 end)\n"
+    "    : U8 => y\n"
+    "trait T[A: Any #any]\n"
+    "  fun box provided(): U8 =>\n"
+    "    iftype A <: Array[this->R] #any then 1 else 0 end\n"
+    "class H is T[Array[R val]]\n"
+    "  fun box copied(): U8 => D.g[P[this->R]]()\n"
+    "  fun box in_consumer(c: C) =>\n"
+    "    c.a = (Sink(consume c.a); D.g[P[this->R]](); K)\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref provided_method(h: H val) =>\n"
+    "    a = (Sink(consume a); h.provided(); K)\n"
+    "  fun ref copied_default(h: H val) =>\n"
+    "    a = (Sink(consume a); h.copied(); K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, IftypeInDefaultOfReplacedReceiverTypeRejected)
+{
+  // The type arguments replace the receiver's type by `K2`. The copied default
+  // is still from the method that the call found before that, with `B` for `X`.
+  // The iftype's condition still names the type parameter `B`, so the compiler
+  // checks both branches. The then branch writes the field, and in the default
+  // of `K2` it can't run.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "class val Evil\n"
+    "  new val create() => None\n"
+    "primitive Make\n"
+    "  fun apply[A: Any val](): A => apply[A]()\n"
+    "interface val T[X: New val]\n"
+    "  fun f(y: U8 = iftype X <: Evil val then W.w(C) else 0 end)\n"
+    "    : U8 => y\n"
+    "class val K1[X: New val] is T[X]\n"
+    "  new val create() => None\n"
+    "class val K2 is T[Good]\n"
+    "  new val create() => None\n"
+    "primitive D\n"
+    "  fun in_union[B: New val, A: (K1[B] val | K2 val)]\n"
+    "    (z: U8 = Make[A]().f()): U8 => z\n"
+    "  fun in_interface[B: New val, A: T[B] val]\n"
+    "    (z: U8 = Make[A]().f()): U8 => z\n"
+    "  fun in_intersection[B: New val, A: (T[B] val & (K1[B] val | K2 val))]\n"
+    "    (z: U8 = Make[A]().f()): U8 => z\n"
+    "  fun in_partial_application[B: New val, A: (K1[B] val | K2 val)]\n"
+    "    (z: U8 = (let l = Make[A]()~f(); l())): U8 => z\n"
+    "trait Provided[B: New val, A: T[B] val]\n"
+    "  fun f(): U8 => Make[A]().f()\n"
+    "class Taken[B: New val] is Provided[B, K2]\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref in_union[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.in_union[B, K2](); K)\n"
+    "  fun ref in_interface[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.in_interface[B, K2](); K)\n"
+    "  fun ref in_intersection[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.in_intersection[B, K2](); K)\n"
+    "  fun ref in_partial_application[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.in_partial_application[B, K2](); K)\n"
+    "  fun ref in_provided_method[B: New val](d: Taken[B]) =>\n"
+    "    a = (Sink(consume a); d.f(); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'a' is consumed here", 37, 15));
+  DO(check_error_info(1, 3, 23, "'a' is consumed here", 39, 15));
+  DO(check_error_info(2, 3, 23, "'a' is consumed here", 41, 15));
+  DO(check_error_info(3, 3, 23, "'a' is consumed here", 43, 15));
+  DO(check_error_info(4, 3, 23, "'a' is consumed here", 45, 15));
+}
+
+TEST_F(VerifyTest, IftypeInDefaultOfReplacedReceiverTypeCompiles)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "class val Evil\n"
+    "  new val create() => None\n"
+    "primitive Make\n"
+    "  fun apply[A: Any val](): A => apply[A]()\n"
+    "interface val T[X: New val]\n"
+    "  fun f(y: U8 = iftype X <: Evil val then 0 else 0 end)\n"
+    "    : U8 => y\n"
+    "class val K1[X: New val] is T[X]\n"
+    "  new val create() => None\n"
+    "class val K2 is T[Good]\n"
+    "  new val create() => None\n"
+    "primitive D\n"
+    "  fun in_union[B: New val, A: (K1[B] val | K2 val)]\n"
+    "    (z: U8 = Make[A]().f()): U8 => z\n"
+    "  fun in_interface[B: New val, A: T[B] val]\n"
+    "    (z: U8 = Make[A]().f()): U8 => z\n"
+    "  fun in_intersection[B: New val, A: (T[B] val & (K1[B] val | K2 val))]\n"
+    "    (z: U8 = Make[A]().f()): U8 => z\n"
+    "  fun in_partial_application[B: New val, A: (K1[B] val | K2 val)]\n"
+    "    (z: U8 = (let l = Make[A]()~f(); l())): U8 => z\n"
+    "trait Provided[B: New val, A: T[B] val]\n"
+    "  fun f(): U8 => Make[A]().f()\n"
+    "class Taken[B: New val] is Provided[B, K2]\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref in_union[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.in_union[B, K2](); K)\n"
+    "  fun ref in_interface[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.in_interface[B, K2](); K)\n"
+    "  fun ref in_intersection[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.in_intersection[B, K2](); K)\n"
+    "  fun ref in_partial_application[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.in_partial_application[B, K2](); K)\n"
+    "  fun ref in_provided_method[B: New val](d: Taken[B]) =>\n"
+    "    a = (Sink(consume a); d.f(); K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, DefaultArgOfReplacedReceiverTypeRejected)
+{
+  // The type arguments replace the receiver's type. The default in the call is
+  // from the method that the call found before that. The one that should run is
+  // the receiver's own (issue #7243).
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "class val Evil\n"
+    "  new val create() => None\n"
+    "primitive Make\n"
+    "  fun apply[A: Any val](): A => apply[A]()\n"
+    "interface val HasF\n"
+    "  fun f(y: U8 = 0): U8\n"
+    "class val Own\n"
+    "  new val create() => None\n"
+    "  fun f(y: U8 = W.w(C)): U8 => y\n"
+    "class val Safe\n"
+    "  new val create() => None\n"
+    "  fun f(y: U8 = 0): U8 => y\n"
+    "class val Generic[X: New val]\n"
+    "  new val create() => None\n"
+    "  fun f(y: U8 = iftype X <: Evil val then W.w(C) else 0 end)\n"
+    "    : U8 => y\n"
+    "primitive D\n"
+    "  fun in_interface[A: HasF val](z: U8 = Make[A]().f()): U8 => z\n"
+    "  fun in_union[A: (Safe val | Own val)]\n"
+    "    (z: U8 = Make[A]().f()): U8 => z\n"
+    "  fun other_type_args[A: (Generic[Good] val | Generic[Evil] val)]\n"
+    "    (z: U8 = Make[A]().f()): U8 => z\n"
+    "trait Provided[A: HasF val]\n"
+    "  fun f(): U8 => Make[A]().f()\n"
+    "class TakenOwn is Provided[Own]\n"
+    "class TakenSafe is Provided[Safe]\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref in_interface() =>\n"
+    "    a = (Sink(consume a); D.in_interface[Own](); K)\n"
+    "  fun ref in_union() =>\n"
+    "    a = (Sink(consume a); D.in_union[Own](); K)\n"
+    "  fun ref other_type_args() =>\n"
+    "    a = (Sink(consume a); D.other_type_args[Generic[Evil]](); K)\n"
+    "  fun ref in_provided_method(d: TakenOwn) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref safe_in_interface() =>\n"
+    "    a = (Sink(consume a); D.in_interface[Safe](); K)\n"
+    "  fun ref safe_in_provided_method(d: TakenSafe) =>\n"
+    "    a = (Sink(consume a); d.f(); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'a' is consumed here", 40, 15));
+  DO(check_error_info(1, 3, 23, "'a' is consumed here", 42, 15));
+  DO(check_error_info(2, 3, 23, "'a' is consumed here", 44, 15));
+  DO(check_error_info(3, 3, 23, "'a' is consumed here", 46, 15));
+}
+
+TEST_F(VerifyTest, DefaultArgOfRecursiveProvidedMethod)
+{
+  // The call in `f` has a copy of the default of `f`, the method that contains
+  // it. Each class takes both from the trait.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "class val Evil\n"
+    "  new val create() => None\n"
+    "trait val T[X: New val]\n"
+    "  fun f(b: Bool, y: U8 = iftype X <: Evil val then W.w(C) else 0 end)\n"
+    "    : U8\n"
+    "  =>\n"
+    "    if b then f(false) else y end\n"
+    "class val Safe is T[Good]\n"
+    "class val Writes is T[Evil]\n"
+    "class val Undecided[X: New val] is T[X]\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref safe(d: Safe) =>\n"
+    "    a = (Sink(consume a); d.f(true, 1); K)\n"
+    "  fun ref writes(d: Writes) =>\n"
+    "    a = (Sink(consume a); d.f(true, 1); K)\n"
+    "  fun ref undecided[X: New val](d: Undecided[X]) =>\n"
+    "    a = (Sink(consume a); d.f(true, 1); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'a' is consumed here", 26, 15));
+  DO(check_error_info(1, 3, 23, "'a' is consumed here", 28, 15));
+}
+
+TEST_F(VerifyTest, IftypeOnTupleInCopiedDefaultCheckedAsWritten)
+{
+  // This program is valid. `L` isn't a `HasF`, so the then branch can't run.
+  // The iftype's condition still names the type parameter `B`, so the compiler
+  // checks both branches of the default as it is written. There the call is on
+  // an interface. In the copy, it is on `L`, whose `f` is safe and doesn't have
+  // the parameter that the call omits the argument for.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Make\n"
+    "  fun apply[A: Any val](): A => apply[A]()\n"
+    "interface val HasF\n"
+    "  fun f(y: U8 = 0): U8\n"
+    "class val L\n"
+    "  new val create() => None\n"
+    "  fun f(): U8 => 0\n"
+    "primitive D\n"
+    "  fun k[A: Any val, X: Any val]\n"
+    "    (z: U8 = iftype (A, X) <: (HasF val, String val)\n"
+    "      then Make[A]().f() else 0 end)\n"
+    "    : U8 => z\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref m[B: Any val]() =>\n"
+    "    a = (Sink(consume a); D.k[L, B](); K)";
+
+  TEST_ERRORS_1(src, consumed_field_trait_call);
+  DO(check_error_info(0, 14, 21, "'a' is consumed here", 20, 15));
+}
+
+TEST_F(VerifyTest, FieldReadInIftypeOfCopiedDefaultRejected)
+{
+  // With `C` for `B`, each default reads the consumed field. In the default as
+  // it is written, the object is a `C`. In the copy, its type is `B`, which has
+  // an interface as its constraint, or no constraint.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Make\n"
+    "  fun apply[A](): A => apply[A]()\n"
+    "interface HasF\n"
+    "  fun ref f(): U8\n"
+    "primitive D\n"
+    "  fun read[A](y: USize = iftype A <: C ref then digestof Make[A]().a else"
+    " 0 end)\n"
+    "    : USize => y\n"
+    "  fun outer[A](z: USize = D.read[A]()): USize => z\n"
+    "  fun caller[B: HasF ref](): USize => D.read[B]()\n"
+    "trait T[A]\n"
+    "  fun f(): USize => D.read[A]()\n"
+    "class Taken[B: HasF ref] is T[B]\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref f(): U8 => 0\n"
+    "  fun ref direct[B: HasF ref]() =>\n"
+    "    a = (Sink(consume a); D.read[B](); K)\n"
+    "  fun ref no_constraint[B]() =>\n"
+    "    a = (Sink(consume a); D.read[B](); K)\n"
+    "  fun ref second_default[B: HasF ref]() =>\n"
+    "    a = (Sink(consume a); D.outer[B](); K)\n"
+    "  fun ref partial_application[B: HasF ref]() =>\n"
+    "    a = (Sink(consume a); let l = D~read[B](); l(); K)\n"
+    "  fun ref called_method[B: HasF ref]() =>\n"
+    "    a = (Sink(consume a); D.caller[B](); K)\n"
+    "  fun ref provided_method[B: HasF ref](d: Taken[B]) =>\n"
+    "    a = (Sink(consume a); d.f(); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 9, 67, "'a' is consumed here", 21, 15));
+  DO(check_error_info(1, 9, 67, "'a' is consumed here", 23, 15));
+  DO(check_error_info(2, 9, 67, "'a' is consumed here", 25, 15));
+  DO(check_error_info(3, 9, 67, "'a' is consumed here", 27, 15));
+  DO(check_error_info(4, 9, 67, "'a' is consumed here", 29, 15));
+  DO(check_error_info(5, 9, 67, "'a' is consumed here", 31, 15));
+}
+
+TEST_F(VerifyTest, FieldReadInIftypeOfCopiedDefaultCompiles)
+{
+  // As FieldReadInIftypeOfCopiedDefaultRejected, but the field is the one of
+  // another class.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Make\n"
+    "  fun apply[A](): A => apply[A]()\n"
+    "interface HasF\n"
+    "  fun ref f(): U8\n"
+    "primitive D\n"
+    "  fun read[A]\n"
+    "    (y: USize = iftype A <: Other ref then digestof Make[A]().a else 0"
+    " end)\n"
+    "    : USize => y\n"
+    "  fun outer[A](z: USize = D.read[A]()): USize => z\n"
+    "  fun caller[B: HasF ref](): USize => D.read[B]()\n"
+    "trait T[A]\n"
+    "  fun f(): USize => D.read[A]()\n"
+    "class Taken[B: HasF ref] is T[B]\n"
+    "class Other\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref f(): U8 => 0\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref f(): U8 => 0\n"
+    "  fun ref direct[B: HasF ref]() =>\n"
+    "    a = (Sink(consume a); D.read[B](); K)\n"
+    "  fun ref no_constraint[B]() =>\n"
+    "    a = (Sink(consume a); D.read[B](); K)\n"
+    "  fun ref second_default[B: HasF ref]() =>\n"
+    "    a = (Sink(consume a); D.outer[B](); K)\n"
+    "  fun ref partial_application[B: HasF ref]() =>\n"
+    "    a = (Sink(consume a); let l = D~read[B](); l(); K)\n"
+    "  fun ref called_method[B: HasF ref]() =>\n"
+    "    a = (Sink(consume a); D.caller[B](); K)\n"
+    "  fun ref provided_method[B: HasF ref](d: Taken[B]) =>\n"
+    "    a = (Sink(consume a); d.f(); K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, FieldReadOnTypeParamInProvidedMethodRejected)
+{
+  // With `C` for `B`, each method reads the consumed field. In the classes that
+  // take the methods, `B` stands for both type parameters of `T`. Then the type
+  // of an object behind a viewpoint or an alias loses what the iftype narrowed
+  // it to. It's `B`, which has an interface or a trait as its constraint.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Make\n"
+    "  fun apply[A](): A => apply[A]()\n"
+    "interface HasF\n"
+    "  fun ref f(): U8\n"
+    "trait TraitF\n"
+    "  fun ref f(): U8\n"
+    "type Same[A] is A\n"
+    "trait T[A, A2]\n"
+    "  fun box viewpoint(x: this->A): USize =>\n"
+    "    iftype (A, A2) <: (C ref, C ref) then digestof x.a else 0 end\n"
+    "  fun box alias(x: Same[A]): USize =>\n"
+    "    iftype (A, A2) <: (C ref, C ref) then digestof x.a else 0 end\n"
+    "  fun box default\n"
+    "    (y: USize = iftype (A, A2) <: (C ref, C ref)\n"
+    "      then digestof Make[box->A]().a else 0 end)\n"
+    "    : USize => y\n"
+    "class ByInterface[B: HasF ref] is T[B, B]\n"
+    "class ByTrait[B: TraitF ref] is T[B, B]\n"
+    "class C is TraitF\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref f(): U8 => 0\n"
+    "  fun ref viewpoint[B: HasF ref](d: ByInterface[B], x: B) =>\n"
+    "    a = (Sink(consume a); d.viewpoint(x); K)\n"
+    "  fun ref alias[B: HasF ref](d: ByInterface[B], x: B) =>\n"
+    "    a = (Sink(consume a); d.alias(x); K)\n"
+    "  fun ref default[B: HasF ref](d: ByInterface[B]) =>\n"
+    "    a = (Sink(consume a); d.default(); K)\n"
+    "  fun ref trait_constraint[B: TraitF ref](d: ByTrait[B], x: B) =>\n"
+    "    a = (Sink(consume a); d.viewpoint(x); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 13, 53, "'a' is consumed here", 27, 15));
+  DO(check_error_info(1, 15, 53, "'a' is consumed here", 29, 15));
+  DO(check_error_info(2, 18, 35, "'a' is consumed here", 31, 15));
+  DO(check_error_info(3, 13, 53, "'a' is consumed here", 33, 15));
+}
+
+TEST_F(VerifyTest, FieldReadOnInterfaceInBranchThatCannotRunCompiles)
+{
+  // `HasF` isn't a `C`, so the then branch can't run. The iftype's condition
+  // still names the type parameter `B`, so the compiler checks both branches.
+  // The object has the type `HasF`, which has no field.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Make\n"
+    "  fun apply[A](): A => apply[A]()\n"
+    "interface HasF\n"
+    "  fun ref f(): U8\n"
+    "trait T[A, X]\n"
+    "  fun box f(x: this->A): USize =>\n"
+    "    iftype (A, X) <: (C ref, String val) then digestof x.a else 0 end\n"
+    "class Taken[B] is T[HasF, B]\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref f(): U8 => 0\n"
+    "  fun ref m[B](d: Taken[B], x: HasF) =>\n"
+    "    a = (Sink(consume a); d.f(x); K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, SecondIftypeInCopiedDefaultRejected)
+{
+  // The first iftype is safe. The second one starts on the same line, or at the
+  // same column of another line.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "primitive D\n"
+    "  fun one_line[A: New val]\n"
+    "    (y: U8 = (iftype A <: Good val then U8(0) else U8(1) end; iftype A <:"
+    " Good val then U8(0) else W.w(C) end))\n"
+    "    : U8 => y\n"
+    "  fun one_column[A: New val]\n"
+    "    (y: U8 = (\n"
+    "      iftype A <: Good val then U8(0) else U8(1) end\n"
+    "      iftype A <: Good val then U8(0) else W.w(C) end))\n"
+    "    : U8 => y\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref one_line[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.one_line[B](); K)\n"
+    "  fun ref one_column[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.one_column[B](); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'a' is consumed here", 23, 15));
+  DO(check_error_info(1, 3, 23, "'a' is consumed here", 25, 15));
+}
+
+TEST_F(VerifyTest, DefaultArgOfOverridingMethodRejected)
+{
+  // The default in the call is the trait's, and it is safe. The receiver's own
+  // default writes the field.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "trait val HasF\n"
+    "  new val create()\n"
+    "  fun f(y: U8 = 0): U8\n"
+    "class val Own is HasF\n"
+    "  new val create() => None\n"
+    "  fun f(y: U8 = W.w(C)): U8 => y\n"
+    "primitive D\n"
+    "  fun k[A: HasF val](z: U8 = A.create().f()): U8 => z\n"
+    "trait Provided[A: HasF val]\n"
+    "  fun g(): U8 => A.create().f()\n"
+    "class Taken is Provided[Own]\n"
+    "trait CallsThis\n"
+    "  fun f(y: U8 = 0): U8\n"
+    "  fun g(): U8 => f()\n"
+    "class FromTrait is CallsThis\n"
+    "  fun f(y: U8 = W.w(C)): U8 => y\n"
+    "interface CallsThisToo\n"
+    "  fun f(y: U8 = 0): U8\n"
+    "  fun g(): U8 => f()\n"
+    "class FromInterface is CallsThisToo\n"
+    "  fun f(y: U8 = W.w(C)): U8 => y\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref in_default() =>\n"
+    "    a = (Sink(consume a); D.k[Own](); K)\n"
+    "  fun ref in_provided_method(d: Taken) =>\n"
+    "    a = (Sink(consume a); d.g(); K)\n"
+    "  fun ref on_this_in_trait(d: FromTrait) =>\n"
+    "    a = (Sink(consume a); d.g(); K)\n"
+    "  fun ref on_this_in_interface(d: FromInterface) =>\n"
+    "    a = (Sink(consume a); d.g(); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'a' is consumed here", 31, 15));
+  DO(check_error_info(1, 3, 23, "'a' is consumed here", 33, 15));
+  DO(check_error_info(2, 3, 23, "'a' is consumed here", 35, 15));
+  DO(check_error_info(3, 3, 23, "'a' is consumed here", 37, 15));
+}
+
+TEST_F(VerifyTest, PartialApplicationInUnionReceiverRejected)
+{
+  // `g` can be the lambda of the partial application. That lambda passes its
+  // argument on to the `f` of `Safe` or of `Bad`.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class val Safe\n"
+    "  fun f(y: U8 = 0): U8 => y\n"
+    "class val Bad\n"
+    "  fun f(y: U8 = W.w(C)): U8 => y\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref lambda_first(d: (Safe | Bad), b: Bool) =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      let g = if b then {(y: U8 = 0): U8 => y} else d~f() end\n"
+    "      g()\n"
+    "      K)\n"
+    "  fun ref lambda_last(d: (Safe | Bad), b: Bool) =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      let g = if b then d~f() else {(y: U8 = 0): U8 => y} end\n"
+    "      g()\n"
+    "      K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'a' is consumed here", 15, 12));
+  DO(check_error_info(1, 3, 23, "'a' is consumed here", 21, 12));
+}
+
+TEST_F(VerifyTest, DefaultArgOfReceiverWithOneMethodCompiles)
+{
+  // Each call can only run the `f` of `D[Evil]`, whose iftype takes the `else`
+  // branch.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "class val Evil\n"
+    "  new val create() => None\n"
+    "class D[A: New val]\n"
+    "  fun f(y: U8 = iftype A <: Good val then W.w(C) else 0 end): U8 => y\n"
+    "type Alias is D[Evil]\n"
+    "class H\n"
+    "  let d: D[Evil] = D[Evil]\n"
+    "  fun box viewpoint(c: C) =>\n"
+    "    c.a = (Sink(consume c.a); d.f(); K)\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref class_type(d: D[Evil]) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref alias(d: Alias) =>\n"
+    "    a = (Sink(consume a); d.f(); K)\n"
+    "  fun ref type_param[T: D[Evil] #read](d: T) =>\n"
+    "    a = (Sink(consume a); d.f(); K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureCompiles)
+{
+  // The union has no signature that both its members fit, and `NeedsNew`
+  // doesn't accept the type argument `B`. So each call has a copy of the
+  // default of `TakesAny`. Only the default as it is written has the narrowed
+  // type, a class with the method `g`. The members of the union are safe.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "  fun g(): U8 => 0\n"
+    "primitive Make\n"
+    "  fun apply[A: Any val](): A => apply[A]()\n"
+    "interface NeedsNew\n"
+    "  fun f[A: New val](x: U8, z: U8, y: U8 = 0): (U8 | None)\n"
+    "interface TakesAny\n"
+    "  fun f[A: Any val]\n"
+    "    (x: U8, z: U8,\n"
+    "      y: U8 = iftype A <: Good val then Make[A]().g() else 0 end)\n"
+    "    : (U8 | String)\n"
+    "class S1\n"
+    "  fun f[A: Any val](x: U8, z: (U8 | None), y: U8 = 0): U8 => x\n"
+    "class S2\n"
+    "  fun f[A: Any val](x: (U8 | None), z: U8, y: U8 = 0): U8 => 0\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref call[B: Any val, X: (NeedsNew & TakesAny & (S1 | S2))](x: X)"
+    " =>\n"
+    "    a = (Sink(consume a); x.f[B](1, 2); K)\n"
+    "  fun ref partial_application\n"
+    "    [B: Any val, X: (NeedsNew & TakesAny & (S1 | S2))](x: X)\n"
+    "  =>\n"
+    "    a = (Sink(consume a); let g = x~f[B](1, 2); g(); K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, IntersectionWithUnionWithoutCommonSignatureRejected)
+{
+  // As IntersectionWithUnionWithoutCommonSignatureCompiles. The copied default,
+  // or the default or the body of a member of the union, writes the field.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "interface NeedsNew\n"
+    "  fun f[A: New val](x: U8, z: U8, y: U8 = 0): (U8 | None)\n"
+    "interface CopyWrites\n"
+    "  fun f[A: Any val]\n"
+    "    (x: U8, z: U8, y: U8 = iftype A <: Good val then W.w(C) else 0 end)\n"
+    "    : (U8 | String)\n"
+    "interface CopySafe\n"
+    "  fun f[A: Any val](x: U8, z: U8, y: U8 = 0): (U8 | String)\n"
+    "class S1\n"
+    "  fun f[A: Any val](x: U8, z: (U8 | None), y: U8 = 0): U8 => x\n"
+    "class S2\n"
+    "  fun f[A: Any val](x: (U8 | None), z: U8, y: U8 = 0): U8 => 0\n"
+    "class DefaultWrites\n"
+    "  fun f[A: Any val](x: (U8 | None), z: U8, y: U8 = W.w(C)): U8 => 0\n"
+    "class BodyWrites\n"
+    "  fun f[A: Any val](x: (U8 | None), z: U8, y: U8 = 0): U8 => W.w(C)\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref copied_default\n"
+    "    [B: Any val, X: (NeedsNew & CopyWrites & (S1 | S2))](x: X)\n"
+    "  =>\n"
+    "    a = (Sink(consume a); x.f[B](1, 2); K)\n"
+    "  fun ref partial_application\n"
+    "    [B: Any val, X: (NeedsNew & CopyWrites & (S1 | S2))](x: X)\n"
+    "  =>\n"
+    "    a = (Sink(consume a); let g = x~f[B](1, 2); g(); K)\n"
+    "  fun ref own_default\n"
+    "    [B: Any val, X: ((S1 | DefaultWrites) & NeedsNew & CopySafe)](x: X)\n"
+    "  =>\n"
+    "    a = (Sink(consume a); x.f[B](1, 2); K)\n"
+    "  fun ref body\n"
+    "    [B: Any val, X: ((S1 | BodyWrites) & NeedsNew & CopySafe)](x: X)\n"
+    "  =>\n"
+    "    a = (Sink(consume a); x.f[B](1, 2); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'a' is consumed here", 32, 15));
+  DO(check_error_info(1, 3, 23, "'a' is consumed here", 36, 15));
+  DO(check_error_info(2, 3, 23, "'a' is consumed here", 40, 15));
+  DO(check_error_info(3, 3, 23, "'a' is consumed here", 44, 15));
+}
+
+TEST_F(VerifyTest, IftypeInDefaultOfBareMethodCompiles)
+{
+  // Only the default as it is written has the narrowed type, a class with a
+  // constructor.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "class val B[X: New val]\n"
+    "  new val create() => None\n"
+    "  fun @f(y: U8 = iftype X <: Good val then X.create(); 0 else 0 end)\n"
+    "    : U8 => y\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref call[X: New val](b: B[X]) =>\n"
+    "    a = (Sink(consume a); b.f(); K)\n"
+    "  fun ref partial_application[X: New val](b: B[X]) =>\n"
+    "    a = (Sink(consume a); let l = b~f(); l(); K)\n"
+    "  fun ref call_on_type[X: New val]() =>\n"
+    "    a = (Sink(consume a); B[X].f(); K)\n"
+    "  fun ref partial_application_on_type[X: New val]() =>\n"
+    "    a = (Sink(consume a); let l = B[X]~f(); l(); K)\n"
+    "  fun ref partial_application_in_iftype[X: New val]() =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      iftype X <: Good val then let l = B[X]~f(); l() end\n"
+    "      K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, IftypeInDefaultOfBareMethodRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "class val B[X: New val]\n"
+    "  new val create() => None\n"
+    "  fun @f(y: U8 = iftype X <: Good val then W.w(C) else 0 end)\n"
+    "    : U8 => y\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref call[X: New val](b: B[X]) =>\n"
+    "    a = (Sink(consume a); b.f(); K)\n"
+    "  fun ref partial_application[X: New val](b: B[X]) =>\n"
+    "    a = (Sink(consume a); let l = b~f(); l(); K)\n"
+    "  fun ref call_on_type[X: New val]() =>\n"
+    "    a = (Sink(consume a); B[X].f(); K)\n"
+    "  fun ref partial_application_on_type[X: New val]() =>\n"
+    "    a = (Sink(consume a); let l = B[X]~f(); l(); K)\n"
+    "  fun ref partial_application_in_iftype[X: New val]() =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      iftype X <: Good val then let l = B[X]~f(); l() end\n"
+    "      K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'a' is consumed here", 18, 15));
+  DO(check_error_info(1, 3, 23, "'a' is consumed here", 20, 15));
+  DO(check_error_info(2, 3, 23, "'a' is consumed here", 22, 15));
+  DO(check_error_info(3, 3, 23, "'a' is consumed here", 24, 15));
+  DO(check_error_info(4, 3, 23, "'a' is consumed here", 27, 12));
+}
+
+TEST_F(VerifyTest, IftypeInDefaultOfLaterParameterOrConstructorCompiles)
+{
+  // Only the default as it is written has the narrowed type, a class with a
+  // constructor. In `constructor_body`, the iftype isn't in a default.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "primitive D\n"
+    "  fun second[A: New val]\n"
+    "    (x: U8 = 0, y: U8 = iftype A <: Good val then A.create(); 0 else 0"
+    " end)\n"
+    "    : U8 => y\n"
+    "class val E[A: New val]\n"
+    "  new val create\n"
+    "    (y: U8 = iftype A <: Good val then A.create(); 0 else 0 end)\n"
+    "  =>\n"
+    "    None\n"
+    "  new val body() =>\n"
+    "    iftype A <: Good val then A.create() end\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref later_parameter[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.second[B](); D.second[B](1); K)\n"
+    "  fun ref constructor[B: New val]() =>\n"
+    "    a = (Sink(consume a); E[B]; E[B].create(); K)\n"
+    "  fun ref constructor_body[B: New val]() =>\n"
+    "    a = (Sink(consume a); E[B].body(); K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ArrayLiteralInCopiedDefaultCompiles)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "primitive D\n"
+    "  fun elements(y: Array[U8] val = [1; 2]): USize => digestof y\n"
+    "  fun with_iftype[A: New val]\n"
+    "    (y: Array[U8] val = [iftype A <: Good val then A.create(); 0 else 0"
+    " end])\n"
+    "    : USize => digestof y\n"
+    "  fun empty(y: Array[U8] val = []): USize => digestof y\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref call() =>\n"
+    "    a = (Sink(consume a); D.elements(); D.empty(); K)\n"
+    "  fun ref default_with_iftype[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.with_iftype[B](); K)\n"
+    "  fun ref partial_application() =>\n"
+    "    a = (Sink(consume a); let g = D~elements(); g(); let h = D~empty();"
+    " h(); K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ArrayLiteralInCopiedDefaultRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "primitive D\n"
+    "  fun f(y: Array[U8] val = [0; W.w(C)]): USize => digestof y\n"
+    "  fun with_iftype[A: New val]\n"
+    "    (y: Array[U8] val = [iftype A <: Good val then W.w(C) else 0 end])\n"
+    "    : USize => digestof y\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref call() =>\n"
+    "    a = (Sink(consume a); D.f(); K)\n"
+    "  fun ref default_with_iftype[B: New val]() =>\n"
+    "    a = (Sink(consume a); D.with_iftype[B](); K)\n"
+    "  fun ref partial_application() =>\n"
+    "    a = (Sink(consume a); let g = D~f(); g(); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'a' is consumed here", 19, 15));
+  DO(check_error_info(1, 3, 23, "'a' is consumed here", 21, 15));
+  DO(check_error_info(2, 3, 23, "'a' is consumed here", 23, 15));
+}
+
+TEST_F(VerifyTest, FieldWithMethodNameInProvidedMethodRejected)
+{
+  // These programs are valid. Each class has a field with the name of the
+  // method, so it isn't a `HasF`, and the then branch can't run. The iftype's
+  // condition still names the type parameter `B`, so the compiler checks both
+  // branches.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Make\n"
+    "  fun apply[A: Any val](): A => apply[A]()\n"
+    "interface val HasF\n"
+    "  fun f(y: U8 = 0): U8\n"
+    "class E\n"
+    "class val WithLet\n"
+    "  let f: U8 = 0\n"
+    "  new val create() => None\n"
+    "class val WithVar\n"
+    "  var f: U8 = 0\n"
+    "  new val create() => None\n"
+    "class val WithEmbed\n"
+    "  embed f: E = E\n"
+    "  new val create() => None\n"
+    "trait val T[A: Any val, X: Any val]\n"
+    "  fun g(): U8 =>\n"
+    "    iftype (A, X) <: (HasF val, String val) then Make[A]().f() else 0"
+    " end\n"
+    "class val TakenLet[B: Any val] is T[WithLet, B]\n"
+    "class val TakenVar[B: Any val] is T[WithVar, B]\n"
+    "class val TakenEmbed[B: Any val] is T[WithEmbed, B]\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref let_field[B: Any val](d: TakenLet[B]) =>\n"
+    "    a = (Sink(consume a); d.g(); K)\n"
+    "  fun ref var_field[B: Any val](d: TakenVar[B]) =>\n"
+    "    a = (Sink(consume a); d.g(); K)\n"
+    "  fun ref embed_field[B: Any val](d: TakenEmbed[B]) =>\n"
+    "    a = (Sink(consume a); d.g(); K)";
+
+  const char* errs[] = {
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 20, 59, "'a' is consumed here", 28, 15));
+  DO(check_error_info(1, 20, 59, "'a' is consumed here", 30, 15));
+  DO(check_error_info(2, 20, 59, "'a' is consumed here", 32, 15));
+}
+
+TEST_F(VerifyTest, FieldWithMethodNameBehindViewpointOrAliasRejected)
+{
+  // As FieldWithMethodNameInProvidedMethodRejected, but the object is behind a
+  // viewpoint or an alias. There the type loses what the iftype narrowed it to.
+  // It is the class, which has a field with the name of the method.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "interface val HasF\n"
+    "  fun f(y: U8 = 0): U8\n"
+    "class E\n"
+    "class val WithLet\n"
+    "  let f: U8 = 0\n"
+    "  new val create() => None\n"
+    "class val WithVar\n"
+    "  var f: U8 = 0\n"
+    "  new val create() => None\n"
+    "class val WithEmbed\n"
+    "  embed f: E = E\n"
+    "  new val create() => None\n"
+    "type Same[Z: Any val] is Z\n"
+    "trait val T[A: Any val, X: Any val]\n"
+    "  fun viewpoint(x: this->A): U8 =>\n"
+    "    iftype (A, X) <: (HasF val, String val) then x.f() else 0 end\n"
+    "  fun alias(x: Same[A]): U8 =>\n"
+    "    iftype (A, X) <: (HasF val, String val) then x.f() else 0 end\n"
+    "class val TakenLet[B: Any val] is T[WithLet, B]\n"
+    "class val TakenVar[B: Any val] is T[WithVar, B]\n"
+    "class val TakenEmbed[B: Any val] is T[WithEmbed, B]\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref let_field[B: Any val](d: TakenLet[B], x: WithLet) =>\n"
+    "    a = (Sink(consume a); d.viewpoint(x); K)\n"
+    "  fun ref var_field[B: Any val](d: TakenVar[B], x: WithVar) =>\n"
+    "    a = (Sink(consume a); d.alias(x); K)\n"
+    "  fun ref embed_field[B: Any val](d: TakenEmbed[B], x: WithEmbed) =>\n"
+    "    a = (Sink(consume a); d.viewpoint(x); K)";
+
+  const char* errs[] = {
+    consumed_field_unresolved_call,
+    consumed_field_unresolved_call,
+    consumed_field_unresolved_call,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 19, 51, "'a' is consumed here", 29, 15));
+  DO(check_error_info(1, 21, 51, "'a' is consumed here", 31, 15));
+  DO(check_error_info(2, 19, 51, "'a' is consumed here", 33, 15));
+}
+
+TEST_F(VerifyTest, MethodNotFoundInProvidedMethodRejected)
+{
+  // With `Evil` for `B`, each `g` writes the field. The classes give `B` for
+  // both type parameters of `T`. Then the type behind `this->` loses what the
+  // iftype narrowed it to. It is `B`, which has no constraint, or one without
+  // `f`. The check finds no method, so it can't accept the call.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Make\n"
+    "  fun apply[A](): A => apply[A]()\n"
+    "interface I1\n"
+    "  fun one(): U8\n"
+    "interface I2\n"
+    "  fun two(): U8\n"
+    "class val Evil is (I1 & I2)\n"
+    "  new val create() => None\n"
+    "  fun one(): U8 => 0\n"
+    "  fun two(): U8 => 0\n"
+    "  fun f(): U8 => W.w(C)\n"
+    "trait T[A, A2]\n"
+    "  fun box g(): U8 =>\n"
+    "    iftype (A, A2) <: (Evil val, Evil val) then Make[this->A]().f() else"
+    " 0 end\n"
+    "class NoConstraint[B] is T[B, B]\n"
+    "class ByInterface[B: I1 val] is T[B, B]\n"
+    "class ByIntersection[B: (I1 val & I2 val)] is T[B, B]\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref no_constraint[B](d: NoConstraint[B]) =>\n"
+    "    a = (Sink(consume a); d.g(); K)\n"
+    "  fun ref interface_constraint[B: I1 val](d: ByInterface[B]) =>\n"
+    "    a = (Sink(consume a); d.g(); K)\n"
+    "  fun ref intersection_constraint[B: (I1 val & I2 val)](d:"
+    " ByIntersection[B]) =>\n"
+    "    a = (Sink(consume a); d.g(); K)";
+
+  const char* errs[] = {
+    consumed_field_unresolved_call,
+    consumed_field_unresolved_call,
+    consumed_field_unresolved_call,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 19, 64, "'a' is consumed here", 27, 15));
+  DO(check_error_info(1, 19, 64, "'a' is consumed here", 29, 15));
+  DO(check_error_info(2, 19, 64, "'a' is consumed here", 31, 15));
+}
+
+TEST_F(VerifyTest, FieldUseInClauseThatCannotRunCompiles)
+{
+  // The loop's body always leaves the loop. In `then_clause`, every way to the
+  // `then` clause goes through a `compile_error`.
+  const char* src =
+    "class iso K\n"
+    "interface I\n"
+    "  fun i()\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun e() ? => error\n"
+    "  fun ref until_condition(c: C, i: I) =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      repeat break None until c.a = K; i.i(); true end\n"
+    "      K)\n"
+    "  fun ref then_clause(c: C, i: I) =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      ifdef \"unused\" then\n"
+    "        try\n"
+    "          e()?\n"
+    "          ifdef \"a\" then compile_error \"x\" else compile_error \"x\""
+    " end\n"
+    "        else\n"
+    "          ifdef \"a\" then compile_error \"x\" else compile_error \"x\""
+    " end\n"
+    "        then\n"
+    "          c.a = K\n"
+    "          i.i()\n"
+    "        end\n"
+    "      end\n"
+    "      K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, InnerAssignmentWithConsumeThatCannotRunRejected)
+{
+  // The loops' `until` conditions and the `then` clause can't run, so their
+  // consumes don't happen, and each inner assignment writes the field that the
+  // outer one consumed. The error in `caught_error` leaves only the inner
+  // assignment, which hasn't consumed the field, so it has no error of its own.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "  var b: K iso = K\n"
+    "class G\n"
+    "  var h: H = H\n"
+    "primitive P\n"
+    "  fun e() ? => error\n"
+    "  fun value(h: H) =>\n"
+    "    h.a = (\n"
+    "      Sink(consume h.a)\n"
+    "      h.a = (repeat break K until h.a = K; Sink(consume h.a); true end)\n"
+    "      K)\n"
+    "  fun error_exit(h: H) ? =>\n"
+    "    h.a = (\n"
+    "      Sink(consume h.a)\n"
+    "      h.a = (repeat break K until h.a = K; Sink(consume h.a); true end)\n"
+    "      e()?\n"
+    "      K)\n"
+    "  fun tuple(h: H) =>\n"
+    "    h.a = (\n"
+    "      Sink(consume h.a)\n"
+    "      (h.b, h.a) =\n"
+    "        (K, repeat break K until h.a = K; Sink(consume h.a); true end)\n"
+    "      K)\n"
+    "  fun parent(g: G, h: H) =>\n"
+    "    g.h.a = (\n"
+    "      Sink(consume g.h.a)\n"
+    "      g.h.a = (repeat break K until g.h = h; Sink(consume g.h.a); true"
+    " end)\n"
+    "      K)\n"
+    "  fun no_inner_consume(h: H) =>\n"
+    "    h.a = (\n"
+    "      Sink(consume h.a)\n"
+    "      h.a = (repeat break K until true end)\n"
+    "      K)\n"
+    "  fun caught_error(h: H) =>\n"
+    "    h.a = (\n"
+    "      Sink(consume h.a)\n"
+    "      try\n"
+    "        h.a = (\n"
+    "          repeat break None until h.a = K; Sink(consume h.a); true end\n"
+    "          e()?\n"
+    "          K)\n"
+    "      end\n"
+    "      K)\n"
+    "  fun then_clause(h: H, b: Bool) =>\n"
+    "    h.a = (\n"
+    "      Sink(consume h.a)\n"
+    "      ifdef \"unused\" then\n"
+    "        h.a =\n"
+    "          if b then\n"
+    "            K\n"
+    "          else\n"
+    "            try\n"
+    "              e()?\n"
+    "              ifdef \"a\" then compile_error \"x\" else compile_error"
+    " \"x\" end\n"
+    "            else\n"
+    "              ifdef \"a\" then compile_error \"x\" else compile_error"
+    " \"x\" end\n"
+    "            then\n"
+    "              h.a = K\n"
+    "              Sink(consume h.a)\n"
+    "            end\n"
+    "          end\n"
+    "      end\n"
+    "      K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 14, 8, "'h.a' is consumed here", 13, 12));
+  DO(check_error_info(1, 19, 8, "'h.a' is consumed here", 18, 12));
+  DO(check_error_info(2, 25, 14, "'h.a' is consumed here", 24, 12));
+  DO(check_error_info(3, 31, 10, "'g.h.a' is consumed here", 30, 12));
+  DO(check_error_info(4, 36, 8, "'h.a' is consumed here", 35, 12));
+  DO(check_error_info(5, 42, 10, "'h.a' is consumed here", 40, 12));
+  DO(check_error_info(6, 52, 10, "'h.a' is consumed here", 50, 12));
+}
+
+TEST_F(VerifyTest, InnerAssignmentWithConsumeOnOnePathRejected)
+{
+  // The inner assignment consumes the field on one path. That consume is an
+  // error, and on the other path the assignment writes the field that the outer
+  // one consumed.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun id(k: K iso): K iso^ => consume k\n"
+    "  fun ref one_path(b: Bool) =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      a = if b then K else id(consume a) end\n"
+    "      K)\n"
+    "  fun ref every_path() =>\n"
+    "    a = (Sink(consume a); a = id(consume a); K)";
+
+  const char* errs[] = {
+    consumed_read,
+    CONSUMED_FIELD_REFERENCED,
+    consumed_read,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 10, 39, "'a' is consumed here", 9, 12));
+  DO(check_error_info(1, 10, 7, "'a' is consumed here", 9, 12));
+  DO(check_error_info(2, 13, 42, "'a' is consumed here", 13, 15));
+}
+
+TEST_F(VerifyTest, InnerAssignmentWithinClauseThatCannotRunCompiles)
+{
+  // The clauses can't run for the reasons that
+  // FieldUseInClauseThatCannotRunCompiles gives.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun e() ? => error\n"
+    "  fun ref until_condition() =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      repeat break None until\n"
+    "        a = K\n"
+    "        a = (Sink(consume a); a = K; K)\n"
+    "        true\n"
+    "      end\n"
+    "      K)\n"
+    "  fun ref then_clause() =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      ifdef \"unused\" then\n"
+    "        try\n"
+    "          e()?\n"
+    "          ifdef \"a\" then compile_error \"x\" else compile_error \"x\""
+    " end\n"
+    "        else\n"
+    "          ifdef \"a\" then compile_error \"x\" else compile_error \"x\""
+    " end\n"
+    "        then\n"
+    "          a = K\n"
+    "          a = (Sink(consume a); a = K; K)\n"
+    "        end\n"
+    "      end\n"
+    "      K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, FieldUseInElseClauseThatRunsRejected)
+{
+  const char* src =
+    "class iso K\n"
+    "interface I\n"
+    "  fun i()\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref m(b: Bool, c: C, i: I) =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      repeat if b then continue end until true else c.a = K; i.i() end\n"
+    "      K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    consumed_field_trait_call,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 11, 54, "'a' is consumed here", 10, 12));
+  DO(check_error_info(1, 11, 63, "'a' is consumed here", 10, 12));
+}
+
+TEST_F(VerifyTest, ConstructorShorthandOnlyOnConsumedFieldOfThis)
+{
+  // Before the consume every receiver is a field that is assigned. After it,
+  // only the consumed field of `this` names a constructor.
+  const char* src =
+    "class iso K\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref before(c: C) =>\n"
+    "    a = (a.create(); c.a.create(); consume a; K)\n"
+    "  fun ref shorthand() =>\n"
+    "    a = (consume a; a.create())\n"
+    "  fun ref this_shorthand() =>\n"
+    "    a = (consume a; this.a.create())\n"
+    "  fun ref other_object(c: C) =>\n"
+    "    a = (consume a; c.a.create())\n"
+    "  fun ref this_of_other_consume(c: C) =>\n"
+    "    c.a = (consume c.a; a.create())";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 12, 22, "'a' is consumed here", 12, 10));
+  DO(check_error_info(1, 14, 25, "'c.a' is consumed here", 14, 12));
+}
+
+TEST_F(VerifyTest, ConstructorOnLetOrEmbedFieldAfterConsumeCompiles)
+{
+  // A consumed field is a `var` field, so a `let` or `embed` field is never the
+  // same one, even with the same name.
+  const char* src =
+    "class iso K\n"
+    "  new iso create() => None\n"
+    "class E\n"
+    "  new create() => None\n"
+    "class Q\n"
+    "  let a: K val = K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  let l: K val = K\n"
+    "  embed e: E = E\n"
+    "  let q: Q = Q\n"
+    "  new create() => a = K\n"
+    "  fun ref let_field() =>\n"
+    "    a = (Sink(consume a); l.create())\n"
+    "  fun ref embed_field() =>\n"
+    "    a = (Sink(consume a); e.create(); K)\n"
+    "  fun ref let_field_with_same_name() =>\n"
+    "    a = (Sink(consume a); q.a.create())";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, FieldPathWithRepeatedNameReassigned)
+{
+  // `n.next.next` goes through a field with its own name and type. The target
+  // that writes the consumed field can read the path to it. The other methods
+  // use a `next` that isn't on that path, or write the one that is.
+  const char* src =
+    "class N\n"
+    "  var next: N\n"
+    "  new create(n: N) => next = n\n"
+    "primitive P\n"
+    "  fun id(n: N): N => n\n"
+    "  fun ok(n: N) =>\n"
+    "    n.next.next = P.id(consume n.next.next)\n"
+    "  fun read(n: N, m: N) =>\n"
+    "    n.next.next = (P.id(consume n.next.next); m.next)\n"
+    "  fun write(n: N, m: N) =>\n"
+    "    n.next.next = (P.id(consume n.next.next); n.next = m; m)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 9, 48, "'n.next.next' is consumed here", 9, 25));
+  DO(check_error_info(1, 11, 48, "'n.next.next' is consumed here", 11, 25));
+}
+
+TEST_F(VerifyTest, LiteralInAssignmentUsesConsumedFieldRules)
+{
+  // The code of a literal's fields runs where the literal is written, and the
+  // code of its methods where they are called.
+  const char* src =
+    "class iso K\n"
+    "  new iso create() => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref not_called(c: C) =>\n"
+    "    a = (\n"
+    "      object\n"
+    "        let j: K iso = (c.a = K)\n"
+    "        let k: K iso = consume a\n"
+    "        fun ref go() => c.a = K\n"
+    "      end\n"
+    "      K)\n"
+    "  fun ref field_after(c: C) =>\n"
+    "    a = (\n"
+    "      object\n"
+    "        let k: K iso = consume a\n"
+    "        let j: K iso = (c.a = K)\n"
+    "      end\n"
+    "      K)\n"
+    "  fun ref called(c: C) =>\n"
+    "    a = (\n"
+    "      object\n"
+    "        let k: K iso = consume a\n"
+    "        fun ref go() => c.a = K\n"
+    "      end.go()\n"
+    "      K)\n"
+    "  fun ref lambda(c: C) =>\n"
+    "    a = {ref(k: K iso)(c): K iso^ => c.a = K; consume k}(consume a)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 17, 26, "'a' is consumed here", 16, 24));
+  DO(check_error_info(1, 24, 26, "'a' is consumed here", 23, 24));
+  DO(check_error_info(2, 28, 39, "'a' is consumed here", 28, 58));
+}
+
+TEST_F(VerifyTest, ChainOrInterfaceBehaviourInCalledMethodRejected)
+{
+  const char* src =
+    "interface tag Out\n"
+    "  be print(k: K iso)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive P\n"
+    "  fun behaviour(o: Out) => o.print(K)\n"
+    "  fun chained_behaviour(o: Out) => o.>print(K)\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref write() => a = K\n"
+    "  fun ref chained_write() => this.>write()\n"
+    "  fun ref chain() =>\n"
+    "    a = (Sink(consume a); chained_write(); K)\n"
+    "  fun ref behaviour(o: Out) =>\n"
+    "    a = (Sink(consume a); P.behaviour(o); K)\n"
+    "  fun ref chained_behaviour(o: Out) =>\n"
+    "    a = (Sink(consume a); P.chained_behaviour(o); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    consumed_field_trait_call,
+    consumed_field_trait_call,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 12, 22, "'a' is consumed here", 15, 15));
+  DO(check_error_info(1, 7, 29, "'a' is consumed here", 17, 15));
+  DO(check_error_info(2, 8, 37, "'a' is consumed here", 19, 15));
+}
+
+TEST_F(VerifyTest, LaterMethodOfGroupRejected)
+{
+  // Each call can run every method of the group, and only one of them writes
+  // the field, in its body or in its default.
+  const char* src =
+    "class iso K\n"
+    "primitive W\n"
+    "  fun w(c: C): U8 => c.a = K; 1\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class Body\n"
+    "  fun f[T: Any val]() => W.w(C)\n"
+    "  fun f[T: Any val]() iftype T <: U8 => None\n"
+    "class Default\n"
+    "  fun f[T: Any val](y: U8 = 0) => None\n"
+    "  fun f[T: Any val](y: U8 = 0) iftype T <: U8 => None\n"
+    "  fun f[T: Any val](y: U8 = W.w(C)) iftype T <: String => None\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref body[B: Any val](d: Body) =>\n"
+    "    a = (Sink(consume a); d.f[B](); K)\n"
+    "  fun ref default[B: Any val](d: Default) =>\n"
+    "    a = (Sink(consume a); d.f[B](); K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 3, 23, "'a' is consumed here", 17, 15));
+  DO(check_error_info(1, 3, 23, "'a' is consumed here", 19, 15));
+}
+
+TEST_F(VerifyTest, RecursiveCallsAfterConsumeFindError)
+{
+  // `ok` and `ok2` call each other, and so do `bad` and `bad2`. Only the
+  // second pair writes `a`.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref m() =>\n"
+    "    a = (Sink(consume a); R.ok(this, true); K)\n"
+    "  fun ref n() =>\n"
+    "    a = (Sink(consume a); R.ok2(this, true); R.bad(this, true); K)\n"
+    "  fun ref o() =>\n"
+    "    a = (Sink(consume a); R.bad2(this, true); K)\n"
+    "primitive R\n"
+    "  fun ok(c: C, n: Bool) => if n then ok2(c, n) end\n"
+    "  fun ok2(c: C, n: Bool) => ok(c, n); ok2(c, n)\n"
+    "  fun bad(c: C, n: Bool) => if n then bad2(c, n) end\n"
+    "  fun bad2(c: C, n: Bool) => bad(c, n); c.a = K";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 16, 42, "'a' is consumed here", 9, 15));
+  DO(check_error_info(1, 16, 42, "'a' is consumed here", 11, 15));
+}
+
+TEST_F(VerifyTest, IntersectionMemberReachesErrorOfFailedMember)
+{
+  // `M1.m` writes the field. `M2.m` reaches that write through `G.g`, which
+  // `M1.m` also calls. So neither member is safe.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class M1\n"
+    "  fun m() => G.g(); C.a = K\n"
+    "class M2\n"
+    "  fun m() => G.g()\n"
+    "class M3\n"
+    "  fun m() => None\n"
+    "primitive G\n"
+    "  fun g() => M1.m()\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref n[U: ((M1 | M3) & (M2 | M3))](u: U) =>\n"
+    "    a = (Sink(consume a); u.m(); K)\n"
+    "  fun ref safe[U: ((M1 | M3) & (M4 | M3))](u: U) =>\n"
+    "    a = (Sink(consume a); u.m(); K)\n"
+    "class M4\n"
+    "  fun m() => None";
+
+  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+  DO(check_error_info(0, 5, 22, "'a' is consumed here", 16, 15));
+}
+
+TEST_F(VerifyTest, IntersectionMemberReachesErrorOfFailedMemberDefaultArg)
+{
+  // As IntersectionMemberReachesErrorOfFailedMember, for default arguments. The
+  // default in `M1.f` writes the field. The default in `M2.f` reaches that
+  // write through `G.g`, which the default in `M1.f` also calls.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class M1\n"
+    "  fun f(x: U8 = (G.g(M1); C.a = K; 0)) => None\n"
+    "class M2\n"
+    "  fun f(x: U8 = (G.g(M1); 0)) => None\n"
+    "class M3\n"
+    "  fun f(x: U8 = 0) => None\n"
+    "primitive G\n"
+    "  fun g(u: (M3 | M1)) => u.f()\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref n[U: ((M3 | M1) & (M3 | M2))](u: U) =>\n"
+    "    a = (Sink(consume a); u.f(); K)";
+
+  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+  DO(check_error_info(0, 5, 28, "'a' is consumed here", 16, 15));
+}
+
+TEST_F(VerifyTest, TypeParamAsIntersectionMemberCompiles)
+{
+  // The receiver is a `Safe`, whose `f` is safe. The trait's `f` says nothing
+  // about it.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class Safe\n"
+    "  fun f(y: U8 = 0): U8 => y\n"
+    "trait T\n"
+    "  fun f(y: U8 = 0): U8\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref m[S: Safe, X: (T & S)](d: X) =>\n"
+    "    a = (Sink(consume a); d.f(); K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, AddressOfMethodFollowsCallRules)
+{
+  const char* src =
+    "use @f[None](x: Pointer[None])\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref w() => a = K\n"
+    "  fun ref after(c: C) =>\n"
+    "    a = (Sink(consume a); @f(addressof c.w); K)\n"
+    "  fun ref before(c: C) =>\n"
+    "    a = (@f(addressof c.w); Sink(consume a); K)";
+
+  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+  DO(check_error_info(0, 7, 18, "'a' is consumed here", 9, 15));
+}
+
+TEST_F(VerifyTest, AddressOfFieldFollowsReadRules)
+{
+  const char* src =
+    "use @f[None](x: Pointer[K iso] tag)\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  var b: K iso = K\n"
+    "  fun ref after(c: C) =>\n"
+    "    a = (Sink(consume a); @f(addressof c.a); K)\n"
+    "  fun ref before(c: C) =>\n"
+    "    a = (@f(addressof c.a); Sink(consume a); @f(addressof c.b); K)";
+
+  TEST_ERRORS_1(src, CONSUMED_FIELD_REFERENCED);
+  DO(check_error_info(0, 9, 41, "'a' is consumed here", 9, 15));
+}
+
+TEST_F(VerifyTest, InterfaceBeCallAfterConsumeInArgumentRejected)
+{
+  // The argument consumes the field, so the call runs after the consume.
+  const char* src =
+    "class iso K\n"
+    "interface tag Printer\n"
+    "  be print(k: K iso)\n"
+    "primitive P\n"
+    "  fun f() ? => error\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref m(out: Printer, c: Bool) =>\n"
+    "    a = (out.print(consume a); while c do try P.f()? end end; K)";
+
+  TEST_ERRORS_1(src, consumed_field_trait_call);
+  DO(check_error_info(0, 9, 13, "'a' is consumed here", 9, 20));
+}
+
+TEST_F(VerifyTest, WriteToTargetConsumedOnOtherPathRejected)
+{
+  // One path consumes the object, and the other consumes its field. The write
+  // to the object is an error for the second path.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "  fun h(x: H) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "class G\n"
+    "  var h: H = H\n"
+    "primitive P\n"
+    "  fun root(x: H, i: H, b: Bool) =>\n"
+    "    var h = x\n"
+    "    h.a = (\n"
+    "      if b then Sink.h(consume h) else Sink(consume h.a) end\n"
+    "      h = i\n"
+    "      K)\n"
+    "  fun earlier_target(x: G, y: G, i: H, b: Bool) =>\n"
+    "    (x.h, y.h.a) = (\n"
+    "      if b then Sink.h(consume x.h) else Sink(consume y.h.a) end\n"
+    "      (i, K))";
+
+  const char* errs[] = {
+    consumed_field_parent_write,
+    consumed_field_parent_write,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 14, 7, "'h.a' is consumed here", 13, 45));
+  DO(check_error_info(1, 17, 7, "'y.h.a' is consumed here", 18, 47));
+}
+
+TEST_F(VerifyTest, WriteAfterRejectedConsumeOfTargetReportsOnce)
+{
+  // Each method consumes something that it can't consume and writes it again.
+  // That is one mistake, at the consume.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class H\n"
+    "  var a: K iso = K\n"
+    "class G\n"
+    "  var h: H = H\n"
+    "primitive P\n"
+    "  fun id(h: H): H => h\n"
+    "  fun root(x: H) =>\n"
+    "    var h = x\n"
+    "    h.a = (Sink(consume h.a); h = id(consume h); K)\n"
+    "  fun parent(g: G) =>\n"
+    "    g.h.a = (Sink(consume g.h.a); g.h = id(consume g.h); K)\n"
+    "  fun two_objects(x: H, y: H) =>\n"
+    "    (x.a, y.a) = (Sink(consume x.a); Sink(consume y.a); (K, K))";
+
+  const char* errs[] = {
+    consumed_field_parent_consume,
+    consumed_field_parent_consume,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 12, 38, "'h.a' is consumed here", 12, 17));
+  DO(check_error_info(1, 14, 44, "'g.h.a' is consumed here", 14, 19));
+  DO(check_error_info(2, 16, 52, "'x.a' is consumed here", 16, 24));
+}
+
+TEST_F(VerifyTest, InnerAssignmentToFieldOnOtherBranchCompiles)
+{
+  // The outer assignment consumes the field on one branch, and an inner one
+  // consumes and writes it on the other.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref m(b: Bool) =>\n"
+    "    a = (if b then Sink(consume a) else a = (Sink(consume a); K) end; K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ActorCallsThatUseFieldAfterConsumeCompiles)
+{
+  // A behaviour and an actor's constructor run asynchronously, possibly during
+  // the assignment. Another actor can't reach the consumed field, because the
+  // code here can write to the field's object.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "actor A\n"
+    "  new make() => C.w()\n"
+    "  be b() => C.w()\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref w() => a = K\n"
+    "  fun ref m(x: A) =>\n"
+    "    a = (Sink(consume a); x.b(); x.>b(); A.make(); K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ErrorOfOuterConsumeNotRepeatedInInnerAssignment)
+{
+  // Both calls of `w` run after the outer consume, so they have the same error,
+  // the write in `w`. It is reported once, although the inner assignment
+  // consumes the field again between the calls. That second consume is an
+  // error, and so is the write by the inner assignment when `c` is true.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref w() => a = K\n"
+    "  fun ref m(c: Bool) =>\n"
+    "    a = (\n"
+    "      Sink(consume a)\n"
+    "      a = (w(); if c then None else Sink(consume a) end; w(); K)\n"
+    "      K)";
+
+  const char* errs[] = {
+    CONSUMED_FIELD_REFERENCED,
+    consumed_read,
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_info(0, 6, 18, "'a' is consumed here", 9, 12));
+  DO(check_error_info(1, 10, 50, "'a' is consumed here", 9, 12));
+  DO(check_error_info(2, 10, 7, "'a' is consumed here", 9, 12));
+}
+
+TEST_F(VerifyTest, IntersectionMembersCheckedOnceInNestedCalls)
+{
+  // Each `gN` calls `gN+1` from both of its members, and the first member has
+  // an error. The check of the second member uses what the check of the first
+  // one learned about `gN+1`. Without that, the time doubles with each `gN`.
+  const size_t depth = 60;
+  std::string src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso\n"
+    "  new create() => a = K\n"
+    "  fun ref m() =>\n"
+    "    a = (Sink(consume a); F.g0[Z](Z); K)\n"
+    "class Z\n"
+    "  fun m() => None\n";
+
+  std::string functions = "primitive F\n";
+
+  for(size_t i = 0; i < depth; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = std::to_string(i + 1);
+    functions += "  fun g" + n + "[U: ((A" + n + " | Z) & (B" + n +
+      " | Z))](u: U) => u.m()\n";
+    src += "class A" + n + "\n"
+      "  fun m() => F.g" + next + "[Z](Z); C.a = K\n"
+      "class B" + n + "\n"
+      "  fun m() => F.g" + next + "[Z](Z)\n";
+  }
+
+  src += functions + "  fun g" + std::to_string(depth) + "[U: Z](u: U) => None";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, DefaultArgOfNestedPartialApplicationsCheckedOnce)
+{
+  // Each `lN` calls one of two lambdas that both call `lN-1`, and none of the
+  // calls has an argument. The time doubles with each `lN` if the check of the
+  // omitted argument runs again for each lambda that calls `lN-1`.
+  const size_t depth = 60;
+  std::string src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class A\n"
+    "  fun f(x: U8 = 0) => None\n"
+    "class B\n"
+    "  fun f(x: U8 = 0) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref m(b: Bool, x: A, y: B) =>\n"
+    "    let l0 = if b then x~f() else y~f() end\n";
+
+  for(size_t i = 1; i <= depth; i++)
+  {
+    std::string prev = "l" + std::to_string(i - 1);
+    src += "    let l" + std::to_string(i) + " = if b then " + prev +
+      "~apply() else " + prev + "~apply() end\n";
+  }
+
+  src += "    a = (Sink(consume a); l" + std::to_string(depth) + "(); K)";
+
+  TEST_COMPILE(src.c_str());
 }

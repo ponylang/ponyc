@@ -23,6 +23,10 @@ bool check_method_typeargs(pass_opt_t* opt, ast_t* method, ast_t* typeargs);
 
 bool method_check_type_params(pass_opt_t* opt, ast_t** astp);
 
+// Whether `ast` is a reference to a method, with or without type arguments. The
+// references of partial applications, such as TK_FUNAPP, don't count.
+bool is_method_ref(ast_t* ast);
+
 // Returns ref without its type arguments. A reference to a generic method
 // wraps the unqualified reference and its type arguments.
 ast_t* method_ref_unqualified(ast_t* ref);

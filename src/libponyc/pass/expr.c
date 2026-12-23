@@ -392,7 +392,7 @@ static ast_t* call_funtype(pass_opt_t* opt, ast_t* receiver, ast_t* recv_type)
   }
 
   ast_t* r_fun = deferred_reify_method_def(fun, fun->ast, opt);
-  ast_t* funtype = type_for_fun(r_fun);
+  ast_t* funtype = type_for_fun(r_fun, fun->ast);
   ast_free_unattached(r_fun);
   deferred_reify_free(fun);
   return funtype;

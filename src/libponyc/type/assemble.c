@@ -484,9 +484,9 @@ ast_t* type_for_this(pass_opt_t* opt, ast_t* ast, token_id cap,
   return type_for_class(opt, t->frame->type, ast, cap, ephemeral, false);
 }
 
-ast_t* type_for_fun(ast_t* ast)
+ast_t* type_for_fun(ast_t* method, ast_t* source)
 {
-  AST_GET_CHILDREN(ast, cap, name, typeparams, params, result);
+  AST_GET_CHILDREN(method, cap, name, typeparams, params, result);
   token_id fcap = ast_id(cap);
 
   if(fcap == TK_NONE)
@@ -498,9 +498,15 @@ ast_t* type_for_fun(ast_t* ast)
   ast_t* clean_params = ast_dup(params);
 
   for(ast_t* p = ast_child(clean_params); p != NULL; p = ast_sibling(p))
+  {
     ast_settype(p, NULL);
+    ast_t* def_arg = ast_childidx(p, 2);
 
-  BUILD(fun, ast,
+    if(ast_id(def_arg) != TK_NONE)
+      ast_setdata(def_arg, source);
+  }
+
+  BUILD(fun, method,
     NODE(TK_FUNTYPE,
       NODE(fcap) TREE(typeparams) TREE(clean_params) TREE(result)));
 

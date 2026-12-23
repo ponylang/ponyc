@@ -153,7 +153,10 @@ static bool constructor_type(pass_opt_t* opt, ast_t* ast, token_id cap,
   return false;
 }
 
-static bool method_access(pass_opt_t* opt, ast_t* ast, ast_t* method)
+// `method` is `source` with the type arguments of the receiver of `ast`, and
+// with the type of the receiver for `this`.
+static bool method_access(pass_opt_t* opt, ast_t* ast, ast_t* method,
+  ast_t* source)
 {
   AST_GET_CHILDREN(method, cap, id, typeparams, params, result);
 
@@ -186,7 +189,7 @@ static bool method_access(pass_opt_t* opt, ast_t* ast, ast_t* method)
       return false;
   }
 
-  ast_settype(ast, type_for_fun(method));
+  ast_settype(ast, type_for_fun(method, source));
 
   return is_method_called(opt, ast);
 }
@@ -254,13 +257,13 @@ static bool type_access(pass_opt_t* opt, ast_t** astp)
       break;
 
     case TK_NEW:
-      ret = method_access(opt, ast, r_find);
+      ret = method_access(opt, ast, r_find, find->ast);
       break;
 
     case TK_FUN:
       if(ast_id(ast_child(r_find)) == TK_AT)
       {
-        ret = method_access(opt, ast, r_find);
+        ret = method_access(opt, ast, r_find, find->ast);
         break;
       }
       //fallthrough
@@ -480,7 +483,7 @@ static bool member_access(pass_opt_t* opt, ast_t* ast)
     case TK_NEW:
     case TK_BE:
     case TK_FUN:
-      ret = method_access(opt, ast, r_find);
+      ret = method_access(opt, ast, r_find, find->ast);
       break;
 
     default:
