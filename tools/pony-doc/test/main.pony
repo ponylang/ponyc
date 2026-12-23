@@ -48,6 +48,9 @@ actor \nodoc\ Main is TestList
     test(_TestDefaultValueNestedGenerics)
     test(_TestDefaultValueStringWithDelimiters)
 
+    // Capability set tests
+    test(_TestCapabilitySets)
+
     // Inherited method tests
     test(_TestInheritedMethodTypeParamNames)
     test(_TestInheritedMethodNodoc)

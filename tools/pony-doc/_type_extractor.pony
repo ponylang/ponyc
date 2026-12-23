@@ -270,10 +270,8 @@ primitive _TypeExtractor
 
   fun get_cap(cap_node: ast.AST box): (String | None) =>
     """
-    Returns the capability string for a cap AST node.
-
-    Handles TK_ISO through TK_TAG plus TK_CAP_READ, TK_CAP_SEND,
-    TK_CAP_SHARE. Returns `None` for TK_NONE or unrecognized tokens.
+    Returns the capability or capability set in `cap_node`, or `None` if it has
+    neither.
     """
     _get_cap(cap_node)
 
@@ -287,7 +285,9 @@ primitive _TypeExtractor
     | ast.TokenIds.tk_tag()
     | ast.TokenIds.tk_cap_read()
     | ast.TokenIds.tk_cap_send()
-    | ast.TokenIds.tk_cap_share() =>
+    | ast.TokenIds.tk_cap_share()
+    | ast.TokenIds.tk_cap_alias()
+    | ast.TokenIds.tk_cap_any() =>
       cap_node.get_print()
     else
       None

@@ -101,11 +101,8 @@ class val DocThis
 
 class val DocCapability
   """
-  A bare capability token (iso, trn, ref, val, box, tag).
-
-  Also holds generic capabilities (#read, #send, #share) when used
-  for entity or method cap fields via `doc_get_cap()`. Does not
-  include #alias or #any.
+  A capability on the left side of a viewpoint type, such as the `box` in
+  `box->A`.
   """
   let name: String
 
