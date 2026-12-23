@@ -7,6 +7,18 @@ inferred, swapped: 12
 two
 one
 partial: 12
+two
+one
+argument type: 12
+two
+one
+apply: 12
+two
+one
+default: 12
+two
+one
+capability: 12
 one
 two
 not sendable: 12

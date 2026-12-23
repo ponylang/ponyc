@@ -14,6 +14,33 @@ class Generic
   fun put[T: Any val](value: T, width: U32, height: U32): U32 =>
     (width * 10) + height
 
+interface TextOnly
+  fun put(value: String, width: U32, height: U32): U32
+interface ByteOnly
+  fun put(value: U8, height: U32, width: U32): U32
+
+class Either
+  fun put(value: (String | U8), width: U32, height: U32): U32 =>
+    (width * 10) + height
+
+interface TextApply
+  fun apply(value: String, width: U32, height: U32): U32
+interface ByteApply
+  fun apply(value: U8, height: U32, width: U32): U32
+
+class EitherApply
+  fun apply(value: (String | U8), width: U32, height: U32): U32 =>
+    (width * 10) + height
+
+interface DefaultText
+  fun put[T: Stringable val = String](value: T, width: U32, height: U32): U32
+interface AnyCapText
+  fun put[T: Stringable box](value: T, width: U32, height: U32): U32
+
+class AnyCap
+  fun put[T: Any #read](value: T, width: U32, height: U32): U32 =>
+    (width * 10) + height
+
 interface Reads
   fun box put(width: U32, height: U32, note: Note box): U32
   fun reads() => None
@@ -60,6 +87,15 @@ actor Main
       generic.put("hi" where height = two(), width = one()))
     let partial = generic~put("hi")
     show("partial", partial(where height = two(), width = one()))
+
+    let either: (TextOnly & ByteOnly) = Either
+    show("argument type", either.put("hi" where height = two(), width = one()))
+    let callable: (TextApply & ByteApply) = EitherApply
+    show("apply", callable("hi" where height = two(), width = one()))
+    let default: (DefaultText & Numbers) = Generic
+    show("default", default.put("hi" where height = two(), width = one()))
+    let any_cap: (AnyCapText & Numbers) = AnyCap
+    show("capability", any_cap.put("hi" where height = two(), width = one()))
 
     let board: (Reads trn & Writes trn) = recover trn Board end
     let note: Note ref = Note
