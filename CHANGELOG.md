@@ -495,6 +495,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix bare lambdas and `__loc` clashing with `use` aliases ([PR #8375](https://github.com/ponylang/ponyc/pull/8375))
 - Fix a missing `else` counting when nothing can reach it ([PR #8374](https://github.com/ponylang/ponyc/pull/8374))
 - Fix pony-lsp leaving out parts of types and signatures ([PR #8379](https://github.com/ponylang/ponyc/pull/8379))
+- Fix pony-lsp scanning your home directory when Kate starts it ([PR #8364](https://github.com/ponylang/ponyc/pull/8364))
 
 ### Added
 
