@@ -45,6 +45,9 @@ PONY_EXTERN_C_END
 // gencshim.cc.
 void cshim_target_args(pass_opt_t* opt, std::vector<const char*>& args);
 
+// Append the cc1 arguments for the optimization of a C shim.
+void cshim_optimization_args(pass_opt_t* opt, std::vector<const char*>& args);
+
 // Write C source for a by-value FFI thunk into buf. The thunk wraps
 // f_name, accepting Pony-style pointers and dereferencing them for the
 // real C call. Returns false and reports through errors on unsupported

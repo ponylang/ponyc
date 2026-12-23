@@ -635,6 +635,17 @@ static bool has_math_errno(pass_opt_t* opt, const llvm::Triple& triple)
 // to ""), and that a comma-separated feature string round-trips to one
 // -target-feature each. The optimization level, debug info and unwind/frame
 // hygiene stay inline in gencshim.
+//
+// `clang -### --target=<triple> -O2 -c file.c` prints the options that the
+// clang command uses. These are left out:
+// - options that don't change what correct C code does: the CPU to tune for
+//   (-tune-cpu), code for an executable only (-pic-is-pie), frame pointers in
+//   optimized code (-mframe-pointer), -enable-tlsdesc, and on macOS
+//   -fregister-global-dtors-with-atexit
+// - options that only matter for C++, Objective-C, warnings or debuggers
+// - -fwrapv on Windows, which -fms-compatibility includes
+// - branch protection for OpenBSD on arm64 (-mbranch-target-enforce and
+//   -msign-return-address), which is untested
 void cshim_target_args(pass_opt_t* opt, std::vector<const char*>& args)
 {
   llvm::Triple triple(opt->triple);
@@ -695,6 +706,10 @@ void cshim_target_args(pass_opt_t* opt, std::vector<const char*>& args)
   if(has_math_errno(opt, triple))
     args.push_back("-fmath-errno");
 
+  // Joins a multiplication and an addition into one operation, if the CPU has
+  // it.
+  args.push_back("-ffp-contract=on");
+
   // Microsoft's compiler never assumes that pointers to different types point
   // to different memory.
   if(triple.isWindowsMSVCEnvironment())
@@ -706,14 +721,22 @@ void cshim_target_args(pass_opt_t* opt, std::vector<const char*>& args)
     args.push_back("-fblocks");
     args.push_back("-stack-protector");
     args.push_back("1");
+    // Apple's malloc doesn't align memory to more than this.
+    args.push_back("-fmax-type-align=16");
   }
 
-  // OpenBSD's level protects more functions than Apple's.
   if(triple.isOSOpenBSD())
   {
+    // This level protects more functions than Apple's.
     args.push_back("-stack-protector");
     args.push_back("2");
   }
+
+  // The system's C compiler uses emulated thread-local storage. C code that's
+  // compiled without it can't use a thread-local variable of a library that has
+  // it.
+  if(triple.hasDefaultEmulatedTLS())
+    args.push_back("-femulated-tls");
 
   if(target_enforces_branch_tracking(opt->triple))
   {
@@ -728,6 +751,21 @@ void cshim_target_args(pass_opt_t* opt, std::vector<const char*>& args)
     args.push_back("-pic-level");
     args.push_back("2");
   }
+}
+
+
+void cshim_optimization_args(pass_opt_t* opt, std::vector<const char*>& args)
+{
+  if(!opt->release)
+  {
+    args.push_back("-O0");
+    return;
+  }
+
+  // cc1 doesn't turn on the vectorizers at -O2. The clang command does.
+  args.push_back("-O2");
+  args.push_back("-vectorize-loops");
+  args.push_back("-vectorize-slp");
 }
 
 
@@ -840,7 +878,7 @@ bool gencshim(ast_t* program, pass_opt_t* opt)
   // Factored out so it has an asserting test -- see cshim_target_args above.
   cshim_target_args(opt, common);
 
-  common.push_back(opt->release ? "-O2" : "-O0");
+  cshim_optimization_args(opt, common);
 
   if(!opt->release && !opt->strip_debug)
     common.push_back("-debug-info-kind=standalone");

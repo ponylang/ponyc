@@ -1223,19 +1223,43 @@ TEST_F(CShimTest, ShimTargetArgsHaveThePlatformsDefaults)
     cshim_target_args(&opt, args);
     EXPECT_EQ(target.unsigned_char, cshim_args_has(args, "-fno-signed-char"));
     EXPECT_EQ(target.math_errno, cshim_args_has(args, "-fmath-errno"));
+    EXPECT_TRUE(cshim_args_has(args, "-ffp-contract=on"));
     EXPECT_EQ(target.relaxed_aliasing,
       cshim_args_has(args, "-relaxed-aliasing"));
     EXPECT_EQ(target.apple, cshim_args_has(args, "-fdefine-target-os-macros"));
     EXPECT_EQ(target.apple, cshim_args_has(args, "-fblocks"));
+    EXPECT_EQ(target.apple, cshim_args_has(args, "-fmax-type-align=16"));
     EXPECT_EQ(target.branch_tracking,
       cshim_args_has(args, "-fcf-protection=branch"));
     EXPECT_EQ(target.branch_tracking, cshim_args_has(args, "-fno-jump-tables"));
     EXPECT_EQ(target.stack_protector != NULL,
       cshim_args_has(args, "-stack-protector"));
 
+    bool emulated_tls = (triple.find("openbsd") != std::string::npos) ||
+      (triple.find("android") != std::string::npos);
+    EXPECT_EQ(emulated_tls, cshim_args_has(args, "-femulated-tls"));
+
     if(target.stack_protector != NULL)
       EXPECT_TRUE(cshim_args_pair(args, "-stack-protector",
         target.stack_protector));
+  }
+}
+
+TEST_F(CShimTest, ShimsAreVectorizedInReleaseBuildsOnly)
+{
+  pass_opt_t opt;
+  memset(&opt, 0, sizeof(opt));
+
+  for(bool release : {true, false})
+  {
+    SCOPED_TRACE(release);
+    opt.release = release;
+    std::vector<const char*> args;
+    cshim_optimization_args(&opt, args);
+    EXPECT_EQ(release, cshim_args_has(args, "-O2"));
+    EXPECT_EQ(release, cshim_args_has(args, "-vectorize-loops"));
+    EXPECT_EQ(release, cshim_args_has(args, "-vectorize-slp"));
+    EXPECT_EQ(!release, cshim_args_has(args, "-O0"));
   }
 }
 
