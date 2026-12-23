@@ -541,6 +541,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash on `this->` written in a bare lambda ([PR #8492](https://github.com/ponylang/ponyc/pull/8492))
 - Fix call that passed arguments to the wrong parameters on a union of equivalent types ([PR #8483](https://github.com/ponylang/ponyc/pull/8483))
 - Fix wrong numbers passed to C after `...` ([PR #8501](https://github.com/ponylang/ponyc/pull/8501))
+- Fix valid object literals rejected when they use an outer variable or field ([PR #8513](https://github.com/ponylang/ponyc/pull/8513))
 
 ### Added
 
