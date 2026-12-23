@@ -63,8 +63,7 @@ void gengc_error_exit_poll(compile_t* c);
 
 // True if construct should poll at the end of each branch: it is an `if`,
 // `match` or `try` in a recursive collecting copy, and nothing after it needs
-// the copy's frame before the copy returns. One inside the expression of a
-// `return` doesn't poll per branch.
+// the copy's frame before the copy returns.
 bool gengc_polls_branches(compile_t* c, ast_t* construct);
 
 LLVMValueRef gengc_call(compile_t* c, ast_t* site, reach_type_t* t,

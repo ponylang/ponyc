@@ -3896,11 +3896,10 @@ TEST_F(CodegenOptimisationTest, TailCallToNonRecursiveCopyKeepsExitPoll)
   EXPECT_EQ(3u, polls_in("Main$ref_climb_", ".gc"));
 }
 
-TEST_F(CodegenOptimisationTest, ReturnedIfDoesNotPollBranches)
+TEST_F(CodegenOptimisationTest, ReturnedIfBeforeAThenClauseDoesNotPollBranches)
 {
-  // An `if` under `return` doesn't poll in its branches, because a then
-  // clause like this one can run after it and use held. The `return` polls
-  // once, after the then clause.
+  // The then clause runs after the `if` and uses held, so a poll in a branch
+  // could free it. The `return` polls once, after the then clause.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
@@ -4133,6 +4132,24 @@ TEST_F(CodegenOptimisationTest, CallInTailPositionPassesNoFrameAndIsATailCall)
       "      WALK\n      a\n    end", "Array[U64]", 3},
     {"    if n == 0 then\n      a\n    else\n      WALK\n    end",
       "Array[U64]", 2},
+    // The ways out that don't go through the `return` still poll.
+    {"    if n > 0 then return WALK end\n    7", "U64", 2},
+    {"    if n > 0 then return WALK end\n    this", "Walker", 2},
+    {"    if n > 0 then return WALK end\n    use_it(a)\n    a", "Array[U64]",
+      2},
+    {"    if n > 0 then return if n == 9 then 8 else WALK end end\n    7",
+      "U64", 3},
+    {"    if n > 0 then\n      return match n\n      | 9 => 8\n"
+      "      else WALK\n      end\n    end\n    7", "U64", 3},
+    // A `then` clause that needs no frame can run after the call.
+    {"    try\n      if n == 0 then error end\n      return WALK\n    end\n"
+      "    7", "U64", 2},
+    {"    try\n      if n == 0 then error end\n      return WALK\n"
+      "    then\n      None\n    end\n    7", "U64", 2},
+    {"    try\n      if n > 0 then error end\n    else\n      return WALK\n"
+      "    then\n      None\n    end\n    7", "U64", 2},
+    {"    try\n      if n == 0 then error end\n      let r = WALK\n"
+      "      return r\n    end\n    7", "U64", 2},
   };
   for(auto& program : programs)
   {
@@ -4440,6 +4457,12 @@ TEST_F(CodegenOptimisationTest, CallNotInTailPositionPassesItsFrame)
     {"    try\n      if n == 9 then error end\n"
       "      if n > 0 then\n        WALK\n        return\n      end\n"
       "    then\n      use_it(a)\n    end", "None"},
+    {"    try\n      if n == 0 then error end\n      return WALK\n"
+      "    then\n      use_it(a)\n    end\n    7", "U64"},
+    // Only the outer clause reads `a`.
+    {"    try\n      try\n        if n == 0 then error end\n"
+      "        return WALK\n      then\n        None\n      end\n"
+      "    then\n      use_it(a)\n    end\n    7", "U64"},
   };
   for(auto& program : programs)
   {
@@ -4534,6 +4557,107 @@ static bool is_collecting(llvm::CallInst* call)
   return call->getCalledFunction()->getName().contains(".gc");
 }
 
+// deep can't call walk. Only the `then` clause reads `a` after the call.
+TEST_F(CodegenOptimisationTest, ReturnedCallRootsWhatAThenClauseReads)
+{
+  opt.release = true;
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n, Array[U64])\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64, a: Array[U64]): U64 =>\n"
+    "    try\n"
+    "      if n == 10 then error end\n"
+    "      return deep(n)\n"
+    "    then\n"
+    "      use_it(a)\n"
+    "    end\n"
+    "    7\n"
+    "  fun ref deep(n: U64): U64 =>\n"
+    "    Array[U64]\n"
+    "    if n > 0 then return deep(n - 1) end\n"
+    "    7\n"
+    "  fun ref use_it(a: Array[U64]) => None";
+  TEST_COMPILE(src);
+  auto copies = functions_named("Walker$ref_walk_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  size_t calls = 0;
+  for(auto& inst : llvm::instructions(*copies[0]))
+  {
+    auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+    if(call == nullptr || call->getCalledFunction() == nullptr ||
+      !call->getCalledFunction()->getName().starts_with("Walker$ref_deep_"))
+      continue;
+    calls++;
+    EXPECT_TRUE(is_collecting(call));
+    EXPECT_FALSE(passes_parent_frame(call));
+  }
+  EXPECT_EQ(1u, calls);
+  // The frame record holds `this` and `a`.
+  size_t in_frame = 0;
+  for(auto& inst : llvm::instructions(*copies[0]))
+    if(auto* frame = llvm::dyn_cast<llvm::AllocaInst>(&inst))
+      if(frame->getName().starts_with("gc_frame"))
+        if(auto* type = llvm::dyn_cast<llvm::StructType>(
+          frame->getAllocatedType()))
+          in_frame = type->getNumElements() - 2;
+  EXPECT_EQ(2u, in_frame);
+}
+
+// The dispose runs after the call and needs `d`. The roots of a `with` block
+// can't be traced.
+TEST_F(CodegenOptimisationTest, ReturnedCallInAWithBlockIsOrdinary)
+{
+  opt.release = true;
+  std::string src = walk_program(
+    "    with d = Disposes do\n"
+    "      if n > 0 then return WALK end\n"
+    "    end\n"
+    "    7", "U64") + "\nclass Disposes\n"
+    "  new ref create() => None\n"
+    "  fun ref dispose() => None";
+  TEST_COMPILE(src.c_str());
+  auto copies = functions_named("Walker$ref_walk_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  auto calls = walker_calls(copies[0]);
+  ASSERT_EQ(1u, calls.size());
+  EXPECT_FALSE(is_collecting(calls[0]));
+}
+
+// A poll in a branch of the inner `if` could free `d` before its dispose.
+TEST_F(CodegenOptimisationTest, ReturnedIfInAWithBlockDoesNotPollBranches)
+{
+  std::string src = walk_program(
+    "    with d = Disposes do\n"
+    "      if n > 0 then return if n == 9 then 8 else 6 end end\n"
+    "    end\n"
+    "    if n > 5 then WALK else 7 end", "U64") + "\nclass Disposes\n"
+    "  new ref create() => None\n"
+    "  fun ref dispose() => None";
+  TEST_COMPILE(src.c_str());
+  // The entry, the `return`, and both branches of the last `if`. The recursive
+  // call is ordinary, because the roots after a `with` block can't be traced.
+  EXPECT_EQ(4u, polls_in("Walker$ref_walk_", ".gc"));
+}
+
+TEST_F(CodegenOptimisationTest, LoopInAReturnPolls)
+{
+  std::string src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.count(n)\n"
+    "class Walker\n"
+    "  fun ref count(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    if n > 1 then\n"
+    "      return while i < n do Array[U64]; i = i + 1 else 0 end\n"
+    "    end\n"
+    "    7";
+  TEST_COMPILE(src.c_str());
+  EXPECT_EQ(1u, polls_in("Walker$ref_count_", ".gc"));
+}
+
 // The method only reads a value that it already has after these calls. LLVM can
 // make a loop of an ordinary call then, but not of a collecting call. A debug
 // build makes no loops, so there it's a collecting call that keeps the value
@@ -4578,6 +4702,11 @@ TEST_F(CodegenOptimisationTest, CallBeforeAReadIsOrdinaryInAReleaseBuild)
       "  fun both(x: U64, y: U64): U64 => x xor y", "U64"},
     {"    if n > 0 then WALK end\n    nothing()\n  fun nothing() => None",
       "None"},
+    {"    if n > 0 then return plus_two(WALK) end\n    0\n"
+      "  fun plus_two(x: U64): U64 => x + 2", "U64"},
+    {"    try\n      if n == 0 then error end\n      return WALK\n"
+      "    then\n      nothing()\n    end\n    7\n  fun nothing() => None",
+      "U64"},
     {"    match WALK\n    | let x: Array[U64] => x\n"
       "    | let x: None => x\n    end", "(Array[U64] | None)"},
     // other could keep `this` or `a` alive, but that isn't checked.

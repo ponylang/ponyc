@@ -622,6 +622,7 @@ static bool collect_roots(compile_t* c, ast_t* site, bool loop_poll,
           return false;
         break;
       case TK_RECOVER:
+      case TK_RETURN:
         break;
       case TK_CASE:
       {
@@ -1105,6 +1106,21 @@ static ast_t* assigned_local(ast_t* stmt)
   }
 }
 
+// True if the clauses that ret, a `return`, runs after it has its value don't
+// need this method's frame.
+static bool leaves_without_frame(compile_t* c, ast_t* ret,
+  const char* readable)
+{
+  for(ast_t* block = ast_jump_next_cleanup(ret, ret); block != NULL;
+    block = ast_jump_next_cleanup(ret, block))
+  {
+    if((ast_id(block) == TK_DISPOSING_BLOCK) ||
+      !needs_no_frame(c, ast_childidx(block, 2), NULL, readable))
+      return false;
+  }
+  return true;
+}
+
 // True if nothing after stmt in its sequence needs this method's frame. result
 // declares the local that holds the value of stmt, or is NULL. Sets returned to
 // the expression of a `return` that follows, if there is one.
@@ -1127,7 +1143,7 @@ static bool ends_sequence(compile_t* c, ast_t* stmt, ast_t* result,
     {
       *returned = ast_child(next);
       return needs_no_frame(c, *returned, result, readable) &&
-        (ast_jump_next_cleanup(next, next) == NULL);
+        leaves_without_frame(c, next, readable);
     }
     if(!needs_no_frame(c, next, result, readable))
       return false;
@@ -1207,7 +1223,7 @@ static const char* returned_name(compile_t* c)
 // the code that runs in between doesn't need the method's frame. That code
 // reads no root, except a local that holds the value of ast, and allocates only
 // to box a value. ast can be in a branch of an `if`, `match` or `try` that is
-// in tail position itself.
+// in tail position itself, or in the expression of a `return`.
 //
 // If within isn't NULL, the check stops at within and ignores what runs after
 // it. ast must then be inside within, or in a sequence that ends with a
@@ -1304,10 +1320,12 @@ static bool tail_position(compile_t* c, ast_t* ast, ast_t* within,
         break;
       }
 
+      case TK_RETURN:
+        // If within is outside this `return`, the method never gets to the end
+        // of within.
+        return (within == NULL) && leaves_without_frame(c, parent, readable);
+
       default:
-        // This includes a `return`: a `then` clause or a dispose can run
-        // after its value is computed and read locals that a branch poll
-        // wouldn't root. The `return` polls after them instead.
         return false;
     }
     result = NULL;
