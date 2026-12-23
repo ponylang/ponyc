@@ -4116,6 +4116,15 @@ TEST_F(CodegenOptimisationTest, CallInTailPositionPassesNoFrameAndIsATailCall)
     {"    use_it(a)\n    if n == 0 then 7 else WALK end", "U64", 2},
     // The address isn't in the stack frame.
     {"    @keep(addressof f)\n    if n == 0 then 7 else WALK end", "U64", 2},
+    // The called copy keeps `this` alive, because it returns `this` too.
+    {"    if n == 0 then return this end\n    WALK\n    this", "Walker", 2},
+    {"    if n > 0 then WALK end\n    this", "Walker", 2},
+    {"    if n > 0 then\n      WALK\n    else\n      use_it(a)\n    end\n"
+      "    this", "Walker", 2},
+    {"    match n\n    | 0 => f = 1\n    | 1 => use_it(a)\n    else WALK\n"
+      "    end\n    this", "Walker", 3},
+    {"    if n > 0 then\n      WALK\n      return this\n    end\n"
+      "    use_it(a)\n    this", "Walker", 2},
   };
   for(auto& program : programs)
   {
@@ -4133,6 +4142,264 @@ TEST_F(CodegenOptimisationTest, CallInTailPositionPassesNoFrameAndIsATailCall)
   }
 }
 
+// The number of calls to `callee` in fn that come after a call to a function
+// whose name starts with `prefix`, in the same block.
+static size_t calls_after(llvm::Function* fn, const char* prefix,
+  const char* callee)
+{
+  size_t count = 0;
+  for(auto& block : *fn)
+  {
+    bool after = false;
+    for(auto& inst : block)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+      if(call == nullptr || call->getCalledFunction() == nullptr)
+        continue;
+      llvm::StringRef name = call->getCalledFunction()->getName();
+      count += after && (name == callee);
+      after |= name.starts_with(prefix);
+    }
+  }
+  return count;
+}
+
+// A call that returns a Pointer tells the runtime that the actor has one. After
+// a tail call, the caller does that.
+TEST_F(CodegenOptimisationTest, OnlyTheCallerMarksAPointerFromATailCall)
+{
+  opt.release = true;
+  struct
+  {
+    std::string type;
+    std::string value;
+  } const pointers[] = {
+    {"Pointer[U64]", "Pointer[U64]"},
+    {"NullablePointer[S]", "NullablePointer[S].none()"}};
+  for(auto& [type, value] : pointers)
+  {
+    SCOPED_TRACE(type);
+    std::string src = std::string("struct S\n"
+      "actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) =>\n"
+      "    let p = Walker(") + value + ").walk(n)\n"
+      "    Walker(p)\n"
+      "class Walker\n"
+      "  let _p: " + type + "\n"
+      "  new create(p: " + type + ") => _p = p\n"
+      "  fun ref walk(n: U64): " + type + " =>\n"
+      "    Array[U64]\n"
+      "    if n == 0 then _p else walk(n - 1) end";
+    TEST_COMPILE(src.c_str());
+
+    auto copies = functions_named("Walker$ref_walk_", ".gc");
+    ASSERT_EQ(1u, copies.size());
+    ASSERT_EQ(1u, self_calls(copies[0]).size());
+    EXPECT_TRUE(self_calls(copies[0])[0]->isTailCall());
+    EXPECT_EQ(0u, calls_after(copies[0], "Walker$ref_walk_",
+      "ponyint_gc_native_alias"));
+
+    size_t marks = 0;
+    for(auto* behavior : functions_named("Main$tag_run_", ""))
+      marks += calls_after(behavior, "Walker$ref_walk_",
+        "ponyint_gc_native_alias");
+    EXPECT_GT(marks, 0u);
+  }
+}
+
+// Only the result of the tail call goes to the caller without a mark.
+TEST_F(CodegenOptimisationTest, APointerFromAnotherCallIsMarked)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n)\n"
+    "class Walker\n"
+    "  var _p: Pointer[U64] = Pointer[U64]\n"
+    "  fun ref walk(n: U64): Pointer[U64] =>\n"
+    "    Array[U64]\n"
+    "    if n > 2 then\n"
+    "      walk(n - 1)\n"
+    "    else\n"
+    "      let q = other()\n"
+    "      _p = q\n"
+    "      q\n"
+    "    end\n"
+    "  fun ref other(): Pointer[U64] => _p";
+  opt.release = true;
+  TEST_COMPILE(src);
+  auto copies = functions_named("Walker$ref_walk_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  EXPECT_EQ(0u, calls_after(copies[0], "Walker$ref_walk_",
+    "ponyint_gc_native_alias"));
+  EXPECT_EQ(1u, calls_after(copies[0], "Walker$ref_other_",
+    "ponyint_gc_native_alias"));
+}
+
+TEST_F(CodegenOptimisationTest, BranchPollsRootThisIfTheMethodReturnsIt)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n)\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64): Walker =>\n"
+    "    if n > 0 then walk(n - 1) else Array[U64] end\n"
+    "    this";
+  TEST_COMPILE(src);
+  EXPECT_EQ(1u, rooted_result_polls("Walker$ref_walk_"));
+}
+
+TEST_F(CodegenOptimisationTest, BranchPollsRootThisAndAValueThatIsAssigned)
+{
+  // The assignment can still read the value of the branch after its poll.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n)\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64): Walker =>\n"
+    "    if n > 0 then walk(n - 1) end\n"
+    "    let r = if n > 1 then Array[U64] else Array[U64] end\n"
+    "    this";
+  TEST_COMPILE(src);
+  // Both in each branch of the second `if`.
+  EXPECT_EQ(4u, rooted_result_polls("Walker$ref_walk_"));
+}
+
+TEST_F(CodegenOptimisationTest, BranchWithAnUntraceableValueLeavesTheLastPoll)
+{
+  for(const char* result : {"Walker", "None"})
+  {
+    SCOPED_TRACE(result);
+    std::string src = std::string("struct Cell\n"
+      "actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) => Walker.walk(n)\n"
+      "class Walker\n"
+      "  fun ref walk(n: U64): ") + result + " =>\n"
+      "    if n > 0 then walk(n - 1) end\n"
+      "    Array[U64]\n"
+      "    recover if n == 3 then Cell else Cell end end\n"
+      "    " + (std::string(result) == "None" ? "None" : "this");
+    TEST_COMPILE(src.c_str());
+    // The entry and the end.
+    EXPECT_EQ(2u, polls_in("Walker$ref_walk_", ".gc"));
+  }
+}
+
+// A `then` clause that only reads `this` can run after the call. A partial call
+// can't be a tail call.
+TEST_F(CodegenOptimisationTest, TryAroundACallThatKeepsThis)
+{
+  opt.release = true;
+  struct
+  {
+    const char* body;
+    bool tail;
+  } const programs[] = {
+    {"  fun ref walk(n: U64): Walker =>\n"
+      "    Array[U64]\n"
+      "    try\n"
+      "      if n == 9 then error end\n"
+      "      if n > 0 then walk(n - 1) end\n"
+      "    then\n"
+      "      this\n"
+      "    end\n"
+      "    this", true},
+    {"  fun ref walk(n: U64): Walker ? =>\n"
+      "    Array[U64]\n"
+      "    if n == 9 then error end\n"
+      "    if n > 0 then walk(n - 1)? end\n"
+      "    this", false}};
+  for(auto& program : programs)
+  {
+    SCOPED_TRACE(program.body);
+    std::string src = std::string("actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) => ") + (program.tail ? "Walker.walk(n)\n" :
+        "try Walker.walk(n)? end\n") + "class Walker\n" + program.body;
+    TEST_COMPILE(src.c_str());
+    auto copies = functions_named("Walker$ref_walk_", ".gc");
+    ASSERT_EQ(1u, copies.size());
+    auto calls = self_calls(copies[0]);
+    ASSERT_EQ(1u, calls.size());
+    EXPECT_EQ(program.tail, calls[0]->isTailCall());
+    EXPECT_EQ(program.tail, passes_parent_frame(calls[0]));
+  }
+}
+
+// With --mutate, a method can return `None` in place of `this`.
+TEST_F(CodegenOptimisationTest, ReturningThisInAMutatedMethodPassesTheFrame)
+{
+  opt.release = true;
+  opt.mutate = true;
+  std::string src = walk_program(
+    "    if n == 0 then return this end\n    WALK\n    this", "Walker");
+  TEST_COMPILE(src.c_str());
+  auto copies = functions_named("Walker$ref_walk_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  auto calls = self_calls(copies[0]);
+  ASSERT_EQ(1u, calls.size());
+  EXPECT_FALSE(calls[0]->isTailCall());
+  EXPECT_FALSE(passes_parent_frame(calls[0]));
+}
+
+TEST_F(CodegenOptimisationTest, ActorThatReturnsThisAfterItselfIsATailCall)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => walk(n)\n"
+    "  fun ref walk(n: U64): Main =>\n"
+    "    Array[U64]\n"
+    "    if n > 0 then walk(n - 1) end\n"
+    "    this";
+  opt.release = true;
+  TEST_COMPILE(src);
+  auto copies = functions_named("Main$ref_walk_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  auto calls = self_calls(copies[0]);
+  ASSERT_EQ(1u, calls.size());
+  EXPECT_TRUE(calls[0]->isTailCall());
+  EXPECT_TRUE(passes_parent_frame(calls[0]));
+  EXPECT_EQ(2u, polls_in("Main$ref_walk_", ".gc"));
+}
+
+TEST_F(CodegenOptimisationTest, ReturningThisAfterAnotherMethodPassesTheFrame)
+{
+  // other doesn't return `this`, so it can stop keeping it alive.
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n)\n"
+    "class Walker\n"
+    "  fun \\noinline\\ ref walk(n: U64): Walker =>\n"
+    "    Array[U64]\n"
+    "    if n > 0 then other(n - 1) end\n"
+    "    this\n"
+    "  fun \\noinline\\ ref other(n: U64) =>\n"
+    "    Array[U64]\n"
+    "    if n > 0 then walk(n - 1) end";
+  opt.release = true;
+  TEST_COMPILE(src);
+  auto copies = functions_named("Walker$ref_walk_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  size_t calls = 0;
+  for(auto& inst : llvm::instructions(*copies[0]))
+  {
+    auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+    if(call == nullptr || call->getCalledFunction() == nullptr ||
+      !call->getCalledFunction()->getName().starts_with("Walker$ref_other_"))
+      continue;
+    calls++;
+    EXPECT_FALSE(call->isTailCall());
+    EXPECT_FALSE(passes_parent_frame(call));
+  }
+  EXPECT_EQ(1u, calls);
+}
+
 TEST_F(CodegenOptimisationTest, CallNotInTailPositionPassesItsFrame)
 {
   opt.release = true;
@@ -4144,7 +4411,12 @@ TEST_F(CodegenOptimisationTest, CallNotInTailPositionPassesItsFrame)
     const char* result;
   } const programs[] = {
     {"    if n == 0 then return a end\n    WALK\n    a", "Array[U64]"},
-    {"    if n == 0 then return this end\n    WALK\n    this", "Walker"},
+    // The called copy can return another object, and not keep `this` alive.
+    {"    if n == 0 then return Walker end\n    WALK\n    this", "Walker"},
+    {"    if n > 0 then\n      WALK\n      return this\n    end\n    Walker",
+      "Walker"},
+    // It's the called copy's `this` that stays alive, not this one.
+    {"    if n == 0 then return this end\n    Walker.WALK\n    this", "Walker"},
     {"    if n == 0 then return end\n    WALK\n    use_it(a)", "None"},
     {"    if n == 0 then return end\n    let r = WALK\n    use_it(a)", "None"},
     {"    let b = Array[U64]\n    if n == 0 then return b end\n"

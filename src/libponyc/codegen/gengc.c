@@ -129,6 +129,11 @@ void gengc_pointer_result(compile_t* c, ast_t* expr, LLVMValueRef value)
     value == GEN_NOTNEEDED || LLVMTypeOf(value) != c->ptr ||
     c->frame->reify == NULL)
     return;
+  // This method returns right after a tail call and keeps no copy of the
+  // pointer. Its caller gets the pointer from a call, and marks the actor then
+  // if it has to.
+  if(c->frame->function->gc_tail_result == value)
+    return;
   ast_t* receiver = c->frame->reify->thistype;
   if(ast_id(receiver) == TK_NOMINAL)
   {
@@ -810,8 +815,10 @@ static bool creates_primitive(compile_t* c, ast_t* call)
 
 // True if ast allocates nothing, except to box a value, can't raise an error,
 // and reads no receiver, parameter or local variable that the collector has to
-// know about, other than the local that result declares.
-static bool needs_no_frame(compile_t* c, ast_t* ast, ast_t* result)
+// know about, other than the local that result declares. If this_is_kept, ast
+// can also read `this`.
+static bool needs_no_frame(compile_t* c, ast_t* ast, ast_t* result,
+  bool this_is_kept)
 {
   if(reads_result(ast, result))
     return true;
@@ -826,6 +833,10 @@ static bool needs_no_frame(compile_t* c, ast_t* ast, ast_t* result)
       return true;
 
     case TK_THIS:
+      if(this_is_kept)
+        return true;
+      // fallthrough
+
     case TK_PARAMREF:
     case TK_LETREF:
     case TK_VARREF:
@@ -840,7 +851,7 @@ static bool needs_no_frame(compile_t* c, ast_t* ast, ast_t* result)
       for(ast_t* child = ast_child(ast); child != NULL;
         child = ast_sibling(child))
       {
-        if(!needs_no_frame(c, child, result))
+        if(!needs_no_frame(c, child, result, this_is_kept))
           return false;
       }
       return true;
@@ -853,8 +864,8 @@ static bool needs_no_frame(compile_t* c, ast_t* ast, ast_t* result)
 
       return gencall_is_inline(c->opt, c->frame->reify, ast) &&
         (ast_id(question) != TK_QUESTION) && (ast_id(named) == TK_NONE) &&
-        needs_no_frame(c, ast_child(postfix), result) &&
-        needs_no_frame(c, positional, result);
+        needs_no_frame(c, ast_child(postfix), result, this_is_kept) &&
+        needs_no_frame(c, positional, result, this_is_kept);
     }
 
     case TK_NONE:
@@ -862,7 +873,7 @@ static bool needs_no_frame(compile_t* c, ast_t* ast, ast_t* result)
       for(ast_t* child = ast_child(ast); child != NULL;
         child = ast_sibling(child))
       {
-        if(!needs_no_frame(c, child, result))
+        if(!needs_no_frame(c, child, result, this_is_kept))
           return false;
       }
       return true;
@@ -897,7 +908,7 @@ static ast_t* assigned_local(ast_t* stmt)
 // declares the local that holds the value of stmt, or is NULL. Sets returned to
 // the expression of a `return` that follows, if there is one.
 static bool ends_sequence(compile_t* c, ast_t* stmt, ast_t* result,
-  ast_t** returned)
+  bool this_is_kept, ast_t** returned)
 {
   for(ast_t* next = ast_sibling(stmt); next != NULL; next = ast_sibling(next))
   {
@@ -905,7 +916,7 @@ static bool ends_sequence(compile_t* c, ast_t* stmt, ast_t* result,
     if(local != NULL)
     {
       ast_t* value = ast_childidx(next, 1);
-      if(!needs_no_frame(c, value, result))
+      if(!needs_no_frame(c, value, result, this_is_kept))
         return false;
       if(reads_result(value, result))
         result = local;
@@ -914,10 +925,10 @@ static bool ends_sequence(compile_t* c, ast_t* stmt, ast_t* result,
     if(ast_id(next) == TK_RETURN)
     {
       *returned = ast_child(next);
-      return needs_no_frame(c, *returned, result) &&
+      return needs_no_frame(c, *returned, result, this_is_kept) &&
         (ast_jump_next_cleanup(next, next) == NULL);
     }
-    if(!needs_no_frame(c, next, result))
+    if(!needs_no_frame(c, next, result, this_is_kept))
       return false;
   }
   return true;
@@ -953,6 +964,46 @@ static bool polls_with_local(compile_t* c, ast_t* decl)
     !traceable_result(c, c->frame->function->reach_method);
 }
 
+static bool is_this(ast_t* ast)
+{
+  while((ast_id(ast) == TK_SEQ) && (ast_childcount(ast) == 1))
+    ast = ast_child(ast);
+
+  return ast_id(ast) == TK_THIS;
+}
+
+static bool only_returns_of_this(ast_t* ast)
+{
+  if(ast_id(ast) == TK_RETURN)
+    return is_this(ast_child(ast));
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(!only_returns_of_this(child))
+      return false;
+  }
+  return true;
+}
+
+// True if the current method always returns `this`. A mutant can return `None`.
+static bool returns_this(compile_t* c)
+{
+  if(c->opt->mutate)
+    return false;
+
+  ast_t* body = ast_childidx(c->frame->function->reify->ast, 7);
+  return is_this(ast_childlast(body)) && only_returns_of_this(body);
+}
+
+// True if site calls the current method on `this`. If the method always returns
+// `this`, the called copy keeps it alive until it returns.
+static bool calls_itself_on_this(compile_t* c, ast_t* site, reach_method_t* m)
+{
+  ast_t* postfix = ast_child(site);
+  return (m == c->frame->function->reach_method) &&
+    (ast_id(postfix) == TK_FUNREF) && is_this(ast_child(postfix));
+}
+
 // True if ast is in tail position: the current method returns after ast, and
 // the code that runs in between doesn't need the method's frame. That code
 // reads no root, except a local that holds the value of ast, and allocates only
@@ -962,7 +1013,10 @@ static bool polls_with_local(compile_t* c, ast_t* decl)
 // If within isn't NULL, the check stops at within and ignores what runs after
 // it. ast must then be inside within, or in a sequence that ends with a
 // `return` whose expression is within.
-static bool tail_position(compile_t* c, ast_t* ast, ast_t* within)
+//
+// If this_is_kept, the code that runs in between can read `this`.
+static bool tail_position(compile_t* c, ast_t* ast, ast_t* within,
+  bool this_is_kept)
 {
   ast_t* body = ast_childidx(c->frame->function->reify->ast, 7);
   ast_t* result = NULL;
@@ -983,7 +1037,7 @@ static bool tail_position(compile_t* c, ast_t* ast, ast_t* within)
       case TK_SEQ:
       {
         ast_t* returned = NULL;
-        if(!ends_sequence(c, ast, result, &returned))
+        if(!ends_sequence(c, ast, result, this_is_kept, &returned))
           return false;
         if(returned != NULL)
           return (within == NULL) || (within == returned);
@@ -1017,7 +1071,8 @@ static bool tail_position(compile_t* c, ast_t* ast, ast_t* within)
       case TK_TRY_NO_CHECK:
       {
         ast_t* then_clause = ast_childidx(parent, 2);
-        if((ast == then_clause) || !needs_no_frame(c, then_clause, NULL))
+        if((ast == then_clause) ||
+          !needs_no_frame(c, then_clause, NULL, this_is_kept))
           return false;
         ast = parent;
         break;
@@ -1041,6 +1096,21 @@ void gengc_error_exit_poll(compile_t* c)
     emit_poll(c, NULL);
 }
 
+// False if a poll at the end of the current method can trace its result, but a
+// poll with the value of construct can't.
+static bool polls_with_value(compile_t* c, ast_t* construct)
+{
+  ast_t* type = ast_type(construct);
+  if((type == NULL) || !is_result_needed(construct, c->opt))
+    return true;
+
+  type = deferred_reify(c->frame->reify, type, c->opt);
+  bool traceable = root_need(c, type) != ROOT_UNTRACEABLE;
+  ast_free_unattached(type);
+  return traceable ||
+    !traceable_result(c, c->frame->function->reach_method);
+}
+
 bool gengc_polls_branches(compile_t* c, ast_t* construct)
 {
   switch(ast_id(construct))
@@ -1050,7 +1120,8 @@ bool gengc_polls_branches(compile_t* c, ast_t* construct)
     case TK_TRY:
     case TK_TRY_NO_CHECK:
       return c->frame->function->gc_recursive_copy &&
-        tail_position(c, construct, NULL);
+        tail_position(c, construct, NULL, returns_this(c)) &&
+        polls_with_value(c, construct);
 
     default:
       return false;
@@ -1112,33 +1183,35 @@ static void keep_collecting(compile_t* c, LLVMValueRef call, bool dispatch)
   }
 }
 
+// Adds value to roots, if it needs to be a root. Frees type, the type of value,
+// or puts it in roots. Returns false if value can't be traced.
+static bool add_value_root(compile_t* c, LLVMValueRef value, ast_t* type,
+  stack_root_t** roots)
+{
+  root_need_t need = root_need(c, type);
+  if(need != ROOT_NEEDED)
+  {
+    ast_free_unattached(type);
+    return need != ROOT_UNTRACEABLE;
+  }
+
+  LLVMValueRef slot = entry_alloca(c, LLVMTypeOf(value), "gc_result");
+  LLVMBuildStore(c->builder, value, slot);
+  stack_root_t* root = POOL_ALLOC(stack_root_t);
+  root->slot = slot;
+  root->type = type;
+  root->next = *roots;
+  *roots = root;
+  return true;
+}
+
 // Polls with value as the only root, if it needs to be one. Frees type, the
 // type of value. Emits nothing if value can't be traced.
 static void poll_with_value(compile_t* c, LLVMValueRef value, ast_t* type)
 {
   stack_root_t* roots = NULL;
-  switch(root_need(c, type))
-  {
-    case ROOT_UNTRACEABLE:
-      ast_free_unattached(type);
-      return;
-
-    case ROOT_NOT_NEEDED:
-      ast_free_unattached(type);
-      break;
-
-    case ROOT_NEEDED:
-    {
-      LLVMValueRef slot = entry_alloca(c, LLVMTypeOf(value), "gc_result");
-      LLVMBuildStore(c->builder, value, slot);
-      roots = POOL_ALLOC(stack_root_t);
-      roots->slot = slot;
-      roots->type = type;
-      roots->next = NULL;
-      break;
-    }
-  }
-  emit_poll(c, roots);
+  if(add_value_root(c, value, type, &roots))
+    emit_poll(c, roots);
   free_roots(roots);
 }
 
@@ -1165,22 +1238,30 @@ void gengc_exit_poll(compile_t* c, LLVMValueRef value, ast_t* expr,
   // a value keeps its stack frame, so the stack limits how much garbage that
   // makes.
   if((f->gc_tail_call != NULL) && (expr != NULL) &&
-    tail_position(c, f->gc_tail_call, expr))
+    tail_position(c, f->gc_tail_call, expr, returns_this(c)))
   {
     keep_collecting(c, f->gc_tail_result, f->gc_tail_dispatch);
     return;
   }
 
-  if((expr != NULL) && !is_result_needed(expr, c->opt))
-  {
-    emit_poll(c, NULL);
-    return;
-  }
+  // The value is still live in this frame, if something uses it. After a
+  // branch, the method can return `this`, so that's live too. Callers' roots
+  // are in their own frames.
+  stack_root_t* roots = NULL;
+  bool traceable = true;
+  if((type != NULL) && (f->gc_receiver != NULL) && returns_this(c))
+    traceable = add_value_root(c, LLVMGetParam(codegen_fun(c), 0),
+      ast_dup(f->gc_receiver), &roots);
 
-  // Only the returned value is still live in this frame. Callers' roots are
-  // in their own frames.
-  poll_with_value(c, value, deferred_reify(f->reify,
-    (type != NULL) ? type : ast_childidx(f->reify->ast, 4), c->opt));
+  if((expr == NULL) || is_result_needed(expr, c->opt))
+    traceable = add_value_root(c, value, deferred_reify(f->reify,
+      (type != NULL) ? type : ast_childidx(f->reify->ast, 4), c->opt),
+      &roots) && traceable;
+
+  if(traceable)
+    emit_poll(c, roots);
+
+  free_roots(roots);
 }
 
 void gengc_start_copy(compile_t* c, reach_method_t* m, ast_t* body)
@@ -1597,7 +1678,9 @@ LLVMValueRef gengc_call(compile_t* c, ast_t* site, reach_type_t* t,
   // A partial call checks for an error after it, so it can't be a jump.
   bool tail = c->frame->function->gc_recursive_copy &&
     !((compile_method_t*)m->c_method)->is_partial &&
-    tail_position(c, site, NULL) && can_run_recursive(c, t, m) &&
+    tail_position(c, site, NULL,
+      calls_itself_on_this(c, site, m) && returns_this(c)) &&
+    can_run_recursive(c, t, m) &&
     (traceable_result(c, m) ||
       !traceable_result(c, c->frame->function->reach_method));
   LLVMValueRef target = NULL;
@@ -1622,8 +1705,9 @@ LLVMValueRef gengc_call(compile_t* c, ast_t* site, reach_type_t* t,
   memcpy(values, args, n * sizeof(LLVMValueRef));
   if(tail)
   {
-    // Nothing needs this method's roots after the call. The callee roots its
-    // receiver and its arguments itself.
+    // After the call, this method needs none of its roots, except `this` if
+    // calls_itself_on_this. The callee roots its receiver and its arguments
+    // itself.
     free_roots(roots);
     roots = NULL;
   }

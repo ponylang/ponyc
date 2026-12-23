@@ -1,11 +1,15 @@
 actor \nodoc\ _DeepRecursion
   """
-  Recurses deeper than the stack allows if each level keeps a stack frame. The
-  recursive call is the last thing that each method does.
+  Most of these behaviors recurse deeper than the stack allows if each level
+  keeps a stack frame. After its recursive call, each method does nothing, or
+  only returns `this`. `return_this_often` recurses a few levels many times, and
+  checks that the object that comes back stays alive.
 
   Each call from a behavior is a statement of its own: the actor can't collect
   during a call in the condition of an `if`.
   """
+  embed _chains: Array[_Chain] = Array[_Chain]
+
   be count(depth: USize) =>
     let counter = _Counter
     let total = counter.count(depth, 0)
@@ -38,6 +42,60 @@ actor \nodoc\ _DeepRecursion
   be dispatch(depth: USize) =>
     let last = _StepAgain.step(depth, _StepAgain, _StepLast)
     if last != 42 then @pony_exitcode(112) end
+
+  be return_this(depth: USize) =>
+    let deep = _Chain(1).extend(depth)
+    if not deep.is_complete(depth) then @pony_exitcode(113) end
+
+  be return_this_often(times: USize) =>
+    // Until `extend` returns, only the recursion keeps the chain alive. If a
+    // collection frees one, a later chain gets its memory. The depth changes,
+    // so that the collections don't all start at the same place.
+    var i: USize = 0
+    while i < times do
+      let chain = _Chain(i.u8()).extend((i % 7) + 1)
+      try
+        let old = _chains(i % 64)? = chain
+        if not old.is_complete(((i - 64) % 7) + 1) then
+          @pony_exitcode(114)
+        end
+      else
+        _chains.push(chain)
+      end
+      i = i + 1
+    end
+
+  be return_pointer(depth: USize) =>
+    let holder = _PointerHolder
+    let pointer = holder.fill(depth)
+    if pointer.is_null() then @pony_exitcode(115) end
+
+class \nodoc\ _Chain
+  let _id: U8
+  var _length: USize = 0
+  var _buffer: Array[U8] = Array[U8]
+
+  new create(id: U8) =>
+    _id = id
+
+  fun ref extend(n: USize): _Chain =>
+    _buffer = Array[U8].init(_id, 64)
+    _length = _length + 1
+    if n > 1 then extend(n - 1) end
+    this
+
+  fun is_complete(length: USize): Bool =>
+    for value in _buffer.values() do
+      if value != _id then return false end
+    end
+    (_length == length) and (_buffer.size() == 64)
+
+class \nodoc\ _PointerHolder
+  var _buffer: Array[U8] = Array[U8]
+
+  fun ref fill(n: USize): Pointer[U8] tag =>
+    _buffer = Array[U8].init(7, 64)
+    if n == 0 then _buffer.cpointer() else fill(n - 1) end
 
 class \nodoc\ _Counter
   var calls: USize = 0
