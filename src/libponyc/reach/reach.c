@@ -508,6 +508,15 @@ static void incompatible_method_error(reach_type_t* t, const char* name,
     name, ast_print_type(t->ast, opt->strtab));
 }
 
+// Whether a type can have no method for a receiver capability although the type
+// checker accepts a call for another one. The members' methods can have a common
+// signature for only some receiver capabilities, because `this->` gives them
+// different types.
+static bool can_lack_method(reach_type_t* t)
+{
+  return (t->underlying == TK_UNIONTYPE) || has_isect(t->ast);
+}
+
 static reach_method_name_t* add_method_name(reach_type_t* t, const char* name,
   bool internal, pass_opt_t* opt)
 {
@@ -532,7 +541,7 @@ static reach_method_name_t* add_method_name(reach_type_t* t, const char* name,
 
       bool isect = has_isect(t->ast);
 
-      if((fun == NULL) && !isect)
+      if((fun == NULL) && !can_lack_method(t))
       {
         incompatible_method_error(t, name, opt);
 
@@ -543,8 +552,8 @@ static reach_method_name_t* add_method_name(reach_type_t* t, const char* name,
         return NULL;
       }
 
-      // The lookup doesn't have the receiver, so it can fail on a union with an
-      // intersection in it when a call doesn't.
+      // The lookup doesn't have the receiver, so it can fail on a union when a
+      // call doesn't. Only the types of a box function depend on the receiver.
       n->id = (fun != NULL) ? ast_id(fun->ast) : TK_FUN;
       n->cap = (fun != NULL) ? ast_id(ast_child(fun->ast)) : TK_BOX;
 
@@ -2166,9 +2175,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
   {
     deferred_reification_t* fun = lookup_for_cap(t->ast, cap, n->name, opt);
 
-    // The members' methods can have a common signature for only some receiver
-    // capabilities, because `this->` gives them different types.
-    if((fun == NULL) && has_isect(t->ast))
+    if((fun == NULL) && can_lack_method(t))
     {
       POOL_FREE(reach_method_t, m);
       return NULL;
@@ -4237,7 +4244,7 @@ static reach_type_t* reachable_method(reach_t* r, deferred_reification_t* reify,
   reach_type_t* t = add_type(r, r_type, opt);
   token_id cap = TK_NONE;
 
-  if(has_isect(t->ast))
+  if(can_lack_method(t))
     cap = cap_dispatch(r_type);
 
   if(r_type != type)
