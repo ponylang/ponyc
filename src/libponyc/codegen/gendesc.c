@@ -588,14 +588,12 @@ LLVMValueRef gendesc_isnominal(compile_t* c, LLVMValueRef desc, ast_t* type)
 
   switch(ast_id(def))
   {
-    case TK_STRUCT:
-      // The type system has ensured that at this stage the operand must be
-      // the pattern type.
-      return LLVMConstInt(c->i1, 1, false);
-
     case TK_INTERFACE:
     case TK_TRAIT:
       return gendesc_istrait(c, desc, type);
+
+    case TK_STRUCT:
+      return gendesc_isstruct(c, desc, type);
 
     case TK_PRIMITIVE:
     case TK_CLASS:
@@ -669,6 +667,28 @@ LLVMValueRef gendesc_isentity(compile_t* c, LLVMValueRef desc, ast_t* type)
   } while(s != t);
 
   return result;
+}
+
+LLVMValueRef gendesc_isstruct(compile_t* c, LLVMValueRef desc, ast_t* type)
+{
+  LLVMValueRef result = NULL;
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_next_same_nominal(c->reach, type, &i, c->opt)) != NULL)
+  {
+    compile_type_t* c_t = (compile_type_t*)t->c_type;
+
+    if((t->underlying != TK_STRUCT) || (c_t->desc == NULL))
+      continue;
+
+    LLVMValueRef test = LLVMBuildICmp(c->builder, LLVMIntEQ, desc,
+      codegen_resolve_global(c, c_t->desc), "");
+    result = (result == NULL) ? test :
+      LLVMBuildOr(c->builder, result, test, "");
+  }
+
+  return (result != NULL) ? result : LLVMConstInt(c->i1, 0, false);
 }
 
 LLVMValueRef gendesc_tuple_field_is_bare(compile_t* c, LLVMValueRef desc,

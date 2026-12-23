@@ -944,8 +944,8 @@ static ast_t* strip_ephemeral_copy(ast_t* type, bool* incomplete)
 // capabilities. Under DISJOINT_REACHABILITY, the relation is symmetric (used
 // for cross-case fallthrough reachability): two same-arity tuples are disjoint
 // if any element pair is disjoint, and a top type vs a tuple checks each tuple
-// element so MATCHTYPE_DENY_CAP or MATCHTYPE_DENY_NODESC from is_matchtype()
-// does not hide a rejecting element (such as a class marked \nosupertype\).
+// element so MATCHTYPE_DENY_CAP from is_matchtype() does not hide a rejecting
+// element (such as a class marked \nosupertype\).
 // Under DISJOINT_NON_OVERLAP, `operand` and `pattern` are asymmetric (used for
 // capture soundness): recursive calls must preserve `(operand, pattern)` order,
 // same-arity tuples return false (a later element must not exempt an earlier

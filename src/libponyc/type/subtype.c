@@ -3314,7 +3314,7 @@ static bool is_nominal_sub_interface(ast_t* sub, ast_t* super,
 {
   bool ret = true;
 
-  // A struct has no descriptor, so can't be a subtype of an interface.
+  // A struct has no object header, so it can't be a subtype of an interface.
   // type/overlap.c's nominal_sub_no gives NO for a struct under any other
   // definition, so a change to this rule, or to is_struct_sub_trait, needs
   // the same change there, or could_overlap can say that two types never
@@ -3563,7 +3563,7 @@ static bool is_nominal_sub_trait(ast_t* sub, ast_t* super,
   // N k <: I k'
   ast_t* sub_def = (ast_t*)ast_data(sub);
 
-  // A struct has no descriptor, so can't be a subtype of a trait.
+  // A struct has no object header, so it can't be a subtype of a trait.
   switch(ast_id(sub_def))
   {
     case TK_PRIMITIVE:
