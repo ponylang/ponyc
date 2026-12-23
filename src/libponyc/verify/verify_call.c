@@ -187,8 +187,16 @@ bool verify_behaviour_call(pass_opt_t* opt, ast_t* ast)
   pony_assert((ast_id(ast) == TK_BEREF) || (ast_id(ast) == TK_BECHAIN) ||
     (ast_id(ast) == TK_NEWBEREF));
 
+  // It isn't certain that a call sends. In a body that a type gets from a
+  // trait, the type can implement the behaviour with a function. The check of
+  // _final (pass/finalisers.c) finds out what the call runs. It doesn't look at
+  // the address of a behaviour, which C can call.
   ast_inheritflags(ast);
-  ast_setsend(ast);
+
+  if(ast_id(ast_parent(ast)) == TK_ADDRESS)
+    ast_setsend(ast);
+  else
+    ast_setmightsend(ast);
 
   // A constructor called on a type parameter can be a class's, which can raise
   // an error.

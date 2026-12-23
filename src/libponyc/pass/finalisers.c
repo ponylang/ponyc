@@ -8,7 +8,9 @@
 #include "../type/typeparam.h"
 #include "../expr/call.h"
 #include "../expr/control.h"
+#include "../reach/reach.h"
 #include "traits.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
 #include <stdio.h>
@@ -21,7 +23,36 @@ enum
   FINAL_RECURSE = (1 << 2)
 };
 
-static int check_body_send(pass_opt_t* opt, ast_t* ast, bool in_final);
+// A method that a _final runs, on a receiver of the type `type`. `result` has
+// the FINAL_* flags for it, and is FINAL_RECURSE until its body is checked.
+typedef struct visited_t
+{
+  ast_t* fun;
+  ast_t* type;
+  const char* type_name;
+  int result;
+  struct visited_t* next;
+} visited_t;
+
+// The check of one _final. `stopped` is true once a type is over reach's limit,
+// until the end of the call in the _final that this comes from. Then the type
+// arguments of some method keep growing, and looking at the other calls that it
+// makes could take forever.
+typedef struct final_check_t
+{
+  visited_t* visited;
+  bool stopped;
+} final_check_t;
+
+static int check_body_send(pass_opt_t* opt, ast_t* ast, final_check_t* check,
+  bool in_final);
+
+// A call that doesn't send has no mark, and its receiver or an argument can
+// still send.
+static bool look_in(ast_t* ast)
+{
+  return ast_cansend(ast) || ast_mightsend(ast) || (ast_id(ast) == TK_CALL);
+}
 
 static void show_send(pass_opt_t* opt, ast_t* ast)
 {
@@ -41,7 +72,7 @@ static void show_send(pass_opt_t* opt, ast_t* ast)
 
   while(child != NULL)
   {
-    if(ast_cansend(child) || ast_mightsend(child))
+    if(look_in(child))
       show_send(opt, child);
 
     child = ast_sibling(child);
@@ -57,27 +88,127 @@ static void show_send(pass_opt_t* opt, ast_t* ast)
   }
 }
 
+// Whether two types are written the same, without the history of their
+// capabilities.
+static bool same_written_type(ast_t* a, ast_t* b)
+{
+  if(ast_id(a) != ast_id(b))
+    return false;
+
+  switch(ast_id(a))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+      if(ast_data(a) != ast_data(b))
+        return false;
+      break;
+
+    // The names are the definitions' names. A capability can have the changes
+    // that led to it as its children.
+    case TK_ID:
+    case TK_ISO:
+    case TK_TRN:
+    case TK_REF:
+    case TK_VAL:
+    case TK_BOX:
+    case TK_TAG:
+    case TK_CAP_READ:
+    case TK_CAP_SEND:
+    case TK_CAP_SHARE:
+    case TK_CAP_ALIAS:
+    case TK_CAP_ANY:
+      return true;
+
+    default: {}
+  }
+
+  ast_t* a_child = ast_child(a);
+  ast_t* b_child = ast_child(b);
+
+  while((a_child != NULL) && (b_child != NULL))
+  {
+    if(!same_written_type(a_child, b_child))
+      return false;
+
+    a_child = ast_sibling(a_child);
+    b_child = ast_sibling(b_child);
+  }
+
+  return (a_child == NULL) && (b_child == NULL);
+}
+
+static visited_t* find_visited(visited_t* visited, ast_t* fun, ast_t* type,
+  const char* type_name)
+{
+  for(visited_t* v = visited; v != NULL; v = v->next)
+  {
+    // Types in two packages can have one name. If one type is written in two
+    // ways, the method is only checked twice.
+    if((v->fun == fun) && (v->type_name == type_name) &&
+      same_written_type(v->type, type))
+      return v;
+  }
+
+  return NULL;
+}
+
+static void visited_free(visited_t* visited)
+{
+  while(visited != NULL)
+  {
+    visited_t* next = visited->next;
+    ast_free_unattached(visited->type);
+    POOL_FREE(visited_t, visited);
+    visited = next;
+  }
+}
+
 // The FINAL_* flags for running `fun` on a receiver of type `type`, which
-// is_known() accepts.
-static int check_method_send(pass_opt_t* opt, ast_t* fun, ast_t* type)
+// is_known() accepts. The flags of the methods that `check` has visited are part
+// of the result for the _final already, so none is checked again.
+static int check_method_send(pass_opt_t* opt, ast_t* fun, ast_t* type,
+  final_check_t* check)
 {
   // A call checked against a trait's `fun tag` sends a message when the type
   // it runs on implements that method with a behaviour.
   if(ast_id(fun) == TK_BE)
     return FINAL_CAN_SEND;
 
-  AST_GET_CHILDREN(fun, cap, id, typeparams, params, result, guard, can_error,
-    body);
-
   ast_t* def = (ast_t*)ast_data(type);
+
+  // This creates an actor, whatever is in the body.
+  if((ast_id(fun) == TK_NEW) && (ast_id(def) == TK_ACTOR))
+    return FINAL_CAN_SEND;
+
+  // The type arguments decide what the body calls, so it's checked for each.
+  const char* type_name = ast_print_type(type, opt->strtab);
+  visited_t* v = find_visited(check->visited, fun, type, type_name);
+
+  if(v != NULL)
+    return v->result;
+
+  if(check->stopped || reach_type_over_limit(type))
+  {
+    check->stopped = true;
+    return FINAL_MAY_SEND;
+  }
+
+  v = POOL_ALLOC(visited_t);
+  v->fun = fun;
+  v->type = ast_dup(type);
+  v->type_name = type_name;
+  v->result = FINAL_RECURSE;
+  v->next = check->visited;
+  check->visited = v;
 
   // If the receiver type has type arguments and the entity has type parameters,
   // reify the method body so generic type parameters are replaced with their
   // concrete types. Without this, expressions like `_min.lt(_max)` inside
   // `Range[USize]` have receiver type `A` (the type parameter), which fails
   // is_known() and produces a false positive FINAL_MAY_SEND.
+  ast_t* body = ast_childidx(fun, 7);
   ast_t* reified_body = NULL;
-  int r;
 
   if(ast_id(type) == TK_NOMINAL)
   {
@@ -86,34 +217,22 @@ static int check_method_send(pass_opt_t* opt, ast_t* fun, ast_t* type)
 
     if((ast_id(typeargs) == TK_TYPEARGS) &&
       (ast_id(entity_typeparams) == TK_TYPEPARAMS))
-    {
       reified_body = reify(body, entity_typeparams, typeargs, NULL, true);
-    }
   }
 
-  if(reified_body != NULL)
-  {
-    // Set the recursion guard on the original body so that recursive calls
-    // (which look up the original, not the reified copy) see FINAL_RECURSE.
-    bool already_recursing = ast_checkflag(body, AST_FLAG_RECURSE_1);
-    if(!already_recursing)
-      ast_setflag(body, AST_FLAG_RECURSE_1);
+  v->result = check_body_send(opt,
+    (reified_body != NULL) ? reified_body : body, check, false);
 
-    r = check_body_send(opt, reified_body, false);
-
-    if(!already_recursing)
-      ast_clearflag(body, AST_FLAG_RECURSE_1);
-
-    ast_free_unattached(reified_body);
-  } else {
-    r = check_body_send(opt, body, false);
-  }
-
-  return r;
+  ast_free_unattached(reified_body);
+  return v->result;
 }
 
-static int check_call_send(pass_opt_t* opt, ast_t* ast, bool in_final)
+static int check_call_send(pass_opt_t* opt, ast_t* ast,
+  final_check_t* check, bool in_final)
 {
+  if(in_final)
+    check->stopped = false;
+
   AST_GET_CHILDREN(ast, lhs, positional, named, question);
   AST_GET_CHILDREN(lhs, receiver, method);
   ast_t* typeargs = NULL;
@@ -121,6 +240,9 @@ static int check_call_send(pass_opt_t* opt, ast_t* ast, bool in_final)
   switch(ast_id(receiver))
   {
     case TK_NEWREF:
+    case TK_NEWBEREF:
+    case TK_BEREF:
+    case TK_BECHAIN:
     case TK_FUNREF:
     case TK_FUNCHAIN:
       // Qualified. Get the real receiver and the method's type arguments.
@@ -162,7 +284,7 @@ static int check_call_send(pass_opt_t* opt, ast_t* ast, bool in_final)
   int r = FINAL_NO_SEND;
 
   for(astlist_t* p = methods; p != NULL; p = astlist_next(p))
-    r |= check_method_send(opt, astlist_data(p), run_type);
+    r |= check_method_send(opt, astlist_data(p), run_type, check);
 
   astlist_free(methods);
   deferred_reify_free(method_ref);
@@ -187,12 +309,13 @@ static int check_call_send(pass_opt_t* opt, ast_t* ast, bool in_final)
   return r;
 }
 
-static int check_expr_send(pass_opt_t* opt, ast_t* ast, bool in_final)
+static int check_expr_send(pass_opt_t* opt, ast_t* ast,
+  final_check_t* check, bool in_final)
 {
   int send = FINAL_NO_SEND;
 
   if(ast_id(ast) == TK_CALL)
-    send |= check_call_send(opt, ast, in_final);
+    send |= check_call_send(opt, ast, check, in_final);
 
   // An iftype whose branch is decided here runs only that branch.
   if(ast_id(ast) == TK_IFTYPE_SET)
@@ -202,7 +325,7 @@ static int check_expr_send(pass_opt_t* opt, ast_t* ast, bool in_final)
     if(taken != NULL)
     {
       if(ast_mightsend(taken))
-        send |= check_expr_send(opt, taken, in_final);
+        send |= check_expr_send(opt, taken, check, in_final);
 
       return send;
     }
@@ -212,8 +335,8 @@ static int check_expr_send(pass_opt_t* opt, ast_t* ast, bool in_final)
 
   while(child != NULL)
   {
-    if(ast_mightsend(child))
-      send |= check_expr_send(opt, child, in_final);
+    if(look_in(child))
+      send |= check_expr_send(opt, child, check, in_final);
 
     child = ast_sibling(child);
   }
@@ -221,20 +344,16 @@ static int check_expr_send(pass_opt_t* opt, ast_t* ast, bool in_final)
   return send;
 }
 
-static int check_body_send(pass_opt_t* opt, ast_t* ast, bool in_final)
+static int check_body_send(pass_opt_t* opt, ast_t* ast,
+  final_check_t* check, bool in_final)
 {
-  if(ast_checkflag(ast, AST_FLAG_RECURSE_1))
-    return FINAL_RECURSE;
-
   if(ast_cansend(ast))
     return FINAL_CAN_SEND;
 
   if(!ast_mightsend(ast))
     return FINAL_NO_SEND;
 
-  ast_setflag(ast, AST_FLAG_RECURSE_1);
-
-  int r = check_expr_send(opt, ast, in_final);
+  int r = check_expr_send(opt, ast, check, in_final);
 
   if(r == FINAL_NO_SEND)
   {
@@ -245,7 +364,6 @@ static int check_body_send(pass_opt_t* opt, ast_t* ast, bool in_final)
     ast_setsend(ast);
   }
 
-  ast_clearflag(ast, AST_FLAG_RECURSE_1);
   return r;
 }
 
@@ -258,7 +376,9 @@ static bool check_finaliser(pass_opt_t* opt, ast_t* entity, ast_t* fun)
     return true;
 
   ast_t* body = ast_childidx(fun, 7);
-  int r = check_body_send(opt, body, true);
+  final_check_t check = {NULL, false};
+  int r = check_body_send(opt, body, &check, true);
+  visited_free(check.visited);
 
   if((r & (FINAL_CAN_SEND | FINAL_MAY_SEND)) == 0)
     return true;

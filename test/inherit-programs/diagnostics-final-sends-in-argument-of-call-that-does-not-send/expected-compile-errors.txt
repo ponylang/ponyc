@@ -1,0 +1,2 @@
+main.pony:10:3: _final cannot create actors or send messages
+    main.pony:10:23: a message can be sent here

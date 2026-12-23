@@ -310,6 +310,12 @@ static size_t reach_type_depth(ast_t* type)
   }
 }
 
+bool reach_type_over_limit(ast_t* type)
+{
+  return reach_type_too_big(type) ||
+    (reach_type_depth(type) > REACH_TYPE_DEPTH_LIMIT);
+}
+
 // Report a runaway generic instantiation and flag the run as failed. The two
 // reporters share the emit-once guard (the same flag) so a run reports at most
 // one limit error regardless of how many over-limit types or methods we hit;
