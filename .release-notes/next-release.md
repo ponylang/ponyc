@@ -13283,3 +13283,25 @@ It prints 110 now. The same goes for `x as X`, and for a value in a pattern whos
 
 Taking a tuple such as `X` out of a union can box its elements, because an `Any val` can hold a number. So you can't do that in a `\noalloc\` method anymore. If no element has a type such as `Any val` or `(U8 | None)`, which can hold a number or a tuple, it still works there.
 
+## Fix compiler crash on a method call on a union with `this->` in a parameter
+
+The compiler crashed if you called a method on a union and the parameters of its members' methods had the same type only for the receiver that you have:
+
+```pony
+class Holder[A]
+  new create() => None
+
+class C
+  fun f(x: Holder[this->String ref] ref): String => "C"
+
+class D
+  fun f(x: Holder[String ref] ref): String => "D"
+
+actor Main
+  new create(env: Env) =>
+    let x: (C ref | D ref) = C
+    env.out.print(x.f(Holder[String ref]))
+```
+
+`x` is a `ref`, so `this->String ref` is `String ref`, and both methods take the same type. This compiles now, and prints `C`.
+
