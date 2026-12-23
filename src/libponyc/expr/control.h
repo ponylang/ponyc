@@ -160,6 +160,13 @@ bool repeat_cond_reached(ast_t* ast);
 bool repeat_in_unreached_cond(ast_t* loop, ast_t* loop_part);
 
 /**
+ * Whether `ast` is in the statically unreachable condition of a repeat loop, in
+ * the method or field initialiser that `ast` is in. Final after the expr pass
+ * visits the loop bodies.
+ */
+bool in_unreached_repeat_cond(ast_t* ast);
+
+/**
  * Whether something can run the else clause of the repeat loop `ast`: a
  * statically reachable continue or valueless break that targets the loop. If
  * not, a written else clause is an error, and the implicit else None isn't part

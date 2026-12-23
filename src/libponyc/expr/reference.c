@@ -2807,8 +2807,10 @@ bool expr_this(pass_opt_t* opt, ast_t* ast)
   // But if we're using it for accessing a field, we can allow the normal refcap
   // because if the field is defined, we're allowed to read it and if it's
   // undefined we'll be allowed to write to it to finish defining it.
-  // The AST_FLAG_INCOMPLETE flag is set during the refer pass.
-  if(ast_checkflag(ast, AST_FLAG_INCOMPLETE))
+  // The AST_FLAG_INCOMPLETE flag is set during the refer pass. That pass can't
+  // always tell that nothing runs the condition of a repeat loop, where `this`
+  // is complete.
+  if(ast_checkflag(ast, AST_FLAG_INCOMPLETE) && !in_unreached_repeat_cond(ast))
   {
     bool incomplete_ok = false;
 
