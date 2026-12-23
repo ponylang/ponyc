@@ -551,6 +551,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix rejected calls on unions in generic code ([PR #8554](https://github.com/ponylang/ponyc/pull/8554))
 - Fix missing inlay hints in pony-lsp ([PR #8502](https://github.com/ponylang/ponyc/pull/8502))
 - Fix pony-lsp ranges that end before the last of several joined strings ([PR #8517](https://github.com/ponylang/ponyc/pull/8517))
+- Fix valid specializations rejected when a type parameter is constrained by a narrowed one ([PR #8553](https://github.com/ponylang/ponyc/pull/8553))
 
 ### Added
 
