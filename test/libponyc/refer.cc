@@ -11675,3 +11675,81 @@ TEST_F(ReferTest, ConsumeFieldOnLeftSideRejected)
   DO(check_error_at(1, 12, 14));
   DO(check_error_at(2, 16, 24));
 }
+
+TEST_F(ReferTest, CtorShorthandOnObjectFieldWithSimplifiedType)
+{
+  // Both types are C box.
+  const char* src =
+    "class C\n"
+    "  new box create() => None\n"
+    "type Id[X] is X\n"
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let o = object\n"
+    "      var a: box->C = recover box C end\n"
+    "      var b: Id[C box] = recover box C end\n"
+    "      let r1: C box = (a = (consume a; a.create()); a)\n"
+    "      let r2: C box = (b = (consume b; b.create()); b)\n"
+    "    end\n";
+
+  TEST_VERIFY_COMPILE(src);
+}
+
+TEST_F(ReferTest, CtorShorthandOnObjectFieldWithViewpointAliasRejected)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "type Wrap[A: Any #read] is A->C ref\n"
+    "class G[A: Any #read]\n"
+    "  fun f(x: A->C ref) =>\n"
+    "    let o = object\n"
+    "      var a: Wrap[A] = x\n"
+    "      let r: None = (a = (consume a; a.create()); None)\n"
+    "    end\n";
+
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, RepeatElseReadsDefinitionBeforeContinue)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): String =>\n"
+    "    var x: String\n"
+    "    repeat\n"
+    "      x = \"a\"\n"
+    "      if c then continue end\n"
+    "    until true else x end\n"
+    "    x\n";
+
+  TEST_VERIFY_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatConditionDefinesForCodeAfterLoop)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): U64 =>\n"
+    "    var y: U64\n"
+    "    var n: U64 = 0\n"
+    "    repeat n = n + 1 until (y = n; n > 2) end\n"
+    "    y\n";
+
+  TEST_VERIFY_COMPILE(src);
+}
+
+TEST_F(ReferTest, RepeatConditionSkippedByBreakDoesNotDefine)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool): U64 =>\n"
+    "    var y: U64\n"
+    "    var n: U64 = 0\n"
+    "    repeat n = n + 1; if c then break end until (y = n; n > 2) end\n"
+    "    y\n";
+
+  TEST_VERIFY_ERRORS_1(src,
+    "can't use an undefined variable in an expression");
+}

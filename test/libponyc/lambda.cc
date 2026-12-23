@@ -14421,3 +14421,28 @@ TEST_F(LambdaTest, UnusedParameterDoesNotHideAnOuterName)
 
   TEST_ERRORS_1(src, "cannot capture \"b\", variable not defined");
 }
+
+TEST_F(LambdaTest, InferCapabilityFromUnionWithOneObjectCapability)
+{
+  // Both lambda types are val. A lambda that captures is ref without that.
+  const char* src =
+    "primitive P\n"
+    "  fun each(f: ({(U8)} val | {(U8): U8} val)) => None\n"
+    "  fun id(a: U8, b: U8): U8 => a\n"
+    "  fun g(k: U8) =>\n"
+    "    each({(x: U8): U8 => x + k})\n"
+    "    each(P~id(k))\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, NoCapabilityFromUnionWithTwoObjectCapabilities)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun each(f: ({(U8)} val | {(U8): U8} iso)) => None\n"
+    "  fun g(k: U8) =>\n"
+    "    each({(x: U8): U8 => x + k})\n";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}

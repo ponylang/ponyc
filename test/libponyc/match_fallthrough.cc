@@ -1228,3 +1228,42 @@ TEST_F(MatchFallthroughTest, ArrowNonConflictingAndNonEphemeralControlsCompile)
 
   TEST_COMPILE(src.c_str());
 }
+
+TEST_F(MatchFallthroughTest, StructInTupleIsNotExposedAsAny)
+{
+  // A tuple with a struct in it isn't an Any, so eq never gets the C iso.
+  const char* src =
+    "struct S\n"
+    "  var v: U32 = 0\n"
+    "class C\n"
+    "  new iso create() => None\n"
+    "primitive CheckAny\n"
+    "  fun eq(that: Any box): Bool => false\n"
+    "primitive P\n"
+    "  fun f(x: (U32 | (S, C iso))) =>\n"
+    "    match consume x\n"
+    "    | CheckAny => None\n"
+    "    | (let s: S, let c: C iso) => None\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchFallthroughTest, ClassInTupleIsExposedAsAny)
+{
+  const char* src =
+    "class D\n"
+    "class C\n"
+    "  new iso create() => None\n"
+    "primitive CheckAny\n"
+    "  fun eq(that: Any box): Bool => false\n"
+    "primitive P\n"
+    "  fun f(x: (U32 | (D, C iso))) =>\n"
+    "    match consume x\n"
+    "    | CheckAny => None\n"
+    "    | (let s: D, let c: C iso) => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "this case can bind an element of the match operand as C iso, "
+    "but an earlier case can expose it as Any box and fall through");
+}
