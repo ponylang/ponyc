@@ -33,9 +33,10 @@ primitive SelectionRanges
     : JSONValue
   =>
     """
-    Build the SelectionRange chain starting at `node` and walking to the
-    root via `parent()`. Returns the innermost SelectionRange with ancestors
-    embedded in successive `parent` fields, or None if no span is found.
+    Build the SelectionRange chain from `node` out to the file. Around the code
+    of a lambda or an object literal is the code that has the literal. Returns
+    the innermost SelectionRange with ancestors embedded in successive `parent`
+    fields, or None if no span is found.
 
     A type that the compiler added can be at the cursor too. If `node` is in
     one, the chain starts at the written node there.
@@ -59,6 +60,15 @@ primitive SelectionRanges
         // other, so there's no range for all of them.
         if nid != TokenIds.tk_methodgroup() then chain.push(n) end
         current = n.parent()
+        // The compiler moves the code of a lambda or an object literal to a
+        // type of its own. Go on from where the literal is written.
+        if
+          TokenIds.is_entity(nid) and DocumentSymbols.is_synthetic_entity(n)
+        then
+          match Literals.use_of(n)
+          | let use': AST => current = use'
+          end
+        end
       | None =>
         break
       end

@@ -102,43 +102,6 @@ primitive CallHierarchy
     """
     @ast_is_type_field_init(ast.raw)
 
-  fun _literal_type(ast: AST box): (AST | None) =>
-    """
-    Return the type that the compiler made for a lambda, a partial application
-    or an object literal if `ast` refers to its constructor, or None. The call
-    of the constructor is what is left of the literal in the method that it is
-    written in.
-    """
-    try
-      // An object literal with a behavior is an actor.
-      if
-        (ast.id() != TokenIds.tk_newref()) and
-        (ast.id() != TokenIds.tk_newberef())
-      then
-        return None
-      end
-      // definitions() is slow, so look at the name of the type first.
-      var generated = false
-      for child in ast(0)?.children() do
-        if child.id() == TokenIds.tk_id() then
-          generated = (child.token_value() as String).at("$")
-        end
-      end
-      if generated then
-        return Members.entity_of(ast.definitions()(0)?)
-      end
-    end
-    None
-
-  fun _is_lambda(entity: AST box): Bool =>
-    """
-    Return whether the compiler made the type `entity` from a lambda or a
-    partial application.
-    """
-    // Matches `LAMBDA_OBJECT_ANNOTATION` in `src/libponyc/expr/lambda.h`. If
-    // the string differs, a lambda is a caller of its own.
-    entity.has_annotation("ponyint_lambda_object")
-
   fun _is_synthetic_newref(ast: AST box): Bool =>
     """
     Returns true when `ast` is a synthetic tk_newref desugared from a
@@ -391,7 +354,7 @@ class ref _IncomingCallCollector is ASTVisitor
       return Continue
     end
 
-    match CallHierarchy._literal_type(ast)
+    match Literals.type_of(ast)
     | let literal: AST =>
       match _caller(ast)
       | let caller: AST val =>
@@ -494,7 +457,7 @@ class ref _IncomingCallCollector is ASTVisitor
         elseif CallHierarchy._is_method(cur.id()) then
           let entity = Members.entity_of(cur) as AST
           let caller =
-            if in_initializer or CallHierarchy._is_lambda(entity) then
+            if in_initializer or Literals.is_lambda(entity) then
               entity
             else
               cur
@@ -591,7 +554,7 @@ class ref _OutgoingCallCollector is ASTVisitor
       return Continue
     end
 
-    match CallHierarchy._literal_type(ast)
+    match Literals.type_of(ast)
     | let literal: AST =>
       _visit_literal(literal)
       return Continue
@@ -645,11 +608,11 @@ class ref _OutgoingCallCollector is ASTVisitor
     Collect the calls in the body of a lambda, or in the initializers of an
     object literal.
     """
-    if CallHierarchy._is_lambda(literal) then
+    if Literals.is_lambda(literal) then
       try
         for member in literal(4)?.children() do
           if member.id() != TokenIds.tk_fun() then continue end
-          if literal.has_annotation("ponyint_partial_app") then
+          if Literals.is_partial_application(literal) then
             // The parameters have copies of the default values of the applied
             // method.
             member(7)?.visit(this)

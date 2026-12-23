@@ -7,7 +7,8 @@ primitive ASTSourceSpan
   `doc_path` (leaf tokens from the current file). Descendants whose
   source_file() names a file other than doc_path are excluded — this filters
   trait method bodies merged from other files. Types that aren't in the source,
-  such as inferred ones, are excluded too.
+  such as inferred ones, are excluded too. The code of a lambda or an object
+  literal is included, although the compiler moves it to a type of its own.
 
   The optional `max_pos` parameter caps the end of the computed span:
   only descendants whose end position is strictly less than `max_pos`
@@ -108,6 +109,12 @@ primitive ASTSourceSpan
             end
           if ep_in_bounds and (child_ep > _max) then
             _max = child_ep
+          end
+          match Literals.type_of(child)
+          | let literal: AST =>
+            for part in Literals.code(literal).values() do
+              part.visit(SkipUnwrittenTypes(this))
+            end
           end
           Continue
 

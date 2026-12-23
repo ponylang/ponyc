@@ -16,8 +16,7 @@ void fun_defaults(ast_t* ast, pass_opt_t* opt);
 
 // The internal annotation on the object literal expand_location makes, and on
 // the type made from it.
-// Matched by `SignatureHelp._is_default` in
-// `tools/pony-lsp/workspace/signature_help.pony`.
+// Matched by `Literals.is_location` in `tools/pony-lsp/literals.pony`.
 #define LOCATION_ANNOTATION "ponyint_location"
 
 // The internal annotation on a TK_CALL desugared from an infix binary operator.

@@ -1453,7 +1453,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (49, 6, 49, 14),
-                (49, 2, 50, 10)),
+                (49, 2, 50, 31)),
               [(50, 24, 50, 30)])
             _CHierExpected(
               _CHierItem(
@@ -1473,7 +1473,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (58, 6, 58, 19),
-                (58, 2, 59, 10)),
+                (58, 2, 63, 28)),
               [(60, 36, 60, 42)])
             _CHierExpected(
               _CHierItem(

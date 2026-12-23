@@ -230,10 +230,7 @@ primitive SignatureHelp
     // this string drifts, there's no help for calls without written arguments.
     arg.has_annotation("ponyint_copied_default") or
       try
-        // Matches `LOCATION_ANNOTATION` in `src/libponyc/pass/sugar.h`. If this
-        // string drifts, `__loc` counts as a written argument.
-        _constructed_type(arg.child() as AST box)?
-          .has_annotation("ponyint_location")
+        Literals.is_location(_constructed_type(arg.child() as AST box)?)
       else
         false
       end
@@ -276,12 +273,11 @@ primitive SignatureHelp
     if `call` is a different one or if argument `idx` is the receiver.
     """
     let entity = _constructed_type(call)?
-    // Matches `PARTIAL_APP_ANNOTATION` in `src/libponyc/expr/lambda.h`.
     // `partial_application` in `src/libponyc/expr/call.c` builds this class.
     // Its fields hold the written arguments and the receiver, unless that's a
-    // type. `apply` passes them to the method. If the string or the class
-    // changes, help shows the call around the partial application instead.
-    if not entity.has_annotation("ponyint_partial_app") then error end
+    // type. `apply` passes them to the method. If the class changes, help shows
+    // the call around the partial application instead.
+    if not Literals.is_partial_application(entity) then error end
     let field = _assigned_field(_definition(call(0)?)?, idx)?
     let applied = _member(entity, "apply")?(7)?.child() as AST box
     var param: USize = 0
