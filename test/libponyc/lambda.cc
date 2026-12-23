@@ -4834,8 +4834,8 @@ TEST_F(LambdaTest, CaptureOfNarrowedCapSetTypeParamFieldInIftype)
 }
 
 // ponylang/ponyc#7160: a box apply method reads the stored receiver through
-// the lambda's own capability, so when a viewpoint of `this` in the method's
-// types would change that way, the apply method is ref.
+// the lambda's own capability. When an unbound parameter or the result wouldn't
+// fit then, the apply method is ref.
 static const char* const papp_this_prefix =
   "class A\n"
   "class C\n"
@@ -4909,6 +4909,581 @@ TEST_F(LambdaTest, PartialApplicationOfThisViewOnOtherReceivers)
     "    p(a, 1)\n";
 
   TEST_COMPILE(src.c_str());
+}
+
+// The bound argument's viewpoint varies with the receiver's, so a box apply
+// method can pass it.
+TEST_F(LambdaTest, PartialApplicationBoundThisViewArgumentIsBox)
+{
+  const char* src =
+    "class V\n"
+    "class C\n"
+    "  fun box m(x: this->V ref) => None\n"
+    "primitive P\n"
+    "  fun f(c: C ref, v: V ref) =>\n"
+    "    let a: {box ()} ref = c~m(v)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationBoundThisViewArgumentsAreBox)
+{
+  const char* src =
+    "class V\n"
+    "class C\n"
+    "  fun box two(x: this->V ref, y: V box) => None\n"
+    "  fun box part(x: (this->V ref | None)) => None\n"
+    "  fun box pair(x: (this->V ref, U8)) => None\n"
+    "  fun box g[X: Any ref](x: this->X) => None\n"
+    "primitive P\n"
+    "  fun f(c: C ref, v: V ref, u: (V ref | None), p: (V ref, U8)) =>\n"
+    "    let a1: {box ()} ref = c~two(v, v)\n"
+    "    let a2: {box ()} ref = c~two(where y = v, x = v)\n"
+    "    let a3: {box (V box)} ref = c~two(v)\n"
+    "    let a4: {box ()} ref = c~part(u)\n"
+    "    let a5: {box ()} ref = c~pair(p)\n"
+    "    let a6: {box ()} ref = c~g[V](v)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationBoundThisViewArgumentOnOtherReceivers)
+{
+  const char* src =
+    "class V\n"
+    "trait T\n"
+    "  fun box m(x: this->V ref)\n"
+    "trait U\n"
+    "  fun box m(x: this->V ref)\n"
+    "primitive P\n"
+    "  fun f[X: T ref, Y: T #read](\n"
+    "    a: T ref, b: (T ref | U ref), c: (T ref & U ref), x: X, y: Y,\n"
+    "    d: T trn, v: V ref, w: Y->V ref) =>\n"
+    "    let a1: {box ()} ref = a~m(v)\n"
+    "    let a2: {box ()} ref = b~m(v)\n"
+    "    let a3: {box ()} ref = c~m(v)\n"
+    "    let a4: {box ()} ref = x~m(v)\n"
+    "    let a5: {box ()} ref = y~m(w)\n"
+    "    let a6: {box ()} ref = (consume d)~m(v)";
+
+  TEST_COMPILE(src);
+}
+
+// The apply method's result type is fixed before its capability, and a box
+// apply method can't give a V ref.
+TEST_F(LambdaTest, PartialApplicationThisViewResultIsRef)
+{
+  const char* src =
+    "class V\n"
+    "class C\n"
+    "  let v: V = V\n"
+    "  fun box r(): this->V ref => v\n"
+    "primitive P\n"
+    "  fun f(c: C ref) =>\n"
+    "    let a: {box (): V box} ref = c~r()";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    NULL};
+  DO(test_errors_at(src, errs, 7, 32));
+}
+
+TEST_F(LambdaTest, PartialApplicationUnboundThisViewParamIsRef)
+{
+  const char* src =
+    "class V\n"
+    "class C\n"
+    "  fun box m(x: this->V ref) => None\n"
+    "primitive P\n"
+    "  fun f(c: C ref) =>\n"
+    "    let a: {box (V ref)} ref = c~m()";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    NULL};
+  DO(test_errors_at(src, errs, 6, 30));
+}
+
+TEST_F(LambdaTest, PartialApplicationBoundRefArgumentIsRef)
+{
+  const char* src =
+    "class V\n"
+    "class C\n"
+    "  fun box q(x: V ref) => None\n"
+    "primitive P\n"
+    "  fun f(c: C ref, v: V ref) =>\n"
+    "    let a: {box ()} ref = c~q(v)";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    NULL};
+  DO(test_errors_at(src, errs, 6, 25));
+}
+
+// In `f`, the field `c` is a `this->C ref`. That `this` is the receiver of `f`,
+// not the lambda.
+TEST_F(LambdaTest, PartialApplicationInBoxMethodWithThisViews)
+{
+  const char* src =
+    "class V\n"
+    "class C\n"
+    "  let v: V = V\n"
+    "  fun box r(): this->V ref => v\n"
+    "  fun box m(x: this->V ref): this->V ref => x\n"
+    "class E\n"
+    "  let c: C = C\n"
+    "  let v: V = V\n"
+    "  fun box f() =>\n"
+    "    (c~r())()\n"
+    "    (c~m(v))()\n"
+    "    (c~m())(v)\n"
+    "    None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationInIftypeOfAliasedTypeParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun bang[X](x: X!): X! => x\n"
+    "  fun part[X](x: (X! | None)) => None\n"
+    "  fun arr[X](x: Array[X!] box) => None\n"
+    "primitive P\n"
+    "  fun f[X](c: C, x: X!, y: Array[X!] box) =>\n"
+    "    iftype X <: Any #share then (c~bang[X](x))() end\n"
+    "    iftype X <: Any iso then (c~bang[X](x))() end\n"
+    "    iftype X <: Any val then (c~bang[X](x))() end\n"
+    "    iftype X <: Any #read then (c~bang[X](x))() end\n"
+    "    iftype X <: Any #share then (c~part[X](x))() end\n"
+    "    iftype X <: Any iso then (c~part[X](x))() end\n"
+    "    iftype X <: Any val then (c~part[X](x))() end\n"
+    "    iftype X <: Any #read then (c~part[X](x))() end\n"
+    "    iftype X <: Any #share then (c~arr[X](y))() end\n"
+    "    iftype X <: Any iso then (c~arr[X](y))() end\n"
+    "    iftype X <: Any val then (c~arr[X](y))() end\n"
+    "    iftype X <: Any #read then (c~arr[X](y))() end";
+
+  TEST_COMPILE(src);
+}
+
+// The lambda is outside the iftype, where it reads the X that it holds as an
+// X!.
+TEST_F(LambdaTest, PartialApplicationInIftypeOfTypeParamRejected)
+{
+  const char* src =
+    "class C\n"
+    "  fun g[X](x: X) => None\n"
+    "primitive P\n"
+    "  fun f[X](c: C, x: X) =>\n"
+    "    iftype X <: Any #share then (c~g[X](consume x))() end";
+
+  const char* errs[] = {
+    "argument not assignable to parameter",
+    NULL};
+  DO(test_errors_at(src, errs, 5, 41));
+}
+
+TEST_F(LambdaTest, PartialApplicationInIftypeKeepsBoundArgumentType)
+{
+  const char* src =
+    "primitive H\n"
+    "  fun n[X](x: (X | None)) => None\n"
+    "  fun u[X](x: (X | U8), y: (X | None)) => None\n"
+    "primitive P\n"
+    "  fun f[X, Y]() =>\n"
+    "    iftype X <: String val then\n"
+    "      (H~n[X](None))()\n"
+    "      (H~u[X](1, None))()\n"
+    "      (H~u[X](where y = None, x = 1))()\n"
+    "      iftype Y <: Any val then (H~n[(X | Y)](None))() end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationInIftypeOfConstructorOnValue)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make()\n"
+    "class C\n"
+    "  new ref make() => None\n"
+    "primitive P\n"
+    "  fun f[X: Maker ref](x: X) =>\n"
+    "    iftype X <: C ref then\n"
+    "      let a: {(): C ref^} ref = x~make()\n"
+    "      let b: {(): X^} ref = X~make()\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+// Outside the iftype, `m` is the generic method of J, and the lambda has to
+// infer its type argument.
+TEST_F(LambdaTest, PartialApplicationInIftypeOfMethodGenericOutside)
+{
+  const char* src =
+    "interface I\n"
+    "  fun box m(x: U8): U8\n"
+    "interface J\n"
+    "  fun box m[N: Any val](x: N): N\n"
+    "primitive P\n"
+    "  fun f[X: I ref](x: X) =>\n"
+    "    iftype X <: J ref then (x~m(1))() end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationBoundThisViewArgumentInIftypeIsBox)
+{
+  const char* src =
+    "class V\n"
+    "class C\n"
+    "  fun box m[X](x: (this->V ref | X!)) => None\n"
+    "primitive P\n"
+    "  fun f[X](c: C ref, v: V ref) =>\n"
+    "    iftype X <: Any #share then\n"
+    "      let a: {box ()} ref = c~m[X](v)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+// A field of type (V ref | W ref) wouldn't fit the parameter in a box apply.
+TEST_F(LambdaTest, PartialApplicationBoundTupleKeepsElementForBox)
+{
+  const char* src =
+    "class V\n"
+    "class W\n"
+    "class C\n"
+    "  fun box m(x: (((this->V ref | W ref), U8) | None)) => None\n"
+    "primitive P\n"
+    "  fun f(c: C ref, v: V ref) =>\n"
+    "    let a: {box ()} ref = c~m((v, 1))";
+
+  TEST_COMPILE(src);
+}
+
+// A box apply calls the box method of U, and a ref one calls the method of T.
+TEST_F(LambdaTest, PartialApplicationOfIntersectionMemberByReceiver)
+{
+  const char* src =
+    "class V\n"
+    "trait T\n"
+    "  fun ref m(x: V box): V box\n"
+    "trait U\n"
+    "  fun box m(x: V box): V box\n"
+    "primitive P\n"
+    "  fun f(c: (T ref & U ref), v: V box) =>\n"
+    "    let a: {box (): V box} ref = c~m(v)";
+
+  TEST_COMPILE(src);
+}
+
+// A None in a tuple fits (X | None) outside the iftype. In `g`, a field of type
+// (X | None) wouldn't, since a read of it gives an X!.
+TEST_F(LambdaTest, PartialApplicationInIftypeOfBoundTuple)
+{
+  const char* src =
+    "primitive H\n"
+    "  fun n[X](x: (((X | None), U8) | None), y: U8) => None\n"
+    "  fun u[X](x: (((X | U8), U8) | None)) => None\n"
+    "  fun a[X](x: ((X, U8) | None)) => None\n"
+    "primitive P\n"
+    "  fun f[X: Any val]() =>\n"
+    "    iftype X <: String then\n"
+    "      (H~n[X]((None, 1), 2))()\n"
+    "      (H~n[X](where y = 2, x = (None, 1)))()\n"
+    "      (H~u[X]((U8(1), 1)))()\n"
+    "      (H~a[X]((\"a\", 1)))()\n"
+    "    end\n"
+    "  fun g[X]() =>\n"
+    "    iftype X <: String val then\n"
+    "      (H~n[X]((None, 1), 2))()\n"
+    "      (H~u[X]((U8(1), 1)))()\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationInIftypeUsesDefaultTypeArguments)
+{
+  const char* src =
+    "interface I\n"
+    "  fun box w[X: Any val](x: X, y: (U8 | None) = None)\n"
+    "interface J\n"
+    "  fun box w[X: Any val, Y: Any val = U8](x: X, y: (Y | None) = None)\n"
+    "primitive P\n"
+    "  fun f[X: I ref](c: X) =>\n"
+    "    iftype X <: J ref then\n"
+    "      let a: {box ((U8 | None))} ref = c~w[U8](1)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+// The ref method is total, so apply is too, and a box apply can't call the
+// partial box method.
+TEST_F(LambdaTest, PartialApplicationOfTotalAndPartialIntersectionMembers)
+{
+  const char* src =
+    "class V\n"
+    "trait T\n"
+    "  fun ref m(x: V box): None\n"
+    "trait U\n"
+    "  fun box m(x: V box): None ?\n"
+    "primitive P\n"
+    "  fun f[X: (T ref & U ref)](c: (T ref & U ref), x: X, v: V box) =>\n"
+    "    (c~m(v))()\n"
+    "    (c~m())(v)\n"
+    "    (x~m(v))()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "verify"));
+}
+
+// Outside the iftype, x is a J ref, as it is in the lambda that captures it.
+TEST_F(LambdaTest, PartialApplicationInIftypeIsPartialAsOutside)
+{
+  const char* src =
+    "interface I\n"
+    "  fun box m(x: U8): U8\n"
+    "interface J\n"
+    "  fun box m(x: U8): U8 ?\n"
+    "primitive P\n"
+    "  fun f[X: I ref](x: X) ? =>\n"
+    "    iftype X <: J ref then\n"
+    "      (x~m(1))()?\n"
+    "      ({()(x)? => x.m(1)?})()?\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "verify"));
+}
+
+// Outside the iftype, `m` takes a U8, and a None isn't one.
+TEST_F(LambdaTest, PartialApplicationInIftypeDropsDefaultThatDoesNotFit)
+{
+  const char* src =
+    "interface I\n"
+    "  fun box m(b: (U8 | None) = None): U8\n"
+    "interface J\n"
+    "  fun box m(a: U8): U8\n"
+    "primitive P\n"
+    "  fun f[X: I ref](x: X): U8 =>\n"
+    "    iftype X <: J ref then (x~m())(1) else 0 end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationInIftypeKeepsDefault)
+{
+  const char* src =
+    "interface I\n"
+    "  fun box m(x: U8, y: U8 = 7): U8\n"
+    "interface J\n"
+    "  fun box m(x: U8, y: U8): U8\n"
+    "primitive P\n"
+    "  fun f[X: I ref](x: X): U8 =>\n"
+    "    iftype X <: J ref then (x~m(1))() else 0 end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationWithThisViewTypeArgument)
+{
+  const char* src =
+    "class V\n"
+    "class C\n"
+    "  fun box m[X](x: X!) => None\n"
+    "primitive H\n"
+    "  fun n[X](x: X!) => None\n"
+    "class E\n"
+    "  let c: C = C\n"
+    "  let v: V = V\n"
+    "  fun box f() =>\n"
+    "    (c~m[this->V](v))()\n"
+    "    (H~n[this->V](v))()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationInIftypeWithOtherParamCountOutside)
+{
+  const char* src =
+    "interface I\n"
+    "  fun box m(x: U8, y: U8): U8\n"
+    "interface J\n"
+    "  fun box m(x: U8): U8\n"
+    "primitive P\n"
+    "  fun f[X: I ref](x: X) =>\n"
+    "    iftype X <: J ref then (x~m(1))() end";
+
+  const char* errs[] = {
+    "too many arguments",
+    NULL};
+  DO(test_errors_at(src, errs, 7, 33));
+}
+
+// A D[X] isn't valid outside the iftype, so the lambda stores the
+// argument as the type of the parameter.
+TEST_F(LambdaTest, PartialApplicationInIftypeOfArgumentWithoutOutsideType)
+{
+  const char* src =
+    "interface val B\n"
+    "  fun b()\n"
+    "class val D[X: B val]\n"
+    "  fun m() => None\n"
+    "primitive H\n"
+    "  fun n[X](x: (X | Any tag)) => None\n"
+    "  fun k(x: Any tag) => None\n"
+    "primitive P\n"
+    "  fun f[X: Any val]() =>\n"
+    "    iftype X <: B val then (H~n[X](D[X]))() end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationInIftypeOfUnnameableArgumentRejected)
+{
+  const char* src =
+    "interface val B\n"
+    "  fun b()\n"
+    "class val D[X: B val]\n"
+    "  fun m() => None\n"
+    "primitive H\n"
+    "  fun k(x: Any tag) => None\n"
+    "primitive P\n"
+    "  fun f[X: Any val]() =>\n"
+    "    iftype X <: B val then (H~k(D[X]))() end";
+
+  TEST_ERRORS_1(src, "this value can't be captured");
+}
+
+TEST_F(LambdaTest, PartialApplicationInIftypeOfUnnameableReceiverRejected)
+{
+  const char* src =
+    "interface val B\n"
+    "  fun b()\n"
+    "class val D[X: B val]\n"
+    "  fun m() => None\n"
+    "primitive H\n"
+    "  fun k(x: Any tag) => None\n"
+    "primitive P\n"
+    "  fun f[X: Any val]() =>\n"
+    "    iftype X <: B val then (D[X]~m())() end";
+
+  TEST_ERRORS_1(src, "this value can't be captured");
+}
+
+// Outside the iftype, `m` is the method of J. The lambda omits its last
+// argument.
+TEST_F(LambdaTest, PartialApplicationInIftypeWithDefaultParamOutside)
+{
+  const char* src =
+    "interface I\n"
+    "  fun box m(x: U8): U8\n"
+    "interface J\n"
+    "  fun box m(x: U8, y: U8 = 2): U8\n"
+    "primitive P\n"
+    "  fun f[X: I ref](x: X) =>\n"
+    "    iftype X <: J ref then\n"
+    "      let a: {box (): U8} ref = x~m(1)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+// The lambda calls the constructor of C, which has no `?`.
+TEST_F(LambdaTest, PartialApplicationInIftypeOfConstructorPartialInConstraint)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make() ?\n"
+    "class C\n"
+    "  new ref make() => None\n"
+    "primitive P\n"
+    "  fun f[X: Maker ref](x: X) =>\n"
+    "    iftype X <: C ref then\n"
+    "      (x~make())()\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "verify"));
+}
+
+// Only x needs a written type, and it is evaluated last.
+TEST_F(LambdaTest, PartialApplicationInIftypeOfReorderedArguments)
+{
+  const char* src =
+    "interface val B\n"
+    "  fun b()\n"
+    "class val D[X: B val]\n"
+    "  new val create() => None\n"
+    "primitive H\n"
+    "  fun n[X](x: (X | Any tag), y: (X | None)) => None\n"
+    "primitive P\n"
+    "  fun f[X: Any val]() =>\n"
+    "    iftype X <: B val then (H~n[X](where y = None, x = D[X]))() end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationInIftypeOfUnnameableTypeRejected)
+{
+  const char* src =
+    "interface val B\n"
+    "  fun b()\n"
+    "class val D[X: B val]\n"
+    "  new val create() => None\n"
+    "primitive H\n"
+    "  fun n[X](x: (X | Any tag), y: (X | None)) => None\n"
+    "primitive P\n"
+    "  fun f[X: Any val]() =>\n"
+    "    iftype X <: B val then (D[X]~create())() end";
+
+  TEST_ERRORS_2(src, "type argument is outside its constraint",
+    "type argument is outside its constraint");
+}
+
+// The lambda holds x as a Y.
+TEST_F(LambdaTest, PartialApplicationInIftypeOfConstructorOnTypeParamValue)
+{
+  const char* src =
+    "interface Maker\n"
+    "  new ref make()\n"
+    "primitive P\n"
+    "  fun f[X: Maker ref, Y: Maker ref](x: X) =>\n"
+    "    iftype X <: Y then\n"
+    "      let a: {(): Y^} ref = x~make()\n"
+    "      let b: {(): X^} ref = X~make()\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+// The box method's constraint needs a concrete type argument, and Make isn't
+// concrete. Only the ref method can take it.
+TEST_F(LambdaTest, PartialApplicationIsRefWhenBoxMethodCannotTakeTypeArgument)
+{
+  const char* src =
+    "interface val Make\n"
+    "  new val create()\n"
+    "interface NeedsMade\n"
+    "  fun box f[A: Make val](): U8\n"
+    "  fun box one()\n"
+    "interface TakesAny\n"
+    "  fun ref f[A: Any val](): (U8 | None)\n"
+    "  fun box two()\n"
+    "primitive P\n"
+    "  fun f(x: (NeedsMade & TakesAny)) =>\n"
+    "    let g: {ref (): (U8 | None)} ref = x~f[Make val]()";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(LambdaTest, LambdaCaptureByNameOfThisAliasInBoxMethod)

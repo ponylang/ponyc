@@ -66,6 +66,13 @@ bool has_generated_names(ast_t* type, pass_opt_t* opt);
 
 bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast);
 
+/** The type of the field that a literal at `scope` gets for a captured value of
+ * type `type`, when the capture has no written type. NULL if the literal's
+ * class, which is outside the iftypes around `scope`, can't name the type. Can
+ * also be an error type. The caller owns the type.
+ */
+ast_t* captured_value_type(pass_opt_t* opt, ast_t* type, ast_t* scope);
+
 bool expr_lambda(pass_opt_t* opt, ast_t** astp);
 
 bool expr_object(pass_opt_t* opt, ast_t** astp);

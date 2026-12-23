@@ -29,8 +29,16 @@ ast_t* assign_target_type(ast_t* left);
 ast_t* unwrap_tuple_seq(ast_t* expr);
 void coerce_tuple_to_target(pass_opt_t* opt, ast_t* expr,
   ast_t* target_type);
+
+/**
+ * Widen the bound argument `expr` of a partial application, if it is a tuple
+ * literal, to `target_type`. `fits_box` is whether a box apply method can pass
+ * this argument as it is. An element isn't widened if that would change
+ * `fits_box` or make a sendable argument not sendable, or if an alias of the
+ * wider type doesn't fit that type.
+ */
 void coerce_tuple_to_target_for_partial(pass_opt_t* opt, ast_t* expr,
-  ast_t* target_type);
+  ast_t* target_type, bool fits_box);
 
 PONY_EXTERN_C_END
 

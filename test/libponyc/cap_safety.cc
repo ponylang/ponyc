@@ -8126,6 +8126,27 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowSupertypeErrorFrame)
     "class Inner\n"
     "  var pair: (String ref, String ref)\n"
     "  new trn create() => let s: String ref = String; pair = (s, s)\n"
+    "class Outer\n"
+    "  fun box bad(h: this->Inner trn, s: String box) =>\n"
+    "    var y = ((consume h).pair)._1\n"
+    "    y = s\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  const char* frame0[] = {
+    "String box is not a subtype of String val",
+    "the supertype adapts ephemeral iso^/trn^ viewpoints as val->",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "expr", errs, frames));
+}
+
+TEST_F(CapSafetyTest, PartialApplicationOfEphemeralViewpointResult)
+{
+  const char* src =
+    "class Inner\n"
+    "  var pair: (String ref, String ref)\n"
+    "  new trn create() => let s: String ref = String; pair = (s, s)\n"
     "primitive Sink\n"
     "  fun id[X](x: X): X => x\n"
     "class Outer\n"
@@ -8133,18 +8154,8 @@ TEST_F(CapSafetyTest, EphemeralFlaggedArrowSupertypeErrorFrame)
     "    let p = Sink~id(((consume h).pair)._1)\n"
     "    p()\n";
 
-  const char* errs[] = {"argument not assignable to parameter", NULL};
-  const char* frame0[] = {
-    "argument type is this->String box",
-    "parameter type requires (this->Inner trn^)->String ref^",
-    "this parameter's type is adapted through the receiver's viewpoint",
-    "String box is not a subtype of String val",
-    "(String box, String val, String box) is not a pairwise subtype of (String val, String val, String box)",
-    "the supertype adapts ephemeral iso^/trn^ viewpoints as val->",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-  DO(test_expected_error_frames(src, "expr", errs, frames));
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
 }
 
 TEST_F(CapSafetyTest, EphemeralFlaggedArrowTwoGuardedSpecializationsVerify)

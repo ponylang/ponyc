@@ -5641,7 +5641,7 @@ Two kinds of valid program failed with a syntax error that pointed at correct co
 
 ## Fix partial application of methods with `this->` parameter or result types
 
-Partial application of a method whose parameter or result type is a viewpoint of `this`, such as `fun box g(x: this->A box)`, failed when the receiver was a `ref` or a `box`. `c~g()` was rejected with `argument not assignable to parameter`, even though calling `c.g(a)` directly compiled. These now compile. In these cases the lambda that the partial application gives has a `ref` apply method. Where the viewpoint can't change the type, as with `this->A` when `A` is a `val` type, or with a `val` receiver, it still has a `box` apply method.
+Partial application of a method whose parameter or result type is a viewpoint of `this`, such as `fun box g(x: this->A box)`, failed when the receiver was a `ref` or a `box`. `c~g()` was rejected with `argument not assignable to parameter`, even though calling `c.g(a)` directly compiled. These now compile. The lambda that the partial application gives has a `ref` apply method if you leave such a parameter unbound, or if a `box` apply method couldn't give the result, as with a `this->A ref` result on a `ref` receiver. Where the viewpoint can't change the type, as with `this->A` when `A` is a `val` type, or with a `val` receiver, it still has a `box` apply method.
 
 ## Fix a variable left unassigned by a `break` with a value
 

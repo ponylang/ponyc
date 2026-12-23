@@ -17,6 +17,12 @@ bool expr_implicit_create(pass_opt_t* opt, ast_t** dot);
 bool expr_tilde(pass_opt_t* opt, ast_t** astp);
 bool expr_chain(pass_opt_t* opt, ast_t** astp);
 
+// The type that a constructor with the capability `cap` gives when `ast` calls
+// it on `type`, if `type` is a type parameter, or an alias or viewpoint that
+// leads to one. NULL for any other type, where it is the constructor's own
+// result type. The caller owns the type.
+ast_t* typeparam_constructor_result(ast_t* type, token_id cap, ast_t* ast);
+
 PONY_EXTERN_C_END
 
 #endif

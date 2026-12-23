@@ -818,25 +818,38 @@ TEST_F(NamedArgsTest, DefaultArgumentDoesNotRuleOutRecovery)
       "fun apply(x: ($A & $B)) => $C", "trn"));
 }
 
-// Inside an iftype, the lambda can store the argument as the type of its
-// parameter. That's a tag here, so the receiver recovers in the lambda.
+// Inside an iftype, an argument that doesn't fit the parameter's type outside
+// the iftype is stored as that type. That type is sendable here, so the
+// receiver recovers in the lambda.
 TEST_F(NamedArgsTest, ArgumentOfAPartialApplicationInAnIftype)
 {
   const std::string decls =
     "interface I1\n  fun one()\n"
-    "  fun tag f[T: Any val](t: Array[T] tag, a: U8, b: U8): U8\n"
+    "  fun tag f[T: Any val](t: (T | Array[U8] tag), a: U8, b: U8): U8\n"
     "interface I2\n  fun two()\n"
-    "  fun ref f[T: Any val](t: Array[T] tag, b: U8, a: U8): U8\n"
-    "interface val S\n  fun s()\n"
+    "  fun ref f[T: Any val](t: (T | Array[U8] tag), b: U8, a: U8): U8\n"
     "primitive P\n  fun apply[A: Any val](x: ";
-  const std::string fun = ", c: Array[A] ref): U8 =>\n"
-    "    iftype A <: S then\n      let p = (consume x)~f(c";
+  const std::string fun = ", c: (String | Array[U8] ref)): U8 =>\n"
+    "    iftype A <: String then\n      let p = (consume x)~f[A](c";
 
   DO(check(decls + "I2 iso" + fun + ", 1); 0\n    else 0 end\n", NULL));
 
   for(const char* type : {"(I1 iso & I2 iso)", "(I2 iso & I1 iso)"})
     DO(check(decls + type + fun +
       " where a = 1); 0\n    else 0 end\n", disagree));
+}
+
+// The argument fits the parameter outside the iftype too, so the lambda stores
+// it as a ref, and the receiver can't recover.
+TEST_F(NamedArgsTest, RefArgumentOfAPartialApplicationInAnIftype)
+{
+  const std::string src =
+    "class C\n  fun ref f[T: Any val](t: Array[T] tag, a: U8): U8 => a\n"
+    "primitive P\n  fun apply[A: Any val](x: C iso, c: Array[A] ref): U8 =>\n"
+    "    iftype A <: String then\n      let p = (consume x)~f[A](c, 1); 0\n"
+    "    else 0 end\n";
+
+  DO(check(src, "receiver type is not a subtype of target type"));
 }
 
 // On a union, the call gives the result of A's method, but the object can be a

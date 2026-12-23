@@ -2336,12 +2336,14 @@ static bool narrowed_by(ast_t* def, ast_t* owner)
 // it.
 static bool names_narrowing_of(ast_t* type, ast_t* owner);
 
-// A reference to the parent of the narrowing that `ref` names, keeping the
-// reference's capability and recorded changes.
+// A reference to the parent of the narrowing that `ref` names. It has the
+// capability of the parent's constraint and keeps the reference's recorded
+// changes.
 static ast_t* parent_ref(ast_t* ref)
 {
   ast_t* p = ast_dup(ref);
   ast_setdata(p, typeparam_parent((ast_t*)ast_data(ref)));
+  typeparam_set_cap(p);
   return p;
 }
 
