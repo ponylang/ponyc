@@ -1221,3 +1221,85 @@ TEST_F(LiteralTest, DiscardedBranchWithNoValueLeavesTupleForOuterBranch)
 
   TEST_COMPILE(src);
 }
+
+
+TEST_F(LiteralTest, BreakInUnreachedRepeatConditionHasNoExpectedType)
+{
+  // Nothing runs the condition of a loop whose body always breaks.
+  const char* literal = "could not infer literal type, no valid types found";
+  const char* lambda =
+    "a lambda parameter must specify a type or be inferable from context";
+
+  struct { const char* body; const char* err; } cases[] = {
+    {"let a: Array[U8] = repeat break [1] until "
+      "if c then break [2] else true end end", literal},
+    {"arr(repeat break [1] until if c then break [2] else true end end)",
+      literal},
+    {"lam(repeat break {(x) => x} until "
+      "if c then break {(x) => x} else true end end)", lambda},
+    {"take(repeat break U8(1) until "
+      "if c then break {(x) => x} else true end end, U8(2))", lambda},
+    // The break in the else of the inner loop leaves the outer one.
+    {"arr(repeat break [1] until "
+      "while c do break true else break [2] end end)", literal},
+    // The expr pass finds that every case jumps away.
+    {"arr(repeat match c | true => break [1] | false => break [2] end until "
+      "if c then break [3] else true end end)", literal}};
+
+  for(auto& t : cases)
+  {
+    SCOPED_TRACE(t.body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("primitive P\n"
+      "  fun arr(x: Array[U8]) => None\n"
+      "  fun lam(x: {(U8): U8}) => None\n"
+      "  fun take[A: Any val](x: A, y: A) => None\n"
+      "  fun f(c: Bool) =>\n"
+      "    ") + t.body;
+
+    const char* errs[] = {t.err, NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
+
+
+TEST_F(LiteralTest, BreakInRepeatConditionAllowed)
+{
+  for(const char* body : {
+    "let a: Array[U8] = repeat [1] until if c then break [2] else true end end",
+    "arr(repeat [1] until if c then break [2] else true end end)",
+    "arr(repeat if c then continue end; break [1] until "
+      "if c then break [2] else true end else [3] end)",
+    "lam(repeat {(x) => x} until "
+      "if c then break {(x) => x} else true end end)",
+    // These have a type of their own. The call gets its type argument from the
+    // break in the body.
+    "take(repeat break U8(1) until "
+      "if c then break {(x: U8) => x} else true end end, U8(2))",
+    "one(repeat break U8(1) until if c then break [U8(3)] else true end end)",
+    "Box(repeat break U8(1) until if c then break [U8(3)] else true end end)",
+    "one(repeat break U8(1) until "
+      "while c do break true else break [U8(2)] end end)",
+    // This break leaves the inner loop.
+    "arr(repeat break [1] until "
+      "let a: Array[U8] = while c do break [2] else [3] end; c end)"})
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("class Box[A: Any val]\n"
+      "  new create(x: A) => None\n"
+      "primitive P\n"
+      "  fun one[A: Any val](x: A) => None\n"
+      "  fun arr(x: Array[U8]) => None\n"
+      "  fun lam(x: {(U8): U8}) => None\n"
+      "  fun take[A: Any val](x: A, y: A) => None\n"
+      "  fun f(c: Bool) =>\n"
+      "    ") + body;
+
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
