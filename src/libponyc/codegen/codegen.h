@@ -157,10 +157,12 @@ typedef struct compile_frame_t
   bool gc_recursive_copy;
   // The entry poll of this collecting copy couldn't trace its roots.
   bool gc_entry_declined;
-  // The last call whose every target is a recursive collecting copy.
-  LLVMValueRef gc_recursive_result;
-  // That call goes to a collecting dispatch.
-  bool gc_recursive_dispatch;
+  // The last collecting call after which this copy needs neither its own frame
+  // nor a poll. gc_tail_result is its result. gc_tail_dispatch is true if it
+  // goes to a collecting dispatch.
+  ast_t* gc_tail_call;
+  LLVMValueRef gc_tail_result;
+  bool gc_tail_dispatch;
   bool is_function;
   // True for lexical scope frames; false for loop and try frames, which do not
   // hold locals.

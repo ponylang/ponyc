@@ -586,12 +586,12 @@ static void keep_gc_entry_pairs(Module &module)
   // OptimizeGcCalls later adds callers to the ordinary method. The table
   // doesn't stop function specialization from cloning either function, and
   // calls moved to a clone are outside the table. A call that function
-  // specialization moves to a clone passes the same frame: a caller with roots
-  // passes them in a frame record it fills, and a caller with no roots passes
-  // its own parent frame. The table also doesn't stop dead-argument elimination
-  // from replacing an argument that a function never uses with poison at its
-  // call sites. The libponylto passes in src/libponylto/gc_calls.cc and
-  // src/libponylto/gc_maps.cc have to handle such calls.
+  // specialization moves to a clone passes the same frame: a frame record that
+  // the caller fills with its roots, or the caller's own parent frame. The table
+  // also doesn't stop dead-argument elimination from replacing an argument that
+  // a function never uses with poison at its call sites. The libponylto passes
+  // in src/libponylto/gc_calls.cc and src/libponylto/gc_maps.cc have to handle
+  // such calls.
   auto* type = ArrayType::get(entries.front()->getType(), entries.size());
   auto* pairs = new GlobalVariable(module, type, true,
     GlobalValue::PrivateLinkage, ConstantArray::get(type, entries),

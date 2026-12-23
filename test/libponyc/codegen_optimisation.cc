@@ -3317,7 +3317,7 @@ TEST_F(CodegenOptimisationTest, RecursionThroughInterfacePollsOnEntry)
     "    Array[U64]\n"
     "    main.walk(n)";
   TEST_COMPILE(src);
-  EXPECT_FALSE(functions_named("$ref_visit_", ".gc.dispatch").empty());
+  EXPECT_FALSE(functions_named("$ref_visit_", "dispatch").empty());
   EXPECT_TRUE(polls_at_entry("Main$ref_walk_"));
   EXPECT_TRUE(polls_at_entry("Left$ref_visit"));
   EXPECT_TRUE(polls_at_entry("Right$ref_visit"));
@@ -3732,18 +3732,8 @@ TEST_F(CodegenOptimisationTest, ErrorExitFromRecursionPolls)
     "      error\n"
     "    end";
   TEST_COMPILE(src);
-  auto copies = functions_named("Main$ref_climb_", ".gc");
-  ASSERT_EQ(1u, copies.size());
-  for(auto& block : *copies[0])
-  {
-    auto* ret = llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator());
-    if(ret == nullptr)
-      continue;
-    bool polled = calls_poll(block);
-    for(auto* pred : llvm::predecessors(&block))
-      polled |= calls_poll(*pred);
-    EXPECT_TRUE(polled);
-  }
+  // The entry, both error returns, and the end of the `try` body.
+  EXPECT_EQ(4u, polls_in("Main$ref_climb_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, IfTailCallToOwnCopyHasNoPollAfterIt)
@@ -3852,8 +3842,8 @@ TEST_F(CodegenOptimisationTest, ReturnedIfDoesNotPollBranches)
 
 TEST_F(CodegenOptimisationTest, BoundIfAndMatchDoNotPollBranches)
 {
-  // Only returned constructs poll per branch; these values are bound to
-  // locals while other locals are still live.
+  // A construct polls per branch only if nothing after it needs the method's
+  // frame. Here, later statements allocate.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
@@ -3863,6 +3853,7 @@ TEST_F(CodegenOptimisationTest, BoundIfAndMatchDoNotPollBranches)
     "    let a = if n > 2 then Array[U64] else Array[U64] end\n"
     "    let b = match n | 1 => Array[U64] else Array[U64] end\n"
     "    let below = walk(n - 1)\n"
+    "    Array[U64]\n"
     "    below + 1";
   TEST_COMPILE(src);
   // Entry, `return 0`, and the end of the body.
@@ -3891,10 +3882,10 @@ TEST_F(CodegenOptimisationTest, BranchPollsRootReturnedObject)
   EXPECT_EQ(2u, rooted);
 }
 
-TEST_F(CodegenOptimisationTest, DispatchTailCallToNonRecursiveKeepsExitPoll)
+TEST_F(CodegenOptimisationTest, DispatchTailCallToSomeRecursiveSkipsExitPoll)
 {
-  // Plain's step loops but doesn't recurse, so a call that can reach it
-  // doesn't skip walk's exit poll.
+  // Plain's step loops but doesn't recurse. The same call can also run Back's
+  // step, and a poll after it would stop that recursion from being a loop.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) => run(3)\n"
@@ -3918,8 +3909,570 @@ TEST_F(CodegenOptimisationTest, DispatchTailCallToNonRecursiveKeepsExitPoll)
     "    end\n"
     "    i";
   TEST_COMPILE(src);
-  // Entry, `return 0`, and after the dispatched call.
-  EXPECT_EQ(3u, polls_in("Main$ref_walk_", ".gc"));
+  // Entry and `return 0`.
+  EXPECT_EQ(2u, polls_in("Main$ref_walk_", ".gc"));
+}
+
+// Walker.walk recurses with a class receiver and an object parameter. `body` is
+// what follows its first allocation. WALK in it is the recursive call.
+static std::string walk_program(std::string body, const char* result)
+{
+  const char* call = "walk(n - 1, a)";
+  for(size_t at; (at = body.find("WALK")) != std::string::npos;)
+    body.replace(at, 4, call);
+  return std::string("use @keep[None](p: Pointer[U64])\n"
+    "primitive Plain\n"
+    "primitive Other\n"
+    "  new create() => true\n"
+    "  new other() => Array[U64]\n"
+    "primitive Takes\n"
+    "  new create(n: U64) => true\n"
+    "primitive Allocates\n"
+    "  new create() => Array[U64]\n"
+    "class Holder\n"
+    "  let held: Array[U64]\n"
+    "  new create(a: Array[U64]) => held = a\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n, Array[U64])\n"
+    "class Walker\n"
+    "  var f: U64 = 0\n"
+    "  var g: Array[U64] = Array[U64]\n"
+    "  fun ref use_it(a: Array[U64]) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < 3 do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "  fun ref count_it(a: Array[U64]): U64 => 0\n"
+    "  fun ref fails(n: U64): U64 ? => if n == 9 then error end; n\n"
+    "  fun ref walk(n: U64, a: Array[U64]): ") + result + " =>\n"
+    "    Array[U64]\n" + body;
+}
+
+// The calls that fn makes to itself.
+static std::vector<llvm::CallInst*> self_calls(llvm::Function* fn)
+{
+  std::vector<llvm::CallInst*> calls;
+  for(auto& inst : llvm::instructions(*fn))
+  {
+    auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+    if(call != nullptr && call->getCalledFunction() == fn)
+      calls.push_back(call);
+  }
+  return calls;
+}
+
+// True if the call passes on the frame that its function got.
+static bool passes_parent_frame(llvm::CallInst* call)
+{
+  llvm::Function* fn = call->getFunction();
+  return call->getArgOperand(call->arg_size() - 1) ==
+    fn->getArg(fn->arg_size() - 1);
+}
+
+TEST_F(CodegenOptimisationTest, CallInTailPositionPassesNoFrameAndIsATailCall)
+{
+  opt.release = true;
+  struct
+  {
+    const char* body;
+    const char* result;
+    // One on entry, and one for each way out that isn't the recursive call.
+    size_t polls;
+  } const programs[] = {
+    {"    if n == 0 then 7 else WALK end", "U64", 2},
+    {"    if n > 0 then WALK else 7 end", "U64", 2},
+    {"    if n == 0 then return 7 end\n    WALK", "U64", 2},
+    {"    match n\n    | 0 => 7\n    else WALK\n    end", "U64", 2},
+    {"    match n\n    | 5 => WALK\n    | 0 => 7\n    else 8\n    end", "U64",
+      3},
+    {"    match n\n    | 0 => f = 1\n    else WALK\n    end", "None", 2},
+    {"    if n == 0 then return end\n    WALK", "None", 2},
+    {"    if n > 0 then WALK end", "None", 2},
+    {"    if n == 0 then return end\n    WALK\n    None", "None", 2},
+    {"    if n > 0 then\n      WALK\n      return\n    end\n    f = 1", "None",
+      2},
+    {"    if n > 0 then\n      let r = WALK\n      return r\n    end\n    7",
+      "U64", 2},
+    {"    if n == 0 then return 7 end\n    WALK\n    7", "U64", 2},
+    {"    if n == 0 then return 7 end\n    WALK\n    n", "U64", 2},
+    {"    if n == 0 then return Plain end\n    WALK\n    Plain", "Plain", 2},
+    {"    if n == 0 then return 7 end\n    let r = WALK\n    r", "U64", 2},
+    {"    if n == 0 then return 7 end\n    var r = WALK\n    r", "U64", 2},
+    {"    if n == 0 then return 7 end\n    let r = WALK\n    let s = r\n    s",
+      "U64", 2},
+    {"    if n == 0 then return 7 end\n    let r = WALK\n    r + n", "U64", 2},
+    {"    if n == 0 then return a end\n    let r = WALK\n    consume r",
+      "Array[U64]", 2},
+    {"    let r = if n == 0 then 7 else WALK end\n    r", "U64", 2},
+    {"    var r = n\n    if n > 0 then r = WALK end\n    r", "U64", 2},
+    {"    if n == 0 then return 7 end\n"
+      "    recover walk(n - 1, recover Array[U64] end) end", "U64", 2},
+    {"    try\n      if n == 9 then error end\n"
+      "      if n == 0 then 7 else WALK end\n    else 0 end", "U64", 3},
+    {"    try\n      if n > 0 then error end\n      7\n"
+      "    else WALK end", "U64", 2},
+    // The argument can raise an error, but not the call.
+    {"    try walk(fails(n)?, a) else 0 end", "U64", 2},
+    // An earlier collecting call that passes a frame doesn't matter.
+    {"    use_it(a)\n    if n == 0 then 7 else WALK end", "U64", 2},
+    // The address isn't in the stack frame.
+    {"    @keep(addressof f)\n    if n == 0 then 7 else WALK end", "U64", 2},
+  };
+  for(auto& program : programs)
+  {
+    SCOPED_TRACE(program.body);
+    std::string src = walk_program(program.body, program.result);
+    TEST_COMPILE(src.c_str());
+    auto copies = functions_named("Walker$ref_walk_", ".gc");
+    ASSERT_EQ(1u, copies.size());
+    auto calls = self_calls(copies[0]);
+    ASSERT_EQ(1u, calls.size());
+    EXPECT_TRUE(calls[0]->isTailCall());
+    EXPECT_TRUE(passes_parent_frame(calls[0]));
+    EXPECT_TRUE(no_poll_after_self_call("Walker$ref_walk_"));
+    EXPECT_EQ(program.polls, polls_in("Walker$ref_walk_", ".gc"));
+  }
+}
+
+TEST_F(CodegenOptimisationTest, CallNotInTailPositionPassesItsFrame)
+{
+  opt.release = true;
+  // After each of these calls, something reads `a`, `b` or `this`, or can
+  // allocate.
+  struct
+  {
+    const char* body;
+    const char* result;
+  } const programs[] = {
+    {"    if n == 0 then return a end\n    WALK\n    a", "Array[U64]"},
+    {"    if n == 0 then return this end\n    WALK\n    this", "Walker"},
+    {"    if n == 0 then return end\n    WALK\n    use_it(a)", "None"},
+    {"    if n == 0 then return end\n    let r = WALK\n    use_it(a)", "None"},
+    {"    let b = Array[U64]\n    if n == 0 then return b end\n"
+      "    let r = WALK\n    b", "Array[U64]"},
+    {"    if n == 0 then return Holder(a) end\n    WALK\n    Holder(a)",
+      "Holder"},
+    {"    if n == 0 then return end\n    WALK\n    f = f + 1", "None"},
+    {"    if n == 0 then return Plain end\n    WALK\n"
+      "    (use_it(a); Plain).create()", "Plain"},
+    {"    if n == 0 then return Other end\n    WALK\n    Other.other()",
+      "Other"},
+    {"    if n == 0 then return Takes(0) end\n    WALK\n"
+      "    Takes(count_it(a))", "Takes"},
+    {"    if n == 0 then return Allocates end\n    WALK\n    Allocates",
+      "Allocates"},
+    {"    if n == 0 then return a end\n    g = WALK", "Array[U64]"},
+    {"    if n > 0 then WALK end\n    use_it(a)", "None"},
+    // If the call doesn't run, `r` is still `a` when the branch polls.
+    {"    var r = a\n    if n > 0 then r = WALK end\n    r", "Array[U64]"},
+    {"    try\n      if n == 9 then error end\n      if n > 0 then WALK end\n"
+      "    then\n      use_it(a)\n    end", "None"},
+    {"    try\n      if n == 9 then error end\n      if n > 0 then WALK end\n"
+      "    then\n      use_it(a)\n      None\n    end", "None"},
+    {"    try\n      if n == 9 then error end\n"
+      "      if n > 0 then\n        WALK\n        return\n      end\n"
+      "    then\n      use_it(a)\n    end", "None"},
+  };
+  for(auto& program : programs)
+  {
+    SCOPED_TRACE(program.body);
+    std::string src = walk_program(program.body, program.result);
+    TEST_COMPILE(src.c_str());
+    auto copies = functions_named("Walker$ref_walk_", ".gc");
+    ASSERT_EQ(1u, copies.size());
+    auto calls = self_calls(copies[0]);
+    ASSERT_EQ(1u, calls.size());
+    EXPECT_FALSE(calls[0]->isTailCall());
+    EXPECT_FALSE(passes_parent_frame(calls[0]));
+  }
+}
+
+TEST_F(CodegenOptimisationTest, PartialCallInATryPassesItsFrame)
+{
+  opt.release = true;
+  // If the call raises an error, an `else` clause reads `b`.
+  for(const char* body : {
+    "    try step(n - 1, a)? else b end",
+    "    try\n"
+    "      if n == 9 then error end\n"
+    "      b\n"
+    "    else\n"
+    "      try step(n - 1, a)? else b end\n"
+    "    end",
+    "    try\n"
+    "      if n > 1 then\n"
+    "        let r = step(n - 1, a)?\n"
+    "        return r\n"
+    "      end\n"
+    "      a\n"
+    "    else\n"
+    "      b\n"
+    "    end"})
+  {
+    SCOPED_TRACE(body);
+    std::string src = std::string("actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) => Walker.walk(n, Array[U64])\n"
+      "class Walker\n"
+      "  fun ref step(n: U64, a: Array[U64]): Array[U64] ? =>\n"
+      "    if n == 9 then error end\n"
+      "    walk(n, a)\n"
+      "  fun ref walk(n: U64, a: Array[U64]): Array[U64] =>\n"
+      "    let b = Array[U64]\n") + body;
+    TEST_COMPILE(src.c_str());
+    auto copies = functions_named("Walker$ref_walk_", ".gc");
+    ASSERT_EQ(1u, copies.size());
+    size_t calls = 0;
+    for(auto& inst : llvm::instructions(*copies[0]))
+    {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+      if(call == nullptr || call->getCalledFunction() == nullptr ||
+        !call->getCalledFunction()->getName().contains("step"))
+        continue;
+      calls++;
+      EXPECT_FALSE(call->isTailCall());
+      EXPECT_FALSE(passes_parent_frame(call));
+    }
+    EXPECT_EQ(1u, calls);
+  }
+}
+
+TEST_F(CodegenOptimisationTest, CallAfterAddressOfALocalIsNotATailCall)
+{
+  opt.release = true;
+  // The foreign function can have kept the address of `x`.
+  std::string src = walk_program("    var x: U64 = n\n"
+    "    @keep(addressof x)\n"
+    "    if n == 0 then 7 else WALK end", "U64");
+  TEST_COMPILE(src.c_str());
+  auto copies = functions_named("Walker$ref_walk_", ".gc");
+  ASSERT_EQ(1u, copies.size());
+  auto calls = self_calls(copies[0]);
+  ASSERT_EQ(1u, calls.size());
+  EXPECT_FALSE(calls[0]->isTailCall());
+}
+
+TEST_F(CodegenOptimisationTest, BranchAfterARecursiveBranchPolls)
+{
+  // The `else` branch makes garbage after its recursive call.
+  std::string src = walk_program("    if (n % 2) == 1 then\n"
+    "      WALK\n"
+    "    else\n"
+    "      if n == 0 then return 0 end\n"
+    "      let below = WALK\n"
+    "      Array[U64]\n"
+    "      below + 1\n"
+    "    end", "U64");
+  TEST_COMPILE(src.c_str());
+  // The entry, `return 0`, and the end of the `else` branch.
+  EXPECT_EQ(3u, polls_in("Walker$ref_walk_", ".gc"));
+}
+
+TEST_F(CodegenOptimisationTest, UnusedValueThatCannotBeTracedPolls)
+{
+  // The value of the last `if` is a struct, which the collector can't trace.
+  // Nothing uses it.
+  const char* src =
+    "struct Cell\n"
+    "class Walker\n"
+    "  let _cell: Cell = Cell\n"
+    "  fun ref cell(): Cell => _cell\n"
+    "  fun ref walk(n: U64) =>\n"
+    "    if n > 0 then walk(n - 1) end\n"
+    "    Array[U64]\n"
+    "    if n == 3 then cell() else cell() end\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n)";
+  TEST_COMPILE(src);
+  // The entry and each branch of the last `if`.
+  EXPECT_EQ(3u, polls_in("Walker$ref_walk_", ".gc"));
+}
+
+TEST_F(CodegenOptimisationTest, UnusedLoopAfterARecursiveBranchCompiles)
+{
+  // A loop whose value isn't used has no LLVM value.
+  std::string src = walk_program("    if n > 0 then\n"
+    "      let r = WALK\n"
+    "      r\n"
+    "    else\n"
+    "      while f < 3 do\n"
+    "        f = f + 1\n"
+    "      end\n"
+    "    end\n"
+    "    7", "U64");
+  TEST_COMPILE(src.c_str());
+  EXPECT_TRUE(no_poll_after_self_call("Walker$ref_walk_"));
+}
+
+TEST_F(CodegenOptimisationTest, DispatchWithoutARecursiveTargetKeepsExitPoll)
+{
+  // walk recurses, but no method that the last call can run does.
+  const char* src =
+    "interface Visitor\n"
+    "  fun ref step(n: U64): U64\n"
+    "class One\n"
+    "  fun ref step(n: U64): U64 =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    i\n"
+    "class Two\n"
+    "  fun ref step(n: U64): U64 =>\n"
+    "    Array[U64]\n"
+    "    n\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64, v: Visitor): U64 =>\n"
+    "    if n > 0 then walk(n - 1, v) end\n"
+    "    Array[U64]\n"
+    "    v.step(n)\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n, if n > 2 then One else Two end)";
+  TEST_COMPILE(src);
+  EXPECT_EQ(2u, polls_in("Walker$ref_walk_", ".gc"));
+  EXPECT_EQ(0u, polls_in("step", "dispatch"));
+}
+
+TEST_F(CodegenOptimisationTest, DispatchPollsAfterATargetThatDoesNot)
+{
+  // walk doesn't poll after the last call, because it can run Deep's step,
+  // which polls. The dispatch polls after each of the other two: an ordinary
+  // method and a collecting copy that isn't recursive.
+  const char* src =
+    "interface Visitor\n"
+    "  fun ref step(n: U64, w: Walker): Array[U64]\n"
+    "class Deep\n"
+    "  fun ref step(n: U64, w: Walker): Array[U64] =>\n"
+    "    if n == 0 then Array[U64] else w.walk(n - 1, this) end\n"
+    "class Loops\n"
+    "  fun ref step(n: U64, w: Walker): Array[U64] =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "    Array[U64]\n"
+    "class Flat\n"
+    "  fun ref step(n: U64, w: Walker): Array[U64] => Array[U64]\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64, v: Visitor): Array[U64] =>\n"
+    "    Array[U64]\n"
+    "    v.step(n, this)\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) =>\n"
+    "    let v: Visitor =\n"
+    "      if n > 5 then Deep elseif n > 2 then Loops else Flat end\n"
+    "    Walker.walk(n, v)";
+  TEST_COMPILE(src);
+  EXPECT_EQ(1u, polls_in("Walker$ref_walk_", ".gc"));
+  EXPECT_EQ(2u, polls_in("step", ".gc.tail_dispatch"));
+}
+
+TEST_F(CodegenOptimisationTest, OnlyADispatchInTailPositionPolls)
+{
+  // In both programs, walk polls after its last call, so the dispatch doesn't.
+  const char* const programs[] = {
+    // The call isn't in tail position.
+    "interface Visitor\n"
+    "  fun ref step(n: U64): U64\n"
+    "class Deep\n"
+    "  fun ref step(n: U64): U64 =>\n"
+    "    Array[U64]\n"
+    "    if n == 0 then 0 else step(n - 1) end\n"
+    "class Flat\n"
+    "  fun ref step(n: U64): U64 =>\n"
+    "    Array[U64]\n"
+    "    n\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64, v: Visitor): U64 =>\n"
+    "    if n > 0 then walk(n - 1, v) end\n"
+    "    let r = v.step(n)\n"
+    "    Array[U64]\n"
+    "    r\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n, if n > 2 then Deep else Flat end)",
+    // The call checks for an error after it.
+    "interface Visitor\n"
+    "  fun ref step(n: U64): U64 ?\n"
+    "class Deep\n"
+    "  fun ref step(n: U64): U64 ? =>\n"
+    "    Array[U64]\n"
+    "    if n == 9 then error end\n"
+    "    if n == 0 then 0 else step(n - 1)? end\n"
+    "class Flat\n"
+    "  fun ref step(n: U64): U64 ? =>\n"
+    "    Array[U64]\n"
+    "    if n == 9 then error end\n"
+    "    n\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64, v: Visitor): U64 =>\n"
+    "    if n > 0 then walk(n - 1, v) end\n"
+    "    Array[U64]\n"
+    "    try v.step(n)? else 0 end\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n, if n > 2 then Deep else Flat end)",
+  };
+  for(auto* src : programs)
+  {
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src);
+    EXPECT_FALSE(functions_named("_step_", ".gc.dispatch").empty());
+    EXPECT_TRUE(functions_named("_step_", ".gc.tail_dispatch").empty());
+    EXPECT_EQ(0u, polls_in("_step_", ".gc.dispatch"));
+    EXPECT_LE(2u, polls_in("Walker$ref_walk_", ".gc"));
+  }
+}
+
+TEST_F(CodegenOptimisationTest, DispatchPollTracesTheDeclaredResultType)
+{
+  // The collector must not read the fields of an object behind a `tag`: another
+  // actor can be changing them.
+  const char* src =
+    "class Shared\n"
+    "  var items: Array[U64] = Array[U64]\n"
+    "interface Visitor\n"
+    "  fun ref step(n: U64, w: Walker): (Shared tag | None)\n"
+    "class Deep\n"
+    "  fun ref step(n: U64, w: Walker): (Shared tag | None) =>\n"
+    "    if n == 0 then None else w.walk(n - 1, this) end\n"
+    "class Flat\n"
+    "  fun ref step(n: U64, w: Walker): (Shared tag | None) =>\n"
+    "    Array[U64]\n"
+    "    None\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64, v: Visitor): (Shared tag | None) =>\n"
+    "    Array[U64]\n"
+    "    v.step(n, this)\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n, if n > 2 then Deep else Flat end)";
+  TEST_COMPILE(src);
+  auto dispatches = functions_named("_step_", ".gc.tail_dispatch");
+  ASSERT_EQ(1u, dispatches.size());
+  EXPECT_EQ(1u, polls_in("_step_", ".gc.tail_dispatch"));
+  size_t traces = 0;
+  for(auto& inst : llvm::instructions(*dispatches[0]))
+  {
+    auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+    if(call == nullptr || call->getCalledFunction() == nullptr ||
+      !call->getCalledFunction()->getName().contains("gc_finish_roots"))
+      continue;
+    for(auto& traced : llvm::instructions(*call->getCalledFunction()))
+    {
+      auto* trace = llvm::dyn_cast<llvm::CallBase>(&traced);
+      if(trace == nullptr || trace->getCalledFunction() == nullptr ||
+        !trace->getCalledFunction()->getName().starts_with("pony_trace"))
+        continue;
+      traces++;
+      auto* mode = llvm::dyn_cast<llvm::ConstantInt>(
+        trace->getArgOperand(trace->arg_size() - 1));
+      ASSERT_NE(nullptr, mode);
+      EXPECT_EQ(static_cast<uint64_t>(PONY_TRACE_OPAQUE),
+        mode->getZExtValue());
+    }
+  }
+  EXPECT_LE(1u, traces);
+}
+
+TEST_F(CodegenOptimisationTest, UnreadLocalThatCannotBeTracedKeepsExitPoll)
+{
+  // A poll in the branches of the last `if` couldn't trace a struct.
+  const char* src =
+    "struct Info\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64): U64 =>\n"
+    "    if n > 0 then walk(n - 1) end\n"
+    "    Array[U64]\n"
+    "    let s = if n > 5 then Info else Info end\n"
+    "    n\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n)";
+  TEST_COMPILE(src);
+  EXPECT_EQ(2u, polls_in("Walker$ref_walk_", ".gc"));
+}
+
+TEST_F(CodegenOptimisationTest, DiscardedResultThatCannotBeTracedKeepsExitPoll)
+{
+  // Neither the copy of step nor a dispatch polls before it returns a pointer.
+  const char* src =
+    "class Walker\n"
+    "  fun ref step(n: U64, p: Pointer[U8]): Pointer[U8] =>\n"
+    "    Array[U64]\n"
+    "    if n == 0 then return p end\n"
+    "    walk(n - 1)\n"
+    "    p\n"
+    "  fun ref walk(n: U64): U64 =>\n"
+    "    Array[U64]\n"
+    "    let p = step(n, Pointer[U8])\n"
+    "    7\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n)";
+  TEST_COMPILE(src);
+  EXPECT_EQ(2u, polls_in("Walker$ref_walk_", ".gc"));
+}
+
+TEST_F(CodegenOptimisationTest, LoopWithARecursiveElseClausePollsAtTheEnd)
+{
+  // If the loop runs, the `else` clause doesn't, and the loop body makes
+  // garbage after its recursive call.
+  std::string src = walk_program("    var i: U64 = n\n"
+    "    while i > 0 do\n"
+    "      i = 0\n"
+    "      WALK\n"
+    "      Array[U64]\n"
+    "      i\n"
+    "    else\n"
+    "      WALK\n"
+    "    end", "U64");
+  TEST_COMPILE(src.c_str());
+  // The entry, the top of the loop, and the end.
+  EXPECT_EQ(3u, polls_in("Walker$ref_walk_", ".gc"));
+}
+
+TEST_F(CodegenOptimisationTest, MutualTailRecursionPassesNoFrame)
+{
+  opt.release = true;
+  const char* src =
+    "primitive Ping\n"
+    "  fun apply(n: U64, s: String): U64 =>\n"
+    "    Array[U64]\n"
+    "    if n == 0 then 0 else Pong(n - 1, s) end\n"
+    "primitive Pong\n"
+    "  fun apply(n: U64, s: String): U64 =>\n"
+    "    Array[U64]\n"
+    "    if n == 0 then 0 else Ping(n - 1, s) end\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Ping(n, \"\")";
+  TEST_COMPILE(src);
+  for(const char* name : {"Ping$val_apply_", "Pong$val_apply_"})
+  {
+    SCOPED_TRACE(name);
+    auto copies = functions_named(name, ".gc");
+    ASSERT_EQ(1u, copies.size());
+    size_t calls = 0;
+    for(auto& inst : llvm::instructions(*copies[0]))
+    {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+      if(call == nullptr || call->getCalledFunction() == nullptr ||
+        !call->getCalledFunction()->getName().ends_with(".gc"))
+        continue;
+      calls++;
+      EXPECT_TRUE(call->isTailCall());
+      EXPECT_TRUE(passes_parent_frame(call));
+    }
+    EXPECT_EQ(1u, calls);
+  }
 }
 
 TEST_F(CodegenOptimisationTest, DispatchTailCallToRecursiveSkipsExitPoll)

@@ -258,9 +258,10 @@ bool gencall_gc_routable(ast_t* call, reach_type_t* t, reach_method_t* m,
   {
     case TK_FUNCHAIN:
       // This isn't a collecting call even if the value isn't used. A collecting
-      // call that has roots gets an address in the caller's frame, so LLVM
-      // can't make it a tail call, and deep recursion through chains could
-      // overflow the stack.
+      // call that has roots and isn't in tail position gets an address in the
+      // caller's frame. LLVM can't make it a tail call, so a deep recursion
+      // through chains could overflow the stack. This check doesn't look at the
+      // position of the call.
       return false;
 
     case TK_BECHAIN:
@@ -744,15 +745,15 @@ static void mark_virtual_call(compile_t* c, reach_type_t* t,
   LLVMValueRef call);
 
 LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
-  reach_method_t* m, bool loop_polls)
+  reach_method_t* m, bool loop_polls, bool tail)
 {
   // A loop with its own poll can collect between virtual calls. Keep the
   // ordinary vtable call when selecting collecting targets needs more
   // branches than guarded devirtualization allows.
   if(loop_polls && devirt_count(t) > GUARDED_DEVIRT_MAX)
     return NULL;
-  const char* name = genname_program_fn(m->full_name, ".gc.dispatch",
-    c->opt->strtab);
+  const char* name = genname_program_fn(m->full_name,
+    tail ? ".gc.tail_dispatch" : ".gc.dispatch", c->opt->strtab);
   LLVMValueRef fun = LLVMGetNamedFunction(c->module, name);
   if(fun != NULL)
     return fun;
@@ -792,12 +793,17 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
       LLVMValueRef call = codegen_call(c, ordinary, fn, args, n, true);
       mark_virtual_call(c, t, m, ast_name(ast_childidx(m->fun->ast, 1)), fn,
         call);
+      if(tail)
+        gengc_dispatch_poll(c, args[n], call, m);
       return_call(c, call);
     }
     LLVMBasicBlockRef branch = codegen_block(c, "collecting");
     LLVMAddCase(dispatch, LLVMConstInt(c->i32, sub->type_id, false), branch);
     LLVMPositionBuilderAtEnd(c->builder, branch);
-    return_call(c, codegen_call(c, type, target, args, n + 1, true));
+    LLVMValueRef call = codegen_call(c, type, target, args, n + 1, true);
+    if(tail && !gengc_method_recursive(concrete))
+      gengc_dispatch_poll(c, args[n], call, m);
+    return_call(c, call);
   }
   if(fun != NULL)
   {

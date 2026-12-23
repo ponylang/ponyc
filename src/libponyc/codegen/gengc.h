@@ -44,18 +44,25 @@ void gengc_start_copy(compile_t* c, reach_method_t* m, ast_t* body);
 // Polls before a recursive collecting copy returns value, so that the garbage
 // it made after its last poll can be collected while the recursion unwinds.
 // value is the value of expr, has the type `type` (the method's declared
-// result type when type is NULL), and isn't wrapped for a partial function.
+// result type when type is NULL), and isn't wrapped for a partial function. If
+// the value of expr isn't needed, value can be anything, and isn't a root.
 // May emit nothing.
 void gengc_exit_poll(compile_t* c, LLVMValueRef value, ast_t* expr,
   ast_t* type);
+
+// Polls in a collecting dispatch for m, after a call that doesn't poll before
+// it returns value. parent is the dispatch's last parameter. Emits nothing if
+// value can't be traced. m isn't partial.
+void gengc_dispatch_poll(compile_t* c, LLVMValueRef parent, LLVMValueRef value,
+  reach_method_t* m);
 
 // Polls before a recursive collecting copy returns an error. Emits nothing in
 // other functions.
 void gengc_error_exit_poll(compile_t* c);
 
-// True if construct, an `if` or `match`, should poll at the end of each
-// branch: it is in a recursive collecting copy, its value is needed, and it is
-// the value the copy returns at the end of its body. An `if` or `match` under
+// True if construct should poll at the end of each branch: it is an `if`,
+// `match` or `try` in a recursive collecting copy, and nothing after it needs
+// the copy's frame before the copy returns. One inside the expression of a
 // `return` doesn't poll per branch.
 bool gengc_polls_branches(compile_t* c, ast_t* construct);
 

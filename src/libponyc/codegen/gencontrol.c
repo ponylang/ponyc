@@ -874,6 +874,7 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
 {
   bool needed = is_result_needed(ast, c->opt);
   AST_GET_CHILDREN(ast, body, else_clause, then_clause);
+  bool polls_branches = gengc_polls_branches(c, ast);
 
   deferred_reification_t* reify = c->frame->reify;
 
@@ -931,6 +932,9 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
     {
       body_value = GEN_NOVALUE;
     } else {
+      if(polls_branches)
+        gengc_exit_poll(c, body_value, body, ast_type(ast));
+
       block = LLVMGetInsertBlock(c->builder);
       LLVMBuildBr(c->builder, post_block);
     }
@@ -994,6 +998,9 @@ LLVMValueRef gen_try(compile_t* c, ast_t* ast)
     {
       else_value = GEN_NOVALUE;
     } else {
+      if(polls_branches)
+        gengc_exit_poll(c, else_value, else_clause, ast_type(ast));
+
       else_block = LLVMGetInsertBlock(c->builder);
       LLVMBuildBr(c->builder, post_block);
     }

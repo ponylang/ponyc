@@ -7,6 +7,10 @@ a recursion with no loop, as it descends and as it unwinds; an array held only
 as the value a recursive call returns; and an array held across a recursive
 call that can use a native frame map.
 
+In deep recursion, in an optimized build: that the recursion doesn't use more of
+the stack at each level, and that the actor collects during it. Each level
+allocates, and its recursive call is the last thing it does.
+
 In loops, where an optimized build keeps the referring object on the stack: an
 array that only a loop's iterator refers to; and an array that only an object
 refers to, when the loop replaces the array in that object's field, when only a
