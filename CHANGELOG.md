@@ -553,6 +553,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix pony-lsp ranges that end before the last of several joined strings ([PR #8517](https://github.com/ponylang/ponyc/pull/8517))
 - Fix valid specializations rejected when a type parameter is constrained by a narrowed one ([PR #8553](https://github.com/ponylang/ponyc/pull/8553))
 - Fix valid partial applications rejected when a method uses `this->` ([PR #8566](https://github.com/ponylang/ponyc/pull/8566))
+- Rename overriding methods in pony-lsp ([PR #8572](https://github.com/ponylang/ponyc/pull/8572))
 
 ### Added
 
