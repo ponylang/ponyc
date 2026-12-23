@@ -13932,6 +13932,75 @@ TEST_F(LambdaTest, ObjectLiteralProvidingUnknownPackageReportsCapture)
   TEST_ERRORS_1(src, "cannot capture \"t_method\", variable not defined");
 }
 
+TEST_F(LambdaTest, CaptureOfUncalledMethodIsOneError)
+{
+  // A capture without a type gets the type of its value. That must not be the
+  // function type of the method.
+  for(const char* value : {"size", "this.size", "(size)", "(size, U8(1))",
+    "act", "generic[U8]", "generic", "P.get", "Main.create", "a.get"})
+  {
+    SCOPED_TRACE(value);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("primitive P\n"
+      "  fun get(): U8 => 0\n"
+      "interface Get\n"
+      "  fun get(): U8\n"
+      "interface Put\n"
+      "  fun put()\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun size(): USize => 0\n"
+      "  fun generic[A](): USize => 0\n"
+      "  be act() => None\n"
+      "  fun f(a: (Get & Put)) =>\n"
+      "    let g = {()(c = ") + value + ") => None}\n";
+
+    const char* errs[] =
+      {"can't reference a method without calling it", NULL};
+    DO(test_expected_errors(src.c_str(), "ir", errs));
+  }
+}
+
+TEST_F(LambdaTest, UncalledMethodAsInitialiserIsOneError)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = size\n"
+    "    let g: USize = size\n"
+    "    let h = (size, U8(1))\n"
+    "  fun size(): USize => 0\n";
+
+  const char* uncalled = "can't reference a method without calling it";
+  const char* errs[] = {uncalled, uncalled, uncalled, NULL};
+  DO(test_expected_errors(src, "ir", errs));
+}
+
+TEST_F(LambdaTest, AssignmentToLocalWithFailedInitialiserIsNoError)
+{
+  const char* values_and_errors[][2] = {
+    {"this.size", "can't reference a method without calling it"},
+    {"env.nope()", "couldn't find 'nope' in 'Env'"}};
+
+  for(auto& c : values_and_errors)
+  {
+    SCOPED_TRACE(c[0]);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    var q = ") + c[0] + "\n"
+      "    q = U8(1)\n"
+      "    q = 2\n"
+      "  fun size(): USize => 0\n";
+
+    TEST_ERRORS_1(src.c_str(), c[1]);
+  }
+}
+
 TEST_F(LambdaTest, ObjectLiteralInheritedMethodBlocksCapture)
 {
   const char* src =

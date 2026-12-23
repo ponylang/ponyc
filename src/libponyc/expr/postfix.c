@@ -189,9 +189,14 @@ static bool method_access(pass_opt_t* opt, ast_t* ast, ast_t* method,
       return false;
   }
 
-  ast_settype(ast, type_for_fun(method, source));
+  if(!is_method_called(opt, ast))
+  {
+    ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+    return false;
+  }
 
-  return is_method_called(opt, ast);
+  ast_settype(ast, type_for_fun(method, source));
+  return true;
 }
 
 // Look up the right side of `ast`, a `.`, `.>` or `~`, on `type`.

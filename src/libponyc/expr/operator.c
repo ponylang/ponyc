@@ -1342,6 +1342,10 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
+  // The left side already has an error.
+  if(ast_id(l_type) == TK_ERRORTYPE)
+    return false;
+
   if(!coerce_literals(&right, l_type, opt))
   {
     set_uninferred_locals_error(left);

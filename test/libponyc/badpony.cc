@@ -994,8 +994,7 @@ TEST_F(BadPonyTest, MatchUncalledMethod)
     "  fun foo() =>\n"
     "    None";
 
-  TEST_ERRORS_2(src, "can't reference a method without calling it",
-                     "this pattern can never match");
+  TEST_ERRORS_1(src, "can't reference a method without calling it");
 }
 
 TEST_F(BadPonyTest, TupleFieldReassign)
