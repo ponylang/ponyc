@@ -1005,6 +1005,20 @@ static cap_eph_mask_t cap_constraint_mask(ast_t* type)
   return mask;
 }
 
+bool typeparam_can_be(ast_t* def, ast_t* member, pass_opt_t* opt)
+{
+  pony_assert(ast_id(def) == TK_TYPEPARAM);
+  ast_t* constraint = ast_childidx(def, 1);
+
+  if(ast_id(constraint) == TK_NONE)
+    return true;
+
+  // could_overlap ignores capabilities.
+  return (cap_eph_mask_isect(cap_constraint_mask(constraint),
+    cap_constraint_mask(member)) != 0) &&
+    (could_overlap(member, constraint, opt) != OVERLAP_NO);
+}
+
 static token_id cap_from_constraint(ast_t* type, eph_map_t chain_map)
 {
   if(type == NULL)

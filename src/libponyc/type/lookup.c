@@ -1071,9 +1071,10 @@ static void set_thistype(deferred_reification_t* method, ast_t* orig,
   method->thistype = thistype;
 }
 
-static void add_method(found_methods_t* found, ast_t* method)
+static void add_method(found_methods_t* found, deferred_reification_t* method,
+  ast_t* from, pass_opt_t* opt)
 {
-  switch(ast_id(method))
+  switch(ast_id(method->ast))
   {
     case TK_NEW:
     case TK_FUN:
@@ -1085,8 +1086,14 @@ static void add_method(found_methods_t* found, ast_t* method)
   }
 
   found_method_t* m = POOL_ALLOC(found_method_t);
-  m->method = method;
+  m->method = method->ast;
+  m->reify = deferred_reify_dup(method);
   m->called_on = NULL;
+
+  // A call on a type parameter has it as `this`, not a member of its
+  // constraint.
+  if((found->receiver != NULL) && (m->reify->thistype != NULL))
+    set_thistype(m->reify, found->receiver, from, opt);
 
   for(type_stack_t* t = found->called_on; t != NULL; t = t->outer)
     m->called_on = astlist_push(m->called_on, ast_dup(t->type));
@@ -1119,6 +1126,7 @@ static void drop_methods(found_methods_t* found, found_method_t* first)
       ast_free_unattached(type);
     }
 
+    deferred_reify_free(m->reify);
     POOL_FREE(found_method_t, m);
   }
 }
@@ -1147,6 +1155,44 @@ static ast_t* view_member(found_methods_t* found, ast_t* member,
   }
 
   return type;
+}
+
+// Whether the receiver can be a `member`, a member of a union that the lookup
+// is on. False only when the constraint of a type parameter around the union
+// rules it out.
+static bool receiver_can_be(found_methods_t* found, ast_t* member,
+  pass_opt_t* opt)
+{
+  for(type_stack_t* v = found->views; v != NULL; v = v->outer)
+  {
+    // Outside an arrow, or a change to the type parameter's capability, the
+    // member has another capability than the one it's written with. The
+    // constraints there can't be compared with `member`.
+    if(ast_id(v->type) != TK_TYPEPARAMREF)
+      return true;
+
+    if(!typeparam_can_be((ast_t*)ast_data(v->type), member, opt))
+      return false;
+
+    if(!cap_series_empty(v->type) || (type_eph(v->type) != TK_NONE))
+      return true;
+  }
+
+  return true;
+}
+
+// Whether the receiver can be a member of `type`, a union that the lookup is
+// on.
+static bool receiver_can_be_any(found_methods_t* found, ast_t* type,
+  pass_opt_t* opt)
+{
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(receiver_can_be(found, child, opt))
+      return true;
+  }
+
+  return false;
 }
 
 // The method type arguments of a call that uses `method`: the first `written`
@@ -1318,9 +1364,14 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
   bool ok = true;
   bool need_called_on = (found != NULL) && (found->called_on != NULL);
 
+  // If the constraints rule every member out, the receiver is never one of
+  // them. Every member counts then, so that the call still has a method.
+  bool can_be_any = need_called_on && receiver_can_be_any(found, type, opt);
+
   while(child != NULL)
   {
     type_stack_t called_on = {NULL, NULL};
+    found_method_t* found_first = (found != NULL) ? found->first : NULL;
 
     if(need_called_on)
     {
@@ -1338,6 +1389,9 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
 
       if(called_on.type != child)
         ast_free_unattached(called_on.type);
+
+      if(can_be_any && !receiver_can_be(found, child, opt))
+        drop_methods(found, found_first);
     }
 
     if(r == NULL)
@@ -1776,7 +1830,7 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
       if((result != NULL) && (found != NULL) &&
         (!counts_union_members(found) ||
           call_can_use(found, result, from, opt)))
-        add_method(found, result->ast);
+        add_method(found, result, from, opt);
 
       return result;
     }

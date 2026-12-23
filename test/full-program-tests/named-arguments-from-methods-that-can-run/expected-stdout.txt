@@ -1,0 +1,20 @@
+one
+two
+inferred: 12
+two
+one
+inferred, swapped: 12
+two
+one
+partial: 12
+one
+two
+not sendable: 12
+two
+one
+not sendable, swapped: 12
+two
+one
+bound: 12
+iftype: 12
+guard: 12

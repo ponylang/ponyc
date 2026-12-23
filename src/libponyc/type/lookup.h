@@ -60,9 +60,14 @@ astlist_t* lookup_reachable_methods(pass_opt_t* opt,
 // capability that the member has there. A receiver that satisfies the method's
 // capability as any one of them can run it, as long as the members of every
 // intersection around the method have the same capability.
+//
+// `reify` has the type arguments of the member that has `method`. Its `this` is
+// that member too, or the type parameter when the receiver is one. It has no
+// type arguments for the method's own type parameters.
 typedef struct found_method_t
 {
   ast_t* method;
+  deferred_reification_t* reify;
   astlist_t* called_on;
   struct found_method_t* next;
 } found_method_t;
@@ -70,13 +75,16 @@ typedef struct found_method_t
 // The methods named `name`, constructors included, that a call at `from` on
 // `type` can resolve to, in the order that `type` lists its members. Doesn't
 // check them against the receiver's capability. `typeargs` is the call's method
-// type arguments, or NULL when the call has none. The program writes the first
-// `written` of them. Which members of a union or an intersection count is the
-// same as for lookup_method_caps, with these exceptions:
+// type arguments, or NULL when the call has none. Only the first `written` of
+// them can rule out a method. Which members of a union or an intersection count
+// is the same as for lookup_method_caps, with these exceptions:
 //
-// * A method accepts the type arguments when it accepts the written ones, with
-//   its own defaults for the rest. When the program writes none, methods count
-//   whatever type parameters they have.
+// * A method accepts the type arguments when it accepts the first `written`
+//   ones, with its own defaults for the rest. When `written` is 0, methods
+//   count whatever type parameters they have.
+// * A member of a union in a type parameter's constraint doesn't count when the
+//   type parameter can't be that member. If it can't be any of the members,
+//   they all count.
 // * Each member of a union inside an intersection counts when it has the method
 //   and the method accepts the type arguments, whatever the union's other
 //   members have.
