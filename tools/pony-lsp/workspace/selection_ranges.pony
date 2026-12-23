@@ -26,12 +26,24 @@ primitive SelectionRanges
   a useful "select all" outermost range.
   """
 
-  fun collect(node: AST box, doc_path: String val): JSONValue =>
+  fun collect(
+    node: AST box,
+    doc_path: String val,
+    cursor: Position)
+    : JSONValue
+  =>
     """
     Build the SelectionRange chain starting at `node` and walking to the
     root via `parent()`. Returns the innermost SelectionRange with ancestors
     embedded in successive `parent` fields, or None if no span is found.
+
+    A type that the compiler added can be at the cursor too. If `node` is in
+    one, the chain starts at the written node there.
     """
+    match _written_node(node, doc_path, cursor)
+    | let written: AST box => return collect(written, doc_path, cursor)
+    end
+
     // 1. Collect the ancestor chain, innermost first.
     let chain: Array[AST box] = Array[AST box].create(16)
     var current: (AST box | None) = node
@@ -72,7 +84,7 @@ primitive SelectionRanges
           continue
         end
       match \exhaustive\ ASTSourceSpan(n, doc_path, SiblingBound(n))
-      | (let s: Position, let e: Position) =>
+      | (let first: Position, let last: Position) =>
         // Note: no clamped-start correction here, unlike _symbol_ranges and
         // _node_location. Selection ranges must grow outward — an ancestor's
         // range legitimately starts before n.position() when real descendants
@@ -80,6 +92,18 @@ primitive SelectionRanges
         // Clamping to n.position() would move a parent's start forward past
         // its own child's start, breaking the LSP containment requirement.
         //
+        // A node that the compiler added, such as a capability, can end after
+        // its parent or next to the cursor. The protocol doesn't allow the
+        // first, and the second isn't what the cursor is on.
+        var s = first
+        var e = last
+        if last_el > 0 then
+          let parent_first = Position(last_sl, last_sc)
+          let parent_last = Position(last_el, last_ec)
+          if s < parent_first then s = parent_first end
+          if e > parent_last then e = parent_last end
+        end
+        if (cursor < s) or (cursor > e) then continue end
         // Deduplicate: skip if this span is identical to the last emitted.
         let sl = s.line()
         let sc = s.column()
@@ -113,3 +137,55 @@ primitive SelectionRanges
       end
     end
     result
+
+  fun _written_node(
+    node: AST box,
+    doc_path: String val,
+    cursor: Position)
+    : (AST box | None)
+  =>
+    """
+    If `node` is in a type that isn't in the source, return the node that is
+    written at `cursor`, or the closest written node around `node` if there is
+    none. Otherwise return None.
+    """
+    var written: (AST box | None) = None
+    var file: AST box = node
+    try
+      while file.id() != TokenIds.tk_file() do
+        let parent = file.parent() as AST box
+        if UnwrittenType(file) then written = parent end
+        file = parent
+      end
+    end
+    if written is None then return None end
+    let finder =
+      object ref is ASTVisitor
+        var found: (AST box | None) = None
+        // The compiler can add a longer name before the one at the cursor, so
+        // the node that starts last is the written one.
+        var _first: Position = Position.min()
+
+        fun ref visit(ast: AST box): VisitResult =>
+          let in_file =
+            match ast.source_file()
+            | let source_file: String val => source_file == doc_path
+            else
+              false
+            end
+          let first = ast.position()
+          if in_file and (first <= cursor) and (first >= _first) then
+            match ast.end_pos()
+            | let last: Position if cursor <= last =>
+              found = ast
+              _first = first
+            end
+          end
+          Continue
+      end
+    file.visit(SkipUnwrittenTypes(finder))
+    match finder.found
+    | let found: AST box => found
+    else
+      written
+    end

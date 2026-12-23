@@ -58,7 +58,8 @@ enum
   AST_FLAG_OVERRIDDEN_DEFAULT = AST_FLAG_IMPORT,
   // On TK_VAR and TK_LET only (disjoint from TK_USE and TK_METHODGROUP
   // children): the source gives no type for the local, and the type child
-  // holds the type that the expr pass inferred.
+  // holds the type that the expr pass inferred. Matched by its value in
+  // `UnwrittenType` in `tools/pony-lsp/skip_unwritten_types.pony`.
   AST_FLAG_INFERRED_TYPE = AST_FLAG_IMPORT,
   // On TK_VARREF, TK_LETREF and TK_PARAMREF only (disjoint from TK_USE,
   // TK_METHODGROUP children, TK_VAR and TK_LET): a read of the local at this

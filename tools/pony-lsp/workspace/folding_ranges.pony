@@ -31,21 +31,10 @@ primitive FoldingRanges
   call injected by `with` sugar) from inflating a fold range past the entity
   or member boundary where it logically ends.
 
-  Synthetic entity detection relies on source-line monotonicity: user-defined
-  entities appear in `file.ast.children()` in ascending source-line order,
-  while compiler-generated entities (desugared `object`/lambda classes,
-  dispatch helpers, etc.) may appear non-monotonically. Any entity whose
-  line does not strictly exceed the running maximum is treated as synthetic.
-
-  Known limitation: this heuristic misclassifies a desugared `object` or
-  lambda class as a real entity when it appears in a file where the entity
-  containing the expression is the last entity by start line, because the
-  synthetic class's source position (inside the entity body) exceeds the
-  entity's start line and passes the monotonicity check. In practice this
-  only affects folding ranges for files where either: (a) there is exactly
-  one top-level entity and it contains an `object`/lambda literal, or (b)
-  the last top-level entity by start line contains an `object`/lambda and
-  there is no subsequent entity with a higher start line to act as a sentinel.
+  The compiler adds a type to the file for each object literal, lambda, lambda
+  type, partial application and `__loc`. It has a range if the code it was made
+  from is on more than one line. Parts of a partial application's type have the
+  position of the applied method, so the range ends before the next member.
   """
   fun collect(file': SourceFile val): Array[JSONValue] =>
     """
@@ -55,7 +44,6 @@ primitive FoldingRanges
     let ranges: Array[JSONValue] ref = Array[JSONValue].create()
     let entities: Array[AST box] = Array[AST box]
     let synthetic_entities: Array[AST box] = Array[AST box]
-    var max_entity_line: USize = 0
     for node in file'.ast.children() do
       // Code a type inherited is folded where it is written, in its trait.
       if node.is_inherited_code() then continue end
@@ -67,10 +55,8 @@ primitive FoldingRanges
       | TokenIds.tk_trait()
       | TokenIds.tk_interface()
       | TokenIds.tk_type() =>
-        let node_line = node.line()
-        if node_line > max_entity_line then
+        if not DocumentSymbols.is_synthetic_entity(node) then
           entities.push(node)
-          max_entity_line = node_line
         else
           synthetic_entities.push(node)
         end
@@ -98,9 +84,31 @@ primitive FoldingRanges
       end
     end
     for node in synthetic_entities.values() do
-      _push_range(node, ranges)
+      let cap = _next_start(node.line(), entities)
+      _push_range(node, ranges, cap)
+      _collect_members(node, ranges, cap)
     end
     ranges
+
+  fun _next_start(line: USize, entities: Array[AST box] box): USize =>
+    """
+    Returns the line of the first entity or member that starts after `line`.
+    This limits the range of a type that the compiler made for a literal in one
+    of the entities.
+    """
+    var result = USize.max_value()
+    for entity in entities.values() do
+      if entity.line() > line then return result.min(entity.line()) end
+      result = USize.max_value()
+      try
+        for member in entity(4)?.children() do
+          if (member.line() > line) and (not member.is_inherited_code()) then
+            result = result.min(member.line())
+          end
+        end
+      end
+    end
+    result
 
   fun _collect_members(
     entity: AST box,
@@ -117,12 +125,7 @@ primitive FoldingRanges
     ponyc) and any member whose body does not extend past its declaration line
     (synthetic single-line methods such as eq, ne, hash added for primitives).
 
-    The end-line scan uses entity_cap in the first pass so the result can be
-    cached and reused for the range push, eliminating a second traversal. For
-    real methods, _end_line(member, entity_cap) == _end_line(member, member_cap)
-    since a method's body content does not extend past the next method's start
-    line. member_cap is still passed to _collect_body for expression-level
-    ranges within the body.
+    The range of a member ends before the line of the next member.
     """
     try
       let members = entity(4)?
@@ -130,34 +133,34 @@ primitive FoldingRanges
         return
       end
       let entity_line = entity.line()
-      let real_members: Array[(AST box, USize)] = Array[(AST box, USize)]
+      let is_literal = DocumentSymbols.is_synthetic_entity(entity)
       for member in members.children() do
         if member.is_inherited_code() then continue end
+        // A literal can't have a constructor in the source. The compiler adds
+        // one that sets the variables that the literal captures.
+        if is_literal and (member.id() == TokenIds.tk_new()) then continue end
         match member.id()
         | TokenIds.tk_fun()
         | TokenIds.tk_be()
         | TokenIds.tk_new() =>
           let sl = member.line()
           if sl > entity_line then
-            let el = _end_line(member, entity_cap)
+            let cap =
+              match SiblingBound(member)
+              | let next: Position => next.line()
+              else
+                entity_cap
+              end
+            let el = _end_line(member, cap)
             if el > sl then
-              real_members.push((member, el))
+              ranges.push(
+                JSONObject
+                  .update("startLine", sl.i64() - 1)
+                  .update("endLine", el.i64() - 1))
+              _collect_body(member, ranges, el + 1)
             end
           end
         end
-      end
-      for i in real_members.keys() do
-        (let member, let el) = real_members(i)?
-        let member_cap =
-          try real_members(i + 1)?._1.line()
-          else entity_cap
-          end
-        let sl = member.line()
-        ranges.push(
-          JSONObject
-            .update("startLine", sl.i64() - 1)
-            .update("endLine", el.i64() - 1))
-        _collect_body(member, ranges, member_cap)
       end
     end
 
@@ -210,7 +213,7 @@ primitive FoldingRanges
   fun _push_range(
     node: AST box,
     ranges: Array[JSONValue] ref,
-    cap: USize = USize.max_value())
+    cap: USize)
   =>
     """
     Pushes a folding range for node if it spans more than one line.
@@ -221,27 +224,16 @@ primitive FoldingRanges
       ranges.push(JSONObject.update("startLine", sl).update("endLine", el))
     end
 
-  fun _end_line(node: AST box, cap: USize = USize.max_value()): USize =>
+  fun _end_line(node: AST box, cap: USize): USize =>
     """
-    Returns the maximum source line number (1-indexed) among all descendants
-    of node that fall before `cap`. The cap is the start line of the
-    next sibling entity or member, preventing synthetic nodes introduced by
-    desugaring from inflating the range past the logical boundary.
-
-    Uses visit() rather than span() because span() short-circuits on keyword
-    tokens (tk_class, tk_fun, etc.), returning only the keyword's own line and
-    never scanning the body.
+    Returns the last line (1-indexed) of node before the line `cap`, the same as
+    in the outline.
     """
-    let v =
-      object ref is ASTVisitor
-        var _max: USize = 0
-        fun ref visit(n: AST box): VisitResult =>
-          let l = n.line()
-          if (l > _max) and (l < cap) then
-            _max = l
-          end
-          Continue
-        fun max(): USize => _max
-      end
-    node.visit(v)
-    v.max()
+    try
+      let path = node.source_file() as String val
+      (_, let last) =
+        ASTSourceSpan(node, path, Position(cap, 1)) as (Position, Position)
+      last.line()
+    else
+      node.line()
+    end

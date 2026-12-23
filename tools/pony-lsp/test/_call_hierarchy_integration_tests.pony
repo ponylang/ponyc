@@ -47,6 +47,7 @@ use "json"
 // a.f_a()  call site f_a (10,6)..(10,9)
 // _t_call_default.pony  class _TCallDefault, primitive _TDefaultValue
 // The positions are in _CallsInDefaultValueTest.
+// _t_call_inferred.pony  the positions are in _PrepareInferredTypeTest.
 
 primitive \nodoc\ _CallHierarchyIntegrationTests is TestList
   new make() => None
@@ -73,6 +74,7 @@ primitive \nodoc\ _CallHierarchyIntegrationTests is TestList
     test(_OutgoingCallsForFNewExplicitTest.create(server))
     test(_OutgoingCallsFromConstructorTest.create(server))
     test(_CallsInDefaultValueTest.create(server))
+    test(_PrepareInferredTypeTest.create(server))
 
 class val _CHierItem
   """
@@ -1211,3 +1213,105 @@ class \nodoc\ iso _CallsInDefaultValueTest is UnitTest
           (7, 6),
           [ _CHierExpected(f_default, [(8, 4, 8, 13)])
             _CHierExpected(f_value, [(8, 29, 8, 36)]) ]) ])
+
+class \nodoc\ iso _PrepareInferredTypeTest is UnitTest
+  """
+  The compiler adds types that aren't written, such as the type of a variable
+  that gets its value from a method. They have the position of a declaration
+  further down. Each of these methods is the last one of its type, and its range
+  ends at its own end.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "call_hierarchy/integration/prepare_inferred_type"
+
+  fun apply(h: TestHelper) =>
+    let workspace_dir = Path.join(Path.dir(__loc.file()), "workspace")
+    let file = "call_hierarchy/_t_call_inferred.pony"
+    _RunLspChecks(
+      h,
+      _server,
+      file,
+      [ _PrepareCHierChecker(
+          (1, 6),
+          _CHierItem(
+            "f_inferred",
+            6,
+            "_TCallInferred",
+            workspace_dir,
+            file,
+            (1, 6, 1, 16),
+            (1, 2, 2, 32)))
+        _PrepareCHierChecker(
+          (5, 6),
+          _CHierItem(
+            "f_var",
+            6,
+            "_TCallInferredVar",
+            workspace_dir,
+            file,
+            (5, 6, 5, 11),
+            (5, 2, 6, 32)))
+        _PrepareCHierChecker(
+          (9, 6),
+          _CHierItem(
+            "f_generic",
+            6,
+            "_TCallInferredGeneric",
+            workspace_dir,
+            file,
+            (9, 6, 9, 15),
+            (9, 2, 10, 26)))
+        _PrepareCHierChecker(
+          (13, 6),
+          _CHierItem(
+            "f_tuple",
+            6,
+            "_TCallInferredTuple",
+            workspace_dir,
+            file,
+            (13, 6, 13, 13),
+            (13, 2, 14, 51)))
+        _PrepareCHierChecker(
+          (17, 6),
+          _CHierItem(
+            "f_arguments",
+            6,
+            "_TCallInferredArguments",
+            workspace_dir,
+            file,
+            (17, 6, 17, 17),
+            (17, 2, 18, 43)))
+        _PrepareCHierChecker(
+          (21, 6),
+          _CHierItem(
+            "f_array",
+            6,
+            "_TCallInferredArray",
+            workspace_dir,
+            file,
+            (21, 6, 21, 13),
+            (21, 2, 22, 33)))
+        _PrepareCHierChecker(
+          (25, 6),
+          _CHierItem(
+            "f_default",
+            6,
+            "_TCallDefaultArgument",
+            workspace_dir,
+            file,
+            (25, 6, 25, 15),
+            (25, 2, 26, 8)))
+        _PrepareCHierChecker(
+          (29, 6),
+          _CHierItem(
+            "f_empty",
+            6,
+            "_TCallEmptyString",
+            workspace_dir,
+            file,
+            (29, 6, 29, 13),
+            (29, 2, 30, 6))) ])
