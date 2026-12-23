@@ -36,6 +36,8 @@
 #include <clang/Frontend/CompilerInvocation.h>
 #include <clang/Lex/PreprocessorOptions.h>
 #include <llvm/ADT/SmallString.h>
+#include <llvm/IR/InstIterator.h>
+#include <llvm/IR/InstrTypes.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Support/CrashRecoveryContext.h>
@@ -650,6 +652,19 @@ void cshim_target_args(pass_opt_t* opt, std::vector<const char*>& args)
   {
     args.push_back("-target-abi");
     args.push_back(opt->abi);
+  }
+  else
+  {
+    // cc1 doesn't choose Apple's calling convention from the triple. With the
+    // default convention, values passed between this C code and Pony code or
+    // the system's C libraries can be wrong.
+    llvm::Triple triple(opt->triple);
+
+    if(triple.isOSDarwin() && triple.isAArch64())
+    {
+      args.push_back("-target-abi");
+      args.push_back("darwinpcs");
+    }
   }
 
   if(opt->pic)
@@ -1341,6 +1356,44 @@ LLVMModuleRef compile_ffi_thunk(compile_t* c, pass_opt_t* opt,
   {
     errorf(errors, NULL, "internal error: clang produced no module for thunk");
     return NULL;
+  }
+
+  // Two packages can declare a C function with different signedness, and their
+  // thunks share one LLVM declaration of it after linking. LLVM sign-extends an
+  // argument if either the call or that declaration has signext, so attributes
+  // on the declaration could change the other package's argument. Only the
+  // calls keep them. LLVM's reference says that both must have them, but its
+  // code generators accept either, and one declaration can't match two packages
+  // that disagree.
+  //
+  // On a result, signext or zeroext means that the C function already extended
+  // it, which is wrong if the FFI declaration has the wrong signedness. Without
+  // them, the thunk extends the result itself where the calling convention
+  // needs that.
+  for(llvm::Function& f : *mod)
+  {
+    if(f.isDeclaration())
+    {
+      f.removeRetAttr(llvm::Attribute::SExt);
+      f.removeRetAttr(llvm::Attribute::ZExt);
+
+      for(unsigned i = 0; i < f.arg_size(); i++)
+      {
+        f.removeParamAttr(i, llvm::Attribute::SExt);
+        f.removeParamAttr(i, llvm::Attribute::ZExt);
+      }
+    }
+
+    for(llvm::Instruction& inst : llvm::instructions(f))
+    {
+      llvm::CallBase* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+
+      if(call != NULL)
+      {
+        call->removeRetAttr(llvm::Attribute::SExt);
+        call->removeRetAttr(llvm::Attribute::ZExt);
+      }
+    }
   }
 
   return llvm::wrap(mod.release());

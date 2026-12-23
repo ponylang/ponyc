@@ -54,8 +54,10 @@ bool generate_thunk_source(printbuf_t* buf, const char* f_name,
   errors_t* errors, strtable_t* strtab);
 
 // Compile C source to an LLVM module using the embedded clang, sharing
-// the LLVMContext of c. Returns NULL on failure; errors are reported
-// through opt->check.errors.
+// the LLVMContext of c. In the module, only the arguments of calls and the
+// functions it defines have signext or zeroext, so modules that declare the
+// same C function differently can be linked. Returns NULL on failure; errors
+// are reported through opt->check.errors.
 LLVMModuleRef compile_ffi_thunk(compile_t* c, pass_opt_t* opt,
   const char* source);
 #endif

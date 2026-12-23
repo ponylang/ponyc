@@ -1130,6 +1130,45 @@ TEST_F(CShimTest, ShimTargetArgsDerivation)
     EXPECT_FALSE(cshim_args_has(args, "-target-abi"));
   }
 
+  // cc1 doesn't choose Apple's calling convention from the triple.
+  opt.pic = false;
+  const char* apple_arm64[] = {"arm64-apple-macosx14.0.0",
+    "arm64-apple-darwin23.0.0", "aarch64-apple-macosx", "arm64-apple-ios17.0"};
+  for(size_t i = 0; i < sizeof(apple_arm64) / sizeof(apple_arm64[0]); i++)
+  {
+    std::string triple = apple_arm64[i];
+    opt.triple = &triple[0];
+
+    char* no_abi[] = {empty, NULL};
+    for(size_t j = 0; j < 2; j++)
+    {
+      opt.abi = no_abi[j];
+      std::vector<const char*> args;
+      cshim_target_args(&opt, args);
+      EXPECT_TRUE(cshim_args_pair(args, "-target-abi", "darwinpcs")) << triple;
+    }
+
+    char aapcs[] = "aapcs";
+    opt.abi = aapcs;
+    std::vector<const char*> args;
+    cshim_target_args(&opt, args);
+    EXPECT_TRUE(cshim_args_pair(args, "-target-abi", "aapcs")) << triple;
+    EXPECT_EQ(1, cshim_args_count(args, "-target-abi")) << triple;
+  }
+
+  const char* others[] = {"x86_64-apple-macosx14.0.0", "armv7-apple-macosx",
+    "aarch64-unknown-linux-gnu", "aarch64-unknown-freebsd14.0",
+    "aarch64-pc-windows-msvc"};
+  opt.abi = empty;
+  for(size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++)
+  {
+    std::string triple = others[i];
+    opt.triple = &triple[0];
+    std::vector<const char*> args;
+    cshim_target_args(&opt, args);
+    EXPECT_FALSE(cshim_args_has(args, "-target-abi")) << triple;
+  }
+
   opt.triple = saved_triple;
   opt.cpu = saved_cpu;
   opt.features = saved_features;
