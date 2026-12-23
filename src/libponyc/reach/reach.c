@@ -4415,7 +4415,27 @@ bool reach_same_nominal(reach_t* r, ast_t* a, ast_t* b, pass_opt_t* opt)
   if((a_type != NULL) && (b_type != NULL) && reach_same_type(a_type, b_type))
     return true;
 
-  return equivalent_elements(a, b, opt);
+  return equivalent_elements(a, b, opt) ||
+    ((b_type != NULL) &&
+      type_identities_equivalent(r->identities, b_type, a, opt)) ||
+    ((a_type != NULL) &&
+      type_identities_equivalent(r->identities, a_type, b, opt));
+}
+
+bool reach_may_be_same_nominal(reach_t* r, ast_t* a, ast_t* b,
+  pass_opt_t* opt)
+{
+  if(reach_same_nominal(r, a, b, opt))
+    return true;
+
+  if(ast_data(a) != ast_data(b))
+    return false;
+
+  reach_type_t* a_type = reach_type(r, a, opt);
+  reach_type_t* b_type = reach_type(r, b, opt);
+
+  return (a_type != NULL) && (b_type != NULL) &&
+    type_identities_may_be_equivalent(r->identities, a_type, b_type, opt);
 }
 
 reach_type_t* reach_next_same_nominal(reach_t* r, ast_t* type, size_t* i,

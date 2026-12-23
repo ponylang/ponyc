@@ -453,8 +453,9 @@ typedef enum
 {
   ELEMENT_NUMBER,
   ELEMENT_TUPLE,
-  ELEMENT_POINTER,  // The address of an object or a struct, or the address in
-                    // a Pointer or a NullablePointer.
+  ELEMENT_STRUCT,   // The address of a struct, or the address in a Pointer or a
+                    // NullablePointer.
+  ELEMENT_OBJECT,   // The address of an object of a known type.
   ELEMENT_ABSTRACT  // A pointer to an object or a boxed value, or a tagged
                     // pointer.
 } element_kind_t;
@@ -478,7 +479,7 @@ static element_kind_t element_kind(ast_t* type)
   else if(is_machine_word(type))
     kind = ELEMENT_NUMBER;
   else if(is_known(type))
-    kind = ELEMENT_POINTER;
+    kind = is_entity(type, TK_STRUCT) ? ELEMENT_STRUCT : ELEMENT_OBJECT;
 
   ast_free_unattached(unfolded);
   return kind;
@@ -512,6 +513,32 @@ static LLVMValueRef number_is_raw_number(compile_t* c, ast_t* left_type,
   LLVMAddIncoming(phi, &zero, &type_block, 1);
   LLVMAddIncoming(phi, &same, &value_block, 1);
   return phi;
+}
+
+// Whether a struct of the type `type` and one with the descriptor `desc` can be
+// the same value if they have the same address. If the type checker can't say
+// whether two types are the same, they can. Otherwise a struct could differ from
+// itself.
+static LLVMValueRef may_be_same_struct(compile_t* c, LLVMValueRef desc,
+  ast_t* type)
+{
+  LLVMValueRef result = LLVMConstInt(c->i1, 0, false);
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_types_next(&c->reach->types, &i)) != NULL)
+  {
+    compile_type_t* c_t = (compile_type_t*)t->c_type;
+
+    if((t->underlying != TK_STRUCT) || (c_t->desc == NULL) ||
+      !reach_may_be_same_nominal(c->reach, type, t->ast, c->opt))
+      continue;
+
+    result = LLVMBuildOr(c->builder, result, LLVMBuildICmp(c->builder,
+      LLVMIntEQ, desc, codegen_resolve_global(c, c_t->desc), ""), "");
+  }
+
+  return result;
 }
 
 // Compares l_field with the element at r_field in a boxed tuple. That element
@@ -579,8 +606,17 @@ static LLVMValueRef tuple_element_is_box_unboxed_element(compile_t* c,
 
   if((kind != ELEMENT_NUMBER) && (kind != ELEMENT_TUPLE))
   {
+    // A struct can be at the same address as another one that it's embedded in,
+    // and a Pointer can hold any address. A struct's descriptor has the type id
+    // -1.
+    LLVMValueRef same_kind = (kind == ELEMENT_STRUCT) ?
+      may_be_same_struct(c, r_field_desc, l_reach->ast) :
+      LLVMBuildICmp(c->builder, LLVMIntNE, r_field_typeid,
+        LLVMConstInt(c->i32, (uint32_t)-1, false), "");
     LLVMValueRef r_object = LLVMBuildLoad2(c->builder, c->ptr, r_field, "");
-    results[2] = LLVMBuildICmp(c->builder, LLVMIntEQ, l_field, r_object, "");
+    LLVMValueRef same = LLVMBuildICmp(c->builder, LLVMIntEQ, l_field, r_object,
+      "");
+    results[2] = LLVMBuildAnd(c->builder, same_kind, same, "");
   }
 
   LLVMBuildBr(c->builder, post_block);
@@ -679,6 +715,11 @@ static LLVMValueRef tuple_is_box_element(compile_t* c, ast_t* l_field_type,
     case ELEMENT_TUPLE:
       field_test = tuple_is_box(c, l_field_type, NULL, l_field, r_field, NULL,
         true, true);
+      break;
+
+    case ELEMENT_STRUCT:
+      // The right element is an object.
+      field_test = LLVMConstInt(c->i1, 0, false);
       break;
 
     default:
@@ -1065,7 +1106,7 @@ static bool known_may_be_same_object(compile_t* c, ast_t* a, ast_t* b)
       if(ast_id(b) != TK_NOMINAL)
         return known_may_be_same_object(c, b, a);
 
-      return reach_same_nominal(c->reach, a, b, c->opt);
+      return reach_may_be_same_nominal(c->reach, a, b, c->opt);
 
     default: {}
   }

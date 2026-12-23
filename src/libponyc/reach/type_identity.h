@@ -55,6 +55,21 @@ reach_type_t* type_identities_find(type_identities_t* ids, reach_type_t* t,
  */
 bool equivalent_elements(ast_t* a, ast_t* b, pass_opt_t* opt);
 
+/** `type` is a nominal type with the definition of the nominal type t->ast.
+ * Returns whether equivalent_elements is true for `type` and one of the types
+ * that have t as their reach type.
+ */
+bool type_identities_equivalent(type_identities_t* ids, reach_type_t* t,
+  ast_t* type, pass_opt_t* opt);
+
+/** a->ast and b->ast are nominal types with one definition. Returns false if
+ * the type arguments of each type that has a as its reach type are known to
+ * differ from those of each one that has b. The recursion-divergence guard can
+ * stop a comparison, and then it isn't known.
+ */
+bool type_identities_may_be_equivalent(type_identities_t* ids, reach_type_t* a,
+  reach_type_t* b, pass_opt_t* opt);
+
 PONY_EXTERN_C_END
 
 #endif
