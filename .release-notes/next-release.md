@@ -12971,3 +12971,11 @@ Some code could not be folded, or not completely. If a method ended with a docst
 
 If you use the `pony_compiler` library, `AST.end_pos` and `AST.span` now return the right end for string literals. It was wrong for empty strings, for triple-quoted strings and for strings with more than one line, and it was missing for a string at the end of a file.
 
+## Fix lambda types missing their type parameters in errors
+
+If a lambda or a lambda type had type parameters, compiler errors showed it without them. For example, an error showed `{[X: Any val](X): X} val` as `{(X): X} val`, so nothing told you what `X` is. Errors now show the type parameters, with their constraints and default types.
+
+A lambda type inside another lambda type was shown as `lambdatype`. Errors now show the whole type. For a lambda, they also show the capability of its receiver, as in `{ref(U8)}`.
+
+Hover and signature help in pony-lsp and the documentation from pony-doc had the same problems. They're fixed there too.
+
