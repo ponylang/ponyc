@@ -517,6 +517,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix parentheses around a receiver changing what an expression means ([PR #8438](https://github.com/ponylang/ponyc/pull/8438))
 - Fix release builds rejecting some valid `\noalloc\` methods ([PR #8435](https://github.com/ponylang/ponyc/pull/8435))
 - Fix C shims compiled with the wrong defaults for the platform ([PR #8439](https://github.com/ponylang/ponyc/pull/8439))
+- Fix `match` and `as` mixing up structs in tuples ([PR #8418](https://github.com/ponylang/ponyc/pull/8418))
 
 ### Added
 
