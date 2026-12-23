@@ -510,6 +510,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix pony-lsp leaving guards and default values out of signatures ([PR #8417](https://github.com/ponylang/ponyc/pull/8417))
 - Fix C code compiled by ponyc using the wrong calling convention on Apple silicon ([PR #8414](https://github.com/ponylang/ponyc/pull/8414))
 - Fix release builds rejecting some `\noalloc\` calls through a trait ([PR #8406](https://github.com/ponylang/ponyc/pull/8406))
+- Fix compiling object literals and lambdas for another platform ([PR #8421](https://github.com/ponylang/ponyc/pull/8421))
 
 ### Added
 
