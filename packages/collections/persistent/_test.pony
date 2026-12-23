@@ -219,11 +219,11 @@ class \nodoc\ iso _TestListFold is UnitTest
     let value = Lists[U32]([1; 2; 3]).fold[U32](add, 0)
     h.assert_eq[U32](value, 6)
 
-    let doubleAndPrepend =
+    let double_and_prepend =
       {(acc: List[U32], x: U32): List[U32] => acc.prepend(x * 2) }
     let l8 =
       Lists[U32]([1; 2; 3]).fold[List[U32]](
-        doubleAndPrepend, Lists[U32].empty())
+        double_and_prepend, Lists[U32].empty())
     h.assert_true(Lists[U32].eq(l8, Lists[U32]([6; 4; 2]))?)
 
 class \nodoc\ iso _TestListEveryExists is UnitTest
@@ -275,8 +275,8 @@ class \nodoc\ iso _TestListDropWhile is UnitTest
     let is_even = {(x: U32): Bool => (x % 2) == 0 }
     let l = Lists[U32]([4; 2; 6; 1; 3; 4; 6])
     let empty = Lists[U32].empty()
-    h.assert_true(Lists[U32].eq(l.drop_while(is_even),
-      Lists[U32]([1; 3; 4; 6]))?)
+    h.assert_true(
+      Lists[U32].eq(l.drop_while(is_even), Lists[U32]([1; 3; 4; 6]))?)
     h.assert_true(Lists[U32].eq(empty.drop_while(is_even), Lists[U32].empty())?)
 
 class \nodoc\ iso _TestListTake is UnitTest
@@ -1024,13 +1024,13 @@ primitive \nodoc\ _VecGen
     Sizes biased toward the points where the trie changes shape: at 32 the tail
     is flushed into the root, and at 64 and 1_056 the root gains a level.
     """
-    Generators.frequency[USize]([
-      as WeightedGenerator[USize]:
-      (5, Generators.usize(0, 70))
-      (3, Generators.usize(0, 1_500))
-      (2, Generators.one_of[USize]([
-        as USize: 0; 1; 31; 32; 33; 63; 64; 65; 1_023; 1_055; 1_056; 1_057 ]))
-    ])
+    Generators.frequency[USize](
+      [ as WeightedGenerator[USize]:
+        (5, Generators.usize(0, 70))
+        (3, Generators.usize(0, 1_500))
+        (2, Generators.one_of[USize](
+          [as USize: 0; 1; 31; 32; 33; 63; 64; 65; 1_023; 1_055; 1_056; 1_057]))
+      ])
 
   fun contents(): Generator[Array[USize]] =>
     """
@@ -1039,7 +1039,7 @@ primitive \nodoc\ _VecGen
     """
     sizes().flat_map[Array[USize]](
       {(n: USize): Generator[Array[USize]] =>
-        Generators.seq_of[USize, Array[USize]](Generators.usize(0, 99), n, n) })
+        Generators.seq_of[USize, Array[USize]](Generators.usize(0, 99), n, n)})
 
   fun configured_actions(max_actions: USize)
     : Generator[(USize, Array[_VecAction])]
@@ -1168,7 +1168,8 @@ class \nodoc\ iso _VecModelProperty is Property[(USize, Array[_VecAction])]
       end
     end
 
-    h.assert_eq[USize](model.size(), v.size(), "size, config " + config.string())
+    h.assert_eq[USize](
+      model.size(), v.size(), "size, config " + config.string())
     h.assert_array_eq[USize](
       model, _VecCheck.contents(v), "contents, config " + config.string())
 
@@ -1190,7 +1191,9 @@ class \nodoc\ iso _VecLawsProperty is Property[(Array[USize], USize, USize)]
 
     // reverse maps index i to n - 1 - i
     let backwards = Array[USize](n)
-    for i in _Range[USize].till(0, n) do backwards.push(elements((n - 1) - i)?) end
+    for i in _Range[USize].till(0, n) do
+      backwards.push(elements((n - 1) - i)?)
+    end
     h.assert_array_eq[USize](
       backwards, _VecCheck.contents(v.reverse()), "reverse")
 
@@ -1252,14 +1255,16 @@ class \nodoc\ iso _VecIteratorsProperty is Property[Array[USize]]
     h.assert_array_eq[USize](arg1, paired_values, "pairs values")
 
     // the iterators consume a copy of the leaf nodes, not the vector
-    h.assert_array_eq[USize](arg1, _VecCheck.contents(v), "source after iteration")
+    h.assert_array_eq[USize](
+      arg1, _VecCheck.contents(v), "source after iteration")
 
 class \nodoc\ iso _VecFindContainsProperty is Property[(Array[USize], USize)]
   """
   `find` and `contains` agree with a scan of the elements, including which
   appearance `nth` selects and where `offset` starts.
   """
-  fun name(): String => "collections/persistent/Vec (property: find and contains)"
+  fun name(): String =>
+    "collections/persistent/Vec (property: find and contains)"
 
   fun gen(): Generator[(Array[USize], USize)] =>
     _VecGen.contents().flat_map[(Array[USize], USize)](
@@ -1272,7 +1277,7 @@ class \nodoc\ iso _VecFindContainsProperty is Property[(Array[USize], USize)]
           .map[(Array[USize], USize)](
             {(probe: USize): (Array[USize], USize) =>
               // the capture is seen as `box` from inside the lambda
-              (elements.clone(), probe) })
+              (elements.clone(), probe)})
       })
 
   fun ref property(arg1: (Array[USize], USize), h: PropertyHelper) ? =>

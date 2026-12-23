@@ -39,8 +39,8 @@ class \nodoc\ _TestCoverageFileReadsRegularFile is UnitTest
 
   fun apply(h: TestHelper) ? =>
     (let dir, let file_path) = _CoverageFixture(h)?
-    let result = mutate.CoverageFile.read(file_path.path,
-      FileAuth(h.env.root))
+    let result =
+      mutate.CoverageFile.read(file_path.path, FileAuth(h.env.root))
     dir.remove()
 
     match \exhaustive\ result
@@ -59,8 +59,9 @@ class \nodoc\ _TestCoverageFileRejectsMissingFile is UnitTest
   fun apply(h: TestHelper) ? =>
     let auth = FileAuth(h.env.root)
     let dir = FilePath.mkdtemp(auth, "pony-mutate-coverage")?
-    let result = mutate.CoverageFile.read(dir.join("prog.coverage")?.path,
-      auth)
+    let result =
+      mutate.CoverageFile.read(
+        dir.join("prog.coverage")?.path, auth)
     dir.remove()
 
     match \exhaustive\ result
@@ -84,8 +85,8 @@ class \nodoc\ _TestCoverageFileRejectsSymlink is UnitTest
       return
     end
 
-    let result = mutate.CoverageFile.read(link_path.path,
-      FileAuth(h.env.root))
+    let result =
+      mutate.CoverageFile.read(link_path.path, FileAuth(h.env.root))
     dir.remove()
 
     match \exhaustive\ result
@@ -103,11 +104,11 @@ class \nodoc\ _TestCoverageFileRejectsHardLink is UnitTest
     ifdef not windows then
       (let dir, let file_path) = _CoverageFixture(h)?
       let other = dir.join("other.coverage")?
-      h.assert_eq[I32](0,
-        @link(file_path.path.cstring(), other.path.cstring()))
+      h.assert_eq[I32](
+        0, @link(file_path.path.cstring(), other.path.cstring()))
 
-      let result = mutate.CoverageFile.read(file_path.path,
-        FileAuth(h.env.root))
+      let result =
+        mutate.CoverageFile.read(file_path.path, FileAuth(h.env.root))
       dir.remove()
 
       match \exhaustive\ result
@@ -120,7 +121,7 @@ class \nodoc\ _TestCoverageFileRejectsHardLink is UnitTest
       h.log("hard links aren't tested on Windows; skipping")
     end
 
-class \nodoc\ _TestCoverageFileRejectsFifo is UnitTest
+class \nodoc\ _TestCoverageFileRejectsFIFO is UnitTest
   fun name(): String =>
     "CoverageFile.read: a FIFO is an error"
 
@@ -158,8 +159,8 @@ class \nodoc\ _TestCoverageFileRejectsWritableByOthers is UnitTest
         if any then mode.any_write = true else mode.group_write = true end
         h.assert_true(file_path.chmod(mode))
 
-        let result = mutate.CoverageFile.read(file_path.path,
-          FileAuth(h.env.root))
+        let result =
+          mutate.CoverageFile.read(file_path.path, FileAuth(h.env.root))
         dir.remove()
 
         match \exhaustive\ result

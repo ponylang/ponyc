@@ -100,8 +100,8 @@ class \nodoc\ iso _TestParseErrorPrefixLeadingZero is UnitTest
     | let err: URITemplateParseError =>
       h.assert_eq[String val](
         "prefix length has leading zero", err.message)
-      h.assert_eq[USize](3, err.offset
-        where msg = "template: {a:01} offset")
+      h.assert_eq[USize](
+        3, err.offset where msg = "template: {a:01} offset")
     end
 
     match \exhaustive\ URITemplateParse("{a:0009}")
@@ -110,8 +110,8 @@ class \nodoc\ iso _TestParseErrorPrefixLeadingZero is UnitTest
     | let err: URITemplateParseError =>
       h.assert_eq[String val](
         "prefix length has leading zero", err.message)
-      h.assert_eq[USize](3, err.offset
-        where msg = "template: {a:0009} offset")
+      h.assert_eq[USize](
+        3, err.offset where msg = "template: {a:0009} offset")
     end
 
     match \exhaustive\ URITemplateParse("{var:003}")
@@ -120,8 +120,8 @@ class \nodoc\ iso _TestParseErrorPrefixLeadingZero is UnitTest
     | let err: URITemplateParseError =>
       h.assert_eq[String val](
         "prefix length has leading zero", err.message)
-      h.assert_eq[USize](5, err.offset
-        where msg = "template: {var:003} offset")
+      h.assert_eq[USize](
+        5, err.offset where msg = "template: {var:003} offset")
     end
 
 class \nodoc\ iso _TestParseErrorDotInVarname is UnitTest

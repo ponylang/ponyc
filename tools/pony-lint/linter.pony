@@ -83,8 +83,7 @@ class val Linter
           pkg.dir,
           pkg.file_paths,
           result.file_info,
-          pkg.registry,
-          pkg.children)
+          pkg.registry)
       for d in pkg_diags.values() do
         all_diags.push(d)
       end
@@ -224,7 +223,8 @@ class val Linter
           pkg_files.push(path)
         end
 
-        let all_pkgs = Array[_ModuleInfo val]
+        let pkgs_iso =
+          recover iso Array[_ModuleInfo val] end
         for (pkg_dir, pkg_file_paths) in pkg_map.pairs() do
           let pkg_registry =
             _registry_for(pkg_dir, resolver, _registry)
@@ -241,48 +241,7 @@ class val Linter
             fps_iso.push(p)
           end
           let fps: Array[String val] val = consume fps_iso
-          all_pkgs.push(_ModuleInfo(pkg_dir, fps, pkg_registry))
-        end
-
-        // Nest submodules under their parents. A submodule's dir
-        // starts with a parent's dir + path separator. The parent's
-        // CompileSession loads it as a dependency, so it can be linted
-        // from the same compilation without a separate session.
-        let sep = Path.sep()
-        let roots = Array[_ModuleInfo val]
-        let child_dirs = Set[String val]
-        for pkg in all_pkgs.values() do
-          let pkg_prefix: String val = pkg.dir + sep
-          let kids = Array[_ModuleInfo val]
-          for other in all_pkgs.values() do
-            if (other.dir != pkg.dir) and
-              other.dir.at(pkg_prefix)
-            then
-              kids.push(other)
-              child_dirs.set(other.dir)
-            end
-          end
-          if kids.size() > 0 then
-            let kids_iso =
-              recover iso Array[_ModuleInfo val](kids.size()) end
-            for k in kids.values() do kids_iso.push(k) end
-            roots.push(
-              _ModuleInfo(
-                pkg.dir,
-                pkg.file_paths,
-                pkg.registry,
-                consume kids_iso))
-          else
-            roots.push(pkg)
-          end
-        end
-
-        let pkgs_iso =
-          recover iso Array[_ModuleInfo val] end
-        for pkg in roots.values() do
-          if not child_dirs.contains(pkg.dir) then
-            pkgs_iso.push(pkg)
-          end
+          pkgs_iso.push(_ModuleInfo(pkg_dir, fps, pkg_registry))
         end
         consume pkgs_iso
       else
@@ -300,20 +259,13 @@ class val Linter
     pkg_dir: String val,
     pkg_file_paths: Array[String val] val,
     file_info: Map[String, _FileInfo val] val,
-    pkg_registry: RuleRegistry,
-    children: Array[_ModuleInfo val] val =
-      recover val Array[_ModuleInfo val] end)
+    pkg_registry: RuleRegistry)
     : (Array[Diagnostic val] val, Bool)
   =>
     """
     Compile one module and run its AST rules. Returns diagnostics and
     whether an error occurred. The `CompileSession` is created and disposed
     within this call.
-
-    When `children` is non-empty, the listed submodules are also linted
-    from this compilation's `Program` instead of being compiled
-    independently. The parent's `use` directives pull them in as
-    dependencies, so their `Module` nodes are already in the AST.
 
     Called once per module from actor behaviors so GC can collect each
     `Program val` between calls.
@@ -341,12 +293,6 @@ class val Linter
           parse_rules,
           pkg_registry,
           all_diags)
-
-        // Lint child submodules at parse level
-        for child in children.values() do
-          _lint_child_parse(
-            program, child, file_info, all_diags)
-        end
 
         // Expr-level dispatch (safety rules).
         // Skip PassExpr when the target files have no nodes matching
@@ -376,62 +322,10 @@ class val Linter
             end
           end
 
-          if not needs_expr then
-            // Check child modules too
-            for child in children.values() do
-              let child_pkg = _find_child_module(program, child.dir)
-              match child_pkg
-              | let cp: ast.Module val =>
-                for mod in cp.files() do
-                  try
-                    let info = file_info(mod.file)?
-                    let child_expr_rules =
-                      child.registry.enabled_expr_ast_rules()
-                    let child_tokens =
-                      recover val
-                        let s = Set[ast.TokenId]
-                        for rule in child_expr_rules.values() do
-                          for tid in rule.node_filter().values() do
-                            s.set(tid)
-                          end
-                        end
-                        s
-                      end
-                    let scanner = _ExprNodeScanner(child_tokens)
-                    mod.ast.visit(scanner)
-                    if scanner.found then
-                      needs_expr = true
-                      break
-                    end
-                  end
-                end
-              end
-              if needs_expr then break end
-            end
-          end
-
           if needs_expr then
             if session.continue_to(ast.PassExpr) then
               _lint_module_expr(
                 pkg, file_info, expr_rules, all_diags)
-
-              // Expr-level dispatch on child modules
-              for child in children.values() do
-                let child_pkg =
-                  _find_child_module(program, child.dir)
-                match child_pkg
-                | let cp: ast.Module val =>
-                  let child_expr_rules =
-                    child.registry.enabled_expr_ast_rules()
-                  if child_expr_rules.size() > 0 then
-                    _lint_module_expr(
-                      cp,
-                      file_info,
-                      child_expr_rules,
-                      all_diags)
-                  end
-                end
-              end
             else
               // PassExpr failed — report errors so safety rules aren't
               // silently skipped
@@ -645,30 +539,6 @@ class val Linter
       end
     end
 
-  fun _lint_child_parse(
-    program: ast.Program val,
-    child: _ModuleInfo val,
-    file_info: Map[String, _FileInfo val] val,
-    all_diags: Array[Diagnostic val])
-  =>
-    """
-    Find a child module in the compiled program and run its parse-level
-    and module-level rules. Skips children the parent never imported.
-    """
-    let child_pkg = _find_child_module(program, child.dir)
-    match child_pkg
-    | let cp: ast.Module val =>
-      let child_parse = child.registry.enabled_parse_ast_rules()
-      _lint_module_parse(
-        cp,
-        child.dir,
-        child.file_paths,
-        file_info,
-        child_parse,
-        child.registry,
-        all_diags)
-    end
-
   fun _lint_module_expr(
     pkg: ast.Module val,
     file_info: Map[String, _FileInfo val] val,
@@ -695,21 +565,6 @@ class val Linter
         end
       end
     end
-
-  fun _find_child_module(
-    program: ast.Program val,
-    child_dir: String val)
-    : (ast.Module val | None)
-  =>
-    """
-    Find a module in the program whose path matches the child directory.
-    """
-    for pkg in program.modules() do
-      if pkg.path == child_dir then
-        return pkg
-      end
-    end
-    None
 
   fun _registry_for(
     dir: String val,
@@ -973,29 +828,19 @@ class val _ModuleInfo
   """
   A module directory to be AST-linted, with its file paths and
   pre-resolved `RuleRegistry`.
-
-  When a module directory is a subdirectory of another discovered module,
-  the child is nested under the parent's `children` field instead of being
-  compiled independently. The parent's `CompileSession` already loads the
-  child as a dependency (via `use` directives), so pony-lint can lint both
-  from a single compilation.
   """
   let dir: String val
   let file_paths: Array[String val] val
   let registry: RuleRegistry
-  let children: Array[_ModuleInfo val] val
 
   new val create(
     dir': String val,
     file_paths': Array[String val] val,
-    registry': RuleRegistry,
-    children': Array[_ModuleInfo val] val =
-      recover val Array[_ModuleInfo val] end)
+    registry': RuleRegistry)
   =>
     dir = dir'
     file_paths = file_paths'
     registry = registry'
-    children = children'
 
 class ref _ExprNodeScanner is ast.ASTVisitor
   """

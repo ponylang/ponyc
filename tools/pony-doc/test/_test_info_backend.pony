@@ -25,26 +25,33 @@ class \nodoc\ _TestInfoBackendMinimal is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h, "minimal"))
     tmp.mkdir()
 
-    let entity = _InfoTestHelper.entity(
-      "MyClass", "testpkg-MyClass", doc.EntityClass
-      where methods = recover val
-        [as doc.DocMethod:
-          doc.DocMethod(
-            doc.MethodFunction,
-            "size",
-            "box",
-            recover val Array[doc.DocTypeParam] end,
-            recover val Array[doc.DocParam] end,
-            doc.DocNominal(
-              "USize", "builtin-USize",
-              recover val Array[doc.DocType] end,
-              None, None, false, false),
-            false,
-            "Returns the size.",
-            None)]
-      end)
-    let program = _InfoTestHelper.program("testpkg",
-      recover val [as doc.DocEntity: entity] end)
+    let entity =
+      _InfoTestHelper.entity(
+        "MyClass", "testpkg-MyClass", doc.EntityClass
+        where methods = recover val
+          [ as doc.DocMethod:
+            doc.DocMethod(
+              doc.MethodFunction,
+              "size",
+              "box",
+              recover val Array[doc.DocTypeParam] end,
+              recover val Array[doc.DocParam] end,
+              doc.DocNominal(
+                "USize",
+                "builtin-USize",
+                recover val Array[doc.DocType] end,
+                None,
+                None,
+                false,
+                false),
+              false,
+              "Returns the size.",
+              None)]
+        end)
+    let program =
+      _InfoTestHelper.program(
+        "testpkg",
+        recover val [as doc.DocEntity: entity] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -100,9 +107,12 @@ class \nodoc\ _TestInfoBackendNavigation is UnitTest
     tmp.mkdir()
 
     let entity1 = _InfoTestHelper.entity("Foo", "mypkg-Foo", doc.EntityClass)
-    let entity2 = _InfoTestHelper.entity("Bar", "mypkg-Bar", doc.EntityPrimitive)
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity1; entity2] end)
+    let entity2 =
+      _InfoTestHelper.entity("Bar", "mypkg-Bar", doc.EntityPrimitive)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity1; entity2] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -123,15 +133,15 @@ class \nodoc\ _TestInfoBackendNavigation is UnitTest
     // First entity: Next=second entity, Prev=package, Up=package
     h.assert_true(
       content.contains(
-        "Node: mypkg-Foo,  Next: mypkg-Bar,"
-          + "  Prev: mypkg--index,  Up: mypkg--index"),
+        "Node: mypkg-Foo,  Next: mypkg-Bar," +
+          "  Prev: mypkg--index,  Up: mypkg--index"),
       "first entity navigation wrong")
 
     // Second entity: Next=Type Index, Prev=first entity, Up=package
     h.assert_true(
       content.contains(
-        "Node: mypkg-Bar,  Next: Type Index,"
-          + "  Prev: mypkg-Foo,  Up: mypkg--index"),
+        "Node: mypkg-Bar,  Next: Type Index," +
+          "  Prev: mypkg-Foo,  Up: mypkg--index"),
       "second entity navigation wrong")
 
     _InfoTestHelper.cleanup(tmp)
@@ -145,8 +155,10 @@ class \nodoc\ _TestInfoBackendMenuStructure is UnitTest
     tmp.mkdir()
 
     let entity = _InfoTestHelper.entity("Foo", "mypkg-Foo", doc.EntityClass)
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity] end)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -170,29 +182,37 @@ class \nodoc\ _TestInfoBackendCrossReferences is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h,"xref"))
     tmp.mkdir()
 
-    let provides_type = doc.DocNominal(
-      "Stringable", "builtin-Stringable",
-      recover val Array[doc.DocType] end,
-      None, None, false, false)
+    let provides_type =
+      doc.DocNominal(
+        "Stringable",
+        "builtin-Stringable",
+        recover val Array[doc.DocType] end,
+        None,
+        None,
+        false,
+        false)
 
-    let entity = doc.DocEntity(
-      doc.EntityClass,
-      "Foo",
-      "mypkg-Foo",
-      recover val Array[doc.DocTypeParam] end,
-      None,
-      recover val [as doc.DocType: provides_type] end,
-      None,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocField] end,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocMethod] end,
-      None)
+    let entity =
+      doc.DocEntity(
+        doc.EntityClass,
+        "Foo",
+        "mypkg-Foo",
+        recover val Array[doc.DocTypeParam] end,
+        None,
+        recover val [as doc.DocType: provides_type] end,
+        None,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocField] end,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocMethod] end,
+        None)
 
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity] end)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -213,18 +233,22 @@ class \nodoc\ _TestInfoBackendPrivateExcluded is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h,"priv-excl"))
     tmp.mkdir()
 
-    let public_entity = _InfoTestHelper.entity("Foo", "mypkg-Foo", doc.EntityClass)
-    let private_entity = _InfoTestHelper.entity("_Bar", "mypkg-_Bar", doc.EntityClass)
+    let public_entity =
+      _InfoTestHelper.entity("Foo", "mypkg-Foo", doc.EntityClass)
+    let private_entity =
+      _InfoTestHelper.entity("_Bar", "mypkg-_Bar", doc.EntityClass)
 
-    let mod = doc.DocModule(
-      "mypkg",
-      None,
-      recover val [as doc.DocEntity: public_entity] end,
-      recover val [as doc.DocEntity: private_entity] end,
-      recover val Array[doc.DocSourceFile] end)
-    let program = doc.DocProgram(
-      "mypkg",
-      recover val [as doc.DocModule: mod] end)
+    let mod =
+      doc.DocModule(
+        "mypkg",
+        None,
+        recover val [as doc.DocEntity: public_entity] end,
+        recover val [as doc.DocEntity: private_entity] end,
+        recover val Array[doc.DocSourceFile] end)
+    let program =
+      doc.DocProgram(
+        "mypkg",
+        recover val [as doc.DocModule: mod] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -253,18 +277,22 @@ class \nodoc\ _TestInfoBackendPrivateIncluded is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h,"priv-incl"))
     tmp.mkdir()
 
-    let public_entity = _InfoTestHelper.entity("Foo", "mypkg-Foo", doc.EntityClass)
-    let private_entity = _InfoTestHelper.entity("_Bar", "mypkg-_Bar", doc.EntityClass)
+    let public_entity =
+      _InfoTestHelper.entity("Foo", "mypkg-Foo", doc.EntityClass)
+    let private_entity =
+      _InfoTestHelper.entity("_Bar", "mypkg-_Bar", doc.EntityClass)
 
-    let mod = doc.DocModule(
-      "mypkg",
-      None,
-      recover val [as doc.DocEntity: public_entity] end,
-      recover val [as doc.DocEntity: private_entity] end,
-      recover val Array[doc.DocSourceFile] end)
-    let program = doc.DocProgram(
-      "mypkg",
-      recover val [as doc.DocModule: mod] end)
+    let mod =
+      doc.DocModule(
+        "mypkg",
+        None,
+        recover val [as doc.DocEntity: public_entity] end,
+        recover val [as doc.DocEntity: private_entity] end,
+        recover val Array[doc.DocSourceFile] end)
+    let program =
+      doc.DocProgram(
+        "mypkg",
+        recover val [as doc.DocModule: mod] end)
 
     doc.InfoBackend.generate(program, tmp, true)?
 
@@ -284,29 +312,37 @@ class \nodoc\ _TestInfoBackendTypeAlias is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h,"alias"))
     tmp.mkdir()
 
-    let aliased_type = doc.DocNominal(
-      "U32", "builtin-U32",
-      recover val Array[doc.DocType] end,
-      None, None, false, false)
+    let aliased_type =
+      doc.DocNominal(
+        "U32",
+        "builtin-U32",
+        recover val Array[doc.DocType] end,
+        None,
+        None,
+        false,
+        false)
 
-    let entity = doc.DocEntity(
-      doc.EntityTypeAlias,
-      "MyAlias",
-      "mypkg-MyAlias",
-      recover val Array[doc.DocTypeParam] end,
-      None,
-      recover val [as doc.DocType: aliased_type] end,
-      None,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocField] end,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocMethod] end,
-      None)
+    let entity =
+      doc.DocEntity(
+        doc.EntityTypeAlias,
+        "MyAlias",
+        "mypkg-MyAlias",
+        recover val Array[doc.DocTypeParam] end,
+        None,
+        recover val [as doc.DocType: aliased_type] end,
+        None,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocField] end,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocMethod] end,
+        None)
 
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity] end)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -329,8 +365,10 @@ class \nodoc\ _TestInfoBackendEmptyModule is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h,"empty"))
     tmp.mkdir()
 
-    let program = _InfoTestHelper.program("emptypkg",
-      recover val Array[doc.DocEntity] end)
+    let program =
+      _InfoTestHelper.program(
+        "emptypkg",
+        recover val Array[doc.DocEntity] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -349,8 +387,9 @@ class \nodoc\ _TestInfoBackendEmptyModule is UnitTest
       try content.find("\x1F" where offset = pkg_start + 1)?
       else content.size()
       end
-    let pkg_section = content.substring(
-      pkg_start.isize(), next_separator.isize())
+    let pkg_section =
+      content.substring(
+        pkg_start.isize(), next_separator.isize())
 
     h.assert_false(
       pkg_section.contains("* Menu:"),
@@ -367,9 +406,12 @@ class \nodoc\ _TestInfoBackendTypeIndex is UnitTest
     tmp.mkdir()
 
     let entity1 = _InfoTestHelper.entity("Foo", "mypkg-Foo", doc.EntityClass)
-    let entity2 = _InfoTestHelper.entity("Bar", "mypkg-Bar", doc.EntityPrimitive)
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity1; entity2] end)
+    let entity2 =
+      _InfoTestHelper.entity("Bar", "mypkg-Bar", doc.EntityPrimitive)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity1; entity2] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -392,8 +434,8 @@ class \nodoc\ _TestInfoBackendTypeIndexPrivate is UnitTest
 
   fun apply(h: TestHelper) ? =>
     let auth = FileAuth(h.env.root)
-    let tmp = FilePath(auth,
-      _InfoTestHelper.tmp_dir(h,"type-idx-priv"))
+    let tmp =
+      FilePath(auth, _InfoTestHelper.tmp_dir(h,"type-idx-priv"))
     tmp.mkdir()
 
     let pub_entity =
@@ -401,15 +443,17 @@ class \nodoc\ _TestInfoBackendTypeIndexPrivate is UnitTest
     let priv_entity =
       _InfoTestHelper.entity("_Bar", "mypkg-_Bar", doc.EntityPrimitive)
 
-    let mod = doc.DocModule(
-      "mypkg",
-      None,
-      recover val [as doc.DocEntity: pub_entity] end,
-      recover val [as doc.DocEntity: priv_entity] end,
-      recover val Array[doc.DocSourceFile] end)
-    let program = doc.DocProgram(
-      "mypkg",
-      recover val [as doc.DocModule: mod] end)
+    let mod =
+      doc.DocModule(
+        "mypkg",
+        None,
+        recover val [as doc.DocEntity: pub_entity] end,
+        recover val [as doc.DocEntity: priv_entity] end,
+        recover val Array[doc.DocSourceFile] end)
+    let program =
+      doc.DocProgram(
+        "mypkg",
+        recover val [as doc.DocModule: mod] end)
 
     doc.InfoBackend.generate(program, tmp, true)?
 
@@ -443,22 +487,26 @@ class \nodoc\ _TestInfoBackendMethodIndex is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h,"meth-idx"))
     tmp.mkdir()
 
-    let entity = _InfoTestHelper.entity("MyClass", "mypkg-MyClass", doc.EntityClass
-      where methods = recover val
-        [as doc.DocMethod:
-          doc.DocMethod(
-            doc.MethodFunction,
-            "size",
-            "box",
-            recover val Array[doc.DocTypeParam] end,
-            recover val Array[doc.DocParam] end,
-            None,
-            false,
-            None,
-            None)]
-      end)
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity] end)
+    let entity =
+      _InfoTestHelper.entity(
+        "MyClass", "mypkg-MyClass", doc.EntityClass
+        where methods = recover val
+          [ as doc.DocMethod:
+            doc.DocMethod(
+              doc.MethodFunction,
+              "size",
+              "box",
+              recover val Array[doc.DocTypeParam] end,
+              recover val Array[doc.DocParam] end,
+              None,
+              false,
+              None,
+              None)]
+        end)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -482,8 +530,10 @@ class \nodoc\ _TestInfoBackendTagTableOffsets is UnitTest
     tmp.mkdir()
 
     let entity = _InfoTestHelper.entity("Foo", "mypkg-Foo", doc.EntityClass)
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity] end)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -506,14 +556,17 @@ class \nodoc\ _TestInfoBackendTagTableOffsets is UnitTest
       try content.find("\n" where offset = del_pos)?
       else content.size()
       end
-    let offset_str = content.substring(
-      (del_pos + 1).isize(), nl_pos.isize())
+    let offset_str =
+      content.substring(
+        (del_pos + 1).isize(), nl_pos.isize())
     let offset =
       try offset_str.usize()? else h.fail("bad offset"); 0 end
 
     // The byte at the recorded offset should be \x1F
     try
-      h.assert_eq[U8](content(offset)?, 0x1F,
+      h.assert_eq[U8](
+        content(offset)?,
+        0x1F,
         "offset does not point to node separator")
     else
       h.fail("offset out of range")
@@ -529,36 +582,45 @@ class \nodoc\ _TestInfoBackendFields is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h,"fields"))
     tmp.mkdir()
 
-    let field_type = doc.DocNominal(
-      "String", "builtin-String",
-      recover val Array[doc.DocType] end,
-      "val", None, false, false)
+    let field_type =
+      doc.DocNominal(
+        "String",
+        "builtin-String",
+        recover val Array[doc.DocType] end,
+        "val",
+        None,
+        false,
+        false)
 
-    let entity = doc.DocEntity(
-      doc.EntityClass,
-      "MyClass",
-      "mypkg-MyClass",
-      recover val Array[doc.DocTypeParam] end,
-      None,
-      recover val Array[doc.DocType] end,
-      None,
-      recover val Array[doc.DocMethod] end,
-      recover val [as doc.DocField:
-        doc.DocField(
-          doc.FieldLet,
-          "name",
-          field_type,
-          "The name.",
-          None)]
-      end,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocMethod] end,
-      None)
+    let entity =
+      doc.DocEntity(
+        doc.EntityClass,
+        "MyClass",
+        "mypkg-MyClass",
+        recover val Array[doc.DocTypeParam] end,
+        None,
+        recover val Array[doc.DocType] end,
+        None,
+        recover val Array[doc.DocMethod] end,
+        recover val
+          [ as doc.DocField:
+            doc.DocField(
+              doc.FieldLet,
+              "name",
+              field_type,
+              "The name.",
+              None)]
+        end,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocMethod] end,
+        None)
 
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity] end)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -587,22 +649,25 @@ class \nodoc\ _TestInfoBackendMultiplePackages is UnitTest
     let entity1 = _InfoTestHelper.entity("Foo", "pkg1-Foo", doc.EntityClass)
     let entity2 = _InfoTestHelper.entity("Bar", "pkg2-Bar", doc.EntityPrimitive)
 
-    let mod1 = doc.DocModule(
-      "pkg1",
-      "Package one.",
-      recover val [as doc.DocEntity: entity1] end,
-      recover val Array[doc.DocEntity] end,
-      recover val Array[doc.DocSourceFile] end)
-    let mod2 = doc.DocModule(
-      "pkg2",
-      "Package two.",
-      recover val [as doc.DocEntity: entity2] end,
-      recover val Array[doc.DocEntity] end,
-      recover val Array[doc.DocSourceFile] end)
+    let mod1 =
+      doc.DocModule(
+        "pkg1",
+        "Package one.",
+        recover val [as doc.DocEntity: entity1] end,
+        recover val Array[doc.DocEntity] end,
+        recover val Array[doc.DocSourceFile] end)
+    let mod2 =
+      doc.DocModule(
+        "pkg2",
+        "Package two.",
+        recover val [as doc.DocEntity: entity2] end,
+        recover val Array[doc.DocEntity] end,
+        recover val Array[doc.DocSourceFile] end)
 
-    let program = doc.DocProgram(
-      "multipkg",
-      recover val [as doc.DocModule: mod1; mod2] end)
+    let program =
+      doc.DocProgram(
+        "multipkg",
+        recover val [as doc.DocModule: mod1; mod2] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -625,8 +690,8 @@ class \nodoc\ _TestInfoBackendMultiplePackages is UnitTest
     // Navigation crosses package boundary
     h.assert_true(
       content.contains(
-        "Node: pkg1-Foo,  Next: pkg2--index,"
-          + "  Prev: pkg1--index,  Up: pkg1--index"),
+        "Node: pkg1-Foo,  Next: pkg2--index," +
+          "  Prev: pkg1--index,  Up: pkg1--index"),
       "cross-package navigation wrong")
 
     _InfoTestHelper.cleanup(tmp)
@@ -639,10 +704,13 @@ class \nodoc\ _TestInfoBackendTagTableAllOffsets is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h,"tag-all"))
     tmp.mkdir()
 
-    let entity = _InfoTestHelper.entity(
-      "Foo", "mypkg-Foo", doc.EntityClass)
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity] end)
+    let entity =
+      _InfoTestHelper.entity(
+        "Foo", "mypkg-Foo", doc.EntityClass)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -674,7 +742,9 @@ class \nodoc\ _TestInfoBackendTagTableAllOffsets is UnitTest
       let offset: USize =
         try offset_str.usize()? else h.fail("bad offset"); break end
       try
-        h.assert_eq[U8](content(offset)?, 0x1F,
+        h.assert_eq[U8](
+          content(offset)?,
+          0x1F,
           "offset " + offset_str + " does not point to \\x1F")
       else
         h.fail("offset " + offset_str + " out of range")
@@ -692,62 +762,73 @@ class \nodoc\ _TestInfoBackendMethodCategories is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h,"meth-cat"))
     tmp.mkdir()
 
-    let return_type = doc.DocNominal(
-      "Foo", "mypkg-Foo",
-      recover val Array[doc.DocType] end,
-      None, None, false, false)
+    let return_type =
+      doc.DocNominal(
+        "Foo",
+        "mypkg-Foo",
+        recover val Array[doc.DocType] end,
+        None,
+        None,
+        false,
+        false)
 
-    let ctor = doc.DocMethod(
-      doc.MethodConstructor,
-      "create",
-      None,
-      recover val Array[doc.DocTypeParam] end,
-      recover val Array[doc.DocParam] end,
-      return_type,
-      false,
-      None,
-      None)
+    let ctor =
+      doc.DocMethod(
+        doc.MethodConstructor,
+        "create",
+        None,
+        recover val Array[doc.DocTypeParam] end,
+        recover val Array[doc.DocParam] end,
+        return_type,
+        false,
+        None,
+        None)
 
-    let behav = doc.DocMethod(
-      doc.MethodBehaviour,
-      "update",
-      None,
-      recover val Array[doc.DocTypeParam] end,
-      recover val Array[doc.DocParam] end,
-      None,
-      false,
-      None,
-      None)
+    let behav =
+      doc.DocMethod(
+        doc.MethodBehaviour,
+        "update",
+        None,
+        recover val Array[doc.DocTypeParam] end,
+        recover val Array[doc.DocParam] end,
+        None,
+        false,
+        None,
+        None)
 
-    let func = doc.DocMethod(
-      doc.MethodFunction,
-      "size",
-      "box",
-      recover val Array[doc.DocTypeParam] end,
-      recover val Array[doc.DocParam] end,
-      None,
-      false,
-      None,
-      None)
+    let func =
+      doc.DocMethod(
+        doc.MethodFunction,
+        "size",
+        "box",
+        recover val Array[doc.DocTypeParam] end,
+        recover val Array[doc.DocParam] end,
+        None,
+        false,
+        None,
+        None)
 
-    let entity = doc.DocEntity(
-      doc.EntityActor,
-      "Foo",
-      "mypkg-Foo",
-      recover val Array[doc.DocTypeParam] end,
-      None,
-      recover val Array[doc.DocType] end,
-      None,
-      recover val [as doc.DocMethod: ctor] end,
-      recover val Array[doc.DocField] end,
-      recover val [as doc.DocMethod: behav] end,
-      recover val [as doc.DocMethod: func] end,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocMethod] end,
-      None)
+    let entity =
+      doc.DocEntity(
+        doc.EntityActor,
+        "Foo",
+        "mypkg-Foo",
+        recover val Array[doc.DocTypeParam] end,
+        None,
+        recover val Array[doc.DocType] end,
+        None,
+        recover val [as doc.DocMethod: ctor] end,
+        recover val Array[doc.DocField] end,
+        recover val [as doc.DocMethod: behav] end,
+        recover val [as doc.DocMethod: func] end,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocMethod] end,
+        None)
 
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity] end)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -782,36 +863,51 @@ class \nodoc\ _TestInfoBackendMethodParams is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h,"meth-params"))
     tmp.mkdir()
 
-    let string_type = doc.DocNominal(
-      "String", "builtin-String",
-      recover val Array[doc.DocType] end,
-      None, None, false, false)
-    let usize_type = doc.DocNominal(
-      "USize", "builtin-USize",
-      recover val Array[doc.DocType] end,
-      None, None, false, false)
+    let string_type =
+      doc.DocNominal(
+        "String",
+        "builtin-String",
+        recover val Array[doc.DocType] end,
+        None,
+        None,
+        false,
+        false)
+    let usize_type =
+      doc.DocNominal(
+        "USize",
+        "builtin-USize",
+        recover val Array[doc.DocType] end,
+        None,
+        None,
+        false,
+        false)
 
-    let method = doc.DocMethod(
-      doc.MethodFunction,
-      "apply",
-      "box",
-      recover val Array[doc.DocTypeParam] end,
-      recover val [as doc.DocParam:
-        doc.DocParam("key", string_type, None)
-        doc.DocParam("offset", usize_type, "0")]
-      end,
-      string_type,
-      false,
-      None,
-      None)
+    let method =
+      doc.DocMethod(
+        doc.MethodFunction,
+        "apply",
+        "box",
+        recover val Array[doc.DocTypeParam] end,
+        recover val
+          [ as doc.DocParam:
+            doc.DocParam("key", string_type, None)
+            doc.DocParam("offset", usize_type, "0")]
+        end,
+        string_type,
+        false,
+        None,
+        None)
 
-    let entity = _InfoTestHelper.entity(
-      "MyMap", "mypkg-MyMap", doc.EntityClass
-      where methods = recover val
-        [as doc.DocMethod: method]
-      end)
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity] end)
+    let entity =
+      _InfoTestHelper.entity(
+        "MyMap", "mypkg-MyMap", doc.EntityClass
+        where methods = recover val
+          [as doc.DocMethod: method]
+        end)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -837,29 +933,38 @@ class \nodoc\ _TestInfoBackendPartialMethod is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h,"partial"))
     tmp.mkdir()
 
-    let string_type = doc.DocNominal(
-      "String", "builtin-String",
-      recover val Array[doc.DocType] end,
-      None, None, false, false)
+    let string_type =
+      doc.DocNominal(
+        "String",
+        "builtin-String",
+        recover val Array[doc.DocType] end,
+        None,
+        None,
+        false,
+        false)
 
-    let method = doc.DocMethod(
-      doc.MethodFunction,
-      "parse",
-      "box",
-      recover val Array[doc.DocTypeParam] end,
-      recover val Array[doc.DocParam] end,
-      string_type,
-      true,
-      None,
-      None)
+    let method =
+      doc.DocMethod(
+        doc.MethodFunction,
+        "parse",
+        "box",
+        recover val Array[doc.DocTypeParam] end,
+        recover val Array[doc.DocParam] end,
+        string_type,
+        true,
+        None,
+        None)
 
-    let entity = _InfoTestHelper.entity(
-      "Parser", "mypkg-Parser", doc.EntityClass
-      where methods = recover val
-        [as doc.DocMethod: method]
-      end)
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity] end)
+    let entity =
+      _InfoTestHelper.entity(
+        "Parser", "mypkg-Parser", doc.EntityClass
+        where methods = recover val
+          [as doc.DocMethod: method]
+        end)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -879,17 +984,20 @@ class \nodoc\ _TestInfoBackendPkgNodeSlash is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h,"slash"))
     tmp.mkdir()
 
-    let entity = _InfoTestHelper.entity(
-      "Foo", "a/b-Foo", doc.EntityClass)
-    let mod = doc.DocModule(
-      "a/b",
-      "Slashed path.",
-      recover val [as doc.DocEntity: entity] end,
-      recover val Array[doc.DocEntity] end,
-      recover val Array[doc.DocSourceFile] end)
-    let program = doc.DocProgram(
-      "slashpkg",
-      recover val [as doc.DocModule: mod] end)
+    let entity =
+      _InfoTestHelper.entity(
+        "Foo", "a/b-Foo", doc.EntityClass)
+    let mod =
+      doc.DocModule(
+        "a/b",
+        "Slashed path.",
+        recover val [as doc.DocEntity: entity] end,
+        recover val Array[doc.DocEntity] end,
+        recover val Array[doc.DocSourceFile] end)
+    let program =
+      doc.DocProgram(
+        "slashpkg",
+        recover val [as doc.DocModule: mod] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -913,24 +1021,27 @@ class \nodoc\ _TestInfoBackendEntityDocstring is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h,"entdoc"))
     tmp.mkdir()
 
-    let entity = doc.DocEntity(
-      doc.EntityClass,
-      "Documented",
-      "mypkg-Documented",
-      recover val Array[doc.DocTypeParam] end,
-      None,
-      recover val Array[doc.DocType] end,
-      "A well-documented class for testing.",
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocField] end,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocMethod] end,
-      None)
+    let entity =
+      doc.DocEntity(
+        doc.EntityClass,
+        "Documented",
+        "mypkg-Documented",
+        recover val Array[doc.DocTypeParam] end,
+        None,
+        recover val Array[doc.DocType] end,
+        "A well-documented class for testing.",
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocField] end,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocMethod] end,
+        None)
 
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity] end)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -951,45 +1062,50 @@ class \nodoc\ _TestInfoBackendPrivateMethodIndex is UnitTest
     let tmp = FilePath(auth, _InfoTestHelper.tmp_dir(h,"priv-meth"))
     tmp.mkdir()
 
-    let pub_method = doc.DocMethod(
-      doc.MethodFunction,
-      "size",
-      "box",
-      recover val Array[doc.DocTypeParam] end,
-      recover val Array[doc.DocParam] end,
-      None,
-      false,
-      None,
-      None)
-    let priv_method = doc.DocMethod(
-      doc.MethodFunction,
-      "_internal",
-      "ref",
-      recover val Array[doc.DocTypeParam] end,
-      recover val Array[doc.DocParam] end,
-      None,
-      false,
-      None,
-      None)
+    let pub_method =
+      doc.DocMethod(
+        doc.MethodFunction,
+        "size",
+        "box",
+        recover val Array[doc.DocTypeParam] end,
+        recover val Array[doc.DocParam] end,
+        None,
+        false,
+        None,
+        None)
+    let priv_method =
+      doc.DocMethod(
+        doc.MethodFunction,
+        "_internal",
+        "ref",
+        recover val Array[doc.DocTypeParam] end,
+        recover val Array[doc.DocParam] end,
+        None,
+        false,
+        None,
+        None)
 
-    let entity = doc.DocEntity(
-      doc.EntityClass,
-      "Foo",
-      "mypkg-Foo",
-      recover val Array[doc.DocTypeParam] end,
-      None,
-      recover val Array[doc.DocType] end,
-      None,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocField] end,
-      recover val Array[doc.DocMethod] end,
-      recover val [as doc.DocMethod: pub_method] end,
-      recover val Array[doc.DocMethod] end,
-      recover val [as doc.DocMethod: priv_method] end,
-      None)
+    let entity =
+      doc.DocEntity(
+        doc.EntityClass,
+        "Foo",
+        "mypkg-Foo",
+        recover val Array[doc.DocTypeParam] end,
+        None,
+        recover val Array[doc.DocType] end,
+        None,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocField] end,
+        recover val Array[doc.DocMethod] end,
+        recover val [as doc.DocMethod: pub_method] end,
+        recover val Array[doc.DocMethod] end,
+        recover val [as doc.DocMethod: priv_method] end,
+        None)
 
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity] end)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity] end)
 
     doc.InfoBackend.generate(program, tmp, false)?
 
@@ -1010,49 +1126,54 @@ class \nodoc\ _TestInfoBackendPrivateMethodIndexIncluded is UnitTest
 
   fun apply(h: TestHelper) ? =>
     let auth = FileAuth(h.env.root)
-    let tmp = FilePath(auth,
-      _InfoTestHelper.tmp_dir(h,"priv-meth-incl"))
+    let tmp =
+      FilePath(auth, _InfoTestHelper.tmp_dir(h,"priv-meth-incl"))
     tmp.mkdir()
 
-    let pub_method = doc.DocMethod(
-      doc.MethodFunction,
-      "size",
-      "box",
-      recover val Array[doc.DocTypeParam] end,
-      recover val Array[doc.DocParam] end,
-      None,
-      false,
-      None,
-      None)
-    let priv_method = doc.DocMethod(
-      doc.MethodFunction,
-      "_internal",
-      "ref",
-      recover val Array[doc.DocTypeParam] end,
-      recover val Array[doc.DocParam] end,
-      None,
-      false,
-      None,
-      None)
+    let pub_method =
+      doc.DocMethod(
+        doc.MethodFunction,
+        "size",
+        "box",
+        recover val Array[doc.DocTypeParam] end,
+        recover val Array[doc.DocParam] end,
+        None,
+        false,
+        None,
+        None)
+    let priv_method =
+      doc.DocMethod(
+        doc.MethodFunction,
+        "_internal",
+        "ref",
+        recover val Array[doc.DocTypeParam] end,
+        recover val Array[doc.DocParam] end,
+        None,
+        false,
+        None,
+        None)
 
-    let entity = doc.DocEntity(
-      doc.EntityClass,
-      "Foo",
-      "mypkg-Foo",
-      recover val Array[doc.DocTypeParam] end,
-      None,
-      recover val Array[doc.DocType] end,
-      None,
-      recover val Array[doc.DocMethod] end,
-      recover val Array[doc.DocField] end,
-      recover val Array[doc.DocMethod] end,
-      recover val [as doc.DocMethod: pub_method] end,
-      recover val Array[doc.DocMethod] end,
-      recover val [as doc.DocMethod: priv_method] end,
-      None)
+    let entity =
+      doc.DocEntity(
+        doc.EntityClass,
+        "Foo",
+        "mypkg-Foo",
+        recover val Array[doc.DocTypeParam] end,
+        None,
+        recover val Array[doc.DocType] end,
+        None,
+        recover val Array[doc.DocMethod] end,
+        recover val Array[doc.DocField] end,
+        recover val Array[doc.DocMethod] end,
+        recover val [as doc.DocMethod: pub_method] end,
+        recover val Array[doc.DocMethod] end,
+        recover val [as doc.DocMethod: priv_method] end,
+        None)
 
-    let program = _InfoTestHelper.program("mypkg",
-      recover val [as doc.DocEntity: entity] end)
+    let program =
+      _InfoTestHelper.program(
+        "mypkg",
+        recover val [as doc.DocEntity: entity] end)
 
     doc.InfoBackend.generate(program, tmp, true)?
 
@@ -1094,12 +1215,13 @@ primitive \nodoc\ _InfoTestHelper
     entities: Array[doc.DocEntity] val)
     : doc.DocProgram
   =>
-    let mod = doc.DocModule(
-      pkg_name,
-      None,
-      entities,
-      recover val Array[doc.DocEntity] end,
-      recover val Array[doc.DocSourceFile] end)
+    let mod =
+      doc.DocModule(
+        pkg_name,
+        None,
+        entities,
+        recover val Array[doc.DocEntity] end,
+        recover val Array[doc.DocSourceFile] end)
     doc.DocProgram(
       pkg_name,
       recover val [as doc.DocModule: mod] end)

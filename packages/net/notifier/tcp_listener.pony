@@ -57,12 +57,13 @@ actor TCPListener is net.TCPListenerActor
 
   fun ref _on_accept(fd: U32): ServerTCPConnection ? =>
     let notify = _notify.on_connected(this)?
-    let server = match _ssl_ctx
-    | let ctx: net.SSLContext val =>
-      ServerTCPConnection._ssl_create(_server_auth, ctx, fd, consume notify)
-    else
-      ServerTCPConnection._create(_server_auth, fd, consume notify)
-    end
+    let server =
+      match _ssl_ctx
+      | let ctx: net.SSLContext val =>
+        ServerTCPConnection._ssl_create(_server_auth, ctx, fd, consume notify)
+      else
+        ServerTCPConnection._create(_server_auth, fd, consume notify)
+      end
     _servers.push(server)
     server
 

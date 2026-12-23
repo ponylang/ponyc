@@ -29,7 +29,8 @@ class \nodoc\ iso _SymlinkRequestsTest is WsUnitTest
     let proj = builder.dir("proj")
     proj.dir("lib").file("lib.pony", "primitive Lib\n  fun apply() => None\n")
     proj.dir("app")
-      .file("main.pony",
+      .file(
+        "main.pony",
         "use \"../lib\"\n" +
         "\n" +
         "trait Named\n" +
@@ -40,7 +41,8 @@ class \nodoc\ iso _SymlinkRequestsTest is WsUnitTest
         "    let h = Helper\n" +
         "    env.out.print(h.greet(\"x\"))\n" +
         "    Lib()\n")
-      .file("helper.pony",
+      .file(
+        "helper.pony",
         "class Helper is Named\n" +
         "  fun name(): String => \"h\"\n" +
         "  fun greet(to: String): String => name()\n")
@@ -155,7 +157,7 @@ class \nodoc\ val _URIsCheck
     h.assert_false(empty, _method + " has no result") and
       h.assert_array_eq_unordered[String](
         _expected,
-        Array[String].>concat(found.values()),
+        Array[String] .> concat(found.values()),
         _method)
 
   fun _collect(value: JSONValue, found: Set[String]) =>
@@ -203,7 +205,8 @@ class \nodoc\ iso _TwoURIsTest is WsUnitTest
   fun setup_workspace(builder: WorkspaceBuilder) =>
     builder.dir("proj")
       .> dir("user")
-      .file("main.pony",
+      .file(
+        "main.pony",
         "actor Main\n  new create(env: Env) =>\n    Foo(\"bad\")\n")
       .file("foo.pony", "class Foo\n  new create(number: U8) => None\n")
 
@@ -229,8 +232,9 @@ class \nodoc\ iso _TwoURIsTest is WsUnitTest
       file.write("actor Main\n  new create(env: Env) =>\n    Foo(1)\n")
     end
     let program =
-      Compiler.compile(proj, [_DiagnosticErrors._stdlib()]
-        where limit = PassFinaliser) as Program
+      Compiler.compile(
+        proj, [_DiagnosticErrors._stdlib()] where limit = PassFinaliser)
+        as Program
     let auth = FileAuth(h.env.root)
     let folders = ws.WorkspaceFolders(auth, [client_dir])
     _TwoURIsClient(
@@ -278,12 +282,19 @@ actor \nodoc\ _TwoURIsClient is (Channel & RequestSender)
     h.expect_action("progress")
     let compiler = _TwoURIsCompiler(h, proj.path)
     _manager =
-      ws.WorkspaceManager(folders, auth, this, this,
-        Client.from(JSONObject.update("capabilities",
-          JSONObject
-            .update("window", JSONObject.update("workDoneProgress", true))
-            .update("textDocument",
-              JSONObject.update("publishDiagnostics", JSONObject)))),
+      ws.WorkspaceManager(
+        folders,
+        auth,
+        this,
+        this,
+        Client.from(
+          JSONObject.update(
+            "capabilities",
+            JSONObject
+              .update("window", JSONObject.update("workDoneProgress", true))
+              .update(
+                "textDocument",
+                JSONObject.update("publishDiagnostics", JSONObject)))),
         compiler)
 
     _open(_first)
@@ -429,7 +440,7 @@ actor \nodoc\ _TwoURIsClient is (Channel & RequestSender)
   fun ref _check(response: ResponseMessage) ? =>
     (let step, let published, let definition) = _expected.shift()?
     _h.assert_array_eq_unordered[String](published, _published, step)
-    match definition
+    match \exhaustive\ definition
     | let uri: String =>
       let locations = JSONNav(response.result).as_array()?
       _h.assert_eq[USize](1, locations.size(), step)

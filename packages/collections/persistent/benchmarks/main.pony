@@ -12,6 +12,9 @@ actor Main is BenchmarkList
     PonyBench(env, this)
 
   fun tag benchmarks(bench: PonyBench) =>
+    """
+    Register the persistent `Map` benchmarks with `bench`.
+    """
     let size: USize = 32 * 32
     let ns = [as USize: 0; 4; 17; 21; 24; 30]
 
@@ -23,6 +26,9 @@ actor Main is BenchmarkList
     bench(MapIter(32 * 32 * 32))
 
 class iso MapApply is MicroBenchmark
+  """
+  Measures looking up one key in a persistent `Map`.
+  """
   let _size: USize
   let _n: USize
   let _map: Map[K, V]
@@ -41,6 +47,9 @@ class iso MapApply is MicroBenchmark
     DoNotOptimise.observe()
 
 class iso MapInsert is MicroBenchmark
+  """
+  Measures adding a key to a persistent `Map`.
+  """
   let _size: USize
   let _n: USize
   let _map: Map[K, V]
@@ -59,6 +68,9 @@ class iso MapInsert is MicroBenchmark
     DoNotOptimise.observe()
 
 class iso MapUpdate is MicroBenchmark
+  """
+  Measures changing the value of a key in a persistent `Map`.
+  """
   let _size: USize
   let _n: USize
   let _map: Map[K, V]
@@ -77,6 +89,9 @@ class iso MapUpdate is MicroBenchmark
     DoNotOptimise.observe()
 
 class iso MapIter is MicroBenchmark
+  """
+  Measures looking up every key of a persistent `Map` in turn.
+  """
   let _size: USize
   let _map: Map[K, V]
 
@@ -95,6 +110,9 @@ class iso MapIter is MicroBenchmark
     DoNotOptimise.observe()
 
 primitive GenMap
+  """
+  Builds a `Map` with the keys "0" up to `size - 1`, each mapped to its number.
+  """
   fun apply(size: USize): Map[K, V] =>
     var m = Map[K, V]
     for i in _Range[USize].till(0, size) do

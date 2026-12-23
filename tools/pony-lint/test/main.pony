@@ -199,6 +199,8 @@ actor \nodoc\ Main is TestList
     test(_TestLinterSubdirConfigCategoryCleaning)
     test(_TestLinterExplicitFileSubdirConfig)
     test(_TestLinterIntermediateConfigLoading)
+    test(_TestLinterSubdirsParseRules)
+    test(_TestLinterSubdirsExprRules)
 
     // ExplainHelpers tests
     test(_TestExplainFormatEnabled)
@@ -438,6 +440,7 @@ actor \nodoc\ Main is TestList
     test(_TestCtrlAlignWithClean)
     test(_TestCtrlAlignIfdefClean)
     test(_TestCtrlAlignSingleLineSkipped)
+    test(_TestCtrlAlignMatchGuards)
     test(_TestCtrlAlignNestedClean)
     test(_TestCtrlAlignElseMisaligned)
     test(_TestCtrlAlignElseifMisaligned)

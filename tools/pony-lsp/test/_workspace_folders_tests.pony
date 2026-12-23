@@ -63,7 +63,8 @@ class \nodoc\ iso _LinkedFoldersTest is WsUnitTest
     for dir in ["app"; "lib"].values() do
       let folder = builder.dir(dir)
       if (dir == "app") or _has_project then
-        folder.file("corral.json",
+        folder.file(
+          "corral.json",
           "{\"packages\": [\"foo\"], " +
             "\"deps\": [{\"locator\": \"github.com/ponylang/bar.git\"}]}")
       end
@@ -90,8 +91,13 @@ class \nodoc\ iso _LinkedFoldersTest is WsUnitTest
     do
       let folders = ws.WorkspaceFolders(auth, paths)
       let manager =
-        ws.WorkspaceManager(folders, auth, FakeChannel, _NoRequests,
-          Client.from(JSONObject), _DependenciesCompiler(h, dependency, action))
+        ws.WorkspaceManager(
+          folders,
+          auth,
+          FakeChannel,
+          _NoRequests,
+          Client.from(JSONObject),
+          _DependenciesCompiler(h, dependency, action))
       for folder in folders.folders.values() do
         manager.add_modules(ws.WorkspaceScanner(FakeChannel).scan(folder.path))
       end

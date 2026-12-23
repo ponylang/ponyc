@@ -146,7 +146,7 @@ class \nodoc\ iso _URIFilePathTest is UnitTest
           ("/a/b:c", "/a/b:c") ]
       end
     for (uri, path) in local.values() do
-      match Uris.file_path(uri)
+      match \exhaustive\ Uris.file_path(uri)
       | let found: String => h.assert_eq[String](path, found, uri)
       | None => h.fail("no path for " + uri)
       end

@@ -39,7 +39,8 @@ primitive \nodoc\ _DiagnosticErrors
       if not source.is_none() then
         let s = source()?
         saved = s.file
-        s.file = match filename
+        s.file =
+          match \exhaustive\ filename
           | let path: String => path.cstring()
           | None => recover val Pointer[U8] end
           end
@@ -67,8 +68,10 @@ class \nodoc\ iso _CompilerDiagnosticTest is UnitTest
   fun apply(h: TestHelper) ? =>
     h.assert_true(
       CompilerDiagnostic(Error.message("no file"), ClientPaths) is None)
-    let dir = FilePath(FileAuth(h.env.root),
-      Path.join(Path.dir(__loc.file()), "error_workspace"))
+    let dir =
+      FilePath(
+        FileAuth(h.env.root),
+        Path.join(Path.dir(__loc.file()), "error_workspace"))
     let main_uri = Uris.from_path(Path.join(dir.path, "main.pony"))
     let errors = _DiagnosticErrors(h, dir)?
     let root = CompilerDiagnostic(errors(0)?, ClientPaths) as Diagnostic
@@ -114,7 +117,8 @@ class \nodoc\ _FilelessDiagnosticTest is WsUnitTest
       "/refresh=" + _refresh.string()
 
   fun setup_workspace(builder: WorkspaceBuilder) =>
-    builder.file("main.pony",
+    builder.file(
+      "main.pony",
       "actor Main\n  new create(env: Env) =>\n    Foo(\"bad\")\n")
     builder.file("foo.pony", "class Foo\n  new create(number: U8) => None\n")
     builder.dir("other")
@@ -128,12 +132,14 @@ class \nodoc\ _FilelessDiagnosticTest is WsUnitTest
       file.set_length(0)
       file.write("actor Main\n  new create(env: Env) =>\n    Foo(1)\n")
     end
-    let program = Compiler.compile(dir, [_DiagnosticErrors._stdlib()]
-      where limit = PassFinaliser) as Program
+    let program =
+      Compiler.compile(
+        dir, [_DiagnosticErrors._stdlib()] where limit = PassFinaliser)
+        as Program
     let auth = FileAuth(h.env.root)
     let folders = ws.WorkspaceFolders(auth, [dir.path])
-    _DiagnosticObserver(h, auth, folders, dir, located, fileless, program,
-      _publish, _refresh)
+    _DiagnosticObserver(
+      h, auth, folders, dir, located, fileless, program, _publish, _refresh)
 
 actor \nodoc\ _DiagnosticObserver is (Channel & RequestSender)
   let _h: TestHelper
@@ -159,26 +165,42 @@ actor \nodoc\ _DiagnosticObserver is (Channel & RequestSender)
     _dir = dir
     _publish = publish
     _refresh = refresh
-    let caps = JSONObject
-      .update("workspace", JSONObject.update("diagnostics",
-        JSONObject.update("refreshSupport", refresh)))
-      .update("textDocument", if publish then
-        JSONObject.update("publishDiagnostics", JSONObject)
-        else JSONObject end)
-    let manager = ws.WorkspaceManager(folders, auth, this, this,
-      Client.from(JSONObject.update("capabilities", caps)), TestCompiler(h))
-    let mixed = recover val
-      Array[Error]
-        .>append(fileless)
-        .>push(Error.message("second fileless error"))
-        .>append(located)
-    end
+    let caps =
+      JSONObject
+        .update(
+          "workspace",
+          JSONObject.update(
+            "diagnostics", JSONObject.update("refreshSupport", refresh)))
+        .update(
+          "textDocument",
+          if publish then
+            JSONObject.update("publishDiagnostics", JSONObject)
+          else
+            JSONObject
+          end)
+    let manager =
+      ws.WorkspaceManager(
+        folders,
+        auth,
+        this,
+        this,
+        Client.from(JSONObject.update("capabilities", caps)),
+        TestCompiler(h))
+    let mixed =
+      recover val
+        Array[Error]
+          .> append(fileless)
+          .> push(Error.message("second fileless error"))
+          .> append(located)
+      end
     manager.done_compiling(dir, located, 1)
     _barrier(manager, 1)
     manager.done_compiling(dir, mixed, 2)
     _barrier(manager, 2)
-    manager.done_compiling(FilePath(auth, Path.join(dir.path, "other")),
-      [Error.message("same failure")], 3)
+    manager.done_compiling(
+      FilePath(auth, Path.join(dir.path, "other")),
+      [Error.message("same failure")],
+      3)
     _barrier(manager, 3)
     manager.done_compiling(dir, program, 4)
     manager.done_compiling(dir, [Error.message("stale failure")], 3)
@@ -186,7 +208,8 @@ actor \nodoc\ _DiagnosticObserver is (Channel & RequestSender)
     _barrier(manager, 4)
 
   fun _barrier(manager: ws.WorkspaceManager, id: I64) =>
-    manager.document_diagnostic(Uris.from_path(Path.join(_dir.path, "main.pony")),
+    manager.document_diagnostic(
+      Uris.from_path(Path.join(_dir.path, "main.pony")),
       RequestMessage(id, Methods.text_document().diagnostic(), JSONObject))
 
   be send(msg: Message val) =>
@@ -206,7 +229,8 @@ actor \nodoc\ _DiagnosticObserver is (Channel & RequestSender)
     end
 
   fun ref _check(response: ResponseMessage) ? =>
-    _h.assert_eq[String](if _phase < 4 then _phase.string() else "4" end,
+    _h.assert_eq[String](
+      if _phase < 4 then _phase.string() else "4" end,
       JSONNav(response.result)("resultId").as_string()?)
     if _phase == 4 then
       _h.assert_eq[USize](0, JSONNav(response.result)("items").as_array()?.size())
@@ -220,13 +244,16 @@ actor \nodoc\ _DiagnosticObserver is (Channel & RequestSender)
       | Methods.window().show_message() =>
         shown = shown + 1
         _h.assert_eq[I64](1, nav("type").as_i64()?)
-        let expected: String val = if _phase == 2 then
-          _dir.path + ":\nargument not assignable to parameter\n" +
-            "argument type is String val\n" +
-            Path.join(_dir.path, "foo.pony") +
-            ":2:14: parameter type requires U8 val^\n" +
-            "String val is not a subtype of U8 val^\nsecond fileless error"
-          else Path.join(_dir.path, "other") + ":\nsame failure" end
+        let expected: String val =
+          if _phase == 2 then
+            _dir.path + ":\nargument not assignable to parameter\n" +
+              "argument type is String val\n" +
+              Path.join(_dir.path, "foo.pony") +
+              ":2:14: parameter type requires U8 val^\n" +
+              "String val is not a subtype of U8 val^\nsecond fileless error"
+          else
+            Path.join(_dir.path, "other") + ":\nsame failure"
+          end
         _h.assert_eq[String](expected, nav("message").as_string()?)
       | Methods.text_document().publish_diagnostics() =>
         published = published + 1
@@ -241,13 +268,13 @@ actor \nodoc\ _DiagnosticObserver is (Channel & RequestSender)
         _h.fail("Unexpected notification: " + notification.string())
       end
     end
-    _h.assert_eq[USize](if (_phase == 2) or (_phase == 3) then 1 else 0 end,
-      shown)
+    _h.assert_eq[USize](
+      if (_phase == 2) or (_phase == 3) then 1 else 0 end, shown)
     _h.assert_eq[USize](if _publish then 2 else 0 end, published)
     _h.assert_eq[USize](
       if _publish and (_phase <= 3) then 4 else 0 end, diagnostic_count)
-    _h.assert_eq[USize](if (not _publish) and _refresh then 1 else 0 end,
-      _refreshes)
+    _h.assert_eq[USize](
+      if (not _publish) and _refresh then 1 else 0 end, _refreshes)
 
   be send_request(
     method: String,

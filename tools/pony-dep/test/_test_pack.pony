@@ -78,8 +78,10 @@ class \nodoc\ _TestPackHash is UnitTest
     let out_tmp = _TestHelper.tmp_dir(h)?
     let archive_path = out_tmp.path.join("out.par")?
     let auth = FileAuth(h.env.root)
-    let result = dep.Pack(auth, root.path, archive_path.path
-      where hash = true)
+    let result =
+      dep.Pack(
+        auth, root.path, archive_path.path
+        where hash = true)
 
     match result
     | let s: String val =>

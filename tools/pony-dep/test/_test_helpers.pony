@@ -62,8 +62,8 @@ actor \nodoc\ _TestResolveNotify is dep.ResolveNotify
         for (_, msg) in errors.values() do
           if msg.contains(sub) then found = true; break end
         end
-        _h.assert_true(found,
-          "no error message containing '" + sub + "'")
+        _h.assert_true(
+          found, "no error message containing '" + sub + "'")
       end
       match _expected_error_source
       | let src: String val =>
@@ -71,8 +71,8 @@ actor \nodoc\ _TestResolveNotify is dep.ResolveNotify
         for (source, _) in errors.values() do
           if source == src then found = true; break end
         end
-        _h.assert_true(found,
-          "no error source matching '" + src + "'")
+        _h.assert_true(
+          found, "no error source matching '" + src + "'")
       end
     end
     _h.complete(true)

@@ -231,7 +231,8 @@ class \nodoc\ _TestDefaultValueNestedGenerics is UnitTest
     try
       let defaults = _DefaultValueTestHelper.extract_defaults(h, source)?
       h.assert_eq[USize](defaults.size(), 1)
-      h.assert_eq[String](defaults(0)?,
+      h.assert_eq[String](
+        defaults(0)?,
         "Map[String, Array[U8]]()")
     else
       h.fail("extraction failed")

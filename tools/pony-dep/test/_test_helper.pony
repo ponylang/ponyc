@@ -20,8 +20,9 @@ primitive \nodoc\ _TestHelper
 
   fun tmp_dir(h: TestHelper): _TmpDirHolder ? =>
     let auth = FileAuth(h.env.root)
-    let dir_path = FilePath(auth,
-      "pony-dep-test-" + Time.nanos().string())
+    let dir_path =
+      FilePath(
+        auth, "pony-dep-test-" + Time.nanos().string())
     if not dir_path.mkdir() then
       error
     end

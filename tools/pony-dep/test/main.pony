@@ -77,7 +77,7 @@ actor \nodoc\ Main is TestList
     // ConfigParser tests
     test(_TestConfigParserMinimalValid)
     test(_TestConfigParserSingleDep)
-    test(_TestConfigParserDocUrl)
+    test(_TestConfigParserDocURL)
     test(_TestConfigParserMultipleDeps)
     test(_TestConfigParserVersionTab)
     test(_TestConfigParserComments)
@@ -94,7 +94,7 @@ actor \nodoc\ Main is TestList
     test(_TestConfigParserMissingEnd)
     test(_TestConfigParserMissingRequiredField)
     test(_TestConfigParserMissingType)
-    test(_TestConfigParserMissingUrl)
+    test(_TestConfigParserMissingURL)
     test(_TestConfigParserOptionalRef)
     test(_TestConfigParserDuplicateField)
     test(_TestConfigParserDuplicateDepName)
@@ -119,7 +119,7 @@ actor \nodoc\ Main is TestList
     // ConfigWriter tests
     test(_TestConfigWriterAllFields)
     test(_TestConfigWriterWithoutRef)
-    test(_TestConfigWriterWithoutDocUrl)
+    test(_TestConfigWriterWithoutDocURL)
     test(_TestConfigWriterRoundTrip)
     test(_TestConfigWriterRoundTripNoRef)
 

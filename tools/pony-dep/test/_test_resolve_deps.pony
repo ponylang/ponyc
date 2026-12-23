@@ -37,8 +37,9 @@ class \nodoc\ _TestResolveNoDeps is UnitTest
     let tmp = _TestHelper.tmp_dir(h)?
     let auth = FileAuth(h.env.root)
     let out_dir = Path.join(tmp.path.path, "out")
-    let config_path = _ResolveTestHelper.write_config(
-      auth, tmp.path.path, "version 1\n")?
+    let config_path =
+      _ResolveTestHelper.write_config(
+        auth, tmp.path.path, "version 1\n")?
     dep.ResolveDeps(
       h.env,
       config_path,
@@ -62,15 +63,17 @@ class \nodoc\ _TestResolveNoTransitiveDeps is UnitTest
 
     _ResolveTestHelper.place_dep(auth, out_dir, "foo", hash_a)?
 
-    let config_path = _ResolveTestHelper.write_config(
-      auth, tmp.path.path,
-      "version 1\n" +
-      "\n" +
-      "dep foo\n" +
-      "  type par\n" +
-      "  url https://example.com/foo.par\n" +
-      "  hash sha256:" + hash_a + "\n" +
-      "end\n")?
+    let config_path =
+      _ResolveTestHelper.write_config(
+        auth,
+        tmp.path.path,
+        "version 1\n" +
+        "\n" +
+        "dep foo\n" +
+        "  type par\n" +
+        "  url https://example.com/foo.par\n" +
+        "  hash sha256:" + hash_a + "\n" +
+        "end\n")?
 
     dep.ResolveDeps(
       h.env,
@@ -98,7 +101,11 @@ class \nodoc\ _TestResolveOneTransitiveLevel is UnitTest
 
     _ResolveTestHelper.place_dep(auth, out_dir, "bar", hash_b)?
 
-    _ResolveTestHelper.place_dep(auth, out_dir, "foo", hash_a,
+    _ResolveTestHelper.place_dep(
+      auth,
+      out_dir,
+      "foo",
+      hash_a,
       "version 1\n" +
       "\n" +
       "dep bar\n" +
@@ -107,15 +114,17 @@ class \nodoc\ _TestResolveOneTransitiveLevel is UnitTest
       "  hash sha256:" + hash_b + "\n" +
       "end\n")?
 
-    let config_path = _ResolveTestHelper.write_config(
-      auth, tmp.path.path,
-      "version 1\n" +
-      "\n" +
-      "dep foo\n" +
-      "  type par\n" +
-      "  url https://example.com/foo.par\n" +
-      "  hash sha256:" + hash_a + "\n" +
-      "end\n")?
+    let config_path =
+      _ResolveTestHelper.write_config(
+        auth,
+        tmp.path.path,
+        "version 1\n" +
+        "\n" +
+        "dep foo\n" +
+        "  type par\n" +
+        "  url https://example.com/foo.par\n" +
+        "  hash sha256:" + hash_a + "\n" +
+        "end\n")?
 
     dep.ResolveDeps(
       h.env,
@@ -146,7 +155,11 @@ class \nodoc\ _TestResolveTwoTransitiveLevels is UnitTest
 
     _ResolveTestHelper.place_dep(auth, out_dir, "baz", hash_c)?
 
-    _ResolveTestHelper.place_dep(auth, out_dir, "bar", hash_b,
+    _ResolveTestHelper.place_dep(
+      auth,
+      out_dir,
+      "bar",
+      hash_b,
       "version 1\n" +
       "\n" +
       "dep baz\n" +
@@ -155,7 +168,11 @@ class \nodoc\ _TestResolveTwoTransitiveLevels is UnitTest
       "  hash sha256:" + hash_c + "\n" +
       "end\n")?
 
-    _ResolveTestHelper.place_dep(auth, out_dir, "foo", hash_a,
+    _ResolveTestHelper.place_dep(
+      auth,
+      out_dir,
+      "foo",
+      hash_a,
       "version 1\n" +
       "\n" +
       "dep bar\n" +
@@ -164,15 +181,17 @@ class \nodoc\ _TestResolveTwoTransitiveLevels is UnitTest
       "  hash sha256:" + hash_b + "\n" +
       "end\n")?
 
-    let config_path = _ResolveTestHelper.write_config(
-      auth, tmp.path.path,
-      "version 1\n" +
-      "\n" +
-      "dep foo\n" +
-      "  type par\n" +
-      "  url https://example.com/foo.par\n" +
-      "  hash sha256:" + hash_a + "\n" +
-      "end\n")?
+    let config_path =
+      _ResolveTestHelper.write_config(
+        auth,
+        tmp.path.path,
+        "version 1\n" +
+        "\n" +
+        "dep foo\n" +
+        "  type par\n" +
+        "  url https://example.com/foo.par\n" +
+        "  hash sha256:" + hash_a + "\n" +
+        "end\n")?
 
     dep.ResolveDeps(
       h.env,
@@ -218,21 +237,23 @@ class \nodoc\ _TestResolveDiamondDeps is UnitTest
     _ResolveTestHelper.place_dep(
       auth, out_dir, "bar", hash_b, shared_dep_config)?
 
-    let config_path = _ResolveTestHelper.write_config(
-      auth, tmp.path.path,
-      "version 1\n" +
-      "\n" +
-      "dep foo\n" +
-      "  type par\n" +
-      "  url https://example.com/foo.par\n" +
-      "  hash sha256:" + hash_a + "\n" +
-      "end\n" +
-      "\n" +
-      "dep bar\n" +
-      "  type par\n" +
-      "  url https://example.com/bar.par\n" +
-      "  hash sha256:" + hash_b + "\n" +
-      "end\n")?
+    let config_path =
+      _ResolveTestHelper.write_config(
+        auth,
+        tmp.path.path,
+        "version 1\n" +
+        "\n" +
+        "dep foo\n" +
+        "  type par\n" +
+        "  url https://example.com/foo.par\n" +
+        "  hash sha256:" + hash_a + "\n" +
+        "end\n" +
+        "\n" +
+        "dep bar\n" +
+        "  type par\n" +
+        "  url https://example.com/bar.par\n" +
+        "  hash sha256:" + hash_b + "\n" +
+        "end\n")?
 
     dep.ResolveDeps(
       h.env,
@@ -264,8 +285,9 @@ class \nodoc\ _TestResolveRootConfigParseError is UnitTest
     h.long_test(5_000_000_000)
     let tmp = _TestHelper.tmp_dir(h)?
     let auth = FileAuth(h.env.root)
-    let config_path = _ResolveTestHelper.write_config(
-      auth, tmp.path.path, "garbage content\n")?
+    let config_path =
+      _ResolveTestHelper.write_config(
+        auth, tmp.path.path, "garbage content\n")?
     let out_dir = Path.join(tmp.path.path, "out")
     dep.ResolveDeps(
       h.env,
@@ -293,15 +315,17 @@ class \nodoc\ _TestResolveTransitiveConfigParseError is UnitTest
     _ResolveTestHelper.place_dep(
       auth, out_dir, "foo", hash_a, "garbage content\n")?
 
-    let config_path = _ResolveTestHelper.write_config(
-      auth, tmp.path.path,
-      "version 1\n" +
-      "\n" +
-      "dep foo\n" +
-      "  type par\n" +
-      "  url https://example.com/foo.par\n" +
-      "  hash sha256:" + hash_a + "\n" +
-      "end\n")?
+    let config_path =
+      _ResolveTestHelper.write_config(
+        auth,
+        tmp.path.path,
+        "version 1\n" +
+        "\n" +
+        "dep foo\n" +
+        "  type par\n" +
+        "  url https://example.com/foo.par\n" +
+        "  hash sha256:" + hash_a + "\n" +
+        "end\n")?
 
     dep.ResolveDeps(
       h.env,
@@ -332,7 +356,11 @@ class \nodoc\ _TestResolveTransitiveUnsupportedDepType is UnitTest
 
     _ResolveTestHelper.place_dep(auth, out_dir, "bar", hash_b)?
 
-    _ResolveTestHelper.place_dep(auth, out_dir, "foo", hash_a,
+    _ResolveTestHelper.place_dep(
+      auth,
+      out_dir,
+      "foo",
+      hash_a,
       "version 1\n" +
       "\n" +
       "dep bad\n" +
@@ -348,15 +376,17 @@ class \nodoc\ _TestResolveTransitiveUnsupportedDepType is UnitTest
       "  hash sha256:" + hash_b + "\n" +
       "end\n")?
 
-    let config_path = _ResolveTestHelper.write_config(
-      auth, tmp.path.path,
-      "version 1\n" +
-      "\n" +
-      "dep foo\n" +
-      "  type par\n" +
-      "  url https://example.com/foo.par\n" +
-      "  hash sha256:" + hash_a + "\n" +
-      "end\n")?
+    let config_path =
+      _ResolveTestHelper.write_config(
+        auth,
+        tmp.path.path,
+        "version 1\n" +
+        "\n" +
+        "dep foo\n" +
+        "  type par\n" +
+        "  url https://example.com/foo.par\n" +
+        "  hash sha256:" + hash_a + "\n" +
+        "end\n")?
 
     dep.ResolveDeps(
       h.env,

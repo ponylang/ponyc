@@ -266,6 +266,9 @@ class val Vec[A: Any #share]
     lns
 
 class VecKeys[A: Any #share]
+  """
+  An iterator over the indices of a `Vec`.
+  """
   embed _pairs: VecPairs[A]
 
   new create(v: Vec[A]) => _pairs = VecPairs[A](v)
@@ -275,6 +278,9 @@ class VecKeys[A: Any #share]
   fun ref next(): USize ? => _pairs.next()?._1
 
 class VecValues[A: Any #share]
+  """
+  An iterator over the elements of a `Vec`.
+  """
   embed _pairs: VecPairs[A]
 
   new create(v: Vec[A]) => _pairs = VecPairs[A](v)
@@ -284,6 +290,9 @@ class VecValues[A: Any #share]
   fun ref next(): val->A ? => _pairs.next()?._2
 
 class VecPairs[A: Any #share]
+  """
+  An iterator over the index and element pairs of a `Vec`.
+  """
   let _leaf_nodes: Array[Array[A] val]
   var _idx: USize = 0
   var _i: USize = 0

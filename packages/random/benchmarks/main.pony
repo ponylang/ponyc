@@ -6,6 +6,9 @@ actor Main is BenchmarkList
     PonyBench(env, this)
 
   fun tag benchmarks(bench: PonyBench) =>
+    """
+    Register the random number benchmarks with `bench`.
+    """
     bench(RandIntBenchmark)
     bench(RandIntUnbiasedBenchmark)
     bench(RandIntFPMultBenchmark)
@@ -16,6 +19,9 @@ actor Main is BenchmarkList
     bench(RandomBenchmark[SplitMix64]("splitmix64"))
 
 class iso RandIntBenchmark is MicroBenchmark
+  """
+  Measures `Rand.int`.
+  """
   let _rand: Rand
   var _bound: U64 = 0
 
@@ -33,6 +39,9 @@ class iso RandIntBenchmark is MicroBenchmark
     DoNotOptimise.observe()
 
 class iso RandIntUnbiasedBenchmark is MicroBenchmark
+  """
+  Measures `Rand.int_unbiased`.
+  """
   let _rand: Rand
   var _bound: U64 = 0
 
@@ -50,6 +59,9 @@ class iso RandIntUnbiasedBenchmark is MicroBenchmark
     DoNotOptimise.observe()
 
 class iso RandIntFPMultBenchmark is MicroBenchmark
+  """
+  Measures `Rand.int_fp_mult`.
+  """
   let _rand: Rand
   var _bound: U64 = 0
 
@@ -67,6 +79,9 @@ class iso RandIntFPMultBenchmark is MicroBenchmark
     DoNotOptimise.observe()
 
 class iso RandomBenchmark[T: Random ref] is MicroBenchmark
+  """
+  Measures `next` of the random number generator `T`.
+  """
   let _rand: T
   let _name: String
 

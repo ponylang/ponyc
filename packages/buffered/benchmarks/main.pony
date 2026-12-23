@@ -7,6 +7,9 @@ actor Main is BenchmarkList
     PonyBench(env, this)
 
   fun tag benchmarks(bench: PonyBench) =>
+    """
+    Register the `Reader` and `Writer` benchmarks with `bench`.
+    """
     bench(_ReaderU8)
     bench(_ReaderU16LE)
     bench(_ReaderU16LESplit)
@@ -37,7 +40,7 @@ actor Main is BenchmarkList
 class iso _ReaderU8 is MicroBenchmark
   // Benchmark reading U8
   let _d: Reader = _d.create()
-  let _b: Array[U8] val = recover Array[U8].>undefined(10485760) end
+  let _b: Array[U8] val = recover Array[U8] .> undefined(10485760) end
 
   fun name(): String =>
     "_ReaderU8"
@@ -48,14 +51,14 @@ class iso _ReaderU8 is MicroBenchmark
       _d.append(_b)
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U8](_d.u8()?)
     DoNotOptimise.observe()
 
 class iso _ReaderU16LE is MicroBenchmark
   // Benchmark reading Little Endian U16
   let _d: Reader = _d.create()
-  let _b: Array[U8] val = recover Array[U8].>undefined(10485760) end
+  let _b: Array[U8] val = recover Array[U8] .> undefined(10485760) end
 
   fun name(): String =>
     "_ReaderU16LE"
@@ -66,7 +69,7 @@ class iso _ReaderU16LE is MicroBenchmark
       _d.append(_b)
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U16](_d.u16_le()?)
     DoNotOptimise.observe()
 
@@ -77,7 +80,7 @@ class iso _ReaderU16LESplit is MicroBenchmark
 
   new iso create() =>
     while _a.size() < 2 do
-      _a.push(recover Array[U8].>undefined(1) end)
+      _a.push(recover Array[U8] .> undefined(1) end)
     end
 
   fun name(): String =>
@@ -91,14 +94,14 @@ class iso _ReaderU16LESplit is MicroBenchmark
       end
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U16](_d.u16_le()?)
     DoNotOptimise.observe()
 
 class iso _ReaderU16BE is MicroBenchmark
   // Benchmark reading Big Endian U16
   let _d: Reader = _d.create()
-  let _b: Array[U8] val = recover Array[U8].>undefined(10485760) end
+  let _b: Array[U8] val = recover Array[U8] .> undefined(10485760) end
 
   fun name(): String =>
     "_ReaderU16BE"
@@ -109,7 +112,7 @@ class iso _ReaderU16BE is MicroBenchmark
       _d.append(_b)
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U16](_d.u16_be()?)
     DoNotOptimise.observe()
 
@@ -120,7 +123,7 @@ class iso _ReaderU16BESplit is MicroBenchmark
 
   new iso create() =>
     while _a.size() < 2 do
-      _a.push(recover Array[U8].>undefined(1) end)
+      _a.push(recover Array[U8] .> undefined(1) end)
     end
 
   fun name(): String =>
@@ -134,14 +137,14 @@ class iso _ReaderU16BESplit is MicroBenchmark
       end
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U16](_d.u16_be()?)
     DoNotOptimise.observe()
 
 class iso _ReaderU32LE is MicroBenchmark
   // Benchmark reading Little Endian U32
   let _d: Reader = _d.create()
-  let _b: Array[U8] val = recover Array[U8].>undefined(10485760) end
+  let _b: Array[U8] val = recover Array[U8] .> undefined(10485760) end
 
   fun name(): String =>
     "_ReaderU32LE"
@@ -152,7 +155,7 @@ class iso _ReaderU32LE is MicroBenchmark
       _d.append(_b)
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U32](_d.u32_le()?)
     DoNotOptimise.observe()
 
@@ -163,7 +166,7 @@ class iso _ReaderU32LESplit is MicroBenchmark
 
   new iso create() =>
     while _a.size() < 4 do
-      _a.push(recover Array[U8].>undefined(1) end)
+      _a.push(recover Array[U8] .> undefined(1) end)
     end
 
   fun name(): String =>
@@ -177,14 +180,14 @@ class iso _ReaderU32LESplit is MicroBenchmark
       end
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U32](_d.u32_le()?)
     DoNotOptimise.observe()
 
 class iso _ReaderU32BE is MicroBenchmark
   // Benchmark reading Big Endian U32
   let _d: Reader = _d.create()
-  let _b: Array[U8] val = recover Array[U8].>undefined(10485760) end
+  let _b: Array[U8] val = recover Array[U8] .> undefined(10485760) end
 
   fun name(): String =>
     "_ReaderU32BE"
@@ -195,7 +198,7 @@ class iso _ReaderU32BE is MicroBenchmark
       _d.append(_b)
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U32](_d.u32_be()?)
     DoNotOptimise.observe()
 
@@ -206,7 +209,7 @@ class iso _ReaderU32BESplit is MicroBenchmark
 
   new iso create() =>
     while _a.size() < 4 do
-      _a.push(recover Array[U8].>undefined(1) end)
+      _a.push(recover Array[U8] .> undefined(1) end)
     end
 
   fun name(): String =>
@@ -220,14 +223,14 @@ class iso _ReaderU32BESplit is MicroBenchmark
       end
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U32](_d.u32_be()?)
     DoNotOptimise.observe()
 
 class iso _ReaderU64LE is MicroBenchmark
   // Benchmark reading Little Endian U64
   let _d: Reader = _d.create()
-  let _b: Array[U8] val = recover Array[U8].>undefined(10485760) end
+  let _b: Array[U8] val = recover Array[U8] .> undefined(10485760) end
 
   fun name(): String =>
     "_ReaderU64LE"
@@ -238,7 +241,7 @@ class iso _ReaderU64LE is MicroBenchmark
       _d.append(_b)
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U64](_d.u64_le()?)
     DoNotOptimise.observe()
 
@@ -249,7 +252,7 @@ class iso _ReaderU64LESplit is MicroBenchmark
 
   new iso create() =>
     while _a.size() < 8 do
-      _a.push(recover Array[U8].>undefined(1) end)
+      _a.push(recover Array[U8] .> undefined(1) end)
     end
 
   fun name(): String =>
@@ -263,14 +266,14 @@ class iso _ReaderU64LESplit is MicroBenchmark
       end
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U64](_d.u64_le()?)
     DoNotOptimise.observe()
 
 class iso _ReaderU64BE is MicroBenchmark
   // Benchmark reading Big Endian U64
   let _d: Reader = _d.create()
-  let _b: Array[U8] val = recover Array[U8].>undefined(10485760) end
+  let _b: Array[U8] val = recover Array[U8] .> undefined(10485760) end
 
   fun name(): String =>
     "_ReaderU64BE"
@@ -281,7 +284,7 @@ class iso _ReaderU64BE is MicroBenchmark
       _d.append(_b)
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U64](_d.u64_be()?)
     DoNotOptimise.observe()
 
@@ -292,7 +295,7 @@ class iso _ReaderU64BESplit is MicroBenchmark
 
   new iso create() =>
     while _a.size() < 8 do
-      _a.push(recover Array[U8].>undefined(1) end)
+      _a.push(recover Array[U8] .> undefined(1) end)
     end
 
   fun name(): String =>
@@ -306,14 +309,14 @@ class iso _ReaderU64BESplit is MicroBenchmark
       end
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U64](_d.u64_be()?)
     DoNotOptimise.observe()
 
 class iso _ReaderU128LE is MicroBenchmark
   // Benchmark reading Little Endian U128
   let _d: Reader = _d.create()
-  let _b: Array[U8] val = recover Array[U8].>undefined(10485760) end
+  let _b: Array[U8] val = recover Array[U8] .> undefined(10485760) end
 
   fun name(): String =>
     "_ReaderU128LE"
@@ -324,7 +327,7 @@ class iso _ReaderU128LE is MicroBenchmark
       _d.append(_b)
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U128](_d.u128_le()?)
     DoNotOptimise.observe()
 
@@ -335,7 +338,7 @@ class iso _ReaderU128LESplit is MicroBenchmark
 
   new iso create() =>
     while _a.size() < 16 do
-      _a.push(recover Array[U8].>undefined(1) end)
+      _a.push(recover Array[U8] .> undefined(1) end)
     end
 
   fun name(): String =>
@@ -349,14 +352,14 @@ class iso _ReaderU128LESplit is MicroBenchmark
       end
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U128](_d.u128_le()?)
     DoNotOptimise.observe()
 
 class iso _ReaderU128BE is MicroBenchmark
   // Benchmark reading Big Endian U128
   let _d: Reader = _d.create()
-  let _b: Array[U8] val = recover Array[U8].>undefined(10485760) end
+  let _b: Array[U8] val = recover Array[U8] .> undefined(10485760) end
 
   fun name(): String =>
     "_ReaderU128BE"
@@ -367,7 +370,7 @@ class iso _ReaderU128BE is MicroBenchmark
       _d.append(_b)
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U128](_d.u128_be()?)
     DoNotOptimise.observe()
 
@@ -378,7 +381,7 @@ class iso _ReaderU128BESplit is MicroBenchmark
 
   new iso create() =>
     while _a.size() < 16 do
-      _a.push(recover Array[U8].>undefined(1) end)
+      _a.push(recover Array[U8] .> undefined(1) end)
     end
 
   fun name(): String =>
@@ -392,7 +395,7 @@ class iso _ReaderU128BESplit is MicroBenchmark
       end
     end
 
-  fun ref apply()? =>
+  fun ref apply() ? =>
     DoNotOptimise[U128](_d.u128_be()?)
     DoNotOptimise.observe()
 

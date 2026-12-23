@@ -512,6 +512,7 @@ primitive ControlStructureAlignment is ASTRule
     non-whitespace word) to correctly handle single-line blocks like
     `if cond then expr end`.
     """
+    let scanner = _BlockDepthScanner
     var depth: ISize = 1
     var line_num = node.line() + 1
     var in_docstring = false
@@ -534,9 +535,8 @@ primitive ControlStructureAlignment is ASTRule
           continue
         end
 
-        if word.size() > 0 then
-          let delta = _line_depth_delta(line_text)
-          depth = depth + delta
+        if line_text.size() > 0 then
+          depth = depth + scanner.line_delta(line_text)
 
           if depth <= 0 then
             // The matching end is on this line
@@ -614,65 +614,6 @@ primitive ControlStructureAlignment is ASTRule
       ISize.from[USize](start),
       ISize.from[USize](i)) end, col)
 
-  fun _line_depth_delta(line: String val): ISize =>
-    """
-    Count block opener and `end` keywords on a line and return the net
-    depth change. Extracts identifier words (alphanumeric + underscore),
-    skipping content inside string literals and line comments.
-    """
-    var delta: ISize = 0
-    var i: USize = 0
-    var in_string = false
-
-    while i < line.size() do
-      try
-        let ch = line(i)?
-
-        // Toggle string state on double quotes
-        if ch == '"' then
-          in_string = not in_string
-          i = i + 1
-          continue
-        end
-
-        // Skip string contents, handling backslash escapes
-        if in_string then
-          if ch == '\\' then i = i + 1 end
-          i = i + 1
-          continue
-        end
-
-        // Skip line comments
-        if (ch == '/') and ((i + 1) < line.size()) then
-          if line(i + 1)? == '/' then
-            break
-          end
-        end
-
-        // Extract identifier words
-        if _is_ident_char(ch) then
-          let word_start = i
-          while i < line.size() do
-            if not _is_ident_char(line(i)?) then break end
-            i = i + 1
-          end
-          let word =
-            recover val
-              line.substring(
-                ISize.from[USize](word_start),
-                ISize.from[USize](i))
-            end
-          if _is_block_opener(word) then delta = delta + 1 end
-          if word == "end" then delta = delta - 1 end
-        else
-          i = i + 1
-        end
-      else
-        i = i + 1
-      end
-    end
-    delta
-
   fun _starts_with_triple_quote(line: String val): Bool =>
     """
     Check if the first non-whitespace content on a line is `\"\"\"`.
@@ -691,6 +632,114 @@ primitive ControlStructureAlignment is ASTRule
       i = i + 1
     end
     false
+
+class ref _BlockDepthScanner
+  """
+  Counts the blocks that open and end on each line. Scan the lines of a method
+  in order, because the pattern and the guard of a match case can be on several
+  lines.
+  """
+  // Whether the scan is between the `|` of a match case and its guard or its
+  // `=>`. The next `if` outside brackets is the guard, which has no `end`.
+  var _in_case: Bool = false
+  // How many brackets are open in that pattern.
+  var _brackets: ISize = 0
+
+  fun ref line_delta(line: String val): ISize =>
+    """
+    Return how many more blocks open than end on a line. Skips string literals,
+    character literals and line comments.
+    """
+    var delta: ISize = 0
+    var i: USize = 0
+    var first = true
+
+    while i < line.size() do
+      try
+        let ch = line(i)?
+
+        // Skip a string or character literal
+        if (ch == '"') or (ch == '\'') then
+          i = _literal_end(line, i, ch)
+          first = false
+          continue
+        end
+
+        // Skip line comments
+        if (ch == '/') and ((i + 1) < line.size()) then
+          if line(i + 1)? == '/' then
+            break
+          end
+        end
+
+        if _is_ident_char(ch) then
+          let word_start = i
+          while i < line.size() do
+            if not _is_ident_char(line(i)?) then break end
+            i = i + 1
+          end
+          // A name can end in primes, which don't start a character literal.
+          while try line(i)? == '\'' else false end do i = i + 1 end
+          let word =
+            recover val
+              line.substring(
+                ISize.from[USize](word_start),
+                ISize.from[USize](i))
+            end
+          if _in_case and (_brackets == 0) and (word == "if") then
+            _in_case = false
+          elseif _is_block_opener(word) then
+            delta = delta + 1
+          end
+          if word == "end" then delta = delta - 1 end
+          first = false
+        else
+          _track_case(ch, first, try line(i + 1)? else 0 end)
+          if (ch != ' ') and (ch != '\t') then first = false end
+          i = i + 1
+        end
+      else
+        i = i + 1
+      end
+    end
+    delta
+
+  fun _literal_end(line: String val, start: USize, quote: U8): USize =>
+    """
+    Return the index after the literal that starts at `start` with `quote`, or
+    the size of the line if the literal doesn't end on it.
+    """
+    var i = start + 1
+    try
+      while line(i)? != quote do
+        i = i + if line(i)? == '\\' then 2 else 1 end
+      end
+      i + 1
+    else
+      line.size()
+    end
+
+  fun ref _track_case(ch: U8, first: Bool, next: U8) =>
+    """
+    Follow the start and the end of a match case's pattern. `first`
+    is whether `ch` is the first character on its line that isn't a space.
+    """
+    if first and (ch == '|') and not (_in_case and (_brackets > 0)) then
+      _in_case = true
+      _brackets = 0
+    elseif not _in_case then
+      return
+    end
+
+    match ch
+    | '(' | '[' | '{' => _brackets = _brackets + 1
+    | ')' | ']' | '}' =>
+      _brackets = _brackets - 1
+      // The bracket opened before the `|`, so this is a union type.
+      if _brackets < 0 then _in_case = false end
+    | '=' =>
+      if (next == '>') and (_brackets == 0) then _in_case = false end
+    end
 
   fun _is_ident_char(ch: U8): Bool =>
     """

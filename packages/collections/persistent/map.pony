@@ -31,7 +31,8 @@ class val HashMap[K: Any #share, V: Any #share, H: mut.HashFunction[K] val]
         let m3 = m2("b") = 10 // {a: 5, b: 10}
         let m4 = m3.remove("a")? // {b: 10}
         // You can create a new map from key value pairs.
-        let m5 = Map[String, U32].concat([("a", 2); ("b", 3)].values()) // {a: 2, b: 3}
+        // {a: 2, b: 3}
+        let m5 = Map[String, U32].concat([("a", 2); ("b", 3)].values())
       end
   ```
   """
@@ -136,6 +137,9 @@ class val HashMap[K: Any #share, V: Any #share, H: mut.HashFunction[K] val]
   fun _root_node(): _MapSubNodes[K, V, H] => _root
 
 class MapKeys[K: Any #share, V: Any #share, H: mut.HashFunction[K] val]
+  """
+  An iterator over the keys of a `HashMap`.
+  """
   embed _pairs: MapPairs[K, V, H]
 
   new create(m: HashMap[K, V, H]) => _pairs = MapPairs[K, V, H](m)
@@ -145,6 +149,9 @@ class MapKeys[K: Any #share, V: Any #share, H: mut.HashFunction[K] val]
   fun ref next(): K ? => _pairs.next()?._1
 
 class MapValues[K: Any #share, V: Any #share, H: mut.HashFunction[K] val]
+  """
+  An iterator over the values of a `HashMap`.
+  """
   embed _pairs: MapPairs[K, V, H]
 
   new create(m: HashMap[K, V, H]) => _pairs = MapPairs[K, V, H](m)
@@ -153,10 +160,10 @@ class MapValues[K: Any #share, V: Any #share, H: mut.HashFunction[K] val]
 
   fun ref next(): val->V ? => _pairs.next()?._2
 
-interface _MapIter[K: Any #share, V: Any #share, H: mut.HashFunction[K] val] is
-  Iterator[(_MapEntry[K, V, H] | _MapIter[K, V, H])]
-
 class MapPairs[K: Any #share, V: Any #share, H: mut.HashFunction[K] val]
+  """
+  An iterator over the key and value pairs of a `HashMap`.
+  """
   embed _stack: Array[_MapIter[K, V, H]] = []
 
   new create(m: HashMap[K, V, H]) =>
