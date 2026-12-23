@@ -216,13 +216,8 @@ primitive SourceScanner
           continue
         end
         let c = try src(i)? else break end
-        if (c == '^') or (c == '!') or (c == '?') or (c == '+') then
+        if (c == '^') or (c == '!') or (c == '?') then
           i = i + 1
-          continue
-        end
-        // The compiler makes one string of `"a" + "b"`, which ends at the `+`.
-        if c == '"' then
-          i = skip_string(src, i)?
           continue
         end
         if not _is_closing(c) then break end

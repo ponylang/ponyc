@@ -87,7 +87,10 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
   fun box token_len(): USize =>
     """
     Source-text byte length of this node's token, as recorded by the
-    lexer. Zero for parser-created nodes that have no source text.
+    lexer. Zero for parser-created nodes that have no source text. For a string
+    that the compiler joined from several with a `+`, this is the length from
+    its position to the end of the last one. It can leave out the first one. See
+    `end_pos`.
     """
     @ast_len(raw)
 
@@ -716,7 +719,9 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     """
     Return the position of the last character of this node's own token, without
     its children, or None if it isn't known. The compiler makes one string of
-    `"a" + "b"`. For that, this is the position of the `+`.
+    `"a" + "b"`, with the position of the last `+`. If `x` is a `String`, it
+    also makes one of the two in `x + "a" + "b"`, with the position of `"a"`. In
+    both cases, this is the position of the last quote of `"b"`.
     """
     let l = line()
     let col = pos()

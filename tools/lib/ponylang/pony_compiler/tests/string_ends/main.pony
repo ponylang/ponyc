@@ -17,5 +17,17 @@ b")
 
   fun foo(s: String) => None
 
+class Joined
+  fun two(): String =>
+    "a" +
+      "b"
+  fun three(x: String): String =>
+    x + "a" +
+      "b" + "cd"
+  fun triple(): String => "a" + "b" + """
+    c
+    """
+  fun parentheses(): String => "a" + ("b" + "c")
+
 class Last
   fun apply(): String => """a "b" c"""

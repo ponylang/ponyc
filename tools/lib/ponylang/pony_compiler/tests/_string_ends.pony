@@ -6,7 +6,7 @@ class \nodoc\ iso _StringEnds is UnitTest
   """
   A string literal ends at its last quote. The fixture has empty strings,
   escapes, triple quotes, and one at the end of the file. The compiler makes one
-  string of two with a `+`, which is at the `+`.
+  string of several with a `+`. It ends where the last one does.
   """
   fun name(): String => "ast/string_ends"
 
@@ -23,8 +23,13 @@ class \nodoc\ iso _StringEnds is UnitTest
         ((10, 9), (10, 15))
         ((11, 9), (13, 7))
         ((14, 9), (15, 2))
-        ((16, 12), (16, 12))
-        ((21, 26), (21, 38))
+        ((16, 12), (16, 15))
+        ((22, 9), (23, 9))
+        ((25, 9), (26, 16))
+        ((27, 37), (29, 7))
+        ((30, 32), (30, 34))
+        ((30, 43), (30, 47))
+        ((33, 26), (33, 38))
       ]
     let dir = Path.join(Path.dir(__loc.file()), "string_ends")
     match \exhaustive\ Compiler.compile(

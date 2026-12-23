@@ -258,6 +258,8 @@ token_id ast_id(ast_t* ast);
 size_t ast_line(ast_t* ast);
 size_t ast_pos(ast_t* ast);
 size_t ast_len(ast_t* ast);
+// The part of ast_len that is on the line of the node's position.
+size_t ast_len_on_line(ast_t* ast);
 source_t* ast_source(ast_t* ast);
 
 void* ast_data(ast_t* ast);
@@ -290,7 +292,8 @@ void ast_set_name(ast_t* ast, const char* name, strtable_t* strtab);
 void ast_set_name_len(ast_t* ast, const char* name, size_t len,
   strtable_t* strtab);
 // Set the name of 'ast' to the name of 'left' followed by the name of 'right'.
-// 'ast' can be 'left' or 'right'.
+// 'ast' can be 'left' or 'right'. Also set the source length of 'ast' to go from
+// its position to the end of 'right'. So 'ast' needs its position before this.
 void ast_set_name_concat(ast_t* ast, ast_t* left, ast_t* right,
   strtable_t* strtab);
 double ast_float(ast_t* ast);

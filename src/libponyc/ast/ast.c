@@ -955,10 +955,47 @@ source_t* ast_source(ast_t* ast)
   return token_source(ast->t);
 }
 
+// The index in the source of the first character of the line that is `lines`
+// lines after the one that starts at the index `start`.
+static size_t source_skip_lines(source_t* source, size_t start, size_t lines)
+{
+  for(size_t i = 0; i < lines; i++)
+  {
+    const char* end = (const char*)memchr(source->m + start, '\n',
+      source->len - start);
+
+    if(end == NULL)
+      return source->len;
+
+    start = (size_t)(end - source->m) + 1;
+  }
+
+  return start;
+}
+
 size_t ast_len(ast_t* ast)
 {
   pony_assert(ast != NULL);
   return token_length(ast->t);
+}
+
+size_t ast_len_on_line(ast_t* ast)
+{
+  size_t len = ast_len(ast);
+  source_t* source = ast_source(ast);
+
+  // Only a string can have a line break in it.
+  if((ast_id(ast) != TK_STRING) || (source == NULL))
+    return len;
+
+  size_t start = source_skip_lines(source, 0, ast_line(ast) - 1) +
+    ast_pos(ast) - 1;
+
+  if((start > source->len) || (len > (source->len - start)))
+    return len;
+
+  const char* end = (const char*)memchr(source->m + start, '\n', len);
+  return (end == NULL) ? len : (size_t)(end - (source->m + start));
 }
 
 void* ast_data(ast_t* ast)
@@ -1175,6 +1212,30 @@ void ast_set_name_len(ast_t* ast, const char* name, size_t len,
   token_set_string(ast->t, name, len, strtab);
 }
 
+// The number of bytes in the source from the start of `first` to the end of
+// `last`, or the length of `first` if `last` isn't after it in the same source.
+static size_t source_length_to(token_t* first, token_t* last)
+{
+  source_t* source = token_source(first);
+  size_t first_line = token_line_number(first);
+  size_t last_line = token_line_number(last);
+
+  if((source == NULL) || (source != token_source(last)) ||
+    (last_line < first_line))
+    return token_length(first);
+
+  size_t start = token_line_position(first);
+  size_t end = token_line_position(last) + token_length(last);
+
+  if(last_line > first_line)
+  {
+    size_t line = source_skip_lines(source, 0, first_line - 1);
+    end += source_skip_lines(source, line, last_line - first_line) - line;
+  }
+
+  return (end > start) ? (end - start) : token_length(first);
+}
+
 void ast_set_name_concat(ast_t* ast, ast_t* left, ast_t* right,
   strtable_t* strtab)
 {
@@ -1189,6 +1250,7 @@ void ast_set_name_concat(ast_t* ast, ast_t* left, ast_t* right,
 
   ast_set_name_len(ast, buf, len, strtab);
   ponyint_pool_free_size(len + 1, buf);
+  token_set_length(ast->t, source_length_to(ast->t, right->t));
 }
 
 double ast_float(ast_t* ast)
