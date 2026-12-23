@@ -78,11 +78,12 @@ class \nodoc\ iso _CompilerDiagnosticTest is UnitTest
     h.assert_eq[String](main_uri, root.file_uri())
     h.assert_eq[String]("argument not assignable to parameter", root.message)
     h.assert_eq[I64](1, root.severity)
+    // The comment before each error has more bytes than UTF-16 code units.
     let range = JSONNav(root.to_json())("range")
     h.assert_eq[I64](2, range("start")("line").as_i64()?)
-    h.assert_eq[I64](36, range("start")("character").as_i64()?)
+    h.assert_eq[I64](47, range("start")("character").as_i64()?)
     h.assert_eq[I64](2, range("end")("line").as_i64()?)
-    h.assert_eq[I64](36, range("end")("character").as_i64()?)
+    h.assert_eq[I64](47, range("end")("character").as_i64()?)
     h.assert_eq[USize](3, root.related_information.size())
 
     let empty = _DiagnosticErrors(h, dir, "main.pony", "")?
@@ -101,7 +102,7 @@ class \nodoc\ iso _CompilerDiagnosticTest is UnitTest
       h.assert_eq[String]("parameter type requires U8 val^", info.message)
       let info_range = JSONNav(info.location.range.to_json())
       h.assert_eq[I64](6, info_range("start")("line").as_i64()?)
-      h.assert_eq[I64](13, info_range("start")("character").as_i64()?)
+      h.assert_eq[I64](24, info_range("start")("character").as_i64()?)
     end
 
 class \nodoc\ _FilelessDiagnosticTest is WsUnitTest

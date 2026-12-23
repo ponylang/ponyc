@@ -143,7 +143,7 @@ primitive ASTSourceSpan
 
   fun _cap_to_line_length(src: String box, pos: Position): Position =>
     """
-    Cap pos.column() to the number of characters on that line in src.
+    Cap pos.column() to the number of bytes on that line in src.
     Guards against synthesized-node end_pos() overshoots past line end.
     """
     if pos.line() == 0 then
@@ -186,11 +186,14 @@ primitive ASTClampedRange
   positions from referenced types earlier in the file (e.g. in `type`
   aliases) from pulling the start before the declaration keyword.
 
+  `columns` is for the file of `node`.
+
   Returns `None` when `ASTSourceSpan` returns an inverted span.
   """
   fun apply(
     node: AST box,
     doc_path: String val,
+    columns: Columns,
     max_pos: (Position | None) = None)
     : (LspPositionRange | None)
   =>
@@ -198,9 +201,7 @@ primitive ASTClampedRange
     | (let s: Position, let e: Position) =>
       let n_pos = node.position()
       let clamped_start = if s < n_pos then n_pos else s end
-      LspPositionRange(
-        LspPosition.from_ast_pos(clamped_start),
-        LspPosition.from_ast_pos_end(e))
+      columns.range(clamped_start, e)
     | None =>
       None
     end

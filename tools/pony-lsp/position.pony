@@ -41,20 +41,19 @@ class val LspPosition
     _line = line'
     _character = character'
 
-  new val from_ast_pos(position: Position) =>
-    _line = try (position.line() -? 1) else 0 end
-    _character = try (position.column() -? 1) else 0 end
-
-  new val from_ast_pos_end(position: Position) =>
+  new val from_error(err: Error) =>
     """
-    Convert AST position to LSP position for range
-    end (exclusive). AST positions are inclusive
-    (point to the last character), but LSP range ends
-    are exclusive (point one past the last character).
+    Convert the position of a compiler error to LSP position. The compiler keeps
+    only the start of a line with more than 1023 bytes. After that, each byte
+    counts as one code unit.
     """
-    _line = try (position.line() -? 1) else 0 end
-    // Don't subtract 1 for end position
-    _character = position.column()
+    _line = try (err.position.line() -? 1) else 0 end
+    let bytes = try (err.position.column() -? 1) else 0 end
+    _character =
+      match \exhaustive\ err.source_snippet
+      | let line': String => Columns.from_text(line').units(1, bytes)
+      | None => bytes
+      end
 
   fun to_json(): JSONValue =>
     JSONObject

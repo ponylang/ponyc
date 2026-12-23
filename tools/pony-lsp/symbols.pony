@@ -131,6 +131,7 @@ primitive DocumentSymbols
     Build DocumentSymbol trees for every top-level entity in the file.
     """
     let symbols: Array[DocumentSymbol] ref = Array[DocumentSymbol].create(4)
+    let columns = Columns(module.ast)
     // Collect entity start positions for look-ahead. Each entity's range
     // is bounded by the next entity's start — this prevents synthesized
     // constructors (which ponyc positions at the next entity's line) from
@@ -179,10 +180,11 @@ primitive DocumentSymbols
             if id.id() == TokenIds.tk_id() then
               let name = id.token_value() as String
               (let full_range, let selection_range) =
-                this._symbol_ranges(module_child, id, name, channel, max_pos)?
+                this._symbol_ranges(
+                  module_child, id, name, channel, columns, max_pos)?
               let symbol =
                 DocumentSymbol(name, kind, full_range, selection_range)
-              this.find_members(module_child, symbol, channel, max_pos)
+              this.find_members(module_child, symbol, channel, columns, max_pos)
               symbols.push(symbol)
             else
               channel.log("Expecred TK_ID, got " + TokenIds.string(id.id()))
@@ -199,6 +201,7 @@ primitive DocumentSymbols
     entity: AST,
     symbol: DocumentSymbol ref,
     channel: Channel,
+    columns: Columns,
     max_pos: (Position | None) = None)
   =>
     """
@@ -310,6 +313,7 @@ primitive DocumentSymbols
               id,
               name,
               channel,
+              columns,
               _member_bound(entity_child, max_pos))?
           let member_symbol =
             DocumentSymbol(name, kind, full_range, selection_range)
@@ -369,6 +373,7 @@ primitive DocumentSymbols
     id: AST box,
     name: String,
     channel: Channel,
+    columns: Columns,
     max_pos: (Position | None) = None)
     : (LspPositionRange, LspPositionRange) ?
   =>
@@ -388,7 +393,7 @@ primitive DocumentSymbols
         error
       end
     let full_range =
-      match \exhaustive\ ASTClampedRange(node, doc_path, max_pos)
+      match \exhaustive\ ASTClampedRange(node, doc_path, columns, max_pos)
       | let r: LspPositionRange => r
       | None =>
         channel.log(
@@ -398,7 +403,5 @@ primitive DocumentSymbols
       end
     (let id_start, let id_end) = id.span()
     let selection_range =
-      LspPositionRange(
-        LspPosition.from_ast_pos(id_start),
-        LspPosition.from_ast_pos_end(id_end))
+      columns.range(id_start, id_end)
     (full_range, selection_range)

@@ -107,15 +107,15 @@ primitive TypeHierarchy
       // what editors highlight when the user selects this item.
       (let sel_start, let sel_end) = id_node.span()
       let sel_range =
-        LspPositionRange(
-          LspPosition.from_ast_pos(sel_start),
-          LspPosition.from_ast_pos_end(sel_end))
+        Columns(id_node).range(sel_start, sel_end)
 
       // SiblingBound prevents range from bleeding into the next entity.
       // Fall back to sel_range when ASTClampedRange returns None (last entity
       // in file with no sibling to cap against).
       let full_range =
-        match \exhaustive\ ASTClampedRange(entity, file, SiblingBound(entity))
+        match \exhaustive\
+          ASTClampedRange(
+            entity, file, Columns(id_node), SiblingBound(entity))
         | let r: LspPositionRange => r
         | None => sel_range
         end

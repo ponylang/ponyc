@@ -590,7 +590,7 @@ actor WorkspaceManager
 
     // Find AST node at the position
     match \exhaustive\ _find_node_and_file(document_path, line, column)
-    | (let hover_node: AST box, _) =>
+    | (let hover_node: AST box, _, let cursor: Position) =>
       this._channel.log("Found AST node: " + hover_node.debug())
 
       // Suppress hover when the cursor lands directly on a declaration keyword
@@ -598,8 +598,8 @@ actor WorkspaceManager
       // capability keyword (iso/trn/ref/val/box/tag).
       // _refine_node promotes the name tk_id and cap keywords to their parent
       // node, so compare the cursor position against each keyword's span.
-      let cursor_line = USize.from[I64](line + 1)
-      let cursor_col = USize.from[I64](column + 1)
+      let cursor_line = cursor.line()
+      let cursor_col = cursor.column()
       let keyword_len: USize =
         match hover_node.id()
         | TokenIds.tk_fun() | TokenIds.tk_new()
@@ -684,19 +684,19 @@ actor WorkspaceManager
   fun ref _find_node_and_file(
     document_path: String,
     line: I64,
-    column: I64): ((AST box, SourceFile val) | None)
+    column: I64): ((AST box, SourceFile val, Position) | None)
   =>
     """
-    Find the AST node and its file at the given position.
+    Find the AST node and its file at the given position of the client. Also
+    return that position as the compiler counts it.
     Returns None if the document or file is not found,
     or no node exists at that position.
     """
     match _get_index_and_file(document_path)
     | (let index: PositionIndex val, let f: SourceFile val) =>
-      match index.find_node_at(
-        USize.from[I64](line + 1),
-        USize.from[I64](column + 1))
-      | let node: AST box => (node, f)
+      let position = Columns(f.ast).ast_position(line, column)
+      match index.find_node_at(position.line(), position.column())
+      | let node: AST box => (node, f, position)
       end
     end
 
@@ -713,12 +713,10 @@ actor WorkspaceManager
     reference to the type there anyway.
     """
     match _find_node_and_file(document_path, line, column)
-    | (let node: AST box, let f: SourceFile val) =>
+    | (let node: AST box, let f: SourceFile val, let cursor: Position) =>
       if (not bare_types) and CallHierarchy._is_synthetic_newref(node) then
         return (node, f)
       end
-      let cursor =
-        Position(USize.from[I64](line + 1), USize.from[I64](column + 1))
       (_NameRange.node_at(node, cursor), f)
     end
 
@@ -735,7 +733,7 @@ actor WorkspaceManager
       return None
     end
     match _find_node_and_file(document_path, sel_line, sel_col)
-    | (let node: AST box, _) =>
+    | (let node: AST box, _, _) =>
       CallHierarchy._method_for_node(node)
     end
 
@@ -752,7 +750,7 @@ actor WorkspaceManager
       return None
     end
     match _find_node_and_file(document_path, sel_line, sel_col)
-    | (let node: AST box, _) =>
+    | (let node: AST box, _, _) =>
       TypeHierarchy._entity_for_node(node)
     end
 
@@ -800,9 +798,7 @@ actor WorkspaceManager
     let highlight_node = ASTIdentifier.identifier_node(ast)
     (let start_pos, let end_pos) = highlight_node.span()
     let hover_range =
-      LspPositionRange(
-        LspPosition.from_ast_pos(start_pos),
-        LspPosition.from_ast_pos_end(end_pos))
+      Columns(highlight_node).range(start_pos, end_pos)
 
     JSONObject
       .update("contents", hover_contents)
@@ -899,9 +895,7 @@ actor WorkspaceManager
       end
       (let start_pos, let end_pos) = _NameRange(node)
       let range =
-        LspPositionRange(
-          LspPosition.from_ast_pos(start_pos),
-          LspPosition.from_ast_pos_end(end_pos))
+        Columns(node).range(start_pos, end_pos)
       this._channel.send(ResponseMessage(request.id, range.to_json()))
       return
     end
@@ -975,7 +969,7 @@ actor WorkspaceManager
       end
     let document_path = this._paths.from_uri(document_uri)
     match \exhaustive\ _find_node_and_file(document_path, line, column)
-    | (let ast: AST box, _) =>
+    | (let ast: AST box, _, _) =>
       this._channel.log(ast.debug())
       var json_arr = JSONArray
       for ast_definition in Members.definitions(ast).values() do
@@ -1009,7 +1003,7 @@ actor WorkspaceManager
       end
     let document_path = this._paths.from_uri(document_uri)
     match \exhaustive\ _find_node_and_file(document_path, line, column)
-    | (let ast: AST box, _) =>
+    | (let ast: AST box, _, _) =>
       this._channel.log(ast.debug())
       var json_arr = JSONArray
       match ast.ast_type()
@@ -1132,7 +1126,9 @@ actor WorkspaceManager
     try
       let doc_path = node.source_file() as String val
       let range =
-        match \exhaustive\ ASTClampedRange(node, doc_path, SiblingBound(node))
+        match \exhaustive\
+          ASTClampedRange(
+            node, doc_path, Columns(node), SiblingBound(node))
         | let r: LspPositionRange => r
         | None => error
         end
@@ -1297,11 +1293,8 @@ actor WorkspaceManager
             let l = JSONNav(pos_val)("line").as_i64()?
             let c = JSONNav(pos_val)("character").as_i64()?
             match _find_node_and_file(document_path, l, c)
-            | (let node: AST box, _) =>
-              SelectionRanges.collect(
-                node,
-                document_path,
-                Position(USize.from[I64](l + 1), USize.from[I64](c + 1)))
+            | (let node: AST box, _, let cursor: Position) =>
+              SelectionRanges.collect(node, document_path, cursor)
             else
               None
             end
@@ -1333,11 +1326,9 @@ actor WorkspaceManager
       | None => return
       end
     let document_path = this._paths.from_uri(document_uri)
-    // Convert LSP 0-based cursor to 1-based AST coordinates.
-    let cursor_line = USize.from[I64](line + 1)
-    let cursor_col  = USize.from[I64](column + 1)
     match _get_index_and_file(document_path)
     | (let index: PositionIndex val, let f: SourceFile val) =>
+      let cursor = Columns(f.ast).ast_position(line, column)
       // Scan the source text forward from the cursor, skipping whitespace
       // and commas, to find the next real token.  This handles the case
       // where the cursor is on a separator character or trailing whitespace
@@ -1345,9 +1336,10 @@ actor WorkspaceManager
       (let tok_line, let tok_col) =
         match \exhaustive\ f.ast.source_contents()
         | let src: String box =>
-          SignatureHelpSource.scan_to_token(src, cursor_line, cursor_col)
+          SignatureHelpSource.scan_to_token(
+            src, cursor.line(), cursor.column())
         | None =>
-          (cursor_line, cursor_col)
+          (cursor.line(), cursor.column())
         end
       match index.find_node_at(tok_line, tok_col)
       | let node: AST box =>
@@ -1377,7 +1369,7 @@ actor WorkspaceManager
       end
     let document_path = this._paths.from_uri(document_uri)
     match \exhaustive\ _find_node_and_file(document_path, line, column)
-    | (let node: AST box, _) =>
+    | (let node: AST box, _, _) =>
       match CallHierarchy.prepare(node, this._paths)
       | let result: JSONArray =>
         this._channel.send(ResponseMessage(request.id, result))
@@ -1449,7 +1441,7 @@ actor WorkspaceManager
       end
     let document_path = this._paths.from_uri(document_uri)
     match \exhaustive\ _find_node_and_file(document_path, line, column)
-    | (let node: AST box, _) =>
+    | (let node: AST box, _, _) =>
       match TypeHierarchy.prepare(node, this._paths)
       | let result: JSONArray =>
         this._channel.send(ResponseMessage(request.id, result))

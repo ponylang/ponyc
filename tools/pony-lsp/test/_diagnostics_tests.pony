@@ -119,13 +119,16 @@ class \nodoc\ iso _DiagnosticTest is UnitTest
                     else
                       2
                     end
+                  // On the lines with the first and the last of these columns,
+                  // there is a comment that has more bytes than UTF-16 code
+                  // units.
                   let column: I64 =
                     if is_parameter then
-                      13
+                      24
                     elseif message == "cannot infer type of fromb" then
                       6
                     else
-                      36
+                      47
                     end
                   h.assert_eq[I64](line, range("start")("line").as_i64()?)
                   h.assert_eq[I64](
