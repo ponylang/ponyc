@@ -11,6 +11,7 @@ primitive \nodoc\ _RootURIIntegrationTests is TestList
     test(_RootURIRoutesToWorkspaceTest)
     test(_RootPathRoutesToWorkspaceTest)
     test(WsTest(_WorkspaceLocationsTest))
+    test(WsTest(_WorkspaceFolderChangesTest))
 
 class \nodoc\ iso _RootURIRoutesToWorkspaceTest is UnitTest
   """
@@ -191,17 +192,39 @@ class \nodoc\ iso _WorkspaceLocationsTest is WsUnitTest
         (JSONObject.update("rootPath", relative), path, None)
         (_with_folders(remote, "file://" + root), path, remote)
         (_with_folders(missing, "file://" + root), path, missing)
+        // Without support for workspace folders, the list doesn't count alone.
+        ( JSONObject
+            .update("workspaceFolders", JSONArray)
+            .update("rootUri", "file://" + root),
+          path,
+          None )
+        ( _with_support(JSONObject.update("workspaceFolders", JSONArray))
+            .update("rootUri", "file://" + root),
+          None,
+          None )
+        ( _with_support(JSONObject.update("workspaceFolders", None))
+            .update("rootUri", "file://" + root),
+          path,
+          None )
+        ( _with_support(JSONObject.update("rootPath", path)), path, None)
         (JSONObject.update("rootUri", missing), None, missing)
         (JSONObject.update("rootUri", remote), None, remote) ]
     for (params, _, _) in forms.values() do h.expect_action(params.print()) end
     for (params, folder, ignored) in forms.values() do
       let client = _InitializeClient(h, params.print(), folder, ignored)
+      let all =
+        if params.contains("capabilities") then
+          params
+        else
+          params.update("capabilities", JSONObject)
+        end
       LanguageServer(client, h.env, TestCompiler(h)).handle_message(
-        RequestMessage(
-          I64(1),
-          Methods.initialize(),
-          params.update("capabilities", JSONObject)))
+        RequestMessage(I64(1), Methods.initialize(), all))
     end
+
+  fun _with_support(params: JSONObject): JSONObject =>
+    let workspace = JSONObject.update("workspaceFolders", true)
+    params.update("capabilities", JSONObject.update("workspace", workspace))
 
   fun _with_folders(first: String, second: String): JSONObject =>
     let folders =
@@ -250,6 +273,144 @@ actor \nodoc\ _InitializeClient is Channel
       _h.assert_true(response.err is None, _action)
       _h.assert_array_eq_unordered[String](_expected, _logged, _action)
       _h.complete_action(_action)
+    end
+
+  be set_notifier(notifier: Notifier tag) => None
+  be dispose() => None
+
+class \nodoc\ iso _WorkspaceFolderChangesTest is WsUnitTest
+  """
+  A client that supports workspace folders sends an empty list first. The server
+  scans only the folders that the client adds later, and compiles with the
+  dependencies of the project in them.
+  """
+  fun name(): String => "uris/integration/workspace_folder_changes"
+
+  fun setup_workspace(builder: WorkspaceBuilder) =>
+    builder.file("main.pony", PonyMainSrc())
+    builder.dir("gone").file("gone.pony", "primitive Gone\n")
+    builder.dir("other")
+      .file("other.pony", "primitive Other\n")
+      .file(
+        "corral.json", "{\"deps\": [{\"locator\": \"github.com/x/y.git\"}]}")
+
+  fun apply(dir: FilePath, h: TestHelper) ? =>
+    h.long_test(20_000_000_000)
+    h.expect_action("steps")
+    h.expect_action("compiled")
+    let root = dir.canonical()?
+    h.assert_false(root.path.contains("%"), "path needs escaping: " + root.path)
+    _FolderChangesClient(h, root)
+
+actor \nodoc\ _FolderChangesClient is Channel
+  let _h: TestHelper
+  let _server: LanguageServer
+  let _root: FilePath
+  let _path: String
+  let _scanned: Array[String] = Array[String]
+  var _step: USize = 0
+
+  new create(h: TestHelper, root: FilePath) =>
+    _h = h
+    _root = root
+    _path = root.path
+    let compiler =
+      _DependenciesCompiler(
+        h, _path + "/other/_corral/github_com_x_y", "compiled")
+    _server = LanguageServer(this, h.env, compiler)
+    let capabilities =
+      JSONObject.update(
+        "workspace", JSONObject.update("workspaceFolders", true))
+    _request(
+      Methods.initialize(),
+      JSONObject
+        .update("capabilities", capabilities)
+        .update("workspaceFolders", JSONArray)
+        .update("rootUri", _uri(""))
+        .update("rootPath", _path))
+
+  fun _uri(dir: String): String =>
+    (ifdef windows then "file:///" else "file://" end) + _path + dir
+
+  fun ref _request(method: String, params: (JSONObject | None)) =>
+    _server.handle_message(RequestMessage(I64(1), method, params))
+
+  fun ref _change(added: Array[String] val, removed: Array[String] val) =>
+    """
+    Send a change of the workspace folders, and a request to know when it is
+    done.
+    """
+    let event =
+      JSONObject
+        .update("added", _folders(added))
+        .update("removed", _folders(removed))
+    _server.handle_message(
+      Notification(
+        Methods.workspace().did_change_workspace_folders(),
+        JSONObject.update("event", event)))
+    _request(
+      Methods.workspace().symbol(), JSONObject.update("query", "nothing"))
+
+  fun _folders(dirs: Array[String] val): JSONArray =>
+    var folders = JSONArray
+    for dir in dirs.values() do
+      folders = folders.push(JSONObject.update("uri", _uri(dir)))
+    end
+    folders
+
+  fun ref _expect(dirs: Array[String] val) =>
+    let paths = Array[String]
+    for dir in dirs.values() do paths.push(_path + dir) end
+    _h.assert_array_eq[String](paths, _scanned, "step " + _step.string())
+    _scanned.clear()
+
+  be send(msg: Message val) =>
+    match msg
+    | let response: ResponseMessage =>
+      _step = _step + 1
+      match _step
+      | 1 =>
+        try
+          let workspace = JSONNav(response.result)("capabilities")("workspace")
+          let folders = workspace("workspaceFolders")
+          _h.assert_true(folders("supported").as_bool()?)
+          _h.assert_true(folders("changeNotifications").as_bool()?)
+        else
+          _h.fail("no capability for workspace folders")
+        end
+        _expect([])
+        _change(["/other"], [])
+      | 2 =>
+        _expect(["/other"])
+        let document = JSONObject.update("uri", _uri("/other/other.pony"))
+        _server.handle_message(
+          Notification(
+            Methods.text_document().did_open(),
+            JSONObject.update("textDocument", document)))
+        _change(["/gone"], [])
+      | 3 =>
+        _expect(["/other"; "/gone"])
+        try _h.assert_true(_root.join("gone")?.remove()) end
+        _change([], ["/gone"])
+      | 4 =>
+        _expect(["/other"])
+        // The same directory is in both, by another path.
+        _change(["/other/."], ["/other"])
+      | 5 =>
+        _expect(["/other"])
+        _change([], ["/other/."])
+      | 6 =>
+        _expect([])
+        _h.complete_action("steps")
+      end
+    end
+
+  be log(data: String, message_type: MessageType = Debug) =>
+    if data.at("ignoring workspace folder") then _scanned.push(data) end
+    let marker = " Modules found in "
+    try
+      _scanned.push(
+        data.substring(data.find(marker)? + marker.size().isize()))
     end
 
   be set_notifier(notifier: Notifier tag) => None

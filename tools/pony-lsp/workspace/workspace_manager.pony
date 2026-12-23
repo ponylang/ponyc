@@ -19,7 +19,7 @@ actor WorkspaceManager
   we should have all information at hand to do LSP work.
   """
 
-  let _folders: WorkspaceFolders
+  var _folders: WorkspaceFolders
   let _paths: ClientPaths = ClientPaths
   let _published: PublishedDiagnostics = PublishedDiagnostics
   let _file_auth: FileAuth
@@ -29,6 +29,10 @@ actor WorkspaceManager
   let _compiler: LspCompiler
   let _modules: Map[String, ModuleState]
   var _compile_run: USize = 0
+  var _compilations: USize = 0
+    """
+    How many compilations were started.
+    """
   let _queue: CompileQueue = CompileQueue
   var _symbol_requests: Array[(String, RequestMessage val)] =
     Array[(String, RequestMessage val)]
@@ -39,7 +43,6 @@ actor WorkspaceManager
   let _errors: ProgramErrors = ProgramErrors
 
   new create(
-    workspace_folders: WorkspaceFolders,
     file_auth': FileAuth,
     channel': Channel,
     request_sender': RequestSender,
@@ -47,15 +50,12 @@ actor WorkspaceManager
     compiler': LspCompiler)
   =>
     _file_auth = file_auth'
-    _folders = workspace_folders
+    _folders = WorkspaceFolders(file_auth', [])
     _client = client'
     _channel = channel'
     _request_sender = request_sender'
     _compiler = compiler'
     _modules = _modules.create()
-    for folder in workspace_folders.folders.values() do
-      _paths.add_folder(folder.path.path, folder.client_path)
-    end
 
   fun ref _ensure_module(module_path: FilePath): ModuleState =>
     try
@@ -84,6 +84,18 @@ actor WorkspaceManager
     end
     for uri in uris.values() do
       this._send_diagnostics(uri, diagnostics)
+    end
+
+  fun ref _update_client_diagnostics() =>
+    """
+    Publish the diagnostics of all documents. If the client doesn't support
+    that, ask it to request them again.
+    """
+    if this._client.supports_publish_diagnostics() then
+      this._publish_all_diagnostics()
+    elseif this._client.supports_workspace_diagnostic_refresh() then
+      this._request_sender.send_request(
+        Methods.workspace().diagnostic().refresh(), None)
     end
 
   fun ref _publish_all_diagnostics() =>
@@ -146,19 +158,90 @@ actor WorkspaceManager
       None
     end
 
-  be add_modules(mods: Array[ModuleData val] val) =>
-    for data in mods.values() do
+  be set_folders(
+    folders: WorkspaceFolders,
+    modules: Array[ModuleData val] val)
+  =>
+    """
+    Replace the workspace folders. `modules` has the modules that a scan found
+    in each of them.
+    """
+    let old_folders = this._folders = folders
+    this._paths.clear_folders()
+    for folder in folders.folders.values() do
+      this._paths.add_folder(folder.path.path, folder.client_path)
+    end
+
+    let found = Map[String, ModuleData]
+    for data in modules.values() do
       let path = data.folder.path
-      try
-        let known = this._modules(path)?.data
-        let best = known.combine(data)
-        if best isnt known then
-          this._modules(path) = ModuleState.create(best, this._channel)
+      found(path) = try found(path)?.combine(data) else data end
+    end
+
+    let is_first = this._modules.size() == 0
+    this._errors.remove_missing(this._file_auth)
+    for (path, state) in this._modules.pairs() do
+      if (not folders.contains(path)) and
+        (state.is_folder_removed or old_folders.contains(path))
+      then
+        // What is known about it stays, for documents that are still open.
+        state.set_folder_removed()
+        this._drop_if_removed(path, state)
+        continue
+      end
+      let data =
+        try
+          found(path)?
+        else
+          ModuleDataBuilder.from_path(state.data.folder)
         end
-      else
+      let has_new_dependencies = not data.has_same_dependencies(state.data)
+      state.set_data(data)
+      if has_new_dependencies then
+        if this._has_open_document(state) or this._errors.contains(path) or
+          this._queue.is_compiling(path)
+        then
+          this._queue.outdated(path)
+        else
+          state.set_outdated(this._compilations)
+        end
+      end
+    end
+    for (path, data) in found.pairs() do
+      if not this._modules.contains(path) then
         this._modules(path) = ModuleState.create(data, this._channel)
       end
     end
+
+    if not is_first then this._update_client_diagnostics() end
+    this._compile_next()
+
+  fun ref _drop_if_removed(path: String, state: ModuleState) =>
+    """
+    Remove the errors of the program in the directory `path`, if the client
+    removed its workspace folder and has none of its documents open.
+    """
+    if state.is_folder_removed and (not this._has_open_document(state)) then
+      for dir in this._errors.remove(path).values() do
+        // The program can have reported errors in a package with an open
+        // document. They are gone now, but can still exist.
+        try
+          if this._has_open_document(this._modules(dir)?) then
+            this._queue.outdated(dir)
+          end
+        end
+      end
+      this._queue.remove(path, this._errors.failed_programs())
+      // Its errors are gone, so it needs a new result if the client adds the
+      // folder again. The old result stays, because others can use it.
+      state.set_outdated(this._compilations)
+    end
+
+  fun _has_open_document(state: ModuleState box): Bool =>
+    for path in state.document_paths() do
+      if this._paths.is_open(path) then return true end
+    end
+    false
 
   fun box _find_workspace_module(document_path: String): this->ModuleState ? =>
     """
@@ -214,13 +297,16 @@ actor WorkspaceManager
         )
       )
     end
-    let is_recheck = this._queue.finished()
+    let reason = this._queue.finished()
     this._channel.log(
       "done compilation run " + run.string() +
       " of " + program_dir.path)
 
+    if reason is _Dropped then
+      this._compile_run = run
+      this._channel.log("Ignoring the result for " + program_dir.path)
     // ignore older compile runs
-    if run > this._compile_run then
+    elseif run > this._compile_run then
       this._compile_run = run
       match \exhaustive\ result
       | let program: Program val =>
@@ -233,8 +319,9 @@ actor WorkspaceManager
           packages.push(mod)
           package_dirs.push(mod.path)
           let module_path = FilePath(this._file_auth, mod.path)
-          let module_state = this._ensure_module(module_path)
-          module_state.update(mod, run)
+          this._ensure_module(module_path)
+            .> update(mod, run)
+            .> set_compiled(this._compilations)
         end
         let changed = this._errors.succeeded(program_dir.path, package_dirs)
         this._queue.succeeded(
@@ -277,10 +364,10 @@ actor WorkspaceManager
           end
         end
         let message: String = consume fileless_messages
-        // The user didn't start a recheck, so its message is only shown if it
-        // is a new one.
+        // The user didn't start an automatic compilation, so its message is
+        // only shown if it is a new one.
         let is_shown =
-          is_recheck and
+          (reason is _Automatic) and
             (this._errors.message(program_dir.path) == message)
         this._errors.failed(program_dir.path, file_errors, message)
         this._queue.failed(program_dir.path, this._errors.failed_programs())
@@ -298,19 +385,7 @@ actor WorkspaceManager
       end
 
       this._errors.remove_missing(this._file_auth)
-      if this._client.supports_publish_diagnostics() then
-        this._publish_all_diagnostics()
-      elseif this._client.supports_workspace_diagnostic_refresh() then
-        // we only need to issue a refresh if
-        // the client doesn't support publish
-        // diagnostics
-
-        // tell the client to refresh all
-        // diagnostics for us
-        this._request_sender.send_request(
-          Methods.workspace().diagnostic().refresh(),
-          None)
-      end
+      this._update_client_diagnostics()
       if this._client.supports_inlay_hint_refresh() then
         // tell the client to re-request inlay hints for all open documents
         this._request_sender.send_request(
@@ -357,6 +432,8 @@ actor WorkspaceManager
     running compilation.
     """
     this._channel.log("Compiling module " + module.data.string())
+    this._compilations = this._compilations + 1
+    module.set_compiled(this._compilations)
 
     let token = this._compilation_token(module.data.folder)
     if this._client.supports_window_work_done_progress()
@@ -419,7 +496,7 @@ actor WorkspaceManager
     this._channel.log(
       "did_open in pony module @ " + module_state.data.folder.path)
     let doc_state = module_state.ensure_document(document_path)
-    if doc_state.needs_compilation() then
+    if doc_state.needs_compilation() or module_state.is_outdated() then
       this._queue.opened(document_path)
       this._compile_next()
     else
@@ -450,8 +527,13 @@ actor WorkspaceManager
         FilePath(this._file_auth, Path.dir(document_path)))
       | let module_state: ModuleState =>
         try module_state.remove_document(document_path)? end
+        if module_state.is_folder_removed then
+          this._drop_if_removed(Path.dir(document_path), module_state)
+          this._update_client_diagnostics()
+        end
       end
       this._queue.closed(document_path)
+      this._compile_next()
     end
 
   be did_save(document_uri: String, notification: Notification val) =>

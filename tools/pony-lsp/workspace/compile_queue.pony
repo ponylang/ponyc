@@ -18,22 +18,43 @@ primitive _Saved
   The document was saved, but the client didn't send its text.
   """
 
+type _Reason is (_Requested | _Automatic | _Dropped)
+  """
+  Why the running compilation was started, or that its result doesn't count.
+  """
+
+primitive _Requested
+  """
+  The client opened or saved a document.
+  """
+
+primitive _Automatic
+  """
+  It is a recheck, or the package was outdated.
+  """
+
+primitive _Dropped
+  """
+  The package was removed after the compilation started.
+  """
+
 class ref CompileQueue
   """
   Which package to compile next. Only one is compiled at a time.
 
   Packages with opened or saved documents come first, in the order in which the
-  documents were added. After them come rechecks of programs whose last
-  compilation failed. When a saved package was compiled, even if that failed,
-  all of them are compiled again, because they can use that package. When a
-  program compiled without a saved package, only the programs that lost errors
-  because of it are compiled again.
+  documents were added. After them come outdated packages, which are packages
+  that depend on something else than before. Then come rechecks of programs
+  whose last compilation failed. When a saved package was compiled, even if that
+  failed, all those programs are compiled again, because they can use that
+  package. When a program compiled without a saved package, only the programs
+  that lost errors because of it are compiled again.
 
-  When a compilation ends, call `finished`, then `failed` or `succeeded` with
-  its result, then `start_next`.
+  When a compilation ends, call `finished`. Unless it returns `_Dropped`, call
+  `failed` or `succeeded` with the result. Then call `start_next`.
   """
   var _compiling: (String | None) = None
-  var _is_recheck: Bool = false
+  var _reason: _Reason = _Requested
   var _awaiting: Array[(String, _Awaiting)] = Array[(String, _Awaiting)]
     """
     The documents, by path, that await a compilation.
@@ -42,6 +63,11 @@ class ref CompileQueue
     """
     The directories of the packages with a document that was saved since the
     last compilation of the package ended.
+    """
+  var _outdated: Array[(String, Bool)] = Array[(String, Bool)]
+    """
+    The directories of the outdated packages. True if the running compilation
+    started before the package was outdated, so it doesn't cover it.
     """
   var _rechecks: Array[String] = Array[String]
 
@@ -78,23 +104,58 @@ class ref CompileQueue
     """
     _remove({(other, awaiting) => (other == path) and (awaiting is _Opened) })
 
+  fun ref outdated(dir: String) =>
+    """
+    Add a package that must be compiled again because something outside of its
+    directory changed.
+    """
+    _remove_outdated(dir)
+    _outdated.push((dir, _compiling isnt None))
+
+  fun ref remove(dir: String, failed_programs: Iterator[String]) =>
+    """
+    Forget the package in `dir`. If it is being compiled, the result doesn't
+    count. If it was saved but not compiled since, recheck `failed_programs`,
+    because they can use it.
+    """
+    _remove({(path, _) => Path.dir(path) == dir })
+    _remove_outdated(dir)
+    _remove_recheck(dir)
+    if _remove_saved_package(dir) then
+      for program in failed_programs do _add_recheck(program) end
+    end
+    if is_compiling(dir) then _reason = _Dropped end
+
   fun ref start_next(auth: FileAuth): (String | None) =>
     """
     Return the directory of the package to compile now, or None if there is none
     or if a compilation is running. The caller must start the compilation.
     """
     if _compiling isnt None then return None end
+    _reason = _Requested
     _compiling =
       try
         Path.dir(_awaiting(0)?._1)
       else
-        _next_recheck(auth)
+        try
+          let dir = _outdated(0)?._1
+          _reason = _Automatic
+          dir
+        else
+          _next_recheck(auth)
+        end
       end
     match _compiling
     | let dir: String =>
       // The compilation reads the package's files from the disk now.
       _remove({(path, _) => Path.dir(path) == dir })
-      try _rechecks.delete(_find_recheck(dir)?)? end
+      _remove_outdated(dir)
+      _remove_recheck(dir)
+      // It starts after the other packages were outdated, so it covers those
+      // that it includes.
+      for (i, (other, _)) in _outdated.pairs() do
+        try _outdated(i)? = (other, false) end
+      end
     end
     _compiling
 
@@ -107,18 +168,19 @@ class ref CompileQueue
       while true do
         let dir = _rechecks.shift()?
         if FilePath(auth, dir).exists() then
-          _is_recheck = true
+          _reason = _Automatic
           return dir
         end
       end
     end
 
-  fun ref finished(): Bool =>
+  fun ref finished(): _Reason =>
     """
-    The running compilation ended. Return whether it was a recheck.
+    The running compilation ended. Return why it was started, or that its result
+    doesn't count.
     """
     _compiling = None
-    _is_recheck = false
+    _reason = _Requested
 
   fun ref failed(dir: String, failed_programs: Iterator[String]) =>
     """
@@ -147,7 +209,12 @@ class ref CompileQueue
     """
     var is_saved_package = false
     for package in packages.values() do
-      try _rechecks.delete(_find_recheck(package.path)?)? end
+      _remove_recheck(package.path)
+      if not _outdated.contains(
+        (package.path, true), {(a, b) => (a._1 == b._1) and (a._2 == b._2) })
+      then
+        _remove_outdated(package.path)
+      end
       _remove({(path, awaiting) =>
         try
           let file = package.find_file(path) as SourceFile val
@@ -178,20 +245,35 @@ class ref CompileQueue
     _saved_packages.unset(dir)
     is_saved
 
+  fun ref _remove_outdated(dir: String) =>
+    let kept = Array[(String, Bool)]
+    for (other, is_newer) in _outdated.values() do
+      if other != dir then kept.push((other, is_newer)) end
+    end
+    _outdated = kept
+
+  fun ref _remove_recheck(dir: String) =>
+    try _rechecks.delete(_find_recheck(dir)?)? end
+
   fun ref _add_recheck(dir: String) =>
     try _find_recheck(dir)? else _rechecks.push(dir) end
+
+  fun is_compiling(dir: String): Bool =>
+    """
+    Return whether the package in `dir` is being compiled.
+    """
+    match _compiling
+    | let compiling: String => compiling == dir
+    else
+      false
+    end
 
   fun is_expected(dir: String): Bool =>
     """
     Return whether the package in `dir` is being compiled or will be.
     """
-    let is_compiling =
-      match _compiling
-      | let compiling: String => compiling == dir
-      else
-        false
-      end
-    is_compiling or _is_awaiting(dir) or
+    is_compiling(dir) or _is_awaiting(dir) or
+      _outdated.contains((dir, true), {(a, b) => a._1 == b._1 }) or
       try _find_recheck(dir)?; true else false end
 
   fun _is_awaiting(dir: String): Bool =>

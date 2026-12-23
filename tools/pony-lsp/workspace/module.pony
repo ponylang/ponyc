@@ -114,6 +114,20 @@ class val ModuleData is Comparable[ModuleData val]
       0
     end
 
+  fun has_same_dependencies(that: ModuleData): Bool =>
+    """
+    Return whether both have the same dependencies in the same order.
+    """
+    if dependencies.size() != that.dependencies.size() then return false end
+    for (i, dependency) in dependencies.pairs() do
+      if
+        try dependency.path != that.dependencies(i)?.path else true end
+      then
+        return false
+      end
+    end
+    true
+
   fun debug(): String =>
     """
     Return a JSON string representation for logging.

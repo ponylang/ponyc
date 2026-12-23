@@ -33,6 +33,12 @@ class ref ClientPaths
     path for the client: the compiler's path and the client's of each.
     """
 
+  fun ref clear_folders() =>
+    """
+    Remove all workspace folders.
+    """
+    _folders.clear()
+
   fun ref add_folder(path: String, client_path: String) =>
     """
     Record the compiler's path and the client's path of a workspace folder.

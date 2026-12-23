@@ -84,17 +84,12 @@ actor \nodoc\ _DocumentClient is (Channel & RequestSender & LspCompiler)
 
   new create(h: TestHelper, folders: ws.WorkspaceFolders) =>
     _h = h
-    let document =
-      JSONObject.update("publishDiagnostics", JSONObject)
+    let document = JSONObject.update("publishDiagnostics", JSONObject)
     let capabilities = JSONObject.update("textDocument", document)
+    let client = Client.from(JSONObject.update("capabilities", capabilities))
     _manager =
-      ws.WorkspaceManager(
-        folders,
-        FileAuth(h.env.root),
-        this,
-        this,
-        Client.from(JSONObject.update("capabilities", capabilities)),
-        this)
+      ws.WorkspaceManager(FileAuth(h.env.root), this, this, client, this)
+    _manager.set_folders(folders, [])
 
   be expect(expected: Array[String] val) =>
     _expected = expected

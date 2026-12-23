@@ -29,6 +29,7 @@ primitive \nodoc\ _AwaitingCompilationTests is TestList
     let self_bad: String = self + "\nprimitive P\n  fun bad() => error\n"
     let uses_a: String = "use \"../a\"\n" + text
     let uses_self: String = "use \"../a\"\n" + text + "struct S is Self\n"
+    let uses_d: String = "use \"d\"\n" + text
     let uses_empty: String = "use \"../empty\"\n" + text
 
     _test(
@@ -400,6 +401,288 @@ primitive \nodoc\ _AwaitingCompilationTests is TestList
       ])
     _test(
       test,
+      "folders/added_after_open",
+      [ _step({(c) => c.write("c/main.pony", uses_d) }, [])
+        _step({(c) => c.write("d/main.pony", text) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"; "errors d"])
+        _step({(c) => c.set_folders([""], [("c", "")]) }, ["compile c"])
+        _step({(c) => c.finish() }, ["no errors c/main.pony"; "no errors d"])
+        _step({(c) => c.set_folders([""], [("c", "")]) }, [])
+        // Another directory instead of the first one.
+        _step({(c) => c.set_folders([""], [("c", "empty")]) }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"; "errors d"])
+      ])
+    _test(
+      test,
+      "folders/added_during_compilation",
+      [ _step({(c) => c.write("c/main.pony", uses_d) }, [])
+        _step({(c) => c.write("d/main.pony", text) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.set_folders([""], [("c", "")]) }, [])
+        _step({(c) => c.symbols("c/main.pony") }, [])
+        _step(
+          {(c) => c.finish() },
+          ["errors c/main.pony"; "errors d"; "compile c"])
+        _step(
+          {(c) => c.finish() },
+          ["no errors c/main.pony"; "no errors d"; "symbols c: Main.create"])
+      ])
+    _test(
+      test,
+      "folders/added_after_close",
+      [ _step({(c) => c.write("c/main.pony", uses_d) }, [])
+        _step({(c) => c.write("d/main.pony", text) }, [])
+        // Not main.pony, because closing it can change the URI of its errors.
+        _step({(c) => c.open("c/more.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"; "errors d"])
+        _step({(c) => c.close("c/more.pony") }, [])
+        _step({(c) => c.set_folders([""], [("c", "")]) }, ["compile c"])
+        _step({(c) => c.finish() }, ["no errors c/main.pony"; "no errors d"])
+      ])
+    _test(
+      test,
+      "folders/added_while_closed_package_compiles",
+      [ _step({(c) => c.write("c/main.pony", uses_d) }, [])
+        _step({(c) => c.write("d/main.pony", text) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.close("c/main.pony") }, [])
+        _step({(c) => c.set_folders([""], [("c", "")]) }, [])
+        _step(
+          {(c) => c.finish() },
+          ["errors c/main.pony"; "errors d"; "compile c"])
+        _step({(c) => c.finish() }, ["no errors c/main.pony"; "no errors d"])
+      ])
+    _test(
+      test,
+      "folders/changed_while_closed",
+      [ _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.close("c/main.pony") }, [])
+        _step({(c) => c.set_folders([""], [("c", "")]) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        // Once is enough.
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.close("c/main.pony") }, [])
+        _step({(c) => c.open("c/main.pony") }, [])
+      ])
+    _test(
+      test,
+      "folders/changed_while_closed_then_fails",
+      [ _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.close("c/main.pony") }, [])
+        _step({(c) => c.set_folders([""], [("c", "")]) }, [])
+        _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.close("c/main.pony") }, [])
+        _step({(c) => c.open("c/main.pony") }, [])
+      ])
+    _test(
+      test,
+      "folders/changed_then_compiled_by_user",
+      [ _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.set_folders([""], [("a", "")]) }, [])
+        _step({(c) => c.save("b/main.pony", uses_a) }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        // It was compiled with b after the change.
+        _step({(c) => c.open("a/main.pony") }, [])
+      ])
+    _test(
+      test,
+      "folders/changed_while_user_compiles",
+      [ _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.save("b/main.pony", uses_a) }, ["compile b"])
+        _step({(c) => c.set_folders([""], [("a", "")]) }, [])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+      ])
+    _test(
+      test,
+      "folders/changed_while_open",
+      [ _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.set_folders([""], [("c", "")]) }, ["compile c"])
+      ])
+    _test(
+      test,
+      "folders/changed_during_successful_compilation",
+      [ _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.set_folders([""], [("c", "")]) }, [])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "folders/message_once",
+      [ _step({(c) => c.write("c/main.pony", uses_empty) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["message"; "errors c/main.pony"])
+        _step({(c) => c.set_folders([""], [("c", "")]) }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "folders/removed",
+      [ _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.save("c/main.pony", bad) }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.close("c/main.pony") }, [])
+        _step({(c) => c.set_folders(["a"]) }, ["no errors c/main.pony"])
+        _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.set_folders([""]) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+      ])
+    _test(
+      test,
+      "folders/removed_during_compilation",
+      [ _step({(c) => c.save("c/main.pony", bad) }, ["compile c"])
+        _step({(c) => c.save("c/main.pony", bad) }, [])
+        _step({(c) => c.set_folders(["a"]) }, [])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+      ])
+    _test(
+      test,
+      "folders/removed_with_open_document",
+      [ _step({(c) => c.write("c/main.pony", uses_d) }, [])
+        _step({(c) => c.write("d/main.pony", text) }, [])
+        _step({(c) => c.set_folders([""], [("c", "")]) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+        // It isn't compiled without its dependencies.
+        _step({(c) => c.set_folders(["a"]) }, [])
+        _step({(c) => c.save("c/main.pony", uses_d) }, ["compile c"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "folders/removed_then_closed",
+      [ _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.set_folders(["a"]) }, [])
+        _step({(c) => c.set_folders(["b"]) }, [])
+        _step({(c) => c.close("c/main.pony") }, ["no errors c/main.pony"])
+        _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "folders/removed_after_save",
+      [ _step({(c) => c.write("a/main.pony", bad) }, [])
+        _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.finish() }, ["errors a/main.pony"])
+        _step({(c) => c.save("a/main.pony", text) }, ["compile a"])
+        _step({(c) => c.set_folders(["b"]) }, [])
+        _step({(c) => c.finish() }, ["compile b"])
+        _step({(c) => c.finish() }, ["no errors a/main.pony"])
+      ])
+    _test(
+      test,
+      "folders/removed_with_errors_in_open_document",
+      [ _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.finish() }, [])
+        _step({(c) => c.open("a/main.pony") }, [])
+        _step({(c) => c.write("a/main.pony", bad) }, [])
+        _step({(c) => c.save("b/main.pony", uses_a) }, ["compile b"])
+        _step({(c) => c.finish() }, ["errors a/main.pony"])
+        _step({(c) => c.close("b/main.pony") }, [])
+        _step(
+          {(c) => c.set_folders(["a"]) },
+          ["no errors a/main.pony"; "compile a"])
+        _step({(c) => c.finish() }, ["errors a/main.pony"])
+      ])
+    _test(
+      test,
+      "folders/removed_while_another_compiles",
+      [ _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.open("c/more.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.close("c/more.pony") }, [])
+        _step({(c) => c.save("a/main.pony", bad) }, ["compile a"])
+        _step({(c) => c.save("b/main.pony", text) }, [])
+        _step({(c) => c.finish() }, ["errors a/main.pony"; "compile b"])
+        // c is waiting to be compiled again here.
+        _step({(c) => c.set_folders(["a"; "b"]) }, ["no errors c/main.pony"])
+        _step({(c) => c.save("b/main.pony", bad) }, [])
+        _step({(c) => c.finish() }, ["compile b"])
+        _step({(c) => c.finish() }, ["errors b/main.pony"; "compile a"])
+        _step({(c) => c.finish() }, [])
+      ])
+    _test(
+      test,
+      "folders/removed_while_another_fails",
+      [ _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.open("c/more.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.close("c/more.pony") }, [])
+        _step({(c) => c.save("a/main.pony", bad) }, ["compile a"])
+        _step({(c) => c.set_folders(["a"]) }, ["no errors c/main.pony"])
+        _step({(c) => c.finish() }, ["errors a/main.pony"])
+      ])
+    _test(
+      test,
+      "folders/symbols_of_outdated",
+      [ _step({(c) => c.write("c/main.pony", uses_d) }, [])
+        _step({(c) => c.write("d/main.pony", text) }, [])
+        _step({(c) => c.open("c/main.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"; "errors d"])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.set_folders([""], [("c", "")]) }, [])
+        _step({(c) => c.symbols("c/main.pony") }, [])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step(
+          {(c) => c.finish() },
+          ["no errors c/main.pony"; "no errors d"; "symbols c: Main.create"])
+      ])
+    ifdef not windows then
+      // On Windows, the server doesn't resolve symlinks.
+      _test(
+        test,
+        "folders/link_removed",
+        [ _step({(c) => c.link("l", "c") }, [])
+          _step({(c) => c.write("c/main.pony", bad) }, [])
+          _step({(c) => c.set_folders(["l"]) }, [])
+          _step({(c) => c.open("c/more.pony") }, ["compile c"])
+          _step({(c) => c.finish() }, ["errors l/main.pony"])
+          _step(
+            {(c) => c.set_folders([""]) },
+            ["no errors l/main.pony"; "errors c/main.pony"])
+        ])
+    end
+    _test(
+      test,
+      "folders/never_in_folder",
+      [ _step({(c) => c.set_folders(["a"]) }, [])
+        _step({(c) => c.write("c/main.pony", bad) }, [])
+        _step({(c) => c.open("c/more.pony") }, ["compile c"])
+        _step({(c) => c.finish() }, ["errors c/main.pony"])
+        _step({(c) => c.close("c/more.pony") }, [])
+        _step({(c) => c.set_folders(["b"]) }, [])
+      ])
+    _test(
+      test,
+      "folders/outdated_by_used_package",
+      [ _step({(c) => c.write("b/main.pony", bad) }, [])
+        _step({(c) => c.write("c/main.pony", "use \"../b\"\n" + text) }, [])
+        _step({(c) => c.open("b/main.pony") }, ["compile b"])
+        _step({(c) => c.finish() }, ["errors b/main.pony"])
+        _step({(c) => c.write("b/main.pony", text) }, [])
+        _step({(c) => c.open("a/main.pony") }, ["compile a"])
+        _step({(c) => c.set_folders([""], [("b", "")]) }, [])
+        _step({(c) => c.open("c/main.pony") }, [])
+        _step({(c) => c.finish() }, ["compile c"])
+        _step({(c) => c.finish() }, ["no errors b/main.pony"])
+      ])
+    _test(
+      test,
       "rechecks/after_saves",
       [ _step({(c) => c.write("c/main.pony", bad) }, [])
         _step({(c) => c.open("c/main.pony") }, ["compile c"])
@@ -589,7 +872,8 @@ actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
           JSONObject.update("publishDiagnostics", JSONObject)))
     _manager =
       ws.WorkspaceManager(
-        folders, FileAuth(h.env.root), this, this, Client.from(client), this)
+        FileAuth(h.env.root), this, this, Client.from(client), this)
+    _manager.set_folders(folders, [])
     _start_step()
 
   fun ref write(file: String, text: String) =>
@@ -602,12 +886,37 @@ actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
       _h.fail("can't write " + file)
     end
 
+  fun ref link(path: String, target: String) =>
+    _h.assert_true(_path(target).symlink(_path(path)), path)
+
   fun ref delete(path: String) =>
     try
       _h.assert_true(_root.join(path)?.remove(), path)
     else
       _h.fail("can't delete " + path)
     end
+
+  fun ref set_folders(
+    dirs: Array[String] val,
+    dependencies: Array[(String, String)] val = [])
+  =>
+    """
+    Set the workspace folders. `dependencies` has packages, each with the
+    directory that has the packages it uses.
+    """
+    let paths = recover trn Array[String] end
+    for dir in dirs.values() do paths.push(_path(dir).path) end
+    let modules = recover trn Array[ws.ModuleData] end
+    for (dir, dependency) in dependencies.values() do
+      modules.push(
+        ws.ModuleData(
+          dir, _path(dir), [_path(dependency)], ws.InProject, _path("").path))
+    end
+    let folders = ws.WorkspaceFolders(FileAuth(_h.env.root), consume paths)
+    _manager.set_folders(folders, consume modules)
+
+  fun _path(dir: String): FilePath =>
+    try _root.join(dir)? else _root end
 
   fun ref open(file: String) =>
     _manager.did_open(
@@ -757,9 +1066,14 @@ actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
   =>
     _seen.push("compile " + _package(package.path))
     _h.assert_true(_held is None, "two compilations at once")
-    let stdlib = _DiagnosticErrors._stdlib()
+    let search_paths =
+      recover val
+        let all = [_DiagnosticErrors._stdlib()]
+        for path in paths.values() do all.push(path.path) end
+        all
+      end
     let result =
-      Compiler.compile(package, [stdlib] where limit = PassFinaliser)
+      Compiler.compile(package, search_paths where limit = PassFinaliser)
     _held = (package, result, notify)
     if _finish_all then finish() end
 

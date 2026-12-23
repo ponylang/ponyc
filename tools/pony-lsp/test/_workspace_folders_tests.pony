@@ -92,15 +92,16 @@ class \nodoc\ iso _LinkedFoldersTest is WsUnitTest
       let folders = ws.WorkspaceFolders(auth, paths)
       let manager =
         ws.WorkspaceManager(
-          folders,
           auth,
           FakeChannel,
           _NoRequests,
           Client.from(JSONObject),
           _DependenciesCompiler(h, dependency, action))
+      let modules = recover trn Array[ws.ModuleData] end
       for folder in folders.folders.values() do
-        manager.add_modules(ws.WorkspaceScanner(FakeChannel).scan(folder.path))
+        modules.append(ws.WorkspaceScanner(FakeChannel).scan(folder.path))
       end
+      manager.set_folders(folders, consume modules)
       manager.did_open(
         _ClientSpelling.uri(lib.path + "/foo/foo.pony"),
         Notification("textDocument/didOpen", None))
