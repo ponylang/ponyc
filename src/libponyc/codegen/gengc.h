@@ -45,8 +45,9 @@ void gengc_start_copy(compile_t* c, reach_method_t* m, ast_t* body);
 // it made after its last poll can be collected while the recursion unwinds.
 // value is the value of expr, has the type `type` (the method's declared
 // result type when type is NULL), and isn't wrapped for a partial function. If
-// the value of expr isn't needed, value can be anything, and isn't a root.
-// May emit nothing.
+// the value of expr isn't needed, value can be anything, and isn't a root. If
+// expr is a branch and the method always returns `this`, that's a root too. May
+// emit nothing.
 void gengc_exit_poll(compile_t* c, LLVMValueRef value, ast_t* expr,
   ast_t* type);
 

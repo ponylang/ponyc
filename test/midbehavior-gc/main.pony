@@ -40,6 +40,11 @@ actor \nodoc\ Main
         .> build(1_000_000)
         .> after_another_call(1_000_000)
         .> dispatch(1_000_000)
+        .> return_this(1_000_000)
+        .> return_this_often(200_000)
+        // This is the last one, because an actor that has had a Pointer doesn't
+        // collect during its behaviors.
+        .> return_pointer(1_000_000)
     | "wide-recursion" => _WideRecurser
     | "unwind" => _Unwinder
     | "result" => _Returner

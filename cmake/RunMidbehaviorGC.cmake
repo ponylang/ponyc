@@ -376,7 +376,8 @@ foreach(mode debug release)
                 --ponytracingcategories=actor_behavior,actor_gc
             WORKING_DIRECTORY "${dir}"
             COMMAND_ERROR_IS_FATAL ANY)
-        foreach(behavior count return_nothing build after_another_call dispatch)
+        foreach(behavior count return_nothing build after_another_call dispatch
+            return_this return_this_often return_pointer)
             check_behavior_sweeps("${trace}" _DeepRecursion ${behavior} TRUE)
         endforeach()
         file(REMOVE "${trace}")
