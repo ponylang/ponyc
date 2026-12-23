@@ -694,10 +694,9 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
 
   fun end_pos(): (Position | None) =>
     """
-    Return the position of the last character of the given AST node.
-
-    When the token carries a source-text length from the lexer, use it
-    directly. Otherwise fall back to per-token-kind width tables.
+    Return the position of the last character of this node's own token, without
+    its children, or None if it isn't known. The compiler makes one string of
+    `"a" + "b"`. For that, this is the position of the `+`.
     """
     let l = line()
     let col = pos()
@@ -798,66 +797,7 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
         let size = nice_name().size()
         return Position(l, col + (if size > 0 then size - 1 else 0 end))
       | TokenIds.tk_string() =>
-        // we need to do some complex parsing
-        // to get the actual string width including quotes
-        let src = (source_contents() as String box)
-        var offset =
-          if l == 1 then
-            col - 1
-          else
-            let line_idx = src.find("\n" where nth = l - 2)?
-            USize(line_idx.usize() + col)
-          end
-        var c = src(offset)?
-        // Debug("[STRING] FIRST C: " + String.from_utf32(c.u32()))
-        var end_line = l
-        var end_col = col
-        var start_quotes = USize(0)
-        var end_quotes = USize(0)
-        // count starting quotes
-        while c == U8('"') do
-          start_quotes = start_quotes + 1
-          offset = offset + 1
-          c = src(offset)?
-        end
-        // Debug("[STRING] " + start_quotes.string() + " - quoted string")
-
-        while true do
-          // check for \" escapes
-          match c
-          | '\\' =>
-            // ignore next char and advance
-            offset = offset + 1
-            c = src(offset)?
-            end_col = end_col + 1
-            end_quotes = 0
-          | '\n' =>
-            end_line = end_line + 1
-            end_col = 1
-            end_quotes = 0
-          | '"' =>
-            end_quotes = end_quotes + 1
-          else
-            end_quotes = 0
-          end
-
-          // we have a matching number of quotes
-          if end_quotes == start_quotes then
-            // consume excess quotes
-            while c == U8('"') do
-              offset = offset + 1
-              c = src(offset)?
-              end_col = end_col + 1
-            end
-            // Debug("[STRING] END: " + end_line.string()
-            // + ":" + end_col.string())
-            return Position(end_line, end_col)
-          end
-          offset = offset + 1
-          c = src(offset)?
-          end_col = end_col + 1
-        end
-        None
+        _token_end_position(this, token_len())
       | TokenIds.tk_int() =>
         // check the source to get the width of the int
         let src  = source_contents() as String box
@@ -981,7 +921,9 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     Compute the end position of a token that spans `tlen` bytes.
     Scans the source text to handle multi-line tokens correctly.
     Falls back to single-line arithmetic when source is unavailable.
+    A token that the compiler made has no text. It ends where it starts.
     """
+    if tlen == 0 then return node.position() end
     try
       let src = (node.source_contents() as String box)
       let start_line = node.line()

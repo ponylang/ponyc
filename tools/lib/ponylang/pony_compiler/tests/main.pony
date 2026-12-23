@@ -19,6 +19,7 @@ actor \nodoc\ Main is TestList
     test(_PositionIndexFind)
     test(_PositionIndexCopiedDefault)
     test(_VisitSkipsCopiedDefault)
+    test(_StringEnds)
     test(_DefinitionTest)
     test(_EqHashTest)
     test(_ParallelCompilerTest)

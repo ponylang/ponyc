@@ -1300,7 +1300,10 @@ actor WorkspaceManager
             let c = JSONNav(pos_val)("character").as_i64()?
             match _find_node_and_file(document_path, l, c)
             | (let node: AST box, _) =>
-              SelectionRanges.collect(node, document_path)
+              SelectionRanges.collect(
+                node,
+                document_path,
+                Position(USize.from[I64](l + 1), USize.from[I64](c + 1)))
             else
               None
             end

@@ -6,12 +6,13 @@ primitive ASTSourceSpan
   whose `source_file()` is None (synthetic container nodes) or matches
   `doc_path` (leaf tokens from the current file). Descendants whose
   source_file() names a file other than doc_path are excluded — this filters
-  trait method bodies merged from other files.
+  trait method bodies merged from other files. Types that aren't in the source,
+  such as inferred ones, are excluded too.
 
   The optional `max_pos` parameter caps the end of the computed span:
   only descendants whose end position is strictly less than `max_pos`
   contribute to `_max`. Pass the start position of the next sibling
-  entity to prevent synthesized constructors (ponyc inserts them for
+  entity or member to prevent synthesized constructors (ponyc inserts them for
   bare primitives, bare classes, etc.) from inflating the entity's range
   into the next entity's lines.
 
@@ -119,7 +120,7 @@ primitive ASTSourceSpan
         fun max(): Position =>
           _max
       end
-    n.visit(visitor)
+    n.visit(SkipUnwrittenTypes(visitor))
 
     let min = visitor.min()
     let max =

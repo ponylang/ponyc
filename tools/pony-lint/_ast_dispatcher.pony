@@ -27,8 +27,7 @@ class ref _MaxLineVisitor is ast.ASTVisitor
     // end_pos() to get the actual end line so blank lines inside
     // the docstring aren't miscounted as blank lines between
     // members. Only do this for strings whose value contains a
-    // newline — single-line and empty strings use node.line()
-    // because end_pos() has a parsing bug with short strings.
+    // newline, because end_pos() has to go through the source.
     let l =
       if node.id() == ast.TokenIds.tk_string() then
         let is_multiline =

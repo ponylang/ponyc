@@ -145,7 +145,7 @@ primitive DocumentSymbols
       | TokenIds.tk_type()
       | TokenIds.tk_actor()
       | TokenIds.tk_struct() =>
-        if not _is_synthetic_entity(module_child) then
+        if not is_synthetic_entity(module_child) then
           entity_starts.push(module_child.position())
         end
       end
@@ -166,7 +166,7 @@ primitive DocumentSymbols
         end
       match maybe_kind
       | let kind: I64 =>
-        if not _is_synthetic_entity(module_child) then
+        if not is_synthetic_entity(module_child) then
           let max_pos: (Position | None) =
             try
               entity_starts(entity_idx + 1)?
@@ -320,7 +320,12 @@ primitive DocumentSymbols
             ", got " + TokenIds.string(id.id()))?
           let name = id.token_value() as String
           (let full_range, let selection_range) =
-            this._symbol_ranges(entity_child, id, name, channel, max_pos)?
+            this._symbol_ranges(
+              entity_child,
+              id,
+              name,
+              channel,
+              _member_bound(entity_child, max_pos))?
           let member_symbol =
             DocumentSymbol(name, kind, full_range, selection_range)
           symbol.push_child(member_symbol)
@@ -328,14 +333,25 @@ primitive DocumentSymbols
       end
     end
 
-  fun _is_synthetic_entity(entity: AST box): Bool =>
+  fun _member_bound(
+    member: AST box,
+    entity_bound: (Position | None))
+    : (Position | None)
+  =>
     """
-    Returns true if `entity` is a compiler-generated anonymous entity.
-    ponyc desugars lambda and object literals to anonymous classes appended
-    to the module AST; those classes have hygienic names beginning with '$'
-    (e.g. `$0`, `$1`). They must be excluded from `entity_starts` and from
-    symbol generation so they neither appear in the outline nor corrupt the
-    entity-boundary tracking used to compute `max_pos`.
+    Return the start of the next member, or `entity_bound` if there is none.
+    """
+    match SiblingBound(member)
+    | let next: Position => next
+    else
+      entity_bound
+    end
+
+  fun is_synthetic_entity(entity: AST box): Bool =>
+    """
+    Returns true if the compiler made `entity`, for example from a lambda, a
+    lambda type, an object literal or a partial application. The names of these
+    types start with `$`.
     """
     match try entity(0)?.token_value() else None end
     | let n: String => try n(0)? == '$' else false end

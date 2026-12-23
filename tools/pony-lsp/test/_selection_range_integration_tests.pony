@@ -17,6 +17,8 @@ primitive \nodoc\ _SelectionRangeIntegrationTests is TestList
     test(_SelectionRangeEmptyPositionsTest.create(server))
     test(_SelectionRangePrimitiveBoundTest.create(server))
     test(_SelectionRangeCrossFileTraitTest.create(server))
+    test(_SelectionRangeWrittenTypesTest.create(server))
+    test(_SelectionRangeTypeArgumentsTest.create(server))
 
 class \nodoc\ iso _SelectionRangeTokenTest is UnitTest
   """
@@ -429,3 +431,117 @@ class \nodoc\ iso _SelectionRangeCrossFileTraitTest is UnitTest
       [ _SelectionRangeChecker(recover val
           [as _SrCheck: (3, 4, 3, None)]
         end)])
+
+class \nodoc\ iso _SelectionRangeWrittenTypesTest is UnitTest
+  """
+  A range includes the types that are written, and not those that the compiler
+  adds. These have the position of a declaration, which is further up here: the
+  type of `inferred` is in the first class, and the constructor's own type is at
+  the name of the class. The class ends after its last method, although the
+  compiler puts the type of the lambda after it.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "selection_range/integration/written_types"
+
+  fun apply(h: TestHelper) =>
+    let constructor: _SrRange = (4, 2, 9, 13)
+    let entity: _SrRange = (3, 0, 12, 5)
+    _RunLspChecks(
+      h,
+      _server,
+      "selection_range/_sr_written_types.pony",
+      [ _SelectionRangeChainChecker(
+          (5, 4), [(5, 4, 5, 16); (5, 4, 5, 36); constructor; entity])
+        _SelectionRangeChainChecker(
+          (6, 4), [(6, 4, 6, 29); (6, 4, 6, 40); constructor; entity])
+        _SelectionRangeChainChecker(
+          (8, 4), [(8, 4, 8, 18); constructor; entity])
+        _SelectionRangeChainChecker(
+          (12, 4), [(12, 4, 12, 5); (11, 2, 12, 5); entity]) ])
+
+class \nodoc\ iso _SelectionRangeTypeArgumentsTest is UnitTest
+  """
+  Written type arguments are a part of the expression that they are in. The
+  copies of them in the type of a variable aren't, and neither is the default
+  type argument of a method. The first is at the cursor in `Array[U32]`, and the
+  second is in the last method, which has its own range.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "selection_range/integration/type_arguments"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "selection_range/_sr_type_arguments.pony",
+      [ _SelectionRangeChainChecker(
+          (2, 16), [(2, 16, 2, 19); (2, 4, 2, 21); (1, 2, 2, 21)])
+        _SelectionRangeChainChecker(
+          (6, 6), [(6, 6, 6, 9); (5, 4, 6, 9); (4, 2, 6, 9)])
+        _SelectionRangeChainChecker(
+          (10, 18), [(10, 18, 10, 21); (10, 4, 10, 22); (9, 2, 13, 20)])
+        _SelectionRangeChainChecker(
+          (11, 24), [(11, 12, 11, 28); (11, 4, 11, 29); (9, 2, 13, 20)])
+        _SelectionRangeChainChecker(
+          (17, 21), [(17, 21, 17, 24); (17, 4, 17, 25); (16, 2, 17, 25)])
+        _SelectionRangeChainChecker(
+          (20, 3), [(20, 2, 20, 41)]) ])
+
+// (startLine, startChar, endLine, endChar)
+type _SrRange is (I64, I64, I64, I64)
+
+class val _SelectionRangeChainChecker
+  """
+  Validates that the chain for one position has each of the expected ranges, on
+  top of the checks of `_SelectionRangeChecker`.
+  """
+  let _checker: _SelectionRangeChecker
+  let _expected: Array[_SrRange] val
+
+  new val create(position: (I64, I64), expected: Array[_SrRange] val) =>
+    _checker =
+      _SelectionRangeChecker(
+        recover val
+          [as _SrCheck: (position._1, position._2, expected.size(), None)]
+        end)
+    _expected = expected
+
+  fun lsp_method(): String =>
+    _checker.lsp_method()
+
+  fun lsp_params(): (None | JSONObject) =>
+    _checker.lsp_params()
+
+  fun check(res: ResponseMessage val, h: TestHelper): Bool =>
+    var ok = _checker.check(res, h)
+    try
+      let chain = _checker._flatten_chain((res.result as JSONArray)(0)?)
+      for range in _expected.values() do
+        var found = false
+        for actual in chain.values() do
+          if
+            (actual._1 == range._1) and (actual._2 == range._2) and
+            (actual._3 == range._3) and (actual._4 == range._4)
+          then
+            found = true
+          end
+        end
+        let message: String val =
+          _checker._range_str(range._1, range._2, range._3, range._4) +
+          " not in\n" + _checker._describe_chain(chain)
+        ok = h.assert_true(found, message) and ok
+      end
+      ok
+    else
+      false
+    end

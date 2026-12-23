@@ -10,6 +10,7 @@ primitive \nodoc\ _FoldingRangeIntegrationTests is TestList
     let workspace_dir = Path.join(Path.dir(__loc.file()), "workspace")
     let server = _LspTestServer(workspace_dir)
     test(_FoldingRangeClassTest.create(server))
+    test(_FoldingRangeMethodEndsTest.create(server))
     test(_FoldingRangeEntityTypesTest.create(server))
     test(_FoldingRangeExpressionsRangesTest.create(server))
     test(_FoldingRangeTypeRangeTest.create(server))
@@ -374,6 +375,7 @@ class \nodoc\ iso _FoldingRangeInheritedLiteralTest is UnitTest
     (0, 4) — trait InheritedLiteral
     (1, 4) — fun m
     (2, 4) — the object literal's class, once
+    (3, 4) — fun f, once
   """
   let _server: _LspTestServer
 
@@ -388,7 +390,47 @@ class \nodoc\ iso _FoldingRangeInheritedLiteralTest is UnitTest
       h,
       _server,
       "folding_range/inherited_literal.pony",
-      [_FoldingRangeChecker([(0, 4); (1, 4); (2, 4)])])
+      [_FoldingRangeChecker([(0, 4); (1, 4); (2, 4); (3, 4)])])
+
+class \nodoc\ iso _FoldingRangeMethodEndsTest is UnitTest
+  """
+  FoldingRange for method_ends.pony. A docstring at the end of a method is a
+  part of it. The methods after a lambda in the last class have a range, and so
+  do those of an object literal. A lambda on one line has no range, although the
+  type of the variable that it captures is further down. A partial application
+  on one line has none either, although the applied method is further down.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "folding_range/integration/method_ends"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "folding_range/method_ends.pony",
+      [ _FoldingRangeChecker(
+          [ (0, 15)    // interface MethodEnds
+            (1, 4)     // docstring_only
+            (6, 9)     // empty_string
+            (11, 15)   // after
+            (17, 55)   // class LastMethod
+            (18, 20)   // with_lambda
+            (22, 25)   // with_capture
+            (27, 34)   // with_object
+            (29, 32)   // object
+            (30, 32)   // object apply
+            (36, 41)   // with_block
+            (37, 39)   // if
+            (46, 48)   // with_partial_application
+            (50, 51)   // add
+            (53, 55) ]) // with_location
+        _DocSymRangeChecker(
+          "empty_string", "MethodEnds", (6, 2, 9, 5), (6, 6, 6, 18)) ])
 
 class val _FoldingRangeChecker
   """

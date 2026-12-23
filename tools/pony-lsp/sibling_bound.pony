@@ -2,9 +2,9 @@ use "pony_compiler"
 
 primitive SiblingBound
   """
-  Returns the start position of the AST sibling that immediately follows `n`
-  within `n`'s parent's children list, or None if `n` is the last child or
-  has no parent.
+  Returns the start position of the next AST sibling of `n` that is written
+  after it, or None if there is none. Methods that a type inherits and types
+  that the compiler made don't count, because they are written somewhere else.
 
   Pass as `max_pos` to `ASTSourceSpan` to cap span computation at the next
   sibling's start. This prevents synthesized-constructor end-bleed: ponyc
@@ -24,9 +24,19 @@ primitive SiblingBound
       for child in parent.children() do
         if child == n then
           past_n = true
-        elseif past_n then
-          return _sibling_pos(child, n, n_source)
+        elseif
+          past_n and
+          (not child.is_inherited_code()) and
+          (not DocumentSymbols.is_synthetic_entity(child))
+        then
+          match _sibling_pos(child, n, n_source)
+          | let next: Position => return next
+          end
         end
+      end
+      // The versions of a specialized method are in a group.
+      if parent.id() == TokenIds.tk_methodgroup() then
+        return apply(parent)
       end
     end
     None
