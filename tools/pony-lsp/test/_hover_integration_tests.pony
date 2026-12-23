@@ -812,8 +812,8 @@ class \nodoc\ iso _HoverIntegrationActorLiteralCaptureTest is UnitTest
 
 class \nodoc\ iso _HoverIntegrationTypeFormsTest is UnitTest
   """
-  Hover shows both sides of a viewpoint type, capability sets, `^`, `!`, and the
-  `?` of a partial method.
+  Hover shows both sides of a viewpoint type, capability sets, `^`, `!`, the `?`
+  of a partial method, default values, and guards.
   """
   let _server: _LspTestServer
 
@@ -828,23 +828,50 @@ class \nodoc\ iso _HoverIntegrationTypeFormsTest is UnitTest
       _server,
       "hover/_type_forms.pony",
       [ _HoverChecker(2, 6, ["class _TypeForms[A]\n"])
-        _HoverChecker(10, 6, ["fun box get(): this->A\n"])
-        _HoverChecker(12, 6, ["fun box with_box(x: box->A)"])
-        _HoverChecker(14, 6, ["fun box param[B: Any #read](x: B->A)"])
-        _HoverChecker(16, 6, ["fun box right[B: Any #read](x: this->B->A)"])
+        _HoverChecker(11, 6, ["fun box get(): this->A\n"])
+        _HoverChecker(13, 6, ["fun box with_box(x: box->A)"])
+        _HoverChecker(15, 6, ["fun box param[B: Any #read](x: B->A)"])
+        _HoverChecker(17, 6, ["fun box right[B: Any #read](x: this->B->A)"])
         _HoverChecker(
-          18,
+          19,
           6,
           [ "fun box sets[B: Any #send, C: Any #share, D: Any #alias, " +
               "E: Any #any]()" ])
-        _HoverChecker(20, 6, ["fun box ephemeral(a: A): (A^ | String iso^)\n"])
-        _HoverChecker(22, 6, ["fun box ephemeral_alias(x: _Text): _Text^\n"])
-        _HoverChecker(24, 6, ["fun box alias(x: A!, y: String iso!)"])
-        _HoverChecker(26, 6, ["fun box partial(): this->A ?\n"])
-        _HoverChecker(28, 6, ["new ref partial_create() ?\n"])
-        _HoverChecker(31, 8, ["let text: String iso\n"])
-        _HoverChecker(32, 8, ["let same: A!\n"])
-        _HoverChecker(34, 6, ["fun box lambda(f: {(this->A!): A^} box)"])
-        _HoverChecker(36, 7, ["fun @bare()"])
+        _HoverChecker(21, 6, ["fun box ephemeral(a: A): (A^ | String iso^)\n"])
+        _HoverChecker(23, 6, ["fun box ephemeral_alias(x: _Text): _Text^\n"])
+        _HoverChecker(25, 6, ["fun box alias(x: A!, y: String iso!)"])
+        _HoverChecker(27, 6, ["fun box partial(): this->A ?\n"])
+        _HoverChecker(29, 6, ["new ref partial_create() ?\n"])
+        _HoverChecker(32, 8, ["let text: String iso\n"])
+        _HoverChecker(33, 8, ["let same: A!\n"])
+        _HoverChecker(35, 6, ["fun box lambda(f: {(this->A!): A^} box)"])
+        _HoverChecker(37, 7, ["fun @bare()"])
+        _HoverChecker(
+          39,
+          6,
+          [ "fun box defaults[B: Any #share = String]" +
+              "(x: U32 val = 1 + 2, y: String val = \"a, b\")" ])
+        _HoverChecker(39, 39, ["x: U32 val = 1 + 2\n"])
+        _HoverChecker(
+          44,
+          6,
+          [ "fun box guarded[B: Any val, C: Any val](): U8 val " +
+              "iftype B <: U8 val and C <: U16 val ?\n" ])
+        _HoverChecker(
+          47,
+          6,
+          ["iftype B <: U16 val or B <: U32 val ?\n"])
+        // A call shows the version without a guard.
+        _HoverChecker(
+          50,
+          26,
+          ["fun box guarded[B: Any val, C: Any val](): U8 val ?\n"])
+        _HoverChecker(
+          52,
+          6,
+          ["class _TypeDefaults[A: Any #share = String, B = U8]\n"])
         // `V^->T` in `_Viewer`, with `A->B` as `V` and `C` as `T`.
-        _HoverChecker(43, 16, ["fun box view(x: ((A->B^)->C | None val))"])])
+        _HoverChecker(
+          59,
+          16,
+          ["fun box view(x: ((A->B^)->C | None val) = None)"])])

@@ -24,6 +24,8 @@ actor \nodoc\ Main is TestList
     _WorkspaceTests.make().tests(test)
     _WorkspaceScannerTests.make().tests(test)
     _InlayHintSourceTests.make().tests(test)
+    _DefaultValueSourceTests.make().tests(test)
+    _MethodInfoTests.make().tests(test)
     _URITests.make().tests(test)
     _PercentEncodingTests.make().tests(test)
     _EncodedURIIntegrationTests.make().tests(test)

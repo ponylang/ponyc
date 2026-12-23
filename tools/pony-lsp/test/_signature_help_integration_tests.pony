@@ -34,6 +34,7 @@ primitive \nodoc\ _SignatureHelpIntegrationTests is TestList
     test(_SigHelpPartialApplicationTest.create(server))
     test(_SigHelpObjectAndLambdaTest.create(server))
     test(_SigHelpDefaultValueTest.create(server))
+    test(_SigHelpTextAndSpecialTest.create(server))
     test(_SigHelpNestedTest.create(server))
     test(_SigHelpGenericTest.create(server))
     test(_SigHelpNamedArgTest.create(server))
@@ -212,7 +213,7 @@ class \nodoc\ iso _SigHelpConstructorTest is UnitTest
       h,
       _server,
       "signature_help/signature_help.pony",
-      [_SigHelpChecker(62, 15, "create", 0, None, "v:")])
+      [_SigHelpChecker(62, 15, "create", 0, None, "v: U32 val")])
 
 class \nodoc\ iso _SigHelpConstructorOpenParenTest is UnitTest
   """
@@ -308,7 +309,7 @@ class \nodoc\ iso _SigHelpParamTextTest is UnitTest
   """
   Cursor on `h` in `"hello"` (line 63, col 28) — second arg of `multi`.
   Verifies that the activeParameter's label offsets into signatures[0].label
-  point to text containing "b:" (the second parameter name).
+  point to the second parameter.
   """
   let _server: _LspTestServer
 
@@ -323,7 +324,7 @@ class \nodoc\ iso _SigHelpParamTextTest is UnitTest
       h,
       _server,
       "signature_help/signature_help.pony",
-      [_SigHelpChecker(63, 28, "multi", 1, None, "b:")])
+      [_SigHelpChecker(63, 28, "multi", 1, None, "b: String val")])
 
 class \nodoc\ iso _SigHelpAfterCommaTest is UnitTest
   """
@@ -597,7 +598,7 @@ class \nodoc\ iso _SigHelpGenericTest is UnitTest
   """
   Cursor on first `_n` (line 108, col 36) inside
   `_GenericSigPrimitive.typed[U32](_n, _n)`.
-  Exercises the type-parameter path in _build_label: "typed[" verifies that
+  Exercises the type parameters in the label: "typed[" verifies that
   type params are included in the label.
   Explicit type args are required because Pony cannot infer method-level type
   parameters. After typecheck, expr_qualify transforms TK_QUALIFY into a
@@ -873,7 +874,13 @@ class \nodoc\ iso _SigHelpDefaultValueTest is UnitTest
       _server,
       "signature_help/_compiler_calls.pony",
       [ _SigHelpChecker(35, 6, "fun box loc(", 0)
-        _SigHelpChecker(37, 4, "fun box with_default(", 0)
+        _SigHelpChecker(
+          37,
+          4,
+          "with_default",
+          0
+          where expected_full_label' =
+            "fun box with_default(n: U32 val = U32(16)): None val")
         _SigHelpChecker(38, 4, "new ref create(n: U32", 0)
         _SigHelpChecker(53, 4, "fun box apply(", 0)
         _SigHelpChecker(36, 13, "fun box string(", 0)
@@ -885,6 +892,39 @@ class \nodoc\ iso _SigHelpDefaultValueTest is UnitTest
         _SigHelpChecker(32, 6, None)
         _SigHelpChecker(55, 34, "fun box after(", 1) ])
 
+class \nodoc\ iso _SigHelpTextAndSpecialTest is UnitTest
+  """
+  The default value of the first parameter has characters outside of ASCII. The
+  range of the second parameter is still right. For a method with a specialized
+  version, help shows the one without a guard.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "signature_help/integration/text_and_special"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "signature_help/_compiler_calls.pony",
+      [ _SigHelpChecker(
+          60,
+          21,
+          "text",
+          1
+          where expected_param_text' = "n: U32 val = 1")
+        _SigHelpChecker(
+          61,
+          19,
+          "special",
+          0
+          where expected_full_label' =
+            "fun box special[B: Any val](b: B): None val") ])
+
 class val _SigHelpChecker
   """
   Validates a textDocument/signatureHelp response.
@@ -895,9 +935,9 @@ class val _SigHelpChecker
   Optional: expected_doc_fragment checks that
   signatures[0].documentation.value contains the given string.
 
-  Optional: expected_param_text checks that the byte offsets in
-  signatures[0].parameters[activeParameter].label point to text
-  in the label containing the given string.
+  Optional: expected_param_text checks that the offsets in
+  signatures[0].parameters[activeParameter].label, which are in UTF-16 code
+  units, are those of the given text in the label.
 
   Optional: expected_full_label asserts exact label equality, catching
   regressions in capability, parentheses, parameter list, or return type.
@@ -1045,12 +1085,8 @@ class val _SigHelpChecker
             JSONNav(params_arr(active_idx)?)("label").as_array()?
           let p_start = JSONNav(param_offsets(0)?).as_i64()?
           let p_end = JSONNav(param_offsets(1)?).as_i64()?
-          let param_text: String val =
-            label.substring(p_start.isize(), p_end.isize())
-          if not h.assert_true(
-            param_text.contains(expected_text),
-            "Expected param text to contain '" + expected_text +
-            "', got: '" + param_text + "'")
+          let param_text = _utf16_slice(label, p_start.usize(), p_end.usize())
+          if not h.assert_eq[String](expected_text, param_text)
           then
             ok = false
           end
@@ -1064,6 +1100,18 @@ class val _SigHelpChecker
       end
     end
     ok
+
+  fun _utf16_slice(text: String, first: USize, last: USize): String =>
+    """
+    Return the part of `text` between two offsets in UTF-16 code units.
+    """
+    let result = recover String end
+    var offset: USize = 0
+    for char in text.runes() do
+      if (offset >= first) and (offset < last) then result.push_utf32(char) end
+      offset = offset + if char > 0xFFFF then 2 else 1 end
+    end
+    consume result
 
 class \nodoc\ iso _SigHelpInheritedGenericTest is UnitTest
   """

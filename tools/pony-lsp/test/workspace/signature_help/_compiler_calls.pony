@@ -57,7 +57,17 @@ actor _CompilerCalls
 
   fun after(n: U32 = 17, m: U32) => None
 
+  fun other(o: _Other) =>
+    o.text(where n = 22)
+    o.special[U16](23)
+
 class val _Other
+  fun text(s: String = "é😀", n: U32 = 1) => None
+
+  fun special[B: Any val](b: B) => None
+
+  fun special[B: Any val](b: B) iftype B <: U8 => None
+
   fun apply(n: U32 = 21) => None
 
   fun any(x: Any) => None

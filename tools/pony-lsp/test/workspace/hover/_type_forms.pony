@@ -2,7 +2,8 @@ type _Text is String iso
 
 class _TypeForms[A]
   """
-  Viewpoint types, capability sets, `^`, `!`, and partial methods.
+  Viewpoint types, capability sets, `^`, `!`, partial methods, default values,
+  and guards.
   """
   var _a: A
 
@@ -35,6 +36,21 @@ class _TypeForms[A]
   fun lambda(f: {(this->A!): A^} box) => None
 
   fun @bare() => None
+
+  fun defaults[B: Any #share = String](x: U32 = 1 + 2, y: String = "a, b") =>
+    None
+
+  fun guarded[B: Any val, C: Any val](): U8 ? => error
+
+  fun guarded[B: Any val, C: Any val](): U8 iftype B <: U8 and C <: U16 ? =>
+    error
+
+  fun guarded[B: Any val, C: Any val](): U8 iftype B <: U16 or B <: U32 ? =>
+    error
+
+  fun call_guarded() ? => guarded[U8, U8]()?
+
+class _TypeDefaults[A: Any #share = String, B = U8]
 
 trait _Viewer[V: Any #any, T: Any #read]
   fun view(x: (V^->T | None) = None) => None

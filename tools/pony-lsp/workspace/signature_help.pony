@@ -17,27 +17,10 @@ primitive SignatureHelp
   =>
     match \exhaustive\ _find_called_method(node, cursor_line, cursor_col)
     | (let def: AST box, let active_param: USize) =>
-      let keyword: String val =
-        match def.id()
-        | TokenIds.tk_fun() => "fun"
-        | TokenIds.tk_be() => "be"
-        | TokenIds.tk_new() => "new"
-        else
-          return None
-        end
-
-      let param_strs: Array[String] =
-        try
-          _extract_param_list(def(3)?)
-        else
-          Array[String]
-        end
-
-      (let label, let offsets) =
-        _build_label(def, keyword, param_strs)
+      let info = try _DeclarationReader.method(def)? else return None end
 
       var params_json = JSONArray
-      for (p_start, p_end) in offsets.values() do
+      for (p_start, p_end) in info.param_ranges().values() do
         params_json =
           params_json.push(
             JSONObject.update(
@@ -47,37 +30,24 @@ primitive SignatureHelp
                 .push(I64.from[USize](p_end))))
       end
 
-      let base_sig = JSONObject
-        .update("label", label)
+      var sig = JSONObject
+        .update("label", info.signature())
         .update("parameters", params_json)
-
-      let sig =
-        try
-          let doc_node = def(8)?
-          if doc_node.id() == TokenIds.tk_string() then
-            let docstring = doc_node.token_value() as String
-            if docstring.size() > 0 then
-              base_sig.update(
-                "documentation",
-                JSONObject
-                  .update("kind", "markdown")
-                  .update("value", docstring))
-            else
-              base_sig
-            end
-          else
-            base_sig
-          end
-        else
-          base_sig
-        end
+      if info.docstring != "" then
+        sig =
+          sig.update(
+            "documentation",
+            JSONObject
+              .update("kind", "markdown")
+              .update("value", info.docstring))
+      end
 
       // Omit activeParameter for zero-param signatures: index 0 into an
       // empty parameters array is out of range per LSP 3.17 spec.
       let base_result = JSONObject
         .update("signatures", JSONArray.push(sig))
         .update("activeSignature", I64(0))
-      if param_strs.size() > 0 then
+      if info.params.size() > 0 then
         base_result.update("activeParameter", I64.from[USize](active_param))
       else
         base_result
@@ -420,100 +390,3 @@ primitive SignatureHelp
       if written < start then return written end
     end
     start
-
-  fun _extract_param_list(params: AST box): Array[String] =>
-    """
-    Returns one string per parameter in the form "name: Type".
-    """
-    let result = Array[String]
-    if params.id() == TokenIds.tk_params() then
-      for param in params.children() do
-        try
-          let pid = param(0)?
-          if pid.id() == TokenIds.tk_id() then
-            let name = pid.nice_name()
-            let type_str =
-              try
-                let ptype = param(1)?
-                if ptype.id() != TokenIds.tk_none() then
-                  ": " + _TypeFormatter.extract_type(ptype)
-                else
-                  ""
-                end
-              else
-                ""
-              end
-            result.push(name + type_str)
-          end
-        end
-      end
-    end
-    result
-
-  fun _build_label(
-    def: AST box,
-    keyword: String val,
-    param_strs: Array[String] box): (String, Array[(USize, USize)])
-  =>
-    """
-    Builds the full signature label string and computes per-parameter
-    byte-offset pairs [start, end) into that string.
-    Uses string concatenation (not mutation) so the label is String val.
-    """
-    let offsets = Array[(USize, USize)]
-
-    // Build prefix via concatenation so the result is String iso^ -> val
-    var label: String val = keyword
-    try
-      let cap = _TypeFormatter.extract_capability(def(0)?.id())
-      if cap.size() > 0 then
-        label = label + " " + cap
-      end
-    end
-    label = label + " "
-    try
-      if def(0)?.id() == TokenIds.tk_at() then label = label + "@" end
-      let name_node = def(1)?
-      if name_node.id() == TokenIds.tk_id() then
-        label = label + (name_node.token_value() as String)
-      end
-    end
-    try
-      let tp = def(2)?
-      if tp.id() == TokenIds.tk_typeparams() then
-        label = label + _TypeFormatter.extract_type_params(tp)
-      end
-    end
-    label = label + "("
-    // Offsets are byte positions into `label`. LSP 3.17 specifies parameter
-    // label offsets in the negotiated encoding (default: UTF-16 code units).
-    // Pony identifiers and type names are ASCII-only, so byte offsets and
-    // UTF-16 code unit offsets are equivalent. If non-ASCII ever appears in
-    // a label (e.g. a unicode identifier), these offsets would be wrong.
-    var first = true
-    for param_str in param_strs.values() do
-      let sep: String val =
-        if first then
-          ""
-        else
-          ", "
-        end
-      first = false
-      let start: USize = label.size() + sep.size()
-      label = label + sep + param_str
-      offsets.push((start, label.size()))
-    end
-    label = label + ")"
-    if keyword == "fun" then
-      try
-        let rt = def(4)?
-        let rt_str = _TypeFormatter.extract_type(rt)
-        if rt_str.size() > 0 then
-          label = label + ": " + rt_str
-        end
-      end
-    end
-    try
-      if def(6)?.id() == TokenIds.tk_question() then label = label + " ?" end
-    end
-    (label, offsets)

@@ -80,8 +80,8 @@ class \nodoc\ iso _HoverFormatMethodWithReturnTypeTest is UnitTest
         "get_value",
         "",
         "",
-        "(x: U32)",
-        ": String")
+        [ParamInfo("x", "U32")],
+        "String")
     let result = HoverFormatter.format_method(info)
     h.assert_eq[String](
       "```pony\nfun get_value(x: U32): String\n```", result)
@@ -97,9 +97,8 @@ class \nodoc\ iso _HoverFormatMethodWithDocstringTest is UnitTest
         "process",
         "",
         "",
-        "(data: Array[U8] val)",
-        "",
-        "Process data asynchronously.")
+        [ParamInfo("data", "Array[U8] val")]
+        where docstring' = "Process data asynchronously.")
     let result = HoverFormatter.format_method(info)
     h.assert_eq[String](
       "```pony\n" +
@@ -123,7 +122,7 @@ class \nodoc\ iso _HoverFormatFieldWithTypeTest is UnitTest
     "hover/formatter/field_with_type"
 
   fun apply(h: TestHelper) =>
-    let info = FieldInfo("var", "count", ": U32")
+    let info = FieldInfo("var", "count", "U32")
     let result = HoverFormatter.format_field(info)
     h.assert_eq[String]("```pony\nvar count: U32\n```", result)
 
@@ -132,7 +131,7 @@ class \nodoc\ iso _HoverFormatFieldWithDocstringTest is UnitTest
     "hover/formatter/field_with_docstring"
 
   fun apply(h: TestHelper) =>
-    let info = FieldInfo("let", "name", ": String", "Has a docstring.")
+    let info = FieldInfo("let", "name", "String", "Has a docstring.")
     let result = HoverFormatter.format_field(info)
     h.assert_eq[String](
       "```pony\nlet name: String\n```\n\nHas a docstring.", result)
@@ -148,8 +147,8 @@ class \nodoc\ iso _HoverFormatMethodWithTypeParamsTest is UnitTest
         "map",
         "",
         "[U: Any val]",
-        "(f: {(T): U} val)",
-        ": U")
+        [ParamInfo("f", "{(T): U} val")],
+        "U")
     let result = HoverFormatter.format_method(info)
     h.assert_eq[String](
       "```pony\nfun map[U: Any val](f: {(T): U} val): U\n```", result)
@@ -169,7 +168,7 @@ class \nodoc\ iso _HoverFormatFieldWithGenericTypeTest is UnitTest
     "hover/formatter/field_with_generic_type"
 
   fun apply(h: TestHelper) =>
-    let info = FieldInfo("let", "items", ": Array[String val] ref")
+    let info = FieldInfo("let", "items", "Array[String val] ref")
     let result = HoverFormatter.format_field(info)
     h.assert_eq[String](
       "```pony\nlet items: Array[String val] ref\n```", result)
@@ -185,8 +184,8 @@ class \nodoc\ iso _HoverFormatMethodWithArrowTypeTest is UnitTest
         "compare",
         "",
         "",
-        "(that: box->T)",
-        ": I32 val")
+        [ParamInfo("that", "box->T")],
+        "I32 val")
     let result = HoverFormatter.format_method(info)
     h.assert_eq[String](
       "```pony\nfun compare(that: box->T): I32 val\n```", result)
@@ -200,7 +199,7 @@ class \nodoc\ iso _HoverFormatFieldWithUnionTypeTest is UnitTest
       FieldInfo(
         "let",
         "value",
-        ": (String val | U32 val | None val)")
+        "(String val | U32 val | None val)")
     let result =
       HoverFormatter.format_field(info)
     h.assert_eq[String](
@@ -211,7 +210,7 @@ class \nodoc\ iso _HoverFormatFieldWithTupleTypeTest is UnitTest
     "hover/formatter/field_with_tuple_type"
 
   fun apply(h: TestHelper) =>
-    let info = FieldInfo("let", "pair", ": (String val, U32 val)")
+    let info = FieldInfo("let", "pair", "(String val, U32 val)")
     let result = HoverFormatter.format_field(info)
     h.assert_eq[String](
       "```pony\nlet pair: (String val, U32 val)\n```", result)
@@ -227,9 +226,9 @@ class \nodoc\ iso _HoverFormatMethodWithCompleteSignatureTest is UnitTest
         "transform",
         "",
         "[U: Any val]",
-        "(data: Array[T] ref)",
-        ": Array[U] ref",
-        "Transform elements.")
+        [ParamInfo("data", "Array[T] ref")],
+        "Array[U] ref"
+        where docstring' = "Transform elements.")
     let result = HoverFormatter.format_method(info)
     h.assert_eq[String](
       "```pony\n" +
@@ -258,7 +257,7 @@ class \nodoc\ iso _HoverFormatFieldWithNestedGenericTypeTest is UnitTest
     "hover/formatter/field_with_nested_generic_type"
 
   fun apply(h: TestHelper) =>
-    let info = FieldInfo("let", "nested", ": Array[Array[String val] ref] ref")
+    let info = FieldInfo("let", "nested", "Array[Array[String val] ref] ref")
     let result = HoverFormatter.format_field(info)
     h.assert_eq[String](
       "```pony\n" +
@@ -279,7 +278,7 @@ class \nodoc\ iso _HoverFormatParameterWithTypeTest is UnitTest
     "hover/formatter/parameter_with_type"
 
   fun apply(h: TestHelper) =>
-    let info = ParamInfo("name", ": String")
+    let info = ParamInfo("name", "String")
     let result = HoverFormatter.format_param(info)
     h.assert_eq[String]("```pony\nname: String\n```", result)
 
@@ -288,7 +287,7 @@ class \nodoc\ iso _HoverFormatParameterWithGenericTypeTest is UnitTest
     "hover/formatter/parameter_with_generic_type"
 
   fun apply(h: TestHelper) =>
-    let info = ParamInfo("items", ": Array[String val] ref")
+    let info = ParamInfo("items", "Array[String val] ref")
     let result = HoverFormatter.format_param(info)
     h.assert_eq[String]("```pony\nitems: Array[String val] ref\n```", result)
 
@@ -305,7 +304,7 @@ class \nodoc\ iso _HoverFormatLocalVarWithTypeTest is UnitTest
     "hover/formatter/local_var_with_type"
 
   fun apply(h: TestHelper) =>
-    let info = LocalVarInfo("var", "count", ": U32")
+    let info = LocalVarInfo("var", "count", "U32")
     let result = HoverFormatter.format_local_var(info)
     h.assert_eq[String]("```pony\nvar count: U32\n```", result)
 
@@ -314,6 +313,6 @@ class \nodoc\ iso _HoverFormatMethodWithReceiverCapTest is UnitTest
     "hover/formatter/method_with_receiver_cap"
 
   fun apply(h: TestHelper) =>
-    let info = MethodInfo("fun", "boxed_method", "box", "", "()", ": String")
+    let info = MethodInfo("fun", "boxed_method", "box", "", [], "String")
     let result = HoverFormatter.format_method(info)
     h.assert_eq[String]("```pony\nfun box boxed_method(): String\n```", result)
