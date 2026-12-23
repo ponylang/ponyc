@@ -41,6 +41,10 @@ primitive \nodoc\ _InlayHintIntegrationTests is TestList
     test(_InlayHintLambdaUnionParamTest.create(server))
     test(_InlayHintConsumeCapTest.create(server))
     test(_InlayHintObjectLiteralFieldsTest.create(server))
+    test(_InlayHintLiteralCodeTest.create(server))
+    test(_InlayHintSpecializedMethodTest.create(server))
+    test(_InlayHintUnwrittenTypesTest.create(server))
+    test(_InlayHintWithVariableTest.create(server))
     test(_InlayHintDefaultValueTest.create(server))
 
 class \nodoc\ iso _InlayHintDemoTest is UnitTest
@@ -825,6 +829,129 @@ class \nodoc\ iso _InlayHintDefaultValueTest is UnitTest
             (10, 13, ": U32 val")    // let b in the default value
             (14, 10, ": None val") ]) ]) // f_default return type
 
+class \nodoc\ iso _InlayHintLiteralCodeTest is UnitTest
+  """
+  The compiler moves the code of object literals and lambdas to the end of the
+  file. Its variables and methods have the same hints as other code. A variable
+  in a capture list has a hint, but the use of a variable that is captured
+  without a list has none.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "inlay_hint/integration/literal_code"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "inlay_hint/_literal_code.pony",
+      [ _InlayHintChecker(
+          [ (8, 13, ": U32 val")     // `let outer`
+            (10, 22, " val")         // field `written` of the object literal
+            (11, 9, " box")          // receiver of `run` in the object literal
+            (11, 20, " val")         // its parameter
+            (11, 26, " val")         // its return type
+            (12, 17, ": U32 val")    // `let inner` in the object literal
+            (13, 18, ": ")           // `let nested` in the object literal
+            (18, 9, ": ")            // `let f`
+            (19, 21, ": U32 val")    // capture `p`
+            (19, 24, ": U32 val")    // capture `q`
+            (20, 16, ": U32 val")    // `let deep` in the lambda
+            (26, 9, ": ")            // `let f` with a lambda in a lambda
+            (26, 43, ": U32 val")    // capture `p` of the inner lambda
+            (30, 12, ": U32 val") ]  // `let last` after the literals
+          ) ])
+
+class \nodoc\ iso _InlayHintSpecializedMethodTest is UnitTest
+  """
+  The compiler moves the versions of a specialized method next to each other,
+  and a method that a class shares with a trait to the end of the class. All of
+  them, and the methods between them, have their hints.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "inlay_hint/integration/specialized_method"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "inlay_hint/_specialized.pony",
+      [ _InlayHintChecker(
+          [ (1, 5, " box")           // `kind`, the class's version
+            (1, 17, " val")          // its return type, before the `iftype`
+            (2, 13, ": U32 val")     // `first`
+            (6, 14, ": U32 val")     // `second`, in the method after it
+            (11, 13, ": U32 val")    // `third`, in the first version
+            (13, 5, " box")          // `between`, between two versions
+            (13, 20, " val")         // its return type
+            (14, 14, ": U32 val")    // `fourth`
+            (17, 16, ": None val")   // no return type before the `iftype`
+            (18, 13, ": U32 val") ]  // `fifth`
+          ) ])
+
+class \nodoc\ iso _InlayHintUnwrittenTypesTest is UnitTest
+  """
+  A type that the compiler puts in an annotation has no hint. In an `iftype`, a
+  literal gets the constraint of the type parameter too. The constraint can have
+  the position of a type alias, in this file or in another one. A partial
+  application gets a copy of a default argument, with the type argument in place
+  of `A`.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "inlay_hint/integration/unwritten_types"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "inlay_hint/_unwritten_types.pony",
+      [ _InlayHintChecker(
+          [ (16, 11, ": ")           // `let o`
+            (23, 11, ": ")           // `let f`
+            (24, 11, ": ")           // `let g`
+            (28, 9, ": ")            // `let h`
+            (32, 11, ": ")           // `let i`
+            (39, 11, ": ")           // `let j`
+            (39, 37, " val") ]       // capture `r`, the only written type
+          ) ])
+
+class \nodoc\ iso _InlayHintWithVariableTest is UnitTest
+  """
+  The compiler makes two declarations of a variable in a `with`. It has one
+  hint.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "inlay_hint/integration/with_variable"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "inlay_hint/_with_variable.pony",
+      [ _InlayHintChecker(
+          [ (2, 19, ": None val")    // return type of `dispose`
+            (6, 10, ": _HintDisposable ref") ]  // `a` in the `with`
+          ) ])
+
 class val _InlayHintChecker
   """
   Checks that an inlayHint response contains exactly the expected hints.
@@ -952,10 +1079,8 @@ class \nodoc\ iso _InlayHintObjectLiteralFieldsTest is UnitTest
       [ _InlayHintChecker(
           [ (7, 9, ": ")             // inferred type for `let o`
             (12, 17, ": U32 val")    // inferred type for `let tmp` in init RHS
-            // `let f`; untyped capture `c` on this line emits no hint because
-            // its anonymous class is visited after the monotonic cursor passes
-            // line 18 (the synthetic `var c` binding is skipped).
-            (17, 9, ": ")
+            (17, 9, ": ")            // inferred type for `let f`
+            (17, 17, ": U32 val")    // inferred type for capture `c`
             (18, 13, ": U32 val")    // inferred type for `let after`
             (19, 9, ": ")            // inferred type for `let g`
             (19, 21, ": U32 val") ]  // inferred type for bare capture `after`

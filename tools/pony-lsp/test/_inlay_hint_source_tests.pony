@@ -21,6 +21,7 @@ primitive \nodoc\ _InlayHintSourceTests is TestList
     test(_InlayHintSourceHasAnnotationEqualsTest)
     test(_InlayHintSourceHasAnnotationNewlineTest)
     test(_InlayHintSourceHasAnnotationOtherTest)
+    test(_InlayHintSourceAnnotationEndTest)
     test(_InlayHintSourceHasExplicitCapAfterCapTest)
     test(_InlayHintSourceHasExplicitCapAfterSpaceCapTest)
     test(_InlayHintSourceHasExplicitCapAfterNonCapTest)
@@ -170,6 +171,18 @@ class \nodoc\ iso _InlayHintSourceHasAnnotationOtherTest is UnitTest
   fun apply(h: TestHelper) =>
     // unexpected character (letter) stops scan
     h.assert_false(InlayHintSource.has_annotation("x val", 1))
+
+class \nodoc\ iso _InlayHintSourceAnnotationEndTest is UnitTest
+  fun name(): String => "inlay_hint_source/annotation_end"
+
+  fun apply(h: TestHelper) =>
+    h.assert_eq[USize](5, InlayHintSource.annotation_end("q: U = y, r", 1))
+    h.assert_eq[USize](4, InlayHintSource.annotation_end("q: U, r: U)", 1))
+    h.assert_eq[USize](4, InlayHintSource.annotation_end("q: U) => q", 1))
+    // brackets and commas in the type
+    h.assert_eq[USize](
+      27, InlayHintSource.annotation_end("q: {(A, B[C, D]): (E | F)} = y", 1))
+    h.assert_eq[USize](4, InlayHintSource.annotation_end("q: U", 1))
 
 class \nodoc\ iso _InlayHintSourceHasExplicitCapAfterCapTest is UnitTest
   fun name(): String => "inlay_hint_source/has_explicit_cap_after/cap"
@@ -362,6 +375,9 @@ class \nodoc\ iso _InlayHintSourceExplicitReturnTypeSkipTest is UnitTest
       h.assert_true(InlayHintSource.has_explicit_return_type(" ?: String", 0)?)
       // spaces and '?' are skipped before '=>'
       h.assert_false(InlayHintSource.has_explicit_return_type(" ? =>", 0)?)
+      // the condition of a specialized method comes after the return type
+      h.assert_false(
+        InlayHintSource.has_explicit_return_type(" iftype A <: U8 =>", 0)?)
     else
       h.fail("unexpected error")
     end

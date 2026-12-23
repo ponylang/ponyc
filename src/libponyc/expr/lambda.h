@@ -10,8 +10,9 @@ PONY_EXTERN_C_BEGIN
 /** Marks an object literal that expr_lambda made from a lambda, and the class
  * made from it.
  * Matched by `Literals.is_lambda` in `tools/pony-lsp/literals.pony`; if this
- * string drifts, the call hierarchy shows a lambda as a caller of its own, and
- * a range can include a type that isn't written.
+ * string drifts, the call hierarchy shows a lambda as a caller of its own, a
+ * range can include a type that isn't written, and a capture list has no inlay
+ * hints.
  */
 #define LAMBDA_OBJECT_ANNOTATION "ponyint_lambda_object"
 

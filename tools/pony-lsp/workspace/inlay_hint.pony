@@ -1,4 +1,5 @@
 use ".."
+use "collections"
 use "json"
 use "pony_compiler"
 
@@ -34,8 +35,10 @@ class ref _InlayHintCollector is ASTVisitor
   let _hints: Array[JSONValue] ref
   let _range: (None | (I64, I64, I64, I64))
   let _columns: Columns
-  var _cursor_line: USize
-  var _cursor_line_start: USize
+  // The indexes in the text of the places that have a hint.
+  let _places: Set[USize] = Set[USize]
+  // Whether the visit is in a type without code from the source.
+  var _generated: Bool = false
 
   new ref create(
     range: (None | (I64, I64, I64, I64)),
@@ -44,8 +47,6 @@ class ref _InlayHintCollector is ASTVisitor
     _hints = Array[JSONValue].create()
     _range = range
     _columns = columns
-    _cursor_line = 1
-    _cursor_line_start = 0
 
   fun ref visit(node: AST box): VisitResult =>
     """
@@ -53,26 +54,30 @@ class ref _InlayHintCollector is ASTVisitor
     to the receiver cap, parameter type, and return type hint handlers.
     Behaviours (be) and constructors (new) are excluded: be has no receiver cap
     or return type, and new always returns the constructed type which is
-    unambiguous. Parameter hints are emitted inside _try_add_return_type_hint
-    rather than directly here to preserve the forward-cursor invariant.
+    unambiguous. Parameter hints are emitted inside _try_add_return_type_hint.
 
-    Invariant: nodes must be visited in non-decreasing source line order
-    for _byte_offset's forward-only cursor to work correctly. This holds
-    because AST.children() reorders children into source order for class,
-    fun, and other compound nodes, AST.visit() skips the default arguments
-    that the compiler copied into calls, and _add_nominal_hints processes
-    each outer type name before its type arguments (which always appear later
-    in source). A change to any of these would silently produce missing hints
-    via the error path in _byte_offset.
+    A field that the compiler adds for a captured variable is excluded, because
+    it isn't written. So is all of the type that the compiler makes for a
+    partial application or a `__loc`. It can have a copy of a default argument,
+    with types that are written somewhere else.
     """
+    if _generated then return Continue end
     match node.id()
-    | TokenIds.tk_let() | TokenIds.tk_var()
-    | TokenIds.tk_flet() | TokenIds.tk_fvar() | TokenIds.tk_embed() =>
+    | TokenIds.tk_class() | TokenIds.tk_actor() | TokenIds.tk_primitive() =>
+      _generated =
+        Literals.is_partial_application(node) or Literals.is_location(node)
+    | TokenIds.tk_let() | TokenIds.tk_var() =>
       _try_add_hint(node)
+    | TokenIds.tk_flet() | TokenIds.tk_fvar() | TokenIds.tk_embed() =>
+      if not Literals.is_implicit_capture(node) then _try_add_hint(node) end
     | TokenIds.tk_fun() =>
       _try_add_receiver_cap_hint(node)
       _try_add_return_type_hint(node)
     end
+    Continue
+
+  fun ref leave(node: AST box): VisitResult =>
+    if TokenIds.is_entity(node.id()) then _generated = false end
     Continue
 
   fun ref _try_add_hint(node: AST box) =>
@@ -102,9 +107,13 @@ class ref _InlayHintCollector is ASTVisitor
       end
 
       let src = id_node.source_contents() as String box
-      let after_name = _byte_offset(src, line, col)? + name.size()
+      let after_name = _columns.index(Position(line, col)) + name.size()
       if InlayHintSource.has_annotation(src, after_name) then
-        _add_nominal_hints(node(1)?, src)
+        _add_nominal_hints(
+          node(1)?,
+          src,
+          id_node.position(),
+          InlayHintSource.annotation_end(src, after_name))
       else
         let type_str = node.ast_type_string() as String
         let hint_line = (line - 1).i64()
@@ -113,23 +122,26 @@ class ref _InlayHintCollector is ASTVisitor
       end
     end
 
-  fun ref _add_nominal_hints(type_node: AST box, src: String box) =>
+  fun ref _add_nominal_hints(
+    type_node: AST box,
+    src: String box,
+    name: Position,
+    limit: USize = USize.max_value())
+  =>
     """
     Recursively walks a type annotation AST and adds capability hints for
-    each nominal type that lacks an explicit capability in source.
-    The outer nominal is processed before its type args so that
-    _byte_offset's forward cursor is never asked to go backward: the outer
-    type name is always at an earlier (or equal) source line than its type
-    arguments.
+    each nominal type that lacks an explicit capability in source. `name` is
+    the position of the name that the annotation belongs to, and `limit` is the
+    index in the text where the annotation has ended.
     """
     match type_node.id()
     | TokenIds.tk_nominal() =>
-      _add_one_nominal_hint(type_node, src)
+      _add_one_nominal_hint(type_node, src, name, limit)
       try
         let targs = type_node(2)?
         for child in targs.children() do
           if child.id() != TokenIds.tk_none() then
-            _add_nominal_hints(child, src)
+            _add_nominal_hints(child, src, name, limit)
           end
         end
       end
@@ -137,17 +149,28 @@ class ref _InlayHintCollector is ASTVisitor
     | TokenIds.tk_isecttype()
     | TokenIds.tk_tupletype() =>
       for child in type_node.children() do
-        _add_nominal_hints(child, src)
+        _add_nominal_hints(child, src, name, limit)
       end
     // TODO: unhandled type forms (no hints produced):
     // tk_arrow, tk_lambdatype, tk_barelambdatype, tk_typeparamref, tk_funtype
     end
 
-  fun ref _add_one_nominal_hint(nominal: AST box, src: String box) =>
+  fun ref _add_one_nominal_hint(
+    nominal: AST box,
+    src: String box,
+    declared: Position,
+    limit: USize)
+  =>
     """
     Checks whether a tk_nominal type annotation has an explicit capability
     in source. If not, pushes a capability hint right after the type's source
     span (name + optional type args).
+
+    The compiler can put a type in an annotation that isn't written there, such
+    as the constraint of a type parameter in an `iftype`. It has the position of
+    the type parameter, or the one where it's written. That can be before
+    `declared`, the name that the annotation belongs to, after `limit`, the end
+    of the annotation, or in another file.
     """
     try
       let id_node = nominal(1)?
@@ -162,22 +185,12 @@ class ref _InlayHintCollector is ASTVisitor
         return
       end
 
-      let name_off = _byte_offset(src, line, col)?
-      // Position guard: if the character at the claimed position does not
-      // match the type name's first byte, the AST position is stale (e.g.
-      // a nominal type nested inside a tk_lambdatype annotation reports the
-      // column of the enclosing ':' separator instead of the type name).
-      // Fail closed on any access error.
-      try
-        if src(name_off)? != name(0)? then
-          return
-        end
-        if _is_ident_char(src(name_off + name.size())?) then
-          return
-        end
-      else
-        return
-      end
+      if nominal.position() <= declared then return end
+      let written_in = id_node.source_contents() as String box
+      if written_in.cpointer() != src.cpointer() then return end
+      let name_off = _columns.index(Position(line, col))
+      if name_off >= limit then return end
+      if not _is_name_at(src, name_off, name) then return end
       var j = name_off + name.size()
       var j_line = line
       var j_col = col + name.size()
@@ -219,9 +232,8 @@ class ref _InlayHintCollector is ASTVisitor
     After typechecking, child(4) always contains the return type (inferred
     or explicit). Source scanning distinguishes the two cases.
 
-    Parameter type hints are emitted here, between the scan_to_close_paren
-    call and the return-type handling, so the forward cursor advances through
-    param positions before reaching the return type position.
+    Parameter type hints are emitted here too, after the checks that the method
+    is in the source.
     """
     try
       let id_node = node(1)?
@@ -237,22 +249,10 @@ class ref _InlayHintCollector is ASTVisitor
       end
 
       let src = id_node.source_contents() as String box
-      let name_off = _byte_offset(src, line, col)?
+      let name_off = _columns.index(Position(line, col))
       // A synthetic method (e.g. eq/ne appended by add_comparable on
       // primitives) inherits its source position from a different node.
-      // Verify first char and that the following byte is not an identifier
-      // character (distinguishing e.g. "ne" at the start of "new"). Any
-      // error here means the position is stale — skip the method.
-      try
-        if src(name_off)? != name(0)? then
-          return
-        end
-        if _is_ident_char(src(name_off + name.size())?) then
-          return
-        end
-      else
-        return
-      end
+      if not _is_name_at(src, name_off, name) then return end
       let start = name_off + name.size()
       var hint_line: USize = 0
       var hint_col: USize = 0
@@ -264,7 +264,7 @@ class ref _InlayHintCollector is ASTVisitor
       _try_add_param_hints(node, src)
 
       if InlayHintSource.has_explicit_return_type(src, close_j)? then
-        _add_nominal_hints(node(4)?, src)
+        _add_nominal_hints(node(4)?, src, id_node.position())
       else
         let type_str = node(4)?.type_string() as String
         // hint_col is the 1-based column after ')'. _push_hint counts from 0,
@@ -279,10 +279,6 @@ class ref _InlayHintCollector is ASTVisitor
   fun ref _try_add_param_hints(node: AST box, src: String box) =>
     """
     Emits capability hints for each function parameter's type annotation.
-    Called from _try_add_return_type_hint, after scan_to_close_paren has
-    computed the close-paren position (a non-cursor operation) and before
-    the return type is processed. This ordering keeps the forward cursor
-    invariant: params always precede the return type in source.
     """
     try
       for param in node(3)?.children() do
@@ -302,7 +298,7 @@ class ref _InlayHintCollector is ASTVisitor
       if type_node.id() == TokenIds.tk_none() then
         return
       end
-      _add_nominal_hints(type_node, src)
+      _add_nominal_hints(type_node, src, param(0)?.position())
     end
 
   fun ref _try_add_receiver_cap_hint(node: AST box) =>
@@ -336,19 +332,9 @@ class ref _InlayHintCollector is ASTVisitor
       end
 
       let src = id_node.source_contents() as String box
-      let name_start = _byte_offset(src, line, col)?
-      // Same synthetic method guard as _try_add_return_type_hint: verify
-      // first char and trailing non-identifier byte. Fail closed on error.
-      try
-        if src(name_start)? != name(0)? then
-          return
-        end
-        if _is_ident_char(src(name_start + name.size())?) then
-          return
-        end
-      else
-        return
-      end
+      let name_start = _columns.index(Position(line, col))
+      // Same synthetic method guard as _try_add_return_type_hint.
+      if not _is_name_at(src, name_start, name) then return end
       if InlayHintSource.has_explicit_receiver_cap(src, name_start) then
         return
       end
@@ -358,36 +344,15 @@ class ref _InlayHintCollector is ASTVisitor
       _push_hint((line - 1).i64(), (col - 2).i64(), " " + cap_node.get_print())
     end
 
-  fun ref _byte_offset(src: String box, l: USize, col: USize): USize ? =>
-    """
-    Converts a 1-based (line, col) to a 0-based byte offset, scanning
-    forward from the cursor rather than from byte 0 on each call.
-    Total cost across all calls during a forward AST walk is O(file_size).
-    Precondition: l must be >= _cursor_line. All callers must visit source
-    positions in non-decreasing line order; calling with a line earlier than
-    the current cursor errors.
-    """
-    if l < _cursor_line then
-      error
-    end
-
-    var j = _cursor_line_start
-    var j_line = _cursor_line
-    while j_line < l do
-      j = src.find("\n", j.isize())?.usize() + 1
-      j_line = j_line + 1
-    end
-    _cursor_line = j_line
-    _cursor_line_start = j
-    j + (col - 1)
-
   fun ref hints(): Array[JSONValue] =>
     _hints
 
   fun ref _push_hint(hint_line: I64, hint_byte: I64, label: String) =>
     """
     Appends a hint with the given label after `hint_byte` bytes of `hint_line`,
-    skipping it if it falls outside _range. Lines are 0-based.
+    skipping it if it falls outside _range or if that place has a hint already.
+    The compiler can make two declarations from one that is written, for example
+    for a variable in a `with`. Lines are 0-based.
     """
     match _range
     | (let sl: I64, _, let el: I64, _) =>
@@ -402,6 +367,12 @@ class ref _InlayHintCollector is ASTVisitor
       if (hint_line == sl) and (hint_char < sc) then return end
       if (hint_line == el) and (hint_char >= ec) then return end
     end
+    let place =
+      _columns.index(
+        Position(
+          USize.from[I64](hint_line + 1), USize.from[I64](hint_byte + 1)))
+    if _places.contains(place) then return end
+    _places.set(place)
     _hints.push(
       JSONObject
         .update(
@@ -421,6 +392,18 @@ class ref _InlayHintCollector is ASTVisitor
     (id == TokenIds.tk_iso()) or (id == TokenIds.tk_trn()) or
       (id == TokenIds.tk_ref()) or (id == TokenIds.tk_val()) or
       (id == TokenIds.tk_box()) or (id == TokenIds.tk_tag())
+
+  fun _is_name_at(src: String box, offset: USize, name: String): Bool =>
+    """
+    Returns true if all of `name` is written at `offset`, and it isn't the start
+    of a longer name.
+    """
+    try
+      src.at(name, offset.isize()) and
+        (not _is_ident_char(src(offset + name.size())?))
+    else
+      false
+    end
 
   fun _is_ident_char(c: U8): Bool =>
     ((c >= 'a') and (c <= 'z')) or ((c >= 'A') and (c <= 'Z')) or
