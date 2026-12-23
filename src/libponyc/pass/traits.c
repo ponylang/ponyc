@@ -4758,7 +4758,9 @@ static bool member_is_affected(ast_t* entity, const char* name)
 
 static void stamp_pass_recursive(ast_t* node, pass_id pass)
 {
-  if(node == NULL)
+  // After the syntax pass, ast_visit skips what is in a lambda or an object
+  // literal. The later passes run on it when the literal becomes a type.
+  if((node == NULL) || ast_checkflag(node, AST_FLAG_PRESERVE))
     return;
 
   // Never downgrade nodes already stamped for a later pass (such as
