@@ -6,6 +6,7 @@
 #include <codegen/genname.h>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <string>
 
 #include "util.h"
@@ -64,8 +65,8 @@ protected:
 
   // `extensions` has a character for the result and for each parameter: `z` for
   // zeroext, `s` for signext and `-` for neither. A variadic call has an `I8`
-  // after the parameters. Only RISC-V has them on the declaration, and on the
-  // result of a call.
+  // after the parameters, which C gets as an int. Only RISC-V has extensions on
+  // the declaration, and on the result of a call.
   void check_extensions(const char* name, const char* extensions,
     unsigned call_count, unsigned variadic_call_count = 0)
   {
@@ -102,12 +103,13 @@ protected:
       {
         variadic_calls++;
         ASSERT_EQ(arg_count, param_count + 1);
-        EXPECT_EQ(LLVMTypeOf(LLVMGetOperand(call, param_count)), compile->i8);
+        EXPECT_EQ(LLVMTypeOf(LLVMGetOperand(call, param_count)), compile->i32);
       }
       for(unsigned index = 0; index <= arg_count; index++)
       {
         SCOPED_TRACE(index);
-        char extension = index <= param_count ? extensions[index] : 's';
+        char extension = index <= param_count ? extensions[index] :
+          (GetParam().rv64 ? 's' : '-');
 
         if((index == 0) && !riscv)
           extension = '-';
@@ -121,12 +123,39 @@ protected:
     EXPECT_EQ(calls, call_count);
     EXPECT_EQ(variadic_calls, variadic_call_count);
   }
+
+  // Runs check on each call of `name` that passes `arg_count` arguments. ponyc
+  // can make several copies of the method that has the call.
+  void for_calls(const char* name, unsigned arg_count,
+    std::function<void(LLVMValueRef)> check)
+  {
+    LLVMValueRef function = LLVMGetNamedFunction(compile->module, name);
+    ASSERT_NE(function, nullptr);
+    unsigned found = 0;
+
+    for(LLVMUseRef use = LLVMGetFirstUse(function); use != nullptr;
+      use = LLVMGetNextUse(use))
+    {
+      LLVMValueRef call = LLVMGetUser(use);
+
+      if((LLVMIsACallInst(call) != nullptr) &&
+        (LLVMGetCalledValue(call) == function) &&
+        (LLVMGetNumArgOperands(call) == arg_count))
+      {
+        found++;
+        check(call);
+      }
+    }
+
+    EXPECT_GT(found, 0u);
+  }
 };
 
 INSTANTIATE_TEST_SUITE_P(Target, CodegenFFIExtensionTest, testing::Values(
   FFIExtensionTarget{"riscv32-unknown-linux-gnu", true, false},
   FFIExtensionTarget{"riscv64-unknown-linux-gnu", true, true},
   FFIExtensionTarget{"x86_64-unknown-linux-gnu", false, false},
+  FFIExtensionTarget{"x86_64-pc-windows-msvc", false, false},
   FFIExtensionTarget{"armv7-unknown-linux-gnueabihf", false, false},
   FFIExtensionTarget{"arm64-apple-macosx", false, false}));
 
@@ -153,6 +182,182 @@ TEST_P(CodegenFFIExtensionTest, FixedIntegerParametersAndResults)
   check_extensions("ffi_signed", "s", 1);
   check_extensions("ffi_width_override", "-", 1);
   check_extensions("llvm.bswap.i16", "--", 1);
+}
+
+TEST_P(CodegenFFIExtensionTest, VariadicArgumentsArePromoted)
+{
+  const char* src =
+    "use @ffi_variadic[None](count: I32, ...)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    call(true, 1, 2, 3, 4, 5, 6, 7, 8)\n"
+    "  fun call(a: Bool, b: U8, c: I8, d: U16, e: I16, f: F32, g: U32,\n"
+    "    h: U64, i: F64)\n"
+    "  =>\n"
+    "    @ffi_variadic(9, a, b, c, d, e, f, g, h, i)";
+
+  TEST_COMPILE(src);
+
+  // LLVMRet stands for a value that isn't converted.
+  const struct
+  {
+    LLVMTypeRef type;
+    LLVMOpcode conversion;
+  } expected[] = {
+    {compile->i32, LLVMZExt},
+    {compile->i32, LLVMZExt},
+    {compile->i32, LLVMSExt},
+    {compile->i32, LLVMZExt},
+    {compile->i32, LLVMSExt},
+    {compile->f64, LLVMFPExt},
+    {compile->i32, LLVMRet},
+    {compile->i64, LLVMRet},
+    {compile->f64, LLVMRet}};
+
+  unsigned zeroext = LLVMGetEnumAttributeKindForName("zeroext", 7);
+  unsigned signext = LLVMGetEnumAttributeKindForName("signext", 7);
+
+  DO(for_calls("ffi_variadic", 10, [&](LLVMValueRef call)
+  {
+    for(unsigned i = 0; i < 9; i++)
+    {
+      SCOPED_TRACE(i);
+      LLVMValueRef arg = LLVMGetOperand(call, i + 1);
+      EXPECT_EQ(LLVMTypeOf(arg), expected[i].type);
+
+      LLVMOpcode opcode = (LLVMIsACastInst(arg) != nullptr) ?
+        LLVMGetInstructionOpcode(arg) : LLVMRet;
+      EXPECT_EQ(opcode, expected[i].conversion);
+
+      // 64-bit RISC-V sign-extends each int to 64 bits, even an unsigned one.
+      EXPECT_EQ(LLVMGetCallSiteEnumAttribute(call, i + 2, zeroext), nullptr);
+      EXPECT_EQ(LLVMGetCallSiteEnumAttribute(call, i + 2, signext) != nullptr,
+        GetParam().rv64 && (expected[i].type == compile->i32));
+    }
+  }));
+}
+
+// ponyc generates the default argument in the module of the method's caller,
+// where the C function already comes from a declaration that has `...` for the
+// F32. The declaration of the call itself says that C takes an F32.
+TEST_P(CodegenFFIExtensionTest, DeclaredArgumentIsNotPromoted)
+{
+  add_module("pkg",
+    "use @ffi_scalar[F32](x: I32, y: F32)\n"
+    "primitive Foreign\n"
+    "  fun apply(x: F32 = @ffi_scalar(1, 2)) => None\n");
+
+  const char* src =
+    "use \"pkg\"\n"
+    "use @ffi_scalar[F32](x: I32, ...)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @ffi_scalar(1)\n"
+    "    Foreign()";
+
+  TEST_COMPILE(src);
+
+  DO(for_calls("ffi_scalar", 2, [&](LLVMValueRef call)
+  {
+    EXPECT_EQ(LLVMCountParams(LLVMGetCalledValue(call)), 1u);
+    EXPECT_EQ(LLVMTypeOf(LLVMGetOperand(call, 1)), compile->f32);
+  }));
+}
+
+// The other way around. The C function comes from a declaration that says that
+// C takes an F32, and the call's own declaration has `...` there.
+TEST_P(CodegenFFIExtensionTest, ArgumentOfAnotherDeclarationIsNotPromoted)
+{
+  add_module("pkg",
+    "use @ffi_scalar[F32](x: I32, ...)\n"
+    "primitive Foreign\n"
+    "  fun apply(x: F32 = @ffi_scalar(1, F32(2))) => None\n");
+
+  const char* src =
+    "use \"pkg\"\n"
+    "use @ffi_scalar[F32](x: I32, y: F32)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @ffi_scalar(1, 2)\n"
+    "    Foreign()";
+
+  TEST_COMPILE(src);
+
+  unsigned calls = 0;
+  DO(for_calls("ffi_scalar", 2, [&](LLVMValueRef call)
+  {
+    calls++;
+    EXPECT_EQ(LLVMCountParams(LLVMGetCalledValue(call)), 2u);
+    EXPECT_EQ(LLVMTypeOf(LLVMGetOperand(call, 1)), compile->f32);
+  }));
+  EXPECT_GE(calls, 2u);
+}
+
+// The type of each argument is only known when the method is generated.
+TEST_P(CodegenFFIExtensionTest, VariadicArgumentsOfGenericTypesArePromoted)
+{
+  const char* src =
+    "use @ffi_i8[None](count: I32, ...)\n"
+    "use @ffi_alias[None](count: I32, ...)\n"
+    "use @ffi_field[None](count: I32, ...)\n"
+    "type Small is I8\n"
+    "class Holder[A: (I8 | U16 | F32)]\n"
+    "  let _x: A\n"
+    "  new create(x: A) => _x = consume x\n"
+    "  fun box call() => @ffi_field(1, _x)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    generic[I8](1)\n"
+    "    alias_type(1)\n"
+    "    Holder[I8](1).call()\n"
+    "  fun generic[A: (I8 | U16 | F32)](x: A) => @ffi_i8(1, x)\n"
+    "  fun alias_type(x: Small) => @ffi_alias(1, x)";
+
+  TEST_COMPILE(src);
+
+  for(const char* name : {"ffi_i8", "ffi_alias", "ffi_field"})
+  {
+    SCOPED_TRACE(name);
+    DO(for_calls(name, 2, [&](LLVMValueRef call)
+    {
+      LLVMValueRef arg = LLVMGetOperand(call, 1);
+      ASSERT_NE(LLVMIsASExtInst(arg), nullptr);
+      EXPECT_EQ(LLVMTypeOf(arg), compile->i32);
+    }));
+  }
+}
+
+// C returns a U64, so the upper half of the register isn't an extension of the
+// I32 that the call takes from it.
+TEST_P(CodegenFFIExtensionTest, NarrowerResultThanDeclaredHasNoExtension)
+{
+  const char* src =
+    "use @ffi_wide[U64]()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @ffi_wide[I32]()";
+
+  TEST_COMPILE(src);
+  check_extensions("ffi_wide", "-", 1);
+}
+
+TEST_P(CodegenFFIExtensionTest, IntrinsicArgumentsAreNotPromoted)
+{
+  const char* src =
+    "use @\"llvm.experimental.stackmap\"[None](id: U64, bytes: U32, ...)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    call(1, 2)\n"
+    "  fun call(a: I8, b: F32) =>\n"
+    "    @\"llvm.experimental.stackmap\"(0, 0, a, b)";
+
+  TEST_COMPILE(src);
+
+  DO(for_calls("llvm.experimental.stackmap", 4, [&](LLVMValueRef call)
+  {
+    EXPECT_EQ(LLVMTypeOf(LLVMGetOperand(call, 2)), compile->i8);
+    EXPECT_EQ(LLVMTypeOf(LLVMGetOperand(call, 3)), compile->f32);
+  }));
 }
 
 // C can call a bare function, and Pony can call a C function through a bare

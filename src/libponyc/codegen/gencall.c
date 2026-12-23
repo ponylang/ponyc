@@ -1669,48 +1669,90 @@ static call_eval_t gen_call_provided_args(compile_t* c, ast_t* ast,
   return CALL_EVAL_OK;
 }
 
+static LLVMAttributeRef extension_attribute(compile_t* c, const char* name)
+{
+  unsigned kind = LLVMGetEnumAttributeKindForName(name, strlen(name));
+  return LLVMCreateEnumAttribute(c->context, kind, 0);
+}
+
+// Returns the LLVM attribute for the way that C extends an int or an unsigned
+// int in its register, or NULL if it doesn't.
+static LLVMAttributeRef c_int_extension(compile_t* c)
+{
+  // The RISC-V psABI extends according to signedness up to 32 bits,
+  // then sign-extends from 32 bits to XLEN.
+  if((c->intptr == c->i64) && target_is_riscv(c->opt->triple))
+    return extension_attribute(c, "signext");
+
+  return NULL;
+}
+
+// Whether C converts a value of this type to an int after `...`.
+static bool is_smaller_than_int(ast_t* type)
+{
+  return is_bool(type) || is_literal(type, "U8") || is_literal(type, "I8") ||
+    is_literal(type, "U16") || is_literal(type, "I16");
+}
+
 // Returns the LLVM attribute for the way that C extends a value of the Pony
 // type `type` in its register, or NULL if it doesn't. ir_type is the LLVM type
 // of the value.
 static LLVMAttributeRef c_extension(compile_t* c, ast_t* type,
   LLVMTypeRef ir_type)
 {
-  const char* name = NULL;
-
   if(((ir_type == c->i1) && is_bool(type)) ||
     ((ir_type == c->i8) && is_literal(type, "U8")) ||
     ((ir_type == c->i16) && is_literal(type, "U16")))
-  {
-    name = "zeroext";
-  } else if(((ir_type == c->i8) && is_literal(type, "I8")) ||
-    ((ir_type == c->i16) && is_literal(type, "I16"))) {
-    name = "signext";
-  } else if((ir_type == c->i32) && (c->intptr == c->i64) &&
-    (is_literal(type, "I32") || is_literal(type, "U32")) &&
-    target_is_riscv(c->opt->triple)) {
-    // The RISC-V psABI extends according to signedness up to 32 bits,
-    // then sign-extends from 32 bits to XLEN.
-    name = "signext";
-  }
+    return extension_attribute(c, "zeroext");
 
-  if(name == NULL)
-    return NULL;
+  if(((ir_type == c->i8) && is_literal(type, "I8")) ||
+    ((ir_type == c->i16) && is_literal(type, "I16")))
+    return extension_attribute(c, "signext");
 
-  unsigned kind = LLVMGetEnumAttributeKindForName(name, strlen(name));
-  return LLVMCreateEnumAttribute(c->context, kind, 0);
+  if((ir_type == c->i32) &&
+    (is_literal(type, "I32") || is_literal(type, "U32")))
+    return c_int_extension(c);
+
+  return NULL;
 }
 
 // Extends argument `index` of a call to code that a C compiler can have
-// compiled. C promotes an argument after `...` to int. For the other arguments,
-// some C ABIs don't require the extension, but all of them allow it.
+// compiled. type is the Pony type of the parameter, or of the argument if it
+// comes after `...`. Some C ABIs don't require the extension, but all of them
+// allow it.
 static void extend_c_arg(compile_t* c, LLVMValueRef call, unsigned index,
   ast_t* type)
 {
-  LLVMAttributeRef attr = c_extension(c, type,
-    LLVMTypeOf(LLVMGetOperand(call, index)));
+  LLVMTypeRef ir_type = LLVMTypeOf(LLVMGetOperand(call, index));
+
+  // promote_c_arg made this argument an int, which has its own extension.
+  bool promoted = (ir_type == c->i32) && is_smaller_than_int(type);
+  LLVMAttributeRef attr = promoted ? c_int_extension(c) :
+    c_extension(c, type, ir_type);
 
   if(attr != NULL)
     LLVMAddCallSiteAttribute(call, index + 1, attr);
+}
+
+// Converts an argument after `...` as C does. A Bool or an integer that's
+// smaller than an int becomes an int, and an F32 becomes a double. LLVM doesn't
+// do this on every platform. type is the Pony type of the argument.
+static LLVMValueRef promote_c_arg(compile_t* c, LLVMValueRef value, ast_t* type)
+{
+  LLVMTypeRef ir_type = LLVMTypeOf(value);
+
+  if(ir_type == c->f32)
+    return LLVMBuildFPExt(c->builder, value, c->f64, "");
+
+  if((ir_type != c->i1) && (ir_type != c->i8) && (ir_type != c->i16))
+    return value;
+
+  pony_assert(is_smaller_than_int(type));
+
+  if(is_signed(type))
+    return LLVMBuildSExt(c->builder, value, c->i32, "");
+
+  return LLVMBuildZExt(c->builder, value, c->i32, "");
 }
 
 void gencall_extend_c_result(compile_t* c, LLVMValueRef func, ast_t* type)
@@ -2569,18 +2611,22 @@ bool gencall_ffi_types_match(compile_t* c, ast_t* ast, LLVMTypeRef type,
 // Generates an argument of an FFI call and converts it to the parameter's type.
 // d_param is the declared parameter: NULL or TK_ELLIPSIS for an argument after
 // the declared ones. param is the parameter's LLVM type: NULL if the LLVM
-// function has no parameter at this position.
+// function has no parameter at this position. The two can differ, because the
+// LLVM function can come from another declaration. C's conversions don't apply
+// to an intrinsic.
 static LLVMValueRef gen_ffi_arg(compile_t* c, ffi_decl_t* ffi_decl, ast_t* ast,
-  ast_t* arg, ast_t* d_param, LLVMTypeRef param)
+  ast_t* arg, ast_t* d_param, LLVMTypeRef param, bool intrinsic)
 {
   LLVMValueRef value = gen_expr(c, arg);
 
   if((value == NULL) || (value == GEN_NOVALUE))
     return value;
 
-  if((d_param != NULL) && (ast_id(d_param) != TK_ELLIPSIS))
+  deferred_reification_t* reify = c->frame->reify;
+  bool declared = (d_param != NULL) && (ast_id(d_param) != TK_ELLIPSIS);
+
+  if(declared)
   {
-    deferred_reification_t* reify = c->frame->reify;
     ast_t* p_type = deferred_reify(reify, ast_childidx(d_param, 1), c->opt);
     reach_type_t* pt = reach_type(c->reach, p_type, c->opt);
     pony_assert(pt != NULL);
@@ -2599,7 +2645,16 @@ static LLVMValueRef gen_ffi_arg(compile_t* c, ffi_decl_t* ffi_decl, ast_t* ast,
   }
 
   if(param == NULL)
+  {
+    if(!declared && !intrinsic)
+    {
+      ast_t* arg_type = deferred_reify(reify, ast_type(arg), c->opt);
+      value = promote_c_arg(c, value, arg_type);
+      ast_free_unattached(arg_type);
+    }
+
     return value;
+  }
 
   return cast_ffi_arg(c, ffi_decl, ast, value, param, "parameters");
 }
@@ -2678,7 +2733,7 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
     for(int i = 0; i < count; i++)
     {
       LLVMValueRef val = gen_ffi_arg(c, NULL, ast, arg, d_param,
-        f_params[i + arg_offset]);
+        f_params[i + arg_offset], false);
 
       if((val == NULL) || (val == GEN_NOVALUE))
       {
@@ -2872,7 +2927,7 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
   for(int i = 0; i < count; i++)
   {
     LLVMValueRef val = gen_ffi_arg(c, ffi_decl, ast, arg, d_param,
-      (i < param_count) ? f_params[i] : NULL);
+      (i < param_count) ? f_params[i] : NULL, intrinsic);
 
     if((val == NULL) || (val == GEN_NOVALUE))
     {
