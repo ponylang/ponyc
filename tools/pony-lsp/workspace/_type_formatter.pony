@@ -26,7 +26,7 @@ primitive _TypeFormatter
               let def = type_node.definitions()(0)?
               let def_name = def.apply(0)?
               if def_name.id() == TokenIds.tk_id() then
-                def_name.nice_name()
+                _with_this(def_name.nice_name())
               else
                 error
               end
@@ -38,15 +38,19 @@ primitive _TypeFormatter
               end
             end
 
-          // Check for type arguments
+          // Check for type arguments. Those of an anonymous type aren't in the
+          // source. The compiler passes on the type parameters around it.
+          let is_anonymous =
+            try (type_id.token_value() as String).at("$") else false end
           let type_args_str =
-            match \exhaustive\
+            match
               _find_child_by_type(
                 type_node,
                 TokenIds.tk_typeargs(),
                 2)
-            | let ta: AST box => _extract_typeargs(ta)
-            | None => ""
+            | let ta: AST box if not is_anonymous => _extract_typeargs(ta)
+            else
+              ""
             end
 
           // Check for capability
@@ -70,7 +74,7 @@ primitive _TypeFormatter
             else
               ""
             end
-          base_name + type_args_str + cap_str
+          base_name + type_args_str + cap_str + _extract_ephemeral(type_node, 4)
         else
           "?"
         end
@@ -121,7 +125,7 @@ primitive _TypeFormatter
           else
             ""
           end
-        base_name + type_args_str + cap_str
+        base_name + type_args_str + cap_str + _extract_ephemeral(type_node, 3)
       else
         "?"
       end
@@ -136,11 +140,13 @@ primitive _TypeFormatter
       // Type parameter reference
       try
         let child = type_node(0)?
-        if child.id() == TokenIds.tk_id() then
-          child.nice_name()
-        else
-          type_node.token_value() as String
-        end
+        let name =
+          if child.id() == TokenIds.tk_id() then
+            _with_this(child.nice_name())
+          else
+            type_node.token_value() as String
+          end
+        name + _extract_ephemeral(type_node, 2)
       else
         try
           type_node.token_value() as String
@@ -160,25 +166,50 @@ primitive _TypeFormatter
     | TokenIds.tk_arrow() =>
       // Arrow type: left->right
       try
-        let left_child = type_node(0)?
-        let left_cap = extract_capability(left_child.id())
-        let right = extract_type(type_node(1)?)
-        if left_cap.size() > 0 then
-          left_cap + "->" + right
-        else
-          right
-        end
+        let left_node = type_node(0)?
+        let cap = extract_capability(left_node.id())
+        let left =
+          if cap.size() > 0 then
+            cap
+          elseif left_node.id() == TokenIds.tk_arrow() then
+            // `->` is right-associative, so a viewpoint on the left needs them.
+            "(" + extract_type(left_node) + ")"
+          else
+            extract_type(left_node)
+          end
+        left + "->" + extract_type(type_node(1)?)
       else
         "?"
       end
+    | TokenIds.tk_thistype() => "this"
     else
       // For other type node types
       TokenIds.string(node_id)
     end
 
+  fun _with_this(name: String): String =>
+    """
+    Return `name` with the source text for `$This`. That's the type parameter
+    that the compiler puts in a lambda type for each `this`.
+    """
+    name.clone() .> replace("$This", "this")
+
+  fun _extract_ephemeral(type_node: AST box, idx: USize): String =>
+    """
+    Return the `^` or `!` of a type, which is its child at `idx`, or an empty
+    string if it has none.
+    """
+    try
+      let node = type_node(idx)?
+      if node.id() == TokenIds.tk_none() then "" else node.get_print() end
+    else
+      ""
+    end
+
   fun extract_capability(node_id: I32): String =>
     """
-    Extract capability string from a capability token ID.
+    Return the source text of a capability or a capability set, or an empty
+    string for any other token ID.
     """
     match node_id
     | TokenIds.tk_iso() => "iso"
@@ -187,6 +218,11 @@ primitive _TypeFormatter
     | TokenIds.tk_val() => "val"
     | TokenIds.tk_box() => "box"
     | TokenIds.tk_tag() => "tag"
+    | TokenIds.tk_cap_read() => "#read"
+    | TokenIds.tk_cap_send() => "#send"
+    | TokenIds.tk_cap_share() => "#share"
+    | TokenIds.tk_cap_alias() => "#alias"
+    | TokenIds.tk_cap_any() => "#any"
     else
       ""
     end
@@ -203,8 +239,13 @@ primitive _TypeFormatter
           let tp_name = tp_id.nice_name()
           let constraint =
             try
-              let constraint_node = type_param(1)?
-              ": " + extract_type(constraint_node)
+              // Without a written constraint, a type parameter is its own.
+              let constraint_type = extract_type(type_param(1)?)
+              if constraint_type != tp_name then
+                ": " + constraint_type
+              else
+                ""
+              end
             else
               ""
             end

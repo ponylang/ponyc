@@ -31,6 +31,7 @@ class val MethodInfo
   let params: String
   let return_type: String
   let docstring: String
+  let is_partial: Bool
 
   new val create(
     keyword': String,
@@ -39,7 +40,8 @@ class val MethodInfo
     type_params': String = "",
     params': String = "()",
     return_type': String = "",
-    docstring': String = "")
+    docstring': String = "",
+    is_partial': Bool = false)
   =>
     keyword = keyword'
     name = name'
@@ -48,6 +50,7 @@ class val MethodInfo
     params = params'
     return_type = return_type'
     docstring = docstring'
+    is_partial = is_partial'
 
 class val FieldInfo
   """
@@ -125,7 +128,7 @@ primitive HoverFormatter
     let signature =
       info.keyword + cap_str + " " + info.name +
       info.type_params + info.params +
-      info.return_type
+      info.return_type + if info.is_partial then " ?" else "" end
     let code_block = _wrap_code_block(consume signature)
     if info.docstring.size() > 0 then
       code_block + "\n\n" + info.docstring
@@ -309,7 +312,8 @@ primitive HoverFormatter
 
       let id = ast(1)?
       if id.id() == TokenIds.tk_id() then
-        let name = id.token_value() as String
+        let at = if ast(0)?.id() == TokenIds.tk_at() then "@" else "" end
+        let name: String = at + (id.token_value() as String)
 
         // Extract type parameters
         let type_params_str =
@@ -360,6 +364,10 @@ primitive HoverFormatter
             ""
           end
 
+        // Child 6 is the `?` of a partial method
+        let is_partial =
+          try ast(6)?.id() == TokenIds.tk_question() else false end
+
         MethodInfo(
           keyword,
           name,
@@ -367,7 +375,8 @@ primitive HoverFormatter
           type_params_str,
           params_str,
           return_type_str,
-          docstring)
+          docstring,
+          is_partial)
       else
         None
       end

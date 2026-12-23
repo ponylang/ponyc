@@ -306,6 +306,7 @@ primitive SignatureHelp
     end
     label = label + " "
     try
+      if def(0)?.id() == TokenIds.tk_at() then label = label + "@" end
       let name_node = def(1)?
       if name_node.id() == TokenIds.tk_id() then
         label = label + (name_node.token_value() as String)
@@ -345,5 +346,8 @@ primitive SignatureHelp
           label = label + ": " + rt_str
         end
       end
+    end
+    try
+      if def(6)?.id() == TokenIds.tk_question() then label = label + " ?" end
     end
     (label, offsets)
