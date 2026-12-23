@@ -4,6 +4,7 @@
 #include "gencall.h"
 #include "gentrace.h"
 #include "gencontrol.h"
+#include "gendesc.h"
 #include "genexpr.h"
 #include "gengc.h"
 #include "genreference.h"
@@ -795,6 +796,28 @@ static bool genfun_be(compile_t* c, reach_type_t* t, reach_method_t* m)
   LLVMValueRef* param_vals = (LLVMValueRef*)ponyint_pool_alloc_size(buf_size);
   LLVMGetParams(c_m->func, param_vals);
 
+  // 'this' can be of another reach type that is the same type. If one of those
+  // doesn't handle this message, let the sender of 'this' send its own.
+  if(!gencall_linked_actors_handle_message(c, t, m, ast_name(id)))
+  {
+    LLVMValueRef desc = gendesc_fetch(c, param_vals[0]);
+    LLVMValueRef own_desc = codegen_resolve_global(c,
+      ((compile_type_t*)t->c_type)->desc);
+    LLVMBasicBlockRef own_block = codegen_block(c, "own_type");
+    LLVMBasicBlockRef other_block = codegen_block(c, "other_type");
+    LLVMValueRef is_own = LLVMBuildICmp(c->builder, LLVMIntEQ, desc, own_desc,
+      "");
+    LLVMBuildCondBr(c->builder, is_own, own_block, other_block);
+
+    LLVMPositionBuilderAtEnd(c->builder, other_block);
+    LLVMValueRef sender = gendesc_vtable(c, desc, m->vtable_index);
+    LLVMValueRef ret = codegen_call(c, c_m->func_type, sender, param_vals,
+      m->param_count + 1, true);
+    genfun_build_ret(c, ret);
+
+    LLVMPositionBuilderAtEnd(c->builder, own_block);
+  }
+
   // Send the arguments in a message to 'this'.
   gen_send_message(c, m, param_vals, params);
 
@@ -1230,7 +1253,7 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
   // representations. Both must be behaviors or constructors: a concrete fun has
   // no handler, and a supertype's fun has no message type.
   //
-  // can_inline_message_send must reject a send that has no case here, which
+  // actor_handles_message must reject a send that has no case here, which
   // would be undefined behavior, and a send from a method with this mangled
   // name whose parameters trace differently from m's.
   if(t->underlying == TK_ACTOR)

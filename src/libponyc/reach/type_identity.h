@@ -1,0 +1,60 @@
+#ifndef REACH_TYPE_IDENTITY_H
+#define REACH_TYPE_IDENTITY_H
+
+#include <platform.h>
+#include "reach.h"
+#include "../ast/ast.h"
+#include "../pass/pass.h"
+
+PONY_EXTERN_C_BEGIN
+
+/** One type can be written in many ways: Box[(A | B)] and Box[(B | A)], or an
+ * alias and its body. Reach types are made by name, so one type can have
+ * several, each with its own descriptor, and `match` has to accept the
+ * descriptor of any of them. A type_identities_t finds the reach types that are
+ * one type. Reach links them through reach_type_t.next_same.
+ *
+ * Two reach types are the same if the type checker treats their types as
+ * equivalent, unless:
+ * - their values have different layouts, such as U8 and (U8 | U8).
+ * - one has X iso! or X trn! in its type arguments or elements where the other
+ *   has X tag or X box. `match` and tracing treat those differently until
+ *   #7012 is fixed.
+ * - one is a union with a member that another member includes, such as
+ *   (C ref | C box) and C box. They're one type only if the other member is a
+ *   trait, interface or intersection that the first matches with its exact
+ *   capability: with class C is T, (C ref | T ref) and T ref are one type, and
+ *   (C ref | T box) and T box aren't. #8212 is about unions like these.
+ * - they're traits, interfaces or intersections that are equivalent only by
+ *   their methods, and a member or type argument of either is X iso! or X trn!.
+ *
+ * The type checker's answers aren't transitive. It stops at its
+ * recursion-divergence guard when types nest too deeply, so it can accept A as
+ * B and B as C, and not A as C. All three are one type here if the program uses
+ * all three.
+ */
+type_identities_t* type_identities_new();
+
+void type_identities_free(type_identities_t* ids);
+
+/** Adds `type`, the type of a class, actor, primitive, struct or tuple that has
+ * t as its reach type. Returns false if it was already added.
+ */
+bool type_identities_add(type_identities_t* ids, reach_type_t* t, ast_t* type,
+  pass_opt_t* opt);
+
+/** `type` has t as its reach type. Returns a reach type that is the same type
+ * and isn't linked with t yet, or NULL if there's none.
+ */
+reach_type_t* type_identities_find(type_identities_t* ids, reach_type_t* t,
+  ast_t* type, pass_opt_t* opt);
+
+/** a and b are nominal types with one definition, or two tuples. Returns
+ * whether the type checker treats their type arguments, or their elements, as
+ * equivalent.
+ */
+bool equivalent_elements(ast_t* a, ast_t* b, pass_opt_t* opt);
+
+PONY_EXTERN_C_END
+
+#endif

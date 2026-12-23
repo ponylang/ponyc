@@ -1,4 +1,5 @@
 #include "reach.h"
+#include "type_identity.h"
 #include "reach_subtype.h"
 #include "../ast/astbuild.h"
 #include "../codegen/gencall.h"
@@ -125,15 +126,52 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
 //    plus its test suite never builds a type bigger than ~130 nodes, so 2048 is
 //    generous headroom.
 //
-// (Both are a different axis from genname.c's MAX_ALIAS_DEPTH, which bounds
-// recursive *type alias* unfolding.)
+//    A type can double in what its aliases expand to and not in how it's
+//    written. REACH_EXPANDED_SIZE_LIMIT catches that. It's higher, because a
+//    program can use an alias to write a big type that doesn't grow: with `type
+//    Row[X] is (X, X, X, X, X, X, X, X)`, Row[Row[A]] has A in it 64 times.
+//
+// (Both are a different axis from GENNAME_MAX_ALIAS_DEPTH, which bounds how
+// many nested aliases a type's name unfolds.)
 #define REACH_TYPE_DEPTH_LIMIT 128
 #define REACH_TYPE_SIZE_LIMIT 2048
+#define REACH_EXPANDED_SIZE_LIMIT 8192
+
+// How many levels of nesting a generic alias counts as. The type checker
+// unfolds the aliases in a type again each time that it compares the type, so a
+// chain of types with nested aliases has to stop sooner than one without them.
+#define REACH_ALIAS_DEPTH 4
+
+// The body of a generic alias that is being measured, and the reference to the
+// alias. `outer` is the body that has the reference in it, or NULL if it isn't
+// in one.
+typedef struct alias_body_t
+{
+  ast_t* alias;
+  struct alias_body_t* outer;
+} alias_body_t;
+
+static ast_t* alias_typearg(ast_t* alias, ast_t* typeparamref)
+{
+  AST_GET_CHILDREN((ast_t*)ast_data(alias), id, typeparams);
+  ast_t* typearg = ast_child(ast_childidx(alias, 1));
+
+  for(ast_t* p = ast_child(typeparams); (p != NULL) && (typearg != NULL);
+    p = ast_sibling(p))
+  {
+    if(ast_name(ast_child(p)) == ast_name(ast_child(typeparamref)))
+      return typearg;
+
+    typearg = ast_sibling(typearg);
+  }
+
+  return NULL;
+}
 
 // Accumulate the AST node count of a type subtree into *count, stopping the
 // descent as soon as it exceeds the limit so the walk stays O(limit) even on a
 // pathologically large (e.g. exponentially branching) input.
-static void reach_type_size_acc(ast_t* type, size_t* count)
+static void reach_written_size_acc(ast_t* type, size_t* count)
 {
   if(*count > REACH_TYPE_SIZE_LIMIT)
     return;
@@ -141,17 +179,72 @@ static void reach_type_size_acc(ast_t* type, size_t* count)
   (*count)++;
 
   for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
-    reach_type_size_acc(child, count);
+    reach_written_size_acc(child, count);
 }
 
-// AST node count of a type, capped: returns the true size if it is at most
-// REACH_TYPE_SIZE_LIMIT, otherwise some value greater than the limit. Used to
-// detect branching runaway generic instantiation in add_nominal and add_rmethod.
-static size_t reach_type_size(ast_t* type)
+// As reach_written_size_acc, but the type arguments of an alias count once for
+// each use of the type parameter in what the alias expands to: with `type T[X]
+// is (X, X)`, T[T[A]] has one more alias than T[A] and is twice as big. Of the
+// alias's body, only the aliases in it count, because the rest doesn't grow.
+// `body` is the body that has `type` in it, or NULL. A recursive alias isn't
+// expanded again inside its own body.
+static void reach_expanded_size_acc(ast_t* type, alias_body_t* body,
+  size_t* count)
 {
-  size_t count = 0;
-  reach_type_size_acc(type, &count);
-  return count;
+  if(*count > REACH_EXPANDED_SIZE_LIMIT)
+    return;
+
+  if((body != NULL) && (ast_id(type) == TK_TYPEPARAMREF))
+  {
+    ast_t* typearg = alias_typearg(body->alias, type);
+
+    if(typearg != NULL)
+      reach_expanded_size_acc(typearg, body->outer, count);
+
+    return;
+  }
+
+  bool alias = ast_id(type) == TK_TYPEALIASREF;
+
+  if((body == NULL) || alias)
+    (*count)++;
+
+  if(alias && (ast_id(ast_childidx(type, 1)) != TK_NONE))
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    alias_body_t* b = body;
+
+    while((b != NULL) && ((ast_t*)ast_data(b->alias) != def))
+      b = b->outer;
+
+    if(b == NULL)
+    {
+      alias_body_t inner = {type, body};
+      reach_expanded_size_acc(ast_childidx(def, 3), &inner, count);
+      return;
+    }
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    reach_expanded_size_acc(child, body, count);
+}
+
+// Whether a type is over a size limit, as it's written or as its aliases
+// expand. Neither covers the other, because an alias can leave out a type
+// argument that grows: with `type Keep[X, Y] is Array[X]`, Keep[A, (A, A)]
+// expands to Array[A]. Used to detect branching runaway generic instantiation
+// in add_nominal and add_rmethod.
+static bool reach_type_too_big(ast_t* type)
+{
+  size_t written = 0;
+  reach_written_size_acc(type, &written);
+
+  if(written > REACH_TYPE_SIZE_LIMIT)
+    return true;
+
+  size_t expanded = 0;
+  reach_expanded_size_acc(type, NULL, &expanded);
+  return expanded > REACH_EXPANDED_SIZE_LIMIT;
 }
 
 static size_t reach_type_depth(ast_t* type);
@@ -184,11 +277,10 @@ static size_t reach_siblings_max_depth(ast_t* first)
 // generic instantiation in add_nominal and add_rmethod. Only ever called on
 // types that already passed the size check, so it is bounded by that.
 //
-// Aliases are not unfolded: a recursive alias (e.g. `type Tree is (None |
-// Array[Tree])`) would unfold forever, and an alias resolves to a bounded type
-// regardless, so it can't be the source of the unbounded instantiation we're
-// detecting — when add_type resolves an alias to its underlying nominal, that
-// nominal is measured by the add_nominal check.
+// A generic alias is REACH_ALIAS_DEPTH + the deepest of its type arguments: a
+// class that instantiates itself with Alias[A] grows by one alias per step. An
+// alias isn't unfolded, because a recursive one (e.g. `type Tree is (None |
+// Array[Tree])`) would unfold forever.
 static size_t reach_type_depth(ast_t* type)
 {
   switch(ast_id(type))
@@ -197,6 +289,16 @@ static size_t reach_type_depth(ast_t* type)
       // typeargs is the third child; ast_child of a non-generic nominal's
       // TK_NONE typeargs is NULL, giving depth 1.
       return 1 + reach_siblings_max_depth(ast_child(ast_childidx(type, 2)));
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* typearg = ast_child(ast_childidx(type, 1));
+
+      if(typearg == NULL)
+        return 1;
+
+      return REACH_ALIAS_DEPTH + reach_siblings_max_depth(typearg);
+    }
 
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
@@ -224,7 +326,8 @@ static void report_type_size_exceeded(reach_t* r, ast_t* ast, pass_opt_t* opt)
     "a generic instantiation produced a type argument that grew too large "
     "during reachability analysis. This usually means a generic function or "
     "type instantiates itself with an ever-growing type argument; infinitely "
-    "recursive generic types are not supported");
+    "recursive generic types are not supported. The type arguments of a type "
+    "alias count once for each time that the alias uses them");
 }
 
 static void report_type_depth_exceeded(reach_t* r, ast_t* ast, pass_opt_t* opt)
@@ -237,7 +340,8 @@ static void report_type_depth_exceeded(reach_t* r, ast_t* ast, pass_opt_t* opt)
     "reached the maximum type instantiation depth of %d during reachability "
     "analysis. This usually means a generic function or type instantiates "
     "itself with an ever-growing type argument; infinitely recursive generic "
-    "types are not supported", REACH_TYPE_DEPTH_LIMIT);
+    "types are not supported. A generic type alias counts as %d levels",
+    REACH_TYPE_DEPTH_LIMIT, REACH_ALIAS_DEPTH);
 }
 
 static size_t reach_method_hash(reach_method_t* m)
@@ -2043,7 +2147,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
     // so short-circuiting on size keeps the depth walk bounded.
     if(typeargs != NULL)
     {
-      if(reach_type_size(typeargs) > REACH_TYPE_SIZE_LIMIT)
+      if(reach_type_too_big(typeargs))
         report_type_size_exceeded(r, m->fun->ast, opt);
       else if(reach_siblings_max_depth(ast_child(typeargs)) >
         REACH_TYPE_DEPTH_LIMIT)
@@ -2062,6 +2166,14 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
     // Add the method to any subtypes.
     add_rmethod_to_subtypes(r, t, n, m, opt);
+
+    // A message for a behavior of t can go to an actor of another reach type
+    // that is the same type, whose dispatch function has to handle it.
+    if(n->id == TK_BE)
+    {
+      for(reach_type_t* s = t->next_same; s != t; s = s->next_same)
+        add_rmethod_to_subtype(r, s, n, m, false, opt);
+    }
   }
 
   return m;
@@ -2091,6 +2203,42 @@ static void add_methods_to_type(reach_t* r, reach_type_t* from,
     }
 
     pony_assert(reach_mangled_size(&n->r_mangled) == size);
+  }
+
+  free_items(names, count);
+}
+
+// Adds the reached behaviors of `from` to `to`, an actor that is the same type.
+static void add_behaviors_to_same_type(reach_t* r, reach_type_t* from,
+  reach_type_t* to, pass_opt_t* opt)
+{
+  size_t count;
+  reach_method_name_t** names = method_names_in(&from->methods, &count);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    reach_method_name_t* n = names[i];
+
+    if(n->id != TK_BE)
+      continue;
+
+    // Adding a behavior to `to` can add it to `from` with the parameter types
+    // that `to` has for it.
+    size_t m_count = reach_mangled_size(&n->r_mangled);
+    size_t size = m_count * sizeof(reach_method_t*);
+    reach_method_t** methods = (reach_method_t**)ponyint_pool_alloc_size(size);
+    size_t j = HASHMAP_BEGIN;
+
+    for(size_t k = 0; k < m_count; k++)
+      methods[k] = reach_mangled_next(&n->r_mangled, &j);
+
+    for(size_t k = 0; k < m_count; k++)
+    {
+      add_rmethod_to_subtype(r, to, n, methods[k],
+        member_rejects_typeargs(from, n, methods[k], opt), opt);
+    }
+
+    ponyint_pool_free_size(size, methods);
   }
 
   free_items(names, count);
@@ -2180,6 +2328,12 @@ typedef struct reach_stopped_pair_t
   reach_type_t* abstract;
 } reach_stopped_pair_t;
 
+bool reach_has_subtype(reach_type_t* abstract, reach_type_t* concrete)
+{
+  size_t index = HASHMAP_UNKNOWN;
+  return reach_type_cache_get(&abstract->subtypes, concrete, &index) != NULL;
+}
+
 static void add_subtype_edge(reach_t* r, reach_type_t* abstract,
   reach_type_t* concrete, pass_opt_t* opt)
 {
@@ -2192,6 +2346,15 @@ static void add_subtype_edge(reach_t* r, reach_type_t* abstract,
 
   if(concrete->can_be_boxed)
     add_internal(r, abstract, "__digestof", opt);
+
+  // A match can take an object of another reach type that is the same type as
+  // `concrete`, and `concrete` can be used as `abstract`. The type checker can
+  // accept one and not the other when its recursion-divergence guard stops it.
+  for(reach_type_t* s = concrete->next_same; s != concrete; s = s->next_same)
+  {
+    if(!reach_has_subtype(abstract, s))
+      add_subtype_edge(r, abstract, s, opt);
+  }
 }
 
 // A pair whose check stopped solely due to the recursion-divergence guard
@@ -2679,6 +2842,7 @@ static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   t->ast_cap = ast_dup(type);
   type_normalize_caps(t->ast_cap);
   t->type_id = (uint32_t)-1;
+  t->next_same = t;
 
   ast_set_scope(t->ast, NULL);
   ast_set_scope(t->ast_cap, NULL);
@@ -2690,7 +2854,10 @@ static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   return t;
 }
 
-static void mark_typeargs_differ(reach_t* r, reach_type_t* t, ast_t* type,
+static void add_type_to_reach_type(reach_t* r, reach_type_t* t, ast_t* type,
+  pass_opt_t* opt);
+
+static void link_type_with_same_name(reach_t* r, reach_type_t* t, ast_t* type,
   pass_opt_t* opt);
 
 static bool may_be_ephemeral(ast_t* type);
@@ -2727,11 +2894,11 @@ static bool members_may_be_ephemeral(ast_t* type)
   return false;
 }
 
-// Calls mark_typeargs_differ on each nominal type inside type, a union,
-// intersection or tuple, unfolding aliases. A reach type's name drops
-// ephemerality, so when type's reach type already exists, the nominal types
-// inside type can differ from those in that reach type's AST.
-static void mark_member_typeargs_differ(reach_t* r, ast_t* type,
+// Adds each nominal type and tuple inside type, a union, intersection or tuple,
+// to its reach type, unfolding aliases. A reach type's name drops ephemerality,
+// so when type's reach type already exists, the types inside type can differ
+// from those in that reach type's AST.
+static void add_members_to_reach_types(reach_t* r, ast_t* type,
   pass_opt_t* opt)
 {
   for(ast_t* child = ast_child(type); child != NULL;
@@ -2757,14 +2924,24 @@ static void mark_member_typeargs_differ(reach_t* r, ast_t* type,
         reach_type_t* t = reach_type(r, member, opt);
 
         if(t != NULL)
-          mark_typeargs_differ(r, t, member, opt);
+          add_type_to_reach_type(r, t, member, opt);
+        break;
+      }
+
+      case TK_TUPLETYPE:
+      {
+        reach_type_t* t = reach_type(r, member, opt);
+
+        if(t != NULL)
+          link_type_with_same_name(r, t, member, opt);
+
+        add_members_to_reach_types(r, member, opt);
         break;
       }
 
       case TK_UNIONTYPE:
       case TK_ISECTTYPE:
-      case TK_TUPLETYPE:
-        mark_member_typeargs_differ(r, member, opt);
+        add_members_to_reach_types(r, member, opt);
         break;
 
       default: {}
@@ -2783,7 +2960,7 @@ static reach_type_t* add_isect_or_union(reach_t* r, ast_t* type,
   if(t != NULL)
   {
     if(members_may_be_ephemeral(type) || members_may_be_ephemeral(t->ast))
-      mark_member_typeargs_differ(r, type, opt);
+      add_members_to_reach_types(r, type, opt);
 
     return t;
   }
@@ -2816,6 +2993,9 @@ static reach_type_t* add_isect_or_union(reach_t* r, ast_t* type,
   return t;
 }
 
+static void link_with_same_types(reach_t* r, reach_type_t* t, ast_t* type,
+  pass_opt_t* opt);
+
 static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
 {
   if(contains_dontcare(type))
@@ -2826,7 +3006,10 @@ static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
   if(t != NULL)
   {
     if(members_may_be_ephemeral(type) || members_may_be_ephemeral(t->ast))
-      mark_member_typeargs_differ(r, type, opt);
+    {
+      link_type_with_same_name(r, t, type, opt);
+      add_members_to_reach_types(r, type, opt);
+    }
 
     return t;
   }
@@ -2848,6 +3031,7 @@ static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
       t->field_count * sizeof(reach_field_t));
 
   reach_index_type(r, t);
+  link_with_same_types(r, t, t->ast, opt);
   add_traits_to_type(r, t, opt);
   add_internal(r, t, "__is", opt);
   add_internal(r, t, "__digestof", opt);
@@ -2877,25 +3061,6 @@ static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
   return t;
 }
 
-// Whether the nominal types a and b, which have the same definition, have
-// equivalent type arguments.
-static bool same_typeargs(ast_t* a, ast_t* b, pass_opt_t* opt)
-{
-  ast_t* a_arg = ast_child(ast_childidx(a, 2));
-  ast_t* b_arg = ast_child(ast_childidx(b, 2));
-
-  while((a_arg != NULL) && (b_arg != NULL))
-  {
-    if(!is_eqtype(a_arg, b_arg, NULL, opt))
-      return false;
-
-    a_arg = ast_sibling(a_arg);
-    b_arg = ast_sibling(b_arg);
-  }
-
-  return (a_arg == NULL) && (b_arg == NULL);
-}
-
 // Whether a node under type is an ephemeral capability or a type alias, which
 // can name an ephemeral type.
 static bool may_be_ephemeral(ast_t* type)
@@ -2911,25 +3076,155 @@ static bool may_be_ephemeral(ast_t* type)
   return false;
 }
 
-// Sets t->typeargs_differ if type, which has t as its reach type, has type
-// arguments that aren't equivalent to those of t->ast. Two types with one
-// reach type have one name, so their type arguments can differ only in
-// ephemerality, which an alias can hide.
-static void mark_typeargs_differ(reach_t* r, reach_type_t* t, ast_t* type,
+// Whether the type checker treats each two of the types that are linked with t
+// as equivalent. It can treat two of them as different, because its answers
+// aren't transitive (type_identity.h).
+static bool same_types_are_equivalent(reach_type_t* t, pass_opt_t* opt)
+{
+  reach_type_t* a = t;
+
+  do
+  {
+    for(reach_type_t* b = a->next_same; b != t; b = b->next_same)
+    {
+      if(!equivalent_elements(a->ast, b->ast, opt))
+        return false;
+    }
+
+    a = a->next_same;
+  } while(a != t);
+
+  return true;
+}
+
+// The reach types that t is linked with, and t itself. Free the array with
+// free_items.
+static reach_type_t** linked_types(reach_type_t* t, size_t* count)
+{
+  *count = 1;
+
+  for(reach_type_t* s = t->next_same; s != t; s = s->next_same)
+    (*count)++;
+
+  reach_type_t** items = (reach_type_t**)ponyint_pool_alloc_size(
+    *count * sizeof(reach_type_t*));
+  reach_type_t* s = t;
+
+  for(size_t i = 0; i < *count; i++)
+  {
+    items[i] = s;
+    s = s->next_same;
+  }
+
+  return items;
+}
+
+// Makes t and s, and the reach types that they're linked with, one type. Each
+// gets the supertypes and reached behaviors of the others.
+static void link_same_types(reach_t* r, reach_type_t* t, reach_type_t* s,
   pass_opt_t* opt)
 {
-  if(t->typeargs_differ)
+  pony_assert(!reach_same_type(t, s));
+
+  size_t t_count;
+  size_t s_count;
+  reach_type_t** t_types = linked_types(t, &t_count);
+  reach_type_t** s_types = linked_types(s, &s_count);
+
+  // This joins the two rings.
+  reach_type_t* next = t->next_same;
+  t->next_same = s->next_same;
+  s->next_same = next;
+
+  reach_type_t* from[2] = {t, s};
+  reach_type_t* to[2] = {s, t};
+
+  for(int i = 0; i < 2; i++)
+  {
+    size_t count;
+    reach_type_t** supertypes = types_in(&from[i]->subtypes, &count);
+
+    for(size_t j = 0; j < count; j++)
+    {
+      if(!reach_has_subtype(supertypes[j], to[i]))
+        add_subtype_edge(r, supertypes[j], to[i], opt);
+    }
+
+    free_items(supertypes, count);
+  }
+
+  // add_subtype_edge gives a supertype to every linked type, but
+  // add_behaviors_to_same_type gives a behavior to one type. Adding a behavior
+  // can also link another type with these. So this goes over every pair.
+  if(t->underlying == TK_ACTOR)
+  {
+    for(size_t i = 0; i < t_count; i++)
+    {
+      for(size_t j = 0; j < s_count; j++)
+      {
+        add_behaviors_to_same_type(r, t_types[i], s_types[j], opt);
+        add_behaviors_to_same_type(r, s_types[j], t_types[i], opt);
+      }
+    }
+  }
+
+  free_items(t_types, t_count);
+  free_items(s_types, s_count);
+
+  if(!r->any_typeargs_differ && !same_types_are_equivalent(t, opt))
+    r->any_typeargs_differ = true;
+}
+
+// Links t with the reach types that are the same as type, which has t as its
+// reach type.
+static void link_with_same_types(reach_t* r, reach_type_t* t, ast_t* type,
+  pass_opt_t* opt)
+{
+  if(!type_identities_add(r->identities, t, type, opt))
     return;
 
+  reach_type_t* s;
+
+  while((s = type_identities_find(r->identities, t, type, opt)) != NULL)
+    link_same_types(r, t, s, opt);
+}
+
+// Links t with the reach types that are the same as type, which has the same
+// name as t->ast and can differ from it in ephemerality. The type checker can
+// treat a third type as equivalent to type and not to t->ast.
+static void link_type_with_same_name(reach_t* r, reach_type_t* t, ast_t* type,
+  pass_opt_t* opt)
+{
+  ast_t* normalized = replace_cap_and_ephemeral(type, TK_REF, TK_NONE);
+  type_normalize_caps(normalized);
+  link_with_same_types(r, t, normalized, opt);
+  ast_free_unattached(normalized);
+}
+
+// Adds type to the types that have t as their reach type. They have one name,
+// so their type arguments can differ only in ephemerality, which an alias can
+// hide. Traits and interfaces aren't linked with other reach types here, so for
+// those this only records that the type arguments differ.
+static void add_type_to_reach_type(reach_t* r, reach_type_t* t, ast_t* type,
+  pass_opt_t* opt)
+{
   if(!may_be_ephemeral(ast_childidx(type, 2)) &&
     !may_be_ephemeral(ast_childidx(t->ast, 2)))
     return;
 
-  if(!same_typeargs(type, t->ast, opt))
+  if(!t->typeargs_differ)
   {
+    if(equivalent_elements(type, t->ast, opt))
+      return;
+
     t->typeargs_differ = true;
     r->any_typeargs_differ = true;
   }
+
+  if((t->underlying == TK_INTERFACE) || (t->underlying == TK_TRAIT))
+    return;
+
+  link_type_with_same_name(r, t, type, opt);
 }
 
 static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
@@ -2938,7 +3233,7 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
 
   if(t != NULL)
   {
-    mark_typeargs_differ(r, t, type, opt);
+    add_type_to_reach_type(r, t, type, opt);
     return t;
   }
 
@@ -2958,7 +3253,7 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
   // is safe: the build fails before painting/codegen would read those. Size is
   // checked before depth so the (bounded) size walk short-circuits the
   // otherwise-exponential depth walk on a branching argument.
-  if(reach_type_size(type) > REACH_TYPE_SIZE_LIMIT)
+  if(reach_type_too_big(type))
     report_type_size_exceeded(r, def, opt);
   else if(reach_type_depth(type) > REACH_TYPE_DEPTH_LIMIT)
     report_type_depth_exceeded(r, def, opt);
@@ -2985,6 +3280,8 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
       break;
 
     case TK_PRIMITIVE:
+      link_with_same_types(r, t, t->ast, opt);
+
       if(is_machine_word(type))
       {
         // A machine word is passed by value, so it can't have the mangle of a
@@ -3001,12 +3298,14 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
 
     case TK_STRUCT:
     case TK_CLASS:
+      link_with_same_types(r, t, t->ast, opt);
       add_traits_to_type(r, t, opt);
       add_special(r, t, type, "_final", opt);
       add_fields(r, t, opt);
       break;
 
     case TK_ACTOR:
+      link_with_same_types(r, t, t->ast, opt);
       add_traits_to_type(r, t, opt);
       add_special(r, t, type, "_event_notify", opt);
       add_special(r, t, type, "_final", opt);
@@ -3738,6 +4037,7 @@ reach_t* reach_new()
   r->limit_exceeded = false;
   r->any_typeargs_differ = false;
   r->by_value_ffi = NULL;
+  r->identities = type_identities_new();
   r->stopped = NULL;
   r->stopped_count = 0;
   r->stopped_size = 0;
@@ -3759,6 +4059,7 @@ void reach_free(reach_t* r)
   reach_instrument_report(r);
 #endif
 
+  type_identities_free(r->identities);
   reach_type_cache_destroy(&r->concretes);
   reach_type_cache_destroy(&r->traits);
   reach_types_destroy(&r->types);
@@ -3805,7 +4106,7 @@ reach_type_t* reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   return reach_types_get(&r->types, &k, &index);
 }
 
-bool reach_same_nominal(ast_t* a, ast_t* b, pass_opt_t* opt)
+bool reach_same_nominal(reach_t* r, ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   pony_assert((ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL));
 
@@ -3817,7 +4118,41 @@ bool reach_same_nominal(ast_t* a, ast_t* b, pass_opt_t* opt)
   if(genname_type(a, opt->strtab) == genname_type(b, opt->strtab))
     return true;
 
-  return same_typeargs(a, b, opt);
+  reach_type_t* a_type = reach_type(r, a, opt);
+  reach_type_t* b_type = reach_type(r, b, opt);
+
+  if((a_type != NULL) && (b_type != NULL) && reach_same_type(a_type, b_type))
+    return true;
+
+  return equivalent_elements(a, b, opt);
+}
+
+bool reach_same_type(reach_type_t* a, reach_type_t* b)
+{
+  reach_type_t* s = a;
+
+  do
+  {
+    if(s == b)
+      return true;
+
+    s = s->next_same;
+  } while(s != a);
+
+  return false;
+}
+
+reach_type_t* reach_instance_type(reach_type_t* t)
+{
+  reach_type_t* first = t;
+
+  for(reach_type_t* s = t->next_same; s != t; s = s->next_same)
+  {
+    if(s->type_id < first->type_id)
+      first = s;
+  }
+
+  return first;
 }
 
 reach_type_t* reach_type_name(reach_t* r, const char* name, pass_opt_t* opt)

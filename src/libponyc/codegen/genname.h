@@ -6,9 +6,19 @@
 
 PONY_EXTERN_C_BEGIN
 
+/// How many nested type aliases a type's name unfolds. An alias nested deeper
+/// than that is in the name as a reference.
+#define GENNAME_MAX_ALIAS_DEPTH 64
+
 const char* genname_type(ast_t* ast, strtable_t* strtab);
 
 const char* genname_type_and_cap(ast_t* ast, strtable_t* strtab);
+
+/** A name for a type as it's written: aliases are in it by name, not unfolded,
+ * and it has each ^. Two different types never have the same written name, but
+ * one type can have several.
+ */
+const char* genname_written_type(ast_t* ast, strtable_t* strtab);
 
 const char* genname_alloc(const char* type, strtable_t* strtab);
 

@@ -15,6 +15,7 @@ typedef struct reach_method_name_t reach_method_name_t;
 typedef struct reach_field_t reach_field_t;
 typedef struct reach_param_t reach_param_t;
 typedef struct reach_type_t reach_type_t;
+typedef struct type_identities_t type_identities_t;
 
 DECLARE_STACK(reach_method_stack, reach_method_stack_t, reach_method_t);
 DECLARE_STACK(reach_literal_stack, reach_literal_stack_t, reach_type_t);
@@ -151,6 +152,13 @@ struct reach_type_t
   // G[String iso] and G[String iso^]. Code generation reads only
   // reach_t.any_typeargs_differ; this field saves repeating the check.
   bool typeargs_differ;
+
+  // The next reach type that is the same type at run time, such as
+  // Box[(B | A)] for Box[(A | B)]. They form a ring, and a type with no other
+  // is a ring of one. Each has its own descriptor, and an object with one of
+  // them is an object of all of them (type_identity.h). They have the same
+  // supertypes.
+  reach_type_t* next_same;
   uint16_t literal_mutation_exclusions;
   list_t* nested_literals;
 
@@ -178,16 +186,19 @@ typedef struct reach_t
   uint32_t total_type_count;
   uint32_t trait_type_count;
 
-  // Whether any reach type has typeargs_differ set.
+  type_identities_t* identities;
+
+  // Whether any reach type has typeargs_differ set, or the type checker doesn't
+  // treat two types that are linked by next_same as equivalent.
   bool any_typeargs_differ;
 
   // The FFI declarations with `\by_value\` that reachable calls use, in the
   // order that reach finds them.
   list_t* by_value_ffi;
 
-  // Set when reachability aborted because a generic instantiation exceeded
-  // REACH_TYPE_DEPTH_LIMIT or REACH_TYPE_SIZE_LIMIT. Per-run and transient: a
-  // run that sets it fails the build.
+  // Set when reachability aborted because a generic instantiation exceeded one
+  // of the limits in reach.c. Per-run and transient: a run that sets it fails
+  // the build.
   bool limit_exceeded;
 
   // The pairs of a concrete type and an abstract type whose subtype check
@@ -222,11 +233,26 @@ ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
 reach_type_t* reach_type(reach_t* r, ast_t* type, pass_opt_t* opt);
 
 /** Returns whether the nominal types a and b are the same nominal type: they
- * have the same reach type, or the same definition and equivalent type
- * arguments, such as S[(A | B)] and S[(B | A)]. Equivalent types can have
- * separate reach types and descriptors, though they have the same layout.
+ * have the same reach type, or reach types that are linked by next_same, such
+ * as S[(A | B)] and S[(B | A)], or the same definition and equivalent type
+ * arguments, such as S[String iso!] and S[String tag]. Those can have separate
+ * reach types and descriptors, and even different layouts: a field with the
+ * type X is a machine word in S[U8] and a pointer in S[(U8 | U8)].
  */
-bool reach_same_nominal(ast_t* a, ast_t* b, pass_opt_t* opt);
+bool reach_same_nominal(reach_t* r, ast_t* a, ast_t* b, pass_opt_t* opt);
+
+/** Returns whether a and b are the same type at run time: one reach type, or
+ * two that are linked by next_same.
+ */
+bool reach_same_type(reach_type_t* a, reach_type_t* b);
+
+/// Returns whether reach recorded `concrete` as a subtype of `abstract`.
+bool reach_has_subtype(reach_type_t* abstract, reach_type_t* concrete);
+
+/** The reach type whose instance a primitive has. Reach types that are the same
+ * type share one instance, so `is` is true for them.
+ */
+reach_type_t* reach_instance_type(reach_type_t* t);
 
 reach_type_t* reach_type_name(reach_t* r, const char* name, pass_opt_t* opt);
 

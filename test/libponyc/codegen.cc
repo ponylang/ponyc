@@ -7837,9 +7837,9 @@ TEST_F(CodegenTest, TraceHolderMemberOrderSharesOneFunction)
   EXPECT_EQ(first, second);
 }
 
-// A program that takes the #8005 fallback traces a union's members in order,
-// so in such a program, holder types that differ only in that order keep
-// separate trace functions.
+// A program that takes the fallback (gentrace.c, takes_fallback) traces a
+// union's members in order, so in such a program, holder types that differ only
+// in that order keep separate trace functions.
 TEST_F(CodegenTest, TraceHolderMemberOrderKeepsSeparateFunctionsInFallback)
 {
   const char* src =
@@ -9649,7 +9649,7 @@ static bool desc_has_traced_element(compile_t* compile, pass_opt_t* opt,
 // The source of a program that boxes a tuple with an object element and a
 // tuple of machine words. With fallback, it also uses one generic type with
 // type arguments that differ only in ephemerality, which makes the program
-// take the #8005 fallback.
+// take the fallback.
 static std::string boxed_tuples_src(bool fallback)
 {
   std::string src =
@@ -9673,7 +9673,7 @@ static std::string boxed_tuples_src(bool fallback)
 }
 
 // A boxed tuple's descriptor has no trace function: code that walks its
-// fields traces its elements. In a program that takes the #8005 fallback, a
+// fields traces its elements. In a program that takes the fallback, a
 // tuple with an element to trace still has a trace function.
 TEST_F(CodegenTest, TraceBoxedTupleHasTraceFunctionOnlyInFallback)
 {
@@ -9690,7 +9690,7 @@ TEST_F(CodegenTest, TraceBoxedTupleHasTraceFunctionOnlyInFallback)
 
 // PONY_TUPLE_HAS_TRACED_ELEMENT is set on the descriptor of a tuple with an
 // element the GC traces and not on one of machine words, whether or not the
-// program takes the #8005 fallback.
+// program takes the fallback.
 TEST_F(CodegenTest, TraceTupleFlagMarksTracedElements)
 {
   for(bool fallback : {false, true})
@@ -11238,7 +11238,7 @@ TEST_F(CodegenTest, ReorderedUnionWithAnotherTraceTypeCallsSender)
 // to an actor whose behaviour takes (Baz iso | Bar val | Foo iso), traces at
 // the send site: the two parameter types trace the same way, so the sender and
 // the actor's dispatch call one holder trace function. A program that takes
-// the #8005 fallback keeps member order in its holder keys, so there the send
+// the fallback keeps member order in its holder keys, so there the send
 // goes to the actor's sender and isn't traced at the send site.
 TEST_F(CodegenTest, TraceHolderTraitSendWithReorderedUnionIsInlined)
 {

@@ -1,0 +1,16 @@
+union order: true true
+intersection order: true true
+union in a tuple: true true
+union in a type argument: true true
+alias in itself: true true
+recursive alias: true true
+unused type argument: true true
+interfaces: true true
+trait and empty interface: true true
+lambda types: true true
+iso and iso^: true true
+different members: false false
+different nested alias: false false
+different interfaces: false false
+different traits: false false
+different capabilities: false false

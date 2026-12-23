@@ -14,7 +14,7 @@
  * type.
  * PONY_TUPLE_HAS_TRACED_ELEMENT: the type is a tuple with an element the GC
  * traces. A boxed tuple's descriptor has no trace function, except in
- * programs that take the #8005 fallback (gentrace.c, at takes_fallback), so
+ * programs that take the fallback (gentrace.c, at takes_fallback), so
  * only a walk over its fields traces those elements.
  */
 #define PONY_EMBED_ROUTED 0x01

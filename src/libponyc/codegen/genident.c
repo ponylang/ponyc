@@ -1032,7 +1032,7 @@ static LLVMValueRef box_is_box(compile_t* c, reach_type_t* left_type,
 // Whether values of the known types a and b can be the same object or the same
 // machine-word value. A known intersection holds only values of its known
 // members.
-static bool known_may_be_same_object(ast_t* a, ast_t* b, pass_opt_t* opt)
+static bool known_may_be_same_object(compile_t* c, ast_t* a, ast_t* b)
 {
   switch(ast_id(a))
   {
@@ -1043,7 +1043,7 @@ static bool known_may_be_same_object(ast_t* a, ast_t* b, pass_opt_t* opt)
       if(unfolded == NULL)
         return false;
 
-      bool r = known_may_be_same_object(unfolded, b, opt);
+      bool r = known_may_be_same_object(c, unfolded, b);
       ast_free_unattached(unfolded);
       return r;
     }
@@ -1052,20 +1052,20 @@ static bool known_may_be_same_object(ast_t* a, ast_t* b, pass_opt_t* opt)
       for(ast_t* child = ast_child(a); child != NULL;
         child = ast_sibling(child))
       {
-        if(is_known(child) && known_may_be_same_object(child, b, opt))
+        if(is_known(child) && known_may_be_same_object(c, child, b))
           return true;
       }
 
       return false;
 
     case TK_ARROW:
-      return known_may_be_same_object(ast_childidx(a, 1), b, opt);
+      return known_may_be_same_object(c, ast_childidx(a, 1), b);
 
     case TK_NOMINAL:
       if(ast_id(b) != TK_NOMINAL)
-        return known_may_be_same_object(b, a, opt);
+        return known_may_be_same_object(c, b, a);
 
-      return reach_same_nominal(a, b, opt);
+      return reach_same_nominal(c->reach, a, b, c->opt);
 
     default: {}
   }
@@ -1087,6 +1087,20 @@ static bool may_be_subtype(ast_t* sub, ast_t* super, pass_opt_t* opt)
   return stopped;
 }
 
+// Whether a value of the abstract type can be a value of the known type. Reach
+// records subtypes that may_be_subtype doesn't find: a reach type has the
+// supertypes of each one that is the same type.
+static bool known_may_be_abstract(compile_t* c, ast_t* known, ast_t* abstract)
+{
+  if(may_be_subtype(known, abstract, c->opt))
+    return true;
+
+  reach_type_t* k = reach_type(c->reach, known, c->opt);
+  reach_type_t* a = reach_type(c->reach, abstract, c->opt);
+
+  return (k != NULL) && (a != NULL) && reach_has_subtype(a, k);
+}
+
 static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
   ast_t* right_type, LLVMValueRef l_value, LLVMValueRef r_value)
 {
@@ -1106,7 +1120,7 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
         // Different types can have the same machine type, such as I64 and
         // U64. Their values never have the same identity.
         if(!right_null &&
-          !known_may_be_same_object(left_type, right_type, c->opt))
+          !known_may_be_same_object(c, left_type, right_type))
           return LLVMConstInt(c->i1, 0, false);
 
         return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
@@ -1198,7 +1212,7 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
         if(sub_kind != SUBTYPE_KIND_NONE)
           return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
       } else if(left_known && right_known) {
-        if(known_may_be_same_object(left_type, right_type, c->opt))
+        if(known_may_be_same_object(c, left_type, right_type))
           return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
       } else {
         ast_t* known;
@@ -1215,7 +1229,7 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
 
         // If the types can be the same, check the address. Capabilities don't
         // change which object a value is.
-        if(right_null || may_be_subtype(known, unknown, c->opt))
+        if(right_null || known_may_be_abstract(c, known, unknown))
           return LLVMBuildICmp(c->builder, LLVMIntEQ, l_value, r_value, "");
       }
 

@@ -315,6 +315,10 @@ static void make_global_instance(compile_t* c, reach_type_t* t)
   if(t->bare_method != NULL)
     return;
 
+  // share_global_instances gives it the instance of another type.
+  if(reach_instance_type(t) != t)
+    return;
+
   // Create a unique global instance.
   const char* inst_name = genname_instance(t->name, c->opt->strtab);
   LLVMValueRef value = LLVMConstNamedStruct(c_t->structure, &c_t->desc, 1);
@@ -323,6 +327,27 @@ static void make_global_instance(compile_t* c, reach_type_t* t)
   LLVMSetGlobalConstant(c_t->instance, true);
   LLVMSetLinkage(c_t->instance, LLVMExternalLinkage);
   codegen_place_in_constant_section(c, c_t->instance);
+}
+
+static void share_global_instances(compile_t* c)
+{
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* t;
+
+  while((t = reach_types_next(&c->reach->types, &i)) != NULL)
+  {
+    if((t->underlying != TK_PRIMITIVE) || (t->bare_method != NULL))
+      continue;
+
+    reach_type_t* owner = reach_instance_type(t);
+
+    if(owner == t)
+      continue;
+
+    LLVMValueRef instance = ((compile_type_t*)owner->c_type)->instance;
+    pony_assert(instance != NULL);
+    ((compile_type_t*)t->c_type)->instance = instance;
+  }
 }
 
 static void make_get_behavior_name(compile_t* c, reach_type_t* t)
@@ -738,8 +763,8 @@ static bool make_trace(compile_t* c, reach_type_t* t)
 
   if(boxed_tuple)
   {
-    // A tuple has a trace function only in a program that takes the #8005
-    // fallback (gentrace_prototype). Skip over the box's descriptor now. It
+    // A tuple has a trace function only in a program that takes the fallback
+    // (gentrace.c, takes_fallback). Skip over the box's descriptor now. It
     // avoids multi-level GEPs later. In such a program, gentrace.c's
     // trace_inline_tuple_fields calls this function on a tuple stored inline
     // in another, with a pointer that is not a real box, so it must not read
@@ -1009,6 +1034,8 @@ bool gentypes(compile_t* c)
 
     make_global_instance(c, t);
   }
+
+  share_global_instances(c);
 
   // Cache the instance of None, which is used as the return value for
   // behaviour calls.

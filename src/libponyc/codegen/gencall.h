@@ -34,6 +34,11 @@ reach_method_t* gencall_gc_concrete(compile_t* c, reach_type_t* sub,
 LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
   reach_method_t* m, bool loop_polls);
 
+// True if an actor of each reach type that is the same type as the actor type t
+// handles a message for t's behavior m. method_name is m's name in the source.
+bool gencall_linked_actors_handle_message(compile_t* c, reach_type_t* t,
+  reach_method_t* m, const char* method_name);
+
 LLVMValueRef gencall_arg(compile_t* c, ast_t* call, ast_t* arg, bool is_first);
 
 LLVMValueRef gen_call(compile_t* c, ast_t* ast);

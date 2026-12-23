@@ -621,6 +621,11 @@ ast_t* type_cap_pos(ast_t* type)
   return cap_node(type);
 }
 
+bool cap_is_aliased_iso_or_trn(token_id cap, token_id eph)
+{
+  return (eph == TK_ALIASED) && ((cap == TK_ISO) || (cap == TK_TRN));
+}
+
 int cap_set_members(token_id cap, token_id* out)
 {
   switch(cap)

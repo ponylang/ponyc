@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <codegen/genname.h>
 #include <reach/reach.h>
 #include <type/subtype.h>
 
@@ -573,6 +574,64 @@ TEST_F(ReachTest, InfinitelyRecursiveGenericType)
   DO(test_expected_errors(src, "reach", errs));
 }
 
+// The type argument grows by one alias each time, and the type that the alias
+// stands for is one level deeper each time. It has to abort at the depth limit,
+// as it does without the alias.
+TEST_F(ReachTest, InfinitelyRecursiveGenericTypeThroughAnAlias)
+{
+  const char* src =
+    "type Batch[X] is Array[X]\n"
+    "interface HasBatched\n"
+    "  fun batched(): Any ref\n"
+    "class Stream[A]\n"
+    "  fun batched(): Stream[Batch[A]] => Stream[Batch[A]]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: HasBatched = Stream[U8]\n"
+    "    s.batched()";
+
+  const char* errs[] = {"type instantiation depth", NULL};
+  DO(test_expected_errors(src, "reach", errs));
+}
+
+// The type argument grows by one alias each time, and the type that the alias
+// stands for doubles in size, because the alias has two uses of its parameter.
+// It has to abort at the size limit, long before the depth limit.
+TEST_F(ReachTest, InfinitelyRecursiveGenericTypeDoublesThroughAnAlias)
+{
+  const char* src =
+    "type OrArray[X] is (X | Array[X])\n"
+    "class Wrap[A]\n"
+    "  let next: (Wrap[OrArray[A]] | None) = None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Wrap[U8]";
+
+  const char* errs[] = {"grew too large", NULL};
+  DO(test_expected_errors(src, "reach", errs));
+}
+
+// As above, but the alias has one use of its parameter, and the alias in its
+// body has two. The inner alias has another alias as its type argument.
+TEST_F(ReachTest, InfinitelyRecursiveGenericTypeDoublesThroughTwoAliases)
+{
+  const char* src =
+    "type Pair[X] is (X, X)\n"
+    "type Two[Y] is Pair[Same[Y]]\n"
+    "type Same[Z] is Z\n"
+    "class Wrap[A]\n"
+    "  let next: (Wrap[Two[A]] | None) = None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Wrap[U8]";
+
+  const char* errs[] = {"grew too large", NULL};
+  DO(test_expected_errors(src, "reach", errs));
+}
+
 // A generic type whose fields fan out into several distinct, ever-larger
 // instantiations of itself (Wrap[A] has fields of type Wrap[L[A]] and
 // Wrap[R[A]]) makes an exponential number of types reachable. The depth check
@@ -623,20 +682,130 @@ TEST_F(ReachTest, InfinitelyRecursiveGenericTypeArgumentDoubles)
   DO(test_expected_errors(src, "reach", errs));
 }
 
-// A recursive type alias is finite and legal — `Tree` is `None` or an array of
-// `Tree`, which bottoms out. reach_type_size/reach_type_depth deliberately do
-// not unfold aliases, so this must still compile cleanly through reachability
-// rather than tripping a limit. Guards that the checks don't false-positive on
-// legitimate recursive aliases.
+// The alias doesn't use the type argument that doubles in size.
+TEST_F(ReachTest, InfinitelyRecursiveGenericTypeDoublesInAnUnusedTypeArgument)
+{
+  const char* src =
+    "type Keep[X, Y] is Array[X]\n"
+    "class Wrap[A]\n"
+    "  let next: (Wrap[Keep[A, (A, A)]] | None) = None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Wrap[U8]";
+
+  const char* errs[] = {"grew too large", NULL};
+  DO(test_expected_errors(src, "reach", errs));
+}
+
+// Only the second type argument of the alias grows.
+TEST_F(ReachTest, InfinitelyRecursiveGenericTypeDoublesInTheSecondTypeArgument)
+{
+  const char* src =
+    "type Second[X, Y] is (Y, Y)\n"
+    "class Wrap[A]\n"
+    "  let next: (Wrap[Second[U8, A]] | None) = None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Wrap[U8]";
+
+  const char* errs[] = {"grew too large", NULL};
+  DO(test_expected_errors(src, "reach", errs));
+}
+
+TEST_F(ReachTest, InfinitelyRecursiveGenericMethodDoublesThroughAnAlias)
+{
+  const char* src =
+    "type OrArray[X] is (X | Array[X])\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    grow[U8]()\n"
+    "  fun grow[A]() => grow[OrArray[A]]()";
+
+  const char* errs[] = {"grew too large", NULL};
+  DO(test_expected_errors(src, "reach", errs));
+}
+
+static std::string box_of_nested_aliases(const char* alias, int depth,
+  const char* innermost)
+{
+  std::string type = innermost;
+
+  for(int i = 0; i < depth; i++)
+    type = std::string(alias) + "[" + type + "]";
+
+  return "type Byte is U8\n"
+    "type Id[X] is X\n"
+    "type OrArray[X] is (X | Array[X])\n"
+    "class Box[X]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Box[" + type + "]";
+}
+
+// A type that doesn't grow can have aliases nested in it, up to the limits. An
+// alias with no type arguments counts as one level, like any other type.
+TEST_F(ReachTest, NestedAliasesUpToTheLimitsCompile)
+{
+  std::string deep = box_of_nested_aliases("Id", 31, "U8");
+  std::string deep_alias = box_of_nested_aliases("Id", 31, "Byte");
+  std::string big = box_of_nested_aliases("OrArray", 9, "U8");
+
+  TEST_COMPILE(deep.c_str(), "reach");
+  TEST_COMPILE(deep_alias.c_str(), "reach");
+  TEST_COMPILE(big.c_str(), "reach");
+}
+
+// A few aliases that use their type parameter many times can make a big type.
+TEST_F(ReachTest, WideAliasesCompile)
+{
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+    "primitive P3\n"
+    "primitive P4\n"
+    "type Row[X] is (X, X, X, X, X, X, X, X)\n"
+    "type Board[X] is Row[Row[X]]\n"
+    "class Box[X]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Box[Board[(P1 | P2 | P3 | P4 | None)]]";
+
+  TEST_COMPILE(src, "reach");
+}
+
+TEST_F(ReachTest, AliasesNestedTooDeeplyAreAnError)
+{
+  std::string src = box_of_nested_aliases("Id", 32, "U8");
+
+  const char* errs[] = {"type instantiation depth", NULL};
+  DO(test_expected_errors(src.c_str(), "reach", errs));
+}
+
+TEST_F(ReachTest, NestedAliasesThatMakeATypeTooBigAreAnError)
+{
+  std::string src = box_of_nested_aliases("OrArray", 10, "U8");
+
+  const char* errs[] = {"grew too large", NULL};
+  DO(test_expected_errors(src.c_str(), "reach", errs));
+}
+
+// A recursive type alias is finite and legal: `Tree` is `None` or an array of
+// `Tree`. Measuring a type that has one in it must end, and the limits must not
+// reject it.
 TEST_F(ReachTest, RecursiveTypeAliasCompiles)
 {
   const char* src =
     "use \"collections\"\n"
     "type Tree is (None | Array[Tree])\n"
+    "type TreeOf[X] is (X | Array[TreeOf[X]])\n"
+    "class Box[X]\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let t: Tree = None\n"
+    "    let b = Box[TreeOf[TreeOf[U8]]]\n"
     "    env.out.print(\"ok\")";
 
   set_builtin(nullptr);
@@ -651,6 +820,551 @@ struct reach_deleter
     reach_free(r);
   }
 };
+
+// Whether Box[A] and Box[B] are one type at run time. type_identity.h lists the
+// equivalent types that stay apart. Types that differ only in a ^ are one type
+// (#8005).
+TEST_F(ReachTest, SameTypesAreOneRunTimeType)
+{
+  struct pair_t
+  {
+    const char* a;
+    const char* b;
+    bool same;
+  };
+
+  static const pair_t pairs[] =
+  {
+    // The order of the members
+    { "(U8 | None)", "(None | U8)", true },
+    { "(U8 | U16 | None)", "(None | U8 | U16)", true },
+    { "(T1 & T2)", "(T2 & T1)", true },
+    { "Array[(U8 | None)]", "Array[(None | U8)]", true },
+    { "((U8 | None), U8)", "((None | U8), U8)", true },
+
+    // One has all the members of the other, and more.
+    { "(U8 | None)", "(U8 | U16 | None)", false },
+    { "(U16 | U32 | None)", "(U32 | None)", false },
+    { "(T1 & T2)", "(T1 & T2 & T3)", false },
+    { "(T2 & T3 & T4)", "(T2 & T3)", false },
+
+    // Aliases
+    { "Opt[U8]", "(None | U8)", true },
+    { "Opt[Opt[U8]]", "(None | U8)", true },
+    { "List", "(None | Array[List])", true },
+    { "List", "(Array[(Array[List] | None)] | None)", true },
+    { "Ignores[U8]", "Ignores[U16]", true },
+    { "Swap[U8, U16]", "Swap[U16, U8]", false },
+    { "Swap[U8, U16]", "(U8 | Array[Swap[U16, U8]])", true },
+    { "Nest[Nest[U8]]", "Nest[Nest[U16]]", false },
+    { "List", "Opt[Array[Opt[Array[U8]]]]", false },
+
+    // Capabilities of aliases and of their type arguments
+    { "Str ref", "Str val", false },
+    { "OrNone!", "OrNone", false },
+    { "Aliased[String iso^]", "Aliased[String iso]", false },
+    { "Maybe[String] iso^", "Maybe[String] iso", false },
+    // The two types in each of these have the same name.
+    { "Aliased[String iso^]", "Array[String iso]", true },
+    { "Aliased[String iso]", "Array[String iso!]", true },
+    { "Array[Turn[U8, String iso^]]", "Array[Turn[U8, String iso]]", false },
+    { "OrTag[C1 iso]", "OrTag[C1 iso!]", false },
+    { "G1[List]", "G2[List]", true },
+    { "G1[StrIso!]", "G1[String tag]", false },
+    { "G1[StrAlias]", "G1[String tag]", false },
+    { "G1[Aliased[String iso^]]", "G2[Array[String tag]]", false },
+    { "G1[Aliased[String iso]]", "G2[Array[String tag]]", false },
+
+    // Interfaces and traits
+    { "I1", "I2", true },
+    { "I1", "I3", false },
+    { "Open", "Closed", true },
+    { "OpenPrimitive", "ClosedPrimitive", false },
+    { "(I1 | U8)", "(U8 | I2)", true },
+    { "T1", "(T1 & Empty)", true },
+    { "T1", "T2", false },
+    { "{(U8): U8}", "{(U8): U8}", true },
+    { "{(U8): U8}", "{(U16): U8}", false },
+
+    // Members that another member covers
+    { "OrT1[C1]", "T1", true },
+    { "OrT1[C2]", "T1", false },
+    { "OrT1Box[C1 box]", "T1 box", true },
+    { "OrT1Box[C1 ref]", "T1 box", false },
+    { "(Opt[C1 ref] | C1 box)", "(C1 box | None)", false },
+
+    { "U8 box", "OrBox[U8]", false },
+    { "(U8 box, U8)", "(OrBox[U8], U8)", false },
+    { "(U8, U8)", "(U8, U8, U8)", false },
+
+    // Capabilities
+    { "String iso", "String iso^", true },
+    { "InArray1[String iso^]", "InArray2[String iso]", false },
+    { "String iso", "String val", false },
+    { "String iso", "String iso!", false },
+    { "String iso!", "String tag", false },
+    { "String trn!", "String box", false },
+    { "(C1 iso! | None)", "(None | C1 tag)", false },
+    { "T1 iso!", "T1 tag", false },
+    { "I1 iso!", "I2 tag", false },
+    { "I1 iso!", "I2 iso!", true },
+    { "(T1 iso! | U8)", "(U8 | T1 tag)", false },
+    { "(T1 iso! & T2 iso!)", "(T1 tag & T2 tag)", false },
+    { "(C1 iso! | None)", "(None | C1 iso!)", true },
+    { "(T1 iso! & T2 iso!)", "(T2 iso! & T1 iso!)", true },
+    { "(T1 iso! & T2 iso!)", "(T1 iso! & T2 iso! & Empty iso!)", false },
+    { "(T1 iso! & T2 iso! & Empty iso!)", "(T1 iso! & T2 iso!)", false },
+    { "Array[C1 iso!]", "Array[C1 tag]", false }
+  };
+
+  std::string src =
+    "interface I1\n"
+    "  fun f(): U8\n"
+    "interface I2\n"
+    "  fun f(): U8\n"
+    "interface I3\n"
+    "  fun f(): U16\n"
+    "interface Empty\n"
+    "interface Open\n"
+    "interface Closed\n"
+    "primitive OpenPrimitive\n"
+    "primitive ClosedPrimitive\n"
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "trait T4\n"
+    "interface G1[X]\n"
+    "  fun g(x: X)\n"
+    "interface G2[X]\n"
+    "  fun g(x: X)\n"
+    "interface InArray1[X]\n"
+    "  fun g(x: Array[X])\n"
+    "interface InArray2[X]\n"
+    "  fun g(x: Array[X])\n"
+    "class C1 is T1\n"
+    "class C2\n"
+    "type OrT1[X] is (X | T1)\n"
+    "type OrT1Box[X] is (X | T1 box)\n"
+    "type Opt[X] is (X | None)\n"
+    "type List is (None | Array[List])\n"
+    "type Ignores[X] is (None | Array[Ignores[X]])\n"
+    "type Swap[X, Y] is (X | Array[Swap[Y, X]])\n"
+    "type Nest[X] is (X | Array[Nest[X]])\n"
+    "type OrBox[X] is (X | U8 box)\n"
+    "type OrTag[X] is (X | C1 tag)\n"
+    "type Str is String\n"
+    "type StrIso is String iso\n"
+    "type StrAlias is String iso!\n"
+    "type OrNone is (C1 iso | None)\n"
+    "type Aliased[X] is Array[X!]\n"
+    "type Maybe[X] is (X! | None)\n"
+    "type Turn[X, Y] is (None | X! | Array[Turn[Y, X]])\n"
+    "class Box[X]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n";
+
+  size_t count = sizeof(pairs) / sizeof(pairs[0]);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    std::string n = std::to_string(i);
+    src += "    let a" + n + " = Box[" + pairs[i].a + "]\n";
+    src += "    let b" + n + " = Box[" + pairs[i].b + "]\n";
+  }
+
+  TEST_COMPILE(src.c_str(), "reach");
+
+  for(size_t i = 0; i < count; i++)
+  {
+    std::string n = std::to_string(i);
+    ast_t* a_type = type_of(("a" + n).c_str());
+    ast_t* b_type = type_of(("b" + n).c_str());
+    ASSERT_NE(a_type, (void*)NULL);
+    ASSERT_NE(b_type, (void*)NULL);
+
+    reach_type_t* a = reach_type(compile->reach, a_type, &opt);
+    reach_type_t* b = reach_type(compile->reach, b_type, &opt);
+    ASSERT_NE(a, (void*)NULL);
+    ASSERT_NE(b, (void*)NULL);
+    EXPECT_EQ(reach_same_type(a, b), pairs[i].same) << pairs[i].a
+      << " and " << pairs[i].b;
+  }
+}
+
+// The type of Main's call is copied from Z before ponyc simplifies the types in
+// Z, so the union in it still has two members. A Box of that union holds a
+// pointer, and a Box[U8] doesn't.
+TEST_F(ReachTest, TypesWithDifferentLayoutsAreDifferentRunTimeTypes)
+{
+  const char* src =
+    "class Box[X]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let word = Box[U8]\n"
+    "    let union = Z.box_of_union()\n"
+    "    let word_in_tuple = Box[(U8, U8)]\n"
+    "    let union_in_tuple = Z.box_of_tuple()\n"
+    "primitive Z\n"
+    "  fun box_of_union(): Box[(U8 | U8)] => Box[(U8 | U8)]\n"
+    "  fun box_of_tuple(): Box[((U8 | U8), U8)] => Box[((U8 | U8), U8)]";
+
+  TEST_COMPILE(src, "reach");
+
+  for(const char* name : {"word", "union", "word_in_tuple", "union_in_tuple"})
+    ASSERT_NE(reach_type(compile->reach, type_of(name), &opt), (void*)NULL)
+      << name;
+
+  EXPECT_FALSE(reach_same_type(
+    reach_type(compile->reach, type_of("word"), &opt),
+    reach_type(compile->reach, type_of("union"), &opt)));
+  EXPECT_FALSE(reach_same_type(
+    reach_type(compile->reach, type_of("word_in_tuple"), &opt),
+    reach_type(compile->reach, type_of("union_in_tuple"), &opt)));
+}
+
+// The type checker treats a type with a ^ in it as different from the one
+// without, and both have one reach type. Whichever reach finds first, the one
+// without has to be the same type as another way of writing it. Reach goes over
+// the local variables from the last to the first.
+TEST_F(ReachTest, SameTypeAsOneOfTheTypesThatShareAName)
+{
+  const char* src =
+    "class First[X]\n"
+    "class Second[X]\n"
+    "class Third[X]\n"
+    "class Fourth[X]\n"
+    "class Fifth[X]\n"
+    "class Sixth[X]\n"
+    "actor Main\n"
+    "  var _a: ((Sixth[(String iso^ | None)], U8) | None) = None\n"
+    "  var _b: ((Sixth[(String iso | None)], U8) | None) = None\n"
+    "  var _c: ((Sixth[(None | String iso)], U8) | None) = None\n"
+    "  new create(env: Env) =>\n"
+    "    let c = First[(None | String iso)]\n"
+    "    let b = First[(String iso | None)]\n"
+    "    let a = First[(String iso^ | None)]\n"
+    "    let f = Second[(String iso | None)]\n"
+    "    let e = Second[(String iso^ | None)]\n"
+    "    let d = Second[(None | String iso)]\n"
+    "    let i = (Third[(None | String iso)], U8(0))\n"
+    "    let h = (Third[(String iso | None)], U8(0))\n"
+    "    let g = (Third[(String iso^ | None)], U8(0))\n"
+    "    let l = (Fourth[(String iso | None)], U8(0))\n"
+    "    let k = (Fourth[(String iso^ | None)], U8(0))\n"
+    "    let j = (Fourth[(None | String iso)], U8(0))\n"
+    "    let o = ((Fifth[(None | String iso)], U8(0)), U8(0))\n"
+    "    let n = ((Fifth[(String iso | None)], U8(0)), U8(0))\n"
+    "    let m = ((Fifth[(String iso^ | None)], U8(0)), U8(0))";
+
+  TEST_COMPILE(src, "reach");
+
+  reach_type_t* t[15];
+
+  for(int i = 0; i < 15; i++)
+  {
+    std::string name(1, (char)('a' + i));
+    t[i] = reach_type(compile->reach, type_of(name.c_str()), &opt);
+    ASSERT_NE(t[i], (void*)NULL) << name;
+  }
+
+  EXPECT_EQ(t[0], t[1]);
+  EXPECT_TRUE(reach_same_type(t[1], t[2]));
+  EXPECT_EQ(t[4], t[5]);
+  EXPECT_TRUE(reach_same_type(t[3], t[5]));
+
+  // Tuples
+  EXPECT_EQ(t[6], t[7]);
+  EXPECT_TRUE(reach_same_type(t[7], t[8]));
+  EXPECT_EQ(t[10], t[11]);
+  EXPECT_TRUE(reach_same_type(t[9], t[11]));
+
+  // Tuples in tuples
+  EXPECT_EQ(t[12], t[13]);
+  EXPECT_TRUE(reach_same_type(t[13], t[14]));
+  EXPECT_TRUE(reach_same_type(t[13]->fields[0].type, t[14]->fields[0].type));
+
+  // Tuples that are only members of a union
+  reach_type_t* in_b =
+    reach_type(compile->reach, ast_child(type_of("_b")), &opt);
+  reach_type_t* in_c =
+    reach_type(compile->reach, ast_child(type_of("_c")), &opt);
+  ASSERT_NE(in_b, (void*)NULL);
+  ASSERT_NE(in_c, (void*)NULL);
+  ASSERT_NE(in_b, in_c);
+  EXPECT_TRUE(reach_same_type(in_b, in_c));
+}
+
+// The type checker stops comparing Two with Three, because they nest too
+// deeply, and treats One as equivalent to each. So a value can go from Two to
+// Three through One, and all three are one type, whichever order reach finds
+// them in.
+TEST_F(ReachTest, TypesThatAThirdTypeConnectsAreTheSame)
+{
+  const char* src =
+    "type One is (None | Array[One])\n"
+    "type Two is (None | Array[(None | Array[Two])])\n"
+    "type Three is\n"
+    "  (None | Array[(None | Array[(None | Array[Three])])])\n"
+    "class Without[X]\n"
+    "class First[X]\n"
+    "class Last[X]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = Without[Two]\n"
+    "    let b = Without[Three]\n"
+    "    let c = First[One]\n"
+    "    let d = First[Two]\n"
+    "    let e = First[Three]\n"
+    "    let f = Last[Two]\n"
+    "    let g = Last[Three]\n"
+    "    let h = Last[One]";
+
+  TEST_COMPILE(src, "reach");
+
+  reach_type_t* t[8];
+
+  for(int i = 0; i < 8; i++)
+  {
+    std::string name(1, (char)('a' + i));
+    t[i] = reach_type(compile->reach, type_of(name.c_str()), &opt);
+    ASSERT_NE(t[i], (void*)NULL) << name;
+  }
+
+  EXPECT_FALSE(reach_same_type(t[0], t[1]));
+  EXPECT_TRUE(reach_same_type(t[3], t[4]));
+  EXPECT_TRUE(reach_same_type(t[2], t[4]));
+  EXPECT_TRUE(reach_same_type(t[5], t[6]));
+  EXPECT_TRUE(reach_same_type(t[6], t[7]));
+}
+
+// Each actor type here has its own name for the message of `run`, because the
+// parameter types are written differently. The type checker can't compare Two
+// with Three, so reach links those two only when it reaches One. An actor of
+// each type has to handle the messages of all three, whichever order reach
+// finds the types in.
+TEST_F(ReachTest, ActorsThatAThirdTypeConnectsShareTheirMessages)
+{
+  const char* src =
+    "class val A\n"
+    "class val Box[X]\n"
+    "type One is (A | None | Box[One])\n"
+    "type Two is (None | A | Box[(A | None | Box[Two])])\n"
+    "type Three is\n"
+    "  (Box[(A | None | Box[(A | None | Box[Three])])] | A | None)\n"
+    "actor First[X: Any #send]\n"
+    "  be run(x: X) => None\n"
+    "actor Middle[X: Any #send]\n"
+    "  be run(x: X) => None\n"
+    "actor Last[X: Any #send]\n"
+    "  be run(x: X) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = First[Two]\n"
+    "    let b = First[Three]\n"
+    "    let c = First[One]\n"
+    "    let d = Middle[Two]\n"
+    "    let e = Middle[One]\n"
+    "    let f = Middle[Three]\n"
+    "    let g = Last[One]\n"
+    "    let h = Last[Two]\n"
+    "    let i = Last[Three]\n"
+    "    a.run(None)\n"
+    "    b.run(None)\n"
+    "    c.run(None)\n"
+    "    d.run(None)\n"
+    "    e.run(None)\n"
+    "    f.run(None)\n"
+    "    g.run(None)\n"
+    "    h.run(None)\n"
+    "    i.run(None)";
+
+  TEST_COMPILE(src, "reach");
+
+  const char* run = stringtab(opt.strtab, "run");
+
+  for(const char* names : {"abc", "def", "ghi"})
+  {
+    reach_method_name_t* n[3];
+
+    for(int i = 0; i < 3; i++)
+    {
+      std::string name(1, names[i]);
+      reach_type_t* t =
+        reach_type(compile->reach, type_of(name.c_str()), &opt);
+      ASSERT_NE(t, (void*)NULL) << name;
+      n[i] = reach_method_name(t, run);
+      ASSERT_NE(n[i], (void*)NULL) << name;
+    }
+
+    for(int i = 0; i < 3; i++)
+    {
+      EXPECT_EQ(reach_mangled_size(&n[i]->r_mangled), (size_t)3) << names[i];
+
+      size_t j = HASHMAP_BEGIN;
+      reach_method_t* m;
+
+      while((m = reach_mangled_next(&n[i]->r_mangled, &j)) != NULL)
+      {
+        for(int k = 0; k < 3; k++)
+        {
+          size_t index = HASHMAP_UNKNOWN;
+          EXPECT_NE(reach_mangled_get(&n[k]->r_mangled, m, &index),
+            (void*)NULL) << names[k] << " " << m->mangled_name;
+        }
+      }
+    }
+  }
+}
+
+// C1 is compared with C2 by comparing A1 with A2, and that compares G[C1] with
+// G[C2], which are the same if C1 is assumed to be the same as C2. A1 and A2
+// differ, so nothing that rested on that can be kept. The type checker treats
+// an iso! as a tag, so it doesn't tell any of these types apart.
+TEST_F(ReachTest, AssumptionsOfAFailedComparisonAreDropped)
+{
+  const char* src =
+    "type A1 is (G[C1] | String iso!)\n"
+    "type C1 is (None | G[A1])\n"
+    "type A2 is (G[C2] | String tag)\n"
+    "type C2 is (None | G[A2])\n"
+    "class G[X]\n"
+    "class Box[X]\n"
+    "class Other[X]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c1 = Box[C1]\n"
+    "    let c2 = Box[C2]\n"
+    "    let other_c2 = Other[C2]\n"
+    "    let other_c1 = Other[C1]\n"
+    "    let g1 = Box[G[C1]]\n"
+    "    let g2 = Box[G[C2]]\n"
+    "    let other_g2 = Other[G[C2]]\n"
+    "    let other_g1 = Other[G[C1]]";
+
+  TEST_COMPILE(src, "reach");
+
+  // Each pair is compared in one order for Box, and in the other for Other.
+  static const char* const pairs[][2] = {{"c1", "c2"}, {"other_c1", "other_c2"},
+    {"g1", "g2"}, {"other_g1", "other_g2"}};
+
+  for(const auto& pair : pairs)
+  {
+    reach_type_t* first = reach_type(compile->reach, type_of(pair[0]), &opt);
+    reach_type_t* second = reach_type(compile->reach, type_of(pair[1]), &opt);
+    ASSERT_NE(first, (void*)NULL) << pair[0];
+    ASSERT_NE(second, (void*)NULL) << pair[1];
+    EXPECT_FALSE(reach_same_type(first, second)) << pair[0];
+  }
+}
+
+// Three ways to write one type are one type at run time, whichever of them
+// reach finds first.
+TEST_F(ReachTest, SameTypesAreOneRunTimeTypeInAnyOrder)
+{
+  static const char* const types[][3] =
+  {
+    { "G1[Array[U8]]", "G2[Array[U8]]", "G1[Aliased[U8]]" },
+    { "G1[String iso]", "G2[String iso]", "G1[StrEph]" },
+    { "(None | U8)", "(U8 | None)", "Opt[U8]" },
+    { "G1[(U8 | None)]", "G2[(None | U8)]", "G2[Opt[U8]]" }
+  };
+
+  static const int orders[][3] =
+    {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+
+  std::string src =
+    "interface G1[X]\n"
+    "  fun g(x: X)\n"
+    "interface G2[X]\n"
+    "  fun g(x: X)\n"
+    "type Opt[X] is (X | None)\n"
+    "type Aliased[X] is Array[X!]\n"
+    "type StrEph is String iso^\n";
+  std::string body =
+    "actor Main\n"
+    "  new create(env: Env) =>\n";
+
+  for(int order = 0; order < 6; order++)
+  {
+    std::string box = "Box" + std::to_string(order);
+    src += "class " + box + "[X]\n";
+
+    for(int row = 0; row < 4; row++)
+    {
+      for(int i : orders[order])
+        body += "    let v" + std::to_string(row) + std::to_string(order) +
+          std::to_string(i) + " = " + box + "[" + types[row][i] + "]\n";
+    }
+  }
+
+  src += body;
+  TEST_COMPILE(src.c_str(), "reach");
+
+  for(int row = 0; row < 4; row++)
+  {
+    for(int order = 0; order < 6; order++)
+    {
+      std::string v = "v" + std::to_string(row) + std::to_string(order);
+      reach_type_t* t[3];
+
+      for(int i = 0; i < 3; i++)
+      {
+        t[i] = reach_type(compile->reach,
+          type_of((v + std::to_string(i)).c_str()), &opt);
+        ASSERT_NE(t[i], (void*)NULL);
+      }
+
+      EXPECT_TRUE(reach_same_type(t[0], t[1])) << types[row][0] << " and "
+        << types[row][1] << " in order " << order;
+      EXPECT_TRUE(reach_same_type(t[0], t[2])) << types[row][0] << " and "
+        << types[row][2] << " in order " << order;
+    }
+  }
+}
+
+// The aliases nest deeper than a type's name unfolds, so the names have
+// references to the innermost ones.
+TEST_F(ReachTest, SameTypesThroughManyAliasesAreOneRunTimeType)
+{
+  const int depth = GENNAME_MAX_ALIAS_DEPTH + 2;
+
+  std::string src =
+    "type A0 is U8\n"
+    "type B0 is U8\n"
+    "type C0 is U16\n";
+
+  for(int i = 1; i <= depth; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string inner = std::to_string(i - 1);
+
+    for(std::string alias : {"A", "B", "C"})
+      src += "type " + alias + n + " is (None | (U8, " + alias + inner +
+        "))\n";
+  }
+
+  std::string outer = std::to_string(depth);
+
+  src +=
+    "class Box[X]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = Box[A" + outer + "]\n"
+    "    let b = Box[B" + outer + "]\n"
+    "    let c = Box[C" + outer + "]";
+
+  TEST_COMPILE(src.c_str(), "reach");
+
+  reach_type_t* a = reach_type(compile->reach, type_of("a"), &opt);
+  reach_type_t* b = reach_type(compile->reach, type_of("b"), &opt);
+  reach_type_t* c = reach_type(compile->reach, type_of("c"), &opt);
+  ASSERT_NE(a, (void*)NULL);
+  ASSERT_NE(b, (void*)NULL);
+  ASSERT_NE(c, (void*)NULL);
+  ASSERT_NE(a, b);
+  EXPECT_TRUE(reach_same_type(a, b));
+  EXPECT_FALSE(reach_same_type(a, c));
+}
 
 TEST_F(ReachTest, Determinism)
 {

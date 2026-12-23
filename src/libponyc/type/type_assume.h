@@ -82,26 +82,25 @@ typedef enum
  */
 
 /**
- * Note on codegen/genname.c
+ * Note on codegen/genname.c and reach/type_identity.c
  *
- * genname.c has its own thread-local cycle-protection mechanism for
- * type_append rather than using this API. Not an oversight — the two
- * solve different problems:
+ * Both have their own protection against recursive aliases, because they
+ * solve different problems from this API:
  *
  *   - This API tracks type pairs '(op, a, b)' by structural identity,
  *     returns a bool/sentinel to the caller on cycle, and has no
  *     depth bound.
  *
- *   - genname tracks alias defs by pointer (it only needs "have I
- *     started naming this def?"), and on cycle emits a placeholder
- *     name string mid-walk and continues. It also caps depth at a
- *     soft limit as a defensive guard against pathological non-cyclic
- *     alias chains, since codegen is producing a string and gracefully
- *     truncating is preferable to looping.
+ *   - genname.c makes a string from one type. It tracks the aliases that
+ *     it's unfolding by their written names, type arguments included. On
+ *     a cycle it writes a reference to the alias and continues. It also
+ *     limits how many aliases a name unfolds, because nested aliases can
+ *     make a name grow exponentially.
  *
- * Forcing genname through this API would pay for structural identity
- * it doesn't need, lose the depth cap, and reshape "emit placeholder
- * mid-string" into the bool/sentinel return shape. Leave it local.
+ *   - type_identity.c keeps the result for each pair of types it compares,
+ *     and uses it for the rest of the program. A result that rests on an
+ *     assumption about another pair has to be dropped if that assumption
+ *     turns out to be wrong.
  */
 
 /**

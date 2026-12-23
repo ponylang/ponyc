@@ -1306,6 +1306,52 @@ static bool contains_boxable(ast_t* type)
   }
 }
 
+// Whether an actor of type `sub` handles a message that a send traces and packs
+// as m's parameters. `m_sub` is the actor's own method for the call. If this is
+// false, the send has to call the sender in the actor's vtable.
+static bool actor_handles_message(compile_t* c, reach_method_t* m,
+  reach_type_t* sub, reach_method_t* m_sub, const char* method_name)
+{
+  // This also rejects a tuple parameter with a machine word in an element.
+  // gentrace_params_agree doesn't compare how a tuple's elements are traced,
+  // and member order can change how a union with a machine word is traced.
+  if(has_boxed_param_mismatch(m, m_sub))
+    return false;
+
+  // If the actor's own behaviour has the same mangled name, its dispatch case
+  // receives the message. Otherwise a forwarding method's does. genfun_forward
+  // adds that case only if the parameters have the same representations as the
+  // actor's own. A message with no case is undefined behaviour.
+  reach_method_t* receiver = reach_method_for_slot(sub, method_name, m);
+  pony_assert(receiver != NULL);
+
+  if((receiver != m_sub) &&
+    !reach_params_same_representation(receiver, m_sub))
+    return false;
+
+  // The dispatch case traces the message as its method's parameter types.
+  // Those can differ from m's. The actor can declare wider types, which can
+  // trace an object with another mode. One forwarding method can stand for
+  // several traits, so its types can be another class.
+  return gentrace_params_agree(c, m, receiver);
+}
+
+bool gencall_linked_actors_handle_message(compile_t* c, reach_type_t* t,
+  reach_method_t* m, const char* method_name)
+{
+  for(reach_type_t* s = t->next_same; s != t; s = s->next_same)
+  {
+    reach_method_t* m_s = reach_method(s, m->cap, method_name, m->typeargs,
+      c->opt);
+    pony_assert(m_s != NULL);
+
+    if(!actor_handles_message(c, m, s, m_s, method_name))
+      return false;
+  }
+
+  return true;
+}
+
 static bool can_inline_message_send(reach_type_t* t, reach_method_t* m,
   const char* method_name, compile_t* c)
 {
@@ -1345,30 +1391,7 @@ static bool can_inline_message_send(reach_type_t* t, reach_method_t* m,
       default: {}
     }
 
-    // This also rejects a tuple parameter with a machine word in an element.
-    // gentrace_params_agree doesn't compare how a tuple's elements are traced,
-    // and member order can change how a union with a machine word is traced.
-    if(has_boxed_param_mismatch(m, m_sub))
-      return false;
-
-    // If the actor's own behaviour has the same mangled name, its dispatch case
-    // receives the message. Otherwise a forwarding method's does.
-    // genfun_forward adds that case only if the parameters have the same
-    // representations as the actor's own. A message with no case is undefined
-    // behaviour.
-    reach_method_t* receiver = reach_method_for_slot(sub, method_name, m);
-    pony_assert(receiver != NULL);
-
-    if((receiver != m_sub) &&
-      !reach_params_same_representation(receiver, m_sub))
-      return false;
-
-    // The dispatch case traces the message as its method's parameter types.
-    // Those can differ from m's. The actor can declare wider types, which can
-    // trace an object with another mode. One forwarding method can stand for
-    // several traits, so its types can be another class. If the two traces
-    // would differ, the send calls the sender in the actor's vtable instead.
-    if(!gentrace_params_agree(c, m, receiver))
+    if(!actor_handles_message(c, m, sub, m_sub, method_name))
       return false;
   }
 
@@ -1756,7 +1779,11 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
     switch(t->underlying)
     {
       case TK_ACTOR:
-        is_message = true;
+        // A new actor is a t. Otherwise it can be of another reach type that is
+        // the same type. If one of those doesn't handle the message, the call
+        // below goes to t's sender, which checks the actor's descriptor.
+        is_message = (ast_id(postfix) == TK_NEWBEREF) ||
+          gencall_linked_actors_handle_message(c, t, m, method_name);
         break;
 
       case TK_UNIONTYPE:
