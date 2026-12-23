@@ -109,7 +109,11 @@ class ref _InlayHintCollector is ASTVisitor
       let src = id_node.source_contents() as String box
       let after_name = _columns.index(Position(line, col)) + name.size()
       if InlayHintSource.has_annotation(src, after_name) then
-        _add_nominal_hints(node(1)?, src, id_node.position())
+        _add_nominal_hints(
+          node(1)?,
+          src,
+          id_node.position(),
+          InlayHintSource.annotation_end(src, after_name))
       else
         let type_str = node.ast_type_string() as String
         let hint_line = (line - 1).i64()
@@ -121,21 +125,23 @@ class ref _InlayHintCollector is ASTVisitor
   fun ref _add_nominal_hints(
     type_node: AST box,
     src: String box,
-    name: Position)
+    name: Position,
+    limit: USize = USize.max_value())
   =>
     """
     Recursively walks a type annotation AST and adds capability hints for
     each nominal type that lacks an explicit capability in source. `name` is
-    the position of the name that the annotation belongs to.
+    the position of the name that the annotation belongs to, and `limit` is the
+    index in the text where the annotation has ended.
     """
     match type_node.id()
     | TokenIds.tk_nominal() =>
-      _add_one_nominal_hint(type_node, src, name)
+      _add_one_nominal_hint(type_node, src, name, limit)
       try
         let targs = type_node(2)?
         for child in targs.children() do
           if child.id() != TokenIds.tk_none() then
-            _add_nominal_hints(child, src, name)
+            _add_nominal_hints(child, src, name, limit)
           end
         end
       end
@@ -143,7 +149,7 @@ class ref _InlayHintCollector is ASTVisitor
     | TokenIds.tk_isecttype()
     | TokenIds.tk_tupletype() =>
       for child in type_node.children() do
-        _add_nominal_hints(child, src, name)
+        _add_nominal_hints(child, src, name, limit)
       end
     // TODO: unhandled type forms (no hints produced):
     // tk_arrow, tk_lambdatype, tk_barelambdatype, tk_typeparamref, tk_funtype
@@ -152,7 +158,8 @@ class ref _InlayHintCollector is ASTVisitor
   fun ref _add_one_nominal_hint(
     nominal: AST box,
     src: String box,
-    declared: Position)
+    declared: Position,
+    limit: USize)
   =>
     """
     Checks whether a tk_nominal type annotation has an explicit capability
@@ -162,7 +169,8 @@ class ref _InlayHintCollector is ASTVisitor
     The compiler can put a type in an annotation that isn't written there, such
     as the constraint of a type parameter in an `iftype`. It has the position of
     the type parameter, or the one where it's written. That can be before
-    `declared`, the name that the annotation belongs to, or in another file.
+    `declared`, the name that the annotation belongs to, after `limit`, the end
+    of the annotation, or in another file.
     """
     try
       let id_node = nominal(1)?
@@ -181,6 +189,7 @@ class ref _InlayHintCollector is ASTVisitor
       let written_in = id_node.source_contents() as String box
       if written_in.cpointer() != src.cpointer() then return end
       let name_off = _columns.index(Position(line, col))
+      if name_off >= limit then return end
       if not _is_name_at(src, name_off, name) then return end
       var j = name_off + name.size()
       var j_line = line

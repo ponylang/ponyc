@@ -34,3 +34,11 @@ class _HintNarrows[U: Any val]
       // An unsigned U8.
       None
     end
+
+  fun box narrow_later(y: U): None val =>
+    iftype U <: _HintLater then
+      let j = {()(q: U = y, r: String = ""): None val => None }
+      None
+    end
+
+type _HintLater is U8

@@ -88,6 +88,28 @@ primitive InlayHintSource
     end
     false
 
+  fun annotation_end(src: String box, start: USize): USize =>
+    """
+    Returns the index of what ends the type annotation that starts at `start`: a
+    '=', or a ',' or a closing bracket that isn't part of the type. Without one,
+    that's the size of `src`. A comment in the annotation counts as part of it,
+    so one of these in a comment can end it early. Then a hint is missing.
+    """
+    var open: USize = 0
+    var j = start
+    while j < src.size() do
+      match try src(j)? else return src.size() end
+      | '=' => return j
+      | '(' | '[' | '{' => open = open + 1
+      | ')' | ']' | '}' =>
+        if open == 0 then return j end
+        open = open - 1
+      | ',' if open == 0 => return j
+      end
+      j = j + 1
+    end
+    src.size()
+
   fun has_explicit_cap_after(src: String box, start: USize): Bool =>
     """
     Skips whitespace from start, then returns true if a 3-letter concrete
