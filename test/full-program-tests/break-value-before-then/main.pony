@@ -23,7 +23,6 @@ actor Main
       then
         if _order > 0 then note(2) end
       end
-      U64(0)
     else
       U64(0)
     end

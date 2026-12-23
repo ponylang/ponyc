@@ -3085,8 +3085,8 @@ static ast_t* sc_eval_expr_type_with_tag_this(const sc_ctx_t* ctx, ast_t* expr,
       bool any_changed = false;
       bool ok = sc_eval_branch_with_tag_this(ctx, ast_child(expr), tag_this,
         &acc, &any_changed) &&
-        sc_eval_branch_with_tag_this(ctx, ast_childidx(expr, 1), tag_this,
-          &acc, &any_changed);
+        (!try_has_else(expr) || sc_eval_branch_with_tag_this(ctx,
+          ast_childidx(expr, 1), tag_this, &acc, &any_changed));
 
       if(!ok)
       {
@@ -3126,6 +3126,8 @@ static ast_t* sc_eval_expr_type_with_tag_this(const sc_ctx_t* ctx, ast_t* expr,
       ast_t* body = (ast_id(expr) == TK_WHILE) ? c1 : c0;
       bool check_else = (ast_id(expr) != TK_REPEAT) ||
         repeat_has_else(expr);
+      bool check_c1 = (ast_id(expr) != TK_REPEAT) ||
+        repeat_cond_reached(expr);
       ast_t* acc = NULL;
       bool any_changed = false;
       bool ok = sc_eval_branch_with_tag_this(ctx, body, tag_this, &acc,
@@ -3134,8 +3136,8 @@ static ast_t* sc_eval_expr_type_with_tag_this(const sc_ctx_t* ctx, ast_t* expr,
           tag_this, &acc, &any_changed)) &&
         sc_eval_loop_breaks_with_tag_this(ctx, c0, tag_this, &acc,
           &any_changed) &&
-        sc_eval_loop_breaks_with_tag_this(ctx, c1, tag_this, &acc,
-          &any_changed);
+        (!check_c1 || sc_eval_loop_breaks_with_tag_this(ctx, c1, tag_this,
+          &acc, &any_changed));
 
       if(!ok)
       {

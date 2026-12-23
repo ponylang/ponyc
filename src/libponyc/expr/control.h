@@ -51,7 +51,9 @@ void control_free_iftypes(ast_t** nodes, size_t count);
  * node, so that check sees the flag. The rules are the refer pass's (refer_seq,
  * refer_if, refer_iftype, refer_cases, refer_try_statuses,
  * refer_disposing_block, refer_while_statuses and refer_repeat_statuses in
- * pass/refer.c). A rule that flags less leaves an expression without a type;
+ * pass/refer.c), except that a try also jumps away when its body does and
+ * nothing reaches its implicit else (try_has_else). A rule that flags less
+ * leaves an expression without a type;
  * one that flags more reports code that can run as unreachable.
  */
 void control_flag_jumps_away(ast_t* ast);
@@ -158,11 +160,24 @@ bool repeat_in_unreached_cond(ast_t* loop, ast_t* loop_part);
  * implicit else None. An explicit else clause counts as present even when
  * nothing reaches it; the implicit else None added for a missing else clause
  * counts as present only when a statically reachable continue or valueless
- * break targets the loop. Reachability here is the refer pass's: a continue or
- * break in a condition that the expr pass later finds unreachable still
- * counts. Final after the refer pass.
+ * break targets the loop. Final after the expr pass visits the condition.
  */
 bool repeat_has_else(ast_t* ast);
+
+/**
+ * Whether `ast` can raise an error where it is written, by itself and not in a
+ * child. Every error point is marked: an FFI call can't be partial, and a
+ * default argument can't raise an error.
+ */
+bool is_error_point(ast_t* ast);
+
+/**
+ * As repeat_has_else, for a try: the implicit else None of a `try ... then`
+ * counts as present only when the body has a statically reachable error point.
+ * Final after the expr pass visits the body: it can flag the body of a repeat
+ * in it as jumping away, and then that loop's condition can't raise an error.
+ */
+bool try_has_else(ast_t* ast);
 bool expr_try(pass_opt_t* opt, ast_t* ast);
 bool expr_disposing_block(pass_opt_t* opt, ast_t* ast);
 bool expr_recover(pass_opt_t* opt, ast_t* ast);

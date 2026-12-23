@@ -77,7 +77,7 @@ enum
   // The scope pass makes the sequence a scope when the initialiser declares a
   // local outside any nested scope.
   AST_FLAG_TYPE_FIELD_INIT = AST_FLAG_IMPORT,
-  // Loop part has a reachable break.
+  // Loop part has a reachable break without a value.
   // On a type argument, the bit is AST_FLAG_DEFAULT_TYPEARG.
   AST_FLAG_MAY_BREAK    = 0x800000,
   // On the type arguments of a TK_TYPEALIASREF and the types in a method
@@ -123,13 +123,14 @@ enum
   AST_FLAG_COVERED_SHARED = AST_FLAG_CONST_ARRAY,
   // Compiler-generated: an add_comparable eq/ne method, or a type that the
   // compiler writes from types the program wrote. Read this flag only on
-  // methods and types: on a repeat loop's else clause the same bit is
-  // AST_FLAG_UNREACHED_ELSE.
+  // methods and types: on the else clause of a repeat loop or a try the same
+  // bit is AST_FLAG_IMPLICIT_ELSE.
   AST_FLAG_SYNTHESIZED  = 0x20000000,
-  // On the else None that the sugar pass writes for a repeat loop without an
-  // else clause: no statically reachable continue or valueless break targets
-  // the loop yet. Read it only on that else clause.
-  AST_FLAG_UNREACHED_ELSE = AST_FLAG_SYNTHESIZED,
+  // On the else None that the sugar pass writes for a repeat loop, or a try
+  // with a then clause, that has no else clause. It's part of the program only
+  // if something reaches it: see repeat_has_else and try_has_else. Read it only
+  // on that else clause.
+  AST_FLAG_IMPLICIT_ELSE = AST_FLAG_SYNTHESIZED,
   AST_FLAG_OBJECT_LITERAL = 0x80000000u, // Literal's type, constructor call or member.
 };
 
