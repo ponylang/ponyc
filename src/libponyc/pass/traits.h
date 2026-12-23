@@ -52,7 +52,12 @@ simplify_status_t traits_simplify_member_if_needed(ast_t* entity,
  */
 #define PROVIDED_ANNOTATION "ponyint_provided"
 
-/** The internal annotation on a default argument copied into a call. */
+/** The internal annotation on a default argument copied into a call.
+ * Matched by `AST._is_copied_default` in
+ * `tools/lib/ponylang/pony_compiler/pony_compiler/ast.pony` and by
+ * `SignatureHelp._is_default` in
+ * `tools/pony-lsp/workspace/signature_help.pony`.
+ */
 #define COPIED_DEFAULT_ANNOTATION "ponyint_copied_default"
 
 /** Whether a method is marked as provided (PROVIDED_ANNOTATION): it is

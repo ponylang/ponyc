@@ -121,6 +121,9 @@ class val PositionIndex
     the trait. It also skips synthetic literal-field lowering nodes and wrapper
     assignments while still indexing the user initialiser expressions
     underneath.
+
+    Unlike AST.visit(), it skips the default arguments that the compiler copied
+    into calls: that text is indexed where it is written, in the parameter.
     """
     let filter_none = _is_filter_none_parent(ast.id())
     for child' in ast.children() do
@@ -128,6 +131,8 @@ class val PositionIndex
         None // skip TK_NONE children of certain parent types
       elseif child'.is_inherited_code() then
         None // indexed where it is written, in the trait
+      elseif child'._is_copied_default() then
+        None // indexed where it is written, in the parameter
       elseif child'._is_synthetic_literal_field_node() then
         None // anonymous type holds the real TK_FLET/TK_FVAR/TK_EMBED
       elseif (child'.id() == TokenIds.tk_typeargs()) and

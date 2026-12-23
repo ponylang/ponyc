@@ -573,6 +573,14 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
   fun _is_literal_field_wrapper_assign(child': AST box): Bool =>
     (child'.id() == TokenIds.tk_assign()) and _is_literal_fields_seq()
 
+  fun _is_copied_default(): Bool =>
+    """
+    Whether the compiler copied this node, an argument of a call, from the
+    default value of the parameter.
+    """
+    // Matches `COPIED_DEFAULT_ANNOTATION` in `src/libponyc/pass/traits.h`.
+    has_annotation("ponyint_copied_default")
+
   fun _is_synthetic_literal_field_node(): Bool =>
     // Matches `LITERAL_FIELD_BINDING_ANNOTATION` in
     // `src/libponyc/expr/lambda.h`; if this string drifts, this method always
