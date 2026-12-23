@@ -6574,3 +6574,181 @@ TEST_F(IftypeTest, InheritedDefaultArgumentUsesNarrowedTypeParameter)
     TEST_COMPILE(src.c_str());
   }
 }
+
+TEST_F(IftypeTest, SpecializationInheritedThroughTwoTraits)
+{
+  // The guard narrows P, and so the capability of f's own type parameter, whose
+  // constraint is P.
+  const char* constraints_and_signatures[][2] = {
+    {"Any #any", "[X: P](t: P): (X | None)"},
+    {"Any #read", "[X: P](t: P): (X | None)"},
+    {"Any #share", "[X: P](t: P): (X | None)"},
+    {"Any #any", "[X: P](t: X): (X | None)"},
+    {"Any #any", "[X: P](t: Array[X] box): None"},
+    {"Any #any", "[X: P](t: P): (Array[X] ref | None)"},
+    {"Any #any", "[X: P](t: P): (this->X | None)"},
+    {"Any #any", "[X: P, Y: X](t: P): (Y | None)"}};
+
+  for(auto& c : constraints_and_signatures)
+  {
+    SCOPED_TRACE(std::string(c[0]) + " " + c[1]);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("trait val T[P: ") + c[0] + "]\n"
+      "  fun f" + c[1] + " => None\n"
+      "  fun f" + c[1] + " iftype P <: U8 => None\n"
+      "trait val T2[P: " + c[0] + "] is T[P]\n"
+      "primitive C[P: " + c[0] + "] is T2[P]\n"
+      "actor Main\n"
+      "  new create(env: Env) => C[U8]";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IftypeTest, SpecializationThroughTraitThatDecidesItsGuard)
+{
+  // X's constraint is a type parameter of T, and becomes U8 in O. The guard
+  // always holds there.
+  const char* constraints_signatures_and_args[][4] = {
+    {"Any #share", "(w: X): None", "X <: Q", "Z, U8"},
+    {"Any #any", "(w: X): None", "X <: Q", "Z, U8"},
+    {"Any #read", "(w: X): None", "X <: Q", "Z, U8"},
+    {"Any #share", "(w: X): None", "X <: Q", "U8, Z"},
+    {"Any #share", "(w: X): None", "X <: Q and P <: Q", "Z, U8"},
+    {"Any #share", "(w: X): (X | None)", "X <: Q", "Z, U8"},
+    {"Any #share", "(w: Array[X] box): None", "X <: Q", "Z, U8"}};
+
+  for(auto& c : constraints_signatures_and_args)
+  {
+    SCOPED_TRACE(std::string(c[0]) + " " + c[1] + " " + c[2] + " " + c[3]);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("trait val T[P: ") + c[0] + ", Q: " + c[0] +
+      "]\n"
+      "  fun f[X: P]" + c[1] + " => None\n"
+      "  fun f[X: P]" + c[1] + " iftype " + c[2] + " => None\n"
+      "trait val D[Z: " + c[0] + "] is T[" + c[3] + "]\n"
+      "primitive O is D[U8]\n"
+      "actor Main\n"
+      "  new create(env: Env) => O";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IftypeTest, SpecializationThroughTraitThatDecidesItsGuardOtherParameter)
+{
+  // Without the guard, O's own f doesn't take each X that D's f takes.
+  const char* src =
+    "trait val T[P: Any #share, Q: Any #share]\n"
+    "  fun f[X: P](w: X): None => None\n"
+    "  fun f[X: P](w: X): None iftype X <: Q => None\n"
+    "trait val D[Z: Any #share] is T[Z, U8]\n"
+    "primitive O is D[U8]\n"
+    "  fun f[X: U8](w: U16): None => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => O";
+
+  TEST_ERROR(src, "type does not implement its provides list");
+}
+
+TEST_F(IftypeTest, SpecializationWhoseGuardAlwaysHoldsForMethodTypeParameter)
+{
+  // With these type arguments, the clauses about f's own type parameters always
+  // hold.
+  const char* programs[] = {
+    "interface val I[P: Any #any]\n"
+    "  fun f[X: P](t: X): None iftype X <: P\n"
+    "  fun f[X: P](t: X): None\n"
+    "primitive C[P: Any #any]\n"
+    "  fun f[X: P](t: X): None iftype P <: U8 => None\n"
+    "  fun f[X: P](t: X): None => None\n"
+    "primitive Us[P: Any #any]\n"
+    "  fun apply(c: C[P]): I[P] => c\n",
+
+    "trait val T[P: Any #any, Q: Any #any]\n"
+    "  fun f[X: P, Y: X](t: X): (X | None) iftype P <: Any val and X <: Q =>\n"
+    "    None\n"
+    "  fun f[X: P, Y: X](t: X): (X | None) => None\n"
+    "trait val M[P: Any #any, Q: Any #any] is T[Q, P]\n"
+    "primitive C[P: Any #any] is M[P, P]\n",
+
+    "trait val T[P: Any #read, Q: Any #read]\n"
+    "  fun f[X: P, Y: P](t: X): None iftype Y <: Q and X <: Q => None\n"
+    "  fun f[X: P, Y: P](t: X): None iftype P <: U16 => None\n"
+    "  fun f[X: P, Y: P](t: X): None => None\n"
+    "trait val D[Z: Any #read] is T[Z, Z]\n"
+    "  fun f[X: Z, Y: Z](t: X): None iftype Z <: U16 => None\n"
+    "primitive O is D[U16]\n"
+  };
+
+  for(const char* types : programs)
+  {
+    SCOPED_TRACE(types);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(types) + "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IftypeTest, RecursiveInterfacesWithSpecializationsAreSubtypes)
+{
+  // F and G have the same methods. To find that out, the check of a pair of
+  // types must notice when it gets to the same pair again.
+  const char* constraints_and_signatures[][3] = {
+    {"Any val", "(x: X): ", "[Q]"},
+    {"Any val", "(x: ", "[Q]): None"},
+    {"Any #any", "(x: X): ", "[Q]"},
+    {"Any #any", "(x: ", "[Q]): None"}};
+
+  for(auto& c : constraints_and_signatures)
+  {
+    std::string src;
+
+    for(const char* name : {"F", "G"})
+    {
+      std::string method = std::string("  fun f[Q: ") + c[0] + "]" + c[1] +
+        name + c[2];
+      src += std::string("interface val ") + name + "[X: " + c[0] + "]\n" +
+        method + "\n" + method + " iftype X <: U8\n";
+    }
+
+    src += "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun g(f: F[U8]): G[U8] => f\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IftypeTest, SpecializationThroughTwoTraitsWithOtherResultRejected)
+{
+  // With this guard, a P doesn't have to be an X.
+  for(const char* result : {"(U16 | None)", "(P | None)"})
+  {
+    SCOPED_TRACE(result);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("trait val T[P: Any #any]\n"
+      "  fun f[X: P](t: P): (X | None) => None\n"
+      "  fun f[X: P](t: P): (X | None) iftype P <: Any val => None\n"
+      "trait val T2[P: Any #any] is T[P]\n"
+      "primitive C[P: Any #any] is T2[P]\n"
+      "  fun f[X: P](t: P): ") + result + " iftype P <: Any val => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => C[U8]";
+
+    TEST_ERROR(src.c_str(), "type does not implement its provides list");
+  }
+}

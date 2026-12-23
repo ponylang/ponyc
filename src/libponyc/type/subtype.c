@@ -724,12 +724,19 @@ static bool is_fun_sub_fun(ast_t* sub, ast_t* super, bool check_concrete,
   opt->check.comparing_methods = true;
 
   ast_t* r_sub = reify_with_super_typeparams(sub, super, opt);
-  bool ok = is_reified_fun_sub_fun(r_sub, super, check_concrete, errorf, opt);
+
+  // The signature of `super` can have capabilities from before a type argument
+  // changed a constraint. Reify gives both the ones that the constraints have.
+  ast_t* r_super = reify_with_super_typeparams(super, super, opt);
+  bool ok = is_reified_fun_sub_fun(r_sub, r_super, check_concrete, errorf, opt);
 
   opt->check.comparing_methods = saved_comparing;
 
   if(r_sub != sub)
     ast_free_unattached(r_sub);
+
+  if(r_super != super)
+    ast_free_unattached(r_super);
 
   return ok;
 }
@@ -2746,6 +2753,31 @@ static size_t group_method_count(simplified_methodgroup_t* g)
   return g->spec_count + (g->effective_default_unresolved ? 0 : 1);
 }
 
+// Give each reference in `type` to one of `typeparams` the capability that the
+// one in the same position of `narrowed` has.
+static void set_typeparam_caps(ast_t* type, ast_t* typeparams,
+  ast_t* narrowed)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+    int index = (def != NULL) ?
+      typeparam_root_index(typeparams, typeparam_root(def)) : -1;
+
+    if(index >= 0)
+    {
+      ast_t* ref = ast_dup(type);
+      ast_setdata(ref, ast_childidx(narrowed, (size_t)index));
+      typeparam_set_cap(ref);
+      type_set_start_cap(type, type_start_cap(ref));
+      ast_free_unattached(ref);
+    }
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    set_typeparam_caps(child, typeparams, narrowed);
+}
+
 // Whether the method `sub` overrides the method `super` for the types that
 // satisfy `bounds`: the clauses of both methods' guards.
 static guard_rel_t fun_overrides_under_bounds(group_method_t* sub,
@@ -2770,6 +2802,23 @@ static guard_rel_t fun_overrides_under_bounds(group_method_t* sub,
   ast_t* n_super = ast_dup(super->method);
   guard_strip_method_narrowings(n_sub, sub->src);
   guard_strip_method_narrowings(n_super, super->src);
+  ast_t* super_typeparams = ast_childidx(super->method, 2);
+
+  if(ast_id(super_typeparams) != TK_NONE)
+  {
+    // The bounds can narrow the constraint of a type parameter of the method,
+    // which can change its capability. Only the capability is taken from the
+    // narrowed copy. A type that refers to the copy would be a new type each
+    // time, and a check of a recursive type wouldn't find that it's checking
+    // the same pair again.
+    ast_t* narrowed = guard_dup_rebound_typeparams(super_typeparams);
+    guard_bounds_apply(bounds, narrowed);
+    guard_refresh_method_typeparam_caps(narrowed, narrowed);
+    set_typeparam_caps(n_sub, super_typeparams, narrowed);
+    set_typeparam_caps(n_super, super_typeparams, narrowed);
+    ast_free_unattached(narrowed);
+  }
+
   guard_bounds_apply(bounds, n_sub);
   guard_bounds_apply(bounds, n_super);
 

@@ -89,6 +89,12 @@ void guard_rebind_method_typeparams(ast_t* ast, ast_t* src_tps,
   ast_t* dst_tps);
 
 /**
+ * Set the capability of each reference in `ast` to one of `typeparams` from
+ * its constraint, after a change to the constraints.
+ */
+void guard_refresh_method_typeparam_caps(ast_t* ast, ast_t* typeparams);
+
+/**
  * Duplicate a TK_TYPEPARAMS node into a new unattached copy whose internal
  * constraint references point to the copy's own TK_TYPEPARAM nodes. Caller
  * owns the returned AST.
