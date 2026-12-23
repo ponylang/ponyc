@@ -643,6 +643,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject two packages with the same C names ([PR #8349](https://github.com/ponylang/ponyc/pull/8349))
 - Make an `else` that a `repeat` loop can never run an error ([PR #8395](https://github.com/ponylang/ponyc/pull/8395))
 - Check a trait's default `_final` in the trait ([PR #8420](https://github.com/ponylang/ponyc/pull/8420))
+- Reject more uses of expressions that have no value ([PR #8461](https://github.com/ponylang/ponyc/pull/8461))
 
 ## [0.78.2] - 2026-11-12
 
