@@ -1071,7 +1071,8 @@ static void set_thistype(deferred_reification_t* method, ast_t* orig,
   method->thistype = thistype;
 }
 
-static void add_method(found_methods_t* found, deferred_reification_t* method)
+static void add_method(found_methods_t* found, deferred_reification_t* method,
+  ast_t* from, pass_opt_t* opt)
 {
   switch(ast_id(method->ast))
   {
@@ -1088,6 +1089,11 @@ static void add_method(found_methods_t* found, deferred_reification_t* method)
   m->method = method->ast;
   m->reify = deferred_reify_dup(method);
   m->called_on = NULL;
+
+  // A call on a type parameter has it as `this`, not a member of its
+  // constraint.
+  if((found->receiver != NULL) && (m->reify->thistype != NULL))
+    set_thistype(m->reify, found->receiver, from, opt);
 
   for(type_stack_t* t = found->called_on; t != NULL; t = t->outer)
     m->called_on = astlist_push(m->called_on, ast_dup(t->type));
@@ -1824,7 +1830,7 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
       if((result != NULL) && (found != NULL) &&
         (!counts_union_members(found) ||
           call_can_use(found, result, from, opt)))
-        add_method(found, result);
+        add_method(found, result, from, opt);
 
       return result;
     }

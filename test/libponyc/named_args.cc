@@ -713,6 +713,27 @@ TEST_F(NamedArgsTest, DefaultArgumentDoesNotRuleOutRecovery)
       "fun apply(x: ($A & $B)) => $C", "trn"));
 }
 
+// Inside an iftype, the lambda can store the argument as the type of its
+// parameter. That's a tag here, so the receiver recovers in the lambda.
+TEST_F(NamedArgsTest, ArgumentOfAPartialApplicationInAnIftype)
+{
+  const std::string decls =
+    "interface I1\n  fun one()\n"
+    "  fun tag f[T: Any val](t: Array[T] tag, a: U8, b: U8): U8\n"
+    "interface I2\n  fun two()\n"
+    "  fun ref f[T: Any val](t: Array[T] tag, b: U8, a: U8): U8\n"
+    "interface val S\n  fun s()\n"
+    "primitive P\n  fun apply[A: Any val](x: ";
+  const std::string fun = ", c: Array[A] ref): U8 =>\n"
+    "    iftype A <: S then\n      let p = (consume x)~f(c";
+
+  DO(check(decls + "I2 iso" + fun + ", 1); 0\n    else 0 end\n", NULL));
+
+  for(const char* type : {"(I1 iso & I2 iso)", "(I2 iso & I1 iso)"})
+    DO(check(decls + type + fun +
+      " where a = 1); 0\n    else 0 end\n", disagree));
+}
+
 // On a union, the call gives the result of A's method, but the object can be a
 // B and run its method. That counts even when the call couldn't use its result.
 TEST_F(NamedArgsTest, ResultDoesNotRuleOutAUnionMember)
@@ -796,12 +817,42 @@ TEST_F(NamedArgsTest, ResultThatRulesOutRecovery)
       "interface I2\n  fun two()\n  fun box f(b: U8, a: U8): ") + v.result +
       "\nprimitive P\n";
 
+    const char* not_subtype = "receiver type is not a subtype of target type";
+    const std::string both = "(I1 " + cap + " & I2 " + cap + ")";
+
     DO(check(members + "  fun apply(x: I2 " + cap +
-      ") =>\n    let r = x.f(1, 2)\n",
-      v.can_call ? NULL : "receiver type is not a subtype of target type"));
-    DO(check(members + "  fun apply(x: (I1 " + cap + " & I2 " + cap +
-      ")) =>\n    let r = x.f(where a = 1, b = 2)\n",
+      ") =>\n    let r = x.f(1, 2)\n", v.can_call ? NULL : not_subtype));
+    DO(check(members + "  fun apply(x: " + both +
+      ") =>\n    let r = x.f(where a = 1, b = 2)\n",
       v.can_call ? disagree : NULL));
+    DO(check(members + "  fun apply[X: I2 " + cap +
+      "](x: X) =>\n    let r = x.f(1, 2)\n",
+      v.can_call ? NULL : not_subtype));
+    DO(check(members + "  fun apply[X: " + both +
+      "](x: X) =>\n    let r = x.f(where a = 1, b = 2)\n",
+      v.can_call ? disagree : NULL));
+  }
+
+  // `this` is the type parameter in the result, with the capability that the
+  // iftype gives it.
+  const std::string narrowed =
+    "interface I1\n  fun one()\n  fun tag f(a: U8, b: U8): Any tag\n"
+    "interface I2\n  fun two()\n  fun box f(b: U8, a: U8): this->Any iso\n"
+    "primitive P\n  fun apply[X: ";
+  const char* const on_iso =
+    "](x: X) =>\n    iftype X <: Any iso then let r = x.f(";
+  const char* const from_outside =
+    "](x: X) =>\n    iftype X <: Any ref then recover let r = x.f(";
+  DO(check(narrowed + "I2 #any" + on_iso + "1, 2) end\n", NULL));
+  DO(check(narrowed + "I2 #any" + from_outside + "1, 2); None end end\n",
+    NULL));
+
+  for(const char* type : {"(I1 #any & I2 #any)", "(I2 #any & I1 #any)"})
+  {
+    DO(check(narrowed + type + on_iso + "where a = 1, b = 2) end\n",
+      disagree));
+    DO(check(narrowed + type + from_outside +
+      "where a = 1, b = 2); None end end\n", disagree));
   }
 
   // The result depends on a type argument that is inferred. It's a Note val

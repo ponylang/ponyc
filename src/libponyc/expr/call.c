@@ -344,6 +344,12 @@ static bool call_may_run(pass_opt_t* opt, ast_t* call, found_method_t* m,
   ast_t* result = typed ? known_result_type(opt, lhs, m) : NULL;
   bool ok = false;
 
+  // A partial application inside an iftype can store an argument as the type of
+  // its parameter (append_partial_capture), and that can be safe when the
+  // argument's own type isn't.
+  bool check_args = typed && ((ast_id(lhs) != TK_FUNAPP) ||
+    (typeparam_then_iftype(call, NULL) == NULL));
+
   for(astlist_t* t = m->called_on; !ok && (t != NULL); t = astlist_next(t))
   {
     ast_t* type = astlist_data(t);
@@ -352,10 +358,10 @@ static bool call_may_run(pass_opt_t* opt, ast_t* call, found_method_t* m,
     // A default argument comes from the method that the call resolved to. `m`
     // can have another one.
     ok = (r_type == NULL) ||
-      receiver_type_may_call(opt, call, lhs, r_type, cap, !typed ||
-        (args_safe_to_recover(opt, positional, r_type, false) &&
+      receiver_type_may_call(opt, call, lhs, r_type, cap,
+        (!check_args || args_safe_to_recover(opt, positional, r_type, false)) &&
         ((result == NULL) ||
-        result_safe_to_recover(opt, lhs, r_type, result))));
+        result_safe_to_recover(opt, lhs, r_type, result)));
 
     if(r_type != type)
       ast_free_unattached(r_type);
