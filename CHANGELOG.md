@@ -522,6 +522,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix wrong matches and crashes when a method's types differ from its trait's ([PR #8444](https://github.com/ponylang/ponyc/pull/8444))
 - Fix pony-lsp rename overwriting code and missing methods ([PR #8455](https://github.com/ponylang/ponyc/pull/8455))
 - Fix `File.sync` and `File.datasync` reporting an error on success on Windows ([PR #8450](https://github.com/ponylang/ponyc/pull/8450))
+- Fix `_final` being rejected when it can't send a message ([PR #8454](https://github.com/ponylang/ponyc/pull/8454))
 
 ### Added
 
