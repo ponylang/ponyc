@@ -27,7 +27,7 @@ class C
     end
 
     repeat \a, b\
-      None
+      if bar then continue end
     until \a, b\ foo else \a, b\
       None
     end

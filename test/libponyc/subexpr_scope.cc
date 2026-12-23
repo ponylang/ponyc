@@ -541,7 +541,7 @@ INITIALISER_REUSE_TEST(ATryElseBlock,
   "    x")
 
 INITIALISER_REUSE_TEST(ARepeatBody,
-  "    let x: U8 = repeat let x: U8 = 1; x until c else 2 end\n"
+  "    let x: U8 = repeat let x: U8 = 1; x until c end\n"
   "    x")
 
 INITIALISER_REUSE_TEST(ATuplePatternCapture,

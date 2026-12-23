@@ -2267,6 +2267,11 @@ static bool sc_route_loop_jump_to_frame(sc_ctx_t* ctx, size_t frame_idx,
 
   // A loop frame keeps its jumps only in the joined states.
   pony_assert(exits->jump_count == 0);
+
+  // Nothing after the loop depends on a jump that can't run.
+  if(exits == &f->dead)
+    return true;
+
   bool ok = true;
   bool checked = !ctx->in_dead_code;
 
@@ -5447,30 +5452,6 @@ static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   sc_walk_loop_backedge(ctx, ast, body, cond, ast, frame_idx, &pre_loop,
     &body_exit, NULL, NULL, &normal_exit, &continue_then_cond, &ok);
 
-  // When no live path reaches `cond`, walk it as dead code inside a temporary
-  // loop frame, so its breaks and continues target this loop without entering
-  // this loop frame's exits. A clause that can't run leaves no loop part, so
-  // its consumes aren't checked.
-  sc_state_t dead_cond_exit = sc_state_empty(false);
-
-  if((!body_exit.reachable || body_exit.jumps_away) &&
-    !ctx->frames[frame_idx].live.continue_state.reachable)
-  {
-    dead_cond_exit = sc_state_clone(&body_exit);
-    dead_cond_exit.reachable = true;
-    dead_cond_exit.jumps_away = false;
-
-    size_t dead_idx = sc_push_frame(ctx, SC_FRAME_LOOP, ast, ctx->loop_depth);
-    ctx->frames[dead_idx].part_scope = sc_cond_part_scope(ast, cond);
-
-    if(!sc_walk_dead_clause_state(ctx, cond, &dead_cond_exit))
-      ok = false;
-
-    sc_state_clamp_parts(ctx, &dead_cond_exit, part - 1, false, dead_idx);
-    sc_frame_t absorb = sc_pop_frame(ctx);
-    sc_frame_free(&absorb);
-  }
-
   // Pop the loop frame before walking else_clause so break/continue inside
   // else_clause targets an enclosing loop.
   sc_frame_t saved = sc_pop_frame(ctx);
@@ -5489,32 +5470,6 @@ static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       !sc_walk(ctx, else_clause, &reachable_else_exit))
       ok = false;
   }
-  else if(ast_id(else_clause) != TK_NONE)
-  {
-    sc_state_t dead_else_seed = sc_state_empty(false);
-
-    if(saved.dead.continue_state.reachable)
-    {
-      const sc_state_t* cond_state = dead_cond_exit.reachable ?
-        &dead_cond_exit : &normal_exit;
-      sc_state_t dead_cont_else = sc_state_meet(&pre_loop, cond_state);
-      dead_else_seed = sc_state_meet(&dead_cont_else,
-        &saved.dead.break_novalue_state);
-      sc_state_free(&dead_cont_else);
-    }
-    else if(saved.dead.break_novalue_state.reachable)
-    {
-      dead_else_seed = sc_state_clone(&saved.dead.break_novalue_state);
-    }
-
-    const sc_state_t* else_seed = dead_else_seed.reachable ?
-      &dead_else_seed : &pre_loop;
-
-    if(!sc_walk_dead_clause(ctx, else_clause, else_seed))
-      ok = false;
-
-    sc_state_free(&dead_else_seed);
-  }
 
   sc_state_t exit1 = sc_state_meet(&normal_exit, &reachable_else_exit);
   sc_state_t final_exit = sc_state_meet(&exit1, &saved.live.break_value_state);
@@ -5529,7 +5484,6 @@ static bool sc_walk_repeat(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   sc_state_free(&exit1);
   sc_state_free(&reachable_else_exit);
   sc_state_free(&else_entry);
-  sc_state_free(&dead_cond_exit);
   sc_state_free(&continue_then_cond);
   sc_state_free(&normal_exit);
   sc_state_free(&body_exit);

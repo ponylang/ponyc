@@ -256,6 +256,7 @@ bool ast_mightsend(ast_t* ast);
 void ast_setmightsend(ast_t* ast);
 void ast_clearmightsend(ast_t* ast);
 void ast_inheritflags(ast_t* ast);
+void ast_inheritflags_from(ast_t* ast, ast_t* child);
 int ast_checkflag(ast_t* ast, uint32_t flag);
 void ast_setflag(ast_t* ast, uint32_t flag);
 void ast_clearflag(ast_t* ast, uint32_t flag);

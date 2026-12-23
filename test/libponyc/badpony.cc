@@ -1086,9 +1086,7 @@ TEST_F(BadPonyTest, EmbedFromRepeatBody)
     "    item = repeat\n"
     "      i = i + 1\n"
     "      Item\n"
-    "    until i >= 2 else\n"
-    "      Item\n"
-    "    end";
+    "    until i >= 2 end";
 
   const char* errs[] = {
     "an embedded field must be assigned using a constructor", NULL};
@@ -5751,7 +5749,7 @@ TEST_F(BadPonyTest, RepeatLiteralBodyWithTypecheckErrorElse)
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    repeat 1 until true\n"
+    "    repeat if true then break end; 1 until true\n"
     "    else Foo.bar(true) end";
 
   TEST_ERRORS_1(src, "argument not assignable to parameter");
@@ -5790,9 +5788,10 @@ TEST_F(BadPonyTest, RepeatWithoutElseBreakKeepsNone)
   TEST_ERRORS_1(src, "function body isn't the result type");
 }
 
-TEST_F(BadPonyTest, RepeatWithWrittenElseNoneKeepsNone)
+TEST_F(BadPonyTest, RepeatWithWrittenElseNoneRejected)
 {
-  // This fix leaves an else clause the program writes in the loop's type.
+  // The else clause doesn't run when the body ends and the condition is then
+  // true.
   const char* src =
     "actor Main\n"
     "  fun f(): U32 =>\n"
@@ -5800,7 +5799,7 @@ TEST_F(BadPonyTest, RepeatWithWrittenElseNoneKeepsNone)
     "  new create(env: Env) =>\n"
     "    f()";
 
-  TEST_ERRORS_1(src, "function body isn't the result type");
+  TEST_ERRORS_1(src, "unreachable code");
 }
 
 TEST_F(BadPonyTest, RepeatWithoutElseNoneCaseCanNeverMatch)
@@ -6270,11 +6269,12 @@ TEST_F(BadPonyTest, WhileWithLiteralBreakValueAndJumpsAwayElse)
 TEST_F(BadPonyTest, RepeatWithLiteralBreakValueAndJumpsAwayElse)
 {
   // Same shape as WhileWithLiteralBreakValueAndJumpsAwayElse but for
-  // repeat.
+  // repeat, whose else clause runs only with the break that has no value.
   const char* src =
     "actor Main\n"
     "  fun a(): U32 =>\n"
     "    repeat\n"
+    "      if true then break end\n"
     "      break 5\n"
     "    until true\n"
     "    else\n"
@@ -6513,7 +6513,7 @@ TEST_F(BadPonyTest, RepeatConditionJumpsAway)
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    try let x: U8 = repeat U8(1) until error else U8(2) end end";
+    "    try let x: U8 = repeat U8(1) until error end end";
 
   TEST_ERRORS_1(src,
     "a condition can't be an expression that jumps away with no value");
@@ -6877,42 +6877,22 @@ TEST_F(BadPonyTest, PartialApplicationOfMethodWithUninferableLiteralCallDefault)
 
 TEST_F(BadPonyTest, RepeatLoopJumpsAwayWithLiteralElse)
 {
-  // From issue #5407. A repeat loop whose body always jumps away (here `error`)
-  // produces no value, so the refer pass flags it jumps-away and its else
-  // clause's value is discarded. A bare integer literal in that else can never
-  // be inferred -- there is nothing to unify it against -- and it used to slip
-  // through the expr pass and crash the reach pass. It must instead be rejected
-  // with an inference error, as an uninferable literal is anywhere else.
+  // From issue #5407. The body always jumps away without running the else
+  // clause. The only error is for the else clause, not for its literal, whose
+  // type can't be inferred.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    try repeat error until false else 2 end end";
 
-  TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
-}
-
-TEST_F(BadPonyTest, RepeatLoopJumpsAwayWithConcreteElse)
-{
-  // Companion to RepeatLoopJumpsAwayWithLiteralElse. The else clause of a
-  // jumps-away repeat has its value discarded, but a concretely-typed else
-  // needs no inference, so it must still compile -- only an uninferable literal
-  // is an error.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) =>\n"
-    "    try repeat error until false else U8(2) end end";
-
-  TEST_COMPILE(src);
+  TEST_ERRORS_1(src, "unreachable code");
 }
 
 TEST_F(BadPonyTest, RepeatLoopJumpsAwayViaContinueWithLiteralElse)
 {
-  // Variant of RepeatLoopJumpsAwayWithLiteralElse where the body jumps away via
-  // `continue` rather than `error`. The loop is still flagged jumps-away and the
-  // bare literal else is likewise uninferable, so it must hit the same
-  // inference error. (This particular input did not crash before the fix -- the
-  // enclosing try shielded it -- but pins that the continue route reaches the
-  // guard and reports the same error as the error-body form.)
+  // Unlike the `error` in RepeatLoopJumpsAwayWithLiteralElse, a `continue` can
+  // run the else clause. The error is for the else clause's bare literal, whose
+  // type can't be inferred.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -6921,37 +6901,18 @@ TEST_F(BadPonyTest, RepeatLoopJumpsAwayViaContinueWithLiteralElse)
   TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
 }
 
-TEST_F(BadPonyTest, RepeatLoopJumpsAwayConcreteElseResultUsed)
-{
-  // From issue #5407 (codegen variant). A repeat whose body always jumps away
-  // is flagged jumps-away even though its else clause produces a value; that
-  // else is dead (no break, no continue reaches it). When the loop's result was
-  // needed, gen_repeat dereferenced a NULL phi_type casting the dead else value.
-  // It must compile: the loop produces no value, so the enclosing try falls back
-  // to its own else. The function return type makes the loop's result needed,
-  // which is what drove the NULL phi_type deref.
-  const char* src =
-    "actor Main\n"
-    "  fun a(): U8 =>\n"
-    "    try repeat error until false else U8(2) end else U8(0) end\n"
-
-    "  new create(env: Env) =>\n"
-    "    a()";
-
-  TEST_COMPILE(src);
-}
-
 TEST_F(BadPonyTest, RepeatLoopBreakValueElseJumpsAway)
 {
-  // A repeat whose body breaks with a value and whose else jumps away. The break
-  // gives the loop a value and an exit, so the loop does not jump away -- but
-  // refer used to flag it jumps-away from its branch count alone (body and else
-  // both jump away), and codegen then crashed with nowhere to put the break
-  // value. It must compile.
+  // The body and the else clause of this repeat both jump away, but the break
+  // with a value gives the loop a value and an exit, so the loop doesn't jump
+  // away. The break without a value runs the else clause.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    try repeat break U8(3) until false else error end end";
+    "    try\n"
+    "      repeat if true then break end; break U8(3) until false\n"
+    "      else error end\n"
+    "    end";
 
   TEST_COMPILE(src);
 }
@@ -6964,7 +6925,10 @@ TEST_F(BadPonyTest, RepeatLoopBreakValueElseJumpsAwayResultUsed)
   const char* src =
     "actor Main\n"
     "  fun a(): U8 =>\n"
-    "    try repeat break U8(3) until false else error end else U8(0) end\n"
+    "    try\n"
+    "      repeat if true then break end; break U8(3) until false\n"
+    "      else error end\n"
+    "    else U8(0) end\n"
 
     "  new create(env: Env) =>\n"
     "    a()";
@@ -6974,8 +6938,7 @@ TEST_F(BadPonyTest, RepeatLoopBreakValueElseJumpsAwayResultUsed)
 
 TEST_F(BadPonyTest, WhileLoopBreakValueElseJumpsAway)
 {
-  // Same shape as RepeatLoopBreakValueElseJumpsAway but for while -- the bug and
-  // fix are shared by both loops.
+  // Same shape as RepeatLoopBreakValueElseJumpsAway but for while.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -7000,14 +6963,16 @@ TEST_F(BadPonyTest, WhileLoopBreakValueElseJumpsAwayResultUsed)
 
 TEST_F(BadPonyTest, RepeatLoopBreakLiteralElseJumpsAway)
 {
-  // A repeat that breaks with a bare literal while its else jumps away. The loop
-  // no longer jumps away (the break is a value-producing exit), so the literal
-  // flows through normal inference -- and, with nothing to anchor it and its
-  // value unused, is rejected as uninferable rather than crashing the reach pass.
+  // As RepeatLoopBreakValueElseJumpsAway, but the break's value is a bare
+  // literal. The loop's value isn't used, so the literal's type can't be
+  // inferred.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    try repeat break 3 until false else error end end";
+    "    try\n"
+    "      repeat if true then break end; break 3 until false\n"
+    "      else error end\n"
+    "    end";
 
   TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
 }

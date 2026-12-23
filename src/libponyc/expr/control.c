@@ -74,11 +74,10 @@ static bool may_continue(ast_t* loop_part)
   return ast_checkflag(loop_part, AST_FLAG_MAY_CONTINUE);
 }
 
-// Whether something runs the else clause of the repeat loop `ast`. The refer
-// pass set the condition's flags as if the condition runs, so read them only
-// when it does.
-static bool repeat_else_reached(ast_t* ast)
+bool repeat_has_else(ast_t* ast)
 {
+  // The refer pass set the condition's flags as if the condition runs, so read
+  // them only when it does.
   AST_GET_CHILDREN(ast, body, cond);
   return may_continue(body) || may_break(body) ||
     (repeat_cond_reached(ast) && (may_continue(cond) || may_break(cond)));
@@ -124,7 +123,7 @@ static bool raises_error(ast_t* ast)
       AST_GET_CHILDREN(ast, body, cond, else_clause);
       return raises_error(body) ||
         (repeat_cond_reached(ast) && raises_error(cond)) ||
-        (repeat_else_reached(ast) && raises_error(else_clause));
+        (repeat_has_else(ast) && raises_error(else_clause));
     }
 
     default: {}
@@ -231,7 +230,7 @@ void control_flag_jumps_away(ast_t* ast)
       // jumping away.
       AST_GET_CHILDREN(ast, body, cond, else_clause);
       all_jump = jumps(body) &&
-        (!repeat_else_reached(ast) || jumps(else_clause)) &&
+        (!repeat_has_else(ast) || jumps(else_clause)) &&
         !may_break_value(body) &&
         !(repeat_cond_reached(ast) && may_break_value(cond));
       break;
@@ -1357,13 +1356,6 @@ bool repeat_in_unreached_cond(ast_t* loop, ast_t* loop_part)
     (loop_part == frame_loop_cond(loop)) && !repeat_cond_reached(loop);
 }
 
-bool repeat_has_else(ast_t* ast)
-{
-  pony_assert(ast_id(ast) == TK_REPEAT);
-  return !ast_checkflag(ast_childidx(ast, 2), AST_FLAG_IMPLICIT_ELSE) ||
-    repeat_else_reached(ast);
-}
-
 bool try_has_else(ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_TRY) || (ast_id(ast) == TK_TRY_NO_CHECK));
@@ -1377,6 +1369,17 @@ bool expr_repeat(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(ast) == TK_REPEAT);
   AST_GET_CHILDREN(ast, body, cond, else_clause);
 
+  // Unlike a condition that nothing runs, the program can leave out the else.
+  if(!ast_checkflag(else_clause, AST_FLAG_IMPLICIT_ELSE) &&
+    !repeat_has_else(ast))
+  {
+    ast_error(opt->check.errors, else_clause, "unreachable code");
+    ast_error_continue(opt->check.errors, ast,
+      "the else clause of this loop runs only after a continue, or a break "
+      "without a value, in the loop's body or in a condition that can run");
+    return false;
+  }
+
   if(jumps_away_no_value(opt, cond, "a condition"))
     return false;
 
@@ -1388,18 +1391,6 @@ bool expr_repeat(pass_opt_t* opt, ast_t* ast)
   if(!is_bool(cond_type))
   {
     ast_error(opt->check.errors, cond, "condition must be a Bool");
-    return false;
-  }
-
-  // The loop has AST_FLAG_JUMPS_AWAY when no reachable exit produces a value.
-  // An explicit else clause still has its type checked; a bare literal there
-  // has nothing to unify against, so report an error before the reach pass
-  // processes an uncoerced TK_LITERAL.
-  if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY)
-    && is_type_literal(ast_type(else_clause)))
-  {
-    ast_error(opt->check.errors, else_clause,
-      "could not infer literal type, no valid types found");
     return false;
   }
 
@@ -1426,14 +1417,11 @@ bool expr_repeat(pass_opt_t* opt, ast_t* ast)
       return false;
     }
 
-    if(!ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
-    {
-      ast_t* prev_type = type;
-      type = control_type_add_branch(opt, type, else_clause);
+    ast_t* prev_type = type;
+    type = control_type_add_branch(opt, type, else_clause);
 
-      if(type != prev_type)
-        ast_free_unattached(prev_type);
-    }
+    if(type != prev_type)
+      ast_free_unattached(prev_type);
   }
 
   // See the matching comment in expr_while.

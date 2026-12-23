@@ -2495,7 +2495,7 @@ TEST_F(RecoverTest, CantAutoRecover_NonCtor_RepeatAssign)
     "  new create(env: Env) =>\n"
     "    let a: Array[U8] ref = [1]\n"
     "    let v: Array[U8] val =\n"
-    "      repeat String.create(); break a until true else a end";
+    "      repeat String.create(); break a until true end";
 
   TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }

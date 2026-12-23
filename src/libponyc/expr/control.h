@@ -156,11 +156,10 @@ bool repeat_cond_reached(ast_t* ast);
 bool repeat_in_unreached_cond(ast_t* loop, ast_t* loop_part);
 
 /**
- * Whether the repeat loop `ast` has an explicit else clause or a reachable
- * implicit else None. An explicit else clause counts as present even when
- * nothing reaches it; the implicit else None added for a missing else clause
- * counts as present only when a statically reachable continue or valueless
- * break targets the loop. Final after the expr pass visits the condition.
+ * Whether something can run the else clause of the repeat loop `ast`: a
+ * statically reachable continue or valueless break that targets the loop. If
+ * not, a written else clause is an error, and the implicit else None isn't part
+ * of the program. Final after the expr pass visits the condition.
  */
 bool repeat_has_else(ast_t* ast);
 

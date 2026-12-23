@@ -282,7 +282,7 @@ TEST_F(ArrayTest, EmbedFieldFromRepeatBodyAliasFails)
     "  embed _a: Array[U32]\n"
     "  new create() =>\n"
     "    let a = Array[U32]\n"
-    "    _a = repeat a until Bool(true) else Array[U32] end";
+    "    _a = repeat a until Bool(true) end";
 
   TEST_ERRORS_1(src, "an embedded field must be assigned using a constructor");
 }

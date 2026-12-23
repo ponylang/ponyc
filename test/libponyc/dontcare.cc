@@ -745,7 +745,8 @@ TEST_F(DontcareTest, CantRecoverIsoRepeatDontcareOrderA)
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    recover iso\n"
-    "      repeat U32(2) until true else _ = U32(1) end\n"
+    "      repeat if true then break end; U32(2) until true\n"
+    "      else _ = U32(1) end\n"
     "    end";
   TEST_ERRORS_1(src, "can't recover to this capability");
 }
@@ -758,7 +759,8 @@ TEST_F(DontcareTest, CantRecoverIsoRepeatDontcareOrderB)
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    recover iso\n"
-    "      repeat _ = U32(1) until true else U32(2) end\n"
+    "      repeat if true then break end; _ = U32(1) until true\n"
+    "      else U32(2) end\n"
     "    end";
   TEST_ERRORS_1(src, "can't recover to this capability");
 }

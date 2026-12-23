@@ -17,6 +17,7 @@ actor Main
     let x: (U8 | U16 | U32) =
       repeat
         if _Go() then break U8(1) end
+        if not _Go() then continue end
         U16(2)
       until true
       else

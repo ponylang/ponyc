@@ -4043,14 +4043,15 @@ TEST_F(ReferTest, LoopCondDeclFieldConsumedAtContinue)
 
 TEST_F(ReferTest, BreakWithValueOnlyInRepeatConditionSkipsElse)
 {
-  // Only a break without a value runs the else clause.
+  // Only a break without a value runs the else clause, so None isn't part of
+  // the loop's type.
   const char* src =
     "class H\n"
     "  fun g(c: Bool): String =>\n"
     "    var x: String\n"
     "    let r = repeat\n"
     "      x = \"a\"; \"b\"\n"
-    "    until (if c then break \"v\" end; true) else \"e\" end\n"
+    "    until (if c then break \"v\" end; true) end\n"
     "    let z: String = r\n"
     "    x";
 
@@ -4394,9 +4395,10 @@ TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfRepeatAndAllAssign)
 {
   const char* src =
     "class H\n"
-    "  fun g(c: Bool): String =>\n"
+    "  fun g(c: Bool, d: Bool): String =>\n"
     "    var y: String\n"
     "    let r = repeat\n"
+    "      if d then break end\n"
     "      if c then\n"
     "        y = \"a\"\n"
     "        break USize(1)\n"
@@ -4415,9 +4417,10 @@ TEST_F(ReferTest, BreaksWithValueAreOnlyExitsOfRepeatAndOneSkipsAssignment)
 {
   const char* src =
     "class H\n"
-    "  fun g(c: Bool): String =>\n"
+    "  fun g(c: Bool, d: Bool): String =>\n"
     "    var y: String\n"
     "    let r = repeat\n"
+    "      if d then break end\n"
     "      if c then break USize(1) end\n"
     "      y = \"x\"\n"
     "      break USize(0)\n"
@@ -4606,10 +4609,11 @@ TEST_F(ReferTest, OnlyExitBreaksOfRepeatAfterAssigningConsumedAgain)
 {
   const char* src =
     "class H\n"
-    "  fun g(c: Bool): String iso^ =>\n"
+    "  fun g(c: Bool, d: Bool): String iso^ =>\n"
     "    var x: String iso = recover String end\n"
     "    let z = consume x\n"
     "    let r = repeat\n"
+    "      if d then break end\n"
     "      if c then\n"
     "        x = recover String end\n"
     "        break USize(1)\n"
@@ -7705,26 +7709,6 @@ TEST_F(ReferTest, RepeatTrailingValuelessBreakElseConsumesLocal)
     "can't use a consumed local or field in an expression");
 }
 
-TEST_F(ReferTest, RepeatTrailingValueBreakSkipsElseConsume)
-{
-  // From issue #7763
-  const char* src =
-    "class C\n"
-    "  fun f(c: Bool) =>\n"
-    "    var x: String iso = recover String end\n"
-    "    var y: String\n"
-    "    repeat\n"
-    "      y = \"x\"\n"
-    "      break None\n"
-    "    until c else\n"
-    "      let q = consume x\n"
-    "      None\n"
-    "    end\n"
-    "    let z: String tag = x";
-
-  DO(test_compile(src, "verify"));
-}
-
 TEST_F(ReferTest, RepeatTrailingValuelessBreakElseConsumesThis)
 {
   const char* src =
@@ -7920,7 +7904,7 @@ TEST_F(ReferTest, RepeatOnlyExitValueBreakWithoutElseDefines)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(ReferTest, RepeatOnlyExitValueBreakWithUnreachableExplicitElseDefines)
+TEST_F(ReferTest, RepeatOnlyExitValueBreakWithUnreachableExplicitElseRejected)
 {
   // From issue #7764
   const char* src =
@@ -7934,7 +7918,7 @@ TEST_F(ReferTest, RepeatOnlyExitValueBreakWithUnreachableExplicitElseDefines)
     "    end\n"
     "    y";
 
-  DO(test_compile(src, "verify"));
+  TEST_VERIFY_ERRORS_1(src, "unreachable code");
 }
 
 TEST_F(ReferTest, RepeatMultipleValueBreaksOnlyExitsAllAssign)
@@ -7972,24 +7956,6 @@ TEST_F(ReferTest, RepeatMultipleValueBreaksOnlyExitsOneSkipsAssign)
     "    y";
 
   TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
-}
-
-TEST_F(ReferTest, RepeatMultipleValueBreaksUnreachableElseConsumeDoesNotLeak)
-{
-  const char* src =
-    "class C\n"
-    "  fun f(c: Bool) =>\n"
-    "    var x: String iso = recover String end\n"
-    "    let r = repeat\n"
-    "      if c then break USize(0) end\n"
-    "      break USize(1)\n"
-    "    until true else\n"
-    "      let q = consume x\n"
-    "      USize(2)\n"
-    "    end\n"
-    "    let t: String tag = x";
-
-  TEST_VERIFY_COMPILE(src);
 }
 
 TEST_F(ReferTest, RepeatMixedValueAndValuelessBreakBothAssign)
@@ -8091,16 +8057,12 @@ TEST_F(ReferTest, RepeatUnreachableCondJumpsDoNotSpoilValueBreakDefines)
     "    let r = repeat\n"
     "      y = \"x\"\n"
     "      break USize(0)\n"
-    "    until (if c then break else true end) else\n"
-    "      USize(1)\n"
-    "    end\n"
+    "    until (if c then break else true end) end\n"
     "    var z: String\n"
     "    let r2 = repeat\n"
     "      z = \"z\"\n"
     "      break USize(0)\n"
-    "    until (if c then continue else true end) else\n"
-    "      USize(1)\n"
-    "    end\n"
+    "    until (if c then continue else true end) end\n"
     "    var w: String\n"
     "    let r3 = repeat\n"
     "      if c then\n"
@@ -8113,6 +8075,35 @@ TEST_F(ReferTest, RepeatUnreachableCondJumpsDoNotSpoilValueBreakDefines)
     "    (y, z, w)";
 
   DO(test_compile(src, "verify"));
+}
+
+TEST_F(ReferTest, RepeatElseThatNoCondJumpRunsRejected)
+{
+  // The break in f1's condition has a value. Nothing runs the conditions of f2
+  // and f3.
+  const char* src =
+    "class C\n"
+    "  fun f1(c: Bool): String =>\n"
+    "    repeat\n"
+    "      \"b\"\n"
+    "    until (if c then break \"v\" else true end) else\n"
+    "      \"e\"\n"
+    "    end\n"
+    "  fun f2(c: Bool): USize =>\n"
+    "    repeat\n"
+    "      break USize(0)\n"
+    "    until (if c then break else true end) else\n"
+    "      USize(1)\n"
+    "    end\n"
+    "  fun f3(c: Bool): USize =>\n"
+    "    repeat\n"
+    "      break USize(0)\n"
+    "    until (if c then continue else true end) else\n"
+    "      USize(1)\n"
+    "    end";
+
+  TEST_VERIFY_ERRORS_3(src, "unreachable code", "unreachable code",
+    "unreachable code");
 }
 
 TEST_F(ReferTest, RepeatReachableCondContinueBlocksBreakOnlyElseDefines)
@@ -10711,8 +10702,6 @@ TEST_F(ReferTest, JumpingScopeUninitVarAssignedOnAllPathsCompiles)
     "      return x\n"
     "    until\n"
     "      if b then return 0 else true end\n"
-    "    else\n"
-    "      return 0\n"
     "    end\n"
     "  fun f14(b: Bool): U8 =>\n"
     "    while\n"
@@ -10764,17 +10753,24 @@ TEST_F(ReferTest, JumpingScopeUninitVarAssignedOnAllPathsCompiles)
     "    end\n"
     "  fun f18(b: Bool): U8 =>\n"
     "    while var x: U8; b do\n"
-    "      repeat None until true else break 0 end\n"
+    "      repeat\n"
+    "        if b then break end\n"
+    "      until true\n"
+    "      else\n"
+    "        x = 3\n"
+    "        break x\n"
+    "      end\n"
     "      x = 1\n"
     "      return x\n"
     "    else\n"
     "      x = 2\n"
     "      return x\n"
     "    end\n"
-    "  fun f19(): U8 =>\n"
+    "  fun f19(b: Bool): U8 =>\n"
     "    var x: U8\n"
     "    try\n"
     "      repeat\n"
+    "        if b then break end\n"
     "        x = 1\n"
     "        return x\n"
     "      until true\n"
@@ -10782,7 +10778,8 @@ TEST_F(ReferTest, JumpingScopeUninitVarAssignedOnAllPathsCompiles)
     "        error\n"
     "      end\n"
     "    else\n"
-    "      return 0\n"
+    "      x = 2\n"
+    "      return x\n"
     "    end\n"
     "  fun f20(a: Bool, b: Bool): U8 =>\n"
     "    var x: U8\n"
@@ -11158,18 +11155,11 @@ TEST_F(ReferTest, JumpingScopeUninitVarMatchCaseAndGuardRejected)
   DO(test_expected_errors(src, "verify", errs));
 }
 
-TEST_F(ReferTest, JumpingScopeUninitVarWhileDeadBreakAndElseJumpRejected)
+TEST_F(ReferTest, JumpingScopeUninitVarWhileElseJumpRejected)
 {
   const char* src =
     "class C\n"
-    "  fun f1(a: Bool): U8 =>\n"
-    "    while if a then break 0 end; var s: U8; true do\n"
-    "      repeat None until true else s = 1; break 1 end\n"
-    "      return 2\n"
-    "    else\n"
-    "      return 3\n"
-    "    end\n"
-    "  fun f2(b: Bool): U8 =>\n"
+    "  fun f(b: Bool): U8 =>\n"
     "    while b do\n"
     "      while var k: U8; b do\n"
     "        k = 1\n"
@@ -11179,6 +11169,34 @@ TEST_F(ReferTest, JumpingScopeUninitVarWhileDeadBreakAndElseJumpRejected)
     "      end\n"
     "    else\n"
     "      0\n"
+    "    end";
+
+  TEST_VERIFY_ERRORS_1(src,
+    "Local variable k is not assigned a value in all code paths");
+}
+
+TEST_F(ReferTest, JumpingScopeUninitVarUnreachableRepeatElseJumpRejected)
+{
+  // The else clauses leave the method, an enclosing loop and the body of an
+  // enclosing try.
+  const char* src =
+    "class C\n"
+    "  fun f1(b: Bool): U8 =>\n"
+    "    var x: U8\n"
+    "    repeat\n"
+    "      x = 1\n"
+    "      return x\n"
+    "    until\n"
+    "      if b then return 0 else true end\n"
+    "    else\n"
+    "      return 0\n"
+    "    end\n"
+    "  fun f2(a: Bool): U8 =>\n"
+    "    while if a then break 0 end; var s: U8; true do\n"
+    "      repeat None until true else s = 1; break 1 end\n"
+    "      return 2\n"
+    "    else\n"
+    "      return 3\n"
     "    end\n"
     "  fun f3(b: Bool): U8 =>\n"
     "    while var u: U8; b do\n"
@@ -11197,13 +11215,8 @@ TEST_F(ReferTest, JumpingScopeUninitVarWhileDeadBreakAndElseJumpRejected)
     "      return 2\n"
     "    end";
 
-  const char* errs[] = {
-    "Local variable s is not assigned a value in all code paths",
-    "Local variable k is not assigned a value in all code paths",
-    "Local variable u is not assigned a value in all code paths",
-    NULL
-  };
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_ERRORS_3(src, "unreachable code", "unreachable code",
+    "unreachable code");
 }
 
 TEST_F(ReferTest, JumpingScopeUninitVarWhileEdgeCasesRejected)
@@ -11235,6 +11248,7 @@ TEST_F(ReferTest, JumpingScopeUninitVarWhileEdgeCasesRejected)
     "    end\n"
     "  fun f10(a: Bool): U8 =>\n"
     "    repeat\n"
+    "      if a then break end\n"
     "      return 0\n"
     "    until true\n"
     "    else\n"
@@ -11422,10 +11436,9 @@ TEST_F(ReferTest,
     "all fields must be defined before constructor returns");
 }
 
-TEST_F(ReferTest, AllJumpingWithAndTryPropagationRejected)
+TEST_F(ReferTest, AllJumpingWithAndTryPropagationDeadConditionCompiles)
 {
-  // Each repeat body always returns, so its condition can't run. TODO(#7913):
-  // the walk of a clause that can't run still checks its reads.
+  // Nothing runs the condition, so its variables aren't checked.
   const char* src =
     "class D\n"
     "  new create() => None\n"
@@ -11458,16 +11471,52 @@ TEST_F(ReferTest, AllJumpingWithAndTryPropagationRejected)
     "      true\n"
     "    end";
 
-  const char* errs[] = {
-    "can't use a consumed local or field in an expression",
-    "can't use a consumed local or field in an expression",
-    NULL
-  };
-  DO(test_expected_errors(src, "verify", errs));
+  TEST_VERIFY_COMPILE(src);
 }
 
-TEST_F(ReferTest, AllJumpingTryThenAssignReadInRepeatConditionRejected)
+TEST_F(ReferTest, AllJumpingWithAndTryPropagationWithContinueRejected)
 {
+  // A continue runs each condition. In f1, k has a value there.
+  const char* src =
+    "class D\n"
+    "  new create() => None\n"
+    "  fun dispose() => None\n"
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  fun f1(b: Bool) =>\n"
+    "    var k: K iso = K\n"
+    "    Sink(consume k)\n"
+    "    repeat\n"
+    "      with d = D do\n"
+    "        k = K\n"
+    "        if b then return else continue end\n"
+    "      end\n"
+    "    until\n"
+    "      let r: K tag = k\n"
+    "      true\n"
+    "    end\n"
+    "  fun f3(b: Bool) =>\n"
+    "    var n: K iso = K\n"
+    "    repeat\n"
+    "      with d = D do\n"
+    "        Sink(consume n)\n"
+    "        if b then return else continue end\n"
+    "      end\n"
+    "    until\n"
+    "      let z: K tag = n\n"
+    "      true\n"
+    "    end";
+
+  TEST_VERIFY_ERRORS_2(src,
+    "identifier 'n' is consumed when the loop exits",
+    "can't use a consumed local or field in an expression");
+}
+
+TEST_F(ReferTest, AllJumpingTryThenAssignReadInRepeatConditionCompiles)
+{
+  // Nothing runs the condition, so its variables aren't checked.
   const char* src =
     "class C\n"
     "  fun f(b: Bool) =>\n"
@@ -11480,6 +11529,31 @@ TEST_F(ReferTest, AllJumpingTryThenAssignReadInRepeatConditionRejected)
     "        return\n"
     "      then\n"
     "        x = 1\n"
+    "      end\n"
+    "    until\n"
+    "      let y: U32 = x\n"
+    "      true\n"
+    "    end";
+
+  TEST_VERIFY_COMPILE(src);
+}
+
+TEST_F(ReferTest,
+  AllJumpingTryThenAssignReadInRepeatConditionWithContinueRejected)
+{
+  // A continue runs the condition.
+  const char* src =
+    "class C\n"
+    "  fun f(b: Bool) =>\n"
+    "    var x: U32\n"
+    "    repeat\n"
+    "      try\n"
+    "        if b then error end\n"
+    "        return\n"
+    "      else\n"
+    "        continue\n"
+    "      then\n"
+    "        None\n"
     "      end\n"
     "    until\n"
     "      let y: U32 = x\n"
