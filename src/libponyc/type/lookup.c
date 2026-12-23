@@ -1276,8 +1276,9 @@ static bool accepts_typeargs(deferred_reification_t* method, ast_t* receiver,
 
 // Whether `method`, found on one member of an intersection, isn't a field and
 // accepts the call's method type arguments. Accepts any type arguments when
-// `found->check_typeargs` is false, or when `method` is bare. A constructor
-// can't be chained. Doesn't check the receiver's capability.
+// `found->check_typeargs` is false, or when `method` is bare and the call is a
+// chain. A constructor can't be chained. Doesn't check the receiver's
+// capability.
 static bool call_can_use(found_methods_t* found, deferred_reification_t* method,
   ast_t* from, pass_opt_t* opt)
 {
@@ -1289,7 +1290,8 @@ static bool call_can_use(found_methods_t* found, deferred_reification_t* method,
 
   // A chain can't use a type with a bare member method, whatever its type
   // arguments are.
-  if(!found->check_typeargs || (ast_id(ast_child(method->ast)) == TK_AT))
+  if(!found->check_typeargs ||
+    (for_chain && (ast_id(ast_child(method->ast)) == TK_AT)))
     return true;
 
   // A chain has all of the call's type arguments, defaults included.
@@ -2142,7 +2144,8 @@ int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
 }
 
 // A call that call_candidates finds methods for. `written` and `all` are as for
-// typeargs_for_method, and `receiver` is as in found_methods_t. With
+// typeargs_for_method, and `receiver` is as in found_methods_t. Only bare
+// methods count when `bare` is true, and only others when it's false. With
 // `check_defaults`, a default argument that doesn't type-check reports an
 // error.
 typedef struct method_call_t
@@ -2154,6 +2157,7 @@ typedef struct method_call_t
   ast_t* typeargs;
   size_t written;
   bool all;
+  bool bare;
   ast_t* receiver;
 } method_call_t;
 
@@ -2205,11 +2209,8 @@ static candidate_t* nominal_candidate(pass_opt_t* opt, method_call_t* call,
 
   token_id id = ast_id(method->ast);
 
-  // Code generation uses the method that lookup_base gives when that one is
-  // bare, and no bare method when it isn't. So a call can't use a bare method
-  // that lookup_base doesn't give.
   bool ok = ((id == TK_FUN) || (id == TK_BE) || (id == TK_NEW)) &&
-    (ast_id(ast_child(method->ast)) != TK_AT);
+    ((ast_id(ast_child(method->ast)) == TK_AT) == call->bare);
   bool needs_concrete = false;
 
   if(ok && !accepts_typeargs(method, call->receiver, call->typeargs,
@@ -2348,8 +2349,8 @@ static candidate_t* union_candidates(pass_opt_t* opt, method_call_t* call,
 }
 
 // The methods of `type`'s members that a call can use, and those that it can't
-// use only because they need a concrete type argument. None of them is bare.
-// `orig` is as for lookup_base. Doesn't check the receiver's capability.
+// use only because they need a concrete type argument. `orig` is as for
+// lookup_base. Doesn't check the receiver's capability.
 static candidate_t* call_candidates(pass_opt_t* opt, method_call_t* call,
   ast_t* orig, ast_t* type)
 {
@@ -2507,18 +2508,19 @@ deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
   if((written == 0) && (typeargs != NULL))
     written = ast_childcount(typeargs);
 
-  method_call_t call = {from, name, allow_private, true, typeargs, written,
-    false, NULL};
   size_t error_count = errors_get_count(opt->check.errors);
   deferred_reification_t* method = lookup_base(opt, from, type, type, type,
     name, false, allow_private, NULL);
+  bool bare = (method != NULL) ? (ast_id(ast_child(method->ast)) == TK_AT) :
+    lookup_is_bare(type, name);
+  method_call_t call = {from, name, allow_private, true, typeargs, written,
+    false, bare, NULL};
 
   if(method != NULL)
   {
     token_id id = ast_id(method->ast);
 
     if((id == TK_FVAR) || (id == TK_FLET) || (id == TK_EMBED) ||
-      (ast_id(ast_child(method->ast)) == TK_AT) ||
       (receiver_may_run(type, method, from, opt) &&
         call_can_take_typeargs(opt, &call, type, method)))
       return method;
@@ -2656,7 +2658,7 @@ bool lookup_check_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
     case TK_ISECTTYPE:
     {
       method_call_t call = {from, name, true, false, typeargs,
-        ast_childcount(typeargs), true, NULL};
+        ast_childcount(typeargs), true, lookup_is_bare(type, name), NULL};
       candidate_t* list = call_candidates(opt, &call, type, type);
       bool usable = any_method_is_usable(list);
       candidates_free(list);
@@ -2664,10 +2666,10 @@ bool lookup_check_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
       if(usable)
         return true;
 
-      // call_candidates leaves out bare methods, and unions whose methods don't
-      // agree. Those can still take `typeargs`.
-      // `first` is the first member that needs a concrete type argument and
-      // gets another.
+      // call_candidates leaves out unions whose methods don't agree, and the
+      // bare methods of an intersection that has ordinary ones too. Those can
+      // still take `typeargs`. `first` is the first member that needs a
+      // concrete type argument and gets another.
       ast_t* first = NULL;
 
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
@@ -2733,7 +2735,16 @@ bool lookup_typeargs_fit(pass_opt_t* opt, ast_t* from, ast_t* receiver,
     ast_childcount(typeargs), true, false, from, opt);
 }
 
-bool lookup_has_method(ast_t* type, const char* name)
+typedef struct method_kinds_t
+{
+  // Whether an object of the type can have an ordinary method or a bare one.
+  bool ordinary;
+  bool bare;
+} method_kinds_t;
+
+// Sets *kinds for the method named `name` of `type`. Returns false if `type`
+// doesn't have the method.
+static bool find_kinds(ast_t* type, const char* name, method_kinds_t* kinds)
 {
   switch(ast_id(type))
   {
@@ -2741,36 +2752,73 @@ bool lookup_has_method(ast_t* type, const char* name)
     {
       ast_t* def = (ast_t*)ast_data(type);
       ast_t* member = (def != NULL) ? lookup_member_def(def, name) : NULL;
-      return (member != NULL) && (ast_id(member) != TK_FVAR) &&
-        (ast_id(member) != TK_FLET) && (ast_id(member) != TK_EMBED);
+
+      if((member == NULL) || (ast_id(member) == TK_FVAR) ||
+        (ast_id(member) == TK_FLET) || (ast_id(member) == TK_EMBED))
+        return false;
+
+      kinds->bare = (ast_id(member) == TK_FUN) &&
+        (ast_id(ast_child(member)) == TK_AT);
+      kinds->ordinary = !kinds->bare;
+      return true;
     }
 
     case TK_UNIONTYPE:
-      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+    {
+      // An object of any member is one of the union.
+      ast_t* m = ast_child(type);
+
+      if(!find_kinds(m, name, kinds))
+        return false;
+
+      while((m = ast_sibling(m)) != NULL)
       {
-        if(!lookup_has_method(m, name))
+        method_kinds_t other;
+
+        if(!find_kinds(m, name, &other))
           return false;
+
+        kinds->ordinary = kinds->ordinary || other.ordinary;
+        kinds->bare = kinds->bare || other.bare;
       }
 
       return true;
+    }
 
     case TK_ISECTTYPE:
+    {
+      // An object of the intersection is one of every member.
+      bool found = false;
+
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
-        if(lookup_has_method(m, name))
-          return true;
+        method_kinds_t other;
+
+        if(!find_kinds(m, name, &other))
+          continue;
+
+        if(!found)
+        {
+          *kinds = other;
+          found = true;
+          continue;
+        }
+
+        kinds->ordinary = kinds->ordinary && other.ordinary;
+        kinds->bare = kinds->bare && other.bare;
       }
 
-      return false;
+      return found;
+    }
 
     case TK_ARROW:
-      return lookup_has_method(ast_childidx(type, 1), name);
+      return find_kinds(ast_childidx(type, 1), name, kinds);
 
     case TK_TYPEPARAMREF:
     {
       ast_t* def = (ast_t*)ast_data(type);
       return !on_constraint_loop(def) &&
-        lookup_has_method(ast_childidx(def, 1), name);
+        find_kinds(ast_childidx(def, 1), name, kinds);
     }
 
     case TK_TYPEALIASREF:
@@ -2780,7 +2828,7 @@ bool lookup_has_method(ast_t* type, const char* name)
       if(unfolded == NULL)
         return false;
 
-      bool ok = lookup_has_method(unfolded, name);
+      bool ok = find_kinds(unfolded, name, kinds);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -2788,6 +2836,24 @@ bool lookup_has_method(ast_t* type, const char* name)
     default:
       return false;
   }
+}
+
+bool lookup_has_method(ast_t* type, const char* name)
+{
+  method_kinds_t kinds;
+  return find_kinds(type, name, &kinds);
+}
+
+bool lookup_is_bare(ast_t* type, const char* name)
+{
+  method_kinds_t kinds;
+  return find_kinds(type, name, &kinds) && kinds.bare && !kinds.ordinary;
+}
+
+bool lookup_mixes_kinds(ast_t* type, const char* name)
+{
+  method_kinds_t kinds;
+  return find_kinds(type, name, &kinds) && !kinds.ordinary && !kinds.bare;
 }
 
 bool lookup_has_member(ast_t* type, const char* name)

@@ -21,3 +21,22 @@
 15
 16 struct
 16 number
+17
+18 bare 1
+18 bare 2
+18 fun 1
+18 fun 2
+19 bare 1
+19 bare 2
+19 fun 1
+19 fun 2
+20 bare 1
+20 bare 2
+20 fun 1
+20 fun 2
+21 one 1
+21 one 2
+21 two 1
+21 two 2
+22 bare
+22 fun

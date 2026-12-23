@@ -51,6 +51,19 @@ primitive Call
       0
     end
 
+// No object satisfies the intersection in these unions, so the object is always
+// an OnlyBare or an OnlyOrdinary. The call has to run its method, whichever
+// member of the intersection comes first.
+primitive InGeneric
+  fun bare[X: Bare](x: X): U8 => x.f(1)
+  fun ordinary[X: Ordinary](x: X): U8 => x.f(1)
+
+  fun direct_bare(x: ((Ordinary & Bare) | OnlyBare)): U8 =>
+    x.f(1)
+
+  fun direct_ordinary(x: ((Bare & Ordinary) | OnlyOrdinary)): U8 =>
+    x.f(1)
+
 actor Main
   new create(env: Env) =>
     env.out.print(Call.bare_first(None).string())
@@ -64,3 +77,14 @@ actor Main
     env.out.print(ordinary.f(1).string())
     env.out.print(bare.f(1).string())
     env.out.print(generic.g[U8](9).string())
+
+    let b: OnlyBare = OnlyBare
+    env.out.print(InGeneric.bare[((Bare & Ordinary) | OnlyBare)](b).string())
+    env.out.print(InGeneric.bare[((Ordinary & Bare) | OnlyBare)](b).string())
+    env.out.print(InGeneric.direct_bare(b).string())
+    let o: OnlyOrdinary = OnlyOrdinary
+    env.out.print(
+      InGeneric.ordinary[((Bare & Ordinary) | OnlyOrdinary)](o).string())
+    env.out.print(
+      InGeneric.ordinary[((Ordinary & Bare) | OnlyOrdinary)](o).string())
+    env.out.print(InGeneric.direct_ordinary(o).string())

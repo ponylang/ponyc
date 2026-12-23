@@ -1787,6 +1787,7 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   token_id cap = cap_dispatch(ref.receiver_type);
   reach_method_t* m = reach_method(t, cap, method_name, ref.typeargs, c->opt);
   pony_assert(m != NULL);
+  m = reach_bare_call_method(c->reach, t, m, reify, ast, c->opt);
 
   reach_method_ref_free(&ref);
 

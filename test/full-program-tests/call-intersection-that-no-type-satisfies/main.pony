@@ -238,6 +238,81 @@ primitive P16
   fun struct_first(x: (A16 ref & B16 ref)): U8 => x.m(recover val S16 end)
   fun number_first(x: (B16 ref & A16 ref)): U8 => x.m(1)
 
+interface A17
+  fun ref m(x: U8): U8
+  fun box one() => None
+
+interface B17
+  fun @m(): U8
+  fun box two() => None
+
+primitive P17
+  fun get(): (A17 box & B17 box) ? => error
+  fun apply(x: (A17 box & B17 box)): U8 => x.m()
+
+interface A18
+  fun @m(a: (U32 | None)): (U32 | None)
+
+interface B18
+  fun m(a: U32): U32
+
+primitive P18
+  fun get(): (A18 ref & B18 ref) ? => error
+  fun bare[X: A18 ref](x: X): (U32 | None) => x.m(None)
+  fun not_bare[X: B18 ref](x: X): U32 => x.m(7)
+
+interface A19
+  fun @m(a: U32): U32
+
+interface B19
+  fun m[T: Any val](a: U32): U32
+
+primitive P19
+  fun get(): (A19 ref & B19 ref) ? => error
+  fun bare[X: A19 ref](x: X): U32 => x.m(1)
+  fun not_bare[X: B19 ref](x: X): U32 => x.m[U8](1)
+
+interface A20
+  fun @m(a: U32): U32
+
+interface B20
+  fun m[T: Any val](a: U32): U32 ?
+
+primitive P20
+  fun get(): (A20 ref & B20 ref) ? => error
+  fun bare[X: A20 ref](x: X): U32 => x.m(1)
+  fun not_bare[X: B20 ref](x: X): U32 ? => x.m[U8](1)?
+
+interface A21
+  fun @m(a: U32): U32
+
+interface B21
+  fun @m(a: U32, b: U32): U32
+
+primitive P21
+  fun get(): (A21 ref & B21 ref) ? => error
+  fun one[X: A21 ref](x: X): U32 => x.m(1)
+  fun two[X: B21 ref](x: X): U32 => x.m(1, 2)
+
+interface A22
+  fun @m(a: U32): U32
+  fun box one() => None
+
+interface B22
+  fun m(a: U32, b: U32): U32
+  fun box two() => None
+
+interface C22
+  fun m(a: U32, b: U32): U32
+  fun box three() => None
+
+type U22 is ((A22 ref & B22 ref) | (A22 ref & C22 ref))
+
+primitive P22
+  fun get(): U22 ? => error
+  fun bare[X: A22 ref](x: X): U32 => x.m(1)
+  fun not_bare[X: (B22 ref | C22 ref)](x: X): U32 => x.m(1, 2)
+
 actor Main
   new create(env: Env) =>
     try P1(P1.get()?) else env.out.print("1") end
@@ -259,3 +334,30 @@ actor Main
     try P15(P15.get()?) else env.out.print("15") end
     try P16.struct_first(P16.get()?) else env.out.print("16 struct") end
     try P16.number_first(P16.get()?) else env.out.print("16 number") end
+    try P17(P17.get()?) else env.out.print("17") end
+    try P18.bare[(A18 & B18)](P18.get()?) else env.out.print("18 bare 1") end
+    try P18.bare[(B18 & A18)](P18.get()?) else env.out.print("18 bare 2") end
+    try P18.not_bare[(A18 & B18)](P18.get()?) else env.out.print("18 fun 1") end
+    try P18.not_bare[(B18 & A18)](P18.get()?) else env.out.print("18 fun 2") end
+    try P19.bare[(A19 & B19)](P19.get()?) else env.out.print("19 bare 1") end
+    try P19.bare[(B19 & A19)](P19.get()?) else env.out.print("19 bare 2") end
+    try P19.not_bare[(A19 & B19)](P19.get()?) else env.out.print("19 fun 1") end
+    try P19.not_bare[(B19 & A19)](P19.get()?) else env.out.print("19 fun 2") end
+    try P20.bare[(A20 & B20)](P20.get()?) else env.out.print("20 bare 1") end
+    try P20.bare[(B20 & A20)](P20.get()?) else env.out.print("20 bare 2") end
+    try
+      P20.not_bare[(A20 & B20)](P20.get()?)?
+    else
+      env.out.print("20 fun 1")
+    end
+    try
+      P20.not_bare[(B20 & A20)](P20.get()?)?
+    else
+      env.out.print("20 fun 2")
+    end
+    try P21.one[(A21 & B21)](P21.get()?) else env.out.print("21 one 1") end
+    try P21.one[(B21 & A21)](P21.get()?) else env.out.print("21 one 2") end
+    try P21.two[(A21 & B21)](P21.get()?) else env.out.print("21 two 1") end
+    try P21.two[(B21 & A21)](P21.get()?) else env.out.print("21 two 2") end
+    try P22.bare[U22](P22.get()?) else env.out.print("22 bare") end
+    try P22.not_bare[U22](P22.get()?) else env.out.print("22 fun") end

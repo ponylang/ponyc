@@ -2860,11 +2860,14 @@ static void explain_partial_outside(pass_opt_t* opt, ast_t* receiver,
 }
 
 // The lambda of a partial application is defined outside the iftypes around it.
-// For the bare method `name` of `receiver`, whose type an enclosing iftype
-// narrows, set `type` to the receiver's type outside them, and `fun` to that
-// type's method. Returns false after reporting an error.
+// `receiver` has the bare method `name`, and an enclosing iftype narrows the
+// receiver's type or a type argument. Sets `type` to the receiver's type
+// outside the iftypes. Sets `fun` to the method of that type that a call with
+// the method type arguments `type_args` uses. `type_args` is NULL when there
+// are none. Returns false after reporting an error.
 static bool bare_partial_outside(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
-  const char* name, ast_t** type, deferred_reification_t** fun)
+  const char* name, ast_t* type_args, ast_t** type,
+  deferred_reification_t** fun)
 {
   bool is_static = ast_id(receiver) == TK_TYPEREF;
   ast_t* inside = ast_type(receiver);
@@ -2893,7 +2896,14 @@ static bool bare_partial_outside(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
   // A type parameter is constructable outside if it is inside.
   if(is_static || check_bare_receiver(opt, ast, receiver, outside,
     BARE_PARTIAL_ABSTRACT))
-    def = lookup(opt, ast, outside, name);
+  {
+    ast_t* outside_args = (type_args != NULL) ?
+      typeparam_write_parents_leaving(type_args, ast) : NULL;
+    def = lookup_call(opt, ast, outside, name, outside_args, true, false);
+
+    if(outside_args != NULL)
+      ast_free_unattached(outside_args);
+  }
 
   if((def != NULL) && ((ast_id(def->ast) != TK_FUN) ||
     (ast_id(ast_child(def->ast)) != TK_AT)))
@@ -3048,12 +3058,14 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       return true;
     }
 
-    if(typeparam_names_enclosing_narrowing(receiver_type, ast))
+    if(typeparam_names_enclosing_narrowing(receiver_type, ast) ||
+      ((type_args != NULL) &&
+        typeparam_names_enclosing_narrowing(type_args, ast)))
     {
       deferred_reify_free(method_def);
 
       if(!bare_partial_outside(opt, ast, receiver, ast_name(method),
-        &outside_type, &method_def))
+        type_args, &outside_type, &method_def))
         return false;
 
       receiver_type = outside_type;

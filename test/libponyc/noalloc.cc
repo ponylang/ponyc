@@ -1610,6 +1610,532 @@ TEST_F(NoAllocLTOTest, NoAllocCallThroughIntersectionFails)
   ASSERT_TRUE(all_errors_report("a heap allocation")) << errors_text();
 }
 
+TEST_F(NoAllocLTOTest, NoAllocBareCallTakesArgumentAsItsMethodDoes)
+{
+  // The compiler picks T's method, which takes a U128, and the call fits it.
+  // I's takes an object, so a call with its types would box the argument.
+  std::string types =
+    "trait T\n"
+    "  fun \\noalloc\\ @m(a: U128): U128\n"
+    "\n"
+    "interface I\n"
+    "  fun @m(a: (U128 | None)): (U128 | None)\n"
+    "\n";
+
+  // With this many types, the call goes through the vtable.
+  for(const char* name : {"C", "D", "E", "F", "G"})
+  {
+    types += std::string("class ") + name + " is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U128 | None)): U128 =>\n"
+      "    match a | let n: U128 => n else 0 end\n"
+      "\n";
+  }
+
+  std::string src = types +
+    "primitive P\n"
+    "  fun \\noalloc\\ f[X: T ref](x: X, y: U128): U128 => x.m(y)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n";
+
+  for(const char* name : {"C", "D", "E", "F", "G"})
+    src += std::string("    P.f[(T & I)](") + name + ", 1)\n";
+
+  opt.release = true;
+  TEST_COMPILE(src.c_str());
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocCallOfUnmarkedMethodWithBareCallOnIntersection)
+{
+  // g and the members' methods aren't \noalloc\, but f is, and it calls g.
+  std::string types =
+    "interface A\n"
+    "  fun @m(t: (U8, U8), u: (U8 | None)): U32\n"
+    "\n"
+    "interface B\n"
+    "  fun @m(t: (U8, U8), u: U8): U32\n"
+    "\n";
+
+  // With this many types, the call goes through the vtable.
+  for(const char* name : {"C", "D", "E", "F", "G"})
+  {
+    types += std::string("class ") + name + "\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(t: (U8, U8), u: (U8 | None)): U32 => 1\n"
+      "\n";
+  }
+
+  for(const char* type : {"(A & B)", "(B & A)"})
+  {
+    SCOPED_TRACE(type);
+    std::string x(type);
+    std::string src = types +
+      "primitive P\n"
+      "  fun \\noalloc\\ f(x: " + x + "): U32 => g[" + x + "](x)\n"
+      "  fun g[X: B ref](x: X): U32 => x.m((1, 2), 3)\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n";
+
+    for(const char* name : {"C", "D", "E", "F", "G"})
+      src += std::string("    P.f(") + name + ")\n";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocBareCallWithOtherTupleType)
+{
+  // The call was checked against I's method. I's and T's methods take different
+  // tuple types, but no value has to be boxed for either. With this many types,
+  // the call goes through the vtable.
+  std::string src =
+    "trait T\n"
+    "  fun \\noalloc\\ @m(a: (U32, String)): U32\n"
+
+    "trait I\n"
+    "  fun @m(a: (U32, Array[U8] val)): U32\n"
+
+    "primitive P\n"
+    "  fun \\noalloc\\ f(x: (T & I), y: Array[U8] val): U32 =>\n"
+    "    g[(T & I)](x, y)\n"
+    "  fun g[X: I ref](x: X, y: Array[U8] val): U32 => x.m((1, y))\n";
+  std::string main =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let y: Array[U8] val = recover Array[U8] end\n";
+
+  for(std::string n : {"1", "2", "3", "4", "5"})
+  {
+    src += "class C" + n + " is (T & I)\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U32, (String | Array[U8] val))): U32 => " + n +
+      "\n";
+    main += "    P.f(C" + n + ", y)\n";
+  }
+
+  src += main;
+  opt.release = true;
+  TEST_COMPILE(src.c_str());
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocBareCallBoxesResultInCaller)
+{
+  // The call was checked against I's method, but T's types fit it too. The
+  // caller boxes the result, and that box doesn't have to be on the heap. A
+  // method that returned the box would have to allocate it.
+  const char* src =
+    "trait T\n"
+    "  fun \\noalloc\\ @m(a: U64): U64\n"
+
+    "interface I\n"
+    "  fun @m(a: U64): (U64 | None)\n"
+
+    "class C is T\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ @m(a: U64): U64 => a\n"
+
+    "class D is T\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ @m(a: U64): U64 => a + 1\n"
+
+    "primitive P\n"
+    "  fun \\noalloc\\ f(x: (T & I), a: U64): U64 => g[(T & I)](x, a)\n"
+    "  fun g[X: I ref](x: X, a: U64): U64 =>\n"
+    "    match x.m(a) | let n: U64 => n else 0 end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(C, 1)\n"
+    "    P.f(D, 1)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+#ifndef PLATFORM_IS_ILP32
+// Only a 64-bit target stores a U8 in the pointer when it's a (U8 | None).
+TEST_F(NoAllocLTOTest, NoAllocBareCallWithSmallNumberInTupleArgument)
+{
+  // The call was checked against I's method and passes a U8. An object's own
+  // method takes a (U8 | None).
+  const char* src =
+    "trait T\n"
+    "  fun \\noalloc\\ @m(a: ((U8 | None), String)): U32\n"
+    "\n"
+    "trait I\n"
+    "  fun @m(a: (U8, Array[U8] val)): U32\n"
+    "\n"
+    "class C is (T & I)\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ @m(a: ((U8 | None), (String | Array[U8] val))): U32 =>\n"
+    "    1\n"
+    "\n"
+    "class D is (T & I)\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ @m(a: ((U8 | None), (String | Array[U8] val))): U32 =>\n"
+    "    2\n"
+    "\n"
+    "primitive P\n"
+    "  fun \\noalloc\\ f(x: (T & I), y: Array[U8] val): U32 =>\n"
+    "    g[(T & I)](x, y)\n"
+    "  fun g[X: I ref](x: X, y: Array[U8] val): U32 => x.m((1, y))\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let y: Array[U8] val = recover Array[U8] end\n"
+    "    P.f(C, y)\n"
+    "    P.f(D, y)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocBareCallWithSmallNumberInTupleResult)
+{
+  // The call was checked against I's method and gets a (U8 | None). An object's
+  // own method returns a U8. Only the objects' own methods are \noalloc\, which
+  // is enough when there are few types that the object can have.
+  const char* src =
+    "interface val One\n"
+    "  fun one(): U8\n"
+    "\n"
+    "interface val Two\n"
+    "  fun two(): U8\n"
+    "\n"
+    "class val Both is (One & Two)\n"
+    "  new val create() => None\n"
+    "  fun one(): U8 => 1\n"
+    "  fun two(): U8 => 2\n"
+    "\n"
+    "interface T\n"
+    "  fun @m(a: Both): (U8, One)\n"
+    "\n"
+    "interface I\n"
+    "  fun @m(a: Both): ((U8 | None), Two)\n"
+    "\n"
+    "class C\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ @m(a: Both): (U8, Both) => (1, a)\n"
+    "\n"
+    "class D\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ @m(a: Both): (U8, Both) => (2, a)\n"
+    "\n"
+    "primitive P\n"
+    "  fun \\noalloc\\ f(x: (T & I), a: Both): U8 => g[(T & I)](x, a)\n"
+    "  fun g[X: I ref](x: X, a: Both): U8 => x.m(a)._2.two()\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(C, Both)\n"
+    "    P.f(D, Both)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+#endif
+
+TEST_F(NoAllocLTOTest, NoAllocBareCallAfterCallOnSubtype)
+{
+  // The call in `wide` is on a subtype of TI, and J's method isn't \noalloc\.
+  // It comes first, so TI already has a method with the types of the call in
+  // `f`, one that isn't \noalloc\.
+  const char* src =
+    "type TI is (T & I)\n"
+    "\n"
+    "trait T\n"
+    "  fun \\noalloc\\ @m(a: (U32, String)): U32\n"
+    "\n"
+    "trait I\n"
+    "  fun @m(a: (U32, Array[U8] val)): U32\n"
+    "\n"
+    "interface J\n"
+    "  fun @m(a: (U32, Array[U16] val)): U32\n"
+    "  fun @j() => None\n"
+    "\n"
+    "type Second is (String | Array[U8] val | Array[U16] val)\n"
+    "\n"
+    "class C is (T & I)\n"
+    "  new create() => None\n"
+    "  fun @j() => None\n"
+    "  fun \\noalloc\\ @m(a: (U32, Second)): U32 => a._1\n"
+    "\n"
+    "class D is (T & I)\n"
+    "  new create() => None\n"
+    "  fun @j() => None\n"
+    "  fun \\noalloc\\ @m(a: (U32, Second)): U32 => a._1\n"
+    "\n"
+    "primitive P\n"
+    "  fun wide(x: (J & TI), y: Array[U8] val): U32 => g[(J & TI)](x, y)\n"
+    "  fun \\noalloc\\ f(x: TI, y: Array[U8] val): U32 => g[TI](x, y)\n"
+    "  fun g[X: I ref](x: X, y: Array[U8] val): U32 => x.m((1, y))\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let y: Array[U8] val = recover Array[U8] end\n"
+    "    P.wide(C, y)\n"
+    "    P.wide(D, y)\n"
+    "    P.f(C, y)\n"
+    "    P.f(D, y)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocBareCallWithTypeArgumentOfOtherMember)
+{
+  // Only B's method can take K2, and only A's is \noalloc\. An object's own
+  // method is a subtype of both.
+  const char* src =
+    "trait val V1\n"
+    "trait val V2\n"
+    "\n"
+    "primitive K2 is V2\n"
+    "\n"
+    "trait A\n"
+    "  fun \\noalloc\\ @m[Z: V1](a: U8): U8\n"
+    "\n"
+    "trait B\n"
+    "  fun @m[Z: V2](a: U8): U8\n"
+    "\n"
+    "class C is (A & B)\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ @m[Z: Any val](a: (U8 | None)): U8 =>\n"
+    "    match a | let n: U8 => n else 0 end\n"
+    "\n"
+    "class D is (A & B)\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ @m[Z: Any val](a: (U8 | None)): U8 =>\n"
+    "    match a | let n: U8 => n else 1 end\n"
+    "\n"
+    "primitive P\n"
+    "  fun \\noalloc\\ f(x: (A & B)): U8 => g[(A & B)](x)\n"
+    "  fun g[X: B ref](x: X): U8 => x.m[K2](1)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(C)\n"
+    "    P.f(D)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocBareCallOnUnionWithIntersection)
+{
+  // Every object has a \noalloc\ method, so the union can't use I's, which
+  // isn't \noalloc\.
+  const char* src =
+    "trait N[Z: Any val]\n"
+    "  fun \\noalloc\\ @m(a: U8): (U8 | None)\n"
+    "  fun \\noalloc\\ @m(a: U8): U8 iftype Z <: U8\n"
+    "\n"
+    "interface I\n"
+    "  fun @m(a: U8): (U8 | None)\n"
+    "  fun other() => None\n"
+    "\n"
+    "class C is N[U8]\n"
+    "  new create() => None\n"
+    "  fun other() => None\n"
+    "  fun \\noalloc\\ @m(a: U8): U8 => a\n"
+    "\n"
+    "class D is N[U8]\n"
+    "  new create() => None\n"
+    "  fun other() => None\n"
+    "  fun \\noalloc\\ @m(a: U8): U8 => a\n"
+    "\n"
+    "class K\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ @m(a: U8): (U8 | None) => a\n"
+    "\n"
+    "primitive P\n"
+    "  fun \\noalloc\\ f(x: ((N[U8] & I) | K)): (U8 | None) => x.m(1)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(C)\n"
+    "    P.f(D)\n"
+    "    P.f(K)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocBareCallWithNumberForObject)
+{
+  // The call was checked against B's method, which takes a U32. An object's own
+  // method takes a (Named | U32).
+  const char* src =
+    "interface Named\n"
+    "  fun name(): String\n"
+    "\n"
+    "interface A\n"
+    "  fun @m(a: Named): U32\n"
+    "\n"
+    "interface B\n"
+    "  fun @m(a: U32): U32\n"
+    "\n"
+    "class C\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ @m(a: (Named | U32)): U32 =>\n"
+    "    match a | let n: U32 => n else 0 end\n"
+    "\n"
+    "class D\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ @m(a: (Named | U32)): U32 =>\n"
+    "    match a | let n: U32 => n else 1 end\n"
+    "\n"
+    "primitive P\n"
+    "  fun \\noalloc\\ f(x: (A & B)): U32 => g[(A & B)](x)\n"
+    "  fun g[X: B ref](x: X): U32 => x.m(7)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(C)\n"
+    "    P.f(D)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+}
+
+TEST_F(NoAllocLTOTest, NoAllocMethodOfIntersectionMemberThatObjectDoesNotHave)
+{
+  // The call uses the types of I's method. E satisfies I and can get a method
+  // for that call, but it doesn't implement T. So E's method can allocate.
+  for(std::string type : {"(T & I)", "(I & T)"})
+  {
+    SCOPED_TRACE(type);
+    std::string src =
+      "trait T\n"
+      "  fun \\noalloc\\ @m(a: (U32, Any val)): (U32, (U32 | None))\n"
+      "\n"
+      "interface I\n"
+      "  fun @m(a: (U32, String)): (U32, (U32 | String))\n"
+      "\n"
+      "class C is T\n"
+      "  new create() => None\n"
+      "  fun \\noalloc\\ @m(a: (U32, Any val)): (U32, U32) => (a._1, a._1)\n"
+      "\n"
+      "class E\n"
+      "  new create() => None\n"
+      "  fun @m(a: (U32, Any val)): (U32, (U32 | String)) => (a._1, String)\n"
+      "\n"
+      "primitive P\n"
+      "  fun f(x: " + type + "): (U32 | String) =>\n"
+      "    g[" + type + "](x)\n"
+      "  fun g[X: I ref](x: X): (U32 | String) => x.m((1, \"a\"))._2\n"
+      "\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(C)\n"
+      "    P.g[I](E)";
+
+    opt.release = true;
+    TEST_COMPILE(src.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocMethodOfIntersectionMemberCalledWithOtherTypes)
+{
+  // C's method doesn't allocate, but converting an argument to its parameter
+  // type can. No \noalloc\ method makes that conversion.
+  for(const char* fun : {"@m", "m"})
+  {
+    for(const char* type : {"(T & I)", "(I & T)"})
+    {
+      std::string name(fun);
+      SCOPED_TRACE(name + " " + type);
+      std::string src =
+        "trait T\n"
+        "  fun \\noalloc\\ " + name + "(a: (U8, U8)): Any val\n"
+        "\n"
+        "interface I\n"
+        "  fun " + name + "(a: (U64, U8)): Any val\n"
+        "\n"
+        "class C is T\n"
+        "  new create() => None\n"
+        "  fun \\noalloc\\ " + name + "(a: (Any val, U8)): Any val =>\n"
+        "    a._1\n"
+        "\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    f(C)\n"
+        "    g[" + type + "](C)\n"
+        "\n"
+        "  fun f(x: " + type + "): Any val => x.m((3, 4))\n"
+        "  fun g[X: I ref](x: X): Any val => x.m((3, 4))";
+
+      opt.release = true;
+      TEST_COMPILE(src.c_str());
+      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    }
+  }
+}
+
+TEST_F(NoAllocLTOTest, NoAllocBareCallWithTypesOfOtherIntersectionMember)
+{
+  // The call was checked against I's method, which returns an object, so the
+  // U128 result has to be boxed. That is an error only in a \noalloc\ caller.
+  const char* types =
+    "trait T\n"
+    "  fun \\noalloc\\ @m(a: U8): U128\n"
+    "\n"
+    "interface I\n"
+    "  fun @m(a: (U8 | None)): Any val\n"
+    "\n"
+    "class C is T\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ @m(a: (U8 | None)): U128 => 1\n"
+    "\n"
+    "class D is T\n"
+    "  new create() => None\n"
+    "  fun \\noalloc\\ @m(a: (U8 | None)): U128 => 2\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f(C)\n"
+    "    P.f(D)\n"
+    "\n"
+    "primitive P\n";
+
+  for(const char* type : {"(T & I)", "(I & T)"})
+  {
+    SCOPED_TRACE(type);
+    std::string x(type);
+    std::string good = std::string(types) +
+      "  fun f(x: " + x + "): Any val => g[" + x + "](x)\n"
+      "  fun g[X: I ref](x: X): Any val => x.m(1)";
+
+    opt.release = true;
+    TEST_COMPILE(good.c_str());
+    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  }
+
+  std::string bad = std::string(types) +
+    "  fun \\noalloc\\ f(x: (I & T)): Any val => x.m(1)";
+
+  opt.release = true;
+  TEST_COMPILE(bad.c_str());
+  EXPECT_TRUE(run_noalloc_check());
+  EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+    errors_text();
+}
+
 TEST_F(NoAllocLTOTest, NoAllocMatchingUnannotatedBodyFails)
 {
   // A.make and Z.make have the same body, and only Z.make is \noalloc\.
