@@ -6336,3 +6336,72 @@ TEST_F(IftypeTest, ErrorInTypeOfConditionIsReportedOnce)
   const char* errs[] = {arg, arg, NULL};
   DO(test_expected_errors(src, "ir", errs));
 }
+
+TEST_F(IftypeTest, NarrowedToTypeParameterIsItsSubtype)
+{
+  // T has no constraint of its own.
+  const char* src =
+    "class B\n"
+    "primitive P\n"
+    "  fun f[R: Any val, T](t: T): (R | None) =>\n"
+    "    iftype T <: R then\n"
+    "      let r: R = t\n"
+    "      r\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "  fun g[S, R, T](t: T): (S | B ref | None) =>\n"
+    "    iftype R <: S then\n"
+    "      iftype T <: (R | B ref) then consume t else None end\n"
+    "    else\n"
+    "      None\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, NarrowedToTypeParameterIsNotAnothersSubtype)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[R: Any val, S: Any val, T](t: T): (R | None) =>\n"
+    "    iftype T <: S then\n"
+    "      let r: R = t\n"
+    "      r\n"
+    "    else\n"
+    "      None\n"
+    "    end\n";
+
+  TEST_ERROR(src, "right side must be a subtype of left side");
+}
+
+TEST_F(IftypeTest, AliasedSubjectNarrows)
+{
+  // An alias of a ref, val or box has the same capability, so only a val gets
+  // here.
+  const char* src =
+    "class Foo\n"
+    "class Holder[A: Foo #read]\n"
+    "  fun f(x: A): Foo val =>\n"
+    "    iftype A! <: Foo val then x else recover Foo end end\n"
+    "  fun g(x: A): Foo val => recover Foo end\n"
+    "  fun g(x: A): Foo val iftype A! <: Foo val => x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, AliasedSubjectOfTagIsNotAlwaysIso)
+{
+  // The alias of an iso and of a tag is a tag.
+  const char* src =
+    "class Foo\n"
+    "primitive P\n"
+    "  fun f[A: Foo #send](x: A): Foo iso =>\n"
+    "    iftype A! <: Foo tag then consume x else recover Foo end end\n";
+
+  TEST_ERROR(src, "function body isn't the result type");
+}

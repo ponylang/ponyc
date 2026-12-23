@@ -8006,3 +8006,30 @@ TEST_F(MatchTypeTest, StructCapabilitiesInTuple)
 
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
+
+TEST_F(MatchTypeTest, CaptureThroughBoxOfEphemeralIsoTypeParam)
+{
+  // Through a box, an iso^ is a tag.
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner iso](x: T): Bool =>\n"
+    "    match consume x\n"
+    "    | let y: box->T^ => true\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CaptureThroughRefOfEphemeralIsoTypeParamRejected)
+{
+  const char* src =
+    "class Inner\n"
+    "primitive P\n"
+    "  fun f[T: Inner iso](x: T): Bool =>\n"
+    "    match consume x\n"
+    "    | let y: ref->T^ => true\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
