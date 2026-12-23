@@ -45,6 +45,8 @@ use "json"
 // _TConstructed.create()  create at (5,18)..(5,24)
 // _TConstructorWithBody.create  new, name (9,6)..(9,12)  full (9,2)..(10,10)
 // a.f_a()  call site f_a (10,6)..(10,9)
+// _t_call_default.pony  class _TCallDefault, primitive _TDefaultValue
+// The positions are in _CallsInDefaultValueTest.
 
 primitive \nodoc\ _CallHierarchyIntegrationTests is TestList
   new make() => None
@@ -70,6 +72,7 @@ primitive \nodoc\ _CallHierarchyIntegrationTests is TestList
     test(_OutgoingCallsCrossModuleTest.create(server))
     test(_OutgoingCallsForFNewExplicitTest.create(server))
     test(_OutgoingCallsFromConstructorTest.create(server))
+    test(_CallsInDefaultValueTest.create(server))
 
 class val _CHierItem
   """
@@ -1114,3 +1117,97 @@ class \nodoc\ iso _OutgoingCallsFromConstructorTest is UnitTest
                 (1, 6, 1, 9),
                 (1, 2, 1, 25)),
               [(10, 6, 10, 9)]) ]) ])
+
+class \nodoc\ iso _CallsInDefaultValueTest is UnitTest
+  """
+  The compiler copies the default value of a parameter into each call that
+  leaves out the argument. A call in the default value is only in the method
+  that declares the parameter. The range of the method with the copy doesn't
+  include the declaration.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "call_hierarchy/integration/default_value"
+
+  fun apply(h: TestHelper) =>
+    let workspace_dir = Path.join(Path.dir(__loc.file()), "workspace")
+    let file = "call_hierarchy/_t_call_default.pony"
+    let uri = Uris.from_path(Path.join(workspace_dir, file))
+    let incoming = Methods.call_hierarchy().incoming_calls()
+    let outgoing = Methods.call_hierarchy().outgoing_calls()
+    let f_default =
+      _CHierItem(
+        "f_default",
+        6,
+        "_TCallDefault",
+        workspace_dir,
+        file,
+        (5, 6, 5, 15),
+        (5, 2, 5, 58))
+    let f_writes =
+      _CHierItem(
+        "f_writes",
+        6,
+        "_TCallDefault",
+        workspace_dir,
+        file,
+        (7, 6, 7, 14),
+        (7, 2, 8, 37))
+    let f_last =
+      _CHierItem(
+        "f_last",
+        6,
+        "_TCallDefault",
+        workspace_dir,
+        file,
+        (10, 6, 10, 12),
+        (10, 2, 11, 27))
+    let f_value =
+      _CHierItem(
+        "f_value",
+        6,
+        "_TDefaultValue",
+        workspace_dir,
+        file,
+        (14, 6, 14, 13),
+        (14, 2, 14, 25))
+    _RunLspChecks(
+      h,
+      _server,
+      file,
+      [ _CHierCallsChecker(
+          incoming,
+          "from",
+          uri,
+          (14, 6),
+          [ _CHierExpected(f_default, [(5, 40, 5, 47)])
+            _CHierExpected(f_writes, [(8, 29, 8, 36)]) ])
+        _CHierCallsChecker(
+          incoming,
+          "from",
+          uri,
+          (16, 6),
+          [_CHierExpected(f_last, [(11, 19, 11, 26)])])
+        _CHierCallsChecker(
+          outgoing,
+          "to",
+          uri,
+          (1, 6),
+          [ _CHierExpected(
+              f_default, [(2, 4, 2, 13); (3, 4, 3, 13)]) ])
+        _CHierCallsChecker(
+          outgoing,
+          "to",
+          uri,
+          (5, 6),
+          [_CHierExpected(f_value, [(5, 40, 5, 47)])])
+        _CHierCallsChecker(
+          outgoing,
+          "to",
+          uri,
+          (7, 6),
+          [ _CHierExpected(f_default, [(8, 4, 8, 13)])
+            _CHierExpected(f_value, [(8, 29, 8, 36)]) ]) ])

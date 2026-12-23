@@ -41,6 +41,7 @@ primitive \nodoc\ _InlayHintIntegrationTests is TestList
     test(_InlayHintLambdaUnionParamTest.create(server))
     test(_InlayHintConsumeCapTest.create(server))
     test(_InlayHintObjectLiteralFieldsTest.create(server))
+    test(_InlayHintDefaultValueTest.create(server))
 
 class \nodoc\ iso _InlayHintDemoTest is UnitTest
   let _server: _LspTestServer
@@ -795,6 +796,34 @@ class \nodoc\ iso _InlayHintLambdaUnionParamTest is UnitTest
       [ _InlayHintChecker(
           []
           where range = (39, 0, 42, 0)) ])
+
+class \nodoc\ iso _InlayHintDefaultValueTest is UnitTest
+  """
+  The compiler copies a default value into a call further up in the file. The
+  hints between the call and the declaration are still there, and those in the
+  default value are there once.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "inlay_hint/integration/default_value"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "inlay_hint/_default_value.pony",
+      [ _InlayHintChecker(
+          [ (2, 9, ": None val")     // let a
+            (4, 5, " box")           // f_after receiver cap
+            (4, 15, ": None val")    // f_after return type
+            (7, 5, " box")           // f_default receiver cap
+            (8, 10, " val")          // f_default parameter type cap
+            (10, 13, ": U32 val")    // let b in the default value
+            (14, 10, ": None val") ]) ]) // f_default return type
 
 class val _InlayHintChecker
   """
