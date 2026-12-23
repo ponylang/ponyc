@@ -25,8 +25,7 @@ static int check_body_send(pass_opt_t* opt, ast_t* ast, bool in_final);
 
 static void show_send(pass_opt_t* opt, ast_t* ast)
 {
-  // In an iftype whose condition names no type parameter, only the branch
-  // that runs can send.
+  // In an iftype whose branch is decided here, only that branch can send.
   if(ast_id(ast) == TK_IFTYPE_SET)
   {
     ast_t* taken = iftype_decided_branch(opt, ast);
@@ -195,8 +194,7 @@ static int check_expr_send(pass_opt_t* opt, ast_t* ast, bool in_final)
   if(ast_id(ast) == TK_CALL)
     send |= check_call_send(opt, ast, in_final);
 
-  // An iftype whose condition names no type parameter runs one branch; the
-  // other doesn't run.
+  // An iftype whose branch is decided here runs only that branch.
   if(ast_id(ast) == TK_IFTYPE_SET)
   {
     ast_t* taken = iftype_decided_branch(opt, ast);
