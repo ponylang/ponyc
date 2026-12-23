@@ -395,6 +395,12 @@ void ast_printverbose(ast_t* ast);
 void ast_fprint(FILE* fp, ast_t* ast, size_t width);
 void ast_fprintverbose(FILE* fp, ast_t* ast);
 const char* ast_print_type(ast_t* type, strtable_t* strtab);
+
+/**
+ * The type of a TK_LAMBDA or TK_BARELAMBDA without the capability of the
+ * object, for diagnostics and tools.
+ */
+const char* ast_print_lambda(ast_t* lambda, strtable_t* strtab);
 const char* ast_print_type_no_cap(ast_t* type, strtable_t* strtab);
 
 void ast_error(errors_t* errors, ast_t* ast, const char* fmt, ...)

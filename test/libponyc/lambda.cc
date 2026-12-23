@@ -14220,3 +14220,88 @@ TEST_F(LambdaTest, ThisViewpointInLambdaTypeParamDefaultInNonBoxRejected)
   ASSERT_NE((void*)NULL, err);
   ASSERT_EQ(9U, err->line);
 }
+
+
+// Each parameter type and the text that the error for a wrong argument shows
+// for it.
+TEST_F(LambdaTest, LambdaTypeInErrorHasItsTypeParameters)
+{
+  struct { const char* written; const char* shown; } types[] = {
+    {"{[X: Any val](X): X} val", "{[X: Any val](X): X} val^"},
+    {"{[X](X)} val", "{[X](X)} val^"},
+    {"{[X, Y: Any #send = U8](X, Y): X^ ?} val",
+      "{[X, Y: Any #send = U8](X, Y): X^ ?} val^"},
+    {"{[X: Foo[X] ref](X)} val", "{[X: Foo[X] ref](X)} val^"},
+    {"{box foo[X](X)} val", "{box foo[X](X)} val^"},
+    {"{foo[X](X)} val", "{foo[X](X)} val^"},
+    {"{apply[X](X)} val", "{[X](X)} val^"},
+    {"{(U8)} val", "{(U8)} val^"},
+    {"{[X: {[Y](Y): Y} val](X, {ref (U8)} iso^, @{(U16): U8}): {box foo() ?}}"
+      " val",
+      "{[X: {[Y](Y): Y} val](X, {ref(U8)} iso^, @{(U16): U8}): {box foo() ?}}"
+      " val^"},
+  };
+
+  for(size_t i = 0; i < (sizeof(types) / sizeof(types[0])); i++)
+  {
+    SCOPED_TRACE(types[i].written);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("interface Foo[A]\n"
+      "primitive P\n"
+      "  fun f(g: ") + types[i].written + ") => None\n"
+      "  fun h() => f(None)";
+    std::string frame = std::string("parameter type requires ") +
+      types[i].shown;
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "argument not assignable to parameter", frame.c_str()));
+  }
+}
+
+
+TEST_F(LambdaTest, LambdaTypeInErrorHasAConstraintNamedLikeTheTypeParameter)
+{
+  add_module("pkg", "interface A");
+
+  const char* src =
+    "use p = \"pkg\"\n"
+    "primitive P\n"
+    "  fun f(g: {[A: p.A ref](A)} val) => None\n"
+    "  fun h() => f(None)";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "argument not assignable to parameter",
+    "parameter type requires {[A: A ref](A)} val^"));
+}
+
+
+// Each lambda and the text that the error for a wrong argument shows for it.
+TEST_F(LambdaTest, LambdaInErrorHasItsTypeParameters)
+{
+  struct { const char* written; const char* shown; } lambdas[] = {
+    {"{[X: Any val](x: X): X => x}", "{[X: Any val](X): X} val"},
+    {"{[X](x: X) => None}", "{[X](X)"},
+    {"{[X, Y: Any #send = U8](x: X, y: Y) ? => error}",
+      "{[X, Y: Any #send = U8](X, Y)"},
+    {"{ref foo[X: Any val](x: X): X => x}", "{ref foo[X: Any val](X): X}"},
+    {"{(g: {[X: Any val](X): X} val, n: U8): U8 => n}",
+      "{({[X: Any val](X): X} val, U8): U8} val"},
+    {"{(n: U8): U8 => n}", "{(U8): U8} val"},
+    {"@{(n: U8): U8 => n}", "@{(U8): U8} val"},
+  };
+
+  for(size_t i = 0; i < (sizeof(lambdas) / sizeof(lambdas[0])); i++)
+  {
+    SCOPED_TRACE(lambdas[i].written);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("primitive P\n"
+      "  fun f(g: U8) => None\n"
+      "  fun h() => f(") + lambdas[i].written + ")";
+    std::string frame = std::string("argument type is ") + lambdas[i].shown;
+    DO(test_expected_error_with_frame(src.c_str(), "expr",
+      "argument not assignable to parameter", frame.c_str()));
+  }
+}

@@ -2310,10 +2310,113 @@ static void print_typeexpr(printbuf_t* buffer, ast_t* type, const char* sep,
     printbuf(buffer, ")");
 }
 
+static void print_typeparams(printbuf_t* buffer, ast_t* typeparams)
+{
+  const char* sep = "[";
+
+  for(ast_t* p = ast_child(typeparams); p != NULL; p = ast_sibling(p))
+  {
+    AST_GET_CHILDREN(p, id, constraint, default_type);
+    printbuf(buffer, "%s%s", sep, ast_nice_name(id));
+    sep = ", ";
+
+    // A type parameter without a constraint gets itself as the constraint in
+    // the sugar pass.
+    bool written = ast_id(constraint) != TK_NONE;
+
+    if(ast_id(constraint) == TK_NOMINAL)
+    {
+      AST_GET_CHILDREN(constraint, package, name);
+      written = (ast_id(package) != TK_NONE) ||
+        (ast_name(name) != ast_name(id));
+    } else if(ast_id(constraint) == TK_TYPEPARAMREF) {
+      written = ast_name(ast_child(constraint)) != ast_name(id);
+    }
+
+    if(written)
+    {
+      printbuf(buffer, ": ");
+      print_type(buffer, constraint, true);
+    }
+
+    if(ast_id(default_type) != TK_NONE)
+    {
+      printbuf(buffer, " = ");
+      print_type(buffer, default_type, true);
+    }
+  }
+
+  printbuf(buffer, "]");
+}
+
+// Print the part of a lambda type or of a lambda's type that is in braces.
+static void print_lambda_signature(printbuf_t* buffer, bool bare,
+  ast_t* apply_cap, ast_t* name, ast_t* typeparams, ast_t* params,
+  ast_t* result, ast_t* partial)
+{
+  bool print_apply_cap = !bare && (ast_id(apply_cap) != TK_NONE);
+  printbuf(buffer, bare ? "@{" : "{");
+
+  if(print_apply_cap)
+    print_type(buffer, apply_cap, true);
+
+  if((ast_id(name) == TK_ID) && (strcmp(ast_name(name), "apply") != 0))
+    printbuf(buffer, "%s%s", print_apply_cap ? " " : "", ast_name(name));
+
+  if(ast_id(typeparams) != TK_NONE)
+    print_typeparams(buffer, typeparams);
+
+  printbuf(buffer, "(");
+
+  for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+  {
+    print_type(buffer, ast_id(p) == TK_PARAM ? ast_childidx(p, 1) : p, true);
+
+    if(ast_sibling(p) != NULL)
+      printbuf(buffer, ", ");
+  }
+
+  printbuf(buffer, ")");
+
+  if(ast_id(result) != TK_NONE)
+  {
+    printbuf(buffer, ": ");
+    print_type(buffer, result, true);
+  }
+
+  if(ast_id(partial) != TK_NONE)
+    printbuf(buffer, " ?");
+
+  printbuf(buffer, "}");
+}
+
+static void print_lambdatype(printbuf_t* buffer, ast_t* type, bool print_cap)
+{
+  AST_GET_CHILDREN(type, apply_cap, name, typeparams, params, result, partial,
+    cap, eph);
+
+  print_lambda_signature(buffer, ast_id(type) == TK_BARELAMBDATYPE, apply_cap,
+    name, typeparams, params, result, partial);
+
+  if(print_cap)
+  {
+    if(ast_id(cap) != TK_NONE)
+      printbuf(buffer, " %s", token_print(cap->t));
+
+    if(ast_id(eph) != TK_NONE)
+      printbuf(buffer, "%s", token_print(eph->t));
+  }
+}
+
 static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
 {
   switch(ast_id(type))
   {
+    case TK_LAMBDATYPE:
+    case TK_BARELAMBDATYPE:
+      print_lambdatype(buffer, type, print_cap);
+      break;
+
     case TK_NOMINAL:
     {
       AST_GET_CHILDREN(type, module, id, typeargs);
@@ -2488,6 +2591,21 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
     default:
       printbuf(buffer, "%s", token_print(type->t));
   }
+}
+
+const char* ast_print_lambda(ast_t* lambda, strtable_t* strtab)
+{
+  AST_GET_CHILDREN(lambda, apply_cap, name, typeparams, params, captures,
+    result, partial);
+
+  printbuf_t* buffer = printbuf_new();
+  print_lambda_signature(buffer, ast_id(lambda) == TK_BARELAMBDA, apply_cap,
+    name, typeparams, params, result, partial);
+
+  const char* s = stringtab(strtab, buffer->m);
+  printbuf_free(buffer);
+
+  return s;
 }
 
 const char* ast_print_type(ast_t* type, strtable_t* strtab)

@@ -128,6 +128,23 @@ class \nodoc\ _TestRenderNominalAnonymous is UnitTest
       doc.TypeRenderer.render(t, doc.MkDocsLinkFormat, false, true),
       "$1")
 
+    // The brackets in the name of a lambda type aren't a Markdown link
+    let lambda_type =
+      doc.DocNominal(
+        "{[X: Any val](X): X}",
+        "pkg-$2",
+        recover val Array[doc.DocType] end,
+        "val",
+        None,
+        false,
+        true)
+    h.assert_eq[String](
+      doc.TypeRenderer.render(lambda_type, doc.MkDocsLinkFormat, false, true),
+      "{\\[X: Any val\\](X): X} val")
+    h.assert_eq[String](
+      doc.TypeRenderer.render(lambda_type, None, false, true),
+      "{[X: Any val](X): X} val")
+
 class \nodoc\ _TestRenderNominalPrivateTypeArgs is UnitTest
   fun name(): String => "TypeRenderer/nominal-private-type-args"
 
