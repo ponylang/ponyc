@@ -6405,3 +6405,51 @@ TEST_F(IftypeTest, AliasedSubjectOfTagIsNotAlwaysIso)
 
   TEST_ERROR(src, "function body isn't the result type");
 }
+
+TEST_F(IftypeTest, InheritedDefaultArgumentUsesNarrowedTypeParameter)
+{
+  // The guard, or the clause of it about f's type parameter, always holds, so
+  // the type inherits the specialization without it. The call takes the default
+  // argument from the trait's f, which has the whole guard.
+  struct { const char* params; const char* guard; const char* call; } cases[] =
+  {
+    {"[X: U8](l: U8 = D.g[X]())", "X <: U8", "E.f[U8]()"},
+    {"[X: U8](l: (X | None) = D.h[X]())", "X <: U8", "E.f[U8]()"},
+    {"[X: U8](l: U8 = D.g[Box[X]]())", "X <: U8", "E.f[U8]()"},
+    {"[X: U8](l: U8 = Box[X].size())", "X <: U8", "E.f[U8]()"},
+    {"[X: U8, Y: U8](l: U8 = D.g[X](), m: U8 = D.g[Y]())",
+      "X <: U8 and Y <: U8", "E.f[U8, U8]()"},
+    // The iftype narrows X once more.
+    {"[X: (U8 | U16)](l: U8 = iftype X <: U8 then D.g[X]() else D.g[X]() end)",
+      "X <: Any val", "E.f[U16]()"},
+    // This one was an error in the call.
+    {"[X: (U8 | U16)](l: (X | None) = D.h[X]())", "X <: Any val",
+      "E.f[U8]()"},
+    {"[X: U8](l: U8 = D.g[X]())", "P <: U8 and X <: U8", "G[U8].f[U8]()"},
+    {"[X: U8](l: U8 = D.g[X]())", "X <: U8 and P <: U8", "G[U8].f[U8]()"}};
+
+  for(auto& t : cases)
+  {
+    SCOPED_TRACE(t.params);
+    TearDown();
+    SetUp();
+
+    std::string f = std::string("  fun f") + t.params + ": None";
+    std::string src = std::string("class Box[A: Any val]\n"
+      "  new create() => None\n"
+      "  fun size(): U8 => 1\n"
+      "primitive D\n"
+      "  fun g[A: Any #any](): U8 => 1\n"
+      "  fun h[A: Any #any](): (A | None) => None\n"
+      "trait val T[P: Any val]\n") +
+      f + " => None\n" +
+      f + " iftype " + t.guard + " => None\n"
+      "primitive E is T[U16]\n"
+      "class val G[Q: Any val] is T[Q]\n"
+      "  new val create() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => " + t.call;
+
+    TEST_COMPILE(src.c_str());
+  }
+}

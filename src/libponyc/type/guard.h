@@ -129,6 +129,14 @@ iftype_eval_t guard_simplify_on_method(ast_t* method, pass_opt_t* opt);
 void guard_clear_on_method(ast_t* method, pass_opt_t* opt);
 
 /**
+ * Point the references in `ast` to a type parameter as `guard` narrows it at
+ * the type parameter that isn't narrowed. This is for a copy of a part of the
+ * guard's method that is used without the guard. References to the narrowings
+ * of iftypes in `ast` don't change.
+ */
+void guard_drop_narrowed_refs(ast_t* ast, ast_t* guard);
+
+/**
  * Non-mutating guard simplification that writes the four-valued outcome to
  * `*out_eval`. When `super_method_tps` is non-NULL with the same arity as
  * `sub_method_tps`, undecided or indeterminate clauses are re-evaluated under
