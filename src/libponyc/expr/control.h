@@ -7,7 +7,11 @@
 
 PONY_EXTERN_C_BEGIN
 
-bool is_trailing_none_ref(ast_t* ast);
+/** Call this for an expression that jumps away on every path. Returns false
+ * after an error if code that the user wrote follows it in its sequence.
+ */
+bool check_code_after_jump(pass_opt_t* opt, ast_t* ast);
+
 bool expr_seq(pass_opt_t* opt, ast_t* ast);
 bool expr_if(pass_opt_t* opt, ast_t* ast);
 bool expr_iftype(pass_opt_t* opt, ast_t* ast);

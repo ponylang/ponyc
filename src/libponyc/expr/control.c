@@ -23,36 +23,27 @@
 #include "ponyassert.h"
 #include <string.h>
 
-// True if `ast` is a None that ends its sequence. The sugar pass appends one to
-// the body of every None-returning function (fun_defaults in sugar.c), which
-// the refer pass resolves to a TK_TYPEREF whose second child is TK_ID("None");
-// a None that the user wrote at the end of a sequence matches too.
-bool is_trailing_none_ref(ast_t* ast)
+// True if `ast` is the None that the sugar pass appends to the body of a
+// function that returns None. The refer pass turns it from a TK_REFERENCE into
+// a TK_TYPEREF.
+static bool is_appended_none(ast_t* ast)
 {
-  if(ast_sibling(ast) != NULL)
-    return false;
-
-  if(ast_id(ast) == TK_TYPEREF)
-  {
-    ast_t* id = ast_childidx(ast, 1);
-    return (id != NULL) && (ast_id(id) == TK_ID)
-      && !strcmp(ast_name(id), "None");
-  }
-
-  return false;
+  return (ast_id(ast) == TK_TYPEREF) &&
+    ast_checkflag(ast, AST_FLAG_APPENDED_NONE);
 }
 
-// True if `ast` is the None that the sugar pass appends to the body of the
-// current method. A None that the user wrote at the end of a sequence has the
-// same shape, but the sugar pass appends only to a function that returns
-// None, and there its None is the last one.
-static bool is_appended_none(pass_opt_t* opt, ast_t* ast)
+bool check_code_after_jump(pass_opt_t* opt, ast_t* ast)
 {
-  ast_t* method = opt->check.frame->method;
+  ast_t* next = ast_sibling(ast);
 
-  return is_trailing_none_ref(ast) &&
-    (ast_parent(ast) == opt->check.frame->method_body) &&
-    (ast_id(method) == TK_FUN) && is_none(ast_childidx(method, 4));
+  // gen_seq stops emitting code after a GEN_NOVALUE child, so the None that the
+  // sugar pass appends does no harm.
+  if((ast_id(ast_parent(ast)) != TK_SEQ) || (next == NULL) ||
+    is_appended_none(next))
+    return true;
+
+  ast_error(opt->check.errors, next, "unreachable code");
+  return false;
 }
 
 static bool jumps(ast_t* ast)
@@ -303,12 +294,9 @@ bool expr_seq(pass_opt_t* opt, ast_t* ast)
 
   // The sugar pass puts each with block and each for loop in a sequence of
   // its own, so the code after one is the next sibling of that sequence.
-  if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY) && (ast_id(parent) == TK_SEQ) &&
-    (ast_sibling(ast) != NULL) && !is_appended_none(opt, ast_sibling(ast)))
-  {
-    ast_error(opt->check.errors, ast_sibling(ast), "unreachable code");
+  if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY) &&
+    !check_code_after_jump(opt, ast))
     return false;
-  }
 
   // We might already have a type due to a return expression.
   ast_t* type = ast_type(ast);
@@ -794,17 +782,8 @@ bool expr_if(pass_opt_t* opt, ast_t* ast)
     type = control_type_add_branch(opt, type, right);
   }
 
-  if(type == NULL)
-  {
-    if((ast_id(ast_parent(ast)) == TK_SEQ) && ast_sibling(ast) != NULL)
-    {
-      if(!is_trailing_none_ref(ast_sibling(ast)))
-      {
-        ast_error(opt->check.errors, ast_sibling(ast), "unreachable code");
-        return false;
-      }
-    }
-  }
+  if((type == NULL) && !check_code_after_jump(opt, ast))
+    return false;
 
   ast_settype(ast, type);
   literal_unify_control(ast, opt);
@@ -1286,17 +1265,8 @@ bool expr_iftype(pass_opt_t* opt, ast_t* ast)
       ast_free_unattached(left_type);
   }
 
-  if(type == NULL)
-  {
-    if((ast_id(ast_parent(ast)) == TK_SEQ) && ast_sibling(ast) != NULL)
-    {
-      if(!is_trailing_none_ref(ast_sibling(ast)))
-      {
-        ast_error(opt->check.errors, ast_sibling(ast), "unreachable code");
-        return false;
-      }
-    }
-  }
+  if((type == NULL) && !check_code_after_jump(opt, ast))
+    return false;
 
   ast_settype(ast, type);
   literal_unify_control(ast, opt);
@@ -1357,23 +1327,10 @@ bool expr_while(pass_opt_t* opt, ast_t* ast)
   }
 
   // A loop with no value-producing exit yields nothing and control never
-  // resumes past it (AST_FLAG_JUMPS_AWAY). Any sibling in the enclosing
-  // sequence is therefore unreachable, unless it is a None that ends the
-  // sequence (is_trailing_none_ref), such as the one the sugar pass appends to
-  // a None-returning function body (fun_defaults in sugar.c). gen_seq stops
-  // emitting code after a GEN_NOVALUE child, so the dead node is harmless in
-  // codegen.
-  if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
-  {
-    if((ast_id(ast_parent(ast)) == TK_SEQ) && ast_sibling(ast) != NULL)
-    {
-      if(!is_trailing_none_ref(ast_sibling(ast)))
-      {
-        ast_error(opt->check.errors, ast_sibling(ast), "unreachable code");
-        return false;
-      }
-    }
-  }
+  // resumes past it (AST_FLAG_JUMPS_AWAY).
+  if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY) &&
+    !check_code_after_jump(opt, ast))
+    return false;
 
   ast_settype(ast, type);
   literal_unify_control(ast, opt);
@@ -1463,18 +1420,9 @@ bool expr_repeat(pass_opt_t* opt, ast_t* ast)
       ast_free_unattached(prev_type);
   }
 
-  // See the matching comment in expr_while.
-  if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
-  {
-    if((ast_id(ast_parent(ast)) == TK_SEQ) && ast_sibling(ast) != NULL)
-    {
-      if(!is_trailing_none_ref(ast_sibling(ast)))
-      {
-        ast_error(opt->check.errors, ast_sibling(ast), "unreachable code");
-        return false;
-      }
-    }
-  }
+  if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY) &&
+    !check_code_after_jump(opt, ast))
+    return false;
 
   ast_settype(ast, type);
   literal_unify_control(ast, opt);
@@ -1518,15 +1466,8 @@ bool expr_try(pass_opt_t* opt, ast_t* ast)
     type = control_type_add_branch(opt, type, else_clause);
   }
 
-  if((type == NULL) && (ast_id(ast_parent(ast)) == TK_SEQ) &&
-    (ast_sibling(ast) != NULL))
-  {
-    if(!is_trailing_none_ref(ast_sibling(ast)))
-    {
-      ast_error(opt->check.errors, ast_sibling(ast), "unreachable code");
-      return false;
-    }
-  }
+  if((type == NULL) && !check_code_after_jump(opt, ast))
+    return false;
 
   ast_t* then_type = ast_type(then_clause);
 
@@ -1721,7 +1662,7 @@ bool expr_return(pass_opt_t* opt, ast_t* ast)
       // pass rejects code after a return. The None that the sugar pass
       // appends is not code that follows.
       if((ast_childlast(parent) != current) &&
-        !is_appended_none(opt, ast_sibling(current)))
+        !is_appended_none(ast_sibling(current)))
       {
         pony_assert(ends_with_block);
         break;

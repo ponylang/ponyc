@@ -133,13 +133,17 @@ enum
   // Compiler-generated: an add_comparable eq/ne method, or a type that the
   // compiler writes from types the program wrote. Read this flag only on
   // methods and types: on the else clause of a repeat loop or a try the same
-  // bit is AST_FLAG_IMPLICIT_ELSE.
+  // bit is AST_FLAG_IMPLICIT_ELSE, and on an expression in a method body it's
+  // AST_FLAG_APPENDED_NONE.
   AST_FLAG_SYNTHESIZED  = 0x20000000,
   // On the else None that the sugar pass writes for a repeat loop, or a try
   // with a then clause, that has no else clause. It's part of the program only
   // if something reaches it: see repeat_has_else and try_has_else. Read it only
   // on that else clause.
   AST_FLAG_IMPLICIT_ELSE = AST_FLAG_SYNTHESIZED,
+  // On the None that the sugar pass appends to the body of a function that
+  // returns None. Read it only on an expression in a sequence.
+  AST_FLAG_APPENDED_NONE = AST_FLAG_SYNTHESIZED,
   AST_FLAG_OBJECT_LITERAL = 0x80000000u, // Literal's type, constructor call or member.
 };
 
