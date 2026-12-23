@@ -506,6 +506,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix signature help in pony-lsp for partial applications and default values ([PR #8394](https://github.com/ponylang/ponyc/pull/8394))
 - Fix crashes when a function provides a behavior ([PR #8401](https://github.com/ponylang/ponyc/pull/8401))
 - Fix pony-lsp treating default values as part of the methods that use them ([PR #8412](https://github.com/ponylang/ponyc/pull/8412))
+- Fix valid method calls on intersection types being rejected ([PR #8384](https://github.com/ponylang/ponyc/pull/8384))
 
 ### Added
 
