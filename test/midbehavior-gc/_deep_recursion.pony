@@ -45,6 +45,21 @@ actor \nodoc\ _DeepRecursion
     let last = _StepAgain.step(depth, _StepAgain, _StepLast)
     if last != 42 then @pony_exitcode(112) end
 
+  be return_call(depth: USize) =>
+    let counter = _ReturnsCalls
+    let total = counter.count(depth, 0)
+    if total != depth then @pony_exitcode(127) end
+
+  be return_call_then_read(depth: USize) =>
+    let counter = _ReturnsCalls
+    let total = counter.count_and_check(depth)
+    if (total != depth) or not counter.checked then @pony_exitcode(128) end
+
+  be return_loop_then_read(times: USize) =>
+    let counter = _ReturnsCalls
+    let total = counter.loop_and_check(times)
+    if (total != times) or not counter.checked then @pony_exitcode(129) end
+
   be return_this(depth: USize) =>
     let deep = _Chain(1).extend(depth)
     if not deep.is_complete(depth) then @pony_exitcode(113) end
@@ -356,6 +371,53 @@ class \nodoc\ _Counter
       _buffer = Array[U8].init(i, 64)
       i = i + 1
     end
+
+class \nodoc\ _ReturnsCalls
+  """
+  Only a `then` clause uses `held`. If a collection frees it, a new array gets
+  its memory and fills it with zeros.
+  """
+  var checked: Bool = false
+  var _buffer: Array[U8] = Array[U8]
+
+  fun ref count(n: USize, total: USize): USize =>
+    _buffer = Array[U8].init(0, 64)
+    if n > 0 then return count(n - 1, total + 1) end
+    total
+
+  fun ref count_and_check(n: USize): USize =>
+    let held = Array[U8].init(1, 64)
+    try
+      if n == 0 then error end
+      return count(n, 0)
+    then
+      checked = _is_filled(held)
+    end
+    0
+
+  fun ref loop_and_check(n: USize): USize =>
+    let held = Array[U8].init(1, 64)
+    var i: USize = 0
+    try
+      if n == 0 then error end
+      return
+        while i < n do
+          _buffer = Array[U8].init(0, 64)
+          i = i + 1
+          i
+        else
+          0
+        end
+    then
+      checked = _is_filled(held)
+    end
+    0
+
+  fun _is_filled(array: Array[U8] box): Bool =>
+    for value in array.values() do
+      if value != 1 then return false end
+    end
+    array.size() == 64
 
 class \nodoc\ _CountedLink
   let value: USize
