@@ -266,8 +266,18 @@ bool reach_type_over_limit(ast_t* type);
  * arguments, such as S[String iso!] and S[String tag]. Those can have separate
  * reach types and descriptors, and even different layouts: a field with the
  * type X is a machine word in S[U8] and a pointer in S[(U8 | U8)].
+ *
+ * One reach type can stand for several types, such as S[X iso] and S[X iso^].
+ * Then it's enough if one of them is the same type.
  */
 bool reach_same_nominal(reach_t* r, ast_t* a, ast_t* b, pass_opt_t* opt);
+
+/** As reach_same_nominal, but also true if it isn't known: the
+ * recursion-divergence guard can stop the comparison of the type arguments. Use
+ * this where a wrong false is worse than a wrong true.
+ */
+bool reach_may_be_same_nominal(reach_t* r, ast_t* a, ast_t* b,
+  pass_opt_t* opt);
 
 /** Returns the next reach type, from the position i, that is the same nominal
  * type as the nominal type `type` (reach_same_nominal), or NULL. Start with i

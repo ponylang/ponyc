@@ -16,7 +16,10 @@ typedef struct added_type_t
   reach_type_t* type;
   ast_t* ast;
   const char* written_name;
+
+  // The next one that `type` can be the same as, and the next one of `type`.
   struct added_type_t* next;
+  struct added_type_t* next_of_type;
 } added_type_t;
 
 // The types that a type can be the same as: those with one definition, or the
@@ -58,6 +61,32 @@ DECLARE_HASHMAP(candidate_map, candidate_map_t, candidates_t);
 DEFINE_HASHMAP(candidate_map, candidate_map_t, candidates_t, candidates_hash,
   candidates_cmp, candidates_free);
 
+// The types that have `type` as their reach type.
+typedef struct added_of_type_t
+{
+  reach_type_t* type;
+  added_type_t* first;
+} added_of_type_t;
+
+static size_t added_of_type_hash(added_of_type_t* a)
+{
+  return ponyint_hash_ptr(a->type);
+}
+
+static bool added_of_type_cmp(added_of_type_t* a, added_of_type_t* b)
+{
+  return a->type == b->type;
+}
+
+static void added_of_type_free(added_of_type_t* a)
+{
+  POOL_FREE(added_of_type_t, a);
+}
+
+DECLARE_HASHMAP(type_map, type_map_t, added_of_type_t);
+DEFINE_HASHMAP(type_map, type_map_t, added_of_type_t, added_of_type_hash,
+  added_of_type_cmp, added_of_type_free);
+
 // Two types, by name, that are being compared or have been. `same` is false if
 // they're known to be different. It's true if they're known to be the same, or
 // if they're assumed to be until the comparison ends: a recursive alias gets
@@ -92,6 +121,7 @@ DEFINE_HASHMAP(pairs, pairs_t, type_pair_t, pair_hash, pair_cmp, pair_free);
 struct type_identities_t
 {
   candidate_map_t candidates;
+  type_map_t by_type;
   pairs_t pairs;
 
   // The pairs assumed in the current comparison, newest first.
@@ -102,6 +132,7 @@ type_identities_t* type_identities_new()
 {
   type_identities_t* ids = POOL_ALLOC(type_identities_t);
   candidate_map_init(&ids->candidates, 64);
+  type_map_init(&ids->by_type, 64);
   pairs_init(&ids->pairs, 64);
   ids->assumed = NULL;
   return ids;
@@ -112,6 +143,7 @@ void type_identities_free(type_identities_t* ids)
   if(ids == NULL)
     return;
 
+  type_map_destroy(&ids->by_type);
   candidate_map_destroy(&ids->candidates);
   pairs_destroy(&ids->pairs);
   POOL_FREE(type_identities_t, ids);
@@ -483,6 +515,31 @@ bool equivalent_elements(ast_t* a, ast_t* b, pass_opt_t* opt)
   return (ac == NULL) && (bc == NULL);
 }
 
+// As equivalent_elements, but also true if the comparison has no answer.
+static bool may_be_equivalent_elements(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  ast_t* ac = ast_child(elements_of(a));
+  ast_t* bc = ast_child(elements_of(b));
+
+  while((ac != NULL) && (bc != NULL))
+  {
+    bool stopped = false;
+
+    if(!is_subtype_noting_guard(ac, bc, &stopped, opt) && !stopped)
+      return false;
+
+    stopped = false;
+
+    if(!is_subtype_noting_guard(bc, ac, &stopped, opt) && !stopped)
+      return false;
+
+    ac = ast_sibling(ac);
+    bc = ast_sibling(bc);
+  }
+
+  return (ac == NULL) && (bc == NULL);
+}
+
 // Whether `a` and `b`, which have one definition or are tuples with one number
 // of elements, are the same type apart from their own capability.
 static bool same_identity(type_identities_t* ids, ast_t* a, ast_t* b,
@@ -523,15 +580,39 @@ static candidates_t* candidates_for(type_identities_t* ids, ast_t* type)
   return c;
 }
 
+static added_of_type_t* find_added(type_identities_t* ids, reach_type_t* t)
+{
+  added_of_type_t k;
+  k.type = t;
+  size_t index = HASHMAP_UNKNOWN;
+  return type_map_get(&ids->by_type, &k, &index);
+}
+
+static added_type_t* first_of_type(type_identities_t* ids, reach_type_t* t)
+{
+  added_of_type_t* of_type = find_added(ids, t);
+  return (of_type != NULL) ? of_type->first : NULL;
+}
+
 bool type_identities_add(type_identities_t* ids, reach_type_t* t, ast_t* type,
   pass_opt_t* opt)
 {
   candidates_t* c = candidates_for(ids, type);
   const char* written_name = genname_written_type(type, opt->strtab);
+  added_of_type_t* of_type = find_added(ids, t);
 
-  for(added_type_t* added = c->first; added != NULL; added = added->next)
+  if(of_type == NULL)
   {
-    if((added->type == t) && (added->written_name == written_name))
+    of_type = POOL_ALLOC(added_of_type_t);
+    of_type->type = t;
+    of_type->first = NULL;
+    type_map_put(&ids->by_type, of_type);
+  }
+
+  for(added_type_t* added = of_type->first; added != NULL;
+    added = added->next_of_type)
+  {
+    if(added->written_name == written_name)
       return false;
   }
 
@@ -541,7 +622,9 @@ bool type_identities_add(type_identities_t* ids, reach_type_t* t, ast_t* type,
   ast_set_scope(added->ast, NULL);
   added->written_name = written_name;
   added->next = c->first;
+  added->next_of_type = of_type->first;
   c->first = added;
+  of_type->first = added;
   return true;
 }
 
@@ -558,4 +641,34 @@ reach_type_t* type_identities_find(type_identities_t* ids, reach_type_t* t,
   }
 
   return NULL;
+}
+
+bool type_identities_equivalent(type_identities_t* ids, reach_type_t* t,
+  ast_t* type, pass_opt_t* opt)
+{
+  for(added_type_t* added = first_of_type(ids, t); added != NULL;
+    added = added->next_of_type)
+  {
+    if(equivalent_elements(type, added->ast, opt))
+      return true;
+  }
+
+  return false;
+}
+
+bool type_identities_may_be_equivalent(type_identities_t* ids, reach_type_t* a,
+  reach_type_t* b, pass_opt_t* opt)
+{
+  for(added_type_t* in_a = first_of_type(ids, a); in_a != NULL;
+    in_a = in_a->next_of_type)
+  {
+    for(added_type_t* in_b = first_of_type(ids, b); in_b != NULL;
+      in_b = in_b->next_of_type)
+    {
+      if(may_be_equivalent_elements(in_a->ast, in_b->ast, opt))
+        return true;
+    }
+  }
+
+  return false;
 }
