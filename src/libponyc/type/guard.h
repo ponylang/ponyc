@@ -51,7 +51,8 @@ typedef enum
  * Check whether `spec` satisfies methodgroup compatibility against
  * `default_method` (partialness, `noalloc`, receiver capability, method kind,
  * type parameter constraints, whether each type parameter is constructable,
- * parameter types, and covariant return type).
+ * parameter types and names, and covariant return type). The names aren't
+ * compared when `default_method` comes from a lambda type.
  * When `report_errors` is true, emits diagnostics and returns on the first
  * mismatch or indeterminate check.
  */

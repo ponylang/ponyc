@@ -10,6 +10,7 @@
 #include "typeparam.h"
 #include "viewpoint.h"
 #include "../ast/astbuild.h"
+#include "../ast/id.h"
 #include "../ast/symtab.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -6448,6 +6449,29 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
 
     if(r == SPEC_COMPAT_INDET)
       any_indet = true;
+
+    // A call whose guard is undecided matches named arguments against the
+    // default's parameters and can run the specialization. A parameter of a
+    // lambda type's method has a name that no call can use.
+    ast_t* dp_id = ast_child(dp_orig);
+    ast_t* sp_id = ast_child(sp);
+
+    if((ast_name(dp_id) != ast_name(sp_id)) &&
+      !is_name_internal_test(ast_name(dp_id)))
+    {
+      if(report_errors)
+      {
+        ast_error(opt->check.errors, sp_id,
+          "specialization parameter name does not match the default");
+        ast_error_continue(opt->check.errors, dp_id,
+          "default parameter name is defined here");
+      }
+
+      ast_free_unattached(d_params_cmp);
+      ast_free_unattached(d_result_cmp);
+      opt->check.comparing_methods = saved_comparing;
+      return SPEC_COMPAT_NO;
+    }
 
     dp = ast_sibling(dp);
     dp_orig = ast_sibling(dp_orig);
