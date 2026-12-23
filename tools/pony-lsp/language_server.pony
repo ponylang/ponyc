@@ -559,7 +559,7 @@ actor LanguageServer is (Notifier & RequestSender)
       end
     end
     let folders = WorkspaceFolders(this._file_auth, consume paths)
-    let scanner = WorkspaceScanner(this._channel)
+    let scanner = WorkspaceScanner(this._file_auth, this._channel)
     let modules = recover trn Array[ModuleData] end
     for folder in folders.folders.values() do
       modules.append(scanner.scan(folder.path))

@@ -1,5 +1,4 @@
 use ".."
-use "assert"
 use "collections"
 use "files"
 use "itertools"
@@ -33,13 +32,20 @@ class ref _CorralProject
     packages = packages'
     dependencies = dependencies'
 
+primitive _OtherComputer
+  """
+  A dependency is on another computer than the project.
+  """
+
 class WorkspaceScanner
   """
   Scans directories to find Pony modules in a given workspace folder.
   """
+  let _auth: FileAuth
   let _channel: Channel
 
-  new val create(channel: Channel) =>
+  new val create(auth: FileAuth, channel: Channel) =>
+    _auth = auth
     _channel = channel
 
   fun _scan_corral_dir(
@@ -50,7 +56,8 @@ class WorkspaceScanner
     """
     Return the modules of the project in `top_dir`, which has a `corral.json`,
     and of the projects it depends on, with the dependencies of each. Adds the
-    directory of each dependency to `dependency_dirs`.
+    directory of each dependency to `dependency_dirs`, unless it's outside of
+    `top_dir` or has its own `_corral`. So a scan can still start from those.
 
     Projects can depend on each other. If symlinks lead to a project by several
     paths, it is read by the first one, and by its own path if one of them is
@@ -76,7 +83,14 @@ class WorkspaceScanner
           end
         projects(path) = project
         for (_, dependency_dir) in project.dependencies.values() do
-          dependency_dirs.set(dependency_dir.path)
+          // This compares the paths as they are written. A linked directory in
+          // the project is inside.
+          if
+            CompilerPath.contains(top_dir.path, dependency_dir.path) and
+            try not dependency_dir.join("_corral")?.exists() else true end
+          then
+            dependency_dirs.set(dependency_dir.path)
+          end
         end
         queue.append(project.dependencies)
       end
@@ -99,7 +113,7 @@ class WorkspaceScanner
             end
           result.push(
             ModuleData(
-              _module_name(package), dir, dependencies, origin, path))
+              _module_name(package), dir, dependencies, origin, path, top_path))
         end
       end
     end
@@ -147,10 +161,13 @@ class WorkspaceScanner
   =>
     """
     Read the packages and the direct dependencies of the project in
-    `corral_dir`. The packages are those in its `corral.json`, and all other
-    directories of the project with Pony files, except in `_corral`. Errors if
-    the `corral.json` is invalid, or if a package in it doesn't exist or is
-    outside the project.
+    `corral_dir`. The packages are those in its `corral.json` that exist in the
+    project, and all other directories of the project with Pony files, except in
+    `_corral`. Errors if the `corral.json` is invalid or can't be read.
+
+    A directory outside of `top_level_dir` without a `corral.json` can be
+    anything, even the root of the file system, so this doesn't look for
+    packages there.
     """
     // load corral.json if available
     let corral_json_path = corral_dir.join("corral.json")?
@@ -169,6 +186,9 @@ class WorkspaceScanner
         end
       else
         _channel.log("No corral.json @ " + corral_dir.path)
+        if not CompilerPath.contains(top_level_dir.path, corral_dir.path) then
+          return _CorralProject(corral_dir)
+        end
         JSONObject
       end
 
@@ -177,22 +197,20 @@ class WorkspaceScanner
     let module_paths = Set[String].create(all_modules.size())
     let json_pkgs = JSONPathParser.compile("$.packages.*")?.query(corral_json)
     for json_package in json_pkgs.values() do
-
-      let package = json_package as String
-      // packages are always relative to the corral.json location
-      let pp =
-        try
-          corral_dir.join(package)?
-        else
-          _channel.log(
-            "Corral package pointing outside the corral dir: " + package)
-          error
+      try
+        let package = json_package as String
+        // packages are always relative to the corral.json location
+        let package_path = corral_dir.join(package)?
+        if not package_path.exists() then error end
+        if not module_paths.contains(package_path.path) then
+          module_paths.set(package_path.path)
+          all_modules.push(package)
         end
-
-      Fact(pp.exists(), "Package path " + pp.path + " does not exist")?
-      if not module_paths.contains(pp.path) then
-        module_paths.set(pp.path)
-        all_modules.push(package)
+      else
+        _channel.log(
+          "Ignoring package " + JSONPrinter.print(json_package) + " in " +
+            corral_json_path.path + ": it isn't in the project.",
+          Warning)
       end
     end
     // find additional modules inside `dir` not listed in corral.json packages
@@ -234,23 +252,74 @@ class WorkspaceScanner
     for maybe_locator in locators.values() do
       try
         let locator = Locator(maybe_locator as String)
-        let dir =
-          if locator.is_local_direct() then
-            // locate packages relative to this corral directory
-            corral_dir.join(locator.path())?
-          else
-            // TODO: trigger a corral fetch command
-            // when _corral dir is not yet there
-            //
-            // resolve dependency paths relative to the root corral dir
-            // as this is where corral is putting all aggregated top-level
-            // dependencies
-            top_level_dir.join("_corral")?.join(locator.flat_name())?
-          end
-        dependencies.push((CompilerPath.of_dir(dir.path), dir))
+        match \exhaustive\ _dependency_dir(locator, corral_dir, top_level_dir)?
+        | let dir: FilePath =>
+          dependencies.push((CompilerPath.of_dir(dir.path), dir))
+        | _OtherComputer =>
+          _channel.log(
+            "Ignoring dependency " + locator.string() + " in " +
+              corral_json_path.path + ": it's on another computer.",
+            Warning)
+        end
+      else
+        _channel.log(
+          "Ignoring dependency " + JSONPrinter.print(maybe_locator) + " in " +
+            corral_json_path.path + ": it isn't a valid locator.",
+          Warning)
       end
     end
     _CorralProject(corral_dir, all_modules, dependencies)
+
+  fun _dependency_dir(
+    locator: Locator,
+    corral_dir: FilePath,
+    top_level_dir: FilePath)
+    : (FilePath | _OtherComputer) ?
+  =>
+    """
+    Return the directory of the dependency `locator` of the project in
+    `corral_dir`. Errors if a dependency from a repository isn't in `_corral`.
+
+    A local dependency is relative to `corral_dir`, and can be outside of it.
+    One on another computer isn't used, so that opening a project doesn't
+    connect to a computer that its `corral.json` chooses.
+    """
+    if locator.is_local_direct() then
+      let path = Path.join(corral_dir.path, locator.bundle_path)
+      let computer = _computer(path)
+      if (computer != "") and (computer != _computer(corral_dir.path)) then
+        return _OtherComputer
+      end
+      FilePath(_auth, path)
+    else
+      // TODO: trigger a corral fetch command
+      // when _corral dir is not yet there
+      //
+      // resolve dependency paths relative to the root corral dir
+      // as this is where corral is putting all aggregated top-level
+      // dependencies
+      top_level_dir.join("_corral")?.join(
+        Path.join(locator.flat_name(), locator.bundle_path))?
+    end
+
+  fun _computer(path: String): String =>
+    """
+    Return the name of the computer in a network path, such as
+    `//computer/share/directory`, in lower case. For any other path, return an
+    empty string. `path` must be clean.
+    """
+    if not path.at("//") then return "" end
+    // `//?/C:/` is a local path, and `//?/UNC/computer/share/` a network path.
+    let parts = path.lower().split_by("/")
+    try
+      if (parts(2)? == "?") or (parts(2)? == ".") then
+        if parts(3)? == "unc" then parts(4)? else "" end
+      else
+        parts(2)?
+      end
+    else
+      ""
+    end
 
   fun scan(folder: FilePath): Array[ModuleData] val =>
     """
@@ -259,7 +328,8 @@ class WorkspaceScanner
     A module is a directory with .pony files in it.
 
     A corral.json helps discover modules and configure their dependencies for
-    successful compilation.
+    successful compilation. The result includes the packages of dependencies,
+    which can be outside of `folder`.
     """
     let that: WorkspaceScanner box = this
     let handler =
@@ -301,7 +371,8 @@ class WorkspaceScanner
                       Path.rel(folder.path, dir_path.path)?
                     end
                   let module =
-                    ModuleData(main_workspace_name, dir_path, [], NoProject, "")
+                    ModuleData(
+                      main_workspace_name, dir_path, [], NoProject, "", "")
                   modules.insert_if_absent(
                     dir_path.path,
                     module
