@@ -13,11 +13,27 @@ interface tag Answer
   fun tag answer(): I32
   be exit()
 
+primitive P
+  // The variable has the type of the literal for the other build, and not a
+  // union.
+  fun only_literal(): I32 =>
+    let lambda =
+      ifdef "other_build" then
+        {(): I32 =>
+          let point: Point = Point
+          @other_build_by_value(point)
+          @other_build() + @this_build(1)
+        }
+      else
+        return @this_build()
+      end
+    lambda()
+
 // The type of an `ifdef` with a literal in each branch is the union of the
-// types of both, so the compiler generates the code of both. The FFI calls in
-// the literal for the other build must not get into the program: C has no
-// function with a name that starts with `other_build`, and `this_build` has
-// other parameters there. The exit code is 1 if every check passes.
+// types of both. The FFI calls in the literal for the other build must not get
+// into the program: C has no function with a name that starts with
+// `other_build`, and `this_build` has other parameters there. The exit code is
+// 1 if every check passes.
 actor Main
   new create(env: Env) =>
     let lambda =
@@ -71,7 +87,7 @@ actor Main
       end
 
     if (lambda() == 7) and (literal.answer() == 7) and (default() == 7) and
-      (primitive_literal is None)
+      (primitive_literal is None) and (P.only_literal() == 7)
     then
       literal.exit()
     end

@@ -596,6 +596,22 @@ genfun_build_ret_void(compile_t* c)
   return NULL;
 }
 
+// Generates the body of m. Nothing runs a method of a literal that an ifdef
+// leaves out, and reach doesn't go through its body, so what the body uses has
+// no types and methods here.
+static LLVMValueRef gen_method_body(compile_t* c, reach_method_t* m)
+{
+  ast_t* body = ast_childidx(m->fun->ast, 7);
+
+  if(!ifdef_excludes_method(m->fun->ast, c->opt))
+    return gen_expr(c, body);
+
+  codegen_debugloc(c, body);
+  codegen_trap(c);
+  codegen_debugloc(c, NULL);
+  return GEN_NOVALUE;
+}
+
 static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
   LLVMValueRef func)
 {
@@ -628,7 +644,7 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
   if(finaliser)
     call_embed_finalisers(c, t, body, gen_this(c, NULL));
 
-  LLVMValueRef value = gen_expr(c, body);
+  LLVMValueRef value = gen_method_body(c, m);
 
   if(value == NULL)
     return false;
@@ -784,7 +800,7 @@ static bool genfun_be(compile_t* c, reach_type_t* t, reach_method_t* m)
   name_params(c, t, m, c_m->func_handler);
   c->frame->gc_may_collect = true;
 
-  LLVMValueRef value = gen_expr(c, body);
+  LLVMValueRef value = gen_method_body(c, m);
 
   if(value == NULL)
     return false;
@@ -857,7 +873,7 @@ static bool genfun_new(compile_t* c, reach_type_t* t, reach_method_t* m)
   c->frame->reach_method = m;
   name_params(c, t, m, c_m->func);
 
-  LLVMValueRef value = gen_expr(c, body);
+  LLVMValueRef value = gen_method_body(c, m);
 
   if(value == NULL)
     return false;
@@ -918,7 +934,7 @@ static bool genfun_newbe(compile_t* c, reach_type_t* t, reach_method_t* m)
   if(t->field_count == 0)
     c->frame->gc_may_collect = true;
 
-  LLVMValueRef value = gen_expr(c, body);
+  LLVMValueRef value = gen_method_body(c, m);
 
   if(value == NULL)
     return false;

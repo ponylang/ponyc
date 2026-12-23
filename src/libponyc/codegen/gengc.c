@@ -14,6 +14,7 @@
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../pass/expr.h"
+#include "../pkg/ifdef.h"
 
 bool gengc_contains_pointer(LLVMTypeRef type)
 {
@@ -1044,7 +1045,7 @@ static bool method_eligible(compile_t* c, reach_type_t* t, reach_method_t* m)
   if(m->intrinsic || m->forwarding || m->cap == TK_AT ||
     ast_id(m->fun->ast) != TK_FUN ||
     ast_name(ast_childidx(m->fun->ast, 1)) == c->str__final ||
-    m->noalloc)
+    m->noalloc || ifdef_excludes_method(m->fun->ast, c->opt))
     return false;
   AST_GET_CHILDREN(t->ast, module, id);
   if(ast_name(module) == c->str_builtin &&

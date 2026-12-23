@@ -56,18 +56,17 @@ bool ffi_get_decl(typecheck_t* t, ast_t* ast, ast_t** out_decl,
 // ast_free_unattached.
 ast_t* ifdef_enclosing_cond(typecheck_t* t, pass_opt_t* opt);
 
-// Whether the given method belongs to an object literal that is written in an
-// `ifdef` for another build target. The method can still be in the program: the
-// type of an `ifdef` with a literal in each branch is the union of the types of
-// both. False for a literal in a default argument, because calls elsewhere can
-// use that.
-bool ifdef_excludes_method(ast_t* method, pass_opt_t* opt);
+// Whether `def`, a type or NULL, is the type made for an object literal or a
+// lambda in code that an ifdef leaves out for our target. Then no value of it
+// exists. False for a literal in a default argument, because calls elsewhere
+// can use that.
+bool ifdef_excludes_literal(ast_t* def, pass_opt_t* opt);
 
-// Whether an FFI call with the given declaration, in the given method, is only
-// for another build target: ifdef_excludes_method is true for the method, and
-// the condition of the declaration is false. The C function might not exist in
-// our target, or have another signature.
-bool ifdef_excludes_ffi_call(ast_t* method, ast_t* decl, pass_opt_t* opt);
+// Whether ifdef_excludes_literal is true for the type that the given method
+// belongs to. The method can still be in the program: a variable or a type
+// argument can have the literal's type, and a method of a union is its first
+// member's.
+bool ifdef_excludes_method(ast_t* method, pass_opt_t* opt);
 
 // Whether a parameter or the result of the given FFI declaration has the
 // annotation `by_value`.
