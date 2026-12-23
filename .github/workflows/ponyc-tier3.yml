@@ -870,9 +870,9 @@ jobs:
             --sysroot=/usr/riscv64-linux-gnu --abi=lp64d --features=+m,+a,+f,+d,+c \
             test/full-program-tests/ffi-struct-by-value
           ir="$out/ffi-struct-by-value.main.ll"
-          grep -E 'call zeroext i8 @__pony_thunk_color_max\(' "$ir"
-          grep -E 'call void @__pony_thunk_color_make\(ptr [^,]+(, i8 zeroext [^,)]+){3}\)' "$ir"
-          grep -E 'call void @__pony_thunk_rect_move\(ptr [^,]+, ptr [^,]+(, i32 signext [^,)]+){2}\)' "$ir"
+          grep -E 'call zeroext i8 @__pony_thunk\.color_max\(' "$ir"
+          grep -E 'call void @__pony_thunk\.color_make\(ptr [^,]+(, i8 zeroext [^,)]+){3}\)' "$ir"
+          grep -E 'call void @__pony_thunk\.rect_move\(ptr [^,]+, ptr [^,]+(, i32 signext [^,)]+){2}\)' "$ir"
       - name: Build Debug Cross-Compiled Runtime
         if: ${{ hashFiles('.libs-cache-miss') == '' }}
         run: sh .ci-scripts/cross-libponyrt.sh debug clang clang++ rv64gc "--target=riscv64-linux-gnu --sysroot=/usr/riscv64-linux-gnu --gcc-toolchain=/usr -march=rv64gc -mtune=rocket" riscv64-linux-gnu

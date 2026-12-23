@@ -4,8 +4,8 @@ method's name. The methods here have names that look like the end of the symbols
 that ponyc makes for other methods of the same type. Each call from C has to run
 the method with that name.
 
-`Main` is a `\c_api\` type too, because the runtime calls one of its methods by
-the symbol that ponyc makes. If that symbol changes, the program doesn't link.
+`Main` is a `\c_api\` type too. The runtime calls one of its methods by the
+symbol that ponyc makes. If that symbol changes, the program doesn't link.
 
 The exit code has one bit for each method that is wrong.
 """

@@ -63,9 +63,8 @@ public:
   PreservedAnalyses run(Function &f, FunctionAnalysisManager &am)
   {
     // Check if we're in a Dispatch function.
-    // make_mangled_name in reach.c ends no method's name in "_Dispatch".
     StringRef name = f.getName();
-    if(name.size() < 10 || name.rfind("_Dispatch") != name.size() - 9)
+    if(!name.ends_with("$Dispatch"))
       return PreservedAnalyses::all();
 
     pony_assert(f.arg_size() > 0);

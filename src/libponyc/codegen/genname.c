@@ -320,12 +320,24 @@ static const char* stringtab_buf(printbuf_t* buf, strtable_t* strtab)
 
 static const char* stringtab_two(const char* a, const char* b, strtable_t* strtab)
 {
-  if(a == NULL)
-    a = "_";
-
+  pony_assert(a != NULL);
   pony_assert(b != NULL);
   printbuf_t* buf = printbuf_new();
   printbuf(buf, "%s_%s", a, b);
+  return stringtab_buf(buf, strtab);
+}
+
+// The symbol of something that belongs to a type: Type$name.
+//
+// C calls the methods of a \c_api\ type by names that have only letters, digits
+// and underscores. With an underscore after the type, a symbol could be one of
+// those names, and C would call the wrong function.
+static const char* type_symbol(const char* type, const char* name,
+  strtable_t* strtab)
+{
+  pony_assert(type != NULL);
+  printbuf_t* buf = printbuf_new();
+  printbuf(buf, "%s$%s", type, name);
   return stringtab_buf(buf, strtab);
 }
 
@@ -354,32 +366,32 @@ const char* genname_written_type(ast_t* ast, strtable_t* strtab)
 
 const char* genname_alloc(const char* type, strtable_t* strtab)
 {
-  return stringtab_two(type, "Alloc", strtab);
+  return type_symbol(type, "Alloc", strtab);
 }
 
 const char* genname_traitmap(const char* type, strtable_t* strtab)
 {
-  return stringtab_two(type, "Traits", strtab);
+  return type_symbol(type, "Traits", strtab);
 }
 
 const char* genname_fieldlist(const char* type, strtable_t* strtab)
 {
-  return stringtab_two(type, "Fields", strtab);
+  return type_symbol(type, "Fields", strtab);
 }
 
 const char* genname_trace(const char* type, strtable_t* strtab)
 {
-  return stringtab_two(type, "Trace", strtab);
+  return type_symbol(type, "Trace", strtab);
 }
 
 const char* genname_dispatch(const char* type, strtable_t* strtab)
 {
-  return stringtab_two(type, "Dispatch", strtab);
+  return type_symbol(type, "Dispatch", strtab);
 }
 
 const char* genname_get_behavior_name(const char* type, strtable_t* strtab)
 {
-  return stringtab_two(type, "GetBehaviourName", strtab);
+  return type_symbol(type, "GetBehaviourName", strtab);
 }
 
 const char* genname_behavior_name(const char* type, const char* name, strtable_t* strtab)
@@ -391,12 +403,16 @@ const char* genname_behavior_name(const char* type, const char* name, strtable_t
 
 const char* genname_descriptor(const char* type, strtable_t* strtab)
 {
-  return stringtab_two(type, "Desc", strtab);
+  // Without a type, this is the name of the LLVM type for any descriptor.
+  if(type == NULL)
+    return stringtab(strtab, "__Desc");
+
+  return type_symbol(type, "Desc", strtab);
 }
 
 const char* genname_instance(const char* type, strtable_t* strtab)
 {
-  return stringtab_two(type, "Inst", strtab);
+  return type_symbol(type, "Inst", strtab);
 }
 
 // Whether a method name starts with a prefix that genname_fun adds.
@@ -438,6 +454,19 @@ const char* genname_fun(token_id cap, const char* name, ast_t* typeargs, strtabl
 
   types_append(buf, typeargs, false);
   return stringtab_buf(buf, strtab);
+}
+
+const char* genname_method(const char* type, const char* mangled_name,
+  strtable_t* strtab)
+{
+  // The runtime calls this method by its symbol.
+  const char* runtime_symbol = GENNAME_RUNTIME_OVERRIDE_DEFAULTS;
+
+  if(!strcmp(type, "Main") &&
+    !strcmp(mangled_name, runtime_symbol + strlen("Main_")))
+    return stringtab(strtab, runtime_symbol);
+
+  return type_symbol(type, mangled_name, strtab);
 }
 
 const char* genname_be(const char* name, strtable_t* strtab)
@@ -483,7 +512,7 @@ const char* genname_ffi_thunk(reach_t* r, ast_t* decl, strtable_t* strtab)
 
   printbuf_t* buf = printbuf_new();
   // Skip the leading @.
-  printbuf(buf, "__pony_thunk_%s", name + 1);
+  printbuf(buf, "__pony_thunk.%s", name + 1);
 
   if(earlier > 0)
     printbuf(buf, "." __zu, earlier);

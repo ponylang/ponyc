@@ -2607,7 +2607,7 @@ protected:
   Slots slots(const char* type, const char* prefix)
   {
     Slots found;
-    std::string desc = std::string(type) + "_Desc";
+    std::string desc = std::string(type) + "$Desc";
     LLVMValueRef init = NULL;
 
     for(LLVMModuleRef from : modules())
@@ -2705,13 +2705,13 @@ TEST_F(BareVtableTest, WiderParameterGetsWrapperWithTraitSignature)
     "    t.result()\n");
 
   verify_modules();
-  EXPECT_EQ(slots("C", "C_one"), Slots({"i64(i8)", "i64(ptr)"}));
-  EXPECT_EQ(slots("C", "C_middle"),
+  EXPECT_EQ(slots("C", "C$one"), Slots({"i64(i8)", "i64(ptr)"}));
+  EXPECT_EQ(slots("C", "C$middle"),
     Slots({"i64(i64,i8,i32)", "i64(i64,ptr,i32)"}));
-  Slots tuple = slots("C", "C_tuple");
+  Slots tuple = slots("C", "C$tuple");
   EXPECT_EQ(tuple.size(), (size_t)2);
   EXPECT_EQ(std::count(tuple.begin(), tuple.end(), "i64(ptr)"), 1);
-  EXPECT_EQ(slots("C", "C_result"), Slots({"i64()", "ptr()"}));
+  EXPECT_EQ(slots("C", "C$result"), Slots({"i64()", "ptr()"}));
 }
 
 
@@ -2735,9 +2735,9 @@ TEST_F(BareVtableTest, NoneOverrideOfUnionResultGetsItsOwnSlot)
     "    t.any()\n");
 
   verify_modules();
-  EXPECT_EQ(slots("C", "C_union"), Slots({"ptr()", "void()"}));
-  EXPECT_EQ(slots("C", "C_alias"), Slots({"ptr()", "void()"}));
-  EXPECT_EQ(slots("C", "C_any"), Slots({"ptr()", "void()"}));
+  EXPECT_EQ(slots("C", "C$union"), Slots({"ptr()", "void()"}));
+  EXPECT_EQ(slots("C", "C$alias"), Slots({"ptr()", "void()"}));
+  EXPECT_EQ(slots("C", "C$any"), Slots({"ptr()", "void()"}));
 }
 
 
@@ -2758,7 +2758,7 @@ TEST_F(BareVtableTest, TwoTraitsWithVoidAndUnionResultsGetTwoWrappers)
     "    t2.f(1)\n");
 
   verify_modules();
-  EXPECT_EQ(slots("C", "C_f"), Slots({"ptr(i8)", "void(i8)", "void(ptr)"}));
+  EXPECT_EQ(slots("C", "C$f"), Slots({"ptr(i8)", "void(i8)", "void(ptr)"}));
 }
 
 
@@ -2778,8 +2778,8 @@ TEST_F(BareVtableTest, SameSignatureHasOneSlot)
     "    t.none(1)\n");
 
   verify_modules();
-  EXPECT_EQ(slots("C", "C_value"), Slots({"ptr(i8)"}));
-  EXPECT_EQ(slots("C", "C_none"), Slots({"void(i8)"}));
+  EXPECT_EQ(slots("C", "C$value"), Slots({"ptr(i8)"}));
+  EXPECT_EQ(slots("C", "C$none"), Slots({"void(i8)"}));
 }
 
 
@@ -2809,7 +2809,7 @@ TEST_F(BareVtableTest, BoxedPrimitiveHasNoUnboxWrapper)
     "    t.wider(2)\n");
 
   verify_modules();
-  EXPECT_EQ(slots("U8", "U8_no_parameters"), Slots({"i64()"}));
-  EXPECT_EQ(slots("U8", "U8_byte"), Slots({"i8(i8)"}));
-  EXPECT_EQ(slots("U8", "U8_wider"), Slots({"i64(i16)", "i64(ptr)"}));
+  EXPECT_EQ(slots("U8", "U8$no_parameters"), Slots({"i64()"}));
+  EXPECT_EQ(slots("U8", "U8$byte"), Slots({"i8(i8)"}));
+  EXPECT_EQ(slots("U8", "U8$wider"), Slots({"i64(i16)", "i64(ptr)"}));
 }

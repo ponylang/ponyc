@@ -2655,7 +2655,7 @@ TEST_F(GenMutateCodegenTest, RvrStringAllocationIsSelected)
               ASSERT_EQ(buffer, nullptr);
               buffer = call;
             }
-            EXPECT_FALSE(name.contains("String_create"));
+            EXPECT_FALSE(name.starts_with("String"));
           }
 
     ASSERT_NE(object, nullptr);

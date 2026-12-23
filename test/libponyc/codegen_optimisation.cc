@@ -79,7 +79,7 @@ protected:
       "  fun sink(a: Array[U64]) => None";
     TEST_COMPILE(src);
     for(auto& fn : *llvm::unwrap(compile->module))
-      if(fn.getName().contains("Main_tag_run"))
+      if(fn.getName().contains("Main$tag_run"))
         for(auto& block : fn)
           if(block.getName().starts_with("while_body"))
             for(auto& inst : block)
@@ -186,6 +186,7 @@ protected:
 
   bool has_copy(const char* method)
   {
+    EXPECT_FALSE(functions_named(method, "").empty()) << "no " << method;
     return !functions_named(method, ".gc").empty();
   }
 
@@ -221,6 +222,7 @@ protected:
 
   size_t polls_in(const char* part, const char* suffix)
   {
+    EXPECT_FALSE(functions_named(part, "").empty()) << "no " << part;
     size_t count = 0;
     for(auto* fn : functions_named(part, suffix))
       for(auto& block : *fn)
@@ -466,7 +468,7 @@ protected:
       size_t main_functions = 0;
       for(auto& function : module)
       {
-        if(!function.getName().starts_with("Main_"))
+        if(!function.getName().starts_with("Main$"))
           continue;
         main_functions++;
         for(auto& block : function)
@@ -478,7 +480,7 @@ protected:
                 if(name.contains("realloc"))
                   grows++;
                 EXPECT_TRUE(callee->isDeclaration() ||
-                  name.starts_with("Main_")) << name.str();
+                  name.starts_with("Main$")) << name.str();
               }
       }
       ASSERT_GT(main_functions, 0u);
@@ -900,7 +902,7 @@ TEST_F(CodegenOptimisationTest, MergeSendTracedThroughAnyValProducesSendNext)
 
   for(auto& fn : *llvm::unwrap(compile->module))
   {
-    if(fn.isDeclaration() || !fn.getName().contains("Main_tag_go") ||
+    if(fn.isDeclaration() || !fn.getName().contains("Main$tag_go") ||
       fn.getName().ends_with("__send"))
       continue;
 
@@ -955,7 +957,7 @@ TEST_F(CodegenOptimisationTest, SendUnionOfTuplesWithNothingToTrace)
   {
     // Main's sender functions (*_send) trace its Env argument; the sends to
     // Sink are in Main's other functions.
-    if(!function.getName().starts_with("Main_") ||
+    if(!function.getName().starts_with("Main$") ||
       function.getName().ends_with("_send"))
       continue;
 
@@ -1109,9 +1111,9 @@ TEST_F(CodegenOptimisationTest, HeapToStackMatchedUnionBox)
   TEST_COMPILE(src);
   DO(optimise());
 
-  size_t before = count_heap_allocs_of("U64_Desc");
+  size_t before = count_heap_allocs_of("U64$Desc");
   DO(run_heap_to_stack());
-  size_t after = count_heap_allocs_of("U64_Desc");
+  size_t after = count_heap_allocs_of("U64$Desc");
 
   ASSERT_LT(after, before);
 }
@@ -1148,9 +1150,9 @@ TEST_F(CodegenOptimisationTest,
   TEST_COMPILE(src);
   DO(optimise());
 
-  size_t before = count_heap_allocs_of("Foo_Desc");
+  size_t before = count_heap_allocs_of("Foo$Desc");
   DO(run_heap_to_stack());
-  size_t after = count_heap_allocs_of("Foo_Desc");
+  size_t after = count_heap_allocs_of("Foo$Desc");
 
   ASSERT_GT(before, (size_t)0);
   ASSERT_EQ(after, before);
@@ -1189,9 +1191,9 @@ TEST_F(CodegenOptimisationTest,
   TEST_COMPILE(src);
   DO(optimise());
 
-  size_t before = count_heap_allocs_of("Foo_Desc");
+  size_t before = count_heap_allocs_of("Foo$Desc");
   DO(run_heap_to_stack());
-  size_t after = count_heap_allocs_of("Foo_Desc");
+  size_t after = count_heap_allocs_of("Foo$Desc");
 
   ASSERT_GT(before, (size_t)0);
   ASSERT_EQ(after, before);
@@ -1234,12 +1236,12 @@ TEST_F(CodegenOptimisationTest,
   TEST_COMPILE(src);
   DO(optimise());
 
-  size_t before = count_heap_allocs_of("Foo_Desc");
-  size_t holders_before = count_heap_allocs_of("Holder_Desc");
+  size_t before = count_heap_allocs_of("Foo$Desc");
+  size_t holders_before = count_heap_allocs_of("Holder$Desc");
   DO(run_heap_to_stack());
-  size_t after = count_heap_allocs_of("Foo_Desc");
+  size_t after = count_heap_allocs_of("Foo$Desc");
 
-  ASSERT_LT(count_heap_allocs_of("Holder_Desc"), holders_before);
+  ASSERT_LT(count_heap_allocs_of("Holder$Desc"), holders_before);
   ASSERT_GT(before, (size_t)0);
   ASSERT_EQ(after, before);
 }
@@ -1279,12 +1281,12 @@ TEST_F(CodegenOptimisationTest, HeapToStackReadAfterSlotLoadNotPromoted)
   TEST_COMPILE(src);
   DO(optimise());
 
-  size_t before = count_heap_allocs_of("Foo_Desc");
-  size_t holders_before = count_heap_allocs_of("Holder_Desc");
+  size_t before = count_heap_allocs_of("Foo$Desc");
+  size_t holders_before = count_heap_allocs_of("Holder$Desc");
   DO(run_heap_to_stack());
-  size_t after = count_heap_allocs_of("Foo_Desc");
+  size_t after = count_heap_allocs_of("Foo$Desc");
 
-  ASSERT_LT(count_heap_allocs_of("Holder_Desc"), holders_before);
+  ASSERT_LT(count_heap_allocs_of("Holder$Desc"), holders_before);
   ASSERT_GT(before, (size_t)0);
   ASSERT_EQ(after, before);
 }
@@ -1326,12 +1328,12 @@ TEST_F(CodegenOptimisationTest,
   TEST_COMPILE(src);
   DO(optimise());
 
-  size_t before = count_heap_allocs_of("Foo_Desc");
-  size_t holders_before = count_heap_allocs_of("Holder_Desc");
+  size_t before = count_heap_allocs_of("Foo$Desc");
+  size_t holders_before = count_heap_allocs_of("Holder$Desc");
   DO(run_heap_to_stack());
-  size_t after = count_heap_allocs_of("Foo_Desc");
+  size_t after = count_heap_allocs_of("Foo$Desc");
 
-  ASSERT_LT(count_heap_allocs_of("Holder_Desc"), holders_before);
+  ASSERT_LT(count_heap_allocs_of("Holder$Desc"), holders_before);
   ASSERT_GT(before, (size_t)0);
   ASSERT_EQ(after, before);
 }
@@ -1370,12 +1372,12 @@ TEST_F(CodegenOptimisationTest, HeapToStackReadBeforeStoreInLoop)
   TEST_COMPILE(src);
   DO(optimise());
 
-  size_t before = count_heap_allocs_of("Foo_Desc");
-  size_t holders_before = count_heap_allocs_of("Holder_Desc");
+  size_t before = count_heap_allocs_of("Foo$Desc");
+  size_t holders_before = count_heap_allocs_of("Holder$Desc");
   DO(run_heap_to_stack());
-  size_t after = count_heap_allocs_of("Foo_Desc");
+  size_t after = count_heap_allocs_of("Foo$Desc");
 
-  ASSERT_LT(count_heap_allocs_of("Holder_Desc"), holders_before);
+  ASSERT_LT(count_heap_allocs_of("Holder$Desc"), holders_before);
   ASSERT_LT(after, before);
 }
 
@@ -1508,12 +1510,12 @@ TEST_F(CodegenOptimisationTest, HeapToStackFieldResetEachIteration)
   TEST_COMPILE(src);
   DO(optimise());
 
-  size_t before = count_heap_allocs_of("Foo_Desc");
-  size_t holders_before = count_heap_allocs_of("Holder_Desc");
+  size_t before = count_heap_allocs_of("Foo$Desc");
+  size_t holders_before = count_heap_allocs_of("Holder$Desc");
   DO(run_heap_to_stack());
-  size_t after = count_heap_allocs_of("Foo_Desc");
+  size_t after = count_heap_allocs_of("Foo$Desc");
 
-  ASSERT_LT(count_heap_allocs_of("Holder_Desc"), holders_before);
+  ASSERT_LT(count_heap_allocs_of("Holder$Desc"), holders_before);
   ASSERT_LT(after, before);
 }
 
@@ -1851,18 +1853,18 @@ TEST_F(CodegenOptimisationTest, NativeCallbackAndStructReferenceStore)
           continue;
         auto name = guard->getCalledFunction()->getName();
         EXPECT_FALSE(name == "ponyint_gc_native_alias" &&
-          function.getName().contains("Slot_ref_replace"));
+          function.getName().contains("Slot$ref_replace"));
         auto next = inst.getNextNode();
         // The runtime needs the address that the store writes to.
         auto store = llvm::dyn_cast_or_null<llvm::StoreInst>(next);
         if(name == "ponyint_gc_native_store" &&
-          function.getName().contains("Slot_ref_replace") &&
+          function.getName().contains("Slot$ref_replace") &&
           store != nullptr && guard->arg_size() == 1 &&
           guard->getArgOperand(0) == store->getPointerOperand())
           guarded_store = true;
         auto callback = llvm::dyn_cast_or_null<llvm::CallBase>(next);
         if(name == "ponyint_gc_native_alias" &&
-          function.getName().contains("Main_tag_invoke") &&
+          function.getName().contains("Main$tag_invoke") &&
           callback != nullptr && callback->isIndirectCall())
           guarded_callback = true;
       }
@@ -1892,7 +1894,7 @@ TEST_F(CodegenOptimisationTest, EachStructReferenceStoreHasItsOwnCheck)
   unsigned stores = 0;
   for(auto& function : *llvm::unwrap(compile->module))
   {
-    if(!function.getName().contains("Pair_box_set"))
+    if(!function.getName().contains("Pair$box_set"))
       continue;
     saw_set = true;
     for(auto& block : function)
@@ -1941,7 +1943,7 @@ TEST_F(CodegenOptimisationTest, NullAndUnknownPointerStores)
   bool guarded_result = false;
   for(auto& fn : *llvm::unwrap(compile->module))
   {
-    bool constructor = fn.getName().contains("Slot_iso_create");
+    bool constructor = fn.getName().contains("Slot$iso_create");
     saw_constructor |= constructor;
     for(auto& block : fn)
       for(auto& inst : block)
@@ -1955,17 +1957,17 @@ TEST_F(CodegenOptimisationTest, NullAndUnknownPointerStores)
           continue;
         // The constructor stores only null, which needs neither call.
         EXPECT_FALSE(constructor);
-        EXPECT_FALSE(!store_guard && fn.getName().contains("Slot_ref_replace"));
+        EXPECT_FALSE(!store_guard && fn.getName().contains("Slot$ref_replace"));
         auto* store =
           llvm::dyn_cast_or_null<llvm::StoreInst>(inst.getNextNode());
-        if(store_guard && fn.getName().contains("Slot_ref_replace") &&
+        if(store_guard && fn.getName().contains("Slot$ref_replace") &&
           store != nullptr && call->arg_size() == 1 &&
           call->getArgOperand(0) == store->getPointerOperand())
           guarded_store = true;
         auto* prev = llvm::dyn_cast_or_null<llvm::CallBase>(inst.getPrevNode());
         if(!store_guard &&
           prev != nullptr && prev->getCalledFunction() != nullptr &&
-          prev->getCalledFunction()->getName().contains("Main_ref_opaque"))
+          prev->getCalledFunction()->getName().contains("Main$ref_opaque"))
           guarded_result = true;
       }
   }
@@ -1991,7 +1993,7 @@ TEST_F(CodegenOptimisationTest, NewStructStoreHasNoCheckAndLeavesTheHeap)
     "    s.payload = p\n"
     "    s.payload\n"));
 
-  auto* run = function_containing("Runner_box_run");
+  auto* run = function_containing("Runner$box_run");
   ASSERT_NE(nullptr, run);
   EXPECT_EQ(0u, count_store_checks(*run));
   ASSERT_EQ(1u, count_alloc_calls(*run));
@@ -2013,7 +2015,7 @@ TEST_F(CodegenOptimisationTest, StoreIntoStructEmbeddedInNewObjectHasNoCheck)
     "  embed slot: Slot\n"
     "  new create(p: Payload) => slot = Slot(p)\n"));
 
-  auto* run = function_containing("Runner_box_run");
+  auto* run = function_containing("Runner$box_run");
   ASSERT_NE(nullptr, run);
   EXPECT_EQ(0u, count_store_checks(*run));
   ASSERT_EQ(1u, count_alloc_calls(*run));
@@ -2034,7 +2036,7 @@ TEST_F(CodegenOptimisationTest, StoreIntoOneOfTwoNewStructsKeepsCheckAndHeap)
     "    s.payload = p\n"
     "    s.payload\n"));
 
-  auto* run = function_containing("Runner_box_run");
+  auto* run = function_containing("Runner$box_run");
   ASSERT_NE(nullptr, run);
   // The two constructors' checks are gone.
   EXPECT_EQ(1u, count_store_checks(*run));
@@ -2057,7 +2059,7 @@ TEST_F(CodegenOptimisationTest, StoreIntoStructReplacedInLoopKeepsCheckAndHeap)
     "    s.payload = p\n"
     "    s.payload\n"));
 
-  auto* run = function_containing("Runner_box_run");
+  auto* run = function_containing("Runner$box_run");
   ASSERT_NE(nullptr, run);
   EXPECT_EQ(2u, count_store_checks(*run));
   ASSERT_EQ(2u, count_alloc_calls(*run));
@@ -2084,14 +2086,14 @@ TEST_F(CodegenOptimisationTest, CheckedStoreInCalleeKeepsCallerObjectOnHeap)
     "    Runner.run(Payload, 3)\n"
     "    Runner.peek(Payload)\n"));
 
-  auto* set = function_containing("Runner_box_set");
+  auto* set = function_containing("Runner$box_set");
   ASSERT_NE(nullptr, set);
   EXPECT_EQ(1u, count_store_checks(*set));
-  auto* run = function_containing("Runner_box_run");
+  auto* run = function_containing("Runner$box_run");
   ASSERT_NE(nullptr, run);
   EXPECT_EQ(0u, count_store_checks(*run));
   ASSERT_EQ(1u, count_alloc_calls(*run));
-  auto* peek = function_containing("Runner_box_peek");
+  auto* peek = function_containing("Runner$box_peek");
   ASSERT_NE(nullptr, peek);
   EXPECT_EQ(0u, count_store_checks(*peek));
   ASSERT_EQ(1u, count_alloc_calls(*peek));
@@ -2102,7 +2104,7 @@ TEST_F(CodegenOptimisationTest, CheckedStoreInCalleeKeepsCallerObjectOnHeap)
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
           if((call->getCalledFunction() != nullptr) &&
-            call->getCalledFunction()->getName().contains("Runner_box_get"))
+            call->getCalledFunction()->getName().contains("Runner$box_get"))
             return true;
     return false;
   };
@@ -2128,12 +2130,12 @@ TEST_F(CodegenOptimisationTest, ConstructorNotInlinedHasNoStoreChecks)
     "    s.payload = p\n"
     "    s.payload\n",
     "    Runner.run(Payload, 3)\n",
-    "Slot_ref_create"));
+    "Slot$ref_create"));
 
-  auto* create = function_containing("Slot_ref_create");
+  auto* create = function_containing("Slot$ref_create");
   ASSERT_NE(nullptr, create);
   EXPECT_EQ(0u, count_store_checks(*create));
-  auto* run = function_containing("Runner_box_run");
+  auto* run = function_containing("Runner$box_run");
   ASSERT_NE(nullptr, run);
   EXPECT_EQ(0u, count_store_checks(*run));
   EXPECT_EQ(1u, count_alloc_calls(*run));
@@ -2215,14 +2217,14 @@ TEST_F(CodegenOptimisationTest, OnlyStoresThroughThisInConstructorsHaveNoCheck)
     return count;
   };
 
-  EXPECT_EQ(0u, checks("Inner_ref_create"));
-  EXPECT_EQ(0u, checks("Outer_ref_create"));
-  EXPECT_EQ(0u, checks("Outer_ref_nested"));
-  EXPECT_EQ(2u, checks("Outer_ref_other_object"));
-  EXPECT_EQ(0u, checks("Outer_ref_partial"));
-  EXPECT_EQ(2u, checks("Outer_ref_set"));
-  EXPECT_EQ(0u, checks("Holder_ref_create"));
-  EXPECT_EQ(0u, checks("Main_tag_create"));
+  EXPECT_EQ(0u, checks("Inner$ref_create"));
+  EXPECT_EQ(0u, checks("Outer$ref_create"));
+  EXPECT_EQ(0u, checks("Outer$ref_nested"));
+  EXPECT_EQ(2u, checks("Outer$ref_other_object"));
+  EXPECT_EQ(0u, checks("Outer$ref_partial"));
+  EXPECT_EQ(2u, checks("Outer$ref_set"));
+  EXPECT_EQ(0u, checks("Holder$ref_create"));
+  EXPECT_EQ(0u, checks("Main$tag_create"));
 }
 
 // The value of a partial constructor call is the new object too.
@@ -2246,12 +2248,12 @@ TEST_F(CodegenOptimisationTest, StoreAfterPartialConstructorHasNoCheck)
 
   opt.release = true;
   TEST_COMPILE(src);
-  auto* constructor = function_containing("Slot_ref_partial");
+  auto* constructor = function_containing("Slot$ref_partial");
   ASSERT_NE(nullptr, constructor);
   constructor->addFnAttr(llvm::Attribute::NoInline);
   DO(optimise());
 
-  auto* run = function_containing("Runner_box_run");
+  auto* run = function_containing("Runner$box_run");
   ASSERT_NE(nullptr, run);
   EXPECT_EQ(0u, count_store_checks(*run));
 }
@@ -2543,7 +2545,7 @@ TEST_F(CodegenOptimisationTest, BorrowedScalarStackAddress)
   std::vector<unsigned> escapes;
   for(auto& fn : *llvm::unwrap(compile->module))
   {
-    if(!fn.getName().contains("Main_tag_run"))
+    if(!fn.getName().contains("Main$tag_run"))
       continue;
     for(auto& block : fn)
       for(auto& inst : block)
@@ -2589,7 +2591,7 @@ TEST_F(CodegenOptimisationTest, CloexecFlagCallHasNoNativeAliasGuard)
   std::vector<unsigned> escapes;
   for(auto& fn : *llvm::unwrap(compile->module))
   {
-    if(!fn.getName().contains("Main_tag_run"))
+    if(!fn.getName().contains("Main$tag_run"))
       continue;
     for(auto& block : fn)
       for(auto& inst : block)
@@ -2827,7 +2829,7 @@ TEST_F(CodegenOptimisationTest, DoNotOptimiseObserveKeepsEachStore)
     std::set<uint64_t> stored;
     for(auto& function : module)
     {
-      if(!function.getName().starts_with("Main_"))
+      if(!function.getName().starts_with("Main$"))
         continue;
       for(auto& block : function)
         for(auto& inst : block)
@@ -2968,7 +2970,7 @@ TEST_F(CodegenOptimisationTest, LoopFreeCalleeHasNoCollectingCopy)
     "  fun loopfree(n: U64): Array[U64] =>\n"
     "    if (n + 1) > 2 then Array[U64] else Array[U64] end";
   TEST_COMPILE(src);
-  EXPECT_FALSE(has_copy("Main_ref_loopfree_"));
+  EXPECT_FALSE(has_copy("Main$ref_loopfree_"));
 }
 
 TEST_F(CodegenOptimisationTest, StraightLineBehaviorDoesNotPoll)
@@ -2981,7 +2983,7 @@ TEST_F(CodegenOptimisationTest, StraightLineBehaviorDoesNotPoll)
     "    Array[U64]\n"
     "    Array[U64]";
   TEST_COMPILE(src);
-  EXPECT_EQ(0u, polls_in("Main_tag_run", ""));
+  EXPECT_EQ(0u, polls_in("Main$tag_run", ""));
 }
 
 TEST_F(CodegenOptimisationTest, LoopFreeCalleeInsideLoopHasNoCollectingCopy)
@@ -2997,8 +2999,8 @@ TEST_F(CodegenOptimisationTest, LoopFreeCalleeInsideLoopHasNoCollectingCopy)
     "    end\n"
     "  fun loopfree(): Array[U64] => Array[U64]";
   TEST_COMPILE(src);
-  EXPECT_FALSE(has_copy("Main_ref_loopfree_"));
-  EXPECT_EQ(1u, polls_in("Main_tag_run", ""));
+  EXPECT_FALSE(has_copy("Main$ref_loopfree_"));
+  EXPECT_EQ(1u, polls_in("Main$tag_run", ""));
 }
 
 TEST_F(CodegenOptimisationTest, LoopingCalleeHasCollectingCopy)
@@ -3014,9 +3016,9 @@ TEST_F(CodegenOptimisationTest, LoopingCalleeHasCollectingCopy)
     "      i = i + 1\n"
     "    end";
   TEST_COMPILE(src);
-  EXPECT_TRUE(has_copy("Main_ref_filler_"));
-  EXPECT_EQ(1u, polls_in("Main_ref_filler_", ".gc"));
-  EXPECT_FALSE(polls_at_entry("Main_ref_filler_"));
+  EXPECT_TRUE(has_copy("Main$ref_filler_"));
+  EXPECT_EQ(1u, polls_in("Main$ref_filler_", ".gc"));
+  EXPECT_FALSE(polls_at_entry("Main$ref_filler_"));
 }
 
 TEST_F(CodegenOptimisationTest, CalleeReachingLoopHasCollectingCopy)
@@ -3035,9 +3037,9 @@ TEST_F(CodegenOptimisationTest, CalleeReachingLoopHasCollectingCopy)
     "      i = i + 1\n"
     "    end";
   TEST_COMPILE(src);
-  EXPECT_TRUE(has_copy("Main_ref_outer_"));
-  EXPECT_TRUE(has_copy("Main_ref_filler_"));
-  EXPECT_EQ(0u, polls_in("Main_ref_outer_", ".gc"));
+  EXPECT_TRUE(has_copy("Main$ref_outer_"));
+  EXPECT_TRUE(has_copy("Main$ref_filler_"));
+  EXPECT_EQ(0u, polls_in("Main$ref_outer_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, SelfRecursiveCalleePollsOnEntry)
@@ -3052,7 +3054,7 @@ TEST_F(CodegenOptimisationTest, SelfRecursiveCalleePollsOnEntry)
     "      descend(n - 1)\n"
     "    end";
   TEST_COMPILE(src);
-  EXPECT_TRUE(polls_at_entry("Main_ref_descend_"));
+  EXPECT_TRUE(polls_at_entry("Main$ref_descend_"));
 }
 
 TEST_F(CodegenOptimisationTest, MutuallyRecursiveCalleesPollOnEntry)
@@ -3072,8 +3074,8 @@ TEST_F(CodegenOptimisationTest, MutuallyRecursiveCalleesPollOnEntry)
     "      even(n - 1)\n"
     "    end";
   TEST_COMPILE(src);
-  EXPECT_TRUE(polls_at_entry("Main_ref_even_"));
-  EXPECT_TRUE(polls_at_entry("Main_ref_odd_"));
+  EXPECT_TRUE(polls_at_entry("Main$ref_even_"));
+  EXPECT_TRUE(polls_at_entry("Main$ref_odd_"));
 }
 
 TEST_F(CodegenOptimisationTest, CyclesSharingAMethodPollOnEntry)
@@ -3095,9 +3097,9 @@ TEST_F(CodegenOptimisationTest, CyclesSharingAMethodPollOnEntry)
     "    Array[U64]\n"
     "    hub(n)";
   TEST_COMPILE(src);
-  EXPECT_TRUE(polls_at_entry("Main_ref_hub_"));
-  EXPECT_TRUE(polls_at_entry("Main_ref_left_"));
-  EXPECT_TRUE(polls_at_entry("Main_ref_right_"));
+  EXPECT_TRUE(polls_at_entry("Main$ref_hub_"));
+  EXPECT_TRUE(polls_at_entry("Main$ref_left_"));
+  EXPECT_TRUE(polls_at_entry("Main$ref_right_"));
 }
 
 TEST_F(CodegenOptimisationTest, CycleThatSkipsALoopPollsOnEntry)
@@ -3120,8 +3122,8 @@ TEST_F(CodegenOptimisationTest, CycleThatSkipsALoopPollsOnEntry)
     "    Array[U64]\n"
     "    if n > 0 then branch(n - 1, n > 1) end";
   TEST_COMPILE(src);
-  EXPECT_TRUE(polls_at_entry("Main_ref_branch_"));
-  EXPECT_TRUE(polls_at_entry("Main_ref_back_"));
+  EXPECT_TRUE(polls_at_entry("Main$ref_branch_"));
+  EXPECT_TRUE(polls_at_entry("Main$ref_back_"));
 }
 
 TEST_F(CodegenOptimisationTest, ChainedCallDoesNotMakeCallerCollect)
@@ -3144,7 +3146,7 @@ TEST_F(CodegenOptimisationTest, ChainedCallDoesNotMakeCallerCollect)
     "      i = i + 1\n"
     "    end";
   TEST_COMPILE(src);
-  EXPECT_FALSE(has_copy("Main_ref_chainer_"));
+  EXPECT_FALSE(has_copy("Main$ref_chainer_"));
 }
 
 TEST_F(CodegenOptimisationTest, BoxMethodThroughRefReceiverHasCollectingCopy)
@@ -3166,8 +3168,8 @@ TEST_F(CodegenOptimisationTest, BoxMethodThroughRefReceiverHasCollectingCopy)
     "      i = i + 1\n"
     "    end";
   TEST_COMPILE(src);
-  EXPECT_TRUE(has_copy("Main_ref_through_"));
-  EXPECT_TRUE(has_copy("Scanner_ref_scan"));
+  EXPECT_TRUE(has_copy("Main$ref_through_"));
+  EXPECT_TRUE(has_copy("Scanner$ref_scan"));
 }
 
 TEST_F(CodegenOptimisationTest, TypeParameterReceiverHasCollectingCopy)
@@ -3190,8 +3192,8 @@ TEST_F(CodegenOptimisationTest, TypeParameterReceiverHasCollectingCopy)
     "      i = i + 1\n"
     "    end";
   TEST_COMPILE(src);
-  EXPECT_TRUE(has_copy("_ref_visit_"));
-  EXPECT_TRUE(has_copy("Scanner_ref_scan_"));
+  EXPECT_TRUE(has_copy("$ref_visit_"));
+  EXPECT_TRUE(has_copy("Scanner$ref_scan_"));
 }
 
 TEST_F(CodegenOptimisationTest, TraitDefaultWithLoopHasCollectingDispatch)
@@ -3215,10 +3217,10 @@ TEST_F(CodegenOptimisationTest, TraitDefaultWithLoopHasCollectingDispatch)
     "class First is Spinner\n"
     "class Second is Spinner";
   TEST_COMPILE(src);
-  EXPECT_TRUE(has_copy("Main_ref_through_"));
-  EXPECT_FALSE(functions_named("_ref_spin_", ".gc.dispatch").empty());
-  EXPECT_TRUE(has_copy("First_ref_spin"));
-  EXPECT_TRUE(has_copy("Second_ref_spin"));
+  EXPECT_TRUE(has_copy("Main$ref_through_"));
+  EXPECT_FALSE(functions_named("$ref_spin_", ".gc.dispatch").empty());
+  EXPECT_TRUE(has_copy("First$ref_spin"));
+  EXPECT_TRUE(has_copy("Second$ref_spin"));
 }
 
 TEST_F(CodegenOptimisationTest, InterfaceCallReachingLoopHasCollectingDispatch)
@@ -3245,10 +3247,10 @@ TEST_F(CodegenOptimisationTest, InterfaceCallReachingLoopHasCollectingDispatch)
     "  fun ref step(n: U64) =>\n"
     "    Array[U64]";
   TEST_COMPILE(src);
-  EXPECT_FALSE(functions_named("_ref_step_", ".gc.dispatch").empty());
-  EXPECT_TRUE(has_copy("Looper_ref_step"));
-  EXPECT_TRUE(has_copy("Looper_ref_filler"));
-  EXPECT_FALSE(has_copy("Plain_ref_step"));
+  EXPECT_FALSE(functions_named("$ref_step_", ".gc.dispatch").empty());
+  EXPECT_TRUE(has_copy("Looper$ref_step"));
+  EXPECT_TRUE(has_copy("Looper$ref_filler"));
+  EXPECT_FALSE(has_copy("Plain$ref_step"));
 }
 
 TEST_F(CodegenOptimisationTest, InterfaceWithoutLoopsHasNoCollectingDispatch)
@@ -3268,8 +3270,8 @@ TEST_F(CodegenOptimisationTest, InterfaceWithoutLoopsHasNoCollectingDispatch)
     "  fun ref step(n: U64) =>\n"
     "    Array[U64]";
   TEST_COMPILE(src);
-  EXPECT_TRUE(functions_named("_ref_step_", ".gc.dispatch").empty());
-  EXPECT_FALSE(has_copy("_ref_step_"));
+  EXPECT_TRUE(functions_named("$ref_step_", ".gc.dispatch").empty());
+  EXPECT_FALSE(has_copy("$ref_step_"));
 }
 
 TEST_F(CodegenOptimisationTest, RepeatLoopHasCollectingCopy)
@@ -3288,8 +3290,8 @@ TEST_F(CodegenOptimisationTest, RepeatLoopHasCollectingCopy)
     "      i = i + 1\n"
     "    until i >= n end";
   TEST_COMPILE(src);
-  EXPECT_TRUE(has_copy("Main_ref_through_"));
-  EXPECT_TRUE(has_copy("Main_ref_spinner_"));
+  EXPECT_TRUE(has_copy("Main$ref_through_"));
+  EXPECT_TRUE(has_copy("Main$ref_spinner_"));
 }
 
 TEST_F(CodegenOptimisationTest, RecursionThroughInterfacePollsOnEntry)
@@ -3315,10 +3317,10 @@ TEST_F(CodegenOptimisationTest, RecursionThroughInterfacePollsOnEntry)
     "    Array[U64]\n"
     "    main.walk(n)";
   TEST_COMPILE(src);
-  EXPECT_FALSE(functions_named("_ref_visit_", ".gc.dispatch").empty());
-  EXPECT_TRUE(polls_at_entry("Main_ref_walk_"));
-  EXPECT_TRUE(polls_at_entry("Left_ref_visit"));
-  EXPECT_TRUE(polls_at_entry("Right_ref_visit"));
+  EXPECT_FALSE(functions_named("$ref_visit_", ".gc.dispatch").empty());
+  EXPECT_TRUE(polls_at_entry("Main$ref_walk_"));
+  EXPECT_TRUE(polls_at_entry("Left$ref_visit"));
+  EXPECT_TRUE(polls_at_entry("Right$ref_visit"));
 }
 
 TEST_F(CodegenOptimisationTest, SiblingsCallingOneLoopHaveCollectingCopies)
@@ -3345,8 +3347,8 @@ TEST_F(CodegenOptimisationTest, SiblingsCallingOneLoopHaveCollectingCopies)
     "      i = i + 1\n"
     "    end";
   TEST_COMPILE(src);
-  EXPECT_TRUE(has_copy("Main_ref_left_"));
-  EXPECT_TRUE(has_copy("Main_ref_right_"));
+  EXPECT_TRUE(has_copy("Main$ref_left_"));
+  EXPECT_TRUE(has_copy("Main$ref_right_"));
 }
 
 TEST_F(CodegenOptimisationTest, CallToEarlierResolvedLoopHasCollectingCopy)
@@ -3369,7 +3371,7 @@ TEST_F(CodegenOptimisationTest, CallToEarlierResolvedLoopHasCollectingCopy)
     "      i = i + 1\n"
     "    end";
   TEST_COMPILE(src);
-  EXPECT_TRUE(has_copy("Main_ref_outer_"));
+  EXPECT_TRUE(has_copy("Main$ref_outer_"));
 }
 
 TEST_F(CodegenOptimisationTest, RecursionStartingWithLoopLocalPollsOnEntry)
@@ -3385,7 +3387,7 @@ TEST_F(CodegenOptimisationTest, RecursionStartingWithLoopLocalPollsOnEntry)
     "    Array[U64]\n"
     "    if n > 0 then descend(n - 1) end";
   TEST_COMPILE(src);
-  EXPECT_TRUE(polls_at_entry("Main_ref_descend_"));
+  EXPECT_TRUE(polls_at_entry("Main$ref_descend_"));
 }
 
 TEST_F(CodegenOptimisationTest, EntryPollThatCannotTraceRootsRoutesNoCalls)
@@ -3401,9 +3403,9 @@ TEST_F(CodegenOptimisationTest, EntryPollThatCannotTraceRootsRoutesNoCalls)
     "    Array[U64]\n"
     "    if n > 0 then descend(consume b, n - 1) end";
   TEST_COMPILE(src);
-  auto copies = functions_named("Main_ref_descend_", ".gc");
+  auto copies = functions_named("Main$ref_descend_", ".gc");
   ASSERT_EQ(1u, copies.size());
-  EXPECT_FALSE(polls_at_entry("Main_ref_descend_"));
+  EXPECT_FALSE(polls_at_entry("Main$ref_descend_"));
   bool calls_ordinary = false;
   for(auto& block : *copies[0])
     for(auto& inst : block)
@@ -3412,7 +3414,7 @@ TEST_F(CodegenOptimisationTest, EntryPollThatCannotTraceRootsRoutesNoCalls)
         {
           auto name = call->getCalledFunction()->getName();
           EXPECT_FALSE(name.ends_with(".gc"));
-          if(name.starts_with("Main_ref_descend_"))
+          if(name.starts_with("Main$ref_descend_"))
             calls_ordinary = true;
         }
   EXPECT_TRUE(calls_ordinary);
@@ -3441,10 +3443,10 @@ TEST_F(CodegenOptimisationTest, UnionReceiverReachingLoopHasCollectingCopy)
     "  fun ref step(n: U64) =>\n"
     "    Array[U64]";
   TEST_COMPILE(src);
-  EXPECT_TRUE(has_copy("Main_ref_through_"));
-  EXPECT_FALSE(functions_named("_ref_step_", ".gc.dispatch").empty());
-  EXPECT_TRUE(has_copy("Looper_ref_step_"));
-  EXPECT_FALSE(has_copy("Plain_ref_step_"));
+  EXPECT_TRUE(has_copy("Main$ref_through_"));
+  EXPECT_FALSE(functions_named("$ref_step_", ".gc.dispatch").empty());
+  EXPECT_TRUE(has_copy("Looper$ref_step_"));
+  EXPECT_FALSE(has_copy("Plain$ref_step_"));
 }
 
 TEST_F(CodegenOptimisationTest, UserOperatorReachingLoopHasCollectingCopy)
@@ -3468,8 +3470,8 @@ TEST_F(CodegenOptimisationTest, UserOperatorReachingLoopHasCollectingCopy)
     "    end\n"
     "    this";
   TEST_COMPILE(src);
-  EXPECT_TRUE(has_copy("Main_ref_through_"));
-  EXPECT_TRUE(has_copy("Vec_ref_add_"));
+  EXPECT_TRUE(has_copy("Main$ref_through_"));
+  EXPECT_TRUE(has_copy("Vec$ref_add_"));
 }
 
 TEST_F(CodegenOptimisationTest, CallsWithoutLoopsHaveNoCollectingCopies)
@@ -3491,9 +3493,9 @@ TEST_F(CodegenOptimisationTest, CallsWithoutLoopsHaveNoCollectingCopies)
     "  fun leaf(n: U64) =>\n"
     "    Array[U64]";
   TEST_COMPILE(src);
-  EXPECT_FALSE(has_copy("Main_ref_top_"));
-  EXPECT_FALSE(has_copy("Main_ref_mid_"));
-  EXPECT_FALSE(has_copy("Main_ref_leaf_"));
+  EXPECT_FALSE(has_copy("Main$ref_top_"));
+  EXPECT_FALSE(has_copy("Main$ref_mid_"));
+  EXPECT_FALSE(has_copy("Main$ref_leaf_"));
 }
 
 TEST_F(CodegenOptimisationTest, RecursionPollsBeforeEachReturn)
@@ -3511,9 +3513,9 @@ TEST_F(CodegenOptimisationTest, RecursionPollsBeforeEachReturn)
     "    Array[U64]\n"
     "    below + 1";
   TEST_COMPILE(src);
-  EXPECT_TRUE(polls_at_entry("Main_ref_climb_"));
-  EXPECT_TRUE(polls_before_returns("Main_ref_climb_"));
-  EXPECT_EQ(3u, polls_in("Main_ref_climb_", ".gc"));
+  EXPECT_TRUE(polls_at_entry("Main$ref_climb_"));
+  EXPECT_TRUE(polls_before_returns("Main$ref_climb_"));
+  EXPECT_EQ(3u, polls_in("Main$ref_climb_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, NonRecursiveCopyDoesNotPollBeforeReturn)
@@ -3533,8 +3535,8 @@ TEST_F(CodegenOptimisationTest, NonRecursiveCopyDoesNotPollBeforeReturn)
     "      i = i + 1\n"
     "    end";
   TEST_COMPILE(src);
-  EXPECT_TRUE(has_copy("Main_ref_outer_"));
-  EXPECT_EQ(0u, polls_in("Main_ref_outer_", ".gc"));
+  EXPECT_TRUE(has_copy("Main$ref_outer_"));
+  EXPECT_EQ(0u, polls_in("Main$ref_outer_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, MutualRecursionPollsBeforeEachReturn)
@@ -3554,8 +3556,8 @@ TEST_F(CodegenOptimisationTest, MutualRecursionPollsBeforeEachReturn)
     "    Array[U64]\n"
     "    below + 1";
   TEST_COMPILE(src);
-  EXPECT_TRUE(polls_before_returns("Main_ref_even_"));
-  EXPECT_TRUE(polls_before_returns("Main_ref_odd_"));
+  EXPECT_TRUE(polls_before_returns("Main$ref_even_"));
+  EXPECT_TRUE(polls_before_returns("Main$ref_odd_"));
 }
 
 TEST_F(CodegenOptimisationTest, RecursionThroughInterfacePollsBeforeEachReturn)
@@ -3581,11 +3583,11 @@ TEST_F(CodegenOptimisationTest, RecursionThroughInterfacePollsBeforeEachReturn)
     "    Array[U64]\n"
     "    main.walk(n)";
   TEST_COMPILE(src);
-  EXPECT_TRUE(polls_before_returns("Main_ref_walk_"));
+  EXPECT_TRUE(polls_before_returns("Main$ref_walk_"));
   // visit returns the result of its call to walk's copy directly, so it only
   // polls on entry.
-  EXPECT_EQ(1u, polls_in("Left_ref_visit_", ".gc"));
-  EXPECT_EQ(1u, polls_in("Right_ref_visit_", ".gc"));
+  EXPECT_EQ(1u, polls_in("Left$ref_visit_", ".gc"));
+  EXPECT_EQ(1u, polls_in("Right$ref_visit_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, RecursionInsideMatchPollsBeforeReturn)
@@ -3605,7 +3607,7 @@ TEST_F(CodegenOptimisationTest, RecursionInsideMatchPollsBeforeReturn)
     "    end";
   TEST_COMPILE(src);
   // Entry, `return 0`, and the end of the match's only case.
-  EXPECT_EQ(3u, polls_in("Main_ref_down_", ".gc"));
+  EXPECT_EQ(3u, polls_in("Main$ref_down_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, RecursionThroughWrapperPollsBeforeReturn)
@@ -3622,9 +3624,9 @@ TEST_F(CodegenOptimisationTest, RecursionThroughWrapperPollsBeforeReturn)
     "    Array[U64]\n"
     "    x + 1";
   TEST_COMPILE(src);
-  EXPECT_FALSE(has_copy("Main_ref_wrap_"));
+  EXPECT_FALSE(has_copy("Main$ref_wrap_"));
   // Entry, and the end of each branch of the returned `if`.
-  EXPECT_EQ(3u, polls_in("Main_ref_down_", ".gc"));
+  EXPECT_EQ(3u, polls_in("Main$ref_down_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, ExitPollRootsReturnedObject)
@@ -3639,11 +3641,11 @@ TEST_F(CodegenOptimisationTest, ExitPollRootsReturnedObject)
     "    Array[U64]\n"
     "    below";
   TEST_COMPILE(src);
-  auto copies = functions_named("Main_ref_build_", ".gc");
+  auto copies = functions_named("Main$ref_build_", ".gc");
   ASSERT_EQ(1u, copies.size());
   // Every exit poll stores the returned Array to a slot and hands the value
   // loaded from that slot to the root-tracing helper.
-  size_t rooted = rooted_result_polls("Main_ref_build_");
+  size_t rooted = rooted_result_polls("Main$ref_build_");
   EXPECT_EQ(2u, rooted);
 }
 
@@ -3659,9 +3661,9 @@ TEST_F(CodegenOptimisationTest, ExitPollSkipsUntraceableResult)
     "    Array[U8]\n"
     "    below";
   TEST_COMPILE(src);
-  ASSERT_TRUE(has_copy("Main_ref_raw_"));
-  EXPECT_TRUE(polls_at_entry("Main_ref_raw_"));
-  EXPECT_EQ(1u, polls_in("Main_ref_raw_", ".gc"));
+  ASSERT_TRUE(has_copy("Main$ref_raw_"));
+  EXPECT_TRUE(polls_at_entry("Main$ref_raw_"));
+  EXPECT_EQ(1u, polls_in("Main$ref_raw_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, TailCallToOwnCopyHasNoExitPoll)
@@ -3677,7 +3679,7 @@ TEST_F(CodegenOptimisationTest, TailCallToOwnCopyHasNoExitPoll)
     "    Array[U64]\n"
     "    walk(n - 1)";
   TEST_COMPILE(src);
-  auto copies = functions_named("Main_ref_walk_", ".gc");
+  auto copies = functions_named("Main$ref_walk_", ".gc");
   ASSERT_EQ(1u, copies.size());
   bool found = false;
   for(auto& block : *copies[0])
@@ -3711,8 +3713,8 @@ TEST_F(CodegenOptimisationTest, PartialRecursionPollsBeforeEachReturn)
     "    Array[U64]\n"
     "    below + 1";
   TEST_COMPILE(src);
-  EXPECT_TRUE(polls_at_entry("Main_ref_climb_"));
-  EXPECT_EQ(4u, polls_in("Main_ref_climb_", ".gc"));
+  EXPECT_TRUE(polls_at_entry("Main$ref_climb_"));
+  EXPECT_EQ(4u, polls_in("Main$ref_climb_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, ErrorExitFromRecursionPolls)
@@ -3730,7 +3732,7 @@ TEST_F(CodegenOptimisationTest, ErrorExitFromRecursionPolls)
     "      error\n"
     "    end";
   TEST_COMPILE(src);
-  auto copies = functions_named("Main_ref_climb_", ".gc");
+  auto copies = functions_named("Main$ref_climb_", ".gc");
   ASSERT_EQ(1u, copies.size());
   for(auto& block : *copies[0])
   {
@@ -3758,9 +3760,9 @@ TEST_F(CodegenOptimisationTest, IfTailCallToOwnCopyHasNoPollAfterIt)
     "      walk(n - 1)\n"
     "    end";
   TEST_COMPILE(src);
-  EXPECT_TRUE(no_poll_after_self_call("Main_ref_walk_"));
+  EXPECT_TRUE(no_poll_after_self_call("Main$ref_walk_"));
   // Entry, and the end of the branch that doesn't recurse.
-  EXPECT_EQ(2u, polls_in("Main_ref_walk_", ".gc"));
+  EXPECT_EQ(2u, polls_in("Main$ref_walk_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, MatchTailCallToOwnCopyHasNoPollAfterIt)
@@ -3777,8 +3779,8 @@ TEST_F(CodegenOptimisationTest, MatchTailCallToOwnCopyHasNoPollAfterIt)
     "      walk(n - 1)\n"
     "    end";
   TEST_COMPILE(src);
-  EXPECT_TRUE(no_poll_after_self_call("Main_ref_walk_"));
-  EXPECT_EQ(2u, polls_in("Main_ref_walk_", ".gc"));
+  EXPECT_TRUE(no_poll_after_self_call("Main$ref_walk_"));
+  EXPECT_EQ(2u, polls_in("Main$ref_walk_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, TailCallToNonRecursiveCopyKeepsExitPoll)
@@ -3802,9 +3804,9 @@ TEST_F(CodegenOptimisationTest, TailCallToNonRecursiveCopyKeepsExitPoll)
     "    end\n"
     "    i";
   TEST_COMPILE(src);
-  ASSERT_TRUE(has_copy("Main_ref_filler_"));
+  ASSERT_TRUE(has_copy("Main$ref_filler_"));
   // Entry, `return 0`, and before returning filler's result.
-  EXPECT_EQ(3u, polls_in("Main_ref_climb_", ".gc"));
+  EXPECT_EQ(3u, polls_in("Main$ref_climb_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, ReturnedIfDoesNotPollBranches)
@@ -3829,9 +3831,9 @@ TEST_F(CodegenOptimisationTest, ReturnedIfDoesNotPollBranches)
     "  fun touch(): U64 => 1";
   TEST_COMPILE(src);
   // Entry, the `return`, and the end of the body.
-  EXPECT_EQ(3u, polls_in("Main_ref_climb_", ".gc"));
+  EXPECT_EQ(3u, polls_in("Main$ref_climb_", ".gc"));
   // No poll comes between the computed `if` and the then clause's call.
-  auto copies = functions_named("Main_ref_climb_", ".gc");
+  auto copies = functions_named("Main$ref_climb_", ".gc");
   ASSERT_EQ(1u, copies.size());
   for(auto& block : *copies[0])
   {
@@ -3864,7 +3866,7 @@ TEST_F(CodegenOptimisationTest, BoundIfAndMatchDoNotPollBranches)
     "    below + 1";
   TEST_COMPILE(src);
   // Entry, `return 0`, and the end of the body.
-  EXPECT_EQ(3u, polls_in("Main_ref_walk_", ".gc"));
+  EXPECT_EQ(3u, polls_in("Main$ref_walk_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, BranchPollsRootReturnedObject)
@@ -3882,9 +3884,9 @@ TEST_F(CodegenOptimisationTest, BranchPollsRootReturnedObject)
     "      below\n"
     "    end";
   TEST_COMPILE(src);
-  auto copies = functions_named("Main_ref_build_", ".gc");
+  auto copies = functions_named("Main$ref_build_", ".gc");
   ASSERT_EQ(1u, copies.size());
-  size_t rooted = rooted_result_polls("Main_ref_build_");
+  size_t rooted = rooted_result_polls("Main$ref_build_");
   // One rooted poll at the end of each branch.
   EXPECT_EQ(2u, rooted);
 }
@@ -3917,7 +3919,7 @@ TEST_F(CodegenOptimisationTest, DispatchTailCallToNonRecursiveKeepsExitPoll)
     "    i";
   TEST_COMPILE(src);
   // Entry, `return 0`, and after the dispatched call.
-  EXPECT_EQ(3u, polls_in("Main_ref_walk_", ".gc"));
+  EXPECT_EQ(3u, polls_in("Main$ref_walk_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, DispatchTailCallToRecursiveSkipsExitPoll)
@@ -3951,7 +3953,7 @@ TEST_F(CodegenOptimisationTest, DispatchTailCallToRecursiveSkipsExitPoll)
     "    step(main, n - 1)";
   TEST_COMPILE(src);
   // Entry and `return 0`.
-  EXPECT_EQ(2u, polls_in("Main_ref_walk_", ".gc"));
+  EXPECT_EQ(2u, polls_in("Main$ref_walk_", ".gc"));
 }
 
 TEST_F(CodegenOptimisationTest, NestedReturnedBranchesPollOnce)
@@ -3971,7 +3973,7 @@ TEST_F(CodegenOptimisationTest, NestedReturnedBranchesPollOnce)
     "    end";
   TEST_COMPILE(src);
   // Entry and the two branches of the inner `if`.
-  EXPECT_EQ(3u, polls_in("Main_ref_walk_", ".gc"));
+  EXPECT_EQ(3u, polls_in("Main$ref_walk_", ".gc"));
 }
 
 static const char* const copy_shapes_source =
@@ -4027,8 +4029,8 @@ TEST_F(CodegenOptimisationTest, CollectingCopyAddsOnlyTheParentFrame)
   const char* src = copy_shapes_source;
   TEST_COMPILE(src);
   auto module = llvm::unwrap(compile->module);
-  for(const char* method : {"Main_ref_count_", "Main_ref_look_",
-    "Walker_ref_walk_", "P_val_spin_", "First_ref_spin_", "Second_ref_spin_"})
+  for(const char* method : {"Main$ref_count_", "Main$ref_look_",
+    "Walker$ref_walk_", "P$val_spin_", "First$ref_spin_", "Second$ref_spin_"})
   {
     SCOPED_TRACE(method);
     EXPECT_TRUE(has_copy(method));
@@ -4053,7 +4055,7 @@ TEST_F(CodegenOptimisationTest, CollectingCopyAddsOnlyTheParentFrame)
         }
   }
   EXPECT_LT(0u, checked);
-  auto dispatchers = functions_named("_ref_spin_", ".gc.dispatch");
+  auto dispatchers = functions_named("$ref_spin_", ".gc.dispatch");
   ASSERT_FALSE(dispatchers.empty());
   for(auto* dispatch : dispatchers)
   {
@@ -4131,7 +4133,7 @@ TEST_F(CodegenOptimisationTest, SixParameterCopyRequestsANativeFrameMap)
   std::string src = frame_map_source(3);
   opt.release = true;
   TEST_COMPILE(src.c_str());
-  auto copies = functions_named("Main_ref_walk_", ".gc");
+  auto copies = functions_named("Main$ref_walk_", ".gc");
   ASSERT_EQ(1u, copies.size());
   EXPECT_EQ(6u, copies[0]->arg_size());
   unsigned frame_kind = frame_metadata_kind();
@@ -4142,7 +4144,7 @@ TEST_F(CodegenOptimisationTest, SixParameterCopyRequestsANativeFrameMap)
     {
       if(call->getFunction() == copies[0])
         from_copy |= call->hasMetadata(frame_kind);
-      else if(call->getFunction()->getName().starts_with("Main_tag_run"))
+      else if(call->getFunction()->getName().starts_with("Main$tag_run"))
         from_behavior |= call->hasMetadata(frame_kind);
     }
   EXPECT_TRUE(from_behavior);
@@ -4154,7 +4156,7 @@ TEST_F(CodegenOptimisationTest, SevenParameterCopyRequestsNoNativeFrameMap)
   std::string src = frame_map_source(4);
   opt.release = true;
   TEST_COMPILE(src.c_str());
-  auto copies = functions_named("Main_ref_walk_", ".gc");
+  auto copies = functions_named("Main$ref_walk_", ".gc");
   ASSERT_EQ(1u, copies.size());
   llvm::Function* copy = copies[0];
   EXPECT_EQ(7u, copy->arg_size());
@@ -4174,7 +4176,7 @@ TEST_F(CodegenOptimisationTest, SevenParameterCopyRequestsNoNativeFrameMap)
       {
         if(parent != copy->getArg(copy->arg_size() - 1))
           framed_self_calls++;
-      } else if(call->getFunction()->getName().starts_with("Main_tag_run")) {
+      } else if(call->getFunction()->getName().starts_with("Main$tag_run")) {
         if(!llvm::isa<llvm::Constant>(parent))
           framed_behavior_calls++;
       }
@@ -4203,8 +4205,8 @@ TEST_F(CodegenOptimisationTest, SevenParameterCallerRequestsNoNativeFrameMap)
     "    i";
   opt.release = true;
   TEST_COMPILE(src);
-  auto callers = functions_named("Main_ref_walk_", ".gc");
-  auto callees = functions_named("Main_ref_small_", ".gc");
+  auto callers = functions_named("Main$ref_walk_", ".gc");
+  auto callees = functions_named("Main$ref_small_", ".gc");
   ASSERT_EQ(1u, callers.size());
   ASSERT_EQ(1u, callees.size());
   llvm::Function* caller = callers[0];
@@ -4241,7 +4243,7 @@ TEST_F(CodegenOptimisationTest, WideRecursionCallRequestsANativeFrameMap)
     "    held.push(depth)";
   opt.release = true;
   TEST_COMPILE(src);
-  auto copies = functions_named("Main_ref__descend_", ".gc");
+  auto copies = functions_named("Main$ref__descend_", ".gc");
   ASSERT_EQ(1u, copies.size());
   EXPECT_EQ(6u, copies[0]->arg_size());
   unsigned frame_kind = frame_metadata_kind();
@@ -4271,7 +4273,7 @@ TEST_F(CodegenOptimisationTest, SixParameterRecursiveCallGetsANativeFrameMap)
   passes.registerModuleAnalyses(modules);
   passes.crossRegisterProxies(loops, functions, sccs, modules);
   pony::LowerGcMaps().run(*module, modules);
-  auto copies = functions_named("Main_ref_walk_", ".gc");
+  auto copies = functions_named("Main$ref_walk_", ".gc");
   ASSERT_EQ(1u, copies.size());
   EXPECT_EQ(6u, copies[0]->arg_size());
   EXPECT_TRUE(copies[0]->hasGC());
@@ -4307,7 +4309,7 @@ TEST_F(CodegenOptimisationTest, OnlyFieldlessActorConstructorsPoll)
     "    end";
   TEST_COMPILE(src);
   size_t fieldless = 0;
-  for(auto* fn : functions_named("Main_tag_create_", ""))
+  for(auto* fn : functions_named("Main$tag_create_", ""))
     for(auto& block : *fn)
       for(auto& inst : block)
         if(is_poll(inst))
@@ -4316,8 +4318,8 @@ TEST_F(CodegenOptimisationTest, OnlyFieldlessActorConstructorsPoll)
           EXPECT_TRUE(polls_scheduler_ctx(inst)) << fn->getName().str();
         }
   EXPECT_LT(0u, fieldless);
-  ASSERT_FALSE(functions_named("Other_tag_create_", "").empty());
-  EXPECT_EQ(0u, polls_in("Other_tag_create_", ""));
+  ASSERT_FALSE(functions_named("Other$tag_create_", "").empty());
+  EXPECT_EQ(0u, polls_in("Other$tag_create_", ""));
 }
 
 TEST_F(CodegenOptimisationTest, ClassConstructorsNeverPoll)
@@ -4347,7 +4349,7 @@ TEST_F(CodegenOptimisationTest, ClassConstructorsNeverPoll)
     "  new create(env: Env) => go()\n"
     "  be go() => Builder(3).make(2)";
   TEST_COMPILE(src);
-  ASSERT_TRUE(has_copy("Builder_ref_make_"));
+  ASSERT_TRUE(has_copy("Builder$ref_make_"));
   // Whether `fn` calls a collecting copy, whose name ends in ".gc".
   auto calls_a_copy = [](llvm::Function* fn)
   {
@@ -4360,13 +4362,13 @@ TEST_F(CodegenOptimisationTest, ClassConstructorsNeverPoll)
     return false;
   };
   bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main_tag_go_", ""))
+  for(auto* fn : functions_named("Main$tag_go_", ""))
     behavior_calls_a_copy |= calls_a_copy(fn);
   EXPECT_TRUE(behavior_calls_a_copy);
-  auto constructors = functions_named("Builder_ref_create_", "");
+  auto constructors = functions_named("Builder$ref_create_", "");
   ASSERT_FALSE(constructors.empty());
-  EXPECT_EQ(0u, polls_in("Builder_ref_create_", ""));
-  EXPECT_FALSE(has_copy("Builder_ref_create_"));
+  EXPECT_EQ(0u, polls_in("Builder$ref_create_", ""));
+  EXPECT_FALSE(has_copy("Builder$ref_create_"));
   for(auto* fn : constructors)
     EXPECT_FALSE(calls_a_copy(fn)) << fn->getName().str();
 }
@@ -4392,7 +4394,7 @@ TEST_F(CodegenOptimisationTest,
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_fill_"));
   bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main_tag_go_", ""))
+  for(auto* fn : functions_named("Main$tag_go_", ""))
     for(auto& block : *fn)
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
@@ -4418,7 +4420,7 @@ TEST_F(CodegenOptimisationTest, ComputesConstructorArgumentsBeforeTheAllocation)
     "  fun ref make(): Array[U64] => Array[U64]";
   TEST_COMPILE(src);
   llvm::Function* handler = nullptr;
-  for(auto* fn : functions_named("Main_tag_go_", ""))
+  for(auto* fn : functions_named("Main$tag_go_", ""))
     if(!fn->getName().ends_with("__send"))
       handler = fn;
   ASSERT_NE(nullptr, handler);
@@ -4429,10 +4431,10 @@ TEST_F(CodegenOptimisationTest, ComputesConstructorArgumentsBeforeTheAllocation)
     {
       if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
         if(call->getCalledFunction() != nullptr &&
-          call->getCalledFunction()->getName().contains("Main_ref_make_"))
+          call->getCalledFunction()->getName().contains("Main$ref_make_"))
           make = call;
       if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
-        if(store->getValueOperand()->getName() == "C_Desc")
+        if(store->getValueOperand()->getName() == "C$Desc")
           allocation = llvm::dyn_cast<llvm::Instruction>(
             store->getPointerOperand());
     }
@@ -4462,7 +4464,7 @@ TEST_F(CodegenOptimisationTest,
     "  be go() => _last = C(where b' = 1)";
   TEST_COMPILE(src);
   llvm::Function* handler = nullptr;
-  for(auto* fn : functions_named("Main_tag_go_", ""))
+  for(auto* fn : functions_named("Main$tag_go_", ""))
     if(!fn->getName().ends_with("__send"))
       handler = fn;
   ASSERT_NE(nullptr, handler);
@@ -4473,10 +4475,10 @@ TEST_F(CodegenOptimisationTest,
     {
       if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
         if(call->getCalledFunction() != nullptr &&
-          call->getCalledFunction()->getName().contains("Helper_val_make_"))
+          call->getCalledFunction()->getName().contains("Helper$val_make_"))
           make = call;
       if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
-        if(store->getValueOperand()->getName() == "C_Desc")
+        if(store->getValueOperand()->getName() == "C$Desc")
           allocation = llvm::dyn_cast<llvm::Instruction>(
             store->getPointerOperand());
     }
@@ -4509,7 +4511,7 @@ TEST_F(CodegenOptimisationTest, ReorderedWhereSecondArgDoesNotCollect)
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
   bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main_tag_go_", ""))
+  for(auto* fn : functions_named("Main$tag_go_", ""))
     for(auto& block : *fn)
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
@@ -4540,7 +4542,7 @@ TEST_F(CodegenOptimisationTest, ReorderedWhereFirstArgCollects)
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
   bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main_tag_go_", ""))
+  for(auto* fn : functions_named("Main$tag_go_", ""))
     for(auto& block : *fn)
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
@@ -4574,7 +4576,7 @@ TEST_F(CodegenOptimisationTest, OmittedDefaultArgDoesNotCollect)
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
   bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main_tag_go_", ""))
+  for(auto* fn : functions_named("Main$tag_go_", ""))
     for(auto& block : *fn)
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
@@ -4609,7 +4611,7 @@ TEST_F(CodegenOptimisationTest,
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
   bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main_tag_go_", ""))
+  for(auto* fn : functions_named("Main$tag_go_", ""))
     for(auto& block : *fn)
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
@@ -4643,7 +4645,7 @@ TEST_F(CodegenOptimisationTest, WhereArgAfterOmittedLocDefaultCollects)
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
   bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main_tag_go_", ""))
+  for(auto* fn : functions_named("Main$tag_go_", ""))
     for(auto& block : *fn)
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
@@ -4676,7 +4678,7 @@ TEST_F(CodegenOptimisationTest, InfixBinopRhsDoesNotCollectWhileReceiverLive)
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
   bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main_tag_go_", ""))
+  for(auto* fn : functions_named("Main$tag_go_", ""))
     for(auto& block : *fn)
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
@@ -4705,7 +4707,7 @@ TEST_F(CodegenOptimisationTest, InfixInlinedBinopRhsDoesNotCollect)
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
   bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main_tag_go_", ""))
+  for(auto* fn : functions_named("Main$tag_go_", ""))
     for(auto& block : *fn)
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
@@ -4735,7 +4737,7 @@ TEST_F(CodegenOptimisationTest, ExplicitInlinedOperatorCallArgCollects)
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
   bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main_tag_go_", ""))
+  for(auto* fn : functions_named("Main$tag_go_", ""))
     for(auto& block : *fn)
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
@@ -4764,7 +4766,7 @@ TEST_F(CodegenOptimisationTest, ShortCircuitBoolRhsDoesNotCollect)
   TEST_COMPILE(src);
   ASSERT_TRUE(has_copy("_poll_"));
   bool behavior_calls_a_copy = false;
-  for(auto* fn : functions_named("Main_tag_go", ""))
+  for(auto* fn : functions_named("Main$tag_go", ""))
     for(auto& block : *fn)
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
@@ -4796,16 +4798,16 @@ TEST_F(CodegenOptimisationTest, InfixAliasedTrnFieldIftypeSpecializationReachesB
   TEST_COMPILE(src);
   bool calls_box_add = false;
   bool calls_ref_add = false;
-  for(auto* fn : functions_named("Main_tag_create_", ""))
+  for(auto* fn : functions_named("Main$tag_create_", ""))
     for(auto& block : *fn)
       for(auto& inst : block)
         if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
           if(auto* callee = call->getCalledFunction())
           {
             auto name = callee->getName();
-            if(name.contains("Holder_") && name.contains("_box_add_"))
+            if(name.contains("Holder_") && name.contains("$box_add_"))
               calls_box_add = true;
-            if(name.contains("Holder_") && name.contains("_ref_add_"))
+            if(name.contains("Holder_") && name.contains("$ref_add_"))
               calls_ref_add = true;
           }
   EXPECT_TRUE(calls_box_add);
@@ -4824,7 +4826,7 @@ TEST_F(CodegenOptimisationTest, IntersectionConstraintShortCircuits)
     "    x and x\n";
 
   TEST_COMPILE(src);
-  auto runs = functions_named("Main_box_run_", "");
+  auto runs = functions_named("Main$box_run_", "");
   ASSERT_FALSE(runs.empty());
   for(auto* fn : runs)
   {
@@ -4854,16 +4856,16 @@ TEST_F(CodegenOptimisationTest, MarksOnlyDispatchFunctionsAndHandlers)
     "    end\n"
     "    a";
   TEST_COMPILE(src);
-  ASSERT_TRUE(has_copy("Worker_ref_make_"));
+  ASSERT_TRUE(has_copy("Worker$ref_make_"));
   std::set<std::string> handlers;
   for(const char* name :
-    {"Main_tag_create_", "Worker_tag_create_", "Worker_tag_go_"})
+    {"Main$tag_create_", "Worker$tag_create_", "Worker$tag_go_"})
     for(auto* fn : functions_named(name, ""))
       if(!fn->getName().ends_with("__send"))
         handlers.insert(fn->getName().str());
   EXPECT_EQ(3u, handlers.size());
-  handlers.insert("Main_Dispatch");
-  handlers.insert("Worker_Dispatch");
+  handlers.insert("Main$Dispatch");
+  handlers.insert("Worker$Dispatch");
   std::set<std::string> marked;
   for(auto& fn : *llvm::unwrap(compile->module))
     if(fn.hasFnAttribute(PONY_ATTR_NEVER_RECURSES))
@@ -4899,7 +4901,7 @@ TEST_F(CodegenOptimisationTest, CallsAMarkedFunctionOnlyFromItsDispatch)
     if(!fn.hasFnAttribute(PONY_ATTR_NEVER_RECURSES))
       continue;
     SCOPED_TRACE(fn.getName().str());
-    bool dispatch = fn.getName().ends_with("_Dispatch");
+    bool dispatch = fn.getName().ends_with("$Dispatch");
     (dispatch ? dispatches : handlers)++;
     for(llvm::User* user : fn.users())
     {
@@ -4911,7 +4913,7 @@ TEST_F(CodegenOptimisationTest, CallsAMarkedFunctionOnlyFromItsDispatch)
       auto* call = llvm::dyn_cast<llvm::CallBase>(user);
       ASSERT_NE(nullptr, call);
       EXPECT_EQ(&fn, call->getCalledFunction());
-      EXPECT_TRUE(call->getFunction()->getName().ends_with("_Dispatch"));
+      EXPECT_TRUE(call->getFunction()->getName().ends_with("$Dispatch"));
     }
   }
   EXPECT_EQ(2u, dispatches);
@@ -4940,14 +4942,14 @@ TEST_F(CodegenOptimisationTest, UnionResultFixtureCopyNeverPolls)
     "    end\n"
     "    if t == 0 then None else t end";
   TEST_COMPILE(src);
-  auto copies = functions_named("_UnionWalker_ref_never_polls_", ".gc");
+  auto copies = functions_named("_UnionWalker$ref_never_polls_", ".gc");
   ASSERT_EQ(1u, copies.size());
-  EXPECT_EQ(0u, polls_in("_UnionWalker_ref_never_polls_", ".gc"));
+  EXPECT_EQ(0u, polls_in("_UnionWalker$ref_never_polls_", ".gc"));
   EXPECT_TRUE(copies[0]->getArg(copies[0]->arg_size() - 1)->use_empty());
   size_t from_behavior = 0;
   for(auto* user : copies[0]->users())
     if(auto* call = llvm::dyn_cast<llvm::CallInst>(user))
-      if(call->getFunction()->getName().starts_with("Main_tag_run"))
+      if(call->getFunction()->getName().starts_with("Main$tag_run"))
         from_behavior++;
   EXPECT_EQ(1u, from_behavior);
 }
@@ -4990,12 +4992,12 @@ TEST_F(CodegenOptimisationTest,
   {
     std::vector<std::string> names;
     for(auto& fn : *module)
-      if(fn.getName().starts_with("Main_tag_run"))
+      if(fn.getName().starts_with("Main$tag_run"))
         for(auto& block : fn)
           for(auto& inst : block)
             if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
               if(auto* callee = call->getCalledFunction())
-                if(callee->getName().starts_with("Walker_"))
+                if(callee->getName().starts_with("Walker$"))
                   names.push_back(callee->getName().str());
     return names;
   };
@@ -5146,8 +5148,8 @@ TEST_F(CodegenOptimisationTest,
   // holds the iterator's type descriptor.
   auto inspect = [](llvm::Module& module, Lto)
   {
-    // Main_tag_sum_o is the behavior's handler, not its send wrapper.
-    llvm::Function* fn = module.getFunction("Main_tag_sum_o");
+    // Main$tag_sum_o is the behavior's handler, not its send wrapper.
+    llvm::Function* fn = module.getFunction("Main$tag_sum_o");
     ASSERT_NE(nullptr, fn);
     llvm::AllocaInst* copy = nullptr;
     size_t copies = 0;
@@ -5159,8 +5161,8 @@ TEST_F(CodegenOptimisationTest,
           copies++;
         }
     ASSERT_EQ(1u, copies);
-    ASSERT_FALSE(descriptor_slots(*fn, "_Counter_Desc").empty());
-    EXPECT_EQ(0u, object_slot_accesses(*fn, "_Counter_Desc"));
+    ASSERT_FALSE(descriptor_slots(*fn, "_Counter$Desc").empty());
+    EXPECT_EQ(0u, object_slot_accesses(*fn, "_Counter$Desc"));
     // The finishing call that receives the copy is in the inner loop.
     llvm::DominatorTree tree(*fn);
     llvm::LoopInfo loops(tree);
@@ -5188,9 +5190,9 @@ TEST_F(CodegenOptimisationTest,
   // the iterator's slot, and the inner loop loads or stores a stack slot.
   auto pinned = [](llvm::Module& module, Lto)
   {
-    llvm::Function* fn = module.getFunction("Main_tag_sum_o");
+    llvm::Function* fn = module.getFunction("Main$tag_sum_o");
     ASSERT_NE(nullptr, fn);
-    EXPECT_LT(0u, object_slot_accesses(*fn, "_Counter_Desc"));
+    EXPECT_LT(0u, object_slot_accesses(*fn, "_Counter$Desc"));
     size_t inner = 0;
     EXPECT_LT(0u, inner_loop_slot_accesses(*fn, &inner));
     EXPECT_EQ(1u, inner);
@@ -5490,7 +5492,7 @@ TEST_F(CodegenOptimisationTest, PostLinkMakesNoRootCopyInARecursion)
     {
       return [texts](llvm::Module& module, Lto)
       {
-        llvm::Function* fn = module.getFunction("Main_tag_sum_o");
+        llvm::Function* fn = module.getFunction("Main$tag_sum_o");
         ASSERT_NE(nullptr, fn);
         std::string text;
         llvm::raw_string_ostream out(text);
@@ -5600,15 +5602,15 @@ TEST_F(CodegenOptimisationTest, PostLinkMakesNoRootCopyInARecursion)
     Recursion recursion;
   };
   const Case cases[] = {
-    {"256-byte object", recursion_with_an_object(31), "Worker_ref__rec_",
-      {"Big_Desc"}, "Big_Desc", 256, Recursion::direct},
-    {"64-byte object", recursion_with_an_object(7), "Worker_ref__rec_",
-      {"Big_Desc"}, "Big_Desc", 64, Recursion::direct},
+    {"256-byte object", recursion_with_an_object(31), "Worker$ref__rec_",
+      {"Big$Desc"}, "Big$Desc", 256, Recursion::direct},
+    {"64-byte object", recursion_with_an_object(7), "Worker$ref__rec_",
+      {"Big$Desc"}, "Big$Desc", 64, Recursion::direct},
     {"object kept in memory and an object that SROA splits", kept_and_split,
-      "Main_ref__rec_", {"Kept_Desc", "Free_Desc"}, "Free_Desc", std::nullopt,
+      "Main$ref__rec_", {"Kept$Desc", "Free$Desc"}, "Free$Desc", std::nullopt,
       Recursion::direct},
     {"recursion through an interface", recursion_through_an_interface,
-      "Main_ref__rec_", {"Box_Desc"}, "Box_Desc", std::nullopt,
+      "Main$ref__rec_", {"Box$Desc"}, "Box$Desc", std::nullopt,
       Recursion::through_an_interface}};
   for(const Case& c : cases)
   {
@@ -5733,7 +5735,7 @@ static std::set<std::string> root_copy_descriptors(llvm::Function& fn)
       for(auto& inst : block)
         if(auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst))
           if(llvm::getUnderlyingObject(store->getPointerOperand()) == slot &&
-            store->getValueOperand()->getName().ends_with("_Desc"))
+            store->getValueOperand()->getName().ends_with("$Desc"))
             names.insert(store->getValueOperand()->getName().str());
   };
   for(auto& inst : fn.getEntryBlock())
@@ -5770,14 +5772,14 @@ TEST_F(CodegenOptimisationTest, PostLinkKeepsTheObjectsOfTheStackObjectModes)
     const char* root;
   };
   const Case cases[] = {
-    {"_stack_iterator.pony", "_StackIterator", "_StackIterator_tag__run_o",
-      {"ArrayValues_U64_val_Array_U64_val_ref_Desc"},
-      "ArrayValues_U64_val_Array_U64_val_ref_Desc"},
+    {"_stack_iterator.pony", "_StackIterator", "_StackIterator$tag__run_o",
+      {"ArrayValues_U64_val_Array_U64_val_ref$Desc"},
+      "ArrayValues_U64_val_Array_U64_val_ref$Desc"},
     {"_reassigned_field.pony", "_ReassignedField",
-      "_ReassignedField_tag__run_o", {"_Holder_Desc"}, "_Holder_Desc"},
+      "_ReassignedField$tag__run_o", {"_Holder$Desc"}, "_Holder$Desc"},
     {"_nested_stack_objects.pony", "_NestedStackObjects",
-      "_NestedStackObjects_tag__run_o", {"_Outer_Desc", "_Inner_Desc"},
-      "_Outer_Desc"}};
+      "_NestedStackObjects$tag__run_o", {"_Outer$Desc", "_Inner$Desc"},
+      "_Outer$Desc"}};
   for(const Case& c : cases)
   {
     SCOPED_TRACE(c.actor);
@@ -5994,7 +5996,7 @@ TEST_F(CodegenOptimisationTest, PostLinkRemovesStoreChecksOnlyOfNewObjects)
       // `inspect` proves nothing unless the setter still has its check here.
       size_t setters = 0;
       for(auto& function : module)
-        if(function.getName().contains("Slot_ref_set_"))
+        if(function.getName().contains("Slot$ref_set_"))
           setters += count_store_checks(function);
       EXPECT_EQ(1u, setters);
     };
@@ -6375,7 +6377,7 @@ TEST_F(CodegenOptimisationTest,
   set_builtin(nullptr);
   auto inspect = [&](llvm::Module& module, Lto lto)
   {
-    llvm::Function* fn = function_with_polled_loop(module, "Main_");
+    llvm::Function* fn = function_with_polled_loop(module, "Main$");
     expect_copy_only_in_full_lto(module, lto == Lto::full, unswitched, fn,
       stand_in_heap_test);
     if(fn != nullptr)
@@ -6391,7 +6393,7 @@ TEST_F(CodegenOptimisationTest, PostLinkGivesARootlessPolledLoopACopy)
   set_builtin(nullptr);
   auto inspect = [&](llvm::Module& module, Lto lto)
   {
-    llvm::Function* fn = function_with_polled_loop(module, "Main_");
+    llvm::Function* fn = function_with_polled_loop(module, "Main$");
     ASSERT_NE(nullptr, fn);
     // The loop's poll has no roots: it calls ponyint_gc_finish directly.
     for(const PolledLoop& loop : polled_loops_of(*fn))
@@ -6433,13 +6435,13 @@ struct LoopMode
 };
 
 static const LoopMode loop_modes_with_a_copy[] = {
-  {{"_link.pony", "_loop_entry.pony"}, "_LoopEntry", "_LoopEntry_tag__run_o"},
+  {{"_link.pony", "_loop_entry.pony"}, "_LoopEntry", "_LoopEntry$tag__run_o"},
   {{"_link.pony", "_nested_loop_entry.pony"}, "_NestedLoopEntry",
-    "_NestedLoopEntry_tag__run_o"},
+    "_NestedLoopEntry$tag__run_o"},
   {{"_link.pony", "_allocating_outer_loop.pony"}, "_AllocatingOuterLoop",
-    "_AllocatingOuterLoop_tag__run_o"},
+    "_AllocatingOuterLoop$tag__run_o"},
   {{"_rootless_loop_entry.pony"}, "_RootlessLoopEntry",
-    "_RootlessLoopEntry_tag__run_o"}};
+    "_RootlessLoopEntry$tag__run_o"}};
 
 TEST_F(CodegenOptimisationTest,
   PostLinkGivesACopyInEachLoopModeWithALoopThatCantAllocate)
@@ -6744,7 +6746,7 @@ TEST_F(CodegenOptimisationTest, PostLinkInlinesAStampedPollWithNoBuiltins)
     };
     auto inspect = [&](llvm::Module& module, Lto lto)
     {
-      llvm::Function* fn = function_with_polled_loop(module, "Main_");
+      llvm::Function* fn = function_with_polled_loop(module, "Main$");
       if(stamped)
       {
         expect_copy_only_in_full_lto(module, lto == Lto::full, unswitched, fn,
@@ -6839,7 +6841,7 @@ TEST_F(CodegenOptimisationTest, PostLinkGivesACopyWithTheRealRuntimePoll)
       if(lto != Lto::full)
         return;
       expect_copy_only_in_full_lto(module, true, unswitched,
-        function_with_polled_loop(module, "Main_"), runtime_poll.heap_test);
+        function_with_polled_loop(module, "Main$"), runtime_poll.heap_test);
     };
     DO(post_link(rooted_hash_loop, inspect, RootCopies::made, Modules::all,
       prepare));
@@ -6888,7 +6890,7 @@ TEST_F(CodegenOptimisationTest, LoopPollsAfterLiteralAndLambdaShadowingOuterPara
     "  fun sink_u64(x: U64) => None";
   TEST_COMPILE(src);
   for(auto& fn : *llvm::unwrap(compile->module))
-    if(fn.getName().contains("Main_tag_run"))
+    if(fn.getName().contains("Main$tag_run"))
       for(auto& block : fn)
         if(block.getName().starts_with("while_body"))
           for(auto& inst : block)
@@ -6932,7 +6934,7 @@ TEST_F(CodegenOptimisationTest, MergedSendsCallTheHolderTrace)
   for(auto& fn : *llvm::unwrap(compile->module))
   {
     // go's __send function traces x once more, as the message to go.
-    if(fn.isDeclaration() || !fn.getName().contains("Main_tag_go") ||
+    if(fn.isDeclaration() || !fn.getName().contains("Main$tag_go") ||
       fn.getName().ends_with("__send"))
       continue;
 
@@ -6982,7 +6984,7 @@ TEST_F(CodegenOptimisationTest, MergedSendsThroughTag)
 
   for(auto& fn : *llvm::unwrap(compile->module))
   {
-    if(fn.isDeclaration() || !fn.getName().contains("Main_tag_go") ||
+    if(fn.isDeclaration() || !fn.getName().contains("Main$tag_go") ||
       fn.getName().ends_with("__send"))
       continue;
 
@@ -7003,4 +7005,57 @@ TEST_F(CodegenOptimisationTest, MergedSendsThroughTag)
   }
 
   EXPECT_EQ(calls, 2u);
+}
+
+
+TEST_F(CodegenOptimisationTest, DispatchUsesItsOwnContext)
+{
+  // The dispatch function has the context as a parameter, so a behaviour that's
+  // inlined in it uses that and not the result of pony_ctx.
+  const char* src =
+    "class Foo\n"
+    "  let x: U64\n"
+    "  new create(x': U64) => x = x'\n"
+
+    "actor Keeper\n"
+    "  var foo: Foo = Foo(0)\n"
+    "  be keep(n: U64) => foo = Foo(n)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Keeper.keep(1)";
+
+  opt.release = true;
+  TEST_COMPILE(src);
+  DO(optimise());
+
+  llvm::Function* dispatch =
+    llvm::unwrap(compile->module)->getFunction("Keeper$Dispatch");
+  ASSERT_NE(nullptr, dispatch);
+  size_t allocations = 0;
+
+  for(auto& block : *dispatch)
+  {
+    for(auto& inst : block)
+    {
+      auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+
+      if((call == nullptr) || (call->getCalledFunction() == nullptr))
+        continue;
+
+      llvm::StringRef name = call->getCalledFunction()->getName();
+
+      // The pass replaces the uses of a pony_ctx call and leaves the call.
+      if(name == "pony_ctx")
+        EXPECT_TRUE(call->use_empty());
+
+      if(name.starts_with("pony_alloc_small"))
+      {
+        allocations++;
+        EXPECT_EQ(dispatch->getArg(0), call->getArgOperand(0));
+      }
+    }
+  }
+
+  EXPECT_LT(0u, allocations);
 }

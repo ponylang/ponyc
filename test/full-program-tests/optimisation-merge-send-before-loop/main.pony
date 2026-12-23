@@ -16,7 +16,7 @@ The crash depended on the optimiser inlining the already-merged create into the
 dispatch function and re-running the pass over it. If a future LLVM stops doing
 that, this would still compile and pass without exercising the guard's skip
 path; after an LLVM upgrade, re-verify the trigger (the optimised IR for
-Main_Dispatch should contain a pony_chain call).
+Main$Dispatch should contain a pony_chain call).
 """
 use @pony_exitcode[None](code: I32)
 

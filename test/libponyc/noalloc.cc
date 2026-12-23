@@ -1812,7 +1812,7 @@ TEST_F(NoAllocLTOTest, NoAllocPointerFieldStorePasses)
   TEST_COMPILE(src);
   ASSERT_TRUE(runtime_function_is_declaration("ponyint_gc_native_store"));
   ASSERT_TRUE(
-    runtime_function_is_called_from("ponyint_gc_native_store", "C_box_set"));
+    runtime_function_is_called_from("ponyint_gc_native_store", "C$box_set"));
   ASSERT_FALSE(run_noalloc_check()) << errors_text();
 }
 
@@ -1840,7 +1840,7 @@ TEST_F(NoAllocLTOTest, NoAllocNativeStoreCallPasses)
   TEST_COMPILE(src);
   ASSERT_TRUE(runtime_function_is_declaration("ponyint_gc_native_store"));
   ASSERT_TRUE(runtime_function_is_called_from("ponyint_gc_native_store",
-    "Helper_box_store"));
+    "Helper$box_store"));
   ASSERT_FALSE(run_noalloc_check()) << errors_text();
 }
 
@@ -1868,7 +1868,7 @@ TEST_F(NoAllocLTOTest, NoAllocNativeAliasCallPasses)
   TEST_COMPILE(src);
   ASSERT_TRUE(runtime_function_is_declaration("ponyint_gc_native_alias"));
   ASSERT_TRUE(runtime_function_is_called_from("ponyint_gc_native_alias",
-    "Helper_box_alias"));
+    "Helper$box_alias"));
   ASSERT_FALSE(run_noalloc_check()) << errors_text();
 }
 

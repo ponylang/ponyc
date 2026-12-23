@@ -1290,12 +1290,6 @@ static void make_mangled_name(reach_method_t* m, pass_opt_t* opt)
   // name contains '.', and the part before the first one says which parameters
   // are tuples. That part is the representation name.
   //
-  // The last '.' keeps a name from ending in the name of a type.
-  // DispatchPonyCtx (genopt.cc) takes a function whose name ends in "_Dispatch"
-  // for an actor's dispatch function, and a tuple type's name can end in that:
-  // genname writes only the name of an alias that it doesn't unfold
-  // (GENNAME_MAX_UNFOLDS).
-  //
   // A forwarding method's dispatch case traces a message as that method's
   // parameter types. Another method with the same name can need another trace.
   // actor_handles_message compares the two, and if they differ, the send calls
@@ -1389,32 +1383,6 @@ static void make_mangled_name(reach_method_t* m, pass_opt_t* opt)
 
   m->mangled_name = stringtab(opt->strtab, buf->m);
   printbuf_free(buf);
-}
-
-static const char* make_full_name(reach_type_t* t, reach_method_t* m, pass_opt_t* opt)
-{
-  // Generate the full mangled name.
-  // [pkg$]Type[_Arg1_Arg2]_<mangled name>
-  //
-  // C code calls the methods of a \c_api\ type by the name Type_method. With an
-  // underscore after the type, the symbol of a val method add could be
-  // Type_val_add_www, and that's also the export name of a method called
-  // val_add_www. An export name has only letters, digits and underscores, so
-  // these types get a $ instead. The runtime calls
-  // Main_runtime_override_defaults_oo, so that name stays the same.
-  const char* separator = "_";
-
-  if((ast_id(t->ast) == TK_NOMINAL) &&
-    ast_has_annotation((ast_t*)ast_data(t->ast), "c_api", opt->strtab) &&
-    !((strcmp(t->name, "Main") == 0) &&
-      (strcmp(m->mangled_name, "runtime_override_defaults_oo") == 0)))
-    separator = "$";
-
-  printbuf_t* buf = printbuf_new();
-  printbuf(buf, "%s%s%s", t->name, separator, m->mangled_name);
-  const char* name = stringtab(opt->strtab, buf->m);
-  printbuf_free(buf);
-  return name;
 }
 
 static bool is_abstract(reach_type_t* t)
@@ -1814,7 +1782,8 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
   mangled = new_forwarding_method(m);
   mangled->mangled_name = m->mangled_name;
   mangled->representation_name = m->representation_name;
-  mangled->full_name = make_full_name(t, mangled, opt);
+  mangled->full_name = genname_method(t->name, mangled->mangled_name,
+    opt->strtab);
   mangled->noalloc = noalloc;
 
   mangled->param_count = m->param_count;
@@ -2225,7 +2194,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
   }
 
   make_mangled_name(m, opt);
-  m->full_name = make_full_name(t, m, opt);
+  m->full_name = genname_method(t->name, m->mangled_name, opt->strtab);
 
   // Add to both tables.
   reach_methods_put(&n->r_methods, m);
@@ -4535,7 +4504,7 @@ reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   ast_free_unattached(type);
 
   make_mangled_name(f, opt);
-  f->full_name = make_full_name(t, f, opt);
+  f->full_name = genname_method(t->name, f->mangled_name, opt->strtab);
 
   reach_method_name_t* n = reach_method_name(t,
     ast_name(ast_childidx(m->fun->ast, 1)));

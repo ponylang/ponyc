@@ -66,7 +66,7 @@ TEST_F(CodegenMatchNarrowTest, NarrowedMachineWordMatchedWithoutBox)
 
   TEST_COMPILE(src);
 
-  ASSERT_EQ(allocations("C_box_w_W"), (size_t)0);
+  ASSERT_EQ(allocations("C$box_w_W"), (size_t)0);
 }
 
 TEST_F(CodegenMatchNarrowTest, CaptureOfUnionTypeStillBoxes)
@@ -87,5 +87,5 @@ TEST_F(CodegenMatchNarrowTest, CaptureOfUnionTypeStillBoxes)
 
   TEST_COMPILE(src);
 
-  ASSERT_EQ(allocations("C_box_w_W"), (size_t)1);
+  ASSERT_EQ(allocations("C$box_w_W"), (size_t)1);
 }

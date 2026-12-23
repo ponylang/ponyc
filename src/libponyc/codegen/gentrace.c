@@ -4776,7 +4776,8 @@ static LLVMValueRef trace_as_fun(compile_t* c, int mode, bool routed)
   char name[32];
 
   if(mode == PONY_TRACE_OPAQUE)
-    snprintf(name, sizeof(name), routed ? "TraceTagRouted" : "TraceTag");
+    snprintf(name, sizeof(name), "%s%s",
+      routed ? "TraceTagRouted" : "TraceTag", mode_suffix[mode]);
   else
     snprintf(name, sizeof(name), "%s%s",
       routed ? "TraceAsRouted" : "TraceAs", mode_suffix[mode]);

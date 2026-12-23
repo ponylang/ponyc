@@ -8,7 +8,7 @@
 
 #include "util.h"
 
-// Two packages whose C headers or functions would have the same name.
+// C headers and functions that would have the same name as another one.
 
 #define TEST_COMPILE(src) DO(test_compile(src, "ir"))
 
@@ -328,6 +328,41 @@ TEST_F(ExportNamesTest, PackageWithFunctionOfTheProgram)
 
   EXPECT_TRUE(has_header("Calc_go_export.h"));
   EXPECT_FALSE(has_header("prog_export.h"));
+}
+
+
+TEST_F(ExportNamesTest, MethodWithTheNameThatTheRuntimeCalls)
+{
+  const char* src =
+    "actor \\c_api\\ Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun tag runtime_override_defaults_oo(): U8 => 1";
+
+  TEST_ERRORS_1(src,
+    "this method can't be exported to C as "
+    "'Main_runtime_override_defaults_oo': the runtime calls Main's "
+    "runtime_override_defaults method by that name");
+  DO(check_info_count(0, 1));
+  DO(check_info_at("give the method a different name", 3, 3));
+  DO(check_error_at(0, 3, 3));
+  EXPECT_FALSE(has_header("prog_export.h"));
+}
+
+
+TEST_F(ExportNamesTest, MethodsNearlyNamedLikeTheOneTheRuntimeCalls)
+{
+  // C calls the first one Other_runtime_override_defaults_oo. Main isn't
+  // exported, so C can't call the second one.
+  const char* src =
+    "primitive \\c_api\\ Other\n"
+    "  fun runtime_override_defaults_oo(): U8 => 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun tag runtime_override_defaults_oo(): U8 => 1";
+
+  TEST_COMPILE(src);
+  EXPECT_TRUE(has_header("prog_export.h"));
 }
 
 

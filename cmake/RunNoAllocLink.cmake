@@ -66,19 +66,19 @@ set(_methods_rejected
     "__one_|a heap allocation"
     "__escape_|a heap allocation"
     "__shared_|a heap allocation"
-    "Holder_[a-z]+_create_|a heap allocation"
+    "Holder[$][a-z]+_create_|a heap allocation"
     "__other_|a heap allocation"
     "__ffi_|an FFI call")
 set(_methods_rejected-virtual
-    "Allocator_[a-z]+_made_|a heap allocation"
-    "Callers_[a-z]+_call_notify_|a message send"
-    "Callers_[a-z]+_call_put_|a message send"
-    "Callers_[a-z]+_call_plain_|a virtual call that can allocate"
-    "Callers_[a-z]+_call_hidden_|a heap allocation"
-    "Callers_[a-z]+_call_face_|a heap allocation"
-    "Callers_[a-z]+_call_trait_face_|a heap allocation")
+    "Allocator[$][a-z]+_made_|a heap allocation"
+    "Callers[$][a-z]+_call_notify_|a message send"
+    "Callers[$][a-z]+_call_put_|a message send"
+    "Callers[$][a-z]+_call_plain_|a virtual call that can allocate"
+    "Callers[$][a-z]+_call_hidden_|a heap allocation"
+    "Callers[$][a-z]+_call_face_|a heap allocation"
+    "Callers[$][a-z]+_call_trait_face_|a heap allocation")
 set(_methods_rejected-recursive
-    "Callers_[a-z]+_call_|a virtual call that can allocate")
+    "Callers[$][a-z]+_call_|a virtual call that can allocate")
 set(_methods_rejected-runtime
     "_prim_make_|a heap allocation"
     "_prim_create_|an actor creation"

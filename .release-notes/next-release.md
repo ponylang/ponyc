@@ -4481,9 +4481,9 @@ actor Main
 Now every release build runs the check. A default release build of this program fails to link with these errors:
 
 ```
-function 'Main_box__make_Zo' is marked \noalloc\ but performs a heap allocation
-function 'Main_ref__make_Zo' is marked \noalloc\ but performs a heap allocation
-function 'Main_val__make_Zo' is marked \noalloc\ but performs a heap allocation
+function 'Main$box__make_Zo' is marked \noalloc\ but performs a heap allocation
+function 'Main$ref__make_Zo' is marked \noalloc\ but performs a heap allocation
+function 'Main$val__make_Zo' is marked \noalloc\ but performs a heap allocation
 ```
 
 Debug builds (`-d`) still don't run the check.

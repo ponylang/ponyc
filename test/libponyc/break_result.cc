@@ -858,7 +858,7 @@ TEST_F(BreakResultTest, CodegenNoIncRcActorBreakInDiscardedWhile)
     "    None";
 
   TEST_COMPILE(src);
-  DO(expect_pony_create_no_inc_rc("Main_box_run", true));
+  DO(expect_pony_create_no_inc_rc("Main$box_run", true));
 }
 
 TEST_F(BreakResultTest, CodegenIncRcActorBreakInUsedWhile)
@@ -875,7 +875,7 @@ TEST_F(BreakResultTest, CodegenIncRcActorBreakInUsedWhile)
     "    None";
 
   TEST_COMPILE(src);
-  DO(expect_pony_create_no_inc_rc("Main_box_run", false));
+  DO(expect_pony_create_no_inc_rc("Main$box_run", false));
 }
 
 TEST_F(BreakResultTest, CodegenDiscardedBreakWithTryThenAndWithCleanup)
