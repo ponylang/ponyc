@@ -545,6 +545,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Show the call in errors for the use of a consumed field ([PR #8512](https://github.com/ponylang/ponyc/pull/8512))
 - Fix programs crashing at startup on OpenBSD on recent CPUs ([PR #8514](https://github.com/ponylang/ponyc/pull/8514))
 - Fix captures that lost the alias of a type parameter ([PR #8527](https://github.com/ponylang/ponyc/pull/8527))
+- Accept `this` in a `repeat` condition that can't run during construction ([PR #8536](https://github.com/ponylang/ponyc/pull/8536))
 
 ### Added
 
