@@ -45,6 +45,7 @@ primitive SelectionRanges
     | let written: AST box => return collect(written, doc_path, cursor)
     end
 
+    let columns = Columns(node)
     // 1. Collect the ancestor chain, innermost first.
     let chain: Array[AST box] = Array[AST box].create(16)
     var current: (AST box | None) = node
@@ -95,7 +96,7 @@ primitive SelectionRanges
         else
           continue
         end
-      match \exhaustive\ ASTSourceSpan(n, doc_path, SiblingBound(n))
+      match \exhaustive\ ASTSourceSpan(n, doc_path, columns, SiblingBound(n))
       | (let first: Position, let last: Position) =>
         // Note: no clamped-start correction here, unlike _symbol_ranges and
         // _node_location. Selection ranges must grow outward — an ancestor's
@@ -131,7 +132,7 @@ primitive SelectionRanges
         last_el = el
         last_ec = ec
         let range_json =
-          Columns(node).range(s, e)
+          columns.range(s, e)
           .to_json()
         result =
           match \exhaustive\ result

@@ -145,7 +145,7 @@ class \nodoc\ iso _NonAsciiOutlineTest is UnitTest
       _server,
       "non_ascii/non_ascii.pony",
       [ _DocSymRangeChecker(
-          "NonAscii", None, (3, 11, 8, 38), (3, 17, 3, 25))
+          "NonAscii", None, (3, 11, 8, 39), (3, 17, 3, 25))
         _DocSymRangeChecker(
           "greet", "NonAscii", (4, 13, 5, 21), (4, 17, 4, 22))
         _SelectionRangeChecker(
@@ -178,8 +178,7 @@ class \nodoc\ iso _NonAsciiHintsTest is UnitTest
 
 class \nodoc\ iso _NonAsciiCallHierarchyTest is UnitTest
   """
-  The items and the calls have the range of their text. The range of a method
-  ends before a closing bracket.
+  The items and the calls have the range of their text.
   """
   let _server: _LspTestServer
 
@@ -219,7 +218,7 @@ class \nodoc\ iso _NonAsciiCallHierarchyTest is UnitTest
               workspace_dir,
               path,
               (11, 6, 11, 17),
-              (11, 2, 14, 59)),
+              (11, 2, 14, 60)),
               [ (13, 32, 13, 37)
                 (14, 45, 14, 50) ])
             _CHierExpected(
@@ -230,7 +229,7 @@ class \nodoc\ iso _NonAsciiCallHierarchyTest is UnitTest
               workspace_dir,
               path,
               (16, 6, 16, 16),
-              (16, 2, 17, 32)),
+              (16, 2, 17, 33)),
               [(17, 23, 17, 28)]) ])
         _CHierCallsChecker(
           Methods.call_hierarchy().outgoing_calls(),
@@ -274,7 +273,7 @@ class \nodoc\ iso _NonAsciiTypeHierarchyTest is UnitTest
               workspace_dir,
               path,
               (3, 17, 3, 25),
-              (3, 11, 8, 38)))
+              (3, 11, 8, 39)))
         _THierItemsChecker(
           Methods.type_hierarchy().supertypes(),
           workspace_dir,
@@ -298,4 +297,4 @@ class \nodoc\ iso _NonAsciiTypeHierarchyTest is UnitTest
               workspace_dir,
               path,
               (3, 17, 3, 25),
-              (3, 11, 8, 38)) ]) ])
+              (3, 11, 8, 39)) ]) ])

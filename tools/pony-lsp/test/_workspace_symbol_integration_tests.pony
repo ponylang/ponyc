@@ -224,7 +224,7 @@ class \nodoc\ iso _WsSymRangeTest is UnitTest
         _WsSymRangeChecker(
           "_name", "_name", "_WsSymHost", (7, 2, 7, 19))
         _WsSymRangeChecker(
-          "_inner", "_inner", "_WsSymHost", (8, 2, 8, 27))
+          "_inner", "_inner", "_WsSymHost", (8, 2, 8, 25))
         _WsSymRangeChecker(
           "create", "create", "_WsSymHost", (10, 2, 11, 14))
         _WsSymRangeChecker(

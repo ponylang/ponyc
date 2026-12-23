@@ -5,7 +5,7 @@ primitive SiblingBound
   Finds where the closest sibling that is written after a node starts. Each
   version of a specialized method counts as a sibling. Methods that a type
   inherits and types that the compiler made don't count, because they are
-  written somewhere else.
+  written somewhere else. A part that isn't written doesn't count either.
 
   Pass as `max_pos` to `ASTSourceSpan` to cap span computation at the
   start of that sibling. This prevents synthesized-constructor end-bleed: ponyc
@@ -35,6 +35,8 @@ primitive SiblingBound
     for sibling in siblings do
       if sibling == node then past_node = true end
       if sibling == n then continue end
+      // `tk_none` stands for something that isn't written.
+      if sibling.id() == TokenIds.tk_none() then continue end
       // A group is in the place of its first version. The others can be written
       // after `n`, even if the group is before `n`.
       if past_node or (sibling.id() == TokenIds.tk_methodgroup()) then

@@ -38,6 +38,7 @@ actor \nodoc\ Main is TestList
     _AwaitingCompilationTests.make().tests(test)
     _SettingsTests.make().tests(test)
     _ColumnsTests.make().tests(test)
+    _SourceScannerTests.make().tests(test)
     _SymbolKindsTests.make().tests(test)
     _HoverFormatterTests.make().tests(test)
     _DiagnosticTests.make().tests(test)

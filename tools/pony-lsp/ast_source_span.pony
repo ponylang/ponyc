@@ -10,22 +10,18 @@ primitive ASTSourceSpan
   such as inferred ones, are excluded too. The code of a lambda or an object
   literal is included, although the compiler moves it to a type of its own.
 
+  The AST doesn't have the brackets around code or the `end` of a block. For
+  each bracket in the span, the span includes the other one, and for each block
+  its `end`.
+
   The optional `max_pos` parameter caps the end of the computed span:
   only descendants whose end position is strictly less than `max_pos`
-  contribute to `_max`. Pass the start position of the next sibling
+  contribute to it. Pass the start position of the next sibling
   entity or member to prevent synthesized constructors (ponyc inserts them for
   bare primitives, bare classes, etc.) from inflating the entity's range
   into the next entity's lines.
 
-  A second guard caps the final `_max` column to the actual length of
-  that source line. Synthesized constructors for entities with explicit
-  members and desugared value expressions (e.g. `None => None`) can
-  produce `end_pos()` values past the actual line end. Reading the
-  source text caps the column to a position that exists in the file.
-
-  Seeded with the node's own position and end_pos (if any) so that
-  declaration keywords (tk_fun, tk_class, etc.) are included even though
-  they are the node's token rather than a child.
+  `columns` is for the file `doc_path`.
 
   Note: AST.span() short-circuits on keyword tokens returning only the
   keyword extent; this helper always scans children to get the full body
@@ -39,6 +35,7 @@ primitive ASTSourceSpan
   fun apply(
     n: AST box,
     doc_path: String val,
+    columns: Columns,
     max_pos: (Position | None) = None)
     : ((Position, Position) | None)
   =>
@@ -47,14 +44,37 @@ primitive ASTSourceSpan
     `Position` units (1-based line, 1-based column, end inclusive), or
     `None` if the computed span is inverted.
     """
-    // Seed with this node's own extent. Declaration nodes like tk_fun and
-    // tk_class have end_pos() set to their keyword's last column — include
+    match \exhaustive\ without_end(n, doc_path, columns, max_pos)
+    | (let first: Position, let last: Position) =>
+      try
+        (let first', let last') =
+          SourceScanner.balance(
+            columns.source, columns.index(first), columns.index(last))?
+        (columns.position_at(first'), columns.position_at(last'))
+      else
+        (first, last)
+      end
+    | None => None
+    end
+
+  fun without_end(
+    n: AST box,
+    doc_path: String val,
+    columns: Columns,
+    max_pos: (Position | None) = None)
+    : ((Position, Position) | None)
+  =>
+    """
+    Compute the span of `n` like `apply`, but without the brackets and the
+    `end` that aren't in the AST.
+    """
+    // Declaration nodes like tk_fun and tk_class are their keyword. Include
     // that so the keyword itself is covered even if no children are visited.
     let n_start = n.position()
     let n_end =
-      match \exhaustive\ n.end_pos()
-      | let ep: Position => ep
-      | None => n_start
+      match \exhaustive\ _parameters(n, columns)
+      | let position: Position => position
+      | None => _token_end(n, columns)
       end
 
     let visitor =
@@ -94,9 +114,9 @@ primitive ASTSourceSpan
             _min = pos
           end
           let child_ep =
-            match \exhaustive\ child.end_pos()
-            | let ep: Position => ep
-            | None => pos
+            match \exhaustive\ ASTSourceSpan._parameters(child, columns)
+            | let position: Position => position
+            | None => ASTSourceSpan._token_end(child, columns)
             end
           // Only extend _max if child_ep is within the allowed bound.
           // This prevents synthesized constructors (whose body tokens
@@ -130,58 +150,63 @@ primitive ASTSourceSpan
     n.visit(SkipUnwrittenTypes(visitor))
 
     let min = visitor.min()
-    let max =
-      match \exhaustive\ n.source_contents()
-      | let src: String box => _cap_to_line_length(src, visitor.max())
-      | None => visitor.max()
-      end
+    let max = visitor.max()
     if min <= max then
       (min, max)
     else
       None
     end
 
-  fun _cap_to_line_length(src: String box, pos: Position): Position =>
+  fun _token_end(n: AST box, columns: Columns): Position =>
     """
-    Cap pos.column() to the number of bytes on that line in src.
-    Guards against synthesized-node end_pos() overshoots past line end.
+    Return the position of the last character of the token of `n`.
+
+    The compiler adds words that aren't in the source, such as the `create` in
+    `Foo(1)` and the capability of a type. They have the position of another
+    token, and its length or none. A name can have no length too, although it's
+    in the source, such as a variable that a lambda captures. So this is the
+    end of what is in the source at the position.
     """
-    if pos.line() == 0 then
-      return pos
+    if n.id() == TokenIds.tk_string() then
+      return try n.end_pos() as Position else n.position() end
     end
-    try
-      let tgt = pos.line()
-      let line_len: USize =
-        if tgt <= 1 then
-          try
-            src.find("\n")?.usize()
-          else
-            src.size()
-          end
-        else
-          // nth=k finds the (k+1)th newline (0-indexed)
-          let prev_nl = src.find("\n" where nth = (tgt - 2))?.usize()
-          let ls = prev_nl + 1
-          try
-            src.find("\n" where nth = (tgt - 1))?.usize() - ls
-          else
-            src.size() - ls
-          end
+    var size = n.token_len()
+    if size == 0 then
+      let start = columns.index(n.position())
+      size = (SourceScanner.skip_name(columns.source, start) - start).max(1)
+    end
+    Position(n.line(), (n.pos() + size) - 1)
+
+  fun _parameters(n: AST box, columns: Columns): (Position | None) =>
+    """
+    Return the position of the `(` of the parameters if `n` is a method without
+    any. They aren't in the AST, and can be the end of the method. A method that
+    the compiler added has none in the source.
+    """
+    match n.id()
+    | TokenIds.tk_fun() | TokenIds.tk_be() | TokenIds.tk_new() =>
+      try
+        let start = columns.index(n.position())
+        let keyword =
+          columns.source.substring(
+            start.isize(),
+            SourceScanner.skip_name(columns.source, start).isize())
+        if
+          (n(3)?.id() == TokenIds.tk_none()) and
+          ((keyword == "fun") or (keyword == "be") or (keyword == "new"))
+        then
+          let name_end = columns.index(_token_end(n(1)?, columns))
+          columns.position_at(
+            SourceScanner.parameters(columns.source, name_end + 1)?)
         end
-      if (line_len > 0) and (pos.column() > line_len) then
-        Position(tgt, line_len)
-      else
-        pos
       end
-    else
-      pos
     end
 
 primitive ASTClampedRange
   """
   Computes a clamped `LspPositionRange` from an AST node.
 
-  Calls `ASTSourceSpan(node, doc_path, max_pos)` to get the full source
+  Calls `ASTSourceSpan(node, doc_path, columns, max_pos)` to get the full source
   extent, then clamps the start to `node.position()`. The clamp prevents
   positions from referenced types earlier in the file (e.g. in `type`
   aliases) from pulling the start before the declaration keyword.
@@ -197,7 +222,7 @@ primitive ASTClampedRange
     max_pos: (Position | None) = None)
     : (LspPositionRange | None)
   =>
-    match \exhaustive\ ASTSourceSpan(node, doc_path, max_pos)
+    match \exhaustive\ ASTSourceSpan(node, doc_path, columns, max_pos)
     | (let s: Position, let e: Position) =>
       let n_pos = node.position()
       let clamped_start = if s < n_pos then n_pos else s end

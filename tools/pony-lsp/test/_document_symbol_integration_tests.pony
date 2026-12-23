@@ -27,6 +27,7 @@ primitive \nodoc\ _DocumentSymbolIntegrationTests is TestList
     test(_DocSymPrimitivePartialSynthesisTest.create(server))
     test(_DocSymLambdaMembersTest.create(server))
     test(_DocSymSpecializedMethodTest.create(server))
+    test(_DocSymMethodEndsTest.create(server))
 
 class \nodoc\ iso _DocSymContainmentTest is UnitTest
   """
@@ -446,6 +447,60 @@ class \nodoc\ iso _DocSymSpecializedMethodTest is UnitTest
             (25, 30)   // trait _DsLaterTrait
             (26, 27)   // inherited
             (29, 30) ]) ]) // inherited iftype
+
+class \nodoc\ iso _DocSymMethodEndsTest is UnitTest
+  """
+  The brackets of an empty parameter list, a closing bracket and the `end` of a
+  block aren't in the AST. The range of a method that ends with one has it.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "document_symbol/integration/method_ends"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "document_symbol/_ds_method_ends.pony",
+      [ _DocSymRangeChecker(
+          "no_parameters",
+          "_DsMethodEnds",
+          (1, 2, 1, 20),
+          (1, 5, 1, 18))
+        _DocSymRangeChecker(
+          "type_parameters",
+          "_DsMethodEnds",
+          (2, 2, 2, 34),
+          (2, 5, 2, 20))
+        _DocSymRangeChecker(
+          "in_brackets",
+          "_DsMethodEnds",
+          (3, 2, 7, 8),
+          (3, 6, 3, 17))
+        _DocSymRangeChecker(
+          "one_line",
+          "_DsMethodEnds",
+          (8, 2, 8, 71),
+          (8, 6, 8, 14))
+        _DocSymRangeChecker(
+          "last_line",
+          "_DsMethodEnds",
+          (9, 2, 12, 7),
+          (9, 6, 9, 15))
+        _DocSymRangeChecker(
+          "_DsMethodEnds",
+          None,
+          (0, 0, 12, 7),
+          (0, 6, 0, 19))
+        _DocSymRangeChecker(
+          "intrinsic",
+          "_DsIntrinsic",
+          (15, 2, 15, 44),
+          (15, 6, 15, 15)) ])
 
 class val _DocSymContainmentChecker
   """

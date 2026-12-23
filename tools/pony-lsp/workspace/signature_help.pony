@@ -372,7 +372,9 @@ primitive SignatureHelp
     let first_arg = first_seq.child() as AST box
     // AST.span() starts at the operator for `x is y`, `x as T` and `x = y`.
     let start =
-      match \exhaustive\ ASTSourceSpan(first_arg, call.source_file() as String)
+      match \exhaustive\
+        ASTSourceSpan.without_end(
+          first_arg, call.source_file() as String, Columns(call))
       | (let s: Position, _) => s
       | None => first_arg.position()
       end

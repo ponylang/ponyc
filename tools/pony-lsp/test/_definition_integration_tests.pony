@@ -58,7 +58,7 @@ class \nodoc\ iso _DefinitionThisIntegrationTest is UnitTest
       _server,
       "definition/_class.pony",
       [ // `this` in method body → enclosing class declaration
-        _DefinitionChecker(13, 4, [("_class.pony", (0, 0), (13, 13))])])
+        _DefinitionChecker(13, 4, [("_class.pony", (0, 0), (13, 14))])])
 
 class \nodoc\ iso _DefinitionKeywordsIntegrationTest is UnitTest
   let _server: _LspTestServer
@@ -157,7 +157,7 @@ class \nodoc\ iso _DefinitionGenericsIntegrationTest is UnitTest
         _DefinitionChecker(
           19,
           22,
-          [("_generics.pony", (19, 12), (19, 16))])])
+          [("_generics.pony", (19, 12), (19, 13))])])
 
 class \nodoc\ iso _DefinitionTupleIntegrationTest is UnitTest
   let _server: _LspTestServer
@@ -173,7 +173,7 @@ class \nodoc\ iso _DefinitionTupleIntegrationTest is UnitTest
       _server,
       "definition/_tuple.pony",
       [ // `_1` tuple element access → `let pair` declaration
-        _DefinitionChecker(16, 9, [("_tuple.pony", (15, 4), (15, 26))])])
+        _DefinitionChecker(16, 9, [("_tuple.pony", (15, 4), (15, 27))])])
 
 class \nodoc\ iso _DefinitionTypeAliasIntegrationTest is UnitTest
   let _server: _LspTestServer
