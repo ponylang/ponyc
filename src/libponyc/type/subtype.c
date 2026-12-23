@@ -5765,6 +5765,12 @@ bool is_subtype_fun_ignore_concrete(ast_t* sub, ast_t* super,
 
 bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
 {
+  // A type is the same type as itself. The subtype checks below compare type
+  // arguments level by level, and the recursion-divergence guard can stop them
+  // before they find that.
+  if(type_assume_same(a, b, true))
+    return true;
+
   size_t saved_exp = expansive_guard_stops;
   size_t saved_nm = non_monotone_guard_stops;
   bool saved_poisoned = subtype_cache_subtree_poisoned_get();

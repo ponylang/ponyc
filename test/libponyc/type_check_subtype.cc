@@ -5628,3 +5628,236 @@ TEST_F(SubTypeTest, TypeArgumentThatBoundsItsConstraintIsRejected)
 
   TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
+
+// `C[C[...C[inner]...]]` with `depth` times C.
+static std::string nested_type(const char* c, size_t depth, const char* inner)
+{
+  std::string type(inner);
+
+  for(size_t i = 0; i < depth; i++)
+    type = std::string(c) + "[" + type + "]";
+
+  return type;
+}
+
+// The recursion-divergence guard stops a check that compares one definition
+// this deep. Two types that are written the same way don't need that check.
+TEST_F(SubTypeTest, DeeplyNestedTypeIsItself)
+{
+  std::string deep = nested_type("C", 5, "U8");
+  std::string deeper = nested_type("C", 40, "U8");
+  std::string src =
+    "class C[X]\n"
+    "interface Test\n"
+    "  fun z(a: " + deep + ", b: " + deep + ",\n"
+    "    c: " + deeper + ", d: " + deeper + ")\n";
+
+  TEST_COMPILE(src.c_str());
+
+  bool stopped = true;
+  ASSERT_TRUE(is_subtype_noting_guard(type_of("a"), type_of("b"), &stopped,
+    &opt));
+  ASSERT_FALSE(stopped);
+  ASSERT_TRUE(is_eqtype(type_of("a"), type_of("b"), NULL, &opt));
+  ASSERT_TRUE(is_subtype(type_of("c"), type_of("d"), NULL, &opt));
+  ASSERT_TRUE(is_eqtype(type_of("c"), type_of("d"), NULL, &opt));
+}
+
+TEST_F(SubTypeTest, DeeplyNestedTypeArgumentOfEachKindOfTypeIsItself)
+{
+  const char* kinds[] = {"class", "actor", "struct", "primitive", "trait",
+    "interface"};
+
+  for(size_t i = 0; i < (sizeof(kinds) / sizeof(kinds[0])); i++)
+  {
+    SCOPED_TRACE(kinds[i]);
+    std::string type = "K[" + nested_type("C", 5, "U8") + "]";
+    std::string src =
+      "class C[X]\n" +
+      std::string(kinds[i]) + " K[X]\n"
+      "interface Test\n"
+      "  fun z(a: " + type + ", b: " + type + ",\n"
+      "    c: (" + type + ", U8), d: (" + type + ", U8))\n";
+
+    TEST_COMPILE(src.c_str());
+
+    ASSERT_TRUE(is_subtype(type_of("a"), type_of("b"), NULL, &opt));
+    ASSERT_TRUE(is_eqtype(type_of("a"), type_of("b"), NULL, &opt));
+    ASSERT_TRUE(is_eqtype(type_of("c"), type_of("d"), NULL, &opt));
+  }
+}
+
+TEST_F(SubTypeTest, DeeplyNestedTypeProvidesTraitWithSameTypeArgument)
+{
+  std::string deep = nested_type("C", 5, "U8");
+  std::string src =
+    "trait T[X]\n"
+    "class C[X] is T[X]\n"
+    "interface Test\n"
+    "  fun z(a: C[" + deep + "], b: T[" + deep + "])\n";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_TRUE(is_subtype(type_of("a"), type_of("b"), NULL, &opt));
+  ASSERT_FALSE(is_subtype(type_of("b"), type_of("a"), NULL, &opt));
+}
+
+TEST_F(SubTypeTest, DeeplyNestedUnionInAnotherOrderIsTheSameType)
+{
+  std::string src =
+    "class C[X]\n"
+    "interface Test\n"
+    "  fun z(a: " + nested_type("C", 5, "(U8 | None)") + ",\n"
+    "    b: " + nested_type("C", 5, "(None | U8)") + ")\n";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_TRUE(is_eqtype(type_of("a"), type_of("b"), NULL, &opt));
+}
+
+TEST_F(SubTypeTest, NestedTypesWithDifferentInnermostTypeDiffer)
+{
+  // The guard doesn't stop a check of types that nest four deep, so the answer
+  // is a definite no. At five levels it is no because the check stops.
+  // TODO: expect a definite no at five levels too when ponylang/ponyc#7553 is
+  // fixed.
+  for(size_t depth = 4; depth <= 5; depth++)
+  {
+    SCOPED_TRACE(depth);
+    std::string src =
+      "class C[X]\n"
+      "class D\n"
+      "interface Test\n"
+      "  fun z(a: " + nested_type("C", depth, "D val") + ",\n"
+      "    b: " + nested_type("C", depth, "U8") + ",\n"
+      "    c: " + nested_type("C", depth, "D ref") + ")\n";
+
+    TEST_COMPILE(src.c_str());
+
+    bool stopped = false;
+    ASSERT_FALSE(is_subtype_noting_guard(type_of("a"), type_of("b"), &stopped,
+      &opt));
+    ASSERT_EQ(depth == 5, stopped);
+    ASSERT_FALSE(is_subtype_noting_guard(type_of("a"), type_of("c"), &stopped,
+      &opt));
+    ASSERT_EQ(depth == 5, stopped);
+    ASSERT_FALSE(is_eqtype(type_of("a"), type_of("b"), NULL, &opt));
+    ASSERT_FALSE(is_eqtype(type_of("a"), type_of("c"), NULL, &opt));
+  }
+}
+
+// TODO: expect that `c` and `d` are the same type when ponylang/ponyc#7553 is
+// fixed. `Byte` is an alias of `U8`, so they are the same type.
+TEST_F(SubTypeTest, DeeplyNestedAliasIsNotFoundToBeItsType)
+{
+  std::string src =
+    "type Byte is U8\n"
+    "class C[X]\n"
+    "interface Test\n"
+    "  fun z(a: " + nested_type("C", 4, "Byte") + ",\n"
+    "    b: " + nested_type("C", 4, "U8") + ",\n"
+    "    c: " + nested_type("C", 5, "Byte") + ",\n"
+    "    d: " + nested_type("C", 5, "U8") + ")\n";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_TRUE(is_eqtype(type_of("a"), type_of("b"), NULL, &opt));
+
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("c"), type_of("d"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+}
+
+TEST_F(SubTypeTest, TypeWithRecursiveAliasesIsItself)
+{
+  const char* src =
+    "class C[X]\n"
+    "primitive N0\n"
+    "primitive N1\n"
+    "primitive N2\n"
+    "primitive N3\n"
+    "type E0 is (N0 | C[E0] | C[E1])\n"
+    "type E1 is (N1 | C[E1] | C[E2])\n"
+    "type E2 is (N2 | C[E2] | C[E3])\n"
+    "type E3 is (N3 | C[E3] | C[E0])\n"
+    "interface Test\n"
+    "  fun z(a: C[C[C[E0]]], b: C[C[C[E0]]])\n";
+
+  TEST_COMPILE(src);
+
+  bool stopped = true;
+  ASSERT_TRUE(is_subtype_noting_guard(type_of("a"), type_of("b"), &stopped,
+    &opt));
+  ASSERT_FALSE(stopped);
+  ASSERT_TRUE(is_eqtype(type_of("a"), type_of("b"), NULL, &opt));
+}
+
+// TODO: accept this when ponylang/ponyc#7553 is fixed. It compiles when the
+// types nest four deep.
+TEST_F(SubTypeTest, DeeplyNestedClassAsDeeplyNestedInterfaceIsRejected)
+{
+  std::string src =
+    "interface val I[X: Any val]\n"
+    "  fun f(): X\n"
+    "class val C[X: Any val]\n"
+    "  let _x: X\n"
+    "  new val create(x: X) => _x = x\n"
+    "  fun f(): X => _x\n"
+    "primitive P\n"
+    "  fun m(c: " + nested_type("C", 5, "None") + "): " +
+      nested_type("I", 5, "None") + " => c\n";
+
+  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+}
+
+// Each written lambda type is an interface of its own.
+// TODO: accept this when ponylang/ponyc#7553 is fixed. It compiles when the
+// types nest four deep.
+TEST_F(SubTypeTest, DeeplyNestedLambdaTypeWrittenTwiceIsRejected)
+{
+  std::string type = nested_type("C", 5, "{(U8): U8} val");
+  std::string src =
+    "class C[X]\n"
+    "primitive P\n"
+    "  fun m(c: " + type + "): " + type + " => c\n";
+
+  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+}
+
+// The viewpoint gives String box here.
+// TODO: accept this when ponylang/ponyc#7553 is fixed. It compiles when the
+// types nest four deep.
+TEST_F(SubTypeTest, DeeplyNestedTypeThroughViewpointAsItselfIsRejected)
+{
+  std::string view = nested_type("C", 5, "this->A");
+  std::string src =
+    "class C[X]\n"
+    "class K[A]\n"
+    "  fun h(): " + view + " => " + view + "\n"
+    "primitive P\n"
+    "  fun m(k: K[String ref] box): " + nested_type("C", 5, "String box") +
+      " => k.h()\n";
+
+  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+}
+
+// A viewpoint through a type parameter that can be tag isn't a valid type
+// argument, although the two sides are written the same way. The assignment has
+// no error of its own, because its two sides are the same type.
+TEST_F(SubTypeTest, ViewpointThroughTagIsNotAValidTypeArgument)
+{
+  const char* src =
+    "class G[T]\n"
+    "class C[T: Any #any]\n"
+    "  fun f[U: Any #any](g: G[U->T]) =>\n"
+    "    let x: G[U->T] = g\n";
+
+  const char* errs[] = {
+    "type argument is outside its constraint",
+    "type argument is outside its constraint",
+    NULL
+  };
+
+  DO(test_expected_errors(src, "expr", errs));
+}
