@@ -115,8 +115,36 @@ primitive Literals
     """
     // Matches `LAMBDA_OBJECT_ANNOTATION` in `src/libponyc/expr/lambda.h`. If
     // the string differs, the call hierarchy shows a lambda as a caller of its
-    // own, and a range can include a type that isn't written.
+    // own, a range can include a type that isn't written, and a capture list
+    // has no inlay hints.
     entity.has_annotation("ponyint_lambda_object")
+
+  fun is_implicit_capture(field: AST box): Bool =>
+    """
+    Return whether the compiler added `field` to the type that it made for a
+    literal, because the literal uses a variable from outside of it. The field
+    is at the first use of the variable. This is false for a variable in the
+    capture list of a lambda.
+    """
+    // Matches the positions of the fields that `capture_by_name` and
+    // `make_capture_field` build in `src/libponyc/expr/lambda.c`. If they
+    // differ, there are inlay hints where a captured variable is used, or none
+    // in a capture list.
+    try
+      // A written field is at its `let`, `var` or `embed`.
+      if field.position() != field(0)?.position() then return false end
+      let entity = Members.entity_of(field) as AST
+      if not is_lambda(entity) then return true end
+      let finder =
+        object ref is ASTVisitor
+          fun ref visit(ast: AST box): VisitResult =>
+            if ast.position() == field.position() then Stop else Continue end
+        end
+      for part in code(entity).values() do
+        if part.visit(finder) is Stop then return true end
+      end
+    end
+    false
 
   fun code(literal: AST box): Array[AST] =>
     """

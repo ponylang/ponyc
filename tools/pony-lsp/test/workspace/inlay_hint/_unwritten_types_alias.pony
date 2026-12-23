@@ -1,0 +1,34 @@
+// The alias is where `_unwritten_types.pony` has `U8` in a comment.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+type _HintSmall is   U8

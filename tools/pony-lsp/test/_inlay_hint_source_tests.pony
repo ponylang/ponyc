@@ -362,6 +362,9 @@ class \nodoc\ iso _InlayHintSourceExplicitReturnTypeSkipTest is UnitTest
       h.assert_true(InlayHintSource.has_explicit_return_type(" ?: String", 0)?)
       // spaces and '?' are skipped before '=>'
       h.assert_false(InlayHintSource.has_explicit_return_type(" ? =>", 0)?)
+      // the condition of a specialized method comes after the return type
+      h.assert_false(
+        InlayHintSource.has_explicit_return_type(" iftype A <: U8 =>", 0)?)
     else
       h.fail("unexpected error")
     end

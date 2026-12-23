@@ -647,6 +647,9 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
   if(ast_parent(value) != NULL)
     ast_take(value);
 
+  // The field is at the capture. `Literals.is_implicit_capture` in
+  // tools/pony-lsp/literals.pony finds the fields of variables that aren't in a
+  // capture list by their position, which is a use.
   BUILD(field, id_node,
     NODE(TK_FVAR,
       TREE(id_node)
@@ -1584,6 +1587,8 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
   const char* field_name =
     renamed ? module_hygienic_id(&opt->check, opt) : name;
 
+  // The field is at the use. `Literals.is_implicit_capture` in
+  // tools/pony-lsp/literals.pony matches this position.
   BUILD(field, ast,
     NODE(TK_FVAR,
       NICE_ID(field_name, name)

@@ -239,7 +239,7 @@ primitive InlayHintSource
     """
     Scans from after_paren to determine the function return type syntax.
     Returns true if ':' is found before '=>' (explicit return type).
-    Returns false if '=>' is found first (inferred return type).
+    Returns false if '=>' or `iftype` is found first (inferred return type).
     Errors on unexpected input.
 
     Note: line and block comments are not handled. A `//` or `/* */`
@@ -261,7 +261,8 @@ primitive InlayHintSource
       | ' ' | '\t' | '?' | '\n' =>
         j = j + 1
       else
-        error
+        // The condition of a specialized method comes after the return type.
+        if src.at("iftype", j.isize()) then return false else error end
       end
     end
     error
