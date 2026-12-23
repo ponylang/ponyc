@@ -3567,8 +3567,8 @@ static bool refer_repeat_statuses(pass_opt_t* opt, ast_t* ast)
     refer_inherit_branch(opt, ast, body);
   }
 
-  // Variable state follows true static reachability even for an explicit else,
-  // unlike repeat_has_else (which keeps explicit else clauses in the type).
+  // Variable state follows static reachability. The expr pass rejects a written
+  // else that isn't reached.
   bool else_reached = ast_checkflag(body, AST_FLAG_MAY_CONTINUE) ||
     ast_checkflag(cond, AST_FLAG_MAY_CONTINUE) ||
     loop_breaks_without_value(ast);

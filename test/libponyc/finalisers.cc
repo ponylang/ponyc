@@ -787,3 +787,36 @@ TEST_F(FinalisersTest, ConstraintWithATraitAndAClass)
     }
   }
 }
+
+TEST_F(FinalisersTest, SendInRepeatConditionThatNothingRuns)
+{
+  // S.apply makes an actor, and so does A by itself.
+  for(const char* send : {"S()", "A"})
+  {
+    for(bool live : {false, true})
+    {
+      TearDown();
+      SetUp();
+      std::string src =
+        "actor A\n"
+        "primitive S\n"
+        "  fun apply() => A\n"
+        "class C\n"
+        "  var c: Bool = true\n"
+        "  fun _final() =>\n"
+        "    repeat\n";
+      src += live ? "      if c then continue end\n" : "";
+      src += "      break\n    until\n      ";
+      src += send;
+      src += "\n      true\n    end";
+      SCOPED_TRACE(src);
+
+      if(live)
+      {
+        TEST_ERRORS_1(src.c_str(), "_final cannot create actors or send messages");
+      } else {
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
+}

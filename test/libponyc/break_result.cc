@@ -358,8 +358,6 @@ TEST_F(BreakResultTest, BareLambdaUnionBreakInRepeatCondition)
     "        else\n"
     "          true\n"
     "        end\n"
-    "      else\n"
-    "        @{(x: T2): U32 => 0}\n"
     "      end\n"
     "    None\n";
 

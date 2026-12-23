@@ -1030,6 +1030,11 @@ void ast_clearmightsend(ast_t* ast)
   ast_clearflag(ast, AST_FLAG_MIGHT_SEND);
 }
 
+void ast_inheritflags_from(ast_t* ast, ast_t* child)
+{
+  ast_setflag(ast, child->flags & AST_INHERIT_FLAGS);
+}
+
 void ast_inheritflags(ast_t* ast)
 {
   pony_assert(ast != NULL);
@@ -1038,7 +1043,7 @@ void ast_inheritflags(ast_t* ast)
 #endif
 
   for(ast_t* child = ast->child; child != NULL; child = ast_sibling(child))
-    ast_setflag(ast, child->flags & AST_INHERIT_FLAGS);
+    ast_inheritflags_from(ast, child);
 }
 
 int ast_checkflag(ast_t* ast, uint32_t flag)

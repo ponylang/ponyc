@@ -516,7 +516,7 @@ TEST_F(UnionMemberTest, UsedRepeatValue)
     "struct S\n"
     "primitive P\n"
     "  fun f(c: Bool, s: S) =>\n"
-    "    let x = repeat s until c else None end\n"
+    "    let x = repeat if c then break end; s until c else None end\n"
     "    None\n"
     MAIN;
 
@@ -739,7 +739,7 @@ TEST_F(UnionMemberTest, BareLambdaBranchesOfEachControlFlowExpression)
     "match c | true => " L1 " else " L2 " end",
     "match c | true => " L1 " | false => " L2 " end",
     "while c do " L1 " else " L2 " end",
-    "repeat " L1 " until c else " L2 " end",
+    "repeat if d then break end; " L1 " until c else " L2 " end",
     "for i in [as U8: 1].values() do " L1 " else " L2 " end",
     "try if c then error end; " L1 " else " L2 " end",
     "try if c then error end; " L1 " else " L2 " then None end",
@@ -1094,7 +1094,7 @@ TEST_F(UnionMemberTest, BareLambdaBranchesWithDifferentSignaturesOfEachForm)
     "match c | true => " L1 " else " LB " end",
     "while c do " L1 " else " LB " end",
     "while c do if d then break " LB " end; " L1 " else " L2 " end",
-    "repeat " L1 " until c else " LB " end",
+    "repeat if d then break end; " L1 " until c else " LB " end",
     "for i in [as U8: 1].values() do " L1 " else " LB " end",
     "try if c then error end; " L1 " else " LB " end",
     "try if c then error end; " L1 " else " LB " then None end",
@@ -1295,7 +1295,7 @@ NO_EXPECTED_TYPE_TEST(AWhileItIsTheConditionOf,
   "while (if c then " L1 " else " LB " end) do p else p end")
 
 NO_EXPECTED_TYPE_TEST(ARepeatItIsTheConditionOf,
-  "repeat p until (if c then " L1 " else " LB " end) else p end")
+  "repeat p until (if c then " L1 " else " LB " end) end")
 
 NO_EXPECTED_TYPE_TEST(AMatchItIsAGuardOf,
   "match p | let q: Pointer[None] if (if c then " L1 " else " LB " end) "

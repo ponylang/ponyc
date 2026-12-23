@@ -615,7 +615,7 @@ TEST_F(CodegenTest, RepeatLoopBreakOnlyValueNeeded)
   const char* src =
     "actor Main\n"
       "new create(env: Env) =>\n"
-        "let x = repeat break true until false else false end\n"
+        "let x = repeat break true until false end\n"
         "if x then None end";
 
   TEST_COMPILE(src);
@@ -650,7 +650,11 @@ TEST_F(CodegenTest, RepeatLoopElseClauseJumpsAway)
   const char* src =
     "actor Main\n"
       "new create(env: Env) =>\n"
-        "try let x: U8 = repeat 1 until false else error end end";
+        "try\n"
+          "let x: U8 =\n"
+            "repeat if true then break end; 1 until false\n"
+            "else error end\n"
+        "end";
 
   TEST_COMPILE(src);
 }
@@ -697,26 +701,39 @@ TEST_F(CodegenTest, RepeatLoopUnreachableCondWithMismatchedBreakType)
   TEST_COMPILE(src);
 }
 
-TEST_F(CodegenTest, RepeatLoopOnlyExitValueBreakWithUnreachableExplicitElse)
+TEST_F(CodegenTest, RepeatLoopJumpsAwayInEnclosingLoops)
 {
-  // From issue #7764
   const char* src =
     "actor Main\n"
-      "fun f(c: Bool): String =>\n"
-        "var y: String\n"
-        "let r = repeat\n"
-          "if c then y = \"x\"; break USize(0) else return \"r\" end\n"
-        "until true else\n"
-          "USize(1)\n"
+      "fun f(c: Bool): USize =>\n"
+        "repeat\n"
+          "repeat\n"
+            "return USize(1)\n"
+          "until (if c then break else true end) end\n"
+        "until true end\n"
+      "fun g(c: Bool): USize =>\n"
+        "repeat\n"
+          "if c then break USize(2) end\n"
+          "repeat\n"
+            "return USize(1)\n"
+          "until (if c then break else true end) end\n"
+        "until true end\n"
+      "fun h(c: Bool): USize =>\n"
+        "while c do\n"
+          "repeat\n"
+            "return USize(1)\n"
+          "until (if c then break USize(0) else true end) end\n"
+        "else\n"
+          "USize(3)\n"
         "end\n"
-        "y\n"
       "new create(env: Env) =>\n"
-        "f(true)";
+        "f(true); g(true); h(false)";
 
   TEST_COMPILE(src);
 }
 
-TEST_F(CodegenTest, RepeatLoopJumpsAwayWithExplicitElseInEnclosingLoops)
+TEST_F(CodegenTest,
+  RepeatLoopJumpsAwayWithExplicitElseInEnclosingLoopsRejected)
 {
   const char* src =
     "actor Main\n"
@@ -750,7 +767,12 @@ TEST_F(CodegenTest, RepeatLoopJumpsAwayWithExplicitElseInEnclosingLoops)
       "new create(env: Env) =>\n"
         "f(true); g(true); h(false)";
 
-  TEST_COMPILE(src);
+  const char* errs[] = {
+    "unreachable code",
+    "unreachable code",
+    "unreachable code",
+    NULL};
+  DO(test_expected_errors(src, "ir", errs));
 }
 
 // The weights of each branch in Main's `f` that either continues a match case or
@@ -6613,8 +6635,9 @@ TEST_F(CodegenTest, IftypeJumpInRepeatCondition)
     "    repeat\n"
     "      USize(0)\n"
     "    until (iftype A <: U32 then return USize(2) else true end) end\n"
-    "  fun cond_inline_else_jumps[A](): USize =>\n"
+    "  fun cond_inline_else_jumps[A](c: Bool): USize =>\n"
     "    let x = repeat\n"
+    "      if c then break end\n"
     "      USize(0)\n"
     "    until (iftype A <: U32 then return USize(2) else true end) else\n"
     "      return USize(3)\n"
@@ -6636,7 +6659,8 @@ TEST_F(CodegenTest, IftypeJumpInRepeatCondition)
     "    end\n"
     "  new create(env: Env) =>\n"
     "    cond_inline_no_else[U32](); cond_inline_no_else[String]()\n"
-    "    cond_inline_else_jumps[U32](); cond_inline_else_jumps[String]()\n"
+    "    cond_inline_else_jumps[U32](true)\n"
+    "    cond_inline_else_jumps[String](true)\n"
     "    cond_after_continue[U32](true); cond_after_continue[String](true)\n"
     "    cond_after_continue_else_jumps[U32](true)\n"
     "    cond_after_continue_else_jumps[String](true)";

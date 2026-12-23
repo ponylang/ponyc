@@ -8585,7 +8585,7 @@ actor Main
 
 The compiler now rejects this program because `x` is consumed on the path through the `else` clause. A variable defined in the `else` clause is now accepted after the loop when every other exit past the loop also defines it. When no reachable `continue` exists, a variable defined before every `break` without a value is now accepted in the `else` clause, and after the loop when every other exit also defines it.
 
-When a `repeat` loop's only reachable exits are `break` expressions with values and nothing reaches the `else` clause (no reachable `continue` and no reachable `break` without a value), the compiler no longer treats the unreachable `else` clause as a path past the loop. A variable defined before every such `break` is now accepted after the loop even when the `else` clause is omitted or produces a value:
+When a `repeat` loop's only reachable exits are `break` expressions with values and nothing reaches the `else` clause (no reachable `continue` and no reachable `break` without a value), the compiler no longer treats the unreachable `else` clause as a path past the loop. A variable defined before every such `break` is now accepted after the loop:
 
 ```pony
 actor Main
@@ -10212,21 +10212,20 @@ Now an actor that holds a `NullablePointer[S ref] tag` no longer reads the struc
 
 ## Fix a false "not assigned" error caused by code that can't run
 
-When the compiler checked that a local variable is assigned, a `break`, `return`, or `error` in a clause that can't run, such as the `else` clause of a `repeat` loop that has no `break` or `continue`, still counted as a way out of the code around it. That could make the compiler report the local as not assigned on a path that never runs, or crash:
+When the compiler checked that a local variable is assigned, a `break`, `return`, or `error` in a clause that can't run, such as the `until` condition of a `repeat` loop whose body always leaves the method, still counted as a way out of the code around it. That could make the compiler report the local as not assigned on a path that never runs, or crash:
 
 ```pony
 actor Main
-  new create(env: Env) => f()
+  new create(env: Env) => f(true)
 
-  fun f(): U8 =>
+  fun f(c: Bool): U8 =>
     var x: U8
     while true do
       repeat
         x = 1
         return x
-      until true
-      else
-        break 0
+      until
+        if c then return 0 else true end
       end
     else
       x = 2

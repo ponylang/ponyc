@@ -1214,6 +1214,7 @@ ast_result_t pass_verify(ast_t** astp, pass_opt_t* options)
     case TK_TRY_NO_CHECK: r = verify_try(options, ast); break;
     case TK_DISPOSING_BLOCK:
                           r = verify_disposing_block(ast); break;
+    case TK_REPEAT:       verify_repeat(ast); break;
     case TK_ERROR:        ast_seterror(ast); break;
     case TK_IS:
     case TK_ISNT:         r = verify_is(options, ast); break;

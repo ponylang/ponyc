@@ -1,4 +1,5 @@
 #include "verify_control.h"
+#include "../expr/control.h"
 #include "ponyassert.h"
 
 // Sets this node's error and send flags before any check that can fail.
@@ -29,6 +30,24 @@ bool verify_try(pass_opt_t* opt, ast_t* ast)
   }
 
   return true;
+}
+
+void verify_repeat(ast_t* ast)
+{
+  pony_assert(ast_id(ast) == TK_REPEAT);
+  AST_GET_CHILDREN(ast, body, cond, else_clause);
+  ast_inheritflags_from(ast, body);
+
+  // Checks of errors and sends go from a node to the children with the flags, so
+  // a condition that nothing runs must not have them.
+  if(repeat_cond_reached(ast))
+    ast_inheritflags_from(ast, cond);
+  else
+    ast_clearflag(cond,
+      AST_FLAG_CAN_ERROR | AST_FLAG_CAN_SEND | AST_FLAG_MIGHT_SEND);
+
+  if(repeat_has_else(ast))
+    ast_inheritflags_from(ast, else_clause);
 }
 
 bool verify_disposing_block(ast_t* ast)
