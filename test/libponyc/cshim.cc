@@ -1186,26 +1186,28 @@ TEST_F(CShimTest, ShimTargetArgsHaveThePlatformsDefaults)
     bool math_errno;
     bool relaxed_aliasing;
     bool apple;
+    bool branch_tracking;
   } targets[] = {
-    {"x86_64-unknown-linux-gnu", false, true, false, false},
-    {"x86_64-unknown-linux", false, true, false, false},
-    {"i686-unknown-linux-gnu", false, true, false, false},
-    {"x86_64-unknown-linux-musl", false, false, false, false},
-    {"aarch64-unknown-linux-gnu", true, true, false, false},
-    {"aarch64-unknown-linux-musl", true, false, false, false},
-    {"aarch64-unknown-linux-android", true, false, false, false},
-    {"armv7-unknown-linux-gnueabihf", true, true, false, false},
-    {"armv7-unknown-linux-musleabihf", true, false, false, false},
-    {"thumbv7-unknown-linux-gnueabihf", true, true, false, false},
-    {"riscv64-unknown-linux-gnu", true, true, false, false},
-    {"riscv32-unknown-linux-gnu", true, true, false, false},
-    {"aarch64-unknown-freebsd14.0", true, false, false, false},
-    {"x86_64-unknown-dragonfly6.4", false, false, false, false},
-    {"x86_64-unknown-openbsd7.8", false, false, false, false},
-    {"x86_64-pc-windows-msvc", false, true, true, false},
-    {"aarch64-pc-windows-msvc", false, true, true, false},
-    {"arm64-apple-macosx14.0.0", false, false, false, true},
-    {"x86_64-apple-darwin23.0.0", false, false, false, true}};
+    {"x86_64-unknown-linux-gnu", false, true, false, false, false},
+    {"x86_64-unknown-linux", false, true, false, false, false},
+    {"i686-unknown-linux-gnu", false, true, false, false, false},
+    {"x86_64-unknown-linux-musl", false, false, false, false, false},
+    {"aarch64-unknown-linux-gnu", true, true, false, false, false},
+    {"aarch64-unknown-linux-musl", true, false, false, false, false},
+    {"aarch64-unknown-linux-android", true, false, false, false, false},
+    {"armv7-unknown-linux-gnueabihf", true, true, false, false, false},
+    {"armv7-unknown-linux-musleabihf", true, false, false, false, false},
+    {"thumbv7-unknown-linux-gnueabihf", true, true, false, false, false},
+    {"riscv64-unknown-linux-gnu", true, true, false, false, false},
+    {"riscv32-unknown-linux-gnu", true, true, false, false, false},
+    {"aarch64-unknown-freebsd14.0", true, false, false, false, false},
+    {"x86_64-unknown-dragonfly6.4", false, false, false, false, false},
+    {"aarch64-unknown-openbsd7.8", true, false, false, false, false},
+    {"x86_64-unknown-openbsd7.8", false, false, false, false, true},
+    {"x86_64-pc-windows-msvc", false, true, true, false, false},
+    {"aarch64-pc-windows-msvc", false, true, true, false, false},
+    {"arm64-apple-macosx14.0.0", false, false, false, true, false},
+    {"x86_64-apple-darwin23.0.0", false, false, false, true, false}};
   pass_opt_t opt;
   memset(&opt, 0, sizeof(opt));
   // The triple names the C library, so nothing looks for this system's.
@@ -1224,6 +1226,9 @@ TEST_F(CShimTest, ShimTargetArgsHaveThePlatformsDefaults)
       cshim_args_has(args, "-relaxed-aliasing"));
     EXPECT_EQ(target.apple, cshim_args_has(args, "-fdefine-target-os-macros"));
     EXPECT_EQ(target.apple, cshim_args_has(args, "-fblocks"));
+    EXPECT_EQ(target.branch_tracking,
+      cshim_args_has(args, "-fcf-protection=branch"));
+    EXPECT_EQ(target.branch_tracking, cshim_args_has(args, "-fno-jump-tables"));
   }
 }
 

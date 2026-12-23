@@ -1788,6 +1788,9 @@ static void stamp_module_target_attrs(compile_t* c, LLVMModuleRef module)
     LLVMAddModuleFlag(module, LLVMModuleFlagBehaviorError,
       "target-abi", 10, abi_md);
   }
+
+  if(target_enforces_branch_tracking(c->opt->triple))
+    add_branch_tracking_flag(module);
 }
 
 void codegen_place_in_constant_section(compile_t* c, LLVMValueRef global)
