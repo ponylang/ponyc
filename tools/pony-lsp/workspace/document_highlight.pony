@@ -100,9 +100,7 @@ class ref _HighlightCollector is ASTVisitor
       if not _seen.contains(key) then
         _seen.set(key)
         _highlights.push(
-          ( LspPositionRange(
-              LspPosition.from_ast_pos(start_pos),
-              LspPosition.from_ast_pos_end(end_pos))
+          ( Columns(ast).range(start_pos, end_pos)
           , kind))
       end
     end

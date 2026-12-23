@@ -129,9 +129,7 @@ class ref _ReferenceCollector is ASTVisitor
         _results.push(
           LspLocation(
             _paths.to_uri(file),
-            LspPositionRange(
-              LspPosition.from_ast_pos(start_pos),
-              LspPosition.from_ast_pos_end(end_pos))))
+            Columns(hl_node).range(start_pos, end_pos)))
       end
     end
     Continue

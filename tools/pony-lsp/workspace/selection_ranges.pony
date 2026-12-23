@@ -131,9 +131,7 @@ primitive SelectionRanges
         last_el = el
         last_ec = ec
         let range_json =
-          LspPositionRange(
-            LspPosition.from_ast_pos(s),
-            LspPosition.from_ast_pos_end(e))
+          Columns(node).range(s, e)
           .to_json()
         result =
           match \exhaustive\ result

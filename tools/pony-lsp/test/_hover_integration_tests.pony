@@ -686,17 +686,20 @@ class val _HoverChecker
   let _character: I64
   let _expected: Array[String] val
   let _not_expected: Array[String] val
+  let _range: ((I64, I64, I64, I64) | None)
 
   new val create(
     line': I64,
     character': I64,
     expected: Array[String] val,
-    not_expected: Array[String] val = recover val Array[String] end)
+    not_expected: Array[String] val = recover val Array[String] end,
+    range: ((I64, I64, I64, I64) | None) = None)
   =>
     _line = line'
     _character = character'
     _expected = expected
     _not_expected = not_expected
+    _range = range
 
   fun lsp_method(): String =>
     Methods.text_document().hover()
@@ -722,6 +725,15 @@ class val _HoverChecker
             ok = false
           end
         end
+      end
+      match _range
+      | (let sl: I64, let sc: I64, let el: I64, let ec: I64) =>
+        let range = JSONNav(res.result)("range")
+        ok = h.assert_eq[I64](sl, range("start")("line").as_i64()?) and ok
+        ok =
+          h.assert_eq[I64](sc, range("start")("character").as_i64()?) and ok
+        ok = h.assert_eq[I64](el, range("end")("line").as_i64()?) and ok
+        ok = h.assert_eq[I64](ec, range("end")("character").as_i64()?) and ok
       end
       for s in _not_expected.values() do
         if not h.assert_true(

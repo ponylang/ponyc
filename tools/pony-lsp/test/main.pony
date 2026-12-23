@@ -37,6 +37,7 @@ actor \nodoc\ Main is TestList
     _IgnoredDocumentsTests.make().tests(test)
     _AwaitingCompilationTests.make().tests(test)
     _SettingsTests.make().tests(test)
+    _ColumnsTests.make().tests(test)
     _SymbolKindsTests.make().tests(test)
     _HoverFormatterTests.make().tests(test)
     _DiagnosticTests.make().tests(test)
@@ -54,6 +55,7 @@ actor \nodoc\ Main is TestList
     _SignatureHelpIntegrationTests.make().tests(test)
     _TypeHierarchyIntegrationTests.make().tests(test)
     _CallHierarchyIntegrationTests.make().tests(test)
+    _NonAsciiIntegrationTests.make().tests(test)
 
 class \nodoc\ iso _InitializeTest is UnitTest
   fun name(): String => "initialize"

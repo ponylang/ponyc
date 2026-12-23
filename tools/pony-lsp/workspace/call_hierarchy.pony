@@ -243,14 +243,14 @@ primitive CallHierarchy
       // child 1 is tk_id — its span covers only the declared name.
       (let sel_start, let sel_end) = id_node.span()
       let sel_range =
-        LspPositionRange(
-          LspPosition.from_ast_pos(sel_start),
-          LspPosition.from_ast_pos_end(sel_end))
+        Columns(id_node).range(sel_start, sel_end)
 
       // SiblingBound prevents the range from bleeding into the next member.
       // Fall back to sel_range when there is no next sibling.
       let full_range =
-        match \exhaustive\ ASTClampedRange(method, file, SiblingBound(method))
+        match \exhaustive\
+          ASTClampedRange(
+            method, file, Columns(id_node), SiblingBound(method))
         | let r: LspPositionRange => r
         | None => sel_range
         end
@@ -272,40 +272,37 @@ primitive CallHierarchy
 
 class ref _CallSites
   """
-  The positions of the calls from one caller to one method, in the order of the
+  The ranges of the calls from one caller to one method, in the order of the
   source.
   """
-  var _sites: Array[(Position, Position)] = Array[(Position, Position)]
+  var _sites: Array[(Position, LspPositionRange)] =
+    Array[(Position, LspPositionRange)]
 
-  fun ref add(first: Position, last: Position) =>
+  fun ref add(first: Position, range: LspPositionRange) =>
     """
-    Add the call from `first` to `last`, unless there is one at `first`. More
-    than one definition of a method can be at the same position.
+    Add the call at `first`, unless there is one already. More than one
+    definition of a method can be at the same position.
     """
-    let sites = Array[(Position, Position)](_sites.size() + 1)
+    let sites = Array[(Position, LspPositionRange)](_sites.size() + 1)
     var added = false
     for site in _sites.values() do
       if site._1 == first then return end
       if (not added) and (site._1 > first) then
-        sites.push((first, last))
+        sites.push((first, range))
         added = true
       end
       sites.push(site)
     end
-    if not added then sites.push((first, last)) end
+    if not added then sites.push((first, range)) end
     _sites = sites
 
   fun ref add_all(that: _CallSites box) =>
-    for (first, last) in that._sites.values() do add(first, last) end
+    for (first, range) in that._sites.values() do add(first, range) end
 
   fun to_json(): JSONArray =>
     var result = JSONArray
-    for (first, last) in _sites.values() do
-      result =
-        result.push(
-          LspPositionRange(
-            LspPosition.from_ast_pos(first),
-            LspPosition.from_ast_pos_end(last)).to_json())
+    for (_, range) in _sites.values() do
+      result = result.push(range.to_json())
     end
     result
 
@@ -431,11 +428,12 @@ class ref _IncomingCallCollector is ASTVisitor
     end
     _seen_ranges.set(range_key)
 
+    let range = Columns(hl_node).range(start_pos, end_pos)
     let caller_key = CallHierarchy._key(caller)
     try
-      (_callers(caller_key)?)._2.add(start_pos, end_pos)
+      (_callers(caller_key)?)._2.add(start_pos, range)
     else
-      let sites: _CallSites ref = _CallSites .> add(start_pos, end_pos)
+      let sites: _CallSites ref = _CallSites .> add(start_pos, range)
       _callers(caller_key) = (caller, sites)
     end
 
@@ -581,15 +579,15 @@ class ref _OutgoingCallCollector is ASTVisitor
     end
     _seen_ranges.set(range_key)
 
+    let range = Columns(hl_node).range(start_pos, end_pos)
     // One call can have more than one definition.
     for def in Members.definitions(ast).values() do
       if CallHierarchy._is_method(def.id()) then
         let callee_key = CallHierarchy._key(def)
         try
-          (_callees(callee_key)?)._2.add(start_pos, end_pos)
+          (_callees(callee_key)?)._2.add(start_pos, range)
         else
-          let sites: _CallSites ref =
-            _CallSites .> add(start_pos, end_pos)
+          let sites: _CallSites ref = _CallSites .> add(start_pos, range)
           _callees(callee_key) = (def, sites)
         end
       end

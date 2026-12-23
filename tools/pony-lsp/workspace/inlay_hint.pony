@@ -19,7 +19,8 @@ primitive InlayHints
     Returns all inlay hints for the file, optionally filtered to range
     (start_line, start_char, end_line, end_char) in 0-based LSP coordinates.
     """
-    let collector = _InlayHintCollector.create(range)
+    let collector =
+      _InlayHintCollector.create(range, Columns(file'.ast))
     file'.ast.visit(collector)
     collector.hints()
 
@@ -32,12 +33,17 @@ class ref _InlayHintCollector is ASTVisitor
   """
   let _hints: Array[JSONValue] ref
   let _range: (None | (I64, I64, I64, I64))
+  let _columns: Columns
   var _cursor_line: USize
   var _cursor_line_start: USize
 
-  new ref create(range: (None | (I64, I64, I64, I64)) = None) =>
+  new ref create(
+    range: (None | (I64, I64, I64, I64)),
+    columns: Columns)
+  =>
     _hints = Array[JSONValue].create()
     _range = range
+    _columns = columns
     _cursor_line = 1
     _cursor_line_start = 0
 
@@ -102,8 +108,8 @@ class ref _InlayHintCollector is ASTVisitor
       else
         let type_str = node.ast_type_string() as String
         let hint_line = (line - 1).i64()
-        let hint_char = ((col - 1) + name.size()).i64()
-        _push_hint(hint_line, hint_char, ": " + type_str)
+        let hint_byte = ((col - 1) + name.size()).i64()
+        _push_hint(hint_line, hint_byte, ": " + type_str)
       end
     end
 
@@ -261,8 +267,8 @@ class ref _InlayHintCollector is ASTVisitor
         _add_nominal_hints(node(4)?, src)
       else
         let type_str = node(4)?.type_string() as String
-        // hint_col is the 1-based column after ')'. LSP characters are
-        // 0-based, so the position immediately after ')' is hint_col - 1.
+        // hint_col is the 1-based column after ')'. _push_hint counts from 0,
+        // so the position immediately after ')' is hint_col - 1.
         _push_hint(
           (hint_line - 1).i64(),
           (hint_col - 1).i64(),
@@ -346,8 +352,8 @@ class ref _InlayHintCollector is ASTVisitor
       if InlayHintSource.has_explicit_receiver_cap(src, name_start) then
         return
       end
-      // col is the 1-based column of the function name. LSP characters
-      // are 0-based, so the space before the name is at col - 2
+      // col is the 1-based column of the function name. _push_hint counts
+      // from 0, so the space before the name is at col - 2
       // (0-based name start = col - 1; one before that = col - 2).
       _push_hint((line - 1).i64(), (col - 2).i64(), " " + cap_node.get_print())
     end
@@ -378,15 +384,21 @@ class ref _InlayHintCollector is ASTVisitor
   fun ref hints(): Array[JSONValue] =>
     _hints
 
-  fun ref _push_hint(hint_line: I64, hint_char: I64, label: String) =>
+  fun ref _push_hint(hint_line: I64, hint_byte: I64, label: String) =>
     """
-    Appends a hint at (hint_line, hint_char) with the given label, skipping
-    it if it falls outside _range.
+    Appends a hint with the given label after `hint_byte` bytes of `hint_line`,
+    skipping it if it falls outside _range. Lines are 0-based.
     """
     match _range
+    | (let sl: I64, _, let el: I64, _) =>
+      if (hint_line < sl) or (hint_line > el) then return end
+    end
+    let hint_char =
+      _columns.units(
+        USize.from[I64](hint_line + 1),
+        USize.from[I64](hint_byte)).i64()
+    match _range
     | (let sl: I64, let sc: I64, let el: I64, let ec: I64) =>
-      if hint_line < sl then return end
-      if hint_line > el then return end
       if (hint_line == sl) and (hint_char < sc) then return end
       if (hint_line == el) and (hint_char >= ec) then return end
     end

@@ -31,14 +31,14 @@ primitive CompilerDiagnostic
           LspLocation(
             paths.to_uri(info_path),
             LspPositionRange.from_single_pos(
-              LspPosition.from_ast_pos(info.position))),
+              LspPosition.from_error(info))),
           info.msg))
     end
     Diagnostic(
       LspLocation(
         paths.to_uri(file_path),
         LspPositionRange.from_single_pos(
-          LspPosition.from_ast_pos(err.position))),
+          LspPosition.from_error(err))),
       DiagnosticSeverities.err(),
       err.msg,
       consume related)
