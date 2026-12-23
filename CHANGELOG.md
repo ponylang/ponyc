@@ -491,6 +491,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix FFI calls in object literals and lambdas ignoring the `ifdef` around them ([PR #8363](https://github.com/ponylang/ponyc/pull/8363))
 - Fix pony-lsp and other tools running out of memory on some compile errors ([PR #8368](https://github.com/ponylang/ponyc/pull/8368))
 - Fix `--thin-lto` rejecting `\noalloc\` methods that call another package ([PR #8365](https://github.com/ponylang/ponyc/pull/8365))
+- Fix `pony-lint` skipping most rules in subdirectories ([PR #8342](https://github.com/ponylang/ponyc/pull/8342))
 
 ### Added
 
