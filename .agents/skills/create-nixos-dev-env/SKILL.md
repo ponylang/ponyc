@@ -1,3 +1,8 @@
+---
+name: create-nixos-dev-env
+description: Load when you need to reproduce a NixOS-specific ponyc issue or set up a local NixOS VM with the same GCC and glibc versions as the tier-3 CI job.
+---
+
 # Create a NixOS dev/test VM for ponyc
 
 Stand up a local NixOS VM that matches the ponyc tier-3 NixOS CI job, so you can build
