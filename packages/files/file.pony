@@ -7,7 +7,7 @@ use @_write[I32](fd: I32, buffer: USize, bytes_to_send: I32) if windows
 use @writev[ISize](fd: I32, buffer: Pointer[None], num_to_send: I32)
   if not windows
 use @pony_os_lseek[I64](fd: I32, offset: I64, base: I32)
-use @FlushFileBuffers[Bool](file_handle: Pointer[None]) if windows
+use @FlushFileBuffers[I32](file_handle: Pointer[None]) if windows
 use @_get_osfhandle[Pointer[None]](fd: I32) if windows
 use @fsync[I32](fd: I32) if not windows
 use @fdatasync[I32](fd: I32) if not windows
@@ -654,12 +654,15 @@ class File
 
   fun ref sync() =>
     """
-    Sync the file contents to physical storage.
+    Sync the file contents to physical storage. Sets `errno()` if the sync
+    fails. On Windows, it fails if the file is open only for reading. Does
+    nothing, without changing `errno()`, if the file is not open or its path
+    doesn't have the `FileSync` capability.
     """
     if path.caps(FileSync) and (_fd != -1) then
       ifdef windows then
         let r = @FlushFileBuffers(@_get_osfhandle(_fd))
-        if r == true then
+        if r == 0 then
           _errno = FileError
         end
       else
@@ -674,12 +677,15 @@ class File
 
   fun ref datasync() =>
     """
-    Sync the file contents to physical storage.
+    Sync the file contents to physical storage. Sets `errno()` if the sync
+    fails. On Windows, it fails if the file is open only for reading. Does
+    nothing, without changing `errno()`, if the file is not open or its path
+    doesn't have the `FileSync` capability.
     """
     if path.caps(FileSync) and (_fd != -1) then
       ifdef windows then
         let r = @FlushFileBuffers(@_get_osfhandle(_fd))
-        if r == true then
+        if r == 0 then
           _errno = FileError
         end
       else
@@ -754,8 +760,8 @@ class File
   fun ref dispose() =>
     """
     Write any queued data, sync the file if it was written and its path has
-    the `FileSync` capability, and close it. Future operations will do
-    nothing.
+    the `FileSync` capability, and close it. Sets `errno()` if any of that
+    fails. Future operations will do nothing.
     """
     if _fd != -1 then
       if _pending_writev_total > 0 then
