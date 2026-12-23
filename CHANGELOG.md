@@ -518,6 +518,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix release builds rejecting some valid `\noalloc\` methods ([PR #8435](https://github.com/ponylang/ponyc/pull/8435))
 - Fix C shims compiled with the wrong defaults for the platform ([PR #8439](https://github.com/ponylang/ponyc/pull/8439))
 - Fix `match` and `as` mixing up structs in tuples ([PR #8418](https://github.com/ponylang/ponyc/pull/8418))
+- Fix pony-lsp call hierarchy showing the wrong caller ([PR #8447](https://github.com/ponylang/ponyc/pull/8447))
 
 ### Added
 
