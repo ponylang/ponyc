@@ -49,8 +49,8 @@
 #include <llvm/IR/Dominators.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/IRReader/IRReader.h>
-#include <llvm/LTO/LTO.h>
 #include <llvm/Linker/Linker.h>
+#include <llvm/Object/IRSymtab.h>
 #include <llvm/Plugins/PassPlugin.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/SourceMgr.h>
@@ -7304,11 +7304,13 @@ TEST_F(CodegenOptimisationTest, RuntimeAllocatorsStayExternalInAStaticLink)
 {
   auto buffer = llvm::MemoryBuffer::getFile(PONY_RUNTIME_BITCODE_PATH);
   ASSERT_TRUE(!!buffer) << PONY_RUNTIME_BITCODE_PATH;
-  auto input = llvm::lto::InputFile::create(**buffer);
-  ASSERT_TRUE(!!input) << llvm::toString(input.takeError());
+  auto bitcode = llvm::getBitcodeFileContents(**buffer);
+  ASSERT_TRUE(!!bitcode) << llvm::toString(bitcode.takeError());
+  auto symtab = llvm::irsymtab::readBitcode(*bitcode);
+  ASSERT_TRUE(!!symtab) << llvm::toString(symtab.takeError());
 
   std::set<std::string> kept;
-  for(const auto& symbol : (*input)->symbols())
+  for(const auto& symbol : symtab->TheReader.symbols())
     if(symbol.isUsed())
       kept.insert(symbol.getIRName().str());
 
