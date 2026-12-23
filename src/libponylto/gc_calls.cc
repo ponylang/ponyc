@@ -192,7 +192,8 @@ static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
 {
   if(ordinary->isDeclaration() ||
     ordinary->arg_size() + 1 != collecting.arg_size() ||
-    ordinary->getReturnType() != collecting.getReturnType() ||
+    (ordinary->getReturnType() != collecting.getReturnType() &&
+      !collecting.getReturnType()->isVoidTy()) ||
     ordinary->getCallingConv() != collecting.getCallingConv())
     return false;
   bool same_params = true;
@@ -264,7 +265,9 @@ static bool optimize_pair(Function &collecting, Function* ordinary, bool early,
     builder.SetCurrentDebugLocation(call->getDebugLoc());
     CallInst* replacement = builder.CreateCall(ordinary, args);
     replacement->setCallingConv(ordinary->getCallingConv());
-    call->replaceAllUsesWith(replacement);
+    // A collecting copy of a method that returns `None` returns nothing.
+    if(!call->getType()->isVoidTy())
+      call->replaceAllUsesWith(replacement);
     call->eraseFromParent();
   }
   return !calls.empty();

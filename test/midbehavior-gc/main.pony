@@ -41,6 +41,15 @@ actor \nodoc\ Main
         .> after_another_call(1_000_000)
         .> dispatch(1_000_000)
         .> return_this(1_000_000)
+        .> return_parameter(1_000_000)
+        .> keep_an_object(1_000_000)
+        .> return_none_in_turns(1_000_000)
+        .> maybe_return_none(200_000)
+        .> maybe_return_none_deep(1_000_000)
+        .> call_in_loop_else(1_000_000)
+        .> more_arguments(1_000_000)
+        .> return_a_local(1_000_000)
+        .> return_this_in_turns(1_000_000)
         .> return_this_often(200_000)
         // This is the last one, because an actor that has had a Pointer doesn't
         // collect during its behaviors.

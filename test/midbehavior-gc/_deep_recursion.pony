@@ -2,8 +2,8 @@ actor \nodoc\ _DeepRecursion
   """
   Most of these behaviors recurse deeper than the stack allows if each level
   keeps a stack frame. After its recursive call, each method does nothing, or
-  only returns `this`. `return_this_often` recurses a few levels many times, and
-  checks that the object that comes back stays alive.
+  only returns a value that it already has. `return_this_often` recurses a few
+  levels many times, and checks that the object that comes back stays alive.
 
   Each call from a behavior is a statement of its own: the actor can't collect
   during a call in the condition of an `if`.
@@ -47,6 +47,63 @@ actor \nodoc\ _DeepRecursion
     let deep = _Chain(1).extend(depth)
     if not deep.is_complete(depth) then @pony_exitcode(113) end
 
+  be return_parameter(depth: USize) =>
+    let filled = _Fills(depth, Array[U8].init(1, 64))
+    try
+      if (filled.size() != 64) or (filled(0)? != 1) then @pony_exitcode(116) end
+    else
+      @pony_exitcode(117)
+    end
+
+  be keep_an_object(depth: USize) =>
+    let last = _TakesTurns.first(depth, depth)
+    if last != (depth + 1) then @pony_exitcode(118) end
+
+  be return_none_in_turns(depth: USize) =>
+    let turns = _NoneInTurns
+    turns.first(depth)
+    if turns.calls != (depth + 1) then @pony_exitcode(122) end
+
+  be maybe_return_none(times: USize) =>
+    var i: USize = 0
+    while i < times do
+      let has_name = (i % 2) == 0
+      let named: _MaybeName = if has_name then _HasName else _HasNoName end
+      let name = named.name(i % 5)
+      if (name is None) == has_name then @pony_exitcode(123) end
+      i = i + 1
+    end
+
+  be maybe_return_none_deep(depth: USize) =>
+    let named: _MaybeName = if depth > 1 then _HasNoName else _HasName end
+    let name = named.name(depth)
+    if name isnt None then @pony_exitcode(124) end
+
+  be call_in_loop_else(depth: USize) =>
+    let last = _CannotJump.in_loop_else(depth)
+    if last != 42 then @pony_exitcode(119) end
+
+  be more_arguments(depth: USize) =>
+    let sum = _CannotJump.few(depth, 1, 2, 3)
+    if sum != 6 then @pony_exitcode(120) end
+
+  be return_a_local(depth: USize) =>
+    let array = _CannotJump.make(depth)
+    try
+      if (array.size() != 1) or (array(0)? != (depth % 8).u8()) then
+        @pony_exitcode(125)
+      end
+    else
+      @pony_exitcode(126)
+    end
+
+  be return_this_in_turns(depth: USize) =>
+    let turns: _ThisInTurns ref = _ThisInTurns
+    let same = turns.first(depth)
+    if (same isnt turns) or (same.calls != (depth + 1)) then
+      @pony_exitcode(121)
+    end
+
   be return_this_often(times: USize) =>
     // Until `extend` returns, only the recursion keeps the chain alive. If a
     // collection frees one, a later chain gets its memory. The depth changes,
@@ -89,6 +146,118 @@ class \nodoc\ _Chain
       if value != _id then return false end
     end
     (_length == length) and (_buffer.size() == 64)
+
+primitive \nodoc\ _Fills
+  fun apply(n: USize, array: Array[U8]): Array[U8] =>
+    Array[U8].init(0, (n % 8) + 64)
+    if n > 0 then apply(n - 1, array) end
+    array
+
+class \nodoc\ _Turn
+  var number: USize
+  var next: USize = 0
+
+  new create(number': USize) =>
+    number = number'
+
+primitive \nodoc\ _TakesTurns
+  """
+  The optimizer could move each `_Turn` to the stack, but then the methods need
+  a stack frame.
+  """
+  fun first(n: USize, last: USize): USize =>
+    let turn = _Turn(n)
+    _advance(turn)
+    if n == 0 then last + 1 else second(turn.next, last) end
+
+  fun second(n: USize, last: USize): USize =>
+    let turn = _Turn(n)
+    _advance(turn)
+    if n == 0 then last + 1 else first(turn.next, last) end
+
+  fun \noinline\ _advance(turn: _Turn) =>
+    if turn.number > 0 then turn.next = turn.number - 1 end
+
+class \nodoc\ _NoneInTurns
+  var calls: USize = 0
+  var _buffer: Array[U8] = Array[U8]
+
+  fun ref first(n: USize) =>
+    _buffer = Array[U8].init(0, 64)
+    calls = calls + 1
+    if n > 0 then second(n - 1) end
+
+  fun ref second(n: USize) =>
+    _buffer = Array[U8].init(1, 64)
+    calls = calls + 1
+    if n == 0 then return end
+    first(n - 1)
+
+primitive \nodoc\ _HasName
+  fun name(n: USize): String =>
+    Array[U8].init(0, (n % 8) + 64)
+    if n > 0 then name(n - 1) else "name" end
+
+primitive \nodoc\ _HasNoName
+  fun name(n: USize) =>
+    Array[U8].init(0, (n % 8) + 64)
+    if n > 0 then name(n - 1) end
+
+primitive \nodoc\ _CannotJump
+  """
+  A recursive call that collects would need a stack frame in these methods, so
+  the actor doesn't collect during the recursion.
+  """
+  fun in_loop_else(n: USize): USize =>
+    Array[U8].init(0, (n % 8) + 64)
+    if n == 0 then return 42 end
+    var i: USize = 0
+    while i > n do
+      i = i + 1
+      0
+    else
+      in_loop_else(n - 1)
+    end
+
+  fun few(n: USize, a: USize, b: USize, c: USize): USize =>
+    Array[U8].init(0, (n % 8) + 64)
+    if n == 0 then a + b + c else more(n - 1, a, b, c, n, n, n, n, n) end
+
+  fun more(
+    n: USize,
+    a: USize,
+    b: USize,
+    c: USize,
+    d: USize,
+    e: USize,
+    f: USize,
+    g: USize,
+    h: USize)
+    : USize
+  =>
+    Array[U8].init(0, ((d + e + f + g + h) % 8) + 64)
+    if n == 0 then a + b + c else few(n - 1, a, b, c) end
+
+  fun make(n: USize): Array[U8] =>
+    let array = Array[U8].init((n % 8).u8(), 1)
+    if n > 0 then make(n - 1) end
+    array
+
+class \nodoc\ _ThisInTurns
+  var calls: USize = 0
+  var _buffer: Array[U8] = Array[U8]
+
+  fun ref first(n: USize): _ThisInTurns =>
+    _buffer = Array[U8].init(0, 64)
+    calls = calls + 1
+    if n > 0 then second(n - 1) end
+    this
+
+  fun ref second(n: USize): _ThisInTurns =>
+    _buffer = Array[U8].init(1, 64)
+    calls = calls + 1
+    if n > 0 then first(n - 1) end
+    this
 
 class \nodoc\ _PointerHolder
   var _buffer: Array[U8] = Array[U8]

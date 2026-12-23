@@ -699,8 +699,12 @@ static LLVMValueRef devirt_candidate_func(compile_t* c, reach_type_t* sub,
 
 static void return_call(compile_t* c, LLVMValueRef call)
 {
-  if(LLVMTypeOf(call) == c->void_type)
+  LLVMTypeRef type = LLVMGetReturnType(
+    LLVMGlobalGetValueType(codegen_fun(c)));
+  if(type == c->void_type)
     LLVMBuildRetVoid(c->builder);
+  else if(LLVMTypeOf(call) == c->void_type)
+    LLVMBuildRet(c->builder, codegen_resolve_global(c, c->none_instance));
   else
     LLVMBuildRet(c->builder, call);
 }
@@ -777,11 +781,16 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
     pony_assert(LLVMCountParamTypes(type) == n + 1);
     if(fun == NULL)
     {
-      fun = codegen_addfun(c, name, type, true);
+      args = (LLVMValueRef*)ponyint_pool_alloc_size(bytes);
+      LLVMTypeRef* params = (LLVMTypeRef*)args;
+      LLVMGetParamTypes(type, params);
+      LLVMTypeRef result = genfun_gc_returns_nothing(m) ? c->void_type :
+        LLVMGetReturnType(ordinary);
+      fun = codegen_addfun(c, name,
+        LLVMFunctionType(result, params, n + 1, false), true);
       LLVMSetLinkage(fun, LLVMPrivateLinkage);
       LLVMSetCurrentDebugLocation2(c->builder, NULL);
       codegen_startfun(c, fun, NULL, NULL, NULL, false);
-      args = (LLVMValueRef*)ponyint_pool_alloc_size(bytes);
       LLVMGetParams(fun, args);
       LLVMValueRef desc = gentagged_fetch_desc_or_heap(c, args[0], t,
         "gc_dispatch");
@@ -801,8 +810,15 @@ LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
     LLVMAddCase(dispatch, LLVMConstInt(c->i32, sub->type_id, false), branch);
     LLVMPositionBuilderAtEnd(c->builder, branch);
     LLVMValueRef call = codegen_call(c, type, target, args, n + 1, true);
-    if(tail && !gengc_method_recursive(concrete))
-      gengc_dispatch_poll(c, args[n], call, m);
+    if(tail && gengc_method_recursive(concrete))
+    {
+      // If the dispatch is inlined, this becomes the caller's tail call.
+      if(c->opt->release)
+        LLVMSetTailCall(call, true);
+    } else if(tail) {
+      gengc_dispatch_poll(c, args[n], (LLVMTypeOf(call) == c->void_type) ?
+        codegen_resolve_global(c, c->none_instance) : call, m);
+    }
     return_call(c, call);
   }
   if(fun != NULL)

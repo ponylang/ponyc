@@ -712,7 +712,10 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
         codegen_scope_lifetime_end(c);
         codegen_debugloc(c, ast_childlast(body));
 
-        genfun_build_ret(c, ret);
+        if(collecting && genfun_gc_returns_nothing(m))
+          genfun_build_ret_void(c);
+        else
+          genfun_build_ret(c, ret);
       }
     }
 
@@ -723,6 +726,12 @@ static bool genfun_fun(compile_t* c, reach_type_t* t, reach_method_t* m,
   codegen_finishfun(c);
 
   return true;
+}
+
+bool genfun_gc_returns_nothing(reach_method_t* m)
+{
+  return !((compile_method_t*)m->c_method)->is_partial &&
+    is_none(m->result->ast);
 }
 
 LLVMValueRef genfun_gc_target(compile_t* c, reach_type_t* t, reach_method_t* m)
@@ -738,8 +747,9 @@ LLVMValueRef genfun_gc_target(compile_t* c, reach_type_t* t, reach_method_t* m)
     LLVMTypeRef* params = (LLVMTypeRef*)ponyint_pool_alloc_size(bytes);
     LLVMGetParamTypes(cm->func_type, params);
     params[n] = c->ptr;
-    LLVMTypeRef type = LLVMFunctionType(LLVMGetReturnType(cm->func_type),
-      params, n + 1, false);
+    LLVMTypeRef result = genfun_gc_returns_nothing(m) ? c->void_type :
+      LLVMGetReturnType(cm->func_type);
+    LLVMTypeRef type = LLVMFunctionType(result, params, n + 1, false);
     ponyint_pool_free_size(bytes, params);
     const char* name = genname_program_fn(m->full_name, ".gc", c->opt->strtab);
     cm->gc_func = codegen_addfun(c, name, type, true);
