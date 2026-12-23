@@ -2430,3 +2430,44 @@ TEST_F(AliasTest, RepeatedAliasesInDestructiveRead)
 
   DO(test_compile(src.c_str(), "verify"));
 }
+
+TEST_F(AliasTest, RepeatedAliasesInTypeParamConstraintInBoundedTime)
+{
+  std::string src = isect_fan_out(13, "(T1 val & T2 val)", "(T2 val & T1 val)",
+    "class X[A: A13]\n");
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, RepeatedAliasesInInheritedGuardInBoundedTime)
+{
+  std::string src = isect_fan_out(12, "(T1 val & T2 val)", "(T2 val & T1 val)",
+    "trait Tr\n"
+    "  fun f[A: T1 val](): None => None\n"
+    "  fun f[A: T1 val](): None iftype A <: A12 => None\n"
+    "class X is Tr\n");
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'f'", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(AliasTest, RepeatedMemberIsUnsatisfiableWithItself)
+{
+  // No type fits P, so nothing is a Foo[P]. Comparing the Foo[P] of the
+  // constraint with the one of the guard finds that.
+  const char* src =
+    "class C1\n"
+    "class C2\n"
+    "class Foo[E]\n"
+    "interface I1\n"
+    "  fun a(): U8\n"
+    "trait Tr\n"
+    "  fun f[P: (C1 val & C2 val), A: Foo[P] val](x: A): U8 => 0\n"
+    "  fun f[P: (C1 val & C2 val), A: Foo[P] val](x: A): U8\n"
+    "    iftype A <: (Foo[P] val & I1 val)\n"
+    "  => 1\n"
+    "class X is Tr\n";
+
+  DO(test_compile(src, "expr"));
+}
