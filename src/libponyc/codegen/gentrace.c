@@ -964,16 +964,16 @@ static bool extractable_as(compile_t* c, ast_t* type, ast_t* pattern,
   return r;
 }
 
-// The trace mode for an object of the class sub held as the abstract type in
-// the tuple pattern if there is one.
-static int class_trace_mode(compile_t* c, reach_type_t* sub, ast_t* type,
+// The trace mode for an object of the class type sub held as the abstract type
+// in the tuple pattern if there is one.
+static int class_trace_mode(compile_t* c, ast_t* sub, ast_t* type,
   ast_t* orig, ast_t* tuple)
 {
   // The run-time type stands in for type with the capability of type's alias.
   // It stays an alias when type is one, so that in a tuple pattern it is
   // probed as type is.
   token_id eph = (type_eph(type) == TK_ALIASED) ? TK_ALIASED : TK_NONE;
-  ast_t* probe = replace_cap_and_ephemeral(sub->ast, cap_single(type), eph);
+  ast_t* probe = replace_cap_and_ephemeral(sub, cap_single(type), eph);
   int mode;
 
   if(tuple == NULL)
@@ -1087,6 +1087,160 @@ static void subtype_modes_free(subtype_modes_t* s)
   }
 }
 
+// Puts a ^ on each `iso` and `trn` type inside the type arguments of each
+// nominal in type.
+static void add_inner_ephemerals(ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      ast_t* changed = reach_with_inner_ephemerality(type, TK_EPHEMERAL);
+
+      if(changed != NULL)
+        ast_replace(&type, changed);
+      return;
+    }
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    {
+      ast_t* child = ast_child(type);
+
+      while(child != NULL)
+      {
+        ast_t* next = ast_sibling(child);
+        add_inner_ephemerals(child);
+        child = next;
+      }
+      return;
+    }
+
+    default: {}
+  }
+}
+
+// Counts the types with a ^ inside the type arguments of the nominals in type,
+// in *count. Takes the ^ off those whose bit isn't in keep.
+static void keep_inner_ephemerals(ast_t* type, bool inside, uint32_t keep,
+  size_t* count)
+{
+  if(ast_id(type) == TK_NOMINAL)
+  {
+    if(inside && (type_eph(type) == TK_EPHEMERAL))
+    {
+      if((*count < 32) && ((keep & ((uint32_t)1 << *count)) == 0))
+        type_set_eph(type, TK_NONE);
+
+      (*count)++;
+    }
+
+    inside = true;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+    keep_inner_ephemerals(child, inside, keep, count);
+}
+
+// The most types that can have a ^ or not in the forms of a holder that
+// deciding_form checks. Each one doubles the number of forms.
+#define MAX_HOLDER_EPHEMERALS 4
+
+typedef struct deciding_form_t
+{
+  // The type that decides how to trace the object.
+  ast_t* form;
+
+  // Whether two of the types that the object can have disagree.
+  bool conflict;
+} deciding_form_t;
+
+// Joins the mode of form, held by orig as type, with *mode. Returns false if
+// they disagree. A type that orig can't hold has no mode, and agrees with any.
+static bool join_mode(compile_t* c, int* mode, ast_t* form, ast_t* type,
+  ast_t* orig)
+{
+  int m = class_trace_mode(c, form, type, orig, NULL);
+
+  if((m >= 0) && (*mode >= 0) && (m != *mode))
+    return false;
+
+  if(m >= 0)
+    *mode = m;
+
+  return true;
+}
+
+// An object of the class sub can have any of several types that differ only in
+// ^ inside them: they share a descriptor. This finds the one that decides how
+// to trace the object when orig holds it as type.
+//
+// If the types that orig can hold need the same trace, it's one of those. If
+// not, it's sub->ast. For example, (T0[X iso] tag | T[X iso^] box) can hold
+// another actor's C[X iso] as a tag, and this actor's C[X iso^] as a box. The
+// trace can't tell them apart (#8005). With the stronger mode, it could walk
+// another actor's object while that actor changes it.
+//
+// Orig can be the type of a field in a generic type. That has several forms
+// too, and one trace function, which is made for one of them. So all forms of
+// orig have to agree. If it has too many to check, that counts as a conflict.
+// And if orig can't hold any type that reach found, the forms of sub with every
+// ^ and with none are tried.
+static deciding_form_t deciding_form(compile_t* c, reach_type_t* sub,
+  ast_t* type, ast_t* orig)
+{
+  pony_assert(sub->underlying == TK_CLASS);
+
+  // The parent lets add_inner_ephemerals replace the whole type.
+  ast_t* parent = ast_from(orig, TK_TUPLETYPE);
+  ast_append(parent, ast_dup(orig));
+  add_inner_ephemerals(ast_child(parent));
+  ast_t* every = ast_child(parent);
+  size_t ephemerals = 0;
+  keep_inner_ephemerals(every, false, UINT32_MAX, &ephemerals);
+
+  deciding_form_t r = {NULL, ephemerals > MAX_HOLDER_EPHEMERALS};
+  int mode = -1;
+  reach_spelling_t made[2] = {{sub->ast_plain, NULL, &made[1]},
+    {sub->ast_ephemeral, NULL, NULL}};
+  reach_spelling_t found = {sub->ast, NULL, sub->spellings};
+  reach_spelling_t* lists[2] = {&found, &made[0]};
+
+  for(int i = 0; (i < 2) && (r.form == NULL) && !r.conflict; i++)
+  {
+    for(reach_spelling_t* f = lists[i]; (f != NULL) && !r.conflict;
+      f = f->next)
+    {
+      if(f->ast == NULL)
+        continue;
+
+      if((r.form == NULL) &&
+        (class_trace_mode(c, f->ast, type, orig, NULL) >= 0))
+        r.form = f->ast;
+
+      r.conflict = !join_mode(c, &mode, f->ast, type, orig);
+
+      for(uint32_t keep = 0; (keep < ((uint32_t)1 << ephemerals)) &&
+        !r.conflict; keep++)
+      {
+        ast_t* holder = ast_dup(every);
+        size_t n = 0;
+        keep_inner_ephemerals(holder, false, keep, &n);
+        r.conflict = !join_mode(c, &mode, f->ast, type, holder);
+        ast_free_unattached(holder);
+      }
+    }
+  }
+
+  if((r.form == NULL) || r.conflict)
+    r.form = sub->ast;
+
+  ast_free_unattached(parent);
+  return r;
+}
+
 // Whether a reachable run-time type of the abstract type, held in the tuple
 // pattern if there is one, has a stronger trace mode than mutability, the
 // mode for type itself. Code can extract a run-time type where it can't
@@ -1130,18 +1284,15 @@ static bool add_subtype_modes(compile_t* c, subtype_modes_t* s, ast_t* type,
     // and a primitive, including a boxed machine word, references nothing.
     int mode = mutability;
 
-    switch(sub->underlying)
+    if(sub->underlying == TK_TUPLETYPE)
     {
-      case TK_CLASS:
-        if(!stronger_tuples_only)
-          mode = class_trace_mode(c, sub, type, orig, tuple);
-        break;
-
-      case TK_TUPLETYPE:
-        mode = tuple_trace_mode(c, sub, type, orig, tuple);
-        break;
-
-      default: {}
+      mode = tuple_trace_mode(c, sub, type, orig, tuple);
+    } else if((sub->underlying == TK_CLASS) && !stronger_tuples_only) {
+      // In a tuple, sub->ast decides. The modes don't show if two types in it
+      // conflict: they're for the tuple type, and not for one element.
+      ast_t* form = (tuple == NULL) ?
+        deciding_form(c, sub, type, orig).form : sub->ast;
+      mode = class_trace_mode(c, form, type, orig, tuple);
     }
 
     if(stronger_mode(mode, mutability))
@@ -2186,6 +2337,51 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
   LLVMPositionBuilderAtEnd(c->builder, is_false);
 }
 
+// The object described by desc matches type. Branches to next if that's only
+// because two other types that share its descriptor and that of type fit
+// (deciding_form), and it isn't sure that this object can be traced as type.
+// Either its types disagree on the trace, or it needs a weaker one than type.
+// For a tuple, or in one, that's never sure.
+static void skip_unsure_subtypes(compile_t* c, LLVMValueRef desc,
+  ast_t* type, ast_t* orig, ast_t* tuple, int mutability,
+  LLVMBasicBlockRef next)
+{
+  reach_type_t* t = is_known(type) ? NULL : reach_type(c->reach, type, c->opt);
+
+  if(t == NULL)
+    return;
+
+  LLVMValueRef sw = NULL;
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* sub;
+
+  while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+  {
+    if(((sub->underlying != TK_CLASS) && (sub->underlying != TK_TUPLETYPE)) ||
+      !reach_matches_by_spelling(t, sub))
+      continue;
+
+    if((sub->underlying == TK_CLASS) && (tuple == NULL))
+    {
+      deciding_form_t d = deciding_form(c, sub, type, orig);
+
+      if(!d.conflict && !stronger_mode(mutability,
+        class_trace_mode(c, d.form, type, orig, NULL)))
+        continue;
+    }
+
+    if(sw == NULL)
+    {
+      LLVMBasicBlockRef block = codegen_block(c, "");
+      sw = LLVMBuildSwitch(c->builder, gendesc_typeid(c, desc), block, 1);
+      LLVMMoveBasicBlockAfter(block, LLVMGetInsertBlock(c->builder));
+      LLVMPositionBuilderAtEnd(c->builder, block);
+    }
+
+    LLVMAddCase(sw, LLVMConstInt(c->i32, sub->type_id, false), next);
+  }
+}
+
 static void trace_dynamic_nominal(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef object, ast_t* type, ast_t* orig, ast_t* tuple,
   LLVMBasicBlockRef next_block)
@@ -2259,6 +2455,10 @@ static void trace_dynamic_nominal(compile_t* c, LLVMValueRef ctx,
 
   // Trace as this type.
   LLVMPositionBuilderAtEnd(c->builder, is_true);
+
+  if(desc != NULL)
+    skip_unsure_subtypes(c, desc, type, orig, tuple, mutability,
+      is_false);
 
   if(trace_stronger_subtypes(c, ctx, object, desc, type, orig, tuple,
     mutability, next_block))
@@ -3625,15 +3825,38 @@ static LLVMValueRef value_match(box_gen_t* g, LLVMValueRef fields,
 // tuple's elements and a holder's members are types the program writes, so
 // reach has a type for each; when ponyc is built without assertions, a
 // missing one counts as a match.
+//
+// It doesn't match if that's only because of other types that share the
+// descriptors (reach_matches_by_spelling): those types can need different
+// traces.
 static LLVMValueRef iface_match(compile_t* c, LLVMValueRef desc, ast_t* type)
 {
-  if(reach_type(c->reach, type, c->opt) == NULL)
+  reach_type_t* t = reach_type(c->reach, type, c->opt);
+
+  if(t == NULL)
   {
     pony_assert(0);
     return LLVMConstInt(c->i1, 1, false);
   }
 
-  return gendesc_istrait(c, desc, type);
+  LLVMValueRef match = gendesc_istrait(c, desc, type);
+  LLVMValueRef type_id = NULL;
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* sub;
+
+  while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+  {
+    if(!reach_matches_by_spelling(t, sub))
+      continue;
+
+    if(type_id == NULL)
+      type_id = gendesc_typeid(c, desc);
+
+    match = LLVMBuildAnd(c->builder, match, LLVMBuildICmp(c->builder,
+      LLVMIntNE, type_id, LLVMConstInt(c->i32, sub->type_id, false), ""), "");
+  }
+
+  return match;
 }
 
 // Whether a bare element, which holds a function address, matches type: a

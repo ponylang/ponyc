@@ -441,9 +441,18 @@ static void reach_type_free(reach_type_t* t)
   ast_free(t->ast_cap);
   ast_free(t->ast_plain);
   ast_free(t->ast_ephemeral);
+
+  while(t->spellings != NULL)
+  {
+    reach_spelling_t* next = t->spellings->next;
+    ast_free(t->spellings->ast);
+    POOL_FREE(reach_spelling_t, t->spellings);
+    t->spellings = next;
+  }
   reach_method_names_destroy(&t->methods);
   reach_type_cache_destroy(&t->subtypes);
   reach_type_cache_destroy(&t->match_supertypes);
+  reach_type_cache_destroy(&t->spelling_supertypes);
   ponyint_list_free(t->nested_literals, NULL);
 
   if(t->field_count > 0)
@@ -2608,17 +2617,52 @@ bool reach_matches(reach_type_t* abstract, reach_type_t* concrete)
     &index) != NULL;
 }
 
-// With `matches`, a match on the abstract type accepts an object of the
-// concrete type. Without it, the abstract type is only a supertype for calls
-// (match_supertypes in reach.h).
-static void add_subtype_edge(reach_t* r, reach_type_t* abstract,
-  reach_type_t* concrete, bool matches, pass_opt_t* opt)
+bool reach_matches_by_spelling(reach_type_t* abstract, reach_type_t* concrete)
 {
+  size_t index = HASHMAP_UNKNOWN;
+  return reach_type_cache_get(&concrete->spelling_supertypes, abstract,
+    &index) != NULL;
+}
+
+// How an abstract type is a supertype of a concrete one. Each kind includes the
+// ones before it.
+typedef enum
+{
+  EDGE_NONE,
+  // Only for calls (match_supertypes in reach.h).
+  EDGE_CALLS,
+  // Also for a match, because of a type in one of their `spellings`.
+  EDGE_SPELLING,
+  // Also for a match, because of their `ast`.
+  EDGE_MATCH
+} edge_kind_t;
+
+static edge_kind_t edge_kind(reach_type_t* abstract, reach_type_t* concrete)
+{
+  if(!reach_has_subtype(abstract, concrete))
+    return EDGE_NONE;
+
+  if(!reach_matches(abstract, concrete))
+    return EDGE_CALLS;
+
+  return reach_matches_by_spelling(abstract, concrete) ? EDGE_SPELLING :
+    EDGE_MATCH;
+}
+
+static void add_subtype_edge(reach_t* r, reach_type_t* abstract,
+  reach_type_t* concrete, edge_kind_t kind, pass_opt_t* opt)
+{
+  bool had_match = reach_matches(abstract, concrete);
   reach_type_cache_put(&abstract->subtypes, concrete);
   reach_type_cache_put(&concrete->subtypes, abstract);
 
-  if(matches)
+  if(kind >= EDGE_SPELLING)
     reach_type_cache_put(&concrete->match_supertypes, abstract);
+
+  if(kind == EDGE_MATCH)
+    reach_type_cache_remove(&concrete->spelling_supertypes, abstract);
+  else if((kind == EDGE_SPELLING) && !had_match)
+    reach_type_cache_put(&concrete->spelling_supertypes, abstract);
 
   add_methods_to_type(r, abstract, concrete, opt);
 
@@ -2633,9 +2677,8 @@ static void add_subtype_edge(reach_t* r, reach_type_t* abstract,
   // accept one and not the other when its recursion-divergence guard stops it.
   for(reach_type_t* s = concrete->next_same; s != concrete; s = s->next_same)
   {
-    if(!reach_has_subtype(abstract, s) ||
-      (matches && !reach_matches(abstract, s)))
-      add_subtype_edge(r, abstract, s, matches, opt);
+    if(edge_kind(abstract, s) < kind)
+      add_subtype_edge(r, abstract, s, kind, opt);
   }
 }
 
@@ -2682,14 +2725,43 @@ static bool is_subtype_for_calls(reach_type_t* sub, reach_type_t* super,
   return false;
 }
 
+// Whether a type that the program uses with the reach type `sub` is a subtype
+// of one that it uses with the reach type `super`. They share a descriptor with
+// the others of the same reach type, so the answer is for all of them. If the
+// result is false because the recursion-divergence guard stopped a check,
+// `*stopped` is set to true.
+static bool is_subtype_as_used(reach_type_t* sub, reach_type_t* super,
+  bool* stopped, pass_opt_t* opt)
+{
+  reach_spelling_t sub_first = {sub->ast, NULL, sub->spellings};
+  reach_spelling_t super_first = {super->ast, NULL, super->spellings};
+  bool any_stopped = false;
+
+  for(reach_spelling_t* a = &sub_first; a != NULL; a = a->next)
+  {
+    for(reach_spelling_t* b = &super_first; b != NULL; b = b->next)
+    {
+      bool this_stopped = false;
+
+      if(is_subtype_noting_expansive_guard(a->ast, b->ast, &this_stopped, opt))
+        return true;
+
+      any_stopped = any_stopped || this_stopped;
+    }
+  }
+
+  *stopped = any_stopped;
+  return false;
+}
+
 // Two kinds of pairs go on r->pending, for reach_finish to add an edge later.
 // A pair whose check stopped solely due to the recursion-divergence guard
 // (never a non-monotone boundary or indeterminate iftype guard) is retried via
 // provides-list transitivity. A pair that is a subtype only for calls has to
 // wait: its methods can name types that the rest of the program names with
-// another ^, and a match uses the AST that reach sees first. A struct is never
-// a subtype of an abstract type, even one it lists after `is`, so its pairs
-// don't go there.
+// another ^, and the program can use the types that match later. A struct is
+// never a subtype of an abstract type, even one it lists after `is`, so its
+// pairs don't go there.
 static void check_subtype_edge(reach_t* r, reach_type_t* abstract,
   reach_type_t* concrete, pass_opt_t* opt)
 {
@@ -2698,15 +2770,20 @@ static void check_subtype_edge(reach_t* r, reach_type_t* abstract,
   if(is_subtype_noting_expansive_guard(concrete->ast, abstract->ast,
     &pair.stopped, opt))
   {
-    add_subtype_edge(r, abstract, concrete, true, opt);
+    add_subtype_edge(r, abstract, concrete, EDGE_MATCH, opt);
     return;
   }
 
   if(concrete->underlying == TK_STRUCT)
     return;
 
+  bool used_stopped = false;
   bool calls_stopped = false;
-  pair.calls = is_subtype_for_calls(concrete, abstract, &calls_stopped, opt);
+
+  if(is_subtype_as_used(concrete, abstract, &used_stopped, opt))
+    add_subtype_edge(r, abstract, concrete, EDGE_SPELLING, opt);
+  else
+    pair.calls = is_subtype_for_calls(concrete, abstract, &calls_stopped, opt);
 
   if(!pair.stopped && !pair.calls && !calls_stopped)
     return;
@@ -3209,9 +3286,7 @@ static bool set_inner_ephemerality(ast_t* type, token_id eph, uint32_t unfolds)
   return changed;
 }
 
-// A copy of type with the ephemerality `eph` on each `iso` and `trn` type
-// inside it, or NULL if that's type itself.
-static ast_t* with_inner_ephemerality(ast_t* type, token_id eph)
+ast_t* reach_with_inner_ephemerality(ast_t* type, token_id eph)
 {
   ast_t* copy = ast_dup(type);
 
@@ -3238,8 +3313,8 @@ static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   type_normalize_caps(t->ast);
   t->ast_cap = ast_dup(type);
   type_normalize_caps(t->ast_cap);
-  t->ast_plain = with_inner_ephemerality(t->ast, TK_NONE);
-  t->ast_ephemeral = with_inner_ephemerality(t->ast, TK_EPHEMERAL);
+  t->ast_plain = reach_with_inner_ephemerality(t->ast, TK_NONE);
+  t->ast_ephemeral = reach_with_inner_ephemerality(t->ast, TK_EPHEMERAL);
   t->type_id = (uint32_t)-1;
   t->next_same = t;
 
@@ -3249,6 +3324,7 @@ static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   reach_method_names_init(&t->methods, 0);
   reach_type_cache_init(&t->subtypes, 0);
   reach_type_cache_init(&t->match_supertypes, 0);
+  reach_type_cache_init(&t->spelling_supertypes, 0);
   reach_types_put(&r->types, t);
 
   return t;
@@ -3257,7 +3333,7 @@ static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 static void add_type_to_reach_type(reach_t* r, reach_type_t* t, ast_t* type,
   pass_opt_t* opt);
 
-static void link_type_with_same_name(reach_t* r, reach_type_t* t, ast_t* type,
+static void add_type_with_same_name(reach_t* r, reach_type_t* t, ast_t* type,
   pass_opt_t* opt);
 
 static bool may_be_ephemeral(ast_t* type);
@@ -3333,7 +3409,7 @@ static void add_members_to_reach_types(reach_t* r, ast_t* type,
         reach_type_t* t = reach_type(r, member, opt);
 
         if(t != NULL)
-          link_type_with_same_name(r, t, member, opt);
+          add_type_with_same_name(r, t, member, opt);
 
         add_members_to_reach_types(r, member, opt);
         break;
@@ -3399,7 +3475,10 @@ static reach_type_t* add_isect_or_union(reach_t* r, ast_t* type,
   if(t != NULL)
   {
     if(members_may_be_ephemeral(type) || members_may_be_ephemeral(t->ast))
+    {
+      add_type_with_same_name(r, t, type, opt);
       add_members_to_reach_types(r, type, opt);
+    }
 
     return t;
   }
@@ -3441,7 +3520,7 @@ static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
   {
     if(members_may_be_ephemeral(type) || members_may_be_ephemeral(t->ast))
     {
-      link_type_with_same_name(r, t, type, opt);
+      add_type_with_same_name(r, t, type, opt);
       add_members_to_reach_types(r, type, opt);
     }
 
@@ -3582,11 +3661,10 @@ static void link_same_types(reach_t* r, reach_type_t* t, reach_type_t* s,
 
     for(size_t j = 0; j < count; j++)
     {
-      bool matches = reach_matches(supertypes[j], from[i]);
+      edge_kind_t kind = edge_kind(supertypes[j], from[i]);
 
-      if(!reach_has_subtype(supertypes[j], to[i]) ||
-        (matches && !reach_matches(supertypes[j], to[i])))
-        add_subtype_edge(r, supertypes[j], to[i], matches, opt);
+      if(edge_kind(supertypes[j], to[i]) < kind)
+        add_subtype_edge(r, supertypes[j], to[i], kind, opt);
     }
 
     free_items(supertypes, count);
@@ -3628,22 +3706,83 @@ static void link_with_same_types(reach_t* r, reach_type_t* t, ast_t* type,
     link_same_types(r, t, s, opt);
 }
 
-// Links t with the reach types that are the same as type, which has the same
-// name as t->ast and can differ from it in ephemerality. The type checker can
-// treat a third type as equivalent to type and not to t->ast.
-static void link_type_with_same_name(reach_t* r, reach_type_t* t, ast_t* type,
+// Adds the subtypes or supertypes that t has because of a new spelling.
+static void add_spelling_edges(reach_t* r, reach_type_t* t, pass_opt_t* opt)
+{
+  // t->is_trait isn't set yet if t's own subtypes are being added.
+  bool abstract_t = is_abstract(t);
+  size_t index = HASHMAP_UNKNOWN;
+
+  // A struct isn't in either, and neither is a type that can't have objects.
+  // They have no supertypes here.
+  if(reach_type_cache_get(abstract_t ? &r->traits : &r->concretes, t,
+    &index) == NULL)
+    return;
+
+  size_t count;
+  reach_type_t** others = types_in(abstract_t ? &r->concretes : &r->traits,
+    &count);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    reach_type_t* abstract = abstract_t ? t : others[i];
+    reach_type_t* concrete = abstract_t ? others[i] : t;
+    bool stopped = false;
+
+    if(!reach_matches(abstract, concrete) &&
+      is_subtype_as_used(concrete, abstract, &stopped, opt))
+      add_subtype_edge(r, abstract, concrete, EDGE_SPELLING, opt);
+  }
+
+  free_items(others, count);
+}
+
+// Records that the program uses type, which has the reach type t. Type can
+// differ from t->ast only in ephemerality.
+static void add_spelling(reach_t* r, reach_type_t* t, ast_t* type,
+  pass_opt_t* opt)
+{
+  const char* written_name = genname_written_type(type, opt->strtab);
+
+  if(written_name == genname_written_type(t->ast, opt->strtab))
+    return;
+
+  for(reach_spelling_t* s = t->spellings; s != NULL; s = s->next)
+  {
+    if(s->written_name == written_name)
+      return;
+  }
+
+  reach_spelling_t* spelling = POOL_ALLOC(reach_spelling_t);
+  spelling->ast = ast_dup(type);
+  ast_set_scope(spelling->ast, NULL);
+  spelling->written_name = written_name;
+  spelling->next = t->spellings;
+  t->spellings = spelling;
+
+  add_spelling_edges(r, t, opt);
+}
+
+// Records type, and links t with the reach types that are the same as type if t
+// is a concrete type. Type has the same name as t->ast and can differ from it
+// in ephemerality. The type checker can treat a third type as equivalent to
+// type and not to t->ast.
+static void add_type_with_same_name(reach_t* r, reach_type_t* t, ast_t* type,
   pass_opt_t* opt)
 {
   ast_t* normalized = replace_cap_and_ephemeral(type, TK_REF, TK_NONE);
   type_normalize_caps(normalized);
-  link_with_same_types(r, t, normalized, opt);
+  add_spelling(r, t, normalized, opt);
+
+  if(!is_abstract(t))
+    link_with_same_types(r, t, normalized, opt);
+
   ast_free_unattached(normalized);
 }
 
 // Adds type to the types that have t as their reach type. They have one name,
 // so their type arguments can differ only in ephemerality, which an alias can
-// hide. Traits and interfaces aren't linked with other reach types here, so for
-// those this only records that the type arguments differ.
+// hide.
 static void add_type_to_reach_type(reach_t* r, reach_type_t* t, ast_t* type,
   pass_opt_t* opt)
 {
@@ -3660,10 +3799,7 @@ static void add_type_to_reach_type(reach_t* r, reach_type_t* t, ast_t* type,
     r->any_typeargs_differ = true;
   }
 
-  if((t->underlying == TK_INTERFACE) || (t->underlying == TK_TRAIT))
-    return;
-
-  link_type_with_same_name(r, t, type, opt);
+  add_type_with_same_name(r, t, type, opt);
 }
 
 static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
@@ -5095,25 +5231,34 @@ static bool has_provided_sub(ast_t* concrete, ast_t* abstract, pass_opt_t* opt)
   return ok;
 }
 
-// Whether a type that reach recorded as a supertype of the concrete type, or a
-// type it lists after `is`, is a subtype of the abstract type. Reach's checks
-// or the concrete type's declaration establish each of those, so the concrete
-// type is a subtype of the abstract type by transitivity, even where the direct
-// check needs more nested levels than the recursion-divergence guard allows.
-static bool has_supertype_sub(reach_type_t* concrete, reach_type_t* abstract,
-  pass_opt_t* opt)
+// How the abstract type is a supertype of the concrete type through a third
+// type: one that reach recorded as a supertype of the concrete type, or that it
+// lists after `is`, and that is a subtype of the abstract type. Reach's checks
+// or the concrete type's declaration establish each of those, so this holds by
+// transitivity, even where the direct check needs more nested levels than the
+// recursion-divergence guard allows. EDGE_SPELLING means that the third type is
+// a supertype only because of a type in `spellings`.
+static edge_kind_t supertype_sub_kind(reach_type_t* concrete,
+  reach_type_t* abstract, pass_opt_t* opt)
 {
+  edge_kind_t kind = EDGE_NONE;
   size_t i = HASHMAP_BEGIN;
   reach_type_t* super;
 
   while((super = reach_type_cache_next(&concrete->match_supertypes, &i)) !=
     NULL)
   {
-    if((super != abstract) && is_subtype(super->ast, abstract->ast, NULL, opt))
-      return true;
+    if((super == abstract) || !is_subtype(super->ast, abstract->ast, NULL, opt))
+      continue;
+
+    kind = edge_kind(super, concrete);
+
+    if(kind == EDGE_MATCH)
+      return kind;
   }
 
-  return has_provided_sub(concrete->ast, abstract->ast, opt);
+  return has_provided_sub(concrete->ast, abstract->ast, opt) ? EDGE_MATCH :
+    kind;
 }
 
 // As has_supertype_sub, but for an edge that is only for calls. It also uses
@@ -5158,19 +5303,21 @@ static bool add_pending_edges(reach_t* r, bool matches, pass_opt_t* opt)
   for(size_t i = 0; (i < r->pending_count) && !r->limit_exceeded; i++)
   {
     reach_pending_pair_t pair = r->pending[i];
-    bool add;
+    edge_kind_t current = edge_kind(pair.abstract, pair.concrete);
+    edge_kind_t kind = EDGE_NONE;
 
     if(matches)
-      add = pair.stopped && !reach_matches(pair.abstract, pair.concrete) &&
-        has_supertype_sub(pair.concrete, pair.abstract, opt);
-    else
-      add = !reach_has_subtype(pair.abstract, pair.concrete) &&
-        (pair.calls ||
-        has_supertype_sub_for_calls(pair.concrete, pair.abstract, opt));
-
-    if(add)
     {
-      add_subtype_edge(r, pair.abstract, pair.concrete, matches, opt);
+      if(pair.stopped && (current < EDGE_MATCH))
+        kind = supertype_sub_kind(pair.concrete, pair.abstract, opt);
+    } else if((current == EDGE_NONE) && (pair.calls ||
+      has_supertype_sub_for_calls(pair.concrete, pair.abstract, opt))) {
+      kind = EDGE_CALLS;
+    }
+
+    if(kind > current)
+    {
+      add_subtype_edge(r, pair.abstract, pair.concrete, kind, opt);
       added = true;
     }
   }
