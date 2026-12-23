@@ -1,0 +1,10 @@
+1
+deep
+recursive
+deep trait
+recursive trait
+is deep
+is other deep
+is recursive
+is union
+is something else
