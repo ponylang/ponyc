@@ -2583,6 +2583,99 @@ TEST_F(BareTest, BareLambda_EquivalentSignatureInAnotherForm)
 }
 
 
+TEST_F(BareTest, BareLambda_WrittenThisViewpointRejected)
+{
+  // The error doesn't depend on what is around the bare lambda, or on whether
+  // the viewpoint changes the type.
+  const char* src =
+    "actor A\n"
+    "  let field: @{(U8)} = @{(a: this->U8) => None}\n"
+    "  fun param() =>\n"
+    "    @{(a: this->String ref) => None}\n"
+    "  fun result() =>\n"
+    "    @{(a: String val): this->String val => a}\n"
+    "  fun body() =>\n"
+    "    @{() => let a: this->U8 = 1}\n"
+    "  fun type_argument() =>\n"
+    "    @{(a: Array[this->String ref] ref) => None}\n"
+    "  fun bare_lambda_type() =>\n"
+    "    @{(a: @{(this->String ref)}) => None}\n"
+    "  fun default_argument() =>\n"
+    "    @{(a: U8 = (let b: this->U8 = 1; b)) => None}\n"
+    "  fun inner_capture_value() =>\n"
+    "    @{() => {()(a = (let b: this->U8 = 1; b)) => None}}\n"
+    "  fun inner_field_initialiser() =>\n"
+    "    @{() =>\n"
+    "      object\n"
+    "        let a: U8 = (let b: this->U8 = 1; b)\n"
+    "      end}\n"
+    "  fun in_regular_lambda() =>\n"
+    "    {() => @{(a: this->String ref) => None}}\n"
+    "  fun ref ref_method() =>\n"
+    "    @{(a: this->String ref) => None}\n"
+    "  new constructor() =>\n"
+    "    @{(a: this->String ref) => None}\n"
+    "  be behaviour() =>\n"
+    "    @{(a: this->String ref) => None}\n"
+    "  fun @bare_method() =>\n"
+    "    @{(a: this->String ref) => None}";
+
+  const char* err = "can't use 'this' for a viewpoint in a bare lambda";
+  const char* errs[] = {err, err, err, err, err, err, err, err, err, err, err,
+    err, err, err, NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+
+  DO(check_error_at(0, 2, 30));
+  DO(check_error_at(1, 4, 11));
+  DO(check_error_at(2, 6, 24));
+  DO(check_error_at(3, 8, 20));
+  DO(check_error_at(4, 10, 17));
+  DO(check_error_at(5, 12, 14));
+  DO(check_error_at(6, 14, 24));
+  DO(check_error_at(7, 16, 29));
+  DO(check_error_at(8, 20, 29));
+  DO(check_error_at(9, 23, 18));
+  DO(check_error_at(10, 25, 11));
+  DO(check_error_at(11, 27, 11));
+  DO(check_error_at(12, 29, 11));
+  DO(check_error_at(13, 31, 11));
+}
+
+
+TEST_F(BareTest, BareLambda_WrittenThisViewpointOfAnotherReceiver)
+{
+  // In type_only, `this` is the method's own receiver. In the others, it's the
+  // receiver of the literal inside the bare lambda. The literals' methods are
+  // called so that they are reachable.
+  const char* src =
+    "class C\n"
+    "  fun type_only(h: @{(this->String ref): this->String ref}) =>\n"
+    "    let i: @{(this->String ref): this->String ref} = h\n"
+    "  fun inner_lambda() =>\n"
+    "    @{() =>\n"
+    "      let l = {(a: this->String ref): this->String ref => a}\n"
+    "      l(\"abc\")}\n"
+    "  fun inner_method() =>\n"
+    "    @{() =>\n"
+    "      let o =\n"
+    "        object\n"
+    "          fun f(a: this->String ref): this->String ref =>\n"
+    "            let b: this->String ref = a\n"
+    "            b\n"
+    "        end\n"
+    "      o.f(\"abc\")}\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: C ref = C\n"
+    "    c.type_only(@{(a: String ref): String ref => a})\n"
+    "    c.inner_lambda()\n"
+    "    c.inner_method()";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(BareTest, BareFunction_OverrideCanHaveAnotherSignature)
 {
   // A bare function called through a trait goes through the vtable, which can
