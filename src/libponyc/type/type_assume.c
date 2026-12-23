@@ -75,9 +75,12 @@ static __pony_thread_local assume_stack_t refuted_stacks[TYPE_ASSUME_OP_COUNT];
 // parameters.
 //
 // Reach also compares types that the program never converts, and those can
-// start new chains at each step, so the number of checks needs a limit too. A
-// conversion that the type checker accepts can still go past these limits if
-// its type arguments nest deeply (#7654).
+// start new chains at each step, so LARGER_EXTRA_CHECKS limits the number of
+// checks too. A type that is n times as large as the first one counts n times.
+//
+// A conversion that the type checker accepts can still go past these limits,
+// and then the program crashes (#7654). An interface with ten type parameters
+// where each of ten methods changes another one is enough.
 #define LARGER_CHAIN_LIMIT 100
 #define LARGER_EXTRA_CHECKS 1000
 #define LARGER_GROWTH 64
@@ -893,10 +896,9 @@ static size_t drift_count(type_assume_op_t op, assume_entry_t* query,
 }
 
 
-// Whether the types of `query` are much larger than the first ones on op's
-// stack that have its definitions. If type arguments only change places, a type
-// is at most as many times larger as it has type parameters.
-static bool grows(type_assume_op_t op, assume_entry_t* query)
+// How many times larger the types of `query` are than the first ones on op's
+// stack that have its definitions, and at least 1.
+static size_t growth(type_assume_op_t op, assume_entry_t* query)
 {
   assume_stack_t* stack = &assume_stacks[op];
 
@@ -905,11 +907,14 @@ static bool grows(type_assume_op_t op, assume_entry_t* query)
     assume_entry_t* entry = &stack->entries[i];
 
     if(drifts_from(entry, query, false))
-      return (type_size(query->a) + type_size(query->b)) >
-        (LARGER_GROWTH * (type_size(entry->a) + type_size(entry->b)));
+    {
+      size_t times = (type_size(query->a) + type_size(query->b)) /
+        (type_size(entry->a) + type_size(entry->b));
+      return (times > 0) ? times : 1;
+    }
   }
 
-  return false;
+  return 1;
 }
 
 
@@ -933,9 +938,15 @@ bool type_assume_drifts(type_assume_op_t op, ast_t* a, ast_t* b, bool larger)
 
   if(larger)
   {
+    size_t times = growth(op, &query);
+
     if((count >= LARGER_CHAIN_LIMIT) ||
-      (extra_checks[op] >= LARGER_EXTRA_CHECKS) || grows(op, &query))
+      (extra_checks[op] >= LARGER_EXTRA_CHECKS) || (times > LARGER_GROWTH))
       return true;
+
+    // Checking larger types takes longer.
+    extra_checks[op] += times;
+    return false;
   } else if((count >= CHAIN_LIMIT) || (extra_checks[op] >= EXTRA_CHECKS) ||
     (guard_searches[op] >= GUARD_SEARCHES) ||
     (drift_count(op, &query, true) >= TYPE_ASSUME_SAME_DEF_LIMIT)) {

@@ -1180,6 +1180,13 @@ static ast_t* reify_type(ast_t* r_ast, ast_t* typeparams, ast_t* typeargs,
   return r_ast;
 }
 
+static __pony_thread_local size_t bounded_methods = 0;
+
+size_t reify_bounded_methods(void)
+{
+  return bounded_methods;
+}
+
 // Fill in `r_ast`, a copy of a method, with the receiver's type arguments and
 // `thistype`. The result declares no type parameter that `other` mentions. Sets
 // `*renamed` if the result declares copies.
@@ -1223,6 +1230,7 @@ static ast_t* reify_receiver(ast_t* r_ast, ast_t* typeparams, ast_t* typeargs,
 
   if(!has_source_constraints(own))
   {
+    bounded_methods++;
     ast_t* bounded = NULL;
 
     if(declared != NULL)

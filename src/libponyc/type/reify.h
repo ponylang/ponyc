@@ -187,6 +187,12 @@ bool check_nominal_constraints(pass_opt_t* opt, ast_t* ast);
  */
 bool check_alias_ref_constraints(pass_opt_t* opt, ast_t* ast);
 
+/**
+ * How many methods have got copies of their type parameters so far because the
+ * receiver's type arguments changed a constraint.
+ */
+size_t reify_bounded_methods(void);
+
 PONY_EXTERN_C_END
 
 #endif

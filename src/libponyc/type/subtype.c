@@ -5417,8 +5417,9 @@ static ast_t* recurrent_def(ast_t* sub, ast_t* super)
 // more steps, because a check can rename a type parameter but not a type. A
 // wrong "no" then makes a program that compiles crash: a type doesn't get an
 // interface's methods, or no case of a match fits. So the checks after the type
-// checker have larger limits than its own if it renamed a type parameter, or
-// needed the larger limits itself. In other programs they cost time: reach
+// checker have larger limits than its own if it renamed a type parameter,
+// needed the larger limits itself, or accepted a conversion with a method whose
+// constraints were filled in. In other programs they cost time: reach
 // compares each class with each interface that has the same method names, and
 // each pair that it finds makes more methods reachable. A program can still need
 // them there, if a method of the interface returns a type that takes more steps
@@ -5453,6 +5454,7 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
   bool saved_renamed = renamed_typeparams;
   renamed_typeparams = false;
+  size_t saved_bounded = reify_bounded_methods();
 
   size_t saved_exp = expansive_guard_stops;
   size_t saved_nm = non_monotone_guard_stops;
@@ -5485,8 +5487,11 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   if(errorf != NULL)
     errorframe_append(errorf, &frame);
 
-  if(ok && (renamed_typeparams || used_larger) &&
-    (opt->program_pass < PASS_REACH))
+  // A match can take a pattern whose check stopped at the larger limits too.
+  bool needed = used_larger || (ok && (renamed_typeparams ||
+    (reify_bounded_methods() != saved_bounded)));
+
+  if(needed && (opt->program_pass < PASS_REACH))
     program_set_reach_needs_larger_limits(recurrent_def(sub, super));
 
   renamed_typeparams = saved_renamed || renamed_typeparams;
