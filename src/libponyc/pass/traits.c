@@ -2736,21 +2736,48 @@ bool method_written_in_trait(ast_t* entity, ast_t* method)
     ((ast_id(donor) == TK_TRAIT) || (ast_id(donor) == TK_INTERFACE));
 }
 
-static astlist_t* carried_types(ast_t* entity, ast_t* trait, ast_t* method,
-  astlist_t** entries, pass_opt_t* opt);
-static void free_types(astlist_t* list);
-
-// The provides entry of `entity` through which it takes `method` as written
-// in `donor`.
-static ast_t* provided_through(ast_t* entity, ast_t* method, ast_t* donor,
-  pass_opt_t* opt)
+// How to tell which method of a trait corresponds to a provided method with a
+// recorded origin. The origin always has to be the same.
+typedef enum
 {
-  astlist_t* entries = NULL;
-  astlist_t* types = carried_types(entity, donor, method, &entries, opt);
-  ast_t* at = (entries != NULL) ?
-    astlist_data(entries) : ast_child(ast_childidx(entity, 3));
-  free_types(types);
-  astlist_free(entries);
+  // The guards also have to match.
+  MATCH_GUARD,
+
+  // The guards can differ. Two guards of one method can differ after
+  // simplification, so this finds the methods that MATCH_GUARD misses. If a
+  // trait has several methods with the same origin, it can find the wrong one,
+  // so use it only when MATCH_GUARD finds none.
+  MATCH_ORIGIN
+} match_by_t;
+
+// Where `entity` takes a provided method from.
+typedef struct body_source_t
+{
+  // The trait's types and provides entries, as carried_types gives them.
+  astlist_t* types;
+  astlist_t* entries;
+
+  // The trait's method, or NULL if there is none.
+  ast_t* member;
+
+  // Whether `entity` takes only the signature of `member`.
+  bool signature_only;
+
+  // How the last lookup matched, also when it found no member.
+  match_by_t by;
+} body_source_t;
+
+static body_source_t find_source(ast_t* entity, ast_t* method, pass_opt_t* opt);
+static void free_source(body_source_t* source);
+
+// The provides entry of `entity` through which it takes `method` as written in
+// a trait or interface.
+static ast_t* provided_through(ast_t* entity, ast_t* method, pass_opt_t* opt)
+{
+  body_source_t source = find_source(entity, method, opt);
+  ast_t* at = (source.entries != NULL) ?
+    astlist_data(source.entries) : ast_child(ast_childidx(entity, 3));
+  free_source(&source);
   return at;
 }
 
@@ -2776,7 +2803,7 @@ void release_provided_errors(ast_t* entity, ast_t* method, pass_opt_t* opt)
   if(errors_any_held(errors) && method_written_in_trait(entity, method))
   {
     ast_t* donor = (ast_t*)ast_data(method);
-    ast_t* at = provided_through(entity, method, donor, opt);
+    ast_t* at = provided_through(entity, method, opt);
 
     if(at != NULL)
     {
@@ -2929,7 +2956,18 @@ static ast_t* reify_from_trait(ast_t* ast, ast_t* trait_ref, pass_opt_t* opt)
 }
 
 static bool trait_ref_retains_method(ast_t* trait_ref, ast_t* trait,
-  ast_t* method, ast_t* target_origin, pass_opt_t* opt);
+  ast_t* method, ast_t* target_origin, match_by_t by, pass_opt_t* opt);
+static bool trait_refs_give_same_guard(ast_t* a, ast_t* b, ast_t* trait,
+  ast_t* origin, pass_opt_t* opt);
+
+// Whether to look for the source of `method` with MATCH_ORIGIN when MATCH_GUARD
+// finds none. Only a concrete type needs the body. A trait or interface keeps
+// the signature it has.
+static bool can_match_origin(ast_t* entity, ast_t* trait, ast_t* method)
+{
+  return is_concrete_entity(entity) && (trait != NULL) &&
+    (program_provided_origin(trait, method) != NULL);
+}
 
 // Whether `m` on `ref`'s trait simplifies under `ref`'s type arguments to a
 // guard matching `method`'s guard (including promotion to TK_NONE).
@@ -2980,10 +3018,12 @@ static bool guard_matches_method(ast_t* ref, ast_t* m, ast_t* method,
 }
 
 // The method of the trait or interface `ref` names that corresponds to
-// `method`: when `method` has a transitive provided_origin, matches by both
-// provided_origin and guard (NULL if none); otherwise returns a non-methodgroup
-// member directly, or matches a TK_METHODGROUP child by guard (NULL if none).
-static ast_t* matching_member(ast_t* ref, ast_t* method, pass_opt_t* opt)
+// `method`: when `method` has a transitive provided_origin, matches by
+// provided_origin and by guard as `by` says (NULL if none); otherwise returns a
+// non-methodgroup member directly, or matches a TK_METHODGROUP child by guard
+// (NULL if none).
+static ast_t* matching_member(ast_t* ref, ast_t* method, match_by_t by,
+  pass_opt_t* opt)
 {
   ast_t* trait = (ast_t*)ast_data(ref);
   ast_t* member = find_method(trait, ast_name(ast_childidx(method, 1)));
@@ -3001,7 +3041,7 @@ static ast_t* matching_member(ast_t* ref, ast_t* method, pass_opt_t* opt)
       {
         if(((m == target_origin) ||
             (program_provided_origin(trait, m) == target_origin)) &&
-          guard_matches_method(ref, m, method, opt))
+          ((by == MATCH_ORIGIN) || guard_matches_method(ref, m, method, opt)))
           return m;
       }
 
@@ -3010,7 +3050,7 @@ static ast_t* matching_member(ast_t* ref, ast_t* method, pass_opt_t* opt)
 
     if(((member == target_origin) ||
         (program_provided_origin(trait, member) == target_origin)) &&
-      guard_matches_method(ref, member, method, opt))
+      ((by == MATCH_ORIGIN) || guard_matches_method(ref, member, method, opt)))
       return member;
 
     return NULL;
@@ -3053,9 +3093,9 @@ static ast_t* matching_member(ast_t* ref, ast_t* method, pass_opt_t* opt)
 // taken from: the corresponding member, written in the same type as `method`.
 // That member can be abstract.
 static ast_t* provided_member(ast_t* trait_ref, ast_t* method,
-  pass_opt_t* opt)
+  match_by_t by, pass_opt_t* opt)
 {
-  ast_t* member = matching_member(trait_ref, method, opt);
+  ast_t* member = matching_member(trait_ref, method, by, opt);
 
   if((member == NULL) || (ast_data(member) != ast_data(method)))
     return NULL;
@@ -3065,9 +3105,9 @@ static ast_t* provided_member(ast_t* trait_ref, ast_t* method,
 
 // The member provided_member finds, when it has a body.
 static ast_t* provided_body_member(ast_t* trait_ref, ast_t* method,
-  pass_opt_t* opt)
+  match_by_t by, pass_opt_t* opt)
 {
-  ast_t* member = provided_member(trait_ref, method, opt);
+  ast_t* member = provided_member(trait_ref, method, by, opt);
 
   if((member == NULL) || (ast_id(ast_childidx(member, 7)) == TK_NONE))
     return NULL;
@@ -3113,9 +3153,9 @@ static bool holds_same_type(astlist_t* list, ast_t* type, pass_opt_t* opt)
 // `method` as written in `trait` on. One that declares the method itself
 // stops it there.
 static bool carries_method_of(ast_t* ref, ast_t* trait, ast_t* method,
-  pass_opt_t* opt)
+  match_by_t by, pass_opt_t* opt)
 {
-  ast_t* member = matching_member(ref, method, opt);
+  ast_t* member = matching_member(ref, method, by, opt);
 
   if(program_provided_origin(trait, method) != NULL)
     return (member != NULL) && (ast_data(member) == trait);
@@ -3130,8 +3170,8 @@ static bool carries_method_of(ast_t* ref, ast_t* trait, ast_t* method,
 // walked, with their arguments, so a trait reached along several paths is
 // walked once.
 static void collect_carried(ast_t* type, ast_t* entry, ast_t* trait,
-  ast_t* method, astlist_t** found, astlist_t** entries, astlist_t** seen,
-  pass_opt_t* opt)
+  ast_t* method, match_by_t by, astlist_t** found, astlist_t** entries,
+  astlist_t** seen, pass_opt_t* opt)
 {
   ast_t* def = (ast_t*)ast_data(type);
 
@@ -3143,13 +3183,14 @@ static void collect_carried(ast_t* type, ast_t* entry, ast_t* trait,
     ast_t* target_origin = program_provided_origin(trait, method);
     const char* name = ast_name(ast_childidx(method, 1));
 
-    if(target_origin != NULL)
+    if((target_origin != NULL) && (by == MATCH_GUARD))
     {
       ast_t* member = find_method(trait, name);
 
       if((member != NULL) && (ast_id(member) == TK_METHODGROUP))
       {
-        if(!trait_ref_retains_method(type, trait, method, target_origin, opt))
+        if(!trait_ref_retains_method(type, trait, method, target_origin,
+          MATCH_GUARD, opt))
           return;
       }
     }
@@ -3164,7 +3205,7 @@ static void collect_carried(ast_t* type, ast_t* entry, ast_t* trait,
   }
 
   if(((ast_id(def) != TK_TRAIT) && (ast_id(def) != TK_INTERFACE)) ||
-    !carries_method_of(type, trait, method, opt) ||
+    !carries_method_of(type, trait, method, by, opt) ||
     holds_same_type(*seen, type, opt))
     return;
 
@@ -3175,7 +3216,7 @@ static void collect_carried(ast_t* type, ast_t* entry, ast_t* trait,
   {
     ast_t* composed = reify(child, ast_childidx(def, 1), ast_childidx(type, 2),
       opt, true);
-    collect_carried(composed, entry, trait, method, found, entries, seen,
+    collect_carried(composed, entry, trait, method, by, found, entries, seen,
       opt);
 
     if(composed != child)
@@ -3191,15 +3232,98 @@ static void free_types(astlist_t* list)
   astlist_free(list);
 }
 
+// Keep the types in `types`, and their entries in `entries`, for which `keep`
+// is true. If it's true for none, keep them all and return false.
+static bool keep_types(astlist_t** types, astlist_t** entries, const bool* keep)
+{
+  astlist_t* kept = NULL;
+  astlist_t* kept_entries = NULL;
+  astlist_t* e = *entries;
+  size_t i = 0;
+
+  for(astlist_t* t = *types; t != NULL; t = astlist_next(t))
+  {
+    if(keep[i++])
+    {
+      kept = astlist_append(kept, ast_dup(astlist_data(t)));
+      kept_entries = astlist_append(kept_entries, astlist_data(e));
+    }
+
+    e = astlist_next(e);
+  }
+
+  if(kept == NULL)
+    return false;
+
+  free_types(*types);
+  astlist_free(*entries);
+  *types = kept;
+  *entries = kept_entries;
+  return true;
+}
+
+// Keep only the types in `types`, and their entries in `entries`, whose type
+// arguments give `trait`'s method the guard that `method` has. If there are
+// none, keep those whose type arguments don't remove `trait`'s method. If that
+// finds none either, the lists stay as they are.
+//
+// If no guard matches, `method` can be from any of the types that are left. In
+// a trait or interface, it's under two sets of type arguments only if two of
+// them give it the same guard, so keep those that do, or else one type. In a
+// concrete type, keep them all: nothing shows which one has the right body, so
+// the caller reports an error.
+static void prefer_matching_types(ast_t* entity, ast_t* trait, ast_t* method,
+  astlist_t** types, astlist_t** entries, pass_opt_t* opt)
+{
+  ast_t* origin = program_provided_origin(trait, method);
+  size_t size = astlist_length(*types) * sizeof(bool);
+  bool* keep = (bool*)ponyint_pool_alloc_size(size);
+
+  for(match_by_t by = MATCH_GUARD; by <= MATCH_ORIGIN; by++)
+  {
+    size_t i = 0;
+
+    for(astlist_t* t = *types; t != NULL; t = astlist_next(t))
+      keep[i++] = trait_ref_retains_method(astlist_data(t), trait, method,
+        origin, by, opt);
+
+    if(keep_types(types, entries, keep))
+      break;
+  }
+
+  if(!is_concrete_entity(entity))
+  {
+    bool same = false;
+
+    for(astlist_t* a = *types; !same && (a != NULL); a = astlist_next(a))
+    {
+      size_t i = 0;
+
+      for(astlist_t* b = *types; b != NULL; b = astlist_next(b))
+      {
+        keep[i] = (a == b) || trait_refs_give_same_guard(astlist_data(a),
+          astlist_data(b), trait, origin, opt);
+        same = same || (keep[i] && (a != b));
+        i++;
+      }
+    }
+
+    keep_types(types, entries, keep);
+  }
+
+  ponyint_pool_free_size(size, keep);
+}
+
 // The distinct types `trait` has as a provided type of `entity`, along the
 // paths that carry `method` as written in `trait` to `entity`, in provides
 // order. These are the sets of type arguments under which `entity` takes
-// that method. When `entries` isn't NULL, it gets the entry of
-// `entity`'s provides list each type was first found through, in the same
-// order. The caller frees the types with free_types and the entries with
-// astlist_free.
+// that method. With MATCH_ORIGIN, prefer_matching_types picks from them if
+// there are several, and one that doesn't give `entity` the method can remain.
+// When `entries` isn't NULL, it gets the entry of `entity`'s provides list each
+// type was first found through, in the same order. The caller frees the types
+// with free_types and the entries with astlist_free.
 static astlist_t* carried_types(ast_t* entity, ast_t* trait, ast_t* method,
-  astlist_t** entries, pass_opt_t* opt)
+  match_by_t by, astlist_t** entries, pass_opt_t* opt)
 {
   astlist_t* found = NULL;
   astlist_t* found_entries = NULL;
@@ -3207,10 +3331,13 @@ static astlist_t* carried_types(ast_t* entity, ast_t* trait, ast_t* method,
 
   for(ast_t* ref = ast_child(ast_childidx(entity, 3)); ref != NULL;
     ref = ast_sibling(ref))
-    collect_carried(ref, ref, trait, method, &found, &found_entries, &seen,
+    collect_carried(ref, ref, trait, method, by, &found, &found_entries, &seen,
       opt);
 
   free_types(seen);
+
+  if((by == MATCH_ORIGIN) && (astlist_length(found) > 1))
+    prefer_matching_types(entity, trait, method, &found, &found_entries, opt);
 
   if(entries != NULL)
     *entries = found_entries;
@@ -3218,18 +3345,6 @@ static astlist_t* carried_types(ast_t* entity, ast_t* trait, ast_t* method,
     astlist_free(found_entries);
 
   return found;
-}
-
-// The type `trait` has as a provided type of the type that `method` belongs to,
-// along a path that carries `method` as written in `trait`, or NULL
-// if there is none. When there is more than one, the first in provides order.
-static ast_t* carried_type_of(ast_t* entity, ast_t* trait, ast_t* method,
-  pass_opt_t* opt)
-{
-  astlist_t* types = carried_types(entity, trait, method, NULL, opt);
-  ast_t* first = (types != NULL) ? ast_dup(astlist_data(types)) : NULL;
-  free_types(types);
-  return first;
 }
 
 // A type, and the method that its provides list gives it under two sets of type
@@ -3249,10 +3364,14 @@ typedef struct two_sets_t
 // can make its two sets the same, but the method is still ambiguous in it. They
 // can also decide the method's guard, so search with the trait's own method.
 // They can make several guards in the trait the same, so search each of them.
+// With MATCH_ORIGIN, `entity` can take any method with the same origin that the
+// trait in between has, so search them all. The result is true if one of them
+// is under two sets, even if `entity` takes another.
 static bool find_two_sets(ast_t* entity, ast_t* trait, ast_t* method,
-  astlist_t** seen, two_sets_t* found, pass_opt_t* opt)
+  match_by_t by, astlist_t** seen, two_sets_t* found, pass_opt_t* opt)
 {
   const char* name = ast_name(ast_childidx(method, 1));
+  ast_t* origin = program_provided_origin(trait, method);
 
   for(ast_t* ref = ast_child(ast_childidx(entity, 3)); ref != NULL;
     ref = ast_sibling(ref))
@@ -3261,7 +3380,7 @@ static bool find_two_sets(ast_t* entity, ast_t* trait, ast_t* method,
 
     if((def == NULL) || (def == trait) ||
       ((ast_id(def) != TK_TRAIT) && (ast_id(def) != TK_INTERFACE)) ||
-      !carries_method_of(ref, trait, method, opt))
+      !carries_method_of(ref, trait, method, by, opt))
       continue;
 
     ast_t* member = find_method(def, name);
@@ -3271,17 +3390,18 @@ static bool find_two_sets(ast_t* entity, ast_t* trait, ast_t* method,
     for(; m != NULL; m = group ? ast_sibling(m) : NULL)
     {
       if((ast_data(m) != trait) || (astlist_find(*seen, m) != NULL) ||
-        !guard_matches_method(ref, m, method, opt))
+        ((by == MATCH_ORIGIN) ? (program_provided_origin(def, m) != origin) :
+          !guard_matches_method(ref, m, method, opt)))
         continue;
 
       *seen = astlist_push(*seen, m);
 
-      if(find_two_sets(def, trait, m, seen, found, opt))
+      if(find_two_sets(def, trait, m, by, seen, found, opt))
         return true;
     }
   }
 
-  astlist_t* types = carried_types(entity, trait, method, NULL, opt);
+  astlist_t* types = carried_types(entity, trait, method, by, NULL, opt);
   bool two_sets = astlist_length(types) > 1;
   free_types(types);
 
@@ -3295,13 +3415,13 @@ static bool find_two_sets(ast_t* entity, ast_t* trait, ast_t* method,
 }
 
 static bool has_two_sets(ast_t* entity, ast_t* trait, ast_t* method,
-  two_sets_t* found, pass_opt_t* opt)
+  match_by_t by, two_sets_t* found, pass_opt_t* opt)
 {
   if(ast_id(ast_childidx(trait, 1)) == TK_NONE)
     return false;
 
   astlist_t* seen = NULL;
-  bool two_sets = find_two_sets(entity, trait, method, &seen, found, opt);
+  bool two_sets = find_two_sets(entity, trait, method, by, &seen, found, opt);
   astlist_free(seen);
   return two_sets;
 }
@@ -3325,9 +3445,11 @@ static size_t more_two_set_methods(ast_t* entity, ast_t* trait,
         can_lack_body(m) || (ast_id(ast_childidx(m, 7)) != TK_NONE))
         continue;
 
+      body_source_t source = find_source(entity, m, opt);
+      free_source(&source);
       two_sets_t found;
 
-      if(has_two_sets(entity, trait, m, &found, opt))
+      if(has_two_sets(entity, trait, m, source.by, &found, opt))
         count++;
     }
   }
@@ -3358,6 +3480,66 @@ static void take_typeparam_types(ast_t* method, ast_t* reified, pass_opt_t* opt)
   }
 }
 
+static void free_source(body_source_t* source)
+{
+  free_types(source->types);
+  astlist_free(source->entries);
+}
+
+static body_source_t find_source_by(ast_t* entity, ast_t* method,
+  match_by_t by, pass_opt_t* opt)
+{
+  ast_t* written_in = (ast_t*)ast_data(method);
+  body_source_t s = {NULL, NULL, NULL, false, by};
+
+  if(written_in != NULL)
+    s.types = carried_types(entity, written_in, method, by, &s.entries, opt);
+
+  // A trait or interface can take an abstract method, and then takes only its
+  // checked signature. A concrete type defines each reachable method whose
+  // trait method is abstract, so its trait methods have bodies except for
+  // those that can_lack_body accepts. An overridden child-0 default never keeps
+  // its body. In a concrete type, a specialization with AST_FLAG_COVERED_SHARED
+  // has no body if its traits don't give it exactly one.
+  bool concrete = is_concrete_entity(entity);
+  bool covered = ast_checkflag(method, AST_FLAG_COVERED_SHARED) != 0;
+  s.signature_only =
+    (ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT) != 0) ||
+    (covered && ((ast_checkflag(method, AST_FLAG_AMBIGUOUS) != 0) ||
+      (astlist_length(s.types) > 1)));
+
+  if(s.types == NULL)
+    return s;
+
+  ast_t* trait_ref = astlist_data(s.types);
+
+  if(concrete && !s.signature_only)
+    s.member = provided_body_member(trait_ref, method, by, opt);
+
+  if(concrete && (s.member == NULL) && covered)
+    s.signature_only = true;
+
+  if((s.member == NULL) && (s.signature_only || !concrete))
+    s.member = provided_member(trait_ref, method, by, opt);
+
+  return s;
+}
+
+// The caller frees the result with free_source.
+static body_source_t find_source(ast_t* entity, ast_t* method, pass_opt_t* opt)
+{
+  body_source_t s = find_source_by(entity, method, MATCH_GUARD, opt);
+
+  if((s.member == NULL) &&
+    can_match_origin(entity, (ast_t*)ast_data(method), method))
+  {
+    free_source(&s);
+    s = find_source_by(entity, method, MATCH_ORIGIN, opt);
+  }
+
+  return s;
+}
+
 // `reported` holds the traits for which `entity` has already had the error for
 // a method under two sets of type arguments, so each trait gets one such error
 // at `entity`, however many of its methods `entity` takes.
@@ -3368,46 +3550,32 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   // once, with that trait's type arguments as this type provides it.
   ast_t* written_in = (ast_t*)ast_data(method);
   const char* name = ast_name(ast_childidx(method, 1));
-  astlist_t* entries = NULL;
-  astlist_t* types = (written_in != NULL) ?
-    carried_types(entity, written_in, method, &entries, opt) : NULL;
-  ast_t* trait_ref = (types != NULL) ? astlist_data(types) : NULL;
-
-  // A trait or interface can take an abstract method, and then takes only its
-  // checked signature. A concrete type defines each reachable method whose
-  // trait method is abstract, so its trait methods have bodies except for
-  // those that can_lack_body accepts. An overridden child-0 default never keeps
-  // its body. In a concrete type, a specialization with AST_FLAG_COVERED_SHARED
-  // has no body if its traits don't give it exactly one.
+  body_source_t source = find_source(entity, method, opt);
   bool covered = ast_checkflag(method, AST_FLAG_COVERED_SHARED) != 0;
-  bool signature_only =
-    (ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT) != 0) ||
-    (covered && ((ast_checkflag(method, AST_FLAG_AMBIGUOUS) != 0) ||
-      (astlist_length(types) > 1)));
-  ast_t* member = NULL;
-
-  if(trait_ref != NULL)
-  {
-    if(is_concrete_entity(entity) && !signature_only)
-      member = provided_body_member(trait_ref, method, opt);
-
-    if(is_concrete_entity(entity) && (member == NULL) && covered)
-      signature_only = true;
-
-    if((member == NULL) && (signature_only || !is_concrete_entity(entity)))
-      member = provided_member(trait_ref, method, opt);
-  }
+  bool signature_only = source.signature_only;
+  ast_t* member = source.member;
 
   if(member == NULL)
   {
-    free_types(types);
-    astlist_free(entries);
+    free_source(&source);
 
     if(is_concrete_entity(entity))
     {
       ast_error(opt->check.errors, method,
         "internal error: no body found for provided method '%s'", name);
       return false;
+    }
+
+    // A trait or interface keeps the signature it has. Code generation reads
+    // the type of each parameter when a call goes through the trait, and the
+    // expr pass sets it only on methods that it checks.
+    ast_t* params = ast_childidx(method, 3);
+
+    for(ast_t* param = ast_child(params); param != NULL;
+      param = ast_sibling(param))
+    {
+      if(ast_type(param) == NULL)
+        ast_settype(param, ast_childidx(param, 1));
     }
 
     return true;
@@ -3423,7 +3591,7 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   two_sets_t found;
   bool two_sets = !signature_only &&
     (ast_id(ast_childidx(member, 7)) != TK_NONE) &&
-    has_two_sets(entity, written_in, method, &found, opt);
+    has_two_sets(entity, written_in, method, source.by, &found, opt);
 
   if(two_sets && !covered && is_concrete_entity(entity))
   {
@@ -3433,16 +3601,16 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
 
       if(found.provider != entity)
       {
-        free_types(types);
-        astlist_free(entries);
-        entries = NULL;
-        types = carried_types(found.provider, written_in, found.method,
-          &entries, opt);
+        free_source(&source);
+        source.entries = NULL;
+        source.types = carried_types(found.provider, written_in, found.method,
+          source.by, &source.entries, opt);
       }
 
-      const char* a = ast_print_type_no_cap(astlist_data(types), opt->strtab);
+      const char* a = ast_print_type_no_cap(
+        astlist_data(source.types), opt->strtab);
       const char* b = ast_print_type_no_cap(
-        astlist_data(astlist_next(types)), opt->strtab);
+        astlist_data(astlist_next(source.types)), opt->strtab);
 
       if(found.provider == entity)
         ast_error(opt->check.errors, ast_childidx(entity, 3),
@@ -3456,8 +3624,8 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
           ast_name(ast_child(written_in)), name,
           provider_name(found.provider), a, b);
 
-      astlist_t* t = types;
-      astlist_t* e = entries;
+      astlist_t* t = source.types;
+      astlist_t* e = source.entries;
       for(size_t i = 0; i < 2; i++)
       {
         ast_error_continue(opt->check.errors, astlist_data(e),
@@ -3486,14 +3654,13 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
           ast_name(ast_child(written_in)));
     }
 
-    free_types(types);
-    astlist_free(entries);
+    free_source(&source);
     return false;
   }
 
-  ast_t* reified = reify_provides_type(entity, member, trait_ref, true, opt);
-  free_types(types);
-  astlist_free(entries);
+  ast_t* reified = reify_provides_type(entity, member,
+    astlist_data(source.types), true, opt);
+  free_source(&source);
 
   if(reified == NULL)
     return false;
@@ -3612,7 +3779,10 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
       return false;
     }
 
-    pony_assert((e == IFTYPE_TRUE) || (e == IFTYPE_UNDECIDED));
+    // The guard can be IFTYPE_FALSE here. simplify_per_trait_member drops a
+    // specialization with a false guard, but it evaluates the guard before the
+    // method has the trait's checked constraints, and can get IFTYPE_UNDECIDED.
+    // No call selects the specialization, so it can stay.
 
     // A method in the place of the unguarded method, on its own or first in
     // a group, has a guard here only if it is a specialization that replaced
@@ -3728,8 +3898,12 @@ static void retype_this(ast_t* ast, ast_t* entity, pass_opt_t* opt)
     retype_this(child, entity, opt);
 }
 
+// The trait's method that the provided method `method` is taken from, or NULL
+// if there is none. With `need_body`, also NULL if that method has no body. If
+// the result isn't NULL and `trait_ref` isn't NULL, `trait_ref` gets the type
+// that the trait has as a provided type, which the caller frees.
 static ast_t* provided_source_member(ast_t* method, bool need_body,
-  pass_opt_t* opt)
+  ast_t** trait_ref, pass_opt_t* opt)
 {
   ast_t* entity = method_entity(method);
   ast_t* written_in = (ast_t*)ast_data(method);
@@ -3738,39 +3912,49 @@ static ast_t* provided_source_member(ast_t* method, bool need_body,
     !is_provided_method(method, opt))
     return NULL;
 
-  ast_t* trait_ref = carried_type_of(entity, written_in, method, opt);
+  match_by_t last = can_match_origin(entity, written_in, method) ?
+    MATCH_ORIGIN : MATCH_GUARD;
 
-  if(trait_ref == NULL)
-    return NULL;
+  for(match_by_t by = MATCH_GUARD; by <= last; by++)
+  {
+    astlist_t* types = carried_types(entity, written_in, method, by, NULL, opt);
+    ast_t* member = NULL;
 
-  ast_t* member = need_body ? provided_body_member(trait_ref, method, opt) :
-    provided_member(trait_ref, method, opt);
-  ast_free_unattached(trait_ref);
-  return member;
+    if(types != NULL)
+    {
+      ast_t* type = astlist_data(types);
+      member = need_body ? provided_body_member(type, method, by, opt) :
+        provided_member(type, method, by, opt);
+
+      if((member != NULL) && (trait_ref != NULL))
+        *trait_ref = ast_dup(type);
+    }
+
+    free_types(types);
+
+    if(member != NULL)
+      return member;
+  }
+
+  return NULL;
 }
 
 ast_t* provided_source(ast_t* method, pass_opt_t* opt)
 {
-  return provided_source_member(method, true, opt);
+  return provided_source_member(method, true, NULL, opt);
 }
 
 ast_t* provided_signature_source(ast_t* method, pass_opt_t* opt)
 {
-  return provided_source_member(method, false, opt);
+  return provided_source_member(method, false, NULL, opt);
 }
 
 bool take_provided_default(ast_t* method, ast_t* param, pass_opt_t* opt)
 {
-  ast_t* member = provided_signature_source(method, opt);
+  ast_t* trait_ref = NULL;
+  ast_t* member = provided_source_member(method, false, &trait_ref, opt);
 
   if(member == NULL)
-    return false;
-
-  ast_t* entity = method_entity(method);
-  ast_t* trait_ref = carried_type_of(entity, (ast_t*)ast_data(method), method,
-    opt);
-
-  if(trait_ref == NULL)
     return false;
 
   // The default as the trait checked it, with the trait's method type
@@ -4625,7 +4809,7 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
 }
 
 static bool trait_ref_retains_method(ast_t* trait_ref, ast_t* trait,
-  ast_t* method, ast_t* target_origin, pass_opt_t* opt)
+  ast_t* method, ast_t* target_origin, match_by_t by, pass_opt_t* opt)
 {
   const char* name = ast_name(ast_childidx(method, 1));
   ast_t* owner = method_entity(method);
@@ -4649,7 +4833,15 @@ static bool trait_ref_retains_method(ast_t* trait_ref, ast_t* trait,
   ast_t* method_guard = ast_childidx(method, 5);
   bool retained = false;
 
-  if(ast_id(method_guard) == TK_NONE)
+  if(by == MATCH_ORIGIN)
+  {
+    retained = (res.default_method != NULL) &&
+      (res.default_origin == target_origin);
+
+    for(size_t i = 0; !retained && (i < res.spec_count); i++)
+      retained = (res.spec_origins[i] == target_origin);
+  }
+  else if(ast_id(method_guard) == TK_NONE)
   {
     if(ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT))
       retained = (res.default_method != NULL) &&
@@ -4691,6 +4883,38 @@ static bool trait_ref_retains_method(ast_t* trait_ref, ast_t* trait,
   subtype_temp_typeparam_leave();
   per_trait_free(&res);
   return retained;
+}
+
+// Whether the type arguments of `a` and `b`, two types of `trait`, give its
+// method with the origin `origin` the same guard. Both guards are simplified in
+// the same way, so they can be compared.
+static bool trait_refs_give_same_guard(ast_t* a, ast_t* b, ast_t* trait,
+  ast_t* origin, pass_opt_t* opt)
+{
+  const char* name = ast_name(ast_childidx(origin, 1));
+  subtype_temp_typeparam_enter();
+  per_trait_result_t res;
+  ast_t* indet_node = NULL;
+  ast_t* method = NULL;
+
+  if(simplify_per_trait_member(trait, b, trait, name, &res, &indet_node,
+    opt) == PER_TRAIT_OK)
+  {
+    for(size_t i = 0; (method == NULL) && (i < res.spec_count); i++)
+    {
+      if(res.spec_origins[i] == origin)
+        method = res.specs[i];
+    }
+
+    if((method == NULL) && (res.default_origin == origin))
+      method = res.default_method;
+  }
+
+  bool same = (method != NULL) &&
+    trait_ref_retains_method(a, trait, method, origin, MATCH_GUARD, opt);
+  subtype_temp_typeparam_leave();
+  per_trait_free(&res);
+  return same;
 }
 
 static bool is_simplifiable_entity(ast_t* entity)

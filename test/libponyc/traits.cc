@@ -10852,3 +10852,431 @@ TEST_F(TraitsTest, OverrideOfSpecializedMethodWithLiteral)
     DO(test_compile(src.c_str(), "verify"));
   }
 }
+
+TEST_F(TraitsTest, InheritedSpecializationHasItsBodyWhenItsGuardDiffers)
+{
+  // Each specialization in C has a guard that isn't the same as in T after both
+  // are simplified.
+  const char* programs[][4] = {
+    // A clause follows from the others and a constraint.
+    {"[P: Any val]", "[P]", "[X: P]", "P <: U8 and X <: U8"},
+    {"[P: Any val]", "[P]", "[X: Any val, Y: X]",
+      "X <: P and P <: U8 and Y <: U8"},
+
+    // The guard makes a member of the union in the constraint redundant.
+    {"[P: Any val]", "[P]", "[Y: (P | I)]", "P <: D and Y <: I"},
+
+    // The guard changes the capability of a constraint.
+    {"[P: Any #any]", "[P]", "[X: P, Y: X]", "P <: U8 and Y <: X"},
+    {"[P: E #read]", "[P]", "[X: P, Y: X]", "P <: E ref and Y <: X"},
+
+    // The clauses can't all hold.
+    {"[P: Any val]", "[P]", "[X: P]", "P <: U8 and X <: String"},
+    {"[P: E #read]", "[P]", "[X: P]", "P <: E box and X <: E val"},
+    {"[P: Any val]", "[Array[P] val]", "[X: P]",
+      "P <: Array[U8] val and X <: Array[String] val"},
+
+    // No type is a subtype of A's constraint in C.
+    {"[P: Any val, Q: Any val]", "[(D, U8), (I, U8)]",
+      "[X: P, Y: Q, A: (X & Y)]", "A <: Any val"}
+  };
+
+  for(size_t i = 0; i < (sizeof(programs) / sizeof(programs[0])); i++)
+  {
+    std::string tps = programs[i][0];
+    std::string method = std::string("  fun f") + programs[i][2] + "(): U8";
+    std::string src =
+      "trait val I\n"
+      "class val D is I\n"
+      "class E\n"
+
+      "trait T" + tps + "\n" +
+      method + " => 0\n" +
+      method + " iftype " + programs[i][3] + " => 1\n"
+
+      "class C" + tps + " is T" + programs[i][1] + "\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+
+    ast_t* f = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"), NULL);
+    ASSERT_NE((void*)NULL, f);
+    ASSERT_EQ(TK_METHODGROUP, ast_id(f));
+    ASSERT_EQ((size_t)2, ast_childcount(f));
+    ast_t* spec = ast_childidx(f, 1);
+    ASSERT_NE(TK_NONE, ast_id(ast_childidx(spec, 5)));
+    ASSERT_EQ(TK_SEQ, ast_id(ast_childidx(spec, 7)));
+  }
+}
+
+TEST_F(TraitsTest, InheritedGuardThatDiffersWithTwoSetsOfTypeArguments)
+{
+  // The specialization's guard isn't the same in T as in the types that inherit
+  // it, after it is simplified. The type must still get the error about the two
+  // sets of type arguments, and no second error about a missing body.
+  const char* t =
+    "trait T[P: Any val, A: Any val]\n"
+    "  fun f[X: P](): U8 => 0\n"
+    "  fun f[X: P](): U8 iftype P <: U8 and X <: U8 => 1\n";
+  const char* n =
+    "trait N[P: Any val, A: Any val, B: Any val] is (T[P, A] & T[P, B])\n"
+    "  fun f[X: P](): U8 => 2\n";
+  const char* direct =
+    "class C[P: Any val, A: Any val, B: Any val] is (T[P, A] & T[P, B])\n";
+  const char* own_default =
+    "class C[P: Any val, A: Any val, B: Any val] is (T[P, A] & T[P, B])\n"
+    "  fun f[X: P](): U8 => 2\n";
+  const char* same_sets = "class C[P: Any val] is N[P, U8, U8]\n";
+  const char* same_sets_concrete = "class C is N[U8, U8, U8]\n";
+
+  // The guard changes the capability of a constraint.
+  const char* cap_t =
+    "trait T[P: Any #any, A: Any val]\n"
+    "  fun f[X: P, Y: X](): U8 => 0\n"
+    "  fun f[X: P, Y: X](): U8 iftype P <: U8 and Y <: X => 1\n";
+  const char* cap_n =
+    "trait N[P: Any #any, A: Any val, B: Any val] is (T[P, A] & T[P, B])\n"
+    "  fun f[X: P, Y: X](): U8 => 2\n";
+  const char* cap_same_sets = "class C[P: Any #any] is N[P, U8, U8]\n";
+
+  // N has the specialization with a body twice, once with a guard for U8 and
+  // once with a guard for String. The one for U8 is under two sets of type
+  // arguments.
+  const char* several_t =
+    "trait T[P: Any #any, A: Any val, Z: Any val, W: Any val]\n"
+    "  fun f[X: P, Y: X](): U8 => 0\n"
+    "  fun f[X: P, Y: X](): U8 iftype Z <: String and P <: U8 and Y <: X\n"
+    "  fun f[X: P, Y: X](): U8 iftype P <: A and Y <: X => 1\n"
+    "  fun f[X: P, Y: X](): U8 iftype Z <: U8 and P <: String and Y <: X\n";
+  const char* several_n =
+    "trait N[P: Any #any, V: Any val, W: Any val] is\n"
+    "  (T[P, U8, U8, V] & T[P, U8, U8, W] & T[P, String, String, V])\n"
+    "  fun f[X: P, Y: X](): U8 => 2\n";
+  const char* several_same_sets = "class C[P: Any #any] is N[P, U8, U8]\n";
+
+  // A clause follows from the others, and both specializations with a body are
+  // under two sets of type arguments.
+  const char* implied_t =
+    "trait T[P: Any val, A: Any val, Z: Any val, W: Any val]\n"
+    "  fun f[X: P](): U8 => 0\n"
+    "  fun f[X: P](): U8 iftype Z <: String and P <: U8 and X <: U8\n"
+    "  fun f[X: P](): U8 iftype P <: A and X <: A => 1\n"
+    "  fun f[X: P](): U8 iftype Z <: U8 and P <: String and X <: String\n";
+  const char* implied_n =
+    "trait N[P: Any val, V: Any val, W: Any val] is\n"
+    "  (T[P, U8, U8, V] & T[P, U8, U8, W] & T[P, String, String, V] &\n"
+    "  T[P, String, String, W])\n"
+    "  fun f[X: P](): U8 => 2\n";
+  const char* implied_same_sets = "class C[P: Any val] is N[P, U8, U8]\n";
+
+  // The clauses can't both hold.
+  const char* never_t =
+    "trait T[P: Any val, A: Any val]\n"
+    "  fun f[X: P](): U8 => 0\n"
+    "  fun f[X: P](): U8 iftype P <: U8 and X <: String => 1\n";
+  const char* never_c =
+    "class C[P: Any val] is (T[P, U8] & T[P, U16])\n"
+    "  fun f[X: P](): U8 => 2\n";
+  const char* never_n =
+    "trait N[P: Any val] is (T[P, U8] & T[P, U16])\n"
+    "  fun f[X: P](): U8 => 2\n"
+    "class C[P: Any val] is N[P]\n";
+
+  // The guard always holds in T[String, String, U8] and T[String, String, U16],
+  // which C gets through the traits in between. It's undecided in those traits.
+  const char* twice_t =
+    "trait T[P: Any #any, Q: Any #any, A: Any val]\n"
+    "  fun f[X: P, Y: X](): U8 => 0\n"
+    "  fun f[X: P, Y: X](): U8 iftype X <: P and Q <: X => 1\n";
+  const char* twice_n =
+    "trait N[P: Any #any] is (T[P, P, U8] & T[P, P, U16])\n"
+    "  fun f[X: P, Y: X](): U8 => 2\n"
+    "class C is N[String]\n";
+  const char* twice_m =
+    "trait M1[P: Any #any] is T[P, P, U8]\n"
+    "trait M2[P: Any #any] is T[P, P, U16]\n"
+    "class C is (M1[String] & M2[String])\n"
+    "  fun f[X: String, Y: X](): U8 => 2\n";
+
+  // C gets one specialization from each set of type arguments, but their guards
+  // don't show which one comes from which set. It must not take the body from
+  // the wrong set.
+  const char* unclear_t =
+    "trait T[P: Any #any, Q: Any #any, A: Any val, Z: Any val]\n"
+    "  fun f[X: P, Y: X, B: Any val](): U8 => 0\n"
+    "  fun f[X: P, Y: X, B: Any val](): U8\n"
+    "    iftype Z <: String and X <: P and Q <: X and B <: U8\n"
+    "  fun f[X: P, Y: X, B: Any val](): U8\n"
+    "    iftype X <: P and Q <: X and B <: A => 1\n"
+    "  fun f[X: P, Y: X, B: Any val](): U8\n"
+    "    iftype Z <: U8 and X <: P and Q <: X and B <: String\n";
+  const char* unclear_n =
+    "trait N[P: Any #any] is (T[P, P, U8, U8] & T[P, P, String, String])\n"
+    "  fun f[X: P, Y: X, B: Any val](): U8 => 2\n";
+  const char* unclear_c = "class C is N[String]\n";
+
+  const char* in_c =
+    "C can't take T's method 'f' under two sets of type arguments";
+  const char* in_n =
+    "C can't take T's method 'f', because N provides it under two sets of type "
+    "arguments";
+
+  // The order of the declarations must not matter.
+  const struct
+  {
+    std::string src;
+    const char* error;
+  } programs[] = {
+    {std::string(t) + direct, in_c},
+    {std::string(direct) + t, in_c},
+    {std::string(t) + own_default, in_c},
+    {std::string(own_default) + t, in_c},
+    {std::string(t) + n + same_sets, in_n},
+    {std::string(same_sets) + n + t, in_n},
+
+    // The guards in C and N still match, so C doesn't go by the recorded method
+    // alone. N must not do so either, or the error can be lost.
+    {std::string(t) + n + same_sets_concrete, in_n},
+    {std::string(same_sets_concrete) + n + t, in_n},
+
+    {std::string(cap_t) + cap_n + cap_same_sets, in_n},
+    {std::string(cap_same_sets) + cap_n + cap_t, in_n},
+    {std::string(several_t) + several_n + several_same_sets, in_n},
+    {std::string(several_same_sets) + several_n + several_t, in_n},
+    {std::string(implied_t) + implied_n + implied_same_sets, in_n},
+    {std::string(implied_same_sets) + implied_n + implied_t, in_n},
+    {std::string(never_t) + never_c, in_c},
+    {std::string(never_c) + never_t, in_c},
+    {std::string(never_t) + never_n, in_n},
+    {std::string(never_n) + never_t, in_n},
+    {std::string(twice_t) + twice_n, in_n},
+    {std::string(twice_n) + twice_t, in_n},
+    {std::string(twice_t) + twice_m, in_c},
+    {std::string(twice_m) + twice_t, in_c},
+    {std::string(unclear_t) + unclear_n + unclear_c, in_c},
+    {std::string(unclear_c) + unclear_n + unclear_t, in_c}
+  };
+
+  for(size_t i = 0; i < (sizeof(programs) / sizeof(programs[0])); i++)
+  {
+    SCOPED_TRACE(programs[i].src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {programs[i].error, NULL};
+    DO(test_expected_errors(programs[i].src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(TraitsTest, InheritedGuardShowsTheSetOfTypeArgumentsItComesFrom)
+{
+  // T's second specialization is the one with a body. The type that provides T
+  // twice has that specialization twice: with the guard B <: U8 from one set of
+  // type arguments, and B <: String from the other. In the third program, those
+  // guards also have a clause for P that the clause for B follows from. In the
+  // last one, P <: U8 and P <: String take the place of the clauses for B, and
+  // Y <: X changes the capability of a constraint.
+  const char* programs[] = {
+    "trait T[A: Any val, Z: Any val]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype Z <: String and B <: U8\n"
+    "  fun f[B: Any val](): U8 iftype B <: A => 1\n"
+    "  fun f[B: Any val](): U8 iftype Z <: U8 and B <: String\n"
+
+    "class C is (T[U8, U8] & T[String, String])\n"
+    "  fun f[B: Any val](): U8 => 2\n",
+
+    "trait T[A: Any val, Z: Any val]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype Z <: String and B <: U8\n"
+    "  fun f[B: Any val](): U8 iftype B <: A => 1\n"
+    "  fun f[B: Any val](): U8 iftype Z <: U8 and B <: String\n"
+
+    "trait N is (T[U8, U8] & T[String, String])\n"
+    "  fun f[B: Any val](): U8 => 2\n"
+
+    "class C is N\n",
+
+    "trait T[P: Any val, A: Any val, Z: Any val]\n"
+    "  fun f[B: P](): U8 => 0\n"
+    "  fun f[B: P](): U8 iftype Z <: String and P <: U8 and B <: U8\n"
+    "  fun f[B: P](): U8 iftype P <: A and B <: A => 1\n"
+    "  fun f[B: P](): U8 iftype Z <: U8 and P <: String and B <: String\n"
+
+    "trait N[P: Any val] is (T[P, U8, U8] & T[P, String, String])\n"
+    "  fun f[B: P](): U8 => 2\n"
+
+    "class C[P: Any val] is N[P]\n",
+
+    "trait T[P: Any #any, A: Any val, Z: Any val]\n"
+    "  fun f[X: P, Y: X](): U8 => 0\n"
+    "  fun f[X: P, Y: X](): U8 iftype Z <: String and P <: U8 and Y <: X\n"
+    "  fun f[X: P, Y: X](): U8 iftype P <: A and Y <: X => 1\n"
+    "  fun f[X: P, Y: X](): U8 iftype Z <: U8 and P <: String and Y <: X\n"
+
+    "trait N[P: Any #any] is (T[P, U8, U8] & T[P, String, String])\n"
+    "  fun f[X: P, Y: X](): U8 => 2\n"
+
+    "class C[P: Any #any] is N[P]\n"
+  };
+
+  for(const char* src : programs)
+  {
+    SCOPED_TRACE(src);
+    DO(test_compile(src, "verify"));
+
+    ast_t* f = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"), NULL);
+    ASSERT_NE((void*)NULL, f);
+    ASSERT_EQ(TK_METHODGROUP, ast_id(f));
+    ASSERT_EQ((size_t)3, ast_childcount(f));
+
+    for(ast_t* m = ast_child(f); m != NULL; m = ast_sibling(m))
+      ASSERT_EQ(TK_SEQ, ast_id(ast_childidx(m, 7)));
+  }
+}
+
+TEST_F(TraitsTest, InheritedGuardInTraitThatPassesATypeParameterTwice)
+{
+  // The guard isn't the same in N as in T after it is simplified. N is a trait,
+  // so it doesn't need the body, and it isn't an error that T's method isn't
+  // found.
+  const char* src =
+    "trait T[P: Any val, Q: Any val]\n"
+    "  fun f[X: P, Z: (X | Q)](): U8 => 0\n"
+    "  fun f[X: P, Z: (X | Q)](): U8\n"
+    "    iftype P <: U8 and Q <: U8 and Z <: U8 => 1\n"
+
+    "trait N[P: Any val] is T[P, P]\n"
+
+    "class C is N[U8]\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, InheritedGuardThatDiffersThroughATraitBetween)
+{
+  // T's guard always holds in T[String, String], so a type that provides that
+  // directly doesn't get the unguarded f. Through N, C gets both. In the second
+  // program, C has T under two sets of type arguments, and only one of them can
+  // give the specialization with a body.
+  const char* programs[] = {
+    "trait T[P: Any #any, Q: Any #any]\n"
+    "  fun f[X: P, Y: X](): U8 => 0\n"
+    "  fun f[X: P, Y: X](): U8 iftype X <: P and Q <: X => 1\n"
+
+    "trait N[P: Any #any] is T[P, P]\n"
+
+    "class C is N[String]\n",
+
+    "trait T[P: Any #any, Q: Any #any, Z: Any val]\n"
+    "  fun f[X: P, Y: X](): U8 => 0\n"
+    "  fun f[X: P, Y: X](): U8 iftype Z <: String and X <: P and Q <: X\n"
+    "  fun f[X: P, Y: X](): U8 iftype Z <: U8 and X <: P and Q <: X => 1\n"
+
+    "trait N[P: Any #any] is (T[P, P, U8] & T[P, P, String])\n"
+    "  fun f[X: P, Y: X](): U8 => 2\n"
+
+    "class C is N[String]\n"
+  };
+
+  for(const char* src : programs)
+  {
+    SCOPED_TRACE(src);
+    DO(test_compile(src, "verify"));
+  }
+}
+
+TEST_F(TraitsTest, InheritedMethodThatOneOfTwoTraitsBetweenDoesNotGive)
+{
+  // C takes T's specialization under one set of type arguments. The other
+  // trait that C provides also has a specialization from T, but doesn't give C
+  // this one.
+  const char* programs[] = {
+    // N1's guard is false for U8.
+    "trait T[P: Any val, W: Any val]\n"
+    "  fun f(): U8\n"
+    "  fun f(): U8 iftype P <: String => 1\n"
+
+    "trait N1[P: Any val] is (T[P, U8] & T[P, U16])\n"
+
+    "trait N2[P: Any val] is T[P, U8]\n"
+
+    "class C is (N1[U8] & N2[String])\n",
+
+    // N1 declares its own specialization with the guard B <: U8.
+    "trait T[A: Any val, Z: Any val, W: Any val]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype Z <: String and B <: U8\n"
+    "  fun f[B: Any val](): U8 iftype B <: A => 1\n"
+    "  fun f[B: Any val](): U8 iftype Z <: U8 and B <: String\n"
+
+    "trait N0 is (T[U8, U8, U8] & T[String, String, U8])\n"
+    "  fun f[B: Any val](): U8 => 2\n"
+
+    "trait N1 is N0\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8\n"
+
+    "trait N2 is (T[U8, U8, U16] & T[String, String, U8])\n"
+    "  fun f[B: Any val](): U8 => 2\n"
+
+    "class C is (N1 & N2)\n"
+    "  fun f[B: Any val](): U8 => 3\n"
+  };
+
+  for(const char* src : programs)
+  {
+    SCOPED_TRACE(src);
+    DO(test_compile(src, "verify"));
+  }
+}
+
+TEST_F(TraitsTest, InheritedSpecializationBesideOneFromTwoSetsOfTypeArguments)
+{
+  // N has T's second specialization twice. The one with the guard B <: U8 is
+  // under two sets of type arguments. C has its own instead of that one, so it
+  // can take the other.
+  const char* src =
+    "trait T[A: Any val, Z: Any val, W: Any val]\n"
+    "  fun f[B: Any val](): U8 => 0\n"
+    "  fun f[B: Any val](): U8 iftype Z <: String and B <: U8\n"
+    "  fun f[B: Any val](): U8 iftype B <: A => 1\n"
+    "  fun f[B: Any val](): U8 iftype Z <: U8 and B <: String\n"
+
+    "trait N is\n"
+    "  (T[U8, U8, U8] & T[U8, U8, U16] & T[String, String, U8])\n"
+    "  fun f[B: Any val](): U8 => 2\n"
+
+    "class C is N\n"
+    "  fun f[B: Any val](): U8 iftype B <: U8 => 3\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+TEST_F(TraitsTest, InheritedGuardsThatDifferCountedInTwoSetsOfTypeArguments)
+{
+  // The guards of f and g aren't the same in C as in N after they are
+  // simplified. The error for f still counts g.
+  const char* src =
+    "trait T[P: Any #any, A: Any val]\n"
+    "  fun f[X: P, Y: X](): U8 => 0\n"
+    "  fun f[X: P, Y: X](): U8 iftype P <: U8 and Y <: X => 1\n"
+    "  fun g[X: P, Y: X](): U8 => 0\n"
+    "  fun g[X: P, Y: X](): U8 iftype P <: U8 and Y <: X => 1\n"
+
+    "trait N[P: Any #any, A: Any val, B: Any val] is (T[P, A] & T[P, B])\n"
+    "  fun f[X: P, Y: X](): U8 => 2\n"
+    "  fun g[X: P, Y: X](): U8 => 2\n"
+
+    "class C[P: Any #any] is N[P, U8, U8]\n";
+
+  const char* errs[] = {
+    "C can't take T's method 'f', because N provides it under two sets of type "
+    "arguments", NULL};
+  const char* frame0[] = {
+    "T[P #any, A val] comes from here",
+    "T[P #any, B val] comes from here",
+    "the method is here",
+    "C takes 1 more of T's methods this way",
+    NULL
+  };
+  const char** frames[] = {frame0, NULL};
+  DO(test_expected_error_frames(src, "verify", errs, frames));
+}
