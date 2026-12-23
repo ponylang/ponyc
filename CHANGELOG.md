@@ -668,6 +668,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject `consume this` in constructors ([PR #8524](https://github.com/ponylang/ponyc/pull/8524))
 - Reject tuples after `...` in FFI calls ([PR #8534](https://github.com/ponylang/ponyc/pull/8534))
 - Reject `iso` and `trn` values in `with` blocks ([PR #8523](https://github.com/ponylang/ponyc/pull/8523))
+- Compile C shims with more of the platform's defaults ([PR #8541](https://github.com/ponylang/ponyc/pull/8541))
 
 ## [0.78.2] - 2026-11-12
 
