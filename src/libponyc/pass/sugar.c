@@ -459,6 +459,7 @@ void fun_defaults(ast_t* ast, pass_opt_t* opt)
     if(ast_id(last_cmd) != TK_ERROR && ast_id(last_cmd) != TK_RETURN)
     {
       BUILD(ref, body, NODE(TK_REFERENCE, ID("None")));
+      ast_setflag(ref, AST_FLAG_APPENDED_NONE);
       ast_append(body, ref);
     }
   }

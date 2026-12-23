@@ -664,15 +664,8 @@ bool expr_match(pass_opt_t* opt, ast_t* ast)
   if(type == NULL)
     ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
 
-  if((type == NULL) && (ast_id(ast_parent(ast)) == TK_SEQ) &&
-    (ast_sibling(ast) != NULL))
-  {
-    if(!is_trailing_none_ref(ast_sibling(ast)))
-    {
-      ast_error(opt->check.errors, ast_sibling(ast), "unreachable code");
-      return false;
-    }
-  }
+  if((type == NULL) && !check_code_after_jump(opt, ast))
+    return false;
 
   if(!check_match_fallthrough(opt, ast))
   {

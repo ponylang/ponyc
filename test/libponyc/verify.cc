@@ -9724,6 +9724,116 @@ TEST_F(VerifyTest, AutoConsumeConstructorOrBehaviourLoopAllowed)
   DO(test_compile(src, "verify"));
 }
 
+// Each of these jumps away on every path.
+static const char* const always_jumps[] = {
+  "if c then return 1 else return 2 end",
+  "ifdef linux then return 1 else return 2 end",
+  "iftype A <: U8 then return 1 else return 2 end",
+  "match c | true => return 1 | false => return 2 end",
+  "match c | true => return 1 else return 2 end",
+  "try g()?; return 1 else return 2 end",
+  "while c do return 1 else return 2 end",
+  "repeat return 1 until c end",
+  "(if c then return 1 else return 2 end)"};
+
+TEST_F(VerifyTest, WrittenNoneAfterCodeThatJumpsRejected)
+{
+  for(const char* jump : always_jumps)
+  {
+    // The None ends the method, a sequence in parentheses, or a branch.
+    for(const char* body : {"%\n    None", "(%; None)",
+      "if c then %; None end\n    5"})
+    {
+      SCOPED_TRACE(std::string(jump) + " in " + body);
+      TearDown();
+      SetUp();
+
+      std::string b = body;
+      b.replace(b.find('%'), 1, jump);
+      std::string src = "class C\n"
+        "  fun g() ? => error\n"
+        "  fun f[A](c: Bool): (U8 | None) =>\n"
+        "    " + b + "\n";
+
+      TEST_ERRORS_1(src.c_str(), "unreachable code");
+    }
+  }
+}
+
+TEST_F(VerifyTest, WrittenNoneAfterCodeThatJumpsInNoneFunctionRejected)
+{
+  // The compiler appends another None after the one that's written, unless the
+  // result type is only another way to write None.
+  for(const char* result : {"", ": None", ": N", ": (None | None)", ": R[None]"})
+  {
+    SCOPED_TRACE(result);
+    TearDown();
+    SetUp();
+
+    // `return` has no value if None is written as the result type or left out.
+    const char* ret = ((result[0] == '\0') || !strcmp(result, ": None")) ?
+      "return" : "return None";
+    std::string src = std::string("type N is None\n"
+      "type R[A] is A\n"
+      "class C\n"
+      "  fun f(c: Bool)") + result + " =>\n"
+      "    if c then " + ret + " else " + ret + " end\n"
+      "    None\n";
+
+    TEST_ERRORS_1(src.c_str(), "unreachable code");
+
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    EXPECT_EQ(6u, e->line);
+    EXPECT_EQ(5u, e->pos);
+  }
+}
+
+TEST_F(VerifyTest, WrittenNoneAfterCodeThatJumpsOutsideFunctionRejected)
+{
+  for(const char* member : {
+    "  be f(c: Bool) =>\n    if c then return else return end\n    None\n",
+    "  new f(c: Bool) =>\n    if c then return else return end\n    None\n",
+    "  let x: (U8 | None) = try (if true then error else error end; None) else "
+      "1 end\n"})
+  {
+    SCOPED_TRACE(member);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("actor A\n") + member;
+
+    TEST_ERRORS_1(src.c_str(), "unreachable code");
+  }
+}
+
+TEST_F(VerifyTest, AppendedNoneAfterCodeThatJumpsAllowed)
+{
+  for(const char* jump : {
+    "if c then return else return end",
+    "ifdef linux then return else return end",
+    "iftype A <: U8 then return else return end",
+    "match c | true => return | false => return end",
+    "try g()?; return else return end",
+    "while c do return else return end",
+    "repeat return until c end",
+    "(if c then return else return end)"})
+  {
+    for(const char* result : {"", ": None"})
+    {
+      SCOPED_TRACE(std::string(jump) + " with" + result);
+      TearDown();
+      SetUp();
+
+      std::string src = std::string("class C\n"
+        "  fun g() ? => error\n"
+        "  fun f[A](c: Bool)") + result + " =>\n"
+        "    " + jump + "\n";
+
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
 TEST_F(VerifyTest, AutoConsumeLoopBeforeAppendedNoneAllowed)
 {
   // A function that returns None ends with an appended None.
