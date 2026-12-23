@@ -520,6 +520,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `match` and `as` mixing up structs in tuples ([PR #8418](https://github.com/ponylang/ponyc/pull/8418))
 - Fix pony-lsp call hierarchy showing the wrong caller ([PR #8447](https://github.com/ponylang/ponyc/pull/8447))
 - Fix wrong matches and crashes when a method's types differ from its trait's ([PR #8444](https://github.com/ponylang/ponyc/pull/8444))
+- Fix pony-lsp rename overwriting code and missing methods ([PR #8455](https://github.com/ponylang/ponyc/pull/8455))
 
 ### Added
 
