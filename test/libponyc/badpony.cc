@@ -1018,9 +1018,7 @@ TEST_F(BadPonyTest, WithBlockTypeInference)
     "  new create(env: Env) =>\n"
     "    with x = 1 do None end";
 
-  TEST_ERRORS_3(src, "could not infer literal type, no valid types found",
-                     "cannot infer type of $1$0",
-                     "cannot infer type of x");
+  TEST_ERRORS_1(src, "could not infer literal type, no valid types found");
 }
 
 TEST_F(BadPonyTest, EmbedNestedTuple)
@@ -1793,9 +1791,7 @@ TEST_F(BadPonyTest, AsFromUninferredReference)
     "  fun ref apply(s: String): (Bool | None) =>\n"
     "    true";
 
-  TEST_ERRORS_2(src,
-    "argument not assignable to parameter",
-    "cannot infer type of b");
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
 }
 
 TEST_F(BadPonyTest, FFIDeclaredTupleArgument)

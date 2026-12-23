@@ -10,6 +10,7 @@
 #include "../ast/id.h"
 #include "../ast/lexer.h"
 #include "../pass/expr.h"
+#include "../pass/scope.h"
 #include "../pass/syntax.h"
 #include "../pkg/package.h"
 #include "../type/alias.h"
@@ -292,6 +293,32 @@ static bool infer_locals(pass_opt_t* opt, ast_t* left, ast_t* r_type)
   pony_assert(path_root.next == NULL);
   pony_assert(path_root.root == &path_root);
   return true;
+}
+
+// Gives the locals in `left` whose types can't be inferred an error type, so
+// that using them isn't another error.
+static void set_uninferred_locals_error(ast_t* left)
+{
+  switch(ast_id(left))
+  {
+    case TK_SEQ:
+    case TK_TUPLE:
+      for(ast_t* p = ast_child(left); p != NULL; p = ast_sibling(p))
+        set_uninferred_locals_error(p);
+      break;
+
+    case TK_VAR:
+    case TK_LET:
+    {
+      ast_t* type = ast_type(left);
+
+      if((type != NULL) && (ast_id(type) == TK_INFERTYPE))
+        ast_settype(left, ast_from(left, TK_ERRORTYPE));
+      break;
+    }
+
+    default: {}
+  }
 }
 
 static ast_t* unwrap_sequence_result(ast_t* ast)
@@ -1316,7 +1343,10 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   }
 
   if(!coerce_literals(&right, l_type, opt))
+  {
+    set_uninferred_locals_error(left);
     return false;
+  }
 
   ast_t* r_type = ast_type(right);
 
@@ -1326,6 +1356,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
       ast_error(opt->check.errors, right,
         "right side must be something that can be assigned");
     }
+    set_uninferred_locals_error(left);
     return false;
   }
 
@@ -1333,13 +1364,30 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
   {
     ast_error(opt->check.errors, ast,
       "the right hand side jumps away without a value");
+    set_uninferred_locals_error(left);
+    return false;
+  }
+
+  // The with block calls dispose() on an alias of this value.
+  if(ast_has_annotation(right, WITH_INITIALISER_ANNOTATION, opt->strtab) &&
+    loses_cap_when_aliased(opt, r_type) &&
+    !in_unsatisfiable_specialization(opt, right))
+  {
+    ast_error(opt->check.errors, right,
+      "the initialiser of a with block can't be iso or trn");
+    ast_error_continue(opt->check.errors, right, "initialiser type: %s",
+      ast_print_type(r_type, opt->strtab));
+    set_uninferred_locals_error(left);
     return false;
   }
 
   expr_assign_literal_field_type(opt, ast);
 
   if(!infer_locals(opt, left, r_type))
+  {
+    set_uninferred_locals_error(left);
     return false;
+  }
 
   // Inferring locals may have changed the left type.
   l_type = ast_type(left);

@@ -1205,8 +1205,7 @@ TEST_F(CapSeriesTest, PartialApplicationOfConvertedValueIsNotRef)
     "    let pa = this~h(y)\n"
     "    pa(1)\n";
 
-  TEST_ERRORS_2(src, "argument not assignable to parameter",
-    "cannot infer type of pa");
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
 }
 
 // `T.make()` with `new iso make()` is an iso, as `A.make()` is, so a lambda
