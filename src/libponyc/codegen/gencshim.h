@@ -37,11 +37,12 @@ PONY_EXTERN_C_END
 #include "codegen.h"
 #include "../ast/printbuf.h"
 
-// Append the cc1 target/ABI arguments (triple, CPU, target features, ABI, PIC)
-// derived from the pass options to `args`. C++ linkage (not part of the C entry
-// point above) so CShimTest can assert the exact argv — e.g. that an empty CPU
-// omits -target-cpu and a comma-separated feature string round-trips to one
-// -target-feature each. Defined in gencshim.cc.
+// Append the cc1 arguments that depend on the target (triple, CPU, target
+// features, ABI, PIC and the platform's defaults for C code) to `args`. C++
+// linkage (not part of the C entry point above) so CShimTest can assert the
+// exact argv — e.g. that an empty CPU omits -target-cpu and a comma-separated
+// feature string round-trips to one -target-feature each. Defined in
+// gencshim.cc.
 void cshim_target_args(pass_opt_t* opt, std::vector<const char*>& args);
 
 // Write C source for a by-value FFI thunk into buf. The thunk wraps
