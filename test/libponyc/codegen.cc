@@ -3086,10 +3086,14 @@ TEST_F(CodegenTest, ShiftLeft128BitExact2to64)
   //
   // Shift amount of exactly 2^64: the low 64 bits are all zero, so the old
   // truncation produced 0, which passed the width check (0 < 128).
+  //
+  // The amount is a sum because a 128-bit multiplication is a method call on
+  // platforms without native 128-bit integers, so its result isn't a constant.
   const char* src =
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a: U128 = 1 << (0x8000_0000_0000_0000 * 2)\n"
+    "    let a: U128 =\n"
+    "      1 << (0x8000_0000_0000_0000 + 0x8000_0000_0000_0000)\n"
     "    env.out.print(a.string())";
 
   DO(test_codegen_shift_error(src));
