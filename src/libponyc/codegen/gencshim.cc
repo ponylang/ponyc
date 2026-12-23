@@ -706,6 +706,12 @@ void cshim_target_args(pass_opt_t* opt, std::vector<const char*>& args)
     args.push_back("-fblocks");
   }
 
+  if(target_enforces_branch_tracking(opt->triple))
+  {
+    args.push_back("-fcf-protection=branch");
+    args.push_back("-fno-jump-tables");
+  }
+
   if(opt->pic)
   {
     args.push_back("-mrelocation-model");

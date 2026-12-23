@@ -7297,6 +7297,51 @@ static void link_runtime(llvm::Module& module, compile_t* c)
 }
 #endif
 
+TEST_F(CodegenOptimisationTest, StampMarksEachModuleForBranchTracking)
+{
+  const char* src =
+    "use \"pkg\"\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Other()";
+  add_module("pkg", "primitive Other\n  fun apply() => None\n");
+  TEST_COMPILE(src);
+
+  // The value of the flag, or -1 if the module doesn't have it.
+  auto flag = [](LLVMModuleRef module) -> int64_t
+  {
+    auto* value = llvm::mdconst::extract_or_null<llvm::ConstantInt>(
+      llvm::unwrap(module)->getModuleFlag("cf-protection-branch"));
+    return (value == nullptr) ? -1 : value->getSExtValue();
+  };
+
+  ASSERT_GT(compile->per_module_count, 1u);
+
+  char* saved_triple = compile->opt->triple;
+  char linux_x86[] = "x86_64-unknown-linux-gnu";
+  char openbsd[] = "x86_64-unknown-openbsd7.9";
+  char openbsd_arm64[] = "aarch64-unknown-openbsd7.9";
+
+  for(char* triple : {linux_x86, openbsd_arm64, openbsd})
+  {
+    SCOPED_TRACE(triple);
+    compile->opt->triple = triple;
+
+    // The main module gets this when the runtime's bitcode is linked into it.
+    if(triple == openbsd)
+      llvm::unwrap(compile->per_module_states[0].module)->addModuleFlag(
+        llvm::Module::Min, "cf-protection-branch", 0u);
+
+    codegen_stamp_target_attrs(compile);
+    int64_t expected = (triple == openbsd) ? 1 : -1;
+
+    for(size_t i = 0; i < compile->per_module_count; i++)
+      EXPECT_EQ(expected, flag(compile->per_module_states[i].module)) << i;
+  }
+
+  compile->opt->triple = saved_triple;
+}
+
 TEST_F(CodegenOptimisationTest, StampRemovesNoBuiltinAttributes)
 {
   // OpenBSD's clang adds no-builtin-malloc and the like; -fno-builtin adds

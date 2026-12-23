@@ -38,6 +38,23 @@ int math_sets_errno(double x)
 #endif
 }
 
+// clang defines __CET__ as 1 for code that only has the instructions for
+// indirect branch tracking.
+int branch_tracking_is_the_systems(void)
+{
+#if defined(__CET__)
+  int cet = __CET__;
+#else
+  int cet = 0;
+#endif
+
+#if defined(__OpenBSD__) && defined(__x86_64__)
+  return cet == 1;
+#else
+  return cet == 0;
+#endif
+}
+
 #if defined(__APPLE__)
 #include <dispatch/dispatch.h>
 

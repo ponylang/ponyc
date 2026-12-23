@@ -945,6 +945,26 @@ bool target_is_openbsd(char* t)
   return triple.isOSOpenBSD();
 }
 
+// Whether the system stops a program when an indirect jump or call lands on an
+// instruction other than endbr64. The linker makes a PLT with endbr64 only if
+// every object file is marked as supporting this.
+bool target_enforces_branch_tracking(char* t)
+{
+  Triple triple = Triple(t);
+
+  return triple.isOSOpenBSD() && (triple.getArch() == Triple::x86_64);
+}
+
+// Makes LLVM put an endbr64 where an indirect jump can land, and mark the
+// module's object file for it. clang's -fcf-protection=branch adds the same
+// flag.
+void add_branch_tracking_flag(LLVMModuleRef module)
+{
+  // The flag can be there with the value 0. LLVM sets that if it links a module
+  // that has the flag, such as the runtime's, into one that doesn't.
+  unwrap(module)->setModuleFlag(Module::Min, "cf-protection-branch", 1u);
+}
+
 bool target_is_macosx(char* t)
 {
   Triple triple = Triple(t);
