@@ -1,6 +1,6 @@
-// C1 and C2 both get _final() from Foo, which calls g(). C1 overrides g() to
-// send nothing; C2 gets Foo's g(), which creates an actor. Expects one error,
-// for C2, with a note naming C2.
+// Foo's _final() calls g(), which a class that gets _final() from Foo can
+// override. C1 overrides g() to send nothing; C2 gets Foo's g(), which creates
+// an actor. Expects one error, in Foo, whatever its providers do.
 actor Pinger
   be ping() => None
 

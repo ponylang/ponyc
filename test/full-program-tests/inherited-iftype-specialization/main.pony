@@ -57,12 +57,12 @@ trait val _TTrueAfterUndec[X: Any val]
 
 primitive _CTrueAfterUndec is _TTrueAfterUndec[U8]
 
-actor _Sink
-  be ping() => None
+primitive _FailWith
+  fun apply(code: I32) => @pony_exitcode(code)
 
 trait _T3[A: Any val]
   fun _final() => None
-  fun _final() iftype A <: U8 => _Sink.ping()
+  fun _final() iftype A <: U8 => _FailWith(20)
 
 class _C3 is _T3[U16]
 
@@ -187,6 +187,7 @@ actor Main
       return
     end
 
-    // _C3 inherits _T3[U16] without the false sending _final specialization.
+    // _C3 inherits _T3[U16] without the false _final specialization, which would
+    // change the exit code.
     let c3 = _C3
     let _ = c3

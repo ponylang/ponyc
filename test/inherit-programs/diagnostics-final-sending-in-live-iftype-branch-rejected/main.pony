@@ -1,6 +1,6 @@
-// C gets _final() from Foo, and C fills A with U8, so the iftype branch that
-// calls ping() runs. C implements ping() as a behaviour, so the call sends a
-// message. Expects the error that _final can't send messages.
+// Foo's _final() calls ping() on this in an iftype branch. C fills A with U8,
+// so the branch runs, and C implements ping() as a behaviour. Expects the error
+// that _final can't send messages, reported in Foo.
 trait Foo[A: Any val]
   fun tag ping()
 

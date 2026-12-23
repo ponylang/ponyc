@@ -129,8 +129,8 @@ TEST_F(ProvidedMethodTest, ErrorInTraitLiteralReportedOnce)
 TEST_F(ProvidedMethodTest, ProviderErrorsPrintTheSameInImmediateMode)
 {
   // One program for each check that depends on the type providing the method:
-  // the first has two errors in one method, the second an error with frames of
-  // its own, and the third an error that continues after the note.
+  // the first has two errors in one method, and the second an error that
+  // continues after the note.
   const char* cases[][2] = {
     {
       "trait T\n"
@@ -139,16 +139,6 @@ TEST_F(ProvidedMethodTest, ProviderErrorsPrintTheSameInImmediateMode)
       "primitive P is T\n",
 
       "in method '_init' inherited by P from T"
-    },
-    {
-      "actor A\n"
-
-      "trait T\n"
-      "  fun _final() => A\n"
-
-      "class C is T\n",
-
-      "in method '_final' inherited by C from T"
     },
     {
       "trait T\n"

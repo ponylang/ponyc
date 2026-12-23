@@ -621,10 +621,10 @@ TEST_F(FinalisersTest,
   TEST_COMPILE(src);
 }
 
-TEST_F(FinalisersTest, InheritedIftypeFalseFinalSpecializationNotRejected)
+TEST_F(FinalisersTest, SendInGuardedFinalOfTraitRejected)
 {
-  // See ponylang/ponyc#7836. C3 inherits T3[U16], so `A <: U8` evaluates to
-  // false and is dropped before PASS_FINAL; only the safe default remains.
+  // C4 runs the specialization that sends, and C3 doesn't. The error is the
+  // trait's.
   const char* src =
     "actor Sink\n"
     "  be ping() => None\n"
@@ -633,70 +633,39 @@ TEST_F(FinalisersTest, InheritedIftypeFalseFinalSpecializationNotRejected)
     "  fun _final() => None\n"
     "  fun _final() iftype A <: U8 => Sink.ping()\n"
 
-    "class C3 is T3[U16]\n";
-
-  TEST_COMPILE(src);
-}
-
-TEST_F(FinalisersTest,
-  InheritedIftypeTrueFinalSpecializationReplacesSendingDefault)
-{
-  const char* good_src =
-    "actor Sink\n"
-    "  be ping() => None\n"
-
-    "trait T[A: Any val]\n"
-    "  fun _final() => Sink.ping()\n"
-    "  fun _final() iftype A <: U8 => None\n"
-
-    "class CGood is T[U8]\n";
-
-  TEST_COMPILE(good_src);
-
-  const char* bad_src =
-    "actor Sink\n"
-    "  be ping() => None\n"
-
-    "trait T[A: Any val]\n"
-    "  fun _final() => Sink.ping()\n"
-    "  fun _final() iftype A <: U8 => None\n"
-
-    "class CBad is T[U16]\n";
-
-  TEST_ERRORS_1(bad_src, "_final cannot create actors or send messages");
-}
-
-TEST_F(FinalisersTest, InheritedIftypeTrueFinalSpecializationThatSendsRejected)
-{
-  const char* src =
-    "actor Sink\n"
-    "  be ping() => None\n"
-
-    "trait T3[A: Any val]\n"
-    "  fun _final() => None\n"
-    "  fun _final() iftype A <: U8 => Sink.ping()\n"
-
-    "class C is T3[U8]\n";
+    "class C3 is T3[U16]\n"
+    "class C4 is T3[U8]\n";
 
   TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+  DO(check_error_at(0, 5, 3));
 }
 
-TEST_F(FinalisersTest,
-  InheritedIftypeOverriddenDefaultSkipsSendingBodyAndReachableLookup)
+TEST_F(FinalisersTest, SendInUnguardedFinalOfTraitRejected)
 {
-  // The trailing iftype guard is always true, so the sending default body is
-  // unreachable even though the earlier undecided specialization keeps the
-  // methodgroup.
-  const char* ok_src =
+  // The specialization replaces the default for CGood, but not for every
+  // provider.
+  const char* src =
     "actor Sink\n"
     "  be ping() => None\n"
 
-    "trait TFinal[A: Any val, B: Any val]\n"
+    "trait T[A: Any val]\n"
     "  fun _final() => Sink.ping()\n"
-    "  fun _final() iftype B <: U16 => None\n"
-    "  fun \\noalloc\\ _final() iftype A <: U8 => None\n"
+    "  fun _final() iftype A <: U8 => None\n"
 
-    "class CFinal[B: Any val] is TFinal[U8, B]\n"
+    "class CGood is T[U8]\n"
+    "class CBad is T[U16]\n";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+  DO(check_error_at(0, 4, 3));
+}
+
+TEST_F(FinalisersTest, FinalCallsMethodWithOverriddenSendingDefault)
+{
+  // The last specialization is always true, so nothing runs the default, which
+  // sends.
+  const char* src =
+    "actor Sink\n"
+    "  be ping() => None\n"
 
     "trait THelper[A: Any val]\n"
     "  fun helper[B: Any val](): (U8 | String) => Sink.ping(); \"s\"\n"
@@ -708,20 +677,78 @@ TEST_F(FinalisersTest,
     "class CCaller[X: Any val, B: Any val]\n"
     "  fun _final() => CHelper[X].helper[B]()\n";
 
-  TEST_COMPILE(ok_src);
+  TEST_COMPILE(src);
+}
 
-  const char* bad_src =
-    "actor Sink\n"
-    "  be ping() => None\n"
+TEST_F(FinalisersTest, CallOnThisInFinalOfTraitRejected)
+{
+  // A provider can give g a body that sends. That doesn't depend on g's body in
+  // the trait, on the providers in the program, or on whether there are any.
+  for(const char* g : {"  fun tag g()\n", "  fun tag g() => None\n"})
+  {
+    for(const char* provider : {
+      "",
+      "class C is T\n  fun tag g() => None\n",
+      "class C is T\n  fun tag g() => None\n  fun _final() => g()\n"})
+    {
+      TearDown();
+      SetUp();
+      std::string src = std::string("trait T\n") + g +
+        "  fun _final() => g()\n" + provider;
+      SCOPED_TRACE(src);
+      TEST_ERRORS_1(src.c_str(),
+        "_final cannot create actors or send messages");
+      DO(check_error_at(0, 3, 3));
+    }
+  }
+}
 
-    "trait TFinal[A: Any val, B: Any val]\n"
-    "  fun _final() => Sink.ping()\n"
-    "  fun _final() iftype B <: U16 => None\n"
-    "  fun \\noalloc\\ _final() iftype A <: U8 => None\n"
+TEST_F(FinalisersTest, SendInFinalOfTraitIsReportedOnce)
+{
+  const char* src =
+    "actor A\n"
+    "trait T\n"
+    "  fun _final() => A\n"
+    "trait Sub is T\n"
+    "class C is T\n"
+    "class D is Sub\n"
+    "primitive P\n"
+    "  fun f(): Any => object is T end\n";
 
-    "class CFinalBad[B: Any val] is TFinal[U16, B]\n";
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+  DO(check_error_at(0, 3, 3));
+}
 
-  TEST_ERRORS_1(bad_src, "_final cannot create actors or send messages");
+TEST_F(FinalisersTest, CallsOnConcreteTypesInFinalOfTrait)
+{
+  // In a provider's own _final, the methods of `this` are known.
+  const char* src =
+    "primitive P\n"
+    "  fun p() => None\n"
+    "  fun q[A: Any val]() => None\n"
+    "trait T[A: Any val]\n"
+    "  fun tag g() => None\n"
+    "  fun _final() => P.p(); P.q[A]()\n"
+    "class C is T[U8]\n"
+    "class D is T[U8]\n"
+    "  fun _final() => g()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(FinalisersTest, OwnFinalOfProviderIsStillChecked)
+{
+  const char* src =
+    "actor A\n"
+    "trait T\n"
+    "  fun tag g() => None\n"
+    "  fun _final() => None\n"
+    "class C is T\n"
+    "  fun tag g() => A\n"
+    "  fun _final() => g()\n";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+  DO(check_error_at(0, 7, 3));
 }
 
 TEST_F(FinalisersTest,
