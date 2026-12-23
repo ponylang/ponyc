@@ -327,7 +327,8 @@ TEST_F(BuiltinPathTest, NameThatIsOnlyInTheUsersOne)
 
     std::filesystem::path users =
       std::filesystem::canonical(dir / apps[i][0] / "builtin");
-    ASSERT_NE((void*)NULL, strstr(e->frame->msg, users.string().c_str()))
+    ASSERT_NE((void*)NULL, strstr(e->frame->msg,
+      users.generic_string().c_str()))
       << e->frame->msg;
   }
 }
