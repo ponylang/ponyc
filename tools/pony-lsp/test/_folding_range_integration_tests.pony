@@ -11,6 +11,7 @@ primitive \nodoc\ _FoldingRangeIntegrationTests is TestList
     let server = _LspTestServer(workspace_dir)
     test(_FoldingRangeClassTest.create(server))
     test(_FoldingRangeMethodEndsTest.create(server))
+    test(_FoldingRangeJoinedStringsTest.create(server))
     test(_FoldingRangeEntityTypesTest.create(server))
     test(_FoldingRangeExpressionsRangesTest.create(server))
     test(_FoldingRangeTypeRangeTest.create(server))
@@ -431,6 +432,40 @@ class \nodoc\ iso _FoldingRangeMethodEndsTest is UnitTest
             (53, 55) ]) // with_location
         _DocSymRangeChecker(
           "empty_string", "MethodEnds", (6, 2, 9, 5), (6, 6, 6, 18)) ])
+
+class \nodoc\ iso _FoldingRangeJoinedStringsTest is UnitTest
+  """
+  The compiler makes one string of several that are joined by a `+`. A method
+  that ends with them ends at the last one, and so do the steps of expand
+  selection.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "folding_range/integration/joined_strings"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "folding_range/joined_strings.pony",
+      [ _FoldingRangeChecker(
+          [ (0, 13)      // primitive JoinedStrings
+            (1, 3)       // two
+            (5, 7)       // three
+            (9, 11) ])   // in_call
+        _DocSymRangeChecker(
+          "two", "JoinedStrings", (1, 2, 3, 9), (1, 6, 1, 9))
+        _DocSymRangeChecker(
+          "three", "JoinedStrings", (5, 2, 7, 9), (5, 6, 5, 11))
+        _DocSymRangeChecker(
+          "in_call", "JoinedStrings", (9, 2, 11, 10), (9, 6, 9, 13))
+        // The string starts at the `+`.
+        _SelectionRangeChainChecker(
+          (11, 7), [(10, 13, 11, 9); (10, 4, 11, 10); (9, 2, 11, 10)]) ])
 
 class val _FoldingRangeChecker
   """

@@ -1316,8 +1316,7 @@ static bool is_string_return(ast_t* type)
     "builtin") == 0;
 }
 
-// Find a descendant of `ast` that carries a nonzero source length from the
-// lexer. Parser-synthesized nodes (TK_SEQ, TK_CALL, TK_REFERENCE, etc.)
+// Find a descendant of `ast` that carries a nonzero source length. Parser-synthesized nodes (TK_SEQ, TK_CALL, TK_REFERENCE, etc.)
 // have ast_len()==0, but their children often hold the original token with
 // position and length intact.
 static ast_t* find_span_anchor(ast_t* ast)
@@ -1557,7 +1556,7 @@ LLVMValueRef mutate_rvr(compile_t* c, ast_t* ast,
     ((source != NULL) && (source->file != NULL)) ? source->file : "";
   size_t line = ast_line(anchor);
   size_t pos = ast_pos(anchor);
-  size_t len = ast_len(anchor);
+  size_t len = ast_len_on_line(anchor);
   size_t end_col = (len > 0) ? pos + len : pos + 1;
 
   int32_t* ids = (int32_t*)ponyint_pool_alloc_size(count * sizeof(int32_t));
@@ -1667,7 +1666,7 @@ bool mutate_vcr_begin(compile_t* c, ast_t* ast,
     ((source != NULL) && (source->file != NULL)) ? source->file : "";
   size_t line = ast_line(anchor);
   size_t pos = ast_pos(anchor);
-  size_t len = ast_len(anchor);
+  size_t len = ast_len_on_line(anchor);
   size_t end_col = (len > 0) ? pos + len : pos + 1;
 
   int32_t id = record_site(c, file, line, pos, end_col,

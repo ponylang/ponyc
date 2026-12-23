@@ -6453,6 +6453,44 @@ TEST_F(GenMutateCodegenTest, RvrExplicitReturnStringGetsNoneReplacement)
     << "explicit return String in (String|None) should get None replacement";
 }
 
+TEST_F(GenMutateCodegenTest, RvrStringOverLinesEndsOnItsFirstLine)
+{
+  // A mutant has one line, so its end column can't be on another one.
+  const char* src =
+    "class Obj\n"                                            // 1
+    "  fun joined(): String =>\n"                           // 2
+    "    \"a\" +\n"                                         // 3
+    "      \"bcdef\"\n"                                     // 4
+    "  fun one_line(): String =>\n"                         // 5
+    "    \"a\" + \"b\"\n"                                   // 6
+    "  fun triple(): String =>\n"                           // 7
+    "    \"\"\"\n"                                           // 8
+    "    a\n"                                                // 9
+    "    \"\"\"\n"                                           // 10
+    "\n"                                                     // 11
+    "actor Main\n"                                           // 12
+    "  new create(env: Env) =>\n"                            // 13
+    "    Obj.joined()\n"                                     // 14
+    "    Obj.one_line()\n"                                   // 15
+    "    Obj.triple()\n";                                    // 16
+
+  opt.mutate = true;
+  opt.mutate_operators = MUTATE_OP_RVR;
+  DO(test_compile(src, "ir"));
+
+  struct { size_t line; size_t column; size_t end_column; } expected[] =
+    {{3, 9, 10}, {6, 9, 14}, {8, 5, 8}};
+
+  for(auto& e : expected)
+  {
+    SCOPED_TRACE(e.line);
+    auto records = site_records(e.line, "rvr");
+    ASSERT_FALSE(records.empty());
+    EXPECT_EQ(records[0]->column, e.column);
+    EXPECT_EQ(records[0]->end_column, e.end_column);
+  }
+}
+
 TEST_F(GenMutateCodegenTest, RvrExplicitReturnNoneDropped)
 {
   // `return None` in a `(U64 | None)` function: the None replacement
