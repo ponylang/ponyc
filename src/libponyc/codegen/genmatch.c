@@ -1225,7 +1225,8 @@ static bool case_body(compile_t* c, ast_t* match, bool polls_branches,
   if(body_value == GEN_NOVALUE)
     return true;
 
-  if(is_result_needed(body, c->opt))
+  bool needed = is_result_needed(body, c->opt);
+  if(needed)
   {
     ast_t* body_type = deferred_reify(c->frame->reify, ast_type(body), c->opt);
     body_value = gen_assign_cast(c, phi_type, body_value, body_type);
@@ -1233,10 +1234,13 @@ static bool case_body(compile_t* c, ast_t* match, bool polls_branches,
 
     if(body_value == NULL)
       return false;
+  }
 
-    if(polls_branches)
-      gengc_exit_poll(c, body_value, body, ast_type(match));
+  if(polls_branches)
+    gengc_exit_poll(c, body_value, body, ast_type(match));
 
+  if(needed)
+  {
     LLVMBasicBlockRef block = LLVMGetInsertBlock(c->builder);
     LLVMAddIncoming(phi, &body_value, &block, 1);
   }

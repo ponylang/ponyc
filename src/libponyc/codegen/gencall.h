@@ -32,8 +32,14 @@ bool gencall_is_concrete(reach_type_t* t);
 reach_method_t* gencall_gc_concrete(compile_t* c, reach_type_t* sub,
   reach_method_t* m);
 
+// The function that runs the collecting copy of the abstract method m that fits
+// the receiver, or the ordinary method if there is none. Returns NULL if no
+// receiver has a copy. loop_polls is true if the call is in a loop that polls.
+// Then it also returns NULL if t has too many concrete subtypes. tail is true
+// if the caller doesn't poll after the call. The dispatch then polls after each
+// target that isn't a recursive copy, which polls itself.
 LLVMValueRef gencall_gc_dispatch(compile_t* c, reach_type_t* t,
-  reach_method_t* m, bool loop_polls);
+  reach_method_t* m, bool loop_polls, bool tail);
 
 // True if an actor of each reach type that is the same type as the actor type t
 // handles a message for t's behavior m. method_name is m's name in the source.

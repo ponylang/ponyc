@@ -368,6 +368,19 @@ foreach(mode debug release)
         COMMAND_ERROR_IS_FATAL ANY)
     check_behavior_sweeps("${trace}" _PackageLocalStruct _run TRUE)
     file(REMOVE "${trace}")
+    # A debug build keeps a stack frame for every call.
+    if(mode STREQUAL "release")
+        execute_process(
+            COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+                deep-recursion --ponymaxthreads=1 --ponynoscale
+                --ponytracingcategories=actor_behavior,actor_gc
+            WORKING_DIRECTORY "${dir}"
+            COMMAND_ERROR_IS_FATAL ANY)
+        foreach(behavior count return_nothing build after_another_call dispatch)
+            check_behavior_sweeps("${trace}" _DeepRecursion ${behavior} TRUE)
+        endforeach()
+        file(REMOVE "${trace}")
+    endif()
     # Cloning an empty array copies zero elements to a null pointer.
     execute_process(
         COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"

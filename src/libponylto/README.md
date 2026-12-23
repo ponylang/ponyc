@@ -8,7 +8,7 @@ lld loads the passes through LLVM's static plugin mechanism: `Extension.def` dec
 
 ## Passes
 
-- **OptimizeGcCalls** and **LowerGcMaps** preserve the ordinary call for methods proved allocation-free and emit return-address maps for supported scalar calls on optimized Linux AMD64. Where a call needs local roots and has no native map, the caller passes a compiler-generated record. A caller with no local roots forwards its parent frame.
+- **OptimizeGcCalls** and **LowerGcMaps** preserve the ordinary call for methods proved allocation-free and emit return-address maps for supported scalar calls on optimized Linux AMD64. Where a call needs local roots and has no native map, the caller passes a compiler-generated record. A caller with no local roots forwards its parent frame. So does a recursive collecting copy for most calls in tail position that can run a recursive collecting copy (`gengc_call` in `src/libponyc/codegen/gengc.c`).
 
 - **HeapToStack** (`heap_to_stack.cc`): Promotes `pony_alloc`, `pony_alloc_small` and `pony_alloc_small_shared_start` calls to stack allocations when the allocated object does not escape the function. Runs as a CGSCC pass so it sees the call graph after cross-module inlining.
 

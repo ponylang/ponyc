@@ -33,6 +33,13 @@ actor \nodoc\ Main
     | "transfer" => _Owner
     | "alias-order" => _AliasSender
     | "recursion" => _Recurser
+    | "deep-recursion" =>
+      _DeepRecursion
+        .> count(1_000_000)
+        .> return_nothing(1_000_000)
+        .> build(1_000_000)
+        .> after_another_call(1_000_000)
+        .> dispatch(1_000_000)
     | "wide-recursion" => _WideRecurser
     | "unwind" => _Unwinder
     | "result" => _Returner

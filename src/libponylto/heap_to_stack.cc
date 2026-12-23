@@ -542,11 +542,13 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
               // and the skip of a copy into a root copy below are safe only
               // while these facts hold:
               // - only behavior handlers, a fieldless actor constructor's
-              //   handler and collecting copies poll, so a non-actor
-              //   constructor never polls (genfun_be and genfun_newbe in
-              //   src/libponyc/codegen/genfun.c make the handlers poll, and
-              //   method_eligible in src/libponyc/codegen/gengc.c gives a
-              //   collecting copy only to a function),
+              //   handler, collecting copies and collecting dispatches poll, so
+              //   a non-actor constructor never polls (genfun_be and
+              //   genfun_newbe in src/libponyc/codegen/genfun.c make the
+              //   handlers poll, method_eligible in
+              //   src/libponyc/codegen/gengc.c gives a collecting copy only to
+              //   a function, and a constructor makes no call to a collecting
+              //   dispatch),
               // - codegen makes a constructor's receiver after its arguments
               //   (gen_call_maybe_narrow in src/libponyc/codegen/gencall.c),
               // - within the function where HeapToStack promotes it, the alloca
