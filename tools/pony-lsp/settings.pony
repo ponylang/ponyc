@@ -1,6 +1,6 @@
 use "json"
 
-class val Settings
+class val Settings is Equatable[Settings]
   """
   Settings that are expected to arrive from the client.
 
@@ -73,6 +73,19 @@ class val Settings
   new val empty() =>
     _defines = []
     _ponypath = []
+
+  fun eq(that: box->Settings): Bool =>
+    """
+    Return whether both have the same defines and paths in the same order.
+    """
+    _is_same(_defines, that._defines) and _is_same(_ponypath, that._ponypath)
+
+  fun _is_same(a: Array[String] val, b: Array[String] val): Bool =>
+    if a.size() != b.size() then return false end
+    for (i, item) in a.pairs() do
+      if try item != b(i)? else true end then return false end
+    end
+    true
 
   fun val defines(): Array[String] val =>
     this._defines

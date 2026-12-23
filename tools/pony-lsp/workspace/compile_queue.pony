@@ -43,12 +43,13 @@ class ref CompileQueue
   Which package to compile next. Only one is compiled at a time.
 
   Packages with opened or saved documents come first, in the order in which the
-  documents were added. After them come outdated packages, which are packages
-  that depend on something else than before. Then come rechecks of programs
-  whose last compilation failed. When a saved package was compiled, even if that
-  failed, all those programs are compiled again, because they can use that
-  package. When a program compiled without a saved package, only the programs
-  that lost errors because of it are compiled again.
+  documents were added. After them come outdated packages, which must be
+  compiled again because something outside of their directory changed, such as
+  their dependencies or the settings. Then come rechecks of programs whose last
+  compilation failed. When a saved package was compiled, even if that failed,
+  all those programs are compiled again, because they can use that package. When
+  a program compiled without a saved package, only the programs that lost errors
+  because of it are compiled again.
 
   When a compilation ends, call `finished`. Unless it returns `_Dropped`, call
   `failed` or `succeeded` with the result. Then call `start_next`.

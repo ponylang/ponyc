@@ -59,6 +59,8 @@ New features are actively being added. Contributions are welcome — we are happ
 | `defines` | `Array[String]` | `["FOO", "BAR"]` | Defines active during compilation, equivalent to the `-D` flag in `ponyc` |
 | `ponypath` | `Array[String]` | `["/path/to/pony/module"]` | Additional module search paths |
 
+The settings are in the section `pony-lsp`. In a `workspace/didChangeConfiguration` notification, they are the value of the key `pony-lsp`. If they change, `pony-lsp` compiles your open files again.
+
 Example settings in JSON:
 
 ```json

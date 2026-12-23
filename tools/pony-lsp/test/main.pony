@@ -34,6 +34,7 @@ actor \nodoc\ Main is TestList
     _SymlinkIntegrationTests.make().tests(test)
     _IgnoredDocumentsTests.make().tests(test)
     _AwaitingCompilationTests.make().tests(test)
+    _SettingsTests.make().tests(test)
     _SymbolKindsTests.make().tests(test)
     _HoverFormatterTests.make().tests(test)
     _DiagnosticTests.make().tests(test)
@@ -82,6 +83,17 @@ class \nodoc\ iso _InitializeTest is UnitTest
     harness.send_to_server(LspMsg.initialize(workspace_dir)
     )
 
+primitive \nodoc\ _FooBarSettings
+  """
+  The settings that the compiler must get in the configuration tests. They must
+  match the JSON that those tests send.
+  """
+  fun apply(): Settings =>
+    let defines = JSONArray.push("FOO").push("BAR")
+    let ponypath = JSONArray.push("/pony/path").push("/foo/bar")
+    Settings.from_json(
+      JSONObject.update("defines", defines).update("ponypath", ponypath))
+
 class \nodoc\ iso _WorkspaceConfigurationTest is UnitTest
   fun name(): String =>
     Methods.workspace().configuration()
@@ -91,11 +103,7 @@ class \nodoc\ iso _WorkspaceConfigurationTest is UnitTest
 
     // ensure compiler got settings applied
     let compiler =
-      TestCompiler(
-        h
-        where
-          expected_defines = ["FOO"; "BAR"],
-          expected_ponypath = ["/pony/path"; "/foo/bar"])
+      TestCompiler(h, [_FooBarSettings()])
     let harness =
       TestHarness.create(
         h,
@@ -157,11 +165,7 @@ class \nodoc\ iso _DidChangeConfigurationTest is UnitTest
 
     // ensure compiler got settings applied
     let compiler =
-      TestCompiler(
-        h
-        where
-          expected_defines = ["FOO"; "BAR"],
-          expected_ponypath = ["/pony/path"; "/foo/bar"])
+      TestCompiler(h, [Settings.empty(); _FooBarSettings()])
     let harness =
       TestHarness.create(
         h,
@@ -234,11 +238,7 @@ class \nodoc\ iso _DidChangeConfigurationNullTest is UnitTest
 
     // ensure compiler got settings applied
     let compiler =
-      TestCompiler(
-        h
-        where
-          expected_defines = ["FOO"; "BAR"],
-          expected_ponypath = ["/pony/path"; "/foo/bar"])
+      TestCompiler(h, [Settings.empty(); _FooBarSettings()])
     let harness =
       TestHarness.create(
         h,

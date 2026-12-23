@@ -92,12 +92,9 @@ actor PonyCompiler is LspCompiler
       None
     end
 
-  be apply_settings(settings: (Settings | None)) =>
-    match settings
-    | let settings': Settings =>
-      _pony_path_from_settings = settings'.ponypath()
-      _defines = settings'.defines()
-    end
+  be apply_settings(settings: Settings) =>
+    _pony_path_from_settings = settings.ponypath()
+    _defines = settings.defines()
 
     if not this._got_settings then
       this._got_settings = true
@@ -155,12 +152,10 @@ trait tag LspCompiler
   Interface for triggering compilation.
   """
 
-  be apply_settings(settings: (Settings | None))
+  be apply_settings(settings: Settings)
     """
-    Provide settings to initialise or reconfigure the compiler.
-
-    `None` can be provided when no new settings should be applied,
-    but the initialisation step should be completed.
+    Provide settings to initialise or reconfigure the compiler. It starts to
+    compile when it has the first ones.
     """
 
   be compile(

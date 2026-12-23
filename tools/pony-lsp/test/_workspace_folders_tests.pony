@@ -130,7 +130,7 @@ actor \nodoc\ _DependenciesCompiler is LspCompiler
     _dependency = dependency
     _action = action
 
-  be apply_settings(settings: (Settings | None)) =>
+  be apply_settings(settings: Settings) =>
     None
 
   be compile(

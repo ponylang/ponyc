@@ -7,34 +7,23 @@ actor TestCompiler is LspCompiler
   Test compiler that validates settings.
   """
   let _h: TestHelper
-  let _expected_defines: Array[String] val
-  let _expected_ponypath: Array[String] val
+  let _expected: Array[Settings] val
+  var _count: USize = 0
 
-  new create(
-    h: TestHelper,
-    expected_defines: Array[String] val = [],
-    expected_ponypath: Array[String] val = [])
-  =>
+  new create(h: TestHelper, expected: Array[Settings] val = []) =>
+    """
+    `expected` has the settings that the compiler gets, in this order. The test
+    is complete after the last ones.
+    """
     _h = h
-    _expected_defines = expected_defines
-    _expected_ponypath = expected_ponypath
+    _expected = expected
 
-  be apply_settings(
-    settings: (Settings | None))
-  =>
-    match settings
-    | let settings': Settings =>
-      var all_good =
-        _h.assert_array_eq[String](
-          _expected_defines,
-          settings'.defines()
-        )
-      all_good =
-        _h.assert_array_eq[String](
-          _expected_ponypath,
-          settings'.ponypath()
-        ) and all_good
-      _h.complete(all_good)
+  be apply_settings(settings: Settings) =>
+    try
+      let expected = _expected(_count = _count + 1)?
+      _h.assert_array_eq[String](expected.defines(), settings.defines())
+      _h.assert_array_eq[String](expected.ponypath(), settings.ponypath())
+      if _count == _expected.size() then _h.complete(true) end
     end
 
   be compile(

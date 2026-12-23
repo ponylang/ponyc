@@ -38,6 +38,14 @@ actor LanguageServer is (Notifier & RequestSender)
   let _env: Env
   let _file_auth: FileAuth
   var _state: _LspState = _Uninitialized
+  var _settings: (Settings | None) = None
+    """
+    The settings that the compiler has. None before the first ones.
+    """
+  var _has_pushed_settings: Bool = false
+    """
+    Whether the last change from the client had settings for pony-lsp in it.
+    """
   var _locations: Array[String] = Array[String]
     """
     The workspace folders, or `rootUri` and `rootPath`, as the client sent them.
@@ -595,70 +603,71 @@ actor LanguageServer is (Notifier & RequestSender)
     """
     Handle the initialized notification from the client.
     """
-    // register for did change configuration, if supported
-    var can_get_settings = false
     try
-      if (this._client as Client).supports_configuration_dynamic_registration()
-      then
+      let client = this._client as Client
+      if client.supports_configuration_dynamic_registration() then
         this.register_capability(
-          Methods.workspace().did_change_configuration(),
-          None)
-        can_get_settings = true
+          Methods.workspace().did_change_configuration(), None)
       end
-    end
-    // request configuration, if supported
-    try
-      if (this._client as Client).supports_configuration() then
+      if client.supports_configuration() then
         this.send_configuration_request()
-        can_get_settings = true
+        return
       end
     end
-    // if none of these work, we have no way to get our config :(
-    if not can_get_settings then
-      // we cannot expect any settings, so signal
-      // the compiler that we have nothing for him
-      // with an empty settings object
-      this._compiler.apply_settings(Settings.empty())
-      this._channel.log(
-        "Cannot get ponyc settings workspace."
-          where message_type = Warning)
+    // Without `workspace/configuration`, a client sends settings only when they
+    // change, if at all. Don't wait for them.
+    this._channel.log(
+      "The client can't be asked for settings. Starting without any.")
+    if this._settings is None then _apply_settings(Settings.empty()) end
+
+  fun ref _apply_settings(settings: Settings) =>
+    """
+    Give the settings to the compiler, unless it already has the same ones. If
+    they replace others, packages are compiled again.
+    """
+    match \exhaustive\ this._settings = settings
+    | None => this._compiler.apply_settings(settings)
+    | let old: Settings if old == settings => None
+    | let _: Settings =>
+      this._compiler.apply_settings(settings)
+      try (this._mgr as WorkspaceManager).settings_changed() end
     end
 
   fun ref handle_did_change_configuration(settings: JSONValue val) =>
-    // example output: for settings: {"pony-lsp":{"defines":["FOO","BAR"]}}
+    """
+    Handle a change of the client's settings, such as
+    `{"pony-lsp": {"defines": ["FOO", "BAR"]}}`. If they have none for pony-lsp,
+    ask the client for them.
+    """
     this._channel.log(
       "Received didChangeConfiguration response: " +
       JSONPrinter.print(settings))
-    match settings
-    | None =>
-      // this is a signal to pull the settings again, so we do it here
-      try
-        this._channel.log(
-          "Received null didChangeConfiguration response: " +
-          "requesting settings from client")
-        if (this._client as Client).supports_configuration() then
-          this.send_configuration_request()
-        end
-      end
-    | let json_settings: JSONObject =>
-      let maybe_settings =
-        try
-          let json_settings_obj =
-            JSONNav(json_settings)("pony-lsp").as_object()?
-          Settings.from_json(json_settings_obj)
-        end
-      this._compiler.apply_settings(maybe_settings)
-    else
-      this._channel.log(
-        "[workspace/didChangeConfiguration] No or invalid pony-lsp settings " +
-        "provided.")
-      // this is all we got, we still have to
-      // initialise the compiler at least once
-      this._compiler.apply_settings(None)
+    try
+      let own = (settings as JSONObject)("pony-lsp")? as JSONObject
+      this._has_pushed_settings = true
+      _apply_settings(Settings.from_json(own))
+      return
     end
+    this._has_pushed_settings = false
+    // Some clients only say that something changed.
+    try
+      if (this._client as Client).supports_configuration() then
+        this._channel.log("Requesting settings from client")
+        this.send_configuration_request()
+        return
+      end
+    end
+    // Without any settings, it isn't known what changed.
+    if settings isnt None then _apply_settings(Settings.empty()) end
 
-  fun handle_configuration(r: ResponseMessage val) =>
-    let maybe_settings =
+  fun ref handle_configuration(r: ResponseMessage val) =>
+    if r.err isnt None then
+      this._channel.log("[workspace/configuration] " + r.string(), Warning)
+      // The compiler waits for the first settings.
+      if this._settings is None then _apply_settings(Settings.empty()) end
+      return
+    end
+    let settings =
       try
         // LSPAny[] - we only read the first one,
         // as we only ever request settings for 1 item
@@ -669,10 +678,11 @@ actor LanguageServer is (Notifier & RequestSender)
         Settings.from_json(json_settings)
       else
         this._channel.log("[workspace/configuration] No setting provided.")
+        // Some clients don't look for the settings that they pushed.
+        if this._has_pushed_settings then return end
+        Settings.empty()
       end
-    // even if we have no valid settings, we still call the compiler,
-    // as it has to be initialised with apply_settings at least once
-    this._compiler.apply_settings(maybe_settings)
+    _apply_settings(settings)
 
   fun handle_register_capability_response(r: ResponseMessage val) =>
     // TODO: handle, check for error
