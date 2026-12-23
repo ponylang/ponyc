@@ -4241,6 +4241,21 @@ bool reach_same_nominal(reach_t* r, ast_t* a, ast_t* b, pass_opt_t* opt)
   return equivalent_elements(a, b, opt);
 }
 
+reach_type_t* reach_next_same_nominal(reach_t* r, ast_t* type, size_t* i,
+  pass_opt_t* opt)
+{
+  reach_type_t* t;
+
+  while((t = reach_types_next(&r->types, i)) != NULL)
+  {
+    if((ast_id(t->ast) == TK_NOMINAL) &&
+      reach_same_nominal(r, t->ast, type, opt))
+      return t;
+  }
+
+  return NULL;
+}
+
 bool reach_same_type(reach_type_t* a, reach_type_t* b)
 {
   reach_type_t* s = a;

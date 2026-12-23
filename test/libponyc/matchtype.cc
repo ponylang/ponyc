@@ -525,9 +525,10 @@ TEST_F(MatchTypeTest, Structs)
   TEST_COMPILE(src);
 
   // A program can't write a union with a struct member, but a method guard
-  // with `or` can narrow a type parameter's bound to one.
+  // with `or` can narrow a type parameter's bound to one. The type argument
+  // then decides whether the value is the struct.
   ASSERT_EQ(
-    MATCHTYPE_DENY_NODESC,
+    MATCHTYPE_ACCEPT,
     is_matchtype(typeexpr_of(TK_UNIONTYPE, {"s1", "none"}), type_of("s1"),
       NULL, &opt)
   );
@@ -1224,9 +1225,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgMultiArg)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("p_a_u8"), type_of("p_u_u8"), NULL, &opt));
 
-  // Struct pairwise: first pair is eqtype-concrete (U8 vs U8), second
-  // contains a typeparam — deny_nodesc must propagate for the whole list.
-  ASSERT_EQ(MATCHTYPE_DENY_NODESC,
+  // Struct pairwise: the first pair is equal, and A could reify to U8.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("sp_u8_u8"), type_of("sp_u8_a"), NULL, &opt));
 
   // Struct pairwise, both concrete: first eqtype, second concrete-unequal
@@ -1383,13 +1383,10 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgOccurs)
 }
 
 
-TEST_F(MatchTypeTest, TypeParamInTypeArgStructDenies)
+TEST_F(MatchTypeTest, TypeParamInTypeArgStruct)
 {
-  // Structs have no runtime type descriptor, so type arguments cannot be
-  // checked at runtime. A same-def struct pattern whose type arguments
-  // include a type parameter must not accept — the runtime would treat the
-  // match as unconditional. Deny with the "lacks a type descriptor"
-  // diagnostic rather than the "can never match" reject.
+  // Each reification knows the struct's type arguments, so a type parameter in
+  // them works as in a class's.
   const char* src =
     "struct SGen[A: Any #share]\n"
     "  let value: A\n"
@@ -1402,12 +1399,12 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgStructDenies)
 
   TEST_COMPILE(src);
 
-  // Same-def struct, both type parameters — deny_nodesc.
-  ASSERT_EQ(MATCHTYPE_DENY_NODESC,
+  // Same-def struct, both type parameters — accept.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("s_a"), type_of("s_b"), NULL, &opt));
 
-  // Same-def struct, one type parameter one concrete — deny_nodesc.
-  ASSERT_EQ(MATCHTYPE_DENY_NODESC,
+  // Same-def struct, one type parameter one concrete — accept.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("s_a"), type_of("s_u8"), NULL, &opt));
 
   // Same-def struct, both concrete equal — accept.
@@ -1419,10 +1416,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgStructDenies)
     is_matchtype(type_of("s_u8"), type_of("s_i32"), NULL, &opt));
 
   // Same-def struct, constraint-incompatible type parameter vs concrete —
-  // pin the current behavior: still deny_nodesc, not reject. The
-  // struct_pattern gate denies any type-parameter-bearing pair regardless
-  // of whether the constraint could admit the pattern.
-  ASSERT_EQ(MATCHTYPE_DENY_NODESC,
+  // reject.
+  ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("s_i"), type_of("s_string"), NULL, &opt));
 }
 
@@ -1811,11 +1806,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTraitProvidesConstraintIncompatible)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgStructOperandTraitRejects)
 {
-  // A struct has no runtime type descriptor, so matching a struct
-  // operand against a trait or interface pattern has no runtime
-  // discriminator; is_struct_sub_trait denies unconditionally. The
-  // provides-walk fallback must not bypass that denial — accepting here
-  // would compile a match with no runtime check.
+  // A struct is never a subtype of a trait or an interface, even of one in its
+  // provides list. The walk of the provides list must not accept it.
   const char* src =
     "class val Wrap[A: Any #share]\n"
     "  let value: A\n"
@@ -2233,12 +2225,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionVsNominalDisjoint)
 }
 
 
-TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmStructDenies)
+TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmStruct)
 {
-  // Struct pattern with a typeparam inside a union arm must still
-  // deny_nodesc — a struct has no runtime descriptor, so a type
-  // argument containing a typeparam cannot be discriminated at
-  // runtime regardless of how the compound arms line up.
+  // A could reify to U8.
   const char* src =
     "primitive P\n"
 
@@ -2252,7 +2241,7 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmStructDenies)
 
   TEST_COMPILE(src);
 
-  ASSERT_EQ(MATCHTYPE_DENY_NODESC,
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("s_p_a"), type_of("s_p_u8"), NULL, &opt));
 }
 
@@ -3706,13 +3695,15 @@ TEST_F(MatchTypeTest, TupleWithNosupertypeElementRejectedFromTopType)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("any"), type_of("s_u32"), NULL, &opt));
 
-  // A descriptor or capability denial beats a rejecting element in either
-  // element order, so a union pairing a top type with a \nosupertype\ tuple
-  // can't bypass capability or descriptor checks on the top-type arm.
-  ASSERT_EQ(MATCHTYPE_DENY_NODESC,
+  // A struct can't be a subtype of Any either.
+  ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("any"), type_of("st_n"), NULL, &opt));
-  ASSERT_EQ(MATCHTYPE_DENY_NODESC,
+  ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("any"), type_of("n_st"), NULL, &opt));
+
+  // A capability denial beats a rejecting element in either element order, so
+  // a union pairing a top type with a \nosupertype\ tuple can't bypass
+  // capability checks on the top-type arm.
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
     is_matchtype(type_of("any_tag"), type_of("rf_n"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
@@ -5126,10 +5117,10 @@ TEST_F(MatchTypeTest, CanMatchAliasedUnionCoveringEachOperandMember)
   TEST_COMPILE(src);
 }
 
-TEST_F(MatchTypeTest, CantExcuseStructElementWithCoveringMember)
+TEST_F(MatchTypeTest, CoveringMemberExcusesTupleWithStruct)
 {
-  // A struct element is denied for lack of a type descriptor, not for
-  // capabilities, and a covering member excuses only a capability denial.
+  // The tuple can't be read out of the tag, but the value can go to the Any tag
+  // in the pattern.
   const char* src =
     "struct S\n"
     "class C\n"
@@ -5139,7 +5130,7 @@ TEST_F(MatchTypeTest, CantExcuseStructElementWithCoveringMember)
     "    | let t: ((S tag, C tag) | Any tag) => None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "lacks a type descriptor");
+  TEST_COMPILE(src);
 }
 
 TEST_F(MatchTypeTest, CantOmitTupleMemberCoveredOnlyByTupleMember)
@@ -5475,10 +5466,10 @@ TEST_F(MatchTypeTest, CantCoverTupleThroughOperandThatMayBeAnyAlias)
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
-TEST_F(MatchTypeTest, SplitKeepsMissingTypeDescriptorDenial)
+TEST_F(MatchTypeTest, SplitSkipsAlternativeWithStruct)
 {
-  // The C ref alternative is accepted, but the tuple alternative needs a
-  // type descriptor for S, so the match is still denied.
+  // The C ref alternative is accepted. In the tuple alternative, no Any tag is
+  // an S, so it doesn't match.
   const char* src =
     "trait T1\n"
     "trait T2\n"
@@ -5490,13 +5481,13 @@ TEST_F(MatchTypeTest, SplitKeepsMissingTypeDescriptorDenial)
     "    | let y: (T2 val | T1 box | (S tag, C tag)) => None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "lacks a type descriptor");
+  TEST_COMPILE(src);
 }
 
-TEST_F(MatchTypeTest, TupleSplitKeepsMissingTypeDescriptorDenial)
+TEST_F(MatchTypeTest, TupleSplitSkipsAlternativeWithStruct)
 {
-  // The (C ref, U8) alternative is accepted, but the other alternative needs
-  // a type descriptor for S, so the match is still denied.
+  // The (C ref, U8) alternative is accepted. In the other one, no Any tag is an
+  // S, so it doesn't match.
   const char* src =
     "trait T1\n"
     "trait T2\n"
@@ -5509,7 +5500,7 @@ TEST_F(MatchTypeTest, TupleSplitKeepsMissingTypeDescriptorDenial)
 
   TEST_COMPILE(src);
 
-  ASSERT_EQ(MATCHTYPE_DENY_NODESC,
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("op"), type_of("pat"), NULL, &opt));
 }
 
@@ -6130,9 +6121,9 @@ TEST_F(MatchTypeTest, CantUnaliasSendTypeParamWithMatch)
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
-TEST_F(MatchTypeTest, StructElementOutOfAnyTagReportsMissingDescriptor)
+TEST_F(MatchTypeTest, CantMatchTupleWithStructOutOfAnyTag)
 {
-  // A struct element can't match whatever the operand's capability is.
+  // Nothing can be read out of a tag, whatever the elements are.
   const char* src =
     "struct S\n"
     "class C\n"
@@ -6142,7 +6133,7 @@ TEST_F(MatchTypeTest, StructElementOutOfAnyTagReportsMissingDescriptor)
     "    | (let s: S tag, let c: C tag) => None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(MatchTypeTest, CantBypassAnyBoxCapWithNosupertypeValuePattern)
@@ -6306,8 +6297,10 @@ TEST_F(MatchTypeTest, CantBypassAnyTrnAliasCompatWithNosupertype)
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
-TEST_F(MatchTypeTest, CantBypassAnyBoxStructWithNosupertype)
+TEST_F(MatchTypeTest, StructTupleBesideAnyBox)
 {
+  // No value of Any has a struct in it. The tuple can only come from the other
+  // member of the union.
   const char* src =
     "class \\nosupertype\\ NoSup\n"
     "struct PairStruct\n"
@@ -6317,11 +6310,13 @@ TEST_F(MatchTypeTest, CantBypassAnyBoxStructWithNosupertype)
     "    | (let s: PairStruct, let n: NoSup) => None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+  TEST_COMPILE(src);
 }
 
-TEST_F(MatchTypeTest, CantBypassAnyBoxStructWithNosupertypeFirst)
+TEST_F(MatchTypeTest, StructTupleBesideAnyBoxStructLast)
 {
+  // No value of Any has a struct in it. The tuple can only come from the other
+  // member of the union.
   const char* src =
     "class \\nosupertype\\ NoSup\n"
     "struct PairStruct\n"
@@ -6331,11 +6326,12 @@ TEST_F(MatchTypeTest, CantBypassAnyBoxStructWithNosupertypeFirst)
     "    | (let n: NoSup, let s: PairStruct) => None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+  TEST_COMPILE(src);
 }
 
 TEST_F(MatchTypeTest, CantBypassAnyTagStructWithNosupertype)
 {
+  // Nothing can be read out of a tag, whatever the elements are.
   const char* src =
     "class \\nosupertype\\ NoSup\n"
     "struct PairStruct\n"
@@ -6345,11 +6341,12 @@ TEST_F(MatchTypeTest, CantBypassAnyTagStructWithNosupertype)
     "    | (let s: PairStruct, let n: NoSup) => None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(MatchTypeTest, CantBypassAnyTagStructWithNosupertypeFirst)
 {
+  // Nothing can be read out of a tag, whatever the elements are.
   const char* src =
     "class \\nosupertype\\ NoSup\n"
     "struct PairStruct\n"
@@ -6359,7 +6356,7 @@ TEST_F(MatchTypeTest, CantBypassAnyTagStructWithNosupertypeFirst)
     "    | (let n: NoSup, let s: PairStruct) => None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(MatchTypeTest, CantCastAnyTagWithNosupertypeTuple)
@@ -6464,8 +6461,9 @@ TEST_F(MatchTypeTest, CantSplitAliasedAnyTrnIntoRefAndValInterfaces)
   TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
-TEST_F(MatchTypeTest, StructDenialWinsOverCapDenialInAnyTag)
+TEST_F(MatchTypeTest, CantMatchTupleWithStructOutOfAnyTagCapFirst)
 {
+  // Nothing can be read out of a tag, whatever the elements are.
   const char* src =
     "struct PairStruct\n"
     "class Foo\n"
@@ -6475,11 +6473,13 @@ TEST_F(MatchTypeTest, StructDenialWinsOverCapDenialInAnyTag)
     "    | (let foo: Foo ref, let s: PairStruct) => None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
-TEST_F(MatchTypeTest, StructDenialWinsOverCapDenialInPatternUnionCapFirst)
+TEST_F(MatchTypeTest, PatternUnionWithStructTupleCapFirst)
 {
+  // No value of Any has a struct in it, so a value goes to the Any box in the
+  // pattern.
   const char* src =
     "struct PairStruct\n"
     "class Foo\n"
@@ -6490,11 +6490,13 @@ TEST_F(MatchTypeTest, StructDenialWinsOverCapDenialInPatternUnionCapFirst)
     "    | let y: (Any box | (Foo ref, PairStruct)) => None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+  TEST_COMPILE(src);
 }
 
-TEST_F(MatchTypeTest, StructDenialWinsOverCapDenialInPatternUnionStructFirst)
+TEST_F(MatchTypeTest, PatternUnionWithStructTupleStructFirst)
 {
+  // No value of Any has a struct in it, so a value goes to the Any box in the
+  // pattern.
   const char* src =
     "struct PairStruct\n"
     "class Foo\n"
@@ -6505,7 +6507,7 @@ TEST_F(MatchTypeTest, StructDenialWinsOverCapDenialInPatternUnionStructFirst)
     "    | let y: (Any box | (PairStruct, Foo ref)) => None\n"
     "    end";
 
-  TEST_ERRORS_1(src, "this capture cannot match, since the type");
+  TEST_COMPILE(src);
 }
 
 TEST_F(MatchTypeTest, ExtractablePreservesDiscriminatedNosupertypeTracing)
@@ -6574,7 +6576,7 @@ TEST_F(MatchTypeTest, ExtractablePreservesDiscriminatedNosupertypeTracing)
     is_matchtype(type_of("any_iso"), type_of("foo_nosup"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_extractable(type_of("any_iso"), type_of("foo_nosup"), &opt));
-  ASSERT_EQ(MATCHTYPE_DENY_NODESC,
+  ASSERT_EQ(MATCHTYPE_REJECT,
     is_extractable(type_of("any_tag"), type_of("st_nosup"), &opt));
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
     is_extractable(type_of("any_box"), type_of("rf_nosup"), &opt));
@@ -7402,7 +7404,7 @@ TEST_F(MatchTypeTest, CantAsCastAnyTagToTupleWithStruct)
     "  fun f(x: Any tag): (Foo ref, PairStruct ref) ? =>\n"
     "    x as (Foo ref, PairStruct ref)";
 
-  TEST_ERRORS_1(src, "since a struct lacks a type descriptor");
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }
 
 TEST_F(MatchTypeTest, AsErrorsNameTheTypesTheWayMatchDoes)
@@ -7425,27 +7427,6 @@ TEST_F(MatchTypeTest, AsErrorsNameTheTypesTheWayMatchDoes)
   };
   const char** cap_frames[] = {cap_frame, NULL};
   DO(test_expected_error_frames(cap_src, "expr", cap_errs, cap_frames));
-
-  TearDown();
-  SetUp();
-
-  const char* struct_src =
-    "struct S\n"
-    "primitive P\n"
-    "  fun f(x: Any ref): S ref ? =>\n"
-    "    x as S ref\n";
-
-  const char* struct_errs[] = {"since a struct lacks a type descriptor", NULL};
-  const char* struct_frame[] = {
-    "a struct cannot be part of a union type. match type: Any ref",
-    "pattern type: S ref",
-    "Any ref cannot match S ref: the pattern type is a struct",
-    "since a struct has no type descriptor",
-    NULL
-  };
-  const char** struct_frames[] = {struct_frame, NULL};
-  DO(test_expected_error_frames(struct_src, "expr", struct_errs,
-    struct_frames));
 }
 
 TEST_F(MatchTypeTest, CantCapturePartiallyEphemeralTupleAsThisArrowAnyIso)
@@ -7999,4 +7980,29 @@ TEST_F(MatchTypeTest, EphemeralCaptureNeverUniqueCompiles)
     "    (consume x) as T^";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, StructOutOfAnyNeverMatches)
+{
+  const char* src =
+    "struct S\n"
+    "primitive P\n"
+    "  fun f(x: Any ref): S ref ? =>\n"
+    "    x as S ref";
+
+  TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+TEST_F(MatchTypeTest, StructCapabilitiesInTuple)
+{
+  // The descriptor doesn't have the capability.
+  const char* src =
+    "struct S\n"
+    "primitive P\n"
+    "  fun f(x: ((S val, U8) | (S ref, U8))) =>\n"
+    "    match x\n"
+    "    | (let s: S ref, let n: U8) => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "this capture violates capabilities");
 }

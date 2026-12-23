@@ -1881,23 +1881,6 @@ bool expr_as(pass_opt_t* opt, ast_t** astp)
     ast_free(pattern_root);
     ast_free(body);
     return false;
-  } else if(is_match == MATCHTYPE_DENY_NODESC) {
-    errorframe_t frame = NULL;
-    ast_error_frame(&frame, ast,
-      "matching variable of type %s with %s is not possible, "
-      "since a struct lacks a type descriptor",
-      ast_print_type(expr_type, opt->strtab),
-      ast_print_type(type, opt->strtab));
-    ast_error_frame(&frame, expr,
-      "a struct cannot be part of a union type. "
-      "match type: %s", ast_print_type(expr_type, opt->strtab));
-    ast_error_frame(&frame, type,
-      "pattern type: %s", ast_print_type(type, opt->strtab));
-    errorframe_append(&frame, &info);
-    errorframe_report(&frame, opt->check.errors);
-    ast_free(pattern_root);
-    ast_free(body);
-    return false;
   }
 
   errorframe_discard(&info);

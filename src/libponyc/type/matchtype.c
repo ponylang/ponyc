@@ -199,19 +199,15 @@ static matchtype_t is_union_match_x(ast_t* operand, ast_t* pattern,
       case MATCHTYPE_DENY_CAP:
         ok = MATCHTYPE_DENY_CAP;
         break;
-
-      case MATCHTYPE_DENY_NODESC:
-        ok = MATCHTYPE_DENY_NODESC;
-        break;
     }
 
-    if((ok == MATCHTYPE_DENY_CAP) || (ok == MATCHTYPE_DENY_NODESC))
+    if(ok == MATCHTYPE_DENY_CAP)
       break;
   }
 
   if((ok != MATCHTYPE_ACCEPT) && (errorf != NULL))
   {
-    if((ok == MATCHTYPE_DENY_CAP) || (ok == MATCHTYPE_DENY_NODESC))
+    if(ok == MATCHTYPE_DENY_CAP)
       report_reject = false;
 
     for(ast_t* child = ast_child(operand);
@@ -225,10 +221,6 @@ static matchtype_t is_union_match_x(ast_t* operand, ast_t* pattern,
     {
       ast_error_frame(errorf, pattern,
         "matching %s with %s could violate capabilities",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
-    } else if(ok == MATCHTYPE_DENY_NODESC) {
-      ast_error_frame(errorf, pattern,
-        "matching %s with %s is not possible, since a struct lacks a type descriptor",
         ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
     } else if(report_reject) {
       ast_error_frame(errorf, pattern, "no element of %s can match %s",
@@ -264,19 +256,15 @@ static matchtype_t is_isect_match_x(ast_t* operand, ast_t* pattern,
         // operand isect is denied a match.
         ok = MATCHTYPE_DENY_CAP;
         break;
-
-      case MATCHTYPE_DENY_NODESC:
-        ok = MATCHTYPE_DENY_NODESC;
-        break;
     }
 
-    if((ok == MATCHTYPE_DENY_CAP) || (ok == MATCHTYPE_DENY_NODESC))
+    if(ok == MATCHTYPE_DENY_CAP)
       break;
   }
 
   if((ok != MATCHTYPE_ACCEPT) && (errorf != NULL))
   {
-    if((ok == MATCHTYPE_DENY_CAP) || (ok == MATCHTYPE_DENY_NODESC))
+    if(ok == MATCHTYPE_DENY_CAP)
       report_reject = false;
 
     for(ast_t* child = ast_child(operand);
@@ -290,10 +278,6 @@ static matchtype_t is_isect_match_x(ast_t* operand, ast_t* pattern,
     {
       ast_error_frame(errorf, pattern,
         "matching %s with %s could violate capabilities",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
-    } else if(ok == MATCHTYPE_DENY_NODESC) {
-      ast_error_frame(errorf, pattern,
-        "matching %s with %s is not possible, since a struct lacks a type descriptor",
         ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
     } else if(report_reject) {
       ast_error_frame(errorf, pattern, "not every element of %s can match %s",
@@ -605,7 +589,7 @@ static matchtype_t match_union_members(ast_t* operand, ast_t* pattern,
     if(deny_is_covered(r, operand, pattern, child, match, results, opt))
       r = MATCHTYPE_REJECT;
 
-    if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+    if(r == MATCHTYPE_DENY_CAP)
     {
       ok = r;
       break;
@@ -647,7 +631,7 @@ static matchtype_t match_union_alternatives(ast_t* operand, ast_t* pattern,
         matchtype_t r = match_union_alternatives(m, pattern, match, budget,
           denied, opt);
 
-        if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+        if(r == MATCHTYPE_DENY_CAP)
           return r;
 
         if(r == MATCHTYPE_ACCEPT)
@@ -722,7 +706,7 @@ static matchtype_t match_union_alternatives(ast_t* operand, ast_t* pattern,
           matchtype_t r = match_union_alternatives(copy, pattern, match,
             budget, denied, opt);
 
-          if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+          if(r == MATCHTYPE_DENY_CAP)
           {
             ok = r;
             break;
@@ -746,7 +730,7 @@ static matchtype_t match_union_alternatives(ast_t* operand, ast_t* pattern,
   (*budget)--;
   matchtype_t r = match_union_members(operand, pattern, match, opt);
 
-  if(((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC)) &&
+  if((r == MATCHTYPE_DENY_CAP) &&
     (denied != NULL) && (*denied == NULL))
     *denied = ast_dup(operand);
 
@@ -1004,7 +988,7 @@ static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
 
   if((ok != MATCHTYPE_ACCEPT) && (errorf != NULL))
   {
-    if((ok == MATCHTYPE_DENY_CAP) || (ok == MATCHTYPE_DENY_NODESC))
+    if(ok == MATCHTYPE_DENY_CAP)
       report_reject = false;
 
     // When the split found a denied alternative, report the members that fail
@@ -1026,10 +1010,6 @@ static matchtype_t is_x_match_union(ast_t* operand, ast_t* pattern,
     {
       ast_error_frame(errorf, pattern,
         "matching %s with %s could violate capabilities",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
-    } else if(ok == MATCHTYPE_DENY_NODESC) {
-      ast_error_frame(errorf, pattern,
-        "matching %s with %s is not possible, since a struct lacks a type descriptor",
         ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
     } else if(report_reject) {
       ast_error_frame(errorf, pattern, "%s cannot match any element of %s",
@@ -1069,19 +1049,15 @@ static matchtype_t is_x_match_isect(ast_t* operand, ast_t* pattern,
         // isect denies a match.
         ok = MATCHTYPE_DENY_CAP;
         break;
-
-      case MATCHTYPE_DENY_NODESC:
-        ok = MATCHTYPE_DENY_NODESC;
-        break;
     }
 
-    if((ok == MATCHTYPE_DENY_CAP) || (ok == MATCHTYPE_DENY_NODESC))
+    if(ok == MATCHTYPE_DENY_CAP)
       break;
   }
 
   if((ok != MATCHTYPE_ACCEPT) && (errorf != NULL))
   {
-    if((ok == MATCHTYPE_DENY_CAP) || (ok == MATCHTYPE_DENY_NODESC))
+    if(ok == MATCHTYPE_DENY_CAP)
       report_reject = false;
 
     for(ast_t* child = ast_child(pattern);
@@ -1095,10 +1071,6 @@ static matchtype_t is_x_match_isect(ast_t* operand, ast_t* pattern,
     {
       ast_error_frame(errorf, pattern,
         "matching %s with %s could violate capabilities",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
-    } else if(ok == MATCHTYPE_DENY_NODESC) {
-      ast_error_frame(errorf, pattern,
-        "matching %s with %s is not possible, since a struct lacks a type descriptor",
         ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
     } else if(report_reject) {
       ast_error_frame(errorf, pattern, "%s cannot match every element of %s",
@@ -1143,10 +1115,6 @@ static matchtype_t is_tuple_match_tuple(ast_t* operand, ast_t* pattern,
       case MATCHTYPE_DENY_CAP:
         ok = MATCHTYPE_DENY_CAP;
         break;
-
-      case MATCHTYPE_DENY_NODESC:
-        ok = MATCHTYPE_DENY_NODESC;
-        break;
     }
 
     if(ok != MATCHTYPE_ACCEPT)
@@ -1158,7 +1126,7 @@ static matchtype_t is_tuple_match_tuple(ast_t* operand, ast_t* pattern,
 
   if((ok != MATCHTYPE_ACCEPT) && (errorf != NULL))
   {
-    if((ok == MATCHTYPE_DENY_CAP) || (ok == MATCHTYPE_DENY_NODESC))
+    if(ok == MATCHTYPE_DENY_CAP)
       report_reject = false;
 
     operand_child = ast_child(operand);
@@ -1176,10 +1144,6 @@ static matchtype_t is_tuple_match_tuple(ast_t* operand, ast_t* pattern,
     {
       ast_error_frame(errorf, pattern,
         "matching %s with %s could violate capabilities",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
-    } else if(ok == MATCHTYPE_DENY_NODESC) {
-      ast_error_frame(errorf, pattern,
-        "matching %s with %s is not possible, since a struct lacks a type descriptor",
         ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
     } else if(report_reject) {
       ast_error_frame(errorf, pattern, "%s cannot pairwise match %s",
@@ -1542,13 +1506,12 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
     return MATCHTYPE_REJECT;
   }
 
-  // A capability or descriptor denial must beat a rejecting element (such as a
+  // A capability denial must beat a rejecting element (such as a
   // \nosupertype\ class): in a union operand like (Any box | (Foo ref, NoSup)),
   // returning MATCHTYPE_REJECT would let the tuple member accept the whole
   // match, and codegen evaluates elements left to right — running earlier
   // elements against the top-type member before the rejecting element fails at
   // runtime.
-  matchtype_t deny = MATCHTYPE_ACCEPT;
   ast_t* deny_child = NULL;
   ast_t* reject_child = NULL;
 
@@ -1557,14 +1520,10 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
   {
     matchtype_t r = is_x_match_x(operand, child, NULL, false, opt);
 
-    if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+    if(r == MATCHTYPE_DENY_CAP)
     {
-      if((deny == MATCHTYPE_ACCEPT) ||
-        ((r == MATCHTYPE_DENY_NODESC) && (deny != MATCHTYPE_DENY_NODESC)))
-      {
-        deny = r;
+      if(deny_child == NULL)
         deny_child = child;
-      }
     } else if((r == MATCHTYPE_REJECT) && (reject_child == NULL)) {
       reject_child = child;
     }
@@ -1575,17 +1534,14 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
   // (_, (_, NoSup iso)), is_extractable compares Any tag against
   // (_, NoSup iso); returning DENY_CAP below would override ACCEPT on the
   // other union member.
-  if(in_extractable && (deny == MATCHTYPE_ACCEPT) &&
-    (reject_child != NULL))
+  if(in_extractable && (deny_child == NULL) && (reject_child != NULL))
     return MATCHTYPE_REJECT;
 
   // A tag is opaque. The garbage collector keeps a tuple's elements alive
   // through a tag but traces them as opaque, so their fields aren't safe to
   // read and the elements can't be read out of the tag. This holds even when an
   // element rejects, because codegen still reads tuple elements to check them.
-  // An element without a type descriptor can't match whatever the capability
-  // is, so it wins.
-  if((deny != MATCHTYPE_DENY_NODESC) && cap_can_be_tag(operand))
+  if(cap_can_be_tag(operand))
   {
     if(errorf != NULL)
     {
@@ -1598,25 +1554,17 @@ static matchtype_t is_nominal_match_tuple(ast_t* operand, ast_t* pattern,
     return MATCHTYPE_DENY_CAP;
   }
 
-  if(deny != MATCHTYPE_ACCEPT)
+  if(deny_child != NULL)
   {
     if(errorf != NULL)
     {
       is_x_match_x(operand, deny_child, errorf, false, opt);
-
-      if(deny == MATCHTYPE_DENY_CAP)
-      {
-        ast_error_frame(errorf, pattern,
-          "matching %s with %s could violate capabilities",
-          ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
-      } else {
-        ast_error_frame(errorf, pattern,
-          "matching %s with %s is not possible, since a struct lacks a type descriptor",
-          ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
-      }
+      ast_error_frame(errorf, pattern,
+        "matching %s with %s could violate capabilities",
+        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
     }
 
-    return deny;
+    return MATCHTYPE_DENY_CAP;
   }
 
   // Check pairwise alias compatibility even when an element rejects: earlier
@@ -1717,10 +1665,6 @@ static matchtype_t is_typeparam_match_typeparam(ast_t* operand, ast_t* pattern,
         ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab),
         cap_print(o_cap), cap_print(o_eph), cap_print(p_cap),
         cap_print(p_eph));
-    } else if (r == MATCHTYPE_DENY_NODESC) {
-      ast_error_frame(errorf, pattern,
-        "matching %s with %s is not possible, since a struct lacks a type descriptor",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
     } else if(report_reject) {
       ast_error_frame(errorf, pattern,
         "%s cannot match %s: they are different type parameters",
@@ -2983,17 +2927,12 @@ static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
 // For each pair:
 //   - is_eqtype: the pair matches.
 //   - both sides fully concrete but not eqtype: reject.
-//   - a type parameter appears in either side:
-//       - struct_pattern: deny_nodesc. A struct has no runtime descriptor,
-//         so the type argument cannot be checked; the runtime would treat
-//         any match as unconditional.
-//       - otherwise: check whether the pair could unify under some
-//         reification of the type parameters.
+//   - a type parameter appears in either side: check whether the pair could
+//     unify under some reification of the type parameters.
 //
-// A deny_nodesc from any pair propagates; a single failing pair otherwise
-// rejects the whole list.
+// A single failing pair rejects the whole list.
 static matchtype_t match_typeargs_pairwise(ast_t* o_typeargs, ast_t* p_typeargs,
-  bool struct_pattern, pass_opt_t* opt)
+  pass_opt_t* opt)
 {
   ast_t* o_arg = ast_child(o_typeargs);
   ast_t* p_arg = ast_child(p_typeargs);
@@ -3010,18 +2949,10 @@ static matchtype_t match_typeargs_pairwise(ast_t* o_typeargs, ast_t* p_typeargs,
       pair = MATCHTYPE_ACCEPT;
     else if(!contains_typeparam(o_arg) && !contains_typeparam(p_arg))
       pair = MATCHTYPE_REJECT;
-    else if(struct_pattern)
-      pair = MATCHTYPE_DENY_NODESC;
     else if(typeargs_could_unify(&subst, o_arg, p_arg, opt))
       pair = MATCHTYPE_ACCEPT;
     else
       pair = MATCHTYPE_REJECT;
-
-    if(pair == MATCHTYPE_DENY_NODESC)
-    {
-      subst_free(&subst);
-      return MATCHTYPE_DENY_NODESC;
-    }
 
     if((pair == MATCHTYPE_REJECT) && (ok == MATCHTYPE_ACCEPT))
       ok = MATCHTYPE_REJECT;
@@ -3061,7 +2992,7 @@ static matchtype_t is_nominal_match_entity(ast_t* operand, ast_t* pattern,
     ast_t* pattern_def = (ast_t*)ast_data(pattern);
 
     if(operand_def == pattern_def
-      && match_typeargs_pairwise(o_typeargs, p_typeargs, false, opt)
+      && match_typeargs_pairwise(o_typeargs, p_typeargs, opt)
         == MATCHTYPE_ACCEPT)
     {
       provides = true;
@@ -3108,58 +3039,6 @@ static matchtype_t is_nominal_match_entity(ast_t* operand, ast_t* pattern,
   return MATCHTYPE_ACCEPT;
 }
 
-static matchtype_t is_nominal_match_struct(ast_t* operand, ast_t* pattern,
-  errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
-{
-  // A struct pattern can only be used if the operand is the same struct.
-  // Otherwise, since there is no type descriptor, there is no way to
-  // determine a match at runtime.
-  ast_t* operand_def = (ast_t*)ast_data(operand);
-  ast_t* pattern_def = (ast_t*)ast_data(pattern);
-
-  // This must be a deny to prevent a union or intersection type that includes
-  // the same struct as the pattern from matching.
-  if(operand_def != pattern_def)
-  {
-    if((errorf != NULL) && report_reject)
-    {
-      ast_error_frame(errorf, pattern,
-        "%s cannot match %s: the pattern type is a struct",
-        ast_print_type(operand, opt->strtab), ast_print_type(pattern, opt->strtab));
-      ast_error_frame(errorf, pattern,
-        "since a struct has no type descriptor, pattern matching at runtime "
-        "would be impossible");
-    }
-
-    return MATCHTYPE_DENY_NODESC;
-  }
-
-  // Same-definition struct: a type parameter inside a type argument cannot
-  // be discriminated at runtime (a struct has no descriptor), so accepting
-  // the pair would make the runtime match unconditional. Deny here; the
-  // concrete-argument cases fall through to the entity path, which reports
-  // reject or accept as it does for any other same-definition nominal.
-  AST_GET_CHILDREN(operand, o_pkg, o_id, o_typeargs);
-  AST_GET_CHILDREN(pattern, p_pkg, p_id, p_typeargs);
-
-  if(match_typeargs_pairwise(o_typeargs, p_typeargs, true, opt)
-    == MATCHTYPE_DENY_NODESC)
-  {
-    if(errorf != NULL)
-    {
-      ast_error_frame(errorf, pattern,
-        "matching %s with %s is not possible, since a struct lacks a type "
-        "descriptor",
-        ast_print_type(operand, opt->strtab),
-        ast_print_type(pattern, opt->strtab));
-    }
-
-    return MATCHTYPE_DENY_NODESC;
-  }
-
-  return is_nominal_match_entity(operand, pattern, errorf, report_reject, opt);
-}
-
 // Same-def match in an open-ended provides walk: the operand's declared
 // provides list is followed transitively; at any reified provided nominal
 // whose def matches the pattern's, the type-argument pair is checked with
@@ -3196,7 +3075,7 @@ static bool provides_could_match_pattern(ast_t* operand, ast_t* pattern,
 
   if(operand_def == pattern_def)
   {
-    return match_typeargs_pairwise(o_typeargs, p_typeargs, false, opt)
+    return match_typeargs_pairwise(o_typeargs, p_typeargs, opt)
       == MATCHTYPE_ACCEPT;
   }
 
@@ -3453,10 +3332,8 @@ static matchtype_t is_entity_match_trait(ast_t* operand, ast_t* pattern,
   // could reify to make the pair equal at runtime, and the reachable-trait
   // bitmap discriminates on the fully reified type. See #5859.
   //
-  // Struct operands are excluded: is_struct_sub_trait denies unconditionally
-  // because a struct has no descriptor to discriminate a trait/interface
-  // match at runtime, and that denial is load-bearing — accepting here would
-  // compile a match with no runtime check and can crash on dispatch.
+  // Struct operands are excluded: a struct is never a subtype of a trait or an
+  // interface, and it has no object header to dispatch a call with.
   if(!provides
     && ast_id((ast_t*)ast_data(operand)) != TK_STRUCT
     && provides_could_match_pattern(operand, pattern, opt))
@@ -3558,13 +3435,10 @@ static matchtype_t is_nominal_match_nominal(ast_t* operand, ast_t* pattern,
   switch(ast_id(pattern_def))
   {
     case TK_PRIMITIVE:
+    case TK_STRUCT:
     case TK_CLASS:
     case TK_ACTOR:
       return is_nominal_match_entity(operand, pattern, errorf, report_reject,
-        opt);
-
-    case TK_STRUCT:
-      return is_nominal_match_struct(operand, pattern, errorf, report_reject,
         opt);
 
     case TK_TRAIT:
@@ -3609,8 +3483,6 @@ static matchtype_t is_tuple_match_top_type(ast_t* operand, ast_t* pattern,
 
       return MATCHTYPE_REJECT;
     }
-
-    pony_assert(r != MATCHTYPE_DENY_NODESC);
 
     if((r == MATCHTYPE_DENY_CAP) && (deny_child == NULL))
       deny_child = child;
@@ -3771,7 +3643,7 @@ static matchtype_t is_x_match_bound(ast_t* operand, ast_t* bound,
   {
     matchtype_t r = is_x_match_x(operand, child, NULL, false, opt);
 
-    if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+    if(r == MATCHTYPE_DENY_CAP)
     {
       if(errorf != NULL)
         is_x_match_x(operand, child, errorf, report_reject, opt);
@@ -3918,7 +3790,7 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
       {
         matchtype_t r = is_extractable(operand, child, opt);
 
-        if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+        if(r == MATCHTYPE_DENY_CAP)
           return r;
 
         if(r == MATCHTYPE_REJECT)
@@ -3955,7 +3827,7 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
       {
         matchtype_t r = is_extractable(child, pattern, opt);
 
-        if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_NODESC))
+        if(r == MATCHTYPE_DENY_CAP)
           return r;
 
         if(r == MATCHTYPE_ACCEPT)

@@ -1707,21 +1707,6 @@ static bool same_nominal(compile_t* c, reach_type_t* t, ast_t* type)
     reach_same_nominal(c->reach, t->ast, type, c->opt);
 }
 
-// The next reach type, from the position i, that is the same nominal type
-// as type, or NULL.
-static reach_type_t* next_same_nominal(compile_t* c, ast_t* type, size_t* i)
-{
-  reach_type_t* t;
-
-  while((t = reach_types_next(&c->reach->types, i)) != NULL)
-  {
-    if(same_nominal(c, t, type))
-      return t;
-  }
-
-  return NULL;
-}
-
 // Returns a test of whether desc is the descriptor of a struct equivalent to
 // type, or NULL if type isn't a struct. The test is false if no such struct
 // is reachable.
@@ -1739,31 +1724,7 @@ static LLVMValueRef is_struct_desc(compile_t* c, LLVMValueRef desc,
     type = unfolded;
   }
 
-  LLVMValueRef result = NULL;
-  size_t i = HASHMAP_BEGIN;
-  reach_type_t* t;
-
-  while((t = next_same_nominal(c, type, &i)) != NULL)
-  {
-    if(t->underlying != TK_STRUCT)
-      continue;
-
-    compile_type_t* c_t = (compile_type_t*)t->c_type;
-
-    if(c_t->desc == NULL)
-      continue;
-
-    LLVMValueRef test = LLVMBuildICmp(c->builder, LLVMIntEQ, desc,
-      codegen_resolve_global(c, c_t->desc), "");
-
-    if(result == NULL)
-      result = test;
-    else
-      result = LLVMBuildOr(c->builder, result, test, "");
-  }
-
-  if(result == NULL)
-    result = LLVMConstInt(c->i1, 0, false);
+  LLVMValueRef result = gendesc_isstruct(c, desc, type);
 
   if(unfolded != NULL)
     ast_free_unattached(unfolded);
@@ -2190,8 +2151,17 @@ static void trace_dynamic_nominal(compile_t* c, LLVMValueRef ctx,
     LLVMPositionBuilderAtEnd(c->builder, not_tagged_block);
   }
 
-  LLVMValueRef desc = gendesc_fetch(c, object);
-  LLVMValueRef test = gendesc_isnominal(c, desc, type);
+  // A struct doesn't point to its descriptor. The caller has compared the one in
+  // the descriptor of the tuple that it's in, and trace_stronger_subtypes needs
+  // none for a struct.
+  LLVMValueRef desc = NULL;
+  LLVMValueRef test = LLVMConstInt(c->i1, 1, false);
+
+  if(ast_id(def) != TK_STRUCT)
+  {
+    desc = gendesc_fetch(c, object);
+    test = gendesc_isnominal(c, desc, type);
+  }
 
   LLVMBasicBlockRef is_true = codegen_block(c, "");
   LLVMBuildCondBr(c->builder, test, is_true, is_false);
@@ -3832,7 +3802,7 @@ static LLVMValueRef nominal_match(box_gen_t* g, LLVMValueRef fields,
   size_t i = HASHMAP_BEGIN;
   reach_type_t* t;
 
-  while((t = next_same_nominal(c, type, &i)) != NULL)
+  while((t = reach_next_same_nominal(c->reach, type, &i, c->opt)) != NULL)
     result = box_or(c, result, LLVMBuildICmp(c->builder, LLVMIntEQ, id,
       LLVMConstInt(c->i32, t->type_id, false), ""));
 
@@ -4030,7 +4000,7 @@ static void add_same_nominal_candidates(compile_t* c, reach_type_cache_t* set,
   size_t i = HASHMAP_BEGIN;
   reach_type_t* t;
 
-  while((t = next_same_nominal(c, n->ast, &i)) != NULL)
+  while((t = reach_next_same_nominal(c->reach, n->ast, &i, c->opt)) != NULL)
     add_candidate(set, t);
 }
 

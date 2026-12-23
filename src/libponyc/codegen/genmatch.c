@@ -937,6 +937,13 @@ static match_result_t static_value(compile_t* c, LLVMValueRef value,
     reach_type_t* t = reach_type(c->reach, type, c->opt);
     LLVMValueRef desc;
 
+    // A struct has no descriptor to read, and no other type is its subtype.
+    if((t != NULL) && (t->underlying == TK_STRUCT))
+    {
+      ast_free_unattached(param_type);
+      return match_never(c, next_block);
+    }
+
     if(t != NULL)
       desc = gentagged_fetch_desc_or_heap(c, value, t, "val");
     else
@@ -969,10 +976,13 @@ static match_result_t static_capture(compile_t* c, LLVMValueRef value,
   }
 
   bool is_sub = is_subtype_ignore_cap(type, pattern_type, NULL, c->opt);
+  reach_type_t* t = is_sub ? NULL : reach_type(c->reach, type, c->opt);
 
   // See static_value above: an unboxed tuple requiring layout conversion
-  // (ponylang/ponyc#7775) doesn't match here.
-  if(!is_sub && (LLVMTypeOf(value) != c->ptr))
+  // (ponylang/ponyc#7775) doesn't match here, and neither does a struct of
+  // another type.
+  if(!is_sub && ((LLVMTypeOf(value) != c->ptr) ||
+    ((t != NULL) && (t->underlying == TK_STRUCT))))
   {
     ast_free_unattached(pattern_type);
     return match_never(c, next_block);
@@ -991,7 +1001,6 @@ static match_result_t static_capture(compile_t* c, LLVMValueRef value,
   if(!is_sub)
   {
     // Switch to dynamic capture.
-    reach_type_t* t = reach_type(c->reach, type, c->opt);
     LLVMValueRef desc;
 
     if(t != NULL)

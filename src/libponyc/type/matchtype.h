@@ -12,8 +12,7 @@ typedef enum
 {
   MATCHTYPE_ACCEPT,
   MATCHTYPE_REJECT,
-  MATCHTYPE_DENY_CAP,
-  MATCHTYPE_DENY_NODESC
+  MATCHTYPE_DENY_CAP
 } matchtype_t;
 
 /**
@@ -35,9 +34,6 @@ typedef enum
  * information but would actually violate the capability guarantees.
  * When DENY_CAP is returned, no matching is allowed, even if some other
  * is_matchtype() relationship exists.
- *
- * Return DENY_NODESC if no such type can exist, due to either type lacking
- * a type descriptor, like a struct.
  *
  * Return REJECT if no such type can exist.
  */

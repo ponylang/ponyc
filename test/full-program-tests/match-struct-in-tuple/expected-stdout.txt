@@ -1,0 +1,37 @@
+s2 2
+u64 41
+  4
+string five
+  error
+u8 5
+  error
+nested five4
+  error
+s
+  error
+u8 5
+string five
+other
+u8 52
+u8 5
+other
+u8 53
+other
+text
+u8
+other
+number 73
+text x
+u8 5
+other
+string 6
+other
+u8 5
+string 6
+other
+s1
+s1 1
+other
+other
+bad 0
+bad mutable 0

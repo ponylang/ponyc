@@ -241,6 +241,13 @@ reach_type_t* reach_type(reach_t* r, ast_t* type, pass_opt_t* opt);
  */
 bool reach_same_nominal(reach_t* r, ast_t* a, ast_t* b, pass_opt_t* opt);
 
+/** Returns the next reach type, from the position i, that is the same nominal
+ * type as the nominal type `type` (reach_same_nominal), or NULL. Start with i
+ * as HASHMAP_BEGIN.
+ */
+reach_type_t* reach_next_same_nominal(reach_t* r, ast_t* type, size_t* i,
+  pass_opt_t* opt);
+
 /** Returns whether a and b are the same type at run time: one reach type, or
  * two that are linked by next_same.
  */
