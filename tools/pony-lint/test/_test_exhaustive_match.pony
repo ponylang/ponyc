@@ -332,3 +332,32 @@ class \nodoc\ _TestExhaustiveMatchOwnMethodBesideTrait is UnitTest
         h.fail("could not access diagnostic")
       end
     end
+
+class \nodoc\ _TestExhaustiveMatchSpecializedInheritedMethod is UnitTest
+  """
+  A class's own specialization of a method that it gets from a type in another
+  file, `Equatable`, is checked.
+  """
+  fun name(): String => "ExhaustiveMatch: specialization of an inherited method"
+  fun exclusion_group(): String => "ast-compile"
+
+  fun apply(h: TestHelper) =>
+    let source: String val =
+      "class C[A] is Equatable[C[A]]\n" +
+      "  fun eq(that: box->C[A]): Bool => true\n" +
+      "\n" +
+      "  fun ne(that: box->C[A]): Bool iftype A <: U8 =>\n" +
+      "    let v: (U8 | String) = \"\"\n" +
+      "    match v\n" +
+      "    | let u: U8 => true\n" +
+      "    | let s: String => false\n" +
+      "    end\n"
+    match _ExhaustiveMatchDiags(h, source)
+    | let diags: Array[lint.Diagnostic val] val =>
+      h.assert_eq[USize](1, diags.size())
+      try
+        h.assert_eq[USize](6, diags(0)?.line)
+      else
+        h.fail("could not access diagnostic")
+      end
+    end
