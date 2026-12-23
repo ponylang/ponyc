@@ -1,0 +1,40 @@
+b109 b110
+a f1.5
+K1 true
+w7 none
+(b1 a) x3
+None
+x1 2
+w7 3
+a 4
+true 5
+b1 2 true
+a 3 false
+b1 f2.5
+none text
+b1 2 w3 a K4
+w7 5 (b3 b4) (b3 b4) false
+K2 b3
+5 b6
+b1 2 w3
+a 2 a
+b3 4 5
+b3 4 6
+b3 4 w3 b3 b4
+7 8
+else
+3 4
+b3 4
+7 8
+bytes
+any byte
+nested
+else
+w8 9
+error
+a2
+other
+b3 4
+K5 6
+else
+bad 0

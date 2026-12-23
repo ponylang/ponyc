@@ -626,6 +626,131 @@ static match_result_t dynamic_tuple_ptr(compile_t* c, LLVMValueRef ptr,
   return MATCH_OK;
 }
 
+static LLVMValueRef load_tuple_field_value(compile_t* c, LLVMValueRef ptr,
+  LLVMValueRef desc, ast_t* pattern_type);
+
+// Returns the value to pass to gen_assign_cast with type, which object matches:
+// the loaded tuple if type is a tuple, and object otherwise. ptr points to the
+// object's fields.
+static LLVMValueRef load_object_value(compile_t* c, LLVMValueRef object,
+  LLVMValueRef ptr, LLVMValueRef desc, ast_t* type)
+{
+  reach_type_t* t = reach_type(c->reach, type, c->opt);
+
+  if((t != NULL) && (t->underlying == TK_TUPLETYPE))
+    return load_tuple_field_value(c, ptr, desc, type);
+
+  return object;
+}
+
+// Load a tuple that matches t from ptr, with the layout that desc describes.
+static LLVMValueRef load_tuple_elements(compile_t* c, LLVMValueRef ptr,
+  LLVMValueRef desc, reach_type_t* t)
+{
+  LLVMTypeRef tuple_type = ((compile_type_t*)t->c_type)->use_type;
+  LLVMValueRef result = LLVMGetUndef(tuple_type);
+
+  for(uint32_t i = 0; i < t->field_count; i++)
+  {
+    ast_t* type = t->fields[i].ast;
+    LLVMTypeRef elem_type = LLVMStructGetTypeAtIndex(tuple_type, i);
+    LLVMValueRef field_info = gendesc_fieldinfo(c, desc, i);
+    LLVMValueRef field_ptr = gendesc_fieldptr(c, ptr, field_info);
+    LLVMValueRef field_desc = gendesc_fielddesc(c, field_info);
+
+    // A field without a descriptor is a pointer to an object.
+    LLVMBasicBlockRef null_block = codegen_block(c, "load_null_desc");
+    LLVMBasicBlockRef nonnull_block = codegen_block(c, "load_nonnull_desc");
+    LLVMBasicBlockRef continue_block = codegen_block(c, "load_merge");
+    LLVMValueRef test = LLVMBuildIsNull(c->builder, field_desc, "");
+    LLVMBuildCondBr(c->builder, test, null_block, nonnull_block);
+
+    LLVMPositionBuilderAtEnd(c->builder, null_block);
+    LLVMValueRef value = LLVMBuildLoad2(c->builder, c->ptr, field_ptr, "");
+
+    if(t->fields[i].type->underlying == TK_TUPLETYPE)
+    {
+      LLVMValueRef object_desc = gendesc_fetch(c, value);
+      value = load_tuple_field_value(c,
+        gendesc_ptr_to_fields(c, value, object_desc), object_desc, type);
+    }
+
+    LLVMValueRef values[2];
+    LLVMBasicBlockRef blocks[2];
+    values[0] = gen_assign_cast(c, elem_type, value, type);
+    blocks[0] = LLVMGetInsertBlock(c->builder);
+    LLVMBuildBr(c->builder, continue_block);
+
+    LLVMMoveBasicBlockAfter(nonnull_block, blocks[0]);
+    LLVMPositionBuilderAtEnd(c->builder, nonnull_block);
+    value = load_tuple_field_value(c, field_ptr, field_desc, type);
+    values[1] = gen_assign_cast(c, elem_type, value, type);
+    blocks[1] = LLVMGetInsertBlock(c->builder);
+    LLVMBuildBr(c->builder, continue_block);
+
+    LLVMMoveBasicBlockAfter(continue_block, blocks[1]);
+    LLVMPositionBuilderAtEnd(c->builder, continue_block);
+    LLVMValueRef phi = LLVMBuildPhi(c->builder, elem_type, "");
+    LLVMAddIncoming(phi, values, blocks, 2);
+    result = LLVMBuildInsertValue(c->builder, result, phi, i, "");
+  }
+
+  return result;
+}
+
+// Load a tuple that matches t from ptr. Its layout is the one that desc
+// describes, and not always t's: a (U8, U8) matches (Any val, U8), and an
+// (Any val, U8) can match (U8, U8).
+static LLVMValueRef load_tuple(compile_t* c, LLVMValueRef ptr,
+  LLVMValueRef desc, reach_type_t* t)
+{
+  compile_type_t* c_t = (compile_type_t*)t->c_type;
+  LLVMBasicBlockRef same_block = codegen_block(c, "tuple_same_layout");
+  LLVMBasicBlockRef other_block = codegen_block(c, "tuple_other_layout");
+  LLVMBasicBlockRef merge_block = codegen_block(c, "tuple_merge");
+  LLVMValueRef same = LLVMBuildICmp(c->builder, LLVMIntEQ, desc,
+    codegen_resolve_global(c, c_t->desc), "");
+  LLVMBuildCondBr(c->builder, same, same_block, other_block);
+
+  LLVMValueRef values[2];
+  LLVMBasicBlockRef blocks[2];
+
+  LLVMPositionBuilderAtEnd(c->builder, same_block);
+  values[0] = LLVMBuildLoad2(c->builder, c_t->use_type, ptr, "");
+  LLVMBuildBr(c->builder, merge_block);
+  blocks[0] = same_block;
+
+  LLVMMoveBasicBlockAfter(other_block, same_block);
+  LLVMPositionBuilderAtEnd(c->builder, other_block);
+  values[1] = load_tuple_elements(c, ptr, desc, t);
+  LLVMBuildBr(c->builder, merge_block);
+  blocks[1] = LLVMGetInsertBlock(c->builder);
+
+  LLVMMoveBasicBlockAfter(merge_block, blocks[1]);
+  LLVMPositionBuilderAtEnd(c->builder, merge_block);
+  LLVMValueRef phi = LLVMBuildPhi(c->builder, c_t->use_type, "");
+  LLVMAddIncoming(phi, values, blocks, 2);
+  return phi;
+}
+
+// Whether a type that is a pointer has a reached subtype whose values are stored
+// in a tuple as they are: a number or a tuple.
+static bool has_unboxed_subtype(reach_type_t* t)
+{
+  size_t i = HASHMAP_BEGIN;
+  reach_type_t* sub;
+
+  while((sub = reach_type_cache_next(&t->subtypes, &i)) != NULL)
+  {
+    LLVMTypeRef use_type = ((compile_type_t*)sub->c_type)->use_type;
+
+    if(LLVMGetTypeKind(use_type) != LLVMPointerTypeKind)
+      return true;
+  }
+
+  return false;
+}
+
 // Load the value of a tuple field whose concrete type is described by desc,
 // using pattern_type to determine the expected LLVM representation.
 //
@@ -635,18 +760,27 @@ static match_result_t dynamic_tuple_ptr(compile_t* c, LLVMValueRef ptr,
 //   even type_id → numeric or tuple, data at ptr is raw inline data
 // See reach.c for the type_id assignment scheme.
 //
-// When pattern_type's use_type is a pointer (union, interface, trait, or
-// class), the actual field data may still be a raw unboxed primitive (e.g. a
-// U8 matched against (U8 | U16)). In that case we must box the raw value
-// into a heap object so the caller sees a uniform pointer representation.
+// When pattern_type is a union, an intersection, an interface or a trait, its
+// use_type is a pointer, and the actual field data may still be a raw unboxed
+// primitive (e.g. a U8 matched against (U8 | U16)). In that case we must box
+// the raw value into a heap object so the caller sees a uniform pointer
+// representation.
 static LLVMValueRef load_tuple_field_value(compile_t* c, LLVMValueRef ptr,
   LLVMValueRef desc, ast_t* pattern_type)
 {
   reach_type_t* t = reach_type(c->reach, pattern_type, c->opt);
+
+  if(t->underlying == TK_TUPLETYPE)
+    return load_tuple(c, ptr, desc, t);
+
   LLVMTypeRef use_type = ((compile_type_t*)t->c_type)->use_type;
 
   if(LLVMGetTypeKind(use_type) != LLVMPointerTypeKind)
     return LLVMBuildLoad2(c->builder, use_type, ptr, "");
+
+  // The code to box a value would make the \noalloc\ check reject the method.
+  if(!has_unboxed_subtype(t))
+    return LLVMBuildLoad2(c->builder, c->ptr, ptr, "");
 
   // The pattern expects a pointer. Check the runtime type_id to determine
   // whether the field data is an object pointer (odd type_id) or raw inline
@@ -710,6 +844,9 @@ static match_result_t dynamic_capture_ptr(compile_t* c, LLVMValueRef ptr,
     case_weight(c, pattern)))
     return MATCH_ERR;
 
+  if(ast_id(pattern) == TK_MATCH_DONTCARE)
+    return MATCH_OK;
+
   LLVMValueRef value = load_tuple_field_value(c, ptr, desc, pattern_type);
   LLVMValueRef r = gen_assign_value(c, pattern, value, pattern_type);
   return (r != NULL) ? MATCH_OK : MATCH_ERR;
@@ -753,7 +890,8 @@ static match_result_t dynamic_value_object(compile_t* c, LLVMValueRef object,
     case_weight(c, pattern)))
     return MATCH_ERR;
 
-  return check_value(c, pattern, param_type, param_type, object, next_block);
+  LLVMValueRef value = load_object_value(c, object, ptr, desc, param_type);
+  return check_value(c, pattern, param_type, param_type, value, next_block);
 }
 
 static match_result_t dynamic_capture_object(compile_t* c, LLVMValueRef object,
@@ -768,10 +906,13 @@ static match_result_t dynamic_capture_object(compile_t* c, LLVMValueRef object,
     case_weight(c, pattern)))
     return MATCH_ERR;
 
-  // As long as the type is correct, we can assign it, with gen_assign_value()
-  // handling boxing and unboxing. We pass the type of the pattern as the type
-  // of the object.
-  LLVMValueRef r = gen_assign_value(c, pattern, object, pattern_type);
+  if(ast_id(pattern) == TK_MATCH_DONTCARE)
+    return MATCH_OK;
+
+  // As long as the type is correct, we can assign it. We pass the type of the
+  // pattern as the type of the value, and gen_assign_value() unboxes a number.
+  LLVMValueRef value = load_object_value(c, object, ptr, desc, pattern_type);
+  LLVMValueRef r = gen_assign_value(c, pattern, value, pattern_type);
   return (r != NULL) ? MATCH_OK : MATCH_ERR;
 }
 

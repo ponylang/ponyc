@@ -177,7 +177,7 @@ foreach(mode full thin debug)
         message(FATAL_ERROR "accepted (${mode}): exited ${run_rc}")
     endif()
     if(NOT stdout STREQUAL
-        "5\n8\nc\n7\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n${_virtual_calls}")
+        "5\n8\nc\n7\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n5\n4\n0\n4\n${_virtual_calls}")
         message(FATAL_ERROR "accepted (${mode}): unexpected output:\n${stdout}")
     endif()
 endforeach()

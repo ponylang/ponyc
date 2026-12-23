@@ -251,6 +251,10 @@ actor Main
     env.out.print(Calls.contains(["3"; "4"], text).string())
     env.out.print((Calls.tangent(n.f64()) > 1).string())
     env.out.print(Calls.other_package(n).string())
+    env.out.print(Tuples.capture((text, n)).string())
+    env.out.print(Tuples.capture_maybe((text, n)).string())
+    env.out.print(Tuples.capture_elements((None, n)).string())
+    env.out.print(Tuples.dont_care((n, n)).string())
     bump(n)
     Worker.run()
     let sink: Sink = Receiver
