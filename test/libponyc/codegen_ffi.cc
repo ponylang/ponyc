@@ -854,12 +854,12 @@ TEST_F(CodegenFFITest, DeclReturnTypeVoidConflict)
 TEST_F(CodegenFFITest, InternalABIFunctionConflict)
 {
   const char* src =
-    "use @Main_Dispatch[None]()\n"
+    "use @\"Main$Dispatch\"[None]()\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    @Main_Dispatch()";
+    "    @\"Main$Dispatch\"()";
 
-  TEST_ERRORS_1(src, "cannot use 'Main_Dispatch' as an FFI name: name is "
+  TEST_ERRORS_1(src, "cannot use 'Main$Dispatch' as an FFI name: name is "
     "already in use by the internal ABI");
 }
 
@@ -867,11 +867,27 @@ TEST_F(CodegenFFITest, InternalABIFunctionConflict)
 TEST_F(CodegenFFITest, InternalABIObjectConflict)
 {
   const char* src =
-    "use @Main_Desc[None]()\n"
+    "use @\"Main$Desc\"[None]()\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    @Main_Desc()";
+    "    @\"Main$Desc\"()";
 
-  TEST_ERRORS_1(src, "cannot use 'Main_Desc' as an FFI name: name is already "
+  TEST_ERRORS_1(src, "cannot use 'Main$Desc' as an FFI name: name is already "
     "in use by the internal ABI");
+}
+
+
+TEST_F(CodegenFFITest, CFunctionNamedLikeATypeAndAnUnderscore)
+{
+  const char* src =
+    "use @Main_Dispatch[None]()\n"
+    "use @Main_Desc[None]()\n"
+    "use @Main_tag_create_aoo[None]()\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    @Main_Dispatch()\n"
+    "    @Main_Desc()\n"
+    "    @Main_tag_create_aoo()";
+
+  TEST_COMPILE(src);
 }

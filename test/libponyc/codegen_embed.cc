@@ -153,8 +153,8 @@ TEST_F(CodegenEmbedTest, UnionWithTupleAndEmbeddedTypeIsRouted)
   TEST_COMPILE(src);
 
   // Keeper traces the union when it receives it and when it collects.
-  ASSERT_GT(calls_to("pony_traceunknown_routed", "Keeper_"), 0u);
-  ASSERT_EQ(0u, calls_to("pony_traceunknown", "Keeper_"));
+  ASSERT_GT(calls_to("pony_traceunknown_routed", "Keeper$"), 0u);
+  ASSERT_EQ(0u, calls_to("pony_traceunknown", "Keeper$"));
 }
 
 // A union that names a type alias, where no type is routed: the alias is
@@ -177,8 +177,8 @@ TEST_F(CodegenEmbedTest, UnionWithAnAliasOfPlainTypesIsNotRouted)
 
   TEST_COMPILE(src);
 
-  ASSERT_GT(calls_to("pony_traceunknown", "Keeper_"), 0u);
-  ASSERT_EQ(0u, calls_to("pony_traceunknown_routed", "Keeper_"));
+  ASSERT_GT(calls_to("pony_traceunknown", "Keeper$"), 0u);
+  ASSERT_EQ(0u, calls_to("pony_traceunknown_routed", "Keeper$"));
 }
 
 // A union that names an alias of an alias whose members include a routed
@@ -207,8 +207,8 @@ TEST_F(CodegenEmbedTest, UnionWithAnAliasOfARoutedTypeIsRouted)
 
   TEST_COMPILE(src);
 
-  ASSERT_GT(calls_to("pony_traceunknown_routed", "Keeper_"), 0u);
-  ASSERT_EQ(0u, calls_to("pony_traceunknown", "Keeper_"));
+  ASSERT_GT(calls_to("pony_traceunknown_routed", "Keeper$"), 0u);
+  ASSERT_EQ(0u, calls_to("pony_traceunknown", "Keeper$"));
 }
 
 // A boxed tuple whose element can be a routed class: the element's trace
@@ -237,8 +237,8 @@ TEST_F(CodegenEmbedTest, BoxedTupleWithARoutedElementIsRouted)
 
   TEST_COMPILE(src);
 
-  ASSERT_GT(calls_to("pony_traceunknown_routed", "Receiver_"), 0u);
-  ASSERT_EQ(0u, calls_to("pony_traceunknown", "Receiver_"));
+  ASSERT_GT(calls_to("pony_traceunknown_routed", "Receiver$"), 0u);
+  ASSERT_EQ(0u, calls_to("pony_traceunknown", "Receiver$"));
 }
 
 // A boxed tuple of types that aren't routed takes the plain trace.
@@ -266,8 +266,8 @@ TEST_F(CodegenEmbedTest, BoxedTupleOfPlainTypesIsNotRouted)
 
   TEST_COMPILE(src);
 
-  ASSERT_GT(calls_to("pony_traceunknown", "Receiver_"), 0u);
-  ASSERT_EQ(0u, calls_to("pony_traceunknown_routed", "Receiver_"));
+  ASSERT_GT(calls_to("pony_traceunknown", "Receiver$"), 0u);
+  ASSERT_EQ(0u, calls_to("pony_traceunknown_routed", "Receiver$"));
 }
 
 // A Pointer can point at the start of an object of another type and has no
@@ -289,11 +289,11 @@ TEST_F(CodegenEmbedTest, KnownTraceOfAPointerHasNoType)
 
   TEST_COMPILE(src);
 
-  ASSERT_GE(calls_to("pony_trace", "C_"), 2u);
-  ASSERT_EQ(0u, calls_to("pony_traceknown", "C_"));
-  ASSERT_EQ(0u, calls_to("pony_traceknown_routed", "C_"));
-  ASSERT_EQ(0u, calls_to("pony_traceunknown", "C_"));
-  ASSERT_EQ(0u, calls_to("pony_traceunknown_routed", "C_"));
+  ASSERT_GE(calls_to("pony_trace", "C$"), 2u);
+  ASSERT_EQ(0u, calls_to("pony_traceknown", "C$"));
+  ASSERT_EQ(0u, calls_to("pony_traceknown_routed", "C$"));
+  ASSERT_EQ(0u, calls_to("pony_traceunknown", "C$"));
+  ASSERT_EQ(0u, calls_to("pony_traceunknown_routed", "C$"));
 }
 
 // A union that holds an intersection: a value that matches none of the
@@ -326,9 +326,9 @@ TEST_F(CodegenEmbedTest, NestedUnionFallbackIsRouted)
 
   // The fallback traces opaque. A value that matched I1 or I2 is traced plain,
   // since no type that can share an address provides them.
-  ASSERT_GT(calls_to("pony_traceunknown_routed", "Main_", PONY_TRACE_OPAQUE),
+  ASSERT_GT(calls_to("pony_traceunknown_routed", "Main$", PONY_TRACE_OPAQUE),
     0u);
-  ASSERT_EQ(0u, calls_to("pony_traceunknown", "Main_", PONY_TRACE_OPAQUE));
+  ASSERT_EQ(0u, calls_to("pony_traceunknown", "Main$", PONY_TRACE_OPAQUE));
 }
 
 // A field with no size at a struct's start sits at offset 0 with the field
@@ -454,8 +454,8 @@ TEST_F(CodegenEmbedTest, InterfaceAndTraitReachingAnEmbeddedClassAreRouted)
 
   TEST_COMPILE(src);
 
-  ASSERT_GT(calls_to("pony_traceunknown_routed", "Keeper_"), 0u);
-  ASSERT_EQ(0u, calls_to("pony_traceunknown", "Keeper_"));
+  ASSERT_GT(calls_to("pony_traceunknown_routed", "Keeper$"), 0u);
+  ASSERT_EQ(0u, calls_to("pony_traceunknown", "Keeper$"));
 }
 
 // A struct whose first field with a non-zero size isn't embedded doesn't share
@@ -510,11 +510,11 @@ TEST_F(CodegenEmbedTest, StructStartingWithEmbedUsesSharedStartAllocator)
 
   TEST_COMPILE(src);
 
-  ASSERT_GT(calls_to("pony_alloc_small_shared_start", "Main_ref_make_shared"),
+  ASSERT_GT(calls_to("pony_alloc_small_shared_start", "Main$ref_make_shared"),
     0u);
   ASSERT_EQ(0u,
-    calls_to("pony_alloc_small_shared_start", "Main_ref_make_plain"));
-  ASSERT_GT(calls_to("pony_alloc_small", "Main_ref_make_plain"), 0u);
+    calls_to("pony_alloc_small_shared_start", "Main$ref_make_plain"));
+  ASSERT_GT(calls_to("pony_alloc_small", "Main$ref_make_plain"), 0u);
 }
 
 // A trace of a field whose type is embedded at a struct's start is routed.
@@ -539,7 +539,7 @@ TEST_F(CodegenEmbedTest, KnownTraceOfAnEmbeddedTypeIsRouted)
 
   TEST_COMPILE(src);
 
-  ASSERT_GT(calls_to("pony_traceknown_routed", "Keeper_"), 0u);
+  ASSERT_GT(calls_to("pony_traceknown_routed", "Keeper$"), 0u);
 }
 
 // A field with no size has its holder's address plus its offset, so it shares
@@ -786,7 +786,7 @@ TEST_F(CodegenEmbedTest, KnownTraceOfATypeWithNoSizeIsRouted)
   TEST_COMPILE(src);
 
   auto module = llvm::unwrap(compile->module);
-  auto z_desc = module->getNamedGlobal("Z_Desc");
+  auto z_desc = module->getNamedGlobal("Z$Desc");
   ASSERT_NE(nullptr, z_desc);
 
   size_t routed = 0;
@@ -847,10 +847,10 @@ TEST_F(CodegenEmbedTest, StructDescriptorNamesTheTypeAtItsStart)
   TEST_COMPILE(src);
 
   auto module = llvm::unwrap(compile->module);
-  auto e_desc = module->getNamedGlobal("E_Desc");
+  auto e_desc = module->getNamedGlobal("E$Desc");
   ASSERT_NE(nullptr, e_desc);
 
-  for(const char* name : {"Shared_Desc", "Plain_Desc"})
+  for(const char* name : {"Shared$Desc", "Plain$Desc"})
   {
     SCOPED_TRACE(name);
     auto desc = module->getNamedGlobal(name);
@@ -860,7 +860,7 @@ TEST_F(CodegenEmbedTest, StructDescriptorNamesTheTypeAtItsStart)
       desc->getInitializer()->getAggregateElement((unsigned)DESC_INSTANCE);
     ASSERT_NE(nullptr, instance);
 
-    if(std::string(name) == "Shared_Desc")
+    if(std::string(name) == "Shared$Desc")
       EXPECT_EQ(e_desc, instance->stripPointerCasts());
     else
       EXPECT_TRUE(instance->isNullValue());
@@ -911,8 +911,8 @@ TEST_F(CodegenEmbedTest, TypeEmbeddedAtAStructsStartIsFlagged)
   ASSERT_EQ(0, flags_of("L") & PONY_EMBED_ROUTED);
 
   // A field of the outer struct's type is traced through the routed call.
-  ASSERT_GT(calls_to("pony_traceknown_routed", "H_"), 0u);
-  ASSERT_EQ(0u, calls_to("pony_traceknown", "H_"));
+  ASSERT_GT(calls_to("pony_traceknown_routed", "H$"), 0u);
+  ASSERT_EQ(0u, calls_to("pony_traceknown", "H$"));
 }
 
 // A struct that starts with an embedded field and is larger than the largest
@@ -943,10 +943,10 @@ TEST_F(CodegenEmbedTest, LargeStructStartingWithEmbedUsesSharedStartAllocator)
 
   TEST_COMPILE(src);
 
-  ASSERT_GT(calls_to("pony_alloc_large_shared_start", "Main_ref_make_shared"),
+  ASSERT_GT(calls_to("pony_alloc_large_shared_start", "Main$ref_make_shared"),
     0u);
   ASSERT_EQ(0u,
-    calls_to("pony_alloc_small_shared_start", "Main_ref_make_shared"));
+    calls_to("pony_alloc_small_shared_start", "Main$ref_make_shared"));
 }
 
 // The descriptor type the compiler emits lays its fields out as the runtime's
@@ -1100,12 +1100,12 @@ TEST_F(CodegenEmbedTest, TagTraceIsRoutedWhenTheHolderCanReachARoutedType)
 
     auto ending = [&](const char* suffix) -> size_t
     {
-      return calls_in("Main_", suffix);
+      return calls_in("Main$", suffix);
     };
 
     // Both sends to each behaviour trace through the same function.
-    EXPECT_EQ(routed ? 2u : 0u, ending("_TraceTagRouted"));
-    EXPECT_EQ(routed ? 0u : 2u, ending("_TraceTag"));
+    EXPECT_EQ(routed ? 2u : 0u, ending("_TraceTagRouted.opaque"));
+    EXPECT_EQ(routed ? 0u : 2u, ending("_TraceTag.opaque"));
     EXPECT_EQ(routed ? 2u : 0u, ending("_TraceTopRouted.imm"));
     EXPECT_EQ(routed ? 0u : 2u, ending("_TraceTop.imm"));
     EXPECT_EQ(routed ? 2u : 0u, ending("_TraceTopRouted.mut"));
@@ -1113,8 +1113,8 @@ TEST_F(CodegenEmbedTest, TagTraceIsRoutedWhenTheHolderCanReachARoutedType)
 
     // Keeper's receives of take_val and take_iso trace an object inline.
     EXPECT_EQ(routed ? 2u : 0u,
-      calls_in("Keeper_Dispatch", "pony_traceunknown_routed"));
+      calls_in("Keeper$Dispatch", "pony_traceunknown_routed"));
     EXPECT_EQ(routed ? 0u : 2u,
-      calls_in("Keeper_Dispatch", "pony_traceunknown"));
+      calls_in("Keeper$Dispatch", "pony_traceunknown"));
   }
 }

@@ -164,12 +164,12 @@ TEST_F(CodegenDebugInfoTest, InheritedBodyNamesTheBodysFileAndLine)
 
   TEST_COMPILE(src);
 
-  LLVMMetadataRef sp = subprogram("C_box_get_W");
+  LLVMMetadataRef sp = subprogram("C$box_get_W");
   ASSERT_TRUE(sp != NULL);
   ASSERT_TRUE(ends_with(file_of(sp), "donor.pony")) << file_of(sp);
   ASSERT_EQ(10u, LLVMDISubprogramGetLine(sp));
 
-  std::vector<unsigned> lines = body_lines("C_box_get_W");
+  std::vector<unsigned> lines = body_lines("C$box_get_W");
   ASSERT_FALSE(lines.empty());
 
   for(unsigned line : lines)
@@ -196,12 +196,12 @@ TEST_F(CodegenDebugInfoTest, InheritedMethodNamesItsTraitsFileAndLine)
 
   TEST_COMPILE(src);
 
-  LLVMMetadataRef sp = subprogram("C_box_get_W");
+  LLVMMetadataRef sp = subprogram("C$box_get_W");
   ASSERT_TRUE(sp != NULL);
   ASSERT_TRUE(ends_with(file_of(sp), "both.pony")) << file_of(sp);
   ASSERT_EQ(9u, LLVMDISubprogramGetLine(sp));
 
-  std::vector<unsigned> lines = body_lines("C_box_get_W");
+  std::vector<unsigned> lines = body_lines("C$box_get_W");
   ASSERT_FALSE(lines.empty());
 
   for(unsigned line : lines)
@@ -242,7 +242,7 @@ TEST_F(CodegenDebugInfoTest, InheritedSpecializationNamesItsFileAndLine)
     const char* raw = LLVMGetValueName2(f, &len);
     std::string name(raw, len);
 
-    if((name.compare(0, 2, "C_") != 0) ||
+    if((name.compare(0, 2, "C$") != 0) ||
       (name.find("_g_") == std::string::npos) ||
       (LLVMGetSubprogram(f) == NULL))
       continue;
@@ -281,7 +281,7 @@ TEST_F(CodegenDebugInfoTest, LiteralMethodNamesTheLiteralsFile)
   TEST_COMPILE(src);
 
   // The literal's class has no fields, so its get is a `val` method; its name
-  // is generated, so find it as the one `_val_get_W` function that isn't
+  // is generated, so find it as the one `$val_get_W` function that isn't
   // Getter's.
   LLVMMetadataRef sp = NULL;
 
@@ -298,7 +298,7 @@ TEST_F(CodegenDebugInfoTest, LiteralMethodNamesTheLiteralsFile)
       const char* raw = LLVMGetValueName2(f, &len);
       std::string name(raw, len);
 
-      if(ends_with(name, "_val_get_W") &&
+      if(ends_with(name, "$val_get_W") &&
         (name.find("Getter") == std::string::npos) &&
         (LLVMGetSubprogram(f) != NULL))
       {

@@ -1,4 +1,5 @@
 #include "genexport.h"
+#include "genname.h"
 #include "../ast/ast.h"
 #include "../ast/id.h"
 #include "../ast/printbuf.h"
@@ -474,7 +475,19 @@ static bool gen_consumer_header(ast_t* exported_pkg, ast_t* use,
 
         const char* c_name = export_c_name(sym_prefix, bare_name,
           ast_name(ast_childidx(fun->ast, 1)), opt);
-        ok = add_c_name(functions, c_name, false, exported_pkg, use, opt);
+
+        if(strcmp(c_name, GENNAME_RUNTIME_OVERRIDE_DEFAULTS) == 0)
+        {
+          ast_error(opt->check.errors, member, "this method can't be exported "
+            "to C as '%s': the runtime calls Main's runtime_override_defaults "
+            "method by that name", c_name);
+          ast_error_continue(opt->check.errors, member,
+            "give the method a different name");
+          ok = false;
+        } else {
+          ok = add_c_name(functions, c_name, false, exported_pkg, use, opt);
+        }
+
         print_method_signature(buf, c_name, fun, ast_id(def) == TK_PRIMITIVE,
           opt);
         exported_count++;

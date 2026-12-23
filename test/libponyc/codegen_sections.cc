@@ -96,7 +96,7 @@ TEST_F(CodegenConstantSectionTest, ConstantObjectsAreInTheSection)
     std::string section = global.getSection().str();
     llvm::StringRef name = global.getName();
 
-    if(name.ends_with("_Desc"))
+    if(name.ends_with("$Desc"))
     {
       SCOPED_TRACE(name.str());
       EXPECT_EQ(expected_desc, section);
@@ -111,7 +111,7 @@ TEST_F(CodegenConstantSectionTest, ConstantObjectsAreInTheSection)
     {
       auto first = llvm::dyn_cast<llvm::GlobalVariable>(init->getOperand(0));
 
-      if((first != nullptr) && first->getName().ends_with("_Desc"))
+      if((first != nullptr) && first->getName().ends_with("$Desc"))
       {
         SCOPED_TRACE(name.str());
         EXPECT_EQ(expected, section);

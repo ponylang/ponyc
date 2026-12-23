@@ -236,6 +236,9 @@ static opt_arg_t args[] =
 #ifdef __cplusplus
 extern "C" {
 #endif
+// ponyc gives this name to Main's runtime_override_defaults method.
+// GENNAME_RUNTIME_OVERRIDE_DEFAULTS in src/libponyc/codegen/genname.h has to be
+// the same, or programs don't link.
 void Main_runtime_override_defaults_oo(options_t* opt);
 #ifdef __cplusplus
 }

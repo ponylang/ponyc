@@ -12,6 +12,7 @@
 #include <codegen/genexe.h>
 #include <codegen/gencshim.h>
 #include <codegen/genopt.h>
+#include "../../src/common/lto_metadata.h"
 #include <type/subtype.h>
 #include <pkg/package.h>
 #include <ast/error.h>
@@ -207,7 +208,7 @@ TEST_F(CodegenTest, DoNotOptimiseCallsCanReadAndWriteAnyMemory)
   for(size_t i = 0; i < compile->per_module_count; i++)
     for(auto& function : *llvm::unwrap(compile->per_module_states[i].module))
     {
-      if(!function.getName().starts_with("DoNotOptimise_"))
+      if(!function.getName().starts_with("DoNotOptimise$"))
         continue;
       for(auto& block : function)
         for(auto& inst : block)
@@ -782,7 +783,7 @@ static void case_branch_weights(llvm::Module* module,
 {
   for(auto& function : *module)
   {
-    if(function.getName().find("Main_box_f") == llvm::StringRef::npos)
+    if(function.getName().find("Main$box_f") == llvm::StringRef::npos)
       continue;
 
     for(auto& block : function)
@@ -951,7 +952,7 @@ TEST_F(CodegenTest, RepeatLoopBodyContinueEmitsCondBlockBranch)
 
   for(auto& function : *module)
   {
-    if(function.getName().find("Main_box_f") == llvm::StringRef::npos)
+    if(function.getName().find("Main$box_f") == llvm::StringRef::npos)
       continue;
 
     for(auto& block : function)
@@ -987,7 +988,7 @@ TEST_F(CodegenTest, RepeatLoopCondContinueEmitsCondBlockBranch)
 
   for(auto& function : *module)
   {
-    if(function.getName().find("Main_box_f") == llvm::StringRef::npos)
+    if(function.getName().find("Main$box_f") == llvm::StringRef::npos)
       continue;
 
     for(auto& block : function)
@@ -1453,7 +1454,7 @@ TEST_F(CodegenTest, UnionTupleDestructureLifetimeStartInEveryVariant)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_tag_create");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$tag_create");
   ASSERT_NE(fn, nullptr);
 
   const auto* la = find_entry_alloca(*fn, "la");
@@ -1510,7 +1511,7 @@ TEST_F(CodegenTest, UnionTupleDestructurePreviouslyConsumedVarLifetimeStart)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_tag_create");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$tag_create");
   ASSERT_NE(fn, nullptr);
 
   const auto* a = find_entry_alloca(*fn, "a");
@@ -1577,7 +1578,7 @@ TEST_F(CodegenTest, WhileConditionLocalUsedInElse)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(fn, nullptr);
 
   const auto* x = find_entry_alloca(*fn, "x");
@@ -1615,7 +1616,7 @@ TEST_F(CodegenTest, WhileConditionLocalUsedInElseAfterBreak)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(fn, nullptr);
 
   const auto* x = find_entry_alloca(*fn, "x");
@@ -1651,7 +1652,7 @@ TEST_F(CodegenTest, WhileConditionLocalWithTryUsedInElse)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(fn, nullptr);
 
   const auto* x = find_entry_alloca(*fn, "x");
@@ -1687,7 +1688,7 @@ TEST_F(CodegenTest, WhileConditionLocalWithPartialCallUsedInElse)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(fn, nullptr);
 
   const auto* x = find_entry_alloca(*fn, "x");
@@ -1726,7 +1727,7 @@ TEST_F(CodegenTest, WhileConditionLocalWithContinueLifetimes)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(fn, nullptr);
 
   const auto* x = find_entry_alloca(*fn, "x");
@@ -1757,7 +1758,7 @@ TEST_F(CodegenTest, WhileConditionUninitializedVarLifetimes)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(fn, nullptr);
 
   const auto* x = find_entry_alloca(*fn, "x");
@@ -1788,7 +1789,7 @@ TEST_F(CodegenTest, WhileConditionLocalConsumedBeforeValueBreakLifetimes)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(fn, nullptr);
 
   const auto* a = find_entry_alloca(*fn, "a");
@@ -1815,7 +1816,7 @@ TEST_F(CodegenTest, WhileConditionLocalAfterConditionalBreakLifetimes)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(fn, nullptr);
 
   const auto* x = find_entry_alloca(*fn, "x");
@@ -1842,7 +1843,7 @@ TEST_F(CodegenTest, WhileConditionArrayLiteralAfterConditionalBreakLifetimes)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(fn, nullptr);
 
   size_t array_allocas = 0;
@@ -1896,7 +1897,7 @@ TEST_F(CodegenTest, IfConditionUninitializedVarAndConsumeLifetimes)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(fn, nullptr);
 
   const auto* x = find_entry_alloca(*fn, "x");
@@ -1968,7 +1969,7 @@ TEST_F(CodegenTest, IfConditionShortCircuitTryElseIfAndConstantLifetimes)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(fn, nullptr);
 
   const auto* x = find_entry_alloca(*fn, "x");
@@ -2006,7 +2007,7 @@ TEST_F(CodegenTest, ParenthesizedSubExprInConditionKeepsLocalStorage)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(fn, nullptr);
 
   const auto* s = find_entry_alloca(*fn, "s");
@@ -2068,7 +2069,7 @@ TEST_F(CodegenTest, ConditionUnionTupleDestructureLifetimes)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(fn, nullptr);
 
   const auto* a = find_entry_alloca(*fn, "a");
@@ -2136,7 +2137,7 @@ TEST_F(CodegenTest, MatchGuardLocalLifetimes)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(fn, nullptr);
 
   const auto* gx = find_entry_alloca(*fn, "gx");
@@ -2202,7 +2203,7 @@ TEST_F(CodegenTest,
   auto* module = llvm::unwrap(compile->module);
 
   auto* repeated_fn = find_defined_function_with_prefix(*module,
-    "Main_ref_repeated");
+    "Main$ref_repeated");
   ASSERT_NE(repeated_fn, nullptr);
   const auto* a = find_entry_alloca(*repeated_fn, "a");
   ASSERT_NE(a, nullptr);
@@ -2227,7 +2228,7 @@ TEST_F(CodegenTest,
   EXPECT_FALSE(a_audit.end_while_dead);
 
   auto* recv_fn = find_defined_function_with_prefix(*module,
-    "Main_ref_recv_consume");
+    "Main$ref_recv_consume");
   ASSERT_NE(recv_fn, nullptr);
   const auto* y = find_entry_alloca(*recv_fn, "y");
   const auto* la = find_entry_alloca(*recv_fn, "la");
@@ -2283,7 +2284,7 @@ TEST_F(CodegenTest, UnionTupleDestructureNestedLifetimeStart)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_tag_create");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$tag_create");
   ASSERT_NE(fn, nullptr);
 
   const auto* la = find_entry_alloca(*fn, "la");
@@ -2349,7 +2350,7 @@ TEST_F(CodegenTest, UnionTupleDestructureNestedScopeOuterLocalsLifetime)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_ref_run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$ref_run");
   ASSERT_NE(fn, nullptr);
 
   const auto* outer_consumed = find_entry_alloca(*fn, "outer_consumed");
@@ -2437,7 +2438,7 @@ TEST_F(CodegenTest, DynamicTupleMatchCaptureLifetimeStartInBothBranches)
 
   auto* module = llvm::unwrap(compile->module);
 
-  auto* flat_fn = find_defined_function_with_prefix(*module, "Main_box_flat");
+  auto* flat_fn = find_defined_function_with_prefix(*module, "Main$box_flat");
   ASSERT_NE(flat_fn, nullptr);
   const auto* a = find_entry_alloca(*flat_fn, "a");
   const auto* b = find_entry_alloca(*flat_fn, "b");
@@ -2459,7 +2460,7 @@ TEST_F(CodegenTest, DynamicTupleMatchCaptureLifetimeStartInBothBranches)
   EXPECT_FALSE(b_audit.end_while_dead);
 
   auto* nested_fn = find_defined_function_with_prefix(*module,
-    "Main_box_nested");
+    "Main$box_nested");
   ASSERT_NE(nested_fn, nullptr);
   const auto* na = find_entry_alloca(*nested_fn, "na");
   const auto* nb = find_entry_alloca(*nested_fn, "nb");
@@ -3245,9 +3246,13 @@ TEST_F(CodegenTest, ExportHeaderUsesNiceNameOfSynthesizedParam)
     << text;
 }
 
+static std::vector<llvm::Module*> program_modules(compile_t* compile);
+
 // The name of an export has only letters, digits and underscores, so it can't
-// be the name of one of these functions.
-TEST_F(CodegenTest, ExportedTypeSymbolsAreNotExportNames)
+// be the name of one of these functions and tables. The exports of a package
+// can start with any name, so this has to be true for types without \c_api\
+// too.
+TEST_F(CodegenTest, SymbolsAreNotExportNames)
 {
   char tmpl[] = "/tmp/ponyc_export_symbols_XXXXXX";
   ASSERT_NE(mkdtemp(tmpl), nullptr);
@@ -3277,8 +3282,38 @@ TEST_F(CodegenTest, ExportedTypeSymbolsAreNotExportNames)
     "  fun _init() => None\n"
     "  fun _final() => None\n"
 
+    "class val _Private\n"
+    "  let s: String = \"s\"\n"
+
+    "class Generic[A: Any val] is T\n"
+    "  let a: A\n"
+    "  let pair: (A, String)\n"
+    "  new create(a': A, s: String) => a = a'; pair = (a', s)\n"
+    "  fun f(x: (U8 | None)): Any val => a\n"
+    "  fun ref method[B: Any val](b: B): (A | B) => b\n"
+
+    "actor GenericActor[A: Any val]\n"
+    "  let a: A\n"
+    "  new create(a': A) => a = a'\n"
+    "  be behaviour(x: A) => None\n"
+    "  be take_tag(x: Any tag) => None\n"
+
+    "struct S\n"
+    "  var x: U8 = 1\n"
+
     "actor Main\n"
     "  new create(env: Env) =>\n"
+    "    let g = Generic[_Private](_Private, \"\")\n"
+    "    g.method[U8](1)\n"
+    "    let gt: T ref = g\n"
+    "    gt.f(1)\n"
+    "    GenericActor[_Private](_Private).behaviour(_Private)\n"
+    "    let number: Any val = U64(1)\n"
+    "    let pair: Any val = (U64(1), _Private)\n"
+    "    match pair | (let x: U64, let y: _Private) => None end\n"
+    "    let s: S = S\n"
+    "    let opaque: Any tag = (U64(1), U8(2))\n"
+    "    GenericActor[_Private](_Private).take_tag(opaque)\n"
     "    let e: Exported ref = Exported\n"
     "    let t: T ref = e\n"
     "    t.f(1)\n"
@@ -3305,7 +3340,8 @@ TEST_F(CodegenTest, ExportedTypeSymbolsAreNotExportNames)
   bool constructor = false;
   bool function = false;
 
-  for(const char* name : {"Exported", "ExportedActor"})
+  for(const char* name : {"Exported", "ExportedActor", "Generic__Private_val",
+    "GenericActor__Private_val"})
   {
     reach_type_t* t = reach_type_name(compile->reach, name, &opt);
     ASSERT_NE(t, nullptr) << name;
@@ -3347,6 +3383,44 @@ TEST_F(CodegenTest, ExportedTypeSymbolsAreNotExportNames)
     ASSERT_NE(fun, nullptr);
     EXPECT_FALSE(can_be_export(LLVMGetValueName(fun))) << LLVMGetValueName(fun);
   }
+
+  std::set<std::string> kinds;
+  bool trace_tag = false;
+
+  auto check = [&](llvm::StringRef name)
+  {
+    // An export's name ends in an underscore and a method name, and this one
+    // doesn't.
+    if(name == "__NumSizeTable")
+      return;
+
+    EXPECT_FALSE(can_be_export(name.str())) << name.str();
+
+    kinds.insert(name.substr(name.rfind('$') + 1).str());
+    trace_tag |= name.contains("TraceTag");
+  };
+
+  for(auto* m : program_modules(compile))
+  {
+    for(auto& fn : *m)
+    {
+      // Skip the declarations of C functions.
+      if(!fn.isDeclaration() || (fn.getMetadata(PONY_MD_ABI) != nullptr))
+        check(fn.getName());
+    }
+
+    for(auto& global : m->globals())
+    {
+      if(global.hasName())
+        check(global.getName());
+    }
+  }
+
+  EXPECT_TRUE(trace_tag);
+
+  for(const char* kind : {"Alloc", "Trace", "Dispatch", "GetBehaviourName",
+    "Desc", "Traits", "Fields", "Inst"})
+    EXPECT_EQ(kinds.count(kind), 1u) << kind;
 }
 
 // `tag->Foo` gives no type, so C has none for it either.
@@ -6150,7 +6224,7 @@ TEST_F(CodegenTest, MatchTuplePartialPrefixMatchNeverLifetimesAndOmitsBody)
   auto* module = llvm::unwrap(compile->module);
 
   auto* direct_fn = find_defined_function_with_prefix(*module,
-    "Main_box__direct");
+    "Main$box__direct");
   ASSERT_NE(direct_fn, nullptr);
   const auto* direct_a = find_entry_alloca(*direct_fn, "a");
   ASSERT_NE(direct_a, nullptr);
@@ -6163,7 +6237,7 @@ TEST_F(CodegenTest, MatchTuplePartialPrefixMatchNeverLifetimesAndOmitsBody)
   EXPECT_FALSE(direct_audit.end_while_dead);
 
   auto* nested_fn = find_defined_function_with_prefix(*module,
-    "Main_box__nested");
+    "Main$box__nested");
   ASSERT_NE(nested_fn, nullptr);
   const auto* nested_a = find_entry_alloca(*nested_fn, "a");
   const auto* nested_b = find_entry_alloca(*nested_fn, "b");
@@ -6206,7 +6280,7 @@ TEST_F(CodegenTest, MatchExhaustiveLastCaseMatchNeverEmitsUnreachable)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box__run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box__run");
   ASSERT_NE(fn, nullptr);
   EXPECT_EQ(find_entry_alloca(*fn, "s"), nullptr);
 
@@ -6236,7 +6310,7 @@ TEST_F(CodegenTest, MatchUnconvertibleTupleSkipsAllocaAndBody)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box__run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box__run");
   ASSERT_NE(fn, nullptr);
   const auto* a = find_entry_alloca(*fn, "a");
   ASSERT_NE(a, nullptr);
@@ -6268,7 +6342,7 @@ TEST_F(CodegenTest, MatchUnconvertibleTupleValuePatternEndsEarlierLifetime)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Main_box__run");
+  auto* fn = find_defined_function_with_prefix(*module, "Main$box__run");
   ASSERT_NE(fn, nullptr);
   const auto* a = find_entry_alloca(*fn, "a");
   ASSERT_NE(a, nullptr);
@@ -6285,7 +6359,7 @@ TEST_F(CodegenTest, MatchUnconvertibleTupleValuePatternEndsEarlierLifetime)
 static llvm::Function* behaviour_send(llvm::Module& module, const char* actor,
   const char* behaviour)
 {
-  std::string prefix = std::string(actor) + "_tag_" + behaviour + "_";
+  std::string prefix = std::string(actor) + "$tag_" + behaviour + "_";
 
   for(auto& fn : module)
   {
@@ -6305,7 +6379,7 @@ static void check_send_and_dispatch_share_holder_trace(llvm::Module& module,
 {
   auto* send = behaviour_send(module, actor, behaviour);
   ASSERT_NE(send, nullptr) << actor;
-  std::string dispatch_prefix = std::string(actor) + "_Dispatch";
+  std::string dispatch_prefix = std::string(actor) + "$Dispatch";
   auto* dispatch = find_defined_function_with_prefix(module,
     dispatch_prefix.c_str());
   ASSERT_NE(dispatch, nullptr) << actor;
@@ -6809,7 +6883,7 @@ TEST_F(CodegenTest, IftypeJumpInOperatorsReferencesAndAssignments)
 
   auto* module = llvm::unwrap(compile->module);
   auto* fn_jump = find_defined_function_with_prefix(
-    *module, "Main_box_union_tuple_assign_used__U32");
+    *module, "Main$box_union_tuple_assign_used__U32");
   ASSERT_NE(fn_jump, nullptr);
   const auto* y_jump = find_entry_alloca(*fn_jump, "y");
   ASSERT_NE(y_jump, nullptr);
@@ -6820,7 +6894,7 @@ TEST_F(CodegenTest, IftypeJumpInOperatorsReferencesAndAssignments)
   EXPECT_FALSE(audit_jump.end_while_dead);
 
   auto* fn_ok = find_defined_function_with_prefix(
-    *module, "Main_box_union_tuple_assign_used__String");
+    *module, "Main$box_union_tuple_assign_used__String");
   ASSERT_NE(fn_ok, nullptr);
   const auto* y_ok = find_entry_alloca(*fn_ok, "y");
   ASSERT_NE(y_ok, nullptr);
@@ -7024,12 +7098,12 @@ TEST_F(CodegenTest, TraceAnyUnionMemberPairedWithWeakerTuple)
   };
 
   auto* val_dispatch = find_defined_function_with_prefix(*module,
-    "RecvVal_Dispatch");
+    "RecvVal$Dispatch");
   ASSERT_NE(val_dispatch, nullptr);
   EXPECT_TRUE(traces_unknown(val_dispatch, PONY_TRACE_IMMUTABLE));
 
   auto* iso_dispatch = find_defined_function_with_prefix(*module,
-    "RecvIso_Dispatch");
+    "RecvIso$Dispatch");
   ASSERT_NE(iso_dispatch, nullptr);
   EXPECT_TRUE(traces_unknown(iso_dispatch, PONY_TRACE_MUTABLE));
 
@@ -7159,19 +7233,19 @@ TEST_F(CodegenTest, TraceNullablePointerTargetUsesOuterCapability)
   };
 
   using v = std::vector<uint64_t>;
-  EXPECT_EQ(modes("HoldTag_Trace", "S_Desc"), v{PONY_TRACE_OPAQUE});
-  EXPECT_EQ(modes("HoldVal_Trace", "S_Desc"), v{PONY_TRACE_IMMUTABLE});
-  EXPECT_EQ(modes("HoldIsoBox_Trace", "S_Desc"), v{PONY_TRACE_IMMUTABLE});
-  EXPECT_EQ(modes("HoldBoxIso_Trace", "S_Desc"), v{PONY_TRACE_MUTABLE});
+  EXPECT_EQ(modes("HoldTag$Trace", "S$Desc"), v{PONY_TRACE_OPAQUE});
+  EXPECT_EQ(modes("HoldVal$Trace", "S$Desc"), v{PONY_TRACE_IMMUTABLE});
+  EXPECT_EQ(modes("HoldIsoBox$Trace", "S$Desc"), v{PONY_TRACE_IMMUTABLE});
+  EXPECT_EQ(modes("HoldBoxIso$Trace", "S$Desc"), v{PONY_TRACE_MUTABLE});
   // ref over trn is ref, then ref over box is box; trn^ over box alone would
   // be val.
-  EXPECT_EQ(modes("HoldRefTrn_Trace", "P_Desc"), v{PONY_TRACE_MUTABLE});
-  EXPECT_EQ(modes("HoldNested_Trace", "P_Desc"), v{PONY_TRACE_OPAQUE});
+  EXPECT_EQ(modes("HoldRefTrn$Trace", "P$Desc"), v{PONY_TRACE_MUTABLE});
+  EXPECT_EQ(modes("HoldNested$Trace", "P$Desc"), v{PONY_TRACE_OPAQUE});
   // ref over iso is ref, then ref over box is box; iso^ over box alone would
   // be val.
-  EXPECT_EQ(modes("HoldRefIsoBox_Trace", "P_Desc"), v{PONY_TRACE_MUTABLE});
-  EXPECT_EQ(modes("HoldAliasIso_Trace", "S_Desc"), v{PONY_TRACE_MUTABLE});
-  EXPECT_EQ(modes("HoldAliasTag_Trace", "S_Desc"), v{PONY_TRACE_OPAQUE});
+  EXPECT_EQ(modes("HoldRefIsoBox$Trace", "P$Desc"), v{PONY_TRACE_MUTABLE});
+  EXPECT_EQ(modes("HoldAliasIso$Trace", "S$Desc"), v{PONY_TRACE_MUTABLE});
+  EXPECT_EQ(modes("HoldAliasTag$Trace", "S$Desc"), v{PONY_TRACE_OPAQUE});
 }
 
 // The modes, in order, that a block's calls to pony_traceunknown,
@@ -7327,14 +7401,14 @@ TEST_F(CodegenTest, TraceAliasedUnionMemberAsItsAlias)
   ASSERT_NE(c, nullptr);
 
   auto* module = llvm::unwrap(compile->module);
-  check_union_trace(*module, "HoldIsoAlias_Trace", b, PONY_TRACE_IMMUTABLE, c);
-  check_union_trace(*module, "HoldIsoAliasLast_Trace", b,
+  check_union_trace(*module, "HoldIsoAlias$Trace", b, PONY_TRACE_IMMUTABLE, c);
+  check_union_trace(*module, "HoldIsoAliasLast$Trace", b,
     PONY_TRACE_IMMUTABLE, c);
-  check_union_trace(*module, "HoldIsoAliasByName_Trace", b,
+  check_union_trace(*module, "HoldIsoAliasByName$Trace", b,
     PONY_TRACE_IMMUTABLE, c);
 
   // A C is held as box and as val, so it gets a mutable trace.
-  check_union_trace(*module, "HoldTrnAlias_Trace", b, PONY_TRACE_IMMUTABLE,
+  check_union_trace(*module, "HoldTrnAlias$Trace", b, PONY_TRACE_IMMUTABLE,
     nullptr, PONY_TRACE_MUTABLE);
 }
 
@@ -7378,10 +7452,10 @@ TEST_F(CodegenTest, TraceBoxRefTrnUnionMemberBesideTagMember)
   ASSERT_NE(c, nullptr);
 
   auto* module = llvm::unwrap(compile->module);
-  check_union_trace(*module, "HoldTagBox_Trace", b, PONY_TRACE_MUTABLE, c);
-  check_union_trace(*module, "HoldBoxTag_Trace", b, PONY_TRACE_MUTABLE, c);
-  check_union_trace(*module, "HoldTagRef_Trace", b, PONY_TRACE_MUTABLE, c);
-  check_union_trace(*module, "HoldTagTrn_Trace", b, PONY_TRACE_MUTABLE, c);
+  check_union_trace(*module, "HoldTagBox$Trace", b, PONY_TRACE_MUTABLE, c);
+  check_union_trace(*module, "HoldBoxTag$Trace", b, PONY_TRACE_MUTABLE, c);
+  check_union_trace(*module, "HoldTagRef$Trace", b, PONY_TRACE_MUTABLE, c);
+  check_union_trace(*module, "HoldTagTrn$Trace", b, PONY_TRACE_MUTABLE, c);
 }
 
 // In a (T tag | U val), B is a U and not a T, so a match can take a B val out,
@@ -7498,7 +7572,7 @@ TEST_F(CodegenTest, TraceAbstractUnionMemberByRuntimeType)
   };
 
   // Four opaque classes outnumber three, so opaque is the default.
-  for(const char* name : {"HoldManyVal_Trace", "HoldManyIso_Trace"})
+  for(const char* name : {"HoldManyVal$Trace", "HoldManyIso$Trace"})
   {
     auto* fn = find_defined_function_with_prefix(*module, name);
     ASSERT_NE(fn, nullptr) << name;
@@ -7508,20 +7582,20 @@ TEST_F(CodegenTest, TraceAbstractUnionMemberByRuntimeType)
     EXPECT_NE(switch_target(sw, id("B1")), sw->getDefaultDest()) << name;
   }
 
-  check("HoldVal_Trace", {"B"}, PONY_TRACE_IMMUTABLE, {"C"},
+  check("HoldVal$Trace", {"B"}, PONY_TRACE_IMMUTABLE, {"C"},
     PONY_TRACE_OPAQUE);
-  check("HoldIso_Trace", {"B"}, PONY_TRACE_MUTABLE, {"C"}, PONY_TRACE_OPAQUE);
-  check("HoldManyVal_Trace", {"B1", "B2", "B3"}, PONY_TRACE_IMMUTABLE,
+  check("HoldIso$Trace", {"B"}, PONY_TRACE_MUTABLE, {"C"}, PONY_TRACE_OPAQUE);
+  check("HoldManyVal$Trace", {"B1", "B2", "B3"}, PONY_TRACE_IMMUTABLE,
     {"C1", "P"}, PONY_TRACE_OPAQUE);
-  check("HoldManyIso_Trace", {"B1", "B2", "B3"}, PONY_TRACE_MUTABLE,
+  check("HoldManyIso$Trace", {"B1", "B2", "B3"}, PONY_TRACE_MUTABLE,
     {"C1", "P"}, PONY_TRACE_OPAQUE);
-  check("HoldIsoBesideVal_Trace", {"B"}, PONY_TRACE_MUTABLE, {"C"},
+  check("HoldIsoBesideVal$Trace", {"B"}, PONY_TRACE_MUTABLE, {"C"},
     PONY_TRACE_IMMUTABLE);
 
   // In a (T tag | U4 iso | Z val), the switch on the type id sends B4 (a U4 and
   // nothing else) to a mutable trace, D4 (a U4 and a Z) to an immutable trace,
   // and C4 (a U4 and a T) to an opaque trace.
-  auto* three = find_defined_function_with_prefix(*module, "HoldThree_Trace");
+  auto* three = find_defined_function_with_prefix(*module, "HoldThree$Trace");
   ASSERT_NE(three, nullptr);
   llvm::SwitchInst* first = nullptr;
 
@@ -7542,7 +7616,7 @@ TEST_F(CodegenTest, TraceAbstractUnionMemberByRuntimeType)
   EXPECT_EQ(trace_block_modes(switch_target(first, id("C4"))),
     std::vector<uint64_t>{PONY_TRACE_OPAQUE});
 
-  for(const char* name : {"HoldPlain_Trace", "HoldOnlyC_Trace"})
+  for(const char* name : {"HoldPlain$Trace", "HoldOnlyC$Trace"})
   {
     auto* fn = find_defined_function_with_prefix(*module, name);
     ASSERT_NE(fn, nullptr) << name;
@@ -7683,12 +7757,12 @@ TEST_F(CodegenTest, TraceHolderOneFunctionPerHolderType)
     all.insert(names.begin(), names.end());
   };
 
-  auto* create = find_defined_function_with_prefix(*module, "Main_tag_create");
+  auto* create = find_defined_function_with_prefix(*module, "Main$tag_create");
   ASSERT_NE(create, nullptr);
   sites("sends", holder_calls(compile, create));
 
-  // Spelled_Trace writes the union out, and the other sites use the alias.
-  for(const char* prefix : {"Recv_Dispatch", "Holder_Trace", "Spelled_Trace"})
+  // Spelled$Trace writes the union out, and the other sites use the alias.
+  for(const char* prefix : {"Recv$Dispatch", "Holder$Trace", "Spelled$Trace"})
   {
     auto* fn = find_defined_function_with_prefix(*module, prefix);
     ASSERT_NE(fn, nullptr) << prefix;
@@ -7700,7 +7774,7 @@ TEST_F(CodegenTest, TraceHolderOneFunctionPerHolderType)
 
   for(auto& fn : *module)
   {
-    if(!fn.isDeclaration() && fn.getName().starts_with("Recv_tag_take_pair_"))
+    if(!fn.isDeclaration() && fn.getName().starts_with("Recv$tag_take_pair_"))
     {
       auto names = holder_calls(compile, &fn);
       pair.insert(names.begin(), names.end());
@@ -7721,7 +7795,7 @@ TEST_F(CodegenTest, TraceHolderOneFunctionPerHolderType)
       if(fn.isDeclaration())
         continue;
 
-      if(fn.getName().starts_with("Array_") && fn.getName().ends_with("_Trace"))
+      if(fn.getName().starts_with("Array_") && fn.getName().ends_with("$Trace"))
       {
         auto names = holder_calls(compile, &fn);
         array.insert(names.begin(), names.end());
@@ -7783,7 +7857,7 @@ TEST_F(CodegenTest, TraceHolderSenderTracesAsParameter)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* create = find_defined_function_with_prefix(*module, "Main_tag_create");
+  auto* create = find_defined_function_with_prefix(*module, "Main$tag_create");
   ASSERT_NE(create, nullptr);
 
   size_t holders = 0;
@@ -7811,7 +7885,7 @@ TEST_F(CodegenTest, TraceHolderSenderTracesAsParameter)
   EXPECT_EQ(others, 0u);
   EXPECT_EQ(holder_calls(compile, create).size(), 1u);
 
-  auto* plain = find_defined_function_with_prefix(*module, "Main_box_plain");
+  auto* plain = find_defined_function_with_prefix(*module, "Main$box_plain");
   ASSERT_NE(plain, nullptr);
   size_t sends = 0;
 
@@ -7854,8 +7928,8 @@ TEST_F(CodegenTest, TraceHolderMemberOrderSharesOneFunction)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* first = only_holder_trace(*module, "HoldOrder1_Trace");
-  auto* second = only_holder_trace(*module, "HoldOrder2_Trace");
+  auto* first = only_holder_trace(*module, "HoldOrder1$Trace");
+  auto* second = only_holder_trace(*module, "HoldOrder2$Trace");
   ASSERT_NE(first, nullptr);
   ASSERT_NE(second, nullptr);
   EXPECT_EQ(first, second);
@@ -7891,8 +7965,8 @@ TEST_F(CodegenTest, TraceHolderMemberOrderKeepsSeparateFunctionsInFallback)
   ASSERT_TRUE(compile->reach->any_typeargs_differ);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* first = only_holder_trace(*module, "HoldOrder1_Trace");
-  auto* second = only_holder_trace(*module, "HoldOrder2_Trace");
+  auto* first = only_holder_trace(*module, "HoldOrder1$Trace");
+  auto* second = only_holder_trace(*module, "HoldOrder2$Trace");
   ASSERT_NE(first, nullptr);
   ASSERT_NE(second, nullptr);
   EXPECT_NE(first, second);
@@ -7934,8 +8008,8 @@ TEST_F(CodegenTest, TraceHolderKeepsEphemeralityAndTypeArguments)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* alias = only_holder_trace(*module, "HoldAlias_Trace");
-  auto* iso = only_holder_trace(*module, "HoldIso_Trace");
+  auto* alias = only_holder_trace(*module, "HoldAlias$Trace");
+  auto* iso = only_holder_trace(*module, "HoldIso$Trace");
   ASSERT_NE(alias, nullptr);
   ASSERT_NE(iso, nullptr);
   EXPECT_NE(alias, iso);
@@ -7950,8 +8024,8 @@ TEST_F(CodegenTest, TraceHolderKeepsEphemeralityAndTypeArguments)
   EXPECT_NE(std::find(iso_modes.begin(), iso_modes.end(),
     (uint64_t)PONY_TRACE_IMMUTABLE), iso_modes.end());
 
-  auto* box_foo = only_holder_trace(*module, "HoldBoxFoo_Trace");
-  auto* box_bar = only_holder_trace(*module, "HoldBoxBar_Trace");
+  auto* box_foo = only_holder_trace(*module, "HoldBoxFoo$Trace");
+  auto* box_bar = only_holder_trace(*module, "HoldBoxBar$Trace");
   ASSERT_NE(box_foo, nullptr);
   ASSERT_NE(box_bar, nullptr);
   EXPECT_NE(box_foo, box_bar);
@@ -8058,17 +8132,17 @@ TEST_F(CodegenTest, TraceObjectThroughIntersectionNeedsEveryPart)
 
   auto* module = llvm::unwrap(compile->module);
 
-  auto by_ref = object_modes(compile, &opt, *module, "HoldRef_Trace",
+  auto by_ref = object_modes(compile, &opt, *module, "HoldRef$Trace",
     {"C", "E"});
   EXPECT_EQ(by_ref["C"], only_immutable);
   EXPECT_EQ(by_ref["E"], only_mutable);
 
-  auto by_tag = object_modes(compile, &opt, *module, "HoldTag_Trace",
+  auto by_tag = object_modes(compile, &opt, *module, "HoldTag$Trace",
     {"C", "E"});
   EXPECT_EQ(by_tag["C"], only_immutable);
   EXPECT_EQ(by_tag["E"], only_opaque);
 
-  auto ref_or_tag = object_modes(compile, &opt, *module, "HoldRefOrTag_Trace",
+  auto ref_or_tag = object_modes(compile, &opt, *module, "HoldRefOrTag$Trace",
     {"C", "D", "E"});
   EXPECT_EQ(ref_or_tag["C"], only_opaque);
   EXPECT_EQ(ref_or_tag["D"], only_opaque);
@@ -8105,7 +8179,7 @@ TEST_F(CodegenTest, TraceObjectModeIgnoresMemberOrder)
 
   auto* module = llvm::unwrap(compile->module);
 
-  for(const char* prefix : {"TrnFirst_Trace", "ValFirst_Trace"})
+  for(const char* prefix : {"TrnFirst$Trace", "ValFirst$Trace"})
   {
     auto modes = object_modes(compile, &opt, *module, prefix,
       {"B", "C", "V"});
@@ -8155,18 +8229,18 @@ TEST_F(CodegenTest, TraceObjectModeForEachMemberKind)
   auto* module = llvm::unwrap(compile->module);
 
   auto by_interface = object_modes(compile, &opt, *module,
-    "HoldInterface_Trace", {"K", "KT"});
+    "HoldInterface$Trace", {"K", "KT"});
   EXPECT_EQ(by_interface["K"], only_immutable);
   EXPECT_EQ(by_interface["KT"], only_opaque);
 
-  auto by_pair = object_modes(compile, &opt, *module, "HoldPair_Trace",
+  auto by_pair = object_modes(compile, &opt, *module, "HoldPair$Trace",
     {"Pair_i2_E1_ref_E2_ref", "Pair_i2_E2_ref_E1_ref", "KT"});
   EXPECT_EQ(by_pair["Pair_i2_E1_ref_E2_ref"], only_mutable);
   EXPECT_EQ(by_pair["Pair_i2_E2_ref_E1_ref"], only_mutable);
   EXPECT_EQ(by_pair["KT"], only_immutable);
 
   // KT, KT2 and KT3 make the default immutable, so each Pair has a case.
-  auto* pair_fn = only_holder_trace(*module, "HoldPair_Trace");
+  auto* pair_fn = only_holder_trace(*module, "HoldPair$Trace");
   ASSERT_NE(pair_fn, nullptr);
   llvm::SwitchInst* pair_sw = only_switch(pair_fn);
   ASSERT_NE(pair_sw, nullptr);
@@ -8197,7 +8271,7 @@ TEST_F(CodegenTest, TraceObjectModeLeavesActorsAndMachineWordsToTheDefault)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  auto* fn = only_holder_trace(*module, "Hold$Trace");
   ASSERT_NE(fn, nullptr);
   llvm::SwitchInst* sw = only_switch(fn);
   ASSERT_NE(sw, nullptr);
@@ -8247,7 +8321,7 @@ TEST_F(CodegenTest, TraceObjectModePerIntersectionMember)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto modes = object_modes(compile, &opt, *module, "Hold_Trace",
+  auto modes = object_modes(compile, &opt, *module, "Hold$Trace",
     {"K", "Q"});
   EXPECT_EQ(modes["K"], only_mutable);
   EXPECT_EQ(modes["Q"], only_immutable);
@@ -8255,7 +8329,7 @@ TEST_F(CodegenTest, TraceObjectModePerIntersectionMember)
   // R is held through both intersections, so it gets ref and val, which is
   // mutable, though the first member alone gives val.
   auto weak_first = object_modes(compile, &opt, *module,
-    "HoldWeakFirst_Trace", {"R", "Q"});
+    "HoldWeakFirst$Trace", {"R", "Q"});
   EXPECT_EQ(weak_first["R"], only_mutable);
   EXPECT_EQ(weak_first["Q"], only_immutable);
 }
@@ -8279,7 +8353,7 @@ TEST_F(CodegenTest, TraceObjectModeListsOnlyExceptions)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  auto* fn = only_holder_trace(*module, "Hold$Trace");
   ASSERT_NE(fn, nullptr);
   llvm::SwitchInst* sw = only_switch(fn);
   ASSERT_NE(sw, nullptr);
@@ -8311,7 +8385,7 @@ TEST_F(CodegenTest, TraceBoxIntersectionInlineIsMutable)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Hold_Trace");
+  auto* fn = find_defined_function_with_prefix(*module, "Hold$Trace");
   ASSERT_NE(fn, nullptr);
   EXPECT_EQ(trace_modes(fn), only_mutable);
 }
@@ -8485,7 +8559,7 @@ TEST_F(CodegenTest, TraceBoxThroughInterfaceIntersection)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  auto* fn = only_holder_trace(*module, "Hold$Trace");
   ASSERT_NE(fn, nullptr);
 
   // The intersection is the holder's only interface member, so the walk's
@@ -8608,28 +8682,28 @@ TEST_F(CodegenTest, TraceObjectModeUnfoldsAliasMembers)
 
   auto* module = llvm::unwrap(compile->module);
 
-  auto member = object_modes(compile, &opt, *module, "HoldMember_Trace",
+  auto member = object_modes(compile, &opt, *module, "HoldMember$Trace",
     {"B", "C1"});
   EXPECT_EQ(member["B"], only_immutable);
   EXPECT_EQ(member["C1"], only_opaque);
 
-  auto isect = object_modes(compile, &opt, *module, "HoldIsect_Trace",
+  auto isect = object_modes(compile, &opt, *module, "HoldIsect$Trace",
     {"C", "E"});
   EXPECT_EQ(isect["C"], only_immutable);
   EXPECT_EQ(isect["E"], only_mutable);
 
-  auto part = object_modes(compile, &opt, *module, "HoldPart_Trace",
+  auto part = object_modes(compile, &opt, *module, "HoldPart$Trace",
     {"K", "Q"});
   EXPECT_EQ(part["K"], only_mutable);
   EXPECT_EQ(part["Q"], only_immutable);
 
-  auto nested = object_modes(compile, &opt, *module, "HoldNested_Trace",
+  auto nested = object_modes(compile, &opt, *module, "HoldNested$Trace",
     {"F", "Q"});
   EXPECT_EQ(nested["F"], only_mutable);
   EXPECT_EQ(nested["Q"], only_immutable);
 
   auto alias_union = object_modes(compile, &opt, *module,
-    "HoldAliasUnion_Trace", {"K", "Q"});
+    "HoldAliasUnion$Trace", {"K", "Q"});
   EXPECT_EQ(alias_union["K"], only_mutable);
   EXPECT_EQ(alias_union["Q"], only_immutable);
 }
@@ -8657,7 +8731,7 @@ TEST_F(CodegenTest, TraceObjectModeBesideBoxBranch)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  auto* fn = only_holder_trace(*module, "Hold$Trace");
   ASSERT_NE(fn, nullptr);
   llvm::SwitchInst* sw = switch_from(fn, "object");
   ASSERT_NE(sw, nullptr);
@@ -8743,7 +8817,7 @@ TEST_F(CodegenTest, TraceBoxObjectModeForEquivalentTypeArguments)
   ASSERT_NE(pair, nullptr);
   ASSERT_NE(equivalent, nullptr);
 
-  auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold_Trace");
+  auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold$Trace");
   ASSERT_NE(fn, nullptr);
   auto cases = box_switch_cases(fn);
   EXPECT_EQ(cases.count(pair->type_id), 1u);
@@ -8819,7 +8893,7 @@ TEST_F(CodegenTest, TraceBoxIsVisitedOnceForManyTupleMembers)
 
   TEST_COMPILE(src);
 
-  auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold_Trace");
+  auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold$Trace");
   ASSERT_NE(fn, nullptr);
   EXPECT_EQ(max_opaque_visits(fn), 1u);
 }
@@ -8843,7 +8917,7 @@ TEST_F(CodegenTest, TraceBoxThroughTupleAliasMember)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  auto* fn = only_holder_trace(*module, "Hold$Trace");
   ASSERT_NE(fn, nullptr);
   EXPECT_TRUE(calls_from(fn, "box", "pony_traceknown_routed"));
 }
@@ -8905,7 +8979,7 @@ TEST_F(CodegenTest, TraceHolderWithDifferingTypeArgsTestsEachMember)
 
   auto* module = llvm::unwrap(compile->module);
 
-  for(const char* prefix : {"HoldSame_Trace", "HoldOnlyI_Trace"})
+  for(const char* prefix : {"HoldSame$Trace", "HoldOnlyI$Trace"})
   {
     auto* fn = only_holder_trace(*module, prefix);
     ASSERT_NE(fn, nullptr) << prefix;
@@ -8914,7 +8988,7 @@ TEST_F(CodegenTest, TraceHolderWithDifferingTypeArgsTestsEachMember)
       (uint64_t)PONY_TRACE_MUTABLE), modes.end()) << prefix;
   }
 
-  auto* foo = only_holder_trace(*module, "HoldFoo_Trace");
+  auto* foo = only_holder_trace(*module, "HoldFoo$Trace");
   ASSERT_NE(foo, nullptr);
   auto foo_modes = trace_modes(foo);
   EXPECT_NE(std::find(foo_modes.begin(), foo_modes.end(),
@@ -8952,7 +9026,7 @@ TEST_F(CodegenTest, TraceEveryHolderTestsEachMemberWhenTypeArgsDiffer)
   EXPECT_TRUE(h->typeargs_differ);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  auto* fn = only_holder_trace(*module, "Hold$Trace");
   ASSERT_NE(fn, nullptr);
   auto [routed, plain] = count_trace_calls(fn);
   EXPECT_GT(routed + plain, 1u);
@@ -9040,12 +9114,12 @@ TEST_F(CodegenTest, TraceUnionOfIntersectionsInlineOrHolderFunction)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* tag = find_defined_function_with_prefix(*module, "HoldTag_Trace");
+  auto* tag = find_defined_function_with_prefix(*module, "HoldTag$Trace");
   ASSERT_NE(tag, nullptr);
   EXPECT_TRUE(holder_traces_called(tag).empty());
   EXPECT_EQ(trace_modes(tag), only_opaque);
 
-  auto* ref_val = only_holder_trace(*module, "HoldRefVal_Trace");
+  auto* ref_val = only_holder_trace(*module, "HoldRefVal$Trace");
   ASSERT_NE(ref_val, nullptr);
   EXPECT_EQ(trace_modes(ref_val), only_mutable);
 }
@@ -9074,7 +9148,7 @@ TEST_F(CodegenTest, TraceIntersectionKeepsInlineTraceWhenTypeArgsDiffer)
   ASSERT_TRUE(compile->reach->any_typeargs_differ);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = find_defined_function_with_prefix(*module, "Hold_Trace");
+  auto* fn = find_defined_function_with_prefix(*module, "Hold$Trace");
   ASSERT_NE(fn, nullptr);
   EXPECT_TRUE(holder_traces_called(fn).empty());
   auto modes = trace_modes(fn);
@@ -9104,7 +9178,7 @@ TEST_F(CodegenTest, TraceObjectModeTieGoesToOpaque)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  auto* fn = only_holder_trace(*module, "Hold$Trace");
   ASSERT_NE(fn, nullptr);
   llvm::SwitchInst* sw = only_switch(fn);
   ASSERT_NE(sw, nullptr);
@@ -9132,7 +9206,7 @@ TEST_F(CodegenTest, TraceBoxBesideBoxInterfaceWalksOrTracesElements)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  auto* fn = only_holder_trace(*module, "Hold$Trace");
   ASSERT_NE(fn, nullptr);
 
   // Any box is the holder's only interface member, so the walk's mode is
@@ -9161,7 +9235,7 @@ TEST_F(CodegenTest, TraceTupleOnlyHolderHasBoxBranch)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  auto* fn = only_holder_trace(*module, "Hold$Trace");
   ASSERT_NE(fn, nullptr);
   EXPECT_NE(block_named(fn, "box"), nullptr);
   llvm::BasicBlock* object = block_named(fn, "object");
@@ -9207,7 +9281,7 @@ TEST_F(CodegenTest, TraceOneTupleMemberHolderTestsNoElements)
 
   TEST_COMPILE(src);
 
-  auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold_Trace");
+  auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold$Trace");
   ASSERT_NE(fn, nullptr);
   EXPECT_NE(block_named(fn, "box"), nullptr);
   EXPECT_TRUE(tuple_matchers_called(fn).empty());
@@ -9255,8 +9329,8 @@ TEST_F(CodegenTest, TraceNestedTupleTypeHasOneMatcherAcrossHolders)
     return found;
   };
 
-  auto first = nested("Hold1_Trace");
-  auto second = nested("Hold2_Trace");
+  auto first = nested("Hold1$Trace");
+  auto second = nested("Hold2$Trace");
   EXPECT_EQ(first.size(), 1u);
   EXPECT_EQ(first, second);
 }
@@ -9295,7 +9369,7 @@ TEST_F(CodegenTest, TraceObjectModeIsRoutedForAnEquivalentNominalType)
   ASSERT_NE(embedded, nullptr);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  auto* fn = only_holder_trace(*module, "Hold$Trace");
   ASSERT_NE(fn, nullptr);
   auto [routed, plain] = count_trace_calls(fn);
   EXPECT_GT(routed, 0u);
@@ -9326,7 +9400,7 @@ TEST_F(CodegenTest, TraceObjectModeIsRoutedWhenTheHolderCanBeRouted)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = only_holder_trace(*module, "Hold_Trace");
+  auto* fn = only_holder_trace(*module, "Hold$Trace");
   ASSERT_NE(fn, nullptr);
   auto [routed, plain] = count_trace_calls(fn);
   EXPECT_GT(routed, 0u);
@@ -9351,7 +9425,7 @@ TEST_F(CodegenTest, TraceHolderTracesNestedDynamicElementItself)
   TEST_COMPILE(src);
 
   auto* holder = only_holder_trace(*llvm::unwrap(compile->module),
-    "HoldNested_Trace");
+    "HoldNested$Trace");
   ASSERT_NE(holder, nullptr);
   EXPECT_TRUE(holder_calls(compile, holder).empty());
 
@@ -9385,8 +9459,8 @@ TEST_F(CodegenTest, TraceHolderInterfaceSendTracesAsTheActor)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* create = find_defined_function_with_prefix(*module, "Main_tag_create");
-  auto* dispatch = find_defined_function_with_prefix(*module, "A_Dispatch");
+  auto* create = find_defined_function_with_prefix(*module, "Main$tag_create");
+  auto* dispatch = find_defined_function_with_prefix(*module, "A$Dispatch");
   ASSERT_NE(create, nullptr);
   ASSERT_NE(dispatch, nullptr);
 
@@ -9418,8 +9492,8 @@ TEST_F(CodegenTest, TraceHolderInterfaceSendWithTheActorsTypesIsInlined)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* create = find_defined_function_with_prefix(*module, "Main_tag_create");
-  auto* dispatch = find_defined_function_with_prefix(*module, "A_Dispatch");
+  auto* create = find_defined_function_with_prefix(*module, "Main$tag_create");
+  auto* dispatch = find_defined_function_with_prefix(*module, "A$Dispatch");
   ASSERT_NE(create, nullptr);
   ASSERT_NE(dispatch, nullptr);
 
@@ -9452,7 +9526,7 @@ TEST_F(CodegenTest, TraceTagHolderWalksBoxedTuples)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* create = find_defined_function_with_prefix(*module, "Main_tag_create");
+  auto* create = find_defined_function_with_prefix(*module, "Main$tag_create");
   ASSERT_NE(create, nullptr);
 
   unsigned pony_callconv = compile->callconv;
@@ -9464,7 +9538,7 @@ TEST_F(CodegenTest, TraceTagHolderWalksBoxedTuples)
 
   for(auto& fn : *module)
   {
-    if(fn.isDeclaration() || !fn.getName().starts_with("Recv_tag_take_trait"))
+    if(fn.isDeclaration() || !fn.getName().starts_with("Recv$tag_take_trait"))
       continue;
 
     found_trait = true;
@@ -9604,12 +9678,12 @@ TEST_F(CodegenTest, TraceNullablePointerBoxElementByTargetDescriptor)
     EXPECT_GT(desc_traces(fn, desc), 0u) << prefix;
   };
 
-  traced("ValFirst_Trace", "S_Desc");
-  traced("RefFirst_Trace", "S_Desc");
-  traced("NestedValFirst_Trace", "P_Desc");
-  traced("NestedRefFirst_Trace", "P_Desc");
-  traced("Aliased_Trace", "R_Desc");
-  traced("AliasedRefFirst_Trace", "R_Desc");
+  traced("ValFirst$Trace", "S$Desc");
+  traced("RefFirst$Trace", "S$Desc");
+  traced("NestedValFirst$Trace", "P$Desc");
+  traced("NestedRefFirst$Trace", "P$Desc");
+  traced("Aliased$Trace", "R$Desc");
+  traced("AliasedRefFirst$Trace", "R$Desc");
 
   auto all_opaque = [&](const char* prefix, const char* desc)
   {
@@ -9622,8 +9696,8 @@ TEST_F(CodegenTest, TraceNullablePointerBoxElementByTargetDescriptor)
       EXPECT_EQ(mode, (uint64_t)PONY_TRACE_OPAQUE) << prefix;
   };
 
-  all_opaque("TagOnly_Trace", "Q_Desc");
-  all_opaque("TagAliased_Trace", "T_Desc");
+  all_opaque("TagOnly$Trace", "Q$Desc");
+  all_opaque("TagAliased$Trace", "T$Desc");
 }
 
 // The field at index of the descriptor of the reach type named name.
@@ -9947,7 +10021,7 @@ TEST_F(CodegenTest, PlainAnySendsCallTraceTopOtherSitesTraceInline)
   auto* module = llvm::unwrap(compile->module);
   unsigned pony_callconv = compile->callconv;
 
-  auto* sender = find_defined_function_with_prefix(*module, "Main_tag_create");
+  auto* sender = find_defined_function_with_prefix(*module, "Main$tag_create");
   ASSERT_NE(sender, nullptr);
   EXPECT_EQ(calls_containing(sender, "_TraceTop.imm", &pony_callconv), 2u);
   EXPECT_EQ(calls_containing(sender, "_TraceTop.mut", &pony_callconv), 1u);
@@ -9969,14 +10043,14 @@ TEST_F(CodegenTest, PlainAnySendsCallTraceTopOtherSitesTraceInline)
       check_site_box(compile, call, imm > 0);
   };
 
-  receives("RecvVal_Dispatch", 2u, 0u);
-  receives("RecvIso_Dispatch", 0u, 1u);
+  receives("RecvVal$Dispatch", 2u, 0u);
+  receives("RecvIso$Dispatch", 0u, 1u);
 
-  auto* tag = find_defined_function_with_prefix(*module, "RecvTag_Dispatch");
+  auto* tag = find_defined_function_with_prefix(*module, "RecvTag$Dispatch");
   ASSERT_NE(tag, nullptr);
   EXPECT_EQ(calls_containing(tag, "_TraceTag", &pony_callconv), 1u);
 
-  auto* field = find_defined_function_with_prefix(*module, "HoldRef_Trace");
+  auto* field = find_defined_function_with_prefix(*module, "HoldRef$Trace");
   ASSERT_NE(field, nullptr);
   EXPECT_EQ(calls_containing(field, "_TraceTop"), 0u);
   EXPECT_EQ(calls_containing(field, "_TupleWalkFields.mut"), 1u);
@@ -10269,10 +10343,10 @@ TEST_F(CodegenTest, TraceHolderKeysBoxCacheWithItsOwnAddress)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* tuple = only_holder_trace(*module, "HoldTuple_Trace");
-  auto* val = only_holder_trace(*module, "HoldVal_Trace");
-  auto* tag = only_holder_trace(*module, "HoldTag_Trace");
-  auto* nested = only_holder_trace(*module, "HoldNested_Trace");
+  auto* tuple = only_holder_trace(*module, "HoldTuple$Trace");
+  auto* val = only_holder_trace(*module, "HoldVal$Trace");
+  auto* tag = only_holder_trace(*module, "HoldTag$Trace");
+  auto* nested = only_holder_trace(*module, "HoldNested$Trace");
 
   check_holder_box(compile, tuple, "HoldTuple");
   check_holder_box(compile, val, "HoldVal");
@@ -10307,9 +10381,9 @@ TEST_F(CodegenTest, TraceHolderKeysBoxCacheWithItsOwnAddress)
 // visits its box once, as opaque, on every path through its box branch, and
 // doesn't call ponyint_trace_box. Reach can leave out a type the holder holds,
 // so each walk of the holder's own box in its element code tests the box's
-// descriptor for PONY_TUPLE_HAS_TRACED_ELEMENT at run time. Hold_Trace walks
+// descriptor for PONY_TUPLE_HAS_TRACED_ELEMENT at run time. Hold$Trace walks
 // the box when the box's type isn't Hold's (U8, U8) member type, and
-// HoldVal_Trace walks the box through HoldVal's Any val member.
+// HoldVal$Trace walks the box through HoldVal's Any val member.
 TEST_F(CodegenTest, TraceHolderOfUntracedBoxesVisitsOnceAndTestsTheFlag)
 {
   const char* src =
@@ -10328,7 +10402,7 @@ TEST_F(CodegenTest, TraceHolderOfUntracedBoxesVisitsOnceAndTestsTheFlag)
 
   TEST_COMPILE(src);
 
-  for(const char* holder : {"Hold_Trace", "HoldVal_Trace"})
+  for(const char* holder : {"Hold$Trace", "HoldVal$Trace"})
   {
     SCOPED_TRACE(holder);
     auto* fn = only_holder_trace(*llvm::unwrap(compile->module), holder);
@@ -10462,7 +10536,7 @@ TEST_F(CodegenTest, TraceAsAndTraceTagWalkThroughTheRuntime)
 
   EXPECT_TRUE(found("_TraceAsRouted.imm"));
   EXPECT_TRUE(found("_TraceAsRouted.mut"));
-  EXPECT_TRUE(found("_TraceTag"));
+  EXPECT_TRUE(found("_TraceTag.opaque"));
 }
 
 // A holder level walks a value that no tuple member holds with a mode known at
@@ -10515,13 +10589,13 @@ TEST_F(CodegenTest, TraceHolderWalkModeIsConstantWhenMembersAgree)
     return (fn == nullptr) ? walk_uses_t{} : walk_uses(fn);
   };
 
-  walk_uses_t one = uses("HoldOne_Trace");
+  walk_uses_t one = uses("HoldOne$Trace");
   EXPECT_EQ(one.selects, 0u);
   EXPECT_EQ(one.fixed, std::set<std::string>{"_TupleWalkFields.imm"});
 
   // The nested level passes the immutable walk to ponyint_trace_tuple for a
   // boxed tuple and calls the immutable fields walk for an inline one.
-  for(const char* name : {"HoldTwo_Trace", "HoldTagVal_Trace"})
+  for(const char* name : {"HoldTwo$Trace", "HoldTagVal$Trace"})
   {
     SCOPED_TRACE(name);
     walk_uses_t nested = uses(name);
@@ -10530,12 +10604,12 @@ TEST_F(CodegenTest, TraceHolderWalkModeIsConstantWhenMembersAgree)
     EXPECT_EQ(nested.fixed.count("_TupleWalkFields.imm"), 1u);
   }
 
-  EXPECT_GE(uses("HoldDiffer_Trace").selects, 1u);
+  EXPECT_GE(uses("HoldDiffer$Trace").selects, 1u);
 
   // The top level, and the nested level for the tuple's U8 element, have only
   // the Any iso as an interface member, so they call the mutable walk with no
   // select. The nested level for the Any val element has the select.
-  walk_uses_t iso = uses("HoldNested_Trace");
+  walk_uses_t iso = uses("HoldNested$Trace");
   EXPECT_GE(iso.selects, 1u);
   EXPECT_EQ(iso.fixed.count("_TupleWalkFields.mut"), 1u);
 
@@ -10543,8 +10617,8 @@ TEST_F(CodegenTest, TraceHolderWalkModeIsConstantWhenMembersAgree)
   // holds the value, and traps in a debug build when none does. A level with
   // no interface member, such as HoldTwo's top level, traps on its no-tuple
   // path without a test. No level drops the trap.
-  for(const char* name : {"HoldOne_Trace", "HoldTwo_Trace",
-    "HoldTagVal_Trace"})
+  for(const char* name : {"HoldOne$Trace", "HoldTwo$Trace",
+    "HoldTagVal$Trace"})
   {
     SCOPED_TRACE(name);
     auto* fn = only_holder_trace(*module, name);
@@ -10689,7 +10763,7 @@ TEST_F(CodegenTest, TupleWalkFieldsHasACaseForEachTupleTypeAWalkReceives)
   const walk_mode_t modes[] = {
     {"_TupleWalkFields.mut", PONY_TRACE_MUTABLE, "_TraceAsRouted.mut"},
     {"_TupleWalkFields.imm", PONY_TRACE_IMMUTABLE, "_TraceAsRouted.imm"},
-    {"_TupleWalkFields.opaque", PONY_TRACE_OPAQUE, "_TraceTagRouted"}};
+    {"_TupleWalkFields.opaque", PONY_TRACE_OPAQUE, "_TraceTagRouted.opaque"}};
 
   for(const walk_mode_t& m : modes)
   {
@@ -10731,12 +10805,12 @@ TEST_F(CodegenTest, TupleWalkFieldsHasACaseForEachTupleTypeAWalkReceives)
     };
 
     // Foo's element, with nothing for the U64.
-    expect_trace("t2_Foo_val_U64_val", "pony_traceknown", "Foo_Desc");
-    expect_trace("t2_C_val_U64_val", "pony_traceknown_routed", "C_Desc");
+    expect_trace("t2_Foo_val_U64_val", "pony_traceknown", "Foo$Desc");
+    expect_trace("t2_C_val_U64_val", "pony_traceknown_routed", "C$Desc");
 
     // The inline tuple's Foo, traced in the case, with no call to a walk.
     expect_trace("t2_t2_Foo_val_U8_val_U16_val", "pony_traceknown",
-      "Foo_Desc");
+      "Foo$Desc");
 
     // The inline tuple at element 1: Foo's trace loads element 0 of the inline
     // tuple, which is element 1 of the tuple the walk receives.
@@ -10746,7 +10820,7 @@ TEST_F(CodegenTest, TupleWalkFieldsHasACaseForEachTupleTypeAWalkReceives)
       ASSERT_EQ(calls.size(), 1u);
       ASSERT_NE(calls[0]->getCalledFunction(), nullptr);
       ASSERT_EQ(calls[0]->getCalledFunction()->getName(), "pony_traceknown");
-      EXPECT_EQ(global_name(calls[0]->getArgOperand(2)), "Foo_Desc");
+      EXPECT_EQ(global_name(calls[0]->getArgOperand(2)), "Foo$Desc");
       auto* load = llvm::dyn_cast<llvm::LoadInst>(calls[0]->getArgOperand(1));
       ASSERT_NE(load, nullptr);
       auto* inner = llvm::dyn_cast<llvm::GetElementPtrInst>(
@@ -10770,13 +10844,13 @@ TEST_F(CodegenTest, TupleWalkFieldsHasACaseForEachTupleTypeAWalkReceives)
     }
 
     // The actor's element, traced with its descriptor and the walk's mode.
-    expect_trace("t2_Act_tag_U64_val", "pony_traceknown", "Act_Desc");
+    expect_trace("t2_Act_tag_U64_val", "pony_traceknown", "Act$Desc");
 
     // Foo's element only: nothing for an inline tuple with no traced element
     // or for None.
     expect_trace("t2_t2_None_val_U8_val_Foo_val", "pony_traceknown",
-      "Foo_Desc");
-    expect_trace("t2_None_val_Foo_val", "pony_traceknown", "Foo_Desc");
+      "Foo$Desc");
+    expect_trace("t2_None_val_Foo_val", "pony_traceknown", "Foo$Desc");
 
     {
       SCOPED_TRACE("abstract element");
@@ -11083,10 +11157,10 @@ TEST_F(CodegenTest, TraceHolderKeysIgnoreMemberOrderOutsideTypeArguments)
     EXPECT_EQ(a == b, expected);
   };
 
-  same("Isect1_Trace", "Isect2_Trace", true);
-  same("Tuple1_Trace", "Tuple2_Trace", true);
-  same("Arg1_Trace", "Arg2_Trace", false);
-  same("Alias1_Trace", "Alias2_Trace", false);
+  same("Isect1$Trace", "Isect2$Trace", true);
+  same("Tuple1$Trace", "Tuple2$Trace", true);
+  same("Arg1$Trace", "Arg2$Trace", false);
+  same("Alias1$Trace", "Alias2$Trace", false);
 }
 
 // One forwarding method can stand for methods of several traits, which can
@@ -11120,7 +11194,7 @@ TEST_F(CodegenTest, ForwardingMethodHasAttributesOnlyForItsReceiver)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* fn = module->getFunction("C_ref_f_ooCW");
+  auto* fn = module->getFunction("C$ref_f_ooCW");
   ASSERT_NE(fn, nullptr);
   ASSERT_FALSE(fn->isDeclaration());
   EXPECT_GT(fn->getArg(0)->getDereferenceableBytes(), (uint64_t)0);
@@ -11131,7 +11205,7 @@ TEST_F(CodegenTest, ForwardingMethodHasAttributesOnlyForItsReceiver)
     EXPECT_EQ(fn->getArg(i)->getDereferenceableBytes(), (uint64_t)0) << i;
   }
 
-  auto* own = module->getFunction("C_ref_own_oW");
+  auto* own = module->getFunction("C$ref_own_oW");
   ASSERT_NE(own, nullptr);
   EXPECT_TRUE(own->getArg(1)->hasNoAliasAttr());
   EXPECT_GT(own->getArg(1)->getDereferenceableBytes(), (uint64_t)0);
@@ -11174,7 +11248,7 @@ TEST_F(CodegenTest, SendToForwardingDispatchCaseIsInlined)
   TEST_COMPILE(src);
 
   auto* create = find_defined_function_with_prefix(
-    *llvm::unwrap(compile->module), "Main_tag_create");
+    *llvm::unwrap(compile->module), "Main$tag_create");
   ASSERT_NE(create, nullptr);
   EXPECT_TRUE(traces_send(create));
 }
@@ -11204,8 +11278,8 @@ TEST_F(CodegenTest, SendToAnotherTraitsForwardingDispatchCaseCallsSender)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* foo = find_defined_function_with_prefix(*module, "Main_ref_send_foo");
-  auto* bar = find_defined_function_with_prefix(*module, "Main_ref_send_bar");
+  auto* foo = find_defined_function_with_prefix(*module, "Main$ref_send_foo");
+  auto* bar = find_defined_function_with_prefix(*module, "Main$ref_send_bar");
   ASSERT_NE(foo, nullptr);
   ASSERT_NE(bar, nullptr);
   EXPECT_NE(traces_send(foo), traces_send(bar));
@@ -11252,7 +11326,7 @@ TEST_F(CodegenTest, ReorderedUnionWithAnotherTraceTypeCallsSender)
 
     auto* module = llvm::unwrap(compile->module);
     auto* create = find_defined_function_with_prefix(*module,
-      "Main_tag_create");
+      "Main$tag_create");
     ASSERT_NE(create, nullptr);
     EXPECT_FALSE(traces_send(create));
   }
@@ -11281,7 +11355,7 @@ TEST_F(CodegenTest, TraitCallWithAnotherTupleTypeIsDirect)
   TEST_COMPILE(src);
 
   auto* module = llvm::unwrap(compile->module);
-  auto* run = find_defined_function_with_prefix(*module, "Main_box_run");
+  auto* run = find_defined_function_with_prefix(*module, "Main$box_run");
   ASSERT_NE(run, nullptr);
 
   size_t direct = 0;
@@ -11299,7 +11373,7 @@ TEST_F(CodegenTest, TraitCallWithAnotherTupleTypeIsDirect)
       // different LLVM types.
       llvm::StringRef name = call->getCalledOperand()->getName();
 
-      if(name.starts_with("C_val_f_") || name.starts_with("D_val_f_"))
+      if(name.starts_with("C$val_f_") || name.starts_with("D$val_f_"))
         direct++;
     }
   }
@@ -11343,7 +11417,7 @@ TEST_F(CodegenTest, TraceHolderTraitSendWithReorderedUnionIsInlined)
 
     auto* module = llvm::unwrap(compile->module);
     auto* create = find_defined_function_with_prefix(*module,
-      "Main_tag_create");
+      "Main$tag_create");
     ASSERT_NE(create, nullptr);
 
     if(fallback)
@@ -11352,7 +11426,7 @@ TEST_F(CodegenTest, TraceHolderTraitSendWithReorderedUnionIsInlined)
       continue;
     }
 
-    auto* dispatch = find_defined_function_with_prefix(*module, "A_Dispatch");
+    auto* dispatch = find_defined_function_with_prefix(*module, "A$Dispatch");
     ASSERT_NE(dispatch, nullptr);
     auto sent = holder_calls(compile, create);
     ASSERT_EQ(sent.size(), 1u);
@@ -11384,7 +11458,7 @@ TEST_F(CodegenTest, AddressofGenericBehaviourPointsAtItsInstantiation)
   {
     SCOPED_TRACE(arg);
     auto* reg = find_defined_function_with_prefix(*module,
-      ("Caller_val_reg__" + arg + "_val").c_str());
+      ("Caller$val_reg__" + arg + "_val").c_str());
     ASSERT_NE(reg, nullptr);
 
     std::vector<std::string> pointers;
@@ -11405,7 +11479,7 @@ TEST_F(CodegenTest, AddressofGenericBehaviourPointsAtItsInstantiation)
 
     ASSERT_EQ(pointers.size(), 1u);
     EXPECT_TRUE(llvm::StringRef(pointers[0]).starts_with(
-      "Act_tag_id__" + arg + "_val")) << pointers[0];
+      "Act$tag_id__" + arg + "_val")) << pointers[0];
     EXPECT_TRUE(llvm::StringRef(pointers[0]).ends_with("__send"))
       << pointers[0];
   }

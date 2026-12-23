@@ -10,6 +10,11 @@ PONY_EXTERN_C_BEGIN
 /// than that is in the name as a reference.
 #define GENNAME_MAX_ALIAS_DEPTH 64
 
+/// The symbol of the runtime_override_defaults method of Main, which the
+/// runtime calls. Main_runtime_override_defaults_oo in
+/// src/libponyrt/sched/start.c has to be the same, or programs don't link.
+#define GENNAME_RUNTIME_OVERRIDE_DEFAULTS "Main_runtime_override_defaults_oo"
+
 const char* genname_type(ast_t* ast, strtable_t* strtab);
 
 const char* genname_type_and_cap(ast_t* ast, strtable_t* strtab);
@@ -40,6 +45,11 @@ const char* genname_descriptor(const char* type, strtable_t* strtab);
 const char* genname_instance(const char* type, strtable_t* strtab);
 
 const char* genname_fun(token_id cap, const char* name, ast_t* typeargs,
+  strtable_t* strtab);
+
+/// The symbol of a method. `type` is the name of the method's type, and
+/// `mangled_name` is from the method's reach_method_t.
+const char* genname_method(const char* type, const char* mangled_name,
   strtable_t* strtab);
 
 const char* genname_be(const char* name, strtable_t* strtab);
