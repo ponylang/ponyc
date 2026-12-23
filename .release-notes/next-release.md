@@ -13530,3 +13530,7 @@ To fix it, pass the argument:
 
 The errors for code that uses the field after the `consume`, such as "Cannot reference consumed field or a field of the same type after consume or in any function called", now name the field in their Info line: "'f' is consumed here". Before, the line said "field consumed here". `ponyc` now reports each such place in the assignment. Before, it reported only the first one. In a called method, it still reports only the first place for each consumed field.
 
+## Fix pony-lsp using the wrong columns after a character that isn't ASCII
+
+If a line had a character like `é` or `☺` in it, pony-lsp used the wrong columns for everything after it on that line. A rename changed the wrong code there, an error was marked too far to the right, and hover or go to definition could be about something other than what's at your cursor. Now the columns are right. Only an error far into a very long line, after more than 1,000 bytes, can still be marked too far to the right.
+
