@@ -20161,6 +20161,88 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisRepeatUnreachedElseAndSeqInit)
   TEST_COMPILE(src);
 }
 
+TEST_F(VerifyTest, ThisInUnreachedRepeatConditionIsComplete)
+{
+  // Nothing runs these conditions, so it doesn't matter that x isn't assigned
+  // when `this` is used in them.
+  for(const char* create : {
+    "repeat break until this.set() end; x = 1",
+    "repeat break until set() end; x = 1",
+    "repeat break until (let c: C ref = this; b) end; x = 1",
+    "repeat break until (repeat None until this.set() end; b) end; x = 1",
+    "repeat break until (let o = object let c: C ref = this end; b) end; x = 1",
+    "x = repeat break 1 until this.set() end",
+    // The expr pass finds that every case jumps away.
+    "repeat match b | true => x = 1; return | false => x = 2; return end "
+      "until this.set() end"})
+  {
+    for(const char* entity : {"class", "actor", "struct"})
+    {
+      SCOPED_TRACE(create);
+      SCOPED_TRACE(entity);
+      TearDown();
+      SetUp();
+
+      std::string src = std::string(entity) + " C\n"
+        "  var x: U8\n"
+        "  new create(b: Bool) => " + create + "\n"
+        "  fun ref set(): Bool => true";
+
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(VerifyTest, ThisInUnreachedRepeatConditionOfFieldInitialiserIsComplete)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U8 = repeat break 1 until (let c: C ref = this; true) end\n"
+    "  var y: U8 = repeat break 1 until set() end\n"
+    "  fun ref set(): Bool => true";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ThisOfActorLiteralInUnreachedRepeatConditionIsIncomplete)
+{
+  // The actor literal's initialiser runs in its own constructor, where `this`
+  // is the literal.
+  const char* src =
+    "class C\n"
+    "  new create() =>\n"
+    "    repeat break until\n"
+    "      let o = object\n"
+    "        let a: Any ref = this\n"
+    "        be b() => None\n"
+    "      end\n"
+    "      true\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(VerifyTest, ThisInReachedRepeatConditionIsIncomplete)
+{
+  for(const char* create : {
+    "repeat None until this.set() end; x = 1",
+    "repeat if b then continue end; x = 1; return until this.set() end; x = 2",
+    // Nothing runs the outer condition, but this one isn't in it.
+    "repeat repeat None until this.set() end; x = 1; return until b end"})
+  {
+    SCOPED_TRACE(create);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("class C\n"
+      "  var x: U8\n"
+      "  new create(b: Bool) => ") + create + "\n"
+      "  fun ref set(): Bool => true";
+
+    TEST_ERRORS_1(src.c_str(), "receiver type is not a subtype of target type");
+  }
+}
+
 TEST_F(VerifyTest, ShortCircuitIncompleteThisRepeatUnreachedCondition)
 {
   // The match always jumps away, so the type of the loop is that of `this`, and
