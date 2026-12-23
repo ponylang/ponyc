@@ -34,6 +34,7 @@ primitive \nodoc\ _RenameIntegrationTests is TestList
     test(_PrepareRenameStdlibTest.create(server))
     test(_RenameSpecializedMethodTest.create(server))
     test(_RenameReplacedVersionTest.create(server))
+    test(_RenameSplitVersionsTest.create(server))
     test(_RenameNextToCompilerCodeTest.create(server))
     test(_RenameUnnamedCallsTest.create(server))
 
@@ -717,6 +718,86 @@ class \nodoc\ iso _RenameReplacedVersionTest is UnitTest
             (35, 6, 35, 10, 1)
             (38, 6, 38, 10, 1)
             (39, 21, 39, 25, 2) ]) ])
+
+class \nodoc\ iso _RenameSplitVersionsTest is UnitTest
+  """
+  `RenameSplitClass` has a version of `kind` and of `size`, and it inherits the
+  others from a trait in another file. The code of its versions belongs to the
+  file it is written in, and all versions have to have the same name.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/split_versions"
+
+  fun apply(h: TestHelper) =>
+    let workspace_dir = Path.join(Path.dir(__loc.file()), "workspace")
+    let split_class = "rename/split_class.pony"
+    let kind: Array[(String, I64, I64, I64, I64)] val =
+      [ ("split_trait.pony", 1, 6, 1, 10)
+        ("split_class.pony", 2, 4, 2, 8)
+        ("split_class.pony", 6, 6, 6, 10) ]
+    let size: Array[(String, I64, I64, I64, I64)] val =
+      [ ("split_trait.pony", 2, 6, 2, 10)
+        ("split_trait.pony", 3, 6, 3, 10)
+        ("split_class.pony", 4, 6, 4, 10) ]
+    _RunLspChecks(
+      h,
+      _server,
+      split_class,
+      [ _RenameChecker(
+          11,
+          6,
+          "octet",
+          [ ("split_class.pony", 7, 38, 7, 42)
+            ("split_class.pony", 11, 6, 11, 10) ])
+        _RenameChecker(6, 6, "sort", kind)
+        _RenameChecker(2, 4, "sort", kind)
+        _RenameChecker(4, 6, "length", size)
+        _RefsChecker(
+          11,
+          6,
+          [("split_class.pony", 7, 38, 7, 42)]
+          where include_declaration = false)
+        _DocHighlightChecker(
+          11,
+          6,
+          [ (7, 38, 7, 42, 2)
+            (11, 6, 11, 10, 1) ])
+        _DocHighlightChecker(
+          6,
+          6,
+          [ (2, 4, 2, 8, 2)
+            (6, 6, 6, 10, 1) ])
+        _CHierCallsChecker(
+          Methods.call_hierarchy().incoming_calls(),
+          "from",
+          Uris.from_path(Path.join(workspace_dir, split_class)),
+          (11, 6),
+          [ _CHierExpected(
+              _CHierItem(
+                "kind",
+                6,
+                "RenameSplitClass",
+                workspace_dir,
+                split_class,
+                (6, 6, 6, 10),
+                (6, 2, 8, 14)),
+              [(7, 38, 7, 42)]) ])
+        _FoldingRangeChecker(
+          [ (0, 8)     // class RenameSplitClass
+            (1, 2)     // call_kind
+            (6, 8)     // kind
+            (10, 11) ]) ]) // primitive RenameSplitNames
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/split_trait.pony",
+      [ _RenameChecker(1, 6, "sort", kind)
+        _RenameChecker(2, 6, "length", size)
+        _RenameChecker(3, 6, "length", size) ])
 
 class \nodoc\ iso _RenameNextToCompilerCodeTest is UnitTest
   """

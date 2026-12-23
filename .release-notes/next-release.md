@@ -13218,7 +13218,7 @@ Rename in pony-lsp could change code that isn't the name. If you renamed a const
 
 Rename now only changes places that have the old name in the source. If you rename a method like `create`, a call like `Foo(1)` stays as it is, and you have to change it yourself. The compiler usually reports these calls. It doesn't if the type gets another method with the old name, like the `eq` from `Equatable`. If pony-lsp can't find a declaration with the name in the source, you get an error.
 
-Rename also missed some places. Now it finds all versions of a specialized method, unless they are in two files. It finds the declaration of a method that a type inherits, and variables in `for`, `with` and `match`. Find references and document highlight had the same problems. For a call like `a + b`, they now show the operator. Go to definition on a call to a specialized method now shows every version.
+Rename also missed some places. Now it finds all versions of a specialized method. It finds the declaration of a method that a type inherits, and variables in `for`, `with` and `match`. Find references and document highlight had the same problems. For a call like `a + b`, they now show the operator. Go to definition on a call to a specialized method now shows every version.
 
 All versions of a specialized method were missing from the outline and the workspace symbols, and you couldn't fold them. Now each version is there and has a fold.
 

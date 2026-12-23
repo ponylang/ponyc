@@ -108,12 +108,12 @@ class val PositionIndex
     """
     Custom traversal for building the position index.
 
-    Unlike AST.visit(), which filters children by the parent's source file,
-    this checks each node against the file's source and always recurses
-    into children. This is necessary because type alias reification grafts
-    definition nodes (TK_TYPEARGS, TK_ID) that retain the stdlib source, so
-    user-authored nodes appear as descendants of foreign-source parents. The
-    parent-relative filter in AST.visit() skips the foreign parent and never
+    AST.visit() skips a node from another file with everything below it, unless
+    it's a TK_METHODGROUP. This checks each node against the file's source and
+    always recurses into children. This is necessary because type alias
+    reification grafts definition nodes (TK_TYPEARGS, TK_ID) that retain the
+    stdlib source, so user-authored nodes appear as descendants of
+    foreign-source parents. AST.visit() skips the foreign parent and never
     reaches the user's nodes underneath.
 
     Like AST.visit(), it skips code a type holds because it inherited it

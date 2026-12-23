@@ -492,8 +492,24 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     fields and lambda captures (the anonymous type holds the declared `TK_FLET`/
     `TK_FVAR`/`TK_EMBED` nodes, and user-authored initialiser expressions are
     still visited).
+
+    Skips a node that is from another file than its parent, with everything
+    below it. The exception is a `TK_METHODGROUP`: it can have the position of a
+    method in another file and hold versions of the method that are written in
+    the file of its parent. The visitor gets those versions, but not the group.
+    To find every group of a type, look at the members of the type.
     """
-    let source' = source_file()
+    _visit_children(visitor, source_file())
+
+  fun _visit_children(
+    visitor: ASTVisitor ref,
+    source': (String val | None))
+    : VisitResult
+  =>
+    """
+    Visit the child nodes like `visit`, but compare their file with `source'`.
+    For a `TK_METHODGROUP` from another file, that isn't the file of the group.
+    """
     // skip nodes not being set i.e. TK_NONE
     let filter_none: Bool =
       match id()
@@ -540,6 +556,10 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
           if visitor.leave(child') is Stop then
             return Stop
           end
+        end
+      elseif child'.id() == TokenIds.tk_methodgroup() then
+        if child'._visit_children(visitor, source') is Stop then
+          return Stop
         end
       end
     end

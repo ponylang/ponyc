@@ -235,8 +235,8 @@ class ref _ReferenceTarget
 
 class ref _VersionJoiner is ASTVisitor
   """
-  If a group has a declaration of a target, adds the other versions in the group
-  to the target.
+  If a type has a declaration of a target in a group of versions, adds the other
+  versions in the group to the target.
   """
   let _target: _ReferenceTarget
 
@@ -244,8 +244,18 @@ class ref _VersionJoiner is ASTVisitor
     _target = target
 
   fun ref visit(ast: AST box): VisitResult =>
-    if ast.id() != TokenIds.tk_methodgroup() then return Continue end
-    let versions = Members.versions(AST(ast.raw, ast.strtab))
+    // A visit skips a group that has its position in another file, so get the
+    // groups from the type.
+    if not TokenIds.is_entity(ast.id()) then return Continue end
+    try
+      for member in ast(4)?.children() do
+        if member.id() == TokenIds.tk_methodgroup() then _join(member) end
+      end
+    end
+    Continue
+
+  fun ref _join(group: AST) =>
+    let versions = Members.versions(group)
     for version in versions.values() do
       if _target.is_declaration(version) then
         for other in versions.values() do
@@ -256,4 +266,3 @@ class ref _VersionJoiner is ASTVisitor
         break
       end
     end
-    Continue

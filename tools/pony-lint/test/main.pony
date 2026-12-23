@@ -511,6 +511,7 @@ actor \nodoc\ Main is TestList
     test(_TestExhaustiveMatchOnlyForProvider)
     test(_TestExhaustiveMatchLiteralOnlyForProvider)
     test(_TestExhaustiveMatchOwnMethodBesideTrait)
+    test(_TestExhaustiveMatchSpecializedInheritedMethod)
 
     // TestListNodoc tests
     test(_TestTestListNodocFlagged)
