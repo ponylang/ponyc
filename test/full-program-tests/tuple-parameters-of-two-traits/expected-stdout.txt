@@ -1,0 +1,14 @@
+string a 1
+foo 2
+3 string b 4 5
+6 foo 7 8
+string d 11
+foo 12
+string e 13
+foo 14
+string f 15
+foo 16
+string c 9
+foo 10
+string g 17
+foo 18

@@ -359,8 +359,10 @@ static reach_type_t* only_number(reach_type_t* t)
 }
 
 // This has to follow the cases in gen_assign_cast. If it's false for a
-// conversion that gen_assign_cast can do, a valid call can run a trap. If it's
-// true for one that gen_assign_cast can't do, ponyc crashes or never finishes.
+// conversion that gen_assign_cast can do, a valid call can run a trap, or
+// gen_unbox_tuple can leave out the case for a valid value, which is undefined
+// behavior. If it's true for one that gen_assign_cast can't do, ponyc crashes
+// or never finishes.
 bool can_assign_cast(reach_type_t* from, reach_type_t* to)
 {
   LLVMTypeRef from_type = ((compile_type_t*)from->c_type)->use_type;
@@ -414,24 +416,6 @@ bool can_assign_cast(reach_type_t* from, reach_type_t* to)
   return true;
 }
 
-// Whether a boxed tuple with sub's descriptor can be a value of t. A match can
-// accept a tuple of any reach type that is the same type as a subtype of t.
-static bool may_be_boxed_tuple_of(compile_t* c, reach_type_t* sub,
-  reach_type_t* t)
-{
-  reach_type_t* s = sub;
-
-  do
-  {
-    if(is_subtype_ignore_cap(s->ast, t->ast, NULL, c->opt))
-      return true;
-
-    s = s->next_same;
-  } while(s != sub);
-
-  return false;
-}
-
 LLVMValueRef gen_unbox_tuple(compile_t* c, reach_type_t* t,
   LLVMValueRef r_value)
 {
@@ -442,9 +426,11 @@ LLVMValueRef gen_unbox_tuple(compile_t* c, reach_type_t* t,
   reach_type_t* sub;
   size_t i = HASHMAP_BEGIN;
 
+  // Don't use the subtypes of a static type instead. Several methods can share
+  // a forwarding method, and it has the types of only one of them.
   while((sub = reach_types_next(&c->reach->types, &i)) != NULL)
   {
-    if((sub->underlying == TK_TUPLETYPE) && may_be_boxed_tuple_of(c, sub, t))
+    if((sub->underlying == TK_TUPLETYPE) && can_assign_cast(sub, t))
       tuple_switch_case(c, &s, sub);
   }
 

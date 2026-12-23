@@ -1510,18 +1510,18 @@ TEST_F(ReachTest, UnionReachedMethod)
   ASSERT_TRUE(found);
 }
 
-// Return the mangled name of one reached method called `method_name` on the
-// reached type `type_name`, or NULL if the type or method wasn't reached.
+// Return the representation name of one reached method called `method_name` on
+// the reached type `type_name`, or NULL if the type or method wasn't reached.
 //
 // A `box`/`tag` fun is reached under several receiver caps (box/ref/val), each
-// a distinct entry in `r_mangled` with a cap-PREFIXED mangle (`box_f_...` vs
-// `val_f_...`) — so the entries do NOT share a full mangled name and the one
+// a distinct entry in `r_mangled` with a cap-PREFIXED name (`box_f_...` vs
+// `val_f_...`) — so the entries do NOT share a full name and the one
 // `reach_mangled_next` returns first is an arbitrary pick among them. That is
-// fine for the mangling tests below, which only inspect the mangle SUFFIX (the
-// `_p` marker, the trailing result-type character) and cross-method
-// relationships, both invariant across the cap variants. Do not use this to
-// assert a full mangled string.
-static const char* any_mangled_name(reach_t* r, const char* type_name,
+// fine for the mangling tests below, which only inspect the SUFFIX (the `_p`
+// marker, the trailing result-type character) and cross-method relationships,
+// both invariant across the cap variants. Do not use this to assert the full
+// name of a method that isn't bare.
+static const char* any_representation_name(reach_t* r, const char* type_name,
   const char* method_name, pass_opt_t* opt)
 {
   reach_type_t* t = reach_type_name(r, type_name, opt);
@@ -1541,7 +1541,7 @@ static const char* any_mangled_name(reach_t* r, const char* type_name,
   if(m == NULL)
     return NULL;
 
-  return m->mangled_name;
+  return m->representation_name;
 }
 
 static bool ends_with(const char* s, const char* suffix)
@@ -1579,9 +1579,9 @@ TEST_F(ReachTest, MethodsOfOneTypeHaveDifferentMangledNames)
     "  fun val f(x: U8) => None\n"
     "  fun @val_f(x: U8) => None\n"
     "  fun @at_val_f(x: U8) => None\n"
-    "  fun send(p: (P, U8)) => None\n"
-    "  fun send_2(a: P, b: U8) => None\n"
-    "  fun send_2T(a: P, b: U8) => None\n"
+    "  fun send(): (P, U8) => (P, 0)\n"
+    "  fun send_2(a: P): U8 => 0\n"
+    "  fun send_2T(a: P): U8 => 0\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
@@ -1590,9 +1590,9 @@ TEST_F(ReachTest, MethodsOfOneTypeHaveDifferentMangledNames)
     "    P.f(0)\n"
     "    P.val_f(0)\n"
     "    P.at_val_f(0)\n"
-    "    P.send((P, 0))\n"
-    "    P.send_2(P, 0)\n"
-    "    P.send_2T(P, 0)\n"
+    "    P.send()\n"
+    "    P.send_2(P)\n"
+    "    P.send_2T(P)\n"
     "    Q.i()\n"
     "    Q.t()\n"
     "    let q = Q\n"
@@ -1698,8 +1698,107 @@ TEST_F(ReachTest, DifferentParametersGiveDifferentMangledNames)
     reach_method_t* m2 = reach_method(t2, TK_TAG, name, NULL, &opt);
     ASSERT_NE(m1, (void*)NULL) << name;
     ASSERT_NE(m2, (void*)NULL) << name;
-    EXPECT_STRNE(m1->mangled_name, m2->mangled_name);
+    // The mangled names of f also have the names of the tuple types, which
+    // differ even if the mangles don't.
+    EXPECT_STRNE(m1->representation_name, m2->representation_name);
   }
+}
+
+// A forwarding method boxes a tuple as the type of its own parameter. So
+// methods that take different tuples must not share one, though the tuples are
+// passed the same way.
+TEST_F(ReachTest, DifferentTupleParametersGiveDifferentMangledNames)
+{
+  const char* src =
+    "class val A\n"
+    "class val B\n"
+    "type TupleB is (B, U8)\n"
+
+    "trait val T1\n"
+    "  fun tuple(p: (A, U8)) => None\n"
+    "  fun alias(p: (A, U8)) => None\n"
+    "  fun second(x: A, p: (A, U8)) => None\n"
+    "  fun nested(p: (U8, (A, U8))) => None\n"
+    "  fun two(p: (A, U8), x: A, q: (B, U8)) => None\n"
+    "  fun number(p: (U8 val | U8 ref)) => None\n"
+    "  fun plain(x: A) => None\n"
+    "  fun union(x: ((A, U8) | None)) => None\n"
+
+    "trait val T2\n"
+    "  fun tuple(p: (B, U8)) => None\n"
+    "  fun alias(p: TupleB) => None\n"
+    "  fun second(x: A, p: (B, U8)) => None\n"
+    "  fun nested(p: (U8, (B, U8))) => None\n"
+    "  fun two(p: (B, U8), x: A, q: (A, U8)) => None\n"
+    "  fun number(p: (U16 val | U16 ref)) => None\n"
+    "  fun plain(x: B) => None\n"
+    "  fun union(x: (B | None)) => None\n"
+
+    "class val D1 is T1\n"
+    "class val D2 is T2\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t1: T1 = D1\n"
+    "    t1.tuple((A, 0))\n"
+    "    t1.alias((A, 0))\n"
+    "    t1.second(A, (A, 0))\n"
+    "    t1.nested((0, (A, 0)))\n"
+    "    t1.two((A, 0), A, (B, 0))\n"
+    "    t1.number(U8(0))\n"
+    "    t1.plain(A)\n"
+    "    t1.union(None)\n"
+    "    let t2: T2 = D2\n"
+    "    t2.tuple((B, 0))\n"
+    "    t2.alias((B, 0))\n"
+    "    t2.second(A, (B, 0))\n"
+    "    t2.nested((0, (B, 0)))\n"
+    "    t2.two((B, 0), A, (A, 0))\n"
+    "    t2.number(U16(0))\n"
+    "    t2.plain(B)\n"
+    "    t2.union(None)";
+
+  TEST_COMPILE(src, "reach");
+
+  reach_type_t* t1 = reach_type_name(compile->reach, "T1", &opt);
+  reach_type_t* t2 = reach_type_name(compile->reach, "T2", &opt);
+  ASSERT_NE(t1, (void*)NULL);
+  ASSERT_NE(t2, (void*)NULL);
+
+  auto method = [&](reach_type_t* t, const char* name) -> reach_method_t*
+  {
+    return reach_method(t, TK_VAL, stringtab(opt.strtab, name), NULL, &opt);
+  };
+
+  auto mangled = [&](reach_type_t* t, const char* name) -> std::string
+  {
+    reach_method_t* m = method(t, name);
+    return (m != NULL) ? m->mangled_name : "";
+  };
+
+  for(const char* name : {"tuple", "alias", "second", "nested", "two"})
+  {
+    reach_method_t* m1 = method(t1, name);
+    reach_method_t* m2 = method(t2, name);
+    ASSERT_NE(m1, (void*)NULL) << name;
+    ASSERT_NE(m2, (void*)NULL) << name;
+    EXPECT_STRNE(m1->mangled_name, m2->mangled_name) << name;
+    EXPECT_STREQ(m1->representation_name, m2->representation_name) << name;
+  }
+
+  EXPECT_EQ(mangled(t1, "second"), "val_second_o2ToCo.t2_A_val_U8_val.");
+  EXPECT_EQ(mangled(t2, "alias"), "val_alias_2ToCo.t2_B_val_U8_val.");
+  EXPECT_EQ(mangled(t1, "two"),
+    "val_two_2ToCo2ToCo.t2_A_val_U8_val..t2_B_val_U8_val.");
+
+  // A forwarding method doesn't box these arguments. A boxed number is unboxed
+  // as the type that it goes to.
+  EXPECT_EQ(mangled(t1, "number"), "val_number_oo");
+  EXPECT_EQ(mangled(t2, "number"), "val_number_oo");
+  EXPECT_EQ(mangled(t1, "plain"), "val_plain_oo");
+  EXPECT_EQ(mangled(t2, "plain"), "val_plain_oo");
+  EXPECT_EQ(mangled(t1, "union"), "val_union_oo");
+  EXPECT_EQ(mangled(t2, "union"), "val_union_oo");
 }
 
 // Checks the rules for type mangles that make_mangled_name gives.
@@ -2153,7 +2252,8 @@ TEST_F(ReachTest, MethodNamesUseTheirTypesMangles)
         else if((m->cap == TK_AT) && !reach_method_is_bare_void(m))
           expected += "_v";
 
-        EXPECT_STREQ(m->mangled_name, expected.c_str()) << "in " << t->name;
+        EXPECT_STREQ(m->representation_name, expected.c_str())
+          << "in " << t->name;
       }
     }
   }
@@ -2166,7 +2266,8 @@ TEST_F(ReachTest, MethodNamesUseTheirTypesMangles)
     const char* name;
   } cases[] = {
     {"R1", TK_VAL, "f", "val_f_2ToC"}, {"H1", TK_VAL, "h", "val_h_2ToC_p"},
-    {"P1", TK_VAL, "g", "val_g_2ToCo"},
+    {"P1", TK_VAL, "g",
+      "val_g_2ToCo.t2_u3_P1_val_None_val_String_val_U8_val."},
     {"U128", TK_VAL, "bswap", "val_bswap_Q"},
     {"B1", TK_AT, "b", "b_2ToC_v"}, {"Q1", TK_VAL, "q", "val_q_2Tdi"}
   };
@@ -2230,10 +2331,10 @@ TEST_F(ReachTest, TupleMangleUnfoldsAliasesAndNestedTuples)
 
 // Partiality is part of a method's calling convention (a partial method returns
 // `{T, i1}`, a non-partial one returns `T`), so make_mangled_name encodes it: a
-// partial method gets a trailing `_p` and therefore mangles distinctly, lands
-// in its own vtable slot, and never shares a slot's calling convention with a
-// non-partial method. This guards that encoding directly rather than only
-// through the dispatch behaviour observed by full-program tests.
+// partial method's representation name ends in `_p`, so it mangles distinctly,
+// lands in its own vtable slot, and never shares a slot's calling convention
+// with a non-partial method. This guards that encoding directly rather than
+// only through the dispatch behaviour observed by full-program tests.
 TEST_F(ReachTest, PartialAndNonPartialMangleDistinctly)
 {
   const char* src =
@@ -2254,8 +2355,8 @@ TEST_F(ReachTest, PartialAndNonPartialMangleDistinctly)
 
   reach_t* reach = compile->reach;
 
-  const char* partial = any_mangled_name(reach, "C1", "f", &opt);
-  const char* non_partial = any_mangled_name(reach, "C2", "f", &opt);
+  const char* partial = any_representation_name(reach, "C1", "f", &opt);
+  const char* non_partial = any_representation_name(reach, "C2", "f", &opt);
 
   ASSERT_NE(partial, (void*)NULL);
   ASSERT_NE(non_partial, (void*)NULL);
@@ -2293,17 +2394,18 @@ TEST_F(ReachTest, BareVoidAndBareValueMangleDistinctly)
 
   reach_t* reach = compile->reach;
 
-  EXPECT_STREQ("f_o_v", any_mangled_name(reach, "C1", "f", &opt));
-  EXPECT_STREQ("f_o", any_mangled_name(reach, "C2", "f", &opt));
+  EXPECT_STREQ("f_o_v", any_representation_name(reach, "C1", "f", &opt));
+  EXPECT_STREQ("f_o", any_representation_name(reach, "C2", "f", &opt));
 
-  const char* ordinary = any_mangled_name(reach, "C3", "f", &opt);
+  const char* ordinary = any_representation_name(reach, "C3", "f", &opt);
   ASSERT_NE(ordinary, (void*)NULL);
   EXPECT_FALSE(ends_with(ordinary, "_v"));
 }
 
-// An unmarked mangle must not end in 'p' or 'v', or it could equal a marked
-// one. A non-internal method's mangle ends in its result type's mangle, so each
-// numeric type, Bool and an object type must have the character listed here.
+// An unmarked representation name must not end in 'p' or 'v', or it could equal
+// a marked one. A non-internal method's ends in its result type's mangle, so
+// each numeric type, Bool and an object type must have the character listed
+// here.
 // See the collision-free note in make_mangled_name.
 TEST_F(ReachTest, UnmarkedMangleNeverEndsInMarker)
 {
@@ -2351,7 +2453,8 @@ TEST_F(ReachTest, UnmarkedMangleNeverEndsInMarker)
 
   for(size_t i = 0; i < (sizeof(cases) / sizeof(cases[0])); i++)
   {
-    const char* mangled = any_mangled_name(reach, "R", cases[i].method, &opt);
+    const char* mangled = any_representation_name(reach, "R",
+      cases[i].method, &opt);
     ASSERT_NE(mangled, (void*)NULL) << "method " << cases[i].method;
 
     size_t len = strlen(mangled);
@@ -2372,9 +2475,9 @@ TEST_F(ReachTest, UnmarkedMangleNeverEndsInMarker)
 }
 
 // No reached type's mangle may end in 'p' or 'v', because an unmarked method's
-// mangle ends in its result type's mangle. See primitive_mangles in
-// reach.c. The tuple result forces a reached tuple type, whose mangle is built
-// from its elements' mangles.
+// representation name ends in its result type's mangle. See primitive_mangles
+// in reach.c. The tuple result forces a reached tuple type, whose mangle is
+// built from its elements' mangles.
 TEST_F(ReachTest, NoReachedTypeMangleEndsInMarker)
 {
   const char* src =
@@ -2441,8 +2544,8 @@ TEST_F(ReachTest, InteriorTraceKindMarkerDoesNotCollide)
 
   reach_t* reach = compile->reach;
 
-  const char* non_partial = any_mangled_name(reach, "C", "safe", &opt);
-  const char* partial = any_mangled_name(reach, "C", "risky", &opt);
+  const char* non_partial = any_representation_name(reach, "C", "safe", &opt);
+  const char* partial = any_representation_name(reach, "C", "risky", &opt);
 
   ASSERT_NE(non_partial, (void*)NULL);
   ASSERT_NE(partial, (void*)NULL);

@@ -667,9 +667,10 @@ static reach_method_t* devirt_candidate_method(compile_t* c,
   if(m_sub == NULL)
     return NULL;
 
-  // Differences like partiality change the mangled name and may require a
-  // forwarding wrapper with a different calling convention.
-  if(m_sub->mangled_name != m->mangled_name)
+  // Differences like partiality change the representation name and may require
+  // a forwarding wrapper with a different calling convention. The types of
+  // tuples in the mangled name don't matter: a direct call boxes nothing.
+  if(m_sub->representation_name != m->representation_name)
     return NULL;
 
   if(has_boxed_param_mismatch(m, m_sub))

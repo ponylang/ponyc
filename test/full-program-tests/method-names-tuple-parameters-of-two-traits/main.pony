@@ -1,6 +1,5 @@
-// Don't change the number or the nesting of the elements. Without a mark after
-// a tuple's element count, both parameter types would have the mangle 22oo22
-// followed by 22 o's.
+// The two traits' methods take the same elements in differently nested tuples,
+// so `C` needs a forwarding method for each of them.
 trait val T1
   fun f(p: (String, String, ((String, String), String), String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String, String)): String
 

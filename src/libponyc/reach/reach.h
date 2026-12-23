@@ -48,6 +48,11 @@ struct reach_method_t
   const char* mangled_name;
   const char* full_name;
 
+  // The mangled name without the types of tuple parameters. Methods with one
+  // representation name take their parameters and return their result with the
+  // same representations, except that a class's constructor returns nothing.
+  const char* representation_name;
+
   token_id cap;
   deferred_reification_t* fun;
   ast_t* typeargs;
@@ -137,11 +142,28 @@ struct reach_type_t
   const char* mangle;
   ast_t* ast;
   ast_t* ast_cap;
+
+  // Copies of `ast` without and with ^ on each `iso` and `trn` type inside it.
+  // NULL if the copy has no change. The name of a reach type leaves out ^, so
+  // all three types have this reach type.
+  ast_t* ast_plain;
+  ast_t* ast_ephemeral;
+
   token_id underlying;
 
   reach_method_names_t methods;
   reach_method_t* bare_method;
+
+  // The concrete types whose objects a call on this type can reach, or, for a
+  // concrete type, its supertypes.
   reach_type_cache_t subtypes;
+
+  // For a concrete type, the types in `subtypes` that a match accepts its
+  // objects as. The others are supertypes only for calls. They are there
+  // because a type that differs in ^ from this one, or from the supertype, has
+  // the same reach type.
+  reach_type_cache_t match_supertypes;
+
   uint32_t type_id;
   uint32_t vtable_size;
   bool can_be_boxed;
@@ -201,11 +223,11 @@ typedef struct reach_t
   // the build.
   bool limit_exceeded;
 
-  // The pairs of a concrete type and an abstract type whose subtype check
-  // the recursion-divergence guard stopped. reach_finish tries them again.
-  struct reach_stopped_pair_t* stopped;
-  size_t stopped_count;
-  size_t stopped_size;
+  // The pairs of a concrete type and an abstract type that aren't subtypes by
+  // the check of their ASTs, but can get an edge in reach_finish.
+  struct reach_pending_pair_t* pending;
+  size_t pending_count;
+  size_t pending_size;
 } reach_t;
 
 /// Allocate a new set of reachable types.
@@ -255,6 +277,9 @@ bool reach_same_type(reach_type_t* a, reach_type_t* b);
 
 /// Returns whether reach recorded `concrete` as a subtype of `abstract`.
 bool reach_has_subtype(reach_type_t* abstract, reach_type_t* concrete);
+
+/// Returns whether a match on `abstract` accepts an object of `concrete`.
+bool reach_matches(reach_type_t* abstract, reach_type_t* concrete);
 
 /** The reach type whose instance a primitive has. Reach types that are the same
  * type share one instance, so `is` is true for them.

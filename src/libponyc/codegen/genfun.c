@@ -1,6 +1,7 @@
 #include "genfun.h"
 #include "genmutate.h"
 #include "genname.h"
+#include "genbox.h"
 #include "gencall.h"
 #include "gentrace.h"
 #include "gencontrol.h"
@@ -1078,15 +1079,30 @@ static bool genfun_allocator(compile_t* c, reach_type_t* t)
 }
 
 // Cast an argument or the result of a forwarding method from the type `from` to
-// l_type, the type of `to`. Methods of several supertypes can share the
-// forwarding method, so a boxed tuple can be one that `from` can't hold.
+// l_type, the type of `to`.
+//
+// Methods of several supertypes can share the forwarding method, and it has the
+// types of one of them. So a boxed value can be one that the forwarding
+// method's type doesn't allow. A boxed tuple is unboxed by its descriptor. A
+// boxed number is unboxed as `to`. For an argument, that is the type in the
+// method that the forwarding method calls. For a result, it's the same number
+// type in all the methods that share the forwarding method, because each number
+// type and Bool has a mangle of its own.
 static LLVMValueRef forward_value(compile_t* c, LLVMTypeRef l_type,
   reach_type_t* to, LLVMValueRef value, reach_type_t* from)
 {
+  bool boxed = LLVMGetTypeKind(LLVMTypeOf(value)) == LLVMPointerTypeKind;
+
+  if(boxed && is_machine_word(to->ast))
+  {
+    value = gen_unbox(c, to->ast_cap, value);
+    return gen_assign_cast(c, l_type, value, to->ast_cap);
+  }
+
   if((to->underlying != TK_TUPLETYPE) || (LLVMTypeOf(value) == l_type))
     return gen_assign_cast(c, l_type, value, from->ast_cap);
 
-  if(LLVMGetTypeKind(LLVMTypeOf(value)) == LLVMPointerTypeKind)
+  if(boxed)
     return gen_unbox_tuple(c, to, value);
 
   pony_assert(from->field_count == to->field_count);
@@ -1108,11 +1124,15 @@ static bool can_forward_value(reach_type_t* from, reach_type_t* to)
 {
   LLVMTypeRef from_type = ((compile_type_t*)from->c_type)->use_type;
   LLVMTypeRef to_type = ((compile_type_t*)to->c_type)->use_type;
+  bool boxed = LLVMGetTypeKind(from_type) == LLVMPointerTypeKind;
+
+  if(boxed && is_machine_word(to->ast))
+    return true;
 
   if((to->underlying != TK_TUPLETYPE) || (from_type == to_type))
     return can_assign_cast(from, to);
 
-  if(LLVMGetTypeKind(from_type) == LLVMPointerTypeKind)
+  if(boxed)
     return true;
 
   if((from->underlying != TK_TUPLETYPE) ||
@@ -1171,9 +1191,6 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
   // with its name, and from there to types that don't implement the other
   // members. So m can be for a call that never has a t as its receiver, and t's
   // own method can't always take that call.
-  //
-  // TODO(#8205): a valid call can still run the trap. Methods with one mangled
-  // name share m, and m has the signature of the first one that reach found.
   if(!can_forward(t, m, m2))
   {
     codegen_debugloc(c, m->fun->ast);
@@ -1235,12 +1252,26 @@ static bool genfun_forward(compile_t* c, reach_type_t* t,
 
       if(c_m2->is_partial)
       {
-        // Both partial: unwrap target result, cast, re-wrap.
-        LLVMValueRef error_flag = unwrap_error(c, ret);
-        LLVMValueRef value = unwrap_result(c, ret);
-        value = forward_value(c, unwrapped, m->result, value, m2->result);
-        value = wrap_result(c, value, error_flag);
-        genfun_build_ret(c, value);
+        if(LLVMTypeOf(ret) != r_type)
+        {
+          // After an error the result is undefined, and a cast can read
+          // through it. So cast only when there's no error.
+          LLVMBasicBlockRef error_block = codegen_block(c, "forward_error");
+          LLVMBasicBlockRef value_block = codegen_block(c, "forward_value");
+          LLVMBuildCondBr(c->builder, unwrap_error(c, ret), error_block,
+            value_block);
+
+          LLVMPositionBuilderAtEnd(c->builder, error_block);
+          genfun_build_ret(c, wrap_result(c, LLVMGetUndef(unwrapped),
+            LLVMConstInt(c->i1, 1, false)));
+
+          LLVMPositionBuilderAtEnd(c->builder, value_block);
+          LLVMValueRef value = forward_value(c, unwrapped, m->result,
+            unwrap_result(c, ret), m2->result);
+          ret = wrap_result(c, value, LLVMConstInt(c->i1, 0, false));
+        }
+
+        genfun_build_ret(c, ret);
       }
       else
       {
