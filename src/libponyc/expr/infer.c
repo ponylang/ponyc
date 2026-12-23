@@ -206,6 +206,26 @@ bool infer_bindable_position(ast_t* type, ast_t* typeparams)
   }
 }
 
+static bool has_default_typearg(ast_t* typeparams)
+{
+  for(ast_t* typeparam = ast_child(typeparams); typeparam != NULL;
+    typeparam = ast_sibling(typeparam))
+  {
+    if(ast_id(ast_childidx(typeparam, 2)) != TK_NONE)
+      return true;
+  }
+
+  return false;
+}
+
+bool infer_uses_arg(ast_t* type, ast_t* typeparams)
+{
+  // At a position that isn't bindable, an argument can only reject a default.
+  return infer_bindable_position(type, typeparams) ||
+    (has_default_typearg(typeparams) &&
+    type_mentions_typeparams(type, typeparams));
+}
+
 static bool antecedent_typeparam_safe(ast_t* type, ast_t* typeparams)
 {
   ast_t* constraint = typeparam_constraint(type);
@@ -2214,117 +2234,4 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
     ponyint_pool_free_size(arg_count * sizeof(bool), dep_cache);
 
   return typeargs;
-}
-
-// Whether each type parameter in `a` and the one at its position in `b` accept
-// only type arguments with one capability, the same for both, and have no
-// default.
-static bool accept_same_cap(ast_t* a, ast_t* a_refs, ast_t* b, ast_t* b_refs)
-{
-  if((ast_id(a) == TK_NONE) || (ast_childcount(a) != ast_childcount(b)))
-    return false;
-
-  ast_t* a_ref = ast_child(a_refs);
-  ast_t* b_ref = ast_child(b_refs);
-  b = ast_child(b);
-
-  for(a = ast_child(a); a != NULL; a = ast_sibling(a))
-  {
-    if((ast_id(ast_childidx(a, 2)) != TK_NONE) ||
-      (ast_id(ast_childidx(b, 2)) != TK_NONE) ||
-      (type_cap(a_ref) != type_cap(b_ref)))
-      return false;
-
-    switch(type_cap(a_ref))
-    {
-      case TK_REF:
-      case TK_VAL:
-      case TK_BOX:
-      case TK_TAG:
-        break;
-
-      default:
-        return false;
-    }
-
-    a_ref = ast_sibling(a_ref);
-    b = ast_sibling(b);
-    b_ref = ast_sibling(b_ref);
-  }
-
-  return true;
-}
-
-// Whether inference takes a type argument from the argument for `param`.
-static bool param_is_bindable(ast_t* param, ast_t* typeparams)
-{
-  return (param != NULL) &&
-    infer_bindable_position(ast_childidx(param, 1), typeparams);
-}
-
-// An argument has one type, and inference only changes the capability of that
-// type to fit the constraint (widen_direct_cap). A constraint with a concrete
-// capability accepts no other one (typearg_meets_constraint). So when both
-// methods take the argument in the same place, and their constraints have the
-// same concrete capability, there's only one type argument that inference can
-// give for both.
-bool infer_gives_same(pass_opt_t* opt, ast_t* typeargs,
-  deferred_reification_t* from, deferred_reification_t* to)
-{
-  for(ast_t* arg = ast_child(typeargs); arg != NULL; arg = ast_sibling(arg))
-  {
-    if(ast_id(arg) != TK_NOMINAL)
-      return false;
-  }
-
-  ast_t* from_typeparams = ast_childidx(from->ast, 2);
-  ast_t* to_typeparams = ast_childidx(to->ast, 2);
-  ast_t* from_refs = typeargs_naming_typeparams(from_typeparams);
-  ast_t* to_refs = typeargs_naming_typeparams(to_typeparams);
-  bool same = accept_same_cap(from_typeparams, from_refs, to_typeparams,
-    to_refs);
-
-  ast_free_unattached(to_refs);
-
-  if(!same)
-  {
-    ast_free_unattached(from_refs);
-    return false;
-  }
-
-  // Write the types of `to` with the type parameters of `from`.
-  deferred_reification_t* reify = deferred_reify_dup(to);
-  deferred_reify_add_method_typeparams(reify, to_typeparams, from_refs, opt);
-
-  ast_t* from_param = ast_child(ast_childidx(from->ast, 3));
-  ast_t* to_param = ast_child(ast_childidx(to->ast, 3));
-
-  while(same && ((from_param != NULL) || (to_param != NULL)))
-  {
-    if(param_is_bindable(from_param, from_typeparams) ||
-      param_is_bindable(to_param, to_typeparams))
-    {
-      same = (from_param != NULL) && (to_param != NULL);
-
-      if(same)
-      {
-        ast_t* from_type = deferred_reify(from, ast_childidx(from_param, 1),
-          opt);
-        ast_t* to_type = deferred_reify(reify, ast_childidx(to_param, 1), opt);
-        same = type_written_same(from_type, to_type);
-        ast_free_unattached(from_type);
-        ast_free_unattached(to_type);
-      }
-    }
-
-    if(from_param != NULL)
-      from_param = ast_sibling(from_param);
-
-    if(to_param != NULL)
-      to_param = ast_sibling(to_param);
-  }
-
-  deferred_reify_free(reify);
-  ast_free_unattached(from_refs);
-  return same;
 }

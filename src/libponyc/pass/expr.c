@@ -569,7 +569,10 @@ static ast_t* ffi_param_type(pass_opt_t* opt, ast_t* call, ast_t* args,
 }
 
 // The type that the context of `ast` expects. With `value_only`, NULL unless
-// the value of `ast` is the value that the type is expected for.
+// the value of `ast` is the value that the type is expected for. If the type of
+// an expression depends on this, has_own_type (expr/call.c) must be false for
+// it. Otherwise, a named argument can go to the wrong parameter without an
+// error.
 static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
   ast_t** out_owner, bool value_only)
 {

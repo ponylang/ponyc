@@ -62,7 +62,8 @@ astlist_t* lookup_reachable_methods(pass_opt_t* opt,
 // intersection around the method have the same capability.
 //
 // `reify` has the type arguments of the member that has `method`. Its `this` is
-// that member too, or the type parameter when the receiver is one. It has no
+// that member too. For a method from the constraint of a type parameter, `this`
+// is the outermost type parameter, or an arrow or an alias to it. It has no
 // type arguments for the method's own type parameters.
 typedef struct found_method_t
 {
