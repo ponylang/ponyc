@@ -63,16 +63,18 @@ LLVMValueRef gen_param(compile_t* c, ast_t* ast)
 }
 
 static LLVMValueRef make_fieldptr(compile_t* c, LLVMValueRef l_value,
-  ast_t* l_type, const char* name)
+  ast_t* l_type, const char* name, reach_field_t** field)
 {
   pony_assert(ast_id(l_type) == TK_NOMINAL);
 
   ast_t* def = (ast_t*)ast_data(l_type);
-  ast_t* field = ast_get(def, name, NULL);
-  uint32_t index = (uint32_t)ast_index(field);
+  uint32_t index = (uint32_t)ast_index(ast_get(def, name, NULL));
 
   reach_type_t* l_t = reach_type(c->reach, l_type, c->opt);
   pony_assert(l_t != NULL);
+
+  if(field != NULL)
+    *field = &l_t->fields[index];
 
   if(l_t->fields[index].embed)
     return gentype_embed_ptr(c, l_t, l_value, index);
@@ -83,7 +85,7 @@ static LLVMValueRef make_fieldptr(compile_t* c, LLVMValueRef l_value,
     gentype_field_index(l_t, index), "");
 }
 
-LLVMValueRef gen_fieldptr(compile_t* c, ast_t* ast)
+LLVMValueRef gen_fieldptr(compile_t* c, ast_t* ast, reach_field_t** field)
 {
   AST_GET_CHILDREN(ast, left, right);
 
@@ -110,42 +112,35 @@ LLVMValueRef gen_fieldptr(compile_t* c, ast_t* ast)
     }
   }
 
-  LLVMValueRef ret = make_fieldptr(c, l_value, l_type, ast_name(right));
+  LLVMValueRef ret = make_fieldptr(c, l_value, l_type, ast_name(right),
+    field);
   ast_free_unattached(l_type);
   return ret;
 }
 
 LLVMValueRef gen_this_fieldptr(compile_t* c, const char* name)
 {
-  return make_fieldptr(c, gen_this(c, NULL), c->frame->reify->thistype, name);
+  return make_fieldptr(c, gen_this(c, NULL), c->frame->reify->thistype, name,
+    NULL);
 }
 
 LLVMValueRef gen_fieldload(compile_t* c, ast_t* ast)
 {
-  AST_GET_CHILDREN(ast, left, right);
+  reach_field_t* field;
+  LLVMValueRef ptr = gen_fieldptr(c, ast, &field);
 
-  LLVMValueRef field = gen_fieldptr(c, ast);
+  if((ptr == NULL) || (ptr == GEN_NOVALUE))
+    return ptr;
 
-  if((field == NULL) || (field == GEN_NOVALUE))
-    return field;
-
-  deferred_reification_t* reify = c->frame->reify;
-
-  ast_t* type = deferred_reify(reify, ast_type(right), c->opt);
-  reach_type_t* t = reach_type(c->reach, type, c->opt);
-  pony_assert(t != NULL);
-  ast_free_unattached(type);
-  compile_type_t* c_t = (compile_type_t*)t->c_type;
-
-  field = LLVMBuildLoad2(c->builder, c_t->mem_type, field, "");
-
-  return gen_expr_cast(c, ast, field, ast_type(right));
+  compile_type_t* c_t = (compile_type_t*)field->type->c_type;
+  LLVMValueRef value = LLVMBuildLoad2(c->builder, c_t->mem_type, ptr, "");
+  return gen_expr_cast(c, ast, value, field->ast);
 }
 
 
 LLVMValueRef gen_fieldembed(compile_t* c, ast_t* ast)
 {
-  return gen_fieldptr(c, ast);
+  return gen_fieldptr(c, ast, NULL);
 }
 
 static LLVMValueRef make_tupleelemptr(compile_t* c, LLVMValueRef l_value,
@@ -327,7 +322,7 @@ LLVMValueRef gen_addressof(compile_t* c, ast_t* ast)
       return gen_localptr(c, expr);
 
     case TK_FVARREF:
-      return gen_fieldptr(c, expr);
+      return gen_fieldptr(c, expr, NULL);
 
     case TK_FUNREF:
     case TK_BEREF:
