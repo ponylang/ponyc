@@ -12,6 +12,12 @@ PONY_EXTERN_C_BEGIN
 // at method, lambda parameter/body, and actor literal boundaries.
 ast_t* break_target_loop(ast_t* brk);
 
+// Return the loop that gets the value of the TK_BREAK node `brk`. This is the
+// loop that it leaves, or NULL if there is none. It is also NULL if `brk`
+// leaves a repeat loop from the loop's condition and nothing runs that
+// condition. Final after the expr pass visits the loop's body.
+ast_t* break_value_loop(ast_t* brk);
+
 bool is_result_needed(ast_t* ast, pass_opt_t* opt);
 
 /**

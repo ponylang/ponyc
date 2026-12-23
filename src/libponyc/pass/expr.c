@@ -93,6 +93,21 @@ ast_t* break_target_loop(ast_t* brk)
   return NULL;
 }
 
+ast_t* break_value_loop(ast_t* brk)
+{
+  ast_t* loop = break_target_loop(brk);
+
+  if(loop == NULL)
+    return NULL;
+
+  ast_t* part = brk;
+
+  while(ast_parent(part) != loop)
+    part = ast_parent(part);
+
+  return repeat_in_unreached_cond(loop, part) ? NULL : loop;
+}
+
 bool is_result_needed(ast_t* ast, pass_opt_t* opt)
 {
   ast_t* parent = ast_parent(ast);
@@ -799,10 +814,9 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       return antecedent_type(opt, body, is_recovered, out_owner, value_only);
     }
 
-    // The value of a break is the value of the loop that it leaves.
     case TK_BREAK:
     {
-      ast_t* loop = break_target_loop(parent);
+      ast_t* loop = break_value_loop(parent);
       if(loop == NULL)
         return NULL;
 

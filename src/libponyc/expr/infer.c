@@ -338,7 +338,7 @@ static ast_t* antecedent_parent(ast_t* ast)
     }
 
     case TK_BREAK:
-      return break_target_loop(parent);
+      return break_value_loop(parent);
 
     case TK_TUPLE:
     case TK_RECOVER:
