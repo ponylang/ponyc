@@ -498,6 +498,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix pony-lsp scanning your home directory when Kate starts it ([PR #8364](https://github.com/ponylang/ponyc/pull/8364))
 - Fix `--sysroot` builds linking the build machine's file when the sysroot lacks one ([PR #8371](https://github.com/ponylang/ponyc/pull/8371))
 - Fix equivalent types being treated as different types, and different types as one ([PR #8370](https://github.com/ponylang/ponyc/pull/8370))
+- Fix C passing wrong arguments to Pony methods on RISC-V ([PR #8382](https://github.com/ponylang/ponyc/pull/8382))
 
 ### Added
 
