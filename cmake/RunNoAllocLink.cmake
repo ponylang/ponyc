@@ -69,6 +69,16 @@ set(_methods_rejected
     "Holder_[a-z]+_create_|a heap allocation"
     "__other_|a heap allocation"
     "__ffi_|an FFI call")
+set(_methods_rejected-virtual
+    "Allocator_[a-z]+_made_|a heap allocation"
+    "Callers_[a-z]+_call_notify_|a message send"
+    "Callers_[a-z]+_call_put_|a message send"
+    "Callers_[a-z]+_call_plain_|a virtual call that can allocate"
+    "Callers_[a-z]+_call_hidden_|a virtual call that can allocate"
+    "Callers_[a-z]+_call_face_|a virtual call that can allocate"
+    "Callers_[a-z]+_call_trait_face_|a virtual call that can allocate")
+set(_methods_rejected-recursive
+    "Callers_[a-z]+_call_|a virtual call that can allocate")
 set(_methods_rejected-runtime
     "_prim_make_|a heap allocation"
     "_prim_create_|an actor creation"
@@ -78,7 +88,7 @@ set(_methods_rejected-runtime
     "_record_make_|a heap allocation"
     "_grow_|a heap allocation")
 
-foreach(program rejected rejected-runtime)
+foreach(program rejected rejected-virtual rejected-recursive rejected-runtime)
     foreach(mode full thin)
         compile(${program} ${mode})
         if(rc EQUAL 0)
@@ -138,6 +148,17 @@ foreach(program rejected rejected-runtime)
     endforeach()
 endforeach()
 
+string(CONCAT _virtual_calls
+    "area 2, checked 7, chained 7, is a square false\n"
+    "area 4, checked 7, chained 14, is a square true\n"
+    "area 6, checked 7, chained 21, is a square false\n"
+    "area 8, checked 99, chained 28, is a square false\n"
+    "area 10, checked 7, chained 35, is a square false\n"
+    "in union 12\n"
+    "in intersection 12\nin intersection 13\nin intersection 14\n"
+    "in intersection 15\nin intersection 16\n"
+    "plot 4\ncheck 5\nbare 24\npair 5\nunused 3\n")
+
 foreach(mode full thin debug)
     compile(accepted ${mode})
     if(NOT rc EQUAL 0)
@@ -155,7 +176,7 @@ foreach(mode full thin debug)
         message(FATAL_ERROR "accepted (${mode}): exited ${run_rc}")
     endif()
     if(NOT stdout STREQUAL
-        "5\n8\nc\n7\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n")
+        "5\n8\nc\n7\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n${_virtual_calls}")
         message(FATAL_ERROR "accepted (${mode}): unexpected output:\n${stdout}")
     endif()
 endforeach()

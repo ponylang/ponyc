@@ -16,7 +16,8 @@
 #define PONY_ATTR_GC_FINISH_ROOTS "pony.gc.finish_roots"
 
 // Marks a function that the Pony source annotates with \noalloc\. On a call, it
-// says that no function the call can reach allocates.
+// says that NoAllocCheck can skip the call: each function that the call can run
+// can't allocate or has this attribute too, and so gets its own check.
 #define PONY_ATTR_NOALLOC "pony.noalloc"
 
 // Marks a call to a collecting copy, or to a dispatch that calls one, whose
@@ -29,6 +30,12 @@
 // other. That call gets the attributes of the function it calls, so it has the
 // mark.
 #define PONY_ATTR_GC_NEEDS_POLL "pony.gc.needs_poll"
+
+// Marks a call through a vtable that codegen didn't give PONY_ATTR_NOALLOC. It
+// only selects the text of NoAllocCheck's error. The value is
+// PONY_VIRTUAL_CALL_CAN_SEND if codegen found a behaviour that it can run.
+#define PONY_ATTR_VIRTUAL_CALL "pony.virtual_call"
+#define PONY_VIRTUAL_CALL_CAN_SEND "can_send"
 
 // Marks a function that ponyc generated. LTO can also see the definitions of C
 // functions, from the runtime or from a C library that is built for LTO.

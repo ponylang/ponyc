@@ -193,6 +193,17 @@ static const char* user_facing_name(StringRef name)
   return "a heap allocation";
 }
 
+static const char* indirect_call_name(const CallBase& call)
+{
+  Attribute attr = call.getFnAttr(PONY_ATTR_VIRTUAL_CALL);
+
+  if(!attr.isValid())
+    return "an indirect call (bare lambda)";
+
+  return attr.getValueAsString() == PONY_VIRTUAL_CALL_CAN_SEND ?
+    "a message send" : "a virtual call that can allocate";
+}
+
 struct CacheEntry
 {
   enum Status { NoAlloc, Allocates, Checking };
@@ -247,7 +258,7 @@ static bool check_function(Function &F,
       if(callee == nullptr)
       {
         found.call = CB;
-        found.description = "an indirect call (bare lambda)";
+        found.description = indirect_call_name(*CB);
         cache[&F] = {CacheEntry::Allocates, CB, found.description};
         return true;
       }
@@ -329,6 +340,7 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
 {
   SmallPtrSet<Function*, 32> seen;
   SmallPtrSet<FunctionType*, 8> types;
+  SmallPtrSet<FunctionType*, 8> noalloc_types;
   SmallVector<Function*, 16> work;
 
   for(auto &F : M)
@@ -354,12 +366,11 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
 
       Function *callee = called_function(*CB);
 
-      if(CB->hasFnAttr(PONY_ATTR_NOALLOC))
+      if((callee != nullptr) && CB->hasFnAttr(PONY_ATTR_NOALLOC))
       {
         // If LTO inlines an imported \noalloc\ function, what it calls is
         // checked in this module too.
-        if((callee != nullptr) && !callee->isDeclaration() &&
-          seen.insert(callee).second)
+        if(!callee->isDeclaration() && seen.insert(callee).second)
           work.push_back(callee);
 
         continue;
@@ -368,13 +379,19 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
       if(callee == nullptr)
       {
         // LTO can still find the target. Then it can inline the target, and the
-        // C functions that it calls, in one step.
-        if(!CB->isInlineAsm() && types.insert(CB->getFunctionType()).second)
+        // C functions that it calls, in one step. If the call has
+        // PONY_ATTR_NOALLOC, each function that it can run has it too or can't
+        // allocate, so only the functions with the attribute matter.
+        bool noalloc = CB->hasFnAttr(PONY_ATTR_NOALLOC);
+
+        if(!CB->isInlineAsm() && (noalloc ? noalloc_types : types).insert(
+          CB->getFunctionType()).second)
         {
           for(auto &target : M)
           {
             if(!target.isDeclaration() && target.hasAddressTaken() &&
               target.hasFnAttribute(PONY_ATTR_GENERATED) &&
+              (!noalloc || target.hasFnAttribute(PONY_ATTR_NOALLOC)) &&
               can_be_target(CB->getFunctionType(), target.getFunctionType(),
                 M.getDataLayout()) &&
               seen.insert(&target).second)
