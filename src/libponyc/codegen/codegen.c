@@ -210,7 +210,9 @@ void codegen_set_runtime_attrs(compile_t* c)
     // merge or move the pony_ctx calls in a function. Merging or moving them
     // is safe because, on a thread, the thread-local does not change between
     // the runtime setting it and ponyint_unregister_thread clearing it, and
-    // Pony code runs only between those two points.
+    // Pony code runs only between those two points. That's why
+    // RuntimeMemoryAttributesCoverTheRuntimeCode
+    // (test/libponyc/codegen_optimisation.cc) lets pony_ctx read it.
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex, memory_readnone);
   }
 
