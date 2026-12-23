@@ -2,44 +2,61 @@ use "pony_compiler"
 
 primitive SiblingBound
   """
-  Returns the start position of the next AST sibling of `n` that is written
-  after it, or None if there is none. Methods that a type inherits and types
-  that the compiler made don't count, because they are written somewhere else.
+  Finds where the closest sibling that is written after a node starts. Each
+  version of a specialized method counts as a sibling. Methods that a type
+  inherits and types that the compiler made don't count, because they are
+  written somewhere else.
 
-  Pass as `max_pos` to `ASTSourceSpan` to cap span computation at the next
-  sibling's start. This prevents synthesized-constructor end-bleed: ponyc
+  Pass as `max_pos` to `ASTSourceSpan` to cap span computation at the
+  start of that sibling. This prevents synthesized-constructor end-bleed: ponyc
   positions synthesized default constructors at the start of the next entity,
   so capping at the sibling start excludes those tokens from the current
   node's computed span.
   """
   fun apply(n: AST box): (Position | None) =>
+    """
+    Return the start position of the closest sibling that is written after `n`,
+    or None if there is none.
+    """
     let n_source =
       match \exhaustive\ n.source_file()
       | let sf: String val => sf
       | None => return None
       end
-    match n.parent()
-    | let parent: AST box =>
-      var past_n = false
-      for child in parent.children() do
-        if child == n then
-          past_n = true
-        elseif
-          past_n and
-          (not child.is_inherited_code()) and
-          (not DocumentSymbols.is_synthetic_entity(child))
-        then
-          match _sibling_pos(child, n, n_source)
-          | let next: Position => return next
+    var node = n
+    try
+      // The versions of a specialized method are in a group.
+      let parent = n.parent() as AST
+      if parent.id() == TokenIds.tk_methodgroup() then node = parent end
+    end
+    let siblings = try (node.parent() as AST).children() else return None end
+    var past_node = false
+    var bound: (Position | None) = None
+    for sibling in siblings do
+      if sibling == node then past_node = true end
+      if sibling == n then continue end
+      // A group is in the place of its first version. The others can be written
+      // after `n`, even if the group is before `n`.
+      if past_node or (sibling.id() == TokenIds.tk_methodgroup()) then
+        for version in Members.versions(sibling).values() do
+          if
+            (not version.is_inherited_code()) and
+            (not DocumentSymbols.is_synthetic_entity(version))
+          then
+            match _sibling_pos(version, n, n_source)
+            | let next: Position =>
+              bound =
+                match \exhaustive\ bound
+                | let closest: Position =>
+                  if next < closest then next else closest end
+                | None => next
+                end
+            end
           end
         end
       end
-      // The versions of a specialized method are in a group.
-      if parent.id() == TokenIds.tk_methodgroup() then
-        return apply(parent)
-      end
     end
-    None
+    bound
 
   fun _sibling_pos(
     child: AST box,

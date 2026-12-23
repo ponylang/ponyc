@@ -32,6 +32,10 @@ primitive \nodoc\ _RenameIntegrationTests is TestList
     test(_PrepareRenameFieldTest.create(server))
     test(_PrepareRenameLiteralTest.create(server))
     test(_PrepareRenameStdlibTest.create(server))
+    test(_RenameSpecializedMethodTest.create(server))
+    test(_RenameReplacedVersionTest.create(server))
+    test(_RenameNextToCompilerCodeTest.create(server))
+    test(_RenameUnnamedCallsTest.create(server))
 
 class \nodoc\ iso _RenameFieldTest is UnitTest
   """
@@ -561,6 +565,399 @@ class \nodoc\ iso _RenameSingleOccurrenceTest is UnitTest
           6,
           "_only",
           [ ("actor.pony", 10, 6, 10, 15)])])
+
+class \nodoc\ iso _RenameSpecializedMethodTest is UnitTest
+  """
+  The versions of a specialized method are one method, wherever the cursor is.
+  A type that inherits a method has a copy of it, and for `part` in
+  `RenameInherits`, only of the version for `U8`. The declarations in the trait
+  belong to both. Find references, highlight and definition use the same rule.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/specialized_method"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/specialized.pony",
+      [ _RenameChecker(
+          5,
+          4,
+          "new_part",
+          [ ("specialized.pony", 1, 6, 1, 10)
+            ("specialized.pony", 5, 4, 5, 8)
+            ("specialized.pony", 7, 6, 7, 10)
+            ("specialized.pony", 12, 4, 12, 8)
+            ("specialized.pony", 16, 4, 16, 8) ])
+        _RenameChecker(
+          1,
+          6,
+          "new_part",
+          [ ("specialized.pony", 1, 6, 1, 10)
+            ("specialized.pony", 5, 4, 5, 8)
+            ("specialized.pony", 7, 6, 7, 10)
+            ("specialized.pony", 12, 4, 12, 8)
+            ("specialized.pony", 16, 4, 16, 8) ])
+        _RenameChecker(
+          7,
+          6,
+          "new_part",
+          [ ("specialized.pony", 1, 6, 1, 10)
+            ("specialized.pony", 5, 4, 5, 8)
+            ("specialized.pony", 7, 6, 7, 10)
+            ("specialized.pony", 12, 4, 12, 8)
+            ("specialized.pony", 16, 4, 16, 8) ])
+        _RenameChecker(
+          12,
+          4,
+          "new_part",
+          [ ("specialized.pony", 1, 6, 1, 10)
+            ("specialized.pony", 5, 4, 5, 8)
+            ("specialized.pony", 7, 6, 7, 10)
+            ("specialized.pony", 12, 4, 12, 8)
+            ("specialized.pony", 16, 4, 16, 8) ])
+        _RenameChecker(
+          16,
+          4,
+          "new_part",
+          [ ("specialized.pony", 1, 6, 1, 10)
+            ("specialized.pony", 5, 4, 5, 8)
+            ("specialized.pony", 7, 6, 7, 10)
+            ("specialized.pony", 12, 4, 12, 8)
+            ("specialized.pony", 16, 4, 16, 8) ])
+        _RenameChecker(
+          4,
+          6,
+          "new_plain",
+          [ ("specialized.pony", 4, 6, 4, 11)
+            ("specialized.pony", 12, 13, 12, 18)
+            ("specialized.pony", 16, 13, 16, 18) ])
+        _RenameChecker(
+          12,
+          13,
+          "new_plain",
+          [ ("specialized.pony", 4, 6, 4, 11)
+            ("specialized.pony", 12, 13, 12, 18)
+            ("specialized.pony", 16, 13, 16, 18) ])
+        _RefsChecker(
+          5,
+          4,
+          [ ("specialized.pony", 5, 4, 5, 8)
+            ("specialized.pony", 12, 4, 12, 8)
+            ("specialized.pony", 16, 4, 16, 8) ]
+          where include_declaration = false)
+        _DocHighlightChecker(
+          12,
+          4,
+          [ (1, 6, 1, 10, 1)
+            (5, 4, 5, 8, 2)
+            (7, 6, 7, 10, 1)
+            (12, 4, 12, 8, 2)
+            (16, 4, 16, 8, 2) ])
+        _DefinitionChecker(
+          5,
+          4,
+          [ ("specialized.pony", (1, 2), (2, 5))
+            ("specialized.pony", (7, 2), (8, 5)) ]) ])
+
+class \nodoc\ iso _RenameReplacedVersionTest is UnitTest
+  """
+  `RenameOneVersion` has a version of its own and inherits the others. All of
+  the versions have to have the same name, wherever the cursor is.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/replaced_version"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/specialized.pony",
+      [ _RenameChecker(
+          33,
+          6,
+          "choose",
+          [ ("specialized.pony", 33, 6, 33, 10)
+            ("specialized.pony", 34, 6, 34, 10)
+            ("specialized.pony", 35, 6, 35, 10)
+            ("specialized.pony", 38, 6, 38, 10)
+            ("specialized.pony", 39, 21, 39, 25) ])
+        _RenameChecker(
+          38,
+          6,
+          "choose",
+          [ ("specialized.pony", 33, 6, 33, 10)
+            ("specialized.pony", 34, 6, 34, 10)
+            ("specialized.pony", 35, 6, 35, 10)
+            ("specialized.pony", 38, 6, 38, 10)
+            ("specialized.pony", 39, 21, 39, 25) ])
+        _RenameChecker(
+          39,
+          21,
+          "choose",
+          [ ("specialized.pony", 33, 6, 33, 10)
+            ("specialized.pony", 34, 6, 34, 10)
+            ("specialized.pony", 35, 6, 35, 10)
+            ("specialized.pony", 38, 6, 38, 10)
+            ("specialized.pony", 39, 21, 39, 25) ])
+        _DocHighlightChecker(
+          38,
+          6,
+          [ (33, 6, 33, 10, 1)
+            (34, 6, 34, 10, 1)
+            (35, 6, 35, 10, 1)
+            (38, 6, 38, 10, 1)
+            (39, 21, 39, 25, 2) ]) ])
+
+class \nodoc\ iso _RenameNextToCompilerCodeTest is UnitTest
+  """
+  The compiler adds a constructor to an object literal, at the position of its
+  first member, which is a constructor too here. It also adds the type of a
+  variable, at the position of the call that the variable gets its value from.
+  Neither is renamed.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/next_to_compiler_code"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/specialized.pony",
+      [ _RenameChecker(
+          22, 12, "new_make", [("specialized.pony", 22, 12, 22, 16)])
+        _RenameChecker(
+          18,
+          20,
+          "NewType",
+          [ ("specialized.pony", 18, 20, 18, 30)
+            ("specialized.pony", 27, 20, 27, 30)
+            ("specialized.pony", 27, 33, 27, 43)
+            ("specialized.pony", 29, 18, 29, 28) ]) ])
+
+class \nodoc\ iso _RenameUnnamedCallsTest is UnitTest
+  """
+  A constructor or a method can be called without its name. Rename only changes
+  places that have the name in the source, and starts from the name at the
+  cursor.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/unnamed_calls"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/unnamed_calls.pony",
+      [ // The calls without the name stay as they are.
+        _RenameChecker(
+          2,
+          6,
+          "make",
+          [ ("unnamed_calls.pony", 2, 6, 2, 12)
+            ("unnamed_calls.pony", 14, 30, 14, 36) ])
+        _RenameChecker(
+          3,
+          6,
+          "plus",
+          [ ("unnamed_calls.pony", 3, 6, 3, 9) ])
+        _RenameChecker(
+          4,
+          6,
+          "call",
+          [ ("unnamed_calls.pony", 4, 6, 4, 11) ])
+        _RenameChecker(
+          5,
+          6,
+          "more",
+          [ ("unnamed_calls.pony", 5, 6, 5, 14) ])
+        _RenameChecker(
+          6,
+          6,
+          "following",
+          [ ("unnamed_calls.pony", 6, 6, 6, 10)
+            ("unnamed_calls.pony", 43, 52, 43, 56)
+            ("unnamed_calls.pony", 44, 44, 44, 48) ])
+        _RenameChecker(
+          7,
+          6,
+          "close",
+          [ ("unnamed_calls.pony", 7, 6, 7, 13)
+            ("unnamed_calls.pony", 18, 15, 18, 22) ])
+        // In `RenameUnnamed(1)`, the name is the one of the type.
+        _RenameChecker(
+          13,
+          14,
+          "NewName",
+          [ ("unnamed_calls.pony", 0, 6, 0, 19)
+            ("unnamed_calls.pony", 3, 16, 3, 29)
+            ("unnamed_calls.pony", 13, 14, 13, 27)
+            ("unnamed_calls.pony", 14, 16, 14, 29)
+            ("unnamed_calls.pony", 17, 20, 17, 33)
+            ("unnamed_calls.pony", 26, 23, 26, 36)
+            ("unnamed_calls.pony", 43, 23, 43, 36)
+            ("unnamed_calls.pony", 44, 19, 44, 32)
+            ("unnamed_calls.pony", 49, 16, 49, 29)
+            ("unnamed_calls.pony", 50, 12, 50, 25) ])
+        _RenameChecker(
+          17,
+          20,
+          "NewName",
+          [ ("unnamed_calls.pony", 0, 6, 0, 19)
+            ("unnamed_calls.pony", 3, 16, 3, 29)
+            ("unnamed_calls.pony", 13, 14, 13, 27)
+            ("unnamed_calls.pony", 14, 16, 14, 29)
+            ("unnamed_calls.pony", 17, 20, 17, 33)
+            ("unnamed_calls.pony", 26, 23, 26, 36)
+            ("unnamed_calls.pony", 43, 23, 43, 36)
+            ("unnamed_calls.pony", 44, 19, 44, 32)
+            ("unnamed_calls.pony", 49, 16, 49, 29)
+            ("unnamed_calls.pony", 50, 12, 50, 25) ])
+        _PrepareRenameChecker(13, 14, 13, 14, 13, 27)
+        // The compiler puts nodes of its own at the position of these names.
+        _RenameChecker(
+          14,
+          8,
+          "thing",
+          [ ("unnamed_calls.pony", 14, 8, 14, 12)
+            ("unnamed_calls.pony", 15, 6, 15, 10) ])
+        _RenameChecker(
+          17,
+          9,
+          "thing",
+          [ ("unnamed_calls.pony", 17, 9, 17, 17)
+            ("unnamed_calls.pony", 18, 6, 18, 14) ])
+        _RenameChecker(
+          44,
+          9,
+          "thing",
+          [ ("unnamed_calls.pony", 44, 9, 44, 16)
+            ("unnamed_calls.pony", 44, 36, 44, 43) ])
+        _RenameChecker(
+          45,
+          8,
+          "numbers",
+          [ ("unnamed_calls.pony", 45, 8, 45, 12)
+            ("unnamed_calls.pony", 46, 19, 46, 23)
+            ("unnamed_calls.pony", 47, 18, 47, 22) ])
+        _RenameChecker(
+          46,
+          8,
+          "numbers",
+          [ ("unnamed_calls.pony", 46, 8, 46, 16)
+            ("unnamed_calls.pony", 48, 18, 48, 26) ])
+        _RenameChecker(
+          37,
+          10,
+          "match_",
+          [ ("unnamed_calls.pony", 37, 10, 37, 15)
+            ("unnamed_calls.pony", 37, 32, 37, 37) ])
+        _RenameChecker(
+          49,
+          8,
+          "last",
+          [ ("unnamed_calls.pony", 49, 8, 49, 13)
+            ("unnamed_calls.pony", 50, 4, 50, 9)
+            ("unnamed_calls.pony", 51, 4, 51, 9) ])
+        _RenameChecker(
+          2,
+          41,
+          "number'",
+          [ ("unnamed_calls.pony", 2, 13, 2, 19)
+            ("unnamed_calls.pony", 2, 41, 2, 47) ])
+        // The compiler adds `eq` to the primitive.
+        _RenameErrorChecker(20, 26, "same", ErrorCodes.request_failed())
+        _PrepareRenameErrorChecker(20, 26, ErrorCodes.request_failed())
+        _RefsChecker(
+          20,
+          26,
+          [ ("unnamed_calls.pony", 20, 26, 20, 28) ])
+        // pony-lsp doesn't find the declaration for the partial application of
+        // a method of an object. So a rename of the declaration misses it too.
+        _RenameErrorChecker(27, 20, "plus", ErrorCodes.request_failed())
+        // There is no name at an operator or a bracket.
+        _RenameErrorChecker(23, 10, "plus", ErrorCodes.request_failed())
+        _PrepareRenameErrorChecker(23, 10, ErrorCodes.request_failed())
+        // References show what stands for the name.
+        _RefsChecker(
+          2,
+          6,
+          [ ("unnamed_calls.pony", 2, 6, 2, 12)
+            ("unnamed_calls.pony", 13, 14, 13, 27)
+            ("unnamed_calls.pony", 14, 30, 14, 36)
+            ("unnamed_calls.pony", 17, 20, 17, 33)
+            ("unnamed_calls.pony", 43, 23, 43, 36)
+            ("unnamed_calls.pony", 44, 19, 44, 32)
+            ("unnamed_calls.pony", 49, 16, 49, 29)
+            ("unnamed_calls.pony", 50, 12, 50, 25) ])
+        _RefsChecker(
+          3,
+          6,
+          [ ("unnamed_calls.pony", 3, 6, 3, 9)
+            ("unnamed_calls.pony", 23, 10, 23, 11) ])
+        _RefsChecker(
+          4,
+          6,
+          [ ("unnamed_calls.pony", 4, 6, 4, 11)
+            ("unnamed_calls.pony", 21, 9, 21, 10)
+            ("unnamed_calls.pony", 51, 9, 51, 10) ])
+        _RefsChecker(
+          5,
+          6,
+          [ ("unnamed_calls.pony", 5, 6, 5, 14)
+            ("unnamed_calls.pony", 14, 4, 14, 7) ])
+        _RefsChecker(
+          6,
+          6,
+          [ ("unnamed_calls.pony", 6, 6, 6, 10)
+            ("unnamed_calls.pony", 14, 16, 14, 29)
+            ("unnamed_calls.pony", 43, 52, 43, 56)
+            ("unnamed_calls.pony", 44, 44, 44, 48) ])
+        _RefsChecker(
+          7,
+          6,
+          [ ("unnamed_calls.pony", 7, 6, 7, 13)
+            ("unnamed_calls.pony", 17, 9, 17, 17)
+            ("unnamed_calls.pony", 18, 15, 18, 22)
+            ("unnamed_calls.pony", 43, 9, 43, 20)
+            ("unnamed_calls.pony", 44, 9, 44, 16) ])
+        _RefsChecker(
+          31,
+          6,
+          [ ("unnamed_calls.pony", 31, 6, 31, 12)
+            ("unnamed_calls.pony", 37, 38, 37, 41) ])
+        _RefsChecker(
+          32,
+          6,
+          [ ("unnamed_calls.pony", 32, 6, 32, 11)
+            ("unnamed_calls.pony", 39, 10, 39, 12) ])
+        _DocHighlightChecker(
+          3,
+          6,
+          [ (3, 6, 3, 9, 1)
+            (23, 10, 23, 11, 2) ])
+        _DocHighlightChecker(
+          37,
+          10,
+          [ (37, 10, 37, 15, 3)
+            (37, 32, 37, 37, 2) ]) ])
 
 class val _RenameErrorChecker
   """

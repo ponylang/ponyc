@@ -19,6 +19,7 @@ primitive \nodoc\ _SelectionRangeIntegrationTests is TestList
     test(_SelectionRangeCrossFileTraitTest.create(server))
     test(_SelectionRangeWrittenTypesTest.create(server))
     test(_SelectionRangeTypeArgumentsTest.create(server))
+    test(_SelectionRangeSpecializedMethodTest.create(server))
 
 class \nodoc\ iso _SelectionRangeTokenTest is UnitTest
   """
@@ -496,6 +497,30 @@ class \nodoc\ iso _SelectionRangeTypeArgumentsTest is UnitTest
           (17, 21), [(17, 21, 17, 24); (17, 4, 17, 25); (16, 2, 17, 25)])
         _SelectionRangeChainChecker(
           (20, 3), [(20, 2, 20, 41)]) ])
+
+class \nodoc\ iso _SelectionRangeSpecializedMethodTest is UnitTest
+  """
+  Around a version of a specialized method, the next range is the one of the
+  type. The guard has a copy of the type parameter, which isn't a part of the
+  method.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "selection_range/integration/specialized_method"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "selection_range/_sr_specialized.pony",
+      [ _SelectionRangeChainChecker(
+          (3, 4), [(3, 4, 3, 5); (1, 2, 3, 5); (0, 0, 16, 5)])
+        _SelectionRangeChainChecker(
+          (10, 6), [(10, 6, 10, 7); (8, 2, 12, 7); (0, 0, 16, 5)]) ])
 
 // (startLine, startChar, endLine, endChar)
 type _SrRange is (I64, I64, I64, I64)

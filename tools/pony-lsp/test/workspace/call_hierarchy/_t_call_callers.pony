@@ -80,3 +80,7 @@ class _TCallLambdas[A: Any val]
 primitive _TCallRecursiveDefault
   fun apply(k: {(): U8} val = {() => _TCallRecursiveDefault~apply()()}): U8 =>
     k()
+
+class _TCallSpecialized
+  fun call_specialized(x: _TCallLambdas[U8]): U32 =>
+    x.specialized()

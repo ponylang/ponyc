@@ -55,7 +55,9 @@ primitive SelectionRanges
         if (nid == TokenIds.tk_module()) or (nid == TokenIds.tk_program()) then
           break
         end
-        chain.push(n)
+        // The versions of a specialized method don't have to be next to each
+        // other, so there's no range for all of them.
+        if nid != TokenIds.tk_methodgroup() then chain.push(n) end
         current = n.parent()
       | None =>
         break

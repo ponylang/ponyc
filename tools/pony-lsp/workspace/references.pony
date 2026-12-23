@@ -19,45 +19,66 @@ primitive References
     all nodes that resolve to the same definition as `node`. Pass
     `include_declaration = false` to exclude the definition site itself.
     """
-    let target: AST val =
-      match \exhaustive\ _ResolveASTTarget(node)
-      | let t: AST val => t
-      | None => return []
-      end
+    match \exhaustive\ _ResolveASTTarget(node)
+    | let target: _ReferenceTarget =>
+      target.join_versions({(visitor) => _WorkspaceWalk(modules, visitor) })
+      collect_target(target, modules, include_declaration, paths, false)
+    | None => []
+    end
 
-    let collector = _ReferenceCollector(target, paths)
+  fun collect_target(
+    target: _ReferenceTarget,
+    modules: Map[String, ModuleState] box,
+    include_declaration: Bool,
+    paths: ClientPaths box,
+    only_names: Bool): Array[LspLocation]
+  =>
+    """
+    Return the source locations of all nodes that refer to `target`, which has
+    all of its declarations already. Pass `only_names = true` to exclude the
+    calls of a method that don't have its name.
+    """
+    let collector = _ReferenceCollector(target, paths, only_names)
     if not include_declaration then
       // Pre-populate the deduplication set with the declaration's key so that
       // the declaration site and any sub-nodes that produce the same span
       // are all blocked from appearing in the results.
-      try
-        let decl_file = target.source_file() as String val
-        (let decl_start, _) = ASTIdentifier.identifier_node(target).span()
-        collector.exclude(
-          recover val
-            decl_file + ":" +
-            decl_start.line().string() + ":" +
-            decl_start.column().string()
-          end)
+      for declaration in target.declarations.values() do
+        try
+          let decl_file = declaration.source_file() as String val
+          (let decl_start, _) = _NameRange(declaration)
+          collector.exclude(
+            recover val
+              decl_file + ":" +
+              decl_start.line().string() + ":" +
+              decl_start.column().string()
+            end)
+        end
       end
     end
 
-    _WorkspaceWalk(modules, collector)
+    _WorkspaceWalk(modules, SkipUnwrittenTypes(collector))
     collector.locations()
 
 class ref _ReferenceCollector is ASTVisitor
   """
   AST visitor that collects the source locations of all nodes that resolve to a
-  given target definition AST node, across all modules.
+  given target, across all modules.
   """
-  let _target: AST val
+  let _target: _ReferenceTarget
   let _paths: ClientPaths box
+  let _only_names: Bool
   let _results: Array[LspLocation] ref
   let _seen: Set[String]
 
-  new ref create(target: AST val, paths: ClientPaths box) =>
+  new ref create(
+    target: _ReferenceTarget,
+    paths: ClientPaths box,
+    only_names: Bool)
+  =>
     _target = target
     _paths = paths
+    _only_names = only_names
     _results = Array[LspLocation].create()
     _seen = Set[String].create()
 
@@ -76,49 +97,17 @@ class ref _ReferenceCollector is ASTVisitor
       return Continue
     end
 
-    // Check if this node IS the target definition or resolves to it.
-    var matches = (ast == _target)
-    if not matches then
-      for def in ast.definitions().values() do
-        if def == _target then
-          matches = true
-          break
-        end
+    if _target.matches(ast) then
+      // The compiler adds some declarations, and they have no name in the
+      // source.
+      if
+        (_only_names or _target.is_declaration(ast)) and
+        (not _NameRange.is_written(ast))
+      then
+        return Continue
       end
-    end
-
-    if matches then
-      // ponyc synthesizes a nominal self-type as the return type of
-      // auto-generated constructors (tk_new) and behaviours (tk_be) in generic
-      // classes and actors, forming the chain:
-      // tk_new/tk_be -> tk_nominal -> tk_typeargs -> tk_typeparamref
-      // This internal node resolves to the class's type param but is not a
-      // user-visible occurrence — skip it.
-      try
-        let p = ast.parent() as AST    // tk_typeargs?
-        let gp = p.parent() as AST     // tk_nominal?
-        let ggp = gp.parent() as AST   // tk_new or tk_be?
-        if (p.id() == TokenIds.tk_typeargs()) and
-          (gp.id() == TokenIds.tk_nominal()) and
-          ((ggp.id() == TokenIds.tk_new()) or (ggp.id() == TokenIds.tk_be()))
-        then
-          return Continue
-        end
-      end
-
-      // Inferred type arguments carry a non-null data pointer on their
-      // tk_typeargs parent — skip those too.
-      try
-        let p = ast.parent() as AST
-        if (p.id() == TokenIds.tk_typeargs()) and
-          (not p.data[None]().is_null())
-        then
-          return Continue
-        end
-      end
-
       let hl_node = ASTIdentifier.identifier_node(ast)
-      (let start_pos, let end_pos) = hl_node.span()
+      (let start_pos, let end_pos) = _NameRange(ast)
       let file: String val =
         try
           hl_node.source_file() as String val

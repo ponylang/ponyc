@@ -58,15 +58,14 @@ primitive TypeHierarchy
     Resolve `node` to a canonical entity AST node, or None if the node does
     not sit on an entity declaration.
     """
-    match \exhaustive\ _ResolveASTTarget(node)
-    | let resolved: AST val =>
+    try
+      let target = _ResolveASTTarget(node) as _ReferenceTarget
+      let resolved = target.declarations(0)?
       if _is_entity(resolved.id()) then
-        resolved
-      else
-        None
+        return AST(resolved.raw, resolved.strtab)
       end
-    | None => None
     end
+    None
 
   fun _is_entity(id: TokenId): Bool =>
     // Delegate to the compiler library so new entity tokens are picked up

@@ -25,84 +25,23 @@ primitive DocumentHighlights
     `DocumentHighlightKind` value:
     - **Write (3)**: the node is the left-hand side of a `tk_assign`, or is
       any value-binding declaration (`tk_let`, `tk_var`, `tk_fvar`, `tk_flet`,
-      `tk_embed`, `tk_param`). All declaration sites are Write, consistent with
-      mainstream LSP convention (clangd, rust-analyzer, tsserver).
+      `tk_embed`, `tk_param`, `tk_match_capture`). All declaration sites are
+      Write, consistent with mainstream LSP convention (clangd, rust-analyzer,
+      tsserver).
     - **Read (2)**: a reference token (field ref, var ref, param ref,
       function/behaviour/constructor call site, etc.).
     - **Text (1)**: function/method/type declarations and type references.
     """
-    // Literals have no referenceable identity — do not highlight.
-    let nid = node.id()
-    if (nid == TokenIds.tk_true()) or (nid == TokenIds.tk_false()) or
-      (nid == TokenIds.tk_int()) or (nid == TokenIds.tk_float()) or
-      (nid == TokenIds.tk_string())
-    then
-      return Array[DocumentHighlight]
-    end
-
-    // Type-literal expressions such as `None` are desugared by the compiler
-    // into implicit constructor calls `TypeName.create()`. The resulting
-    // tk_newref and its enclosing tk_call are both placed at the same source
-    // position (the marker ponyc uses for synthetic, position-less nodes).
-    // These have no referenceable identity the user can navigate — do not
-    // highlight them.
-    if nid == TokenIds.tk_newref() then
-      try
-        let par = node.parent() as AST box
-        if (par.id() == TokenIds.tk_call()) and
-          (par.position() == node.position())
-        then
-          return Array[DocumentHighlight]
-        end
-      end
-    end
-
-    // When the cursor lands on the name identifier of an entity declaration
-    // (tk_class, tk_actor, etc.) or type parameter declaration (tk_typeparam),
-    // _refine_node returns the bare tk_id rather than the enclosing node.
-    // Promote to the enclosing node so that references (which resolve to
-    // tk_class or tk_typeparam, not their tk_id child) are found by the walker.
-    let node' =
-      if nid == TokenIds.tk_id() then
-        try
-          let par = node.parent() as AST box
-          match par.id()
-          | TokenIds.tk_class()
-          | TokenIds.tk_actor()
-          | TokenIds.tk_struct()
-          | TokenIds.tk_primitive()
-          | TokenIds.tk_trait()
-          | TokenIds.tk_interface()
-          | TokenIds.tk_type()
-          | TokenIds.tk_typeparam() =>
-            par
-          else
-            node
-          end
-        else
-          node
-        end
-      else
-        node
+    let target =
+      match \exhaustive\ _ResolveASTTarget(node)
+      | let t: _ReferenceTarget => t
+      | None => return []
       end
 
-    // Determine the canonical target definition.
-    // If the node has no definitions it IS the
-    // definition; use it directly as the target.
-    let defs = node'.definitions()
-    let target: AST val =
-      if defs.size() > 0 then
-        try
-          AST(defs(0)?.raw, defs(0)?.strtab)
-        else
-          return []
-        end
-      else
-        AST(node'.raw, node'.strtab)
-      end
+    target.join_versions({(visitor) => file'.ast.visit(visitor) })
 
     let collector = _HighlightCollector(target)
-    file'.ast.visit(collector)
+    file'.ast.visit(SkipUnwrittenTypes(collector))
     collector.highlights()
 
 class ref _HighlightCollector is ASTVisitor
@@ -110,20 +49,19 @@ class ref _HighlightCollector is ASTVisitor
   AST visitor that collects `(range, kind)` pairs for every node in the file
   that resolves to a given target definition.
 
-  Kind assignment rules (evaluated on the matched AST node before extracting
-  its identifier sub-node for the span):
+  Kind assignment rules:
   - **Write**: the node is at child index 0 of a `tk_assign` parent, or is any
     value-binding declaration (`tk_let`, `tk_var`, `tk_fvar`, `tk_flet`,
-    `tk_embed`, `tk_param`).
+    `tk_embed`, `tk_param`, `tk_match_capture`).
   - **Read**: a reference token (field ref, var ref, param ref,
     function/behaviour/constructor call site, etc.).
   - **Text**: method/function/type declarations and type references.
   """
-  let _target: AST val
+  let _target: _ReferenceTarget
   let _highlights: Array[DocumentHighlight] ref
   let _seen: Set[String]
 
-  new ref create(target: AST val) =>
+  new ref create(target: _ReferenceTarget) =>
     _target = target
     _highlights = Array[DocumentHighlight].create()
     _seen = Set[String].create()
@@ -136,48 +74,12 @@ class ref _HighlightCollector is ASTVisitor
       return Continue
     end
 
-    // Check if this node IS the target definition
-    // or resolves to it via DefinitionResolver
-    var matches = (ast == _target)
-    if not matches then
-      for def in ast.definitions().values() do
-        if def == _target then
-          matches = true
-          break
-        end
+    if _target.matches(ast) then
+      // The compiler adds some declarations, and they have no name in the
+      // source.
+      if _target.is_declaration(ast) and (not _NameRange.is_written(ast)) then
+        return Continue
       end
-    end
-
-    if matches then
-      // ponyc synthesizes a nominal self-type as the return type of
-      // auto-generated constructors (tk_new) and behaviours (tk_be) in generic
-      // classes and actors, forming the chain:
-      // tk_new/tk_be -> tk_nominal -> tk_typeargs -> tk_typeparamref
-      // This internal node resolves to the class's type param but is not a
-      // user-visible occurrence — skip it.
-      try
-        let p = ast.parent() as AST    // tk_typeargs?
-        let gp = p.parent() as AST     // tk_nominal?
-        let ggp = gp.parent() as AST   // tk_new or tk_be?
-        if (p.id() == TokenIds.tk_typeargs()) and
-          (gp.id() == TokenIds.tk_nominal()) and
-          ((ggp.id() == TokenIds.tk_new()) or (ggp.id() == TokenIds.tk_be()))
-        then
-          return Continue
-        end
-      end
-
-      // Inferred type arguments carry a non-null data pointer on their
-      // tk_typeargs parent — skip those too.
-      try
-        let p = ast.parent() as AST
-        if (p.id() == TokenIds.tk_typeargs()) and
-          (not p.data[None]().is_null())
-        then
-          return Continue
-        end
-      end
-
       let kind: I64 =
         if _is_assign_lhs(ast) then
           // LHS of any assignment — covers regular writes,
@@ -187,8 +89,7 @@ class ref _HighlightCollector is ASTVisitor
         else
           _decl_or_read_kind(ast)
         end
-      let hl_node = ASTIdentifier.identifier_node(ast)
-      (let start_pos, let end_pos) = hl_node.span()
+      (let start_pos, let end_pos) = _NameRange(ast)
       // Deduplicate: skip if this start position was already added
       // (e.g. declaration node and its tk_id child can both resolve
       // to the same target and produce the same highlight span).
@@ -240,15 +141,15 @@ class ref _HighlightCollector is ASTVisitor
     `tk_assign`.
 
     - Value-binding declarations (`tk_let`, `tk_var`, `tk_fvar`, `tk_flet`,
-      `tk_embed`, `tk_param`): always Write, consistent with mainstream LSP
-      implementations (clangd, rust-analyzer, tsserver).
+      `tk_embed`, `tk_param`, `tk_match_capture`): always Write, consistent
+      with mainstream LSP implementations (clangd, rust-analyzer, tsserver).
     - Reference tokens: Read.
     - Everything else (methods, types, etc.): Text.
     """
     match ast.id()
     | TokenIds.tk_let() | TokenIds.tk_var()
     | TokenIds.tk_fvar() | TokenIds.tk_flet() | TokenIds.tk_embed()
-    | TokenIds.tk_param() =>
+    | TokenIds.tk_param() | TokenIds.tk_match_capture() =>
       DocumentHighlightKind.write()
     else
       _read_kind(ast.id())

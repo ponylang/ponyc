@@ -700,6 +700,28 @@ actor WorkspaceManager
       end
     end
 
+  fun ref _find_named_node(
+    document_path: String,
+    line: I64,
+    column: I64,
+    bare_types: Bool = false): ((AST box, SourceFile val) | None)
+  =>
+    """
+    Find the AST node whose name is written at the given position, or the node
+    from `_find_node_and_file` if there is none. A type that is used as a value,
+    such as `None`, has no references. Pass `bare_types = true` to find the
+    reference to the type there anyway.
+    """
+    match _find_node_and_file(document_path, line, column)
+    | (let node: AST box, let f: SourceFile val) =>
+      if (not bare_types) and CallHierarchy._is_synthetic_newref(node) then
+        return (node, f)
+      end
+      let cursor =
+        Position(USize.from[I64](line + 1), USize.from[I64](column + 1))
+      (_NameRange.node_at(node, cursor), f)
+    end
+
   fun ref _find_method_node(
     document_path: String,
     sel_line: I64,
@@ -797,7 +819,7 @@ actor WorkspaceManager
       | None => return
       end
     let document_path = this._paths.from_uri(document_uri)
-    match _find_node_and_file(document_path, line, column)
+    match _find_named_node(document_path, line, column)
     | (let node: AST box, let f: SourceFile val) =>
       let highlights = DocumentHighlights.collect(node, f)
       var json_arr = JSONArray
@@ -830,7 +852,7 @@ actor WorkspaceManager
         true
       end
     let document_path = this._paths.from_uri(document_uri)
-    match _find_node_and_file(document_path, line, column)
+    match _find_named_node(document_path, line, column)
     | (let node: AST box, _) =>
       let locations =
         References.collect(
@@ -853,8 +875,8 @@ actor WorkspaceManager
 
     Validates that the symbol at the given position can be renamed and returns
     its identifier range. The client uses this range to pre-select text in the
-    rename dialog. Returns an error if the symbol is not renameable (literal,
-    synthetic node, or defined outside the workspace).
+    rename dialog. Returns an error if the symbol is not renameable. See
+    `Rename.target_of`.
     """
     this._channel.log("Handling textDocument/prepareRename")
     (let line, let column) =
@@ -863,44 +885,19 @@ actor WorkspaceManager
       | None => return
       end
     let document_path = this._paths.from_uri(document_uri)
-    match _find_node_and_file(document_path, line, column)
+    match
+      _find_named_node(document_path, line, column where bare_types = true)
     | (let node: AST box, _) =>
-      let target: AST val =
-        match \exhaustive\ _ResolveASTTarget(node)
-        | let t: AST val => t
-        | None =>
-          this._channel.send(
-            ResponseMessage.create(
-              request.id,
-              None,
-              ResponseError(
-                ErrorCodes.request_failed(), "Symbol is not renameable")))
-          return
-        end
-      let target_file: String val =
-        try
-          target.source_file() as String val
-        else
-          this._channel.send(
-            ResponseMessage.create(
-              request.id,
-              None,
-              ResponseError(
-                ErrorCodes.request_failed(), "Symbol has no source location")))
-          return
-        end
-      if not this._folders.contains(target_file) then
+      match Rename.target_of(node, this._modules, this._folders)
+      | let message: String =>
         this._channel.send(
           ResponseMessage.create(
             request.id,
             None,
-            ResponseError(
-              ErrorCodes.request_failed(),
-              "Symbol is defined outside the workspace")))
+            ResponseError(ErrorCodes.request_failed(), message)))
         return
       end
-      let ident_node = ASTIdentifier.identifier_node(node)
-      (let start_pos, let end_pos) = ident_node.span()
+      (let start_pos, let end_pos) = _NameRange(node)
       let range =
         LspPositionRange(
           LspPosition.from_ast_pos(start_pos),
@@ -944,7 +941,8 @@ actor WorkspaceManager
       return
     end
     let document_path = this._paths.from_uri(document_uri)
-    match _find_node_and_file(document_path, line, column)
+    match
+      _find_named_node(document_path, line, column where bare_types = true)
     | (let node: AST box, _) =>
       match \exhaustive\ Rename.collect(
         node,
@@ -980,7 +978,7 @@ actor WorkspaceManager
     | (let ast: AST box, _) =>
       this._channel.log(ast.debug())
       var json_arr = JSONArray
-      for ast_definition in ast.definitions().values() do
+      for ast_definition in Members.definitions(ast).values() do
         match \exhaustive\ _node_location(ast_definition)
         | let loc: LspLocation val =>
           json_arr = json_arr.push(loc.to_json())

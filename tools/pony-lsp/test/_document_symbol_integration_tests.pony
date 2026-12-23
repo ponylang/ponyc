@@ -26,6 +26,7 @@ primitive \nodoc\ _DocumentSymbolIntegrationTests is TestList
     test(_DocSymPrimitiveNoChildrenTest.create(server))
     test(_DocSymPrimitivePartialSynthesisTest.create(server))
     test(_DocSymLambdaMembersTest.create(server))
+    test(_DocSymSpecializedMethodTest.create(server))
 
 class \nodoc\ iso _DocSymContainmentTest is UnitTest
   """
@@ -403,6 +404,48 @@ class \nodoc\ iso _DocSymLambdaMembersTest is UnitTest
             ("ds_returns_lambda", 6)
             ("ds_lambda_arg", 6)
             ("ds_local_lambda_type", 6)])])
+
+class \nodoc\ iso _DocSymSpecializedMethodTest is UnitTest
+  """
+  Each version of a specialized method is in the outline and has a folding
+  range, but not in a type that inherits it. Another method is written between
+  the two versions of `kind`.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "document_symbol/integration/specialized_method"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "document_symbol/_ds_specialized.pony",
+      [ _DocSymChildKindsChecker(
+          "_DsSpecialized",
+          [("kind", 6); ("between", 6); ("kind", 6); ("last", 6)])
+        _DocSymRangeChecker(
+          "kind", "_DsSpecialized", (1, 2, 3, 5), (1, 6, 1, 10))
+        _DocSymChildKindsChecker(
+          "_DsInheritsSpecialized", [("create", 9); ("create", 9)])
+        _DocSymChildKindsChecker(
+          "_DsLaterTrait", [("inherited", 6); ("inherited", 6)])
+        _FoldingRangeChecker(
+          [ (0, 16)    // class _DsSpecialized
+            (1, 3)     // kind
+            (5, 6)     // between
+            (8, 12)    // kind iftype
+            (9, 12)    // if
+            (15, 16)   // last
+            (18, 23)   // class _DsInheritsSpecialized
+            (19, 20)   // create
+            (22, 23)   // create iftype
+            (25, 30)   // trait _DsLaterTrait
+            (26, 27)   // inherited
+            (29, 30) ]) ]) // inherited iftype
 
 class val _DocSymContainmentChecker
   """

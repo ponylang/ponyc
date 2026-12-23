@@ -26,7 +26,8 @@ primitive FoldingRanges
   the AST that the LSP processes. Fold ranges for `for` expressions are
   produced via the `tk_while` arm.
 
-  End-line calculation uses a `cap` equal to the next sibling's start line.
+  End-line calculation uses a `cap` equal to the start line of the closest
+  sibling that is written after the node.
   This prevents synthetic nodes introduced by desugaring (e.g. the constructor
   call injected by `with` sugar) from inflating a fold range past the entity
   or member boundary where it logically ends.
@@ -100,11 +101,9 @@ primitive FoldingRanges
     for entity in entities.values() do
       if entity.line() > line then return result.min(entity.line()) end
       result = USize.max_value()
-      try
-        for member in entity(4)?.children() do
-          if (member.line() > line) and (not member.is_inherited_code()) then
-            result = result.min(member.line())
-          end
+      for member in Members(entity).values() do
+        if (member.line() > line) and (not member.is_inherited_code()) then
+          result = result.min(member.line())
         end
       end
     end
@@ -116,49 +115,44 @@ primitive FoldingRanges
     entity_cap: USize)
   =>
     """
-    Walks the members node (raw child index 4) of an entity and pushes a
-    folding range for each fun, be, and new member. Also collects expression-
-    level ranges from within each member's body.
+    Push a folding range for each fun, be, and new member of `entity`, and for
+    the multi-line expressions in its body. Each version of a specialized method
+    has its own range.
 
     Members are filtered to exclude synthetic nodes: we skip any member whose
     line equals the entity's line (synthetic default constructors injected by
     ponyc) and any member whose body does not extend past its declaration line
     (synthetic single-line methods such as eq, ne, hash added for primitives).
 
-    The range of a member ends before the line of the next member.
+    The range of a member ends before the line of the closest member that is
+    written after it.
     """
-    try
-      let members = entity(4)?
-      if members.id() != TokenIds.tk_members() then
-        return
-      end
-      let entity_line = entity.line()
-      let is_literal = DocumentSymbols.is_synthetic_entity(entity)
-      for member in members.children() do
-        if member.is_inherited_code() then continue end
-        // A literal can't have a constructor in the source. The compiler adds
-        // one that sets the variables that the literal captures.
-        if is_literal and (member.id() == TokenIds.tk_new()) then continue end
-        match member.id()
-        | TokenIds.tk_fun()
-        | TokenIds.tk_be()
-        | TokenIds.tk_new() =>
-          let sl = member.line()
-          if sl > entity_line then
-            let cap =
-              match SiblingBound(member)
-              | let next: Position => next.line()
-              else
-                entity_cap
-              end
-            let el = _end_line(member, cap)
-            if el > sl then
-              ranges.push(
-                JSONObject
-                  .update("startLine", sl.i64() - 1)
-                  .update("endLine", el.i64() - 1))
-              _collect_body(member, ranges, el + 1)
+    let entity_line = entity.line()
+    let is_literal = DocumentSymbols.is_synthetic_entity(entity)
+    for member in Members(entity).values() do
+      if member.is_inherited_code() then continue end
+      // A literal can't have a constructor in the source. The compiler adds
+      // one that sets the variables that the literal captures.
+      if is_literal and (member.id() == TokenIds.tk_new()) then continue end
+      match member.id()
+      | TokenIds.tk_fun()
+      | TokenIds.tk_be()
+      | TokenIds.tk_new() =>
+        let sl = member.line()
+        if sl > entity_line then
+          let cap =
+            match SiblingBound(member)
+            | let next: Position => next.line()
+            else
+              entity_cap
             end
+          let el = _end_line(member, cap)
+          if el > sl then
+            ranges.push(
+              JSONObject
+                .update("startLine", sl.i64() - 1)
+                .update("endLine", el.i64() - 1))
+            _collect_body(member, ranges, el + 1)
           end
         end
       end
