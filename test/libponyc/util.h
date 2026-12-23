@@ -68,7 +68,10 @@ protected:
   // Check that the 2 given chunks of AST are the same. Siblings of the ASTs
   // are ignored.
   // Errors are checked with ASSERTs, call in ASSERT_NO_FATAL_FAILURE.
-  void check_ast_same(ast_t* expect, ast_t* actual);
+  // With generated_create, a constructor called `create` in `expect` can have a
+  // generated name in `actual`, as in a type that the program didn't write.
+  void check_ast_same(ast_t* expect, ast_t* actual,
+    bool generated_create = false);
 
 
   // Test methods.

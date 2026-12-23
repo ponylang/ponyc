@@ -13176,6 +13176,109 @@ TEST_F(LambdaTest, EqAndNeNamesDontClashWithCompilerMadePrimitives)
   TEST_COMPILE(src);
 }
 
+TEST_F(LambdaTest, AliasesDontClashWithNamesTheCompilerMade)
+{
+  // A trait, because a type with a `create` can't be in a file that has an
+  // alias with that name. The test builtin has no SourceLoc.
+  for(const char* alias : {"create", "cREATE", "file", "line", "pos",
+    "type_name", "method_name", "mETHOD_NAME"})
+  {
+    for(const char* expr : {"__loc", "f()", "@{(x: U8): U8 => x}",
+      "@{(): U8 => 0}"})
+    {
+      TearDown();
+      SetUp();
+      set_builtin(NULL);
+      std::string src = std::string("use ") + alias + " = \"builtin\"\n"
+        "trait T\n"
+        "  fun f(loc: SourceLoc = __loc) => None\n"
+        "  fun g() => " + expr + "\n";
+      SCOPED_TRACE(src);
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(LambdaTest, BareLambdaCanUseTheNameCreate)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let f = @{(create: U32): U32 => create}\n"
+    "    let g = @{(): U32 => let create: U32 = 1; create}\n"
+    "    let h = @{create(x: U32): U32 => x}\n"
+    "    f(1)\n"
+    "    g()\n"
+    "    h.create(2)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, NamesInABareLambdaStillClashWithAliases)
+{
+  // A lambda with no method name of its own has a method called `apply`.
+  std::pair<const char*, const char*> cases[] = {
+    {"first", "@{(first: U8): U8 => first}"},
+    {"first", "@{(): U8 => let first: U8 = 1; first}"},
+    {"first", "@{first(): U8 => 1}"},
+    {"apply", "@{(): U8 => 1}"}};
+
+  for(auto& c : cases)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string("use ") + c.first + " = \"builtin\"\n"
+      "trait T\n"
+      "  fun g() => " + c.second + "\n";
+    std::string error = std::string("can't reuse name '") + c.first + "'";
+    SCOPED_TRACE(src);
+    TEST_ERRORS_1(src.c_str(), error.c_str());
+  }
+}
+
+TEST_F(LambdaTest, CompilerMadeTypesDontMeetAConstraintWithCreate)
+{
+  // A bare lambda can't be a type argument at all.
+  for(const char* expr : {"__loc", "C~make()"})
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "interface val Makeable\n"
+      "  new val create()\n"
+      "class C\n"
+      "  new make(x: U8) => None\n"
+      "primitive P\n"
+      "  fun f[A: Makeable val](a: A) => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f(recover val ") + expr + " end)";
+    SCOPED_TRACE(src);
+    TEST_ERRORS_1(src.c_str(), "type argument is outside its constraint");
+  }
+}
+
+TEST_F(LambdaTest, CompilerMadeTypesHaveNoCreate)
+{
+  for(const char* expr : {"__loc", "@{() => None}", "C~make()", "C~make(1)",
+    "C.make(1)~get()", "C.make(1)~bare()"})
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class C\n"
+      "  new make(x: U8) => None\n"
+      "  fun get() => None\n"
+      "  fun @bare() => None\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let f = ") + expr + "\n"
+      "    f.create()";
+    SCOPED_TRACE(src);
+    TEST_ERRORS_1(src.c_str(), "couldn't find 'create' in anonymous type");
+  }
+}
+
 TEST_F(LambdaTest, TupleInLambdaTypeInsideConstraintCompiles)
 {
   const char* src =

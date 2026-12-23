@@ -1,8 +1,8 @@
 use "target"
 
-// Each alias but the last has the name of something in the class of a partial
-// application: a parameter, also with another case, `apply` or `create`. The
-// class has no `eq`, so that one doesn't clash either.
+// The first three aliases have the name of something in the class of a partial
+// application: a parameter, also with another case, or `apply`. The class has no
+// `create` or `eq`, so those don't clash either.
 use a = "collections"
 use bb = "collections"
 use apply = "collections"
