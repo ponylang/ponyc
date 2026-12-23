@@ -318,7 +318,8 @@ class \nodoc\ iso _CompilerSettingsTest is WsUnitTest
     let paths = JSONArray.push(dir.path + "/path")
     let with_path = Settings.from_json(JSONObject.update("ponypath", paths))
     let notify = _CompilerSettingsNotify(h)
-    PonyCompiler("")
+    // OpenBSD finds the standard library only with the path of the program.
+    PonyCompiler("", try h.env.args(0)? else "" end)
       .> apply_settings(Settings.empty())
       .> compile(dir, [], notify)
       .> apply_settings(with_path)
