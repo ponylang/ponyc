@@ -2229,6 +2229,14 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
 
     case TK_THIS:
     {
+      // A constructor returns `this`, and it's never iso or trn there.
+      if(ast_id(opt->check.frame->method) == TK_NEW)
+      {
+        ast_error(opt->check.errors, ast,
+          "can't consume 'this' in a constructor");
+        return false;
+      }
+
       name = stringtab(opt->strtab, "this");
       break;
     }

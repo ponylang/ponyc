@@ -20377,57 +20377,6 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisTupleElemRefUnionRejected)
     "can't use 'this' before all fields are defined");
 }
 
-TEST_F(VerifyTest, ShortCircuitIncompleteThisConsumeAllowed)
-{
-  const char* ok_src =
-    "class C\n"
-    "  var a: U32\n"
-    "  new create(b: Bool) ? =>\n"
-    "    b and (a = 1; true)\n"
-    "    if b then\n"
-    "      let x: C tag = consume this\n"
-    "      let _ = x\n"
-    "      error\n"
-    "    end\n"
-    "    a = 2";
-
-  TEST_COMPILE(ok_src);
-}
-
-TEST_F(VerifyTest, ShortCircuitIncompleteThisConsumeCapRejected)
-{
-  const char* bad_cap_src =
-    "class C\n"
-    "  var a: U32\n"
-    "  new create(b: Bool) ? =>\n"
-    "    b and (a = 1; true)\n"
-    "    if b then\n"
-    "      consume ref this\n"
-    "      error\n"
-    "    end\n"
-    "    a = 2";
-
-  TEST_ERRORS_1(bad_cap_src, "can't use 'this' before all fields are defined");
-}
-
-TEST_F(VerifyTest, ShortCircuitIncompleteThisConsumeAssignRefRejected)
-{
-  const char* bad_assign_src =
-    "class C\n"
-    "  var a: U32\n"
-    "  new create(b: Bool) ? =>\n"
-    "    b and (a = 1; true)\n"
-    "    if b then\n"
-    "      let x: C ref = consume this\n"
-    "      let _ = x\n"
-    "      error\n"
-    "    end\n"
-    "    a = 2";
-
-  TEST_ERRORS_1(bad_assign_src,
-    "can't use 'this' before all fields are defined");
-}
-
 TEST_F(VerifyTest, ShortCircuitDefiniteAssignAndRhsOnlyRejected)
 {
   const char* src =
