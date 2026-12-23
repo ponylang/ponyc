@@ -1,23 +1,41 @@
 # What: Fall back to the absolute path when a sysroot-prefixed path
-#        does not exist in lld's linker script parser.
+#        does not exist in lld's linker script parser, if the absolute
+#        path is inside the sysroot.
 # Why: Cross-toolchains (e.g. Debian gcc-cross packages) install linker
 #      scripts with fully-qualified paths that already include the
 #      sysroot prefix. When lld prepends the sysroot again, the path
 #      does not exist. Without this fallback, cross-compilation fails
-#      with "cannot find /usr/lib/... inside /usr/...".
+#      with "cannot find /usr/lib/... inside /usr/...". A path outside
+#      the sysroot is a file of the build machine, so that stays an
+#      error.
 # Upstream: Not submitted. Upstream may prefer a different approach
 #           to sysroot handling in linker scripts.
 # Still needed: Yes, for cross-compilation with Debian-packaged
 #               cross-toolchains (e.g. gcc-riscv64-linux-gnu).
-# Test: Remove the patch, rebuild, cross-compile for riscv64 with
-#       --sysroot pointing at a Debian cross-toolchain. Linking fails
-#       with "cannot find ... inside ...".
+# Test: The ctest sysroot-linker-script (Linux) fails without the patch.
 
 diff --git i/lld/ELF/ScriptParser.cpp w/lld/ELF/ScriptParser.cpp
-index ddfa24d9c..3753e0929 100644
+index 0c54fde..ebeee72 100644
 --- i/lld/ELF/ScriptParser.cpp
 +++ w/lld/ELF/ScriptParser.cpp
-@@ -314,10 +314,17 @@ void ScriptParser::addFile(StringRef s) {
+@@ -316,14 +316,32 @@ void ScriptParser::readNoCrossRefs(bool to) {
+     ctx.script->noCrossRefs.push_back(std::move(cmd));
+ }
+ 
++// Whether the directory of path is the sysroot or inside it. Both are compared
++// without symbolic links, because the sysroot can be given through one.
++static bool isInSysroot(StringRef path, StringRef sysroot) {
++  SmallString<128> dir, root;
++  if (sys::fs::real_path(sys::path::parent_path(path), dir) ||
++      sys::fs::real_path(sysroot, root))
++    return false;
++  StringRef rest = dir;
++  return rest.consume_front(root) &&
++         (rest.empty() || sys::path::is_separator(rest.front()) ||
++          sys::path::is_separator(root.back()));
++}
++
+ void ScriptParser::addFile(StringRef s) {
    if (curBuf.isUnderSysroot && s.starts_with("/")) {
      SmallString<128> pathData;
      StringRef path = (ctx.arg.sysroot + s).toStringRef(pathData);
@@ -25,11 +43,9 @@ index ddfa24d9c..3753e0929 100644
 +    if (sys::fs::exists(path)) {
        ctx.driver.addFile(ctx.saver.save(path), /*withLOption=*/false);
 -    else
-+    } else if (sys::fs::exists(s)) {
-+      // The path already exists as an absolute path on the filesystem.
-+      // This handles cross-toolchains (e.g. Debian gcc-cross packages)
-+      // whose linker scripts use fully-qualified paths that already
-+      // include the sysroot prefix.
++    } else if (isInSysroot(s, ctx.arg.sysroot) && sys::fs::exists(s)) {
++      // The linker scripts of some cross-toolchains (e.g. Debian gcc-cross
++      // packages) use paths that already include the sysroot.
 +      ctx.driver.addFile(s, /*withLOption=*/false);
 +    } else {
        setError("cannot find " + s + " inside " + ctx.arg.sysroot);

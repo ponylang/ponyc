@@ -1321,6 +1321,16 @@ else()
             -DTEST_SRC=${CMAKE_SOURCE_DIR}/test/noalloc-link
             -P ${CMAKE_SOURCE_DIR}/cmake/RunNoAllocLink.cmake)
 
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME sysroot-linker-script
+            COMMAND ${CMAKE_COMMAND}
+                -DPONYLINK=$<TARGET_FILE:ponylink>
+                -DOBJECT=${PONY_OUTPUT_DIR}/crtbeginS.o
+                -DOUTPUT=${PONY_OUTPUT_DIR}/sysroot-linker-script
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunSysrootLinkerScript.cmake)
+        set_tests_properties(sysroot-linker-script PROPERTIES LABELS ci-core)
+    endif()
+
     add_test(NAME full-program-runner-rejects-broken-config
         COMMAND ${CMAKE_COMMAND}
             -DRUNNER=${_full_program_runner}
