@@ -158,7 +158,8 @@ bool HeapToStack::runOnInstruction(IRBuilder<> &builder, Instruction *inst,
 
   bool small = false;
 
-  // These names must match the definitions in actor.c. Those functions carry
+  // These names must match the definitions in actor.c. Those functions are
+  // `used`, so LLVM keeps the size argument that is read below. They carry
   // PONY_NOINLINE so the CGSCC inliner preserves these call sites until
   // HeapToStack has run; InlineRemainingAllocPass (inline_remaining_alloc.cc)
   // strips the attribute and inlines whatever call sites remain afterward.

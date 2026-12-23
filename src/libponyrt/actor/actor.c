@@ -1278,7 +1278,11 @@ void ponyint_sendi_inject(pony_actor_t* to, uint32_t id, intptr_t i)
 // noinline preserves them through the inliner; InlineRemainingAllocPass
 // (inline_remaining_alloc.cc) strips it afterward and inlines the surviving
 // calls.
-PONY_API PONY_NOINLINE
+//
+// HeapToStack also reads the size from the call. LLVM removes a parameter of a
+// local function if all its calls pass the same constant, and a static link can
+// make the runtime's functions local. `used` keeps these ones external.
+PONY_API PONY_NOINLINE __attribute__((used))
 void* pony_alloc(pony_ctx_t* ctx, size_t size)
 {
   pony_assert(ctx->current != NULL);
@@ -1287,7 +1291,7 @@ void* pony_alloc(pony_ctx_t* ctx, size_t size)
     TRACK_NO_FINALISERS);
 }
 
-PONY_API PONY_NOINLINE
+PONY_API PONY_NOINLINE __attribute__((used))
 void* pony_alloc_small(pony_ctx_t* ctx, uint32_t sizeclass)
 {
   pony_assert(ctx->current != NULL);
@@ -1304,7 +1308,7 @@ PONY_API void* pony_alloc_large(pony_ctx_t* ctx, size_t size)
     TRACK_NO_FINALISERS);
 }
 
-PONY_API PONY_NOINLINE
+PONY_API PONY_NOINLINE __attribute__((used))
 void* pony_alloc_small_shared_start(pony_ctx_t* ctx, uint32_t sizeclass)
 {
   pony_assert(ctx->current != NULL);
