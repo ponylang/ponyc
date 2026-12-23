@@ -13223,3 +13223,9 @@ All versions of a specialized method were missing from the outline and the works
 
 A call to a specialized method wasn't in the outgoing calls of the method that made it, and only the first version listed its callers. Now the outgoing calls have every version, and every version lists its callers. You can also open the call hierarchy from a call to a specialized method.
 
+## Fix `File.sync` and `File.datasync` reporting an error on success on Windows
+
+On Windows, `File.sync` and `File.datasync` set `errno()` to `FileError` when your data was written to the disk, and left it unchanged when the sync failed. `File.dispose` syncs a file that you wrote to, so it did the same. Now `errno()` is only set if the sync fails, like on the other platforms.
+
+Windows can't sync a file that's open only for reading, such as one from `OpenFile`. A sync of a file like that never worked, and now it sets `errno()` to `FileError`. The same goes for devices such as `NUL`, which you can write to but not sync.
+
