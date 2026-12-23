@@ -550,6 +550,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash when calling a bare method on an intersection ([PR #8546](https://github.com/ponylang/ponyc/pull/8546))
 - Fix rejected calls on unions in generic code ([PR #8554](https://github.com/ponylang/ponyc/pull/8554))
 - Fix missing inlay hints in pony-lsp ([PR #8502](https://github.com/ponylang/ponyc/pull/8502))
+- Fix pony-lsp ranges that end before the last of several joined strings ([PR #8517](https://github.com/ponylang/ponyc/pull/8517))
 
 ### Added
 
