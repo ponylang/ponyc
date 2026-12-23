@@ -745,6 +745,36 @@ static bool distinct_param_args(ast_t* typeargs)
   return true;
 }
 
+static void narrow_signature_type(ast_t* type, ast_t* typeparams,
+  ast_t* guard)
+{
+  // One of the method's own type parameters can still have the capability that
+  // its constraint has in the trait. This also drops a narrowing of one, so it
+  // comes first.
+  guard_rebind_method_typeparams(type, typeparams, typeparams);
+  guard_narrow_type(type, guard);
+}
+
+// Narrow the parameter types and the result of `method` with its guard. The
+// constraints of its type parameters stay as they are. In `[X: P]` with the
+// guard `P <: X`, a narrowed P in the constraint would be a constraint that
+// refers to itself. A default argument stays too, because an iftype in it has
+// its own narrowings.
+static void narrow_signature(ast_t* method)
+{
+  ast_t* typeparams = ast_childidx(method, 2);
+  ast_t* params = ast_childidx(method, 3);
+  ast_t* guard = ast_childidx(method, 5);
+
+  if(ast_id(guard) == TK_NONE)
+    return;
+
+  for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+    narrow_signature_type(ast_childidx(p, 1), typeparams, guard);
+
+  narrow_signature_type(ast_childidx(method, 4), typeparams, guard);
+}
+
 static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
   ast_t* trait_ref, bool checked, pass_opt_t* opt)
 {
@@ -802,6 +832,11 @@ static ast_t* reify_provides_type(ast_t* entity, ast_t* method,
       ast_t* reified = reify(copy, type_params, type_args, opt, false);
       if(has_narrowings)
         reify_narrowed_params(reified, type_params, type_args, false, opt);
+
+      // The type arguments that reify put into the signature aren't narrowed.
+      if(provided && (reified != NULL))
+        narrow_signature(reified);
+
       return reified;
     }
   }
@@ -1164,6 +1199,7 @@ static void rescope_narrowed_params(ast_t* scope, ast_t* store,
     {
       pony_assert(typeparam_root(local) == root);
       combine_narrowed_constraints(local, narrowed);
+      guard_replace_typeparam(scope, narrowed, local);
       ast_remove(narrowed);
       narrowed = next;
       continue;
