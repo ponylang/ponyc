@@ -875,7 +875,7 @@ class \nodoc\ iso _HoverIntegrationActorLiteralCaptureTest is UnitTest
   """
   Hover on a variable that an actor literal's field initialiser captures under
   a generated name, because a later field has the variable's name, shows the
-  variable's name.
+  variable's name. A literal nested in the initialiser captures it again.
   """
   let _server: _LspTestServer
 
@@ -889,7 +889,9 @@ class \nodoc\ iso _HoverIntegrationActorLiteralCaptureTest is UnitTest
       h,
       _server,
       "hover/_actor_literal_capture.pony",
-      [_HoverChecker(4, 19, ["k: U32 val"], ["$"])])
+      [ _HoverChecker(4, 19, ["k: U32 val"], ["$"])
+        _HoverChecker(13, 21, ["k: U32 val"], ["$"])
+        _HoverChecker(14, 21, ["k: U32 val"], ["$"])])
 
 class \nodoc\ iso _HoverIntegrationIgnoredParameterTest is UnitTest
   """

@@ -55,14 +55,13 @@ bool object_literal_is_actor(ast_t* literal)
 }
 
 
-const char* literal_consume_path(pass_opt_t* opt, ast_t* term,
-  const char** root)
+const char* literal_consume_path(pass_opt_t* opt, ast_t* term, ast_t** root)
 {
   switch(ast_id(term))
   {
     case TK_REFERENCE:
-      *root = ast_name(ast_child(term));
-      return *root;
+      *root = ast_child(term);
+      return ast_nice_name(*root);
 
     case TK_DOT:
     {
@@ -1424,6 +1423,11 @@ typedef struct capture_scan_t
   // The parameters of the literal's create. An actor literal's consuming
   // captures are among them (CONSUMING_CAPTURE_ANNOTATION).
   ast_t* create_params;
+
+  // Whether the scan is in a field initialiser of an object literal nested in
+  // the literal. ast_get doesn't find the nested literal's fields and methods,
+  // or, if it is an actor, the locals in its field initialisers.
+  bool in_nested_literal;
 } capture_scan_t;
 
 // Whether def is the field whose initialiser the scan is in, or a later field
@@ -1489,6 +1493,28 @@ static void refer_to_capture(pass_opt_t* opt, ast_t* ast, ast_t* c_id,
     ast_t* value = ast_childidx(ast, 2);
     ast_replace(&value, ref);
   }
+}
+
+// Whether `name`, used at `site`, is something the literal, or a literal
+// nested in it, defines. If not, sets `renamed` to whether it is also a field
+// of the literal that isn't visible at `site`, so that a capture of it needs
+// another name.
+static bool literal_defines(capture_scan_t* scan, ast_t* site,
+  const char* name, bool* renamed)
+{
+  ast_t* def = ast_get(site, name, NULL);
+  *renamed = is_current_or_later_field(scan, def);
+
+  if((def != NULL) && !*renamed)
+    return true;
+
+  if(scan->in_nested_literal && literal_declares_at(site, NULL, name))
+    return true;
+
+  // An inherited method blocks capturing, as a declared one does.
+  sym_status_t inherited;
+  symtab_find(scan->inherited, name, &inherited);
+  return inherited != SYM_NONE;
 }
 
 static bool is_comparable_name(pass_opt_t* opt, const char* name)
@@ -1591,25 +1617,15 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
   if(is_name_dontcare(name))
     return true;
 
-  ast_t* refdef = ast_get(ast, name, NULL);
+  bool renamed;
 
-  // The literal captures the outer variable under another name when `name`
-  // is a field of the literal that isn't visible in the initialiser.
-  bool renamed = is_current_or_later_field(scan, refdef);
-
-  if((refdef != NULL) && !renamed)
-    return true;
-
-  // An inherited method blocks capturing, as a declared one does.
-  sym_status_t inherited;
-  symtab_find(scan->inherited, name, &inherited);
-
-  if(inherited != SYM_NONE)
+  if(literal_defines(scan, ast, name, &renamed))
     return true;
 
   // A variable that a field initialiser consumes is a parameter of create,
   // not a field. The initialisers use the parameter. A method can't.
-  ast_t* consumed = consuming_capture_param(opt, scan, name);
+  const char* nice = ast_nice_name(ast_child(ast));
+  ast_t* consumed = consuming_capture_param(opt, scan, nice);
 
   if(consumed != NULL)
   {
@@ -1618,7 +1634,7 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
 
     if(scan->init_field != NULL)
     {
-      refer_to_capture(opt, ast, ast_child(consumed), name);
+      refer_to_capture(opt, ast, ast_child(consumed), nice);
       return true;
     }
 
@@ -1638,7 +1654,7 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
   ast_t* ctx = scan->ctx;
   ast_t* inits = scan->inits;
   sym_status_t status;
-  refdef = ast_get(ctx, name, &status);
+  ast_t* refdef = ast_get(ctx, name, &status);
 
   // With no outer variable to capture, a bare eq or ne calls the literal's
   // own synthesized method, if the literal becomes a primitive.
@@ -1657,6 +1673,10 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
 
   if(refdef == NULL)
   {
+    // The passes that run on the nested literal report the name.
+    if(scan->in_nested_literal)
+      return true;
+
     ast_error(opt->check.errors, ast,
       "cannot capture \"%s\", variable not defined", name);
     // Look in the method that uses the name, then in the literal's own field
@@ -1672,17 +1692,25 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
   // Check if we've already captured it
   for(ast_t* p = ast_child(captures); p != NULL; p = ast_sibling(p))
   {
-    AST_GET_CHILDREN(p, c_name, c_type);
-    bool c_renamed = ast_name(c_name) != ast_nice_name(c_name);
+    AST_GET_CHILDREN(p, c_name, c_type, c_value);
+    bool c_renamed = ast_name(c_name) != ast_name(ast_child(c_value));
 
-    if(renamed && c_renamed && (name == ast_nice_name(c_name)))
+    if((name != ast_name(ast_child(c_value))) || (renamed != c_renamed))
+      continue;
+
+    // The field has the position of the first use of it, because a use that is
+    // written before the field is an error.
+    if((ast_line(ast) < ast_line(p)) || ((ast_line(ast) == ast_line(p)) &&
+      (ast_pos(ast) < ast_pos(p))))
     {
-      refer_to_capture(opt, ast, c_name, name);
-      return true;
+      ast_setpos(p, NULL, ast_line(ast), ast_pos(ast));
+      ast_setpos(c_name, NULL, ast_line(ast), ast_pos(ast));
     }
 
-    if(!renamed && !c_renamed && (name == ast_name(c_name)))
-      return true;
+    if(renamed)
+      refer_to_capture(opt, ast, c_name, nice);
+
+    return true;
   }
 
   ast_t* type = capture_type(opt, ast, refdef, ctx);
@@ -1697,13 +1725,13 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
 
   BUILD(field, ast,
     NODE(TK_FVAR,
-      NICE_ID(field_name, name)
+      NICE_ID(field_name, nice)
       TREE(type)
-      NODE(TK_REFERENCE, ID(name))
+      NODE(TK_REFERENCE, NICE_ID(name, nice))
       NONE));
 
   if(renamed)
-    refer_to_capture(opt, ast, ast_child(field), name);
+    refer_to_capture(opt, ast, ast_child(field), nice);
 
   ast_list_append(captures, last_capture, field);
   return true;
@@ -1712,7 +1740,9 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
 
 // A field initialiser's consume of a field path from an outer variable, such
 // as `consume h.b`, is a consuming capture: make it consume the parameter of
-// create that holds the value. Returns whether `consume` is one. A consume of
+// create that holds the value. If the literal also consumes the variable, the
+// path isn't one: it is a path from the parameter that holds the variable.
+// Returns whether `consume` is a consuming capture of a path. A consume of
 // an outer variable itself is a reference, which capture_by_name handles.
 static bool refer_to_consumed_path(pass_opt_t* opt, capture_scan_t* scan,
   ast_t* consume)
@@ -1722,8 +1752,8 @@ static bool refer_to_consumed_path(pass_opt_t* opt, capture_scan_t* scan,
   if(ast_id(term) != TK_DOT)
     return false;
 
-  const char* root;
-  const char* path = literal_consume_path(opt, term, &root);
+  ast_t* root_id;
+  const char* path = literal_consume_path(opt, term, &root_id);
 
   if(path == NULL)
     return false;
@@ -1733,27 +1763,14 @@ static bool refer_to_consumed_path(pass_opt_t* opt, capture_scan_t* scan,
   if(param == NULL)
     return false;
 
-  // The path starts at an outer variable only if its first name isn't a
-  // local, an earlier field or a method here (capture_by_name has the same
-  // rule for a name).
-  ast_t* root_ref = term;
+  // The path starts at an outer variable only if the literal doesn't define
+  // its first name.
+  bool renamed;
 
-  while(ast_id(root_ref) == TK_DOT)
-    root_ref = ast_child(root_ref);
-
-  ast_t* def = ast_get(root_ref, root, NULL);
-
-  if((def != NULL) && !is_current_or_later_field(scan, def))
+  if(literal_defines(scan, root_id, ast_name(root_id), &renamed))
     return false;
 
-  // An inherited method blocks capturing, as a declared one does.
-  sym_status_t inherited;
-  symtab_find(scan->inherited, root, &inherited);
-
-  if(inherited != SYM_NONE)
-    return false;
-
-  BUILD(ref, root_ref,
+  BUILD(ref, ast_parent(root_id),
     NODE(TK_REFERENCE, NICE_ID(ast_name(ast_child(param)), path)));
   ast_replace(&term, ref);
   return true;
@@ -1843,6 +1860,44 @@ static bool capture_from_expr(pass_opt_t* opt, capture_scan_t* scan,
 
     if(scoped)
       ast_unscope(cap_list);
+  }
+  else if(ast_id(ast) == TK_OBJECT)
+  {
+    // A nested literal that isn't an actor has its field initialisers run
+    // where it is written. One that is an actor captures the variables that its
+    // field initialisers name there.
+    bool in_nested_literal = scan->in_nested_literal;
+    scan->in_nested_literal = true;
+
+    for(ast_t* m = ast_child(ast_childidx(ast, 2)); m != NULL;
+      m = ast_sibling(m))
+    {
+      switch(ast_id(m))
+      {
+        case TK_FVAR:
+        case TK_FLET:
+        case TK_EMBED:
+          if(!capture_from_expr(opt, scan, ast_childidx(m, 2), capture,
+            last_capture))
+            ok = false;
+
+          break;
+
+        default: {}
+      }
+    }
+
+    scan->in_nested_literal = in_nested_literal;
+  }
+  else if(ast_id(ast) == TK_IFDEF)
+  {
+    // The names in the condition are build flags. In a nested actor literal
+    // they are still references, because sugar hasn't run on it.
+    for(ast_t* p = ast_childidx(ast, 1); p != NULL; p = ast_sibling(p))
+    {
+      if(!capture_from_expr(opt, scan, p, capture, last_capture))
+        ok = false;
+    }
   }
   else
   {
@@ -1976,7 +2031,7 @@ static bool capture_from_type(pass_opt_t* opt, ast_t* ctx, ast_t* inits,
     return false;
 
   capture_scan_t scan = {ctx, inits, symtab_new(), may_synthesize_comparable,
-    false, false, NULL, create_params};
+    false, false, NULL, create_params, false};
   literal_add_provided_method_names(scan.inherited, ast_childidx(*def, 3));
 
   ast_t* members = ast_childidx(*def, 4);
@@ -2115,13 +2170,16 @@ static bool add_consuming_capture(pass_opt_t* opt, ast_t* literal,
 {
   AST_GET_CHILDREN(capture, id, c_type, init);
 
-  // The parameter has the type of what is consumed, before the consume. The
-  // expr pass gives the consume's operand that type.
+  // The parameter's type is an alias of the type of what is consumed. For a
+  // variable, that is the variable's type. What a field gives depends on the
+  // capability of the object it is taken from.
   if(!ast_passes_subtree(&init, opt, PASS_EXPR))
     return false;
 
-  ast_t* term = ast_childidx(ast_child(init), 1);
-  ast_t* type = ast_type(term);
+  ast_t* consume = ast_child(init);
+  ast_t* term = ast_childidx(consume, 1);
+  bool field = ast_id(term) == TK_FVARREF;
+  ast_t* type = ast_type(field ? consume : term);
 
   if((type == NULL) || is_typecheck_error(type))
     return false;
@@ -2143,7 +2201,21 @@ static bool add_consuming_capture(pass_opt_t* opt, ast_t* literal,
     written = replaced;
   }
 
-  widen_trn_to_val(opt, &written, ast_child(init));
+  widen_trn_to_val(opt, &written, consume);
+
+  if(field)
+  {
+    ast_t* aliased = alias(written, opt);
+
+    if(aliased != written)
+      ast_free_unattached(written);
+
+    if(aliased == NULL)
+      return false;
+
+    written = aliased;
+  }
+
   ast_t* p_type = sanitise_type(written, opt);
   ast_free_unattached(written);
 
@@ -3382,9 +3454,10 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
       // A capture's initialiser is a reference that the refer pass never
       // checked. Its argument gets the status the literal recorded for the
       // name.
+      const char* name = ast_name(ast_child(ast_childidx(p, 2)));
       ast_t* arg = add_field_to_object(opt, p, class_members, create_params,
         create_body, call_args);
-      refer_copy_capture_status(opt, arg, ast, ast_nice_name(ast_child(p)));
+      refer_copy_capture_status(opt, arg, ast, name);
       has_fields = true;
 
       if(is_actor)

@@ -37,6 +37,17 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp);
 bool refer_dot(pass_opt_t* opt, ast_t* ast);
 bool refer_qualify(pass_opt_t* opt, ast_t* ast);
 
+/** Returns whether `name`, used at `site`, may be something declared by an
+ * object literal that has `site` in a field initialiser: a field written before
+ * that initialiser, a local or lambda capture in it, or a method of an actor
+ * literal. A local counts wherever it could be visible once sugar and the scope
+ * pass have run. Looks at each literal around `site`, `outermost` last, or at
+ * every one if `outermost` is NULL. ast_get doesn't find a literal's fields and
+ * methods, or the locals in an actor literal's field initialisers, until the
+ * expr pass has turned the literal into a class.
+ */
+bool literal_declares_at(ast_t* site, ast_t* outermost, const char* name);
+
 /** Give dst a scope that holds the statuses recorded on src. dst must not
  * have a scope yet. The scope only records statuses: a lookup from inside dst
  * finds the status there and the definition in an enclosing scope.
