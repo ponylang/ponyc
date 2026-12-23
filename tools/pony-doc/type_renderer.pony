@@ -177,7 +177,17 @@ primitive TypeRenderer
     else
       // When the nominal is not linkable (no format, anonymous, or private
       // without include_private), type args are also rendered without links.
-      result.append(n.name)
+      match format
+      | let f: LinkFormat if n.is_anonymous =>
+        // The name of a lambda type can have type parameters in it, and in
+        // Markdown, `[X](X)` is a link.
+        result.append(
+          n.name.clone()
+            .> replace("[", f.open_bracket())
+            .> replace("]", f.close_bracket()))
+      else
+        result.append(n.name)
+      end
       // Type args with plain brackets, no links
       if n.type_args.size() > 0 then
         result.append(

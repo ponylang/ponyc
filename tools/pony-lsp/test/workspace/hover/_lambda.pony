@@ -15,3 +15,6 @@ class _Lambda
 
   fun demo_lambda_param(callback: {(U32 val): String val} val): String =>
     callback(42)
+
+  fun demo_type_parameters(f: {[X: Any val](X, {[Y](Y)} val): X} val) =>
+    let g = {[X: Any val](x: X): X => x }

@@ -1282,7 +1282,7 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
   ast_t* ast = *astp;
   pony_assert(ast != NULL);
 
-  AST_EXTRACT_CHILDREN(ast, apply_cap, apply_name, apply_t_params, params,
+  AST_GET_CHILDREN(ast, apply_cap, apply_name, apply_t_params, params,
     ret_type, error, interface_cap, ephemeral);
 
   bool bare = ast_id(ast) == TK_BARELAMBDATYPE;
@@ -1464,7 +1464,12 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     replace_thistype(ret_type, opt);
   }
 
+  const char* nice_name = ast_print_type_no_cap(ast, opt->strtab);
   const char* i_name = module_hygienic_id(&opt->check, opt);
+
+  // REPLACE frees the lambda type, and its children are used after that.
+  while(ast_child(ast) != NULL)
+    ast_pop(ast);
 
   ast_t* interface_t_params;
   ast_t* t_args;
@@ -1558,40 +1563,15 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     ast_setid(interface_t_params, TK_TYPEPARAMS);
   }
 
-  printbuf_t* buf = printbuf_new();
-
   const char* fn_name = "apply";
 
   if(ast_id(apply_name) == TK_ID)
     fn_name = ast_name(apply_name);
 
-  // Include the receiver capability or the bareness if appropriate.
-  bool has_cap = false;
-
-  if(ast_id(apply_cap) == TK_AT)
-  {
-    printbuf(buf, "@{");
-  } else if(ast_id(apply_cap) != TK_NONE) {
-    printbuf(buf, "{%s", ast_print_type(apply_cap, opt->strtab));
-    has_cap = true;
-  } else {
-    printbuf(buf, "{");
-  }
-
-  if(strcmp(fn_name, "apply") != 0)
-    printbuf(buf, "%s%s", has_cap ? " " : "", fn_name);
-
-  printbuf(buf, "(");
-
   // Convert parameter type list to a normal parameter list.
   int p_no = 1;
   for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
   {
-    if(p_no > 1)
-      printbuf(buf, ", ");
-
-    printbuf(buf, "%s", ast_print_type(p, opt->strtab));
-
     char name[13];
     snprintf(name, sizeof(name), "$p%d", p_no);
     char nice[12];
@@ -1606,23 +1586,13 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
     p_no++;
   }
 
-  printbuf(buf, ")");
-
-  if(ast_id(ret_type) != TK_NONE)
-    printbuf(buf, ": %s", ast_print_type(ret_type, opt->strtab));
-
-  if(ast_id(error) != TK_NONE)
-    printbuf(buf, " ?");
-
-  printbuf(buf, "}");
-
   // Attach the nice name to the original lambda.
-  ast_setdata(ast_childidx(ast, 1), (void*)stringtab(opt->strtab, buf->m));
+  ast_setdata(ast_childidx(ast, 1), (void*)nice_name);
 
   // Create a new anonymous type.
   BUILD(def, ast,
     NODE(TK_INTERFACE, AST_SCOPE
-      NICE_ID(i_name, buf->m)
+      NICE_ID(i_name, nice_name)
       TREE(interface_t_params)
       NONE  // Cap
       NONE  // Provides
@@ -1639,8 +1609,6 @@ static ast_result_t sugar_lambdatype(pass_opt_t* opt, ast_t** astp)
           NONE))// Doc string
       NONE    // @
       NONE)); // Doc string
-
-  printbuf_free(buf);
 
   if(bare)
   {

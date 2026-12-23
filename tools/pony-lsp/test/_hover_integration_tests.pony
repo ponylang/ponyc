@@ -674,6 +674,9 @@ class \nodoc\ iso _HoverIntegrationLambdaTest is UnitTest
         _HoverChecker(15, 24, ["callback: {(U32 val): String val} val"])
         // method parameter with lambda type — usage site follows to declaration
         _HoverChecker(16, 4, ["callback: {(U32 val): String val} val"])
+        // a lambda type and a lambda with type parameters
+        _HoverChecker(18, 27, ["f: {[X: Any val](X, {[Y](Y)} val): X} val"])
+        _HoverChecker(19, 8, ["let g: {[X: Any val](X): X} val"])
         // hover on a parameter type in a lambda type shows the parameter of
         // the compiler-added `apply` by its nice name
         _HoverChecker(5, 19, ["p1: String val"], ["$"])])

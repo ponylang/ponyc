@@ -1105,33 +1105,8 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   ast_list_append(members, &last_member, apply);
   ast_setflag(members, AST_FLAG_PRESERVE);
 
-  printbuf_t* buf = printbuf_new();
-  printbuf(buf, "%s%s(", bare ? "@{" : "{",
-    (strcmp(fn_name, "apply") != 0) ? fn_name : "");
-  bool first = true;
-
-  for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
-  {
-    if(first)
-      first = false;
-    else
-      printbuf(buf, ", ");
-
-    printbuf(buf, "%s", ast_print_type(ast_childidx(p, 1), opt->strtab));
-  }
-
-  printbuf(buf, ")");
-
-  if(ast_id(ret_type) != TK_NONE)
-    printbuf(buf, ": %s", ast_print_type(ret_type, opt->strtab));
-
-  if(ast_id(raises) != TK_NONE)
-    printbuf(buf, " ?");
-
-  printbuf(buf, "}");
-
   BUILD(object, ast,
-    NODE(TK_OBJECT, DATA(stringtab(opt->strtab, buf->m))
+    NODE(TK_OBJECT, DATA(ast_print_lambda(ast, opt->strtab))
       TREE(obj_cap)
       NONE  // Provides list
       TREE(members)));
@@ -1141,7 +1116,6 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
   refer_copy_statuses(object, ast);
   ast_replace(astp, object);
 
-  printbuf_free(buf);
 
   if(bare)
   {
