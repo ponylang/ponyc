@@ -1,6 +1,7 @@
 #include "type_identity.h"
 #include "../codegen/genname.h"
 #include "../type/cap.h"
+#include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
 #include "../../libponyrt/ds/hash.h"
@@ -360,6 +361,15 @@ static bool has_same_members(type_identities_t* ids, ast_t* in, ast_t* members,
   return true;
 }
 
+// Whether `type`, which isn't an alias, is a machine word or a union of only
+// one.
+static bool is_one_word(ast_t* type)
+{
+  ast_t* word = type_one_word(type);
+  ast_free_unattached(word);
+  return (word != NULL) || is_machine_word(type);
+}
+
 // Compare two types that aren't aliases.
 static bool same_unfolded(type_identities_t* ids, ast_t* a, ast_t* b,
   pass_opt_t* opt)
@@ -372,7 +382,7 @@ static bool same_unfolded(type_identities_t* ids, ast_t* a, ast_t* b,
   bool b_union = ast_id(b) == TK_UNIONTYPE;
 
   // If both are unions, comparing their members compares this too.
-  if(!(a_union && b_union) && (is_machine_word(a) != is_machine_word(b)))
+  if(!(a_union && b_union) && (is_one_word(a) != is_one_word(b)))
     return false;
 
   if(a_union || b_union)

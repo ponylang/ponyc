@@ -92,7 +92,7 @@ struct reach_method_t
   // whose signature combines its members' methods or is that of one call or one
   // `addressof`. NULL for any other method. A method that forwards for such a
   // method has NULL too, until a call or an `addressof` on its own type shares
-  // it.
+  // it. A union of one machine word in it isn't replaced by the word.
   ast_t* combined_result;
 
   // No call can run this method. Either the methods that it combines take
@@ -260,9 +260,21 @@ void reach(reach_t* r, ast_t* type, const char* name, ast_t* typeargs,
  * parameter of the method that the pattern was checked with. A runtime type test
  * ignores capabilities, and the type checker compared the operand's
  * capabilities only with that parameter. The caller frees it.
+ *
+ * A union of one machine word in it isn't replaced by the word. Use
+ * type_use_words for that.
  */
 ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
   pass_opt_t* opt);
+
+/**
+ * The type that `m->result` was made from, with its capability. The caller
+ * frees it.
+ *
+ * A union of one machine word in it isn't replaced by the word. Use
+ * type_use_words for that.
+ */
+ast_t* reach_declared_result(reach_method_t* m, pass_opt_t* opt);
 
 reach_type_t* reach_type(reach_t* r, ast_t* type, pass_opt_t* opt);
 

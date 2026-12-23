@@ -710,8 +710,18 @@ static void trace_array_elements(compile_t* c, reach_type_t* t,
   ast_t* typeargs = ast_childidx(t->ast, 2);
   ast_t* typearg = ast_child(typeargs);
 
+  // A type argument can still be a union of one machine word. The array stores
+  // such an element as the word.
+  ast_t* with_words = type_with_words(typearg);
+
+  if(with_words != NULL)
+    typearg = with_words;
+
   if(!gentrace_needed(c, typearg))
+  {
+    ast_free_unattached(with_words);
     return;
+  }
 
   reach_type_t* t_elem = reach_type(c->reach, typearg, c->opt);
   compile_type_t* c_t_elem = (compile_type_t*)t_elem->c_type;
@@ -752,6 +762,7 @@ static void trace_array_elements(compile_t* c, reach_type_t* t,
 
   LLVMMoveBasicBlockAfter(post_block, LLVMGetInsertBlock(c->builder));
   LLVMPositionBuilderAtEnd(c->builder, post_block);
+  ast_free_unattached(with_words);
 }
 
 void genprim_array_trace(compile_t* c, reach_type_t* t)

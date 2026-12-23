@@ -1026,11 +1026,204 @@ ast_t* deferred_reify_keep_isects(deferred_reification_t* deferred, ast_t* ast,
   return r_ast;
 }
 
-ast_t* deferred_reify(deferred_reification_t* deferred, ast_t* ast,
+// How many aliases inside each other may_be_one_word looks into. Past that, it
+// returns true, and the alias gets unfolded.
+#define WORD_MAX_ALIAS_DEPTH 8
+
+// False only if `type` can't be one machine word, whatever the type arguments
+// of the aliases around it are. This unfolds nothing.
+static bool may_be_one_word(ast_t* type, int depth)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      return is_machine_word(type);
+
+    case TK_UNIONTYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(!may_be_one_word(c, depth))
+          return false;
+      }
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* body = typealias_body((ast_t*)ast_data(type));
+      return (body == NULL) || (depth >= WORD_MAX_ALIAS_DEPTH) ||
+        may_be_one_word(body, depth + 1);
+    }
+
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// Whether each member of `type` is one machine word, with any capability. It's
+// `*word`, a copy of the first one with the capability `val`. No member's own
+// capability fits all of them, and a machine word can't be written to.
+static bool find_one_word(ast_t* type, ast_t** word)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      if(!is_machine_word(type))
+        return false;
+
+      if(*word == NULL)
+        *word = replace_cap_and_ephemeral(type, TK_VAL, TK_NONE);
+
+      return ast_data(type) == ast_data(*word);
+
+    case TK_UNIONTYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(!find_one_word(c, word))
+          return false;
+      }
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      pony_assert(unfolded != NULL);
+      bool found = find_one_word(unfolded, word);
+      ast_free_unattached(unfolded);
+      return found;
+    }
+
+    default:
+      return false;
+  }
+}
+
+ast_t* type_one_word(ast_t* type)
+{
+  if((ast_id(type) == TK_NOMINAL) || !may_be_one_word(type, 0))
+    return NULL;
+
+  ast_t* word = NULL;
+
+  if(find_one_word(type, &word))
+    return word;
+
+  ast_free_unattached(word);
+  return NULL;
+}
+
+// Whether type_use_words can change `type`, whatever the type arguments of the
+// aliases around it are. This unfolds nothing.
+static bool may_have_one_word(ast_t* type, int depth)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      if(may_be_one_word(type, depth))
+        return true;
+      // fallthrough
+
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(may_have_one_word(c, depth))
+          return true;
+      }
+      return false;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* body = typealias_body((ast_t*)ast_data(type));
+      return (body == NULL) || (depth >= WORD_MAX_ALIAS_DEPTH) ||
+        may_have_one_word(body, depth + 1);
+    }
+
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+      // Inside the body of an alias, a type argument can be any type.
+      return depth > 0;
+
+    default:
+      return false;
+  }
+}
+
+static bool use_words(ast_t** astp)
+{
+  ast_t* ast = *astp;
+
+  if(!may_have_one_word(ast, 0))
+    return false;
+
+  ast_t* word = type_one_word(ast);
+
+  if(word != NULL)
+  {
+    ast_replace(astp, word);
+    return true;
+  }
+
+  if(ast_id(ast) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(ast);
+    pony_assert(unfolded != NULL);
+
+    if(!use_words(&unfolded))
+    {
+      ast_free_unattached(unfolded);
+      return false;
+    }
+
+    ast_replace(astp, unfolded);
+    return true;
+  }
+
+  bool changed = false;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(use_words(&child))
+      changed = true;
+  }
+
+  return changed;
+}
+
+void type_use_words(ast_t** astp)
+{
+  use_words(astp);
+}
+
+ast_t* type_with_words(ast_t* type)
+{
+  if(!may_have_one_word(type, 0))
+    return NULL;
+
+  ast_t* copy = ast_dup(type);
+
+  if(use_words(&copy))
+    return copy;
+
+  ast_free_unattached(copy);
+  return NULL;
+}
+
+ast_t* deferred_reify_for_check(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt)
 {
   ast_t* r_ast = deferred_reify_keep_isects(deferred, ast, opt);
   use_narrowed_typeargs(&r_ast);
+  return r_ast;
+}
+
+ast_t* deferred_reify(deferred_reification_t* deferred, ast_t* ast,
+  pass_opt_t* opt)
+{
+  ast_t* r_ast = deferred_reify_for_check(deferred, ast, opt);
+  type_use_words(&r_ast);
   return r_ast;
 }
 
