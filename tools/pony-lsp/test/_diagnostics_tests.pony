@@ -37,7 +37,6 @@ class \nodoc\ iso _DiagnosticTest is UnitTest
               "argument type is String val"
               "parameter type requires U8 val^"
               "String val is not a subtype of U8 val^"
-              "cannot infer type of fromb"
             ]
 
           fun handle_request(
@@ -114,19 +113,14 @@ class \nodoc\ iso _DiagnosticTest is UnitTest
                   let line: I64 =
                     if is_parameter then
                       6
-                    elseif message == "cannot infer type of fromb" then
-                      4
                     else
                       2
                     end
-                  // On the lines with the first and the last of these columns,
-                  // there is a comment that has more bytes than UTF-16 code
-                  // units.
+                  // On these lines, there is a comment that has more bytes than
+                  // UTF-16 code units.
                   let column: I64 =
                     if is_parameter then
                       24
-                    elseif message == "cannot infer type of fromb" then
-                      6
                     else
                       47
                     end
@@ -134,7 +128,7 @@ class \nodoc\ iso _DiagnosticTest is UnitTest
                   h.assert_eq[I64](
                     column, range("start")("character").as_i64()?)
                   if
-                    received_diagnostics == 5
+                    received_diagnostics == 4
                   then
                     server(
                       RequestMessage(
@@ -166,8 +160,8 @@ class \nodoc\ iso _DiagnosticTest is UnitTest
             try
               let id = res.id as RequestId
               if RequestIds.eq(I64(999), id) then
-                h.assert_eq[USize](5, received_diagnostics)
-                h.assert_eq[USize](5, seen.size())
+                h.assert_eq[USize](4, received_diagnostics)
+                h.assert_eq[USize](4, seen.size())
                 h.complete(true)
               else
                 h.assert_true(RequestIds.eq(I64(0), id))

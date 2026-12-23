@@ -23,6 +23,12 @@ PONY_EXTERN_C_BEGIN
 #define MOVED_SUBEXPR_ANNOTATION "ponyint_moved_subexpr"
 
 /**
+ * Marks the seq of a with block's initialiser. The expr pass rejects one that
+ * loses capability when aliased.
+ */
+#define WITH_INITIALISER_ANNOTATION "ponyint_with_initialiser"
+
+/**
  * Marks a seq that the scope pass gave its own scope because it is a
  * sub-expression that declares a local.
  */

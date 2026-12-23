@@ -743,3 +743,118 @@ TEST_F(WithTest, EarlierWithBindingNotInScopeInLaterInitialiser)
   ASSERT_NE(nullptr, e);
   ASSERT_EQ(nullptr, e->frame);
 }
+
+TEST_F(WithTest, InitialiserThatCanBeIsoOrTrnRejected)
+{
+  const char* decls =
+    "class R\n"
+    "  new ref create() => None\n"
+    "  new iso make_iso() => None\n"
+    "  new trn make_trn() => None\n"
+    "  fun tag dispose() => None\n"
+    "type Alias is R iso\n"
+    "class C[A: R #any, S: R #send]\n"
+    "  let a: A\n"
+    "  let i: R iso = R.make_iso()\n"
+    "  new create(a': A) => a = consume a'\n"
+    "  fun f(p: A, s: S, x: R iso, y: Alias, r: R ref, u: (R iso | None)) =>\n"
+    "    ";
+
+  for(const char* block : {
+    "with z = R.make_iso() do None end",
+    "with z = R.make_trn() do None end",
+    "with z = x do None end",
+    "with z = consume x do None end",
+    "with z = y do None end",
+    "with z = p do None end",
+    "with z = consume s do None end",
+    "with z = a do None end",
+    "with z = i do None end",
+    "with z = u do None end",
+    "with (z, w) = (r, consume x) do z.dispose(); w.dispose() end",
+    "with (z, (w, v)) = (r, (r, x)) do {() => w.dispose()}() end",
+    "with z = r, w = x do w.dispose() end",
+    "iftype A <: R #send then with z = p do None end end"})
+  {
+    SCOPED_TRACE(block);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(decls) + block;
+    const char* errs[] = {"the initialiser of a with block can't be iso or trn",
+      NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
+
+TEST_F(WithTest, InitialiserThatCantBeIsoOrTrnAllowed)
+{
+  const char* decls =
+    "class R\n"
+    "  new ref create() => None\n"
+    "  fun tag dispose() => None\n"
+    "class Q\n"
+    "  fun tag dispose() => None\n"
+    "class C[A: R #any, S: R #read, I: R iso]\n"
+    "  let a: A\n"
+    "  embed r': R = R\n"
+    "  new create(a': A) => a = consume a'\n"
+    "  fun f(p: A!, s: S, x: R iso, t: R tag, r: R ref, i: I, n: A) =>\n"
+    "    ";
+
+  for(const char* block : {
+    "with z = R do None end",
+    "with z = r do None end",
+    "with z = r' do None end",
+    "with z = t do None end",
+    "with z = p do None end",
+    "with z = s do None end",
+    "with z = consume ref x do None end",
+    "with z = (let q = x; q) do None end",
+    "with (z, w) = (r, t) do None end",
+    "with z = if true then r else t end do None end",
+    "let b: this->A! = a; with z = b do None end",
+    "iftype A <: R #share then with z = n do None end end",
+    // No type is both, so nothing runs this.
+    "iftype I <: Q iso then with z = i do None end end"})
+  {
+    SCOPED_TRACE(block);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(decls) + block;
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+TEST_F(WithTest, FailedInitialiserIsTheOnlyError)
+{
+  // The names that it doesn't give a type to aren't errors where they're used.
+  const char* src =
+    "class R\n"
+    "  new ref create() => None\n"
+    "  fun tag dispose() => None\n"
+    "class C\n"
+    "  fun f() =>\n"
+    "    with (a, b) = (R, R.g()) do a.dispose(); b.dispose() end";
+
+  const char* errs[] = {"couldn't find 'g' in 'R'", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(WithTest, FailedDestructuringIsTheOnlyError)
+{
+  // Inferring the type of `a` fails, so `b` doesn't get one either.
+  const char* src =
+    "class R\n"
+    "  new ref create() => None\n"
+    "  fun tag dispose() => None\n"
+    "class C\n"
+    "  fun f() =>\n"
+    "    (let a, let b) = R\n"
+    "    a.dispose()\n"
+    "    b.dispose()";
+
+  const char* errs[] = {"could not infer type of local", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}

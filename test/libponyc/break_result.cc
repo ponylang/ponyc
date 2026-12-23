@@ -882,6 +882,7 @@ TEST_F(BreakResultTest, CodegenDiscardedBreakWithTryThenAndWithCleanup)
 {
   const char* src =
     "class Res\n"
+    "  new ref create() => None\n"
     "  fun tag dispose() => None\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"

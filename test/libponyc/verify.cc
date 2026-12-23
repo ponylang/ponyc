@@ -34711,7 +34711,7 @@ TEST_F(VerifyTest, CtorInThenClauseAfterConsumeRejected)
     "  new create() => C.a = K\n"
     "primitive PrimEvil\n"
     "  new create() => C.a = K\n"
-    "class D\n"
+    "class D new ref create() => None\n"
     "  fun tag dispose() => None\n"
     "interface Maker\n"
     "  new val create()\n"

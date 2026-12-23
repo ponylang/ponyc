@@ -821,6 +821,8 @@ static ast_result_t sugar_with(pass_opt_t* opt, ast_t** astp)
     const char* init_name = module_hygienic_id(&opt->check, opt);
 
     ast_add_internal_annotation(init, MOVED_SUBEXPR_ANNOTATION, opt->strtab);
+    ast_add_internal_annotation(init, WITH_INITIALISER_ANNOTATION,
+      opt->strtab);
 
     BUILD(assign, idseq,
       NODE(TK_ASSIGN,

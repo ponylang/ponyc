@@ -1199,7 +1199,7 @@ static token_id this_caps(pass_opt_t* opt)
 // capabilities can't be listed, its alias differs from it. A tuple, union or
 // intersection loses capability when one of its members does. `this_cap` is
 // the capability or capability set of `this` in a this-> viewpoint.
-static bool loses_cap_when_aliased(pass_opt_t* opt, ast_t* type,
+static bool loses_cap_with_this(pass_opt_t* opt, ast_t* type,
   token_id this_cap)
 {
   switch(ast_id(type))
@@ -1210,7 +1210,7 @@ static bool loses_cap_when_aliased(pass_opt_t* opt, ast_t* type,
 
       if(unfolded != NULL)
       {
-        bool loses = loses_cap_when_aliased(opt, unfolded, this_cap);
+        bool loses = loses_cap_with_this(opt, unfolded, this_cap);
         ast_free_unattached(unfolded);
         return loses;
       }
@@ -1223,7 +1223,7 @@ static bool loses_cap_when_aliased(pass_opt_t* opt, ast_t* type,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(loses_cap_when_aliased(opt, child, this_cap))
+        if(loses_cap_with_this(opt, child, this_cap))
           return true;
       }
 
@@ -1261,10 +1261,16 @@ static bool loses_cap_when_aliased(pass_opt_t* opt, ast_t* type,
   return loses;
 }
 
-// Whether no types can satisfy the method's specialization guard together
-// with the conditions of the iftypes whose then branches hold `ast`.
-static bool in_unsatisfiable_specialization(pass_opt_t* opt, ast_t* ast)
+bool loses_cap_when_aliased(pass_opt_t* opt, ast_t* type)
 {
+  return loses_cap_with_this(opt, type, this_caps(opt));
+}
+
+bool in_unsatisfiable_specialization(pass_opt_t* opt, ast_t* ast)
+{
+  if(opt->check.frame->method == NULL)
+    return false;
+
   ast_t** iftypes = NULL;
   size_t count = control_enclosing_iftypes(ast,
     opt->check.frame->method_body, &iftypes);
@@ -1338,11 +1344,11 @@ static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
 
   if(result && (ast_id(opt->check.frame->method) == TK_FUN))
   {
-    if(loses_cap_when_aliased(opt, type, this_caps(opt)))
+    if(loses_cap_when_aliased(opt, type))
     {
       auto_consume = !in_unsatisfiable_specialization(opt, ast);
     } else if(in_object_literal(opt) &&
-      loses_cap_when_aliased(opt, type, TK_CAP_READ) &&
+      loses_cap_with_this(opt, type, TK_CAP_READ) &&
       in_part_of_return_value(ast))
     {
       // Keep the unconsumed type, so a return that needs it consumed is

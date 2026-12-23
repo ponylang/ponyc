@@ -44,6 +44,15 @@ bool is_outer_reference(pass_opt_t* opt, ast_t* ast);
 // or returned.
 ast_t* recover_outer_value(pass_opt_t* opt, ast_t* ast, ast_t* type);
 
+// Whether `type` loses capability when aliased, because it is or can be iso or
+// trn, or because it has a viewpoint that can't be read through. In the method
+// being checked, that also depends on what `this` can be.
+bool loses_cap_when_aliased(pass_opt_t* opt, ast_t* type);
+
+// Whether no types can satisfy the method's specialization guard together
+// with the conditions of the iftypes whose then branches hold `ast`.
+bool in_unsatisfiable_specialization(pass_opt_t* opt, ast_t* ast);
+
 // Whether the method being checked is a `_final` on a class or trait, where
 // `this` is `tag` except as the receiver of a direct field read.
 bool final_restricts_this(pass_opt_t* opt);

@@ -688,8 +688,7 @@ TEST_F(ViewpointWholeTypeTest, RecoverTupleWithAliasOfTrnViewRejected)
     "    end";
 
   DO(expect_errors_at(src, {
-    {10, "can't recover to this capability"},
-    {17, "cannot infer type of t"}}));
+    {10, "can't recover to this capability"}}));
 }
 
 TEST_F(ViewpointWholeTypeTest, RecoverValOfAliasOfTrnViewInsideRecover)
