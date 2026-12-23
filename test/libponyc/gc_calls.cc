@@ -2,6 +2,7 @@
 
 #include "llvm_config_begin.h"
 #include <gc_calls.h>
+#include <lto_attributes.h>
 #include <lto_metadata.h>
 #include <llvm/AsmParser/Parser.h>
 #include <llvm/IR/Constants.h>
@@ -610,6 +611,29 @@ TEST_F(GcCalls, CallRewriteDeclinesWhenTheOrdinaryCanAllocate)
   }
 }
 
+TEST_F(GcCalls, CallRewriteKeepsACallThatNeedsThePoll)
+{
+  for(bool early : {false, true})
+  {
+    SCOPED_TRACE(early ? "early" : "late");
+    ASSERT_NO_FATAL_FAILURE(optimize_module(
+      "define ptr @work(ptr %a) { ret ptr %a }\n"
+      "define ptr @collect(ptr %a, ptr %parent) { ret ptr %a }\n"
+      "define ptr @caller(ptr %x) {\n"
+      "  %r = call ptr @collect(ptr %x, ptr null) \"" PONY_ATTR_GC_NEEDS_POLL
+      "\"\n"
+      "  ret ptr %r\n}\n"
+      "define ptr @other(ptr %x) {\n"
+      "  %r = call ptr @collect(ptr %x, ptr null)\n"
+      "  ret ptr %r\n}\n", early));
+    EXPECT_EQ(module->getFunction("collect"), callee_of_caller());
+    auto* other = llvm::dyn_cast<llvm::CallInst>(
+      &module->getFunction("other")->getEntryBlock().front());
+    ASSERT_NE(nullptr, other);
+    EXPECT_EQ(module->getFunction("work"), other->getCalledFunction());
+  }
+}
+
 TEST_F(GcCalls, CallRewriteAllowsAPonyStoreOnlyEarly)
 {
   for(bool early : {false, true})
@@ -622,6 +646,95 @@ TEST_F(GcCalls, CallRewriteAllowsAPonyStoreOnlyEarly)
       "ptr %x, ptr %y", early));
     EXPECT_EQ(module->getFunction(early ? "work" : "collect"),
       callee_of_caller());
+  }
+}
+
+// Calls to memory intrinsics. Each one writes to %b.
+static const char* const memory_intrinsics[] = {
+  "call void @llvm.memmove.p0.p0.i64(ptr %b, ptr %a, i64 8, i1 false)",
+  "call void @llvm.memcpy.p0.p0.i64(ptr %b, ptr %a, i64 8, i1 false)",
+  "call void @llvm.memset.p0.i64(ptr %b, i8 0, i64 8, i1 false)"};
+
+TEST_F(GcCalls, CallRewriteAllowsAPonyMemoryIntrinsicOnlyEarly)
+{
+  for(bool early : {false, true})
+  {
+    for(const char* intrinsic : memory_intrinsics)
+    {
+      SCOPED_TRACE(std::string(early ? "early\n" : "late\n") + intrinsic);
+      ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
+        std::string("define ptr @work(ptr %a, ptr %b) !" PONY_MD_ABI " !0 {\n"
+        "  ") + intrinsic + "\n  ret ptr %a\n}",
+        "%r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
+        "ptr %x, ptr %y", early));
+      EXPECT_EQ(module->getFunction(early ? "work" : "collect"),
+        callee_of_caller());
+    }
+  }
+}
+
+TEST_F(GcCalls, CallRewriteDeclinesAMemoryIntrinsicOutsidePonyCode)
+{
+  for(bool early : {false, true})
+  {
+    for(const char* intrinsic : memory_intrinsics)
+    {
+      SCOPED_TRACE(std::string(early ? "early\n" : "late\n") + intrinsic);
+      ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
+        std::string("define ptr @work(ptr %a, ptr %b) {\n  ") + intrinsic +
+        "\n  ret ptr %a\n}",
+        "%r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
+        "ptr %x, ptr %y", early));
+      EXPECT_EQ(module->getFunction("collect"), callee_of_caller());
+    }
+  }
+}
+
+TEST_F(GcCalls, CallRewriteDeclinesOtherWritesNextToAMemoryIntrinsic)
+{
+  // Codegen checks a store of references with ponyint_gc_native_store before
+  // it copies them.
+  const std::string others[] = {
+    "call void @ponyint_gc_native_store(ptr %b)",
+    "%p = call ptr @pony_alloc_small(ptr %a, i32 0)",
+    "call void @llvm.masked.store.v2i64.p0(<2 x i64> zeroinitializer, ptr %b,"
+    " <2 x i1> <i1 true, i1 false>)"};
+  const std::string intrinsic = memory_intrinsics[0];
+  for(bool early : {false, true})
+  {
+    for(const std::string& other : others)
+    {
+      for(const std::string& body :
+        {other + "\n  " + intrinsic, intrinsic + "\n  " + other})
+      {
+        SCOPED_TRACE((early ? "early\n" : "late\n") + body);
+        ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
+          "declare void @ponyint_gc_native_store(ptr)\n"
+          "declare ptr @pony_alloc_small(ptr, i32)\n"
+          "define ptr @work(ptr %a, ptr %b) !" PONY_MD_ABI " !0 {\n  " + body +
+          "\n  ret ptr %a\n}",
+          "%r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
+          "ptr %x, ptr %y", early));
+        EXPECT_EQ(module->getFunction("collect"), callee_of_caller());
+      }
+    }
+  }
+}
+
+TEST_F(GcCalls, CallRewriteAllowsAMemoryIntrinsicThatWritesToTheStack)
+{
+  for(bool early : {false, true})
+  {
+    SCOPED_TRACE(early ? "early" : "late");
+    ASSERT_NO_FATAL_FAILURE(optimize_with_caller(
+      "define ptr @work(ptr %a, ptr %b) {\n"
+      "  %slot = alloca i64\n"
+      "  call void @llvm.memcpy.p0.p0.i64(ptr %slot, ptr %a, i64 8,"
+      " i1 false)\n"
+      "  %p = load ptr, ptr %slot\n  ret ptr %p\n}",
+      "%r = call ptr @work(ptr %a, ptr %b)\n  ret ptr %r",
+      "ptr %x, ptr %y", early));
+    EXPECT_EQ(module->getFunction("work"), callee_of_caller());
   }
 }
 

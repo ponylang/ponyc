@@ -731,6 +731,13 @@ LLVMValueRef genfun_gc_target(compile_t* c, reach_type_t* t, reach_method_t* m)
       "pony-gc-original", sizeof("pony-gc-original") - 1, m->full_name,
       (unsigned)strlen(m->full_name));
     LLVMAddAttributeAtIndex(cm->gc_func, LLVMAttributeFunctionIndex, original);
+    if(gengc_method_recursive(m))
+    {
+      LLVMAttributeRef needs_poll = LLVMCreateStringAttribute(c->context,
+        PONY_ATTR_GC_NEEDS_POLL, sizeof(PONY_ATTR_GC_NEEDS_POLL) - 1, "", 0);
+      LLVMAddAttributeAtIndex(cm->gc_func, LLVMAttributeFunctionIndex,
+        needs_poll);
+    }
     set_inline_policy(c, m, cm->gc_func);
     cm->gc_owner = t;
     cm->gc_method = m;

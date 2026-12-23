@@ -822,6 +822,34 @@ bool gengc_polls_branches(compile_t* c, ast_t* construct)
     is_result_needed(construct, c->opt) && returned_expr(c, construct);
 }
 
+static void mark_needs_poll(compile_t* c, LLVMValueRef call)
+{
+  LLVMAttributeRef attr = LLVMCreateStringAttribute(c->context,
+    PONY_ATTR_GC_NEEDS_POLL, sizeof(PONY_ATTR_GC_NEEDS_POLL) - 1, "", 0);
+  LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex, attr);
+}
+
+// Keeps OptimizeGcCalls from sending `call` to an ordinary method. In a
+// collecting dispatch, the calls to the collecting copies need that too.
+static void keep_collecting(compile_t* c, LLVMValueRef call, bool dispatch)
+{
+  mark_needs_poll(c, call);
+  if(!dispatch)
+    return;
+
+  LLVMValueRef fun = LLVMGetCalledValue(call);
+  for(LLVMBasicBlockRef block = LLVMGetFirstBasicBlock(fun); block != NULL;
+    block = LLVMGetNextBasicBlock(block))
+  {
+    for(LLVMValueRef inst = LLVMGetFirstInstruction(block); inst != NULL;
+      inst = LLVMGetNextInstruction(inst))
+    {
+      if(LLVMIsACallInst(inst) != NULL)
+        mark_needs_poll(c, inst);
+    }
+  }
+}
+
 void gengc_exit_poll(compile_t* c, LLVMValueRef value, ast_t* expr,
   ast_t* type)
 {
@@ -841,7 +869,10 @@ void gengc_exit_poll(compile_t* c, LLVMValueRef value, ast_t* expr,
   // jump.
   if((value == f->gc_recursive_result) &&
     (LLVMGetLastInstruction(LLVMGetInsertBlock(c->builder)) == value))
+  {
+    keep_collecting(c, value, f->gc_recursive_dispatch);
     return;
+  }
 
   // Only the returned value is still live in this frame. Callers' roots are
   // in their own frames.
@@ -1314,7 +1345,10 @@ LLVMValueRef gengc_call(compile_t* c, ast_t* site, reach_type_t* t,
   LLVMValueRef result = codegen_call(c, LLVMGlobalGetValueType(target),
     target, values, n + 1, true);
   if(f->gc_recursive_copy && routes_only_to_recursive(c, t, m))
+  {
     f->gc_recursive_result = result;
+    f->gc_recursive_dispatch = !gencall_is_concrete(t);
+  }
   if(storage != NULL)
     gencall_lifetime_end(c, storage);
   if(layout != NULL && LLVMIsACallInst(result) != NULL)
