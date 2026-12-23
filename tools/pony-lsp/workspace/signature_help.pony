@@ -15,135 +15,104 @@ primitive SignatureHelp
     cursor_line: USize,
     cursor_col: USize): (JSONObject | None)
   =>
-    match \exhaustive\ _find_enclosing_call(node, cursor_line, cursor_col)
-    | (_, let callee: AST box, let active_param: USize) =>
-      try
-        // After typecheck, expr_qualify transforms
-        // TK_QUALIFY(inner_funref, TK_TYPEARGS) into a node with the same ID
-        // as the inner ref (e.g. TK_FUNREF) but retaining the original
-        // children: child(0) = inner funref, child(1) = TK_TYPEARGS.
-        // definitions() on the outer node fails because it sees a funref
-        // child where it expects a receiver expression. Detect this by
-        // checking whether child(0) is itself a function reference.
-        let resolved_callee: AST box =
-          try
-            let c = callee(0)?
-            let cid = c.id()
-            if (cid == TokenIds.tk_funref()) or
-              (cid == TokenIds.tk_beref()) or
-              (cid == TokenIds.tk_newref()) or
-              (cid == TokenIds.tk_newberef())
-            then
-              c
-            else
-              callee
-            end
-          else
-            callee
-          end
-        let defs = resolved_callee.definitions()
-        if defs.size() == 0 then
+    match \exhaustive\ _find_called_method(node, cursor_line, cursor_col)
+    | (let def: AST box, let active_param: USize) =>
+      let keyword: String val =
+        match def.id()
+        | TokenIds.tk_fun() => "fun"
+        | TokenIds.tk_be() => "be"
+        | TokenIds.tk_new() => "new"
+        else
           return None
         end
-        let def = defs(0)?
 
-        let keyword: String val =
-          match def.id()
-          | TokenIds.tk_fun() => "fun"
-          | TokenIds.tk_be() => "be"
-          | TokenIds.tk_new() => "new"
-          else
-            return None
-          end
-
-        let param_strs: Array[String] =
-          try
-            _extract_param_list(def(3)?)
-          else
-            Array[String]
-          end
-
-        (let label, let offsets) =
-          _build_label(def, keyword, param_strs)
-
-        var params_json = JSONArray
-        for (p_start, p_end) in offsets.values() do
-          params_json =
-            params_json.push(
-              JSONObject.update(
-                "label",
-                JSONArray
-                  .push(I64.from[USize](p_start))
-                  .push(I64.from[USize](p_end))))
+      let param_strs: Array[String] =
+        try
+          _extract_param_list(def(3)?)
+        else
+          Array[String]
         end
 
-        let base_sig = JSONObject
-          .update("label", label)
-          .update("parameters", params_json)
+      (let label, let offsets) =
+        _build_label(def, keyword, param_strs)
 
-        let sig =
-          try
-            let doc_node = def(8)?
-            if doc_node.id() == TokenIds.tk_string() then
-              let docstring = doc_node.token_value() as String
-              if docstring.size() > 0 then
-                base_sig.update(
-                  "documentation",
-                  JSONObject
-                    .update("kind", "markdown")
-                    .update("value", docstring))
-              else
-                base_sig
-              end
+      var params_json = JSONArray
+      for (p_start, p_end) in offsets.values() do
+        params_json =
+          params_json.push(
+            JSONObject.update(
+              "label",
+              JSONArray
+                .push(I64.from[USize](p_start))
+                .push(I64.from[USize](p_end))))
+      end
+
+      let base_sig = JSONObject
+        .update("label", label)
+        .update("parameters", params_json)
+
+      let sig =
+        try
+          let doc_node = def(8)?
+          if doc_node.id() == TokenIds.tk_string() then
+            let docstring = doc_node.token_value() as String
+            if docstring.size() > 0 then
+              base_sig.update(
+                "documentation",
+                JSONObject
+                  .update("kind", "markdown")
+                  .update("value", docstring))
             else
               base_sig
             end
           else
             base_sig
           end
-
-        // Omit activeParameter for zero-param signatures: index 0 into an
-        // empty parameters array is out of range per LSP 3.17 spec.
-        let base_result = JSONObject
-          .update("signatures", JSONArray.push(sig))
-          .update("activeSignature", I64(0))
-        if param_strs.size() > 0 then
-          base_result.update("activeParameter", I64.from[USize](active_param))
         else
-          base_result
+          base_sig
         end
+
+      // Omit activeParameter for zero-param signatures: index 0 into an
+      // empty parameters array is out of range per LSP 3.17 spec.
+      let base_result = JSONObject
+        .update("signatures", JSONArray.push(sig))
+        .update("activeSignature", I64(0))
+      if param_strs.size() > 0 then
+        base_result.update("activeParameter", I64.from[USize](active_param))
       else
-        None
+        base_result
       end
     | None =>
       None
     end
 
-  fun _find_enclosing_call(
+  fun _find_called_method(
     node: AST box,
     cursor_line: USize,
-    cursor_col: USize): ((AST box, AST box, USize) | None)
+    cursor_col: USize): ((AST box, USize) | None)
   =>
     """
     Walks up the AST from `node` looking for the innermost tk_call whose
-    argument list contains the cursor.  Returns (call_node, callee_ref,
-    active_param_index) on success.
+    argument list contains the cursor.  Returns the definition of the called
+    method and the active parameter index on success.
 
     When a tk_call is encountered that does not contain the cursor in its
     argument list, it is skipped and the walk continues upward — this lets
     a position on the callee of an inner call still resolve to the
     surrounding outer call's signature.
 
-    Two skip conditions:
-    - Callee check: arrived via child(0) of tk_call and the call has args —
-      cursor is on the callee expression, not inside the arg list.  For
-      zero-arg calls the cursor is on the callee by definition, so the
-      signature is returned immediately.
+    Skip conditions:
+    - Callee check: arrived via child(0) of tk_call and the call has written
+      args — cursor is on the callee expression, not inside the arg list.  For
+      a call that is written without args the cursor is on the callee by
+      definition, so the signature is returned immediately.
     - Position gate: cursor is on the same line as the first written arg but
-      before it. Without this skip, help would show calls that the compiler
-      builds: the receiver in `x~f(1)` is an argument of a compiler-generated
-      constructor call, and the `?` in `a +? b` belongs to the call to
+      before it, such as on the `?` in `a +? b`, which belongs to the call to
       `add_partial`.
+    - Compiler-generated constructor: the compiler turns an object literal, a
+      lambda or a partial application into a call to a constructor that isn't in
+      the source. For a written argument of a partial application, the applied
+      method is returned. Otherwise, the call is skipped.
 
     Named arguments: after typecheck the compiler puts named-arg values in
     tk_positionalargs in parameter order, so activeParameter is the index of
@@ -169,20 +138,19 @@ primitive SignatureHelp
             end
 
           if from_callee then
-            // Zero-arg call: cursor is naturally on the callee — show sig.
-            let is_zero_args: Bool =
+            // Nothing is written in the parentheses: cursor is naturally on the
+            // callee — show sig.
+            if
+              _is_written_without_args(parent) and
+              (not _is_generated_constructor(parent))
+            then
               try
-                parent(1)?.child() is None
-              else
-                true
-              end
-            if is_zero_args then
-              try
-                return (parent, parent(0)?, 0)
+                return (_definition(parent(0)?)?, 0)
               end
               break
             end
-            // Has args and cursor is on the callee — skip this call.
+            // The call has written args, or the compiler added it with default
+            // values or for a literal — skip this call.
             pos_arg_child = None
           else
             let before_first_arg: Bool =
@@ -215,10 +183,17 @@ primitive SignatureHelp
                   end
                 | None => 0
                 end
-              try
-                return (parent, parent(0)?, active)
+              if _is_generated_constructor(parent) then
+                try
+                  return _applied_method(parent, active)?
+                end
+                pos_arg_child = None
+              else
+                try
+                  return (_definition(parent(0)?)?, active)
+                end
+                break
               end
-              break
             end
           end
         end
@@ -228,6 +203,197 @@ primitive SignatureHelp
       end
     end
     None
+
+  fun _definition(callee: AST box): AST box ? =>
+    """
+    Returns the definition of the method that `callee` refers to.
+    """
+    _unqualified(callee).definitions()(0)?
+
+  fun _unqualified(callee: AST box): AST box =>
+    """
+    Returns the reference to a method in `callee` without its type arguments.
+    """
+    // After typecheck, `f[T]` is a node with the same ID as `f`. Its children
+    // are the reference to `f` and the type arguments, so definitions() can't
+    // resolve it.
+    try
+      let inner = callee(0)?
+      match inner.id()
+      | TokenIds.tk_funref() | TokenIds.tk_beref()
+      | TokenIds.tk_newref() | TokenIds.tk_newberef() => return inner
+      end
+    end
+    callee
+
+  fun _is_written_without_args(call: AST box): Bool =>
+    """
+    Whether `call` has no written arguments. This is false for a call that the
+    compiler added and gave default values, such as `String.create()` for
+    `String`, and true for an added call that has no arguments at all.
+    """
+    try
+      let args = call(1)?
+      if args.child() is None then return true end
+      for arg in args.children() do
+        if not _is_default(arg) then return false end
+      end
+      // A constructor call that isn't written is at the position of its callee.
+      let callee = call(0)?
+      match callee.id()
+      | TokenIds.tk_newref() | TokenIds.tk_newberef() =>
+        call.position() != callee.position()
+      else
+        true
+      end
+    else
+      true
+    end
+
+  fun _is_default(arg: AST box): Bool =>
+    """
+    Whether the compiler filled in the argument `arg` because it isn't written.
+    This is true for a written `__loc` too, because it becomes the same object
+    as a default one.
+    """
+    // Matches `COPIED_DEFAULT_ANNOTATION` in `src/libponyc/pass/traits.h`. If
+    // this string drifts, there's no help for calls without written arguments.
+    arg.has_annotation("ponyint_copied_default") or
+      try
+        // Matches `LOCATION_ANNOTATION` in `src/libponyc/pass/sugar.h`. If this
+        // string drifts, `__loc` counts as a written argument.
+        _constructed_type(arg.child() as AST box)?
+          .has_annotation("ponyint_location")
+      else
+        false
+      end
+
+  fun _constructed_type(call: AST box): AST box ? =>
+    """
+    Returns the type whose constructor `call` calls. Errors if it calls
+    something else.
+    """
+    let method = _definition(call(0)?)?
+    if method.id() != TokenIds.tk_new() then error end
+    (method.parent() as AST box).parent() as AST box
+
+  fun _is_generated(entity: AST box): Bool =>
+    """
+    Whether the compiler made the type `entity`, for example from an object
+    literal.
+    """
+    try
+      (entity(0)?.token_value() as String).at("$")
+    else
+      false
+    end
+
+  fun _is_generated_constructor(call: AST box): Bool =>
+    """
+    Whether `call` creates an object of a type that the compiler made.
+    """
+    try _is_generated(_constructed_type(call)?) else false end
+
+  fun _applied_method(
+    call: AST box,
+    idx: USize)
+    : ((AST box, USize) | None) ?
+  =>
+    """
+    For the call that creates the object for a partial application, returns the
+    definition of the applied method and the index of its parameter that gets
+    argument `idx` of `call`, or None if the definition can't be found. Errors
+    if `call` is a different one or if argument `idx` is the receiver.
+    """
+    let entity = _constructed_type(call)?
+    // Matches `PARTIAL_APP_ANNOTATION` in `src/libponyc/expr/lambda.h`.
+    // `partial_application` in `src/libponyc/expr/call.c` builds this class.
+    // Its fields hold the written arguments and the receiver, unless that's a
+    // type. `apply` passes them to the method. If the string or the class
+    // changes, help shows the call around the partial application instead.
+    if not entity.has_annotation("ponyint_partial_app") then error end
+    let field = _assigned_field(_definition(call(0)?)?, idx)?
+    let applied = _member(entity, "apply")?(7)?.child() as AST box
+    var param: USize = 0
+    for arg in applied(1)?.children() do
+      if _is_field(arg.child() as AST box, field) then
+        return
+          try (_applied_definition(entity, applied)?, param) else None end
+      end
+      param = param + 1
+    end
+    error
+
+  fun _applied_definition(entity: AST box, applied: AST box): AST box ? =>
+    """
+    Returns the definition of the method that `applied`, a call in `entity`,
+    calls.
+    """
+    let callee = _unqualified(applied(0)?)
+    let receiver = callee(0)?
+    if receiver.id() == TokenIds.tk_fvarref() then
+      // In a `box` `apply`, the field has a viewpoint type, which definitions()
+      // doesn't resolve. Use the type that the field is declared with.
+      let field = receiver(1)?.token_value() as String
+      let method = callee(1)?.token_value() as String
+      _method_of_type(_member(entity, field)?(1)?, method)?
+    else
+      callee.definitions()(0)?
+    end
+
+  fun _method_of_type(receiver_type: AST box, name: String): AST box ? =>
+    """
+    Returns the definition of the method `name` of `receiver_type`. In a union
+    or an intersection, that's the one of the first type that has it.
+    """
+    match receiver_type.id()
+    | TokenIds.tk_uniontype() | TokenIds.tk_isecttype() =>
+      for member in receiver_type.children() do
+        try return _method_of_type(member, name)? end
+      end
+      error
+    else
+      receiver_type.definitions()(0)?.find_in_scope(name) as AST box
+    end
+
+  fun _assigned_field(constructor: AST box, idx: USize): String ? =>
+    """
+    Returns the name of the field that `constructor` sets to its parameter
+    `idx`, with `field = consume param`.
+    """
+    let param = constructor(3)?(idx)?(0)?.token_value() as String
+    for expr in constructor(7)?.children() do
+      if expr.id() == TokenIds.tk_assign() then
+        let value = expr(1)?(1)?(0)?.token_value() as String
+        if value == param then
+          return expr(0)?(1)?.token_value() as String
+        end
+      end
+    end
+    error
+
+  fun _is_field(expr: AST box, name: String): Bool =>
+    """
+    Whether `expr` refers to the field `name`.
+    """
+    try
+      (expr.id() == TokenIds.tk_fvarref()) and
+        ((expr(1)?.token_value() as String) == name)
+    else
+      false
+    end
+
+  fun _member(entity: AST box, name: String): AST box ? =>
+    """
+    Returns the field or the `fun` called `name` in `entity`.
+    """
+    for member in entity(4)?.children() do
+      let id = member(if member.id() == TokenIds.tk_fun() then 1 else 0 end)?
+      match id.token_value()
+      | let n: String if n == name => return member
+      end
+    end
+    error
 
   fun _first_arg_start(call: AST box): Position ? =>
     """

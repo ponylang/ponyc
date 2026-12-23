@@ -12,6 +12,9 @@ PONY_EXTERN_C_BEGIN
 
 /** Marks a lambda or object literal synthesized by partial application, and the
  * class made from it.
+ * Matched by `SignatureHelp._applied_method` in
+ * `tools/pony-lsp/workspace/signature_help.pony`, which also reads the fields,
+ * the constructor and `apply` of the class.
  */
 #define PARTIAL_APP_ANNOTATION "ponyint_partial_app"
 

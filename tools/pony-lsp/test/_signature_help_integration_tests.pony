@@ -31,6 +31,9 @@ primitive \nodoc\ _SignatureHelpIntegrationTests is TestList
     test(_SigHelpBeMethodTest.create(server))
     test(_SigHelpPartialMethodTest.create(server))
     test(_SigHelpLambdaAndBareTest.create(server))
+    test(_SigHelpPartialApplicationTest.create(server))
+    test(_SigHelpObjectAndLambdaTest.create(server))
+    test(_SigHelpDefaultValueTest.create(server))
     test(_SigHelpNestedTest.create(server))
     test(_SigHelpGenericTest.create(server))
     test(_SigHelpNamedArgTest.create(server))
@@ -788,6 +791,99 @@ class \nodoc\ iso _SigHelpOperatorArgTest is UnitTest
         _SigHelpChecker(258, 10, "_take", 0)
         _SigHelpChecker(259, 10, "_take", 0)
         _SigHelpChecker(260, 10, "_take", 0) ])
+
+class \nodoc\ iso _SigHelpPartialApplicationTest is UnitTest
+  """
+  In a partial application, help shows the applied method. On the receiver, it
+  shows the call around the partial application, if there is one.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "signature_help/integration/partial_application"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "signature_help/_compiler_calls.pony",
+      [ _SigHelpChecker(21, 12, "fun box three(", 0)
+        _SigHelpChecker(21, 24, "fun box three(", 2)
+        _SigHelpChecker(22, 22, "fun box three(", 2)
+        _SigHelpChecker(22, 29, "fun box three(", 0)
+        _SigHelpChecker(23, 4, None)
+        _SigHelpChecker(24, 19, "fun box generic[", 0)
+        _SigHelpChecker(26, 6, "fun box three(", 0)
+        _SigHelpChecker(27, 6, "fun box three(", 1)
+        _SigHelpChecker(28, 18, "fun box three(", 0)
+        _SigHelpChecker(28, 10, "fun box any(", 0)
+        _SigHelpChecker(29, 10, "fun box any(", 0)
+        _SigHelpChecker(30, 24, "new ref create(n: U32", 0)
+        _SigHelpChecker(31, 16, "be tag behave(", 0)
+        _SigHelpChecker(49, 13, "fun box behave(", 0)
+        _SigHelpChecker(50, 21, "fun box any(", 0)
+        _SigHelpChecker(50, 15, "fun box any(", 0) ])
+
+class \nodoc\ iso _SigHelpObjectAndLambdaTest is UnitTest
+  """
+  An object literal and a lambda are calls to a constructor that the compiler
+  makes. Help shows the call around them.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "signature_help/integration/object_and_lambda"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "signature_help/_compiler_calls.pony",
+      [ _SigHelpChecker(32, 10, "fun box any(", 0)
+        _SigHelpChecker(33, 10, "fun box any(", 0)
+        _SigHelpChecker(33, 30, "fun box any(", 0)
+        _SigHelpChecker(34, 23, "fun box any(", 0)
+        _SigHelpChecker(46, 23, "fun box any(", 0) ])
+
+class \nodoc\ iso _SigHelpDefaultValueTest is UnitTest
+  """
+  A call that leaves out its arguments has default values as arguments. On its
+  callee, help shows the called method, as it does for a method without
+  parameters, unless the compiler added the call, as in `String` for
+  `String.create()`. On a default value in a declaration, help doesn't show the
+  declared method, even if a call above it uses that default value.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "signature_help/integration/default_value"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "signature_help/_compiler_calls.pony",
+      [ _SigHelpChecker(35, 6, "fun box loc(", 0)
+        _SigHelpChecker(37, 4, "fun box with_default(", 0)
+        _SigHelpChecker(38, 4, "new ref create(n: U32", 0)
+        _SigHelpChecker(53, 4, "fun box apply(", 0)
+        _SigHelpChecker(36, 13, "fun box string(", 0)
+        _SigHelpChecker(39, 10, "fun box any(", 0)
+        _SigHelpChecker(29, 6, None)
+        _SigHelpChecker(41, 32, "new val create(value", 0)
+        _SigHelpChecker(57, 21, None)
+        _SigHelpChecker(55, 18, None)
+        _SigHelpChecker(32, 6, None)
+        _SigHelpChecker(55, 34, "fun box after(", 1) ])
 
 class val _SigHelpChecker
   """
