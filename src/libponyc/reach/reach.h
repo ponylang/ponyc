@@ -74,6 +74,13 @@ struct reach_method_t
   // arguments.
   bool noalloc;
 
+  // For a method with the types of one call or one `addressof`, the method of
+  // the same name whose types it replaces, if converting between the types of
+  // the two can't allocate. A type's method that forwards for this one is
+  // `noalloc` if the type's method with the mangled name of `converts_like` is.
+  // NULL for any other method.
+  reach_method_t* converts_like;
+
   // Linked list of instantiations that use the same func.
   reach_method_t* subordinate;
 
@@ -82,13 +89,17 @@ struct reach_method_t
   reach_type_t* result;
 
   // The type `result` was made from, for a method of an intersection, or of a
-  // union with one in it, whose signature combines its members' methods. NULL
-  // for any other method, including one that forwards for such a method.
+  // union with one in it, whose signature combines its members' methods or is
+  // that of one call or one `addressof`. NULL for any other method. A method
+  // that forwards for such a method has NULL too, until a call or an
+  // `addressof` on its own type shares it.
   ast_t* combined_result;
 
-  // The methods that this one combines take different numbers of arguments,
-  // have a parameter whose types no method can accept together, or have results
-  // with no value in common. No object can have them all, so a call never runs.
+  // No object can have this method, so a call never runs. Either the methods
+  // that this one combines take different numbers of arguments, have a
+  // parameter whose types no method can accept together, or have results with
+  // no value in common. Or an object would need both a bare and an ordinary
+  // method of this name.
   bool conflict;
 
   // A call to the method can raise an error.
@@ -326,6 +337,18 @@ reach_method_t* reach_method(reach_type_t* t, token_id cap,
  */
 reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, deferred_reification_t* reify, ast_t* address,
+  pass_opt_t* opt);
+
+/**
+ * The method that `call`, a TK_CALL node, uses. m is the method that the call
+ * reaches. If m is a bare method of an intersection, or of a union with one in
+ * it, m has the types of one member's method. `call` can be checked against
+ * another member's. When m's types don't fit the call's arguments or result,
+ * this is a method that has m's type for each part that fits, and a type that
+ * the value fits for each other part. Reach adds it if t doesn't have one.
+ */
+reach_method_t* reach_bare_call_method(reach_t* r, reach_type_t* t,
+  reach_method_t* m, deferred_reification_t* reify, ast_t* call,
   pass_opt_t* opt);
 
 reach_method_name_t* reach_method_name(reach_type_t* t,

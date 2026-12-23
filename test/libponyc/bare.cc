@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <ast/stringtab.h>
 #include <codegen/codegen.h>
+#include <type/lookup.h>
 #include <type/subtype.h>
 
 #include "util.h"
@@ -2688,6 +2690,137 @@ TEST_F(BareTest, BareFunction_OverrideCanHaveAnotherSignature)
     "actor Main\n"
     "  new create(env: Env) =>\n"
     "    let t: T = C\n");
+}
+
+
+TEST_F(BareTest, BareMethod_IntersectionMembersWithOtherConstraints)
+{
+  // Each member's method can take one of the type arguments, and neither can
+  // take a third.
+  const char* types =
+    "primitive P1\n"
+    "primitive P2\n"
+    "primitive P3\n"
+
+    "interface A\n"
+    "  fun @m[T: P1](x: U32): U32\n"
+
+    "interface B\n"
+    "  fun @m[T: P2](x: U32): U32\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  std::string good = std::string(types) +
+    "primitive Test\n"
+    "  fun f(x: (A & B)): U32 =>\n"
+    "    x.m[P1](1)\n"
+    "    x.m[P2](2)";
+
+  TEST_COMPILE(good.c_str());
+
+  TearDown();
+  SetUp();
+
+  std::string bad = std::string(types) +
+    "primitive Test\n"
+    "  fun f(x: (A & B)): U32 =>\n"
+    "    x.m[P3](1)";
+
+  TEST_ERROR(bad.c_str(), "type argument is outside its constraint");
+}
+
+
+TEST_F(BareTest, BareMethod_IntersectionMembersWithOtherParameterNames)
+{
+  // The names are those of the method that the call is checked against.
+  const char* types =
+    "primitive P1\n"
+    "primitive P2\n"
+
+    "interface A\n"
+    "  fun @m[T: P1](first: U32): U32\n"
+
+    "interface B\n"
+    "  fun @m[T: P2](second: U32): U32\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+
+    "class C\n"
+    "  new create() => None\n"
+    "  fun @m[T: P2](second: U32): U32 => second\n"
+
+    "primitive Test\n";
+
+  std::string good = std::string(types) +
+    "  fun f(x: (A & B)): U32 => x.m[P1](where first = 1)\n"
+    "  fun g(x: (A & B)): U32 => x.m[P2](where second = 1)\n"
+    "  fun h(x: ((A & B) | C)): U32 => x.m[P2](where second = 1)";
+
+  TEST_COMPILE(good.c_str());
+
+  for(const char* call : {"m[P1](where second = 1)", "m[P2](where first = 1)"})
+  {
+    TearDown();
+    SetUp();
+
+    std::string bad = std::string(types) +
+      "  fun f(x: (A & B)): U32 => x." + call;
+
+    TEST_ERROR(bad.c_str(), "not a parameter name");
+  }
+}
+
+
+TEST_F(BareTest, BareMethod_BareAndOrdinaryMethodsOfType)
+{
+  const char* src =
+    "interface A\n"
+    "  fun @m()\n"
+
+    "interface B\n"
+    "  fun m()\n"
+
+    "interface C\n"
+    "  fun other()\n"
+
+    "type Alias is (C & A)\n"
+
+    "class Test[\n"
+    "  UnionOfBare: (A | A box),\n"
+    "  UnionOfBoth: (A | B),\n"
+    "  UnionWithout: (A | C),\n"
+    "  BareFirst: (C & A & B),\n"
+    "  OrdinaryFirst: (B & A),\n"
+    "  SkipsUnion: ((A | B) & B),\n"
+    "  SkipsOtherUnion: ((B | A) & A),\n"
+    "  UnionOfMixed: ((A & B) | (B & A))]\n"
+    "  fun f(a: UnionOfBare, b: UnionOfBoth, c: UnionWithout, d: BareFirst,\n"
+    "    e: OrdinaryFirst, g: SkipsUnion, h: SkipsOtherUnion, i: Alias,\n"
+    "    j: this->A, k: UnionOfMixed) => None";
+
+  DO(test_compile(src, "expr"));
+
+  const char* m = stringtab(opt.strtab, "m");
+  EXPECT_TRUE(lookup_is_bare(type_of("a"), m));
+  EXPECT_FALSE(lookup_is_bare(type_of("b"), m));
+  EXPECT_FALSE(lookup_is_bare(type_of("c"), m));
+  EXPECT_FALSE(lookup_is_bare(type_of("d"), m));
+  EXPECT_FALSE(lookup_is_bare(type_of("e"), m));
+  EXPECT_FALSE(lookup_is_bare(type_of("g"), m));
+  EXPECT_TRUE(lookup_is_bare(type_of("h"), m));
+  EXPECT_TRUE(lookup_is_bare(type_of("i"), m));
+  EXPECT_TRUE(lookup_is_bare(type_of("j"), m));
+  EXPECT_FALSE(lookup_is_bare(type_of("k"), m));
+
+  // No object can have these types.
+  EXPECT_TRUE(lookup_mixes_kinds(type_of("d"), m));
+  EXPECT_TRUE(lookup_mixes_kinds(type_of("e"), m));
+  EXPECT_TRUE(lookup_mixes_kinds(type_of("k"), m));
+
+  for(const char* name : {"a", "b", "c", "g", "h", "i", "j"})
+    EXPECT_FALSE(lookup_mixes_kinds(type_of(name), m)) << name;
 }
 
 

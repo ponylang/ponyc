@@ -552,10 +552,13 @@ static reach_method_name_t* add_method_name(reach_type_t* t, const char* name,
         return NULL;
       }
 
-      // The lookup doesn't have the receiver, so it can fail on a union when a
-      // call doesn't. Only the types of a box function depend on the receiver.
+      // The lookup can fail on a union when a call doesn't, because it doesn't
+      // have the receiver, and because it uses one member's method for an
+      // intersection. Treat an ordinary method as a box function then, which
+      // has an entry for each of ref, val and box.
       n->id = (fun != NULL) ? ast_id(fun->ast) : TK_FUN;
-      n->cap = (fun != NULL) ? ast_id(ast_child(fun->ast)) : TK_BOX;
+      n->cap = (fun != NULL) ? ast_id(ast_child(fun->ast)) :
+        (lookup_is_bare(t->ast, name) ? TK_AT : TK_BOX);
 
       // Which member's method a call on an intersection is checked against
       // depends on the receiver's capability, so give the method the ref, val
@@ -648,14 +651,15 @@ static void callables_free(callable_t* list)
 }
 
 // A callable_t for `fun`, which this takes ownership of. Returns NULL when
-// `fun` is bare, isn't a function or a behavior, has another number of type
-// parameters than `typeargs`, or has a constraint that `typeargs` don't meet.
-static callable_t* new_callable(deferred_reification_t* fun, ast_t* typeargs,
-  bool specialize, pass_opt_t* opt)
+// `fun` isn't a function or a behavior, has another number of type parameters
+// than `typeargs`, or has a constraint that `typeargs` don't meet. Also returns
+// NULL when only one of `fun` and the call is bare.
+static callable_t* new_callable(deferred_reification_t* fun, bool bare,
+  ast_t* typeargs, bool specialize, pass_opt_t* opt)
 {
   ast_t* typeparams = ast_childidx(fun->ast, 2);
   bool ok = ((ast_id(fun->ast) == TK_FUN) || (ast_id(fun->ast) == TK_BE)) &&
-    (ast_id(ast_child(fun->ast)) != TK_AT);
+    ((ast_id(ast_child(fun->ast)) == TK_AT) == bare);
 
   if((ast_id(typeparams) == TK_NONE) || (typeargs == NULL))
   {
@@ -704,9 +708,11 @@ static callable_t* callable_method(ast_t* type, ast_t* scope, token_id cap,
   const char* name, ast_t* typeargs, bool specialize, pass_opt_t* opt)
 {
   // A member's method can use `this->`, which has no meaning on a tag receiver,
-  // so look it up on a box instead.
+  // so look it up on a box instead. TK_AT isn't a receiver's capability, so do
+  // the same for a bare method.
+  bool bare = cap == TK_AT;
   ast_t* r_type = replace_cap_and_ephemeral(type,
-    (cap == TK_TAG) ? TK_BOX : cap, TK_NONE);
+    ((cap == TK_TAG) || bare) ? TK_BOX : cap, TK_NONE);
   deferred_reification_t* funs[2] = {
     lookup_try(opt, NULL, r_type, name, true), NULL};
 
@@ -733,7 +739,7 @@ static callable_t* callable_method(ast_t* type, ast_t* scope, token_id cap,
       ast_set_scope(funs[i]->type_typeargs, scope);
 
     ast_set_scope(funs[i]->thistype, scope);
-    *end = new_callable(funs[i], typeargs, specialize, opt);
+    *end = new_callable(funs[i], bare, typeargs, specialize, opt);
 
     if(*end != NULL)
       end = &(*end)->next;
@@ -791,11 +797,12 @@ static bool is_repeated(callable_t** members, size_t i, callable_t* c,
   return false;
 }
 
-// The methods that a call on `type` can be checked against, without bare ones,
-// in the order of the members. For an intersection, those are the methods of
-// each member. For a union, a member's method counts only if every member has a
-// method that is a subtype of it, and equal signatures are listed once. The
-// method of an object that satisfies `type` is a subtype of them all.
+// The methods that a call on `type` can be checked against, in the order of the
+// members. For an intersection, those are the methods of each member. For a
+// union, a member's method counts only if every member has a method that is a
+// subtype of it, and equal signatures are listed once. The method of an object
+// that satisfies `type` is a subtype of them all. The list has only bare
+// methods when `cap` is TK_AT, and only ordinary ones otherwise.
 // union_candidates in lookup.c applies the same rule for unions to choose the
 // method that a call is checked against. If callable_methods leaves out
 // a method that union_candidates accepts, a valid call can fail with "can't
@@ -1777,10 +1784,23 @@ static void add_rmethod_to_subtype(reach_t* r, reach_type_t* t,
 
   // If m is a forwarding method, it can come from a call through an
   // intersection, and t can be a type that doesn't implement every member. So
-  // `noalloc` is only taken from a method that isn't a forwarding one. The
-  // member that has `noalloc` gives its own method to the types that implement
-  // it. If that method is left out, they don't get `noalloc` from it.
+  // `noalloc` isn't taken from a forwarding method itself. The member that has
+  // `noalloc` gives its own method to the types that implement it. If that
+  // method is left out, they don't get `noalloc` from it.
   bool noalloc = m->noalloc && !m->forwarding;
+
+  // A method with the types of one call takes `noalloc` from t's method for
+  // converts_like.
+  if(m->converts_like != NULL)
+  {
+    add_rmethod_to_subtype(r, t, n, m->converts_like, member_rejects, opt);
+
+    size_t like_index = HASHMAP_UNKNOWN;
+    reach_method_t* like = reach_mangled_get(&n2->r_mangled, m->converts_like,
+      &like_index);
+    pony_assert(like != NULL);
+    noalloc = like->noalloc;
+  }
 
   // Add this mangling to the type if it isn't already there.
   size_t index = HASHMAP_UNKNOWN;
@@ -2096,6 +2116,27 @@ deferred_reification_t* reach_selected_method(ast_t* type, token_id cap,
   return fun;
 }
 
+// Whether `fun` has as many type parameters as there are in `typeargs`, which
+// is NULL when there are none.
+static bool takes_typearg_count(deferred_reification_t* fun, ast_t* typeargs)
+{
+  return ast_childcount(ast_childidx(fun->ast, 2)) ==
+    ((typeargs != NULL) ? ast_childcount(typeargs) : 0);
+}
+
+// Whether m's type arguments meet the constraints of m->fun.
+static bool meets_constraints(reach_method_t* m, pass_opt_t* opt)
+{
+  if(m->typeargs == NULL)
+    return true;
+
+  ast_t* r_typeparams = deferred_reify(m->fun, ast_childidx(m->fun->ast, 2),
+    opt);
+  bool ok = typeargs_meet_constraints(r_typeparams, m->typeargs, opt);
+  ast_free_unattached(r_typeparams);
+  return ok;
+}
+
 static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
   reach_method_name_t* n, token_id cap, ast_t* typeargs, pass_opt_t* opt,
   bool internal)
@@ -2116,20 +2157,61 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
   m->internal = internal;
   m->intrinsic = internal;
 
-  if(!internal && (n->cap != TK_AT) && has_isect(t->ast))
+  deferred_reification_t* fun = NULL;
+
+  if(!internal && has_isect(t->ast))
   {
-    callable_t* list = callable_methods(t->ast, t->ast, cap, n->name, typeargs,
-      t->underlying != TK_UNIONTYPE, opt);
+    bool bare = cap == TK_AT;
+    bool specialize = t->underlying != TK_UNIONTYPE;
+    callable_t* list = NULL;
+
+    m->conflict = lookup_mixes_kinds(t->ast, n->name);
+
+    // A bare method has the types of one member's method. A call that they
+    // don't fit gets its own method from reach_bare_call_method. So use the
+    // method that lookup gives, even if `typeargs` don't meet its constraints.
+    if(bare)
+    {
+      fun = lookup_for_cap(t->ast, cap, n->name, opt);
+
+      if((fun != NULL) && ((ast_id(ast_child(fun->ast)) != TK_AT) ||
+        !takes_typearg_count(fun, typeargs)))
+      {
+        deferred_reify_free(fun);
+        fun = NULL;
+      }
+    }
+
+    if(fun == NULL)
+      list = callable_methods(t->ast, t->ast, cap, n->name, typeargs,
+        specialize, opt);
+
+    // The call uses the other kind of method when no method of this kind can
+    // take its type arguments.
+    if((fun == NULL) && (list == NULL) && m->conflict)
+      list = callable_methods(t->ast, t->ast, bare ? TK_BOX : TK_AT, n->name,
+        typeargs, specialize, opt);
 
     if(list != NULL)
     {
       m->fun = list->fun;
       m->typeargs = m->fun->method_typeargs;
 
-      // This leaves m->noalloc false. Types that don't implement the member
-      // with `noalloc` can get m too. That member's own method gives `noalloc`
-      // to the types that do, unless add_rmethod_to_subtype leaves it out.
-      set_combined_types(r, m, list, opt);
+      if(bare)
+      {
+        m->noalloc = ast_has_annotation(m->fun->ast, "noalloc", opt->strtab);
+        set_method_types(r, m, opt);
+
+        // m->fun can be ordinary, but then no object has m.
+        m->partial = false;
+      } else {
+        // This leaves m->noalloc false. Types that don't implement the member
+        // with `noalloc` can get m too. That member's own method gives
+        // `noalloc` to the types that do, unless add_rmethod_to_subtype leaves
+        // it out.
+        set_combined_types(r, m, list, opt);
+      }
+
       list->fun = NULL;
       callables_free(list);
     }
@@ -2137,7 +2219,8 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
   if(!internal && (m->fun == NULL))
   {
-    deferred_reification_t* fun = lookup_for_cap(t->ast, cap, n->name, opt);
+    if(fun == NULL)
+      fun = lookup_for_cap(t->ast, cap, n->name, opt);
 
     if((fun == NULL) && can_lack_method(t))
     {
@@ -2149,10 +2232,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
     // A member of an intersection can take another number of type arguments
     // than the member that a call uses.
-    ast_t* typeparams = ast_childidx(fun->ast, 2);
-
-    if(ast_childcount(typeparams) !=
-      ((typeargs != NULL) ? ast_childcount(typeargs) : 0))
+    if(!takes_typearg_count(fun, typeargs))
     {
       deferred_reify_free(fun);
       POOL_FREE(reach_method_t, m);
@@ -2161,7 +2241,8 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
     if(typeargs != NULL)
     {
-      deferred_reify_add_method_typeparams(fun, typeparams, typeargs, opt);
+      deferred_reify_add_method_typeparams(fun, ast_childidx(fun->ast, 2),
+        typeargs, opt);
       m->typeargs = fun->method_typeargs;
     }
 
@@ -2236,9 +2317,12 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
     // Put on a stack of reachable methods to trace. The body of an abstract
     // type's method is never generated, so leave out one that isn't valid for
-    // the type arguments.
+    // the type arguments. For a bare method of an intersection, that can be the
+    // body of a member's method that no call uses.
     if(!is_abstract(t) ||
-      !needs_concrete_typearg(ast_childidx(m->fun->ast, 2), m->typeargs, opt))
+      (!needs_concrete_typearg(ast_childidx(m->fun->ast, 2), m->typeargs,
+        opt) &&
+      ((cap != TK_AT) || !has_isect(t->ast) || meets_constraints(m, opt))))
       r->method_stack = reach_method_stack_push(r->method_stack, m);
 
     // Add the method to any subtypes.
@@ -3769,6 +3853,8 @@ static reach_type_t* reachable_fun(reach_t* r, deferred_reification_t* reify,
 
   if((address != NULL) && (m != NULL))
     m = reach_funptr_method(r, t, m, reify, address, opt);
+  else if((callee != NULL) && (m != NULL))
+    m = reach_bare_call_method(r, t, m, reify, ast_parent(ast), opt);
 
   if((address != NULL) && (m != NULL) && t->is_trait)
   {
@@ -4478,6 +4564,186 @@ reach_method_t* reach_method(reach_type_t* t, token_id cap,
   return reach_rmethod(n, name);
 }
 
+// Whether converting a value between the representations of a and b can't
+// allocate.
+static bool converts_in_place(reach_type_t* a, reach_type_t* b,
+  pass_opt_t* opt)
+{
+  // gentagged_box in codegen/gentagged.c puts a number of up to 32 bits in the
+  // pointer. gentagged_is_taggable decides when, and this has to allow no other
+  // number. Otherwise a method that allocates is marked `noalloc`, and a
+  // release build rejects it.
+  const char* tagged = "";
+
+  if(target_is_llp64(opt->triple))
+    tagged = "bcCsSiIflL";
+  else if(target_is_lp64(opt->triple))
+    tagged = "bcCsSiIf";
+
+  const char* x = a->mangle;
+  const char* y = b->mangle;
+
+  for(; (*x != '\0') && (*y != '\0'); x++, y++)
+  {
+    if((*x != *y) &&
+      !((*x == 'o') && (strchr(tagged, *y) != NULL)) &&
+      !((*y == 'o') && (strchr(tagged, *x) != NULL)))
+      return false;
+  }
+
+  return *x == *y;
+}
+
+// Whether a method that forwards for f converts its parameters and result
+// without allocating if one that forwards for m does. If the one for m only
+// traps, it converts nothing, so this says nothing about the one for f.
+static bool same_conversions(reach_method_t* f, reach_method_t* m,
+  pass_opt_t* opt)
+{
+  if(f->param_count != m->param_count)
+    return false;
+
+  for(size_t i = 0; i < f->param_count; i++)
+  {
+    if(!converts_in_place(f->params[i].type, m->params[i].type, opt))
+      return false;
+  }
+
+  return converts_in_place(f->result, m->result, opt);
+}
+
+// The type of a parameter or a result of the method for one call of m. `mine`
+// is m's type for it, and `checked` is the type that the call was checked with.
+// `arg` is the type of the argument, or NULL for a result. The type is `mine`
+// where the value fits it, so that the call works as it does with m. Otherwise
+// a result has the type `checked`. An argument has the union of both types,
+// because an object's own method takes both. If that makes a box, the caller
+// makes it, as it does with m. The elements of a tuple have types of their own.
+static ast_t* type_for_call(ast_t* arg, ast_t* mine, ast_t* checked,
+  pass_opt_t* opt)
+{
+  if((arg != NULL) ? is_subtype_ignore_cap(arg, mine, NULL, opt) :
+    is_subtype_ignore_cap(mine, checked, NULL, opt))
+    return ast_dup(mine);
+
+  ast_t* u_arg = (arg != NULL) ? unfold_owned(ast_dup(arg)) : NULL;
+  ast_t* u_mine = unfold_owned(ast_dup(mine));
+  ast_t* u_checked = unfold_owned(ast_dup(checked));
+  size_t count = ast_childcount(u_mine);
+  ast_t* type;
+
+  if((ast_id(u_mine) == TK_TUPLETYPE) && (ast_id(u_checked) == TK_TUPLETYPE) &&
+    (ast_childcount(u_checked) == count) && ((u_arg == NULL) ||
+    ((ast_id(u_arg) == TK_TUPLETYPE) && (ast_childcount(u_arg) == count))))
+  {
+    type = ast_from(u_mine, TK_TUPLETYPE);
+
+    for(size_t i = 0; i < count; i++)
+      ast_append(type, type_for_call(
+        (u_arg != NULL) ? ast_childidx(u_arg, i) : NULL,
+        ast_childidx(u_mine, i), ast_childidx(u_checked, i), opt));
+  } else if(arg != NULL) {
+    type = type_union_owned(opt, ast_dup(mine), ast_dup(checked));
+  } else {
+    type = ast_dup(checked);
+  }
+
+  ast_free_unattached(u_arg);
+  ast_free_unattached(u_mine);
+  ast_free_unattached(u_checked);
+  return type;
+}
+
+// A method of t, not partial, for one call or one `addressof` of m. `param` is
+// the first of its `count` parameters. `args` is the TK_POSITIONALARGS of a
+// call that can use m's types, and NULL otherwise. Reach adds it to t and its
+// subtypes the first time. Calls and `addressof`s whose types give the same
+// mangled name share it, so its types can be those of another one. A tuple
+// parameter has the same type for all of them.
+static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
+  reach_method_t* m, deferred_reification_t* reify, ast_t* args, ast_t* param,
+  size_t count, ast_t* result, pass_opt_t* opt)
+{
+  reach_method_t* f = new_forwarding_method(m);
+  f->partial = false;
+  f->param_count = count;
+
+  if(count > 0)
+    f->params = (reach_param_t*)ponyint_pool_alloc_size(
+      count * sizeof(reach_param_t));
+
+  for(size_t i = 0; i < count; i++)
+  {
+    ast_t* type = deferred_reify(reify, ast_childidx(param, 1), opt);
+
+    if(args != NULL)
+    {
+      ast_t* arg = deferred_reify(reify, ast_type(ast_childidx(args, i)), opt);
+      ast_t* checked = type;
+      type = type_for_call(arg, m->params[i].ast, checked, opt);
+      ast_free_unattached(arg);
+      ast_free_unattached(checked);
+    }
+
+    f->params[i].name = ast_name(ast_child(param));
+    set_param_type(r, &f->params[i], type, opt);
+    param = ast_sibling(param);
+  }
+
+  f->combined_result = deferred_reify(reify, result, opt);
+
+  if(args != NULL)
+  {
+    ast_t* checked = f->combined_result;
+    f->combined_result = type_for_call(NULL, m->result->ast, checked, opt);
+    ast_free_unattached(checked);
+  }
+
+  ast_set_scope(f->combined_result, NULL);
+  f->result = add_type(r, f->combined_result, opt);
+  make_mangled_name(f, opt);
+  f->full_name = genname_method(t->name, f->mangled_name, opt->strtab);
+
+  reach_method_name_t* n = reach_method_name(t,
+    ast_name(ast_childidx(f->fun->ast, 1)));
+  size_t index = HASHMAP_UNKNOWN;
+  reach_method_t* existing = reach_mangled_get(&n->r_mangled, f, &index);
+  bool add = existing == NULL;
+
+  if(existing == NULL)
+  {
+    reach_mangled_putindex(&n->r_mangled, f, index);
+  } else {
+    // t can have a forwarding method for a call on a supertype. Without
+    // combined_result, codegen takes the result type from `fun`, and that type
+    // can have another representation than `result`.
+    if(existing->forwarding && (existing->combined_result == NULL))
+    {
+      existing->combined_result = f->combined_result;
+      existing->result = f->result;
+      f->combined_result = NULL;
+    }
+
+    for(size_t i = 0; i < f->param_count; i++)
+      ast_free_unattached(f->params[i].ast);
+
+    reach_mangled_free(f);
+    f = existing;
+  }
+
+  if(f->forwarding && (f->converts_like == NULL) &&
+    same_conversions(f, m, opt))
+  {
+    f->converts_like = m;
+    add = true;
+  }
+
+  if(add)
+    add_rmethod_to_subtypes(r, t, n, f, opt);
+
+  return f;
+}
+
 reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, deferred_reification_t* reify, ast_t* address,
   pass_opt_t* opt)
@@ -4509,50 +4775,30 @@ reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
 
   AST_GET_CHILDREN(fun->ast, cap, id, typeparams, params, result);
   size_t receivers = bare ? 0 : 1;
-  ast_t* param = ast_childidx(params, receivers);
-
-  reach_method_t* f = new_forwarding_method(m);
-  f->partial = false;
-  f->param_count = ast_childcount(params) - receivers;
-
-  if(f->param_count > 0)
-    f->params = (reach_param_t*)ponyint_pool_alloc_size(
-      f->param_count * sizeof(reach_param_t));
-
-  for(size_t i = 0; i < f->param_count; i++)
-  {
-    f->params[i].name = ast_name(ast_child(param));
-    set_param_type(r, &f->params[i], deferred_reify(fun, ast_type(param), opt),
-      opt);
-    param = ast_sibling(param);
-  }
-
-  ast_t* r_result = deferred_reify(fun, result, opt);
-  f->result = add_type(r, r_result, opt);
-  ast_free_unattached(r_result);
+  reach_method_t* f = method_with_types(r, t, m, fun, NULL,
+    ast_childidx(params, receivers), ast_childcount(params) - receivers, result,
+    opt);
   deferred_reify_free(fun);
   ast_free_unattached(type);
-
-  make_mangled_name(f, opt);
-  f->full_name = genname_method(t->name, f->mangled_name, opt->strtab);
-
-  reach_method_name_t* n = reach_method_name(t,
-    ast_name(ast_childidx(m->fun->ast, 1)));
-  size_t index = HASHMAP_UNKNOWN;
-  reach_method_t* existing = reach_mangled_get(&n->r_mangled, f, &index);
-
-  if(existing != NULL)
-  {
-    for(size_t i = 0; i < f->param_count; i++)
-      ast_free_unattached(f->params[i].ast);
-
-    reach_mangled_free(f);
-    return existing;
-  }
-
-  reach_mangled_putindex(&n->r_mangled, f, index);
-  add_rmethod_to_subtypes(r, t, n, f, opt);
   return f;
+}
+
+reach_method_t* reach_bare_call_method(reach_t* r, reach_type_t* t,
+  reach_method_t* m, deferred_reification_t* reify, ast_t* call,
+  pass_opt_t* opt)
+{
+  if((m->cap != TK_AT) || m->conflict || !has_isect(t->ast))
+    return m;
+
+  AST_GET_CHILDREN(ast_type(ast_child(call)), cap, typeparams, params, result);
+  size_t count = ast_childcount(params);
+
+  // If the members' methods take different numbers of parameters, no object can
+  // have both, and only the types that the call was checked with fit it.
+  ast_t* args = (count == m->param_count) ? ast_childidx(call, 1) : NULL;
+
+  return method_with_types(r, t, m, reify, args, ast_child(params), count,
+    result, opt);
 }
 
 reach_method_ref_t reach_method_ref(deferred_reification_t* reify,

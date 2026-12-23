@@ -25,18 +25,19 @@ deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
 // The method or field named `name` that a call at `from` on `type` uses.
 // `typeargs` is the call's method type arguments, or NULL when the call has
 // none or they aren't known yet. The result is that of `lookup`, unless
-// `lookup` finds nothing, or finds a method that isn't bare and that the
-// receiver can't call or that can't take `typeargs`. Then it's another method
-// that can take them and that the receiver can call, if there is one:
+// `lookup` finds nothing, or finds a method that the receiver can't call or
+// that can't take `typeargs`. Then it's another method that can take them and
+// that the receiver can call, if there is one:
 //
 // * On an intersection, any member's method.
 // * On a union, a member's method when every member has a subtype of it.
 //
-// The other method is never bare. There can only be one when `type`, or the
-// constraint of a type parameter in it, has an intersection. If there's none,
-// the result is that of `lookup`, so the caller still has to check the receiver
-// and the type arguments. With `errors`, reports an error when it gives NULL.
-// Without, it's like lookup_try.
+// The other method is bare if the one that `lookup` finds is. If `lookup` finds
+// nothing, it's bare if lookup_is_bare holds for `type`. There can only be
+// another method when `type`, or the constraint of a type parameter in it, has
+// an intersection. If there's none, the result is that of `lookup`, so the
+// caller still has to check the receiver and the type arguments. With `errors`,
+// reports an error when it gives NULL. Without, it's like lookup_try.
 deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, bool errors, bool allow_private);
 
@@ -81,8 +82,8 @@ typedef struct found_method_t
 // is the same as for lookup_method_caps, with these exceptions:
 //
 // * A method accepts the type arguments when it accepts the first `written`
-//   ones, with its own defaults for the rest. When `written` is 0, methods
-//   count whatever type parameters they have.
+//   ones, with its own defaults for the rest. This holds for a bare method
+//   too. When `written` is 0, methods count whatever type parameters they have.
 // * A member of a union in a type parameter's constraint doesn't count when the
 //   type parameter can't be that member. If it can't be any of the members,
 //   they all count.
@@ -150,6 +151,16 @@ ast_t* lookup_total_constructor(pass_opt_t* opt, ast_t* from, ast_t* type,
 // a union needs one, and one member of an intersection is enough. Unlike
 // lookup_try, this doesn't need the members of a union to agree on a signature.
 bool lookup_has_method(ast_t* type, const char* name);
+
+// Whether the method named `name` of every object of `type` is bare. False if
+// `type` doesn't have the method, or if lookup_mixes_kinds holds.
+bool lookup_is_bare(ast_t* type, const char* name);
+
+// Whether an object of `type` would need both a bare and an ordinary method
+// named `name`. No object can have both. In an intersection, it's enough that
+// the method is always bare in one member and never in another. In a union, it
+// has to hold for every member.
+bool lookup_mixes_kinds(ast_t* type, const char* name);
 
 // Whether `typeargs`, all the method type arguments of a call, meet the
 // constraints of `method`. Doesn't check that a type argument is concrete where

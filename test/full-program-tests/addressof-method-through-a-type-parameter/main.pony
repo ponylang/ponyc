@@ -66,6 +66,18 @@ class val Mixed
   fun @bare(x: Any val): U8 => match x | let n: U8 => n else 0 end
   fun box add(x: Any val): U8 => bare(x) + 1
 
+// `addressof` can only use the method that takes its type argument, so C has to
+// get a function with that method's types.
+interface val ToAny
+  fun @cast[T: Plain](x: U8): Any val
+
+interface val ToU64
+  fun @cast[T: Mixed](x: U8): U64
+
+class val Casts
+  fun @cast[T: Any val](x: Any val): U64 =>
+    match x | let n: U8 => n.u64() else 0 end
+
 primitive Pass
   fun show(x: Any val): String =>
     match x
@@ -97,6 +109,12 @@ primitive Pass
     @call_u8_to_u64(shape, addressof shape.add, U8(2)) +
       (@call_bare_u8_to_u64(addressof shape.bare, U8(3)) * 100)
 
+  fun type_arguments(x: (ToAny & ToU64), y: (ToU64 & ToAny)): String =>
+    show(@call_bare_u8_to_pointer(addressof x.cast[Plain], U8(1))) + " " +
+      @call_bare_u8_to_u64(addressof x.cast[Mixed], U8(2)).string() + " " +
+      show(@call_bare_u8_to_pointer(addressof y.cast[Plain], U8(3))) + " " +
+      @call_bare_u8_to_u64(addressof y.cast[Mixed], U8(4)).string()
+
   fun partial_application[A: Shape](): U64 =>
     @call_bare_u8_to_u64(A~bare(), U8(4))
 
@@ -113,3 +131,4 @@ actor Main
     env.out.print(Pass.union[(Plain | Mixed)](Mixed))
     env.out.print(Pass.through_a_trait[Square](Square).string())
     env.out.print(Pass.partial_application[Square]().string())
+    env.out.print(Pass.type_arguments(Casts, Casts))

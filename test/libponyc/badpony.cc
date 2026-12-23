@@ -9093,8 +9093,7 @@ TEST_F(BadPonyTest, GenericCallOnUnionChecksDefaultsOfMethodThatItUses)
 
 TEST_F(BadPonyTest, GenericCallOnIntersectionThatStartsWithBareMethod)
 {
-  // B's method can take the type argument, but a call can't use it when the
-  // first member's method is bare.
+  // B's method can take the type argument, but it's ordinary and A's is bare.
   const char* src =
     "interface val Make\n"
     "  new val create()\n"
@@ -9117,9 +9116,9 @@ TEST_F(BadPonyTest, GenericCallOnIntersectionThatStartsWithBareMethod)
   TEST_ERRORS_1(src, "type argument is outside its constraint");
 }
 
-TEST_F(BadPonyTest, GenericCallOnIntersectionDoesNotUseBareMethodOfLaterMember)
+TEST_F(BadPonyTest, GenericCallOnIntersectionThatStartsWithOrdinaryMethod)
 {
-  // B's method could take the type argument, but it's bare.
+  // B's method could take the type argument, but it's bare and A's isn't.
   const char* src =
     "interface val Make\n"
     "  new val create()\n"
