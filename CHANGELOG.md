@@ -548,6 +548,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Accept `this` in a `repeat` condition that can't run during construction ([PR #8536](https://github.com/ponylang/ponyc/pull/8536))
 - Fix false compile errors on deeply nested types ([PR #8540](https://github.com/ponylang/ponyc/pull/8540))
 - Fix compiler crash when calling a bare method on an intersection ([PR #8546](https://github.com/ponylang/ponyc/pull/8546))
+- Fix rejected calls on unions in generic code ([PR #8554](https://github.com/ponylang/ponyc/pull/8554))
 
 ### Added
 
