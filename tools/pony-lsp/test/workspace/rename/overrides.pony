@@ -1,0 +1,68 @@
+use "other"
+
+trait RenameNamed
+  fun title(): String => "?"
+
+trait RenameTitled
+  fun title(): String
+
+trait RenameLoud is RenameNamed
+
+class RenameDog is RenameNamed
+  fun title(): String => "dog"
+
+class RenameLoudDog is RenameLoud
+  fun title(): String => "DOG"
+
+class RenameCat is (RenameNamed & RenameTitled)
+
+class RenameBook is RenameTitled
+  fun title(): String => "book"
+
+class RenameUnrelated
+  fun title(): String => "other"
+
+class RenameElsewhere is RenameInOtherPackage
+  fun title(): String => "elsewhere"
+
+class RenameOverridesUser
+  fun use_all(named: RenameNamed, other: RenameUnrelated): String =>
+    let literal =
+      object is RenameNamed
+        fun title(): String => "literal"
+      end
+    named.title() + other.title() + literal.title() + RenameCat.title()
+
+  fun elsewhere(other: RenameInOtherPackage): String =>
+    other.title()
+
+class RenameOverridesStdlib is Stringable
+  fun string(): String iso^ => "".clone()
+
+trait RenameMaker
+  new iso create()
+
+class RenameMade is RenameMaker
+
+interface RenameSized
+  fun length(): U32
+
+class RenameFits
+  fun length(): U32 => 1
+
+trait tag RenameWorker
+  be work()
+
+trait RenameGenericTrait[A]
+  new ref make(a: U32)
+  fun pick(a: U32): U32 => a
+
+type RenameBoth is (RenameGenericTrait[U8] & RenameSized)
+
+actor RenameActor is RenameWorker
+  be work() => None
+
+class RenameAliased is RenameBoth
+  new ref make(a: U32) => None
+  fun pick(a: U32): U32 => a + 1
+  fun length(): U32 => 2

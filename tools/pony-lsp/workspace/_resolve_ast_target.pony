@@ -1,4 +1,5 @@
 use ".."
+use "collections"
 use "pony_compiler"
 
 primitive _ResolveASTTarget
@@ -91,7 +92,8 @@ primitive _ResolveASTTarget
 class ref _ReferenceTarget
   """
   The definition that references are collected for. A specialized method has all
-  of its versions as its declarations.
+  of its versions as its declarations. For a rename, the methods that have to
+  have the same name are declarations too. See `join_overrides`.
   """
   let declarations: Array[AST] = Array[AST]
 
@@ -110,17 +112,10 @@ class ref _ReferenceTarget
     type can inherit only some versions of a specialized method, so its copies
     can't be used to find the others.
     """
-    let checked = Array[AST]
-    let entities = Array[AST]
     match Members.entity_of(definition)
-    | let entity: AST => entities.push(entity)
-    end
-    try
-      while entities.size() > 0 do
-        let entity = entities.pop()?
-        if checked.contains(entity, {(a, b) => a == b }) then continue end
-        checked.push(entity)
-        for member in Members(entity).values() do
+    | let entity: AST =>
+      for provider in _providers(entity).values() do
+        for member in Members(provider).values() do
           if
             (not member.is_inherited_code()) and
             _is_copy(member, definition)
@@ -128,10 +123,25 @@ class ref _ReferenceTarget
             return member
           end
         end
-        entities.concat(TypeHierarchy._provides_defs(entity(3)?).values())
       end
     end
     definition
+
+  fun tag _providers(entity: AST): Array[AST] =>
+    """
+    Return `entity` and all types that it provides, also through other types.
+    """
+    let result = Array[AST]
+    let entities = [entity]
+    try
+      while entities.size() > 0 do
+        let next = entities.pop()?
+        if result.contains(next, {(a, b) => a == b }) then continue end
+        result.push(next)
+        entities.concat(TypeHierarchy._provides_defs(next(3)?).values())
+      end
+    end
+    result
 
   fun tag _is_copy(a: AST box, b: AST box): Bool =>
     """
@@ -171,6 +181,71 @@ class ref _ReferenceTarget
       visit(_VersionJoiner(this))
     end
 
+  fun ref join_overrides(modules: Map[String, ModuleState] box) =>
+    """
+    Add the methods that have to have the same name because of an `is`: those
+    that override the method, those that it overrides, and the other versions of
+    each. If a type gets a method from two traits, the methods of both have to
+    have the same name, even if neither overrides the other. `modules` are the
+    packages to look in.
+    """
+    if not _is_method() then return end
+    // Each group has the methods with the name that one type writes, or gets
+    // from a type that it provides.
+    let groups = Array[Array[AST]]
+    try
+      let name = _name(declarations(0)?)
+      for state in modules.values() do
+        match state.module()
+        | let module: Module =>
+          for file in module.files() do
+            for entity in file.ast.children() do
+              if TokenIds.is_entity(entity.id()) then
+                let group = _methods_named(name, entity)
+                if group.size() > 1 then groups.push(group) end
+              end
+            end
+          end
+        end
+      end
+    end
+    var count: USize = 0
+    while count < declarations.size() do
+      count = declarations.size()
+      for group in groups.values() do _join(group) end
+    end
+
+  fun ref _join(group: Array[AST]) =>
+    """
+    Add all methods in `group` if one of them is a declaration already.
+    """
+    for method in group.values() do
+      if is_declaration(method) then
+        for other in group.values() do
+          if not is_declaration(other) then declarations.push(other) end
+        end
+        return
+      end
+    end
+
+  fun tag _methods_named(name: String, entity: AST): Array[AST] =>
+    """
+    Return the methods with the name `name` that are written in `entity` or in a
+    type that it provides, and those that the compiler added to one of them.
+    """
+    let result = Array[AST]
+    for provider in _providers(entity).values() do
+      for member in Members(provider).values() do
+        match member.id()
+        | TokenIds.tk_fun() | TokenIds.tk_be() | TokenIds.tk_new() =>
+          if (not member.is_inherited_code()) and (_name(member) == name) then
+            result.push(member)
+          end
+        end
+      end
+    end
+    result
+
   fun _is_method(): Bool =>
     try
       match declarations(0)?.id()
@@ -181,16 +256,6 @@ class ref _ReferenceTarget
     else
       false
     end
-
-  fun has_name(): Bool =>
-    """
-    Return whether a declaration has its name in the source. The compiler adds
-    some methods, such as the `eq` of a primitive.
-    """
-    for declaration in declarations.values() do
-      if _NameRange.is_written(declaration) then return true end
-    end
-    false
 
   fun is_declared(): Bool =>
     """
