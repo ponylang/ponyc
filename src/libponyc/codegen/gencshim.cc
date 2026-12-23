@@ -704,6 +704,15 @@ void cshim_target_args(pass_opt_t* opt, std::vector<const char*>& args)
   {
     args.push_back("-fdefine-target-os-macros");
     args.push_back("-fblocks");
+    args.push_back("-stack-protector");
+    args.push_back("1");
+  }
+
+  // OpenBSD's level protects more functions than Apple's.
+  if(triple.isOSOpenBSD())
+  {
+    args.push_back("-stack-protector");
+    args.push_back("2");
   }
 
   if(target_enforces_branch_tracking(opt->triple))
