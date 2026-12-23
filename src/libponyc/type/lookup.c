@@ -461,7 +461,7 @@ static guard_result_t lookup_evaluate_guard(deferred_reification_t* fun,
       if(guard_type_open(r_super) ||
         (guard_type_open(r_sub) && !cap_decides_guard(r_sub, r_super, opt)))
         result = GUARD_UNDECIDED;
-      else if(is_subtype_constraint(r_sub, r_super, NULL, opt))
+      else if(is_subtype_condition(r_sub, r_super, opt))
         result = GUARD_TRUE;
       else
         result = GUARD_FALSE;
@@ -1436,10 +1436,11 @@ static deferred_reification_t* lookup_union_members(pass_opt_t* opt,
             result = r;
           } else {
             if(reified_result == NULL)
-              reified_result = deferred_reify_method_def(result, result->ast,
-                opt);
+              reified_result = deferred_reify_method_def_apart(result,
+                result->ast, type, opt);
 
-            ast_t* reified_r = deferred_reify_method_def(r, r->ast, opt);
+            ast_t* reified_r = deferred_reify_method_def_apart(r, r->ast, type,
+              opt);
 
             // The members can disagree on whether they need a concrete type
             // argument. lookup_check_concrete checks the call against each.
@@ -1669,9 +1670,10 @@ static bool receiver_may_run(ast_t* receiver, deferred_reification_t* method,
 // `method` is a subtype of that of `*best` and not equal to it: it takes the
 // least specific arguments and returns the most specific result. Takes
 // ownership of `method`. `*signature` is the signature of `*best`, or NULL when
-// nothing needed it yet. The caller frees both.
-static void keep_best_method(pass_opt_t* opt, deferred_reification_t** best,
-  ast_t** signature, deferred_reification_t* method)
+// nothing needed it yet. The caller frees both. `whole` is as in method_call_t.
+static void keep_best_method(pass_opt_t* opt, ast_t* whole,
+  deferred_reification_t** best, ast_t** signature,
+  deferred_reification_t* method)
 {
   if(*best == NULL)
   {
@@ -1680,9 +1682,11 @@ static void keep_best_method(pass_opt_t* opt, deferred_reification_t** best,
   }
 
   if(*signature == NULL)
-    *signature = deferred_reify_method_def(*best, (*best)->ast, opt);
+    *signature = deferred_reify_method_def_apart(*best, (*best)->ast, whole,
+      opt);
 
-  ast_t* r_method = deferred_reify_method_def(method, method->ast, opt);
+  ast_t* r_method = deferred_reify_method_def_apart(method, method->ast, whole,
+    opt);
 
   // Only the signatures choose the method. If they are equal, the first one
   // stays, whichever needs a concrete type argument.
@@ -1739,7 +1743,7 @@ static deferred_reification_t* isect_pick(pass_opt_t* opt, ast_t* from,
       continue;
     }
 
-    keep_best_method(opt, &result, &reified_result, r);
+    keep_best_method(opt, type, &result, &reified_result, r);
   }
 
   ast_free_unattached(reified_result);
@@ -2147,7 +2151,9 @@ int lookup_method_caps(pass_opt_t* opt, ast_t* from, ast_t* type,
 // typeargs_for_method, and `receiver` is as in found_methods_t. Only bare
 // methods count when `bare` is true, and only others when it's false. With
 // `check_defaults`, a default argument that doesn't type-check reports an
-// error.
+// error. `whole` is the type that the call is on, or its constraint if that
+// type is a type parameter: the signatures of its members' methods are compared
+// with each other, so they're filled in apart from it (reify_method_def_apart).
 typedef struct method_call_t
 {
   ast_t* from;
@@ -2159,6 +2165,7 @@ typedef struct method_call_t
   bool all;
   bool bare;
   ast_t* receiver;
+  ast_t* whole;
 } method_call_t;
 
 typedef struct candidate_t
@@ -2229,7 +2236,8 @@ static candidate_t* nominal_candidate(pass_opt_t* opt, method_call_t* call,
 
   candidate_t* c = POOL_ALLOC(candidate_t);
   c->method = method;
-  c->signature = deferred_reify_method_def(method, method->ast, opt);
+  c->signature = deferred_reify_method_def_apart(method, method->ast,
+    call->whole, opt);
   c->repeated = false;
   c->needs_concrete = needs_concrete;
   c->next = NULL;
@@ -2394,6 +2402,10 @@ static candidate_t* call_candidates(pass_opt_t* opt, method_call_t* call,
       if(outer == NULL)
         call->receiver = orig;
 
+      // The members that the call looks at are those of the constraint.
+      if(call->whole == type)
+        call->whole = ast_childidx(def, 1);
+
       candidate_t* list = call_candidates(opt, call, orig,
         ast_childidx(def, 1));
       call->receiver = outer;
@@ -2406,8 +2418,8 @@ static candidate_t* call_candidates(pass_opt_t* opt, method_call_t* call,
         {
           set_thistype(c->method, orig, call->from, opt);
           ast_free_unattached(c->signature);
-          c->signature = deferred_reify_method_def(c->method, c->method->ast,
-            opt);
+          c->signature = deferred_reify_method_def_apart(c->method,
+            c->method->ast, call->whole, opt);
         }
       }
 
@@ -2514,7 +2526,7 @@ deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
   bool bare = (method != NULL) ? (ast_id(ast_child(method->ast)) == TK_AT) :
     lookup_is_bare(type, name);
   method_call_t call = {from, name, allow_private, true, typeargs, written,
-    false, bare, NULL};
+    false, bare, NULL, type};
 
   if(method != NULL)
   {
@@ -2548,7 +2560,7 @@ deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
     if(!c->needs_concrete && receiver_may_run(type, c->method, from, opt) &&
       call_can_take_typeargs(opt, &call, type, c->method))
     {
-      keep_best_method(opt, &best, &signature, c->method);
+      keep_best_method(opt, call.whole, &best, &signature, c->method);
       c->method = NULL;
     }
   }
@@ -2658,7 +2670,8 @@ bool lookup_check_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
     case TK_ISECTTYPE:
     {
       method_call_t call = {from, name, true, false, typeargs,
-        ast_childcount(typeargs), true, lookup_is_bare(type, name), NULL};
+        ast_childcount(typeargs), true, lookup_is_bare(type, name), NULL,
+        type};
       candidate_t* list = call_candidates(opt, &call, type, type);
       bool usable = any_method_is_usable(list);
       candidates_free(list);

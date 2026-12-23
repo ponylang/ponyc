@@ -1,14 +1,15 @@
 // A generic primitive has one instance for each type, however the type is
-// written. L1, L2 and L3 are one type. The type checker can compare L1 with
-// each of the others, but not L2 with L3, because it stops after a number of
-// nested levels. First, Second and Third are separate so that reach finds P[L2]
-// first, then P[L1], then P[L3]. A bare lambda is a primitive too, but it has
+// written. L1, L3 and L4 are one type. The compiler can compare L1 with each of
+// the others, but not L3 with L4, because it stops after a number of nested
+// levels. First, Second and Third are separate so that reach finds P[L3] first,
+// then P[L1], then P[L4]. A bare lambda is a primitive too, but it has
 // no instance that a program can use.
 
 type Opt[X] is (X | None)
 type L1 is (None | Array[L1])
-type L2 is (None | Array[(None | Array[L2])])
 type L3 is (None | Array[(None | Array[(None | Array[L3])])])
+type L4 is
+  (None | Array[(None | Array[(None | Array[(None | Array[L4])])])])
 
 primitive P[A]
 
@@ -23,21 +24,21 @@ primitive Is[A, B]
 
 primitive First
   fun apply(env: Env) =>
-    let p2: Any val = P[L2]
-    Second(env, p2)
+    let p3: Any val = P[L3]
+    Second(env, p3)
 
 primitive Second
-  fun apply(env: Env, p2: Any val) =>
+  fun apply(env: Env, p3: Any val) =>
     let p1: Any val = P[L1]
-    Third(env, p2, p1)
+    Third(env, p3, p1)
 
 primitive Third
-  fun apply(env: Env, p2: Any val, p1: Any val) =>
-    let p3: Any val = P[L3]
-    env.out.print((p1 is p2).string())
+  fun apply(env: Env, p3: Any val, p1: Any val) =>
+    let p4: Any val = P[L4]
     env.out.print((p1 is p3).string())
-    env.out.print((p2 is p3).string())
-    env.out.print((p3 is P[L3]).string())
+    env.out.print((p1 is p4).string())
+    env.out.print((p3 is p4).string())
+    env.out.print((p4 is P[L4]).string())
 
 actor Main
   new create(env: Env) =>

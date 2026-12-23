@@ -14,8 +14,9 @@ PONY_EXTERN_C_BEGIN
  * descriptor of any of them. A type_identities_t finds the reach types that are
  * one type. Reach links them through reach_type_t.next_same.
  *
- * Two reach types are the same if the type checker treats their types as
- * equivalent, unless:
+ * Two reach types are the same if a subtype check finds that their types are
+ * equivalent, with the limits that it has after the type checker
+ * (SUBTYPE_LIMITS_OF_PASS), unless:
  * - their values have different layouts, such as U8 and (U8 | U8).
  * - one has X iso! or X trn! in its type arguments or elements where the other
  *   has X tag or X box. `match` and tracing treat those differently until
@@ -28,7 +29,7 @@ PONY_EXTERN_C_BEGIN
  * - they're traits, interfaces or intersections that are equivalent only by
  *   their methods, and a member or type argument of either is X iso! or X trn!.
  *
- * The type checker's answers aren't transitive. It stops at its
+ * The answers of the subtype check aren't transitive. It stops at its
  * recursion-divergence guard when types nest too deeply, so it can accept A as
  * B and B as C, and not A as C. All three are one type here if the program uses
  * all three.
@@ -50,8 +51,8 @@ reach_type_t* type_identities_find(type_identities_t* ids, reach_type_t* t,
   ast_t* type, pass_opt_t* opt);
 
 /** a and b are nominal types with one definition, or two tuples. Returns
- * whether the type checker treats their type arguments, or their elements, as
- * equivalent.
+ * whether a subtype check finds that their type arguments, or their elements,
+ * are equivalent.
  */
 bool equivalent_elements(ast_t* a, ast_t* b, pass_opt_t* opt);
 

@@ -181,7 +181,7 @@ struct reach_type_t
   bool is_trait;
 
   // Whether the program has nominal types with this reach type whose type
-  // arguments the type checker treats as not equivalent, such as
+  // arguments aren't equivalent in a subtype check, such as
   // G[String iso] and G[String iso^]. Code generation reads only
   // reach_t.any_typeargs_differ; this field saves repeating the check.
   bool typeargs_differ;
@@ -221,8 +221,8 @@ typedef struct reach_t
 
   type_identities_t* identities;
 
-  // Whether any reach type has typeargs_differ set, or the type checker doesn't
-  // treat two types that are linked by next_same as equivalent.
+  // Whether any reach type has typeargs_differ set, or two types that are linked
+  // by next_same aren't equivalent in a subtype check.
   bool any_typeargs_differ;
 
   // The FFI declarations with `\by_value\` that reachable calls use, in the

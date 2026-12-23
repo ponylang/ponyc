@@ -67,8 +67,10 @@ primitive Arguments
 primitive P1
 primitive P2
 primitive P3
+primitive P4
 primitive R1
 primitive R2
+primitive R3
 
 interface J1
   fun f(): J1
@@ -77,33 +79,33 @@ interface J1
 interface J2
   fun g(): J2
 
-interface I1[X, Y]
-  fun f(): I1[Y, X]
+interface I1[X, Y, W]
+  fun f(): I1[Y, W, X]
   fun o(): U32
 
-interface I2[X, Y]
-  fun g(): I2[Y, X]
+interface I2[X, Y, W]
+  fun g(): I2[Y, W, X]
 
-class Q[A, B, C]
+class Q[A, B, C, D]
   let _n: U32
 
   new create(n: U32) =>
     _n = n
 
-  fun f(): Q[B, C, A] => Q[B, C, A](_n + 1)
-  fun g(): Q[B, C, A] => Q[B, C, A](_n + 2)
+  fun f(): Q[B, C, D, A] => Q[B, C, D, A](_n + 1)
+  fun g(): Q[B, C, D, A] => Q[B, C, D, A](_n + 2)
   fun o(): U32 => _n
 
 primitive Recursive
   fun apply(): U32 =>
-    let q = Q[P1, P2, P3](7)
+    let q = Q[P1, P2, P3, P4](7)
     reach_j1(q)
-    both[Q[P1, P2, P3]](q)
+    both[Q[P1, P2, P3, P4]](q)
 
   fun reach_j1(j1: J1) => None
 
   fun both[Z: (J1 ref & J2 ref)](z: Z): U32 =>
-    let i: (I1[R1, R2] & I2[R1, R2]) = z
+    let i: (I1[R1, R2, R3] & I2[R1, R2, R3]) = z
     i.o()
 
 actor Main

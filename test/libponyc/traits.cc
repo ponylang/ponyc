@@ -10874,11 +10874,7 @@ TEST_F(TraitsTest, InheritedSpecializationHasItsBodyWhenItsGuardDiffers)
     {"[P: Any val]", "[P]", "[X: P]", "P <: U8 and X <: String"},
     {"[P: E #read]", "[P]", "[X: P]", "P <: E box and X <: E val"},
     {"[P: Any val]", "[Array[P] val]", "[X: P]",
-      "P <: Array[U8] val and X <: Array[String] val"},
-
-    // No type is a subtype of A's constraint in C.
-    {"[P: Any val, Q: Any val]", "[(D, U8), (I, U8)]",
-      "[X: P, Y: Q, A: (X & Y)]", "A <: Any val"}
+      "P <: Array[U8] val and X <: Array[String] val"}
   };
 
   for(size_t i = 0; i < (sizeof(programs) / sizeof(programs[0])); i++)
@@ -10906,6 +10902,32 @@ TEST_F(TraitsTest, InheritedSpecializationHasItsBodyWhenItsGuardDiffers)
     ASSERT_NE(TK_NONE, ast_id(ast_childidx(spec, 5)));
     ASSERT_EQ(TK_SEQ, ast_id(ast_childidx(spec, 7)));
   }
+}
+
+TEST_F(TraitsTest, InheritedSpecializationForATupleReplacesTheDefault)
+{
+  // In C, each type argument for A is a subtype of a tuple of val elements, so
+  // the guard always holds.
+  const char* src =
+    "trait val I\n"
+    "class val D is I\n"
+    "trait T[P: Any val, Q: Any val]\n"
+    "  fun f[X: P, Y: Q, A: (X & Y)](): U8 => 0\n"
+    "  fun f[X: P, Y: Q, A: (X & Y)](): U8 iftype A <: Any val => 1\n"
+    "class C is T[(D, U8), (I, U8)]\n"
+    "primitive Caller\n"
+    "  fun apply(c: C): U8 => c.f[(D, U8), (I, U8), (D, U8)]()\n";
+
+  DO(test_compile(src, "verify"));
+
+  ast_t* f = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"), NULL);
+  ASSERT_NE((void*)NULL, f);
+  ASSERT_EQ(TK_FUN, ast_id(f));
+  ASSERT_EQ(TK_NONE, ast_id(ast_childidx(f, 5)));
+
+  ast_t* result = ast_child(ast_childidx(f, 7));
+  ASSERT_EQ(TK_INT, ast_id(result));
+  ASSERT_EQ((uint64_t)1, ast_int(result)->low);
 }
 
 TEST_F(TraitsTest, InheritedGuardThatDiffersWithTwoSetsOfTypeArguments)

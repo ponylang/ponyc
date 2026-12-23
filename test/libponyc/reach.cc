@@ -163,33 +163,35 @@ TEST_F(ReachTest, SubtypeThroughTraitPastDivergenceGuardInUnion)
 
 TEST_F(ReachTest, SubtypeThroughInterfacePastDivergenceGuard)
 {
-  // Q[P1, P2, P3] <: J and J <: I[R1, R2] each close within the guard's
-  // limit, but the direct check rotates through six pairs of type arguments.
+  // Q[P1, P2, P3, P4] <: J and J <: I[R1, R2, R3] each close within the guard's
+  // limit, but the direct check rotates through twelve pairs of type arguments.
   const char* src =
     "primitive P1\n"
     "primitive P2\n"
     "primitive P3\n"
+    "primitive P4\n"
     "primitive R1\n"
     "primitive R2\n"
+    "primitive R3\n"
 
     "interface J\n"
     "  fun f(): J\n"
     "  fun o(): U32\n"
 
-    "interface I[X, Y]\n"
-    "  fun f(): I[Y, X]\n"
+    "interface I[X, Y, Z]\n"
+    "  fun f(): I[Y, Z, X]\n"
     "  fun o(): U32\n"
 
-    "class Q[A, B, C]\n"
+    "class Q[A, B, C, D]\n"
     "  let _n: U32\n"
     "  new create(n: U32) => _n = n\n"
-    "  fun f(): Q[B, C, A] => Q[B, C, A](_n + 1)\n"
+    "  fun f(): Q[B, C, D, A] => Q[B, C, D, A](_n + 1)\n"
     "  fun o(): U32 => _n\n"
 
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let j: J = Q[P1, P2, P3](1)\n"
-    "    let i: I[R1, R2] = j\n"
+    "    let j: J = Q[P1, P2, P3, P4](1)\n"
+    "    let i: I[R1, R2, R3] = j\n"
     "    i.o()\n";
 
   set_builtin(nullptr);
@@ -572,6 +574,29 @@ TEST_F(ReachTest, InfinitelyRecursiveGenericType)
 
   const char* errs[] = {"type instantiation depth", NULL};
   DO(test_expected_errors(src, "reach", errs));
+}
+
+TEST_F(ReachTest, RecursiveUnionOfManyOrdersOfTypeArguments)
+{
+  // The program never converts an N to an I, but reach compares the two. Each
+  // step has two more pairs to compare, and there are 24 orders of the type
+  // arguments of each. Without a limit on the number of checks, this takes
+  // minutes.
+  const char* src =
+    "interface I[A, B, C, D]\n"
+    "  fun a(): (I[B, A, C, D] | I[B, C, D, A] | None) => None\n"
+    "class K[A, B, C, D] is I[A, B, C, D]\n"
+    "class N[A, B, C, D]\n"
+    "  fun a(): (N[A, C, D, B] | None) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: I[U8, U16, U32, U64] = K[U8, U16, U32, U64]\n"
+    "    let n: N[U8, U16, U32, U64] ref = N[U8, U16, U32, U64]\n"
+    "    i.a()\n"
+    "    n.a()";
+
+  TEST_COMPILE(src, "reach");
 }
 
 // The type argument grows by one alias each time, and the type that the alias
@@ -1094,29 +1119,29 @@ TEST_F(ReachTest, SameTypeAsOneOfTheTypesThatShareAName)
   EXPECT_TRUE(reach_same_type(in_b, in_c));
 }
 
-// The type checker stops comparing Two with Three, because they nest too
-// deeply, and treats One as equivalent to each. So a value can go from Two to
-// Three through One, and all three are one type, whichever order reach finds
-// them in.
+// The compiler stops comparing Three with Four, because they nest too deeply:
+// it takes 12 steps to get back to the first pair. It treats One as equivalent
+// to each. So all three are one type, whichever order reach finds them in.
 TEST_F(ReachTest, TypesThatAThirdTypeConnectsAreTheSame)
 {
   const char* src =
     "type One is (None | Array[One])\n"
-    "type Two is (None | Array[(None | Array[Two])])\n"
     "type Three is\n"
     "  (None | Array[(None | Array[(None | Array[Three])])])\n"
+    "type Four is (None | Array[(None | Array[(None | Array[(None |\n"
+    "  Array[Four])])])])\n"
     "class Without[X]\n"
     "class First[X]\n"
     "class Last[X]\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a = Without[Two]\n"
-    "    let b = Without[Three]\n"
+    "    let a = Without[Three]\n"
+    "    let b = Without[Four]\n"
     "    let c = First[One]\n"
-    "    let d = First[Two]\n"
-    "    let e = First[Three]\n"
-    "    let f = Last[Two]\n"
-    "    let g = Last[Three]\n"
+    "    let d = First[Three]\n"
+    "    let e = First[Four]\n"
+    "    let f = Last[Three]\n"
+    "    let g = Last[Four]\n"
     "    let h = Last[One]";
 
   TEST_COMPILE(src, "reach");
@@ -1137,9 +1162,36 @@ TEST_F(ReachTest, TypesThatAThirdTypeConnectsAreTheSame)
   EXPECT_TRUE(reach_same_type(t[6], t[7]));
 }
 
+// It takes 6 steps to compare Two with Three. The type checker needs its larger
+// limits for the match, so reach has them too.
+TEST_F(ReachTest, TypesPastTheTypeCheckersLimitAreTheSame)
+{
+  const char* src =
+    "type Two is (None | Array[(None | Array[Two])])\n"
+    "type Three is\n"
+    "  (None | Array[(None | Array[(None | Array[Three])])])\n"
+    "class G[X]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: G[Two] ref = G[Two]\n"
+    "    let b = G[Three]\n"
+    "    match a\n"
+    "    | let c: G[Three] => None\n"
+    "    end";
+
+  TEST_COMPILE(src, "reach");
+
+  reach_type_t* a = reach_type(compile->reach, type_of("a"), &opt);
+  reach_type_t* b = reach_type(compile->reach, type_of("b"), &opt);
+  ASSERT_NE(a, (void*)NULL);
+  ASSERT_NE(b, (void*)NULL);
+  EXPECT_TRUE(reach_same_type(a, b));
+  EXPECT_FALSE(compile->reach->any_typeargs_differ);
+}
+
 // Each actor type here has its own name for the message of `run`, because the
-// parameter types are written differently. The type checker can't compare Two
-// with Three, so reach links those two only when it reaches One. An actor of
+// parameter types are written differently. The compiler can't compare Three
+// with Four, so reach links those two only when it reaches One. An actor of
 // each type has to handle the messages of all three, whichever order reach
 // finds the types in.
 TEST_F(ReachTest, ActorsThatAThirdTypeConnectsShareTheirMessages)
@@ -1148,9 +1200,10 @@ TEST_F(ReachTest, ActorsThatAThirdTypeConnectsShareTheirMessages)
     "class val A\n"
     "class val Box[X]\n"
     "type One is (A | None | Box[One])\n"
-    "type Two is (None | A | Box[(A | None | Box[Two])])\n"
     "type Three is\n"
-    "  (Box[(A | None | Box[(A | None | Box[Three])])] | A | None)\n"
+    "  (None | A | Box[(A | None | Box[(A | None | Box[Three])])])\n"
+    "type Four is (Box[(A | None | Box[(A | None | Box[(A | None |\n"
+    "  Box[Four])])])] | A | None)\n"
     "actor First[X: Any #send]\n"
     "  be run(x: X) => None\n"
     "actor Middle[X: Any #send]\n"
@@ -1159,15 +1212,15 @@ TEST_F(ReachTest, ActorsThatAThirdTypeConnectsShareTheirMessages)
     "  be run(x: X) => None\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let a = First[Two]\n"
-    "    let b = First[Three]\n"
+    "    let a = First[Three]\n"
+    "    let b = First[Four]\n"
     "    let c = First[One]\n"
-    "    let d = Middle[Two]\n"
+    "    let d = Middle[Three]\n"
     "    let e = Middle[One]\n"
-    "    let f = Middle[Three]\n"
+    "    let f = Middle[Four]\n"
     "    let g = Last[One]\n"
-    "    let h = Last[Two]\n"
-    "    let i = Last[Three]\n"
+    "    let h = Last[Three]\n"
+    "    let i = Last[Four]\n"
     "    a.run(None)\n"
     "    b.run(None)\n"
     "    c.run(None)\n"

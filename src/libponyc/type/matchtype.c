@@ -293,6 +293,9 @@ static bool contains_typeparam(ast_t* ast);
 typedef matchtype_t (*match_fn_t)(ast_t* operand, ast_t* pattern,
   pass_opt_t* opt);
 
+static matchtype_t extract_x_from_x(ast_t* operand, ast_t* pattern,
+  pass_opt_t* opt);
+
 static matchtype_t is_x_match_x_quiet(ast_t* operand, ast_t* pattern,
   pass_opt_t* opt)
 {
@@ -886,12 +889,12 @@ static matchtype_t match_union_pattern(ast_t* operand, ast_t* pattern,
   // per-thread flags. Other state that the computation reads, such as
   // opt->check.frame, is the same for the whole scope. An input that can
   // change within a scope must be added to the key.
-  pony_assert((match == is_extractable) || (match == is_x_match_x_quiet));
+  pony_assert((match == extract_x_from_x) || (match == is_x_match_x_quiet));
   union_memo_entry_t key;
   key.operand = operand;
   key.pattern_node = in_root ? pattern : NULL;
   key.pattern_copy = in_root ? NULL : pattern;
-  key.mode = ((match == is_extractable) ? UNION_MEMO_EXTRACTABLE : 0) |
+  key.mode = ((match == extract_x_from_x) ? UNION_MEMO_EXTRACTABLE : 0) |
     (in_extractable ? UNION_MEMO_IN_EXTRACTABLE : 0) |
     (check_operand_eph ? UNION_MEMO_OPERAND_EPH : 0);
   key.hash = (type_tree_hash(operand) * 31) +
@@ -2023,10 +2026,10 @@ static bool nominal_is_concrete_entity(ast_t* nominal)
 // not cheap and not available at this pass.
 static bool constraints_could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
-  if(is_subtype_ignore_cap(a, b, NULL, opt))
+  if(may_be_subtype_ignore_cap(a, b, opt))
     return true;
 
-  if(is_subtype_ignore_cap(b, a, NULL, opt))
+  if(may_be_subtype_ignore_cap(b, a, opt))
     return true;
 
   if(ast_id(a) == TK_UNIONTYPE)
@@ -2230,7 +2233,7 @@ static bool nominal_with_typeparams_could_be_subtype_impl(ast_t* sub,
     default: {}
   }
 
-  return is_subtype_ignore_cap(sub, super, NULL, opt);
+  return may_be_subtype_ignore_cap(sub, super, opt);
 }
 
 // Could some reification of the type parameters in sub make sub a subtype of
@@ -2336,7 +2339,7 @@ static bool could_be_subtype_ignore_cap(ast_t* sub, ast_t* super,
     default: {}
   }
 
-  return is_subtype_ignore_cap(sub, super, NULL, opt);
+  return may_be_subtype_ignore_cap(sub, super, opt);
 }
 
 // True if any arm of `compound` could unify with `other`. Each arm attempt
@@ -2694,7 +2697,7 @@ static bool eqtype_type(ast_t* a, ast_t* b, void* env)
 static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
   pass_opt_t* opt)
 {
-  if(is_eqtype(a, b, NULL, opt))
+  if(may_be_eqtype(a, b, opt))
     return true;
 
   if(ast_id(a) == TK_TYPEALIASREF)
@@ -2925,8 +2928,8 @@ static bool typeargs_could_unify(subst_t* subst, ast_t* a, ast_t* b,
 // Pairwise match of two type-argument lists for same-definition nominals.
 //
 // For each pair:
-//   - is_eqtype: the pair matches.
-//   - both sides fully concrete but not eqtype: reject.
+//   - may_be_eqtype: the pair matches.
+//   - both sides fully concrete otherwise: reject.
 //   - a type parameter appears in either side: check whether the pair could
 //     unify under some reification of the type parameters.
 //
@@ -2945,7 +2948,7 @@ static matchtype_t match_typeargs_pairwise(ast_t* o_typeargs, ast_t* p_typeargs,
   {
     matchtype_t pair;
 
-    if(is_eqtype(o_arg, p_arg, NULL, opt))
+    if(may_be_eqtype(o_arg, p_arg, opt))
       pair = MATCHTYPE_ACCEPT;
     else if(!contains_typeparam(o_arg) && !contains_typeparam(p_arg))
       pair = MATCHTYPE_REJECT;
@@ -2977,7 +2980,7 @@ static matchtype_t is_nominal_match_entity(ast_t* operand, ast_t* pattern,
 
   // We say the pattern provides the operand if it is a subtype without taking
   // capabilities into account.
-  bool provides = is_subtype_ignore_cap(pattern, operand, NULL, opt);
+  bool provides = may_be_subtype_ignore_cap(pattern, operand, opt);
 
   // If the strict subtype check rejects but the operand and pattern share
   // the same entity definition, the rejection may be caused solely by type
@@ -3323,7 +3326,7 @@ static matchtype_t is_entity_match_trait(ast_t* operand, ast_t* pattern,
   token_id p_cap = type_cap(pattern);
   token_id p_eph = type_eph(pattern);
 
-  bool provides = is_subtype_ignore_cap(operand, pattern, NULL, opt);
+  bool provides = may_be_subtype_ignore_cap(operand, pattern, opt);
 
   // If the strict subtype check rejects, the rejection may be caused solely
   // by type arguments that cannot be proved equivalent when a type parameter
@@ -3708,7 +3711,7 @@ static matchtype_t is_x_match_arrow(ast_t* operand, ast_t* pattern,
   return ok;
 }
 
-// is_extractable copies the combining rules of this function and the
+// extract_x_from_x copies the combining rules of this function and the
 // functions it calls. A change to those rules must change it too.
 static matchtype_t is_x_match_x(ast_t* operand, ast_t* pattern,
   errorframe_t* errorf, bool report_reject, pass_opt_t* opt)
@@ -3758,16 +3761,11 @@ static matchtype_t is_x_match_x(ast_t* operand, ast_t* pattern,
   }
 }
 
-matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
-  pass_opt_t* opt)
-{
-  return is_x_match_x(operand, pattern, errorf, true, opt);
-}
-
 // The combining rules below mirror is_x_match_x and the functions it calls,
 // except for an intersection operand. A change to those rules must change
 // these too.
-matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
+static matchtype_t extract_x_from_x(ast_t* operand, ast_t* pattern,
+  pass_opt_t* opt)
 {
   // As in is_matchtype, the pattern's unions, intersections and aliases are
   // taken apart before the operand's, so that the intersection rule below
@@ -3778,7 +3776,7 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
       return MATCHTYPE_ACCEPT;
 
     case TK_UNIONTYPE:
-      return match_union_pattern(operand, pattern, is_extractable, NULL, opt);
+      return match_union_pattern(operand, pattern, extract_x_from_x, NULL, opt);
 
     case TK_ISECTTYPE:
     {
@@ -3788,7 +3786,7 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
         child != NULL;
         child = ast_sibling(child))
       {
-        matchtype_t r = is_extractable(operand, child, opt);
+        matchtype_t r = extract_x_from_x(operand, child, opt);
 
         if(r == MATCHTYPE_DENY_CAP)
           return r;
@@ -3807,7 +3805,7 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
       if(unfolded == NULL)
         return MATCHTYPE_REJECT;
 
-      matchtype_t r = is_extractable(operand, unfolded, opt);
+      matchtype_t r = extract_x_from_x(operand, unfolded, opt);
       ast_free_unattached(unfolded);
       return r;
     }
@@ -3825,7 +3823,7 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
         child != NULL;
         child = ast_sibling(child))
       {
-        matchtype_t r = is_extractable(child, pattern, opt);
+        matchtype_t r = extract_x_from_x(child, pattern, opt);
 
         if(r == MATCHTYPE_DENY_CAP)
           return r;
@@ -3845,7 +3843,7 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
         child != NULL;
         child = ast_sibling(child))
       {
-        matchtype_t r = is_extractable(child, pattern, opt);
+        matchtype_t r = extract_x_from_x(child, pattern, opt);
 
         if(r == MATCHTYPE_ACCEPT)
           return r;
@@ -3868,7 +3866,7 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
 
       while(operand_child != NULL)
       {
-        matchtype_t r = is_extractable(operand_child, pattern_child, opt);
+        matchtype_t r = extract_x_from_x(operand_child, pattern_child, opt);
 
         if(r != MATCHTYPE_ACCEPT)
           return r;
@@ -3887,7 +3885,7 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
       if(unfolded == NULL)
         break;
 
-      matchtype_t r = is_extractable(unfolded, pattern, opt);
+      matchtype_t r = extract_x_from_x(unfolded, pattern, opt);
       ast_free_unattached(unfolded);
       return r;
     }
@@ -3900,6 +3898,20 @@ matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
   matchtype_t r = is_x_match_x(operand, pattern, NULL, false, opt);
   in_extractable = saved;
   return r;
+}
+
+matchtype_t is_matchtype(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
+  pass_opt_t* opt)
+{
+  subtype_limits_t saved = subtype_set_limits(SUBTYPE_LIMITS_LARGER);
+  matchtype_t r = is_x_match_x(operand, pattern, errorf, true, opt);
+  subtype_set_limits(saved);
+  return r;
+}
+
+matchtype_t is_extractable(ast_t* operand, ast_t* pattern, pass_opt_t* opt)
+{
+  return extract_x_from_x(operand, pattern, opt);
 }
 
 matchtype_t is_matchtype_with_consumed_pattern(ast_t* operand, ast_t* pattern, errorframe_t* errorf,
@@ -3918,7 +3930,7 @@ matchtype_t is_matchtype_with_consumed_pattern(ast_t* operand, ast_t* pattern, e
     return MATCHTYPE_REJECT;
   }
 
-  matchtype_t rslt = is_x_match_x(operand, consumed_pattern, errorf, true, opt);
+  matchtype_t rslt = is_matchtype(operand, consumed_pattern, errorf, opt);
 
   // TODO discuss with joe
   if (consumed_pattern != pattern)

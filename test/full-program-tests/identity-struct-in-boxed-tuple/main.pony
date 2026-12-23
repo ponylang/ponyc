@@ -72,17 +72,18 @@ primitive SharedName
     (x is x') and (t is t') and (t' is t) and (not (t isnt t')) and
       ((x, U8(1)) is t') and (t is (x', U8(1)))
 
-// The type checker can compare One with TwoDeep and with Three, and can't say
-// whether TwoDeep is Three. The program doesn't use a Generic[One].
+// The compiler can compare One with FourDeep and with Three, and can't say
+// whether FourDeep is Three. The program doesn't use a Generic[One].
 class val Box[T]
 type One is (A | Box[One])
-type TwoDeep is (A | Box[(A | Box[TwoDeep])])
+type FourDeep is
+  (A | Box[(A | Box[(A | Box[(A | Box[FourDeep])])])])
 type Three is (A | Box[(A | Box[(A | Box[Three])])])
 
 class Holder
-  let _s: Generic[TwoDeep] tag = Generic[TwoDeep]
-  fun get(): Generic[TwoDeep] tag => _s
-  fun boxed(): ((Generic[TwoDeep] tag, U8) | None) => (_s, 1)
+  let _s: Generic[FourDeep] tag = Generic[FourDeep]
+  fun get(): Generic[FourDeep] tag => _s
+  fun boxed(): ((Generic[FourDeep] tag, U8) | None) => (_s, 1)
 
 interface HasOne
   fun get(): Generic[One] tag

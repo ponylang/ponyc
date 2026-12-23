@@ -3,9 +3,9 @@ use @pony_exitcode[None](code: I32)
 // A value of an intersection of interfaces can be the same object as a value of
 // a concrete type that provides each member. G[(String val | None)] and
 // G[(None | String val)] are the same type, so their values can be the same
-// object too. So are G[String iso!] and G[String tag]. G[Two] and G[Three] nest
-// too deeply for the type checker to compare, but it can compare each of them
-// with G[One], so a G[Two] can become a G[Three] through that. An
+// object too. So are G[String iso!] and G[String tag]. G[Three] and G[Four]
+// nest too deeply for the compiler to compare, but it can compare each of them
+// with G[One], so a G[Three] can become a G[Four] through that. An
 // E[(C iso | None)] is an Eph[(None | C iso^)] in the same way, through
 // E[(None | C iso)]. Capabilities don't change identity either: C box and Any
 // ref can be the same object, and U32 box and Any val can be the same value.
@@ -19,8 +19,9 @@ struct S[A]
 class val Leaf
 class val Box[A]
 type One is (Leaf | Box[One])
-type Two is (Leaf | Box[(Leaf | Box[Two])])
 type Three is (Leaf | Box[(Leaf | Box[(Leaf | Box[Three])])])
+type Four is
+  (Leaf | Box[(Leaf | Box[(Leaf | Box[(Leaf | Box[Four])])])])
 
 interface I1
   fun foo(): U32
@@ -145,21 +146,21 @@ actor Main
     if not (made_struct is struct_as_tag) then return 32 end
 
     let one: G[One] = G[One]
-    let deep: Any ref = G[Two]
+    let deep: Any ref = G[Three]
     if deep is one then return 38 end
     match (deep, deep)
-    | (let two: G[Two] ref, let three: G[Three] ref) =>
-      if not (two is three) then return 33 end
+    | (let three: G[Three] ref, let four: G[Four] ref) =>
+      if not (three is four) then return 33 end
     else
       return 34
     end
 
-    let two': G[Two] ref = G[Two]
-    let two_as_any: Any ref = two'
-    match two_as_any
-    | let three_or_c: (G[Three] ref | C ref) =>
-      if not (two' is three_or_c) then return 35 end
-      if not (three_or_c is two') then return 36 end
+    let three': G[Three] ref = G[Three]
+    let three_as_any: Any ref = three'
+    match three_as_any
+    | let four_or_c: (G[Four] ref | C ref) =>
+      if not (three' is four_or_c) then return 35 end
+      if not (four_or_c is three') then return 36 end
     else
       return 37
     end

@@ -55,6 +55,15 @@ static __pony_thread_local size_t non_monotone_guard_stops = 0;
 // stop. See subtype_never_related.
 static __pony_thread_local bool guard_failures_are_stops = false;
 
+// Whether is_x_sub_x is making its second check, with the larger limits.
+static __pony_thread_local bool in_second_check = false;
+
+// Whether a renaming of type parameters gave an answer since this was cleared.
+static __pony_thread_local bool renamed_typeparams = false;
+
+// Which checks are made again (has_second_check).
+static __pony_thread_local subtype_limits_t limits = SUBTYPE_LIMITS_OF_PASS;
+
 static const char** snapshot_member_names(ast_t* members,
   const char** stack_buf, size_t stack_cap, size_t* out_count,
   size_t* out_alloc_count)
@@ -102,6 +111,8 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt);
 static bool is_x_sub_x_noting_stops(ast_t* sub, ast_t* super,
   check_cap_t check_cap, bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt);
+static bool check_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  errorframe_t* errorf, pass_opt_t* opt);
 static bool is_fun_sub_fun_noting_guard(ast_t* sub, ast_t* super,
   bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt);
 
@@ -125,8 +136,8 @@ typedef struct simplified_methodgroup_t
 } simplified_methodgroup_t;
 
 static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
-  ast_t* typeargs, ast_t* super_canonical_tps, simplified_methodgroup_t* out,
-  pass_opt_t* opt);
+  ast_t* typeargs, ast_t* super_canonical_tps, ast_t* other,
+  simplified_methodgroup_t* out, pass_opt_t* opt);
 static void simplified_methodgroup_free(simplified_methodgroup_t* g);
 static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
   ast_t* super_member_id, simplified_methodgroup_t* sub_g,
@@ -350,9 +361,10 @@ static ast_t* counted_reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
 }
 
 static ast_t* counted_reify_method_def(ast_t* ast, ast_t* typeparams,
-  ast_t* typeargs, pass_opt_t* opt)
+  ast_t* typeargs, ast_t* other, pass_opt_t* opt)
 {
-  return count_built(reify_method_def(ast, typeparams, typeargs, opt));
+  return count_built(reify_method_def_apart(ast, typeparams, typeargs, other,
+    opt));
 }
 
 static ast_t* counted_unfold(ast_t* type)
@@ -612,7 +624,8 @@ static ast_t* reify_with_super_typeparams(ast_t* sub, ast_t* super,
     ast_childcount(super_typeparams));
 
   ast_t* typeargs = typeargs_naming_typeparams(super_typeparams);
-  ast_t* r_sub = counted_reify_method_def(sub, sub_typeparams, typeargs, opt);
+  ast_t* r_sub = counted_reify_method_def(sub, sub_typeparams, typeargs, NULL,
+    opt);
   ast_free_unattached(typeargs);
   return r_sub;
 }
@@ -1475,8 +1488,8 @@ static isect_provides_t isect_type_provides(ast_t* type,
       subtype_temp_typeparam_enter();
       simplified_methodgroup_t sub_g;
       simplify_reified_methodgroup(sub_raw, ast_childidx(def, 1),
-        ast_childidx(type, 2), method->super_g->owned_canonical_tps, &sub_g,
-        opt);
+        ast_childidx(type, 2), method->super_g->owned_canonical_tps, NULL,
+        &sub_g, opt);
 
       bool definite_fail = false;
       bool exp_fail = false;
@@ -1788,7 +1801,7 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
     // in is_nominal_sub_structural_members.
     simplified_methodgroup_t super_g;
     simplify_reified_methodgroup(super_member, super_typeparams,
-      super_typeargs, NULL, &super_g, opt);
+      super_typeargs, NULL, sub, &super_g, opt);
 
     method.super_member_id = super_member_id;
     method.name = name;
@@ -2370,8 +2383,8 @@ static bool super_tps_narrower(ast_t* sub_tps, ast_t* super_tps,
 }
 
 static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
-  ast_t* typeargs, ast_t* super_canonical_tps, simplified_methodgroup_t* out,
-  pass_opt_t* opt)
+  ast_t* typeargs, ast_t* super_canonical_tps, ast_t* other,
+  simplified_methodgroup_t* out, pass_opt_t* opt)
 {
   memset(out, 0, sizeof(simplified_methodgroup_t));
   out->first_unresolved_spec_idx = SIZE_MAX;
@@ -2384,7 +2397,8 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
   // still have its guard, and this code ignores the guard.
   if(ast_id(raw) != TK_METHODGROUP)
   {
-    ast_t* r_def = counted_reify_method_def(raw, typeparams, typeargs, opt);
+    ast_t* r_def = counted_reify_method_def(raw, typeparams, typeargs, other,
+      opt);
     pony_assert(r_def != NULL);
 
     out->raw_default = r_def;
@@ -2397,7 +2411,7 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
 
   ast_t* orig_def = ast_child(raw);
   ast_t* r_def = counted_reify_method_def(orig_def, typeparams, typeargs,
-    opt);
+    other, opt);
   pony_assert(r_def != NULL);
 
   out->raw_default = r_def;
@@ -2433,7 +2447,8 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
 
   for(ast_t* m = first_spec; m != NULL; m = ast_sibling(m))
   {
-    ast_t* r_spec = counted_reify_method_def(m, typeparams, typeargs, opt);
+    ast_t* r_spec = counted_reify_method_def(m, typeparams, typeargs, other,
+      opt);
     pony_assert(r_spec != NULL);
 
     ast_t* r_spec_tps = guard_dup_rebound_typeparams(ast_childidx(r_spec, 2));
@@ -3197,7 +3212,7 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
     // could_overlap can say that two types never overlap when they do.
     simplified_methodgroup_t super_g;
     simplify_reified_methodgroup(super_member, super_typeparams,
-      super_typeargs, NULL, &super_g, opt);
+      super_typeargs, NULL, sub, &super_g, opt);
 
     simplify_status_t sub_st = traits_simplify_member_if_needed(sub_def,
       name, opt);
@@ -3242,7 +3257,7 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
 
     simplified_methodgroup_t sub_g;
     simplify_reified_methodgroup(sub_raw, sub_typeparams, sub_typeargs,
-      super_g.owned_canonical_tps, &sub_g, opt);
+      super_g.owned_canonical_tps, NULL, &sub_g, opt);
 
     bool member_def_fail = false;
     bool member_exp_fail = false;
@@ -4648,7 +4663,17 @@ static bool is_arrow_sub_x_impl(ast_t* sub, ast_t* super,
       return is_x_sub_isect(sub, super, check_cap, errorf, opt);
 
     case TK_TUPLETYPE:
+    {
+      // A type argument can give a type parameter a tuple as its bound. A
+      // viewpoint doesn't change a type parameter that is always val or tag.
+      ast_t* right = ast_childidx(sub, 1);
+
+      if((ast_id(right) == TK_TYPEPARAMREF) && ((type_cap(right) == TK_VAL) ||
+        (type_cap(right) == TK_TAG) || (type_cap(right) == TK_CAP_SHARE)))
+        return is_x_sub_x(right, super, check_cap, errorf, opt);
+
       return is_single_sub_tuple(sub, super, check_cap, errorf, opt);
+    }
 
     case TK_NOMINAL:
       return is_arrow_sub_nominal(sub, super, check_cap, errorf, opt);
@@ -4711,14 +4736,6 @@ static __pony_thread_local size_t non_monotone_floor = 0;
 // appear in subtype queries.
 static __pony_thread_local size_t temp_typeparam_depth = 0;
 
-static bool is_unattached_ast(ast_t* node)
-{
-  while((node != NULL) && (ast_id(node) != TK_PROGRAM))
-    node = ast_parent(node);
-
-  return node == NULL;
-}
-
 static bool type_mentions_temp_typeparam(ast_t* type)
 {
   if(type == NULL)
@@ -4728,7 +4745,7 @@ static bool type_mentions_temp_typeparam(ast_t* type)
   {
     ast_t* def = (ast_t*)ast_data(type);
 
-    if((def != NULL) && is_unattached_ast(def))
+    if((def != NULL) && typeparam_is_temporary(def))
       return true;
   }
 
@@ -4791,6 +4808,9 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.expansive_guard_stops = expansive_guard_stops;
   saved.non_monotone_guard_stops = non_monotone_guard_stops;
   saved.guard_failures_are_stops = guard_failures_are_stops;
+  saved.in_second_check = in_second_check;
+  saved.limits = limits;
+  saved.renamed_typeparams = renamed_typeparams;
   saved.subtype_pushes = subtype_pushes;
   saved.method_comparisons = method_comparisons;
   saved.temp_typeparam_depth = temp_typeparam_depth;
@@ -4805,6 +4825,9 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   expansive_guard_stops = 0;
   non_monotone_guard_stops = 0;
   guard_failures_are_stops = false;
+  in_second_check = false;
+  limits = SUBTYPE_LIMITS_OF_PASS;
+  renamed_typeparams = false;
   subtype_pushes = 0;
   method_comparisons = 0;
   temp_typeparam_depth = 0;
@@ -4825,6 +4848,9 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   expansive_guard_stops = saved.expansive_guard_stops;
   non_monotone_guard_stops = saved.non_monotone_guard_stops;
   guard_failures_are_stops = saved.guard_failures_are_stops;
+  in_second_check = saved.in_second_check;
+  limits = saved.limits;
+  renamed_typeparams = saved.renamed_typeparams;
   subtype_pushes = saved.subtype_pushes;
   method_comparisons = saved.method_comparisons;
   temp_typeparam_depth = saved.temp_typeparam_depth;
@@ -4940,10 +4966,6 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
   return false;
 }
 
-// SUBTYPE_SAME_DEF_LIMIT (subtype.h) bounds how many active assumptions with
-// the same definitions that differ in more than capabilities can stack before
-// the recursion-divergence guard stops the check; see is_x_sub_x.
-
 // The bits of is_x_sub_x's cache mode: the check kind, whether
 // guard_failures_are_stops is set, whether `this` can be ref, and whether
 // is_subtype_exact_dontcare is running. The cache mode is also the tag of each
@@ -4992,24 +5014,269 @@ static bool is_capless_assumption(ast_t* sub, ast_t* super, pass_opt_t* opt)
   }
 }
 
-// Whether a structure assumption stored_sub <: stored_super answers the
-// query query_sub <: query_super, which has the same tag: the two have the
-// same definitions and exactly the same type arguments, whatever their
-// top-level capabilities (see is_capless_assumption).
+// How many bounds one search for a renaming can try. A search that needs more
+// finds none. That is sound, but it can reject a valid program. A method that
+// rotates its type parameters needs about as many as there are type parameters
+// times steps.
+#define RENAMING_TRIES 2048
+
+// Which type parameter takes the place of which in the types of an assumption.
+typedef struct renamed_t
+{
+  ast_t* from;
+  ast_t* to;
+} renamed_t;
+
+typedef struct renaming_t
+{
+  renamed_t* pairs;
+  size_t count;
+  size_t alloc;
+  size_t tries;
+} renaming_t;
+
+// Record that `to` takes the place of `from`. False if the renaming is then not
+// one-to-one.
+static bool rename_typeparam(renaming_t* r, ast_t* from, ast_t* to)
+{
+  for(size_t i = 0; i < r->count; i++)
+  {
+    if((r->pairs[i].from == from) || (r->pairs[i].to == to))
+      return (r->pairs[i].from == from) && (r->pairs[i].to == to);
+  }
+
+  if(r->count == r->alloc)
+  {
+    size_t alloc = (r->alloc == 0) ? 8 : (r->alloc * 2);
+    r->pairs = (renamed_t*)ponyint_pool_realloc_size(
+      r->alloc * sizeof(renamed_t), alloc * sizeof(renamed_t), r->pairs);
+    r->alloc = alloc;
+  }
+
+  r->pairs[r->count].from = from;
+  r->pairs[r->count].to = to;
+  r->count++;
+  return true;
+}
+
+// Record which type parameter of `query` is at the place of which of `stored`.
+// Only another copy of the same type parameter can take its place. The design
+// guide lets any other one do that. But reach makes the same check with types,
+// and those can't be renamed. Quad[B, C, D, A] is Quad[A, B, C, D] after a
+// renaming, and with four types those two and all the orders between them are
+// different. The type checker would accept a conversion that reach stops at,
+// and the program would crash. So this can reject a valid program.
+//
+// A type parameter that a guard narrowed can't have another in its place. One
+// that needs a concrete type argument can only have another that does.
+static bool find_renaming(ast_t* query, ast_t* stored, renaming_t* r)
+{
+  if((ast_id(stored) == TK_TYPEPARAMREF) && (ast_id(query) == TK_TYPEPARAMREF))
+  {
+    ast_t* q = (ast_t*)ast_data(query);
+    ast_t* s = (ast_t*)ast_data(stored);
+
+    if((q == NULL) || (s == NULL))
+      return q == s;
+
+    if((q != s) && ((typeparam_root(q) != q) || (typeparam_root(s) != s) ||
+      (typeparam_source(q) != typeparam_source(s)) ||
+      (is_constructable(s) && !is_constructable(q))))
+      return false;
+
+    return rename_typeparam(r, s, q);
+  }
+
+  ast_t* s = ast_child(stored);
+
+  for(ast_t* q = ast_child(query); q != NULL; q = ast_sibling(q))
+  {
+    if((s == NULL) || !find_renaming(q, s, r))
+      return false;
+
+    s = ast_sibling(s);
+  }
+
+  return s == NULL;
+}
+
+// Whether the renaming puts a type parameter that it already names in the place
+// of another one. That's another order of the same ones, and with type
+// arguments in their place it's another type.
+static bool reorders(renaming_t* r)
+{
+  for(size_t i = 0; i < r->count; i++)
+  {
+    if(r->pairs[i].from == r->pairs[i].to)
+      continue;
+
+    for(size_t j = 0; j < r->count; j++)
+    {
+      if(r->pairs[j].from == r->pairs[i].to)
+        return true;
+    }
+  }
+
+  return false;
+}
+
+static void rename_typeparams(ast_t* type, renaming_t* r)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    for(size_t i = 0; i < r->count; i++)
+    {
+      if(r->pairs[i].from == (ast_t*)ast_data(type))
+      {
+        ast_setdata(type, r->pairs[i].to);
+        break;
+      }
+    }
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    rename_typeparams(c, r);
+}
+
+// Whether `stored` is `query` once renamed. Adds to the renaming what that
+// takes. A type parameter that is in scope can't have another in its place.
+static bool is_renamed(ast_t* query, ast_t* stored, renaming_t* r)
+{
+  size_t mark = r->count;
+
+  if(find_renaming(query, stored, r))
+  {
+    ast_t* renamed = ast_dup(stored);
+    rename_typeparams(renamed, r);
+    bool same = type_assume_same(query, renamed, true);
+    ast_free_unattached(renamed);
+
+    // Finding out what is in scope takes longest, so do it last.
+    for(size_t i = mark; same && (i < r->count); i++)
+    {
+      same = (r->pairs[i].from == r->pairs[i].to) ||
+        (!type_assume_in_scope(r->pairs[i].from) &&
+        !type_assume_in_scope(r->pairs[i].to));
+    }
+
+    if(same)
+      return true;
+  }
+
+  r->count = mark;
+  return false;
+}
+
+static bool keep_typeparams(ast_t* type, renaming_t* r)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) && (ast_data(type) != NULL) &&
+    !rename_typeparam(r, (ast_t*)ast_data(type), (ast_t*)ast_data(type)))
+    return false;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(!keep_typeparams(c, r))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether the renaming keeps what a check can know about the type parameters
+// from the one at `i` on. The rule is **Alpha-equivalence renaming** and
+// **Environment conditions** in design/PONY_LANGUAGE_DESIGN.md. One that stays
+// the same keeps the ones its constraint mentions. One that takes the place of
+// another has the renamed constraint of the other, or is bounded by a type
+// parameter that has it. The guide accepts any constraint that satisfies the
+// other's.
+static bool is_renaming(renaming_t* r, size_t i)
+{
+  if(i == r->count)
+    return true;
+
+  ast_t* from = r->pairs[i].from;
+  ast_t* to = r->pairs[i].to;
+  ast_t* constraint = ast_childidx(from, 1);
+
+  if(from == to)
+  {
+    ast_t* root = typeparam_root(from);
+    return keep_typeparams(constraint, r) && rename_typeparam(r, root, root) &&
+      is_renaming(r, i + 1);
+  }
+
+  // More than one bound can match the constraint. In `[X: Q, Y: X, Z: Y]`, `Z`
+  // is bounded by `Y`, `X` and `Q`, and each can match `Q`. Only a later pair
+  // shows which one fits.
+  ast_t* bound = ast_childidx(to, 1);
+  astlist_t* path = NULL;
+  size_t mark = r->count;
+  bool found = false;
+
+  while(r->tries > 0)
+  {
+    r->tries--;
+    found = is_renamed(bound, constraint, r) && is_renaming(r, i + 1);
+
+    // A type parameter can be bounded by itself through others.
+    if(found || !is_plain_typeparamref(bound) ||
+      astlist_find(path, (ast_t*)ast_data(bound)))
+      break;
+
+    r->count = mark;
+    path = astlist_push(path, (ast_t*)ast_data(bound));
+    bound = ast_childidx((ast_t*)ast_data(bound), 1);
+  }
+
+  astlist_free(path);
+  return found;
+}
+
+// A check of a pair holds for every type parameter that meets the constraints
+// of the ones the pair names. So it also answers a query that names other
+// copies of those type parameters, if they meet the constraints too.
+static bool is_assumption_instance(ast_t* query_sub, ast_t* query_super,
+  ast_t* stored_sub, ast_t* stored_super)
+{
+  renaming_t r = {NULL, 0, 0, RENAMING_TRIES};
+  bool ok = is_renamed(query_sub, stored_sub, &r) &&
+    is_renamed(query_super, stored_super, &r) && !reorders(&r) &&
+    is_renaming(&r, 0);
+
+  for(size_t i = 0; ok && (i < r.count); i++)
+    renamed_typeparams = renamed_typeparams ||
+      (r.pairs[i].from != r.pairs[i].to);
+
+  if(r.pairs != NULL)
+    ponyint_pool_free_size(r.alloc * sizeof(renamed_t), r.pairs);
+
+  return ok;
+}
+
+// Whether the assumption stored_sub <: stored_super answers the query
+// query_sub <: query_super, which has the same tag. The two are the same once
+// is_assumption_instance has renamed type parameters. A structure assumption
+// ignores the top-level capabilities (see is_capless_assumption).
 static bool assumption_implies(ast_t* query_sub, ast_t* query_super,
   ast_t* stored_sub, ast_t* stored_super, int tag)
 {
-  return ((tag & ASSUME_TAG_CAPLESS) != 0) &&
-    (ast_id(query_sub) == TK_NOMINAL) &&
+  if((tag & ASSUME_TAG_CAPLESS) == 0)
+    return is_assumption_instance(query_sub, query_super, stored_sub,
+      stored_super);
+
+  return (ast_id(query_sub) == TK_NOMINAL) &&
     (ast_id(stored_sub) == TK_NOMINAL) &&
     (ast_id(query_super) == TK_NOMINAL) &&
     (ast_id(stored_super) == TK_NOMINAL) &&
     (ast_data(query_sub) == ast_data(stored_sub)) &&
     (ast_data(query_super) == ast_data(stored_super)) &&
-    type_assume_same(ast_childidx(query_sub, 2),
+    ((type_assume_same(ast_childidx(query_sub, 2),
       ast_childidx(stored_sub, 2), true) &&
     type_assume_same(ast_childidx(query_super, 2),
-      ast_childidx(stored_super, 2), true);
+      ast_childidx(stored_super, 2), true)) ||
+    is_assumption_instance(ast_childidx(query_sub, 2),
+      ast_childidx(query_super, 2), ast_childidx(stored_sub, 2),
+      ast_childidx(stored_super, 2)));
 }
 
 void subtype_append_provided(ast_t* type, ast_t* list, pass_opt_t* opt)
@@ -5118,7 +5385,115 @@ static bool is_sub_through_provides(ast_t* sub, ast_t* super,
   return ok;
 }
 
+static bool is_isect_against_interface(ast_t* sub, ast_t* super)
+{
+  return (ast_id(sub) == TK_ISECTTYPE) && (ast_id(super) == TK_NOMINAL) &&
+    (ast_id((ast_t*)ast_data(super)) == TK_INTERFACE);
+}
+
+// Whether check_x_sub_x keeps an assumption about this pair while it checks it.
+static bool is_recurrence_prone(ast_t* sub, ast_t* super)
+{
+  return (ast_id(sub) == TK_TYPEALIASREF) ||
+    (ast_id(super) == TK_TYPEALIASREF) ||
+    ((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL)) ||
+    is_isect_against_interface(sub, super);
+}
+
+// The definition of the type or alias that is_recurrence_prone found in one of
+// these. It leads to the program.
+static ast_t* recurrent_def(ast_t* sub, ast_t* super)
+{
+  bool from_super = (ast_id(super) == TK_NOMINAL) ||
+    (ast_id(super) == TK_TYPEALIASREF);
+  return (ast_t*)ast_data(from_super ? super : sub);
+}
+
+// Whether a check that stops before it has an answer is made again with larger
+// limits.
+//
+// The type checker accepts a conversion in a generic method for its type
+// parameters. The same conversion with type arguments in their place can take
+// more steps, because a check can rename a type parameter but not a type. A
+// wrong "no" then makes a program that compiles crash: a type doesn't get an
+// interface's methods, or no case of a match fits. So the checks after the type
+// checker have larger limits than its own if it renamed a type parameter, or
+// needed the larger limits itself. In other programs they cost time: reach
+// compares each class with each interface that has the same method names, and
+// each pair that it finds makes more methods reachable. A program can still need
+// them there, if a method of the interface returns a type that takes more steps
+// than the one the type checker started from.
+//
+// A conversion that the type checker can't show is an error, so conversions
+// don't need the larger limits there. But code can also depend on a "no". A
+// match compares the capabilities only if the object can have the pattern's
+// type, and an `iftype` picks the code that runs. If the type checker says "no"
+// and a later check says "yes", a program can read a tag. So a match and an
+// `iftype` condition have the larger limits in the type checker too
+// (SUBTYPE_LIMITS_LARGER).
+static bool has_second_check(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  switch(limits)
+  {
+    case SUBTYPE_LIMITS_TYPE_CHECKER: return false;
+    case SUBTYPE_LIMITS_LARGER: return true;
+    default: {}
+  }
+
+  return (opt->program_pass >= PASS_REACH) &&
+    program_reach_needs_larger_limits(recurrent_def(sub, super));
+}
+
 static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(in_second_check || (type_assume_depth(TYPE_ASSUME_SUBTYPE) > 0) ||
+    !is_recurrence_prone(sub, super))
+    return check_x_sub_x(sub, super, check_cap, errorf, opt);
+
+  bool saved_renamed = renamed_typeparams;
+  renamed_typeparams = false;
+
+  size_t saved_exp = expansive_guard_stops;
+  size_t saved_nm = non_monotone_guard_stops;
+  int saved_min = subtype_cache_min_match_idx_get();
+  bool saved_poisoned = subtype_cache_subtree_poisoned_get();
+  errorframe_t frame = NULL;
+  bool used_larger = false;
+  bool ok = check_x_sub_x(sub, super, check_cap,
+    (errorf != NULL) ? &frame : NULL, opt);
+
+  if(!ok && ((expansive_guard_stops != saved_exp) ||
+    (non_monotone_guard_stops != saved_nm)) &&
+    has_second_check(sub, super, opt))
+  {
+    expansive_guard_stops = saved_exp;
+    non_monotone_guard_stops = saved_nm;
+    subtype_cache_min_match_idx_set(saved_min);
+    subtype_cache_subtree_poisoned_set(saved_poisoned);
+
+    // The errors of the first check explain the failure of both.
+    in_second_check = true;
+    used_larger = true;
+    ok = check_x_sub_x(sub, super, check_cap, NULL, opt);
+    in_second_check = false;
+
+    if(ok)
+      errorframe_discard(&frame);
+  }
+
+  if(errorf != NULL)
+    errorframe_append(errorf, &frame);
+
+  if(ok && (renamed_typeparams || used_larger) &&
+    (opt->program_pass < PASS_REACH))
+    program_set_reach_needs_larger_limits(recurrent_def(sub, super));
+
+  renamed_typeparams = saved_renamed || renamed_typeparams;
+  return ok;
+}
+
+static bool check_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
 {
   pony_assert(sub != NULL);
@@ -5265,15 +5640,8 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   // on every structural decomposition. Pushing on every pair would
   // incorrectly treat ordinary structural subtype recursion that happens to
   // revisit the same shape as a cycle.
-  bool isect_iface = (ast_id(sub) == TK_ISECTTYPE) &&
-    (ast_id(super) == TK_NOMINAL) &&
-    (ast_id((ast_t*)ast_data(super)) == TK_INTERFACE);
-
-  bool guard = (ast_id(sub) == TK_TYPEALIASREF)
-    || (ast_id(super) == TK_TYPEALIASREF)
-    || ((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL))
-    || isect_iface;
-
+  bool isect_iface = is_isect_against_interface(sub, super);
+  bool guard = is_recurrence_prone(sub, super);
   bool entered = false;
   if(guard)
   {
@@ -5369,20 +5737,22 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     // recursion grows without limit.
     //
     // When the new query is a (NOMINAL, NOMINAL) pair, or an intersection
-    // against an interface, that matched no assumption, and the stack holds
-    // SAME_DEF_LIMIT checks with the same definitions that differ from it, in
-    // either order, in more than capabilities, bail with `false` rather than
-    // check it (type_assume_drift_count). All intersections against one
+    // against an interface, that matched no assumption, type_assume_drifts
+    // says whether the stack holds too many checks with the same definitions
+    // that differ from it, in either order, in more than capabilities. Then
+    // bail with `false` rather than check it. All intersections against one
     // interface count as having the same definitions: type arguments
     // substituted into an intersection's members can change which definitions
     // it refers to at every step. Ancestors that differ from the query only in
     // capabilities, or are the query reversed, as checking an invariant type
     // argument makes them, are finitely many and aren't counted.
     //
-    // Chains with the same definitions can also be finite but long, such as
-    // ones through a rotation of the type arguments, and each union
-    // alternative on the way tries the chain again, so the limit keeps their
-    // time and their C stack in bounds.
+    // A chain whose types differ only in which copies of the same type
+    // parameters they name can go further, such as the checks of a recursive
+    // interface's methods that have bounded type parameters.
+    // type_assume_drifts sets the limit for those, and allows only so many
+    // checks past the first limit in one top-level check. The limits are also
+    // higher in the second check of is_x_sub_x.
     //
     // Returning true when the type arguments differ would be unsound, so
     // the guard's answer is `false`, unless the drifting type is a subtype
@@ -5401,14 +5771,13 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     // that drive this divergence on recursive generic interfaces; if
     // those change, revisit this guard.
     //
-    // SUBTYPE_SAME_DEF_LIMIT is 4: a rotation through four orders of type
-    // arguments closes under it, and a higher limit multiplies the time a
-    // chain takes through union alternatives and the C stack it takes.
+    // A higher TYPE_ASSUME_SAME_DEF_LIMIT multiplies the time a chain takes
+    // through union alternatives and the C stack it takes.
     if(((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL)) ||
       isect_iface)
     {
-      if(type_assume_drift_count(TYPE_ASSUME_SUBTYPE, sub, super) >=
-        SUBTYPE_SAME_DEF_LIMIT)
+      if(type_assume_drifts(TYPE_ASSUME_SUBTYPE, sub, super,
+        in_second_check))
       {
         bool crosses_floor = (non_monotone_floor > 0) &&
           type_assume_drift_crosses_floor(TYPE_ASSUME_SUBTYPE, sub, super,
@@ -5431,7 +5800,8 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
             "arguments or members, so the recursion-divergence guard stopped "
             "the recursion (ponylang/ponyc#1216).",
             ast_print_type(sub, opt->strtab),
-            ast_print_type(super, opt->strtab), (size_t)SUBTYPE_SAME_DEF_LIMIT);
+            ast_print_type(super, opt->strtab),
+            (size_t)TYPE_ASSUME_SAME_DEF_LIMIT);
         }
 
         if(crosses_floor)
@@ -5698,15 +6068,28 @@ bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,
 bool is_subtype_noting_expansive_guard(ast_t* sub, ast_t* super,
   bool* expansive_only, pass_opt_t* opt)
 {
-  size_t saved_exp = expansive_guard_stops;
-  size_t saved_nm = non_monotone_guard_stops;
-  bool saved_poisoned = subtype_cache_subtree_poisoned_get();
-  bool ok = is_x_sub_x(sub, super, CHECK_CAP_SUB, NULL, opt);
-  *expansive_only = !ok && (expansive_guard_stops != saved_exp) &&
-    (non_monotone_guard_stops == saved_nm);
-  expansive_guard_stops = saved_exp;
-  non_monotone_guard_stops = saved_nm;
-  subtype_cache_subtree_poisoned_set(saved_poisoned);
+  bool exp_stopped = false;
+  bool nm_stopped = false;
+  bool ok = is_x_sub_x_noting_stops(sub, super, CHECK_CAP_SUB, &exp_stopped,
+    &nm_stopped, opt);
+  *expansive_only = exp_stopped && !nm_stopped;
+  return ok;
+}
+
+subtype_limits_t subtype_set_limits(subtype_limits_t l)
+{
+  subtype_limits_t saved = limits;
+  limits = l;
+  return saved;
+}
+
+bool is_subtype_condition(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  pony_assert(type_assume_depth(TYPE_ASSUME_SUBTYPE) == 0);
+
+  subtype_limits_t saved = subtype_set_limits(SUBTYPE_LIMITS_LARGER);
+  bool ok = is_subtype_constraint(sub, super, NULL, opt);
+  subtype_set_limits(saved);
   return ok;
 }
 
@@ -5728,6 +6111,14 @@ bool is_subtype_ignore_cap_noting_guard(ast_t* sub, ast_t* super,
 {
   return is_x_sub_x_noting_guard(sub, super, CHECK_CAP_IGNORE, guard_stopped,
     opt);
+}
+
+bool may_be_subtype_ignore_cap(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  bool stopped = false;
+
+  return is_subtype_ignore_cap_noting_guard(sub, super, &stopped, opt) ||
+    stopped;
 }
 
 bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt)
@@ -5761,6 +6152,17 @@ bool is_subtype_fun_ignore_concrete(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt)
 {
   return is_fun_sub_fun(sub, super, false, errorf, opt);
+}
+
+bool may_be_eqtype(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  bool stopped = false;
+
+  if(!is_subtype_noting_guard(a, b, &stopped, opt) && !stopped)
+    return false;
+
+  stopped = false;
+  return is_subtype_noting_guard(b, a, &stopped, opt) || stopped;
 }
 
 bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
@@ -6205,8 +6607,12 @@ static bool guarantees_concrete(ast_t* type, ast_t* siblings,
 
       // The constraint in `siblings` is the declared one with more filled in.
       // Checking both would double the work for each type parameter in a chain.
+      // A copy counts by the constraint of the type parameter it is a copy of.
+      ast_t* origin = (def == root) ? program_alpha_origin(root) : NULL;
+      ast_t* declared = (origin != NULL) ? origin : def;
+
       if(((index < 0) || (def != root)) &&
-        guarantees_concrete(ast_childidx(def, 1), siblings, &here, opt))
+        guarantees_concrete(ast_childidx(declared, 1), siblings, &here, opt))
         return true;
 
       return (index >= 0) &&

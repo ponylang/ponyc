@@ -1801,7 +1801,7 @@ bool expr_location(pass_opt_t* opt, ast_t* ast)
 
 bool iftype_condition_holds(pass_opt_t* opt, ast_t* sub, ast_t* super)
 {
-  return is_subtype_constraint(sub, super, NULL, opt);
+  return is_subtype_condition(sub, super, opt);
 }
 
 ast_t* iftype_decided_branch(pass_opt_t* opt, ast_t* iftype_set)

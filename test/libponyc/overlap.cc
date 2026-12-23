@@ -6129,14 +6129,14 @@ TEST_F(OverlapTest, CanonicalFormOfEveryTree)
   ASSERT_TRUE(fl == flat) << fl.describe() << ", flat " << flat.describe();
 }
 
-// A method reified for a receiver whose type arguments name the method's
-// own type parameters declares renamed copies of them
-// (program_alpha_typeparam), and the engine keys each copy by the type
-// parameter it was copied from. Here comparing J[(A, U8)] with J[String]
+// A method reified for a receiver whose type arguments name the method's own
+// type parameters declares renamed copies of them (program_copy_typeparam), and
+// the engine keys each copy by the type parameter it was copied from and the
+// order in which the copies were made. Here comparing J[(A, U8)] with J[String]
 // compares the results of J's method m, `J[(Y, X)]`, and so compares m with
-// itself for the receiver `J[(Y, String)]`, which names m's own Y. The
-// renamed copy of m has a union of two renamed type parameters, which the
-// engine sorts by their keys.
+// itself for the receiver `J[(Y, String)]`, which names m's own Y. The renamed
+// copy of m has a union of two renamed type parameters, which the engine sorts
+// by their keys.
 TEST_F(OverlapTest, RenamedMethodTypeParametersInEveryOrder)
 {
   const char* src =

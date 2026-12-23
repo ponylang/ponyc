@@ -9,11 +9,6 @@
 
 PONY_EXTERN_C_BEGIN
 
-// Recursion-divergence bound shared between subtype.c and guard.c: stop after
-// this many active assumptions with the same definitions and differing
-// arguments/structure.
-#define SUBTYPE_SAME_DEF_LIMIT 4
-
 // The note that a capability check adds when the value would fit if it were
 // ephemeral.
 #define EPHEMERAL_CAP_HINT \
@@ -59,6 +54,14 @@ void subtype_append_provided(ast_t* type, ast_t* list, pass_opt_t* opt);
 
 bool is_subtype_constraint(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt);
+
+/**
+ * is_subtype_constraint, for an `iftype` condition or guard whose answer picks
+ * the code that runs, because it doesn't depend on a type parameter or `this`.
+ * The type checker and the passes after it get the same answer. It can't run
+ * inside a subtype check, because the limits would be the ones of that check.
+ */
+bool is_subtype_condition(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
 typedef bool subtype_check_t(ast_t* sub, ast_t* super, bool* guard_stopped,
   pass_opt_t* opt);
@@ -114,6 +117,27 @@ subtype_non_monotone_state_t subtype_non_monotone_begin(void);
  */
 void subtype_non_monotone_end(subtype_non_monotone_state_t saved);
 
+/**
+ * Which subtype checks have the larger recursion limits. A check that stops
+ * gives false. With the larger limits, the same check can find that the type is
+ * a subtype.
+ */
+typedef enum
+{
+  /// The checks after the type checker, if the program needs that.
+  SUBTYPE_LIMITS_OF_PASS,
+  /// None. A check after the type checker gets the type checker's answer.
+  SUBTYPE_LIMITS_TYPE_CHECKER,
+  /// All. For the type checker when code depends on a "no".
+  SUBTYPE_LIMITS_LARGER
+} subtype_limits_t;
+
+/**
+ * Set the limits for the top-level checks from here on. Returns the ones from
+ * before, for the caller to restore.
+ */
+subtype_limits_t subtype_set_limits(subtype_limits_t limits);
+
 typedef struct subtype_isolated_state_t
 {
   type_assume_saved_t assume;
@@ -121,6 +145,9 @@ typedef struct subtype_isolated_state_t
   size_t expansive_guard_stops;
   size_t non_monotone_guard_stops;
   bool guard_failures_are_stops;
+  bool in_second_check;
+  subtype_limits_t limits;
+  bool renamed_typeparams;
   size_t subtype_pushes;
   size_t method_comparisons;
   size_t temp_typeparam_depth;
@@ -159,6 +186,15 @@ bool is_subtype_ignore_cap(ast_t* sub, ast_t* super, errorframe_t* errorf,
  */
 bool is_subtype_ignore_cap_noting_guard(ast_t* sub, ast_t* super,
   bool* guard_stopped, pass_opt_t* opt);
+
+/**
+ * Whether a value of `sub` can be a value of `super`, ignoring capabilities.
+ * True if a guard stopped the check too (see is_subtype_noting_guard). For a
+ * caller that depends on the two being unrelated, a stop is no proof: reach can
+ * find that they're one type, through a third type that it can compare with
+ * each.
+ */
+bool may_be_subtype_ignore_cap(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
 bool is_subtype_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,
   pass_opt_t* opt);
@@ -202,6 +238,12 @@ bool method_shape_compatible(ast_t* sub, ast_t* super, bool same_param_count,
   errorframe_t* errorf);
 
 bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt);
+
+/**
+ * Like is_eqtype, but true if a guard stopped the check too (see
+ * may_be_subtype_ignore_cap).
+ */
+bool may_be_eqtype(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 bool is_sub_provides(ast_t* type, ast_t* provides, errorframe_t* errorf,
   pass_opt_t* opt);

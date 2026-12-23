@@ -1977,7 +1977,7 @@ static bool evaluate_guard(deferred_reification_t* fun, ast_t* guard,
       ast_t* r_sub = deferred_reify_keep_isects(fun, subtype, opt);
       ast_t* r_super = deferred_reify_keep_isects(fun, supertype, opt);
 
-      bool matches = is_subtype_constraint(r_sub, r_super, NULL, opt);
+      bool matches = is_subtype_condition(r_sub, r_super, opt);
       ast_free_unattached(r_sub);
       ast_free_unattached(r_super);
       return matches;
@@ -3411,9 +3411,9 @@ static bool may_be_ephemeral(ast_t* type)
   return false;
 }
 
-// Whether the type checker treats each two of the types that are linked with t
-// as equivalent. It can treat two of them as different, because its answers
-// aren't transitive (type_identity.h).
+// Whether each two of the types that are linked with t are equivalent in a
+// subtype check. Two of them can be different there, because its answers aren't
+// transitive (type_identity.h).
 static bool same_types_are_equivalent(reach_type_t* t, pass_opt_t* opt)
 {
   reach_type_t* a = t;
@@ -3743,8 +3743,12 @@ ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
   pass_opt_t* opt)
 {
   ast_t* type = ast_type(pattern);
+  // The type checker compared the operand's capabilities with the parameter of
+  // the method that it used, so this has to be the same one.
+  subtype_limits_t saved = subtype_set_limits(SUBTYPE_LIMITS_TYPE_CHECKER);
   deferred_reification_t* eq = lookup_call(opt, pattern, type,
     stringtab(opt->strtab, "eq"), NULL, true, false);
+  subtype_set_limits(saved);
   pony_assert(eq != NULL);
 
   ast_t* param = ast_child(ast_childidx(eq->ast, 3));
@@ -4183,7 +4187,7 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
         ast_t* r_sub = deferred_reify_keep_isects(reify, sub, opt);
         ast_t* r_super = deferred_reify_keep_isects(reify, super, opt);
 
-        if(is_subtype_constraint(r_sub, r_super, NULL, opt))
+        if(is_subtype_condition(r_sub, r_super, opt))
           stack = ponyint_stack_push(stack, left);
         else
           stack = ponyint_stack_push(stack, right);

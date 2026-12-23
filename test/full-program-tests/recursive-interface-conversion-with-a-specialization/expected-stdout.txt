@@ -1,0 +1,4 @@
+on type: data
+on method: data
+in a body: fits
+match: data

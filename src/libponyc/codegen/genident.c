@@ -1114,26 +1114,12 @@ static bool known_may_be_same_object(compile_t* c, ast_t* a, ast_t* b)
   return false;
 }
 
-// Whether a value of sub can be a value of super, ignoring capabilities. True
-// when a recursion-divergence guard, non-monotone boundary, or indeterminate
-// iftype guard stopped the check, because a stopped subtype check returns
-// false conservatively.
-static bool may_be_subtype(ast_t* sub, ast_t* super, pass_opt_t* opt)
-{
-  bool stopped = false;
-
-  if(is_subtype_ignore_cap_noting_guard(sub, super, &stopped, opt))
-    return true;
-
-  return stopped;
-}
-
 // Whether a value of the abstract type can be a value of the known type. Reach
-// records subtypes that may_be_subtype doesn't find: a reach type has the
-// supertypes of each one that is the same type.
+// records subtypes that may_be_subtype_ignore_cap doesn't find: a reach type
+// has the supertypes of each one that is the same type.
 static bool known_may_be_abstract(compile_t* c, ast_t* known, ast_t* abstract)
 {
-  if(may_be_subtype(known, abstract, c->opt))
+  if(may_be_subtype_ignore_cap(known, abstract, c->opt))
     return true;
 
   reach_type_t* k = reach_type(c->reach, known, c->opt);
@@ -1169,7 +1155,7 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
 
       // If left_type can be a subtype of right_type, ignoring capabilities,
       // check if r_value is a boxed numeric primitive.
-      if(right_null || may_be_subtype(left_type, right_type, c->opt))
+      if(right_null || may_be_subtype_ignore_cap(left_type, right_type, c->opt))
         return raw_is_box(c, left_type, l_value, r_value);
 
       // It can't have the same identity.
@@ -1193,7 +1179,7 @@ static LLVMValueRef gen_is_value(compile_t* c, ast_t* left_type,
 
       // If left_type can be a subtype of right_type, ignoring capabilities,
       // check if r_value is a boxed numeric primitive.
-      if(right_null || may_be_subtype(left_type, right_type, c->opt))
+      if(right_null || may_be_subtype_ignore_cap(left_type, right_type, c->opt))
         return raw_is_box(c, left_type, l_value, r_value);
 
       // It can't have the same identity.

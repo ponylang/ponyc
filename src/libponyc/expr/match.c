@@ -2457,9 +2457,14 @@ static bool check_tuple_binding(pass_opt_t* opt, ast_t* pattern,
     return true;
 
   // The subtype test accepts a type parameter in `bind_type` through its
-  // constraint, but a type argument can make the layouts differ.
-  if(!has_typeparam_element(bind_type) &&
-    is_subtype_ignore_cap(tuple, bind_type, NULL, opt))
+  // constraint, but a type argument can make the layouts differ. It has the
+  // limits that is_matchtype has.
+  subtype_limits_t saved = subtype_set_limits(SUBTYPE_LIMITS_LARGER);
+  bool fits = !has_typeparam_element(bind_type) &&
+    is_subtype_ignore_cap(tuple, bind_type, NULL, opt);
+  subtype_set_limits(saved);
+
+  if(fits)
     return true;
 
   errorframe_t frame = NULL;

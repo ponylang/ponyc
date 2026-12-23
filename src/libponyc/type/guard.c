@@ -29,11 +29,34 @@ typedef enum
   REFUTE_CAP_VALUE_INHABITED
 } refute_cap_t;
 
+typedef struct unrefuted_t
+{
+  ast_t* l;
+  ast_t* r;
+  uint64_t hash;
+  refute_cap_t cap_mode;
+  bool indet;
+} unrefuted_t;
+
+// The pairs that guard_refute has finished and not refuted. The bounds of two
+// type parameters give a pair for each two of them, and each of those can give
+// the same pairs again. Without this, the work multiplies with each type
+// parameter that bounds another.
+typedef struct unrefuted_vec_t
+{
+  unrefuted_t* items;
+  size_t count;
+  size_t alloc;
+} unrefuted_vec_t;
+
+// A pair in progress. The outermost entry has no pair (refute_from_outside).
+// All entries share the caller's `unrefuted`.
 typedef struct refute_cycle_t
 {
   ast_t* l;
   ast_t* r;
   refute_cap_t cap_mode;
+  unrefuted_vec_t* unrefuted;
   const struct refute_cycle_t* prev;
 } refute_cycle_t;
 
@@ -46,6 +69,35 @@ static bool alias_visit_has(const alias_visit_t* visit, ast_t* def)
   }
 
   return false;
+}
+
+static void unrefuted_init(unrefuted_vec_t* v)
+{
+  memset(v, 0, sizeof(unrefuted_vec_t));
+}
+
+static void unrefuted_rollback(unrefuted_vec_t* v, size_t count)
+{
+  while(v->count > count)
+  {
+    v->count--;
+    ast_free_unattached(v->items[v->count].l);
+    ast_free_unattached(v->items[v->count].r);
+  }
+}
+
+static void unrefuted_free(unrefuted_vec_t* v)
+{
+  unrefuted_rollback(v, 0);
+
+  if(v->items != NULL)
+    ponyint_pool_free_size(v->alloc * sizeof(unrefuted_t), v->items);
+}
+
+static refute_cycle_t refute_from_outside(unrefuted_vec_t* unrefuted)
+{
+  refute_cycle_t outside = {NULL, NULL, REFUTE_CAP_CONSTRAINT, unrefuted, NULL};
+  return outside;
 }
 
 static bool refute_cycle_has(const refute_cycle_t* cycle, ast_t* l, ast_t* r,
@@ -333,8 +385,7 @@ static bool bounds_lose_constraint(ast_t* guard, ast_t* ref, ast_t* type,
 // plain reference to one. M! isn't, because a bound on M! doesn't bound M.
 static bool clause_can_bound(ast_t* sub)
 {
-  return (ast_id(sub) == TK_TYPEPARAMREF) && (type_eph(sub) == TK_NONE) &&
-    cap_series_empty(sub);
+  return is_plain_typeparamref(sub);
 }
 
 guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
@@ -1975,28 +2026,17 @@ static bool bare_lambda_refute(ast_t* l, ast_t* l_def, ast_t* r, ast_t* r_def,
   return refuted;
 }
 
-// Constructive refutation (see "Pony evaluates `iftype` clauses using
-// four-valued evaluation and constructive refutation" in
-// design/PONY_LANGUAGE_DESIGN.md). Returns true only when no instantiation
-// can satisfy `l <: r` under `cap_mode`.
-static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
+// guard_refute, for a pair that `cycles` starts with.
+static bool refute_pair(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   bool* indet, const refute_cycle_t* cycles, pass_opt_t* opt)
 {
-  if((l == NULL) || (r == NULL))
-    return false;
-
-  if(refute_cycle_has(cycles, l, r, cap_mode))
-    return false;
-
-  refute_cycle_t next_cycle = { l, r, cap_mode, cycles };
-
   if(ast_id(l) == TK_TYPEALIASREF)
   {
     ast_t* unfolded = typealias_unfold(l);
 
     if(unfolded != NULL)
     {
-      bool res = guard_refute(unfolded, r, cap_mode, indet, &next_cycle, opt);
+      bool res = guard_refute(unfolded, r, cap_mode, indet, cycles, opt);
       ast_free_unattached(unfolded);
       return res;
     }
@@ -2010,7 +2050,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
     if(unfolded != NULL)
     {
-      bool res = guard_refute(l, unfolded, cap_mode, indet, &next_cycle, opt);
+      bool res = guard_refute(l, unfolded, cap_mode, indet, cycles, opt);
       ast_free_unattached(unfolded);
       return res;
     }
@@ -2031,7 +2071,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
       if(dist != NULL)
       {
-        bool res = guard_refute(dist, r, cap_mode, indet, &next_cycle, opt);
+        bool res = guard_refute(dist, r, cap_mode, indet, cycles, opt);
         ast_free_unattached(dist);
         return res;
       }
@@ -2051,7 +2091,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
       if(dist != NULL)
       {
-        bool res = guard_refute(l, dist, cap_mode, indet, &next_cycle, opt);
+        bool res = guard_refute(l, dist, cap_mode, indet, cycles, opt);
         ast_free_unattached(dist);
         return res;
       }
@@ -2078,7 +2118,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   {
     for(ast_t* child = ast_child(l); child != NULL; child = ast_sibling(child))
     {
-      if(guard_refute(child, r, cap_mode, indet, &next_cycle, opt))
+      if(guard_refute(child, r, cap_mode, indet, cycles, opt))
         return true;
     }
 
@@ -2089,11 +2129,11 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   {
     for(ast_t* child = ast_child(r); child != NULL; child = ast_sibling(child))
     {
-      if(guard_refute(l, child, cap_mode, indet, &next_cycle, opt))
+      if(guard_refute(l, child, cap_mode, indet, cycles, opt))
         return true;
     }
 
-    return refute_by_conjunction(l, r, cap_mode, indet, &next_cycle, opt);
+    return refute_by_conjunction(l, r, cap_mode, indet, cycles, opt);
   }
 
   ast_t* l_base = l;
@@ -2122,7 +2162,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
       {
         bool child_indet = false;
 
-        if(!guard_refute(l, child, cap_mode, &child_indet, &next_cycle, opt))
+        if(!guard_refute(l, child, cap_mode, &child_indet, cycles, opt))
         {
           all_refuted = false;
 
@@ -2142,7 +2182,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
       return false;
     }
 
-    return refute_by_conjunction(l, r, cap_mode, indet, &next_cycle, opt);
+    return refute_by_conjunction(l, r, cap_mode, indet, cycles, opt);
   }
 
   // An intersection subtypes a tuple, concrete nominal, or trait only when
@@ -2171,7 +2211,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
       {
         bool child_indet = false;
 
-        if(!guard_refute(child, r, cap_mode, &child_indet, &next_cycle, opt))
+        if(!guard_refute(child, r, cap_mode, &child_indet, cycles, opt))
         {
           all_refuted = false;
 
@@ -2204,7 +2244,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
       while((lc != NULL) && (rc != NULL))
       {
-        if(guard_refute(lc, rc, cap_mode, indet, &next_cycle, opt))
+        if(guard_refute(lc, rc, cap_mode, indet, cycles, opt))
           return true;
 
         lc = ast_sibling(lc);
@@ -2222,7 +2262,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
         {
           for(ast_t* lc = ast_child(l); lc != NULL; lc = ast_sibling(lc))
           {
-            if(guard_refute(lc, r, cap_mode, indet, &next_cycle, opt))
+            if(guard_refute(lc, r, cap_mode, indet, cycles, opt))
               return true;
           }
 
@@ -2237,13 +2277,13 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
       return true;
     }
 
-    return refute_by_conjunction(l, r, cap_mode, indet, &next_cycle, opt);
+    return refute_by_conjunction(l, r, cap_mode, indet, cycles, opt);
   }
 
   if(guard_caps_incompatible(l, r, cap_mode, opt))
     return true;
 
-  if(refute_by_conjunction(l, r, cap_mode, indet, &next_cycle, opt))
+  if(refute_by_conjunction(l, r, cap_mode, indet, cycles, opt))
     return true;
 
   if((ast_id(l_base) == TK_NOMINAL) && (ast_id(r_base) == TK_NOMINAL))
@@ -2266,7 +2306,7 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
       return false;
 
     if(l_bare && r_bare &&
-      bare_lambda_refute(l_base, l_def, r_base, r_def, indet, &next_cycle, opt))
+      bare_lambda_refute(l_base, l_def, r_base, r_def, indet, cycles, opt))
       return true;
 
     bool l_conc = is_concrete_nominal_def(l_def);
@@ -2295,8 +2335,8 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
 
       while((la != NULL) && (ra != NULL))
       {
-        if(guard_refute(la, ra, REFUTE_CAP_SUB, indet, &next_cycle, opt) ||
-          guard_refute(ra, la, REFUTE_CAP_SUB, indet, &next_cycle, opt))
+        if(guard_refute(la, ra, REFUTE_CAP_SUB, indet, cycles, opt) ||
+          guard_refute(ra, la, REFUTE_CAP_SUB, indet, cycles, opt))
           return true;
 
         la = ast_sibling(la);
@@ -2321,6 +2361,94 @@ static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   }
 
   return false;
+}
+
+static uint64_t pair_hash(ast_t* l, ast_t* r)
+{
+  return (type_assume_hash(l, NULL, NULL) * 31) +
+    type_assume_hash(r, NULL, NULL);
+}
+
+static const unrefuted_t* find_unrefuted(const unrefuted_vec_t* v, ast_t* l,
+  ast_t* r, uint64_t hash, refute_cap_t cap_mode)
+{
+  for(size_t i = 0; i < v->count; i++)
+  {
+    const unrefuted_t* u = &v->items[i];
+
+    if((u->hash == hash) && (u->cap_mode == cap_mode) &&
+      type_assume_same(l, u->l, true) && type_assume_same(r, u->r, true))
+      return u;
+  }
+
+  return NULL;
+}
+
+static void unrefuted_push(unrefuted_vec_t* v, ast_t* l, ast_t* r,
+  uint64_t hash, refute_cap_t cap_mode, bool indet)
+{
+  if(v->count == v->alloc)
+  {
+    size_t alloc = (v->alloc == 0) ? 8 : (v->alloc * 2);
+    v->items = (unrefuted_t*)ponyint_pool_realloc_size(
+      v->alloc * sizeof(unrefuted_t), alloc * sizeof(unrefuted_t), v->items);
+    v->alloc = alloc;
+  }
+
+  unrefuted_t* u = &v->items[v->count++];
+  u->l = ast_dup(l);
+  u->r = ast_dup(r);
+  u->hash = hash;
+  u->cap_mode = cap_mode;
+  u->indet = indet;
+}
+
+// Constructive refutation (see "Pony evaluates `iftype` clauses using
+// four-valued evaluation and constructive refutation" in
+// design/PONY_LANGUAGE_DESIGN.md). Returns true only when no instantiation
+// can satisfy `l <: r` under `cap_mode`.
+static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
+  bool* indet, const refute_cycle_t* cycles, pass_opt_t* opt)
+{
+  if((l == NULL) || (r == NULL))
+    return false;
+
+  if(refute_cycle_has(cycles, l, r, cap_mode))
+    return false;
+
+  unrefuted_vec_t* unrefuted = cycles->unrefuted;
+  uint64_t hash = pair_hash(l, r);
+  const unrefuted_t* known = find_unrefuted(unrefuted, l, r, hash, cap_mode);
+
+  if(known != NULL)
+  {
+    if(known->indet)
+      *indet = true;
+
+    return false;
+  }
+
+  // In a recursive method the bounds of a type parameter can grow with each
+  // step, and so does this search.
+  if((ast_id(l) == TK_TYPEPARAMREF) || (ast_id(r) == TK_TYPEPARAMREF))
+    type_assume_count_guard_search(TYPE_ASSUME_SUBTYPE);
+
+  size_t mark = unrefuted->count;
+  bool pair_indet = false;
+  refute_cycle_t next_cycle = { l, r, cap_mode, unrefuted, cycles };
+  bool refuted = refute_pair(l, r, cap_mode, &pair_indet, &next_cycle, opt);
+
+  if(pair_indet)
+    *indet = true;
+
+  // A pair inside this one may have stayed unrefuted only because this one was
+  // in progress. That holds while this one isn't refuted either.
+  if(refuted)
+    unrefuted_rollback(unrefuted, mark);
+  else
+    unrefuted_push(unrefuted, l, r, hash, cap_mode, pair_indet);
+
+  return refuted;
 }
 
 static iftype_eval_t guard_eval_flat_types(ast_t* l, ast_t* r,
@@ -2468,9 +2596,14 @@ static iftype_eval_t guard_eval_flat_types(ast_t* l, ast_t* r,
     return prov_indet ? IFTYPE_INDETERMINATE : IFTYPE_FALSE;
 
   bool ref_indet = false;
+  unrefuted_vec_t unrefuted;
+  unrefuted_init(&unrefuted);
+  refute_cycle_t outside = refute_from_outside(&unrefuted);
+  bool refuted = guard_refute(l, r, REFUTE_CAP_CONSTRAINT, &ref_indet, &outside,
+    opt);
+  unrefuted_free(&unrefuted);
 
-  if(guard_refute(l, r, REFUTE_CAP_CONSTRAINT, &ref_indet, NULL, opt) ||
-    exact_typeparam_fails(l, r, &ref_indet, opt))
+  if(refuted || exact_typeparam_fails(l, r, &ref_indet, opt))
     return IFTYPE_FALSE;
 
   return (prov_indet || ref_indet) ? IFTYPE_INDETERMINATE : IFTYPE_UNDECIDED;
@@ -4003,6 +4136,9 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
   size_t count, pass_opt_t* opt)
 {
   guard_rel_t res = GUARD_REL_NO;
+  unrefuted_vec_t unrefuted;
+  unrefuted_init(&unrefuted);
+  refute_cycle_t outside = refute_from_outside(&unrefuted);
 
   for(size_t i = 0; (i < count) && (res != GUARD_REL_YES); i++)
   {
@@ -4037,7 +4173,7 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
     bool indet = false;
 
     if(refute_by_conjunction(subs[i], all, REFUTE_CAP_CONSTRAINT, &indet,
-      NULL, opt))
+      &outside, opt))
       res = GUARD_REL_YES;
     else if(indet)
       res = GUARD_REL_INDETERMINATE;
@@ -4048,6 +4184,7 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
     ast_vec_free(&owned);
   }
 
+  unrefuted_free(&unrefuted);
   return res;
 }
 
@@ -6769,13 +6906,39 @@ static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
   return violates;
 }
 
-// The alias references that one check for an unsatisfiable intersection has
-// looked at, each with the constraint that it was checked against.
+// The references to aliases and type parameters that one check for an
+// unsatisfiable intersection has looked at, each with the constraint that it
+// was checked against, and the pairs that the check couldn't refute.
 typedef struct unsat_checked_t
 {
   ast_vec_t types;
   ast_vec_t constraints;
+  unrefuted_vec_t unrefuted;
 } unsat_checked_t;
+
+// Record a reference to an alias or a type parameter. True if it was recorded
+// before, and then the caller skips it: an unsatisfiable intersection in it
+// would have ended the check. The first look can miss one if it stopped at an
+// alias or a type parameter that was still being checked. Without this, the
+// work doubles with each level when a type names the same alias or type
+// parameter twice. A type parameter that `iftype` narrowed counts as a
+// different one.
+static bool was_checked(unsat_checked_t* checked, ast_t* type,
+  ast_t* constraint)
+{
+  for(size_t i = 0; i < checked->types.count; i++)
+  {
+    ast_t* other = checked->types.items[i];
+
+    if((checked->constraints.items[i] == constraint) &&
+      (ast_data(other) == ast_data(type)) && guard_same_tree(other, type, NULL))
+      return true;
+  }
+
+  ast_vec_push(&checked->types, ast_dup(type));
+  ast_vec_push(&checked->constraints, constraint);
+  return false;
+}
 
 static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
   const alias_visit_t* visit, const alias_visit_t* tp_visit,
@@ -6789,9 +6952,10 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
     case TK_ISECTTYPE:
     {
       bool indet = false;
+      refute_cycle_t outside = refute_from_outside(&checked->unrefuted);
 
       if(conjunction_unsatisfiable(type, false, NULL, false,
-        REFUTE_CAP_VALUE_INHABITED, &indet, visit, NULL, opt))
+        REFUTE_CAP_VALUE_INHABITED, &indet, visit, &outside, opt))
         return true;
 
       if((constraint != NULL) &&
@@ -6863,21 +7027,9 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
     {
       ast_t* def = (ast_t*)ast_data(type);
 
-      if((def == NULL) || alias_visit_has(visit, def))
+      if((def == NULL) || alias_visit_has(visit, def) ||
+        was_checked(checked, type, constraint))
         return false;
-
-      // An alias can name the same alias in more than one way, so without
-      // this, the work doubles with each level. A reference that was checked
-      // before had no such intersection, or the check would have ended.
-      for(size_t i = 0; i < checked->types.count; i++)
-      {
-        if((checked->constraints.items[i] == constraint) &&
-          guard_same_tree(checked->types.items[i], type, NULL))
-          return false;
-      }
-
-      ast_vec_push(&checked->types, ast_dup(type));
-      ast_vec_push(&checked->constraints, constraint);
 
       ast_t* unfolded = typealias_unfold(type);
 
@@ -6896,7 +7048,10 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
       ast_t* def = (ast_t*)ast_data(type);
       ast_t* root = (def != NULL) ? typeparam_root(def) : NULL;
 
-      if((root == NULL) || alias_visit_has(tp_visit, root))
+      // Inside an alias, a constraint that names the alias isn't checked in
+      // full, so don't record that it was.
+      if((root == NULL) || alias_visit_has(tp_visit, root) ||
+        ((visit == NULL) && was_checked(checked, type, constraint)))
         return false;
 
       bool u_owned = false;
@@ -6928,6 +7083,7 @@ bool guard_type_has_unsatisfiable_isect(ast_t* type, ast_t* constraint,
   unsat_checked_t checked;
   ast_vec_init(&checked.types);
   ast_vec_init(&checked.constraints);
+  unrefuted_init(&checked.unrefuted);
   bool res = type_has_unsatisfiable_isect_rec(type, constraint, NULL, NULL,
     &checked, opt);
 
@@ -6936,6 +7092,7 @@ bool guard_type_has_unsatisfiable_isect(ast_t* type, ast_t* constraint,
 
   ast_vec_free(&checked.types);
   ast_vec_free(&checked.constraints);
+  unrefuted_free(&checked.unrefuted);
   opt->check.comparing_methods = saved_comparing;
   return res;
 }

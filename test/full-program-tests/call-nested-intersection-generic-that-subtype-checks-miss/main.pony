@@ -83,8 +83,10 @@ primitive Send
 primitive P1
 primitive P2
 primitive P3
+primitive P4
 primitive R1
 primitive R2
+primitive R3
 
 interface RecursiveHasName
   fun g(): U32
@@ -98,29 +100,29 @@ interface J2
   fun i(): J2
   fun k[T: Any val](t: T): String
 
-interface I1[X, Y]
-  fun h(): I1[Y, X]
+interface I1[X, Y, W]
+  fun h(): I1[Y, W, X]
   fun k[T: Named](t: T): String
 
-interface I2[X, Y]
-  fun i(): I2[Y, X]
+interface I2[X, Y, W]
+  fun i(): I2[Y, W, X]
   fun k[T: Any val](t: T): String
 
-type RecursiveNeedsName is (RecursiveHasName & I1[R1, R2])
+type RecursiveNeedsName is (RecursiveHasName & I1[R1, R2, R3])
 
-class Q[A, B, C]
+class Q[A, B, C, D]
   new create() => None
   fun g(): U32 => 1
-  fun h(): Q[B, C, A] => Q[B, C, A]
-  fun i(): Q[B, C, A] => Q[B, C, A]
+  fun h(): Q[B, C, D, A] => Q[B, C, D, A]
+  fun i(): Q[B, C, D, A] => Q[B, C, D, A]
   fun k[T: Any val](t: T): String => "ran"
 
 primitive Recursive
   fun apply(): String =>
-    call[Q[P1, P2, P3]](Q[P1, P2, P3])
+    call[Q[P1, P2, P3, P4]](Q[P1, P2, P3, P4])
 
   fun call[Z: (RecursiveHasName ref & J1 ref & J2 ref)](z: Z): String =>
-    let i: (I2[R1, R2] & RecursiveNeedsName) = z
+    let i: (I2[R1, R2, R3] & RecursiveNeedsName) = z
     i.k[U8](1)
 
 actor Main

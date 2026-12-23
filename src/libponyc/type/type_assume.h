@@ -7,6 +7,12 @@
 PONY_EXTERN_C_BEGIN
 
 /**
+ * The number of structures that type_assume_drifts takes for a check that
+ * doesn't end. The other limits are in type_assume.c.
+ */
+#define TYPE_ASSUME_SAME_DEF_LIMIT 4
+
+/**
  * Operation key for the shared assume stack.
  *
  * Each operation that needs co-inductive cycle protection gets its own key.
@@ -58,11 +64,11 @@ typedef enum
  *   so is_x_sub_x tags each assumption with its check's context. It also
  *   keeps the pairs it proves, and those it refutes, for the rest of a
  *   top-level check (type_assume_leave_proven, type_assume_leave_refuted).
- *   Carries a divergence guard (SAME_DEF_LIMIT in subtype.c) for drifting
+ *   Carries a divergence guard (type_assume_drifts) for drifting
  *   same-def chains on recursive generic interfaces, and on intersections
  *   checked against an interface (ponylang/ponyc#1216). If a future op
  *   is found to exhibit drifting same-def recursion, add an analogous
- *   guard at its entry point using type_assume_drift_count.
+ *   guard at its entry point using type_assume_drifts.
  *
  * - **viewpoint_type (viewpoint.c)** returns ast_dup(r_type).
  *   Viewpoint adaptation of a self-referent value propagates the rhs
@@ -88,8 +94,8 @@ typedef enum
  * solve different problems from this API:
  *
  *   - This API tracks type pairs '(op, a, b)' by structural identity,
- *     returns a bool/sentinel to the caller on cycle, and has no
- *     depth bound.
+ *     returns a bool/sentinel to the caller on cycle, and can tell it
+ *     that a chain of pairs has gone on for too long.
  *
  *   - genname.c makes a string from one type. It tracks the aliases that
  *     it's unfolding by their written names, type arguments included. On
@@ -173,7 +179,8 @@ bool type_assume_enter(type_assume_op_t op, ast_t* a, ast_t* b);
  * tag, also answers the query '(query_a, query_b)' though the two differ.
  * The caller that owns the operation's rule supplies it. It's called only
  * for pairwise queries, and only when the query and the entry aren't the
- * same types.
+ * same types. It isn't called for most pairs that differ in more than
+ * capabilities and type parameters, but it has to compare the types itself.
  */
 typedef bool (*type_assume_implies_t)(ast_t* query_a, ast_t* query_b,
   ast_t* stored_a, ast_t* stored_b, int tag);
@@ -235,11 +242,14 @@ typedef struct type_assume_saved_t
   void* refuted_entries;
   size_t refuted_len;
   size_t refuted_cap;
+  size_t extra_checks;
+  size_t guard_searches;
 } type_assume_saved_t;
 
 /**
- * Save and clear the assumption, proven, and refuted stacks for `op` so an
- * isolated top-level check can run without reading the caller's assumptions.
+ * Save and clear the assumption, proven, and refuted stacks for `op`, and
+ * type_assume_drifts's counts, so an isolated top-level check can run without
+ * reading the caller's assumptions.
  */
 type_assume_saved_t type_assume_swap_state(type_assume_op_t op);
 
@@ -284,8 +294,14 @@ bool type_assume_refuted(type_assume_op_t op, ast_t* a, ast_t* b,
   int refute_tag);
 
 /**
- * Discard the proven and refuted pairs for op, when a top-level check starts
- * or ends.
+ * Count a pair that a search for a guard's answer looked at (guard_refute in
+ * guard.c). See type_assume_drifts.
+ */
+void type_assume_count_guard_search(type_assume_op_t op);
+
+/**
+ * Discard the proven and refuted pairs for op, and start type_assume_drifts's
+ * counts again, when a top-level check starts or ends.
  */
 void type_assume_check_reset(type_assume_op_t op);
 
@@ -335,6 +351,17 @@ void type_assume_proven_settle(type_assume_op_t op, size_t mark, int depth,
  */
 bool type_assume_same(ast_t* a, ast_t* b, bool caps);
 
+typedef uint64_t (type_assume_hash_ref_t)(ast_t* ref, void* arg);
+
+/**
+ * A hash of a type without its capabilities. It is the same for two types that
+ * type_assume_same finds the same, with or without 'caps'. 'hash_ref' gives the
+ * hash of a type parameter reference. If it is NULL, that is the type parameter
+ * that the reference names.
+ */
+uint64_t type_assume_hash(ast_t* type, type_assume_hash_ref_t* hash_ref,
+  void* arg);
+
 /**
  * Pop the most recent assumption from op's stack. Pairs with a true
  * return from type_assume_enter or a -1 return from
@@ -356,29 +383,53 @@ void type_assume_leave(type_assume_op_t op);
 size_t type_assume_depth(type_assume_op_t op);
 
 /**
- * Count the structures on op's stack, for the pairwise query '(a, b)', that
- * have the same definitions as 'a' and 'b' but differ from both '(a, b)' and
- * '(b, a)' in more than capabilities. Entries that differ from each other
- * only in capabilities, tag, the order of the pair, or the order of a
- * union's or an intersection's members, count once. 'b' must be a type
- * reference with a definition, and 'a' either one or an intersection; all
- * intersections count as having the same definitions.
+ * The pair that op's outermost check in progress is about. False if there is no
+ * check in progress.
+ */
+bool type_assume_outermost(type_assume_op_t op, ast_t** a, ast_t** b);
+
+/**
+ * Whether the outermost subtype check in progress names `typeparam`, a type
+ * parameter's typeparam_root, also through the constraint of another one. Then
+ * `typeparam` is in scope where that check was made, and stands for one type
+ * during the whole check. The others are from the methods that the check
+ * compares, and a copy of one can stand for another type.
+ */
+bool type_assume_in_scope(ast_t* typeparam);
+
+/**
+ * Whether to stop at the pairwise query '(a, b)' because op's stack holds too
+ * many structures that have the same definitions as 'a' and 'b' but differ
+ * from both '(a, b)' and '(b, a)' in more than capabilities. Entries that
+ * differ from each other only in capabilities, tag, the order of the pair, or
+ * the order of a union's or an intersection's members, count once. 'b' must be
+ * a type reference with a definition, and 'a' either one or an intersection;
+ * all intersections count as having the same definitions.
  *
- * Used by is_x_sub_x in subtype.c to detect "drifting same-def" recursion
- * chains. Recursive generic interfaces (ponylang/ponyc#1216) produce subtype
+ * TYPE_ASSUME_SAME_DEF_LIMIT of them are too many. Structures that differ only
+ * in which copies of the same type parameters they name count as one for that.
+ * The check of a recursive method makes a copy at each step, and such a chain
+ * can end on its own, so it can go further: up to a fixed number of structures,
+ * and until the top-level check has made a fixed number of checks past the
+ * limit, or its guard searches have looked at a fixed number of pairs. So the
+ * answer depends on the checks before it. A type parameter that the outermost
+ * check names (type_assume_in_scope) is not the same as a copy of it.
+ *
+ * `larger` is for the second check of is_x_sub_x (subtype.c). It has higher
+ * limits, and it stops at a type that gets much larger than the first one
+ * instead of at TYPE_ASSUME_SAME_DEF_LIMIT. Guard searches don't count there.
+ *
+ * Recursive generic interfaces (ponylang/ponyc#1216) produce subtype
  * queries where each level shares the same definition pair but has
- * strictly larger type arguments, so no stored entry ever matches. Counting
- * those ancestors lets the consumer bound such chains with an empirical
- * threshold. An ancestor that differs only in capabilities, or is the query
- * reversed, isn't counted:
- * there are finitely many of those for one query, so a chain through them
- * ends.
+ * strictly larger type arguments, so no stored entry ever matches. An ancestor
+ * that differs only in capabilities, or is the query reversed, isn't counted:
+ * there are finitely many of those for one query, so a chain through them ends.
  *
  * The walk is quadratic in the number of stack entries with the query's
  * definitions. Callers that pay this on every call should gate it on a
  * cheap predicate (the recurrence-prone shapes).
  */
-size_t type_assume_drift_count(type_assume_op_t op, ast_t* a, ast_t* b);
+bool type_assume_drifts(type_assume_op_t op, ast_t* a, ast_t* b, bool larger);
 
 PONY_EXTERN_C_END
 

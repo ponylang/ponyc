@@ -159,6 +159,29 @@ TEST_F(FinalisersTest, FinalCannotCallMethodOnGenericClassThatSends)
   TEST_ERRORS_1(src, "_final cannot create actors or send messages");
 }
 
+TEST_F(FinalisersTest, FinalCannotCreateActorInASpecialization)
+{
+  // It takes 6 steps to find that Q is a subtype of I. The specialization with
+  // the actor is the one that the program calls.
+  const char* src =
+    "primitive P1\n"
+    "primitive P2\n"
+    "primitive P3\n"
+    "interface val I[X: Any val, Y: Any val]\n"
+    "  fun f(): I[Y, X]\n"
+    "class val Q[A: Any val, B: Any val, C: Any val]\n"
+    "  new val create() => None\n"
+    "  fun f(): Q[B, C, A] => Q[B, C, A]\n"
+    "actor Act\n"
+    "primitive On[T: Any val, N: Any val]\n"
+    "  fun pick(): None => None\n"
+    "  fun pick(): None iftype T <: N => Act\n"
+    "class Fin\n"
+    "  fun _final() => On[Q[P1, P2, P3], I[P1, P2]].pick()\n";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
 TEST_F(FinalisersTest, CannotLookupFinal)
 {
   const char* src =

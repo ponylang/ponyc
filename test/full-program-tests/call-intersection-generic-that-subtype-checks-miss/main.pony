@@ -135,8 +135,10 @@ primitive Members
 primitive P1
 primitive P2
 primitive P3
+primitive P4
 primitive R1
 primitive R2
+primitive R3
 
 interface J1
   fun f(): J1
@@ -146,8 +148,8 @@ interface J2
   fun g(): J2
   fun o[T: Named](t: T): U32
 
-interface I1[X, Y]
-  fun f(): I1[Y, X]
+interface I1[X, Y, W]
+  fun f(): I1[Y, W, X]
   fun o[T: Any val](t: T): U32
 
 interface I2
@@ -158,71 +160,72 @@ class OnlyI2
   fun g(): OnlyI2 => OnlyI2
   fun o[T: Named](t: T): U32 => t.name().size().u32()
 
-class Q[A, B, C]
+class Q[A, B, C, D]
   let _n: U32
 
   new create(n: U32) =>
     _n = n
 
-  fun f(): Q[B, C, A] => Q[B, C, A](_n + 1)
-  fun g(): Q[B, C, A] => Q[B, C, A](_n + 2)
+  fun f(): Q[B, C, D, A] => Q[B, C, D, A](_n + 1)
+  fun g(): Q[B, C, D, A] => Q[B, C, D, A](_n + 2)
   fun o[T: Any val](t: T): U32 => _n
 
 primitive Recursive
   fun apply(): U32 =>
     let only: I2 = OnlyI2
-    call[Q[P1, P2, P3]](Q[P1, P2, P3](9))
+    call[Q[P1, P2, P3, P4]](Q[P1, P2, P3, P4](9))
 
   fun call[Z: (J1 ref & J2 ref)](z: Z): U32 =>
-    let i: (I1[R1, R2] & I2) = z
+    let i: (I1[R1, R2, R3] & I2) = z
     i.o[U8](1)
 
 interface val S1
   fun s(): S1
 
-interface val S2[X, Y]
-  fun s(): S2[Y, X]
+interface val S2[X, Y, W]
+  fun s(): S2[Y, W, X]
 
-class val Arg[A, B, C]
+class val Arg[A, B, C, D]
   new val create() => None
-  fun s(): Arg[B, C, A] => Arg[B, C, A]
+  fun s(): Arg[B, C, D, A] => Arg[B, C, D, A]
 
 interface tag K1
   fun tag f(): K1
-  be o[T: S2[R1, R2] val](t: T)
+  be o[T: S2[R1, R2, R3] val](t: T)
 
 interface tag K2
   fun tag g(): K2
   be o[T: Named](t: T)
 
-interface tag L1[X, Y]
-  fun tag f(): L1[Y, X]
-  be o[T: S2[R1, R2] val](t: T)
+interface tag L1[X, Y, W]
+  fun tag f(): L1[Y, W, X]
+  be o[T: S2[R1, R2, R3] val](t: T)
 
 interface tag L2
   fun tag g(): L2
   be o[T: Named](t: T)
 
-actor R[A, B, C]
+actor R[A, B, C, D]
   let _out: (OutStream | None)
 
   new create(out: (OutStream | None)) =>
     _out = out
 
-  fun tag f(): R[B, C, A] => R[B, C, A](None)
-  fun tag g(): R[B, C, A] => R[B, C, A](None)
+  fun tag f(): R[B, C, D, A] => R[B, C, D, A](None)
+  fun tag g(): R[B, C, D, A] => R[B, C, D, A](None)
 
-  be o[T: (S2[R1, R2] val | Named)](t: T) =>
+  be o[T: (S2[R1, R2, R3] val | Named)](t: T) =>
     match _out
     | let out: OutStream => out.print("send recursive: received")
     end
 
 primitive SendRecursive
   fun apply(out: OutStream) =>
-    call[R[P1, P2, P3], Arg[P1, P2, P3]](R[P1, P2, P3](out), Arg[P1, P2, P3])
+    call[R[P1, P2, P3, P4], Arg[P1, P2, P3, P4]](
+      R[P1, P2, P3, P4](out), Arg[P1, P2, P3, P4])
 
   fun call[Z: (K1 tag & K2 tag), T: S1 val](z: Z, t: T) =>
-    let i: (L1[R1, R2] & L2) = z
+    let i: (L1[R1, R2, R3] & L2) = z
     i.o[T](t)
 
 actor Main

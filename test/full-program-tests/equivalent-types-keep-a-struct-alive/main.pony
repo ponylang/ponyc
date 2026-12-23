@@ -2,17 +2,17 @@ use @pony_exitcode[None](code: I32)
 use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
 
-// Cell[Two] can become a Cell[Three] through a Cell[One], because the type
-// checker can compare One with Two and with Three. The tuple in the field is
-// boxed as one with an S[Two], and the actor's field has the type with an
-// S[Three]. The garbage collector has to keep the struct's string alive.
+// Cell[Three] can become a Cell[Four] through a Cell[One], because the type
+// checker can compare One with Three and with Four. The tuple in the field is
+// boxed as one with an S[Three], and the actor's field has the type with an
+// S[Four]. The garbage collector has to keep the struct's string alive.
 
 class val A
 class val Box[T]
 
 type One is (A | Box[One])
-type Two is (A | Box[(A | Box[Two])])
 type Three is (A | Box[(A | Box[(A | Box[Three])])])
+type Four is (A | Box[(A | Box[(A | Box[(A | Box[Four])])])])
 
 struct S[X]
   var s: String ref = String.>append("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
@@ -25,13 +25,13 @@ class Cell[X]
     x = t
 
 actor Main
-  var _held: ((S[Three] ref, U32) | None) = None
+  var _held: ((S[Four] ref, U32) | None) = None
 
   new create(env: Env) =>
     let one: Any ref = Cell[One]
-    let cell: Any ref = Cell[Two]
+    let cell: Any ref = Cell[Three]
     match cell
-    | let c: Cell[Three] => _held = c.x
+    | let c: Cell[Four] => _held = c.x
     end
     if one is cell then _held = None end
     churn(100)
@@ -48,7 +48,7 @@ actor Main
 
   be check() =>
     match _held
-    | (let g: S[Three] ref, _) =>
+    | (let g: S[Four] ref, _) =>
       @pony_exitcode(
         if g.s == "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" then 1 else 2 end)
     else
