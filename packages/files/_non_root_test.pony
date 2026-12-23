@@ -66,6 +66,8 @@ actor \nodoc\ Main is TestList
     test(_TestFileReadNotOpen)
     test(_TestFileReadZero)
     test(_TestFileRemoveReadOnly)
+    test(_TestFileSync)
+    test(_TestFileSyncError)
     test(_TestFileWindowsWriteSize)
     test(_TestFileWrite)
     test(_TestFileWritev)
@@ -1947,6 +1949,86 @@ class \nodoc\ iso _TestFileDisposeFlushErrorPreservesErrno is UnitTest
       h.assert_is[FileErrNo](FileError, f3.errno())
       f3.dispose()
       h.assert_is[FileErrNo](FileError, f3.errno())
+    end
+
+class \nodoc\ iso _TestFileSync is UnitTest
+  """
+  A sync that succeeds leaves `errno()` as it is, and so does `dispose`, which
+  syncs what was written.
+  """
+  fun name(): String => "files/File.sync"
+
+  fun apply(h: TestHelper) ? =>
+    let tmp = FilePath.mkdtemp(FileAuth(h.env.root), "tmp.sync")?
+    try
+      let file = File(tmp.join("file")?)
+      h.assert_true(file.write("sync"))
+      file.sync()
+      h.assert_is[FileErrNo](FileOK, file.errno(), "sync")
+      file.clear_errno()
+      h.assert_true(file.write("datasync"))
+      file.datasync()
+      h.assert_is[FileErrNo](FileOK, file.errno(), "datasync")
+      file.clear_errno()
+      h.assert_true(file.write("dispose"))
+      file.dispose()
+      h.assert_is[FileErrNo](FileOK, file.errno(), "dispose")
+
+      let file' = File(tmp.join("file")?)
+      file'.seek_end(0)
+      file'.read(1)
+      h.assert_is[FileErrNo](FileEOF, file'.errno(), "read")
+      file'.sync()
+      h.assert_is[FileErrNo](FileEOF, file'.errno(), "sync at the end")
+      file'.datasync()
+      h.assert_is[FileErrNo](FileEOF, file'.errno(), "datasync at the end")
+      file'.dispose()
+    then
+      h.assert_true(tmp.remove())
+    end
+
+class \nodoc\ iso _TestFileSyncError is UnitTest
+  """
+  A sync that fails sets `errno()`. Windows can't sync a file that is open only
+  for reading, and the other platforms can't sync a pipe.
+  """
+  fun name(): String => "files/File.sync-error"
+
+  fun apply(h: TestHelper) ? =>
+    ifdef windows then
+      let tmp = FilePath.mkdtemp(FileAuth(h.env.root), "tmp.sync-error")?
+      try
+        let path = tmp.join("file")?
+        File(path).dispose()
+        with file = OpenFile(path) as File do
+          file.sync()
+          h.assert_is[FileErrNo](FileError, file.errno(), "sync")
+          file.clear_errno()
+          file.datasync()
+          h.assert_is[FileErrNo](FileError, file.errno(), "datasync")
+        end
+      then
+        h.assert_true(tmp.remove())
+      end
+    else
+      var fds: (I32, I32) = (-1, -1)
+      if not h.assert_eq[I32](0, @pipe(addressof fds)) then return end
+      try
+        let path = FilePath(FileAuth(h.env.root), ".")
+        let file = File._descriptor(fds._2, path)?
+        file.sync()
+        h.assert_is[FileErrNo](FileError, file.errno(), "sync")
+        file.clear_errno()
+        file.datasync()
+        h.assert_is[FileErrNo](FileError, file.errno(), "datasync")
+        file.clear_errno()
+        h.assert_true(file.write("dispose"))
+        h.assert_is[FileErrNo](FileOK, file.errno(), "write")
+        file.dispose()
+        h.assert_is[FileErrNo](FileError, file.errno(), "dispose")
+      then
+        @close(fds._1)
+      end
     end
 
 class \nodoc\ iso _TestFileEOF is UnitTest
