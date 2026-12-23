@@ -24,6 +24,22 @@ primitive P
     let l = ifdef "never" then {(): A => @missing(); a} else {(): A => a} end
     l()
 
+  // The calls copy the default argument.
+  fun default(
+    x: T =
+      ifdef "never" then
+        object is T
+          fun f(): I32 =>
+            let inner = {(): I32 => @missing()}
+            inner() + @missing()
+        end
+      else
+        object is T fun f(): I32 => 3 end
+      end)
+    : I32
+  =>
+    x.f()
+
   // The type of x is the literal's, without a union.
   fun or_return(): I32 =>
     let x =
@@ -84,6 +100,32 @@ interface val HasG
 
 class val G is HasG
   fun g(): USize => 1
+
+// A call on the union uses the default argument of the first literal, although
+// no value of that literal exists. So the literals in the default argument are
+// needed, except for the one that an ifdef in it leaves out.
+primitive Defaults
+  fun apply(): I32 =>
+    let x =
+      ifdef "never" then
+        object
+          fun f(
+            g: {(): I32} val =
+              ifdef not "never" then
+                {(): I32 => let inner = {(): I32 => 10}; inner()}
+              else
+                {(): I32 => @missing()}
+              end)
+            : I32
+          =>
+            @missing() + g()
+        end
+      else
+        object
+          fun f(g: {(): I32} val = {(): I32 => 20}): I32 => g() + 1
+        end
+      end
+    x.f()
 
 actor Traced
   be apply(size: USize) =>
@@ -155,6 +197,10 @@ actor Main
       ((try P.or_error()? else 2 end) != 2)
     then
       @pony_exitcode(6)
+    elseif (P.default() != 3) or (P.default(HasF) != 9) then
+      @pony_exitcode(10)
+    elseif Defaults() != 11 then
+      @pony_exitcode(11)
     elseif P.arrays(HasF) != 10 then
       @pony_exitcode(7)
     else

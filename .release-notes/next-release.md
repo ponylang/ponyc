@@ -12935,7 +12935,7 @@ actor Main
     env.out.print(a().string())
 ```
 
-The code of the other literal is left out now. A literal in a default argument is still compiled for every platform.
+The code of the other literal is left out now.
 
 ## Fix compiler crash on a field whose type is a union with a redundant member
 

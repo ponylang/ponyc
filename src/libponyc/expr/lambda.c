@@ -3215,7 +3215,10 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   ast_t* enclosing_cond = ifdef_enclosing_cond(&opt->check, opt);
 
   if(enclosing_cond != NULL)
-    program_set_literal_ifdef(def, enclosing_cond);
+  {
+    program_set_literal_ifdef(def, enclosing_cond,
+      ifdef_literal_value_cond(&opt->check));
+  }
 
   // Turn any free variables into fields.
   ast_t* captures = ast_from(ast, TK_MEMBERS);

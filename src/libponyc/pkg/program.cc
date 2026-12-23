@@ -1747,14 +1747,16 @@ const anon_key_t* program_anon_key(ast_t* def)
 }
 
 
-void program_set_literal_ifdef(ast_t* def, ast_t* cond)
+void program_set_literal_ifdef(ast_t* def, ast_t* cond, ast_t* value_cond)
 {
   anon_entry_t* e = find_anon_entry(def);
   pony_assert((e != NULL) && (e->literal_ifdef == NULL));
 
   e->literal_ifdef = ast_from(cond, TK_SEQ);
   ast_scope(e->literal_ifdef);
-  ast_add(e->literal_ifdef, cond);
+  ast_append(e->literal_ifdef, cond);
+  ast_append(e->literal_ifdef,
+    (value_cond != NULL) ? value_cond : ast_from(cond, TK_NONE));
 }
 
 

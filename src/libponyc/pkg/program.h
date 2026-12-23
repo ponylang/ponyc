@@ -282,13 +282,15 @@ void program_record_anon(ast_t* def, ast_t* point);
 const anon_key_t* program_anon_key(ast_t* def);
 
 /** Records the condition of the `ifdef`s that an object literal is written in,
- * for `def`, the type that the compiler made for the literal. The program takes
- * ownership of `cond`, which has no parent.
+ * for `def`, the type that the compiler made for the literal. `value_cond` is
+ * the condition for a value of the literal to exist (ifdef_literal_value_cond),
+ * or NULL. The program takes ownership of both, which have no parent.
  */
-void program_set_literal_ifdef(ast_t* def, ast_t* cond);
+void program_set_literal_ifdef(ast_t* def, ast_t* cond, ast_t* value_cond);
 
-/** A node whose only child is the condition recorded for `def`, or NULL if
- * there is none. The node has its own symbol table, like code in an `ifdef`.
+/** A node whose children are the two conditions recorded for `def`, with
+ * TK_NONE for a second one that is NULL. Returns NULL if nothing is recorded.
+ * The node has its own symbol table, like code in an `ifdef`.
  */
 ast_t* program_literal_ifdef(ast_t* def);
 

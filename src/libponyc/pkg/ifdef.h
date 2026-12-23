@@ -56,10 +56,16 @@ bool ffi_get_decl(typecheck_t* t, ast_t* ast, ast_t** out_decl,
 // ast_free_unattached.
 ast_t* ifdef_enclosing_cond(typecheck_t* t, pass_opt_t* opt);
 
+// The condition that has to be true for a value of an object literal in the
+// current code to exist: that of all the `ifdef`s around the code. In a default
+// argument, it's only that of the ones inside the innermost default argument,
+// because calls elsewhere can use that argument. Returns NULL if there are
+// none. The caller frees the result with ast_free_unattached.
+ast_t* ifdef_literal_value_cond(typecheck_t* t);
+
 // Whether `def`, a type or NULL, is the type made for an object literal or a
-// lambda in code that an ifdef leaves out for our target. Then no value of it
-// exists. False for a literal in a default argument, because calls elsewhere
-// can use that.
+// lambda whose ifdef_literal_value_cond is false for our target. Then no value
+// of it exists.
 bool ifdef_excludes_literal(ast_t* def, pass_opt_t* opt);
 
 // Whether ifdef_excludes_literal is true for the type that the given method
