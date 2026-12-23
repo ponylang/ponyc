@@ -20,38 +20,6 @@ class val EntityInfo
     type_params = type_params'
     docstring = docstring'
 
-class val MethodInfo
-  """
-  Information about a method declaration.
-  """
-  let keyword: String
-  let name: String
-  let receiver_cap: String
-  let type_params: String
-  let params: String
-  let return_type: String
-  let docstring: String
-  let is_partial: Bool
-
-  new val create(
-    keyword': String,
-    name': String,
-    receiver_cap': String = "",
-    type_params': String = "",
-    params': String = "()",
-    return_type': String = "",
-    docstring': String = "",
-    is_partial': Bool = false)
-  =>
-    keyword = keyword'
-    name = name'
-    receiver_cap = receiver_cap'
-    type_params = type_params'
-    params = params'
-    return_type = return_type'
-    docstring = docstring'
-    is_partial = is_partial'
-
 class val FieldInfo
   """
   Information about a class field declaration (let, var, or embed).
@@ -85,17 +53,6 @@ class val LocalVarInfo
     name = name'
     var_type = var_type'
 
-class val ParamInfo
-  """
-  Information about a method parameter.
-  """
-  let name: String
-  let param_type: String
-
-  new val create(name': String, param_type': String = "") =>
-    name = name'
-    param_type = param_type'
-
 primitive HoverFormatter
   """
   Extracts hover information from AST nodes and formats as markdown.
@@ -119,17 +76,7 @@ primitive HoverFormatter
     """
     Format method information into markdown hover text.
     """
-    let cap_str =
-      if info.receiver_cap.size() > 0 then
-        " " + info.receiver_cap
-      else
-        ""
-      end
-    let signature =
-      info.keyword + cap_str + " " + info.name +
-      info.type_params + info.params +
-      info.return_type + if info.is_partial then " ?" else "" end
-    let code_block = _wrap_code_block(consume signature)
+    let code_block = _wrap_code_block(info.signature())
     if info.docstring.size() > 0 then
       code_block + "\n\n" + info.docstring
     else
@@ -140,7 +87,8 @@ primitive HoverFormatter
     """
     Format field declaration as markdown hover text.
     """
-    let declaration = info.keyword + " " + info.name + info.field_type
+    let declaration =
+      info.keyword + " " + info.name + _with_colon(info.field_type)
     let code_block = _wrap_code_block(consume declaration)
     if info.docstring.size() > 0 then
       code_block + "\n\n" + info.docstring
@@ -152,15 +100,15 @@ primitive HoverFormatter
     """
     Format local variable declaration as markdown hover text.
     """
-    let declaration = info.keyword + " " + info.name + info.var_type
+    let declaration =
+      info.keyword + " " + info.name + _with_colon(info.var_type)
     _wrap_code_block(consume declaration)
 
   fun format_param(info: ParamInfo): String =>
     """
     Format parameter declaration as markdown hover text.
     """
-    let declaration = info.name + info.param_type
-    _wrap_code_block(consume declaration)
+    _wrap_code_block(info.declaration())
 
   // ======= AST Extraction and Dispatch =======
   fun create_hover(ast: AST box): (String | None) =>
@@ -172,7 +120,8 @@ primitive HoverFormatter
     // Method types
     | TokenIds.tk_fun()
     | TokenIds.tk_be()
-    | TokenIds.tk_new() => _format_method(ast)
+    | TokenIds.tk_new()
+    | TokenIds.tk_methodgroup() => _format_method(ast)
 
     // Field types
     | TokenIds.tk_flet()
@@ -282,107 +231,7 @@ primitive HoverFormatter
     """
     Format method declarations.
     """
-    match \exhaustive\ _extract_method_info(ast)
-    | let info: MethodInfo => format_method(info)
-    | None => None
-    end
-
-  fun _extract_method_info(ast: AST box): (MethodInfo | None) =>
-    """
-    Extract method information from AST node.
-    """
-    let token_id = ast.id()
-    let keyword: String val =
-      match token_id
-      | TokenIds.tk_fun() => "fun"
-      | TokenIds.tk_be() => "be"
-      | TokenIds.tk_new() => "new"
-      else return None
-      end
-
-    try
-      // Extract receiver capability from child(0)
-      let receiver_cap =
-        try
-          let cap = ast(0)?
-          _TypeFormatter.extract_capability(cap.id())
-        else
-          ""
-        end
-
-      let id = ast(1)?
-      if id.id() == TokenIds.tk_id() then
-        let at = if ast(0)?.id() == TokenIds.tk_at() then "@" else "" end
-        let name: String = at + (id.token_value() as String)
-
-        // Extract type parameters
-        let type_params_str =
-          try
-            let type_params = ast(2)?
-            if type_params.id() == TokenIds.tk_typeparams() then
-              _TypeFormatter.extract_type_params(type_params)
-            else
-              ""
-            end
-          else
-            ""
-          end
-
-        // Extract parameters
-        let params_str =
-          try
-            let params = ast(3)?
-            _extract_params(params)
-          else
-            "()"
-          end
-
-        // Extract return type for fun only; be always returns None val
-        // (compiler-inserted, cannot be written in source)
-        let return_type_str =
-          if token_id == TokenIds.tk_fun() then
-            try
-              let return_type = ast(4)?
-              ": " + _TypeFormatter.extract_type(return_type)
-            else
-              ""
-            end
-          else
-            ""
-          end
-
-        // Extract docstring from child 8
-        let docstring: String =
-          try
-            let doc_node = ast(8)?
-            if doc_node.id() == TokenIds.tk_string() then
-              doc_node.token_value() as String
-            else
-              ""
-            end
-          else
-            ""
-          end
-
-        // Child 6 is the `?` of a partial method
-        let is_partial =
-          try ast(6)?.id() == TokenIds.tk_question() else false end
-
-        MethodInfo(
-          keyword,
-          name,
-          receiver_cap,
-          type_params_str,
-          params_str,
-          return_type_str,
-          docstring,
-          is_partial)
-      else
-        None
-      end
-    else
-      None
-    end
+    try format_method(_DeclarationReader.method(ast)?) end
 
   fun _format_field(ast: AST box): (String | None) =>
     """
@@ -413,7 +262,7 @@ primitive HoverFormatter
         let type_str =
           try
             let field_type = ast(1)?
-            ": " + _TypeFormatter.extract_type(field_type)
+            _TypeFormatter.extract_type(field_type)
           else
             ""
           end
@@ -467,7 +316,7 @@ primitive HoverFormatter
           try
             let var_type = ast(1)?
             if var_type.id() != TokenIds.tk_none() then
-              ": " + _TypeFormatter.extract_type(var_type)
+              _TypeFormatter.extract_type(var_type)
             else
               ""
             end
@@ -487,43 +336,7 @@ primitive HoverFormatter
     """
     Format parameter declarations.
     """
-    match \exhaustive\ _extract_param_info(ast)
-    | let info: ParamInfo => format_param(info)
-    | None => None
-    end
-
-  fun _extract_param_info(ast: AST box): (ParamInfo | None) =>
-    """
-    Extract parameter information from AST node.
-    """
-    if ast.id() != TokenIds.tk_param() then
-      return None
-    end
-
-    try
-      let id = ast(0)?
-      if id.id() == TokenIds.tk_id() then
-        let name = id.nice_name()
-
-        let type_str =
-          try
-            let param_type = ast(1)?
-            if param_type.id() != TokenIds.tk_none() then
-              ": " + _TypeFormatter.extract_type(param_type)
-            else
-              ""
-            end
-          else
-            ""
-          end
-
-        ParamInfo(name, type_str)
-      else
-        None
-      end
-    else
-      None
-    end
+    try format_param(_DeclarationReader.param(ast)?) end
 
   fun _format_declaration(ast: AST box): (String | None) =>
     """
@@ -541,7 +354,8 @@ primitive HoverFormatter
 
     | TokenIds.tk_fun()
     | TokenIds.tk_be()
-    | TokenIds.tk_new() => _format_method(ast)
+    | TokenIds.tk_new()
+    | TokenIds.tk_methodgroup() => _format_method(ast)
 
     | TokenIds.tk_flet()
     | TokenIds.tk_fvar()
@@ -601,32 +415,8 @@ primitive HoverFormatter
       None
     end
 
-  fun _extract_params(params: AST box): String =>
-    """
-    Extract parameter list from params node.
-    """
-    if params.id() == TokenIds.tk_params() then
-      let param_strs = Array[String]
-      for param in params.children() do
-        try
-          let param_id = param(0)?
-          if param_id.id() == TokenIds.tk_id() then
-            let param_name = param_id.nice_name()
-            let param_type =
-              try
-                let ptype = param(1)?
-                ": " + _TypeFormatter.extract_type(ptype)
-              else
-                ""
-              end
-            param_strs.push(param_name + param_type)
-          end
-        end
-      end
-      "(" + ", ".join(param_strs.values()) + ")"
-    else
-      "()"
-    end
+  fun _with_colon(type_text: String): String =>
+    if type_text != "" then ": " + type_text else "" end
 
   fun _wrap_code_block(content: String): String =>
     """

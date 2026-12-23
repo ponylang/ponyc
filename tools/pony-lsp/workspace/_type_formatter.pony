@@ -249,7 +249,10 @@ primitive _TypeFormatter
             else
               ""
             end
-          type_param_strs.push(tp_name + constraint)
+          let default_type = extract_default(type_param)
+          type_param_strs.push(
+            tp_name + constraint +
+              if default_type != "" then " = " + default_type else "" end)
         end
       end
     end
@@ -257,6 +260,28 @@ primitive _TypeFormatter
       "[" + ", ".join(type_param_strs.values()) + "]"
     else
       ""
+    end
+
+  fun extract_default(param: AST box): String =>
+    """
+    Return the source text of the default of a parameter or a type parameter, or
+    an empty string if it has none. The text is `...` if it has more than one
+    line or can't be read.
+
+    In a method that a type inherits from a generic trait, this is the text in
+    the trait, with the names of the trait's type parameters.
+    """
+    // Child 2 is the default of both.
+    if try param(2)?.id() == TokenIds.tk_none() else true end then
+      return ""
+    end
+    try
+      let id = param(0)?
+      let source = id.source_contents() as String box
+      let pos = id.position()
+      DefaultValueSource(source, pos.line(), pos.column()) as String
+    else
+      "..."
     end
 
   fun _extract_typeargs(typeargs_node: AST box): String =>
