@@ -1,7 +1,7 @@
 primitive SourceScanner
   """
-  Finds the ends of comments, literals and names in source text. Operates on raw
-  String content. Positions are indexes in it.
+  Finds the ends of comments, literals, names, brackets and blocks in source
+  text. Operates on raw String content. Positions are indexes in it.
   """
   fun offset(src: String box, line: USize, col: USize): USize ? =>
     """
@@ -62,6 +62,182 @@ primitive SourceScanner
       end
     end
     i
+
+  fun balance(src: String box, first: USize, last: USize): (USize, USize) ? =>
+    """
+    Return the indexes of the first and the last character of the code from
+    `first` to `last`, with the other bracket for each bracket in it and the
+    `end` of each block. What has something else in between is left out, such as
+    a comment after an opening bracket. Errors if a comment or a literal in the
+    code isn't closed.
+    """
+    // What is open: true for a block and false for a bracket.
+    let open = Array[Bool]
+    // How much is open where a case is, from its `|` to its guard, its `=>` or
+    // the `else` of the `match`. The `if` of a guard has no `end`.
+    var case: (USize | None) = None
+    var closed: USize = 0
+    var i = first
+    while i <= last do
+      let in_case =
+        match \exhaustive\ case
+        | let size: USize => open.size() == size
+        | None => false
+        end
+      let c = src(i)?
+      if is_comment(src, i) then
+        i = skip_comment(src, i)?
+      elseif c == '"' then
+        i = skip_string(src, i)?
+      elseif (c == '\'') or (c == '\\') then
+        i = skip_quoted(src, i, c)?
+      elseif is_in_name(c) then
+        let next = skip_name(src, i)
+        match src.substring(i.isize(), next.isize())
+        | "if" => if in_case then case = None else open.push(true) end
+        | "else" => if in_case then case = None end
+        | "iftype" =>
+          // As the guard of a method, it has no `then` and no `end`.
+          if _has_then(src, next) then open.push(true) end
+        | "ifdef" | "while" | "for" | "repeat" | "with" | "try" | "match"
+        | "recover" | "object" => open.push(true)
+        | "end" =>
+          if try open(open.size() -? 1)? else false end then open.pop()? end
+        end
+        i = next
+      else
+        if _is_opening(c) then
+          open.push(false)
+        elseif _is_closing(c) then
+          if try not open(open.size() -? 1)? else false end then
+            open.pop()?
+          else
+            closed = closed + 1
+          end
+        elseif c == '|' then
+          // A pattern can have a type with a `|`.
+          if case is None then case = open.size() end
+        elseif in_case and (c == '=') and at(src, i + 1, '>') then
+          case = None
+        end
+        i = i + 1
+      end
+      match case
+      | let size: USize if open.size() < size => case = None
+      end
+    end
+    (_open_before(src, first, closed), _close_after(src, i, last, open)?)
+
+  fun _has_then(src: String box, start: USize): Bool =>
+    """
+    Return whether there is a `then` after `start` before the next `=>`.
+    """
+    var i = start
+    while i < src.size() do
+      if is_comment(src, i) then
+        i = try skip_comment(src, i)? else return false end
+      elseif at(src, i, '=') and at(src, i + 1, '>') then
+        return false
+      else
+        let next = skip_name(src, i)
+        if src.substring(i.isize(), next.isize()) == "then" then
+          return true
+        end
+        i = next.max(i + 1)
+      end
+    end
+    false
+
+  fun parameters(src: String box, start: USize): USize ? =>
+    """
+    Return the index of the `(` of the parameters of a method. `start` is after
+    the name of the method, and there can be type parameters in between.
+    """
+    var depth: USize = 0
+    var i = start
+    while (depth > 0) or (src(i)? != '(') do
+      if is_comment(src, i) then
+        i = skip_comment(src, i)?
+      else
+        match src(i)?
+        | '[' => depth = depth + 1
+        | ']' => depth = depth -? 1
+        end
+        i = i + 1
+      end
+    end
+    i
+
+  fun _open_before(src: String box, first: USize, count: USize): USize =>
+    """
+    Return the index of the last of `count` opening brackets before `first`.
+    """
+    var result = first
+    var left = count
+    var i = first
+    while left > 0 do
+      i = try i -? 1 else break end
+      let c = try src(i)? else break end
+      if _is_opening(c) then
+        result = i
+        left = left - 1
+      elseif not is_space(c) then
+        break
+      end
+    end
+    result
+
+  fun _close_after(
+    src: String box,
+    start: USize,
+    last: USize,
+    open: Array[Bool])
+    : USize ?
+  =>
+    """
+    Close what is `open` from `start`. Return the index of the last character
+    of that, or `last` if there is none. Before a closing bracket, there can be
+    a part of the code that isn't in the AST, such as the capability of a
+    lambda.
+    """
+    var result = last
+    var i = start
+    while open.size() > 0 do
+      i = skip_space(src, i)?
+      let next = skip_name(src, i)
+      let word: String = src.substring(i.isize(), next.isize())
+      if open(open.size() - 1)? then
+        if word != "end" then break end
+        i = next
+      else
+        match word
+        | "iso" | "trn" | "ref" | "val" | "box" | "tag" =>
+          i = next
+          continue
+        end
+        let c = try src(i)? else break end
+        if (c == '^') or (c == '!') or (c == '?') or (c == '+') then
+          i = i + 1
+          continue
+        end
+        // The compiler makes one string of `"a" + "b"`, which ends at the `+`.
+        if c == '"' then
+          i = skip_string(src, i)?
+          continue
+        end
+        if not _is_closing(c) then break end
+        i = i + 1
+      end
+      result = i - 1
+      open.pop()?
+    end
+    result
+
+  fun _is_opening(c: U8): Bool =>
+    (c == '(') or (c == '[') or (c == '{')
+
+  fun _is_closing(c: U8): Bool =>
+    (c == ')') or (c == ']') or (c == '}')
 
   fun skip_comment(src: String box, start: USize): USize ? =>
     """

@@ -495,7 +495,7 @@ class \nodoc\ iso _IncomingCallsForFaTest is UnitTest
                 workspace_dir,
                 t_call_b,
                 (1, 6, 1, 9),
-                (1, 2, 2, 10)),
+                (1, 2, 2, 11)),
               [(2, 6, 2, 9)])
             _CHierExpected(
               _CHierItem(
@@ -505,7 +505,7 @@ class \nodoc\ iso _IncomingCallsForFaTest is UnitTest
                 workspace_dir,
                 t_call_c,
                 (1, 6, 1, 9),
-                (1, 2, 3, 11)),
+                (1, 2, 3, 12)),
               [(2, 6, 2, 9)])
             _CHierExpected(
               _CHierItem(
@@ -515,7 +515,7 @@ class \nodoc\ iso _IncomingCallsForFaTest is UnitTest
                 workspace_dir,
                 t_call_d,
                 (1, 6, 1, 9),
-                (1, 2, 3, 10)),
+                (1, 2, 3, 11)),
               [(2, 6, 2, 9); (3, 6, 3, 9)])
             _CHierExpected(
               _CHierItem(
@@ -525,7 +525,7 @@ class \nodoc\ iso _IncomingCallsForFaTest is UnitTest
                 workspace_dir,
                 t_call_actor,
                 (4, 5, 4, 8),
-                (4, 2, 5, 10)),
+                (4, 2, 5, 11)),
               [(5, 6, 5, 9)])
             _CHierExpected(
               _CHierItem(
@@ -545,7 +545,7 @@ class \nodoc\ iso _IncomingCallsForFaTest is UnitTest
                 workspace_dir,
                 t_call_constructor,
                 (9, 6, 9, 12),
-                (9, 2, 10, 10)),
+                (9, 2, 10, 11)),
               [(10, 6, 10, 9)]) ]) ])
 
 class \nodoc\ iso _IncomingCallsEmptyTest is UnitTest
@@ -683,7 +683,7 @@ class \nodoc\ iso _OutgoingCallsForFcTest is UnitTest
                 workspace_dir,
                 t_call_b,
                 (1, 6, 1, 9),
-                (1, 2, 2, 10)),
+                (1, 2, 2, 11)),
               [(3, 6, 3, 9)]) ]) ])
 
 class \nodoc\ iso _OutgoingCallsForFdTest is UnitTest
@@ -965,7 +965,7 @@ class \nodoc\ iso _IncomingCallsPolyATest is UnitTest
                 workspace_dir,
                 t_poly,
                 (7, 6, 7, 12),
-                (7, 2, 8, 18)),
+                (7, 2, 8, 19)),
               [(8, 6, 8, 17)]) ]) ])
 
 class \nodoc\ iso _IncomingCallsPolyBTest is UnitTest
@@ -1007,7 +1007,7 @@ class \nodoc\ iso _IncomingCallsPolyBTest is UnitTest
                 workspace_dir,
                 t_poly,
                 (10, 6, 10, 12),
-                (10, 2, 11, 18)),
+                (10, 2, 11, 19)),
               [(11, 6, 11, 17)]) ]) ])
 
 class \nodoc\ iso _OutgoingCallsCrossModuleTest is UnitTest
@@ -1168,7 +1168,7 @@ class \nodoc\ iso _CallsInDefaultValueTest is UnitTest
         workspace_dir,
         file,
         (7, 6, 7, 14),
-        (7, 2, 8, 37))
+        (7, 2, 8, 39))
     let f_last =
       _CHierItem(
         "f_last",
@@ -1177,7 +1177,7 @@ class \nodoc\ iso _CallsInDefaultValueTest is UnitTest
         workspace_dir,
         file,
         (10, 6, 10, 12),
-        (10, 2, 11, 27))
+        (10, 2, 11, 28))
     let f_value =
       _CHierItem(
         "f_value",
@@ -1255,7 +1255,7 @@ class \nodoc\ iso _PrepareInferredTypeTest is UnitTest
             workspace_dir,
             file,
             (1, 6, 1, 16),
-            (1, 2, 2, 32)))
+            (1, 2, 2, 33)))
         _PrepareCHierChecker(
           (5, 6),
           _CHierItem(
@@ -1265,7 +1265,7 @@ class \nodoc\ iso _PrepareInferredTypeTest is UnitTest
             workspace_dir,
             file,
             (5, 6, 5, 11),
-            (5, 2, 6, 32)))
+            (5, 2, 6, 33)))
         _PrepareCHierChecker(
           (9, 6),
           _CHierItem(
@@ -1275,7 +1275,7 @@ class \nodoc\ iso _PrepareInferredTypeTest is UnitTest
             workspace_dir,
             file,
             (9, 6, 9, 15),
-            (9, 2, 10, 26)))
+            (9, 2, 10, 27)))
         _PrepareCHierChecker(
           (13, 6),
           _CHierItem(
@@ -1295,7 +1295,7 @@ class \nodoc\ iso _PrepareInferredTypeTest is UnitTest
             workspace_dir,
             file,
             (17, 6, 17, 17),
-            (17, 2, 18, 43)))
+            (17, 2, 18, 45)))
         _PrepareCHierChecker(
           (21, 6),
           _CHierItem(
@@ -1305,7 +1305,7 @@ class \nodoc\ iso _PrepareInferredTypeTest is UnitTest
             workspace_dir,
             file,
             (21, 6, 21, 13),
-            (21, 2, 22, 33)))
+            (21, 2, 22, 35)))
         _PrepareCHierChecker(
           (25, 6),
           _CHierItem(
@@ -1363,7 +1363,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (3, 6, 3, 24),
-                (3, 0, 11, 24)),
+                (3, 0, 11, 25)),
               [(4, 29, 4, 35); (5, 46, 5, 52)])
             _CHierExpected(
               _CHierItem(
@@ -1373,7 +1373,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (10, 6, 10, 11),
-                (10, 2, 11, 24)),
+                (10, 2, 11, 25)),
               [(11, 17, 11, 23)])
             _CHierExpected(
               _CHierItem(
@@ -1383,7 +1383,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (13, 6, 13, 27),
-                (13, 0, 14, 36)),
+                (13, 0, 14, 37)),
               [(14, 29, 14, 35)])
             _CHierExpected(
               _CHierItem(
@@ -1403,7 +1403,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (24, 6, 24, 12),
-                (24, 2, 28, 26)),
+                (24, 2, 28, 28)),
               [(26, 39, 26, 45); (28, 19, 28, 25)])
             _CHierExpected(
               _CHierItem(
@@ -1433,7 +1433,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (38, 6, 38, 20),
-                (38, 2, 47, 16)),
+                (38, 2, 47, 17)),
               [(41, 38, 41, 44)])
             _CHierExpected(
               _CHierItem(
@@ -1443,7 +1443,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (43, 12, 43, 21),
-                (43, 8, 45, 36)),
+                (43, 8, 45, 37)),
               [(44, 43, 44, 49); (45, 29, 45, 35)])
             _CHierExpected(
               _CHierItem(
@@ -1453,7 +1453,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (49, 6, 49, 14),
-                (49, 2, 50, 31)),
+                (49, 2, 50, 33)),
               [(50, 24, 50, 30)])
             _CHierExpected(
               _CHierItem(
@@ -1463,7 +1463,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (55, 6, 55, 17),
-                (55, 2, 56, 24)),
+                (55, 2, 56, 25)),
               [(56, 17, 56, 23)])
             _CHierExpected(
               _CHierItem(
@@ -1473,7 +1473,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (58, 6, 58, 19),
-                (58, 2, 63, 28)),
+                (58, 2, 64, 7)),
               [(60, 36, 60, 42)])
             _CHierExpected(
               _CHierItem(
@@ -1483,7 +1483,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (62, 9, 62, 17),
-                (62, 6, 63, 28)),
+                (62, 6, 63, 29)),
               [(63, 21, 63, 27)])
             _CHierExpected(
               _CHierItem(
@@ -1565,7 +1565,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (43, 12, 43, 21),
-                (43, 8, 45, 36)),
+                (43, 8, 45, 37)),
               [(47, 6, 47, 15)]) ])
         _CHierCallsChecker(
           Methods.call_hierarchy().outgoing_calls(),
@@ -1610,7 +1610,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (69, 19, 69, 24),
-                (69, 19, 69, 35)),
+                (69, 19, 69, 36)),
               [(70, 5, 70, 10)]) ])
         // The default value of the applied method isn't a call here.
         _CHierCallsChecker(
@@ -1642,7 +1642,7 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 workspace_dir,
                 file,
                 (80, 65, 80, 70),
-                (80, 65, 80, 76)),
+                (80, 65, 80, 75)),
               [(80, 67, 80, 72)])
             _CHierExpected(
               _CHierItem(
@@ -1704,7 +1704,7 @@ class \nodoc\ iso _CallsOfSpecializedMethodTest is UnitTest
               workspace_dir,
               file,
               (55, 6, 55, 17),
-              (55, 2, 56, 24)) ])
+              (55, 2, 56, 25)) ])
         _CHierCallsChecker(
           Methods.call_hierarchy().outgoing_calls(),
           "to",
@@ -1728,7 +1728,7 @@ class \nodoc\ iso _CallsOfSpecializedMethodTest is UnitTest
                 workspace_dir,
                 file,
                 (55, 6, 55, 17),
-                (55, 2, 56, 24)),
+                (55, 2, 56, 25)),
               [(85, 6, 85, 17)]) ])
         _CHierCallsChecker(
           Methods.call_hierarchy().incoming_calls(),
@@ -1743,7 +1743,7 @@ class \nodoc\ iso _CallsOfSpecializedMethodTest is UnitTest
                 workspace_dir,
                 file,
                 (84, 6, 84, 22),
-                (84, 2, 85, 18)),
+                (84, 2, 85, 19)),
               [(85, 6, 85, 17)]) ])
         _CHierCallsChecker(
           Methods.call_hierarchy().incoming_calls(),
@@ -1758,5 +1758,5 @@ class \nodoc\ iso _CallsOfSpecializedMethodTest is UnitTest
                 workspace_dir,
                 file,
                 (84, 6, 84, 22),
-                (84, 2, 85, 18)),
+                (84, 2, 85, 19)),
               [(85, 6, 85, 17)]) ]) ])

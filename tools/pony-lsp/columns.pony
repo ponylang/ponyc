@@ -2,11 +2,12 @@ use "pony_compiler"
 
 class Columns
   """
-  Converts positions in a file between the compiler and the client. The compiler
-  counts columns in bytes from 1. The client counts them in UTF-16 code units
-  from 0. After the end of a line, each byte counts as one code unit.
+  Converts positions in a file between the compiler and the client, and between
+  the compiler and an index in the text. The compiler counts columns in bytes
+  from 1. The client counts them in UTF-16 code units from 0. After the end of a
+  line, each byte counts as one code unit.
   """
-  let _source: String box
+  let source: String box
   // The last line that was looked for, and the index of its first character.
   // Most of the time, the next one is close to it.
   var _line: USize = 1
@@ -16,10 +17,10 @@ class Columns
     """
     Create for the file of `node`.
     """
-    _source = try node.source_contents() as String box else "" end
+    source = try node.source_contents() as String box else "" end
 
-  new from_text(source: String box) =>
-    _source = source
+  new from_text(source': String box) =>
+    source = source'
 
   fun ref range(first: Position, last: Position): LspPositionRange =>
     """
@@ -73,6 +74,26 @@ class Columns
     end
     count
 
+  fun ref index(position: Position): USize =>
+    """
+    Return the index in the text of the character at `position`.
+    """
+    _find_line(position.line()) + (position.column() - 1)
+
+  fun ref position_at(index': USize): Position =>
+    """
+    Return the position of the character at `index'`.
+    """
+    while _line_start > index' do _find_line(_line - 1) end
+    while
+      let next = _find_line(_line + 1)
+      (next <= index') and (next < source.size())
+    do
+      None
+    end
+    if _line_start > index' then _find_line(_line - 1) end
+    Position(_line, (index' - _line_start) + 1)
+
   fun _client_line(position: Position): USize =>
     try position.line() -? 1 else 0 end
 
@@ -82,7 +103,7 @@ class Columns
     `i`. A byte that isn't valid in UTF-8 counts as one character.
     Errors at the end of a line.
     """
-    (let char, let size) = _source.utf32(i.isize())?
+    (let char, let size) = source.utf32(i.isize())?
     if char == '\n' then error end
     (size.usize(), if char > 0xFFFF then 2 else 1 end)
 
@@ -93,7 +114,7 @@ class Columns
     """
     while _line < line do
       var i = _line_start
-      while try _source(i)? != '\n' else return _source.size() end do
+      while try source(i)? != '\n' else return source.size() end do
         i = i + 1
       end
       _line_start = i + 1
@@ -101,7 +122,7 @@ class Columns
     end
     while _line > line.max(1) do
       var i = _line_start - 1
-      while try _source(i -? 1)? != '\n' else false end do i = i - 1 end
+      while try source(i -? 1)? != '\n' else false end do i = i - 1 end
       _line_start = i
       _line = _line - 1
     end

@@ -21,6 +21,7 @@ primitive \nodoc\ _SelectionRangeIntegrationTests is TestList
     test(_SelectionRangeTypeArgumentsTest.create(server))
     test(_SelectionRangeSpecializedMethodTest.create(server))
     test(_SelectionRangeLiteralsTest.create(server))
+    test(_SelectionRangeCallsTest.create(server))
 
 class \nodoc\ iso _SelectionRangeTokenTest is UnitTest
   """
@@ -458,9 +459,9 @@ class \nodoc\ iso _SelectionRangeWrittenTypesTest is UnitTest
       _server,
       "selection_range/_sr_written_types.pony",
       [ _SelectionRangeChainChecker(
-          (5, 4), [(5, 4, 5, 16); (5, 4, 5, 36); constructor; entity])
+          (5, 4), [(5, 4, 5, 16); (5, 4, 5, 37); constructor; entity])
         _SelectionRangeChainChecker(
-          (6, 4), [(6, 4, 6, 29); (6, 4, 6, 40); constructor; entity])
+          (6, 4), [(6, 4, 6, 27); (6, 4, 6, 40); constructor; entity])
         _SelectionRangeChainChecker(
           (8, 4), [(8, 4, 8, 18); constructor; entity])
         _SelectionRangeChainChecker(
@@ -489,13 +490,13 @@ class \nodoc\ iso _SelectionRangeTypeArgumentsTest is UnitTest
       [ _SelectionRangeChainChecker(
           (2, 16), [(2, 16, 2, 19); (2, 4, 2, 21); (1, 2, 2, 21)])
         _SelectionRangeChainChecker(
-          (6, 6), [(6, 6, 6, 9); (5, 4, 6, 9); (4, 2, 6, 9)])
+          (6, 6), [(6, 6, 6, 9); (5, 4, 7, 5); (4, 2, 7, 5)])
         _SelectionRangeChainChecker(
-          (10, 18), [(10, 18, 10, 21); (10, 4, 10, 22); (9, 2, 13, 20)])
+          (10, 18), [(10, 18, 10, 21); (10, 4, 10, 22); (9, 2, 14, 7)])
         _SelectionRangeChainChecker(
-          (11, 24), [(11, 12, 11, 28); (11, 4, 11, 29); (9, 2, 13, 20)])
+          (11, 24), [(11, 12, 11, 28); (11, 4, 11, 30); (9, 2, 14, 7)])
         _SelectionRangeChainChecker(
-          (17, 21), [(17, 21, 17, 24); (17, 4, 17, 25); (16, 2, 17, 25)])
+          (17, 21), [(17, 21, 17, 23); (17, 4, 17, 26); (16, 2, 17, 26)])
         _SelectionRangeChainChecker(
           (20, 3), [(20, 2, 20, 41)]) ])
 
@@ -521,7 +522,7 @@ class \nodoc\ iso _SelectionRangeSpecializedMethodTest is UnitTest
       [ _SelectionRangeChainChecker(
           (3, 4), [(3, 4, 3, 5); (1, 2, 3, 5); (0, 0, 16, 5)])
         _SelectionRangeChainChecker(
-          (10, 6), [(10, 6, 10, 7); (8, 2, 12, 7); (0, 0, 16, 5)]) ])
+          (10, 6), [(10, 6, 10, 7); (8, 2, 13, 7); (0, 0, 16, 5)]) ])
 
 class \nodoc\ iso _SelectionRangeLiteralsTest is UnitTest
   """
@@ -544,46 +545,46 @@ class \nodoc\ iso _SelectionRangeLiteralsTest is UnitTest
       _server,
       "selection_range/_sr_literals.pony",
       [ _SelectionRangeChainChecker(
-          (9, 8), [(9, 8, 9, 9); (7, 4, 11, 9); (5, 2, 11, 9); entity])
+          (9, 8), [(9, 8, 9, 9); (7, 4, 13, 5); (5, 2, 13, 5); entity])
         _SelectionRangeChainChecker(
           (18, 10),
-          [ (18, 8, 19, 13)
-            (17, 6, 21, 18)
-            (16, 4, 21, 18)
-            (15, 2, 21, 18)
+          [ (18, 8, 20, 9)
+            (17, 6, 21, 19)
+            (16, 4, 22, 7)
+            (15, 2, 22, 7)
             entity ])
         // The types of the parameters of this lambda aren't written.
         _SelectionRangeChainChecker(
-          (41, 6), [(41, 6, 41, 7); (40, 11, 41, 11); (39, 2, 41, 11); entity])
+          (41, 6), [(41, 6, 41, 7); (40, 11, 42, 5); (39, 2, 42, 6); entity])
         _SelectionRangeChainChecker(
           (45, 9), [(45, 4, 45, 24); (44, 2, 45, 24); entity])
         // The compiler makes a type for a lambda type too.
         _SelectionRangeChainChecker(
-          (5, 24), [(5, 23, 5, 26); (5, 2, 11, 9); entity])
+          (5, 24), [(5, 23, 5, 26); (5, 2, 13, 5); entity])
         _DocSymRangeChecker(
           "with_lambda",
           "_SrLiterals",
-          (5, 2, 11, 9),
+          (5, 2, 13, 5),
           (5, 6, 5, 17))
         _DocSymRangeChecker(
           "with_object",
           "_SrLiterals",
-          (15, 2, 21, 18),
+          (15, 2, 22, 7),
           (15, 6, 15, 17))
         _DocSymRangeChecker(
           "with_inherited",
           "_SrLiterals",
-          (24, 2, 27, 9),
+          (24, 2, 28, 7),
           (24, 6, 24, 20))
         _DocSymRangeChecker(
           "with_constructor",
           "_SrLiterals",
-          (30, 2, 35, 14),
+          (30, 2, 37, 7),
           (30, 6, 30, 22))
         _DocSymRangeChecker(
           "with_inferred",
           "_SrLiterals",
-          (39, 2, 41, 11),
+          (39, 2, 42, 6),
           (39, 6, 39, 19))
         _DocSymRangeChecker(
           "with_partial",
@@ -613,24 +614,138 @@ class \nodoc\ iso _SelectionRangeLiteralsTest is UnitTest
             (44, 45)   // with_partial
             (47, 48) ]) ])// _apply
 
+class \nodoc\ iso _SelectionRangeCallsTest is UnitTest
+  """
+  The selection grows from an argument to all arguments and then to the call
+  with its closing bracket. The compiler adds words, such as `this` for a field,
+  `create` for the constructor and `val` for `U8`. None of them has a range or
+  makes one longer.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "selection_range/integration/calls"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "selection_range/_sr_calls.pony",
+      [ _SelectionRangeChainChecker(
+          (6, 11),
+          [ (6, 11, 6, 13)
+            (6, 8, 6, 13)
+            (6, 4, 6, 14)
+            (5, 4, 12, 5)
+            (4, 2, 12, 5)
+            (0, 0, 23, 36)
+            (0, 0, 25, 9) ]
+          where exactly = true)
+        _SelectionRangeChainChecker(
+          (7, 8),
+          [ (7, 8, 7, 10)
+            (7, 8, 7, 13)
+            (7, 4, 7, 14)
+            (5, 4, 12, 5)
+            (4, 2, 12, 5)
+            (0, 0, 23, 36)
+            (0, 0, 25, 9) ]
+          where exactly = true)
+        _SelectionRangeChainChecker(
+          (8, 21),
+          [ (8, 21, 8, 23)
+            (8, 8, 8, 23)
+            (8, 4, 8, 24)
+            (5, 4, 12, 5)
+            (4, 2, 12, 5)
+            (0, 0, 23, 36)
+            (0, 0, 25, 9) ]
+          where exactly = true)
+        _SelectionRangeChainChecker(
+          (11, 10),
+          [ (11, 10, 11, 12)
+            (11, 10, 11, 16)
+            (11, 6, 11, 17)
+            (10, 6, 11, 17)
+            (9, 4, 12, 5)
+            (5, 4, 12, 5)
+            (4, 2, 12, 5)
+            (0, 0, 23, 36)
+            (0, 0, 25, 9) ]
+          where exactly = true)
+        _SelectionRangeChainChecker(
+          (15, 4),
+          [ (15, 4, 15, 7)
+            (14, 2, 15, 7)
+            (0, 0, 23, 36)
+            (0, 0, 25, 9) ]
+          where exactly = true)
+        _SelectionRangeChainChecker(
+          (18, 15),
+          [ (18, 15, 18, 20)
+            (18, 4, 18, 57)
+            (17, 2, 18, 57)
+            (0, 0, 23, 36)
+            (0, 0, 25, 9) ])
+        _SelectionRangeChainChecker(
+          (18, 43),
+          [ (18, 43, 18, 44)
+            (18, 24, 18, 55)
+            (18, 15, 18, 56)
+            (18, 4, 18, 57)
+            (17, 2, 18, 57)
+            (0, 0, 23, 36)
+            (0, 0, 25, 9) ]
+          where exactly = true)
+        _SelectionRangeChainChecker(
+          (20, 29),
+          [ (20, 29, 20, 31)
+            (20, 26, 20, 31)
+            (20, 12, 20, 31)
+            (20, 2, 21, 5)
+            (0, 0, 23, 36)
+            (0, 0, 25, 9) ]
+          where exactly = true)
+        _SelectionRangeChainChecker(
+          (20, 21),
+          [ (20, 21, 20, 23)
+            (20, 20, 20, 24)
+            (20, 15, 20, 24)
+            (20, 12, 20, 24)
+            (20, 12, 20, 31)
+            (20, 2, 21, 5)
+            (0, 0, 23, 36)
+            (0, 0, 25, 9) ]
+          where exactly = true) ])
+
 // (startLine, startChar, endLine, endChar)
 type _SrRange is (I64, I64, I64, I64)
 
 class val _SelectionRangeChainChecker
   """
   Validates that the chain for one position has each of the expected ranges, on
-  top of the checks of `_SelectionRangeChecker`.
+  top of the checks of `_SelectionRangeChecker`. If `exactly` is true, it can't
+  have any others.
   """
   let _checker: _SelectionRangeChecker
   let _expected: Array[_SrRange] val
+  let _exactly: Bool
 
-  new val create(position: (I64, I64), expected: Array[_SrRange] val) =>
+  new val create(
+    position: (I64, I64),
+    expected: Array[_SrRange] val,
+    exactly: Bool = false)
+  =>
     _checker =
       _SelectionRangeChecker(
         recover val
           [as _SrCheck: (position._1, position._2, expected.size(), None)]
         end)
     _expected = expected
+    _exactly = exactly
 
   fun lsp_method(): String =>
     _checker.lsp_method()
@@ -656,6 +771,12 @@ class val _SelectionRangeChainChecker
           _checker._range_str(range._1, range._2, range._3, range._4) +
           " not in\n" + _checker._describe_chain(chain)
         ok = h.assert_true(found, message) and ok
+      end
+      if _exactly then
+        ok =
+          h.assert_eq[USize](
+            _expected.size(), chain.size(), _checker._describe_chain(chain)) and
+            ok
       end
       ok
     else

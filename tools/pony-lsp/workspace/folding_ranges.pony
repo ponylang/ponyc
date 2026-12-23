@@ -239,13 +239,15 @@ primitive FoldingRanges
 
   fun _end_line(node: AST box, cap: USize): USize =>
     """
-    Returns the last line (1-indexed) of node before the line `cap`, the same as
-    in the outline.
+    Returns the last line (1-indexed) of node before the line `cap`. A closing
+    bracket or an `end` on a line of its own isn't in the fold.
     """
     try
       let path = node.source_file() as String val
       (_, let last) =
-        ASTSourceSpan(node, path, Position(cap, 1)) as (Position, Position)
+        ASTSourceSpan.without_end(
+          node, path, Columns(node), Position(cap, 1))
+          as (Position, Position)
       last.line()
     else
       node.line()
