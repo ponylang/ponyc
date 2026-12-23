@@ -3731,9 +3731,9 @@ TEST_F(CapSeriesTest, ReifyTrailingViewDoesNotDoubleAlias)
   ast_free_unattached(viewed);
 }
 
-// sanitise_type strips trailing ephemeral on a trailing-view type parameter
-// while preserving aliasing, and sanitise_written_type keeps it.
-TEST_F(CapSeriesTest, SanitiseTypeStripsTrailingViewEphemeral)
+// A copy that sanitise_type makes of a trailing-view type parameter keeps the
+// type's ephemerality and aliasing.
+TEST_F(CapSeriesTest, SanitiseTypeKeepsTrailingViewEphemerality)
 {
   const char* base =
     "class Holder\n"
@@ -3746,17 +3746,9 @@ TEST_F(CapSeriesTest, SanitiseTypeStripsTrailingViewEphemeral)
   type_view(t, CAPENTRY_VIEW_UPPER, TK_VAL, TK_NONE, TK_ISO, TK_EPHEMERAL,
     TK_NONE, t);
 
-  // Ephemeral trailing-view T (iso^->T): sanitise_type strips ^ on ref replay.
-  ast_t* clean = sanitise_type(t, &opt);
-  type_set_start_cap(clean, TK_CAP_READ);
-  token_id c = TK_NONE, e = TK_NONE;
-  ASSERT_TRUE(cap_series_replay(clean, TK_REF, TK_NONE, &c, &e));
-  ASSERT_EQ(TK_ISO, c);
-  ASSERT_EQ(TK_NONE, e);
-
-  // sanitise_written_type keeps the original trailing entries.
-  ast_t* kept = sanitise_written_type(t, &opt);
+  ast_t* kept = sanitise_type(t, &opt);
   type_set_start_cap(kept, TK_CAP_READ);
+  token_id c = TK_NONE, e = TK_NONE;
   ASSERT_TRUE(cap_series_replay(kept, TK_REF, TK_NONE, &c, &e));
   ASSERT_EQ(TK_ISO, c);
   ASSERT_EQ(TK_EPHEMERAL, e);
@@ -3774,7 +3766,6 @@ TEST_F(CapSeriesTest, SanitiseTypeStripsTrailingViewEphemeral)
   ast_free_unattached(t2);
   ast_free_unattached(t1);
   ast_free_unattached(kept);
-  ast_free_unattached(clean);
   ast_free_unattached(t);
 }
 

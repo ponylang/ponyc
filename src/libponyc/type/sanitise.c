@@ -32,7 +32,7 @@ static void collect_type_param(ast_t* orig_param, ast_t* params, ast_t* args, pa
   AST_GET_CHILDREN(orig_param, id, constraint, deflt);
   const char* name = ast_name(id);
 
-  constraint = sanitise_written_type(constraint, opt);
+  constraint = sanitise_type(constraint, opt);
   pony_assert(constraint != NULL);
 
   // New type parameter has the same constraint as the old one (sanitised)
@@ -255,12 +255,10 @@ static void sanitise(ast_t** astp, pass_opt_t* opt)
 
   if(id == TK_TYPEPARAMREF)
   {
-    // Later passes re-derive start capability and ephemerality from the
-    // constraint; keep recorded changes and starting ephemerality, but drop a
-    // written ! or ^.
+    // The passes that run on the copy work out the capability from the
+    // parameter's constraint. The ephemerality is part of the type, as the `!`
+    // of a written `A!` is.
     type_set_start_cap(type, TK_NONE);
-    type_set_eph(type, TK_NONE);
-    type_apply_eph(type, CAP_EPH_STRIP, type);
 
     ast_pass_record(ast_child(type), PASS_SYNTAX);
     return;
@@ -271,64 +269,11 @@ static void sanitise(ast_t** astp, pass_opt_t* opt)
 }
 
 
-static void sanitise_keep_ephemerality(ast_t* clean, ast_t* from);
-
-static void sanitise_keep_arrow_ephemerality(ast_t* clean, ast_t* from)
-{
-  if(ast_id(clean) == TK_ARROW)
-  {
-    // Ephemerality on the left side of a viewpoint arrow (such as `T^` in
-    // `T^->X`) is part of the viewpoint origin rather than inherited from a
-    // type parameter constraint, so keep it when sanitising the type.
-    sanitise_keep_ephemerality(ast_child(clean), ast_child(from));
-    sanitise_keep_arrow_ephemerality(ast_childidx(clean, 1),
-      ast_childidx(from, 1));
-    return;
-  }
-
-  for(ast_t* c = ast_child(clean), *f = ast_child(from);
-    (c != NULL) && (f != NULL); c = ast_sibling(c), f = ast_sibling(f))
-    sanitise_keep_arrow_ephemerality(c, f);
-}
-
-
 ast_t* sanitise_type(ast_t* type, pass_opt_t* opt)
 {
   pony_assert(type != NULL);
 
   ast_t* new_type = ast_dup(type);
   sanitise(&new_type, opt);
-  sanitise_keep_arrow_ephemerality(new_type, type);
   return new_type;
-}
-
-
-ast_t* sanitise_written_type(ast_t* type, pass_opt_t* opt)
-{
-  ast_t* clean = sanitise_type(type, opt);
-  sanitise_keep_ephemerality(clean, type);
-  return clean;
-}
-
-
-// Puts back the ephemerality of each type parameter reference in `clean`, a
-// type that sanitise_type made from `from`. sanitise_type clears it so that a
-// later pass works it out from the parameter's constraint. One that is part of
-// the type, such as the `^` of a written `A^`, has to be kept.
-static void sanitise_keep_ephemerality(ast_t* clean, ast_t* from)
-{
-  if(ast_id(clean) == TK_TYPEPARAMREF)
-  {
-    ast_t* eph = ast_childidx(clean, 2);
-    ast_replace(&eph, ast_dup(ast_childidx(from, 2)));
-
-    if(cap_series_ends_in_view(from))
-      cap_series_copy_entries(clean, from);
-
-    return;
-  }
-
-  for(ast_t* c = ast_child(clean), *f = ast_child(from);
-    (c != NULL) && (f != NULL); c = ast_sibling(c), f = ast_sibling(f))
-    sanitise_keep_ephemerality(c, f);
 }

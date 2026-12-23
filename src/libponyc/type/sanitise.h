@@ -52,23 +52,16 @@ void collect_type_params(ast_t* ast, ast_t** out_params, ast_t** out_args, pass_
 bool declares_typeparam_named(ast_t* ast, const char* name, pass_opt_t* opt);
 
 /** Produce a copy of the given type that is safe to use in an internally
-* created AST that will be run through passes again: the copy is recorded as
-* past the syntax pass, so the passes after it run on it where it is placed.
-* Type parameter and type alias references keep the definitions they
-* refer to; an anonymous type that receives the copy points the type parameter
-* references at its own parameters. A `!` or `^` on a type parameter reference
-* is dropped, except on the left side of a viewpoint arrow, so later passes
-* work it out from the parameter's constraint.
-*/
-ast_t* sanitise_type(ast_t* type, pass_opt_t* opt);
-
-/** Returns a copy of `type` as sanitise_type does, but keeps the `!` or `^` of
- * each type parameter reference in it. Use it for a type as written in a
- * signature or a type parameter's constraint. The copy has to mean what the
- * original means: without the `!` in Y: X!, Y's type argument would have X's
- * capability instead of an alias of it.
+ * created AST that will be run through passes again: the copy is recorded as
+ * past the syntax pass, so the passes after it run on it where it is placed.
+ * Type parameter and type alias references keep the definitions they refer to;
+ * an anonymous type that receives the copy points the type parameter references
+ * at its own parameters. The capability of a type parameter reference is worked
+ * out again from the parameter's constraint. Its `!` or `^` is kept, because
+ * the copy has to mean what the original means: a copy of `X!` without the `!`
+ * would have X's capability, not the alias of that capability.
  */
-ast_t* sanitise_written_type(ast_t* type, pass_opt_t* opt);
+ast_t* sanitise_type(ast_t* type, pass_opt_t* opt);
 
 
 PONY_EXTERN_C_END

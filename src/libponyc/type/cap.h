@@ -309,13 +309,6 @@ bool cap_series_has_view(ast_t* type);
 bool cap_series_append(ast_t* dst, ast_t* src);
 
 /**
- * Copy the recorded change entries (excluding CAPENTRY_START) from `src` onto
- * `dst`, replacing any existing change entries on `dst` while keeping `dst`'s
- * start capability and start ephemerality.
- */
-void cap_series_copy_entries(ast_t* dst, ast_t* src);
-
-/**
  * Whether two types have the same recorded changes (and, when non-empty, the
  * same starting ephemerality), ignoring where in the source they were made.
  */

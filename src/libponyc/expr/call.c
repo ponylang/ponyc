@@ -2746,7 +2746,7 @@ static bool build_partial_call_receiver(ast_t** out, ast_t* receiver_type,
           NODE(TK_DOT,
             NODE(TK_QUALIFY,
               TREE(type_ref)
-              TREE(sanitise_written_type(targs, opt)))
+              TREE(sanitise_type(targs, opt)))
             TREE(method)));
       } else {
         // `Type.f`
@@ -3234,7 +3234,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       BUILD(lambda_param, target_param,
         NODE(TK_PARAM,
           TREE(p_id)
-          TREE(sanitise_written_type(p_written, opt))
+          TREE(sanitise_type(p_written, opt))
           TREE(p_default_copy)));
       ast_free_unattached(p_written);
 
@@ -3346,7 +3346,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
     // The partial call has type args, add them to the actual call in apply().
     // `$0.f[T2]`
     if(outside_type != NULL)
-      type_args = sanitise_written_type(type_args, opt);
+      type_args = sanitise_type(type_args, opt);
 
     BUILD(qualified, type_args,
       NODE(TK_QUALIFY,
@@ -3365,7 +3365,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       NONE  // Lambda type params.
       TREE(lambda_params)
       TREE(captures)
-      TREE(sanitise_written_type(result_written, opt))
+      TREE(sanitise_type(result_written, opt))
       NODE(can_error)
       NODE(TK_SEQ,
         NODE(TK_CALL,

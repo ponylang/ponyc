@@ -2461,10 +2461,10 @@ static ast_t* addressof_part_type(ast_t* type, pass_opt_t* opt)
   // A primitive's `this` is val or box. In the lowered type, `this` ranges over
   // ref, val and box, and with ref the type can be illegal.
   if(!type_contains_thistype(type) || viewpoint_this_can_be_ref(opt))
-    return sanitise_written_type(type, opt);
+    return sanitise_type(type, opt);
 
   ast_t* viewed = viewpoint_this_as_receiver(type, opt);
-  ast_t* part = sanitise_written_type(viewed, opt);
+  ast_t* part = sanitise_type(viewed, opt);
   ast_free_unattached(viewed);
   return part;
 }
