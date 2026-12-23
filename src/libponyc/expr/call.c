@@ -326,13 +326,18 @@ static ast_t* known_result_type(pass_opt_t* opt, ast_t* lhs, found_method_t* m)
 // capability, or the rule about receivers from outside a recover expression,
 // rules it out. Without `typed`, that means for any arguments and any result.
 // With `typed`, it means for the ones that the call has, and the arguments must
-// have types. A constructor, a behaviour and a bare function need no
-// capability.
+// have types. On a union, they don't rule out a member's method: the call uses
+// the types of one member's method, and the object can run another's. A
+// constructor, a behaviour and a bare function need no capability.
 static bool call_may_run(pass_opt_t* opt, ast_t* call, found_method_t* m,
   bool typed)
 {
   if(!method_checks_receiver(m->method))
     return true;
+
+  // `called_on` has the union's member too.
+  if(astlist_next(m->called_on) != NULL)
+    typed = false;
 
   AST_GET_CHILDREN(call, lhs, positional);
   token_id cap = ast_id(ast_child(m->method));

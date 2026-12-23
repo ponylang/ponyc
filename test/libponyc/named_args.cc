@@ -713,6 +713,45 @@ TEST_F(NamedArgsTest, DefaultArgumentDoesNotRuleOutRecovery)
       "fun apply(x: ($A & $B)) => $C", "trn"));
 }
 
+// On a union, the call gives the result of A's method, but the object can be a
+// B and run its method. That counts even when the call couldn't use its result.
+TEST_F(NamedArgsTest, ResultDoesNotRuleOutAUnionMember)
+{
+  const std::string decls =
+    "class C\n"
+    "class A\n  fun ref f(a: U8, b: U8): Any tag => this\n"
+    "class B\n  fun ref f(b: U8, a: U8): C ref => C\n"
+    "interface I\n  fun ref f(a: U8, b: U8): Any tag\n"
+    "interface J\n  fun ref f(b: U8, a: U8): C ref\n"
+    "primitive P\n";
+  const char* calls[] =
+  {
+    "  fun apply(x: ($A iso | $B iso)) =>\n    let r = x.f(where a = 1, b = 2)",
+    "  fun apply(x: ($A trn | $B trn)) =>\n    let r = x.f(where a = 1, b = 2)",
+    "  fun apply(x: ($A | $B)) =>\n"
+    "    recover let r = x.f(where a = 1, b = 2); None end",
+    "  fun apply[X: ($A iso | $B iso)](x: X) =>\n"
+    "    let r = x.f(where a = 1, b = 2)"
+  };
+
+  for(const char* call : calls)
+  {
+    for(bool swap : {false, true})
+    {
+      std::string fun = call;
+      fun.replace(fun.find("$A"), 2, swap ? "B" : "A");
+      fun.replace(fun.find("$B"), 2, swap ? "A" : "B");
+      DO(check(decls + fun + "\n", disagree));
+    }
+  }
+
+  // An object of the intersection runs a method that both of its members have.
+  for(const char* type : {"((I iso & J iso) | A iso)",
+    "(A iso | (J iso & I iso))"})
+    DO(check(decls + "  fun apply(x: " + type + ") =>\n"
+      "    let r = x.f(where a = 1, b = 2)\n", disagree));
+}
+
 // An iso or trn receiver can't recover when the result isn't safe to take out
 // of it, unless the call drops the result.
 TEST_F(NamedArgsTest, ResultThatRulesOutRecovery)
