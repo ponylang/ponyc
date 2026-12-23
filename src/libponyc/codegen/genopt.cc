@@ -11,8 +11,6 @@
 
 #include <llvm/IR/Module.h>
 #include <llvm/IR/IRBuilder.h>
-#include <llvm/IR/InstIterator.h>
-#include <llvm/IR/Operator.h>
 
 #include <llvm/IR/PassManager.h>
 #include <llvm/Analysis/AliasAnalysis.h>
@@ -28,6 +26,8 @@
 
 #include <llvm-c/DebugInfo.h>
 #include <llvm/TargetParser/ARMTargetParser.h>
+
+#include "../../common/new_object_checks.h"
 
 #include "llvm_config_end.h"
 
@@ -50,92 +50,6 @@ bool is_pure_scalar_intrinsic(LLVMValueRef func)
   return Intrinsic::getAttributes(f->getContext(), f->getIntrinsicID(), ft)
     .getMemoryEffects().doesNotAccessMemory();
 }
-
-// Removes a call to ponyint_gc_native_store when its argument comes from the
-// result of a heap allocation call in the same function through inbounds GEPs
-// alone. A store that writes anything through such an address writes inside
-// the new object. The object is in a heap chunk, so the call would do
-// nothing. Such an address can also be the address just past the end of the
-// object, or null or an offset from null when the allocation had a size of 0.
-// Only a copy of zero elements can use one of those, and it writes nothing,
-// so it needs no check.
-//
-// The pass stops at anything that is not an inbounds GEP, such as a phi, a
-// select, a load or an argument, because only an inbounds GEP is known to
-// stay within the object. A call that the pass can't trace to one allocation
-// stays.
-//
-// The pass sees a store only in the function that allocates the object. A
-// constructor's stores through `this` have no check in the first place
-// (is_object_in_construction in genoperator.c). A store in another method keeps
-// its check unless the inliner in this pipeline has put the method in that
-// function. A method in another LLVM module is only inlined at link time.
-//
-// HeapToStack (libponylto/heap_to_stack.cc) can move an object to the stack
-// only when no such call takes an address inside it. A call that stays keeps
-// its object on the heap: see canStackAlloc there and the declaration of
-// ponyint_gc_native_store in codegen.c.
-class RemoveNativeStoreChecksOfNewObjects :
-  public PassInfoMixin<RemoveNativeStoreChecksOfNewObjects>
-{
-public:
-  static bool is_heap_allocation(const Value* value)
-  {
-    static const char* const names[] = {PONY_HEAP_ALLOC_NAMES};
-    auto* call = dyn_cast<CallBase>(value);
-    if(call == nullptr)
-      return false;
-    const Function* callee = call->getCalledFunction();
-    if(callee == nullptr)
-      return false;
-    for(const char* name : names)
-    {
-      if(callee->getName() == name)
-        return true;
-    }
-    return false;
-  }
-
-  static const Value* address_origin(const Value* address)
-  {
-    // In an unreachable block a GEP can have itself as its pointer operand.
-    SmallPtrSet<const Value*, 8> visited;
-    while(true)
-    {
-      auto* gep = dyn_cast<GEPOperator>(address);
-      if(gep == nullptr || !gep->isInBounds() ||
-        !visited.insert(gep).second)
-        return address;
-      address = gep->getPointerOperand();
-    }
-  }
-
-  PreservedAnalyses run(Function& f, FunctionAnalysisManager&)
-  {
-    SmallVector<CallInst*, 8> removable;
-    for(Instruction& inst : instructions(f))
-    {
-      auto* call = dyn_cast<CallInst>(&inst);
-      if(call == nullptr || call->arg_size() != 1)
-        continue;
-      const Function* callee = call->getCalledFunction();
-      if(callee == nullptr || callee->getName() != PONY_GC_NATIVE_STORE_NAME)
-        continue;
-      if(is_heap_allocation(address_origin(call->getArgOperand(0))))
-        removable.push_back(call);
-    }
-
-    if(removable.empty())
-      return PreservedAnalyses::all();
-
-    for(CallInst* call : removable)
-      call->eraseFromParent();
-
-    PreservedAnalyses preserved;
-    preserved.preserveSet<CFGAnalyses>();
-    return preserved;
-  }
-};
 
 // Pass to replace pony_ctx calls in a dispatch function by the context passed
 // to the function.
@@ -759,9 +673,9 @@ static bool pony_opt_module(compile_t* c, LLVMModuleRef module,
       MPM.addPass(createModuleToPostOrderCGSCCPassAdaptor(std::move(CGPM)));
 
       FunctionPassManager pony_fn;
-      // After the inliner, so that a constructor's store sits in the function
-      // that allocates the object.
-      pony_fn.addPass(RemoveNativeStoreChecksOfNewObjects());
+      // After the inliner, so that a method's store sits in the function that
+      // allocates the object.
+      pony_fn.addPass(pony::RemoveNativeStoreChecksOfNewObjects());
       pony_fn.addPass(DispatchPonyCtx());
       pony_fn.addPass(MergeMessageSend(c));
       MPM.addPass(createModuleToFunctionPassAdaptor(std::move(pony_fn)));

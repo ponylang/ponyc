@@ -1,5 +1,6 @@
 use "collections"
 use "runtime_info"
+use "slots"
 use @pony_exitcode[None](code: I32)
 use @pony_ctx[Pointer[None]]()
 use @pony_triggergc[None](ctx: Pointer[None])
@@ -60,6 +61,10 @@ actor \nodoc\ Main
     | "struct-local-choice" => _LocalStructChoice
     | "struct-local-loop" => _LocalStructLoop
     | "struct-local-callee" => _LocalStructCallee
+    | "struct-package-native" => _PackageNativeStruct(Slots.native(), true)
+    | "struct-package-native-control" =>
+      _PackageNativeStruct(Slots.native(), false)
+    | "struct-package-local" => _PackageLocalStruct
     | "array-empty-clone" => _EmptyArrayClone
     | "" | "check-finalizers" => _churn(43, true)
     else

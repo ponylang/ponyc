@@ -342,6 +342,32 @@ foreach(mode debug release)
         COMMAND_ERROR_IS_FATAL ANY)
     check_behavior_sweeps("${trace}" _LocalStructCallee _run TRUE)
     file(REMOVE "${trace}")
+    # Like struct-native, struct-native-control and struct-local, but the store
+    # is in a method of another package.
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            struct-package-native --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _PackageNativeStruct _run FALSE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            struct-package-native-control --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _PackageNativeStruct _run TRUE)
+    file(REMOVE "${trace}")
+    execute_process(
+        COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"
+            struct-package-local --ponymaxthreads=1 --ponynoscale
+            --ponytracingcategories=actor_behavior,actor_gc
+        WORKING_DIRECTORY "${dir}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    check_behavior_sweeps("${trace}" _PackageLocalStruct _run TRUE)
+    file(REMOVE "${trace}")
     # Cloning an empty array copies zero elements to a null pointer.
     execute_process(
         COMMAND "${dir}/midbehavior-gc${CMAKE_EXECUTABLE_SUFFIX}"

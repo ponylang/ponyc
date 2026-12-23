@@ -2,9 +2,11 @@
 #include "gc_calls.h"
 #include "heap_to_stack.h"
 #include "inline_remaining_alloc.h"
+#include "native_store_checks.h"
 #include "noalloc_check.h"
 #include "ponylto_plugin.h"
 #include "unswitch_polled_loops.h"
+#include "../common/new_object_checks.h"
 
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/IR/Module.h>
@@ -57,6 +59,10 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
           if(Level != OptimizationLevel::O0)
           {
             PM.addPass(pony::KeepNoAllocCalls());
+            // Full LTO at O1 stops before InlineNativeStoreChecks. ThinLTO
+            // has the same condition below, so that both modes do the same.
+            if(Level != OptimizationLevel::O1)
+              PM.addPass(pony::KeepNativeStoreChecks());
             PM.addPass(pony::OptimizeGcCalls(true));
           }
         });
@@ -66,10 +72,12 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
       // (src/libponyc/codegen/codegen.c): the memory attribute of an
       // allocation function must allow its write to the actor's heap.
       // The full-LTO pipeline calls no vectorizer-start callback at O0 or O1,
-      // so this adds the pass only at O2 and above.
+      // so this adds UnswitchPolledLoops only at O2 and above.
       PB.registerVectorizerStartEPCallback(
         [full_lto](FunctionPassManager &PM, OptimizationLevel)
         {
+          // Both post-link pipelines call this after the inliner has finished.
+          PM.addPass(pony::InlineNativeStoreChecks());
           if(*full_lto)
             PM.addPass(pony::UnswitchPolledLoops());
         });
@@ -81,6 +89,8 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
             phase == ThinOrFullLTOPhase::ThinLTOPostLink)
           {
             PM.addPass(pony::KeepNoAllocCalls());
+            if(Level != OptimizationLevel::O1)
+              PM.addPass(pony::KeepNativeStoreChecks());
             PM.addPass(pony::OptimizeGcCalls(true));
           }
         });
@@ -90,6 +100,8 @@ static void add_late_passes(ModulePassManager &PM, bool lower_gc_maps)
         {
           if(Level != OptimizationLevel::O0)
           {
+            PM.addPass(createCGSCCToFunctionPassAdaptor(
+              pony::RemoveNativeStoreChecksOfNewObjects()));
             PM.addPass(pony::HeapToStack());
             PM.addPass(pony::CopyStackRoots());
           }

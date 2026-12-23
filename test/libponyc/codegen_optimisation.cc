@@ -20,6 +20,8 @@
 #include <copy_stack_roots.h>
 #include <gc_calls.h>
 #include <heap_to_stack.h>
+#include <native_store_checks.h>
+#include <new_object_checks.h>
 #include <ponylto_plugin.h>
 #include <unswitch_polled_loops.h>
 
@@ -5858,6 +5860,27 @@ static void stamp_target_attrs(llvm::Module& module, compile_t* c)
   codegen_stamp_target_attrs(&stamped);
 }
 
+// Links the functions in the IR text `ir` into `module`.
+static void link_ir(llvm::Module& module, const std::string& ir)
+{
+  // The module's context discards value names and so can't read IR text. Parse
+  // the text in a context of its own and move it across as bitcode.
+  llvm::LLVMContext text_context;
+  llvm::SMDiagnostic diagnostic;
+  auto text = llvm::parseAssemblyString(ir, diagnostic, text_context);
+  ASSERT_NE(nullptr, text) << diagnostic.getMessage().str();
+  std::string bitcode;
+  llvm::raw_string_ostream out(bitcode);
+  llvm::WriteBitcodeToFile(*text, out);
+  out.flush();
+  auto linked = llvm::parseBitcodeFile(
+    llvm::MemoryBufferRef(bitcode, "stand_in"), module.getContext());
+  ASSERT_TRUE(bool(linked)) << llvm::toString(linked.takeError());
+  (*linked)->setDataLayout(module.getDataLayout());
+  (*linked)->setTargetTriple(module.getTargetTriple());
+  ASSERT_FALSE(llvm::Linker::linkModules(module, std::move(*linked)));
+}
+
 // Stands in for the runtime's ponyint_gc_poll, which the module of a post-link
 // test only declares: a heap test on loads from the context, then a call that
 // stands in for the rest of the poll.
@@ -5884,22 +5907,299 @@ static void define_stand_in_poll(llvm::Module& module)
       ret ptr null
     }
   )";
-  // The module's context discards value names and so can't read IR text. Parse
-  // the text in a context of its own and move it across as bitcode.
-  llvm::LLVMContext text_context;
-  llvm::SMDiagnostic diagnostic;
-  auto text = llvm::parseAssemblyString(ir, diagnostic, text_context);
-  ASSERT_NE(nullptr, text) << diagnostic.getMessage().str();
-  std::string bitcode;
-  llvm::raw_string_ostream out(bitcode);
-  llvm::WriteBitcodeToFile(*text, out);
-  out.flush();
-  auto poll = llvm::parseBitcodeFile(
-    llvm::MemoryBufferRef(bitcode, "stand_in_poll"), module.getContext());
-  ASSERT_TRUE(bool(poll)) << llvm::toString(poll.takeError());
-  (*poll)->setDataLayout(module.getDataLayout());
-  (*poll)->setTargetTriple(module.getTargetTriple());
-  ASSERT_FALSE(llvm::Linker::linkModules(module, std::move(*poll)));
+  link_ir(module, ir);
+}
+
+// Stands in for the runtime's ponyint_gc_native_store, which the module of a
+// post-link test only declares. Like the real one, it uses the address as an
+// integer. The call in it shows where a check got inlined.
+static void define_stand_in_store_check(llvm::Module& module)
+{
+  link_ir(module, R"(
+    declare void @store_check_stand_in(i64)
+    define void @ponyint_gc_native_store(ptr %address) {
+      %integer = ptrtoint ptr %address to i64
+      call void @store_check_stand_in(i64 %integer)
+      ret void
+    }
+  )");
+}
+
+// The methods of "other" only get inlined into Main's at link time.
+TEST_F(CodegenOptimisationTest, PostLinkRemovesStoreChecksOnlyOfNewObjects)
+{
+  const char* other =
+    "class val Payload\n"
+    "  let x: U64\n"
+    "  new val create(x': U64) => x = x'\n"
+    "struct Slot\n"
+    "  var a: Payload\n"
+    "  new create(a': Payload) => a = a'\n"
+    "  fun ref set(a': Payload) => a = a'\n"
+    "primitive Slots\n"
+    "  fun make(p: Payload): Slot => Slot(p)\n"
+    "  fun \\noinline\\ fill(s: Slot, p: Payload, n: USize) =>\n"
+    "    var i: USize = 0\n"
+    "    while i < n do\n"
+    "      s.set(p)\n"
+    "      i = i + 1\n"
+    "    end\n";
+  const char* src =
+    "use \"other\"\n"
+    "use @foreign_slot[NullablePointer[Slot]]()\n"
+    "actor Main\n"
+    "  let _p: Payload = Payload(1)\n"
+    "  let _q: Payload = Payload(2)\n"
+    "  let _kept: Slot = Slot(Payload(3))\n"
+    "  new create(env: Env) => run(env, env.args.size())\n"
+    "  be run(env: Env, n: USize) =>\n"
+    "    Slots.fill(_kept, _p, n)\n"
+    "    let t = new_set(n) + new_returned(n) + old_kept(n) + old_foreign(n)\n"
+    "    env.out.print(t.string())\n"
+    "  fun \\noinline\\ new_set(n: USize): U64 =>\n"
+    "    let s = Slot(_p)\n"
+    "    s.set(if n == 1 then _p else _q end)\n"
+    "    s.a.x\n"
+    "  fun \\noinline\\ new_returned(n: USize): U64 =>\n"
+    "    let s = Slots.make(_p)\n"
+    "    s.a = if n == 1 then _p else _q end\n"
+    "    s.a.x\n"
+    "  fun \\noinline\\ ref old_kept(n: USize): U64 =>\n"
+    "    _kept.set(if n == 1 then _p else _q end)\n"
+    "    _kept.a.x\n"
+    "  fun \\noinline\\ old_foreign(n: USize): U64 =>\n"
+    "    try\n"
+    "      let s = @foreign_slot()()?\n"
+    "      s.set(if n == 1 then _p else _q end)\n"
+    "      s.a.x\n"
+    "    else\n"
+    "      0\n"
+    "    end";
+  module_add_magic_src("other", other, &opt);
+  set_builtin(nullptr);
+  // ThinLTO gives a function that it imports the second linkage, and drops its
+  // body after the inliner.
+  for(auto linkage : {llvm::GlobalValue::ExternalLinkage,
+    llvm::GlobalValue::AvailableExternallyLinkage})
+  {
+    SCOPED_TRACE(linkage == llvm::GlobalValue::ExternalLinkage ?
+      "defined" : "imported");
+    auto prepare = [&](llvm::Module& module)
+    {
+      ASSERT_NO_FATAL_FAILURE(define_stand_in_store_check(module));
+      auto* check = module.getFunction("ponyint_gc_native_store");
+      ASSERT_NE(nullptr, check);
+      ASSERT_FALSE(check->isDeclaration());
+      check->setLinkage(linkage);
+      // `inspect` proves nothing unless the setter still has its check here.
+      size_t setters = 0;
+      for(auto& function : module)
+        if(function.getName().contains("Slot_ref_set_"))
+          setters += count_store_checks(function);
+      EXPECT_EQ(1u, setters);
+    };
+    auto inspect = [](llvm::Module& module, Lto)
+    {
+      struct { const char* name; bool checked; } methods[] = {
+        {"_new_set_", false}, {"_new_returned_", false}, {"_old_kept_", true},
+        {"_old_foreign_", true}, {"_fill_", true}};
+      for(auto& method : methods)
+      {
+        SCOPED_TRACE(method.name);
+        // LLVM merges the copies of a method for each receiver capability. All
+        // but one only call the other.
+        size_t inlined = 0;
+        size_t found = 0;
+        for(auto& function : module)
+        {
+          if(function.isDeclaration() ||
+            !function.getName().contains(method.name))
+            continue;
+          found++;
+          for(auto& inst : llvm::instructions(function))
+            if(auto* call = llvm::dyn_cast<llvm::CallBase>(&inst))
+              if(auto* callee = call->getCalledFunction())
+                inlined += callee->getName() == "store_check_stand_in";
+          if(!method.checked)
+            EXPECT_EQ(0u, count_alloc_calls(function));
+          EXPECT_EQ(0u, count_store_checks(function));
+        }
+        EXPECT_EQ(method.checked, inlined > 0);
+        EXPECT_GT(found, 0u);
+      }
+    };
+    DO(post_link(src, inspect, RootCopies::made, Modules::all, prepare));
+  }
+}
+
+// Runs `passes` on a module read from the IR text `ir`.
+static std::unique_ptr<llvm::Module> run_on_ir(llvm::LLVMContext& context,
+  const char* ir, llvm::ModulePassManager& passes)
+{
+  llvm::SMDiagnostic err;
+  auto module = llvm::parseAssemblyString(ir, err, context);
+  EXPECT_NE(nullptr, module) << err.getMessage().str();
+  if(module == nullptr)
+    return nullptr;
+  llvm::PassBuilder PB;
+  llvm::LoopAnalysisManager LAM;
+  llvm::FunctionAnalysisManager FAM;
+  llvm::CGSCCAnalysisManager CGAM;
+  llvm::ModuleAnalysisManager MAM;
+  PB.registerModuleAnalyses(MAM);
+  PB.registerCGSCCAnalyses(CGAM);
+  PB.registerFunctionAnalyses(FAM);
+  PB.registerLoopAnalyses(LAM);
+  PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
+  passes.run(*module, MAM);
+  EXPECT_FALSE(llvm::verifyModule(*module, &llvm::errs()));
+  return module;
+}
+
+TEST_F(CodegenOptimisationTest, KeepsStoreChecksThatInliningCanDecide)
+{
+  const char* ir = R"(
+    define void @ponyint_gc_native_store(ptr %address) { ret void }
+    define ptr @method(ptr %s) #0 { ret ptr %s }
+    declare ptr @c_function()
+    define void @argument(ptr %s) {
+      %field = getelementptr inbounds i8, ptr %s, i64 8
+      call void @ponyint_gc_native_store(ptr %field)
+      ret void
+    }
+    define void @method_result(ptr %s) {
+      %r = call ptr @method(ptr %s)
+      call void @ponyint_gc_native_store(ptr %r)
+      ret void
+    }
+    define ptr @runtime_function() { ret ptr null }
+    define void @runtime_result() {
+      %r = call ptr @runtime_function()
+      call void @ponyint_gc_native_store(ptr %r)
+      ret void
+    }
+    define void @method_result_in_loop(ptr %s, i1 %more) {
+    entry:
+      br label %body
+    body:
+      %r = call ptr @method(ptr %s)
+      call void @ponyint_gc_native_store(ptr %r)
+      br i1 %more, label %body, label %done
+    done:
+      ret void
+    }
+    define void @method_result_before_loop(ptr %s, i1 %more) {
+    entry:
+      %r = call ptr @method(ptr %s)
+      br label %body
+    body:
+      call void @ponyint_gc_native_store(ptr %r)
+      br i1 %more, label %body, label %done
+    done:
+      ret void
+    }
+    define void @c_result() {
+      %r = call ptr @c_function()
+      call void @ponyint_gc_native_store(ptr %r)
+      ret void
+    }
+    define void @loaded(ptr %s) {
+      %p = load ptr, ptr %s
+      call void @ponyint_gc_native_store(ptr %p)
+      ret void
+    }
+    define void @argument_in_loop(ptr %s, i1 %more) {
+    entry:
+      br label %body
+    body:
+      call void @ponyint_gc_native_store(ptr %s)
+      br i1 %more, label %body, label %done
+    done:
+      ret void
+    }
+    attributes #0 = { "pony.generated" }
+  )";
+  llvm::LLVMContext context;
+  llvm::ModulePassManager passes;
+  passes.addPass(pony::KeepNativeStoreChecks());
+  auto module = run_on_ir(context, ir, passes);
+  ASSERT_NE(nullptr, module);
+  struct { const char* name; bool kept; } functions[] = {{"argument", true},
+    {"method_result", true}, {"c_result", false}, {"loaded", false},
+    {"argument_in_loop", false}, {"runtime_result", false},
+    {"method_result_in_loop", true}, {"method_result_before_loop", false}};
+  for(auto& function : functions)
+  {
+    SCOPED_TRACE(function.name);
+    size_t checks = 0;
+    for(auto& inst : llvm::instructions(*module->getFunction(function.name)))
+    {
+      auto* check = pony::as_native_store_check(inst);
+      if(check == nullptr)
+        continue;
+      checks++;
+      EXPECT_EQ(function.kept, check->isNoInline());
+    }
+    EXPECT_EQ(1u, checks);
+  }
+}
+
+TEST_F(CodegenOptimisationTest, InlinesKeptStoreChecksAndHoistsWhatItCan)
+{
+  // The address is the same in each iteration, so LICM can move the cast and
+  // the comparison out of the loop.
+  const char* ir = R"(
+    declare void @slow()
+    define void @ponyint_gc_native_store(ptr %address) {
+      %integer = ptrtoint ptr %address to i64
+      %null = icmp eq i64 %integer, 0
+      br i1 %null, label %set, label %done
+    set:
+      call void @slow()
+      br label %done
+    done:
+      ret void
+    }
+    define void @loop(ptr %s, ptr %v, i64 %n) {
+    entry:
+      br label %body
+    body:
+      %i = phi i64 [ 0, %entry ], [ %j, %body ]
+      call void @ponyint_gc_native_store(ptr %s) noinline
+      store ptr %v, ptr %s
+      %j = add i64 %i, 1
+      %more = icmp ult i64 %j, %n
+      br i1 %more, label %body, label %done
+    done:
+      ret void
+    }
+    define void @not_kept(ptr %s) {
+      call void @ponyint_gc_native_store(ptr %s)
+      ret void
+    }
+  )";
+  llvm::LLVMContext context;
+  llvm::ModulePassManager passes;
+  passes.addPass(llvm::createModuleToFunctionPassAdaptor(
+    pony::InlineNativeStoreChecks()));
+  auto module = run_on_ir(context, ir, passes);
+  ASSERT_NE(nullptr, module);
+  // KeepNativeStoreChecks didn't mark this one, so the pass leaves it.
+  EXPECT_EQ(1u, count_store_checks(*module->getFunction("not_kept")));
+  auto& loop = *module->getFunction("loop");
+  EXPECT_EQ(0u, count_store_checks(loop));
+  llvm::DominatorTree dominators(loop);
+  llvm::LoopInfo loops(dominators);
+  EXPECT_EQ(1u, loops.getLoopsInPreorder().size());
+  size_t casts = 0;
+  for(auto& inst : llvm::instructions(loop))
+  {
+    if(!llvm::isa<llvm::PtrToIntInst>(&inst))
+      continue;
+    casts++;
+    EXPECT_EQ(nullptr, loops.getLoopFor(inst.getParent()));
+  }
+  EXPECT_GT(casts, 0u);
 }
 
 // The function in `module` whose name starts with `prefix`, that has a loop
