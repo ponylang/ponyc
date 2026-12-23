@@ -34,7 +34,8 @@ typedef struct typecheck_frame_t
   ast_t* ifdef_cond;
   ast_t* ifdef_clause;
   // In the type of an object literal, the condition of the `ifdef` that the
-  // literal is written in. `ifdef_cond` has only the ones in the literal.
+  // literal is written in, a child of program_literal_ifdef's node.
+  // `ifdef_cond` has only the ones in the literal.
   ast_t* literal_ifdef_cond;
   ast_t* iftype_constraint;
   // Code under a narrowing condition: an iftype's then branch, or a guarded

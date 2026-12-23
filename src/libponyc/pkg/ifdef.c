@@ -618,6 +618,27 @@ ast_t* ifdef_enclosing_cond(typecheck_t* t, pass_opt_t* opt)
 }
 
 
+ast_t* ifdef_literal_value_cond(typecheck_t* t)
+{
+  ast_t* inner = t->frame->ifdef_cond;
+  ast_t* outer = NULL;
+
+  if((t->frame->literal_ifdef_cond != NULL) && (t->frame->def_arg == NULL))
+    outer = ast_sibling(t->frame->literal_ifdef_cond);
+
+  if((outer == NULL) || (ast_id(outer) == TK_NONE))
+    return ast_dup(inner);
+
+  if(inner == NULL)
+    return ast_dup(outer);
+
+  ast_t* both = ast_from(inner, TK_IFDEFAND);
+  ast_append(both, outer);
+  ast_append(both, inner);
+  return both;
+}
+
+
 bool ffi_get_decl(typecheck_t* t, ast_t* ast, ast_t** out_decl,
   pass_opt_t* opt)
 {
@@ -678,20 +699,8 @@ bool ifdef_excludes_literal(ast_t* def, pass_opt_t* opt)
 
   ast_t* literal_ifdef = program_literal_ifdef(def);
 
-  if((literal_ifdef == NULL) ||
-    ifdef_cond_eval(ast_child(literal_ifdef), opt))
-    return false;
-
-  // A default argument is copied to the calls that use it, and they can be in
-  // code for our target.
-  for(const anon_key_t* key = program_anon_key(def); key != NULL;
-    key = program_anon_key(key->enclosing))
-  {
-    if(key->slot == ANON_SLOT_PARAM_DEFAULT)
-      return false;
-  }
-
-  return true;
+  return (literal_ifdef != NULL) &&
+    !ifdef_cond_eval(ast_childidx(literal_ifdef, 1), opt);
 }
 
 
