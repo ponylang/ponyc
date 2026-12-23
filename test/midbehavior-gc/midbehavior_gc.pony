@@ -8,9 +8,10 @@ as the value a recursive call returns; and an array held across a recursive
 call that can use a native frame map.
 
 In deep recursion, in an optimized build: that the recursion doesn't use more of
-the stack at each level, and that the actor collects during it. Each level
-allocates. After its recursive call, it does nothing or only returns `this`.
-Also that an object that only such a recursion refers to stays alive.
+the stack at each level, and that the actor collects during it if its calls can
+become loops or jumps. Each level allocates. After its recursive call, it does
+nothing, or only returns a value that it already has. Also that an object that
+only such a recursion refers to stays alive.
 
 In loops, where an optimized build keeps the referring object on the stack: an
 array that only a loop's iterator refers to; and an array that only an object

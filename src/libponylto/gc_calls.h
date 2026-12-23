@@ -35,7 +35,8 @@ bool isAllocationFunction(const llvm::Function* callee);
 
 // A collecting copy takes its ordinary method's parameters plus a trailing
 // pointer to its parent's frame (built by genfun_gc_target in
-// src/libponyc/codegen/genfun.c). Both passes below rely on this layout.
+// src/libponyc/codegen/genfun.c). It returns what the ordinary method returns,
+// or nothing if that's `None`. Both passes below rely on this layout.
 class OptimizeGcCalls
   : public llvm::PassInfoMixin<OptimizeGcCalls>
 {

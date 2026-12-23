@@ -825,6 +825,7 @@ LLVMValueRef gen_return(compile_t* c, ast_t* ast)
     codegen_scope_lifetime_end(c);
     genfun_build_ret(c, ret);
   } else {
+    gengc_exit_poll(c, value, expr, NULL);
     codegen_scope_lifetime_end(c);
     genfun_build_ret_void(c);
   }

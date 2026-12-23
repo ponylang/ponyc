@@ -31,6 +31,15 @@
 // call gets the attributes of the function it calls, so it has the mark.
 #define PONY_ATTR_GC_NEEDS_POLL "pony.gc.needs_poll"
 
+// Marks a call from a collecting copy to itself, to another copy in the same
+// recursive cycle, or to a dispatch that can call one. In that dispatch, it
+// marks the calls to recursive copies. The call has to become a loop or a jump,
+// so that the recursion doesn't overflow the stack. On x86, HeapToStack leaves
+// objects on the heap in a function with a marked call to another function: an
+// object on the stack can need more alignment than the stack has, and LLVM
+// makes no jump out of a function that aligns its stack.
+#define PONY_ATTR_GC_JUMP "pony.gc.jump"
+
 // Marks a call through a vtable that codegen didn't give PONY_ATTR_NOALLOC. It
 // only selects the text of NoAllocCheck's error. The value is
 // PONY_VIRTUAL_CALL_CAN_SEND if codegen found a behaviour that it can run.

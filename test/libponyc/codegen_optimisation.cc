@@ -4125,6 +4125,14 @@ TEST_F(CodegenOptimisationTest, CallInTailPositionPassesNoFrameAndIsATailCall)
       "    end\n    this", "Walker", 3},
     {"    if n > 0 then\n      WALK\n      return this\n    end\n"
       "    use_it(a)\n    this", "Walker", 2},
+    {"    if n > 0 then\n      WALK\n      this\n    else\n      this\n"
+      "    end", "Walker", 2},
+    // The same for a parameter.
+    {"    if n == 0 then return a end\n    WALK\n    a", "Array[U64]", 2},
+    {"    match n\n    | 0 => a\n    | 1 => use_it(a); a\n    else\n"
+      "      WALK\n      a\n    end", "Array[U64]", 3},
+    {"    if n == 0 then\n      a\n    else\n      WALK\n    end",
+      "Array[U64]", 2},
   };
   for(auto& program : programs)
   {
@@ -4251,6 +4259,20 @@ TEST_F(CodegenOptimisationTest, BranchPollsRootThisIfTheMethodReturnsIt)
   EXPECT_EQ(1u, rooted_result_polls("Walker$ref_walk_"));
 }
 
+TEST_F(CodegenOptimisationTest, BranchPollsRootAParameterThatIsReturned)
+{
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n, 1, Array[U64])\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64, m: U64, a: Array[U64]): Array[U64] =>\n"
+    "    if n > 0 then walk(n - 1, m, a) else Array[U64] end\n"
+    "    a";
+  TEST_COMPILE(src);
+  EXPECT_EQ(1u, rooted_result_polls("Walker$ref_walk_"));
+}
+
 TEST_F(CodegenOptimisationTest, BranchPollsRootThisAndAValueThatIsAssigned)
 {
   // The assignment can still read the value of the branch after its poll.
@@ -4333,7 +4355,6 @@ TEST_F(CodegenOptimisationTest, TryAroundACallThatKeepsThis)
 // With --mutate, a method can return `None` in place of `this`.
 TEST_F(CodegenOptimisationTest, ReturningThisInAMutatedMethodPassesTheFrame)
 {
-  opt.release = true;
   opt.mutate = true;
   std::string src = walk_program(
     "    if n == 0 then return this end\n    WALK\n    this", "Walker");
@@ -4342,7 +4363,6 @@ TEST_F(CodegenOptimisationTest, ReturningThisInAMutatedMethodPassesTheFrame)
   ASSERT_EQ(1u, copies.size());
   auto calls = self_calls(copies[0]);
   ASSERT_EQ(1u, calls.size());
-  EXPECT_FALSE(calls[0]->isTailCall());
   EXPECT_FALSE(passes_parent_frame(calls[0]));
 }
 
@@ -4367,60 +4387,39 @@ TEST_F(CodegenOptimisationTest, ActorThatReturnsThisAfterItselfIsATailCall)
   EXPECT_EQ(2u, polls_in("Main$ref_walk_", ".gc"));
 }
 
-TEST_F(CodegenOptimisationTest, ReturningThisAfterAnotherMethodPassesTheFrame)
-{
-  // other doesn't return `this`, so it can stop keeping it alive.
-  const char* src =
-    "actor Main\n"
-    "  new create(env: Env) => run(3)\n"
-    "  be run(n: U64) => Walker.walk(n)\n"
-    "class Walker\n"
-    "  fun \\noinline\\ ref walk(n: U64): Walker =>\n"
-    "    Array[U64]\n"
-    "    if n > 0 then other(n - 1) end\n"
-    "    this\n"
-    "  fun \\noinline\\ ref other(n: U64) =>\n"
-    "    Array[U64]\n"
-    "    if n > 0 then walk(n - 1) end";
-  opt.release = true;
-  TEST_COMPILE(src);
-  auto copies = functions_named("Walker$ref_walk_", ".gc");
-  ASSERT_EQ(1u, copies.size());
-  size_t calls = 0;
-  for(auto& inst : llvm::instructions(*copies[0]))
-  {
-    auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
-    if(call == nullptr || call->getCalledFunction() == nullptr ||
-      !call->getCalledFunction()->getName().starts_with("Walker$ref_other_"))
-      continue;
-    calls++;
-    EXPECT_FALSE(call->isTailCall());
-    EXPECT_FALSE(passes_parent_frame(call));
-  }
-  EXPECT_EQ(1u, calls);
-}
-
 TEST_F(CodegenOptimisationTest, CallNotInTailPositionPassesItsFrame)
 {
   opt.release = true;
-  // After each of these calls, something reads `a`, `b` or `this`, or can
+  // After each of these calls, something calls another method with `a`, or can
   // allocate.
   struct
   {
     const char* body;
     const char* result;
   } const programs[] = {
-    {"    if n == 0 then return a end\n    WALK\n    a", "Array[U64]"},
-    // The called copy can return another object, and not keep `this` alive.
-    {"    if n == 0 then return Walker end\n    WALK\n    this", "Walker"},
-    {"    if n > 0 then\n      WALK\n      return this\n    end\n    Walker",
-      "Walker"},
-    // It's the called copy's `this` that stays alive, not this one.
-    {"    if n == 0 then return this end\n    Walker.WALK\n    this", "Walker"},
     {"    if n == 0 then return end\n    WALK\n    use_it(a)", "None"},
+    {"    if n == 0 then return end\n    WALK\n    a.push(n)", "None"},
+    {"    if n == 0 then return end\n    WALK\n    ignores(a)\n"
+      "  fun ignores(a: Array[U64]) => None", "None"},
+    // LLVM can't make a loop if these use the result.
+    {"    if n > 0 then twice(WALK) else 0 end\n"
+      "  fun twice(x: U64): U64 => x + x", "U64"},
+    {"    if n > 0 then twice_plus(WALK) else 0 end\n"
+      "  fun twice_plus(x: U64): U64 => (x * 2) + 1", "U64"},
+    {"    if n > 0 then plus_two(WALK) else 0 end\n"
+      "  fun \\noinline\\ plus_two(x: U64): U64 => x + 2", "U64"},
+    {"    if n > 0 then plus_two(WALK) else 0 end\n"
+      "  fun plus_two(x: F64): F64 => x + 2", "F64"},
+    {"    if n > 0 then larger(WALK, n) else 0 end\n"
+      "  fun larger(x: U64, y: U64): U64 => if x > y then x else y end",
+      "U64"},
+    {"    if n > 0 then sum(WALK, count_it(a)) else 0 end\n"
+      "  fun sum(x: U64, y: U64): U64 => x + y", "U64"},
+    {"    match WALK\n    | let x: Array[U64] => x\n    | None => a\n    end",
+      "(Array[U64] | None)"},
+    {"    if n > 0 then allocates(WALK) else 0 end\n"
+      "  fun ref allocates(x: U64): U64 => Array[U64]; x + x", "U64"},
     {"    if n == 0 then return end\n    let r = WALK\n    use_it(a)", "None"},
-    {"    let b = Array[U64]\n    if n == 0 then return b end\n"
-      "    let r = WALK\n    b", "Array[U64]"},
     {"    if n == 0 then return Holder(a) end\n    WALK\n    Holder(a)",
       "Holder"},
     {"    if n == 0 then return end\n    WALK\n    f = f + 1", "None"},
@@ -4434,8 +4433,6 @@ TEST_F(CodegenOptimisationTest, CallNotInTailPositionPassesItsFrame)
       "Allocates"},
     {"    if n == 0 then return a end\n    g = WALK", "Array[U64]"},
     {"    if n > 0 then WALK end\n    use_it(a)", "None"},
-    // If the call doesn't run, `r` is still `a` when the branch polls.
-    {"    var r = a\n    if n > 0 then r = WALK end\n    r", "Array[U64]"},
     {"    try\n      if n == 9 then error end\n      if n > 0 then WALK end\n"
       "    then\n      use_it(a)\n    end", "None"},
     {"    try\n      if n == 9 then error end\n      if n > 0 then WALK end\n"
@@ -4508,19 +4505,327 @@ TEST_F(CodegenOptimisationTest, PartialCallInATryPassesItsFrame)
   }
 }
 
-TEST_F(CodegenOptimisationTest, CallAfterAddressOfALocalIsNotATailCall)
+// The calls that fn makes to walk and other.
+static std::vector<llvm::CallInst*> walker_calls(llvm::Function* fn)
+{
+  std::vector<llvm::CallInst*> calls;
+  for(auto& inst : llvm::instructions(*fn))
+  {
+    auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+    if(call == nullptr || call->getCalledFunction() == nullptr)
+      continue;
+    llvm::StringRef name = call->getCalledFunction()->getName();
+    if(name.starts_with("Walker$ref_walk_") ||
+      name.starts_with("Walker$ref_other_"))
+      calls.push_back(call);
+  }
+  return calls;
+}
+
+// On i386, all arguments are on the stack. A call to another method is only a
+// jump if they're all there already.
+static bool is_i386(const char* triple)
+{
+  return llvm::Triple(triple).getArch() == llvm::Triple::x86;
+}
+
+static bool is_collecting(llvm::CallInst* call)
+{
+  return call->getCalledFunction()->getName().contains(".gc");
+}
+
+// The method only reads a value that it already has after these calls. LLVM can
+// make a loop of an ordinary call then, but not of a collecting call. A debug
+// build makes no loops, so there it's a collecting call that keeps the value
+// alive.
+TEST_F(CodegenOptimisationTest, CallBeforeAReadIsOrdinaryInAReleaseBuild)
+{
+  struct
+  {
+    const char* body;
+    const char* result;
+  } const programs[] = {
+    // It's the called copy's `a` that stays alive, not this one.
+    {"    if n == 0 then return a end\n    walk(n - 1, Array[U64])\n    a",
+      "Array[U64]"},
+    // The called copy can return another object, and not keep `a` or `this`
+    // alive.
+    {"    if n == 0 then return Array[U64] end\n    WALK\n    a",
+      "Array[U64]"},
+    {"    if n == 0 then\n      Array[U64]\n    else\n      WALK\n      a\n"
+      "    end", "Array[U64]"},
+    {"    if n > 0 then\n      WALK\n      a\n    else\n      Array[U64]\n"
+      "    end", "Array[U64]"},
+    {"    match n\n    | 0 => Array[U64]\n    else\n      WALK\n      a\n"
+      "    end", "Array[U64]"},
+    {"    if n == 0 then return Walker end\n    WALK\n    this", "Walker"},
+    {"    if n > 0 then\n      WALK\n      return this\n    end\n    Walker",
+      "Walker"},
+    // It's the called copy's `this` that stays alive, not this one.
+    {"    if n == 0 then return this end\n    Walker.WALK\n    this", "Walker"},
+    {"    let b = Array[U64]\n    if n == 0 then return b end\n"
+      "    let r = WALK\n    b", "Array[U64]"},
+    // If the call doesn't run, `r` is still `a` when the branch polls.
+    {"    var r = a\n    if n > 0 then r = WALK end\n    r", "Array[U64]"},
+    // The inner `return` returns another object, and doesn't keep `this` alive.
+    {"    if n == 0 then\n"
+      "      return if f == 1 then return Array[U64] else this end\n"
+      "    end\n    WALK\n    this", "(Walker | Array[U64])"},
+    // LLVM can still make a loop if these run after the call.
+    {"    if n > 0 then plus_two(WALK) else 0 end\n"
+      "  fun plus_two(x: U64): U64 => x + 2", "U64"},
+    {"    if n > 0 then both(WALK, n) else 0 end\n"
+      "  fun both(x: U64, y: U64): U64 => x xor y", "U64"},
+    {"    if n > 0 then WALK end\n    nothing()\n  fun nothing() => None",
+      "None"},
+    {"    match WALK\n    | let x: Array[U64] => x\n"
+      "    | let x: None => x\n    end", "(Array[U64] | None)"},
+    // other could keep `this` or `a` alive, but that isn't checked.
+    {"    if n > 0 then other(n - 1, a) end\n    this\n"
+      "  fun ref other(n: U64, a: Array[U64]): Walker =>\n"
+      "    Array[U64]\n    if n > 0 then walk(n - 1, a) end\n    this",
+      "Walker"},
+    {"    if n > 0 then other(n - 1, a) end\n    a\n"
+      "  fun ref other(n: U64, a: Array[U64]): Array[U64] =>\n"
+      "    Array[U64]\n    if n > 0 then walk(n - 1, a) end\n    a",
+      "Array[U64]"},
+  };
+  for(auto& program : programs)
+  {
+    SCOPED_TRACE(program.body);
+    std::string src = walk_program(program.body, program.result);
+    for(bool release : {true, false})
+    {
+      SCOPED_TRACE(release);
+      opt.release = release;
+      TEST_COMPILE(src.c_str());
+      auto copies = functions_named("Walker$ref_walk_", ".gc");
+      ASSERT_EQ(1u, copies.size());
+      auto calls = walker_calls(copies[0]);
+      ASSERT_EQ(1u, calls.size());
+      EXPECT_EQ(!release, is_collecting(calls[0]));
+      if(!release)
+        EXPECT_FALSE(passes_parent_frame(calls[0]));
+    }
+  }
+}
+
+// The method returns right after these calls, but LLVM can't be sure to make a
+// jump of a collecting call.
+TEST_F(CodegenOptimisationTest, CallThatCannotBeAJumpIsOrdinary)
 {
   opt.release = true;
-  // The foreign function can have kept the address of `x`.
-  std::string src = walk_program("    var x: U64 = n\n"
-    "    @keep(addressof x)\n"
-    "    if n == 0 then 7 else WALK end", "U64");
-  TEST_COMPILE(src.c_str());
+  struct
+  {
+    const char* body;
+    const char* result;
+  } const programs[] = {
+    {"    var i: U64 = 0\n"
+      "    while i > n do i = i + 1; 5 else WALK end", "U64"},
+    {"    var i: U64 = 0\n"
+      "    repeat i = i + 1; if n == 0 then break 5 end; continue\n"
+      "    until i > n else WALK end", "U64"},
+    // The foreign function can have kept the address of `x`.
+    {"    var x: U64 = n\n    @keep(addressof x)\n"
+      "    if n == 0 then 7 else WALK end", "U64"},
+    // No target passes this many arguments in registers.
+    {"    if n == 0 then 7 else other(n, a, 1, 2, 3, 4, 5, 6, 7, 8) end\n"
+      "  fun ref other(n: U64, a: Array[U64], b: U64, c: U64, d: U64, e: U64,\n"
+      "    f': U64, g': U64, h: U64, i: U64): U64\n  =>\n"
+      "    Array[U64]\n    walk(n - 1, a) + b + c + d + e + f' + g' + h + i",
+      "U64"},
+    // Some targets return this tuple in memory that belongs to the caller.
+    {"    if n == 0 then (n, n, n, n) else other(n - 1, a) end\n"
+      "  fun ref other(n: U64, a: Array[U64]): (U64, U64, U64, U64) =>\n"
+      "    Array[U64]\n    if n == 0 then (n, n, n, n) else walk(n, a) end",
+      "(U64, U64, U64, U64)"},
+    // LLVM would have to return 7 after the jump.
+    {"    if n > 0 then other(n - 1, a) end\n    7\n"
+      "  fun ref other(n: U64, a: Array[U64]): U64 =>\n"
+      "    Array[U64]\n    if n > 0 then walk(n - 1, a) end\n    7", "U64"},
+    // The result has to be boxed.
+    {"    if n == 0 then None else other(n - 1, a) end\n"
+      "  fun ref other(n: U64, a: Array[U64]): U64 =>\n"
+      "    Array[U64]\n    walk(n, a)\n    7", "(U64 | None)"},
+  };
+  for(auto& program : programs)
+  {
+    SCOPED_TRACE(program.body);
+    std::string src = walk_program(program.body, program.result);
+    TEST_COMPILE(src.c_str());
+    auto copies = functions_named("Walker$ref_walk_", ".gc");
+    ASSERT_EQ(1u, copies.size());
+    auto calls = walker_calls(copies[0]);
+    ASSERT_EQ(1u, calls.size());
+    EXPECT_FALSE(is_collecting(calls[0]));
+  }
+}
+
+// On x86, an argument on the stack has to be there already, and can't be a
+// tuple. On Arm, it only has to need no more of the stack than the caller's.
+TEST_F(CodegenOptimisationTest, CallWithArgumentsOnTheStackCollectsIfTheyFit)
+{
+  opt.release = true;
+  struct
+  {
+    const char* last;
+    const char* args;
+    bool x86_64;
+  } const programs[] = {
+    {"U64", "a, b, c, d, e, f, g, h", true},
+    {"U64", "b, c, d, e, f, g, a, h", false},
+    {"(U64, U64)", "a, b, c, d, e, f, g, h", false}};
+  for(auto& program : programs)
+  {
+    SCOPED_TRACE(program.args);
+    SCOPED_TRACE(program.last);
+    std::string args = program.args;
+    std::string params = std::string("(n: U64, a: U64, b: U64, c: U64,\n"
+      "    d: U64, e: U64, f: U64, g: U64, h: ") + program.last + "): U64\n"
+      "  =>\n"
+      "    Array[U64]\n";
+    std::string h = program.last[0] == '(' ? "(8, 9)" : "8";
+    std::string src = "actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) => Walker.walk(n, 1, 2, 3, 4, 5, 6, 7, " + h + ")\n"
+      "class Walker\n"
+      "  fun ref walk" + params +
+      "    if n == 0 then a else other(n - 1, " + args + ") end\n"
+      "  fun ref other" + params +
+      "    if n == 0 then b else walk(n - 1, " + args + ") end";
+    TEST_COMPILE(src.c_str());
+    auto copies = functions_named("Walker$ref_walk_", ".gc");
+    ASSERT_EQ(1u, copies.size());
+    auto calls = walker_calls(copies[0]);
+    ASSERT_EQ(1u, calls.size());
+    // `n - 1` isn't in a register on i386.
+    llvm::Triple triple(opt.triple);
+    bool fits = triple.isAArch64() || triple.isARM() ||
+      (triple.getArch() == llvm::Triple::x86_64 && program.x86_64);
+    EXPECT_EQ(fits, is_collecting(calls[0]));
+  }
+}
+
+// The dispatch is inlined later. The call in it then has to be a jump too.
+TEST_F(CodegenOptimisationTest, CallInATailDispatchIsMarkedAsAJump)
+{
+  opt.release = true;
+  // Two methods with the same result, and one that returns nothing. After that
+  // one, the dispatch would have to return `None`.
+  for(const char* result : {"(String | None)", "None"})
+  {
+    SCOPED_TRACE(result);
+    std::string src = std::string("actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) => Walker.walk(n, if n > 2 then Deep else Named end)\n"
+      "interface Visitor\n"
+      "  fun ref step(n: U64, w: Walker): (String | None)\n"
+      "class Deep\n"
+      "  fun ref step(n: U64, w: Walker): ") + result + " =>\n"
+      "    Array[U64]\n"
+      "    if n > 0 then w.walk(n - 1, this) end\n"
+      "class Named\n"
+      "  fun ref step(n: U64, w: Walker): (String | None) => \"x\"\n"
+      "class Walker\n"
+      "  fun ref walk(n: U64, v: Visitor): (String | None) =>\n"
+      "    Array[U64]\n"
+      "    v.step(n, this)";
+    TEST_COMPILE(src.c_str());
+    bool jumps = (std::string(result) != "None") && !is_i386(opt.triple);
+    auto dispatches = functions_named("step", ".gc.tail_dispatch");
+    ASSERT_EQ(jumps ? 1u : 0u, dispatches.size());
+    if(!jumps)
+      continue;
+    size_t marked = 0;
+    for(auto& inst : llvm::instructions(*dispatches[0]))
+      if(auto* call = llvm::dyn_cast<llvm::CallInst>(&inst))
+        if(call->getAttributes().hasFnAttr(PONY_ATTR_GC_JUMP) &&
+          call->isTailCall())
+          marked++;
+    EXPECT_EQ(1u, marked);
+  }
+}
+
+// If the copy returned `None`, the return would be more work after the call.
+TEST_F(CodegenOptimisationTest, CopyOfAMethodThatReturnsNoneReturnsNothing)
+{
+  opt.release = true;
+  const char* src =
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n)\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64) =>\n"
+    "    Array[U64]\n"
+    "    if n == 9 then return end\n"
+    "    if n > 0 then other(n - 1) end\n"
+    "  fun ref other(n: U64) =>\n"
+    "    Array[U64]\n"
+    "    if n > 0 then walk(n - 1) end";
+  TEST_COMPILE(src);
   auto copies = functions_named("Walker$ref_walk_", ".gc");
   ASSERT_EQ(1u, copies.size());
-  auto calls = self_calls(copies[0]);
-  ASSERT_EQ(1u, calls.size());
-  EXPECT_FALSE(calls[0]->isTailCall());
+  EXPECT_TRUE(copies[0]->getReturnType()->isVoidTy());
+  size_t jumps = 0;
+  for(auto& inst : llvm::instructions(*copies[0]))
+  {
+    auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+    if(call != nullptr && call->getCalledFunction() != nullptr &&
+      call->getCalledFunction()->getName().starts_with("Walker$ref_other_") &&
+      call->isTailCall() && passes_parent_frame(call))
+      jumps++;
+  }
+  bool i386 = is_i386(opt.triple);
+  EXPECT_EQ(i386 ? 0u : 1u, jumps);
+  // The entry, `return`, and the path without a call. An ordinary call doesn't
+  // poll, so the path with the call does.
+  EXPECT_EQ(i386 ? 4u : 3u, polls_in("Walker$ref_walk_", ".gc"));
+}
+
+// On x86, an object on the stack can stop LLVM from making a jump of the call.
+TEST_F(CodegenOptimisationTest, ObjectStaysOnTheHeapInAMethodWithAJump)
+{
+  for(const char* next : {"other", "walk"})
+  {
+    SCOPED_TRACE(next);
+    opt.release = true;
+    std::string src = std::string("actor Main\n"
+      "  new create(env: Env) => run(3)\n"
+      "  be run(n: U64) => Walker.walk(n)\n"
+      "class Pair\n"
+      "  var a: U64\n"
+      "  new create(a': U64) => a = a'\n"
+      "class Walker\n"
+      "  fun \\noinline\\ ref walk(n: U64): U64 =>\n"
+      "    let p = Pair(n)\n"
+      "    use_it(p)\n"
+      "    if n == 0 then 7 else ") + next + "(n - 1) end\n"
+      "  fun \\noinline\\ ref other(n: U64): U64 => walk(n)\n"
+      "  fun \\noinline\\ use_it(p: Pair box) => None";
+    TEST_COMPILE(src.c_str());
+    DO(optimise());
+    DO(run_function_attrs());
+    DO(run_heap_to_stack());
+    auto copies = functions_named("Walker$ref_walk_", ".gc");
+    ASSERT_EQ(1u, copies.size());
+    size_t on_heap = 0;
+    size_t on_stack = 0;
+    for(auto& inst : llvm::instructions(*copies[0]))
+    {
+      auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst);
+      if(store == nullptr || store->getValueOperand()->getName() != "Pair$Desc")
+        continue;
+      if(llvm::isa<llvm::AllocaInst>(store->getPointerOperand()))
+        on_stack++;
+      else
+        on_heap++;
+    }
+    // A call that a method makes to itself becomes a loop.
+    bool jumps = (std::string(next) == "other") &&
+      llvm::Triple(opt.triple).getArch() == llvm::Triple::x86_64;
+    EXPECT_EQ(jumps ? 1u : 0u, on_heap);
+    EXPECT_EQ(jumps ? 0u : 1u, on_stack);
+  }
 }
 
 TEST_F(CodegenOptimisationTest, BranchAfterARecursiveBranchPolls)
@@ -4640,6 +4945,34 @@ TEST_F(CodegenOptimisationTest, DispatchPollsAfterATargetThatDoesNot)
     "    Walker.walk(n, v)";
   TEST_COMPILE(src);
   EXPECT_EQ(1u, polls_in("Walker$ref_walk_", ".gc"));
+  EXPECT_EQ(2u, polls_in("step", ".gc.tail_dispatch"));
+}
+
+// The copy of Loops' step returns nothing, and the dispatch returns `None`.
+TEST_F(CodegenOptimisationTest, DispatchPollsAfterATargetThatReturnsNothing)
+{
+  const char* src =
+    "interface Visitor\n"
+    "  fun ref step(n: U64, w: Walker): (String | None)\n"
+    "class Deep\n"
+    "  fun ref step(n: U64, w: Walker): (String | None) =>\n"
+    "    if n == 0 then None else w.walk(n - 1, this) end\n"
+    "class Loops\n"
+    "  fun ref step(n: U64, w: Walker) =>\n"
+    "    var i: U64 = 0\n"
+    "    while i < n do\n"
+    "      Array[U64]\n"
+    "      i = i + 1\n"
+    "    end\n"
+    "class Walker\n"
+    "  fun ref walk(n: U64, v: Visitor): (String | None) =>\n"
+    "    Array[U64]\n"
+    "    v.step(n, this)\n"
+    "actor Main\n"
+    "  new create(env: Env) => run(3)\n"
+    "  be run(n: U64) => Walker.walk(n, if n > 2 then Deep else Loops end)";
+  TEST_COMPILE(src);
+  // After Loops' step, and after the ordinary call for any other type.
   EXPECT_EQ(2u, polls_in("step", ".gc.tail_dispatch"));
 }
 

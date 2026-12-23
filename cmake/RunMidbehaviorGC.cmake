@@ -377,7 +377,9 @@ foreach(mode debug release)
             WORKING_DIRECTORY "${dir}"
             COMMAND_ERROR_IS_FATAL ANY)
         foreach(behavior count return_nothing build after_another_call dispatch
-            return_this return_this_often return_pointer)
+            return_this return_parameter keep_an_object return_none_in_turns
+            maybe_return_none maybe_return_none_deep return_this_often
+            return_pointer)
             check_behavior_sweeps("${trace}" _DeepRecursion ${behavior} TRUE)
         endforeach()
         file(REMOVE "${trace}")
