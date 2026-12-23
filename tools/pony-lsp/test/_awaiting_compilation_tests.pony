@@ -910,7 +910,12 @@ actor \nodoc\ _AwaitingClient is (Channel & RequestSender & LspCompiler)
     for (dir, dependency) in dependencies.values() do
       modules.push(
         ws.ModuleData(
-          dir, _path(dir), [_path(dependency)], ws.InProject, _path("").path))
+          dir,
+          _path(dir),
+          [_path(dependency)],
+          ws.InProject,
+          _path("").path,
+          _path("").path))
     end
     let folders = ws.WorkspaceFolders(FileAuth(_h.env.root), consume paths)
     _manager.set_folders(folders, consume modules)

@@ -99,7 +99,8 @@ class \nodoc\ iso _LinkedFoldersTest is WsUnitTest
           _DependenciesCompiler(h, dependency, action))
       let modules = recover trn Array[ws.ModuleData] end
       for folder in folders.folders.values() do
-        modules.append(ws.WorkspaceScanner(FakeChannel).scan(folder.path))
+        let scanner = ws.WorkspaceScanner(auth, FakeChannel)
+        modules.append(scanner.scan(folder.path))
       end
       manager.set_folders(folders, consume modules)
       manager.did_open(

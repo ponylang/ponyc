@@ -21,6 +21,19 @@ primitive \nodoc\ _WorkspaceScannerTests is TestList
     test(WsTest(_ScannerDiamondTest))
     test(WsTest(_ScannerLayoutTest.broken_dependency()))
     test(WsTest(_ScannerLayoutTest.between()))
+    test(WsTest(_ScannerLayoutTest.outside()))
+    test(WsTest(_ScannerLayoutTest.outside_module()))
+    test(WsTest(_ScannerLayoutTest.outside_cycle()))
+    test(WsTest(_ScannerLayoutTest.absolute()))
+    test(WsTest(_ScannerLayoutTest.repository_subdirectory()))
+    test(WsTest(_ScannerOutsideSharedTest.with_lib()))
+    test(WsTest(_ScannerOutsideSharedTest.without_lib()))
+    test(WsTest(_ScannerOutsideDirectoryTest))
+    test(WsTest(_ScannerLayoutTest.enclosing()))
+    test(WsTest(_ScannerLayoutTest.enclosing_scanned()))
+    test(_CombineModulesTest)
+    test(WsTest(_ScannerNestedCorralTest))
+    ifdef not windows then test(WsTest(_ScannerNetworkProjectTest)) end
     ifdef not windows then
       // On Windows, neither the compiler nor the server resolves symlinks.
       test(WsTest(_ScannerLinkedPackageTest))
@@ -68,7 +81,9 @@ class \nodoc\ iso _WorkspaceWithCorralJSONTest is WsUnitTest
       .file("main.pony", PonyMainSrc())
 
   fun apply(workspace: FilePath, h: TestHelper) ? =>
-    let scanner = WorkspaceScanner.create(FakeChannel.with_stdout(h.env.out))
+    let scanner =
+      WorkspaceScanner(
+        FileAuth(h.env.root), FakeChannel.with_stdout(h.env.out))
     let packages = scanner.scan(workspace)
     // assert we found foo and dependency package1 (with dependencies)
     let p1_name = "github_com_ponylang_package1"
@@ -187,7 +202,8 @@ class \nodoc\ iso _WorkspaceWithCorralAndTransitiveDeps is WsUnitTest
 
   fun apply(workspace: FilePath, h: TestHelper) ? =>
     let scanner =
-      WorkspaceScanner.create(FakeChannel.with_stdout(h.env.out))
+      WorkspaceScanner(
+        FileAuth(h.env.root), FakeChannel.with_stdout(h.env.out))
     let modules = recover ref scanner.scan(workspace).clone() end
     Sort[Array[ModuleData val], ModuleData val](modules)
 
@@ -311,7 +327,8 @@ class \nodoc\ iso _WorkspaceWithCorralAndCyclicDependencies is WsUnitTest
 
   fun apply(workspace: FilePath, h: TestHelper) ? =>
     let scanner =
-      WorkspaceScanner.create(FakeChannel.with_stdout(h.env.out))
+      WorkspaceScanner(
+        FileAuth(h.env.root), FakeChannel.with_stdout(h.env.out))
     let modules = recover ref scanner.scan(workspace).clone() end
     Sort[Array[ModuleData val], ModuleData val](modules)
     // debugging
@@ -385,7 +402,8 @@ class \nodoc\ iso _WorkspaceWithBrokenCorral is WsUnitTest
 
   fun apply(workspace: FilePath, h: TestHelper) ? =>
     let scanner =
-      WorkspaceScanner.create(FakeChannel.with_stdout(h.env.out))
+      WorkspaceScanner(
+        FileAuth(h.env.root), FakeChannel.with_stdout(h.env.out))
     let modules = recover ref scanner.scan(workspace).clone() end
     Sort[Array[ModuleData val], ModuleData val](modules)
     // debugging
@@ -405,44 +423,38 @@ class \nodoc\ iso _WorkspaceWithBrokenCorral is WsUnitTest
     AssertDependenciesEq(h, [], p0.dependencies)
 
 class \nodoc\ iso _WorkspaceWithEscapingCorralPackagePaths is WsUnitTest
+  """
+  Entries in `packages` that aren't a package of the project are ignored: one
+  outside of the project, one that doesn't exist, and one that isn't a string.
+  The others and the dependencies are still found.
+  """
   fun name(): String => "workspace/scanner/escaping_packages"
 
   fun setup_workspace(ws: WorkspaceBuilder) =>
-    ws.file(
+    ws.dir("outside").file("main.pony", PonyMainSrc())
+    let app = ws.dir("app")
+    app.file(
       "corral.json",
       """
       {
-        "packages": ["../../evil/escape"],
-        "deps": [
-          {
-            "locator": "github.com/ponylang/package2.git",
-            "version": "1.2.3"
-          }
-        ],
-        "info": {
-          "description": "ws-test-broken",
-          "homepage": "",
-          "license": "",
-          "documentation_url": "",
-          "version": "0.2.0",
-          "name": "ws-test-broken"
-        }
+        "packages": ["../outside", "missing", 1, "last"],
+        "deps": [{"locator": "github.com/ponylang/package2.git"}]
       }
-    """)
-    ws.dir("_corral").dir("github_com_ponylang_package2").file("main.pony", PonyMainSrc()) // should be ignored
+      """)
+    app.dir("last").file("main.pony", PonyMainSrc())
 
-  fun apply(workspace: FilePath, h: TestHelper) =>
-    let scanner =
-      WorkspaceScanner.create(FakeChannel.with_stdout(h.env.out))
-    let modules = recover ref scanner.scan(workspace).clone() end
-    Sort[Array[ModuleData val], ModuleData val](modules)
-    // debugging
-    for module in modules.values() do
-      h.log(module.string())
-    end
-
-    // assert we found no module
-    h.assert_eq[USize](0, modules.size())
+  fun apply(workspace: FilePath, h: TestHelper) ? =>
+    h.long_test(20_000_000_000)
+    let app = workspace.canonical()?.join("app")?
+    let channel = _LogCounter(h, "Ignoring package ")
+    let modules = WorkspaceScanner(FileAuth(h.env.root), channel).scan(app)
+    channel.expect(3)
+    h.assert_eq[USize](1, modules.size())
+    h.assert_eq[String](app.join("last")?.path, modules(0)?.folder.path)
+    AssertDependenciesEq(
+      h,
+      [app.join("_corral/github_com_ponylang_package2")?],
+      modules(0)?.dependencies)
 
 class \nodoc\ iso _WorkspaceWithoutCorral is WsUnitTest
   fun name(): String => "workspace/scanner/no_corral"
@@ -456,7 +468,8 @@ class \nodoc\ iso _WorkspaceWithoutCorral is WsUnitTest
 
   fun apply(workspace: FilePath, h: TestHelper) ? =>
     let scanner =
-      WorkspaceScanner.create(FakeChannel.with_stdout(h.env.out))
+      WorkspaceScanner(
+        FileAuth(h.env.root), FakeChannel.with_stdout(h.env.out))
     let modules = recover ref scanner.scan(workspace).clone() end
     Sort[Array[ModuleData val], ModuleData val](modules)
     // debugging
@@ -528,7 +541,8 @@ class \nodoc\ iso _WorkspaceWithoutCorralDir is WsUnitTest
 
   fun apply(workspace: FilePath, h: TestHelper) ? =>
     let scanner =
-      WorkspaceScanner.create(FakeChannel.with_stdout(h.env.out))
+      WorkspaceScanner(
+        FileAuth(h.env.root), FakeChannel.with_stdout(h.env.out))
     let modules = recover ref scanner.scan(workspace).clone() end
     Sort[Array[ModuleData val], ModuleData val](modules)
     // debugging
@@ -562,7 +576,8 @@ class \nodoc\ iso _WorkspaceModuleAtRootTest is WsUnitTest
     let auth = FileAuth(h.env.root)
     for path in [workspace.path; workspace.path + "/"].values() do
       let folder = WorkspaceFolders(auth, [path]).folders(0)?.path
-      let modules = WorkspaceScanner(FakeChannel).scan(folder)
+      let scanner = WorkspaceScanner(FileAuth(h.env.root), FakeChannel)
+      let modules = scanner.scan(folder)
       h.assert_eq[USize](1, modules.size())
       h.assert_eq[String](Path.base(workspace.path), modules(0)?.name)
     end
@@ -594,7 +609,8 @@ class \nodoc\ iso _ScannerLinkedPackageTest is WsUnitTest
     h.assert_true(elsewhere.symlink(proj.join("foo")?))
     let dep = proj.join("_corral/github_com_ponylang_dep")?
     var found = false
-    for data in WorkspaceScanner(FakeChannel).scan(proj).values() do
+    let scanner = WorkspaceScanner(FileAuth(h.env.root), FakeChannel)
+    for data in scanner.scan(proj).values() do
       if data.name == "foo" then
         found = true
         h.assert_true(data.origin is LinkedFromProject)
@@ -672,7 +688,6 @@ class \nodoc\ iso _ScannerSharedPackageTest is WsUnitTest
     let expected = Array[FilePath]
     for apps in [_before; _after].values() do
       for app in apps.values() do
-        // The scanner rejects a project if a listed package doesn't exist.
         h.assert_true(foo.join("foo")?.symlink(root.join(app + "/foo")?))
         let dep = root.join(app + "/_corral/github_com_ponylang_foo")?
         if _as_dependency then h.assert_true(foo.symlink(dep)) end
@@ -684,7 +699,8 @@ class \nodoc\ iso _ScannerSharedPackageTest is WsUnitTest
       expected.push(foo.join("_corral/github_com_ponylang_bar")?)
     end
     var found = false
-    for data in WorkspaceScanner(FakeChannel).scan(root).values() do
+    let scanner = WorkspaceScanner(FileAuth(h.env.root), FakeChannel)
+    for data in scanner.scan(root).values() do
       if data.folder.path == foo.join("foo")?.path then
         found = true
         AssertDependenciesEq(h, expected, data.dependencies)
@@ -730,8 +746,9 @@ class \nodoc\ iso _ScannerProjectCycleTest is WsUnitTest
       end
     end
 
-    let channel = _CorralReads(h)
-    let modules = WorkspaceScanner(channel).scan(root)
+    // It logs this for each `corral.json` that it reads.
+    let channel = _LogCounter(h, "corral.json @ ")
+    let modules = WorkspaceScanner(FileAuth(h.env.root), channel).scan(root)
     h.assert_eq[USize](2, modules.size())
     for module in modules.values() do
       let resolved = Array[String]
@@ -743,22 +760,24 @@ class \nodoc\ iso _ScannerProjectCycleTest is WsUnitTest
     end
     channel.expect(4)
 
-actor \nodoc\ _CorralReads is Channel
+actor \nodoc\ _LogCounter is Channel
   """
-  Counts how many times a `corral.json` is read.
+  Counts the log messages that start with a text.
   """
   let _h: TestHelper
-  var _reads: USize = 0
+  let _start: String
+  var _count: USize = 0
 
-  new create(h: TestHelper) =>
+  new create(h: TestHelper, start: String) =>
     _h = h
+    _start = start
 
-  be expect(reads: USize) =>
-    _h.assert_eq[USize](reads, _reads)
+  be expect(count: USize) =>
+    _h.assert_eq[USize](count, _count)
     _h.complete(true)
 
   be log(data: String, message_type: MessageType = Debug) =>
-    if data.at("corral.json @ ") then _reads = _reads + 1 end
+    if data.at(_start) then _count = _count + 1 end
 
   be send(msg: Message val) => None
   be set_notifier(notifier: Notifier tag) => None
@@ -768,7 +787,8 @@ class \nodoc\ iso _ScannerLayoutTest is WsUnitTest
   """
   Checks the dependencies of one module in a workspace. All paths are relative
   to the workspace. Each project has one package in its directory. A symlink in
-  a project is also in the list of its packages.
+  a project is also in the list of its packages. In a locator, ROOT is the
+  workspace.
   """
   let _name: String
   let _projects: Array[(String, Array[String] val)] val
@@ -866,6 +886,89 @@ class \nodoc\ iso _ScannerLayoutTest is WsUnitTest
     _module = ""
     _expected = ["a"; "b"; "b/c"]
 
+  new iso outside() =>
+    """
+    The dependency lib is outside of the scanned project, and depends on other.
+    The locator of other is relative to lib, not to the scanned project.
+    """
+    _name = "outside"
+    _projects =
+      [("app", ["../libs/lib"]); ("libs/lib", ["../other"]); ("libs/other", [])]
+    _links = []
+    _scanned = "app"
+    _module = "app"
+    _expected = ["libs/lib"; "libs/other"]
+
+  new iso outside_module() =>
+    """
+    The package of a dependency outside of the scanned project has the
+    dependencies of its own project.
+    """
+    _name = "outside_module"
+    _projects =
+      [("app", ["../libs/lib"]); ("libs/lib", ["../other"]); ("libs/other", [])]
+    _links = []
+    _scanned = "app"
+    _module = "libs/lib"
+    _expected = ["libs/other"]
+
+  new iso outside_cycle() =>
+    """
+    Two projects next to each other are dependencies of each other.
+    """
+    _name = "outside_cycle"
+    _projects = [("a", ["../b"]); ("b", ["../a"])]
+    _links = []
+    _scanned = "a"
+    _module = "b"
+    _expected = ["a"; "b"]
+
+  new iso enclosing() =>
+    """
+    An example has the project around it as a dependency.
+    """
+    _name = "enclosing"
+    _projects = [("", ["github.com/x/y.git"]); ("examples/one", ["../.."])]
+    _links = []
+    _scanned = "examples/one"
+    _module = "examples/one"
+    _expected = [""; "examples/one/_corral/github_com_x_y"]
+
+  new iso enclosing_scanned() =>
+    """
+    The project around the example doesn't get the dependencies that are only in
+    the example's directory.
+    """
+    _name = "enclosing_scanned"
+    _projects = [("", ["github.com/x/y.git"]); ("examples/one", ["../.."])]
+    _links = []
+    _scanned = ""
+    _module = ""
+    _expected = ["_corral/github_com_x_y"]
+
+  new iso absolute() =>
+    """
+    The locator of a dependency is an absolute path.
+    """
+    _name = "absolute"
+    _projects = [("app", ["ROOT/lib"]); ("lib", [])]
+    _links = []
+    _scanned = "app"
+    _module = "app"
+    _expected = ["lib"]
+
+  new iso repository_subdirectory() =>
+    """
+    A dependency is in a subdirectory of a repository. The name of the directory
+    in `_corral` includes the subdirectory too.
+    """
+    _name = "repository_subdirectory"
+    _projects = [("", ["github.com/x/y.git/a/b"])]
+    _links = []
+    _scanned = ""
+    _module = ""
+    _expected = ["_corral/github_com_x_y_a_b/a/b"]
+
   fun name(): String => "workspace/scanner/corral/" + _name
 
   fun setup_workspace(builder: WorkspaceBuilder) =>
@@ -873,9 +976,12 @@ class \nodoc\ iso _ScannerLayoutTest is WsUnitTest
 
   fun apply(workspace: FilePath, h: TestHelper) ? =>
     let root = workspace.canonical()?
+    // In JSON, a backslash starts an escape sequence.
+    let root_text: String = root.path.clone() .> replace("\\", "/")
     for (dir, locators) in _projects.values() do
       let deps = Array[String]
-      for locator in locators.values() do
+      for locator' in locators.values() do
+        let locator: String = locator'.clone() .> replace("ROOT", root_text)
         deps.push("{\"locator\": \"" + locator + "\"}")
       end
       let path = _join(root, dir)
@@ -901,9 +1007,8 @@ class \nodoc\ iso _ScannerLayoutTest is WsUnitTest
     let expected = Array[String]
     for path in _expected.values() do expected.push(_join(root, path).path) end
     var found = false
-    for module in
-      WorkspaceScanner(FakeChannel).scan(_join(root, _scanned)).values()
-    do
+    let scanner = WorkspaceScanner(FileAuth(h.env.root), FakeChannel)
+    for module in scanner.scan(_join(root, _scanned)).values() do
       if module.folder.path == _join(root, _module).path then
         found = true
         let paths = Array[String]
@@ -921,6 +1026,226 @@ class \nodoc\ iso _ScannerLayoutTest is WsUnitTest
 
   fun _write(path: FilePath, text: String) ? =>
     with file = CreateFile(path) as File do file.write(text) end
+
+class \nodoc\ iso _ScannerOutsideSharedTest is WsUnitTest
+  """
+  Several projects next to each other have the project lib as a dependency. lib
+  has a dependency in a repository.
+  """
+  // The order in which the projects are found depends on the file system. In
+  // `with_lib`, lib is between these in the order of their names and of their
+  // creation.
+  let _apps: Array[String] val = ["a_app"; "b_app"; "x_app"; "y_app"]
+  let _scans_lib: Bool
+
+  new iso with_lib() =>
+    """
+    lib is in the scanned folder. It gets its own scan, so its dependency is in
+    its own directory.
+    """
+    _scans_lib = true
+
+  new iso without_lib() =>
+    """
+    lib isn't in the scanned folder. Its dependency is in the `_corral` of the
+    project with the lowest path that uses it.
+    """
+    _scans_lib = false
+
+  fun name(): String =>
+    "workspace/scanner/corral/outside_shared/" +
+      if _scans_lib then "with_lib" else "without_lib" end
+
+  fun setup_workspace(builder: WorkspaceBuilder) =>
+    let apps = builder.dir("apps")
+    for app in _apps.values() do
+      if _scans_lib and (app == "x_app") then _setup_lib(apps.dir("lib")) end
+      let locator = if _scans_lib then "../lib" else "../../lib" end
+      apps.dir(app)
+        .file(
+          "corral.json",
+          "{\"packages\": [], \"deps\": [{\"locator\": \"" + locator + "\"}]}")
+        .file("app.pony", "primitive App\n")
+    end
+    if not _scans_lib then _setup_lib(builder.dir("lib")) end
+
+  fun _setup_lib(dir: WorkspaceDirBuilder) =>
+    dir
+      .file(
+        "corral.json",
+        "{\"packages\": [], \"deps\": [{\"locator\": \"github.com/x/y.git\"}]}")
+      .file("lib.pony", "primitive Lib\n")
+
+  fun apply(dir: FilePath, h: TestHelper) ? =>
+    let root = dir.canonical()?
+    let apps = root.join("apps")?
+    let lib = if _scans_lib then apps.join("lib")? else root.join("lib")? end
+    let remote = "_corral/github_com_x_y"
+    let expected = Array[String]
+    if _scans_lib then
+      expected.push(lib.join(remote)?.path)
+    else
+      expected.push(apps.join(_apps(0)?)?.join(remote)?.path)
+    end
+    var found = false
+    let scanner = WorkspaceScanner(FileAuth(h.env.root), FakeChannel)
+    for module in scanner.scan(apps).values() do
+      if module.folder.path == lib.path then
+        found = true
+        h.assert_true(module.origin is
+          if _scans_lib then InProject else LinkedFromProject end)
+        let paths = Array[String]
+        for dependency in module.dependencies.values() do
+          paths.push(dependency.path)
+        end
+        h.assert_array_eq[String](expected, paths)
+      end
+    end
+    h.assert_true(found, "lib wasn't found")
+
+class \nodoc\ iso _ScannerOutsideDirectoryTest is WsUnitTest
+  """
+  A dependency outside of the project has no `corral.json`. It is used, but not
+  searched for packages, because it can be a large directory. One on another
+  computer is ignored.
+  """
+  fun name(): String => "workspace/scanner/corral/outside_directory"
+
+  fun setup_workspace(builder: WorkspaceBuilder) =>
+    builder.dir("plain").dir("package").file("p.pony", "primitive P\n")
+    let locators = [ "../plain"; "//host/share/lib"; "//?/UNC/host/share/lib" ]
+    ifdef windows then
+      // In JSON, a backslash starts an escape sequence.
+      locators.push("\\\\\\\\host\\\\share\\\\lib")
+    end
+    let deps = Array[String]
+    for locator in locators.values() do
+      deps.push("{\"locator\": \"" + locator + "\"}")
+    end
+    builder.dir("app")
+      .file(
+        "corral.json",
+        "{\"packages\": [], \"deps\": [" + ", ".join(deps.values()) + "]}")
+      .file("app.pony", "primitive App\n")
+
+  fun apply(dir: FilePath, h: TestHelper) ? =>
+    let root = dir.canonical()?
+    let modules =
+      WorkspaceScanner(FileAuth(h.env.root), FakeChannel).scan(
+        root.join("app")?)
+    h.assert_eq[USize](1, modules.size())
+    h.assert_eq[String](root.join("app")?.path, modules(0)?.folder.path)
+    AssertDependenciesEq(h, [root.join("plain")?], modules(0)?.dependencies)
+
+class \nodoc\ iso _ScannerNestedCorralTest is WsUnitTest
+  """
+  The scanned project gets to lib through another dependency. lib has its own
+  `_corral`, for example because somebody works on it alone. Its package can use
+  what is there, after what is in the `_corral` of the scanned project.
+  """
+  fun name(): String => "workspace/scanner/corral/nested_corral"
+
+  fun setup_workspace(builder: WorkspaceBuilder) =>
+    builder.file("corral.json", _corral_json("libs/a"))
+    let libs = builder.dir("libs")
+    libs.dir("a").file("corral.json", _corral_json("../lib"))
+    let lib = libs.dir("lib")
+    lib.file("corral.json", _corral_json("github.com/x/y.git"))
+    lib.file("lib.pony", "primitive Lib\n")
+    lib.dir("_corral").dir("github_com_x_y").file("y.pony", "primitive Y\n")
+
+  fun _corral_json(locator: String): String =>
+    "{\"packages\": [], \"deps\": [{\"locator\": \"" + locator + "\"}]}"
+
+  fun apply(dir: FilePath, h: TestHelper) ? =>
+    let root = dir.canonical()?
+    let lib = root.join("libs/lib")?
+    var found = false
+    let scanner = WorkspaceScanner(FileAuth(h.env.root), FakeChannel)
+    for module in scanner.scan(root).values() do
+      if module.folder.path == lib.path then
+        found = true
+        // The scanned project contains lib, so lib gets its dependencies too.
+        let expected =
+          [ root.join("_corral/github_com_x_y")?.path
+            root.join("libs/a")?.path
+            lib.path
+            lib.join("_corral/github_com_x_y")?.path ]
+        let paths = Array[String]
+        for dependency in module.dependencies.values() do
+          paths.push(dependency.path)
+        end
+        h.assert_array_eq_unordered[String](expected, paths)
+        h.assert_eq[String](expected(0)?, paths(0)?)
+      end
+    end
+    h.assert_true(found, "lib wasn't found")
+
+class \nodoc\ iso _ScannerNetworkProjectTest is WsUnitTest
+  """
+  A project with a network path can use a dependency on the same computer.
+
+  Except on Windows, `//a/b` is another name for `/a/b`, so this doesn't need a
+  network there. The scanner gets a path that isn't the compiler's.
+  """
+  fun name(): String => "workspace/scanner/corral/network_project"
+
+  fun setup_workspace(builder: WorkspaceBuilder) =>
+    builder.dir("lib").file("lib.pony", "primitive Lib\n")
+    builder.dir("app")
+      .file(
+        "corral.json",
+        "{\"packages\": [], \"deps\": [{\"locator\": \"../lib\"}]}")
+      .file("app.pony", "primitive App\n")
+
+  fun apply(dir: FilePath, h: TestHelper) ? =>
+    let auth = FileAuth(h.env.root)
+    let root = "/" + dir.canonical()?.path
+    let app = FilePath(auth, root + "/app")
+    let modules = WorkspaceScanner(auth, FakeChannel).scan(app)
+    h.assert_eq[USize](1, modules.size())
+    AssertDependenciesEq(
+      h, [FilePath(auth, root + "/lib")], modules(0)?.dependencies)
+
+class \nodoc\ iso _CombineModulesTest is UnitTest
+  """
+  Combining two modules for the same folder gives the same dependencies in the
+  same order, whichever comes first.
+  """
+  fun name(): String => "workspace/module_data/combine"
+
+  fun apply(h: TestHelper) ? =>
+    // Two projects have the module.
+    _check(h, LinkedFromProject, ("/w/a", "/w/a"), ("/w/b", "/w/b"), 2)?
+    // Two scans read the same project, which is outside of them.
+    _check(h, LinkedFromProject, ("/w/lib", "/w/a"), ("/w/lib", "/w/b"), 1)?
+    // A scan starts from the project, and another from the project around it.
+    _check(h, InProject, ("/w/lib", "/w"), ("/w/lib", "/w/lib"), 2)?
+
+  fun _check(
+    h: TestHelper,
+    origin: ModuleOrigin,
+    first: (String, String),
+    second: (String, String),
+    count: USize) ?
+  =>
+    """
+    `first` and `second` are the project and the start of the scan. The
+    dependency of `first` must be the first one of `count`.
+    """
+    let auth = FileAuth(h.env.root)
+    let folder = FilePath(auth, "/w/lib")
+    let a =
+      ModuleData(
+        "lib", folder, [FilePath(auth, "/x/2")], origin, first._1, first._2)
+    let b =
+      ModuleData(
+        "lib", folder, [FilePath(auth, "/x/1")], origin, second._1, second._2)
+    for combined in [a.combine(b); b.combine(a)].values() do
+      h.assert_eq[USize](count, combined.dependencies.size())
+      h.assert_eq[String](
+        FilePath(auth, "/x/2").path, combined.dependencies(0)?.path)
+    end
 
 class \nodoc\ iso _ScannerDiamondTest is WsUnitTest
   """
@@ -950,7 +1275,8 @@ class \nodoc\ iso _ScannerDiamondTest is WsUnitTest
   fun apply(workspace: FilePath, h: TestHelper) ? =>
     let root = workspace.canonical()?
     var checked: USize = 0
-    for module in WorkspaceScanner(FakeChannel).scan(root).values() do
+    let scanner = WorkspaceScanner(FileAuth(h.env.root), FakeChannel)
+    for module in scanner.scan(root).values() do
       let name' = Path.base(module.folder.path)
       if (name' == "github_com_x_a") or (name' == "github_com_x_b") then
         AssertDependenciesEq(
