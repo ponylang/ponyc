@@ -8,6 +8,7 @@ add_library(libponylto STATIC
     gc_maps.cc
     heap_to_stack.cc
     inline_remaining_alloc.cc
+    native_store_checks.cc
     noalloc_check.cc
     plugin.cc
     unswitch_polled_loops.cc

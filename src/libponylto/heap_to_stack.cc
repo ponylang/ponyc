@@ -671,15 +671,17 @@ bool HeapToStack::canStackAlloc(Instruction *alloc, DominatorTree &dt,
 
       default:
       {
+        // KeepNativeStoreChecks keeps some calls to ponyint_gc_native_store
+        // until after this pass. The inliner can inline the others before it.
         // Once the body of ponyint_gc_native_store
-        // (libponyrt/sched/scheduler.c) is inlined, no call with that name is
-        // left, and only a use of the address as an integer (ptrtoint) keeps
-        // the object on the heap, because ptrtoint reaches this case. That
-        // body must keep such a use: the page map lookup is the one that must
-        // remain. A comparison of the address with null does not keep the
-        // object on the heap. Nor does a call there that takes the address,
-        // only reads memory and returns void, an integer, a bool or a float:
-        // it passes the read-only test in the Call case.
+        // (libponyrt/sched/scheduler.c) is inlined, that check leaves no call
+        // with that name, and only a use of the address as an integer
+        // (ptrtoint) keeps the object on the heap, because ptrtoint reaches
+        // this case. That body must keep such a use: the page map lookup is the
+        // one that must remain. A comparison of the address with null does not
+        // keep the object on the heap. Nor does a call there that takes the
+        // address, only reads memory and returns void, an integer, a bool or a
+        // float: it passes the read-only test in the Call case.
         printTransform(alloc, "captured allocation");
         printTransform(inst, "captured here (unknown)");
         return false;
