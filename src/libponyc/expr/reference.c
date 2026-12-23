@@ -20,6 +20,7 @@
 #include "../type/typeparam.h"
 #include "../type/typealias.h"
 #include "../type/guard.h"
+#include "../type/type_assume.h"
 #include "../type/isect.h"
 #include "../ast/astbuild.h"
 #include "../ast/lexer.h"
@@ -1555,6 +1556,904 @@ static bool check_addressof_method_receiver(pass_opt_t* opt, ast_t* ast,
   return check_method_ref_receiver(opt, ast, expr);
 }
 
+// `typeargs` is NULL when the method reference has none.
+typedef struct addressof_check_t
+{
+  pass_opt_t* opt;
+  ast_t* ast;
+  ast_t* expr;
+  const char* name;
+  ast_t* typeargs;
+} addressof_check_t;
+
+// A copy of `method`, which is the method that `def` found or another one in
+// its group, with the type arguments of `def` and of the `addressof` filled in.
+// NULL if `method` doesn't take that many type arguments.
+static ast_t* addressof_method(addressof_check_t* c,
+  deferred_reification_t* def, ast_t* method)
+{
+  ast_t* typeparams = ast_childidx(method, 2);
+  size_t count = (c->typeargs == NULL) ? 0 : ast_childcount(c->typeargs);
+
+  if(ast_childcount(typeparams) != count)
+    return NULL;
+
+  deferred_reification_t* m = deferred_reify_dup_for(def, typeparams,
+    c->typeargs, c->opt);
+  ast_t* r_method = deferred_reify_method_def(m, method, c->opt);
+  deferred_reify_free(m);
+  return r_method;
+}
+
+// Whether the result of `r_spec` is the same type as `result` wherever its
+// guard holds. `r_spec` is the specialization `spec` with the type arguments
+// filled in, and its result and `result` name the same type parameters.
+static bool same_result_under_guard(addressof_check_t* c, ast_t* r_spec,
+  ast_t* spec, ast_t* result)
+{
+  pass_opt_t* opt = c->opt;
+  ast_t* spec_result = ast_childidx(r_spec, 4);
+
+  if(is_eqtype(spec_result, result, NULL, opt))
+    return true;
+
+  iftype_eval_t eval;
+  ast_t* guard = guard_simplify_copy(ast_childidx(r_spec, 5), spec, NULL, NULL,
+    &eval, opt);
+
+  if(eval != IFTYPE_UNDECIDED)
+  {
+    ast_free_unattached(guard);
+    return eval == IFTYPE_FALSE;
+  }
+
+  bool ok = true;
+
+  for(size_t i = 0; ok && (i < guard_alt_count(guard)); i++)
+  {
+    guard_conj_t* conj = guard_conj_make(guard_alt(guard, i), NULL, NULL, NULL,
+      NULL, opt);
+
+    if(guard_conj_unsatisfiable(conj, opt) != GUARD_REL_YES)
+    {
+      guard_bounds_t* bounds = guard_conj_bounds(conj, opt);
+      ast_t* a = ast_dup(spec_result);
+      ast_t* b = ast_dup(result);
+      guard_bounds_apply(bounds, a);
+      guard_bounds_apply(bounds, b);
+      subtype_temp_typeparam_enter();
+      ok = is_eqtype(a, b, NULL, opt);
+      subtype_temp_typeparam_leave();
+      ast_free_unattached(a);
+      ast_free_unattached(b);
+      guard_bounds_free(bounds);
+    }
+
+    guard_conj_free(conj);
+  }
+
+  ast_free_unattached(guard);
+  return ok;
+}
+
+// Report an error if a specialization that can run in place of `def`'s method
+// has another result. Its parameters need no check: where its guard holds, they
+// have the types of the default method's parameters.
+static bool check_addressof_specializations(addressof_check_t* c,
+  deferred_reification_t* def)
+{
+  pass_opt_t* opt = c->opt;
+  astlist_t* methods = lookup_reachable_methods(opt, def, c->typeargs);
+  ast_t* r_def = addressof_method(c, def, def->ast);
+  bool ok = true;
+
+  for(astlist_t* p = methods; ok && (p != NULL) && (r_def != NULL);
+    p = astlist_next(p))
+  {
+    ast_t* method = astlist_data(p);
+
+    if(method == def->ast)
+      continue;
+
+    ast_t* r_method = addressof_method(c, def, method);
+    pony_assert(r_method != NULL);
+    ast_t* result = ast_childidx(r_def, 4);
+
+    if(!same_result_under_guard(c, r_method, method, result))
+    {
+      ast_error(opt->check.errors, c->ast,
+        "can't take the address of '%s': the type arguments can select a "
+        "specialization that returns a different type", c->name);
+      ast_error_continue(opt->check.errors, ast_childidx(method, 4),
+        "this specialization returns %s",
+        ast_print_type(ast_childidx(r_method, 4), opt->strtab));
+      ast_error_continue(opt->check.errors, ast_childidx(def->ast, 4),
+        "the function pointer returns %s",
+        ast_print_type(result, opt->strtab));
+      ast_error_continue(opt->check.errors, c->ast,
+        "give each specialization the same result type, or take the address of "
+        "a function that calls '%s'", c->name);
+      ok = false;
+    }
+
+    ast_free_unattached(r_method);
+  }
+
+  ast_free_unattached(r_def);
+  astlist_free(methods);
+  return ok;
+}
+
+// A type parameter whose constraint declared_types is in, and the one before
+// it.
+typedef struct through_typeparam_t
+{
+  ast_t* root;
+  struct through_typeparam_t* outer;
+} through_typeparam_t;
+
+static void free_types(astlist_t** list, astlist_t* until)
+{
+  while(*list != until)
+  {
+    ast_t* type;
+    *list = astlist_pop(*list, &type);
+    ast_free_unattached(type);
+  }
+}
+
+// Free the types in `list`, up to `until`, whose definition isn't the
+// definition of any type in `other`.
+static void keep_types_in(astlist_t** list, astlist_t* until, astlist_t* other)
+{
+  astlist_t* kept = until;
+
+  while(*list != until)
+  {
+    ast_t* type;
+    *list = astlist_pop(*list, &type);
+    bool found = false;
+
+    for(astlist_t* p = other; !found && (p != NULL); p = astlist_next(p))
+      found = ast_data(astlist_data(p)) == ast_data(type);
+
+    if(found)
+      kept = astlist_push(kept, type);
+    else
+      ast_free_unattached(type);
+  }
+
+  *list = kept;
+}
+
+// Add to `list` copies of the types that a type argument for the constraint
+// `type` consists of. False, with nothing added, if another type can satisfy
+// the constraint: one that isn't concrete, or one that the constraint doesn't
+// name. The list can have types that the whole constraint excludes.
+static bool declared_types(ast_t* type, through_typeparam_t* through,
+  astlist_t** list, pass_opt_t* opt)
+{
+  astlist_t* before = *list;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      static const token_id caps[] =
+        {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG};
+
+      if(!is_concrete(type))
+        return false;
+
+      // A type argument has one of the capabilities in a set.
+      token_id cap = cap_single(type);
+
+      for(size_t i = 0; i < (sizeof(caps) / sizeof(caps[0])); i++)
+      {
+        if(is_cap_sub_cap_constraint(caps[i], TK_NONE, cap, TK_NONE))
+        {
+          ast_t* one = ast_dup(type);
+          ast_setid(ast_childidx(one, 3), caps[i]);
+          *list = astlist_push(*list, one);
+        }
+      }
+
+      return true;
+    }
+
+    case TK_UNIONTYPE:
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        if(!declared_types(m, through, list, opt))
+        {
+          free_types(list, before);
+          return false;
+        }
+      }
+      return true;
+
+    case TK_ISECTTYPE:
+    {
+      // A type argument satisfies every member. So one member that names all
+      // the types is enough, and each other member that does leaves only the
+      // types that are in both.
+      bool named = false;
+
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        if(!named)
+        {
+          named = declared_types(m, through, list, opt);
+          continue;
+        }
+
+        astlist_t* other = NULL;
+
+        if(declared_types(m, through, &other, opt))
+          keep_types_in(list, before, other);
+
+        free_types(&other, NULL);
+      }
+
+      return named;
+    }
+
+    case TK_ARROW:
+      return declared_types(ast_childidx(type, 1), through, list, opt);
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return false;
+
+      bool ok = declared_types(unfolded, through, list, opt);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_TYPEPARAMREF:
+    {
+      // The reference's definition has the constraint as an enclosing iftype
+      // narrows it.
+      ast_t* def = (ast_t*)ast_data(type);
+      through_typeparam_t here = {typeparam_root(def), through};
+
+      for(through_typeparam_t* t = through; t != NULL; t = t->outer)
+      {
+        if(t->root == here.root)
+          return false;
+      }
+
+      return declared_types(ast_childidx(def, 1), &here, list, opt);
+    }
+
+    default:
+      return false;
+  }
+}
+
+static void addressof_mismatch(addressof_check_t* c, ast_t* param,
+  ast_t* typearg)
+{
+  strtable_t* strtab = c->opt->strtab;
+  ast_error(c->opt->check.errors, c->ast,
+    "can't take the address of '%s' on %s: the method of %s has a "
+    "different signature from the function pointer", c->name,
+    ast_print_type(param, strtab), ast_print_type(typearg, strtab));
+}
+
+// `type` with `typearg` in place of the type parameter that `param` refers to.
+static ast_t* with_typearg(ast_t* type, ast_t* param, ast_t* typearg,
+  pass_opt_t* opt)
+{
+  ast_t* root = typeparam_root((ast_t*)ast_data(param));
+  ast_t* typeparam = ast_dup(root);
+  ast_setdata(typeparam, root);
+  ast_t* typeparams = ast_from(root, TK_TYPEPARAMS);
+  ast_add(typeparams, typeparam);
+  ast_t* typeargs = ast_from(typearg, TK_TYPEARGS);
+  ast_add(typeargs, ast_dup(typearg));
+  ast_t* result = reify(type, typeparams, typeargs, opt, true);
+  ast_free_unattached(typeparams);
+  ast_free_unattached(typeargs);
+  return result;
+}
+
+// False if `whole`, a type argument for `param`, can't have `member` in it
+// where the constraint and each enclosing iftype hold. This ignores
+// capabilities, so the result is true for a type that only its capability
+// excludes.
+static bool can_be_in_typearg(ast_t* member, ast_t* whole, ast_t* param,
+  pass_opt_t* opt)
+{
+  ast_t* constraint = with_typearg(ast_childidx((ast_t*)ast_data(param), 1),
+    param, whole, opt);
+
+  // With another type parameter in one of them, a check that fails here can
+  // still pass for some type argument.
+  bool can_be = true;
+
+  if(!type_mentions_typeparam(member) && !type_mentions_typeparam(constraint))
+  {
+    bool stopped = false;
+    can_be = !subtype_never_related(member, constraint,
+      is_subtype_ignore_cap_noting_guard, &stopped, opt);
+  }
+
+  ast_free_unattached(constraint);
+  return can_be;
+}
+
+// Check that a method of `typearg` has the parameter types and the result of
+// the function pointer, with `typearg` in place of `param` in both. `method` is
+// the definition, and `r_method` is a copy with the type arguments filled in.
+static bool check_same_signature(addressof_check_t* c, ast_t* method,
+  ast_t* r_method, ast_t* param, ast_t* typearg)
+{
+  pass_opt_t* opt = c->opt;
+  ast_t* fun_type = ast_type(c->expr);
+  ast_t* params = ast_childidx(r_method, 3);
+  ast_t* fun_params = ast_childidx(fun_type, 2);
+  size_t count = ast_childcount(params);
+
+  // The constraint has a method with the parameters of the function pointer.
+  // With another number of them, a type can't satisfy the constraint.
+  if(count != ast_childcount(fun_params))
+    return true;
+
+  // Index `count` is the result.
+  for(size_t i = 0; i <= count; i++)
+  {
+    bool is_result = i == count;
+    ast_t* type = is_result ? ast_childidx(r_method, 4) :
+      ast_childidx(ast_childidx(params, i), 1);
+    ast_t* fun_part = is_result ? ast_childidx(fun_type, 3) :
+      ast_childidx(ast_childidx(fun_params, i), 1);
+
+    ast_t* a = with_typearg(type, param, typearg, opt);
+    ast_t* b = with_typearg(fun_part, param, typearg, opt);
+    bool same = is_eqtype(a, b, NULL, opt);
+
+    if(!same)
+    {
+      const char* what = is_result ? "result" : "parameter";
+      ast_t* at = is_result ? ast_childidx(method, 4) :
+        ast_childidx(ast_childidx(method, 3), i);
+
+      addressof_mismatch(c, param, typearg);
+      ast_error_continue(opt->check.errors, at, "this %s has the type %s",
+        what, ast_print_type(a, opt->strtab));
+      ast_error_continue(opt->check.errors, c->expr,
+        "in the function pointer, the %s has the type %s", what,
+        ast_print_type(b, opt->strtab));
+    }
+
+    ast_free_unattached(a);
+    ast_free_unattached(b);
+
+    if(!same)
+      return false;
+  }
+
+  return true;
+}
+
+// Say how to take the address when the receiver's type is a type parameter.
+static void suggest_addressof_receiver(addressof_check_t* c, ast_t* param)
+{
+  if(ast_id(ast_child(method_ref_unqualified(c->expr))) == TK_TYPEREF)
+    ast_error_continue(c->opt->check.errors, c->expr,
+      "use a partial application of '%s~%s' instead of the 'addressof'",
+      ast_name(ast_child((ast_t*)ast_data(param))), c->name);
+  else
+    ast_error_continue(c->opt->check.errors, c->expr,
+      "assign the receiver to a variable first, with a type that has the "
+      "method and isn't a type parameter, such as a trait");
+}
+
+static bool check_addressof_signature(addressof_check_t* c, ast_t* type);
+
+// Check the method that C gets when `typearg` is the type argument for `param`.
+// `type` is `param` or a viewpoint with it on the right.
+static bool check_typearg_method(addressof_check_t* c, ast_t* type,
+  ast_t* param, ast_t* typearg)
+{
+  pass_opt_t* opt = c->opt;
+  ast_t* receiver = with_typearg(type, param, typearg, opt);
+  deferred_reification_t* def = lookup_try(opt, c->expr, receiver, c->name,
+    true);
+  bool ok = true;
+
+  if(def != NULL)
+  {
+    ast_t* r_method = addressof_method(c, def, def->ast);
+
+    // With another number of type parameters, a type can't satisfy the
+    // constraint either.
+    if(r_method != NULL)
+      ok = check_same_signature(c, def->ast, r_method, param, typearg);
+
+    ast_free_unattached(r_method);
+    deferred_reify_free(def);
+  } else if(lookup_has_method(typearg, c->name)) {
+    // No method in the union has a signature that covers the others.
+    addressof_mismatch(c, param, typearg);
+    ok = false;
+  }
+
+  // If `typearg` or a member of it has no such method, only another member of
+  // the constraint has it. Then no value of the type parameter's type is a
+  // `typearg`.
+  if(!ok)
+    suggest_addressof_receiver(c, param);
+  else
+    ok = check_addressof_signature(c, receiver);
+
+  ast_free_unattached(receiver);
+  return ok;
+}
+
+// Whether `type` refers to `typeparam` only outside of the type arguments of
+// other types.
+static bool names_only_outside_typeargs(ast_t* type, ast_t* typeparam)
+{
+  switch(ast_id(type))
+  {
+    case TK_TYPEPARAMREF:
+      return true;
+
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+    case TK_ARROW:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(!names_only_outside_typeargs(c, typeparam))
+          return false;
+      }
+      return true;
+
+    default:
+      return !type_mentions_one_typeparam(type, typeparam);
+  }
+}
+
+// Whether the methods in `members`, and their specializations, refer to
+// `typeparam` only as a parameter or the result, or in a part of one that isn't
+// a type argument.
+static bool methods_name_only_outside_typeargs(ast_t* members, ast_t* typeparam)
+{
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if(ast_id(m) == TK_METHODGROUP)
+    {
+      if(!methods_name_only_outside_typeargs(m, typeparam))
+        return false;
+
+      continue;
+    }
+
+    if((ast_id(m) != TK_FUN) && (ast_id(m) != TK_BE) && (ast_id(m) != TK_NEW))
+      continue;
+
+    AST_GET_CHILDREN(m, cap, id, typeparams, params, result, guard);
+
+    if(type_mentions_one_typeparam(typeparams, typeparam) ||
+      type_mentions_one_typeparam(guard, typeparam) ||
+      !names_only_outside_typeargs(result, typeparam))
+      return false;
+
+    for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+    {
+      if(!names_only_outside_typeargs(ast_childidx(p, 1), typeparam))
+        return false;
+    }
+  }
+
+  return true;
+}
+
+// Whether `type` shows which type argument `typeparam` has, except that a union
+// can absorb some of the types in it. `(Box[A] | K)` doesn't: each type whose
+// `Box` is in `K` gives the same type, and a union of those types can give
+// another one. `((A, U8) | K)` doesn't either. `(A | K)` does, because it has
+// each type in `A` that isn't in `K`.
+static bool fixes_typeparam(ast_t* type, ast_t* typeparam)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      // Two instances of an interface can be the same type.
+      if((ast_id((ast_t*)ast_data(type)) == TK_INTERFACE) &&
+        type_mentions_one_typeparam(type, typeparam))
+        return false;
+
+      type = ast_childidx(type, 2);
+      break;
+
+    case TK_TUPLETYPE:
+      break;
+
+    case TK_UNIONTYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if((ast_id(c) != TK_TYPEPARAMREF) &&
+          type_mentions_one_typeparam(c, typeparam))
+          return false;
+      }
+      return true;
+
+    default:
+      return (ast_id(type) == TK_TYPEPARAMREF) ||
+        !type_mentions_one_typeparam(type, typeparam);
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(!fixes_typeparam(c, typeparam))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether `def` provides the trait `trait` more than once.
+static bool provides_twice(ast_t* def, ast_t* trait, bool* once)
+{
+  ast_t* provides = ast_childidx(def, 3);
+
+  for(ast_t* p = ast_child(provides); p != NULL; p = ast_sibling(p))
+  {
+    if(ast_id(p) != TK_NOMINAL)
+      return true;
+
+    ast_t* p_def = (ast_t*)ast_data(p);
+
+    if(p_def != trait)
+    {
+      if(provides_twice(p_def, trait, once))
+        return true;
+    } else {
+      if(*once)
+        return true;
+
+      *once = true;
+    }
+  }
+
+  return false;
+}
+
+// Whether `constraint` excludes each union with two types in it that it allows
+// alone but not as a pair. `types` are the types that can be in the union.
+static bool pairs_decide_unions(ast_t* constraint, ast_t* typeparam,
+  astlist_t* types)
+{
+  if(!type_mentions_one_typeparam(constraint, typeparam))
+    return true;
+
+  if(ast_id(constraint) == TK_ISECTTYPE)
+  {
+    for(ast_t* c = ast_child(constraint); c != NULL; c = ast_sibling(c))
+    {
+      if(!pairs_decide_unions(c, typeparam, types))
+        return false;
+    }
+
+    return true;
+  }
+
+  if(ast_id(constraint) != TK_NOMINAL)
+    return false;
+
+  ast_t* def = (ast_t*)ast_data(constraint);
+
+  // A type that provides a trait once satisfies the constraint for only one
+  // type argument of the trait.
+  if(ast_id(def) == TK_TRAIT)
+  {
+    if(!fixes_typeparam(constraint, typeparam))
+      return false;
+
+    for(astlist_t* p = types; p != NULL; p = astlist_next(p))
+    {
+      bool once = false;
+
+      if(provides_twice((ast_t*)ast_data(astlist_data(p)), def, &once))
+        return false;
+    }
+
+    return true;
+  }
+
+  if(ast_id(def) != TK_INTERFACE)
+    return false;
+
+  // If a method returns `A`, a type that satisfies the interface alone does so
+  // in each union too. If a method takes an `A`, it has to accept each type in
+  // the union. With `Box[A]`, a larger union can be allowed again.
+  ast_t* def_typeparam = ast_child(ast_childidx(def, 1));
+
+  for(ast_t* arg = ast_child(ast_childidx(constraint, 2)); arg != NULL;
+    arg = ast_sibling(arg), def_typeparam = ast_sibling(def_typeparam))
+  {
+    if(type_mentions_one_typeparam(arg, typeparam) &&
+      ((ast_id(arg) != TK_TYPEPARAMREF) ||
+      !methods_name_only_outside_typeargs(ast_childidx(def, 4),
+        def_typeparam)))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether `members` has `type` with this or another capability. A union with
+// both has the same methods for C as one without `type`, because C sees no
+// capabilities.
+static bool has_type(astlist_t* members, ast_t* type)
+{
+  for(; members != NULL; members = astlist_next(members))
+  {
+    ast_t* member = astlist_data(members);
+
+    if((ast_data(member) == ast_data(type)) &&
+      type_assume_same(ast_childidx(member, 2), ast_childidx(type, 2), true))
+      return true;
+  }
+
+  return false;
+}
+
+// Check the union of the types in `members` as the type argument for `param`.
+// If the constraint excludes the union, it needs no check. `assume_allowed`
+// checks it without looking at the constraint.
+static bool check_addressof_union(addressof_check_t* c, ast_t* type,
+  ast_t* param, astlist_t* members, bool assume_allowed)
+{
+  ast_t* whole = ast_from(astlist_data(members), TK_UNIONTYPE);
+  bool allowed = true;
+
+  for(astlist_t* p = members; p != NULL; p = astlist_next(p))
+    ast_append(whole, ast_dup(astlist_data(p)));
+
+  for(astlist_t* p = members; !assume_allowed && allowed && (p != NULL);
+    p = astlist_next(p))
+    allowed = can_be_in_typearg(astlist_data(p), whole, param, c->opt);
+
+  bool ok = !allowed || check_typearg_method(c, type, param, whole);
+  ast_free_unattached(whole);
+  return ok;
+}
+
+// Check each union of all types in `chosen` and any types in `rest`.
+static bool check_addressof_subsets(addressof_check_t* c, ast_t* type,
+  ast_t* param, astlist_t* chosen, astlist_t* rest)
+{
+  if(rest == NULL)
+    return (chosen == NULL) || (astlist_next(chosen) == NULL) ||
+      check_addressof_union(c, type, param, chosen, false);
+
+  if(!check_addressof_subsets(c, type, param, chosen, astlist_next(rest)))
+    return false;
+
+  ast_t* member;
+  astlist_t* with = astlist_push(chosen, astlist_data(rest));
+  bool ok = check_addressof_subsets(c, type, param, with, astlist_next(rest));
+  astlist_pop(with, &member);
+  return ok;
+}
+
+// The number of types up to which check_addressof_unions looks at each union.
+// The time doubles with each type.
+#define MAX_UNION_TYPES 8
+
+// Whether the method of each union of the types in `types` has the signature of
+// the function pointer if the method of each pair in it does. See
+// fixes_typeparam for a type that can be the same for each pair and another one
+// for a larger union.
+static bool pairs_decide_signature(addressof_check_t* c, ast_t* typeparam,
+  astlist_t* types)
+{
+  AST_GET_CHILDREN(ast_type(c->expr), cap, typeparams, params, result);
+
+  if(!fixes_typeparam(result, typeparam) ||
+    ((c->typeargs != NULL) &&
+    type_mentions_one_typeparam(c->typeargs, typeparam)))
+    return false;
+
+  for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
+  {
+    if(!fixes_typeparam(ast_childidx(p, 1), typeparam))
+      return false;
+  }
+
+  for(astlist_t* p = types; p != NULL; p = astlist_next(p))
+  {
+    if(type_mentions_one_typeparam(astlist_data(p), typeparam))
+      return false;
+  }
+
+  return true;
+}
+
+// Check the unions of the types in `types` that can be a type argument for
+// `param`. No type is there twice with different capabilities.
+static bool check_addressof_unions_of(addressof_check_t* c, ast_t* type,
+  ast_t* param, astlist_t* types)
+{
+  ast_t* typeparam = (ast_t*)ast_data(param);
+  ast_t* constraint = ast_childidx(typeparam, 1);
+  bool in_constraint = type_mentions_one_typeparam(constraint, typeparam);
+
+  // Then the constraint allows a union if it allows each type in it, and the
+  // function pointer has the same signature for each union.
+  if(!in_constraint && !type_mentions_one_typeparam(ast_type(c->expr),
+    typeparam))
+    return true;
+
+  if(astlist_length(types) <= MAX_UNION_TYPES)
+    return check_addressof_subsets(c, type, param, NULL, types);
+
+  if(!pairs_decide_signature(c, typeparam, types))
+  {
+    ast_error(c->opt->check.errors, c->ast,
+      "can't take the address of '%s' on %s: a union as the type argument can "
+      "have a different signature from the function pointer",
+      c->name, ast_print_type(param, c->opt->strtab));
+    ast_error_continue(c->opt->check.errors, typeparam,
+      "the constraint allows more than %d types, which is too many to check "
+      "each union of them", MAX_UNION_TYPES);
+    suggest_addressof_receiver(c, param);
+    return false;
+  }
+
+  // Look at each pair. If the constraint can allow a union without its pairs,
+  // check all pairs.
+  bool assume_allowed = !pairs_decide_unions(constraint, typeparam, types);
+
+  for(astlist_t* p = types; in_constraint && !assume_allowed && (p != NULL);
+    p = astlist_next(p))
+    assume_allowed = !can_be_in_typearg(astlist_data(p), astlist_data(p), param,
+      c->opt);
+
+  for(astlist_t* p = types; p != NULL; p = astlist_next(p))
+  {
+    for(astlist_t* q = astlist_next(p); q != NULL; q = astlist_next(q))
+    {
+      ast_t* member;
+      astlist_t* pair = astlist_push(NULL, astlist_data(p));
+      pair = astlist_push(pair, astlist_data(q));
+      bool ok = check_addressof_union(c, type, param, pair, assume_allowed);
+      astlist_pop(astlist_pop(pair, &member), &member);
+
+      if(!ok)
+        return false;
+    }
+  }
+
+  return true;
+}
+
+// Check the unions of the types in `types` that can be a type argument for
+// `param`. The caller has checked the types that can be one alone.
+static bool check_addressof_unions(addressof_check_t* c, ast_t* type,
+  ast_t* param, astlist_t* types)
+{
+  astlist_t* distinct = NULL;
+
+  for(astlist_t* p = types; p != NULL; p = astlist_next(p))
+  {
+    if(!has_type(distinct, astlist_data(p)))
+      distinct = astlist_append(distinct, astlist_data(p));
+  }
+
+  bool ok = check_addressof_unions_of(c, type, param, distinct);
+  astlist_free(distinct);
+  return ok;
+}
+
+// Check an `addressof` whose receiver has the type `param`, a type parameter,
+// alone or as the right side of the viewpoint `type`. C gets the method of the
+// type argument, so each possible type argument's method needs the signature
+// that the function pointer has.
+static bool check_addressof_typeparam(addressof_check_t* c, ast_t* type,
+  ast_t* param)
+{
+  pass_opt_t* opt = c->opt;
+  astlist_t* types = NULL;
+
+  if(!declared_types(param, NULL, &types, opt))
+  {
+    ast_error(opt->check.errors, c->ast,
+      "can't take the address of '%s' on %s: a type argument's own '%s' can "
+      "have a different signature from the function pointer",
+      c->name, ast_print_type(param, opt->strtab), c->name);
+    ast_error_continue(opt->check.errors, (ast_t*)ast_data(param),
+      "the constraint must name each concrete type that the type argument can "
+      "be");
+    suggest_addressof_receiver(c, param);
+    return false;
+  }
+
+  bool ok = true;
+
+  for(astlist_t* p = types; ok && (p != NULL); p = astlist_next(p))
+  {
+    ast_t* typearg = astlist_data(p);
+
+    if(can_be_in_typearg(typearg, typearg, param, opt))
+      ok = check_typearg_method(c, type, param, typearg);
+  }
+
+  ok = ok && check_addressof_unions(c, type, param, types);
+  free_types(&types, NULL);
+  return ok;
+}
+
+// Check that C gets a function with the signature of the function pointer,
+// whatever the type arguments are. `type` is the receiver's type or a part of
+// it. An intersection needs no check, because reach_funptr_method gives C a
+// function with the pointer's signature.
+static bool check_addressof_signature(addressof_check_t* c, ast_t* type)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        if(!check_addressof_signature(c, m))
+          return false;
+      }
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return true;
+
+      bool ok = check_addressof_signature(c, unfolded);
+      ast_free_unattached(unfolded);
+      return ok;
+    }
+
+    case TK_ARROW:
+    {
+      ast_t* right = ast_childidx(type, 1);
+
+      while(ast_id(right) == TK_ARROW)
+        right = ast_childidx(right, 1);
+
+      if(ast_id(right) == TK_TYPEPARAMREF)
+        return check_addressof_typeparam(c, type, right);
+
+      return check_addressof_signature(c, right);
+    }
+
+    case TK_TYPEPARAMREF:
+      return check_addressof_typeparam(c, type, type);
+
+    case TK_NOMINAL:
+    {
+      deferred_reification_t* def = lookup_try(c->opt, c->expr, type, c->name,
+        true);
+
+      if(def == NULL)
+        return true;
+
+      bool ok = check_addressof_specializations(c, def);
+      deferred_reify_free(def);
+      return ok;
+    }
+
+    default:
+      return true;
+  }
+}
+
 // A copy of `type`, a type in the signature of an `addressof`, for the sugar
 // pass to lower.
 static ast_t* addressof_part_type(ast_t* type, pass_opt_t* opt)
@@ -1715,6 +2614,15 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
         check_addressof_method_receiver(opt, ast, expr, receiver, cap);
 
       if(!receiver_ok)
+      {
+        deferred_reify_free(def);
+        return false;
+      }
+
+      addressof_check_t check = {opt, ast, expr, ast_name(method),
+        method_ref_typeargs(expr)};
+
+      if(!check_addressof_signature(&check, ast_type(receiver)))
       {
         deferred_reify_free(def);
         return false;

@@ -240,6 +240,12 @@ ast_t* typeparam_write_literal_type(pass_opt_t* opt, ast_t* type,
  */
 bool type_mentions_typeparam(ast_t* type);
 
+/**
+ * Whether a type refers to one type parameter, or to a narrowing of it,
+ * anywhere in it. NULL refers to none.
+ */
+bool type_mentions_one_typeparam(ast_t* type, ast_t* typeparam);
+
 #ifndef PONY_NDEBUG
 // Asserts that the type of `ast` names a narrowing only where it holds: an
 // iftype's narrowing in the iftype's then branch, and a method guard's

@@ -99,27 +99,6 @@ static bool is_typeparam_of(ast_t* def, ast_t* typeparams)
   return false;
 }
 
-static bool type_mentions_one_typeparam(ast_t* type, ast_t* tp_node)
-{
-  if(type == NULL)
-    return false;
-
-  if(ast_id(type) == TK_TYPEPARAMREF)
-  {
-    ast_t* def = (ast_t*)ast_data(type);
-    return typeparam_root(def) == typeparam_root(tp_node);
-  }
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(type_mentions_one_typeparam(child, tp_node))
-      return true;
-  }
-
-  return false;
-}
-
 bool type_mentions_typeparams(ast_t* type, ast_t* typeparams)
 {
   if(type == NULL)
