@@ -3709,6 +3709,147 @@ static bool is_x_sub_each_instance(ast_t* sub, ast_t* super, ast_t* r_sub,
   return ok;
 }
 
+// The type in a type parameter's lower bounds that a subtype doesn't fit.
+// `element` is the union element it comes from, or NULL if it isn't in a
+// union.
+typedef struct lower_failure_t
+{
+  const char* type;
+  const char* element;
+  const char* union_type;
+} lower_failure_t;
+
+static bool lower_has_union(ast_t* lower)
+{
+  if(ast_id(lower) == TK_UNIONTYPE)
+    return true;
+
+  if(ast_id(lower) != TK_ISECTTYPE)
+    return false;
+
+  for(ast_t* child = ast_child(lower); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(lower_has_union(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Check `sub` against a type parameter's lower bounds. The type argument can be
+// any element of a union, so `sub` has to be a subtype of each one. The type
+// argument is in every member of an intersection, so `sub` has to fit only one
+// of those, if that's a class, primitive, struct or actor, or a union of those.
+// Sets nothing in `failure` when no bound is one of those. `failure` can be
+// NULL. `element` is the element of `union_type` that `lower` comes from.
+static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
+  ast_t* element, ast_t* union_type, lower_failure_t* failure,
+  pass_opt_t* opt)
+{
+  switch(ast_id(lower))
+  {
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(lower); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!is_x_sub_lower(sub, child, check_cap, child, lower, failure, opt))
+          return false;
+      }
+
+      return true;
+
+    case TK_ISECTTYPE:
+    {
+      lower_failure_t before = {NULL, NULL, NULL};
+
+      if(failure != NULL)
+        before = *failure;
+
+      for(ast_t* child = ast_child(lower); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(is_x_sub_lower(sub, child, check_cap, element, union_type, failure,
+          opt))
+        {
+          if(failure != NULL)
+            *failure = before;
+
+          return true;
+        }
+      }
+
+      return false;
+    }
+
+    default: {}
+  }
+
+  // A trait or interface has subtypes that aren't named here, and the type
+  // argument can be one that `sub` doesn't fit. Type parameters can share their
+  // constraints, and there can be exponentially many paths through those.
+  if(!is_known(lower) || (ast_id(lower) == TK_TYPEPARAMREF))
+    return false;
+
+  ast_t* tested = lower;
+
+  // The type argument can be an iso^ or a trn^. A value that has other aliases
+  // doesn't fit that.
+  if((ast_id(lower) == TK_NOMINAL) && (type_eph(lower) == TK_NONE) &&
+    cap_constraint_accepts_ephemeral(type_cap(lower)))
+  {
+    tested = ast_dup(lower);
+    type_set_eph(tested, TK_EPHEMERAL);
+  }
+
+  bool ok = is_x_sub_x(sub, tested, check_cap, NULL, opt);
+
+  if(!ok && (failure != NULL) && ((failure->type == NULL) ||
+    ((failure->element == NULL) && (element != NULL))))
+  {
+    failure->type = ast_print_type(tested, opt->strtab);
+
+    // A check can filter a union down to one element.
+    if((element != NULL) && (ast_childcount(union_type) > 1))
+    {
+      failure->element = ast_print_type(element, opt->strtab);
+      failure->union_type = ast_print_type(union_type, opt->strtab);
+    }
+  }
+
+  if(tested != lower)
+    ast_free_unattached(tested);
+
+  return ok;
+}
+
+static void lower_failure_error(ast_t* sub, ast_t* super,
+  lower_failure_t* failure, errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(errorf == NULL)
+    return;
+
+  const char* sub_name = ast_print_type(sub, opt->strtab);
+  const char* super_name = ast_print_type(super, opt->strtab);
+
+  if(failure->element == NULL)
+  {
+    ast_error_frame(errorf, sub,
+      "%s is not a subtype of %s: it isn't a subtype of %s",
+      sub_name, super_name, failure->type);
+  } else if(!strcmp(failure->type, failure->element)) {
+    ast_error_frame(errorf, sub,
+      "%s is not a subtype of %s: it isn't a subtype of %s, an element of %s",
+      sub_name, super_name, failure->type, failure->union_type);
+  } else {
+    ast_error_frame(errorf, sub,
+      "%s is not a subtype of %s: it isn't a subtype of %s, which the element "
+      "%s of %s can be",
+      sub_name, super_name, failure->type, failure->element,
+      failure->union_type);
+  }
+}
+
 static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -3736,14 +3877,61 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
   // ---
   // N k <: A k'
   //
+  // If the lower bound has a union, N k has to be a subtype of each of its
+  // elements (see is_x_sub_lower).
+  //
   // Under a constraint check, when k' is a set:
   // forall k'' in k' . N k <: lowerbound(A k'')
   // ---
   // N k <: A k'
   ast_t* super_lower = typeparam_lower(super, opt);
 
+  // In a constraint check, a union alone gives no bound. A constraint accepts
+  // iso^ for iso and trn^ for trn (ponylang/ponyc#1931), so a sub such as B!
+  // can have a capability that its type doesn't show.
+  if((super_lower != NULL) && is_check_cap_constraint(check_cap) &&
+    !is_known(super_lower))
+  {
+    ast_free_unattached(super_lower);
+    super_lower = NULL;
+  }
+
   if(super_lower == NULL)
   {
+    // N k <: A^
+    // ---
+    // N k <: A!
+    //
+    // A! has no lower bound when A can be iso or trn. A! is a tag or a box
+    // then, but when the type argument is iso^ or trn^, A! is an iso or a trn.
+    // A variable of that type needs a value that has no other aliases, so it
+    // isn't enough that N k fits A. This is only for an A! without recorded
+    // changes, where the `!` is the only difference from A^.
+    if(!is_check_cap_constraint(check_cap) && cap_series_empty(super) &&
+      (type_eph(super) == TK_ALIASED))
+    {
+      ast_t* ephemeral = ast_dup(super);
+      type_set_eph(ephemeral, TK_EPHEMERAL);
+      ast_t* ephemeral_lower = typeparam_lower(ephemeral, opt);
+      bool has_lower = ephemeral_lower != NULL;
+      ast_free_unattached(ephemeral_lower);
+      bool ok = has_lower &&
+        is_x_sub_typeparam(sub, ephemeral, check_cap, errorf, opt);
+
+      if(has_lower && !ok && (errorf != NULL))
+      {
+        ast_error_frame(errorf, sub,
+          "%s is not a subtype of %s: it isn't a subtype of %s",
+          ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
+          ast_print_type(ephemeral, opt->strtab));
+      }
+
+      ast_free_unattached(ephemeral);
+
+      if(has_lower)
+        return ok;
+    }
+
     if(errorf != NULL)
     {
       ast_error_frame(errorf, sub,
@@ -3752,6 +3940,27 @@ static bool is_x_sub_typeparam(ast_t* sub, ast_t* super,
     }
 
     return false;
+  }
+
+  if(!is_check_cap_constraint(check_cap) && lower_has_union(super_lower))
+  {
+    lower_failure_t failure = {NULL, NULL, NULL};
+    bool ok = is_x_sub_lower(sub, super_lower, check_cap, NULL, NULL,
+      (errorf != NULL) ? &failure : NULL, opt);
+
+    // A constraint C trn accepts a C trn that has other aliases. A constraint
+    // that's a type parameter accepts a value that fits that type parameter.
+    // Both still hold when the constraint is an intersection that also has a
+    // union, if the value fits the union.
+    if(!ok && is_known(super_lower))
+      ok = is_x_sub_x(sub, super_lower, check_cap,
+        (failure.type == NULL) ? errorf : NULL, opt);
+
+    if(!ok && (failure.type != NULL))
+      lower_failure_error(sub, super, &failure, errorf, opt);
+
+    ast_free_unattached(super_lower);
+    return ok;
   }
 
   // super is a type parameter Z whose capability is a set. Z's one type
@@ -4104,7 +4313,8 @@ static bool is_same_typeparam_sub_cap(ast_t* sub, ast_t* super,
 
   cap_series_failure_t fail;
 
-  if(cap_series_compare(sub, super, cmp, false, &fail))
+  if(cap_series_compare(sub, super, cmp, false, &fail) ||
+    cap_series_compare_permitted(sub, super, cmp, &fail))
     return true;
 
   if(errorf != NULL)

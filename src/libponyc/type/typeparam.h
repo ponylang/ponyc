@@ -160,13 +160,27 @@ ast_t* typeparam_upper(ast_t* typeparamref, pass_opt_t* opt);
 ast_t* typeparam_apply_series(ast_t* type, ast_t* from, pass_opt_t* opt);
 
 /**
+ * Keep only the capabilities in `caps` that a type argument for this
+ * typeparamref can have, going by the types its constraint is made of. Keeps
+ * one when that isn't certain. Returns the new count.
+ */
+int typeparam_keep_permitted_caps(ast_t* typeparamref, token_id* caps,
+  int count);
+
+/**
  * If a type T is a subtype of the lower bounds of a typeparamref, it is a
- * subtype of the typeparamref, except in a constraint check when the type
- * parameter's capability is a set and its recorded changes have no
- * conversion. The lower bounds keep the set, and a constraint check counts a
- * set as met by any one of its members, so in that case a caller must also
- * compare T with the lower bounds for each capability in the set. Returns
- * null if there are no lower bounds.
+ * subtype of the typeparamref, except in these two cases:
+ *
+ * - The lower bounds contain a union. The type argument can be any one of its
+ *   elements, so T has to be a subtype of each of them, where a subtype of a
+ *   union needs only one. An iso or trn element stands for iso^ or trn^ too,
+ *   because a constraint accepts those as type arguments.
+ * - In a constraint check, the type parameter's capability is a set and its
+ *   recorded changes have no conversion. The lower bounds keep the set, and a
+ *   constraint check counts a set as met by any one of its members, so a caller
+ *   has to compare T with the lower bounds for each capability in the set.
+ *
+ * Returns null if there are no lower bounds.
  */
 ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt);
 

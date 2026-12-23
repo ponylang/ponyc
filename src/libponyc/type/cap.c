@@ -1,5 +1,6 @@
 #include "cap.h"
 #include "typealias.h"
+#include "typeparam.h"
 #include "../ast/ast.h"
 #include "../ast/token.h"
 #include "../ast/lexer.h"
@@ -1260,12 +1261,6 @@ static int cap_series_shared_starts(ast_t* a, ast_t* b, token_id* out)
   return count;
 }
 
-static bool cap_series_replay_from(ast_t* type, token_id k, token_id* out_cap,
-  token_id* out_eph)
-{
-  return cap_series_replay(type, k, type_start_eph(type), out_cap, out_eph);
-}
-
 bool cap_series_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
   int* count, bool allow_partial)
 {
@@ -1363,6 +1358,11 @@ token_id cap_match_operand_eph(token_id eph)
   return (eph == TK_ALIASED) ? TK_ALIASED : TK_EPHEMERAL;
 }
 
+bool cap_constraint_accepts_ephemeral(token_id cap)
+{
+  return (cap == TK_ISO) || (cap == TK_TRN);
+}
+
 bool cap_series_has_view(ast_t* type)
 {
   for(ast_t* entry = cap_first_change(type); entry != NULL;
@@ -1373,6 +1373,79 @@ bool cap_series_has_view(ast_t* type)
   }
 
   return false;
+}
+
+// Replay `sub` from `k` and `sub_eph`, and `super` from `k` and `super_eph`.
+// Compare the results with `cmp`. Sets `fail` when it returns false.
+static bool cap_series_compare_start(ast_t* sub, ast_t* super, token_id k,
+  token_id sub_eph, token_id super_eph, cap_compare_t* cmp,
+  bool match_operand, cap_series_failure_t* fail)
+{
+  token_id sc, se, pc, pe;
+
+  if(!cap_series_replay(sub, k, sub_eph, &sc, &se) ||
+    !cap_series_replay(super, k, super_eph, &pc, &pe))
+  {
+    fail->k = k;
+    fail->sub_cap = type_cap(sub);
+    fail->sub_eph = type_eph(sub);
+    fail->super_cap = type_cap(super);
+    fail->super_eph = type_eph(super);
+    return false;
+  }
+
+  if(match_operand)
+    se = cap_match_operand_eph(se);
+
+  if(!cmp(sc, se, pc, pe))
+  {
+    fail->k = k;
+    fail->sub_cap = sc;
+    fail->sub_eph = se;
+    fail->super_cap = pc;
+    fail->super_eph = pe;
+    return false;
+  }
+
+  return true;
+}
+
+bool cap_series_compare_permitted(ast_t* sub, ast_t* super, cap_compare_t* cmp,
+  cap_series_failure_t* fail)
+{
+  pony_assert(ast_id(sub) == TK_TYPEPARAMREF);
+  pony_assert(ast_id(super) == TK_TYPEPARAMREF);
+
+  token_id caps[6];
+  int count = cap_series_shared_starts(sub, super, caps);
+  token_id sub_eph = type_start_eph(sub);
+  token_id super_eph = type_start_eph(super);
+  count = typeparam_keep_permitted_caps(sub, caps, count);
+  count = typeparam_keep_permitted_caps(super, caps, count);
+
+  for(int i = 0; i < count; i++)
+  {
+    token_id k = caps[i];
+
+    if(!cap_series_compare_start(sub, super, k, sub_eph, super_eph, cmp, false,
+      fail))
+      return false;
+
+    if(!cap_constraint_accepts_ephemeral(k))
+      continue;
+
+    // For iso^, `A!` is an iso and not a tag. Only the supertype uses that. The
+    // subtype keeps its `!`, because `B!` with B: A! is aliased twice and a
+    // reference records only one `!`.
+    cap_series_failure_t ignore;
+
+    if(!cap_series_compare_start(sub, super, k,
+      (sub_eph == TK_ALIASED) ? TK_ALIASED : TK_EPHEMERAL,
+      (super_eph == TK_ALIASED) ? TK_NONE : TK_EPHEMERAL, cmp, false, &ignore))
+      return false;
+  }
+
+  return count > 0;
 }
 
 bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
@@ -1386,33 +1459,14 @@ bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
   if(count == 0)
     return false;
 
+  token_id sub_eph = type_start_eph(sub);
+  token_id super_eph = type_start_eph(super);
+
   for(int i = 0; i < count; i++)
   {
-    token_id sc, se, pc, pe;
-
-    if(!cap_series_replay_from(sub, caps[i], &sc, &se) ||
-      !cap_series_replay_from(super, caps[i], &pc, &pe))
-    {
-      fail->k = caps[i];
-      fail->sub_cap = type_cap(sub);
-      fail->sub_eph = type_eph(sub);
-      fail->super_cap = type_cap(super);
-      fail->super_eph = type_eph(super);
+    if(!cap_series_compare_start(sub, super, caps[i], sub_eph, super_eph, cmp,
+      match_operand, fail))
       return false;
-    }
-
-    if(match_operand)
-      se = cap_match_operand_eph(se);
-
-    if(!cmp(sc, se, pc, pe))
-    {
-      fail->k = caps[i];
-      fail->sub_cap = sc;
-      fail->sub_eph = se;
-      fail->super_cap = pc;
-      fail->super_eph = pe;
-      return false;
-    }
   }
 
   return true;

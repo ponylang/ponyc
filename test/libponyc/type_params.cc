@@ -1614,7 +1614,7 @@ TEST_F(TypeParamsTest, CapSetTypeParamConstraint_TraitMethodConstraint)
 
 TEST_F(TypeParamsTest, CapSetTypeParamConstraint_NoLowerBoundMessage)
 {
-  // A constraint that isn't a final type has no lower bound, and the error
+  // A trait or interface constraint has no lower bound, and the error
   // says so once, not once for each capability of the set.
   const char* src =
     "class C[X, Y: X]\n"
@@ -3672,4 +3672,462 @@ TEST_F(TypeParamsTest, TypeArgumentsOnTypeParameterInExpression)
     else
       TEST_ERRORS_1(src.c_str(), test[1]);
   }
+}
+
+static const char* union_constraint_types =
+  "trait T\n"
+  "  fun box t(): None => None\n"
+  "class C is T\n"
+  "  fun ref r(): None => None\n"
+  "  fun box b(): None => None\n"
+  "class D is T\n"
+  "  fun ref r(): None => None\n"
+  "  fun box b(): None => None\n"
+  "class E\n"
+  "class G[X]\n"
+  "primitive Q\n"
+  "class H[X: Any #any, W: X]\n"
+  "type CRefOrVal is (C ref | C val)\n"
+  "type CRefOrT is (C ref | T box)\n"
+  "type Or[X: Any #any] is (X | C box)\n"
+  "type Alias[X: Any #any] is X!\n"
+  "type OrDBox[X: Any #any] is (X | D box)\n"
+  "actor Main\n"
+  "  new create(env: Env) => None\n"
+  "primitive P\n";
+
+TEST_F(TypeParamsTest, ValueThatFitsEveryElementOfAUnionConstraint)
+{
+  const char* tests[] = {
+    "fun f[A: (C ref | C box)](): A => C",
+    "fun f[A: (C ref | C box)](s: C ref): A => s",
+    "fun f[A: (C val | C box)](s: C val): A => s",
+    "fun f[A: (C trn | C box)](s: C trn): A => consume s",
+    "fun f[A: (C iso | C tag)](s: C iso): A => consume s",
+    "fun f[A: (C ref | C box | C tag)](s: C ref): A => s",
+    "fun f[A: (Or[C ref] | C tag)](s: C ref): A => s",
+    "fun f[A: Or[C ref]](s: C ref): A => s",
+    "fun f[A: (C ref | C box), B: A](s: C ref): B => s",
+    "fun f[A: ((C ref | C box) & T #read)](s: C ref): A => s",
+    "fun f[A: ((C ref & T ref) | C box)](s: C ref): A => s",
+    // A is a C ref here, though one union has a D and the other a val.
+    "fun f[A: ((C ref | D ref) & (C ref | C val))](s: C ref): A => s",
+    "fun f[A: C #any](s: C ref): None =>\n"
+    "    iftype A <: (C ref | C box) then let a: A = s end",
+    "fun f[A: (Q val | Q box)](): A => Q",
+    "fun f[A: (Main tag | Main ref)](s: Main ref): A => s",
+    "fun f[A: (G[U8] ref | G[U8] box)](s: G[U8] ref): A => s",
+    // For each type argument, box->A is one that the value fits.
+    "fun f[A: (C ref | C val)](s: C val): box->A => s",
+    "fun f[A: (C trn | C box)](s: {ref(): C trn} ref): box->A => s()",
+    "fun f[A: C iso](c: C iso) => let y: A! = consume c",
+    // An iso^ or trn^ that fits A also fits A!, which can be iso or trn.
+    "fun f[A: (C trn | C box)](s: {(): C trn^}): A! => s()",
+    "fun f[A: C iso](s: {(): C iso^}): A! => s()",
+    // The union doesn't change what a plain type beside it accepts.
+    "fun f[A: C trn, B: (A & (C trn | C box))](s: {ref(): C trn} ref): B =>\n"
+    "    s()",
+    "fun f[A: C iso](): None =>\n"
+    "    iftype A <: (D box | C #send) then\n"
+    "      let h: (H[A, C iso] | None) = None\n"
+    "    end"
+  };
+
+  for(const char* test : tests)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(union_constraint_types) + "  " + test + "\n";
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(TypeParamsTest, ValueThatDoesntFitEveryElementOfAUnionConstraint)
+{
+  const char* body = "function body isn't the result type";
+  const char* assign = "right side must be a subtype of left side";
+  const char* outside = "type argument is outside its constraint";
+
+  // `s()` is a value that nothing has recovered, unlike a constructor call.
+  const char* tests[][2] = {
+    {"fun f[A: (C ref | C val)](s: C ref): A => s", body},
+    {"fun f[A: (C ref | C box)](s: C box): A => s", body},
+    {"fun f[A: (C ref | D ref)](s: C ref): A => s", body},
+    {"fun f[A: CRefOrVal](s: C ref): A => s", body},
+    {"fun f[A: (CRefOrT | C box)](s: C ref): A => s", body},
+    {"fun f[A: (C ref | T box)](s: C ref): A => s", body},
+    // A trait has subtypes that the constraint doesn't name.
+    {"fun f[A: ((C ref | D ref) & T ref)](s: C ref): A => s", body},
+    {"fun f[A: ((C ref | D ref) & T ref & D ref)](s: C ref): A => s", body},
+    // Two unions, and the value fits only one element of each.
+    {"fun f[A: ((C ref | D ref) & (C ref | D ref | E ref))](s: C ref): A => s",
+      body},
+    {"fun f[A: (C ref | C val)](s: C ref): box->A => s", body},
+    // The type argument can be C trn^ or C iso^, and the value can have other
+    // aliases.
+    {"fun f[A: (C iso | C tag)](s: {ref(): C iso} ref): A => s()", body},
+    {"fun f[A: Any #any, B: (C trn & (A | D box))](\n"
+      "    s: {ref(): C trn} ref): B => s()", body},
+    {"fun f[A: C trn, X: (C trn | C box), B: (A & (X | None))](\n"
+      "    s: {ref(): C trn} ref): B => s()", body},
+    // With X: C iso, the type argument can be X!, which is a C iso for C iso^.
+    {"fun f[A: (C iso! | C box)](s: C box): A => s", body},
+    {"fun f[A: (C trn! | C ref)](s: C ref): A => s", body},
+    {"fun f[A: (Alias[C iso] | C box)](s: C box): A => s", body},
+    {"fun f[A: ((C iso! | C ref) & T #any)](s: C ref): A => s", body},
+    {"fun f[A: (C trn! | C ref), B: A](s: C ref): B => s", body},
+    // A value can't be checked against a type parameter in a union, also when a
+    // class is beside it.
+    {"fun f[A: C ref, B: (A | C box)](s: C ref): B => s", body},
+    {"fun f[A: C ref, B: ((A & C ref) | C box)](s: C ref): B => s", body},
+    {"fun f[A: C ref, B: ((A | C box) & C #read)](s: C ref): B => s", body},
+    {"fun f[A: C ref, B: Or[A]](s: C ref): B => s", body},
+    {"fun f[A: C iso, B: ((A & C iso) | C tag)](s: {ref(): C iso} ref): B =>\n"
+      "    s()", body},
+    // A! can be C iso or C trn, and c still has another alias.
+    {"fun f[A: C iso](c: C iso) => let y: A! = c", assign},
+    {"fun f[A: C trn](c: C trn) => let y: A! = c", assign},
+    {"fun f[A: C iso](c: C iso, g: {(A!)}) => g(c)",
+      "argument not assignable to parameter"},
+    {"fun f[A: C iso, B: A](c: A) => let y: B! = c", assign},
+    {"fun f[A: C #any](c: C iso) =>\n"
+      "    iftype A <: C iso then let y: A! = c end", assign},
+    {"fun f[A: (C trn & (C trn | C box))](c: C trn) => let y: A! = c",
+      assign},
+    // For C ref, iso->A is a tag.
+    {"fun f[A: (C trn | C ref)](s: iso->A) =>\n"
+      "    match consume s | let y: A => None end",
+      "this capture violates capabilities"},
+    // A constraint check compares exactly, and A! can be a C tag.
+    {"fun f[A: C iso]() => let h: (H[A!, C iso^] | None) = None", outside},
+    // A! can be C trn, which a C ref isn't.
+    {"fun f[A: (C trn | C box)](s: {ref(): C ref} ref): A! => s()", body},
+    {"fun f[A: C #any](s: C ref): None =>\n"
+      "    iftype A <: (C ref | C box) then None else let a: A = s end",
+      assign},
+    {"fun f[A: (C ref | C iso | C tag)](s: C val): None =>\n"
+      "    iftype A <: (C #send | C tag) then let a: A = s end", assign},
+    // B can be C trn^, and then B! is a C trn and not a C box.
+    {"fun f[A: (C trn | C ref), B: A!](): None =>\n"
+      "    iftype B <: C trn then\n"
+      "      let h: (H[box->A!, B!] | None) = None\n"
+      "    end", outside},
+    // A! is a C tag when A is C iso.
+    {"fun f[A: C iso](): None =>\n"
+      "    let h: (H[A!, C iso] | None) = None", outside},
+    // A C val is a C #read and a C val, but A isn't always C val.
+    {"fun f[A: (C #read | C val)](): None =>\n"
+      "    let h: (H[A, C val] | None) = None", outside}
+  };
+
+  for(auto test : tests)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(union_constraint_types) + "  " + test[0] +
+      "\n";
+    SCOPED_TRACE(src);
+    TEST_ERRORS_1(src.c_str(), test[1]);
+  }
+}
+
+TEST_F(TypeParamsTest, UnionConstraintErrorNamesTheElement)
+{
+  const char* tests[][2] = {
+    {"fun f[A: (C ref | C val)](s: C box): A => s",
+      "C box^ is not a subtype of A #read: it isn't a subtype of C ref, an "
+      "element of (C ref | C val)"},
+    {"fun f[A: (C trn | C box)](s: {ref(): C trn} ref): A => s()",
+      "C trn is not a subtype of A #any: it isn't a subtype of C trn^, which "
+      "the element C trn of (C trn | C box) can be"},
+    // The C val fits the intersection in the union, so D ref is the reason.
+    {"fun f[A: (((C ref | C val) & C val) | D ref)](s: C val): A => s",
+      "it isn't a subtype of D ref, an element of"},
+    {"fun f[A: ((E ref | T ref) & D ref)](s: E ref): A => s",
+      "E ref^ is not a subtype of A ref: it isn't a subtype of D ref"},
+    // Neither member of the intersection fits. The one with the union says
+    // more.
+    {"fun f[A: C #any](s: C box): None =>\n"
+      "    iftype A <: (C trn | C ref) then let a: A = s end",
+      "it isn't a subtype of C trn^, an element of (C trn^ | C ref)"}
+  };
+
+  for(auto test : tests)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(union_constraint_types) + "  " + test[0] +
+      "\n";
+    SCOPED_TRACE(src);
+    DO(test_error(src.c_str(), "expr"));
+    ASSERT_TRUE(first_error_has_frame(test[1]));
+  }
+}
+
+TEST_F(TypeParamsTest, UnionConstraintErrorWithOneElementLeft)
+{
+  // In this branch, the only element left of the union is C iso.
+  std::string src = std::string(union_constraint_types) +
+    "  fun f[A: (C iso | C tag)](s: {ref(): C iso} ref): None =>\n"
+    "    iftype A <: C iso then let a: A = s() end\n";
+
+  DO(test_error(src.c_str(), "expr"));
+  ASSERT_TRUE(first_error_has_frame("it isn't a subtype of C iso^"));
+  ASSERT_FALSE(first_error_has_frame("an element of"));
+}
+
+TEST_F(TypeParamsTest, MethodCallOnAFieldWithAUnionConstraint)
+{
+  // In a fun box method, a is this->A, and the check of that counts tag.
+  std::string prefix = std::string(union_constraint_types) +
+    "class V[A: (C trn | D box)]\n"
+    "  let a: A\n"
+    "  new create(a': A) => a = consume a'\n";
+  std::string in_box = prefix + "  fun box m() => a.b()\n";
+  TEST_ERRORS_1(in_box.c_str(),
+    "receiver type is not a subtype of target type");
+
+  TearDown();
+  SetUp();
+  std::string in_ref = prefix + "  fun ref m() => a.b()\n";
+  TEST_COMPILE(in_ref.c_str());
+}
+
+TEST_F(TypeParamsTest, UnionConstraintPermitsOnlyItsCapabilities)
+{
+  // The smallest capability set with trn and box is #any, which has iso and tag
+  // too. For (C trn | D box), the type argument can't be either.
+  const char* tests[][2] = {
+    {"fun f[A: (C trn | C box)](x: A) => x.b()", NULL},
+    {"fun f[A: C #read](x: A) => None\n"
+      "  fun g[X: (C ref | C val)](x: (X | C ref)) => f(x)", NULL},
+    {"fun f[A: (C val | C box)](s: box->A) =>\n"
+      "    let y: (A! | E ref) = s", NULL},
+    {"fun f[A: (C trn | D box)](x: A) => x.b()", NULL},
+    {"fun f[A: (C trn | D val)](x: A) => x.b()", NULL},
+    {"fun f[A: (C trn | D ref)](x: A) => (consume x).r()", NULL},
+    {"fun f[A: (C trn | D box), B: A](x: B) => x.b()", NULL},
+    {"fun f[A: ((C trn | D box) & T #any)](x: A) => x.b()", NULL},
+    {"fun f[A: OrDBox[C trn]](x: A) => x.b()", NULL},
+    {"fun f[A: ((C trn | D box | C tag) & T #any)](x: A) => x.b()",
+      "receiver type is not a subtype of target type"},
+    // A can be a C tag.
+    {"fun f[X: C tag, A: (X | C trn | C box)](x: A) => x.b()",
+      "receiver type is not a subtype of target type"},
+    // C trn! is a C box.
+    {"fun f[A: (C trn! | C trn)](x: A) => (consume x).r()",
+      "receiver type is not a subtype of target type"},
+    {"fun f[A: (C iso | C box)](x: A) => x.b()",
+      "receiver type is not a subtype of target type"},
+    {"fun f[A: (C trn | C box)](x: A) => x.r()",
+      "receiver type is not a subtype of target type"}
+  };
+
+  for(auto test : tests)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(union_constraint_types) + "  " + test[0] +
+      "\n";
+    SCOPED_TRACE(src);
+
+    if(test[1] == NULL)
+      TEST_COMPILE(src.c_str());
+    else
+      TEST_ERRORS_1(src.c_str(), test[1]);
+  }
+}
+
+TEST_F(TypeParamsTest, UnionConstraintReceiverErrorNamesAPermittedCapability)
+{
+  // The type argument can't be iso, which #any has too.
+  std::string src = std::string(union_constraint_types) +
+    "  fun f[A: (C trn | C tag)](x: A) => x.b()\n";
+
+  DO(test_error(src.c_str(), "expr"));
+  ASSERT_TRUE(first_error_has_frame("when the type argument is tag"));
+}
+
+TEST_F(TypeParamsTest, UnionConstraintWithAnEphemeralTypeArgument)
+{
+  // A constraint C iso accepts the type argument C iso^. Then A! is a C iso and
+  // box->A is a C tag.
+  const char* assign = "right side must be a subtype of left side";
+  const char* tests[][2] = {
+    {"fun f[A: (C iso | C val | C box), B: A!](s: box->B) =>\n"
+      "    let y: (B | E ref) = s", assign},
+    {"fun f[A: (C trn | C val | C box), B: A!](s: box->B) =>\n"
+      "    let y: (B | E ref) = s", assign},
+    {"fun f[A: (C iso | C val | C box)](s: box->A) =>\n"
+      "    let y: (A! | E ref) = s", assign},
+    // B! is a C box when A is C trn^ and B is C trn, but trn->A! is a C trn.
+    {"fun f[A: (C trn | C box), B: A!](s: {(): B!}): trn->A! => s()",
+      "function body isn't the result type"}
+  };
+
+  for(auto test : tests)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(union_constraint_types) + "  " + test[0] +
+      "\n";
+    SCOPED_TRACE(src);
+    TEST_ERRORS_1(src.c_str(), test[1]);
+  }
+}
+
+TEST_F(TypeParamsTest, UnionConstraintDoesntWidenAMatch)
+{
+  // iso->C ref can't be captured as C ref, so iso->A can't be captured as A.
+  const char* tests[][2] = {
+    {"fun f[A: (C ref | C val)](s: iso->A) =>\n"
+      "    match s | let y: A => None end",
+      "this capture violates capabilities"},
+    {"fun f[A: (C ref | C val)](s: iso->A) ? =>\n"
+      "    s as A",
+      "this capture violates capabilities"}
+  };
+
+  for(auto test : tests)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(union_constraint_types) + "  " + test[0] +
+      "\n";
+    SCOPED_TRACE(src);
+    DO(test_error(src.c_str(), "expr"));
+    ASSERT_NE((void*)NULL, strstr(errors_get_first(opt.check.errors)->msg,
+      test[1])) << errors_get_first(opt.check.errors)->msg;
+  }
+}
+
+TEST_F(TypeParamsTest, MatchOnAValueThatAlwaysFitsAUnionConstraint)
+{
+  const char* tests[][2] = {
+    {"fun f[A: (C ref | C box)](c: C ref) =>\n"
+      "    match c | let y: A => None end", NULL},
+    {"fun f[A: (C ref | C box)](c: C ref) =>\n"
+      "    match c | let y: A => None else None end",
+      "match is exhaustive, the else clause is unreachable"},
+    {"fun f[A: (C ref | C box)](c: C ref) =>\n"
+      "    match c | let y: A => None | let z: C ref => None end",
+      "match contains unreachable cases"},
+    {"fun f[A: (C ref | C box)](c: C ref) ? =>\n"
+      "    c as A", "Cannot cast to subtype"},
+    {"fun f[A: (C ref | D ref)](c: C ref) =>\n"
+      "    match c | let y: A => None else None end", NULL}
+  };
+
+  for(auto test : tests)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(union_constraint_types) + "  " + test[0] +
+      "\n";
+    SCOPED_TRACE(src);
+
+    if(test[1] == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      DO(test_error(src.c_str(), "expr"));
+      ASSERT_NE((void*)NULL, strstr(errors_get_first(opt.check.errors)->msg,
+        test[1])) << errors_get_first(opt.check.errors)->msg;
+    }
+  }
+}
+
+TEST_F(TypeParamsTest, InferredTypeWithAValueThatFitsAUnionConstraint)
+{
+  // The C fits A, so the array's element type and the type of x are A!, not a
+  // union with C.
+  const char* tests[] = {
+    "fun f[A: (C trn | C box)](a: A) =>\n"
+    "    let y = [a; C]\n"
+    "    let z: Array[A!] = y",
+    "fun f[A: (C ref | C box)](a: A) =>\n"
+    "    let y = [a; C]\n"
+    "    let z: Array[A!] = y",
+    "fun f[A: (C trn | C box)](b: Bool, a: A) =>\n"
+    "    var x = if b then C else a end\n"
+    "    x = C"
+  };
+
+  for(const char* test : tests)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(union_constraint_types) + "  " + test + "\n";
+    SCOPED_TRACE(src);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(TypeParamsTest, UnionConstraintOfTypeParametersBoundedTime)
+{
+  // Each level has two paths to the one below it. Following each path in the
+  // lower bounds multiplies the time by two to four for every level.
+  std::string params = "A0: C ref, B0: C ref";
+
+  for(int i = 1; i <= 25; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    std::string constraint = ": ((A" + p + " & C ref) | (B" + p + " & C ref))";
+    params += ", A" + n + constraint + ", B" + n + constraint;
+  }
+
+  std::string src = std::string(union_constraint_types) + "  fun f[" + params +
+    "](): None => None\n";
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(TypeParamsTest, TypeParametersBesideAUnionConstraintBoundedTime)
+{
+  // The value doesn't fit. Trying each type parameter beside the union for it
+  // doubles the time for every level.
+  std::string params = "A0: C trn, B0: C trn";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    std::string constraint = ": (A" + p + " & B" + p + " & (C trn | C box))";
+    params += ", A" + n + constraint + ", B" + n + constraint;
+  }
+
+  std::string src = std::string(union_constraint_types) + "  fun f[" + params +
+    "](s: C ref): A40 => s\n";
+  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, AliasFanOutInAUnionConstraintBoundedTime)
+{
+  // There are 2^30 paths through the aliases to the unions at the bottom.
+  std::string types;
+
+  for(const char* t : {"M", "N"})
+    types += std::string("type ") + t + "0[X] is (C trn | D box)\n";
+
+  for(int i = 1; i <= 30; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string p = std::to_string(i - 1);
+    types += "type M" + n + "[X] is (M" + p + "[X] | N" + p + "[X])\n";
+    types += "type N" + n + "[X] is (N" + p + "[X] | M" + p + "[X])\n";
+  }
+
+  std::string src = types + union_constraint_types +
+    "  fun ok[A: M30[None]](x: A) => x.b()\n"
+    "  fun bad[A: M30[None]](s: C ref): A => s\n";
+  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
 }
