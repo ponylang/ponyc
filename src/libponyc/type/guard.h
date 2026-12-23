@@ -152,6 +152,31 @@ ast_t* guard_simplify_copy(ast_t* guard, ast_t* narrowing_owner,
 bool guard_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /**
+ * Whether two types that are subtypes of each other merge into one.
+ * guard_types_merge is stricter. Here, a recursive alias is the same as what it
+ * names. Viewpoints, and the capabilities and modifiers of type parameters,
+ * don't count: where `A` is val, `this->A`, `A^` and `A` are the same. So are
+ * `A` and what an iftype narrows it to.
+ *
+ * An interface can have a type parameter that its subtyping doesn't depend on.
+ * Two of its types also merge if they have the same type parameter as that type
+ * argument, with different capabilities.
+ */
+bool guard_equivalent_types_merge(ast_t* a, ast_t* b, pass_opt_t* opt);
+
+/**
+ * Add each member of `type` to `members`, once. `t` is TK_UNIONTYPE or
+ * TK_ISECTTYPE. If `type` isn't a `t` or an alias for one, it is the only
+ * member. The members of an alias count as members of the type that has the
+ * alias, as they do in guard_types_merge, unless the alias is recursive or
+ * unfolding it would lose a capability. The members can be parts of the trees
+ * added to `owned`, so free those with ast_free_unattached only when the
+ * members are no longer needed. The caller also frees both lists.
+ */
+void guard_typeexpr_members(ast_t* type, token_id t, astlist_t** members,
+  astlist_t** owned);
+
+/**
  * Whether two guards are the same guard, by structural agreement of their
  * types. Only for the specializations that a type inherits from the types it
  * lists after `is`; subtyping uses guard coverage. Inherits any active

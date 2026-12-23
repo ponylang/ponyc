@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <string>
+
 #include "util.h"
 
 
@@ -1897,4 +1899,222 @@ TEST_F(UnionMemberTest, StructBesideClassInFieldUnion)
     "  new create(env: Env) => None\n";
 
   TEST_ERRORS_2(src, STRUCT_IN_UNION, STRUCT_IN_UNION);
+}
+
+
+TEST_F(UnionMemberTest, OneTypeParameterIsOneMember)
+{
+  // The branches have the types `this->A` and `A`, or `A^` and `A`, or `A` and
+  // what an iftype narrows it to. For these capabilities, each pair is one
+  // type. A union has no field, and an array of it gives no type argument.
+  const char* val =
+    "class val Pt\n  let x: U32 = 7\n"
+    "struct S[A: Any val]\n  let v: U8 = 0\n"
+    "type E[A: Any val] is Array[A^]\n"
+    "type W[A: Any #read] is Array[A->Pt ref]\n"
+    "interface val K1[A: Any val]\n  fun apply(a: S[A]): U8\n"
+    "interface val K2[A: Any val]\n  fun apply(b: S[A]): U8\n"
+    "class C[A: Pt val]\n"
+    "  let p: A\n"
+    "  new create(a: A) => p = a\n"
+    "  fun wrap[B: Any val](b: B): Array[B] => [b]\n"
+    "  fun eph(a: A): Array[A^] => [a]\n"
+    "  fun str[B: Any val](b: B): S[B] => S[B]\n"
+    "  fun count[B: Any val](b: Array[B]): U8 => 0\n"
+    "  fun f(b: Bool, a: A): Any val =>\n    ";
+  const char* ref =
+    "class Pt\n  var x: U32 = 7\n"
+    "class C[A: Pt ref]\n"
+    "  let ps: Array[A] = []\n"
+    "  fun eph(a: A): A^ => a\n"
+    "  fun ref f(b: Bool, a: A): Any val =>\n    ";
+  const char* any =
+    "interface G\n  fun g(): U8\n"
+    "class Bx[A]\n  let v: U8 = 0\n"
+    "struct S[A]\n  let v: U8 = 0\n"
+    "class C[A]\n"
+    "  fun count[D](b: Array[D]): U8 => 0\n"
+    "  fun f[B](l: Bx[A], s: S[A], r: Array[A], m: Bx[B]): Any val =>\n    ";
+  const struct { const char* prelude; const char* body; } cases[] =
+  {
+    {val, "(if b then p else a end).x"},
+    {val, "(if b then a else p end).x"},
+    {val, "(if b then consume a else p end).x"},
+    {val, "count(if b then wrap(p) else wrap(a) end)"},
+    {val, "count(if b then wrap(a) else eph(a) end)"},
+    {val, "(if b then str(p) else str(a) end).v"},
+    {val, "let k: (K1[A] | K2[A^]) = {(s) => s.v }; k"},
+    {val, "let e: E[A] = eph(a); count(if b then e else eph(a) end)"},
+    {val, "let w: W[A] = []; let r: Array[Pt val] = []\n"
+      "    count(if b then w else r end)"},
+    {val, "let l: Array[{(A): U8} val] = []\n"
+      "    let r: Array[{(A^): U8} val] = []\n"
+      "    count(if b then l else r end)"},
+    {val, "let l: Array[{[D: Any val](D): U8} val] = []\n"
+      "    let r: Array[{[D: Any val](D^): U8} val] = []\n"
+      "    count(if b then l else r end)"},
+    {ref, "(if b then eph(a) else a end).x"},
+    {ref, "(try ps(0)? else eph(a) end).x"},
+    {any, "(iftype A <: Any #share then l else l end).v"},
+    {any, "(iftype A <: Any #read then l else l end).v"},
+    {any, "(iftype A <: Any #send then l else l end).v"},
+    {any, "(iftype A <: G #read then l else l end).v"},
+    {any, "(iftype A <: Any #share then s else s end).v"},
+    {any, "count(iftype A <: Any #share then r else r end)"},
+    {any, "(iftype B <: Any #share then m else m end).v"}
+  };
+
+  for(auto& c : cases)
+  {
+    std::string src = std::string(c.prelude) + c.body;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+
+TEST_F(UnionMemberTest, RecursiveAliasIsOneMemberWithItsUnfolding)
+{
+  // Calling a constructor, consuming a value and reading a field can each turn
+  // `R` into what it names.
+  const char* prelude =
+    "type R is Bx[(None | R)]\n"
+    "class Bx[A]\n  let v: U8 = 0\n"
+    "type JArray is Array[JValue]\n"
+    "type JValue is (String | JArray | None)\n"
+    "struct S[A]\n  let v: U8 = 0\n"
+    "class C\n"
+    "  let p: R\n"
+    "  new create(r: R) => p = r\n"
+    "  fun count[A](b: Array[A]): U8 => 0\n"
+    "  fun ref f(b: Bool, x: R, y: R, z: R ref, j: JValue,\n"
+    "    k: Bx[JArray], l: Bx[Array[JValue]], s: S[JArray],\n"
+    "    t: S[Array[JValue]]): Any =>\n    ";
+  const char* cases[] =
+  {
+    "(if b then R else x end).v",
+    "(if b then x else R end).v",
+    "(if b then consume x else y end).v",
+    "(if b then p else x end).v",
+    "(if b then x else z end).v",
+    "count(match j | let a: JArray => a else JArray end)",
+    "(if b then k else l end).v",
+    "(if b then l else k end).v",
+    "(if b then s else t end).v"
+  };
+
+  for(auto body : cases)
+  {
+    std::string src = std::string(prelude) + body;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
+
+TEST_F(UnionMemberTest, EquivalentRecursiveAliasesStayInAUnion)
+{
+  // W and H differ in the names of their parameters, so TW and TH do too.
+  const char* prelude =
+    "interface val W\n  fun f(a: U8, b: U8): U8\n"
+    "interface val H\n  fun f(b: U8, a: U8): U8\n"
+    "type TW is (W | Array[TW] val)\n"
+    "type TH is (H | Array[TH] val)\n"
+    "class val Bx[A: Any val]\n  let v: U8 = 0\n"
+    "class C\n"
+    "  fun f(b: Bool, x: Bx[TW], y: Bx[TH]): U8 =>\n    ";
+
+  for(auto body : {"(if b then x else y end).v", "(if b then y else x end).v"})
+  {
+    std::string src = std::string(prelude) + body;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_error(src.c_str(), "expr"));
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    ASSERT_NE((void*)NULL, e);
+    ASSERT_NE((void*)NULL, strstr(e->msg, "in a union type")) << e->msg;
+  }
+}
+
+
+TEST_F(UnionMemberTest, EquivalentTypesStayInAUnion)
+{
+  // I1 and I2 are subtypes of each other, and so are types made from them, and
+  // so are A and U8. They aren't the same type, so a union has to have both.
+  struct case_t
+  {
+    const char* expr;
+    const char* err;
+  };
+
+  const case_t cases[] =
+  {
+    {"(if b then s1 else s2 end).v",
+      "this expression's value would have the type (S[I1 val] ref | "
+      "S[I2 val] ref), " VALUE_STRUCT_IN_UNION},
+    {"[s1; s2]",
+      "the elements of this array literal would have the type (S[I1 val] ref | "
+      "S[I2 val] ref), " VALUE_STRUCT_IN_UNION},
+    {"[l1; l2]",
+      "the elements of this array literal would have the type (@{(I1): U8} val "
+      "| @{(I2): U8} val), " VALUE_BARE_IN_UNION},
+    {"(if b then c1 else c2 end).v",
+      "can't lookup field v in C[I1 val] ref in a union type"},
+    {"cs.v", "can't lookup field v in C[I1 val] ref in a union type"},
+    {"match n | 0 => a | 1 => n else 7 end",
+      "could not infer literal type, ambiguous union"},
+    {"match n | 0 => a | 1 => n else U8(7) end", NULL},
+    // Equivalent bare lambda types with one C signature combine into one of
+    // them, so there's no union.
+    {"(if b then l1 else l2 end)(i)", NULL},
+    {"[as S[I1]: s1; s2]", NULL},
+    {"[as @{(I1): U8}: l1; l2]", NULL},
+    {"(if b then c1 else c2 end).get()", NULL},
+    // One type, written in two ways.
+    {"(if b then s3 else s4 end).v", NULL},
+    {"[s3; s4]", NULL},
+    {"[l3; l4]", NULL},
+    {"(if b then c3 else c4 end).v", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    std::string src = std::string(
+      "interface val I1\n"
+      "  fun f(a: U8, b: U8): U8\n"
+      "interface val I2\n"
+      "  fun f(b: U8, a: U8): U8\n"
+      "struct S[A]\n"
+      "  var v: U8 = 1\n"
+      "class C[A]\n"
+      "  var v: U8 = 1\n"
+      "  fun get(): U8 => v\n"
+      "primitive P\n"
+      "  fun apply[A: U8](b: Bool, i: I1, n: U8, a: A, cs: (C[I1] | C[I2]),\n"
+      "    s1: S[I1], s2: S[I2], s3: S[(I1 | None)], s4: S[(None | I1)],\n"
+      "    c1: C[I1], c2: C[I2], c3: C[(I1 | None)], c4: C[(None | I1)],\n"
+      "    l1: @{(I1): U8}, l2: @{(I2): U8},\n"
+      "    l3: @{((I1 | None)): U8}, l4: @{((None | I1)): U8})\n"
+      "  =>\n"
+      "    ") + c.expr + "\n" MAIN;
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    if(c.err == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      DO(test_error(src.c_str(), "ir"));
+      errormsg_t* e = errors_get_first(opt.check.errors);
+      ASSERT_NE((void*)NULL, e);
+      ASSERT_NE((void*)NULL, strstr(e->msg, c.err)) << e->msg;
+    }
+  }
 }

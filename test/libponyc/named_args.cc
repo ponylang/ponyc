@@ -52,8 +52,8 @@ protected:
   void check_both(const named_arg_case_t& c, const std::string& decls,
     const std::string& fun, const std::string& cap)
   {
-    // A union of interfaces with the same methods is only one of them, so give
-    // each interface a method that the other doesn't have.
+    // A union doesn't keep an interface that is a strict subtype of another
+    // one in it, so give each interface a method that the other doesn't have.
     std::string prelude = decls +
       "interface I1\n  fun one()\n  " + c.m1 + "\n"
       "interface I2\n  fun two()\n  " + c.m2 + "\n";
@@ -236,6 +236,117 @@ TEST_F(NamedArgsTest, UnionMembersMustAgree)
     DO(check_both(c, "", "fun apply(x: ($A | $B)) => $C", "val"));
     DO(check_both(c, "", "fun apply[X: ($A | $B)](x: X) => $C", "val"));
   }
+}
+
+TEST_F(NamedArgsTest, EquivalentMembersMustAgree)
+{
+  // I1 and I2 are subtypes of each other. Each function calls `f` on a union or
+  // intersection of both. D isn't a subtype of either, and its parameter names
+  // agree with the names in $A.
+  const char* funs[] =
+  {
+    // The program writes the union.
+    "fun apply(x: ($A | $B)) =>\n    x.$C",
+    "fun apply(x: ($A | D | $B)) =>\n    x.$C",
+    "fun apply[X: ($A | $B)](x: X) =>\n    x.$C",
+    // It is an alias, or has one as a member.
+    "fun apply(x: AB) =>\n    x.$C",
+    "fun apply(x: (AorD | $B)) =>\n    x.$C",
+    "fun apply(x: ($B | AorD)) =>\n    x.$C",
+    // A type argument completes it.
+    "fun apply(x: Pair[$B]) =>\n    x.first.$C",
+    "fun apply(x: Pair[$B]) =>\n    x.second.$C",
+    // It is the type of an expression.
+    "fun apply(b: Bool, x: $A, y: $B) =>\n"
+    "    (if b then x else y end).$C",
+    "fun apply(n: U8, x: $A, d: D, y: $B) =>\n"
+    "    (match n | 0 => x | 1 => d else y end).$C",
+    "fun apply(b: Bool, x: AorD, y: $B) =>\n"
+    "    (if b then x else y end).$C",
+    "fun apply(x: $A, y: $B) ? =>\n    [x; y](0)?.$C",
+    "fun apply[X: Any val](x: X) ? =>\n"
+    "    (iftype X <: ($A | $B) then x else error end).$C",
+    "fun apply[X: Any val](x: X) ? =>\n"
+    "    (iftype X <: ($A & $B) then x else error end).$C",
+    "fun apply[X: Any val](x: X) ? =>\n"
+    "    (iftype X <: ($A & Other & $B) then x else error end).$C"
+  };
+
+  for(auto& fun : funs)
+  {
+    for(int order = 0; order < 2; order++)
+    {
+      std::string names1 = "(a: U8, b: U8)";
+      std::string names2 = "(b: U8, a: U8)";
+      std::string src =
+        "interface val I1\n  fun f" + names1 + ": U8\n"
+        "interface val I2\n  fun f" + names2 + ": U8\n"
+        "interface val Other\n  fun g()\n"
+        "class val D\n"
+        "  fun f" + (order ? names2 : names1) + ": (U8 | None) => 0\n"
+        "type AB is ($A | $B)\n"
+        "type AorD is ($A | D)\n"
+        "class val Pair[X: Any val]\n"
+        "  let first: (X | $A)\n"
+        "  let second: ($A | X)\n"
+        "  new val create(x: (X | $A)) =>\n    first = x\n    second = x\n"
+        "primitive P\n  " + std::string(fun) + "\n";
+
+      for(size_t i; (i = src.find("$A")) != std::string::npos;)
+        src.replace(i, 2, order ? "I2" : "I1");
+
+      for(size_t i; (i = src.find("$B")) != std::string::npos;)
+        src.replace(i, 2, order ? "I1" : "I2");
+
+      size_t call = src.find("$C");
+      std::string named = src;
+      std::string by_position = src;
+      named.replace(call, 2, "f(where a = 7, b = 9)");
+      by_position.replace(call, 2, "f(7, 9)");
+      DO(check(named, disagree));
+      DO(check(by_position, NULL));
+    }
+  }
+}
+
+TEST_F(NamedArgsTest, RecursiveAliasReplacesATypeThatAMemberOfItIsEquivalentTo)
+{
+  // Rec counts as one type here. I2 is a strict subtype of it, so a union that
+  // has Rec doesn't have I2.
+  const char* prelude =
+    "interface val I1\n  fun f(a: U8, b: U8): U8\n"
+    "interface val I2\n  fun f(b: U8, a: U8): U8\n"
+    "class val Box[X: Any #any]\n  fun f(a: U8, b: U8): (U8 | None) => a\n"
+    "type Rec is (I1 | Box[Rec])\n"
+    "primitive P\n";
+  const char* call = " =>\n    x.f(where a = 7, b = 9)\n";
+
+  DO(check(std::string(prelude) + "  fun apply(x: (Rec | I2))" + call, NULL));
+  DO(check(std::string(prelude) + "  fun apply(x: (I2 | Rec))" + call, NULL));
+  DO(check(std::string(prelude) + "  fun apply(x: (I1 | Box[Rec] | I2))" + call,
+    disagree));
+}
+
+TEST_F(NamedArgsTest, AliasWithAliasedTypeArgumentReplacesATypeLikeItsMember)
+{
+  // Al[A] counts as one type, because its members can't be compared without
+  // losing the capability of A. I2 is a strict subtype of it. The members of
+  // Al[U8] can be compared.
+  const char* prelude =
+    "interface val I1\n  fun f(a: U8, b: U8): U8\n"
+    "interface val I2\n  fun f(b: U8, a: U8): U8\n"
+    "class val Box[X: Any #any]\n  fun f(a: U8, b: U8): (U8 | None) => a\n"
+    "type Al[X: Any #any] is (I1 | Box[X!])\n"
+    "primitive P\n";
+  const char* call = " =>\n    x.f(where a = 7, b = 9)\n";
+  std::string generic = std::string(prelude) + "  fun apply[A: Any #any](x: ";
+  std::string plain = std::string(prelude) + "  fun apply(x: ";
+
+  DO(check(generic + "(Al[A] | I2))" + call, NULL));
+  DO(check(generic + "(I2 | Al[A]))" + call, NULL));
+  DO(check(generic + "(I1 | Box[A!] | I2))" + call, disagree));
+  DO(check(plain + "(Al[U8] | I2))" + call, disagree));
+  DO(check(plain + "(I2 | Al[U8]))" + call, disagree));
 }
 
 TEST_F(NamedArgsTest, ConstructorMembersMustAgree)

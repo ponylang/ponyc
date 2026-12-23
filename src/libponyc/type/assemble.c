@@ -1,5 +1,6 @@
 #include "assemble.h"
 #include "typealias.h"
+#include "guard.h"
 #include "subtype.h"
 #include "cap.h"
 #include "../ast/token.h"
@@ -11,6 +12,97 @@
 #include "../pass/expr.h"
 #include "ponyassert.h"
 
+static bool names_tuple(ast_t* type)
+{
+  if(ast_id(type) != TK_TYPEALIASREF)
+    return ast_id(type) == TK_TUPLETYPE;
+
+  ast_t* unfolded = typealias_unfold(type);
+  bool tuple = (unfolded != NULL) && (ast_id(unfolded) == TK_TUPLETYPE);
+  ast_free_unattached(unfolded);
+  return tuple;
+}
+
+// Whether `t` drops `member` for `other`, neither of which is itself a `t`.
+// With `narrower`, `member` is already known to be a subtype of `other`, or in
+// an intersection, `other` to be a subtype of `member`.
+static bool drops_one_member(token_id t, ast_t* member, ast_t* other,
+  bool narrower, pass_opt_t* opt)
+{
+  if(type_same_tree(member, other))
+    return true;
+
+  // A union drops the narrower type, and an intersection drops the wider one.
+  bool is_union = t == TK_UNIONTYPE;
+  ast_t* sub = is_union ? member : other;
+  ast_t* super = is_union ? other : member;
+
+  if(!narrower && !is_subtype_exact_dontcare(sub, super, opt))
+    return false;
+
+  if(!is_subtype_exact_dontcare(super, sub, opt) ||
+    guard_equivalent_types_merge(sub, super, opt))
+    return true;
+
+  // A tuple is stored in place, and a union as a pointer. A union of two
+  // tuples that are subtypes of each other is also a subtype of each, so an
+  // Array of the union could be used as an Array of the tuple, which has
+  // another layout. Only one of them can stay.
+  return names_tuple(member) && names_tuple(other);
+}
+
+bool typeexpr_drops_member(token_id t, ast_t* member, ast_t* other,
+  pass_opt_t* opt)
+{
+  pony_assert((t == TK_UNIONTYPE) || (t == TK_ISECTTYPE));
+
+  // If every member is dropped, then the whole type is a subtype of `other`, or
+  // a supertype in an intersection. So the members of a type that fails this
+  // check don't have to be collected.
+  bool is_union = t == TK_UNIONTYPE;
+
+  if(!is_subtype_exact_dontcare(is_union ? member : other,
+    is_union ? other : member, opt))
+    return false;
+
+  astlist_t* members = NULL;
+  astlist_t* others = NULL;
+  astlist_t* owned = NULL;
+  guard_typeexpr_members(member, t, &members, &owned);
+  guard_typeexpr_members(other, t, &others, &owned);
+  bool drops = true;
+
+  for(astlist_t* m = members; drops && (m != NULL); m = astlist_next(m))
+  {
+    drops = false;
+
+    for(astlist_t* o = others; !drops && (o != NULL); o = astlist_next(o))
+    {
+      bool whole = (astlist_data(m) == member) && (astlist_data(o) == other);
+      drops = drops_one_member(t, astlist_data(m), astlist_data(o), whole, opt);
+    }
+  }
+
+  astlist_free(members);
+  astlist_free(others);
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(owned);
+  return drops;
+}
+
+bool types_can_combine(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  if(!is_eqtype(a, b, NULL, opt))
+    return false;
+
+  return guard_equivalent_types_merge(a, b, opt) ||
+    ((type_union_member(a, opt) == UNION_MEMBER_OK) &&
+    (type_union_member(b, opt) == UNION_MEMBER_OK));
+}
+
 static void append_one_to_union(pass_opt_t* opt, ast_t* ast, ast_t* append)
 {
   ast_t* child = ast_child(ast);
@@ -19,14 +111,10 @@ static void append_one_to_union(pass_opt_t* opt, ast_t* ast, ast_t* append)
   {
     ast_t* next = ast_sibling(child);
 
-    if(is_subtype_exact_dontcare(append, child, opt))
+    if(typeexpr_drops_member(TK_UNIONTYPE, append, child, opt))
     {
-      // If the incoming type is a subtype of a type that is already in the
-      // union, then do not bother to append it.
       return;
-    } else if(is_subtype_exact_dontcare(child, append, opt)) {
-      // If a type in the union is a subtype of the incoming type, then remove
-      // it from the union.
+    } else if(typeexpr_drops_member(TK_UNIONTYPE, child, append, opt)) {
       ast_remove(child);
     }
 
@@ -45,14 +133,10 @@ static void append_one_to_isect(pass_opt_t* opt, ast_t* ast, ast_t* append)
   {
     ast_t* next = ast_sibling(child);
 
-    if(is_subtype_exact_dontcare(child, append, opt))
+    if(typeexpr_drops_member(TK_ISECTTYPE, append, child, opt))
     {
-      // If the incoming type is a supertype of a type that is already in the
-      // intersection, then do not bother to append it.
       return;
-    } else if(is_subtype_exact_dontcare(append, child, opt)) {
-      // If a type in the intersection is a supertype of the incoming type,
-      // then remove it from the intersection.
+    } else if(typeexpr_drops_member(TK_ISECTTYPE, child, append, opt)) {
       ast_remove(child);
     }
 
@@ -121,21 +205,11 @@ static ast_t* type_typeexpr(pass_opt_t* opt, token_id t, ast_t* l_type,
   if(r_type == NULL)
     return l_type;
 
-  if(is_subtype_exact_dontcare(l_type, r_type, opt))
-  {
-    if(is_union)
-      return r_type;
-    else
-      return l_type;
-  }
+  if(typeexpr_drops_member(t, l_type, r_type, opt))
+    return r_type;
 
-  if(is_subtype_exact_dontcare(r_type, l_type, opt))
-  {
-    if(is_union)
-      return l_type;
-    else
-      return r_type;
-  }
+  if(typeexpr_drops_member(t, r_type, l_type, opt))
+    return l_type;
 
   ast_t* type = ast_from(l_type, t);
   append_to_typeexpr(opt, type, l_type, is_union);

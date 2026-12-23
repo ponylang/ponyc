@@ -7944,9 +7944,8 @@ struct GenNames
 // Unions and intersections are written as `<<|a;b>>` and `<<&a;b>>`, so
 // that a variant of the program (see check_every_order) can put their
 // members in another order. A random union holds no intersection and no
-// interface, but it can hold two members that are subtypes of each other,
-// such as U16 and a type parameter constrained to U16, of which the compiler
-// keeps the one it meets first (ponylang/ponyc#8154).
+// interface, but it can hold two tuples that are subtypes of each other, of
+// which the compiler keeps one.
 class GenProgram
 {
 public:
@@ -8513,9 +8512,8 @@ static std::string gen_signature(ast_t* t)
 //   each union and intersection (see check_every_order), each with both
 //   orders of the two arguments, give one result and one set of counts,
 //   also at a third and two thirds of the work. A variant in which the
-//   compiler kept another of two members of a union that are subtypes of
-//   each other (ponylang/ponyc#8154) gives the engine other types, and isn't
-//   compared.
+//   compiler kept the other of two tuples in a union that are subtypes of each
+//   other gives the engine other types, and isn't compared.
 // - Two other namings, which rename the classes and the type parameters and
 //   put the type parameters in another order, give the same result wherever
 //   neither query stops at a limit.

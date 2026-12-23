@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 #include <platform.h>
+#include <cstring>
+#include <string>
 
 #include "util.h"
 
@@ -648,4 +650,84 @@ TEST_F(ArrayTest, InferFromChainedTypeParamConstraint)
     "    let a: X = [1; 2]";
 
   TEST_COMPILE(src);
+}
+
+TEST_F(ArrayTest, InferFromArraysOfEquivalentTypes)
+{
+  // I1 and I2 are subtypes of each other, but they have different parameter
+  // names. The parameters of T1 and T2 differ in the same way.
+  const char* prelude =
+    "interface val I1\n  fun f(a: U8, b: U8): U8\n"
+    "interface val I2\n  fun f(b: U8, a: U8): U8\n"
+    "interface val T1\n  fun apply(x: I1): U8\n"
+    "interface val T2\n  fun apply(x: I2): U8\n"
+    "primitive P\n  fun f(x: U8, y: U8): U8 => x\n"
+    "struct S[A: Any val]\n"
+    "class C\n  fun apply(i: (I1 & I2), u: (I1 | I2), s: S[I1],\n"
+    "    t: S[I2]) =>\n    let x: ";
+
+  const char* valid[] =
+  {
+    "(Array[I1] | Array[I2]) = []",
+    "(Array[I1] | Array[I2]) = [P]",
+    "(Array[I2] | Array[I1]) = [P; i]",
+    "(Array[I1] | Array[(I1 | None)] | Array[I2]) = [P]",
+    "(Array[I1] | Array[I2] | Array[(I1 | I2)]) = [i; u]",
+    "(Iterator[I1] | Iterator[I2]) = [P].values()",
+    "(Array[T1] | Array[T2]) = [{(x) => x.f(7, 9) }]",
+    "(Array[T2] | Array[T1]) = [{(x) => x.f(7, 9) }]",
+    // A union has only one of these tuples.
+    "(Array[(I1, U8)] | Array[(I2, U8)]) = [(P, 3)]",
+    "(Array[(I2, U8)] | Array[(I1, U8)]) = [(P, 3)]",
+    // Different structs and bare types can't be in a union.
+    "(Array[S[I1]] | Array[S[I2]]) = []",
+    "(Array[S[I1]] | Array[S[I2]]) = [s; t]",
+    "(Array[S[I2]] | Array[S[I1]]) = [s; t]",
+    "(Array[@{(I1): U8}] | Array[@{(I2): U8}]) = []",
+    "(Array[@{(I1): U8}] | Array[@{(I2): U8}]) = [@{(y: I1): U8 => 1 }]",
+    "(Array[@{(I2): U8}] | Array[@{(I1): U8}]) = [@{(y: I1): U8 => 1 }]"
+  };
+
+  for(auto& local : valid)
+  {
+    std::string src = std::string(prelude) + local;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+
+  const char* bare[] =
+  {
+    "(Array[@{(I1): U8}] | Array[@{(I2): U8}]) = [@{(y): U8 => 1 }]",
+    "(Array[@{(I2): U8}] | Array[@{(I1): U8}]) = [@{(y): U8 => 1 }]"
+  };
+
+  for(auto& local : bare)
+  {
+    std::string src = std::string(prelude) + local;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "a lambda parameter must specify a type or be "
+      "inferable from context");
+  }
+
+  const char* by_name[] =
+  {
+    "(Array[T1] | Array[T2]) = [{(x) => x.f(where a = 7, b = 9) }]",
+    "(Array[T2] | Array[T1]) = [{(x) => x.f(where a = 7, b = 9) }]"
+  };
+
+  for(auto& local : by_name)
+  {
+    std::string src = std::string(prelude) + local;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    DO(test_error(src.c_str(), "expr"));
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    ASSERT_NE((void*)NULL, e);
+    EXPECT_NE((void*)NULL, strstr(e->msg, "can't pass 'a' by name")) << e->msg;
+  }
 }

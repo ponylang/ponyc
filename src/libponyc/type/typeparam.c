@@ -2558,9 +2558,9 @@ static ast_t* merge_members(ast_t* type, pass_opt_t* opt)
     {
       next = ast_sibling(k);
 
-      if(is_subtype_exact_dontcare(m, k, opt))
+      if(typeexpr_drops_member(TK_UNIONTYPE, m, k, opt))
         covered = true;
-      else if(is_subtype_exact_dontcare(k, m, opt))
+      else if(typeexpr_drops_member(TK_UNIONTYPE, k, m, opt))
         ast_remove(k);
     }
 
