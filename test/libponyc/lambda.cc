@@ -4370,6 +4370,398 @@ TEST_F(LambdaTest, CaptureFieldValueInBoxMethodIsNotRef)
   TEST_ERRORS_1(src.c_str(), "receiver type is not a subtype of target type");
 }
 
+TEST_F(LambdaTest, CaptureByNameOfAliasedTypeParam)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: X!) => {()(x) => None}()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, TypedCaptureOfAliasedTypeParam)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: X!) => {()(y: X! = x) => None}()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, InferredCaptureOfAliasedTypeParam)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: X!) => {()(y = x) => None}()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, CaptureByNameAliasesTypeParam)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: X) => {()(x) => None}()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, LambdaBodyUsesAliasedTypeParam)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X: Any #any](x: X!) => {() => let y: Any tag = x}()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ObjectLiteralMethodUsesAliasedTypeParam)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: X!): X! =>\n"
+    "    let a = object fun ref g(): X! => x end\n"
+    "    a.g()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralBehaviourUsesAliasedTypeParam)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X: Any #send](x: X!) =>\n"
+    "    object be g() => let y: Any tag = x end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesAliasedTypeParam)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X: Any #send](x: X!) =>\n"
+    "    object\n"
+    "      let y: X! = consume x\n"
+    "      be g() => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, CaptureOfAliasedTypeParamInUnion)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: (X! | None)) => {()(x) => None}()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, CaptureOfAliasedTypeParamInTuple)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: (X!, U8)) => {()(x) => None}()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, CaptureOfAliasedTypeParamInTypeArgument)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: Array[X!] box): Array[X!] box =>\n"
+    "    {()(x): Array[X!] box => x}()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationBoundArgumentOfAliasedTypeParam)
+{
+  const char* src =
+    "class C\n"
+    "  fun id[X](x: X!): X! => x\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[X](c: C, x: X!): X! => (c~id[X](x))()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, PartialApplicationReceiverWithAliasedTypeParam)
+{
+  const char* src =
+    "class C[X]\n"
+    "  fun id(x: X!): X! => x\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[X](c: C[X!] ref, x: X!): X! => (c~id())(x)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest,
+  PartialApplicationBoundArgumentInIftypeWithAliasedTypeArgument)
+{
+  const char* src =
+    "class C\n"
+    "  fun g[X](x: Array[X!] ref) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[X: Any #any](c: C, x: Array[X!] ref) =>\n"
+    "    iftype X <: Any #send then (c~g[X](x))() end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, CaptureOfAliasedTypeParamIsNotUnaliased)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: X!) =>\n"
+    "    {ref ()(x): X => x}()";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    NULL};
+  DO(test_errors_at(src, errs, 3, 22));
+}
+
+TEST_F(LambdaTest, TypedCaptureCantUnaliasTypeParam)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: X!) => {()(y: X = x) => None}()";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    NULL};
+  DO(test_errors_at(src, errs, 2, 33));
+}
+
+TEST_F(LambdaTest, CaptureByNameOfTypeParamIsAliased)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: X) =>\n"
+    "    {ref ()(x): X => x}()";
+
+  const char* errs[] = {
+    "function body isn't the result type",
+    NULL};
+  DO(test_errors_at(src, errs, 3, 22));
+}
+
+TEST_F(LambdaTest, CaptureWithEphemeralTypeParam)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: X) =>\n"
+    "    {()(y: X^ = consume x) => None}()";
+
+  const char* errs[] = {
+    "Invalid type for field of assignment: X #any ^",
+    NULL};
+  DO(test_errors_at(src, errs, 3, 17));
+}
+
+TEST_F(LambdaTest, DontCareCaptureWithEphemeralTypeParam)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: X) =>\n"
+    "    {()(_: X^ = consume x) => None}()";
+
+  const char* errs[] = {
+    "Invalid type for field of assignment: X #any ^",
+    NULL};
+  DO(test_errors_at(src, errs, 3, 17));
+}
+
+TEST_F(LambdaTest, CaptureWithEphemeralTypeParamInUnion)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: X) =>\n"
+    "    {()(y: (X^ | None) = consume x) => None}()";
+
+  const char* errs[] = {
+    "Invalid type for field of assignment: (X #any ^ | None val)",
+    NULL};
+  DO(test_errors_at(src, errs, 3, 26));
+}
+
+TEST_F(LambdaTest, CaptureByNameOfEphemeralTypeParamInTypeArgument)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: Array[X^] ref) => {()(x) => None}()";
+
+  TEST_COMPILE(src);
+}
+
+// The initialiser consumes `x`, so the actor has it in a parameter. If that
+// parameter had an ephemeral type, reading `x` would give an unaliased `X`, and
+// `s` would get the same iso twice.
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitCantUseEphemeralAliasParameterTwice)
+{
+  const char* src =
+    "type Eph[X] is X^\n"
+    "\n"
+    "actor Sink[A: Any #send]\n"
+    "  be take(a: A) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[X: Any #send](x: Eph[X], s: Sink[X]): Any tag =>\n"
+    "    object\n"
+    "      let a: None = s.take(x)\n"
+    "      let b: None = s.take(consume x)\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "argument not assignable to parameter",
+    NULL};
+  DO(test_errors_at(src, errs, 9, 28));
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantUseEphemeralParameterTwice)
+{
+  const char* src =
+    "actor Sink[A: Any #send]\n"
+    "  be take(a: A) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[X: Any #send](x: X^, s: Sink[X]): Any tag =>\n"
+    "    object\n"
+    "      let a: None = s.take(x)\n"
+    "      let b: None = s.take(consume x)\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "argument not assignable to parameter",
+    NULL};
+  DO(test_errors_at(src, errs, 7, 28));
+}
+
+TEST_F(LambdaTest,
+  ActorObjectLiteralFieldInitCantUseEphemeralParameterInUnionTwice)
+{
+  const char* src =
+    "actor Sink[A: Any #send]\n"
+    "  be take(a: A) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[X: Any #send](x: (X^ | None), s: Sink[(X | None)]): Any tag =>\n"
+    "    object\n"
+    "      let a: None = s.take(x)\n"
+    "      let b: None = s.take(consume x)\n"
+    "      be go() => None\n"
+    "    end";
+
+  const char* errs[] = {
+    "argument not assignable to parameter",
+    NULL};
+  DO(test_errors_at(src, errs, 7, 28));
+}
+
+TEST_F(LambdaTest, CaptureWithEphemeralViewpoint)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: X) =>\n"
+    "    {()(y: ref->X^ = consume x) => None}()";
+
+  const char* errs[] = {
+    "Invalid type for field of assignment: ref->X #any ^",
+    NULL};
+  DO(test_errors_at(src, errs, 3, 22));
+}
+
+TEST_F(LambdaTest, CaptureByNameOfViewpointOfAliasedTypeParam)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: ref->X!) => {()(x) => None}()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, CaptureWithEphemeralTypeParamThatCantBeUnique)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X: Any #share](x: X) =>\n"
+    "    {()(y: X^ = consume x) => None}()\n"
+    "\n"
+    "  fun g[X: Any #read](x: X) =>\n"
+    "    {()(y: X^ = consume x) => None}()";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesEphemeralParameter)
+{
+  const char* src =
+    "actor Sink[A: Any #send]\n"
+    "  be take(a: A) => None\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[X: Any #send](x: X^, s: Sink[X]): Any tag =>\n"
+    "    object\n"
+    "      let a: None = s.take(consume x)\n"
+    "      be go() => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(LambdaTest, CaptureWithEphemeralIsoTypeParam)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X: Any iso](x: X) =>\n"
+    "    {()(y: X^ = consume x) => None}()";
+
+  const char* errs[] = {
+    "can't consume to this capability",
+    NULL};
+  DO(test_errors_at(src, errs, 3, 17));
+}
+
+TEST_F(LambdaTest, TypedCaptureOfAliasOfConsumedTypeParamIsAliased)
+{
+  const char* src =
+    "class K\n"
+    "  var n: U64 = 0\n"
+    "  fun ref inc() => n = n + 1\n"
+    "\n"
+    "primitive P\n"
+    "  fun f[X: K iso](x: X) =>\n"
+    "    {ref ()(y: X! = consume x) => y.inc()}()";
+
+  const char* errs[] = {
+    "receiver type is not a subtype of target type",
+    NULL};
+  DO(test_errors_at(src, errs, 7, 40));
+}
+
+TEST_F(LambdaTest, TypedCaptureCantAliasTypeArgument)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[X](x: Array[X] ref) =>\n"
+    "    {()(y: Array[X!] ref = x) => None}()";
+
+  const char* errs[] = {
+    "right side must be a subtype of left side",
+    NULL};
+  DO(test_errors_at(src, errs, 3, 28));
+}
+
 // ponylang/ponyc#7124: a type the compiler copies into a lambda it builds
 // isn't source, so the syntax pass doesn't check it again.
 TEST_F(LambdaTest, CaptureOfNarrowedCapSetTypeParamInIftype)

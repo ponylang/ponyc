@@ -522,7 +522,7 @@ static bool set_bare_lambda_type(pass_opt_t* opt, ast_t* control,
   for(ast_t* p = ast_child(m_params); p != NULL; p = ast_sibling(p))
   {
     ast_setid(params, TK_PARAMS);
-    ast_append(params, sanitise_written_type(ast_childidx(p, 1), opt));
+    ast_append(params, sanitise_type(ast_childidx(p, 1), opt));
   }
 
   BUILD(lambda_type, control,
@@ -531,7 +531,7 @@ static bool set_bare_lambda_type(pass_opt_t* opt, ast_t* control,
       ID(ast_name(m_id))
       NONE // type parameters
       TREE(params)
-      TREE(sanitise_written_type(m_result, opt))
+      TREE(sanitise_type(m_result, opt))
       NONE // partial
       NODE(TK_VAL) // object cap
       NONE)); // object cap mod

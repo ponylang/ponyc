@@ -1920,41 +1920,6 @@ bool cap_series_append(ast_t* dst, ast_t* src)
   return cap_recompute(dst);
 }
 
-void cap_series_copy_entries(ast_t* dst, ast_t* src)
-{
-  ast_t* first = cap_first_change(src);
-  ast_t* d = cap_node(dst);
-  ast_t* start = cap_start_entry(dst);
-
-  if(first == NULL)
-  {
-    if(start != NULL)
-      type_clear_changes(dst);
-
-    return;
-  }
-
-  if(start == NULL)
-  {
-    cap_ensure_start(dst);
-    start = cap_start_entry(dst);
-  }
-
-  ast_t* old = ast_sibling(start);
-
-  while(old != NULL)
-  {
-    ast_t* next = ast_sibling(old);
-    ast_remove(old);
-    old = next;
-  }
-
-  for(ast_t* entry = first; entry != NULL; entry = ast_sibling(entry))
-    ast_append(d, ast_dup(entry));
-
-  cap_recompute(dst);
-}
-
 int cap_entry_snprint(char* buf, size_t size, ast_t* entry)
 {
   capentry_kind_t k = cap_entry_kind(entry);

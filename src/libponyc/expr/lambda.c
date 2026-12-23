@@ -2170,16 +2170,17 @@ static bool add_consuming_capture(pass_opt_t* opt, ast_t* literal,
 {
   AST_GET_CHILDREN(capture, id, c_type, init);
 
-  // The parameter's type is an alias of the type of what is consumed. For a
-  // variable, that is the variable's type. What a field gives depends on the
+  // The type of create's parameter is an alias of the type that the consume
+  // gives. If it were ephemeral, an initialiser could read the parameter and
+  // then consume it, and get two unaliased references to one iso. The declared
+  // type of what is consumed isn't enough: what a field gives depends on the
   // capability of the object it is taken from.
   if(!ast_passes_subtree(&init, opt, PASS_EXPR))
     return false;
 
   ast_t* consume = ast_child(init);
   ast_t* term = ast_childidx(consume, 1);
-  bool field = ast_id(term) == TK_FVARREF;
-  ast_t* type = ast_type(field ? consume : term);
+  ast_t* type = ast_type(consume);
 
   if((type == NULL) || is_typecheck_error(type))
     return false;
@@ -2203,19 +2204,15 @@ static bool add_consuming_capture(pass_opt_t* opt, ast_t* literal,
 
   widen_trn_to_val(opt, &written, consume);
 
-  if(field)
-  {
-    ast_t* aliased = alias(written, opt);
+  ast_t* aliased = alias(written, opt);
 
-    if(aliased != written)
-      ast_free_unattached(written);
+  if(aliased != written)
+    ast_free_unattached(written);
 
-    if(aliased == NULL)
-      return false;
+  if(aliased == NULL)
+    return false;
 
-    written = aliased;
-  }
-
+  written = aliased;
   ast_t* p_type = sanitise_type(written, opt);
   ast_free_unattached(written);
 
@@ -2820,7 +2817,7 @@ static void write_literal_text(pass_opt_t* opt, ast_t** astp,
       ast_free_unattached(type);
       pony_assert(written != NULL);
 
-      ast_t* clean = sanitise_written_type(written, opt);
+      ast_t* clean = sanitise_type(written, opt);
       ast_free_unattached(written);
       set_position(clean, ast);
       ast_replace(astp, clean);
@@ -3128,8 +3125,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
         (ast_data(current_def) != NULL) &&
         ((ast_t*)ast_data(current_def) != current_def))
       {
-        ast_t* narrowed = sanitise_written_type(ast_childidx(current_def, 1),
-          opt);
+        ast_t* narrowed = sanitise_type(ast_childidx(current_def, 1), opt);
         ast_t* old_constraint = ast_childidx(tp, 1);
         typeparam_record_written(tp,
           typeparam_written_constraint(current_def));
