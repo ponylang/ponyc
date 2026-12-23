@@ -6,6 +6,11 @@
 
 #include "llvm_config_begin.h"
 
+#include <llvm/ADT/SmallPtrSet.h>
+#include <llvm/ADT/SmallVector.h>
+#include <llvm/ADT/StringMap.h>
+#include <llvm/IR/InstIterator.h>
+#include <llvm/IR/InstrTypes.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Analysis/ModuleSummaryAnalysis.h>
 #include <llvm/Analysis/ProfileSummaryInfo.h>
@@ -17,6 +22,7 @@
 
 #include "../../libponyrt/mem/pool.h"
 #include "../../common/create_file.h"
+#include "../../common/lto_attributes.h"
 
 #include <errno.h>
 #include <string.h>
@@ -31,8 +37,114 @@
 
 using namespace llvm;
 
+typedef SmallPtrSet<Function*, 16> function_set_t;
+
+// The functions that the \noalloc\ methods of one module can reach in another
+// one. A ThinLTO link checks each module by itself, so it needs the body of
+// every such function in the module of the method. Functions behind an indirect
+// call aren't included.
+static function_set_t find_noalloc_imports(compile_t* c)
+{
+  StringMap<Function*> definitions;
+  SmallVector<Module*, 8> checked;
+
+  for(size_t i = 0; i < c->per_module_count; i++)
+  {
+    Module& mod = *unwrap(c->per_module_states[i].module);
+    bool has_noalloc = false;
+
+    for(Function& f : mod)
+    {
+      if(f.isDeclaration() || !f.hasFnAttribute(PONY_ATTR_GENERATED))
+        continue;
+
+      has_noalloc |= f.hasFnAttribute(PONY_ATTR_NOALLOC);
+
+      if(!f.hasLocalLinkage())
+        definitions[f.getName()] = &f;
+    }
+
+    if(has_noalloc)
+      checked.push_back(&mod);
+  }
+
+  function_set_t imports;
+
+  for(Module* mod : checked)
+  {
+    function_set_t seen;
+    SmallVector<Function*, 16> work;
+
+    for(Function& f : *mod)
+    {
+      if(!f.isDeclaration() && f.hasFnAttribute(PONY_ATTR_NOALLOC) &&
+        seen.insert(&f).second)
+        work.push_back(&f);
+    }
+
+    while(!work.empty())
+    {
+      Function* f = work.pop_back_val();
+
+      for(Instruction& inst : instructions(*f))
+      {
+        auto* call = dyn_cast<CallBase>(&inst);
+        Function* callee = (call == nullptr) ? nullptr :
+          dyn_cast<Function>(call->getCalledOperand());
+
+        if((callee != nullptr) && callee->isDeclaration())
+          callee = definitions.lookup(callee->getName());
+
+        if((callee == nullptr) || !callee->hasFnAttribute(PONY_ATTR_GENERATED)
+          || !seen.insert(callee).second)
+          continue;
+
+        // A \noalloc\ function is checked in its own module. If it's inlined
+        // here, what it calls is checked here too.
+        if((callee->getParent() != mod) &&
+          !callee->hasFnAttribute(PONY_ATTR_NOALLOC))
+          imports.insert(callee);
+
+        work.push_back(callee);
+      }
+    }
+  }
+
+  return imports;
+}
+
+// Builds the summary that a ThinLTO link uses to decide what to import. A
+// function in `imports` gets imported even if it's big or \noinline\.
+static ModuleSummaryIndex build_summary(Module& mod,
+  const function_set_t& imports)
+{
+  SmallVector<std::pair<Function*, AttributeList>, 16> changed;
+
+  for(Function& f : mod)
+  {
+    if(!imports.contains(&f))
+      continue;
+
+    changed.push_back({&f, f.getAttributes()});
+    f.removeFnAttr(Attribute::NoInline);
+    f.addFnAttr(Attribute::AlwaysInline);
+  }
+
+  ProfileSummaryInfo PSI(mod);
+  ModuleSummaryIndex index = buildModuleSummaryIndex(
+    mod,
+    /*GetBFICallback=*/nullptr,
+    &PSI);
+
+  // Only the summary says so. The functions keep their own attributes.
+  for(auto& entry : changed)
+    entry.first->setAttributes(entry.second);
+
+  return index;
+}
+
 static bool write_module_bitcode(compile_t* c, Module& mod,
-  const char* file_bc, errors_t* errors)
+  const function_set_t& imports, const char* file_bc, errors_t* errors)
 {
   if(c->opt->verbosity >= VERBOSITY_MINIMAL)
     fprintf(stderr, "Writing %s\n", file_bc);
@@ -56,11 +168,7 @@ static bool write_module_bitcode(compile_t* c, Module& mod,
   {
     AssignGUIDPass::runOnModule(mod);
 
-    ProfileSummaryInfo PSI(mod);
-    ModuleSummaryIndex index = buildModuleSummaryIndex(
-      mod,
-      /*GetBFICallback=*/nullptr,
-      &PSI);
+    ModuleSummaryIndex index = build_summary(mod, imports);
 
     WriteBitcodeToFile(mod, out,
       /*ShouldPreserveUseListOrder=*/false,
@@ -113,6 +221,11 @@ static bool emit_per_module_bitcode(compile_t* c, const char*** out_files,
   const char** files = (const char**)ponyint_pool_alloc_size(
     count * sizeof(const char*));
 
+  function_set_t imports;
+
+  if(!c->opt->fat_lto)
+    imports = find_noalloc_imports(c);
+
   for(size_t i = 0; i < count; i++)
   {
     char suffix[256];
@@ -133,7 +246,7 @@ static bool emit_per_module_bitcode(compile_t* c, const char*** out_files,
 
     gensplit_name_local_values(c->per_module_states[i].module, i);
 
-    if(!write_module_bitcode(c, mod, file_bc, errors))
+    if(!write_module_bitcode(c, mod, imports, file_bc, errors))
     {
       for(size_t j = 0; j < i; j++)
         unlink_file(files[j]);

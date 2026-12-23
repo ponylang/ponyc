@@ -1,3 +1,5 @@
+use "other"
+
 struct Slot
   var p: Pointer[U8] tag = Pointer[U8]
 
@@ -72,6 +74,9 @@ primitive Calls
   fun \noalloc\ tangent(x: F64): F64 =>
     x.tan()
 
+  fun \noalloc\ other_package(n: U64): Bool =>
+    (Big(n) != n) and (Marked(n) == (n + n))
+
 actor Main
   var _count: U64 = 0
 
@@ -96,6 +101,7 @@ actor Main
     env.out.print(Calls.strings(text, "4").string())
     env.out.print(Calls.contains(["3"; "4"], text).string())
     env.out.print((Calls.tangent(n.f64()) > 1).string())
+    env.out.print(Calls.other_package(n).string())
     bump(n)
     Worker.run()
     let sink: Sink = Receiver

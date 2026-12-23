@@ -267,8 +267,8 @@ static bool check_function(Function &F,
         continue;
 
       // A C function. With ThinLTO, a declaration can also be a Pony function
-      // of another package that LTO didn't import or didn't inline. The check
-      // can't tell.
+      // of another package that ThinLTO couldn't import, or that is only
+      // reached through an indirect call. The check can't tell.
       if(callee->isDeclaration() ||
         !callee->hasFnAttribute(PONY_ATTR_GENERATED))
       {
@@ -294,6 +294,37 @@ static bool check_function(Function &F,
 
 namespace pony {
 
+// Makes an imported function local to this module, which keeps its body.
+static void make_local(Function& function)
+{
+  // The address of an ordinary method doesn't matter. If LTO finds out later
+  // that a call through a vtable calls this method, it still finds the body.
+  if(function.hasGlobalUnnamedAddr())
+  {
+    function.setLinkage(GlobalValue::InternalLinkage);
+    return;
+  }
+
+  // C code can compare the address of a bare method. So the calls in this
+  // module call a copy, and every other use still gets the address of the
+  // original.
+  std::string name = function.getName().str();
+  function.setName(name + ".noalloc_copy");
+  function.setLinkage(GlobalValue::InternalLinkage);
+
+  Function* original = Function::Create(function.getFunctionType(),
+    GlobalValue::ExternalLinkage, function.getAddressSpace(), name,
+    function.getParent());
+  original->setCallingConv(function.getCallingConv());
+  original->setAttributes(function.getAttributes());
+  original->setUnnamedAddr(function.getUnnamedAddr());
+
+  function.replaceUsesWithIf(original, [](Use& use) {
+    auto* call = dyn_cast<CallBase>(use.getUser());
+    return (call == nullptr) || !call->isCallee(&use);
+  });
+}
+
 PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
 {
   SmallPtrSet<Function*, 32> seen;
@@ -302,7 +333,8 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
 
   for(auto &F : M)
   {
-    if(!F.isDeclaration() && F.hasFnAttribute(PONY_ATTR_NOALLOC) &&
+    // An imported \noalloc\ function is checked in its own module.
+    if(!F.isDeclarationForLinker() && F.hasFnAttribute(PONY_ATTR_NOALLOC) &&
       seen.insert(&F).second)
       work.push_back(&F);
   }
@@ -317,10 +349,21 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
     {
       auto *CB = dyn_cast<CallBase>(&I);
 
-      if((CB == nullptr) || CB->hasFnAttr(PONY_ATTR_NOALLOC))
+      if(CB == nullptr)
         continue;
 
       Function *callee = called_function(*CB);
+
+      if(CB->hasFnAttr(PONY_ATTR_NOALLOC))
+      {
+        // If LTO inlines an imported \noalloc\ function, what it calls is
+        // checked in this module too.
+        if((callee != nullptr) && !callee->isDeclaration() &&
+          seen.insert(callee).second)
+          work.push_back(callee);
+
+        continue;
+      }
 
       if(callee == nullptr)
       {
@@ -349,6 +392,14 @@ PreservedAnalyses KeepNoAllocCalls::run(Module &M, ModuleAnalysisManager &)
       {
         if(seen.insert(callee).second)
           work.push_back(callee);
+
+        // ThinLTO drops the body of an imported function before NoAllocCheck
+        // runs.
+        if(callee->hasAvailableExternallyLinkage())
+        {
+          make_local(*callee);
+          changed = true;
+        }
       } else if(!is_codegen_non_alloc_function(callee->getName())) {
         CB->setIsNoInline();
         changed = true;

@@ -16,6 +16,7 @@
 #include <llvm/IR/DiagnosticPrinter.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Passes/PassBuilder.h>
+#include <llvm/Transforms/IPO/ElimAvailExtern.h>
 #include <llvm/Analysis/AliasAnalysis.h>
 #include <llvm/Analysis/CGSCCPassManager.h>
 
@@ -1933,6 +1934,83 @@ TEST_F(NoAllocIRTest, CallToAMergedFunctionIsNotAnIndirectCall)
     "attributes #1 = { \"pony.generated\" }\n");
   run<pony::NoAllocCheck>();
   EXPECT_TRUE(errors.empty()) << errors[0];
+}
+
+TEST_F(NoAllocIRTest, KeepsTheBodyOfAnImportedFunction)
+{
+  // ThinLTO imports a function of another module with this linkage, and drops
+  // the body before the check. @marked can be inlined into @method.
+  parse(
+    "declare void @take(ptr)\n"
+    "define void @method() #0 {\n"
+    "  call void @imported()\n"
+    "  call void @take(ptr @imported)\n"
+    "  call void @ordinary()\n"
+    "  call void @marked() #0\n"
+    "  ret void\n"
+    "}\n"
+    "@table = constant [2 x ptr] [ptr @imported, ptr @ordinary]\n"
+    "define available_externally void @ordinary() unnamed_addr #1 {\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @imported() #1 { ret void }\n"
+    "define available_externally void @marked() #0 {\n"
+    "  call void @from_marked()\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @from_marked() #1 { ret void }\n"
+    "define available_externally void @unrelated() #1 { ret void }\n"
+    "define void @other() #1 {\n"
+    "  call void @unrelated()\n"
+    "  ret void\n"
+    "}\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n");
+  run<pony::KeepNoAllocCalls>();
+
+  for(const char* name : {"imported", "from_marked"})
+  {
+    SCOPED_TRACE(name);
+    // The address is still the one of the original.
+    EXPECT_TRUE(module->getFunction(name)->isDeclaration());
+    auto copy = module->getFunction(std::string(name) + ".noalloc_copy");
+    ASSERT_NE(nullptr, copy);
+    EXPECT_TRUE(copy->hasInternalLinkage());
+    EXPECT_FALSE(copy->hasAddressTaken());
+  }
+
+  EXPECT_EQ(2u, module->getFunction("imported")->getNumUses());
+
+  // The address of an ordinary method doesn't matter. The table keeps pointing
+  // to a function with a body, so LTO can still inline a call through it.
+  auto ordinary = module->getFunction("ordinary");
+  EXPECT_TRUE(ordinary->hasInternalLinkage());
+  EXPECT_EQ(2u, ordinary->getNumUses());
+  EXPECT_FALSE(module->getFunction("marked")->isDeclaration());
+  EXPECT_FALSE(module->getFunction("unrelated")->isDeclaration());
+
+  run<llvm::EliminateAvailableExternallyPass>();
+  EXPECT_FALSE(
+    module->getFunction("imported.noalloc_copy")->isDeclaration());
+}
+
+// Nothing in this module needs the check, so it needs no copies.
+TEST_F(NoAllocIRTest, NoCopiesWithoutANoAllocMethodInTheModule)
+{
+  parse(
+    "define void @caller() #1 {\n"
+    "  call void @marked() #0\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @marked() #0 {\n"
+    "  call void @big()\n"
+    "  ret void\n"
+    "}\n"
+    "define available_externally void @big() #1 { ret void }\n"
+    "attributes #0 = { \"pony.noalloc\" \"pony.generated\" }\n"
+    "attributes #1 = { \"pony.generated\" }\n");
+  run<pony::KeepNoAllocCalls>();
+  EXPECT_TRUE(module->getFunction("big")->hasAvailableExternallyLinkage());
 }
 
 TEST_F(NoAllocIRTest, KeptCCallIsAnFFICall)
