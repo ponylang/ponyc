@@ -13538,3 +13538,9 @@ If a line had a character like `é` or `☺` in it, pony-lsp used the wrong colu
 
 If you hovered over the `U32` in `U32(1)`, your editor marked `U32(1)`. For the `None` in `do None end`, it marked `None e`, and a longer name was only marked in part. The variable of a `with` and the parameter types of a lambda type had the same problem. Now it's the whole name and nothing else.
 
+## Fix pony-lsp ranges that end in the wrong place
+
+If you expanded the selection from `yy` in `k(1, yy)`, the next steps were `1` and then `k(1, yy` without the `)`. Now they're `1, yy` and `k(1, yy)`.
+
+A method or a type that ended with a closing bracket or an `end` often didn't have it in its range, in the outline, go to definition, the call hierarchy and the type hierarchy. Other ranges had some of the text after them, such as `Array[U8] =` for the type of a field. Now a range ends where the code does.
+
