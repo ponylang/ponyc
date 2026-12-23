@@ -1,0 +1,12 @@
+create
+other
+create
+create
+apply
+partial application
+create
+P.get
+P.apply
+sequence
+other
+create

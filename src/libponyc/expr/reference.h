@@ -39,10 +39,9 @@ ast_t* recover_outer_tag(ast_t* type, ast_t* pos);
 bool is_outer_reference(pass_opt_t* opt, ast_t* ast);
 
 // The type of `ast`, a tuple element or chain result: `type` as tag when
-// `ast` is a non-sendable outer reference (is_outer_reference) and not a
-// receiver that keeps its type, else `type`. A receiver keeps its type
-// directly under a `.` or `.>`, and in parentheses under a field read or
-// tuple element read. Frees `type` unless it is attached or returned.
+// `ast` is a non-sendable outer reference (is_outer_reference) that isn't the
+// receiver of a `.` or `.>`, else `type`. Frees `type` unless it is attached
+// or returned.
 ast_t* recover_outer_value(pass_opt_t* opt, ast_t* ast, ast_t* type);
 
 // Whether the method being checked is a `_final` on a class or trait, where

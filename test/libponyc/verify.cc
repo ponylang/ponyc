@@ -2374,6 +2374,135 @@ TEST_F(VerifyTest, ConsumeVarFieldCtorOnParenthesisedThisRejected)
     CONSUMED_FIELD_REFERENCED);
 }
 
+TEST_F(VerifyTest, ConsumeObjectLiteralFieldCtorOnParenthesisedFieldRejected)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "primitive T\n"
+    "  fun two(a: C iso, b: C iso): C iso^ => consume a\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    object\n"
+    "      var a: C iso = recover C end\n"
+    "      var b: U8 = (a = T.two(consume a, (a).create()); 1)\n"
+    "    end";
+
+  TEST_ERRORS_1(src, "can't use a consumed local or field in an expression");
+}
+
+TEST_F(VerifyTest, ConsumeFieldReassignedThroughParentheses)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "primitive T\n"
+    "  fun take(a: C iso): C iso^ => consume a\n"
+    "class Inner\n"
+    "  var f: C iso = recover C end\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  var i: Inner = Inner\n"
+    "  fun ref on_this() => (this).f = T.take(consume this.f)\n"
+    "  fun ref nested() => (this.i).f = T.take(consume this.i.f)\n"
+    "  fun ref inner() => ((this).i).f = T.take(consume this.i.f)\n"
+    "  fun ref on_local(h: Holder ref) =>\n"
+    "    ((h)).f = T.take(consume h.f)\n"
+    "  fun ref in_tuple() =>\n"
+    "    (let a: U8, (this).f) = (1, T.take(consume this.f))\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeFieldThroughParentheses)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "primitive T\n"
+    "  fun take(a: C iso): C iso^ => consume a\n"
+    "class Inner\n"
+    "  var f: C iso = recover C end\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  var i: Inner = Inner\n"
+    "  fun ref on_this() => f = T.take(consume (this).f)\n"
+    "  fun ref twice() => this.f = T.take(consume ((this)).f)\n"
+    "  fun ref nested() => i.f = T.take(consume (this.i).f)\n"
+    "  fun ref inner() => i.f = T.take(consume ((this).i).f)\n"
+    "  fun ref on_local(h: Holder ref) => h.f = T.take(consume (h).f)\n"
+    "  fun ref on_nested_local(h: Holder ref) =>\n"
+    "    h.i.f = T.take(consume (h).i.f)\n"
+    "  fun ref in_actor_literal(h: Holder ref) =>\n"
+    "    h.i.f = (object\n"
+    "      var z: C iso = consume (h).i.f\n"
+    "      be g() => None\n"
+    "      end; recover C end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumeFieldThroughParenthesesUsedAfterRejected)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "  fun tag m() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  fun ref g() => f = (consume (this).f; f.m(); recover C end)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression",
+    CONSUMED_FIELD_REFERENCED,
+    NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(VerifyTest, ConsumeFieldOfAParenthesizedValueRejected)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  fun ref me(): Holder ref => this\n"
+    "  fun ref call() => f = consume (me()).f\n"
+    "  fun ref sequence() => f = consume (None; this).f\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* consume =
+    "Consume expressions must specify an identifier or field";
+  const char* errs[] = {consume, consume, NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+}
+
+TEST_F(VerifyTest, ConsumeFieldNotReassignedThroughParenthesesRejected)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+    "primitive T\n"
+    "  fun take(a: C iso): C iso^ => consume a\n"
+    "class Holder\n"
+    "  var f: C iso = recover C end\n"
+    "  var g: C iso = recover C end\n"
+    "  fun ref other() => (this).g = T.take(consume this.f)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "consuming a field is only allowed if it is reassigned in the same "
+    "expression");
+}
+
 TEST_F(VerifyTest, ConsumeVarFieldCtorOnCallResultFieldRejected)
 {
   const char* src =
@@ -26624,7 +26753,22 @@ TEST_F(VerifyTest,
     "  fun ref g() =>\n"
     "    (this).f = 1";
 
-  TEST_ERRORS_1(src, "can't reassign to a let field");
+  TEST_ERRORS_1(src,
+    "can't assign to let field 'f' outside a constructor");
+}
+
+TEST_F(VerifyTest,
+  LetFieldAssignedTwiceThroughParenthesizedThisInConstructorRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let f: U32\n"
+    "  new create() =>\n"
+    "    (this).f = 1\n"
+    "    (this).f = 2";
+
+  TEST_ERRORS_1(src,
+    "can't assign to let field 'f' more than once");
 }
 
 TEST_F(VerifyTest, LetFieldAssignedAfterTryThatAlwaysReturnsInMethodUnreachable)

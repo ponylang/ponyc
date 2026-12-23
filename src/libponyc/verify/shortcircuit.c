@@ -3793,9 +3793,8 @@ static void sc_preregister_assign_decls(const sc_ctx_t* ctx, ast_t* node,
   }
 }
 
-// Whether node is a let or embed field of `this` itself. Any other receiver,
-// including a parenthesized `(this)`, is left to verify_assign_lvalue
-// (pass/verify.c), which rejects it.
+// Whether node is a let or embed field of `this` itself. Any other receiver is
+// left to verify_assign_lvalue (pass/verify.c), which rejects it.
 static bool sc_is_single_assignment_key(ast_t* node, ast_t* root_def,
   const char* path)
 {

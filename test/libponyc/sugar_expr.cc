@@ -2937,6 +2937,18 @@ TEST_F(SugarExprTest, StringConcatChainFoldsBetweenVariables)
 }
 
 
+TEST_F(SugarExprTest, StringConcatChainFoldsThroughParentheses)
+{
+  // The test builtin's String has no add method.
+  set_builtin(NULL);
+  TEST_EQUIV(
+    "class Foo\n"
+    "  fun f(x: String): String => (x + \"a\") + \"b\"\n",
+    "class Foo\n"
+    "  fun f(x: String): String => x + \"ab\"\n");
+}
+
+
 TEST_F(SugarExprTest, StringConcatChainKeepsWrittenCalls)
 {
   const char* src =
@@ -2954,8 +2966,8 @@ TEST_F(SugarExprTest, StringConcatChainKeepsWrittenCalls)
 
     "class Foo\n"
     "  fun explicit_call(x: String): String => x.add(\"a\") + \"b\"\n"
-    "  fun parentheses(x: String): String => (x + \"a\") + \"b\"\n"
     "  fun other_type(x: Log): Log => x + \"a\" + \"b\"\n"
+    "  fun parentheses(x: Log): Log => (x + \"a\") + \"b\"\n"
     "  fun union_type(x: (String | Other)): String => x + \"a\" + \"b\"\n"
     "  fun generic(x: Generic): Generic => x + \"a\" + \"b\"\n"
     "  fun partial_first[A: (HasPartial val & String val)](x: A): String ? =>\n"
@@ -2969,10 +2981,10 @@ TEST_F(SugarExprTest, StringConcatChainKeepsWrittenCalls)
 
   EXPECT_TRUE(contains_string(lookup_member("Foo", "explicit_call"), "a"));
   EXPECT_TRUE(contains_string(lookup_member("Foo", "explicit_call"), "b"));
-  EXPECT_TRUE(contains_string(lookup_member("Foo", "parentheses"), "a"));
-  EXPECT_TRUE(contains_string(lookup_member("Foo", "parentheses"), "b"));
   EXPECT_TRUE(contains_string(lookup_member("Foo", "other_type"), "a"));
   EXPECT_TRUE(contains_string(lookup_member("Foo", "other_type"), "b"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "parentheses"), "a"));
+  EXPECT_TRUE(contains_string(lookup_member("Foo", "parentheses"), "b"));
   EXPECT_TRUE(contains_string(lookup_member("Foo", "union_type"), "a"));
   EXPECT_TRUE(contains_string(lookup_member("Foo", "union_type"), "b"));
   EXPECT_TRUE(contains_string(lookup_member("Foo", "generic"), "a"));
@@ -3111,4 +3123,442 @@ TEST_F(SugarExprTest, StringConcatChainOnResultWithoutAdd)
     "  fun f(x: Log) => x + \"a\" + \"b\"\n";
 
   TEST_ERRORS_1(src, "couldn't find 'add' in 'None'");
+}
+
+
+TEST_F(SugarExprTest, ParenthesesAroundAReceiverChangeNothing)
+{
+  // Each receiver, and a use of it. The last `@` stands for the receiver.
+  const char* cases[][2] =
+  {
+    {"C", "@.create()"},
+    {"C", "@.other(1)"},
+    {"C", "@.get()"},
+    {"C", "@~create()"},
+    {"C", "@~get()"},
+    {"C", "@.>set()"},
+    {"C", "@(1)"},
+    {"C", "@()"},
+    {"C", "@.bare()"},
+    {"C", "@~bare()"},
+    {"C", "@ + 1"},
+    {"C", "@(1) = 2"},
+    {"C", "@.gen[U8](1)"},
+    {"NoCreate", "@.make()"},
+    {"G[U8]", "@.create()"},
+    {"G", "@[U8].create()"},
+    {"A", "@.create()"},
+    {"A", "@.get()"},
+    {"Alias", "@.create()"},
+    {"c", "@.get()"},
+    {"c", "@.i"},
+    {"c.next()", "@.get()"},
+    {"c.>set()", "@.get()"},
+    {"c.get", "@()"},
+    {"c.>set", "@()"},
+    {"p.create", "@()"},
+    {"c.gen[U8]", "@(1)"},
+    {"c.gen", "@(c.i)"},
+    {"Infer", "@(c.i)"},
+    {"Infer", "@.create(c.i)"},
+    {"Infer.other", "@(c.i)"},
+    {"t._1", "@.get()"},
+    {"this", "@.m()"},
+    {"[as U8: 1]", "@.values()"},
+    {"l", "@.get()"},
+    {"l", "@.i"},
+    {"v", "@.get()"},
+    {"v", "@.i"},
+    {"c", "@~get()"},
+    {"this", "@~m()"},
+    {"C", "-@"},
+    {"C", "not @"},
+    {"C", "@ffi(addressof @.bare)"}
+  };
+
+  const char* prefix =
+    "use @ffi[None](f: Pointer[None] tag)\n"
+    "type Alias is C\n"
+
+    "class C\n"
+    "  var i: U8 = 0\n"
+    "  new create(n: U8 = 0) => None\n"
+    "  new other(n: U8) => None\n"
+    "  fun get(): U8 => 0\n"
+    "  fun next(): C => C\n"
+    "  fun ref set() => None\n"
+    "  fun apply(n: U8 = 0): U8 => n\n"
+    "  fun update(n: U8, value: U8) => None\n"
+    "  fun add(n: U8): U8 => n\n"
+    "  fun neg(): U8 => 0\n"
+    "  fun op_not(): U8 => 0\n"
+    "  fun gen[T: Any val](t: T) => None\n"
+    "  fun @bare(): U8 => 0\n"
+
+    "class NoCreate\n"
+    "  new make() => None\n"
+
+    "class G[T: Any val]\n"
+    "  new create() => None\n"
+
+    "class Infer[T: Any val]\n"
+    "  new create(t: T) => None\n"
+    "  new other(t: T) => None\n"
+
+    "interface Makeable\n"
+    "  new create()\n"
+    "  fun get(): U8\n"
+
+    "class Foo\n"
+    "  fun m() => None\n"
+    "  fun f[A: Makeable ref](c: C ref, p: C ref, t: (C ref, U8)) =>\n"
+    "    let l: C ref = c\n"
+    "    var v: C ref = c\n"
+    "    ";
+
+  for(auto& test : cases)
+  {
+    std::string use(test[1]);
+    size_t at = use.rfind('@');
+    std::string before = std::string(prefix) + use.substr(0, at);
+    std::string after = use.substr(at + 1) + "\n    None\n";
+    std::string receiver(test[0]);
+    std::string bare = before + receiver + after;
+    std::string once = before + "(" + receiver + ")" + after;
+    std::string twice = before + "((" + receiver + "))" + after;
+
+    SCOPED_TRACE(receiver + " in " + use);
+    TEST_EQUIV(once.c_str(), bare.c_str());
+    TEST_EQUIV(twice.c_str(), bare.c_str());
+  }
+}
+
+
+TEST_F(SugarExprTest, ParenthesesAroundASequenceMakeAValue)
+{
+  // The receiver is the value of the sequence, a C that create() makes.
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  new other() => None\n"
+
+    "class Foo\n"
+    "  fun f(): C => (None; C).other()\n";
+
+  const char* expect =
+    "class C\n"
+    "  new create() => None\n"
+    "  new other() => None\n"
+
+    "class Foo\n"
+    "  fun f(): C => (None; C.create()).other()\n";
+
+  TEST_EQUIV(src, expect);
+}
+
+
+TEST_F(SugarExprTest, ParenthesesAroundAnUntypedArrayLiteralReceiver)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f(): Iterator[U8] => ([1; 2]).values()\n";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(SugarExprTest, NoConstructorShorthandThroughParentheses)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  new gen[T: Any val](t: T) => None\n"
+
+    "class Foo\n"
+    "  fun once() => let x: C = (x).create()\n"
+    "  fun twice() => let x: C = ((x)).create()\n"
+    "  fun generic() => let x: C = (x).gen[None](None)\n";
+
+  const char* undefined = "can't use an undefined variable in an expression";
+  const char* errs[] = {undefined, undefined, undefined, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+
+TEST_F(SugarExprTest, NoConstructorShorthandThroughParenthesizedVar)
+{
+  const char* src =
+    "class C\n"
+    "  new iso create() => None\n"
+
+    "class Foo\n"
+    "  fun unassigned() =>\n"
+    "    var x: C iso\n"
+    "    x = (x).create()\n"
+    "  fun consumed() =>\n"
+    "    var x: C iso = C\n"
+    "    let y = consume x\n"
+    "    (x).create()\n";
+
+  const char* errs[] = {
+    "can't use an undefined variable in an expression",
+    "can't use a consumed local or field in an expression", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+
+TEST_F(SugarExprTest, NoConstructorShorthandThroughAParenthesizedMethod)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  new gen[T: Any val](t: T) => None\n"
+
+    "class Foo\n"
+    "  fun once() => let x: C = (x.create)()\n"
+    "  fun generic() => let x: C = (x.gen[None])(None)\n"
+    "  fun qualified() => let x: C = (x.gen)[None](None)\n";
+
+  const char* undefined = "can't use an undefined variable in an expression";
+  const char* errs[] = {undefined, undefined, undefined, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+
+TEST_F(SugarExprTest, NoConstructorShorthandThroughAParenthesizedFieldMethod)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+
+    "class Foo\n"
+    "  var x: C\n"
+    "  new create() => x = (x.create)()\n"
+    "  new other() => x = (this.x.create)()\n"
+    "  new nested() => x = ((this).x.create)()\n";
+
+  const char* undefined = "can't use an undefined variable in an expression";
+  const char* errs[] = {undefined, undefined, undefined, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+
+TEST_F(SugarExprTest, NoConstructorShorthandThroughAParenthesizedApply)
+{
+  // `(x)()` calls `apply`, which is a constructor here.
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+    "  new apply() => None\n"
+    "class G\n"
+    "  new create() => None\n"
+    "  new apply[T: Any val](t: T) => None\n"
+
+    "class Foo\n"
+    "  var c: C\n"
+    "  new create() => c = (c)()\n"
+    "  new other() => c = (this.c)()\n"
+    "  new nested() => c = (this).c()\n"
+    "  fun local() => let x: C = (x)()\n"
+    "  fun inferred() => let x: G = (x)(None)\n"
+    "  fun generic() => let x: G = (x)[None](None)\n"
+
+    "class Bar\n"
+    "  var g: G\n"
+    "  new create() => g = (this).g[None](None)\n";
+
+  const char* u = "can't use an undefined variable in an expression";
+  const char* errs[] = {u, u, u, u, u, u, u, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+
+TEST_F(SugarExprTest, ApplyConstructorOnAnAssignedParenthesizedReceiver)
+{
+  const char* src =
+    "class val C\n"
+    "  new val create() => None\n"
+    "  new val apply() => None\n"
+
+    "class Foo\n"
+    "  let c: C = C.create()\n"
+    "  fun local(): C => let x: C = C.create(); (x)()\n"
+    "  fun field(): C => (c)()\n"
+    "  fun ref this_field(): C => recover val (this).c() end\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(SugarExprTest, ParenthesizedPartialApplicationIsNotCalled)
+{
+  // Without the parentheses, each of these makes a lambda and calls nothing.
+  const char* src =
+    "class C\n"
+    "  fun get(): U8 => 0\n"
+    "  fun gen[T: Any val](t: T) => None\n"
+
+    "class Foo\n"
+    "  fun plain(c: C) => (c~get)()\n"
+    "  fun generic(c: C) => (c~gen[None])(None)\n"
+    "  fun qualified(c: C) => (c~gen)[None](None)\n";
+
+  const char* uncalled = "can't reference a method without calling it";
+  const char* lookup = "can't lookup by name on a function type";
+  const char* errs[] =
+    {uncalled, lookup, uncalled, lookup, uncalled, lookup, NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+
+TEST_F(SugarExprTest, NoConstructorShorthandThroughParenthesizedField)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+
+    "class Foo\n"
+    "  var x: C\n"
+    "  new create() => x = (x).create()\n"
+    "  new other() => x = (this.x).create()\n"
+    "  new nested() => x = ((this).x).create()\n";
+
+  const char* undefined = "can't use an undefined variable in an expression";
+  const char* errs[] = {undefined, undefined, undefined, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+
+TEST_F(SugarExprTest, NoConstructorShorthandThroughParenthesizedThis)
+{
+  const char* src =
+    "class C\n"
+    "  new create() => None\n"
+
+    "class Foo\n"
+    "  var x: C\n"
+    "  new create() => x = (this).x.create()\n"
+    "  new nested() => x = ((this)).x.create()\n";
+
+  const char* undefined = "can't use an undefined variable in an expression";
+  const char* errs[] = {undefined, undefined, NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+
+TEST_F(SugarExprTest, ConstructorOnAnAssignedParenthesizedReceiver)
+{
+  const char* src =
+    "class val C\n"
+    "  new val create() => None\n"
+    "  new val gen[T: Any val](t: T) => None\n"
+    "class Foo\n"
+    "  let f: C = C\n"
+    "  fun local(): C => let x: C = C; (x).create()\n"
+    "  fun method(): C => let x: C = C; (x.create)()\n"
+    "  fun generic(): C => let x: C = C; (x.gen[None])(None)\n"
+    "  fun qualified(): C => let x: C = C; (x.gen)[None](None)\n"
+    "  fun field(): C => (f).create()\n"
+    "  fun this_field(): C => (this.f).create()\n"
+    "  fun nested(): C => ((this).f).create()\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(SugarExprTest, ConstructorOnAnAssignedFieldOfParenthesizedThis)
+{
+  // The field is assigned, so each call is an ordinary constructor call.
+  const char* src =
+    "class val C\n"
+    "  new val create() => None\n"
+    "primitive P\n"
+    "class InRecover\n"
+    "  let c: C = C\n"
+    "  fun ref f(): C => recover val (this).c.create() end\n"
+    "class InFinal\n"
+    "  let p: P = P\n"
+    "  fun _final() => (this).p.create()\n"
+    "class InConstructor\n"
+    "  let c: C\n"
+    "  let d: C\n"
+    "  new create() =>\n"
+    "    c = C\n"
+    "    d = (this).c.create()\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(SugarExprTest, ParenthesesThatDeclareALocalStay)
+{
+  // The parentheses are the scope of `a`. Without them, this is an error
+  // because the array uses the value that `a` had before.
+  const char* src =
+    "class Foo\n"
+    "  fun f(): Iterator[U8] => ([let a: U8 = 1; 2]).values()\n";
+
+  TEST_ERRORS_1(src, "Cannot look up member values on a literal");
+}
+
+
+TEST_F(SugarExprTest, ParenthesesKeepANumberOutOfRange)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun plain(): I8 => -128\n"
+    "  fun parentheses(): I8 => -(128)\n";
+
+  TEST_ERRORS_1(src, "Literal value is out of range for type (I8)");
+}
+
+
+TEST_F(SugarExprTest, ParenthesizedThisInAConstructor)
+{
+  const char* src =
+    "class Inner\n"
+    "  var n: U8 = 0\n"
+    "  new create() => None\n"
+    "class Foo\n"
+    "  var s: U8\n"
+    "  var t: U8\n"
+    "  embed e: Inner\n"
+    "  new create() =>\n"
+    "    (this).s = 1\n"
+    "    t = (this).s\n"
+    "    (this).e = Inner\n"
+    "    (this).e.n = 2\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(SugarExprTest, ParenthesizedThisInARecoverInAConstructor)
+{
+  // `t` is undefined, so `this` is incomplete.
+  const char* src =
+    "class Foo\n"
+    "  var s: U8\n"
+    "  var t: U8\n"
+    "  new create() =>\n"
+    "    s = 1\n"
+    "    t = recover val (this).s end\n";
+
+  DO(test_compile(src, "verify"));
+}
+
+
+TEST_F(SugarExprTest, ParenthesizedThisCantReadAnUndefinedField)
+{
+  const char* src =
+    "class Foo\n"
+    "  var s: U8\n"
+    "  var t: U8\n"
+    "  new create() =>\n"
+    "    t = (this).s\n"
+    "    s = 1\n";
+
+  const char* errs[] =
+    {"can't use an undefined variable in an expression", NULL};
+  DO(test_expected_errors(src, "verify", errs));
 }

@@ -1863,8 +1863,7 @@ TEST_F(RecoverTest, CantRecover_ParenthesisedOuterChainResult)
     "  fun f(c: C ref): C val =>\n"
     "    recover val (c).>size() end";
 
-  // (c) is a value, so it is already tag as the receiver.
-  TEST_ERRORS_1(src.c_str(), "receiver type is not a subtype of target type");
+  TEST_ERRORS_1(src.c_str(), "can't recover to this capability");
 }
 
 TEST_F(RecoverTest, CanAccess_SendableFieldOfOuterTupleElement)
@@ -1995,8 +1994,8 @@ TEST_F(RecoverTest, CantCall_UnsafeMethodOnAnElementOfAParenthesisedTuple)
     "can't call method on non-sendable object inside of a recover expression");
 }
 
-// Deciding whether a parenthesised receiver reads a field mustn't check the
-// default arguments of a method that the call supplies.
+// The call to `t` passes a value for `a`. Checking that call mustn't check the
+// default value of `a`, because the call is inside that default value.
 TEST_F(RecoverTest, CanCall_TagMethodThroughParenthesisedLocalInItsOwnDefault)
 {
   const char* src =
@@ -2166,10 +2165,11 @@ TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedThis)
     PAREN_CLASSES
     "  fun ref f(): Inner val => recover val (this).rr() end";
 
-  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+  TEST_ERRORS_1(src,
+    "can't call method on non-sendable object inside of a recover expression");
 }
 
-TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedLocal)
+TEST_F(RecoverTest, CanCall_MethodThroughParenthesisedLocal)
 {
   const char* src =
     PAREN_CLASSES
@@ -2177,36 +2177,36 @@ TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedLocal)
     "    let l: C ref = this\n"
     "    recover val (l).get() end";
 
-  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+  TEST_COMPILE(src);
 }
 
-TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedClassAlias)
+TEST_F(RecoverTest, CanCall_MethodThroughParenthesisedClassAlias)
 {
   const char* src =
     PAREN_CLASSES
     "  fun box f(x: Alias ref): I32 => recover val (x).get() end\n"
     "type Alias is C";
 
-  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+  TEST_COMPILE(src);
 }
 
-TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedChainedTypeParameter)
+TEST_F(RecoverTest, CanCall_MethodThroughParenthesisedChainedTypeParameter)
 {
   const char* src =
     PAREN_CLASSES
     "  fun box f[A: C ref, B: A](x: B): I32 => recover val (x).get() end";
 
-  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+  TEST_COMPILE(src);
 }
 
-TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedAliasOfATypeParameter)
+TEST_F(RecoverTest, CanCall_MethodThroughParenthesisedAliasOfATypeParameter)
 {
   const char* src =
     PAREN_CLASSES
     "  fun box f[A: C ref](x: Id[A]): I32 => recover val (x).get() end\n"
     "type Id[X] is X";
 
-  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+  TEST_COMPILE(src);
 }
 
 TEST_F(RecoverTest, CantAssign_FieldThroughParenthesisedLocal)
@@ -2248,13 +2248,13 @@ TEST_F(RecoverTest, CantAssign_FieldThroughParenthesisedTupleElement)
     "left side must be something that can be assigned to");
 }
 
-TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedTypeParameter)
+TEST_F(RecoverTest, CanCall_MethodThroughParenthesisedTypeParameter)
 {
   const char* src =
     PAREN_CLASSES
     "  fun box f[A: C ref](x: A): I32 => recover val (x).get() end";
 
-  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+  TEST_COMPILE(src);
 }
 
 TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedChainResult)
@@ -2263,17 +2263,18 @@ TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedChainResult)
     PAREN_CLASSES
     "  fun box f(x: C ref): Inner val => recover val (x.>m()).rr() end";
 
-  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+  TEST_ERRORS_1(src,
+    "can't call method on non-sendable object inside of a recover expression");
 }
 
-TEST_F(RecoverTest, CantChain_MethodThroughParenthesisedTupleElement)
+TEST_F(RecoverTest, CanChain_MethodThroughParenthesisedTupleElement)
 {
   const char* src =
     PAREN_CLASSES
     "  fun box f(t: (C ref, I32)): None =>\n"
     "    recover (t._1).>m(); None end";
 
-  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+  TEST_COMPILE(src);
 }
 
 TEST_F(RecoverTest, CantRecover_ChainResultOfAnElementOfAParenthesisedTuple)
@@ -2307,13 +2308,36 @@ TEST_F(RecoverTest, CantAccess_FieldThroughASequenceOfTwo)
   TEST_ERRORS_1(src, "can't read a field through C tag");
 }
 
-TEST_F(RecoverTest, CantCall_MethodThroughParenthesisedParameter)
+TEST_F(RecoverTest, CanCall_MethodThroughParenthesisedParameter)
 {
   const char* src =
     PAREN_CLASSES
     "  fun box f(x: C ref): I32 => recover val (x).get() end";
 
-  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CanAccess_FieldOfAChainOnAParenthesisedParameter)
+{
+  const char* src =
+    "class C\n"
+    "  let i: U8 = 0\n"
+    "  fun ref m() => None\n"
+    "primitive P\n"
+    "  fun f(x: C ref): U8 => recover val (x).>m().i end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(RecoverTest, CanUpdate_AParenthesisedParameter)
+{
+  const char* src =
+    "class C\n"
+    "  fun ref update(i: U8, value: U8) => None\n"
+    "primitive P\n"
+    "  fun f(x: C ref) => recover (x)(0) = 1; None end";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(RecoverTest, CantChain_MethodThroughParenthesisedThis)
@@ -2322,7 +2346,7 @@ TEST_F(RecoverTest, CantChain_MethodThroughParenthesisedThis)
     PAREN_CLASSES
     "  fun ref f(): C iso^ => recover iso (this).>m() end";
 
-  TEST_ERRORS_1(src, "receiver type is not a subtype of target type");
+  TEST_ERRORS_1(src, "can't recover to this capability");
 }
 
 TEST_F(RecoverTest, CantAutoRecover_NonCtor_SequenceAssignVal)

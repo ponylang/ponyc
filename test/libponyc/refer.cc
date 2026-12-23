@@ -1607,6 +1607,52 @@ TEST_F(ReferTest, AssignMultiDotModuleRefUnknownType)
 }
 
 
+TEST_F(ReferTest, ParenthesizedPackageName)
+{
+  const char* pkg =
+    "class C\n"
+      "var f: U8 = 0";
+
+  add_module("pkg", pkg);
+
+  const char* src =
+    "use pkg = \"pkg\"\n"
+
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "(pkg).C.create()\n"
+        "(pkg).C.f = 42";
+
+  TEST_ERRORS_2(src,
+    "a module can only appear as a prefix to a type",
+    "a module can only appear as a prefix to a type");
+}
+
+
+TEST_F(ReferTest, ParenthesizedTypeInAPackage)
+{
+  const char* pkg =
+    "class C\n"
+      "new create() => None\n"
+      "fun get(): U8 => 0\n"
+    "class G[T: Any val]\n"
+      "new create() => None";
+
+  add_module("pkg", pkg);
+
+  const char* src =
+    "use pkg = \"pkg\"\n"
+
+    "actor Main\n"
+      "new create(env: Env) =>\n"
+        "(pkg.C).create()\n"
+        "(pkg.C).get()\n"
+        "(pkg.G[U8]).create()";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(ReferTest, AssignMultiDotLoc)
 {
   const char* src =

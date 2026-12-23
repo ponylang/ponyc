@@ -1039,7 +1039,9 @@ TEST_F(FinalThisTest, RecoverDoesntCallThroughAParenthesisedThis)
     "  fun ref leak(): Array[U8] iso^ => recover (this).get() end\n"
     "  fun ref chain(): C iso^ => recover iso (this).>get() end";
 
-  TEST_ERRORS_2(src, receiver_error, receiver_error);
+  const char* error =
+    "can't call method on non-sendable object inside of a recover expression";
+  TEST_ERRORS_2(src, error, error);
 }
 
 TEST_F(FinalThisTest, NotesWhyThisIsATag)
