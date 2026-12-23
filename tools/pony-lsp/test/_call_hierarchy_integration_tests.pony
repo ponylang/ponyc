@@ -48,7 +48,8 @@ use "json"
 // _t_call_default.pony  class _TCallDefault, primitive _TDefaultValue
 // The positions are in _CallsInDefaultValueTest.
 // _t_call_inferred.pony  the positions are in _PrepareInferredTypeTest.
-// _t_call_callers.pony  the positions are in _CallsInMovedCodeTest.
+// _t_call_callers.pony  the positions are in _CallsInMovedCodeTest and in
+// _CallsOfSpecializedMethodTest.
 
 primitive \nodoc\ _CallHierarchyIntegrationTests is TestList
   new make() => None
@@ -76,6 +77,7 @@ primitive \nodoc\ _CallHierarchyIntegrationTests is TestList
     test(_OutgoingCallsFromConstructorTest.create(server))
     test(_CallsInDefaultValueTest.create(server))
     test(_CallsInMovedCodeTest.create(server))
+    test(_CallsOfSpecializedMethodTest.create(server))
     test(_PrepareInferredTypeTest.create(server))
 
 class val _CHierItem
@@ -277,9 +279,20 @@ class val _PrepareCHierChecker
   Pass None for expected to assert a null result (non-method cursor).
   """
   let _pos: (I64, I64)
-  let _expected: (_CHierItem val | None)
+  let _expected: (Array[_CHierItem] val | None)
 
-  new val create(pos': (I64, I64), expected: (_CHierItem val | None)) =>
+  new val create(pos': (I64, I64), expected: (_CHierItem | None)) =>
+    _pos = pos'
+    _expected =
+      match \exhaustive\ expected
+      | let item: _CHierItem => [item]
+      | None => None
+      end
+
+  new val versions(pos': (I64, I64), expected: Array[_CHierItem] val) =>
+    """
+    Expect an item for each version of a specialized method.
+    """
     _pos = pos'
     _expected = expected
 
@@ -302,16 +315,19 @@ class val _PrepareCHierChecker
         h.fail("prepare: expected null for non-method cursor, got non-null")
         false
       end
-    | let exp: _CHierItem val =>
+    | let expected: Array[_CHierItem] val =>
       match res.result
       | let arr: JSONArray =>
         let nav = JSONNav(arr)
         var ok =
           h.assert_eq[USize](
-            1,
+            expected.size(),
             try nav.size()? else 0 end,
-            "prepare: expected single item")
-        ok = _CHierCheckItem(nav(0), exp, "item[0]", h) and ok
+            "prepare: number of items")
+        for (i, exp) in expected.pairs() do
+          ok =
+            _CHierCheckItem(nav(i), exp, "item[" + i.string() + "]", h) and ok
+        end
         ok
       | None =>
         h.fail("prepare: expected item, got null")
@@ -1648,3 +1664,99 @@ class \nodoc\ iso _CallsInMovedCodeTest is UnitTest
                 (80, 6, 80, 11),
                 (80, 2, 81, 7)),
               [(80, 60, 80, 65)]) ]) ])
+
+class \nodoc\ iso _CallsOfSpecializedMethodTest is UnitTest
+  """
+  The type arguments determine which version of a specialized method runs. A
+  call has each version as its callee, and each version has the method with the
+  call as its caller.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String =>
+    "call_hierarchy/integration/calls_of_specialized_method"
+
+  fun apply(h: TestHelper) =>
+    let workspace_dir = Path.join(Path.dir(__loc.file()), "workspace")
+    let file = "call_hierarchy/_t_call_callers.pony"
+    let uri = Uris.from_path(Path.join(workspace_dir, file))
+    _RunLspChecks(
+      h,
+      _server,
+      file,
+      [ _PrepareCHierChecker.versions(
+          (85, 8),
+          [ _CHierItem(
+              "specialized",
+              6,
+              "_TCallLambdas",
+              workspace_dir,
+              file,
+              (52, 6, 52, 17),
+              (52, 2, 53, 5))
+            _CHierItem(
+              "specialized",
+              6,
+              "_TCallLambdas",
+              workspace_dir,
+              file,
+              (55, 6, 55, 17),
+              (55, 2, 56, 24)) ])
+        _CHierCallsChecker(
+          Methods.call_hierarchy().outgoing_calls(),
+          "to",
+          uri,
+          (84, 6),
+          [ _CHierExpected(
+              _CHierItem(
+                "specialized",
+                6,
+                "_TCallLambdas",
+                workspace_dir,
+                file,
+                (52, 6, 52, 17),
+                (52, 2, 53, 5)),
+              [(85, 6, 85, 17)])
+            _CHierExpected(
+              _CHierItem(
+                "specialized",
+                6,
+                "_TCallLambdas",
+                workspace_dir,
+                file,
+                (55, 6, 55, 17),
+                (55, 2, 56, 24)),
+              [(85, 6, 85, 17)]) ])
+        _CHierCallsChecker(
+          Methods.call_hierarchy().incoming_calls(),
+          "from",
+          uri,
+          (52, 6),
+          [ _CHierExpected(
+              _CHierItem(
+                "call_specialized",
+                6,
+                "_TCallSpecialized",
+                workspace_dir,
+                file,
+                (84, 6, 84, 22),
+                (84, 2, 85, 18)),
+              [(85, 6, 85, 17)]) ])
+        _CHierCallsChecker(
+          Methods.call_hierarchy().incoming_calls(),
+          "from",
+          uri,
+          (55, 6),
+          [ _CHierExpected(
+              _CHierItem(
+                "call_specialized",
+                6,
+                "_TCallSpecialized",
+                workspace_dir,
+                file,
+                (84, 6, 84, 22),
+                (84, 2, 85, 18)),
+              [(85, 6, 85, 17)]) ]) ])

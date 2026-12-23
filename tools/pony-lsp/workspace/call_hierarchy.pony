@@ -20,8 +20,9 @@ primitive CallHierarchy
   fun prepare(node: AST box, paths: ClientPaths box): (JSONArray | None) =>
     """
     Resolve the method at `node` and build a CallHierarchyItem array.
-    Returns one item for a declaration or one item per definition for a
-    polymorphic call site. Returns None if no method is found.
+    Returns one item for a declaration. For a call, returns one for each
+    definition and each version of a specialized method. Returns None if no
+    method is found.
     """
     var found = false
     var arr = JSONArray
@@ -124,7 +125,7 @@ primitive CallHierarchy
         end
       end
       if generated then
-        return _entity_of(ast.definitions()(0)?)?
+        return Members.entity_of(ast.definitions()(0)?)
       end
     end
     None
@@ -175,7 +176,7 @@ primitive CallHierarchy
       return result
     end
 
-    for def in node.definitions().values() do
+    for def in Members.definitions(node).values() do
       if _is_method(def.id()) then
         result.push(def)
       end
@@ -238,18 +239,6 @@ primitive CallHierarchy
       SymbolKinds.method()
     end
 
-  fun _entity_of(method: AST box): AST ? =>
-    """
-    Return the entity (class/actor/etc.) that has `method`. Errors if it isn't
-    in one.
-    """
-    // The versions of a specialized method are in a group.
-    var members = method.parent() as AST
-    if members.id() == TokenIds.tk_methodgroup() then
-      members = members.parent() as AST
-    end
-    members.parent() as AST
-
   fun _entity_name(method: AST box): String =>
     """
     Return the name of the entity (class/actor/etc.) enclosing `method`,
@@ -258,7 +247,8 @@ primitive CallHierarchy
     type of the lambda.
     """
     try
-      _TypeFormatter._with_this(_entity_of(method)?(0)?.nice_name())
+      let entity = Members.entity_of(method) as AST
+      _TypeFormatter._with_this(entity(0)?.nice_name())
     else
       ""
     end
@@ -431,7 +421,7 @@ class ref _IncomingCallCollector is ASTVisitor
     end
 
     var matches = false
-    for def in ast.definitions().values() do
+    for def in Members.definitions(ast).values() do
       let def_file =
         try
           def.source_file() as String val
@@ -502,7 +492,7 @@ class ref _IncomingCallCollector is ASTVisitor
         if CallHierarchy._is_field_initializer(cur) then
           in_initializer = true
         elseif CallHierarchy._is_method(cur.id()) then
-          let entity = CallHierarchy._entity_of(cur)?
+          let entity = Members.entity_of(cur) as AST
           let caller =
             if in_initializer or CallHierarchy._is_lambda(entity) then
               entity
@@ -628,9 +618,8 @@ class ref _OutgoingCallCollector is ASTVisitor
     end
     _seen_ranges.set(range_key)
 
-    // Record an edge for every concrete definition (handles polymorphic
-    // dispatch where one call site resolves to multiple implementations).
-    for def in ast.definitions().values() do
+    // One call can have more than one definition.
+    for def in Members.definitions(ast).values() do
       if CallHierarchy._is_method(def.id()) then
         let callee_key = CallHierarchy._key(def)
         try

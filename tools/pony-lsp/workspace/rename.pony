@@ -22,28 +22,21 @@ primitive Rename
     each file URI to the TextEdit[] needed to rename every occurrence of the
     symbol at `node` to `new_name`.
 
-    Returns a String error message if the symbol cannot be renamed (literal,
-    synthetic node, or defined outside the workspace).
-    """
-    let target: AST val =
-      match \exhaustive\ _ResolveASTTarget(node)
-      | let t: AST val => t
-      | None => return "Cannot rename: symbol is not referenceable"
-      end
+    A call that doesn't have the name of the method, such as `Foo(1)` for
+    `create`, stays as it is.
 
-    // Reject renames targeting symbols defined outside the workspace.
-    let target_file: String val =
-      try
-        target.source_file() as String val
-      else
-        return "Cannot rename: symbol has no source location"
+    Returns a String error message if the symbol cannot be renamed. See
+    `target_of`.
+    """
+    let target =
+      match \exhaustive\ target_of(node, modules, workspace_folders)
+      | let t: _ReferenceTarget => t
+      | let message: String => return message
       end
-    if not workspace_folders.contains(target_file) then
-      return "Cannot rename: symbol is defined outside the workspace"
-    end
 
     // Collect all occurrences including the declaration.
-    let locations = References.collect(node, modules, true, paths)
+    let locations =
+      References.collect_target(target, modules, true, paths, true)
 
     // Group TextEdit objects by file URI and build the WorkspaceEdit.
     let by_uri = Map[String, Array[LspLocation]]
@@ -68,6 +61,46 @@ primitive Rename
       changes = changes.update(uri, edits)
     end
     JSONObject.update("changes", changes)
+
+  fun target_of(
+    node: AST box,
+    modules: Map[String, ModuleState] box,
+    workspace_folders: WorkspaceFolders): (_ReferenceTarget | String val)
+  =>
+    """
+    Return the symbol at `node` with all of its declarations, or an error
+    message if it cannot be renamed: if there is no name at `node`, if the
+    declaration can't be found or has no name in the source, or if it is defined
+    outside the workspace.
+    """
+    if not _NameRange.is_written(node) then
+      return "Cannot rename: there is no name at this position"
+    end
+    let target =
+      match \exhaustive\ _ResolveASTTarget(node)
+      | let t: _ReferenceTarget => t
+      | None => return "Cannot rename: the declaration can't be found"
+      end
+    if not target.is_declared() then
+      return "Cannot rename: the declaration can't be found"
+    end
+    target.join_versions({(visitor) => _WorkspaceWalk(modules, visitor) })
+    // Reject renames targeting symbols defined outside the workspace.
+    for declaration in target.declarations.values() do
+      let file: String val =
+        try
+          declaration.source_file() as String val
+        else
+          return "Cannot rename: symbol has no source location"
+        end
+      if not workspace_folders.contains(file) then
+        return "Cannot rename: symbol is defined outside the workspace"
+      end
+    end
+    if not target.has_name() then
+      return "Cannot rename: the compiler added this symbol"
+    end
+    target
 
 primitive _IsValidPonyIdentifier
   """

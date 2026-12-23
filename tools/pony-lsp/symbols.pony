@@ -226,24 +226,9 @@ primitive DocumentSymbols
       identifier appear at different source columns; for a synthesized method
       they share the same position.
     """
-    let members =
-      try
-        entity(4)?
-      else
-        channel.log(
-          "No members node at child idx 4 for node " +
-          TokenIds.string(entity.id()))
-        return
-      end
-    if members.id() != TokenIds.tk_members() then
-      channel.log(
-        "Expected members at idx 4, got " +
-        TokenIds.string(members.id()))
-      return
-    end
     let doc_path = entity.source_file()
     let entity_pos = entity.position()
-    for entity_child in members.children() do
+    for entity_child in _in_source_order(Members(entity)).values() do
       // Code a type inherited is listed where it is written, in its trait.
       if entity_child.is_inherited_code() then continue end
 
@@ -333,13 +318,33 @@ primitive DocumentSymbols
       end
     end
 
+  fun _in_source_order(members: Array[AST]): Array[AST] =>
+    """
+    Return `members` in the order of their positions. The versions of a
+    specialized method can have other members between them.
+    """
+    let result = Array[AST](members.size())
+    for member in members.values() do
+      var i = result.size()
+      try
+        while (i > 0) and (result(i - 1)?.position() > member.position()) do
+          i = i - 1
+        end
+        result.insert(i, member)?
+      else
+        _Unreachable()
+      end
+    end
+    result
+
   fun _member_bound(
     member: AST box,
     entity_bound: (Position | None))
     : (Position | None)
   =>
     """
-    Return the start of the next member, or `entity_bound` if there is none.
+    Return the start of the closest member that is written after `member`, or
+    `entity_bound` if there is none.
     """
     match SiblingBound(member)
     | let next: Position => next

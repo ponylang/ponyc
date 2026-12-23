@@ -2,13 +2,14 @@ use "pony_compiler"
 
 primitive ASTIdentifier
   """
-  Maps an AST node to the sub-node whose source span should be used as its
-  highlight or reference span — usually the identifier token.
+  Maps an AST node to the sub-node that has its name — usually the identifier
+  token. The name might not be in the source at that position. Use `_NameRange`
+  for the range to show.
   """
   fun identifier_node(ast: AST box): AST box =>
     """
     Return the identifier child node of a compound AST node — the tk_id token
-    that carries the symbol's name and source span. Returns `ast` itself if no
+    that carries the symbol's name. Returns `ast` itself if no
     such child is found.
     """
     match ast.id()
@@ -82,7 +83,11 @@ primitive ASTIdentifier
           return method
         end
       end
-    | TokenIds.tk_reference() =>
+    | TokenIds.tk_reference()
+    | TokenIds.tk_varref()
+    | TokenIds.tk_letref()
+    | TokenIds.tk_paramref()
+    | TokenIds.tk_match_capture() =>
       // Variable references: identifier at child(0)
       try
         let id = ast(0)?

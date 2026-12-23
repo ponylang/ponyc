@@ -1,17 +1,20 @@
+use ".."
 use "pony_compiler"
 
 primitive _ResolveASTTarget
   """
-  Validates that `node` is referenceable and resolves it to its canonical
-  definition AST node.
+  Validates that `node` is referenceable and resolves it to its definition.
 
-  Returns the canonical target `AST val`, or `None` if:
+  Returns the definition, or `None` if:
   - the node is a literal (tk_true/false/int/float/string)
   - the node is a synthetic newref inside a same-position tk_call
     (desugared type-literal expressions such as `None`)
-  - definition resolution fails
+  - the node is a reference, and its definition can't be found
   """
-  fun apply(node: AST box): (AST val | None) =>
+  fun apply(node: AST box): (_ReferenceTarget | None) =>
+    """
+    Return the definition that `node` is or refers to, or None if it has none.
+    """
     let nid = node.id()
 
     // Literals have no referenceable identity.
@@ -63,13 +66,194 @@ primitive _ResolveASTTarget
         node
       end
 
-    // Resolve the canonical target definition.
-    // If the node has no definitions it IS the definition.
-    let defs = node'.definitions()
-    if defs.size() > 0 then
-      try
-        AST(defs(0)?.raw, defs(0)?.strtab)
+    try return _ReferenceTarget(node'.definitions()(0)?) end
+    if _is_reference(node'.id()) then
+      None
+    else
+      // If the node has no definitions it IS the definition.
+      _ReferenceTarget(node')
+    end
+
+  fun _is_reference(id: TokenId): Bool =>
+    match id
+    | TokenIds.tk_funref() | TokenIds.tk_beref()
+    | TokenIds.tk_newref() | TokenIds.tk_newberef()
+    | TokenIds.tk_funchain() | TokenIds.tk_bechain()
+    | TokenIds.tk_funapp() | TokenIds.tk_beapp() | TokenIds.tk_newapp()
+    | TokenIds.tk_fvarref() | TokenIds.tk_fletref() | TokenIds.tk_embedref()
+    | TokenIds.tk_varref() | TokenIds.tk_letref() | TokenIds.tk_paramref()
+    | TokenIds.tk_reference() | TokenIds.tk_typeref() | TokenIds.tk_nominal()
+    | TokenIds.tk_typeparamref() | TokenIds.tk_typealiasref() => true
+    else
+      false
+    end
+
+class ref _ReferenceTarget
+  """
+  The definition that references are collected for. A specialized method has all
+  of its versions as its declarations.
+  """
+  let declarations: Array[AST] = Array[AST]
+
+  new ref create(definition: AST box) =>
+    var method = _written(AST(definition.raw, definition.strtab))
+    try
+      let parent = method.parent() as AST
+      if parent.id() == TokenIds.tk_methodgroup() then method = parent end
+    end
+    declarations.concat(Members.versions(method).values())
+
+  fun tag _written(definition: AST): AST =>
+    """
+    If `definition` is a method that a type inherits, return the method in the
+    trait or interface where it is written. Otherwise return `definition`. A
+    type can inherit only some versions of a specialized method, so its copies
+    can't be used to find the others.
+    """
+    let checked = Array[AST]
+    let entities = Array[AST]
+    match Members.entity_of(definition)
+    | let entity: AST => entities.push(entity)
+    end
+    try
+      while entities.size() > 0 do
+        let entity = entities.pop()?
+        if checked.contains(entity, {(a, b) => a == b }) then continue end
+        checked.push(entity)
+        for member in Members(entity).values() do
+          if
+            (not member.is_inherited_code()) and
+            _is_copy(member, definition)
+          then
+            return member
+          end
+        end
+        entities.concat(TypeHierarchy._provides_defs(entity(3)?).values())
+      end
+    end
+    definition
+
+  fun tag _is_copy(a: AST box, b: AST box): Bool =>
+    """
+    Return whether one of `a` and `b` is a copy of the other. The compiler
+    copies a method into each type that inherits it.
+    """
+    if a == b then return true end
+    // The compiler puts the methods that it adds, such as the constructor of an
+    // object literal, at the position of something else. So compare the names.
+    if
+      (a.id() != b.id()) or
+      (a.position() != b.position()) or
+      (_name(a) != _name(b))
+    then
+      return false
+    end
+    match (a.source_file(), b.source_file())
+    | (let file_a: String val, let file_b: String val) => file_a == file_b
+    else
+      false
+    end
+
+  fun tag _name(definition: AST box): String =>
+    let node = ASTIdentifier.identifier_node(definition)
+    if node.id() == TokenIds.tk_id() then node.nice_name() else "" end
+
+  fun ref join_versions(visit: {(ASTVisitor ref)} box) =>
+    """
+    Add the versions of a specialized method that are written in other types.
+    A type can inherit some versions of a method and have others of its own. All
+    of them have to have the same name. `visit` visits the files to look in.
+    """
+    if not _is_method() then return end
+    var count: USize = 0
+    while count < declarations.size() do
+      count = declarations.size()
+      visit(_VersionJoiner(this))
+    end
+
+  fun _is_method(): Bool =>
+    try
+      match declarations(0)?.id()
+      | TokenIds.tk_fun() | TokenIds.tk_be() | TokenIds.tk_new() => true
+      else
+        false
       end
     else
-      AST(node'.raw, node'.strtab)
+      false
     end
+
+  fun has_name(): Bool =>
+    """
+    Return whether a declaration has its name in the source. The compiler adds
+    some methods, such as the `eq` of a primitive.
+    """
+    for declaration in declarations.values() do
+      if _NameRange.is_written(declaration) then return true end
+    end
+    false
+
+  fun is_declared(): Bool =>
+    """
+    Return whether the target is a declaration. It isn't for something without
+    a definition, such as the name of a package before a type.
+    """
+    try
+      let id = declarations(0)?.id()
+      match id
+      | TokenIds.tk_fun() | TokenIds.tk_be() | TokenIds.tk_new()
+      | TokenIds.tk_flet() | TokenIds.tk_fvar() | TokenIds.tk_embed()
+      | TokenIds.tk_let() | TokenIds.tk_var() | TokenIds.tk_param()
+      | TokenIds.tk_match_capture() | TokenIds.tk_typeparam()
+      | TokenIds.tk_type() => true
+      else
+        TokenIds.is_entity(id)
+      end
+    else
+      false
+    end
+
+  fun matches(ast: AST box): Bool =>
+    """
+    Return whether `ast` is a declaration of the target or refers to one.
+    """
+    // The group of the versions of a specialized method has no name.
+    if ast.id() == TokenIds.tk_methodgroup() then return false end
+    if is_declaration(ast) then return true end
+    for definition in Members.definitions(ast).values() do
+      if is_declaration(definition) then return true end
+    end
+    false
+
+  fun is_declaration(ast: AST box): Bool =>
+    """
+    Return whether `ast` is a declaration of the target or a copy of one.
+    """
+    for declaration in declarations.values() do
+      if _is_copy(ast, declaration) then return true end
+    end
+    false
+
+class ref _VersionJoiner is ASTVisitor
+  """
+  If a group has a declaration of a target, adds the other versions in the group
+  to the target.
+  """
+  let _target: _ReferenceTarget
+
+  new ref create(target: _ReferenceTarget) =>
+    _target = target
+
+  fun ref visit(ast: AST box): VisitResult =>
+    if ast.id() != TokenIds.tk_methodgroup() then return Continue end
+    let versions = Members.versions(AST(ast.raw, ast.strtab))
+    for version in versions.values() do
+      if _target.is_declaration(version) then
+        for other in versions.values() do
+          if not _target.is_declaration(other) then
+            _target.declarations.push(_target._written(other))
+          end
+        end
+        break
+      end
+    end
+    Continue

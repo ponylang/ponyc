@@ -41,10 +41,11 @@ primitive UnwrittenType
     Return whether `ast` is one of these:
 
     - the inferred type of a local variable
-    - the return type of a constructor
+    - the return type of a constructor or a behavior
     - a list of inferred type arguments, or that of an array literal
     - a type argument that is the default of its type parameter
     - the package of a type name
+    - the copies of type parameters in an `iftype` condition or guard
     """
     match ast.parent()
     | let parent: AST =>
@@ -54,12 +55,14 @@ primitive UnwrittenType
           (not ast.data[None]().is_null()) or _is_array_literal(ast, parent)
       end
       match parent.id()
+      | TokenIds.tk_iftype() | TokenIds.tk_iftypeguard() =>
+        ast.id() == TokenIds.tk_typeparams()
       | TokenIds.tk_let() | TokenIds.tk_var() =>
         // Matches `AST_FLAG_INFERRED_TYPE` in `src/libponyc/ast/ast.h`. If the
         // value differs, ranges can end where another method is declared.
         (ast.sibling_idx() == 1) and
           (@ast_checkflag(parent.raw, 0x400000) != 0)
-      | TokenIds.tk_new() =>
+      | TokenIds.tk_new() | TokenIds.tk_be() =>
         ast.sibling_idx() == 4
       | TokenIds.tk_nominal() =>
         // If a package is written, it is the last child.
