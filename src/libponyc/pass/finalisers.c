@@ -249,6 +249,26 @@ static int check_body_send(pass_opt_t* opt, ast_t* ast, bool in_final)
   return r;
 }
 
+static bool check_finaliser(pass_opt_t* opt, ast_t* entity, ast_t* fun)
+{
+  // The body of an inherited _final is checked in the trait that it's written
+  // in. A call on `this` there might send, so a body that passes can't send in
+  // any provider.
+  if((ast_id(fun) != TK_FUN) || method_written_in_trait(entity, fun))
+    return true;
+
+  ast_t* body = ast_childidx(fun, 7);
+  int r = check_body_send(opt, body, true);
+
+  if((r & (FINAL_CAN_SEND | FINAL_MAY_SEND)) == 0)
+    return true;
+
+  ast_error(opt->check.errors, fun,
+    "_final cannot create actors or send messages");
+  show_send(opt, body);
+  return false;
+}
+
 static bool entity_finaliser(pass_opt_t* opt, ast_t* entity, const char* final)
 {
   ast_t* ast = ast_get(entity, final, NULL);
@@ -256,52 +276,18 @@ static bool entity_finaliser(pass_opt_t* opt, ast_t* entity, const char* final)
   if(ast == NULL)
     return true;
 
-  if(ast_id(ast) == TK_METHODGROUP)
-  {
-    bool ok = true;
-    ast_t* child = ast_child(ast);
-    while(child != NULL)
-    {
-      if((ast_id(child) == TK_FUN) &&
-        !ast_checkflag(child, AST_FLAG_OVERRIDDEN_DEFAULT))
-      {
-        AST_GET_CHILDREN(child, c_cap, c_id, c_typeparams, c_params, c_result,
-          c_guard, c_can_error, c_body);
-        int r = check_body_send(opt, c_body, true);
+  if(ast_id(ast) != TK_METHODGROUP)
+    return check_finaliser(opt, entity, ast);
 
-        if((r & FINAL_CAN_SEND) != 0 || (r & FINAL_MAY_SEND) != 0)
-        {
-          hold_provided_errors(opt);
-          ast_error(opt->check.errors, child,
-            "_final cannot create actors or send messages");
-          show_send(opt, c_body);
-          release_provided_errors(entity, child, opt);
-          ok = false;
-        }
-      }
-      child = ast_sibling(child);
-    }
-    return ok;
+  bool ok = true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(!check_finaliser(opt, entity, child))
+      ok = false;
   }
 
-  if(ast_id(ast) != TK_FUN)
-    return true;
-
-  AST_GET_CHILDREN(ast, cap, id, typeparams, params, result, guard, can_error,
-    body);
-  int r = check_body_send(opt, body, true);
-
-  if((r & FINAL_CAN_SEND) != 0 || (r & FINAL_MAY_SEND) != 0)
-  {
-    hold_provided_errors(opt);
-    ast_error(opt->check.errors, ast,
-      "_final cannot create actors or send messages");
-    show_send(opt, body);
-    release_provided_errors(entity, ast, opt);
-    return false;
-  }
-
-  return true;
+  return ok;
 }
 
 static bool file_finalisers(pass_opt_t* opt, ast_t* file,
@@ -318,6 +304,7 @@ static bool file_finalisers(pass_opt_t* opt, ast_t* file,
       case TK_CLASS:
       case TK_STRUCT:
       case TK_PRIMITIVE:
+      case TK_TRAIT:
         if(!entity_finaliser(opt, entity, final))
           ok = false;
         break;
