@@ -30,6 +30,7 @@ primitive \nodoc\ _HoverIntegrationTests is TestList
     test(_HoverIntegrationSynthesizedEqTest.create(server))
     test(_HoverIntegrationActorLiteralCaptureTest.create(server))
     test(_HoverIntegrationTypeFormsTest.create(server))
+    test(_HoverIntegrationUnwrittenNamesTest.create(server))
 
 class \nodoc\ iso _HoverIntegrationLiteralsTest is UnitTest
   let _server: _LspTestServer
@@ -680,6 +681,70 @@ class \nodoc\ iso _HoverIntegrationLambdaTest is UnitTest
         // hover on a parameter type in a lambda type shows the parameter of
         // the compiler-added `apply` by its nice name
         _HoverChecker(5, 19, ["p1: String val"], ["$"])])
+
+class \nodoc\ iso _HoverIntegrationUnwrittenNamesTest is UnitTest
+  """
+  The AST can have a name that isn't written in the source, such as `create` in
+  a call of a constructor. The range of the hover is the name that's written
+  there. A lambda type has no name, so its range is all of it.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "hover/integration/unwritten_names"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "hover/_unwritten_names.pony",
+      [ _HoverChecker(
+          6,
+          29,
+          ["new ref create"]
+          where range = (6, 29, 6, 44))
+        _HoverChecker(
+          7,
+          29,
+          ["new ref create"]
+          where range = (7, 29, 7, 44))
+        _HoverChecker(
+          8,
+          12,
+          ["new val create"]
+          where range = (8, 12, 8, 15))
+        _HoverChecker(
+          9,
+          17,
+          ["new ref create"]
+          where range = (9, 12, 9, 17))
+        _HoverChecker(
+          10,
+          13,
+          ["p1: String val"]
+          where range = (10, 13, 10, 19))
+        _HoverChecker(
+          11,
+          13,
+          ["let resource"]
+          where range = (11, 9, 11, 17))
+        _HoverChecker(
+          10,
+          11,
+          ["interface"]
+          where range = (10, 11, 10, 26))
+        _HoverChecker(
+          10,
+          33,
+          ["new val create"]
+          where range = (10, 33, 10, 34))
+        _HoverChecker(
+          11,
+          42,
+          ["new val create"]
+          where range = (11, 42, 11, 46)) ])
 
 class val _HoverChecker
   let _line: I64

@@ -793,12 +793,18 @@ actor WorkspaceManager
       .update("kind", "markdown")
       .update("value", hover_text)
 
-    // For declarations, use identifier span;
-    // for references, use the whole node
-    let highlight_node = ASTIdentifier.identifier_node(ast)
-    (let start_pos, let end_pos) = highlight_node.span()
-    let hover_range =
-      Columns(highlight_node).range(start_pos, end_pos)
+    (let start_pos, let end_pos) =
+      match ast.id()
+      | TokenIds.tk_newref() | TokenIds.tk_newberef()
+      | TokenIds.tk_let() | TokenIds.tk_var()
+      | TokenIds.tk_param() =>
+        _NameRange(ast)
+      else
+        // The name of a lambda type isn't in the source. Its span is all of the
+        // type, and `_NameRange` has only the `{`.
+        ASTIdentifier.identifier_node(ast).span()
+      end
+    let hover_range = Columns(ast).range(start_pos, end_pos)
 
     JSONObject
       .update("contents", hover_contents)
