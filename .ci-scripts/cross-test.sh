@@ -3,11 +3,13 @@
 # .github/workflows/ponyc-tier3.yml. Runs on the x86-64 host with a host ponyc
 # and a cross libponyrt built by cross-libponyrt.sh.
 #
-# It does two things:
+# It does three things:
 #   1. The host ponyc's own suites run natively: every ci-core test except the
 #      stdlib (cross-built below), with PONY_DEBUG=1 where codegen mode applies,
 #      and full-programs, frontend-programs and inherit-programs without it.
-#   2. The stdlib is cross-compiled with the host ponyc pointed at the cross
+#   2. A small program is cross-compiled with the cross libponyrt.bc and run
+#      under the emulator.
+#   3. The stdlib is cross-compiled with the host ponyc pointed at the cross
 #      libponyrt (PONYPATH) and run under the emulator, in both codegen modes.
 #
 # Usage: cross-test.sh <preset> <cross_ponypath> <cross_args> <cross_runner> <stdlib_excludes>
@@ -68,17 +70,23 @@ cd ../..
 PONY_DEBUG=1 ctest --preset "$preset" -L ci-core -E "stdlib|$needs_bc"
 ctest --preset "$preset" -R "^(full-programs|frontend-programs|inherit-programs)$"
 
-# 2. Cross-compile the stdlib with the host ponyc + the cross libponyrt, run it
-# under the emulator in both codegen modes. cross_args, cross_runner, and
-# stdlib_excludes must word-split into multiple arguments.
+# 2. Cross-compile a program with the cross libponyrt.bc merged into it. It has
+# to run and exit on its own. cross_args, cross_runner, and stdlib_excludes must
+# word-split into multiple arguments.
 #
-# Also move the cross libponyrt.bc aside: the cross build produces it for end
+# Then move the cross libponyrt.bc aside: the cross build produces it for end
 # users who want LTO, but merging it into the stdlib test binary makes qemu
-# runs impractically slow. The test verifies cross-compilation works, not LTO.
+# runs impractically slow. The rest verifies cross-compilation, not LTO.
 cd "build/$config"
 if [ -f "$cross_ponypath/libponyrt.bc" ]; then
+    # shellcheck disable=SC2086
+    PONYPATH="$cross_ponypath:." ./ponyc -b merged-runtime --pic $cross_args ../../examples/getting-started/helloworld
+    # shellcheck disable=SC2086
+    timeout 120 $cross_runner ./merged-runtime
     mv "$cross_ponypath/libponyrt.bc" "$cross_ponypath/libponyrt.bc.aside"
 fi
+# 3. Cross-compile the stdlib with the host ponyc + the cross libponyrt, run it
+# under the emulator in both codegen modes.
 # shellcheck disable=SC2086
 PONYPATH="$cross_ponypath:." ./ponyc -b stdlib --pic --checktree $ssl_flag $cross_args ../../packages/stdlib
 echo "Built $(pwd)/stdlib (release codegen)"
