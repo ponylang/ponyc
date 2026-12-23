@@ -449,14 +449,37 @@ static ast_result_t syntax_entity(pass_opt_t* opt, ast_t* ast,
 }
 
 
-// Whether `ast` is inside a lambda literal within `method`.
-static bool in_lambda_literal(ast_t* ast, ast_t* method)
+// Whether `ast` is inside a regular lambda literal within `method`.
+static bool in_regular_lambda_literal(ast_t* ast, ast_t* method)
 {
   for(ast_t* p = ast_parent(ast); (p != NULL) && (p != method);
     p = ast_parent(p))
   {
-    if((ast_id(p) == TK_LAMBDA) || (ast_id(p) == TK_BARELAMBDA))
+    if(ast_id(p) == TK_LAMBDA)
       return true;
+  }
+
+  return false;
+}
+
+// Whether the nearest method or lambda literal around a `this->` at `ast` is a
+// bare lambda literal. The captures of a regular lambda literal are evaluated
+// where the literal is written, so the literal doesn't count for a `this->` in
+// them.
+static bool in_bare_lambda_literal(ast_t* ast, ast_t* method)
+{
+  ast_t* child = ast;
+
+  for(ast_t* p = ast_parent(ast); (p != NULL) && (p != method);
+    p = ast_parent(p))
+  {
+    if(ast_id(p) == TK_BARELAMBDA)
+      return true;
+
+    if((ast_id(p) == TK_LAMBDA) && (ast_id(child) != TK_LAMBDACAPTURES))
+      return false;
+
+    child = p;
   }
 
   return false;
@@ -476,8 +499,12 @@ static ast_result_t syntax_thistype(pass_opt_t* opt, ast_t* ast)
     r = AST_ERROR;
   }
 
-  if(opt->check.frame->method == NULL)
+  if(in_bare_lambda_literal(ast, opt->check.frame->method))
   {
+    ast_error(opt->check.errors, ast,
+      "can't use 'this' for a viewpoint in a bare lambda");
+    r = AST_ERROR;
+  } else if(opt->check.frame->method == NULL) {
     ast_error(opt->check.errors, ast,
       "can only use 'this' for a viewpoint in a method");
     r = AST_ERROR;
@@ -486,10 +513,11 @@ static ast_result_t syntax_thistype(pass_opt_t* opt, ast_t* ast)
     ast_t* cap = ast_child(method);
 
     // The sugar pass hasn't filled in default capabilities yet. An unwritten
-    // capability means box only on a fun. Inside a lambda literal, only the
-    // capability is checked: which receiver that this-> reads through is an
-    // open design question (ponylang/ponyc#7414).
-    bool fun_required = !in_lambda_literal(ast, method);
+    // capability means box only on a fun. A this-> in a regular lambda literal
+    // binds to the lambda's receiver, so the method around it doesn't have to
+    // be a fun. The method's capability is still checked, which is stricter
+    // than the design (ponylang/ponyc#7414).
+    bool fun_required = !in_regular_lambda_literal(ast, method);
 
     if((fun_required && (ast_id(method) != TK_FUN)) ||
       ((ast_id(cap) != TK_BOX) && (ast_id(cap) != TK_NONE)))
