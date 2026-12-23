@@ -35,6 +35,10 @@ primitive \nodoc\ _RenameIntegrationTests is TestList
     test(_RenameSpecializedMethodTest.create(server))
     test(_RenameReplacedVersionTest.create(server))
     test(_RenameSplitVersionsTest.create(server))
+    test(_RenameOverridesTest.create(server))
+    test(_RenameOverridingKindsTest.create(server))
+    test(_RenameOverridesInOtherPackageTest.create(server))
+    test(_RenameOverridesErrorTest.create(server))
     test(_RenameNextToCompilerCodeTest.create(server))
     test(_RenameUnnamedCallsTest.create(server))
 
@@ -799,6 +803,170 @@ class \nodoc\ iso _RenameSplitVersionsTest is UnitTest
         _RenameChecker(2, 6, "length", size)
         _RenameChecker(3, 6, "length", size) ])
 
+class \nodoc\ iso _RenameOverridesTest is UnitTest
+  """
+  A method, the methods that override it and those that it overrides are renamed
+  together, wherever the cursor is. That includes two methods that don't
+  override each other, if one type gets both. A method with the same name in an
+  unrelated class stays as it is.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/overrides"
+
+  fun apply(h: TestHelper) =>
+    let all: Array[(String, I64, I64, I64, I64)] val =
+      [ ("overrides.pony", 3, 6, 3, 11)
+        ("overrides.pony", 6, 6, 6, 11)
+        ("overrides.pony", 11, 6, 11, 11)
+        ("overrides.pony", 14, 6, 14, 11)
+        ("overrides.pony", 19, 6, 19, 11)
+        ("overrides.pony", 31, 12, 31, 17)
+        ("overrides.pony", 33, 10, 33, 15)
+        ("overrides.pony", 33, 44, 33, 49)
+        ("overrides.pony", 33, 64, 33, 69) ]
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/overrides.pony",
+      [ _RenameChecker(3, 6, "label", all)
+        _RenameChecker(6, 6, "label", all)
+        _RenameChecker(11, 6, "label", all)
+        _RenameChecker(14, 6, "label", all)
+        _RenameChecker(19, 6, "label", all)
+        _RenameChecker(31, 12, "label", all)
+        _RenameChecker(33, 64, "label", all)
+        _RenameChecker(
+          22,
+          6,
+          "label",
+          [ ("overrides.pony", 22, 6, 22, 11)
+            ("overrides.pony", 33, 26, 33, 31) ]) ])
+
+class \nodoc\ iso _RenameOverridingKindsTest is UnitTest
+  """
+  Behaviors, constructors, and methods of a generic trait are renamed with the
+  ones that override them, also if the `is` names a type alias. A class that
+  fits an interface without an `is` keeps its name.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/overriding_kinds"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/overrides.pony",
+      [ _RenameChecker(
+          53,
+          5,
+          "label",
+          [ ("overrides.pony", 53, 5, 53, 9)
+            ("overrides.pony", 62, 5, 62, 9) ])
+        _RenameChecker(
+          62,
+          5,
+          "label",
+          [ ("overrides.pony", 53, 5, 53, 9)
+            ("overrides.pony", 62, 5, 62, 9) ])
+        _RenameChecker(
+          56,
+          10,
+          "label",
+          [ ("overrides.pony", 56, 10, 56, 14)
+            ("overrides.pony", 65, 10, 65, 14) ])
+        _RenameChecker(
+          65,
+          10,
+          "label",
+          [ ("overrides.pony", 56, 10, 56, 14)
+            ("overrides.pony", 65, 10, 65, 14) ])
+        _RenameChecker(
+          57,
+          6,
+          "label",
+          [ ("overrides.pony", 57, 6, 57, 10)
+            ("overrides.pony", 66, 6, 66, 10) ])
+        _RenameChecker(
+          66,
+          6,
+          "label",
+          [ ("overrides.pony", 57, 6, 57, 10)
+            ("overrides.pony", 66, 6, 66, 10) ])
+        _RenameChecker(
+          47,
+          6,
+          "label",
+          [ ("overrides.pony", 47, 6, 47, 12)
+            ("overrides.pony", 67, 6, 67, 12) ])
+        _RenameChecker(
+          67,
+          6,
+          "label",
+          [ ("overrides.pony", 47, 6, 47, 12)
+            ("overrides.pony", 67, 6, 67, 12) ])
+        _RenameChecker(
+          50,
+          6,
+          "label",
+          [ ("overrides.pony", 50, 6, 50, 12) ]) ])
+
+class \nodoc\ iso _RenameOverridesInOtherPackageTest is UnitTest
+  """
+  The overridden method can be in another package of the workspace. A call on
+  the trait starts from that method, and a method in this package overrides it.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/overrides_in_other_package"
+
+  fun apply(h: TestHelper) =>
+    let all: Array[(String, I64, I64, I64, I64)] val =
+      [ ("overrides.pony", 25, 6, 25, 11)
+        ("overrides.pony", 36, 10, 36, 15)
+        ("other.pony", 7, 6, 7, 11) ]
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/overrides.pony",
+      [ _RenameChecker(25, 6, "label", all)
+        _RenameChecker(36, 10, "label", all) ])
+
+class \nodoc\ iso _RenameOverridesErrorTest is UnitTest
+  """
+  Nothing is renamed if one of the methods can't be: `string` overrides one in
+  the standard library, and the compiler adds a `create` to `RenameMade`.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "rename/integration/overrides_error"
+
+  fun apply(h: TestHelper) =>
+    let failed = ErrorCodes.request_failed()
+    let outside = "or that it overrides, is outside the workspace"
+    let added = "the compiler added a method that overrides this one"
+    _RunLspChecks(
+      h,
+      _server,
+      "rename/overrides.pony",
+      [ _RenameErrorChecker(39, 6, "label", failed, outside)
+        _PrepareRenameErrorChecker(39, 6, failed)
+        _RenameErrorChecker(42, 10, "make", failed, added)
+        _PrepareRenameErrorChecker(42, 10, failed) ])
+
 class \nodoc\ iso _RenameNextToCompilerCodeTest is UnitTest
   """
   The compiler adds a constructor to an object literal, at the position of its
@@ -1045,23 +1213,27 @@ class val _RenameErrorChecker
   Validates that a textDocument/rename response is an error (not a
   WorkspaceEdit) with the expected error code. Pass a String new_name to
   include it in the request params, or None to omit `newName` entirely (to
-  exercise the missing-param path).
+  exercise the missing-param path). If `message` is a String, the error message
+  has to contain it.
   """
   let _line: I64
   let _character: I64
   let _new_name: (String val | None)
   let _expected_code: I64
+  let _message: (String val | None)
 
   new val create(
     line': I64,
     character': I64,
     new_name: (String val | None),
-    expected_code: I64)
+    expected_code: I64,
+    message: (String val | None) = None)
   =>
     _line = line'
     _character = character'
     _new_name = new_name
     _expected_code = expected_code
+    _message = message
 
   fun lsp_method(): String =>
     Methods.text_document().rename()
@@ -1079,7 +1251,15 @@ class val _RenameErrorChecker
   fun check(res: ResponseMessage val, h: TestHelper): Bool =>
     match \exhaustive\ res.err
     | let err: ResponseError val =>
-      h.assert_eq[I64](_expected_code, err.code, "Wrong error code")
+      let same_message =
+        match _message
+        | let part: String val =>
+          h.assert_true(err.message.contains(part), err.message)
+        else
+          true
+        end
+      h.assert_eq[I64](_expected_code, err.code, "Wrong error code") and
+        same_message
     | None =>
       h.log("Expected error response but got result: " + res.string())
       false

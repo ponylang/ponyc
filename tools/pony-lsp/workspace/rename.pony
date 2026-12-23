@@ -70,8 +70,9 @@ primitive Rename
     """
     Return the symbol at `node` with all of its declarations, or an error
     message if it cannot be renamed: if there is no name at `node`, if the
-    declaration can't be found or has no name in the source, or if it is defined
-    outside the workspace.
+    declaration can't be found, or if a declaration has no name in the source or
+    is outside the workspace. For a method, the methods that override it and
+    those that it overrides are declarations too.
     """
     if not _NameRange.is_written(node) then
       return "Cannot rename: there is no name at this position"
@@ -84,9 +85,12 @@ primitive Rename
     if not target.is_declared() then
       return "Cannot rename: the declaration can't be found"
     end
-    target.join_versions({(visitor) => _WorkspaceWalk(modules, visitor) })
-    // Reject renames targeting symbols defined outside the workspace.
-    for declaration in target.declarations.values() do
+    // The declarations after these are of methods that have to have the same
+    // name.
+    let own = target.declarations.size()
+    target.join_overrides(modules)
+    // Reject renames of symbols that aren't in the source of the workspace.
+    for (i, declaration) in target.declarations.pairs() do
       let file: String val =
         try
           declaration.source_file() as String val
@@ -94,11 +98,22 @@ primitive Rename
           return "Cannot rename: symbol has no source location"
         end
       if not workspace_folders.contains(file) then
-        return "Cannot rename: symbol is defined outside the workspace"
+        return
+          if i < own then
+            "Cannot rename: symbol is defined outside the workspace"
+          else
+            "Cannot rename: a method that overrides this one, or that it " +
+              "overrides, is outside the workspace"
+          end
       end
-    end
-    if not target.has_name() then
-      return "Cannot rename: the compiler added this symbol"
+      if not _NameRange.is_written(declaration) then
+        return
+          if i < own then
+            "Cannot rename: the compiler added this symbol"
+          else
+            "Cannot rename: the compiler added a method that overrides this one"
+          end
+      end
     end
     target
 
