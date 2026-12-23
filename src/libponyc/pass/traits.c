@@ -3315,7 +3315,8 @@ static void prefer_matching_types(ast_t* entity, ast_t* trait, ast_t* method,
   size_t size = astlist_length(*types) * sizeof(bool);
   bool* keep = (bool*)ponyint_pool_alloc_size(size);
 
-  for(match_by_t by = MATCH_GUARD; by <= MATCH_ORIGIN; by++)
+  for(match_by_t by = MATCH_GUARD; by <= MATCH_ORIGIN;
+    by = (match_by_t)(by + 1))
   {
     size_t i = 0;
 
@@ -3951,7 +3952,7 @@ static ast_t* provided_source_member(ast_t* method, bool need_body,
   match_by_t last = can_match_origin(entity, written_in, method) ?
     MATCH_ORIGIN : MATCH_GUARD;
 
-  for(match_by_t by = MATCH_GUARD; by <= last; by++)
+  for(match_by_t by = MATCH_GUARD; by <= last; by = (match_by_t)(by + 1))
   {
     astlist_t* types = carried_types(entity, written_in, method, by, NULL, opt);
     ast_t* member = NULL;
