@@ -2494,17 +2494,38 @@ TEST_F(BareTest, BareLambda_OtherSignatureFromAddressof)
 }
 
 
-TEST_F(BareTest, BareLambda_NarrowedTypeParameterInIftype)
+TEST_F(BareTest, BareLambda_TypeParameterInIftype)
 {
-  // The compiler writes the lambda's A as T, but not the A in the type of g. T
-  // isn't a subtype of A. A number that fits T is a machine word as an A and a
-  // pointer as a T.
+  // An A in the lambda's text is A, as in the type of g, not the condition's
+  // type. A number that fits T is a machine word as an A and a pointer as a T.
+  const char* src =
+    "interface val T\n"
+    "primitive P\n"
+    "  fun f[A: Any val](a: A): U32 =>\n"
+    "    iftype A <: T then\n"
+    "      let g: @{(A): U32} = @{(x: A): U32 => 0}\n"
+    "      let h: @{(A): A} = @{(x) => x}\n"
+    "      g(h(a))\n"
+    "    else\n"
+    "      1\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U32](1)\n"
+    "    P.f[None](None)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(BareTest, BareLambda_ConditionTypeInIftype)
+{
+  // The condition's type isn't A, so the signatures differ.
   TEST_ERROR_FRAME(
     "interface val T\n"
     "primitive P\n"
     "  fun f[A: Any val](a: A) =>\n"
     "    iftype A <: T then\n"
-    "      let g: @{(A): U32} = @{(x: A): U32 => 0}\n"
+    "      let g: @{(A): U32} = @{(x: T): U32 => 0}\n"
     "    end\n"
     "actor Main\n"
     "  new create(env: Env) => None\n",

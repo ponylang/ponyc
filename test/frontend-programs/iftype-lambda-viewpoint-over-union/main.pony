@@ -9,16 +9,17 @@ class N is Named
 primitive Narrow
   fun apply[A: Any #read, B: Any #read](a: A, b: B): String =>
     iftype A <: N val then
-      let f = {(x: B->(A | None)): String =>
-        match x
-        | let n: N val => n.name()
-        else
-          "none"
-        end
-      }
-      f(a) + " " + f(None)
+      let f = {(x: B->(A | None)): (B->A | None) => x}
+      name(f(a)) + " " + name(f(None))
     else
       "not narrowed"
+    end
+
+  fun name(x: (N box | None)): String =>
+    match x
+    | let n: N box => n.name()
+    else
+      "none"
     end
 
 actor Main

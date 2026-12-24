@@ -16,6 +16,10 @@
   { const char* errs[] = {err, NULL}; \
     DO(test_expected_errors(src, "ir", errs)); }
 
+#define TEST_ERRORS_2(src, err1, err2) \
+  { const char* errs[] = {err1, err2, NULL}; \
+    DO(test_expected_errors(src, "ir", errs)); }
+
 #define TEST_COMPILE_IN_DEFAULTS(decls, method) \
   DO(compile_in_defaults(decls, method))
 
@@ -2887,8 +2891,8 @@ TEST_F(IftypeTest, GuardNarrowsDefaultInLiteralText)
 {
   // In the object literal's text, A in g's default names g's guard narrowing,
   // not the enclosing iftype's narrowing, because the default is used only
-  // where g's guard holds. A in g's parameter type names the enclosing
-  // iftype's narrowing, as a specialization's parameter types must equal the
+  // where g's guard holds. A in g's parameter type names the type parameter, as
+  // in the rest of the text. A specialization's parameter types must equal the
   // unguarded method's.
   const char* src =
     "trait val Bar\n"
@@ -3760,14 +3764,15 @@ TEST_F(IftypeTest, LiteralTextVariantsThatNeedNoNarrowingAreAccepted)
   // A in a type argument stays A.
   std::string src = std::string(bar_baz_src) +
     "trait val Qux\n"
+    "  fun qux() => None\n"
 
     "primitive P\n"
     "  fun f[A: Any val](a: A) =>\n"
     "    iftype A <: Bar then\n"
     "      let l = {(x: A) =>\n"
-    "        let m = {(y: A) => y.bar()}\n"
+    "        let m = {(y: A): A => y}\n"
     "        m(x)\n"
-    "        iftype A <: Qux then x.bar() end\n"
+    "        iftype A <: Qux then x.qux() end\n"
     "      }\n"
     "      l(a)\n"
     "      let n = {(xs: Array[A] val) => None}\n"
@@ -3776,6 +3781,426 @@ TEST_F(IftypeTest, LiteralTextVariantsThatNeedNoNarrowingAreAccepted)
     bar_baz_main_src;
 
   TEST_COMPILE(src.c_str());
+}
+
+// The declarations and the method for a literal in the then branch of an iftype
+// that narrows A to HasV. `body` is the branch.
+static const char* literal_decls =
+  "interface val HasV\n"
+  "  fun v(): U32\n"
+  "class val C\n"
+  "  new val create() => None\n"
+  "  fun v(): U32 => 9\n"
+  "interface val Holder[X: Any val]\n"
+  "  fun get(): X\n"
+  "class Box1[X: Any val]\n"
+  "  let x: X\n"
+  "  new create(x': X) => x = x'\n"
+  "class NeedsV[X: HasV]\n"
+  "  new create() => None\n"
+  "type Pair[X: Any val] is (X, U8)\n"
+  "primitive Id\n"
+  "  fun apply[X: Any val](x: X): X => x\n";
+
+static std::string literal_method(const char* body)
+{
+  return std::string(
+    "  fun f[A: Any val](a: A) =>\n"
+    "    iftype A <: HasV then\n"
+    "      ") + body + "\n"
+    "    end\n";
+}
+
+static std::string literal_in_iftype(const char* body)
+{
+  return std::string(literal_decls) + "primitive P\n" + literal_method(body) +
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[C](C)\n"
+    "    P.f[U8](1)\n";
+}
+
+// A literal's class is defined outside the iftype, so a type parameter in its
+// text is the parameter, and the literal fits a type written with it.
+TEST_F(IftypeTest, TypeParameterInLiteralTextIsTheTypeParameter)
+{
+  const char* bodies[] =
+  {
+    "let l: {(A): U32} val = {(x: A): U32 => 7} val",
+    "let l: {(A): A} val = {(x: A): A => x} val",
+    "let l: {(A): A} val = {(x) => x} val",
+    "let l: @{(A): A} = @{(x: A): A => x}",
+    "let l = {(x: A): Array[A] => [x; x]}",
+    "let l = {(p: Pair[A]): A => p._1}",
+    "let l = {(x: A): Box1[A] => Box1[A](x)}",
+    "let l = {(xs: Array[A] ref, x: A) => xs.push(x)}",
+    "let l = {(x: A): A => let m = {(y: A): A => y}; m(x)}",
+    "let l = {(x: A): U32 => iftype A <: HasV then x.v() else 0 end}",
+    "let l = {(x: Any val): (A | None) => match x | let y: A => y end}",
+    "let l = {(x: Any val): (A | None) => try x as A end}",
+    "let o: Holder[A] = object val is Holder[A] let _v: A = a\n"
+    "        fun get(): A => _v\n"
+    "      end",
+    "let o = object val fun g(x: A): A => let l = Id~apply[A](x); l() end",
+    // A field's value is checked where the literal is written.
+    "let l = {()(b: A = a, c: U32 = b.v()): U32 => c}",
+    "let o = object\n"
+    "        let b: A = a\n"
+    "        let c: U32 = b.v()\n"
+    "      end",
+    // An inferred or implicit capture leaves the branch with the condition's
+    // type.
+    "let l = {()(b = a): U32 => b.v()}",
+    "let l = {(): U32 => a.v()}",
+    "let l = {(): HasV => a}",
+    "let l = {()(_: A = a, b: A = a): A => b}",
+    // An actor's field initialiser is text of its class.
+    "let o = object\n"
+    "        let l: {(A): A} val = {(x: A): A => x}\n"
+    "        be go() => None\n"
+    "      end",
+    // The branch's own code has the condition for the field.
+    "let o = object let b: A = a end\n"
+    "      let v: U32 = o.b.v()\n"
+    "      let b: A = o.b",
+    // The parameter outside both conditions, not the outer narrowing.
+    "iftype A <: C then\n"
+    "        let l: {(A): A} val = {(x: A): A => x} val\n"
+    "      end"
+  };
+
+  for(const char* body : bodies)
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(literal_in_iftype(body).c_str());
+    DO(compile_in_defaults(literal_decls, literal_method(body).c_str()));
+  }
+}
+
+// In a literal, `A` has the type parameter's capability and not the
+// condition's, also in a type that the compiler infers and in a type argument
+// of a partial application.
+TEST_F(IftypeTest, IftypeConditionCapabilityIsNotInInferredLiteralTypes)
+{
+  const char* decls =
+    "class M\n"
+    "class Box[X: Any #any]\n"
+    "primitive Q\n"
+    "  fun size[X: Any #any](): U8 => 3\n"
+    "  fun call[X: Any #any](x: X, f: {(X): X^}): X^ => f(consume x)\n";
+  const char* bounds[] = {"Any #any", "Any #share"};
+  const char* conditions[] = {"M val", "M tag"};
+  const char* bodies[] =
+  {
+    "let l: {(A): U8} = {(x) => 1}",
+    "let l: @{(A): U8} = @{(x) => 1}",
+    "let l: {(A): U8} = {(_) => 1}",
+    "let l: {(A): A^} val = {(x) => consume x}",
+    "let l: Array[{(A): U8}] = [{(x) => 1}]",
+    "let x: A = Q.call[A](a, {(x) => consume x})",
+    "let l = Q~size[A]()",
+    "let l = object let g: {(): U8} = Q~size[A]() end",
+    "let g = {(x: A): U8 => 4}; let l = {()(g): U8 => 5}",
+    "let g = {(x: A): U8 => 4}; let l = {()(g): U8 => {()(g): U8 => 5}()}",
+    "let l = {()(g = {(x: A): U8 => 4}): U8 => 5}",
+    "let l = {()(g = {(): (A | None) => None}): U8 => 5}",
+    "let l = {()(g = object fun h(x: A): U8 => 4 end): U8 => 5}",
+    "let l = {()(g = Box[A]): U8 => 5}",
+    "let l = {()(g: Box[A] = Box[A]): U8 => 5}",
+    "let l = {()(g = [as {(A): U8}: {(x: A): U8 => 4}]): U8 => 5}",
+    "let l = {()(g = Q~size[A]()): U8 => g()}"
+  };
+
+  for(const char* bound : bounds)
+  {
+    for(const char* condition : conditions)
+    {
+      for(const char* body : bodies)
+      {
+        std::string method = std::string("  fun f[A: ") + bound + "](a: A) =>\n"
+          "    iftype A <: " + condition + " then\n"
+          "      " + body + "\n"
+          "    end\n";
+        std::string src = std::string(decls) + "primitive P\n" + method +
+          "actor Main\n"
+          "  new create(env: Env) =>\n"
+          "    P.f[M val](recover M end)\n"
+          "    P.f[M tag](M)\n";
+        SCOPED_TRACE(method);
+        TearDown();
+        SetUp();
+        TEST_COMPILE(src.c_str());
+        DO(compile_in_defaults(decls, method.c_str()));
+      }
+    }
+  }
+}
+
+// If `A` is sendable only under the condition, it isn't sendable in the
+// literal. If an alias of an `A` is an `A` only under the condition, it isn't
+// one in the literal.
+TEST_F(IftypeTest, IftypeConditionCapabilityDoesNotCountInLiteral)
+{
+  const char* not_sendable = "this parameter must be sendable";
+  const char* not_result = "function body isn't the result type";
+  const char* runtime_cap = "this capture violates capabilities";
+  const struct { const char* body; const char* error; } cases[] =
+  {
+    {"let o = object val let _v: A = a end", not_sendable},
+    {"let o = {()(v: A = a) => None} val", not_sendable},
+    {"let o = object be go(x: A) => None end", not_sendable},
+    {"let o = {(x: A): A => let y = x; y}", not_result},
+    {"let o: {(A): A} = {(x) => let y = x; y}", not_result},
+    {"let o: @{(A): A} = @{(x) => let y = x; y}", not_result},
+    {"let o = {(x: A) ? => x as M val}", runtime_cap},
+    {"let o = object val let _v: M val = a end", NULL},
+    {"let o = {()(v: M val = a) => None} val", NULL},
+    {"let o = object be go(x: M val) => None end", NULL},
+    {"let o = {(x: M val): M val => let y = x; y}", NULL}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "class M\n"
+      "primitive P\n"
+      "  fun f[A: Any #any](a: A) =>\n"
+      "    iftype A <: M val then\n"
+      "      ") + c.body + "\n"
+      "    end\n"
+
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    if(c.error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), c.error);
+    }
+  }
+}
+
+// A capability that the program writes on a type parameter has to be the one
+// that the constraint gives it, also in a literal, and also in a default
+// method. A condition around the literal doesn't change that.
+TEST_F(IftypeTest, WrittenCapabilityOnTypeParameterInLiteral)
+{
+  const char* error =
+    "can't specify a capability on a type parameter that differs from the "
+    "constraint";
+  const struct { const char* bound; const char* cap; bool in_iftype; } types[] =
+  {
+    {"M ref", "iso", false},
+    {"Any #share", "val", true}
+  };
+  const char* bodies[] =
+  {
+    "{(x: A CAP): U8 => 7}",
+    "@{(x: A CAP): U8 => 7}",
+    "{(x: G[A CAP]): U8 => 7}",
+    "{(): (A CAP | None) => None}",
+    "{(): U8 => let y: (A CAP | None) = None; 7}",
+    "{(): U8 => Q.size[A CAP]()}",
+    "{(): U8 => {(x: A CAP): U8 => 7}; 7}",
+    "object let y: (A CAP | None) = None end"
+  };
+
+  for(const auto& t : types)
+  {
+    for(const char* b : bodies)
+    {
+      std::string body(b);
+      body.replace(body.find("CAP"), 3, t.cap);
+      std::string method = std::string("  fun f[A: ") + t.bound +
+        "](a: A) =>\n" +
+        (t.in_iftype ? "    iftype A <: M val then\n" : "    if true then\n") +
+        "      let l = " + body + "\n"
+        "    end\n";
+
+      for(const char* owner : {"primitive P\n", "trait P\n"})
+      {
+        std::string src = std::string(
+          "class M\n"
+          "class G[X: Any #any]\n"
+          "primitive Q\n"
+          "  fun size[X: Any #any](): U8 => 3\n") + owner + method +
+          "actor Main\n"
+          "  new create(env: Env) => None\n";
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+
+        // The class's constructor has a parameter with the field's type. Under
+        // the condition, only the class's check finds the error, and it finds
+        // it in both.
+        if(t.in_iftype && (body.compare(0, 6, "object") == 0))
+        {
+          TEST_ERRORS_2(src.c_str(), error, error);
+        } else {
+          TEST_ERROR(src.c_str(), error);
+        }
+      }
+    }
+  }
+}
+
+// The alias's type arguments are checked in the literal's class. `U8` isn't
+// a `Q`, and `A` is one only under the condition.
+TEST_F(IftypeTest, IftypeDefaultLambdaAliasArgOutsideConstraintRejected)
+{
+  const char* decls =
+    "trait val Q\n"
+    "type Both[X, Y: Q val] is (X | Y)\n";
+
+  for(const char* arg : {"U8", "A"})
+  {
+    std::string method = std::string(
+      "  fun f[A: Any val]() =>\n"
+      "    iftype A <: Q val then\n"
+      "      let l = {(x: (Both[A, ") + arg + "] | None)) => None}\n"
+      "    end\n";
+
+    for(const char* kind : {"trait", "interface"})
+    {
+      SCOPED_TRACE(std::string(kind) + ": " + arg);
+      TearDown();
+      SetUp();
+      TEST_ERROR(in_default(kind, decls, method.c_str()).c_str(),
+        "type argument is outside its constraint");
+    }
+  }
+}
+
+// Text of a literal can't rely on the condition of an enclosing iftype.
+TEST_F(IftypeTest, LiteralTextCantUseTheConditionOfAnEnclosingIftype)
+{
+  const struct { const char* body; const char* error; } cases[] =
+  {
+    {"let l = {(x: A): U32 => x.v()}", "couldn't find 'v' in 'Any'"},
+    {"let l: {(A): U32} val = {(x) => x.v()} val",
+      "couldn't find 'v' in 'Any'"},
+    {"let l = @{(x: A): U32 => x.v()}", "couldn't find 'v' in 'Any'"},
+    {"let l = {()(b: A = a): U32 => b.v()}", "couldn't find 'v' in 'Any'"},
+    {"let o = object\n"
+      "        let b: A = a\n"
+      "        fun g(): U32 => b.v()\n"
+      "      end",
+      "couldn't find 'v' in 'Any'"},
+    {"let l = {(x: A): HasV => x}", "function body isn't the result type"},
+    {"let l = {(): A => a}", "function body isn't the result type"},
+    {"let o = object fun g() => let y: A = a end",
+      "right side must be a subtype of left side"},
+    {"let l = {(x: NeedsV[A]) => None}",
+      "type argument is outside its constraint"},
+    {"let l = {(x: (A & HasV)) => None}",
+      "so it can't be a member of an intersection type"},
+    {"let l = {(x: A) => let m = {(y: A): U32 => y.v()}; m(x)}",
+      "couldn't find 'v' in 'Any'"},
+
+    // The initialisers and captures of a literal in a method of the literal.
+    {"let l = {(x: A) => let o = object let y: HasV = x end}",
+      "right side must be a subtype of left side"},
+    {"let l = {(x: A) => let m = {()(y: HasV = x) => None}}",
+      "right side must be a subtype of left side"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.body);
+    TearDown();
+    SetUp();
+    TEST_ERROR(literal_in_iftype(c.body).c_str(), c.error);
+
+    for(const char* kind : {"trait", "interface"})
+    {
+      TearDown();
+      SetUp();
+      TEST_ERROR(in_default(kind, literal_decls,
+        literal_method(c.body).c_str()).c_str(), c.error);
+    }
+  }
+}
+
+TEST_F(IftypeTest, PatternInLiteralThatMatchesOnlyUnderTheCondition)
+{
+  // A U8 meets the condition, but not the constraint.
+  const char* literals[] =
+  {
+    "{(x: A): Bool => match x | let y: U8 => true else false end}",
+    "object fun g(x: A): Bool => match x | let y: U8 => true else false end end"
+  };
+
+  for(const char* literal : literals)
+  {
+    SCOPED_TRACE(literal);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("primitive P\n"
+      "  fun f[A: (U64 | String)]() =>\n"
+      "    iftype A <: (U8 | U64) then\n"
+      "      let l = ") + literal + "\n"
+      "    end\n";
+    TEST_ERROR(src.c_str(), "this pattern can never match");
+  }
+}
+
+// The value of a field or a capture is checked where the literal is written,
+// with the condition. The rest of the literal's text is checked without it.
+TEST_F(IftypeTest, IftypeConditionDecidesALiteralValueOnlyWhereItIsWritten)
+{
+  const char* not_a_number =
+    "could not infer literal type, no valid types found";
+  const struct
+  {
+    const char* condition;
+    const char* literal;
+    const char* error;
+  } cases[] =
+  {
+    {"U8", "object let x: A = 3 end", NULL},
+    {"U8", "{()(x: A = 3): A => x}", NULL},
+    {"String val", "object let x: A = \"hello\" end", NULL},
+    {"String val", "{()(x: A = \"hello\"): A => x}", NULL},
+    {"U8", "{(): A => 3}", not_a_number},
+    {"U8", "{(x: A = 3): A => x}", not_a_number},
+    {"U8", "object fun g(): A => 3 end", not_a_number},
+    {"String val", "{(): A => \"hello\"}",
+      "function body isn't the result type"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.literal);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "primitive P\n"
+      "  fun f[A: Any val]() =>\n"
+      "    iftype A <: ") + c.condition + " then\n"
+      "      let l = " + c.literal + "\n"
+      "    end\n"
+
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[U8]()\n"
+      "    P.f[String]()\n";
+
+    if(c.error == NULL)
+    {
+      TEST_COMPILE(src.c_str());
+    } else {
+      TEST_ERROR(src.c_str(), c.error);
+    }
+  }
 }
 
 TEST_F(IftypeTest, CaptureWhoseTypeBreaksAConstraintOutsideIsRejected)
@@ -3887,16 +4312,35 @@ TEST_F(IftypeTest, BreakWithALiteralTypeDoesntCarryTheNarrowingOut)
   TEST_ERROR(src.c_str(), "right side must be a subtype of left side");
 }
 
-TEST_F(IftypeTest, LambdaWhoseTypeLeavesTheBranchHasTheConditionType)
+TEST_F(IftypeTest, LambdaWhoseTypeLeavesTheBranchKeepsTheTypeParameter)
 {
-  // The lambda built in the then branch takes and returns a U8, and the one
-  // in the else branch an A, so the members of `l`'s union type have
-  // incompatible apply methods.
+  // Both lambdas take and return an A, so the members of `l`'s union type have
+  // compatible apply methods.
   const char* src =
     "primitive P\n"
     "  fun f[A: (U8 | F32)](a: A) =>\n"
     "    let l =\n"
     "      iftype A <: U8 then {(x: A): A => x} else {(x: A): A => x} end\n"
+    "    l(a)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    P.f[U8](1)\n"
+    "    P.f[F32](1)\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(IftypeTest, LambdaOfTheConditionTypeInOneBranch)
+{
+  // The lambda in the then branch takes and returns a U8, and the one in the
+  // else branch an A, so the members of `l`'s union type have incompatible
+  // apply methods.
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: (U8 | F32)](a: A) =>\n"
+    "    let l =\n"
+    "      iftype A <: U8 then {(x: U8): U8 => x} else {(x: A): A => x} end\n"
     "    l(a)\n"
 
     "actor Main\n"
@@ -3921,10 +4365,9 @@ TEST_F(IftypeTest, ShareCapabilitySetIsWrittenAsTag)
   TEST_ERROR(src.c_str(), "receiver type is not a subtype of target type");
 }
 
-TEST_F(IftypeTest, LambdaTypeInLiteralTextIsWrittenAsATypeArgument)
+TEST_F(IftypeTest, LambdaTypeInLiteralTextKeepsTheTypeParameter)
 {
-  // In the literal's class, the parameter `f`'s lambda type keeps taking an
-  // A, and `x` is a Bar, so `f(x)` doesn't fit.
+  // The parameter `f` takes an A, and so does the literal.
   std::string src = std::string(bar_baz_src) +
     "primitive P\n"
     "  fun f[A: Any val](a: A) =>\n"
@@ -3933,7 +4376,7 @@ TEST_F(IftypeTest, LambdaTypeInLiteralTextIsWrittenAsATypeArgument)
     "    end\n" +
     bar_baz_main_src;
 
-  TEST_ERROR(src.c_str(), "argument not assignable to parameter");
+  TEST_COMPILE(src.c_str());
 }
 
 TEST_F(IftypeTest, IftypeArgumentErrorNamesTheBranch)
@@ -4017,7 +4460,7 @@ TEST_F(IftypeTest, MethodTypeParameterConstraintInLiteralKeepsTheParameter)
 
 TEST_F(IftypeTest, TraitLiteralTextBreakingAConstraintOutsideIsRejected)
 {
-  // The field type Inc[B] is written for the literal's class, outside the
+  // The field type Inc[B] is checked in the literal's class, outside the
   // iftype, where it breaks Inc's constraint.
   const char* src =
     "class val Inc[B: (U8 | None)]\n"
@@ -5168,11 +5611,9 @@ TEST_F(IftypeTest, FieldThroughIntersectionSupertypeKeepsViewpoint)
   TEST_ERROR(src, "function body isn't the result type");
 }
 
-// A lambda's or object literal's text inside an iftype is written for the
-// literal's class before the flatten pass processes it. An arrow in that text
-// whose right side is a union, as written or once the narrowing is written as
-// its supertype, stays an arrow until flatten in the literal's class applies
-// it to each member.
+// In the text of a lambda or object literal inside an iftype, an arrow whose
+// right side is a union stays an arrow until flatten in the literal's class
+// applies it to each member.
 TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverUnion)
 {
   const char* src =
@@ -5237,7 +5678,7 @@ TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverNestedUnion)
   TEST_COMPILE(src);
 }
 
-TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverNarrowingUnion)
+TEST_F(IftypeTest, IftypeLambdaParameterViewpointUnderUnionCondition)
 {
   const char* src =
     "class Foo\n"
@@ -5269,9 +5710,9 @@ TEST_F(IftypeTest, IftypeObjectFieldViewpointOverUnion)
   TEST_COMPILE(src);
 }
 
-// An explicit capture type and the type of a captured value are written out
-// of the iftype with the narrowing written as its union supertype.
-TEST_F(IftypeTest, IftypeCaptureTypeViewpointOverNarrowingUnion)
+// The written type of a capture keeps the type parameter. The captured value
+// has the condition's type, a union.
+TEST_F(IftypeTest, IftypeCaptureTypeViewpointUnderUnionCondition)
 {
   const char* src =
     "class Foo\n"
@@ -5287,10 +5728,8 @@ TEST_F(IftypeTest, IftypeCaptureTypeViewpointOverNarrowingUnion)
   TEST_COMPILE(src);
 }
 
-// The number `3` is coerced to the written capture type where the lambda is
-// written, before the lambda's class is flattened, so the capture type's arrow
-// over a union is applied to each member when it is written out.
-TEST_F(IftypeTest, IftypeCaptureTypeViewpointOverNarrowingUnionLiteralValue)
+// `y` is a `box->A`, and A can be None, so `3` doesn't fit.
+TEST_F(IftypeTest, IftypeCaptureTypeViewpointUnderUnionConditionLiteralValue)
 {
   const char* src =
     "primitive P\n"
@@ -5303,7 +5742,7 @@ TEST_F(IftypeTest, IftypeCaptureTypeViewpointOverNarrowingUnionLiteralValue)
     "actor Main\n"
     "  new create(env: Env) => P.f[U8](0)\n";
 
-  TEST_COMPILE(src);
+  TEST_ERROR(src, "could not infer literal type, no valid types found");
 }
 
 TEST_F(IftypeTest, IftypeCaptureViewpointOverNarrowingUnion)
@@ -5336,7 +5775,7 @@ TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverIntersection)
     "primitive P\n"
     "  fun f[A: Any #read, B: Any #read]() =>\n"
     "    iftype A <: Foo box then\n"
-    "      let l = {(x: B->(A & Bar box)) => None}\n"
+    "      let l = {(x: (B->(Foo box & Bar box), A)) => None}\n"
     "    end\n"
 
     "actor Main\n"
@@ -5345,7 +5784,7 @@ TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverIntersection)
   TEST_COMPILE(src);
 }
 
-TEST_F(IftypeTest, IftypeLambdaParameterViewpointOverNarrowingIntersection)
+TEST_F(IftypeTest, IftypeLambdaParameterViewpointUnderIntersectionCondition)
 {
   const char* src =
     "class Foo\n"
@@ -5521,9 +5960,9 @@ TEST_F(IftypeTest, IftypeDefaultLambdaTypeArgBreakingAConstraintIsRejected)
     "ir", errs));
 }
 
-// At the top level of a value's type, an alias in the literal's text is
-// written as what it stands for, so the iftype's narrowing in it is kept.
-TEST_F(IftypeTest, IftypeDefaultLambdaAliasInTupleKeepsNarrowing)
+// An alias in the literal's text names the type parameter, also as an element
+// of a tuple.
+TEST_F(IftypeTest, IftypeDefaultLambdaAliasInTupleKeepsTypeParameter)
 {
   TEST_COMPILE_IN_DEFAULTS(
     "interface Named\n"
@@ -5531,14 +5970,14 @@ TEST_F(IftypeTest, IftypeDefaultLambdaAliasInTupleKeepsNarrowing)
     "type Id[X] is X\n",
     "  fun f[A: Any #read](a: A): String =>\n"
     "    iftype A <: Named box then\n"
-    "      let l = {(p: (Id[A], U8)): String => p._1.name()}\n"
-    "      l((a, 0))\n"
+    "      let l: {((A, U8)): A} = {(p: (Id[A], U8)): A => p._1}\n"
+    "      l((a, 0)).name()\n"
     "    else\n"
     "      \"\"\n"
     "    end\n");
 }
 
-TEST_F(IftypeTest, IftypeDefaultLambdaViewpointOfAliasKeepsNarrowing)
+TEST_F(IftypeTest, IftypeDefaultLambdaViewpointOfAliasKeepsTypeParameter)
 {
   TEST_COMPILE_IN_DEFAULTS(
     "interface Named\n"
@@ -5546,14 +5985,15 @@ TEST_F(IftypeTest, IftypeDefaultLambdaViewpointOfAliasKeepsNarrowing)
     "type Pair[X] is (X, U8)\n",
     "  fun f[A: Any #read](a: A): String =>\n"
     "    iftype A <: Named box then\n"
-    "      let l = {(p: box->Pair[A]): String => p._1.name()}\n"
-    "      l((a, 0))\n"
+    "      let l: {(box->(A, U8)): box->A} =\n"
+    "        {(p: box->Pair[A]): box->A => p._1}\n"
+    "      l((a, 0)).name()\n"
     "    else\n"
     "      \"\"\n"
     "    end\n");
 }
 
-TEST_F(IftypeTest, IftypeDefaultLambdaAliasUnderViewpointKeepsNarrowing)
+TEST_F(IftypeTest, IftypeDefaultLambdaAliasUnderViewpointKeepsTypeParameter)
 {
   TEST_COMPILE_IN_DEFAULTS(
     "interface Foo\n"
@@ -5561,35 +6001,36 @@ TEST_F(IftypeTest, IftypeDefaultLambdaAliasUnderViewpointKeepsNarrowing)
     "type Al[X] is X\n",
     "  fun f[A: Any #read, B: Any #read]() =>\n"
     "    iftype A <: Foo box then\n"
-    "      let l = {(x: B->Al[A]) => x.foo()}\n"
+    "      let l: {(B->A): B->A} = {(x: B->Al[A]): B->A => x}\n"
     "    end\n");
 }
 
-TEST_F(IftypeTest, IftypeDefaultLambdaConstrainedAliasKeepsNarrowing)
+TEST_F(IftypeTest, IftypeDefaultLambdaConstrainedAliasKeepsTypeParameter)
 {
   TEST_COMPILE_IN_DEFAULTS(
     "interface Foo\n"
     "  fun foo(): None => None\n"
-    "type Al[X: Foo #read] is X\n",
+    "type Al[X: Any #read] is X\n",
     "  fun f[A: Any #read]() =>\n"
     "    iftype A <: Foo box then\n"
-    "      let l = {(x: (Al[A] | None)) => None}\n"
+    "      let l: {((A | None)): (A | None)} =\n"
+    "        {(x: (Al[A] | None)): (A | None) => x}\n"
     "    end\n");
 }
 
-TEST_F(IftypeTest, IftypeDefaultLambdaAliasOfClassTypeKeepsNarrowing)
+TEST_F(IftypeTest, IftypeDefaultLambdaAliasOfClassTypeKeepsTypeParameter)
 {
   TEST_COMPILE_IN_DEFAULTS(
     "interface Named\n"
     "  fun name(): String val\n"
-    "type Many[X: Named val] is Array[X]\n",
+    "type Many[X: Any val] is Array[X]\n",
     "  fun f[A: Any val]() =>\n"
     "    iftype A <: Named val then\n"
-    "      let l = {(x: (Many[A] | None)) => None}\n"
+    "      let l = {(x: Many[A], y: A) => x.push(y)}\n"
     "    end\n");
 }
 
-TEST_F(IftypeTest, IftypeDefaultLambdaTupleAliasInTupleKeepsNarrowing)
+TEST_F(IftypeTest, IftypeDefaultLambdaTupleAliasInTupleKeepsTypeParameter)
 {
   TEST_COMPILE_IN_DEFAULTS(
     "interface Foo\n"
@@ -5597,13 +6038,14 @@ TEST_F(IftypeTest, IftypeDefaultLambdaTupleAliasInTupleKeepsNarrowing)
     "type Pair[X] is (X, X)\n",
     "  fun f[A: Any #read]() =>\n"
     "    iftype A <: Foo box then\n"
-    "      let l = {(x: (Pair[A], U8)) => x._1._1.foo()}\n"
+    "      let l: {(((A, A), U8)): A} =\n"
+    "        {(x: (Pair[A], U8)): A => x._1._1}\n"
     "    end\n");
 }
 
 // An alias of a type parameter is a viewpoint's left side the flatten pass
-// accepts, so the alias holding that viewpoint is unfolded too.
-TEST_F(IftypeTest, IftypeDefaultLambdaAliasHoldingAliasViewpointKeepsNarrowing)
+// accepts.
+TEST_F(IftypeTest, IftypeDefaultLambdaAliasOfAliasViewpointKeepsTypeParameter)
 {
   TEST_COMPILE_IN_DEFAULTS(
     "interface Foo\n"
@@ -5612,11 +6054,12 @@ TEST_F(IftypeTest, IftypeDefaultLambdaAliasHoldingAliasViewpointKeepsNarrowing)
     "type Id[X] is X\n",
     "  fun f[A: Any #read, B: Any #read]() =>\n"
     "    iftype A <: Foo box then\n"
-    "      let l = {(x: (Al[Id[B]->A], U8)) => x._1.foo()}\n"
+    "      let l: {((B->A, U8)): B->A} =\n"
+    "        {(x: (Al[Id[B]->A], U8)): B->A => x._1}\n"
     "    end\n");
 }
 
-TEST_F(IftypeTest, IftypeDefaultLambdaUnionAliasKeepsNarrowing)
+TEST_F(IftypeTest, IftypeDefaultLambdaUnionAliasKeepsTypeParameter)
 {
   TEST_COMPILE_IN_DEFAULTS(
     "interface Foo\n"
@@ -5624,12 +6067,13 @@ TEST_F(IftypeTest, IftypeDefaultLambdaUnionAliasKeepsNarrowing)
     "type Opt[X] is (X | None)\n",
     "  fun f[A: Any #read]() =>\n"
     "    iftype A <: Foo box then\n"
-    "      let l = {(x: (Opt[A] | U8)): (Foo box | None | U8) => x}\n"
+    "      let l: {((A | None | U8)): (A | None | U8)} =\n"
+    "        {(x: (Opt[A] | U8)): (A | None | U8) => x}\n"
     "    end\n");
 }
 
 // In a trait default, the type names in the literal's text are already
-// resolved when it is written out of the iftype. The constraints of their type
+// resolved when the literal's class is made. The constraints of their type
 // arguments are checked in the literal's class, after the flatten pass applies
 // each arrow to the members of its right side.
 TEST_F(IftypeTest, IftypeTraitLambdaTypeArgViewpointOverUnion)
@@ -5752,7 +6196,7 @@ TEST_F(IftypeTest, IftypeTraitLambdaTypeArgTraitParamViewpointOverUnion)
 }
 
 // In a class method the type names in the literal's text aren't resolved yet
-// when it is written out of the iftype.
+// when the literal's class is made.
 TEST_F(IftypeTest, IftypeClassLambdaTypeArgViewpointOverUnion)
 {
   const char* src =

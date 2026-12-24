@@ -1,4 +1,4 @@
-// The field's type A names the narrowing, so the class has a Bar field.
+// The field has the condition's type, so the class is valid for any A.
 // Expects "baz" and "no".
 trait val Bar
   fun bar(): String
@@ -11,7 +11,7 @@ primitive P
   fun f[A: Any val](a: A): String =>
     let o = iftype A <: Bar then
       object val is Get
-        let x: A = a
+        let x: Bar = a
         fun get(): String => x.bar()
       end
     else

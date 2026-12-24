@@ -1966,9 +1966,8 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointInDefaultTypeArgRejected)
   DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 2, 25));
 }
 
-// A literal's text inside an iftype is written for the literal's class,
-// outside the iftype. Flatten checks the written copy where the class is
-// processed, and reports at the position of the type's root.
+// A literal's class is defined outside the iftype, and flatten checks the types
+// in the literal's text there.
 TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeLambdaParameterRejected)
 {
   const char* src =
@@ -1979,7 +1978,7 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeLambdaParameterRejected)
     "      let l = {(x: Foo box->A) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 27, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 20, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeObjectFieldRejected)
@@ -1992,7 +1991,7 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeObjectFieldRejected)
     "      let o = object let x: Foo box->A = a end\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 36, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 29, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeLambdaResultRejected)
@@ -2005,7 +2004,7 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeLambdaResultRejected)
     "      let l = {()(a): Foo box->A => a}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 30, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 23, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeLambdaBodyRejected)
@@ -2018,7 +2017,7 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeLambdaBodyRejected)
     "      let l = {() => let z: (Foo box->A | None) = None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 41, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 30, "expr"));
 }
 
 TEST_F(FlattenTest,
@@ -2032,7 +2031,7 @@ TEST_F(FlattenTest,
     "      let o = object fun g(x: Foo box->A) => None end\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 38, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 31, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeUnionRightRejected)
@@ -2045,7 +2044,7 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointInIftypeUnionRightRejected)
     "      let l = {(x: Foo box->(A | None)) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 27, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 20, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeLambdaParameterRejected)
@@ -2058,7 +2057,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeLambdaParameterRejected)
     "      let l = {(x: (B->C)->A) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 26, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 21, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeLambdaBodyRejected)
@@ -2071,7 +2070,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeLambdaBodyRejected)
     "      let l = {() => let z: ((B->C)->A | None) = None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 40, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 31, "expr"));
 }
 
 TEST_F(FlattenTest,
@@ -2085,7 +2084,7 @@ TEST_F(FlattenTest,
     "      let o = object fun g(x: (B->C)->A) => None end\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 37, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 32, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeLambdaResultRejected)
@@ -2098,7 +2097,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeLambdaResultRejected)
     "      let l = {()(a): (B->C)->A => a}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 29, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 24, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeObjectFieldRejected)
@@ -2111,7 +2110,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeObjectFieldRejected)
     "      let o = object let x: (B->C)->A = a end\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 35, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 30, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeTupleRejected)
@@ -2124,7 +2123,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeTupleRejected)
     "      let l = {(x: ((B->C)->A, None)) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 30, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 22, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeNestedLambdaRejected)
@@ -2137,12 +2136,12 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeNestedLambdaRejected)
     "      let l = {() => {(x: (B->C)->A) => None}}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 33, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 28, "expr"));
 }
 
-// The right side of these arrows is a union or an intersection, as written or
-// once the narrowing is written as its supertype. Flatten checks each member
-// in the literal's class before it applies the arrow to the members.
+// The right side of these arrows is a union or an intersection. Flatten checks
+// each member in the literal's class before it applies the arrow to the
+// members.
 TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeUnionRightRejected)
 {
   const char* src =
@@ -2153,7 +2152,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointInIftypeUnionRightRejected)
     "      let l = {(x: (B->C)->(A | None)) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 26, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 21, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenClassOriginViewpointNestedInIftypeUnionRejected)
@@ -2166,7 +2165,7 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointNestedInIftypeUnionRejected)
     "      let l = {(x: D->((Foo box->A) | None)) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 21, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 25, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenLeftNestedViewpointNestedInIftypeUnionRejected)
@@ -2179,7 +2178,7 @@ TEST_F(FlattenTest, WrittenLeftNestedViewpointNestedInIftypeUnionRejected)
     "      let l = {(x: D->(((B->C)->A) | None)) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 21, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 26, "expr"));
 }
 
 TEST_F(FlattenTest,
@@ -2193,7 +2192,7 @@ TEST_F(FlattenTest,
     "      let l = {(x: box->(((B->C)->A) | None)) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 23, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 28, "expr"));
 }
 
 TEST_F(FlattenTest,
@@ -2207,7 +2206,7 @@ TEST_F(FlattenTest,
     "      let l = {(x: box->((Foo box->A) | None)) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 23, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 27, "expr"));
 }
 
 TEST_F(FlattenTest,
@@ -2222,10 +2221,10 @@ TEST_F(FlattenTest,
     "      let l = {(x: Box2[box->((Foo box->A) | None)]) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 20, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 32, "expr"));
 }
 
-TEST_F(FlattenTest, WrittenClassOriginViewpointOverNarrowingUnionRejected)
+TEST_F(FlattenTest, WrittenClassOriginViewpointUnderUnionConditionRejected)
 {
   const char* src =
     "class Foo\n"
@@ -2235,7 +2234,7 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointOverNarrowingUnionRejected)
     "      let l = {(x: Foo box->A) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 27, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 20, "expr"));
 }
 
 TEST_F(FlattenTest,
@@ -2249,7 +2248,7 @@ TEST_F(FlattenTest,
     "      let l = {(x: box->((Foo box->A) & Any box)) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 23, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 27, "expr"));
 }
 
 // The names pass substitutes a copy of the type argument, reduced to
@@ -2323,10 +2322,8 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointInTupleIftypeRejected)
   DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 5, 28));
 }
 
-// Writing a trait default's literal text out of the iftype leaves a top-level
-// alias as written when its type arguments hold a viewpoint that the flatten
-// pass rejects. The flatten pass then reports that viewpoint in the literal's
-// class, as it does for a class method's literal.
+// The flatten pass reports a viewpoint that it rejects in a type argument of an
+// alias in a trait default's literal, as it does for a class method's literal.
 TEST_F(FlattenTest, WrittenClassOriginViewpointInTraitLiteralAliasArgRejected)
 {
   const char* src =
@@ -2338,7 +2335,7 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointInTraitLiteralAliasArgRejected)
     "      let l = {(y: (Al[Foo box->Foo ref, A] | U8)) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 45, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 24, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenViewpointUnderArrowInTraitLiteralAliasArgRejected)
@@ -2352,7 +2349,7 @@ TEST_F(FlattenTest, WrittenViewpointUnderArrowInTraitLiteralAliasArgRejected)
     "      let l = {(y: (Al[box->(Foo box->Foo ref), A] | U8)) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 52, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 30, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenViewpointInUnionInTraitLiteralAliasArgRejected)
@@ -2366,7 +2363,7 @@ TEST_F(FlattenTest, WrittenViewpointInUnionInTraitLiteralAliasArgRejected)
     "      let l = {(y: (Al[(Foo box->Foo ref | None), A] | U8)) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 54, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 25, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenViewpointInTraitLiteralSecondAliasArgRejected)
@@ -2380,7 +2377,7 @@ TEST_F(FlattenTest, WrittenViewpointInTraitLiteralSecondAliasArgRejected)
     "      let l = {(y: (Al[A, Foo box->Foo ref] | U8)) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 45, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 27, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenAliasViewpointInTraitLiteralAliasArgRejected)
@@ -2395,7 +2392,7 @@ TEST_F(FlattenTest, WrittenAliasViewpointInTraitLiteralAliasArgRejected)
     "      let l = {(y: (Al[FA->Foo ref, A] | U8)) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 7, 40, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 7, 24, "expr"));
 }
 
 TEST_F(FlattenTest, WrittenClassOriginViewpointInLiteralAliasArgRejected)
@@ -2409,7 +2406,7 @@ TEST_F(FlattenTest, WrittenClassOriginViewpointInLiteralAliasArgRejected)
     "      let l = {(y: (Al[Foo box->Foo ref, A] | U8)) => None}\n"
     "    end";
 
-  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 45, "expr"));
+  DO(expect_errors_at(src, left_nested_viewpoint_error, 1, 6, 24, "expr"));
 }
 
 // A literal's class is made during the expr pass, when the definitions it

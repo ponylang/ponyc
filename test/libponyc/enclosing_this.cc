@@ -124,7 +124,7 @@ TEST_F(EnclosingThisTest, ConstraintKeepsTheEnclosingReceiver)
   }
 }
 
-TEST_F(EnclosingThisTest, NarrowingInAWrittenTypeKeepsTheEnclosingReceiver)
+TEST_F(EnclosingThisTest, NarrowedArgumentFitsTheLiteralsTypeParameter)
 {
   // Outside the iftype, X in the text of the literal is what the iftype checks
   // for.

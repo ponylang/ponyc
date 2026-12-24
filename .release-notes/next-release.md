@@ -2718,10 +2718,6 @@ An initialiser can read the fields declared before it, and it can call the liter
 
 An initialiser can still move a variable into the new actor with `consume`, as in `let buf: Array[U8] iso = consume buf`. The consume runs where the literal is written, so the code after the literal can't use the variable, and the new actor gets the value. An initialiser can also consume a field of a variable, as in `consume h.b`, when the assignment that the literal is in gives the field a new value. The value must be sendable. A consumed `trn` value goes to the new actor as a `val`.
 
-## Fix `iftype` narrowing in a field initialiser of an object literal inside another object literal
-
-An object literal inside an `iftype` can have a method that contains a second object literal. A field initialiser of the second literal can now use the type that the `iftype` narrows. Before, the compiler rejected it with `right side must be a subtype of left side`.
-
 ## Run the field initialisers of an object literal that is an actor in the new actor
 
 An object literal with a behaviour is an actor. Its field initialisers now run in the new actor's constructor, as a named actor's do, not where the literal is written. The constructor runs asynchronously, as a behaviour does, so the initialisers can run after the code that follows the literal. Some programs that compiled before are now rejected or behave differently:
@@ -3314,7 +3310,7 @@ primitive P
 This also fixes these related problems:
 
 - An `iftype` branch that creates an object of a generic class with the narrowed type parameter as its type argument, such as `Inc[B](b)` for `class Inc[X: (U8 | None)] is Show` under `iftype B <: U8`, failed in code generation when the `iftype`'s value was used. Outside the branch, such a value now has the types its class provides (`Show`).
-- A lambda, object literal, or partial application built in an `iftype` branch and used after it failed in code generation or crashed the compiler for type arguments where the branch doesn't run. Its type is now valid for every type argument: a captured narrowed value is a field of the condition's type.
+- A lambda, object literal, or partial application built in an `iftype` branch and used after it failed in code generation or crashed the compiler for type arguments where the branch doesn't run. Its type is now valid for every type argument: a narrowed value that is captured without a written type is a field of the condition's type.
 - Code that passed an `iftype`'s value to a generic method, such as `Show(v)` where `Show.apply` is `fun apply[T: Stringable val](t: T)`, failed in code generation when the type argument for `A` didn't meet the condition. It now compiles and runs.
 - A number literal in an `iftype`'s `else` branch was checked as if the condition held. `iftype A <: U16 then a else 300 end` returned `44` when `A` was `U8`, and `iftype A <: F32 then a else 1.5 end` crashed the compiler when `A` was `U8`. The literal now gets its type from the `then` branch's value outside the branch, as it would in an `if`: here `U16` and `F32`.
 
@@ -3345,17 +3341,23 @@ primitive P
 
 An `iftype` whose value goes straight to a declared type (a `let` or `var` with a type, an assignment, an argument, a default argument, a `return`, or a method's result, also inside parentheses) is checked one branch at a time, so `let w: A = ...` is accepted. An `iftype` in another position, such as inside an `if` branch or a tuple, gets the `iftype`'s own type instead. Move it to its own `let` with a declared type.
 
-The type of a lambda, object literal, or partial application built in an `iftype` branch is now valid outside the branch. In the literal's text, the narrowed parameter's name now means the condition's type, except inside a type argument, in a type that a value is matched against or cast to with `as`, and in a method's type parameter constraint, where it means the parameter itself. So under `iftype A <: Bar`, `{(x: A): Array[A] => [x]}` takes a `Bar` and returns an `Array[A]`, and `[x]` isn't an `Array[A]`. Write the literal's types without relying on the condition, or test the value's type with `match` inside the literal:
+The type of a lambda, object literal, or partial application built in an `iftype` branch is now valid outside the branch. In a type that you write in the literal, or that the compiler infers from the type the literal is used as, the narrowed parameter's name now means the parameter itself, without the condition. So under `iftype A <: Bar`, the `x` in `{(x: A): String => x.bar()}` is no longer known to be a `Bar`. The same applies to the fields of an object literal, to local variables in its methods, and to a lambda capture with a written type, such as `(b: A = a)`. The value of a capture, and the initialiser of a field when the object literal isn't an actor, are still checked with the condition. That doesn't apply to a literal inside a method of another literal: its captures and field initialisers are checked without the condition, like the rest of that method. Write the condition's type instead, capture the value, or test the condition again in the literal:
 
 ```pony
 // Before: compiled, now a type error
-{(x: A): Array[A] => [x]}
+{(x: A): String => x.bar()}
 
 // After
-{(x: A): Array[A] => match x | let y: A => [y] else [] end}
+{(x: Bar): String => x.bar()}
+{(): String => a.bar()}
+{(x: A): String => iftype A <: Bar then x.bar() else "" end}
 ```
 
-A lambda that captures a narrowed value, or takes a parameter of type `A`, has the condition's type for it, so an `iftype` on `A` inside the lambda doesn't narrow that value. An `iftype` nested in the branch has only its own condition's type outside it: under `iftype A <: Bar`, the value of `iftype A <: Qux then a else ... end` is a `Qux`, not a `Bar`. To use both conditions, do the work inside the inner branch, where the value meets both, or test the value with `match`.
+Only the last form works when the condition's type isn't valid without the condition. That is the case for `iftype A <: Comparable[A] val`, because `Comparable` needs an `A` that is `Comparable` itself.
+
+A capture or a field that you write as `this->A` can also be an error now, if the constraint of `A` allows more than one capability. Write `box->A`, or leave out the capture's type. If only the condition makes `A` sendable, `object val let _v: A = a end` is rejected with `this parameter must be sendable (iso, val or tag)`, and `{(x: A): A => let y = x; y}` is rejected because `y` isn't an `A`. If only the condition makes `A` a number type, a number literal isn't an `A` in the literal: under `iftype A <: U8`, write `{(): U8 => 3}` instead of `{(): A => 3}`. And `A` can't be a member of an intersection type: write `(x: (Bar & Stringable val))` instead of `(x: (A & Stringable val))`. A capability that you write on `A` has to be the one that `A`'s constraint gives it: with `A: Any #share` under `iftype A <: Bar val`, write `{(x: Bar val): U8 => 1}` instead of `{(x: A val): U8 => 1}`.
+
+A capture without a written type has the condition's type, so an `iftype` on `A` inside the lambda doesn't narrow that value. It also means that `{(): A => a}` no longer compiles: `a` is a `Bar` there, and a `Bar` isn't an `A`. Give the capture its type, as in `{()(b: A = a): A => b}`. The field initialisers of an actor literal run in the actor, outside the branch, so the same applies to a value that one of them uses: write `let _v: Bar = a` instead of `let _v: A = a`. An `iftype` nested in the branch has only its own condition's type outside it: under `iftype A <: Bar`, the value of `iftype A <: Qux then a else ... end` is a `Qux`, not a `Bar`. To use both conditions, do the work inside the inner branch, where the value meets both, or test the value with `match`.
 
 A lambda, object literal, or partial application in the branch can't capture a value whose type has the narrowed `A` as a type argument of a class that requires the condition, such as a `Holder[A]` for `class Holder[X: (U8 | None)]`, because the class built for it is defined outside the branch. Call the method in the branch and capture its result instead.
 
@@ -3369,7 +3371,7 @@ primitive P
 
 `P.f[U16](0)` printed `260` and now prints `4`: the literal is a `U8`, so `250 + 10` wraps. Using such an `iftype` as an `A`, by returning it or binding it with `let x: A = ...`, is now a type error, because the `else` branch's `U8` isn't an `A`. With the same `A`, when the condition's type isn't a number type, as in `iftype A <: Integer[A] val then a else 300 end`, the literal now fails to compile with "could not infer literal type". Give the literal the type you want, such as `U16(250) + 10`. To produce an `A`, compute the value in a branch whose condition gives `A` a number type, such as `elseif A <: U16 then U16(250) + 10`.
 
-A type argument that the compiler infers from a value can also change without a compile error. A captured narrowed value, and an `iftype`'s value after the `iftype`, have the condition's type, so a generic method called with them infers that type instead of the narrowed `A`:
+A type argument that the compiler infers from a value can also change without a compile error. A narrowed value that is captured without a written type, and an `iftype`'s value after the `iftype`, have the condition's type, so a generic method called with them infers that type instead of the narrowed `A`:
 
 ```pony
 primitive Show
@@ -3386,7 +3388,7 @@ primitive P
     end
 ```
 
-`P.f[U8](7)` printed `u8 7` and now prints `other 7`, because `Show.show` is called with `T = Stringable val` inside the lambda. Make the call in the branch, as in `let s = Show.show(a)`, and capture its result, to keep the old behavior.
+`P.f[U8](7)` printed `u8 7` and now prints `other 7`, because `Show.show` is called with `T = Stringable val` inside the lambda. `T` is also `Stringable val` if you give a lambda parameter or a field the condition's type, as suggested above. To keep the old behavior, make the call in the branch, as in `let s = Show.show(a)`, and capture its result. If `A`'s own constraint allows the call, you can write the capture's type instead, as in `{()(b: A = a): String => Show.show(b)}`.
 
 ## Speed up scheduling actors
 
@@ -12118,7 +12120,7 @@ let f: @{(String box): Any val} = @{(s: String box): Any val => s.string()}
 
 A class no longer fits a trait or an interface if a method of the class takes or returns a bare lambda type with a different signature. It is a compile error to assign or pass the class as that interface, or to list the trait after `is`. A `match` or an `iftype` on it still compiles, but can take a different branch, and an `as` can raise an error.
 
-In the `then` branch of an `iftype` that narrows a type parameter to a trait or an interface, a bare lambda no longer fits a bare lambda type that names the type parameter. Write the trait or the interface in both. For example, after `iftype A <: T then`, write `let g: @{(T): U32} = @{(x: T): U32 => x.v()}` instead of `let g: @{(A): U32} = @{(x: A): U32 => x.v()}`.
+In the `then` branch of an `iftype` with a trait, an interface or a union as its condition, a bare lambda that takes the condition's type no longer fits a bare lambda type that takes the type parameter. Write the same type in both: the type parameter, or the condition's type if the lambda's body needs it. For example, after `iftype A <: T then`, write `let g: @{(T): U32} = @{(x: T): U32 => x.v()}` instead of `let g: @{(A): U32} = @{(x: T): U32 => x.v()}`.
 
 A bare function in a class can still have a different signature from the bare function it implements from a trait or an interface.
 

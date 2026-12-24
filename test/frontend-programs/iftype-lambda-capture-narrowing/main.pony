@@ -21,9 +21,9 @@ class Wrapper[A: Any val]
       let f3 = {()(w = _value): String => w.string() }
       count = count + 1
 
-      // Object literal with field typed by A
+      // Object literal with a field of the condition's type
       let obj = object
-        let v: A = _value
+        let v: Stringable = _value
         fun apply(): String => v.string()
       end
       count = count + 1
