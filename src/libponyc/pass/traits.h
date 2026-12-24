@@ -106,7 +106,7 @@ bool attach_provided_bodies(ast_t* program, pass_opt_t* opt);
 /** The method that provided_signature_source returns, if it has a body, or else
  * NULL. The type can have no body for the method even if the result has one:
  * when it takes the method under two sets of type arguments, or when the method
- * has AST_FLAG_OVERRIDDEN_DEFAULT or AST_FLAG_COVERED_SHARED.
+ * has AST_FLAG_OVERRIDDEN_DEFAULT or AST_FLAG_CANT_RUN.
  */
 ast_t* provided_source(ast_t* method, pass_opt_t* opt);
 
@@ -115,7 +115,7 @@ ast_t* provided_source(ast_t* method, pass_opt_t* opt);
  * type's own methods, and for a method with conflicting bodies, in the type or
  * in a trait that it takes the method through.
  *
- * A specialization with AST_FLAG_COVERED_SHARED has a result in spite of
+ * A specialization with AST_FLAG_CANT_RUN has a result in spite of
  * conflicting bodies: the method that the first trait gives, as written. If
  * the bodies conflict in a trait in between, and the specialization doesn't
  * have the flag there, it's that trait's method.

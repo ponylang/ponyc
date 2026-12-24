@@ -1409,6 +1409,55 @@ TEST_F(AddressofTest, SpecializationWithTheSameResultWhereItsGuardHolds)
     "  fun box g(): U8 => 1\n" + rest + any)));
 }
 
+TEST_F(AddressofTest, SpecializationThatNeverHolds)
+{
+  // Y is a Q, so with a U8 for Q, Y can't be a String.
+  const std::string t =
+    "trait val M[P: Any val]\n"
+    "  fun f[X: P](): (U8 | None) => None\n"
+    "  fun f[X: P](): U8 iftype P <: U8 and X <: ";
+  const char* rest =
+    "primitive B[P: Any val] is M[P]\n"
+    "primitive G[Q: Any val]\n"
+    "  fun g[Y: Q]() => @sink(addressof B[Q].f[Y])\n"
+    "actor Main\n"
+    "  new create(env: Env) => G[U16].g[U16]()\n";
+
+  DO(compiles(program(t + "String => 1\n" + rest)));
+  DO(compiles(program(t + "String\n" + rest)));
+  DO(fails(program(t + "(U8 | String) => 1\n" + rest), OTHER_RESULT("f")));
+
+  // Y is an M and a String, so only the second alternative can hold, and where
+  // it does, the results are the same.
+  DO(compiles(program(
+    "primitive B[M: Any val]\n"
+    "  fun f(): (M | String) => \"\"\n"
+    "  fun f(): String iftype M <: U8 or M <: String => \"\"\n"
+    "primitive G\n"
+    "  fun g[M: Any val, Y: (M & String val)]() => @sink(addressof B[M].f)\n"
+    "actor Main\n"
+    "  new create(env: Env) => G.g[String, String]()\n")));
+}
+
+TEST_F(AddressofTest, SpecializationThatCanHoldUnderAliasedClause)
+{
+  // A C trn for X and an Array[C trn] val for Y and Z select f's
+  // specialization. The clause on X! makes X a C box, which isn't a bound on X.
+  DO(fails(program(
+    "class A1[A]\n"
+    "primitive B[X: C #any]\n"
+    "  fun f[Y: Any val, Z: Y](): (U64 | None) => None\n"
+    "  fun f[Y: Any val, Z: Y](): U64\n"
+    "    iftype Y <: A1[X] val and Z <: A1[C trn] val\n"
+    "  =>\n"
+    "    0\n"
+    "primitive G\n"
+    "  fun g[X: C #any, Y: Any val, Z: Y]() =>\n"
+    "    iftype X! <: C box then @sink(addressof B[X].f[Y, Z]) end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"), OTHER_RESULT("f")));
+}
+
 
 TEST_F(AddressofTest, SpecializationWithTheSameResult)
 {

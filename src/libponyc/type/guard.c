@@ -4051,6 +4051,350 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
   return res;
 }
 
+static ast_t* case_ref_make(ast_t* tp, pass_opt_t* opt);
+static bool is_own_constraint(ast_t* constraint, ast_t* tp);
+static void guard_alt_parts(ast_t* alt, ast_t* owner, ast_t* src_tps,
+  ast_t* dst_tps, guard_parts_t* parts, pass_opt_t* opt);
+
+// The declaration of the type parameter that `ref` names.
+static ast_t* declared_typeparam(ast_t* ref)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+
+  // The constraint of a narrowing can't be used as a bound. For a clause on M!,
+  // it has the bound on M!, which isn't a bound on M (ponylang/ponyc#8008).
+  for(ast_t* parent = typeparam_parent(def); parent != NULL;
+    parent = typeparam_parent(def))
+    def = parent;
+
+  return def;
+}
+
+static bool has_typeparam(ast_vec_t* params, ast_t* def)
+{
+  for(size_t i = 0; i < params->count; i++)
+  {
+    if(typeparam_root(params->items[i]) == typeparam_root(def))
+      return true;
+  }
+
+  return false;
+}
+
+// Add each type parameter that `type` names, or that the constraint of one of
+// those leads to, to `params`. Unlike case_typeparams_add_named, this includes
+// the ones in type arguments: with X: Array[P] val, P <: U8 and
+// X <: Array[String] val can't both hold.
+static void collect_typeparams(ast_t* type, ast_vec_t* params)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = declared_typeparam(type);
+
+    if(!has_typeparam(params, def))
+    {
+      ast_vec_push(params, def);
+      collect_typeparams(ast_childidx(def, 1), params);
+    }
+
+    return;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+    collect_typeparams(child, params);
+}
+
+// Whether `type` names one of `params`.
+static bool names_typeparam(ast_t* type, ast_vec_t* params)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) &&
+    has_typeparam(params, (ast_t*)ast_data(type)))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(names_typeparam(child, params))
+      return true;
+  }
+
+  return false;
+}
+
+// Add each type parameter that is declared beside one of `params` and whose
+// constraint names one of them. With X: (M & N), M and N can't be a U8 and a
+// String, because X has to be both.
+static void collect_related_typeparams(ast_vec_t* params)
+{
+  // This also goes through the ones that it adds.
+  for(size_t i = 0; i < params->count; i++)
+  {
+    ast_t* list = ast_parent(params->items[i]);
+
+    if((list == NULL) || (ast_id(list) != TK_TYPEPARAMS))
+      continue;
+
+    for(ast_t* tp = ast_child(list); tp != NULL; tp = ast_sibling(tp))
+    {
+      if(has_typeparam(params, tp) ||
+        !names_typeparam(ast_childidx(tp, 1), params))
+        continue;
+
+      ast_vec_push(params, tp);
+      collect_typeparams(ast_childidx(tp, 1), params);
+    }
+  }
+}
+
+// Whether `type` is a reference to a type parameter, without a `!` or `^` that
+// can change the capability. If M is a val, M! is the same as M. That goes by
+// the declared constraint: M! <: C box narrows M to a box, but M can still be a
+// C trn, and M! isn't the same as M then.
+static bool is_plain_ref(ast_t* type, pass_opt_t* opt)
+{
+  if((ast_id(type) != TK_TYPEPARAMREF) || !cap_series_empty(type))
+    return false;
+
+  if(type_eph(type) == TK_NONE)
+    return true;
+
+  ast_t* ref = case_ref_make(declared_typeparam(type), opt);
+  bool plain = !cap_tracks_eph(type_cap(ref));
+  ast_free_unattached(ref);
+  return plain;
+}
+
+// Add the bounds that `type` gives to the intersection `bounds`. A plain
+// reference to a type parameter gives its constraint and the right sides of the
+// clauses that have it on the left. Any other type that isn't an intersection
+// is a bound itself. `seen` holds the type parameters already followed.
+static void collect_bounds(ast_t* type, ast_t** subs, ast_t** sups,
+  size_t count, ast_t* bounds, astlist_t** seen, pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    for(ast_t* child = ast_child(type); child != NULL;
+      child = ast_sibling(child))
+      collect_bounds(child, subs, sups, count, bounds, seen, opt);
+
+    return;
+  }
+
+  if(is_plain_ref(type, opt))
+  {
+    ast_t* def = declared_typeparam(type);
+    ast_t* root = typeparam_root(def);
+
+    if(astlist_find(*seen, root) != NULL)
+      return;
+
+    *seen = astlist_push(*seen, root);
+    ast_t* constraint = ast_childidx(def, 1);
+
+    if(!is_own_constraint(constraint, def))
+      collect_bounds(constraint, subs, sups, count, bounds, seen, opt);
+
+    for(size_t i = 0; i < count; i++)
+    {
+      if(is_plain_ref(subs[i], opt) &&
+        (typeparam_root((ast_t*)ast_data(subs[i])) == root))
+        collect_bounds(sups[i], subs, sups, count, bounds, seen, opt);
+    }
+
+    return;
+  }
+
+  for(ast_t* child = ast_child(bounds); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(type_same_tree(child, type))
+      return;
+  }
+
+  ast_append(bounds, ast_dup(type));
+}
+
+// The bounds that the clauses and the constraints give the type parameter
+// `def`, as an intersection.
+static ast_t* typeparam_bounds(ast_t* def, ast_t** subs, ast_t** sups,
+  size_t count, pass_opt_t* opt)
+{
+  ast_t* bounds = ast_from(def, TK_ISECTTYPE);
+  ast_t* ref = case_ref_make(def, opt);
+  astlist_t* seen = NULL;
+  collect_bounds(ref, subs, sups, count, bounds, &seen, opt);
+  astlist_free(seen);
+  ast_free_unattached(ref);
+  return bounds;
+}
+
+static size_t closed_bound_count(ast_t* bounds)
+{
+  size_t count = 0;
+
+  for(ast_t* bound = ast_child(bounds); bound != NULL;
+    bound = ast_sibling(bound))
+  {
+    if(!type_has_typeparamref(bound))
+      count++;
+  }
+
+  return count;
+}
+
+// Copies of the members of `bounds` that name no type parameter, as an
+// intersection.
+static ast_t* closed_bounds(ast_t* bounds)
+{
+  ast_t* closed = ast_from(bounds, TK_ISECTTYPE);
+
+  for(ast_t* bound = ast_child(bounds); bound != NULL;
+    bound = ast_sibling(bound))
+  {
+    if(!type_has_typeparamref(bound))
+      ast_append(closed, ast_dup(bound));
+  }
+
+  return closed;
+}
+
+static bool bounds_unsatisfiable(ast_t* bounds, pass_opt_t* opt)
+{
+  bool indet = false;
+  return conjunction_unsatisfiable(bounds, false, NULL, false,
+    REFUTE_CAP_CONSTRAINT, &indet, NULL, NULL, opt);
+}
+
+// Whether no type arguments satisfy all the clauses, going by the constraints
+// of the type parameters and by clauses on different ones, or on a type
+// parameter and its narrowing. In a method with X: P, the clauses P <: U8 and
+// X <: String can't both hold. With X: (P & String val), P <: U8 can't hold.
+// False doesn't show that the clauses can hold. `tps` are the type parameters
+// of the method, or NULL.
+static bool parts_rule_each_other_out(ast_t** subs, ast_t** sups,
+  size_t count, ast_t* tps, pass_opt_t* opt)
+{
+  ast_vec_t params;
+  ast_vec_init(&params);
+
+  for(ast_t* tp = (tps != NULL) ? ast_child(tps) : NULL; tp != NULL;
+    tp = ast_sibling(tp))
+  {
+    if(!has_typeparam(&params, tp))
+    {
+      ast_vec_push(&params, tp);
+      collect_typeparams(ast_childidx(tp, 1), &params);
+    }
+  }
+
+  for(size_t i = 0; i < count; i++)
+  {
+    collect_typeparams(subs[i], &params);
+    collect_typeparams(sups[i], &params);
+  }
+
+  collect_related_typeparams(&params);
+
+  if(params.count == 0)
+  {
+    ast_vec_free(&params);
+    return false;
+  }
+
+  // The bounds of each type parameter. If a clause adds a bound that names no
+  // type parameter, a copy that has all such bounds as its constraint takes the
+  // place of the type parameter in the other bounds. Leaving out a bound can
+  // only make the check miss something. If the copies also had the bounds that
+  // name type parameters, they would lead to each other, and comparing them
+  // would take much longer.
+  ast_t* copies = ast_from(params.items[0], TK_TYPEPARAMS);
+  ast_vec_t all_bounds;
+  ast_vec_init(&all_bounds);
+  size_t size = params.count * sizeof(bool);
+  bool* clause_adds = (bool*)ponyint_pool_alloc_size(size);
+
+  for(size_t i = 0; i < params.count; i++)
+  {
+    ast_t* def = params.items[i];
+    ast_t* declared = typeparam_bounds(def, NULL, NULL, 0, opt);
+    ast_t* bounds = typeparam_bounds(def, subs, sups, count, opt);
+    clause_adds[i] = ast_childcount(bounds) > ast_childcount(declared);
+    ast_vec_push(&all_bounds, bounds);
+
+    if(closed_bound_count(bounds) > closed_bound_count(declared))
+    {
+      ast_t* closed = closed_bounds(bounds);
+      ast_setflag_tree(closed, AST_FLAG_SYNTHESIZED);
+
+      BUILD(copy, def,
+        NODE(TK_TYPEPARAM,
+          ID(ast_name(ast_child(def)))
+          TREE(closed)
+          NONE));
+
+      ast_setdata(copy, typeparam_root(def));
+      ast_append(copies, copy);
+    }
+
+    ast_free_unattached(declared);
+  }
+
+  bool saved_comparing = opt->check.comparing_methods;
+  opt->check.comparing_methods = true;
+  subtype_non_monotone_state_t saved_nm = subtype_non_monotone_begin();
+  subtype_temp_typeparam_enter();
+  bool never = false;
+
+  for(size_t i = 0; i < all_bounds.count; i++)
+  {
+    bool narrowed = typeparam_narrow(all_bounds.items[i], copies);
+
+    // Skip a type parameter that the clauses say nothing about.
+    if(!never && (narrowed || clause_adds[i]))
+      never = bounds_unsatisfiable(all_bounds.items[i], opt);
+
+    ast_free_unattached(all_bounds.items[i]);
+  }
+
+  ast_vec_free(&all_bounds);
+  ponyint_pool_free_size(size, clause_adds);
+
+  // A clause whose left side isn't a plain reference isn't in the bounds.
+  for(size_t i = 0; (i < count) && !never; i++)
+  {
+    if(is_plain_ref(subs[i], opt))
+      continue;
+
+    ast_t* sub = ast_dup(subs[i]);
+    ast_t* sup = ast_dup(sups[i]);
+    typeparam_narrow(sub, copies);
+    typeparam_narrow(sup, copies);
+    bool indet = false;
+    never = refute_by_conjunction(sub, sup, REFUTE_CAP_CONSTRAINT, &indet, NULL,
+      opt);
+    ast_free_unattached(sub);
+    ast_free_unattached(sup);
+  }
+
+  subtype_temp_typeparam_leave();
+  ast_free_unattached(copies);
+
+  // If no type satisfies the constraints alone, that says nothing about the
+  // clauses, so it isn't a yes.
+  for(size_t i = 0; (i < params.count) && never; i++)
+  {
+    ast_t* bounds = typeparam_bounds(params.items[i], NULL, NULL, 0, opt);
+    never = !bounds_unsatisfiable(bounds, opt);
+    ast_free_unattached(bounds);
+  }
+
+  subtype_non_monotone_end(saved_nm);
+  opt->check.comparing_methods = saved_comparing;
+  ast_vec_free(&params);
+  return never;
+}
+
 guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
   size_t count, pass_opt_t* opt)
 {
@@ -4063,70 +4407,114 @@ guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
   return res;
 }
 
+// Whether each clause `subs[i] <: sups[i]` has a type parameter on the left,
+// without a `!` or `^` that can change the capability. An iftype or a guard
+// with any other clause narrows the type parameter to a bound that can be wrong
+// (ponylang/ponyc#8008).
+static bool narrows_correctly(ast_t** subs, size_t count, pass_opt_t* opt)
+{
+  for(size_t i = 0; i < count; i++)
+  {
+    if(!is_plain_ref(subs[i], opt))
+      return false;
+  }
+
+  return true;
+}
+
+static bool guard_narrows_correctly(ast_t* guard, pass_opt_t* opt)
+{
+  bool ok = true;
+
+  for(size_t i = 0; ok && (i < guard_alt_count(guard)); i++)
+  {
+    ast_t* alt = guard_alt(guard, i);
+
+    if(alt == NULL)
+      continue;
+
+    guard_parts_t parts;
+    guard_alt_parts(alt, NULL, NULL, NULL, &parts, opt);
+    ok = narrows_correctly(parts.subs.items, parts.subs.count, opt);
+    guard_parts_free(&parts);
+  }
+
+  return ok;
+}
+
+// Whether, for every alternative of `guard`, its clauses and the `count`
+// clauses can't all hold. `owner` is as in guard_alt_parts, and `tps` as in
+// parts_rule_each_other_out. `related` says whether to use
+// parts_rule_each_other_out.
+static bool clauses_never_hold(ast_t* guard, ast_t* owner, ast_t** subs,
+  ast_t** sups, size_t count, ast_t* tps, bool related, pass_opt_t* opt)
+{
+  size_t alt_count = guard_alt_count(guard);
+  bool never = true;
+
+  for(size_t i = 0; never && (i < alt_count); i++)
+  {
+    ast_t* alt = guard_alt(guard, i);
+    guard_parts_t parts;
+
+    if(alt != NULL)
+      guard_alt_parts(alt, owner, NULL, NULL, &parts, opt);
+    else
+      guard_parts_init(&parts);
+
+    for(size_t j = 0; j < count; j++)
+      guard_split_clause(ast_dup(subs[j]), ast_dup(sups[j]), &parts, opt);
+
+    size_t total = parts.subs.count;
+    never = (total > 0) &&
+      ((guard_conjunction_unsatisfiable(parts.subs.items, parts.sups.items,
+        total, opt) == GUARD_REL_YES) ||
+      (related && parts_rule_each_other_out(parts.subs.items, parts.sups.items,
+        total, tps, opt)));
+    guard_parts_free(&parts);
+  }
+
+  return never;
+}
+
 bool guard_with_clauses_unsatisfiable(ast_t* guard, ast_t** subs,
   ast_t** sups, size_t count, pass_opt_t* opt)
 {
-  size_t alt_count = guard_alt_count(guard);
-  bool unsat = true;
+  ast_t* method = opt->check.frame->method;
+  ast_t* tps = NULL;
 
-  for(size_t i = 0; unsat && (i < alt_count); i++)
+  // The types here can name what an enclosing iftype or the method's guard
+  // narrows, and the compiler can have reduced them by it. So the check is only
+  // right if all of those narrow correctly. The type parameters of an object
+  // literal or a lambda can have a narrowing as their declared constraint.
+  bool related = !ast_checkflag(opt->check.frame->type,
+    AST_FLAG_OBJECT_LITERAL);
+
+  if(method != NULL)
   {
-    ast_t* alt = guard_alt(guard, i);
-    size_t alt_size = 0;
-
-    if(alt != NULL)
-    {
-      if(ast_id(alt) == TK_IFTYPEGUARD)
-      {
-        alt_size = 1;
-      } else {
-        pony_assert(ast_id(alt) == TK_IFTYPEGUARD_AND);
-        alt_size = ast_childcount(alt);
-      }
-    }
-
-    size_t total = alt_size + count;
-
-    if(total == 0)
-      return false;
-
-    size_t size = total * sizeof(ast_t*);
-    ast_t** all_subs = (ast_t**)ponyint_pool_alloc_size(size);
-    ast_t** all_sups = (ast_t**)ponyint_pool_alloc_size(size);
-    size_t n = 0;
-
-    if(alt == NULL)
-    {
-      // No clauses.
-    } else if(ast_id(alt) == TK_IFTYPEGUARD) {
-      all_subs[n] = ast_child(alt);
-      all_sups[n] = ast_childidx(alt, 1);
-      n++;
-    } else {
-      for(ast_t* clause = ast_child(alt); clause != NULL;
-        clause = ast_sibling(clause))
-      {
-        all_subs[n] = ast_child(clause);
-        all_sups[n] = ast_childidx(clause, 1);
-        n++;
-      }
-    }
-
-    for(size_t j = 0; j < count; j++)
-    {
-      all_subs[n] = subs[j];
-      all_sups[n] = sups[j];
-      n++;
-    }
-
-    unsat = guard_conjunction_unsatisfiable(all_subs, all_sups, n, opt) ==
-      GUARD_REL_YES;
-
-    ponyint_pool_free_size(size, all_subs);
-    ponyint_pool_free_size(size, all_sups);
+    tps = ast_childidx(method, 2);
+    related = related && guard_narrows_correctly(ast_childidx(method, 5), opt);
   }
 
-  return unsat;
+  if(related && (count > 0))
+  {
+    guard_parts_t parts;
+    guard_parts_init(&parts);
+
+    for(size_t i = 0; i < count; i++)
+      guard_split_clause(ast_dup(subs[i]), ast_dup(sups[i]), &parts, opt);
+
+    related = narrows_correctly(parts.subs.items, parts.subs.count, opt);
+    guard_parts_free(&parts);
+  }
+
+  return clauses_never_hold(guard, NULL, subs, sups, count, tps, related, opt);
+}
+
+bool guard_never_holds(ast_t* method, pass_opt_t* opt)
+{
+  return clauses_never_hold(ast_childidx(method, 5), method, NULL, NULL, 0,
+    ast_childidx(method, 2), true, opt);
 }
 
 static bool guard_has_same_tree(astlist_t* list, ast_t* type)

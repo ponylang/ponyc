@@ -109,7 +109,13 @@ enum
   // arguments that the copy has.
   AST_FLAG_ONLY_DEFAULT = 0x2000000,
   // Loop part has a reachable value break.
+  // On a specialization in a TK_METHODGROUP, the bit is AST_FLAG_NEVER_HOLDS.
   AST_FLAG_MAY_BREAK_VALUE = 0x4000000,
+  // On an inherited specialization in a TK_METHODGROUP only (disjoint from loop
+  // parts): no type satisfies its guard, but only guard_never_holds finds that.
+  // It stays, because without it the type could be a subtype of fewer types. It
+  // can lack a body.
+  AST_FLAG_NEVER_HOLDS = AST_FLAG_MAY_BREAK_VALUE,
   // Loop part has a reachable continue.
   // On what a local reference refers to, and on a method, the bit is
   // AST_FLAG_CONSUMED.
@@ -136,6 +142,9 @@ enum
   // stays for the check of the provides list, and can lack a body. A call can
   // still select it (see guard_typeargs_t in type/guard.h).
   AST_FLAG_COVERED_SHARED = AST_FLAG_CONST_ARRAY,
+  // To test for either of the two flags of a specialization that isn't expected
+  // to run.
+  AST_FLAG_CANT_RUN = AST_FLAG_COVERED_SHARED | AST_FLAG_NEVER_HOLDS,
   // Compiler-generated: an add_comparable eq/ne method, or a type that the
   // compiler writes from types the program wrote. Read this flag only on
   // methods and types: on the else clause of a repeat loop or a try the same

@@ -903,7 +903,7 @@ bool verify_fun(pass_opt_t* opt, ast_t* ast)
     // traits and interfaces - they are allowed to give a default implementation
     // of the method that does or does not have the potential to raise an error
     // - and for a method with no body in a methodgroup
-    // (AST_FLAG_OVERRIDDEN_DEFAULT, AST_FLAG_COVERED_SHARED). The body of a
+    // (AST_FLAG_OVERRIDDEN_DEFAULT, AST_FLAG_CANT_RUN). The body of a
     // compile_intrinsic doesn't show whether it can raise an error. A body that
     // always jumps away has no type.
     ast_t* body_type = ast_type(body);
@@ -976,7 +976,7 @@ bool verify_methodgroup(pass_opt_t* opt, ast_t* ast)
   // a specialization that the guards of its own trait cover, or marks it
   // AST_FLAG_COVERED_SHARED. An inherited one that only another trait's guards
   // cover isn't reported, unless a local one comes before it and the guards
-  // cover it as written.
+  // cover it as written. One with AST_FLAG_NEVER_HOLDS is never reported.
   ast_t* entity = opt->check.frame->type;
   size_t spec_count = ast_childcount(ast) - 1;
 
@@ -992,7 +992,7 @@ bool verify_methodgroup(pass_opt_t* opt, ast_t* ast)
   for(ast_t* later = ast_sibling(default_method); ok && (later != NULL);
     later = ast_sibling(later))
   {
-    if(ast_checkflag(later, AST_FLAG_COVERED_SHARED))
+    if(ast_checkflag(later, AST_FLAG_CANT_RUN))
       continue;
 
     bool some_local = program_is_local_method(entity, later);

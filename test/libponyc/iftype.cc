@@ -1265,6 +1265,300 @@ TEST_F(IftypeTest, ExplicitReturn_WrongType)
   TEST_ERROR(src, "returned value isn't the return type");
 }
 
+TEST_F(IftypeTest, NestedIftypeThatNoTypeReachesDoesntConsumeItsResult)
+{
+  // X is a P, so if P is a U8, no type reaches the innermost branch. The s in
+  // the try's else is then not consumed there, and the try's then clause can
+  // use it. If P is an I, a type can reach the branch, and that use is an
+  // error.
+  const char* before =
+    "trait val I\n"
+    "class val D is I\n"
+    "class S\n"
+    "  fun box size(): U8 => 0\n"
+    "class C[P: Any val]\n"
+    "  fun f[X: P](s: S iso): S iso^ =>\n"
+    "    iftype X <: D then\n"
+    "      iftype P <: ";
+  const char* after =
+    " then\n"
+    "        try error else s then s.size() end\n"
+    "      else\n"
+    "        consume s\n"
+    "      end\n"
+    "    else\n"
+    "      consume s\n"
+    "    end\n";
+
+  DO(test_compile((std::string(before) + "U8" + after).c_str(), "verify"));
+
+  TearDown();
+  SetUp();
+  const char* errs[] = {
+    "can't use a consumed local or field in an expression", NULL};
+  DO(test_expected_errors((std::string(before) + "I" + after).c_str(), "verify",
+    errs));
+}
+
+TEST_F(IftypeTest, NestedIftypeThatNoTypeReachesInBothOrders)
+{
+  // No type satisfies both conditions, whichever one is outside, so x isn't
+  // consumed in the innermost branch. X is a P.
+  const char* conditions[][2] = {
+    {"A <: Any val", "A <: I box"},
+    {"A <: I box", "A <: Any val"},
+    {"A <: I ref", "A <: D box"},
+    {"A <: D box", "A <: I ref"},
+    {"X <: U8", "P <: String"},
+    {"P <: String", "X <: U8"},
+    {"X <: U8", "(P, A) <: (String, U8)"},
+    {"(P, A) <: (String, U8)", "X <: U8"},
+    {"X <: U8", "P! <: String"},
+    {"P! <: String", "X <: U8"}
+  };
+
+  for(size_t i = 0; i < (sizeof(conditions) / sizeof(conditions[0])); i++)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "trait I\n"
+      "class D is I\n"
+      "primitive O\n"
+      "  fun f[A: Any #any, P: Any val, X: P](x: D iso)\n"
+      "    : (D iso^, D iso^) ?\n"
+      "  =>\n"
+      "    iftype ") + conditions[i][0] + " then\n"
+      "      iftype " + conditions[i][1] + " then (x, x) else error end\n"
+      "    else error end\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+TEST_F(IftypeTest, NestedIftypeThatATypeReachesInBothOrders)
+{
+  // A type satisfies both conditions, so x is consumed twice in the innermost
+  // branch. (I trn)! is an I box, and (I iso)! is an I tag. X is a P.
+  const char* conditions[][2] = {
+    {"X! <: I box", "X <: I trn"},
+    {"X! <: I tag", "X <: I iso"},
+    {"X! <: I tag", "P <: I iso"},
+    {"P! <: I box", "X <: I trn"},
+    {"(X!, Z) <: (I box, U8)", "X <: I trn"},
+    {"Z <: V", "W <: E"}
+  };
+
+  for(size_t i = 0; i < (sizeof(conditions) / sizeof(conditions[0])); i++)
+  {
+    for(size_t outer = 0; outer < 2; outer++)
+    {
+      TearDown();
+      SetUp();
+
+      std::string src = std::string(
+        "trait val V\n"
+        "class val E is V\n"
+        "trait I\n"
+        "class D is I\n"
+        "primitive O\n"
+        "  fun f[P: Any #any, X: P, Z: Any val, W: Z](x: D iso)\n"
+        "    : (D iso^, D iso^) ?\n"
+        "  =>\n"
+        "    iftype ") + conditions[i][outer] + " then\n"
+        "      iftype " + conditions[i][1 - outer] + "\n"
+        "      then (x, x) else error end\n"
+        "    else error end\n";
+      SCOPED_TRACE(src);
+      const char* errs[] = {
+        "can't use a consumed local or field in an expression", NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}
+
+TEST_F(IftypeTest, NestedIftypeThatATypeReachesUnderAliasedClause)
+{
+  // The clause on X! narrows X to a bound on X!. That isn't a bound on X, so
+  // the compiler must not use the narrowed X. The type arguments in the
+  // comments reach the innermost branch, where x is consumed twice.
+  const char* methods[] = {
+    // C trn, Array[C trn] val and Array[C trn] val
+    "  fun f[X: C #any, Y: Any val, Z: Y](x: D iso): (D iso^, D iso^) ? =>\n"
+    "    iftype Z <: Array[C trn] val then\n"
+    "      iftype X! <: C box then\n"
+    "        iftype Y <: Array[X] val then (x, x) else error end\n"
+    "      else error end\n"
+    "    else error end\n",
+
+    // C trn, C trn^ and C trn^
+    "  fun f[X: C #any, Y: Any #any, Z: Y](x: D iso): (D iso^, D iso^) ? =>\n"
+    "    iftype X! <: C box then\n"
+    "      iftype Z <: X^ then\n"
+    "        iftype Y <: C trn^ then (x, x) else error end\n"
+    "      else error end\n"
+    "    else error end\n",
+
+    // C iso and C iso
+    "  fun f[X: Any #any, Y: (C box | X)](x: D iso): (D iso^, D iso^) ? =>\n"
+    "    error\n"
+    "  fun f[X: Any #any, Y: (C box | X)](x: D iso): (D iso^, D iso^)\n"
+    "    iftype X! <: Any tag ?\n"
+    "  =>\n"
+    "    iftype Y <: C iso then (x, x) else error end\n",
+
+    // C iso for each. With the narrowed X, the compiler drops Y, and in the
+    // second method X, from the unions in the constraints.
+    "  fun f[X: Any #any, Y: (C tag | X), Z: (C tag | Y)](x: D iso)\n"
+    "    : (D iso^, D iso^) ?\n"
+    "  =>\n"
+    "    error\n"
+    "  fun f[X: Any #any, Y: (C tag | X), Z: (C tag | Y)](x: D iso)\n"
+    "    : (D iso^, D iso^) iftype X! <: C tag ?\n"
+    "  =>\n"
+    "    iftype Z <: C iso then (x, x) else error end\n",
+
+    "  fun f[X: Any #any, Y: (C tag | D tag | X), Z: (C tag | D tag | Y)]\n"
+    "    (x: D iso): (D iso^, D iso^) ?\n"
+    "  =>\n"
+    "    error\n"
+    "  fun f[X: Any #any, Y: (C tag | D tag | X), Z: (C tag | D tag | Y)]\n"
+    "    (x: D iso): (D iso^, D iso^) iftype X! <: C tag ?\n"
+    "  =>\n"
+    "    iftype Z <: C iso then (x, x) else error end\n",
+
+    // C trn, where the method that uses X is in an object literal
+    "  fun f[X: C #any](x: D iso): (D iso^, D iso^) ? => error\n"
+    "  fun f[X: C #any](x: D iso): (D iso^, D iso^) iftype X! <: C box ? =>\n"
+    "    let o = object\n"
+    "      fun g(y: D iso): (D iso^, D iso^) ? =>\n"
+    "        iftype X <: C trn then (y, y) else error end\n"
+    "    end\n"
+    "    o.g(consume x)?\n",
+
+    // C trn, in a lambda
+    "  fun f[X: C #any](x: D iso): (D iso^, D iso^) ? => error\n"
+    "  fun f[X: C #any](x: D iso): (D iso^, D iso^) iftype X! <: C box ? =>\n"
+    "    let l =\n"
+    "      {(y: D iso): (D iso^, D iso^) ? =>\n"
+    "        iftype X <: C trn then (y, y) else error end\n"
+    "      }\n"
+    "    l(consume x)?\n"
+  };
+
+  for(const char* method : methods)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "class C\n"
+      "class D\n"
+      "primitive O\n") + method;
+    SCOPED_TRACE(src);
+    const char* errs[] = {
+      "can't use a consumed local or field in an expression", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(IftypeTest, NestedIftypeThatNoTypeReachesInAGenericClass)
+{
+  // X, which no condition names, is an M and an N.
+  const char* conditions[][2] = {
+    {"M <: U8", "N <: String"},
+    {"N <: String", "M <: U8"}
+  };
+
+  for(size_t i = 0; i < (sizeof(conditions) / sizeof(conditions[0])); i++)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "class C\n"
+      "class D\n"
+      "class O[M: Any val, N: Any val, X: (M & N)]\n"
+      "  fun f(x: D iso): (D iso^, D iso^) ? =>\n"
+      "    iftype ") + conditions[i][0] + " then\n"
+      "      iftype " + conditions[i][1] + " then (x, x) else error end\n"
+      "    else error end\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+TEST_F(IftypeTest, IftypeInASpecializationThatNoTypeReaches)
+{
+  // The guard of the method counts like an iftype around its body.
+  const struct
+  {
+    const char* guard;
+    const char* condition;
+    bool reached;
+  } programs[] = {
+    {"X <: String", "P <: U8", false},
+    {"X <: String or X <: U16", "P <: U8", false},
+    {"X <: String or X <: U8", "P <: U8", true},
+    {"Y! <: Any tag", "Y <: D iso", true}
+  };
+
+  for(size_t i = 0; i < (sizeof(programs) / sizeof(programs[0])); i++)
+  {
+    TearDown();
+    SetUp();
+
+    std::string method =
+      "  fun f[P: Any val, X: P, Y: Any #any](x: D iso): (D iso^, D iso^)";
+    std::string src = std::string(
+      "class D\n"
+      "primitive O\n") +
+      method + " ? => error\n" +
+      method + " iftype " + programs[i].guard + " ? =>\n"
+      "    iftype " + programs[i].condition + " then (x, x) else error end\n";
+    SCOPED_TRACE(src);
+
+    if(programs[i].reached)
+    {
+      const char* errs[] = {
+        "can't use a consumed local or field in an expression", NULL};
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    } else {
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
+TEST_F(IftypeTest, WithInAnIftypeThatNoTypeReaches)
+{
+  // The initialiser of a with block can't be an iso, except where no type
+  // reaches the block. X is a P.
+  const std::string before =
+    "trait val I\n"
+    "class val D is I\n"
+    "class Dd\n"
+    "  fun tag dispose() => None\n"
+    "primitive O\n"
+    "  fun mk(): Dd iso^ => recover iso Dd end\n"
+    "  fun f[P: Any val, X: P]() =>\n"
+    "    iftype X <: D then\n"
+    "      iftype P <: ";
+  const std::string after =
+    " then\n"
+    "        with d = O.mk() do None end\n"
+    "      end\n"
+    "    end\n";
+
+  DO(test_compile((before + "U8" + after).c_str(), "verify"));
+
+  TearDown();
+  SetUp();
+  const char* errs[] = {
+    "the initialiser of a with block can't be iso or trn", NULL};
+  DO(test_expected_errors((before + "I" + after).c_str(), "verify", errs));
+}
+
 TEST_F(IftypeTest, NestedIftype_ImplicitReturn)
 {
   // Nested iftype where the outer then-branch body is another iftype

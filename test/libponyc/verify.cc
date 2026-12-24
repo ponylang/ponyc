@@ -12817,6 +12817,46 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectTupleAliasVsTypeParamTupleNotShadowed)
   TEST_COMPILE(src);
 }
 
+TEST_F(VerifyTest, InheritedSpecializationThatNeverHoldsIsntUnreachable)
+{
+  // The type's own guard covers the one that it inherits. That is an error if a
+  // type can satisfy the inherited one. No type can here, because X is an M and
+  // an N.
+  TEST_COMPILE(
+    "trait T\n"
+    "  fun f[M: Any val, N: Any val, X: (M & N)](): U8\n"
+    "  fun f[M: Any val, N: Any val, X: (M & N)](): U8\n"
+    "    iftype M <: U8 and N <: String\n"
+    "trait C is T\n"
+    "  fun f[M: Any val, N: Any val, X: (M & N)](): U8 iftype M <: U8 => 2\n");
+
+  // A U32 val isn't in constraint Any box.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "type Id[X] is X\n"
+    "trait T1[P, R]\n"
+    "  fun foo(): U32\n"
+    "  fun foo(): U32 iftype P <: U32 val and R <: Any box\n"
+    "trait T2[A] is T1[Id[A], A]\n"
+    "  fun foo(): U32 iftype A <: Any val\n");
+}
+
+TEST_F(VerifyTest, SpecializationThatNeverHoldsIsStillShadowed)
+{
+  // No type satisfies the second guard, and the first one holds for every type
+  // that satisfies the second one's first clause.
+  const char* src =
+    "trait T[P: Any val]\n"
+    "  fun f[X: P](): U8 => 0\n"
+    "  fun f[X: P](): U8 iftype P <: U8 => 1\n"
+    "  fun f[X: P](): U8 iftype P <: U8 and X <: String => 2\n";
+
+  TEST_ERRORS_1(src,
+    "specialization is unreachable because a previous guard "
+    "matches all the same types");
+}
+
 TEST_F(VerifyTest, MethodGroupGuardSubjectCompoundAndNarrowedTypeParamShadowed)
 {
   const char* src =
@@ -12824,7 +12864,7 @@ TEST_F(VerifyTest, MethodGroupGuardSubjectCompoundAndNarrowedTypeParamShadowed)
 
     "trait T1[P, R]\n"
     "  fun foo(): U32\n"
-    "  fun foo(): U32 iftype P <: U32 val and R <: Any box\n"
+    "  fun foo(): U32 iftype P <: U32 val and R <: Any val\n"
 
     "trait T2[A] is T1[Id[A], A]\n"
     "  fun foo(): U32 iftype A <: Any val\n";
