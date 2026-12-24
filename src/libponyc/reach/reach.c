@@ -4146,6 +4146,8 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
 
 // Records whether the union of tuples `members` is stored in place, and reports
 // an error if one with the same name isn't stored like it. They differ in a ^.
+// Reach goes through a method once for all types with one name, so it doesn't
+// see each union in the signature of the method.
 static void add_union_storage(reach_t* r, ast_t* members, bool in_place,
   pass_opt_t* opt)
 {
@@ -4165,6 +4167,8 @@ static void add_union_storage(reach_t* r, ast_t* members, bool in_place,
         ast_print_type(members, opt->strtab));
       ast_error_continue(opt->check.errors, u->type, "the other type is %s",
         ast_print_type(u->type, opt->strtab));
+      ast_error_continue(opt->check.errors, members, "use the same type "
+        "argument in both types to fix it");
       u->reported = true;
     }
 

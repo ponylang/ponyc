@@ -129,8 +129,8 @@ ast_t* type_one_word_or_none(ast_t* type);
  * take its place.
  *
  * Types that the type checker treats as equivalent are stored in the same way.
- * Types that share a reach type have to be too, and reach reports an error if
- * they aren't.
+ * Types that share a reach type have to be too. Reach reports an error where it
+ * finds two that aren't, but it doesn't see all of them.
  */
 void type_use_storage(ast_t** astp, pass_opt_t* opt);
 

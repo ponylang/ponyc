@@ -99,7 +99,7 @@ type Either is ((Grow1[U8], String) | (Grow2[U8], String))
 
 If the program has a value of the type `Either`, such as a capture in a `match`, you get the error "can't compile this type: the compiler can't decide whether one of the tuples in the union includes all the others, and that decides how a value is stored". To fix it, use the same interface in both tuples, or a class in place of one of the tuples.
 
-You can also get the error "can't compile this type: the program also uses a type that only differs from it in a '^', and that decides how a value is stored". That happens if a program uses a generic class with type arguments that only differ in a `^`, such as `K[String iso]` and `K[String iso^]`, both in tuples of such a union, and only one of the two fits an interface in the union. Such a program could read wrong memory before. To fix it, use the same type argument in both places.
+You can also get the error "can't compile this type: the program also uses a type that only differs from it in a '^', and that decides how a value is stored". That happens if a program uses a generic class with type arguments that only differ in a `^`, such as `K[String iso]` and `K[String iso^]`, both in tuples of such a union, and only one of the two fits an interface in the union. Such a program could read wrong memory before, but some of them worked. To fix it, use the same type argument in both places.
 
 ## Fix `ponyc` rejecting some viewpoints of a type parameter with a union constraint
 
