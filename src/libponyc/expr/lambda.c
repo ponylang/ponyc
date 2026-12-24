@@ -655,9 +655,11 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
   if(ast_parent(value) != NULL)
     ast_take(value);
 
-  // The field is at the capture. `Literals.is_implicit_capture` in
-  // tools/pony-lsp/literals.pony finds the fields of variables that aren't in a
-  // capture list by their position, which is a use.
+  // The field is at the name, like those that `capture_by_name` builds.
+  // `Literals.is_capture` and `Literals.is_implicit_capture` in
+  // tools/pony-lsp/literals.pony match this position. If it differs, pony-lsp
+  // shows inlay hints where a captured variable is used, or none in a capture
+  // list.
   BUILD(field, id_node,
     NODE(TK_FVAR,
       TREE(id_node)
@@ -1737,8 +1739,10 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
   const char* field_name =
     renamed ? module_hygienic_id(&opt->check, opt) : name;
 
-  // The field is at the use. `Literals.is_implicit_capture` in
-  // tools/pony-lsp/literals.pony matches this position.
+  // The field is at the use. `Literals.is_capture` and
+  // `Literals.is_implicit_capture` in tools/pony-lsp/literals.pony match this
+  // position. If it differs, pony-lsp shows inlay hints where a captured
+  // variable is used.
   BUILD(field, ast,
     NODE(TK_FVAR,
       NICE_ID(field_name, nice)
@@ -2958,6 +2962,10 @@ static ast_t* lower_literal_fields(pass_opt_t* opt, ast_t* ast,
       continue;
     }
 
+    // `FieldInitializer` in tools/pony-lsp/field_initializer.pony matches
+    // `tmp_let = init` and the sequence after it, which starts with
+    // `local_decl = consume tmp`. If they differ, pony-lsp leaves out the field
+    // when the selection grows from `init`, and the field ends after its type.
     const char* tmp_name = module_hygienic_id(&opt->check, opt);
     ast_t* tmp_type = (lf->src_type != NULL) ?
       lf->src_type : ast_from(lf->field, TK_NONE);
