@@ -708,6 +708,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Give each package its own C headers for `\c_api\` types ([PR #8574](https://github.com/ponylang/ponyc/pull/8574))
 - Report an error when a C function has the same name as a `\c_api\` method ([PR #8585](https://github.com/ponylang/ponyc/pull/8585))
 - Stop exporting `\c_api\` methods that Pony can't call, and fix `this` in C calls to primitives ([PR #8620](https://github.com/ponylang/ponyc/pull/8620))
+- Change the default argument used by some calls through a trait ([PR #8608](https://github.com/ponylang/ponyc/pull/8608))
 
 ## [0.78.2] - 2026-11-12
 
