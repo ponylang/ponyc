@@ -151,6 +151,10 @@ add_dependencies(libponyc pony_version)
 if (MSVC)
     file(GLOB_RECURSE CFILES "${PROJECT_SOURCE_DIR}/*.c")
     set_source_files_properties(${CFILES} PROPERTIES LANGUAGE CXX)
+
+    # Without this, clang's headers import some of its classes from a DLL.
+    # ponyc links clang's static libraries.
+    target_compile_definitions(libponyc PRIVATE CLANG_BUILD_STATIC)
 endif (MSVC)
 
 if (NOT MSVC)

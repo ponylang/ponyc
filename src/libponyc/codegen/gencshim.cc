@@ -28,20 +28,32 @@
 #  pragma warning(disable:4805)
 #endif
 
+#include <clang/AST/ASTConsumer.h>
+#include <clang/AST/ASTContext.h>
+#include <clang/AST/Attr.h>
+#include <clang/AST/Decl.h>
+#include <clang/AST/Mangle.h>
 #include <clang/Basic/Diagnostic.h>
+#include <clang/Basic/FileManager.h>
+#include <clang/Basic/Linkage.h>
 #include <clang/Basic/SourceManager.h>
+#include <clang/Basic/TargetInfo.h>
 #include <clang/Basic/Version.h>
 #include <clang/CodeGen/CodeGenAction.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/CompilerInvocation.h>
+#include <clang/Frontend/MultiplexConsumer.h>
 #include <clang/Lex/PreprocessorOptions.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallString.h>
+#include <llvm/ADT/StringMap.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/InstrTypes.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Support/CrashRecoveryContext.h>
 #include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/Path.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/TargetParser/Triple.h>
 
@@ -51,7 +63,9 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #include <sys/stat.h>
 
@@ -504,6 +518,282 @@ static void add_pony_include_args(pass_opt_t* opt,
 }
 
 
+// Reports an error if a C file includes a header from its package's `.c_api`
+// directory and a call to a method in it could run something else. That's the
+// case if the file has another declaration of the function, or something
+// private to the file with the method's symbol. For the program's own export.h,
+// another declaration is only an error if that function is private to the file.
+class ExportClashConsumer : public clang::ASTConsumer
+{
+public:
+  ExportClashConsumer(const char* dir, bool is_program)
+    : context_(NULL), dir_(dir), is_program_(is_program)
+  {}
+
+  void HandleTranslationUnit(clang::ASTContext& context) override
+  {
+    context_ = &context;
+    names_.reset(new clang::ASTNameGenerator(context));
+    own_ = generated_file("export.h");
+    check_names(context.getTranslationUnitDecl());
+
+    for(clang::NamedDecl* decl : private_)
+      check_symbol(decl);
+  }
+
+private:
+  // This doesn't look at expressions. They can be nested so deeply that a
+  // recursive walk overflows the stack.
+  void check_names(clang::DeclContext* parent)
+  {
+    for(clang::Decl* decl : parent->decls())
+    {
+      clang::FunctionDecl* fun = llvm::dyn_cast<clang::FunctionDecl>(decl);
+      clang::VarDecl* var = llvm::dyn_cast<clang::VarDecl>(decl);
+
+      if(fun != NULL)
+      {
+        if(seen_.insert(fun->getCanonicalDecl()).second && !check_name(fun) &&
+          is_private(fun))
+          private_.push_back(fun);
+      } else if((var != NULL) && has_symbol(var)) {
+        if(seen_.insert(var->getCanonicalDecl()).second && is_private(var))
+          private_.push_back(var);
+      }
+
+      // The body of a function or a block can have declarations too.
+      clang::DeclContext* child = llvm::dyn_cast<clang::DeclContext>(decl);
+
+      if(child != NULL)
+        check_names(child);
+    }
+  }
+
+  // Returns true if it reported an error.
+  bool check_name(clang::FunctionDecl* fun)
+  {
+    clang::FunctionDecl* method = NULL;
+    clang::FunctionDecl* other = NULL;
+
+    for(clang::FunctionDecl* redecl : fun->redecls())
+    {
+      // Clang adds an implicit declaration at a call to an undeclared function.
+      // There's no second declaration to remove.
+      if(redecl->isImplicit())
+        continue;
+
+      if(is_generated(redecl))
+        method = redecl;
+      else if((other == NULL) || source().isBeforeInTranslationUnit(
+        redecl->getLocation(), other->getLocation()))
+        other = redecl;
+    }
+
+    if(method == NULL)
+      return false;
+
+    // In the program's own export.h, a method's symbol is its name in C, so C
+    // code can have its own declaration of it. A function that's private to the
+    // file is never the method.
+    bool is_own = own_ && (*file_of(method) == *own_);
+    bool is_named_in_c = is_own && is_program_;
+
+    // If the C file gives such a method another symbol, calls run the function
+    // with that symbol.
+    std::string symbol = symbol_of(method);
+
+    if(!is_named_in_c || (symbol ==
+      context_->getTargetInfo().getUserLabelPrefix() + method->getName().str()))
+      methods_.try_emplace(symbol, method);
+
+    if((other == NULL) || (is_named_in_c && !is_private(other)))
+      return false;
+
+    report_name(method, other, is_own);
+    return true;
+  }
+
+  // If the method is from the program's package, its symbol is a name that C
+  // code can use too. Something private to the file can then have the method's
+  // symbol, although their names in C differ.
+  void check_symbol(clang::NamedDecl* other)
+  {
+    clang::FunctionDecl* method = methods_.lookup(symbol_of(other));
+
+    if(method == NULL)
+      return;
+
+    report(other, "'%0' has the same symbol as a \\c_api\\ method, so a call "
+      "to the method in %1 can use this instead");
+    note(method, "the method is declared here");
+
+    if(other->getMostRecentDecl()->hasAttr<clang::AsmLabelAttr>())
+      note(other, "give this a different label, or in Pony, give the \\c_api\\ "
+        "type, its type alias or the method a different name");
+    else
+      note(other, "give this a different name, or in Pony, give the \\c_api\\ "
+        "type, its type alias or the method a different name");
+  }
+
+  // Without a label, the symbol of a static variable in a function isn't its
+  // name, so it can't be a method's symbol.
+  bool has_symbol(clang::VarDecl* var)
+  {
+    return var->isFileVarDecl() ||
+      (var->isStaticLocal() && var->hasAttr<clang::AsmLabelAttr>());
+  }
+
+  std::string symbol_of(clang::NamedDecl* decl)
+  {
+    // A later declaration can have a label that this one doesn't.
+    return names_->getName(decl->getMostRecentDecl());
+  }
+
+  // Whether `decl` is a function or variable that's private to this C file.
+  // That includes a function if the compiler can inline its definition and then
+  // leave it out of the object file. The linker can't report a duplicate then.
+  bool is_private(clang::ValueDecl* decl)
+  {
+    // Clang doesn't normally inline a weak function, so a call runs the
+    // definition that the linker chooses, and that's the method. A weakref
+    // doesn't have a symbol of its own.
+    if(decl->isWeak())
+      return false;
+
+    if(!decl->isExternallyVisible())
+      return true;
+
+    clang::FunctionDecl* fun = llvm::dyn_cast<clang::FunctionDecl>(decl);
+    clang::FunctionDecl* definition =
+      (fun != NULL) ? fun->getDefinition() : NULL;
+
+    if(definition == NULL)
+      return false;
+
+    // Clang gives a C inline definition GVA_AvailableExternally. For Windows,
+    // that's GVA_DiscardableODR unless the definition is gnu_inline.
+    clang::GVALinkage linkage = context_->GetGVALinkageForFunction(definition);
+    return (linkage == clang::GVA_AvailableExternally) ||
+      (linkage == clang::GVA_DiscardableODR);
+  }
+
+  clang::SourceManager& source()
+  {
+    return context_->getSourceManager();
+  }
+
+  clang::OptionalFileEntryRef generated_file(llvm::StringRef name)
+  {
+    return source().getFileManager().getOptionalFileRef(
+      dir_ + PATH_SLASH + name.str());
+  }
+
+  clang::OptionalFileEntryRef file_of(clang::FunctionDecl* decl)
+  {
+    return source().getFileEntryRefForID(
+      source().getFileID(source().getExpansionLoc(decl->getLocation())));
+  }
+
+  // The same file can have more than one path, so this compares the files and
+  // not the paths. A link with a different file name isn't recognized.
+  bool is_generated(clang::FunctionDecl* decl)
+  {
+    clang::OptionalFileEntryRef file = file_of(decl);
+
+    if(!file)
+      return false;
+
+    clang::OptionalFileEntryRef generated = generated_file(
+      llvm::sys::path::filename(file->getName()));
+    return generated && (*generated == *file);
+  }
+
+  void report_name(clang::FunctionDecl* method, clang::FunctionDecl* other,
+    bool is_own)
+  {
+    report(other, "'%0' is also the name in C of a \\c_api\\ method, and C "
+      "treats this function and the method as one function in %1");
+    note(method, "the method is declared here");
+
+    // Don't suggest two C files for a package's own export.h. If the package is
+    // compiled as the program, the two functions have the same symbol.
+    if(is_own)
+      note(other, "in Pony, give the \\c_api\\ type, its type alias or the "
+        "method a different name");
+    else
+      note(other, "use the two functions in different C files, or in Pony, "
+        "use the package by a different name, which changes the names of its "
+        "header and functions in C");
+
+    note(other, "if this is meant to be the method, remove this declaration");
+  }
+
+  // In `text`, %0 is the name of `other` and %1 is the name of the C file.
+  template<unsigned N>
+  void report(clang::NamedDecl* other, const char (&text)[N])
+  {
+    clang::OptionalFileEntryRef c_file = source().getFileEntryRefForID(
+      source().getMainFileID());
+    llvm::StringRef c_name = c_file ?
+      llvm::sys::path::filename(c_file->getName()) : "this C file";
+
+    clang::DiagnosticsEngine& diags = context_->getDiagnostics();
+    diags.Report(other->getLocation(),
+      diags.getCustomDiagID(clang::DiagnosticsEngine::Error, text))
+      << other->getName() << c_name;
+  }
+
+  template<unsigned N>
+  void note(clang::NamedDecl* decl, const char (&text)[N])
+  {
+    clang::DiagnosticsEngine& diags = context_->getDiagnostics();
+    diags.Report(decl->getLocation(),
+      diags.getCustomDiagID(clang::DiagnosticsEngine::Note, text));
+  }
+
+  clang::ASTContext* context_;
+  std::string dir_;
+  bool is_program_;
+  clang::OptionalFileEntryRef own_;
+  llvm::SmallPtrSet<clang::Decl*, 32> seen_;
+  std::vector<clang::NamedDecl*> private_;
+  llvm::StringMap<clang::FunctionDecl*> methods_;
+  std::unique_ptr<clang::ASTNameGenerator> names_;
+};
+
+
+class ShimAction : public clang::EmitObjAction
+{
+public:
+  // `dir` is the directory of the generated headers, or NULL.
+  ShimAction(const char* dir, bool is_program)
+    : dir_(dir), is_program_(is_program)
+  {}
+
+protected:
+  std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(
+    clang::CompilerInstance& ci, llvm::StringRef file) override
+  {
+    std::unique_ptr<clang::ASTConsumer> emit =
+      clang::EmitObjAction::CreateASTConsumer(ci, file);
+
+    if((dir_ == NULL) || (emit == NULL))
+      return emit;
+
+    // The check comes first, so that an error stops the emitter.
+    std::vector<std::unique_ptr<clang::ASTConsumer>> consumers;
+    consumers.push_back(
+      std::make_unique<ExportClashConsumer>(dir_, is_program_));
+    consumers.push_back(std::move(emit));
+    return std::make_unique<clang::MultiplexConsumer>(std::move(consumers));
+  }
+
+private:
+  const char* dir_;
+  bool is_program_;
+};
+
+
 // Compile one C shim source to an object file with the embedded clang.
 static bool compile_shim(pass_opt_t* opt, ast_t* module, const char* src,
   const char* obj, const std::vector<const char*>& common_args)
@@ -584,7 +874,7 @@ static bool compile_shim(pass_opt_t* opt, ast_t* module, const char* src,
   llvm::CrashRecoveryContext crc;
 
   bool ran = crc.RunSafely([&]() {
-    clang::EmitObjAction action;
+    ShimAction action(export_include, module_is_program(module));
     ok = ci.ExecuteAction(action);
   });
 
