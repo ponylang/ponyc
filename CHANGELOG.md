@@ -586,6 +586,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix `ponyc` missing some `iftype` guards that can never hold ([PR #8653](https://github.com/ponylang/ponyc/pull/8653))
 - Allow a viewpoint in the type of a `\c_api\` type alias ([PR #8666](https://github.com/ponylang/ponyc/pull/8666))
 - Fix C headers for `\c_api\` methods with parameter names that C can't use ([PR #8665](https://github.com/ponylang/ponyc/pull/8665))
+- Fix `ponyc` exiting with 0 after an error when `--pass` stops it early ([PR #8645](https://github.com/ponylang/ponyc/pull/8645))
 
 ### Added
 
