@@ -728,18 +728,34 @@ static void constraint_mask_memo_destroy(constraint_mask_memo_t* memo)
   }
 }
 
-static ast_t* typeparam_constraint_with_eph(ast_t* typeparamref,
-  eph_map_t* chain_map);
+static ast_t* typeparam_constraint_with_eph(ast_t* def, eph_map_t* chain_map,
+  ast_t** last_def);
 
 static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
   constraint_mask_memo_t* memo, visited_node_t* visited,
   size_t* min_cycle_depth);
 
-static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* type,
+// The type parameter that `def` narrows or is a copy of, or NULL if `def` is
+// neither. Each type argument for `def` is also one for that type parameter.
+static ast_t* typeparam_wider(ast_t* def)
+{
+  ast_t* parent = typeparam_parent(def);
+
+  if(parent != NULL)
+    return parent;
+
+  ast_t* original = (ast_t*)ast_data(def);
+  return (original != def) ? original : NULL;
+}
+
+// The capabilities that a type argument for `def` can have. If the constraint
+// of a type parameter leaves none, these are the ones of its typeparam_wider,
+// if it has one. A C trn meets `A! <: (C box & T #read)`, but no capability is
+// in both `C trn` and `T #read`.
+static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* def,
   constraint_mask_memo_t* memo, visited_node_t* visited,
   size_t* min_cycle_depth)
 {
-  ast_t* def = (ast_t*)ast_data(type);
   size_t found = visited_find_depth(visited, def);
 
   if(found > 0)
@@ -761,7 +777,9 @@ static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* type,
     return found_entry->mask;
 
   eph_map_t r_chain = eph_map_identity();
-  ast_t* r_constraint = typeparam_constraint_with_eph(type, &r_chain);
+  ast_t* last_def = NULL;
+  ast_t* r_constraint = typeparam_constraint_with_eph(def, &r_chain,
+    &last_def);
   size_t my_depth = (visited != NULL) ? visited->depth : 0;
   visited_node_t node;
   node.def = def;
@@ -772,6 +790,16 @@ static cap_eph_mask_t cap_constraint_mask_for_tp_def(ast_t* type,
   cap_eph_mask_t sub_mask = (r_constraint != NULL) ?
     cap_constraint_mask_walk(r_constraint, memo, &node, &sub_cycle) :
     cap_eph_bit(TK_CAP_ANY, TK_NONE);
+
+  if(sub_mask == 0)
+  {
+    ast_t* wider = typeparam_wider(last_def);
+
+    if(wider != NULL)
+      sub_mask = cap_constraint_mask_for_tp_def(wider, memo, &node,
+        &sub_cycle);
+  }
+
   cap_eph_mask_t chained = cap_eph_mask_apply_chain(sub_mask, r_chain);
 
   if(sub_cycle > my_depth)
@@ -836,8 +864,8 @@ static bool cap_view_possible_caps(ast_t* type, constraint_mask_memo_t* memo,
   if((ast_id(type) != TK_TYPEPARAMREF) || cap_series_has_conversion(type))
     return cap_series_possible_caps(type, caps, ephs, count, allow_partial);
 
-  cap_eph_mask_t chained = cap_constraint_mask_for_tp_def(type, memo, visited,
-    min_cycle_depth);
+  cap_eph_mask_t chained = cap_constraint_mask_for_tp_def(
+    (ast_t*)ast_data(type), memo, visited, min_cycle_depth);
   cap_eph_mask_t r_mask = cap_eph_mask_apply_chain(
     cap_mask_narrow_by_cap(chained, type_start_cap(type)),
     eph_map_from_token(type_start_eph(type)));
@@ -946,8 +974,8 @@ static cap_eph_mask_t cap_constraint_mask_walk(ast_t* type,
       if(ast_id(type) == TK_NOMINAL)
         return cap_eph_bit(type_cap(type), type_eph(type));
 
-      cap_eph_mask_t chained = cap_constraint_mask_for_tp_def(type, memo,
-        visited, min_cycle_depth);
+      cap_eph_mask_t chained = cap_constraint_mask_for_tp_def(
+        (ast_t*)ast_data(type), memo, visited, min_cycle_depth);
       return cap_eph_mask_apply_chain(
         cap_mask_narrow_by_cap(chained, type_start_cap(type)),
         eph_map_from_token(type_eph(type)));
@@ -1580,8 +1608,8 @@ static bool apply_cap_typeparamref(ast_t** typep, token_id tcap,
   if(cap_series_empty(type) &&
     (!eph_map_is_identity(chain_map) || (type_eph(type) != TK_NONE)))
   {
-    cap_eph_mask_t chained = cap_constraint_mask_for_tp_def(type, memo,
-      visited, NULL);
+    cap_eph_mask_t chained = cap_constraint_mask_for_tp_def(
+      (ast_t*)ast_data(type), memo, visited, NULL);
     cap_eph_mask_t r_mask = cap_mask_narrow_by_cap(chained,
       type_start_cap(type));
 
@@ -1770,11 +1798,14 @@ static bool apply_cap(ast_t** typep, token_id tcap, eph_map_t chain_map,
   return false;
 }
 
-static ast_t* typeparam_constraint_with_eph(ast_t* typeparamref,
-  eph_map_t* chain_map)
+// The constraint of `def`. If that is another type parameter, it's that one's
+// constraint, and so on. NULL if that leads back to a type parameter that it
+// has passed. `chain_map` gets the changes to the ephemerality on the way, and
+// `last_def` the last type parameter on the way, which is `def` if its
+// constraint isn't a type parameter. The caller can pass NULL for both.
+static ast_t* typeparam_constraint_with_eph(ast_t* def, eph_map_t* chain_map,
+  ast_t** last_def)
 {
-  pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
-  ast_t* def = (ast_t*)ast_data(typeparamref);
   ast_t* constraint = ast_childidx(def, 1);
   eph_map_t accumulated = eph_map_identity();
   // Track roots, so a type parameter that has itself as its constraint ends the
@@ -1802,12 +1833,16 @@ static ast_t* typeparam_constraint_with_eph(ast_t* typeparamref,
 
     def_list = astlist_push(def_list, constraint_root);
     constraint = ast_childidx(constraint_def, 1);
+    def = constraint_def;
   }
 
   astlist_free(def_list);
 
   if(chain_map != NULL)
     *chain_map = accumulated;
+
+  if(last_def != NULL)
+    *last_def = def;
 
   return constraint;
 }
@@ -1851,7 +1886,8 @@ static ast_t* constraint_cap(ast_t* typeparamref,
   bool is_lower, pass_opt_t* opt)
 {
   eph_map_t chain_map = eph_map_identity();
-  ast_t* constraint = typeparam_constraint_with_eph(typeparamref, &chain_map);
+  ast_t* constraint = typeparam_constraint_with_eph(
+    (ast_t*)ast_data(typeparamref), &chain_map, NULL);
 
   if(constraint == NULL)
     return NULL;
@@ -2053,7 +2089,8 @@ ast_t* typeparam_apply_series(ast_t* type, ast_t* from, pass_opt_t* opt)
 
 ast_t* typeparam_constraint(ast_t* typeparamref)
 {
-  return typeparam_constraint_with_eph(typeparamref, NULL);
+  return typeparam_constraint_with_eph((ast_t*)ast_data(typeparamref), NULL,
+    NULL);
 }
 
 ast_t* typeparam_nominal_def(ast_t* type)
@@ -2236,7 +2273,8 @@ int typeparam_keep_permitted_caps(ast_t* typeparamref, token_id* caps,
   // A chain that aliases a type parameter on the way, such as B: A!, can end
   // in a capability that the last constraint doesn't name.
   eph_map_t chain_map = eph_map_identity();
-  ast_t* constraint = typeparam_constraint_with_eph(typeparamref, &chain_map);
+  ast_t* constraint = typeparam_constraint_with_eph(
+    (ast_t*)ast_data(typeparamref), &chain_map, NULL);
 
   if((constraint == NULL) || !eph_map_is_identity(chain_map))
     return count;
@@ -2362,12 +2400,27 @@ ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt)
   return constraint_cap(typeparamref, true, opt);
 }
 
-void typeparam_set_cap(ast_t* typeparamref)
+token_id typeparam_constraint_cap(ast_t* typeparamref)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
   eph_map_t chain_map = eph_map_identity();
-  ast_t* constraint = typeparam_constraint_with_eph(typeparamref, &chain_map);
-  token_id tcap = cap_from_constraint(constraint, chain_map);
+  ast_t* constraint = typeparam_constraint_with_eph(
+    (ast_t*)ast_data(typeparamref), &chain_map, NULL);
+  return cap_from_constraint(constraint, chain_map);
+}
+
+void typeparam_set_cap(ast_t* typeparamref)
+{
+  token_id tcap = typeparam_constraint_cap(typeparamref);
+
+  if(tcap == TK_NONE)
+  {
+    constraint_mask_memo_t memo;
+    constraint_mask_memo_empty(&memo);
+    tcap = cap_from_mask(cap_constraint_mask_for_tp_def(
+      (ast_t*)ast_data(typeparamref), &memo, NULL, NULL));
+    constraint_mask_memo_destroy(&memo);
+  }
 
   type_set_start_cap(typeparamref, tcap);
 }
@@ -2472,11 +2525,13 @@ ast_t* typeparam_parent(ast_t* def)
 
   if(ast_id(origin) == TK_IFTYPEGUARD)
   {
+    // A clause that was taken out of its guard has no parent.
     ast_t* guard = origin;
+    ast_t* p = ast_parent(guard);
 
-    if((ast_id(ast_parent(guard)) == TK_IFTYPEGUARD_AND) ||
-      (ast_id(ast_parent(guard)) == TK_IFTYPEGUARD_OR))
-      guard = ast_parent(guard);
+    if((p != NULL) && ((ast_id(p) == TK_IFTYPEGUARD_AND) ||
+      (ast_id(p) == TK_IFTYPEGUARD_OR)))
+      guard = p;
 
     ast_t* n = guard_narrowing_of(guard, root, origin);
     return (n != NULL) ? n : root;
@@ -3063,8 +3118,8 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
   }
 
   // A reference in a literal's text can have no capability yet, whether the
-  // text named the parameter or a pass resolved it. It gets the one its
-  // constraint gives, as the names pass would.
+  // text named the parameter or a pass resolved it. typeparam_set_cap gives it
+  // one, which is the parent's if the narrowing's constraint allows none.
   ast_t* capped = ref;
 
   if(ast_id(ast_childidx(ref, 1)) == TK_NONE)
