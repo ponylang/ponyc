@@ -578,6 +578,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix pony-lsp ranges that end before the capability of a lambda ([PR #8632](https://github.com/ponylang/ponyc/pull/8632))
 - Fix numbers getting a type from an assignment that might not have a value ([PR #8636](https://github.com/ponylang/ponyc/pull/8636))
 - Fix pony-lsp selection steps that end in the middle of an expression ([PR #8640](https://github.com/ponylang/ponyc/pull/8640))
+- Fix wrong matches and freed memory with types that differ only in a `^` ([PR #8476](https://github.com/ponylang/ponyc/pull/8476))
 
 ### Added
 
