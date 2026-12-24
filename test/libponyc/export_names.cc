@@ -32,6 +32,10 @@
   "the C files beside this file then have to include p_other_export.h, and " \
   "call functions whose names start with p_other_"
 
+#define CLASH(method, name) \
+  "the C function for this type's method '" method "' has the same name as a " \
+  "C function that the program declares: '" name "'"
+
 class ExportNamesTest : public PassTest
 {
 protected:
@@ -709,6 +713,199 @@ TEST_F(ExportNamesTest, MethodWithTheNameThatTheRuntimeCalls)
   DO(check_info_at("give the method a different name", 3, 3));
   DO(check_error_at(0, 3, 3));
   EXPECT_FALSE(has_header("prog_export.h"));
+}
+
+
+TEST_F(ExportNamesTest, DeclaresCFunctionWithTheNameThatTheRuntimeCalls)
+{
+  const char* src =
+    "use @Main_runtime_override_defaults_oo[U8]()\n"
+    "actor \\c_api\\ Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun tag runtime_override_defaults_oo(): U8 => 1";
+
+  // Not a second error for the C function.
+  TEST_ERRORS_1(src,
+    "this method can't be exported to C as "
+    "'Main_runtime_override_defaults_oo': the runtime calls Main's "
+    "runtime_override_defaults method by that name");
+}
+
+
+TEST_F(ExportNamesTest, ProgramDeclaresCFunctionWithNameOfItsExport)
+{
+  const char* src =
+    "use @Calc_go[U8]()\n"
+    "\n"
+    "primitive \\c_api\\ Calc\n"
+    "  fun go(): U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => @Calc_go()";
+
+  // A header from an earlier compile stays.
+  DO(write_file(output + "/prog_export.h", "old"));
+
+  TEST_ERRORS_1(src, CLASH("go", "Calc_go"));
+  DO(check_error_at(0, 3, 1));
+  DO(check_info_count(0, 3));
+  DO(check_info_at("the other C function is declared here", 1, 5));
+  DO(check_info_at("give the type or the method a different name", 3, 1));
+  DO(check_info_at("if 'Calc_go' is meant to be the Pony method here, remove "
+    "this declaration and call the method from Pony", 1, 5));
+  EXPECT_EQ("old", read_header("prog_export.h"));
+}
+
+
+TEST_F(ExportNamesTest, PackageDeclaresCFunctionWithNameOfProgramsExport)
+{
+  add_module("sub",
+    "\n"
+    "use @Calc_go[U8]()\n"
+    "primitive Sub\n"
+    "  fun go(): U8 => @Calc_go()");
+
+  const char* src =
+    "use \"sub\"\n"
+    "primitive \\c_api\\ Calc\n"
+    "  fun go(): U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => Sub.go()";
+
+  TEST_ERRORS_1(src, CLASH("go", "Calc_go"));
+  DO(check_error_at(0, 2, 1));
+  DO(check_info_at("the other C function is declared here", 2, 5));
+}
+
+
+// A declaration that nothing calls is an error, and so is one with a false
+// condition. On every platform, one of these two conditions is false.
+TEST_F(ExportNamesTest, DeclaresCFunctionsForOnePlatform)
+{
+  const char* src =
+    "use @Calc_go[U8]() if windows\n"
+    "use @Calc_run[U8]() if not windows\n"
+    "primitive \\c_api\\ Calc\n"
+    "  fun go(): U8 => 1\n"
+    "  fun run(): U8 => 2\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_2(src, CLASH("go", "Calc_go"), CLASH("run", "Calc_run"));
+}
+
+
+TEST_F(ExportNamesTest, DeclaresCFunctionInTwoFiles)
+{
+  DO(add_files("sub", {{"1.pony", "use @Calc_go[U8]()\n"},
+    {"2.pony", "\nuse @Calc_go[U8]()\n"}}));
+  add_module("other", "\n\nuse @Calc_go[U8]()\n");
+
+  const char* src =
+    "use \"sub\"\n"
+    "use \"other\"\n"
+    "primitive \\c_api\\ Calc\n"
+    "  fun go(): U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, CLASH("go", "Calc_go"));
+  DO(check_info_count(0, 3));
+  DO(check_info_at("the other C function is declared here", 1, 5));
+}
+
+
+TEST_F(ExportNamesTest, DeclaresCFunctionWithNameOfAliasOrInheritedMethod)
+{
+  // The methods can be in a package that the author of the program can't
+  // change, so the errors are at the declarations with \c_api\.
+  add_module("lib",
+    "trait Runs\n"
+    "  fun run(): U8 => 1\n"
+    "primitive Hidden\n"
+    "  fun go(): U8 => 1\n");
+
+  const char* src =
+    "use lib = \"lib\"\n"
+    "use @Alias_go[U8]()\n"
+    "use @Child_run[U8]()\n"
+    "type \\c_api\\ Alias is lib.Hidden\n"
+    "primitive \\c_api\\ Child is lib.Runs\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_2(src, CLASH("go", "Alias_go"), CLASH("run", "Child_run"));
+  DO(check_error_at(0, 4, 1));
+  DO(check_info_at(0, "give the type alias a different name", 4, 1));
+  DO(check_error_at(1, 5, 1));
+  DO(check_info_at(1, "give the type or the method a different name", 5, 1));
+}
+
+
+TEST_F(ExportNamesTest, DeclaresNameOfPackagesExportAsString)
+{
+  add_module("lib", calc);
+
+  const char* src =
+    "use \"lib\"\n"
+    "use @\"lib$Calc$c_api$go\"[U8]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, CLASH("go", "lib$Calc$c_api$go"));
+}
+
+
+TEST_F(ExportNamesTest, DeclaresCFunctionsWithOtherNames)
+{
+  // In C, the method in lib is Calc_go in lib's own header, and p_lib_Calc_go
+  // in the header for a package that uses lib. Its symbol is
+  // lib$Calc$c_api$go, so a C function can have either name.
+  std::string lib = std::string("use @Calc_go[U8]()\n") + calc;
+  add_module("lib", lib.c_str());
+
+  const char* src =
+    "use \"lib\"\n"
+    "use @Calc_go[U8]()\n"
+    "use @p_lib_Calc_go[U8]()\n"
+    "use @own_go[U8]()\n"
+    "use @Own_fail[U8]()\n"
+    "use @Own_generic[U8]()\n"
+    "use @Own_create[U8]()\n"
+    "use @Own_Go[U8]()\n"
+    "primitive \\c_api\\ Own\n"
+    "  fun go(): U8 => 1\n"
+    "  fun fail(): U8 ? => error\n"
+    "  fun generic[A: Any val](): U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ExportNamesTest, DeclaresCFunctionWithNameOfMethodThatAlwaysReturns)
+{
+  const char* src =
+    "use @Own_jump[U8](x: Bool)\n"
+    "primitive \\c_api\\ Own\n"
+    "  fun jump(x: Bool): U8 => if x then return 1 else return 2 end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, CLASH("jump", "Own_jump"));
+}
+
+
+// C can't call a compile_intrinsic method.
+TEST_F(ExportNamesTest, DeclaresCFunctionWithNameOfIntrinsicMethod)
+{
+  const char* src =
+    "use @Ptr_is_null[Bool](p: Pointer[U8] tag)\n"
+    "type \\c_api\\ Ptr is Pointer[U8]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
 }
 
 

@@ -322,12 +322,97 @@ void genexport_each(ast_t* module, c_export_fn fn, void* arg, pass_opt_t* opt)
   }
 }
 
+// A C function that the program declares with `use @`.
+typedef struct c_decl_t
+{
+  const char* name;
+  ast_t* decl;
+} c_decl_t;
+
+static size_t c_decl_hash(c_decl_t* d)
+{
+  return ponyint_hash_ptr(d->name);
+}
+
+static bool c_decl_cmp(c_decl_t* a, c_decl_t* b)
+{
+  return a->name == b->name;
+}
+
+static void c_decl_free(c_decl_t* d)
+{
+  POOL_FREE(c_decl_t, d);
+}
+
+DECLARE_HASHMAP(c_decls, c_decls_t, c_decl_t);
+DEFINE_HASHMAP(c_decls, c_decls_t, c_decl_t, c_decl_hash, c_decl_cmp,
+  c_decl_free);
+
+static ast_t* find_c_decl(c_decls_t* decls, const char* name)
+{
+  c_decl_t key = {name, NULL};
+  size_t index = HASHMAP_UNKNOWN;
+  c_decl_t* found = c_decls_get(decls, &key, &index);
+  return (found != NULL) ? found->decl : NULL;
+}
+
+// Add the first declaration of each C function in the program. This ignores the
+// condition of a `use`, so that a program has the same errors on every
+// platform.
+static void add_c_decls(c_decls_t* decls, ast_t* program, pass_opt_t* opt)
+{
+  for(ast_t* module = ast_child(program); module != NULL;
+    module = ast_sibling(module))
+  {
+    // The last file of a package comes first in the AST. Go backwards, so that
+    // the first declaration is the one in the first file.
+    for(ast_t* file = ast_childlast(module); file != NULL;
+      file = ast_previous(file))
+    {
+      for(ast_t* use = ast_child(file); use != NULL; use = ast_sibling(use))
+      {
+        if(ast_id(use) != TK_USE)
+          continue;
+
+        ast_t* decl = ast_childidx(use, 1);
+
+        if(ast_id(decl) != TK_FFIDECL)
+          continue;
+
+        // The name in the AST starts with an @.
+        const char* name = stringtab(opt->strtab,
+          ast_name(ast_child(decl)) + 1);
+
+        if(find_c_decl(decls, name) != NULL)
+          continue;
+
+        c_decl_t* d = POOL_ALLOC(c_decl_t);
+        d->name = name;
+        d->decl = decl;
+        c_decls_put(decls, d);
+      }
+    }
+  }
+}
+
 typedef struct check_state_t
 {
   ast_t* module;
+  ast_t* export_decl;
+  c_decls_t* c_decls;
   size_t count;
   bool ok;
 } check_state_t;
+
+static bool is_intrinsic(ast_t* fun)
+{
+  AST_GET_CHILDREN(fun, cap, id, typeparams, params, result, guard, can_error,
+    body);
+
+  // A method that returns None has a None after the compile_intrinsic.
+  ast_t* first = ast_child(body);
+  return (first != NULL) && (ast_id(first) == TK_COMPILE_INTRINSIC);
+}
 
 static void check_method(const c_export_t* method, void* arg, pass_opt_t* opt)
 {
@@ -345,12 +430,40 @@ static void check_method(const c_export_t* method, void* arg, pass_opt_t* opt)
     ast_error_continue(opt->check.errors, method->member,
       "give the method a different name");
     state->ok = false;
+    return;
+  }
+
+  // A compile_intrinsic method has no C function.
+  if(is_intrinsic(method->fun->ast))
+    return;
+
+  ast_t* c_decl = find_c_decl(state->c_decls, symbol);
+
+  if(c_decl != NULL)
+  {
+    errors_t* errors = opt->check.errors;
+    ast_error(errors, state->export_decl, "the C function for this type's "
+      "method '%s' has the same name as a C function that the program "
+      "declares: '%s'", method->method_name, symbol);
+    ast_error_continue(errors, c_decl, "the other C function is declared here");
+
+    if(ast_id(state->export_decl) == TK_TYPE)
+      ast_error_continue(errors, state->export_decl,
+        "give the type alias a different name");
+    else
+      ast_error_continue(errors, state->export_decl,
+        "give the type or the method a different name");
+
+    ast_error_continue(errors, c_decl, "if '%s' is meant to be the Pony method "
+      "here, remove this declaration and call the method from Pony", symbol);
+    state->ok = false;
   }
 }
 
 // Whether the \c_api\ declaration `decl` in `module` can be exported. Reports
 // an error if it can't.
-static bool check_export(ast_t* module, ast_t* decl, pass_opt_t* opt)
+static bool check_export(ast_t* module, ast_t* decl, c_decls_t* c_decls,
+  pass_opt_t* opt)
 {
   ast_t* type = export_type(decl, opt);
   const char* not_exportable = NULL;
@@ -376,7 +489,7 @@ static bool check_export(ast_t* module, ast_t* decl, pass_opt_t* opt)
     return false;
   }
 
-  check_state_t state = {module, 0, true};
+  check_state_t state = {module, decl, c_decls, 0, true};
   each_method(decl, check_method, &state, opt);
 
   if(state.count == 0)
@@ -393,6 +506,9 @@ static bool check_export(ast_t* module, ast_t* decl, pass_opt_t* opt)
 static bool check_exports(ast_t* program, pass_opt_t* opt)
 {
   bool ok = true;
+  c_decls_t c_decls;
+  c_decls_init(&c_decls, 64);
+  add_c_decls(&c_decls, program, opt);
 
   for(ast_t* module = ast_child(program); module != NULL;
     module = ast_sibling(module))
@@ -403,12 +519,14 @@ static bool check_exports(ast_t* program, pass_opt_t* opt)
       for(ast_t* node = ast_child(file); node != NULL;
         node = ast_sibling(node))
       {
-        if(is_exported(node, opt) && !check_export(module, node, opt))
+        if(is_exported(node, opt) &&
+          !check_export(module, node, &c_decls, opt))
           ok = false;
       }
     }
   }
 
+  c_decls_destroy(&c_decls);
   return ok;
 }
 

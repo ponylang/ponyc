@@ -3552,9 +3552,9 @@ static void gen_wrapper_for_method(const c_export_t* method, void* arg,
   const char* symbol = genname_export(state->module, method->type_name,
     method->method_name, opt->strtab);
 
-  // A C function that the program declares can have the same name.
-  if(LLVMGetNamedFunction(c->module, symbol) != NULL)
-    return;
+  // genexport_header rejects a program that declares a C function with the same
+  // name.
+  pony_assert(LLVMGetNamedFunction(c->module, symbol) == NULL);
 
   ast_t* def = (ast_t*)ast_data(method->type);
   gen_export_wrapper(c, t, m, symbol, ast_id(def) == TK_PRIMITIVE);
