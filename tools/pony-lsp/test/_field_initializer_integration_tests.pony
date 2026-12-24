@@ -28,7 +28,7 @@ class \nodoc\ iso _FieldInitializerSelectionTest is UnitTest
   fun name(): String => "field_initializer/integration/selection"
 
   fun apply(h: TestHelper) =>
-    let file: _SrRange = (0, 0, 83, 21)
+    let file: _SrRange = (0, 0, 95, 7)
     let two: _SrRange = (5, 0, 19, 13)
     let two_members: _SrRange = (6, 2, 19, 13)
     _RunLspChecks(
@@ -106,6 +106,17 @@ class \nodoc\ iso _FieldInitializerSelectionTest is UnitTest
             (63, 2, 83, 21)
             (62, 0, 83, 21)
             file ]
+          where exactly = true)
+        // `n` in `captured`, in an actor literal that captures a variable
+        _SelectionRangeChainChecker(
+          (90, 10),
+          [ (90, 10, 90, 11)
+            (89, 8, 93, 11)
+            (88, 6, 93, 11)
+            (87, 4, 95, 7)
+            (86, 2, 95, 7)
+            (85, 0, 95, 7)
+            file ]
           where exactly = true) ])
 
 class \nodoc\ iso _FieldInitializerOutlineTest is UnitTest
@@ -175,4 +186,8 @@ class \nodoc\ iso _FieldInitializerFoldingTest is UnitTest
             (65, 68)
             (72, 79) // `actor_literal`
             (74, 77) // in `nested`
+            (85, 94)
+            (86, 94)
+            (87, 94)
+            (89, 92) // in `captured`
           ])])

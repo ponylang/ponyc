@@ -81,13 +81,18 @@ primitive FieldInitializer
 
   fun _in_constructor(constructor: AST, field: Position): (AST | None) =>
     try
+      // In the constructor of an object literal, the assignments of captured
+      // variables come before the copies.
+      let generated =
+        DocumentSymbols.is_synthetic_entity(
+          Members.entity_of(constructor) as AST)
       for statement in constructor(7)?.children() do
         match _initializer(statement)
         | let initializer: AST =>
           if statement.position() == field then return initializer end
         else
-          // The copies come before the code of the constructor.
-          return None
+          // The copies come before the code of any other constructor.
+          if not generated then return None end
         end
       end
     end

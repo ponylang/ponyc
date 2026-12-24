@@ -82,3 +82,15 @@ class _WithLiterals
 
   new create() => None
   new other() => None
+
+class _WithCapture
+  fun apply(n: U8): Any tag =>
+    object
+      let captured: U8 =
+        if n > 1 then
+          n
+        else
+          1
+        end
+      be run() => None
+    end
