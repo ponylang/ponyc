@@ -565,6 +565,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix slow type checking of values whose type comes from nested type aliases ([PR #8600](https://github.com/ponylang/ponyc/pull/8600))
 - Fix `pony-agent-server` crash when inspecting an expression without a value ([PR #8595](https://github.com/ponylang/ponyc/pull/8595))
 - Fix valid uses of `this` rejected in constructors that set every field ([PR #8605](https://github.com/ponylang/ponyc/pull/8605))
+- Fix compiler crash when an `iftype` condition rules out a type parameter's capability ([PR #8604](https://github.com/ponylang/ponyc/pull/8604))
 
 ### Added
 
