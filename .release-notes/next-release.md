@@ -6844,7 +6844,7 @@ actor D
   fun _final() => _c.ping[U8]()
 ```
 
-When a guard depends on a type parameter that is still open, such as generic code that calls `ping[X]()` with its own `X`, `ponyc` counts the specialization as one the call can run.
+When a guard depends on a type parameter that is still open, such as generic code that calls `ping[X]()` with its own `X`, `ponyc` counts the specialization as one the call can run. If the generic code is called while a field is consumed, the check of that field also uses the type arguments of that call, so it can leave the specialization out.
 
 A `\noalloc\` method can now call a `\noalloc\` specialization when the call can't run a default that isn't `\noalloc\`. `ponyc` used to reject this program because the default isn't `\noalloc\`, although `work[U8]` never runs it:
 
@@ -13543,7 +13543,7 @@ The body of the loop in `unused_condition` always leaves the loop, so its `until
 
 `ponyc` also checked the default value of a parameter when the call passes a value of its own. The default doesn't run then, so it no longer causes an error or a crash.
 
-The type arguments can exclude a branch of an `iftype`. In a default value, or in a method that a type takes from a generic trait, code in that branch no longer causes an error or a crash. `ponyc` still checks both branches in three cases. The first is a call that omits an argument, if its receiver is a union or a type parameter constrained by a union, an intersection, a trait or an interface, or if the method has `iftype` specializations. The second is a condition that contains `this->`. The third is a condition that still contains a type parameter, for example as one type of a tuple, even if no type argument for it can make the condition true.
+The type arguments can exclude a branch of an `iftype`. In a default value, or in a method that a type takes from a generic trait, code in that branch no longer causes an error or a crash. `ponyc` can tell that a branch is excluded if the type arguments leave no type parameter and no `this->` in the condition. There are two exceptions, both for a call that omits an argument: its receiver is a union, or a type parameter constrained by a union, an intersection, a trait or an interface, or the method has `iftype` specializations. For those calls, and for other conditions and methods, "Fix valid calls rejected after a field's `consume`" says which branches `ponyc` leaves out.
 
 When a call on a union omits the argument, `ponyc` now checks the default of every type in the union. Before, it checked the default of only one of them, and the order of the types decided which one. The same goes for a type parameter whose constraint is a union. So this program, with `C` and `Take` as above, compiled. It is now an error, because the default in `Resets` writes a field that can be the consumed one:
 
