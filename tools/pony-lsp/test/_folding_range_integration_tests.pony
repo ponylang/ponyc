@@ -463,9 +463,9 @@ class \nodoc\ iso _FoldingRangeJoinedStringsTest is UnitTest
           "three", "JoinedStrings", (5, 2, 7, 9), (5, 6, 5, 11))
         _DocSymRangeChecker(
           "in_call", "JoinedStrings", (9, 2, 11, 10), (9, 6, 9, 13))
-        // The string starts at the `+`.
+        // The compiler makes one string of the two, at the `+`.
         _SelectionRangeChainChecker(
-          (11, 7), [(10, 13, 11, 9); (10, 4, 11, 10); (9, 2, 11, 10)]) ])
+          (11, 7), [(10, 9, 11, 9); (10, 4, 11, 10); (9, 2, 11, 10)]) ])
 
 class val _FoldingRangeChecker
   """

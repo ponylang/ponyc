@@ -19,6 +19,13 @@ void fun_defaults(ast_t* ast, pass_opt_t* opt);
 // Matched by `Literals.is_location` in `tools/pony-lsp/literals.pony`.
 #define LOCATION_ANNOTATION "ponyint_location"
 
+// The internal annotation on the sequence for a clause or a return value that
+// isn't written. It has only a `None`, and the position of the token before it.
+// Matched by `SourceText.is_added_none` in `tools/pony-lsp/source_text.pony`. If
+// the string differs, the code before an `else` that is left out ends before its
+// last token in pony-lsp.
+#define ADDED_NONE_ANNOTATION "ponyint_added_none"
+
 // The internal annotation on a TK_CALL desugared from an infix binary operator.
 #define INFIX_BINOP_ANNOTATION "ponyint_infix_binop"
 

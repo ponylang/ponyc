@@ -90,7 +90,6 @@ class \nodoc\ iso _FieldInitializerSelectionTest is UnitTest
         _SelectionRangeChainChecker(
           (52, 4),
           [ (52, 4, 52, 5)
-            (51, 24, 52, 5)
             (51, 24, 54, 3)
             (51, 2, 57, 5)
             (51, 2, 60, 21)
@@ -270,7 +269,6 @@ class \nodoc\ iso _FieldInitializerObjectLiteralTest is UnitTest
         _SelectionRangeChainChecker(
           (31, 25),
           [ (31, 25, 31, 26)
-            (31, 25, 31, 28)
             (31, 25, 31, 30)
             (31, 21, 31, 30)
             (31, 17, 31, 42)
@@ -374,8 +372,7 @@ class \nodoc\ iso _FieldInitializerAddedNodesTest is UnitTest
       [ // `object` of a literal in a variable
         _SelectionRangeChainChecker(
           (2, 12),
-          [ (2, 12, 2, 18)
-            (2, 12, 6, 7)
+          [ (2, 12, 6, 7)
             (2, 4, 6, 7)
             (2, 4, 7, 5)
             (1, 2, 7, 5)
@@ -443,7 +440,6 @@ class \nodoc\ iso _FieldInitializerAddedNodesTest is UnitTest
         _SelectionRangeChainChecker(
           (17, 8),
           [ (17, 8, 17, 9)
-            (17, 8, 17, 11)
             (17, 8, 17, 13)
             (16, 6, 17, 13)
             (15, 12, 18, 7)
@@ -456,7 +452,6 @@ class \nodoc\ iso _FieldInitializerAddedNodesTest is UnitTest
         _SelectionRangeChainChecker(
           (22, 18),
           [ (22, 18, 22, 19)
-            (22, 18, 22, 21)
             (22, 18, 22, 23)
             (22, 6, 22, 23)
             (21, 12, 24, 7)
@@ -468,8 +463,7 @@ class \nodoc\ iso _FieldInitializerAddedNodesTest is UnitTest
         // `{`, where the constructor of a lambda is
         _SelectionRangeChainChecker(
           (27, 12),
-          [ (27, 12, 27, 13)
-            (27, 12, 29, 5)
+          [ (27, 12, 29, 5)
             (27, 4, 29, 5)
             (26, 2, 29, 5)
             (0, 0, 32, 52)
@@ -479,7 +473,6 @@ class \nodoc\ iso _FieldInitializerAddedNodesTest is UnitTest
         _SelectionRangeChainChecker(
           (27, 31),
           [ (27, 31, 27, 32)
-            (27, 31, 27, 34)
             (27, 31, 27, 36)
             (27, 12, 29, 5)
             (27, 4, 29, 5)
@@ -510,8 +503,7 @@ class \nodoc\ iso _FieldInitializerAddedNodesTest is UnitTest
         // `object` of a literal without methods, where its members are
         _SelectionRangeChainChecker(
           (10, 12),
-          [ (10, 12, 10, 18)
-            (10, 12, 12, 7)
+          [ (10, 12, 12, 7)
             (10, 4, 12, 7)
             (9, 2, 12, 7)
             (0, 0, 32, 52)
@@ -527,7 +519,9 @@ class \nodoc\ iso _FieldInitializerAddedNodesTest is UnitTest
         // the `:` of a type parameter, which the type of the literal has too
         _SelectionRangeChainChecker(
           (46, 15),
-          [ (46, 2, 49, 7)
+          [ (46, 14, 46, 24)
+            (46, 13, 46, 25)
+            (46, 2, 49, 7)
             (43, 0, 55, 7)
             (0, 0, 55, 7) ]
           where exactly = true)

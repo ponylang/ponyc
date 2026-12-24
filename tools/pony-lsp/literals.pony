@@ -136,34 +136,53 @@ primitive Literals
       false
     end
 
-  fun is_added(member: AST box): Bool =>
+  fun is_added(ast: AST box): Bool =>
     """
-    Return whether the compiler added `member` to the type that it made for a
-    literal: the constructor, or the field of a variable that the literal uses.
+    Return whether the compiler added `ast` to the type that it made for a
+    literal: the constructor, the field of a variable that the literal uses,
+    the `eq` and `ne` of a primitive, or the copies of the type parameters
+    around the literal. In the type for a partial application or a `__loc`, it
+    added every member.
     """
-    try
-      let entity = Members.entity_of(member) as AST
-      if not DocumentSymbols.is_synthetic_entity(entity) then return false end
-    else
-      return false
+    let is_type_parameters = ast.id() == TokenIds.tk_typeparams()
+    let parent =
+      if is_type_parameters then ast.parent() else Members.entity_of(ast) end
+    let entity =
+      match parent
+      | let ast': AST if DocumentSymbols.is_synthetic_entity(ast') => ast'
+      else
+        return false
+      end
+    if
+      is_type_parameters or is_partial_application(entity) or
+      is_location(entity)
+    then
+      return true
     end
-    if member.id() == TokenIds.tk_new() then
-      not is_written_constructor(member)
+    if ast.id() == TokenIds.tk_new() then
+      not is_written_constructor(ast)
+    elseif FieldInitializer.is_field(ast) then
+      is_implicit_capture(ast)
     else
-      FieldInitializer.is_field(member) and is_implicit_capture(member)
+      // Matches `AST_FLAG_SYNTHESIZED` in `src/libponyc/ast/ast.h`. If the
+      // value differs, the selection from an `object` or a `{` can start with
+      // only that.
+      @ast_checkflag(ast.raw, 0x20000000) != 0
     end
 
-  fun is_added_argument(ast: AST box): Bool =>
+  fun passes_value(ast: AST box): Bool =>
     """
     Return whether `ast` is an argument that the compiler added to the call of
-    the constructor, for a variable that the literal uses. It is at the first
-    use of the variable.
+    the constructor. It has the value of a variable that the literal uses, or of
+    a field with an initializer, and is at the first use of the variable or at
+    the initializer.
     """
-    // Matches `NAMED_CAPTURE_ANNOTATION` in `src/libponyc/expr/lambda.h`. If
-    // the string differs, the selection grows from that use to the whole
-    // literal.
+    // Matches `NAMED_CAPTURE_ANNOTATION` and `LITERAL_FIELD_BINDING_ANNOTATION`
+    // in `src/libponyc/expr/lambda.h`. If a string differs, the selection grows
+    // from there to the whole literal.
     try
-      ast.has_annotation("ponyint_named_capture") and
+      (ast.has_annotation("ponyint_named_capture") or
+        ast.has_annotation("ponyint_literal_field_binding")) and
         ((ast.parent() as AST).id() == TokenIds.tk_positionalargs())
     else
       false

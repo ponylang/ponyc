@@ -75,7 +75,10 @@ primitive FieldInitializer
         var last: (AST | None) = None
         for child in block.children() do
           match _literal_field(child)
-          | let found: AST if found == field => return child(1)?
+          // A literal in the field of a type with two constructors has two
+          // copies, and `field` can be in either.
+          | let found: AST if found.position() == field.position() =>
+            return child(1)?
           end
           last = child
         end
