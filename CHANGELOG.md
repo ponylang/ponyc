@@ -681,6 +681,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Reject `iso` and `trn` values in `with` blocks ([PR #8523](https://github.com/ponylang/ponyc/pull/8523))
 - Compile C shims with more of the platform's defaults ([PR #8541](https://github.com/ponylang/ponyc/pull/8541))
 - Give each package its own C headers for `\c_api\` types ([PR #8574](https://github.com/ponylang/ponyc/pull/8574))
+- Report an error when a C function has the same name as a `\c_api\` method ([PR #8585](https://github.com/ponylang/ponyc/pull/8585))
 
 ## [0.78.2] - 2026-11-12
 
