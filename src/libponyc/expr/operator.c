@@ -909,7 +909,7 @@ static bool viewpoint_changed_type(pass_opt_t* opt, ast_t* expr,
         return true;
       }
 
-      ast_t* reified = deferred_reify(find, field_def, opt);
+      ast_t* reified = deferred_reify_for_check(find, field_def, opt);
       ast_t* f_type = ast_childidx(reified, 1);
 
       bool changed = !is_eqtype(f_type, r_type, NULL, opt);

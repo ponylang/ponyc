@@ -1039,9 +1039,9 @@ TEST_F(ReachTest, SameTypesAreOneRunTimeType)
 }
 
 // The type of Main's call is copied from Z before ponyc simplifies the types in
-// Z, so the union in it still has two members. A Box of that union holds a
-// pointer, and a Box[U8] doesn't.
-TEST_F(ReachTest, TypesWithDifferentLayoutsAreDifferentRunTimeTypes)
+// Z, so the union in it still has two members. Both are the same machine word,
+// so a Box of that union is a Box[U8].
+TEST_F(ReachTest, UnionOfOneMachineWordIsThatMachineWord)
 {
   const char* src =
     "class Box[X]\n"
@@ -1061,10 +1061,10 @@ TEST_F(ReachTest, TypesWithDifferentLayoutsAreDifferentRunTimeTypes)
     ASSERT_NE(reach_type(compile->reach, type_of(name), &opt), (void*)NULL)
       << name;
 
-  EXPECT_FALSE(reach_same_type(
+  EXPECT_TRUE(reach_same_type(
     reach_type(compile->reach, type_of("word"), &opt),
     reach_type(compile->reach, type_of("union"), &opt)));
-  EXPECT_FALSE(reach_same_type(
+  EXPECT_TRUE(reach_same_type(
     reach_type(compile->reach, type_of("word_in_tuple"), &opt),
     reach_type(compile->reach, type_of("union_in_tuple"), &opt)));
 }
@@ -1838,10 +1838,10 @@ TEST_F(ReachTest, DifferentTupleParametersGiveDifferentMangledNames)
   EXPECT_EQ(mangled(t1, "two"),
     "val_two_2ToCo2ToCo.t2_A_val_U8_val..t2_B_val_U8_val.");
 
-  // A forwarding method doesn't box these arguments. A boxed number is unboxed
-  // as the type that it goes to.
-  EXPECT_EQ(mangled(t1, "number"), "val_number_oo");
-  EXPECT_EQ(mangled(t2, "number"), "val_number_oo");
+  // A union of one machine word is passed as the word. A forwarding method
+  // doesn't box the others.
+  EXPECT_EQ(mangled(t1, "number"), "val_number_Co");
+  EXPECT_EQ(mangled(t2, "number"), "val_number_So");
   EXPECT_EQ(mangled(t1, "plain"), "val_plain_oo");
   EXPECT_EQ(mangled(t2, "plain"), "val_plain_oo");
   EXPECT_EQ(mangled(t1, "union"), "val_union_oo");

@@ -94,6 +94,8 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
   bool internal);
 
 static reach_type_t* add_type(reach_t* r, ast_t* type, pass_opt_t* opt);
+static reach_type_t* add_stored_type(reach_t* r, ast_t* type,
+  pass_opt_t* opt);
 
 static bool use_specialization(deferred_reification_t* fun, pass_opt_t* opt);
 
@@ -578,6 +580,8 @@ static reach_method_name_t* add_method_name(reach_type_t* t, const char* name,
 static void set_param_type(reach_t* r, reach_param_t* param, ast_t* type,
   pass_opt_t* opt)
 {
+  // A type that is combined from several methods can be a new union.
+  type_use_words(&type);
   ast_set_scope(type, NULL);
   param->ast = type;
   param->type = add_type(r, type, opt);
@@ -1254,6 +1258,12 @@ static callable_t* union_callable(callable_t** members, size_t count,
 
   c->conflict = c->conflict || !has_objects;
   return c;
+}
+
+ast_t* reach_declared_result(reach_method_t* m, pass_opt_t* opt)
+{
+  return (m->combined_result != NULL) ? ast_dup(m->combined_result) :
+    deferred_reify_for_check(m->fun, ast_childidx(m->fun->ast, 4), opt);
 }
 
 // Gives m the parameters, result and partiality of the methods in `list`.
@@ -2979,6 +2989,7 @@ static void add_fields(reach_t* r, reach_type_t* t, pass_opt_t* opt)
         bool embed = t->fields[index].embed = ast_id(member) == TK_EMBED;
         t->fields[index].ast = reify(ast_type(member), typeparams, typeargs,
           opt, true);
+        type_use_words(&t->fields[index].ast);
         ast_setpos(t->fields[index].ast, NULL, ast_line(name), ast_pos(name));
         t->fields[index].type = add_type(r, type, opt);
 
@@ -3800,6 +3811,16 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
 
 static reach_type_t* add_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 {
+  // A type from deferred_reify has its words already. A type argument, a
+  // combined result and the type of a C function don't.
+  ast_t* stored = type_with_words(type);
+  reach_type_t* t = add_stored_type(r, (stored != NULL) ? stored : type, opt);
+  ast_free_unattached(stored);
+  return t;
+}
+
+static reach_type_t* add_stored_type(reach_t* r, ast_t* type, pass_opt_t* opt)
+{
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
@@ -3844,7 +3865,7 @@ ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
   if(eq != NULL)
   {
     ast_t* param = ast_child(ast_childidx(eq->ast, 3));
-    ast_t* r_type = deferred_reify(eq, ast_childidx(param, 1), opt);
+    ast_t* r_type = deferred_reify_for_check(eq, ast_childidx(param, 1), opt);
     ast_free_unattached(pattern_type);
     deferred_reify_free(eq);
     return r_type;
@@ -3855,8 +3876,9 @@ ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
   pony_assert(eq != NULL);
 
   ast_t* param = ast_child(ast_childidx(eq->ast, 3));
-  ast_t* param_type = deferred_reify(eq, ast_childidx(param, 1), opt);
-  ast_t* r_type = deferred_reify(reify, param_type, opt);
+  ast_t* param_type = deferred_reify_for_check(eq, ast_childidx(param, 1),
+    opt);
+  ast_t* r_type = deferred_reify_for_check(reify, param_type, opt);
 
   ast_free_unattached(param_type);
   deferred_reify_free(eq);
@@ -4538,10 +4560,13 @@ reach_type_t* reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 {
   pony_assert(type != NULL);
 
-  // Unfold type aliases so the name matches the reach table entry.
-  ast_t* unfolded = NULL;
+  // Use the words, as add_type does, and unfold type aliases, so the name
+  // matches the reach table entry.
+  ast_t* unfolded = type_with_words(type);
 
-  if(ast_id(type) == TK_TYPEALIASREF)
+  if(unfolded != NULL)
+    type = unfolded;
+  else if(ast_id(type) == TK_TYPEALIASREF)
   {
     unfolded = typealias_unfold(type);
 
@@ -4789,12 +4814,14 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
     param = ast_sibling(param);
   }
 
-  f->combined_result = deferred_reify(reify, result, opt);
+  f->combined_result = deferred_reify_for_check(reify, result, opt);
 
   if(args != NULL)
   {
+    ast_t* mine = reach_declared_result(m, opt);
     ast_t* checked = f->combined_result;
-    f->combined_result = type_for_call(NULL, m->result->ast, checked, opt);
+    f->combined_result = type_for_call(NULL, mine, checked, opt);
+    ast_free_unattached(mine);
     ast_free_unattached(checked);
   }
 

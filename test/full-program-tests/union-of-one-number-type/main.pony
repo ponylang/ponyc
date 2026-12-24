@@ -1,6 +1,6 @@
 // `U8 ref` and `U8 val` aren't subtypes of each other, so a union of them keeps
-// both. A value of the union is a pointer to a boxed number, and a `U8 box` is
-// the number itself.
+// both. A value of the union still has to be stored and passed like a `U8 box`,
+// as the number itself.
 trait val T
   fun f(x: (U8 ref | U8 val)): U8 box
 

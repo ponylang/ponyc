@@ -1151,12 +1151,13 @@ static bool ends_sequence(compile_t* c, ast_t* stmt, ast_t* result,
   return true;
 }
 
-// The declared result type of m, with its capability. Free it with
-// ast_free_unattached.
+// The declared result type of m as it's stored, with its capability. Free it
+// with ast_free_unattached.
 static ast_t* result_type(compile_t* c, reach_method_t* m)
 {
-  return (m->combined_result != NULL) ? ast_dup(m->combined_result) :
-    deferred_reify(m->fun, ast_childidx(m->fun->ast, 4), c->opt);
+  ast_t* type = reach_declared_result(m, c->opt);
+  type_use_words(&type);
+  return type;
 }
 
 // True if the collector can trace m's result. If it can't, a copy of m doesn't

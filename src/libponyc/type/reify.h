@@ -83,13 +83,45 @@ void deferred_reify_add_method_typeparams(deferred_reification_t* deferred,
  * inherited method, and the first member is the type argument. The caller frees
  * the result with ast_free_unattached.
  */
+ast_t* deferred_reify_for_check(deferred_reification_t* deferred, ast_t* ast,
+  pass_opt_t* opt);
+
+/**
+ * If `type` is a union whose members are all one machine word, or an alias for
+ * such a union or for a machine word, that word as a `val`. Otherwise NULL. The
+ * members can have different capabilities. The caller frees the result.
+ */
+ast_t* type_one_word(ast_t* type);
+
+/**
+ * Replaces each union in `*astp` that has a type_one_word by that word: `*astp`
+ * itself, a member of a union and an element of a tuple. Aliases around such a
+ * union are unfolded. Type arguments stay as they are.
+ *
+ * A machine word is stored in place, and a union as a pointer. The type checker
+ * treats (U8 | U8) and U8 as one type, so both have to be stored in place. The
+ * capabilities don't count, because a viewpoint or a `!` can change them.
+ */
+void type_use_words(ast_t** astp);
+
+/**
+ * A copy of `type` after type_use_words, or NULL if that changes nothing. The
+ * caller frees the result.
+ */
+ast_t* type_with_words(ast_t* type);
+
+/**
+ * deferred_reify_for_check, and then type_use_words. Reach and code generation
+ * use this for how a value is stored. Use deferred_reify_for_check for which
+ * values a type accepts, in the type checker and in a match.
+ */
 ast_t* deferred_reify(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt);
 
 /**
- * deferred_reify, but intersections stay as they are. Use this for the subject
- * and the supertype of an iftype condition or a method guard. A condition needs
- * the exact capability of each member, so `C val` doesn't meet
+ * deferred_reify_for_check, but intersections stay as they are. Use this for
+ * the subject and the supertype of an iftype condition or a method guard. A
+ * condition needs the exact capability of each member, so `C val` doesn't meet
  * `(C val & I box)`, although it is a subtype of both members.
  */
 ast_t* deferred_reify_keep_isects(deferred_reification_t* deferred, ast_t* ast,

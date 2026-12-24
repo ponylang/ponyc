@@ -2552,14 +2552,11 @@ TEST_F(BareTest, BareLambda_OtherSignatureInAMethodOfAnInterface)
 
 TEST_F(BareTest, BareLambda_EquivalentSignatureInAnotherForm)
 {
-  // P[U32] is (U32 | U32 box), which is a pointer. The U32 box that it is
-  // equivalent to is a machine word. The same goes for the tuples. A result
-  // type None is void, and the equivalent union is a pointer.
+  // Q[(U32, (U8 | None))] is a union of two tuples, which is a pointer. The
+  // tuple that it is equivalent to is stored in place. A result type None is
+  // void, and the equivalent union is a pointer.
   const char* bodies[] =
   {
-    "let f: @{(U32): P[U32]} = @{(n: U32): U32 box => n}",
-    "let f: @{(P[U32]): None} = @{(n: U32 box): None => None}",
-    "let f: @{(U8, P[U32]): None} = @{(a: U8, n: U32 box): None => None}",
     "let f: @{(): Q[(U32, (U8 | None))]} =\n"
     "      @{(): (U32, (U8 | None)) => (1, None)}",
     "let f: @{(): R[None]} = @{(): None box => None}",
@@ -2569,7 +2566,6 @@ TEST_F(BareTest, BareLambda_EquivalentSignatureInAnotherForm)
   for(size_t i = 0; bodies[i] != NULL; i++)
   {
     std::string src = std::string(
-      "type P[A] is (A | U32 box)\n"
       "type Q[A] is (A | (U32, None))\n"
       "type R[A] is (A | None box)\n"
       "actor Main\n"
@@ -2581,6 +2577,33 @@ TEST_F(BareTest, BareLambda_EquivalentSignatureInAnotherForm)
     SetUp();
     TEST_ERROR(src.c_str(), "can't compile this bare lambda: the program also "
       "uses an equivalent bare lambda type");
+  }
+}
+
+
+TEST_F(BareTest, BareLambda_UnionOfOneMachineWordIsPassedAsTheWord)
+{
+  // P[U32] is (U32 | U32 box), and each member is the machine word U32.
+  const char* bodies[] =
+  {
+    "let f: @{(U32): P[U32]} = @{(n: U32): U32 box => n}",
+    "let f: @{(P[U32]): None} = @{(n: U32 box): None => None}",
+    "let f: @{(U8, P[U32]): None} = @{(a: U8, n: U32 box): None => None}",
+    NULL
+  };
+
+  for(size_t i = 0; bodies[i] != NULL; i++)
+  {
+    std::string src = std::string(
+      "type P[A] is (A | U32 box)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    ") + bodies[i] + "\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
   }
 }
 

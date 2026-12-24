@@ -456,13 +456,16 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
 
     case TK_MATCH_CAPTURE:
     case TK_MATCH_DONTCARE:
-      leaf_type = deferred_reify(c->frame->reify, ast_type(pattern), c->opt);
+      leaf_type = deferred_reify_for_check(c->frame->reify, ast_type(pattern),
+        c->opt);
 
       if(!prefix_check_leaf(c, prefix, slotp, leaf_type))
       {
         ast_free_unattached(leaf_type);
         return match_never(c, next_block);
       }
+
+      type_use_words(&leaf_type);
 
       if((ast_id(pattern) == TK_MATCH_CAPTURE) &&
         (gen_localdecl(c, pattern) == NULL))
@@ -487,6 +490,8 @@ static match_result_t dynamic_tuple_element(compile_t* c, LLVMValueRef ptr,
         ast_free_unattached(leaf_type);
         return match_never(c, next_block);
       }
+
+      type_use_words(&leaf_type);
       break;
   }
 
@@ -1028,6 +1033,8 @@ static match_result_t static_value(compile_t* c, LLVMValueRef value,
     return match_never(c, next_block);
   }
 
+  type_use_words(&param_type);
+
   if(!is_subtype_ignore_cap(type, param_type, NULL, c->opt))
   {
     // An unboxed tuple that matches `param_type` elementwise without being a
@@ -1074,14 +1081,16 @@ static match_result_t static_capture(compile_t* c, LLVMValueRef value,
   LLVMBasicBlockRef next_block)
 {
   // The pattern is a capture. Make sure we are the right type, then assign.
-  ast_t* pattern_type = deferred_reify(c->frame->reify, ast_type(pattern),
-    c->opt);
+  ast_t* pattern_type = deferred_reify_for_check(c->frame->reify,
+    ast_type(pattern), c->opt);
 
   if(!prefix_check_leaf(c, prefix, slotp, pattern_type))
   {
     ast_free_unattached(pattern_type);
     return match_never(c, next_block);
   }
+
+  type_use_words(&pattern_type);
 
   bool is_sub = is_subtype_ignore_cap(type, pattern_type, NULL, c->opt);
   reach_type_t* t = is_sub ? NULL : reach_type(c->reach, type, c->opt);
@@ -1236,7 +1245,10 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     ast_free_unattached(type);
   }
 
-  ast_t* match_type = deferred_reify(reify, ast_type(match_expr), c->opt);
+  // Whether a case can match depends on capabilities, so it's decided with the
+  // type that the type checker used. match_type says how the value is stored.
+  ast_t* checked_type = deferred_reify_for_check(reify, ast_type(match_expr),
+    c->opt);
 
   // A call whose method declares a narrower machine word or tuple result than
   // the call is matched as that narrower type, so the value isn't boxed to the
@@ -1256,16 +1268,20 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
 
     if(narrow != NULL)
     {
-      ast_free_unattached(match_type);
-      match_type = narrow;
+      ast_free_unattached(checked_type);
+      checked_type = narrow;
     }
   } else {
     match_value = gen_expr(c, match_expr);
   }
 
+  ast_t* match_type = ast_dup(checked_type);
+  type_use_words(&match_type);
+
   if((match_value == NULL) || (match_value == GEN_NOVALUE))
   {
     ast_free_unattached(match_type);
+    ast_free_unattached(checked_type);
     return match_value;
   }
 
@@ -1313,9 +1329,9 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     codegen_pushscope(c, the_case);
 
     bool ok = true;
-    ast_t* full_pattern_type = deferred_reify(reify, ast_type(the_case),
-      c->opt);
-    matchtype_t full_match = is_matchtype_with_consumed_pattern(match_type,
+    ast_t* full_pattern_type = deferred_reify_for_check(reify,
+      ast_type(the_case), c->opt);
+    matchtype_t full_match = is_matchtype_with_consumed_pattern(checked_type,
       full_pattern_type, NULL, c->opt);
     ast_free_unattached(full_pattern_type);
 
@@ -1325,7 +1341,7 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
 
     if(full_match != MATCHTYPE_ACCEPT)
     {
-      prefix.root_type = match_type;
+      prefix.root_type = checked_type;
       prefix.root_prefix = ast_from(pattern, TK_DONTCARETYPE);
       prefixp = &prefix;
       slotp = &prefix.root_prefix;
@@ -1374,6 +1390,7 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     if(!ok)
     {
       ast_free_unattached(match_type);
+      ast_free_unattached(checked_type);
       return NULL;
     }
 
@@ -1382,6 +1399,7 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
   }
 
   ast_free_unattached(match_type);
+  ast_free_unattached(checked_type);
 
   // Else body.
   if(else_block != NULL)

@@ -293,7 +293,8 @@ bool gencall_gc_routable(ast_t* call, reach_type_t* t, reach_method_t* m,
 // Convert a call result to the call's static type, or leave it unboxed when
 // narrow is non-NULL and the result is a machine word or tuple. When
 // narrow_reify is NULL, copy declared_result_ast into *narrow; otherwise reify
-// declared_result_ast through narrow_reify. Caller owns *narrow.
+// declared_result_ast through narrow_reify. A union of one machine word in
+// *narrow isn't replaced by the word. Caller owns *narrow.
 static LLVMValueRef finish_call_result(compile_t* c, ast_t* ast,
   LLVMValueRef r, reach_type_t* result_type, ast_t* declared_result_ast,
   deferred_reification_t* narrow_reify, ast_t** narrow)
@@ -301,7 +302,8 @@ static LLVMValueRef finish_call_result(compile_t* c, ast_t* ast,
   if((r == NULL) || (r == GEN_NOVALUE) || !is_result_needed(ast, c->opt))
     return r;
 
-  ast_t* call_type = deferred_reify(c->frame->reify, ast_type(ast), c->opt);
+  ast_t* call_type = deferred_reify_for_check(c->frame->reify, ast_type(ast),
+    c->opt);
   reach_type_t* rt = reach_type(c->reach, call_type, c->opt);
 
   compile_type_t* result_c = (compile_type_t*)result_type->c_type;
@@ -315,7 +317,7 @@ static LLVMValueRef finish_call_result(compile_t* c, ast_t* ast,
       is_subtype(declared_result_ast, call_type, NULL, c->opt)))
   {
     *narrow = (narrow_reify != NULL) ?
-      deferred_reify(narrow_reify, declared_result_ast, c->opt) :
+      deferred_reify_for_check(narrow_reify, declared_result_ast, c->opt) :
       ast_dup(declared_result_ast);
   }
   else if(rt != NULL)

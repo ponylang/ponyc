@@ -476,7 +476,7 @@ static bool member_access(pass_opt_t* opt, ast_t* ast)
     case TK_FVAR:
     case TK_FLET:
     case TK_EMBED:
-      r_find = deferred_reify(find, r_find, opt);
+      r_find = deferred_reify_for_check(find, r_find, opt);
       break;
 
     case TK_NEW:
