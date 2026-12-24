@@ -4152,8 +4152,6 @@ TEST_F(IftypeTest, PatternInLiteralThatMatchesOnlyUnderTheCondition)
   }
 }
 
-// The value of a field or a capture is checked where the literal is written,
-// with the condition. The rest of the literal's text is checked without it.
 TEST_F(IftypeTest, IftypeConditionDecidesALiteralValueOnlyWhereItIsWritten)
 {
   const char* not_a_number =
@@ -7757,6 +7755,11 @@ TEST_F(IftypeTest, NoCapabilityLeftInLiteralIsStillATrn)
     "    let c: C iso = x(consume a) end",
     "(a: A) => iftype A <: (C box & T #read) then\n"
     "    let x = {(b: A!): A! => b}\n"
+    "    let c: C val = x(a) end",
+
+    // A C trn takes this branch.
+    "(a: A) => iftype A! <: (C box & T #read) then\n"
+    "    let x = {(b: A!): A! => b}\n"
     "    let c: C val = x(a) end"
   };
 
@@ -7766,6 +7769,415 @@ TEST_F(IftypeTest, NoCapabilityLeftInLiteralIsStillATrn)
     TearDown();
     SetUp();
     TEST_ERROR(no_capability_left(method).c_str(), not_subtype);
+  }
+}
+
+// `body` in the branch of an iftype whose condition narrows the type parameter
+// `A`, in a method of a `kind`.
+static std::string literal_in_branch(const char* constraint,
+  const char* condition, const char* body, const char* kind = "primitive")
+{
+  return std::string("trait T\n"
+    "class C is T\n"
+    "class H[X: Any #any]\n"
+    "interface J[X: C val]\n"
+    "primitive Q\n"
+    "  fun size[X: Any #any](): U8 => 3\n"
+    "  fun @bare[X: Any #any](n: U8): U8 => n\n"
+    "  fun g[B: C val](b: B) => None\n") +
+    kind + " P\n"
+    "  fun f[A: " + constraint + "](a: A!) =>\n"
+    "    iftype " + condition + " then\n"
+    "      " + body + "\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+}
+
+TEST_F(IftypeTest, LiteralWithNarrowingOutsideTheConstraint)
+{
+  const char* bodies[] =
+  {
+    "let x = {(b: A): A^ => consume b}",
+    "object let q: (A | None) = None end",
+    "let x = {(b: H[A]) => None}",
+    "object be go(b: H[A] tag) => None end",
+    "let x = {() => {(b: A): A^ => consume b}}",
+    "let x = {() => iftype A <: C box then {(b: A) => None} end}",
+    "let x = Q~size[A]()",
+    "let x = Q~bare[A]()"
+  };
+
+  const char* narrowings[][2] =
+  {
+    {"C tag", "A <: C box"},
+    {"C box", "A <: C val"},
+    {"Any tag", "A <: T box"}
+  };
+
+  for(const char* body : bodies)
+  {
+    for(const auto& narrowing : narrowings)
+    {
+      for(const char* kind : {"primitive", "trait"})
+      {
+        std::string src = literal_in_branch(narrowing[0], narrowing[1], body,
+          kind);
+        SCOPED_TRACE(src);
+        TearDown();
+        SetUp();
+        TEST_COMPILE(src.c_str());
+      }
+    }
+  }
+}
+
+TEST_F(IftypeTest, LiteralWithConstraintThatNamesANarrowing)
+{
+  // `B` isn't narrowed, but its constraint in the literal's class names the
+  // narrowed `A`.
+  const char* literals[] =
+  {
+    "{(b: B): B => b}",
+    "object let q: (B | None) = None end",
+    "let x = object fun k() => let z: (B | None) = None end\n"
+    "      {()(x) => x.k()}",
+    "@{(b: B): B => b}",
+    "let x = Q~size[B]()",
+    "let x = Q~bare[B]()"
+  };
+
+  for(const char* literal : literals)
+  {
+    std::string body = std::string("() =>\n"
+      "    iftype A <: C box then\n"
+      "      ") + literal + "\n"
+      "    end\n";
+
+    std::string prefix = "class C\n"
+      "class HA[A: C #any]\n"
+      "primitive Q\n"
+      "  fun size[X: Any #any](): U8 => 3\n"
+      "  fun @bare[X: Any #any](n: U8): U8 => n\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n";
+
+    std::string method = prefix +
+      "primitive P\n"
+      "  fun f[A: C #any, B: HA[A] ref]" + body;
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(method.c_str());
+
+    std::string trait = prefix +
+      "trait T[A: C #any, B: HA[A] ref]\n"
+      "  fun f" + body;
+
+    std::string inside = trait +
+      "class K[X: C #any, Y: HA[X] ref] is T[X, Y]";
+    TearDown();
+    SetUp();
+    TEST_COMPILE(inside.c_str());
+
+    std::string outside = trait +
+      "class K[X: C #any, Z: C #any, Y: HA[Z] ref] is T[X, Y]";
+    TearDown();
+    SetUp();
+    TEST_ERROR(outside.c_str(), "type argument is outside its constraint");
+  }
+}
+
+TEST_F(IftypeTest, NarrowingOutsideTheConstraintOfAnotherMethod)
+{
+  // The program names these, and they have type parameters of their own. No
+  // capability is left for `A` in the last two branches, but a C trn takes the
+  // one with the subject `A!`.
+  const char* narrowings[][2] =
+  {
+    {"C tag", "A <: C box"},
+    {"C trn", "A <: (C box & T #read)"},
+    {"C trn", "A! <: (C box & T #read)"}
+  };
+
+  const char* bodies[] =
+  {
+    "Q.g[A](a)",
+    "let x: (J[A] | None) = None",
+    "let x = object fun h[B: C val](b: B) => None end\n"
+    "      x.h[A](a)"
+  };
+
+  for(const auto& narrowing : narrowings)
+  {
+    for(const char* body : bodies)
+    {
+      std::string src = literal_in_branch(narrowing[0], narrowing[1], body);
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+    }
+  }
+}
+
+TEST_F(IftypeTest, NarrowingOutsideTheConstraintOfAnotherMethodInAMutationRun)
+{
+  // A mutation run marks the methods of a literal, as well as its class.
+  opt.mutate = true;
+
+  std::string src = literal_in_branch("C tag", "A <: C box",
+    "let x = object fun h[B: C val](b: B) => None end\n"
+    "      x.h[A](a)");
+  TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+}
+
+TEST_F(IftypeTest, LiteralInAMethodWithAConstraintThatNoTypeSatisfies)
+{
+  // Nothing can call `f`.
+  const char* bodies[] =
+  {
+    "let x = {(b: H[A]) => None}",
+    "let x = {(b: A) => None}",
+    "let x = object fun k(b: H[A]) => None end",
+    "let x = object\n"
+    "      fun h(): U8 iftype A <: T box => 1\n"
+    "      fun h(): U8 => 2\n"
+    "      fun k(b: H[A]) => None\n"
+    "    end"
+  };
+
+  for(const char* body : bodies)
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("trait T\n"
+      "trait T2\n"
+      "class H[X: Any #any]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "primitive P\n"
+      "  fun f[A: (T box & T2 ref)]() =>\n"
+      "    ") + body;
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(IftypeTest, LambdaTypeInAliasWithTypeArgumentOutsideTheConstraint)
+{
+  const char* uses[] =
+  {
+    "primitive P\n"
+    "  fun f[A: C ref]() => let x: (F[A] | None) = None\n",
+    "primitive P\n"
+    "  fun f[A: C ref]() => {() => let x: (F[A] | None) = None}\n",
+    "primitive P\n"
+    "  fun f[A: C #any]() =>\n"
+    "    iftype A <: C ref then let x: (F[A] | None) = None end\n",
+    "class K[A: C ref]\n"
+    "  let x: (F[A] | None) = None\n",
+    "class K[A: C ref] is F[A]\n"
+    "  fun apply(y: A): A => y\n",
+    "class K[A: C ref] is (F[A] & T)\n"
+    "  fun apply(y: A): A => y\n",
+    "trait K[A: C ref] is F[A]\n"
+  };
+
+  for(const char* use : uses)
+  {
+    SCOPED_TRACE(use);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("class C\n"
+      "trait T\n"
+      "type F[Y: C val] is {(Y): Y}\n") + use +
+      "actor Main\n"
+      "  new create(env: Env) => None";
+    TEST_ERROR(src.c_str(), "type argument is outside its constraint");
+  }
+}
+
+TEST_F(IftypeTest, LambdaTypeValidOnlyInTheBranchCantLeaveIt)
+{
+  const char* leaves = "this value is used outside the iftype, but its type is "
+    "valid only where the iftype's condition holds";
+
+  const struct
+  {
+    const char* method;
+    const char* error;
+  } cases[] =
+  {
+    {"f[A: C #any]() =>\n"
+      "    let x = iftype A <: C val then Q.make[A]() else return end\n"
+      "    let k = x()", leaves},
+    {"f[A: C #any]() =>\n"
+      "    let x = iftype A <: C val then Q.written[A]() else return end\n"
+      "    let k = x()", leaves},
+    {"f[A: C #any]() =>\n"
+      "    let x = iftype A <: C val then M[A] else return end\n"
+      "    let k = x()", leaves},
+    {"f[A: C #any]() =>\n"
+      "    iftype A <: C val then\n"
+      "      let g = Q.make[A]()\n"
+      "      let h = {()(g) => let k = g()}\n"
+      "    end", "this value can't be captured"},
+
+    // The method calls itself, so the type parameter of the lambda type is the
+    // one that the type argument narrows.
+    {"f[A: C #any, B: HA[A] #any](): ({(B): (HA[A] | None)} | None) =>\n"
+      "    let x = iftype B <: HA[C val] ref then\n"
+      "      f[C val, B]()\n"
+      "    else\n"
+      "      return None\n"
+      "    end\n"
+      "    None", leaves}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.method);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("class C\n"
+      "class HA[X: C #any]\n"
+      "class K[X: C val]\n"
+      "type F[Y: C val] is {(): (K[Y] | None)}\n"
+      "class M[Y: C val] is F[Y]\n"
+      "  new create() => None\n"
+      "  fun apply(): (K[Y] | None) => None\n"
+      "primitive Q\n"
+      "  fun make[Y: C val](): F[Y] => {(): (K[Y] | None) => None}\n"
+      "  fun written[Y: C val](): {(): (K[Y] | None)} =>\n"
+      "    {(): (K[Y] | None) => None}\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "primitive P\n"
+      "  fun ") + c.method;
+    TEST_ERROR(src.c_str(), c.error);
+  }
+}
+
+TEST_F(IftypeTest, LiteralWithSpecializationInABranchThatNeverRuns)
+{
+  // `A` has the capability of its constraint, which isn't the condition's, so
+  // the conditions are never true.
+  const char* narrowings[][2] =
+  {
+    {"C tag", "A <: C box"},
+    {"Any tag", "A <: T box"},
+    {"C box", "A <: C val"}
+  };
+
+  const char* literals[] =
+  {
+    "object\n"
+    "        fun h(): U8 iftype B <: U8 => 1\n"
+    "        fun h(): U8 => 2\n"
+    "        fun k(x: A) => None\n"
+    "      end",
+    "object is TS[B] fun k(x: A) => None end",
+    "object\n"
+    "        fun h(): U8 iftype A <: C tag => 1\n"
+    "        fun h(): U8 => 2\n"
+    "        fun k(x: H[A]) => None\n"
+    "      end"
+  };
+
+  const char* unsatisfiable = "unsatisfiable or mixed-capability intersection";
+
+  for(const auto& narrowing : narrowings)
+  {
+    std::string prefix = std::string("trait T\n"
+      "class C is T\n"
+      "class H[X: Any #any]\n"
+      "trait TS[B: Any val]\n"
+      "  fun h(): U8 iftype B <: U8 => 1\n"
+      "  fun h(): U8 => 2\n"
+      "class K[X: ") + narrowing[0] + "]\n"
+      "  fun h(): U8 iftype X <: U8 => 1\n"
+      "  fun h(): U8 => 2\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "primitive P\n"
+      "  fun f[A: " + narrowing[0] + ", B: Any val]() =>\n"
+      "    iftype " + narrowing[1] + " then\n"
+      "      let x";
+
+    for(const char* literal : literals)
+    {
+      std::string src = prefix + " = " + literal + "\n"
+        "    end";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+
+    std::string named = prefix + ": (K[A] | None) = None\n"
+      "    end";
+    SCOPED_TRACE(named);
+    TearDown();
+    SetUp();
+    TEST_ERROR(named.c_str(), unsatisfiable);
+  }
+}
+
+TEST_F(IftypeTest, LiteralInAGuardedMethod)
+{
+  // No capability is left for `A` under the first two guards. A C trn meets the
+  // second one.
+  const char* guards[][2] =
+  {
+    {"A: C trn, B: H[A] ref, Z: T #read", "A <: (C box & Z)"},
+    {"A: C trn, B: H[A] ref, Z: T #read", "A! <: (C box & Z)"},
+    {"A: C tag, B: H[A] ref, Z: T #read", "A <: C box"},
+    {"A: C #any, B: H[A] ref, Z: T #read", "A <: C box"}
+  };
+
+  const char* literals[] =
+  {
+    "{(b: H[A]): H[A] => b}",
+    "{(b: A!): A! => b}",
+    "{(b: B): B => b}",
+    "object let h: (H[A] | None) = None end"
+  };
+
+  for(const auto& guard : guards)
+  {
+    for(const char* literal : literals)
+    {
+      for(const char* kind : {"primitive", "trait"})
+      {
+        std::string head = std::string("  fun f[") + guard[0] + "](";
+        std::string prefix = std::string("trait T\n"
+          "class C is T\n"
+          "class H[X: Any #any]\n"
+          "actor Main\n"
+          "  new create(env: Env) => None\n") +
+          kind + " P\n" +
+          head + "x: Any = None) => None\n";
+
+        std::string body = prefix +
+          head + "x: Any = None) iftype " + guard[1] + " =>\n"
+          "    let l = " + literal;
+        SCOPED_TRACE(body);
+        TearDown();
+        SetUp();
+        TEST_COMPILE(body.c_str());
+
+        std::string argument = prefix +
+          head + "x: Any = " + literal + ") iftype " + guard[1] + " => None";
+        SCOPED_TRACE(argument);
+        TearDown();
+        SetUp();
+        TEST_COMPILE(argument.c_str());
+      }
+    }
   }
 }
 

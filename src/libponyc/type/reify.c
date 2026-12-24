@@ -2283,6 +2283,22 @@ void report_typearg_not_concrete(ast_t* orig, ast_t* typeparam,
   explain_not_concrete(typearg, opt);
 }
 
+// Whether `def` is the class, primitive or actor made for a lambda, an object
+// literal or a partial application. A mutation run also marks its methods.
+static bool is_literal_class(ast_t* def)
+{
+  switch(ast_id(def))
+  {
+    case TK_CLASS:
+    case TK_PRIMITIVE:
+    case TK_ACTOR:
+      return ast_checkflag(def, AST_FLAG_OBJECT_LITERAL);
+
+    default:
+      return false;
+  }
+}
+
 bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
   bool report_errors, pass_opt_t* opt)
 {
@@ -2315,11 +2331,38 @@ bool check_constraints(ast_t* orig, ast_t* typeparams, ast_t* typeargs,
       return false;
     }
 
+    ast_t* owner = ast_parent(typeparams);
+
+    // The class of a literal has copies of the type parameters around the
+    // literal, and gets those as its type arguments. An iftype can narrow one,
+    // or one that its constraint names, to a type outside the copied
+    // constraint. That isn't an error. A program can't write the class in a
+    // result, a field, a type alias or a provides list, so its type arguments
+    // are the type parameters that were copied. In an inherited method or a
+    // default argument, the type arguments of the trait or of the call replace
+    // them, and those are checked there.
+    //
+    // The interface of a lambda type isn't safe in the same way. A program can
+    // write a lambda type in all of those places, and they can give the
+    // interface other type arguments. Nothing else checks some of those.
+    //
+    // The type parameter that stands for an enclosing `this` isn't a copy. Its
+    // type argument is a viewpoint, so it is still checked.
+    //
+    // This is before the check for an unsatisfiable intersection, because a
+    // narrowing in a branch that never runs can be one. The specialization that
+    // is selected there doesn't matter.
+    if((ast_id(typearg) == TK_TYPEPARAMREF) && (owner != NULL) &&
+      is_literal_class(owner))
+    {
+      typeparam = ast_sibling(typeparam);
+      typearg = ast_sibling(typearg);
+      continue;
+    }
+
     // `typearg` can be a type parameter whose constraint no type satisfies.
     // Constructive refutation treats that constraint as uninhabited, so it can
     // select a different specialization from the one that runs.
-    ast_t* owner = ast_parent(typeparams);
-
     if(owner != NULL)
     {
       ast_t* tp_constraint = ast_childidx(typeparam, 1);
