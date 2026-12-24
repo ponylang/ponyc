@@ -39,7 +39,9 @@ typedef void (*c_export_fn)(const c_export_t* method, void* arg,
  * That's each `fun` that is public, non-bare, non-generic and non-partial,
  * isn't a compile_intrinsic, and has a C type for each type in its signature. A
  * primitive's method also has to be val, box or tag, and an actor's has to be
- * ref, box or tag.
+ * ref, box or tag. I128 and U128 count as having a C type for every target, but
+ * genexport_header reports an error where not every C compiler has a type that
+ * matches.
  */
 void genexport_each(ast_t* module, c_export_fn fn, void* arg, pass_opt_t* opt);
 

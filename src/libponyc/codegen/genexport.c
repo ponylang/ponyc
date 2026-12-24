@@ -451,6 +451,8 @@ static ast_t* export_type(ast_t* node, pass_opt_t* opt)
 // and neither does a viewpoint that gives no type, such as `tag->Foo`. A bare
 // lambda is a C function pointer, and ISO C doesn't guarantee that a `void*`
 // can hold one. A union that check_unions reports has no C type either.
+// I128 and U128 count as having one for every target: check_int128 reports them
+// where not every C compiler has a type that matches.
 static bool has_c_type(deferred_reification_t* fun, ast_t* type,
   pass_opt_t* opt)
 {
@@ -634,6 +636,16 @@ static const char* compiled_c_type(deferred_reification_t* fun, ast_t* type,
 
   ast_free_unattached(r_type);
   return c_name;
+}
+
+// Whether `type`, from the signature of `fun`, is an I128 or a U128.
+static bool is_int128(deferred_reification_t* fun, ast_t* type,
+  pass_opt_t* opt)
+{
+  ast_t* r_type = reify_signature_type(fun, type, opt);
+  bool int128 = is_literal(r_type, "I128") || is_literal(r_type, "U128");
+  ast_free_unattached(r_type);
+  return int128;
 }
 
 bool genexport_same_c_function(const c_export_t* method,
@@ -898,6 +910,92 @@ static bool check_unions(ast_t* decl, ast_t* type, pass_opt_t* opt)
   return ok;
 }
 
+// The first 128-bit integer in the signature of `fun`: the type of a parameter,
+// or the result. NULL if there's none.
+static ast_t* find_int128(deferred_reification_t* fun, pass_opt_t* opt)
+{
+  ast_t* params = ast_childidx(fun->ast, 3);
+
+  for(ast_t* param = ast_child(params); param != NULL;
+    param = ast_sibling(param))
+  {
+    ast_t* type = ast_childidx(param, 1);
+
+    if(is_int128(fun, type, opt))
+      return type;
+  }
+
+  ast_t* result = ast_childidx(fun->ast, 4);
+  return is_int128(fun, result, opt) ? result : NULL;
+}
+
+typedef struct int128_state_t
+{
+  ast_t* export_decl;
+  bool found;
+} int128_state_t;
+
+static void report_int128(const c_export_t* method, void* arg,
+  pass_opt_t* opt)
+{
+  int128_state_t* state = (int128_state_t*)arg;
+  errors_t* errors = opt->check.errors;
+  ast_t* int128 = find_int128(method->fun, opt);
+
+  if(int128 == NULL)
+    return;
+
+  if(!state->found)
+    ast_error(errors, state->export_decl, "this type can't be exported to C "
+      "for this target: it has methods with an I128 or a U128, and not every C "
+      "compiler for the target has a type that matches");
+
+  ast_error_continue(errors, int128, "method '%s' has one here",
+    method->method_name);
+  state->found = true;
+}
+
+// Report a type with methods that pass a 128-bit integer to or from C, if not
+// every C compiler for the target has a type that matches.
+static bool check_int128(ast_t* decl, ast_t* type, pass_opt_t* opt)
+{
+  if(target_is_native128(opt->triple))
+    return true;
+
+  int128_state_t state = {decl, false};
+  each_method(decl, report_int128, &state, opt);
+
+  if(!state.found)
+    return true;
+
+  const char* advice;
+
+  switch(ast_id((ast_t*)ast_data(type)))
+  {
+    case TK_PRIMITIVE:
+      advice = "export a primitive that has only the methods that C calls, and "
+        "that calls this type's methods; it can pass a 128-bit integer as two "
+        "U64s";
+      break;
+
+    case TK_ACTOR:
+      // Outside the actor, a reference to it is tag, so only the actor itself
+      // can create a class that calls most of its methods.
+      advice = "make these methods private, or pass each number as two U64s";
+      break;
+
+    default:
+      advice = "export a class that has this type in a field, and that has "
+        "only the methods that C calls; it can pass a 128-bit integer as two "
+        "U64s";
+      break;
+  }
+
+  ast_error_continue(opt->check.errors, decl, "%s", advice);
+
+  return false;
+}
+
 // Whether the \c_api\ declaration `decl` in `module` can be exported. Reports
 // an error if it can't.
 static bool check_export(ast_t* module, ast_t* decl, c_decls_t* c_decls,
@@ -926,7 +1024,7 @@ static bool check_export(ast_t* module, ast_t* decl, c_decls_t* c_decls,
     return false;
   }
 
-  if(!check_unions(decl, type, opt))
+  if(!check_unions(decl, type, opt) || !check_int128(decl, type, opt))
   {
     ast_free_unattached(type);
     return false;
@@ -1091,12 +1189,6 @@ static bool write_header(const char* path, ast_t* module, const char* prefix,
     "#include <stddef.h>\n"
     "#include <stdint.h>\n"
     "#include <stdbool.h>\n"
-    "\n"
-    "#if defined(_MSC_VER) && !defined(__clang__)\n"
-    "typedef struct __int128_t { uint64_t low; int64_t high; } __int128_t;\n"
-    "typedef struct __uint128_t { uint64_t low; uint64_t high; } "
-      "__uint128_t;\n"
-    "#endif\n"
     "\n"
     "#ifdef __cplusplus\n"
     "extern \"C\" {\n"
