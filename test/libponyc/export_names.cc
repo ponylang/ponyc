@@ -472,6 +472,18 @@ TEST_F(ExportNamesTest, ProgramNameWithDirectory)
 }
 
 
+// Whether the exports of `program` get their headers if it's for `triple`.
+static bool exports_for(ast_t* program, pass_opt_t* opt, const char* triple)
+{
+  std::string name(triple);
+  char* saved = opt->triple;
+  opt->triple = &name[0];
+  bool ok = genexport_header(program, opt);
+  opt->triple = saved;
+  return ok;
+}
+
+
 TEST_F(ExportNamesTest, SymbolsOnMacOS)
 {
   add_module("lib", calc);
@@ -487,18 +499,138 @@ TEST_F(ExportNamesTest, SymbolsOnMacOS)
 
   // Compiling the C file for macOS would need its SDK.
   DO(test_compile(src, "final"));
-  char* triple = opt.triple;
-  char macos[] = "arm64-apple-macosx";
-  opt.triple = macos;
-  bool ok = genexport_header(program, &opt);
-  opt.triple = triple;
-  ASSERT_TRUE(ok);
+  ASSERT_TRUE(exports_for(program, &opt, "arm64-apple-macosx"));
 
   DO(check_header_has("prog.sub.c_api/p_prog_export.h",
     "extern uint8_t p_prog_Mine_go(void) __asm__(\"_Mine_go\");"));
   DO(check_header_has("prog.sub.c_api/p_lib_export.h",
     "extern uint8_t p_lib_Calc_go(void) __asm__(\"_lib$"));
   DO(check_header_has("prog_export.h", "extern uint8_t Mine_go(void);"));
+}
+
+
+static const char* const native128_triples[] = {"x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu", "riscv64-unknown-linux-gnu",
+  "arm64-apple-macosx"};
+
+static const char* const other_triples[] = {"x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc", "i686-unknown-linux-gnu",
+  "armv7-unknown-linux-gnueabihf"};
+
+
+TEST_F(ExportNamesTest, Int128WhereCHasIt)
+{
+  const char* src =
+    "class \\c_api\\ C\n"
+    "  fun f(x: U128): I128 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "final"));
+
+  for(const char* triple : native128_triples)
+  {
+    SCOPED_TRACE(triple);
+    ASSERT_TRUE(exports_for(program, &opt, triple));
+    DO(check_header_has("prog_export.h", "extern __int128_t C_f(void* "));
+    DO(check_header_has("prog_export.h", ", __uint128_t "));
+  }
+}
+
+
+TEST_F(ExportNamesTest, Int128WhereCDoesNotHaveIt)
+{
+  const char* src =
+    "type Big is U128\n"
+    "trait T\n"
+    "  fun inherited(): U128 => 1\n"
+    "class Box[A: Any val] is T\n"
+    "  let _a: A\n"
+    "  new create(a: A) => _a = a\n"
+    "  fun get(): A => _a\n"
+    "class \\c_api\\ C\n"
+    "  fun parameter(a: U8, x: U128) => None\n"
+    "  fun other(x: U64): U64 => x\n"
+    "  fun result(): I128 => 1\n"
+    "  fun alias(x: Big) => None\n"
+    "  fun union(x: (Big | U128)) => None\n"
+    "type \\c_api\\ B is Box[I128]\n"
+    "actor \\c_api\\ Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun f(): U128 => 1\n"
+    "primitive \\c_api\\ P\n"
+    "  fun g(x: I128) => None";
+
+  const char* in_field = "export a class that has this type in a field, and "
+    "that has only the methods that C calls; it can pass a 128-bit integer as "
+    "two U64s";
+
+  DO(test_compile(src, "final"));
+
+  for(const char* triple : other_triples)
+  {
+    SCOPED_TRACE(triple);
+    size_t first = errors_get_count(opt.check.errors);
+    ASSERT_FALSE(exports_for(program, &opt, triple));
+    ASSERT_EQ(first + 4, errors_get_count(opt.check.errors));
+
+    for(size_t i = first; i < first + 4; i++)
+      EXPECT_STREQ("this type can't be exported to C for this target: it has "
+        "methods with an I128 or a U128, and not every C compiler for the "
+        "target has a type that matches", nth_error(i)->msg);
+
+    DO(check_error_at(first, 8, 1));
+    DO(check_info_count(first, 5));
+    DO(check_info_at(first, "method 'parameter' has one here", 9, 27));
+    DO(check_info_at(first, "method 'result' has one here", 11, 17));
+    DO(check_info_at(first, "method 'alias' has one here", 12, 16));
+    DO(check_info_at(first, "method 'union' has one here", 13, 17));
+    DO(check_info_at(first, in_field, 8, 1));
+
+    DO(check_error_at(first + 1, 14, 1));
+    DO(check_info_count(first + 1, 3));
+    DO(check_info_at(first + 1, "method 'get' has one here", 7, 14));
+    DO(check_info_at(first + 1, "method 'inherited' has one here", 3, 20));
+    DO(check_info_at(first + 1, in_field, 14, 1));
+
+    DO(check_error_at(first + 2, 15, 1));
+    DO(check_info_count(first + 2, 2));
+    DO(check_info_at(first + 2, "method 'f' has one here", 17, 12));
+    DO(check_info_at(first + 2, "make these methods private, or pass each "
+      "number as two U64s", 15, 1));
+
+    DO(check_error_at(first + 3, 18, 1));
+    DO(check_info_count(first + 3, 2));
+    DO(check_info_at(first + 3, "method 'g' has one here", 19, 12));
+    DO(check_info_at(first + 3, "export a primitive that has only the methods "
+      "that C calls, and that calls this type's methods; it can pass a 128-bit "
+      "integer as two U64s", 18, 1));
+  }
+}
+
+
+// None of these pass a 128-bit integer to C or return one to it.
+TEST_F(ExportNamesTest, Int128InOtherPlaces)
+{
+  const char* src =
+    "class \\c_api\\ C\n"
+    "  fun pointer(x: Pointer[U128] tag) => None\n"
+    "  fun union(x: (U128 | None)) => None\n"
+    "  fun tuple(): (U128, U8) => (1, 2)\n"
+    "  fun partial(): U128 ? => error\n"
+    "  fun _private(): U128 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  DO(test_compile(src, "final"));
+
+  for(const char* triple : other_triples)
+  {
+    SCOPED_TRACE(triple);
+    ASSERT_TRUE(exports_for(program, &opt, triple));
+    ASSERT_EQ((std::set<std::string>{"C_pointer", "C_union"}),
+      functions_in("prog_export.h"));
+  }
 }
 
 

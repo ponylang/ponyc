@@ -1,6 +1,6 @@
 # cshim-export
 
-This program's C code calls Pony methods. `ponyc` compiles `report.c` as part of the program, as in the [cshim](../cshim/) example. `Tally` and `geo.Square` are marked with `\c_api\`, so C can call their public functions. Constructors, behaviours, and generic, partial or bare functions aren't exported. Neither are functions with a tuple or a bare lambda in their signature, or functions that the compiler implements itself with `compile_intrinsic`. For a primitive, `fun iso`, `fun trn` and `fun ref` aren't exported. For an actor, `fun iso`, `fun trn` and `fun val` aren't exported.
+This program's C code calls Pony methods. `ponyc` compiles `report.c` as part of the program, as in the [cshim](../cshim/) example. `Tally` and `geo.Square` are marked with `\c_api\`, so C can call their public functions. Constructors, behaviours, and generic, partial or bare functions aren't exported. Neither are functions with a tuple or a bare lambda in their signature, or functions that the compiler implements itself with `compile_intrinsic`. For a primitive, `fun iso`, `fun trn` and `fun ref` aren't exported. For an actor, `fun iso`, `fun trn` and `fun val` aren't exported. On Windows and on 32-bit platforms, it's an error if a function that would be exported takes or returns an `I128` or a `U128`.
 
 `ponyc` writes the headers that `report.c` includes:
 
