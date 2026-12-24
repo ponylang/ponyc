@@ -4904,11 +4904,11 @@ TEST_F(CodegenOptimisationTest, CopyOfAMethodThatReturnsNoneReturnsNothing)
       call->isTailCall() && passes_parent_frame(call))
       jumps++;
   }
-  bool i386 = is_i386(opt.triple);
-  EXPECT_EQ(i386 ? 0u : 1u, jumps);
+  bool args_on_stack = is_i386(opt.triple);
+  EXPECT_EQ(args_on_stack ? 0u : 1u, jumps);
   // The entry, `return`, and the path without a call. An ordinary call doesn't
   // poll, so the path with the call does.
-  EXPECT_EQ(i386 ? 4u : 3u, polls_in("Walker$ref_walk_", ".gc"));
+  EXPECT_EQ(args_on_stack ? 4u : 3u, polls_in("Walker$ref_walk_", ".gc"));
 }
 
 // On x86, an object on the stack can stop LLVM from making a jump of the call.
