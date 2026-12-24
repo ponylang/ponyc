@@ -139,6 +139,7 @@ primitive ASTSourceSpan
           match Literals.type_of(child)
           | let literal: AST =>
             for part in Literals.code(literal).values() do
+              visit(part)
               FieldInitializer.visit(part, SkipUnwrittenTypes(this))
             end
           end

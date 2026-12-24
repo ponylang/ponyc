@@ -1054,7 +1054,14 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
     {
       // Infer the object cap, receiver cap, and return type if unspecified.
       if(ast_id(obj_cap) == TK_NONE)
+      {
         ast_replace(&obj_cap, def_obj_cap);
+        // This capability is written in the expected type, not in the lambda.
+        // With that position, the range of the lambda in pony-lsp can end
+        // there. See `Literals.code` in tools/pony-lsp/literals.pony.
+        ast_setpos(obj_cap, ast_source(ast), ast_line(ast), ast_pos(ast));
+      }
+
       if(ast_id(receiver_cap) == TK_NONE)
         ast_replace(&receiver_cap, ast_child(fun_def));
       if(ast_id(ret_type) == TK_NONE)
@@ -3711,6 +3718,19 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
         continue;
 
       ast_setid(ast_child(n), cap_id);
+
+      // `Literals.code` in tools/pony-lsp/literals.pony takes the position of
+      // the capability after a lambda from `create`. If `create` doesn't have
+      // that position, the range of the lambda ends before the capability. An
+      // object literal has its capability before the members, where the
+      // position would make pony-lsp find `create` at the cursor.
+      if((n == create) && (ast_id(cap) != TK_NONE) &&
+        ast_has_annotation(def, LAMBDA_OBJECT_ANNOTATION, opt->strtab))
+      {
+        ast_setpos(ast_child(n), ast_source(cap), ast_line(cap),
+          ast_pos(cap));
+      }
+
       result = ast_childidx(n, 4);
       ast_replace(&result,
         type_for_class(opt, def, result, cap_id, TK_EPHEMERAL, false));
