@@ -1,6 +1,7 @@
 #include "fun.h"
 #include "verify_call.h"
 #include "../expr/call.h"
+#include "../expr/control.h"
 #include "../pass/traits.h"
 #include "../pkg/program.h"
 #include "../type/alias.h"
@@ -178,8 +179,8 @@ static bool verify_calls_runtime_override(pass_opt_t* opt, ast_t* ast,
 
   while(child != NULL)
   {
-    // recursively check all child nodes for non-primitive method calls
-    if(!verify_calls_runtime_override(opt, child, visited))
+    if(!repeat_in_unreached_cond(ast, child) &&
+      !verify_calls_runtime_override(opt, child, visited))
       return false;
 
     child = ast_sibling(child);
