@@ -1,35 +1,45 @@
 cmake_minimum_required(VERSION 3.25)
 
-function(check_behavior_sweeps trace actor behavior)
+# Checks the runs of the behaviors in the list behaviors, which must be in the
+# order in which they run. The other arguments say for each run of a behavior
+# if the heap is swept during it.
+function(check_behavior_sweeps trace actor behaviors)
     file(STRINGS "${trace}" events REGEX
         "\"name\":\"(actor_gc_heap_sweep|actor_behavior_run)\".*\"cat\":\"ACTOR: ${actor}\"")
     set(active_actor "")
-    set(expected ${ARGN})
+    set(expected "")
+    foreach(behavior IN LISTS behaviors)
+        foreach(want_sweep IN ITEMS ${ARGN})
+            list(APPEND expected "${behavior}: heap sweep=${want_sweep}")
+        endforeach()
+    endforeach()
+    list(JOIN behaviors "|" names)
     foreach(event IN LISTS events)
-        if(event MATCHES "\"ph\":\"([be])\".*\"id\":\"([^\"]+)\".*\"behavior_name\":\"${actor}[.]${behavior}\"")
+        if(event MATCHES "\"ph\":\"([be])\".*\"id\":\"([^\"]+)\".*\"behavior_name\":\"${actor}[.](${names})\"")
             if(CMAKE_MATCH_1 STREQUAL "b")
                 if(active_actor OR "${expected}" STREQUAL "")
-                    message(FATAL_ERROR "Unexpected start of ${actor}.${behavior}")
+                    message(FATAL_ERROR "Unexpected start of ${actor}.${CMAKE_MATCH_3}")
                 endif()
                 set(active_actor "${CMAKE_MATCH_2}")
                 set(swept FALSE)
             else()
                 if(NOT active_actor STREQUAL CMAKE_MATCH_2)
-                    message(FATAL_ERROR "Unmatched end of ${actor}.${behavior}")
+                    message(FATAL_ERROR "Unmatched end of ${actor}.${CMAKE_MATCH_3}")
                 endif()
-                list(POP_FRONT expected want_sweep)
-                if(NOT swept STREQUAL want_sweep)
-                    message(FATAL_ERROR "${actor}.${behavior}: expected heap sweep=${want_sweep}, observed=${swept}")
+                set(observed "${CMAKE_MATCH_3}: heap sweep=${swept}")
+                list(POP_FRONT expected want)
+                if(NOT observed STREQUAL want)
+                    message(FATAL_ERROR "${actor}: expected ${want}, observed ${observed}")
                 endif()
                 set(active_actor "")
             endif()
-        elseif(active_actor AND event MATCHES
+        elseif(active_actor AND NOT swept AND event MATCHES
             "\"name\":\"actor_gc_heap_sweep\".*\"ph\":\"e\".*\"id\":\"${active_actor}\"")
             set(swept TRUE)
         endif()
     endforeach()
     if(active_actor OR NOT "${expected}" STREQUAL "")
-        message(FATAL_ERROR "Missing complete ${actor}.${behavior} behavior")
+        message(FATAL_ERROR "${actor}: missing a complete run for ${expected}")
     endif()
 endfunction()
 
@@ -376,13 +386,12 @@ foreach(mode debug release)
                 --ponytracingcategories=actor_behavior,actor_gc
             WORKING_DIRECTORY "${dir}"
             COMMAND_ERROR_IS_FATAL ANY)
-        foreach(behavior count return_nothing build after_another_call dispatch
+        set(behaviors count return_nothing build after_another_call dispatch
             return_call return_call_then_read return_loop_then_read
             return_this return_parameter keep_an_object return_none_in_turns
             maybe_return_none maybe_return_none_deep return_this_often
             return_pointer)
-            check_behavior_sweeps("${trace}" _DeepRecursion ${behavior} TRUE)
-        endforeach()
+        check_behavior_sweeps("${trace}" _DeepRecursion "${behaviors}" TRUE)
         file(REMOVE "${trace}")
     endif()
     # Cloning an empty array copies zero elements to a null pointer.

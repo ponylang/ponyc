@@ -181,8 +181,10 @@ actor \nodoc\ Main
         @pony_exitcode(9)
       elseif (live(0)? != seed) or (_buffer(8191)? != 127) then
         @pony_exitcode(2)
-      elseif reused != collecting then
+      elseif collecting and not reused then
         @pony_exitcode(1)
+      elseif reused and not collecting then
+        @pony_exitcode(106)
       elseif collecting then
         if _check_final and (@final_count() != 0) then @pony_exitcode(11) end
         _churn(seed + 1, false)
