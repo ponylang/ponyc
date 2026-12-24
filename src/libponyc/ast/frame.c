@@ -99,6 +99,8 @@ bool frame_push(typecheck_t* t, ast_t* ast)
     case TK_FUN:
       pop = push_frame(t);
       t->frame->method = ast;
+      // The method of an object literal can be in the body of another method.
+      t->frame->method_body = NULL;
       break;
 
     case TK_TYPEARGS:

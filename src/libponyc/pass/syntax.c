@@ -462,6 +462,28 @@ static bool in_regular_lambda_literal(ast_t* ast, ast_t* method)
   return false;
 }
 
+// The lambda literal that a `return` at `ast` is in, or NULL if there's none
+// within `method`. Sets `part` to the child of the literal that has the
+// `return`. The captures of a lambda literal are evaluated where the literal is
+// written, so a `return` in them isn't in that literal.
+static ast_t* lambda_literal_around_return(ast_t* ast, ast_t* method,
+  ast_t** part)
+{
+  *part = ast;
+
+  for(ast_t* p = ast_parent(ast); (p != NULL) && (p != method);
+    p = ast_parent(p))
+  {
+    if(((ast_id(p) == TK_LAMBDA) || (ast_id(p) == TK_BARELAMBDA)) &&
+      (ast_id(*part) != TK_LAMBDACAPTURES))
+      return p;
+
+    *part = p;
+  }
+
+  return NULL;
+}
+
 // Whether the nearest method or lambda literal around a `this->` at `ast` is a
 // bare lambda literal. The captures of a regular lambda literal are evaluated
 // where the literal is written, so the literal doesn't count for a `this->` in
@@ -990,7 +1012,14 @@ static ast_result_t syntax_return(pass_opt_t* opt, ast_t* ast,
 
   if(ast_id(ast) == TK_RETURN)
   {
-    if(opt->check.frame->method_body == NULL)
+    ast_t* method = opt->check.frame->method;
+    ast_t* part;
+    ast_t* lambda = lambda_literal_around_return(ast, method, &part);
+
+    // A default argument is evaluated by the caller, so a `return` in one would
+    // return from the caller.
+    if((lambda != NULL) ? (ast_id(part) == TK_PARAMS) :
+      (opt->check.frame->method_body == NULL))
     {
       ast_error(opt->check.errors, ast, "return must occur in a method body");
       return AST_ERROR;
@@ -1007,42 +1036,12 @@ static ast_result_t syntax_return(pass_opt_t* opt, ast_t* ast,
       return AST_ERROR;
     }
 
-    if(value_count > 0)
+    if((value_count > 0) && (lambda == NULL) &&
+      ((ast_id(method) == TK_BE) || (ast_id(method) == TK_NEW)))
     {
-      if (ast_id(opt->check.frame->method) == TK_BE ||
-        ast_id(opt->check.frame->method) == TK_NEW)
-      {
-        bool should_error = true;
-        ast_t* pparent = parent;
-
-        switch(ast_id(opt->check.frame->method))
-        {
-          case TK_BE:
-          case TK_NEW:
-            while (pparent != NULL)
-            {
-              switch(ast_id(pparent))
-              {
-                case TK_LAMBDA:
-                  should_error = false;
-                case TK_BE:
-                case TK_NEW:
-                  break;
-                default: {}
-              }
-
-              pparent = ast_parent(pparent);
-            }
-          default: {}
-        }
-
-        if (should_error)
-        {
-          ast_error(opt->check.errors, ast,
-            "A return in a constructor or a behaviour can't return a value");
-          return AST_ERROR;
-        }
-      }
+      ast_error(opt->check.errors, ast,
+        "A return in a constructor or a behaviour can't return a value");
+      return AST_ERROR;
     }
   }
 
