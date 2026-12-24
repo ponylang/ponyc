@@ -234,6 +234,18 @@ class \nodoc\ iso _InspectSendableTest is UnitTest
       h.fail("inspect at 74:5 failed: " + err)
     end
 
+    // `=` in `let worker = Worker("w1")` — nothing uses the value of the
+    // assignment, so its type has no capability
+    match \exhaustive\ InspectQuery(session, fixture_file, 74, 16)
+    | let r: InspectResult val =>
+      h.assert_eq[String val]("TK_ASSIGN", r.node_kind)
+      h.assert_false(
+        r.sendable,
+        "expected sendable=false for unused value, got type: " + r.type_string)
+    | let err: String val =>
+      h.fail("inspect at 74:16 failed: " + err)
+    end
+
     // iso_string is String iso — sendable
     match \exhaustive\ InspectQuery(session, fixture_file, 80, 5)
     | let r: InspectResult val =>
