@@ -582,6 +582,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix wrong matches and freed memory with types that differ only in a `^` ([PR #8476](https://github.com/ponylang/ponyc/pull/8476))
 - Fix value patterns in inherited methods that take more values than they should ([PR #8664](https://github.com/ponylang/ponyc/pull/8664))
 - Fix slow compilation of calls on type parameters when type aliases repeat ([PR #8656](https://github.com/ponylang/ponyc/pull/8656))
+- Fix `ponyc` missing some `iftype` guards that can never hold ([PR #8653](https://github.com/ponylang/ponyc/pull/8653))
 
 ### Added
 
