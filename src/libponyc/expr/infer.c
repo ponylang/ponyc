@@ -446,11 +446,56 @@ static bool array_has_no_explicit_type(ast_t* node)
   return ast_id(ast_child(node)) == TK_NONE;
 }
 
-// Like subtree_has_dependent, but only matches dependent expressions that
-// lack explicit types — ones that will fail if visited before the parameter
-// type is reified. An array with `as String val` or a lambda with all typed
-// parameters can be visited early and provide evidence for inference.
-static bool subtree_needs_antecedent(ast_t* node, ast_t* argument)
+static bool is_until_cond(ast_t* node)
+{
+  ast_t* parent = ast_parent(node);
+  return (ast_id(parent) == TK_REPEAT) && (frame_loop_cond(parent) == node);
+}
+
+// Whether `node` has an expression that only the expr pass can find to always
+// jump away: a match without an else (expr_match), or a try with a then clause
+// and no else (control_flag_jumps_away). If this misses one, valid calls can
+// fail type argument inference.
+static bool may_jump_away_in_expr_pass(ast_t* node)
+{
+  switch(ast_id(node))
+  {
+    case TK_MATCH:
+      if(ast_id(ast_childidx(node, 2)) == TK_NONE)
+        return true;
+      break;
+
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+      if(ast_checkflag(ast_childidx(node, 1), AST_FLAG_IMPLICIT_ELSE))
+        return true;
+      break;
+
+    default: {}
+  }
+
+  for(ast_t* child = ast_child(node); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(may_jump_away_in_expr_pass(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Like subtree_has_dependent, but only matches dependent expressions that lack
+// explicit types: ones that can fail if visited before the parameter type is
+// reified. An array with `as String val` or a lambda with all typed parameters
+// can be visited early and provide evidence for inference.
+//
+// If `certain` is true, only matches expressions that need the type whatever
+// the expr pass finds in the bodies of repeat loops. A break in an `until`
+// condition gives its value to nothing if the loop's body always leaves the
+// loop, so an expression in that value isn't certain to need the type. It still
+// counts if the loop is below a node that visit_to_needed can't enter
+// (visits_children_first).
+static bool subtree_needs_antecedent(ast_t* node, ast_t* argument, bool certain)
 {
   switch(ast_id(node))
   {
@@ -484,10 +529,18 @@ static bool subtree_needs_antecedent(ast_t* node, ast_t* argument)
     ast_id(node) == TK_NEW)
     return false;
 
+  certain = certain && visits_children_first(node);
+
   for(ast_t* child = ast_child(node); child != NULL;
     child = ast_sibling(child))
   {
-    if(subtree_needs_antecedent(child, argument))
+    // If the visit of the body can find that it always leaves the loop, only
+    // an expression that gives the `until` condition its own value counts.
+    ast_t* target = (certain && is_until_cond(child) &&
+      may_jump_away_in_expr_pass(ast_child(node))) ? child : argument;
+
+    if(subtree_needs_antecedent(child, target, certain) &&
+      antecedent_is_argument(target, argument))
       return true;
   }
 
@@ -496,7 +549,45 @@ static bool subtree_needs_antecedent(ast_t* node, ast_t* argument)
 
 bool infer_needs_antecedent_type(ast_t* arg)
 {
-  return subtree_needs_antecedent(arg, arg);
+  return subtree_needs_antecedent(arg, arg, false);
+}
+
+// Visits `*node`, a part of `argument`, in the expr pass, up to the first part
+// that needs an antecedent type. Sets `stopped` if there is one; a later visit
+// of `argument` does the rest. If `argument` needs a type whatever the visit
+// finds in loop bodies, nothing is visited. Returns false if the expr pass must
+// stop.
+static bool visit_to_needed(pass_opt_t* opt, ast_t** node, ast_t* argument,
+  bool* stopped)
+{
+  if(subtree_needs_antecedent(*node, argument, false))
+  {
+    if(((*node == argument) || is_until_cond(*node)) &&
+      subtree_needs_antecedent(*node, argument, true))
+    {
+      *stopped = true;
+      return true;
+    }
+
+    pony_assert(visits_children_first(*node));
+    bool pop = frame_push(&opt->check, *node);
+    bool ok = true;
+
+    for(ast_t* child = ast_child(*node); ok && !*stopped && (child != NULL);
+      child = ast_sibling(child))
+      ok = visit_to_needed(opt, &child, argument, stopped);
+
+    if(pop)
+      frame_pop(&opt->check);
+
+    if(!ok || *stopped)
+      return ok;
+  }
+
+  // Finish this node before its next sibling: whether an `until` condition
+  // needs a type depends on what the loop's body does.
+  return ast_visit(node, pass_pre_expr, pass_expr, opt, PASS_EXPR) !=
+    AST_FATAL;
 }
 
 // Find the index of a type parameter in the list by root pointer.
@@ -1010,8 +1101,7 @@ static void report_conflict(pass_opt_t* opt, ast_t* error_at,
     "write the type argument to choose between them", names);
 }
 
-static void free_records(infer_record_t* records, size_t count,
-  size_t alloc_size)
+static void free_records(infer_record_t* records, size_t count)
 {
   for(size_t i = 0; i < count; i++)
   {
@@ -1021,7 +1111,7 @@ static void free_records(infer_record_t* records, size_t count,
       ast_free_unattached(records[i].pinned.type);
   }
 
-  ponyint_pool_free_size(alloc_size, records);
+  ponyint_pool_free_size(count * sizeof(infer_record_t), records);
 }
 
 static ast_t* widen_cap_to(ast_t* type, token_id cap, ast_t* pos,
@@ -1919,9 +2009,9 @@ static ast_t* resolve_typeargs(pass_opt_t* opt, infer_call_t* call,
 report_unbound_label:
     if(resolved == NULL && rec->state == REC_UNBOUND)
     {
-      // The compiler has already reported an error for an argument with no
-      // type, unless the argument jumps away with no value. Report the first
-      // argument that jumps away with no value, with the message a call to a
+      // An argument has no type, or visit_waiting_args found an error in one.
+      // That is already reported, except for an argument that jumps away with
+      // no value. Report the first such argument, with the message a call to a
       // method with no type parameters gives. Add no inference message.
       if(has_untyped)
       {
@@ -1997,26 +2087,16 @@ report_unbound_label:
   return typeargs;
 }
 
-ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
-  ast_t* other_typeparams, ast_t* params, ast_t* positional,
-  ast_t* error_at, const infer_names_t* names)
+// Collects the evidence that the arguments give for the type parameters: a
+// record for each of `typeparams`, then for each of `other_typeparams`, `count`
+// in total. Sets `has_untyped` if an argument that could give evidence has no
+// type, because of an error or because it jumps away. The caller frees the
+// result with free_records.
+static infer_record_t* record_args(pass_opt_t* opt, ast_t* typeparams,
+  ast_t* other_typeparams, ast_t* params, ast_t* positional, size_t count,
+  bool* has_untyped)
 {
-  pony_assert(ast_id(typeparams) == TK_TYPEPARAMS);
-
   size_t tp_count = ast_childcount(typeparams);
-  pony_assert(tp_count > 0);
-
-  // `typeparams`, then `other_typeparams`.
-  ast_t* all_typeparams = ast_dup(typeparams);
-
-  if(other_typeparams != NULL)
-  {
-    for(ast_t* other = ast_child(other_typeparams); other != NULL;
-      other = ast_sibling(other))
-      ast_append(all_typeparams, ast_dup(other));
-  }
-
-  size_t count = ast_childcount(all_typeparams);
   size_t alloc_size = count * sizeof(infer_record_t);
   infer_record_t* records =
     (infer_record_t*)ponyint_pool_alloc_size(alloc_size);
@@ -2045,7 +2125,6 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
 
   ast_t* param = ast_child(params);
   ast_t* arg = ast_child(positional);
-  bool has_untyped = false;
 
   while(param != NULL && arg != NULL)
   {
@@ -2120,7 +2199,7 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
     ast_t* arg_type = ast_type(arg);
     if(is_typecheck_error(arg_type))
     {
-      has_untyped = true;
+      *has_untyped = true;
       tp_node = ast_child(typeparams);
       for(size_t i = 0; i < tp_count; i++)
       {
@@ -2187,6 +2266,107 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
     arg = ast_sibling(arg);
   }
 
+  return records;
+}
+
+// Whether an argument for a parameter of type `p_type` may determine a type
+// parameter that has no default and is still undetermined.
+static bool may_determine_unbound(infer_record_t* records, ast_t* typeparams,
+  ast_t* p_type)
+{
+  if(!infer_bindable_position(p_type, typeparams))
+    return false;
+
+  size_t i = 0;
+
+  for(ast_t* tp = ast_child(typeparams); tp != NULL; tp = ast_sibling(tp), i++)
+  {
+    if((records[i].state == REC_UNBOUND) &&
+      (ast_id(ast_childidx(tp, 2)) == TK_NONE) &&
+      type_mentions_one_typeparam(p_type, tp))
+      return true;
+  }
+
+  return false;
+}
+
+// Visits the arguments that the caller skipped and that may determine a type
+// parameter that has no default and is still undetermined. The call is an
+// error if it stays undetermined. Sets `visited` if an argument was visited
+// completely, and `has_untyped` if a visit reported an error. Returns false if
+// the expr pass must stop.
+static bool visit_waiting_args(pass_opt_t* opt, infer_record_t* records,
+  ast_t* typeparams, ast_t* params, ast_t* positional, bool* visited,
+  bool* has_untyped)
+{
+  size_t errors = errors_get_count(opt->check.errors);
+  ast_t* param = ast_child(params);
+
+  for(ast_t* arg = ast_child(positional); (param != NULL) && (arg != NULL);
+    param = ast_sibling(param), arg = ast_sibling(arg))
+  {
+    if((ast_id(arg) == TK_NONE) ||
+      !may_determine_unbound(records, typeparams, ast_childidx(param, 1)) ||
+      !infer_needs_antecedent_type(arg))
+      continue;
+
+    bool stopped = false;
+
+    if(!visit_to_needed(opt, &arg, arg, &stopped))
+      return false;
+
+    if(!stopped)
+      *visited = true;
+  }
+
+  if(errors_get_count(opt->check.errors) > errors)
+    *has_untyped = true;
+
+  return true;
+}
+
+ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
+  ast_t* other_typeparams, ast_t* params, ast_t* positional,
+  ast_t* error_at, const infer_names_t* names, bool visit_args)
+{
+  pony_assert(ast_id(typeparams) == TK_TYPEPARAMS);
+  pony_assert(ast_child(typeparams) != NULL);
+
+  // `typeparams`, then `other_typeparams`.
+  ast_t* all_typeparams = ast_dup(typeparams);
+
+  if(other_typeparams != NULL)
+  {
+    for(ast_t* other = ast_child(other_typeparams); other != NULL;
+      other = ast_sibling(other))
+      ast_append(all_typeparams, ast_dup(other));
+  }
+
+  size_t count = ast_childcount(all_typeparams);
+  bool has_untyped = false;
+  infer_record_t* records = record_args(opt, typeparams, other_typeparams,
+    params, positional, count, &has_untyped);
+
+  if(visit_args)
+  {
+    bool visited = false;
+
+    if(!visit_waiting_args(opt, records, typeparams, params, positional,
+      &visited, &has_untyped))
+    {
+      free_records(records, count);
+      ast_free_unattached(all_typeparams);
+      return NULL;
+    }
+
+    if(visited)
+    {
+      free_records(records, count);
+      records = record_args(opt, typeparams, other_typeparams, params,
+        positional, count, &has_untyped);
+    }
+  }
+
   // Cache is_antecedent_dependent per argument for the default-first loop.
   size_t arg_count = ast_childcount(positional);
   bool* dep_cache = NULL;
@@ -2228,7 +2408,7 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
     ast_free_unattached(typeargs);
   }
 
-  free_records(records, count, alloc_size);
+  free_records(records, count);
   ast_free_unattached(all_typeparams);
   if(dep_cache != NULL)
     ponyint_pool_free_size(arg_count * sizeof(bool), dep_cache);

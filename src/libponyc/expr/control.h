@@ -59,6 +59,9 @@ void control_free_iftypes(ast_t** nodes, size_t count);
  * nothing reaches its implicit else (try_has_else). A rule that flags less
  * leaves an expression without a type;
  * one that flags more reports code that can run as unreachable.
+ * may_jump_away_in_expr_pass (expr/infer.c) must find each expression that this
+ * or expr_match can flag and the refer pass can't, or valid calls can fail type
+ * argument inference.
  */
 void control_flag_jumps_away(ast_t* ast);
 

@@ -5869,3 +5869,297 @@ TEST_F(TypeArgInferenceTest, GenericConstructor_LambdaMentionsOnlyCtorTypeParam)
 
   TEST_COMPILE(src);
 }
+
+
+// A repeat loop whose body always breaks, with the value `a` or `b`. The array
+// literal in its condition has no `as` type.
+#define ALWAYS_BREAKS_WITH(a, b) \
+  "repeat " \
+  "  match c " \
+  "  | true => break " a " " \
+  "  | false => break " b " " \
+  "  end " \
+  "until if c then break [U8(3)] else true end end"
+#define ALWAYS_BREAKS ALWAYS_BREAKS_WITH("U8(1)", "U8(2)")
+
+// A repeat loop whose condition can run, with the value `a`, or an array
+// literal that needs a type. The match has no `else`, but it isn't exhaustive,
+// because its second case has a guard.
+#define MAY_REPEAT(a) \
+  "repeat " \
+  "  match c " \
+  "  | true => break " a " " \
+  "  | let _: Bool if c => break " a " " \
+  "  end; " \
+  a " " \
+  "until if c then break [3] else true end end"
+
+TEST_F(TypeArgInferenceTest, RepeatConditionUnreachedAfterExhaustiveMatch)
+{
+  // Each call needs a type argument that the values in a loop's body give.
+  struct { const char* body; const char* type; } cases[] = {
+    {"one(" ALWAYS_BREAKS ")", "U8 val"},
+    {"two(" ALWAYS_BREAKS ", U8(3))", "U8 val"},
+    {"two(U8(3), " ALWAYS_BREAKS ")", "U8 val"},
+    // The number literal gets its type from the loop.
+    {"two(3, " ALWAYS_BREAKS ")", "U8 val"},
+    {"Box(" ALWAYS_BREAKS ")", "Box[U8 val] ref"},
+    // The class and the constructor have a type parameter each.
+    {"Box2(" ALWAYS_BREAKS ", true)", "Box2[U8 val] ref"},
+    {"Box2(true, " ALWAYS_BREAKS ")", "Box2[Bool val] ref"},
+    {"Box2(" ALWAYS_BREAKS ", " ALWAYS_BREAKS_WITH("true", "None") ")",
+      "Box2[U8 val] ref"},
+    {"one(one(" ALWAYS_BREAKS "))", "U8 val"},
+    {"one((" ALWAYS_BREAKS ", true))", "(U8 val, Bool val)"},
+    {"one((let b = not c; " ALWAYS_BREAKS "))", "U8 val"},
+    {"one(recover val " ALWAYS_BREAKS " end)", "U8 val"},
+    // The match needs the type of its operand.
+    {"one(match " ALWAYS_BREAKS " | let y: U8 => y end)", "U8 val"},
+    // The loop's body always leaves the loop, but not with a match at its end.
+    {"one(repeat if c then match c | true => break U8(1) | false => "
+      "break U8(2) end else break U8(4) end "
+      "until if c then break [U8(3)] else true end end)", "U8 val"},
+    {"one(repeat try break U8(1) then None end "
+      "until if c then break [U8(3)] else true end end)", "U8 val"},
+    // The loop gets its expected type through another control expression.
+    {"one(if c then " ALWAYS_BREAKS " else U8(4) end)", "U8 val"},
+    {"one(match c | true => " ALWAYS_BREAKS " else U8(4) end)", "U8 val"},
+    {"one(try if c then error else " ALWAYS_BREAKS " end else U8(4) end)",
+      "U8 val"},
+    {"one(try " ALWAYS_BREAKS " then None end)", "U8 val"},
+    {"one(while c do " ALWAYS_BREAKS " else U8(4) end)", "U8 val"},
+    {"one(while c do break " ALWAYS_BREAKS " else U8(4) end)", "U8 val"},
+    {"one(ifdef debug then " ALWAYS_BREAKS " else U8(4) end)", "U8 val"},
+    {"one(iftype T <: U8 then " ALWAYS_BREAKS " else U8(4) end)", "U8 val"},
+    {"one(with d = r do " ALWAYS_BREAKS " end)", "U8 val"},
+    // The break is in a call in the condition.
+    {"one(repeat match c | true => break U8(1) | false => break U8(2) end "
+      "until one(if c then break [U8(3)] else true end) end)", "U8 val"},
+    // The loop is in the condition of another one.
+    {"one(repeat match c | true => U8(1) | false => U8(2) end until ("
+      ALWAYS_BREAKS_WITH("true", "false") ") end)", "U8 val"},
+    // The outer loop's body has another loop, and always leaves the outer one.
+    {"one(repeat match " ALWAYS_BREAKS_WITH("true", "false")
+      " | true => break U8(1) | false => break U8(2) end "
+      "until if c then break [U8(3)] else true end end)", "U8 val"},
+    // The values of the breaks don't need an expected type.
+    {"one(" ALWAYS_BREAKS_WITH("[as U8: 1]", "[as U8: 2]") ").values().next()?",
+      "U8 val"},
+    {"one(" ALWAYS_BREAKS_WITH("{(x: U8): U8 => x}", "{(x: U8): U8 => 1}")
+      ")(1)", "U8 val"},
+    {"one(" ALWAYS_BREAKS_WITH("object val fun f(): U8 => 1 end", "None") ")",
+      NULL},
+    // The order of the arguments doesn't change the type argument.
+    {"two(" ALWAYS_BREAKS_WITH("1", "2") ", " ALWAYS_BREAKS ")", "U8 val"},
+    {"two(" ALWAYS_BREAKS ", " ALWAYS_BREAKS_WITH("1", "2") ")", "U8 val"},
+    {"two(" ALWAYS_BREAKS ", " ALWAYS_BREAKS_WITH("U8(1)", "None") ")",
+      "(U8 val | None val)"},
+    {"two(" ALWAYS_BREAKS_WITH("U8(1)", "None") ", " ALWAYS_BREAKS ")",
+      "(U8 val | None val)"},
+    // The break in the inner loop's `else` leaves the outer loop.
+    {"one(repeat match c | true => break U8(1) | false => break U8(2) end "
+      "until while c do break true else break [U8(3)] end end)", "U8 val"}};
+
+  for(auto& t : cases)
+  {
+    SCOPED_TRACE(t.body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("class Box[A: Any val]\n"
+      "  new create(x: A) => None\n"
+      "class Box2[A: Any val]\n"
+      "  new create[B: Any val](x: A, y: B) => None\n"
+      "class D\n"
+      "  fun dispose() => None\n"
+      "primitive P\n"
+      "  fun one[A: Any val](x: A): A => x\n"
+      "  fun two[A: Any val](x: A, y: A): A => x\n"
+      "  fun f[T: Any val](c: Bool, r: D) =>\n"
+      "    let z = ") + t.body;
+
+    TEST_COMPILE(src.c_str());
+    ast_t* type = type_of("z");
+    ASSERT_NE((void*)NULL, type);
+
+    // An object literal's type has a generated name.
+    if(t.type != NULL)
+    {
+      ASSERT_STREQ(t.type, ast_print_type(type, opt.strtab));
+    }
+  }
+}
+
+
+TEST_F(TypeArgInferenceTest, RepeatConditionUnreachedSameAsExplicitTypeArgs)
+{
+  struct { const char* before; const char* type; const char* arg; } cases[] = {
+    {"one", "[U8]", "(" ALWAYS_BREAKS ")"},
+    {"Box", "[U8]", "(" ALWAYS_BREAKS ")"},
+    {"one", "[U8]", "(recover val " ALWAYS_BREAKS " end)"},
+    {"one", "[U8]", "(match c | true => " ALWAYS_BREAKS " else U8(4) end)"},
+    {"one", "[U8]", "(try " ALWAYS_BREAKS " then None end)"},
+    {"one", "[U8]", "(repeat try break U8(1) then None end "
+      "until if c then break [U8(3)] else true end end)"},
+    {"one", "[U8]", "(repeat match " ALWAYS_BREAKS_WITH("true", "false")
+      " | true => break U8(1) | false => break U8(2) end "
+      "until if c then break [U8(3)] else true end end)"},
+    {"arr", "[U8]", "(" ALWAYS_BREAKS ", " MAY_REPEAT("a") ")"},
+    {"rra", "[U8]", "(" MAY_REPEAT("a") ", " ALWAYS_BREAKS ")"}};
+
+  for(auto& t : cases)
+  {
+    SCOPED_TRACE(std::string(t.before) + t.arg);
+    TearDown();
+    SetUp();
+
+    std::string start = std::string("class Box[A: Any val]\n"
+      "  new create(x: A) => None\n"
+      "primitive P\n"
+      "  fun one[A: Any val](x: A) => None\n"
+      "  fun arr[A: Any val](x: A, y: Array[A]) => None\n"
+      "  fun rra[A: Any val](y: Array[A], x: A) => None\n"
+      "  fun f(c: Bool, a: Array[U8]) =>\n"
+      "    ") + t.before;
+    std::string end = std::string(t.arg) + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.f(true, Array[U8])\n";
+    std::string inferred = start + end;
+    std::string explicit_form = start + t.type + end;
+
+    TEST_EQUIV(inferred.c_str(), explicit_form.c_str());
+    TearDown();
+    SetUp();
+    TEST_COMPILE_IR(inferred.c_str());
+  }
+}
+
+
+TEST_F(TypeArgInferenceTest, RepeatThatWaitsKeepsExpectedType)
+{
+  // In each call, at least one loop needs the parameter's type, so it must not
+  // be checked before the type arguments are known.
+  for(const char* body : {
+    "arr(U8(1), repeat a until if c then break [3] else true end end)",
+    "arr(U8(1), " MAY_REPEAT("a") ")",
+    "arr(U8(1), repeat match c | true => break a | false => continue end "
+      "until if c then break [3] else true end else a end)",
+    "arr(U8(1), if c then repeat a until if c then break [3] else true end end "
+      "else a end)",
+    "arr(U8(1), repeat match c | true => break [1] | false => break [2] end "
+      "until true end)",
+    "ArrBox(U8(1), repeat a until if c then break [3] else true end end)",
+    "fn(U8(1), repeat g until if c then break {(x) => x + 1} else true end "
+      "end)",
+    "fn(U8(1), repeat match c | true => break g else g end "
+      "until if c then break {(x) => x + 1} else true end end)",
+    // The branches have different bare lambda types, so they only combine with
+    // the parameter's type as the expected type.
+    "bare(t, repeat if c then p else q end "
+      "until try [c](0)? else true end end)",
+    "bare(t, repeat match c | true => break p | false => break q end "
+      "until if c then break [U8(3)] else true end end)",
+    // The typed array literals are only a val because of the parameter.
+    "val_arr(U8(1), if c then "
+      "repeat v until if c then break [as U8: 3] else true end end else "
+      "repeat v until if c then break [3] else true end end end)",
+    "def(" ALWAYS_BREAKS_WITH("[as U8: 1]", "[as U8: 2]") ")",
+    "def(repeat [as U8: 1] until if c then break [3] else true end end)",
+    // The first loop gives the type argument. The body of the second loop has
+    // no break, so it never leaves the loop.
+    "val_arr(" ALWAYS_BREAKS ", "
+      "repeat [as U8: 1] until if c then break [3] else true end end)",
+    // `x` determines A, so only the last argument is checked early.
+    "three(U8(1), " ALWAYS_BREAKS_WITH("[as U8: 1]", "[as U8: 2]") ", "
+      ALWAYS_BREAKS ")",
+    // An argument for `y` can't determine A, because its type is a union.
+    "opt(" ALWAYS_BREAKS ", " ALWAYS_BREAKS_WITH("[as U8: 1]", "None") ")"})
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("trait val T1\n"
+      "trait val T2 is T1\n"
+      "class ArrBox[A: Any val]\n"
+      "  new create(x: A, y: Array[A]) => None\n"
+      "primitive P\n"
+      "  fun arr[A: Any val](x: A, y: Array[A]) => None\n"
+      "  fun val_arr[A: Any val](x: A, y: Array[A] val) => None\n"
+      "  fun fn[A: Any val](x: A, y: {(A): A}) => None\n"
+      "  fun bare[A: Any val](x: A, y: @{(A): U32}) => None\n"
+      "  fun def[A: Any val = U8](x: Array[A] val) => None\n"
+      "  fun three[A: Any val, B: Any val](x: A, y: Array[A] val, z: B) =>\n"
+      "    None\n"
+      "  fun opt[A: Any val](x: A, y: (Array[A] val | None)) => None\n"
+      "  fun f(c: Bool, a: Array[U8], v: Array[U8] val, g: {(U8): U8}, t: T2,\n"
+      "    p: @{(T2): U32}, q: @{((T1 & T2)): U32})\n"
+      "  =>\n"
+      "    ") + body;
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+
+TEST_F(TypeArgInferenceTest, RepeatErrorsBeforeTypeArgsAreKnown)
+{
+  const char* no_type_arg =
+    "could not infer the type arguments of 'arr' from this call's arguments";
+  const char* subtype = "right side must be a subtype of left side";
+
+  struct { const char* body; const char* err; } cases[] = {
+    // The array literal can be the value of the loop, so it needs a type.
+    {"arr(repeat a until if c then break [3] else true end end)", no_type_arg},
+    {"arr(" MAY_REPEAT("a") ")", no_type_arg},
+    {"arr(repeat match c | true => break a | false => continue end "
+      "until if c then break [3] else true end else a end)", no_type_arg},
+    {"arr(repeat try if c then error else break a end then None end; a "
+      "until if c then break [3] else true end end)", no_type_arg},
+    {"Arr(" MAY_REPEAT("a") ")",
+      "could not infer the type arguments of 'Arr' from this call's arguments"},
+    // The error in the loop's body hides the inference error.
+    {"arr(repeat let n: U8 = \"\"; match c | true => break a end; a "
+      "until if c then break [3] else true end end)", subtype},
+    {"Arr(repeat let n: U8 = \"\"; match c | true => break a end; a "
+      "until if c then break [3] else true end end)", subtype},
+    // This error stops the pass.
+    {"arr(" ALWAYS_BREAKS_WITH("(a as Array[U8])", "a") ")", "Cannot cast"},
+    {"Arr(" ALWAYS_BREAKS_WITH("(a as Array[U8])", "a") ")", "Cannot cast"},
+    // The loop has no value.
+    {"arr(repeat match c | true => return | false => return end "
+      "until if c then break [U8(3)] else true end end)",
+      "an argument can't be an expression that jumps away with no value"},
+    // In the recover, `d` is a tag, so the value can't be a val.
+    {"one(recover val " ALWAYS_BREAKS_WITH("d", "d") " end)",
+      "can't recover to this capability"},
+    // The compiler can't look into the argument of `Box` before it knows the
+    // type argument of `Box`. The program is valid, but needs `one[U8]`.
+    {"one(repeat Box(if c then break " ALWAYS_BREAKS " else U8(4) end); U8(5) "
+      "until true end)",
+      "could not infer the type arguments of 'one' from this call's arguments"},
+    // The compiler wraps the array literal in a `recover`, so `d` is a tag.
+    {"one(repeat let w: Array[D] val = [as D: if c then break " ALWAYS_BREAKS
+      " else d end]; U8(5) until true end)",
+      "array element not a subtype of specified array type"}};
+
+  for(auto& t : cases)
+  {
+    SCOPED_TRACE(t.body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("class D\n"
+      "class Arr[A: Any val]\n"
+      "  new create(x: Array[A]) => None\n"
+      "class Box[A: Any val]\n"
+      "  new create(x: A) => None\n"
+      "primitive P\n"
+      "  fun one[A: Any #any](x: A) => None\n"
+      "  fun arr[A: Any val](x: Array[A]) => None\n"
+      "  fun f(c: Bool, a: Array[U8], d: D) =>\n"
+      "    ") + t.body;
+
+    TEST_ERRORS_1(src.c_str(), t.err);
+  }
+}

@@ -18,6 +18,11 @@ ast_t* break_target_loop(ast_t* brk);
 // condition. Final after the expr pass visits the loop's body.
 ast_t* break_value_loop(ast_t* brk);
 
+// Whether the children of `node` can be visited in the expr pass one at a time,
+// in the node's frame, before pass_pre_expr runs for `node`. False for a node
+// that isn't a sequence, tuple, recover, break or control expression.
+bool visits_children_first(ast_t* node);
+
 bool is_result_needed(ast_t* ast, pass_opt_t* opt);
 
 /**
