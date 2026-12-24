@@ -581,6 +581,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix pony-lsp selection steps that end in the middle of an expression ([PR #8640](https://github.com/ponylang/ponyc/pull/8640))
 - Fix wrong matches and freed memory with types that differ only in a `^` ([PR #8476](https://github.com/ponylang/ponyc/pull/8476))
 - Fix value patterns in inherited methods that take more values than they should ([PR #8664](https://github.com/ponylang/ponyc/pull/8664))
+- Fix slow compilation of calls on type parameters when type aliases repeat ([PR #8656](https://github.com/ponylang/ponyc/pull/8656))
 
 ### Added
 
