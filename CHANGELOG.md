@@ -570,6 +570,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix pony-lsp ranges of constructors and of fields with an initializer ([PR #8610](https://github.com/ponylang/ponyc/pull/8610))
 - Fix valid calls rejected after a field's `consume` ([PR #8617](https://github.com/ponylang/ponyc/pull/8617))
 - Fix `pony-agent-server` leaving out private implementors in the trait's own package ([PR #8630](https://github.com/ponylang/ponyc/pull/8630))
+- Fix pony-lsp leaving out the field when you expand the selection in an object literal ([PR #8625](https://github.com/ponylang/ponyc/pull/8625))
 
 ### Added
 
