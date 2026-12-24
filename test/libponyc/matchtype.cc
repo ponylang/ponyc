@@ -1,16 +1,28 @@
 #include <gtest/gtest.h>
 #include <string>
+#include <cstring>
+#include <algorithm>
+#include <vector>
 #include <platform.h>
 #include <ast/astbuild.h>
 #include <type/alias.h>
 #include <type/matchtype.h>
+#include <type/overlap.h>
+#include <type/subtype.h>
 #include "util.h"
 #include "ponyassert.h"
 
 #define TEST_COMPILE(src) DO(test_compile(src, "expr"))
 
 class MatchTypeTest : public PassTest
-{};
+{
+protected:
+  virtual void TearDown()
+  {
+    overlap_set_work_limit(0);
+    PassTest::TearDown();
+  }
+};
 
 
 TEST_F(MatchTypeTest, SimpleTypes)
@@ -1216,9 +1228,15 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgMultiArg)
 
   TEST_COMPILE(src);
 
-  // First pair could unify (A could reify to U), second pair could not
-  // (U ~ U8, I ~ I32 — disjoint constraints). Whole list rejects.
+  // First pair could unify (A could reify to U). In the second, no type
+  // argument is both a U8 and an I32, but could_overlap doesn't prove that
+  // for two type parameters, so the capability check decides, and it
+  // accepts.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("p_a_u"), type_of("p_u_i"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("p_a_u"), type_of("p_u_i"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("p_a_u"), type_of("p_u_i"), NULL, &opt));
 
   // Both pairs unify (A could reify to U, U8 concrete matches U8).
@@ -1240,8 +1258,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTypeParamPair)
 {
   // Two distinct type parameters, one on each side of the type-argument
   // pair. When both constraints admit a common concrete type, the pair
-  // could unify at runtime — accept. When constraints are disjoint,
-  // unification is impossible — reject.
+  // could unify at runtime — accept. When no type satisfies both
+  // constraints, could_overlap doesn't prove it, so the capability check
+  // decides — accept.
   const char* src =
     "class val C1[A: Any #share]\n"
     "  let value: A\n"
@@ -1260,9 +1279,14 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTypeParamPair)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_b"), NULL, &opt));
 
-  // C1[U] vs C1[I]: U is constrained to U8, I to I32; no type is both —
-  // reject.
+  // C1[U] vs C1[I]: U is constrained to U8 and I to I32. could_overlap finds
+  // no proof that the types share no value, so the capability check decides,
+  // and it accepts.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_u"), type_of("c1_i"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_u"), type_of("c1_i"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_u"), type_of("c1_i"), NULL, &opt));
 }
 
@@ -1296,8 +1320,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintIncompatible)
 TEST_F(MatchTypeTest, TypeParamInTypeArgOccurs)
 {
   // Occurs check: when the same type parameter appears on one side of a
-  // type-argument pair and inside the other, no reification satisfies
-  // A = f(A) without an infinite type, so the pair cannot unify.
+  // type-argument pair and inside the other, only a recursive type satisfies
+  // A = f(A), and the subtype checks reject.
   const char* src =
     "class val C1[A: Any #share]\n"
     "  let value: A\n"
@@ -1329,39 +1353,81 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgOccurs)
 
   TEST_COMPILE(src);
 
+  // The subtype checks reject each pair below, but could_overlap finds no
+  // proof that A can't equal a type that holds A, so the capability check
+  // decides, and it accepts.
+
   // Direct occurs: A on one side, Wrap[A] on the other.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_a"), type_of("c1_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_wrap_a"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_wrap_a"), NULL, &opt));
 
   // Reversed direction.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_wrap_a"), type_of("c1_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_wrap_a"), type_of("c1_a"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_wrap_a"), type_of("c1_a"), NULL, &opt));
 
   // Nested wrapping: A appears two levels deep.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_a"), type_of("c1_wrap_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_wrap_wrap_a"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_wrap_wrap_a"), NULL, &opt));
 
   // Alias on the pattern side: WrapAlias[A] unfolds to Wrap[A] val.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_a"), type_of("c1_wrap_alias_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_wrap_alias_a"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_wrap_alias_a"), NULL, &opt));
 
   // Alias nested under a wrapper: Wrap[WrapAlias[A]] — the alias is inside
   // the wrapper, so the pattern-side alias is not unfolded before the
   // occurs walk starts.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_a"), type_of("c1_wrap_wrap_alias_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_wrap_wrap_alias_a"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_wrap_wrap_alias_a"), NULL, &opt));
 
   // Union arm carrying occurs through a wrapper: A appears inside Wrap in
   // one arm.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_a"), type_of("c1_union_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_union_wrap_a"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_union_wrap_a"), NULL, &opt));
 
   // Tuple element carrying occurs through a wrapper.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_a"), type_of("c1_tuple_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_tuple_wrap_a"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_tuple_wrap_a"), NULL, &opt));
 
   // Intersection arm carrying occurs through a wrapper.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_a"), type_of("c1_isect_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_isect_wrap_a"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_isect_wrap_a"), NULL, &opt));
 
   // A appears directly as a union arm — not under any generative wrapper.
@@ -1411,7 +1477,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgStruct)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("s_u8"), type_of("s_u8"), NULL, &opt));
 
-  // Same-def struct, both concrete unequal — reject.
+  // Same-def struct, both concrete unequal — reject: could_overlap proves that
+  // the two differ, and in a tuple their descriptors do too.
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("s_u8"), type_of("s_i32"), NULL, &opt));
 
@@ -1483,8 +1550,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTraitOccurs)
 {
   // Occurs check on the trait-provides path: when the operand's provided
   // trait's type argument shares a type parameter with the pattern's type
-  // argument such that the pattern's argument wraps that parameter, no
-  // reification satisfies the equality.
+  // argument such that the pattern's argument wraps that parameter, only a
+  // recursive type satisfies the equality. The subtype checks reject the
+  // pair, and could_overlap finds no proof.
   const char* src =
     "class val Wrap[A: Any #share]\n"
     "  let value: A\n"
@@ -1506,12 +1574,22 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTraitOccurs)
   TEST_COMPILE(src);
 
   // Cons[A] provides T[A]; matched against T[Wrap[A]], the pair is
-  // A vs Wrap[A] — A appears inside Wrap[A], reject.
+  // A vs Wrap[A]. could_overlap finds no proof that A can't equal Wrap[A],
+  // so the capability check decides, and it accepts.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("cons_a"), type_of("t_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("cons_a"), type_of("t_wrap_a"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("t_wrap_a"), NULL, &opt));
 
   // Nested wrapping on the trait path.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("cons_a"), type_of("t_wrap_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("cons_a"), type_of("t_wrap_wrap_a"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("t_wrap_wrap_a"), NULL, &opt));
 }
 
@@ -1578,12 +1656,22 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgInterfaceOccurs)
   TEST_COMPILE(src);
 
   // Cons[A] provides I[A]; matched against I[Wrap[A]], the pair is
-  // A vs Wrap[A] — A appears inside Wrap[A], reject.
+  // A vs Wrap[A]. could_overlap finds no proof that A can't equal Wrap[A],
+  // so the capability check decides, and it accepts.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("cons_a"), type_of("i_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("cons_a"), type_of("i_wrap_a"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("i_wrap_a"), NULL, &opt));
 
   // Nested wrapping on the interface path.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("cons_a"), type_of("i_wrap_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("cons_a"), type_of("i_wrap_wrap_a"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("i_wrap_wrap_a"), NULL, &opt));
 }
 
@@ -1861,9 +1949,14 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintOverlap)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_b"), type_of("c1_a"), NULL, &opt));
 
-  // (P1 | P2) and (P3 | P4) — no common member. Reject; compile check
-  // preserved.
+  // (P1 | P2) and (P3 | P4) have no common member, so no type argument fits
+  // both A and D. could_overlap doesn't prove that for two type parameters,
+  // so the capability check decides, and it accepts.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_a"), type_of("c1_d"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_d"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_d"), NULL, &opt));
 }
 
@@ -1933,8 +2026,10 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintOverlapTraitNoImplementer)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintDisjointConcrete)
 {
-  // Two type parameters constrained to different concrete entities cannot
-  // share any inhabitant — Pony has no user-facing subclassing. Covers
+  // Two type parameters constrained to different concrete entities. The
+  // subtype checks reject each pair. No type argument meets both
+  // constraints, but could_overlap doesn't prove that for two type
+  // parameters, so the capability check decides, and it accepts. Covers
   // class, primitive, and actor kinds pairwise. Struct constraints can't
   // satisfy `Any` (structs aren't subtypes of interfaces), so a struct
   // never reaches the constraint-overlap helper.
@@ -1954,19 +2049,39 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintDisjointConcrete)
   TEST_COMPILE(src);
 
   // class vs primitive
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_class_str"), type_of("c1_prim_u8"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_class_str"), type_of("c1_prim_u8"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_class_str"), type_of("c1_prim_u8"), NULL, &opt));
 
   // primitive vs primitive (different defs)
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_prim_u8"), type_of("c1_prim_p1"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_prim_u8"), type_of("c1_prim_p1"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_prim_u8"), type_of("c1_prim_p1"), NULL, &opt));
 
   // class vs actor
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_class_str"), type_of("c1_actor"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_class_str"), type_of("c1_actor"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_class_str"), type_of("c1_actor"), NULL, &opt));
 
   // primitive vs actor
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_prim_p1"), type_of("c1_actor"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_prim_p1"), type_of("c1_actor"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_prim_p1"), type_of("c1_actor"), NULL, &opt));
 }
 
@@ -2110,9 +2225,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmSameTypeParam)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmOccurs)
 {
-  // Occurs check propagates through union arms: A vs `(P | Wrap[A])` —
-  // A appears wrapped in the union arm, so no reification satisfies
-  // A = (P | Wrap[A]) without an infinite type. Reject.
+  // Occurs check through union arms: A vs `(P | Wrap[A])`. The subtype
+  // checks reject the pair, but could_overlap finds no proof that A can't
+  // equal (P | Wrap[A]), so the capability check decides, and it accepts.
   const char* src =
     "primitive P\n"
 
@@ -2130,10 +2245,20 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmOccurs)
 
   TEST_COMPILE(src);
 
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_a"), type_of("c1_union_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_union_wrap_a"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_union_wrap_a"), NULL, &opt));
 
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_union_wrap_a"), type_of("c1_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_union_wrap_a"), type_of("c1_a"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_union_wrap_a"), type_of("c1_a"), NULL, &opt));
 }
 
@@ -2432,14 +2557,16 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgIsectVsNominalReject)
 }
 
 
-TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmMissingArmReject)
+TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmMissingArmAccepts)
 {
   // The same-kind branch's second loop covers a specific case: the
   // operand side has an arm no pattern arm can supply, so even after
   // the first loop passes (every operand arm found a match), the
   // reverse check fails. Here operand arm `String val` has no pattern
   // arm to line up with (pattern's `A: I32` can't reify to String, and
-  // U8 is not String).
+  // U8 is not String). So the subtype checks reject the pair. No type
+  // argument is both a String and an I32, but could_overlap doesn't prove
+  // that for two type parameters, and the capability check accepts.
   const char* src =
     "class val C1[A: Any #share]\n"
     "  let value: A\n"
@@ -2452,7 +2579,11 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgUnionArmMissingArmReject)
 
   TEST_COMPILE(src);
 
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_left"), type_of("c1_right"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_left"), type_of("c1_right"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_left"), type_of("c1_right"), NULL, &opt));
 }
 
@@ -2530,9 +2661,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTupleArityMismatch)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgTupleOccurs)
 {
-  // Occurs check propagates through tuple elements: `A` vs `(P, Wrap[A])`
-  // — A appears wrapped in the tuple element, so no reification
-  // satisfies A = (P, Wrap[A]) without an infinite type.
+  // Occurs check through tuple elements: `A` vs `(P, Wrap[A])`. The subtype
+  // checks reject the pair, but could_overlap finds no proof that A can't
+  // equal (P, Wrap[A]), so the capability check decides, and it accepts.
   const char* src =
     "primitive P\n"
 
@@ -2550,7 +2681,12 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgTupleOccurs)
 
   TEST_COMPILE(src);
 
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("c1_a"), type_of("c1_tuple_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("c1_a"), type_of("c1_tuple_wrap_a"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("c1_a"), type_of("c1_tuple_wrap_a"), NULL, &opt));
 }
 
@@ -2783,7 +2919,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionInterfacePath)
 {
   // Interface-path parallel to the TraitPath test above. Cons[A] provides
   // an interface I that carries T[A, A]; the pattern I[String val, U8]
-  // has no reification of A that is both String and U8.
+  // has no reification of A that is String and U8 by the subtype checks.
+  // could_overlap doesn't prove that no type argument is both, and the
+  // capability check accepts.
   const char* src =
     "interface val I[A: Any #share, B: Any #share]\n"
     "  fun first(): A\n"
@@ -2802,7 +2940,12 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgConsistentSubstitutionInterfacePath)
 
   TEST_COMPILE(src);
 
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("cons_a"), type_of("i_string_u8"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("cons_a"), type_of("i_string_u8"),
+      &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("i_string_u8"), NULL, &opt));
 }
 
@@ -3144,8 +3287,9 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterface)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterfaceOccurs)
 {
-  // Occurs check on the structural-interface path: A vs Wrap[A] under a
-  // generative wrapper cannot unify. See #5863.
+  // Occurs check on the structural-interface path: only a recursive type
+  // satisfies A = Wrap[A], so the subtype checks reject the pair, and
+  // could_overlap finds no proof. See #5863.
   const char* src =
     "class val Wrap[A: Any #share]\n"
     "  let _value: A\n"
@@ -3167,9 +3311,14 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgStructuralInterfaceOccurs)
   TEST_COMPILE(src);
 
   // Cons[A] structurally satisfies I[A]; matched against I[Wrap[A]], the
-  // reified method result pair is A vs Wrap[A] — A appears inside Wrap[A],
-  // reject.
+  // reified method result pair is A vs Wrap[A]. could_overlap finds no proof
+  // that A can't equal Wrap[A], so the capability check decides, and it
+  // accepts.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("cons_a"), type_of("i_wrap_a"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("cons_a"), type_of("i_wrap_a"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("cons_a"), type_of("i_wrap_a"), NULL, &opt));
 }
 
@@ -3499,13 +3648,22 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgArrowSameRefcapViewpoint)
       << cap;
   }
 
-  // A shared refcap viewpoint doesn't make the arguments unify: U and S
-  // can't be the same type.
+  // No type argument is both a U8 and a String, but could_overlap doesn't
+  // prove that for two type parameters, so the capability check decides, and
+  // it accepts.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("ref_u"), type_of("ref_s"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("ref_u"), type_of("ref_s"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("ref_u"), type_of("ref_s"), NULL, &opt));
 
   // Symmetric.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("ref_s"), type_of("ref_u"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("ref_s"), type_of("ref_u"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("ref_s"), type_of("ref_u"), NULL, &opt));
 }
 
@@ -3919,9 +4077,8 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgIntersectionConstraint)
     is_matchtype(type_of("box_bar_t"), type_of("box_x_empty"), NULL, &opt));
 }
 
-// ponylang/ponyc#7096: A could be C, which is an Empty, but the check treats
-// the A in X's constraint as fixed.
-TEST_F(MatchTypeTest, DISABLED_TypeParamInTypeArgConstraintNamesTypeParam)
+// A could be C, which is an Empty, so X could be C too. See #7096.
+TEST_F(MatchTypeTest, TypeParamInTypeArgConstraintNamesTypeParam)
 {
   const char* src =
     "interface Empty\n"
@@ -3964,10 +4121,11 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgIntersectionArmVsTypeParamOperand)
 
 TEST_F(MatchTypeTest, TypeParamInTypeArgOccursThroughBinding)
 {
-  // A binds to Bar[B] and then B to Bar[A], which needs an infinite type. The
-  // occurs check looks through A's binding, so this rejects instead of
-  // recursing without end. Looking through a binding that has no cycle still
-  // accepts.
+  // A binds to Bar[B] and then B to Bar[A], which only recursive types
+  // satisfy. The occurs check of the subtype checks looks through A's
+  // binding, so they reject instead of recursing without end, but
+  // could_overlap finds no proof, so the capability check decides, and it
+  // accepts. Looking through a binding that has no cycle accepts.
   const char* src =
     "class Bar[T]\n"
     "class Foo[P, Q, R]\n"
@@ -3982,7 +4140,11 @@ TEST_F(MatchTypeTest, TypeParamInTypeArgOccursThroughBinding)
 
   TEST_COMPILE(src);
 
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("operand"), type_of("pattern"), &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("operand"), type_of("pattern"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("operand"), type_of("pattern"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("ok_operand"), type_of("ok_pattern"), NULL, &opt));
@@ -4099,27 +4261,29 @@ TEST_F(MatchTypeTest, ExtractableThroughIntersectionMember)
 
   ASSERT_EQ(MATCHTYPE_REJECT,
     is_matchtype(type_of("x"), type_of("s"), NULL, &opt));
-  ASSERT_EQ(MATCHTYPE_ACCEPT, is_extractable(type_of("x"), type_of("s"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("x"), type_of("s"), NULL, &opt));
 
   // Under a tuple, a union and an alias.
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("xt"), type_of("st"), &opt));
+    is_extractable(type_of("xt"), type_of("st"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("xn"), type_of("s"), &opt));
-  ASSERT_EQ(MATCHTYPE_ACCEPT, is_extractable(type_of("p"), type_of("s"), &opt));
+    is_extractable(type_of("xn"), type_of("s"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("p"), type_of("s"), NULL, &opt));
 
   // A value of a union has one member's type, so a member that denies denies
   // for the union.
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
-    is_extractable(type_of("u"), type_of("s"), &opt));
+    is_extractable(type_of("u"), type_of("s"), NULL, &opt));
 
   // When no member accepts, a member's denial is the intersection's.
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
-    is_extractable(type_of("b"), type_of("r"), &opt));
+    is_extractable(type_of("b"), type_of("r"), NULL, &opt));
 
   // A tuple of another size is rejected.
   ASSERT_EQ(MATCHTYPE_REJECT,
-    is_extractable(type_of("xt"), type_of("st3"), &opt));
+    is_extractable(type_of("xt"), type_of("st3"), NULL, &opt));
 }
 
 // A tag is opaque, so a tuple's elements can't be read out of an empty
@@ -5020,11 +5184,11 @@ TEST_F(MatchTypeTest, ExtractableThroughCoveringUnionMember)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("s"), type_of("covered"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("s"), type_of("covered"), &opt));
+    is_extractable(type_of("s"), type_of("covered"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
     is_matchtype(type_of("s"), type_of("uncovered"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
-    is_extractable(type_of("s"), type_of("uncovered"), &opt));
+    is_extractable(type_of("s"), type_of("uncovered"), NULL, &opt));
 }
 
 TEST_F(MatchTypeTest, ExtractableThroughCoverageForEachOperandMember)
@@ -5042,7 +5206,7 @@ TEST_F(MatchTypeTest, ExtractableThroughCoverageForEachOperandMember)
   ASSERT_EQ(MATCHTYPE_ACCEPT,
     is_matchtype(type_of("each"), type_of("pat"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("each"), type_of("pat"), &opt));
+    is_extractable(type_of("each"), type_of("pat"), NULL, &opt));
 }
 
 TEST_F(MatchTypeTest, CanMatchUnionWhenTraitMemberCoversTraitMember)
@@ -5712,9 +5876,8 @@ static std::string nested_union_pattern(int depth)
 // A match of O6 splits it into 128 alternatives, and each alternative shares
 // its first element with another alternative. When those elements' results
 // are reused, the count of computed matches stays within a small multiple of
-// 128. Without that reuse,
-// each alternative's elements are matched again against each level of the
-// pattern, and the count is far above each bound.
+// 128. Without that reuse, each alternative's elements are matched again
+// against each level of the pattern, and the count is far above each bound.
 
 TEST_F(MatchTypeTest, SplitReusesMatchesOfSharedElements)
 {
@@ -5776,7 +5939,7 @@ TEST_F(MatchTypeTest, ExtractableReusesMatchesOfSharedElements)
 
   size_t before = matchtype_union_match_count();
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("op"), type_of("pat"), &opt));
+    is_extractable(type_of("op"), type_of("pat"), NULL, &opt));
   ASSERT_LE(matchtype_union_match_count() - before, (size_t)(16 * 128));
 }
 
@@ -5790,7 +5953,7 @@ TEST_F(MatchTypeTest, ExtractableReusesMatchesOfSharedElementsInPatternAlias)
 
   size_t before = matchtype_union_match_count();
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("op"), type_of("pat"), &opt));
+    is_extractable(type_of("op"), type_of("pat"), NULL, &opt));
   ASSERT_LE(matchtype_union_match_count() - before, (size_t)(4 * 128));
 }
 
@@ -5809,7 +5972,7 @@ TEST_F(MatchTypeTest, ExtractableKeepsResultForEachUnfoldedPattern)
   TEST_COMPILE(src);
 
   ASSERT_EQ(MATCHTYPE_REJECT,
-    is_extractable(type_of("op"), type_of("pat"), &opt));
+    is_extractable(type_of("op"), type_of("pat"), NULL, &opt));
 }
 
 TEST_F(MatchTypeTest, UnionMatchKeepsResultForEachNestedPattern)
@@ -5936,7 +6099,7 @@ TEST_F(MatchTypeTest, ExtractableDoesNotReuseResultsOfEarlierMatch)
   {
     size_t before = matchtype_union_match_count();
     ASSERT_EQ(MATCHTYPE_ACCEPT,
-      is_extractable(type_of("op"), type_of("pat"), &opt));
+      is_extractable(type_of("op"), type_of("pat"), NULL, &opt));
     counts[i] = matchtype_union_match_count() - before;
   }
 
@@ -6561,31 +6724,31 @@ TEST_F(MatchTypeTest, ExtractablePreservesDiscriminatedNosupertypeTracing)
   REPLACE(&foo_dc_1, NODE(TK_DONTCARETYPE));
 
   ASSERT_EQ(MATCHTYPE_REJECT,
-    is_extractable(type_of("any_tag"), dc_nosup, &opt));
+    is_extractable(type_of("any_tag"), dc_nosup, NULL, &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
-    is_extractable(type_of("any_tag"), nested_dc_nosup, &opt));
+    is_extractable(type_of("any_tag"), nested_dc_nosup, NULL, &opt));
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
-    is_extractable(type_of("any_tag"), dc_foo_tag, &opt));
+    is_extractable(type_of("any_tag"), dc_foo_tag, NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("any_iso"), foo_dc, &opt));
+    is_extractable(type_of("any_iso"), foo_dc, NULL, &opt));
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
     is_matchtype(type_of("any_iso"), type_of("foo_foo"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("any_iso"), type_of("foo_foo"), &opt));
+    is_extractable(type_of("any_iso"), type_of("foo_foo"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
     is_matchtype(type_of("any_iso"), type_of("foo_nosup"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
-    is_extractable(type_of("any_iso"), type_of("foo_nosup"), &opt));
+    is_extractable(type_of("any_iso"), type_of("foo_nosup"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_REJECT,
-    is_extractable(type_of("any_tag"), type_of("st_nosup"), &opt));
+    is_extractable(type_of("any_tag"), type_of("st_nosup"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
-    is_extractable(type_of("any_box"), type_of("rf_nosup"), &opt));
+    is_extractable(type_of("any_box"), type_of("rf_nosup"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("disc_u"), nested_dc_nosup_iso, &opt));
+    is_extractable(type_of("disc_u"), nested_dc_nosup_iso, NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("val_u"), dc_nosup, &opt));
+    is_extractable(type_of("val_u"), dc_nosup, NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("iso_u"), foo_dc, &opt));
+    is_extractable(type_of("iso_u"), foo_dc, NULL, &opt));
 }
 
 TEST_F(MatchTypeTest, CantCaptureRefTupleInUnionAsAnyVal)
@@ -7773,11 +7936,11 @@ TEST_F(MatchTypeTest, ExtractableIgnoresWeakerTupleNextToAnyUnionMember)
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
     is_matchtype(type_of("top_u"), type_of("any_val"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("top_u"), type_of("any_val"), &opt));
+    is_extractable(type_of("top_u"), type_of("any_val"), NULL, &opt));
   ASSERT_EQ(MATCHTYPE_DENY_CAP,
     is_matchtype(type_of("nested_u"), any_val_dc, NULL, &opt));
   ASSERT_EQ(MATCHTYPE_ACCEPT,
-    is_extractable(type_of("nested_u"), any_val_dc, &opt));
+    is_extractable(type_of("nested_u"), any_val_dc, NULL, &opt));
 }
 
 // A pattern type that is iso^ or trn^ for some type arguments is rejected, as
@@ -8032,4 +8195,2374 @@ TEST_F(MatchTypeTest, CaptureThroughRefOfEphemeralIsoTypeParamRejected)
     "    end\n";
 
   TEST_ERRORS_1(src, "this pattern can never match");
+}
+
+// GrowBare[P1] against LoopI stops at the subtype check's guard for expansive
+// cycles, so could_overlap gives OVERLAP_INDETERMINATE for the pair. C
+// provides LoopI, so C and LoopI can share a value, and D can't be a LoopI.
+static const char* const stop_prelude =
+  "primitive P1\n"
+  "class W[X]\n"
+  "interface LoopI\n"
+  "  fun f(): LoopI\n"
+  "class GrowBare[X]\n"
+  "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+  "class C\n"
+  "  fun f(): LoopI => C\n"
+  "class D\n";
+
+static std::string with_stop_prelude(const char* src)
+{
+  return std::string(stop_prelude) + src;
+}
+
+// Whether `frame` or a frame after it holds `text`.
+static bool frames_hold(errormsg_t* frame, const char* text)
+{
+  for(errormsg_t* f = frame; f != NULL; f = f->frame)
+  {
+    if(strstr(f->msg, text) != NULL)
+      return true;
+  }
+
+  return false;
+}
+
+static const char* const stopped_note =
+  "the check of whether these types can match stopped before it decided";
+static const char* const stopped_advice =
+  "this can happen with very large types, with long chains";
+static const char* const no_proof_note =
+  "the compiler can't rule out that these types match, so their capabilities "
+  "must fit";
+
+TEST_F(MatchTypeTest, SameClassConstraintsShareValues)
+{
+  // Two type parameters constrained by one class share a value when the
+  // class's type arguments can be the same. See #7974.
+  const char* src =
+    "class Wrap[W]\n"
+    "class Box[T]\n"
+
+    "interface Test\n"
+    "  fun z[X: Any val, Y: Any val, S: String val, A: Wrap[X],\n"
+    "    B: Wrap[Y], C: Wrap[U8], D: Wrap[S], E: (Wrap[X] | None),\n"
+    "    F: Wrap[U16]]\n"
+    "    (box_a: Box[A], box_b: Box[B], box_c: Box[C], box_d: Box[D],\n"
+    "     box_e: Box[E], box_b_none: Box[(B | None)], box_f: Box[F])";
+
+  TEST_COMPILE(src);
+
+  // Wrap[X] and Wrap[Y]: X and Y can both be U8.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_a"), type_of("box_b"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_b"), type_of("box_a"), NULL, &opt));
+
+  // Wrap[X] and Wrap[U8]: X can be U8.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_a"), type_of("box_c"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_c"), type_of("box_a"), NULL, &opt));
+
+  // A union constraint: E can be (B | None).
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_e"), type_of("box_b_none"), NULL, &opt));
+
+  // A is a Wrap, so it can't be (B | None).
+  ASSERT_EQ(OVERLAP_NO,
+    could_overlap(type_of("box_a"), type_of("box_b_none"), &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("box_a"), type_of("box_b_none"), NULL, &opt));
+
+  // No type argument is both a Wrap[U8] and a Wrap[U16], but could_overlap
+  // doesn't prove that for two type parameters.
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("box_c"), type_of("box_f"), &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(type_of("box_c"), type_of("box_f"), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("box_c"), type_of("box_f"), NULL, &opt));
+}
+
+TEST_F(MatchTypeTest, CanMatchTypeParamsConstrainedBySameClass)
+{
+  // See #7974.
+  const char* src =
+    "class Wrap[W]\n"
+    "class Box[T]\n"
+
+    "primitive P\n"
+    "  fun f[X: Any val, Y: Any val, A: Wrap[X], B: Wrap[Y]]\n"
+    "    (x: (Box[A] | None)): Bool\n"
+    "  =>\n"
+    "    match x\n"
+    "    | let y: Box[B] => true\n"
+    "    else\n"
+    "      false\n"
+    "    end\n"
+
+    "  fun g[X: Any val, Y: Any val, A: Wrap[X], B: Wrap[Y]]\n"
+    "    (x: (Box[A] | None)): Box[B] ?\n"
+    "  =>\n"
+    "    x as Box[B]";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, CantCaptureByCapabilityWithSameClassConstraints)
+{
+  // A and B can both be Wrap[U8], so a Box[B] ref capture would have to tell
+  // a Box[A] val from a Box[B] ref by capability. See #7974.
+  const char* src =
+    "class Wrap[W]\n"
+    "class Box[T]\n"
+
+    "primitive P\n"
+    "  fun f[X: Any val, Y: Any val, A: Wrap[X], B: Wrap[Y]]\n"
+    "    (x: (Box[A] val | Box[B] ref))\n"
+    "  =>\n"
+    "    match x\n"
+    "    | let y: Box[B] ref => None\n"
+    "    end";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "this capture violates capabilities", no_proof_note));
+}
+
+TEST_F(MatchTypeTest, FalseNeverMatchShapesCompile)
+{
+  // The subtype checks reject each pair below without a proof, and each match
+  // can match for some type arguments.
+  const char* src =
+    // A Box[A] is a T[U8] when A is U8.
+    "trait T[X]\n"
+    "class Box[X] is T[X]\n"
+    // The check of GrowBare[P1] against LoopI stops at the subtype check's
+    // guard, so it can't prove that no LoopI is a GrowBare[P1].
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    // A can be the alias R, which equals Pair[R, (R | U8)].
+    "class Pair[X, Y]\n"
+    "type R is Pair[R, (R | U8)]\n"
+    "class Wrap[X]\n"
+
+    "primitive Q\n"
+    "  fun p1[A: Any val](x: (T[U8] | None)) =>\n"
+    "    match x\n"
+    "    | let y: Box[A] => None\n"
+    "    end\n"
+    "  fun p3(x: (LoopI | None)) =>\n"
+    "    match x\n"
+    "    | let y: GrowBare[P1] => None\n"
+    "    end\n"
+    "  fun sibling[A](x: (Box[A] | None)) =>\n"
+    "    match x\n"
+    "    | let y: Box[Pair[A, (A | U8)]] => None\n"
+    "    end\n"
+    // A type argument's `^` on val doesn't make another type.
+    "  fun eph(x: (Wrap[String val^] | None)) =>\n"
+    "    match x\n"
+    "    | let y: Wrap[String val] => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+// No value has a struct's type and a type with another definition, so such a
+// pair is a REJECT without a could_overlap call that can stop.
+TEST_F(MatchTypeTest, StructPairKeepsRejectWhenOverlapStops)
+{
+  const char* src =
+    "struct S\n"
+    "  var x: USize = 0\n"
+    "  new create() => None\n"
+    "trait T\n"
+    "class C is T\n"
+
+    "interface Test\n"
+    "  fun z(s: S ref, t: T ref, c: C ref)";
+
+  TEST_COMPILE(src);
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("s"), type_of("t"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("s"), type_of("c"), NULL, &opt));
+
+  overlap_set_work_limit(1);
+  ASSERT_EQ(OVERLAP_INDETERMINATE,
+    could_overlap(type_of("s"), type_of("t"), &opt));
+  ASSERT_TRUE(overlap_limit_hit());
+
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("s"), type_of("t"), NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype(type_of("s"), type_of("c"), NULL, &opt));
+}
+
+// No value has the types of two different concrete definitions, so such a pair
+// is a REJECT without a could_overlap call that can stop.
+TEST_F(MatchTypeTest, DistinctConcreteDefinitionsRejectWhenOverlapStops)
+{
+  const char* src =
+    "class C[A]\n"
+    "class D[A]\n"
+    "primitive P\n"
+    "actor Act\n"
+
+    "interface Test\n"
+    "  fun z(c: C[U8] ref, d: D[U8] ref, p: P, act: Act)";
+
+  TEST_COMPILE(src);
+  overlap_set_work_limit(1);
+  ASSERT_EQ(OVERLAP_INDETERMINATE,
+    could_overlap(type_of("c"), type_of("d"), &opt));
+
+  const char* names[] = {"c", "d", "p", "act"};
+
+  for(const char* a : names)
+  {
+    for(const char* b : names)
+    {
+      if(a == b)
+        continue;
+
+      match_indet_t indet = {false, NULL, NULL};
+      EXPECT_EQ(MATCHTYPE_REJECT, is_matchtype_codegen(type_of(a), type_of(b),
+        &indet, &opt)) << a << " " << b;
+      EXPECT_FALSE(indet.set) << a << " " << b;
+      match_indet_clear(&indet);
+    }
+  }
+}
+
+// Two instances of one struct follow the rule for two instances of one class.
+// With a proof that they differ, the pair is a REJECT. S[C iso] and S[C iso^]
+// share a descriptor, so a test can't tell them apart, and the pair is a
+// denial. When the check stops before it decides, the capabilities decide, and
+// code generation gets the pair to report.
+TEST_F(MatchTypeTest, SameStructFollowsTheClassRule)
+{
+  const char* src =
+    "class C\n"
+    "struct S[A]\n"
+    "  var x: USize = 0\n"
+    "  new create() => None\n"
+    "type Eph is C iso^\n"
+
+    "interface Test\n"
+    "  fun z(iso_ref: S[C iso] ref, iso_tag: S[C iso] tag,\n"
+    "    eph_ref: S[C iso^] ref, alias_ref: S[Eph] ref, u8_ref: S[U8] ref,\n"
+    "    u16_ref: S[U16] ref)";
+
+  TEST_COMPILE(src);
+  match_indet_t indet = {false, NULL, NULL};
+
+  ASSERT_EQ(OVERLAP_MAYBE,
+    could_overlap(type_of("iso_ref"), type_of("eph_ref"), &opt));
+
+  for(const char* operand : {"iso_ref", "iso_tag"})
+  {
+    for(const char* pattern : {"eph_ref", "alias_ref"})
+    {
+      EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(type_of(operand),
+        type_of(pattern), NULL, &opt)) << operand << " " << pattern;
+      EXPECT_EQ(MATCHTYPE_DENY_CAP, is_matchtype(type_of(pattern),
+        type_of(operand), NULL, &opt)) << pattern << " " << operand;
+    }
+  }
+
+  ASSERT_EQ(OVERLAP_NO,
+    could_overlap(type_of("u8_ref"), type_of("u16_ref"), &opt));
+  EXPECT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_codegen(type_of("u8_ref"), type_of("u16_ref"), &indet, &opt));
+  EXPECT_FALSE(indet.set);
+  EXPECT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("u8_ref"), type_of("u8_ref"), NULL, &opt));
+
+  overlap_set_work_limit(1);
+  ASSERT_EQ(OVERLAP_INDETERMINATE,
+    could_overlap(type_of("u8_ref"), type_of("u16_ref"), &opt));
+  EXPECT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype_codegen(type_of("u8_ref"), type_of("u16_ref"), &indet, &opt));
+  EXPECT_TRUE(indet.set);
+  match_indet_clear(&indet);
+}
+
+// When the subtype checks reject a pair and could_overlap stops before it
+// decides, a capability denial gets a note that says so. A pair that the
+// subtype checks relate gets no note, under the same work limit.
+TEST_F(MatchTypeTest, DenialNotesStoppedOverlapCheck)
+{
+  const char* src =
+    "class Wrap[W]\n"
+    "class Box[T]\n"
+
+    "interface Test\n"
+    "  fun z[X: Any val, Y: Any val, A: Wrap[X], B: Wrap[Y]]\n"
+    "    (box_a_val: Box[A] val, box_b_ref: Box[B] ref,\n"
+    "     box_a_ref: Box[A] ref)";
+
+  TEST_COMPILE(src);
+  overlap_set_work_limit(1);
+
+  ASSERT_EQ(OVERLAP_INDETERMINATE,
+    could_overlap(type_of("box_a_val"), type_of("box_b_ref"), &opt));
+  ASSERT_TRUE(overlap_limit_hit());
+
+  errorframe_t frame = NULL;
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("box_a_val"), type_of("box_b_ref"), &frame, &opt));
+  EXPECT_TRUE(frames_hold(frame, stopped_note));
+  EXPECT_TRUE(frames_hold(frame, stopped_advice));
+  EXPECT_FALSE(frames_hold(frame, no_proof_note));
+  // With `is`, the types can match, and the denial stays.
+  EXPECT_FALSE(frames_hold(frame, "with `is`"));
+  errorframe_discard(&frame);
+
+  frame = NULL;
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("box_a_val"), type_of("box_a_ref"), &frame, &opt));
+  EXPECT_FALSE(frames_hold(frame, stopped_note));
+  EXPECT_FALSE(frames_hold(frame, stopped_advice));
+  errorframe_discard(&frame);
+}
+
+// `as` reports a capability denial where the subtype checks reject a pair
+// that can share a value, and adds the note when could_overlap stopped
+// before it decided.
+TEST_F(MatchTypeTest, AsDenialOnPairWithoutProof)
+{
+  const char* src =
+    "class Wrap[W]\n"
+    "class Box[T]\n"
+
+    "primitive P\n"
+    "  fun f[X: Any val, Y: Any val, A: Wrap[X], B: Wrap[Y]]\n"
+    "    (x: Box[A] val): Box[B] ref ?\n"
+    "  =>\n"
+    "    x as Box[B] ref";
+
+  DO(test_expected_error_with_frame(src, "expr",
+    "this capture violates capabilities", no_proof_note));
+}
+
+TEST_F(MatchTypeTest, AsDenialNotesStoppedOverlapCheck)
+{
+  std::string src = with_stop_prelude(
+    "primitive P\n"
+    "  fun f(x: LoopI box): GrowBare[P1] ref ? =>\n"
+    "    x as GrowBare[P1] ref");
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this capture violates capabilities", stopped_note));
+}
+
+// Capture checks. A capture that needs an ephemeral operand fails on a
+// non-ephemeral operand that can match it. Where the check of whether the
+// two can share a value stopped before it decided, the failure isn't
+// definite, so the error says the capture may be unsound.
+
+static const char* const may_be_unsound = "this capture may be unsound";
+static const char* const is_unsound = "this capture is unsound";
+static const char* const layout_error =
+  "the compiler can't yet match a whole tuple";
+
+TEST_F(MatchTypeTest, CaptureOnStoppedOverlapMayBeUnsound)
+{
+  std::string src = with_stop_prelude(
+    "primitive Q\n"
+    "  fun f(x: (GrowBare[P1] iso | None)) =>\n"
+    "    match x\n"
+    "    | let t: LoopI iso => None\n"
+    "    end");
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr", may_be_unsound,
+    stopped_advice));
+}
+
+TEST_F(MatchTypeTest, CaptureOnStoppedOverlapOfConsumedOperand)
+{
+  std::string src = with_stop_prelude(
+    "primitive Q\n"
+    "  fun f(x: (GrowBare[P1] iso | None)) =>\n"
+    "    match consume x\n"
+    "    | let t: LoopI iso => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+// Each arm of a union operand is checked before any is reported, so an arm
+// whose failure isn't definite doesn't hide a definite failure, in either
+// order of the arms.
+static std::string union_arms_src(const char* operand)
+{
+  return with_stop_prelude((std::string(
+    "primitive Q\n"
+    "  fun f(x: ") + operand + ") =>\n"
+    "    match x\n"
+    "    | (let a: LoopI iso, let b: U8) => None\n"
+    "    end").c_str());
+}
+
+TEST_F(MatchTypeTest, CaptureUnionArmDefiniteFailureWins)
+{
+  std::string src = union_arms_src("((GrowBare[P1] iso, U8) | (C iso, U8))");
+  const char* errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(MatchTypeTest, CaptureUnionArmDefiniteFailureWinsReversed)
+{
+  std::string src = union_arms_src("((C iso, U8) | (GrowBare[P1] iso, U8))");
+  const char* errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+// A capture of a tuple type. Position 0 can't be proved disjoint from its
+// operand element, because that check stops, so it can't exempt position 1,
+// whose definite failure becomes one that isn't definite. The subtype check
+// of the whole tuple against T stops too, so the capture also gets the layout
+// error. With a position 0 that can't match, position 1 is exempt, and the
+// union's other member matches the case.
+TEST_F(MatchTypeTest, TupleCaptureEarlierStoppedPositionMarksLater)
+{
+  std::string src = with_stop_prelude(
+    "type T is (LoopI box, LoopI iso)\n"
+    "primitive Q\n"
+    "  fun f(x: ((GrowBare[P1] box, C iso) | (C box, C iso^))) =>\n"
+    "    match x\n"
+    "    | let t: T => None\n"
+    "    end");
+
+  const char* errs[] = {may_be_unsound, layout_error, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(MatchTypeTest, TupleCaptureEarlierDisjointPositionExemptsLater)
+{
+  std::string src = with_stop_prelude(
+    "type T is (LoopI box, LoopI iso)\n"
+    "primitive Q\n"
+    "  fun f(x: ((D box, C iso) | (C box, C iso^))) =>\n"
+    "    match x\n"
+    "    | let t: T => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+// The same rule for a tuple pattern, element by element.
+TEST_F(MatchTypeTest, TuplePatternEarlierStoppedPositionMarksLater)
+{
+  std::string src = with_stop_prelude(
+    "primitive Q\n"
+    "  fun f(x: ((GrowBare[P1] box, C iso) | (C box, C iso^))) =>\n"
+    "    match x\n"
+    "    | (let a: LoopI box, let b: LoopI iso) => None\n"
+    "    end");
+
+  const char* errs[] = {may_be_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+// The later position is a value pattern, or in a nested tuple pattern. A check
+// that stops inside a nested tuple pattern marks the positions after it too,
+// although the operand and the pattern can share a value there.
+TEST_F(MatchTypeTest, TuplePatternStoppedPositionMarksLaterPatterns)
+{
+  struct
+  {
+    const char* operand;
+    const char* pattern;
+    const char* error;
+  } shapes[] = {
+    {"((GrowBare[P1] box, C iso) | (C box, C iso^))",
+      "(let a: LoopI box, V)", may_be_unsound},
+    {"((GrowBare[P1] box, (C iso, U8)) | (C box, (C iso^, U8)))",
+      "(let a: LoopI box, (let b: LoopI iso, let c: U8))", may_be_unsound},
+    {"((C box, C iso) | (C box, C iso^))", "(let a: LoopI box, V)",
+      is_unsound}};
+
+  for(auto& shape : shapes)
+  {
+    std::string src = with_stop_prelude((std::string(
+      "class V\n"
+      "  fun eq(that: LoopI iso): Bool => false\n"
+      "primitive Q\n"
+      "  fun f(x: ") + shape.operand + ") =>\n"
+      "    match x\n"
+      "    | " + shape.pattern + " => None\n"
+      "    end").c_str());
+
+    const char* errs[] = {shape.error, NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+    TearDown();
+    SetUp();
+  }
+}
+
+// Position 0's own check doesn't decide, because its first element's check
+// stops, so a proof there could have exempted position 1: its failure isn't
+// definite either. In both the capture of a tuple type and the tuple pattern,
+// no error says that a capture is unsound.
+TEST_F(MatchTypeTest, UndecidedPositionMarksLaterPositions)
+{
+  for(const char* pattern : {"let t: T",
+    "((let a: LoopI iso, let b: U8), let c: LoopI iso)"})
+  {
+    std::string src = with_stop_prelude((std::string(
+      "type T is ((LoopI iso, U8), LoopI iso)\n"
+      "primitive Q\n"
+      "  fun f(x: ((GrowBare[P1] iso, U8), C iso)) =>\n"
+      "    match x\n"
+      "    | ") + pattern + " => None\n"
+      "    end").c_str());
+
+    DO(test_error(src.c_str(), "expr"));
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+    {
+      EXPECT_EQ((const char*)NULL, strstr(e->msg, is_unsound)) << pattern;
+    }
+
+    ASSERT_NE((const char*)NULL, strstr(
+      errors_get_first(opt.check.errors)->msg, may_be_unsound)) << pattern;
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(MatchTypeTest, TuplePatternEarlierDisjointPositionExemptsLater)
+{
+  std::string src = with_stop_prelude(
+    "primitive Q\n"
+    "  fun f(x: ((D box, C iso) | (C box, C iso^))) =>\n"
+    "    match x\n"
+    "    | (let a: LoopI box, let b: LoopI iso) => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+// The type parameters A1 to An, each constrained by the next one and by
+// Any `cap`, and the last one by Any `last`. Each link takes one level of the
+// depth that the check of whether two types can share a value allows.
+static std::string constraint_chain(size_t links, const char* cap,
+  const char* last)
+{
+  std::string params;
+
+  for(size_t i = 1; i < links; i++)
+    params += "A" + std::to_string(i) + ": (A" + std::to_string(i + 1) +
+      " & Any " + cap + "), ";
+
+  return params + "A" + std::to_string(links) + ": Any " + last;
+}
+
+// The check of the whole tuple pattern against the operand stops at its
+// depth limit: through the union, A1's chain of constraints is one level
+// deeper than in the check of position 0. So position 0's failure isn't
+// definite. With one link fewer, the whole check decides, and the failure
+// is definite.
+static std::string constraint_chain_src(size_t links)
+{
+  return with_stop_prelude((
+    "primitive Q\n"
+    "  fun f[" + constraint_chain(links, "#send", "iso") +
+    "](x: (A1 | None)) =>\n"
+    "    match x\n"
+    "    | (let a: LoopI iso, let b: Any tag) => None\n"
+    "    else None\n"
+    "    end").c_str());
+}
+
+TEST_F(MatchTypeTest, TuplePatternStoppedWholeCheckMarksPositions)
+{
+  std::string src = constraint_chain_src(16);
+  const char* errs[] = {may_be_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(MatchTypeTest, TuplePatternDecidedWholeCheckLeavesDefiniteFailure)
+{
+  std::string src = constraint_chain_src(15);
+  const char* errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+// A match on an intersection of empty interfaces, which can hold a tuple, or
+// on a tuple with the element types `other`. N is a class that no interface
+// holds, so a position that takes an N rules the intersection out.
+static std::string isect_tuple_src(const std::string& params,
+  const char* tuple_type, const char* other, const char* pattern)
+{
+  return with_stop_prelude((std::string(
+    "interface E\n"
+    "class \\nosupertype\\ N\n"
+    "type T[A] is ") + tuple_type + "\n"
+    "primitive Q\n"
+    "  fun f[" + params + "](x: ((Any iso & E iso) | " + other + ")) =>\n"
+    "    match x\n"
+    "    | " + pattern + " => None\n"
+    "    else None\n"
+    "    end").c_str());
+}
+
+// A capture at position 0 needs an ephemeral operand, and the intersection
+// isn't ephemeral. Position 0's own exemption needs a proof that the
+// intersection can't match the capture there. When that check stops, the
+// failure isn't definite, for a tuple pattern and for a capture of a tuple
+// type. With one link fewer, the check decides, and the failure is definite.
+// With a proof, position 0 and the later positions are exempt.
+static std::string isect_own_src(size_t links, const char* pattern)
+{
+  return isect_tuple_src(constraint_chain(links, "#send", "iso"),
+    "(A, Any tag)", "(C iso^, U8)", pattern);
+}
+
+TEST_F(MatchTypeTest, IsectProjectionStoppedOwnPositionNotDefinite)
+{
+  std::string src = isect_own_src(16, "(let a: A1, let b: Any tag)");
+  const char* errs[] = {may_be_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(MatchTypeTest, IsectProjectionDecidedOwnPositionDefinite)
+{
+  std::string src = isect_own_src(15, "(let a: A1, let b: Any tag)");
+  const char* errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(MatchTypeTest, IsectProjectionStoppedOwnPositionNotDefiniteCapture)
+{
+  std::string src = isect_own_src(16, "let t: T[A1]");
+  const char* errs[] = {may_be_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(MatchTypeTest, IsectProjectionDecidedOwnPositionDefiniteCapture)
+{
+  std::string src = isect_own_src(15, "let t: T[A1]");
+  const char* errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(MatchTypeTest, IsectProjectionDisjointOwnPositionExempt)
+{
+  std::string src = isect_tuple_src("X", "(A, Any tag)", "(N iso^, U8)",
+    "(let a: N iso, let b: Any tag)");
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(MatchTypeTest, IsectProjectionDisjointOwnPositionExemptCapture)
+{
+  std::string src = isect_tuple_src("X", "(A, Any tag)", "(N iso^, U8)",
+    "let t: T[N iso]");
+  TEST_COMPILE(src.c_str());
+}
+
+// Position 1 needs an ephemeral operand and position 0 doesn't. A proof at
+// position 0 exempts position 1. When the check at position 0 stops, the
+// failure at position 1 isn't definite.
+static std::string isect_later_src(size_t links, const char* pattern)
+{
+  return isect_tuple_src(constraint_chain(links, "#any", "tag"),
+    "(A, LoopI iso)", "(C tag, C iso^)", pattern);
+}
+
+TEST_F(MatchTypeTest, IsectProjectionStoppedEarlierPositionMarksLater)
+{
+  std::string src = isect_later_src(16, "(let a: A1, let b: LoopI iso)");
+  const char* errs[] = {may_be_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(MatchTypeTest, IsectProjectionDecidedEarlierPositionLeavesLaterDefinite)
+{
+  std::string src = isect_later_src(15, "(let a: A1, let b: LoopI iso)");
+  const char* errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(MatchTypeTest, IsectProjectionDisjointEarlierPositionExemptsLater)
+{
+  std::string src = isect_tuple_src("X", "(A, LoopI iso)", "(N tag, C iso^)",
+    "(let a: N tag, let b: LoopI iso)");
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(MatchTypeTest, IsectProjectionCaptureStoppedEarlierPositionMarksLater)
+{
+  std::string src = isect_later_src(16, "let t: T[A1]");
+  const char* errs[] = {may_be_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(MatchTypeTest,
+  IsectProjectionCaptureDecidedEarlierPositionLeavesLaterDefinite)
+{
+  std::string src = isect_later_src(15, "let t: T[A1]");
+  const char* errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(MatchTypeTest, IsectProjectionCaptureDisjointEarlierPositionExemptsLater)
+{
+  std::string src = isect_tuple_src("X", "(A, LoopI iso)", "(N tag, C iso^)",
+    "let t: T[N tag]");
+  TEST_COMPILE(src.c_str());
+}
+
+// Position 0 may match, which exempts nothing, so position 1 fails for the
+// first tuple, whose C isn't ephemeral.
+TEST_F(MatchTypeTest, TupleCaptureFailsAfterPositionThatMayMatch)
+{
+  std::string src = with_stop_prelude(
+    "type T is (LoopI box, LoopI iso)\n"
+    "primitive Q\n"
+    "  fun f(x: ((C box, C iso) | (C box, C iso^))) =>\n"
+    "    match x\n"
+    "    | let t: T => None\n"
+    "    end");
+
+  const char* errs[] = {is_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+// A C iso isn't a tuple, so it can't match the pattern, and the capture in the
+// pattern doesn't need it to be ephemeral.
+TEST_F(MatchTypeTest, TuplePatternExemptsMemberThatIsNoTuple)
+{
+  std::string src = with_stop_prelude(
+    "primitive Q\n"
+    "  fun f(x: (C iso | (C box, C iso^))) =>\n"
+    "    match x\n"
+    "    | (let a: LoopI box, let b: LoopI iso) => None\n"
+    "    else None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+// Whether (G[A] ref, U8) or (G[C ref] ref, U8) is a subtype of the capture's
+// type depends on the type argument or the receiver, so the layout isn't an
+// error here.
+TEST_F(MatchTypeTest, WholeTupleLayoutWaitsForTypeArgument)
+{
+  std::string src = with_stop_prelude(
+    "class G[A]\n"
+    "type T is (G[C] ref, U8)\n"
+    "primitive Q\n"
+    "  fun f[A](x: ((G[A] ref, U8) | None)) =>\n"
+    "    match x\n"
+    "    | let t: T => None\n"
+    "    else None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(MatchTypeTest, WholeTupleLayoutWaitsForReceiver)
+{
+  std::string src = with_stop_prelude(
+    "class G[A]\n"
+    "type TG[Z] is (G[Z] ref, U8)\n"
+    "class H\n"
+    "  fun box f(x: ((G[C ref] ref, U8) | None)) =>\n"
+    "    match x\n"
+    "    | let t: TG[this->C ref] => None\n"
+    "    else None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+// An intersection capture is checked for each of its members. The check of
+// LoopI iso against the operand stops, so its failure isn't definite. An
+// alias in the capture means the members of its own intersection.
+TEST_F(MatchTypeTest, IsectCaptureOnStoppedOverlapMayBeUnsound)
+{
+  std::string src = with_stop_prelude(
+    "primitive Q\n"
+    "  fun f(x: GrowBare[P1] iso) =>\n"
+    "    match x\n"
+    "    | let t: (Any iso & LoopI iso) => None\n"
+    "    end");
+
+  const char* errs[] = {may_be_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(MatchTypeTest, IsectCaptureWithAliasOnStoppedOverlapMayBeUnsound)
+{
+  std::string src = with_stop_prelude(
+    "interface E\n"
+    "type Tops is (Any iso & E iso)\n"
+    "primitive Q\n"
+    "  fun f(x: GrowBare[P1] iso) =>\n"
+    "    match x\n"
+    "    | let t: (Tops & LoopI iso) => None\n"
+    "    end");
+
+  const char* errs[] = {may_be_unsound, NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(MatchTypeTest, IsectCaptureOnDisjointMemberCompiles)
+{
+  std::string src = with_stop_prelude(
+    "primitive Q\n"
+    "  fun f(x: (D iso | C iso^)) =>\n"
+    "    match x\n"
+    "    | let t: (Any iso & LoopI iso) => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+static const char* const undecided_match =
+  "the compiler can't decide whether this pattern can match a value that "
+  "reaches it: a check of its types stopped before it decided";
+static const char* const undecided_trace =
+  "the compiler can't decide how to trace a value of this type for garbage "
+  "collection: a check of its types stopped before it decided";
+
+// Whether a match result in code generation rests on a check that stopped
+// doesn't depend on the order of the members of a union or an intersection.
+// A stopped check counts for each member of a union, whatever the others
+// give. An intersection settles it with a member that decides the whole and
+// whose own check didn't stop.
+class StoppedMemberTest : public MatchTypeTest
+{
+protected:
+  std::vector<ast_t*> _tuples;
+
+  virtual void TearDown()
+  {
+    for(ast_t* tuple : _tuples)
+      ast_free_unattached(tuple);
+
+    _tuples.clear();
+    MatchTypeTest::TearDown();
+  }
+
+  // A tuple type of copies of `elements`. It is freed when the test ends.
+  ast_t* tuple_of(const std::vector<ast_t*>& elements)
+  {
+    ast_t* tuple = ast_from(elements[0], TK_TUPLETYPE);
+
+    for(ast_t* element : elements)
+      ast_append(tuple, ast_dup(element));
+
+    _tuples.push_back(tuple);
+    return tuple;
+  }
+
+  // The result for each order of the two members of an operand or a pattern
+  // of kind `id`, and whether it rests on a stopped check.
+  void check(token_id id, bool split_operand, const char* a, const char* b,
+    const char* other, bool extract, matchtype_t result, bool undecided)
+  {
+    for(int reversed = 0; reversed < 2; reversed++)
+    {
+      ast_t* split = typeexpr_of(id, {reversed ? b : a, reversed ? a : b});
+      ast_t* operand = split_operand ? split : type_of(other);
+      ast_t* pattern = split_operand ? type_of(other) : split;
+      match_indet_t indet = {false, NULL, NULL};
+      matchtype_t r = extract ?
+        is_extractable(operand, pattern, &indet, &opt) :
+        is_matchtype_codegen(operand, pattern, &indet, &opt);
+      EXPECT_EQ(result, r) << a << " " << b << " " << reversed;
+      EXPECT_EQ(undecided, indet.set) << a << " " << b << " " << reversed;
+      match_indet_clear(&indet);
+    }
+  }
+
+  // GrowBare[P1] against LoopI stops. G is a trait that GrowBare provides,
+  // C is a LoopI, and D and S are neither.
+  void compile()
+  {
+    const char* src =
+      "primitive P1\n"
+      "class W[X]\n"
+      "interface LoopI\n"
+      "  fun f(): LoopI\n"
+      "trait G\n"
+      "class GrowBare[X] is G\n"
+      "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+      "class C\n"
+      "  fun f(): LoopI => C\n"
+      "class D\n"
+      "struct S\n"
+      "interface Test\n"
+      "  fun z(s_ref: S ref, grow_ref: GrowBare[P1] ref,\n"
+      "    grow_box: GrowBare[P1] box,\n"
+      "    c_ref: C ref, c_box: C box, d_ref: D ref, l_ref: LoopI ref,\n"
+      "    l_box: LoopI box, g_ref: G ref, g_tag: G tag, any_ref: Any ref)";
+
+    TEST_COMPILE(src);
+  }
+};
+
+TEST_F(StoppedMemberTest, UnionOperandCountsEveryMember)
+{
+  DO(compile());
+
+  for(bool extract : {false, true})
+  {
+    // An accepting member.
+    check(TK_UNIONTYPE, true, "c_ref", "grow_ref", "l_ref", extract,
+      MATCHTYPE_ACCEPT, true);
+    check(TK_UNIONTYPE, true, "c_ref", "d_ref", "l_ref", extract,
+      MATCHTYPE_ACCEPT, false);
+    // A denying member.
+    check(TK_UNIONTYPE, true, "c_box", "grow_ref", "l_ref", extract,
+      MATCHTYPE_DENY_CAP, true);
+    check(TK_UNIONTYPE, true, "c_box", "d_ref", "l_ref", extract,
+      MATCHTYPE_DENY_CAP, false);
+  }
+}
+
+TEST_F(StoppedMemberTest, UnionPatternCountsEveryMember)
+{
+  DO(compile());
+
+  for(bool extract : {false, true})
+  {
+    check(TK_UNIONTYPE, false, "any_ref", "l_ref", "grow_ref", extract,
+      MATCHTYPE_ACCEPT, true);
+    check(TK_UNIONTYPE, false, "any_ref", "d_ref", "grow_ref", extract,
+      MATCHTYPE_ACCEPT, false);
+    // g_ref denies a box, and no other member covers it.
+    check(TK_UNIONTYPE, false, "g_ref", "l_box", "grow_box", extract,
+      MATCHTYPE_DENY_CAP, true);
+  }
+}
+
+TEST_F(StoppedMemberTest, IntersectionPatternSettledByDecidingMember)
+{
+  DO(compile());
+
+  for(bool extract : {false, true})
+  {
+    // A member that decides the rejection or the denial.
+    check(TK_ISECTTYPE, false, "d_ref", "l_ref", "grow_ref", extract,
+      MATCHTYPE_REJECT, false);
+    check(TK_ISECTTYPE, false, "g_ref", "l_box", "grow_box", extract,
+      MATCHTYPE_DENY_CAP, false);
+    check(TK_ISECTTYPE, false, "g_ref", "l_ref", "grow_box", extract,
+      MATCHTYPE_DENY_CAP, false);
+    // A member that accepts doesn't settle the other's result.
+    check(TK_ISECTTYPE, false, "any_ref", "l_ref", "grow_ref", extract,
+      MATCHTYPE_ACCEPT, true);
+    check(TK_ISECTTYPE, false, "any_ref", "d_ref", "grow_ref", extract,
+      MATCHTYPE_REJECT, false);
+    // The denial is the stopped member's: with a proof there, the result
+    // would be the rejection.
+    check(TK_ISECTTYPE, false, "d_ref", "l_ref", "grow_box", extract,
+      MATCHTYPE_DENY_CAP, true);
+  }
+}
+
+TEST_F(StoppedMemberTest, IntersectionOperand)
+{
+  DO(compile());
+
+  // is_extractable accepts through any member, and a member that accepts
+  // settles it.
+  check(TK_ISECTTYPE, true, "g_ref", "l_ref", "grow_ref", true,
+    MATCHTYPE_ACCEPT, false);
+  check(TK_ISECTTYPE, true, "g_tag", "l_ref", "grow_ref", true,
+    MATCHTYPE_ACCEPT, true);
+  check(TK_ISECTTYPE, true, "g_tag", "l_box", "grow_ref", true,
+    MATCHTYPE_DENY_CAP, true);
+
+  // The match check needs every member to accept.
+  check(TK_ISECTTYPE, true, "g_ref", "l_ref", "grow_ref", false,
+    MATCHTYPE_ACCEPT, true);
+  check(TK_ISECTTYPE, true, "g_tag", "l_ref", "grow_ref", false,
+    MATCHTYPE_DENY_CAP, false);
+}
+
+// A tuple's result rests on the elements up to the first one that doesn't
+// accept, the last one that code generation tests.
+TEST_F(StoppedMemberTest, TupleCountsUpToFirstElementNotAccepted)
+{
+  DO(compile());
+
+  struct Case
+  {
+    const char* operand[2];
+    const char* pattern[2];
+    matchtype_t result;
+    bool undecided;
+  };
+
+  for(const Case& t : std::vector<Case>{
+    {{"grow_ref", "d_ref"}, {"l_ref", "d_ref"}, MATCHTYPE_ACCEPT, true},
+    {{"d_ref", "grow_ref"}, {"d_ref", "l_ref"}, MATCHTYPE_ACCEPT, true},
+    {{"grow_ref", "d_ref"}, {"l_ref", "c_ref"}, MATCHTYPE_REJECT, true},
+    {{"grow_ref", "c_box"}, {"l_ref", "c_ref"}, MATCHTYPE_DENY_CAP, true},
+    {{"d_ref", "grow_ref"}, {"c_ref", "l_ref"}, MATCHTYPE_REJECT, false}})
+  {
+    ast_t* operand = tuple_of({type_of(t.operand[0]), type_of(t.operand[1])});
+    ast_t* pattern = tuple_of({type_of(t.pattern[0]), type_of(t.pattern[1])});
+    std::string what = std::string(ast_print_type(operand, opt.strtab)) + " " +
+      ast_print_type(pattern, opt.strtab);
+
+    for(bool extract : {false, true})
+    {
+      match_indet_t indet = {false, NULL, NULL};
+      matchtype_t r = extract ?
+        is_extractable(operand, pattern, &indet, &opt) :
+        is_matchtype_codegen(operand, pattern, &indet, &opt);
+      EXPECT_EQ(t.result, r) << what << " " << extract;
+      EXPECT_EQ(t.undecided, indet.set) << what << " " << extract;
+      match_indet_clear(&indet);
+    }
+  }
+}
+
+// The denial of a Foo makes the match take each member of the operand on its
+// own. It goes on after the denial, so the stopped check of the other member
+// counts, in either order.
+TEST_F(StoppedMemberTest, SplitCountsEveryAlternative)
+{
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "trait Tr\n"
+    "class Foo is Tr\n"
+    "interface Test\n"
+    "  fun z(foo: Foo box, grow: GrowBare[P1] box,\n"
+    "    pattern: (Tr ref | LoopI box))";
+
+  TEST_COMPILE(src);
+
+  for(bool extract : {false, true})
+    check(TK_UNIONTYPE, true, "foo", "grow", "pattern", extract,
+      MATCHTYPE_DENY_CAP, true);
+}
+
+// Ends the scope of matchtype_keep_results also when an ASSERT leaves the test.
+// Otherwise a later test in the process would reuse this test's results.
+class KeptResults
+{
+public:
+  explicit KeptResults(ast_t* at) : root(matchtype_keep_results(at)) {}
+  ~KeptResults() { matchtype_drop_results(root); }
+  KeptResults(const KeptResults&) = delete;
+  KeptResults& operator=(const KeptResults&) = delete;
+
+  ast_t* const root;
+};
+
+// Inside matchtype_keep_results, a second match of equal types reuses the first
+// one's results, a nested scope goes on using the outer one, and nothing is
+// kept after the end.
+TEST_F(StoppedMemberTest, KeptResultsAreReusedAcrossMatches)
+{
+  DO(compile());
+  ast_t* operand = tuple_of({type_of("c_box"), type_of("d_ref")});
+  ast_t* both = typeexpr_of(TK_UNIONTYPE, {"c_box", "d_ref"});
+  ast_t* first = tuple_of({both, both});
+  ast_t* second = tuple_of({both, both});
+
+  auto count = [&](ast_t* pattern) {
+    size_t before = matchtype_union_match_count();
+    EXPECT_EQ(MATCHTYPE_ACCEPT, is_extractable(operand, pattern, NULL, &opt));
+    return matchtype_union_match_count() - before;
+  };
+
+  ASSERT_EQ((size_t)2, count(first));
+  ASSERT_EQ((size_t)2, count(second));
+
+  {
+    KeptResults kept(operand);
+    ASSERT_NE((ast_t*)NULL, kept.root);
+    ASSERT_EQ((size_t)2, count(first));
+
+    {
+      KeptResults nested(operand);
+      ASSERT_EQ((ast_t*)NULL, nested.root);
+    }
+
+    ASSERT_EQ((size_t)0, count(second));
+  }
+
+  ASSERT_EQ((size_t)2, count(second));
+}
+
+// Inside matchtype_keep_results, a match doesn't reuse the result of a match
+// of the same types that reads another flag: whether could_overlap runs,
+// whether a stopped pair is recorded, and how denials combine.
+TEST_F(StoppedMemberTest, KeptResultsAreSeparateForEachKindOfMatch)
+{
+  DO(compile());
+  ast_t* at = type_of("grow_ref");
+  ast_t* operand = tuple_of({at, at});
+  ast_t* loops = typeexpr_of(TK_UNIONTYPE, {"l_ref", "d_ref"});
+  ast_t* pattern = tuple_of({loops, loops});
+
+  {
+    KeptResults kept(at);
+    EXPECT_EQ(MATCHTYPE_REJECT,
+      is_extractable_subtype_only(operand, pattern, &opt));
+    EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(operand, pattern, NULL, &opt));
+
+    for(bool extract : {false, true})
+    {
+      match_indet_t indet = {false, NULL, NULL};
+      matchtype_t r = extract ?
+        is_extractable(operand, pattern, &indet, &opt) :
+        is_matchtype_codegen(operand, pattern, &indet, &opt);
+      EXPECT_EQ(MATCHTYPE_ACCEPT, r) << extract;
+      EXPECT_TRUE(indet.set) << extract;
+      match_indet_clear(&indet);
+    }
+
+    EXPECT_EQ(MATCHTYPE_REJECT,
+      is_matchtype_subtype_only(operand, pattern, &opt));
+  }
+
+  // is_matchtype_codegen consumes the pattern, so is_matchtype gets a consumed
+  // pattern here to match the same types.
+  KeptResults kept(at);
+  ast_t* consumed = consume_binding_type(pattern, &opt);
+  ASSERT_NE((ast_t*)NULL, consumed);
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype(operand, consumed, NULL, &opt));
+  match_indet_t indet = {false, NULL, NULL};
+  EXPECT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype_codegen(operand, pattern, &indet, &opt));
+  EXPECT_TRUE(indet.set);
+  match_indet_clear(&indet);
+
+  if(consumed != pattern)
+    ast_free_unattached(consumed);
+}
+
+// A pattern type that is iso^ or trn^ can't be consumed. That isn't a proof
+// that no value can match, so it has its own result, and code generation gets
+// a rejection only when the types themselves rule out a match. A check of them
+// that stops doesn't.
+TEST_F(StoppedMemberTest, EphemeralPatternTypeIsItsOwnResult)
+{
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "class C\n"
+    "class D\n"
+    "interface Test\n"
+    "  fun z(c_iso: C iso^, c_trn: C trn^, d_iso: D iso^,\n"
+    "    grow: GrowBare[P1] iso^, loop: LoopI iso^)";
+
+  TEST_COMPILE(src);
+
+  ast_t* c_iso = type_of("c_iso");
+  ast_t* d_iso = type_of("d_iso");
+  struct {ast_t* operand; ast_t* pattern; matchtype_t result;} cases[] =
+  {
+    {c_iso, c_iso, MATCHTYPE_DENY_EPH},
+    {type_of("c_trn"), type_of("c_trn"), MATCHTYPE_DENY_EPH},
+    {typeexpr_of(TK_UNIONTYPE, {"c_iso", "d_iso"}), c_iso,
+      MATCHTYPE_DENY_EPH},
+    {tuple_of({c_iso, d_iso}), tuple_of({c_iso, d_iso}), MATCHTYPE_DENY_EPH},
+    {d_iso, c_iso, MATCHTYPE_REJECT},
+    {tuple_of({c_iso, d_iso}), tuple_of({c_iso, c_iso}), MATCHTYPE_REJECT},
+    {type_of("grow"), type_of("loop"), MATCHTYPE_DENY_EPH}
+  };
+
+  for(auto& t : cases)
+  {
+    std::string what = std::string(ast_print_type(t.operand, opt.strtab)) +
+      " " + ast_print_type(t.pattern, opt.strtab);
+    match_indet_t indet = {false, NULL, NULL};
+    EXPECT_EQ(MATCHTYPE_DENY_EPH, is_matchtype_with_consumed_pattern(t.operand,
+      t.pattern, NULL, &opt)) << what;
+    EXPECT_EQ(t.result, is_matchtype_codegen(t.operand, t.pattern, &indet,
+      &opt)) << what;
+    EXPECT_FALSE(indet.set) << what;
+    EXPECT_EQ(t.result, is_matchtype_some_value(t.operand, t.pattern, &indet,
+      &opt)) << what;
+    EXPECT_FALSE(indet.set) << what;
+  }
+}
+
+// is_matchtype_some_value: whether the pattern can safely match some value of
+// the operand, where is_matchtype_codegen denies the operand as a whole.
+class SomeValueTest : public StoppedMemberTest
+{
+protected:
+  // K provides T1 and T2, and L provides neither. A K ref is safe to bind
+  // from a T1 ref, and not from a T1 box or a T1 tag.
+  void compile_some()
+  {
+    const char* src =
+      "primitive P1\n"
+      "class W[X]\n"
+      "interface LoopI\n"
+      "  fun f(): LoopI\n"
+      "class GrowBare[X]\n"
+      "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+      "trait T1\n"
+      "trait T2\n"
+      "trait T3\n"
+      "class K is (T1 & T2)\n"
+      "class L\n"
+      "class M is T1\n"
+      "type KU is (K val | K ref)\n"
+      "interface Test\n"
+      "  fun z(k_ref: K ref, k_box: K box, k_tag: K tag, l_ref: L ref,\n"
+      "    k_val: K val, any_iso: Any iso^,\n"
+      "    m_box: M box, ku: KU, t1_ref: T1 ref, t1_box: T1 box,\n"
+      "    t2_ref: T2 ref, t2_tag: T2 tag, t3_ref: T3 ref,\n"
+      "    grow_ref: GrowBare[P1] ref, loop_ref: LoopI ref)";
+
+    TEST_COMPILE(src);
+  }
+
+  void some(ast_t* operand, ast_t* pattern, matchtype_t whole,
+    matchtype_t result)
+  {
+    std::string what = std::string(ast_print_type(operand, opt.strtab)) + " " +
+      ast_print_type(pattern, opt.strtab);
+    match_indet_t indet = {false, NULL, NULL};
+
+    EXPECT_EQ(whole, is_matchtype_codegen(operand, pattern, &indet, &opt))
+      << what;
+    EXPECT_FALSE(indet.set) << what;
+    match_indet_clear(&indet);
+    EXPECT_EQ(result, is_matchtype_some_value(operand, pattern, &indet, &opt))
+      << what;
+    EXPECT_FALSE(indet.set) << what;
+    match_indet_clear(&indet);
+
+    // The next match isn't affected.
+    EXPECT_EQ(whole, is_matchtype(operand, pattern, NULL, &opt)) << what;
+  }
+
+  ast_t* both(token_id id, const char* a, const char* b, bool reversed)
+  {
+    return typeexpr_of(id, {reversed ? b : a, reversed ? a : b});
+  }
+};
+
+TEST_F(SomeValueTest, UnionMemberThatAcceptsWins)
+{
+  DO(compile_some());
+
+  for(bool reversed : {false, true})
+  {
+    ast_t* k_ref = type_of("k_ref");
+    some(both(TK_UNIONTYPE, "k_box", "k_ref", reversed), k_ref,
+      MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
+    some(both(TK_UNIONTYPE, "k_box", "l_ref", reversed), k_ref,
+      MATCHTYPE_DENY_CAP, MATCHTYPE_DENY_CAP);
+    some(both(TK_UNIONTYPE, "k_box", "k_tag", reversed), k_ref,
+      MATCHTYPE_DENY_CAP, MATCHTYPE_DENY_CAP);
+
+    // A pattern member that accepts and doesn't cover the denied one.
+    some(type_of("t1_box"), both(TK_UNIONTYPE, "k_ref", "m_box", reversed),
+      MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
+    some(type_of("t1_box"), both(TK_UNIONTYPE, "k_ref", "l_ref", reversed),
+      MATCHTYPE_DENY_CAP, MATCHTYPE_DENY_CAP);
+  }
+}
+
+// A value of an intersection has the type of each member, so one member that
+// accepts is enough, unless another proves that no value can match.
+TEST_F(SomeValueTest, IntersectionOperandMemberThatAcceptsWins)
+{
+  DO(compile_some());
+
+  for(bool reversed : {false, true})
+  {
+    ast_t* k_ref = type_of("k_ref");
+    some(both(TK_ISECTTYPE, "t1_ref", "t2_tag", reversed), k_ref,
+      MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
+    some(both(TK_ISECTTYPE, "t1_box", "t2_tag", reversed), k_ref,
+      MATCHTYPE_DENY_CAP, MATCHTYPE_DENY_CAP);
+    some(both(TK_ISECTTYPE, "t2_tag", "t3_ref", reversed), k_ref,
+      MATCHTYPE_DENY_CAP, MATCHTYPE_REJECT);
+    some(both(TK_ISECTTYPE, "t1_ref", "t3_ref", reversed), k_ref,
+      MATCHTYPE_REJECT, MATCHTYPE_REJECT);
+  }
+}
+
+// Each member of an intersection pattern has to accept.
+TEST_F(SomeValueTest, IntersectionPatternNeedsEveryMember)
+{
+  DO(compile_some());
+
+  for(bool reversed : {false, true})
+  {
+    ast_t* pattern = both(TK_ISECTTYPE, "t1_ref", "t2_tag", reversed);
+    some(type_of("k_box"), pattern, MATCHTYPE_DENY_CAP, MATCHTYPE_DENY_CAP);
+    some(both(TK_UNIONTYPE, "k_box", "k_ref", reversed), pattern,
+      MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
+  }
+}
+
+// Each element of a tuple has to accept, and each finds its own part of the
+// operand. An alias means what it stands for.
+TEST_F(SomeValueTest, TupleNeedsEveryElement)
+{
+  DO(compile_some());
+  ast_t* k_ref = type_of("k_ref");
+  ast_t* k_box = type_of("k_box");
+  ast_t* l_ref = type_of("l_ref");
+
+  for(bool reversed : {false, true})
+  {
+    for(token_id id : {TK_UNIONTYPE, TK_ISECTTYPE})
+    {
+      ast_t* mixed = (id == TK_UNIONTYPE) ?
+        both(id, "k_box", "k_ref", reversed) :
+        both(id, "t2_tag", "t1_ref", reversed);
+      ast_t* operand = tuple_of({mixed, k_box});
+      some(operand, tuple_of({k_ref, k_box}), MATCHTYPE_DENY_CAP,
+        MATCHTYPE_ACCEPT);
+      some(operand, tuple_of({k_ref, k_ref}), MATCHTYPE_DENY_CAP,
+        MATCHTYPE_DENY_CAP);
+      some(tuple_of({k_box, mixed}), tuple_of({k_box, k_ref}),
+        MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
+      some(tuple_of({k_box, mixed}), tuple_of({l_ref, k_ref}),
+        MATCHTYPE_REJECT, MATCHTYPE_REJECT);
+    }
+  }
+
+  some(tuple_of({type_of("ku"), l_ref}), tuple_of({k_ref, l_ref}),
+    MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
+  some(type_of("ku"), type_of("k_ref"), MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
+}
+
+// Two elements of a tuple in an Any iso^ can be one object, so their types
+// must be able to alias. For a union, one member that can is enough.
+TEST_F(SomeValueTest, AliasCheckNeedsOneUnionMember)
+{
+  DO(compile_some());
+  ast_t* operand = type_of("any_iso");
+  ast_t* k_ref = type_of("k_ref");
+  ast_t* k_val = type_of("k_val");
+
+  some(operand, tuple_of({k_ref, k_val}), MATCHTYPE_DENY_CAP,
+    MATCHTYPE_DENY_CAP);
+
+  for(bool reversed : {false, true})
+  {
+    ast_t* mixed = both(TK_UNIONTYPE, "k_val", "l_ref", reversed);
+    some(operand, tuple_of({k_ref, mixed}), MATCHTYPE_DENY_CAP,
+      MATCHTYPE_ACCEPT);
+    some(operand, tuple_of({mixed, k_ref}), MATCHTYPE_DENY_CAP,
+      MATCHTYPE_ACCEPT);
+
+    // Each element of an inner tuple still has to be able to alias.
+    some(operand, tuple_of({k_ref, tuple_of({k_val, type_of("l_ref")})}),
+      MATCHTYPE_DENY_CAP, MATCHTYPE_DENY_CAP);
+  }
+}
+
+// A tuple of n unions has 2^n alternatives. The match looks at each element on
+// its own and has no limit to stop at.
+TEST_F(SomeValueTest, TupleOfManyUnionsHasNoLimit)
+{
+  DO(compile_some());
+  ast_t* mixed = typeexpr_of(TK_UNIONTYPE, {"k_box", "k_ref"});
+  std::vector<ast_t*> pattern(64, type_of("k_ref"));
+  ast_t* operand = tuple_of(std::vector<ast_t*>(64, mixed));
+
+  some(operand, tuple_of(pattern), MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
+  pattern.back() = type_of("l_ref");
+  some(operand, tuple_of(pattern), MATCHTYPE_DENY_CAP, MATCHTYPE_REJECT);
+}
+
+// A match of the same types as a whole doesn't reuse the results.
+TEST_F(SomeValueTest, KeptResultsAreSeparate)
+{
+  DO(compile_some());
+  KeptResults kept(type_of("k_ref"));
+  ast_t* operand = type_of("t1_box");
+  ast_t* pattern = typeexpr_of(TK_UNIONTYPE, {"k_ref", "m_box"});
+  some(tuple_of({operand, operand}), tuple_of({pattern, pattern}),
+    MATCHTYPE_DENY_CAP, MATCHTYPE_ACCEPT);
+}
+
+TEST_F(SomeValueTest, StoppedMemberIsRecorded)
+{
+  DO(compile_some());
+
+  for(bool reversed : {false, true})
+  {
+    match_indet_t indet = {false, NULL, NULL};
+    ast_t* operand = both(TK_UNIONTYPE, "k_box", "grow_ref", reversed);
+    ast_t* pattern = both(TK_UNIONTYPE, "k_ref", "loop_ref", reversed);
+    is_matchtype_some_value(operand, pattern, &indet, &opt);
+    EXPECT_TRUE(indet.set) << reversed;
+    match_indet_clear(&indet);
+  }
+}
+
+// Matching the whole operand is a denial, and the check of whether LoopI covers
+// the denied member stops. Each of the operand's alternatives decides on its
+// own: a Foo is within LoopI, and a Bar is neither. Their results replace the
+// whole's, and so does what they rest on.
+TEST_F(StoppedMemberTest, SplitOperandDropsWholeOperandsStop)
+{
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "trait Grow[X]\n"
+    "  fun f(): Grow[W[X]]\n"
+    "class Foo is (Grow[P1] & LoopI)\n"
+    "  fun f(): (Grow[W[P1]] & LoopI) => f()\n"
+    "class Bar\n"
+    "interface Test\n"
+    "  fun z(operand: (Foo box | Bar box), member: Grow[P1] ref,\n"
+    "    coverer: LoopI box, pattern: (Grow[P1] ref | LoopI box))";
+
+  TEST_COMPILE(src);
+  match_indet_t indet = {false, NULL, NULL};
+  bool stopped = false;
+
+  ASSERT_FALSE(is_subtype_ignore_cap_noting_guard(type_of("member"),
+    type_of("coverer"), &stopped, &opt));
+  ASSERT_TRUE(stopped);
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("operand"), type_of("member"), NULL, &opt));
+
+  EXPECT_EQ(MATCHTYPE_ACCEPT, is_matchtype_codegen(type_of("operand"),
+    type_of("pattern"), &indet, &opt));
+  EXPECT_FALSE(indet.set);
+  match_indet_clear(&indet);
+}
+
+// The match of the whole operand is a denial, so the match takes each of its
+// alternatives on its own, and a later member of the pattern covers the
+// denial for each. Every alternative matches GrowBare[P1] against the nested
+// union, whose result the whole operand's match has recorded, so the recorded
+// result must bring its stopped check with it.
+TEST_F(StoppedMemberTest, RecordedUnionResultKeepsStoppedCheck)
+{
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "trait Tr\n"
+    "class Foo is Tr\n"
+    "class Bar\n"
+    "class C\n"
+    "  fun f(): LoopI => C\n"
+    "interface Test\n"
+    "  fun z(operand: (GrowBare[P1] ref, (Foo box | Bar box)),\n"
+    "    decided: (C ref, (Foo box | Bar box)),\n"
+    "    pattern: (((LoopI ref | U8), Tr ref) | (Any ref, Foo box) |\n"
+    "      (Any ref, Bar box)))";
+
+  TEST_COMPILE(src);
+  match_indet_t indet = {false, NULL, NULL};
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT, is_matchtype_codegen(type_of("operand"),
+    type_of("pattern"), &indet, &opt));
+  EXPECT_TRUE(indet.set);
+  match_indet_clear(&indet);
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT, is_matchtype_codegen(type_of("decided"),
+    type_of("pattern"), &indet, &opt));
+  EXPECT_FALSE(indet.set);
+}
+
+// Code generation checks each case again on the reified types. A union
+// operand: D tag can't be a LoopI ref, and C ref matches. Under a work limit,
+// could_overlap stops on D tag, so code generation has no proof that a
+// D tag can't match, and tag can't be read as ref: the union is a capability
+// denial, which rests on the stopped check.
+TEST_F(MatchTypeTest, CodegenDenialRestsOnStoppedOverlap)
+{
+  std::string src = with_stop_prelude(
+    "interface Test\n"
+    "  fun z(d_tag: D tag, d_ref: D ref, c_ref: C ref, l_ref: LoopI ref)");
+
+  TEST_COMPILE(src.c_str());
+  ast_t* operand = typeexpr_of(TK_UNIONTYPE, {"d_tag", "c_ref"});
+  ast_t* pattern = type_of("l_ref");
+  match_indet_t indet = {false, NULL, NULL};
+
+  ASSERT_EQ(OVERLAP_NO, could_overlap(type_of("d_tag"), pattern, &opt));
+  ASSERT_FALSE(overlap_limit_hit());
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype(type_of("c_ref"), pattern, NULL, &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype_codegen(operand, pattern, &indet, &opt));
+  ASSERT_FALSE(indet.set);
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_matchtype_codegen(type_of("d_ref"), pattern, &indet, &opt));
+  ASSERT_FALSE(indet.set);
+  ASSERT_EQ(MATCHTYPE_REJECT,
+    is_extractable(type_of("d_tag"), pattern, &indet, &opt));
+  ASSERT_FALSE(indet.set);
+
+  overlap_set_work_limit(1);
+  ASSERT_EQ(OVERLAP_INDETERMINATE,
+    could_overlap(type_of("d_tag"), pattern, &opt));
+  ASSERT_TRUE(overlap_limit_hit());
+
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype_codegen(operand, pattern, &indet, &opt));
+  ASSERT_TRUE(indet.set);
+  EXPECT_STREQ("D tag", ast_print_type(indet.operand, opt.strtab));
+  EXPECT_STREQ("LoopI ref^", ast_print_type(indet.pattern, opt.strtab));
+  match_indet_clear(&indet);
+
+  // With a capability that fits, the same stop accepts.
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype_codegen(type_of("d_ref"), pattern, &indet, &opt));
+  ASSERT_TRUE(indet.set);
+  match_indet_clear(&indet);
+
+  ASSERT_NE(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("d_tag"), pattern, &indet, &opt));
+  ASSERT_TRUE(indet.set);
+  match_indet_clear(&indet);
+}
+
+// The same operand in an exhaustive match, end to end. The expr pass proves
+// that D tag can't match the second case. Under a work limit in code
+// generation, that proof stops, and the second case is a capability denial
+// that rests on it. Generated as never matching, the case would make the
+// match reach unreachable code for a C, so the compiler reports an error and
+// writes nothing.
+TEST_F(MatchTypeTest, CodegenStoppedCheckInExhaustiveMatchIsError)
+{
+  std::string src = with_stop_prelude(
+    "primitive Q\n"
+    "  fun f(x: (D tag | C ref)): U32 =>\n"
+    "    match x\n"
+    "    | let d: D tag => 1\n"
+    "    | let l: LoopI ref => 2\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Q.f(C)\n");
+
+  DO(test_compile(src.c_str(), "final"));
+  overlap_set_work_limit(1);
+
+  const char* errs[] = {undecided_match, NULL};
+  DO(test_expected_errors_resume("ir", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((errormsg_t*)NULL, e);
+  EXPECT_EQ((size_t)14, e->line);
+  EXPECT_EQ((size_t)7, e->pos);
+  EXPECT_STREQ(undecided_match, e->msg);
+  EXPECT_TRUE(frames_hold(e->frame, "match type: (D tag | C ref)"));
+  EXPECT_TRUE(frames_hold(e->frame, "pattern type: LoopI ref"));
+  EXPECT_TRUE(frames_hold(e->frame,
+    "the check that stopped compared this type: D tag"));
+  EXPECT_TRUE(frames_hold(e->frame, "with this type: LoopI ref^"));
+  EXPECT_TRUE(frames_hold(e->frame, stopped_advice));
+}
+
+// The source line of each error, in order.
+static std::vector<size_t> error_lines(errors_t* errors)
+{
+  std::vector<size_t> lines;
+
+  for(errormsg_t* e = errors_get_first(errors); e != NULL; e = e->next)
+    lines.push_back(e->line);
+
+  std::sort(lines.begin(), lines.end());
+  return lines;
+}
+
+// Each inheriting class has a copy of a trait's method, and each type argument
+// gives a copy of a generic method. A case in either is reported once.
+TEST_F(MatchTypeTest, CodegenStoppedCheckReportedOncePerPosition)
+{
+  std::string src = with_stop_prelude(
+    "trait T\n"
+    "  fun f(x: (D tag | C ref)): U32 =>\n"
+    "    match x\n"
+    "    | let l: LoopI ref => 1\n"
+    "    else 2\n"
+    "    end\n"
+    "class T1 is T\n"
+    "class T2 is T\n"
+    "primitive Q\n"
+    "  fun g[A](x: (D tag | C ref)): U32 =>\n"
+    "    match x\n"
+    "    | let l: LoopI ref => 1\n"
+    "    else 2\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    T1.f(C)\n"
+    "    T2.f(C)\n"
+    "    Q.g[U8](C)\n"
+    "    Q.g[U16](C)\n");
+
+  DO(test_compile(src.c_str(), "final"));
+  overlap_set_work_limit(1);
+
+  const char* errs[] = {undecided_match, undecided_match, NULL};
+  DO(test_expected_errors_resume("ir", errs));
+  EXPECT_EQ((std::vector<size_t>{13, 21}), error_lines(opt.check.errors));
+}
+
+// The advice fits the types whose check stopped. `is` can't relate two
+// instances of one class. A method that keeps them apart would make the pattern
+// one that can never match, so the advice is to remove it.
+TEST_F(MatchTypeTest, CodegenStoppedCheckOfTypeArgumentsAdvice)
+{
+  std::string src = with_stop_prelude(
+    "interface Grow[X]\n"
+    "  fun f(): Grow[W[X]]\n"
+    "class G[A]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    f(G[Grow[P1]])\n"
+    "  fun f(x: (G[Grow[P1]] | None)): U32 =>\n"
+    "    match x\n"
+    "    | let g: G[LoopI] => 1\n"
+    "    else 2\n"
+    "    end");
+
+  const char* errs[] = {undecided_match, NULL};
+  DO(test_expected_errors(src.c_str(), "ir", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  EXPECT_TRUE(frames_hold(e->frame, "simplify the types, or, if they should "
+    "never match, remove this pattern"));
+  EXPECT_FALSE(frames_hold(e->frame, "add a method"));
+  EXPECT_FALSE(frames_hold(e->frame, "with `is`"));
+}
+
+// The match as a whole is denied at the first element: a D val can't be bound
+// as a D ref. Whether the case misses a tuple with a D ref depends on a check
+// of the second element that stops, so the case is an error.
+TEST_F(MatchTypeTest, CodegenStoppedCheckOfWhatDenialHidesIsError)
+{
+  std::string src = with_stop_prelude(
+    "primitive Q\n"
+    "  fun f[A, B](x: ((D ref | B), A)): U32 =>\n"
+    "    match x\n"
+    "    | (let d: D ref, let c: (GrowBare[P1] ref | C box)) => 1\n"
+    "    else 2\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Q.f[LoopI box, D val]((D, C))\n");
+
+  const char* errs[] = {undecided_match, NULL};
+  DO(test_expected_errors(src.c_str(), "ir", errs));
+}
+
+// The first case takes every value, but its result rests on a stopped check,
+// so it doesn't make the second case one that no value reaches. Both cases are
+// errors.
+TEST_F(MatchTypeTest, CodegenStoppedCaseCoversNothing)
+{
+  std::string src = with_stop_prelude(
+    "primitive Q\n"
+    "  fun f[A](x: (GrowBare[P1] ref | A)): U32 =>\n"
+    "    match x\n"
+    "    | let l: (LoopI box | GrowBare[P1] box) => 1\n"
+    "    | let g: GrowBare[P1] ref => 2\n"
+    "    else 3\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Q.f[GrowBare[P1] box](GrowBare[P1])\n");
+
+  const char* errs[] = {undecided_match,
+    "this pattern is unsafe in this method for some type arguments or "
+    "receivers", NULL};
+  DO(test_expected_errors(src.c_str(), "ir", errs));
+
+  // The method is in the program's own package, and Q doesn't inherit it.
+  for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+    e = e->next)
+  {
+    EXPECT_FALSE(frames_hold(e->frame, "perhaps through another type"));
+    EXPECT_FALSE(frames_hold(e->frame, "this type inherits the method"));
+  }
+}
+
+// A type argument in a provides list decides a case's types only for a method
+// that is inherited from a generic trait. The error for another method doesn't
+// say so.
+TEST_F(MatchTypeTest, CodegenUnsafeCaseInOwnMethodOfGenericType)
+{
+  const char* src =
+    "class C\n"
+    "primitive Q[A]\n"
+    "  fun f(x: (A | C ref)): U32 =>\n"
+    "    match x\n"
+    "    | let r: C ref => 1\n"
+    "    else 2\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Q[C box].f(C)\n";
+
+  const char* errs[] = {
+    "this pattern is unsafe in this method for some type arguments or "
+    "receivers", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+  EXPECT_FALSE(frames_hold(errors_get_first(opt.check.errors)->frame,
+    "this type inherits the method"));
+}
+
+TEST_F(MatchTypeTest, CodegenUnsafeCaseInMethodOfTraitWithoutTypeParams)
+{
+  const char* src =
+    "class C\n"
+    "trait T\n"
+    "  fun f[A](x: (A | C ref)): U32 =>\n"
+    "    match x\n"
+    "    | let r: C ref => 1\n"
+    "    else 2\n"
+    "    end\n"
+    "primitive Q is T\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Q.f[C box](C)\n";
+
+  const char* errs[] = {
+    "this pattern is unsafe in this method for some type arguments or "
+    "receivers", NULL};
+  DO(test_expected_errors(src, "ir", errs));
+  EXPECT_FALSE(frames_hold(errors_get_first(opt.check.errors)->frame,
+    "this type inherits the method"));
+}
+
+// A match can't tell G[X iso] from G[X iso^], so it doesn't take one as the
+// other. A trace has to treat an object of the one as an object of the other,
+// because the two have one runtime descriptor.
+TEST_F(MatchTypeTest, ExtractableDespiteEphemeralTypeArg)
+{
+  const char* src =
+    "class X\n"
+    "class G[A]\n"
+    "interface Test\n"
+    "  fun z(op: (G[X iso] ref | None), pat: G[X iso^] ref)";
+
+  TEST_COMPILE(src);
+
+  match_indet_t indet = {false, NULL, NULL};
+  EXPECT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype_codegen(type_of("op"), type_of("pat"), &indet, &opt));
+  EXPECT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("op"), type_of("pat"), &indet, &opt));
+  EXPECT_FALSE(indet.set);
+}
+
+// An error message is cut at a fixed length. The types that make a check stop
+// can be longer than that, so the first line of the error doesn't hold them.
+TEST_F(MatchTypeTest, CodegenStoppedCheckWithLongTypesKeepsHeadline)
+{
+  std::string names;
+  std::string args;
+
+  for(int i = 0; i < 40; i++)
+  {
+    std::string name = "ALongNameForOneOfManyTypeArguments" +
+      std::to_string(i);
+    names += "class " + name + "\n";
+    args += ((i > 0) ? ", " : "") + name;
+  }
+
+  std::string params = "T0";
+
+  for(int i = 1; i < 40; i++)
+    params += ", T" + std::to_string(i);
+
+  std::string big = "Big[" + args + "]";
+  std::string src = with_stop_prelude((names +
+    "class Big[" + params + "]\n"
+    "primitive Q\n"
+    "  fun f(x: (" + big + " tag | C ref)): U32 =>\n"
+    "    match x\n"
+    "    | let l: LoopI ref => 1\n"
+    "    else 2\n"
+    "    end\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Q.f(C)\n").c_str());
+
+  DO(test_compile(src.c_str(), "final"));
+  overlap_set_work_limit(1);
+
+  const char* errs[] = {undecided_match, NULL};
+  DO(test_expected_errors_resume("ir", errs));
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((errormsg_t*)NULL, e);
+  EXPECT_STREQ(undecided_match, e->msg);
+  EXPECT_TRUE(frames_hold(e->frame, "pattern type: LoopI ref"));
+  EXPECT_TRUE(frames_hold(e->frame, "with this type: LoopI ref^"));
+  EXPECT_TRUE(frames_hold(e->frame, stopped_advice));
+}
+
+// A union pattern: a capability denial on one member counts unless another
+// member covers it. Here IK[Z] ref accepts QK[P1] through QK's provides
+// list, but the subtype check of QK[P1] against IK[Z] that coverage needs
+// stops at its guard. So the denial on IK[P1] iso rests on a stopped check,
+// in code generation and in the expr pass.
+static const char* const covers_src =
+  "primitive P1\n"
+  "class W[X]\n"
+  "interface IK[T]\n"
+  "  fun f(): IK[W[T]]\n"
+  "class QK[X] is IK[X]\n"
+  "  fun f(): QK[W[X]] => QK[W[X]]\n";
+
+TEST_F(MatchTypeTest, CoverageStoppedAtGuardRecordsPair)
+{
+  std::string src = std::string(covers_src) +
+    "interface Test\n"
+    "  fun z[Z](x: QK[P1] ref, m: IK[P1] iso, k: IK[Z] ref)";
+
+  TEST_COMPILE(src.c_str());
+  match_indet_t indet = {false, NULL, NULL};
+
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_matchtype_codegen(type_of("x"), type_of("k"), &indet, &opt));
+  ASSERT_FALSE(indet.set);
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype(type_of("x"), type_of("m"), NULL, &opt));
+
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("x"), type_of("k"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+
+  ast_t* pattern = typeexpr_of(TK_UNIONTYPE, {"m", "k"});
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype_codegen(type_of("x"), pattern, &indet, &opt));
+  ASSERT_TRUE(indet.set);
+  EXPECT_STREQ("QK[P1 val] ref", ast_print_type(indet.operand, opt.strtab));
+  EXPECT_STREQ("IK[Z #any] ref^", ast_print_type(indet.pattern, opt.strtab));
+  match_indet_clear(&indet);
+}
+
+// Another member that covers the denied one settles it, on either side of the
+// member whose check stops.
+TEST_F(MatchTypeTest, CoverageByOtherMemberDropsStoppedCheck)
+{
+  std::string src = std::string(covers_src) +
+    "interface Test\n"
+    "  fun z[Z](x: QK[P1] ref, m: IK[P1] iso, k: IK[Z] ref, any: Any ref)";
+
+  TEST_COMPILE(src.c_str());
+
+  for(int reversed = 0; reversed < 2; reversed++)
+  {
+    ast_t* pattern = typeexpr_of(TK_UNIONTYPE, {"m", reversed ? "any" : "k",
+      reversed ? "k" : "any"});
+    match_indet_t indet = {false, NULL, NULL};
+    EXPECT_EQ(MATCHTYPE_ACCEPT,
+      is_matchtype_codegen(type_of("x"), pattern, &indet, &opt)) << reversed;
+    EXPECT_FALSE(indet.set) << reversed;
+    match_indet_clear(&indet);
+  }
+}
+
+// The check of whether one pattern member is within another can stop too:
+// QK[P1] against IK[P1] stops, for an operand that provides neither.
+TEST_F(MatchTypeTest, CoverageOfMemberStoppedAtGuardRecordsPair)
+{
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface IK[T]\n"
+    "  fun f(): IK[W[T]]\n"
+    "trait Foo\n"
+    "class QK[X] is Foo\n"
+    "  fun f(): QK[W[X]] => QK[W[X]]\n"
+    "interface Test\n"
+    "  fun z(x: Foo ref, m: QK[P1] iso, k: IK[P1] ref)";
+
+  TEST_COMPILE(src);
+  match_indet_t indet = {false, NULL, NULL};
+
+  for(const char* pattern : {"m", "k"})
+  {
+    is_matchtype_codegen(type_of("x"), type_of(pattern), &indet, &opt);
+    ASSERT_FALSE(indet.set) << pattern;
+  }
+
+  ast_t* pattern = typeexpr_of(TK_UNIONTYPE, {"m", "k"});
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_matchtype_codegen(type_of("x"), pattern, &indet, &opt));
+  ASSERT_TRUE(indet.set);
+  EXPECT_STREQ("QK[P1 val] iso^", ast_print_type(indet.operand, opt.strtab));
+  EXPECT_STREQ("IK[P1 val] ref^", ast_print_type(indet.pattern, opt.strtab));
+  match_indet_clear(&indet);
+}
+
+static size_t count_frames(errormsg_t* frame, const char* text)
+{
+  size_t count = 0;
+
+  for(errormsg_t* f = frame; f != NULL; f = f->frame)
+  {
+    if(strstr(f->msg, text) != NULL)
+      count++;
+  }
+
+  return count;
+}
+
+// The note goes to the member that another member would cover, not to a union
+// that holds it, wherever the union is written.
+TEST_F(MatchTypeTest, CoverageStoppedInNestedUnionNotesOneMember)
+{
+  for(const char* pattern : {"(Inner[Z] | U8)", "(U8 | Inner[Z])",
+    "(Oth ref | Inner[Z])"})
+  {
+    std::string src = std::string(covers_src) +
+      "class Oth\n"
+      "type Inner[Z] is (IK[P1] iso | IK[Z] ref)\n"
+      "primitive Q\n"
+      "  fun f[Z](x: QK[P1] ref) =>\n"
+      "    match x\n"
+      "    | let y: " + pattern + " => None\n"
+      "    end";
+
+    DO(test_error(src.c_str(), "expr"));
+    errormsg_t* e = errors_get_first(opt.check.errors);
+    ASSERT_NE((errormsg_t*)NULL, e);
+    EXPECT_EQ((size_t)1, count_frames(e->frame,
+      "covers this one stopped before it decided")) << pattern;
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(MatchTypeTest, CoverageStoppedAtGuardNotesDenial)
+{
+  std::string src = std::string(covers_src) +
+    "primitive Q\n"
+    "  fun f[Z](x: QK[P1] ref) =>\n"
+    "    match x\n"
+    "    | let y: (IK[P1] iso | IK[Z] ref) => None\n"
+    "    end";
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this capture violates capabilities",
+    "covers this one stopped before it decided"));
+}
+
+// Trace probes check, for each run-time type of a holder's member, whether
+// code can read a value of the holder as that type. The probes share the
+// match checks' rule.
+static const char* const trace_src =
+  "primitive P1\n"
+  "class W[X]\n"
+  "interface I\n"
+  "  fun f(): I\n"
+  "  fun o(): U32\n"
+  "interface Other\n"
+  "  fun z(): None\n"
+  "trait A\n"
+  "  fun f(): A\n"
+  "  fun o(): U32\n"
+  "class Q[X] is A\n"
+  "  let _n: U32\n"
+  "  new create(n: U32) => _n = n\n"
+  "  fun f(): Q[W[X]] => Q[W[X]](_n)\n"
+  "  fun o(): U32 => _n\n";
+
+// A Q[P1] can be read as box out of (I ref | Other tag): it is an I, and the
+// overlap check proves that no Other is a Q[P1]. So it is traced as mutable.
+TEST_F(MatchTypeTest, ExtractableThroughProvidedTraitIsMutable)
+{
+  std::string src = std::string(trace_src) +
+    "interface Test\n"
+    "  fun z(holder: (I ref | Other tag), q: Q[P1] box)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a: A = Q[P1](1)\n"
+    "    let i: I = a\n"
+    "    i.o()\n";
+
+  DO(test_compile(src.c_str(), "reach"));
+  match_indet_t indet = {false, NULL, NULL};
+
+  ASSERT_EQ(OVERLAP_NO,
+    could_overlap(type_of("q"), ast_childidx(type_of("holder"), 1), &opt));
+  ASSERT_EQ(MATCHTYPE_ACCEPT,
+    is_extractable(type_of("holder"), type_of("q"), &indet, &opt));
+  ASSERT_FALSE(indet.set);
+}
+
+// GrowBare[P1] provides traits that LoopI and Other provide, so a holder
+// (LoopI ref | Other tag) can hold one. Code can't read it as box: its Other
+// tag member has no proof that it can't be a GrowBare[P1], and tag can't be
+// read. The subtype checks alone deny it too, so it is traced as opaque.
+TEST_F(MatchTypeTest, ExtractableDeniedThroughTagMemberIsOpaque)
+{
+  const char* src =
+    "primitive P1\n"
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "interface Other\n"
+    "  fun g(): Other\n"
+    "trait TA\n"
+    "  fun f(): TA\n"
+    "trait TB\n"
+    "  fun g(): TB\n"
+    "class GrowBare[X] is (TA & TB)\n"
+    "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "  fun g(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+    "interface Test\n"
+    "  fun z(holder: (LoopI ref | Other tag), g: GrowBare[P1] box)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let g: GrowBare[P1] = GrowBare[P1]\n"
+    "    let ta: TA = g\n"
+    "    let l: LoopI = ta\n"
+    "    let tb: TB = g\n"
+    "    let o: Other = tb\n";
+
+  DO(test_compile(src, "reach"));
+  match_indet_t indet = {false, NULL, NULL};
+
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_extractable(type_of("holder"), type_of("g"), &indet, &opt));
+  ASSERT_FALSE(indet.set);
+  ASSERT_EQ(MATCHTYPE_DENY_CAP,
+    is_extractable_subtype_only(type_of("holder"), type_of("g"), &opt));
+}
+
+// The same holder as a field of a class sent to another actor. G's type
+// arguments differ only in `^`, so trace functions test each value against
+// each member of a holder, which runs the probes. Under a work limit in code
+// generation, the probe of the Other tag member stops, so the trace mode
+// rests on a stopped check: the compiler reports an error at the holder's
+// type and writes nothing.
+TEST_F(MatchTypeTest, CodegenStoppedTraceProbeIsError)
+{
+  std::string src = std::string(trace_src) +
+    "class G[X]\n"
+    "  new create() => None\n"
+    "class Holder\n"
+    "  let s: W[U8] = W[U8]\n"
+    "  let h: (I ref | Other tag)\n"
+    "  new create(h': (I ref | Other tag)) => h = h'\n"
+    "actor Receiver\n"
+    "  be take(x: Holder iso) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let holder = recover iso\n"
+    "      let a: A = Q[P1](1)\n"
+    "      let i: I = a\n"
+    "      Holder(i)\n"
+    "    end\n"
+    "    Receiver.take(consume holder)\n"
+    "    G[W[U8] iso]\n"
+    "    G[W[U8] iso^]\n";
+
+  DO(test_compile(src.c_str(), "final"));
+  overlap_set_work_limit(1);
+
+  const char* errs[] = {undecided_trace, NULL};
+  DO(test_expected_errors_resume("ir", errs));
+
+  errormsg_t* e = errors_get_first(opt.check.errors);
+  ASSERT_NE((errormsg_t*)NULL, e);
+  EXPECT_EQ((size_t)20, e->line);
+  EXPECT_STREQ(undecided_trace, e->msg);
+  EXPECT_TRUE(frames_hold(e->frame, "type to trace: (I ref | Other tag)"));
+  EXPECT_TRUE(frames_hold(e->frame,
+    "the check that stopped compared this type: Other tag^"));
+  EXPECT_TRUE(frames_hold(e->frame, "with this type: Q[P1 val] box"));
+  EXPECT_TRUE(frames_hold(e->frame,
+    "declare that one type provides the other with `is`"));
+  EXPECT_TRUE(frames_hold(e->frame,
+    "type arguments that differ only in ^"));
+}
+
+// Programs that the compiler rejects although the language design accepts
+// them. could_overlap ignores the capability of a type argument at an
+// invariant position, so it finds no proof that Pair[A, String val] and
+// Pair[U8, String iso] share no value, and the capability check decides.
+// TODO(#8615): enable when the overlap check compares type-argument
+// capabilities at invariant positions.
+
+TEST_F(MatchTypeTest, DISABLED_UnionMemberWithOtherTypeArgCapCompiles)
+{
+  const char* src =
+    "class Pair[X, Y]\n"
+    "primitive P\n"
+    "  fun f[A](x: (Pair[A, String val] val | Pair[U8, String iso] ref)) =>\n"
+    "    match x\n"
+    "    | let p: Pair[U8, String iso] ref => None\n"
+    "    end\n"
+    "  fun g[A](x: (Pair[A, String val] val | Pair[U8, String iso] ref)) ? =>\n"
+    "    x as Pair[U8, String iso] ref";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, DISABLED_UnionPatternMemberWithOtherTypeArgCapCompiles)
+{
+  const char* src =
+    "class Pair[X, Y]\n"
+    "primitive P\n"
+    "  fun f[A, B](x: Pair[A, String val] ref) =>\n"
+    "    match x\n"
+    "    | let p: (Pair[U8, String iso] val | Pair[B, String val] ref) =>\n"
+    "      None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, DISABLED_UnionTupleMemberEarlierDenyHidesLaterNoCompiles)
+{
+  const char* src =
+    "class Pair[X, Y]\n"
+    "type T is (Pair[U8, String iso] ref, U16)\n"
+    "primitive P\n"
+    "  fun f[A](x: ((Pair[A, String val] val, U8) |\n"
+    "    (Pair[U8, String iso] ref, U16)))\n"
+    "  =>\n"
+    "    match x\n"
+    "    | let t: T => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest, DISABLED_UnionTupleMemberLaterElementCapCompiles)
+{
+  const char* src =
+    "class Pair[X, Y]\n"
+    "type T is (Pair[U8, String iso] ref, String ref)\n"
+    "primitive P\n"
+    "  fun f[A](x: ((Pair[A, String val] ref, String iso) |\n"
+    "    (Pair[U8, String iso] ref, String ref)))\n"
+    "  =>\n"
+    "    match x\n"
+    "    | let t: T => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(MatchTypeTest,
+  DISABLED_UnionMemberTupleLayoutWithOtherTypeArgCapCompiles)
+{
+  const char* src =
+    "class Pair[X, Y]\n"
+    "class C\n"
+    "type T is (Any ref, Pair[U8, String iso] ref)\n"
+    "primitive P\n"
+    "  fun f[A: Any ref, B](x: ((A, Pair[B, String val] ref) |\n"
+    "    (C ref, Pair[U8, String iso] ref)))\n"
+    "  =>\n"
+    "    match x\n"
+    "    | let t: T => None\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+// Inside the iftype, A is a U8, so no Box[A] is a Box[String val]. But
+// could_overlap reads A's constraint as written, (U8 | String val), so it
+// finds no proof, and the capability check of the first member decides.
+// TODO(#8615): enable when the overlap check reads the constraint that an
+// iftype narrows.
+TEST_F(MatchTypeTest, DISABLED_IftypeNarrowedUnionMemberCompiles)
+{
+  const char* src =
+    "class Box[X]\n"
+    "primitive P\n"
+    "  fun f[A: (U8 | String val)](x: (Box[A] val | Box[String val] ref)) =>\n"
+    "    iftype A <: U8 then\n"
+    "      match x\n"
+    "      | let b: Box[String val] ref => None\n"
+    "      end\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+// The work of the last could_overlap call on this thread, as the work limit
+// counts it.
+static size_t overlap_work()
+{
+  return overlap_step_count() + overlap_validation_count() +
+    overlap_occurs_visit_count() + overlap_scan_count() +
+    overlap_node_count();
+}
+
+// One order of a program's declarations, methods, union members and
+// provides list.
+struct DeclOrder
+{
+  bool iface_first;
+  bool methods_reversed;
+  bool union_reversed;
+  bool provides_reversed;
+};
+
+static std::vector<DeclOrder> every_decl_order()
+{
+  std::vector<DeclOrder> orders;
+
+  for(int i = 0; i < 16; i++)
+    orders.push_back({(i & 1) != 0, (i & 2) != 0, (i & 4) != 0,
+      (i & 8) != 0});
+
+  return orders;
+}
+
+static std::string join_lines(std::vector<std::string> lines, bool reversed)
+{
+  if(reversed)
+    std::reverse(lines.begin(), lines.end());
+
+  std::string out;
+
+  for(const std::string& l : lines)
+    out += l;
+
+  return out;
+}
+
+// C provides T1 and T2, and has I's methods but z. So could_overlap proves
+// that no C is an I, the case's member C val is a REJECT, and the program
+// compiles. When the work limit stops that query, the member is a capability
+// denial: val can't be read as ref.
+static std::string decl_order_src(const DeclOrder& o)
+{
+  std::string traits =
+    "trait T1\n"
+    "  fun t1(): U8\n"
+    "trait T2\n"
+    "  fun t2(): U8\n";
+  std::string iface = "interface I\n" + join_lines({
+    "  fun a(): U8\n",
+    "  fun b(): U16\n",
+    "  fun z(): None\n"}, o.methods_reversed);
+  std::string cls = std::string("class C is ") +
+    (o.provides_reversed ? "(T2 & T1)" : "(T1 & T2)") + "\n" + join_lines({
+    "  fun a(): U8 => 0\n",
+    "  fun b(): U16 => 0\n",
+    "  fun t1(): U8 => 0\n",
+    "  fun t2(): U8 => 0\n"}, o.methods_reversed);
+  std::string use = std::string(
+    "primitive P\n"
+    "  fun f(x: ") +
+    (o.union_reversed ? "(I ref | C val)" : "(C val | I ref)") +
+    ") =>\n"
+    "    match x\n"
+    "    | let y: I ref => None\n"
+    "    end\n"
+    "interface Test\n"
+    "  fun z(c: C val, i: I ref^)\n";
+
+  return traits + (o.iface_first ? (iface + cls) : (cls + iface)) + use;
+}
+
+// Each error and frame text, with the operand union written as the source
+// wrote it in place of `swapped`.
+static std::vector<std::string> error_texts(errors_t* errors,
+  const std::string& swapped, const std::string& written)
+{
+  std::vector<std::string> out;
+
+  for(errormsg_t* e = errors_get_first(errors); e != NULL; e = e->next)
+  {
+    out.push_back(e->msg);
+
+    for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+      out.push_back(std::string("  ") + f->msg);
+  }
+
+  for(std::string& text : out)
+  {
+    size_t at;
+
+    while((at = text.find(swapped)) != std::string::npos)
+      text.replace(at, swapped.size(), written);
+  }
+
+  return out;
+}
+
+// The match check gives the same errors in every order of the declarations,
+// with no work limit, at a limit that the deciding query just fits in, and
+// at one below it, where the query stops in every order.
+TEST_F(MatchTypeTest, MatchCheckSameInEveryDeclarationOrder)
+{
+  size_t work = 0;
+  std::vector<std::string> stopped_errors;
+
+  for(const DeclOrder& o : every_decl_order())
+  {
+    std::string src = decl_order_src(o);
+    TEST_COMPILE(src.c_str());
+
+    ASSERT_EQ(OVERLAP_NO, could_overlap(type_of("c"), type_of("i"), &opt));
+    ASSERT_FALSE(overlap_limit_hit());
+
+    if(work == 0)
+      work = overlap_work();
+
+    ASSERT_EQ(work, overlap_work());
+
+    overlap_set_work_limit(work);
+    ASSERT_EQ(OVERLAP_NO, could_overlap(type_of("c"), type_of("i"), &opt));
+    ASSERT_FALSE(overlap_limit_hit());
+
+    overlap_set_work_limit(work - 1);
+    ASSERT_EQ(OVERLAP_INDETERMINATE,
+      could_overlap(type_of("c"), type_of("i"), &opt));
+    ASSERT_TRUE(overlap_limit_hit());
+
+    overlap_set_work_limit(work);
+    TEST_COMPILE(src.c_str());
+
+    overlap_set_work_limit(work - 1);
+    const char* errs[] = {"this capture violates capabilities", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+    std::vector<std::string> texts = error_texts(opt.check.errors,
+      "(I ref | C val)", "(C val | I ref)");
+
+    if(stopped_errors.empty())
+      stopped_errors = texts;
+
+    ASSERT_EQ(stopped_errors, texts);
+    overlap_set_work_limit(0);
+
+    // A new compile starts with no errors.
+    TearDown();
+    SetUp();
+  }
 }

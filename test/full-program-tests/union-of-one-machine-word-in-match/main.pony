@@ -3,8 +3,8 @@
 // accepts has to accept the value. Without an `else`, a match that wrongly
 // rejects it would run into code that can't be reached.
 
-type OrBox[A] is (A | U8 box)
-type OpaqueWord is OrBox[U8 tag]
+type OrTag[A] is (A | U8 tag)
+type OpaqueWord is OrTag[U8 tag]
 
 primitive Generic
   fun apply[A: Any #read](value: U8 box): U8 =>

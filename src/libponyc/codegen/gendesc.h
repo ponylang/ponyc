@@ -87,7 +87,12 @@ LLVMValueRef gendesc_size(compile_t* c, LLVMValueRef desc);
  */
 LLVMValueRef gendesc_fieldoffset(compile_t* c, LLVMValueRef desc);
 
-LLVMValueRef gendesc_isnominal(compile_t* c, LLVMValueRef desc, ast_t* trait);
+/**
+ * Return a test of whether desc is the descriptor of the nominal type `type`
+ * or of a type that provides it, ignoring capabilities. When `type` is a
+ * struct, see gendesc_isstruct for where desc can come from.
+ */
+LLVMValueRef gendesc_isnominal(compile_t* c, LLVMValueRef desc, ast_t* type);
 
 LLVMValueRef gendesc_istrait(compile_t* c, LLVMValueRef desc, ast_t* type);
 
@@ -96,7 +101,8 @@ LLVMValueRef gendesc_isentity(compile_t* c, LLVMValueRef desc, ast_t* type);
 /** Whether desc is the descriptor of the struct type `type` or of one that is
  * the same nominal type. A struct doesn't point to its descriptor, but the
  * descriptor of a tuple with a struct in it does. False for the descriptor of
- * an object, and if the program has no such struct.
+ * an object, and if the program has no such struct. When the compiler can't
+ * decide whether another struct is the same type, it reports an error.
  */
 LLVMValueRef gendesc_isstruct(compile_t* c, LLVMValueRef desc, ast_t* type);
 

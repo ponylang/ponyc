@@ -1604,6 +1604,16 @@ size_t ast_childcount(ast_t* ast)
 
 }
 
+size_t ast_nodecount(ast_t* ast)
+{
+  size_t count = 1;
+
+  for(ast_t* child = ast->child; child != NULL; child = child->sibling)
+    count += ast_nodecount(child);
+
+  return count;
+}
+
 ast_t* ast_sibling(ast_t* ast)
 {
   return ast->sibling;

@@ -1,0 +1,5 @@
+main.pony:9:36: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:9:36: match type: (((C val | C ref), (C val | C ref)), U8 val)
+    main.pony:9:36: pattern type: ((C ref, C ref), U8 val)
+    main.pony:9:36: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:7:3: in P.f[C val]

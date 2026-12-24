@@ -1,0 +1,3 @@
+main.pony:28:7: the compiler can't yet match a whole tuple against a type that it isn't a subtype of for every type argument or receiver; match the tuple's elements
+    main.pony:28:7: type to match: Whole[B val]
+    main.pony:27:11: tuple type in the match type: (A val, Items[A val] val)

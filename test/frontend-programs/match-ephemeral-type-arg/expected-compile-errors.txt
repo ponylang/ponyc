@@ -1,0 +1,6 @@
+main.pony:9:7: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:7:31: match type: (Wrap[String iso^] ref | None val)
+    main.pony:9:7: pattern type: Wrap[String iso] ref
+    main.pony:9:14: only a ^ in a type argument keeps Wrap[String iso^] ref and Wrap[String iso] ref^ from matching, and a ^ doesn't exist at run time. Use the same type argument in both
+    main.pony:9:14: matching (Wrap[String iso^] ref | None val) with Wrap[String iso] ref^ could violate capabilities
+    main.pony:8:11: the match expression with the inadequate capability is here

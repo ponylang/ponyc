@@ -1,0 +1,5 @@
+main.pony:11:13: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:11:13: match type: ((D tag | U8 val), Bool val)
+    main.pony:11:13: pattern type: (Any box, Bool val)
+    main.pony:11:13: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:8:3: in P.f[D tag]

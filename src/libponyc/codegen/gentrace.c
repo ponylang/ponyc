@@ -47,7 +47,8 @@ typedef enum
  * tuple of "don't care" of the right cardinality, with the element of the
  * tuple being tested substituted into the right place. In other words, (A, B)
  * becomes the tuple (A, _) when tracing the first element, and (_, B) when
- * tracing the second element.
+ * tracing the second element. The data of each "don't care" is the type it
+ * replaces (see with_sibling_types).
  */
 static void trace_dynamic(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
   ast_t* type, ast_t* orig, ast_t* tuple,
@@ -65,6 +66,10 @@ static LLVMValueRef call_trace_box(compile_t* c, LLVMValueRef ctx,
 // compare. Such a program keeps tuple trace functions, and its holders test
 // values against each member (trace_by_members) and trace intersections by
 // parts.
+//
+// TODO(#8005): remove this and trace_by_members, with everything that only
+// trace_by_members reaches, here and in matchtype.c, and compile_t's
+// traced_type.
 static bool takes_fallback(compile_t* c)
 {
   return c->reach->any_typeargs_differ;
@@ -740,12 +745,11 @@ static bool is_box_family(token_id cap)
   return (cap == TK_TRN) || (cap == TK_REF) || (cap == TK_BOX);
 }
 
-// Whether type is written trn, ref or box, not as an alias. TODO: probe such a
-// type when #7823 is fixed. Until then, a tuple pattern's probe treats the
-// sibling elements as don't-care and rejects reads that only a sibling
-// element's type makes safe, so such a type in a tuple pattern gets the
-// mutable trace without a probe. A trn! is probed: its object can be another
-// actor's object held as a tag member.
+// Whether type is written trn, ref or box, not as an alias. Such a type in a
+// tuple pattern gets the mutable trace without a probe, because the probes
+// can reject a read that code makes with narrower types for the sibling
+// elements. A trn! is probed: its object can be another actor's object held as
+// a tag member. TODO(#8005): remove this with the trace_by_members fallback.
 static bool unprobed_in_tuples(ast_t* type)
 {
   return (type_eph(type) != TK_ALIASED) && is_box_family(cap_single(type));
@@ -783,9 +787,101 @@ static int probe_trace_mode(token_id cap, extractable_fn extractable,
   return -1;
 }
 
+static bool is_interface_or_trait(ast_t* type)
+{
+  return (ast_id(type) == TK_NOMINAL) && !is_known(type);
+}
+
+// Reports, once for each traced type, that its trace mode rests on a pair of
+// types whose check stopped before it decided.
+static void report_undecided_trace(compile_t* c, match_indet_t* indet)
+{
+  ast_t* type = c->traced_type;
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, type,
+    "the compiler can't decide how to trace a value of this type for garbage "
+    "collection: a check of its types stopped before it decided");
+  ast_error_frame(&frame, type, "type to trace: %s",
+    ast_print_type(type, c->opt->strtab));
+  matchtype_note_indet(&frame, type, indet, c->opt);
+  ast_error_frame(&frame, type,
+    "the compiler makes this check only in some programs: when a generic type "
+    "is used with type arguments that differ only in ^, such as G[C iso] and "
+    "G[C iso^], and when it can't decide whether two type arguments are the "
+    "same. Using the same type argument in each place avoids the check");
+  matchtype_note_stopped(&frame, type, STOPPED_COMPARE, indet->operand,
+    indet->pattern, c->opt);
+  codegen_hold_report(c, REPORT_TRACE, type, NULL, NULL, &frame);
+}
+
+// A "don't care" for the element type elem, which must outlive it.
+static ast_t* dont_care_for(ast_t* elem)
+{
+  ast_t* dontcare = ast_from(elem, TK_DONTCARETYPE);
+  ast_setdata(dontcare, elem);
+  return dontcare;
+}
+
+static void fill_sibling_types(ast_t* tuple)
+{
+  for(ast_t* child = ast_child(tuple); child != NULL;
+    child = ast_sibling(child))
+  {
+    if(ast_id(child) == TK_TUPLETYPE)
+    {
+      fill_sibling_types(child);
+    } else if((ast_id(child) == TK_DONTCARETYPE) &&
+      (ast_data(child) != NULL)) {
+      ast_replace(&child, ast_dup((ast_t*)ast_data(child)));
+    }
+  }
+}
+
+// A copy of pattern with the types that its "don't care" elements stand for.
+static ast_t* with_sibling_types(ast_t* pattern)
+{
+  ast_t* full = ast_dup(pattern);
+
+  if(ast_id(full) == TK_TUPLETYPE)
+    fill_sibling_types(full);
+
+  return full;
+}
+
+// Whether code can extract pattern from orig, by either of two probes:
+//
+// - With the sibling elements of a tuple pattern as "don't care", and with the
+//   subtype checks alone.
+// - With the types of the sibling elements, and with could_overlap too. A
+//   sibling's type can rule out a tuple member of orig that denies the
+//   element, so code can take out an element that the first probe rejects.
+//
+// Code can match with narrower types than orig holds, so an answer of no from
+// one probe doesn't prove that code can't extract the element. A trace mode
+// chosen from an answer that rests on a check that stopped before it decided
+// could trace too little or read another actor's fields, so such an answer is
+// a compile error.
+static bool probe_extractable(compile_t* c, ast_t* orig, ast_t* pattern)
+{
+  bool r =
+    is_extractable_subtype_only(orig, pattern, c->opt) == MATCHTYPE_ACCEPT;
+  ast_t* full = with_sibling_types(pattern);
+  match_indet_t indet = {false, NULL, NULL};
+
+  if(is_extractable(orig, full, &indet, c->opt) == MATCHTYPE_ACCEPT)
+    r = true;
+
+  if(indet.set)
+    report_undecided_trace(c, &indet);
+
+  match_indet_clear(&indet);
+  ast_free_unattached(full);
+  return r;
+}
+
 typedef struct nominal_probe_t
 {
-  pass_opt_t* opt;
+  compile_t* c;
   ast_t* type;
   ast_t* orig;
   ast_t* match_type;
@@ -795,10 +891,10 @@ static bool nominal_extractable(token_id cap, void* data)
 {
   nominal_probe_t* p = (nominal_probe_t*)data;
   type_replace_cap(p->type, cap);
-  return is_extractable(p->orig, p->match_type, p->opt) == MATCHTYPE_ACCEPT;
+  return probe_extractable(p->c, p->orig, p->match_type);
 }
 
-static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
+static int trace_cap_nominal_probe(compile_t* c, ast_t* type, ast_t* orig,
   ast_t* match_type)
 {
   pony_assert(ast_id(type) == TK_NOMINAL);
@@ -817,11 +913,11 @@ static int trace_cap_nominal_probe(pass_opt_t* opt, ast_t* type, ast_t* orig,
   // consumed holder type on both the sending and the receiving side.
   type_set_eph(type, TK_NONE);
 
-  nominal_probe_t p = {opt, type, orig, match_type};
+  nominal_probe_t p = {c, type, orig, match_type};
   return probe_trace_mode(orig_cap, nominal_extractable, &p);
 }
 
-static int trace_cap_nominal(pass_opt_t* opt, ast_t* type, ast_t* orig,
+static int trace_cap_nominal(compile_t* c, ast_t* type, ast_t* orig,
   ast_t* tuple)
 {
   pony_assert(ast_id(type) == TK_NOMINAL);
@@ -831,7 +927,7 @@ static int trace_cap_nominal(pass_opt_t* opt, ast_t* type, ast_t* orig,
   ast_t* type_dup = find_dup(match_type, match_type_dup, type);
   pony_assert(type_dup != NULL);
 
-  int ret = trace_cap_nominal_probe(opt, type_dup, orig, match_type_dup);
+  int ret = trace_cap_nominal_probe(c, type_dup, orig, match_type_dup);
 
   ast_free_unattached(match_type_dup);
   return ret;
@@ -856,21 +952,21 @@ static bool stronger_mode(int a, int b)
 
 // Whether code can extract pattern from orig, with pattern standing in for type
 // in the tuple pattern if there is one.
-static bool extractable_as(pass_opt_t* opt, ast_t* type, ast_t* pattern,
+static bool extractable_as(compile_t* c, ast_t* type, ast_t* pattern,
   ast_t* orig, ast_t* tuple)
 {
   if(tuple == NULL)
-    return is_extractable(orig, pattern, opt) == MATCHTYPE_ACCEPT;
+    return probe_extractable(c, orig, pattern);
 
   ast_t* standin = member_standin_begin(type, pattern);
-  bool r = is_extractable(orig, tuple, opt) == MATCHTYPE_ACCEPT;
+  bool r = probe_extractable(c, orig, tuple);
   member_standin_end(type, standin);
   return r;
 }
 
 // The trace mode for an object of the class sub held as the abstract type in
 // the tuple pattern if there is one.
-static int class_trace_mode(pass_opt_t* opt, reach_type_t* sub, ast_t* type,
+static int class_trace_mode(compile_t* c, reach_type_t* sub, ast_t* type,
   ast_t* orig, ast_t* tuple)
 {
   // The run-time type stands in for type with the capability of type's alias.
@@ -882,10 +978,10 @@ static int class_trace_mode(pass_opt_t* opt, reach_type_t* sub, ast_t* type,
 
   if(tuple == NULL)
   {
-    mode = trace_cap_nominal(opt, probe, orig, NULL);
+    mode = trace_cap_nominal(c, probe, orig, NULL);
   } else {
     ast_t* standin = member_standin_begin(type, probe);
-    mode = trace_cap_nominal(opt, standin, orig, tuple);
+    mode = trace_cap_nominal(c, standin, orig, tuple);
     member_standin_end(type, standin);
   }
 
@@ -895,7 +991,7 @@ static int class_trace_mode(pass_opt_t* opt, reach_type_t* sub, ast_t* type,
 
 typedef struct tuple_probe_t
 {
-  pass_opt_t* opt;
+  compile_t* c;
   reach_type_t* sub;
   ast_t* type;
   ast_t* orig;
@@ -925,12 +1021,12 @@ static bool tuple_element_extractable(token_id cap, void* data)
       if(j == i)
         ast_append(pattern, ast_dup(child));
       else
-        ast_append(pattern, ast_from(child, TK_DONTCARETYPE));
+        ast_append(pattern, dont_care_for(child));
 
       j++;
     }
 
-    r = extractable_as(p->opt, p->type, pattern, p->orig, p->tuple);
+    r = extractable_as(p->c, p->type, pattern, p->orig, p->tuple);
     ast_free_unattached(pattern);
   }
 
@@ -940,10 +1036,10 @@ static bool tuple_element_extractable(token_id cap, void* data)
 
 // The trace mode for a boxed or inline tuple of the type sub held as the
 // abstract type in the tuple pattern if there is one.
-static int tuple_trace_mode(pass_opt_t* opt, reach_type_t* sub, ast_t* type,
+static int tuple_trace_mode(compile_t* c, reach_type_t* sub, ast_t* type,
   ast_t* orig, ast_t* tuple)
 {
-  tuple_probe_t p = {opt, sub, type, orig, tuple};
+  tuple_probe_t p = {c, sub, type, orig, tuple};
   return probe_trace_mode(cap_single(type), tuple_element_extractable, &p);
 }
 
@@ -996,8 +1092,8 @@ static void subtype_modes_free(subtype_modes_t* s)
 // mode for type itself. Code can extract a run-time type where it can't
 // extract type, because the run-time type can rule out the other members of
 // orig. For example, code can't match a U val out of a (T tag | U val),
-// because a class can provide both T and U, but it can match out a class that
-// provides U and not T.
+// because a class can provide both T and U, but it can match out a class C
+// for which the match check proves that no value is both a C and a T.
 //
 // If so, adds to s every run-time type of type, with its mode, and returns
 // true. With stronger_tuples_only, probes only the tuple types and adds only
@@ -1038,11 +1134,11 @@ static bool add_subtype_modes(compile_t* c, subtype_modes_t* s, ast_t* type,
     {
       case TK_CLASS:
         if(!stronger_tuples_only)
-          mode = class_trace_mode(c->opt, sub, type, orig, tuple);
+          mode = class_trace_mode(c, sub, type, orig, tuple);
         break;
 
       case TK_TUPLETYPE:
-        mode = tuple_trace_mode(c->opt, sub, type, orig, tuple);
+        mode = tuple_trace_mode(c, sub, type, orig, tuple);
         break;
 
       default: {}
@@ -1344,11 +1440,6 @@ static bool is_tuple(ast_t* type)
   return ast_id(type) == TK_TUPLETYPE;
 }
 
-static bool is_interface_or_trait(ast_t* type)
-{
-  return (ast_id(type) == TK_NOMINAL) && !is_known(type);
-}
-
 static bool has_tuple_member(ast_t* type)
 {
   return has_member(type, is_tuple);
@@ -1417,7 +1508,7 @@ static ast_t* strip_tuple_members(ast_t* type)
 
 // Whether an interface or trait member of type, an element type in the tuple
 // pattern, would trace a boxed tuple as mutable or immutable.
-static bool inline_tuple_readable(pass_opt_t* opt, ast_t* type, ast_t* orig,
+static bool inline_tuple_readable(compile_t* c, ast_t* type, ast_t* orig,
   ast_t* tuple)
 {
   switch(ast_id(type))
@@ -1433,7 +1524,7 @@ static bool inline_tuple_readable(pass_opt_t* opt, ast_t* type, ast_t* orig,
       if(is_box_family(cap_single(type)))
         return true;
 
-      int mutability = trace_cap_nominal(opt, type, orig, tuple);
+      int mutability = trace_cap_nominal(c, type, orig, tuple);
       return (mutability == PONY_TRACE_MUTABLE) ||
         (mutability == PONY_TRACE_IMMUTABLE);
     }
@@ -1445,7 +1536,7 @@ static bool inline_tuple_readable(pass_opt_t* opt, ast_t* type, ast_t* orig,
         child = ast_sibling(child))
       {
         ast_t* standin = member_standin_begin(type, child);
-        bool r = inline_tuple_readable(opt, standin, orig, tuple);
+        bool r = inline_tuple_readable(c, standin, orig, tuple);
         member_standin_end(type, standin);
 
         if(r)
@@ -1462,7 +1553,7 @@ static bool inline_tuple_readable(pass_opt_t* opt, ast_t* type, ast_t* orig,
         return false;
 
       ast_swap(type, unfolded);
-      bool r = inline_tuple_readable(opt, unfolded, orig, tuple);
+      bool r = inline_tuple_readable(c, unfolded, orig, tuple);
       ast_swap(unfolded, type);
       ast_free_unattached(unfolded);
       return r;
@@ -1495,7 +1586,7 @@ static LLVMValueRef opaque_member_provided(compile_t* c, LLVMValueRef desc,
       if(reach_type(c->reach, type, c->opt) == NULL)
         return NULL;
 
-      if(trace_cap_nominal(c->opt, type, orig, tuple) != PONY_TRACE_OPAQUE)
+      if(trace_cap_nominal(c, type, orig, tuple) != PONY_TRACE_OPAQUE)
         return NULL;
 
       return gendesc_istrait(c, desc, type);
@@ -1561,7 +1652,7 @@ static void trace_stronger_inline_tuples(compile_t* c, LLVMValueRef ctx,
       if(is_known(type))
         return;
 
-      int mutability = trace_cap_nominal(c->opt, type, orig, tuple);
+      int mutability = trace_cap_nominal(c, type, orig, tuple);
       subtype_modes_t s = {NULL, NULL, 0, 0, false};
 
       if(add_subtype_modes(c, &s, type, orig, tuple, mutability, true))
@@ -1739,8 +1830,8 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
   size_t cardinality = ast_childcount(type);
   ast_t* dontcare = ast_from(type, TK_TUPLETYPE);
 
-  for(size_t i = 0; i < cardinality; i++)
-    ast_append(dontcare, ast_from(type, TK_DONTCARETYPE));
+  for(ast_t* elem = ast_child(type); elem != NULL; elem = ast_sibling(elem))
+    ast_append(dontcare, dont_care_for(elem));
 
   // Replace our type in the tuple type with the "don't care" type.
   bool in_tuple = (tuple != NULL);
@@ -1989,7 +2080,7 @@ static void trace_dynamic_tuple(compile_t* c, LLVMValueRef ctx,
           // member of the element type has a stronger mode for the tuple's
           // run-time type, trace the elements one at a time, as a boxed tuple
           // with that run-time type is traced.
-          if(inline_tuple_readable(c->opt, swap, orig, tuple))
+          if(inline_tuple_readable(c, swap, orig, tuple))
           {
             trace_inline_tuple_fields(c, ctx, field_ptr, field_desc);
           } else {
@@ -2107,7 +2198,7 @@ static void trace_dynamic_nominal(compile_t* c, LLVMValueRef ctx,
   if(ast_id(def) == TK_PRIMITIVE)
     return;
 
-  int mutability = trace_cap_nominal(c->opt, type, orig, tuple);
+  int mutability = trace_cap_nominal(c, type, orig, tuple);
   // If we can't extract the element from the original type, there is no need to
   // trace the element.
   if(mutability == -1)
@@ -3175,7 +3266,14 @@ static void trace_by_members(compile_t* c, LLVMValueRef ctx,
 
   resolve_aliased_members(&orig);
   LLVMBasicBlockRef next_block = codegen_block(c, "");
+
+  // Each probe of a tuple element matches the element's siblings again (see
+  // probe_extractable).
+  ast_t* results = matchtype_keep_results(holder);
+  c->traced_type = holder;
   trace_dynamic(c, ctx, object, type, orig, NULL, next_block);
+  c->traced_type = NULL;
+  matchtype_drop_results(results);
   ast_free_unattached(orig);
   ast_free_unattached(type);
 

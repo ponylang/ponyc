@@ -1,0 +1,4 @@
+main.pony:24:7: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:24:14: the compiler can't rule out that these types match, so their capabilities must fit
+main.pony:25:7: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:25:14: the compiler can't rule out that these types match, so their capabilities must fit

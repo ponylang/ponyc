@@ -1,0 +1,5 @@
+main.pony:36:23: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:36:23: match type: ((G[X ref] ref | G[X ref] val), N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N)
+    main.pony:36:23: pattern type: (G[X ref] ref, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _)
+    main.pony:36:23: the match has too many combinations of types to check which values may reach the pattern, so the compiler can't skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:9:3: in P.f[G[X ref] val]

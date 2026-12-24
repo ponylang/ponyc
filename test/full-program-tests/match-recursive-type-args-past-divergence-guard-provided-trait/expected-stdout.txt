@@ -1,0 +1,18 @@
+K as Tr
+Tr as K
+Gives
+Giver as Gives
+Pair
+None
+KPair
+KPair as Pair
+K as Tr
+Tr as K
+Gives
+Giver as Gives
+Pair
+None
+KPair
+KPair as Pair
+K as Tr
+None

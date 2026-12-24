@@ -8,7 +8,9 @@
 #include "gentagged.h"
 #include "genopt.h"
 #include "gentype.h"
+#include "../type/matchtype.h"
 #include "../type/reify.h"
+#include "../type/subtype.h"
 #include "../ast/stringtab.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -669,17 +671,46 @@ LLVMValueRef gendesc_isentity(compile_t* c, LLVMValueRef desc, ast_t* type)
   return result;
 }
 
+// Reports two structs for which the compiler can't decide whether they are the
+// same type. A test that leaves out the descriptor of one could miss a value,
+// and a test that accepts it could read a value as the wrong struct. `tested`
+// is the type that the test is for, and the error is reported there. It can
+// differ from both `a` and `b` by a `^` in a type argument.
+static void report_undecided_struct(compile_t* c, ast_t* tested, ast_t* a,
+  ast_t* b)
+{
+  codegen_order_types(c, &a, &b);
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, tested,
+    "the compiler can't decide whether two struct types are the same type, so "
+    "it can't generate a test that tells them apart");
+  ast_error_frame(&frame, a, "one type: %s",
+    ast_print_type(a, c->opt->strtab));
+  ast_error_frame(&frame, b, "the other type: %s",
+    ast_print_type(b, c->opt->strtab));
+  matchtype_note_stopped(&frame, tested, STOPPED_COMPARE, NULL, NULL, c->opt);
+  codegen_hold_report(c, REPORT_STRUCT, a, b, NULL, &frame);
+}
+
 LLVMValueRef gendesc_isstruct(compile_t* c, LLVMValueRef desc, ast_t* type)
 {
   LLVMValueRef result = NULL;
   size_t i = HASHMAP_BEGIN;
   reach_type_t* t;
+  reach_undecided_t undecided;
 
-  while((t = reach_next_same_nominal(c->reach, type, &i, c->opt)) != NULL)
+  while((t = reach_next_may_be_same_nominal(c->reach, type, &i, &undecided,
+    c->opt)) != NULL)
   {
+    if(undecided.set)
+    {
+      report_undecided_struct(c, type, undecided.a, undecided.b);
+      continue;
+    }
+
     compile_type_t* c_t = (compile_type_t*)t->c_type;
 
-    if((t->underlying != TK_STRUCT) || (c_t->desc == NULL))
+    if(c_t->desc == NULL)
       continue;
 
     LLVMValueRef test = LLVMBuildICmp(c->builder, LLVMIntEQ, desc,

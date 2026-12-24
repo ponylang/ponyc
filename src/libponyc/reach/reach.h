@@ -254,12 +254,11 @@ void reach(reach_t* r, ast_t* type, const char* name, ast_t* typeargs,
   pass_opt_t* opt);
 
 /**
- * The type that a value pattern tests the operand for. It's the parameter of the
- * eq method of the pattern's type. An intersection, or a union where no
- * member's method fits the others, doesn't have one such method. Then it's the
- * parameter of the method that the pattern was checked with. A runtime type test
- * ignores capabilities, and the type checker compared the operand's
- * capabilities only with that parameter. The caller frees it.
+ * The type that a value pattern tests the operand for: the parameter of the eq
+ * method that the pattern was checked with. When the pattern's type is a type
+ * parameter, the eq method of the type argument can take more types. A runtime
+ * type test ignores capabilities, and the type checker compared the operand's
+ * capabilities only with this parameter. The caller frees it.
  *
  * A union of one machine word in it isn't replaced by the word. Use
  * type_use_words for that.
@@ -298,7 +297,8 @@ bool reach_same_nominal(reach_t* r, ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /** As reach_same_nominal, but also true if it isn't known: the
  * recursion-divergence guard can stop the comparison of the type arguments. Use
- * this where a wrong false is worse than a wrong true.
+ * this where a wrong false is worse than a wrong true. Two types with one
+ * definition must both have a reach type.
  */
 bool reach_may_be_same_nominal(reach_t* r, ast_t* a, ast_t* b,
   pass_opt_t* opt);
@@ -309,6 +309,24 @@ bool reach_may_be_same_nominal(reach_t* r, ast_t* a, ast_t* b,
  */
 reach_type_t* reach_next_same_nominal(reach_t* r, ast_t* type, size_t* i,
   pass_opt_t* opt);
+
+/// Two nominal types for which it isn't known if they are the same type.
+typedef struct reach_undecided_t
+{
+  bool set;
+  ast_t* a;
+  ast_t* b;
+} reach_undecided_t;
+
+/** As reach_next_same_nominal, but also returns the reach types for which it
+ * isn't known if they are the same nominal type as `type`
+ * (reach_may_be_same_nominal). For such a type, `undecided` is set and has the
+ * two types that the comparison stopped on. They can differ from `type` and
+ * from the returned type's ast, because one reach type can stand for several
+ * types. `type` must have a reach type.
+ */
+reach_type_t* reach_next_may_be_same_nominal(reach_t* r, ast_t* type,
+  size_t* i, reach_undecided_t* undecided, pass_opt_t* opt);
 
 /** Returns whether a and b are the same type at run time: one reach type, or
  * two that are linked by next_same.

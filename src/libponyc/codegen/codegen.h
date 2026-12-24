@@ -183,6 +183,32 @@ typedef struct gc_argument_t
   struct gc_argument_t* previous;
 } gc_argument_t;
 
+typedef enum
+{
+  REPORT_CASE,
+  REPORT_TRACE,
+  REPORT_STRUCT
+} report_kind_t;
+
+// An error that code generation has found and not reported yet. See
+// codegen_hold_report. The strings are interned.
+typedef struct held_report_t
+{
+  report_kind_t kind;
+
+  // The match type of a case, the type to trace, or a struct.
+  const char* type;
+
+  // For a case, the type of its pattern. For a struct, the struct that it is
+  // compared with. Otherwise NULL.
+  const char* other_type;
+
+  // For a case, the reified method that holds it. Otherwise NULL.
+  const char* method;
+
+  errorframe_t frame;
+} held_report_t;
+
 typedef struct compile_t
 {
   pass_opt_t* opt;
@@ -307,6 +333,15 @@ typedef struct compile_t
   // function can be added.
   bool holder_traces_done;
 
+  // The type that gentrace is generating a trace for with the fallback, as the
+  // holder has it, or NULL (see takes_fallback in gentrace.c).
+  ast_t* traced_type;
+
+  // The errors that codegen_report_held will report.
+  held_report_t* held_reports;
+  size_t held_report_count;
+  size_t held_report_alloc;
+
   // Indexed by trace mode (PONY_TRACE_MUTABLE, PONY_TRACE_IMMUTABLE,
   // PONY_TRACE_OPAQUE): the functions that trace any value with that mode
   // (TraceTag and TraceTagRouted for opaque), TupleWalk over a box, which the
@@ -370,6 +405,42 @@ bool codegen_gen_test(compile_t* c, ast_t* program, pass_opt_t* opt,
 void codegen_dispose_context(compile_t* c);
 
 void codegen_cleanup(compile_t* c);
+
+/**
+ * Holds the error in `frame`, which it takes, until codegen_report_held. Code
+ * generation goes through hash tables, so it finds errors in an order that can
+ * differ between two hosts.
+ *
+ * Code generation can meet one place in the source more than once: in each
+ * reification of a method, and in the copy of an inherited method that each
+ * type has. So a case is reported once for each pair of reified match type and
+ * pattern type, a trace once for each type to trace, and a struct once for each
+ * struct that it is compared with. Of the errors for one of these, the one that
+ * codegen_report_held would report first stays.
+ *
+ * For a struct, the caller first puts the two types in order with
+ * codegen_order_types, so that a pair is reported once.
+ *
+ * `other_type` and `method` can be NULL. See held_report_t.
+ */
+void codegen_hold_report(compile_t* c, report_kind_t kind, ast_t* type,
+  ast_t* other_type, const char* method, errorframe_t* frame);
+
+/**
+ * Puts two types in the order that codegen_report_held uses for names of types.
+ */
+void codegen_order_types(compile_t* c, ast_t** a, ast_t** b);
+
+/**
+ * Whether code generation has found an error, held or reported.
+ */
+bool codegen_has_errors(compile_t* c);
+
+/**
+ * Reports the held errors, in the order of their places in the source and then
+ * of their types and methods.
+ */
+void codegen_report_held(compile_t* c);
 
 void codegen_dispose_modules(compile_t* c);
 

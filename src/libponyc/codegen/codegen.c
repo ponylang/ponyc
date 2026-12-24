@@ -29,6 +29,7 @@
 #include <llvm-c/DebugInfo.h>
 #include <llvm-c/Linker.h>
 #include <llvm-c/Support.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define STR(x) STR2(x)
@@ -1491,6 +1492,171 @@ void codegen_cleanup(compile_t* c)
   callback_map_destroy(&c->c_callbacks);
 
   holder_traces_destroy(&c->holder_traces);
+  pony_assert(c->held_report_alloc == 0);
+}
+
+// Appends the load index of the package of each type in `type`. The printed
+// form of a type doesn't have its package.
+static void append_packages(printbuf_t* buf, ast_t* type)
+{
+  if((ast_id(type) == TK_NOMINAL) || (ast_id(type) == TK_TYPEALIASREF))
+  {
+    ast_t* module = ast_nearest((ast_t*)ast_data(type), TK_MODULE);
+    printbuf(buf, " " __zu, module_load_index(module));
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+    append_packages(buf, child);
+}
+
+// A name that only one type has, which starts with the type's printed form.
+static const char* unique_type_name(compile_t* c, ast_t* type)
+{
+  if(type == NULL)
+    return NULL;
+
+  printbuf_t* buf = printbuf_new();
+  printbuf(buf, "%s", ast_print_type(type, c->opt->strtab));
+  append_packages(buf, type);
+  const char* name = stringtab(c->opt->strtab, buf->m);
+  printbuf_free(buf);
+  return name;
+}
+
+static int compare_strings(const char* a, const char* b)
+{
+  return strcmp((a != NULL) ? a : "", (b != NULL) ? b : "");
+}
+
+static int compare_places(const errorframe_t a, const errorframe_t b)
+{
+  int r = compare_strings(a->file, b->file);
+
+  if(r != 0)
+    return r;
+
+  if(a->line != b->line)
+    return (a->line < b->line) ? -1 : 1;
+
+  if(a->pos != b->pos)
+    return (a->pos < b->pos) ? -1 : 1;
+
+  return 0;
+}
+
+static int compare_reports(const void* a_ptr, const void* b_ptr)
+{
+  const held_report_t* a = (const held_report_t*)a_ptr;
+  const held_report_t* b = (const held_report_t*)b_ptr;
+  int r = compare_places(a->frame, b->frame);
+
+  if(r == 0)
+    r = (int)a->kind - (int)b->kind;
+
+  if(r == 0)
+    r = compare_strings(a->type, b->type);
+
+  if(r == 0)
+    r = compare_strings(a->other_type, b->other_type);
+
+  if(r == 0)
+    r = compare_strings(a->method, b->method);
+
+  // The rest of the error, such as the types on which a check stopped.
+  errorframe_t a_info = a->frame;
+  errorframe_t b_info = b->frame;
+
+  while((r == 0) && (a_info != NULL) && (b_info != NULL))
+  {
+    r = compare_strings(a_info->msg, b_info->msg);
+
+    if(r == 0)
+      r = compare_places(a_info, b_info);
+
+    a_info = a_info->frame;
+    b_info = b_info->frame;
+  }
+
+  // The shorter one comes first.
+  if(r == 0)
+    r = (a_info != NULL) - (b_info != NULL);
+
+  return r;
+}
+
+void codegen_order_types(compile_t* c, ast_t** a, ast_t** b)
+{
+  if(strcmp(unique_type_name(c, *a), unique_type_name(c, *b)) > 0)
+  {
+    ast_t* first = *b;
+    *b = *a;
+    *a = first;
+  }
+}
+
+void codegen_hold_report(compile_t* c, report_kind_t kind, ast_t* type,
+  ast_t* other_type, const char* method, errorframe_t* frame)
+{
+  held_report_t report = {kind, unique_type_name(c, type),
+    unique_type_name(c, other_type), method, *frame};
+  *frame = NULL;
+
+  for(size_t i = 0; i < c->held_report_count; i++)
+  {
+    held_report_t* held = &c->held_reports[i];
+
+    if((held->kind != kind) || (held->type != report.type) ||
+      (held->other_type != report.other_type) || ((kind == REPORT_CASE) &&
+      (compare_places(held->frame, report.frame) != 0)))
+      continue;
+
+    if(compare_reports(&report, held) < 0)
+    {
+      held_report_t first = report;
+      report = *held;
+      *held = first;
+    }
+
+    errorframe_discard(&report.frame);
+    return;
+  }
+
+  if(c->held_report_count == c->held_report_alloc)
+  {
+    size_t alloc = (c->held_report_alloc == 0) ? 4 :
+      (c->held_report_alloc * 2);
+    c->held_reports = (held_report_t*)ponyint_pool_realloc_size(
+      c->held_report_alloc * sizeof(held_report_t),
+      alloc * sizeof(held_report_t), c->held_reports);
+    c->held_report_alloc = alloc;
+  }
+
+  c->held_reports[c->held_report_count++] = report;
+}
+
+bool codegen_has_errors(compile_t* c)
+{
+  return (c->held_report_count > 0) ||
+    (errors_get_count(c->opt->check.errors) > 0);
+}
+
+void codegen_report_held(compile_t* c)
+{
+  if(c->held_report_alloc == 0)
+    return;
+
+  qsort(c->held_reports, c->held_report_count, sizeof(held_report_t),
+    compare_reports);
+
+  for(size_t i = 0; i < c->held_report_count; i++)
+    errorframe_report(&c->held_reports[i].frame, c->opt->check.errors);
+
+  ponyint_pool_free_size(c->held_report_alloc * sizeof(held_report_t),
+    c->held_reports);
+  c->held_reports = NULL;
+  c->held_report_count = 0;
+  c->held_report_alloc = 0;
 }
 
 void codegen_switch_module(compile_t* c, size_t index)

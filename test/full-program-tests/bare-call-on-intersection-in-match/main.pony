@@ -4,8 +4,8 @@
 // member's parameter, as with `None` here. Otherwise it uses the intersection's
 // method.
 
-type OrBox[A] is (A | U8 box)
-type OpaqueWord is OrBox[U8 tag]
+type OrTag[A] is (A | U8 tag)
+type OpaqueWord is OrTag[U8 tag]
 
 interface Word[A]
   fun @number(a: U32): A

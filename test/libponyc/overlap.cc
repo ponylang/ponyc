@@ -5291,6 +5291,59 @@ TEST_F(OverlapTest, AnonymousTypesOfSharedFFIName)
       << runs[0][i].describe() << ", other order " << runs[1][i].describe();
 }
 
+// The time to find that two types are the same, and to compare two types that
+// differ only in their innermost type argument, grows with their size, not
+// with a power of two of the depth of their type arguments. At this depth,
+// a query whose time doubled at each level wouldn't end.
+//
+// Each level is W[X], where X is the level below: as it is, in a union, or
+// through an alias.
+TEST_F(OverlapTest, DeepTypeArgumentsCompareInLinearTime)
+{
+  struct {const char* before; const char* after; int depth;} forms[] =
+  {
+    {"W%[", "]", 60},
+    {"W%[(", " | None)]", 40},
+    {"A%[", "]", 40}
+  };
+
+  for(auto& form : forms)
+  {
+    TearDown();
+    SetUp();
+    std::string decls;
+    std::string u8 = "U8";
+    std::string u16 = "U16";
+
+    for(int i = 0; i < form.depth; i++)
+    {
+      std::string n = std::to_string(i);
+      decls += "class W" + n + "[X]\ntype A" + n + "[X] is W" + n + "[X]\n";
+      std::string before = form.before;
+      before.replace(before.find('%'), 1, n);
+      u8 = before + u8 + form.after;
+      u16 = before + u16 + form.after;
+    }
+
+    std::string src = decls +
+      "class H[X]\n"
+      "interface Test\n"
+      "  fun z(a_iso: H[" + u8 + "] iso, a_ref: H[" + u8 + "] ref, b: H[" +
+      u16 + "])";
+
+    DO(test_compile(src.c_str(), "expr"));
+
+    OverlapRun same = run_overlap(type_of("a_iso"), type_of("a_ref"), &opt);
+    EXPECT_EQ(OVERLAP_MAYBE, same.result) << same.describe();
+    EXPECT_FALSE(same.hit) << form.before;
+
+    OverlapRun differ = run_overlap(type_of("a_iso"), type_of("b"), &opt);
+    EXPECT_EQ(OVERLAP_NO, differ.result) << differ.describe();
+    EXPECT_FALSE(differ.hit) << form.before;
+    EXPECT_EQ(0, overlap_cmp_type(type_of("a_ref"), type_of("a_ref"), &opt));
+  }
+}
+
 // A correct compiler gives no two definitions one key, and keeps the method
 // that an anonymous definition was made in. If either fails, the engine
 // can't order the definitions by key, so a query stops with INDETERMINATE

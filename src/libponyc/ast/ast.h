@@ -338,6 +338,9 @@ ast_t* ast_child(ast_t* ast);
 ast_t* ast_childidx(ast_t* ast, size_t idx);
 ast_t* ast_childlast(ast_t* ast);
 size_t ast_childcount(ast_t* ast);
+
+/** The number of nodes in the tree `ast`, `ast` itself included. */
+size_t ast_nodecount(ast_t* ast);
 ast_t* ast_sibling(ast_t* ast);
 ast_t* ast_previous(ast_t* ast);
 size_t ast_index(ast_t* ast);

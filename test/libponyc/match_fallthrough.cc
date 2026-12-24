@@ -1,6 +1,16 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <ast/stringtab.h>
+#include <expr/matchfallthrough.h>
+#include <pkg/package.h>
+#include <type/matchtype.h>
+#include <type/overlap.h>
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
 #include "util.h"
 
 // An earlier case of a match on an ephemeral operand can expose the operand
@@ -29,7 +39,38 @@ static const char* const prelude =
   "  fun apply(x: C ref): Bool => false\n";
 
 class MatchFallthroughTest : public PassTest
-{};
+{
+protected:
+  virtual void TearDown()
+  {
+    overlap_set_work_limit(0);
+    PassTest::TearDown();
+  }
+
+  // Whether `src` compiles to the expr pass in a new compile, under the work
+  // limit set now. Puts the text of each error and its frames in `errors`.
+  bool compiles(const std::string& src, std::vector<std::string>* errors)
+  {
+    PassTest::TearDown();
+    PassTest::SetUp();
+    module_add_magic_src("builtin", default_builtin(), &opt);
+    module_add_magic_src("prog", src.c_str(), &opt);
+    limit_passes(&opt, "expr");
+    program = program_load(stringtab(opt.strtab, "prog"), &opt);
+    errors->clear();
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+    {
+      errors->push_back(e->msg);
+
+      for(errormsg_t* f = e->frame; f != NULL; f = f->frame)
+        errors->push_back(std::string("  ") + f->msg);
+    }
+
+    return (program != NULL) && errors->empty();
+  }
+};
 
 static std::string with_prelude(const char* src)
 {
@@ -222,6 +263,59 @@ TEST_F(MatchFallthroughTest, PrimitiveValueThenIsoCapture)
     "    match consume c\n"
     "    | None => None\n"
     "    | let i: C iso => None\n"
+    "    end");
+
+  TEST_COMPILE(src.c_str());
+}
+
+// A specialization of eq can take a value of another type, so the first case
+// can match a W and fall through to the second.
+TEST_F(MatchFallthroughTest, PrimitiveWithSpecializedEqTakesOtherType)
+{
+  std::string src = with_prelude(
+    "primitive W\n"
+    "primitive Q[A: Any val]\n"
+    "  fun eq(that: (Q[A] | W)): Bool iftype A <: U8 => true\n"
+    "  fun eq(that: (Q[A] | W)): Bool => this is that\n"
+    "primitive P\n"
+    "  fun f(c: C iso, w: (Q[U8] | W)) =>\n"
+    "    match (consume c, w)\n"
+    "    | (let r: C box, Q[U8]) if Steal(r) => None\n"
+    "    | (let i: C iso, W) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+// The eq of Q takes only a W, so the check of the first case is for a W.
+TEST_F(MatchFallthroughTest, PrimitiveWhoseEqDoesNotTakeIt)
+{
+  std::string src = with_prelude(
+    "primitive W\n"
+    "primitive Q\n"
+    "  fun eq(that: W): Bool => this is that\n"
+    "primitive P\n"
+    "  fun f(c: C iso, w: (Q | W)) =>\n"
+    "    match (consume c, w)\n"
+    "    | (let r: C box, Q) if Steal(r) => None\n"
+    "    | (let i: C iso, W) => None\n"
+    "    end");
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+// The first case matches only a Q, although its eq also takes a W.
+TEST_F(MatchFallthroughTest, PrimitiveWithDefaultEqTakesOnlyItself)
+{
+  std::string src = with_prelude(
+    "primitive W\n"
+    "primitive Q\n"
+    "  fun eq(that: (Q | W)): Bool => this is that\n"
+    "primitive P\n"
+    "  fun f(c: C iso, w: (Q | W)) =>\n"
+    "    match (consume c, w)\n"
+    "    | (let r: C box, Q) if Steal(r) => None\n"
+    "    | (let i: C iso, W) => None\n"
     "    end");
 
   TEST_COMPILE(src.c_str());
@@ -1266,4 +1360,621 @@ TEST_F(MatchFallthroughTest, ClassInTupleIsExposedAsAny)
 
   TEST_ERRORS_1(src, "this case can bind an element of the match operand as C iso, "
     "but an earlier case can expose it as Any box and fall through");
+}
+
+// Box[A] and Box[B] are the same runtime type when A and B are both Wrap[U8],
+// so the guard can keep a ref to the object the iso case then binds. See
+// #7974.
+TEST_F(MatchFallthroughTest, SameClassConstraintsGuardExposesRefThenIsoCapture)
+{
+  const char* src =
+    "class Wrap[W]\n"
+    "class Box[T]\n"
+    "primitive Steal\n"
+    "  fun apply(x: Any tag): Bool => false\n"
+    "primitive P\n"
+    "  fun f[X: Any val, Y: Any val, A: Wrap[X], B: Wrap[Y]]\n"
+    "    (x: (Box[A] iso | Box[B] iso))\n"
+    "  =>\n"
+    "    match consume x\n"
+    "    | let y: Box[B] ref if Steal(y) => None\n"
+    "    | let z: Box[A] iso => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src, conflict);
+}
+
+// A conflict on a pair of cases whose reachability check stopped before it
+// decided may not happen, so its error says so. GrowBare[P1] against LoopI
+// stops at the subtype check's guard for expansive cycles.
+static const char* const stop_prelude =
+  "primitive P1\n"
+  "class W[X]\n"
+  "interface LoopI\n"
+  "  fun f(): LoopI\n"
+  "class GrowBare[X]\n"
+  "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+  "class E\n"
+  "  fun f(): LoopI => E\n"
+  "primitive Steal\n"
+  "  fun apply(x: Any tag): Bool => false\n";
+
+static const char* const may_conflict =
+  "this case may bind the match operand as GrowBare[P1 val] iso while an "
+  "earlier case exposes it as LoopI ref and falls through";
+static const char* const reach_stopped =
+  "the check of whether one value can reach both cases stopped before it "
+  "decided";
+
+TEST_F(MatchFallthroughTest, StoppedReachabilityConflictMayHappen)
+{
+  std::string src = std::string(stop_prelude) +
+    "primitive Q\n"
+    "  fun f(x: (GrowBare[P1] iso | LoopI iso)) =>\n"
+    "    match consume x\n"
+    "    | let a: LoopI ref if Steal(a) => None\n"
+    "    | let b: GrowBare[P1] iso => None\n"
+    "    end";
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr", may_conflict,
+    reach_stopped));
+
+  // The operand is already consumed, so the advice is not to consume it.
+  bool advice = false;
+
+  for(errormsg_t* e = errors_get_first(opt.check.errors)->frame; e != NULL;
+    e = e->frame)
+  {
+    if(strstr(e->msg, "simplify the types, or, if they should never match, "
+      "add a method to the trait or interface that the other type doesn't "
+      "have") != NULL)
+      advice = true;
+
+    EXPECT_EQ((const char*)NULL, strstr(e->msg, "consume")) << e->msg;
+
+    // With `is`, the types can match, and the conflict is definite.
+    EXPECT_EQ((const char*)NULL, strstr(e->msg, "with `is`")) << e->msg;
+  }
+
+  EXPECT_TRUE(advice);
+}
+
+// The operand can always reach the earlier case, and only the check of whether
+// it can reach the later one stops.
+TEST_F(MatchFallthroughTest, StoppedReachOfLaterCaseMayConflict)
+{
+  std::string src = std::string(stop_prelude) +
+    "primitive Q\n"
+    "  fun f(x: GrowBare[P1] iso) =>\n"
+    "    match consume x\n"
+    "    | let a: Any ref if Steal(a) => None\n"
+    "    | let b: LoopI iso => None\n"
+    "    end";
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this case may bind the match operand as LoopI iso while an earlier case "
+    "exposes it as Any ref and falls through", reach_stopped));
+}
+
+// The check stops the same way when a case's type is a viewpoint.
+TEST_F(MatchFallthroughTest, StoppedReachThroughViewpointMayConflict)
+{
+  std::string src = std::string(stop_prelude) +
+    "class H[Z: Any #read]\n"
+    "  fun f(x: (GrowBare[P1] iso | LoopI iso)) =>\n"
+    "    match consume x\n"
+    "    | let a: Z->LoopI ref if Steal(a) => None\n"
+    "    | let b: GrowBare[P1] iso => None\n"
+    "    end";
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr", "this case may bind",
+    reach_stopped));
+}
+
+// And when a type argument depends on the receiver, for each receiver.
+TEST_F(MatchFallthroughTest, StoppedReachWithThisTypeArgMayConflict)
+{
+  std::string src = std::string(stop_prelude) +
+    "class D\n"
+    "class H\n"
+    "  fun box f(x: (GrowBare[this->D ref] iso | LoopI iso)) =>\n"
+    "    match consume x\n"
+    "    | let a: LoopI ref if Steal(a) => None\n"
+    "    | let b: GrowBare[this->D ref] iso => None\n"
+    "    end";
+
+  DO(test_expected_error_with_frame(src.c_str(), "expr", "this case may bind",
+    reach_stopped));
+}
+
+// The check compares the elements of a tuple operand with each case. One that
+// stops leaves the conflict undecided, and one that proves that the cases
+// can't share a value decides it, wherever the other stops.
+static std::string stopped_element_src(const char* second, const char* m1,
+  const char* m2)
+{
+  return std::string(stop_prelude) +
+    "primitive Q\n"
+    "  fun f(x: ((GrowBare[P1] iso, " + second + ") | (LoopI iso, " + second +
+    "))) =>\n"
+    "    match consume x\n"
+    "    | (let a: LoopI ref, let n: " + m1 + ") if Steal(a) => None\n"
+    "    | (let b: GrowBare[P1] iso, let m: " + m2 + ") => None\n"
+    "    end";
+}
+
+TEST_F(MatchFallthroughTest, StoppedElementReachabilityConflictMayHappen)
+{
+  std::string src = stopped_element_src("U8", "U8", "U8");
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this case may bind an element of the match operand as GrowBare[P1 val] "
+    "iso while an earlier case exposes it as LoopI ref and falls through",
+    reach_stopped));
+}
+
+TEST_F(MatchFallthroughTest, DisjointElementDecidesStoppedReachability)
+{
+  std::string src = stopped_element_src("(U8 | U16)", "U8", "U16");
+  TEST_COMPILE(src.c_str());
+}
+
+// Each member of a union that a case binds, or that an earlier case exposes, is
+// compared on its own: C ref conflicts with C iso, and not with D iso. The
+// order of the members doesn't change that.
+TEST_F(MatchFallthroughTest, UnionMembersComparedSeparately)
+{
+  for(const char* pair : {"C ref|(C iso | D iso)", "C ref|(D iso | C iso)",
+    "(C ref | D val)|C iso", "(D val | C ref)|C iso"})
+  {
+    std::string p = pair;
+    size_t at = p.find('|', p.find(p[0] == '(' ? ')' : 'f'));
+    std::string src = with_prelude((
+      "primitive P\n"
+      "  fun f(x: (C iso | D iso | None)) =>\n"
+      "    match consume x\n"
+      "    | let a: " + p.substr(0, at) + " if Steal(a) => None\n"
+      "    | let b: " + p.substr(at + 1) + " => None\n"
+      "    end").c_str());
+
+    TEST_ERRORS_1(src.c_str(),
+      "this case can bind the match operand as C iso, but an earlier case can "
+      "expose it as C ref and fall through");
+    TearDown();
+    SetUp();
+  }
+}
+
+// The other uses of the operand in a later case, each with an error of its own.
+TEST_F(MatchFallthroughTest, StoppedReachabilityOfValuePatternMayHappen)
+{
+  std::string classes = std::string(stop_prelude) +
+    "class V\n"
+    "  fun eq(that: GrowBare[P1] val): Bool => false\n"
+    "primitive Q\n";
+
+  std::string whole = classes +
+    "  fun f(x: (GrowBare[P1] iso | LoopI iso)) =>\n"
+    "    match consume x\n"
+    "    | let a: LoopI ref if Steal(a) => None\n"
+    "    | V => None\n"
+    "    end";
+  DO(test_expected_error_with_frame(whole.c_str(), "expr",
+    "this case may pass the match operand to eq() as GrowBare[P1 val] val "
+    "while an earlier case exposes it as LoopI ref and falls through",
+    reach_stopped));
+  TearDown();
+  SetUp();
+
+  std::string element = classes +
+    "  fun f(x: ((GrowBare[P1] iso, U8) | (LoopI iso, U8))) =>\n"
+    "    match consume x\n"
+    "    | (let a: LoopI ref, let n: U8) if Steal(a) => None\n"
+    "    | (V, let m: U8) => None\n"
+    "    end";
+  DO(test_expected_error_with_frame(element.c_str(), "expr",
+    "this case may pass an element of the match operand to eq() as "
+    "GrowBare[P1 val] val while an earlier case exposes it as LoopI ref and "
+    "falls through", reach_stopped));
+}
+
+// Of two conflicts that may not happen, the error is for the first.
+TEST_F(MatchFallthroughTest, FirstStoppedConflictIsReported)
+{
+  std::string src = std::string(stop_prelude) +
+    "primitive Q\n"
+    "  fun f(x: (GrowBare[P1] iso | GrowBare[U8] iso | LoopI iso)) =>\n"
+    "    match consume x\n"
+    "    | let a: LoopI ref if Steal(a) => None\n"
+    "    | let b: GrowBare[P1] iso => None\n"
+    "    | let c: GrowBare[U8] iso => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), may_conflict);
+}
+
+// could_overlap proves that no Box[R] is an I. Where R holds a `^` that can't
+// be removed, because R is recursive, the check of the pair without its `^`s
+// can't finish, so the proof doesn't stand, and the conflict may happen.
+static std::string recursive_alias_src(const char* arg)
+{
+  return std::string(
+    "class W[X]\n"
+    "class Box[X]\n"
+    "type R is W[(R | ") + arg + ")]\n"
+    "interface I\n"
+    "  fun z(): None\n"
+    "primitive Steal\n"
+    "  fun apply(x: Any tag): Bool => false\n"
+    "primitive Q\n"
+    "  fun f(x: (Box[R] iso | I iso)) =>\n"
+    "    match consume x\n"
+    "    | let r: I ref if Steal(r) => None\n"
+    "    | let i: Box[R] iso => None\n"
+    "    end";
+}
+
+TEST_F(MatchFallthroughTest, UnfinishedEphemeralStripConflictMayHappen)
+{
+  std::string src = recursive_alias_src("String iso^");
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this case may bind the match operand as Box[R] iso while an earlier case "
+    "exposes it as I ref and falls through", reach_stopped));
+}
+
+TEST_F(MatchFallthroughTest, FinishedEphemeralStripKeepsProof)
+{
+  std::string src = recursive_alias_src("String val");
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(MatchFallthroughTest, StoppedReachabilityWithoutConflictCompiles)
+{
+  std::string src = std::string(stop_prelude) +
+    "primitive Q\n"
+    "  fun f(x: (GrowBare[P1] iso | LoopI iso)) =>\n"
+    "    match consume x\n"
+    "    | let a: LoopI box if Steal(a) => None\n"
+    "    | let b: GrowBare[P1] val => None\n"
+    "    end";
+
+  TEST_COMPILE(src.c_str());
+}
+
+// The scan reports a definite conflict on a later pair of cases over a
+// conflict that may not happen on an earlier pair, and reports the latter
+// only when there is no definite one.
+TEST_F(MatchFallthroughTest, DefiniteConflictWinsOverStoppedConflict)
+{
+  std::string src = std::string(stop_prelude) +
+    "primitive Q\n"
+    "  fun f(x: (GrowBare[P1] iso | LoopI iso | E iso)) =>\n"
+    "    match consume x\n"
+    "    | let a: LoopI ref if Steal(a) => None\n"
+    "    | let b: GrowBare[P1] iso => None\n"
+    "    | let c: E iso => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(),
+    "this case can bind the match operand as E iso, but an earlier case can "
+    "expose it as LoopI ref and fall through");
+}
+
+TEST_F(MatchFallthroughTest, StoppedConflictReportedWithoutDefiniteOne)
+{
+  std::string src = std::string(stop_prelude) +
+    "primitive Q\n"
+    "  fun f(x: (GrowBare[P1] iso | LoopI iso | E iso)) =>\n"
+    "    match consume x\n"
+    "    | let a: LoopI ref if Steal(a) => None\n"
+    "    | let b: GrowBare[P1] iso => None\n"
+    "    end";
+
+  TEST_ERRORS_1(src.c_str(), may_conflict);
+}
+
+// A1 reaches D iso through a chain of constraints, each an intersection with
+// Any #send. With 16 links, the reachability check of A1 against C stops at
+// its depth limit, so the conflict may not happen. With 15 links, the check
+// proves that no C is an A1.
+static std::string chain_src(size_t links)
+{
+  std::string params;
+
+  for(size_t i = 1; i <= links; i++)
+    params += "A" + std::to_string(i) + ": (A" + std::to_string(i + 1) +
+      " & Any #send), ";
+
+  params += "A" + std::to_string(links + 1) + ": D iso";
+
+  return with_prelude((
+    "primitive P\n"
+    "  fun f[" + params + "](x: (C iso | A1)) =>\n"
+    "    match consume x\n"
+    "    | let r: C box if Steal(r) => None\n"
+    "    | let i: A1 => None\n"
+    "    end").c_str());
+}
+
+TEST_F(MatchFallthroughTest, ReachabilityDepthLimitConflictMayHappen)
+{
+  std::string src = chain_src(16);
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this case may bind the match operand as A1 iso while an earlier case "
+    "exposes it as C box and falls through", reach_stopped));
+}
+
+TEST_F(MatchFallthroughTest, ReachabilityBelowDepthLimitCompiles)
+{
+  std::string src = chain_src(15);
+  TEST_COMPILE(src.c_str());
+}
+
+// Under a work limit, could_overlap stops on C against I, so a value can't
+// be proved to reach only one of the cases, and the conflict may happen.
+// Without the limit, C can't be an I, and the program compiles.
+static const char* const forced_src =
+  "interface I\n"
+  "  fun z(): None\n"
+  "primitive Q\n"
+  "  fun f(x: (C iso | I iso)) =>\n"
+  "    match consume x\n"
+  "    | let r: I ref if Steal(r) => None\n"
+  "    | let i: C iso => None\n"
+  "    end";
+
+TEST_F(MatchFallthroughTest, ForcedStopConflictMayHappen)
+{
+  std::string src = with_prelude(forced_src);
+  TEST_COMPILE(src.c_str());
+
+  overlap_set_work_limit(1);
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "this case may bind the match operand as C iso while an earlier case "
+    "exposes it as I ref and falls through", reach_stopped));
+}
+
+static std::string join_lines(std::vector<std::string> lines, bool reversed)
+{
+  if(reversed)
+    std::reverse(lines.begin(), lines.end());
+
+  std::string out;
+
+  for(const std::string& l : lines)
+    out += l;
+
+  return out;
+}
+
+// C provides T1 and T2, and has I's methods but z, so could_overlap proves
+// that no value is both a C and an I, and no value can reach both cases.
+// When the work limit stops that proof, the conflict may happen.
+static std::string fallthrough_order_src(int order)
+{
+  bool iface_first = (order & 1) != 0;
+  bool methods_reversed = (order & 2) != 0;
+  bool union_reversed = (order & 4) != 0;
+  bool provides_reversed = (order & 8) != 0;
+
+  std::string traits =
+    "trait T1\n"
+    "  fun t1(): U8\n"
+    "trait T2\n"
+    "  fun t2(): U8\n";
+  std::string iface = "interface I\n" + join_lines({
+    "  fun a(): U8\n",
+    "  fun b(): U16\n",
+    "  fun z(): None\n"}, methods_reversed);
+  std::string cls = std::string("class C is ") +
+    (provides_reversed ? "(T2 & T1)" : "(T1 & T2)") + "\n" + join_lines({
+    "  new iso create() => None\n",
+    "  fun a(): U8 => 0\n",
+    "  fun b(): U16 => 0\n",
+    "  fun t1(): U8 => 0\n",
+    "  fun t2(): U8 => 0\n"}, methods_reversed);
+  std::string use = std::string(
+    "primitive Steal\n"
+    "  fun apply(x: Any tag): Bool => false\n"
+    "primitive P\n"
+    "  fun f(x: ") + (union_reversed ? "(I iso | C iso)" : "(C iso | I iso)") +
+    ") =>\n"
+    "    match consume x\n"
+    "    | let r: I ref if Steal(r) => None\n"
+    "    | let i: C iso => None\n"
+    "    end\n"
+    "interface Test\n"
+    "  fun z(c: C iso, i: I ref)\n";
+
+  return traits + (iface_first ? (iface + cls) : (cls + iface)) + use;
+}
+
+// The fall-through check gives the same errors in every order of the
+// declarations: with no work limit, at the smallest limit under which the
+// program compiles, and at one below it, where a query stops in every order.
+TEST_F(MatchFallthroughTest, FallthroughCheckSameInEveryDeclarationOrder)
+{
+  std::string first = fallthrough_order_src(0);
+  std::vector<std::string> errors;
+  ASSERT_TRUE(compiles(first, &errors));
+
+  // The smallest limit under which the first order compiles.
+  size_t lo = 1;
+  size_t hi = 250000;
+
+  while(lo < hi)
+  {
+    size_t mid = lo + ((hi - lo) / 2);
+    overlap_set_work_limit(mid);
+
+    if(compiles(first, &errors))
+      hi = mid;
+    else
+      lo = mid + 1;
+  }
+
+  size_t flip = lo;
+  ASSERT_GT(flip, (size_t)1);
+  std::vector<std::string> stopped_errors;
+
+  for(int order = 0; order < 16; order++)
+  {
+    std::string src = fallthrough_order_src(order);
+    overlap_set_work_limit(0);
+    ASSERT_TRUE(compiles(src, &errors)) << order;
+
+    // The reachability check's query on the cases' types decides: it fits
+    // the limit under which the program compiles, and stops under the one
+    // below it.
+    ast_t* c = type_of("c");
+    ast_t* i = type_of("i");
+    overlap_set_work_limit(flip);
+    ASSERT_EQ(OVERLAP_NO, could_overlap(c, i, &opt)) << order;
+    ASSERT_FALSE(overlap_limit_hit()) << order;
+
+    overlap_set_work_limit(flip - 1);
+    ASSERT_EQ(OVERLAP_INDETERMINATE, could_overlap(c, i, &opt)) << order;
+    ASSERT_TRUE(overlap_limit_hit()) << order;
+
+    overlap_set_work_limit(flip);
+    ASSERT_TRUE(compiles(src, &errors)) << order;
+
+    overlap_set_work_limit(flip - 1);
+    ASSERT_FALSE(compiles(src, &errors)) << order;
+
+    if(stopped_errors.empty())
+      stopped_errors = errors;
+
+    ASSERT_EQ(stopped_errors, errors) << order;
+  }
+}
+
+#define OVERLAP_FIXTURE(name) PONY_TEST_FIXTURES_DIR "/overlap/" name
+
+// The Pony string literal of a `use` for the package at the absolute path
+// `path`.
+static std::string package_use(const std::string& path)
+{
+  std::string out = "\"package:";
+
+  for(char ch : path)
+  {
+    if((ch == '\\') || (ch == '"'))
+      out += '\\';
+
+    out += ch;
+  }
+
+  return out + "\"";
+}
+
+// Packages through absolute `use`s: pkga uses pkgb through a relative path,
+// so which `use` loads pkgb first, and the order in which the packages load,
+// depend on the order of the main package's `use`s. pkgb.Same has I's
+// method, and pkga0.Same doesn't, so no value can reach both cases. The
+// fall-through check gives the same errors in each order of the `use`s, at
+// the limit under which the program compiles and at the one below it.
+TEST_F(MatchFallthroughTest, FallthroughCheckSameInEveryUseOrder)
+{
+  std::string use_a = "use pa = " + package_use(OVERLAP_FIXTURE("pkga")) +
+    "\n";
+  std::string use_b = "use pb = " +
+    package_use(OVERLAP_FIXTURE("pkga") "/../pkgb") + "\n";
+  std::string use_c = "use pc = " + package_use(OVERLAP_FIXTURE("pkga0")) +
+    "\n";
+  std::string body =
+    "interface I\n"
+    "  fun f(): U8\n"
+    "primitive Steal\n"
+    "  fun apply(x: Any tag): Bool => false\n"
+    "primitive P\n"
+    "  fun f(x: (pb.Same iso | pc.Same iso | I iso)) =>\n"
+    "    match consume x\n"
+    "    | let r: I ref if Steal(r) => None\n"
+    "    | let s: pc.Same iso => None\n"
+    "    end\n"
+    "interface Test\n"
+    "  fun z(s: pc.Same iso, i: I ref)\n";
+  std::string srcs[3] = {use_a + use_b + use_c + body,
+    use_b + use_a + use_c + body, use_c + use_b + use_a + body};
+
+  std::vector<std::string> errors;
+  ASSERT_TRUE(compiles(srcs[0], &errors));
+
+  size_t lo = 1;
+  size_t hi = 250000;
+
+  while(lo < hi)
+  {
+    size_t mid = lo + ((hi - lo) / 2);
+    overlap_set_work_limit(mid);
+
+    if(compiles(srcs[0], &errors))
+      hi = mid;
+    else
+      lo = mid + 1;
+  }
+
+  size_t flip = lo;
+  ASSERT_GT(flip, (size_t)1);
+  std::vector<std::string> stopped_errors;
+
+  for(const std::string& src : srcs)
+  {
+    overlap_set_work_limit(0);
+    ASSERT_TRUE(compiles(src, &errors));
+
+    for(ast_t* m = ast_child(program); m != NULL; m = ast_sibling(m))
+    {
+      const char* key = overlap_package_key(m, &opt);
+      ASSERT_EQ((const char*)NULL, strchr(key, '/')) << key;
+      ASSERT_EQ((const char*)NULL, strchr(key, '\\')) << key;
+    }
+
+    ast_t* s = type_of("s");
+    ast_t* i = type_of("i");
+    overlap_set_work_limit(flip);
+    ASSERT_EQ(OVERLAP_NO, could_overlap(s, i, &opt));
+    ASSERT_FALSE(overlap_limit_hit());
+
+    overlap_set_work_limit(flip - 1);
+    ASSERT_EQ(OVERLAP_INDETERMINATE, could_overlap(s, i, &opt));
+    ASSERT_TRUE(overlap_limit_hit());
+
+    overlap_set_work_limit(flip);
+    ASSERT_TRUE(compiles(src, &errors));
+
+    overlap_set_work_limit(flip - 1);
+    ASSERT_FALSE(compiles(src, &errors));
+
+    if(stopped_errors.empty())
+      stopped_errors = errors;
+
+    ASSERT_EQ(stopped_errors, errors);
+  }
+}
+
+// could_overlap proves C[A] and T[K[B]] apart, and only one direction of the
+// subtype checks rejects the pair. That exempts the pair in neither order.
+// TODO(#8616): the proof is enough, so expect OVERLAP_NO when that change
+// removes the subtype checks.
+TEST_F(MatchFallthroughTest, OneDirectionOfSubtypeChecksDoesNotExempt)
+{
+  const char* src =
+    "trait T[X]\n"
+    "interface IFoo\n"
+    "  fun foo(): U8\n"
+    "class K[B]\n"
+    "class C[A: IFoo] is T[A]\n"
+    "interface Test\n"
+    "  fun z[A: IFoo, B](c: C[A] ref, t: T[K[B]] ref)";
+
+  TEST_COMPILE(src);
+  ast_t* c = type_of("c");
+  ast_t* t = type_of("t");
+
+  ASSERT_EQ(OVERLAP_NO, could_overlap(c, t, &opt));
+  ASSERT_NE(is_matchtype_subtype_only(c, t, &opt) == MATCHTYPE_REJECT,
+    is_matchtype_subtype_only(t, c, &opt) == MATCHTYPE_REJECT);
+  EXPECT_EQ(OVERLAP_MAYBE, match_types_overlap(c, t, &opt));
+  EXPECT_EQ(OVERLAP_MAYBE, match_types_overlap(t, c, &opt));
 }

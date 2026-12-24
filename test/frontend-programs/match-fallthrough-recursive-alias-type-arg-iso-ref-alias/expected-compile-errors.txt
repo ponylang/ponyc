@@ -1,0 +1,1 @@
+main.pony:28:7: this case can bind the match operand as Cell[A #any] iso, but an earlier case can expose it as Getter[A #any] ref and fall through; these capabilities can't alias one object

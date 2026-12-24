@@ -271,6 +271,11 @@ bool admits_only_concrete(ast_t* type, pass_opt_t* opt);
 bool typeparam_constructable_agrees(ast_t* needs, ast_t* gives,
   ast_t* gives_constraint, ast_t* siblings, pass_opt_t* opt);
 
+/**
+ * Whether `a` and `b` are nominal types of two different concrete definitions.
+ */
+bool is_distinct_concrete_nominal(ast_t* a, ast_t* b);
+
 bool is_known(ast_t* type);
 
 /**

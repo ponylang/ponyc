@@ -114,10 +114,13 @@ typedef enum
 // stops. A query that stops at the budget gives a result that depends on how
 // much work the engine needed, so the result can change after a change that
 // makes the engine do more work, or after a definition is renamed. The
-// budget is valid only for checks that act on OVERLAP_NO alone and treat
-// INDETERMINATE like MAYBE: a stop can hide a "never matches" result but
-// can't make one. A check that would act on INDETERMINATE needs this budget
-// reviewed before it uses the engine.
+// match checks act on a stop: it never exempts a check and never gives
+// "can never match", and where a capability check then fails, the error
+// says that the check stopped before it decided. In code generation, a
+// match result that rests on a stop, an acceptance included, and a trace
+// probe that does are compile errors. So a stop can make a valid program
+// fail to compile, but can't make the compiler accept an unsound one, and
+// the budget must stay high enough that real programs don't reach it.
 #define OVERLAP_BUDGET 250000
 
 // The steps that each pair the engine gives to subtype.c counts, whatever
@@ -214,9 +217,7 @@ static size_t tree_nodes(ast_t* t)
   return n;
 }
 
-// The number of type nodes in t, counting nominal types and alias references
-// with their type arguments only.
-static size_t type_size(ast_t* t)
+size_t type_size(ast_t* t)
 {
   ast_t* children;
 
@@ -1554,10 +1555,10 @@ static void build_key(overlap_keys_t* keys, def_key_t* k, ast_t* def)
 
         if(anon_slot_has_method(anon->slot))
         {
-          // A pass can free a method, and a later method can take its
-          // address. A method that is no longer a member of the enclosing
-          // definition with its name has no position, and the key could
-          // then be another definition's, so the query stops instead (see
+          // A correct compiler keeps the method. If a pass freed it, a
+          // later method could take its address, and the key could then be
+          // another definition's. So when the method isn't a member of the
+          // enclosing definition with its name, the query stops (see
           // cmp_defs). A method found among the members can be read.
           size_t position = 0;
 
@@ -1740,14 +1741,17 @@ static ast_t* typeparam_def(ast_t* ref)
 
 static int cmp_impl(overlap_keys_t* keys, ast_t* a, ast_t* b);
 
-static int cmp_children(overlap_keys_t* keys, ast_t* a, ast_t* b)
+#define NO_SKIPPED_CHILD ((size_t)-1)
+
+// The children in order, except the one at index `skip`.
+static int cmp_children(overlap_keys_t* keys, ast_t* a, ast_t* b, size_t skip)
 {
   ast_t* x = ast_child(a);
   ast_t* y = ast_child(b);
 
-  while((x != NULL) && (y != NULL))
+  for(size_t i = 0; (x != NULL) && (y != NULL); i++)
   {
-    int c = cmp_impl(keys, x, y);
+    int c = (i == skip) ? 0 : cmp_impl(keys, x, y);
 
     if(c != 0)
       return c;
@@ -1766,13 +1770,15 @@ static int cmp_children(overlap_keys_t* keys, ast_t* a, ast_t* b)
 static int cmp_list(overlap_keys_t* keys, ast_t* a, ast_t* b)
 {
   int c = cmp_size(ast_childcount(a), ast_childcount(b));
-  return (c != 0) ? c : cmp_children(keys, a, b);
+  return (c != 0) ? c : cmp_children(keys, a, b, NO_SKIPPED_CHILD);
 }
 
 // The last tie-break, for two nodes with the same token: their names and what
 // else type_same_tree compares beyond the rules of cmp_impl, then their
-// children in order.
-static int cmp_tree(overlap_keys_t* keys, ast_t* a, ast_t* b)
+// children in order. `compared` is the index of a child list that the caller
+// found equal, or NO_SKIPPED_CHILD. Comparing it again would double the time
+// at each level of nested type arguments.
+static int cmp_tree(overlap_keys_t* keys, ast_t* a, ast_t* b, size_t compared)
 {
   int c = 0;
 
@@ -1796,7 +1802,7 @@ static int cmp_tree(overlap_keys_t* keys, ast_t* a, ast_t* b)
     default: {}
   }
 
-  return (c != 0) ? c : cmp_children(keys, a, b);
+  return (c != 0) ? c : cmp_children(keys, a, b, compared);
 }
 
 static int cmp_impl(overlap_keys_t* keys, ast_t* a, ast_t* b)
@@ -1809,9 +1815,13 @@ static int cmp_impl(overlap_keys_t* keys, ast_t* a, ast_t* b)
   if(c != 0)
     return c;
 
+  size_t compared = NO_SKIPPED_CHILD;
+
   switch(ast_id(a))
   {
     case TK_NOMINAL:
+      compared = 2;
+
       if(((c = cmp_defs(keys, (ast_t*)ast_data(a), (ast_t*)ast_data(b))) != 0)
         || ((c = cmp_list(keys, ast_childidx(a, 2), ast_childidx(b, 2))) != 0)
         || ((c = cmp_impl(keys, ast_childidx(a, 3), ast_childidx(b, 3))) != 0)
@@ -1827,6 +1837,8 @@ static int cmp_impl(overlap_keys_t* keys, ast_t* a, ast_t* b)
       break;
 
     case TK_TYPEALIASREF:
+      compared = 1;
+
       if(((c = cmp_defs(keys, (ast_t*)ast_data(a), (ast_t*)ast_data(b))) != 0)
         || ((c = cmp_list(keys, ast_childidx(a, 1), ast_childidx(b, 1))) != 0)
         || ((c = cmp_impl(keys, ast_childidx(a, 2), ast_childidx(b, 2))) != 0)
@@ -1838,14 +1850,12 @@ static int cmp_impl(overlap_keys_t* keys, ast_t* a, ast_t* b)
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
       // Arity first, then the elements or members in order.
-      if((c = cmp_list(keys, a, b)) != 0)
-        return c;
-      break;
+      return cmp_list(keys, a, b);
 
     default: {}
   }
 
-  return cmp_tree(keys, a, b);
+  return cmp_tree(keys, a, b, compared);
 }
 
 // A total order on types: 0 exactly when type_same_tree holds for two types
@@ -4507,15 +4517,15 @@ static overlap_t run_candidate(query_t* q, void* env, size_t i)
 // one step for the lookup, which the caller makes whether or not it finds a
 // method.
 //
-// subtype.c looks a member up with ast_get, which goes on to the scopes of
-// the package when the definition has no member of that name. Those scopes
-// hold no methods, so the lookup in the definition's own scope finds the
-// same method.
+// The lookup is ast_get, as in subtype.c, which reads the symbol tables
+// without the write access that a frozen AST forbids during code generation.
+// It goes on to the scopes of the package when the definition has no member
+// of that name. Those scopes hold no methods, so only the definition's own
+// scope can give a method.
 static ast_t* first_method(ast_t* provider, const char* name, bool* group)
 {
   tick(&step_count);
-  symtab_t* symtab = ast_get_symtab(nominal_def(provider));
-  ast_t* raw = (symtab == NULL) ? NULL : symtab_find(symtab, name, NULL);
+  ast_t* raw = ast_get(nominal_def(provider), name, NULL);
 
   if((raw == NULL) || !is_method_or_group(raw))
     return NULL;

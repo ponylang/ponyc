@@ -1,0 +1,4 @@
+main.pony:16:15: the compiler can't decide whether two struct types are the same type, so it can't generate a test that tells them apart
+    main.pony:24:20: one type: S[X iso^, Three] ref
+    main.pony:23:20: the other type: S[X iso^, Two] ref
+    main.pony:16:15: this can happen with very large types, with long chains of constraints or type aliases, with a recursive type alias that has a ^ in a type argument, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, remove any such ^ or simplify the types

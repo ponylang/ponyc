@@ -1,0 +1,20 @@
+main.pony:26:7: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:26:7: match type: (C tag | Tv box)
+    main.pony:26:7: pattern type: Any box
+    main.pony:26:7: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:24:3: in P.alone[C tag]
+main.pony:33:9: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:33:9: match type: (Tv box, (D ref | D val))
+    main.pony:33:9: pattern type: (Any box, D val)
+    main.pony:33:9: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:31:3: in P.in_tuple[D ref]
+main.pony:40:9: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:40:9: match type: (Tw tag, (D ref | D val))
+    main.pony:40:9: pattern type: ((Tv box | Tw tag), D val)
+    main.pony:40:9: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:38:3: in P.two_capabilities[D ref]
+main.pony:47:9: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:47:9: match type: (Tv box, (D ref | D val))
+    main.pony:47:9: pattern type: ((Tv box & Tw box), D val)
+    main.pony:47:9: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:45:3: in P.intersection[D ref]

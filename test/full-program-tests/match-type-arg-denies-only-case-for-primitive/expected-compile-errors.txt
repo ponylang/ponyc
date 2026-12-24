@@ -1,0 +1,20 @@
+main.pony:21:8: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:21:8: match type: (K[C ref] val | D val)
+    main.pony:21:8: pattern type: Tv ref
+    main.pony:21:8: the match has no else, and no other case takes some value that this pattern matches, so the compiler can't skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:19:3: in P.f[C ref]
+main.pony:28:15: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:28:15: match type: (Provided[C ref] val | U8 val)
+    main.pony:28:15: pattern type: Any ref
+    main.pony:28:15: the match has no else, and no other case takes some value that this pattern matches, so the compiler can't skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:25:3: in P.last_case[C ref]
+main.pony:33:12: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:33:12: match type: ((K[C ref] val | D val), Bool val)
+    main.pony:33:12: pattern type: (Tv ref, Bool val)
+    main.pony:33:12: the match has no else, and no other case takes some value that this pattern matches, so the compiler can't skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:31:3: in P.in_tuple[C ref]
+main.pony:34:12: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:34:12: match type: ((K[C ref] val | D val), Bool val)
+    main.pony:34:12: pattern type: (Tv ref, Bool val)
+    main.pony:34:12: the match has no else, and no other case takes some value that this pattern matches, so the compiler can't skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:31:3: in P.in_tuple[C ref]

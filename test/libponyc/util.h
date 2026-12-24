@@ -88,6 +88,11 @@ protected:
   // Starts from an AST built in a previous call to test_compile
   void test_compile_resume(const char* src);
 
+  // Check that resuming the compile of the AST built in a previous call to
+  // test_compile, to the specified pass, fails with the given errors, as
+  // test_expected_errors checks them.
+  void test_expected_errors_resume(const char* pass, const char** errors);
+
   // Check that the given source fails when compiled to the specified pass
   void test_error(const char* src, const char* pass);
 

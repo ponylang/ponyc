@@ -1,1 +1,0 @@
-main.pony:12:7: this pattern can never match

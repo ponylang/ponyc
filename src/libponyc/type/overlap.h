@@ -107,8 +107,10 @@ typedef enum
  * tuples in a union say, the check compares what it receives, and the result
  * can follow it. Both results are sound for the types the check receives.
  *
- * Callers that skip a check or report "can never match" must test for
- * OVERLAP_NO and treat the other two results the same way.
+ * Only OVERLAP_NO may let a caller skip a check or report that a match can
+ * never happen. A caller that reports an error without a proof tells
+ * OVERLAP_INDETERMINATE from OVERLAP_MAYBE, so that the error can say that
+ * the check stopped before it decided.
  *
  * A call can't run inside another call on the same thread.
  */
@@ -186,6 +188,12 @@ void overlap_set_work_limit(size_t limit);
  * compiler gives neither. For tests.
  */
 bool overlap_limit_hit(void);
+
+/**
+ * The number of type nodes in t, counting nominal types and alias references
+ * with their type arguments only.
+ */
+size_t type_size(ast_t* t);
 
 PONY_EXTERN_C_END
 

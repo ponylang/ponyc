@@ -1,0 +1,30 @@
+main.pony:13:7: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:13:7: match type: (C box | C ref)
+    main.pony:13:7: pattern type: C ref
+    main.pony:13:7: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:11:3: in Copy.f[C box]
+main.pony:13:7: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:13:7: match type: (C tag | C ref)
+    main.pony:13:7: pattern type: C ref
+    main.pony:13:7: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:11:3: in P.f[C tag]
+main.pony:24:7: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:24:7: match type: (C box | C ref | G[U8 val] ref | G[U16 val] ref)
+    main.pony:24:7: pattern type: (C ref | G[U16 val] ref)
+    main.pony:24:7: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:22:3: in Q.f[C box, U16 val]
+main.pony:24:7: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:24:7: match type: (C box | C ref | G[U8 val] ref | G[U16 val] ref)
+    main.pony:24:7: pattern type: (C ref | G[U8 val] ref)
+    main.pony:24:7: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:22:3: in Q.f[C box, U8 val]
+main.pony:30:15: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:30:15: match type: (C box | C ref)
+    main.pony:30:15: pattern type: C ref
+    main.pony:30:15: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:29:3: in Q.g[C box]
+main.pony:30:48: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:30:48: match type: (C box | C ref)
+    main.pony:30:48: pattern type: C ref
+    main.pony:30:48: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:29:3: in Q.g[C box]

@@ -1,0 +1,10 @@
+main.pony:21:7: the type of this pattern, or of an element of it, is iso^ or trn^ in this method for some type arguments, and a pattern can't have such a type
+    main.pony:21:7: match type: (C iso^ | None val)
+    main.pony:21:7: pattern type: C iso^
+    main.pony:21:7: a value that has the pattern's type may reach the pattern, so the compiler can't skip it. To compile this, change the pattern, or use type arguments without ^
+    main.pony:18:3: in P[C iso^].f
+main.pony:21:7: the type of this pattern, or of an element of it, is iso^ or trn^ in this method for some type arguments, and a pattern can't have such a type
+    main.pony:21:7: match type: (C trn^ | None val)
+    main.pony:21:7: pattern type: C trn^
+    main.pony:21:7: a value that has the pattern's type may reach the pattern, so the compiler can't skip it. To compile this, change the pattern, or use type arguments without ^
+    main.pony:18:3: in P[C trn^].f

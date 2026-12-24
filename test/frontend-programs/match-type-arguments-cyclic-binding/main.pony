@@ -1,5 +1,7 @@
-// The pattern needs A = Bar[B] and B = Bar[A], which no finite types satisfy,
-// so it can never match.
+// The pattern needs A = Bar[B] and B = Bar[A]. Only a recursive type, such
+// as a recursive alias, satisfies that, so the compiler has no proof that the
+// pattern can't match, and the case gets a runtime check. With A and B both
+// U8, the value doesn't match.
 class Bar[T]
 class Foo[P, Q, R]
 

@@ -481,6 +481,17 @@ void PassTest::test_compile_resume(const char* pass)
 }
 
 
+void PassTest::test_expected_errors_resume(const char* pass,
+  const char** errors)
+{
+  DO(build_module(pass, NULL, NULL, false, errors, true));
+
+  module = NULL;
+  file = NULL;
+  ASSERT_EQ((void*)NULL, program);
+}
+
+
 void PassTest::test_error(const char* src, const char* pass)
 {
   DO(build_module(pass, src, _first_pkg_path, false, NULL, false));

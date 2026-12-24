@@ -976,7 +976,7 @@ static void switch_to_type_module(compile_t* c, reach_type_t* t)
   }
 }
 
-bool gentypes(compile_t* c)
+static bool generate_types(compile_t* c)
 {
   reach_type_t* t;
   size_t i;
@@ -1113,4 +1113,16 @@ bool gentypes(compile_t* c)
     codegen_switch_module(c, 0);
 
   return true;
+}
+
+bool gentypes(compile_t* c)
+{
+  bool ok = generate_types(c);
+
+  // genmatch, gentrace and gendesc hold an error for what they can't generate
+  // and go on, so one compile can report several. It doesn't always report them
+  // all: when no case of a match can be generated, the code after the match
+  // isn't either. Code generation then stops before it writes a file.
+  codegen_report_held(c);
+  return ok && !codegen_has_errors(c);
 }
