@@ -21,6 +21,7 @@ actor \nodoc\ Main is TestList
     test(_VisitSkipsCopiedDefault)
     test(_VisitSplitMethodGroup)
     test(_StringEnds)
+    test(_ViewpointModifiers)
     test(_DefinitionTest)
     test(_EqHashTest)
     test(_ParallelCompilerTest)

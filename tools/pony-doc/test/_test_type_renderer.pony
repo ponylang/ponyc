@@ -275,7 +275,7 @@ class \nodoc\ _TestRenderArrow is UnitTest
   fun apply(h: TestHelper) =>
     let this_t = doc.DocThis
     let param_ref = doc.DocTypeParamRef("T", None)
-    let a = doc.DocArrow(this_t, param_ref)
+    let a = doc.DocArrow(this_t, param_ref, [])
 
     h.assert_eq[String](
       doc.TypeRenderer.render(a, None, false, false),
@@ -304,7 +304,7 @@ class \nodoc\ _TestRenderArrowWithLink is UnitTest
         None,
         false,
         false)
-    let a = doc.DocArrow(left, right)
+    let a = doc.DocArrow(left, right, [])
 
     h.assert_eq[String](
       doc.TypeRenderer.render(a, doc.MkDocsLinkFormat, false, false),
@@ -317,7 +317,7 @@ class \nodoc\ _TestRenderArrowLeftNested is UnitTest
     let a = doc.DocTypeParamRef("A", None)
     let b = doc.DocTypeParamRef("B", None)
     let c = doc.DocTypeParamRef("C", None)
-    let arrow = doc.DocArrow(doc.DocArrow(a, b), c)
+    let arrow = doc.DocArrow(doc.DocArrow(a, b, []), c, [])
 
     h.assert_eq[String](
       doc.TypeRenderer.render(arrow, None, false, false),
@@ -330,11 +330,33 @@ class \nodoc\ _TestRenderArrowRightNested is UnitTest
     let a = doc.DocTypeParamRef("A", None)
     let b = doc.DocTypeParamRef("B", None)
     let c = doc.DocTypeParamRef("C", None)
-    let arrow = doc.DocArrow(a, doc.DocArrow(b, c))
+    let arrow = doc.DocArrow(a, doc.DocArrow(b, c, []), [])
 
     h.assert_eq[String](
       doc.TypeRenderer.render(arrow, None, false, false),
       "A->B->C")
+
+class \nodoc\ _TestRenderArrowModifiers is UnitTest
+  fun name(): String => "TypeRenderer/arrow-modifiers"
+
+  fun apply(h: TestHelper) =>
+    let a = doc.DocTypeParamRef("A", None)
+    let b = doc.DocTypeParamRef("B", None)
+    let c = doc.DocTypeParamRef("C", None)
+    let cases =
+      [ as (String, doc.DocType):
+        ("(A->B)!", doc.DocArrow(a, b, ["!"]))
+        ("(A->B)^", doc.DocArrow(a, b, ["^"]))
+        ("((A->B)!)^", doc.DocArrow(a, b, ["!"; "^"]))
+        ("((A->B)^)!", doc.DocArrow(a, b, ["^"; "!"]))
+        ("((A->B)!) unaliased", doc.DocArrow(a, b, ["!"; "unaliased"]))
+        ("((A->B)!)->C", doc.DocArrow(doc.DocArrow(a, b, ["!"]), c, []))
+        ("A->(B->C)!", doc.DocArrow(a, doc.DocArrow(b, c, ["!"]), []))
+        ("(A->B->C)!", doc.DocArrow(a, doc.DocArrow(b, c, []), ["!"])) ]
+    for (expected, arrow) in cases.values() do
+      h.assert_eq[String](
+        expected, doc.TypeRenderer.render(arrow, None, false, false))
+    end
 
 class \nodoc\ _TestRenderThis is UnitTest
   fun name(): String => "TypeRenderer/this"

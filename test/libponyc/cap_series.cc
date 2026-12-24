@@ -7055,7 +7055,7 @@ TEST_F(CapSeriesTest, ArrowModsFoldLikeSteps)
 }
 
 // Whole-type steps print outside parentheses around the arrow, one pair for
-// each step a program could have written.
+// each text that arrow_mods_text returns.
 TEST_F(CapSeriesTest, ArrowModsPrint)
 {
   TEST_COMPILE(arrow_mods_src);
@@ -7063,13 +7063,25 @@ TEST_F(CapSeriesTest, ArrowModsPrint)
   ast_t* bare = make_test_arrow(type_of("c_iso"), type_of("a"));
   std::string base = ast_print_type(bare, opt.strtab);
 
-  struct { cap_eph_op_t ops[2]; size_t count; std::string expect; } cases[] = {
-    {{CAP_EPH_ALIAS}, 1, "(" + base + ")!"},
-    {{CAP_EPH_CONSUME}, 1, "(" + base + ")^"},
-    {{CAP_EPH_ALIAS, CAP_EPH_ALIAS}, 2, "((" + base + ")!)!"},
-    {{CAP_EPH_ALIAS, CAP_EPH_CONSUME}, 2, "((" + base + ")!)^"},
-    {{CAP_EPH_CONSUME, CAP_EPH_ALIAS}, 2, "((" + base + ")^)!"},
-    {{CAP_EPH_UNALIAS}, 1, "(" + base + ") unaliased"},
+  struct
+  {
+    cap_eph_op_t ops[2];
+    size_t count;
+    std::string expect;
+    std::vector<std::string> texts;
+  } cases[] = {
+    {{CAP_EPH_ALIAS}, 1, "(" + base + ")!", {"!"}},
+    {{CAP_EPH_CONSUME}, 1, "(" + base + ")^", {"^"}},
+    {{CAP_EPH_ALIAS, CAP_EPH_ALIAS}, 2, "((" + base + ")!)!", {"!", "!"}},
+    {{CAP_EPH_ALIAS, CAP_EPH_CONSUME}, 2, "((" + base + ")!)^", {"!", "^"}},
+    {{CAP_EPH_CONSUME, CAP_EPH_ALIAS}, 2, "((" + base + ")^)!", {"^", "!"}},
+    {{CAP_EPH_UNALIAS}, 1, "(" + base + ") unaliased", {"unaliased"}},
+    {{CAP_EPH_ALIAS, CAP_EPH_UNALIAS}, 2, "((" + base + ")!) unaliased",
+      {"!", "unaliased"}},
+    {{CAP_EPH_UNALIAS, CAP_EPH_CONSUME}, 2, "((" + base + ") unaliased)^",
+      {"unaliased", "^"}},
+    {{CAP_EPH_UNALIAS, CAP_EPH_STRIP}, 2, "(((" + base + ") unaliased)^)!",
+      {"unaliased", "^", "!"}},
   };
 
   for(auto& c : cases)
@@ -7080,10 +7092,19 @@ TEST_F(CapSeriesTest, ArrowModsPrint)
       arrow_mods_append(arrow, c.ops[i], arrow);
 
     ASSERT_EQ(c.expect, std::string(ast_print_type(arrow, opt.strtab)));
+
+    std::vector<std::string> texts;
+    const char* text;
+
+    for(size_t i = 0; (text = arrow_mods_text(arrow, i)) != NULL; i++)
+      texts.push_back(text);
+
+    ASSERT_EQ(c.texts, texts) << c.expect;
     ast_free_unattached(arrow);
   }
 
   ASSERT_EQ(base, std::string(ast_print_type(bare, opt.strtab)));
+  ASSERT_EQ((const char*)NULL, arrow_mods_text(bare, 0));
   ast_free_unattached(bare);
 }
 

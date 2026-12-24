@@ -229,9 +229,9 @@ primitive _TypeExtractor
     try
       let left = apply(type_ast(0)?, module_map)
       let right = apply(type_ast(1)?, module_map)
-      DocArrow(left, right)
+      DocArrow(left, right, type_ast.viewpoint_modifiers())
     else
-      DocArrow(DocThis, DocThis)
+      DocArrow(DocThis, DocThis, [])
     end
 
   fun _resolve_tqfn(

@@ -402,6 +402,15 @@ void arrow_mods_apply_pair(ast_t* arrow, token_id* cap, token_id* eph);
 size_t arrow_mods_ops(ast_t* arrow, cap_eph_op_t out[2]);
 
 /**
+ * The text of one modifier on an arrow as a whole: `!`, `^`, or `unaliased` for
+ * an unalias, which has no symbol. `index` counts the modifiers in the order
+ * they apply. Returns NULL if `index` is past the last one. One recorded step
+ * can give two modifiers, such as `!` and then `^`, so there can be more of them
+ * than arrow_mods_ops returns.
+ */
+const char* arrow_mods_text(ast_t* arrow, size_t index);
+
+/**
  * Whether two arrows have the same recorded steps.
  */
 bool arrow_mods_equal(ast_t* a, ast_t* b);

@@ -2586,35 +2586,10 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
       AST_GET_CHILDREN(type, left, right);
 
       // A `!` or `^` on the whole arrow prints outside parentheses around it,
-      // one pair for each step: ((L->R)!)^. An unalias step has no source
-      // syntax, so it prints as a word.
-      const char* steps[4];
-      size_t step_count = 0;
-      cap_eph_op_t ops[2];
-      size_t count = arrow_mods_ops(type, ops);
-
-      for(size_t i = 0; i < count; i++)
-      {
-        switch(ops[i])
-        {
-          case CAP_EPH_ALIAS: steps[step_count++] = ")!"; break;
-          case CAP_EPH_CONSUME: steps[step_count++] = ")^"; break;
-
-          case CAP_EPH_ALIAS_KEEP_EPH:
-            steps[step_count++] = ")!";
-            steps[step_count++] = ")^";
-            break;
-
-          case CAP_EPH_STRIP:
-            steps[step_count++] = ")^";
-            steps[step_count++] = ")!";
-            break;
-
-          case CAP_EPH_UNALIAS: steps[step_count++] = ") unaliased"; break;
-        }
-      }
-
-      for(size_t i = 0; i < step_count; i++)
+      // one pair for each: ((L->R)!)^. TypeRenderer._arrow in pony-doc and
+      // _TypeFormatter._with_modifiers in pony-lsp use the same layout, so that
+      // their types read like the ones in compiler errors.
+      for(size_t i = 0; arrow_mods_text(type, i) != NULL; i++)
         printbuf(buffer, "(");
 
       if(ast_id(left) == TK_ARROW)
@@ -2628,8 +2603,13 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
       printbuf(buffer, "->");
       print_type(buffer, right, print_cap);
 
-      for(size_t i = 0; i < step_count; i++)
-        printbuf(buffer, steps[i]);
+      const char* text;
+
+      for(size_t i = 0; (text = arrow_mods_text(type, i)) != NULL; i++)
+      {
+        bool symbol = (*text == '!') || (*text == '^');
+        printbuf(buffer, symbol ? ")%s" : ") %s", text);
+      }
 
       break;
     }

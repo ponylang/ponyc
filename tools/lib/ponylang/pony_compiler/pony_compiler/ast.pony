@@ -47,6 +47,7 @@ use @ast_has_annotation[Bool](
   name: Pointer[U8] tag,
   strtab: Pointer[_StrTable] tag)
 use @ast_get_print[Pointer[U8] val](ast: Pointer[_AST] box)
+use @arrow_mods_text[Pointer[U8] val](arrow: Pointer[_AST] box, index: USize)
 
 
 primitive _AST
@@ -364,6 +365,34 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     """
     let type_str_ptr = @ast_print_type(raw, strtab)
     recover val String.copy_cstring(type_str_ptr) end
+
+  fun box viewpoint_modifiers(): Array[String] val =>
+    """
+    Returns the modifiers that apply to a viewpoint type (`TK_ARROW`) as a
+    whole, in the order they apply. For the type that the compiler prints as
+    `((A->B)!)^`, it returns `["!"; "^"]`. The compiler prints each modifier
+    after its own pair of parentheses. You can't write such a type in Pony
+    source.
+
+    A modifier is `^`, `!`, or the word `unaliased`, which has no symbol. It
+    does the opposite of `!`: it makes an `iso!` an `iso`, and an `iso` an
+    `iso^`. The compiler prints a space in front of it, as in
+    `(A->B) unaliased`.
+
+    Returns an empty array for any other node. The `^` in `A->B^` belongs to
+    `B`, so it isn't included.
+    """
+    if id() != TokenIds.tk_arrow() then return [] end
+    let arrow = raw
+    recover val
+      let modifiers = Array[String]
+      while true do
+        let text = @arrow_mods_text(arrow, modifiers.size())
+        if text.is_null() then break end
+        modifiers.push(recover val String.copy_cstring(text) end)
+      end
+      modifiers
+    end
 
   fun box infix_node(): Bool =>
     """

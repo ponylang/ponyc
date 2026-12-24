@@ -975,4 +975,14 @@ class \nodoc\ iso _HoverIntegrationTypeFormsTest is UnitTest
         _HoverChecker(
           59,
           16,
-          ["fun box view(x: ((A->B^)->C | None val) = None)"])])
+          ["fun box view(x: ((A->B^)->C | None val) = None)"])
+        // `V!`, `V^`, and `V!->String ref` in `_Modified`, with `A->B` as `V`.
+        _HoverChecker(
+          67, 22, ["fun box alias(x: ((A->B)! | None val) = None)"])
+        _HoverChecker(68, 28, ["fun box ephemeral(): (A->B)^ ?\n"])
+        _HoverChecker(
+          69,
+          21,
+          ["fun box view(x: (((A->B)!)->String ref | None val) = None)"])
+        _HoverChecker(71, 8, ["let y: (A->B)!\n"])
+        _HoverChecker(84, 8, ["let twice: ((_Cell[A] iso^->A)!)!\n"])])

@@ -177,7 +177,8 @@ primitive _TypeFormatter
           else
             extract_type(left_node)
           end
-        left + "->" + extract_type(type_node(1)?)
+        _with_modifiers(
+          type_node, left + "->" + extract_type(type_node(1)?))
       else
         "?"
       end
@@ -186,6 +187,20 @@ primitive _TypeFormatter
       // For other type node types
       TokenIds.string(node_id)
     end
+
+  fun _with_modifiers(arrow: AST box, text: String): String =>
+    """
+    Add the modifiers that apply to the whole of `arrow` to `text`, which is the
+    text of `arrow` without them. Each one goes after its own parentheses, as in
+    `((A->B)!)^`. `print_type` in `src/libponyc/ast/ast.c` uses this layout, and
+    the types should read the same here as in a compiler error.
+    """
+    var result = text
+    for modifier in arrow.viewpoint_modifiers().values() do
+      let space = if (modifier == "^") or (modifier == "!") then "" else " " end
+      result = "(" + result + ")" + space + modifier
+    end
+    result
 
   fun _with_this(name: String): String =>
     """
