@@ -1403,6 +1403,19 @@ protected:
 
     return !errors.empty();
   }
+
+  // Check a program without violations, except that its `\noalloc\` methods
+  // put a number of up to 32 bits in an object. A 64-bit target stores such a
+  // number in the pointer. A 32-bit target allocates a box for it.
+  void check_small_number_in_object()
+  {
+    bool violations = run_noalloc_check();
+
+    if(target_is_ilp32(opt.triple))
+      EXPECT_TRUE(all_errors_report("a heap allocation")) << errors_text();
+    else
+      EXPECT_FALSE(violations) << errors_text();
+  }
 };
 
 
@@ -1703,7 +1716,7 @@ TEST_F(NoAllocLTOTest, NoAllocCallOfUnmarkedMethodWithBareCallOnIntersection)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    check_small_number_in_object();
   }
 }
 
@@ -1778,8 +1791,6 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallBoxesResultInCaller)
   EXPECT_FALSE(run_noalloc_check()) << errors_text();
 }
 
-#ifndef PLATFORM_IS_ILP32
-// Only a 64-bit target stores a U8 in the pointer when it's a (U8 | None).
 TEST_F(NoAllocLTOTest, NoAllocBareCallWithSmallNumberInTupleArgument)
 {
   // The call was checked against I's method and passes a U8. An object's own
@@ -1814,7 +1825,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallWithSmallNumberInTupleArgument)
 
   opt.release = true;
   TEST_COMPILE(src);
-  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  check_small_number_in_object();
 }
 
 TEST_F(NoAllocLTOTest, NoAllocBareCallWithSmallNumberInTupleResult)
@@ -1861,8 +1872,6 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallWithSmallNumberInTupleResult)
   TEST_COMPILE(src);
   EXPECT_FALSE(run_noalloc_check()) << errors_text();
 }
-
-#endif
 
 TEST_F(NoAllocLTOTest, NoAllocBareCallAfterCallOnSubtype)
 {
@@ -1990,7 +1999,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallOnUnionWithIntersection)
 
   opt.release = true;
   TEST_COMPILE(src);
-  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  check_small_number_in_object();
 }
 
 TEST_F(NoAllocLTOTest, NoAllocBareCallWithNumberForObject)
@@ -2028,7 +2037,7 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallWithNumberForObject)
 
   opt.release = true;
   TEST_COMPILE(src);
-  EXPECT_FALSE(run_noalloc_check()) << errors_text();
+  check_small_number_in_object();
 }
 
 TEST_F(NoAllocLTOTest, NoAllocMethodOfIntersectionMemberThatObjectDoesNotHave)
@@ -2065,7 +2074,7 @@ TEST_F(NoAllocLTOTest, NoAllocMethodOfIntersectionMemberThatObjectDoesNotHave)
 
     opt.release = true;
     TEST_COMPILE(src.c_str());
-    EXPECT_FALSE(run_noalloc_check()) << errors_text();
+    check_small_number_in_object();
   }
 }
 
@@ -2101,7 +2110,7 @@ TEST_F(NoAllocLTOTest, NoAllocMethodOfIntersectionMemberCalledWithOtherTypes)
 
       opt.release = true;
       TEST_COMPILE(src.c_str());
-      EXPECT_FALSE(run_noalloc_check()) << errors_text();
+      check_small_number_in_object();
     }
   }
 }
@@ -2151,7 +2160,10 @@ TEST_F(NoAllocLTOTest, NoAllocBareCallWithTypesOfOtherIntersectionMember)
   opt.release = true;
   TEST_COMPILE(bad.c_str());
   EXPECT_TRUE(run_noalloc_check());
-  EXPECT_TRUE(all_errors_report("a virtual call that can allocate")) <<
+  // A 32-bit target also allocates a box for the U8 argument, and that's what
+  // the check reports there.
+  EXPECT_TRUE(all_errors_report(target_is_ilp32(opt.triple) ?
+    "a heap allocation" : "a virtual call that can allocate")) <<
     errors_text();
 }
 

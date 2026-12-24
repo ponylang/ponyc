@@ -5286,23 +5286,28 @@ TEST_F(CodegenOptimisationTest, MutualTailRecursionPassesNoFrame)
     "  new create(env: Env) => run(3)\n"
     "  be run(n: U64) => Ping(n, \"\")";
   TEST_COMPILE(src);
+  bool jumps = !is_i386(opt.triple);
   for(const char* name : {"Ping$val_apply_", "Pong$val_apply_"})
   {
     SCOPED_TRACE(name);
     auto copies = functions_named(name, ".gc");
-    ASSERT_EQ(1u, copies.size());
+    if(jumps)
+      ASSERT_EQ(1u, copies.size());
     size_t calls = 0;
-    for(auto& inst : llvm::instructions(*copies[0]))
+    for(auto* copy : copies)
     {
-      auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
-      if(call == nullptr || call->getCalledFunction() == nullptr ||
-        !call->getCalledFunction()->getName().ends_with(".gc"))
-        continue;
-      calls++;
-      EXPECT_TRUE(call->isTailCall());
-      EXPECT_TRUE(passes_parent_frame(call));
+      for(auto& inst : llvm::instructions(*copy))
+      {
+        auto* call = llvm::dyn_cast<llvm::CallInst>(&inst);
+        if(call == nullptr || call->getCalledFunction() == nullptr ||
+          !call->getCalledFunction()->getName().ends_with(".gc"))
+          continue;
+        calls++;
+        EXPECT_TRUE(call->isTailCall());
+        EXPECT_TRUE(passes_parent_frame(call));
+      }
     }
-    EXPECT_EQ(1u, calls);
+    EXPECT_EQ(jumps ? 1u : 0u, calls);
   }
 }
 
