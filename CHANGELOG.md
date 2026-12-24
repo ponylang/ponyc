@@ -588,6 +588,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Allow a viewpoint in the type of a `\c_api\` type alias ([PR #8666](https://github.com/ponylang/ponyc/pull/8666))
 - Fix C headers for `\c_api\` methods with parameter names that C can't use ([PR #8665](https://github.com/ponylang/ponyc/pull/8665))
 - Fix `ponyc` exiting with 0 after an error when `--pass` stops it early ([PR #8645](https://github.com/ponylang/ponyc/pull/8645))
+- Fix crashes and rejected programs from wrong subtype checks ([PR #8674](https://github.com/ponylang/ponyc/pull/8674))
 
 ### Added
 
