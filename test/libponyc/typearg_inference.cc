@@ -6359,3 +6359,27 @@ TEST_F(TypeArgInferenceTest, ConditionLiteralStillPutsTheArgumentOff)
 
   TEST_COMPILE(src);
 }
+
+
+TEST_F(TypeArgInferenceTest, ErrorInArgumentWithATypeFailsTheExprPass)
+{
+  // The loop gets a type from its else, so the call has no error of its own.
+  // test_expected_errors checks that the compile fails too.
+  for(const char* body : {
+    "arr(while c do break (let n: U8 = \"\"; a) else a end)",
+    "Box(while c do break (let n: U8 = \"\"; a) else a end)"})
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("class Box[A: Any val]\n"
+      "  new create(x: Array[A]) => None\n"
+      "primitive P\n"
+      "  fun arr[A: Any val](x: Array[A]) => None\n"
+      "  fun f(c: Bool, a: Array[U8]) =>\n"
+      "    ") + body;
+
+    TEST_ERRORS_1(src.c_str(), "right side must be a subtype of left side");
+  }
+}

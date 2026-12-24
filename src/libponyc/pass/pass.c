@@ -603,14 +603,17 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
   if(is_program)
     plugin_visit_ast(*astp, options, PASS_EXPR);
 
+  // An error in an argument that a call visits early, to infer its type
+  // arguments, doesn't always fail the visit (expr_pre_call), so check the
+  // error count.
+  if(is_program && (errors_get_count(options->check.errors) > errors_before))
+    return false;
+
   // Provided methods have no checked bodies or signatures until this step
   // attaches them, so no later pass can run without it.
   if(is_program && (last >= PASS_COMPLETENESS) &&
     (options->limit >= PASS_COMPLETENESS))
   {
-    if(errors_get_count(options->check.errors) > errors_before)
-      return false;
-
     pass_timers_start(options->timers, PASS_TIMERS_PROGRAM_MOD,
       "attach bodies");
     bool attached = attach_provided_bodies(*astp, options);
