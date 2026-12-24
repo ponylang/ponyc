@@ -943,8 +943,8 @@ TEST_F(CapSetTest, TypeParameterSetHasWhatPonycAccepts)
     // out. An exact `&` alone gives only tag.
     {"A: Foo #send", "A! <: Foo tag", false, 0, "iso val tag", "", "val",
       "#7382, #8008"},
-    {"A: (Foo trn | Foo val)", "A! <: (Foo box & T1 #read)", false, 0, "val",
-      "trn", "val", "#7382, #8008"},
+    {"A: (Foo trn | Foo val)", "A! <: (Foo box & T1 #read)", false, 0,
+      "trn val", "", "val", "#7382, #8008"},
     {"A: Foo #any, B: A!", "B! <: Foo tag", false, 1, "ref val box tag", "iso",
       "ref val box", "#1931, #7382"},
     {"A: Foo #any", "A <: Foo #send^", false, 0, "iso^ val tag", "", "", ""},

@@ -126,8 +126,7 @@ TEST_F(EnclosingThisTest, ConstraintKeepsTheEnclosingReceiver)
 
 TEST_F(EnclosingThisTest, NarrowedArgumentFitsTheLiteralsTypeParameter)
 {
-  // Outside the iftype, X in the text of the literal is what the iftype checks
-  // for.
+  // `X` in the literal is the type parameter, so `x` fits it.
   const char* src =
     "interface I[R]\n"
     "  fun box get(): R\n"
@@ -136,6 +135,23 @@ TEST_F(EnclosingThisTest, NarrowedArgumentFitsTheLiteralsTypeParameter)
     "    iftype X <: I[this->String ref] then\n"
     "      let g = object ref fun box m(z: X) => None end\n"
     "      g.m(x)\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(EnclosingThisTest, NarrowingOfAReceiverKeepsTheEnclosingReceiver)
+{
+  // Outside the iftype, the receiver in the partial application is what the
+  // iftype checks for.
+  const char* src =
+    "interface I[R]\n"
+    "  fun box get(): R\n"
+    "class P\n"
+    "  fun box f[X: Any #read](x: X) =>\n"
+    "    iftype X <: I[this->String ref] #read then\n"
+    "      let g = x~get()\n"
+    "      let s: this->String ref = g()\n"
     "    end";
 
   TEST_COMPILE(src);
