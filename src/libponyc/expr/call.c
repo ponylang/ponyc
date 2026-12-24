@@ -237,7 +237,7 @@ static bool method_infer_type_params(pass_opt_t* opt, ast_t** astp,
   infer_names_t names = {.method = callee_name, .owner = callee_name};
 
   ast_t* typeargs = infer_typeargs(opt, typeparams, NULL, params, positional,
-    ast_parent(lhs), &names);
+    ast_parent(lhs), &names, false);
 
   if(typeargs == NULL)
     return false;
@@ -402,7 +402,7 @@ static bool apply_typeargs_alone(pass_opt_t* opt, ast_t* call, ast_t** type,
 
     infer_names_t names = {.method = "", .owner = ""};
     typeargs = infer_typeargs(opt, typeparams, NULL, params, args, call,
-      &names);
+      &names, false);
 
     if(typeargs == NULL)
       return false;
@@ -3937,8 +3937,8 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
   // Visit arguments early. Skip arguments that contain dependent
   // expressions without explicit types (untyped lambdas, untyped arrays)
   // at positions whose parameter type mentions a type parameter or this-> —
-  // they will be typed by the normal post-order visit against the reified
-  // parameter type.
+  // infer_typeargs can visit them, and the normal post-order visit types what
+  // is left against the reified parameter type.
   ast_t* param = ast_child(params);
   ast_t* arg = ast_child(positional);
 
@@ -3984,7 +3984,7 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
   names->owner = ast_name(owner);
 
   ast_t* inferred = infer_typeargs(opt, class_typeparams, other_tp, params,
-    positional, typeref, names);
+    positional, typeref, names, true);
 
   if(inferred == NULL)
     return constructor_path_failed(opt, ast, typeref, class_typeparams);
@@ -4159,9 +4159,9 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
 
   // Visit arguments early. Skip arguments that contain dependent
   // expressions without explicit types (untyped lambdas, untyped arrays)
-  // at positions whose parameter type mentions a type parameter — they
-  // will be typed by the normal post-order visit against the reified
-  // parameter type.
+  // at positions whose parameter type mentions a type parameter —
+  // infer_typeargs can visit them, and the normal post-order visit types what
+  // is left against the reified parameter type.
   ast_t* param = ast_child(params);
   ast_t* arg = ast_child(positional);
 
@@ -4204,7 +4204,7 @@ ast_result_t expr_pre_call(pass_opt_t* opt, ast_t** astp)
   infer_names_t names = {.method = callee_name, .owner = callee_name};
 
   ast_t* typeargs = infer_typeargs(opt, typeparams, NULL, params, positional,
-    ast_parent(lhs), &names);
+    ast_parent(lhs), &names, true);
 
   if(typeargs == NULL)
   {

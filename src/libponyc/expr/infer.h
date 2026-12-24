@@ -40,11 +40,17 @@ typedef struct infer_names_t
 // error_at: the node that anchors error messages (the call or TYPEREF).
 // names: how the call is written. The messages use it, and method_typeargs
 // says whether the call writes the type arguments for other_typeparams.
+// visit_args: whether to visit arguments that the caller skipped because
+// infer_needs_antecedent_type is true for them. This happens only if a type
+// parameter without a default is undetermined otherwise. Such an argument can
+// turn out to need no type, and then it is used for the inference. Pass true
+// only while the expr pass visits the call, and only if the arguments are the
+// call's own nodes, not copies.
 // Returns a TK_TYPEARGS node on success. Returns NULL on failure, and then at
 // least one error has been reported.
 ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   ast_t* other_typeparams, ast_t* params, ast_t* positional,
-  ast_t* error_at, const infer_names_t* names);
+  ast_t* error_at, const infer_names_t* names, bool visit_args);
 
 // True when a parameter at this position is bindable: the type mentions at
 // least one type parameter from the given list in a direct or nested position.
@@ -63,10 +69,12 @@ bool type_mentions_typeparams(ast_t* type, ast_t* typeparams);
 ast_t* antecedent_prune(ast_t* type, ast_t* typeparams);
 
 // True when the argument subtree contains a dependent expression that lacks
-// explicit types and will fail if visited before the parameter type is
+// explicit types and can fail if visited before the parameter type is
 // reified. Unlike is_antecedent_dependent (which marks any dependent
 // expression), this returns false for arrays with an `as` type and lambdas
-// with all parameters typed.
+// with all parameters typed. It can be true for an argument that needs no type,
+// if that depends on the body of a repeat loop that the expr pass hasn't
+// visited.
 bool infer_needs_antecedent_type(ast_t* arg);
 
 PONY_EXTERN_C_END

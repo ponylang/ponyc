@@ -975,6 +975,38 @@ void fold_unions(ast_t** astp, pass_opt_t* opt)
     fold_union(opt, astp, false);
 }
 
+// pass_pre_expr infers the type arguments of a call before the visit of the
+// call's arguments, and can wrap an array literal in a `recover`. A node like
+// that must not be listed here: its children would be checked by other rules,
+// and an unsound program could compile. The step for a TK_SEQ is only for the
+// default argument of a parameter.
+bool visits_children_first(ast_t* node)
+{
+  switch(ast_id(node))
+  {
+    case TK_SEQ:
+    case TK_TUPLE:
+    case TK_RECOVER:
+    case TK_BREAK:
+    case TK_IF:
+    case TK_IFDEF:
+    case TK_IFTYPE:
+    case TK_IFTYPE_SET:
+    case TK_WHILE:
+    case TK_REPEAT:
+    case TK_MATCH:
+    case TK_CASES:
+    case TK_CASE:
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+    case TK_DISPOSING_BLOCK:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
 ast_result_t pass_pre_expr(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
