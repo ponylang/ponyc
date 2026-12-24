@@ -1,3 +1,98 @@
+## Fix wrong memory access with unions of tuples
+
+If one tuple in a union includes all the others, the union is the same type as that tuple. In `((I2, U32) | (I1, U32))` below, every `I2` is an `I1`, so an `Array[(I1, U32)]` is also an `Array[((I2, U32) | (I1, U32))]`. But `ponyc` stored a tuple in place and a union as a pointer. This program wrote a pointer into the array where a tuple belongs, and printed `0`:
+
+```pony
+interface val I1
+  fun f(a: U8): U8
+
+interface val I2
+  fun f(b: U8): U8
+
+primitive P is (I1 & I2)
+  fun f(x: U8): U8 => x
+
+primitive Push
+  fun apply[X: Any val](a: Array[(X | (I1, U32))], x: X) =>
+    a.push(x)
+
+actor Main
+  new create(env: Env) =>
+    let a = Array[(I1, U32)]
+    Push[(I2, U32)](a, (P, 77))
+    try env.out.print(a(0)?._2.string()) end
+```
+
+It prints `77` now, because both are stored in place. In this example, the two are also one type when the program runs. Before, a `match` could take the wrong case for a class with such a type argument, and calling a behaviour of an actor with one could crash.
+
+A bare lambda with such a union in its type could crash the program, or fail to compile with an LLVM verification error. If a method had one in its signature, C could crash when it called the method through `addressof`. A call through a function pointer from C could give a wrong number. These programs work now.
+
+## Fix matches that bind a tuple as a narrower type
+
+`ponyc` crashed if a type argument was a tuple such as `((U64 | None), Bool)`, and a case of a `match` bound the whole tuple as a narrower type, such as `(U64, Bool)`. Now the case matches if each element has the right type when the program runs. This prints `pair`:
+
+```pony
+type Pair is (U64, Bool)
+
+primitive P
+  fun f[A: Any val](x: A): String =>
+    match x
+    | let p: Pair => "pair"
+    else
+      "else"
+    end
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(P.f[((U64 | None), Bool)]((U64(7), true)))
+```
+
+A `match` could also skip a case for a tuple with an interface or a trait in it. With `class val One` and an `Any val` that holds an `(Any val, U32)` with a `One` in it, the case `| let p: ((One, U32) | None) =>` didn't match. It does now.
+
+## Store more unions of tuples in place
+
+A union of tuples is stored in place if one of its tuples includes all the others, and capabilities don't count for that. `((String ref, U8) | (String val, U8))` is an example. It was a pointer before. In most programs, you don't have to change anything. There are a few exceptions.
+
+A bare function, a bare lambda and a method that C calls through `addressof` now take and return such a union by value, like a tuple. C has to do the same. We recommend against tuples there, because C often passes a struct in another way than Pony passes a tuple. Use a `struct` or separate parameters. If you keep the union, change the C code. This is the C code for `@{(((String ref, U64) | (String val, U64))): U64}` before:
+
+```c
+typedef struct { void* descriptor; void* string; uint64_t number; } boxed_t;
+
+uint64_t number(boxed_t* t) { return t->number; }
+```
+
+And after:
+
+```c
+typedef struct { void* string; uint64_t number; } pair_t;
+
+uint64_t number(pair_t t) { return t.number; }
+```
+
+A call to a C function with `@` still passes a pointer to a boxed tuple. The box is a new one for each call, so C can't keep the pointer after the call. If C has to keep it, pass a class or a struct.
+
+C code that reads the fields of a Pony `struct`, or the elements of an array through `cpointer`, finds the tuple itself where the pointer was.
+
+Assigning such a union to a wider type, such as `(T | None)` or `Any val`, allocates memory now, so `ponyc` can reject a `\noalloc\` method that does it. The same goes for a `match` in a `\noalloc\` method that binds a value as a union of tuples, if the program also has a wider tuple type.
+
+A method of a `\c_api\` type that takes or returns such a union isn't in the C header any more, like a method with a tuple. A method that returns a union of only `None`, such as `(None ref | None val)`, is a `void` function there now.
+
+A few rare programs don't compile any more. How `ponyc` stores a union depends on whether one tuple includes the others, and it can't decide that if two generic interfaces in them get bigger with each method call:
+
+```pony
+interface val Grow1[A]
+  fun next(): Grow1[Array[A]]
+
+interface val Grow2[A]
+  fun next(): Grow2[Array[A]]
+
+type Either is ((Grow1[U8], String) | (Grow2[U8], String))
+```
+
+If the program has a value of the type `Either`, such as a capture in a `match`, you get the error "can't compile this type: the compiler can't decide whether one of the tuples in the union includes all the others, and that decides how a value is stored". To fix it, use the same interface in both tuples, or a class in place of one of the tuples.
+
+You can also get the error "can't compile this type: the program also uses a type that only differs from it in a '^', and that decides how a value is stored". That happens if a program uses a generic class with type arguments that only differ in a `^`, such as `K[String iso]` and `K[String iso^]`, both in tuples of such a union, and only one of the two fits an interface in the union. Such a program could read wrong memory before. To fix it, use the same type argument in both places.
+
 ## Fix `ponyc` rejecting some viewpoints of a type parameter with a union constraint
 
 When the constraint of a type parameter `U` is a union, `this->U` is one of the viewpoints of its members. `ponyc` rejected some uses of that, such as this one:
