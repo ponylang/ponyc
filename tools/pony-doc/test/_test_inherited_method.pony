@@ -85,6 +85,46 @@ class \nodoc\ _TestInheritedMethodLeftNestedArrow is UnitTest
       h.fail("extraction failed")
     end
 
+class \nodoc\ _TestInheritedMethodWholeArrowModifiers is UnitTest
+  """
+  A `^` or `!` on a trait's type parameter applies to the whole viewpoint when
+  the type argument is a viewpoint.
+  """
+  fun name(): String => "InheritedMethod/whole-arrow-modifiers"
+
+  fun apply(h: TestHelper) =>
+    let source =
+      "trait Viewer[V: Any #any]\n" +
+      "  fun plain(x: V) => None\n" +
+      "  fun alias(x: V!) => None\n" +
+      "  fun ephemeral(): V^ ? => error\n" +
+      "  fun view(x: V!->String ref) => None\n" +
+      "class Holder[A: Any trn, B: Any trn] is Viewer[A->B]\n"
+    try
+      let program = _DefaultValueTestHelper._compile(h, source)?
+      let docs = doc.Extractor(program, false)
+      let holder = _FindDocs.entity(docs, "Holder")?
+      let types =
+        [ as (String, (doc.DocType | None)):
+          ("A->B", _FindDocs.function(holder, "plain")?.params(0)?.param_type)
+          ( "(A->B)!",
+            _FindDocs.function(holder, "alias")?.params(0)?.param_type)
+          ("(A->B)^", _FindDocs.function(holder, "ephemeral")?.return_type)
+          ( "((A->B)!)->String ref",
+            _FindDocs.function(holder, "view")?.params(0)?.param_type) ]
+      for (expected, found) in types.values() do
+        match found
+        | let t: doc.DocType =>
+          h.assert_eq[String](
+            expected, doc.TypeRenderer.render(t, None, false, false))
+        else
+          h.fail("no type where " + expected + " was expected")
+        end
+      end
+    else
+      h.fail("extraction failed")
+    end
+
 primitive \nodoc\ _FindDocs
   fun entity(docs: doc.DocProgram, name: String): doc.DocEntity ? =>
     for m in docs.modules.values() do

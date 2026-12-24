@@ -1792,6 +1792,42 @@ size_t arrow_mods_ops(ast_t* arrow, cap_eph_op_t out[2])
   return count;
 }
 
+const char* arrow_mods_text(ast_t* arrow, size_t index)
+{
+  cap_eph_op_t ops[2];
+  size_t count = arrow_mods_ops(arrow, ops);
+
+  for(size_t i = 0; i < count; i++)
+  {
+    const char* first = NULL;
+    const char* second = NULL;
+
+    switch(ops[i])
+    {
+      case CAP_EPH_ALIAS: first = "!"; break;
+      case CAP_EPH_ALIAS_KEEP_EPH: first = "!"; second = "^"; break;
+      case CAP_EPH_CONSUME: first = "^"; break;
+      case CAP_EPH_UNALIAS: first = "unaliased"; break;
+      case CAP_EPH_STRIP: first = "^"; second = "!"; break;
+    }
+
+    if(index == 0)
+      return first;
+
+    index--;
+
+    if(second != NULL)
+    {
+      if(index == 0)
+        return second;
+
+      index--;
+    }
+  }
+
+  return NULL;
+}
+
 bool arrow_mods_equal(ast_t* a, ast_t* b)
 {
   cap_eph_op_t a_ops[2];

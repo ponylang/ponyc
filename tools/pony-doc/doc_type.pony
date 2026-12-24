@@ -85,13 +85,22 @@ class val DocArrow
   """
   An arrow (viewpoint adaptation) type
   (e.g., `this->T`).
+
+  `modifiers` has the modifiers that apply to the whole viewpoint, such as the
+  `!` in `(A->B)!`, as `AST.viewpoint_modifiers` returns them.
   """
   let left: DocType
   let right: DocType
+  let modifiers: Array[String] val
 
-  new val create(left': DocType, right': DocType) =>
+  new val create(
+    left': DocType,
+    right': DocType,
+    modifiers': Array[String] val)
+  =>
     left = left'
     right = right'
+    modifiers = modifiers'
 
 class val DocThis
   """

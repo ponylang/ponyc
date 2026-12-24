@@ -235,7 +235,10 @@ primitive TypeRenderer
     """
     Render an arrow (viewpoint adaptation) type.
 
-    `->` is right-associative, so an arrow on the left is parenthesized.
+    `->` is right-associative, so an arrow on the left is parenthesized. Each
+    modifier goes after its own parentheses, as in `((A->B)!)^`. `print_type` in
+    `src/libponyc/ast/ast.c` uses this layout, and the types should read the
+    same here as in a compiler error.
     """
     let left_type = render(a.left, format, break_lines, include_private)
     let left =
@@ -245,7 +248,12 @@ primitive TypeRenderer
         left_type
       end
     let right = render(a.right, format, break_lines, include_private)
-    left + "->" + right
+    var result: String = left + "->" + right
+    for modifier in a.modifiers.values() do
+      let space = if (modifier == "^") or (modifier == "!") then "" else " " end
+      result = "(" + result + ")" + space + modifier
+    end
+    result
 
   fun _type_list(
     types: Array[DocType] val,

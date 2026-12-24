@@ -58,3 +58,28 @@ trait _Viewer[V: Any #any, T: Any #read]
 class _NestedViewpoint[A: Any #read, B: Any iso, C: Any #read]
   is _Viewer[A->B, C]
   fun call() => view()
+
+trait _Modified[V: Any #any]
+  fun alias(x: (V! | None) = None) => None
+  fun ephemeral(): V^ ? => error
+  fun view(x: (V!->String ref | None) = None) => None
+
+class _ModifiedViewpoint[A: Any trn, B: Any trn] is _Modified[A->B]
+  fun call_alias() => alias()
+  fun call_ephemeral() ? => ephemeral()?
+  fun call_view() => view()
+  fun local(x: A->B) =>
+    let y = x
+
+class _Item
+
+class _Cell[A]
+  var item: A
+
+  new create(a: A) =>
+    item = consume a
+
+primitive _AliasedTwice
+  fun apply[A: _Item trn](cell: _Cell[A] iso) =>
+    let once = (consume cell).item
+    let twice = once
