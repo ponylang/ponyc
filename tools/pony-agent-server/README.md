@@ -87,7 +87,7 @@ Response fields:
 
 ### type_api
 
-Methods callable on a type at a given capability. There are two ways to query: by type name with an explicit capability, or by source position (the type and capability are read from the compiler's AST).
+Methods callable on a type at a given capability. There are two ways to query: by type name with an explicit capability, or by source position (the type of the expression there, and the capability that a method call on it gets).
 
 By name:
 
@@ -100,6 +100,8 @@ By position:
 ```json
 {"query":"type_api", "file":"/path/to/file.pony", "line":10, "column":5}
 ```
+
+If the type at the position is a viewpoint, such as `this->Foo ref`, the methods are checked against the capability that you get through it: `box` in this case. If the left side can be a `tag`, only behaviors are callable.
 
 Response fields:
 

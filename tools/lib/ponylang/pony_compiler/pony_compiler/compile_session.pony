@@ -1,5 +1,9 @@
 use "files"
 
+use @viewpoint_receiver_cap[TokenId](
+  type_ast: Pointer[_AST] box,
+  opt: Pointer[_PassOpt] tag)
+
 class CompileSession
   """
   Resumable compilation session.
@@ -20,8 +24,8 @@ class CompileSession
   garbage collector doesn't track. Its size doesn't make a collection run
   sooner, so the session can be collected long after its last use. After
   `dispose()`, `errors()` returns a single error that says the session was
-  disposed, `continue_to()` returns `false`, and `is_sendable()` and
-  `is_subtype()` return `false`.
+  disposed, `continue_to()` returns `false`, `is_sendable()` and `is_subtype()`
+  return `false`, and `receiver_cap()` returns `TokenIds.tk_none()`.
   """
   var _pass_opt: Pointer[_PassOpt] tag
   var _program: (Program val | None)
@@ -114,6 +118,30 @@ class CompileSession
     """
     if _disposed then return false end
     @sendable(type_ast.raw, _pass_opt)
+
+  fun box receiver_cap(type_ast: AST box): TokenId =>
+    """
+    The capability that a value of the given type has when you call a method on
+    it. For a viewpoint, that is the capability that you get through it: `box`
+    for `this->Foo ref`, or for `A->Foo ref` with `A: Any #read`.
+
+    The result is for the type as you give it. For `Foo iso!`, it's `tag`. For
+    `Foo iso`, it's `iso`, although a method call on a variable with that type
+    uses an alias of the value. The result doesn't tell you if the type has a
+    `^`.
+
+    A type parameter can have a set of capabilities, such as
+    `TokenIds.tk_cap_read()` for `A: Any #read`.
+
+    `type_ast` must be a type, such as the result of `AST.ast_type()`, in a
+    program that is compiled to at least `PassExpr`. Returns
+    `TokenIds.tk_none()` for a viewpoint that you can't read through, because
+    the left side can be a `tag`. You can only call behaviors on such a value.
+    Also returns it for a type without a capability of its own, such as a union,
+    an intersection or a tuple. For a union, ask for each member.
+    """
+    if _disposed then return TokenIds.tk_none() end
+    @viewpoint_receiver_cap(type_ast.raw, _pass_opt)
 
   fun box is_subtype(
     sub_def: AST box,

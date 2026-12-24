@@ -295,6 +295,35 @@ Some answers of the `scope` query are different now, anywhere in a program:
 
 The `inspect` query has the declared type of a `match` capture now.
 
+## Fix `pony-agent-server` listing methods that you can't call through a viewpoint
+
+If you asked for the `type_api` of a position, the query ignored the viewpoint of the type there. In a `fun box`, a field `foo: Foo ref` has the type `this->Foo ref`, and you can only call the `box` and `tag` methods of `Foo`. The query listed its `ref` methods as callable too.
+
+Now `callable` only has the methods that you can call through the viewpoint, and `type` includes the viewpoint. This also applies to the members of a union. If the left side of the viewpoint can be a `tag`, only behaviors are callable.
+
+There are more changes for a query by position:
+
+- For a union with a member that the query doesn't support, such as a type parameter, you get an error. Before, the query left that member out, and listed methods that the member might not have.
+- For a local variable, the type is the one that the compiler has where you use the variable. In an `iftype`, that has the constraint from the `iftype`. In a `recover` block, it can be a `tag`.
+- The `type` of a union has one pair of parentheses. It had two.
+
+A query by type name works as before.
+
+## Add `CompileSession.receiver_cap` to `pony_compiler`
+
+`CompileSession` in the `pony_compiler` library has a new `fun box` method, `receiver_cap(type_ast: AST box): TokenId`. It gives you the capability that a value of a type has when you call a method on it. For a viewpoint, that's the capability that you get through it.
+
+```pony
+use "pony_compiler"
+
+primitive ReceiverIsBox
+  fun apply(session: CompileSession box, type_ast: AST box): Bool =>
+    // True for `this->Foo ref`, although the capability that you see is `ref`.
+    session.receiver_cap(type_ast) == TokenIds.tk_box()
+```
+
+For a type parameter, it can be a set of capabilities, such as `TokenIds.tk_cap_read()` for `A: Any #read`. The method returns `TokenIds.tk_none()` for a union, an intersection or a tuple, for a viewpoint that you can't read through, and after `dispose()`.
+
 ## Fix `AST.get` in `pony_compiler` never finding a name
 
 `AST.get` always returned `None`. It now returns the definition that the compiler finds for the name.

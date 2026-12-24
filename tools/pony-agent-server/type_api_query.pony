@@ -27,12 +27,16 @@ class val TypeAPIResult
     constructors = constructors'
     traits = traits'
 
+// The capability that a receiver has, or `None` if it's behind a viewpoint that
+// you can't read through.
+type _Cap is (String val | None)
+
 primitive TypeAPIQuery
   """
   Return the callable methods, uncallable methods, constructors, and
   traits for a type at a given capability. Accepts either a type name
-  with explicit capability, or a file position from which the type and
-  capability are read directly from the compiler's type AST.
+  with explicit capability, or a file position. For a position, the type
+  is the one that the expression there has.
   """
 
   fun from_type(
@@ -77,9 +81,8 @@ primitive TypeAPIQuery
     : (TypeAPIResult val | String val)
   =>
     """
-    Find the AST node at the given position, read its type and
-    capability from the compiler's type AST, then return that type's
-    API.
+    Return the API of the type of the node at the given position, at the
+    capability that a value of that type has when you call a method on it.
     """
     let program =
       match \exhaustive\ session.program()
@@ -110,19 +113,13 @@ primitive TypeAPIQuery
           line.string() + ":" + column.string()
       end
 
-    _result_from_type_ast(type_ast)
+    _result_from_type_ast(session, type_ast)
 
   fun _get_type_ast(node: AST box): (AST box | None) =>
     """
-    Get the type AST for a node. Handles the same special cases as
-    `Types.get_ast_type` but returns the structured AST instead of a
-    string.
+    The type of the node, or the node itself if it's a type.
     """
     match node.id()
-    | TokenIds.tk_letref()
-    | TokenIds.tk_varref() =>
-      let defs = node.definitions()
-      try defs(0)?.ast_type() end
     | TokenIds.tk_nominal()
     | TokenIds.tk_uniontype()
     | TokenIds.tk_isecttype() =>
@@ -131,79 +128,50 @@ primitive TypeAPIQuery
       node.ast_type()
     end
 
-  fun _result_from_type_ast(type_ast: AST box)
+  fun _result_from_type_ast(session: CompileSession box, type_ast: AST box)
     : (TypeAPIResult val | String val)
   =>
     match type_ast.id()
-    | TokenIds.tk_nominal() =>
-      _handle_nominal_type(type_ast)
+    | TokenIds.tk_nominal() | TokenIds.tk_arrow() =>
+      _handle_nominal_type(session, type_ast)
     | TokenIds.tk_uniontype() =>
-      _handle_union_type(type_ast)
-    | TokenIds.tk_arrow() =>
-      try
-        let rhs = type_ast(1)?
-        _result_from_type_ast(rhs)
-      else
-        "cannot unwrap viewpoint type"
-      end
+      _handle_union_type(session, type_ast)
     else
       "unsupported type kind: " + TokenIds.string(type_ast.id())
     end
 
-  fun _handle_nominal_type(nominal: AST box)
+  fun _handle_nominal_type(session: CompileSession box, type_ast: AST box)
     : (TypeAPIResult val | String val)
   =>
-    (let def, let base_name, let cap) =
-      try _nominal_def_and_cap(nominal)?
-      else return "cannot resolve nominal type"
-      end
-
     let display =
-      match nominal.type_string()
+      match type_ast.type_string()
       | let s: String val => s
-      else base_name + " " + cap
+      else "the type"
       end
 
-    _build_result(def, display, base_name, cap)
+    match \exhaustive\ _nominal_def_and_cap(session, type_ast)
+    | (let def: AST box, let base_name: String val, let cap: _Cap) =>
+      _build_result(def, display, base_name, cap)
+    | let err: String val => err
+    end
 
-  fun _handle_union_type(union_ast: AST box)
+  fun _handle_union_type(session: CompileSession box, union_ast: AST box)
     : (TypeAPIResult val | String val)
   =>
     let type_str =
       match union_ast.type_string()
-      | let s: String val => "(" + s + ")"
+      | let s: String val => s
       else "unknown union"
       end
 
-    let branches = Array[(String val, String val, AST box)]
+    let branches = Array[(String val, _Cap, AST box)]
     for branch in union_ast.children() do
-      match branch.id()
-      | TokenIds.tk_nominal() =>
-        try
-          (let def, let name, let cap) =
-            _nominal_def_and_cap(branch)?
-          branches.push((name, cap, def))
-        end
-      | TokenIds.tk_arrow() =>
-        try
-          let rhs = branch(1)?
-          if rhs.id() == TokenIds.tk_nominal() then
-            (let def, let name, let cap) =
-              _nominal_def_and_cap(rhs)?
-            branches.push((name, cap, def))
-          end
-        end
-      end
-    end
-
-    if branches.size() == 0 then
-      return "cannot resolve union branches: " + type_str
-    end
-
-    if branches.size() == 1 then
-      try
-        (let name, let cap, let def) = branches(0)?
-        return _build_result(def, type_str, name, cap)
+      // You can only call a method that every member has, so a member can't be
+      // left out.
+      match \exhaustive\ _nominal_def_and_cap(session, branch)
+      | (let def: AST box, let name: String val, let cap: _Cap) =>
+        branches.push((name, cap, def))
+      | let err: String val => return err + " in " + type_str
       end
     end
 
@@ -264,35 +232,45 @@ primitive TypeAPIQuery
       recover val Array[MethodInfo val] end,
       recover val Array[String val] end)
 
-  fun _nominal_def_and_cap(nominal: AST box)
-    : (AST box, String val, String val) ?
+  fun _nominal_def_and_cap(session: CompileSession box, type_ast: AST box)
+    : ((AST box, String val, _Cap) | String val)
   =>
     """
-    Extract the definition, base name, and capability from a
-    TK_NOMINAL type AST node. The definition comes from the
-    compiler's data pointer (set during the names pass); the
-    capability comes from child 3.
+    The definition, base name and capability of a nominal type or of a viewpoint
+    that ends in one, or an error message. The capability of a viewpoint is the
+    one that you get through it, or `None` if you can't read through it.
     """
-    let defs = nominal.definitions()
-    let def = defs(0)?
-
-    let base_name =
-      match nominal(1)?.token_value()
-      | let s: String val => s
-      else error
+    try
+      var nominal = type_ast
+      while nominal.id() == TokenIds.tk_arrow() do nominal = nominal(1)? end
+      if nominal.id() != TokenIds.tk_nominal() then
+        return "unsupported type kind: " + TokenIds.string(nominal.id())
       end
 
-    let cap_node = nominal(3)?
-    let cap = CapSubtyping.cap_string(cap_node.id())
-    if cap.size() == 0 then error end
-
-    (def, base_name, cap)
+      // The compiler sets the definition in the names pass.
+      let def = nominal.definitions()(0)?
+      let base_name = nominal(1)?.token_value() as String
+      let cap =
+        match \exhaustive\ session.receiver_cap(type_ast)
+        | TokenIds.tk_none() =>
+          // Only a viewpoint can be without one.
+          if type_ast.id() != TokenIds.tk_arrow() then error end
+          None
+        | let id: TokenId =>
+          let cap_name = CapSubtyping.cap_string(id)
+          if cap_name.size() == 0 then error end
+          cap_name
+        end
+      (def, base_name, cap)
+    else
+      "cannot resolve nominal type"
+    end
 
   fun _build_result(
     type_ast: AST box,
     display_name: String val,
     base_name: String val,
-    cap: String val)
+    cap: _Cap)
     : TypeAPIResult val
   =>
     let all = MethodEnumerator.methods(type_ast, base_name)

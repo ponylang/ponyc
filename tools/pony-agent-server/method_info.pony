@@ -78,12 +78,13 @@ primitive MethodEnumerator
 
   fun callable_at(
     all_methods: Array[MethodInfo val] val,
-    cap: String val)
+    cap: (String val | None))
     : (Array[MethodInfo val] val, Array[(MethodInfo val, String val)] val)
   =>
     """
     Split methods into callable and not-callable for a receiver with
-    the given capability. Constructors are excluded — they are always
+    the given capability, or with `None` if it's behind a viewpoint that you
+    can't read through. Constructors are excluded — they are always
     callable regardless of receiver cap.
     """
     let callable = recover iso Array[MethodInfo val] end
@@ -93,13 +94,21 @@ primitive MethodEnumerator
       if m.kind == "new" then continue end
 
       if m.kind == "be" then
-        // Behaviors are callable on tag and anything that subtypes tag
+        // A behavior needs no capability.
         callable.push(m)
-      elseif CapSubtyping.is_sub(cap, m.receiver_cap) then
-        callable.push(m)
-      else
-        not_callable.push(
-          (m, cap + " is not a subtype of " + m.receiver_cap))
+        continue
+      end
+
+      match \exhaustive\ cap
+      | let cap': String val =>
+        if CapSubtyping.is_sub(cap', m.receiver_cap) then
+          callable.push(m)
+        else
+          not_callable.push(
+            (m, cap' + " is not a subtype of " + m.receiver_cap))
+        end
+      | None =>
+        not_callable.push((m, "the left side of the viewpoint can be a tag"))
       end
     end
 
