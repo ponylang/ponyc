@@ -1,0 +1,6 @@
+tuple 7 8
+wide 7 40
+small 7 3
+quiet 7 7
+nothing 7 7
+key 7 0

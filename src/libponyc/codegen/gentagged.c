@@ -29,9 +29,9 @@ bool gentagged_is_taggable(compile_t* c, reach_type_t* t)
   if(LLVMABISizeOfType(c->target_data, c->intptr) < 8)
     return false;
 
-  // converts_in_place in reach/reach.c lists the types that are taggable here.
-  // If it lists another one, a method that allocates is marked `noalloc`, and a
-  // release build rejects it.
+  // converts_without_box in reach/reach.c lists the types that are taggable
+  // here. If it lists another one, a method that allocates is marked `noalloc`,
+  // and a release build rejects it.
   //
   // Any numeric primitive fitting in 32 bits is taggable.  On LP64 (Linux,
   // macOS) that covers Bool, U8–U32, I8–I32, and F32.  On LLP64 (Windows)
