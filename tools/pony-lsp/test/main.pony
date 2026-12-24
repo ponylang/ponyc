@@ -53,6 +53,7 @@ actor \nodoc\ Main is TestList
     _FoldingRangeIntegrationTests.make().tests(test)
     _SelectionRangeIntegrationTests.make().tests(test)
     _FieldInitializerIntegrationTests.make().tests(test)
+    _LambdaCapabilityIntegrationTests.make().tests(test)
     _WorkspaceSymbolIntegrationTests.make().tests(test)
     _SignatureHelpIntegrationTests.make().tests(test)
     _TypeHierarchyIntegrationTests.make().tests(test)

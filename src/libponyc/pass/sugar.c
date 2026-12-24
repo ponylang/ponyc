@@ -1657,6 +1657,13 @@ static ast_result_t sugar_barelambda(pass_opt_t* opt, ast_t* ast)
     ret_type, raises, body, reference_cap);
 
   ast_setid(receiver_cap, TK_AT);
+
+  // A capability that isn't written has the position of the token before it.
+  // With that, the lambda's folds in pony-lsp hide the `}`. See `Literals.code`
+  // in tools/pony-lsp/literals.pony.
+  if(ast_id(reference_cap) == TK_NONE)
+    ast_setpos(reference_cap, ast_source(ast), ast_line(ast), ast_pos(ast));
+
   ast_setid(reference_cap, TK_VAL);
 
   return AST_OK;

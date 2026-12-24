@@ -176,8 +176,8 @@ primitive Literals
     """
     // Matches `LAMBDA_OBJECT_ANNOTATION` in `src/libponyc/expr/lambda.h`. If
     // the string differs, the call hierarchy shows a lambda as a caller of its
-    // own, a range can include a type that isn't written, and a capture list
-    // has no inlay hints.
+    // own, a range can include a type that isn't written or end before the
+    // capability of a lambda, and a capture list has no inlay hints.
     entity.has_annotation("ponyint_lambda_object")
 
   fun is_capture(field: AST box): Bool =>
@@ -220,9 +220,9 @@ primitive Literals
   fun code(literal: AST box): Array[AST] =>
     """
     Return the code that a range has to include to end where the literal ends:
-    the body of a lambda, or the methods of an object literal. The result is
-    empty for a partial application and for `__loc`, because their methods
-    aren't in the source.
+    the body of a lambda and the capability after it, or the methods of an
+    object literal. The result is empty for a partial application and for
+    `__loc`, because their methods aren't in the source.
     """
     let result = Array[AST]
     if is_partial_application(literal) or is_location(literal) then
@@ -235,6 +235,12 @@ primitive Literals
         // the parameters, so they don't matter for the end.
         if member.id() == TokenIds.tk_fun() then
           try result.push(member(7)?) end
+        elseif member.id() == TokenIds.tk_new() then
+          // `expr_object` in `src/libponyc/expr/lambda.c` gives the capability
+          // of `create` the position of the one after the `}`. Without that,
+          // the range ends before the capability. If none is written, the
+          // position is the start of the lambda.
+          try result.push(member(0)?) end
         end
       elseif
         (member.id() == TokenIds.tk_fun()) or
