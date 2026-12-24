@@ -2139,6 +2139,12 @@ ast_t* typeparam_root(ast_t* def)
   return def;
 }
 
+bool is_own_constraint(ast_t* constraint, ast_t* tp)
+{
+  return (ast_id(constraint) == TK_TYPEPARAMREF) &&
+    (typeparam_root((ast_t*)ast_data(constraint)) == typeparam_root(tp));
+}
+
 ast_t* typeparam_written_constraint(ast_t* def)
 {
   ast_t* root = typeparam_root(def);

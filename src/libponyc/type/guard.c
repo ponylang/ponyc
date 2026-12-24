@@ -640,10 +640,12 @@ static void apply_outer_eph(token_id outer_eph, token_id* cap, token_id* eph)
   }
 }
 
-// Enumerate every concrete (cap, eph) pair that a type can have under open
-// instantiation, returning false conservatively if enumeration is incomplete.
+static bool guard_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count, pass_opt_t* opt);
+
+// `seen` has the aliases whose pairs are already in `caps` and `ephs`.
 static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
-  token_id* ephs, int* count, const alias_visit_t* visit, pass_opt_t* opt)
+  token_id* ephs, int* count, alias_memo_t** seen, pass_opt_t* opt)
 {
   if(type == NULL)
     return false;
@@ -769,7 +771,7 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(!guard_possible_caps_rec(child, caps, ephs, count, visit, opt))
+        if(!guard_possible_caps_rec(child, caps, ephs, count, seen, opt))
           return false;
       }
 
@@ -778,20 +780,23 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
 
     case TK_TYPEALIASREF:
     {
-      ast_t* def = (ast_t*)ast_data(type);
+      const void* ignored;
 
-      if((def == NULL) || alias_visit_has(visit, def))
-        return false;
+      if(alias_memo_get(*seen, type, &ignored))
+        return true;
 
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
         return false;
 
-      alias_visit_t next = { def, visit };
-      bool ok = guard_possible_caps_rec(unfolded, caps, ephs, count,
-        &next, opt);
+      bool ok = guard_possible_caps_rec(unfolded, caps, ephs, count, seen,
+        opt);
       ast_free_unattached(unfolded);
+
+      if(ok)
+        alias_memo_add(seen, type, NULL);
+
       return ok;
     }
 
@@ -805,8 +810,8 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
       int l_count = 0;
       int r_count = 0;
 
-      if(!guard_possible_caps_rec(left, l_caps, l_ephs, &l_count, visit, opt) ||
-        !guard_possible_caps_rec(right, r_caps, r_ephs, &r_count, visit, opt) ||
+      if(!guard_possible_caps(left, l_caps, l_ephs, &l_count, opt) ||
+        !guard_possible_caps(right, r_caps, r_ephs, &r_count, opt) ||
         !viewpoint_arrow_left_caps(type, l_caps, l_ephs, &l_count, opt))
         return false;
 
@@ -838,6 +843,17 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
     default:
       return false;
   }
+}
+
+// Enumerate every concrete (cap, eph) pair that a type can have under open
+// instantiation, returning false conservatively if enumeration is incomplete.
+static bool guard_possible_caps(ast_t* type, token_id* caps, token_id* ephs,
+  int* count, pass_opt_t* opt)
+{
+  alias_memo_t* seen = NULL;
+  bool ok = guard_possible_caps_rec(type, caps, ephs, count, &seen, opt);
+  alias_memo_free(seen);
+  return ok;
 }
 
 static bool is_pointer_none_or_open_rec(ast_t* type,
@@ -928,8 +944,8 @@ static bool guard_caps_incompatible(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   int l_count = 0;
   int r_count = 0;
 
-  if(!guard_possible_caps_rec(l, l_caps, l_ephs, &l_count, NULL, opt) ||
-    !guard_possible_caps_rec(r, r_caps, r_ephs, &r_count, NULL, opt))
+  if(!guard_possible_caps(l, l_caps, l_ephs, &l_count, opt) ||
+    !guard_possible_caps(r, r_caps, r_ephs, &r_count, opt))
     return false;
 
   cap_compare_t* cmp = (cap_mode == REFUTE_CAP_SUB) ?
@@ -961,8 +977,8 @@ static bool caps_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
   int a_count = 0;
   int b_count = 0;
 
-  if(!guard_possible_caps_rec(a, a_caps, a_ephs, &a_count, NULL, opt) ||
-    !guard_possible_caps_rec(b, b_caps, b_ephs, &b_count, NULL, opt))
+  if(!guard_possible_caps(a, a_caps, a_ephs, &a_count, opt) ||
+    !guard_possible_caps(b, b_caps, b_ephs, &b_count, opt))
     return false;
 
   static const token_id all_caps[8] = {
@@ -1011,8 +1027,8 @@ static bool caps_value_intersection_empty(ast_t* a, ast_t* b, pass_opt_t* opt)
   int a_count = 0;
   int b_count = 0;
 
-  if(!guard_possible_caps_rec(a, a_caps, a_ephs, &a_count, NULL, opt) ||
-    !guard_possible_caps_rec(b, b_caps, b_ephs, &b_count, NULL, opt))
+  if(!guard_possible_caps(a, a_caps, a_ephs, &a_count, opt) ||
+    !guard_possible_caps(b, b_caps, b_ephs, &b_count, opt))
     return false;
 
   bool any_eph = false;
@@ -1336,9 +1352,88 @@ static void conj_atom_vec_free(conj_atom_vec_t* v)
 static ast_t* extract_constraint_upper(ast_t* type,
   bool* owned, pass_opt_t* opt);
 
+// A result of conjunction_unsatisfiable. `a` and `b` are what conj_type_key
+// gives for the two types.
+typedef struct conj_result_t
+{
+  size_t a;
+  size_t b;
+  bool unsat;
+  bool indet;
+} conj_result_t;
+
+static size_t conj_result_hash(conj_result_t* r)
+{
+  return ponyint_hash_size(ponyint_hash_size(r->a) + r->b);
+}
+
+static bool conj_result_cmp(conj_result_t* a, conj_result_t* b)
+{
+  return (a->a == b->a) && (a->b == b->b);
+}
+
+static void conj_result_free(conj_result_t* r)
+{
+  POOL_FREE(conj_result_t, r);
+}
+
+DECLARE_HASHMAP(conj_results, conj_results_t, conj_result_t);
+DEFINE_HASHMAP(conj_results, conj_results_t, conj_result_t, conj_result_hash,
+  conj_result_cmp, conj_result_free);
+
+// The results that conjunction_unsatisfiable has so far. An alias can use
+// another one twice, so without them, the work multiplies with each level of
+// aliases. The results depend on `cap_mode` and `cycles`, so a search with
+// other values needs its own conj_search_t.
+typedef struct conj_search_t
+{
+  refute_cap_t cap_mode;
+  const refute_cycle_t* cycles;
+
+  // Gives each type a number for the keys in `results`, so that a type is
+  // copied once and not once for each type that it's compared with.
+  alias_memo_t* types;
+  size_t type_count;
+  conj_results_t results;
+} conj_search_t;
+
+static void conj_search_init(conj_search_t* search, refute_cap_t cap_mode,
+  const refute_cycle_t* cycles)
+{
+  search->cap_mode = cap_mode;
+  search->cycles = cycles;
+  search->types = NULL;
+  search->type_count = 0;
+  conj_results_init(&search->results, 0);
+}
+
+static void conj_search_free(conj_search_t* search)
+{
+  alias_memo_free(search->types);
+  conj_results_destroy(&search->results);
+}
+
+// A value for `type`, which can be NULL, and `from_r_tp`. Two calls with the
+// same `search` give the same value exactly when `from_r_tp` is the same, and
+// the types are both NULL or type_same_tree is true for them.
+static size_t conj_type_key(conj_search_t* search, ast_t* type, bool from_r_tp)
+{
+  if(type == NULL)
+    return from_r_tp ? 1 : 0;
+
+  const void* number;
+
+  if(!alias_memo_get(search->types, type, &number))
+  {
+    number = (const void*)(++search->type_count);
+    alias_memo_add(&search->types, type, number);
+  }
+
+  return ((size_t)number * 2) + (from_r_tp ? 1 : 0);
+}
+
 static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
-  bool b_from_r_tp, refute_cap_t cap_mode, bool* indet,
-  const alias_visit_t* visit, const refute_cycle_t* cycles, pass_opt_t* opt);
+  bool b_from_r_tp, conj_search_t* search, bool* indet, pass_opt_t* opt);
 
 static bool guard_refute(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   bool* indet, const refute_cycle_t* cycles, pass_opt_t* opt);
@@ -1357,10 +1452,9 @@ static bool never_related(ast_t* sub, ast_t* super, subtype_check_t* check,
 }
 
 // Return true when two non-union, non-isect, non-alias atoms cannot share a
-// common inhabitant under `cap_mode`.
+// common inhabitant under `search->cap_mode`.
 static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
-  bool b_from_r_tp, refute_cap_t cap_mode, bool* indet,
-  const alias_visit_t* visit, const refute_cycle_t* cycles, pass_opt_t* opt)
+  bool b_from_r_tp, conj_search_t* search, bool* indet, pass_opt_t* opt)
 {
   if((a == NULL) || (b == NULL))
     return false;
@@ -1380,7 +1474,7 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
       while((ca != NULL) && (cb != NULL))
       {
         if(conjunction_unsatisfiable(ca, a_from_r_tp, cb, b_from_r_tp,
-          cap_mode, indet, visit, cycles, opt))
+          search, indet, opt))
           return true;
 
         ca = ast_sibling(ca);
@@ -1406,7 +1500,7 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
         for(ast_t* tc = ast_child(tup); tc != NULL; tc = ast_sibling(tc))
         {
           if(conjunction_unsatisfiable(tc, tup_from_r, other, other_from_r,
-            cap_mode, indet, visit, cycles, opt))
+            search, indet, opt))
             return true;
         }
 
@@ -1430,10 +1524,11 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
     return true;
   }
 
-  if((cap_mode == REFUTE_CAP_CONSTRAINT) && caps_intersection_empty(a, b, opt))
+  if((search->cap_mode == REFUTE_CAP_CONSTRAINT) &&
+    caps_intersection_empty(a, b, opt))
     return true;
 
-  if((cap_mode == REFUTE_CAP_VALUE_INHABITED) &&
+  if((search->cap_mode == REFUTE_CAP_VALUE_INHABITED) &&
     caps_value_intersection_empty(a, b, opt))
     return true;
 
@@ -1473,6 +1568,7 @@ static bool atom_pair_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
       return true;
     }
 
+    const refute_cycle_t* cycles = search->cycles;
     ast_t* a_arg = ast_child(ast_childidx(a, 2));
     ast_t* b_arg = ast_child(ast_childidx(b, 2));
 
@@ -1534,63 +1630,47 @@ typedef struct conj_seen_t
   alias_memo_t* once[2];
   alias_memo_t* twice[2];
 
-  // An alias or a type parameter wasn't expanded, because it is inside its own
-  // expansion.
+  // A type parameter wasn't expanded, because it is inside its own expansion.
   bool stopped;
 } conj_seen_t;
 
 static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
   bool from_r_tp, conj_atom_vec_t* atoms, ast_vec_t* owned,
-  conj_seen_t* seen, const alias_visit_t* visit, const alias_visit_t* tp_visit,
-  pass_opt_t* opt)
+  conj_seen_t* seen, const alias_visit_t* tp_visit, pass_opt_t* opt)
 {
   if(type == NULL)
     return;
 
   if(ast_id(type) == TK_TYPEALIASREF)
   {
-    ast_t* def = (ast_t*)ast_data(type);
+    // The second time sets `repeated` on the members, so the third time
+    // changes nothing.
+    size_t side = from_r_tp ? 1 : 0;
+    const void* ignored;
 
-    if(alias_visit_has(visit, def))
-      seen->stopped = true;
-    else if(def != NULL)
+    if(alias_memo_get(seen->twice[side], type, &ignored))
+      return;
+
+    ast_t* unfolded = typealias_unfold(type);
+
+    if(unfolded != NULL)
     {
-      // The second time sets `repeated` on the members, so the third time
-      // changes nothing.
-      size_t side = from_r_tp ? 1 : 0;
-      const void* ignored;
+      ast_vec_push(owned, unfolded);
+      bool stopped = seen->stopped;
+      seen->stopped = false;
+      collect_conjunction_atoms_rec(unfolded, is_r_side, from_r_tp, atoms,
+        owned, seen, tp_visit, opt);
 
-      if((seen->twice[side] != NULL) &&
-        alias_memo_get(seen->twice[side], type, &ignored))
-        return;
-
-      ast_t* unfolded = typealias_unfold(type);
-
-      if(unfolded != NULL)
+      // Somewhere else, an expansion that stopped can have more members.
+      if((ast_id(unfolded) == TK_ISECTTYPE) && !seen->stopped)
       {
-        ast_vec_push(owned, unfolded);
-        alias_visit_t next = { def, visit };
-        bool stopped = seen->stopped;
-        seen->stopped = false;
-        collect_conjunction_atoms_rec(unfolded, is_r_side, from_r_tp, atoms,
-          owned, seen, &next, tp_visit, opt);
-
-        // Somewhere else, an expansion that stopped can have more members.
-        if((ast_id(unfolded) == TK_ISECTTYPE) && !seen->stopped)
-        {
-          bool again = (seen->once[side] != NULL) &&
-            alias_memo_get(seen->once[side], type, &ignored);
-          alias_memo_t** memo = again ? &seen->twice[side] : &seen->once[side];
-
-          if(*memo == NULL)
-            *memo = alias_memo_create();
-
-          alias_memo_put(*memo, type, NULL);
-        }
-
-        seen->stopped = seen->stopped || stopped;
-        return;
+        bool again = alias_memo_get(seen->once[side], type, &ignored);
+        alias_memo_add(again ? &seen->twice[side] : &seen->once[side], type,
+          NULL);
       }
+
+      seen->stopped = seen->stopped || stopped;
+      return;
     }
   }
 
@@ -1613,7 +1693,7 @@ static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
 
         alias_visit_t next_tp = { root, tp_visit };
         collect_conjunction_atoms_rec(upper, is_r_side, from_r_tp || is_r_side,
-          atoms, owned, seen, visit, &next_tp, opt);
+          atoms, owned, seen, &next_tp, opt);
         return;
       }
     }
@@ -1624,7 +1704,7 @@ static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
     for(ast_t* child = ast_child(type); child != NULL;
       child = ast_sibling(child))
       collect_conjunction_atoms_rec(child, is_r_side, from_r_tp, atoms, owned,
-        seen, visit, tp_visit, opt);
+        seen, tp_visit, opt);
 
     return;
   }
@@ -1638,65 +1718,54 @@ static void collect_conjunction_atoms_rec(ast_t* type, bool is_r_side,
 // the number of members, so an alias to an intersection is completely expanded
 // at most twice.
 static void collect_conjunction_atoms(ast_t* type, bool is_r_side,
-  bool from_r_tp, conj_atom_vec_t* atoms, ast_vec_t* owned,
-  const alias_visit_t* visit, pass_opt_t* opt)
+  bool from_r_tp, conj_atom_vec_t* atoms, ast_vec_t* owned, pass_opt_t* opt)
 {
   conj_seen_t seen = { { NULL, NULL }, { NULL, NULL }, false };
   collect_conjunction_atoms_rec(type, is_r_side, from_r_tp, atoms, owned,
-    &seen, visit, NULL, opt);
+    &seen, NULL, opt);
 
   for(size_t i = 0; i < 2; i++)
   {
-    if(seen.once[i] != NULL)
-      alias_memo_free(seen.once[i]);
-
-    if(seen.twice[i] != NULL)
-      alias_memo_free(seen.twice[i]);
+    alias_memo_free(seen.once[i]);
+    alias_memo_free(seen.twice[i]);
   }
 }
 
-static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
-  bool b_from_r_tp, refute_cap_t cap_mode, bool* indet,
-  const alias_visit_t* visit, const refute_cycle_t* cycles, pass_opt_t* opt)
+// Computes a result for conjunction_unsatisfiable. An alias can contain itself
+// only in the type argument of a named type, and guard_refute, which compares
+// those, stops at a pair in `cycles`. The flatten pass rejects a type parameter
+// that is a member of its own constraint. One with no constraint, or in a loop
+// such as `X: Y, Y: X`, has no upper bound, so it isn't expanded.
+static bool compute_conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp,
+  ast_t* b, bool b_from_r_tp, conj_search_t* search, bool* indet,
+  pass_opt_t* opt)
 {
   if((a == NULL) && (b == NULL))
     return false;
 
   if((a != NULL) && (ast_id(a) == TK_TYPEALIASREF))
   {
-    ast_t* def = (ast_t*)ast_data(a);
+    ast_t* unfolded = typealias_unfold(a);
 
-    if((def != NULL) && !alias_visit_has(visit, def))
+    if(unfolded != NULL)
     {
-      ast_t* unfolded = typealias_unfold(a);
-
-      if(unfolded != NULL)
-      {
-        alias_visit_t next = { def, visit };
-        bool res = conjunction_unsatisfiable(unfolded, a_from_r_tp, b,
-          b_from_r_tp, cap_mode, indet, &next, cycles, opt);
-        ast_free_unattached(unfolded);
-        return res;
-      }
+      bool res = conjunction_unsatisfiable(unfolded, a_from_r_tp, b,
+        b_from_r_tp, search, indet, opt);
+      ast_free_unattached(unfolded);
+      return res;
     }
   }
 
   if((b != NULL) && (ast_id(b) == TK_TYPEALIASREF))
   {
-    ast_t* def = (ast_t*)ast_data(b);
+    ast_t* unfolded = typealias_unfold(b);
 
-    if((def != NULL) && !alias_visit_has(visit, def))
+    if(unfolded != NULL)
     {
-      ast_t* unfolded = typealias_unfold(b);
-
-      if(unfolded != NULL)
-      {
-        alias_visit_t next = { def, visit };
-        bool res = conjunction_unsatisfiable(a, a_from_r_tp, unfolded,
-          b_from_r_tp, cap_mode, indet, &next, cycles, opt);
-        ast_free_unattached(unfolded);
-        return res;
-      }
+      bool res = conjunction_unsatisfiable(a, a_from_r_tp, unfolded,
+        b_from_r_tp, search, indet, opt);
+      ast_free_unattached(unfolded);
+      return res;
     }
   }
 
@@ -1711,7 +1780,7 @@ static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
       bool child_indet = false;
 
       if(!conjunction_unsatisfiable(child, a_from_r_tp, b, b_from_r_tp,
-        cap_mode, &child_indet, visit, cycles, opt))
+        search, &child_indet, opt))
       {
         all_unsat = false;
 
@@ -1739,7 +1808,7 @@ static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
       bool child_indet = false;
 
       if(!conjunction_unsatisfiable(a, a_from_r_tp, child, b_from_r_tp,
-        cap_mode, &child_indet, visit, cycles, opt))
+        search, &child_indet, opt))
       {
         all_unsat = false;
 
@@ -1761,8 +1830,8 @@ static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
   conj_atom_vec_init(&atoms);
   ast_vec_init(&owned);
 
-  collect_conjunction_atoms(a, false, a_from_r_tp, &atoms, &owned, visit, opt);
-  collect_conjunction_atoms(b, true, b_from_r_tp, &atoms, &owned, visit, opt);
+  collect_conjunction_atoms(a, false, a_from_r_tp, &atoms, &owned, opt);
+  collect_conjunction_atoms(b, true, b_from_r_tp, &atoms, &owned, opt);
 
   bool unsat = false;
 
@@ -1786,8 +1855,8 @@ static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
             continue;
 
           if(conjunction_unsatisfiable(member, atoms.items[i].from_r_tp,
-            atoms.items[j].type, atoms.items[j].from_r_tp, cap_mode,
-            &member_indet, visit, cycles, opt))
+            atoms.items[j].type, atoms.items[j].from_r_tp, search,
+            &member_indet, opt))
             member_unsat = true;
         }
 
@@ -1821,8 +1890,7 @@ static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
         continue;
 
       if(atom_pair_unsatisfiable(atoms.items[i].type, atoms.items[i].from_r_tp,
-        atoms.items[j].type, atoms.items[j].from_r_tp, cap_mode, indet, visit,
-        cycles, opt))
+        atoms.items[j].type, atoms.items[j].from_r_tp, search, indet, opt))
         unsat = true;
     }
   }
@@ -1833,6 +1901,61 @@ static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
   conj_atom_vec_free(&atoms);
   ast_vec_free(&owned);
   return unsat;
+}
+
+// Whether `type`, which can be NULL, is an alias, a type parameter, a union or
+// an intersection.
+static bool has_conjunction_parts(ast_t* type)
+{
+  if(type == NULL)
+    return false;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TYPEALIASREF:
+    case TK_TYPEPARAMREF:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// Whether no type can be both `a` and `b`, with capabilities compared as
+// `search->cap_mode` says. A NULL `a` or `b` stands for any type. False can
+// also mean that it can't tell. Sets `indet` when a comparison that stopped
+// early could change a result of false. `indet` means nothing when the result is
+// true.
+static bool conjunction_unsatisfiable(ast_t* a, bool a_from_r_tp, ast_t* b,
+  bool b_from_r_tp, conj_search_t* search, bool* indet, pass_opt_t* opt)
+{
+  if(!has_conjunction_parts(a) && !has_conjunction_parts(b))
+    return compute_conjunction_unsatisfiable(a, a_from_r_tp, b, b_from_r_tp,
+      search, indet, opt);
+
+  conj_result_t key;
+  key.a = conj_type_key(search, a, a_from_r_tp);
+  key.b = conj_type_key(search, b, b_from_r_tp);
+  size_t index = HASHMAP_UNKNOWN;
+  conj_result_t* r = conj_results_get(&search->results, &key, &index);
+
+  if(r == NULL)
+  {
+    r = POOL_ALLOC(conj_result_t);
+    r->a = key.a;
+    r->b = key.b;
+    r->indet = false;
+    r->unsat = compute_conjunction_unsatisfiable(a, a_from_r_tp, b,
+      b_from_r_tp, search, &r->indet, opt);
+    conj_results_put(&search->results, r);
+  }
+
+  if(r->indet)
+    *indet = true;
+
+  return r->unsat;
 }
 
 static ast_t* extract_constraint_upper(ast_t* type,
@@ -1883,8 +2006,11 @@ static bool refute_by_conjunction(ast_t* l, ast_t* r, refute_cap_t cap_mode,
   bool l_owned = false;
   ast_t* l_upper = extract_constraint_upper(l, &l_owned, opt);
 
-  bool unsat = conjunction_unsatisfiable(l_upper, false, r, false, cap_mode,
-    indet, NULL, cycles, opt);
+  conj_search_t search;
+  conj_search_init(&search, cap_mode, cycles);
+  bool unsat = conjunction_unsatisfiable(l_upper, false, r, false, &search,
+    indet, opt);
+  conj_search_free(&search);
 
   if(l_owned)
     ast_free_unattached(l_upper);
@@ -4052,7 +4178,6 @@ static guard_rel_t guard_parts_unsatisfiable(ast_t** subs, ast_t** sups,
 }
 
 static ast_t* case_ref_make(ast_t* tp, pass_opt_t* opt);
-static bool is_own_constraint(ast_t* constraint, ast_t* tp);
 static void guard_alt_parts(ast_t* alt, ast_t* owner, ast_t* src_tps,
   ast_t* dst_tps, guard_parts_t* parts, pass_opt_t* opt);
 
@@ -4261,9 +4386,13 @@ static ast_t* closed_bounds(ast_t* bounds)
 
 static bool bounds_unsatisfiable(ast_t* bounds, pass_opt_t* opt)
 {
+  conj_search_t search;
+  conj_search_init(&search, REFUTE_CAP_CONSTRAINT, NULL);
   bool indet = false;
-  return conjunction_unsatisfiable(bounds, false, NULL, false,
-    REFUTE_CAP_CONSTRAINT, &indet, NULL, NULL, opt);
+  bool unsat = conjunction_unsatisfiable(bounds, false, NULL, false, &search,
+    &indet, opt);
+  conj_search_free(&search);
+  return unsat;
 }
 
 // Whether no type arguments satisfy all the clauses, going by the constraints
@@ -6727,14 +6856,6 @@ void guard_narrow_type(ast_t* type, ast_t* guard)
   }
 }
 
-// Whether `constraint` is the type parameter `tp` itself. That is the
-// constraint of a type parameter with no written one.
-static bool is_own_constraint(ast_t* constraint, ast_t* tp)
-{
-  return (ast_id(constraint) == TK_TYPEPARAMREF) &&
-    (typeparam_root((ast_t*)ast_data(constraint)) == typeparam_root(tp));
-}
-
 static spec_compat_t eqtype_compat_3val(ast_t* a, ast_t* b,
   subtype_check_t* check, pass_opt_t* opt)
 {
@@ -7051,14 +7172,13 @@ spec_compat_t guard_spec_compat_with_default(ast_t* spec,
 }
 
 static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
-  const alias_visit_t* visit, pass_opt_t* opt)
+  pass_opt_t* opt)
 {
   token_id c_caps[CAP_SPLIT_MAX];
   token_id c_ephs[CAP_SPLIT_MAX];
   int c_count = 0;
 
-  if(!guard_possible_caps_rec(constraint, c_caps, c_ephs, &c_count,
-    NULL, opt) ||
+  if(!guard_possible_caps(constraint, c_caps, c_ephs, &c_count, opt) ||
     (c_count == 0))
     return false;
 
@@ -7066,7 +7186,7 @@ static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
   ast_vec_t owned;
   conj_atom_vec_init(&atoms);
   ast_vec_init(&owned);
-  collect_conjunction_atoms(isect, false, false, &atoms, &owned, visit, opt);
+  collect_conjunction_atoms(isect, false, false, &atoms, &owned, opt);
 
   bool any_eph = false;
   bool any_capped_atom = false;
@@ -7077,8 +7197,8 @@ static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
     token_id a_ephs[CAP_SPLIT_MAX];
     int a_count = 0;
 
-    if(!guard_possible_caps_rec(atoms.items[i].type, a_caps, a_ephs, &a_count,
-      NULL, opt) || (a_count == 0))
+    if(!guard_possible_caps(atoms.items[i].type, a_caps, a_ephs, &a_count,
+      opt) || (a_count == 0))
       continue;
 
     any_capped_atom = true;
@@ -7125,8 +7245,8 @@ static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
         token_id a_ephs[CAP_SPLIT_MAX];
         int a_count = 0;
 
-        if(!guard_possible_caps_rec(atoms.items[i].type, a_caps, a_ephs,
-          &a_count, NULL, opt) || (a_count == 0))
+        if(!guard_possible_caps(atoms.items[i].type, a_caps, a_ephs,
+          &a_count, opt) || (a_count == 0))
           continue;
 
         bool in_atom = false;
@@ -7156,17 +7276,39 @@ static bool isect_violates_constraint_caps(ast_t* isect, ast_t* constraint,
   return violates;
 }
 
-// The alias references that one check for an unsatisfiable intersection has
-// looked at, each with the constraint that it was checked against.
-typedef struct unsat_checked_t
+// What an alias stands for, in a check for an unsatisfiable intersection.
+typedef struct unsat_todo_t
 {
-  ast_vec_t types;
-  ast_vec_t constraints;
-} unsat_checked_t;
+  ast_t* type;
+  ast_t* constraint;
 
+  // The type parameters whose constraints the alias is in.
+  astlist_t* roots;
+
+  struct unsat_todo_t* next;
+} unsat_todo_t;
+
+// One check for an unsatisfiable intersection.
+typedef struct unsat_check_t
+{
+  // The alias references found so far: the ones that have to fit the
+  // constraint, and the others.
+  alias_memo_t* constrained;
+  alias_memo_t* unconstrained;
+
+  // An alias can lead to thousands of references to itself with other type
+  // arguments. They are kept here, because following each one from the one
+  // before it could overflow the C stack.
+  unsat_todo_t* todo;
+
+  // The search that the intersections share.
+  conj_search_t conj;
+} unsat_check_t;
+
+// Whether `type` has an unsatisfiable intersection outside the aliases that it
+// refers to. Adds those to `check->todo`.
 static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
-  const alias_visit_t* visit, const alias_visit_t* tp_visit,
-  unsat_checked_t* checked, pass_opt_t* opt)
+  astlist_t* roots, unsat_check_t* check, pass_opt_t* opt)
 {
   if(type == NULL)
     return false;
@@ -7177,19 +7319,20 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
     {
       bool indet = false;
 
-      if(conjunction_unsatisfiable(type, false, NULL, false,
-        REFUTE_CAP_VALUE_INHABITED, &indet, visit, NULL, opt))
+      // No result is saved for the whole of `type`. The aliases in it are
+      // checked once, and a key for it costs more than it saves.
+      if(compute_conjunction_unsatisfiable(type, false, NULL, false,
+        &check->conj, &indet, opt))
         return true;
 
       if((constraint != NULL) &&
-        isect_violates_constraint_caps(type, constraint, visit, opt))
+        isect_violates_constraint_caps(type, constraint, opt))
         return true;
 
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(type_has_unsatisfiable_isect_rec(child, NULL, visit, tp_visit,
-          checked, opt))
+        if(type_has_unsatisfiable_isect_rec(child, NULL, roots, check, opt))
           return true;
       }
 
@@ -7201,8 +7344,8 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(type_has_unsatisfiable_isect_rec(child, constraint, visit, tp_visit,
-          checked, opt))
+        if(type_has_unsatisfiable_isect_rec(child, constraint, roots, check,
+          opt))
           return true;
       }
 
@@ -7214,8 +7357,7 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(type_has_unsatisfiable_isect_rec(child, NULL, visit, tp_visit,
-          checked, opt))
+        if(type_has_unsatisfiable_isect_rec(child, NULL, roots, check, opt))
           return true;
       }
 
@@ -7225,10 +7367,8 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
     case TK_ARROW:
     {
       AST_GET_CHILDREN(type, left, right);
-      return type_has_unsatisfiable_isect_rec(left, NULL, visit, tp_visit,
-          checked, opt) ||
-        type_has_unsatisfiable_isect_rec(right, NULL, visit, tp_visit,
-          checked, opt);
+      return type_has_unsatisfiable_isect_rec(left, NULL, roots, check, opt) ||
+        type_has_unsatisfiable_isect_rec(right, NULL, roots, check, opt);
     }
 
     case TK_NOMINAL:
@@ -7238,8 +7378,7 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
       for(ast_t* arg = ast_child(typeargs); arg != NULL;
         arg = ast_sibling(arg))
       {
-        if(type_has_unsatisfiable_isect_rec(arg, NULL, visit, tp_visit,
-          checked, opt))
+        if(type_has_unsatisfiable_isect_rec(arg, NULL, roots, check, opt))
           return true;
       }
 
@@ -7248,34 +7387,33 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
 
     case TK_TYPEALIASREF:
     {
-      ast_t* def = (ast_t*)ast_data(type);
+      // An alias can name the same alias in more than one way, so without
+      // this, the work doubles with each level. This also ends the check of an
+      // alias that names itself in the type argument of a named type.
+      alias_memo_t** memo = (constraint != NULL) ? &check->constrained :
+        &check->unconstrained;
+      const void* ignored;
 
-      if((def == NULL) || alias_visit_has(visit, def))
+      if(alias_memo_get(*memo, type, &ignored))
         return false;
 
-      // An alias can name the same alias in more than one way, so without
-      // this, the work doubles with each level. A reference that was checked
-      // before had no such intersection, or the check would have ended.
-      for(size_t i = 0; i < checked->types.count; i++)
-      {
-        if((checked->constraints.items[i] == constraint) &&
-          guard_same_tree(checked->types.items[i], type, NULL))
-          return false;
-      }
-
-      ast_vec_push(&checked->types, ast_dup(type));
-      ast_vec_push(&checked->constraints, constraint);
-
+      alias_memo_add(memo, type, NULL);
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
         return false;
 
-      alias_visit_t next = { def, visit };
-      bool res = type_has_unsatisfiable_isect_rec(unfolded, constraint, &next,
-        tp_visit, checked, opt);
-      ast_free_unattached(unfolded);
-      return res;
+      unsat_todo_t* todo = POOL_ALLOC(unsat_todo_t);
+      todo->type = unfolded;
+      todo->constraint = constraint;
+      todo->roots = NULL;
+
+      for(astlist_t* r = roots; r != NULL; r = astlist_next(r))
+        todo->roots = astlist_push(todo->roots, astlist_data(r));
+
+      todo->next = check->todo;
+      check->todo = todo;
+      return false;
     }
 
     case TK_TYPEPARAMREF:
@@ -7283,7 +7421,7 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
       ast_t* def = (ast_t*)ast_data(type);
       ast_t* root = (def != NULL) ? typeparam_root(def) : NULL;
 
-      if((root == NULL) || alias_visit_has(tp_visit, root))
+      if((root == NULL) || (astlist_find(roots, root) != NULL))
         return false;
 
       bool u_owned = false;
@@ -7292,9 +7430,10 @@ static bool type_has_unsatisfiable_isect_rec(ast_t* type, ast_t* constraint,
       if((upper == NULL) || (upper == type))
         return false;
 
-      alias_visit_t next_tp = { root, tp_visit };
-      bool res = type_has_unsatisfiable_isect_rec(upper, constraint, visit,
-        &next_tp, checked, opt);
+      roots = astlist_push(roots, root);
+      bool res = type_has_unsatisfiable_isect_rec(upper, constraint, roots,
+        check, opt);
+      astlist_pop(roots, &root);
 
       if(u_owned)
         ast_free_unattached(upper);
@@ -7312,17 +7451,31 @@ bool guard_type_has_unsatisfiable_isect(ast_t* type, ast_t* constraint,
 {
   bool saved_comparing = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
-  unsat_checked_t checked;
-  ast_vec_init(&checked.types);
-  ast_vec_init(&checked.constraints);
-  bool res = type_has_unsatisfiable_isect_rec(type, constraint, NULL, NULL,
-    &checked, opt);
+  unsat_check_t check;
+  check.constrained = NULL;
+  check.unconstrained = NULL;
+  check.todo = NULL;
+  conj_search_init(&check.conj, REFUTE_CAP_VALUE_INHABITED, NULL);
+  bool res = type_has_unsatisfiable_isect_rec(type, constraint, NULL, &check,
+    opt);
 
-  for(size_t i = 0; i < checked.types.count; i++)
-    ast_free_unattached(checked.types.items[i]);
+  while(check.todo != NULL)
+  {
+    unsat_todo_t* todo = check.todo;
+    check.todo = todo->next;
 
-  ast_vec_free(&checked.types);
-  ast_vec_free(&checked.constraints);
+    if(!res)
+      res = type_has_unsatisfiable_isect_rec(todo->type, todo->constraint,
+        todo->roots, &check, opt);
+
+    ast_free_unattached(todo->type);
+    astlist_free(todo->roots);
+    POOL_FREE(unsat_todo_t, todo);
+  }
+
+  alias_memo_free(check.constrained);
+  alias_memo_free(check.unconstrained);
+  conj_search_free(&check.conj);
   opt->check.comparing_methods = saved_comparing;
   return res;
 }

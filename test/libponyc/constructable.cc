@@ -899,7 +899,8 @@ INSTANTIATE_TEST_SUITE_P(BothOrders, ConstructableUnionTest,
     ::testing::Bool()));
 
 
-// Each alias stands for Make val alone, so a constructor can be called on A.
+// Each alias stands for Make val alone or in an intersection, so a constructor
+// can be called on A.
 class ConstructableAliasTest : public ConstructableTest,
   public ::testing::WithParamInterface<const char*>
 {};
@@ -915,6 +916,10 @@ TEST_P(ConstructableAliasTest, HasConstructorCalls)
     "type First[X: Any val, Y: Any val] is Second[Y, X]\n",
     "type Default[X: Any val, Y: Any val = X] is Y\n",
     "type InnerDefault[X: Any val, Y: Any val = Id[X]] is Default[Y]\n",
+    "type Both[X: Any val, Y: Any val] is (X & Y)\n",
+    "type BothIds[X: Any val, Y: Any val] is (Id[X] & Id[Y])\n",
+    "type DefaultBoth[X: Any val, Y: Any val, Z: Any val = (X & Y)] is Z\n",
+    "type DefaultMake[X: Any val, Y: Any val = Make val] is Y\n",
     std::string("class D\n"
     "  fun make[A: ") + GetParam() + "](x: A): A => A.create()\n",
     MAIN
@@ -936,7 +941,16 @@ INSTANTIATE_TEST_SUITE_P(Aliases, ConstructableAliasTest,
     "First[Make val, Any val]",
     "Default[Make val]",
     "Default[(Make val | Make val), Make val]",
-    "InnerDefault[Make val]"));
+    "InnerDefault[Make val]",
+    "Both[Make val, Any val]",
+    "Both[Any val, Make val]",
+    "(Id[Any val] & Id[Make val])",
+    "(Id[Make val] & Id[Any val])",
+    "BothIds[Make val, Any val]",
+    "BothIds[Any val, Make val]",
+    "DefaultBoth[Make val, Any val]",
+    "DefaultBoth[Any val, Make val]",
+    "DefaultMake[Any val]"));
 
 
 TEST_F(ConstructableTest, DefaultUnionInLiteralDoesntNeedConcrete)
