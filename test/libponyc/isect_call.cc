@@ -755,26 +755,26 @@ TEST_F(IsectCallTest, ConstructorOnRepeatedTypes)
 
 TEST_F(IsectCallTest, ConstructorOfATypeParameterInALoop)
 {
-  // Where `A <: B` holds, A and B have each other as constraints. The search
-  // for a total constructor comes to B from A, before it gets to I2, so it
-  // finds none for B there. B has one where X names it.
+  // Where `A <: C` holds, the constraints go from A to C, to B, and back to A.
+  // The search for a total constructor comes to C from A, before it gets to
+  // I2, so it finds none for C there. C has one where X names it.
   DO(test_compile(
     "interface I1\n  new create()?\n  fun one()\n"
     "interface I2\n  new create()\n  fun two()\n"
     "interface J\n  fun j()\n"
     "interface K\n  fun k()\n"
     "primitive P\n"
-    "  fun f[A: I1 ref, B: A,\n"
-    "    X: (I1 ref & ((A & J ref) | (B & K ref)))]() =>\n"
-    "    iftype A <: B then\n"
+    "  fun f[A: I1 ref, B: A, C: B,\n"
+    "    X: (I1 ref & ((A & J ref) | (C & K ref)))]() =>\n"
+    "    iftype A <: C then\n"
     "      iftype A <: I2 ref then X.create(); None end\n"
     "    end\n", "verify"));
 }
 
 TEST_F(IsectCallTest, ConstructorOnRepeatedTypesNextToALoop)
 {
-  // Where `X <: B` holds, X and B have each other as constraints. That says
-  // nothing about T40, which has only partial constructors.
+  // Where `X <: A` holds, the constraints go from A to B, to X, and back to A.
+  // That says nothing about T40, which has only partial constructors.
   std::string src =
     "interface I1\n  new create()?\n  fun one()\n"
     "interface I2\n  new create()?\n  fun two()\n" +
@@ -782,14 +782,15 @@ TEST_F(IsectCallTest, ConstructorOnRepeatedTypesNextToALoop)
       "(% & (I1 ref & %))", 40) +
     "\nprimitive P\n"
     "  fun f[X: I1 ref, B: X, A: (B & T40)]() ? =>\n"
-    "    iftype X <: B then A.create()?; None end\n";
+    "    iftype X <: A then A.create()?; None end\n";
 
   DO(test_compile(src.c_str(), "verify"));
 }
 
 TEST_F(IsectCallTest, ConstructorOnRepeatedTypesAboveALoop)
 {
-  // As above, but every T leads to the loop of X and B.
+  // Where `X <: B` holds, X and B have each other as constraints. Every T
+  // leads to that loop.
   std::string src =
     "interface I1\n  new create()?\n  fun one()\n"
     "interface I2\n  new create()?\n  fun two()\n"
