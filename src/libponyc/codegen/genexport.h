@@ -41,10 +41,11 @@ void genexport_each(ast_t* module, c_export_fn fn, void* arg, pass_opt_t* opt);
  * package with exports. The program's own exports also get a header in the
  * output directory, for C code that ponyc doesn't compile.
  *
- * Reports an error and returns false if a declaration can't be exported, if
- * names in the headers of one package clash, or if a header can't be written.
- * If a declaration can't be exported, it writes no headers, and
- * headers from an earlier compile stay.
+ * Reports an error and returns false if a declaration can't be exported, if an
+ * export has the same name as a C function that the program declares, if names
+ * in the headers of one package clash, or if a header can't be written. In the
+ * first two cases it writes no headers, and headers from an earlier compile
+ * stay.
  */
 bool genexport_header(ast_t* program, pass_opt_t* opt);
 
