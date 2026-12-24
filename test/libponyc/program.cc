@@ -37,6 +37,47 @@ TEST(ProgramTest, PackageID)
 }
 
 
+TEST(ProgramTest, MethodSources)
+{
+  ast_t* prog = ast_blank(TK_PROGRAM);
+  ast_t* method = ast_blank(TK_FUN);
+  ast_t* entry = ast_blank(TK_NOMINAL);
+  ast_t* first = ast_blank(TK_FUN);
+  ast_t* second = ast_blank(TK_FUN);
+
+  ASSERT_EQ((void*)NULL, program_method_sources(prog, method));
+
+  program_set_method_source(prog, method, entry, first, false);
+  program_add_method_source(prog, method, entry, second, true);
+  method_source_t* s = program_method_sources(prog, method);
+  ASSERT_NE((void*)NULL, s);
+  ASSERT_EQ(entry, s->entry);
+  ASSERT_EQ(first, s->member);
+  ASSERT_FALSE(s->body);
+  ASSERT_NE((void*)NULL, s->next);
+  ASSERT_EQ(second, s->next->member);
+  ASSERT_TRUE(s->next->body);
+  ASSERT_EQ((void*)NULL, s->next->next);
+
+  // Setting a source replaces both.
+  program_set_method_source(prog, method, entry, second, false);
+  s = program_method_sources(prog, method);
+  ASSERT_NE((void*)NULL, s);
+  ASSERT_EQ(second, s->member);
+  ASSERT_FALSE(s->body);
+  ASSERT_EQ((void*)NULL, s->next);
+
+  program_remove_method_sources(prog, method);
+  ASSERT_EQ((void*)NULL, program_method_sources(prog, method));
+
+  ast_free(second);
+  ast_free(first);
+  ast_free(entry);
+  ast_free(method);
+  ast_free(prog);
+}
+
+
 TEST(ProgramTest, NoLibs)
 {
   ast_t* prog = ast_blank(TK_PROGRAM);

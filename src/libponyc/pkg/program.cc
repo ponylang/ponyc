@@ -35,31 +35,39 @@ DECLARE_HASHMAP(template_map, template_map_t, template_t);
 DEFINE_HASHMAP(template_map, template_map_t, template_t, template_hash,
   template_cmp, template_free);
 
-// Map from an attached inherited method to its original written method.
-typedef struct provided_origin_t
+typedef struct method_sources_t
 {
   ast_t* method;
-  ast_t* origin;
-} provided_origin_t;
+  method_source_t* sources;
+} method_sources_t;
 
-static size_t provided_origin_hash(provided_origin_t* e)
+static size_t method_sources_hash(method_sources_t* e)
 {
   return ponyint_hash_ptr(e->method);
 }
 
-static bool provided_origin_cmp(provided_origin_t* a, provided_origin_t* b)
+static bool method_sources_cmp(method_sources_t* a, method_sources_t* b)
 {
   return a->method == b->method;
 }
 
-static void provided_origin_free(provided_origin_t* e)
+static void method_sources_free(method_sources_t* e)
 {
-  POOL_FREE(provided_origin_t, e);
+  method_source_t* s = e->sources;
+
+  while(s != NULL)
+  {
+    method_source_t* next = s->next;
+    POOL_FREE(method_source_t, s);
+    s = next;
+  }
+
+  POOL_FREE(method_sources_t, e);
 }
 
-DECLARE_HASHMAP(provided_origin_map, provided_origin_map_t, provided_origin_t);
-DEFINE_HASHMAP(provided_origin_map, provided_origin_map_t, provided_origin_t,
-  provided_origin_hash, provided_origin_cmp, provided_origin_free);
+DECLARE_HASHMAP(method_sources_map, method_sources_map_t, method_sources_t);
+DEFINE_HASHMAP(method_sources_map, method_sources_map_t, method_sources_t,
+  method_sources_hash, method_sources_cmp, method_sources_free);
 
 typedef struct ast_ptr_entry_t
 {
@@ -303,7 +311,7 @@ typedef struct program_t
   astlist_t* default_checks;
 
   template_map_t templates;
-  provided_origin_map_t provided_origins;
+  method_sources_map_t method_sources;
   ast_ptr_set_t local_methods;
   ast_ptr_set_t simplified_entities;
   member_simplify_map_t member_simplified;
@@ -372,7 +380,7 @@ program_t* program_create()
   p->completeness_failed = false;
   p->default_checks = NULL;
   template_map_init(&p->templates, 64);
-  provided_origin_map_init(&p->provided_origins, 64);
+  method_sources_map_init(&p->method_sources, 64);
   ast_ptr_set_init(&p->local_methods, 64);
   ast_ptr_set_init(&p->simplified_entities, 32);
   member_simplify_map_init(&p->member_simplified, 64);
@@ -399,7 +407,7 @@ void program_free(program_t* program)
   astlist_free(program->deferred);
   astlist_free(program->default_checks);
   template_map_destroy(&program->templates);
-  provided_origin_map_destroy(&program->provided_origins);
+  method_sources_map_destroy(&program->method_sources);
   ast_ptr_set_destroy(&program->local_methods);
   ast_ptr_set_destroy(&program->simplified_entities);
   member_simplify_map_destroy(&program->member_simplified);
@@ -1056,41 +1064,66 @@ void program_remove_template(ast_t* anchor, ast_t* method)
 }
 
 
-void program_set_provided_origin(ast_t* anchor, ast_t* method, ast_t* origin)
+static method_source_t* make_method_source(ast_t* entry, ast_t* member,
+  bool body)
 {
-  program_t* p = program_of(anchor);
-  provided_origin_t* e = POOL_ALLOC(provided_origin_t);
-  e->method = method;
-  e->origin = origin;
-  provided_origin_t* prev = provided_origin_map_put(&p->provided_origins, e);
-
-  if(prev != NULL)
-    provided_origin_free(prev);
+  method_source_t* s = POOL_ALLOC(method_source_t);
+  s->entry = entry;
+  s->member = member;
+  s->body = body;
+  s->next = NULL;
+  return s;
 }
 
 
-ast_t* program_provided_origin(ast_t* anchor, ast_t* method)
+void program_set_method_source(ast_t* anchor, ast_t* method, ast_t* entry,
+  ast_t* member, bool body)
 {
   program_t* p = program_of(anchor);
-  provided_origin_t key;
+  method_sources_t* e = POOL_ALLOC(method_sources_t);
+  e->method = method;
+  e->sources = make_method_source(entry, member, body);
+  method_sources_t* prev = method_sources_map_put(&p->method_sources, e);
+
+  if(prev != NULL)
+    method_sources_free(prev);
+}
+
+
+void program_add_method_source(ast_t* anchor, ast_t* method, ast_t* entry,
+  ast_t* member, bool body)
+{
+  method_source_t* s = program_method_sources(anchor, method);
+  pony_assert(s != NULL);
+
+  while(s->next != NULL)
+    s = s->next;
+
+  s->next = make_method_source(entry, member, body);
+}
+
+
+method_source_t* program_method_sources(ast_t* anchor, ast_t* method)
+{
+  program_t* p = program_of(anchor);
+  method_sources_t key;
   key.method = method;
   size_t index = HASHMAP_UNKNOWN;
-  provided_origin_t* e = provided_origin_map_get(&p->provided_origins, &key,
+  method_sources_t* e = method_sources_map_get(&p->method_sources, &key,
     &index);
-  return (e == NULL) ? NULL : e->origin;
+  return (e == NULL) ? NULL : e->sources;
 }
 
 
-void program_remove_provided_origin(ast_t* anchor, ast_t* method)
+void program_remove_method_sources(ast_t* anchor, ast_t* method)
 {
   program_t* p = program_of(anchor);
-  provided_origin_t key;
+  method_sources_t key;
   key.method = method;
-  provided_origin_t* prev = provided_origin_map_remove(&p->provided_origins,
-    &key);
+  method_sources_t* prev = method_sources_map_remove(&p->method_sources, &key);
 
   if(prev != NULL)
-    provided_origin_free(prev);
+    method_sources_free(prev);
 }
 
 
