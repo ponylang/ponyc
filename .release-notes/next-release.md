@@ -12247,7 +12247,7 @@ type A2 is (A1 & A1)
 
 Each level took about four times as long as the one below it, and a method with an `A13` parameter took 45 seconds to compile. It now takes about a second.
 
-Very deep aliases are still slow: past that depth, each level takes about twice as long as the one below it. A `match` on a type like this, or a type parameter constraint that uses one, still takes about four times as long for each level.
+Very deep aliases are still slow in some uses, such as when the program calls the method: past that depth, each level takes about twice as long as the one below it. A `match` on a type like this, or a type parameter constraint that uses one, still takes about four times as long for each level.
 
 ## Fix field initialisers using the type parameters of constructors
 

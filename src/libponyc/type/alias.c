@@ -308,12 +308,117 @@ static ast_t* consume_single(ast_t* type, token_id ccap, eph_rule_t rule,
   return type;
 }
 
+static ast_t* alias_impl(ast_t* type, bool keep_ephemeral, pass_opt_t* opt);
+
+// `seen` in alias_members has the address of this for an alias whose members
+// changed.
+static const char members_changed = 0;
+
+// Aliases each member of the union or intersection `type` and appends it to
+// `r_type`, which is the same kind of type. `last` is the last member of
+// `r_type`, or NULL. A nested type of that kind, or an alias to one, adds its
+// own members instead if any of them changes. Sets `changed` if any member
+// changes. Returns false if a type alias can't be unfolded.
+// `seen` records, for each alias to a nested type of that kind, whether its
+// members changed. If the alias repeats, changed members aren't added again,
+// and an unchanged alias is added again as it is.
+static bool alias_members(ast_t* type, ast_t* r_type, ast_t** last,
+  alias_memo_t* seen, bool keep_ephemeral, bool* changed, pass_opt_t* opt)
+{
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* member = child;
+
+    if(ast_id(child) == TK_TYPEALIASREF)
+    {
+      const void* found;
+
+      if(alias_memo_get(seen, child, &found))
+      {
+        if(found == &members_changed)
+          *changed = true;
+        else
+          ast_list_append(r_type, last, child);
+
+        continue;
+      }
+
+      member = typealias_unfold(child);
+
+      if(member == NULL)
+        return false;
+    }
+
+    bool ok = true;
+
+    if(ast_id(member) == ast_id(r_type))
+    {
+      ast_t* nested = ast_from(type, ast_id(type));
+      ast_t* nested_last = NULL;
+      bool nested_changed = false;
+      ok = alias_members(member, nested, &nested_last, seen, keep_ephemeral,
+        &nested_changed, opt);
+
+      if(nested_changed)
+      {
+        *changed = true;
+
+        for(ast_t* m = ast_pop(nested); m != NULL; m = ast_pop(nested))
+          ast_list_append(r_type, last, m);
+      } else {
+        ast_list_append(r_type, last, child);
+      }
+
+      if(member != child)
+        alias_memo_put(seen, child, nested_changed ? &members_changed : NULL);
+
+      ast_free_unattached(nested);
+    } else {
+      ast_t* aliased = alias_impl(member, keep_ephemeral, opt);
+      ok = aliased != NULL;
+
+      if(ok && (aliased != member))
+      {
+        *changed = true;
+        ast_list_append(r_type, last, aliased);
+      } else if(ok) {
+        ast_list_append(r_type, last, child);
+      }
+    }
+
+    if(member != child)
+      ast_free_unattached(member);
+
+    if(!ok)
+      return false;
+  }
+
+  return true;
+}
+
 static ast_t* alias_impl(ast_t* type, bool keep_ephemeral, pass_opt_t* opt)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
     case TK_ISECTTYPE:
+    {
+      ast_t* r_type = ast_from(type, ast_id(type));
+      alias_memo_t* seen = alias_memo_create();
+      ast_t* last = NULL;
+      bool changed = false;
+      bool ok = alias_members(type, r_type, &last, seen, keep_ephemeral,
+        &changed, opt);
+      alias_memo_free(seen);
+
+      if(ok && changed)
+        return r_type;
+
+      ast_free_unattached(r_type);
+      return ok ? type : NULL;
+    }
+
     case TK_TUPLETYPE:
     {
       // Alias each element, returning type unchanged if no element changes.
@@ -835,6 +940,67 @@ static ast_t* consume_unmodified_arrow(ast_t* type, token_id cap,
   return ast_from_arrow(type, left, r_right);
 }
 
+// Consumes each member of the union or intersection `type` and appends it to
+// `r_type`, which is the same kind of type. `last` is the last member of
+// `r_type`, or NULL. A nested type of that kind, or an alias to one, adds its
+// own members instead. Returns false if a member can't be consumed or a type
+// alias can't be unfolded.
+// `seen` has the aliases to nested types of that kind, which add nothing when
+// they repeat. Other aliases aren't in it: a member that repeats in an
+// intersection has to stay, because is_isect_compatible checks it against
+// itself. Unions follow the same rule.
+static bool consume_members(ast_t* type, ast_t* r_type, ast_t** last,
+  alias_memo_t* seen, token_id cap, eph_rule_t rule, ast_t* pos,
+  pass_opt_t* opt)
+{
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* member = child;
+
+    if(ast_id(child) == TK_TYPEALIASREF)
+    {
+      const void* ignored;
+
+      if(alias_memo_get(seen, child, &ignored))
+        continue;
+
+      member = typealias_unfold(child);
+
+      if(member == NULL)
+        return false;
+    }
+
+    bool ok = true;
+
+    if(ast_id(member) == ast_id(r_type))
+    {
+      if(member != child)
+        alias_memo_put(seen, child, NULL);
+
+      ok = consume_members(member, r_type, last, seen, cap, rule, pos, opt);
+    } else {
+      ast_t* consumed = consume_type_rule(member, cap, rule, pos, opt);
+      ok = consumed != NULL;
+
+      if(ok)
+        ast_list_append(r_type, last, consumed);
+
+      // `r_type` owns `member` now, so don't free it.
+      if(consumed == member)
+        member = child;
+    }
+
+    if(member != child)
+      ast_free_unattached(member);
+
+    if(!ok)
+      return false;
+  }
+
+  return true;
+}
+
 static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
   ast_t* pos, pass_opt_t* opt)
 {
@@ -852,6 +1018,22 @@ static ast_t* consume_type_rule(ast_t* type, token_id cap, eph_rule_t rule,
     }
     // fall-through
     case TK_UNIONTYPE:
+    {
+      ast_t* r_type = ast_from(type, ast_id(type));
+      alias_memo_t* seen = alias_memo_create();
+      ast_t* last = NULL;
+      bool ok = consume_members(type, r_type, &last, seen, cap, rule, pos, opt);
+      alias_memo_free(seen);
+
+      if(!ok)
+      {
+        ast_free_unattached(r_type);
+        return NULL;
+      }
+
+      return r_type;
+    }
+
     case TK_TUPLETYPE:
     {
       // Consume each element.

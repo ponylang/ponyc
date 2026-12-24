@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 #include <type/alias.h>
+#include <type/assemble.h>
 #include <type/cap.h>
 #include <type/compattype.h>
+#include <type/subtype.h>
 #include <type/typealias.h>
 #include <ast/ast.h>
 
@@ -2243,10 +2245,10 @@ TEST_F(AliasTest, UnionAliasReportsErrorOnceInMemberThatFoldKeeps)
 }
 
 
-// Aliases where each one refers to both aliases of the level below, with
-// `bottom_a` as the body of A0 and `bottom_b` as the body of B0: 2^depth paths
-// from A<depth> to them.
-static std::string isect_fan_out(int depth, const char* bottom_a,
+// Aliases where each one combines both aliases of the level below with `op`,
+// with `bottom_a` as the body of A0 and `bottom_b` as the body of B0: 2^depth
+// paths from A<depth> to them.
+static std::string fan_out(const char* op, int depth, const char* bottom_a,
   const char* bottom_b, const char* use)
 {
   std::string src = std::string("trait T1\ntrait T2\ntrait T3\n") +
@@ -2256,11 +2258,17 @@ static std::string isect_fan_out(int depth, const char* bottom_a,
   {
     std::string n = std::to_string(i);
     std::string p = std::to_string(i - 1);
-    src += "type A" + n + " is (A" + p + " & B" + p + ")\n";
-    src += "type B" + n + " is (B" + p + " & A" + p + ")\n";
+    src += "type A" + n + " is (A" + p + " " + op + " B" + p + ")\n";
+    src += "type B" + n + " is (B" + p + " " + op + " A" + p + ")\n";
   }
 
   return src + use;
+}
+
+static std::string isect_fan_out(int depth, const char* bottom_a,
+  const char* bottom_b, const char* use)
+{
+  return fan_out("&", depth, bottom_a, bottom_b, use);
 }
 
 
@@ -2283,17 +2291,290 @@ TEST_F(AliasTest, IsectCompatibleOnRepeatedAliasesInBoundedTime)
 
 TEST_F(AliasTest, IsectCompatibleOnExpandedRepeats)
 {
-  // consume_type leaves no alias in the type, so it has 2^16 members, and only
-  // two of them are different.
-  std::string src = isect_fan_out(15, "(T1 val & T2 val)", "(T2 val & T1 val)",
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
     "interface Test\n"
-    "  fun z(fan_out: A15)");
+    "  fun z(t1: T1 val, t2: T2 val)";
 
-  DO(test_compile(src.c_str(), "flatten"));
-  ast_t* expanded = consume_type(type_of("fan_out"), TK_NONE, true, NULL, &opt);
-  ASSERT_ID(TK_ISECTTYPE, expanded);
+  DO(test_compile(src, "flatten"));
+  ast_t* expanded = ast_from(type_of("t1"), TK_ISECTTYPE);
+
+  for(int i = 0; i < (1 << 15); i++)
+  {
+    ast_add(expanded, type_of("t1"));
+    ast_add(expanded, type_of("t2"));
+  }
+
   ASSERT_TRUE(is_isect_compatible(expanded, true, &opt));
   ast_free_unattached(expanded);
+}
+
+
+TEST_F(AliasTest, ConsumeRepeatedAliasesOnce)
+{
+  // A1 and B1 each add their members once. Both name A0 and B0. Each of those
+  // is an alias to one trait, not to a union or intersection, so it isn't
+  // dropped.
+  for(const char* op : {"|", "&"})
+  {
+    std::string src = fan_out(op, 40, "T1 val", "T2 val",
+      "interface Test\n"
+      "  fun z(fan_out: A40)");
+
+    DO(test_compile(src.c_str(), "flatten"));
+    ast_t* consumed = consume_type(type_of("fan_out"), TK_NONE, true, NULL,
+      &opt);
+    ASSERT_NE((void*)NULL, consumed);
+    ASSERT_EQ((size_t)4, ast_childcount(consumed));
+
+    const char* names[] = {"T1", "T2", "T2", "T1"};
+    size_t i = 0;
+
+    for(ast_t* m = ast_child(consumed); m != NULL; m = ast_sibling(m))
+    {
+      ASSERT_ID(TK_NOMINAL, m);
+      ASSERT_STREQ(names[i++], ast_name(ast_childidx(m, 1)));
+      ASSERT_EQ(TK_EPHEMERAL, type_eph(m));
+    }
+
+    ast_free_unattached(consumed);
+  }
+}
+
+
+TEST_F(AliasTest, AliasRepeatedAliasesOnce)
+{
+  for(const char* op : {"|", "&"})
+  {
+    std::string src = fan_out(op, 40, "T1 iso", "T2 iso",
+      "interface Test\n"
+      "  fun z(fan_out: A40)");
+
+    DO(test_compile(src.c_str(), "flatten"));
+    ast_t* aliased = alias(type_of("fan_out"), &opt);
+    ASSERT_NE((void*)NULL, aliased);
+    ASSERT_EQ((size_t)4, ast_childcount(aliased));
+
+    const char* names[] = {"T1", "T2", "T2", "T1"};
+    size_t i = 0;
+
+    for(ast_t* m = ast_child(aliased); m != NULL; m = ast_sibling(m))
+    {
+      ASSERT_ID(TK_NOMINAL, m);
+      ASSERT_STREQ(names[i++], ast_name(ast_childidx(m, 1)));
+      ASSERT_EQ(TK_ALIASED, type_eph(m));
+    }
+
+    ast_free_unattached(aliased);
+  }
+}
+
+
+TEST_F(AliasTest, AliasOfUnchangedRepeatedAliases)
+{
+  for(const char* op : {"|", "&"})
+  {
+    std::string src = fan_out(op, 40, "T1 val", "T2 val",
+      "interface Test\n"
+      "  fun z(fan_out: A40, pair: (A40, B40))");
+
+    DO(test_compile(src.c_str(), "flatten"));
+    ASSERT_EQ(type_of("fan_out"), alias(type_of("fan_out"), &opt));
+    ASSERT_EQ(type_of("pair"), alias(type_of("pair"), &opt));
+  }
+}
+
+
+TEST_F(AliasTest, AliasOfChangedAndUnchangedAliases)
+{
+  // N doesn't change, so its name stays. U changes, so its members replace it.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "type N is (T1 val | T2 val)\n"
+    "type U is (N | T3 iso)\n"
+    "interface Test\n"
+    "  fun z(x: (U | N | U))";
+
+  DO(test_compile(src, "flatten"));
+  ast_t* aliased = alias(type_of("x"), &opt);
+  ASSERT_ID(TK_UNIONTYPE, aliased);
+  ASSERT_STREQ("(N | T3 iso! | N)", ast_print_type(aliased, opt.strtab));
+  ast_free_unattached(aliased);
+}
+
+
+TEST_F(AliasTest, RepeatedAliasKeepsItsModifiers)
+{
+  // `U iso`, `U ref` and `U val` are different references, so each adds its
+  // members.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "type U is (T1 | T2)\n"
+    "interface Test\n"
+    "  fun z(x: (U iso | U ref | U val | U ref))";
+
+  DO(test_compile(src, "flatten"));
+  ast_t* consumed = consume_type(type_of("x"), TK_NONE, true, NULL, &opt);
+  ASSERT_ID(TK_UNIONTYPE, consumed);
+  ASSERT_STREQ("(T1 iso^ | T2 iso^ | T1 ref^ | T2 ref^ | T1 val^ | T2 val^)",
+    ast_print_type(consumed, opt.strtab));
+  ast_free_unattached(consumed);
+
+  // Only `U iso` changes.
+  ast_t* aliased = alias(type_of("x"), &opt);
+  ASSERT_ID(TK_UNIONTYPE, aliased);
+  ASSERT_STREQ("(T1 iso! | T2 iso! | U ref | U val | U ref)",
+    ast_print_type(aliased, opt.strtab));
+  ast_free_unattached(aliased);
+}
+
+
+TEST_F(AliasTest, NestedTypeOfTheOtherKindStaysNested)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "type I is (T1 iso & T2 iso)\n"
+    "interface Test\n"
+    "  fun z(x: (I | T3 iso | I))";
+
+  DO(test_compile(src, "flatten"));
+  ast_t* consumed = consume_type(type_of("x"), TK_NONE, true, NULL, &opt);
+  ASSERT_NE((void*)NULL, consumed);
+  ASSERT_STREQ("((T1 iso^ & T2 iso^) | T3 iso^ | (T1 iso^ & T2 iso^))",
+    ast_print_type(consumed, opt.strtab));
+  ast_free_unattached(consumed);
+
+  ast_t* aliased = alias(type_of("x"), &opt);
+  ASSERT_NE((void*)NULL, aliased);
+  ASSERT_STREQ("((T1 iso! & T2 iso!) | T3 iso! | (T1 iso! & T2 iso!))",
+    ast_print_type(aliased, opt.strtab));
+  ast_free_unattached(aliased);
+}
+
+
+TEST_F(AliasTest, ConsumeRejectsMemberOfNestedAlias)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "type First is (T1 iso! | T2 val)\n"
+    "type Last is (T2 val | T1 iso!)\n"
+    "type Good is (T1 val | T2 val)\n"
+    "interface Test\n"
+    "  fun z(first: (First | T2 val), last: (T2 val | Last),\n"
+    "    after: (Good | (Good | Last)), good: (Good | (Good | T2 val)))";
+
+  DO(test_compile(src, "flatten"));
+
+  for(const char* name : {"first", "last", "after"})
+  {
+    ast_t* type = type_of(name);
+    ASSERT_EQ((void*)NULL, consume_type(type, TK_VAL, true, type, &opt));
+  }
+
+  ast_t* good = type_of("good");
+  ast_t* consumed = consume_type(good, TK_VAL, true, good, &opt);
+  ASSERT_ID(TK_UNIONTYPE, consumed);
+  ASSERT_EQ((size_t)3, ast_childcount(consumed));
+  ast_free_unattached(consumed);
+}
+
+
+TEST_F(AliasTest, EphemeralMemberOfNestedAlias)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "type N is (T1 iso^ | T2 val)\n"
+    "interface Test\n"
+    "  fun z(x: (N | T2 iso))";
+
+  DO(test_compile(src, "flatten"));
+  ast_t* type = type_of("x");
+  ASSERT_EQ((void*)NULL, consume_type(type, TK_NONE, false, NULL, &opt));
+  ASSERT_EQ((void*)NULL, consume_binding_type(type, &opt));
+
+  ast_t* consumed = consume_type(type, TK_NONE, true, NULL, &opt);
+  ASSERT_ID(TK_UNIONTYPE, consumed);
+  ast_free_unattached(consumed);
+
+  // N doesn't change if `^` stays, so its name stays.
+  ast_t* kept = alias_keep_ephemeral(type, &opt);
+  ASSERT_ID(TK_UNIONTYPE, kept);
+  ASSERT_STREQ("(N | T2 iso!)", ast_print_type(kept, opt.strtab));
+  ast_free_unattached(kept);
+}
+
+
+TEST_F(AliasTest, DestructureRepeatedAliases)
+{
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "type P is (T1 val, T2 val)\n"
+    "type Q is (P | (T3 val, T2 val))\n"
+    "type R is (P | (T1 val, T2 val, T3 val))\n"
+    "interface Test\n"
+    "  fun z(x: (P | Q), y: (P | R), e: (T1 val | T3 val))";
+
+  DO(test_compile(src, "flatten"));
+  ast_t* type = type_of("x");
+  ASSERT_EQ(TK_TUPLETYPE, type_destructure_check(type, 2));
+  ast_t* elem = type_destructure_elem(&opt, type, 0);
+  ASSERT_TRUE(is_eqtype(type_of("e"), elem, NULL, &opt));
+  ast_free_unattached(elem);
+
+  ASSERT_EQ(TK_UNIONTYPE, type_destructure_check(type_of("y"), 2));
+}
+
+
+TEST_F(AliasTest, ConsumedNestedAliasesPrintFlat)
+{
+  const char* src =
+    "trait val A\n"
+    "trait val B\n"
+    "trait val C\n"
+    "type P is (A | B)\n"
+    "type L is (P | C)\n"
+    "type R is (P | String)\n"
+    "interface Test\n"
+    "  fun z(x: (L | R))";
+
+  DO(test_compile(src, "flatten"));
+  ast_t* consumed = consume_type(type_of("x"), TK_NONE, true, NULL, &opt);
+  ASSERT_STREQ("(A val^ | B val^ | C val^ | String val^)",
+    ast_print_type(consumed, opt.strtab));
+  ast_free_unattached(consumed);
+}
+
+
+TEST_F(AliasTest, ConsumeKeepsRepeatedMembers)
+{
+  // Two members of an intersection must be compatible even if they are the
+  // same, so an alias to a single trait isn't dropped. Unions follow the same
+  // rule.
+  const char* src =
+    "trait T1\n"
+    "type M is T1 val\n"
+    "interface Test\n"
+    "  fun z(either: (M | M), both: (M & M))";
+
+  DO(test_compile(src, "flatten"));
+
+  for(const char* name : {"either", "both"})
+  {
+    ast_t* consumed = consume_type(type_of(name), TK_NONE, true, NULL, &opt);
+    ASSERT_NE((void*)NULL, consumed);
+    ASSERT_EQ((size_t)2, ast_childcount(consumed));
+    ast_free_unattached(consumed);
+  }
 }
 
 
@@ -2407,9 +2688,9 @@ TEST_F(AliasTest, IsectRepeatedAliasCountsOnce)
 TEST_F(AliasTest, RepeatedAliasesInParameterInBoundedTime)
 {
   // The verify pass consumes the type of each parameter.
-  std::string src = isect_fan_out(16, "(T1 val & T2 val)", "(T2 val & T1 val)",
+  std::string src = isect_fan_out(40, "(T1 val & T2 val)", "(T2 val & T1 val)",
     "class X\n"
-    "  fun f(x: A16) => None\n");
+    "  fun f(x: A40) => None\n");
 
   DO(test_compile(src.c_str(), "verify"));
 }
