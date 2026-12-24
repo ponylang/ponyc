@@ -142,7 +142,7 @@ Types that implement a given trait or interface.
 {"query":"implementors", "type":"Describable"}
 ```
 
-The target must be a trait or interface.
+The target must be a trait or interface. Private types, and the types that the compiler makes for object literals and lambdas, are listed only if they are in the same package as the target.
 
 Response fields:
 

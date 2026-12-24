@@ -58,13 +58,18 @@ primitive ImplementorsQuery
     end
 
     let is_interface = target_kind == TokenIds.tk_interface()
-    let target_mod = _entity_module(target_def)
+    let target_mod = try (target_def.parent() as AST).parent() end
 
     let nominal_results = Array[String val]
     let structural_results = Array[String val]
 
     for mod in program.modules() do
-      let mod_path = mod.path
+      let is_target_mod =
+        match target_mod
+        | let target: AST => mod.ast == target
+        else
+          false
+        end
       for f in mod.files() do
         var child: (AST box | None) = f.ast.child()
         while true do
@@ -79,12 +84,14 @@ primitive ImplementorsQuery
               try
                 let name = node(0)?.token_value() as String val
 
-                // Skip private types from other modules
-                if name(0)? == '_' then
-                  if mod_path != target_mod then
-                    child = node.sibling()
-                    continue
-                  end
+                // A private type (`_`) or a type that the compiler made for a
+                // literal (`$`) is listed only if the target is in its module.
+                let first = name(0)?
+                if
+                  ((first == '_') or (first == '$')) and (not is_target_mod)
+                then
+                  child = node.sibling()
+                  continue
                 end
 
                 if _provides_nominally(node, type_name) then
@@ -169,24 +176,6 @@ primitive ImplementorsQuery
       true
     else false
     end
-
-  fun _entity_module(entity: AST box): String val =>
-    var current: (AST box | None) = entity.parent()
-    while true do
-      match \exhaustive\ current
-      | let ast: AST box =>
-        match ast.id()
-        | TokenIds.tk_module() =>
-          match ast.token_value()
-          | let s: String val => return s
-          end
-          return ""
-        end
-        current = ast.parent()
-      | None => return ""
-      end
-    end
-    ""
 
   fun _sort(arr: Array[String val] ref) =>
     """
