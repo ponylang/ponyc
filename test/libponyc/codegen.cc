@@ -3244,10 +3244,10 @@ TEST_F(CodegenTest, ExportHeaderUsesNiceNameOfSynthesizedParam)
     text.append(buf, n);
   fclose(fp);
 
-  EXPECT_NE(text.find("extern bool Math_eq(void* that);"), std::string::npos)
-    << text;
-  EXPECT_NE(text.find("extern bool Math_ne(void* that);"), std::string::npos)
-    << text;
+  EXPECT_NE(text.find("extern bool Math_eq(void* /* that */);"),
+    std::string::npos) << text;
+  EXPECT_NE(text.find("extern bool Math_ne(void* /* that */);"),
+    std::string::npos) << text;
 }
 
 static std::vector<llvm::Module*> program_modules(compile_t* compile);
