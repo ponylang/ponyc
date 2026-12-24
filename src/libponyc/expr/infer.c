@@ -1,4 +1,5 @@
 #include "infer.h"
+#include "array.h"
 #include "call.h"
 #include "literal.h"
 #include "../ast/astbuild.h"
@@ -317,9 +318,9 @@ ast_t* antecedent_prune(ast_t* type, ast_t* typeparams)
   }
 }
 
-// The node whose expected type decides the expected type of `ast`, or NULL if
-// inference doesn't look further up. The value of a break gets the expected
-// type of the loop.
+// The next node up from `ast` on the way to the argument that it's a part of,
+// or NULL if the search stops. `ast` doesn't always get its expected type from
+// that node, see gets_expected_type. For the value of a break, it's the loop.
 static ast_t* antecedent_parent(ast_t* ast)
 {
   ast_t* parent = ast_parent(ast);
@@ -365,21 +366,33 @@ static ast_t* antecedent_parent(ast_t* ast)
 }
 
 // Whether `node`, a part of `argument`, gets its expected type from the
-// expected type of `argument`.
-static bool antecedent_is_argument(ast_t* node, ast_t* argument)
+// expected type of `argument`. If `value_only` is false, also returns true for
+// some parts that get no type from it, such as an array literal in the
+// condition of an `if`, or one that a method is called on.
+static bool antecedent_is_argument(ast_t* node, ast_t* argument,
+  bool value_only)
 {
-  // An array literal that is the receiver of a dot (`.values()`) gets it from
-  // the dot.
+  // From an array literal that a method is called on, go on to the dot.
   if((ast_id(node) == TK_ARRAY) && (node != argument))
   {
     ast_t* parent = ast_parent(node);
 
     if((ast_id(parent) == TK_DOT) && (ast_child(parent) == node))
+    {
+      if(value_only && !is_receiver_of_values(node))
+        return false;
+
       node = parent;
+    }
   }
 
   while((node != NULL) && (node != argument))
+  {
+    if(value_only && !gets_expected_type(ast_parent(node), node))
+      return false;
+
     node = antecedent_parent(node);
+  }
 
   return node != NULL;
 }
@@ -396,7 +409,7 @@ static bool subtree_has_dependent(ast_t* node, ast_t* argument)
     case TK_BARELAMBDA:
     case TK_OBJECT:
     case TK_AS:
-      return antecedent_is_argument(node, argument);
+      return antecedent_is_argument(node, argument, false);
 
     default:
       break;
@@ -495,7 +508,10 @@ static bool may_jump_away_in_expr_pass(ast_t* node)
 // loop, so an expression in that value isn't certain to need the type. It still
 // counts if the loop is below a node that visit_to_needed can't enter
 // (visits_children_first).
-static bool subtree_needs_antecedent(ast_t* node, ast_t* argument, bool certain)
+//
+// `value_only` is as for antecedent_is_argument.
+static bool subtree_needs_antecedent(ast_t* node, ast_t* argument, bool certain,
+  bool value_only)
 {
   switch(ast_id(node))
   {
@@ -513,7 +529,7 @@ static bool subtree_needs_antecedent(ast_t* node, ast_t* argument, bool certain)
       if(!needs_type)
         break;
 
-      return antecedent_is_argument(node, argument);
+      return antecedent_is_argument(node, argument, value_only);
     }
 
     // Object literals and `as` casts always have explicit types.
@@ -539,8 +555,8 @@ static bool subtree_needs_antecedent(ast_t* node, ast_t* argument, bool certain)
     ast_t* target = (certain && is_until_cond(child) &&
       may_jump_away_in_expr_pass(ast_child(node))) ? child : argument;
 
-    if(subtree_needs_antecedent(child, target, certain) &&
-      antecedent_is_argument(target, argument))
+    if(subtree_needs_antecedent(child, target, certain, value_only) &&
+      antecedent_is_argument(target, argument, value_only))
       return true;
   }
 
@@ -549,7 +565,7 @@ static bool subtree_needs_antecedent(ast_t* node, ast_t* argument, bool certain)
 
 bool infer_needs_antecedent_type(ast_t* arg)
 {
-  return subtree_needs_antecedent(arg, arg, false);
+  return subtree_needs_antecedent(arg, arg, false, false);
 }
 
 // Visits `*node`, a part of `argument`, in the expr pass, up to the first part
@@ -558,12 +574,12 @@ bool infer_needs_antecedent_type(ast_t* arg)
 // finds in loop bodies, nothing is visited. Returns false if the expr pass must
 // stop.
 static bool visit_to_needed(pass_opt_t* opt, ast_t** node, ast_t* argument,
-  bool* stopped)
+  bool value_only, bool* stopped)
 {
-  if(subtree_needs_antecedent(*node, argument, false))
+  if(subtree_needs_antecedent(*node, argument, false, value_only))
   {
     if(((*node == argument) || is_until_cond(*node)) &&
-      subtree_needs_antecedent(*node, argument, true))
+      subtree_needs_antecedent(*node, argument, true, value_only))
     {
       *stopped = true;
       return true;
@@ -575,7 +591,7 @@ static bool visit_to_needed(pass_opt_t* opt, ast_t** node, ast_t* argument,
 
     for(ast_t* child = ast_child(*node); ok && !*stopped && (child != NULL);
       child = ast_sibling(child))
-      ok = visit_to_needed(opt, &child, argument, stopped);
+      ok = visit_to_needed(opt, &child, argument, value_only, stopped);
 
     if(pop)
       frame_pop(&opt->check);
@@ -2292,12 +2308,13 @@ static bool may_determine_unbound(infer_record_t* records, ast_t* typeparams,
 
 // Visits the arguments that the caller skipped and that may determine a type
 // parameter that has no default and is still undetermined. The call is an
-// error if it stays undetermined. Sets `visited` if an argument was visited
-// completely, and `has_untyped` if a visit reported an error. Returns false if
-// the expr pass must stop.
+// error if it stays undetermined. If `value_only` is false, a visit also stops
+// at an array literal or a lambda that isn't in the value of the argument. Sets
+// `visited` if an argument was visited completely, and `has_untyped` if a visit
+// reported an error. Returns false if the expr pass must stop.
 static bool visit_waiting_args(pass_opt_t* opt, infer_record_t* records,
-  ast_t* typeparams, ast_t* params, ast_t* positional, bool* visited,
-  bool* has_untyped)
+  ast_t* typeparams, ast_t* params, ast_t* positional, bool value_only,
+  bool* visited, bool* has_untyped)
 {
   size_t errors = errors_get_count(opt->check.errors);
   ast_t* param = ast_child(params);
@@ -2312,7 +2329,7 @@ static bool visit_waiting_args(pass_opt_t* opt, infer_record_t* records,
 
     bool stopped = false;
 
-    if(!visit_to_needed(opt, &arg, arg, &stopped))
+    if(!visit_to_needed(opt, &arg, arg, value_only, &stopped))
       return false;
 
     if(!stopped)
@@ -2347,12 +2364,17 @@ ast_t* infer_typeargs(pass_opt_t* opt, ast_t* typeparams,
   infer_record_t* records = record_args(opt, typeparams, other_typeparams,
     params, positional, count, &has_untyped);
 
-  if(visit_args)
+  for(int round = 0; visit_args && (round < 2); round++)
   {
+    // An argument such as an `if` with an array literal in its condition only
+    // gets visited in the second round. The branches can need the parameter's
+    // type to combine, and in the first round, another argument can determine
+    // it. If none does, the call is an error without the second round.
+    bool value_only = round == 1;
     bool visited = false;
 
     if(!visit_waiting_args(opt, records, typeparams, params, positional,
-      &visited, &has_untyped))
+      value_only, &visited, &has_untyped))
     {
       free_records(records, count);
       ast_free_unattached(all_typeparams);
