@@ -5224,6 +5224,62 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
   return ok;
 }
 
+// The viewpoint `arrow` with the upper bound of the type parameter at its right
+// end in place of the type parameter: (this->A | None) for this->T with
+// T: (A ref | None). NULL if no type parameter is there or it has no bound.
+static ast_t* arrow_of_upper(ast_t* arrow, pass_opt_t* opt)
+{
+  AST_GET_CHILDREN(arrow, left, right);
+  ast_t* upper = NULL;
+
+  if(ast_id(right) == TK_ARROW)
+    upper = arrow_of_upper(right, opt);
+  else if(ast_id(right) == TK_TYPEPARAMREF)
+    upper = typeparam_upper(right, opt);
+
+  if(upper == NULL)
+    return NULL;
+
+  ast_t* view = viewpoint_rebuild_arrow(arrow, left, upper,
+    VIEWPOINT_REBUILD_KEEP, opt);
+  ast_free_unattached(upper);
+  return view;
+}
+
+static ast_t* arrow_right_end(ast_t* type)
+{
+  while(ast_id(type) == TK_ARROW)
+    type = ast_childidx(type, 1);
+
+  return type;
+}
+
+// Whether the viewpoint `sub` fits a member of the union `super` that views the
+// same type parameter.
+static bool is_arrow_sub_same_param(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, pass_opt_t* opt)
+{
+  ast_t* param = arrow_right_end(sub);
+
+  if(ast_id(param) != TK_TYPEPARAMREF)
+    return false;
+
+  ast_t* root = typeparam_root((ast_t*)ast_data(param));
+
+  for(ast_t* member = ast_child(super); member != NULL;
+    member = ast_sibling(member))
+  {
+    ast_t* end = arrow_right_end(member);
+
+    if((ast_id(end) == TK_TYPEPARAMREF) &&
+      (typeparam_root((ast_t*)ast_data(end)) == root) &&
+      is_x_sub_x(sub, member, check_cap, NULL, opt))
+      return true;
+  }
+
+  return false;
+}
+
 static bool is_arrow_sub_x_impl(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -5231,17 +5287,42 @@ static bool is_arrow_sub_x_impl(ast_t* sub, ast_t* super,
   {
     case TK_UNIONTYPE:
     {
+      // Replacing a type parameter by its upper bound proves no exact
+      // capability, so a constraint check doesn't do it.
+      bool use_upper = (check_cap != CHECK_CAP_IGNORE) &&
+        !is_check_cap_constraint(check_cap) &&
+        (ast_id(ast_childidx(sub, 1)) != TK_NOMINAL);
+
+      // this->T with T: (A ref | None) is a this->A or a None. Which one
+      // depends on T, so it can fit the union but no single member. A view that
+      // is a single type is left to the check of each member.
+      //
+      // This goes before that check, which fails here, because the pairs proved
+      // inside a failed check are discarded. With such types in the methods of
+      // the types, that work would multiply at each level. A this->T in the
+      // union fits without comparing T's bound, so that goes first.
+      if(use_upper)
+      {
+        if(is_arrow_sub_same_param(sub, super, check_cap, opt))
+          return true;
+
+        ast_t* view = arrow_of_upper(sub, opt);
+        bool ok = (view != NULL) && (ast_id(view) != TK_ARROW) &&
+          (ast_id(view) != TK_NOMINAL) && (ast_id(view) != TK_TYPEPARAMREF) &&
+          is_x_sub_x(view, super, check_cap, NULL, opt);
+        ast_free_unattached(view);
+
+        if(ok)
+          return true;
+      }
+
       if(is_x_sub_union(sub, super, check_cap, NULL, opt))
         return true;
 
-      // val->T with T: (A iso | B val) gives (A val | B val), a subtype of
-      // the union but of no single member, so compare the upper bound whole.
-      // An upper bound proves no exact capability, so a constraint check
-      // skips this.
-      if((check_cap != CHECK_CAP_IGNORE) &&
-        !is_check_cap_constraint(check_cap) &&
-        (ast_id(ast_childidx(sub, 1)) != TK_NOMINAL))
+      if(use_upper)
       {
+        // box->T with T: (A box | None) is a T box, which fits (T | B)
+        // although the comparisons above fail.
         ast_t* sub_upper = viewpoint_upper(sub, opt);
 
         if(sub_upper != NULL)

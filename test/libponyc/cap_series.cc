@@ -510,6 +510,290 @@ TEST_F(CapSeriesTest, ObjectLiteralCaptureKeepsConversion)
   TEST_COMPILE(src);
 }
 
+// `this->U` with `U: (A ref | None)` is a `this->A` or a `None`, whatever the
+// capability of `this` is, but the upper bound of `this->U` isn't one of them.
+TEST_F(CapSeriesTest, ViewOfUnionConstraintIsTheUnionOfViews)
+{
+  const char* methods[] = {
+    "  fun f[V: Any #read, U: (A ref | None)](y: V->U): V->(A | None) => y\n",
+    "  fun f[V: Any #read, U: (A ref | None)](y: V->U): (None | V->A) => y\n",
+    "  fun f[V: Any #read, U: (A ref | B ref)](y: V->U): (V->A | V->B) => y\n",
+    "  fun f[V: Any #read, U: (A ref | None)](y: V->U): (V->A | B | None) =>\n"
+    "    y\n",
+
+    // Other capabilities and more members
+    "  fun f[V: Any #read, U: (A iso | None)](y: V->U): (V->A iso | None) =>\n"
+    "    y\n",
+    "  fun f[V: Any #read, U: (A trn | None)](y: V->U): (V->A trn | None) =>\n"
+    "    y\n",
+    "  fun f[V: Any #read, U: (A box | None)](y: V->U): (V->A box | None) =>\n"
+    "    y\n",
+    "  fun f[V: Any #read, U: (A ref | B box | None)](y: V->U)\n"
+    "    : (V->A | V->B box | None)\n"
+    "  =>\n"
+    "    y\n",
+
+    // The viewpoint is `this`.
+    "  fun f[U: (A ref | None)](y: this->U): (this->A | None) => y\n",
+
+    // The constraint names the union.
+    "  fun f[V: Any #read, U: Either](y: V->U): (V->A | None) => y\n",
+    "  fun f[V: Any #read, T: (A ref | None), U: T](y: V->U)\n"
+    "    : (V->A | None)\n"
+    "  =>\n"
+    "    y\n",
+
+    // U itself is in the union.
+    "  fun f[U: (A box | None)](y: this->U): (U | B box) => y\n",
+    "  fun f[U: (A box | None)](y: box->U): (U | B box) => y\n",
+    "  fun f[V: Any #read, U: (A ref | None)](y: V->U): (V->U | B) => y\n",
+
+    // The capability that the constraint or the iftype allows rules out a
+    // member.
+    "  fun f[U: ((A iso | B ref) & Any ref)](y: val->U): (B val | None) => y\n",
+    "  fun f[Z: (A iso | B ref), U: ((Z | None) & Any ref)](y: val->U)\n"
+    "    : (B val | None)\n"
+    "  =>\n"
+    "    y\n",
+    "  fun f[U: (A iso | B val)](y: box->U): (B val | None) =>\n"
+    "    iftype U <: Any val then y else None end\n",
+
+    // Two viewpoints
+    "  fun f[W: Any #read, U: (A ref | None)](y: val->W->U)\n"
+    "    : (val->W->A | None)\n"
+    "  =>\n"
+    "    y\n",
+    "  fun f[U: (A ref | None)](y: ref->box->U): (ref->box->A | None) => y\n",
+    "  fun f[V: Any #read, U: (A ref | None)](y: V->box->U)\n"
+    "    : (V->box->A | None)\n"
+    "  =>\n"
+    "    y\n",
+    "  fun f[V: Any #read, W: Any #read, U: (A ref | None)](y: V->W->U)\n"
+    "    : (V->W->A | None)\n"
+    "  =>\n"
+    "    y\n",
+
+    // The capture y gets the type V->(A | None) from the iftype condition.
+    "  fun f[U: (A ref | None), V: Any #read](y: V->U): Bool =>\n"
+    "    iftype U <: (A ref | None) then\n"
+    "      let l = {()(y): Bool => y is None}\n"
+    "      l()\n"
+    "    else\n"
+    "      false\n"
+    "    end\n"
+  };
+
+  for(const char* method : methods)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class A\nclass B\ntype Either is (A ref | None)\nprimitive P\n") +
+      method;
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class A\n"
+    "class C[U: (A ref | None)]\n"
+    "  let y: U\n"
+    "  new create(y': U) => y = y'\n"
+    "  fun get(): this->(A | None) => y\n");
+}
+
+// Each class returns a viewpoint of a type parameter, and each interface returns
+// a union of viewpoints. The types at the end of the chain never stop growing,
+// so comparing them is stopped, and that result isn't kept. One more level
+// takes about 4 times the work.
+TEST_F(CapSeriesTest, ViewsInAChainOfInterfacesTakeLittleWork)
+{
+  size_t work[2];
+
+  for(int i = 0; i < 2; i++)
+  {
+    int levels = 3 + i;
+    std::string src =
+      "class E[A: Any #any]\n"
+      "  fun enum[B: Any #any](): E[(B, A)] => enum[B]()\n"
+      "interface Iter[A: Any #any]\n"
+      "  fun enum[B: Any #any](): Iter[(B, A)]\n";
+
+    for(int n = 0; n < levels; n++)
+    {
+      std::string at = std::to_string(n);
+      std::string next = std::to_string(n + 1);
+      bool last = n == (levels - 1);
+      src +=
+        "class C" + at + "\n"
+        "  fun f" + at + "[T: " + (last ? "E[U8]" : "C" + next) +
+        " ref](): this->T => f" + at + "[T]()\n"
+        "interface I" + at + "\n"
+        "  fun f" + at + "[T: " + (last ? "E[U8]" : "C" + next) +
+        " ref](): (this->" + (last ? "Iter[U8]" : "I" + next) + " | None)\n";
+    }
+
+    src +=
+      "primitive P\n"
+      "  fun apply(): (I0 | C0) => C0\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    subtype_count_work(true);
+    size_t before = subtype_work_count();
+    test_compile(src.c_str(), "expr");
+    work[i] = subtype_work_count() - before;
+    subtype_count_work(false);
+    ASSERT_FALSE(HasFatalFailure());
+  }
+
+  ASSERT_LT(work[1], work[0] * 7);
+}
+
+// Here each constraint is a union, so each level needs the whole union. If each
+// member were compared first, the work would grow exponentially: the pairs that
+// are proved inside a failed check are discarded.
+TEST_F(CapSeriesTest, ViewsOfUnionConstraintsInAChainTakeLittleWork)
+{
+  size_t work[2];
+
+  for(int i = 0; i < 2; i++)
+  {
+    int levels = 4 * (i + 1);
+    std::string src;
+
+    for(int n = 0; n < levels; n++)
+    {
+      std::string at = std::to_string(n);
+      std::string next = std::to_string(n + 1);
+      std::string method = "  fun f" + at + "[T: (C" + next + " ref | None)]()";
+      src +=
+        "class C" + at + "\n" +
+        method + ": this->T => f" + at + "[T]()\n"
+        "interface Face" + at + "\n" +
+        method + ": (this->Face" + next + " | None)\n";
+    }
+
+    std::string end = std::to_string(levels);
+    src +=
+      "class C" + end + "\n"
+      "  fun f(): U8 => 0\n"
+      "interface Face" + end + "\n"
+      "  fun f(): U8\n"
+      "primitive P\n"
+      "  fun apply(): Face0 => C0\n";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    subtype_count_work(true);
+    size_t before = subtype_work_count();
+    test_compile(src.c_str(), "expr");
+    work[i] = subtype_work_count() - before;
+    subtype_count_work(false);
+    ASSERT_FALSE(HasFatalFailure());
+  }
+
+  ASSERT_LT(work[1], work[0] * 4);
+}
+
+// The union of the viewpoints covers every value of `this->U`.
+TEST_F(CapSeriesTest, MatchOnViewOfUnionConstraintIsExhaustive)
+{
+  const std::string start =
+    "class A\n"
+    "class C[U: (A ref | None)]\n"
+    "  let y: U\n"
+    "  new create(y': U) => y = y'\n";
+
+  TEST_COMPILE((start +
+    "  fun get(): U32 =>\n"
+    "    match \\exhaustive\\ y\n"
+    "    | let a: this->A => 1\n"
+    "    | None => 2\n"
+    "    end\n").c_str());
+
+  const char* bodies[][2] = {
+    {"  fun get(): U32 =>\n"
+      "    match y\n"
+      "    | let a: this->A => 1\n"
+      "    | None => 2\n"
+      "    else 3\n"
+      "    end\n",
+      "match is exhaustive, the else clause is unreachable"},
+    {"  fun get(): U32 =>\n"
+      "    match y\n"
+      "    | let a: this->A => 1\n"
+      "    | None => 2\n"
+      "    | let u: this->U => 3\n"
+      "    end\n",
+      "match contains unreachable cases"},
+    {"  fun get(): (this->A | None) ? => y as (this->A | None)\n",
+      "Cannot cast to subtype"},
+    {"  fun get[V: Any #read](x: V->U): U32 =>\n"
+      "    match x\n"
+      "    | let a: V->A => 1\n"
+      "    | None => 2\n"
+      "    else 3\n"
+      "    end\n",
+      "match is exhaustive, the else clause is unreachable"}
+  };
+
+  for(size_t i = 0; i < (sizeof(bodies) / sizeof(bodies[0])); i++)
+  {
+    TearDown();
+    SetUp();
+    std::string src = start + bodies[i][0];
+    SCOPED_TRACE(src);
+    const char* errs[] = {bodies[i][1], NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(CapSeriesTest, ViewOfUnionConstraintThatDoesntFitTheUnion)
+{
+  const char* methods[] = {
+    // U can be a B.
+    "  fun f[V: Any #read, U: (A ref | B ref)](y: V->U): (V->A | None) => y\n",
+
+    // If V is a ref, V->A is an A ref, and that isn't an A val.
+    "  fun f[V: Any #read, U: (A ref | None)](y: V->U): (A val | None) => y\n",
+
+    // If V is a box, V->A is an A box.
+    "  fun f[V: Any #read, U: (A ref | None)](y: V->U): (A ref | None) => y\n",
+
+    // V and W can have different capabilities.
+    "  fun f[V: Any #read, W: Any #read, U: (A ref | None)](y: V->U)\n"
+    "    : (W->A | None)\n"
+    "  =>\n"
+    "    y\n"
+  };
+
+  for(const char* method : methods)
+  {
+    TearDown();
+    SetUp();
+    std::string src = std::string("class A\nclass B\nprimitive P\n") + method;
+    SCOPED_TRACE(src);
+    const char* errs[] = {"function body isn't the result type", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+
+  // A type argument has to have the capability of the constraint exactly.
+  TearDown();
+  SetUp();
+  const char* errs[] = {"type argument is outside its constraint", NULL};
+  DO(test_expected_errors(
+    "class A\n"
+    "class G[X: (A box | None)]\n"
+    "primitive P\n"
+    "  fun f[V: Any #read, U: (A ref | None)](y: G[V->U]) => None\n", "verify",
+    errs));
+}
+
 // `val->T` with `T: (A iso | B val)` is `(A val | B val)`, which is not
 // `(A ref | B val)`.
 TEST_F(CapSeriesTest, ValViewOfUnionConstraintIsNotRef)
