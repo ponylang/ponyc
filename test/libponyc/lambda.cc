@@ -16530,3 +16530,98 @@ TEST_F(LambdaTest, ExpectedTypeReachesTheBodyOfWith)
 
   TEST_COMPILE(src);
 }
+
+TEST_F(LambdaTest, ReturnValueFromLambdaInConstructorOrBehaviour)
+{
+  const char* const methods[] =
+    {"class C\n  new create(k: Bool) =>\n    ",
+      "actor C\n  be go(k: Bool) =>\n    "};
+
+  // Each `return` returns from a lambda.
+  const char* const valid[] =
+    {"{(q: Bool): U8 => if q then return 1 end; 2}",
+      "@{(q: Bool): U8 => if q then return 1 end; 2}",
+      "{()(p = {(q: Bool): U8 => if q then return 1 end; 2}) => None}",
+      "{(q: Bool): U8 =>\n"
+      "      let m = {()(p = (if q then return 1 end; U8(2))) => p}\n"
+      "      3\n"
+      "    }",
+      "object fun f(q: Bool): U8 => if q then return 1 end; 2 end"};
+
+  // Each `return` returns from the constructor or the behaviour around it.
+  const char* const invalid[] =
+    {"{()(p = (if k then return U8(2) end)) => None}",
+      "{()(p = {()(r = (if k then return U8(2) end)) => None}) => None}",
+      "{() => object be go(q: Bool) => if q then return U8(1) end end}",
+      "@{() => object be go(q: Bool) => if q then return U8(1) end end}",
+      "object be go(q: Bool) => if q then return U8(1) end end"};
+
+  for(const char* method : methods)
+  {
+    for(const char* value : valid)
+    {
+      std::string src = std::string(method) + "let l = " + value;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(src.c_str());
+    }
+
+    for(const char* value : invalid)
+    {
+      std::string src = std::string(method) + "let l = " + value;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(),
+        "A return in a constructor or a behaviour can't return a value");
+    }
+  }
+}
+
+TEST_F(LambdaTest, ReturnFromLambdaInFieldInitialiserOrDefaultArgument)
+{
+  for(const char* src : {
+    "class C\n"
+    "  let f: {(Bool): U8} = {(q: Bool): U8 => if q then return 1 end; 2}",
+    "class C\n"
+    "  let f: @{(Bool): U8} = @{(q: Bool): U8 => if q then return 1 end; 2}",
+    "primitive P\n"
+    "  fun f(g: {(Bool): U8} =\n"
+    "    {(q: Bool): U8 => if q then return 1 end; 2}) => None",
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    {(g: {(Bool): U8} =\n"
+    "      {(q: Bool): U8 => if q then return 1 end; 2}) => None}"})
+  {
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src);
+  }
+}
+
+TEST_F(LambdaTest, ReturnInDefaultArgumentOfLiteral)
+{
+  // The caller evaluates the default argument, so the `return` would return
+  // from the caller.
+  for(const char* value : {
+    "{(p: U8 = (if true then return U8(2) end; 3)): U8 => p}",
+    "@{(p: U8 = (if true then return U8(2) end; 3)): U8 => p}",
+    "{(p: U8 = (if true then return end; 3)) => None}",
+    "{() => {(p: U8 = (if true then return end; 3)) => None}}",
+    "object fun f(p: U8 = (if true then return U8(2) end; 3)): U8 => p end",
+    "object be f(p: U8 = (if true then return U8(2) end; 3)) => None end",
+    "object be f(p: U8 = (if true then return end; 3)) => None end"})
+  {
+    for(const char* method : {"fun f()", "new create()"})
+    {
+      std::string src = std::string("class C\n  ") + method + " =>\n"
+        "    let l = " + value;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_ERRORS_1(src.c_str(), "return must occur in a method body");
+    }
+  }
+}

@@ -1,3 +1,52 @@
+## Fix `return` in lambdas inside constructors, behaviours and field initialisers
+
+`ponyc` rejected some valid programs with a `return` in a lambda: a `return` with a value in a bare lambda inside a constructor or a behaviour, and any `return` in a lambda in a field initialiser or in a default argument of a class's method. This program compiles now:
+
+```pony
+class C
+  let f: {(Bool): U8} val = {(q: Bool): U8 => if q then return 1 end; 2}
+
+actor Main
+  new create(env: Env) =>
+    let g = @{(q: Bool): U8 => if q then return 3 end; 4}
+    env.out.print(g(true).string())
+```
+
+In two places where the `return` is wrong, `ponyc` crashed. Both are errors now, "A return in a constructor or a behaviour can't return a value". The first one is the capture of a lambda. Its value is computed where you write the lambda, so this `return` returns from `create`:
+
+```pony
+class C
+  new create(k: Bool) =>
+    let l = {()(p = (if k then return U8(2) end)) => None}
+```
+
+The second one is a behaviour or a constructor of an object literal inside a lambda:
+
+```pony
+let l = {() =>
+  object
+    be go(q: Bool) => if q then return U8(1) end
+  end
+}
+```
+
+## Reject `return` in a default argument of a lambda or an object literal's method
+
+The caller evaluates a default argument. `ponyc` rejected a `return` in one for the methods of a type, but not for a lambda or for a method of an object literal. There, the `return` returned from the caller, and nothing compared its value with the result type of the caller. This program compiled and crashed when it ran, because `go` returned a `U8` where a `String` was expected:
+
+```pony
+class C
+  fun go(): String =>
+    let l = {(p: U8 = (if true then return U8(2) end; 3)): U8 => p}
+    l().string()
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(C.go())
+```
+
+It's an error now, "return must occur in a method body". Compute the value without a `return`, for example with an `if` that has an `else`.
+
 ## Fix valid array literals and lambdas rejected in conditions and calls
 
 The type that's expected for the value of an `if` also went to its condition. In this function, `c` is a `Bool`, but `[c]` had to be an `Array[U8]`, because `x` has that type:
