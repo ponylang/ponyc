@@ -225,13 +225,32 @@ static bool has_c_type(deferred_reification_t* fun, ast_t* type,
   return (id != TK_TUPLETYPE) && (id != TK_ARROW);
 }
 
+// Whether a method with the capability `cap` can have a receiver of the type
+// that `def` defines. Without the FFI, a reference to a primitive is never iso,
+// trn or ref, and a reference to an actor is never iso, trn or val.
+static bool can_have_receiver(ast_t* def, token_id cap)
+{
+  switch(ast_id(def))
+  {
+    case TK_PRIMITIVE:
+      return (cap == TK_VAL) || (cap == TK_BOX) || (cap == TK_TAG);
+
+    case TK_ACTOR:
+      return (cap == TK_REF) || (cap == TK_BOX) || (cap == TK_TAG);
+
+    default:
+      return true;
+  }
+}
+
+// Whether `fun`, the selected specialization of a method, is non-partial and
+// has a C type for each type in its signature.
 static bool should_export_method(deferred_reification_t* fun, pass_opt_t* opt)
 {
   AST_GET_CHILDREN(fun->ast, cap, id, typeparams, params, result, guard,
     can_error);
 
-  if((ast_id(cap) == TK_AT) || (ast_name(id)[0] == '_') ||
-    (ast_id(typeparams) != TK_NONE) || (ast_id(can_error) == TK_QUESTION))
+  if(ast_id(can_error) == TK_QUESTION)
     return false;
 
   if(!has_c_type(fun, result, opt))
@@ -247,34 +266,61 @@ static bool should_export_method(deferred_reification_t* fun, pass_opt_t* opt)
   return true;
 }
 
-// Return the method to export for a member of the definition of the exported
-// type `type`, for a receiver with the method's own capability. Return NULL if
-// the member isn't exported. An exported method is public, non-bare,
-// non-generic and non-partial, and each type in its signature has a C type.
-// `type` has to outlive the result. The caller frees the result with
-// deferred_reify_free.
-static deferred_reification_t* export_method(ast_t* type, ast_t* member,
-  pass_opt_t* opt)
+// The first method of a member, if it's a public, non-bare, non-generic `fun`.
+// Otherwise NULL. The specializations of a method all have the same name,
+// receiver capability and number of type parameters, so this doesn't depend on
+// which one is selected.
+static ast_t* public_method(ast_t* member)
 {
   ast_t* method = (ast_id(member) == TK_METHODGROUP) ?
     ast_child(member) : member;
 
-  AST_GET_CHILDREN(method, cap, id);
+  if(ast_id(method) != TK_FUN)
+    return NULL;
+
+  AST_GET_CHILDREN(method, cap, id, typeparams);
 
   // A bare function has no receiver.
-  if((ast_id(method) != TK_FUN) || (ast_id(cap) == TK_AT))
+  if((ast_id(cap) == TK_AT) || (ast_name(id)[0] == '_') ||
+    (ast_id(typeparams) != TK_NONE))
     return NULL;
 
-  deferred_reification_t* fun = reach_selected_method(type, ast_id(cap),
-    ast_name(id), opt);
+  return method;
+}
 
-  if((fun != NULL) && !should_export_method(fun, opt))
+// Set `method` to the export of `member`, a member of the definition of the
+// type `type`. Return false if the member isn't exported. `type` has to outlive
+// method->fun, which the caller frees with deferred_reify_free.
+static bool export_method(const char* type_name, ast_t* type, ast_t* member,
+  c_export_t* method, pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+  ast_t* first = public_method(member);
+
+  if((first == NULL) || !can_have_receiver(def, ast_id(ast_child(first))))
+    return false;
+
+  AST_GET_CHILDREN(first, cap_ast, id);
+  token_id cap = ast_id(cap_ast);
+
+  if((ast_id(def) == TK_PRIMITIVE) && (cap == TK_BOX))
+    cap = TK_VAL;
+
+  deferred_reification_t* fun = reach_selected_method(type, cap, ast_name(id),
+    opt);
+
+  if(fun == NULL)
+    return false;
+
+  if(!should_export_method(fun, opt))
   {
     deferred_reify_free(fun);
-    return NULL;
+    return false;
   }
 
-  return fun;
+  c_export_t result = {type_name, ast_name(id), type, member, cap, fun};
+  *method = result;
+  return true;
 }
 
 // Call `fn` for each method that the \c_api\ declaration `decl` exports.
@@ -291,23 +337,50 @@ static void each_method(ast_t* decl, c_export_fn fn, void* arg,
   for(ast_t* member = ast_child(ast_childidx(def, 4)); member != NULL;
     member = ast_sibling(member))
   {
-    deferred_reification_t* fun = export_method(type, member, opt);
+    c_export_t method;
 
-    if(fun == NULL)
+    if(!export_method(ast_name(ast_child(decl)), type, member, &method, opt))
       continue;
 
-    c_export_t method;
-    method.type_name = ast_name(ast_child(decl));
-    method.method_name = ast_name(ast_childidx(fun->ast, 1));
-    method.type = type;
-    method.member = member;
-    method.fun = fun;
-
     fn(&method, arg, opt);
-    deferred_reify_free(fun);
+    deferred_reify_free(method.fun);
   }
 
   ast_free_unattached(type);
+}
+
+// Print the C types of the result and the parameters of `fun`.
+static void print_c_types(printbuf_t* buf, deferred_reification_t* fun,
+  pass_opt_t* opt)
+{
+  AST_GET_CHILDREN(fun->ast, cap, id, typeparams, params, result);
+  print_c_type(buf, fun, result, true, opt);
+
+  for(ast_t* param = ast_child(params); param != NULL;
+    param = ast_sibling(param))
+  {
+    printbuf(buf, ",");
+    print_c_type(buf, fun, ast_childidx(param, 1), false, opt);
+  }
+}
+
+bool genexport_same_c_function(const c_export_t* method,
+  deferred_reification_t* fun, pass_opt_t* opt)
+{
+  if(method->fun->ast == fun->ast)
+    return true;
+
+  if(!should_export_method(fun, opt))
+    return false;
+
+  printbuf_t* a = printbuf_new();
+  printbuf_t* b = printbuf_new();
+  print_c_types(a, method->fun, opt);
+  print_c_types(b, fun, opt);
+  bool same = strcmp(a->m, b->m) == 0;
+  printbuf_free(a);
+  printbuf_free(b);
+  return same;
 }
 
 void genexport_each(ast_t* module, c_export_fn fn, void* arg, pass_opt_t* opt)
@@ -460,6 +533,44 @@ static void check_method(const c_export_t* method, void* arg, pass_opt_t* opt)
   }
 }
 
+// Add an Info line to the last error for each method of `type` that would be
+// exported with another receiver capability.
+static void explain_capabilities(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+  bool actor = ast_id(def) == TK_ACTOR;
+
+  for(ast_t* member = ast_child(ast_childidx(def, 4)); member != NULL;
+    member = ast_sibling(member))
+  {
+    ast_t* method = public_method(member);
+
+    if(method == NULL)
+      continue;
+
+    AST_GET_CHILDREN(method, cap, id);
+
+    if(can_have_receiver(def, ast_id(cap)))
+      continue;
+
+    deferred_reification_t* fun = reach_selected_method(type, ast_id(cap),
+      ast_name(id), opt);
+
+    if(fun == NULL)
+      continue;
+
+    if(should_export_method(fun, opt))
+    {
+      ast_error_continue(opt->check.errors, method, "C can't call '%s': %s is "
+        "never %s, so change the method to a 'fun box', 'fun %s' or 'fun tag'",
+        ast_name(id), actor ? "an actor" : "a primitive", ast_get_print(cap),
+        actor ? "ref" : "val");
+    }
+
+    deferred_reify_free(fun);
+  }
+}
+
 // Whether the \c_api\ declaration `decl` in `module` can be exported. Reports
 // an error if it can't.
 static bool check_export(ast_t* module, ast_t* decl, c_decls_t* c_decls,
@@ -481,11 +592,10 @@ static bool check_export(ast_t* module, ast_t* decl, c_decls_t* c_decls,
     not_exportable = "type alias for \\c_api\\ can't be for a number or "
       "Bool";
 
-  ast_free_unattached(type);
-
   if(not_exportable != NULL)
   {
     ast_error(opt->check.errors, decl, "%s", not_exportable);
+    ast_free_unattached(type);
     return false;
   }
 
@@ -497,9 +607,11 @@ static bool check_export(ast_t* module, ast_t* decl, c_decls_t* c_decls,
     ast_error(opt->check.errors, decl,
       "exported type '%s' has no exportable methods",
       ast_name(ast_child(decl)));
-    return false;
+    explain_capabilities(type, opt);
+    state.ok = false;
   }
 
+  ast_free_unattached(type);
   return state.ok;
 }
 

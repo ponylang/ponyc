@@ -53,8 +53,8 @@ primitive Pick[A: Any val, B: Any val]
 
 type \c_api\ Picked is Pick[Array[U8] val, U8]
 
-// A condition with `this` in it. ponyc exports the version for a `box`
-// receiver.
+// A condition with `this` in it. For a class, ponyc exports the version for a
+// `box` receiver.
 class Item
 class Cell[A]
 

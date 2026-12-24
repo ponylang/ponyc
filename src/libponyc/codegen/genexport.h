@@ -20,7 +20,11 @@ typedef struct c_export_t
   /// The member of the type's definition that the method comes from.
   ast_t* member;
 
-  /// The method, for a receiver with the method's own capability.
+  /// The capability that the method is selected and compiled for. It's the
+  /// method's own, but val for a box method of a primitive.
+  token_id cap;
+
+  /// The method, for a receiver with that capability.
   deferred_reification_t* fun;
 } c_export_t;
 
@@ -30,9 +34,16 @@ typedef void (*c_export_fn)(const c_export_t* method, void* arg,
 
 /** Call `fn` for each method that the \c_api\ declarations of a package export.
  * That's each `fun` that is public, non-bare, non-generic and non-partial, and
- * has a C type for each type in its signature.
+ * has a C type for each type in its signature. A primitive's method also has to
+ * be val, box or tag, and an actor's has to be ref, box or tag.
  */
 void genexport_each(ast_t* module, c_export_fn fn, void* arg, pass_opt_t* opt);
+
+/** Whether the C function for `method` has the same types as one for `fun`,
+ * another specialization of the method.
+ */
+bool genexport_same_c_function(const c_export_t* method,
+  deferred_reification_t* fun, pass_opt_t* opt);
 
 /** Write the C headers for the \c_api\ types of a program.
  *

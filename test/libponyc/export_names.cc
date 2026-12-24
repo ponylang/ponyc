@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,10 @@
 #define CLASH(method, name) \
   "the C function for this type's method '" method "' has the same name as a " \
   "C function that the program declares: '" name "'"
+
+#define CHANGE_CAPABILITY(method, type, cap, object) \
+  "C can't call '" method "': " type " is never " cap ", so change the " \
+  "method to a 'fun box', 'fun " object "' or 'fun tag'"
 
 class ExportNamesTest : public PassTest
 {
@@ -1305,6 +1310,242 @@ TEST_F(ExportNamesTest, DeclaresCFunctionWithNameOfIntrinsicMethod)
   const char* src =
     "use @Ptr_is_null[Bool](p: Pointer[U8] tag)\n"
     "type \\c_api\\ Ptr is Pointer[U8]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ExportNamesTest, MethodsThatAreNotExported)
+{
+#define METHODS \
+  "  fun _private(): U8 => 1\n" \
+  "  fun generic[T: Any val](): U8 => 1\n" \
+  "  fun @bare(): U8 => 1\n" \
+  "  fun partial(): U8 ? => error\n" \
+  "  fun tuple(): (U8, U8) => (1, 1)\n" \
+  "  fun takes_tuple(x: (U8, U8)): U8 => 1\n" \
+  "  fun exported(): U8 => 1\n"
+
+  const char* src =
+    "class \\c_api\\ C\n"
+    "  new create() => None\n"
+    METHODS
+    "struct \\c_api\\ S\n"
+    "  new create() => None\n"
+    METHODS
+    "primitive \\c_api\\ P\n"
+    "  new create() => None\n"
+    METHODS
+    "actor \\c_api\\ A\n"
+    "  new create() => None\n"
+    METHODS
+    "  be behave() => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+#undef METHODS
+
+  TEST_COMPILE(src);
+  std::string header = read_header("prog_export.h");
+
+  // The compiler adds eq and ne to a primitive.
+  const std::map<std::string, std::set<std::string>> types =
+  {
+    {" C_", {"exported"}}, {" S_", {"exported"}}, {" A_", {"exported"}},
+    {" P_", {"exported", "eq", "ne"}}
+  };
+
+  for(const auto& type : types)
+  {
+    const std::string& prefix = type.first;
+    std::set<std::string> functions;
+
+    for(size_t i = header.find(prefix); i != std::string::npos;
+      i = header.find(prefix, i + 1))
+    {
+      size_t start = i + prefix.size();
+      functions.insert(header.substr(start, header.find('(', i) - start));
+    }
+
+    EXPECT_EQ(type.second, functions) << header;
+  }
+}
+
+
+TEST_F(ExportNamesTest, MethodsWithEachReceiverCapability)
+{
+#define EACH_CAPABILITY \
+  "  fun iso as_iso(): U8 => 1\n" \
+  "  fun trn as_trn(): U8 => 1\n" \
+  "  fun ref as_ref(): U8 => 1\n" \
+  "  fun val as_val(): U8 => 1\n" \
+  "  fun box as_box(): U8 => 1\n" \
+  "  fun tag as_tag(): U8 => 1\n"
+
+  const char* src =
+    "trait Each\n"
+    EACH_CAPABILITY
+
+    "class \\c_api\\ C\n"
+    EACH_CAPABILITY
+    "struct \\c_api\\ S\n"
+    EACH_CAPABILITY
+    "primitive \\c_api\\ P\n"
+    EACH_CAPABILITY
+    "actor \\c_api\\ A\n"
+    EACH_CAPABILITY
+
+    "primitive \\c_api\\ PInherits is Each\n"
+    "actor \\c_api\\ AInherits is Each\n"
+
+    "type \\c_api\\ PAlias is P\n"
+    "type \\c_api\\ AAlias is A\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+#undef EACH_CAPABILITY
+
+  TEST_COMPILE(src);
+  std::string header = read_header("prog_export.h");
+
+  const std::vector<std::string> caps =
+    {"iso", "trn", "ref", "val", "box", "tag"};
+  const std::set<std::string> all(caps.begin(), caps.end());
+  const std::set<std::string> primitive = {"val", "box", "tag"};
+  const std::set<std::string> actor = {"ref", "box", "tag"};
+
+  const std::map<std::string, std::set<std::string>> types =
+  {
+    {"C", all}, {"S", all},
+    {"P", primitive}, {"PInherits", primitive}, {"PAlias", primitive},
+    {"A", actor}, {"AInherits", actor}, {"AAlias", actor}
+  };
+
+  for(const auto& type : types)
+  {
+    std::set<std::string> found;
+
+    for(const auto& cap : caps)
+    {
+      if(header.find(" " + type.first + "_as_" + cap + "(") !=
+        std::string::npos)
+        found.insert(cap);
+    }
+
+    EXPECT_EQ(type.second, found) << type.first << "\n" << header;
+  }
+}
+
+
+// The guards are only true if `this` is val.
+TEST_F(ExportNamesTest, SpecializationsOfPrimitiveForValReceiver)
+{
+  const char* src =
+    "class Cell[A: Any #any]\n"
+
+    "primitive P[A: Any #any]\n"
+    "  fun box to_number(): Any val => None\n"
+    "  fun box to_number(): U64 iftype A <: Cell[this->String ref] ref => 1\n"
+    "  fun box to_tuple(): Any val => None\n"
+    "  fun box to_tuple(): (U8, U8)\n"
+    "    iftype A <: Cell[this->String ref] ref => (1, 1)\n"
+    "  fun box not_partial(): U8 ? => error\n"
+    "  fun box not_partial(): U8 iftype A <: Cell[this->String ref] ref => 1\n"
+
+    "type \\c_api\\ Exported is P[Cell[String val] ref]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+  DO(check_header_has("prog_export.h",
+    "extern uint64_t Exported_to_number(void);"));
+  DO(check_header_has("prog_export.h",
+    "extern uint8_t Exported_not_partial(void);"));
+
+  std::string header = read_header("prog_export.h");
+  EXPECT_EQ(std::string::npos, header.find("Exported_to_tuple")) << header;
+}
+
+
+TEST_F(ExportNamesTest, NoMethodOfActorWithCapabilityOfAReceiver)
+{
+  const char* src =
+    "actor \\c_api\\ Exported\n"
+    "  fun iso as_iso(): U8 => 1\n"
+    "  fun trn as_trn(): U8 => 1\n"
+    "  fun val as_val(): U8 => 1\n"
+    // None of these is exported with another capability either.
+    "  fun val _private(): U8 => 1\n"
+    "  fun val generic[T: Any val](): U8 => 1\n"
+    "  fun @bare(): U8 => 1\n"
+    "  fun val partial(): U8 ? => error\n"
+    "  fun val tuple(): (U8, U8) => (1, 1)\n"
+    "  fun val takes_tuple(x: (U8, U8)): U8 => 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "exported type 'Exported' has no exportable methods");
+  DO(check_error_at(0, 1, 1));
+  DO(check_info_count(0, 3));
+  DO(check_info_at(CHANGE_CAPABILITY("as_iso", "an actor", "iso", "ref"), 2,
+    3));
+  DO(check_info_at(CHANGE_CAPABILITY("as_trn", "an actor", "trn", "ref"), 3,
+    3));
+  DO(check_info_at(CHANGE_CAPABILITY("as_val", "an actor", "val", "ref"), 4,
+    3));
+}
+
+
+TEST_F(ExportNamesTest, NoMethodOfPrimitiveWithCapabilityOfAReceiver)
+{
+  const char* src =
+    "primitive \\c_api\\ Exported\n"
+    "  fun iso eq(that: Exported): Bool => true\n"
+    "  fun ref ne(that: Exported): Bool => false\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "exported type 'Exported' has no exportable methods");
+  DO(check_error_at(0, 1, 1));
+  DO(check_info_count(0, 2));
+  DO(check_info_at(CHANGE_CAPABILITY("eq", "a primitive", "iso", "val"), 2, 3));
+  DO(check_info_at(CHANGE_CAPABILITY("ne", "a primitive", "ref", "val"), 3, 3));
+}
+
+
+TEST_F(ExportNamesTest, NoInheritedMethodWithCapabilityOfAReceiver)
+{
+  const char* src =
+    "trait Group[A: Any val]\n"
+    "  fun val go(): Any val => None\n"
+    "  fun val go(): U8 iftype A <: U8 => 1\n"
+    "  fun val pair(): Any val => None\n"
+    "  fun val pair(): (U8, U8) iftype A <: U8 => (1, 1)\n"
+    "actor Thing[A: Any val] is Group[A]\n"
+    "type \\c_api\\ Exported is Thing[U8]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "exported type 'Exported' has no exportable methods");
+  DO(check_error_at(0, 7, 1));
+  DO(check_info_count(0, 1));
+  DO(check_info_at(CHANGE_CAPABILITY("go", "an actor", "val", "ref"), 2, 3));
+}
+
+
+// P.go isn't exported, so a C function can have the name P_go.
+TEST_F(ExportNamesTest, DeclaresCFunctionWithNameOfMethodWithoutReceiver)
+{
+  const char* src =
+    "use @P_go[U8]()\n"
+    "primitive \\c_api\\ P\n"
+    "  fun ref go(): U8 => 1\n"
     "actor Main\n"
     "  new create(env: Env) => None";
 
