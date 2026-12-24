@@ -11765,3 +11765,17 @@ TEST_F(ReferTest, RepeatConditionSkippedByBreakDoesNotDefine)
   TEST_VERIFY_ERRORS_1(src,
     "can't use an undefined variable in an expression");
 }
+
+TEST_F(ReferTest, CallReportsErrorsInSourceOrder)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    nope1.foo(nope2, nope3 where z = nope4)\n";
+
+  TEST_ERRORS_4(src,
+    "can't find declaration of 'nope1'",
+    "can't find declaration of 'nope2'",
+    "can't find declaration of 'nope3'",
+    "can't find declaration of 'nope4'");
+}

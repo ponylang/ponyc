@@ -22,6 +22,7 @@
 #include "../type/cap.h"
 #include "../type/lookup.h"
 #include "../type/viewpoint.h"
+#include "../verify/shortcircuit.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -1470,7 +1471,7 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
         "this might be possible if all fields were already defined");
 
     final_tag_note(opt, &frame, right);
-    add_maybe_consumed_notes(&frame, &info, right);
+    add_maybe_consumed_notes(opt, &frame, &info, right);
 
     viewpoint_adaptation_info(&frame, right, r_type, wl_type, opt);
     errorframe_append(&frame, &info);
@@ -1564,11 +1565,9 @@ bool expr_assign(pass_opt_t* opt, ast_t* ast)
     !mark_embed_constructor_results(opt, left, right))
     return false;
 
-  // Its result isn't needed, so it's all right that there's no value. The type
-  // of the left side would look like the type of a value to the other branches
-  // of a control expression.
-  if(ast_checkflag(ast, AST_FLAG_NO_PREVIOUS_VALUE) &&
-    !is_result_needed(ast, opt))
+  // With no old value, an assignment whose result isn't needed is all right,
+  // but it has no type to give to another branch of a control expression.
+  if(!is_result_needed(ast, opt) && !flow_has_previous_value(opt, ast))
   {
     ast_settype(ast, ast_from(ast, TK_DONTCARETYPE));
     return true;

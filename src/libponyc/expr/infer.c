@@ -453,26 +453,13 @@ static bool is_until_cond(ast_t* node)
 }
 
 // Whether `node` has an expression that only the expr pass can find to always
-// jump away: a match without an else (expr_match), or a try with a then clause
-// and no else (control_flag_jumps_away). If this misses one, valid calls can
-// fail type argument inference.
+// jump away. That takes a match without an else (expr_match), in it or as it.
+// If this misses one, valid calls can fail type argument inference.
 static bool may_jump_away_in_expr_pass(ast_t* node)
 {
-  switch(ast_id(node))
-  {
-    case TK_MATCH:
-      if(ast_id(ast_childidx(node, 2)) == TK_NONE)
-        return true;
-      break;
-
-    case TK_TRY:
-    case TK_TRY_NO_CHECK:
-      if(ast_checkflag(ast_childidx(node, 1), AST_FLAG_IMPLICIT_ELSE))
-        return true;
-      break;
-
-    default: {}
-  }
+  if((ast_id(node) == TK_MATCH) &&
+    (ast_id(ast_childidx(node, 2)) == TK_NONE))
+    return true;
 
   for(ast_t* child = ast_child(node); child != NULL;
     child = ast_sibling(child))

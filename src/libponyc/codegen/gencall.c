@@ -362,12 +362,11 @@ static LLVMValueRef special_case_operator(compile_t* c, ast_t* ast,
   AST_GET_CHILDREN(postfix, left, method);
 
   ast_t* right = ast_child(positional);
-  // Call evaluation order must match pass/refer.c (refer_pre_call),
-  // verify/shortcircuit.c (sc_walk_call), and gen_call_maybe_narrow below:
-  // infix binary operators evaluate left before right; explicit calls evaluate
-  // provided right before left, and receiver before an omitted callee default.
-  // If these disagree, codegen can read a variable before it is assigned or
-  // after it is consumed.
+  // Call evaluation order must match verify/shortcircuit.c (sc_walk_call) and
+  // gen_call_maybe_narrow below: infix binary operators evaluate left before
+  // right; explicit calls evaluate provided right before left, and receiver
+  // before an omitted callee default. If these disagree, codegen can read a
+  // variable before it is assigned or after it is consumed.
   bool left_first = ast_has_annotation(ast, INFIX_BINOP_ANNOTATION,
     c->opt->strtab) ||
     ((right != NULL) &&
@@ -1878,8 +1877,8 @@ static LLVMValueRef gen_call_maybe_narrow(compile_t* c, ast_t* ast,
   LLVMValueRef r;
   call_eval_t status;
 
-  // Call evaluation order must match pass/refer.c (refer_pre_call),
-  // verify/shortcircuit.c (sc_walk_call), and special_case_operator above:
+  // Call evaluation order must match verify/shortcircuit.c (sc_walk_call) and
+  // special_case_operator above:
   // - Infix binary operators: receiver first, then provided right-operand
   //   arguments left-to-right, then omitted callee defaults in parameter order.
   // - All other calls: provided arguments in written order, then receiver,

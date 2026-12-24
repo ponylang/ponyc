@@ -32140,10 +32140,9 @@ TEST_F(VerifyTest, ConsumedReferenceWithoutEphemeralHintHasNoNote)
   EXPECT_FALSE(has_info(ephemeral_hint));
 }
 
-TEST_F(VerifyTest, Issue7787ShapeHintSaysMayBeConsumed)
+TEST_F(VerifyTest, Issue7787ShapeHintSuggestsConsume)
 {
-  // The refer pass finds k consumed after the if, but each branch assigns it,
-  // so the note also gives the consume that the call needs.
+  // Each branch gives k a new value, so it isn't consumed after the if.
   std::string src = std::string(loop_part_header) +
     "  fun f() =>\n"
     "    var k: K iso = K\n"
@@ -32155,9 +32154,102 @@ TEST_F(VerifyTest, Issue7787ShapeHintSaysMayBeConsumed)
     "    Sink(k)";
 
   TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
-  check_info_at("'k' may already have been consumed; if it isn't, perhaps "
-    "you meant to consume it", 15, 10);
+  EXPECT_TRUE(has_info(ephemeral_hint));
+  EXPECT_FALSE(has_info("'k' may already have been consumed; if it isn't, "
+    "perhaps you meant to consume it"));
+}
+
+TEST_F(VerifyTest, HintSaysMayBeConsumedWhereOneWayConsumes)
+{
+  for(const char* code : {
+    "if c then Sink(consume a) end; Sink(a)",
+    "if c and Sink.ok(consume a) then None end; Sink(a)",
+    "match u | let n: U8 => Sink(consume a) | None => None end; Sink(a)",
+    "try if c then error end; Sink(consume a) end; Sink(a)",
+    "while true do if c then Sink(consume a); break end end; Sink(a)",
+    "repeat if c then Sink(consume a); continue end until Sink.ok(a) end"})
+  {
+    SCOPED_TRACE(code);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(loop_part_header) +
+      "  fun f(c: Bool, u: (U8 | None)) =>\n"
+      "    let a: K iso = K\n"
+      "    " + code;
+
+    TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+    EXPECT_TRUE(has_info(maybe_consumed_a));
+    EXPECT_FALSE(has_info(ephemeral_hint));
+  }
+}
+
+TEST_F(VerifyTest, HintSaysMayBeConsumedBeforeTypesAreKnown)
+{
+  // Both cases of the match give a a new value, but the compiler checks the
+  // receiver before it types the argument, so it can't tell yet that they cover
+  // every value of u.
+  std::string src = std::string(loop_part_header) +
+    "  fun f(u: (U8 | None)) =>\n"
+    "    var a: K iso = K\n"
+    "    Sink(consume a)\n"
+    "    O(a).g((match u | let n: U8 => a = K | None => a = K end; true))\n"
+    "class O\n"
+    "  new create(k: K iso) => None\n"
+    "  fun g(b: Bool) => None";
+
+  TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+  EXPECT_TRUE(has_info(maybe_consumed_a));
   EXPECT_FALSE(has_info(ephemeral_hint));
+}
+
+TEST_F(VerifyTest, HintSaysThisMayBeConsumedOnlyWhereOneWayConsumes)
+{
+  for(bool consumed : {true, false})
+  {
+    SCOPED_TRACE(consumed);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "primitive Sink\n"
+      "  fun apply(k: K iso) => None\n"
+      "class iso K\n"
+      "  fun iso f(c: Bool) =>\n"
+      "    if c then Sink(consume this)") + (consumed ? "" : "; return") +
+      " end\n"
+      "    Sink(this)";
+
+    TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+    EXPECT_EQ(consumed, has_info("'this' may already have been consumed; if it "
+      "isn't, perhaps you meant to consume it"));
+    EXPECT_EQ(!consumed, has_info(ephemeral_hint));
+  }
+}
+
+TEST_F(VerifyTest, HintSuggestsConsumeWhereNoWayConsumes)
+{
+  for(const char* code : {
+    "if c then Sink(consume a); return end; Sink(a)",
+    "match u | let n: U8 => Sink(consume a); return | None => None end; "
+      "Sink(a)",
+    "try if c then Sink(consume a); error end else return end; Sink(a)",
+    // Nothing runs the else clause.
+    "Sink(consume a); try None else Sink(a) end"})
+  {
+    SCOPED_TRACE(code);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(loop_part_header) +
+      "  fun f(c: Bool, u: (U8 | None)) =>\n"
+      "    let a: K iso = K\n"
+      "    " + code;
+
+    TEST_ERRORS_1(src.c_str(), "argument not assignable to parameter");
+    EXPECT_TRUE(has_info(ephemeral_hint));
+    EXPECT_FALSE(has_info(maybe_consumed_a));
+  }
 }
 
 TEST_F(VerifyTest, UnconsumedArgumentHintSuggestsConsume)
@@ -32218,8 +32310,8 @@ TEST_F(VerifyTest, ConsumedNamedArgumentHintSaysMayBeConsumed)
 
 TEST_F(VerifyTest, ConsumedAndUnconsumedTupleElementsKeepHint)
 {
-  // b may need a consume too, and the refer pass didn't flag it, so the hint
-  // stays. a still gets the note.
+  // b may need a consume too, and nothing consumes it, so the hint stays. a
+  // still gets the note.
   std::string src = std::string(loop_part_header) +
     "  fun f(b: K iso) =>\n"
     "    let a: K iso = K\n"
@@ -32243,27 +32335,6 @@ TEST_F(VerifyTest, ConsumedValTupleElementHasNoNote)
     "  fun f(a: K val, b: K iso) =>\n"
     "    let a2: K val = consume a\n"
     "    Sink((a, b))";
-
-  TEST_ERRORS_1(src, "argument not assignable to parameter");
-  EXPECT_FALSE(has_info(maybe_consumed_a));
-  EXPECT_TRUE(has_info(ephemeral_hint));
-}
-
-TEST_F(VerifyTest, FalselyFlaggedValTupleElementHasNoNote)
-{
-  // Each branch assigns a again, but the refer pass flags it. a's capability
-  // is val, which a consume doesn't change, so a gets no note, and the hint
-  // for b stays.
-  const char* src =
-    "class iso K\n"
-    "primitive Sink\n"
-    "  fun ok(k: K val): Bool => true\n"
-    "  fun take(t: (K val, K iso)) => None\n"
-    "class C\n"
-    "  fun f(b: K iso) =>\n"
-    "    var a: K val = K\n"
-    "    if Sink.ok(consume a) then a = K else a = K end\n"
-    "    Sink.take((a, b))";
 
   TEST_ERRORS_1(src, "argument not assignable to parameter");
   EXPECT_FALSE(has_info(maybe_consumed_a));

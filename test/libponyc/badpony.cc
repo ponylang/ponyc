@@ -6917,6 +6917,41 @@ TEST_F(BadPonyTest, RepeatLoopJumpsAwayWithLiteralElse)
   TEST_ERRORS_1(src, "unreachable code");
 }
 
+TEST_F(BadPonyTest, ThenClauseEndsInRepeatThatJumpsAway)
+{
+  // A break without a value goes to the else clause, so the code after the
+  // loop can run unless that clause jumps away. Nothing goes to the else clause
+  // of the first three: the condition, with any break in it, can't run.
+  struct { const char* loop; bool jumps; } cases[] = {
+    {"repeat return until c end", true},
+    {"repeat return until if c then break else true end end", true},
+    {"repeat return until c else return end", true},
+    {"repeat if c then break else return end until c end", false},
+    {"repeat if c then break else return end until c else return end", true}};
+
+  for(auto& t : cases)
+  {
+    SCOPED_TRACE(t.loop);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "class C\n"
+      "  fun f(c: Bool) =>\n"
+      "    try None then ") + t.loop + " end\n"
+      "    None\n";
+
+    if(t.jumps)
+    {
+      TEST_ERRORS_1(src.c_str(), "then clause always terminates the function");
+    }
+    else
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
 TEST_F(BadPonyTest, RepeatLoopJumpsAwayViaContinueWithLiteralElse)
 {
   // Unlike the `error` in RepeatLoopJumpsAwayWithLiteralElse, a `continue` can

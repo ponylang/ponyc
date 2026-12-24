@@ -359,9 +359,9 @@ LLVMValueRef gen_while(compile_t* c, ast_t* ast)
       return NULL;
 
     // Unlike gen_repeat, no JUMPS_AWAY guard is needed before this cast:
-    // refer_while counts every non-jumps-away else as a branch, so a jumps-away
-    // while always has a jumps-away else, whose value is GEN_NOVALUE and is
-    // skipped by the check above. phi_type is therefore never NULL here.
+    // a while only jumps away if its else does (control_flag_jumps_away), so a
+    // jumps-away while always has a jumps-away else, whose value is GEN_NOVALUE
+    // and is skipped by the check above. phi_type is therefore never NULL here.
     if(needed)
     {
       ast_t* else_type = deferred_reify(reify, ast_type(else_clause), c->opt);

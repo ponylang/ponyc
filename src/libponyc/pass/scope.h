@@ -57,16 +57,6 @@ ast_result_t pass_scope(ast_t** astp, pass_opt_t* options);
 bool scope_is_subexpr_scope(pass_opt_t* opt, ast_t* ast);
 
 /**
- * Whether ast is the scope of a sub-expression, or of a field initialiser of a
- * named type or an actor object literal. Such a scope ends the names of its
- * locals. It doesn't end the effects of its code on other variables: their
- * statuses carry to the enclosing scope. False for the scope of a non-actor
- * object literal's field initialiser or a capture value, whose statuses the
- * refer pass carries out with the literal.
- */
-bool scope_ends_names_only(pass_opt_t* opt, ast_t* ast);
-
-/**
  * Build the narrowed type parameters of an iftype in the text of an object
  * literal or lambda, where that text is written. The scope pass runs on that
  * text again when the literal is expanded and keeps what this builds.

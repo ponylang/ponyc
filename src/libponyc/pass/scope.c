@@ -1466,17 +1466,12 @@ static void scope_subexpr(pass_opt_t* opt, ast_t* decl)
   }
 }
 
-bool scope_ends_names_only(pass_opt_t* opt, ast_t* ast)
+bool scope_is_subexpr_scope(pass_opt_t* opt, ast_t* ast)
 {
   return ast_has_scope(ast) &&
     (ast_has_annotation(ast, SUBEXPR_SCOPE_ANNOTATION, opt->strtab) ||
+      ast_has_annotation(ast, FIELD_INIT_ANNOTATION, opt->strtab) ||
       ast_is_type_field_init(ast));
-}
-
-bool scope_is_subexpr_scope(pass_opt_t* opt, ast_t* ast)
-{
-  return scope_ends_names_only(opt, ast) || (ast_has_scope(ast) &&
-    ast_has_annotation(ast, FIELD_INIT_ANNOTATION, opt->strtab));
 }
 
 ast_result_t pass_scope(ast_t** astp, pass_opt_t* options)

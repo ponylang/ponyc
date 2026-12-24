@@ -744,8 +744,8 @@ static LLVMValueRef assign_tuple(compile_t* c, ast_t* left, ast_t* r_type,
 
   // Update each target left-to-right in one pass so receivers run once and
   // repeated targets return the prior write instead of a duplicate.
-  // pass/refer.c (refer_pre_assign) relies on this left-to-right order;
-  // diverging breaks consume and definite-assignment tracking.
+  // verify/shortcircuit.c (sc_walk_assign_lhs) relies on this left-to-right
+  // order; diverging breaks consume and definite-assignment tracking.
   ast_t* child = ast_child(left);
   ast_t* rtype_child = ast_child(r_type);
   unsigned int i = 0;

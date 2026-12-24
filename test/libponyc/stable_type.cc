@@ -1000,6 +1000,36 @@ TEST_F(StableTypeTest, EphemeralReceiverFieldAssignIncompatibleIsect)
   DO(test_expected_errors(src, "verify", errs));
 }
 
+TEST_F(StableTypeTest, UnusedAssignWithNoOldValueHasNoResultTypeError)
+{
+  // An assignment to an x without a value has no value, so there is no result
+  // to report.
+  for(bool has_value : {true, false})
+  {
+    SCOPED_TRACE(has_value);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "trait A\n"
+      "trait B\n"
+      "class AB is (A & B)\n"
+      "class C\n"
+      "  var f: (A ref & B box) = AB\n"
+      "  fun test(c: C iso, ab: AB iso) =>\n"
+      "    var x: U8") + (has_value ? " = 0" : "") + "\n"
+      "    (x, (consume c).f) = (1, consume ab)\n";
+
+    const char* isect =
+      "A ref and B box can't be members of the same intersection type";
+    const char* with_value[] =
+      {isect, "Invalid result type for assignment", NULL};
+    const char* without[] = {isect, NULL};
+    DO(test_expected_errors(src.c_str(), "verify",
+      has_value ? with_value : without));
+  }
+}
+
 TEST_F(StableTypeTest, EphemeralReceiverFieldAssignUnionWrappedIncompatibleIsect)
 {
   const char* src =
