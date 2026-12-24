@@ -20871,6 +20871,7 @@ TEST_F(VerifyTest, ConstructorReturnBeforeThenSetsTheFieldAllowed)
 
 TEST_F(VerifyTest, ThisBeforeTheTypesOfItsArgumentsAreKnownIsIncomplete)
 {
+  // These programs are valid (https://github.com/ponylang/ponyc/issues/8606).
   // Every field has a value where `this` is used, because the arguments run
   // first. But the expr pass types `this` before them. At that point nothing
   // shows that the right operand always runs, or that the match is exhaustive.
@@ -20896,6 +20897,7 @@ TEST_F(VerifyTest, ThisBeforeTheTypesOfItsArgumentsAreKnownIsIncomplete)
 
 TEST_F(VerifyTest, ThisTypedBeforeCodeThatSetsTheFieldIsIncomplete)
 {
+  // These programs are valid (https://github.com/ponylang/ponyc/issues/8606).
   // The expr pass also types `this` before code that runs earlier when `this`
   // is in the target of an assignment, in the receiver of a call or of a
   // partial application, or in an argument of a call whose type arguments are
