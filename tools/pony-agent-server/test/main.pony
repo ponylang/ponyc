@@ -60,6 +60,7 @@ actor \nodoc\ Main is TestList
     test(_ImplementorsStructuralTest)
     test(_ImplementorsIntersectionProvidesTest)
     test(_ImplementorsPrivateFilterTest)
+    test(_ImplementorsPackagesTest)
     test(_ImplementorsErrorTest)
 
 class \nodoc\ iso _InspectTypeTest is UnitTest
@@ -1687,6 +1688,44 @@ class \nodoc\ iso _ImplementorsPrivateFilterTest is UnitTest
 
     session.dispose()
 
+class \nodoc\ iso _ImplementorsPackagesTest is UnitTest
+  """
+  A private type and the type of an object literal are implementors in the
+  package of the trait or interface, and not in another package.
+  """
+  fun name(): String => "implementors/packages"
+
+  fun apply(h: TestHelper) =>
+    (let session, _) =
+      try _FixtureHelper.compile(h, "implementors_fixture")?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    match \exhaustive\ ImplementorsQuery(session, "Marked")
+    | let r: ImplementorsResult val =>
+      let written = Array[String]
+      var literals: USize = 0
+      for n in r.nominal.values() do
+        if n.at("$") then literals = literals + 1 else written.push(n) end
+      end
+      h.assert_array_eq_unordered[String](
+        ["Public"; "_Private"; "OtherPublic"], written)
+      // The one in the package of `Marked`
+      h.assert_eq[USize](1, literals)
+    | let err: String val =>
+      h.fail("implementors Marked failed: " + err)
+    end
+
+    match \exhaustive\ ImplementorsQuery(session, "Counted")
+    | let r: ImplementorsResult val =>
+      h.assert_array_eq[String]([], r.nominal)
+      h.assert_array_eq[String](["_PrivateCounted"], r.structural)
+    | let err: String val =>
+      h.fail("implementors Counted failed: " + err)
+    end
+
+    session.dispose()
+
 class \nodoc\ iso _ImplementorsErrorTest is UnitTest
   fun name(): String => "implementors/error"
 
@@ -1719,9 +1758,11 @@ class \nodoc\ iso _ImplementorsErrorTest is UnitTest
     session.dispose()
 
 primitive \nodoc\ _FixtureHelper
-  fun compile(h: TestHelper): (CompileSession, Program val) ? =>
+  fun compile(h: TestHelper, fixture: String = "fixture")
+    : (CompileSession, Program val) ?
+  =>
     let fixture_dir =
-      Path.join(Path.dir(__loc.file()), "fixture")
+      Path.join(Path.dir(__loc.file()), fixture)
     let pony_path =
       match \exhaustive\ PonyPath(h.env)
       | let pp: String => pp
