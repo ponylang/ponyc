@@ -66,6 +66,10 @@ astlist_t* lookup_reachable_methods(pass_opt_t* opt,
 // that member too. For a method from the constraint of a type parameter, `this`
 // is the outermost type parameter, or an arrow or an alias to it. It has no
 // type arguments for the method's own type parameters.
+//
+// A list can have a method more than once. A later entry then leaves out the
+// types in `called_on` that an earlier entry of the same method has, and there
+// is no later entry if that leaves none.
 typedef struct found_method_t
 {
   ast_t* method;

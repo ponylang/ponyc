@@ -1104,13 +1104,17 @@ alias_memo_t* alias_memo_create()
   return memo;
 }
 
-bool alias_memo_get(alias_memo_t* memo, ast_t* typealiasref,
-  const void** result)
+bool alias_memo_get(alias_memo_t* memo, ast_t* ref, const void** result)
 {
-  pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
+  pony_assert((ast_id(ref) == TK_TYPEALIASREF) ||
+    (ast_id(ref) == TK_TYPEPARAMREF));
+
+  if(memo == NULL)
+    return false;
+
   alias_memo_entry_t key;
-  key.ref = typealiasref;
-  key.hash = type_tree_hash(typealiasref);
+  key.ref = ref;
+  key.hash = type_tree_hash(ref);
   size_t index = HASHMAP_UNKNOWN;
   alias_memo_entry_t* e = alias_memo_map_get(&memo->map, &key, &index);
 
@@ -1121,19 +1125,33 @@ bool alias_memo_get(alias_memo_t* memo, ast_t* typealiasref,
   return true;
 }
 
-void alias_memo_put(alias_memo_t* memo, ast_t* typealiasref,
-  const void* result)
+void alias_memo_put(alias_memo_t* memo, ast_t* ref, const void* result)
 {
-  pony_assert(ast_id(typealiasref) == TK_TYPEALIASREF);
+  pony_assert((ast_id(ref) == TK_TYPEALIASREF) ||
+    (ast_id(ref) == TK_TYPEPARAMREF));
   alias_memo_entry_t* e = POOL_ALLOC(alias_memo_entry_t);
-  e->ref = ast_dup(typealiasref);
-  e->hash = type_tree_hash(typealiasref);
+  e->ref = ast_dup(ref);
+  e->hash = type_tree_hash(ref);
   e->result = result;
-  alias_memo_map_put(&memo->map, e);
+  e = alias_memo_map_put(&memo->map, e);
+
+  if(e != NULL)
+    memo_entry_free(e);
+}
+
+void alias_memo_add(alias_memo_t** memo, ast_t* ref, const void* result)
+{
+  if(*memo == NULL)
+    *memo = alias_memo_create();
+
+  alias_memo_put(*memo, ref, result);
 }
 
 void alias_memo_free(alias_memo_t* memo)
 {
+  if(memo == NULL)
+    return;
+
   alias_memo_map_destroy(&memo->map);
   POOL_FREE(alias_memo_t, memo);
 }
