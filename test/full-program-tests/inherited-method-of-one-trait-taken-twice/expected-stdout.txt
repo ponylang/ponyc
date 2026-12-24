@@ -1,0 +1,11 @@
+from both 1
+plain from both 1
+literal 1
+between P8 8
+between P16 16
+own first 99
+own second 23
+own unguarded 11
+related first 42
+related unguarded 51
+early 32

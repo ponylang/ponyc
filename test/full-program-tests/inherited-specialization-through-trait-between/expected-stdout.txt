@@ -1,0 +1,6 @@
+body 1
+call 4
+default U8 1
+default U16 2
+two bodies default 5
+two bodies 0

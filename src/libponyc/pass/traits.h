@@ -98,31 +98,34 @@ void release_provided_errors(ast_t* entity, ast_t* method, pass_opt_t* opt);
  * where they are written, in place of the unchecked copies the traits pass
  * made: the checked signature and body of each method with a body, and, in a
  * trait or interface, the checked signature of each abstract method and of each
- * method that it takes under two sets of type arguments. A trait or interface
- * keeps its own signature of a method whose guard differs from the guard in the
- * trait where it is written. Call it after the expr pass. Later calls on the
- * same program return the first call's result.
+ * method that it takes under two sets of type arguments. Call it after the expr
+ * pass. Later calls on the same program return the first call's result.
  */
 bool attach_provided_bodies(ast_t* program, pass_opt_t* opt);
 
-/** For a provided method, the method of the trait it is written in, which
- * holds its body. NULL for the type's own methods, and for a provided method
- * with no body (see provided_signature_source). For a method that a trait or
- * interface takes under two sets of type arguments, it's the method with the
- * body too, although the trait or interface has no body for it.
+/** The method that provided_signature_source returns, if it has a body, or else
+ * NULL. The type can have no body for the method even if the result has one:
+ * when it takes the method under two sets of type arguments, or when the method
+ * has AST_FLAG_OVERRIDDEN_DEFAULT or AST_FLAG_COVERED_SHARED.
  */
 ast_t* provided_source(ast_t* method, pass_opt_t* opt);
 
 /** For a provided method, the method of the trait it is written in, which
- * holds its signature and default arguments. The returned method can be
- * abstract. NULL for the type's own methods, and for a method of a trait or
- * interface whose guard differs from the guard in the trait it is written in.
+ * holds its signature and default arguments. It can be abstract. NULL for the
+ * type's own methods, and for a method with conflicting bodies, in the type or
+ * in a trait that it takes the method through.
+ *
+ * A specialization with AST_FLAG_COVERED_SHARED has a result in spite of
+ * conflicting bodies: the method that the first trait gives, as written. If
+ * the bodies conflict in a trait in between, and the specialization doesn't
+ * have the flag there, it's that trait's method.
  */
 ast_t* provided_signature_source(ast_t* method, pass_opt_t* opt);
 
 /** Replace the default argument of a parameter of a provided method with the
- * default of the same parameter in the trait the method is written in,
- * checked there, reified with the type arguments the provider gives the trait.
+ * default of the same parameter in the method that provided_signature_source
+ * returns, checked there, reified with the type arguments the provider gives
+ * its trait.
  */
 bool take_provided_default(ast_t* method, ast_t* param, pass_opt_t* opt);
 

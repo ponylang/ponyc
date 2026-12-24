@@ -142,17 +142,31 @@ void program_set_template(ast_t* anchor, ast_t* method, ast_t* copy);
 ast_t* program_template(ast_t* anchor, ast_t* method);
 void program_remove_template(ast_t* anchor, ast_t* method);
 
-/** Map from an attached inherited method to the original written trait or
- * interface method it came from (transitively across multi-level trait
- * inheritance). Keys must be removed before freeing an attached method.
+/** Where a type takes an inherited method from: an entry in its provides list,
+ * and the member of the entry's trait that the method is a copy of. `body` is
+ * whether the copy had a body.
  */
-void program_set_provided_origin(ast_t* anchor, ast_t* method, ast_t* origin);
-ast_t* program_provided_origin(ast_t* anchor, ast_t* method);
-void program_remove_provided_origin(ast_t* anchor, ast_t* method);
+typedef struct method_source_t
+{
+  ast_t* entry;
+  ast_t* member;
+  bool body;
+  struct method_source_t* next;
+} method_source_t;
 
-/** Set of methods declared locally on an entity. Distinct from
- * program_provided_origin returning NULL, which also holds for ambiguous
- * inherited methods.
+/** Map from an attached inherited method to its sources, in the order in which
+ * the type took them. Setting a source replaces the ones that the method has.
+ * Adding one needs a method that has a source. Keys must be removed before
+ * freeing an attached method.
+ */
+void program_set_method_source(ast_t* anchor, ast_t* method, ast_t* entry,
+  ast_t* member, bool body);
+void program_add_method_source(ast_t* anchor, ast_t* method, ast_t* entry,
+  ast_t* member, bool body);
+method_source_t* program_method_sources(ast_t* anchor, ast_t* method);
+void program_remove_method_sources(ast_t* anchor, ast_t* method);
+
+/** Set of methods declared locally on an entity.
  */
 void program_set_local_method(ast_t* anchor, ast_t* method);
 bool program_is_local_method(ast_t* anchor, ast_t* method);
