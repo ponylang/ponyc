@@ -10,9 +10,6 @@ typedef struct ast_t ast_t;
 typedef struct errors_t errors_t;
 typedef struct strtable_t strtable_t;
 
-// SymStati (tools/lib/ponylang/pony_compiler/pony_compiler/_symtab.pony) has
-// the same values. If the two differ, its names are wrong for a status from
-// here.
 typedef enum
 {
   SYM_NONE,

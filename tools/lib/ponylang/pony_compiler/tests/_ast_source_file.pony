@@ -43,8 +43,10 @@ class \nodoc\ iso _ASTSourceFile is UnitTest
       let source = @source_open_string("actor Main".cstring())
       h.assert_ne[USize](0, source)
       @ast_setpos(file.ast.raw.usize(), source, USize(1), USize(1))
-      h.assert_false(file.ast.source().is_none())
+      h.assert_eq[USize](source, @ast_source(file.ast.raw.usize()))
       h.assert_true(file.ast.source_file() is None)
+      h.assert_eq[String box](
+        "actor Main", file.ast.source_contents() as String box)
       @ast_setpos(
         file.ast.raw.usize(),
         original_source,
