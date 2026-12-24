@@ -884,6 +884,25 @@ TEST_F(NoAllocVirtualCallTest, NoAllocCallsUndecidedNonNoAllocSpecializationErro
     "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
 }
 
+TEST_F(NoAllocVirtualCallTest, NoAllocCallsDefaultForOwnTypeParameterError)
+{
+  // `w` is a Worker of the caller's T, so A is that T. It can be a String, so
+  // the guard can be false and the default can run.
+  const char* src =
+    "trait val Worker[A: Any val]\n"
+    "  fun work[T: Any val](w: Worker[T], v: Worker[U16]): USize\n"
+    "  fun \\noalloc\\ work[T: Any val](w: Worker[T], v: Worker[U16]): USize\n"
+    "    iftype A <: U16\n"
+    "  =>\n"
+    "    w.work[U16](v, v)\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "a 'noalloc' method cannot make a virtual call to a non-'noalloc' method");
+}
+
 TEST_F(NoAllocVirtualCallTest, NoAllocCallsSelectedNonNoAllocSpecializationError)
 {
   // The default is noalloc, but work[U8] runs the specialization.

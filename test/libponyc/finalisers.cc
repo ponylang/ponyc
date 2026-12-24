@@ -386,6 +386,36 @@ TEST_F(FinalisersTest, FinalCannotCallSpecializationThatSends)
   TEST_ERRORS_1(src, "_final cannot create actors or send messages");
 }
 
+TEST_F(FinalisersTest, FinalCannotCallDefaultThatSendsForOwnTypeParameter)
+{
+  // In `P[T].ping[U16]()`, A is the caller's T. That can be a String, so the
+  // guard can be false and the default can run.
+  const char* src =
+    "actor Sink\n"
+    "primitive P[A: Any val]\n"
+    "  fun ping[T: Any val]() => Sink\n"
+    "  fun ping[T: Any val]() iftype A <: U16 => P[T].ping[U16]()\n"
+    "class C\n"
+    "  fun _final() => P[U16].ping[String]()";
+
+  TEST_ERRORS_1(src, "_final cannot create actors or send messages");
+}
+
+TEST_F(FinalisersTest, FinalCanCallSpecializationForOwnTypeParameter)
+{
+  // The guard is about the method's own type parameter, which is a U16 in both
+  // calls.
+  const char* src =
+    "actor Sink\n"
+    "primitive P[A: Any val]\n"
+    "  fun ping[T: Any val]() iftype T <: U16 => P[T].ping[U16]()\n"
+    "  fun ping[T: Any val]() => Sink\n"
+    "class C\n"
+    "  fun _final() => P[String].ping[U16]()";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(FinalisersTest, FinalCanCallSpecializationThatDoesNotSend)
 {
   // ping[U8] runs the specialization, not the default that sends.

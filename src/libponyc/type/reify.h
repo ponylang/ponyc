@@ -14,6 +14,11 @@ typedef struct deferred_reification_t
   ast_t* type_typeargs;
   ast_t* method_typeparams;
   ast_t* method_typeargs;
+  // Set only if a type argument of the type names a type parameter of the
+  // method, and otherwise NULL. The type's type parameters and then the
+  // method's, and the type arguments in the same order.
+  ast_t* all_typeparams;
+  ast_t* all_typeargs;
   ast_t* thistype;
 } deferred_reification_t;
 

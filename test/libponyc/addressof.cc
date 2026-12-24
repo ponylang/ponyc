@@ -831,6 +831,22 @@ TEST_F(AddressofTest, MethodTypeArguments)
 }
 
 
+TEST_F(AddressofTest, SpecializationWithAnotherResultForOwnTypeParameter)
+{
+  // In `addressof P[M].g[U8]`, A is the caller's M. That can be a U16, so the
+  // function can be the specialization.
+  DO(fails(program(
+    "primitive P[A: Any val]\n"
+    "  fun g[M: Any val](): U8 iftype A <: U16 =>\n"
+    "    @sink(addressof P[M].g[U8])\n"
+    "    1\n"
+    "  fun g[M: Any val](): (U8 | None) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"),
+    OTHER_RESULT("g")));
+}
+
+
 TEST_F(AddressofTest, SpecializationWithAnotherResult)
 {
   const char* types =
