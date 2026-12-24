@@ -450,25 +450,11 @@ static ast_result_t syntax_entity(pass_opt_t* opt, ast_t* ast,
 }
 
 
-// Whether `ast` is inside a regular lambda literal within `method`.
-static bool in_regular_lambda_literal(ast_t* ast, ast_t* method)
-{
-  for(ast_t* p = ast_parent(ast); (p != NULL) && (p != method);
-    p = ast_parent(p))
-  {
-    if(ast_id(p) == TK_LAMBDA)
-      return true;
-  }
-
-  return false;
-}
-
-// The lambda literal that a `return` at `ast` is in, or NULL if there's none
-// within `method`. Sets `part` to the child of the literal that has the
-// `return`. The captures of a lambda literal are evaluated where the literal is
-// written, so a `return` in them isn't in that literal.
-static ast_t* lambda_literal_around_return(ast_t* ast, ast_t* method,
-  ast_t** part)
+// The innermost lambda literal within `method` that `ast` is in, or NULL if
+// there's none. Sets `part` to the child of the literal that has `ast`. The
+// captures of a lambda literal are evaluated where the literal is written, so
+// what's in them isn't in that literal.
+static ast_t* lambda_literal_around(ast_t* ast, ast_t* method, ast_t** part)
 {
   *part = ast;
 
@@ -483,51 +469,6 @@ static ast_t* lambda_literal_around_return(ast_t* ast, ast_t* method,
   }
 
   return NULL;
-}
-
-// Whether the nearest method or lambda literal around a `this->` at `ast` is a
-// bare lambda literal. The captures of a regular lambda literal are evaluated
-// where the literal is written, so the literal doesn't count for a `this->` in
-// them.
-static bool in_bare_lambda_literal(ast_t* ast, ast_t* method)
-{
-  ast_t* child = ast;
-
-  for(ast_t* p = ast_parent(ast); (p != NULL) && (p != method);
-    p = ast_parent(p))
-  {
-    if(ast_id(p) == TK_BARELAMBDA)
-      return true;
-
-    if((ast_id(p) == TK_LAMBDA) && (ast_id(child) != TK_LAMBDACAPTURES))
-      return false;
-
-    child = p;
-  }
-
-  return false;
-}
-
-// Whether `ast` is in a regular lambda literal within `method` whose own method
-// can't be box, so a `this->` at `ast` can't bind to its receiver. The captures
-// of a lambda aren't in its method.
-static bool in_lambda_that_isnt_box(ast_t* ast, ast_t* method)
-{
-  ast_t* child = ast;
-
-  for(ast_t* p = ast_parent(ast); (p != NULL) && (p != method);
-    p = ast_parent(p))
-  {
-    if((ast_id(p) == TK_LAMBDA) && (ast_id(child) != TK_LAMBDACAPTURES))
-    {
-      token_id cap = ast_id(ast_child(p));
-      return (cap != TK_BOX) && (cap != TK_NONE);
-    }
-
-    child = p;
-  }
-
-  return false;
 }
 
 // If a type in `method` is written where only the literal around it has a
@@ -582,7 +523,10 @@ static ast_result_t syntax_thistype(pass_opt_t* opt, ast_t* ast)
     r = AST_ERROR;
   }
 
-  if(in_bare_lambda_literal(ast, opt->check.frame->method))
+  ast_t* part;
+  ast_t* lambda = lambda_literal_around(ast, opt->check.frame->method, &part);
+
+  if((lambda != NULL) && (ast_id(lambda) == TK_BARELAMBDA))
   {
     ast_error(opt->check.errors, ast,
       "can't use 'this' for a viewpoint in a bare lambda");
@@ -599,12 +543,12 @@ static ast_result_t syntax_thistype(pass_opt_t* opt, ast_t* ast)
     // capability means box only on a fun. A this-> in a regular lambda literal
     // binds to the lambda's receiver, so the method around it doesn't have to
     // be a fun. The method's capability is still checked, which is stricter
-    // than the design (ponylang/ponyc#7414).
-    bool fun_required = !in_regular_lambda_literal(ast, method);
+    // than the design (ponylang/ponyc#8582).
+    token_id lambda_cap = (lambda != NULL) ? ast_id(ast_child(lambda)) : TK_BOX;
 
-    if((fun_required && (ast_id(method) != TK_FUN)) ||
+    if(((lambda == NULL) && (ast_id(method) != TK_FUN)) ||
       ((ast_id(cap) != TK_BOX) && (ast_id(cap) != TK_NONE)) ||
-      in_lambda_that_isnt_box(ast, method))
+      ((lambda_cap != TK_BOX) && (lambda_cap != TK_NONE)))
     {
       ast_error(opt->check.errors, ast,
         "can only use 'this' for a viewpoint in a box function");
@@ -1015,7 +959,7 @@ static ast_result_t syntax_return(pass_opt_t* opt, ast_t* ast,
   {
     ast_t* method = opt->check.frame->method;
     ast_t* part;
-    ast_t* lambda = lambda_literal_around_return(ast, method, &part);
+    ast_t* lambda = lambda_literal_around(ast, method, &part);
 
     // A default argument is evaluated by the caller, so a `return` in one would
     // return from the caller.

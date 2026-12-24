@@ -1272,3 +1272,37 @@ TEST_F(ParseEntityTest, ThisViewpointInTypeOfCapture)
     "    {()(_: this->String ref = h) => None}";
   TEST_COMPILE(src);
 }
+
+
+TEST_F(ParseEntityTest, ThisViewpointInCaptureInConstructorOrBehaviour)
+{
+  // The captures are evaluated in the constructor or the behaviour, so a this->
+  // in them can't bind to the receiver of the lambda.
+  for(const char* method : {
+    "actor A\n  new create()",
+    "class A\n  new box create()",
+    "actor A\n  be f()"})
+  {
+    for(const char* lambda : {
+      "{()(p = (let z: this->String val = \"\"; U8(1))) => None}",
+      "{()(_: this->String val = \"\") => None}",
+      "{()(p = {()(q = (let z: this->String val = \"\"; U8(1))) => None})\n"
+      "      => None}"})
+    {
+      std::string src = std::string(method) + " =>\n    " + lambda;
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      TEST_THIS_ERROR(src.c_str());
+    }
+
+    // This capture is evaluated in a lambda, and binds to its receiver.
+    std::string src = std::string(method) + " =>\n"
+      "    {() =>\n"
+      "      {()(p = (let z: this->String val = \"\"; U8(1))) => None}}";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
