@@ -21751,7 +21751,7 @@ TEST_F(VerifyTest, ThisTypedAsCompleteBeforeEveryFieldIsSetIsAnInternalError)
   ast_clearflag(type, AST_FLAG_INCOMPLETE);
   ast_settype(this_node, type);
 
-  opt.limit = PASS_COMPLETENESS;
+  opt.limit = PASS_FLOW;
   ASSERT_FALSE(ast_passes_program(program, &opt));
   ASSERT_EQ((size_t)1, errors_get_count(opt.check.errors));
   EXPECT_STREQ("internal error: 'this' was checked as if all fields were "
@@ -27375,9 +27375,9 @@ TEST_F(VerifyTest, PartialApplicationDefaultArgumentCheckedOnce)
   TEST_ERRORS_1(src, "identifier 'y' is consumed when the loop exits");
 }
 
-TEST_F(VerifyTest, VariableStateErrorFailsAtCompleteness)
+TEST_F(VerifyTest, VariableStateErrorFailsAtFlow)
 {
-  // A run that stops after the completeness pass fails when the pass reports
+  // A run that stops after the flow pass fails when the pass reports
   // an error.
   const char* src =
     "class Box\n"
@@ -27393,7 +27393,7 @@ TEST_F(VerifyTest, VariableStateErrorFailsAtCompleteness)
 
   const char* errs[] = {"identifier 'y' is consumed when the loop exits",
     NULL};
-  DO(test_expected_errors(src, "completeness", errs));
+  DO(test_expected_errors(src, "flow", errs));
 }
 
 TEST_F(VerifyTest, ConsumeReassignedOnSomePathsInBranchRejected)
@@ -27622,7 +27622,7 @@ TEST_F(VerifyTest, FieldAssignedInExhaustiveMatchInIftypeBranchDefinesIt)
 
 TEST_F(VerifyTest, VariableStateErrorThenVerifyStillChecksPartialSignature)
 {
-  // Verify still runs on a body the completeness pass rejected.
+  // Verify still runs on a body the flow pass rejected.
   const char* src =
     "class Box\n"
     "primitive Sink\n"

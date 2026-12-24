@@ -127,11 +127,11 @@ typedef enum
 attach_state_t program_attach_state(ast_t* ast);
 void program_set_attach_state(ast_t* ast, attach_state_t state);
 
-/** Whether the completeness pass reported an error on the program, in this
+/** Whether the flow pass reported an error on the program, in this
  * run or an earlier one.
  */
-bool program_completeness_failed(ast_t* ast);
-void program_set_completeness_failed(ast_t* ast);
+bool program_flow_failed(ast_t* ast);
+void program_set_flow_failed(ast_t* ast);
 
 /** Templates of trait and interface methods: closed copies taken when a
  * trait's methods are complete and bound where written, before any check.

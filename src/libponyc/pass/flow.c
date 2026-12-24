@@ -1,9 +1,9 @@
-#include "completeness.h"
+#include "flow.h"
 #include "traits.h"
 #include "../expr/call.h"
 #include "../verify/shortcircuit.h"
 
-ast_result_t pass_pre_completeness(ast_t** astp, pass_opt_t* options)
+ast_result_t pass_pre_flow(ast_t** astp, pass_opt_t* options)
 {
   // Check each method once, where it is written. A provided method's copy in
   // a type that takes it from a trait or interface is the same code.
@@ -13,7 +13,7 @@ ast_result_t pass_pre_completeness(ast_t** astp, pass_opt_t* options)
   return AST_OK;
 }
 
-ast_result_t pass_completeness(ast_t** astp, pass_opt_t* options)
+ast_result_t pass_flow(ast_t** astp, pass_opt_t* options)
 {
   ast_t* ast = *astp;
   size_t errors_before = errors_get_count(options->check.errors);

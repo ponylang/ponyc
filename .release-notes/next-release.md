@@ -4602,7 +4602,7 @@ As a result:
 - pony-lsp hover inside a trait's default method shows the trait's types.
 - pony-agent-server's implementors list shows the class made from a literal in a trait method once.
 
-A type's method that comes from a trait's default method has no body when the program is compiled with a limit of `PassExpr`. It gets the trait's body when compiling goes on to `PassCompleteness` or later. Two errors are found only when a type gets the trait's body, so a session that stops at `PassExpr`, as pony-lint does, doesn't report them: a class, actor, struct, primitive or object literal taking a trait's default method under two sets of type arguments, and a struct taking a default method that uses `this` as a value.
+A type's method that comes from a trait's default method has no body when the program is compiled with a limit of `PassExpr`. It gets the trait's body when compiling goes on to `PassFlow` or later. Two errors are found only when a type gets the trait's body, so a session that stops at `PassExpr`, as pony-lint does, doesn't report them: a class, actor, struct, primitive or object literal taking a trait's default method under two sets of type arguments, and a struct taking a default method that uses `this` as a value.
 
 ## Numeric literals typed by a trait's type parameter are no longer range-checked for each type argument
 

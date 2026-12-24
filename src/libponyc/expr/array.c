@@ -77,7 +77,7 @@ static ast_t* strip_this_arrow(pass_opt_t* opt, ast_t* ast)
 static ast_t* detect_apply_element_type(pass_opt_t* opt, ast_t* ast, ast_t* def)
 {
   // The interface must have an apply method for us to find it.
-  ast_t* apply = ast_get(def, stringtab(opt->strtab, "apply"), NULL);
+  ast_t* apply = ast_get(def, stringtab(opt->strtab, "apply"));
 
   if((apply != NULL) && (ast_id(apply) == TK_METHODGROUP))
     apply = ast_child(apply);
@@ -116,7 +116,7 @@ static ast_t* detect_values_element_type(pass_opt_t* opt, ast_t* ast,
   ast_t* def)
 {
   // The interface must have an apply method for us to find it.
-  ast_t* values = ast_get(def, stringtab(opt->strtab, "values"), NULL);
+  ast_t* values = ast_get(def, stringtab(opt->strtab, "values"));
 
   if((values != NULL) && (ast_id(values) == TK_METHODGROUP))
     values = ast_child(values);

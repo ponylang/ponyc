@@ -276,7 +276,7 @@ TEST_F(BuiltinPathTest, ProgramInADirectoryNamedBuiltin)
   errors_print(opt.check.errors);
   ASSERT_NE((void*)NULL, program);
   ASSERT_NE((void*)NULL,
-    ast_get(ast_child(program), stringtab(opt.strtab, "Main"), NULL));
+    ast_get(ast_child(program), stringtab(opt.strtab, "Main")));
 }
 
 

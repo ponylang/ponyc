@@ -806,7 +806,7 @@ static bool creates_primitive(compile_t* c, ast_t* call)
     (ast_name(ast_childidx(postfix, 1)) != c->str_create))
     return false;
 
-  ast_t* create = ast_get(def, c->str_create, NULL);
+  ast_t* create = ast_get(def, c->str_create);
   if((create == NULL) || (ast_id(create) != TK_NEW))
     return false;
 

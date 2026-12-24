@@ -1668,8 +1668,8 @@ void genprim_reachable_init(compile_t* c, ast_t* program)
           if(ast_id(typeparams) == TK_NONE)
           {
             ast_t* type = type_builtin(c->opt, entity, ast_name(id));
-            ast_t* finit = ast_get(entity, c->str__init, NULL);
-            ast_t* ffinal = ast_get(entity, c->str__final, NULL);
+            ast_t* finit = ast_get(entity, c->str__init);
+            ast_t* ffinal = ast_get(entity, c->str__final);
 
             if(finit != NULL)
             {

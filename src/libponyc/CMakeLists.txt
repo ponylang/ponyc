@@ -60,7 +60,7 @@ add_library(libponyc STATIC
     expr/postfix.c
     expr/reference.c
     options/options.c
-    pass/completeness.c
+    pass/flow.c
     pass/expr.c
     pass/finalisers.c
     pass/flatten.c

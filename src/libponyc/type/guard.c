@@ -1899,8 +1899,8 @@ static bool bare_lambda_refute(ast_t* l, ast_t* l_def, ast_t* r, ast_t* r_def,
     return false;
 
   const char* apply_name = stringtab(opt->strtab, "apply");
-  ast_t* l_apply = ast_get(l_def, apply_name, NULL);
-  ast_t* r_apply = ast_get(r_def, apply_name, NULL);
+  ast_t* l_apply = ast_get(l_def, apply_name);
+  ast_t* r_apply = ast_get(r_def, apply_name);
 
   if((l_apply == NULL) || (r_apply == NULL) ||
     (ast_id(l_apply) != TK_FUN) || (ast_id(r_apply) != TK_FUN))

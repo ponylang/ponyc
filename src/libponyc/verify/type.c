@@ -11,7 +11,7 @@ static bool embed_struct_field_has_finaliser(pass_opt_t* opt, ast_t* field,
   ast_t* def = typealias_nominal_def(ast_type(field));
   pony_assert(def != NULL);
 
-  ast_t* final = ast_get(def, stringtab(opt->strtab, "_final"), NULL);
+  ast_t* final = ast_get(def, stringtab(opt->strtab, "_final"));
 
   if(final != NULL)
   {

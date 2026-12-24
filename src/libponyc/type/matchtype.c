@@ -3953,7 +3953,7 @@ static bool structural_could_match_pattern(ast_t* operand, ast_t* pattern,
       s_member = ast_child(s_member);
 
     ast_t* super_member_id = ast_childidx(s_member, 1);
-    ast_t* sub_member = ast_get(sub_def, ast_name(super_member_id), NULL);
+    ast_t* sub_member = ast_get(sub_def, ast_name(super_member_id));
 
     if((sub_member != NULL) && (ast_id(sub_member) == TK_METHODGROUP))
       sub_member = ast_child(sub_member);

@@ -1680,13 +1680,9 @@ static bool is_narrowed_by_constructor(ast_t* def)
 //
 // The program's own scope is searched only when `ast` is the program, because
 // the names in it are package paths.
-static ast_t* lookup_name(ast_t* ast, const char* name, sym_status_t* status,
-  strtable_t* strtab)
+static ast_t* lookup_name(ast_t* ast, const char* name, strtable_t* strtab)
 {
   bool in_init = false;
-
-  if(status != NULL)
-    *status = SYM_NONE;
 
   do
   {
@@ -1694,20 +1690,13 @@ static ast_t* lookup_name(ast_t* ast, const char* name, sym_status_t* status,
 
     if(ast->symtab != NULL)
     {
-      sym_status_t status2;
-      ast_t* value = (ast_t*)((strtab == NULL) ?
-        symtab_find(ast->symtab, name, &status2) :
-        symtab_find_case(ast->symtab, name, &status2, strtab));
+      ast_t* value = (strtab == NULL) ?
+        symtab_find(ast->symtab, name, NULL) :
+        symtab_find_case(ast->symtab, name, NULL, strtab);
 
-      if(!in_init || (value == NULL) || is_name_internal_test(name) ||
-        is_narrowed_by_constructor(value))
-      {
-        if((status != NULL) && (*status == SYM_NONE))
-          *status = status2;
-
-        if(value != NULL)
-          return value;
-      }
+      if((value != NULL) && (!in_init || is_name_internal_test(name) ||
+        is_narrowed_by_constructor(value)))
+        return value;
     }
 
     if(ast_is_type_field_init(ast))
@@ -1721,15 +1710,14 @@ static ast_t* lookup_name(ast_t* ast, const char* name, sym_status_t* status,
   return NULL;
 }
 
-ast_t* ast_get(ast_t* ast, const char* name, sym_status_t* status)
+ast_t* ast_get(ast_t* ast, const char* name)
 {
-  return lookup_name(ast, name, status, NULL);
+  return lookup_name(ast, name, NULL);
 }
 
-ast_t* ast_get_case(ast_t* ast, const char* name, sym_status_t* status,
-  strtable_t* strtab)
+ast_t* ast_get_case(ast_t* ast, const char* name, strtable_t* strtab)
 {
-  return lookup_name(ast, name, status, strtab);
+  return lookup_name(ast, name, strtab);
 }
 
 void ast_set_in_copy(ast_t* ast)
@@ -1782,7 +1770,7 @@ bool ast_set(ast_t* ast, const char* name, ast_t* value, sym_status_t status,
     find = symtab_find_case(ast->symtab, name, NULL, strtab);
   } else {
     // Check the local scope and all parent scopes.
-    find = ast_get_case(ast, name, NULL, strtab);
+    find = ast_get_case(ast, name, strtab);
   }
 
   // Pretend we succeeded if the mapping in the symbol table wouldn't change.
@@ -1896,10 +1884,7 @@ bool ast_within_scope(ast_t* outer, ast_t* inner, const char* name)
   {
     if(inner->symtab != NULL)
     {
-      sym_status_t status2;
-      ast_t* value = (ast_t*)symtab_find(inner->symtab, name, &status2);
-
-      if(value != NULL)
+      if(symtab_find(inner->symtab, name, NULL) != NULL)
         return true;
     }
 

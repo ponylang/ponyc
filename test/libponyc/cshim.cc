@@ -478,7 +478,7 @@ TEST_F(CShimTest, CSourcesDiscoveredSortedAndScoped)
 
   TEST_COMPILE(src, "scope");
 
-  ast_t* shimpkg = ast_get(program, stringtab(opt.strtab, "shimpkg"), NULL);
+  ast_t* shimpkg = ast_get(program, stringtab(opt.strtab, "shimpkg"));
   ASSERT_NE((void*)NULL, shimpkg);
 
   const char* expected[] = {"alpha.c", "beta.c", "mid.c", "zeta.c"};

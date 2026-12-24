@@ -310,14 +310,14 @@ bool refer_def_names_constructor(ast_t* def, ast_t* method)
 
         if(ast_id(pkg) == TK_NONE)
         {
-          typedefn = ast_get(def, ast_name(id), NULL);
+          typedefn = ast_get(def, ast_name(id));
         }
         else
         {
-          ast_t* mod = ast_get(def, ast_name(pkg), NULL);
+          ast_t* mod = ast_get(def, ast_name(pkg));
 
           if((mod != NULL) && (ast_id(mod) == TK_MODULE))
-            typedefn = ast_get(mod, ast_name(id), NULL);
+            typedefn = ast_get(mod, ast_name(id));
         }
 
         if((typedefn != NULL) && (ast_id(typedefn) == TK_TYPE))
@@ -380,7 +380,7 @@ bool refer_def_names_constructor(ast_t* def, ast_t* method)
           return false;
       }
 
-      ast_t* find = ast_get(typedefn, ast_name(method), NULL);
+      ast_t* find = ast_get(typedefn, ast_name(method));
 
       if((find != NULL) && (ast_id(find) == TK_METHODGROUP))
         find = ast_child(find);
@@ -528,7 +528,7 @@ static const char* suggest_alt_name(ast_t* ast, const char* name,
     // Try without leading underscore
     const char* try_name = stringtab(opt->strtab, name + 1);
 
-    if(ast_get(ast, try_name, NULL) != NULL)
+    if(ast_get(ast, try_name) != NULL)
       return try_name;
   }
   else
@@ -539,12 +539,12 @@ static const char* suggest_alt_name(ast_t* ast, const char* name,
     memcpy(buf + 1, name, name_len + 1);
     const char* try_name = stringtab_consume(opt->strtab, buf, name_len + 2);
 
-    if(ast_get(ast, try_name, NULL) != NULL)
+    if(ast_get(ast, try_name) != NULL)
       return try_name;
   }
 
   // Try with a different case (without crossing type/value boundary)
-  ast_t* case_ast = ast_get_case(ast, name, NULL, opt->strtab);
+  ast_t* case_ast = ast_get_case(ast, name, opt->strtab);
   if(case_ast != NULL)
   {
     ast_t* id = case_ast;
@@ -570,7 +570,7 @@ static const char* suggest_alt_name(ast_t* ast, const char* name,
     {
       const char* try_name = ast_name(id);
 
-      if(ast_get(ast, try_name, NULL) != NULL)
+      if(ast_get(ast, try_name) != NULL)
         return try_name;
     }
   }
@@ -747,7 +747,7 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp)
   // was bound where the trait was written; a copy of that text keeps it.
   ast_t* def = (ast_t*)ast_data(ast);
   if(def == NULL)
-    def = ast_get(ast, name, NULL);
+    def = ast_get(ast, name);
 
   // If nothing was found, we fail, but also try to suggest an alternate name.
   if(def == NULL)
@@ -911,7 +911,7 @@ static bool refer_moduleref_dot(pass_opt_t* opt, ast_t* ast)
   const char* module_name = ast_name(ast_child(left));
   ast_t* module = (ast_t*)ast_data(left);
   if(module == NULL)
-    module = ast_get(left, module_name, NULL);
+    module = ast_get(left, module_name);
 
   if(module == NULL)
   {
@@ -922,7 +922,7 @@ static bool refer_moduleref_dot(pass_opt_t* opt, ast_t* ast)
 
   pony_assert(ast_id(module) == TK_MODULE);
   const char* type_name = ast_name(right);
-  ast_t* def = ast_get(module, type_name, NULL);
+  ast_t* def = ast_get(module, type_name);
 
   if(def == NULL)
   {
@@ -951,9 +951,9 @@ static bool refer_this_dot(pass_opt_t* opt, ast_t* ast)
   ast_t* def = NULL;
 
   if(in_field_init(opt, ast) && (opt->check.frame->type != NULL))
-    def = ast_get(opt->check.frame->type, name, NULL);
+    def = ast_get(opt->check.frame->type, name);
   else
-    def = ast_get(ast, name, NULL);
+    def = ast_get(ast, name);
 
   ast_setdata(ast, (void*)def);
 
@@ -1235,7 +1235,7 @@ void refer_remove_path_parens(ast_t* path)
         case TK_REFERENCE:
         {
           // A package name can't be in parentheses.
-          ast_t* def = ast_get(receiver, ast_name(ast_child(receiver)), NULL);
+          ast_t* def = ast_get(receiver, ast_name(ast_child(receiver)));
 
           if((def != NULL) && (ast_id(def) == TK_MODULE))
             break;
@@ -1342,11 +1342,10 @@ static ast_t* multi_dot_root_def(pass_opt_t* opt, ast_t* dot)
     case TK_THIS:
       if(opt->check.frame->type == NULL)
         return NULL;
-      return ast_get(opt->check.frame->type,
-        ast_name(ast_sibling(base)), NULL);
+      return ast_get(opt->check.frame->type, ast_name(ast_sibling(base)));
 
     case TK_REFERENCE:
-      return ast_get(base, ast_name(ast_child(base)), NULL);
+      return ast_get(base, ast_name(ast_child(base)));
 
     case TK_VARREF:
     case TK_LETREF:
@@ -1382,7 +1381,7 @@ static bool ast_get_child(pass_opt_t* opt, ast_t* ast, ast_t* term,
       if(lhs_name != name)
         return false;
 
-      ast_t* lhs_def = ast_get(ast, lhs_name, NULL);
+      ast_t* lhs_def = ast_get(ast, lhs_name);
       return (lhs_def != NULL) && (lhs_def == term_def);
     }
 
@@ -1410,7 +1409,7 @@ static bool ast_get_child(pass_opt_t* opt, ast_t* ast, ast_t* term,
         if((ast_name(right) != name) || (opt->check.frame->type == NULL))
           return false;
 
-        return ast_get(opt->check.frame->type, name, NULL) == term_def;
+        return ast_get(opt->check.frame->type, name) == term_def;
       }
 
       if(!is_multi_dot(term))
@@ -2076,7 +2075,7 @@ static bool is_outer_variable_in_field_init(ast_t* literal, ast_t* consume,
   if(is_name_dontcare(name) || literal_declares_at(consume, literal, name))
     return false;
 
-  ast_t* def = ast_get(literal, name, NULL);
+  ast_t* def = ast_get(literal, name);
   return (def != NULL) && is_capturable_def(def);
 }
 

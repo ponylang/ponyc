@@ -1274,7 +1274,7 @@ ast_t* module_load(ast_t* from, const char* path, pass_opt_t* opt)
     }
   }
 
-  ast_t* module = ast_get(program, full_path, NULL);
+  ast_t* module = ast_get(program, full_path);
 
   // Module already loaded
   if(module != NULL)

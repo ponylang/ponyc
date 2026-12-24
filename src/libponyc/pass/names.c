@@ -157,7 +157,7 @@ static bool names_typeparam(pass_opt_t* opt, ast_t** astp, ast_t* def)
     ast_setflag(ast, AST_FLAG_SYNTHESIZED);
 
   if(opt->check.frame->iftype_body != NULL)
-    def = ast_get(ast, name, NULL);
+    def = ast_get(ast, name);
 
   // The constraint of a type parameter with no written one is the type
   // parameter itself. In a method with an iftype guard, the name finds the
@@ -236,9 +236,9 @@ static ast_t* find_module_scope(ast_t* scope, ast_t* ast)
     const char* name = ast_name(mod_id);
 
     if(is_name_internal_test(name))
-      scope = ast_get(ast_nearest(scope, TK_PROGRAM), name, NULL);
+      scope = ast_get(ast_nearest(scope, TK_PROGRAM), name);
     else
-      scope = ast_get(scope, name, NULL);
+      scope = ast_get(scope, name);
 
     if((scope == NULL) || (ast_id(scope) != TK_MODULE))
       return NULL;
@@ -274,7 +274,7 @@ ast_t* names_def(ast_t* ast)
   if(scope == NULL)
     return NULL;
 
-  return ast_get(scope, ast_name(type_id), NULL);
+  return ast_get(scope, ast_name(type_id));
 }
 
 bool names_nominal(pass_opt_t* opt, ast_t* scope, ast_t** astp, bool expr)
@@ -310,7 +310,7 @@ bool names_nominal(pass_opt_t* opt, ast_t* scope, ast_t** astp, bool expr)
     return false;
   }
 
-  ast_t* def = ast_get(r_scope, name, NULL);
+  ast_t* def = ast_get(r_scope, name);
 
   bool r = true;
 
@@ -378,11 +378,11 @@ static bool names_typeparam_def(pass_opt_t* opt, ast_t* ast)
   pony_assert(file != NULL);
 
   const char* name = ast_name(ast_child(ast));
-  ast_t* existing = ast_get_case(file, name, NULL, opt->strtab);
+  ast_t* existing = ast_get_case(file, name, opt->strtab);
 
   if(existing != NULL)
   {
-    ast_t* exact = ast_get(file, name, NULL);
+    ast_t* exact = ast_get(file, name);
     ast_error(opt->check.errors, ast, "type parameter shadows existing type");
     ast_error_continue(opt->check.errors, existing,
       (exact == NULL) ?

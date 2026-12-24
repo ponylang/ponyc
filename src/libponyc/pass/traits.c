@@ -899,7 +899,7 @@ static ast_t* find_method(ast_t* entity, const char* name)
   pony_assert(entity != NULL);
   pony_assert(name != NULL);
 
-  ast_t* method = ast_get(entity, name, NULL);
+  ast_t* method = ast_get(entity, name);
 
   if(method == NULL)
     return NULL;
@@ -1026,7 +1026,7 @@ static bool check_add_method(ast_t* entity, ast_t* trait_ref,
   if(!check_behaviour_allowed(entity, trait_ref, basis_method, name, opt))
     return false;
 
-  ast_t* existing = ast_get(entity, name, NULL);
+  ast_t* existing = ast_get(entity, name);
 
   if(existing != NULL)
   {
@@ -1068,7 +1068,7 @@ static bool check_add_method(ast_t* entity, ast_t* trait_ref,
     }
   }
 
-  ast_t* case_clash = ast_get_case(entity, name, NULL, opt->strtab);
+  ast_t* case_clash = ast_get_case(entity, name, opt->strtab);
 
   if(case_clash != NULL)
   {
@@ -1232,7 +1232,7 @@ static void rescope_narrowed_params(ast_t* scope, ast_t* store,
 
     const char* name = ast_name(ast_child(narrowed));
     ast_t* root = typeparam_root(narrowed);
-    ast_t* visible = ast_get_case(scope, name, NULL, opt->strtab);
+    ast_t* visible = ast_get_case(scope, name, opt->strtab);
     if(visible != NULL && (ast_id(visible) != TK_TYPEPARAM ||
       typeparam_root(visible) != root))
       name = typeparam_receiver_key(opt->strtab, name);
@@ -1248,7 +1248,7 @@ static void rescope_narrowed_params(ast_t* scope, ast_t* store,
       continue;
     }
 
-    visible = ast_get(ast_parent(scope), name, NULL);
+    visible = ast_get(ast_parent(scope), name);
     if(visible == NULL || ast_id(visible) != TK_TYPEPARAM ||
       typeparam_root(visible) != root)
       visible = root;
@@ -2274,7 +2274,7 @@ static void bind_written_names_in(ast_t** astp, literal_names_t* literal,
       if((ast_data(ast) == NULL) && !is_name_dontcare(name) &&
         !is_literal_name(literal, name))
       {
-        ast_t* def = ast_get(ast, name, NULL);
+        ast_t* def = ast_get(ast, name);
 
         if((def != NULL) && is_written_binding(def))
           ast_setdata(ast, def);
@@ -2559,8 +2559,7 @@ static bool check_shadows_in_subtree(ast_t* ast, ast_t* entity,
       if(!is_local_decl(ast_id(sym->def)))
         continue;
 
-      sym_status_t member_status;
-      ast_t* member = symtab_find(entity_symtab, sym->name, &member_status);
+      ast_t* member = symtab_find(entity_symtab, sym->name, NULL);
 
       if(member != NULL && is_shadow_target(ast_id(member), check_fields))
       {
@@ -4069,7 +4068,7 @@ static ast_result_t add_comparable_method(ast_t* ast, ast_t* members,
     return AST_OK;
 
   const char* name_str = stringtab(opt->strtab, name);
-  ast_t* existing = ast_get_case(ast, name_str, NULL, opt->strtab);
+  ast_t* existing = ast_get_case(ast, name_str, opt->strtab);
 
   if(existing != NULL)
   {

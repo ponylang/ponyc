@@ -3655,7 +3655,7 @@ ast_t* lookup_member_def(ast_t* def, const char* name)
   if((def == NULL) || (name == NULL))
     return NULL;
 
-  ast_t* find = ast_get(def, name, NULL);
+  ast_t* find = ast_get(def, name);
 
   if(find == NULL)
     return NULL;
