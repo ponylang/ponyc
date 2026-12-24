@@ -1335,7 +1335,8 @@ static match_result_t static_value(compile_t* c, LLVMValueRef value,
   ast_t* type, ast_t* pattern, match_prefix_t* prefix, ast_t** slotp,
   LLVMBasicBlockRef next_block)
 {
-  // Get the type of the right-hand side of the pattern's eq() function.
+  // Get the type of the right-hand side of the eq() function that the pattern
+  // was checked with.
   ast_t* param_type = reach_pattern_eq_type(c->frame->reify, pattern,
     c->opt);
 

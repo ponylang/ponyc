@@ -3986,22 +3986,30 @@ static reach_type_t* add_stored_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   return NULL;
 }
 
+// The type that the type checker gave `pattern` in the type of its case
+// (make_pattern_type in expr/match.c). The type of a `this` pattern changes to
+// the inheriting type in a copy of an inherited body, but this one doesn't.
+static ast_t* checked_pattern_type(ast_t* pattern)
+{
+  ast_t* parent = ast_parent(pattern);
+
+  if(ast_id(parent) == TK_CASE)
+    return ast_type(parent);
+
+  ast_t* type = checked_pattern_type(parent);
+
+  // A tuple with one element is only the element.
+  if((ast_id(parent) != TK_TUPLE) || (ast_childcount(parent) == 1))
+    return type;
+
+  pony_assert(ast_id(type) == TK_TUPLETYPE);
+  return ast_childidx(type, ast_index(pattern));
+}
+
 ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
   pass_opt_t* opt)
 {
-  // The type checker has already checked that the pattern can use private types.
-  deferred_reification_t* eq = lookup_call(opt, pattern, ast_type(pattern),
-    stringtab(opt->strtab, "eq"), NULL, false, true);
-  pony_assert(eq != NULL);
-
-  ast_t* param = ast_child(ast_childidx(eq->ast, 3));
-  ast_t* param_type = deferred_reify_for_check(eq, ast_childidx(param, 1),
-    opt);
-  ast_t* r_type = deferred_reify_for_check(reify, param_type, opt);
-
-  ast_free_unattached(param_type);
-  deferred_reify_free(eq);
-  return r_type;
+  return deferred_reify_for_check(reify, checked_pattern_type(pattern), opt);
 }
 
 // A value pattern is compared with the eq method of its type.
