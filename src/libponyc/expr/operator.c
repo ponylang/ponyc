@@ -22,6 +22,7 @@
 #include "../type/cap.h"
 #include "../type/lookup.h"
 #include "../type/viewpoint.h"
+#include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
 
@@ -45,7 +46,12 @@ typedef enum infer_ret_t
   INFER_ERROR
 } infer_ret_t;
 
-static ast_t* find_infer_type(pass_opt_t* opt, ast_t* type, infer_path_t* path)
+// `memos` has a memo for each node of `path` and one for the end of the path,
+// because the result for an alias depends on the rest of the path. `types` owns
+// the results in the memos. The caller frees a result that has no parent,
+// unless it is `type` itself.
+static ast_t* find_infer_type_rec(pass_opt_t* opt, ast_t* type,
+  infer_path_t* path, alias_memo_t** memos, ast_t* types)
 {
   pony_assert(type != NULL);
 
@@ -58,7 +64,8 @@ static ast_t* find_infer_type(pass_opt_t* opt, ast_t* type, infer_path_t* path)
       if(path->index >= ast_childcount(type)) // Cardinality mismatch
         return NULL;
 
-      return find_infer_type(opt, ast_childidx(type, path->index), path->next);
+      return find_infer_type_rec(opt, ast_childidx(type, path->index),
+        path->next, memos + 1, types);
 
     case TK_UNIONTYPE:
     {
@@ -67,7 +74,7 @@ static ast_t* find_infer_type(pass_opt_t* opt, ast_t* type, infer_path_t* path)
 
       for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
       {
-        ast_t* t = find_infer_type(opt, p, path);
+        ast_t* t = find_infer_type_rec(opt, p, path, memos, types);
 
         if(t == NULL)
         {
@@ -101,7 +108,7 @@ static ast_t* find_infer_type(pass_opt_t* opt, ast_t* type, infer_path_t* path)
 
       for(ast_t* p = ast_child(type); p != NULL; p = ast_sibling(p))
       {
-        ast_t* t = find_infer_type(opt, p, path);
+        ast_t* t = find_infer_type_rec(opt, p, path, memos, types);
 
         if(t == NULL)
         {
@@ -126,38 +133,30 @@ static ast_t* find_infer_type(pass_opt_t* opt, ast_t* type, infer_path_t* path)
 
     case TK_TYPEALIASREF:
     {
+      const void* found;
+
+      if(alias_memo_get(*memos, type, &found))
+        return (ast_t*)found;
+
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded == NULL)
         return NULL;
 
-      ast_t* result = find_infer_type(opt, unfolded, path);
+      ast_t* result = find_infer_type_rec(opt, unfolded, path, memos, types);
 
-      if(result == NULL)
-      {
-        ast_free_unattached(unfolded);
-        return NULL;
-      }
-
-      // The recursive call may return: (a) unfolded itself, (b) an
-      // interior descendant of unfolded, or (c) a freshly-built tree from
-      // type_union or type_isect. Dup result so the returned subtree is
-      // independent of unfolded. ast_dup copies the root's scope pointer
-      // from result->parent — which in cases (a) and (b) points inside
-      // the unfolded tree we are about to free — so clear it before the
-      // free. Do not remove the ast_set_scope call: no downstream pass
-      // reads this scope today, but any future code walking ast_parent
-      // or ast_get on the returned type would dereference freed memory.
-      // Free unfolded (collects cases a and b) and, separately, any
-      // fresh tree returned in case (c).
-      ast_t* dup_result = ast_dup(result);
-      ast_set_scope(dup_result, NULL);
-
-      if(result != unfolded)
-        ast_free_unattached(result);
+      // `result` can be `unfolded` or a part of it, so `types` takes it, or a
+      // copy, before `unfolded` is freed. A result that `types` already owns
+      // must not be added again.
+      if((result != NULL) && (ast_parent(result) != types))
+        result = ast_add(types, result);
 
       ast_free_unattached(unfolded);
-      return dup_result;
+
+      if(result != NULL)
+        alias_memo_put(*memos, type, result);
+
+      return result;
     }
 
     default:
@@ -167,6 +166,43 @@ static ast_t* find_infer_type(pass_opt_t* opt, ast_t* type, infer_path_t* path)
       // Just return whatever this type is
       return type;
   }
+}
+
+// Returns the type of the element that `path` leads to in `type`, or the whole
+// type without a path. A union or intersection is rebuilt without its redundant
+// members, because a union with a redundant member can be stored differently
+// from the type that it is equal to.
+static ast_t* find_infer_type(pass_opt_t* opt, ast_t* type, infer_path_t* path)
+{
+  size_t count = 1;
+
+  for(infer_path_t* p = path; p != NULL; p = p->next)
+    count++;
+
+  size_t size = count * sizeof(alias_memo_t*);
+  alias_memo_t** memos = (alias_memo_t**)ponyint_pool_alloc_size(size);
+
+  for(size_t i = 0; i < count; i++)
+    memos[i] = alias_memo_create();
+
+  ast_t* types = ast_blank(TK_NONE);
+  ast_t* result = find_infer_type_rec(opt, type, path, memos, types);
+
+  if((result != NULL) && (ast_parent(result) == types))
+    result = ast_dup(result);
+
+  // The scope of a type that find_infer_type_rec built, or of a copy, can be
+  // `types`. Clear it, because `types` is freed here.
+  if((result != NULL) && (result != type) && (ast_parent(result) == NULL))
+    ast_set_scope(result, NULL);
+
+  ast_free(types);
+
+  for(size_t i = 0; i < count; i++)
+    alias_memo_free(memos[i]);
+
+  ponyint_pool_free_size(size, memos);
+  return result;
 }
 
 static infer_ret_t infer_local_inner(pass_opt_t* opt, ast_t* left,

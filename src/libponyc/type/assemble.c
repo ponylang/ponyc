@@ -388,18 +388,26 @@ ast_t* type_isect(pass_opt_t* opt, ast_t* l_type, ast_t* r_type)
 }
 
 // Append the members of `type` to `members`, as a destructuring assignment
-// sees them: type aliases expanded and nested unions flattened.
-static void destructure_members(ast_t* type, ast_t* members)
+// sees them: type aliases expanded and nested unions flattened. `seen` has the
+// aliases already expanded, which add nothing when they repeat.
+static void destructure_members(ast_t* type, ast_t* members,
+  alias_memo_t* seen)
 {
   switch(ast_id(type))
   {
     case TK_TYPEALIASREF:
     {
+      const void* ignored;
+
+      if(alias_memo_get(seen, type, &ignored))
+        return;
+
+      alias_memo_put(seen, type, NULL);
       ast_t* unfolded = typealias_unfold(type);
 
       if(unfolded != NULL)
       {
-        destructure_members(unfolded, members);
+        destructure_members(unfolded, members, seen);
         ast_free_unattached(unfolded);
       } else {
         ast_append(members, ast_dup(type));
@@ -410,7 +418,7 @@ static void destructure_members(ast_t* type, ast_t* members)
     case TK_UNIONTYPE:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
-        destructure_members(child, members);
+        destructure_members(child, members, seen);
       return;
 
     default:
@@ -424,7 +432,9 @@ static void destructure_members(ast_t* type, ast_t* members)
 static ast_t* destructure_member_list(ast_t* type)
 {
   ast_t* members = ast_blank(TK_NONE);
-  destructure_members(type, members);
+  alias_memo_t* seen = alias_memo_create();
+  destructure_members(type, members, seen);
+  alias_memo_free(seen);
   return members;
 }
 

@@ -10,12 +10,16 @@ PONY_EXTERN_C_BEGIN
 
 // Alias a type in expression handling. Returns `type` unchanged when aliasing
 // alters no component, a newly allocated tree (owned by caller) when it does,
-// or NULL on type-alias unfold failure.
+// or NULL on type-alias unfold failure. When a union or intersection changes,
+// each nested type of the same kind that also changes, written directly or
+// through a type alias, is replaced by its members. If an alias replaced this
+// way repeats, its members are added once. An alias that doesn't change stays,
+// each time it is written.
 ast_t* alias(ast_t* type, pass_opt_t* opt);
 
 // Alias non-ephemeral components of a type while keeping ephemeral components
-// ephemeral, as for an infix binary operator receiver. Same return ownership
-// and NULL contract as `alias`.
+// ephemeral, as for an infix binary operator receiver. Same return ownership,
+// NULL contract and treatment of nested types as `alias`.
 ast_t* alias_keep_ephemeral(ast_t* type, pass_opt_t* opt);
 
 /**
@@ -45,6 +49,10 @@ bool is_isect_compatible(ast_t* isect, bool allow_ephemeral, pass_opt_t* opt);
  * trn^, an intersection containing iso^, trn^, #send^, or #any^, or an arrow
  * that can be iso^ or trn^. When allow_ephemeral is true, preserves
  * already-ephemeral capabilities.
+ * The members of a union nested in a union become members of the outer union.
+ * If the nested union is written as an alias and the same alias repeats, its
+ * members are added once. The same applies to an intersection nested in an
+ * intersection.
  * When cap is a capability and the type is an arrow, every capability the
  * consumed arrow can have must convert to cap. When those capabilities can't
  * be listed, its upper bound must, and an arrow with no upper bound gives
