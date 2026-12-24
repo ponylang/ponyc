@@ -302,3 +302,66 @@ class ScopeRecoverReasons[A: Any ref, B]
         end
       end
     end
+
+class TypeApiTarget
+  fun ref change() => None
+  fun box look() => None
+
+class TypeApiOther
+  fun ref change() => None
+  fun box look() => None
+  fun box only_other() => None
+
+actor TypeApiActor
+  be behave() => None
+  fun tag look() => None
+
+class TypeApiViews[A: Any #read, B: Any #any, C: TypeApiTarget ref]
+  let field: TypeApiTarget ref = TypeApiTarget
+  let generic: C
+
+  new create(generic': C) =>
+    generic = generic'
+
+  fun parameter(viewed: A->TypeApiTarget ref) =>
+    viewed.look()
+
+  fun chained(viewed: this->A->TypeApiTarget ref) =>
+    viewed.look()
+
+  fun through_tag(viewed: B->TypeApiTarget ref) =>
+    viewed
+
+  fun box in_box_method() =>
+    field.look()
+
+  fun ref in_ref_method() =>
+    field.look()
+
+  fun union(viewed: A->(TypeApiTarget ref | TypeApiOther ref)) =>
+    viewed.look()
+
+  fun union_through_tag(
+    viewed: (B->TypeApiTarget ref | TypeApiOther ref))
+  =>
+    viewed
+
+  fun actor_through_tag(viewed: B->TypeApiActor ref) =>
+    viewed.behave()
+
+  fun union_with_generic(viewed: (C | TypeApiOther ref)) =>
+    viewed.look()
+
+  fun box generic_field() =>
+    generic.look()
+
+  fun box inferred_local() =>
+    let local = field
+    local.look()
+
+  fun narrowed(parameter': A->TypeApiTarget ref) =>
+    let local: A->TypeApiTarget ref = parameter'
+    iftype A <: Any ref then
+      local.change()
+    end
+    local.look()

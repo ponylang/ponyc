@@ -47,6 +47,7 @@ actor \nodoc\ Main is TestList
     test(_TypeAPIUnionTest)
     test(_TypeAPIUnionDivergentTest)
     test(_TypeAPIViewpointTest)
+    test(_TypeAPIViewpointPositionTest)
     test(_TypeAPIEphemeralTest)
     test(_TypeAPIGenericTest)
     test(_TypeAPIErrorTest)
@@ -1246,6 +1247,108 @@ class \nodoc\ iso _TypeAPIViewpointTest is UnitTest
     end
 
     session.dispose()
+
+class \nodoc\ iso _TypeAPIViewpointPositionTest is UnitTest
+  """
+  For a position, the methods are the ones that you can call through the
+  viewpoint of the expression's type, and the type has the viewpoint.
+  """
+  fun name(): String => "type_api/viewpoint_position"
+
+  fun apply(h: TestHelper) =>
+    (let session, _) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    // (line, column, type, callable, not callable)
+    let cases =
+      [ as (USize, USize, String, String, String):
+        (327, 5, "A #read->TypeApiTarget ref", "look", "change")
+        (330, 5, "this->A #read->TypeApiTarget ref", "look", "change")
+        // `B` can be a `tag`, so you can't read through it.
+        (333, 5, "B #any->TypeApiTarget ref", "", "change look")
+        (350, 5, "B #any->TypeApiActor ref", "behave", "look")
+        (336, 5, "this->TypeApiTarget ref", "look", "change")
+        (360, 5, "this->TypeApiTarget ref", "look", "change")
+        // In a `fun ref`, the field has no viewpoint.
+        (339, 5, "TypeApiTarget ref", "change look", "")
+        ( 342
+        , 5
+        , "(A #read->TypeApiTarget ref | A #read->TypeApiOther ref)"
+        , "look"
+        , "" )
+        ( 347
+        , 5
+        , "(B #any->TypeApiTarget ref | TypeApiOther ref)"
+        , ""
+        , "" )
+        // The type parameter has another constraint in the `iftype`.
+        (365, 7, "A ref->TypeApiTarget ref", "change look", "")
+        (367, 5, "A #read->TypeApiTarget ref", "look", "change") ]
+    let file = _FixtureHelper.fixture_path(h)
+    for (line, column, type_name, callable, not_callable) in cases.values() do
+      match \exhaustive\ TypeAPIQuery.from_position(session, file, line, column)
+      | let result: TypeAPIResult val =>
+        h.assert_eq[String](type_name, result.type_name)
+        let names = Array[String]
+        for m in result.callable.values() do names.push(m.name) end
+        h.assert_eq[String](
+          callable, _own_names(names), "callable on " + type_name)
+        names.clear()
+        for (m, _) in result.not_callable.values() do names.push(m.name) end
+        h.assert_eq[String](
+          not_callable, _own_names(names), "not callable on " + type_name)
+      | let err: String val =>
+        h.fail("type_api failed for " + type_name + ": " + err)
+      end
+    end
+
+    // Why you can't call a method
+    for (line, name', reason) in
+      [ as (USize, String, String):
+        (333, "look", "the left side of the viewpoint can be a tag")
+        (336, "change", "box is not a subtype of ref") ].values()
+    do
+      match \exhaustive\ TypeAPIQuery.from_position(session, file, line, 5)
+      | let result: TypeAPIResult val =>
+        var found = ""
+        for (m, r) in result.not_callable.values() do
+          if m.name == name' then found = r end
+        end
+        h.assert_eq[String](reason, found, name')
+      | let err: String val =>
+        h.fail("type_api failed: " + err)
+      end
+    end
+
+    // The query doesn't support a type parameter. It must not answer for the
+    // other member of a union.
+    for (line, expected) in
+      [ as (USize, String):
+        (356, "unsupported type kind: TK_TYPEPARAMREF")
+        ( 353
+        , "unsupported type kind: TK_TYPEPARAMREF in " +
+            "(C ref | TypeApiOther ref)" ) ].values()
+    do
+      match TypeAPIQuery.from_position(session, file, line, 5)
+      | let err: String val => h.assert_eq[String](expected, err)
+      else
+        h.fail("type_api has an answer at line " + line.string())
+      end
+    end
+
+    session.dispose()
+
+  fun _own_names(names: Array[String]): String =>
+    """
+    The names that the fixture defines, sorted.
+    """
+    let own = Array[String]
+    for n in ["behave"; "change"; "look"; "only_other"].values() do
+      if names.contains(n, {(a, b) => a == b }) then own.push(n) end
+    end
+    " ".join(own.values())
 
 class \nodoc\ iso _TypeAPIEphemeralTest is UnitTest
   fun name(): String => "type_api/ephemeral"

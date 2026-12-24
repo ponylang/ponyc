@@ -280,6 +280,22 @@ ast_t* viewpoint_extract(ast_t* l_type, ast_t* r_type, pass_opt_t* opt);
 ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt);
 
 /**
+ * Returns the upper bound of an arrow type, as viewpoint_upper does, but never
+ * another arrow type: an alias on either side can make viewpoint_upper return
+ * one. Returns NULL if there is no upper bound. The caller must free the result
+ * with ast_free_unattached.
+ */
+ast_t* viewpoint_full_upper(ast_t* type, pass_opt_t* opt);
+
+/**
+ * Returns the capability that a value of `type` has when a method is called on
+ * it. For a viewpoint, that's the capability of its upper bound. Returns TK_NONE
+ * for a viewpoint without an upper bound, and for a type without a capability
+ * of its own, such as a union, an intersection or a tuple.
+ */
+token_id viewpoint_receiver_cap(ast_t* type, pass_opt_t* opt);
+
+/**
  * Returns the lower bounds of an arrow type.
  */
 ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt);

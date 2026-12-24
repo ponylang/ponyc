@@ -22,6 +22,7 @@ actor \nodoc\ Main is TestList
     test(_VisitSplitMethodGroup)
     test(_StringEnds)
     test(_ModuleData)
+    test(_ReceiverCap)
     test(_TypeFieldInit)
     test(_ViewpointModifiers)
     test(_DefinitionTest)

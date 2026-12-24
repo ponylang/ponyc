@@ -3039,6 +3039,61 @@ ast_t* viewpoint_upper(ast_t* type, pass_opt_t* opt)
   return rr_right;
 }
 
+ast_t* viewpoint_full_upper(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* upper = viewpoint_upper(type, opt);
+
+  while((upper != NULL) && (ast_id(upper) == TK_ARROW))
+  {
+    ast_t* next = viewpoint_upper(upper, opt);
+    ast_free_unattached(upper);
+    upper = next;
+  }
+
+  return upper;
+}
+
+token_id viewpoint_receiver_cap(ast_t* type, pass_opt_t* opt)
+{
+  ast_t* bound = NULL;
+
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    case TK_TYPEPARAMREF:
+      return cap_single(type);
+
+    case TK_TYPEALIASREF:
+      bound = typealias_unfold(type);
+      break;
+
+    case TK_ARROW:
+    {
+      ast_t* right = type;
+
+      while(ast_id(right) == TK_ARROW)
+        right = ast_childidx(right, 1);
+
+      // The body of a type alias can have a viewpoint of a whole group.
+      // viewpoint_upper must not get one.
+      if((ast_id(right) != TK_UNIONTYPE) && (ast_id(right) != TK_ISECTTYPE) &&
+        (ast_id(right) != TK_TUPLETYPE))
+        bound = viewpoint_full_upper(type, opt);
+
+      break;
+    }
+
+    default: {}
+  }
+
+  if(bound == NULL)
+    return TK_NONE;
+
+  token_id cap = viewpoint_receiver_cap(bound, opt);
+  ast_free_unattached(bound);
+  return cap;
+}
+
 ast_t* viewpoint_lower(ast_t* type, pass_opt_t* opt)
 {
   // T = N | A

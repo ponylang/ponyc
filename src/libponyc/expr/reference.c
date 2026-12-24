@@ -295,15 +295,7 @@ static bool receiver_can_be_tag(pass_opt_t* opt, ast_t* type)
 
   if(ast_id(type) == TK_ARROW)
   {
-    ast_t* upper = viewpoint_upper(type, opt);
-
-    // An alias on either side of the arrow can leave another arrow.
-    while((upper != NULL) && (ast_id(upper) == TK_ARROW))
-    {
-      ast_t* next = viewpoint_upper(upper, opt);
-      ast_free_unattached(upper);
-      upper = next;
-    }
+    ast_t* upper = viewpoint_full_upper(type, opt);
 
     // A union or intersection upper bound counts as readable: field lookup
     // already rejects a receiver of either kind.
