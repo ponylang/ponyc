@@ -156,7 +156,8 @@ primitive InspectQuery
             def(1)?.type_string()
           end
         | TokenIds.tk_let()
-        | TokenIds.tk_var() =>
+        | TokenIds.tk_var()
+        | TokenIds.tk_match_capture() =>
           def.ast_type_string()
         | TokenIds.tk_param() =>
           try
@@ -217,7 +218,8 @@ primitive InspectQuery
     | TokenIds.tk_embed() =>
       try def(1)?.type_string() end
     | TokenIds.tk_let()
-    | TokenIds.tk_var() =>
+    | TokenIds.tk_var()
+    | TokenIds.tk_match_capture() =>
       def.ast_type_string()
     | TokenIds.tk_param() =>
       try def(1)?.type_string() end

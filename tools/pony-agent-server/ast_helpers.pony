@@ -71,22 +71,24 @@ primitive ASTHelpers
   fun find_enclosing_method(node: AST box): (AST box | None) =>
     """
     Walk up the parent chain to find the nearest TK_FUN, TK_BE, or TK_NEW.
+    Returns `None` if the walk gets to a copied field initialiser first. The
+    constructor around the copy isn't where the initialiser is written.
     """
-    var current: (AST box | None) = node.parent()
-    repeat
-      match \exhaustive\ current
-      | let ast: AST box =>
-        match ast.id()
+    var current: AST box = node
+    while not current.is_type_field_init() do
+      match \exhaustive\ current.parent()
+      | let parent: AST box =>
+        match parent.id()
         | TokenIds.tk_fun()
         | TokenIds.tk_be()
         | TokenIds.tk_new() =>
-          return ast
+          return parent
         end
-        current = ast.parent()
+        current = parent
       | None =>
         return None
       end
-    until current is None end
+    end
     None
 
   fun find_enclosing_type(node: AST box): (AST box | None) =>

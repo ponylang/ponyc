@@ -6,6 +6,9 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix wrong `pony-agent-server` answers in field initialisers ([PR #8596](https://github.com/ponylang/ponyc/pull/8596))
+- Fix wrong names, kinds, and reasons in the `scope` query of `pony-agent-server` ([PR #8596](https://github.com/ponylang/ponyc/pull/8596))
+- Fix `AST.get` in `pony_compiler` never finding a name ([PR #8596](https://github.com/ponylang/ponyc/pull/8596))
 - Fix partial constructors called through a type parameter ([PR #8309](https://github.com/ponylang/ponyc/pull/8309))
 - Fix `iftype` in a default argument used by generic code ([PR #8309](https://github.com/ponylang/ponyc/pull/8309))
 - Fix false errors for an error point in an assignment that consumes a field ([PR #8270](https://github.com/ponylang/ponyc/pull/8270))
@@ -562,6 +565,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Added
 
+- Add an `AST` method to identify copied field initialisers ([PR #8596](https://github.com/ponylang/ponyc/pull/8596))
 - Add Nix flake package for x86-64 Linux ([PR #6504](https://github.com/ponylang/ponyc/pull/6504))
 - Add mutation testing ([PR #6311](https://github.com/ponylang/ponyc/pull/6311))
 - Allow garbage collection during a behavior ([PR #6688](https://github.com/ponylang/ponyc/pull/6688))

@@ -98,6 +98,18 @@ primitive ScopeQuery
           | let st: SymbolTable =>
             for (sym_name, def) in st.iter() do
               try if sym_name(0)? == '$' then continue end end
+              // `get` follows the compiler's lookup. It returns another
+              // definition if a nearer scope shadows `def`, and it skips what a
+              // constructor declares when `node` is in a field initialiser
+              // copied into it.
+              match node.get(sym_name)
+              | let found: AST if found == def => None
+              else
+                continue
+              end
+
+              // The compiler also puts the declaration of an FFI function in
+              // the scope of an `ifdef` clause that calls it.
               if seen.contains(sym_name
                 where predicate = {(a, b) => a == b })
               then continue end
@@ -129,6 +141,7 @@ primitive ScopeQuery
       else
         "local"
       end
+    | TokenIds.tk_match_capture() => "local"
     | TokenIds.tk_flet() | TokenIds.tk_fvar()
     | TokenIds.tk_embed() => "field"
     | TokenIds.tk_param() => "parameter"
@@ -137,7 +150,7 @@ primitive ScopeQuery
     | TokenIds.tk_trait() | TokenIds.tk_interface()
     | TokenIds.tk_type() => "type"
     | TokenIds.tk_fun() | TokenIds.tk_be()
-    | TokenIds.tk_new() => "method"
+    | TokenIds.tk_new() | TokenIds.tk_methodgroup() => "method"
     | TokenIds.tk_typeparam() => "typeparam"
     else
       "other"
@@ -145,7 +158,8 @@ primitive ScopeQuery
 
   fun _type_string_for(def: AST box): String val =>
     match def.id()
-    | TokenIds.tk_let() | TokenIds.tk_var() =>
+    | TokenIds.tk_let() | TokenIds.tk_var()
+    | TokenIds.tk_match_capture() =>
       match def.ast_type_string()
       | let s: String val => s
       else ""
@@ -207,12 +221,7 @@ primitive ScopeQuery
       if session.is_sendable(type_ast) then
         (true, None)
       else
-        let cap =
-          _trailing_cap(
-            match def.ast_type_string()
-            | let s: String val => s
-            else ""
-            end)
+        let cap = _cap(type_ast)
         if cap.size() > 0 then
           (false, cap + " not accessible in recover block")
         else
@@ -223,30 +232,22 @@ primitive ScopeQuery
       (true, None)
     end
 
-  fun _trailing_cap(type_str: String val): String val =>
-    var s = type_str
-    while s.size() > 0 do
-      try
-        let last = s(s.size() - 1)?
-        if (last == '^') or (last == '!') then
-          s = s.trim(0, s.size() - 1)
-        else
-          break
-        end
+  fun _cap(type_ast: AST box): String val =>
+    """
+    Return the capability of a type. For a type without one of its own, such as
+    a union, a tuple, a viewpoint, or an alias that is written without one,
+    return an empty string.
+    """
+    let index: USize =
+      match type_ast.id()
+      | TokenIds.tk_nominal() => 3
+      | TokenIds.tk_typeparamref() => 1
+      | TokenIds.tk_typealiasref() => 2
       else
-        break
+        return ""
       end
-    end
     try
-      let idx = s.rfind(" ")?
-      let cap = s.trim(idx.usize() + 1)
-      try
-        let first = cap(0)?
-        if (first >= 'a') and (first <= 'z') then cap
-        else ""
-        end
-      else ""
-      end
-    else
-      ""
+      let cap = type_ast(index)?
+      if cap.id() != TokenIds.tk_none() then return cap.get_print() end
     end
+    ""
