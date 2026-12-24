@@ -861,6 +861,12 @@ static ast_t* local_initialiser_rhs(ast_t* def)
   return NULL;
 }
 
+bool refer_in_own_initialiser(ast_t* ref)
+{
+  ast_t* init_rhs = local_initialiser_rhs((ast_t*)ast_data(ref));
+  return (init_rhs != NULL) && ast_is_within(ref, init_rhs);
+}
+
 static ast_t* find_redecl_in_initialiser(pass_opt_t* opt, ast_t* ast,
   const char* name, ast_t* def)
 {
@@ -897,12 +903,9 @@ static ast_t* find_redecl_in_initialiser(pass_opt_t* opt, ast_t* ast,
   return NULL;
 }
 
-static bool check_not_assigning_in_own_initialiser(pass_opt_t* opt, ast_t* ast,
-  ast_t* def)
+static bool check_not_assigning_in_own_initialiser(pass_opt_t* opt, ast_t* ast)
 {
-  ast_t* init_rhs = local_initialiser_rhs(def);
-
-  if((init_rhs != NULL) && ast_is_within(ast, init_rhs))
+  if(refer_in_own_initialiser(ast))
   {
     ast_error(opt->check.errors, ast,
       "can't assign to a local variable inside its own initialiser");
@@ -1595,9 +1598,7 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* assign_ast, ast_t* ast,
 
     case TK_VARREF:
     {
-      ast_t* def = (ast_t*)ast_data(ast);
-
-      if(!check_not_assigning_in_own_initialiser(opt, ast, def))
+      if(!check_not_assigning_in_own_initialiser(opt, ast))
         return ERR_LVALUE;
 
       ast_t* id = ast_child(ast);
@@ -1608,7 +1609,7 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* assign_ast, ast_t* ast,
     {
       ast_t* def = (ast_t*)ast_data(ast);
 
-      if(!check_not_assigning_in_own_initialiser(opt, ast, def))
+      if(!check_not_assigning_in_own_initialiser(opt, ast))
         return ERR_LVALUE;
 
       if((def != NULL) &&

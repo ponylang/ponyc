@@ -25,6 +25,10 @@ bool def_before_use(pass_opt_t* opt, ast_t* def, ast_t* use, const char* name);
  */
 bool refer_def_names_constructor(ast_t* def, ast_t* method);
 
+/** Whether `ref`, a reference to a local, is in the initialiser of that local.
+ */
+bool refer_in_own_initialiser(ast_t* ref);
+
 /** Remove the parentheses around the receivers in the path to a field, such as
  * `((this).a).b`. In a tuple of paths, this changes each path. Once the scope
  * pass has recorded package names, parentheses around one stay, so that the

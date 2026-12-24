@@ -2352,7 +2352,7 @@ TEST_F(LambdaTest, ObjectLiteralCapturesLocalBeingDeclared)
     "    let t: U8 = (let o = object fun f(): U8 => t end; 1)";
 
   const char* errs[] = {
-    "can't use an undefined variable in an expression",
+    "can't use 't' inside its own initialiser",
     NULL};
   DO(test_errors_at(src, "verify", errs, 7, 48));
 }
@@ -2369,7 +2369,7 @@ TEST_F(LambdaTest, LambdaCapturesLocalBeingDeclared)
     "    let t: U8 = (let o = {(): U8 => t}; 1)";
 
   const char* errs[] = {
-    "can't use an undefined variable in an expression",
+    "can't use 't' inside its own initialiser",
     NULL};
   DO(test_errors_at(src, "verify", errs, 7, 37));
 }

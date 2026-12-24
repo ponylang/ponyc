@@ -3137,16 +3137,16 @@ static bool sc_is_single_assignment_key(ast_t* node, ast_t* root_def,
     (ast_id(ast_child(node)) == TK_THIS);
 }
 
-// A let or embed field of this is assigned at most once on every path, and
-// only during construction. Outside a constructor the field is already
-// assigned. A loop's condition and body can run more than once, so no
-// assignment there is allowed, whatever the path.
+// A constructor can assign a let or embed field of this at most once on every
+// path. A loop's condition and body can run more than once, so no assignment
+// there is allowed, whatever the path. The verify pass reports an assignment
+// outside a constructor.
 static bool sc_check_single_assignment(sc_ctx_t* ctx, ast_t* node,
   ast_t* root_def, const char* path, const sc_state_t* state)
 {
   ast_t* earlier = NULL;
 
-  if(ctx->is_constructor && (ctx->loop_depth == 0))
+  if(ctx->loop_depth == 0)
   {
     earlier = sc_state_assigned_at(state, root_def, path);
 
@@ -3161,12 +3161,7 @@ static bool sc_check_single_assignment(sc_ctx_t* ctx, ast_t* node,
   const char* name = ast_name(id);
   const char* kind = (ast_id(node) == TK_EMBEDREF) ? "embed" : "let";
 
-  if(!ctx->is_constructor)
-  {
-    ast_error(ctx->opt->check.errors, id,
-      "can't assign to %s field '%s' outside a constructor", kind, name);
-  }
-  else if(ctx->loop_depth > 0)
+  if(ctx->loop_depth > 0)
   {
     ast_error(ctx->opt->check.errors, id,
       "can't assign to %s field '%s' in a loop", kind, name);
@@ -3184,35 +3179,11 @@ static bool sc_check_single_assignment(sc_ctx_t* ctx, ast_t* node,
   return false;
 }
 
-// The value of an assignment is the target's previous value, so the target of
-// an assignment whose value is used must already be assigned. Reports an
-// unassigned target at `report_at`. `decl` is the var or let that declares the
-// target, or NULL when the target isn't a declaration.
-static bool sc_report_undef_target(sc_ctx_t* ctx, ast_t* report_at, ast_t* decl)
-{
-  if(!sc_first_report(ctx, &ctx->reported_undef_targets, report_at))
-    return false;
-
-  errorframe_t frame = NULL;
-  ast_error_frame(&frame, report_at,
-    "the left side is undefined but its value is used");
-
-  if(decl != NULL)
-  {
-    ast_error_frame(&frame, decl,
-      "the previous value of '%s' is used because you are trying to use the "
-      "resulting value of this %s declaration", ast_name(ast_child(decl)),
-      (ast_id(decl) == TK_VAR) ? "var" : "let");
-  }
-
-  errorframe_report(&frame, ctx->opt->check.errors);
-  return false;
-}
-
 // Check the target `node`, the key (def, path) in `state`, of an assignment
-// whose value is used. An unassigned target is reported at `report_at`
-// (sc_report_undef_target). A target in any other state gets the read check
-// at `node`.
+// whose value is used. That value is the target's previous value, so the target
+// must already be assigned. An unassigned target is reported at `report_at`. A
+// target in any other state gets the read check at `node`. The verify pass
+// reports a target that is a declaration.
 static bool sc_check_target_value(sc_ctx_t* ctx, ast_t* node,
   ast_t* report_at, const sc_state_t* state, ast_t* def, const char* path)
 {
@@ -3221,7 +3192,13 @@ static bool sc_check_target_value(sc_ctx_t* ctx, ast_t* node,
   if(sym_status_is_consumed(st) || !sym_status_is_undefined(st))
     return sc_check_status_read(ctx, node, state, def, path);
 
-  return sc_report_undef_target(ctx, report_at, NULL);
+  if(sc_first_report(ctx, &ctx->reported_undef_targets, report_at))
+  {
+    ast_error(ctx->opt->check.errors, report_at,
+      "the left side is undefined but its value is used");
+  }
+
+  return false;
 }
 
 // Sets `being_written` for the key (def, path) if `assign`, the innermost
@@ -3308,16 +3285,9 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
 
     case TK_VAR:
     case TK_LET:
-    {
-      bool ok = true;
-
-      if(need_value)
-        ok = sc_report_undef_target(ctx, ast_child(node), node);
-
       sc_state_set(state, node, NULL, SYM_DEFINED);
       sc_state_reset_subfields(state, node, NULL);
-      return ok;
-    }
+      return true;
 
     case TK_VARREF:
     {
@@ -3375,15 +3345,13 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
 
       if(keyed)
       {
-        if(sc_is_single_assignment_key(node, root_def, path))
+        if(ctx->is_constructor &&
+          sc_is_single_assignment_key(node, root_def, path))
         {
           if(!sc_check_single_assignment(ctx, node, root_def, path, state))
             ok = false;
 
-          if(ctx->is_constructor)
-            sc_state_set_assigned(state, root_def, path, node);
-          else
-            sc_state_set(state, root_def, path, SYM_DEFINED);
+          sc_state_set_assigned(state, root_def, path, node);
         }
         else
         {
@@ -5529,6 +5497,10 @@ static bool sc_walk_local(sc_ctx_t* ctx, ast_t* ref, sc_state_t* state,
   ast_t* def = (ast_t*)ast_data(ref);
 
   if(def == NULL)
+    return true;
+
+  // The verify pass reports a use of a local inside its own initialiser.
+  if(refer_in_own_initialiser(ref))
     return true;
 
   bool ok = sc_check_local_read(ctx, ref, def, state);

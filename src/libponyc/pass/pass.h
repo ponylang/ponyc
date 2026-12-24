@@ -144,7 +144,8 @@ Tracks whether each variable, field and `this` has a value or is consumed, only
 to set flags: AST_FLAG_MAYBE_CONSUMED on a local, a parameter or a `this` that
 may be consumed, and AST_FLAG_NO_PREVIOUS_VALUE on an assignment to something
 that has no value. The completeness pass reports the use of a variable or field
-without a value, and of a consumed one.
+without a value, and of a consumed one. The verify pass reports the use of a
+local inside its own initialiser.
 
 Mutates the AST extensively, including setting AST_FLAG_JUMPS_AWAY flags on AST
 nodes, as appropriate.

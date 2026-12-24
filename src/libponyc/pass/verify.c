@@ -1,4 +1,5 @@
 #include "verify.h"
+#include "refer.h"
 #include "traits.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
@@ -16,6 +17,19 @@
 #include <string.h>
 
 
+// Only a constructor can assign `field`, a `let` or `embed` field of `this`.
+static bool verify_field_assigned_in_constructor(pass_opt_t* opt, ast_t* field)
+{
+  if(ast_id(opt->check.frame->method) == TK_NEW)
+    return true;
+
+  ast_t* id = ast_childidx(field, 1);
+  ast_error(opt->check.errors, id,
+    "can't assign to %s field '%s' outside a constructor",
+    (ast_id(field) == TK_EMBEDREF) ? "embed" : "let", ast_name(id));
+  return false;
+}
+
 static bool verify_assign_lvalue(pass_opt_t* opt, ast_t* ast)
 {
   switch(ast_id(ast))
@@ -30,7 +44,7 @@ static bool verify_assign_lvalue(pass_opt_t* opt, ast_t* ast)
         return false;
       }
 
-      break;
+      return verify_field_assigned_in_constructor(opt, ast);
     }
 
     case TK_EMBEDREF:
@@ -43,7 +57,7 @@ static bool verify_assign_lvalue(pass_opt_t* opt, ast_t* ast)
         return false;
       }
 
-      break;
+      return verify_field_assigned_in_constructor(opt, ast);
     }
 
     case TK_TUPLEELEMREF:
@@ -57,16 +71,17 @@ static bool verify_assign_lvalue(pass_opt_t* opt, ast_t* ast)
     {
       // Verify every lvalue in the tuple.
       ast_t* child = ast_child(ast);
+      bool ok = true;
 
       while(child != NULL)
       {
         if(!verify_assign_lvalue(opt, child))
-          return false;
+          ok = false;
 
         child = ast_sibling(child);
       }
 
-      break;
+      return ok;
     }
 
     case TK_SEQ:
@@ -85,6 +100,54 @@ static bool verify_assign_lvalue(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// The value of an assignment is what its targets had before. `target` or an
+// element of it can't be a declaration if that value is used.
+static bool verify_no_declared_target(pass_opt_t* opt, ast_t* target)
+{
+  switch(ast_id(target))
+  {
+    case TK_SEQ:
+    {
+      ast_t* child = ast_child(target);
+      pony_assert(ast_sibling(child) == NULL);
+
+      return verify_no_declared_target(opt, child);
+    }
+
+    case TK_TUPLE:
+    {
+      bool ok = true;
+
+      for(ast_t* child = ast_child(target); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!verify_no_declared_target(opt, child))
+          ok = false;
+      }
+
+      return ok;
+    }
+
+    case TK_VAR:
+    case TK_LET:
+    {
+      ast_t* id = ast_child(target);
+      errorframe_t frame = NULL;
+      ast_error_frame(&frame, id,
+        "the left side is undefined but its value is used");
+      ast_error_frame(&frame, target,
+        "the previous value of '%s' is used because you are trying to use the "
+        "resulting value of this %s declaration", ast_name(id),
+        (ast_id(target) == TK_VAR) ? "var" : "let");
+      errorframe_report(&frame, opt->check.errors);
+      return false;
+    }
+
+    default:
+      return true;
+  }
+}
+
 // Sets this node's error and send flags before any check that can fail.
 // When pass_verify (pass/verify.c) only records flags, it discards a failed
 // check's error and goes on, and code generation reads the flags.
@@ -92,7 +155,32 @@ static bool verify_assign(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_ASSIGN);
   ast_inheritflags(ast);
-  return verify_assign_lvalue(opt, ast_child(ast));
+  bool ok = verify_assign_lvalue(opt, ast_child(ast));
+
+  if(is_result_needed(ast, opt) &&
+    !verify_no_declared_target(opt, ast_child(ast)))
+    ok = false;
+
+  return ok;
+}
+
+// Whether `ref`, a reference to a local, is the receiver of a constructor call,
+// and only names the type to construct.
+static bool names_constructed_type(ast_t* ref)
+{
+  ast_t* parent = ast_parent(ref);
+  return ((ast_id(parent) == TK_NEWREF) || (ast_id(parent) == TK_NEWBEREF)) &&
+    refer_def_names_constructor((ast_t*)ast_data(ref), ast_sibling(ref));
+}
+
+static bool verify_local_ref(pass_opt_t* opt, ast_t* ast)
+{
+  if(!refer_in_own_initialiser(ast) || names_constructed_type(ast))
+    return true;
+
+  ast_error(opt->check.errors, ast,
+    "can't use '%s' inside its own initialiser", ast_name(ast_child(ast)));
+  return false;
 }
 
 static ast_t* concrete_nominal_def(ast_t* type, ast_t** to_free);
@@ -397,6 +485,8 @@ ast_result_t pass_verify(ast_t** astp, pass_opt_t* options)
   {
     case TK_STRUCT:       r = verify_struct(options, ast); break;
     case TK_ASSIGN:       r = verify_assign(options, ast); break;
+    case TK_VARREF:
+    case TK_LETREF:       r = verify_local_ref(options, ast); break;
     case TK_INTERFACE:    r = verify_interface(options, ast); break;
     case TK_FUN:
     case TK_NEW:

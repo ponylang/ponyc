@@ -2107,7 +2107,7 @@ TEST_F(VerifyTest, CtorShorthandOnTypeParamLocalInOwnInitialiserRejected)
     "  fun f[A: Makeable ref]() =>\n"
     "    let m: A = m.create()";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "can't use 'm' inside its own initialiser");
 }
 
 TEST_F(VerifyTest, CtorShorthandOnUnassignedTypeParamFieldRejected)
@@ -19016,6 +19016,182 @@ TEST_F(VerifyTest, RepeatBodyContinueReachesCondMismatchedBreakType)
     "    end";
 
   TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+// `code` in a method that isn't a constructor.
+static std::string in_method_of_foo(const char* code)
+{
+  return std::string(
+    "use @foo[None](p: Pointer[U8])\n"
+    "class C\n"
+    "  new create() => None\n"
+    "  new apply() => None\n"
+    "  new gen[T: Any val]() => None\n"
+    "actor A\n"
+    "  new create() => None\n"
+    "  new apply() => None\n"
+    "class Foo\n"
+    "  let a: U8 = 1\n"
+    "  embed c: C = C\n"
+    "  fun ref f(other: Foo) =>\n"
+    "    ") + code;
+}
+
+TEST_F(VerifyTest, FieldAssignedOutsideConstructorInUnreachedCondition)
+{
+  struct
+  {
+    const char* code;
+    const char* errs[3];
+  } cases[] = {
+    {"repeat return until a = 2; true end",
+      {"can't assign to let field 'a' outside a constructor", NULL}},
+    {"repeat return until this.c = C; true end",
+      {"can't assign to embed field 'c' outside a constructor", NULL}},
+    {"repeat return until object let q: U8 = (a = 2) end; true end",
+      {"can't assign to let field 'a' outside a constructor", NULL}},
+    // Each target of a tuple gets its error.
+    {"repeat return until (a, other.a) = (2, 3); true end",
+      {"can't assign to let field 'a' outside a constructor",
+        "can't reassign to a let field", NULL}},
+    {"(other.a, a) = (2, 3)",
+      {"can't reassign to a let field",
+        "can't assign to let field 'a' outside a constructor", NULL}},
+    // One assignment can break two rules.
+    {"repeat return until let t = ((let b: U8, a) = (1, 2)); true end",
+      {"can't assign to let field 'a' outside a constructor",
+        "the left side is undefined but its value is used", NULL}}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.code);
+    DO(test_expected_errors(in_method_of_foo(c.code).c_str(),
+      "verify", c.errs));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, FieldAssignedOutsideConstructorReportedAtName)
+{
+  const char* src =
+    "class Foo\n"
+    "  let a: U8 = 1\n"
+    "  fun ref f() =>\n"
+    "    this.a = 2";
+
+  TEST_ERRORS_1(src, "can't assign to let field 'a' outside a constructor");
+
+  DO(check_error_at(0, 4, 10));
+}
+
+TEST_F(VerifyTest, LocalUsedInOwnInitialiserInConstructorWithUnassignedField)
+{
+  const char* src =
+    "class Foo\n"
+    "  let a: U8\n"
+    "  new create() =>\n"
+    "    let x: U8 = x";
+
+  TEST_ERRORS_2(src, "field left undefined in constructor",
+    "can't use 'x' inside its own initialiser");
+}
+
+TEST_F(VerifyTest, LocalConsumedInLoopInOwnInitialiserReportedOnce)
+{
+  const char* src =
+    "class Foo\n"
+    "  fun f() =>\n"
+    "    let x: U8 = (while true do consume x end; 1)";
+
+  TEST_ERRORS_1(src, "can't use 'x' inside its own initialiser");
+}
+
+TEST_F(VerifyTest, ValueOfDeclarationUsedInUnreachedCondition)
+{
+  const char* undefined = "the left side is undefined but its value is used";
+  struct
+  {
+    const char* code;
+    const char* errs[3];
+  } cases[] = {
+    {"repeat return until let b: Bool = true end", {undefined, NULL}},
+    {"repeat return until (var b: Bool = true) end", {undefined, NULL}},
+    {"repeat return until let t = ((let b: U8, var d: U8) = (1, 2)); true end",
+      {undefined, undefined, NULL}}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.code);
+    DO(test_expected_errors(in_method_of_foo(c.code).c_str(),
+      "verify", c.errs));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, LocalUsedInOwnInitialiserInUnreachedCondition)
+{
+  const char* const uses[] = {
+    "let y = x; true",
+    "let y = consume x; true",
+    "digestof x; true",
+    "(x).create(); true",
+    "(x.create)(); true",
+    "(x)(); true",
+    "{() => x}; true",
+    "{()(x) => None}; true",
+    "{()(y = x) => None}; true",
+    "object fun g(): C box => x end; true",
+    "object let y: C = x end; true"};
+
+  for(const char* use : uses)
+  {
+    SCOPED_TRACE(use);
+    std::string code = std::string("let x: C = repeat break C until ") + use +
+      " end";
+    TEST_ERRORS_1(in_method_of_foo(code.c_str()).c_str(),
+      "can't use 'x' inside its own initialiser");
+    TearDown();
+    SetUp();
+  }
+
+  TEST_ERRORS_1(in_method_of_foo(
+    "var x: U8 = repeat break U8(1) until @foo(addressof x); true end").c_str(),
+    "can't use 'x' inside its own initialiser");
+}
+
+TEST_F(VerifyTest, ValidCodeInUnreachedCondition)
+{
+  const char* const codes[] = {
+    // These calls only name the type of the local.
+    "let x: C = repeat break C until x.create(); x(); x.gen[None](); true end",
+    "(let x: C, let y: C) = repeat break (C, C) until y(); x(); true end",
+    "let x: A = repeat break A until x.create(); x(); true end",
+    // Another `x`.
+    "let x: U8 = repeat break U8(1) until let x: U8 = 2; let y = x; true end",
+    "let x: U8 = 1; repeat return until let y = x; true end",
+    // The value of the declaration isn't used.
+    "repeat return until let b: U8 = 1; true end"};
+
+  for(const char* code : codes)
+  {
+    SCOPED_TRACE(code);
+    TEST_COMPILE(in_method_of_foo(code).c_str());
+    TearDown();
+    SetUp();
+  }
+
+  // A constructor can assign the field. The error for assigning it more than
+  // once doesn't apply to code that can't run.
+  const char* src =
+    "class Foo\n"
+    "  let a: U8\n"
+    "  new create() =>\n"
+    "    a = 1\n"
+    "    repeat return until a = 2; object let q: U8 = (a = 3) end; true end";
+
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, RepeatEmbedInitSkipsUnreachableCondAndOmittedElse)
