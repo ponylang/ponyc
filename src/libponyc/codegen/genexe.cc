@@ -3527,74 +3527,37 @@ static void gen_export_wrapper(compile_t* c, reach_type_t* t,
   ponyint_pool_free_size(args_size, args);
 }
 
-static void gen_wrappers_for_exports(compile_t* c, ast_t* exported_pkg,
-  const char* use_name)
+struct export_wrappers_t
 {
-  for(ast_t* module = ast_child(exported_pkg); module != NULL;
-    module = ast_sibling(module))
-  {
-    for(ast_t* node = ast_child(module); node != NULL;
-      node = ast_sibling(node))
-    {
-      token_id nid = ast_id(node);
+  compile_t* c;
+  ast_t* module;
+};
 
-      if(nid != TK_CLASS && nid != TK_PRIMITIVE && nid != TK_STRUCT &&
-        nid != TK_ACTOR && nid != TK_TYPE)
-        continue;
+static void gen_wrapper_for_method(const c_export_t* method, void* arg,
+  pass_opt_t* opt)
+{
+  export_wrappers_t* state = (export_wrappers_t*)arg;
+  compile_t* c = state->c;
+  reach_type_t* t = reach_type(c->reach, method->type, opt);
 
-      if(!ast_has_annotation(node, "c_api", c->opt->strtab))
-        continue;
+  if(t == NULL)
+    return;
 
-      const char* bare_name = ast_name(ast_child(node));
-      ast_t* nominal = export_type(node, c->opt);
+  token_id cap = ast_id(ast_child(method->fun->ast));
+  reach_method_t* m = reach_method(t, cap, method->method_name, NULL, opt);
 
-      if(nominal == NULL)
-        continue;
+  if((m == NULL) || m->internal || m->intrinsic)
+    return;
 
-      ast_t* def = (ast_t*)ast_data(nominal);
-      reach_type_t* t = reach_type(c->reach, nominal, c->opt);
+  const char* symbol = genname_export(state->module, method->type_name,
+    method->method_name, opt->strtab);
 
-      if(t == NULL)
-      {
-        ast_free_unattached(nominal);
-        continue;
-      }
+  // A C function that the program declares can have the same name.
+  if(LLVMGetNamedFunction(c->module, symbol) != NULL)
+    return;
 
-      for(ast_t* member = ast_child(ast_childidx(def, 4)); member != NULL;
-        member = ast_sibling(member))
-      {
-        deferred_reification_t* fun = export_method(nominal, member, c->opt);
-
-        if(fun == NULL)
-          continue;
-
-        AST_GET_CHILDREN(fun->ast, cap, id);
-        const char* name = ast_name(id);
-        reach_method_t* m = reach_method(t, ast_id(cap), name, NULL, c->opt);
-        deferred_reify_free(fun);
-
-        if((m == NULL) || m->internal || m->intrinsic)
-          continue;
-
-        compile_method_t* c_m = (compile_method_t*)m->c_method;
-
-        if((c_m == NULL) || (c_m->func == NULL))
-          continue;
-
-        const char* export_name = export_c_name(use_name, bare_name, name,
-          c->opt);
-
-        // A program can use a package by the same name more than once.
-        // genexport_header rejects two packages with the same function name.
-        if(LLVMGetNamedFunction(c->module, export_name) != NULL)
-          continue;
-
-        gen_export_wrapper(c, t, m, export_name, ast_id(def) == TK_PRIMITIVE);
-      }
-
-      ast_free_unattached(nominal);
-    }
-  }
+  ast_t* def = (ast_t*)ast_data(method->type);
+  gen_export_wrapper(c, t, m, symbol, ast_id(def) == TK_PRIMITIVE);
 }
 
 void gen_export_wrappers(compile_t* c, ast_t* program)
@@ -3602,88 +3565,14 @@ void gen_export_wrappers(compile_t* c, ast_t* program)
   for(ast_t* module = ast_child(program); module != NULL;
     module = ast_sibling(module))
   {
-    for(ast_t* file = ast_child(module); file != NULL;
-      file = ast_sibling(file))
-    {
-      for(ast_t* node = ast_child(file); node != NULL;
-        node = ast_sibling(node))
-      {
-        if(ast_id(node) != TK_USE)
-          continue;
-
-        const char* use_name = resolve_use_name(node);
-
-        if(use_name == NULL)
-          continue;
-
-        ast_t* used_mod = (ast_t*)ast_data(node);
-
-        if(used_mod == NULL || ast_id(used_mod) != TK_MODULE)
-          continue;
-
-        if(!module_has_exports(used_mod, c->opt))
-          continue;
-
-        printbuf_t* prefix_buf = printbuf_new();
-        printbuf(prefix_buf, "%s", use_name);
-        sanitize_c_name(prefix_buf->m);
-
-        gen_wrappers_for_exports(c, used_mod, prefix_buf->m);
-        printbuf_free(prefix_buf);
-      }
-    }
+    export_wrappers_t state = {c, module};
+    genexport_each(module, gen_wrapper_for_method, &state, c->opt);
   }
-
-  ast_t* main_mod = ast_child(program);
-
-  if(module_has_exports(main_mod, c->opt))
-    gen_wrappers_for_exports(c, main_mod, "");
 }
 
-static void reach_exported_types(compile_t* c, ast_t* program)
+static void reach_export(const c_export_t* method, void* arg, pass_opt_t* opt)
 {
-  for(ast_t* module = ast_child(program); module != NULL;
-    module = ast_sibling(module))
-  {
-    for(ast_t* file = ast_child(module); file != NULL;
-      file = ast_sibling(file))
-    {
-      for(ast_t* node = ast_child(file); node != NULL;
-        node = ast_sibling(node))
-      {
-        token_id nid = ast_id(node);
-
-        if(nid != TK_CLASS && nid != TK_PRIMITIVE && nid != TK_STRUCT &&
-          nid != TK_ACTOR && nid != TK_TYPE)
-          continue;
-
-        if(!ast_has_annotation(node, "c_api", c->opt->strtab))
-          continue;
-
-        ast_t* nominal = export_type(node, c->opt);
-
-        if(nominal == NULL)
-          continue;
-
-        ast_t* def = (ast_t*)ast_data(nominal);
-
-        for(ast_t* member = ast_child(ast_childidx(def, 4)); member != NULL;
-          member = ast_sibling(member))
-        {
-          deferred_reification_t* fun = export_method(nominal, member, c->opt);
-
-          if(fun == NULL)
-            continue;
-
-          reach(c->reach, nominal, ast_name(ast_childidx(fun->ast, 1)), NULL,
-            c->opt);
-          deferred_reify_free(fun);
-        }
-
-        ast_free_unattached(nominal);
-      }
-    }
-  }
+  reach((reach_t*)arg, method->type, method->method_name, NULL, opt);
 }
 
 struct by_value_thunk_t
@@ -4037,7 +3926,12 @@ bool genexe(compile_t* c, ast_t* program)
   reach(c->reach, main_ast, stringtab(c->opt->strtab, "runtime_override_defaults"), NULL, c->opt);
   reach(c->reach, env_ast, c->str__create, NULL, c->opt);
 
-  reach_exported_types(c, program);
+  for(ast_t* package = ast_child(program); package != NULL;
+    package = ast_sibling(package))
+  {
+    genexport_each(package, reach_export, c->reach, c->opt);
+  }
+
   reach_finish(c->reach, c->opt);
 
   // reach() can't signal failure through its void return. If it aborted on an

@@ -329,9 +329,9 @@ static const char* stringtab_two(const char* a, const char* b, strtable_t* strta
 
 // The symbol of something that belongs to a type: Type$name.
 //
-// C calls the methods of a \c_api\ type by names that have only letters, digits
-// and underscores. With an underscore after the type, a symbol could be one of
-// those names, and C would call the wrong function.
+// C calls the methods of the program's \c_api\ types by names that have only
+// letters, digits and underscores. With an underscore after the type, a symbol
+// could be one of those names, and C would call the wrong function.
 static const char* type_symbol(const char* type, const char* name,
   strtable_t* strtab)
 {
@@ -467,6 +467,22 @@ const char* genname_method(const char* type, const char* mangled_name,
     return stringtab(strtab, runtime_symbol);
 
   return type_symbol(type, mangled_name, strtab);
+}
+
+const char* genname_export(ast_t* module, const char* type, const char* name,
+  strtable_t* strtab)
+{
+  if(module_is_program(module))
+    return stringtab_two(type, name, strtab);
+
+  // pkg$Type$c_api$method
+  //
+  // A bare method named c_api has the symbol pkg$Type$c_api, or
+  // pkg$Type$c_api__Arg if it's generic. Neither has a '$' right after c_api.
+  printbuf_t* buf = printbuf_new();
+  package_append(buf, module, type);
+  printbuf(buf, "%s$c_api$%s", type, name);
+  return stringtab_buf(buf, strtab);
 }
 
 const char* genname_be(const char* name, strtable_t* strtab)

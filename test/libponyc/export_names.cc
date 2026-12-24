@@ -1,14 +1,18 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <codegen/genexport.h>
+
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
+#include <vector>
 
 #include "util.h"
 
-// C headers and functions that would have the same name as another one.
+// The C headers for \c_api\ types, and the names in them.
 
 #define TEST_COMPILE(src) DO(test_compile(src, "ir"))
 
@@ -20,14 +24,19 @@
   { const char* errs[] = {err1, err2, NULL}; \
     DO(test_expected_errors(src, "ir", errs)); }
 
-#define C_NAMES_CHANGE \
-  "C code then has to include other_export.h for it, and call functions that " \
-  "start with other_"
+#define TEST_ERRORS_3(src, err1, err2, err3) \
+  { const char* errs[] = {err1, err2, err3, NULL}; \
+    DO(test_expected_errors(src, "ir", errs)); }
+
+#define USE_OTHER \
+  "the C files beside this file then have to include p_other_export.h, and " \
+  "call functions whose names start with p_other_"
 
 class ExportNamesTest : public PassTest
 {
 protected:
   std::string dir;
+  std::string output;
 
   virtual void SetUp()
   {
@@ -36,7 +45,9 @@ protected:
       testing::UnitTest::GetInstance()->current_test_info()->name();
     remove_dir();
     ASSERT_TRUE(std::filesystem::create_directory(dir));
-    opt.output = dir.c_str();
+    ASSERT_TRUE(std::filesystem::create_directory(dir + "/out"));
+    output = dir + "/out";
+    opt.output = output.c_str();
   }
 
   virtual void TearDown()
@@ -52,16 +63,46 @@ protected:
     EXPECT_FALSE(error) << error.message();
   }
 
-  bool has_header(const char* name)
+  void write_file(const std::string& path, const std::string& text)
   {
-    return std::filesystem::exists(dir + "/" + name);
+    std::filesystem::create_directories(
+      std::filesystem::path(path).parent_path());
+    // Text mode would put a \r at the end of each line on Windows.
+    std::ofstream file(path, std::ios::binary);
+    file << text;
+    ASSERT_TRUE(file.good()) << path;
   }
 
-  std::string read_header(const char* name)
+  // Adds a package with files on disk. A package only gets headers if it has a
+  // C file.
+  void add_files(const char* package,
+    const std::map<std::string, std::string>& files)
   {
-    std::ifstream file(dir + "/" + name);
+    std::string path = dir + "/src/" + package;
+
+    for(const auto& file : files)
+      DO(write_file(path + "/" + file.first, file.second));
+
+    add_module_path(package, path.c_str());
+  }
+
+  bool has_header(const std::string& name)
+  {
+    return std::filesystem::exists(output + "/" + name);
+  }
+
+  std::string read_header(const std::string& name)
+  {
+    std::ifstream file(output + "/" + name);
+    EXPECT_TRUE(file.good()) << name;
     return std::string(std::istreambuf_iterator<char>(file),
       std::istreambuf_iterator<char>());
+  }
+
+  void check_header_has(const std::string& name, const char* text)
+  {
+    std::string header = read_header(name);
+    EXPECT_NE(std::string::npos, header.find(text)) << header;
   }
 
   // Checks the position of the error at `index`, and its line of source, which
@@ -80,254 +121,576 @@ protected:
   }
 };
 
+static const char* const main_uses_sub =
+  "use \"sub\"\n"
+  "actor Main\n"
+  "  new create(env: Env) => None";
 
-TEST_F(ExportNamesTest, TwoPackagesWithSameHeader)
+static const char* const calc =
+  "primitive \\c_api\\ Calc\n"
+  "  fun go(): U8 => 1\n";
+
+
+TEST_F(ExportNamesTest, PackageUsesTwoPackagesWithSameHeader)
 {
-  add_module("a/util",
-    "primitive \\c_api\\ FromA\n"
-    "  fun go(): U8 => 1\n");
+  add_module("a/util", calc);
   add_module("b/util",
-    "primitive \\c_api\\ FromB\n"
+    "primitive \\c_api\\ Other\n"
     "  fun go(): U8 => 2\n");
-  add_module("sub",
-    "\n"
-    "\n"
-    "use \"b/util\"\n"
-    "primitive Sub\n");
+  DO(add_files("sub", {{"shim.c", "int x;\n"},
+    {"1.pony", "\nuse \"a/util\"\n"},
+    {"2.pony", "\n\nuse \"b/util\"\n"}}));
 
-  const char* src =
-    "\n"
-    "use \"a/util\"\n"
-    "use \"sub\"\n"
-
-    "actor Main\n"
-    "  new create(env: Env) => None";
-
-  TEST_ERRORS_1(src,
-    "two packages have the same C header 'util_export.h': a/util and b/util");
+  TEST_ERRORS_1(main_uses_sub, "two packages have the same C header "
+    "'p_util_export.h': a/util and b/util");
   DO(check_error_on(0, 3, "use \"b/util\""));
   DO(check_info_count(0, 3));
-  DO(check_info_on("the other package is used here", 2, "use \"a/util\""));
-  DO(check_info_on(
-    "use one of them by a different name, as in: use other = \"b/util\"",
-    3, "use \"b/util\""));
-  DO(check_info_on(C_NAMES_CHANGE, 3, "use \"b/util\""));
-
-  std::string header = read_header("util_export.h");
-  EXPECT_NE(std::string::npos, header.find("util_FromA_go")) << header;
-  EXPECT_EQ(std::string::npos, header.find("util_FromB_go")) << header;
+  DO(check_info_on("the other name comes from this use", 2,
+    "use \"a/util\""));
+  DO(check_info_on("use the package by a different name, as in: "
+    "use other = \"b/util\"", 3, "use \"b/util\""));
+  DO(check_info_on(USE_OTHER, 3, "use \"b/util\""));
 }
 
 
-TEST_F(ExportNamesTest, TwoPackagesWithSameHeaderAtEachUse)
+TEST_F(ExportNamesTest, PackagesUseDifferentPackagesWithSameHeader)
 {
-  add_module("a/util",
-    "primitive \\c_api\\ FromA\n"
-    "  fun go(): U8 => 1\n");
-  add_module("b/util",
-    "primitive \\c_api\\ FromB\n"
-    "  fun go(): U8 => 2\n");
-  add_module("sub1",
-    "use \"b/util\"\n"
-    "primitive Sub1\n");
-  add_module("sub2",
-    "\n"
-    "use \"b/util\"\n"
-    "primitive Sub2\n");
+  // Every primitive has `eq`, so these have the same functions too.
+  add_module("a/util", calc);
+  add_module("b/util", calc);
+  DO(add_files("sub1", {{"shim.c", "int x;\n"}, {"1.pony",
+    "use \"a/util\"\n"}}));
+  DO(add_files("sub2", {{"shim.c", "int y;\n"}, {"1.pony",
+    "use \"b/util\"\n"}}));
+
+  const char* src =
+    "use \"sub1\"\n"
+    "use \"sub2\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+  DO(check_header_has("prog.sub1.c_api/p_util_export.h",
+    "extern uint8_t p_util_Calc_go(void) "));
+  DO(check_header_has("prog.sub2.c_api/p_util_export.h",
+    "extern uint8_t p_util_Calc_go(void) "));
+  EXPECT_NE(read_header("prog.sub1.c_api/p_util_export.h"),
+    read_header("prog.sub2.c_api/p_util_export.h"));
+}
+
+
+TEST_F(ExportNamesTest, PackageWithoutCFiles)
+{
+  // The names would be the same in C, but there's no C code that uses them.
+  add_module("a/util", calc);
+  add_module("b/util", calc);
+  add_module("sub", "use \"b/util\"\n");
+  add_module("a-b", calc);
+  add_module("a_b", calc);
 
   const char* src =
     "use \"a/util\"\n"
-    "use \"sub1\"\n"
-    "use \"sub2\"\n"
-
+    "use \"sub\"\n"
+    "use one = \"a-b\"\n"
+    "use two = \"a_b\"\n"
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  const char* err = "two packages have the same C header 'util_export.h': "
-    "a/util and b/util";
-  TEST_ERRORS_2(src, err, err);
-  DO(check_error_on(0, 1, "use \"b/util\""));
-  DO(check_error_on(1, 2, "use \"b/util\""));
+  TEST_COMPILE(src);
+  EXPECT_TRUE(std::filesystem::is_empty(output));
 }
 
 
-TEST_F(ExportNamesTest, TwoPackagesWithSameUseAlias)
+TEST_F(ExportNamesTest, HeadersOfTwoPackagesDifferInCase)
 {
-  add_module("first",
-    "primitive \\c_api\\ First\n"
-    "  fun go(): U8 => 1\n");
-  add_module("second",
-    "primitive \\c_api\\ Second\n"
-    "  fun go(): U8 => 2\n");
-  add_module("sub",
-    "use lib = \"second\"\n"
-    "primitive Sub\n");
+  add_module("a/foo", calc);
+  add_module("b/Foo", calc);
+  DO(add_files("sub", {{"shim.c", "int x;\n"},
+    {"1.pony", "use \"a/foo\"\n"},
+    {"2.pony", "use \"b/Foo\"\n"}}));
 
-  const char* src =
-    "use lib = \"first\"\n"
-    "use \"sub\"\n"
-
-    "actor Main\n"
-    "  new create(env: Env) => None";
-
-  TEST_ERRORS_1(src,
-    "two packages have the same C header 'lib_export.h': first and second");
+  TEST_ERRORS_1(main_uses_sub, "two C headers have names that differ only "
+    "in case, which some file systems ignore: 'p_foo_export.h' for a/foo and "
+    "'p_Foo_export.h' for b/Foo");
+  DO(check_error_on(0, 1, "use \"b/Foo\""));
+  DO(check_info_count(0, 3));
 }
 
 
-TEST_F(ExportNamesTest, TwoPackagesUsedAsOther)
+TEST_F(ExportNamesTest, HeadersOfOnePackageDifferInCase)
 {
-  // The suggested name isn't the one that the package already has.
-  add_module("first",
-    "primitive \\c_api\\ First\n"
-    "  fun go(): U8 => 1\n");
-  add_module("second",
-    "primitive \\c_api\\ Second\n"
-    "  fun go(): U8 => 2\n");
-  add_module("sub",
-    "use other = \"second\"\n"
-    "primitive Sub\n");
+  add_module("lib", calc);
+  DO(add_files("sub", {{"shim.c", "int x;\n"},
+    {"1.pony", "use foo = \"lib\"\n"},
+    {"2.pony", "use fOo = \"lib\"\n"}}));
 
-  const char* src =
-    "use other = \"first\"\n"
-    "use \"sub\"\n"
-
-    "actor Main\n"
-    "  new create(env: Env) => None";
-
-  TEST_ERRORS_1(src,
-    "two packages have the same C header 'other_export.h': first and second");
-  DO(check_info_on(
-    "use one of them by a different name, as in: use another = \"second\"",
-    1, "use other = \"second\""));
-  DO(check_info_on("C code then has to include another_export.h for it, and "
-    "call functions that start with another_", 1, "use other = \"second\""));
+  TEST_ERRORS_1(main_uses_sub, "two C headers have names that differ only "
+    "in case, which some file systems ignore: 'p_foo_export.h' for lib and "
+    "'p_fOo_export.h' for lib");
+  DO(check_error_on(0, 1, "use fOo = \"lib\""));
 }
 
 
 TEST_F(ExportNamesTest, TwoPackagesWithSameFunction)
 {
-  // The headers have different names, but `-` isn't valid in a C name.
-  add_module("a-b",
-    "class \\c_api\\ Calc\n"
-    "  fun first(): U8 => 1\n"
-    "  fun go(): U8 => 1\n");
-  add_module("a_b",
-    "class \\c_api\\ Calc\n"
+  add_module("lib1",
+    "primitive \\c_api\\ B\n"
+    "  fun c_D_go(): U8 => 1\n"
+    "  fun c_D_run(): U8 => 1\n");
+  add_module("lib2",
+    "primitive \\c_api\\ D\n"
     "  fun go(): U8 => 2\n"
-    "  fun last(): U8 => 2\n");
-  add_module("sub",
-    "\n"
-    "\n"
-    "use \"a_b\"\n"
-    "primitive Sub\n");
+    "  fun run(): U8 => 2\n");
+  DO(add_files("sub", {{"shim.c", "int x;\n"},
+    {"1.pony", "use a = \"lib1\"\n"},
+    {"2.pony", "use a_B_c = \"lib2\"\n"}}));
 
-  const char* src =
-    "\n"
-    "use \"a-b\"\n"
-    "use \"sub\"\n"
-
-    "actor Main\n"
-    "  new create(env: Env) => None";
-
-  TEST_ERRORS_1(src,
-    "two packages have the same C function 'a_b_Calc_go': a-b and a_b");
-  DO(check_error_on(0, 3, "use \"a_b\""));
+  // One error for the `use`, not one for each function.
+  TEST_ERRORS_1(main_uses_sub, "two methods have the same C name "
+    "'p_a_B_c_D_go': B.c_D_go in lib1 and D.go in lib2");
+  DO(check_error_on(0, 1, "use a_B_c = \"lib2\""));
   DO(check_info_count(0, 3));
-  DO(check_info_on("the other package is used here", 2, "use \"a-b\""));
-  DO(check_info_on(
-    "use one of them by a different name, as in: use other = \"a_b\"",
-    3, "use \"a_b\""));
-  DO(check_info_on(C_NAMES_CHANGE, 3, "use \"a_b\""));
-
-  EXPECT_TRUE(has_header("a-b_export.h"));
-  EXPECT_FALSE(has_header("a_b_export.h"));
+  DO(check_info_on("the other name comes from this use", 1,
+    "use a = \"lib1\""));
 }
 
 
-TEST_F(ExportNamesTest, TwoPackagesWithSameGeneratedFunction)
+TEST_F(ExportNamesTest, OnePackageUsedByTwoNamesWithSameFunction)
 {
-  // Every primitive has `eq` and `ne`.
-  add_module("a-b",
-    "primitive \\c_api\\ Calc\n"
-    "  fun first(): U8 => 1\n");
-  add_module("a_b",
-    "primitive \\c_api\\ Calc\n"
-    "  fun second(): U8 => 2\n");
-  add_module("sub",
-    "use \"a_b\"\n"
-    "primitive Sub\n");
+  add_module("lib",
+    "primitive \\c_api\\ B\n"
+    "  fun c_D_go(): U8 => 1\n"
+    "primitive \\c_api\\ D\n"
+    "  fun go(): U8 => 2\n");
+  DO(add_files("sub", {{"shim.c", "int x;\n"}, {"1.pony",
+    "use a = \"lib\"\n"
+    "use a_B_c = \"lib\"\n"}}));
+
+  TEST_ERRORS_1(main_uses_sub, "two methods have the same C name "
+    "'p_a_B_c_D_go': B.c_D_go in lib and D.go in lib");
+  DO(check_error_on(0, 2, "use a_B_c = \"lib\""));
+}
+
+
+TEST_F(ExportNamesTest, OnePackageUsedByTwoNames)
+{
+  add_module("lib", calc);
+  DO(add_files("sub", {{"shim.c",
+      "#include \"p_a_export.h\"\n"
+      "#include \"p_b_export.h\"\n"
+      "uint8_t x(void) { return p_a_Calc_go() + p_b_Calc_go(); }\n"},
+    {"1.pony",
+      "use a = \"lib\"\n"
+      "use b = \"lib\"\n"}}));
+
+  TEST_COMPILE(main_uses_sub);
+}
+
+
+TEST_F(ExportNamesTest, OnePackageUsedByNamesWithSameHeader)
+{
+  add_module("a-b", calc);
+  DO(add_files("sub", {{"shim.c", "#include \"p_a_b_export.h\"\n"},
+    {"1.pony", "use \"a-b\"\n"},
+    {"2.pony", "use \"a-b\"\n"},
+    {"3.pony", "use a_b = \"a-b\"\n"}}));
+
+  TEST_COMPILE(main_uses_sub);
+}
+
+
+TEST_F(ExportNamesTest, OtherIsAlreadyTheName)
+{
+  add_module("first", calc);
+  add_module("second", calc);
+  DO(add_files("sub", {{"shim.c", "int x;\n"},
+    {"1.pony", "use other = \"first\"\n"},
+    {"2.pony", "use other = \"second\"\n"}}));
+
+  TEST_ERRORS_1(main_uses_sub, "two packages have the same C header "
+    "'p_other_export.h': first and second");
+  DO(check_info_on("use the package by a different name, as in: "
+    "use other2 = \"second\"", 1, "use other = \"second\""));
+  DO(check_info_on("the C files beside this file then have to include "
+    "p_other2_export.h, and call functions whose names start with "
+    "p_other2_", 1, "use other = \"second\""));
+}
+
+
+TEST_F(ExportNamesTest, NamesFromUse)
+{
+  struct name_t { const char* path; const char* use; const char* prefix; };
+  const std::vector<name_t> names = {
+    {"mathlib", "use math = \"mathlib\"", "p_math"},
+    {"a/util", "use \"a/util\"", "p_util"},
+    {"a/util2", "use \"package:a/util2\"", "p_util2"},
+    {"package", "use \"package\"", "p_package"},
+    {"a/slash/", "use \"a/slash/\"", "p_slash"},
+    {"a/slashes//", "use \"a/slashes//\"", "p_slashes"},
+    {"a\\back", "use \"a\\\\back\"", "p_back"},
+    {"a\\back2\\", "use \"a\\\\back2\\\\\"", "p_back2"},
+    {"a-b", "use \"a-b\"", "p_a_b"},
+    {"2d", "use \"2d\"", "p_2d"},
+    {"dot/.", "use \"dot/.\"", "p__"},
+    {"..", "use \"..\"", "p___"},
+    {"/", "use \"package:/\"", "p_"},
+    {"\xC3\xA9", "use \"\xC3\xA9\"", "p___"}};
+
+  for(size_t i = 0; i < names.size(); i++)
+  {
+    SCOPED_TRACE(names[i].use);
+    add_module(names[i].path, calc);
+    std::string sub = "sub" + std::to_string(i);
+    DO(add_files(sub.c_str(), {{"shim.c", "int x;\n"},
+      {"1.pony", std::string(names[i].use) + "\n"}}));
+
+    std::string src = "use \"" + sub + "\"\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+    TEST_COMPILE(src.c_str());
+
+    std::string prefix = names[i].prefix;
+    DO(check_header_has("prog." + sub + ".c_api/" + prefix + "_export.h",
+      ("extern uint8_t " + prefix + "_Calc_go(void) ").c_str()));
+  }
+}
+
+
+TEST_F(ExportNamesTest, PackageWithItsOwnExports)
+{
+  // A package's own C code uses the names of the types.
+  DO(add_files("sub", {{"shim.c",
+      "#include \"export.h\"\n"
+      "uint8_t x(void) { return Calc_go(); }\n"},
+    {"1.pony", calc}}));
 
   const char* src =
-    "use \"a-b\"\n"
-    "use \"sub\"\n"
-
+    "use lib = \"sub\"\n"
+    "primitive \\c_api\\ Calc\n"
+    "  fun go(): U8 => 2\n"
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src,
-    "two packages have the same C function 'a_b_Calc_eq': a-b and a_b");
+  TEST_COMPILE(src);
+  DO(check_header_has("prog.sub.c_api/export.h",
+    "extern uint8_t Calc_go(void) __asm__(\""));
+  DO(check_header_has("prog_export.h", "extern uint8_t Calc_go(void);"));
+
+  // The program has no C files.
+  EXPECT_FALSE(has_header("prog.main.c_api"));
 }
 
 
-TEST_F(ExportNamesTest, PackageWithHeaderOfTheProgram)
+TEST_F(ExportNamesTest, ProgramUsedByAnotherPackage)
 {
-  // The program's own package has no `use`, so the error is at the `use` of
-  // `lib/prog`.
-  add_module("lib/prog",
-    "primitive \\c_api\\ Other\n"
-    "  fun go(): U8 => 1\n");
+  DO(add_files("sub", {{"shim.c",
+      "#include \"p_prog_export.h\"\n"
+      "uint8_t x(void) { return p_prog_Calc_go(); }\n"},
+    {"1.pony", "use \"prog\"\n"}}));
 
   const char* src =
-    "\n"
-    "use \"lib/prog\"\n"
+    "use \"sub\"\n"
+    "primitive \\c_api\\ Calc\n"
+    "  fun go(): U8 => 2\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
 
+  TEST_COMPILE(src);
+  DO(check_header_has("prog_export.h", "extern uint8_t Calc_go(void);"));
+}
+
+
+TEST_F(ExportNamesTest, ProgramNameWithDirectory)
+{
+  opt.bin_name = "./util";
+  add_module("util", calc);
+  DO(add_files("sub", {{"shim.c", "#include \"p_util_export.h\"\n"},
+    {"1.pony", "use \"util\"\n"}}));
+
+  const char* src =
+    "use \"sub\"\n"
     "primitive \\c_api\\ Mine\n"
     "  fun go(): U8 => 2\n"
-
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src,
-    "package lib/prog has the same C header 'prog_export.h' as the program");
-  DO(check_error_on(0, 2, "use \"lib/prog\""));
-  DO(check_info_count(0, 3));
-  DO(check_info_on(
-    "use the package by a different name, as in: use other = \"lib/prog\"",
-    2, "use \"lib/prog\""));
-  DO(check_info_on(C_NAMES_CHANGE, 2, "use \"lib/prog\""));
-  DO(check_info_on("or give the program a different name with --bin-name",
-    2, "use \"lib/prog\""));
+  TEST_COMPILE(src);
+  DO(check_header_has("util_export.h", "extern uint8_t Mine_go(void);"));
+  DO(check_header_has("util.sub.c_api/p_util_export.h",
+    "extern uint8_t p_util_Calc_go(void) "));
 }
 
 
-TEST_F(ExportNamesTest, PackageWithFunctionOfTheProgram)
+TEST_F(ExportNamesTest, SymbolsOnMacOS)
 {
-  add_module("Calc_go",
-    "primitive \\c_api\\ Lib\n"
-    "  fun f(): U8 => 1\n");
+  add_module("lib", calc);
+  DO(add_files("sub", {{"shim.c", "int x;\n"},
+    {"1.pony", "use \"lib\"\nuse \"prog\"\n"}}));
 
   const char* src =
-    "\n"
-    "use \"Calc_go\"\n"
-
-    "primitive \\c_api\\ Calc\n"
-    "  fun go_Lib_f(): U8 => 2\n"
-
+    "use \"sub\"\n"
+    "primitive \\c_api\\ Mine\n"
+    "  fun go(): U8 => 2\n"
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src,
-    "package Calc_go has the same C function 'Calc_go_Lib_f' as the program");
-  DO(check_error_on(0, 2, "use \"Calc_go\""));
-  DO(check_info_count(0, 2));
-  DO(check_info_on(
-    "use the package by a different name, as in: use other = \"Calc_go\"",
-    2, "use \"Calc_go\""));
-  DO(check_info_on(C_NAMES_CHANGE, 2, "use \"Calc_go\""));
+  // Compiling the C file for macOS would need its SDK.
+  DO(test_compile(src, "final"));
+  char* triple = opt.triple;
+  char macos[] = "arm64-apple-macosx";
+  opt.triple = macos;
+  bool ok = genexport_header(program, &opt);
+  opt.triple = triple;
+  ASSERT_TRUE(ok);
 
-  EXPECT_TRUE(has_header("Calc_go_export.h"));
-  EXPECT_FALSE(has_header("prog_export.h"));
+  DO(check_header_has("prog.sub.c_api/p_prog_export.h",
+    "extern uint8_t p_prog_Mine_go(void) __asm__(\"_Mine_go\");"));
+  DO(check_header_has("prog.sub.c_api/p_lib_export.h",
+    "extern uint8_t p_lib_Calc_go(void) __asm__(\"_lib$"));
+  DO(check_header_has("prog_export.h", "extern uint8_t Mine_go(void);"));
+}
+
+
+TEST_F(ExportNamesTest, HeadersOfAnEarlierCompile)
+{
+  add_module("lib", calc);
+  DO(add_files("sub", {{"shim.c", "#include \"p_lib_export.h\"\n"},
+    {"1.pony", "use \"lib\"\n"}}));
+  std::string old = std::string(opt.output) + "/prog.sub.c_api/";
+  DO(write_file(old + "p_old_export.h", ""));
+  DO(write_file(old + "p__export.h", ""));
+  DO(write_file(old + "export.h", ""));
+  DO(write_file(old + "p_export.h", ""));
+  DO(write_file(old + "notes.h", ""));
+
+  TEST_COMPILE(main_uses_sub);
+  EXPECT_TRUE(has_header("prog.sub.c_api/p_lib_export.h"));
+  EXPECT_FALSE(has_header("prog.sub.c_api/p_old_export.h"));
+  EXPECT_FALSE(has_header("prog.sub.c_api/p__export.h"));
+  EXPECT_FALSE(has_header("prog.sub.c_api/export.h"));
+  EXPECT_TRUE(has_header("prog.sub.c_api/p_export.h"));
+  EXPECT_TRUE(has_header("prog.sub.c_api/notes.h"));
+}
+
+
+TEST_F(ExportNamesTest, SameHeaderAtEachUse)
+{
+  // Every primitive has `eq`, so the functions have the same names too.
+  add_module("a/util", calc);
+  add_module("b/util", calc);
+  add_module("c/util", calc);
+  DO(add_files("sub", {{"shim.c", "int x;\n"},
+    {"1.pony", "use \"a/util\"\n"},
+    {"2.pony", "\nuse \"b/util\"\n"},
+    {"3.pony", "\n\nuse \"c/util\"\n"},
+    {"4.pony", "\n\n\nuse \"b/util\"\n"}}));
+
+  TEST_ERRORS_3(main_uses_sub,
+    "two packages have the same C header 'p_util_export.h': a/util and b/util",
+    "two packages have the same C header 'p_util_export.h': a/util and c/util",
+    "two packages have the same C header 'p_util_export.h': a/util and b/util");
+  DO(check_error_on(0, 2, "use \"b/util\""));
+  DO(check_error_on(1, 3, "use \"c/util\""));
+  DO(check_error_on(2, 4, "use \"b/util\""));
+
+  // Doing what each error says can't make another clash.
+  DO(check_info_at(0, "use the package by a different name, as in: "
+    "use other = \"b/util\"", 2, 1));
+  DO(check_info_at(1, "use the package by a different name, as in: "
+    "use other2 = \"c/util\"", 3, 1));
+  DO(check_info_at(2, "use the package by a different name, as in: "
+    "use other3 = \"b/util\"", 4, 1));
+}
+
+
+TEST_F(ExportNamesTest, OldHeaderThatCannotBeRemoved)
+{
+  add_module("lib", calc);
+  DO(add_files("sub", {{"shim.c", "int x;\n"}, {"1.pony", "use \"lib\"\n"}}));
+  std::string shims = std::string(opt.output) + "/prog.sub.c_api";
+  DO(write_file(shims + "/p_old_export.h/file", ""));
+
+  DO(test_error(main_uses_sub, "ir"));
+  ASSERT_EQ((size_t)1, errors_get_count(opt.check.errors));
+  EXPECT_NE(nullptr, strstr(nth_error(0)->msg,
+    "couldn't remove the old export header ")) << nth_error(0)->msg;
+  EXPECT_NE(nullptr, strstr(nth_error(0)->msg, "p_old_export.h: "))
+    << nth_error(0)->msg;
+}
+
+
+// The error has the path as source code, with its escapes.
+TEST_F(ExportNamesTest, SuggestedUseHasEscapes)
+{
+  add_module("a/util", calc);
+  add_module("b\\util", calc);
+  DO(add_files("sub", {{"shim.c", "int x;\n"},
+    {"1.pony", "use \"a/util\"\n"},
+    {"2.pony", "use \"b\\\\util\"\n"}}));
+
+  DO(test_error(main_uses_sub, "ir"));
+  DO(check_info_on("use the package by a different name, as in: "
+    "use other = \"b\\\\util\"", 1, "use \"b\\\\util\""));
+}
+
+
+TEST_F(ExportNamesTest, OtherIsTheLastPartOfAPath)
+{
+  add_module("a/other", calc);
+  add_module("b/Other", calc);
+  DO(add_files("sub", {{"shim.c", "int x;\n"},
+    {"1.pony", "use \"a/other\"\n"},
+    {"2.pony", "use \"b/Other\"\n"},
+    {"3.pony", "use other2 = \"a/other\"\n"}}));
+
+  TEST_ERRORS_1(main_uses_sub, "two C headers have names that differ only in "
+    "case, which some file systems ignore: 'p_other_export.h' for a/other and "
+    "'p_Other_export.h' for b/Other");
+  DO(check_info_on("use the package by a different name, as in: "
+    "use other3 = \"b/Other\"", 1, "use \"b/Other\""));
+}
+
+
+TEST_F(ExportNamesTest, AliasOfTypeInAnotherPackage)
+{
+  // C code that ponyc doesn't compile can only use the program's own names.
+  add_module("lib", "primitive Calc\n  fun go(): U8 => 1\n");
+
+  const char* src =
+    "use lib = \"lib\"\n"
+    "type \\c_api\\ Mine is lib.Calc\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+  DO(check_header_has("prog_export.h", "extern uint8_t Mine_go(void);"));
+}
+
+
+TEST_F(ExportNamesTest, UsedPackageWithoutExports)
+{
+  add_module("a/util", "primitive Calc\n");
+  add_module("b/util", calc);
+  DO(add_files("sub", {{"shim.c", "int x;\n"},
+    {"1.pony", "use \"a/util\"\n"},
+    {"2.pony", "use \"b/util\"\n"}}));
+
+  TEST_COMPILE(main_uses_sub);
+  DO(check_header_has("prog.sub.c_api/p_util_export.h",
+    "extern uint8_t p_util_Calc_go(void) "));
+}
+
+
+TEST_F(ExportNamesTest, IndirectlyUsedPackage)
+{
+  add_module("lib", calc);
+  add_module("between", "use \"lib\"\n");
+  DO(add_files("sub", {{"shim.c", "int x;\n"},
+    {"1.pony", "use \"between\"\n"}}));
+
+  TEST_COMPILE(main_uses_sub);
+  EXPECT_FALSE(has_header("prog.sub.c_api"));
+}
+
+
+TEST_F(ExportNamesTest, Builtin)
+{
+  std::string builtin = std::string(default_builtin()) + calc;
+  set_builtin(builtin.c_str());
+  DO(add_files("sub1", {{"shim.c", "int x;\n"}, {"1.pony", ""}}));
+  DO(add_files("sub2", {{"shim.c",
+      "#include \"p_b_export.h\"\n"
+      "uint8_t y(void) { return p_b_Calc_go(); }\n"},
+    {"1.pony", "use b = \"builtin\"\n"}}));
+
+  const char* src =
+    "use \"sub1\"\n"
+    "use \"sub2\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+  EXPECT_FALSE(has_header("prog.sub1.c_api"));
+}
+
+
+TEST_F(ExportNamesTest, HeadersInOneFile)
+{
+  // The names have to work as pointers too. This only compiles the C file.
+  add_module("lib", calc);
+  DO(add_files("sub", {{"shim.c",
+      "#include \"export.h\"\n"
+      "#include \"p_lib_export.h\"\n"
+      "#include \"p_again_export.h\"\n"
+      "#include \"p_prog_export.h\"\n"
+      "#include \"prog_export.h\"\n"
+      "#include \"p_lib_export.h\"\n"
+      "#include \"export.h\"\n"
+      "typedef uint8_t (*fn)(void);\n"
+      "uint8_t x(int i)\n"
+      "{\n"
+      "  fn fns[] = {Own_go, p_lib_Calc_go, p_again_Calc_go,\n"
+      "    p_prog_Mine_go, Mine_go};\n"
+      "  return fns[i]();\n"
+      "}\n"},
+    {"1.pony",
+      "use \"cincludedir:" +
+        std::filesystem::path(output).generic_string() + "\"\n"
+      "use \"prog\"\n"
+      "use \"lib\"\n"
+      "use again = \"lib\"\n"
+      "primitive \\c_api\\ Own\n"
+      "  fun go(): U8 => 3\n"}}));
+
+  const char* src =
+    "use \"sub\"\n"
+    "primitive \\c_api\\ Mine\n"
+    "  fun go(): U8 => 2\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+}
+
+
+TEST_F(ExportNamesTest, DeclarationInPackageUsedTwice)
+{
+  add_module("lib",
+    "\n"
+    "primitive \\c_api\\ Bad\n"
+    "  fun eq(that: Bad): (U8, U8) => (1, 2)\n"
+    "  fun ne(that: Bad): (U8, U8) => (1, 2)\n");
+  add_module("sub", "use \"lib\"\n");
+
+  const char* src =
+    "use \"lib\"\n"
+    "use \"sub\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "exported type 'Bad' has no exportable methods");
+  DO(check_error_at(0, 2, 1));
+}
+
+
+TEST_F(ExportNamesTest, EachDeclarationThatCannotBeExported)
+{
+  const char* bad =
+    "  fun eq(that: Bad): (U8, U8) => (1, 2)\n"
+    "  fun ne(that: Bad): (U8, U8) => (1, 2)\n";
+  std::string lib = "primitive \\c_api\\ Bad\n" + std::string(bad);
+  add_module("lib", lib.c_str());
+
+  std::string src =
+    "use lib = \"lib\"\n"
+    "primitive \\c_api\\ Bad\n" + std::string(bad) +
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_2(src.c_str(), "exported type 'Bad' has no exportable methods",
+    "exported type 'Bad' has no exportable methods");
+  DO(check_error_at(0, 2, 1));
+  DO(check_error_at(1, 1, 1));
 }
 
 
@@ -351,9 +714,17 @@ TEST_F(ExportNamesTest, MethodWithTheNameThatTheRuntimeCalls)
 
 TEST_F(ExportNamesTest, MethodsNearlyNamedLikeTheOneTheRuntimeCalls)
 {
-  // C calls the first one Other_runtime_override_defaults_oo. Main isn't
-  // exported, so C can't call the second one.
+  // C calls the method of Other Other_runtime_override_defaults_oo. The
+  // program's Main isn't exported, so C can't call its method. The symbol of the
+  // one in lib has the package in it.
+  add_module("lib",
+    "actor \\c_api\\ Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun tag runtime_override_defaults_oo(): U8 => 1");
+
   const char* src =
+    "use lib = \"lib\"\n"
+
     "primitive \\c_api\\ Other\n"
     "  fun runtime_override_defaults_oo(): U8 => 1\n"
 
@@ -363,23 +734,4 @@ TEST_F(ExportNamesTest, MethodsNearlyNamedLikeTheOneTheRuntimeCalls)
 
   TEST_COMPILE(src);
   EXPECT_TRUE(has_header("prog_export.h"));
-}
-
-
-TEST_F(ExportNamesTest, ProgramUsedByItsOwnPackage)
-{
-  add_module("sub",
-    "use \"prog\"\n"
-    "primitive Sub\n");
-
-  const char* src =
-    "use \"sub\"\n"
-
-    "primitive \\c_api\\ Mine\n"
-    "  fun go(): U8 => 2\n"
-
-    "actor Main\n"
-    "  new create(env: Env) => None";
-
-  TEST_COMPILE(src);
 }

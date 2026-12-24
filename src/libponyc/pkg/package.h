@@ -205,14 +205,21 @@ strlist_t* module_c_sources(ast_t* module);
 ast_t* module_c_first_flag_use(ast_t* module);
 
 /**
- * Whether this module's C shims need -I<output> for export headers.
+ * The directory of the headers for the \c_api\ types that the module's C shims
+ * can use, or NULL if there aren't any.
  */
-bool module_needs_export_include(ast_t* module);
+const char* module_export_include(ast_t* module);
 
 /**
- * Mark this module as needing -I<output> for export headers.
+ * Set the directory that module_export_include returns. `path` has to be in the
+ * string table.
  */
-void module_set_needs_export_include(ast_t* module);
+void module_set_export_include(ast_t* module, const char* path);
+
+/**
+ * Whether the module is the program's own package.
+ */
+bool module_is_program(ast_t* module);
 
 /**
  * Adds a module to the dependency list of another module.

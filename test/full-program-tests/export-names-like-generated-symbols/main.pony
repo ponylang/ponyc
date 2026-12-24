@@ -1,7 +1,7 @@
 """
-C calls a method of a `\c_api\` type in a package by the package's name, the
-type's name and the method's name, with an underscore after the first two. The
-packages here have names that look like the start of a symbol that ponyc makes,
+C calls a method of a `\c_api\` type in a package by the name
+`p_package_Type_method`, which isn't the method's symbol. The packages here have
+names that look like the start of a symbol that ponyc makes for something else,
 and their methods have names that look like the end of it. Most of these symbols
 are for a type of the program or of builtin. `__pony_thunk` is for the function
 that passes a struct by value to `Lib_by_value`. Each call from C has to run the

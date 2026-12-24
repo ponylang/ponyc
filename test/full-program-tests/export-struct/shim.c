@@ -1,4 +1,4 @@
-#include "export-struct_export.h"
+#include "export.h"
 
 int64_t get_point_sum(void* p)
 {

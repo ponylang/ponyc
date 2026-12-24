@@ -1,4 +1,4 @@
-#include "export-inherited-methodgroup_export.h"
+#include "export.h"
 
 int64_t call_i64(int64_t value)
 {

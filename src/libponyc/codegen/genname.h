@@ -52,6 +52,14 @@ const char* genname_fun(token_id cap, const char* name, ast_t* typeargs,
 const char* genname_method(const char* type, const char* mangled_name,
   strtable_t* strtab);
 
+/// The symbol that C code uses to call an exported method. `type` is the name
+/// of the \c_api\ declaration in `module`, and `name` is the method's name.
+/// For the program's own package it's Type_method, which C code that ponyc
+/// doesn't compile can use too. For another package it has a '$' in it, so it's
+/// never an ISO C name. Exports of different packages never have the same one.
+const char* genname_export(ast_t* module, const char* type, const char* name,
+  strtable_t* strtab);
+
 const char* genname_be(const char* name, strtable_t* strtab);
 
 const char* genname_box(const char* name, strtable_t* strtab);

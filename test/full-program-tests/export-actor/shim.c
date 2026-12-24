@@ -1,4 +1,4 @@
-#include "export-actor_export.h"
+#include "export.h"
 
 // Behaviors and constructors should NOT be exported.
 // If they were, this would cause a duplicate symbol link error.

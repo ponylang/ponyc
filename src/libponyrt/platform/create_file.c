@@ -8,6 +8,7 @@
 #  define close_file _close
 #else
 #  include <fcntl.h>
+#  include <sys/stat.h>
 #  include <unistd.h>
 #  define fdopen_file fdopen
 #  define close_file close
@@ -121,3 +122,117 @@ FILE* ponyint_create_file(const char* path, int perm, pony_create_mode_t mode)
 
   return f;
 }
+
+#ifdef PLATFORM_IS_WINDOWS
+typedef enum
+{
+  PATH_MISSING,
+  PATH_DIR,
+  PATH_DIR_LINK,
+  PATH_OTHER
+} path_kind_t;
+
+static path_kind_t path_kind(const char* path)
+{
+  DWORD attributes = GetFileAttributesA(path);
+
+  if(attributes == INVALID_FILE_ATTRIBUTES)
+    return PATH_MISSING;
+
+  if((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+    return PATH_OTHER;
+
+  if((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+    return PATH_DIR;
+
+  // Symlinks and junctions are reparse points, but so are real directories
+  // that a program such as OneDrive manages. The tag tells them apart.
+  WIN32_FIND_DATAA data;
+  HANDLE h = FindFirstFileA(path, &data);
+
+  if(h == INVALID_HANDLE_VALUE)
+    return PATH_DIR_LINK;
+
+  FindClose(h);
+  return IsReparseTagNameSurrogate(data.dwReserved0) ? PATH_DIR_LINK : PATH_DIR;
+}
+
+bool ponyint_create_dir(const char* path)
+{
+  path_kind_t kind = path_kind(path);
+
+  if(kind == PATH_DIR)
+    return true;
+
+  // For a link, this removes the link and not what it points to.
+  if(((kind == PATH_DIR_LINK) && !RemoveDirectoryA(path)) ||
+    ((kind == PATH_OTHER) && !DeleteFileA(path)))
+  {
+    errno = errno_from_win32(GetLastError());
+    return false;
+  }
+
+  if(CreateDirectoryA(path, NULL))
+    return true;
+
+  int create_errno = errno_from_win32(GetLastError());
+
+  // Another ponyc could have made it after the check above.
+  if((create_errno == EEXIST) && (path_kind(path) == PATH_DIR))
+    return true;
+
+  errno = create_errno;
+  return false;
+}
+#else
+// Whether path, which st is for, is a directory that belongs to this user or to
+// the owner of its parent directory.
+static bool is_trusted_dir(const char* path, const struct stat* st)
+{
+  if(!S_ISDIR(st->st_mode))
+    return false;
+
+  if(st->st_uid == geteuid())
+    return true;
+
+  char parent[FILENAME_MAX];
+  int written = snprintf(parent, sizeof(parent), "%s/..", path);
+  struct stat parent_st;
+
+  return (written > 0) && ((size_t)written < sizeof(parent)) &&
+    (stat(parent, &parent_st) == 0) && (st->st_uid == parent_st.st_uid);
+}
+
+bool ponyint_create_dir(const char* path)
+{
+  struct stat st;
+
+  if(lstat(path, &st) == 0)
+  {
+    if(is_trusted_dir(path, &st))
+      return true;
+
+    if(S_ISDIR(st.st_mode))
+    {
+      errno = EEXIST;
+      return false;
+    }
+
+    if(unlink(path) != 0)
+      return false;
+  }
+
+  if(mkdir(path, 0777) == 0)
+    return true;
+
+  int mkdir_errno = errno;
+
+  // Another ponyc could have made it after the check above.
+  if((mkdir_errno == EEXIST) && (lstat(path, &st) == 0) &&
+    is_trusted_dir(path, &st))
+    return true;
+
+  errno = mkdir_errno;
+  return false;
+}
+#endif

@@ -1,4 +1,4 @@
-#include "export-method-with-forwarding-methods_export.h"
+#include "export.h"
 
 uint64_t call_result_n(uint8_t x) { return Results_n(x); }
 uint64_t call_result_get(uint8_t x) { return Results_get(x); }

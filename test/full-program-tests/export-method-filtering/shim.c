@@ -1,4 +1,4 @@
-#include "export-method-filtering_export.h"
+#include "export.h"
 
 // These functions should NOT be exported by ponyc. If the compiler
 // incorrectly exports them, the linker will fail with duplicate symbols.
