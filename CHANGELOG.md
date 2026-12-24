@@ -576,6 +576,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix pony-lsp leaving out the field when you expand the selection in an object literal ([PR #8625](https://github.com/ponylang/ponyc/pull/8625))
 - Improve the errors for a local used in its own initialiser and for tuples of fields that can't be assigned ([PR #8627](https://github.com/ponylang/ponyc/pull/8627))
 - Fix pony-lsp ranges that end before the capability of a lambda ([PR #8632](https://github.com/ponylang/ponyc/pull/8632))
+- Fix numbers getting a type from an assignment that might not have a value ([PR #8636](https://github.com/ponylang/ponyc/pull/8636))
 
 ### Added
 
