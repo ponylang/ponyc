@@ -1851,6 +1851,14 @@ static bool can_be_in_typearg(ast_t* member, ast_t* whole, ast_t* param,
   return can_be;
 }
 
+// The type of the parameter `index` in `params`, or `result` if `index` is the
+// number of parameters.
+static ast_t* signature_part(ast_t* params, ast_t* result, size_t index)
+{
+  ast_t* p = ast_childidx(params, index);
+  return (p == NULL) ? result : ast_childidx(p, 1);
+}
+
 // Check that a method of `typearg` has the parameter types and the result of
 // the function pointer, with `typearg` in place of `param` in both. `method` is
 // the definition, and `r_method` is a copy with the type arguments filled in.
@@ -1858,9 +1866,8 @@ static bool check_same_signature(addressof_check_t* c, ast_t* method,
   ast_t* r_method, ast_t* param, ast_t* typearg)
 {
   pass_opt_t* opt = c->opt;
-  ast_t* fun_type = ast_type(c->expr);
+  AST_GET_CHILDREN(ast_type(c->expr), cap, typeparams, fun_params, fun_result);
   ast_t* params = ast_childidx(r_method, 3);
-  ast_t* fun_params = ast_childidx(fun_type, 2);
   size_t count = ast_childcount(params);
 
   // The constraint has a method with the parameters of the function pointer.
@@ -1872,10 +1879,8 @@ static bool check_same_signature(addressof_check_t* c, ast_t* method,
   for(size_t i = 0; i <= count; i++)
   {
     bool is_result = i == count;
-    ast_t* type = is_result ? ast_childidx(r_method, 4) :
-      ast_childidx(ast_childidx(params, i), 1);
-    ast_t* fun_part = is_result ? ast_childidx(fun_type, 3) :
-      ast_childidx(ast_childidx(fun_params, i), 1);
+    ast_t* type = signature_part(params, ast_childidx(r_method, 4), i);
+    ast_t* fun_part = signature_part(fun_params, fun_result, i);
 
     ast_t* a = with_typearg(type, param, typearg, opt);
     ast_t* b = with_typearg(fun_part, param, typearg, opt);
@@ -2154,21 +2159,36 @@ static bool pairs_decide_unions(ast_t* constraint, ast_t* typeparam,
   return true;
 }
 
-// Whether `members` has `type` with this or another capability. A union with
-// both has the same methods for C as one without `type`, because C sees no
-// capabilities.
-static bool has_type(astlist_t* members, ast_t* type)
+// Whether `members` has `type`. With `any_cap`, it can have another capability
+// there.
+static bool has_type(astlist_t* members, ast_t* type, bool any_cap)
 {
   for(; members != NULL; members = astlist_next(members))
   {
     ast_t* member = astlist_data(members);
 
     if((ast_data(member) == ast_data(type)) &&
+      (any_cap || (cap_single(member) == cap_single(type))) &&
       type_assume_same(ast_childidx(member, 2), ast_childidx(type, 2), true))
       return true;
   }
 
   return false;
+}
+
+// The types in `types` without duplicates. With `any_cap`, a type with another
+// capability is a duplicate. The list shares the types.
+static astlist_t* distinct_types(astlist_t* types, bool any_cap)
+{
+  astlist_t* distinct = NULL;
+
+  for(astlist_t* p = types; p != NULL; p = astlist_next(p))
+  {
+    if(!has_type(distinct, astlist_data(p), any_cap))
+      distinct = astlist_append(distinct, astlist_data(p));
+  }
+
+  return distinct;
 }
 
 // Check the union of the types in `members` as the type argument for `param`.
@@ -2182,6 +2202,13 @@ static bool check_addressof_union(addressof_check_t* c, ast_t* type,
 
   for(astlist_t* p = members; p != NULL; p = astlist_next(p))
     ast_append(whole, ast_dup(astlist_data(p)));
+
+  if(!typearg_concrete_if_required(typeparam_root((ast_t*)ast_data(param)),
+    whole, c->opt))
+  {
+    ast_free_unattached(whole);
+    return true;
+  }
 
   for(astlist_t* p = members; !assume_allowed && allowed && (p != NULL);
     p = astlist_next(p))
@@ -2210,9 +2237,10 @@ static bool check_addressof_subsets(addressof_check_t* c, ast_t* type,
   return ok;
 }
 
-// The number of types up to which check_addressof_unions looks at each union.
-// The time doubles with each type.
-#define MAX_UNION_TYPES 8
+// The number of types up to which compare_addressof_unions looks at each union.
+// The time doubles with each type. Three classes with a capability set such as
+// #read are 9 types, and two with #any are 12.
+#define MAX_UNION_TYPES 12
 
 // Whether the method of each union of the types in `types` has the signature of
 // the function pointer if the method of each pair in it does. See
@@ -2224,8 +2252,7 @@ static bool pairs_decide_signature(addressof_check_t* c, ast_t* typeparam,
   AST_GET_CHILDREN(ast_type(c->expr), cap, typeparams, params, result);
 
   if(!fixes_typeparam(result, typeparam) ||
-    ((c->typeargs != NULL) &&
-    type_mentions_one_typeparam(c->typeargs, typeparam)))
+    type_mentions_one_typeparam(c->typeargs, typeparam))
     return false;
 
   for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
@@ -2244,19 +2271,12 @@ static bool pairs_decide_signature(addressof_check_t* c, ast_t* typeparam,
 }
 
 // Check the unions of the types in `types` that can be a type argument for
-// `param`. No type is there twice with different capabilities.
-static bool check_addressof_unions_of(addressof_check_t* c, ast_t* type,
+// `param`.
+static bool compare_addressof_unions(addressof_check_t* c, ast_t* type,
   ast_t* param, astlist_t* types)
 {
   ast_t* typeparam = (ast_t*)ast_data(param);
   ast_t* constraint = ast_childidx(typeparam, 1);
-  bool in_constraint = type_mentions_one_typeparam(constraint, typeparam);
-
-  // Then the constraint allows a union if it allows each type in it, and the
-  // function pointer has the same signature for each union.
-  if(!in_constraint && !type_mentions_one_typeparam(ast_type(c->expr),
-    typeparam))
-    return true;
 
   if(astlist_length(types) <= MAX_UNION_TYPES)
     return check_addressof_subsets(c, type, param, NULL, types);
@@ -2270,6 +2290,16 @@ static bool check_addressof_unions_of(addressof_check_t* c, ast_t* type,
     ast_error_continue(c->opt->check.errors, typeparam,
       "the constraint allows more than %d types, which is too many to check "
       "each union of them", MAX_UNION_TYPES);
+
+    // Naming one capability helps if there are few enough types without them.
+    astlist_t* distinct = distinct_types(types, true);
+
+    if(astlist_length(distinct) <= MAX_UNION_TYPES)
+      ast_error_continue(c->opt->check.errors, typeparam,
+        "a type counts once for each capability it's listed with, so list each "
+        "type with one capability");
+
+    astlist_free(distinct);
     suggest_addressof_receiver(c, param);
     return false;
   }
@@ -2277,6 +2307,7 @@ static bool check_addressof_unions_of(addressof_check_t* c, ast_t* type,
   // Look at each pair. If the constraint can allow a union without its pairs,
   // check all pairs.
   bool assume_allowed = !pairs_decide_unions(constraint, typeparam, types);
+  bool in_constraint = type_mentions_one_typeparam(constraint, typeparam);
 
   for(astlist_t* p = types; in_constraint && !assume_allowed && (p != NULL);
     p = astlist_next(p))
@@ -2301,20 +2332,104 @@ static bool check_addressof_unions_of(addressof_check_t* c, ast_t* type,
   return true;
 }
 
+// Whether `method`, which is the method that `def` found or another one in its
+// group, has the signature of the function pointer.
+static bool has_pointer_signature(addressof_check_t* c,
+  deferred_reification_t* def, ast_t* method)
+{
+  AST_GET_CHILDREN(ast_type(c->expr), cap, typeparams, fun_params, fun_result);
+  size_t count = ast_childcount(fun_params);
+  ast_t* r_method = addressof_method(c, def, method);
+
+  if(r_method == NULL)
+    return false;
+
+  AST_GET_CHILDREN(r_method, m_cap, m_id, m_typeparams, params, result);
+  bool same = ast_childcount(params) == count;
+
+  for(size_t i = 0; same && (i <= count); i++)
+    same = is_eqtype(signature_part(params, result, i),
+      signature_part(fun_params, fun_result, i), NULL, c->opt);
+
+  ast_free_unattached(r_method);
+  return same;
+}
+
+// What check_addressof_unions needs to know about the methods of the types.
+typedef struct addressof_methods_t
+{
+  // Each one, with its specializations, has the signature of the function
+  // pointer while the type parameter has no type argument yet.
+  bool same_signature;
+  // One of them has specializations.
+  bool specialized;
+} addressof_methods_t;
+
+static addressof_methods_t addressof_methods(addressof_check_t* c, ast_t* type,
+  ast_t* param, astlist_t* types)
+{
+  addressof_methods_t m = {true, false};
+
+  for(astlist_t* p = types; p != NULL; p = astlist_next(p))
+  {
+    ast_t* receiver = with_typearg(type, param, astlist_data(p), c->opt);
+    deferred_reification_t* def = lookup_try(c->opt, c->expr, receiver, c->name,
+      true);
+
+    if(def == NULL)
+    {
+      m.same_signature = false;
+    } else {
+      ast_t* group = ast_parent(def->ast);
+
+      if(ast_id(group) == TK_METHODGROUP)
+      {
+        m.specialized = true;
+
+        for(ast_t* method = ast_child(group); m.same_signature &&
+          (method != NULL); method = ast_sibling(method))
+          m.same_signature = has_pointer_signature(c, def, method);
+      } else if(m.same_signature) {
+        m.same_signature = has_pointer_signature(c, def, def->ast);
+      }
+
+      deferred_reify_free(def);
+    }
+
+    ast_free_unattached(receiver);
+  }
+
+  return m;
+}
+
 // Check the unions of the types in `types` that can be a type argument for
 // `param`. The caller has checked the types that can be one alone.
 static bool check_addressof_unions(addressof_check_t* c, ast_t* type,
   ast_t* param, astlist_t* types)
 {
-  astlist_t* distinct = NULL;
+  ast_t* typeparam = (ast_t*)ast_data(param);
+  addressof_methods_t methods = addressof_methods(c, type, param, types);
 
-  for(astlist_t* p = types; p != NULL; p = astlist_next(p))
-  {
-    if(!has_type(distinct, astlist_data(p)))
-      distinct = astlist_append(distinct, astlist_data(p));
-  }
+  // The method of a union is a method of a type in it, or one of its
+  // specializations. So it has the signature of the function pointer too,
+  // whatever the type argument is.
+  if(methods.same_signature)
+    return true;
 
-  bool ok = check_addressof_unions_of(c, type, param, distinct);
+  // If neither the constraint, the function pointer nor the method's type
+  // arguments name the type parameter, the constraint allows a union only if it
+  // allows each type in it. The caller has compared the methods of those types,
+  // and a union uses one of them. With specializations, a union can use the
+  // default method of a type that uses a specialization alone.
+  if(!methods.specialized &&
+    !type_mentions_one_typeparam(ast_childidx(typeparam, 1), typeparam) &&
+    !type_mentions_one_typeparam(ast_type(c->expr), typeparam) &&
+    !type_mentions_one_typeparam(c->typeargs, typeparam))
+    return true;
+
+  // Two type aliases in the constraint can name the same type.
+  astlist_t* distinct = distinct_types(types, false);
+  bool ok = compare_addressof_unions(c, type, param, distinct);
   astlist_free(distinct);
   return ok;
 }

@@ -467,7 +467,7 @@ TEST_F(AddressofTest, UnionOfManyTypesAsTheTypeArgument)
   std::string types;
   std::string all;
 
-  for(int i = 0; i < 12; i++)
+  for(int i = 0; i < 13; i++)
   {
     std::string name = "P" + std::to_string(i);
     all += ((i == 0) ? "" : " | ") + name;
@@ -492,9 +492,10 @@ TEST_F(AddressofTest, UnionOfManyTypesAsTheTypeArgument)
 
   DO(fails(program(types +
     "  fun g[A: (Get[A] & (" + all + "))](a: A) => @sink(addressof a.get)\n"),
-    OTHER_SIGNATURE("get", "A val", "(P10 val | P11 val)")));
+    OTHER_SIGNATURE("get", "A val", "(P11 val | P12 val)")));
 
-  // This has to look at pairs only. There are 4,083 unions of the types.
+  // Each `m` has the signature of the function pointer, so no union needs a
+  // check.
   DO(compiles(program(types +
     "  fun g[A: (" + all + ")](a: A) => @sink(addressof a.m[A])\n")));
 }
@@ -503,9 +504,9 @@ TEST_F(AddressofTest, UnionOfManyTypesAsTheTypeArgument)
 TEST_F(AddressofTest, UnionThatIsAllowedWithoutItsPairs)
 {
   // P0 is a TakeBox of P0 and of the union of all the types, but it isn't one
-  // of any other union. With 3 types each union is checked, and with 9 each
+  // of any other union. With 3 types each union is checked, and with 13 each
   // pair.
-  for(int count : {3, 9})
+  for(int count : {3, 13})
   {
     std::string types;
     std::string all;
@@ -535,17 +536,17 @@ TEST_F(AddressofTest, UnionThatIsAllowedWithoutItsPairs)
 
     DO(fails(src, (count == 3) ?
       OTHER_SIGNATURE("get", "A val", "(P0 val | P1 val | P2 val)") :
-      OTHER_SIGNATURE("get", "A val", "(P7 val | P8 val)")));
+      OTHER_SIGNATURE("get", "A val", "(P11 val | P12 val)")));
   }
 
   // The same with a trait that each type provides twice.
   std::string types;
   std::string all;
 
-  for(int i = 0; i < 9; i++)
+  for(int i = 0; i < 13; i++)
     all += ((i == 0) ? "P" : " | P") + std::to_string(i);
 
-  for(int i = 0; i < 9; i++)
+  for(int i = 0; i < 13; i++)
   {
     std::string name = "P" + std::to_string(i);
     types += "class val " + name + " is (Of[" + name + "] & Of[(" + all +
@@ -562,7 +563,7 @@ TEST_F(AddressofTest, UnionThatIsAllowedWithoutItsPairs)
     "    @sink(addressof a.get)\n"
     "actor Main\n"
     "  new create(env: Env) => None\n"),
-    OTHER_SIGNATURE("get", "A val", "(P7 val | P8 val)")));
+    OTHER_SIGNATURE("get", "A val", "(P11 val | P12 val)")));
 }
 
 
@@ -573,7 +574,7 @@ TEST_F(AddressofTest, UnionsThatPairsDoNotDecide)
   std::string all;
   std::string boxes;
 
-  for(int i = 0; i < 9; i++)
+  for(int i = 0; i < 13; i++)
   {
     std::string name = "P" + std::to_string(i);
     all += ((i == 0) ? "" : " | ") + name;
@@ -598,7 +599,7 @@ TEST_F(AddressofTest, UnionsThatPairsDoNotDecide)
   std::string specialized;
   std::string boxed;
 
-  for(int i = 0; i < 9; i++)
+  for(int i = 0; i < 13; i++)
   {
     std::string name = "P" + std::to_string(i);
     std::string get = "  fun box get(): (" + name + " | None) => None\n";
@@ -610,12 +611,12 @@ TEST_F(AddressofTest, UnionsThatPairsDoNotDecide)
   // The interface's method has a specialization.
   DO(fails(program(specialized + types +
     "TakeBox[A])](a: A) => @sink(addressof a.get)\n"),
-    OTHER_SIGNATURE("get", "A val", "(P7 val | P8 val)")));
+    OTHER_SIGNATURE("get", "A val", "(P11 val | P12 val)")));
 
   // Of[(Box[A] | Boxes)] is the same type for each P and for All.
   DO(fails(program(boxed + types +
     "Of[(Box[A] | Boxes)])](a: A) => @sink(addressof a.get)\n"),
-    OTHER_SIGNATURE("get", "A val", "(P7 val | P8 val)")));
+    OTHER_SIGNATURE("get", "A val", "(P11 val | P12 val)")));
 }
 
 
@@ -635,7 +636,7 @@ TEST_F(AddressofTest, UnionOfThreeTypesWithAnotherSignature)
     "  fun box get[B: Any val](): (U8, Fixed) => (1, Box[P0])\n";
   std::string all = "P0 | P1 | P2";
 
-  for(int i = 3; i < 9; i++)
+  for(int i = 3; i < 13; i++)
   {
     std::string name = "P" + std::to_string(i);
     all += " | " + name;
@@ -671,7 +672,7 @@ TEST_F(AddressofTest, TupleInAUnionInTheSignature)
   std::string classes;
   std::string fixed;
 
-  for(int i = 0; i < 9; i++)
+  for(int i = 0; i < 13; i++)
   {
     std::string name = "P" + std::to_string(i);
     types += " | " + name;
@@ -683,7 +684,7 @@ TEST_F(AddressofTest, TupleInAUnionInTheSignature)
   {
     std::string others = "Q";
 
-    for(int j = 0; j < 9; j++)
+    for(int j = 0; j < 13; j++)
     {
       if(j != i)
         others += " | P" + std::to_string(j);
@@ -707,9 +708,463 @@ TEST_F(AddressofTest, TupleInAUnionInTheSignature)
 }
 
 
-TEST_F(AddressofTest, TypesWithSeveralCapabilitiesCountOnce)
+// Box[(P val | Q val)] and Box[(P ref | Q ref)] are different types, so a
+// union with one capability doesn't stand for the others.
+static const char* const boxes =
+  "class val Box[X: Any #any]\n"
+  "type PQ is (P val | Q val)\n"
+  "interface Boxed[X: Any #any]\n"
+  "  fun box take(x: Box[X]): None\n"
+  "  fun box get(): ((Box[X], U8) | None)\n"
+  "  fun box one(): (U8 | None)\n"
+  "actor Main\n"
+  "  new create(env: Env) => None\n";
+
+
+TEST_F(AddressofTest, UnionAllowedWithOnlyOneCapability)
 {
-  // Each capability in #read would make it 9 types.
+  // The type argument can be PQ or S.
+  auto src = [this](const char* get, const char* one, const char* typeparams,
+    const char* name)
+  {
+    std::string methods = std::string(
+      "  fun box take(x: Box[PQ]): None => None\n"
+      "  fun box get(): ") + get + " => (Box[PQ], 1)\n"
+      "  fun box one(): " + one + " => 1\n";
+
+    return program(std::string(boxes) +
+      "class P\n" + methods +
+      "class Q\n" + methods +
+      "class val S\n"
+      "  fun box take(x: Box[S]): None => None\n"
+      "  fun box get(): ((Box[S], U8) | None) => None\n"
+      "  fun box one(): (U8 | None) => None\n"
+      "primitive G\n"
+      "  fun g[" + typeparams + "](a: A) =>\n"
+      "    @sink(addressof a." + name + ")\n");
+  };
+
+  const char* direct = "A: (Boxed[A] #read & (P #read | Q #read | S))";
+  const char* same = "((Box[PQ], U8) | None)";
+
+  DO(fails(src("(Box[PQ], U8)", "(U8 | None)", direct, "get"),
+    OTHER_SIGNATURE("get", "A #read", "(P val | Q val)")));
+  DO(compiles(src(same, "(U8 | None)", direct, "get")));
+
+  // The signature of `one` doesn't name the type parameter.
+  DO(fails(src(same, "U8", direct, "one"),
+    OTHER_SIGNATURE("one", "A #read", "(P val | Q val)")));
+  DO(compiles(src(same, "(U8 | None)", direct, "one")));
+}
+
+
+// A Box of P and of Q with each capability in #read, and of only one union of
+// them.
+static const char* const fixed_boxes =
+  "type Fixed is (Box[P ref] | Box[P val] | Box[P box]\n"
+  "  | Box[Q ref] | Box[Q val] | Box[Q box] | Box[(P box | Q box)])\n";
+
+
+TEST_F(AddressofTest, ConstraintThroughAnotherTypeParameter)
+{
+  // The pointer's result is `((U8, Fixed) | (U8, Box[A]))`. It's the same type
+  // as the result of P and Q if `Box[A]` is in `Fixed`.
+  auto src = [this](const char* typeparams)
+  {
+    return program(std::string(boxes) + fixed_boxes +
+      "interface Get[X: Any #any]\n"
+      "  fun box get(): ((U8, Fixed) | (U8, Box[X]))\n"
+      "class P\n"
+      "  fun box get(): (U8, Fixed) => (1, Box[P ref])\n"
+      "class Q\n"
+      "  fun box get(): (U8, Fixed) => (1, Box[P ref])\n"
+      "class val S\n"
+      "primitive G\n"
+      "  fun g[" + typeparams + "](a: A) =>\n"
+      "    @sink(addressof a.get)\n");
+  };
+
+  const char* error = OTHER_SIGNATURE("get", "A #read", "(P ref | P val)");
+
+  DO(fails(src("A: ((Get[A] val & S) | P #read | Q #read)"), error));
+  DO(fails(src("B: ((Get[A] val & S) | P #read | Q #read), A: B"), error));
+  DO(fails(src("B: Get[A] #read, A: (B & (P #read | Q #read | S))"), error));
+}
+
+
+TEST_F(AddressofTest, ThisInATypeArgument)
+{
+  // The interface gives the pointer the result `Box[A->C]`. With P ref and Q
+  // val in one type argument, the methods return different types.
+  auto src = [this](const char* constraint)
+  {
+    return program(std::string(boxes) +
+      "interface Getter\n"
+      "  fun box get(): Box[this->C]\n"
+      "class P\n"
+      "  fun box get(): Box[this->C] => Box[this->C]\n"
+      "class Q\n"
+      "  fun box get(): Box[this->C] => Box[this->C]\n"
+      "primitive G\n"
+      "  fun g[A: (Getter #read & " + constraint + ")](a: A) =>\n"
+      "    @sink(addressof a.get)\n");
+  };
+
+  DO(compiles(src("(P val | Q val)")));
+  DO(fails(src("(P ref | Q val)"),
+    OTHER_SIGNATURE("get", "A #read", "(P ref | Q val)")));
+  DO(fails(src("(P #read | Q #read)"),
+    OTHER_SIGNATURE("get", "A #read", "(P ref | P val)")));
+}
+
+
+TEST_F(AddressofTest, CapabilityThatChangesAUnionInTheSignature)
+{
+  // With S val and P ref in the type argument, `this->C` is `(C val | C ref)`
+  // in the pointer and `C val` in the method of S. So the results are different
+  // types.
+  auto tuple = [this](const char* constraint)
+  {
+    return program(
+      "type K is ((C ref, U8) | (C val, U8))\n"
+      "class P\n"
+      "  fun box get(): (U8, K) => (1, (C, 1))\n"
+      "class val S\n"
+      "  fun box get(): ((U8, K) | (U8, (this->C, U8))) => (1, (C, 1))\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "primitive G\n"
+      "  fun g[A: (S | " + std::string(constraint) + ")](a: A) =>\n"
+      "    @sink(addressof a.get)\n");
+  };
+
+  DO(compiles(tuple("P val")));
+  DO(fails(tuple("P ref | P val"),
+    OTHER_SIGNATURE("get", "A #read", "(S val | P ref)")));
+
+  // `this->X` is a union for a tuple X and a receiver with two capabilities.
+  auto view = [this](const char* constraint)
+  {
+    return program(
+      "interface Putter[X: Any #any]\n"
+      "  fun box put(x: this->X): None\n"
+      "class P[X: Any #any]\n"
+      "  fun box put(x: this->X): None => None\n"
+      "class Q[X: Any #any]\n"
+      "  fun box put(x: this->X): None => None\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "primitive G\n"
+      "  fun g[Y: Any #any, A: (Putter[Y] #read & (" + std::string(constraint) +
+      "))](a: A) =>\n"
+      "    @sink(addressof a.put)\n");
+  };
+
+  DO(fails(view("P[Y] ref | Q[Y] box"), OTHER_SIGNATURE("put", "A #read",
+    "(P[Y #any] ref | Q[Y #any] box)")));
+  DO(fails(view("P[Y] #read | Q[Y] #read"), OTHER_SIGNATURE("put", "A #read",
+    "(P[Y #any] ref | P[Y #any] val)")));
+}
+
+
+TEST_F(AddressofTest, ConstraintThatExcludesUnions)
+{
+  // The type argument has to be one class, because the constraint has its
+  // constructor. A union of its capabilities would give another signature.
+  const char* classes =
+    "class val Box[X: Any #any]\n"
+    "class P\n"
+    "  fun box get(): Box[this->C] => Box[this->C]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n";
+
+  for(const char* constraint : {"P #read", "(Any #read & P #read)"})
+  {
+    DO(compiles(program(std::string(classes) +
+      "primitive G\n"
+      "  fun g[A: " + constraint + "](a: A) =>\n"
+      "    @sink(addressof a.get)\n")));
+  }
+
+  // An iftype can narrow a type parameter that can be a union to one class.
+  DO(fails(program(std::string(classes) +
+    "interface Getter\n"
+    "  fun box get(): Box[this->C]\n"
+    "primitive G\n"
+    "  fun g[A: Getter #read](a: A) =>\n"
+    "    iftype A <: P #read then\n"
+    "      @sink(addressof a.get)\n"
+    "    end\n"),
+    OTHER_SIGNATURE("get", "A #read", "(P ref | P val)")));
+}
+
+
+TEST_F(AddressofTest, MethodTypeArgumentWithSeveralCapabilities)
+{
+  // The pointer's result is `((U8, Fixed) | (U8, Box[A]))`. It's the same type
+  // as the result of P and Q if `Box[A]` is in `Fixed`.
+  DO(fails(program(std::string(boxes) + fixed_boxes +
+    "class P\n"
+    "  fun box get[B: Any #any](): (U8, Fixed) => (1, Box[P ref])\n"
+    "class Q\n"
+    "  fun box get[B: Any #any](): (U8, Fixed) => (1, Box[P ref])\n"
+    "class val S\n"
+    "  fun box get[B: Any #any](): ((U8, Fixed) | (U8, Box[B])) =>\n"
+    "    (1, Box[P ref])\n"
+    "primitive G\n"
+    "  fun g[A: (P #read | Q #read | S)](a: A) =>\n"
+    "    @sink(addressof a.get[A])\n"),
+    OTHER_SIGNATURE("get", "A #read", "(P ref | P val)")));
+}
+
+
+TEST_F(AddressofTest, MethodTypeArgumentThatThePointerDoesNotName)
+{
+  // The pointer has the parameter of S. It's the same type as the parameter of
+  // P and Q if `Box[A]` is in `Fixed`.
+  auto src = [this](const char* constraint)
+  {
+    std::string method =
+      "  fun box put[B: Any #any](x: ((U8, Fixed) | (U8, Box[B]))): None =>\n"
+      "    None\n";
+
+    return program(std::string(boxes) + fixed_boxes +
+      "class P\n" + method +
+      "class Q\n" + method +
+      "class val S\n"
+      "  fun box put[B: Any #any](x: (U8, Fixed)): None => None\n"
+      "primitive G\n"
+      "  fun g[A: " + constraint + "](a: A) =>\n"
+      "    @sink(addressof a.put[A])\n");
+  };
+
+  DO(compiles(src("(P box | Q box | S)")));
+  DO(fails(src("(P val | Q val | S)"),
+    OTHER_SIGNATURE("put", "A val", "(P val | Q val)")));
+  DO(fails(src("(P #read | Q #read | S)"),
+    OTHER_SIGNATURE("put", "A #read", "(P ref | P val)")));
+}
+
+
+TEST_F(AddressofTest, SpecializationInAUnion)
+{
+  // `p` and `q` are the methods of P and Q. Lookup on `(P | Q[U8])` uses the
+  // default method of both if a guard isn't decided.
+  auto src = [this](const std::string& p, const std::string& q,
+    const char* constraint)
+  {
+    return program(
+      "class val Box[X: Any #any]\n"
+      "type PQ is (P val | Q[U8] val)\n"
+      "interface I[X: Any #any]\n"
+      "  fun box take(x: Box[X]): None\n"
+      "  fun box get[B: Any val](): (U8 | None)\n"
+      "interface Narrow\n"
+      "  fun box get[B: Any val](): U8\n"
+      "class P\n"
+      "  fun box take(x: Box[PQ]): None => None\n" + p +
+      "class Q[X: Any val]\n"
+      "  fun box take(x: Box[PQ]): None => None\n" + q +
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "primitive G\n"
+      "  fun g[A: " + constraint + "](a: A) =>\n"
+      "    @sink(addressof a.get[U8])\n");
+  };
+
+  const std::string wide = "  fun box get[B: Any val](): (U8 | None) => None\n";
+  const std::string narrow = "  fun box get[B: Any val](): U8 => 1\n";
+  const char* only_union = "(I[A] val & (P val | Q[U8] val))";
+  const char* each = "(Narrow val & (P val | Q[U8] val))";
+
+  // The guard is always true, so the default method never runs.
+  const std::string always =
+    "  fun box get[B: Any val](): U8 iftype B <: U8 => 1\n" + wide;
+
+  DO(fails(src(always, wide, only_union), OTHER_RESULT("get")));
+  DO(compiles(src(wide, wide, only_union)));
+
+  // Lookup on Q[U8] alone uses the specialization.
+  const std::string undecided =
+    "  fun box get[B: Any val](): U8 iftype B <: String => 1\n" + narrow;
+  const std::string by_class =
+    "  fun box get[B: Any val](): U8 iftype X <: U8 => 1\n" + wide;
+
+  DO(fails(src(undecided, by_class, each),
+    OTHER_SIGNATURE("get", "A val", "(P val | Q[U8 val] val)")));
+}
+
+
+// `count` classes, each with the method `m`. The last one has `last` instead.
+static std::string take_program(int count, const std::string& m,
+  const std::string& last, const char* use)
+{
+  std::string classes;
+  std::string all;
+
+  for(int i = 0; i < count; i++)
+  {
+    std::string name = "P" + std::to_string(i);
+    classes += "class val " + name + "\n" + ((i == (count - 1)) ? last : m);
+    all += ((i == 0) ? "" : " | ") + name;
+  }
+
+  return classes + "type All is (" + all + ")\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "class Holder[A: All]\n"
+    "  let f: A\n"
+    "  new create(f': A) => f = f'\n"
+    "  fun g(a: A) =>\n"
+    "    @sink(addressof " + use + "[A])\n";
+}
+
+
+TEST_F(AddressofTest, ManyTypesWithOneSignatureForEachTypeArgument)
+{
+  for(const char* use : {"a.take", "f.take"})
+  {
+    for(const char* start : {"  fun box ", "  fun @"})
+    {
+      std::string take = std::string(start) + "take[B: Any val](x: B): None";
+      std::string method = take + " => None\n";
+
+      DO(compiles(program(take_program(13, method, method, use))));
+
+      // The specialization has the same signature.
+      DO(compiles(program(take_program(13, method,
+        take + " iftype B <: P0 => None\n" + method, use))));
+
+      DO(fails(program(take_program(13, method, std::string(start) +
+        "take[B: Any val](x: (B | String)): None => None\n", use)),
+        OTHER_SIGNATURE("take", "A val", "P12 val")));
+    }
+  }
+}
+
+
+TEST_F(AddressofTest, TooManyTypesWithSpecializations)
+{
+  // The guard is false for each type argument, so the specialization never runs
+  // and both programs are valid. But 13 types are too many to look at each
+  // union.
+  std::string wide = "  fun box take[B: Any val](x: B): (None | U8) => None\n";
+  std::string specialized =
+    "  fun box take[B: Any val](x: B): None iftype B <: String => None\n" +
+    wide;
+
+  DO(compiles(program(take_program(3, wide, specialized, "a.take"))));
+  DO(fails(program(take_program(13, wide, specialized, "a.take")),
+    "can't take the address of 'take' on A val: a union as the type argument "
+    "can have a different signature from the function pointer"));
+}
+
+
+TEST_F(AddressofTest, UnionsOfTypesWithACapabilitySet)
+{
+  // Only the type itself with `ref` is a type argument for the constraint, so
+  // each program is valid. But each capability counts as a type.
+  auto src = [this](int count, const char* cap)
+  {
+    std::string classes;
+    std::string all;
+
+    for(int i = 0; i < count; i++)
+    {
+      std::string name = "P" + std::to_string(i);
+      classes += "class " + name + " is Of[" + name + "]\n"
+        "  fun box get(): (Box[" + name + "] | None) => None\n";
+      all += ((i == 0) ? "" : " | ") + name + " " + cap;
+    }
+
+    return program(classes +
+      "class val Box[X: Any #any]\n"
+      "trait Of[X: Any #any]\n"
+      "  fun box get(): (Box[X] | None)\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "primitive G\n"
+      "  fun g[A: (Of[A] " + cap + " & (" + all + "))](a: A) =>\n"
+      "    @sink(addressof a.get)\n");
+  };
+
+  DO(compiles(src(3, "#read")));
+  DO(compiles(src(4, "#read")));
+
+  DO(fails(src(5, "#read"),
+    "can't take the address of 'get' on A #read: a union as the type argument "
+    "can have a different signature from the function pointer"));
+  const char* hint = "a type counts once for each capability it's listed with, "
+    "so list each type with one capability";
+  EXPECT_TRUE(has_info(hint));
+
+  // One capability doesn't help with 13 types.
+  DO(fails(src(13, "ref"),
+    "can't take the address of 'get' on A ref: a union as the type argument "
+    "can have a different signature from the function pointer"));
+  EXPECT_FALSE(has_info(hint));
+}
+
+
+TEST_F(AddressofTest, UnionsOfMoreThanEightTypes)
+{
+  // No `pack` takes a Box of a union, so the type argument is one type.
+  std::string classes;
+  std::string all;
+
+  for(int i = 0; i < 9; i++)
+  {
+    std::string name = "P" + std::to_string(i);
+    all += ((i == 0) ? "" : " | ") + name;
+    classes += "class val " + name + "\n"
+      "  fun box pack(x: Box[" + name + "]) => None\n"
+      "  fun box same(): (" + name + " | None) => None\n";
+  }
+
+  DO(compiles(program(classes +
+    "class val Box[X: Any val]\n"
+    "interface val Shape[X: Any val]\n"
+    "  fun box pack(x: Box[X])\n"
+    "  fun box same(): (X | None)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive G\n"
+    "  fun g[A: (Shape[A] & (" + all + "))](a: A) =>\n"
+    "    @sink(addressof a.same)\n")));
+}
+
+
+TEST_F(AddressofTest, TypeInTwoAliases)
+{
+  // The aliases have 7 types each, and 8 together.
+  std::string classes;
+
+  for(int i = 0; i < 8; i++)
+  {
+    std::string name = "P" + std::to_string(i);
+    classes += "class val " + name + "\n"
+      "  fun box get(): (Box[" + name + "] | None) => None\n"
+      "  fun box pack(x: Box[" + name + "]) => None\n";
+  }
+
+  DO(compiles(program(classes +
+    "class val Box[X: Any val]\n"
+    "interface val Get[X: Any val]\n"
+    "  fun box get(): (Box[X] | None)\n"
+    "  fun box pack(x: Box[X])\n"
+    "type First is (P0 | P1 | P2 | P3 | P4 | P5 | P6)\n"
+    "type Last is (P1 | P2 | P3 | P4 | P5 | P6 | P7)\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "primitive G\n"
+    "  fun g[A: (Get[A] & (First | Last))](a: A) =>\n"
+    "    @sink(addressof a.get)\n")));
+}
+
+
+TEST_F(AddressofTest, TypesWithACapabilitySetAndOneSignature)
+{
+  // The signature of each method is the pointer's, whatever the capability is.
   DO(compiles(program(
     "class C1\n"
     "  fun box id[B: Any #any](x: B): None => None\n"
