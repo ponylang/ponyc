@@ -4545,7 +4545,7 @@ TEST_F(CapSeriesTest, CapSeriesComparePreservesAliasedForMatchOperand)
   cap_series_failure_t fail;
   ASSERT_FALSE(cap_series_compare(sub, super, is_cap_sub_cap_bound,
     true, &fail));
-  ASSERT_EQ(TK_REF, fail.k);
+  ASSERT_EQ(TK_REF, fail.k.cap);
   ASSERT_EQ(TK_ISO, fail.sub_cap);
   ASSERT_EQ(TK_ALIASED, fail.sub_eph);
 

@@ -216,6 +216,8 @@ static const lextoken_t keywords[] =
   { "#share", TK_CAP_SHARE },
   { "#alias", TK_CAP_ALIAS },
   { "#any", TK_CAP_ANY },
+  { "#send*", TK_CAP_SEND_STAR },
+  { "#any*", TK_CAP_ANY_STAR },
 
   // $keywords, for testing only.
   { "$noseq", TK_TEST_NO_SEQ },

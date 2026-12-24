@@ -180,7 +180,7 @@ capset_t typeparam_capset(ast_t* typeparam);
  * typeparamref can have, going by the types its constraint is made of. Keeps
  * one when that isn't certain. Returns the new count.
  */
-int typeparam_keep_permitted_caps(ast_t* typeparamref, token_id* caps,
+int typeparam_keep_permitted_caps(ast_t* typeparamref, cap_member_t* caps,
   int count);
 
 /**

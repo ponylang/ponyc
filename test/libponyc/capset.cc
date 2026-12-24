@@ -163,7 +163,10 @@ TEST_F(CapSetTest, SetOfEachCapability)
     {TK_CAP_SHARE, "val tag", "val tag", "val tag"},
     {TK_CAP_ALIAS, "ref val box tag", "ref val box tag", "ref val box tag"},
     {TK_CAP_ANY, "iso trn ref val box tag", "iso^ trn^ ref val box tag",
-      "ref val box tag"}
+      "ref val box tag"},
+    {TK_CAP_SEND_STAR, "iso^ iso val tag", "iso^ val tag", "iso val tag"},
+    {TK_CAP_ANY_STAR, "iso^ iso trn^ trn ref val box tag",
+      "iso^ trn^ ref val box tag", "iso trn ref val box tag"}
   };
 
   for(const auto& row : rows)
@@ -242,8 +245,8 @@ TEST_F(CapSetTest, NameIsExact)
     EXPECT_EQ(text(set), text(capset_of(cap, eph)));
   }
 
-  // The eight single capabilities, the five sets, #send^ and #any^.
-  EXPECT_EQ(15u, named);
+  // The eight single capabilities, the seven sets, #send^ and #any^.
+  EXPECT_EQ(17u, named);
 
   for(token_id cap : all_caps)
   {
@@ -280,6 +283,546 @@ TEST_F(CapSetTest, ContainmentIsTheExactConstraintRelation)
       }
     }
   }
+}
+
+// The tests of #send* and #any* have their expected results written out from
+// the language design.
+
+typedef struct cap_eph_t
+{
+  token_id cap;
+  token_id eph;
+} cap_eph_t;
+
+// Every capability that isn't #send* or #any*, after `!` and `^` are applied.
+static const cap_eph_t plain[] = {{TK_ISO, TK_EPHEMERAL}, {TK_ISO, TK_NONE},
+  {TK_TRN, TK_EPHEMERAL}, {TK_TRN, TK_NONE}, {TK_REF, TK_NONE},
+  {TK_VAL, TK_NONE}, {TK_BOX, TK_NONE}, {TK_TAG, TK_NONE},
+  {TK_CAP_READ, TK_NONE}, {TK_CAP_SEND, TK_EPHEMERAL}, {TK_CAP_SEND, TK_NONE},
+  {TK_CAP_SHARE, TK_NONE}, {TK_CAP_ALIAS, TK_NONE}, {TK_CAP_ANY, TK_EPHEMERAL},
+  {TK_CAP_ANY, TK_NONE}};
+
+static const token_id stars[] = {TK_CAP_SEND_STAR, TK_CAP_ANY_STAR};
+
+static std::string name(token_id cap, token_id eph)
+{
+  return std::string(cap_print(cap)) + cap_print(eph);
+}
+
+TEST_F(CapSetTest, StarMembersHaveTheirOwnEphemerality)
+{
+  cap_member_t members[CAP_MEMBERS_MAX];
+  std::string send;
+  std::string any;
+
+  int count = cap_members(TK_CAP_SEND_STAR, TK_NONE, members);
+
+  for(int i = 0; i < count; i++)
+    send += name(members[i].cap, members[i].eph) + " ";
+
+  count = cap_members(TK_CAP_ANY_STAR, TK_NONE, members);
+
+  for(int i = 0; i < count; i++)
+    any += name(members[i].cap, members[i].eph) + " ";
+
+  EXPECT_EQ("iso val tag iso^ ", send);
+  EXPECT_EQ("iso trn ref val box tag iso^ trn^ ", any);
+}
+
+TEST_F(CapSetTest, StarSubtyping)
+{
+  // Each member of the sub has to be a subtype of each member of the super. A
+  // tag is above all of them, and an iso^ is below all of them.
+  for(token_id star : stars)
+  {
+    for(const cap_eph_t& p : plain)
+    {
+      SCOPED_TRACE(name(star, TK_NONE) + " and " + name(p.cap, p.eph));
+      bool tag = p.cap == TK_TAG;
+      bool iso_eph = (p.cap == TK_ISO) && (p.eph == TK_EPHEMERAL);
+      EXPECT_EQ(tag, is_cap_sub_cap(star, TK_NONE, p.cap, p.eph));
+      EXPECT_EQ(iso_eph, is_cap_sub_cap(p.cap, p.eph, star, TK_NONE));
+      EXPECT_EQ(tag, is_cap_sub_cap_bound(star, TK_NONE, p.cap, p.eph));
+      EXPECT_EQ(iso_eph, is_cap_sub_cap_bound(p.cap, p.eph, star, TK_NONE));
+    }
+
+    for(token_id other : stars)
+    {
+      EXPECT_FALSE(is_cap_sub_cap(star, TK_NONE, other, TK_NONE));
+      EXPECT_FALSE(is_cap_sub_cap_bound(star, TK_NONE, other, TK_NONE));
+    }
+
+    EXPECT_FALSE(is_cap_sub_cap(TK_NONE, TK_NONE, star, TK_NONE));
+    EXPECT_FALSE(is_cap_sub_cap_bound(TK_NONE, TK_NONE, star, TK_NONE));
+    EXPECT_FALSE(is_cap_sub_cap_bound(star, TK_NONE, TK_NONE, TK_NONE));
+  }
+}
+
+TEST_F(CapSetTest, StarConstraints)
+{
+  // What #send* allows. #any* allows everything.
+  const std::string send = " iso^ iso val tag #send^ #send #share ";
+
+  for(cap_compare_t* test : {is_cap_sub_cap_constraint,
+    is_cap_sub_cap_constraint_exact_eph})
+  {
+    for(const cap_eph_t& p : plain)
+    {
+      SCOPED_TRACE(name(p.cap, p.eph));
+      bool in_send = send.find(" " + name(p.cap, p.eph) + " ") !=
+        std::string::npos;
+      EXPECT_EQ(in_send, test(p.cap, p.eph, TK_CAP_SEND_STAR, TK_NONE));
+      EXPECT_TRUE(test(p.cap, p.eph, TK_CAP_ANY_STAR, TK_NONE));
+
+      // No other set has both iso^ and iso.
+      EXPECT_FALSE(test(TK_CAP_SEND_STAR, TK_NONE, p.cap, p.eph));
+      EXPECT_FALSE(test(TK_CAP_ANY_STAR, TK_NONE, p.cap, p.eph));
+    }
+
+    EXPECT_TRUE(test(TK_CAP_SEND_STAR, TK_NONE, TK_CAP_SEND_STAR, TK_NONE));
+    EXPECT_TRUE(test(TK_CAP_SEND_STAR, TK_NONE, TK_CAP_ANY_STAR, TK_NONE));
+    EXPECT_TRUE(test(TK_CAP_ANY_STAR, TK_NONE, TK_CAP_ANY_STAR, TK_NONE));
+    EXPECT_FALSE(test(TK_CAP_ANY_STAR, TK_NONE, TK_CAP_SEND_STAR, TK_NONE));
+    EXPECT_FALSE(test(TK_NONE, TK_NONE, TK_CAP_ANY_STAR, TK_NONE));
+    EXPECT_FALSE(test(TK_CAP_ANY_STAR, TK_NONE, TK_NONE, TK_NONE));
+  }
+}
+
+TEST_F(CapSetTest, StarCompatibility)
+{
+  // An iso is only compatible with an iso and a tag, and each set has a val
+  // too. Without `allow_ephemeral`, an iso^ is compatible with nothing.
+  for(token_id star : stars)
+  {
+    for(const cap_eph_t& p : plain)
+    {
+      SCOPED_TRACE(name(star, TK_NONE) + " and " + name(p.cap, p.eph));
+      bool tag = p.cap == TK_TAG;
+      EXPECT_EQ(tag, is_cap_compat_cap(star, TK_NONE, p.cap, p.eph, true));
+      EXPECT_EQ(tag, is_cap_compat_cap(p.cap, p.eph, star, TK_NONE, true));
+      EXPECT_FALSE(is_cap_compat_cap(star, TK_NONE, p.cap, p.eph, false));
+      EXPECT_FALSE(is_cap_compat_cap(p.cap, p.eph, star, TK_NONE, false));
+    }
+
+    for(token_id other : stars)
+      EXPECT_FALSE(is_cap_compat_cap(star, TK_NONE, other, TK_NONE, true));
+
+    EXPECT_FALSE(is_cap_compat_cap(star, TK_NONE, TK_NONE, TK_NONE, true));
+  }
+}
+
+TEST_F(CapSetTest, StarThroughAViewpoint)
+{
+  struct
+  {
+    token_id cap;
+    token_id eph;
+
+    // How #send* and #any* look through it: the upper bounds, then the lower.
+    const char* upper[2];
+    const char* lower[2];
+  } const rows[] = {
+    {TK_ISO, TK_NONE, {"#send*", "#send*"}, {"#send*", "#send*"}},
+    {TK_ISO, TK_EPHEMERAL, {"#send^", "#send^"}, {"#send^", "#send^"}},
+
+    // #any* gives each capability but ref, and no set is that.
+    {TK_TRN, TK_NONE, {"#send*", "tag"}, {"#send*", "iso^"}},
+
+    // #any* gives iso^, trn^, val and tag.
+    {TK_TRN, TK_EPHEMERAL, {"#send^", "tag"}, {"#send^", "iso^"}},
+    {TK_REF, TK_NONE, {"#send*", "#any*"}, {"#send*", "#any*"}},
+    {TK_VAL, TK_NONE, {"#share", "#share"}, {"#share", "#share"}},
+
+    // #any* gives val, box and tag.
+    {TK_BOX, TK_NONE, {"#share", "tag"}, {"#share", "val"}},
+    {TK_TRN, TK_ALIASED, {"#share", "tag"}, {"#share", "val"}},
+
+    // A ref keeps each capability, and what a val and a box give is among them.
+    {TK_CAP_READ, TK_NONE, {"#send*", "#any*"}, {"#send*", "#any*"}}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(int i = 0; i < 2; i++)
+    {
+      SCOPED_TRACE(name(row.cap, row.eph) + "->" + cap_print(stars[i]));
+      token_id cap = stars[i];
+      token_id eph = TK_NONE;
+      ASSERT_TRUE(cap_view_upper(row.cap, row.eph, &cap, &eph));
+      EXPECT_EQ(row.upper[i], name(cap, eph));
+
+      cap = stars[i];
+      eph = TK_NONE;
+      ASSERT_TRUE(cap_view_lower(row.cap, row.eph, &cap, &eph));
+      EXPECT_EQ(row.lower[i], name(cap, eph));
+    }
+  }
+
+  // Nothing can be read through a tag, and each of these can be one.
+  for(token_id left : {TK_TAG, TK_CAP_SEND, TK_CAP_SHARE, TK_CAP_ALIAS,
+    TK_CAP_ANY, TK_CAP_SEND_STAR, TK_CAP_ANY_STAR})
+  {
+    for(token_id right : {TK_REF, TK_CAP_ANY, TK_CAP_ANY_STAR})
+    {
+      token_id cap = right;
+      token_id eph = TK_NONE;
+      EXPECT_FALSE(cap_view_upper(left, TK_NONE, &cap, &eph));
+      EXPECT_FALSE(cap_view_lower(left, TK_NONE, &cap, &eph));
+    }
+  }
+}
+
+TEST_F(CapSetTest, StarProperties)
+{
+  // Every member has to be sendable. An iso^ is, and a ref isn't.
+  EXPECT_TRUE(cap_sendable(TK_CAP_SEND_STAR));
+  EXPECT_FALSE(cap_sendable(TK_CAP_ANY_STAR));
+
+  for(token_id star : stars)
+  {
+    EXPECT_TRUE(is_cap_star(star));
+    EXPECT_TRUE(is_cap_set(star));
+    EXPECT_TRUE(cap_has_iso_or_trn(star));
+    EXPECT_TRUE(cap_tracks_eph(star));
+    EXPECT_FALSE(cap_mutable(star));
+  }
+
+  for(token_id cap : all_caps)
+    EXPECT_FALSE(is_cap_star(cap));
+
+  for(token_id into : {TK_ISO, TK_TRN, TK_REF, TK_VAL, TK_BOX, TK_TAG})
+  {
+    for(direction dir : {EXTRACT, WRITE})
+    {
+      EXPECT_EQ(cap_safetomove(into, TK_CAP_SEND, dir),
+        cap_safetomove(into, TK_CAP_SEND_STAR, dir));
+      EXPECT_EQ(cap_safetomove(into, TK_CAP_ANY, dir),
+        cap_safetomove(into, TK_CAP_ANY_STAR, dir));
+    }
+  }
+}
+
+// `A` with the constraint `star`, with `ops` applied to it.
+static ast_t* with_changes(ast_t* a, token_id star,
+  const std::vector<cap_eph_op_t>& ops)
+{
+  ast_t* type = ast_dup(a);
+  type_set_start_cap(type, star);
+
+  // Record the changes in the type. A view through a ref changes nothing.
+  type_view(type, CAPENTRY_VIEW_UPPER, star, TK_NONE, TK_REF, TK_NONE, TK_NONE,
+    type);
+
+  for(cap_eph_op_t op : ops)
+    type_apply_eph(type, op, type);
+
+  return type;
+}
+
+TEST_F(CapSetTest, StarWithChanges)
+{
+  TEST_COMPILE("trait Foo\n"
+    "primitive P\n"
+    "  fun f[A: Foo #any](argument: A) => None\n");
+  ast_t* a = type_of("argument");
+  ASSERT_EQ(TK_TYPEPARAMREF, ast_id(a));
+
+  // For #send*, an iso^ and an iso start apart. `!` makes the iso^ an iso, and
+  // the iso a tag. `^` makes the iso an iso^, but not a tag.
+  struct
+  {
+    const char* what;
+    std::vector<cap_eph_op_t> ops;
+    const char* send;
+    const char* any;
+  } const rows[] = {
+    {"A", {}, "#send*", "#any*"},
+    {"A!", {CAP_EPH_ALIAS}, "#send", "#any"},
+    {"(A!)!", {CAP_EPH_ALIAS, CAP_EPH_ALIAS}, "#share", "#alias"},
+    {"A^", {CAP_EPH_CONSUME}, "#send^", "#any^"},
+    {"(A!)^", {CAP_EPH_ALIAS, CAP_EPH_CONSUME}, "#send^", "#any^"},
+    {"(A^)!", {CAP_EPH_CONSUME, CAP_EPH_ALIAS}, "#send", "#any"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(token_id star : stars)
+    {
+      SCOPED_TRACE(std::string(row.what) + " for " + cap_print(star));
+      ast_t* type = with_changes(a, star, row.ops);
+      token_id cap = type_cap(type);
+      token_id eph = type_eph(type);
+      cap_aliasing(&cap, &eph);
+      EXPECT_EQ((star == TK_CAP_SEND_STAR) ? row.send : row.any,
+        name(cap, eph));
+
+      // The list of what it can be is the same set.
+      token_id caps[CAP_SPLIT_MAX];
+      token_id ephs[CAP_SPLIT_MAX];
+      int count = 0;
+      capset_t set = CAPSET_NONE;
+      ASSERT_TRUE(cap_series_possible_caps(type, caps, ephs, &count, false));
+
+      for(int i = 0; i < count; i++)
+        set |= capset_of(caps[i], ephs[i]);
+
+      EXPECT_EQ(text(capset_of(cap, eph)), text(set));
+      ast_free_unattached(type);
+    }
+  }
+}
+
+TEST_F(CapSetTest, StarInAViewHasTheRightBound)
+{
+  // Through a box, #any* is a val, a box or a tag, and no set is that. A tag is
+  // above all of them, and a val is below.
+  TEST_COMPILE("trait Foo\n"
+    "primitive P\n"
+    "  fun f[A: Foo #any](argument: A) => None\n");
+
+  struct
+  {
+    capentry_kind_t kind;
+    token_id result;
+  } const rows[] = {{CAPENTRY_VIEW_UPPER, TK_TAG},
+    {CAPENTRY_VIEW_LOWER, TK_VAL}};
+
+  for(const auto& row : rows)
+  {
+    ast_t* type = ast_dup(type_of("argument"));
+    type_set_start_cap(type, TK_CAP_ANY_STAR);
+    type_view(type, row.kind, row.result, TK_NONE, TK_BOX, TK_NONE, TK_NONE,
+      type);
+    EXPECT_EQ(cap_print(row.result), name(type_cap(type), type_eph(type)));
+    ast_free_unattached(type);
+  }
+}
+
+TEST_F(CapSetTest, StarComparesEachTypeArgument)
+{
+  TEST_COMPILE("trait Foo\n"
+    "primitive P\n"
+    "  fun f[A: Foo #any](argument: A) => None\n");
+  ast_t* a = type_of("argument");
+  const std::vector<cap_eph_op_t> once = {CAP_EPH_ALIAS};
+  const std::vector<cap_eph_op_t> twice = {CAP_EPH_ALIAS, CAP_EPH_ALIAS};
+  const std::vector<cap_eph_op_t> consumed = {CAP_EPH_CONSUME};
+
+  struct
+  {
+    const char* what;
+    std::vector<cap_eph_op_t> sub;
+    std::vector<cap_eph_op_t> super;
+
+    // The type argument that the left doesn't fit the right for, or NULL.
+    const char* fails;
+  } const rows[] = {
+    {"A in A", {}, {}, NULL},
+    {"A^ in A", consumed, {}, NULL},
+
+    // The left is an iso and the right an iso^.
+    {"A in A^", {}, consumed, "iso"},
+
+    // The left is a tag and the right an iso.
+    {"A! in A", once, {}, "iso"},
+    {"(A!)! in (A!)!", twice, twice, NULL},
+
+    // The left is a tag and the right an iso. For iso, both are a tag.
+    {"(A!)! in A!", twice, once, "iso^"}
+  };
+
+  for(const auto& row : rows)
+  {
+    for(token_id star : stars)
+    {
+      SCOPED_TRACE(std::string(row.what) + " for " + cap_print(star));
+      ast_t* sub = with_changes(a, star, row.sub);
+      ast_t* super = with_changes(a, star, row.super);
+      cap_series_failure_t fail;
+      EXPECT_EQ(row.fails == NULL, cap_series_compare(sub, super,
+        is_cap_sub_cap, false, &fail));
+
+      if(row.fails != NULL)
+        EXPECT_EQ(row.fails, name(fail.k.cap, fail.k.eph));
+
+      ast_free_unattached(sub);
+      ast_free_unattached(super);
+    }
+  }
+}
+
+TEST_F(CapSetTest, StarAndPlainSetShareOnlyThePlainMembers)
+{
+  TEST_COMPILE("trait Foo\n"
+    "primitive P\n"
+    "  fun f[A: Foo #any](argument: A) => None\n");
+  ast_t* a = type_of("argument");
+  const std::vector<cap_eph_op_t> once = {CAP_EPH_ALIAS};
+  const std::vector<cap_eph_op_t> twice = {CAP_EPH_ALIAS, CAP_EPH_ALIAS};
+
+  // (A!)! isn't in A! for iso^, but that's not in #send or #any. For iso, both
+  // are a tag.
+  for(token_id star : stars)
+  {
+    SCOPED_TRACE(cap_print(star));
+    token_id set = (star == TK_CAP_SEND_STAR) ? TK_CAP_SEND : TK_CAP_ANY;
+    ast_t* sub = with_changes(a, star, twice);
+    ast_t* super = with_changes(a, set, once);
+    cap_series_failure_t fail;
+    EXPECT_TRUE(cap_series_compare(sub, super, is_cap_sub_cap, false, &fail));
+    ast_free_unattached(sub);
+    ast_free_unattached(super);
+  }
+}
+
+TEST_F(CapSetTest, StarIsNotInThePlainSet)
+{
+  TEST_COMPILE("trait Foo\n"
+    "primitive P\n"
+    "  fun f[A: Foo #any](argument: A) => None\n");
+
+  // The same type parameter with another capability, as an iftype gives it.
+  struct
+  {
+    token_id sub;
+    token_id super;
+    bool fits;
+  } const rows[] = {
+    {TK_CAP_SEND_STAR, TK_CAP_SEND, false},
+    {TK_CAP_ANY_STAR, TK_CAP_ANY, false},
+    {TK_CAP_ANY_STAR, TK_CAP_SEND_STAR, false},
+    {TK_CAP_SEND, TK_CAP_SEND_STAR, true},
+    {TK_CAP_SEND_STAR, TK_CAP_ANY_STAR, true},
+    {TK_CAP_ANY_STAR, TK_CAP_ANY_STAR, true},
+    {TK_VAL, TK_CAP_SEND_STAR, true},
+    {TK_REF, TK_CAP_SEND_STAR, false}
+  };
+
+  for(const auto& row : rows)
+  {
+    SCOPED_TRACE(name(row.sub, TK_NONE) + " in " + name(row.super, TK_NONE));
+    ast_t* sub = ast_dup(type_of("argument"));
+    ast_t* super = ast_dup(sub);
+    type_set_start_cap(sub, row.sub);
+    type_set_start_cap(super, row.super);
+    EXPECT_EQ(row.fits, is_subtype_constraint(sub, super, NULL, &opt));
+    ast_free_unattached(sub);
+    ast_free_unattached(super);
+  }
+}
+
+TEST_F(CapSetTest, ConversionToAStar)
+{
+  // What each viewpoint makes of the two sets, and then `!` of that.
+  struct
+  {
+    token_id cap;
+    token_id eph;
+    const char* seen[2];
+    const char* aliased[2];
+  } const rows[] = {
+    {TK_REF, TK_NONE, {"#send*", "#any*"}, {"#send", "#any"}},
+    {TK_ISO, TK_NONE, {"#send*", "#send*"}, {"#send", "#send"}},
+    {TK_ISO, TK_EPHEMERAL, {"#send^", "#send^"}, {"#send", "#send"}},
+    {TK_VAL, TK_NONE, {"#share", "#share"}, {"#share", "#share"}},
+    {TK_CAP_READ, TK_NONE, {"#send*", "#any*"}, {"#send", "#any"}}
+  };
+
+  TEST_COMPILE("class Obj\n"
+    "class Holder\n"
+    "  fun hold(argument: Obj box) => None\n");
+
+  for(const auto& row : rows)
+  {
+    for(int i = 0; i < 2; i++)
+    {
+      SCOPED_TRACE(name(row.cap, row.eph) + "->" + cap_print(stars[i]));
+      ast_t* type = argument({TK_REF, TK_NONE});
+      type_convert(type, CAPENTRY_ALIAS, stars[i], TK_NONE, TK_NONE, TK_NONE,
+        type);
+      EXPECT_EQ(cap_print(stars[i]), name(type_cap(type), type_eph(type)));
+
+      token_id cap = stars[i];
+      token_id eph = TK_NONE;
+      ASSERT_TRUE(cap_view_upper(row.cap, row.eph, &cap, &eph));
+      type_view(type, CAPENTRY_VIEW_UPPER, cap, eph, row.cap, row.eph, TK_NONE,
+        type);
+      EXPECT_EQ(row.seen[i], name(type_cap(type), type_eph(type)));
+      EXPECT_EQ(row.seen[i], name(cap, eph));
+
+      type_apply_eph(type, CAP_EPH_ALIAS, type);
+      cap = type_cap(type);
+      eph = type_eph(type);
+      cap_aliasing(&cap, &eph);
+      EXPECT_EQ(row.aliased[i], name(cap, eph));
+      ast_free_unattached(type);
+    }
+  }
+}
+
+TEST_F(CapSetTest, StarConvertedToASingleCapability)
+{
+  // As for the result of a constructor on a type parameter, which is a ref^ or
+  // an iso^ whatever the constraint is.
+  TEST_COMPILE("trait Foo\n"
+    "primitive P\n"
+    "  fun f[A: Foo #any](argument: A) => None\n");
+
+  for(token_id star : stars)
+  {
+    SCOPED_TRACE(cap_print(star));
+    ast_t* type = ast_dup(type_of("argument"));
+    type_set_start_cap(type, star);
+    type_convert(type, CAPENTRY_ALIAS, TK_ISO, TK_NONE, TK_NONE, TK_NONE, type);
+    type_set_eph(type, TK_EPHEMERAL);
+    EXPECT_EQ("iso^", name(type_cap(type), type_eph(type)));
+    ast_free_unattached(type);
+  }
+}
+
+TEST_F(CapSetTest, EachChangeMatters)
+{
+  TEST_COMPILE("trait Foo\n"
+    "primitive P\n"
+    "  fun f[A: Foo #any](argument: A) => None\n");
+
+  for(token_id star : stars)
+  {
+    ast_t* type = with_changes(type_of("argument"), star, {});
+
+    for(cap_eph_op_t op : {CAP_EPH_ALIAS, CAP_EPH_ALIAS_KEEP_EPH,
+      CAP_EPH_CONSUME, CAP_EPH_UNALIAS, CAP_EPH_STRIP})
+      EXPECT_TRUE(cap_series_needs_eph_op(type, op));
+
+    ast_free_unattached(type);
+  }
+}
+
+TEST_F(CapSetTest, StarHasNoEphemeralityOfItsOwn)
+{
+  TEST_COMPILE("class Obj\n"
+    "class Holder\n"
+    "  fun hold(argument: Obj box) => None\n");
+  ast_t* type = argument({TK_CAP_ANY_STAR, TK_NONE});
+  ast_t* aliased = argument({TK_ISO, TK_ALIASED});
+  cap_member_t members[CAP_MEMBERS_MAX];
+  EXPECT_DEATH(type_set_eph(type, TK_ALIASED), "is_cap_star");
+
+  // Also when a change has made it another capability.
+  ast_t* changed = argument({TK_CAP_ANY_STAR, TK_NONE});
+  type_view(changed, CAPENTRY_VIEW_UPPER, TK_CAP_SHARE, TK_NONE, TK_VAL,
+    TK_NONE, TK_NONE, changed);
+  ASSERT_EQ(TK_CAP_SHARE, type_cap(changed));
+  EXPECT_DEATH(type_set_eph(changed, TK_ALIASED), "is_cap_star");
+  ast_free_unattached(changed);
+
+  EXPECT_DEATH(type_set_start_cap(aliased, TK_CAP_ANY_STAR), "is_cap_star");
+  EXPECT_DEATH(cap_members(TK_CAP_ANY_STAR, TK_EPHEMERAL, members),
+    "is_cap_star");
+  EXPECT_DEATH(cap_apply_eph(TK_CAP_ANY_STAR, TK_NONE, CAP_EPH_ALIAS),
+    "is_cap_star");
+  ast_free_unattached(type);
+  ast_free_unattached(aliased);
 }
 
 // typeparam_capset has to have each capability that a type argument for the

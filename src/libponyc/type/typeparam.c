@@ -2216,7 +2216,7 @@ capset_t typeparam_capset(ast_t* typeparam)
   return cap_eph_mask_to_capset(mask);
 }
 
-int typeparam_keep_permitted_caps(ast_t* typeparamref, token_id* caps,
+int typeparam_keep_permitted_caps(ast_t* typeparamref, cap_member_t* caps,
   int count)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
@@ -2237,7 +2237,7 @@ int typeparam_keep_permitted_caps(ast_t* typeparamref, token_id* caps,
 
   for(int i = 0; i < count; i++)
   {
-    if((mask & capset_of(caps[i], TK_NONE)) != 0)
+    if((mask & capset_of(caps[i].cap, TK_NONE)) != 0)
       caps[kept++] = caps[i];
   }
 
