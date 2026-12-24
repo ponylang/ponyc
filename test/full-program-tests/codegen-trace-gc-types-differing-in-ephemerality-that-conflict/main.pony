@@ -2,27 +2,37 @@
 // one as a box. A trace can't tell them apart. The type that the program uses
 // first decides, and here that's a T1[X iso, X iso] or T2[X iso, X iso], as the
 // first C1 or C2 is. So the trace has to find what the objects reference.
+//
+// If garbage collection frees a Watched while Main runs, its finaliser changes
+// the exit code. A match can't take the objects out of the arrays as a box,
+// because it can't tell the two types apart either.
 
 use @pony_exitcode[None](code: I32)
+use @pony_get_exitcode[I32]()
 use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
 
 class X
 
+class Watched
+  let _code: I32
+
+  new create(code: I32) =>
+    _code = code
+
+  fun _final() =>
+    if @pony_get_exitcode() == 0 then
+      @pony_exitcode(_code)
+    end
+
 trait T1[A, B]
 trait T2[A, B]
 
 class C1[A, B] is T1[A, B]
-  let s: String
-  new create(i: USize) => s = Text(i)
+  let watched: Watched = Watched(2)
 
 class C2[A, B] is T2[A, B]
-  let s: String
-  new create(i: USize) => s = Text(i)
-
-primitive Text
-  fun apply(i: USize): String =>
-    recover String .> append("text ") .> append(i.string()) end
+  let watched: Watched = Watched(3)
 
 // Reach finds these types before any other below.
 class First
@@ -43,50 +53,15 @@ actor Main
     _array2.create()
 
   new create(env: Env) =>
-    var i: USize = 0
-
-    while i < 100 do
-      _array1.push(C1[X iso^, X iso](i))
-      _array2.push(C2[X iso^, X iso^](i))
-      i = i + 1
-    end
-
+    _array1.push(C1[X iso^, X iso])
+    _array2.push(C2[X iso^, X iso^])
     next(3)
 
   be next(n: USize) =>
     @pony_triggergc(@pony_ctx())
 
-    if n > 0 then next(n - 1) else done() end
-
-  be done() =>
-    // This reuses the memory of what was freed.
-    let other = Array[String]
-    var i: USize = 0
-
-    while i < 4000 do
-      other.push(recover String .> append("another text") end)
-      i = i + 1
+    if n > 0 then
+      next(n - 1)
+    elseif @pony_get_exitcode() == 0 then
+      @pony_exitcode(1)
     end
-
-    // The exit code has one bit for each array that is wrong.
-    var wrong: I32 = 0
-
-    for (j, h) in _array1.pairs() do
-      match h
-      | let c: C1[X iso^, X iso] box =>
-        if c.s != Text(j) then wrong = wrong or 1 end
-      else
-        wrong = wrong or 1
-      end
-    end
-
-    for (j, h) in _array2.pairs() do
-      match h
-      | let c: C2[X iso^, X iso^] box =>
-        if c.s != Text(j) then wrong = wrong or 2 end
-      else
-        wrong = wrong or 2
-      end
-    end
-
-    @pony_exitcode(wrong)
