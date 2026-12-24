@@ -3279,8 +3279,8 @@ TEST_F(SugarExprTest, NoConstructorShorthandThroughParentheses)
     "  fun twice() => let x: C = ((x)).create()\n"
     "  fun generic() => let x: C = (x).gen[None](None)\n";
 
-  const char* undefined = "can't use an undefined variable in an expression";
-  const char* errs[] = {undefined, undefined, undefined, NULL};
+  const char* own = "can't use 'x' inside its own initialiser";
+  const char* errs[] = {own, own, own, NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
 
@@ -3319,8 +3319,8 @@ TEST_F(SugarExprTest, NoConstructorShorthandThroughAParenthesizedMethod)
     "  fun generic() => let x: C = (x.gen[None])(None)\n"
     "  fun qualified() => let x: C = (x.gen)[None](None)\n";
 
-  const char* undefined = "can't use an undefined variable in an expression";
-  const char* errs[] = {undefined, undefined, undefined, NULL};
+  const char* own = "can't use 'x' inside its own initialiser";
+  const char* errs[] = {own, own, own, NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
 
@@ -3368,7 +3368,8 @@ TEST_F(SugarExprTest, NoConstructorShorthandThroughAParenthesizedApply)
     "  new create() => g = (this).g[None](None)\n";
 
   const char* u = "can't use an undefined variable in an expression";
-  const char* errs[] = {u, u, u, u, u, u, u, NULL};
+  const char* own = "can't use 'x' inside its own initialiser";
+  const char* errs[] = {u, u, u, u, own, own, own, NULL};
   DO(test_expected_errors(src, "verify", errs));
 }
 

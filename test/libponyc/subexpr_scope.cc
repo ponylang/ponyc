@@ -6,8 +6,9 @@
 // A local declared in a sub-expression is visible only in that sub-expression
 // (design/PONY_LANGUAGE_DESIGN.md).
 
-// Compile to verify: the completeness pass, which runs after the expr pass,
-// checks assignments and consumes.
+// Compile to verify: the completeness and verify passes, which run after the
+// expr pass, check assignments, consumes and uses of a local in its own
+// initialiser.
 #define TEST_COMPILE(src) DO(test_compile(src, "verify"))
 
 #define TEST_ERRORS_1(src, err1) \
@@ -786,8 +787,8 @@ TEST_F(SubExprScopeTest, ClashWithALocalOnALeftSideThatIsNotADeclaration)
 TEST_F(SubExprScopeTest,
   NestedRightSideEndsBeforeLeftSideArrayLiteralDeclaresName)
 {
-  // PASS_COMPLETENESS rejects using the declaration's value as an array
-  // element, so check PASS_SCOPE directly.
+  // Using the declaration's value as an array element is an error after the
+  // scope pass, so check PASS_SCOPE directly.
   const char* src =
     "class F\n"
     "  var f: U8 = 0\n"
@@ -875,7 +876,7 @@ TEST_F(SubExprScopeTest, ValueCantUseTheDeclaredLocal)
     "    let x: U8 = x + 1\n"
     "    x");
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "can't use 'x' inside its own initialiser");
 }
 
 TEST_F(SubExprScopeTest, NestedInitialiserCantUseTheDeclaredLocal)
@@ -884,7 +885,7 @@ TEST_F(SubExprScopeTest, NestedInitialiserCantUseTheDeclaredLocal)
     "    let x: U8 = (let y: U8 = 1; x + y)\n"
     "    x");
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "can't use 'x' inside its own initialiser");
 }
 
 TEST_F(SubExprScopeTest, ForIteratorAndLoopVariableShareAName)
@@ -2159,7 +2160,7 @@ TEST_F(SubExprScopeTest, SelfInitVarMultiDotAssignRejected)
     "  fun t() =>\n"
     "    var x: F = (x.f = 1; F)";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "can't use 'x' inside its own initialiser");
 }
 
 TEST_F(SubExprScopeTest, SelfInitVarNestedTupleLhsAssignRejected)
@@ -2288,7 +2289,7 @@ TEST_F(SubExprScopeTest, SelfInitAddressOfRejected)
     "    var x: U8 = (@f(addressof x); 1)\n"
     "    x";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "can't use 'x' inside its own initialiser");
 }
 
 TEST_F(SubExprScopeTest, SelfInitConsumeRejected)
@@ -2297,7 +2298,7 @@ TEST_F(SubExprScopeTest, SelfInitConsumeRejected)
     "    var x: U8 = (let y = consume x; 1)\n"
     "    x");
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "can't use 'x' inside its own initialiser");
 }
 
 TEST_F(SubExprScopeTest, SelfInitLetConsumeRejected)
@@ -2306,7 +2307,7 @@ TEST_F(SubExprScopeTest, SelfInitLetConsumeRejected)
     "    let x: U8 = consume x\n"
     "    0");
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "can't use 'x' inside its own initialiser");
 }
 
 TEST_F(SubExprScopeTest, SelfInitDigestOfRejected)
@@ -2315,7 +2316,7 @@ TEST_F(SubExprScopeTest, SelfInitDigestOfRejected)
     "    let x: D = (let d = digestof x; D)\n"
     "    0");
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "can't use 'x' inside its own initialiser");
 }
 
 TEST_F(SubExprScopeTest, SelfInitLambdaCaptureRejected)
@@ -2324,7 +2325,7 @@ TEST_F(SubExprScopeTest, SelfInitLambdaCaptureRejected)
     "    let x: U8 = (let f = {(): U8 => x}; 1)\n"
     "    x");
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "can't use 'x' inside its own initialiser");
 }
 
 TEST_F(SubExprScopeTest, SelfInitObjectCaptureRejected)
@@ -2333,7 +2334,7 @@ TEST_F(SubExprScopeTest, SelfInitObjectCaptureRejected)
     "    let x: U8 = (let o = object fun f(): U8 => x end; 1)\n"
     "    x");
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  TEST_ERRORS_1(src, "can't use 'x' inside its own initialiser");
 }
 
 TEST_F(SubExprScopeTest, SelfInitCtorShorthandNestedRedeclBeforeRejected)
@@ -2559,7 +2560,10 @@ TEST_F(SubExprScopeTest, SelfInitCtorShorthandAllowed)
     "    let g: MyD = g.create()\n"
     "    var h: D\n"
     "    h = h.create()\n"
-    "    (a, b, consume c, d, e, f, g, h)";
+    "    let i: A = i.create()\n"
+    "    (a, b, consume c, d, e, f, g, h, i)\n"
+    "actor A\n"
+    "  new create() => None";
 
   DO(test_compile(src, "ir"));
 }
