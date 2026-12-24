@@ -3724,6 +3724,7 @@ TEST_F(TypeParamsTest, ValueThatFitsEveryElementOfAUnionConstraint)
     // An iso^ or trn^ that fits A also fits A!, which can be iso or trn.
     "fun f[A: (C trn | C box)](s: {(): C trn^}): A! => s()",
     "fun f[A: C iso](s: {(): C iso^}): A! => s()",
+    "fun f[A: C #send](s: {(): C iso^}): A! => s()",
     // The union doesn't change what a plain type beside it accepts.
     "fun f[A: C trn, B: (A & (C trn | C box))](s: {ref(): C trn} ref): B =>\n"
     "    s()",
@@ -3802,6 +3803,7 @@ TEST_F(TypeParamsTest, ValueThatDoesntFitEveryElementOfAUnionConstraint)
       "this capture violates capabilities"},
     // A constraint check compares exactly, and A! can be a C tag.
     {"fun f[A: C iso]() => let h: (H[A!, C iso^] | None) = None", outside},
+    {"fun f[A: C #send](s: C val): A! => s", body},
     // A! can be C trn, which a C ref isn't.
     {"fun f[A: (C trn | C box)](s: {ref(): C ref} ref): A! => s()", body},
     {"fun f[A: C #any](s: C ref): None =>\n"
