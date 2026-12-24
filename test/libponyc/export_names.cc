@@ -1653,6 +1653,27 @@ TEST_F(ExportNamesTest, UnionsOfTuples)
 }
 
 
+// A name in the declaration itself could be a keyword, a type or a macro.
+TEST_F(ExportNamesTest, HeaderHasParameterNamesOnlyInComments)
+{
+  std::string name(300, 'a');
+  std::string src =
+    "class \\c_api\\ C\n"
+    "  fun f(int: U8, x': U16, pony_this: U32, size_t: USize) => None\n"
+    "  fun long(" + name + "b: U8, " + name + "c: U8) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src.c_str());
+  DO(check_header_has("prog_export.h",
+    "extern void C_f(void* /* this */, uint8_t /* int */, uint16_t /* x' */, "
+    "uint32_t /* pony_this */, size_t /* size_t */);"));
+  DO(check_header_has("prog_export.h",
+    ("extern void C_long(void* /* this */, uint8_t /* " + name + "b */, "
+    "uint8_t /* " + name + "c */);").c_str()));
+}
+
+
 // A box None isn't a val None, so this is a union of two types.
 TEST_F(ExportNamesTest, ResultIsUnionOfNoneWithTwoCapabilities)
 {
@@ -1667,8 +1688,10 @@ TEST_F(ExportNamesTest, ResultIsUnionOfNoneWithTwoCapabilities)
     "  new create(env: Env) => None";
 
   TEST_COMPILE(src);
-  DO(check_header_has("prog_export.h", "extern void* Two_f(void* pony_this);"));
-  DO(check_header_has("prog_export.h", "extern void One_f(void* pony_this);"));
+  DO(check_header_has("prog_export.h",
+    "extern void* Two_f(void* /* this */);"));
+  DO(check_header_has("prog_export.h",
+    "extern void One_f(void* /* this */);"));
 }
 
 

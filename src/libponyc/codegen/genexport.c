@@ -1094,6 +1094,9 @@ typedef struct header_state_t
   const char* type_name;
 } header_state_t;
 
+// The names of the parameters are only in comments. A parameter can have the
+// name of a C keyword, a type or any macro that is defined where the header is
+// included.
 static void print_method(const c_export_t* method, void* arg, pass_opt_t* opt)
 {
   header_state_t* state = (header_state_t*)arg;
@@ -1121,7 +1124,7 @@ static void print_method(const c_export_t* method, void* arg, pass_opt_t* opt)
 
   if(ast_id((ast_t*)ast_data(method->type)) != TK_PRIMITIVE)
   {
-    printbuf(buf, "void* pony_this");
+    printbuf(buf, "void* /* this */");
     first_param = false;
   }
 
@@ -1136,14 +1139,8 @@ static void print_method(const c_export_t* method, void* arg, pass_opt_t* opt)
       if(!first_param)
         printbuf(buf, ", ");
 
-      char sanitized_param[256];
-      strncpy(sanitized_param, ast_nice_name(param_id),
-        sizeof(sanitized_param) - 1);
-      sanitized_param[sizeof(sanitized_param) - 1] = '\0';
-      sanitize_c_name(sanitized_param);
-
       print_c_type(buf, fun, param_type, opt);
-      printbuf(buf, " %s", sanitized_param);
+      printbuf(buf, " /* %s */", ast_nice_name(param_id));
       first_param = false;
     }
   }
