@@ -3,6 +3,7 @@
 
 #include <platform.h>
 #include "ponyassert.h"
+#include "cap.h"
 #include "../ast/ast.h"
 #include "../ast/frame.h"
 #include "../pass/pass.h"
@@ -158,6 +159,17 @@ ast_t* typeparam_upper(ast_t* typeparamref, pass_opt_t* opt);
  * changes.
  */
 ast_t* typeparam_apply_series(ast_t* type, ast_t* from, pass_opt_t* opt);
+
+/**
+ * The capabilities that a type argument for `typeparam`, a TK_TYPEPARAM, can
+ * have. For a narrowing, these are the ones for which its condition holds.
+ * TODO(#7382): an intersection can give more than it allows.
+ * TODO(#1931): this leaves out an iso^ or trn^ that ponyc accepts for an iso or
+ * trn.
+ * TODO(#8008): this leaves out capabilities that a condition on `A!` or `A^`
+ * allows.
+ */
+capset_t typeparam_capset(ast_t* typeparam);
 
 /**
  * Keep only the capabilities in `caps` that a type argument for this

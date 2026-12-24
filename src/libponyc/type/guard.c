@@ -648,7 +648,7 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
   if(type == NULL)
     return false;
 
-  token_id members[6];
+  cap_member_t members[CAP_MEMBERS_MAX];
 
   switch(ast_id(type))
   {
@@ -675,17 +675,14 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
 
     case TK_NOMINAL:
     {
-      token_id cap = type_cap(type);
-      token_id eph = type_eph(type);
+      int n = cap_members(type_cap(type), type_eph(type), members);
 
-      if(cap == TK_NONE)
+      if(n == 0)
         return false;
-
-      int n = cap_set_members(cap, members);
 
       for(int i = 0; i < n; i++)
       {
-        if(!add_cap_pair(members[i], eph, caps, ephs, count))
+        if(!add_cap_pair(members[i].cap, members[i].eph, caps, ephs, count))
           return false;
       }
 
@@ -707,11 +704,11 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
         cap_has_iso_or_trn(start_cap))
         return false;
 
-      int n = cap_set_members(start_cap, members);
+      int n = cap_members(start_cap, TK_NONE, members);
 
       for(int i = 0; i < n; i++)
       {
-        token_id m = members[i];
+        token_id m = members[i].cap;
         int eph_variants = ((m == TK_ISO) || (m == TK_TRN)) ? 2 : 1;
 
         for(int v = 0; v < eph_variants; v++)
@@ -730,8 +727,10 @@ static bool guard_possible_caps_rec(ast_t* type, token_id* caps,
             token_id r_ephs[CAP_SPLIT_MAX];
             int r_count = 0;
 
-            if(!cap_series_replay_split(type, base_cap, base_eph, r_caps,
-              r_ephs, &r_count))
+            cap_member_t start = {base_cap, base_eph};
+
+            if(!cap_series_replay_split(type, start, r_caps, r_ephs,
+              &r_count))
               return false;
 
             bool has_conv = cap_series_has_conversion(type);
@@ -5182,7 +5181,7 @@ typedef struct case_typeparam_t
   // these are the capabilities and the index of the current one.
   ast_t* case_def;
   bool split;
-  token_id caps[6];
+  token_id caps[CAP_MEMBERS_MAX];
   int cap_count;
   int cap;
 
@@ -5433,8 +5432,8 @@ static void case_typeparams_join_all(case_typeparam_t* list, guard_parts_t* l)
 // type argument for C iso! has the capability tag.
 static void case_typeparam_keep_caps(case_typeparam_t* t, ast_t* m)
 {
-  token_id caps[6];
-  int count = cap_set_members(type_cap(m), caps);
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int count = cap_members(type_cap(m), type_eph(m), members);
   int kept = 0;
 
   for(int i = 0; i < t->cap_count; i++)
@@ -5443,10 +5442,9 @@ static void case_typeparam_keep_caps(case_typeparam_t* t, ast_t* m)
 
     for(int j = 0; !found && (j < count); j++)
     {
-      token_id cap = caps[j];
-      token_id eph = type_eph(m);
-      cap_aliasing(&cap, &eph);
-      found = t->caps[i] == cap;
+      cap_member_t member = members[j];
+      cap_aliasing(&member.cap, &member.eph);
+      found = t->caps[i] == member.cap;
     }
 
     if(found)
@@ -5480,7 +5478,12 @@ static void case_typeparam_define(case_typeparam_t* list, case_typeparam_t* t,
   }
 
   bool has_nominal = false;
-  t->cap_count = cap_set_members(TK_CAP_ANY, t->caps);
+  cap_member_t members[CAP_MEMBERS_MAX];
+  t->cap_count = cap_members(TK_CAP_ANY, TK_NONE, members);
+
+  for(int i = 0; i < t->cap_count; i++)
+    t->caps[i] = members[i].cap;
+
   ast_t* m = ast_child(constraint);
 
   while(m != NULL)

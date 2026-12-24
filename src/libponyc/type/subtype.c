@@ -4582,10 +4582,10 @@ static bool is_nominal_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
 static bool same_typeparam_caps_fit(ast_t* sub, ast_t* super,
   cap_compare_t* cmp, token_id* fail_k, bool* fail_missing)
 {
-  token_id sub_caps[6];
-  token_id super_caps[6];
-  int sub_count = cap_set_members(type_cap(sub), sub_caps);
-  int super_count = cap_set_members(type_cap(super), super_caps);
+  cap_member_t sub_caps[CAP_MEMBERS_MAX];
+  cap_member_t super_caps[CAP_MEMBERS_MAX];
+  int sub_count = cap_members(type_cap(sub), TK_NONE, sub_caps);
+  int super_count = cap_members(type_cap(super), TK_NONE, super_caps);
 
   if(fail_k != NULL)
     *fail_k = TK_NONE;
@@ -4598,15 +4598,16 @@ static bool same_typeparam_caps_fit(ast_t* sub, ast_t* super,
 
   for(int i = 0; i < sub_count; i++)
   {
+    token_id cap = sub_caps[i].cap;
     bool found = false;
 
     for(int j = 0; !found && (j < super_count); j++)
-      found = (sub_caps[i] == super_caps[j]);
+      found = (cap == super_caps[j].cap);
 
-    if(!found || !cmp(sub_caps[i], type_eph(sub), sub_caps[i], type_eph(super)))
+    if(!found || !cmp(cap, type_eph(sub), cap, type_eph(super)))
     {
       if(fail_k != NULL)
-        *fail_k = sub_caps[i];
+        *fail_k = cap;
 
       if(fail_missing != NULL)
         *fail_missing = !found;

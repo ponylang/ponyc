@@ -661,12 +661,12 @@ static bool cap_can_be_mutable(token_id cap, token_id eph)
 {
   cap_aliasing(&cap, &eph);
 
-  token_id members[6];
-  int n = cap_set_members(cap, members);
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int n = cap_members(cap, eph, members);
 
   for(int i = 0; i < n; i++)
   {
-    if(cap_mutable(members[i]))
+    if(cap_mutable(members[i].cap))
       return true;
   }
 
@@ -1470,10 +1470,14 @@ static void chain_result_add_type(chain_result_t* result, ast_t* type,
         !cap_series_possible_caps(type, caps, ephs, &count, false) ||
         (count == 0))
       {
-        count = cap_set_members(type_cap(type), caps);
+        cap_member_t members[CAP_MEMBERS_MAX];
+        count = cap_members(type_cap(type), type_eph(type), members);
 
         for(int i = 0; i < count; i++)
-          ephs[i] = type_eph(type);
+        {
+          caps[i] = members[i].cap;
+          ephs[i] = members[i].eph;
+        }
       }
       break;
 

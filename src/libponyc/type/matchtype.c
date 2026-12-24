@@ -1945,12 +1945,12 @@ static bool cap_can_be_tag(ast_t* type)
   token_id eph = type_eph(type);
   cap_aliasing(&cap, &eph);
 
-  token_id members[6];
-  int count = cap_set_members(cap, members);
+  cap_member_t members[CAP_MEMBERS_MAX];
+  int count = cap_members(cap, eph, members);
 
   for(int i = 0; i < count; i++)
   {
-    if(members[i] == TK_TAG)
+    if(members[i].cap == TK_TAG)
       return true;
   }
 
