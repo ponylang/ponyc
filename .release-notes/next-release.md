@@ -13923,6 +13923,8 @@ If the constraint is a trait or an interface with a constructor, `addressof A.la
 
 `addressof` of a bare method on an intersection, such as `(I & J[B])`, could also give C a function with the wrong signature, and the program could crash. It happened when a type argument changed which member's method was used. C now gets a function with the signature that the compiler checked.
 
+`addressof` of a method on a union, such as `(P[B] | Q[U8])`, had the same problem. The type arguments or the receiver's capability could change which `iftype` specialization was used. C now gets a function with the signature that the compiler checked there too.
+
 ## Fix pony-lsp and pony-lint ignoring some specialized methods
 
 If a class specialized a method of a trait in another file, `pony-lsp` ignored the code of the version in the class:

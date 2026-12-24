@@ -25,8 +25,8 @@
   "specialization that returns a different type"
 
 
-// C gets the function itself, so its signature has to be the one that the
-// function pointer has for every type argument.
+// For every type argument, the method has to have the signature of the function
+// pointer.
 class AddressofTest : public PassTest
 {
 protected:

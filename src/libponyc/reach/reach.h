@@ -389,9 +389,11 @@ reach_method_t* reach_method(reach_type_t* t, token_id cap,
 /**
  * The method that the function pointer made by `address`, a TK_ADDRESS node,
  * points at. m is the method that a call reaches. C code calls the pointer with
- * the signature in its type, and m's can combine the signatures of several
- * members of an intersection. Then this is a method with the pointer's
- * signature, which reach adds the first time.
+ * the signature in its type. m can have another one: the type arguments and the
+ * dispatched capability can select another method than the one that the type
+ * checker used, and m can combine the signatures of several members of an
+ * intersection. If m has another signature, the result is a method with the
+ * pointer's signature, which reach adds the first time.
  */
 reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, deferred_reification_t* reify, ast_t* address,

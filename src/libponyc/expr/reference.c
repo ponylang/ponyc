@@ -2444,9 +2444,8 @@ static bool check_addressof_unions(addressof_check_t* c, ast_t* type,
 }
 
 // Check an `addressof` whose receiver has the type `param`, a type parameter,
-// alone or as the right side of the viewpoint `type`. C gets the method of the
-// type argument, so each possible type argument's method needs the signature
-// that the function pointer has.
+// alone or as the right side of the viewpoint `type`. The method of each
+// possible type argument needs the signature that the function pointer has.
 static bool check_addressof_typeparam(addressof_check_t* c, ast_t* type,
   ast_t* param)
 {
@@ -2481,10 +2480,9 @@ static bool check_addressof_typeparam(addressof_check_t* c, ast_t* type,
   return ok;
 }
 
-// Check that C gets a function with the signature of the function pointer,
-// whatever the type arguments are. `type` is the receiver's type or a part of
-// it. An intersection needs no check, because reach_funptr_method gives C a
-// function with the pointer's signature.
+// Check that the method has the signature of the function pointer, whatever the
+// type arguments are. `type` is the receiver's type or a part of it. This
+// doesn't look inside an intersection.
 static bool check_addressof_signature(addressof_check_t* c, ast_t* type)
 {
   switch(ast_id(type))
