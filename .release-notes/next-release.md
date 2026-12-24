@@ -1,3 +1,57 @@
+## Fix wrong `pony-agent-server` answers in field initialisers
+
+In the initialiser of a field, the `scope` query of `pony-agent-server` listed the parameters and the type parameters of the type's constructors. You can't use them there. For the `first` in `let second: U64 = first`, it had `y` and `Bar` as accessible names:
+
+```pony
+class C
+  let first: U64 = 2
+  let second: U64 = first
+
+  new create[Bar: Any val](y: U64) => None
+```
+
+The `inspect` query said that the initialiser is in the method `create`. Its answer now has the enclosing type, but no `method` or `receiver_cap`.
+
+## Fix wrong names, kinds, and reasons in the `scope` query of `pony-agent-server`
+
+Some answers of the `scope` query are different now, anywhere in a program:
+
+- The paths of packages aren't in the list any more. They were there as names of the kind `other`.
+- A method with specializations has the kind `method`. It was `other`.
+- A variable that a `match` case captures has the kind `local`, and it has a type. It was `other`, and it was always accessible, also in a `recover` block where you can't use it.
+- When a parameter or a local variable can't be used in a `recover` block, the reason starts with the capability of its type. For a type parameter, that capability can be a set, such as `#read`. If the type has no capability of its own, such as a union, a tuple, a viewpoint, or an alias that is written without one, the reason is now `not accessible in recover block`. Before, the reason for a union or a tuple could start with a piece of the type, such as `ref) not accessible in recover block`.
+
+The `inspect` query has the declared type of a `match` capture now.
+
+## Fix `AST.get` in `pony_compiler` never finding a name
+
+`AST.get` always returned `None`. It now returns the definition that the compiler finds for the name.
+
+## Add an `AST` method to identify copied field initialisers
+
+`AST` in the `pony_compiler` library has a new `fun box` method, `is_type_field_init(): Bool`. The compiler moves the initialiser of a class, struct or actor field out of the field and puts a copy into every constructor of the type. The method returns `true` for such a copy. If you go up from a node to find the method that it's written in, you can stop there:
+
+```pony
+use "pony_compiler"
+
+primitive EnclosingMethod
+  fun apply(node: AST box): (AST box | None) =>
+    var current: AST box = node
+    while not current.is_type_field_init() do
+      match current.parent()
+      | let parent: AST box =>
+        match parent.id()
+        | TokenIds.tk_fun() | TokenIds.tk_be() | TokenIds.tk_new() =>
+          return parent
+        end
+        current = parent
+      else
+        return None
+      end
+    end
+    None
+```
+
 ## Fix partial constructors called through a type parameter
 
 You couldn't call a partial constructor through a type parameter. With the `?`, `ponyc` rejected the function:
