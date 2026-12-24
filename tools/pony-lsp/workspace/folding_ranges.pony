@@ -1,4 +1,5 @@
 use ".."
+use "collections"
 use "json"
 use "pony_compiler"
 
@@ -8,8 +9,9 @@ primitive FoldingRanges
 
   Returns one FoldingRange per top-level type entity (class, actor, struct,
   trait, interface, primitive, type alias) and one per member (fun, be, new).
-  Also returns ranges for multi-line compound expressions within method bodies
-  (if, while, repeat, match, try, and recover blocks).
+  Also returns ranges for multi-line compound expressions in method bodies and
+  in the initializers of fields (if, while, repeat, match, try, and recover
+  blocks).
   Single-line nodes are skipped since there is nothing to fold.
 
   Note: `with` is desugared to `tk_try_no_check` before typechecking, so
@@ -40,11 +42,13 @@ primitive FoldingRanges
   fun collect(file': SourceFile val): Array[JSONValue] =>
     """
     Returns an array of folding range objects for all top-level entities,
-    their members, and multi-line expressions within method bodies.
+    their members, and multi-line expressions in method bodies and in the
+    initializers of fields.
     """
     let ranges: Array[JSONValue] ref = Array[JSONValue].create()
     let entities: Array[AST box] = Array[AST box]
     let synthetic_entities: Array[AST box] = Array[AST box]
+    let literals = Set[Position]
     for node in file'.ast.children() do
       // Code a type inherited is folded where it is written, in its trait.
       if node.is_inherited_code() then continue end
@@ -58,7 +62,10 @@ primitive FoldingRanges
       | TokenIds.tk_type() =>
         if not DocumentSymbols.is_synthetic_entity(node) then
           entities.push(node)
-        else
+        elseif not literals.contains(node.position()) then
+          // The compiler makes a type for each copy of a literal. A literal in
+          // the initializer of a field has one in each constructor.
+          literals.set(node.position())
           synthetic_entities.push(node)
         end
       end
@@ -116,8 +123,8 @@ primitive FoldingRanges
   =>
     """
     Push a folding range for each fun, be, and new member of `entity`, and for
-    the multi-line expressions in its body. Each version of a specialized method
-    has its own range.
+    the multi-line expressions in its body and in the initializer of each field.
+    Each version of a specialized method has its own range.
 
     Members are filtered to exclude synthetic nodes: we skip any member whose
     line equals the entity's line (synthetic default constructors injected by
@@ -156,13 +163,7 @@ primitive FoldingRanges
         // The method of a lambda is at the position of the lambda, so the same
         // line doesn't mean that the compiler added it.
         if is_literal or (sl > entity_line) then
-          let cap =
-            match SiblingBound(member)
-            | let next: Position => next.line()
-            else
-              entity_cap
-            end
-          let el = _end_line(member, cap)
+          let el = _end_line(member, _cap(member, entity_cap))
           if el > sl then
             // The literal has a range of its own already.
             if sl > entity_line then
@@ -174,7 +175,36 @@ primitive FoldingRanges
             _collect_body(member, ranges, el + 1)
           end
         end
+      | TokenIds.tk_flet() | TokenIds.tk_fvar() | TokenIds.tk_embed() =>
+        _collect_body(member, ranges, _field_cap(member, entity_cap))
       end
+    end
+
+  fun _field_cap(field: AST box, entity_cap: USize): USize =>
+    """
+    Return the line after the last one of `field`, or `entity_cap` if that is
+    closer. Another member can start on the last line of `field`, so this isn't
+    always the line of the next member.
+    """
+    try
+      let path = field.source_file() as String val
+      (_, let last) =
+        ASTSourceSpan(field, path, Columns(field), SiblingBound(field))
+          as (Position, Position)
+      entity_cap.min(last.line() + 1)
+    else
+      entity_cap
+    end
+
+  fun _cap(member: AST box, entity_cap: USize): USize =>
+    """
+    Return the line of the closest member that is written after `member`, or
+    `entity_cap` if there is none.
+    """
+    match SiblingBound(member)
+    | let next: Position => next.line()
+    else
+      entity_cap
     end
 
   fun _collect_body(
@@ -183,8 +213,8 @@ primitive FoldingRanges
     cap: USize)
   =>
     """
-    Walks all descendants of node and pushes folding ranges for multi-line
-    compound expressions: if, while, repeat, match, try, and recover blocks.
+    Pushes folding ranges for the multi-line compound expressions in node, which
+    is a method or a field: if, while, repeat, match, try, and recover blocks.
     tk_try_no_check covers desugared `with` expressions.
 
     Note: tk_object, tk_lambda, and tk_barelambda are not matched here
@@ -221,7 +251,7 @@ primitive FoldingRanges
           end
           Continue
       end
-    node.visit(collector)
+    FieldInitializer.visit(node, collector)
 
   fun _push_range(
     node: AST box,

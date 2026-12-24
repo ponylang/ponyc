@@ -60,7 +60,14 @@ primitive SelectionRanges
         // The versions of a specialized method don't have to be next to each
         // other, so there's no range for all of them.
         if nid != TokenIds.tk_methodgroup() then chain.push(n) end
-        current = n.parent()
+        // The initializer of a field is written in the field, although its copy
+        // is in a constructor.
+        current =
+          match FieldInitializer.field_of(n)
+          | let field: AST => field
+          else
+            n.parent()
+          end
         // The compiler moves the code of a lambda or an object literal to a
         // type of its own. Go on from where the literal is written.
         if

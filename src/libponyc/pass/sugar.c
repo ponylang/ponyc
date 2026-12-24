@@ -234,7 +234,10 @@ static ast_result_t sugar_entity(pass_opt_t* opt, ast_t* ast, bool add_create,
   if(ast_id(defcap) == TK_NONE)
     ast_setid(defcap, def_def_cap);
 
-  // Build a reverse sequence of all field initialisers.
+  // Build a reverse sequence of all field initialisers. FieldInitializer in
+  // tools/pony-lsp/field_initializer.pony finds them at the start of a
+  // constructor, at the position of the field. If the two differ, pony-lsp has
+  // wrong ranges for fields and constructors.
   BUILD(init_seq, members, NODE(TK_SEQ));
   ast_t* member = ast_child(members);
 

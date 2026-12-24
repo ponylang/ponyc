@@ -14,6 +14,10 @@ primitive ASTSourceSpan
   each bracket in the span, the span includes the other one, and for each block
   its `end`.
 
+  The initializer of a field is in the span of the field, and not in those of
+  the constructors, although the compiler copies it into them. See
+  `FieldInitializer` for the ones that aren't copied.
+
   The optional `max_pos` parameter caps the end of the computed span:
   only descendants whose end position is strictly less than `max_pos`
   contribute to it. Pass the start position of the next sibling
@@ -133,7 +137,7 @@ primitive ASTSourceSpan
           match Literals.type_of(child)
           | let literal: AST =>
             for part in Literals.code(literal).values() do
-              part.visit(SkipUnwrittenTypes(this))
+              FieldInitializer.visit(part, SkipUnwrittenTypes(this))
             end
           end
           Continue
@@ -147,7 +151,7 @@ primitive ASTSourceSpan
         fun max(): Position =>
           _max
       end
-    n.visit(SkipUnwrittenTypes(visitor))
+    FieldInitializer.visit(n, SkipUnwrittenTypes(visitor))
 
     let min = visitor.min()
     let max = visitor.max()
