@@ -489,6 +489,7 @@ static void expand_none(ast_t* ast, bool is_scope, pass_opt_t* opt)
   ast_setid(ast, TK_SEQ);
   BUILD(ref, ast, NODE(TK_REFERENCE, ID("None")));
   ast_add(ast, ref);
+  ast_add_internal_annotation(ast, ADDED_NONE_ANNOTATION, opt->strtab);
 }
 
 

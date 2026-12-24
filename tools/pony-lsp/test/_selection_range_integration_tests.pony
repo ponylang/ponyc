@@ -22,6 +22,7 @@ primitive \nodoc\ _SelectionRangeIntegrationTests is TestList
     test(_SelectionRangeSpecializedMethodTest.create(server))
     test(_SelectionRangeLiteralsTest.create(server))
     test(_SelectionRangeCallsTest.create(server))
+    test(_SelectionRangeExpressionsTest.create(server))
 
 class \nodoc\ iso _SelectionRangeTokenTest is UnitTest
   """
@@ -723,6 +724,622 @@ class \nodoc\ iso _SelectionRangeCallsTest is UnitTest
 
 // (startLine, startChar, endLine, endChar)
 type _SrRange is (I64, I64, I64, I64)
+
+class \nodoc\ iso _SelectionRangeExpressionsTest is UnitTest
+  """
+  A step has a whole expression, also where the compiler adds a call, a name or
+  a `None`.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "selection_range/integration/expressions"
+
+  fun apply(h: TestHelper) =>
+    let file: _SrRange = (0, 0, 109, 46)
+    let expressions: _SrRange = (2, 0, 29, 30)
+    let none: _SrRange = (36, 0, 50, 5)
+    let calls: _SrRange = (52, 0, 65, 35)
+    let literals: _SrRange = (76, 0, 99, 7)
+    let inferred: _SrRange = (101, 0, 109, 46)
+    let actor_calls: _SrRange = (67, 0, 74, 38)
+    _RunLspChecks(
+      h,
+      _server,
+      "selection_range/expressions.pony",
+      [ // the name of a C function in a `use`
+        _SelectionRangeChainChecker(
+          (0, 5),
+          [(0, 5, 0, 11); (0, 4, 0, 43); (0, 0, 0, 43); file]
+          where exactly = true)
+        // `x` in an `if` without an `else`
+        _SelectionRangeChainChecker(
+          (6, 19),
+          [ (6, 19, 6, 20)
+            (6, 19, 6, 24)
+            (6, 4, 6, 28)
+            (6, 4, 10, 33)
+            (5, 2, 10, 33)
+            expressions
+            file ]
+          where exactly = true)
+        // `x` in a `while` without an `else`
+        _SelectionRangeChainChecker(
+          (7, 20),
+          [ (7, 20, 7, 21)
+            (7, 20, 7, 25)
+            (7, 4, 7, 29)
+            (6, 4, 10, 33)
+            (5, 2, 10, 33)
+            expressions
+            file ]
+          where exactly = true)
+        // `x` in a `match` without an `else`
+        _SelectionRangeChainChecker(
+          (8, 19),
+          [ (8, 19, 8, 20)
+            (8, 19, 8, 24)
+            (8, 12, 8, 24)
+            (8, 4, 8, 28)
+            (6, 4, 10, 33)
+            (5, 2, 10, 33)
+            expressions
+            file ]
+          where exactly = true)
+        // `x` in a `try` without an `else` or a `then`
+        _SelectionRangeChainChecker(
+          (9, 8),
+          [ (9, 8, 9, 9)
+            (9, 8, 9, 18)
+            (9, 4, 9, 22)
+            (6, 4, 10, 33)
+            (5, 2, 10, 33)
+            expressions
+            file ]
+          where exactly = true)
+        // `x` in the `then` of a `try`
+        _SelectionRangeChainChecker(
+          (10, 24),
+          [ (10, 24, 10, 25)
+            (10, 24, 10, 29)
+            (10, 4, 10, 33)
+            (6, 4, 10, 33)
+            (5, 2, 10, 33)
+            expressions
+            file ]
+          where exactly = true)
+        // `n` in `-n`
+        _SelectionRangeChainChecker(
+          (13, 6),
+          [ (13, 6, 13, 7)
+            (13, 5, 13, 7)
+            (13, 5, 13, 17)
+            (13, 4, 13, 23)
+            (12, 2, 13, 23)
+            expressions
+            file ]
+          where exactly = true)
+        // `n` in `n * 2`
+        _SelectionRangeChainChecker(
+          (13, 11),
+          [ (13, 11, 13, 12)
+            (13, 11, 13, 16)
+            (13, 5, 13, 17)
+            (13, 4, 13, 23)
+            (12, 2, 13, 23)
+            expressions
+            file ]
+          where exactly = true)
+        // `s` in `s(0)`, which calls `update`
+        _SelectionRangeChainChecker(
+          (16, 4),
+          [(16, 4, 16, 5); (16, 4, 16, 17); (15, 2, 16, 17); expressions; file]
+          where exactly = true)
+        // `s` in `s(1)`, which calls `apply`
+        _SelectionRangeChainChecker(
+          (16, 12),
+          [ (16, 12, 16, 13)
+            (16, 12, 16, 17)
+            (16, 4, 16, 17)
+            (15, 2, 16, 17)
+            expressions
+            file ]
+          where exactly = true)
+        // a type that `create` is called on
+        _SelectionRangeChainChecker(
+          (19, 4),
+          [ (19, 4, 19, 24)
+            (19, 4, 19, 29)
+            (19, 4, 19, 31)
+            (19, 4, 19, 50)
+            (18, 2, 19, 50)
+            expressions
+            file ]
+          where exactly = true)
+        // a type with a type argument that `create` is called on
+        _SelectionRangeChainChecker(
+          (19, 34),
+          [ (19, 34, 19, 43)
+            (19, 34, 19, 48)
+            (19, 34, 19, 50)
+            (19, 4, 19, 50)
+            (18, 2, 19, 50)
+            expressions
+            file ]
+          where exactly = true)
+        // the `[` of an array
+        _SelectionRangeChainChecker(
+          (22, 12),
+          [ (22, 12, 22, 28)
+            (22, 4, 22, 28)
+            (22, 4, 23, 29)
+            (21, 2, 23, 29)
+            expressions
+            file ]
+          where exactly = true)
+        // `n` in the first element of an array
+        _SelectionRangeChainChecker(
+          (22, 14),
+          [ (22, 14, 22, 15)
+            (22, 14, 22, 19)
+            (22, 12, 22, 28)
+            (22, 4, 22, 28)
+            (22, 4, 23, 29)
+            (21, 2, 23, 29)
+            expressions
+            file ]
+          where exactly = true)
+        // `n` in the second one
+        _SelectionRangeChainChecker(
+          (22, 21),
+          [ (22, 21, 22, 22)
+            (22, 21, 22, 26)
+            (22, 12, 22, 28)
+            (22, 4, 22, 28)
+            (22, 4, 23, 29)
+            (21, 2, 23, 29)
+            expressions
+            file ]
+          where exactly = true)
+        // `n` in an array with a type
+        _SelectionRangeChainChecker(
+          (23, 20),
+          [ (23, 20, 23, 21)
+            (23, 20, 23, 25)
+            (23, 12, 23, 29)
+            (23, 4, 23, 29)
+            (22, 4, 23, 29)
+            (21, 2, 23, 29)
+            expressions
+            file ]
+          where exactly = true)
+        // `operators` in a partial application
+        _SelectionRangeChainChecker(
+          (26, 17),
+          [ (26, 12, 26, 33)
+            (26, 4, 26, 33)
+            (25, 2, 26, 33)
+            expressions
+            file ]
+          where exactly = true)
+        // `n` in the argument of one
+        _SelectionRangeChainChecker(
+          (26, 27),
+          [ (26, 27, 26, 28)
+            (26, 27, 26, 32)
+            (26, 12, 26, 33)
+            (26, 4, 26, 33)
+            (25, 2, 26, 33)
+            expressions
+            file ]
+          where exactly = true)
+        // `target`, a captured variable that is called
+        _SelectionRangeChainChecker(
+          (29, 19),
+          [ (29, 19, 29, 25)
+            (29, 19, 29, 28)
+            (29, 12, 29, 30)
+            (29, 4, 29, 30)
+            (28, 2, 29, 30)
+            expressions
+            file ]
+          where exactly = true)
+        // `x` in a block that ends in a written `None`
+        _SelectionRangeChainChecker(
+          (40, 19),
+          [ (40, 19, 40, 20)
+            (40, 19, 40, 27)
+            (40, 4, 40, 31)
+            (40, 4, 44, 34)
+            (39, 2, 44, 34)
+            none
+            file ]
+          where exactly = true)
+        // `x` in a last case like that
+        _SelectionRangeChainChecker(
+          (41, 32),
+          [ (41, 32, 41, 33)
+            (41, 32, 41, 40)
+            (41, 25, 41, 40)
+            (41, 12, 41, 40)
+            (41, 4, 41, 44)
+            (40, 4, 44, 34)
+            (39, 2, 44, 34)
+            none
+            file ]
+          where exactly = true)
+        // `x` in the `else` of a `try` without a `then`
+        _SelectionRangeChainChecker(
+          (42, 19),
+          [ (42, 19, 42, 20)
+            (42, 19, 42, 27)
+            (42, 4, 42, 31)
+            (40, 4, 44, 34)
+            (39, 2, 44, 34)
+            none
+            file ]
+          where exactly = true)
+        // `x` in a block that has a `None` of its own
+        _SelectionRangeChainChecker(
+          (43, 19),
+          [ (43, 19, 43, 20)
+            (43, 19, 43, 24)
+            (43, 19, 43, 30)
+            (43, 4, 43, 34)
+            (40, 4, 44, 34)
+            (39, 2, 44, 34)
+            none
+            file ]
+          where exactly = true)
+        // the `)` at the end of a block
+        _SelectionRangeChainChecker(
+          (44, 29),
+          [ (44, 19, 44, 30)
+            (44, 4, 44, 34)
+            (40, 4, 44, 34)
+            (39, 2, 44, 34)
+            none
+            file ]
+          where exactly = true)
+        // the `e` of `end`, after a `""`
+        _SelectionRangeChainChecker(
+          (49, 35),
+          [ (49, 12, 49, 38)
+            (49, 4, 49, 38)
+            (49, 4, 50, 5)
+            (48, 2, 50, 5)
+            none
+            file ]
+          where exactly = true)
+        // an empty array
+        _SelectionRangeChainChecker(
+          (53, 25),
+          [(53, 25, 53, 27); (53, 2, 53, 27); calls; file]
+          where exactly = true)
+        // `"a"` in `target("a") = n + 1`
+        _SelectionRangeChainChecker(
+          (56, 11),
+          [ (56, 11, 56, 14)
+            (56, 4, 56, 23)
+            (56, 4, 63, 39)
+            (55, 2, 63, 39)
+            calls
+            file ]
+          where exactly = true)
+        // `n` in that
+        _SelectionRangeChainChecker(
+          (56, 18),
+          [ (56, 18, 56, 19)
+            (56, 18, 56, 23)
+            (56, 4, 56, 23)
+            (56, 4, 63, 39)
+            (55, 2, 63, 39)
+            calls
+            file ]
+          where exactly = true)
+        // the name of a C function in a call
+        _SelectionRangeChainChecker(
+          (57, 5),
+          [ (57, 5, 57, 11)
+            (57, 4, 57, 30)
+            (56, 4, 63, 39)
+            (55, 2, 63, 39)
+            calls
+            file ]
+          where exactly = true)
+        // `n` in the arguments of a written constructor call
+        _SelectionRangeChainChecker(
+          (58, 15),
+          [ (58, 15, 58, 16)
+            (58, 12, 58, 17)
+            (58, 12, 58, 21)
+            (58, 4, 58, 21)
+            (56, 4, 63, 39)
+            (55, 2, 63, 39)
+            calls
+            file ]
+          where exactly = true)
+        // `x` in `x as U8`
+        _SelectionRangeChainChecker(
+          (59, 12),
+          [ (59, 12, 59, 13)
+            (59, 12, 59, 19)
+            (59, 4, 59, 19)
+            (56, 4, 63, 39)
+            (55, 2, 63, 39)
+            calls
+            file ]
+          where exactly = true)
+        // `U8` in `x as U8`
+        _SelectionRangeChainChecker(
+          (59, 17),
+          [ (59, 17, 59, 19)
+            (59, 12, 59, 19)
+            (59, 4, 59, 19)
+            (56, 4, 63, 39)
+            (55, 2, 63, 39)
+            calls
+            file ]
+          where exactly = true)
+        // `"b"` in `"a" + "b"`, which is one string
+        _SelectionRangeChainChecker(
+          (60, 18),
+          [(60, 4, 60, 21); (56, 4, 63, 39); (55, 2, 63, 39); calls; file]
+          where exactly = true)
+        // `__loc`
+        _SelectionRangeChainChecker(
+          (61, 12),
+          [ (61, 12, 61, 17)
+            (61, 12, 61, 22)
+            (61, 12, 61, 24)
+            (61, 4, 61, 24)
+            (56, 4, 63, 39)
+            (55, 2, 63, 39)
+            calls
+            file ]
+          where exactly = true)
+        // a parameter without a type
+        _SelectionRangeChainChecker(
+          (62, 13),
+          [ (62, 13, 62, 14)
+            (62, 11, 62, 26)
+            (62, 4, 62, 27)
+            (56, 4, 63, 39)
+            (55, 2, 63, 39)
+            calls
+            file ]
+          where exactly = true)
+        // `array` in a `for`
+        _SelectionRangeChainChecker(
+          (63, 13),
+          [ (63, 13, 63, 18)
+            (63, 13, 63, 25)
+            (63, 13, 63, 27)
+            (63, 4, 63, 39)
+            (56, 4, 63, 39)
+            (55, 2, 63, 39)
+            calls
+            file ]
+          where exactly = true)
+        // `i` in a `for`
+        _SelectionRangeChainChecker(
+          (63, 8),
+          [(63, 4, 63, 39); (56, 4, 63, 39); (55, 2, 63, 39); calls; file]
+          where exactly = true)
+        // after `if`, in a literal that is copied for each constructor
+        _SelectionRangeChainChecker(
+          (80, 10),
+          [ (80, 8, 80, 33)
+            (79, 6, 80, 33)
+            (78, 4, 82, 7)
+            (77, 2, 82, 7)
+            (77, 2, 99, 7)
+            literals
+            file ]
+          where exactly = true)
+        // an empty array in a local variable
+        _SelectionRangeChainChecker(
+          (90, 27),
+          [ (90, 27, 90, 29)
+            (90, 4, 90, 29)
+            (90, 4, 99, 7)
+            (89, 2, 99, 7)
+            (77, 2, 99, 7)
+            literals
+            file ]
+          where exactly = true)
+        // after `}`, in the type of an array
+        _SelectionRangeChainChecker(
+          (91, 31),
+          [ (91, 20, 91, 34)
+            (91, 16, 91, 38)
+            (91, 4, 91, 38)
+            (90, 4, 99, 7)
+            (89, 2, 99, 7)
+            (77, 2, 99, 7)
+            literals
+            file ]
+          where exactly = true)
+        // `Stringable` in an `iftype`
+        _SelectionRangeChainChecker(
+          (92, 34),
+          [ (92, 32, 92, 46)
+            (92, 20, 92, 71)
+            (92, 4, 92, 71)
+            (90, 4, 99, 7)
+            (89, 2, 99, 7)
+            (77, 2, 99, 7)
+            literals
+            file ]
+          where exactly = true)
+        // `true` in an `iftype`
+        _SelectionRangeChainChecker(
+          (92, 52),
+          [ (92, 52, 92, 56)
+            (92, 20, 92, 71)
+            (92, 4, 92, 71)
+            (90, 4, 99, 7)
+            (89, 2, 99, 7)
+            (77, 2, 99, 7)
+            literals
+            file ]
+          where exactly = true)
+        // `U8` in an array in a `for`
+        _SelectionRangeChainChecker(
+          (93, 17),
+          [ (93, 13, 93, 26)
+            (93, 13, 93, 33)
+            (93, 13, 93, 35)
+            (93, 4, 93, 47)
+            (90, 4, 99, 7)
+            (89, 2, 99, 7)
+            (77, 2, 99, 7)
+            literals
+            file ]
+          where exactly = true)
+        // a parameter without a type. The expected type is written before it.
+        _SelectionRangeChainChecker(
+          (94, 12),
+          [ (94, 12, 94, 13)
+            (94, 10, 94, 25)
+            (94, 4, 94, 26)
+            (90, 4, 99, 7)
+            (89, 2, 99, 7)
+            (77, 2, 99, 7)
+            literals
+            file ]
+          where exactly = true)
+        // after `if`, in an object literal
+        _SelectionRangeChainChecker(
+          (97, 10),
+          [ (97, 8, 97, 33)
+            (96, 6, 97, 33)
+            (95, 4, 99, 7)
+            (90, 4, 99, 7)
+            (89, 2, 99, 7)
+            (77, 2, 99, 7)
+            literals
+            file ]
+          where exactly = true)
+        // the last value of a `match` that gives a variable its type
+        _SelectionRangeChainChecker(
+          (103, 57),
+          [ (103, 57, 103, 60)
+            (103, 47, 103, 60)
+            (103, 23, 103, 60)
+            (103, 15, 103, 64)
+            (103, 4, 103, 64)
+            (103, 4, 109, 46)
+            (102, 2, 109, 46)
+            inferred
+            file ]
+          where exactly = true)
+        // the `{` of a lambda without captures
+        _SelectionRangeChainChecker(
+          (104, 17),
+          [ (104, 17, 104, 36)
+            (104, 4, 104, 36)
+            (103, 4, 109, 46)
+            (102, 2, 109, 46)
+            inferred
+            file ]
+          where exactly = true)
+        // an object literal without fields
+        _SelectionRangeChainChecker(
+          (105, 18),
+          [ (105, 18, 105, 49)
+            (105, 4, 105, 49)
+            (103, 4, 109, 46)
+            (102, 2, 109, 46)
+            inferred
+            file ]
+          where exactly = true)
+        // the body of a `for` with an `else`
+        _SelectionRangeChainChecker(
+          (106, 31),
+          [ (106, 31, 106, 32)
+            (106, 31, 106, 39)
+            (106, 31, 106, 41)
+            (106, 31, 106, 44)
+            (106, 4, 106, 59)
+            (103, 4, 109, 46)
+            (102, 2, 109, 46)
+            inferred
+            file ]
+          where exactly = true)
+        // a method with a default type argument
+        _SelectionRangeChainChecker(
+          (107, 19),
+          [ (107, 19, 107, 24)
+            (107, 19, 107, 32)
+            (107, 19, 107, 36)
+            (107, 4, 107, 36)
+            (103, 4, 109, 46)
+            (102, 2, 109, 46)
+            inferred
+            file ]
+          where exactly = true)
+        // `pair` in `pair as (U8, U16)`
+        _SelectionRangeChainChecker(
+          (108, 16),
+          [ (108, 16, 108, 20)
+            (108, 16, 108, 33)
+            (108, 4, 108, 33)
+            (103, 4, 109, 46)
+            (102, 2, 109, 46)
+            inferred
+            file ]
+          where exactly = true)
+        // `U16` in that
+        _SelectionRangeChainChecker(
+          (108, 30),
+          [ (108, 29, 108, 32)
+            (108, 16, 108, 33)
+            (108, 4, 108, 33)
+            (103, 4, 109, 46)
+            (102, 2, 109, 46)
+            inferred
+            file ]
+          where exactly = true)
+        // the right side of an operator with joined strings on the left
+        _SelectionRangeChainChecker(
+          (109, 29),
+          [ (109, 29, 109, 37)
+            (109, 29, 109, 44)
+            (109, 29, 109, 46)
+            (109, 4, 109, 46)
+            (103, 4, 109, 46)
+            (102, 2, 109, 46)
+            inferred
+            file ]
+          where exactly = true)
+        // an actor whose `apply` is called
+        _SelectionRangeChainChecker(
+          (73, 4),
+          [ (73, 4, 73, 5)
+            (73, 4, 73, 12)
+            (73, 4, 74, 38)
+            (72, 2, 74, 38)
+            (68, 2, 74, 38)
+            actor_calls
+            file ]
+          where exactly = true)
+        // an actor that is created
+        _SelectionRangeChainChecker(
+          (74, 4),
+          [ (74, 4, 74, 23)
+            (74, 4, 74, 26)
+            (74, 4, 74, 35)
+            (74, 4, 74, 38)
+            (73, 4, 74, 38)
+            (72, 2, 74, 38)
+            (68, 2, 74, 38)
+            actor_calls
+            file ]
+          where exactly = true)
+      ])
 
 class val _SelectionRangeChainChecker
   """

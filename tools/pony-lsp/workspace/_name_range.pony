@@ -89,16 +89,8 @@ primitive _NameRange
     (ast.id() == TokenIds.tk_newref()) or (ast.id() == TokenIds.tk_newberef())
 
   fun _is_name_at(node: AST box): Bool =>
-    if node.id() != TokenIds.tk_id() then return false end
-    try
-      let src = node.source_contents() as String box
-      let start = SourceScanner.offset(src, node.line(), node.pos())?
-      let name = node.nice_name()
-      (SourceScanner.skip_name(src, start) == (start + name.size())) and
-        src.at(name, start.isize())
-    else
-      false
-    end
+    (node.id() == TokenIds.tk_id()) and
+      SourceText.has_name(node, node.nice_name())
 
   fun _size_at(node: AST box): USize =>
     """

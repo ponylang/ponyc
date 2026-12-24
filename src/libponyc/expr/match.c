@@ -20,6 +20,7 @@
 #include "../pass/expr.h"
 #include "../pass/traits.h"
 #include "../pass/pass.h"
+#include "../pass/sugar.h"
 #include "ponyassert.h"
 #include "../../libponyrt/mem/pool.h"
 #include <stdlib.h>
@@ -1195,6 +1196,8 @@ bool expr_match(pass_opt_t* opt, ast_t* ast)
           ID("None")
           NONE));
       ast_add(else_clause, ref);
+      ast_add_internal_annotation(else_clause, ADDED_NONE_ANNOTATION,
+        opt->strtab);
 
       if(!expr_typeref(opt, &ref) || !expr_seq(opt, else_clause))
       {

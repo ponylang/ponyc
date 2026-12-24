@@ -37,6 +37,7 @@ primitive SiblingBound
       if sibling == n then continue end
       // `tk_none` stands for something that isn't written.
       if sibling.id() == TokenIds.tk_none() then continue end
+      if SourceText.is_added_none(sibling) then continue end
       // A group is in the place of its first version. The others can be written
       // after `n`, even if the group is before `n`.
       if past_node or (sibling.id() == TokenIds.tk_methodgroup()) then

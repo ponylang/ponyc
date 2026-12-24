@@ -49,7 +49,9 @@ bool has_generated_names(ast_t* type, pass_opt_t* opt);
  * `tools/lib/ponylang/pony_compiler/pony_compiler/ast.pony`, and by
  * `FieldInitializer._literal_field` in
  * `tools/pony-lsp/field_initializer.pony`; if this string drifts, they always
- * return false / None.
+ * return false / None. `Literals.passes_value` in
+ * `tools/pony-lsp/literals.pony` matches it too, and then the selection can grow
+ * from an initializer to the whole literal.
  */
 #define LITERAL_FIELD_BINDING_ANNOTATION "ponyint_literal_field_binding"
 
@@ -58,8 +60,9 @@ bool has_generated_names(ast_t* type, pass_opt_t* opt);
  * variable used in the literal's methods or in an actor literal's field
  * initialisers. If the variable is a field without a value, the error at the
  * reference says that the literal can't capture the field.
- * Matched by `Literals.is_added_argument` in `tools/pony-lsp/literals.pony`; if
- * this string drifts, it always returns false.
+ * Matched by `Literals.passes_value` in `tools/pony-lsp/literals.pony`; if
+ * this string drifts, the selection in pony-lsp grows from the first use of the
+ * variable to the whole literal.
  */
 #define NAMED_CAPTURE_ANNOTATION "ponyint_named_capture"
 

@@ -69,15 +69,11 @@ primitive SelectionRanges
           =>
             Literals.use_of(ast)
           end
-        // The versions of a specialized method don't have to be next to each
-        // other, so there's no range for all of them. The type of a literal can
-        // end before its last initializer does.
-        if
-          (nid != TokenIds.tk_methodgroup()) and
-          (not Literals.is_part(n)) and
-          ((literal_use is None) or FieldInitializer.is_field(n))
-        then
-          chain.push(n)
+        // The type of a literal can end before its last initializer does.
+        if (literal_use is None) or FieldInitializer.is_field(n) then
+          match _SelectionStep(n)
+          | let step: AST box => chain.push(step)
+          end
         end
         // The initializer of a field is written in the field, although the
         // compiler moves it to a constructor or, for an object literal, to the
@@ -187,16 +183,11 @@ primitive SelectionRanges
       end
     let finder =
       object ref is ASTVisitor
-        // Of the nodes that contain the cursor, and of those in `written` that
-        // don't, the one that starts last is the closest. The compiler can add
-        // a longer name before the one at the cursor, and the name of the type
-        // of a literal can cover the start of a field.
-        var found: (AST box | None) = None
+        // The closest node is the one that starts last.
+        var found: AST box = written
         var _first: Position = Position.min()
-        var _inside: Bool = false
 
         fun ref visit(ast: AST box): VisitResult =>
-          if ast == written then _inside = true end
           let in_file =
             match ast.source_file()
             | let source_file: String val => source_file == doc_path
@@ -204,24 +195,14 @@ primitive SelectionRanges
               false
             end
           let first = ast.position()
-          if (not in_file) or (first > cursor) then return Continue end
-          let at_cursor =
-            match ast.end_pos()
-            | let last: Position => cursor <= last
-            else
-              false
-            end
           if
-            (at_cursor or _inside) and (first >= _first) and
+            in_file and (first <= cursor) and (first >= _first) and
+            (ast.id() != TokenIds.tk_none()) and
             (SelectionRanges._around_added(ast) is None)
           then
             found = ast
             _first = first
           end
-          Continue
-
-        fun ref leave(ast: AST box): VisitResult =>
-          if ast == written then _inside = false end
           Continue
       end
     try
@@ -231,11 +212,7 @@ primitive SelectionRanges
       end
       file.visit(finder)
     end
-    match finder.found
-    | let found: AST box => found
-    else
-      written
-    end
+    finder.found
 
   fun _around_added(node: AST box): (AST box | None) =>
     """
@@ -252,7 +229,9 @@ primitive SelectionRanges
         if
           UnwrittenType(current) or
           Literals.is_added(current) or
-          Literals.is_added_argument(current)
+          Literals.passes_value(current) or
+          SourceText.is_added_none(current) or
+          is_part_of_loop(current)
         then
           written = parent
         end
@@ -260,3 +239,26 @@ primitive SelectionRanges
       end
     end
     written
+
+  fun is_part_of_loop(ast: AST box): Bool =>
+    """
+    Return whether `ast` is a part of the `while` that the compiler makes for a
+    `for`: the call of `has_next`, or the `try` that gets the next value. They
+    are at the expression after the `in`, which isn't in them.
+    """
+    match ast.id()
+    | TokenIds.tk_try_no_check() =>
+      // A `try` for a `with` has written code.
+      not (SourceText.has_name(ast, "try") or SourceText.has_name(ast, "with"))
+    | TokenIds.tk_call() =>
+      try
+        // The iterator is in a variable that the compiler added.
+        (ast(1)?.id() == TokenIds.tk_none()) and
+          (ast(0)?(0)?.id() == TokenIds.tk_letref()) and
+          (ast(0)?(0)?(0)?.token_value() as String).at("$")
+      else
+        false
+      end
+    else
+      false
+    end
