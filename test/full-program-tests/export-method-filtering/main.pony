@@ -25,6 +25,17 @@ class \c_api\ val Filtered
   fun @bare_method(x: I64): I64 =>
     x * 6
 
+primitive \c_api\ FilteredPrimitive
+  fun iso iso_method(): I64 => 1
+  fun trn trn_method(): I64 => 1
+  fun ref ref_method(): I64 => 1
+
+actor \c_api\ FilteredActor
+  fun iso iso_method(): I64 => 1
+  fun trn trn_method(): I64 => 1
+  fun val val_method(): I64 => 1
+  fun ref ref_method(): I64 => 1
+
 actor Main
   new create(env: Env) =>
     let f: Filtered val = Filtered(10)

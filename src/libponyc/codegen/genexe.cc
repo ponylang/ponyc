@@ -3543,8 +3543,8 @@ static void gen_wrapper_for_method(const c_export_t* method, void* arg,
   if(t == NULL)
     return;
 
-  token_id cap = ast_id(ast_child(method->fun->ast));
-  reach_method_t* m = reach_method(t, cap, method->method_name, NULL, opt);
+  reach_method_t* m = reach_method(t, method->cap, method->method_name, NULL,
+    opt);
 
   if((m == NULL) || m->internal || m->intrinsic)
     return;
@@ -3572,7 +3572,28 @@ void gen_export_wrappers(compile_t* c, ast_t* program)
 
 static void reach_export(const c_export_t* method, void* arg, pass_opt_t* opt)
 {
-  reach((reach_t*)arg, method->type, method->method_name, NULL, opt);
+  reach_t* r = (reach_t*)arg;
+  reach(r, method->type, method->method_name, NULL, opt);
+
+  // Types that only differ in a `^` in their type arguments share a reach type.
+  // Its method is the one for the first of them that was reached. The header has
+  // the one that the guards select for the exported type, which can be a
+  // different one.
+  reach_type_t* t = reach_type(r, method->type, opt);
+  reach_method_t* m = (t != NULL) ?
+    reach_method(t, method->cap, method->method_name, NULL, opt) : NULL;
+
+  if((m == NULL) || (m->fun == NULL) ||
+    genexport_same_c_function(method, m->fun, opt))
+    return;
+
+  ast_error(opt->check.errors, method->fun->ast, "can't export this method of "
+    "'%s' to C: the program also uses %s, which only differs from %s in a '^' "
+    "and has another specialization, with other types in C", method->type_name,
+    ast_print_type_no_cap(t->ast, opt->strtab),
+    ast_print_type_no_cap(method->type, opt->strtab));
+  ast_error_continue(opt->check.errors, m->fun->ast,
+    "the other specialization is here");
 }
 
 struct by_value_thunk_t

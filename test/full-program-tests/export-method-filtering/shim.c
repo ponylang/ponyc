@@ -8,6 +8,12 @@ int64_t Filtered_partial_method(void* self) { return -1; }
 int64_t Filtered_tuple_method(void* self) { return -1; }
 int64_t Filtered_takes_tuple(void* self) { return -1; }
 int64_t Filtered_bare_method(void* self, int64_t x) { return -1; }
+int64_t FilteredPrimitive_iso_method(void) { return -1; }
+int64_t FilteredPrimitive_trn_method(void) { return -1; }
+int64_t FilteredPrimitive_ref_method(void) { return -1; }
+int64_t FilteredActor_iso_method(void* self) { return -1; }
+int64_t FilteredActor_trn_method(void* self) { return -1; }
+int64_t FilteredActor_val_method(void* self) { return -1; }
 
 int64_t call_public(void* f)
 {
