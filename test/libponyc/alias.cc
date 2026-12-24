@@ -2746,6 +2746,268 @@ TEST_F(AliasTest, RepeatedAliasesInInheritedGuardInBoundedTime)
   DO(test_expected_errors(src.c_str(), "expr", errs));
 }
 
+// Aliases where each one uses the one below it twice, the second time in a
+// union.
+static std::string union_in_isect_chain(int depth, const char* use)
+{
+  std::string src =
+    "class C\n"
+    "class D\n"
+    "class E\n"
+    "trait T\n"
+    "type A0 is (C val | D val)\n";
+
+  for(int i = 1; i <= depth; i++)
+  {
+    std::string p = std::to_string(i - 1);
+    src += "type A" + std::to_string(i) + " is (A" + p + " & (A" + p +
+      " | E val))\n";
+  }
+
+  return src + use;
+}
+
+TEST_F(AliasTest, AliasesRepeatedInUnionsOfTypeParamConstraintInBoundedTime)
+{
+  std::string src = union_in_isect_chain(10, "class X[A: A10]\n");
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, AliasesRepeatedInUnionsOfTypeArgumentInBoundedTime)
+{
+  std::string src = union_in_isect_chain(40,
+    "class X[A: Any val]\n"
+    "class Y\n"
+    "  fun f(x: X[A40]) => None\n");
+
+  TEST_ERRORS_1(src.c_str(), "can't be a member of an intersection type");
+}
+
+TEST_F(AliasTest, AliasesRepeatedInUnionsOfInheritedGuardInBoundedTime)
+{
+  std::string src = union_in_isect_chain(10,
+    "trait Tr[A: A10]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: T val => 1\n"
+    "class X[A: A10] is Tr[A]\n");
+
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(AliasTest, AliasInItsOwnTypeArgumentIsNotALoop)
+{
+  // Nothing is a D and also a C or a T1. The C or T1 comes from an Or inside
+  // the type argument of another Or.
+  const char* src =
+    "trait T1\n"
+    "class C\n"
+    "class D\n"
+    "type Or[P] is (P | T1 val)\n"
+    "trait Tr[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: T1 val => 1\n"
+    "class X\n"
+    "  fun f(x: Tr[Or[(Or[C val] & D val)]] tag) => None\n";
+
+  const char* errs[] = {
+    "can't be a member of an intersection type",
+    "unsatisfiable or mixed-capability intersection", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(AliasTest, AliasDirectlyInItsOwnTypeArgumentIsNotALoop)
+{
+  // Nothing is an X, and Or[Or[X]] has the X as a member, as Or[X] does.
+  const char* src =
+    "trait T1\n"
+    "type Or[P] is (P | T1 val)\n"
+    "trait Tr[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: T1 val => 1\n"
+    "class Y[X: (U8 val & String val)]\n"
+    "  fun f(x: Tr[Or[Or[X]]] tag) => None\n";
+
+  TEST_ERRORS_1(src, "unsatisfiable or mixed-capability intersection");
+}
+
+TEST_F(AliasTest, AliasesRepeatedInTypeArgumentInBoundedTime)
+{
+  // Traits can be members of an intersection, so there's no error that
+  // ends the compilation before the checks of a type argument.
+  std::string src = isect_fan_out(40, "(T1 val & T2 val)", "(T2 val & T1 val)",
+    "class X[A: Any val]\n"
+    "class Y\n"
+    "  fun f(x: X[A40]) => None\n");
+
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(AliasTest, AdmitsOnlyConcreteOnRepeatedAliasesInBoundedTime)
+{
+  std::string src = isect_fan_out(40, "(T1 val & T2 val)", "(T2 val & T1 val)",
+    "class C\n"
+    "interface Test\n"
+    "  fun z(traits: A40, concrete: (A40 & C val))");
+
+  DO(test_compile(src.c_str(), "flatten"));
+  ASSERT_FALSE(admits_only_concrete(type_of("traits"), &opt));
+  ASSERT_TRUE(admits_only_concrete(type_of("concrete"), &opt));
+}
+
+TEST_F(AliasTest, AliasesOfUnconstrainedTypeParamInConstraintInBoundedTime)
+{
+  // A type parameter without a constraint has itself as its constraint. This
+  // also checks whether B has a constructor to call.
+  std::string src = "trait T1\ntrait T2\n"
+    "type A0[Z] is (Z | T1 val)\n"
+    "type B0[Z] is (Z | T2 val)\n";
+
+  for(int i = 1; i <= 30; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string a = "A" + std::to_string(i - 1) + "[Z]";
+    std::string b = "B" + std::to_string(i - 1) + "[Z]";
+    src += "type A" + n + "[Z] is (" + a + " & " + b + ")\n";
+    src += "type B" + n + "[Z] is (" + b + " & " + a + ")\n";
+  }
+
+  src += "primitive P\n"
+    "  fun g[Q, B: A30[Q]]() => None\n"
+    "  fun f[Q]() => g[Q, (Q | (T1 val & T2 val))]()\n";
+
+  DO(test_compile(src.c_str(), "expr"));
+}
+
+TEST_F(AliasTest, RecursiveAliasWithOtherTypeArgumentsIsChecked)
+{
+  // Or[T1 val] has an Or[C val] in it. Nothing is a C and an I1, because C has
+  // no method a.
+  const char* src =
+    "interface I1\n"
+    "  fun a(): U8\n"
+    "class C\n"
+    "class K[A]\n"
+    "type Or[P: Any val] is (U8 val | (P & I1 val) | K[Or[C val]] val)\n"
+    "trait T1\n"
+    "trait Tr[A: Any val]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: T1 val => 1\n"
+    "class X\n"
+    "  fun f(x: Tr[Or[T1 val]] tag) => None\n";
+
+  const char* errs[] = {
+    "can't be a member of an intersection type",
+    "unsatisfiable or mixed-capability intersection", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(AliasTest, RepeatedAliasOfTraitsIsNotConcrete)
+{
+  std::string src = isect_fan_out(2, "(T1 val & Mk val)", "(Mk val & T1 val)",
+    "trait Mk\n"
+    "  new val create()\n"
+    "class X[A: Mk val]\n"
+    "class Y\n"
+    "  fun f(x: X[A2]) => None\n");
+
+  TEST_ERRORS_1(src.c_str(),
+    "a constructable constraint can only be fulfilled by a concrete type "
+    "argument");
+}
+
+TEST_F(AliasTest, UndecidedMemberOfRepeatedAliasMakesGuardUndecided)
+{
+  // Whether a Flip is a FlipI depends on itself, so that comparison is
+  // undecided. Nothing is a D and also a Q or an E, so only the second (Q | E)
+  // makes the guard undecided. Q is compared with FlipI for both.
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+    "interface Empty\n"
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+    "class D\n"
+    "class E\n"
+    "type Q is Flip\n"
+    "trait Tr\n"
+    "  fun g[A: FlipI](): U8 => 0\n"
+    "  fun g[A: FlipI](): U8\n"
+    "    iftype A <: (((Q | E) & D) | ((Q | E) & Empty))\n"
+    "  => 1\n"
+    "class X is Tr\n";
+
+  const char* errs[] = {
+    "cannot decide iftype specialization guard for inherited method 'g'", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(AliasTest, RepeatedAliasInConstraintHasCapabilities)
+{
+  // Every type in the constraint is a val, so an intersection of two refs has
+  // the wrong capability.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "trait T3\n"
+    "trait T4\n"
+    "type K0 is (T1 val | T2 val)\n"
+    "trait Tr[A: ((K0 & T3 val) | (K0 & T4 val))]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: T1 val => 1\n"
+    "class X\n"
+    "  fun f(x: Tr[(T1 ref & T2 ref)] tag) => None\n";
+
+  TEST_ERRORS_1(src, "unsatisfiable or mixed-capability intersection");
+}
+
+TEST_F(AliasTest, AliasInClassAndBesideItIsCheckedAgainstConstraint)
+{
+  // The constraint applies to the Al beside the B, not to the one inside it.
+  // The members of Al are refs, and the constraint has only vals.
+  const char* src =
+    "trait T1\n"
+    "trait T2\n"
+    "class B[Q]\n"
+    "type Al is (T1 ref & T2 ref)\n"
+    "trait Tr[A: (T1 val | T2 val | B[Al] val)]\n"
+    "  fun f(): U8 => 0\n"
+    "  fun f(): U8 iftype A <: T1 val => 1\n"
+    "class X\n"
+    "  fun f(x: Tr[(B[Al] val | Al)] tag) => None\n";
+
+  TEST_ERRORS_1(src, "unsatisfiable or mixed-capability intersection");
+}
+
+TEST_F(AliasTest, AliasInBoundAndInGuardAreCheckedSeparately)
+{
+  // A class isn't checked against the bound of a type parameter, so comparing
+  // K with the Ib in the bound of B finds nothing. Comparing K with the Ib in
+  // the guard finds that no type fits all three clauses, so the
+  // specialization in X doesn't shadow the one in Tr.
+  const char* src =
+    "interface I1\n"
+    "  fun tag a(): U8\n"
+    "interface I2\n"
+    "  fun tag b(): U8\n"
+    "interface I3\n"
+    "  fun tag c(): U8\n"
+    "interface I4\n"
+    "  fun tag d(): U8\n"
+    "class K\n"
+    "type Ib is (I1 tag & I2 tag)\n"
+    "trait Tr\n"
+    "  fun g[B: (Ib | I3 tag), A: Any iso](): U8 => 0\n"
+    "  fun g[B: (Ib | I3 tag), A: Any iso](): U8\n"
+    "    iftype A! <: B and A! <: K tag and A! <: (Ib | I4 tag)\n"
+    "  => 1\n"
+    "class X is Tr\n"
+    "  fun g[B: (Ib | I3 tag), A: Any iso](): U8 iftype A <: Any iso => 2\n";
+
+  DO(test_compile(src, "verify"));
+}
+
 TEST_F(AliasTest, RepeatedMemberIsUnsatisfiableWithItself)
 {
   // No type fits P, so nothing is a Foo[P]. Comparing the Foo[P] of the

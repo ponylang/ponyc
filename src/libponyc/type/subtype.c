@@ -6912,33 +6912,30 @@ uint32_t integer_min_width(ast_t* type, int data_models)
   return ((data_models == 0) || ((data_models & narrow) != 0)) ? 32 : 64;
 }
 
-// The type parameters that a walk through their constraints has passed.
-typedef struct seen_typeparam_t
+// A type alias, and what `constructable` found in its declaration.
+typedef struct followed_alias_t
 {
-  ast_t* root;
-  struct seen_typeparam_t* prev;
-} seen_typeparam_t;
+  ast_t* def;
 
-static bool typeparam_seen(seen_typeparam_t* seen, ast_t* root)
+  // The alias's own type parameters that it got to.
+  astlist_t* params;
+
+  struct followed_alias_t* next;
+} followed_alias_t;
+
+// What a search of `constructable` followed. None of it made a type parameter
+// constructable, or the search would have ended.
+typedef struct constructable_search_t
 {
-  for(; seen != NULL; seen = seen->prev)
-  {
-    if(seen->root == root)
-      return true;
-  }
+  astlist_t* typeparams;
+  followed_alias_t* aliases;
+} constructable_search_t;
 
-  return false;
-}
+static bool declares_constructable(ast_t* typeparam,
+  constructable_search_t* search);
 
-// A type alias whose body a walk is in, and the reference to it. The reference
-// is itself in the body of `outer`, or in a constraint if that is NULL.
-typedef struct alias_use_t
-{
-  ast_t* ref;
-  struct alias_use_t* outer;
-} alias_use_t;
-
-static bool declares_constructable(ast_t* typeparam, seen_typeparam_t* seen);
+static bool typeargs_constructable(ast_t* ref, astlist_t* params,
+  followed_alias_t* in, constructable_search_t* search);
 
 // Whether `type` is written as a union in the source, even a redundant one that
 // has been reduced to one type. Only for a type parameter's written constraint
@@ -6950,12 +6947,14 @@ static bool written_as_union(ast_t* type)
     ast_checkflag(type, AST_FLAG_WRITTEN_AS_UNION);
 }
 
-// Whether `type`, written in a type parameter's constraint or in the body of
-// the alias that `use` refers to, makes the type parameter constructable. The
-// walk reads both where they are written: expanding an alias loses which types
-// were written as a union.
-static bool constructable(ast_t* type, alias_use_t* use,
-  seen_typeparam_t* seen)
+// Whether `type`, written in a type parameter's constraint or in the
+// declaration of the alias `in`, makes the type parameter constructable. A type
+// parameter of the alias itself gives false here and is added to `in->params`.
+// The caller has to check the type argument for it. The walk reads both where
+// they are written: expanding an alias loses which types were written as a
+// union.
+static bool constructable(ast_t* type, followed_alias_t* in,
+  constructable_search_t* search)
 {
   if((type == NULL) || written_as_union(type))
     return false;
@@ -6973,7 +6972,7 @@ static bool constructable(ast_t* type, alias_use_t* use,
 
       while(child != NULL)
       {
-        if(constructable(child, use, seen))
+        if(constructable(child, in, search))
           return true;
 
         child = ast_sibling(child);
@@ -7029,29 +7028,23 @@ static bool constructable(ast_t* type, alias_use_t* use,
     {
       ast_t* def = (ast_t*)ast_data(type);
 
-      if(use != NULL)
+      if(in != NULL)
       {
-        // The alias's own type parameter stands for the type argument.
-        ast_t* alias = (ast_t*)ast_data(use->ref);
-        int index = typeparam_root_index(ast_childidx(alias, 1),
-          typeparam_root(def));
+        ast_t* params = ast_childidx(in->def, 1);
+        int index = typeparam_root_index(params, typeparam_root(def));
 
         if(index >= 0)
         {
-          ast_t* arg = ast_childidx(ast_childidx(use->ref, 1), index);
+          ast_t* param = ast_childidx(params, index);
 
-          // A default is written in the alias's declaration, and can name the
-          // type parameters before it.
-          if(ast_checkflag(arg, AST_FLAG_DEFAULT_TYPEARG))
-            return constructable(
-              ast_childidx(ast_childidx(ast_childidx(alias, 1), index), 2),
-              use, seen);
+          if(astlist_find(in->params, param) == NULL)
+            in->params = astlist_push(in->params, param);
 
-          return constructable(arg, use->outer, seen);
+          return false;
         }
       }
 
-      return declares_constructable(def, seen);
+      return declares_constructable(def, search);
     }
 
     case TK_TYPEALIASREF:
@@ -7061,8 +7054,25 @@ static bool constructable(ast_t* type, alias_use_t* use,
       if((def == NULL) || (ast_id(def) != TK_TYPE))
         return false;
 
-      alias_use_t inner = {type, use};
-      return constructable(typealias_body(def), &inner, seen);
+      followed_alias_t* alias = search->aliases;
+
+      while((alias != NULL) && (alias->def != def))
+        alias = alias->next;
+
+      if(alias == NULL)
+      {
+        alias = POOL_ALLOC(followed_alias_t);
+        alias->def = def;
+        alias->params = NULL;
+        bool ok = constructable(typealias_body(def), alias, search);
+        alias->next = search->aliases;
+        search->aliases = alias;
+
+        if(ok)
+          return true;
+      }
+
+      return typeargs_constructable(type, alias->params, in, search);
     }
 
     default: {}
@@ -7072,20 +7082,64 @@ static bool constructable(ast_t* type, alias_use_t* use,
   return false;
 }
 
-static bool declares_constructable(ast_t* typeparam, seen_typeparam_t* seen)
+// Whether a type argument of `ref`, a reference to an alias, makes a type
+// parameter constructable. Only looks at the type arguments for `params`, which
+// are type parameters of the alias. `in` is as in `constructable`.
+static bool typeargs_constructable(ast_t* ref, astlist_t* params,
+  followed_alias_t* in, constructable_search_t* search)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+  bool ok = false;
+
+  for(; (params != NULL) && !ok; params = astlist_next(params))
+  {
+    ast_t* param = astlist_data(params);
+    ast_t* arg = ast_childidx(ast_childidx(ref, 1), ast_index(param));
+
+    if(!ast_checkflag(arg, AST_FLAG_DEFAULT_TYPEARG))
+    {
+      ok = constructable(arg, in, search);
+      continue;
+    }
+
+    // A default is written in the alias's declaration, and can name the type
+    // parameters before it.
+    followed_alias_t declaration = {def, NULL, NULL};
+    ok = constructable(ast_childidx(param, 2), &declaration, search) ||
+      typeargs_constructable(ref, declaration.params, in, search);
+    astlist_free(declaration.params);
+  }
+
+  return ok;
+}
+
+static bool declares_constructable(ast_t* typeparam,
+  constructable_search_t* search)
 {
   ast_t* root = typeparam_root(typeparam);
 
-  if((root == NULL) || typeparam_seen(seen, root))
+  if((root == NULL) || (astlist_find(search->typeparams, root) != NULL))
     return false;
 
-  seen_typeparam_t here = {root, seen};
-  return constructable(typeparam_written_constraint(root), NULL, &here);
+  search->typeparams = astlist_push(search->typeparams, root);
+  return constructable(typeparam_written_constraint(root), NULL, search);
 }
 
 bool is_constructable(ast_t* typeparam)
 {
-  return declares_constructable(typeparam, NULL);
+  constructable_search_t search = {NULL, NULL};
+  bool ok = declares_constructable(typeparam, &search);
+  astlist_free(search.typeparams);
+
+  while(search.aliases != NULL)
+  {
+    followed_alias_t* next = search.aliases->next;
+    astlist_free(search.aliases->params);
+    POOL_FREE(followed_alias_t, search.aliases);
+    search.aliases = next;
+  }
+
+  return ok;
 }
 
 void explain_not_constructable(ast_t* typeparam, pass_opt_t* opt)
@@ -7094,13 +7148,48 @@ void explain_not_constructable(ast_t* typeparam, pass_opt_t* opt)
     why_not_constructable);
 }
 
+// The type parameters that a walk through their constraints has passed.
+typedef struct seen_typeparam_t
+{
+  ast_t* root;
+  struct seen_typeparam_t* prev;
+} seen_typeparam_t;
+
+static bool typeparam_seen(seen_typeparam_t* seen, ast_t* root)
+{
+  for(; seen != NULL; seen = seen->prev)
+  {
+    if(seen->root == root)
+      return true;
+  }
+
+  return false;
+}
+
+// One search of guarantees_concrete.
+typedef struct concrete_search_t
+{
+  // The type parameters that the type can refer to, or NULL.
+  ast_t* siblings;
+
+  // The references to aliases and type parameters that gave false.
+  alias_memo_t* rejected;
+
+  // A type parameter wasn't followed, because the search is already inside its
+  // constraint. A reference that gave false because of that can give true
+  // somewhere else, so it isn't added to `rejected`.
+  bool stopped;
+} concrete_search_t;
+
+static bool reference_guarantees_concrete(ast_t* type,
+  concrete_search_t* search, seen_typeparam_t* seen, pass_opt_t* opt);
+
 // Whether is_concrete holds for every type argument that fits the constraint
 // `type`, so that a constructable type parameter can take it. A capability set
 // or a union of types that differ admits a union of concrete types, which isn't
-// concrete. `siblings` are the type parameters that `type` can refer to. For a
-// reference to one of them, its constraint in `siblings` is checked too. False
-// when it can't tell.
-static bool guarantees_concrete(ast_t* type, ast_t* siblings,
+// concrete. For a reference to a type parameter in `search->siblings`, its
+// constraint there is checked too. False when it can't tell.
+static bool guarantees_concrete(ast_t* type, concrete_search_t* search,
   seen_typeparam_t* seen, pass_opt_t* opt)
 {
   if(type == NULL)
@@ -7126,7 +7215,7 @@ static bool guarantees_concrete(ast_t* type, ast_t* siblings,
     case TK_ISECTTYPE:
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
-        if(guarantees_concrete(m, siblings, seen, opt))
+        if(guarantees_concrete(m, search, seen, opt))
           return true;
       }
       return false;
@@ -7135,7 +7224,7 @@ static bool guarantees_concrete(ast_t* type, ast_t* siblings,
     {
       ast_t* first = ast_child(type);
 
-      if(!guarantees_concrete(first, siblings, seen, opt))
+      if(!guarantees_concrete(first, search, seen, opt))
         return false;
 
       parts_check_t check = parts_check_start();
@@ -7147,33 +7236,6 @@ static bool guarantees_concrete(ast_t* type, ast_t* siblings,
       }
 
       return check.ok;
-    }
-
-    case TK_TYPEPARAMREF:
-    {
-      ast_t* def = (ast_t*)ast_data(type);
-
-      if(is_constructable(def))
-        return true;
-
-      ast_t* root = typeparam_root(def);
-
-      if((root == NULL) || typeparam_seen(seen, root))
-        return false;
-
-      seen_typeparam_t here = {root, seen};
-      int index = (siblings != NULL) ?
-        typeparam_root_index(siblings, root) : -1;
-
-      // The constraint in `siblings` is the declared one with more filled in.
-      // Checking both would double the work for each type parameter in a chain.
-      if(((index < 0) || (def != root)) &&
-        guarantees_concrete(ast_childidx(def, 1), siblings, &here, opt))
-        return true;
-
-      return (index >= 0) &&
-        guarantees_concrete(ast_childidx(ast_childidx(siblings, index), 1),
-          siblings, &here, opt);
     }
 
     case TK_ARROW:
@@ -7193,18 +7255,29 @@ static bool guarantees_concrete(ast_t* type, ast_t* siblings,
           break;
 
         default:
-          if(!guarantees_concrete(left, siblings, seen, opt))
+          if(!guarantees_concrete(left, search, seen, opt))
             return false;
       }
 
-      return guarantees_concrete(right, siblings, seen, opt);
+      return guarantees_concrete(right, search, seen, opt);
     }
 
+    case TK_TYPEPARAMREF:
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = counted_unfold(type);
-      bool ok = guarantees_concrete(unfolded, siblings, seen, opt);
-      ast_free_unattached(unfolded);
+      const void* ignored;
+
+      if(alias_memo_get(search->rejected, type, &ignored))
+        return false;
+
+      bool stopped = search->stopped;
+      search->stopped = false;
+      bool ok = reference_guarantees_concrete(type, search, seen, opt);
+
+      if(!ok && !search->stopped)
+        alias_memo_add(&search->rejected, type, NULL);
+
+      search->stopped = search->stopped || stopped;
       return ok;
     }
 
@@ -7214,19 +7287,84 @@ static bool guarantees_concrete(ast_t* type, ast_t* siblings,
   return false;
 }
 
+static bool constraint_gives_concrete(ast_t* def, concrete_search_t* search,
+  seen_typeparam_t* seen, pass_opt_t* opt)
+{
+  ast_t* constraint = ast_childidx(def, 1);
+
+  // A type parameter without a constraint has itself as its constraint. Any
+  // type fits it, wherever the search is, so this doesn't set `stopped`.
+  return !is_own_constraint(constraint, def) &&
+    guarantees_concrete(constraint, search, seen, opt);
+}
+
+static bool reference_guarantees_concrete(ast_t* type,
+  concrete_search_t* search, seen_typeparam_t* seen, pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = counted_unfold(type);
+    bool ok = guarantees_concrete(unfolded, search, seen, opt);
+    ast_free_unattached(unfolded);
+    return ok;
+  }
+
+  ast_t* def = (ast_t*)ast_data(type);
+
+  if(is_constructable(def))
+    return true;
+
+  ast_t* root = typeparam_root(def);
+
+  if(root == NULL)
+    return false;
+
+  if(typeparam_seen(seen, root))
+  {
+    search->stopped = true;
+    return false;
+  }
+
+  seen_typeparam_t here = {root, seen};
+  ast_t* siblings = search->siblings;
+  int index = (siblings != NULL) ?
+    typeparam_root_index(siblings, root) : -1;
+
+  // The constraint in `siblings` is the declared one with more filled in, so
+  // the declared one doesn't have to be checked too.
+  if(((index < 0) || (def != root)) &&
+    constraint_gives_concrete(def, search, &here, opt))
+    return true;
+
+  return (index >= 0) &&
+    constraint_gives_concrete(ast_childidx(siblings, index), search, &here,
+      opt);
+}
+
+static bool constraint_guarantees_concrete(ast_t* type, ast_t* siblings,
+  pass_opt_t* opt)
+{
+  concrete_search_t search = {siblings, NULL, false};
+  bool ok = guarantees_concrete(type, &search, NULL, opt);
+  alias_memo_free(search.rejected);
+  return ok;
+}
+
 bool admits_only_concrete(ast_t* type, pass_opt_t* opt)
 {
-  return guarantees_concrete(type, NULL, NULL, opt);
+  return constraint_guarantees_concrete(type, NULL, opt);
 }
 
 bool typeparam_constructable_agrees(ast_t* needs, ast_t* gives,
   ast_t* gives_constraint, ast_t* siblings, pass_opt_t* opt)
 {
   return !is_constructable(needs) || is_constructable(gives) ||
-    guarantees_concrete(gives_constraint, siblings, NULL, opt);
+    constraint_guarantees_concrete(gives_constraint, siblings, opt);
 }
 
-bool is_concrete(ast_t* type)
+// `seen` has the aliases that the search has followed. None of them is
+// concrete, or the search would have ended.
+static bool is_concrete_rec(ast_t* type, alias_memo_t** seen)
 {
   if(type == NULL)
     return false;
@@ -7243,7 +7381,7 @@ bool is_concrete(ast_t* type)
 
       while(child != NULL)
       {
-        if(is_concrete(child))
+        if(is_concrete_rec(child, seen))
           return true;
 
         child = ast_sibling(child);
@@ -7280,14 +7418,20 @@ bool is_concrete(ast_t* type)
       return is_constructable((ast_t*)ast_data(type));
 
     case TK_ARROW:
-      return is_concrete(ast_childidx(type, 1));
+      return is_concrete_rec(ast_childidx(type, 1), seen);
 
     case TK_TYPEALIASREF:
     {
+      const void* ignored;
+
+      if(alias_memo_get(*seen, type, &ignored))
+        return false;
+
       ast_t* unfolded = counted_unfold(type);
       if(unfolded == NULL)
         return false;
-      bool ok = is_concrete(unfolded);
+      alias_memo_add(seen, type, NULL);
+      bool ok = is_concrete_rec(unfolded, seen);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -7297,6 +7441,14 @@ bool is_concrete(ast_t* type)
 
   pony_assert(0);
   return false;
+}
+
+bool is_concrete(ast_t* type)
+{
+  alias_memo_t* seen = NULL;
+  bool ok = is_concrete_rec(type, &seen);
+  alias_memo_free(seen);
+  return ok;
 }
 
 bool has_isect(ast_t* type)
@@ -7465,14 +7617,10 @@ bool is_addressof_type(ast_t* def, pass_opt_t* opt)
     ast_has_annotation(def, ADDRESSOF_TYPE_ANNOTATION, opt->strtab);
 }
 
-bool is_bare(ast_t* type, pass_opt_t* opt)
+// `seen` has the aliases that the search has followed. None of them is bare, or
+// the search would have ended.
+static bool is_bare_rec(ast_t* type, alias_memo_t** seen, pass_opt_t* opt)
 {
-  // opt must be non-NULL: the TK_NOMINAL case interns "ponyint_bare" into
-  // opt->strtab. Lookup paths that deliberately pass opt == NULL to skip
-  // access-control checks must pass from == NULL instead (see genmatch.c), which
-  // keeps the checks off without starving the subtype machinery of a table.
-  pony_assert(opt != NULL);
-
   if(type == NULL)
     return false;
 
@@ -7485,7 +7633,7 @@ bool is_bare(ast_t* type, pass_opt_t* opt)
       ast_t* child = ast_child(type);
       while(child != NULL)
       {
-        if(is_bare(child, opt))
+        if(is_bare_rec(child, seen, opt))
           return true;
 
         child = ast_sibling(child);
@@ -7503,14 +7651,20 @@ bool is_bare(ast_t* type, pass_opt_t* opt)
     }
 
     case TK_ARROW:
-      return is_bare(ast_childidx(type, 1), opt);
+      return is_bare_rec(ast_childidx(type, 1), seen, opt);
 
     case TK_TYPEALIASREF:
     {
+      const void* ignored;
+
+      if(alias_memo_get(*seen, type, &ignored))
+        return false;
+
       ast_t* unfolded = counted_unfold(type);
       if(unfolded == NULL)
         return false;
-      bool ok = is_bare(unfolded, opt);
+      alias_memo_add(seen, type, NULL);
+      bool ok = is_bare_rec(unfolded, seen, opt);
       ast_free_unattached(unfolded);
       return ok;
     }
@@ -7527,6 +7681,20 @@ bool is_bare(ast_t* type, pass_opt_t* opt)
 
   pony_assert(0);
   return false;
+}
+
+bool is_bare(ast_t* type, pass_opt_t* opt)
+{
+  // opt must be non-NULL: is_bare_rec interns "ponyint_bare" into
+  // opt->strtab. Lookup paths that deliberately pass opt == NULL to skip
+  // access-control checks must pass from == NULL instead (see genmatch.c), which
+  // keeps the checks off without starving the subtype machinery of a table.
+  pony_assert(opt != NULL);
+
+  alias_memo_t* seen = NULL;
+  bool ok = is_bare_rec(type, &seen, opt);
+  alias_memo_free(seen);
+  return ok;
 }
 
 union_member_t type_union_member(ast_t* type, pass_opt_t* opt)

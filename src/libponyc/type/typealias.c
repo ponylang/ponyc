@@ -1067,7 +1067,7 @@ ast_t* typealias_unrename(ast_t* typealiasref)
 
 typedef struct alias_memo_entry_t
 {
-  ast_t* ref;
+  ast_t* type;
   size_t hash;
   const void* result;
 } alias_memo_entry_t;
@@ -1079,12 +1079,12 @@ static size_t memo_entry_hash(alias_memo_entry_t* e)
 
 static bool memo_entry_cmp(alias_memo_entry_t* a, alias_memo_entry_t* b)
 {
-  return (a->hash == b->hash) && type_same_tree(a->ref, b->ref);
+  return (a->hash == b->hash) && type_same_tree(a->type, b->type);
 }
 
 static void memo_entry_free(alias_memo_entry_t* e)
 {
-  ast_free(e->ref);
+  ast_free(e->type);
   POOL_FREE(alias_memo_entry_t, e);
 }
 
@@ -1104,17 +1104,14 @@ alias_memo_t* alias_memo_create()
   return memo;
 }
 
-bool alias_memo_get(alias_memo_t* memo, ast_t* ref, const void** result)
+bool alias_memo_get(alias_memo_t* memo, ast_t* type, const void** result)
 {
-  pony_assert((ast_id(ref) == TK_TYPEALIASREF) ||
-    (ast_id(ref) == TK_TYPEPARAMREF));
-
   if(memo == NULL)
     return false;
 
   alias_memo_entry_t key;
-  key.ref = ref;
-  key.hash = type_tree_hash(ref);
+  key.type = type;
+  key.hash = type_tree_hash(type);
   size_t index = HASHMAP_UNKNOWN;
   alias_memo_entry_t* e = alias_memo_map_get(&memo->map, &key, &index);
 
@@ -1125,13 +1122,11 @@ bool alias_memo_get(alias_memo_t* memo, ast_t* ref, const void** result)
   return true;
 }
 
-void alias_memo_put(alias_memo_t* memo, ast_t* ref, const void* result)
+void alias_memo_put(alias_memo_t* memo, ast_t* type, const void* result)
 {
-  pony_assert((ast_id(ref) == TK_TYPEALIASREF) ||
-    (ast_id(ref) == TK_TYPEPARAMREF));
   alias_memo_entry_t* e = POOL_ALLOC(alias_memo_entry_t);
-  e->ref = ast_dup(ref);
-  e->hash = type_tree_hash(ref);
+  e->type = ast_dup(type);
+  e->hash = type_tree_hash(type);
   e->result = result;
   e = alias_memo_map_put(&memo->map, e);
 
@@ -1139,12 +1134,12 @@ void alias_memo_put(alias_memo_t* memo, ast_t* ref, const void* result)
     memo_entry_free(e);
 }
 
-void alias_memo_add(alias_memo_t** memo, ast_t* ref, const void* result)
+void alias_memo_add(alias_memo_t** memo, ast_t* type, const void* result)
 {
   if(*memo == NULL)
     *memo = alias_memo_create();
 
-  alias_memo_put(*memo, ref, result);
+  alias_memo_put(*memo, type, result);
 }
 
 void alias_memo_free(alias_memo_t* memo)
@@ -1155,7 +1150,6 @@ void alias_memo_free(alias_memo_t* memo)
   alias_memo_map_destroy(&memo->map);
   POOL_FREE(alias_memo_t, memo);
 }
-
 
 bool typealias_unfolding(ast_t* typealiasref)
 {

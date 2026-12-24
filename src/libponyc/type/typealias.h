@@ -245,34 +245,34 @@ bool type_same_tree_hooked(ast_t* a, ast_t* b, const type_tree_hook_t* hook);
 size_t type_tree_hash_hooked(ast_t* ast, const type_tree_hook_t* hook);
 
 /**
- * Results of a search through references to aliases and type parameters, one
- * for each distinct reference. Two references are the same when they have the
- * same definition, type arguments, capability and `^`/`!`, so they stand for
- * the same type. A search whose result for a reference depends only on the
- * reference can record it here and look at each distinct reference once.
+ * Results of a search through types, one for each distinct type. Two types are
+ * the same when type_same_tree is true for them. Two references to aliases or
+ * type parameters are then the same when they have the same definition, type
+ * arguments, capability and `^`/`!`, so they stand for the same type. A search
+ * whose result for a type depends only on the type can record it here and look
+ * at each distinct type once.
  */
 typedef struct alias_memo_t alias_memo_t;
 
 alias_memo_t* alias_memo_create();
 
 /**
- * If `memo` holds a result for a reference written the same as `ref`, write it
- * to `*result` and return true. Otherwise return false. A NULL `memo` holds
- * nothing.
+ * If `memo` holds a result for the same type as `type`, write it to `*result`
+ * and return true. Otherwise return false. A NULL `memo` holds nothing.
  */
-bool alias_memo_get(alias_memo_t* memo, ast_t* ref, const void** result);
+bool alias_memo_get(alias_memo_t* memo, ast_t* type, const void** result);
 
 /**
- * Record `result` for `ref`, in place of an earlier one. The memo keeps a copy
- * of the reference.
+ * Record `result` for `type`, in place of an earlier one. The memo keeps a copy
+ * of the type.
  */
-void alias_memo_put(alias_memo_t* memo, ast_t* ref, const void* result);
+void alias_memo_put(alias_memo_t* memo, ast_t* type, const void* result);
 
 /**
  * The same as alias_memo_put, for a memo that is NULL until it has a result.
  * Creates the memo when `*memo` is NULL.
  */
-void alias_memo_add(alias_memo_t** memo, ast_t* ref, const void* result);
+void alias_memo_add(alias_memo_t** memo, ast_t* type, const void* result);
 
 /**
  * Free `memo`, or do nothing when it's NULL.
