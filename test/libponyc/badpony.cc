@@ -7181,6 +7181,85 @@ TEST_F(BadPonyTest, ExportAnnotationOnAliasOfUnionTypeAlias)
     "only type aliases for a single concrete type can be exported");
 }
 
+TEST_F(BadPonyTest, ExportAnnotationOnAliasOfUnionUnderViewpoint)
+{
+  const char* src =
+    "class val Foo\n"
+    "  fun val get(): I64 => 42\n"
+
+    "class val Bar\n"
+    "  fun val get(): I64 => 43\n"
+
+    "type \\c_api\\ Either is val->(Foo | Bar)\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "only type aliases for a single concrete type can be exported");
+}
+
+TEST_F(BadPonyTest, ExportAnnotationOnAliasOfUnionTypeAliasUnderViewpoint)
+{
+  const char* src =
+    "class val Foo\n"
+    "  fun val get(): I64 => 42\n"
+
+    "class val Bar\n"
+    "  fun val get(): I64 => 43\n"
+
+    "type Either is (Foo | Bar)\n"
+    "type \\c_api\\ Exported is val->Either\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "only type aliases for a single concrete type can be exported");
+}
+
+TEST_F(BadPonyTest, ExportAnnotationOnAliasOfNumberUnderViewpoint)
+{
+  const char* src =
+    "type \\c_api\\ Count is val->U8\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "can't be for a number or Bool");
+}
+
+TEST_F(BadPonyTest, ExportAnnotationOnAliasOfTraitUnderViewpoint)
+{
+  const char* src =
+    "trait val Foo\n"
+    "  fun val get(): I64\n"
+
+    "type \\c_api\\ Exported is val->Foo\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "must refer to a class, primitive, struct, or actor, not a trait");
+}
+
+TEST_F(BadPonyTest, ExportAnnotationOnAliasOfTypeUnderTagViewpoint)
+{
+  const char* src =
+    "class val Foo\n"
+    "  fun val get(): I64 => 42\n"
+
+    "type \\c_api\\ Exported is tag->Foo\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    "only type aliases for a single concrete type can be exported");
+}
+
 TEST_F(BadPonyTest, ExportAnnotationOnAliasOfTraitTypeAlias)
 {
   const char* src =

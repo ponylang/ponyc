@@ -9,6 +9,7 @@
 #include "../pkg/package.h"
 #include "../pkg/platformfuns.h"
 #include "../type/assemble.h"
+#include "../type/typealias.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <string.h>
@@ -1852,9 +1853,9 @@ static bool check_annotation_location(pass_opt_t* opt, ast_t* ast,
         return false;
       }
 
-      ast_t* prov_child = ast_child(provides);
+      ast_t* target = typealias_body_under_viewpoint(parent);
 
-      if(prov_child == NULL || ast_id(prov_child) != TK_NOMINAL)
+      if((target == NULL) || (ast_id(target) != TK_NOMINAL))
       {
         ast_error(opt->check.errors, loc,
           "only type aliases for a single concrete type can be exported");
