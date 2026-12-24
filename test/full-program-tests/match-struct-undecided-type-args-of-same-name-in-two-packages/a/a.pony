@@ -1,6 +1,9 @@
 use "../p"
 
-type Two is (A | Box[(A | Box[Two])])
+interface Grow[A]
+  fun f(): Grow[W[A]]
+
+type Two is Grow[U8]
 
 primitive CallA
   fun apply(): String =>

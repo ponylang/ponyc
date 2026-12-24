@@ -1,5 +1,4 @@
-class val A
-class val Box[T]
+class W[A]
 
 struct S[T]
   var n: U8 = 7

@@ -12,11 +12,13 @@
 #include "../pass/sugar.h"
 #include "../pass/timing.h"
 #include "../pkg/ifdef.h"
+#include "../pkg/package.h"
 #include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/lookup.h"
 #include "../type/reify.h"
 #include "../type/subtype.h"
+#include "../type/subtype_cache.h"
 #include "../type/typealias.h"
 #include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
@@ -95,6 +97,9 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
 static reach_type_t* add_type(reach_t* r, ast_t* type, pass_opt_t* opt);
 static reach_type_t* add_stored_type(reach_t* r, ast_t* type,
+  pass_opt_t* opt);
+
+static reach_type_t* add_unused_type(reach_t* r, ast_t* type,
   pass_opt_t* opt);
 
 static bool use_specialization(deferred_reification_t* fun, pass_opt_t* opt);
@@ -587,13 +592,13 @@ static reach_method_name_t* add_method_name(reach_type_t* t, const char* name,
 }
 
 static void set_param_type(reach_t* r, reach_param_t* param, ast_t* type,
-  pass_opt_t* opt)
+  bool used, pass_opt_t* opt)
 {
   // A type that is combined from several methods can be a new union.
   type_use_words(&type);
   ast_set_scope(type, NULL);
   param->ast = type;
-  param->type = add_type(r, type, opt);
+  param->type = used ? add_type(r, type, opt) : add_unused_type(r, type, opt);
   param->cap = TK_REF;
 
   // Unfold to get the concrete type's cap.
@@ -608,9 +613,15 @@ static void set_param_type(reach_t* r, reach_param_t* param, ast_t* type,
     ast_free_unattached(unfolded);
 }
 
-static void set_method_types(reach_t* r, reach_method_t* m,
+// `t` is the type that has the method.
+static void set_method_types(reach_t* r, reach_type_t* t, reach_method_t* m,
   pass_opt_t* opt)
 {
+  // A bare lambda type has its method even if nothing calls it. A call uses the
+  // types of its arguments and its result, and a bare lambda uses the types of
+  // its own method.
+  bool used = (m->cap != TK_AT) || (t->underlying != TK_INTERFACE);
+
   ast_t* params = ast_childidx(m->fun->ast, 3);
   ast_t* result = ast_sibling(params);
 
@@ -629,13 +640,14 @@ static void set_method_types(reach_t* r, reach_method_t* m,
     {
       m->params[i].name = ast_name(ast_child(param));
       set_param_type(r, &m->params[i],
-        deferred_reify(m->fun, ast_type(param), opt), opt);
+        deferred_reify(m->fun, ast_type(param), opt), used, opt);
       ++i;
     }
   }
 
   ast_t* r_result = deferred_reify(m->fun, result, opt);
-  m->result = add_type(r, r_result, opt);
+  m->result = used ? add_type(r, r_result, opt) :
+    add_unused_type(r, r_result, opt);
   ast_free_unattached(r_result);
 }
 
@@ -1295,7 +1307,8 @@ static void set_combined_types(reach_t* r, reach_method_t* m, callable_t* list,
     for(size_t i = 0; i < m->param_count; i++)
     {
       m->params[i].name = ast_name(ast_child(param));
-      set_param_type(r, &m->params[i], ast_dup(ast_childidx(param, 1)), opt);
+      set_param_type(r, &m->params[i], ast_dup(ast_childidx(param, 1)), true,
+        opt);
       param = ast_sibling(param);
     }
   }
@@ -2038,10 +2051,11 @@ static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
       add_rmethod_to_cached_subtypes(r, t, n, m,
         member_rejects_typeargs(t, n, m, opt), opt);
 
-      // A subtype check on recursive generic types can fail for a type that
-      // satisfies the intersection. So give m to the subtypes of each member
-      // too. They include types that don't satisfy the other members, where
-      // genfun_forward makes a trap if it can't forward m.
+      // A subtype check can fail for a type that satisfies the intersection,
+      // such as one with an iso^ type argument that has the same name as one
+      // with an iso. So give m to the subtypes of each member too. They include
+      // types that don't satisfy the other members, where genfun_forward makes
+      // a trap if it can't forward m.
       for(ast_t* child = ast_child(t->ast_cap); child != NULL;
         child = ast_sibling(child))
       {
@@ -2058,7 +2072,7 @@ static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
 
         deferred_reify_free(find);
 
-        reach_type_t* member = add_type(r, child, opt);
+        reach_type_t* member = add_unused_type(r, child, opt);
         bool member_rejects = rejects_typeargs(member->ast, n, m, opt);
         add_rmethod_to_subtype(r, member, n, m, member_rejects, opt);
         add_rmethod_to_cached_subtypes(r, member, n, m, member_rejects, opt);
@@ -2071,44 +2085,90 @@ static void add_rmethod_to_subtypes(reach_t* r, reach_type_t* t,
   }
 }
 
-static bool evaluate_guard(deferred_reification_t* fun, ast_t* guard,
+// Whether `sub` is a subtype of `super` in an iftype condition. If the check
+// has no answer, the result is false and `*undecided` is set to `sub`, unless
+// something is there already.
+static bool iftype_holds(deferred_reification_t* fun, ast_t* sub, ast_t* super,
+  ast_t** undecided, pass_opt_t* opt)
+{
+  ast_t* r_sub = deferred_reify_keep_isects(fun, sub, opt);
+  ast_t* r_super = deferred_reify_keep_isects(fun, super, opt);
+  bool stopped = false;
+  bool holds = is_subtype_constraint_noting_guard(r_sub, r_super, &stopped,
+    opt);
+
+  if(stopped && (*undecided == NULL))
+    *undecided = sub;
+
+  ast_free_unattached(r_sub);
+  ast_free_unattached(r_super);
+  return holds;
+}
+
+// Reports an iftype condition without an answer. Each answer would run
+// different code. Reach can come to one condition many times, so this is only
+// for the first error.
+static void report_undecided_iftype(deferred_reification_t* fun, ast_t* sub,
   pass_opt_t* opt)
+{
+  if(errors_get_count(opt->check.errors) > 0)
+    return;
+
+  ast_t* r_sub = deferred_reify_keep_isects(fun, sub, opt);
+  ast_t* r_super = deferred_reify_keep_isects(fun, ast_sibling(sub), opt);
+  ast_error(opt->check.errors, sub,
+    "cannot decide whether %s is a subtype of %s in this iftype condition",
+    ast_print_type(r_sub, opt->strtab), ast_print_type(r_super, opt->strtab));
+  ast_error_continue(opt->check.errors, sub,
+    "the comparison never ends, takes too many steps, or depends on its own "
+    "result");
+  ast_free_unattached(r_sub);
+  ast_free_unattached(r_super);
+}
+
+// Whether a guard holds. If it has no answer, the result is false and
+// `*undecided` is set to the subject of a clause without an answer. Otherwise,
+// `*undecided` doesn't change.
+static bool evaluate_guard(deferred_reification_t* fun, ast_t* guard,
+  ast_t** undecided, pass_opt_t* opt)
 {
   switch(ast_id(guard))
   {
     case TK_IFTYPEGUARD:
     {
       AST_GET_CHILDREN(guard, subtype, supertype);
-      ast_t* r_sub = deferred_reify_keep_isects(fun, subtype, opt);
-      ast_t* r_super = deferred_reify_keep_isects(fun, supertype, opt);
-
-      bool matches = is_subtype_constraint(r_sub, r_super, NULL, opt);
-      ast_free_unattached(r_sub);
-      ast_free_unattached(r_super);
-      return matches;
+      return iftype_holds(fun, subtype, supertype, undecided, opt);
     }
 
     case TK_IFTYPEGUARD_AND:
-    {
-      ast_t* child = ast_child(guard);
-      while(child != NULL)
-      {
-        if(!evaluate_guard(fun, child, opt))
-          return false;
-        child = ast_sibling(child);
-      }
-      return true;
-    }
-
     case TK_IFTYPEGUARD_OR:
     {
-      ast_t* child = ast_child(guard);
-      while(child != NULL)
+      // One clause that fails decides an `and`, and one that holds an `or`,
+      // whatever the others are.
+      bool decisive = ast_id(guard) == TK_IFTYPEGUARD_OR;
+      ast_t* first = NULL;
+
+      for(ast_t* child = ast_child(guard); child != NULL;
+        child = ast_sibling(child))
       {
-        if(evaluate_guard(fun, child, opt))
-          return true;
-        child = ast_sibling(child);
+        ast_t* child_undecided = NULL;
+        bool holds = evaluate_guard(fun, child, &child_undecided, opt);
+
+        if(child_undecided == NULL)
+        {
+          if(holds == decisive)
+            return decisive;
+        } else if(first == NULL) {
+          first = child_undecided;
+        }
       }
+
+      if(first == NULL)
+        return !decisive;
+
+      if(*undecided == NULL)
+        *undecided = first;
+
       return false;
     }
 
@@ -2133,6 +2193,7 @@ static ast_t* select_specialization(deferred_reification_t* fun,
   {
     ast_t* guard = ast_childidx(spec, 5);
     ast_t* spec_typeparams = ast_childidx(spec, 2);
+    ast_t* undecided = NULL;
     bool matches;
 
     if((fun->method_typeargs != NULL) &&
@@ -2143,12 +2204,19 @@ static ast_t* select_specialization(deferred_reification_t* fun,
       // the guard's references resolve to the concrete type arguments.
       deferred_reification_t* spec_fun = deferred_reify_dup_for(fun,
         spec_typeparams, fun->method_typeargs, opt);
-      matches = evaluate_guard(spec_fun, guard, opt);
+      matches = evaluate_guard(spec_fun, guard, &undecided, opt);
+
+      if(undecided != NULL)
+        report_undecided_iftype(spec_fun, undecided, opt);
+
       deferred_reify_free(spec_fun);
     }
     else
     {
-      matches = evaluate_guard(fun, guard, opt);
+      matches = evaluate_guard(fun, guard, &undecided, opt);
+
+      if(undecided != NULL)
+        report_undecided_iftype(fun, undecided, opt);
     }
 
     if(matches)
@@ -2308,7 +2376,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
       if(bare && !list->combined)
       {
         m->noalloc = ast_has_annotation(m->fun->ast, "noalloc", opt->strtab);
-        set_method_types(r, m, opt);
+        set_method_types(r, t, m, opt);
 
         // m->fun can be ordinary, but then no object has m.
         m->partial = false;
@@ -2390,7 +2458,7 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
 
     m->fun = fun;
     m->noalloc = ast_has_annotation(fun->ast, "noalloc", opt->strtab);
-    set_method_types(r, m, opt);
+    set_method_types(r, t, m, opt);
   }
 
   make_mangled_name(m, opt);
@@ -2599,8 +2667,12 @@ typedef struct reach_pending_pair_t
   reach_type_t* concrete;
   reach_type_t* abstract;
 
-  // The recursion-divergence guard stopped the check of their ASTs.
+  // Only the recursion-divergence guard stopped the check of their ASTs.
   bool stopped;
+
+  // Whether that check, or the one of is_subtype_for_calls, has no answer.
+  bool undecided;
+  bool calls_undecided;
 
   // The result of is_subtype_for_calls.
   bool calls;
@@ -2702,10 +2774,10 @@ static bool asts_for_calls(bool ephemeral, ast_t** sub_ast, ast_t** super_ast,
 // differ only in those ^, such as G[String iso] and G[String iso^]. A trait can
 // be a supertype of only one of those, and the program can use that one after
 // reach checks the ASTs of the two reach types. This misses a pair that needs
-// the ^ in one place and not in another. If the result is false because the
-// recursion-divergence guard stopped a check, `*stopped` is set to true.
+// the ^ in one place and not in another. If the result is false because a check
+// has no answer, `*undecided` is set to true.
 static bool is_subtype_for_calls(reach_type_t* sub, reach_type_t* super,
-  bool* stopped, pass_opt_t* opt)
+  bool* undecided, pass_opt_t* opt)
 {
   for(int i = 0; i < 2; i++)
   {
@@ -2715,13 +2787,12 @@ static bool is_subtype_for_calls(reach_type_t* sub, reach_type_t* super,
     if(!asts_for_calls(i == 1, &sub_ast, &super_ast, sub, super))
       continue;
 
-    bool this_stopped = false;
+    bool this_undecided = false;
 
-    if(is_subtype_noting_expansive_guard(sub_ast, super_ast, &this_stopped,
-      opt))
+    if(is_subtype_noting_guard(sub_ast, super_ast, &this_undecided, opt))
       return true;
 
-    *stopped = *stopped || this_stopped;
+    *undecided = *undecided || this_undecided;
   }
 
   return false;
@@ -2730,66 +2801,33 @@ static bool is_subtype_for_calls(reach_type_t* sub, reach_type_t* super,
 // Whether a type that the program uses with the reach type `sub` is a subtype
 // of one that it uses with the reach type `super`. They share a descriptor with
 // the others of the same reach type, so the answer is for all of them. If the
-// result is false because the recursion-divergence guard stopped a check,
-// `*stopped` is set to true.
+// result is false because a check has no answer, `*undecided` is set to true.
 static bool is_subtype_as_used(reach_type_t* sub, reach_type_t* super,
-  bool* stopped, pass_opt_t* opt)
+  bool* undecided, pass_opt_t* opt)
 {
   reach_spelling_t sub_first = {sub->ast, NULL, sub->spellings};
   reach_spelling_t super_first = {super->ast, NULL, super->spellings};
-  bool any_stopped = false;
+  bool any_undecided = false;
 
   for(reach_spelling_t* a = &sub_first; a != NULL; a = a->next)
   {
     for(reach_spelling_t* b = &super_first; b != NULL; b = b->next)
     {
-      bool this_stopped = false;
+      bool this_undecided = false;
 
-      if(is_subtype_noting_expansive_guard(a->ast, b->ast, &this_stopped, opt))
+      if(is_subtype_noting_guard(a->ast, b->ast, &this_undecided, opt))
         return true;
 
-      any_stopped = any_stopped || this_stopped;
+      any_undecided = any_undecided || this_undecided;
     }
   }
 
-  *stopped = any_stopped;
+  *undecided = any_undecided;
   return false;
 }
 
-// Two kinds of pairs go on r->pending, for reach_finish to add an edge later.
-// A pair whose check stopped solely due to the recursion-divergence guard
-// (never a non-monotone boundary or indeterminate iftype guard) is retried via
-// provides-list transitivity. A pair that is a subtype only for calls has to
-// wait: its methods can name types that the rest of the program names with
-// another ^, and the program can use the types that match later. A struct is
-// never a subtype of an abstract type, even one it lists after `is`, so its
-// pairs don't go there.
-static void check_subtype_edge(reach_t* r, reach_type_t* abstract,
-  reach_type_t* concrete, pass_opt_t* opt)
+static void add_pending_pair(reach_t* r, reach_pending_pair_t pair)
 {
-  reach_pending_pair_t pair = {concrete, abstract, false, false};
-
-  if(is_subtype_noting_expansive_guard(concrete->ast, abstract->ast,
-    &pair.stopped, opt))
-  {
-    add_subtype_edge(r, abstract, concrete, EDGE_MATCH, opt);
-    return;
-  }
-
-  if(concrete->underlying == TK_STRUCT)
-    return;
-
-  bool used_stopped = false;
-  bool calls_stopped = false;
-
-  if(is_subtype_as_used(concrete, abstract, &used_stopped, opt))
-    add_subtype_edge(r, abstract, concrete, EDGE_SPELLING, opt);
-  else
-    pair.calls = is_subtype_for_calls(concrete, abstract, &calls_stopped, opt);
-
-  if(!pair.stopped && !pair.calls && !calls_stopped)
-    return;
-
   if(r->pending_count == r->pending_size)
   {
     size_t old_size = r->pending_size * sizeof(reach_pending_pair_t);
@@ -2801,6 +2839,51 @@ static void check_subtype_edge(reach_t* r, reach_type_t* abstract,
   }
 
   r->pending[r->pending_count++] = pair;
+}
+
+// Two kinds of pairs go on r->pending, for reach_finish. A pair whose check has
+// no answer is retried via provides-list transitivity. A match uses the result
+// only if the check stopped solely due to the recursion-divergence guard (never
+// a non-monotone boundary or indeterminate iftype guard). If the pair still has
+// no answer, it's an error when the program uses both types. A pair that is a
+// subtype only for calls has to wait: its methods can name types that the rest
+// of the program names with another ^, and the program can use the types that
+// match later. A struct is never a subtype of an abstract type, even one it
+// lists after `is`, so its pairs don't go there.
+static void check_subtype_edge(reach_t* r, reach_type_t* abstract,
+  reach_type_t* concrete, pass_opt_t* opt)
+{
+  reach_pending_pair_t pair = {concrete, abstract, false, false, false, false};
+  bool expansive = false;
+  bool other = false;
+
+  if(is_subtype_noting_stops(concrete->ast, abstract->ast, &expansive, &other,
+    opt))
+  {
+    add_subtype_edge(r, abstract, concrete, EDGE_MATCH, opt);
+    return;
+  }
+
+  if(concrete->underlying == TK_STRUCT)
+    return;
+
+  bool used_undecided = false;
+  pair.stopped = expansive && !other;
+  pair.undecided = expansive || other;
+
+  if(is_subtype_as_used(concrete, abstract, &used_undecided, opt))
+  {
+    add_subtype_edge(r, abstract, concrete, EDGE_SPELLING, opt);
+  } else {
+    pair.undecided = pair.undecided || used_undecided;
+    pair.calls = is_subtype_for_calls(concrete, abstract, &pair.calls_undecided,
+      opt);
+  }
+
+  if(!pair.undecided && !pair.calls && !pair.calls_undecided)
+    return;
+
+  add_pending_pair(r, pair);
 }
 
 static void add_types_to_trait(reach_t* r, reach_type_t* t,
@@ -2896,7 +2979,7 @@ static void add_types_to_trait(reach_t* r, reach_type_t* t,
           reach_ct_subtype_check_calls++;
 #endif
           // Use the same typeid.
-          if(is_eqtype(t->ast, t2->ast, NULL, opt))
+          if(is_eqtype_short(t->ast, t2->ast, opt))
             t->type_id = t2->type_id;
         }
         break;
@@ -2908,7 +2991,7 @@ static void add_types_to_trait(reach_t* r, reach_type_t* t,
         reach_ct_subtype_check_calls++;
 #endif
         // Use the same typeid.
-        if(is_eqtype(t->ast, t2->ast, NULL, opt))
+        if(is_eqtype_short(t->ast, t2->ast, opt))
           t->type_id = t2->type_id;
         break;
 
@@ -2973,8 +3056,15 @@ static void add_special(reach_t* r, reach_type_t* t, ast_t* type,
       case TK_NEW:
       case TK_FUN:
       case TK_BE:
+      {
+        // This isn't a use of the type. Something else in the program has to
+        // create the value that the runtime calls the method on, and
+        // genprim_reachable_init reaches these methods of a primitive.
+        bool used = t->used;
         reachable_method(r, NULL, t->ast, special, NULL, opt);
+        t->used = used;
         break;
+      }
 
       default: {}
     }
@@ -3070,7 +3160,7 @@ static void add_fields(reach_t* r, reach_type_t* t, pass_opt_t* opt)
           opt, true);
         type_use_words(&t->fields[index].ast);
         ast_setpos(t->fields[index].ast, NULL, ast_line(name), ast_pos(name));
-        t->fields[index].type = add_type(r, type, opt);
+        t->fields[index].type = add_unused_type(r, type, opt);
 
         if(embed && !has_finaliser && !needs_finaliser)
           needs_finaliser = embed_has_finaliser(type, str_final);
@@ -3461,7 +3551,7 @@ static void add_union_member(reach_t* r, ast_t* type, pass_opt_t* opt)
 {
   if(!is_left_out(type, opt))
   {
-    add_type(r, type, opt);
+    add_unused_type(r, type, opt);
   } else if(ast_id(type) == TK_TUPLETYPE) {
     for(ast_t* child = ast_child(type); child != NULL;
       child = ast_sibling(child))
@@ -3568,7 +3658,7 @@ static reach_type_t* add_tuple(reach_t* r, ast_t* type, pass_opt_t* opt)
     {
       t->fields[index].ast = ast_dup(child);
     }
-    t->fields[index].type = add_type(r, child, opt);
+    t->fields[index].type = add_unused_type(r, child, opt);
     t->fields[index].embed = false;
     index++;
 
@@ -3729,11 +3819,19 @@ static void add_spelling_edges(reach_t* r, reach_type_t* t, pass_opt_t* opt)
   {
     reach_type_t* abstract = abstract_t ? t : others[i];
     reach_type_t* concrete = abstract_t ? others[i] : t;
-    bool stopped = false;
+    bool undecided = false;
 
-    if(!reach_matches(abstract, concrete) &&
-      is_subtype_as_used(concrete, abstract, &stopped, opt))
+    if(reach_matches(abstract, concrete))
+      continue;
+
+    if(is_subtype_as_used(concrete, abstract, &undecided, opt))
+    {
       add_subtype_edge(r, abstract, concrete, EDGE_SPELLING, opt);
+    } else if(undecided) {
+      reach_pending_pair_t pair = {concrete, abstract, false, true, false,
+        false};
+      add_pending_pair(r, pair);
+    }
   }
 
   free_items(others, count);
@@ -3849,7 +3947,7 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
 
   while(typearg != NULL)
   {
-    add_type(r, typearg, opt);
+    add_unused_type(r, typearg, opt);
     typearg = ast_sibling(typearg);
   }
 
@@ -3947,7 +4045,7 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
   return t;
 }
 
-static reach_type_t* add_type(reach_t* r, ast_t* type, pass_opt_t* opt)
+static reach_type_t* add_unused_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 {
   // A type from deferred_reify has its words already. A type argument, a
   // combined result and the type of a C function don't.
@@ -3976,7 +4074,7 @@ static reach_type_t* add_stored_type(reach_t* r, ast_t* type, pass_opt_t* opt)
       ast_t* unfolded = typealias_unfold(type);
       pony_assert(unfolded != NULL);
 
-      reach_type_t* result = add_type(r, unfolded, opt);
+      reach_type_t* result = add_unused_type(r, unfolded, opt);
       ast_free_unattached(unfolded);
       return result;
     }
@@ -3986,6 +4084,16 @@ static reach_type_t* add_stored_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   }
 
   return NULL;
+}
+
+static reach_type_t* add_type(reach_t* r, ast_t* type, pass_opt_t* opt)
+{
+  reach_type_t* t = add_unused_type(r, type, opt);
+
+  if(t != NULL)
+    t->used = true;
+
+  return t;
 }
 
 // The type that the type checker gave `pattern` in the type of its case
@@ -4430,16 +4538,15 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
           ast_free_unattached(type);
         }
 
-        ast_t* r_sub = deferred_reify_keep_isects(reify, sub, opt);
-        ast_t* r_super = deferred_reify_keep_isects(reify, super, opt);
+        ast_t* undecided = NULL;
 
-        if(is_subtype_constraint(r_sub, r_super, NULL, opt))
+        if(iftype_holds(reify, sub, super, &undecided, opt))
           stack = ponyint_stack_push(stack, left);
         else
           stack = ponyint_stack_push(stack, right);
 
-        ast_free_unattached(r_sub);
-        ast_free_unattached(r_super);
+        if(undecided != NULL)
+          report_undecided_iftype(reify, undecided, opt);
 
         traverse_children = false;
         break;
@@ -4663,6 +4770,7 @@ void reach_free(reach_t* r)
   reach_instrument_report(r);
 #endif
 
+  subtype_kept_stop();
   type_identities_free(r->identities);
   reach_type_cache_destroy(&r->concretes);
   reach_type_cache_destroy(&r->traits);
@@ -4680,6 +4788,10 @@ void reach(reach_t* r, ast_t* type, const char* name, ast_t* typeargs,
   pass_opt_t* opt)
 {
   pass_timers_start(opt->timers, PASS_TIMERS_PROGRAM_MOD, pass_name(PASS_REACH));
+
+  // A large program has millions of checks here. Almost all of them end after a
+  // few parts, and to find such an answer again is faster than to look it up.
+  subtype_kept_start(32);
   reachable_method(r, NULL, type, name, typeargs, opt);
   handle_method_stack(r, opt);
   pass_timers_stop(opt->timers, PASS_TIMERS_PROGRAM_MOD, pass_name(PASS_REACH));
@@ -4993,7 +5105,7 @@ static reach_method_t* method_with_types(reach_t* r, reach_type_t* t,
     }
 
     f->params[i].name = ast_name(ast_child(param));
-    set_param_type(r, &f->params[i], type, opt);
+    set_param_type(r, &f->params[i], type, true, opt);
     param = ast_sibling(param);
   }
 
@@ -5245,9 +5357,9 @@ static bool has_provided_sub(ast_t* concrete, ast_t* abstract, pass_opt_t* opt)
 // type: one that reach recorded as a supertype of the concrete type, or that it
 // lists after `is`, and that is a subtype of the abstract type. Reach's checks
 // or the concrete type's declaration establish each of those, so this holds by
-// transitivity, even where the direct check needs more nested levels than the
-// recursion-divergence guard allows. EDGE_SPELLING means that the third type is
-// a supertype only because of a type in `spellings`.
+// transitivity, even where the direct check ends without an answer.
+// EDGE_SPELLING means that the third type is a supertype only because of a type
+// in `spellings`.
 static edge_kind_t supertype_sub_kind(reach_type_t* concrete,
   reach_type_t* abstract, pass_opt_t* opt)
 {
@@ -5271,7 +5383,7 @@ static edge_kind_t supertype_sub_kind(reach_type_t* concrete,
     kind;
 }
 
-// As has_supertype_sub, but for an edge that is only for calls. It also uses
+// As supertype_sub_kind, but for an edge that is only for calls. It also uses
 // the supertypes that are only for calls, and the ASTs of asts_for_calls.
 static bool has_supertype_sub_for_calls(reach_type_t* concrete,
   reach_type_t* abstract, pass_opt_t* opt)
@@ -5281,10 +5393,10 @@ static bool has_supertype_sub_for_calls(reach_type_t* concrete,
 
   while((super = reach_type_cache_next(&concrete->subtypes, &i)) != NULL)
   {
-    bool stopped = false;
+    bool undecided = false;
 
     if((super != abstract) && (is_subtype(super->ast, abstract->ast, NULL,
-      opt) || is_subtype_for_calls(super, abstract, &stopped, opt)))
+      opt) || is_subtype_for_calls(super, abstract, &undecided, opt)))
       return true;
   }
 
@@ -5335,7 +5447,173 @@ static bool add_pending_edges(reach_t* r, bool matches, pass_opt_t* opt)
   return added;
 }
 
-void reach_finish(reach_t* r, pass_opt_t* opt)
+static void use_parts(reach_t* r, reach_type_t* t, pass_opt_t* opt);
+
+// Calls use_parts for each tuple in `type`, a union with the capabilities of
+// its members. A union in it is only a way to write more members.
+static void use_tuples(reach_t* r, ast_t* type, pass_opt_t* opt)
+{
+  for(ast_t* child = ast_child(type); child != NULL;
+    child = ast_sibling(child))
+  {
+    ast_t* member = (ast_id(child) == TK_TYPEALIASREF) ?
+      typealias_unfold(child) : child;
+
+    if((member != NULL) && (ast_id(member) == TK_UNIONTYPE))
+    {
+      use_tuples(r, member, opt);
+    }
+    else if((member != NULL) && (ast_id(member) == TK_TUPLETYPE))
+    {
+      reach_type_t* m = reach_type(r, member, opt);
+
+      if(m != NULL)
+        use_parts(r, m, opt);
+    }
+
+    if(member != child)
+      ast_free_unattached(member);
+  }
+}
+
+// Sets `used` for the types of the fields of a used type, and of the elements
+// of a used tuple or a tuple in a used union.
+static void use_parts(reach_t* r, reach_type_t* t, pass_opt_t* opt)
+{
+  if(t->parts_used)
+    return;
+
+  t->used = true;
+  t->parts_used = true;
+
+  for(uint32_t i = 0; i < t->field_count; i++)
+  {
+    if(t->fields[i].type != NULL)
+      use_parts(r, t->fields[i].type, opt);
+  }
+
+  // The name of a tuple has the capabilities of its elements, which t->ast
+  // doesn't keep.
+  if(t->underlying == TK_UNIONTYPE)
+    use_tuples(r, t->ast_cap, opt);
+}
+
+// The first two used types, by name, that a check without an answer compares. A
+// program can have many such pairs for one reason, so reach reports only one.
+typedef struct first_pair_t
+{
+  reach_t* r;
+  ast_t* program;
+  pass_opt_t* opt;
+  bool parts_known;
+  reach_type_t* a;
+  reach_type_t* b;
+} first_pair_t;
+
+static void add_undecided(first_pair_t* first, reach_type_t* a,
+  reach_type_t* b)
+{
+  if(!first->parts_known)
+  {
+    first->parts_known = true;
+    size_t i = HASHMAP_BEGIN;
+    reach_type_t* t;
+
+    while((t = reach_types_next(&first->r->types, &i)) != NULL)
+    {
+      if(t->used)
+        use_parts(first->r, t, first->opt);
+    }
+  }
+
+  if(!a->used || !b->used)
+    return;
+
+  if(first->a != NULL)
+  {
+    int order = strcmp(a->name, first->a->name);
+
+    if(order == 0)
+      order = strcmp(b->name, first->b->name);
+
+    if(order >= 0)
+      return;
+  }
+
+  first->a = a;
+  first->b = b;
+}
+
+static void add_undecided_identity(reach_type_t* a, reach_type_t* b, void* arg)
+{
+  if(strcmp(a->name, b->name) > 0)
+    add_undecided((first_pair_t*)arg, b, a);
+  else
+    add_undecided((first_pair_t*)arg, a, b);
+}
+
+// Whether the file that ast comes from is under the program's own folder.
+static bool in_program_folder(ast_t* ast, ast_t* program)
+{
+  source_t* source = ast_source(ast);
+
+  if((source == NULL) || (source->file == NULL))
+    return false;
+
+  const char* folder = module_path(ast_child(program));
+  size_t len = strlen(folder);
+  return (strncmp(source->file, folder, len) == 0) &&
+    ((source->file[len] == '/') || (source->file[len] == '\\'));
+}
+
+// The error is at the first type, unless only the second is in the program's
+// own folder. The first use of a type such as U8 is in the standard library.
+static void report_undecided(first_pair_t* first, const char* fmt)
+{
+  pass_opt_t* opt = first->opt;
+  const char* a = ast_print_type_no_cap(first->a->ast, opt->strtab);
+  const char* b = ast_print_type_no_cap(first->b->ast, opt->strtab);
+  bool at_b = !in_program_folder(first->a->ast, first->program) &&
+    in_program_folder(first->b->ast, first->program);
+
+  ast_error(opt->check.errors, at_b ? first->b->ast : first->a->ast, fmt, a, b);
+  ast_error_continue(opt->check.errors, at_b ? first->a->ast : first->b->ast,
+    "%s is here. The comparison never ends, takes too many steps, or depends "
+    "on its own result", at_b ? a : b);
+}
+
+// Reports a used concrete type that might be a subtype of a used abstract type,
+// or two used concrete types that might be one type. Without an answer, a call
+// could have no method to run, and a match could take the wrong case.
+static void report_undecided_pair(reach_t* r, ast_t* program, pass_opt_t* opt)
+{
+  first_pair_t first = {r, program, opt, false, NULL, NULL};
+
+  for(size_t i = 0; i < r->pending_count; i++)
+  {
+    reach_pending_pair_t* pair = &r->pending[i];
+
+    if((pair->undecided && !reach_matches(pair->abstract, pair->concrete)) ||
+      (pair->calls_undecided &&
+      !reach_has_subtype(pair->abstract, pair->concrete)))
+      add_undecided(&first, pair->concrete, pair->abstract);
+  }
+
+  if(first.a != NULL)
+  {
+    report_undecided(&first, "cannot decide whether %s is a subtype of %s, and "
+      "the program uses both");
+    return;
+  }
+
+  type_identities_undecided(r->identities, add_undecided_identity, &first);
+
+  if(first.a != NULL)
+    report_undecided(&first, "cannot decide whether %s and %s are the same "
+      "type, and the program uses both");
+}
+
+void reach_finish(reach_t* r, ast_t* program, pass_opt_t* opt)
 {
   pass_timers_start(opt->timers, PASS_TIMERS_PROGRAM_MOD, pass_name(PASS_REACH));
 
@@ -5345,6 +5623,10 @@ void reach_finish(reach_t* r, pass_opt_t* opt)
     add_pending_edges(r, false, opt)))
     handle_method_stack(r, opt);
 
+  if(!r->limit_exceeded)
+    report_undecided_pair(r, program, opt);
+
+  subtype_kept_stop();
   pass_timers_stop(opt->timers, PASS_TIMERS_PROGRAM_MOD, pass_name(PASS_REACH));
 }
 

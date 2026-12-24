@@ -1,11 +1,16 @@
 // The compiler can't decide whether Two and Three are the same type, so it
 // can't decide whether only the ^ keeps the types in f apart. A match on them
 // is an error. In control, no type argument has a ^.
-class val A
-class val Box[T]
+class W[A]
 
-type Two is (A | Box[(A | Box[Two])])
-type Three is (A | Box[(A | Box[(A | Box[Three])])])
+interface GrowTwo[A]
+  fun f(): GrowTwo[W[A]]
+
+interface GrowThree[A]
+  fun f(): GrowThree[W[A]]
+
+type Two is GrowTwo[U8]
+type Three is GrowThree[U8]
 
 class X
 class G[T, U]

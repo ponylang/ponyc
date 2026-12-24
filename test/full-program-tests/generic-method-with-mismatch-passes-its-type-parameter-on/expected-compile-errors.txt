@@ -1,0 +1,2 @@
+main.pony:30:31: right side must be a subtype of left side
+    main.pony:23:42: String val is not a subtype of Y val: the type parameter has no lower bounds

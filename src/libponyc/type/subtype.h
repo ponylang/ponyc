@@ -9,10 +9,31 @@
 
 PONY_EXTERN_C_BEGIN
 
-// Recursion-divergence bound shared between subtype.c and guard.c: stop after
-// this many active assumptions with the same definitions and differing
-// arguments/structure.
-#define SUBTYPE_SAME_DEF_LIMIT 4
+// The recursion-divergence guard stops a check once its types have grown this
+// many times (type_assume_growth), or as many times as one of its generic types
+// has type parameters, if that's more.
+#define SUBTYPE_GROWTH_LIMIT 4
+
+// A chain that ends can still take too long. Two methods that reorder ten type
+// parameters can give millions of different types, and one that drops a type
+// argument and doubles another gives very large ones. These limits are for
+// checks inside SUBTYPE_GROWTH_LIMIT others with the same definitions and
+// different types: how many of them one check can make, how many of those
+// others can be in progress, how many parts the types can have, and how deep
+// the check and the types together can be, which bounds the C stack. Every
+// check after one that the guard stopped counts towards the first limit too.
+// After a check goes over a limit, the guard stops each pair that is inside a
+// check with the same definitions. Other pairs go on until the same count gets
+// to SUBTYPE_OTHER_CHECKS.
+//
+// A check without an answer starts again, and then the guard stops at
+// SUBTYPE_GROWTH_LIMIT others whether the types grow or not (see
+// check_x_sub_x).
+#define SUBTYPE_EXTRA_CHECKS 1000
+#define SUBTYPE_OTHER_CHECKS 10000
+#define SUBTYPE_CHAIN_LIMIT 300
+#define SUBTYPE_SIZE_LIMIT 2000
+#define SUBTYPE_DEPTH_LIMIT 500
 
 // The note that a capability check adds when the value would fit if it were
 // ephemeral.
@@ -40,13 +61,13 @@ bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,
   pass_opt_t* opt);
 
 /**
- * Like is_subtype_noting_guard, except `*expansive_only` is set to true only
- * when the result is false solely because the recursion-divergence guard
- * stopped an expansive recursive cycle (never a non-monotone boundary or
- * indeterminate iftype guard).
+ * Like is_subtype_noting_guard, but tells the reasons apart. When the result is
+ * false, `*expansive` is set to whether the recursion-divergence guard stopped
+ * part of the check, and `*other` to whether a non-monotone check boundary or
+ * an indeterminate iftype guard did. Both can be true.
  */
-bool is_subtype_noting_expansive_guard(ast_t* sub, ast_t* super,
-  bool* expansive_only, pass_opt_t* opt);
+bool is_subtype_noting_stops(ast_t* sub, ast_t* super, bool* expansive,
+  bool* other, pass_opt_t* opt);
 
 /**
  * Appends to list each type that the nominal type lists after `is`, directly
@@ -128,6 +149,12 @@ typedef struct subtype_isolated_state_t
   bool subtree_poisoned;
   bool dontcare_exact;
   bool in_provides_retry;
+  bool top_level_active;
+  bool second_run;
+  bool short_checks;
+  bool needs_too_much;
+  size_t extra_checks;
+  bool stopped_a_part;
   bool comparing_methods;
 } subtype_isolated_state_t;
 
@@ -202,6 +229,19 @@ bool method_shape_compatible(ast_t* sub, ast_t* super, bool same_param_count,
   errorframe_t* errorf);
 
 bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt);
+
+/** The same as is_eqtype, but a check stops once it's inside
+ * SUBTYPE_GROWTH_LIMIT others with the same definitions, whether the types grow
+ * or not. For a caller that treats a stop as "no" and doesn't lose anything by
+ * it.
+ */
+bool is_eqtype_short(ast_t* a, ast_t* b, pass_opt_t* opt);
+
+/**
+ * Like is_eqtype, but `*guard_stopped` is set as in is_subtype_noting_guard.
+ */
+bool is_eqtype_noting_guard(ast_t* a, ast_t* b, bool* guard_stopped,
+  pass_opt_t* opt);
 
 bool is_sub_provides(ast_t* type, ast_t* provides, errorframe_t* errorf,
   pass_opt_t* opt);

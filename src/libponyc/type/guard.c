@@ -5009,8 +5009,8 @@ static ast_t* guard_flat_copy(ast_t* type)
 static guard_rel_t guard_constraint_subtype(ast_t* sub, ast_t* super,
   pass_opt_t* opt)
 {
-  // A type is a subtype of itself. The subtype check stops on a type that
-  // nests one generic type more than a few deep, also against itself.
+  // A type is a subtype of itself. The subtype check compares the type
+  // arguments level by level, and it can go over a limit before it finds that.
   if(guard_same_tree(sub, super, NULL))
     return GUARD_REL_YES;
 
@@ -5043,11 +5043,17 @@ static guard_rel_t guard_left_sides_equivalent(ast_t* a, ast_t* b,
   bool ab_stopped = false;
   bool ba_stopped = false;
 
-  if(is_subtype_noting_guard(a, b, &ab_stopped, opt) &&
-    is_subtype_noting_guard(b, a, &ba_stopped, opt))
-    return GUARD_REL_YES;
+  bool ab = is_subtype_noting_guard(a, b, &ab_stopped, opt);
 
-  return (ab_stopped || ba_stopped) ? GUARD_REL_INDETERMINATE : GUARD_REL_NO;
+  if(!ab && !ab_stopped)
+    return GUARD_REL_NO;
+
+  bool ba = is_subtype_noting_guard(b, a, &ba_stopped, opt);
+
+  if(!ba && !ba_stopped)
+    return GUARD_REL_NO;
+
+  return (ab && ba) ? GUARD_REL_YES : GUARD_REL_INDETERMINATE;
 }
 
 // Whether the clauses `e` all hold for every type that satisfies the clauses
@@ -5980,10 +5986,10 @@ static bool case_lost_bound(guard_parts_t* parts, guard_parts_t* exact,
 // A clause of `e` holds if the comparison finds that it holds with the exact
 // types, or with the constraints and the clauses as they are. The second
 // comparison is needed if replacing the type parameters lost a bound or a
-// member of a constraint, or if the first one is undecided, such as when the
-// exact types nest too deep. One guard can need both. With Z: (C #read & W) and
-// the capability val, C val <: Z holds because Z's type argument is C val, and
-// Z <: W holds because W is in the constraint.
+// member of a constraint, or if the first one is undecided, such as when
+// comparing the exact types leads to larger types each time. One guard can need
+// both. With Z: (C #read & W) and the capability val, C val <: Z holds because
+// Z's type argument is C val, and Z <: W holds because W is in the constraint.
 static guard_rel_t case_compare(case_typeparam_t* list, ast_t* defs,
   ast_t* params, ast_t* args, guard_parts_t* e, guard_parts_t* l,
   size_t* pairs, guard_rel_t* excluded, pass_opt_t* opt)

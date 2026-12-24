@@ -1,11 +1,9 @@
-// The type checker can't compare Two with Three, because it stops after a
-// number of nested levels. It can compare One with each of them, so all three
-// are one type. Reach finds One last. An actor made as a Receiver[Two] still
-// has to handle a message that the program sends to it as a Receiver[Three].
-
-type One is (None | Array[One])
-type Two is (None | Array[(None | Array[Two])])
-type Three is (None | Array[(None | Array[(None | Array[Three])])])
+// The type checker treats (C iso | None) and (None | C iso^) as different. But
+// it treats (C iso | None) and (None | C iso) as the same type, and a Receiver
+// of (None | C iso) has the same name in reach as one of (None | C iso^). Reach
+// finds that Receiver last. An actor made as a Receiver[(C iso | None)] has to
+// handle a message that the program sends to it as a Receiver[(None | C iso^)].
+class C
 
 actor Receiver[X]
   let _env: Env
@@ -14,13 +12,13 @@ actor Receiver[X]
 
 primitive First
   fun apply(env: Env) =>
-    let a: Any tag = Receiver[Two](env)
+    let a: Any tag = Receiver[(C iso | None)](env)
     Second(env, a)
 
 primitive Second
   fun apply(env: Env, a: Any tag) =>
     match a
-    | let w: Receiver[Three] tag => w(3)
+    | let w: Receiver[(None | C iso^)] tag => w(3)
     else
       env.out.print("no match")
     end
@@ -28,7 +26,7 @@ primitive Second
 
 primitive Third
   fun apply(env: Env) =>
-    let one: Any tag = Receiver[One](env)
+    let one: Any tag = Receiver[(None | C iso)](env)
 
 actor Main
   new create(env: Env) => First(env)

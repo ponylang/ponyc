@@ -78,7 +78,7 @@ set(_methods_rejected-virtual
     "Callers[$][a-z]+_call_face_|a heap allocation"
     "Callers[$][a-z]+_call_trait_face_|a heap allocation")
 set(_methods_rejected-recursive
-    "Callers[$][a-z]+_call_|a virtual call that can allocate")
+    "Callers[$][a-z]+_call_|a heap allocation")
 set(_methods_rejected-runtime
     "_prim_make_|a heap allocation"
     "_prim_create_|an actor creation"

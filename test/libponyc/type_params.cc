@@ -4133,3 +4133,370 @@ TEST_F(TypeParamsTest, AliasFanOutInAUnionConstraintBoundedTime)
     "  fun bad[A: M30[None]](s: C ref): A => s\n";
   TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
 }
+
+TEST_F(TypeParamsTest, RecursiveBoundedMethodInUnion)
+{
+  // Every member leads to a check of the whole union again.
+  const char* src =
+    "interface val T[P0: Any val, P1: Any val, P2: Any val]\n"
+    "  fun m[Z0: P0, Z1: P1, Z2: P2](): (T[Z0, Z1, Z2] val |\n"
+    "    T[Z0, P1, P2] val | T[P0, Z1, P2] val | T[P0, P1, Z2] val | String)\n"
+    "interface val G[P0: Any val, P1: Any val, P2: Any val]\n"
+    "  fun m[Z0: P0, Z1: P1, Z2: P2](): (G[Z0, Z1, Z2] val |\n"
+    "    G[Z0, P1, P2] val | G[P0, Z1, P2] val | G[P0, P1, Z2] val | String)\n"
+    "primitive P\n"
+    "  fun f(g: G[U8, U8, U8] val): T[U8, U8, U8] val => g\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, RecursiveMethodWithDoublingTypeArgument)
+{
+  // The type argument doubles at each step, so a check that goes past the
+  // recursion limit for it doesn't end in a reasonable time.
+  const char* src =
+    "interface val T[A: Any val]\n"
+    "  fun m(): T[(A, A)]\n"
+    "interface val G[A: Any val]\n"
+    "  fun m(): G[(A, A)]\n"
+    "primitive F\n"
+    "  fun go(g: G[U8]): T[U8] => g\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, RecursiveGuardThatNeedsManyTypes)
+{
+  // It takes 6 steps to find that Q is a subtype of I. The second method is the
+  // one that runs, so the result isn't a String.
+  const char* src =
+    "interface val I[A: Any val, B: Any val]\n"
+    "  fun f(): I[B, A]\n"
+    "class val Q[A: Any val, B: Any val, C: Any val]\n"
+    "  new val create() => None\n"
+    "  fun f(): Q[B, C, A] => Q[B, C, A]\n"
+    "primitive H[X: Any val]\n"
+    "  fun get(): (U64 | Bool) => true\n"
+    "  fun get(): U64 iftype X <: I[U8, U16] => 7\n"
+    "  fun get(): Bool iftype X <: Any val => false\n"
+    "primitive P\n"
+    "  fun f(): Bool =>\n"
+    "    H[Q[U8, U16, U32]].get()\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(TypeParamsTest, MatchThatNeedsManyTypesChecksTheCapability)
+{
+  // It takes 6 steps to find that a Three is a Two. If the type checker says
+  // that it isn't one, and reach says that it is, the match changes a val.
+  const char* src =
+    "interface Two[A: Any val, B: Any val]\n"
+    "  fun f(): Two[B, A] box\n"
+    "  fun ref set()\n"
+    "class Three[A: Any val, B: Any val, C: Any val]\n"
+    "  var n: U64 = 1\n"
+    "  fun f(): Three[B, C, A] box => Three[B, C, A]\n"
+    "  fun ref set() => n = 7\n"
+    "primitive P\n"
+    "  fun f(x: (Three[U8, U16, U32] val | Two[U8, U16] ref)) =>\n"
+    "    match x\n"
+    "    | let t: Two[U8, U16] ref => t.set()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone");
+}
+
+TEST_F(TypeParamsTest, GenericMatchThatNeedsManyTypesChecksTheCapability)
+{
+  // The type parameters are in scope, so the check takes 6 steps, as it does with
+  // real types.
+  const char* src =
+    "interface Two[A: Any val, B: Any val]\n"
+    "  fun f(): Two[B, A] box\n"
+    "  fun ref set()\n"
+    "class Three[A: Any val, B: Any val, C: Any val]\n"
+    "  var n: U64 = 1\n"
+    "  fun f(): Three[B, C, A] box => Three[B, C, A]\n"
+    "  fun ref set() => n = 7\n"
+    "primitive P[A: Any val, B: Any val, C: Any val]\n"
+    "  fun f(x: (Three[A, B, C] tag | Two[A, B] ref)) =>\n"
+    "    match x\n"
+    "    | let t: Two[A, B] ref => t.set()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone");
+}
+
+TEST_F(TypeParamsTest, MatchOfTypeArgumentsThatNeedManyTypesChecksTheCapability)
+{
+  // The type arguments of the two Cells are equivalent.
+  const char* src =
+    "interface val I[A: Any val, B: Any val]\n"
+    "  fun f(): I[B, A]\n"
+    "interface val J[P: Any val, Q: Any val, R: Any val]\n"
+    "  fun f(): J[Q, R, P]\n"
+    "class Cell[X]\n"
+    "  var n: U64 = 1\n"
+    "  fun ref set() => n = 7\n"
+    "class D\n"
+    "  fun ref set() => None\n"
+    "primitive M\n"
+    "  fun change(x: (Cell[I[U8, U16]] box | D ref)) =>\n"
+    "    match x\n"
+    "    | let c: (Cell[J[U8, U16, U32]] ref | D ref) => c.set()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone");
+}
+
+TEST_F(TypeParamsTest, MatchOfATupleThatNeedsManyTypesChecksTheCapability)
+{
+  // The first element fits both members, so the pattern can take the second one
+  // from either.
+  const char* src =
+    "interface val I[A: Any val, B: Any val]\n"
+    "  fun f(): I[B, A]\n"
+    "class val K[A: Any val, B: Any val, C: Any val]\n"
+    "  new val create() => None\n"
+    "  fun f(): K[B, C, A] => K[B, C, A]\n"
+    "class val Other\n"
+    "  new val create() => None\n"
+    "  fun f(): Other => Other\n"
+    "class Obj\n"
+    "primitive P\n"
+    "  fun f(x: ((K[U8, U16, U32], Obj iso) | (Other, Obj val))) =>\n"
+    "    match x\n"
+    "    | (let i: I[U8, U16], let c: Obj val) => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone");
+}
+
+TEST_F(TypeParamsTest, GenericMatchThatNeedsTooManyTypesChecksTheCapability)
+{
+  // The types grow at each step, so the check stops at its limit. A Many can
+  // still be a Two.
+  const char* src =
+    "interface Two[A: Any val]\n"
+    "  fun f(): Two[Array[A] val] box\n"
+    "  fun ref set()\n"
+    "class Many[A: Any val]\n"
+    "  fun f(): Many[Array[A] val] box => Many[Array[A] val]\n"
+    "  fun ref set() => None\n"
+    "primitive P[A: Any val]\n"
+    "  fun f(x: (Many[A] tag | Two[A] ref)) =>\n"
+    "    match x\n"
+    "    | let t: Two[A] ref => t.set()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone");
+}
+
+TEST_F(TypeParamsTest, GenericMatchOfAnInterfaceThatNeedsTooManyTypesChecksTheCapability)
+{
+  // See GenericMatchThatNeedsTooManyTypesChecksTheCapability.
+  const char* src =
+    "interface Two[A: Any val]\n"
+    "  fun f(): Two[Array[A] val] box\n"
+    "  fun ref set()\n"
+    "class Many[A: Any val]\n"
+    "  fun f(): Many[Array[A] val] box => Many[Array[A] val]\n"
+    "  fun ref set() => None\n"
+    "primitive P[A: Any val]\n"
+    "  fun f(x: (Two[A] tag | Many[A] ref)) =>\n"
+    "    match x\n"
+    "    | let t: Many[A] ref => t.set()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone");
+}
+
+TEST_F(TypeParamsTest, GenericMatchThatNeedsTooManyTypesCanMatch)
+{
+  // See GenericMatchThatNeedsTooManyTypesChecksTheCapability.
+  const char* src =
+    "interface Two[A: Any val]\n"
+    "  fun f(): Two[Array[A] val] box\n"
+    "  fun ref set()\n"
+    "class Many[A: Any val]\n"
+    "  fun f(): Many[Array[A] val] box => Many[Array[A] val]\n"
+    "  fun ref set() => None\n"
+    "class Other\n"
+    "primitive P[A: Any val]\n"
+    "  fun f(x: (Many[A] ref | Other)) =>\n"
+    "    match x\n"
+    "    | let t: Two[A] ref => t.set()\n"
+    "    end\n"
+    "primitive Q[A: Any val]\n"
+    "  fun f(x: (Two[A] ref | Other)) =>\n"
+    "    match x\n"
+    "    | let t: Many[A] ref => t.set()\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(TypeParamsTest, MatchThatNeedsTooManyTypesChecksTheCapability)
+{
+  // The types grow at each step, so the check stops at its limit. The two cells
+  // can still be one type.
+  const char* src =
+    "interface val X1[A: Any val]\n"
+    "  fun f(): X1[Array[A] val]\n"
+    "interface val X2[A: Any val]\n"
+    "  fun f(): X2[Array[A] val]\n"
+    "trait Tr[T]\n"
+    "  fun ref set()\n"
+    "class Cell[T] is Tr[T]\n"
+    "  fun ref set() => None\n"
+    "class D\n"
+    "  fun ref set() => None\n"
+    "primitive P\n"
+    "  fun f(x: (Cell[X1[U8]] box | D ref)) =>\n"
+    "    match x\n"
+    "    | let c: (Cell[X2[U8]] ref | D ref) => c.set()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone");
+}
+
+TEST_F(TypeParamsTest, AsThatNeedsTooManyTypesChecksTheCapability)
+{
+  // See MatchThatNeedsTooManyTypesChecksTheCapability.
+  const char* src =
+    "interface val X1[A: Any val]\n"
+    "  fun f(): X1[Array[A] val]\n"
+    "interface val X2[A: Any val]\n"
+    "  fun f(): X2[Array[A] val]\n"
+    "trait Tr[T]\n"
+    "  fun ref set()\n"
+    "class Cell[T] is Tr[T]\n"
+    "  fun ref set() => None\n"
+    "class D\n"
+    "  fun ref set() => None\n"
+    "primitive P\n"
+    "  fun f(x: (Cell[X1[U8]] box | D ref)) ? =>\n"
+    "    (x as (Cell[X2[U8]] ref | D ref)).set()\n";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities");
+}
+
+TEST_F(TypeParamsTest, MatchOfATraitThatNeedsTooManyTypesChecksTheCapability)
+{
+  // See MatchThatNeedsTooManyTypesChecksTheCapability.
+  const char* src =
+    "interface val X1[A: Any val]\n"
+    "  fun f(): X1[Array[A] val]\n"
+    "interface val X2[A: Any val]\n"
+    "  fun f(): X2[Array[A] val]\n"
+    "trait Tr[T]\n"
+    "  fun ref set()\n"
+    "class Cell[T] is Tr[T]\n"
+    "  fun ref set() => None\n"
+    "class D\n"
+    "  fun ref set() => None\n"
+    "primitive P\n"
+    "  fun f(x: (Cell[X1[U8]] box | D ref)) =>\n"
+    "    match x\n"
+    "    | let c: (Tr[X2[U8]] ref | D ref) => c.set()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone");
+}
+
+TEST_F(TypeParamsTest, MatchOfTwoTypeArgumentsThatNeedTooManyTypesChecksTheCapability)
+{
+  // The check of the first type argument fails, so the whole check fails before
+  // it gets to the second. X can be a U8.
+  const char* src =
+    "class val A\n"
+    "class val Box[T]\n"
+    "type Three is (A | Box[(A | Box[(A | Box[Three])])])\n"
+    "type Four is (A | Box[(A | Box[(A | Box[(A | Box[Four])])])])\n"
+    "class Cell[T, U]\n"
+    "  fun ref set() => None\n"
+    "class D\n"
+    "  fun ref set() => None\n"
+    "primitive P[X: Any val]\n"
+    "  fun f(x: (Cell[X, Four] box | D ref)) =>\n"
+    "    match x\n"
+    "    | let c: (Cell[U8, Three] ref | D ref) => c.set()\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src,
+    "this capture violates capabilities, because the match would need to "
+    "differentiate by capability at runtime instead of matching on type "
+    "alone");
+}
+
+TEST_F(TypeParamsTest, GuardThatFallsThroughWithATypeThatNeedsManyTypes)
+{
+  // The first case can keep the operand as a ref and fall through. Then the
+  // second one can't have it as an iso.
+  const char* src =
+    "interface Two[A: Any val, B: Any val]\n"
+    "  fun f(): Two[B, A] box\n"
+    "  fun ref set()\n"
+    "class Three[A: Any val, B: Any val, C: Any val]\n"
+    "  var n: U64 = 1\n"
+    "  fun f(): Three[B, C, A] box => Three[B, C, A]\n"
+    "  fun ref set() => n = 7\n"
+    "class Keeper\n"
+    "  var kept: (Two[U8, U16] ref | None) = None\n"
+    "  fun ref keep(t: Two[U8, U16] ref): Bool => kept = t; false\n"
+    "  fun ref run(x: (Three[U8, U16, U32] iso | Two[U8, U16] iso)) =>\n"
+    "    match consume x\n"
+    "    | let t: Two[U8, U16] ref if keep(t) => None\n"
+    "    | let y: Three[U8, U16, U32] iso => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src, "this case can bind the match operand as "
+    "Three[U8 val, U16 val, U32 val] iso, but an earlier case can expose it as "
+    "Two[U8 val, U16 val] ref and fall through");
+}
+
+TEST_F(TypeParamsTest, MatchOfAWholeTupleThatNeedsManyTypes)
+{
+  // Whether the tuple can match and whether it's a subtype both take 6 steps.
+  const char* src =
+    "interface val Two[A: Any val, B: Any val]\n"
+    "  fun f(): Two[B, A]\n"
+    "class val Three[A: Any val, B: Any val, C: Any val]\n"
+    "  new val create() => None\n"
+    "  fun f(): Three[B, C, A] => Three[B, C, A]\n"
+    "interface Iface\n"
+    "  fun name(): String\n"
+    "primitive P\n"
+    "  fun f(x: ((Three[U8, U16, U32], Iface val) | String | None)) =>\n"
+    "    match x\n"
+    "    | let t: ((Two[U8, U16], Iface val) | String) => None\n"
+    "    end\n";
+
+  TEST_COMPILE(src);
+}

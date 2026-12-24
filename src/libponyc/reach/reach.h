@@ -189,6 +189,15 @@ struct reach_type_t
   // of this type or of the supertype: `ast` isn't a subtype of their `ast`.
   reach_type_cache_t spelling_supertypes;
 
+  // Whether code that reach has found uses this type directly. Reach also adds
+  // types that aren't: a type argument, the type of a field or an element, a
+  // member of a union or an intersection, and a type in the signature of a bare
+  // lambda type. The report of undecided pairs also sets this for the fields
+  // and elements of a used type, and for the tuples in a used union. It sets
+  // parts_used on a type when it has done that.
+  bool used;
+  bool parts_used;
+
   uint32_t type_id;
   uint32_t vtable_size;
   bool can_be_boxed;
@@ -249,7 +258,8 @@ typedef struct reach_t
   bool limit_exceeded;
 
   // The pairs of a concrete type and an abstract type that aren't subtypes by
-  // the check of their ASTs, but can get an edge in reach_finish.
+  // the check of their ASTs. In reach_finish they can get an edge, or an error
+  // if the check has no answer.
   struct reach_pending_pair_t* pending;
   size_t pending_count;
   size_t pending_size;
@@ -488,8 +498,13 @@ bool reach_limit_exceeded(reach_t* r);
 /** Adds the subtype relations that reach() could not prove directly, and
  * reaches the methods they need. Call it once, after the last call to reach()
  * and before reach_limit_exceeded() and painting.
+ *
+ * If the program uses two types whose check has no answer, it reports an error
+ * for one such pair. reach_limit_exceeded() doesn't cover that, so check the
+ * number of errors too. The error is at a place in the folder of `program`, if
+ * one of the two types has one there.
  */
-void reach_finish(reach_t* r, pass_opt_t* opt);
+void reach_finish(reach_t* r, ast_t* program, pass_opt_t* opt);
 
 void reach_dump(reach_t* r);
 

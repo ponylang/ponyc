@@ -1641,7 +1641,8 @@ TEST_F(ExportNamesTest, UnionsThatCanOnlyBeDecidedInPart)
 }
 
 
-// These types end, but the subtype check stops before it gets there (#7553).
+// Each nested type starts more checks between unions or interfaces. The checks
+// end, so both unions have an answer.
 TEST_F(ExportNamesTest, UnionsOfTypesThatNestDeeplyInAUnionOrInterface)
 {
   const char* src =
@@ -1656,11 +1657,7 @@ TEST_F(ExportNamesTest, UnionsOfTypesThatNestDeeplyInAUnionOrInterface)
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_2(src,
-    UNDECIDED("u", "P", "(Array[(Deep[U8 val] | None val)] val | "
-      "Array[(Deep[U16 val] | None val)] val)"),
-    UNDECIDED("i", "P", "(Array[Get[Deep[U8 val]] val] val | "
-      "Array[Get[Deep[U16 val]] val] val)"));
+  TEST_COMPILE(src);
 }
 
 

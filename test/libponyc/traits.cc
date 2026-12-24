@@ -1159,46 +1159,37 @@ TEST_F(TraitsTest, GuardOnNestedAliasMatches)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(TraitsTest, GuardOnAliasNestedFourDeepWithOtherTypeArgRejected)
-{
-  // The types differ only in the innermost type argument.
-  const char* src =
-    "type L[X: Any val] is Array[X] val\n"
-    "trait val T[M: Any val]\n"
-    "  fun f(): U8 iftype M <: L[L[L[L[U8]]]]\n"
-    "  fun f(): (U8 | String)\n"
-    "primitive C[M: Any val] is T[M]\n"
-    "  fun f(): U8 iftype M <: L[L[L[L[U16]]]] => 1\n"
-    "  fun f(): (U8 | String) => 0\n";
-
-  DO(test_expected_error_with_frame(src, "verify",
-    "type does not implement its provides list",
-    "isn't a subtype of the supertype's method below, and ponyc can't show "
-    "that the two are never chosen for the same types"));
-}
-
 TEST_F(TraitsTest, GuardOnNestedAliasWithOtherTypeArgRejected)
 {
-  // The types differ only in the innermost type argument. At six levels the
-  // subtype checks in the comparison stop.
-  // TODO: expect the frames of GuardOnAliasNestedFourDeepWithOtherTypeArgRejected
-  // when ponylang/ponyc#7553 is fixed.
-  const char* src =
-    "type L[X: Any val] is Array[X] val\n"
-    "trait val T[M: Any val]\n"
-    "  fun f(): U8 iftype M <: L[L[L[L[L[L[U8]]]]]]\n"
-    "  fun f(): (U8 | String)\n"
-    "primitive C[M: Any val] is T[M]\n"
-    "  fun f(): U8 iftype M <: L[L[L[L[L[L[U16]]]]]] => 1\n"
-    "  fun f(): (U8 | String) => 0\n";
+  // The types differ only in the innermost type argument.
+  for(int depth : {4, 6, 30})
+  {
+    SCOPED_TRACE(depth);
+    std::string left = "U8";
+    std::string right = "U16";
 
-  const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    "cannot decide iftype specialization guard for method 'f'",
-    NULL
-  };
-  const char** frames[] = {frame0, NULL};
-  DO(test_expected_error_frames(src, "verify", errs, frames));
+    for(int i = 0; i < depth; i++)
+    {
+      left = "L[" + left + "]";
+      right = "L[" + right + "]";
+    }
+
+    std::string src =
+      "type L[X: Any val] is Array[X] val\n"
+      "trait val T[M: Any val]\n"
+      "  fun f(): U8 iftype M <: " + left + "\n"
+      "  fun f(): (U8 | String)\n"
+      "primitive C[M: Any val] is T[M]\n"
+      "  fun f(): U8 iftype M <: " + right + " => 1\n"
+      "  fun f(): (U8 | String) => 0\n";
+
+    TearDown();
+    SetUp();
+    DO(test_expected_error_with_frame(src.c_str(), "verify",
+      "type does not implement its provides list",
+      "isn't a subtype of the supertype's method below, and ponyc can't show "
+      "that the two are never chosen for the same types"));
+  }
 }
 
 TEST_F(TraitsTest, GuardOnSameRecursiveLambdaAliasMatches)
@@ -1248,10 +1239,10 @@ TEST_F(TraitsTest, GuardOnEquivalentRecursiveLambdaAliasMatches)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(TraitsTest, GuardOnDoublingAliasesRejected)
+TEST_F(TraitsTest, GuardOnDoublingAliasesMatches)
 {
-  // Each alias names the one before it twice, so the work doubles with each
-  // level. The comparison has to give up.
+  // Each alias names the one before it twice, so a type has 2^40 parts when
+  // written out. The comparison has to compare each pair of aliases once.
   std::string src;
 
   for(const char* name : {"P", "Q"})
@@ -1274,11 +1265,7 @@ TEST_F(TraitsTest, GuardOnDoublingAliasesRejected)
     "  fun f(): U8 iftype M <: Q40 => 1\n"
     "  fun f(): (U8 | String) => 0\n";
 
-  const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    "cannot decide iftype specialization guard for method 'f'", NULL};
-  const char** frames[] = {frame0, NULL};
-  DO(test_expected_error_frames(src.c_str(), "verify", errs, frames));
+  DO(test_compile(src.c_str(), "verify"));
 }
 
 TEST_F(TraitsTest, GuardOnOffsetRecursiveLambdaAliasesMatches)
@@ -1299,10 +1286,11 @@ TEST_F(TraitsTest, GuardOnOffsetRecursiveLambdaAliasesMatches)
   DO(test_compile(src, "verify"));
 }
 
-TEST_F(TraitsTest, GuardOnDoublingRecursiveAliasesRejected)
+TEST_F(TraitsTest, GuardOnDoublingRecursiveAliasesMatches)
 {
   // Each alias names the next one twice, and the last one names the first, so
-  // the work doubles with each level. The comparison has to give up.
+  // a type has 2^40 parts when written out. The comparison has to compare each
+  // pair of aliases once.
   std::string src;
 
   for(const char* name : {"P", "Q"})
@@ -1328,11 +1316,7 @@ TEST_F(TraitsTest, GuardOnDoublingRecursiveAliasesRejected)
     "  fun f(): U8 iftype M <: Q0 => 1\n"
     "  fun f(): (U8 | String) => 0\n";
 
-  const char* errs[] = {"type does not implement its provides list", NULL};
-  const char* frame0[] = {
-    "cannot decide iftype specialization guard for method 'f'", NULL};
-  const char** frames[] = {frame0, NULL};
-  DO(test_expected_error_frames(src.c_str(), "verify", errs, frames));
+  DO(test_compile(src.c_str(), "verify"));
 }
 
 // A trait T and a primitive Impl that provides it, with guards on the aliases
@@ -1381,10 +1365,11 @@ TEST_F(TraitsTest, GuardOnAliasesThatFailAfterAssumingDontMatchInOtherOrder)
   DO(test_expected_error_frames(src.c_str(), "verify", errs, frames));
 }
 
-TEST_F(TraitsTest, GuardOnAliasesInSiblingLambdasRejected)
+// Two generic aliases, L0 and R0. Each level names the next one in two lambda
+// types, so the work doubles with each level unless a comparison reuses its
+// earlier results. `last` is the type argument at the end of R0.
+static std::string guards_on_aliases_in_sibling_lambdas(const char* last)
 {
-  // Each alias names the next one in two lambda types, so the work doubles
-  // with each level. The comparison has to give up.
   std::string src =
     "class val K[X: Any val]\n"
     "class val K2[X: Any val, Y: Any val]\n";
@@ -1398,21 +1383,36 @@ TEST_F(TraitsTest, GuardOnAliasesInSiblingLambdasRejected)
         "[X: Any val] is K2[{(X): K[" + next + "[X]]} val, {(X, U8): K[" +
         next + "[X]]} val]\n";
     }
-
-    src += std::string("type ") + name + "40[X: Any val] is K[X]\n";
   }
 
-  src +=
+  return src +
+    "type L40[X: Any val] is K[X]\n"
+    "type R40[X: Any val] is K[" + last + "]\n"
     "trait val T[M: Any val]\n"
     "  fun f(): U8 iftype M <: {[S: Any val](S): K[L0[S]]} val\n"
     "  fun f(): (U8 | String)\n"
     "primitive C[M: Any val] is T[M]\n"
     "  fun f(): U8 iftype M <: {[S: Any val](S): K[R0[S]]} val => 1\n"
     "  fun f(): (U8 | String) => 0\n";
+}
+
+TEST_F(TraitsTest, GuardOnSameAliasesInSiblingLambdasAccepted)
+{
+  std::string src = guards_on_aliases_in_sibling_lambdas("X");
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(TraitsTest, GuardOnDifferentAliasesInSiblingLambdasRejected)
+{
+  std::string src = guards_on_aliases_in_sibling_lambdas("U8");
 
   const char* errs[] = {"type does not implement its provides list", NULL};
   const char* frame0[] = {
-    "cannot decide iftype specialization guard for method 'f'", NULL};
+    "String val is not a subtype of U8 val",
+    "not every element of (U8 val | String val) is a subtype of U8 val",
+    "method result (U8 val | String val) is not a subtype of U8 val",
+    "this method 'f' isn't a subtype of the supertype's method below",
+    "the supertype's method", NULL};
   const char** frames[] = {frame0, NULL};
   DO(test_expected_error_frames(src.c_str(), "verify", errs, frames));
 }
@@ -9863,9 +9863,9 @@ TEST_F(TraitsTest, GuardWithTooManyPartsIsNotFoundToCover)
   DO(test_compile(src.c_str(), "verify"));
 }
 
-// The guards match. With X's exact type, G nests too deep in B's clauses for
-// the subtype check. With X as it is, the right sides of both B clauses name X.
-TEST_F(TraitsTest, GuardWithAnExactTypeThatNestsTooDeepCanBeCompared)
+// The guards match. X's exact type nests G five levels deep, and B's clauses
+// add one more.
+TEST_F(TraitsTest, GuardWithADeeplyNestedExactTypeCanBeCompared)
 {
   const char* src =
     "class C\n"

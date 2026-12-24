@@ -1,14 +1,26 @@
 // A generic primitive has one instance for each type, however the type is
-// written. L1, L2 and L3 are one type. The type checker can compare L1 with
-// each of the others, but not L2 with L3, because it stops after a number of
-// nested levels. First, Second and Third are separate so that reach finds P[L2]
-// first, then P[L1], then P[L3]. A bare lambda is a primitive too, but it has
-// no instance that a program can use.
+// written. L1, L2 and L3 are one type. First, Second and Third are separate so
+// that reach finds P[L2] first, then P[L1], then P[L3]. A bare lambda is a
+// primitive too, but it has no instance that a program can use.
 
 type Opt[X] is (X | None)
-type L1 is (None | Array[L1])
-type L2 is (None | Array[(None | Array[L2])])
-type L3 is (None | Array[(None | Array[(None | Array[L3])])])
+// ponyc can't compare L2 and L3, because it takes too many steps. But
+// L2 is the same type as L1, and so is L3.
+interface val Mid
+  fun turn(): Mid
+  fun swap(): Mid
+
+interface val R5[V0, V1, V2, V3, V4]
+  fun turn(): R5[V1, V2, V3, V4, V0]
+  fun swap(): R5[V1, V0, V2, V3, V4]
+
+interface val R3[V0, V1, V2]
+  fun turn(): R3[V1, V2, V0]
+  fun swap(): R3[V1, V0, V2]
+
+type L1 is Mid
+type L2 is R5[U8, U16, U32, U64, U128]
+type L3 is R3[U8, U16, U32]
 
 primitive P[A]
 

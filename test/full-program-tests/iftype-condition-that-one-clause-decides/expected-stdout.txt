@@ -1,0 +1,4 @@
+and, second is false: doesn't hold
+and, first is false: doesn't hold
+or, second is true: holds
+or, first is true: holds

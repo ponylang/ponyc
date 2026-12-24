@@ -9833,24 +9833,35 @@ TEST_F(MatchTypeTest, CodegenStoppedCheckReportedOncePerPosition)
 
 // The advice fits the types whose check stopped. `is` can't relate two
 // instances of one class. A method that keeps them apart would make the pattern
-// one that can never match, so the advice is to remove it.
+// one that can never match, so the advice is to remove it. Each G is a G[Mid],
+// so reach accepts the pair.
 TEST_F(MatchTypeTest, CodegenStoppedCheckOfTypeArgumentsAdvice)
 {
-  std::string src = with_stop_prelude(
-    "interface Grow[X]\n"
-    "  fun f(): Grow[W[X]]\n"
+  const char* src =
+    "interface Mid\n"
+    "  fun turn(): Mid\n"
+    "  fun swap(): Mid\n"
+    "interface R5[A, B, C1, D, E]\n"
+    "  fun turn(): R5[B, C1, D, E, A]\n"
+    "  fun swap(): R5[B, A, C1, D, E]\n"
+    "interface R3[A, B, C1]\n"
+    "  fun turn(): R3[B, C1, A]\n"
+    "  fun swap(): R3[B, A, C1]\n"
+    "type Two is R5[U8, U16, U32, U64, None]\n"
+    "type Three is R3[U8, U16, U32]\n"
     "class G[A]\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    f(G[Grow[P1]])\n"
-    "  fun f(x: (G[Grow[P1]] | None)): U32 =>\n"
+    "    let m: G[Mid] = G[Two]\n"
+    "    f(m)\n"
+    "  fun f(x: (G[Two] | None)): U32 =>\n"
     "    match x\n"
-    "    | let g: G[LoopI] => 1\n"
+    "    | let g: G[Three] => 1\n"
     "    else 2\n"
-    "    end");
+    "    end";
 
   const char* errs[] = {undecided_match, NULL};
-  DO(test_expected_errors(src.c_str(), "ir", errs));
+  DO(test_expected_errors(src, "ir", errs));
 
   errormsg_t* e = errors_get_first(opt.check.errors);
   EXPECT_TRUE(frames_hold(e->frame, "simplify the types, or, if they should "

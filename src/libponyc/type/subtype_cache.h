@@ -18,9 +18,9 @@ PONY_EXTERN_C_BEGIN
  * within one top-level subtype call.
  *
  * Lifetime is per top-level call. The cache is cleared at every
- * is_x_sub_x entry where assume_stacks[SUBTYPE].len == 0 (see
- * subtype_cache_clear). Cross-top-level caching is deferred to a
- * future round.
+ * is_part_sub_part entry where assume_stacks[SUBTYPE].len == 0 (see
+ * subtype_cache_clear). subtype_kept_start is about answers that are
+ * kept for longer.
  *
  * Hit rate on typical code is low (~1-5% measured across stdlib,
  * subtype-heavy synthetics, and mutually-recursive type alias
@@ -45,7 +45,7 @@ PONY_EXTERN_C_BEGIN
  * CACHE_DEPENDS_ON_TOP_LEVEL — the cached result is only valid while
  *   the depth-0 stack entry that was on the assumption stack at
  *   insert time is still on the stack. The eager-clear-at-my_depth==0
- *   rule (see the cache-clear call near the top of is_x_sub_x in
+ *   rule (see the cache-clear call near the top of is_part_sub_part in
  *   subtype.c) ensures any consultation happens under the same
  *   depth-0 entry that was active at insert time; the caller-side
  *   stack.len > 0 gate is documented on subtype_cache_lookup. The
@@ -72,7 +72,7 @@ typedef struct
  * fingerprint storage. O(cache_size). Safe to call repeatedly.
  *
  * Soundness anchor for CACHE_DEPENDS_ON_TOP_LEVEL: must be called at
- * every is_x_sub_x entry where my_depth == 0. Without this, a
+ * every is_part_sub_part entry where my_depth == 0. Without this, a
  * conditional entry produced under one depth-0 assumption could be
  * consulted under a different depth-0 assumption, leading to a wrong
  * answer.
@@ -89,7 +89,7 @@ void subtype_cache_clear(void);
  * a hit with kind == CACHE_DEPENDS_ON_TOP_LEVEL is only valid when
  * the SUBTYPE assumption stack is non-empty at lookup time. The
  * caller checks this explicitly because it has the assumption-stack
- * depth on hand at the call site (see is_x_sub_x).
+ * depth on hand at the call site (see is_part_sub_part).
  *
  * 'mode' is an opaque caller-defined uint8_t included in the cache
  * key so the cache module stays decoupled from subtype.c's internal
@@ -116,14 +116,72 @@ void subtype_cache_insert(ast_t* sub, ast_t* super, uint8_t mode,
   bool result, subtype_cache_kind_t kind);
 
 /**
+ * The answer of a top-level subtype check. When `ok` is false, `expansive` and
+ * `other` are what is_subtype_noting_stops says, and if neither is true, the
+ * answer is a definite "no".
+ */
+typedef struct
+{
+  bool ok;
+  bool expansive;
+  bool other;
+} subtype_kept_t;
+
+/**
+ * Keep the answers of top-level checks from subtype_kept_start until
+ * subtype_kept_stop. Reach makes many of its checks more than once.
+ *
+ * Only the answer of a whole top-level check is kept, and only another
+ * top-level check of the same two types can use it. The guard counts the steps
+ * of a check, so an answer used inside another check would give that one fewer
+ * steps. Whether a program compiles would then depend on the order of its
+ * declarations.
+ *
+ * An entry has the address of each definition and type parameter that its types
+ * name. So those have to stay in place, with the same methods, until
+ * subtype_kept_stop, and a pair that names a temporary type parameter can't be
+ * kept.
+ *
+ * There is one set of answers for each thread. subtype_kept_start does nothing
+ * if it's already started, and subtype_kept_stop does nothing if it isn't.
+ *
+ * The answer of a check with fewer than `min_parts` parts isn't kept.
+ */
+void subtype_kept_start(size_t min_parts);
+
+void subtype_kept_stop(void);
+
+bool subtype_kept_active(void);
+
+/** Whether the answer of a check that had this many parts is to be kept. */
+bool subtype_kept_wants(size_t parts);
+
+/**
+ * Whether there can be an answer for two types with these definitions. False is
+ * always right. This is faster than subtype_kept_get, which reads all of the
+ * two types.
+ */
+bool subtype_kept_has_defs(ast_t* sub, ast_t* super);
+
+/**
+ * `tag` is what the answer depends on beyond the two types. Returns false if
+ * there is no answer for the pair.
+ */
+bool subtype_kept_get(ast_t* sub, ast_t* super, int tag,
+  subtype_kept_t* answer);
+
+void subtype_kept_add(ast_t* sub, ast_t* super, int tag,
+  subtype_kept_t answer);
+
+/**
  * Get the current value of the per-thread subtype_min_match_idx
  * accumulator.
  *
  * subtype_min_match_idx tracks the smallest assumption-stack index
  * that any cycle base case fired against during the current
- * is_x_sub_x frame's subtree. Threaded as a thread-local rather than
+ * is_part_sub_part frame's subtree. Threaded as a thread-local rather than
  * a parameter to keep is_x_sub_x_impl and its helpers
- * signature-clean; only the is_x_sub_x boundary save/restores it.
+ * signature-clean; only is_part_sub_part save/restores it.
  *
  * Encoding:
  *   - INT_MAX: no cycle hits in the subtree.
@@ -131,8 +189,8 @@ void subtype_cache_insert(ast_t* sub, ast_t* super, uint8_t mode,
  *   - n > 0: smallest cycle-hit index seen (used to classify the
  *     frame's result for caching).
  *
- * The recursion-divergence guard in is_x_sub_x signals "do not cache"
- * via a separate subtree_poisoned flag (see
+ * When the recursion-divergence guard stops a pair, is_part_sub_part signals
+ * "do not cache" via a separate subtree_poisoned flag (see
  * subtype_cache_subtree_poisoned_get below) rather than overloading
  * this int domain.
  */
@@ -141,7 +199,7 @@ int subtype_cache_min_match_idx_get(void);
 /**
  * Set the per-thread subtype_min_match_idx accumulator.
  *
- * Used by is_x_sub_x at frame entry (reset to INT_MAX before
+ * Used by is_part_sub_part at frame entry (reset to INT_MAX before
  * descending) and frame exit (propagate min(saved, my_min) to the
  * caller). Used at cycle base case to record the matched index
  * (taking min with the existing value).
@@ -152,7 +210,7 @@ void subtype_cache_min_match_idx_set(int v);
  * Get the current value of the per-thread subtree_poisoned flag.
  *
  * subtree_poisoned tracks whether any descendant in the current
- * is_x_sub_x frame's subtree tripped the recursion-divergence guard
+ * is_part_sub_part frame's subtree tripped the recursion-divergence guard
  * (see ponylang/ponyc#1216). The bailed `false` from that guard is a
  * conservative answer ("can't decide; default false"), not a real
  * subtype refutation, so caching it could give wrong answers in
@@ -164,7 +222,7 @@ void subtype_cache_min_match_idx_set(int v);
  * find out whether the guard stopped any part of a check, see guard_stops in
  * subtype.c.
  *
- * is_x_sub_x reads this flag after its impl returns. When it is true,
+ * is_part_sub_part reads this flag after its impl returns. When it is true,
  * the frame's result is not cached, and a failure isn't recorded as a
  * refuted pair, except as a stop (see REFUTED_TAG_STOPPED in
  * subtype.c). The flag is propagated upward via
@@ -181,11 +239,10 @@ bool subtype_cache_subtree_poisoned_get(void);
 /**
  * Set the per-thread subtree_poisoned flag.
  *
- * Used by is_x_sub_x at frame entry (save the caller's value and
+ * Used by is_part_sub_part at frame entry (save the caller's value and
  * reset to false before descending) and frame exit (propagate
- * `saved_poisoned || my_poisoned` to the caller). Used by the
- * recursion-divergence guard in is_x_sub_x to set the flag when
- * bailing.
+ * `saved_poisoned || my_poisoned` to the caller), and when the
+ * recursion-divergence guard stops a pair.
  */
 void subtype_cache_subtree_poisoned_set(bool v);
 

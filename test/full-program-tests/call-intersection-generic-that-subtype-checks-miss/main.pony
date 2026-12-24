@@ -1,10 +1,10 @@
 // The receiver of each call satisfies the intersection. OnlyI2 implements only
-// I2. But a subtype check that ponyc makes after type checking fails for the
-// member whose method accepts the type argument. In Names, Constraints,
-// Reversed and Members, the types with iso and iso^ as type arguments have the
-// same name. In Recursive and SendRecursive, the check stops at the recursion
-// guard. A check of the type argument against the constraint of the class's own
-// method can fail for the same reasons.
+// I2. In Names, Constraints, Reversed and Members, a subtype check that ponyc
+// makes after type checking fails for the member whose method accepts the type
+// argument, because the types with iso and iso^ as type arguments have the same
+// name. A check of the type argument against the constraint of the class's own
+// method can fail for the same reason. In Recursive and SendRecursive, the
+// check goes through six pairs of types before it gets back to the first one.
 class val Wrap[X]
   new val create() => None
 

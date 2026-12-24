@@ -1353,7 +1353,7 @@ bool codegen_gen_test(compile_t* c, ast_t* program, pass_opt_t* opt,
     ast_free(main_ast);
     ast_free(env_ast);
     deferred_reify_free(main_create);
-    reach_finish(c->reach, opt);
+    reach_finish(c->reach, program, opt);
   }
 
   // Bail before painting/codegen if reachability hit a limit or emitted

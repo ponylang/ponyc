@@ -62,8 +62,8 @@ static LLVMValueRef call_trace_box(compile_t* c, LLVMValueRef ctx,
 // Whether the program takes the fallback: reach->any_typeargs_differ is set
 // when two types are one type at run time and the type checker doesn't treat
 // them as equivalent. They differ in a ^, such as G[String iso] and
-// G[String iso^] (#8005), or they nest too deeply for the type checker to
-// compare. Such a program keeps tuple trace functions, and its holders test
+// G[String iso^] (#8005), or comparing them takes the type checker too many
+// steps. Such a program keeps tuple trace functions, and its holders test
 // values against each member (trace_by_members) and trace intersections by
 // parts.
 //

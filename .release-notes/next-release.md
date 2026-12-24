@@ -232,16 +232,14 @@ actor Main
     env.out.print(P.f[Grow[U8]](Grow[U8]))
 ```
 
-Now you get an error that names the two types: "the compiler can't decide whether this pattern can match a value that reaches it". Here you fix it by declaring what the class provides, and the `match` then takes the first case:
+Now you get an error that names the two types: "cannot decide whether Grow[U8 val] is a subtype of HasNext, and the program uses both". Here you fix it by declaring what the class provides, and the `match` then takes the first case:
 
 ```pony
 class val Grow[X] is HasNext
   fun next(): Grow[Wrap[X]] => Grow[Wrap[X]]
 ```
 
-There are two similar errors. One is for a `match` on a struct, when the compiler can't decide whether two struct types are the same type. The other is for a field or a message, when the compiler can't decide how the garbage collector has to trace it. They only come up when a generic type is used with type arguments that differ only in a `^`, or that `ponyc` can't compare. Use the same type argument in each place.
-
-The error doesn't cover everything yet. When `ponyc` can't decide whether two class, actor or primitive types are the same because of their type arguments, it still goes on as if they were different. See [#8477](https://github.com/ponylang/ponyc/issues/8477).
+There are three similar errors. One is for a single case, when the compiler can't decide whether its pattern can match a value that reaches it. One is for a `match` on a struct, when the compiler can't decide whether two struct types are the same type. The last one is for a field or a message, when the compiler can't decide how the garbage collector has to trace it. The last two only come up when a generic type is used with type arguments that differ only in a `^`, or that `ponyc` can't compare. For those, use the same type argument in each place. For the first one, use simpler types, or remove the pattern if it should never match.
 
 ## Reject some matches on a union of one generic type with different capabilities
 
@@ -1772,17 +1770,6 @@ primitive P
   fun f[M: Any val](): U8 iftype M <: U8 => 2
   fun f[M: Any val](): U8 iftype M <: (U8 | U16) and M <: Any val => 1
 ```
-
-`ponyc` can't yet compare two different guards on types that nest the same generic type five or more levels deep. It rejects a method that has two such guards with "cannot decide whether a previous guard shadows this specialization". See [#7553](https://github.com/ponylang/ponyc/issues/7553). This program compiled before, and `ponyc` now rejects it:
-
-```pony
-primitive S[M: Any val]
-  fun f(): U8 => 3
-  fun f(): U8 iftype M <: Array[Array[Array[Array[Array[U8] val] val] val] val] val => 1
-  fun f(): U8 iftype M <: Array[Array[Array[Array[Array[U16] val] val] val] val] val => 2
-```
-
-To fix the error, use at most four levels of the generic type in one of the guards, or remove one of the two specializations.
 
 ## Fix rejected `.>` chains on `iso` and `trn` receivers whose value is used
 
@@ -7005,32 +6992,7 @@ actor Main
 
 A class or trait with the same shape was accepted. The compiler also could reject an intersection when five or more checks of intersections against different interfaces nested through method results and the intersections' members were needed together, and it could reject an intersection checked at the end of a long chain of other checks, though it accepted the same intersection checked directly.
 
-These programs now compile. The compiler still stops a chain of checks with the same definitions once it is nested inside four others, as for `Iter[A]` with a method that returns `Iter[(B, A)]`.
-
-That limit now applies to intersections checked against an interface too, counting every intersection checked against the same interface. The compiler used to try each member on its own once four intersection checks were nested, so it accepted a chain of five or more checks against the same interface when one member alone provides the interface, though it rejected the same chain when the members were needed together. It now rejects both. For example, it accepted this program, where the type arguments rotate through five orders, and now rejects it, as it rejects the same program with a trait in place of the intersection:
-
-```pony
-primitive P1
-primitive P2
-primitive P3
-primitive P4
-primitive P5
-
-interface I[T1, T2, T3, T4, T5]
-  fun f(): I[T2, T3, T4, T5, T1]
-  fun o()
-
-trait A[T1, T2, T3, T4, T5]
-  fun f(): (A[T2, T3, T4, T5, T1] & B)
-  fun o()
-
-trait B
-  fun z()
-
-actor Main
-  new create(env: Env) => None
-  fun x(ab: (A[P1, P2, P3, P4, P5] & B)): I[P1, P2, P3, P4, P5] => ab
-```
+These programs now compile. The compiler still stops a chain of checks whose types keep getting larger, as for `Iter[A]` with a method that returns `Iter[(B, A)]`.
 
 Because more types are now subtypes, an `iftype` condition or a `match` that tests for one of these types can now take a branch that it skipped before, and an `else` after such a test can become unreachable. With the types from the first example, this now fails to compile with "match is exhaustive, the else clause is unreachable":
 
@@ -7148,9 +7110,9 @@ actor Main
     let b: A2[U8, U16] = a
 ```
 
-The compiler rejected the assignment with "right side must be a subtype of left side". The same happened for two interfaces whose methods return each other through `Array` with the type arguments rotated. Because `Array`'s type argument is invariant, the compiler checks each level in both directions, and it counted each direction against its limit of four nested checks.
+The compiler rejected the assignment with "right side must be a subtype of left side". The same happened for two interfaces whose methods return each other through `Array` with the type arguments rotated. Because `Array`'s type argument is invariant, the compiler checks each level in both directions and gave up after four nested checks.
 
-These programs now compile when the recursion goes through one `Array` and rotates up to four type arguments, as a rotation through a class or a trait does. A rotation of five or more is still rejected, and so is a recursion through more than one nested `Array` at each level.
+These programs now compile.
 
 ## Fix thread pinning on Windows
 
@@ -14550,8 +14512,6 @@ actor Main
 ```
 
 This failed with "type argument is outside its constraint". It compiles now too.
-
-`ponyc` can still reject a valid program when it compares two types that nest five or more levels deep and aren't written the same way. With `type Byte is U8`, it rejects an `Array[Array[Array[Array[Array[U8]]]]]` where an `Array[Array[Array[Array[Array[Byte]]]]]` is needed. It can also reject a deeply nested class where a deeply nested interface is needed, and a lambda type that you write out on both sides. For the lambda type, a type alias that you use on both sides works.
 
 ## Compile C shims with more of the platform's defaults
 

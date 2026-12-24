@@ -1,8 +1,8 @@
 // Interface I[A]'s default m() builds a literal of I[Array[A] val], and Main
 // assigns a class C to I[None] structurally.
-// The literal inherits every method of the interface that it lists after
-// `is`, so it provides that interface.
-// Expects "n".
+// The literal provides the I that it lists after `is`. The program also uses
+// I[A] itself, and comparing the literal with that leads to larger types at
+// each step, so ponyc can't decide it.
 interface I[A: Any val]
   fun n(): String => "n"
   fun m(): I[Array[A] val] val => object val is I[Array[A] val] end

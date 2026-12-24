@@ -1,4 +1,4 @@
-a/a.pony:11:15: the compiler can't decide whether two struct types are the same type, so it can't generate a test that tells them apart
-    a/a.pony:11:15: one type: S[Two] ref
-    b/b.pony:9:14: the other type: S[Two] ref
-    a/a.pony:11:15: this can happen with very large types, with long chains of constraints or type aliases, with a recursive type alias that has a ^ in a type argument, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, remove any such ^ or simplify the types
+a/a.pony:14:15: the compiler can't decide whether two struct types are the same type, so it can't generate a test that tells them apart
+    a/a.pony:14:15: one type: S[Two] ref
+    b/b.pony:9:10: the other type: S[Two] ref
+    a/a.pony:14:15: this can happen with very large types, with long chains of constraints or type aliases, with a recursive type alias that has a ^ in a type argument, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, remove any such ^ or simplify the types

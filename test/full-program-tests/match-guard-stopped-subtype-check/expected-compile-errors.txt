@@ -1,7 +1,7 @@
-main.pony:17:7: the compiler can't decide whether this pattern can match a value that reaches it: a check of its types stopped before it decided
-    main.pony:17:7: match type: (LoopI ref | None val)
-    main.pony:17:7: pattern type: GrowBare[P1 val] ref
-    main.pony:17:7: the check that stopped compared this type: LoopI ref
-    main.pony:17:7: with this type: GrowBare[P1 val] ref^
-    main.pony:17:7: this can happen with very large types, with long chains of constraints or type aliases, with a recursive type alias that has a ^ in a type argument, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, remove any such ^, simplify the types, declare that one type provides the other with `is`, or, if they should never match, remove this pattern
-    main.pony:15:3: in P.f
+main.pony:22:7: the compiler can't decide whether this pattern can match a value that reaches it: a check of its types stopped before it decided
+    main.pony:22:7: match type: (I5 | None val)
+    main.pony:22:7: pattern type: Cx3
+    main.pony:22:7: the check that stopped compared this type: I[U8 val, U16 val, U32 val, U64 val, String val] ref
+    main.pony:22:7: with this type: Cx[U8 val, U16 val, U32 val] ref^
+    main.pony:22:7: this can happen with very large types, with long chains of constraints or type aliases, with a recursive type alias that has a ^ in a type argument, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, remove any such ^, simplify the types, declare that one type provides the other with `is`, or, if they should never match, remove this pattern
+    main.pony:20:3: in P.f

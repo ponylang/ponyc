@@ -1978,3 +1978,43 @@ TEST_F(MatchFallthroughTest, OneDirectionOfSubtypeChecksDoesNotExempt)
   EXPECT_EQ(OVERLAP_MAYBE, match_types_overlap(c, t, &opt));
   EXPECT_EQ(OVERLAP_MAYBE, match_types_overlap(t, c, &opt));
 }
+
+// Whether an object can be both a J[U8, U16, U32] and an
+// I[U8, U16, U32, U64, U128] takes too many steps to decide, because the
+// methods put the type arguments in every order.
+static const char* const undecided_types =
+  "interface J[A, B, C]\n"
+  "  fun swap(): J[B, A, C]\n"
+  "  fun turn(): J[B, C, A]\n"
+  "interface I[A, B, C, D, E]\n"
+  "  fun swap(): I[B, A, C, D, E]\n"
+  "  fun turn(): I[B, C, D, E, A]\n"
+  "class G[A]\n"
+  "primitive Steal\n"
+  "  fun apply(x: Any tag): Bool => false\n";
+
+TEST_F(MatchFallthroughTest, TypesThatCantBeComparedAreNotDisjoint)
+{
+  std::string src = std::string(undecided_types) +
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | let a: G[J[U8, U16, U32]] val if Steal(a) => None\n"
+    "    | let b: G[I[U8, U16, U32, U64, U128]] iso => None\n"
+    "    end\n";
+
+  TEST_ERRORS_1(src.c_str(), conflict);
+}
+
+TEST_F(MatchFallthroughTest, TypesThatDefinitelyDifferAreDisjoint)
+{
+  std::string src = std::string(undecided_types) +
+    "primitive P\n"
+    "  fun f(x: Any iso) =>\n"
+    "    match consume x\n"
+    "    | let a: G[J[U8, U16, U32]] val if Steal(a) => None\n"
+    "    | let b: G[U8] iso => None\n"
+    "    end\n";
+
+  TEST_COMPILE(src.c_str());
+}

@@ -775,27 +775,32 @@ ast_t* reify_defer_arrows(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   return reify_impl(ast, typeparams, typeargs, true, opt, duplicate);
 }
 
+// Whether a type refers to the type parameter `root`, or to a narrowed one of
+// it.
+static bool mentions_root(ast_t* ast, ast_t* root)
+{
+  if((ast_id(ast) == TK_TYPEPARAMREF) && (ast_data(ast) != NULL) &&
+    (typeparam_root((ast_t*)ast_data(ast)) == root))
+    return true;
+
+  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
+  {
+    if(mentions_root(c, root))
+      return true;
+  }
+
+  return false;
+}
+
 // Whether a type refers to one of `method_typeparams`.
 static bool mentions_own_typeparams(ast_t* ast, ast_t* method_typeparams)
 {
   if((ast == NULL) || (ast_id(method_typeparams) != TK_TYPEPARAMS))
     return false;
 
-  if(ast_id(ast) == TK_TYPEPARAMREF)
+  for(ast_t* p = ast_child(method_typeparams); p != NULL; p = ast_sibling(p))
   {
-    ast_t* def = (ast_t*)ast_data(ast);
-    ast_t* root = (def != NULL) ? typeparam_root(def) : NULL;
-
-    for(ast_t* p = ast_child(method_typeparams); p != NULL; p = ast_sibling(p))
-    {
-      if((root != NULL) && (typeparam_root(p) == root))
-        return true;
-    }
-  }
-
-  for(ast_t* c = ast_child(ast); c != NULL; c = ast_sibling(c))
-  {
-    if(mentions_own_typeparams(c, method_typeparams))
+    if(mentions_root(ast, typeparam_root(p)))
       return true;
   }
 
@@ -816,20 +821,93 @@ static void rename_typeparam_refs(ast_t* ast, ast_t* root, ast_t* alpha)
     rename_typeparam_refs(c, root, alpha);
 }
 
+// Whether a part of `constraint` is a type parameter of the receiver's type,
+// and its type argument refers to `root`.
+static bool constraint_takes(ast_t* constraint, ast_t* typeparams,
+  ast_t* typeargs, ast_t* root)
+{
+  if((ast_id(constraint) == TK_TYPEPARAMREF) && (ast_data(constraint) != NULL))
+  {
+    int index = typeparam_root_index(typeparams,
+      typeparam_root((ast_t*)ast_data(constraint)));
+
+    if((index >= 0) &&
+      mentions_root(ast_childidx(typeargs, (size_t)index), root))
+      return true;
+  }
+
+  for(ast_t* c = ast_child(constraint); c != NULL; c = ast_sibling(c))
+  {
+    if(constraint_takes(c, typeparams, typeargs, root))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether each constraint in `method_typeparams` is just another type parameter
+// or names none, once the receiver's type arguments are filled in.
+static bool has_only_plain_bounds(ast_t* method_typeparams, ast_t* typeparams,
+  ast_t* typeargs)
+{
+  for(ast_t* p = ast_child(method_typeparams); p != NULL; p = ast_sibling(p))
+  {
+    ast_t* constraint = ast_childidx(p, 1);
+
+    if((ast_id(constraint) == TK_TYPEPARAMREF) &&
+      (ast_data(constraint) != NULL))
+    {
+      int index = typeparam_root_index(typeparams,
+        typeparam_root((ast_t*)ast_data(constraint)));
+
+      if(index >= 0)
+        constraint = ast_childidx(typeargs, (size_t)index);
+    }
+
+    if((ast_id(constraint) != TK_TYPEPARAMREF) &&
+      type_mentions_typeparam(constraint))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether constraint_takes holds for the constraint of one of
+// `method_typeparams`.
+static bool constraints_take(ast_t* method_typeparams, ast_t* typeparams,
+  ast_t* typeargs, ast_t* root)
+{
+  for(ast_t* p = ast_child(method_typeparams); p != NULL; p = ast_sibling(p))
+  {
+    if(constraint_takes(ast_childidx(p, 1), typeparams, typeargs, root))
+      return true;
+  }
+
+  return false;
+}
+
 // A method reified for a receiver whose type arguments name the method's own
 // type parameters, as when a method's body names its own type with one of
 // them, would have those arguments captured by its own declarations. The
-// copy `r_ast` of `method` declares the renamed copy of each instead (always
-// the same one, so recursive subtype checks meet the same types again).
-// Returns whether it renamed.
+// copy `r_ast` of `method` declares the renamed copy of each instead.
+//
+// The type arguments can name that copy too. Then the method still declares the
+// same one, so that recursive subtype checks meet the same types again. That
+// takes two type parameters for one, and a check can be wrong because of it.
+// But if it would put the copy in the constraint of a copy, a type parameter
+// could be a part of its own bound, and checks would never end. So then it's
+// renamed again. In `[Z: A]` that isn't needed: a type parameter that is its
+// own bound does no harm, and a new one at each step could make a check go over
+// its limits. Returns whether it renamed.
 static bool rename_own_typeparams(ast_t* method, ast_t* r_ast,
-  ast_t* typeargs)
+  ast_t* typeparams, ast_t* typeargs)
 {
   ast_t* own = ast_childidx(method, 2);
 
-  if((typeargs == NULL) || !mentions_own_typeparams(typeargs, own))
+  if(!mentions_own_typeparams(typeargs, own))
     return false;
 
+  bool only_plain = has_only_plain_bounds(own, typeparams, typeargs);
   ast_t* tp = ast_child(ast_childidx(r_ast, 2));
 
   for(ast_t* orig = ast_child(own); orig != NULL;
@@ -837,6 +915,10 @@ static bool rename_own_typeparams(ast_t* method, ast_t* r_ast,
   {
     ast_t* root = typeparam_root(orig);
     ast_t* alpha = program_alpha_typeparam(root);
+
+    while(!only_plain && constraints_take(own, typeparams, typeargs, alpha))
+      alpha = program_alpha_typeparam(alpha);
+
     rename_typeparam_refs(r_ast, root, alpha);
     ast_setdata(tp, alpha);
   }
@@ -864,7 +946,7 @@ ast_t* reify_method_def(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
 
   // Only a substitution of the receiver's type parameters can capture.
   if(typeparams != ast_childidx(ast, 2))
-    rename_own_typeparams(ast, r_ast, typeargs);
+    rename_own_typeparams(ast, r_ast, typeparams, typeargs);
 
   return reify(r_ast, typeparams, typeargs, opt, false);
 }
@@ -1251,7 +1333,7 @@ ast_t* deferred_reify_method_def(deferred_reification_t* deferred, ast_t* ast,
   ast_t* r_ast = ast_dup_partial(ast, dup_child, true, true, true);
 
   bool renamed = rename_own_typeparams(ast, r_ast,
-    deferred->type_typeargs);
+    deferred->type_typeparams, deferred->type_typeargs);
 
   // Must replace `this` before typeparam reification.
   if(deferred->thistype != NULL)

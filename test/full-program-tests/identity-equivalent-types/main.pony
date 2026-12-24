@@ -3,12 +3,12 @@ use @pony_exitcode[None](code: I32)
 // A value of an intersection of interfaces can be the same object as a value of
 // a concrete type that provides each member. G[(String val | None)] and
 // G[(None | String val)] are the same type, so their values can be the same
-// object too. So are G[String iso!] and G[String tag]. G[Two] and G[Three] nest
-// too deeply for the type checker to compare, but it can compare each of them
-// with G[One], so a G[Two] can become a G[Three] through that. An
-// E[(C iso | None)] is an Eph[(None | C iso^)] in the same way, through
-// E[(None | C iso)]. Capabilities don't change identity either: C box and Any
-// ref can be the same object, and U32 box and Any val can be the same value.
+// object too. So are G[String iso!] and G[String tag], and G[One], G[Two] and
+// G[Three]. An E[(C iso | None)] isn't an Eph[(None | C iso^)] for the type
+// checker. But it is an E[(None | C iso)], which has the same name in reach as
+// an E[(None | C iso^)], so one can become the other through that.
+// Capabilities don't change identity either: C box and Any ref can be the same
+// object, and U32 box and Any val can be the same value.
 
 trait TC
 class C is TC

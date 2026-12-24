@@ -68,7 +68,7 @@ static match_result_t dynamic_match_object(compile_t* c, LLVMValueRef object,
 
 static match_result_t static_match(compile_t* c, LLVMValueRef value,
   ast_t* type, ast_t* pattern, match_prefix_t* prefix, ast_t** slotp,
-  LLVMBasicBlockRef next_block);
+  match_indet_t* undecided, LLVMBasicBlockRef next_block);
 
 static match_result_t match_never(compile_t* c, LLVMBasicBlockRef next_block)
 {
@@ -1233,7 +1233,7 @@ static match_result_t dynamic_match_object(compile_t* c, LLVMValueRef object,
 
 static match_result_t static_tuple_from_tuple(compile_t* c, LLVMValueRef value,
   ast_t* type, ast_t* pattern, match_prefix_t* prefix, ast_t** slotp,
-  LLVMBasicBlockRef next_block)
+  match_indet_t* undecided, LLVMBasicBlockRef next_block)
 {
   // The full-case or prefix check has already confirmed matching cardinality.
   pony_assert(LLVMGetTypeKind(LLVMTypeOf(value)) == LLVMStructTypeKind);
@@ -1251,7 +1251,7 @@ static match_result_t static_tuple_from_tuple(compile_t* c, LLVMValueRef value,
     ast_t* elem_slot = (prefix != NULL) ? ast_childidx(*slotp, i) : NULL;
 
     match_result_t res = static_match(c, elem, type_child, pattern_child,
-      prefix, (prefix != NULL) ? &elem_slot : NULL, next_block);
+      prefix, (prefix != NULL) ? &elem_slot : NULL, undecided, next_block);
 
     if(res != MATCH_OK)
       return res;
@@ -1266,7 +1266,7 @@ static match_result_t static_tuple_from_tuple(compile_t* c, LLVMValueRef value,
 
 static match_result_t static_tuple(compile_t* c, LLVMValueRef value,
   ast_t* type, ast_t* pattern, match_prefix_t* prefix, ast_t** slotp,
-  LLVMBasicBlockRef next_block)
+  match_indet_t* undecided, LLVMBasicBlockRef next_block)
 {
   if(!prefix_check_tuple(c, prefix, slotp, pattern, ast_childcount(pattern)))
     return match_never(c, next_block);
@@ -1319,7 +1319,7 @@ static match_result_t static_tuple(compile_t* c, LLVMValueRef value,
 
     case TK_TUPLETYPE:
       res = static_tuple_from_tuple(c, value, repr_type, pattern, prefix,
-        slotp, next_block);
+        slotp, undecided, next_block);
       break;
 
     default:
@@ -1331,9 +1331,29 @@ static match_result_t static_tuple(compile_t* c, LLVMValueRef value,
   return res;
 }
 
+// Whether a value of `type` is always a value of `pattern_type`. A value that
+// isn't an object has no descriptor to test, so if the check has no answer for
+// one, this sets *stopped. It keeps the first such pair in `undecided`.
+static bool is_static_subtype(compile_t* c, LLVMValueRef value, ast_t* type,
+  ast_t* pattern_type, match_indet_t* undecided, bool* stopped)
+{
+  bool is_sub = is_subtype_ignore_cap_noting_guard(type, pattern_type, stopped,
+    c->opt);
+  *stopped = *stopped && !is_sub && (LLVMTypeOf(value) != c->ptr);
+
+  if(*stopped && !undecided->set)
+  {
+    undecided->set = true;
+    undecided->operand = ast_dup(type);
+    undecided->pattern = ast_dup(pattern_type);
+  }
+
+  return is_sub;
+}
+
 static match_result_t static_value(compile_t* c, LLVMValueRef value,
   ast_t* type, ast_t* pattern, match_prefix_t* prefix, ast_t** slotp,
-  LLVMBasicBlockRef next_block)
+  match_indet_t* undecided, LLVMBasicBlockRef next_block)
 {
   // Get the type of the right-hand side of the eq() function that the pattern
   // was checked with.
@@ -1348,8 +1368,16 @@ static match_result_t static_value(compile_t* c, LLVMValueRef value,
 
   type_use_words(&param_type);
 
-  if(!is_subtype_ignore_cap(type, param_type, NULL, c->opt))
+  bool stopped = false;
+
+  if(!is_static_subtype(c, value, type, param_type, undecided, &stopped))
   {
+    if(stopped)
+    {
+      ast_free_unattached(param_type);
+      return MATCH_OK;
+    }
+
     // An unboxed tuple that matches `param_type` elementwise without being a
     // subtype of it requires an unsupported layout conversion
     // (ponylang/ponyc#7775). check_capture_tuple_layout rejects this except
@@ -1391,7 +1419,7 @@ static match_result_t static_value(compile_t* c, LLVMValueRef value,
 
 static match_result_t static_capture(compile_t* c, LLVMValueRef value,
   ast_t* type, ast_t* pattern, match_prefix_t* prefix, ast_t** slotp,
-  LLVMBasicBlockRef next_block)
+  match_indet_t* undecided, LLVMBasicBlockRef next_block)
 {
   // The pattern is a capture. Make sure we are the right type, then assign.
   ast_t* pattern_type = deferred_reify_for_check(c->frame->reify,
@@ -1405,7 +1433,16 @@ static match_result_t static_capture(compile_t* c, LLVMValueRef value,
 
   type_use_words(&pattern_type);
 
-  bool is_sub = is_subtype_ignore_cap(type, pattern_type, NULL, c->opt);
+  bool stopped = false;
+  bool is_sub = is_static_subtype(c, value, type, pattern_type, undecided,
+    &stopped);
+
+  if(stopped)
+  {
+    ast_free_unattached(pattern_type);
+    return MATCH_OK;
+  }
+
   reach_type_t* t = is_sub ? NULL : reach_type(c->reach, type, c->opt);
 
   // See static_value above: an unboxed tuple requiring layout conversion
@@ -1451,7 +1488,7 @@ static match_result_t static_capture(compile_t* c, LLVMValueRef value,
 
 static match_result_t static_match(compile_t* c, LLVMValueRef value,
   ast_t* type, ast_t* pattern, match_prefix_t* prefix, ast_t** slotp,
-  LLVMBasicBlockRef next_block)
+  match_indet_t* undecided, LLVMBasicBlockRef next_block)
 {
   pattern = unwrap_pattern(pattern);
 
@@ -1465,15 +1502,17 @@ static match_result_t static_match(compile_t* c, LLVMValueRef value,
     case TK_MATCH_DONTCARE:
       // Capture the match expression (or element thereof).
       return static_capture(c, value, type, pattern, prefix, slotp,
-        next_block);
+        undecided, next_block);
 
     case TK_TUPLE:
       // Destructure the match expression (or element thereof).
-      return static_tuple(c, value, type, pattern, prefix, slotp, next_block);
+      return static_tuple(c, value, type, pattern, prefix, slotp, undecided,
+        next_block);
 
     default:
       // Test the match expression (or element thereof).
-      return static_value(c, value, type, pattern, prefix, slotp, next_block);
+      return static_value(c, value, type, pattern, prefix, slotp, undecided,
+        next_block);
   }
 }
 
@@ -1691,7 +1730,19 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     // on to report other errors before it stops.
     match_result_t res = failed ? match_never(c, next_block) :
       static_match(c, match_value, match_type, pattern, prefixp, slotp,
-        next_block);
+        &indet, next_block);
+
+    // Another part of the pattern can still rule out a match, so an undecided
+    // part is an error only if none does.
+    if((res == MATCH_OK) && indet.set)
+    {
+      report_undecided_case(c, the_case, checked_type, full_pattern_type,
+        &indet);
+      has_error = true;
+      res = match_never(c, next_block);
+    }
+
+    match_indet_clear(&indet);
 
     if(prefixp != NULL)
       ast_free_unattached(prefix.root_prefix);

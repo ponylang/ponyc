@@ -36,7 +36,7 @@ typedef struct subtype_cache_entry_t
   uint8_t fp_inline[FP_INLINE_SIZE];
   uint8_t* fp_heap;       // NULL when fingerprint fits in fp_inline
   bool result;
-  uint8_t kind;           // subtype_cache_kind_t, narrowed for size
+  uint8_t kind;           // subtype_cache_kind_t or KEPT_*, narrowed for size
 } subtype_cache_entry_t;
 
 
@@ -87,6 +87,16 @@ DEFINE_HASHMAP(subtype_cache_map, subtype_cache_map_t,
 // start of each fingerprint build, not by clear.
 static __pony_thread_local subtype_cache_map_t cache;
 static __pony_thread_local bool cache_initialized;
+
+// See subtype_kept_start.
+static __pony_thread_local subtype_cache_map_t kept;
+static __pony_thread_local bool kept_active;
+static __pony_thread_local size_t kept_min_parts;
+
+// One bit for each hash of the two definitions of a kept answer (see
+// subtype_kept_has_defs).
+#define KEPT_DEFS_BITS 65536
+static __pony_thread_local uint64_t kept_defs[KEPT_DEFS_BITS / 64];
 
 static __pony_thread_local int min_match_idx = INT_MAX;
 static __pony_thread_local bool subtree_poisoned = false;
@@ -355,7 +365,7 @@ void subtype_cache_clear(void)
 {
   // Reset accumulator and poison flag unconditionally: even when the
   // cache hasn't been initialized on this thread, a prior top-level
-  // call may have left them in a non-default state. is_x_sub_x's
+  // call may have left them in a non-default state. is_part_sub_part's
   // save/restore at frame entry already isolates each top-level call
   // from the previous one in normal flow; this is the defensive
   // backstop.
@@ -398,18 +408,15 @@ bool subtype_cache_lookup(ast_t* sub, ast_t* super, uint8_t mode,
 }
 
 
-void subtype_cache_insert(ast_t* sub, ast_t* super, uint8_t mode,
-  bool result, subtype_cache_kind_t kind)
+// Adds an entry with the fingerprint that is in the scratch buffer.
+static void put_entry(subtype_cache_map_t* map, size_t hash, bool result,
+  uint8_t kind)
 {
-  ensure_initialized();
-
-  size_t hash = build_fingerprint(sub, super, mode);
-
   subtype_cache_entry_t* entry = POOL_ALLOC(subtype_cache_entry_t);
   entry->hash = hash;
   entry->fp_len = fp_scratch_len;
   entry->result = result;
-  entry->kind = (uint8_t)kind;
+  entry->kind = kind;
 
   if(fp_scratch_len <= FP_INLINE_SIZE)
   {
@@ -425,9 +432,19 @@ void subtype_cache_insert(ast_t* sub, ast_t* super, uint8_t mode,
   // _put returns the displaced entry (if a same-key entry already
   // existed) so we can free it. The hashmap's free_fn is not called
   // on _put displacement.
-  subtype_cache_entry_t* displaced = subtype_cache_map_put(&cache, entry);
+  subtype_cache_entry_t* displaced = subtype_cache_map_put(map, entry);
   if(displaced != NULL)
     entry_free(displaced);
+}
+
+
+void subtype_cache_insert(ast_t* sub, ast_t* super, uint8_t mode,
+  bool result, subtype_cache_kind_t kind)
+{
+  ensure_initialized();
+
+  size_t hash = build_fingerprint(sub, super, mode);
+  put_entry(&cache, hash, result, (uint8_t)kind);
 }
 
 
@@ -452,4 +469,98 @@ bool subtype_cache_subtree_poisoned_get(void)
 void subtype_cache_subtree_poisoned_set(bool v)
 {
   subtree_poisoned = v;
+}
+
+
+void subtype_kept_start(size_t min_parts)
+{
+  if(kept_active)
+    return;
+
+  subtype_cache_map_init(&kept, 1024);
+  memset(kept_defs, 0, sizeof(kept_defs));
+  kept_min_parts = min_parts;
+  kept_active = true;
+}
+
+
+void subtype_kept_stop(void)
+{
+  if(!kept_active)
+    return;
+
+  subtype_cache_map_destroy(&kept);
+  kept_active = false;
+}
+
+
+bool subtype_kept_active(void)
+{
+  return kept_active;
+}
+
+
+bool subtype_kept_wants(size_t parts)
+{
+  return parts >= kept_min_parts;
+}
+
+
+// Why a kept answer isn't a definite one.
+#define KEPT_EXPANSIVE 0x1
+#define KEPT_OTHER 0x2
+
+
+static size_t kept_fingerprint(ast_t* sub, ast_t* super, int tag)
+{
+  pony_assert(kept_active);
+  scratch_reset();
+  scratch_append_u32((uint32_t)tag);
+  fingerprint_node(sub);
+  fingerprint_node(super);
+  return ponyint_hash_block(fp_scratch, fp_scratch_len);
+}
+
+
+static size_t kept_defs_bit(ast_t* sub, ast_t* super)
+{
+  size_t hash = ponyint_hash_ptr(ast_data(sub)) ^
+    (ponyint_hash_ptr(ast_data(super)) * 31);
+  return hash % KEPT_DEFS_BITS;
+}
+
+
+bool subtype_kept_has_defs(ast_t* sub, ast_t* super)
+{
+  size_t bit = kept_defs_bit(sub, super);
+  return (kept_defs[bit / 64] & ((uint64_t)1 << (bit % 64))) != 0;
+}
+
+
+bool subtype_kept_get(ast_t* sub, ast_t* super, int tag,
+  subtype_kept_t* answer)
+{
+  subtype_cache_entry_t key;
+  make_key(&key, kept_fingerprint(sub, super, tag));
+  size_t index = HASHMAP_UNKNOWN;
+  subtype_cache_entry_t* hit = subtype_cache_map_get(&kept, &key, &index);
+
+  if(hit == NULL)
+    return false;
+
+  answer->ok = hit->result;
+  answer->expansive = (hit->kind & KEPT_EXPANSIVE) != 0;
+  answer->other = (hit->kind & KEPT_OTHER) != 0;
+  return true;
+}
+
+
+void subtype_kept_add(ast_t* sub, ast_t* super, int tag,
+  subtype_kept_t answer)
+{
+  uint8_t kind = (uint8_t)((answer.expansive ? KEPT_EXPANSIVE : 0) |
+    (answer.other ? KEPT_OTHER : 0));
+  put_entry(&kept, kept_fingerprint(sub, super, tag), answer.ok, kind);
+  size_t bit = kept_defs_bit(sub, super);
+  kept_defs[bit / 64] |= (uint64_t)1 << (bit % 64);
 }

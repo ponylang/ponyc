@@ -1,8 +1,6 @@
-// Two and Three expand to the same type. The type checker can't compare them,
-// because it stops after a number of nested levels. A value still has to match
-// Tr[Two] when it's made as a C[Two], and Tr[Three] when it's made as a
-// C[Three], whichever of the two reach finds first. D is C with the types the
-// other way around.
+// Two and Three expand to the same type. A value has to match Tr[Two] when it's
+// made as a C[Two], and Tr[Three] when it's made as a C[Three], whichever of
+// the two reach finds first. D is C with the types the other way around.
 
 class val A
 class val Box[T]
