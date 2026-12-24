@@ -27,7 +27,7 @@ use @ast_print[None](ast: Pointer[_AST] box, width: USize)
 use @ast_get[Pointer[_AST] val](
   ast: Pointer[_AST] box,
   name: Pointer[U8] tag,
-  status: NullablePointer[SymStatus])
+  status: Pointer[None])
 
 use @ast_parent[Pointer[_AST] val](ast: Pointer[_AST] box)
 use @ast_child[Pointer[_AST] val](ast: Pointer[_AST] box)
@@ -299,11 +299,7 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
   fun box has_scope(): Bool =>
     @ast_has_scope(raw)
 
-  fun box source(): NullablePointer[_Source] =>
-    """
-    An opaque handle to the source that this node came from, or a NULL pointer
-    if it has none. To read it, use `source_file` and `source_contents`.
-    """
+  fun box _source(): NullablePointer[_Source] =>
     @ast_source(raw)
 
   fun box source_file(): (String val | None) =>
@@ -311,7 +307,7 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     Returns the absolute path of the AST node as string
     or None if the AST has no source_file attached.
     """
-    let source' = source()
+    let source' = _source()
     if not source'.is_none() then
       let ptr = @source_file(source')
       if not ptr.is_null() then
@@ -325,17 +321,10 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     none. The text is in the compiler's memory. It's only valid while the
     `Program` that owns the node is, so clone it to keep it longer.
     """
-    let source' = source()
+    let source' = _source()
     if not source'.is_none() then
       String.from_cpointer(@source_text(source'), @source_text_len(source'))
     end
-
-  fun box module_data(): NullablePointer[_Package] =>
-    """
-    An opaque handle to the data of a module. Only call this on a `TK_MODULE`:
-    other nodes can have other data. To read it, use `Module`.
-    """
-    @ast_data[NullablePointer[_Package]](raw)
 
   fun ast_type(): (AST | None) =>
     """
@@ -440,7 +429,7 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
       @ast_get(
         raw,
         StringTab(strtab, name).cpointer(),
-        NullablePointer[SymStatus].none())
+        Pointer[None])
     if ptr.is_null() then
       None
     else

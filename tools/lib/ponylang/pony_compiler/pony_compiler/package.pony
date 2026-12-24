@@ -70,8 +70,3 @@ class _ModuleIter is Iterator[Module]
     let module_ast = _module_ast as AST
     _module_ast = module_ast.sibling()
     Module.create(_program, module_ast)?
-
-struct _Package
-  """
-  Opaque handle to libponyc's module_t.
-  """

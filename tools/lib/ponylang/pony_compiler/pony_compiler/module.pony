@@ -25,7 +25,7 @@ class val SourceFile is (Hashable & Equatable[SourceFile])
     """
     _program = program
     ast = ast'
-    let source = ast.source()
+    let source = ast._source()
     if source.is_none() then error end
     file = recover val String.copy_cstring(@source_file(source)) end
     len = @source_text_len(source)

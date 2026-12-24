@@ -10,7 +10,7 @@ use @symtab_add[Bool](
 use @symtab_find[Pointer[_AST] val](
   symtab: Pointer[_Symtab] box,
   name: Pointer[U8] tag,
-  status: NullablePointer[SymStatus])
+  status: Pointer[None])
 use @symtab_init[None](
   symtab: Pointer[_Symtab] ref, size: USize)
 use @symtab_destroy[None](
@@ -36,48 +36,6 @@ struct _Symtab
   """
   Stub for the C-level symbol table struct.
   """
-
-struct SymStatus
-  """
-  Status of a symbol in a scope's symbol table.
-  """
-  var status: I32 = SymStati.none()
-
-  new ref create() => None
-
-  fun box string(): String =>
-    match status
-    | SymStati.none() => "NONE"
-    | SymStati.nocase() => "NO_CASE"
-    | SymStati.defined() => "DEFINED"
-    | SymStati.undefined() => "UNDEFINED"
-    | SymStati.consumed() => "CONSUMED"
-    | SymStati.consumed_same_expr() =>
-      "CONSUMED_SAME_EXPR"
-    | SymStati.ffidecl() => "FFIDECL"
-    | SymStati.err() => "ERROR"
-    | SymStati.undefined_consumed() => "UNDEFINED_CONSUMED"
-    | SymStati.undefined_consumed_same_expr() => "UNDEFINED_CONSUMED_SAME_EXPR"
-    else
-      "IMPOSSIBLE"
-    end
-
-// `sym_status_t` in `src/libponyc/ast/symtab.h` has the same values. If the two
-// differ, these names are wrong for a status from there.
-primitive SymStati
-  """
-  Symbol status constants for `SymStatus`.
-  """
-  fun none(): I32 => 0
-  fun nocase(): I32 => 1
-  fun defined(): I32 => 2
-  fun undefined(): I32 => 3
-  fun consumed(): I32 => 4
-  fun consumed_same_expr(): I32 => 5
-  fun ffidecl(): I32 => 6
-  fun err(): I32 => 7
-  fun undefined_consumed(): I32 => 8
-  fun undefined_consumed_same_expr(): I32 => 9
 
 class ref SymbolTable
   """
@@ -112,7 +70,7 @@ class ref SymbolTable
       @symtab_find(
         ptr,
         name.cpointer(),
-        NullablePointer[SymStatus].none())
+        Pointer[None])
     if ptr'.is_null() then
       None
     else
