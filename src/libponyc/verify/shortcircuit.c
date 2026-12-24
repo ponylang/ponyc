@@ -3848,8 +3848,15 @@ static bool sc_check_status_read(sc_ctx_t* ctx, ast_t* ast,
   if(sym_status_is_undefined(st))
   {
     if(sc_first_report(ctx, &ctx->reported_undef_reads, ast))
-      ast_error(ctx->opt->check.errors, ast,
-        "can't use an undefined variable in an expression");
+    {
+      if((def == NULL) && ast_has_annotation(ast_parent(ast),
+        NAMED_CAPTURE_ANNOTATION, ctx->opt->strtab))
+        ast_error(ctx->opt->check.errors, ast,
+          "can't capture field \"%s\" before it's initialized", path);
+      else
+        ast_error(ctx->opt->check.errors, ast,
+          "can't use an undefined variable in an expression");
+    }
 
     return false;
   }

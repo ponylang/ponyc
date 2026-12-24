@@ -38501,3 +38501,498 @@ TEST_F(VerifyTest, DefaultArgOfNestedPartialApplicationsCheckedOnce)
 
   TEST_COMPILE(src.c_str());
 }
+
+// Literals that capture the field x of a class. The compiler reports the
+// capture at the first x in each.
+static const char* const field_captures[] = {
+  "{(): U8 => x}",
+  "{()(x): U8 => x}",
+  "{(): U8 => {()(x): U8 => x}()}",
+  "object fun g(): U8 => x end",
+  "object tag be g() => x end",
+  "object tag let y: U8 = x be g() => None end"
+};
+
+static const char* const field_capture_error =
+  "can't capture field \"x\" before it's initialized";
+
+TEST_F(VerifyTest, CaptureOfFieldSetInEachCaseOfExhaustiveMatchAllowed)
+{
+  const char* second_cases[] = {
+    "x = 2",
+    "x = 2; return",
+    "error",
+    "match u | let c: A => x = 3 | let d: B => x = 4 end"
+  };
+
+  for(const char* capture : field_captures)
+  {
+    for(const char* second_case : second_cases)
+    {
+      std::string src = std::string(
+        "class A\n"
+        "class B\n"
+        "class C\n"
+        "  var x: U8\n"
+        "  new create(u: (A | B), b: Bool)? =>\n"
+        "    match u\n"
+        "    | let a: A => x = 1\n"
+        "    | let b': B => ") + second_case + "\n"
+        "    end\n"
+        "    let f = " + capture + "\n"
+        "    if b then error end";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      TEST_COMPILE(src.c_str());
+    }
+  }
+}
+
+TEST_F(VerifyTest, CaptureInRepeatConditionThatNeverRunsAllowed)
+{
+  for(const char* capture : field_captures)
+  {
+    std::string src = std::string(
+      "primitive P\n"
+      "  fun f(a: Any tag): Bool => true\n"
+      "class C\n"
+      "  var x: U8\n"
+      "  new create() =>\n"
+      "    repeat break until P.f(") + capture + ") end\n"
+      "    x = 1";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(VerifyTest, CaptureInRepeatConditionOfUnsetFieldRejected)
+{
+  const char* errs[] = {field_capture_error, NULL};
+
+  for(const char* capture : field_captures)
+  {
+    std::string src = std::string(
+      "primitive P\n"
+      "  fun f(a: Any tag): Bool => true\n"
+      "class C\n"
+      "  var x: U8\n"
+      "  new create() =>\n"
+      "    repeat None until P.f(") + capture + ") end\n"
+      "    x = 1";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(VerifyTest, CaptureOfFieldNotSetOnEveryPathRejected)
+{
+  const char* errs[] = {field_capture_error, NULL};
+  const char* paths[] = {
+    "None",
+    "if b then x = 1 end",
+    "while b do x = 1 end",
+    "try if b then error end; x = 1 end",
+    "match u | let a: A => x = 1 | let b': B => None end"
+  };
+
+  for(const char* capture : field_captures)
+  {
+    for(const char* path : paths)
+    {
+      std::string bind = "    let f = ";
+      std::string src = std::string(
+        "class A\n"
+        "class B\n"
+        "class C\n"
+        "  var x: U8\n"
+        "  new create(u: (A | B), b: Bool) =>\n"
+        "    ") + path + "\n" +
+        bind + capture + "\n"
+        "    x = 2";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+      DO(check_error_at(0, 7,
+        bind.size() + std::string(capture).find('x') + 1));
+    }
+  }
+}
+
+TEST_F(VerifyTest, CaptureInLoopBodyOfUnsetFieldRejected)
+{
+  const char* errs[] = {field_capture_error, NULL};
+
+  for(const char* capture : field_captures)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "  var x: U8\n"
+      "  new create(b: Bool) =>\n"
+      "    while b do\n"
+      "      let f = ") + capture + "\n"
+      "      x = 1\n"
+      "    end\n"
+      "    x = 2";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(VerifyTest, LambdaCapturesOfTwoUnsetFieldsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let x: U8\n"
+    "  let y: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): (U8, U8) => (x, y)}\n"
+    "    x = 1\n"
+    "    y = 2";
+
+  TEST_ERRORS_2(src, "can't capture field \"x\" before it's initialized",
+    "can't capture field \"y\" before it's initialized");
+  DO(check_error_at(0, 5, 31));
+  DO(check_error_at(1, 5, 34));
+}
+
+TEST_F(VerifyTest, ObjectLiteralCapturesOfTwoUnsetFieldsRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let x: U8\n"
+    "  let y: U8\n"
+    "  new create() =>\n"
+    "    let f = object\n"
+    "      fun g(): U8 => x\n"
+    "      fun h(): U8 => y\n"
+    "    end\n"
+    "    x = 1\n"
+    "    y = 2";
+
+  TEST_ERRORS_2(src, "can't capture field \"x\" before it's initialized",
+    "can't capture field \"y\" before it's initialized");
+  DO(check_error_at(0, 6, 22));
+  DO(check_error_at(1, 7, 22));
+}
+
+TEST_F(VerifyTest, LambdaWithTwoUsesOfUnsetFieldRejectedOnce)
+{
+  const char* src =
+    "class C\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {(): (U8, U8) => (x, x)}\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, field_capture_error);
+  DO(check_error_at(0, 4, 31));
+}
+
+TEST_F(VerifyTest, LambdaCaptureInFieldInitialiserOfUnsetFieldRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let x: U8\n"
+    "  let f: Any tag = {(): U8 => x}\n"
+    "  new create() => x = 1";
+
+  TEST_ERRORS_1(src, field_capture_error);
+  DO(check_error_at(0, 3, 31));
+}
+
+TEST_F(VerifyTest, CaptureInFieldInitialiserOfFieldDeclaredLaterRejected)
+{
+  const std::string field = "  let f: Any tag = ";
+
+  for(const char* capture : field_captures)
+  {
+    std::string src = "class C\n" + field + capture + "\n"
+      "  let x: U8\n"
+      "  new create() => x = 1";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    TEST_ERRORS_1(src.c_str(), "declaration of 'x' appears after use");
+    DO(check_error_at(0, 2, field.size() + std::string(capture).find('x') + 1));
+  }
+}
+
+TEST_F(VerifyTest, LambdaReadsFieldOfUnsetFieldRejected)
+{
+  // The lambda captures d, not d.y.
+  const char* src =
+    "class D\n"
+    "  var y: U8 = 0\n"
+    "class C\n"
+    "  let d: D\n"
+    "  new create() =>\n"
+    "    let f = {(): U8 => d.y}\n"
+    "    d = D";
+
+  TEST_ERRORS_1(src, "can't capture field \"d\" before it's initialized");
+  DO(check_error_at(0, 6, 24));
+}
+
+TEST_F(VerifyTest, LambdaThatOnlyAssignsUnsetFieldRejected)
+{
+  // The assignment in the lambda writes the lambda's own copy of the field.
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  new create() =>\n"
+    "    let f = {ref() => x = 1}\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, field_capture_error);
+  DO(check_error_at(0, 4, 23));
+}
+
+TEST_F(VerifyTest, CaptureOfUnsetLocalRejected)
+{
+  // The text for a field doesn't apply to a local.
+  const char* captures[] = {
+    "{(): U8 => x}",
+    "{()(x): U8 => x}",
+    "object fun g(): U8 => x end",
+    "object tag be g() => x end"
+  };
+
+  for(const char* capture : captures)
+  {
+    std::string bind = "    let f = ";
+    std::string src = std::string(
+      "class C\n"
+      "  new create() =>\n"
+      "    var x: U8\n") +
+      bind + capture + "\n"
+      "    x = 1";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    TEST_ERRORS_1(src.c_str(),
+      "can't use an undefined variable in an expression");
+    DO(check_error_at(0, 4, bind.size() + std::string(capture).find('x') + 1));
+  }
+}
+
+TEST_F(VerifyTest, LambdaCaptureValueReadsUnsetFieldRejected)
+{
+  // The value is an expression that reads x. The lambda captures its result.
+  const char* src =
+    "class C\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = {()(y = x): U8 => y}\n"
+    "    x = 1";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  DO(check_error_at(0, 4, 21));
+}
+
+TEST_F(VerifyTest, PartialApplicationArgumentReadsUnsetFieldRejected)
+{
+  const char* src =
+    "class C\n"
+    "  let x: U8\n"
+    "  new create() =>\n"
+    "    let f = this~m(x)\n"
+    "    x = 1\n"
+    "  fun tag m(y: U8) => None";
+
+  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  DO(check_error_at(0, 4, 20));
+}
+
+TEST_F(VerifyTest, LambdaCaptureAfterCaptureValueThatSetsFieldAllowed)
+{
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  new create() =>\n"
+    "    let f = {()(q: U8 = (x = 1; 2), x): U8 => x}";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ObjectLiteralCapturesFieldThatItsFieldInitialiserSetsAllowed)
+{
+  // The capture for a method happens after the field initialisers.
+  const char* src =
+    "class C\n"
+    "  var x: U8\n"
+    "  new create() =>\n"
+    "    let f = object\n"
+    "      let y: U8 = (x = 1; 2)\n"
+    "      fun g(): U8 => x\n"
+    "    end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, CaptureOfUnsetFieldInOtherPlacesRejected)
+{
+  const char* errs[] = {field_capture_error, NULL};
+  const char* const programs[][2] = {
+    {"class", "let f = recover CAPTURE end"},
+    {"class", "try if b then error end; x = 1 else let f = CAPTURE end"},
+    {"class", "x = (CAPTURE; 1)"},
+    {"struct", "let f = CAPTURE"},
+    {"actor", "let f = CAPTURE"}
+  };
+
+  for(const char* capture : field_captures)
+  {
+    for(auto& program : programs)
+    {
+      std::string body = program[1];
+      body.replace(body.find("CAPTURE"), 7, capture);
+      std::string src = std::string(program[0]) + " C\n"
+        "  var x: U8\n"
+        "  new create(b: Bool) =>\n"
+        "    " + body + "\n"
+        "    x = 2";
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      DO(test_expected_errors(src.c_str(), "verify", errs));
+    }
+  }
+}
+
+TEST_F(VerifyTest, CaptureOfUnsetEmbedFieldRejected)
+{
+  const char* errs[] = {field_capture_error, NULL};
+  const char* captures[] = {
+    "{(): D tag => x}",
+    "{()(x): D tag => x}",
+    "object fun g(): D tag => x end"
+  };
+
+  for(const char* capture : captures)
+  {
+    std::string src = std::string(
+      "class D\n"
+      "  new create() => None\n"
+      "class C\n"
+      "  embed x: D\n"
+      "  new create() =>\n"
+      "    let f = ") + capture + "\n"
+      "    x = D";
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(VerifyTest, ActorLiteralCaptureOfUnsetFieldReportedAtFirstUse)
+{
+  const char* src =
+    "primitive S\n"
+    "  fun apply(k: Any tag): Bool => true\n"
+    "class C\n"
+    "  var x: U8\n"
+    "  new create() =>\n"
+    "    let f = object tag\n"
+    "      let p: U8 = x\n"
+    "      be g() => S(x)\n"
+    "    end\n"
+    "    x = 1";
+  const char* errs[] = {field_capture_error, NULL};
+
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_at(0, 7, 19));
+}
+
+TEST_F(VerifyTest, ThisCompleteAfterLiteralValueSetsLastFieldAllowed)
+{
+  const char* uses[] = {
+    "    let f = object\n"
+    "      let y: U8 = (x = 1; 2)\n"
+    "      fun h(): U8 => y\n"
+    "    end\n"
+    "    g()\n"
+    "    let t: C ref = this",
+
+    "    let f = object ref\n"
+    "      let y: U8 = (x = 1; 2)\n"
+    "      let t: C ref = this\n"
+    "      fun ref h() => t.g()\n"
+    "    end",
+
+    "    let f = object ref\n"
+    "      let y: U8 = (x = 1; g(); 2)\n"
+    "    end",
+
+    "    let f = {()(q: U8 = (x = 1; 2)): U8 => q}\n"
+    "    g()\n"
+    "    let t: C ref = this",
+
+    "    let f = {ref()(q: U8 = (x = 1; 2), t: C ref = this): U8 =>\n"
+    "      t.g(); q} ref",
+
+    "    let f = {()(q: U8 = (x = 1; g(); 2)): U8 => q}"
+  };
+
+  for(const char* use : uses)
+  {
+    std::string src = std::string(
+      "class C\n"
+      "  var x: U8\n"
+      "  fun ref g() => None\n"
+      "  new create() =>\n") + use;
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(VerifyTest, CaptureOfThisRejectedBeforeAndAllowedAfterFieldsSet)
+{
+  const char* uses[] = {
+    "this~g()",
+    "{ref()(t = this) => t.g()} ref"
+  };
+  const char* errs[] = {"receiver type is not a subtype of target type", NULL};
+
+  for(const char* use : uses)
+  {
+    std::string head =
+      "class C\n"
+      "  var x: U8\n"
+      "  fun ref g() => None\n"
+      "  new create() =>\n";
+    std::string before = head + "    let f = " + use + "\n    x = 1";
+    std::string after = head + "    x = 1\n    let f = " + use;
+
+    {
+      SCOPED_TRACE(before);
+      TearDown();
+      SetUp();
+      DO(test_expected_errors(before.c_str(), "verify", errs));
+    }
+
+    SCOPED_TRACE(after);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(after.c_str());
+  }
+}

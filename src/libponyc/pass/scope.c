@@ -1060,10 +1060,8 @@ static bool scope_field_init(pass_opt_t* opt, ast_t* init, bool capture)
 
   // A value the refer pass has checked was scoped where it is written: a
   // capture value in a literal made from a lambda, or a capture value of a
-  // partial application. RHS nodes for lambda captures without a value carry
-  // LAMBDA_CAPTURE_STATUS_ANNOTATION and must not be wrapped.
-  if((pass >= PASS_REFER) ||
-    ast_has_annotation(init, LAMBDA_CAPTURE_STATUS_ANNOTATION, opt->strtab))
+  // partial application.
+  if(pass >= PASS_REFER)
     return true;
 
   // The scope pass runs again on a literal inside the class made from another

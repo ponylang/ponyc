@@ -50,11 +50,13 @@ bool has_generated_names(ast_t* type, pass_opt_t* opt);
  */
 #define LITERAL_FIELD_BINDING_ANNOTATION "ponyint_literal_field_binding"
 
-/** Marks the sequence around the field initialiser of a lambda capture without
- * a value. Its scope holds the status of 'this' at the capture, for
- * refer_object, which then replaces the sequence with its only child.
+/** Marks a sequence that holds only a reference to a variable that a literal
+ * captures by name. That is a lambda capture without a value, or an outer
+ * variable used in the literal's methods or in an actor literal's field
+ * initialisers. If the variable is a field without a value, the error at the
+ * reference says that the literal can't capture the field.
  */
-#define LAMBDA_CAPTURE_STATUS_ANNOTATION "ponyint_lambda_capture_status"
+#define NAMED_CAPTURE_ANNOTATION "ponyint_named_capture"
 
 /** Marks the member that the refer pass adds to an actor object literal for an
  * outer variable, or a field path from one such as `h.b`, that one of the
@@ -118,9 +120,6 @@ void expr_assign_literal_field_type(pass_opt_t* opt, ast_t* assign_ast);
  * once no default argument check is running (program_defer_class).
  */
 bool drain_deferred_classes(pass_opt_t* opt, ast_t* ast);
-
-/** Add the name of each method in `members` to `names`. */
-void literal_add_method_names(symtab_t* names, ast_t* members);
 
 /** Add to `names` the name of each method an object literal inherits from the
  * traits and interfaces its `provides` list names. It works before the

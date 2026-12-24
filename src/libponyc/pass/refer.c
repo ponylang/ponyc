@@ -327,19 +327,30 @@ static ast_t* outer_enclosing_literal_parent(pass_opt_t* opt, ast_t* ast)
   return (outermost != NULL) ? ast_parent(outermost) : ast;
 }
 
-static sym_status_t outer_this_field_status(pass_opt_t* opt, ast_t* ast,
-  const char* this_key)
+// Returns the node outside every literal around `ast` when `ast` is in a
+// literal's field initialiser or capture value, otherwise NULL.
+static ast_t* field_init_outer(pass_opt_t* opt, ast_t* ast)
+{
+  return in_field_init(opt, ast) ?
+    outer_enclosing_literal_parent(opt, ast) : NULL;
+}
+
+// `outer` is field_init_outer(opt, ast).
+static sym_status_t this_field_status(pass_opt_t* opt, ast_t* ast,
+  ast_t* outer, const char* name)
 {
   sym_status_t status = SYM_NONE;
-  ast_get(ast, this_key, &status);
 
-  if(status != SYM_NONE)
+  if(outer == NULL)
+  {
+    ast_get(ast, name, &status);
     return status;
+  }
 
-  ast_t* outer = outer_enclosing_literal_parent(opt, ast);
+  ast_get(ast, this_field_status_key(opt, name), &status);
 
-  if(outer != NULL)
-    ast_get(outer, this_field_name(opt->strtab, this_key), &status);
+  if(status == SYM_NONE)
+    ast_get(outer, name, &status);
 
   return status;
 }
@@ -347,16 +358,7 @@ static sym_status_t outer_this_field_status(pass_opt_t* opt, ast_t* ast,
 static sym_status_t get_this_field_status(pass_opt_t* opt, ast_t* ast,
   const char* name)
 {
-  sym_status_t status = SYM_NONE;
-
-  if(!in_field_init(opt, ast))
-  {
-    ast_get(ast, name, &status);
-    return status;
-  }
-
-  const char* key = this_field_status_key(opt, name);
-  return outer_this_field_status(opt, ast, key);
+  return this_field_status(opt, ast, field_init_outer(opt, ast), name);
 }
 
 static void seed_field_init_ancestors(pass_opt_t* opt, ast_t* ast,
@@ -494,6 +496,7 @@ static bool is_this_incomplete(pass_opt_t* opt, ast_t* ast)
     return false;
 
   // Check if all fields have been marked as defined.
+  ast_t* outer = field_init_outer(opt, ast);
   ast_t* members = ast_childidx(opt->check.frame->type, 4);
   ast_t* member = ast_child(members);
 
@@ -506,7 +509,7 @@ static bool is_this_incomplete(pass_opt_t* opt, ast_t* ast)
       case TK_EMBED:
       {
         ast_t* id = ast_child(member);
-        sym_status_t status = get_this_field_status(opt, ast, ast_name(id));
+        sym_status_t status = this_field_status(opt, ast, outer, ast_name(id));
 
         if(status != SYM_DEFINED)
           return true;
@@ -4371,380 +4374,6 @@ static bool refer_compile_error(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// Record on `scope` the status that `name` has where `scope` is written.
-static void record_status(pass_opt_t* opt, ast_t* scope, const char* name)
-{
-  sym_status_t status;
-  ast_t* parent = ast_parent(scope);
-  ast_t* def = ast_get(parent, name, &status);
-
-  if(def == NULL)
-    return;
-
-  bool enclosing_field = is_enclosing_this_field(def);
-
-  if(enclosing_field)
-    status = get_this_field_status(opt, parent, name);
-
-  if(status != SYM_NONE)
-  {
-    symtab_set_status(ast_get_symtab(scope), name, status);
-
-    if(enclosing_field)
-      symtab_set_status(ast_get_symtab(scope),
-        this_field_status_key(opt, name), status);
-  }
-}
-
-// Record on `scope` the status of each name that `ast` refers to. A capture
-// with no value in a nested lambda refers to the name it captures.
-// refer_lambda_check_captures does not report a name that a local of the
-// literal shadows, even outside the scope of the local. Without a status for
-// that name, the expr pass accepts a capture of an unset field.
-static void record_statuses(pass_opt_t* opt, ast_t* scope, ast_t* ast)
-{
-  if(ast_id(ast) == TK_REFERENCE)
-    record_status(opt, scope, ast_name(ast_child(ast)));
-  else if((ast_id(ast) == TK_LAMBDACAPTURE) &&
-    (ast_id(ast_childidx(ast, 2)) == TK_NONE))
-    record_status(opt, scope, ast_name(ast_child(ast)));
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-    record_statuses(opt, scope, child);
-}
-
-// Record on `scope` the status of this. An unconsumed this has no status, so
-// record it as defined: otherwise a lookup through `scope` finds the status at
-// the end of the enclosing method.
-static void record_this_status(pass_opt_t* opt, ast_t* scope)
-{
-  const char* name = stringtab(opt->strtab, "this");
-  sym_status_t status;
-  ast_get(ast_parent(scope), name, &status);
-  symtab_set_status(ast_get_symtab(scope), name,
-    (status == SYM_NONE) ? SYM_DEFINED : status);
-}
-
-void refer_copy_statuses(ast_t* dst, ast_t* src)
-{
-  pony_assert(ast_has_scope(src));
-  pony_assert(!ast_has_scope(dst));
-  ast_scope(dst);
-  symtab_inherit_status(ast_get_symtab(dst), ast_get_symtab(src));
-}
-
-void refer_copy_capture_status(pass_opt_t* opt, ast_t* dst, ast_t* src,
-  const char* name)
-{
-  pony_assert(ast_has_scope(src));
-  pony_assert(!ast_has_scope(dst));
-  ast_scope(dst);
-
-  const char* this_key = this_field_status_key(opt, name);
-  const char* names[] = {name, this_key, stringtab(opt->strtab, "this")};
-
-  for(size_t i = 0; i < 3; i++)
-  {
-    sym_status_t status;
-    symtab_find(ast_get_symtab(src), names[i], &status);
-
-    if(status != SYM_NONE)
-      symtab_set_status(ast_get_symtab(dst), names[i], status);
-  }
-}
-
-typedef struct shadow_frame_t
-{
-  symtab_t* names;
-  const struct shadow_frame_t* parent;
-} shadow_frame_t;
-
-static bool is_name_shadowed(const shadow_frame_t* frame, const char* name)
-{
-  for(; frame != NULL; frame = frame->parent)
-  {
-    sym_status_t status = SYM_NONE;
-
-    if(frame->names != NULL)
-      symtab_find(frame->names, name, &status);
-
-    if(status != SYM_NONE)
-      return true;
-  }
-
-  return false;
-}
-
-static void add_param_names_to_frame(symtab_t* names, ast_t* params)
-{
-  if(ast_id(params) != TK_PARAMS)
-    return;
-
-  for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
-  {
-    if(ast_id(p) == TK_PARAM)
-    {
-      const char* name = ast_name(ast_child(p));
-      if(!is_name_dontcare(name))
-        symtab_set_status(names, name, SYM_DEFINED);
-    }
-  }
-}
-
-static bool check_enclosing_field_defined(pass_opt_t* opt, ast_t* lambda,
-  ast_t* err_ast, const char* name, const shadow_frame_t* shadowed)
-{
-  if(is_name_dontcare(name) || is_name_shadowed(shadowed, name))
-    return true;
-
-  sym_status_t status;
-  ast_t* def = ast_get(lambda, name, &status);
-
-  if(def == NULL)
-    return true;
-
-  switch(ast_id(def))
-  {
-    case TK_FVAR:
-    case TK_FLET:
-    case TK_EMBED:
-      if(!is_literal_field_def(def))
-        status = get_this_field_status(opt, ast_parent(lambda), name);
-
-      if(sym_status_is_undefined(status))
-      {
-        ast_error(opt->check.errors, err_ast,
-          "can't use an undefined variable in an expression");
-        return false;
-      }
-      break;
-
-    default: {}
-  }
-
-  return true;
-}
-
-static void add_lambda_method_name_to_frame(pass_opt_t* opt, symtab_t* names,
-  ast_t* lambda)
-{
-  ast_t* fn_name_node = ast_childidx(lambda, 1);
-  const char* fn_name = (ast_id(fn_name_node) == TK_ID) ?
-    ast_name(fn_name_node) : stringtab(opt->strtab, "apply");
-  symtab_set_status(names, fn_name, SYM_DEFINED);
-}
-
-// Scan an AST subtree for references to undefined fields.
-// The 'lambda' parameter is the lambda AST, used for scope lookups. Names in
-// `shadowed` belong to the lambda's captures/method/params/locals or a nested
-// literal's fields/methods/captures/params/locals rather than the enclosing
-// scope.
-static bool refer_lambda_check_captures(pass_opt_t* opt, ast_t* lambda,
-  ast_t* ast, shadow_frame_t* shadowed)
-{
-  if(ast == NULL)
-    return true;
-
-  switch(ast_id(ast))
-  {
-    case TK_REFERENCE:
-      return check_enclosing_field_defined(opt, lambda, ast,
-        ast_name(ast_child(ast)), shadowed);
-
-    case TK_LET:
-    case TK_VAR:
-    {
-      // The scope pass has not run on the body, so the name stays in the
-      // innermost frame, which can be wider than the local's scope. This scan
-      // then does not report a read of an unset field outside that scope. The
-      // expr pass must reject that read. It checks each capture against the
-      // status that record_statuses records.
-      const char* name = ast_name(ast_child(ast));
-
-      if(!is_name_dontcare(name))
-        symtab_set_status(shadowed->names, name, SYM_DEFINED);
-
-      return true;
-    }
-
-    case TK_OBJECT:
-    {
-      ast_t* members = ast_childidx(ast, 2);
-      symtab_t* obj_members = symtab_new();
-      shadow_frame_t frame = { obj_members, shadowed };
-      bool ok = true;
-
-      // An actor literal's field initialisers run in the actor, where its
-      // methods are visible.
-      bool is_actor = object_literal_is_actor(ast);
-
-      if(is_actor)
-      {
-        literal_add_method_names(obj_members, members);
-        literal_add_provided_method_names(obj_members, ast_childidx(ast, 1));
-      }
-
-      for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
-      {
-        token_id mid = ast_id(m);
-
-        if((mid == TK_FVAR) || (mid == TK_FLET) || (mid == TK_EMBED))
-        {
-          if(!refer_lambda_check_captures(opt, lambda, ast_childidx(m, 2),
-            &frame))
-          {
-            ok = false;
-            break;
-          }
-
-          const char* fname = ast_name(ast_child(m));
-          if(!is_name_dontcare(fname))
-            symtab_set_status(obj_members, fname, SYM_DEFINED);
-        }
-      }
-
-      if(ok)
-      {
-        if(!is_actor)
-        {
-          literal_add_method_names(obj_members, members);
-          literal_add_provided_method_names(obj_members,
-            ast_childidx(ast, 1));
-        }
-
-        for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
-        {
-          token_id mid = ast_id(m);
-
-          if((mid != TK_FVAR) && (mid != TK_FLET) && (mid != TK_EMBED))
-          {
-            if(!refer_lambda_check_captures(opt, lambda, m, &frame))
-            {
-              ok = false;
-              break;
-            }
-          }
-        }
-      }
-
-      symtab_free(obj_members);
-      return ok;
-    }
-
-    case TK_LAMBDA:
-    case TK_BARELAMBDA:
-    {
-      ast_t* params = ast_childidx(ast, 3);
-      ast_t* captures = ast_childidx(ast, 4);
-      ast_t* body = ast_childidx(ast, 7);
-      symtab_t* cap_names = symtab_new();
-      shadow_frame_t frame = { cap_names, shadowed };
-      bool ok = true;
-
-      if(ast_id(captures) == TK_LAMBDACAPTURES)
-      {
-        for(ast_t* cap = ast_child(captures); cap != NULL;
-          cap = ast_sibling(cap))
-        {
-          AST_GET_CHILDREN(cap, id_node, type, value);
-          const char* cname = ast_name(id_node);
-
-          if(ast_id(value) == TK_NONE)
-          {
-            if(!check_enclosing_field_defined(opt, lambda, id_node, cname,
-              &frame))
-            {
-              ok = false;
-              break;
-            }
-          }
-          else if(!refer_lambda_check_captures(opt, lambda, value, &frame))
-          {
-            ok = false;
-            break;
-          }
-
-          if(!is_name_dontcare(cname))
-            symtab_set_status(cap_names, cname, SYM_DEFINED);
-        }
-      }
-
-      if(ok)
-      {
-        add_lambda_method_name_to_frame(opt, cap_names, ast);
-
-        if(ast_id(params) == TK_PARAMS)
-        {
-          for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
-          {
-            if((ast_id(p) == TK_PARAM) &&
-              !refer_lambda_check_captures(opt, lambda, ast_childidx(p, 2),
-                &frame))
-            {
-              ok = false;
-              break;
-            }
-          }
-        }
-
-        if(ok)
-        {
-          add_param_names_to_frame(cap_names, params);
-          ok = refer_lambda_check_captures(opt, lambda, body, &frame);
-        }
-      }
-
-      symtab_free(cap_names);
-      return ok;
-    }
-
-    case TK_FUN:
-    case TK_BE:
-    case TK_NEW:
-    {
-      ast_t* params = ast_childidx(ast, 3);
-      ast_t* body = ast_childidx(ast, 7);
-      bool ok = true;
-
-      if(ast_id(params) == TK_PARAMS)
-      {
-        for(ast_t* p = ast_child(params); p != NULL; p = ast_sibling(p))
-        {
-          if((ast_id(p) == TK_PARAM) &&
-            !refer_lambda_check_captures(opt, lambda, ast_childidx(p, 2),
-              shadowed))
-          {
-            ok = false;
-            break;
-          }
-        }
-      }
-
-      if(ok)
-      {
-        symtab_t* pnames = symtab_new();
-        shadow_frame_t frame = { pnames, shadowed };
-        add_param_names_to_frame(pnames, params);
-        ok = refer_lambda_check_captures(opt, lambda, body, &frame);
-        symtab_free(pnames);
-      }
-
-      return ok;
-    }
-
-    default:
-      break;
-  }
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-  {
-    if(!refer_lambda_check_captures(opt, lambda, child, shadowed))
-      return false;
-  }
-
-  return true;
-}
-
 // Propagate status updates (def == NULL) from a field initialiser or capture
 // value out to `container` (if the name is an earlier field/capture in the same
 // literal) or `enclosing` (for outer variables and enclosing `this.<field>`).
@@ -4840,78 +4469,6 @@ static void inherit_field_init_status(pass_opt_t* opt, ast_t* enclosing,
   }
 }
 
-static bool refer_lambda(pass_opt_t* opt, ast_t* ast)
-{
-  pony_assert(ast_id(ast) == TK_LAMBDA || ast_id(ast) == TK_BARELAMBDA);
-
-  // Lambda children: cap, name, typeparams, params, captures, ret_type,
-  //                  raises, body, obj_cap
-  ast_t* captures = ast_childidx(ast, 4);
-  ast_t* body = ast_childidx(ast, 7);
-
-  // Ensure transient progressive capture symtab is torn down even if an
-  // earlier error path skipped post-order TK_LAMBDACAPTURES.
-  ast_unscope(captures);
-
-  // Check the lambda body for implicit captures of uninitialized fields.
-  // The body is marked PRESERVE, so the regular refer pass won't descend into
-  // it. We need to scan it here to catch field references.
-  symtab_t* shadowed_names = symtab_new();
-  shadow_frame_t root_frame = { shadowed_names, NULL };
-
-  if(ast_id(captures) == TK_LAMBDACAPTURES)
-  {
-    for(ast_t* cap = ast_child(captures); cap != NULL; cap = ast_sibling(cap))
-    {
-      const char* cname = ast_name(ast_child(cap));
-      if(!is_name_dontcare(cname))
-        symtab_set_status(shadowed_names, cname, SYM_DEFINED);
-    }
-  }
-
-  add_lambda_method_name_to_frame(opt, shadowed_names, ast);
-  add_param_names_to_frame(shadowed_names, ast_childidx(ast, 3));
-  bool captures_ok = refer_lambda_check_captures(opt, ast, body, &root_frame);
-  symtab_free(shadowed_names);
-
-  if(!captures_ok)
-    return false;
-
-  // Record the statuses where the lambda is written. The expr pass checks the
-  // captures against them when it turns the lambda into an object literal,
-  // except that a capture without a value has the status of 'this' at its own
-  // place (refer_lambda_capture).
-  pony_assert(!ast_has_scope(ast));
-  ast_scope(ast);
-  record_statuses(opt, ast, body);
-  record_this_status(opt, ast);
-
-  // refer_lambda_capture has checked each capture with no value. Record each
-  // as defined, so that a later capture value that consumes or assigns the
-  // name does not make the expr pass reject the capture.
-  for(ast_t* cap = ast_child(captures); cap != NULL; cap = ast_sibling(cap))
-  {
-    AST_GET_CHILDREN(cap, id_node, type, value);
-    const char* name = ast_name(id_node);
-
-    if(ast_id(value) == TK_NONE)
-    {
-      ast_t* def = ast_get(ast_parent(ast), name, NULL);
-
-      if(def != NULL)
-      {
-        symtab_set_status(ast_get_symtab(ast), name, SYM_DEFINED);
-
-        if(is_enclosing_this_field(def))
-          symtab_set_status(ast_get_symtab(ast),
-            this_field_status_key(opt, name), SYM_DEFINED);
-      }
-    }
-  }
-
-  return true;
-}
-
 static bool refer_lambda_captures(pass_opt_t* opt, ast_t* ast)
 {
   (void)opt;
@@ -4919,8 +4476,6 @@ static bool refer_lambda_captures(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// A capture with no value reads the name at its place in the capture list:
-// after the capture values before it and before those after it.
 static bool refer_lambda_capture(pass_opt_t* opt, ast_t* ast)
 {
   AST_GET_CHILDREN(ast, id_node, type, value);
@@ -4930,45 +4485,11 @@ static bool refer_lambda_capture(pass_opt_t* opt, ast_t* ast)
 
   // A capture value can be its own scope (scope_field_init in pass/scope.c).
   // Copy its statuses for names from outside, such as a consume, to the
-  // enclosing scope (or to `captures` for earlier captures) before the next
-  // capture is checked. Copy the statuses even when the value has an error.
+  // enclosing scope (or to `captures` for earlier captures): refer sets the
+  // flags on later uses of those names and of `this` from them. Copy the
+  // statuses even when the value has an error.
   if(ast_has_annotation(value, FIELD_INIT_ANNOTATION, opt->strtab))
     inherit_field_init_status(opt, ast_parent(lambda), captures, value);
-
-  if((ast_id(value) == TK_NONE) && !is_name_dontcare(name))
-  {
-    // Bypass `captures` so a capture with no value reads from the enclosing
-    // scope, never an earlier capture of the same lambda.
-    ast_t* def = ast_get(ast_parent(lambda), name, NULL);
-
-    // The expr pass reports a name declared after the capture, or not declared.
-    if((def != NULL) && !declared_after(def, ast))
-    {
-      switch(ast_id(def))
-      {
-        case TK_VAR:
-        case TK_LET:
-        case TK_PARAM:
-        case TK_MATCH_CAPTURE:
-        case TK_LAMBDACAPTURE:
-        case TK_FVAR:
-        case TK_FLET:
-        case TK_EMBED:
-        {
-          // The variable-state walker in verify/shortcircuit.c reports a
-          // capture of a consumed variable or field. The expr pass checks this
-          // capture's read of a field against the status of 'this' here;
-          // refer_lambda records the name itself.
-          pony_assert(!ast_has_scope(ast));
-          ast_scope(ast);
-          record_this_status(opt, ast);
-          break;
-        }
-
-        default: {}
-      }
-    }
-  }
 
   if(ast_has_scope(captures) && !is_name_dontcare(name))
   {
@@ -5321,13 +4842,8 @@ static bool refer_object(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_id(ast) == TK_OBJECT);
   ast_t* members = ast_childidx(ast, 2);
 
-  // A literal made from a lambda has the statuses recorded where the lambda
-  // is written. Recording here would replace them with the statuses at the end
-  // of the enclosing scopes.
-  bool recorded = ast_has_scope(ast);
   bool from_lambda =
     ast_has_annotation(ast, LAMBDA_OBJECT_ANNOTATION, opt->strtab);
-  pony_assert(!recorded || from_lambda);
   bool ok = true;
 
   // An actor literal's field initialisers run in the actor's constructors,
@@ -5369,36 +4885,19 @@ static bool refer_object(pass_opt_t* opt, ast_t* ast)
 
         if(ast_id(init) != TK_NONE)
         {
-          // A lambda's capture value was checked where the lambda is written.
-          // A capture of the lambda without a value is checked here.
+          // A lambda's capture value went through this pass where the lambda is
+          // written. The reference for a capture without a value goes through
+          // it here.
           if((pass_id)ast_checkflag(init, AST_FLAG_PASS_MASK) >= PASS_REFER)
           {
-            pony_assert(recorded);
+            pony_assert(from_lambda);
           }
           else
           {
-            bool own_scope =
-              ast_has_annotation(init, FIELD_INIT_ANNOTATION, opt->strtab);
-
-            bool capture_status = ast_has_annotation(init,
-              LAMBDA_CAPTURE_STATUS_ANNOTATION, opt->strtab);
-
             if(!ast_passes_subtree(&init, opt, PASS_REFER))
               ok = false;
 
-            if(own_scope)
-              inherit_field_init_status(opt, ast_parent(ast),
-                (from_lambda || is_actor) ? NULL : members, init);
-
-            // The sequence only carried the status for the check, so put the
-            // checked reference in its place.
-            if(capture_status)
-            {
-              pony_assert((ast_id(init) == TK_SEQ) &&
-                (ast_childcount(init) == 1));
-              ast_t* checked = ast_pop(init);
-              ast_replace(&init, checked);
-            }
+            inherit_field_init_status(opt, ast_parent(ast), members, init);
           }
         }
 
@@ -5425,38 +4924,7 @@ static bool refer_object(pass_opt_t* opt, ast_t* ast)
   if(!from_lambda && !is_actor)
     ast_unscope(members);
 
-  if(!ok)
-    return false;
-
-  // Record the statuses after the initialisers, where the literal is written.
-  // The expr pass checks the captures against them when it turns the literal
-  // into a class. The methods capture names, and so do an actor literal's
-  // field initialisers.
-  if(!recorded)
-  {
-    ast_scope(ast);
-
-    for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
-    {
-      switch(ast_id(p))
-      {
-        case TK_FVAR:
-        case TK_FLET:
-        case TK_EMBED:
-          if(is_actor &&
-            !ast_has_annotation(p, CONSUMING_CAPTURE_ANNOTATION, opt->strtab))
-            record_statuses(opt, ast, ast_childidx(p, 2));
-          break;
-
-        default:
-          record_statuses(opt, ast, p);
-      }
-    }
-
-    record_this_status(opt, ast);
-  }
-
-  return true;
+  return ok;
 }
 
 ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options)
@@ -5695,9 +5163,6 @@ ast_result_t pass_refer(ast_t** astp, pass_opt_t* options)
     case TK_ERROR:     r = refer_error(options, ast); break;
     case TK_COMPILE_ERROR:
                        r = refer_compile_error(options, ast); break;
-    case TK_LAMBDA:
-    case TK_BARELAMBDA:
-                       r = refer_lambda(options, ast); break;
     case TK_LAMBDACAPTURES:
                        r = refer_lambda_captures(options, ast); break;
     case TK_LAMBDACAPTURE:
