@@ -1295,6 +1295,25 @@ bool expr_cases(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
+// The `eq` of `pattern` for structural equality, or NULL after an error if the
+// lookup reports one. A match supplies the first argument of `eq`, so it
+// doesn't use a default for that one. An `eq` with more parameters can't be
+// used in a pattern, and a bad default of theirs is reported first.
+static deferred_reification_t* lookup_eq(pass_opt_t* opt, ast_t* pattern,
+  ast_t* pattern_type)
+{
+  const char* name = stringtab(opt->strtab, "eq");
+  deferred_reification_t* fun = lookup_call_skip_defaults(opt, pattern,
+    pattern_type, name, NULL, true, false);
+
+  if((fun == NULL) || (ast_id(fun->ast) != TK_FUN) ||
+    (ast_childcount(ast_childidx(fun->ast, 3)) < 2))
+    return fun;
+
+  deferred_reify_free(fun);
+  return lookup_call(opt, pattern, pattern_type, name, NULL, true, false);
+}
+
 static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
 {
   if(ast_id(pattern) == TK_NONE)
@@ -1382,8 +1401,7 @@ static ast_t* make_pattern_type(pass_opt_t* opt, ast_t* pattern)
   }
 
   // Structural equality, pattern.eq(match).
-  deferred_reification_t* fun = lookup_call(opt, pattern, pattern_type,
-    stringtab(opt->strtab, "eq"), NULL, true, false);
+  deferred_reification_t* fun = lookup_eq(opt, pattern, pattern_type);
 
   if(fun == NULL)
   {

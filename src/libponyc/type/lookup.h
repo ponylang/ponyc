@@ -41,6 +41,15 @@ deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
 deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, bool errors, bool allow_private);
 
+// Like lookup_call, but doesn't check the default arguments of the method. Use
+// it only when the call uses none, or when another lookup checks those that it
+// uses. lookup_call leaves out the ones that the call supplies, but only when
+// `from` is the call's reference to the method. With another `from`, it rejects
+// a default argument that calls its own method, even if that call supplies it.
+deferred_reification_t* lookup_call_skip_defaults(pass_opt_t* opt, ast_t* from,
+  ast_t* type, const char* name, ast_t* typeargs, bool errors,
+  bool allow_private);
+
 // Like lookup_try, but gives the method without a guard when a method has
 // specializations, even if the guard of one of them holds.
 deferred_reification_t* lookup_try_default(pass_opt_t* opt, ast_t* from,
