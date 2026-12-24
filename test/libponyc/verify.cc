@@ -3,6 +3,7 @@
 
 #include "consumed_field_errors.h"
 #include "util.h"
+#include <type/assemble.h>
 #include <string>
 #include <string.h>
 #include <vector>
@@ -19176,7 +19177,7 @@ TEST_F(VerifyTest, ShortCircuitConstructorIncompleteThisCapturedInObjectRejected
     "    let _ = o\n"
     "    x = 2";
 
-  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 TEST_F(VerifyTest, ShortCircuitConstructorIncompleteThisTagCallAllowed)
@@ -19272,7 +19273,7 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisFunchainLeakRejected)
     "    s = \"ok\"\n"
     "  fun tag noop() => None";
 
-  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 TEST_F(VerifyTest, ShortCircuitIncompleteThisBechainLeakRejected)
@@ -19287,7 +19288,7 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisBechainLeakRejected)
     "    s = \"ok\"\n"
     "  be ping() => None";
 
-  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 TEST_F(VerifyTest, ShortCircuitIncompleteThisFunchainUnusedAllowed)
@@ -19326,8 +19327,9 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisTagUsesAllowed)
   TEST_COMPILE(src);
 }
 
-TEST_F(VerifyTest, ShortCircuitIncompleteThisInferredRefAssignRejected)
+TEST_F(VerifyTest, ShortCircuitIncompleteThisInferredTagAssignAllowed)
 {
+  // `t` is a C tag.
   const char* src =
     "class C\n"
     "  var s: String\n"
@@ -19337,7 +19339,7 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisInferredRefAssignRejected)
     "    let _ = t\n"
     "    s = \"ok\"";
 
-  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ShortCircuitIncompleteThisFunchainChainedRefMethodRejected)
@@ -20252,7 +20254,7 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisIfRefRejected)
     "    let _ = bad\n"
     "    a = 2";
 
-  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 TEST_F(VerifyTest, ShortCircuitPreLoopConsumeThisCompiles)
@@ -20336,7 +20338,7 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisTupleUnionRefRejected)
     "    let _ = bad\n"
     "    a = 2";
 
-  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 TEST_F(VerifyTest, ShortCircuitIncompleteThisMultiThisTupleUnionRejected)
@@ -20350,9 +20352,7 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisMultiThisTupleUnionRejected)
     "    let _ = pair\n"
     "    s = \"done\"";
 
-  TEST_ERRORS_2(src,
-    "can't use 'this' before all fields are defined",
-    "can't use 'this' before all fields are defined");
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 TEST_F(VerifyTest, ShortCircuitIncompleteThisBreakInInnerLoopElseRejected)
@@ -20377,7 +20377,7 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisBreakInInnerLoopElseRejected)
     "    s = \"done\"\n"
     "  new other() => s = \"other\"";
 
-  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 TEST_F(VerifyTest, ShortCircuitIncompleteThisRecoverPairAllowed)
@@ -20413,9 +20413,7 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisCoercedTraitTupleUnionRejected)
     "    s = 2\n"
     "  fun ref ping(): U32 => s";
 
-  TEST_ERRORS_2(src,
-    "can't use 'this' before all fields are defined",
-    "can't use 'this' before all fields are defined");
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 TEST_F(VerifyTest, ShortCircuitIncompleteThisNestedBreakTupleUnionRejected)
@@ -20440,9 +20438,7 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisNestedBreakTupleUnionRejected)
     "    s = \"done\"\n"
     "  new other() => s = \"other\"";
 
-  TEST_ERRORS_2(src,
-    "can't use 'this' before all fields are defined",
-    "can't use 'this' before all fields are defined");
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 TEST_F(VerifyTest, ShortCircuitIncompleteThisSiblingSeqAndIfTupleAllowed)
@@ -20474,7 +20470,7 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisTupleBranchUnionBypassRejected)
     "    let _ = bad\n"
     "    s = 2";
 
-  TEST_ERRORS_1(src, "can't use 'this' before all fields are defined");
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 TEST_F(VerifyTest, ShortCircuitIncompleteThisRepeatUnreachedElseAndSeqInit)
@@ -20573,6 +20569,515 @@ TEST_F(VerifyTest, ThisInReachedRepeatConditionIsIncomplete)
   }
 }
 
+// A program with `statements` in a constructor of C, which has one field, x.
+// `r` needs a complete `this`, and `k` doesn't.
+static std::string this_program(const char* entity,
+  const std::string& statements)
+{
+  return std::string(
+    "primitive A\n"
+    "primitive B\n"
+    "class D\n"
+    "  var f: U8 = 0\n"
+    "  var x: U8 = 0\n"
+    "  new create() => None\n"
+    "  fun ref set(v: U8) => f = v\n"
+    "  fun dispose() => None\n"
+    "primitive S\n"
+    "  fun e() ? => error\n"
+    "  fun c_first(c: C ref, v: Any tag) => None\n"
+    "  fun c_last(v: Any tag, c: C ref) => None\n"
+    "  fun infer[T: Any #share](a: T, b: Array[T], c: C ref) => None\n"
+    "  fun d(c: C ref): D => D\n"
+    "class Op\n"
+    "  new create() => None\n"
+    "  fun op_and(v: U8): U8 => v\n"
+    "  fun op_or(v: U8): U8 => v\n"
+    "class PartialOp\n"
+    "  new create() => None\n"
+    "  fun op_and(v: U8): U8 ? => error\n") +
+    entity + " C\n"
+    "  var x: U8\n"
+    "  new create(b: Bool, z: (A | B)) =>\n"
+    "    " + statements + "\n"
+    "  fun ref r(v: Any tag = None): U8 => 1\n"
+    "  fun ref p(v: U8): U8 => 1\n"
+    "  fun tag k(v: Any tag = None): U8 => 1";
+}
+
+static std::string replace_all(std::string s, const std::string& from,
+  const std::string& to)
+{
+  for(size_t i = s.find(from); i != std::string::npos;
+    i = s.find(from, i + to.size()))
+    s.replace(i, from.size(), to);
+
+  return s;
+}
+
+TEST_F(VerifyTest, ThisAfterEveryPathSetsEveryFieldIsComplete)
+{
+  for(const char* statements : {
+    "match z | A => x = 1 | B => x = 2 end; this.r()",
+    "let t = match z | A => x = 1; U8(1) | B => x = 1; U8(1) end; this.r(t)",
+    "repeat None until (x = 1; b) end; this.r()",
+    "try try x = 1 then S.e()? end else this.r() end; x = 2",
+    "while b do try (x = 1; continue) then this.r() end end; x = 2",
+    "let t = Op and (x = 1; U8(1)); this.r(t)",
+    // The arguments run before `this` is used.
+    "this.r((x = 1; U8(1)))",
+    "this.r(if b then x = 1; U8(1) else x = 1; U8(1) end)",
+    "this.r(try z as A; x = 1; U8(1) else x = 1; U8(1) end)",
+    "this.r({()(q = (x = 1; U8(1))) => None})",
+    "this.r(object let q: U8 = (x = 1; U8(1)) end)",
+    "S.c_last(where v = (x = 1; U8(1)), c = this)",
+    "S.c_last((x = 1; U8(1)) where c = this)",
+    "S.infer(U8(1), [(x = 1; U8(1))], this)",
+    "S.d(this).f = (x = 1; U8(1))",
+    "S.d(this).set((x = 1; U8(1)))",
+    "let o = this~p((x = 1; U8(1)))",
+    "this.r({()(p' = U8(0), q = (x = 1; U8(1))) => None})",
+    "this.r(object let p': U8 = 0 let q: U8 = (x = 1; U8(1)) end)",
+    "this.r(object var q: U8 = (x = 1; U8(1)) end)",
+    "this.r(try (x = 1; z) as A else A end)",
+    // Only an infix `and` can skip its right operand.
+    "this.r(Op.op_and((x = 1; U8(1))))",
+    "this.r(match z | A => x = 1; U8(1) else x = 1; U8(1) end)"})
+  {
+    for(const char* entity : {"class", "actor", "struct"})
+    {
+      SCOPED_TRACE(statements);
+      SCOPED_TRACE(entity);
+      TearDown();
+      SetUp();
+      TEST_COMPILE(this_program(entity, statements).c_str());
+    }
+  }
+}
+
+TEST_F(VerifyTest, ThisWhereSomePathLeavesAFieldUnsetIsIncomplete)
+{
+  for(const char* statements : {
+    "b and (x = 1; b); this.r(); x = 1",
+    "b or (x = 1; b); this.r(); x = 1",
+    "if b then None else this.r() end; x = 1",
+    "while b do None else this.r() end; x = 1",
+    "match z | A => None else this.r() end; x = 1",
+    "ifdef debug then None else this.r() end; x = 1",
+    "this.r(try PartialOp and? U8(1); x = 1; U8(1) else U8(1) end); x = 1",
+    // Another object's field.
+    "let d = D; this.r((d.x = 1; U8(1))); x = 1",
+    // An error or a return in the body of a lambda or of a method doesn't leave
+    // the constructor.
+    "this.r({() ? => error}); x = 1",
+    "this.r(@{() => if true then return else return end}()); x = 1",
+    "this.r(object fun q() ? => error end); x = 1",
+    "this.r(b and (x = 1; b)); x = 1",
+    "try if b then S.e()? end; x = 1 then this.r() end; x = 1",
+    "while b do try if b then break end; x = 1 then this.r() end end; x = 1",
+    "while b do try if b then continue end; x = 1 then this.r() end end; x = 1",
+    "repeat if b then continue end; x = 1 until (this.r(); b) end; x = 1",
+    // The field is unset on the first way into the clause or condition only.
+    "while b do try if b then x = 1; break end then this.r() end end; x = 1",
+    "repeat if b then x = 1; continue end until (this.r(); b) end; x = 1",
+    "while b do try if b then break end; S.e()?; x = 1 else x = 1 then "
+      "this.r() end end; x = 1",
+    // One way into the outer clause or condition sets the field.
+    "while b do try if b then break end; x = 1 then "
+      "try None then this.r() end end end; x = 1",
+    "repeat if b then continue end; x = 1 until "
+      "(try None then this.r() end; b) end; x = 1",
+    "with d = D do if b then x = 1 end; this.r() end; x = 1",
+    "try with d = D do S.e()?; x = 1 end then this.r() end; x = 1",
+    // The expr pass turns each `as` into a match that can raise an error, but
+    // only after it gives `this` its type.
+    "this.r(try z as A; x = 1; U8(1) else U8(1) end); x = 1",
+    "this.r(try z as A; x = 1; U8(1) end); x = 1",
+    "this.r(try with d = D do z as A; x = 1; U8(1) end else U8(1) end); "
+      "x = 1",
+    "this.r({()(q = try z as A; x = 1; U8(1) else U8(1) end) => None}); x = 1",
+    "this.r(object let q: U8 = try z as A; x = 1; U8(1) else U8(1) end end); "
+      "x = 1",
+    "this.r(try {()(q = z as A) => None}; x = 1; U8(1) else U8(1) end); x = 1"})
+  {
+    for(const char* entity : {"class", "actor", "struct"})
+    {
+      SCOPED_TRACE(statements);
+      SCOPED_TRACE(entity);
+      TearDown();
+      SetUp();
+      std::string src = this_program(entity, statements);
+      TEST_ERRORS_1(src.c_str(),
+        "receiver type is not a subtype of target type");
+
+      // As a `tag`, the same `this` can be used.
+      TearDown();
+      SetUp();
+      TEST_COMPILE(replace_all(src, "this.r(", "this.k(").c_str());
+    }
+  }
+}
+
+TEST_F(VerifyTest, ThisBeforeANamedArgumentThatSetsTheFieldIsIncomplete)
+{
+  // Named arguments run in the order they are written, after the positional
+  // ones.
+  for(const char* statements : {
+    "S.c_last(where c = this, v = (x = 1; U8(1)))",
+    "S.c_first(this where v = (x = 1; U8(1)))"})
+  {
+    SCOPED_TRACE(statements);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(this_program("class", statements).c_str(),
+      "argument not assignable to parameter");
+  }
+}
+
+TEST_F(VerifyTest, ThisBeforeACaptureOrFieldThatSetsTheFieldIsIncomplete)
+{
+  for(const char* statements : {
+    "let l = {()(q: C ref = this, v = (x = 1; U8(1))) => None}",
+    "let o = object let q: C ref = this let v: U8 = (x = 1; U8(1)) end"})
+  {
+    SCOPED_TRACE(statements);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(this_program("class", statements).c_str(),
+      "right side must be a subtype of left side");
+  }
+}
+
+TEST_F(VerifyTest, ThisAfterAnArgumentConsumesAFieldIsIncomplete)
+{
+  for(const char* arg : {
+    "consume a",
+    "{()(q = consume a) => None}",
+    "object let q: K iso = consume a end",
+    // The consume runs here, and not in the actor's constructor.
+    "object let q: K iso = consume a be z() => None end"})
+  {
+    SCOPED_TRACE(arg);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class iso K\n"
+      "  new iso create() => None\n"
+      "class C\n"
+      "  var a: K iso\n"
+      "  new create() =>\n"
+      "    a = K\n"
+      "    a = (this.r(") + arg + "); K)\n"
+      "  fun ref r(v: Any tag) => None\n"
+      "  fun tag k(v: Any tag) => None";
+    TEST_ERRORS_1(src.c_str(), "receiver type is not a subtype of target type");
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE(replace_all(src, "this.r(", "this.k(").c_str());
+  }
+}
+
+TEST_F(VerifyTest, ThisAfterAnActorLiteralWithAPartialInitialiserIsComplete)
+{
+  // The error is raised in the actor's constructor, so it doesn't reach the
+  // else clause, and x is set where `this` is used.
+  TEST_ERRORS_2(this_program("class",
+    "this.r(try "
+      "let o = object let q: U8 = (S.e()?; U8(1)) be z1() => None end; "
+      "x = 1; U8(1) else U8(1) end)").c_str(),
+    "try expression never results in an error",
+    "an actor constructor must handle any potential error");
+}
+
+TEST_F(VerifyTest, ThisInAnUnreachedElseIsComplete)
+{
+  // Only the else clause is an error, and not the use of `this` in it.
+  TEST_ERRORS_1(this_program("class",
+    "try b else this.r(); b end; x = 1").c_str(),
+    "try expression never results in an error");
+}
+
+TEST_F(VerifyTest, ThisInTheTargetOfAnAssignmentBeforeTheFieldIsSet)
+{
+  for(const char* statements : {
+    "S.d(this).f = 1; x = 1",
+    "S.d(this).f = (b and (x = 1; b); U8(2)); x = 1"})
+  {
+    SCOPED_TRACE(statements);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_2(this_program("class", statements).c_str(),
+      "argument not assignable to parameter",
+      "left side must be something that can be assigned to");
+  }
+}
+
+TEST_F(VerifyTest, ThisInThenAfterAReturn)
+{
+  TEST_ERRORS_1(this_program("class",
+    "try if b then return end; x = 1 then this.r() end").c_str(),
+    "receiver type is not a subtype of target type");
+
+  // The only way into the then clause is the return.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(this_program("class",
+    "try (x = 1; return) then this.r() end").c_str());
+}
+
+TEST_F(VerifyTest, OnlyALaterStatementThatConsumesAFieldIsAnError)
+{
+  // Every field has a value after the first statement. Only a statement that is
+  // itself an error can change that, so that is the only error.
+  struct { const char* statement; const char* error; } cases[] =
+  {
+    {"try a = (consume a; e()?; K) end",
+      "this error leaves the assignment to 'a' while 'a' is consumed"},
+    {"while b do a = (consume a; if b then break end; K) end",
+      "identifier 'a' is consumed when the loop exits"},
+    {"a = (consume a; if b then return end; K)",
+      "this return leaves the assignment to 'a' while 'a' is consumed"}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.statement);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class iso K\n"
+      "  new iso create() => None\n"
+      "class C\n"
+      "  var a: K iso\n"
+      "  new create(b: Bool) =>\n"
+      "    a = K\n"
+      "    ") + c.statement + "\n"
+      "    this.r()\n"
+      "  fun ref r() => None\n"
+      "  fun tag e() ? => error";
+    TEST_ERRORS_1(src.c_str(), c.error);
+  }
+}
+
+TEST_F(VerifyTest, IncompleteThisErrorSaysThatFieldsAreUnset)
+{
+  const char* info =
+    "this might be possible if all fields were already defined";
+  DO(test_expected_error_with_frame(
+    this_program("class", "this.r(); x = 1").c_str(), "verify",
+    "receiver type is not a subtype of target type", info));
+
+  TearDown();
+  SetUp();
+  DO(test_expected_error_with_frame(
+    this_program("class", "S.c_last(None, this); x = 1").c_str(), "verify",
+    "argument not assignable to parameter", info));
+
+  TearDown();
+  SetUp();
+  DO(test_expected_error_with_frame(
+    this_program("class", "let c: C ref = this; x = 1").c_str(), "verify",
+    "right side must be a subtype of left side", info));
+}
+
+TEST_F(VerifyTest, ThisAfterAConsumeOfAnotherObjectsFieldIsComplete)
+{
+  // The argument consumes a field with the same name as C's.
+  const char* src =
+    "class iso K\n"
+    "  new iso create() => None\n"
+    "class H\n"
+    "  var x: K iso\n"
+    "  new create() => x = K\n"
+    "class C\n"
+    "  var x: K iso\n"
+    "  new create(h: H) =>\n"
+    "    x = K\n"
+    "    h.x = (this.r(consume h.x); K)\n"
+    "  fun ref r(v: Any tag) => None";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ThisAfterAnAssignmentInRecoverThatIsAnErrorIsChecked)
+{
+  // The target of the assignment is an error, but the consume isn't one.
+  const char* src =
+    "class iso K\n"
+    "  new iso create() => None\n"
+    "class B\n"
+    "  var k: K iso = K\n"
+    "class C\n"
+    "  var x: U8\n"
+    "  new create(z: B) =>\n"
+    "    let old = recover z.k = consume z.k end\n"
+    "    this.r()\n"
+    "    x = 1\n"
+    "  fun tag r() => None";
+
+  TEST_ERRORS_2(src,
+    "can't assign to field of non-sendable object inside of a recover "
+    "expression",
+    "left side must be something that can be assigned to");
+}
+
+TEST_F(VerifyTest, ConstructorReturnBeforeThenSetsTheFieldAllowed)
+{
+  // The return is of a `this` that isn't complete.
+  TEST_COMPILE(this_program("class",
+    "try if b then return end then x = 1 end").c_str());
+}
+
+TEST_F(VerifyTest, ThisBeforeTheTypesOfItsArgumentsAreKnownIsIncomplete)
+{
+  // These programs are valid (https://github.com/ponylang/ponyc/issues/8606).
+  // Every field has a value where `this` is used, because the arguments run
+  // first. But the expr pass types `this` before them. At that point nothing
+  // shows that the right operand always runs, or that the match is exhaustive.
+  for(const char* arg : {
+    "Op and (x = 1; U8(1))",
+    "Op or (x = 1; U8(1))",
+    "U64(2) and (x = 1; U64(1))",
+    "match z | A => x = 1; U8(1) | B => x = 1; U8(1) end"})
+  {
+    SCOPED_TRACE(arg);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(
+      this_program("class", std::string("this.r(") + arg + ")").c_str(),
+      "receiver type is not a subtype of target type");
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE(this_program("class",
+      std::string("let t = ") + arg + "; this.r(t)").c_str());
+  }
+}
+
+TEST_F(VerifyTest, ThisTypedBeforeCodeThatSetsTheFieldIsIncomplete)
+{
+  // These programs are valid (https://github.com/ponylang/ponyc/issues/8606).
+  // The expr pass also types `this` before code that runs earlier when `this`
+  // is in the target of an assignment, in the receiver of a call or of a
+  // partial application, or in an argument of a call whose type arguments are
+  // inferred.
+  const char* arg = "argument not assignable to parameter";
+  struct { const char* before; const char* after; const char* errs[3]; }
+    cases[] =
+  {
+    {"S.d(this).f = ", "",
+      {arg, "left side must be something that can be assigned to", NULL}},
+    {"S.d(this).set(", ")", {arg, NULL}},
+    {"S.infer(U8(1), [", "], this)", {arg, NULL}},
+    {"let o = this~p(", ")",
+      {"receiver type is not a subtype of target type", NULL}}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.before);
+    TearDown();
+    SetUp();
+    DO(test_expected_errors(this_program("class", std::string(c.before) +
+      "Op and (x = 1; U8(1))" + c.after).c_str(), "verify", c.errs));
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE(this_program("class", std::string(
+      "let t = Op and (x = 1; U8(1)); ") + c.before + "t" + c.after).c_str());
+  }
+}
+
+TEST_F(VerifyTest, CompleteThisIsInferredAsRef)
+{
+  std::string header =
+    "primitive A\n"
+    "primitive B\n"
+    "primitive S\n"
+    "  fun tags(a: Array[C tag]) => None\n"
+    "class C\n"
+    "  var x: U8\n"
+    "  new create(z: (A | B)) =>\n"
+    "    match z | A => x = 1 | B => x = 2 end\n";
+
+  TEST_ERRORS_1((header + "    let q = [this]\n    S.tags(q)").c_str(),
+    "argument not assignable to parameter");
+
+  TearDown();
+  SetUp();
+  TEST_COMPILE((header +
+    "    let q: Array[C tag] = [this]\n    S.tags(q)").c_str());
+}
+
+TEST_F(VerifyTest, ThisAfterATypeErrorIsChecked)
+{
+  // The expr pass goes on after each of these errors, so the code before the
+  // last `this` holds expressions that it didn't finish typing.
+  for(const char* statement : {
+    "this(1)",
+    "this(where v = 1)",
+    "b.nope(where v = 1)",
+    "b.nope.nope2 = 1",
+    "b.nope() and b",
+    "match b | let q: String => None end"})
+  {
+    SCOPED_TRACE(statement);
+    TearDown();
+    SetUp();
+    std::string src = this_program("class",
+      std::string(statement) + "; this.r()");
+    DO(test_error(src.c_str(), "verify"));
+    bool found = false;
+
+    for(errormsg_t* e = errors_get_first(opt.check.errors); e != NULL;
+      e = e->next)
+    {
+      if(strcmp(e->msg, "receiver type is not a subtype of target type") == 0)
+        found = true;
+    }
+
+    EXPECT_TRUE(found);
+  }
+}
+
+static ast_t* find_incomplete_this(ast_t* ast)
+{
+  if((ast_id(ast) == TK_THIS) && (ast_type(ast) != NULL) &&
+    ast_checkflag(ast_type(ast), AST_FLAG_INCOMPLETE))
+    return ast;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* found = find_incomplete_this(child);
+
+    if(found != NULL)
+      return found;
+  }
+
+  return NULL;
+}
+
+TEST_F(VerifyTest, ThisTypedAsCompleteBeforeEveryFieldIsSetIsAnInternalError)
+{
+  std::string src = this_program("class", "this.k(); x = 1");
+  DO(test_compile(src.c_str(), "expr"));
+
+  // Give `this` the type it has where every field is set.
+  ast_t* this_node = find_incomplete_this(program);
+  ASSERT_NE((void*)NULL, this_node);
+  ast_t* type = replace_cap_and_ephemeral(ast_type(this_node), TK_REF, TK_NONE);
+  ast_clearflag(type, AST_FLAG_INCOMPLETE);
+  ast_settype(this_node, type);
+
+  opt.limit = PASS_COMPLETENESS;
+  ASSERT_FALSE(ast_passes_program(program, &opt));
+  ASSERT_EQ((size_t)1, errors_get_count(opt.check.errors));
+  EXPECT_STREQ("internal error: 'this' was checked as if all fields were "
+    "defined, but some field may not be",
+    errors_get_first(opt.check.errors)->msg);
+}
+
 TEST_F(VerifyTest, ShortCircuitIncompleteThisRepeatUnreachedCondition)
 {
   // The match always jumps away, so the type of the loop is that of `this`, and
@@ -20626,9 +21131,7 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisBechainSiblingTupleRejected)
     "    a = 2\n"
     "  be ping() => None";
 
-  TEST_ERRORS_2(src,
-    "can't use 'this' before all fields are defined",
-    "can't use 'this' before all fields are defined");
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
 }
 
 TEST_F(VerifyTest, ShortCircuitIncompleteThisSiblingExprFormsRejected)
@@ -20672,11 +21175,10 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisSiblingExprFormsRejected)
     "  new other() => a = 0\n"
     "  fun tag noop() => None";
 
-  const char* msg = "can't use 'this' before all fields are defined";
+  // One for each let.
+  const char* msg = "right side must be a subtype of left side";
   const char* errs[] = {
-    msg, msg, msg, msg, msg, msg, msg, msg, msg, msg,
-    msg, msg, msg, msg, msg, msg, msg, msg, msg, msg,
-    msg, msg, msg, msg, msg, NULL
+    msg, msg, msg, msg, msg, msg, msg, msg, msg, msg, msg, msg, NULL
   };
   DO(test_expected_errors(src, "verify", errs));
 }
@@ -20711,7 +21213,7 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisTupleElemRefRejected)
     "    let _ = x\n"
     "    a = 2";
 
-  TEST_ERRORS_1(bad_src, "can't use 'this' before all fields are defined");
+  TEST_ERRORS_1(bad_src, "right side must be a subtype of left side");
 }
 
 TEST_F(VerifyTest, ShortCircuitIncompleteThisNestedTupleElemRefCallRejected)
@@ -20728,21 +21230,34 @@ TEST_F(VerifyTest, ShortCircuitIncompleteThisNestedTupleElemRefCallRejected)
   TEST_ERRORS_1(bad_src, "receiver type is not a subtype of target type");
 }
 
-TEST_F(VerifyTest, ShortCircuitIncompleteThisTupleElemRefUnionRejected)
+TEST_F(VerifyTest, ShortCircuitIncompleteThisTupleElemOfBranchesRejected)
 {
-  const char* bad_union_src =
-    "class C\n"
-    "  var a: U32\n"
-    "  new create(b: Bool, other: C ref) =>\n"
-    "    b and (a = 1; true)\n"
-    "    let x: C ref =\n"
-    "      (if b then (this, other) else (other, this) end)._1\n"
-    "    let _ = x\n"
-    "    a = 2";
+  // `this` is a C tag, so the branches have different tuple types, and a union
+  // of tuples has no elements. That doesn't depend on the type of `x`.
+  for(const char* cap : {"ref", "tag"})
+  {
+    SCOPED_TRACE(cap);
+    TearDown();
+    SetUp();
+    std::string src = std::string(
+      "class C\n"
+      "  var a: U32\n"
+      "  new create(b: Bool, other: C ref) =>\n"
+      "    b and (a = 1; true)\n"
+      "    let x: C ") + cap + " =\n"
+      "      (if b then (this, other) else (other, this) end)._1\n"
+      "    let _ = x\n"
+      "    a = 2";
 
-  TEST_ERRORS_2(bad_union_src,
-    "can't use 'this' before all fields are defined",
-    "can't use 'this' before all fields are defined");
+    const char* errs[] = {
+      "can't lookup by name on a tuple",
+      "couldn't find _1 in (C tag, C ref)",
+      "can't lookup by name on a tuple",
+      "couldn't find _1 in (C ref, C tag)",
+      NULL
+    };
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
 }
 
 TEST_F(VerifyTest, ShortCircuitDefiniteAssignAndRhsOnlyRejected)
@@ -23028,9 +23543,7 @@ TEST_F(VerifyTest,
     "    let r: C ref = ifdef debug then this else this end\n"
     "    x = 2";
 
-  TEST_ERRORS_2(bad_src,
-    "can't use 'this' before all fields are defined",
-    "can't use 'this' before all fields are defined");
+  TEST_ERRORS_1(bad_src, "right side must be a subtype of left side");
 }
 
 TEST_F(VerifyTest,

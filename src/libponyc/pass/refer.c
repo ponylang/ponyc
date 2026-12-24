@@ -335,10 +335,10 @@ static ast_t* field_init_outer(pass_opt_t* opt, ast_t* ast)
     outer_enclosing_literal_parent(opt, ast) : NULL;
 }
 
-// `outer` is field_init_outer(opt, ast).
-static sym_status_t this_field_status(pass_opt_t* opt, ast_t* ast,
-  ast_t* outer, const char* name)
+static sym_status_t get_this_field_status(pass_opt_t* opt, ast_t* ast,
+  const char* name)
 {
+  ast_t* outer = field_init_outer(opt, ast);
   sym_status_t status = SYM_NONE;
 
   if(outer == NULL)
@@ -353,12 +353,6 @@ static sym_status_t this_field_status(pass_opt_t* opt, ast_t* ast,
     ast_get(outer, name, &status);
 
   return status;
-}
-
-static sym_status_t get_this_field_status(pass_opt_t* opt, ast_t* ast,
-  const char* name)
-{
-  return this_field_status(opt, ast, field_init_outer(opt, ast), name);
 }
 
 static void seed_field_init_ancestors(pass_opt_t* opt, ast_t* ast,
@@ -484,48 +478,6 @@ static void set_multi_dot_status(pass_opt_t* opt, ast_t* ast,
     ast_setstatus(ast, name, status);
   }
 }
-
-static bool is_this_incomplete(pass_opt_t* opt, ast_t* ast)
-{
-  // If we're in a default field initialiser, we're incomplete by definition.
-  if(opt->check.frame->method == NULL)
-    return true;
-
-  // If we're not in a constructor, we're complete by definition.
-  if(ast_id(opt->check.frame->method) != TK_NEW)
-    return false;
-
-  // Check if all fields have been marked as defined.
-  ast_t* outer = field_init_outer(opt, ast);
-  ast_t* members = ast_childidx(opt->check.frame->type, 4);
-  ast_t* member = ast_child(members);
-
-  while(member != NULL)
-  {
-    switch(ast_id(member))
-    {
-      case TK_FLET:
-      case TK_FVAR:
-      case TK_EMBED:
-      {
-        ast_t* id = ast_child(member);
-        sym_status_t status = this_field_status(opt, ast, outer, ast_name(id));
-
-        if(status != SYM_DEFINED)
-          return true;
-
-        break;
-      }
-
-      default: {}
-    }
-
-    member = ast_sibling(member);
-  }
-
-  return false;
-}
-
 
 // This function generates the fully qualified string (without the `this`) for a
 // reference (i.e. `a.b.c.d.e`) and ensures it is part of the compiler
@@ -1036,10 +988,6 @@ static bool refer_this(pass_opt_t* opt, ast_t* ast)
 
   if(sym_status_is_consumed(status))
     ast_setflag(ast, AST_FLAG_MAYBE_CONSUMED);
-
-  // Mark the this reference as incomplete if not all fields are defined yet.
-  if(is_this_incomplete(opt, ast))
-    ast_setflag(ast, AST_FLAG_INCOMPLETE);
 
   return true;
 }

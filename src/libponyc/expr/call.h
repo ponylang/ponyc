@@ -98,6 +98,10 @@ bool infix_receiver_stays_unaliased(pass_opt_t* opt, ast_t* receiver,
 ast_t* method_ref_effective_receiver_type(ast_t* method_ref,
   ast_t* receiver_type, pass_opt_t* opt);
 
+// Whether `name` is the method of an `and` or an `or`. Bool's can skip the
+// right operand of an infix call. Other types' methods can't.
+bool can_short_circuit(const char* name);
+
 // Unwrap enclosing single-child TK_SEQ parentheses around `ast`.
 ast_t* unwrap_single_seq_expr(ast_t* ast);
 
