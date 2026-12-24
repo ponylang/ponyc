@@ -7,6 +7,7 @@
 #include "../pass/expr.h"
 #include "../type/alias.h"
 #include "../type/lookup.h"
+#include "../type/reify.h"
 #include "../type/viewpoint.h"
 #include "call.h"
 #include "ponyassert.h"
@@ -117,15 +118,28 @@ static void addressof_this_note(pass_opt_t* opt, errorframe_t* frame,
   ast_free_unattached(a_seen);
 }
 
-// Whether `type` is a tuple, directly or through an alias.
-static bool is_tuple(ast_t* type)
+// Whether `type` is a tuple, or a union that is stored as one, directly or
+// through an alias. If a type argument makes it one, code generation finds it.
+static bool is_tuple(ast_t* type, pass_opt_t* opt)
 {
+  if(ast_id(type) == TK_TUPLETYPE)
+    return true;
+
+  ast_t* stored = type_with_storage(type, opt);
+
+  if(stored != NULL)
+  {
+    bool r = ast_id(stored) == TK_TUPLETYPE;
+    ast_free_unattached(stored);
+    return r;
+  }
+
   if(ast_id(type) != TK_TYPEALIASREF)
-    return ast_id(type) == TK_TUPLETYPE;
+    return false;
 
   ast_t* unfolded = typealias_unfold(type);
   pony_assert(unfolded != NULL);
-  bool r = is_tuple(unfolded);
+  bool r = is_tuple(unfolded, opt);
   ast_free_unattached(unfolded);
   return r;
 }
@@ -159,7 +173,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     if(is_typecheck_error(arg_type))
       return false;
 
-    if(is_tuple(arg_type))
+    if(is_tuple(arg_type, opt) || is_tuple(p_type, opt))
     {
       ast_error(opt->check.errors, arg, "cannot pass tuples as FFI arguments");
       return false;
@@ -248,7 +262,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
     }
 
     // If this is a type parameter, code generation checks its type argument.
-    if((a_type != NULL) && is_tuple(a_type))
+    if((a_type != NULL) && is_tuple(a_type, opt))
     {
       ast_error(opt->check.errors, arg, "cannot pass tuples as FFI arguments");
       return false;
@@ -263,7 +277,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
   bool intrinsic = !strncmp(f_name, "llvm.", 5) ||
     !strncmp(f_name, "internal.", 9);
 
-  if(!intrinsic && is_tuple(decl_ret_type))
+  if(!intrinsic && is_tuple(decl_ret_type, opt))
   {
     ast_error(opt->check.errors, decl_ret_type, "an FFI function cannot return "
       "a tuple");
@@ -272,7 +286,7 @@ static bool declared_ffi(pass_opt_t* opt, ast_t* call, ast_t* decl)
 
   // The return type at the call site might be different from declaration
   if(!intrinsic &&
-    (call_ret_type != NULL) && is_tuple(call_ret_type))
+    (call_ret_type != NULL) && is_tuple(call_ret_type, opt))
   {
     ast_error(opt->check.errors, call_ret_type, "an FFI function cannot return "
       "a tuple");

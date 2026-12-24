@@ -69,7 +69,15 @@ typedef struct { void* string; uint64_t number; } pair_t;
 uint64_t number(pair_t t) { return t.number; }
 ```
 
-A call to a C function with `@` still passes a pointer to a boxed tuple. The box is a new one for each call, so C can't keep the pointer after the call. If C has to keep it, pass a class or a struct.
+You can't pass such a union to a C function with `@` any more, or get one as the result. `ponyc` reports the same errors as for a tuple: "cannot pass tuples as FFI arguments" and "an FFI function cannot return a tuple". C got a pointer to a boxed tuple before. Pass a class, a `struct` or separate arguments instead:
+
+```pony
+// Before
+use @send[None](message: ((String ref, U64) | (String val, U64)))
+
+// After
+use @send[None](text: Pointer[U8] tag, id: U64)
+```
 
 C code that reads the fields of a Pony `struct`, or the elements of an array through `cpointer`, finds the tuple itself where the pointer was.
 

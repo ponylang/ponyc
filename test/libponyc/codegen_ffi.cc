@@ -1170,6 +1170,40 @@ TEST_F(CodegenFFITest, TupleTypeArgumentAfterEllipsis)
 }
 
 
+TEST_F(CodegenFFITest, TypeArgumentMakesUnionATuple)
+{
+  static const char* const calls[][2] =
+  {
+    {"P.f[(U32, U32), (U32, U32)]((1, 2))",
+      "cannot pass tuples as FFI arguments"},
+    {"P.f[(U32, U32), (Any val, U32)]((1, 2))",
+      "cannot pass tuples as FFI arguments"},
+    {"P.g[(U32, U32), (Any val, U32)]()",
+      "an FFI function cannot return a tuple"}
+  };
+
+  for(const auto& call : calls)
+  {
+    std::string src = std::string(
+      "use @foo[None](x: U32, ...)\n"
+      "primitive P\n"
+      "  fun f[A: Any val, B: Any val](a: A) =>\n"
+      "    let u: (A | B) = a\n"
+      "    @foo(1, u)\n"
+      "  fun g[A: Any val, B: Any val](): (A | B) => @foo[(A | B)](1)\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    P.f[(U32, U32), (U32, None)]((1, 2))\n"
+      "    ") + call[0];
+
+    SCOPED_TRACE(call[0]);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), call[1]);
+  }
+}
+
+
 TEST_F(CodegenFFITest, TypeParamAfterEllipsis)
 {
   // Nothing generates the call in g for a tuple.
