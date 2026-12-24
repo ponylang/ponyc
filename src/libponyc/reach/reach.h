@@ -255,10 +255,12 @@ void reach(reach_t* r, ast_t* type, const char* name, ast_t* typeargs,
 
 /**
  * The type that a value pattern tests the operand for: the parameter of the eq
- * method that the pattern was checked with. When the pattern's type is a type
- * parameter, the eq method of the type argument can take more types. A runtime
- * type test ignores capabilities, and the type checker compared the operand's
- * capabilities only with this parameter. The caller frees it.
+ * method that the pattern was checked with. The eq method that runs can take
+ * more types. If the pattern's type is a type parameter, it's the eq of the
+ * type argument. If the pattern is `this` in an inherited body, it's the eq of
+ * the inheriting type. A runtime type test ignores capabilities, and the type
+ * checker compared the operand's capabilities only with this parameter. The
+ * caller frees it.
  *
  * A union of one machine word in it isn't replaced by the word. Use
  * type_use_words for that.
