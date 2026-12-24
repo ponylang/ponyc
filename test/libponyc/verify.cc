@@ -17943,6 +17943,139 @@ TEST_F(VerifyTest, ConsumedFieldReadOnlyInUnreachableDefault)
   TEST_COMPILE(src);
 }
 
+TEST_F(VerifyTest, ConsumedFieldUseInCalledMethodsUnreachedConditionAllowed)
+{
+  // The body of each loop always leaves the loop, so its condition never runs.
+  const char* src =
+    "class iso K\n"
+    "class iso H\n"
+    "  var a: K iso = K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive SinkH\n"
+    "  fun apply(h: H iso) => None\n"
+    "interface I\n"
+    "  fun ref w(): Bool\n"
+    "trait T\n"
+    "  fun inherited(c: C) => repeat return until c.a = K; true end\n"
+    "class D is T\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  var h: H iso = H\n"
+    "  fun ref uses_field() => repeat return until a = K; true end\n"
+    "  fun ref unknown_method(i: I) => repeat return until i.w() end\n"
+    "  fun ref nested() =>\n"
+    "    repeat repeat return until a = K; true end until a = K; true end\n"
+    "  fun ref exhaustive_match(b: Bool) =>\n"
+    "    repeat match b | true => return | false => return end\n"
+    "    until a = K; true end\n"
+    "  fun ref partial_application() =>\n"
+    "    repeat return until let p = this~uses_a(); p(); true end\n"
+    "  fun ref uses_a() => a = K\n"
+    "  fun ref writes_parent(x: H iso) =>\n"
+    "    repeat return until h = consume x; true end\n"
+    "  fun ref consumes_parent() =>\n"
+    "    repeat return until h = (SinkH(consume h); H); true end\n"
+    "  fun ref in_default(\n"
+    "    x: U8 = repeat break U8(1) until C.a = K; true end) => None\n"
+    "  fun ref m(i: I, x: H iso) =>\n"
+    "    a = (Sink(consume a); uses_field(); K)\n"
+    "    a = (Sink(consume a); unknown_method(i); K)\n"
+    "    a = (Sink(consume a); nested(); K)\n"
+    "    a = (Sink(consume a); exhaustive_match(true); K)\n"
+    "    a = (Sink(consume a); partial_application(); K)\n"
+    "    a = (Sink(consume a); D.inherited(this); K)\n"
+    "    a = (Sink(consume a); in_default(); K)\n"
+    "    h.a = (Sink(consume h.a); writes_parent(consume x); K)\n"
+    "    h.a = (Sink(consume h.a); consumes_parent(); K)";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, ConsumedFieldUseInCalledMethodsRepeatThatRunsRejected)
+{
+  // The conditions in the first two methods can run. The other two conditions
+  // can't, but the body and the else clause beside them can.
+  const char* src =
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref w() => repeat None until a = K; true end\n"
+    "  fun ref x(b: Bool) =>\n"
+    "    repeat if b then continue end; return until a = K; true "
+      "else None end\n"
+    "  fun ref y() => repeat a = K; return until a = K; true end\n"
+    "  fun ref z() => repeat break until a = K; true else a = K end\n"
+    "  fun ref m() =>\n"
+    "    a = (Sink(consume a); w(); K)\n"
+    "    a = (Sink(consume a); x(true); K)\n"
+    "    a = (Sink(consume a); y(); K)\n"
+    "    a = (Sink(consume a); z(); K)";
+
+  DO(check_all_errors(src, {
+    {12, 27, CANT_CALL("w", "a"),
+      {{6, 36, INFO_USES_FIELD("a")}, {12, 15, "'a' is consumed here"}}},
+    {13, 27, CANT_CALL("x", "a"),
+      {{8, 49, INFO_USES_FIELD("a")}, {13, 15, "'a' is consumed here"}}},
+    {14, 27, CANT_CALL("y", "a"),
+      {{9, 25, INFO_USES_FIELD("a")}, {14, 15, "'a' is consumed here"}}},
+    {15, 27, CANT_CALL("z", "a"),
+      {{10, 54, INFO_USES_FIELD("a")}, {15, 15, "'a' is consumed here"}}}}));
+}
+
+TEST_F(VerifyTest, RuntimeOverrideDefaultsUnreachedConditionAllowed)
+{
+  const char* src =
+    "class NonPrim\n"
+    "primitive Helper\n"
+    "  fun f() => repeat return until NonPrim; true end\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    Helper.f()\n"
+    "    repeat return until NonPrim; true end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(VerifyTest, RuntimeOverrideDefaultsRepeatThatRunsRejected)
+{
+  // The conditions in the first two loops can run. The other two conditions
+  // can't, but the body and the else clause beside them can.
+  struct
+  {
+    const char* loop;
+    size_t pos;
+  } const cases[] = {
+    {"repeat None until NonPrim; true end", 23},
+    {"repeat if b then continue end; return until NonPrim; true else None end",
+      49},
+    {"repeat NonPrim; return until NonPrim; true end", 12},
+    {"repeat break until NonPrim; true else NonPrim end", 43}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.loop);
+    std::string src = std::string(
+      "class NonPrim\n"
+      "primitive Helper\n"
+      "  fun f(b: Bool) =>\n"
+      "    ") + c.loop + "\n"
+      "actor Main\n"
+      "  new create(env: Env) => None\n"
+      "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+      "    Helper.f(true)";
+
+    DO(check_all_errors(src.c_str(), {
+      {4, c.pos, "the runtime_override_defaults method of the Main actor can "
+        "only call functions on primitives", {}}}));
+    TearDown();
+    SetUp();
+  }
+}
+
 TEST_F(VerifyTest, RuntimeOverrideDefaultsCallsSpecializationOnNonPrimitive)
 {
   const char* src =

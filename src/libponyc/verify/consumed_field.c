@@ -754,6 +754,9 @@ static bool check_callee_code(consumed_field_t* f, pass_opt_t* opt, ast_t* ast)
 
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
+    if(repeat_in_unreached_cond(ast, child))
+      continue;
+
     if(!check_callee_code(f, opt, child))
       return false;
 
