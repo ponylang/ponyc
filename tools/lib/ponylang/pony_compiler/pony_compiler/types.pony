@@ -18,8 +18,6 @@ primitive Types
     try
       match ast.id()
       // TODO: handle all the cases we fixed below
-      | TokenIds.tk_letref()
-      | TokenIds.tk_varref()
       | TokenIds.tk_match_capture()
       =>
         let def: Pointer[_AST] val =
@@ -31,6 +29,7 @@ primitive Types
         // hard-coding to implicit return type of a behavior
         "None val^"
       | TokenIds.tk_nominal()
+      | TokenIds.tk_arrow()
       | TokenIds.tk_uniontype()
       | TokenIds.tk_isecttype()
       =>

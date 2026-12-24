@@ -3,6 +3,7 @@ use "collections"
 
 use @ast_blank[Pointer[_AST] val](id: TokenId)
 
+use @ast_checkflag[I32](ast: Pointer[None] tag, flag: U32)
 use @ast_id[TokenId](ast: Pointer[_AST] box)
 use @ast_source[NullablePointer[_Source]](ast: Pointer[_AST] box)
 use @ast_line[USize](ast: Pointer[_AST] box)
@@ -639,6 +640,23 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     """
     // Matches `COPIED_DEFAULT_ANNOTATION` in `src/libponyc/pass/traits.h`.
     has_annotation("ponyint_copied_default")
+
+  fun _is_inferred_local_type(): Bool =>
+    """
+    Whether this node is the type of a local variable that has no type in the
+    source.
+    """
+    match parent()
+    | let local: AST if
+      (local.id() == TokenIds.tk_let()) or (local.id() == TokenIds.tk_var())
+    =>
+      // Matches `AST_FLAG_INFERRED_TYPE` in `src/libponyc/ast/ast.h`. If the
+      // value differs, `PositionIndex` finds such a type and not the code at
+      // its position.
+      (sibling_idx() == 1) and (@ast_checkflag(local.raw, 0x400000) != 0)
+    else
+      false
+    end
 
   fun _is_synthetic_literal_field_node(): Bool =>
     // Matches `LITERAL_FIELD_BINDING_ANNOTATION` in

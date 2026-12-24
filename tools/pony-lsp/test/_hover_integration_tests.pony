@@ -32,6 +32,7 @@ primitive \nodoc\ _HoverIntegrationTests is TestList
     test(_HoverIntegrationIgnoredParameterTest.create(server))
     test(_HoverIntegrationTypeFormsTest.create(server))
     test(_HoverIntegrationUnwrittenNamesTest.create(server))
+    test(_HoverIntegrationLocalInitialiserTest.create(server))
 
 class \nodoc\ iso _HoverIntegrationLiteralsTest is UnitTest
   let _server: _LspTestServer
@@ -986,3 +987,27 @@ class \nodoc\ iso _HoverIntegrationTypeFormsTest is UnitTest
           ["fun box view(x: (((A->B)!)->String ref | None val) = None)"])
         _HoverChecker(71, 8, ["let y: (A->B)!\n"])
         _HoverChecker(84, 8, ["let twice: ((_Cell[A] iso^->A)!)!\n"])])
+
+class \nodoc\ iso _HoverIntegrationLocalInitialiserTest is UnitTest
+  """
+  The compiler can add the type of a local variable at the position of its
+  initialiser, and it adds a capture at the type after `as`. A request there is
+  for the written code.
+  """
+  let _server: _LspTestServer
+
+  new iso create(server: _LspTestServer) =>
+    _server = server
+
+  fun name(): String => "hover/integration/local_initialiser"
+
+  fun apply(h: TestHelper) =>
+    _RunLspChecks(
+      h,
+      _server,
+      "hover/_local_initialiser.pony",
+      [ _HoverChecker(4, 15, ["let _text: String ref"])
+        _DefinitionChecker(
+          4, 15, [("_local_initialiser.pony", (1, 2), (1, 32))])
+        _DefinitionChecker(
+          8, 14, [("_local_initialiser.pony", (0, 0), (8, 45))]) ])

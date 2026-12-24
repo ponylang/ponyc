@@ -18,6 +18,7 @@ actor \nodoc\ Main is TestList
     test(_CompileSessionAfterDispose)
     test(_PositionIndexFind)
     test(_PositionIndexCopiedDefault)
+    test(_PositionIndexInferredTypes)
     test(_VisitSkipsCopiedDefault)
     test(_VisitSplitMethodGroup)
     test(_StringEnds)

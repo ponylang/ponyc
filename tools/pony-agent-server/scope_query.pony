@@ -199,20 +199,22 @@ primitive ScopeQuery
       | None => return (true, None)
       end
 
-    let is_literal_field = def.literal_field_def() isnt None
-
-    if (kind == "field") and (not is_literal_field) then
-      return (false, "this is tag in recover block")
-    end
-
     // Only value bindings need the sendability check
-    if (kind != "local") and (kind != "parameter") and
+    let is_literal_field = def.literal_field_def() isnt None
+    if (kind != "local") and (kind != "parameter") and (kind != "field") and
       (not is_literal_field)
     then
       return (true, None)
     end
 
     if ASTHelpers.is_inside(def, enclosing) then return (true, None) end
+
+    if (kind == "field") and (not is_literal_field) then
+      match _field_access(def, enclosing)
+      | let access: Bool => return (access, None)
+      | let reason: String val => return (false, reason)
+      end
+    end
 
     match def.ast_type()
     | let type_ast: AST box =>
@@ -230,6 +232,89 @@ primitive ScopeQuery
     else
       (true, None)
     end
+
+  fun _field_access(field: AST box, recover_node: AST box)
+    : (Bool | String val | None)
+  =>
+    """
+    Return `true` if you can read `field` in the block because of what `this` is
+    there, or the reason why you can't. Return `None` if that depends on whether
+    the type of the field is sendable.
+
+    `expr_this` and `expr_fieldref` in `src/libponyc/expr/reference.c` have
+    these rules.
+    """
+    if _in_default_argument(recover_node) then
+      return "a default argument can't use this"
+    end
+
+    match ASTHelpers.find_enclosing_method(recover_node)
+    | let method: AST box if method.id() == TokenIds.tk_fun() =>
+      try
+        match method(0)?.id()
+        | TokenIds.tk_at() => return "a bare method has no this"
+        | TokenIds.tk_tag() => return "this is tag in recover block"
+        | TokenIds.tk_val() | TokenIds.tk_iso() => return true
+        | TokenIds.tk_box() if _is_restricted_final(method)? =>
+          return _field_access_in_final(field)
+        end
+      end
+    end
+    None
+
+  fun _field_access_in_final(field: AST box): (Bool | String val | None) =>
+    """
+    The answer of `_field_access` in the `_final` of a class or a trait. It can
+    only read a field with the type of a primitive or a `Pointer`, which is a
+    `tag` there.
+    """
+    try
+      let type_def = _type_def(field)?
+      if type_def.id() == TokenIds.tk_primitive() then return None end
+      if (type_def(0)?.token_value() as String) == "Pointer" then
+        return true
+      end
+    end
+    "a class's _final can't read this field"
+
+  fun _in_default_argument(node: AST box): Bool =>
+    var current = node
+    while true do
+      match \exhaustive\ current.parent()
+      | let parent: AST =>
+        match parent.id()
+        | TokenIds.tk_param() => return true
+        | TokenIds.tk_members() => return false
+        end
+        current = parent
+      | None => return false
+      end
+    end
+    false
+
+  fun _is_restricted_final(method: AST box): Bool ? =>
+    """
+    Whether `method` is the `_final` of a class or a trait. The objects that its
+    fields refer to can be gone when it runs.
+    """
+    if (method(1)?.token_value() as String) != "_final" then return false end
+    match (ASTHelpers.find_enclosing_type(method) as AST box).id()
+    | TokenIds.tk_class() | TokenIds.tk_trait() => true
+    else
+      false
+    end
+
+  fun _type_def(field: AST box): AST ? =>
+    """
+    The definition of the type of `field`. For an alias, it's the one of the
+    type that it's for. That gives an error if it's a type parameter of the
+    alias, although the compiler accepts `type P[A] is A` with a primitive.
+    """
+    var def = (field.ast_type() as AST).definitions()(0)?
+    while def.id() == TokenIds.tk_type() do
+      def = def(3)?(0)?.definitions()(0)?
+    end
+    def
 
   fun _cap(type_ast: AST box): String val =>
     """

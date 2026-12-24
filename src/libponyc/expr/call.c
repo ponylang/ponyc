@@ -74,7 +74,8 @@ bool add_default_typeargs(pass_opt_t* opt, ast_t* typeparams, ast_t* typeargs)
 
 size_t written_typeargs(ast_t* typeargs)
 {
-  // apply_typeargs sets the data on inferred type arguments.
+  // apply_typeargs sets the data on inferred type arguments. So does
+  // expr_array for the type arguments of the `Array` that it builds.
   if((typeargs == NULL) || (ast_data(typeargs) != NULL))
     return 0;
 
