@@ -6163,3 +6163,199 @@ TEST_F(TypeArgInferenceTest, RepeatErrorsBeforeTypeArgsAreKnown)
     TEST_ERRORS_1(src.c_str(), t.err);
   }
 }
+
+
+TEST_F(TypeArgInferenceTest, ArrayLiteralOutsideTheValueOfTheArgument)
+{
+  // The array literals don't give the arguments their values, so they need no
+  // type from the parameter.
+  struct { const char* body; const char* type; } cases[] = {
+    {"one(if try [c](0)? else c end then U8(1) else U8(2) end)", "U8 val"},
+    {"one(if c then U8(1) elseif try [c](0)? else c end then U8(2) "
+      "else U8(3) end)", "U8 val"},
+    {"one(while try [c](0)? else c end do U8(1) else U8(2) end)", "U8 val"},
+    {"one(repeat U8(1) until try [c](0)? else c end end)", "U8 val"},
+    {"one(match try [c](0)? else c end | true => U8(1) else U8(2) end)",
+      "U8 val"},
+    {"one(match c | let x: Bool if try [c](0)? else c end => U8(1) "
+      "else U8(2) end)", "U8 val"},
+    {"one(try if c then error else U8(1) end else U8(2) then "
+      "try [c](0)? else c end end)", "U8 val"},
+    {"Box(if try [c](0)? else c end then U8(1) else U8(2) end)",
+      "Box[U8 val] ref"},
+    {"two(if try [c](0)? else c end then U8(1) else None end, "
+      "if try [c](0)? else c end then U8(1) else U8(2) end)",
+      "(U8 val | None val)"},
+    {"one(if try [c](0)? else c end then a else a end)", "Array[U8 val] val"},
+    {"one(match c | (try [c](0)? else c end) => U8(3) else U8(4) end)",
+      "U8 val"},
+    {"one(match [c] | let y: Array[Bool] => U8(1) end)", "U8 val"},
+    {"one(try if c then error else U8(1) end else U8(2) then [c] end)",
+      "U8 val"},
+    {"one([c].push(c))", "None val"},
+    {"one(if c then [c].push(c) else U8(1) end)", "(None val | U8 val)"},
+    {"one((c, [c].push(c)))", "(Bool val, None val)"},
+    {"one(try [c](0)? else c end)", "Bool val"}};
+
+  for(auto& t : cases)
+  {
+    SCOPED_TRACE(t.body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("class Box[A: Any val]\n"
+      "  new create(x: A) => None\n"
+      "primitive P\n"
+      "  fun one[A: Any val](x: A): A => x\n"
+      "  fun two[A: Any val](x: A, y: A): A => x\n"
+      "  fun f(c: Bool, a: Array[U8] val) =>\n"
+      "    let z = ") + t.body;
+
+    TEST_COMPILE(src.c_str());
+    ast_t* type = type_of("z");
+    ASSERT_NE((void*)NULL, type);
+    ASSERT_STREQ(t.type, ast_print_type(type, opt.strtab));
+  }
+}
+
+
+TEST_F(TypeArgInferenceTest, ArrayLiteralInTheValueOfTheArgument)
+{
+  // An array literal in a branch still needs the type of the parameter.
+  for(const char* body : {
+    "arr(if c then a else [1] end)",
+    "arr(if try [c](0)? else c end then a else [1] end)",
+    "arr(match c | true => a else [1] end)",
+    "arr(try if c then error else a end else [1] end)"})
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("primitive P\n"
+      "  fun arr[A: Any val](x: Array[A]) => None\n"
+      "  fun f(c: Bool, a: Array[U8]) =>\n"
+      "    ") + body;
+
+    TEST_ERRORS_1(src.c_str(), "could not infer the type arguments of 'arr' "
+      "from this call's arguments");
+  }
+}
+
+
+TEST_F(TypeArgInferenceTest, ValuesOfArrayLiteralNeedsTheParameterType)
+{
+  // The type expected for the result of `.values()` gives the array literal its
+  // element type. No other method does that.
+  const char* prelude =
+    "primitive P\n"
+    "  fun iter[A: Any val](x: Iterator[A], y: A) => None\n"
+    "  fun f(c: Bool) =>\n"
+    "    ";
+
+  std::string inferred = std::string(prelude) + "iter([1].values(), U8(2))";
+  TEST_COMPILE(inferred.c_str());
+
+  TearDown();
+  SetUp();
+  std::string branch = std::string(prelude) +
+    "iter(if c then [1].values() else [2].values() end, U8(2))";
+  TEST_COMPILE(branch.c_str());
+
+  TearDown();
+  SetUp();
+  const char* open =
+    "primitive P\n"
+    "  fun iter[A: Any val](x: Iterator[A]) => None\n"
+    "  fun f() =>\n"
+    "    iter([U8(1)].values())";
+  TEST_ERRORS_1(open, "could not infer the type arguments of 'iter' from this "
+    "call's arguments");
+}
+
+
+TEST_F(TypeArgInferenceTest, ConditionLiteralWaitsForTypeFromOtherArgument)
+{
+  // Both arguments are put off. The `repeat` determines A. The other one needs
+  // no type for the literal in its condition, but its branches are only checked
+  // with the type that A has then.
+#define LOOP_OF(value) \
+  "repeat match c | true => break " value " | false => break " value " end " \
+  "until if c then break [" value "] else true end end"
+#define IF_LITERAL(l, r) \
+  "if try [c](0)? else c end then " l " else " r " end"
+
+  for(const char* body : {
+    "bare(" LOOP_OF("t") ", " IF_LITERAL("p", "q") ")",
+    "erab(" IF_LITERAL("p", "q") ", " LOOP_OF("t") ")",
+    "arr(" IF_LITERAL("[as U8: 1]", "[as U8: 2]") ", " LOOP_OF("U8(1)") ")",
+    "let z: Array[T2] = eat(" IF_LITERAL("e", "e") ", " LOOP_OF("t") ")",
+    "let z: Array[T2] = tae(" LOOP_OF("t") ", " IF_LITERAL("e", "e") ")"})
+  {
+    SCOPED_TRACE(body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("trait val T1\n"
+      "trait val T2 is T1\n"
+      "interface val Eat[A: Any val]\n"
+      "  fun eat(x: A)\n"
+      "primitive P\n"
+      "  fun bare[A: Any val](x: A, y: @{(A): U32}) => None\n"
+      "  fun erab[A: Any val](y: @{(A): U32}, x: A) => None\n"
+      "  fun arr[A: Any val](y: Array[A] val, x: A) => None\n"
+      "  fun eat[A: Any val](g: Eat[A], x: A): Array[A] => [x]\n"
+      "  fun tae[A: Any val](x: A, g: Eat[A]): Array[A] => [x]\n"
+      "  fun f(c: Bool, t: T2, p: @{(T2): U32}, q: @{((T1 & T2)): U32},\n"
+      "    e: Eat[T1]) =>\n"
+      "    ") + body;
+
+    TEST_COMPILE(src.c_str());
+  }
+
+#undef LOOP_OF
+#undef IF_LITERAL
+}
+
+
+TEST_F(TypeArgInferenceTest, LiteralOutsideTheValueGivesOneError)
+{
+  // The call doesn't wait for a type for these literals, so the only error is
+  // the one for the literal, and not one for the call too.
+  struct { const char* body; const char* error; } cases[] = {
+    {"one(if [] then U8(1) else U8(2) end)",
+      "an empty array literal must specify the element type or it must be "
+      "inferable from context"},
+    {"one({(x) => x}(1))",
+      "a lambda parameter must specify a type or be inferable from context"}};
+
+  for(auto& t : cases)
+  {
+    SCOPED_TRACE(t.body);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("primitive P\n"
+      "  fun one[A: Any val](x: A): A => x\n"
+      "  fun f(c: Bool) =>\n"
+      "    ") + t.body;
+
+    TEST_ERRORS_1(src.c_str(), t.error);
+  }
+}
+
+
+TEST_F(TypeArgInferenceTest, ConditionLiteralStillPutsTheArgumentOff)
+{
+  // The branches only combine with the type of the parameter, and the call only
+  // waits for that because of the array literal.
+  const char* src =
+    "trait val T1\n"
+    "trait val T2 is T1\n"
+    "primitive P\n"
+    "  fun app[A: Any val](x: A, y: @{(A): U32}) => None\n"
+    "  fun f(c: Bool, t: T2, p: @{(T2): U32}, q: @{((T1 & T2)): U32}) =>\n"
+    "    app(t, if try [c](0)? else c end then p else q end)";
+
+  TEST_COMPILE(src);
+}

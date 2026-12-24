@@ -13,6 +13,10 @@ bool expr_array(pass_opt_t* opt, ast_t** astp);
 
 ast_t* array_literal_constructor(ast_t* seq);
 
+// Whether `array`, an array literal, is what `.values()` is called on. That's
+// the one method whose expected result type gives the literal its element type.
+bool is_receiver_of_values(ast_t* array);
+
 PONY_EXTERN_C_END
 
 #endif

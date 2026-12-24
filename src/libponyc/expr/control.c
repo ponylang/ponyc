@@ -614,7 +614,7 @@ static bool combine_as_expected_type(pass_opt_t* opt, ast_t* control,
   *expected_name = NULL;
 
   ast_t* owner = NULL;
-  ast_t* expected = find_value_antecedent_type(opt, control, &owner);
+  ast_t* expected = find_antecedent_type_with_ffi(opt, control, &owner);
   bool ok = false;
 
   // `_` takes any value, so it expects no type.
@@ -1074,7 +1074,7 @@ static ast_t* iftype_declared_target(pass_opt_t* opt, ast_t* iftype_set,
   ast_t* owner = NULL;
   ast_t* declared = (ast_id(taker) == TK_ASSIGN) ?
     (owner = assign_target_type(ast_child(taker))) :
-    find_value_antecedent_type(opt, iftype_set, &owner);
+    find_antecedent_type_with_ffi(opt, iftype_set, &owner);
 
   if((declared == NULL) || is_typecheck_error(declared) ||
     is_type_inferred_from_value(declared) ||

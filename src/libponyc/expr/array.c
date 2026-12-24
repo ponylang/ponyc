@@ -15,6 +15,7 @@
 #include "../type/typealias.h"
 #include "../type/typeparam.h"
 #include "ponyassert.h"
+#include <string.h>
 
 static char lowered_array_literal;
 
@@ -463,6 +464,14 @@ static void free_unions(astlist_t* unions)
   astlist_free(unions);
 }
 
+bool is_receiver_of_values(ast_t* array)
+{
+  ast_t* parent = ast_parent(array);
+
+  return (ast_id(parent) == TK_DOT) && (ast_child(parent) == array) &&
+    (strcmp(ast_name(ast_sibling(array)), "values") == 0);
+}
+
 static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
   ast_t** type_spec_p, ast_t* antecedent_type)
 {
@@ -476,8 +485,7 @@ static bool infer_element_type(pass_opt_t* opt, ast_t* ast,
   } else {
     // If the ast parent is a call to values() and the antecedent of that call
     // is an Iterator, then we can get possible element types that way.
-    if((ast_id(ast_parent(ast)) == TK_DOT) &&
-      (ast_name(ast_sibling(ast)) == stringtab(opt->strtab, "values")))
+    if(is_receiver_of_values(ast))
     {
       ast_t* dot = ast_parent(ast);
       antecedent_type = find_antecedent_type(opt, dot, NULL, &dot_owner);

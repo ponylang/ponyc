@@ -534,10 +534,7 @@ static ast_t* call_antecedent_param_type(ast_t* param, ast_t* t_params1,
   return ptype;
 }
 
-// Whether the value of `ast`, a child of the control-flow expression `parent`,
-// can be the value of `parent`. A condition, a match operand, a case pattern
-// and a case guard can't.
-static bool is_branch_of(ast_t* parent, ast_t* ast)
+bool gets_expected_type(ast_t* parent, ast_t* ast)
 {
   switch(ast_id(parent))
   {
@@ -551,6 +548,16 @@ static bool is_branch_of(ast_t* parent, ast_t* ast)
 
     case TK_CASE:
       return ast_childidx(parent, 2) == ast;
+
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+      return ast_childidx(parent, 2) != ast;
+
+    case TK_DISPOSING_BLOCK:
+      return ast_child(parent) == ast;
+
+    case TK_CALL:
+      return ast_id(ast) == TK_DOT;
 
     default:
       return true;
@@ -583,13 +590,12 @@ static ast_t* ffi_param_type(pass_opt_t* opt, ast_t* call, ast_t* args,
   return NULL;
 }
 
-// The type that the context of `ast` expects. With `value_only`, NULL unless
-// the value of `ast` is the value that the type is expected for. If the type of
-// an expression depends on this, has_own_type (expr/call.c) must be false for
-// it. Otherwise, a named argument can go to the wrong parameter without an
-// error.
+// The type that the context of `ast` expects for the value of `ast`. An
+// argument of an FFI call only has one if `ffi_args` is true. If the type of an
+// expression depends on this, has_own_type (expr/call.c) must be false for it.
+// Otherwise, a named argument can go to the wrong parameter without an error.
 static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
-  ast_t** out_owner, bool value_only)
+  ast_t** out_owner, bool ffi_args)
 {
   ast_t* parent = ast_parent(ast);
 
@@ -634,7 +640,7 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
     // For an argument, find the type of the corresponding parameter.
     case TK_POSITIONALARGS:
     {
-      if(value_only && (ast_id(ast_parent(parent)) == TK_FFICALL))
+      if(ffi_args && (ast_id(ast_parent(parent)) == TK_FFICALL))
         return ffi_param_type(opt, ast_parent(parent), parent, ast);
 
       ast_t* receiver = ast_child(ast_parent(parent));
@@ -724,12 +730,12 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
     {
       if(ast_childlast(parent) == ast)
         return antecedent_type(opt, parent, is_recovered, out_owner,
-          value_only);
+          ffi_args);
 
       // If this sequence is an array literal, every child uses the LHS type.
       if(ast_id(ast_parent(parent)) == TK_ARRAY)
         return antecedent_type(opt, parent, is_recovered, out_owner,
-          value_only);
+          ffi_args);
 
       return NULL;
     }
@@ -740,7 +746,7 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       ast_t* antecedent_owner = NULL;
       ast_t* antecedent =
         antecedent_type(opt, parent, is_recovered, &antecedent_owner,
-          value_only);
+          ffi_args);
       if(antecedent == NULL)
         return NULL;
 
@@ -811,7 +817,7 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       if(body == NULL)
         return NULL;
 
-      return antecedent_type(opt, body, is_recovered, out_owner, value_only);
+      return antecedent_type(opt, body, is_recovered, out_owner, ffi_args);
     }
 
     case TK_BREAK:
@@ -820,7 +826,7 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       if(loop == NULL)
         return NULL;
 
-      return antecedent_type(opt, loop, is_recovered, out_owner, value_only);
+      return antecedent_type(opt, loop, is_recovered, out_owner, ffi_args);
     }
 
     // For a recover block, note the recovery and move on to the parent.
@@ -829,7 +835,7 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
       if(is_recovered != NULL)
         *is_recovered = true;
 
-      return antecedent_type(opt, parent, is_recovered, out_owner, value_only);
+      return antecedent_type(opt, parent, is_recovered, out_owner, ffi_args);
     }
 
     case TK_IF:
@@ -846,18 +852,11 @@ static ast_t* antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
     case TK_TRY:
     case TK_TRY_NO_CHECK:
     case TK_DISPOSING_BLOCK:
-      if(value_only && !is_branch_of(parent, ast))
-        return NULL;
-
-      return antecedent_type(opt, parent, is_recovered, out_owner, value_only);
-
-    // The type is the one expected for the call's result. The child is the
-    // value that the call is made on.
     case TK_CALL:
-      if(value_only)
+      if(!gets_expected_type(parent, ast))
         return NULL;
 
-      return antecedent_type(opt, parent, is_recovered, out_owner, value_only);
+      return antecedent_type(opt, parent, is_recovered, out_owner, ffi_args);
 
     default:
       break;
@@ -872,7 +871,7 @@ ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
   return antecedent_type(opt, ast, is_recovered, out_owner, false);
 }
 
-ast_t* find_value_antecedent_type(pass_opt_t* opt, ast_t* ast,
+ast_t* find_antecedent_type_with_ffi(pass_opt_t* opt, ast_t* ast,
   ast_t** out_owner)
 {
   return antecedent_type(opt, ast, NULL, out_owner, true);

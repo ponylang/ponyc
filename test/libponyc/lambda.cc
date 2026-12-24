@@ -16465,3 +16465,68 @@ TEST_F(LambdaTest, NoCapabilityFromUnionWithTwoObjectCapabilities)
 
   TEST_ERRORS_1(src, "argument not assignable to parameter");
 }
+
+TEST_F(LambdaTest, ParameterCannotUseTypeExpectedAroundIt)
+{
+  // The lambda isn't what `x` gets.
+  for(const char* value : {
+    "match {(y) => y} | let h: {(U8): U8} val => h end",
+    "match f | {(y) => y} => f else f end",
+    "match U8(1) | {(y) => y}(1) => f else f end",
+    "match c | let z: Bool if {(y) => c}(1) => f else f end",
+    "try error else f then {(y) => y} end",
+    "if {(y) => c}(1) then f else f end",
+    "{(y) => f}(1)"})
+  {
+    SCOPED_TRACE(value);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("primitive P\n"
+      "  fun g(c: Bool, f: {(U8): U8} val) =>\n"
+      "    let x: {(U8): U8} val = ") + value;
+
+    TEST_ERRORS_1(src.c_str(), "a lambda parameter must specify a type or be "
+      "inferable from context");
+  }
+}
+
+TEST_F(LambdaTest, MatchOperandCannotUseTypeOfMatch)
+{
+  const char* prelude =
+    "primitive P\n"
+    "  fun g(n: U8, f: {(U8): U8} val) =>\n"
+    "    let x: {(U8): U8} val = ";
+
+  std::string result = std::string(prelude) +
+    "match {(y: U8) => None} | let h: {(U8)} val => f end";
+  TEST_COMPILE(result.c_str());
+
+  TearDown();
+  SetUp();
+  std::string capability = std::string(prelude) +
+    "match {(y: U8): U8 => y + n} | let h: {(U8): U8} val => h end";
+  TEST_ERRORS_2(capability.c_str(), "this capture violates capabilities",
+    "right side must be a subtype of left side");
+
+  TearDown();
+  SetUp();
+  std::string written = std::string(prelude) +
+    "match {(y: U8): U8 => y + n} val | let h: {(U8): U8} val => h end";
+  TEST_COMPILE(written.c_str());
+}
+
+TEST_F(LambdaTest, ExpectedTypeReachesTheBodyOfWith)
+{
+  const char* src =
+    "class D\n"
+    "  fun ref dispose() => None\n"
+    "primitive P\n"
+    "  fun arr[A: Any val](x: A, y: Array[A]) => None\n"
+    "  fun fn[A: Any val](x: A, y: {(A): A}) => None\n"
+    "  fun f(d: D) =>\n"
+    "    arr(U8(1), with e = d do [] end)\n"
+    "    fn(U8(1), with e = d do {(y) => y} end)";
+
+  TEST_COMPILE(src);
+}

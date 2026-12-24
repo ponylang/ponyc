@@ -731,3 +731,107 @@ TEST_F(ArrayTest, InferFromArraysOfEquivalentTypes)
     EXPECT_NE((void*)NULL, strstr(e->msg, "can't pass 'a' by name")) << e->msg;
   }
 }
+
+TEST_F(ArrayTest, LiteralOutsideTheValueIgnoresExpectedType)
+{
+  // The literal isn't what `x` gets, so its element type comes from its
+  // elements.
+  for(const char* value : {
+    "if [c](0)? then a else a end",
+    "if c then a elseif [c](0)? then a else a end",
+    "while [c](0)? do a else a end",
+    "repeat a until [c](0)? end",
+    "match [c](0)? | true => a else a end",
+    "match c | let y: Bool if [c](0)? => a else a end",
+    "match c | [c](0)? => a else a end",
+    "match [c] | let y: Array[Bool] => a end",
+    "try error else a then [c](0)? end",
+    "try error else a then [c] end",
+    "[a](0)?",
+    "(if c then [a] else [a] end)(0)?"})
+  {
+    SCOPED_TRACE(value);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("primitive P\n"
+      "  fun f(c: Bool, a: Array[U8]) ? =>\n"
+      "    let x: Array[U8] = ") + value;
+
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(ArrayTest, MatchOperandLiteralCannotUseTypeOfMatch)
+{
+  const char* prelude =
+    "primitive P\n"
+    "  fun f(a: Array[U8]) =>\n"
+    "    let x: Array[U8] = ";
+
+  std::string elements = std::string(prelude) +
+    "match [1; 2] | let y: Array[U8] => y end";
+  TEST_ERRORS_2(elements.c_str(),
+    "cannot infer type for literal match expression",
+    "cannot infer type for literal match expression");
+
+  TearDown();
+  SetUp();
+  std::string empty = std::string(prelude) +
+    "match [] | let y: Array[U8] => y end";
+  TEST_ERRORS_1(empty.c_str(), "an empty array literal must specify the "
+    "element type or it must be inferable from context");
+
+  TearDown();
+  SetUp();
+  std::string written = std::string(prelude) +
+    "match [as U8: 1; 2] | let y: Array[U8] => y end";
+  TEST_COMPILE(written.c_str());
+
+  // The literal isn't recovered to the capability that `x` expects.
+  TearDown();
+  SetUp();
+  const char* recovered =
+    "primitive P\n"
+    "  fun f() =>\n"
+    "    let x: Array[U8] val =\n"
+    "      match [as U8: 1; 2] | let y: Array[U8] val => y end";
+  TEST_ERRORS_2(recovered, "this capture violates capabilities",
+    "right side must be a subtype of left side");
+}
+
+TEST_F(ArrayTest, ValuesOfLiteralUsesExpectedType)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f(c: Bool) =>\n"
+    "    let x: Iterator[U8] = [1; 2].values()\n"
+    "    let y: Iterator[U8] = if c then [1].values() else [2].values() end";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(ArrayTest, LiteralAsConditionOrPatternGetsNoExpectedType)
+{
+  // None of these are valid. The error shows that the literal doesn't get the
+  // type of `x`: with it, the error would be that it isn't a Bool, or that it
+  // has no `eq`.
+  for(const char* value : {
+    "if [] then a else a end",
+    "while [] do a else a end",
+    "repeat a until [] end",
+    "match c | let y: Bool if [] => a else a end",
+    "match c | [] => a else a end"})
+  {
+    SCOPED_TRACE(value);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string("primitive P\n"
+      "  fun f(c: Bool, a: Array[U8]) =>\n"
+      "    let x: Array[U8] = ") + value;
+
+    TEST_ERRORS_1(src.c_str(), "an empty array literal must specify the "
+      "element type or it must be inferable from context");
+  }
+}

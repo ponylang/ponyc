@@ -1,3 +1,69 @@
+## Fix valid array literals and lambdas rejected in conditions and calls
+
+The type that's expected for the value of an `if` also went to its condition. In this function, `c` is a `Bool`, but `[c]` had to be an `Array[U8]`, because `x` has that type:
+
+```pony
+fun first(c: Bool, a: Array[U8], b: Array[U8]) ? =>
+  let x: Array[U8] = if [c](0)? then a else b end
+```
+
+The same happened in the condition of a `while` or a `repeat`, in the operand, the patterns and the guards of a `match`, in the `then` of a `try`, and for an array literal or a lambda that's called directly, such as `[a](0)?`.
+
+It also kept a call from inferring its type arguments. You had to write `P.one[U8]` and `P.one[USize]` here:
+
+```pony
+primitive P
+  fun one[A: Any val](x: A): A => x
+
+actor Main
+  new create(env: Env) =>
+    P.one(if [true].contains(true) then U8(1) else U8(2) end)
+    P.one([U8(1); U8(2)].size())
+```
+
+All of these compile now.
+
+## Reject array literals and lambdas that relied on a type expected elsewhere
+
+An array literal, a lambda or a partial application takes what it leaves out from the type that's expected for it: the type of the elements, of the parameters and of the result, and the capability. In the operand, a pattern or a guard of a `match`, in the `then` of a `try`, and when it's called directly, it could take them from the type that's expected for the whole expression. Nothing says that the two have the same type, so it doesn't any more.
+
+Here, the elements of `[1; 2]` got their type from `x`. This is an error now:
+
+```pony
+let x: Array[U8] = match [1; 2] | let y: Array[U8] => y end
+```
+
+Write the type on the literal:
+
+```pony
+let x: Array[U8] = match [as U8: 1; 2] | let y: Array[U8] => y end
+```
+
+The capability came from there too, so a literal with all its types can also be an error. Write the capability that you need:
+
+```pony
+// Before
+let x: Array[U8] val = match [as U8: 1; 2] | let y: Array[U8] val => y end
+let f: {(): U8} val = match P~add(1, 2) | let y: {(): U8} val => y end
+
+// After
+let x: Array[U8] val =
+  match recover val [as U8: 1; 2] end | let y: Array[U8] val => y end
+let f: {(): U8} val =
+  match recover val P~add(1, 2) end | let y: {(): U8} val => y end
+```
+
+For a lambda, write the types of its parameters and its result. If it captures something, write its capability after it:
+
+```pony
+// Before
+let f: {(U8): U8} val = match {(y) => y + n} | let g: {(U8): U8} val => g end
+
+// After
+let f: {(U8): U8} val =
+  match {(y: U8): U8 => y + n} val | let g: {(U8): U8} val => g end
+```
+
 ## Fix false "this pattern can never match" errors in generic code
 
 `ponyc` rejected some valid patterns in generic code with "this pattern can never match". For example, `Array[A]` can be a `ReadSeq[B]` when `A` and `B` are the same type, but this didn't compile:

@@ -18,6 +18,14 @@ ast_t* break_target_loop(ast_t* brk);
 // condition. Final after the expr pass visits the loop's body.
 ast_t* break_value_loop(ast_t* brk);
 
+// Whether the type that's expected for `parent` is also expected for its child
+// `ast`. False for the condition of an `if`, `while` or `repeat`, the operand
+// of a match, the pattern and the guard of a case, the `then` of a try, the
+// dispose clause of a disposing block, and each child of a call except a dot.
+// For the dot, it's the type expected for the call's result. True for any other
+// child, so the caller has to check first that `parent` passes a type on to it.
+bool gets_expected_type(ast_t* parent, ast_t* ast);
+
 // Whether the children of `node` can be visited in the expr pass one at a time,
 // in the node's frame, before pass_pre_expr runs for `node`. False for a node
 // that isn't a sequence, tuple, recover, break or control expression.
@@ -47,20 +55,22 @@ bool is_typecheck_error(ast_t* type);
 // sequence) where jumping away is legal — those skip a jump-away child instead.
 bool jumps_away_no_value(pass_opt_t* opt, ast_t* ast, const char* what);
 
+// The type that the context of `ast` expects for the value of `ast`. NULL if
+// the context expects none, or if the value of `ast` doesn't go to that
+// context: the value that a call is made on, a condition, a match operand, a
+// case pattern or guard, and the `then` of a try. If `ast` is the dot of a
+// method call, the type is the one expected for what the method returns. NULL
+// for an argument of an FFI call.
+//
 // The returned pointer may belong to a freshly allocated tree. Pass a
 // non-NULL out_owner; if *out_owner is non-NULL on return, the caller must
 // free it with ast_free_unattached after it is done with the result.
 ast_t* find_antecedent_type(pass_opt_t* opt, ast_t* ast, bool* is_recovered,
   ast_t** out_owner);
 
-// The type that the context of `ast` expects for the value of `ast`. NULL if
-// the context expects none, or if the value of `ast` doesn't go to that
-// context: the value that a call is made on, a condition, a match operand,
-// and a case pattern or guard. find_antecedent_type returns the type around
-// each of those. For an argument of an FFI call, the type is the declared
-// type of the parameter, which find_antecedent_type doesn't give. The caller
-// frees *out_owner as for find_antecedent_type.
-ast_t* find_value_antecedent_type(pass_opt_t* opt, ast_t* ast,
+// Like find_antecedent_type, but for an argument of an FFI call, the type is
+// the declared type of the parameter.
+ast_t* find_antecedent_type_with_ffi(pass_opt_t* opt, ast_t* ast,
   ast_t** out_owner);
 
 /**
