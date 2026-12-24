@@ -8,6 +8,8 @@ use "pony_test"
 use @ast_source[NullablePointer[_DiagnosticSource]](ast: USize)
 use @strcmp[I32](left: Pointer[U8] tag, right: Pointer[U8] tag)
 
+// The first field of `source_t` in `src/libponyc/ast/source.h`, which these
+// tests set. An assertion in `source.c` keeps it the first one.
 struct \nodoc\ _DiagnosticSource
   var file: Pointer[U8] tag = Pointer[U8]
 

@@ -580,3 +580,15 @@ void symtab_print(symtab_t* symtab)
     }
   }
 }
+
+const char* symbol_name(symbol_t* symbol)
+{
+  pony_assert(symbol != NULL);
+  return symbol->name;
+}
+
+ast_t* symbol_def(symbol_t* symbol)
+{
+  pony_assert(symbol != NULL);
+  return symbol->def;
+}

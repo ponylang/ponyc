@@ -24,6 +24,8 @@ class \nodoc\ iso _ASTSourceFile is UnitTest
         Path.join(dir, "main.pony"),
         file.ast.source_file() as String)
       h.assert_true(program.ast.source_file() is None)
+      h.assert_true(program.ast.source_contents() is None)
+      h.assert_error({() ? => SourceFile(program, program.ast)? })
 
       let text: String =
         with contents = OpenFile(FilePath(FileAuth(h.env.root), file.file))
@@ -31,6 +33,7 @@ class \nodoc\ iso _ASTSourceFile is UnitTest
         do
           contents.read_string(contents.size())
         end
+      h.assert_eq[String box](text, file.ast.source_contents() as String box)
       h.assert_eq[USize](text.size(), file.len)
       h.assert_eq[USize](text.hash(), file.hash())
 

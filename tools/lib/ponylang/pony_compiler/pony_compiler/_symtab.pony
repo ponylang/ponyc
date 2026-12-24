@@ -17,44 +17,20 @@ use @symtab_destroy[None](
   symtab: Pointer[_Symtab] ref)
 use @symtab_optimize[None](
   symtab: Pointer[_Symtab] ref)
-use @symtab_get[NullablePointer[_Symbol]](
-  symtab: Pointer[_Symtab] box,
-  key: NullablePointer[_Symbol],
-  index: Pointer[USize])
-use @symtab_put[NullablePointer[_Symbol]](
-  symtab: Pointer[_Symtab] ref,
-  entry: NullablePointer[_Symbol])
-use @symtab_putindex[None](
-  symtab: Pointer[_Symtab] ref,
-  entry: NullablePointer[_Symbol],
-  index: USize)
 use @symtab_size[USize](
   symtab: Pointer[_Symtab] box)
-use @symtab_next[NullablePointer[_Symbol]](
+use @symtab_next[Pointer[_Symbol]](
   symtab: Pointer[_Symtab] box,
   i: Pointer[USize])
+use @symbol_name[Pointer[U8] val](symbol: Pointer[_Symbol] tag)
+use @symbol_def[Pointer[_AST] val](symbol: Pointer[_Symbol] tag)
 
 // use "debug"
 
-struct _Symbol
+primitive _Symbol
   """
-  Layout mirror of `struct symbol_t` in `src/libponyc/ast/symtab.h`; keep field
-  order and types in sync or FFI reads will corrupt memory.
-
-  typedef struct symbol_t
-  {
-    const char* name;
-    ast_t* def;
-    ast_t* nocase_def;
-    sym_status_t status;
-    size_t branch_count;
-  } symbol_t;
+  Opaque handle to libponyc's symbol_t.
   """
-  let name: Pointer[U8] val = name.create()
-  let def: Pointer[_AST] val = def.create()
-  let nocase_def: Pointer[_AST] val = nocase_def.create()
-  embed status: SymStatus = SymStatus
-  let branch_count: USize = 0
 
 struct _Symtab
   """
@@ -86,8 +62,8 @@ struct SymStatus
       "IMPOSSIBLE"
     end
 
-// Values mirror `sym_status_t` in `src/libponyc/ast/symtab.h`; keep values in
-// sync or FFI reads will misreport symbol status.
+// `sym_status_t` in `src/libponyc/ast/symtab.h` has the same values. If the two
+// differ, these names are wrong for a status from there.
 primitive SymStati
   """
   Symbol status constants for `SymStatus`.
@@ -132,12 +108,11 @@ class ref SymbolTable
     _owned_alloc = true
 
   fun box apply(name: String box): (AST | None) =>
-    var status = SymStatus.create()
     let ptr' =
       @symtab_find(
         ptr,
         name.cpointer(),
-        NullablePointer[SymStatus](status))
+        NullablePointer[SymStatus].none())
     if ptr'.is_null() then
       None
     else
@@ -186,15 +161,12 @@ class _SymbolTableIter[S: SymbolTable #read]
   fun ref _advance() =>
     _next = None
     while true do
-      let ptr = @symtab_next(_table.ptr, addressof _i)
-      try
-        let symbol = ptr()?
-        if not symbol.def.is_null() then
-          let symbol_name = recover val String.copy_cstring(symbol.name) end
-          _next = (symbol_name, AST(symbol.def, _table.strtab))
-          return
-        end
-      else
+      let symbol = @symtab_next(_table.ptr, addressof _i)
+      if symbol.is_null() then return end
+      let def = @symbol_def(symbol)
+      if not def.is_null() then
+        let name = recover val String.copy_cstring(@symbol_name(symbol)) end
+        _next = (name, AST(def, _table.strtab))
         return
       end
     end
