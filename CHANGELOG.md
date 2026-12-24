@@ -584,6 +584,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix slow compilation of calls on type parameters when type aliases repeat ([PR #8656](https://github.com/ponylang/ponyc/pull/8656))
 - Fix `ponyc` missing some `iftype` guards that can never hold ([PR #8653](https://github.com/ponylang/ponyc/pull/8653))
 - Allow a viewpoint in the type of a `\c_api\` type alias ([PR #8666](https://github.com/ponylang/ponyc/pull/8666))
+- Fix C headers for `\c_api\` methods with parameter names that C can't use ([PR #8665](https://github.com/ponylang/ponyc/pull/8665))
 
 ### Added
 
