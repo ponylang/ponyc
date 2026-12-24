@@ -555,6 +555,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix valid partial applications rejected when a method uses `this->` ([PR #8566](https://github.com/ponylang/ponyc/pull/8566))
 - Rename overriding methods in pony-lsp ([PR #8572](https://github.com/ponylang/ponyc/pull/8572))
 - Fix lambdas and object literals rejected when they use a field that every path has set ([PR #8577](https://github.com/ponylang/ponyc/pull/8577))
+- Fix valid values and calls rejected for a type parameter with a union constraint ([PR #8575](https://github.com/ponylang/ponyc/pull/8575))
 
 ### Added
 
