@@ -580,6 +580,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix numbers getting a type from an assignment that might not have a value ([PR #8636](https://github.com/ponylang/ponyc/pull/8636))
 - Fix pony-lsp selection steps that end in the middle of an expression ([PR #8640](https://github.com/ponylang/ponyc/pull/8640))
 - Fix wrong matches and freed memory with types that differ only in a `^` ([PR #8476](https://github.com/ponylang/ponyc/pull/8476))
+- Fix value patterns in inherited methods that take more values than they should ([PR #8664](https://github.com/ponylang/ponyc/pull/8664))
 
 ### Added
 
