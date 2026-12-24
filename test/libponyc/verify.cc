@@ -712,6 +712,18 @@ TEST_F(VerifyTest, PartialSpecializationCallsTheDefault)
   TEST_COMPILE(src);
 }
 
+TEST_F(VerifyTest, PartialSpecializationCallsTheDefaultForOwnTypeParameter)
+{
+  // In `Foo[T].f[U16]()`, A is the caller's T. That can be a String, so the
+  // guard can be false and the call can run the default.
+  const char* src =
+    "primitive Foo[A: Any val]\n"
+    "  fun f[T: Any val](): U8 ? => error\n"
+    "  fun f[T: Any val](): U8 iftype A <: U16 ? => Foo[T].f[U16]()?";
+
+  TEST_COMPILE(src);
+}
+
 TEST_F(VerifyTest, PartialDefaultCallsOnlyItself)
 {
   const char* src =
@@ -17915,6 +17927,34 @@ TEST_F(VerifyTest, ConsumedFieldReadInUndecidedSpecialization)
   DO(check_nth_info(0, 1, "'c' is consumed here", 16, 25));
 }
 
+TEST_F(VerifyTest, ConsumedFieldReadInSpecializationForOwnTypeParameter)
+{
+  // In `Reader[S, T].read_it[U8, U8]`, B is the caller's T. That can be a U16,
+  // so the specialization can run.
+  const char* src =
+    "class C\n"
+    "  var x: U32 = 1\n"
+    "class Reader[A: Any val, B: Any val]\n"
+    "  fun ref read_it[S: Any val, T: Any val](m: Main ref, first: Bool) =>\n"
+    "    None\n"
+    "  fun ref read_it[S: Any val, T: Any val](m: Main ref, first: Bool)\n"
+    "    iftype B <: U16\n"
+    "  =>\n"
+    "    if first then\n"
+    "      m.c = (m.take(consume m.c); Reader[S, T].read_it[U8, U8](m, false); "
+      "recover C end)\n"
+    "    else\n"
+    "      m.c\n"
+    "    end\n"
+    "actor Main\n"
+    "  var c: C iso = recover C end\n"
+    "  fun take(c': C iso) => None\n"
+    "  new create(env: Env) =>\n"
+    "    Reader[U8, U16].read_it[U8, U16](this, true)";
+
+  TEST_ERRORS_1(src, CANT_CALL("read_it", "m.c"));
+}
+
 TEST_F(VerifyTest, ConsumedFieldReadOnlyInUnreachableDefault)
 {
   // read_it[U32] runs the specialization, not the default that reads the
@@ -18089,6 +18129,26 @@ TEST_F(VerifyTest, RuntimeOverrideDefaultsCallsSpecializationOnNonPrimitive)
     "  new create(env: Env) => None\n"
     "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
     "    Helper.configure[U8](rto)";
+
+  TEST_ERRORS_1(src,
+    "the runtime_override_defaults method of the Main actor can only call "
+    "functions on primitives");
+}
+
+TEST_F(VerifyTest, RuntimeOverrideDefaultsCallsDefaultForOwnTypeParameter)
+{
+  // In `Helper[T].configure[U16]()`, A is the caller's T. That can be a String,
+  // so the guard can be false and the default can run.
+  const char* src =
+    "class NonPrim\n"
+    "primitive Helper[A: Any val]\n"
+    "  fun configure[T: Any val]() => NonPrim\n"
+    "  fun configure[T: Any val]() iftype A <: U16 =>\n"
+    "    Helper[T].configure[U16]()\n"
+    "actor Main\n"
+    "  new create(env: Env) => None\n"
+    "  fun @runtime_override_defaults(rto: RuntimeOptions) =>\n"
+    "    Helper[U16].configure[String]()";
 
   TEST_ERRORS_1(src,
     "the runtime_override_defaults method of the Main actor can only call "

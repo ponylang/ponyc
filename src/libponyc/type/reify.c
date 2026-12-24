@@ -912,8 +912,20 @@ deferred_reification_t* deferred_reify_new(ast_t* ast, ast_t* typeparams,
   deferred->thistype = ast_dup(thistype);
   deferred->method_typeparams = NULL;
   deferred->method_typeargs = NULL;
+  deferred->all_typeparams = NULL;
+  deferred->all_typeargs = NULL;
 
   return deferred;
+}
+
+static ast_t* append_lists(ast_t* a, ast_t* b)
+{
+  ast_t* list = ast_dup(a);
+
+  for(ast_t* child = ast_child(b); child != NULL; child = ast_sibling(child))
+    ast_append(list, child);
+
+  return list;
 }
 
 void deferred_reify_add_method_typeparams(deferred_reification_t* deferred,
@@ -921,6 +933,8 @@ void deferred_reify_add_method_typeparams(deferred_reification_t* deferred,
 {
   pony_assert((deferred->method_typeparams == NULL) &&
     (deferred->method_typeargs == NULL));
+  pony_assert((deferred->all_typeparams == NULL) &&
+    (deferred->all_typeargs == NULL));
 
   pony_assert(((typeparams != NULL) && (typeargs != NULL)) ||
     ((typeparams == NULL) && (typeargs == NULL)));
@@ -941,6 +955,13 @@ void deferred_reify_add_method_typeparams(deferred_reification_t* deferred,
       deferred->type_typeargs, opt, false);
 
   deferred->method_typeparams = r_typeparams;
+
+  if(mentions_own_typeparams(deferred->type_typeargs, typeparams))
+  {
+    deferred->all_typeparams = append_lists(deferred->type_typeparams,
+      r_typeparams);
+    deferred->all_typeargs = append_lists(deferred->type_typeargs, typeargs);
+  }
 }
 
 // Whether an intersection type that a program wrote can start with `type`: a
@@ -1014,6 +1035,12 @@ ast_t* deferred_reify_keep_isects(deferred_reification_t* deferred, ast_t* ast,
   // Must replace `this` before typeparam reification.
   if(deferred->thistype != NULL)
     r_ast = viewpoint_replacethis(r_ast, deferred->thistype, false, opt);
+
+  // Replace both lists at once. A second reify would also replace the method's
+  // type parameters that the type's arguments put in.
+  if(deferred->all_typeparams != NULL)
+    return reify(r_ast, deferred->all_typeparams, deferred->all_typeargs, opt,
+      false);
 
   if(deferred->type_typeparams != NULL)
     r_ast = reify(r_ast, deferred->type_typeparams, deferred->type_typeargs,
@@ -1277,6 +1304,8 @@ deferred_reification_t* deferred_reify_dup(deferred_reification_t* deferred)
   copy->type_typeargs = ast_dup(deferred->type_typeargs);
   copy->method_typeparams = ast_dup(deferred->method_typeparams);
   copy->method_typeargs = ast_dup(deferred->method_typeargs);
+  copy->all_typeparams = ast_dup(deferred->all_typeparams);
+  copy->all_typeargs = ast_dup(deferred->all_typeargs);
   copy->thistype = ast_dup(deferred->thistype);
 
   return copy;
@@ -1290,6 +1319,10 @@ deferred_reification_t* deferred_reify_dup_for(deferred_reification_t* deferred,
   copy->method_typeparams = NULL;
   ast_free_unattached(copy->method_typeargs);
   copy->method_typeargs = NULL;
+  ast_free_unattached(copy->all_typeparams);
+  copy->all_typeparams = NULL;
+  ast_free_unattached(copy->all_typeargs);
+  copy->all_typeargs = NULL;
 
   if((typeargs != NULL) && (ast_id(typeparams) != TK_NONE))
     deferred_reify_add_method_typeparams(copy, typeparams, typeargs, opt);
@@ -1305,6 +1338,8 @@ void deferred_reify_free(deferred_reification_t* deferred)
     ast_free_unattached(deferred->type_typeargs);
     ast_free_unattached(deferred->method_typeparams);
     ast_free_unattached(deferred->method_typeargs);
+    ast_free_unattached(deferred->all_typeparams);
+    ast_free_unattached(deferred->all_typeargs);
     ast_free_unattached(deferred->thistype);
     POOL_FREE(deferred_reification_t, deferred);
   }
