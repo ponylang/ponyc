@@ -568,6 +568,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix compiler crash when an `iftype` condition rules out a type parameter's capability ([PR #8604](https://github.com/ponylang/ponyc/pull/8604))
 - Fix `pony-agent-server` exporting the types of object literals and lambdas ([PR #8613](https://github.com/ponylang/ponyc/pull/8613))
 - Fix pony-lsp ranges of constructors and of fields with an initializer ([PR #8610](https://github.com/ponylang/ponyc/pull/8610))
+- Fix valid calls rejected after a field's `consume` ([PR #8617](https://github.com/ponylang/ponyc/pull/8617))
 
 ### Added
 
