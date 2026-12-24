@@ -1,0 +1,13 @@
+inline.c:5:9: 'Lib_inline' is also the name in C of a \c_api\ method, and C treats this function and the method as one function in inline.c
+    inline.c:5:9: in Pony, give the \c_api\ type, its type alias or the method a different name
+    inline.c:5:9: if this is meant to be the method, remove this declaration
+internal.c:4:9: 'Lib_internal' is also the name in C of a \c_api\ method, and C treats this function and the method as one function in internal.c
+    internal.c:4:9: in Pony, give the \c_api\ type, its type alias or the method a different name
+    internal.c:4:9: if this is meant to be the method, remove this declaration
+label.c:7:16: 'private_label' has the same symbol as a \c_api\ method, so a call to the method in label.c can use this instead
+    label.c:7:16: give this a different label, or in Pony, give the \c_api\ type, its type alias or the method a different name
+same_label.c:12:16: 'private_same_label' has the same symbol as a \c_api\ method, so a call to the method in same_label.c can use this instead
+    same_label.c:12:16: give this a different label, or in Pony, give the \c_api\ type, its type alias or the method a different name
+static.c:4:9: 'Lib_static' is also the name in C of a \c_api\ method, and C treats this function and the method as one function in static.c
+    static.c:4:9: in Pony, give the \c_api\ type, its type alias or the method a different name
+    static.c:4:9: if this is meant to be the method, remove this declaration

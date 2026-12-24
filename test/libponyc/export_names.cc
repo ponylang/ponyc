@@ -32,6 +32,14 @@
   "the C files beside this file then have to include p_other_export.h, and " \
   "call functions whose names start with p_other_"
 
+#define DECLARED_AGAIN(name, file) \
+  "'" name "' is also the name in C of a \\c_api\\ method, and C treats this " \
+  "function and the method as one function in " file
+
+#define SAME_SYMBOL(name, file) \
+  "'" name "' has the same symbol as a \\c_api\\ method, so a call to the " \
+  "method in " file " can use this instead"
+
 #define CLASH(method, name) \
   "the C function for this type's method '" method "' has the same name as a " \
   "C function that the program declares: '" name "'"
@@ -117,7 +125,17 @@ protected:
     EXPECT_STREQ(source, nth_error(index)->source);
   }
 
-  // The same for the Info line `info` of the first error.
+  // Checks the position of the error at `index`, and the name of its file.
+  void check_error_in(size_t index, const char* file, size_t line, size_t pos)
+  {
+    DO(check_error_at(index, line, pos));
+    ASSERT_NE((void*)NULL, nth_error(index)->file);
+    EXPECT_EQ(file,
+      std::filesystem::path(nth_error(index)->file).filename().string());
+  }
+
+  // Checks the position of the Info line `info` of the first error, and its
+  // line of source.
   void check_info_on(const char* info, size_t line, const char* source)
   {
     DO(check_info_at(info, line, 1));
@@ -654,6 +672,391 @@ TEST_F(ExportNamesTest, HeadersInOneFile)
     "  new create(env: Env) => None";
 
   TEST_COMPILE(src);
+}
+
+
+TEST_F(ExportNamesTest, CHeaderDeclaresFunctionWithNameOfExport)
+{
+  DO(add_files("sub", {{"shim.c",
+      "#include \"clib.h\"\n"
+      "#include \"export.h\"\n"
+      "uint8_t x(void) { return Calc_go(); }\n"},
+    {"clib.h",
+      "#include <stdint.h>\n"
+      "uint8_t Calc_go(void);\n"},
+    {"1.pony", calc}}));
+
+  TEST_ERRORS_1(main_uses_sub, DECLARED_AGAIN("Calc_go", "shim.c"));
+  DO(check_error_in(0, "clib.h", 2, 9));
+  DO(check_info_count(0, 3));
+  errormsg_t* here = find_info(0, "the method is declared here");
+  ASSERT_NE((void*)NULL, here);
+  EXPECT_EQ("export.h",
+    std::filesystem::path(here->file).filename().string());
+  DO(check_info_at("in Pony, give the \\c_api\\ type, its type alias or the "
+    "method a different name", 2, 9));
+  DO(check_info_at("if this is meant to be the method, remove this "
+    "declaration", 2, 9));
+}
+
+
+TEST_F(ExportNamesTest, CFilesDeclareFunctionWithNameOfExport)
+{
+  struct
+  {
+    const char* name;
+    const char* shim;
+    const char* file;
+    size_t line;
+    size_t pos;
+  } cases[] =
+  {
+    {"header_after",
+      "#include \"export.h\"\n"
+      "#include \"clib.h\"\n",
+      "clib.h", 2, 9},
+    {"declaration",
+      "#include \"export.h\"\n"
+      "uint8_t Calc_go(void);\n",
+      "shim.c", 2, 9},
+    {"block",
+      "#include \"export.h\"\n"
+      "void x(void) {\n"
+      "  extern uint8_t Calc_go(void);\n"
+      "}\n",
+      "shim.c", 3, 18},
+    {"block_before",
+      "#include <stdint.h>\n"
+      "void x(void) {\n"
+      "  extern uint8_t Calc_go(void);\n"
+      "}\n"
+      "#include \"export.h\"\n",
+      "shim.c", 3, 18},
+    {"export_in_block",
+      "#include <stdbool.h>\n"
+      "#include <stddef.h>\n"
+      "#include \"clib.h\"\n"
+      "uint8_t x(void) {\n"
+      "#include \"export.h\"\n"
+      "  return Calc_go();\n"
+      "}\n",
+      "clib.h", 2, 9},
+    {"both_in_blocks",
+      "#include <stdbool.h>\n"
+      "#include <stddef.h>\n"
+      "#include <stdint.h>\n"
+      "uint8_t x(void) {\n"
+      "#include \"export.h\"\n"
+      "  return Calc_go();\n"
+      "}\n"
+      "uint8_t y(void) {\n"
+      "#include \"clib.h\"\n"
+      "  return Calc_go();\n"
+      "}\n",
+      "clib.h", 2, 9},
+    {"definition",
+      "#include \"export.h\"\n"
+      "uint8_t Calc_go(void) { return 7; }\n",
+      "shim.c", 2, 9},
+    {"definition_before",
+      "#include <stdint.h>\n"
+      "uint8_t Calc_go(void) { return 7; }\n"
+      "#include \"export.h\"\n",
+      "shim.c", 2, 9},
+    {"static_before",
+      "#include <stdint.h>\n"
+      "static inline uint8_t Calc_go(void) { return 7; }\n"
+      "#include \"export.h\"\n",
+      "shim.c", 2, 23},
+    {"system_header",
+      "#include \"system.h\"\n"
+      "#include \"export.h\"\n",
+      "system.h", 3, 9},
+    {"twice",
+      "#include \"clib.h\"\n"
+      "uint8_t Calc_go(void);\n"
+      "#include \"export.h\"\n"
+      "uint8_t Calc_go(void);\n",
+      "clib.h", 2, 9},
+    {"twice_after",
+      "#include \"export.h\"\n"
+      "#include \"clib.h\"\n"
+      "uint8_t Calc_go(void);\n",
+      "clib.h", 2, 9},
+#ifdef PLATFORM_IS_MACOSX
+    // ponyc only turns on blocks in C for macOS.
+    {"both_in_c_blocks",
+      "#include <stdbool.h>\n"
+      "#include <stddef.h>\n"
+      "#include <stdint.h>\n"
+      "uint8_t (^a)(void) = ^{\n"
+      "#include \"export.h\"\n"
+      "return Calc_go(); };\n"
+      "uint8_t (^b)(void) = ^{\n"
+      "extern uint8_t Calc_go(void);\n"
+      "return Calc_go(); };\n",
+      "shim.c", 8, 16},
+#endif
+    // The same file as export.h, by a different path.
+    {"other_path",
+      "#include \"clib.h\"\n"
+      "#include \"../../out/prog.other_path.c_api/export.h\"\n",
+      "clib.h", 2, 9}
+  };
+
+  for(const auto& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    DO(add_files(c.name, {{"shim.c", c.shim},
+      {"clib.h",
+        "#include <stdint.h>\n"
+        "uint8_t Calc_go(void);\n"},
+      {"system.h",
+        "#pragma GCC system_header\n"
+        "#include <stdint.h>\n"
+        "uint8_t Calc_go(void);\n"},
+      {"1.pony", calc}}));
+
+    std::string src = std::string("use \"") + c.name + "\"\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+
+    TEST_ERRORS_1(src.c_str(), DECLARED_AGAIN("Calc_go", "shim.c"));
+    DO(check_error_in(0, c.file, c.line, c.pos));
+
+    // The next compile starts without errors.
+    errors_free(opt.check.errors);
+    opt.check.errors = errors_alloc();
+  }
+}
+
+
+TEST_F(ExportNamesTest, OwnHeaderHasNameOfExportHeader)
+{
+  DO(add_files("sub", {{"shim.c",
+      "#include \"export.h\"\n"
+      "#include <export.h>\n"},
+    {"export.h",
+      "#include <stdint.h>\n"
+      "uint8_t Calc_go(void);\n"},
+    {"1.pony", calc}}));
+
+  TEST_ERRORS_1(main_uses_sub, DECLARED_AGAIN("Calc_go", "shim.c"));
+  DO(check_error_in(0, "export.h", 2, 9));
+  errormsg_t* here = find_info(0, "the method is declared here");
+  ASSERT_NE((void*)NULL, here);
+  EXPECT_STRNE(nth_error(0)->file, here->file);
+}
+
+
+TEST_F(ExportNamesTest, CFileHasSymbolOfProgramsExport)
+{
+  // In C, the method is p_prog_Mine_go, but its symbol is Mine_go.
+  DO(add_files("sub", {
+    {"1_function.c",
+      "#include \"p_prog_export.h\"\n"
+      "static uint8_t Mine_go(void) { return 7; }\n"
+      "uint8_t x1(void) { return p_prog_Mine_go() + Mine_go(); }\n"},
+    {"2_variable.c",
+      "#include \"p_prog_export.h\"\n"
+      "static uint8_t Mine_go = 7;\n"
+      "uint8_t x2(void) { return p_prog_Mine_go() + Mine_go; }\n"},
+    {"3_other.c",
+      "#include \"p_prog_export.h\"\n"
+      "uint8_t Mine_go(void);\n"
+      "static uint8_t Mine_stop(void) { return 7; }\n"
+      "uint8_t x3(void) {\n"
+      "  return p_prog_Mine_go() + Mine_go() + Mine_stop();\n"
+      "}\n"
+      "uint8_t y3(void) { uint8_t Mine_go = 7; return Mine_go; }\n"},
+    {"4_type.c",
+      "#include \"p_prog_export.h\"\n"
+      "typedef uint8_t Mine_go;\n"},
+    {"5_inline.c",
+      "#include \"p_prog_export.h\"\n"
+      "inline uint8_t Mine_go(void) { return 7; }\n"
+      "uint8_t x5(void) { return p_prog_Mine_go(); }\n"},
+    {"6_label.c",
+      "#include \"p_prog_export.h\"\n"
+      "#define SYMBOL2(prefix) #prefix \"Mine_go\"\n"
+      "#define SYMBOL(prefix) SYMBOL2(prefix)\n"
+      "static uint8_t f(void);\n"
+      "static uint8_t f(void) __asm__(SYMBOL(__USER_LABEL_PREFIX__));\n"
+      "static uint8_t f(void) { return 7; }\n"
+      "uint8_t x6(void) { return p_prog_Mine_go() + f(); }\n"},
+    {"7_two_headers.c",
+      "#include \"p_prog_export.h\"\n"
+      "#include \"p_again_export.h\"\n"
+      "static uint8_t Mine_go(void) { return 7; }\n"
+      "uint8_t x7(void) {\n"
+      "  return p_prog_Mine_go() + p_again_Mine_go() + Mine_go();\n"
+      "}\n"},
+    {"8_local.c",
+      "#include \"p_prog_export.h\"\n"
+      "#define SYMBOL2(prefix) #prefix \"Mine_go\"\n"
+      "#define SYMBOL(prefix) SYMBOL2(prefix)\n"
+      "uint8_t x8(void) {\n"
+      "  static uint8_t v __asm__(SYMBOL(__USER_LABEL_PREFIX__)) = 7;\n"
+      "  return p_prog_Mine_go() + v;\n"
+      "}\n"},
+    {"9_other_symbol.c",
+      "#include \"p_prog_export.h\"\n"
+      "static uint8_t Mine_go(void) __asm__(\"other_symbol\");\n"
+      "static uint8_t Mine_go(void) { return 7; }\n"
+      "uint8_t x9(void) {\n"
+      "  return p_prog_Mine_go() + Mine_go();\n"
+      "}\n"
+      "uint8_t y9(void) { static uint8_t Mine_go = 7; return Mine_go; }\n"},
+    {"a_overloadable.c",
+      "#include \"p_prog_export.h\"\n"
+      "__attribute__((overloadable)) static uint8_t Mine_go(void) {\n"
+      "  return 7;\n"
+      "}\n"
+      "uint8_t xa(void) { return p_prog_Mine_go() + Mine_go(); }\n"},
+    {"b_weak.c",
+      "#include \"p_prog_export.h\"\n"
+      "__attribute__((weak)) uint8_t Mine_go(void) { return 7; }\n"
+      "uint8_t xb(void) { return p_prog_Mine_go(); }\n"},
+    {"c_weak_inline.c",
+      "#include \"p_prog_export.h\"\n"
+      "__attribute__((weak)) inline uint8_t Mine_go(void) { return 7; }\n"
+      "uint8_t xc(void) { return p_prog_Mine_go(); }\n"},
+    {"d_weakref.c",
+      "#include \"p_prog_export.h\"\n"
+      "static uint8_t Mine_go(void) __attribute__((weakref(\"other\")));\n"
+      "uint8_t xd(void) { return p_prog_Mine_go() + Mine_go(); }\n"},
+    {"e_exact_label.c",
+      "#include \"p_prog_export.h\"\n"
+      "#define SYMBOL2(prefix) \"\\1\" #prefix \"Mine_go\"\n"
+      "#define SYMBOL(prefix) SYMBOL2(prefix)\n"
+      "static uint8_t f(void) __asm__(SYMBOL(__USER_LABEL_PREFIX__));\n"
+      "static uint8_t f(void) { return 7; }\n"
+      "uint8_t xe(void) { return p_prog_Mine_go() + f(); }\n"},
+    {"1.pony", "use \"prog\"\nuse again = \"prog\"\n"}}));
+
+  const char* src =
+    "use \"sub\"\n"
+    "primitive \\c_api\\ Mine\n"
+    "  fun go(): U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  const char* errs[] = {
+    SAME_SYMBOL("Mine_go", "1_function.c"),
+    SAME_SYMBOL("Mine_go", "2_variable.c"),
+    SAME_SYMBOL("Mine_go", "5_inline.c"),
+    SAME_SYMBOL("f", "6_label.c"),
+    SAME_SYMBOL("Mine_go", "7_two_headers.c"),
+    SAME_SYMBOL("v", "8_local.c"),
+#ifndef PLATFORM_IS_MACOSX
+    // For macOS, clang puts its own \1 before a label, so this one is part of
+    // the symbol, and the symbols differ.
+    SAME_SYMBOL("f", "e_exact_label.c"),
+#endif
+    NULL};
+  DO(test_expected_errors(src, "ir", errs));
+  DO(check_error_in(0, "1_function.c", 2, 16));
+  DO(check_error_in(1, "2_variable.c", 2, 16));
+  DO(check_error_in(2, "5_inline.c", 2, 16));
+  DO(check_error_in(3, "6_label.c", 4, 16));
+  DO(check_error_in(4, "7_two_headers.c", 3, 16));
+  DO(check_error_in(5, "8_local.c", 5, 18));
+#ifndef PLATFORM_IS_MACOSX
+  DO(check_error_in(6, "e_exact_label.c", 4, 16));
+#endif
+  DO(check_info_count(0, 2));
+  EXPECT_TRUE(find_info(0, "the method is declared here") != NULL);
+  DO(check_info_at("give this a different name, or in Pony, give the "
+    "\\c_api\\ type, its type alias or the method a different name", 2, 16));
+
+  // The label isn't on the declaration that the error is for.
+  DO(check_info_at(3, "give this a different label, or in Pony, give the "
+    "\\c_api\\ type, its type alias or the method a different name", 4, 16));
+}
+
+
+TEST_F(ExportNamesTest, CFileDeclaresTwoFunctionsOfUsedPackage)
+{
+  add_module("lib",
+    "primitive \\c_api\\ Calc\n"
+    "  fun go(): U8 => 1\n"
+    "  fun stop(): U8 => 1\n");
+  DO(add_files("sub", {{"shim.c",
+      "#include \"p_lib_export.h\"\n"
+      "uint8_t p_lib_Calc_go(void);\n"
+      "uint8_t p_lib_Calc_stop(void);\n"},
+    {"1.pony", "use \"lib\"\n"}}));
+
+  TEST_ERRORS_2(main_uses_sub, DECLARED_AGAIN("p_lib_Calc_go", "shim.c"),
+    DECLARED_AGAIN("p_lib_Calc_stop", "shim.c"));
+  DO(check_error_in(0, "shim.c", 2, 9));
+  DO(check_error_in(1, "shim.c", 3, 9));
+  DO(check_info_count(0, 3));
+  DO(check_info_at("use the two functions in different C files, or in Pony, "
+    "use the package by a different name, which changes the names of its "
+    "header and functions in C", 2, 9));
+}
+
+
+TEST_F(ExportNamesTest, CMacroRenamesFunctionWithNameOfExport)
+{
+  // The macro renames the function in export.h too.
+  DO(add_files("sub", {{"shim.c",
+      "#include <stdint.h>\n"
+      "#define Calc_go Calc_go_v2\n"
+      "uint8_t Calc_go(void);\n"
+      "#include \"export.h\"\n"},
+    {"1.pony", calc}}));
+
+  TEST_ERRORS_1(main_uses_sub, DECLARED_AGAIN("Calc_go_v2", "shim.c"));
+  DO(check_error_in(0, "shim.c", 3, 9));
+}
+
+
+TEST_F(ExportNamesTest, CFileUsesFunctionBeforeDeclarationOfExport)
+{
+  // Clang's own error doesn't say that the function is a method.
+  DO(add_files("sub", {{"shim.c",
+      "#include <stdint.h>\n"
+      "uint8_t Calc_go(void);\n"
+      "uint8_t x(void) { return Calc_go(); }\n"
+      "#include \"export.h\"\n"},
+    {"1.pony", calc}}));
+
+  TEST_ERRORS_2(main_uses_sub,
+    "cannot apply asm label to function after its first use",
+    DECLARED_AGAIN("Calc_go", "shim.c"));
+}
+
+
+TEST_F(ExportNamesTest, CFileCallsExportBeforeItsHeader)
+{
+  // There's no second declaration here, only an #include that comes too late.
+  // An implicit declaration returns an int. With another result type, clang
+  // reports conflicting types instead.
+  DO(add_files("sub", {{"shim.c",
+      "#include <stdint.h>\n"
+      "int32_t x(void) { return Calc_go(); }\n"
+      "#include \"export.h\"\n"},
+    {"1.pony",
+      "primitive \\c_api\\ Calc\n"
+      "  fun go(): I32 => 1\n"}}));
+
+  TEST_ERRORS_2(main_uses_sub,
+    "call to undeclared function 'Calc_go'; ISO C99 and later do not support "
+    "implicit function declarations",
+    "cannot apply asm label to function after its first use");
+}
+
+
+TEST_F(ExportNamesTest, CFileDeclaresExportWithOtherType)
+{
+  DO(add_files("sub", {{"shim.c",
+      "long Calc_go(void);\n"
+      "#include \"export.h\"\n"},
+    {"1.pony", calc}}));
+
+  TEST_ERRORS_1(main_uses_sub, "conflicting types for 'Calc_go'");
 }
 
 

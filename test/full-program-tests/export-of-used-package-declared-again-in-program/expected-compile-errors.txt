@@ -1,0 +1,3 @@
+shim.c:5:9: 'p_lib_Calc_go' is also the name in C of a \c_api\ method, and C treats this function and the method as one function in shim.c
+    shim.c:5:9: use the two functions in different C files, or in Pony, use the package by a different name, which changes the names of its header and functions in C
+    shim.c:5:9: if this is meant to be the method, remove this declaration
