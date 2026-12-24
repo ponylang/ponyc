@@ -25,11 +25,11 @@ class val SourceFile is (Hashable & Equatable[SourceFile])
     """
     _program = program
     ast = ast'
-    let source: _Source = ast.source().apply()?
-    let f_ptr = source.file
-    file = recover val String.copy_cstring(f_ptr) end
-    len = source.text_len()
-    _hash = @ponyint_hash_block(source.m, len)
+    let source = ast.source()
+    if source.is_none() then error end
+    file = recover val String.copy_cstring(@source_file(source)) end
+    len = @source_text_len(source)
+    _hash = @ponyint_hash_block(@source_text(source), len)
 
   fun val create_position_index(): PositionIndex val =>
     PositionIndex.create(this)

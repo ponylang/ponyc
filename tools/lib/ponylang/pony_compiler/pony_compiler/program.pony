@@ -4,15 +4,13 @@ use "lib:c++" if osx
 use "files"
 
 
-use @program_create[_Program]()
-use @program_free[None](program: _Program)
 use @program_load[Pointer[_AST] val](
   path: Pointer[U8] tag, opt: Pointer[_PassOpt] tag)
 
 use @printf[None](s: Pointer[U8] tag, ...)
 
-struct _Program
-
+// `verbosity_level` in `src/libponyc/pass/pass.h` has the same values. If the
+// two differ, the number that this library passes means another level there.
 type VerbosityLevel is
   ( VerbosityQuiet
   | VerbosityMinimal

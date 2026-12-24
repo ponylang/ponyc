@@ -10,9 +10,9 @@ typedef struct ast_t ast_t;
 typedef struct errors_t errors_t;
 typedef struct strtable_t strtable_t;
 
-// Values mirrored by `primitive SymStati` in
-// tools/lib/ponylang/pony_compiler/pony_compiler/_symtab.pony; keep values
-// in sync or FFI reads in tools will misreport symbol status.
+// SymStati (tools/lib/ponylang/pony_compiler/pony_compiler/_symtab.pony) has
+// the same values. If the two differ, its names are wrong for a status from
+// here.
 typedef enum
 {
   SYM_NONE,
@@ -27,9 +27,6 @@ typedef enum
   SYM_UNDEFINED_CONSUMED_SAME_EXPR
 } sym_status_t;
 
-// Layout mirrored by `struct _Symbol` in
-// tools/lib/ponylang/pony_compiler/pony_compiler/_symtab.pony; keep field
-// order and types in sync or FFI reads in tools will corrupt memory.
 typedef struct symbol_t
 {
   const char* name;
@@ -40,6 +37,14 @@ typedef struct symbol_t
 } symbol_t;
 
 DECLARE_HASHMAP(symtab, symtab_t, symbol_t);
+
+const char* symbol_name(symbol_t* symbol);
+
+/** The definition of the name, or NULL if the table doesn't define this exact
+ * name. Such an entry can record a status, or mark that the name is defined
+ * with different case: the entry `FOO` when `Foo` is defined.
+ */
+ast_t* symbol_def(symbol_t* symbol);
 
 // Ordered from least to most restrictive; callers compare levels with >.
 typedef enum

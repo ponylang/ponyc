@@ -3,6 +3,9 @@ use @module_init[Bool](opt: Pointer[_PassOpt] tag)
 use @module_add_paths[None](
   paths: Pointer[U8] tag, opt: Pointer[_PassOpt] tag)
 use @module_done[None](opt: Pointer[_PassOpt] tag)
+use @module_name[Pointer[U8] val](ast: Pointer[_AST] box)
+use @module_path[Pointer[U8] val](ast: Pointer[_AST] box)
+use @module_qualified_name[Pointer[U8] val](ast: Pointer[_AST] box)
 
 class val Module
   """
@@ -18,10 +21,12 @@ class val Module
   new val create(program: Program val, ast': AST) ? =>
     _program = program
     ast = ast'
-    let module_data: _Package = ast.module_data().apply()?
-    qualified_name = module_data.qualified_name()
-    path = module_data.path()
-    hygienic_id = module_data.hygienic_id()
+    if ast.id() != TokenIds.tk_module() then error end
+    let raw = ast.raw
+    qualified_name =
+      recover val String.copy_cstring(@module_qualified_name(raw)) end
+    path = recover val String.copy_cstring(@module_path(raw)) end
+    hygienic_id = recover val String.copy_cstring(@module_name(raw)) end
 
   fun val file(): (SourceFile val | None) =>
     """
@@ -66,60 +71,7 @@ class _ModuleIter is Iterator[Module]
     _module_ast = module_ast.sibling()
     Module.create(_program, module_ast)?
 
-primitive _PackageSet
-  """
-  STUB
-  """
-
-primitive _PackageGroup
-  """
-  STUB
-  """
-
 struct _Package
-  let _path: Pointer[U8] val = _path.create()
-    """
-    Absolute path.
-    """
-  let _qualified_name: Pointer[U8] val =
-    _qualified_name.create()
-    """
-    For pretty printing, eg "builtin".
-    """
-  let _id: Pointer[U8] val = _id.create()
-    """
-    Hygienic identifier.
-    """
-  let _filename: Pointer[U8] val = _filename.create()
-    """
-    Directory name.
-    """
-  let symbol: Pointer[U8] val = symbol.create()
-    """
-    Wart to use for symbol names.
-    """
-  let ast: Pointer[_AST] = ast.create()
-  let dependencies: Pointer[_PackageSet] =
-    dependencies.create()
-  let group: Pointer[_PackageGroup] = group.create()
-  let group_index: USize = 0
-  let next_hygienic_id: USize = 0
-  let low_index: USize = 0
-  let allow_ffi: Bool = true
-  let on_stack: Bool = true
-
-  fun qualified_name(): String val =>
-    recover val
-      String.copy_cstring(this._qualified_name)
-    end
-
-  fun path(): String val =>
-    recover val String.copy_cstring(this._path) end
-
-  fun hygienic_id(): String val =>
-    recover val String.copy_cstring(this._id) end
-
-  fun filename(): String val =>
-    recover val
-      String.copy_cstring(this._filename)
-    end
+  """
+  Opaque handle to libponyc's module_t.
+  """

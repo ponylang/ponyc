@@ -244,6 +244,9 @@ You may also want to add to the comments above documenting what your new
 pass does.
 */
 
+// VerbosityLevel (tools/lib/ponylang/pony_compiler/pony_compiler/program.pony)
+// has the same values. If the two differ, the number that the Pony tools pass
+// means a different level here.
 typedef enum verbosity_level
 {
   VERBOSITY_QUIET     = 0,

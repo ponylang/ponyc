@@ -117,7 +117,8 @@ ast_t* create_module(ast_t* program, const char* name,
 void module_free(module_t* module);
 
 /**
- * Gets the module name, but not wrapped in an AST node.
+ * Gets the unique ID of the module that has the node, such as `$0`. module_id
+ * gives it as an AST node.
  */
 const char* module_name(ast_t* ast);
 

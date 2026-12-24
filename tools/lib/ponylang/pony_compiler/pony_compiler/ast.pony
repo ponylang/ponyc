@@ -3,10 +3,6 @@ use "collections"
 
 use @ast_blank[Pointer[_AST] val](id: TokenId)
 
-// allocate a new
-use @ast_new[Pointer[_AST] val](t: _Token, id: TokenId)
-// generate (allocate) an AST node for the given token
-use @ast_token[Pointer[_AST] val](t: _Token)
 use @ast_id[TokenId](ast: Pointer[_AST] box)
 use @ast_source[NullablePointer[_Source]](ast: Pointer[_AST] box)
 use @ast_line[USize](ast: Pointer[_AST] box)
@@ -305,9 +301,8 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
 
   fun box source(): NullablePointer[_Source] =>
     """
-    The source struct for this AST.
-    Will only return a non-NULL pointer
-    if this AST represents a file
+    An opaque handle to the source that this node came from, or a NULL pointer
+    if it has none. To read it, use `source_file` and `source_contents`.
     """
     @ast_source(raw)
 
@@ -316,24 +311,29 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     Returns the absolute path of the AST node as string
     or None if the AST has no source_file attached.
     """
-    try
-      let ptr = source()()?.file
+    let source' = source()
+    if not source'.is_none() then
+      let ptr = @source_file(source')
       if not ptr.is_null() then
         recover val String.copy_cstring(ptr) end
       end
     end
 
   fun box source_contents(): (String box | None) =>
-    try
-      let s = source()()?
-      String.from_cpointer(s.m, s.text_len())
+    """
+    Returns the text of the source that this node came from, or `None` if it has
+    none. The text is in the compiler's memory. It's only valid while the
+    `Program` that owns the node is, so clone it to keep it longer.
+    """
+    let source' = source()
+    if not source'.is_none() then
+      String.from_cpointer(@source_text(source'), @source_text_len(source'))
     end
 
   fun box module_data(): NullablePointer[_Package] =>
     """
-    The module struct for this AST.
-    Will only return a non-NULL pointer
-    if this AST represents a module
+    An opaque handle to the data of a module. Only call this on a `TK_MODULE`:
+    other nodes can have other data. To read it, use `Module`.
     """
     @ast_data[NullablePointer[_Package]](raw)
 

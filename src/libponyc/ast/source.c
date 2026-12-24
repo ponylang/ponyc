@@ -2,10 +2,14 @@
 #include "error.h"
 #include "stringtab.h"
 #include "../../libponyrt/mem/pool.h"
+#include "ponyassert.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <sys/stat.h>
+
+pony_static_assert(offsetof(source_t, file) == 0,
+  "the tests of pony-lsp use the first field of source_t as its file");
 
 source_t* source_open(const char* file, const char** error_msgp,
   strtable_t* strtab)
@@ -88,4 +92,25 @@ void source_close(source_t* source)
     ponyint_pool_free_size(source->len, source->m);
 
   POOL_FREE(source_t, source);
+}
+
+
+const char* source_file(source_t* source)
+{
+  pony_assert(source != NULL);
+  return source->file;
+}
+
+
+const char* source_text(source_t* source)
+{
+  pony_assert(source != NULL);
+  return source->m;
+}
+
+
+size_t source_text_len(source_t* source)
+{
+  pony_assert(source != NULL);
+  return source->len - 1;
 }

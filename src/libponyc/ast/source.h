@@ -10,7 +10,10 @@ typedef struct strtable_t strtable_t;
 
 typedef struct source_t
 {
-  const char* file;  // NULL => from string, not file
+  // NULL => from string, not file. _DiagnosticSource
+  // (tools/pony-lsp/test/_fileless_diagnostics_tests.pony) reads and sets it as
+  // the first field.
+  const char* file;
   char* m;
   size_t len;
 } source_t;
@@ -36,6 +39,17 @@ source_t* source_open_string(const char* source_code);
  * May be called on sources that failed to open.
  */
 void source_close(source_t* source);
+
+/** The path of the file, or NULL if the source is from a string. */
+const char* source_file(source_t* source);
+
+/** The source text, with a null terminator. The source owns it, so it is valid
+ * until source_close.
+ */
+const char* source_text(source_t* source);
+
+/** The length of the source text without the null terminator. */
+size_t source_text_len(source_t* source);
 
 PONY_EXTERN_C_END
 
