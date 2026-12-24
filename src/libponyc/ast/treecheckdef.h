@@ -413,7 +413,6 @@ RULE(try_expr,
   TK_TRY, TK_TRY_NO_CHECK);
 
 RULE(lambda,
-  MAYBE_SCOPE  // name -> status where the lambda is written
   HAS_TYPE(type)
   CHILD(cap, none) // Receiver cap
   CHILD(id, none)
@@ -438,7 +437,6 @@ RULE(lambda_param,
 RULE(lambda_captures, ONE_OR_MORE(lambda_capture), TK_LAMBDACAPTURES);
 
 RULE(lambda_capture,
-  MAYBE_SCOPE  // this -> status where the capture is written
   HAS_TYPE(type)
   CHILD(id)
   CHILD(type, none)
@@ -446,7 +444,6 @@ RULE(lambda_capture,
   TK_LAMBDACAPTURE);
 
 RULE(barelambda,
-  MAYBE_SCOPE  // name -> status where the lambda is written
   HAS_TYPE(type)
   CHILD(at, none) // Receiver cap
   CHILD(id, none)
@@ -465,7 +462,6 @@ RULE(array_literal,
   TK_ARRAY);
 
 RULE(object_literal,
-  MAYBE_SCOPE  // name -> status where the literal is written
   HAS_DATA  // Nice name to use for anonymous type, optional.
   CHILD(cap, none)
   CHILD(provides, none)

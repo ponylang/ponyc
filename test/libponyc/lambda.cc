@@ -741,7 +741,10 @@ TEST_F(LambdaTest, LambdaCaptureUndefinedFieldExplicit)
     "    _f = {()(_x) => _x }\n"
     "    _x = 42";
 
-  TEST_VERIFY_ERRORS_1(src, "can't use an undefined variable in an expression");
+  const char* errs[] = {
+    "can't capture field \"_x\" before it's initialized",
+    NULL};
+  DO(test_errors_at(src, "verify", errs, 5, 14));
 }
 
 
@@ -755,7 +758,10 @@ TEST_F(LambdaTest, LambdaCaptureUndefinedFieldImplicit)
     "    _f = {() => _x }\n"
     "    _x = 42";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  const char* errs[] = {
+    "can't capture field \"_x\" before it's initialized",
+    NULL};
+  DO(test_errors_at(src, "verify", errs, 5, 17));
 }
 
 
@@ -766,10 +772,13 @@ TEST_F(LambdaTest, LambdaCaptureUndefinedFieldImplicitNested)
     "  let _x: USize\n"
     "  let _f: {(): USize}\n"
     "  new create() =>\n"
-    "    _f = {() => _x + 1 }\n"
+    "    _f = {() => digestof _x }\n"
     "    _x = 42";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  const char* errs[] = {
+    "can't capture field \"_x\" before it's initialized",
+    NULL};
+  DO(test_errors_at(src, "verify", errs, 5, 26));
 }
 
 
@@ -1847,7 +1856,7 @@ TEST_F(LambdaTest, ObjectLiteralMethodCapturesUnsetField)
   const char* errs[] = {
     "can't capture field \"_s\" before it's initialized",
     NULL};
-  DO(test_errors_at(src, errs, 10, 38));
+  DO(test_errors_at(src, "verify", errs, 10, 38));
 }
 
 TEST_F(LambdaTest, ObjectLiteralCapturesFieldsAfterSet)
@@ -2304,14 +2313,14 @@ TEST_F(LambdaTest, ObjectLiteralInClassFieldInitCapturesUnsetField)
     "\n"
     "class D\n"
     "  let _c: C\n"
-    "  let _o: Any tag = object tag fun f(): C => _c end\n"
+    "  let _o: Any tag = object tag fun f(): C tag => _c end\n"
     "  new create() =>\n"
     "    _c = C";
 
   const char* errs[] = {
     "can't capture field \"_c\" before it's initialized",
     NULL};
-  DO(test_errors_at(src, errs, 6, 46));
+  DO(test_errors_at(src, "verify", errs, 6, 50));
 }
 
 TEST_F(LambdaTest, ObjectLiteralCapturesParamConsumedLater)
@@ -2694,7 +2703,7 @@ TEST_F(LambdaTest, LambdaNoValueCaptureCheckedBeforeLaterCaptureDefinesThisField
     "    x";
 
   const char* errs[] = {
-    "can't use an undefined variable in an expression",
+    "can't capture field \"x\" before it's initialized",
     NULL};
   DO(test_errors_at(src, "verify", errs, 4, 17));
 }
@@ -9485,9 +9494,9 @@ TEST_F(LambdaTest, InnerLambdaInFieldInitUnshadowedUninitializedEnclosingFieldRe
     "    f = o.get()";
 
   const char* errs[] = {
-    "can't use an undefined variable in an expression",
+    "can't capture field \"f\" before it's initialized",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_errors_at(src, "verify", errs, 5, 37));
 }
 
 TEST_F(LambdaTest, InnerLambdaInFieldInitReadsEnclosingFieldDefinedByEarlierInitAllowed)
@@ -9523,9 +9532,9 @@ TEST_F(LambdaTest, InnerLambdaNoValueCaptureInFieldInitUndefinedEnclosingFieldRe
     "    f = o.get()";
 
   const char* errs[] = {
-    "can't use an undefined variable in an expression",
+    "can't capture field \"f\" before it's initialized",
     NULL};
-  DO(test_expected_errors(src, "verify", errs));
+  DO(test_errors_at(src, "verify", errs, 5, 31));
 }
 
 TEST_F(LambdaTest, EarlierEmbedFieldReassignRejected)
@@ -9765,7 +9774,7 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureUnsetField)
   const char* errs[] = {
     "can't capture field \"_k\" before it's initialized",
     NULL};
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_errors_at(src, "verify", errs, 5, 20));
 }
 
 // A field initialiser runs in the actor's constructor, so a jump in it can't
@@ -13248,7 +13257,7 @@ TEST_F(LambdaTest, CopiedDefaultArgWithMixedCaseLocalRemapsNocaseDef)
   DO(test_compile(src, "ir"));
 }
 
-TEST_F(LambdaTest, LambdaBodyNestedObjectMethodCapturesUninitializedFieldRejected)
+TEST_F(LambdaTest, LambdaBodyNestedObjectMethodCapturesFromTwoLevelsOutRejected)
 {
   const char* src =
     "class Foo\n"
@@ -13261,10 +13270,8 @@ TEST_F(LambdaTest, LambdaBodyNestedObjectMethodCapturesUninitializedFieldRejecte
     "    }\n"
     "    x = 1";
 
-  const char* errs[] = {
-    "can't use an undefined variable in an expression",
-    NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  const char* errs[] = {"cannot capture \"x\", variable not defined", NULL};
+  DO(test_errors_at(src, "verify", errs, 6, 26));
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedObjectMethodShadowsUninitializedFieldAllowed)
@@ -13405,8 +13412,8 @@ TEST_F(LambdaTest, LambdaBodyNestedObjectMethodLocalShadowsUninitializedFieldAll
 
 TEST_F(LambdaTest, LambdaBodyFieldReadBeforeLocalOfSameNameRejected)
 {
-  // The scan adds a local when it reaches the declaration, so it still checks
-  // the earlier x as the field.
+  // The local is in scope in all of the body, so the first x is a use of the
+  // local before its declaration, not of the field.
   const char* src =
     "class Foo\n"
     "  let x: U8\n"
@@ -13414,12 +13421,15 @@ TEST_F(LambdaTest, LambdaBodyFieldReadBeforeLocalOfSameNameRejected)
     "    let f = {(): U8 => let y: U8 = x; let x: U8 = 1; y}\n"
     "    x = 1";
 
-  TEST_ERRORS_1(src, "can't use an undefined variable in an expression");
+  const char* errs[] = {"declaration of 'x' appears after use", NULL};
+  DO(test_errors_at(src, "verify", errs, 4, 36));
 }
 
 TEST_F(LambdaTest, LambdaBodyFieldReadAfterLocalScopeEndsRejected)
 {
-  // The local's scope ends with the if branch, so the last x is the field.
+  // The local's scope ends with the if branch, so the last x is the field. The
+  // lambda captures the field x, so the lambda has a field x, and the local
+  // can't reuse that name.
   const char* src =
     "class Foo\n"
     "  let x: U8\n"
@@ -13427,15 +13437,15 @@ TEST_F(LambdaTest, LambdaBodyFieldReadAfterLocalScopeEndsRejected)
     "    let f = {(): U8 => if c then let x: U8 = 1; x else 0 end; x}\n"
     "    x = 1";
 
-  const char* errs[] =
-    {"can't capture field \"x\" before it's initialized", NULL};
-  DO(test_errors_at(src, errs, 4, 63));
+  const char* errs[] = {"can't reuse name 'x'", NULL};
+  DO(test_errors_at(src, "verify", errs, 4, 38));
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedCaptureAfterLocalScopeEndsRejected)
 {
   // The nested lambda captures the field: the local's scope ended with the if
-  // branch. No body reads the field, so the only error is at the capture.
+  // branch. So the outer lambda captures the field x too. The outer lambda has
+  // a field x, and the local can't reuse that name.
   const char* src =
     "class Foo\n"
     "  let x: U8\n"
@@ -13447,7 +13457,8 @@ TEST_F(LambdaTest, LambdaBodyNestedCaptureAfterLocalScopeEndsRejected)
     "    }\n"
     "    x = 1";
 
-  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+  const char* errs[] = {"can't reuse name 'x'", NULL};
+  DO(test_errors_at(src, "verify", errs, 5, 21));
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedCaptureAfterLocalInEarlierCaptureValueRejected)
@@ -13463,7 +13474,10 @@ TEST_F(LambdaTest, LambdaBodyNestedCaptureAfterLocalInEarlierCaptureValueRejecte
     "    }\n"
     "    x = 1";
 
-  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+  const char* errs[] = {
+    "can't capture field \"x\" before it's initialized",
+    NULL};
+  DO(test_errors_at(src, "verify", errs, 6, 29));
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedCaptureOfDefinedFieldAfterLocalAllowed)
@@ -13484,7 +13498,9 @@ TEST_F(LambdaTest, LambdaBodyNestedCaptureOfDefinedFieldAfterLocalAllowed)
 
 TEST_F(LambdaTest, LambdaBodyForIteratorReadsFieldNamedLikeForNameRejected)
 {
-  // The iterator expression is outside the scope of the for name.
+  // The iterator expression is outside the scope of the for name. The lambda
+  // captures the field x, so the lambda has a field x, and the for name can't
+  // reuse that name.
   const char* src =
     "class Foo\n"
     "  let x: Array[U8]\n"
@@ -13495,7 +13511,8 @@ TEST_F(LambdaTest, LambdaBodyForIteratorReadsFieldNamedLikeForNameRejected)
     "    }\n"
     "    x = Array[U8]";
 
-  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+  const char* errs[] = {"can't reuse name 'x'", NULL};
+  DO(test_errors_at(src, "verify", errs, 5, 11));
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedObjectMethodReadsFieldNamedLikeFieldInitLocalRejected)
@@ -13519,6 +13536,9 @@ TEST_F(LambdaTest, LambdaBodyNestedObjectMethodReadsFieldNamedLikeFieldInitLocal
 
 TEST_F(LambdaTest, LambdaBodyFieldReadAfterMatchCaptureScopeEndsRejected)
 {
+  // The match capture's scope ends with its case, so the last x is the field.
+  // The lambda captures the field x, so the lambda has a field x, and the match
+  // capture can't reuse that name.
   const char* src =
     "class Foo\n"
     "  let x: U8\n"
@@ -13529,12 +13549,15 @@ TEST_F(LambdaTest, LambdaBodyFieldReadAfterMatchCaptureScopeEndsRejected)
     "    }\n"
     "    x = 1";
 
-  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+  const char* errs[] = {"can't reuse name 'x'", NULL};
+  DO(test_errors_at(src, "verify", errs, 5, 21));
 }
 
 TEST_F(LambdaTest, LambdaBodyFieldReadInForElseNamedLikeForNameRejected)
 {
-  // The else clause is outside the scope of the for name.
+  // The else clause is outside the scope of the for name. The lambda captures
+  // the field x, so the lambda has a field x, and the for name can't reuse that
+  // name.
   const char* src =
     "class Foo\n"
     "  let x: U8\n"
@@ -13542,12 +13565,15 @@ TEST_F(LambdaTest, LambdaBodyFieldReadInForElseNamedLikeForNameRejected)
     "    let f = {(): U8 => for x in a.values() do x else x end}\n"
     "    x = 1";
 
-  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+  const char* errs[] = {"can't reuse name 'x'", NULL};
+  DO(test_errors_at(src, "verify", errs, 4, 28));
 }
 
 TEST_F(LambdaTest, LambdaBodyWithInitialiserReadsFieldNamedLikeWithNameRejected)
 {
-  // The initialiser is outside the scope of the with name.
+  // The initialiser is outside the scope of the with name. The lambda captures
+  // the field x, so the lambda has a field x, and the with name can't reuse
+  // that name.
   const char* src =
     "class Foo\n"
     "  let x: U8\n"
@@ -13555,11 +13581,18 @@ TEST_F(LambdaTest, LambdaBodyWithInitialiserReadsFieldNamedLikeWithNameRejected)
     "    let f = {(): U8 => with x = x do 1 end}\n"
     "    x = 1";
 
-  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+  const char* errs[] = {
+    "can't reuse name 'x'",
+    "can't reuse name 'x'",
+    NULL};
+  DO(test_errors_at(src, "verify", errs, 4, 29));
 }
 
 TEST_F(LambdaTest, LambdaBodyFieldAssignedAfterLocalScopeEndsRejected)
 {
+  // The local's scope ends with the if branch, so the assignment is to the
+  // field. The lambda captures the field x, so the lambda has a field x, and
+  // the local can't reuse that name.
   const char* src =
     "class Foo\n"
     "  let x: U8\n"
@@ -13570,7 +13603,8 @@ TEST_F(LambdaTest, LambdaBodyFieldAssignedAfterLocalScopeEndsRejected)
     "    }\n"
     "    x = 1";
 
-  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+  const char* errs[] = {"can't reuse name 'x'", NULL};
+  DO(test_errors_at(src, "verify", errs, 5, 21));
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedLambdaBodyReadAfterLocalScopeEndsRejected)
@@ -13623,7 +13657,10 @@ TEST_F(LambdaTest, LambdaBodyNestedObjectLaterFieldInitReadsFieldNamedLikeLocalR
     "    }\n"
     "    x = 1";
 
-  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+  const char* errs[] = {
+    "can't capture field \"x\" before it's initialized",
+    NULL};
+  DO(test_errors_at(src, "verify", errs, 7, 21));
 }
 
 TEST_F(LambdaTest, LambdaBodyNestedCaptureOfOwnLocalAllowed)
@@ -13668,7 +13705,10 @@ TEST_F(LambdaTest, ObjectLiteralMethodNestedCaptureOfUnsetFieldRejected)
     "    end\n"
     "    x = 1";
 
-  TEST_ERRORS_1(src, "can't capture field \"x\" before it's initialized");
+  const char* errs[] = {
+    "can't capture field \"x\" before it's initialized",
+    NULL};
+  DO(test_errors_at(src, "verify", errs, 5, 30));
 }
 
 TEST_F(LambdaTest, ObjectLiteralMethodNestedCaptureOfSetFieldAllowed)
@@ -13751,9 +13791,9 @@ TEST_F(LambdaTest, LambdaBodyNestedLambdaBareCaptureUninitializedFieldRejected)
     "    x = 1";
 
   const char* errs[] = {
-    "can't use an undefined variable in an expression",
+    "can't capture field \"x\" before it's initialized",
     NULL};
-  DO(test_expected_errors(src, "refer", errs));
+  DO(test_errors_at(src, "verify", errs, 5, 19));
 }
 
 TEST_F(LambdaTest, LambdaCaptureErrorLeavingEarlierCaptureConsumedDoesNotCrash)

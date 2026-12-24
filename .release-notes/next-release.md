@@ -1313,7 +1313,7 @@ actor Main
 
 Both programs now compile.
 
-The compiler now checks these reads after type checking. When a program also has an error that the compiler finds earlier, such as a type error, the compiler reports that error and doesn't report "can't use an undefined variable in an expression" or "the left side is undefined but its value is used" until the earlier error is fixed. `ponyc --pass=expr` and pony-lint stop before that check. They report "can't use an undefined variable in an expression" only when a lambda's body uses a field that the constructor hasn't assigned yet and the lambda doesn't list the field as a capture, and they don't report "the left side is undefined but its value is used".
+The compiler now checks these reads after type checking. When a program also has an error that the compiler finds earlier, such as a type error, the compiler reports that error and doesn't report "can't use an undefined variable in an expression" or "the left side is undefined but its value is used" until the earlier error is fixed. `ponyc --pass=expr` and pony-lint stop before that check, so they report neither error.
 
 ## Reject a constructor call through an unassigned variable whose type is a type parameter
 

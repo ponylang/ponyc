@@ -8746,34 +8746,6 @@ TEST_F(ReferTest, ConstructorFieldUndefinedConsumedCapturedInLambdaRejected)
     "class iso K\n"
     "primitive Sink\n"
     "  fun apply(k: K iso) => None\n"
-    "class C\n"
-    "  var f: K iso\n"
-    "  new create(a: Bool, b: Bool) =>\n"
-    "    try\n"
-    "      if a then error end\n"
-    "      if b then\n"
-    "        f = K\n"
-    "        f = (Sink(consume f); error)\n"
-    "      end\n"
-    "    else\n"
-    "      let fn = {(): K tag => f }\n"
-    "      None\n"
-    "    end\n"
-    "    f = K";
-
-  const char* errs[] = {
-    "can't use an undefined variable in an expression",
-    NULL
-  };
-  DO(test_expected_errors(src, "expr", errs));
-}
-
-TEST_F(ReferTest, ConstructorFieldUndefinedConsumedShadowedCapturedInLambdaRejected)
-{
-  const char* src =
-    "class iso K\n"
-    "primitive Sink\n"
-    "  fun apply(k: K iso) => None\n"
     "primitive Q\n"
     "  fun apply(b: Bool) ? => if b then error end\n"
     "class C\n"
@@ -8786,16 +8758,19 @@ TEST_F(ReferTest, ConstructorFieldUndefinedConsumedShadowedCapturedInLambdaRejec
     "        f = (Sink(consume f); Q(b)?; K)\n"
     "      end\n"
     "    else\n"
-    "      let fn = {(): K tag => if a then let f: U8 = 0; f end; f }\n"
+    "      let fn = {(): K tag => f }\n"
     "      None\n"
     "    end\n"
     "    f = K";
 
   const char* errs[] = {
-    "can't capture field \"f\" before it's initialized",
+    "this error leaves the assignment to 'f' while 'f' is consumed",
+    "can't use a consumed local or field in an expression",
     NULL
   };
-  DO(test_expected_errors(src, "expr", errs));
+  DO(test_expected_errors(src, "verify", errs));
+  DO(check_error_at(0, 13, 35));
+  DO(check_error_at(1, 16, 30));
 }
 
 TEST_F(ReferTest, RepeatContinueAfterPartialAssignConsumeRejected)

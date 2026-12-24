@@ -398,7 +398,7 @@ static const char* capture_def_unreachable(pass_opt_t* opt, ast_t* def)
 // Reports capture-rule errors at `err_ast`. Checks declaration order and
 // reports forward-reference errors at `use_ast`.
 static bool validate_capture_def(pass_opt_t* opt, ast_t* err_ast,
-  ast_t* use_ast, ast_t* def, const char* name, sym_status_t status)
+  ast_t* use_ast, ast_t* def, const char* name)
 {
   if(!is_capturable_def(def))
   {
@@ -432,20 +432,6 @@ static bool validate_capture_def(pass_opt_t* opt, ast_t* err_ast,
     case TK_LAMBDACAPTURE:
       return true;
 
-    case TK_FVAR:
-    case TK_FLET:
-    case TK_EMBED:
-      if(!def_before_use(opt, def, use_ast, name))
-        return false;
-
-      if(!is_literal_field_def(def) && sym_status_is_undefined(status))
-      {
-        ast_error(opt->check.errors, err_ast,
-          "can't capture field \"%s\" before it's initialized", name);
-        return false;
-      }
-      return true;
-
     default:
       return def_before_use(opt, def, use_ast, name);
   }
@@ -474,10 +460,8 @@ bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast)
 
     if(!is_dontcare)
     {
-      sym_status_t status;
-      // Look up from `lambda` so we bypass `captures` while preserving
-      // `lambda`'s recorded status snapshot from refer_lambda.
-      ast_t* def = ast_get(lambda, name, &status);
+      // Look up from `lambda`, because `captures` holds the earlier captures.
+      ast_t* def = ast_get(lambda, name, NULL);
 
       if(def == NULL)
       {
@@ -486,7 +470,7 @@ bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast)
         refer_ended_local_info(opt, captures, ast, name);
         ok = false;
       }
-      else if(!validate_capture_def(opt, id_node, ast, def, name, status))
+      else if(!validate_capture_def(opt, id_node, ast, def, name))
       {
         ok = false;
       }
@@ -615,19 +599,12 @@ static bool make_capture_field(pass_opt_t* opt, ast_t* capture,
 
   if(ast_id(value) == TK_NONE)
   {
-    // The refer pass replaces the reference, so the status of 'this' at the
-    // capture (refer_lambda_capture) goes on a sequence around it.
-    // refer_object (pass/refer.c) checks the read against it and replaces the
-    // sequence with its only child, so the sequence must hold only the
-    // reference.
+    // The refer pass replaces the reference, so the mark goes on a sequence
+    // around it.
     BUILD(capture_rhs, id_node, NODE(TK_SEQ, NODE(TK_REFERENCE, ID(name))));
 
-    if(ast_has_scope(capture))
-    {
-      refer_copy_statuses(capture_rhs, capture);
-      ast_add_internal_annotation(capture_rhs,
-        LAMBDA_CAPTURE_STATUS_ANNOTATION, opt->strtab);
-    }
+    ast_add_internal_annotation(capture_rhs, NAMED_CAPTURE_ANNOTATION,
+      opt->strtab);
 
     value = capture_rhs;
   }
@@ -1225,11 +1202,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
       NONE  // Provides list
       TREE(members)));
 
-  // The object literal gets the statuses recorded where the lambda is
-  // written.
-  refer_copy_statuses(object, ast);
   ast_replace(astp, object);
-
 
   if(bare)
   {
@@ -1260,7 +1233,7 @@ bool expr_lambda(pass_opt_t* opt, ast_t** astp)
 }
 
 
-void literal_add_method_names(symtab_t* names, ast_t* members)
+static void literal_add_method_names(symtab_t* names, ast_t* members)
 {
   for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
   {
@@ -1657,8 +1630,7 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
 
   ast_t* ctx = scan->ctx;
   ast_t* inits = scan->inits;
-  sym_status_t status;
-  ast_t* refdef = ast_get(ctx, name, &status);
+  ast_t* refdef = ast_get(ctx, name, NULL);
 
   // With no outer variable to capture, a bare eq or ne calls the literal's
   // own synthesized method, if the literal becomes a primitive.
@@ -1690,7 +1662,7 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
     return false;
   }
 
-  if(!validate_capture_def(opt, ast, ast, refdef, name, status))
+  if(!validate_capture_def(opt, ast, ast, refdef, name))
     return false;
 
   // Check if we've already captured it
@@ -1709,6 +1681,7 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
     {
       ast_setpos(p, NULL, ast_line(ast), ast_pos(ast));
       ast_setpos(c_name, NULL, ast_line(ast), ast_pos(ast));
+      ast_setpos(c_value, NULL, ast_line(ast), ast_pos(ast));
     }
 
     if(renamed)
@@ -3453,13 +3426,9 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
     for(ast_t* p = ast_child(captures); p != NULL; p = ast_sibling(p))
     {
-      // A capture's initialiser is a reference that the refer pass never
-      // checked. Its argument gets the status the literal recorded for the
-      // name.
-      const char* name = ast_name(ast_child(ast_childidx(p, 2)));
       ast_t* arg = add_field_to_object(opt, p, class_members, create_params,
         create_body, call_args);
-      refer_copy_capture_status(opt, arg, ast, name);
+      ast_add_internal_annotation(arg, NAMED_CAPTURE_ANNOTATION, opt->strtab);
       has_fields = true;
 
       if(is_actor)
