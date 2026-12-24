@@ -1,14 +1,23 @@
 // S[X iso, Two] and S[X iso^, Two] have one reach type. Only the second is the
 // type that the compiler can't tell from S[X iso^, Three].
-class val A
-class val Box[T]
-class X
+class W[A]
 
-type Two is (A | Box[(A | Box[Two])])
-type Three is (A | Box[(A | Box[(A | Box[Three])])])
+interface GrowTwo[A]
+  fun f(): GrowTwo[W[A]]
+
+interface GrowThree[A]
+  fun f(): GrowThree[W[A]]
+
+type Two is GrowTwo[U8]
+type Three is GrowThree[U8]
+
+class X
 
 struct S[T, U]
   var n: U8 = 7
+
+class HasThree
+  let s: S[X iso^, Three] = S[X iso^, Three]
 
 primitive P
   fun f(x: ((S[X iso, Two] ref, U8) | None)): String =>
@@ -21,5 +30,5 @@ primitive P
 actor Main
   new create(env: Env) =>
     env.out.print(S[X iso^, Two].n.string())
-    env.out.print(S[X iso^, Three].n.string())
+    env.out.print(Array[HasThree].size().string())
     env.out.print(P.f((S[X iso, Two], 1)))

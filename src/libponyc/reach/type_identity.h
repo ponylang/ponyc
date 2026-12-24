@@ -28,10 +28,11 @@ PONY_EXTERN_C_BEGIN
  * - they're traits, interfaces or intersections that are equivalent only by
  *   their methods, and a member or type argument of either is X iso! or X trn!.
  *
- * The type checker's answers aren't transitive. It stops at its
- * recursion-divergence guard when types nest too deeply, so it can accept A as
- * B and B as C, and not A as C. All three are one type here if the program uses
- * all three.
+ * The type checker's answers aren't transitive. It can accept A as B and B as
+ * C, and not A as C, because of a ^ or because the comparison of A and C stops
+ * without an answer. All three are one type here if the program uses all three.
+ * If it uses only A and C, and their comparison has no answer, reach_finish
+ * reports an error, except for tuples.
  */
 type_identities_t* type_identities_new();
 
@@ -48,6 +49,13 @@ bool type_identities_add(type_identities_t* ids, reach_type_t* t, ast_t* type,
  */
 reach_type_t* type_identities_find(type_identities_t* ids, reach_type_t* t,
   ast_t* type, pass_opt_t* opt);
+
+/** Calls `fn` for each two reach types that type_identities_find has compared
+ * without an answer, and that aren't linked through other types. Tuples aren't
+ * among them. It can call `fn` more than once for two types.
+ */
+void type_identities_undecided(type_identities_t* ids,
+  void (*fn)(reach_type_t* a, reach_type_t* b, void* arg), void* arg);
 
 /** a and b are nominal types with one definition, or two tuples. Returns
  * whether the type checker treats their type arguments, or their elements, as

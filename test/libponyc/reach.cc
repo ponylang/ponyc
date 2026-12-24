@@ -161,39 +161,68 @@ TEST_F(ReachTest, SubtypeThroughTraitPastDivergenceGuardInUnion)
   DO(expect_class_subtype("x", "Q"));
 }
 
+// `count` different types.
+static std::string numbered_types(int count)
+{
+  std::string types = "U8";
+  std::string type = "U8";
+
+  for(int i = 1; i < count; i++)
+  {
+    type = "(" + type + ", U8)";
+    types += ", " + type;
+  }
+
+  return types;
+}
+
+// A type with `count` type parameters, whose method f returns the type with
+// its type arguments moved by one place.
+static std::string rotating_type(const char* kind, const char* name, int count,
+  const char* f_body, const char* o_body)
+{
+  std::string params;
+  std::string rotated;
+
+  for(int i = 0; i < count; i++)
+  {
+    std::string comma = (i > 0) ? ", " : "";
+    params += comma + "X" + std::to_string(i);
+    rotated += comma + "X" + std::to_string((i + 1) % count);
+  }
+
+  return std::string(kind) + " " + name + "[" + params + "]\n"
+    "  fun f(): " + name + "[" + rotated + "]" + f_body + "\n"
+    "  fun o(): U32" + o_body + "\n";
+}
+
 TEST_F(ReachTest, SubtypeThroughInterfacePastDivergenceGuard)
 {
-  // Q[P1, P2, P3] <: J and J <: I[R1, R2] each close within the guard's
-  // limit, but the direct check rotates through six pairs of type arguments.
-  const char* src =
-    "primitive P1\n"
-    "primitive P2\n"
-    "primitive P3\n"
-    "primitive R1\n"
-    "primitive R2\n"
-
+  // Q <: J and J <: I each go through as many pairs as Q or I has type
+  // parameters. A direct check of Q <: I goes through 19 * 17 pairs, which is
+  // more than the guard allows.
+  std::string q = rotating_type("class", "Q", 19, " => f()", " => 1");
+  std::string i = rotating_type("interface", "I", 17, "", "");
+  std::string src = q +
+    "  new create() => None\n" + i +
     "interface J\n"
     "  fun f(): J\n"
     "  fun o(): U32\n"
 
-    "interface I[X, Y]\n"
-    "  fun f(): I[Y, X]\n"
-    "  fun o(): U32\n"
-
-    "class Q[A, B, C]\n"
-    "  let _n: U32\n"
-    "  new create(n: U32) => _n = n\n"
-    "  fun f(): Q[B, C, A] => Q[B, C, A](_n + 1)\n"
-    "  fun o(): U32 => _n\n"
-
     "actor Main\n"
     "  new create(env: Env) =>\n"
-    "    let j: J = Q[P1, P2, P3](1)\n"
-    "    let i: I[R1, R2] = j\n"
+    "    let q = Q[" + numbered_types(19) + "]\n"
+    "    let j: J = q\n"
+    "    let i: I[" + numbered_types(17) + "] = j\n"
     "    i.o()\n";
 
   set_builtin(nullptr);
-  TEST_COMPILE(src, "reach");
+  TEST_COMPILE(src.c_str(), "reach");
+
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("q"), type_of("i"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
   DO(expect_class_subtype("i", "Q"));
 }
 
@@ -1141,17 +1170,28 @@ TEST_F(ReachTest, SameTypeAsOneOfTheTypesThatShareAName)
   EXPECT_TRUE(reach_same_type(in_b, in_c));
 }
 
-// The type checker stops comparing Two with Three, because they nest too
-// deeply, and treats One as equivalent to each. So a value can go from Two to
-// Three through One, and all three are one type, whichever order reach finds
-// them in.
-TEST_F(ReachTest, TypesThatAThirdTypeConnectsAreTheSame)
+// A recursive alias whose definition nests `depth` levels of `box`, each in a
+// union of the members in `before` and `after`.
+static std::string nested_alias(const char* name, int depth, const char* before,
+  const char* box, const char* after)
 {
-  const char* src =
-    "type One is (None | Array[One])\n"
-    "type Two is (None | Array[(None | Array[Two])])\n"
-    "type Three is\n"
-    "  (None | Array[(None | Array[(None | Array[Three])])])\n"
+  std::string type = name;
+
+  for(int i = 0; i < depth; i++)
+    type = std::string("(") + before + box + "[" + type + "]" + after + ")";
+
+  return std::string("type ") + name + " is " + type + "\n";
+}
+
+// One, Two and Three are one type, written with different numbers of levels, so
+// the classes that have them as type arguments are one type too, whichever
+// order reach finds them in.
+TEST_F(ReachTest, AliasesWithDifferentNumbersOfLevelsAreTheSame)
+{
+  std::string src =
+    nested_alias("One", 1, "None | ", "Array", "") +
+    nested_alias("Two", 2, "None | ", "Array", "") +
+    nested_alias("Three", 3, "None | ", "Array", "") +
     "class Without[X]\n"
     "class First[X]\n"
     "class Last[X]\n"
@@ -1166,7 +1206,7 @@ TEST_F(ReachTest, TypesThatAThirdTypeConnectsAreTheSame)
     "    let g = Last[Three]\n"
     "    let h = Last[One]";
 
-  TEST_COMPILE(src, "reach");
+  TEST_COMPILE(src.c_str(), "reach");
 
   reach_type_t* t[8];
 
@@ -1177,7 +1217,7 @@ TEST_F(ReachTest, TypesThatAThirdTypeConnectsAreTheSame)
     ASSERT_NE(t[i], (void*)NULL) << name;
   }
 
-  EXPECT_FALSE(reach_same_type(t[0], t[1]));
+  EXPECT_TRUE(reach_same_type(t[0], t[1]));
   EXPECT_TRUE(reach_same_type(t[3], t[4]));
   EXPECT_TRUE(reach_same_type(t[2], t[4]));
   EXPECT_TRUE(reach_same_type(t[5], t[6]));
@@ -1185,19 +1225,16 @@ TEST_F(ReachTest, TypesThatAThirdTypeConnectsAreTheSame)
 }
 
 // Each actor type here has its own name for the message of `run`, because the
-// parameter types are written differently. The type checker can't compare Two
-// with Three, so reach links those two only when it reaches One. An actor of
-// each type has to handle the messages of all three, whichever order reach
-// finds the types in.
-TEST_F(ReachTest, ActorsThatAThirdTypeConnectsShareTheirMessages)
+// parameter types are written differently. An actor of each type has to handle
+// the messages of all three, whichever order reach finds the types in.
+TEST_F(ReachTest, ActorsOfEquivalentTypesShareTheirMessages)
 {
-  const char* src =
+  std::string src =
+    nested_alias("One", 1, "A | None | ", "Box", "") +
+    nested_alias("Two", 2, "None | A | ", "Box", "") +
+    nested_alias("Three", 3, "", "Box", " | A | None") +
     "class val A\n"
     "class val Box[X]\n"
-    "type One is (A | None | Box[One])\n"
-    "type Two is (None | A | Box[(A | None | Box[Two])])\n"
-    "type Three is\n"
-    "  (Box[(A | None | Box[(A | None | Box[Three])])] | A | None)\n"
     "actor First[X: Any #send]\n"
     "  be run(x: X) => None\n"
     "actor Middle[X: Any #send]\n"
@@ -1225,7 +1262,7 @@ TEST_F(ReachTest, ActorsThatAThirdTypeConnectsShareTheirMessages)
     "    h.run(None)\n"
     "    i.run(None)";
 
-  TEST_COMPILE(src, "reach");
+  TEST_COMPILE(src.c_str(), "reach");
 
   const char* run = stringtab(opt.strtab, "run");
 
@@ -2613,4 +2650,602 @@ TEST_F(ReachTest, InteriorTraceKindMarkerDoesNotCollide)
   // ...while the partial one is still marked, despite also carrying the
   // interior trace-kind 'p'.
   ASSERT_TRUE(ends_with(partial, "_p"));
+}
+
+// GrowBare's type argument grows each time that its method is compared with
+// LoopI's, so whether it's a subtype of LoopI has no answer.
+static const char* undecided_types =
+  "class W[X]\n"
+  "interface LoopI\n"
+  "  fun f(): LoopI\n"
+  "class GrowBare[X]\n"
+  "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+  "class Loop\n"
+  "  fun f(): LoopI => Loop\n"
+  "class C[X]\n";
+
+TEST_F(ReachTest, SubtypeCheckThatTakesTooManyStepsIsAnError)
+{
+  // The types only change places, so the check ends, but only after it goes
+  // deeper than the limit.
+  const char* src =
+    "interface I[A, B, C, D, E]\n"
+    "  fun swap(): I[B, A, C, D, E]\n"
+    "  fun turn(): I[B, C, D, E, A]\n"
+    "class Cx[A, B, C]\n"
+    "  fun swap(): Cx[B, A, C] => Cx[B, A, C]\n"
+    "  fun turn(): Cx[B, C, A] => Cx[B, C, A]\n"
+    "class Other\n"
+    "  fun swap(): Other => Other\n"
+    "  fun turn(): Other => Other\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c: Any ref = Cx[U8, U16, U32]\n"
+    "    let i: I[U8, U16, U32, U64, String] = Other\n";
+
+  const char* errs[] = {"cannot decide whether Cx[U8 val, U16 val, U32 val] is "
+    "a subtype of I[U8 val, U16 val, U32 val, U64 val, String val]", NULL};
+  DO(test_expected_errors(src, "reach", errs));
+}
+
+TEST_F(ReachTest, SubtypeCheckHasTheSameAnswerInAnyOrder)
+{
+  // Builder[No, ...] goes through 1,024 types, which is more than the limit.
+  // Half of them are also in the check of Builder[Yes, No, ...], and it doesn't
+  // matter whether the program uses that one first.
+  const size_t count = 10;
+  std::string params;
+  std::string all_no;
+  std::string one_yes;
+
+  for(size_t i = 0; i < count; i++)
+  {
+    std::string comma = (i == 0) ? "" : ", ";
+    params += comma + "T" + std::to_string(i);
+    all_no += comma + "No";
+    one_yes += comma + ((i == 0) ? "Yes" : "No");
+  }
+
+  std::string step = "interface Step\n";
+  std::string builder = "class Builder[" + params + "]\n";
+
+  for(size_t i = 0; i < count; i++)
+  {
+    std::string name = "  fun set" + std::to_string(i) + "(): ";
+    std::string type = "Builder[";
+
+    for(size_t j = 0; j < count; j++)
+      type += std::string((j == 0) ? "" : ", ") +
+        ((i == j) ? "Yes" : ("T" + std::to_string(j)));
+
+    type += "]";
+    step += name + "Step\n";
+    builder += name + type + " => " + type + "\n";
+  }
+
+  std::string types = "primitive Yes\nprimitive No\n" + step + builder;
+  std::string yes_first = "    let a: Any ref = Builder[" + one_yes + "]\n";
+  std::string no_first = "    let b: Any ref = Builder[" + all_no + "]\n";
+  std::string start = "class Other is Step\n";
+
+  for(size_t i = 0; i < count; i++)
+    start += "  fun set" + std::to_string(i) + "(): Step => Other\n";
+
+  start += "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let s: Step = Other\n";
+
+  const char* errs[] = {"cannot decide whether Builder[No val, No val, No val, "
+    "No val, No val, No val, No val, No val, No val, No val] is a subtype of "
+    "Step", NULL};
+
+  for(const std::string& body : {yes_first + no_first, no_first + yes_first})
+  {
+    TearDown();
+    SetUp();
+    std::string src = types + start + body;
+    SCOPED_TRACE(src);
+    DO(test_expected_errors(src.c_str(), "reach", errs));
+  }
+}
+
+TEST_F(ReachTest, UndecidedSubtypeOfTwoUsedTypesIsAnError)
+{
+  struct use_t
+  {
+    const char* what;
+    const char* decls;
+    const char* body;
+    const char* super;
+  };
+
+  static const use_t uses[] =
+  {
+    { "local", "", "    let l: LoopI = Loop\n", "LoopI" },
+    { "tuple element", "", "    let l: (LoopI, U8) = (Loop, 1)\n", "LoopI" },
+    { "tuple in a union", "", "    let l: ((LoopI, U8) | None) = None\n",
+      "LoopI" },
+    { "tuple in a tuple in a union", "",
+      "    let l: ((U8, (U8, LoopI)) | None) = None\n", "LoopI" },
+    { "alias of a tuple in a union", "type LoopAndU8 is (LoopI, U8)\n",
+      "    let l: (LoopAndU8 | None) = None\n", "LoopI" },
+    { "tuple in an alias of a union in a union",
+      "type MaybeLoop is ((LoopI, U8) | None)\n",
+      "    let l: (MaybeLoop | U8) = None\n", "LoopI" },
+    { "field", "class H\n  let l: LoopI = Loop\n", "    H\n", "LoopI" },
+    { "field of a field", "class H\n  let l: LoopI = Loop\n"
+      "class H2\n  let h: H = H\n", "    H2\n", "LoopI" },
+    { "parameter", "", "    m(None)\n"
+      "  fun m(l: (LoopI | None)) => None\n", "(LoopI" },
+    { "result", "", "    m()\n  fun m(): LoopI => Loop\n", "LoopI" },
+    { "pattern", "", "    let a: Any ref = Loop\n"
+      "    match a | let l: LoopI => None end\n", "LoopI" },
+    { "parameter of a bare lambda", "",
+      "    let l: @{(LoopI)} = @{(l: LoopI) => None}\n", "LoopI" },
+    { "union", "", "    let l: (LoopI | None) = None\n", "(LoopI" },
+    { NULL, NULL, NULL, NULL }
+  };
+
+  for(const use_t* use = uses; use->what != NULL; use++)
+  {
+    // The order in which reach finds the two types makes no difference.
+    for(bool swap : {false, true})
+    {
+      SCOPED_TRACE(use->what);
+      SCOPED_TRACE(swap);
+      std::string grow = "    let g = GrowBare[U8]\n";
+      std::string decls = std::string(undecided_types) + use->decls;
+      std::string start = "actor Main\n  new create(env: Env) =>\n";
+      std::string src = decls + start;
+
+      // A body comes before the finalizer.
+      if(swap)
+        src += use->body + std::string("  fun _final() =>\n") + grow;
+      else
+        src += grow + use->body;
+
+      TearDown();
+      SetUp();
+      std::string sub = "cannot decide whether GrowBare[U8 val] is a "
+        "subtype of " + std::string(use->super);
+      const char* errs[] = {sub.c_str(), NULL};
+      DO(test_expected_errors(src.c_str(), "reach", errs));
+    }
+  }
+}
+
+TEST_F(ReachTest, SubtypeCheckThatDependsOnAnIftypeGuardIsAnError)
+{
+  // Whether Flip's first f applies to FlipI's A depends on whether Flip is a
+  // FlipI.
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+    "class Other\n"
+    "  fun f[A: Flip](): U8 => 2\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let any: Any ref = Flip\n"
+    "    let o: FlipI = Other\n"
+    "    match any | let x: FlipI => None end\n";
+
+  const char* errs[] = {"cannot decide whether Flip is a subtype of FlipI, and "
+    "the program uses both", NULL};
+  DO(test_expected_errors(src, "reach", errs));
+}
+
+TEST_F(ReachTest, OnlyTheFirstUndecidedSubtypeByNameIsReported)
+{
+  for(bool swap : {false, true})
+  {
+    SCOPED_TRACE(swap);
+    std::string a = "    let a: Any ref = GrowA[U8]\n";
+    std::string b = "    let b: Any ref = GrowBare[U8]\n";
+    std::string src = std::string(undecided_types) +
+      "class GrowA[X]\n"
+      "  fun f(): GrowA[W[X]] => GrowA[W[X]]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let l: LoopI = Loop\n" + (swap ? b + a : a + b);
+
+    TearDown();
+    SetUp();
+    const char* errs[] = {"cannot decide whether GrowA[U8 val] is a subtype of "
+      "LoopI, and the program uses both", NULL};
+    DO(test_expected_errors(src.c_str(), "reach", errs));
+  }
+}
+
+TEST_F(ReachTest, UndecidedSubtypeForAnEphemeralTypeArgumentIsAnError)
+{
+  // Reach finds LoopE[String iso] first, and Grow[U8, String iso^] is only
+  // compared with LoopE[String iso^], which has the same reach type.
+  const char* src =
+    "class val Wrap[X]\n"
+    "class W[X]\n"
+    "interface LoopE[X]\n"
+    "  fun f(): LoopE[X]\n"
+    "  fun g(): (Wrap[X] | None)\n"
+    "class Grow[A, X]\n"
+    "  fun f(): Grow[W[A], X] => Grow[W[A], X]\n"
+    "  fun g(): (Wrap[X] | None) => None\n"
+    "class Loop[X]\n"
+    "  fun f(): LoopE[X] => Loop[X]\n"
+    "  fun g(): (Wrap[X] | None) => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    first(None)\n"
+    "    let l: LoopE[String iso] = Loop[String iso]\n"
+    "    let g = Grow[U8, String iso^]\n"
+    "  fun first(x: (LoopE[String iso] | None)) => None\n";
+
+  const char* errs[] = {"cannot decide whether Grow[U8 val, String iso", NULL};
+  DO(test_expected_errors(src, "reach", errs));
+}
+
+// The type argument of each of the two interfaces grows each time that one is
+// compared with the other, so whether they're the same type has no answer.
+static const char* undecided_identity_types =
+  "class W[X]\n"
+  "interface M1[X]\n"
+  "  fun f(): M1[W[X]]\n"
+  "interface M2[X]\n"
+  "  fun f(): M2[W[X]]\n";
+
+TEST_F(ReachTest, UndecidedIdentityOfTwoUsedTypesIsAnError)
+{
+  for(const char* kind : {"class", "actor", "struct", "primitive"})
+  {
+    for(bool swap : {false, true})
+    {
+      SCOPED_TRACE(kind);
+      SCOPED_TRACE(swap);
+      std::string a = "    let a = K[M1[U8]]\n";
+      std::string b = "    let b = K[M2[U8]]\n";
+      std::string src = std::string(undecided_identity_types) + kind +
+        " K[X]\n" + ((strcmp(kind, "primitive") == 0) ? "" :
+        "  new create() => None\n") +
+        "actor Main\n"
+        "  new create(env: Env) =>\n" + (swap ? b + a : a + b);
+
+      TearDown();
+      SetUp();
+      const char* errs[] = {"cannot decide whether K[M1[U8 val] ref] and "
+        "K[M2[U8 val] ref] are the same type, and the program uses both", NULL};
+      DO(test_expected_errors(src.c_str(), "reach", errs));
+    }
+  }
+}
+
+TEST_F(ReachTest, UndecidedIdentityInsideATypeArgumentIsAnError)
+{
+  static const char* const args[][2] =
+  {
+    { "(M1[U8] | None)", "(M2[U8] | None)" },
+    { "(M1[U8] & Has)", "(M2[U8] & Has)" },
+    { "(M1[U8], U8)", "(M2[U8], U8)" },
+    { "K[M1[U8]]", "K[M2[U8]]" },
+    { "Maybe[M1[U8]]", "Maybe[M2[U8]]" },
+    { NULL, NULL }
+  };
+
+  for(int i = 0; args[i][0] != NULL; i++)
+  {
+    SCOPED_TRACE(args[i][0]);
+    std::string src = std::string(undecided_identity_types) +
+      "interface Has\n"
+      "  fun has(): U8\n"
+      "type Maybe[X] is (None | X)\n"
+      "class K[X]\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let a = K[" + args[i][0] + "]\n"
+      "    let b = K[" + args[i][1] + "]\n";
+
+    TearDown();
+    SetUp();
+    const char* errs[] = {"are the same type, and the program uses both", NULL};
+    DO(test_expected_errors(src.c_str(), "reach", errs));
+  }
+}
+
+TEST_F(ReachTest, UndecidedIdentityThatMakesNoDifferenceIsNoError)
+{
+  static const char* const uses[] =
+  {
+    // One of the two is only a type argument.
+    "    let a = K[M1[U8], U8]\n"
+    "    let b = K[K[M2[U8], U8], U8]\n",
+    // Another type argument is different.
+    "    let a = K[M1[U8], U8]\n"
+    "    let b = K[M2[U8], U16]\n",
+    "    let a = K[U8, M1[U8]]\n"
+    "    let b = K[U16, M2[U8]]\n",
+    // Another member of the union or the intersection is different.
+    "    let a = K[(M1[U8] | U8), U8]\n"
+    "    let b = K[(M2[U8] | U16), U8]\n",
+    "    let a = K[(M1[U8] & Has), U8]\n"
+    "    let b = K[(M2[U8] & HasNot), U8]\n",
+    // RA and RB are different, because C0 iso! isn't C0 tag. That's found after
+    // the comparison of their other members has started over with RA and RB.
+    "    let a = K[D[M1[U8], RA], U8]\n"
+    "    let b = K[D[M2[U8], RB], U8]\n",
+    // A match compares the elements of a tuple.
+    "    let a = m()\n"
+    "    let b = n()\n"
+    "  fun m(): (M1[U8], U8) => m()\n"
+    "  fun n(): (M2[U8], U8) => n()\n",
+    NULL
+  };
+
+  for(int i = 0; uses[i] != NULL; i++)
+  {
+    SCOPED_TRACE(uses[i]);
+    std::string src = std::string(undecided_identity_types) +
+      "class K[X, Y]\n"
+      "class D[X, Y]\n"
+      "class Box[X]\n"
+      "class C0\n"
+      "type RA is (None | D[M1[U8], RA] | Box[C0 iso!])\n"
+      "type RB is (None | D[M2[U8], RB] | Box[C0 tag])\n"
+      "interface Has\n"
+      "  fun has(): U8\n"
+      "interface HasNot\n"
+      "  fun has_not(): U8\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + uses[i];
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str(), "reach");
+  }
+}
+
+TEST_F(ReachTest, TypesThatAThirdOneConnectsAreTheSameWithoutAnAnswer)
+{
+  // Comparing R5 with R3 goes through more pairs of types than the guard
+  // allows. Each of them is the same type as Mid.
+  std::string types =
+    "interface Mid\n"
+    "  fun turn(): Mid\n"
+    "  fun swap(): Mid\n"
+    "interface R5[A, B, C, D, E]\n"
+    "  fun turn(): R5[B, C, D, E, A]\n"
+    "  fun swap(): R5[B, A, C, D, E]\n"
+    "interface R3[A, B, C]\n"
+    "  fun turn(): R3[B, C, A]\n"
+    "  fun swap(): R3[B, A, C]\n"
+    "class S[X]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let a = S[R5[U8, U16, U32, U64, U128]]\n"
+    "    let b = S[R3[U8, U16, U32]]\n";
+
+  const char* errs[] = {"are the same type, and the program uses both", NULL};
+  DO(test_expected_errors(types.c_str(), "reach", errs));
+
+  TearDown();
+  SetUp();
+  std::string src = types + "    let c = S[Mid]\n";
+  TEST_COMPILE(src.c_str(), "reach");
+
+  reach_type_t* a = reach_type(compile->reach, type_of("a"), &opt);
+  reach_type_t* b = reach_type(compile->reach, type_of("b"), &opt);
+  ASSERT_NE(a, (void*)NULL);
+  ASSERT_NE(b, (void*)NULL);
+  EXPECT_TRUE(reach_same_type(a, b));
+}
+
+TEST_F(ReachTest, UndecidedSubtypeOfATypeThatIsntUsedIsNoError)
+{
+  static const char* const uses[] =
+  {
+    // A type argument, for each of the two types
+    "    let g = GrowBare[U8]\n"
+    "    let l = C[LoopI]\n",
+    "    let g = C[GrowBare[U8]]\n"
+    "    let l: LoopI = Loop\n",
+    // A member of an intersection. GrowBare has no `has`.
+    "    let g = GrowBare[U8]\n"
+    "    let l: (LoopI & Has) = Both\n"
+    "    l.has()\n",
+    // A member of a union in a union. Every GrowBare is a HasF.
+    "    let u: (MaybeLoop | HasF) = None\n"
+    "    let g = GrowBare[U8]\n",
+    "    let u: (LoopI | None | HasF) = None\n"
+    "    let g = GrowBare[U8]\n",
+    // The parameter and the result of a bare lambda type without a bare lambda
+    "    let g = GrowBare[U8]\n"
+    "    if env.args.size() > 90 then m() end\n"
+    "  fun m(): @{(LoopI)} => m()\n",
+    "    let g = GrowBare[U8]\n"
+    "    if env.args.size() > 90 then m() end\n"
+    "  fun m(): @{(): LoopI} => m()\n",
+    NULL
+  };
+
+  for(int i = 0; uses[i] != NULL; i++)
+  {
+    SCOPED_TRACE(uses[i]);
+    std::string src = std::string(undecided_types) +
+      "interface Has\n"
+      "  fun has(): U8\n"
+      "interface HasF\n"
+      "  fun f(): Any\n"
+      "type MaybeLoop is (LoopI | None)\n"
+      "class Both\n"
+      "  fun f(): LoopI => Loop\n"
+      "  fun has(): U8 => 1\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n" + uses[i];
+
+    TearDown();
+    SetUp();
+    set_builtin(nullptr);
+    TEST_COMPILE(src.c_str(), "reach");
+  }
+}
+
+TEST_F(ReachTest, UndecidedSubtypeThroughAProvidedTypeIsNoError)
+{
+  std::string src = std::string(undecided_types) +
+    "interface NeedBar\n"
+    "  fun f(): LoopI\n"
+    "  fun bar(): U8\n"
+    "trait Lists\n"
+    "  fun f(): Lists\n"
+    "class GrowLists[X] is Lists\n"
+    "  fun f(): GrowLists[W[X]] => GrowLists[W[X]]\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let g = GrowLists[U8]\n"
+    "    let l: LoopI = Loop\n"
+    "    let n: (NeedBar | None) = None\n";
+
+  TEST_COMPILE(src.c_str(), "reach");
+}
+
+TEST_F(ReachTest, TypeArgumentSeenThroughThisIsDecided)
+{
+  const char* src =
+    "class C\n"
+    "class Bag[X]\n"
+    "  new create() => None\n"
+    "  fun copy(): Bag[this->X!] => Bag[this->X!]\n"
+    "class Other\n"
+    "  new create() => None\n"
+    "  fun copy(): Other => Other\n"
+    "interface Copy\n"
+    "  fun copy(): Copy\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let bag: Bag[C] = Bag[C]\n"
+    "    let c: Copy = Other\n"
+    "    c.copy()\n";
+
+  TEST_COMPILE(src, "reach");
+
+  reach_type_t* bag = reach_type(compile->reach, type_of("bag"), &opt);
+  reach_type_t* copy = reach_type_name(compile->reach, "Copy", &opt);
+  ASSERT_NE(bag, (void*)NULL);
+  ASSERT_NE(copy, (void*)NULL);
+  size_t index = HASHMAP_UNKNOWN;
+  ASSERT_NE(reach_type_cache_get(&copy->subtypes, bag, &index), (void*)NULL);
+}
+
+TEST_F(ReachTest, UndecidedIftypeConditionIsAnError)
+{
+  const char* const uses[] =
+  {
+    "  fun m[A](): U8 => iftype A <: LoopI then 1 else 2 end\n",
+    "  fun m[A](): U8 iftype A <: LoopI => 1\n"
+    "  fun m[A](): U8 => 2\n",
+    "  fun m[A](): U8 iftype A <: LoopI and A <: Has => 1\n"
+    "  fun m[A](): U8 => 2\n",
+    "  fun m[A](): U8 iftype A <: U8 or A <: LoopI => 1\n"
+    "  fun m[A](): U8 => 2\n",
+    // Only the first condition is reported.
+    "  fun m[A](): U8 =>\n"
+    "    let x: U8 = iftype A <: LoopI then 1 else 2 end\n"
+    "    let y: U8 = iftype A <: LoopI then 1 else 2 end\n"
+    "    x\n",
+    "  fun m[A](): U8 => Guarded[A].g()\n"
+    "primitive Guarded[A]\n"
+    "  fun g(): U8 iftype A <: LoopI => 1\n"
+    "  fun g(): U8 => 2\n",
+    NULL
+  };
+
+  for(int i = 0; uses[i] != NULL; i++)
+  {
+    SCOPED_TRACE(uses[i]);
+    std::string src =
+      "class W[X]\n"
+      "interface LoopI\n"
+      "  fun f(): LoopI\n"
+      "interface Has\n"
+      "  fun has(): U8\n"
+      "class GrowBare[X]\n"
+      "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+      "  fun has(): U8 => 1\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    m[GrowBare[U8]]()\n" + std::string(uses[i]);
+
+    TearDown();
+    SetUp();
+    const char* errs[] = {"cannot decide whether GrowBare[U8 val] ref is a "
+      "subtype of LoopI ref in this iftype condition", NULL};
+    DO(test_expected_errors(src.c_str(), "reach", errs));
+  }
+}
+
+TEST_F(ReachTest, IftypeConditionThatAnotherClauseDecidesIsNoError)
+{
+  const char* const uses[] =
+  {
+    // The condition is false or true, whatever A <: LoopI is, in each order.
+    "  fun m[A](): U8 iftype A <: LoopI and A <: Lacks => 1\n"
+    "  fun m[A](): U8 => 2\n",
+    "  fun m[A](): U8 iftype A <: Lacks and A <: LoopI => 1\n"
+    "  fun m[A](): U8 => 2\n",
+    "  fun m[A](): U8 iftype A <: LoopI or A <: Has => 1\n"
+    "  fun m[A](): U8 => 2\n",
+    "  fun m[A](): U8 iftype A <: Has or A <: LoopI => 1\n"
+    "  fun m[A](): U8 => 2\n",
+    // The first specialization that holds is the one to use.
+    "  fun m[A](): U8 iftype A <: Has => 1\n"
+    "  fun m[A](): U8 iftype A <: LoopI => 2\n"
+    "  fun m[A](): U8 => 3\n",
+    NULL
+  };
+
+  for(int i = 0; uses[i] != NULL; i++)
+  {
+    SCOPED_TRACE(uses[i]);
+    std::string src =
+      "class W[X]\n"
+      "interface LoopI\n"
+      "  fun f(): LoopI\n"
+      "interface Has\n"
+      "  fun has(): U8\n"
+      "interface Lacks\n"
+      "  fun lacks(): U8\n"
+      "class GrowBare[X]\n"
+      "  fun f(): GrowBare[W[X]] => GrowBare[W[X]]\n"
+      "  fun has(): U8 => 1\n"
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    m[GrowBare[U8]]()\n" + std::string(uses[i]);
+
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str(), "reach");
+  }
+}
+
+TEST_F(ReachTest, RecursiveUnionOfManyOrdersOfTypeArguments)
+{
+  // The program never converts an N to an I, but reach compares the two. Each
+  // step has two more pairs to compare, and there are 24 orders of the type
+  // arguments of each. Without a limit on the number of checks, this takes
+  // minutes.
+  const char* src =
+    "interface I[A, B, C, D]\n"
+    "  fun a(): (I[B, A, C, D] | I[B, C, D, A] | None) => None\n"
+    "class K[A, B, C, D] is I[A, B, C, D]\n"
+    "class N[A, B, C, D]\n"
+    "  fun a(): (N[A, C, D, B] | None) => None\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let i: I[U8, U16, U32, U64] = K[U8, U16, U32, U64]\n"
+    "    let n: N[U8, U16, U32, U64] ref = N[U8, U16, U32, U64]\n"
+    "    i.a()\n"
+    "    n.a()";
+
+  TEST_COMPILE(src, "reach");
 }

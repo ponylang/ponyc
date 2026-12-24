@@ -72,8 +72,7 @@ primitive SharedName
     (x is x') and (t is t') and (t' is t) and (not (t isnt t')) and
       ((x, U8(1)) is t') and (t is (x', U8(1)))
 
-// The type checker can compare One with TwoDeep and with Three, and can't say
-// whether TwoDeep is Three. The program doesn't use a Generic[One].
+// One, TwoDeep and Three are one type. The program doesn't use a Generic[One].
 class val Box[T]
 type One is (A | Box[One])
 type TwoDeep is (A | Box[(A | Box[TwoDeep])])
@@ -166,7 +165,7 @@ actor Main
     UsesOtherPair(Pair[X tag, X iso])
     check(SharedName.pair(Pair[X tag, X iso^]))
 
-    // Types that the type checker can't compare.
+    // Recursive aliases of one type with different numbers of levels.
     let holder: Holder = Holder
     let has_one: HasOne = holder
     let has_three: HasThree = has_one

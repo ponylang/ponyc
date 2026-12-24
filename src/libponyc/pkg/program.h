@@ -220,7 +220,7 @@ bool program_alias_renames(ast_t* def, size_t* index);
 
 /** The one renamed copy of a method's type parameter: a type parameter of its
  * own, not in any tree, that the program owns. Made the first time it is
- * asked for.
+ * asked for. `typeparam` can be such a copy itself.
  */
 ast_t* program_alpha_typeparam(ast_t* typeparam);
 

@@ -47,7 +47,7 @@ static cap_compare_t* constraint_cap_compare(check_cap_t check_cap)
 
 // Counts of stops that cut short a subtype check: expansive_guard_stops tracks
 // pure recursion-divergence stops (#1216); non_monotone_guard_stops tracks
-// non-monotone check boundaries, cross-floor drift stops, and indeterminate
+// non-monotone check boundaries, cross-floor growth stops, and indeterminate
 // iftype specialization guards.
 static __pony_thread_local size_t expansive_guard_stops = 0;
 static __pony_thread_local size_t non_monotone_guard_stops = 0;
@@ -101,6 +101,8 @@ static bool is_typeparam_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt);
 static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt);
+static bool check_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  bool replaces_this, errorframe_t* errorf, pass_opt_t* opt);
 static bool is_x_sub_x_noting_stops(ast_t* sub, ast_t* super,
   check_cap_t check_cap, bool* exp_stopped, bool* nm_stopped, pass_opt_t* opt);
 static bool is_fun_sub_fun_noting_guard(ast_t* sub, ast_t* super,
@@ -243,6 +245,98 @@ static bool is_sub_cap_and_eph(ast_t* sub, ast_t* super, check_cap_t check_cap,
 
   pony_assert(0);
   return false;
+}
+
+// Whether the second run of a check is in progress (see check_x_sub_x).
+static __pony_thread_local bool second_run = false;
+
+// Whether a check has only the second run (see is_eqtype_short).
+static __pony_thread_local bool short_checks = false;
+
+// How deep the check in progress is: 1 for each call of is_part_sub_part, and
+// METHODS_DEPTH more for each two types whose methods it compares, because the
+// two together take about three times as much of the C stack as the call. In a
+// debug build, a depth of 500 takes up to about 650 KB, and ponyc's main thread
+// has 1 MB on Windows (see SUBTYPE_DEPTH_LIMIT). An isolated check goes on
+// counting, because it's on the same stack. The guard adds how deep the types
+// nest, because copying a type takes a call for each level.
+#define METHODS_DEPTH 2
+static __pony_thread_local size_t check_depth = 0;
+
+// How many parts the current run has checked.
+static __pony_thread_local size_t run_parts = 0;
+
+// The guard stops counted so far.
+typedef struct
+{
+  size_t expansive;
+  size_t non_monotone;
+  bool poisoned;
+} stops_t;
+
+static stops_t stops_now(void)
+{
+  stops_t stops = {expansive_guard_stops, non_monotone_guard_stops,
+    subtype_cache_subtree_poisoned_get()};
+  return stops;
+}
+
+static bool stopped_since(stops_t before)
+{
+  return (expansive_guard_stops != before.expansive) ||
+    (non_monotone_guard_stops != before.non_monotone);
+}
+
+static void stops_restore(stops_t stops)
+{
+  expansive_guard_stops = stops.expansive;
+  non_monotone_guard_stops = stops.non_monotone;
+  subtype_cache_subtree_poisoned_set(stops.poisoned);
+}
+
+// A check whose parts all have to hold. A part without an answer doesn't end
+// the check, because a later part can definitely fail, and then the check
+// definitely fails. The second run of a check (see check_x_sub_x) ends at the
+// first part that fails.
+typedef struct
+{
+  stops_t start;
+  stops_t last;
+  bool ok;
+} parts_check_t;
+
+static parts_check_t parts_check_start(void)
+{
+  stops_t stops = stops_now();
+  parts_check_t check = {stops, stops, true};
+  return check;
+}
+
+// Adds the result of the part that was checked since the last call, or since
+// the start. Returns false if the check ends here: the part definitely failed,
+// or it failed without an answer in the second run. After that, a caller can
+// still check parts that never stop, for their errors.
+static bool parts_check_add(parts_check_t* check, bool ok)
+{
+  bool stopped = stopped_since(check->last);
+
+  if(!ok)
+  {
+    check->ok = false;
+
+    if(!stopped)
+    {
+      stops_restore(check->start);
+      check->last = check->start;
+      return false;
+    }
+
+    if(second_run)
+      return false;
+  }
+
+  check->last = stops_now();
+  return true;
 }
 
 static bool is_eq_typeargs(ast_t* a, ast_t* b, errorframe_t* errorf,
@@ -392,6 +486,8 @@ static bool is_typeparam_constructable_sub(ast_t* sub, ast_t* sub_typeparam,
 static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
   bool check_concrete, errorframe_t* errorf, pass_opt_t* opt)
 {
+  parts_check_t check = parts_check_start();
+
   AST_GET_CHILDREN(sub, sub_cap, sub_id, sub_typeparams, sub_params,
     sub_result, sub_guard, sub_throws);
 
@@ -417,7 +513,7 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
 
       // Covariant result. See the coupling note on the TK_FUN/TK_BE
       // covariant-result branch below about divergence on recursive
-      // generic interfaces and the divergence guard in is_x_sub_x.
+      // generic interfaces and the divergence guard.
       if(!is_subtype(sub_result, super_result, errorf, opt))
       {
         if(errorf != NULL)
@@ -427,7 +523,8 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
             ast_print_type(sub_result, opt->strtab), ast_print_type(super_result, opt->strtab));
         }
 
-        return false;
+        if(!parts_check_add(&check, false))
+          return false;
       }
       break;
     }
@@ -457,13 +554,13 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
       // four sites — the TK_NEW covariant result above, this
       // TK_FUN/TK_BE covariant result, the contravariant type parameter
       // constraints below, and the contravariant parameter types below.
-      // Any of these can produce drifting same-def chains on
+      // Any of these can produce chains of growing types on
       // structurally-recursive generic interfaces (e.g. an interface
       // method whose return type, parameter type, or type-parameter
       // constraint references the same interface with strictly larger
       // type arguments). Termination relies on the recursion-divergence
-      // guard in is_x_sub_x. If you change how any of these four
-      // recursions work, revisit that guard. See ponylang/ponyc#1216.
+      // guard. If you change how any of these four
+      // recursions work, revisit guard_stops_pair. See ponylang/ponyc#1216.
       if(!is_subtype(sub_result, super_result, errorf, opt))
       {
         if(errorf != NULL)
@@ -473,7 +570,8 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
             ast_print_type(sub_result, opt->strtab), ast_print_type(super_result, opt->strtab));
         }
 
-        return false;
+        if(!parts_check_add(&check, false))
+          return false;
       }
       break;
     }
@@ -492,7 +590,7 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
 
     // Contravariant recursion. See the coupling note on the TK_FUN/TK_BE
     // covariant-result branch above about divergence on recursive
-    // generic interfaces and the divergence guard in is_x_sub_x.
+    // generic interfaces and the divergence guard.
     if(!is_x_sub_x(super_constraint, sub_constraint, CHECK_CAP_EQ, errorf,
       opt))
     {
@@ -503,11 +601,13 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
           ast_print_type(sub_constraint, opt->strtab), ast_print_type(super_constraint, opt->strtab));
       }
 
-      return false;
+      if(!parts_check_add(&check, false))
+        return false;
     }
 
-    if(check_concrete && !is_typeparam_constructable_sub(sub, sub_typeparam,
-      super_typeparam, super_typeparams, errorf, opt))
+    if(check_concrete && !parts_check_add(&check,
+      is_typeparam_constructable_sub(sub, sub_typeparam, super_typeparam,
+        super_typeparams, errorf, opt)))
       return false;
 
     sub_typeparam = ast_sibling(sub_typeparam);
@@ -530,13 +630,14 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
       // invalid function types
       ast_free_unattached(sub_type);
       ast_free_unattached(super_type);
+      parts_check_add(&check, false);
       return false;
     }
 
     // Contravariant: the super type must be a subtype of the sub type.
     // See the coupling note on the TK_FUN/TK_BE covariant-result branch
     // above about divergence on recursive generic interfaces and the
-    // divergence guard in is_x_sub_x.
+    // divergence guard.
     if(!is_x_sub_x(super_type, sub_type, CHECK_CAP_SUB, errorf, opt))
     {
       if(errorf != NULL)
@@ -545,10 +646,14 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
           ast_print_type(sub_type, opt->strtab), ast_print_type(super_type, opt->strtab));
       }
 
-      ast_free_unattached(sub_type);
-      ast_free_unattached(super_type);
-      return false;
+      if(!parts_check_add(&check, false))
+      {
+        ast_free_unattached(sub_type);
+        ast_free_unattached(super_type);
+        return false;
+      }
     }
+
     ast_free_unattached(sub_type);
     ast_free_unattached(super_type);
 
@@ -568,6 +673,7 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
         "a partial function is not a subtype of a total function");
     }
 
+    parts_check_add(&check, false);
     return false;
   }
 
@@ -581,10 +687,11 @@ static bool is_reified_fun_sub_fun(ast_t* sub, ast_t* super,
         "a method that implements a 'noalloc' method must also be 'noalloc'");
     }
 
+    parts_check_add(&check, false);
     return false;
   }
 
-  return true;
+  return check.ok;
 }
 
 // Reify a method with the type parameters of another method that has the same
@@ -887,6 +994,16 @@ static bool is_sub_for_each_this_cap(ast_t* sub, ast_t* super,
 {
   static const token_id caps[] = {TK_REF, TK_VAL, TK_BOX};
 
+  parts_check_t check = parts_check_start();
+
+  // As a check of its own, each capability's answer is kept, so that a
+  // recursive interface doesn't need the same one again and again. A check of a
+  // struct against an interface fails, and one against a trait compares no
+  // methods.
+  bool own_check = (missing_method == NULL) &&
+    (ast_id((ast_t*)ast_data(super)) == TK_INTERFACE) &&
+    (ast_id((ast_t*)ast_data(sub)) != TK_STRUCT);
+
   for(size_t i = 0; i < (sizeof(caps) / sizeof(caps[0])); i++)
   {
     ast_t* with = ast_from(sub, caps[i]);
@@ -897,12 +1014,18 @@ static bool is_sub_for_each_this_cap(ast_t* sub, ast_t* super,
     replace_this_in_constraints(r_sub, store, with, opt);
     replace_this_in_constraints(r_super, store, with, opt);
     ast_free_unattached(with);
+    settle_caps(r_sub);
+    settle_caps(r_super);
     subtype_temp_typeparam_enter();
+    bool ok;
 
-    bool ok = (missing_method == NULL) ?
-      is_nominal_sub_structural(r_sub, r_super, errorf, opt) :
-      is_isect_sub_interface(r_sub, r_super, check_cap, missing_method, errorf,
-        opt);
+    if(own_check)
+      ok = check_x_sub_x(r_sub, r_super, CHECK_CAP_IGNORE, true, errorf, opt);
+    else if(missing_method == NULL)
+      ok = is_nominal_sub_structural(r_sub, r_super, errorf, opt);
+    else
+      ok = is_isect_sub_interface(r_sub, r_super, check_cap, missing_method,
+        errorf, opt);
 
     subtype_temp_typeparam_leave();
     ast_free_unattached(r_sub);
@@ -918,12 +1041,13 @@ static bool is_sub_for_each_this_cap(ast_t* sub, ast_t* super,
           ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
           lexer_print(caps[i]));
       }
-
-      return false;
     }
+
+    if(!parts_check_add(&check, ok))
+      return false;
   }
 
-  return true;
+  return check.ok;
 }
 
 // Sets *missing_method when no member provides one of the interface's
@@ -952,8 +1076,10 @@ static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
 
   bool saved = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
+  check_depth += METHODS_DEPTH;
   bool ok = is_isect_sub_interface_members(sub, super, check_cap,
     missing_method, errorf, opt);
+  check_depth -= METHODS_DEPTH;
   opt->check.comparing_methods = saved;
   return ok;
 }
@@ -979,7 +1105,9 @@ static bool is_nominal_sub_structural(ast_t* sub, ast_t* super,
 
   bool saved = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
+  check_depth += METHODS_DEPTH;
   bool ok = is_nominal_sub_structural_members(sub, super, errorf, opt);
+  check_depth -= METHODS_DEPTH;
   opt->check.comparing_methods = saved;
   return ok;
 }
@@ -2436,7 +2564,6 @@ static bool is_nominal_sub_entity(ast_t* sub, ast_t* super,
   // N k <: C k'
   ast_t* sub_def = (ast_t*)ast_data(sub);
   ast_t* super_def = (ast_t*)ast_data(super);
-  bool ret = true;
 
   if(is_bare(sub, opt) && is_pointer(super))
   {
@@ -2468,13 +2595,11 @@ static bool is_nominal_sub_entity(ast_t* sub, ast_t* super,
     return false;
   }
 
-  if(!is_eq_typeargs(sub, super, errorf, opt))
-    ret = false;
-
-  if(!is_sub_cap_and_eph(sub, super, check_cap, errorf, opt))
-    ret = false;
-
-  return ret;
+  parts_check_t check = parts_check_start();
+  parts_check_add(&check, is_eq_typeargs(sub, super, errorf, opt));
+  parts_check_add(&check, is_sub_cap_and_eph(sub, super, check_cap, errorf,
+    opt));
+  return check.ok;
 }
 
 static void simplified_methodgroup_free(simplified_methodgroup_t* g)
@@ -3211,9 +3336,25 @@ static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
     // A value of a bare type is a C function pointer. Nothing can convert the
     // arguments or the result of a call to it, so each signature has to be a
     // subtype of the other.
-    bool bare_differs = sig_ok && is_bare(super, opt) &&
-      !is_fun_sub_fun_noting_guard(super_g->effective_default,
-        sub_g->effective_default, &sig_exp, &sig_nm, opt);
+    bool bare_differs = false;
+
+    if((sig_ok || sig_exp || sig_nm) && is_bare(super, opt))
+    {
+      bool back_exp = false;
+      bool back_nm = false;
+      bool back_ok = is_fun_sub_fun_noting_guard(super_g->effective_default,
+        sub_g->effective_default, &back_exp, &back_nm, opt);
+
+      // A definite failure here is the answer, also if the first check has
+      // none.
+      if(!back_ok && (sig_ok || (!back_exp && !back_nm)))
+      {
+        bare_differs = true;
+        sig_exp = back_exp;
+        sig_nm = back_nm;
+      }
+    }
+
     bool sig_stopped = sig_exp || sig_nm;
 
     if(!sig_ok || bare_differs)
@@ -3750,13 +3891,15 @@ static bool is_entity_sub_trait(ast_t* sub, ast_t* super,
   // k <: k'
   // ---
   // C k <: R k'
-  if(!nominal_provides_trait(sub, super, check_cap, errorf, opt))
+  parts_check_t check = parts_check_start();
+
+  if(!parts_check_add(&check, nominal_provides_trait(sub, super, check_cap,
+    errorf, opt)))
     return false;
 
-  if(!is_sub_cap_and_eph(sub, super, check_cap, errorf, opt))
-    return false;
-
-  return true;
+  parts_check_add(&check, is_sub_cap_and_eph(sub, super, check_cap, errorf,
+    opt));
+  return check.ok;
 }
 
 // type/overlap.c's nominal_sub_no gives NO for a struct under a trait by this
@@ -3777,22 +3920,17 @@ static bool is_trait_sub_trait(ast_t* sub, ast_t* super, check_cap_t check_cap,
   // R k <: R' k'
   ast_t* sub_def = (ast_t*)ast_data(sub);
   ast_t* super_def = (ast_t*)ast_data(super);
-  bool ret = true;
+  parts_check_t check = parts_check_start();
 
   if(sub_def == super_def)
-  {
-    if(!is_eq_typeargs(sub, super, errorf, opt))
-      ret = false;
-  }
-  else if(!nominal_provides_trait(sub, super, check_cap, errorf, opt))
-  {
-    ret = false;
-  }
+    parts_check_add(&check, is_eq_typeargs(sub, super, errorf, opt));
+  else
+    parts_check_add(&check, nominal_provides_trait(sub, super, check_cap,
+      errorf, opt));
 
-  if(!is_sub_cap_and_eph(sub, super, check_cap, errorf, opt))
-    ret = false;
-
-  return ret;
+  parts_check_add(&check, is_sub_cap_and_eph(sub, super, check_cap, errorf,
+    opt));
+  return check.ok;
 }
 
 // type/overlap.c's nominal_sub_no gives NO by this rule, so a change to it
@@ -3846,7 +3984,7 @@ static bool is_nominal_sub_trait(ast_t* sub, ast_t* super,
 static bool is_nominal_sub_nominal(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
-  // N k <: N' k'. Cycle protection lives at is_x_sub_x's entry — the
+  // N k <: N' k'. Cycle protection lives at is_part_sub_part's entry — the
   // outer wrapper catches every pair, including this one, before the
   // dispatch reaches here.
   ast_t* super_def = (ast_t*)ast_data(super);
@@ -3883,13 +4021,12 @@ static bool is_x_sub_each_instance(ast_t* sub, ast_t* super, ast_t* r_sub,
   ast_t* r_super, check_cap_t check_cap, bool by_cap, errorframe_t* errorf,
   pass_opt_t* opt)
 {
-  bool ok = true;
+  parts_check_t check = parts_check_start();
   ast_t* one_sub = (r_sub != NULL) ? ast_child(r_sub) : sub;
 
-  for(ast_t* one = ast_child(r_super); ok && (one != NULL);
-    one = ast_sibling(one))
+  for(ast_t* one = ast_child(r_super); one != NULL; one = ast_sibling(one))
   {
-    ok = is_x_sub_x(one_sub, one, check_cap, NULL, opt);
+    bool ok = is_x_sub_x(one_sub, one, check_cap, NULL, opt);
 
     if(!ok && (errorf != NULL))
     {
@@ -3909,11 +4046,14 @@ static bool is_x_sub_each_instance(ast_t* sub, ast_t* super, ast_t* r_sub,
       }
     }
 
+    if(!parts_check_add(&check, ok))
+      return false;
+
     if(r_sub != NULL)
       one_sub = ast_sibling(one_sub);
   }
 
-  return ok;
+  return check.ok;
 }
 
 // The type in a type parameter's lower bounds that a subtype doesn't fit.
@@ -3957,14 +4097,19 @@ static bool is_x_sub_lower(ast_t* sub, ast_t* lower, check_cap_t check_cap,
   switch(ast_id(lower))
   {
     case TK_UNIONTYPE:
+    {
+      parts_check_t check = parts_check_start();
+
       for(ast_t* child = ast_child(lower); child != NULL;
         child = ast_sibling(child))
       {
-        if(!is_x_sub_lower(sub, child, check_cap, child, lower, failure, opt))
+        if(!parts_check_add(&check, is_x_sub_lower(sub, child, check_cap,
+          child, lower, failure, opt)))
           return false;
       }
 
-      return true;
+      return check.ok;
+    }
 
     case TK_ISECTTYPE:
     {
@@ -4267,6 +4412,26 @@ static void arrow_pair_eph_val_error_note(errorframe_t* errorf, ast_t* sub,
       sub_dg ? "the subtype" : "the supertype");
 }
 
+// Whether `sub` definitely isn't a subtype of `super`, whatever their
+// capabilities are. Checking that first can avoid expensive ast_dup operations
+// in the viewpoint functions. If this check has no answer, the capabilities can
+// still make the full check fail, so the caller goes on with that. In the
+// second run, no answer counts as a failure.
+static bool fails_without_caps(ast_t* sub, ast_t* super, errorframe_t* errorf,
+  pass_opt_t* opt)
+{
+  stops_t before = stops_now();
+
+  if(is_x_sub_x(sub, super, CHECK_CAP_IGNORE, errorf, opt))
+    return false;
+
+  if(second_run || !stopped_since(before))
+    return true;
+
+  stops_restore(before);
+  return false;
+}
+
 static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
@@ -4275,11 +4440,7 @@ static bool is_x_sub_arrow(ast_t* sub, ast_t* super,
     return is_x_sub_x(sub, ast_childidx(super, 1), CHECK_CAP_IGNORE,
       errorf, opt);
 
-  // If checking for subtype while ignoring the cap fails, then there's no way
-  // that it will succeed as a subtype when taking the cap into account.
-  // Failing fast can avoid expensive ast_dup operations in viewpoint functions.
-  if(!is_x_sub_x(sub, ast_childidx(super, 1), CHECK_CAP_IGNORE, errorf,
-    opt))
+  if(fails_without_caps(sub, ast_childidx(super, 1), errorf, opt))
     return false;
 
   if(is_check_cap_constraint(check_cap))
@@ -4699,11 +4860,7 @@ static bool is_typeparam_sub_arrow(ast_t* sub, ast_t* super,
     return is_typeparam_sub_x(sub, ast_childidx(super, 1), CHECK_CAP_IGNORE,
       errorf, opt);
 
-  // If checking for subtype while ignoring the cap fails, then there's no way
-  // that it will succeed as a subtype when taking the cap into account.
-  // Failing fast can avoid expensive ast_dup operations in viewpoint functions.
-  if(!is_typeparam_sub_x(sub, ast_childidx(super, 1), CHECK_CAP_IGNORE, errorf,
-    opt))
+  if(fails_without_caps(sub, ast_childidx(super, 1), errorf, opt))
     return false;
 
   // forall k' in k . A k' <: lowerbound(T1->T2 {A k |-> A k'})
@@ -4887,11 +5044,8 @@ static bool arrow_caps_meet_constraint(ast_t* arrow, token_id super_cap,
 static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
   check_cap_t check_cap, errorframe_t* errorf, pass_opt_t* opt)
 {
-  // If checking for subtype while ignoring the cap fails, then there's no way
-  // that it will succeed as a subtype when taking the cap into account.
-  // Failing fast can avoid expensive ast_dup operations in viewpoint functions.
   if((check_cap != CHECK_CAP_IGNORE) &&
-    !is_x_sub_x(ast_childidx(sub, 1), super, CHECK_CAP_IGNORE, errorf, opt))
+    fails_without_caps(ast_childidx(sub, 1), super, errorf, opt))
     return false;
 
   // upperbound(T1->T2) <: N k
@@ -4912,16 +5066,18 @@ static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
     return false;
   }
 
-  bool ok = is_x_sub_x(sub_upper, super, check_cap, errorf, opt);
+  parts_check_t check = parts_check_start();
+  bool go_on = parts_check_add(&check, is_x_sub_x(sub_upper, super, check_cap,
+    errorf, opt));
 
   if(owned)
     ast_free_unattached(sub_upper);
 
-  if(ok && is_check_cap_constraint(check_cap) &&
+  if(go_on && is_check_cap_constraint(check_cap) &&
     !arrow_caps_meet_constraint(sub, type_cap(super), type_eph(super),
       check_cap, opt))
   {
-    ok = false;
+    parts_check_add(&check, false);
 
     if(errorf != NULL)
     {
@@ -4932,10 +5088,10 @@ static bool is_arrow_sub_nominal(ast_t* sub, ast_t* super,
     }
   }
 
-  if(!ok)
+  if(!check.ok)
     arrow_downgrade_note(errorf, sub, sub, "the subtype", opt);
 
-  return ok;
+  return check.ok;
 }
 
 static bool is_arrow_sub_typeparam(ast_t* sub, ast_t* super,
@@ -4946,10 +5102,7 @@ static bool is_arrow_sub_typeparam(ast_t* sub, ast_t* super,
     return is_x_sub_x(ast_childidx(sub, 1), super, CHECK_CAP_IGNORE, errorf,
       opt);
 
-  // If checking for subtype while ignoring the cap fails, then there's no way
-  // that it will succeed as a subtype when taking the cap into account.
-  // Failing fast can avoid expensive ast_dup operations in viewpoint functions.
-  if(!is_x_sub_x(ast_childidx(sub, 1), super, CHECK_CAP_IGNORE, errorf, opt))
+  if(fails_without_caps(ast_childidx(sub, 1), super, errorf, opt))
     return false;
 
   // forall k' in k . T1->T2 {A k |-> A k'} <: A k'
@@ -4985,11 +5138,8 @@ static bool is_arrow_sub_arrow(ast_t* sub, ast_t* super, check_cap_t check_cap,
     return is_x_sub_x(ast_childidx(sub, 1), ast_childidx(super, 1),
       CHECK_CAP_IGNORE, errorf, opt);
 
-  // If checking for subtype while ignoring the cap fails, then there's no way
-  // that it will succeed as a subtype when taking the cap into account.
-  // Failing fast can avoid expensive ast_dup operations in viewpoint functions.
-  if(!is_x_sub_x(ast_childidx(sub, 1), ast_childidx(super, 1), CHECK_CAP_IGNORE,
-    errorf, opt))
+  if(fails_without_caps(ast_childidx(sub, 1), ast_childidx(super, 1), errorf,
+    opt))
     return false;
 
   // S = this | A {#read, #send, #share, #any}
@@ -5165,7 +5315,22 @@ static __pony_thread_local bool dontcare_exact = false;
 
 static __pony_thread_local bool in_provides_retry = false;
 
-// How many checks is_x_sub_x has pushed onto the subtype assumption stack.
+// Whether a check that the caller asked for is in progress. The checks that it
+// makes on the way are parts of it.
+static __pony_thread_local bool top_level_active = false;
+
+// See SUBTYPE_EXTRA_CHECKS. needs_too_much is set once the check has gone over
+// a limit.
+static __pony_thread_local bool needs_too_much = false;
+static __pony_thread_local size_t extra_checks = 0;
+
+// Whether the recursion-divergence guard has stopped a part of the check in
+// progress, even if the check didn't need that part in the end. A stop on a
+// chain that goes into a non-monotone check boundary doesn't count.
+static __pony_thread_local bool stopped_a_part = false;
+
+// How many checks is_part_sub_part has pushed onto the subtype assumption
+// stack.
 static __pony_thread_local size_t subtype_pushes = 0;
 
 // Active non-monotone check boundary depth on TYPE_ASSUME_SUBTYPE. Assumptions
@@ -5177,12 +5342,23 @@ static __pony_thread_local size_t non_monotone_floor = 0;
 // appear in subtype queries.
 static __pony_thread_local size_t temp_typeparam_depth = 0;
 
-static bool is_unattached_ast(ast_t* node)
+// Whether the type parameter goes away before the program does. The renamed
+// copies that the program keeps aren't in its tree either
+// (program_alpha_typeparam).
+static bool is_temp_typeparam(ast_t* def)
 {
-  while((node != NULL) && (ast_id(node) != TK_PROGRAM))
-    node = ast_parent(node);
+  // The program's renamed copy has no parent, and its data is itself. Don't
+  // look up any other temporary one, because the scope above it can be freed
+  // already.
+  if((ast_parent(def) == NULL) && (ast_data(def) == def))
+    return program_alpha_origin(def) == NULL;
 
-  return node == NULL;
+  ast_t* top = def;
+
+  while((top != NULL) && (ast_id(top) != TK_PROGRAM))
+    top = ast_parent(top);
+
+  return top == NULL;
 }
 
 static bool type_mentions_temp_typeparam(ast_t* type)
@@ -5194,7 +5370,7 @@ static bool type_mentions_temp_typeparam(ast_t* type)
   {
     ast_t* def = (ast_t*)ast_data(type);
 
-    if((def != NULL) && is_unattached_ast(def))
+    if((def != NULL) && is_temp_typeparam(def))
       return true;
   }
 
@@ -5216,6 +5392,7 @@ static void subtype_record_guard_stop(void)
 static void subtype_record_expansive_stop(void)
 {
   expansive_guard_stops++;
+  stopped_a_part = true;
   subtype_cache_subtree_poisoned_set(true);
 }
 
@@ -5264,6 +5441,12 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.subtree_poisoned = subtype_cache_subtree_poisoned_get();
   saved.dontcare_exact = dontcare_exact;
   saved.in_provides_retry = in_provides_retry;
+  saved.top_level_active = top_level_active;
+  saved.second_run = second_run;
+  saved.short_checks = short_checks;
+  saved.needs_too_much = needs_too_much;
+  saved.extra_checks = extra_checks;
+  saved.stopped_a_part = stopped_a_part;
   saved.comparing_methods = opt->check.comparing_methods;
 
   subtype_cache_clear();
@@ -5278,6 +5461,9 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   subtype_cache_subtree_poisoned_set(false);
   dontcare_exact = false;
   in_provides_retry = false;
+  top_level_active = false;
+  second_run = false;
+  short_checks = false;
   opt->check.comparing_methods = false;
   return saved;
 }
@@ -5298,6 +5484,12 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   subtype_cache_subtree_poisoned_set(saved.subtree_poisoned);
   dontcare_exact = saved.dontcare_exact;
   in_provides_retry = saved.in_provides_retry;
+  top_level_active = saved.top_level_active;
+  second_run = saved.second_run;
+  short_checks = saved.short_checks;
+  needs_too_much = saved.needs_too_much;
+  extra_checks = saved.extra_checks;
+  stopped_a_part = saved.stopped_a_part;
   opt->check.comparing_methods = saved.comparing_methods;
 }
 
@@ -5406,11 +5598,7 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
   return false;
 }
 
-// SUBTYPE_SAME_DEF_LIMIT (subtype.h) bounds how many active assumptions with
-// the same definitions that differ in more than capabilities can stack before
-// the recursion-divergence guard stops the check; see is_x_sub_x.
-
-// The bits of is_x_sub_x's cache mode: the check kind, whether
+// The bits of is_part_sub_part's cache mode: the check kind, whether
 // guard_failures_are_stops is set, whether `this` can be ref, and whether
 // is_subtype_exact_dontcare is running. The cache mode is also the tag of each
 // subtype assumption, apart from the structure assumptions below.
@@ -5429,6 +5617,29 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
 // reuse it. Without that, a chain of interfaces with iftype guards takes
 // exponential time.
 #define REFUTED_TAG_STOPPED 0x200
+
+// Added to the cache mode to tag a pair whose errors have been reported. The
+// tags of a pair that has no answer have a bit for the reason too:
+// REFUTED_TAG_EXPANSIVE if only the recursion-divergence guard stopped it, and
+// REFUTED_TAG_STOPPED otherwise.
+#define REFUTED_TAG_EXPLAINED 0x400
+#define REFUTED_TAG_EXPANSIVE 0x800
+
+// Added to the cache mode to tag a kept answer of a check that had only the
+// second run (see short_checks).
+#define KEPT_TAG_SHORT 0x1000
+
+static uint8_t get_cache_mode(check_cap_t check_cap, pass_opt_t* opt)
+{
+  pony_assert((uint8_t)check_cap <= CACHE_MODE_CHECK_CAP);
+
+  // The cast on the whole expression keeps gcc 10's -Wconversion from reporting
+  // the int that | produces.
+  return (uint8_t)((uint8_t)check_cap |
+    (dontcare_exact ? CACHE_MODE_DONTCARE_EXACT : 0) |
+    (guard_failures_are_stops ? CACHE_MODE_GUARD_STOPS : 0) |
+    (viewpoint_this_can_be_ref(opt) ? CACHE_MODE_THIS_CAN_BE_REF : 0));
+}
 
 // Whether the subtype check of two nominal types is a capability comparison
 // together with a check of the structure that ignores both capabilities and
@@ -5516,9 +5727,14 @@ void subtype_append_provided(ast_t* type, ast_t* list, pass_opt_t* opt)
 // interface.
 static bool provides_retry_applies(ast_t* sub, ast_t* super, pass_opt_t* opt)
 {
-  if(in_provides_retry || (ast_id(sub) != TK_NOMINAL) ||
-    (ast_id(super) != TK_NOMINAL) ||
-    (ast_id((ast_t*)ast_data(super)) != TK_INTERFACE) || is_bare(sub, opt))
+  if(in_provides_retry || (ast_id(super) != TK_NOMINAL) ||
+    (ast_id((ast_t*)ast_data(super)) != TK_INTERFACE))
+    return false;
+
+  if(ast_id(sub) == TK_ISECTTYPE)
+    return true;
+
+  if((ast_id(sub) != TK_NOMINAL) || is_bare(sub, opt))
     return false;
 
   ast_t* def = (ast_t*)ast_data(sub);
@@ -5538,54 +5754,302 @@ static bool provides_retry_applies(ast_t* sub, ast_t* super, pass_opt_t* opt)
   return false;
 }
 
-// Whether sub is a subtype of super through the types sub lists after `is`,
-// directly or through another listed type, alone or together. expr_provides
-// (expr/reference.c) checks that sub's definition is a subtype of each listed
-// type, for any type arguments that meet its constraints, so a proof here
-// holds for every instantiation.
+// Appends to `all` the types that `type` lists after `is`, directly or through
+// another listed type, with the capability of `type`. A struct isn't a subtype
+// of the types it lists.
+static void append_provided_as(ast_t* type, ast_t* all, pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = counted_unfold(type);
+
+    if(unfolded != NULL)
+      append_provided_as(unfolded, all, opt);
+
+    ast_free_unattached(unfolded);
+    return;
+  }
+
+  if(ast_id(type) == TK_ISECTTYPE)
+  {
+    for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      append_provided_as(m, all, opt);
+
+    return;
+  }
+
+  if((ast_id(type) != TK_NOMINAL) ||
+    (ast_id((ast_t*)ast_data(type)) == TK_STRUCT))
+    return;
+
+  ast_t* provided = ast_from(type, TK_ISECTTYPE);
+  subtype_append_provided(type, provided, opt);
+
+  for(ast_t* p = ast_child(provided); p != NULL; p = ast_sibling(p))
+    ast_append(all, set_start_cap_and_ephemeral(p, type_cap(type),
+      type_eph(type)));
+
+  ast_free_unattached(provided);
+}
+
+// Whether sub is a subtype of super through the types that sub, or a member of
+// the intersection sub, lists after `is`, directly or through another listed
+// type, alone or together. expr_provides (expr/reference.c) checks that a
+// definition is a subtype of each type it lists, for any type arguments that
+// meet its constraints, so a proof here holds for every instantiation.
 static bool is_sub_through_provides(ast_t* sub, ast_t* super,
   check_cap_t check_cap, pass_opt_t* opt)
 {
-  ast_t* provided = ast_from(sub, TK_ISECTTYPE);
-  subtype_append_provided(sub, provided, opt);
-  token_id cap = type_cap(sub);
-  token_id eph = type_eph(sub);
-  size_t saved_exp = expansive_guard_stops;
-  size_t saved_nm = non_monotone_guard_stops;
+  stops_t before = stops_now();
+  ast_t* all = ast_from(sub, TK_ISECTTYPE);
+  size_t checked = 1;
   bool ok = false;
   in_provides_retry = true;
 
-  for(ast_t* p = ast_child(provided); (p != NULL) && !ok; p = ast_sibling(p))
+  if(ast_id(sub) == TK_ISECTTYPE)
   {
-    ast_t* r_p = set_start_cap_and_ephemeral(p, cap, eph);
-    ok = is_x_sub_x(r_p, super, check_cap, NULL, opt);
-    ast_free_unattached(r_p);
+    checked = ast_childcount(sub);
+
+    // Every value of an intersection is also a value of each type that a member
+    // lists, so those count as members too.
+    for(ast_t* m = ast_child(sub); m != NULL; m = ast_sibling(m))
+    {
+      ast_append(all, m);
+      append_provided_as(m, all, opt);
+    }
+  } else {
+    append_provided_as(sub, all, opt);
+
+    for(ast_t* p = ast_child(all); (p != NULL) && !ok; p = ast_sibling(p))
+      ok = is_x_sub_x(p, super, check_cap, NULL, opt);
   }
 
-  if(!ok && (ast_childcount(provided) > 1))
-  {
-    ast_t* all = ast_from(sub, TK_ISECTTYPE);
-
-    for(ast_t* p = ast_child(provided); p != NULL; p = ast_sibling(p))
-      ast_append(all, set_start_cap_and_ephemeral(p, cap, eph));
-
-    ok = is_x_sub_x(all, super, check_cap, NULL, opt);
-    ast_free_unattached(all);
-  }
+  // The guard counts every intersection as the same definition, so it would
+  // stop this check before it starts.
+  if(!ok && (ast_childcount(all) > checked))
+    ok = is_x_sub_x_impl(all, super, check_cap, NULL, opt);
 
   if(ok)
-  {
-    expansive_guard_stops = saved_exp;
-    non_monotone_guard_stops = saved_nm;
-  }
+    stops_restore(before);
 
   in_provides_retry = false;
-  ast_free_unattached(provided);
+  ast_free_unattached(all);
+  return ok;
+}
+
+// Whether a type is a class, struct, primitive or actor, and so is each type in
+// its type arguments.
+static bool has_only_entities(ast_t* type)
+{
+  if(ast_id(type) != TK_NOMINAL)
+    return false;
+
+  switch(ast_id((ast_t*)ast_data(type)))
+  {
+    case TK_PRIMITIVE:
+    case TK_STRUCT:
+    case TK_CLASS:
+    case TK_ACTOR:
+      break;
+
+    default:
+      return false;
+  }
+
+  for(ast_t* arg = ast_child(ast_childidx(type, 2)); arg != NULL;
+    arg = ast_sibling(arg))
+  {
+    if(!has_only_entities(arg))
+      return false;
+  }
+
+  return true;
+}
+
+// How many times the types of a pair can grow before the recursion-divergence
+// guard stops. In a finite chain, a type argument can move from each type
+// parameter to the next one and grow on the way, so types with more parameters
+// can grow more often.
+static size_t growth_limit(ast_t* sub, ast_t* super)
+{
+  size_t limit = SUBTYPE_GROWTH_LIMIT;
+  size_t params = ast_childcount(ast_childidx(super, 2));
+
+  if(params > limit)
+    limit = params;
+
+  if(ast_id(sub) == TK_NOMINAL)
+  {
+    params = ast_childcount(ast_childidx(sub, 2));
+    return (params > limit) ? params : limit;
+  }
+
+  for(ast_t* child = ast_child(sub); child != NULL; child = ast_sibling(child))
+  {
+    if(ast_id(child) == TK_NOMINAL)
+    {
+      params = ast_childcount(ast_childidx(child, 2));
+
+      if(params > limit)
+        limit = params;
+    }
+  }
+
+  return limit;
+}
+
+// Whether the recursion-divergence guard stops the check of (sub, super), the
+// newest pair on the assumption stack.
+static bool guard_stops_pair(ast_t* sub, ast_t* super)
+{
+  // After a part without an answer, the check mostly goes on to find a part
+  // that definitely fails, and that can take exponentially long.
+  bool counted = stopped_a_part && !second_run;
+
+  if(counted)
+  {
+    extra_checks++;
+
+    if(extra_checks > SUBTYPE_EXTRA_CHECKS)
+      needs_too_much = true;
+  }
+
+  size_t different = 0;
+  size_t size = 0;
+  size_t nesting = 0;
+  size_t growth = type_assume_growth(TYPE_ASSUME_SUBTYPE, &different, &size,
+    &nesting);
+
+  // Even a check that has gone over a limit compares a pair that isn't inside a
+  // check of the same definitions, because that can show that two unrelated
+  // types definitely fail. There can be exponentially many of those too, so the
+  // same count has a second limit for them.
+  if(needs_too_much && (extra_checks > SUBTYPE_OTHER_CHECKS))
+    return true;
+
+  if(different < (needs_too_much ? 1 : SUBTYPE_GROWTH_LIMIT))
+    return false;
+
+  if(second_run || needs_too_much || (growth >= growth_limit(sub, super)))
+    return true;
+
+  if(!counted)
+    extra_checks++;
+
+  needs_too_much = (extra_checks > SUBTYPE_EXTRA_CHECKS) ||
+    (different > SUBTYPE_CHAIN_LIMIT) || (size > SUBTYPE_SIZE_LIMIT) ||
+    ((check_depth + nesting) > SUBTYPE_DEPTH_LIMIT);
+  return needs_too_much;
+}
+
+static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  bool replaces_this, errorframe_t* errorf, pass_opt_t* opt);
+
+// One run of a check that the caller asked for.
+static bool run_check(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  bool second, errorframe_t* errorf, pass_opt_t* opt)
+{
+  second_run = second;
+  needs_too_much = false;
+  extra_checks = 0;
+  stopped_a_part = false;
+  run_parts = 0;
+  bool ok = is_part_sub_part(sub, super, check_cap, false, errorf, opt);
+  second_run = false;
+  return ok;
+}
+
+// A check without an answer runs a second time, and then the guard stops each
+// pair that is inside SUBTYPE_GROWTH_LIMIT others, whether the types grow or
+// not. That can still give an answer. The first run can go past a pair that is
+// a subtype through its provides list, and stop further on. It can also go over
+// a limit, or get to an iftype guard that the second run stops before. The
+// second run ends at the first part that fails, because going on takes
+// exponentially long for some types.
+//
+// The errors come from a run of their own, which repeats the last one. The
+// others can use everything that they have already found out.
+//
+// `replaces_this` is for a part of a check: whether the two types are the
+// newest pair on the assumption stack with a capability in place of `this`. The
+// guard doesn't count that as another step.
+static bool check_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  bool replaces_this, errorframe_t* errorf, pass_opt_t* opt)
+{
+  if(top_level_active)
+  {
+    check_depth++;
+    run_parts++;
+    bool ok = is_part_sub_part(sub, super, check_cap, replaces_this, errorf,
+      opt);
+    check_depth--;
+    return ok;
+  }
+
+  bool can_keep = subtype_kept_active() && (errorf == NULL) &&
+    (check_depth == 0) && (super != NULL);
+  int tag = get_cache_mode(check_cap, opt) |
+    (short_checks ? KEPT_TAG_SHORT : 0);
+
+  subtype_kept_t kept = {false, false, false};
+
+  if(can_keep && subtype_kept_has_defs(sub, super) &&
+    !type_mentions_temp_typeparam(sub) &&
+    !type_mentions_temp_typeparam(super) &&
+    subtype_kept_get(sub, super, tag, &kept))
+  {
+    if(kept.expansive)
+      subtype_record_expansive_stop();
+
+    if(kept.other)
+      subtype_record_guard_stop();
+
+    return kept.ok;
+  }
+
+  stops_t before = stops_now();
+  top_level_active = true;
+  bool second = short_checks;
+  bool ok = run_check(sub, super, check_cap, second, NULL, opt);
+  size_t parts = run_parts;
+
+  if(!ok && !second && stopped_since(before))
+  {
+    stops_restore(before);
+    second = true;
+    ok = run_check(sub, super, check_cap, true, NULL, opt);
+    parts += run_parts;
+  }
+
+  if(!ok && (errorf != NULL))
+  {
+    stops_t after = stops_now();
+    stops_restore(before);
+    run_check(sub, super, check_cap, second, errorf, opt);
+    stops_restore(after);
+  }
+
+  if(can_keep && subtype_kept_wants(parts) &&
+    !type_mentions_temp_typeparam(sub) && !type_mentions_temp_typeparam(super))
+  {
+    kept.ok = ok;
+    kept.expansive = !ok && (expansive_guard_stops != before.expansive);
+    kept.other = !ok && (non_monotone_guard_stops != before.non_monotone);
+    subtype_kept_add(sub, super, tag, kept);
+  }
+
+  top_level_active = false;
   return ok;
 }
 
 static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   errorframe_t* errorf, pass_opt_t* opt)
+{
+  return check_x_sub_x(sub, super, check_cap, false, errorf, opt);
+}
+
+static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
+  bool replaces_this, errorframe_t* errorf, pass_opt_t* opt)
 {
   pony_assert(sub != NULL);
 
@@ -5615,7 +6079,7 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   //      a. Conditional entries are only consulted when stack.len
   //         > 0 (gated at the call site below; see also
   //         subtype_cache_lookup's docstring).
-  //      b. Every is_x_sub_x entry at my_depth == 0 clears the
+  //      b. Every is_part_sub_part entry at my_depth == 0 clears the
   //         cache before any lookup. After the depth-0 frame that
   //         owns a conditional entry pops (stack returns to
   //         empty), the next user-level subtype call must enter at
@@ -5638,13 +6102,11 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
   //    stale entry could collide with a same-address-but-different-
   //    def query in a later call.
   //
-  // Cost is O(cache_size) — free entries, destroy and re-create the
-  // hashmap (see subtype_cache_clear for the exact mechanics). Cache
-  // size is bounded by one top-level call's working set, and the
-  // clear runs at most once per user-level subtype call. No
-  // explicit "exit" hook is needed: stale entries can linger if a
-  // thread does no further is_x_sub_x calls, but they cause no
-  // correctness issue, and any heap-spilled fingerprint storage is
+  // Cost is O(cache_size) — free entries, destroy and re-create the hashmap
+  // (see subtype_cache_clear for the exact mechanics). Cache size is bounded by
+  // one top-level call's working set. No explicit "exit" hook is needed: stale
+  // entries can linger if a thread does no further is_x_sub_x calls, but they
+  // cause no correctness issue, and any heap-spilled fingerprint storage is
   // reclaimed at the next clear.
   if(my_depth == 0)
   {
@@ -5652,26 +6114,12 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     type_assume_check_reset(TYPE_ASSUME_SUBTYPE);
   }
 
-  pony_assert((uint8_t)check_cap <= CACHE_MODE_CHECK_CAP);
   // Where `this` can't be ref, a `this->` type has fewer cases, so a cached
-  // result depends on whether `this` can be ref. The cast on the whole
-  // expression keeps gcc 10's -Wconversion from reporting the int that |
-  // produces.
-  uint8_t cache_mode =
-    (uint8_t)((uint8_t)check_cap |
-      (dontcare_exact ? CACHE_MODE_DONTCARE_EXACT : 0) |
-      (guard_failures_are_stops ? CACHE_MODE_GUARD_STOPS : 0) |
-      (viewpoint_this_can_be_ref(opt) ? CACHE_MODE_THIS_CAN_BE_REF : 0));
+  // result depends on whether `this` can be ref.
+  uint8_t cache_mode = get_cache_mode(check_cap, opt);
 
-  // Skip the cache when the caller is collecting diagnostics. Two
-  // reasons gate this together:
-  //   (1) Correctness: a cache hit would short-circuit the recursion
-  //       and skip the side-effect of emitting error frames. Callers
-  //       passing errorf need the frames, not just the bool answer.
-  //   (2) Perf: the errorf-bearing path dominates the typechecker
-  //       workload but is absent from the reach pass that drives the
-  //       SCC compile-time DoS the cache exists to fix. Bypassing
-  //       costs nothing on the path the cache is meant to help.
+  // Skip the cache when the caller is collecting diagnostics. A cache hit
+  // would skip the error frames of the recursion, and the caller needs those.
   //
   // Also skip the cache at shallow recursion depths. The cache's
   // fingerprinting walks the AST and hashes it on every lookup and
@@ -5704,6 +6152,14 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
       return hit.result;
     }
   }
+
+  // Two types that are made only of classes, structs, primitives and actors,
+  // and that differ in more than capabilities, are never related. A check level
+  // by level takes time that grows with the depth of the types, and reach
+  // compares many deep ones. A bare type is a subtype of Pointer[None].
+  if((errorf == NULL) && has_only_entities(super) && has_only_entities(sub) &&
+    !is_pointer(super) && !type_assume_same(sub, super, false))
+    return false;
 
   // Fast syntactic interface reflexivity (design/PONY_LANGUAGE_DESIGN.md):
   // succeeds without recursion even inside a non-monotone check boundary.
@@ -5741,6 +6197,9 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     || isect_iface;
 
   bool entered = false;
+  bool structural = false;
+  int tag = 0;
+
   if(guard)
   {
     // Non-monotone check boundary: a query matching an active assumption below
@@ -5775,16 +6234,42 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
     // cycle on it still compares the query's capabilities. Assuming the
     // structure once, not once for each capability and check kind, keeps a
     // recursive interface's check from trying every order of them.
-    bool structural = is_capless_assumption(sub, super, opt);
-    int tag = structural ?
+    structural = is_capless_assumption(sub, super, opt);
+    tag = structural ?
       (ASSUME_TAG_CAPLESS | (cache_mode &
         (CACHE_MODE_THIS_CAN_BE_REF | CACHE_MODE_DONTCARE_EXACT |
           CACHE_MODE_GUARD_STOPS))) :
       cache_mode;
 
-    // A call that reports errors or mentions temporary type parameters doesn't
-    // use refuted pairs.
+    // A call that mentions temporary type parameters doesn't use refuted pairs.
+    // One that reports errors gives all of the reasons for each pair each time,
+    // except deep in the check, where the same pair can come up exponentially
+    // often.
     bool use_refuted = (errorf == NULL) && !mentions_temp;
+
+    if((errorf != NULL) && !mentions_temp && (my_depth >= 8))
+    {
+      const int explained = cache_mode | REFUTED_TAG_EXPLAINED;
+      bool expansive = type_assume_refuted(TYPE_ASSUME_SUBTYPE, sub, super,
+        explained | REFUTED_TAG_EXPANSIVE);
+      bool stopped = type_assume_refuted(TYPE_ASSUME_SUBTYPE, sub, super,
+        explained | REFUTED_TAG_STOPPED);
+
+      if(expansive || stopped ||
+        type_assume_refuted(TYPE_ASSUME_SUBTYPE, sub, super, explained))
+      {
+        ast_error_frame(errorf, sub, "%s is not a subtype of %s",
+          ast_print_type(sub, opt->strtab),
+          ast_print_type(super, opt->strtab));
+
+        if(expansive)
+          subtype_record_expansive_stop();
+        else if(stopped)
+          subtype_record_guard_stop();
+
+        return false;
+      }
+    }
 
     if(guard_failures_are_stops && use_refuted &&
       type_assume_refuted(TYPE_ASSUME_SUBTYPE, sub, super,
@@ -5821,60 +6306,43 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
       return true;
     }
 
-    // Recursion-divergence guard for drifting same-def chains
-    // (ponylang/ponyc#1216). Recursive generic interfaces such as
+    // Recursion-divergence guard (ponylang/ponyc#1216). Recursive generic
+    // interfaces such as
     //
     //     interface Iter[A]
     //       fun enum[B](): Iter[(B, A)] => this
     //
-    // produce subtype queries where every level shares the same def
-    // pair (Iter, Iter) but has strictly larger typeargs at each step
-    // (Iter[A] <: Iter[(B, A)], then Iter[(B', A)] <: Iter[(B', (B, A))],
-    // ...). Drifting typeargs never match earlier entries, so cycle
-    // detection cannot end the chain. Without a divergence bound the
-    // recursion grows without limit.
+    // produce subtype queries where every level has the same definitions and
+    // larger type arguments (Iter[A] <: Iter[(B, A)], then Iter[(B', A)] <:
+    // Iter[(B', (B, A))], ...). No query matches an earlier one, so cycle
+    // detection cannot end the chain.
     //
-    // When the new query is a (NOMINAL, NOMINAL) pair, or an intersection
-    // against an interface, that matched no assumption, and the stack holds
-    // SAME_DEF_LIMIT checks with the same definitions that differ from it, in
-    // either order, in more than capabilities, bail with `false` rather than
-    // check it (type_assume_drift_count). All intersections against one
-    // interface count as having the same definitions: type arguments
-    // substituted into an intersection's members can change which definitions
-    // it refers to at every step. Ancestors that differ from the query only in
-    // capabilities, or are the query reversed, as checking an invariant type
-    // argument makes them, are finitely many and aren't counted.
+    // A chain that only moves type arguments around, such as a rotation, is
+    // finite, and it has to go on until it closes. So the first run of a check
+    // stops when the types have grown growth_limit times, or when the check
+    // goes over a limit (SUBTYPE_EXTRA_CHECKS). The second run stops earlier
+    // (see check_x_sub_x).
     //
-    // Chains with the same definitions can also be finite but long, such as
-    // ones through a rotation of the type arguments, and each union
-    // alternative on the way tries the chain again, so the limit keeps their
-    // time and their C stack in bounds.
-    //
-    // Returning true when the type arguments differ would be unsound, so
-    // the guard's answer is `false`, unless the drifting type is a subtype
-    // through the types it lists after `is` (is_sub_through_provides). The
-    // values checked at the stopped pair are instances of that drifting type,
-    // which reach places the same way. The guard doesn't try that route for
-    // a check above it: there the values can be other types that reach can't
-    // place (ponylang/ponyc#7653). The guard's `false` is marked as poisoned,
-    // so nothing caches it or records it as refuted (REFUTED_TAG_STOPPED
-    // records it as a stop), and counted in expansive_guard_stops or
-    // non_monotone_guard_stops.
+    // Returning true would be unsound, so the guard's answer is `false`, unless
+    // the growing type is a subtype through the types it lists after `is`
+    // (is_sub_through_provides). The guard's `false` means that the check has
+    // no answer. It is marked as poisoned, so nothing caches it or records it
+    // as refuted (REFUTED_TAG_STOPPED records it as a stop), and counted in
+    // expansive_guard_stops or non_monotone_guard_stops.
     //
     // The four call sites in is_reified_fun_sub_fun (covariant result
     // for TK_NEW and TK_FUN/TK_BE, contravariant type-parameter
     // constraints, contravariant parameter types) are the recursions
     // that drive this divergence on recursive generic interfaces; if
     // those change, revisit this guard.
-    //
-    // SUBTYPE_SAME_DEF_LIMIT is 4: a rotation through four orders of type
-    // arguments closes under it, and a higher limit multiplies the time a
-    // chain takes through union alternatives and the C stack it takes.
     if(((ast_id(sub) == TK_NOMINAL) && (ast_id(super) == TK_NOMINAL)) ||
       isect_iface)
     {
-      if(type_assume_drift_count(TYPE_ASSUME_SUBTYPE, sub, super) >=
-        SUBTYPE_SAME_DEF_LIMIT)
+      if(replaces_this)
+      {
+        type_assume_dont_count(TYPE_ASSUME_SUBTYPE);
+      }
+      else if(guard_stops_pair(sub, super))
       {
         bool crosses_floor = (non_monotone_floor > 0) &&
           type_assume_drift_crosses_floor(TYPE_ASSUME_SUBTYPE, sub, super,
@@ -5892,12 +6360,11 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
         if(errorf != NULL)
         {
           ast_error_frame(errorf, sub,
-            "%s is not a subtype of %s: the check is nested inside at least "
-            "%zu checks with the same definitions and different type "
-            "arguments or members, so the recursion-divergence guard stopped "
-            "the recursion (ponylang/ponyc#1216).",
+            "%s is not a subtype of %s: comparing their methods never ends or "
+            "takes too many steps, so the recursion-divergence guard stopped "
+            "it (ponylang/ponyc#1216).",
             ast_print_type(sub, opt->strtab),
-            ast_print_type(super, opt->strtab), (size_t)SUBTYPE_SAME_DEF_LIMIT);
+            ast_print_type(super, opt->strtab));
         }
 
         if(crosses_floor)
@@ -5956,19 +6423,34 @@ static bool is_x_sub_x(ast_t* sub, ast_t* super, check_cap_t check_cap,
       type_assume_proven_settle(TYPE_ASSUME_SUBTYPE, proven_mark,
         (int)my_depth, rests_on);
       type_assume_leave_proven(TYPE_ASSUME_SUBTYPE, rests_on);
-    } else if(!my_poisoned) {
-      // It failed while assuming the checks in progress hold, so it fails
-      // without them too: it stays refuted for the rest of the top-level
-      // check. The answer depends on the pair and the whole cache mode,
-      // check kind included even for a structure assumption, whose
-      // capability comparison uses it. A poisoned failure is a conservative
-      // answer, not a refutation.
-      type_assume_leave_refuted(TYPE_ASSUME_SUBTYPE, cache_mode);
-    } else if(guard_failures_are_stops) {
-      type_assume_leave_refuted(TYPE_ASSUME_SUBTYPE,
-        cache_mode | REFUTED_TAG_STOPPED);
     } else {
-      type_assume_leave(TYPE_ASSUME_SUBTYPE);
+      if(errorf != NULL)
+      {
+        int reason = 0;
+
+        if(my_poisoned)
+          reason = (non_monotone_guard_stops == saved_nm) ?
+            REFUTED_TAG_EXPANSIVE : REFUTED_TAG_STOPPED;
+
+        type_assume_note_refuted(TYPE_ASSUME_SUBTYPE,
+          cache_mode | REFUTED_TAG_EXPLAINED | reason);
+      }
+
+      // The pair failed while assuming that the checks in progress hold, so it
+      // fails without them too: it stays refuted for the rest of the top-level
+      // check. The answer depends on the pair and the whole cache mode, check
+      // kind included even for a structure assumption, whose capability
+      // comparison uses it. A poisoned failure is a conservative answer, not a
+      // refutation. A check that reports errors can come to a refuted pair
+      // again.
+      if(my_poisoned && guard_failures_are_stops)
+        type_assume_leave_refuted(TYPE_ASSUME_SUBTYPE,
+          cache_mode | REFUTED_TAG_STOPPED);
+      else if(my_poisoned || ((errorf != NULL) &&
+        type_assume_refuted(TYPE_ASSUME_SUBTYPE, sub, super, cache_mode)))
+        type_assume_leave(TYPE_ASSUME_SUBTYPE);
+      else
+        type_assume_leave_refuted(TYPE_ASSUME_SUBTYPE, cache_mode);
     }
   }
 
@@ -6161,19 +6643,11 @@ bool is_subtype_noting_guard(ast_t* sub, ast_t* super, bool* guard_stopped,
     opt);
 }
 
-bool is_subtype_noting_expansive_guard(ast_t* sub, ast_t* super,
-  bool* expansive_only, pass_opt_t* opt)
+bool is_subtype_noting_stops(ast_t* sub, ast_t* super, bool* expansive,
+  bool* other, pass_opt_t* opt)
 {
-  size_t saved_exp = expansive_guard_stops;
-  size_t saved_nm = non_monotone_guard_stops;
-  bool saved_poisoned = subtype_cache_subtree_poisoned_get();
-  bool ok = is_x_sub_x(sub, super, CHECK_CAP_SUB, NULL, opt);
-  *expansive_only = !ok && (expansive_guard_stops != saved_exp) &&
-    (non_monotone_guard_stops == saved_nm);
-  expansive_guard_stops = saved_exp;
-  non_monotone_guard_stops = saved_nm;
-  subtype_cache_subtree_poisoned_set(saved_poisoned);
-  return ok;
+  return is_x_sub_x_noting_stops(sub, super, CHECK_CAP_SUB, expansive, other,
+    opt);
 }
 
 bool is_subtype_constraint_noting_guard(ast_t* sub, ast_t* super,
@@ -6227,6 +6701,15 @@ bool is_subtype_fun_ignore_concrete(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt)
 {
   return is_fun_sub_fun(sub, super, false, errorf, opt);
+}
+
+bool is_eqtype_short(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  bool saved = short_checks;
+  short_checks = true;
+  bool ok = is_eqtype(a, b, NULL, opt);
+  short_checks = saved;
+  return ok;
 }
 
 bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
@@ -6284,6 +6767,16 @@ bool is_eqtype(ast_t* a, ast_t* b, errorframe_t* errorf, pass_opt_t* opt)
   }
 
   return ab && ba;
+}
+
+bool is_eqtype_noting_guard(ast_t* a, ast_t* b, bool* guard_stopped,
+  pass_opt_t* opt)
+{
+  stops_t before = stops_now();
+  bool ok = is_eqtype(a, b, NULL, opt);
+  *guard_stopped = !ok && stopped_since(before);
+  stops_restore(before);
+  return ok;
 }
 
 bool is_sub_provides(ast_t* type, ast_t* provides, errorframe_t* errorf,
@@ -6645,12 +7138,15 @@ static bool guarantees_concrete(ast_t* type, ast_t* siblings,
       if(!guarantees_concrete(first, siblings, seen, opt))
         return false;
 
+      parts_check_t check = parts_check_start();
+
       for(ast_t* m = ast_sibling(first); m != NULL; m = ast_sibling(m))
       {
-        if(!is_eqtype(first, m, NULL, opt))
+        if(!parts_check_add(&check, is_eqtype(first, m, NULL, opt)))
           return false;
       }
-      return true;
+
+      return check.ok;
     }
 
     case TK_TYPEPARAMREF:

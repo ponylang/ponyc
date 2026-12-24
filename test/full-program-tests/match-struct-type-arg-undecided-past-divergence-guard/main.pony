@@ -1,16 +1,26 @@
-// Two and Three are one type, and so are S[Two] and S[Three]. The type checker
-// can't compare them, because it stops after a number of nested levels. So the
-// compiler can't decide whether the test for an S[Three] has to accept the type
-// descriptor of an S[Two], and this is an error.
+// Whether Two and Three are one type has no answer, because their type
+// arguments grow each time that their methods are compared. So the compiler
+// can't decide whether the test for an S[Three] has to accept the type
+// descriptor of an S[Two], and this is an error. HasTwo is only a type
+// argument. With an S[Two] that the program uses, the error comes before code
+// generation.
 
-class val A
-class val Box[T]
+class W[A]
 
-type Two is (A | Box[(A | Box[Two])])
-type Three is (A | Box[(A | Box[(A | Box[Three])])])
+interface GrowTwo[A]
+  fun f(): GrowTwo[W[A]]
+
+interface GrowThree[A]
+  fun f(): GrowThree[W[A]]
+
+type Two is GrowTwo[U8]
+type Three is GrowThree[U8]
 
 struct S[T]
   var n: U8 = 7
+
+class HasTwo
+  let s: S[Two] = S[Two]
 
 primitive P
   fun f(x: ((S[Three] ref, U8) | None)): String =>
@@ -23,4 +33,4 @@ primitive P
 actor Main
   new create(env: Env) =>
     env.out.print(P.f((S[Three], 1)))
-    env.out.print(S[Two].n.string())
+    env.out.print(Array[HasTwo].size().string())

@@ -50,19 +50,19 @@ typedef enum
  * defense in depth; once the legality pass was strengthened those
  * wrappers became unreachable and were removed.
  *
- * - **is_x_sub_x (subtype.c)** returns 'true', or, for an assumption
+ * - **is_part_sub_part (subtype.c)** returns 'true', or, for an assumption
  *   about a nominal type's structure alone, the query's capability
  *   comparison. Subtype is a greatest fixed point: assuming A <: B and
  *   showing all per-rule subgoals hold under that assumption gives A <: B
  *   by co-induction. That holds only for a query the assumption answers,
- *   so is_x_sub_x tags each assumption with its check's context. It also
+ *   so is_part_sub_part tags each assumption with its check's context. It also
  *   keeps the pairs it proves, and those it refutes, for the rest of a
  *   top-level check (type_assume_leave_proven, type_assume_leave_refuted).
- *   Carries a divergence guard (SAME_DEF_LIMIT in subtype.c) for drifting
- *   same-def chains on recursive generic interfaces, and on intersections
- *   checked against an interface (ponylang/ponyc#1216). If a future op
- *   is found to exhibit drifting same-def recursion, add an analogous
- *   guard at its entry point using type_assume_drift_count.
+ *   Carries a divergence guard (SUBTYPE_GROWTH_LIMIT in subtype.h) for chains
+ *   whose types keep growing on recursive generic interfaces, and on
+ *   intersections checked against an interface (ponylang/ponyc#1216). If a
+ *   future op is found to exhibit such chains, add an analogous guard at its
+ *   entry point using type_assume_growth.
  *
  * - **viewpoint_type (viewpoint.c)** returns ast_dup(r_type).
  *   Viewpoint adaptation of a self-referent value propagates the rhs
@@ -158,7 +158,7 @@ typedef enum
  * both sides, with aligned NULL slots. Semantic equivalence (is_eqtype) is
  * intentionally not used; see type_assume_same.
  *
- * Performance note. is_x_sub_x in subtype.c gates enter on a guard
+ * Performance note. is_part_sub_part in subtype.c gates enter on a guard
  * predicate (TK_TYPEALIASREF or both-TK_NOMINAL operands, or an
  * intersection against an interface) and only pays for the stack walk and
  * push on shapes that can actually form cycles. viewpoint_type in
@@ -182,8 +182,8 @@ typedef bool (*type_assume_implies_t)(ast_t* query_a, ast_t* query_b,
  * Enter that takes the context of the query and reports what it matched.
  *
  * A stored entry matches only a query with the same 'tag', the context the
- * operation's answer depends on beyond its two types, such as is_x_sub_x's
- * check kind. It matches when both sides are the same type
+ * operation's answer depends on beyond its two types, such as the check kind
+ * of is_part_sub_part. It matches when both sides are the same type
  * (type_assume_same with capabilities), or when 'implies' is non-NULL and
  * says the stored assumption answers the query.
  *
@@ -218,8 +218,8 @@ bool type_assume_hits_below_floor(type_assume_op_t op, ast_t* a, ast_t* b,
 
 /**
  * Whether any active assumption at stack index < floor has the same
- * definitions as '(a, b)' with differing structure (drifting cycle crossing
- * a non-monotone boundary).
+ * definitions as '(a, b)' with differing structure (a chain that crosses a
+ * non-monotone boundary).
  */
 bool type_assume_drift_crosses_floor(type_assume_op_t op, ast_t* a, ast_t* b,
   size_t floor);
@@ -277,8 +277,20 @@ void type_assume_restore_state(type_assume_op_t op, type_assume_saved_t saved);
 void type_assume_leave_refuted(type_assume_op_t op, int refute_tag);
 
 /**
- * Whether type_assume_leave_refuted recorded '(a, b)' under 'refute_tag'
- * earlier in the current check. This doesn't use 'implies'.
+ * As type_assume_leave_refuted, but the pair stays the most recent assumption.
+ */
+void type_assume_note_refuted(type_assume_op_t op, int refute_tag);
+
+/**
+ * Leave the most recent assumption out of what type_assume_growth counts for
+ * later pairs, because it's the pair before it, written in another way.
+ */
+void type_assume_dont_count(type_assume_op_t op);
+
+/**
+ * Whether type_assume_leave_refuted or type_assume_note_refuted recorded
+ * '(a, b)' under 'refute_tag' earlier in the current check. This doesn't use
+ * 'implies'.
  */
 bool type_assume_refuted(type_assume_op_t op, ast_t* a, ast_t* b,
   int refute_tag);
@@ -292,7 +304,7 @@ void type_assume_check_reset(type_assume_op_t op);
 /**
  * Pop the most recent assumption, which the caller has proven, and keep a
  * copy of it as a proven pair, with 'rests_on', the caller's record of the
- * assumptions the proof rested on (for is_x_sub_x, the shallowest stack
+ * assumptions the proof rested on (for is_part_sub_part, the shallowest stack
  * index of a check still in progress that a cycle in it reached, or INT_MAX
  * when it rests on none). Later queries that it
  * answers get TYPE_ASSUME_PROVEN from type_assume_enter_tagged instead of
@@ -349,36 +361,47 @@ void type_assume_leave(type_assume_op_t op);
  * Current depth of op's assumption stack on the calling thread.
  *
  * Returns the number of pushed assumptions for op (the index where
- * the next push would land). Used by is_x_sub_x to decide whether
+ * the next push would land). Used by is_part_sub_part to decide whether
  * it is at the top-level boundary (depth == 0) and to classify
  * cycle-hit indices relative to its own pushed entry.
  */
 size_t type_assume_depth(type_assume_op_t op);
 
 /**
- * Count the structures on op's stack, for the pairwise query '(a, b)', that
- * have the same definitions as 'a' and 'b' but differ from both '(a, b)' and
- * '(b, a)' in more than capabilities. Entries that differ from each other
- * only in capabilities, tag, the order of the pair, or the order of a
- * union's or an intersection's members, count once. 'b' must be a type
- * reference with a definition, and 'a' either one or an intersection; all
- * intersections count as having the same definitions.
+ * How many times the types of the newest pair on op's stack have grown.
  *
- * Used by is_x_sub_x in subtype.c to detect "drifting same-def" recursion
- * chains. Recursive generic interfaces (ponylang/ponyc#1216) produce subtype
- * queries where each level shares the same definition pair but has
- * strictly larger type arguments, so no stored entry ever matches. Counting
- * those ancestors lets the consumer bound such chains with an empirical
- * threshold. An ancestor that differs only in capabilities, or is the query
- * reversed, isn't counted:
- * there are finitely many of those for one query, so a chain through them
- * ends.
+ * This is the length of the longest run of earlier pairs, with the same
+ * definitions as the newest one, where each pair has all of the parts of the
+ * one before it and is larger than every earlier pair. All type parameters
+ * count as the same part. A program has finitely many definitions, so apart
+ * from the names of type parameters, it has finitely many types of each size.
+ * If the types of a chain have no largest size, the chain has a run of any
+ * length. If they do, a chain can still go on when each step introduces new
+ * type parameters. This doesn't count that, so the caller needs a limit.
  *
- * The walk is quadratic in the number of stack entries with the query's
- * definitions. Callers that pay this on every call should gate it on a
- * cheap predicate (the recurrence-prone shapes).
+ * Type arguments that only change places give no run. The levels of a recursive
+ * type alias don't give one either, because the types also have to be larger
+ * than the bodies of the aliases that the first pair names. So a chain of those
+ * can go on until a pair repeats.
+ *
+ * The result builds on what earlier calls stored for the pairs below. So call
+ * this once for each pair that stays on the stack, or type_assume_dont_count
+ * for a pair that must not count.
+ *
+ * `*different` is set to the number of earlier pairs with the same definitions
+ * that differ from the newest one in more than capabilities and the order of
+ * the pair.
+ *
+ * `*size` is set to the number of parts of the newest pair's types, and
+ * `*nesting` to how many parts are inside each other at most. Both are 0 if
+ * `*different` is 0.
+ *
+ * The newest pair's second type must be a type reference with a definition, and
+ * the first one either that or an intersection. All intersections count as
+ * having the same definitions.
  */
-size_t type_assume_drift_count(type_assume_op_t op, ast_t* a, ast_t* b);
+size_t type_assume_growth(type_assume_op_t op, size_t* different,
+  size_t* size, size_t* nesting);
 
 PONY_EXTERN_C_END
 

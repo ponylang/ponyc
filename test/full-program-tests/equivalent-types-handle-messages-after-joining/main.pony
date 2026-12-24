@@ -1,16 +1,24 @@
-// The type checker can't compare Two with Three, because it stops after a
-// number of nested levels. It can compare One with each of them, so all three
-// are one type. The program sends `run` to an actor as each of the three, and
-// each writes the parameter type differently, so there are three messages.
-// Reach finds One last, when Two and Three each have only their own message,
-// and the actor made as a Worker[Three] has to handle the one for Worker[Two].
+// One, Two and Three are one type. The program sends `run` to an actor as each
+// of the three, and each writes the parameter type differently, so there are
+// three messages. ponyc can't compare Two and Three, because it takes too many
+// steps, so nothing connects them until reach finds One. The actor made as a
+// Worker[Three] has to handle the messages of all three.
 
-class val A
-class val Box[X]
+interface val Mid
+  fun turn(): Mid
+  fun swap(): Mid
 
-type One is (A | None | Box[One])
-type Two is (None | A | Box[(A | None | Box[Two])])
-type Three is (Box[(A | None | Box[(A | None | Box[Three])])] | A | None)
+interface val R5[V, W, X, Y, Z]
+  fun turn(): R5[W, X, Y, Z, V]
+  fun swap(): R5[W, V, X, Y, Z]
+
+interface val R3[X, Y, Z]
+  fun turn(): R3[Y, Z, X]
+  fun swap(): R3[Y, X, Z]
+
+type One is (Mid | None)
+type Two is (None | R5[U8, U16, U32, U64, U128])
+type Three is (R3[U8, U16, U32] | None)
 
 actor Worker[X: Any #send]
   let _main: Main

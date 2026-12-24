@@ -1,7 +1,7 @@
-// The classes satisfy the intersections, but a subtype check that ponyc makes
-// after type checking doesn't show it. In Tuples and Arguments, the types with
-// iso and iso^ as type arguments have the same name. In Recursive, the check of
-// Q stops at the recursion guard.
+// The classes satisfy the intersections. In Tuples and Arguments, a subtype
+// check that ponyc makes after type checking doesn't show it, because the types
+// with iso and iso^ as type arguments have the same name. In Recursive, the
+// check goes through six pairs of types before it gets back to the first one.
 class val Wrap[X]
 
 interface val TupleA

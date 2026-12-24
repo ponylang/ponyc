@@ -1,10 +1,15 @@
 // The compiler can't decide whether Two and Three are the same type, but U8
 // and U16 differ, so S[Three, U8] and S[Two, U16] are different types.
-class val A
-class val Box[T]
+class W[A]
 
-type Two is (A | Box[(A | Box[Two])])
-type Three is (A | Box[(A | Box[(A | Box[Three])])])
+interface GrowTwo[A]
+  fun f(): GrowTwo[W[A]]
+
+interface GrowThree[A]
+  fun f(): GrowThree[W[A]]
+
+type Two is GrowTwo[U8]
+type Three is GrowThree[U8]
 
 struct S[T, U]
   var n: U8 = 7

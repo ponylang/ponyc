@@ -3,7 +3,8 @@
 // receiver as a subtype of only one type, HasName, SendHasName or
 // RecursiveHasName, which is in the inner intersection. In Names and Send, the
 // types with iso and iso^ as type arguments have the same name. In Recursive,
-// the check stops at the recursion guard. The receiver's method has to run.
+// the check goes through six pairs of types before it gets back to the first
+// one. The receiver's method has to run.
 class val Wrap[X]
   new val create() => None
 

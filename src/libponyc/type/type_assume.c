@@ -6,6 +6,7 @@
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <limits.h>
+#include <stdint.h>
 #include <string.h>
 
 
@@ -17,8 +18,19 @@ typedef struct
 {
   ast_t* a;
   ast_t* b;  // NULL for single-argument operations
+  uint64_t a_key; // See type_key.
+  uint64_t b_key;
   int tag;   // The caller's context for the assumption; see type_assume.h.
   int rests_on; // For a proven pair; see type_assume_leave_proven.
+  size_t growth; // See type_assume_growth.
+  size_t size;   // The size of both types, or 0 before pair_size counts it.
+
+  // See size_without_growth, which counts it. SIZE_MAX before that.
+  size_t alias_size;
+
+  // Whether type_assume_growth leaves the pair out: an earlier pair has the
+  // same structure (same_structure), or type_assume_dont_count was called.
+  bool repeat;
 } assume_entry_t;
 
 
@@ -133,7 +145,7 @@ static bool members_same(ast_t* a, ast_t* b, bool caps)
 // an assumption whose answer differs from the query's. Without `caps`, a type
 // parameter's recorded changes still count, so the types that match one
 // query that way are finitely many, up to repeated union and intersection
-// members: type_assume_drift_count relies on that.
+// members: type_assume_growth relies on that.
 // Structural comparison never re-enters the subtype machinery, as semantic
 // equivalence (is_eqtype) would on every type argument.
 bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
@@ -260,9 +272,87 @@ bool type_assume_same(ast_t* query, ast_t* stored, bool caps)
 }
 
 
+// The parts of a type are the types in it that type_assume_same compares. This
+// returns the part after `part`, or the first one if `part` is NULL.
+static ast_t* next_part(ast_t* type, ast_t* part)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      return (part != NULL) ? ast_sibling(part) :
+        ast_child(ast_childidx(type, 2));
+
+    case TK_TYPEALIASREF:
+      return (part != NULL) ? ast_sibling(part) :
+        ast_child(ast_childidx(type, 1));
+
+    case TK_TYPEPARAMREF:
+      return NULL;
+
+    case TK_ARROW:
+      // The marks that come after the two sides are capability changes.
+      return (part == NULL) ? ast_child(type) :
+        (part == ast_child(type)) ? ast_sibling(part) : NULL;
+
+    default:
+      return (part != NULL) ? ast_sibling(part) : ast_child(type);
+  }
+}
+
+
+static uint64_t add_key(uint64_t key, uint64_t value)
+{
+  key = (key ^ value) * 0x9E3779B97F4A7C15ULL;
+  return key ^ (key >> 32);
+}
+
+
+// A number that is equal for two types that are the same for type_assume_same,
+// with or without capabilities. Comparing the keys first saves most of the
+// comparisons with the pairs in the stacks.
+static uint64_t type_key(ast_t* type)
+{
+  if(type == NULL)
+    return 0;
+
+  token_id id = ast_id(type);
+  uint64_t key = add_key(1, id);
+
+  if((id == TK_UNIONTYPE) || (id == TK_ISECTTYPE))
+  {
+    // Neither the order of the members nor a repeated member counts.
+    uint64_t least = UINT64_MAX;
+    uint64_t greatest = 0;
+
+    for(ast_t* part = next_part(type, NULL); part != NULL;
+      part = next_part(type, part))
+    {
+      uint64_t member = type_key(part);
+
+      if(member < least)
+        least = member;
+
+      if(member > greatest)
+        greatest = member;
+    }
+
+    return add_key(add_key(key, least), greatest);
+  }
+
+  if((id == TK_NOMINAL) || (id == TK_TYPEALIASREF) || (id == TK_TYPEPARAMREF))
+    key = add_key(key, (uintptr_t)ast_data(type));
+
+  for(ast_t* part = next_part(type, NULL); part != NULL;
+    part = next_part(type, part))
+    key = add_key(key, type_key(part));
+
+  return key;
+}
+
+
 // Append '(a, b)' to `stack`, growing the buffer if needed.
-static void push_entry(assume_stack_t* stack, ast_t* a, ast_t* b, int tag,
-  int rests_on)
+static void push_entry(assume_stack_t* stack, ast_t* a, ast_t* b,
+  uint64_t a_key, uint64_t b_key, int tag, int rests_on)
 {
   pony_assert(a != NULL);
 
@@ -278,17 +368,26 @@ static void push_entry(assume_stack_t* stack, ast_t* a, ast_t* b, int tag,
 
   stack->entries[stack->len].a = a;
   stack->entries[stack->len].b = b;
+  stack->entries[stack->len].a_key = a_key;
+  stack->entries[stack->len].b_key = b_key;
   stack->entries[stack->len].tag = tag;
   stack->entries[stack->len].rests_on = rests_on;
+  stack->entries[stack->len].growth = 0;
+  stack->entries[stack->len].size = 0;
+  stack->entries[stack->len].alias_size = SIZE_MAX;
+  stack->entries[stack->len].repeat = false;
   stack->len++;
 }
 
 
-// Whether `entry` answers the query '(a, b)' made under `tag`.
+// Whether `entry` answers the query '(a, b)' made under `tag`. An assumption
+// that `implies` accepts has the same types as the query, apart from their
+// capabilities, so its keys are equal too.
 static bool entry_answers(assume_entry_t* entry, ast_t* a, ast_t* b,
-  int tag, type_assume_implies_t implies)
+  uint64_t a_key, uint64_t b_key, int tag, type_assume_implies_t implies)
 {
-  if(entry->tag != tag)
+  if((entry->tag != tag) || (entry->a_key != a_key) ||
+    (entry->b_key != b_key))
     return false;
 
   return (type_assume_same(a, entry->a, true) &&
@@ -298,12 +397,30 @@ static bool entry_answers(assume_entry_t* entry, ast_t* a, ast_t* b,
 }
 
 
+static bool is_refuted(type_assume_op_t op, ast_t* a, ast_t* b,
+  uint64_t a_key, uint64_t b_key, int refute_tag)
+{
+  assume_stack_t* refuted = &refuted_stacks[op];
+
+  for(size_t i = 0; i < refuted->len; i++)
+  {
+    if(entry_answers(&refuted->entries[i], a, b, a_key, b_key, refute_tag,
+      NULL))
+      return true;
+  }
+
+  return false;
+}
+
+
 int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
   int tag, type_assume_implies_t implies, bool use_refuted, int refute_tag,
   size_t min_proven_rests_on, int* rests_on)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
   pony_assert(a != NULL);
+  uint64_t a_key = type_key(a);
+  uint64_t b_key = type_key(b);
 
   // Walk existing entries first; if any implies the query, the caller is on
   // a cycle and we return its index without pushing. Matching never
@@ -311,7 +428,7 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
   assume_stack_t* stack = &assume_stacks[op];
   for(size_t i = 0; i < stack->len; i++)
   {
-    if(entry_answers(&stack->entries[i], a, b, tag, implies))
+    if(entry_answers(&stack->entries[i], a, b, a_key, b_key, tag, implies))
       return (int)i;
   }
 
@@ -321,7 +438,7 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
     if((proven->entries[i].rests_on < (int)min_proven_rests_on))
       continue;
 
-    if(entry_answers(&proven->entries[i], a, b, tag, implies))
+    if(entry_answers(&proven->entries[i], a, b, a_key, b_key, tag, implies))
     {
       if(rests_on != NULL)
         *rests_on = proven->entries[i].rests_on;
@@ -330,10 +447,10 @@ int type_assume_enter_tagged(type_assume_op_t op, ast_t* a, ast_t* b,
     }
   }
 
-  if(use_refuted && type_assume_refuted(op, a, b, refute_tag))
+  if(use_refuted && is_refuted(op, a, b, a_key, b_key, refute_tag))
     return TYPE_ASSUME_REFUTED;
 
-  push_entry(stack, a, b, tag, 0);
+  push_entry(stack, a, b, a_key, b_key, tag, 0);
   return -1;
 }
 
@@ -343,15 +460,7 @@ bool type_assume_refuted(type_assume_op_t op, ast_t* a, ast_t* b,
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
 
-  assume_stack_t* refuted = &refuted_stacks[op];
-
-  for(size_t i = 0; i < refuted->len; i++)
-  {
-    if(entry_answers(&refuted->entries[i], a, b, refute_tag, NULL))
-      return true;
-  }
-
-  return false;
+  return is_refuted(op, a, b, type_key(a), type_key(b), refute_tag);
 }
 
 
@@ -363,15 +472,14 @@ bool type_assume_hits_below_floor(type_assume_op_t op, ast_t* a, ast_t* b,
 
   assume_stack_t* stack = &assume_stacks[op];
   size_t limit = (floor < stack->len) ? floor : stack->len;
+  uint64_t a_key = type_key(a);
+  uint64_t b_key = type_key(b);
 
   for(size_t i = 0; i < limit; i++)
   {
     assume_entry_t* entry = &stack->entries[i];
 
-    if((type_assume_same(a, entry->a, true) &&
-      type_assume_same(b, entry->b, true)) ||
-      ((implies != NULL) && (b != NULL) && (entry->b != NULL) &&
-        implies(a, b, entry->a, entry->b, entry->tag)))
+    if(entry_answers(entry, a, b, a_key, b_key, entry->tag, implies))
       return true;
   }
 
@@ -381,14 +489,21 @@ bool type_assume_hits_below_floor(type_assume_op_t op, ast_t* a, ast_t* b,
 
 void type_assume_leave_refuted(type_assume_op_t op, int refute_tag)
 {
+  type_assume_note_refuted(op, refute_tag);
+  assume_stacks[op].len--;
+}
+
+
+void type_assume_note_refuted(type_assume_op_t op, int refute_tag)
+{
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
   assume_stack_t* stack = &assume_stacks[op];
   pony_assert(stack->len > 0);
 
-  stack->len--;
-  assume_entry_t* entry = &stack->entries[stack->len];
+  assume_entry_t* entry = &stack->entries[stack->len - 1];
   push_entry(&refuted_stacks[op], ast_dup(entry->a),
-    (entry->b != NULL) ? ast_dup(entry->b) : NULL, refute_tag, 0);
+    (entry->b != NULL) ? ast_dup(entry->b) : NULL, entry->a_key, entry->b_key,
+    refute_tag, 0);
 }
 
 
@@ -417,7 +532,8 @@ void type_assume_leave_proven(type_assume_op_t op, int rests_on)
   stack->len--;
   assume_entry_t* entry = &stack->entries[stack->len];
   push_entry(&proven_stacks[op], ast_dup(entry->a),
-    (entry->b != NULL) ? ast_dup(entry->b) : NULL, entry->tag, rests_on);
+    (entry->b != NULL) ? ast_dup(entry->b) : NULL, entry->a_key, entry->b_key,
+    entry->tag, rests_on);
 }
 
 
@@ -505,53 +621,280 @@ static bool same_definitions(ast_t* a, ast_t* b)
 }
 
 
-// Whether the pairs (a1, b1) and (a2, b2) have the same structure, ignoring
-// capabilities, in either order. Checking an invariant type argument checks
-// a pair in both directions, and both are one structure.
-static bool same_structure(ast_t* a1, ast_t* b1, ast_t* a2, ast_t* b2)
+// Whether the pair (a, b) and the pair in `entry` have the same structure,
+// ignoring capabilities, in either order. Checking an invariant type argument
+// checks a pair in both directions, and both are one structure.
+static bool same_structure(ast_t* a, ast_t* b, uint64_t a_key, uint64_t b_key,
+  assume_entry_t* entry)
 {
-  return (type_assume_same(a1, a2, false) &&
-      type_assume_same(b1, b2, false)) ||
-    (type_assume_same(a1, b2, false) && type_assume_same(b1, a2, false));
+  return ((a_key == entry->a_key) && (b_key == entry->b_key) &&
+      type_assume_same(a, entry->a, false) &&
+      type_assume_same(b, entry->b, false)) ||
+    ((a_key == entry->b_key) && (b_key == entry->a_key) &&
+      type_assume_same(a, entry->b, false) &&
+      type_assume_same(b, entry->a, false));
 }
 
 
-size_t type_assume_drift_count(type_assume_op_t op, ast_t* a, ast_t* b)
+// A definition or a kind of type, and how many of a type's parts name it.
+typedef struct
+{
+  const void* key; // The definition, or NULL.
+  token_id id;
+  size_t count;
+} part_t;
+
+// The parts of a type, counted by what they name. `size` is the total, and
+// `nesting` is how many of them are inside each other at most.
+typedef struct
+{
+  part_t* parts;
+  size_t len;
+  size_t cap;
+  size_t size;
+  size_t nesting;
+} parts_t;
+
+static part_t* find_part(parts_t* s, const void* key, token_id id)
+{
+  for(size_t i = 0; i < s->len; i++)
+  {
+    if((s->parts[i].key == key) && (s->parts[i].id == id))
+      return &s->parts[i];
+  }
+
+  return NULL;
+}
+
+static void add_part(parts_t* s, const void* key, token_id id)
+{
+  part_t* part = find_part(s, key, id);
+
+  if(part == NULL)
+  {
+    if(s->len == s->cap)
+    {
+      size_t new_cap = (s->cap == 0) ? 8 : (s->cap * 2);
+      s->parts = (part_t*)ponyint_pool_realloc_size(
+        s->cap * sizeof(part_t), new_cap * sizeof(part_t), s->parts);
+      s->cap = new_cap;
+    }
+
+    part = &s->parts[s->len++];
+    part->key = key;
+    part->id = id;
+    part->count = 0;
+  }
+
+  part->count++;
+  s->size++;
+}
+
+// Adds the parts of `type` to `s`. All type parameters are the same part,
+// because a check of a generic method can introduce new ones at each step.
+// `level` is how many types `type` is inside.
+static void add_parts(parts_t* s, ast_t* type, size_t level)
+{
+  token_id id = ast_id(type);
+
+  if(level >= s->nesting)
+    s->nesting = level + 1;
+
+  add_part(s, ((id == TK_NOMINAL) || (id == TK_TYPEALIASREF)) ?
+    ast_data(type) : NULL, id);
+
+  for(ast_t* inner = next_part(type, NULL); inner != NULL;
+    inner = next_part(type, inner))
+    add_parts(s, inner, level + 1);
+}
+
+static void parts_free(parts_t* s)
+{
+  if(s->parts != NULL)
+    ponyint_pool_free_size(s->cap * sizeof(part_t), s->parts);
+}
+
+// The number of parts that add_parts finds.
+static size_t type_size(ast_t* type)
+{
+  size_t size = 1;
+
+  for(ast_t* part = next_part(type, NULL); part != NULL;
+    part = next_part(type, part))
+    size += type_size(part);
+
+  return size;
+}
+
+static size_t pair_size(assume_entry_t* entry)
+{
+  if(entry->size == 0)
+    entry->size = type_size(entry->a) + type_size(entry->b);
+
+  return entry->size;
+}
+
+// Adds the size of the body of each type alias in `type`, and of each one in
+// those bodies, to *size. `seen` has the aliases that it has added.
+static void add_alias_bodies(parts_t* seen, ast_t* type, size_t* size)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if(find_part(seen, def, TK_TYPE) == NULL)
+    {
+      add_part(seen, def, TK_TYPE);
+      ast_t* body = ast_childidx(def, 3);
+      *size += type_size(body);
+      add_alias_bodies(seen, body, size);
+    }
+  }
+
+  for(ast_t* part = next_part(type, NULL); part != NULL;
+    part = next_part(type, part))
+    add_alias_bodies(seen, part, size);
+}
+
+// The size that the types in `type` can get to when a check goes through the
+// levels of the type aliases that it names, or 0 if it names none. Each type
+// parameter in the body of an alias can stand for all of the type arguments in
+// `type`.
+static size_t alias_size(ast_t* type)
+{
+  parts_t seen = {NULL, 0, 0, 0, 0};
+  size_t size = 0;
+  add_alias_bodies(&seen, type, &size);
+  bool generic = false;
+
+  for(size_t i = 0; i < seen.len; i++)
+  {
+    if(ast_id(ast_childidx((ast_t*)seen.parts[i].key, 1)) != TK_NONE)
+      generic = true;
+  }
+
+  parts_free(&seen);
+  return generic ? (size * type_size(type)) : size;
+}
+
+// The size that a pair in `entry` can get to without growing: its own, or the
+// one that the levels of its aliases can have.
+static size_t size_without_growth(assume_entry_t* entry)
+{
+  if(entry->alias_size == SIZE_MAX)
+    entry->alias_size = alias_size(entry->a) + alias_size(entry->b);
+
+  return (entry->alias_size > pair_size(entry)) ? entry->alias_size :
+    pair_size(entry);
+}
+
+// Whether `large` has every part of `small`.
+static bool parts_within(parts_t* small, parts_t* large)
+{
+  for(size_t i = 0; i < small->len; i++)
+  {
+    part_t* part = &small->parts[i];
+    part_t* other = find_part(large, part->key, part->id);
+
+    if((other == NULL) || (other->count < part->count))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether the pair (a, b) has every part of the pair in `entry` and is larger.
+static bool has_grown(assume_entry_t* entry, parts_t* a, parts_t* b)
+{
+  parts_t entry_a = {NULL, 0, 0, 0, 0};
+  parts_t entry_b = {NULL, 0, 0, 0, 0};
+  add_parts(&entry_a, entry->a, 0);
+  add_parts(&entry_b, entry->b, 0);
+
+  bool grown = ((entry_a.size + entry_b.size) < (a->size + b->size)) &&
+    ((parts_within(&entry_a, a) && parts_within(&entry_b, b)) ||
+    (parts_within(&entry_a, b) && parts_within(&entry_b, a)));
+
+  parts_free(&entry_a);
+  parts_free(&entry_b);
+  return grown;
+}
+
+
+void type_assume_dont_count(type_assume_op_t op)
 {
   pony_assert(op < TYPE_ASSUME_OP_COUNT);
-  pony_assert((a != NULL) && (b != NULL) && (ast_data(b) != NULL));
+  assume_stack_t* stack = &assume_stacks[op];
+  pony_assert(stack->len > 0);
+  stack->entries[stack->len - 1].repeat = true;
+}
+
+
+size_t type_assume_growth(type_assume_op_t op, size_t* different,
+  size_t* size, size_t* nesting)
+{
+  pony_assert(op < TYPE_ASSUME_OP_COUNT);
 
   assume_stack_t* stack = &assume_stacks[op];
-  size_t count = 0;
+  pony_assert(stack->len > 0);
 
-  for(size_t i = 0; i < stack->len; i++)
+  assume_entry_t* top = &stack->entries[stack->len - 1];
+  pony_assert((top->b != NULL) && (ast_data(top->b) != NULL));
+
+  parts_t a = {NULL, 0, 0, 0, 0};
+  parts_t b = {NULL, 0, 0, 0, 0};
+  *different = 0;
+  top->growth = 0;
+  bool largest = true;
+  assume_entry_t* first = NULL;
+
+  for(size_t i = 0; i < (stack->len - 1); i++)
   {
     assume_entry_t* entry = &stack->entries[i];
 
-    if((entry->b == NULL) || !same_definitions(a, entry->a) ||
-      (ast_data(entry->b) != ast_data(b)))
+    if(entry->b == NULL)
       continue;
 
-    // An entry that differs from the query only in capabilities or order
-    // is one of finitely many, so it isn't drift.
-    if(same_structure(a, b, entry->a, entry->b))
-      continue;
-
-    // Count each structure once, whatever its capabilities, order or tag.
-    bool counted = false;
-
-    for(size_t j = 0; !counted && (j < i); j++)
+    // A pair that differs from the newest one only in capabilities or order is
+    // one of finitely many.
+    if(same_structure(top->a, top->b, top->a_key, top->b_key, entry))
     {
-      assume_entry_t* earlier = &stack->entries[j];
-      counted = (earlier->b != NULL) &&
-        same_structure(entry->a, entry->b, earlier->a, earlier->b);
+      top->repeat = true;
+      continue;
     }
 
-    if(!counted)
-      count++;
+    // Each structure counts once.
+    if(entry->repeat || !same_definitions(top->a, entry->a) ||
+      (ast_data(entry->b) != ast_data(top->b)))
+      continue;
+
+    if(a.size == 0)
+    {
+      add_parts(&a, top->a, 0);
+      add_parts(&b, top->b, 0);
+      first = entry;
+    }
+
+    (*different)++;
+
+    if(pair_size(entry) >= pair_size(top))
+      largest = false;
+
+    // The growth of a pair that isn't the largest is 0.
+    if(largest && (entry->growth >= top->growth) &&
+      has_grown(entry, &a, &b))
+      top->growth = entry->growth + 1;
   }
 
-  return count;
+  if(!largest || ((top->growth > 0) &&
+    (pair_size(top) <= size_without_growth(first))))
+    top->growth = 0;
+
+  *size = a.size + b.size;
+  *nesting = (a.nesting > b.nesting) ? a.nesting : b.nesting;
+  parts_free(&a);
+  parts_free(&b);
+  return top->growth;
 }
 
 
@@ -566,6 +909,8 @@ bool type_assume_drift_crosses_floor(type_assume_op_t op, ast_t* a, ast_t* b,
 
   assume_stack_t* stack = &assume_stacks[op];
   size_t limit = (floor < stack->len) ? floor : stack->len;
+  uint64_t a_key = type_key(a);
+  uint64_t b_key = type_key(b);
 
   for(size_t i = 0; i < limit; i++)
   {
@@ -573,7 +918,7 @@ bool type_assume_drift_crosses_floor(type_assume_op_t op, ast_t* a, ast_t* b,
 
     if((entry->b != NULL) && same_definitions(a, entry->a) &&
       (ast_data(entry->b) == ast_data(b)) &&
-      !same_structure(a, b, entry->a, entry->b))
+      !same_structure(a, b, a_key, b_key, entry))
       return true;
   }
 

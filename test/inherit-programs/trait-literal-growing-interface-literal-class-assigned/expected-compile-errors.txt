@@ -1,0 +1,2 @@
+main.pony:8:35: cannot decide whether object literal[None val] is a subtype of I[None val], and the program uses both
+    main.pony:15:12: I[None val] is here. The comparison never ends, takes too many steps, or depends on its own result

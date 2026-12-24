@@ -1,7 +1,8 @@
 // Grow's method returns Grow with ever larger type arguments, so the check of
-// whether a U8 is a Grow[U8] stops before it decides. The match compares an
-// unboxed U8 with the pattern at compile time, so an undecided check would
-// make the case never match.
+// whether a U8 is a Grow[U8] stops before it decides. Without the error, the
+// match would compare an unboxed U8 with the pattern at compile time and never
+// take the case. The error is at Grow, because the first use of a U8 is in the
+// standard library.
 class W[X]
 
 interface Grow[A]

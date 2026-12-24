@@ -88,16 +88,36 @@ DECLARE_HASHMAP(type_map, type_map_t, added_of_type_t);
 DEFINE_HASHMAP(type_map, type_map_t, added_of_type_t, added_of_type_hash,
   added_of_type_cmp, added_of_type_free);
 
-// Two types, by name, that are being compared or have been. `same` is false if
-// they're known to be different. It's true if they're known to be the same, or
-// if they're assumed to be until the comparison ends: a recursive alias gets
-// back to the pair it started from. An assumption can only make more types the
-// same, so a difference that is found under one is final.
+// Whether two types are the same. It's SAME_UNKNOWN if a subtype check that the
+// answer depends on has no answer.
+typedef enum
+{
+  SAME_NO,
+  SAME_UNKNOWN,
+  SAME_YES
+} same_t;
+
+// Both have to hold, so a definite difference in one settles it.
+static same_t same_both(same_t a, same_t b)
+{
+  return (a < b) ? a : b;
+}
+
+static same_t same_either(same_t a, same_t b)
+{
+  return (a > b) ? a : b;
+}
+
+// Two types, by name, that are being compared or have been. `same` is SAME_YES
+// also if they're assumed to be the same until the comparison ends: a recursive
+// alias gets back to the pair it started from. An assumption can only make more
+// types the same, so a SAME_NO that is found under one is final. The other
+// results aren't until the comparisons that they were found in have ended.
 typedef struct type_pair_t
 {
   const char* a;
   const char* b;
-  bool same;
+  same_t same;
   struct type_pair_t* prev;
 } type_pair_t;
 
@@ -119,14 +139,25 @@ static void pair_free(type_pair_t* p)
 DECLARE_HASHMAP(pairs, pairs_t, type_pair_t);
 DEFINE_HASHMAP(pairs, pairs_t, type_pair_t, pair_hash, pair_cmp, pair_free);
 
+// Two reach types that same_identity has no answer for.
+typedef struct undecided_t
+{
+  reach_type_t* a;
+  reach_type_t* b;
+  struct undecided_t* next;
+} undecided_t;
+
 struct type_identities_t
 {
   candidate_map_t candidates;
   type_map_t by_type;
   pairs_t pairs;
 
-  // The pairs assumed in the current comparison, newest first.
+  // The pairs of the current comparison whose result can still change, newest
+  // first.
   type_pair_t* assumed;
+
+  undecided_t* undecided;
 };
 
 type_identities_t* type_identities_new()
@@ -136,6 +167,7 @@ type_identities_t* type_identities_new()
   type_map_init(&ids->by_type, 64);
   pairs_init(&ids->pairs, 64);
   ids->assumed = NULL;
+  ids->undecided = NULL;
   return ids;
 }
 
@@ -147,6 +179,14 @@ void type_identities_free(type_identities_t* ids)
   type_map_destroy(&ids->by_type);
   candidate_map_destroy(&ids->candidates);
   pairs_destroy(&ids->pairs);
+
+  while(ids->undecided != NULL)
+  {
+    undecided_t* next = ids->undecided->next;
+    POOL_FREE(undecided_t, ids->undecided);
+    ids->undecided = next;
+  }
+
   POOL_FREE(type_identities_t, ids);
 }
 
@@ -158,7 +198,7 @@ static void drop_newest_assumed(type_identities_t* ids)
   pair_free(p);
 }
 
-static bool same_type(type_identities_t* ids, ast_t* a, ast_t* b,
+static same_t same_type(type_identities_t* ids, ast_t* a, ast_t* b,
   pass_opt_t* opt);
 
 static bool is_abstract(ast_t* type)
@@ -242,101 +282,120 @@ static bool has_aliased_iso_or_trn(ast_t* type)
   return false;
 }
 
+static same_t satisfies_unfolded(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  bool stopped = false;
+
+  if(is_subtype_constraint_noting_guard(a, b, &stopped, opt))
+    return SAME_YES;
+
+  return stopped ? SAME_UNKNOWN : SAME_NO;
+}
+
 // Whether `a` is an exact match for the constraint `b` in the type checker, and
 // with `both`, whether `b` is one for `a` too. The type checker treats X iso!
-// as X tag, and X trn! as X box, so this is false if one of those is in either
-// type, unless it's the capability that both have.
+// as X tag, and X trn! as X box, so this is SAME_NO if one of those is in
+// either type, unless it's the capability that both have.
 //
 // The comparison uses the types without their aliases. If the result depended
 // on how a type is written, it would also depend on which way of writing the
 // type reach finds first.
-static bool satisfies(ast_t* a, ast_t* b, bool both, pass_opt_t* opt)
+static same_t satisfies(ast_t* a, ast_t* b, bool both, pass_opt_t* opt)
 {
   bool nominals = (ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL);
   bool same_cap = nominals && (type_cap(a) == type_cap(b));
   ast_t* a_copy = unfold_all(ast_dup(a), NULL, opt);
   ast_t* b_copy = unfold_all(ast_dup(b), NULL, opt);
-  bool ok = false;
+  same_t result = SAME_NO;
 
   if(!has_aliased_iso_or_trn(same_cap ? ast_childidx(a_copy, 2) : a_copy) &&
     !has_aliased_iso_or_trn(same_cap ? ast_childidx(b_copy, 2) : b_copy))
   {
-    ok = is_subtype_constraint(a_copy, b_copy, NULL, opt) &&
-      (!both || is_subtype_constraint(b_copy, a_copy, NULL, opt));
+    result = satisfies_unfolded(a_copy, b_copy, opt);
+
+    if(both && (result != SAME_NO))
+      result = same_both(result, satisfies_unfolded(b_copy, a_copy, opt));
   }
 
   ast_free_unattached(a_copy);
   ast_free_unattached(b_copy);
-  return ok;
+  return result;
 }
 
-static bool same_elements(type_identities_t* ids, ast_t* a, ast_t* b,
+static same_t same_elements(type_identities_t* ids, ast_t* a, ast_t* b,
   pass_opt_t* opt)
 {
   ast_t* ac = ast_child(a);
   ast_t* bc = ast_child(b);
+  same_t result = SAME_YES;
 
   while((ac != NULL) && (bc != NULL))
   {
-    if(!same_type(ids, ac, bc, opt))
-      return false;
+    result = same_both(result, same_type(ids, ac, bc, opt));
+
+    if(result == SAME_NO)
+      return SAME_NO;
 
     ac = ast_sibling(ac);
     bc = ast_sibling(bc);
   }
 
-  return (ac == NULL) && (bc == NULL);
+  return ((ac == NULL) && (bc == NULL)) ? result : SAME_NO;
 }
 
 // Whether a member of the type `in` is the same type as `member`, or is an
 // abstract type that `member` matches with its exact capability. `in` is a
 // union, or a type that is compared with one.
-static bool has_member(type_identities_t* ids, ast_t* in, ast_t* member,
+static same_t has_member(type_identities_t* ids, ast_t* in, ast_t* member,
   pass_opt_t* opt)
 {
   if(ast_id(in) == TK_TYPEALIASREF)
   {
     ast_t* unfolded = unfold(in);
-    bool found = has_member(ids, unfolded, member, opt);
+    same_t found = has_member(ids, unfolded, member, opt);
     ast_free_unattached(unfolded);
     return found;
   }
 
   if(ast_id(in) == TK_UNIONTYPE)
   {
-    for(ast_t* c = ast_child(in); c != NULL; c = ast_sibling(c))
-    {
-      if(has_member(ids, c, member, opt))
-        return true;
-    }
+    same_t result = SAME_NO;
 
-    return false;
+    for(ast_t* c = ast_child(in); (c != NULL) && (result != SAME_YES);
+      c = ast_sibling(c))
+      result = same_either(result, has_member(ids, c, member, opt));
+
+    return result;
   }
 
-  return same_type(ids, member, in, opt) ||
-    (is_abstract(in) && satisfies(member, in, false, opt));
+  same_t result = same_type(ids, member, in, opt);
+
+  if((result != SAME_YES) && is_abstract(in))
+    result = same_either(result, satisfies(member, in, false, opt));
+
+  return result;
 }
 
-static bool has_members(type_identities_t* ids, ast_t* in, ast_t* members,
+static same_t has_members(type_identities_t* ids, ast_t* in, ast_t* members,
   pass_opt_t* opt)
 {
   if(ast_id(members) == TK_TYPEALIASREF)
   {
     ast_t* unfolded = unfold(members);
-    bool all = has_members(ids, in, unfolded, opt);
+    same_t all = has_members(ids, in, unfolded, opt);
     ast_free_unattached(unfolded);
     return all;
   }
 
   if(ast_id(members) == TK_UNIONTYPE)
   {
-    for(ast_t* c = ast_child(members); c != NULL; c = ast_sibling(c))
-    {
-      if(!has_members(ids, in, c, opt))
-        return false;
-    }
+    same_t result = SAME_YES;
 
-    return true;
+    for(ast_t* c = ast_child(members); (c != NULL) && (result != SAME_NO);
+      c = ast_sibling(c))
+      result = same_both(result, has_members(ids, in, c, opt));
+
+    return result;
   }
 
   return has_member(ids, in, members, opt);
@@ -344,21 +403,24 @@ static bool has_members(type_identities_t* ids, ast_t* in, ast_t* members,
 
 // Whether each member of the intersection `members` is the same type as a
 // member of the intersection `in`.
-static bool has_same_members(type_identities_t* ids, ast_t* in, ast_t* members,
-  pass_opt_t* opt)
+static same_t has_same_members(type_identities_t* ids, ast_t* in,
+  ast_t* members, pass_opt_t* opt)
 {
-  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  same_t result = SAME_YES;
+
+  for(ast_t* m = ast_child(members); (m != NULL) && (result != SAME_NO);
+    m = ast_sibling(m))
   {
-    ast_t* c = ast_child(in);
+    same_t found = SAME_NO;
 
-    while((c != NULL) && !same_type(ids, m, c, opt))
-      c = ast_sibling(c);
+    for(ast_t* c = ast_child(in); (c != NULL) && (found != SAME_YES);
+      c = ast_sibling(c))
+      found = same_either(found, same_type(ids, m, c, opt));
 
-    if(c == NULL)
-      return false;
+    result = same_both(result, found);
   }
 
-  return true;
+  return result;
 }
 
 // Whether `type`, which isn't an alias, is a machine word or a union of only
@@ -371,37 +433,46 @@ static bool is_one_word(ast_t* type)
 }
 
 // Compare two types that aren't aliases.
-static bool same_unfolded(type_identities_t* ids, ast_t* a, ast_t* b,
+static same_t same_unfolded(type_identities_t* ids, ast_t* a, ast_t* b,
   pass_opt_t* opt)
 {
   // A tuple and a machine word are each stored in their own way.
   if((ast_id(a) == TK_TUPLETYPE) || (ast_id(b) == TK_TUPLETYPE))
-    return (ast_id(a) == ast_id(b)) && same_elements(ids, a, b, opt);
+    return (ast_id(a) == ast_id(b)) ? same_elements(ids, a, b, opt) : SAME_NO;
 
   bool a_union = ast_id(a) == TK_UNIONTYPE;
   bool b_union = ast_id(b) == TK_UNIONTYPE;
 
   // If both are unions, comparing their members compares this too.
   if(!(a_union && b_union) && (is_one_word(a) != is_one_word(b)))
-    return false;
+    return SAME_NO;
 
   if(a_union || b_union)
-    return has_members(ids, b, a, opt) && has_members(ids, a, b, opt);
-
-  if((ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL) &&
-    (ast_data(a) == ast_data(b)))
   {
-    if((type_cap(a) == type_cap(b)) &&
-      (is_aliased_iso_or_trn(a) == is_aliased_iso_or_trn(b)) &&
-      same_elements(ids, ast_childidx(a, 2), ast_childidx(b, 2), opt))
-      return true;
+    same_t members = has_members(ids, b, a, opt);
+    return (members == SAME_NO) ? SAME_NO :
+      same_both(members, has_members(ids, a, b, opt));
   }
 
-  if((ast_id(a) == TK_ISECTTYPE) && (ast_id(b) == TK_ISECTTYPE) &&
-    has_same_members(ids, b, a, opt) && has_same_members(ids, a, b, opt))
-    return true;
+  same_t result = SAME_NO;
 
-  return is_abstract(a) && is_abstract(b) && satisfies(a, b, true, opt);
+  if((ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL) &&
+    (ast_data(a) == ast_data(b)) && (type_cap(a) == type_cap(b)) &&
+    (is_aliased_iso_or_trn(a) == is_aliased_iso_or_trn(b)))
+    result = same_elements(ids, ast_childidx(a, 2), ast_childidx(b, 2), opt);
+
+  if((ast_id(a) == TK_ISECTTYPE) && (ast_id(b) == TK_ISECTTYPE))
+  {
+    result = has_same_members(ids, b, a, opt);
+
+    if(result != SAME_NO)
+      result = same_both(result, has_same_members(ids, a, b, opt));
+  }
+
+  if((result != SAME_YES) && is_abstract(a) && is_abstract(b))
+    result = same_either(result, satisfies(a, b, true, opt));
+
+  return result;
 }
 
 // Whether two types can't be the same type because of the definitions and
@@ -446,18 +517,18 @@ static bool obviously_different(ast_t* a, ast_t* b)
   return (ac != NULL) || (bc != NULL);
 }
 
-static bool same_type(type_identities_t* ids, ast_t* a, ast_t* b,
+static same_t same_type(type_identities_t* ids, ast_t* a, ast_t* b,
   pass_opt_t* opt)
 {
   if(obviously_different(a, b))
-    return false;
+    return SAME_NO;
 
   type_pair_t key;
   key.a = genname_written_type(a, opt->strtab);
   key.b = genname_written_type(b, opt->strtab);
 
   if(key.a == key.b)
-    return true;
+    return SAME_YES;
 
   size_t index = HASHMAP_UNKNOWN;
   type_pair_t* pair = pairs_get(&ids->pairs, &key, &index);
@@ -468,14 +539,14 @@ static bool same_type(type_identities_t* ids, ast_t* a, ast_t* b,
   pair = POOL_ALLOC(type_pair_t);
   pair->a = key.a;
   pair->b = key.b;
-  pair->same = true;
+  pair->same = SAME_YES;
   pair->prev = ids->assumed;
   pairs_put(&ids->pairs, pair);
   ids->assumed = pair;
 
   ast_t* a_type = (ast_id(a) == TK_TYPEALIASREF) ? unfold(a) : a;
   ast_t* b_type = (ast_id(b) == TK_TYPEALIASREF) ? unfold(b) : b;
-  bool same = same_unfolded(ids, a_type, b_type, opt);
+  same_t same = same_unfolded(ids, a_type, b_type, opt);
 
   if(a_type != a)
     ast_free_unattached(a_type);
@@ -483,21 +554,44 @@ static bool same_type(type_identities_t* ids, ast_t* a, ast_t* b,
   if(b_type != b)
     ast_free_unattached(b_type);
 
-  if(!same)
+  if(same != SAME_YES)
   {
-    // The pairs assumed after this one can rest on it.
-    while(ids->assumed != pair)
-      drop_newest_assumed(ids);
+    // The pairs after this one can rest on it. If it has no answer, those that
+    // have none either keep that result.
+    type_pair_t* kept = NULL;
 
-    ids->assumed = pair->prev;
-    pair->same = false;
+    while(ids->assumed != pair)
+    {
+      type_pair_t* p = ids->assumed;
+
+      if((same == SAME_UNKNOWN) && (p->same == SAME_UNKNOWN))
+      {
+        ids->assumed = p->prev;
+        p->prev = kept;
+        kept = p;
+      } else {
+        drop_newest_assumed(ids);
+      }
+    }
+
+    pair->same = same;
+
+    if(same == SAME_NO)
+      ids->assumed = pair->prev;
+
+    while(kept != NULL)
+    {
+      type_pair_t* p = kept;
+      kept = p->prev;
+      p->prev = ids->assumed;
+      ids->assumed = p;
+    }
   }
-  else if(pair->prev == NULL)
-  {
-    // This pair doesn't rest on an unfinished comparison, so it and the pairs
-    // assumed after it are proven.
+
+  // This pair doesn't rest on an unfinished comparison, so its result is final,
+  // and so are those of the pairs after it.
+  if(pair->prev == NULL)
     ids->assumed = NULL;
-  }
 
   return same;
 }
@@ -508,63 +602,52 @@ static ast_t* elements_of(ast_t* type)
   return (ast_id(type) == TK_TUPLETYPE) ? type : ast_childidx(type, 2);
 }
 
-bool equivalent_elements(ast_t* a, ast_t* b, pass_opt_t* opt)
+static same_t compare_elements(ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   ast_t* ac = ast_child(elements_of(a));
   ast_t* bc = ast_child(elements_of(b));
-
-  while((ac != NULL) && (bc != NULL))
-  {
-    if(!is_eqtype(ac, bc, NULL, opt))
-      return false;
-
-    ac = ast_sibling(ac);
-    bc = ast_sibling(bc);
-  }
-
-  return (ac == NULL) && (bc == NULL);
-}
-
-// As equivalent_elements, but also true if the comparison has no answer.
-static bool may_be_equivalent_elements(ast_t* a, ast_t* b, pass_opt_t* opt)
-{
-  ast_t* ac = ast_child(elements_of(a));
-  ast_t* bc = ast_child(elements_of(b));
+  same_t result = SAME_YES;
 
   while((ac != NULL) && (bc != NULL))
   {
     bool stopped = false;
 
-    if(!is_subtype_noting_guard(ac, bc, &stopped, opt) && !stopped)
-      return false;
+    if(!is_eqtype_noting_guard(ac, bc, &stopped, opt))
+    {
+      if(!stopped)
+        return SAME_NO;
 
-    stopped = false;
-
-    if(!is_subtype_noting_guard(bc, ac, &stopped, opt) && !stopped)
-      return false;
+      result = SAME_UNKNOWN;
+    }
 
     ac = ast_sibling(ac);
     bc = ast_sibling(bc);
   }
 
-  return (ac == NULL) && (bc == NULL);
+  return ((ac == NULL) && (bc == NULL)) ? result : SAME_NO;
+}
+
+bool equivalent_elements(ast_t* a, ast_t* b, pass_opt_t* opt)
+{
+  return compare_elements(a, b, opt) == SAME_YES;
 }
 
 // Whether `a` and `b`, which have one definition or are tuples with one number
 // of elements, are the same type apart from their own capability.
-static bool same_identity(type_identities_t* ids, ast_t* a, ast_t* b,
+static same_t same_identity(type_identities_t* ids, ast_t* a, ast_t* b,
   pass_opt_t* opt)
 {
   pony_assert(ids->assumed == NULL);
 
   if(obviously_different(a, b))
-    return false;
+    return SAME_NO;
 
-  bool same = same_elements(ids, elements_of(a), elements_of(b), opt);
+  same_t same = same_elements(ids, elements_of(a), elements_of(b), opt);
 
   // same_type keeps no assumptions once it has compared an element.
   pony_assert(ids->assumed == NULL);
-  return same && equivalent_elements(a, b, opt);
+  return (same == SAME_NO) ? SAME_NO :
+    same_both(same, compare_elements(a, b, opt));
 }
 
 static candidates_t* candidates_for(type_identities_t* ids, ast_t* type)
@@ -645,12 +728,37 @@ reach_type_t* type_identities_find(type_identities_t* ids, reach_type_t* t,
 
   for(added_type_t* added = c->first; added != NULL; added = added->next)
   {
-    if(!reach_same_type(t, added->type) &&
-      same_identity(ids, type, added->ast, opt))
+    if(reach_same_type(t, added->type))
+      continue;
+
+    same_t same = same_identity(ids, type, added->ast, opt);
+
+    if(same == SAME_YES)
       return added->type;
+
+    // Two tuples match if their elements do, and reach finds the types of the
+    // elements too.
+    if((same == SAME_UNKNOWN) && (ast_id(type) == TK_NOMINAL))
+    {
+      undecided_t* undecided = POOL_ALLOC(undecided_t);
+      undecided->a = t;
+      undecided->b = added->type;
+      undecided->next = ids->undecided;
+      ids->undecided = undecided;
+    }
   }
 
   return NULL;
+}
+
+void type_identities_undecided(type_identities_t* ids,
+  void (*fn)(reach_type_t* a, reach_type_t* b, void* arg), void* arg)
+{
+  for(undecided_t* u = ids->undecided; u != NULL; u = u->next)
+  {
+    if(!reach_same_type(u->a, u->b))
+      fn(u->a, u->b, arg);
+  }
 }
 
 bool type_identities_equivalent(type_identities_t* ids, reach_type_t* t,
@@ -675,7 +783,7 @@ bool type_identities_may_be_equivalent(type_identities_t* ids, reach_type_t* a,
     for(added_type_t* in_b = first_of_type(ids, b); in_b != NULL;
       in_b = in_b->next_of_type)
     {
-      if(may_be_equivalent_elements(in_a->ast, in_b->ast, opt))
+      if(compare_elements(in_a->ast, in_b->ast, opt) != SAME_NO)
       {
         // Keep the caller's node for the same type: errors use its place.
         if(genname_written_type(*a_type, opt->strtab) != in_a->written_name)

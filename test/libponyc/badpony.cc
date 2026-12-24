@@ -5898,8 +5898,8 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceDoesNotHang)
   // (src/libponyc/type/type_assume.c) requires exact structural
   // equality of typeargs and never matches drifting chains.
   //
-  // The divergence guard in is_x_sub_x bounds the chain at
-  // SAME_DEF_LIMIT same-def ancestors and bails with a diagnostic.
+  // The divergence guard in guard_stops_pair ends the chain once the types have
+  // grown SUBTYPE_GROWTH_LIMIT times, and bails with a diagnostic.
   //
   // The specific message matched below is incidental — the critical
   // property under test is that compilation terminates with a
@@ -5917,13 +5917,13 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceDoesNotHang)
 TEST_F(BadPonyTest, RecursiveGenericInterfaceEmitsGuardDiagnostic)
 {
   // Companion to RecursiveGenericInterfaceDoesNotHang: when the
-  // divergence guard in is_x_sub_x bails on a drifting recursion it
+  // divergence guard stops a recursion whose types grow, is_part_sub_part
   // must write an ast_error_frame naming the guard, so a user who
   // trips it knows they hit a compiler safeguard rather than a real
   // subtype error. Without this diagnostic breadcrumb, bug reports
   // from guard-tripping stdlib authors would be incomprehensible —
   // they would see only a generic "not a subtype" error with no
-  // indication it came from SAME_DEF_LIMIT.
+  // indication it came from the guard.
   const char* src =
     "interface Iter[A]\n"
     "  fun enum[B](): Iter[(B, A)] => this\n"
@@ -5941,10 +5941,36 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceEmitsGuardDiagnostic)
   // this match too; the two are deliberately coupled.
   ASSERT_TRUE(error_frame_has(&opt, "recursion-divergence guard"))
     << "Expected the divergence guard diagnostic frame to be present in "
-    << "the error output, but it was not found. The guard in "
-    << "is_x_sub_x (src/libponyc/type/subtype.c) must call "
-    << "ast_error_frame when it bails so users know they hit "
-    << "SAME_DEF_LIMIT rather than a real subtype error.";
+    << "the error output, but it was not found. is_part_sub_part "
+    << "(src/libponyc/type/subtype.c) must call ast_error_frame when "
+    << "the guard stops a check, so users know they hit "
+    << "the guard rather than a real subtype error.";
+}
+
+TEST_F(BadPonyTest, ReasonAtTheEndOfALongChainOfInterfacesIsReported)
+{
+  // C0 isn't a T0 because the results of f9 don't match.
+  std::string src;
+
+  for(int i = 0; i < 10; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = std::to_string(i + 1);
+    std::string f = "  fun f" + n + "(): ";
+    src += "class C" + n + "\n" + f +
+      ((i < 9) ? "C" + next + " => C" + next : "U8 => 1") + "\n";
+    src += "interface T" + n + "\n" + f +
+      ((i < 9) ? "T" + next : "String") + "\n";
+  }
+
+  src +=
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let t: T0 = C0\n";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src.c_str(), "ir", errs));
+  ASSERT_TRUE(error_frame_has(&opt, "U8 val is not a subtype of String val"));
 }
 
 TEST_F(BadPonyTest, RecursiveGenericInterfaceNestedWrappingDoesNotHang)
@@ -5954,7 +5980,7 @@ TEST_F(BadPonyTest, RecursiveGenericInterfaceNestedWrappingDoesNotHang)
   // the interface around itself (I[A] -> I[I[A]]) rather than via
   // tuple typeargs as in #1216. Same divergence shape (drifting
   // same-def chain), same cause, same fix — the divergence guard in
-  // is_x_sub_x bounds it.
+  // guard_stops_pair bounds it.
   //
   // The specific error messages below are incidental — the critical
   // property under test is bounded-time failure with diagnostics.

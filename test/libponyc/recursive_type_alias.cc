@@ -763,7 +763,7 @@ TEST_F(RecursiveTypeAliasTest, MutualSccCompilesInBoundedTime)
   // For the related bounded-time regression on recursive *generic
   // interfaces* (drifting same-def chains, ponylang/ponyc#1216), see
   // BadPonyTest.RecursiveGenericInterfaceDoesNotHang in badpony.cc.
-  // That shape is bounded by the divergence guard in is_x_sub_x
+  // That shape is bounded by the divergence guard in guard_stops_pair
   // rather than by structural cycle detection in type_assume_same.
   const size_t scc_size = 12;
 

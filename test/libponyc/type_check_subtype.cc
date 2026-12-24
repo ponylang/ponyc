@@ -2,6 +2,7 @@
 #include <string>
 #include <platform.h>
 #include <type/subtype.h>
+#include <type/subtype_cache.h>
 #include <type/alias.h>
 #include <type/assemble.h>
 #include <type/type_assume.h>
@@ -1966,11 +1967,11 @@ TEST_F(SubTypeTest, RecursiveInterfaceChecksAliasTypeArgumentCapability)
 }
 
 
-TEST_F(SubTypeTest, RecursiveInterfaceCapabilityVariantsArentDrift)
+TEST_F(SubTypeTest, RecursiveInterfaceCapabilityVariantsDontCount)
 {
   // Each method's result is C at another type argument capability, so the
   // check goes through four variants of C <: I. They differ only in
-  // capabilities, so they aren't drift, and each closes on its own
+  // capabilities, so the guard doesn't count them, and each closes on its own
   // assumption.
   const char* src =
     "interface I[A]\n"
@@ -1994,11 +1995,10 @@ TEST_F(SubTypeTest, RecursiveInterfaceCapabilityVariantsArentDrift)
 }
 
 
-TEST_F(SubTypeTest, RecursiveInterfaceRotatingTypeArgumentsArentDrift)
+TEST_F(SubTypeTest, RecursiveInterfaceRotatingTypeArgumentsDontCount)
 {
-  // The type arguments rotate through four orders. Each order is checked
-  // once, so the four structures stay under the drift limit; the fourth
-  // closes on the first.
+  // The type arguments rotate through four orders. Each order is checked once,
+  // and the last one closes on the first.
   const char* src =
     "interface I[A, B, C, D]\n"
     "  fun rot(): I[B, C, D, A]\n"
@@ -2280,9 +2280,8 @@ TEST_F(SubTypeTest, IsSubTypeIntersectRecursiveInterfaceInUnion)
 
 TEST_F(SubTypeTest, IsSubTypeIntersectRotatingTypeArgumentsClose)
 {
-  // The four orders leave three earlier checks on the stack, under the
-  // recursion-divergence guard's limit, so the check runs until the rotation
-  // comes back to the first.
+  // The check goes through the four orders of the type arguments until it gets
+  // back to the first one.
   const char* src =
     "primitive P1\n"
     "primitive P2\n"
@@ -2624,9 +2623,8 @@ TEST_F(SubTypeTest, AssumptionMatchesUnionAndIntersectionInAnyOrder)
 TEST_F(SubTypeTest, IsSubTypeLargePermutationGroupEndsInBoundedTime)
 {
   // Three methods permute I's eight type arguments in different ways, so
-  // the check can reach every order of them, more than the
-  // recursion-divergence guard allows in one chain. Its answer is false;
-  // what matters is that the check ends.
+  // the check can reach 40,320 orders of them, and it gets too deep before
+  // that. It has to end without an answer.
   std::string t = "T1, T2, T3, T4, T5, T6, T7, T8";
   std::string rot = "T2, T3, T4, T5, T6, T7, T8, T1";
   std::string swap12 = "T2, T1, T3, T4, T5, T6, T7, T8";
@@ -2649,8 +2647,11 @@ TEST_F(SubTypeTest, IsSubTypeLargePermutationGroupEndsInBoundedTime)
 
   TEST_COMPILE(src.c_str());
 
+  bool stopped = false;
   ASSERT_LEAVES_NO_ASSUMPTIONS(
-    ASSERT_FALSE(is_subtype(type_of("a"), type_of("i"), NULL, &opt)));
+    ASSERT_FALSE(is_subtype_noting_guard(type_of("a"), type_of("i"), &stopped,
+      &opt)));
+  ASSERT_TRUE(stopped);
 }
 
 
@@ -4007,7 +4008,7 @@ TEST_F(SubTypeTest, RecursiveInterfaceCompiles)
   // Guards against the ponylang/ponyc#1216 fix being too aggressive.
   // Self-referential interfaces must still type-check via the
   // type_assume coinductive mechanism, independent of the
-  // recursion-divergence guard in is_x_sub_x.
+  // recursion-divergence guard in guard_stops_pair.
   const char* src =
     "interface I\n"
     "  fun ref f(): I\n"
@@ -5640,12 +5641,12 @@ static std::string nested_type(const char* c, size_t depth, const char* inner)
   return type;
 }
 
-// The recursion-divergence guard stops a check that compares one definition
-// this deep. Two types that are written the same way don't need that check.
+// Two types that are written the same way are the same type, however deep they
+// nest one definition.
 TEST_F(SubTypeTest, DeeplyNestedTypeIsItself)
 {
   std::string deep = nested_type("C", 5, "U8");
-  std::string deeper = nested_type("C", 40, "U8");
+  std::string deeper = nested_type("C", 400, "U8");
   std::string src =
     "class C[X]\n"
     "interface Test\n"
@@ -5717,11 +5718,7 @@ TEST_F(SubTypeTest, DeeplyNestedUnionInAnotherOrderIsTheSameType)
 
 TEST_F(SubTypeTest, NestedTypesWithDifferentInnermostTypeDiffer)
 {
-  // The guard doesn't stop a check of types that nest four deep, so the answer
-  // is a definite no. At five levels it is no because the check stops.
-  // TODO: expect a definite no at five levels too when ponylang/ponyc#7553 is
-  // fixed.
-  for(size_t depth = 4; depth <= 5; depth++)
+  for(size_t depth : {1, 4, 5, 40})
   {
     SCOPED_TRACE(depth);
     std::string src =
@@ -5734,39 +5731,31 @@ TEST_F(SubTypeTest, NestedTypesWithDifferentInnermostTypeDiffer)
 
     TEST_COMPILE(src.c_str());
 
-    bool stopped = false;
+    bool stopped = true;
     ASSERT_FALSE(is_subtype_noting_guard(type_of("a"), type_of("b"), &stopped,
       &opt));
-    ASSERT_EQ(depth == 5, stopped);
+    ASSERT_FALSE(stopped);
+    stopped = true;
     ASSERT_FALSE(is_subtype_noting_guard(type_of("a"), type_of("c"), &stopped,
       &opt));
-    ASSERT_EQ(depth == 5, stopped);
+    ASSERT_FALSE(stopped);
     ASSERT_FALSE(is_eqtype(type_of("a"), type_of("b"), NULL, &opt));
     ASSERT_FALSE(is_eqtype(type_of("a"), type_of("c"), NULL, &opt));
   }
 }
 
-// TODO: expect that `c` and `d` are the same type when ponylang/ponyc#7553 is
-// fixed. `Byte` is an alias of `U8`, so they are the same type.
-TEST_F(SubTypeTest, DeeplyNestedAliasIsNotFoundToBeItsType)
+TEST_F(SubTypeTest, DeeplyNestedAliasIsItsType)
 {
   std::string src =
     "type Byte is U8\n"
     "class C[X]\n"
     "interface Test\n"
-    "  fun z(a: " + nested_type("C", 4, "Byte") + ",\n"
-    "    b: " + nested_type("C", 4, "U8") + ",\n"
-    "    c: " + nested_type("C", 5, "Byte") + ",\n"
-    "    d: " + nested_type("C", 5, "U8") + ")\n";
+    "  fun z(a: " + nested_type("C", 40, "Byte") + ",\n"
+    "    b: " + nested_type("C", 40, "U8") + ")\n";
 
   TEST_COMPILE(src.c_str());
 
   ASSERT_TRUE(is_eqtype(type_of("a"), type_of("b"), NULL, &opt));
-
-  bool stopped = false;
-  ASSERT_FALSE(is_subtype_noting_guard(type_of("c"), type_of("d"), &stopped,
-    &opt));
-  ASSERT_TRUE(stopped);
 }
 
 TEST_F(SubTypeTest, TypeWithRecursiveAliasesIsItself)
@@ -5793,9 +5782,7 @@ TEST_F(SubTypeTest, TypeWithRecursiveAliasesIsItself)
   ASSERT_TRUE(is_eqtype(type_of("a"), type_of("b"), NULL, &opt));
 }
 
-// TODO: accept this when ponylang/ponyc#7553 is fixed. It compiles when the
-// types nest four deep.
-TEST_F(SubTypeTest, DeeplyNestedClassAsDeeplyNestedInterfaceIsRejected)
+TEST_F(SubTypeTest, DeeplyNestedClassAsDeeplyNestedInterface)
 {
   std::string src =
     "interface val I[X: Any val]\n"
@@ -5805,41 +5792,1320 @@ TEST_F(SubTypeTest, DeeplyNestedClassAsDeeplyNestedInterfaceIsRejected)
     "  new val create(x: X) => _x = x\n"
     "  fun f(): X => _x\n"
     "primitive P\n"
-    "  fun m(c: " + nested_type("C", 5, "None") + "): " +
-      nested_type("I", 5, "None") + " => c\n";
+    "  fun m(c: " + nested_type("C", 40, "None") + "): ";
 
-  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  TEST_COMPILE((src + nested_type("I", 40, "None") + " => c\n").c_str());
+  TEST_ERRORS_1((src + nested_type("I", 40, "U8") + " => c\n").c_str(),
+    "function body isn't the result type");
 }
 
 // Each written lambda type is an interface of its own.
-// TODO: accept this when ponylang/ponyc#7553 is fixed. It compiles when the
-// types nest four deep.
-TEST_F(SubTypeTest, DeeplyNestedLambdaTypeWrittenTwiceIsRejected)
+TEST_F(SubTypeTest, DeeplyNestedLambdaTypeWrittenTwiceIsOneType)
 {
-  std::string type = nested_type("C", 5, "{(U8): U8} val");
+  std::string type = nested_type("C", 40, "{(U8): U8} val");
   std::string src =
     "class C[X]\n"
     "primitive P\n"
     "  fun m(c: " + type + "): " + type + " => c\n";
 
-  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+  TEST_COMPILE(src.c_str());
 }
 
 // The viewpoint gives String box here.
-// TODO: accept this when ponylang/ponyc#7553 is fixed. It compiles when the
-// types nest four deep.
-TEST_F(SubTypeTest, DeeplyNestedTypeThroughViewpointAsItselfIsRejected)
+TEST_F(SubTypeTest, DeeplyNestedTypeThroughViewpointIsItself)
 {
-  std::string view = nested_type("C", 5, "this->A");
+  std::string view = nested_type("C", 40, "this->A");
   std::string src =
     "class C[X]\n"
     "class K[A]\n"
     "  fun h(): " + view + " => " + view + "\n"
     "primitive P\n"
-    "  fun m(k: K[String ref] box): " + nested_type("C", 5, "String box") +
+    "  fun m(k: K[String ref] box): " + nested_type("C", 40, "String box") +
       " => k.h()\n";
 
+  TEST_COMPILE(src.c_str());
+}
+
+// Whether `sub` in Test.z is a subtype of `super` there. The check has to have
+// an answer.
+#define ASSERT_DECIDED(expected, sub, super) \
+  { \
+    bool stopped = true; \
+    ASSERT_EQ(expected, is_subtype_noting_guard(type_of(sub), type_of(super), \
+      &stopped, &opt)); \
+    ASSERT_FALSE(stopped); \
+  }
+
+TEST_F(SubTypeTest, RotatingTypeArgumentsAreComparedUntilTheyRepeat)
+{
+  // Rot's three type arguments and RotI's two repeat together after six steps.
+  // Seven and five repeat after 35.
+  const char* src =
+    "interface RotI[A, B]\n"
+    "  fun f(): RotI[B, A]\n"
+    "class Rot[A, B, C]\n"
+    "  fun f(): Rot[B, C, A] => Rot[B, C, A]\n"
+    "interface RotI5[A, B, C, D, E]\n"
+    "  fun f(): RotI5[B, C, D, E, A]\n"
+    "class Rot7[A, B, C, D, E, F, G]\n"
+    "  fun f(): Rot7[B, C, D, E, F, G, A] => Rot7[B, C, D, E, F, G, A]\n"
+    "interface Bad5[A, B, C, D, E]\n"
+    "  fun f(): Bad5[B, C, D, E, A]\n"
+    "  fun g(): E\n"
+    "class BadRot7[A, B, C, D, E, F, G]\n"
+    "  fun f(): BadRot7[B, C, D, E, F, G, A] => f()\n"
+    "  fun g(): U8 => 0\n"
+    "interface Test\n"
+    "  fun z(a: Rot[U8, U16, U32], b: RotI[I8, I16],\n"
+    "    c: Rot7[U8, U16, U32, U64, I8, I16, I32],\n"
+    "    d: RotI5[I8, I16, I32, I64, U8],\n"
+    "    e: BadRot7[U8, U8, U8, U8, U8, U8, I32],\n"
+    "    f: Bad5[U8, U8, U8, U8, U8], g: Bad5[U16, U8, U8, U8, U8])\n";
+
+  TEST_COMPILE(src);
+
+  ASSERT_DECIDED(true, "a", "b");
+  ASSERT_DECIDED(true, "c", "d");
+  ASSERT_DECIDED(true, "e", "f");
+  ASSERT_DECIDED(false, "e", "g");
+}
+
+TEST_F(SubTypeTest, RotationThroughAnotherTypeIsComparedUntilItRepeats)
+{
+  const char* src =
+    "trait HasZ\n"
+    "  fun z()\n"
+    "trait T5[A, B, C, D, E]\n"
+    "  fun f(): (T5[B, C, D, E, A] & HasZ)\n"
+    "interface I5[A, B, C, D, E]\n"
+    "  fun f(): I5[B, C, D, E, A]\n"
+    "interface A1[A, B, C, D, E]\n"
+    "  fun f(): Array[A1[B, C, D, E, A]]\n"
+    "interface A2[A, B, C, D, E]\n"
+    "  fun f(): Array[A2[B, C, D, E, A]]\n"
+    "class W[X]\n"
+    "interface I\n"
+    "  fun f(): I\n"
+    "trait Cascade[A, B, C, D, E, F]\n"
+    "  fun f(): (Cascade[U8, W[A], W[B], W[C], W[D], W[E]] & HasZ)\n"
+    "interface Test\n"
+    "  fun z(a: (T5[U8, U16, U32, U64, U128] & HasZ),\n"
+    "    b: I5[U8, U16, U32, U64, U128],\n"
+    "    c: A1[U8, U16, U32, U64, U128], d: A2[U8, U16, U32, U64, U128],\n"
+    "    e: (Cascade[U8, U8, U8, U8, U8, U8] & HasZ), i: I)\n";
+
+  TEST_COMPILE(src);
+
+  ASSERT_DECIDED(true, "a", "b");
+  ASSERT_DECIDED(true, "c", "d");
+  ASSERT_DECIDED(true, "e", "i");
+}
+
+TEST_F(SubTypeTest, TypeArgumentsThatStopGrowingAreComparedUntilTheyRepeat)
+{
+  // Each type argument moves to the next type parameter and grows. After as
+  // many steps as there are type parameters, nothing changes any more.
+  std::string src = "class W[X]\ninterface I\n  fun f(): I\n";
+
+  for(int count : {3, 5, 12})
+  {
+    std::string params = "X0";
+    std::string args = "U8";
+    std::string start = "U8";
+
+    for(int i = 1; i < count; i++)
+    {
+      params += ", X" + std::to_string(i);
+      args += ", W[X" + std::to_string(i - 1) + "]";
+      start += ", U8";
+    }
+
+    std::string name = "Cascade" + std::to_string(count);
+    src += "class " + name + "[" + params + "]\n"
+      "  fun f(): " + name + "[" + args + "] => f()\n"
+      "interface Test" + name + "\n"
+      "  fun z(): " + name + "[" + start + "]\n";
+  }
+
+  src +=
+    "primitive P\n"
+    "  fun a(t: TestCascade3): I => t.z()\n"
+    "  fun b(t: TestCascade5): I => t.z()\n"
+    "  fun c(t: TestCascade12): I => t.z()\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(SubTypeTest, DeclarationOrderDoesntChangeACheckThatEnds)
+{
+  // k's result is what f's becomes after four steps.
+  const char* f = "  fun f(): I\n";
+  const char* k = "  fun k(): I\n";
+
+  for(bool swap : {false, true})
+  {
+    SCOPED_TRACE(swap);
+    std::string src =
+      "class W[X]\n"
+      "interface I\n" + std::string(swap ? k : f) + (swap ? f : k) +
+      "class S[A, B, C, D, E]\n"
+      "  fun f(): S[U8, W[A], W[B], W[C], W[D]] => f()\n"
+      "  fun k(): S[U8, W[U8], W[W[U8]], W[W[W[U8]]], W[W[W[W[U8]]]]] => k()\n"
+      "interface Test\n"
+      "  fun z(s: S[U8, U8, U8, U8, U8], i: I)\n";
+
+    TEST_COMPILE(src.c_str());
+    ASSERT_DECIDED(true, "s", "i");
+  }
+}
+
+TEST_F(SubTypeTest, TypeArgumentsThatKeepGrowingHaveNoAnswer)
+{
+  const char* src =
+    "class W[X]\n"
+    "interface LoopI\n"
+    "  fun f(): LoopI\n"
+    "class GrowBare[X]\n"
+    "  fun f(): GrowBare[W[X]] => f()\n"
+    "class GrowPair[X, Y]\n"
+    "  fun f(): GrowPair[Y, W[X]] => f()\n"
+    "class GrowBeside[X]\n"
+    "  fun f(): GrowBeside[(X, U8)] => f()\n"
+    "class GrowOther[X]\n"
+    "  fun f(): GrowBack[W[X]] => f()\n"
+    "class GrowBack[X]\n"
+    "  fun f(): GrowOther[X] => f()\n"
+    "interface Test\n"
+    "  fun z(i: LoopI, a: GrowBare[U8], b: GrowPair[U8, U16],\n"
+    "    c: GrowBeside[U8], d: GrowOther[U8])\n";
+
+  TEST_COMPILE(src);
+
+  for(const char* name : {"a", "b", "c", "d"})
+  {
+    SCOPED_TRACE(name);
+    bool stopped = false;
+    ASSERT_FALSE(is_subtype_noting_guard(type_of(name), type_of("i"), &stopped,
+      &opt));
+    ASSERT_TRUE(stopped);
+  }
+}
+
+TEST_F(SubTypeTest, TypeArgumentSeenThroughThisAgainAndAgainRepeats)
+{
+  // copy's result is Bag again, seen through the `this` of one more method.
+  const char* src =
+    "class C\n"
+    "interface Copy\n"
+    "  fun copy(): Copy\n"
+    "class Bag[X]\n"
+    "  fun copy(): Bag[this->X] => copy()\n"
+    "class Alias[X]\n"
+    "  fun copy(): Alias[this->X!] => copy()\n"
+    "class Two[X, Y]\n"
+    "  fun copy(): Two[this->Y, this->X] => copy()\n"
+    "interface CopyC\n"
+    "  fun copy(): CopyC\n"
+    "  fun c(): C val\n"
+    "class No[X]\n"
+    "  fun copy(): No[this->X] => copy()\n"
+    "  fun c(): C ref => C\n"
+    "interface Test[T]\n"
+    "  fun z(i: Copy, ic: CopyC, no: No[C],\n"
+    "    a: Bag[C], b: Bag[C iso], c: Bag[C val], d: Bag[T],\n"
+    "    e: Bag[(C | C iso)], f: Bag[(C, C trn)], g: Alias[C],\n"
+    "    h: Alias[C iso], j: Alias[T], k: Two[C, C iso], l: Bag[Bag[C]])\n";
+
+  TEST_COMPILE(src);
+
+  for(const char* name :
+    {"a", "b", "c", "d", "e", "f", "g", "h", "j", "k", "l"})
+  {
+    SCOPED_TRACE(name);
+    ASSERT_TRUE(is_subtype(type_of(name), type_of("i"), NULL, &opt));
+  }
+
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("no"), type_of("ic"), &stopped,
+    &opt));
+  ASSERT_FALSE(stopped);
+}
+
+TEST_F(SubTypeTest, TypeArgumentSeenThroughAConcreteCapabilityRepeats)
+{
+  const char* src =
+    "class C\n"
+    "interface Copy\n"
+    "  fun copy(): Copy\n"
+    "class BagVal[X]\n"
+    "  fun copy(): BagVal[val->X] => copy()\n"
+    "class BagBox[X]\n"
+    "  fun copy(): BagBox[box->X] => copy()\n"
+    "class Both[X]\n"
+    "  fun copy(): Both[this->(val->X)] => copy()\n"
+    "interface Test[T]\n"
+    "  fun z(i: Copy, a: BagVal[C], b: BagVal[C iso], c: BagBox[C],\n"
+    "    d: BagBox[C iso], e: Both[C], f: Both[C iso], g: Both[T])\n";
+
+  TEST_COMPILE(src);
+
+  for(const char* name : {"a", "b", "c", "d", "e", "f", "g"})
+  {
+    SCOPED_TRACE(name);
+    ASSERT_TRUE(is_subtype(type_of(name), type_of("i"), NULL, &opt));
+  }
+}
+
+TEST_F(SubTypeTest, ThisOfTwoMethodsCanHaveDifferentCapabilities)
+{
+  // The `this` in the result of get or copy can be ref while the `this` in the
+  // result of m is val. Then m gives a Cell[C val] where the interface has a
+  // Cell[C ref].
+  const char* src =
+    "class C\n"
+    "class Cell[X]\n"
+    "  var x: X\n"
+    "  new create(x': X) => x = consume x'\n"
+    "class F[X]\n"
+    "  fun m(): Cell[this->X] => m()\n"
+    "interface J[X]\n"
+    "  fun m(): Cell[X]\n"
+    "interface JThis[X]\n"
+    "  fun m(): Cell[this->X]\n"
+    "class Outer[X]\n"
+    "  fun get(): F[this->X] => get()\n"
+    "interface OuterJ[X]\n"
+    "  fun get(): J[this->X]\n"
+    "interface OuterThis[X]\n"
+    "  fun get(): JThis[this->X]\n"
+    "class Bag[X]\n"
+    "  fun copy(): Bag[this->X] => copy()\n"
+    "  fun m(): Cell[this->X] => m()\n"
+    "interface Copy[X]\n"
+    "  fun copy(): Copy[this->X]\n"
+    "  fun m(): Cell[X]\n"
+    "interface CopyThis[X]\n"
+    "  fun copy(): CopyThis[this->X]\n"
+    "  fun m(): Cell[this->X]\n"
+    "interface Copier[X]\n"
+    "  fun copy(): Copy[this->X]\n"
+    "interface Test\n"
+    "  fun z(o: Outer[C], o_val: Outer[C val], oj: OuterJ[C],\n"
+    "    oj_val: OuterJ[C val], ot: OuterThis[C], b: Bag[C],\n"
+    "    b_val: Bag[C val], c: Copy[C], c_val: Copy[C val], ct: CopyThis[C],\n"
+    "    cr: Copier[C], cr_val: Copier[C val])\n";
+
+  TEST_COMPILE(src);
+
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("o"), type_of("oj"), &stopped,
+    &opt));
+  ASSERT_FALSE(stopped);
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("b"), type_of("c"), &stopped,
+    &opt));
+  ASSERT_FALSE(stopped);
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("b"), type_of("cr"), &stopped,
+    &opt));
+  ASSERT_FALSE(stopped);
+
+  ASSERT_TRUE(is_subtype(type_of("o_val"), type_of("oj_val"), NULL, &opt));
+  ASSERT_TRUE(is_subtype(type_of("o"), type_of("ot"), NULL, &opt));
+  ASSERT_TRUE(is_subtype(type_of("b_val"), type_of("c_val"), NULL, &opt));
+  ASSERT_TRUE(is_subtype(type_of("b"), type_of("ct"), NULL, &opt));
+  ASSERT_TRUE(is_subtype(type_of("b_val"), type_of("cr_val"), NULL, &opt));
+}
+
+TEST_F(SubTypeTest, TypesThatGetVeryLargeHaveNoAnswer)
+{
+  // The first four steps each drop one type argument, so no type has all of the
+  // parts of an earlier one, and every step makes X five times as large.
+  const char* src =
+    "interface T[A, B, C, D, X]\n"
+    "  fun f(): T[B, C, D, None, (X, X, X, X, X)]\n"
+    "class G[A, B, C, D, X]\n"
+    "  fun f(): G[B, C, D, None, (X, X, X, X, X)] => f()\n"
+    "primitive P0\n"
+    "primitive P1\n"
+    "primitive P2\n"
+    "primitive P3\n"
+    "interface Test\n"
+    "  fun z(g: G[P0, P1, P2, P3, U8], t: T[P0, P1, P2, P3, U8])\n";
+
+  TEST_COMPILE(src);
+
+  subtype_count_work(true);
+  size_t before = subtype_work_count();
+  bool stopped = false;
+  bool ok = is_subtype_noting_guard(type_of("g"), type_of("t"), &stopped, &opt);
+  size_t work = subtype_work_count() - before;
+  subtype_count_work(false);
+
+  ASSERT_FALSE(ok);
+  ASSERT_TRUE(stopped);
+  ASSERT_LT(work, 1000000u);
+}
+
+TEST_F(SubTypeTest, TypeParametersFromAConstraintOnlyChangePlaces)
+{
+  // The check starts with X, and gets to A, B and C through its constraint.
+  // Both methods only reorder them, so there are six types.
+  const char* src =
+    "interface T\n"
+    "  fun rot(): T\n"
+    "  fun swap(): T\n"
+    "class G[A, B, C]\n"
+    "  fun rot(): G[B, C, A] => rot()\n"
+    "  fun swap(): G[B, A, C] => swap()\n"
+    "interface Test\n"
+    "  fun z[A, B, C, X: G[A, B, C] ref](x: X, t: T)\n";
+
+  TEST_COMPILE(src);
+  ASSERT_TRUE(is_subtype(type_of("x"), type_of("t"), NULL, &opt));
+}
+
+TEST_F(SubTypeTest, DeepChainOfTypesHasNoAnswer)
+{
+  // Each step puts 17 type arguments in another order, and it takes 210 steps
+  // to get back to the first one. The tuples make each step 50 levels deeper,
+  // so without a limit the check overflows the C stack.
+  std::string open(50, '(');
+  std::string close;
+  std::string params = "[A0";
+  std::string args = "[P0";
+  std::string rotated = "[";
+
+  for(int i = 0; i < 50; i++)
+    close += ", U8)";
+
+  for(int i = 1; i < 17; i++)
+  {
+    params += ", A" + std::to_string(i);
+    args += ", P" + std::to_string(i);
+  }
+
+  for(int i : {1, 0, 3, 4, 2, 6, 7, 8, 9, 5, 11, 12, 13, 14, 15, 16, 10})
+    rotated += std::string((i == 1) ? "" : ", ") + "A" + std::to_string(i);
+
+  std::string src;
+
+  for(int i = 0; i < 17; i++)
+    src += "primitive P" + std::to_string(i) + "\n";
+
+  src +=
+    "interface T" + params + "]\n"
+    "  fun f(): " + open + "T" + rotated + "]" + close + "\n"
+    "class G" + params + "]\n"
+    "  fun f(): " + open + "G" + rotated + "]" + close + " => f()\n"
+    "interface Test\n"
+    "  fun z(g: G" + args + "], t: T" + args + "])\n";
+
+  TEST_COMPILE(src.c_str());
+
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("g"), type_of("t"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+}
+
+TEST_F(SubTypeTest, CheckThatIsTooLongAndHasAnIftypeGuardUsesTheProvidesList)
+{
+  // The methods reorder the type arguments in more than 1,000 ways. When the
+  // check gives up, comparing g0 fails because its guard has no answer. C lists
+  // the interface, so it's a subtype anyway.
+  const char* src =
+    "primitive P0\n"
+    "primitive P1\n"
+    "primitive P2\n"
+    "class C[A, B, C1, D, E] is I[A, B, C1, D, E]\n"
+    "  fun g0(): String iftype A <: P0 => \"s\"\n"
+    "  fun g0(): String => \"d\"\n"
+    "  fun m0(): C[C1, E, A, B, D] => m0()\n"
+    "  fun m1(): C[A, C1, E, C1, C1] => m1()\n"
+    "  fun m2(): C[B, A, C1, D, E] => m2()\n"
+    "interface I[A, B, C1, D, E]\n"
+    "  fun m0(): I[C1, E, A, B, D]\n"
+    "  fun m1(): I[A, C1, E, C1, C1]\n"
+    "  fun g0(): String\n"
+    "  fun m2(): I[B, A, C1, D, E]\n"
+    "interface Test\n"
+    "  fun z(c: C[String, P1, P0, P2, U8], i: I[String, P1, P0, P2, U8])\n";
+
+  TEST_COMPILE(src);
+  ASSERT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+}
+
+TEST_F(SubTypeTest, CapabilityChangeOfAViewpointIsNoGrowth)
+{
+  // A step makes one of the arrows ephemeral or an alias, and the guard ignores
+  // capabilities. After five steps, the types are the first ones again.
+  for(const char* mark : {"^", "!"})
+  {
+    SCOPED_TRACE(mark);
+    TearDown();
+    SetUp();
+    std::string src =
+      "class C[A, B, C1, D, E]\n"
+      "  fun rot(): C[B" + std::string(mark) + ", C1, D, E, A] => rot()\n"
+      "interface I[A, B, C1, D, E]\n"
+      "  fun rot(): I[B" + std::string(mark) + ", C1, D, E, A]\n"
+      "interface Test\n"
+      "  fun z[V: Any iso, T: Any #any](\n"
+      "    c: C[V->T, V->T, V->T, V->T, V->T],\n"
+      "    i: I[V->T, V->T, V->T, V->T, V->T])\n";
+
+    TEST_COMPILE(src.c_str());
+    ASSERT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+  }
+}
+
+TEST_F(SubTypeTest, OnlyAVeryLongChainOfTypeArgumentsHasNoAnswer)
+{
+  // With an alias in it, a type isn't compared by its name alone.
+  std::string shorter = nested_type("C", 250, "Byte");
+  std::string longer = nested_type("C", 350, "Byte");
+  std::string src =
+    "type Byte is U8\n"
+    "class C[X]\n"
+    "interface Test\n"
+    "  fun z(a: " + shorter + ", b: " + nested_type("C", 250, "U8") + ",\n"
+    "    c: " + longer + ", d: " + nested_type("C", 350, "U8") + ")\n";
+
+  TEST_COMPILE(src.c_str());
+
+  ASSERT_DECIDED(true, "a", "b");
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("c"), type_of("d"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+}
+
+// A type parameter that has to have a constructor needs that of each member of
+// the union that it's compared with.
+TEST_F(SubTypeTest, MemberWithAnotherConstructorDecidesAConstraint)
+{
+  const char* src =
+    "class W[X]\n"
+    "interface G1[X]\n"
+    "  fun f(): G1[W[X]]\n"
+    "interface G2[X]\n"
+    "  fun f(): G2[W[X]]\n"
+    "class K[X]\n"
+    "  new create() => None\n"
+    "class D\n"
+    "  new create() => None\n"
+    "interface New\n"
+    "  new create()\n"
+    "class C\n"
+    "  fun h[A: New ref](): None => None\n"
+    "interface I\n"
+    "  fun h[A: (K[G1[U8]] ref | K[G2[U8]] ref | D ref)](): None\n"
+    "interface J\n"
+    "  fun h[A: (K[G1[U8]] ref | K[G2[U8]] ref)](): None\n"
+    "interface Test\n"
+    "  fun z(c: C, i: I, j: J)\n";
+
+  TEST_COMPILE(src);
+
+  ASSERT_DECIDED(false, "c", "i");
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("c"), type_of("j"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+}
+
+TEST_F(SubTypeTest, AnswerForEachCapabilityOfThisIsKept)
+{
+  // Each method compares its result for each capability that `this` can have.
+  // If the answers weren't kept, the check would compare the same types again
+  // below each of the other methods, and go over its limit.
+  const char* src =
+    "interface T[A, B, C, D, E]\n"
+    "  fun a(): T[this->B, A, C, D, E]\n"
+    "  fun b(): T[A, this->C, B, D, E]\n"
+    "  fun c(): T[A, B, this->D, C, E]\n"
+    "  fun d(): T[A, B, C, this->E, D]\n"
+    "  fun e(): T[E, B, C, D, this->A]\n"
+    "class G[A, B, C, D, E]\n"
+    "  fun a(): G[this->B, A, C, D, E] => a()\n"
+    "  fun b(): G[A, this->C, B, D, E] => b()\n"
+    "  fun c(): G[A, B, this->D, C, E] => c()\n"
+    "  fun d(): G[A, B, C, this->E, D] => d()\n"
+    "  fun e(): G[E, B, C, D, this->A] => e()\n"
+    "class X\n"
+    "interface Test\n"
+    "  fun z(g: G[X, X, X, X, X], t: T[X, X, X, X, X])\n";
+
+  TEST_COMPILE(src);
+
+  ASSERT_TRUE(is_subtype(type_of("g"), type_of("t"), NULL, &opt));
+}
+
+TEST_F(SubTypeTest, MismatchIsFoundAfterACheckGoesOverALimit)
+{
+  // The results of the methods grow, and comparing them goes over the limit on
+  // the size of the types. HasAge isn't a HasName, and that comparison is only
+  // one level deep, so it still has an answer.
+  const char* src =
+    "interface HasName\n"
+    "  fun name(): String\n"
+    "interface HasAge\n"
+    "  fun age(): U8\n"
+    "class List[A]\n"
+    "interface Stream[A, K]\n"
+    "  fun pairs(k: K): Stream[(this->A, this->A), HasName]\n"
+    "  fun indexed(k: K): Stream[(U8, this->A), HasName]\n"
+    "  fun chunks(k: K): Stream[List[this->A], HasName]\n"
+    "class Pipe[A]\n"
+    "  fun pairs(k: HasName): Pipe[(this->A, this->A)] => pairs(k)\n"
+    "  fun indexed(k: HasName): Pipe[(U8, this->A)] => indexed(k)\n"
+    "  fun chunks(k: HasName): Pipe[List[this->A]] => chunks(k)\n"
+    "class X\n"
+    "interface Test\n"
+    "  fun z(p: Pipe[X], a: Stream[X, HasAge], n: Stream[X, HasName])\n";
+
+  TEST_COMPILE(src);
+
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("p"), type_of("a"), &stopped,
+    &opt));
+  ASSERT_FALSE(stopped);
+
+  // The first methods' parameters don't tell these two apart, so the check has
+  // no answer. It shows that the limit applies here.
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("p"), type_of("n"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+}
+
+TEST_F(SubTypeTest, KeptAnswersAreTheSameAnswers)
+{
+  // The answer of each check is kept between the start and the stop, so the
+  // second round looks them up. Some checks differ only in a capability, in
+  // the check kind, or in the order of the types, and have different answers.
+  const char* src =
+    "interface I[A]\n"
+    "  fun next(): I[A]\n"
+    "  fun get(): this->A\n"
+    "class C[A]\n"
+    "  fun next(): C[A] => next()\n"
+    "  fun get(): this->A => get()\n"
+    "interface Grow[A]\n"
+    "  fun grow(): Grow[C[A]]\n"
+    "class G[A]\n"
+    "  fun grow(): G[C[A]] => grow()\n"
+    "class X\n"
+    "class Y\n"
+    "interface Test\n"
+    "  fun z(cref: C[X] ref, cbox: C[X] box, ctag: C[X] tag,\n"
+    "    iref: I[X] ref, ibox: I[X] box, iy: I[Y] ref,\n"
+    "    grow: Grow[X], g: G[X])\n";
+
+  TEST_COMPILE(src);
+
+  subtype_kept_start(0);
+  bool ok[2][8];
+  bool stopped[2] = {false, false};
+  size_t work[2];
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    subtype_count_work(true);
+    size_t before = subtype_work_count();
+    ok[i][0] = is_subtype(type_of("cref"), type_of("iref"), NULL, &opt);
+    ok[i][1] = is_subtype(type_of("cbox"), type_of("iref"), NULL, &opt);
+    ok[i][2] = is_subtype(type_of("cbox"), type_of("ibox"), NULL, &opt);
+    ok[i][3] = is_subtype(type_of("ctag"), type_of("ibox"), NULL, &opt);
+    ok[i][4] = is_subtype_ignore_cap(type_of("ctag"), type_of("ibox"), NULL,
+      &opt);
+    ok[i][5] = is_subtype(type_of("cref"), type_of("iy"), NULL, &opt);
+    ok[i][6] = is_subtype(type_of("iref"), type_of("cref"), NULL, &opt);
+    ok[i][7] = is_subtype_noting_guard(type_of("g"), type_of("grow"),
+      &stopped[i], &opt);
+    work[i] = subtype_work_count() - before;
+    subtype_count_work(false);
+  }
+
+  subtype_kept_stop();
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    ASSERT_TRUE(ok[i][0]);
+    ASSERT_FALSE(ok[i][1]);
+    ASSERT_TRUE(ok[i][2]);
+    ASSERT_FALSE(ok[i][3]);
+    ASSERT_TRUE(ok[i][4]);
+    ASSERT_FALSE(ok[i][5]);
+    ASSERT_FALSE(ok[i][6]);
+    ASSERT_FALSE(ok[i][7]);
+    ASSERT_TRUE(stopped[i]);
+  }
+
+  ASSERT_LT(work[1] * 5, work[0]);
+}
+
+TEST_F(SubTypeTest, OnlyAnswersOfLongChecksAreKept)
+{
+  // `c` is a subtype of `i` after a few steps, and `g` is stopped by the guard
+  // after many more.
+  const char* src =
+    "interface I\n"
+    "  fun next(): I\n"
+    "class C\n"
+    "  fun next(): C => next()\n"
+    "class Wrap[A]\n"
+    "interface Grow[A]\n"
+    "  fun grow(): Grow[Wrap[A]]\n"
+    "class G[A]\n"
+    "  fun grow(): G[Wrap[A]] => grow()\n"
+    "class X\n"
+    "interface Test\n"
+    "  fun z(c: C, i: I, g: G[X], grow: Grow[X])\n";
+
+  TEST_COMPILE(src);
+
+  subtype_kept_start(8);
+  size_t work[2][2];
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    subtype_count_work(true);
+    size_t before = subtype_work_count();
+    EXPECT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+    size_t between = subtype_work_count();
+    EXPECT_FALSE(is_subtype(type_of("g"), type_of("grow"), NULL, &opt));
+    work[i][0] = between - before;
+    work[i][1] = subtype_work_count() - between;
+    subtype_count_work(false);
+  }
+
+  subtype_kept_stop();
+
+  EXPECT_GT(work[0][0], (size_t)0);
+  EXPECT_EQ(work[0][0], work[1][0]);
+  EXPECT_GT(work[0][1], (size_t)0);
+  EXPECT_EQ((size_t)0, work[1][1]);
+}
+
+TEST_F(SubTypeTest, KeptAnswerSaysWhyItStopped)
+{
+  // The types of `grow` never stop growing. Whether the guard of Guarded holds
+  // depends on that check, and that is another kind of stop.
+  const char* src =
+    "class Wrap[A]\n"
+    "interface Grow[A]\n"
+    "  fun grow(): Grow[Wrap[A]]\n"
+    "class G[A]\n"
+    "  fun grow(): G[Wrap[A]] => grow()\n"
+    "class X\n"
+    "interface HasF\n"
+    "  fun f(): X\n"
+    "class Guarded[A]\n"
+    "  fun f(): X => f()\n"
+    "  fun f(): G[X] iftype A <: Grow[X] => G[X]\n"
+    "interface Test\n"
+    "  fun z(g: G[X], grow: Grow[X], guarded: Guarded[G[X]], hasf: HasF)\n";
+
+  TEST_COMPILE(src);
+
+  subtype_kept_start(0);
+
+  for(size_t i = 0; i < 2; i++)
+  {
+    SCOPED_TRACE(i);
+    bool expansive = false;
+    bool other = false;
+    EXPECT_FALSE(is_subtype_noting_stops(type_of("g"), type_of("grow"),
+      &expansive, &other, &opt));
+    EXPECT_TRUE(expansive);
+    EXPECT_FALSE(other);
+
+    expansive = false;
+    other = false;
+    EXPECT_FALSE(is_subtype_noting_stops(type_of("guarded"), type_of("hasf"),
+      &expansive, &other, &opt));
+    EXPECT_FALSE(expansive);
+    EXPECT_TRUE(other);
+  }
+
+  subtype_kept_stop();
+}
+
+TEST_F(SubTypeTest, ShortCheckAndFullCheckKeepTheirOwnAnswers)
+{
+  // The type arguments are back in the first order after five steps. The short
+  // check stops before that.
+  const char* src =
+    "interface I[A, B, C, D, E]\n"
+    "  fun turn(): I[B, C, D, E, A]\n"
+    "interface J[A, B, C, D, E]\n"
+    "  fun turn(): J[B, C, D, E, A]\n"
+    "class P1\n"
+    "class P2\n"
+    "class P3\n"
+    "class P4\n"
+    "class P5\n"
+    "interface Test\n"
+    "  fun z(i: I[P1, P2, P3, P4, P5], j: J[P1, P2, P3, P4, P5])\n";
+
+  TEST_COMPILE(src);
+
+  subtype_kept_start(0);
+  bool short_before = is_eqtype_short(type_of("i"), type_of("j"), &opt);
+  bool full = is_eqtype(type_of("i"), type_of("j"), NULL, &opt);
+  bool short_after = is_eqtype_short(type_of("i"), type_of("j"), &opt);
+  subtype_kept_stop();
+
+  ASSERT_FALSE(short_before);
+  ASSERT_TRUE(full);
+  ASSERT_FALSE(short_after);
+}
+
+TEST_F(SubTypeTest, CheckWithoutAnAnswerDoesntTakeExponentiallyLong)
+{
+  // The types of `grow` never stop growing, and a check that compares all of
+  // the methods at each step takes minutes.
+  const char* src =
+    "interface T[A, B]\n"
+    "  fun view(): T[this->B, T[A, A]]\n"
+    "  fun use_it[Z: K[T[A, A]]](x: Z): None\n"
+    "  fun ref grow(): T[A, T[B, A]]\n"
+    "class G[A, B]\n"
+    "  fun view(): G[this->B, G[A, A]] => view()\n"
+    "  fun use_it[Z: K[T[A, A]]](x: Z): None => None\n"
+    "  fun ref grow(): G[A, G[B, A]] => grow()\n"
+    "class K[A]\n"
+    "class X\n"
+    "interface Test\n"
+    "  fun z(g: G[X, U8], t: T[X, U8])\n";
+
+  TEST_COMPILE(src);
+
+  subtype_count_work(true);
+  size_t before = subtype_work_count();
+  bool stopped = false;
+  bool ok = is_subtype_noting_guard(type_of("g"), type_of("t"), &stopped, &opt);
+  size_t work = subtype_work_count() - before;
+  subtype_count_work(false);
+
+  ASSERT_FALSE(ok);
+  ASSERT_TRUE(stopped);
+  ASSERT_LT(work, 20000000u);
+}
+
+TEST_F(SubTypeTest, CheckOverALimitDoesntTakeExponentiallyLong)
+{
+  // Each level gets to the next one in two ways, through the result of its
+  // method and through the parameter. The last level has no answer, because the
+  // types of `grow` never stop growing.
+  const size_t levels = 16;
+  std::string src =
+    "class Wrap[A]\n"
+    "interface Grows[A]\n"
+    "  fun grow(): Grows[Wrap[A]]\n"
+    "class Grower[A]\n"
+    "  fun grow(): Grower[Wrap[A]] => grow()\n";
+
+  for(size_t i = 0; i <= levels; i++)
+  {
+    std::string n = std::to_string(i);
+    std::string next = std::to_string(i + 1);
+    std::string next_i = (i == levels) ? "Grows[U8]" : ("Level" + next);
+    std::string next_c = (i == levels) ? "Grower[U8]" : ("AtLevel" + next);
+
+    src += "interface TakesI" + n + "\n"
+      "  fun give" + n + "(): " + next_i + "\n"
+      "interface TakesC" + n + "\n"
+      "  fun give" + n + "(): " + next_c + "\n"
+      "interface Level" + n + "\n"
+      "  fun level" + n + "(p: TakesC" + n + "): " + next_i + "\n"
+      "class AtLevel" + n + "\n"
+      "  fun level" + n + "(p: TakesI" + n + "): " + next_c +
+        " => level" + n + "(p)\n";
+  }
+
+  src += "interface Test\n"
+    "  fun z(c: AtLevel0, i: Level0)\n";
+
+  TEST_COMPILE(src.c_str());
+
+  subtype_count_work(true);
+  size_t before = subtype_work_count();
+  bool stopped = false;
+  bool ok = is_subtype_noting_guard(type_of("c"), type_of("i"), &stopped, &opt);
+  size_t work = subtype_work_count() - before;
+  subtype_count_work(false);
+
+  ASSERT_FALSE(ok);
+  ASSERT_TRUE(stopped);
+  ASSERT_LT(work, 2000000u);
+}
+
+TEST_F(SubTypeTest, TypeArgumentSeenThroughThisIsOneStep)
+{
+  // The methods of C reorder the type arguments in more than 1,000 ways, so the
+  // check of a runs a second time, and that stops inside four others with the
+  // same definitions. It uses C's provides list. The four levels of CSrc are
+  // few enough, because the capabilities of `this` at a level aren't more
+  // levels.
+  const char* src =
+    "primitive P0\n"
+    "primitive P1\n"
+    "primitive P2\n"
+    "interface IEnd\n"
+    "  fun name(): String\n"
+    "class CEnd\n"
+    "  fun name(): String => name()\n"
+    "interface Src[A]\n"
+    "  fun get[B: Any val](): Mid[B, this->A]\n"
+    "class CSrc[A]\n"
+    "  fun get[B: Any val](): CMid[B, this->A] => get[B]()\n"
+    "interface Mid[B: Any val, A]\n"
+    "  fun peek(): (A | None)\n"
+    "  fun name(): String\n"
+    "class CMid[B: Any val, A]\n"
+    "  fun peek(): (A | None) => None\n"
+    "  fun name(): String => name()\n"
+    "class C[A, B, C1, D, E] is I[A, B, C1, D, E]\n"
+    "  fun g0(): String iftype A <: P0 => \"s\"\n"
+    "  fun g0(): String => \"d\"\n"
+    "  fun m0(): C[C1, E, A, B, D] => m0()\n"
+    "  fun m1(): C[A, C1, E, C1, C1] => m1()\n"
+    "  fun m2(): C[B, A, C1, D, E] => m2()\n"
+    "interface I[A, B, C1, D, E]\n"
+    "  fun m0(): I[C1, E, A, B, D]\n"
+    "  fun m1(): I[A, C1, E, C1, C1]\n"
+    "  fun g0(): String\n"
+    "  fun m2(): I[B, A, C1, D, E]\n"
+    "class Both\n"
+    "  fun a(): C[String, P1, P0, P2, U8] => a()\n"
+    "  fun b(): CSrc[CSrc[CSrc[CSrc[CEnd]]]] => b()\n"
+    "interface BothI\n"
+    "  fun a(): I[String, P1, P0, P2, U8]\n"
+    "  fun b(): Src[Src[Src[Src[IEnd]]]]\n"
+    "interface Test\n"
+    "  fun z(c: Both, i: BothI)\n";
+
+  TEST_COMPILE(src);
+  ASSERT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+}
+
+TEST_F(SubTypeTest, DefiniteNoForOneLowerBoundWinsOverAnotherWithoutAnAnswer)
+{
+  // The parameter of `a` has to fit both types that A can be. Whether it fits
+  // K[G2[U8]] has no answer, and it doesn't fit D.
+  for(const char* bound :
+    {"(K[G2[U8]] ref | D ref)", "(D ref | K[G2[U8]] ref)"})
+  {
+    SCOPED_TRACE(bound);
+    TearDown();
+    SetUp();
+    std::string src =
+      "class W[X]\n"
+      "interface G1[X]\n"
+      "  fun f(): G1[W[X]]\n"
+      "interface G2[X]\n"
+      "  fun f(): G2[W[X]]\n"
+      "class K[X]\n"
+      "class D\n"
+      "interface I\n"
+      "  fun h[A: " + std::string(bound) + "](a: {(A)}): None\n"
+      "class C\n"
+      "  fun h[A: " + std::string(bound) + "](a: {(K[G1[U8]] ref)}): None =>\n"
+      "    None\n"
+      "interface Test\n"
+      "  fun z(c: C, i: I)\n";
+
+    TEST_COMPILE(src.c_str());
+
+    bool stopped = false;
+    ASSERT_FALSE(is_subtype_noting_guard(type_of("c"), type_of("i"), &stopped,
+      &opt));
+    ASSERT_FALSE(stopped);
+  }
+}
+
+TEST_F(SubTypeTest, DefiniteNoInASignatureWinsOverAPartWithoutAnAnswer)
+{
+  // The results of f grow at each step, so they have no answer.
+  struct { const char* sub; const char* super; bool decided; } cases[] =
+  {
+    {"  fun f(x: U8): X[Array[B]]\n", "  fun f(x: U8): IX\n", false},
+    {"  fun f(x: U8): X[Array[B]]\n", "  fun f(x: String): IX\n", true},
+    {"  fun f(x: U8): X[Array[B]] ?\n", "  fun f(x: U8): IX\n", true},
+    {"  fun f[C: U8](x: U8): X[Array[B]]\n",
+      "  fun f[C: U8](x: U8): IX\n", false},
+    {"  fun f[C: U8](x: U8): X[Array[B]]\n",
+      "  fun f[C: String](x: U8): IX\n", true},
+    // The other way around, a parameter has no answer.
+    {"  fun f(y: IX, x: U8): X[B]\n",
+      "  fun f(y: X[U8], x: String): IX\n", true}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.sub) + c.super);
+    TearDown();
+    SetUp();
+    std::string src =
+      "interface X[B]\n" + std::string(c.sub) +
+      "interface IX\n" + c.super +
+      "interface Test\n"
+      "  fun z(x1: X[U8], ix: IX)\n";
+
+    TEST_COMPILE(src.c_str());
+
+    bool stopped = false;
+    ASSERT_FALSE(is_subtype_noting_guard(type_of("x1"), type_of("ix"),
+      &stopped, &opt));
+    ASSERT_EQ(!c.decided, stopped);
+  }
+}
+
+TEST_F(SubTypeTest, DefiniteCapabilityFailureWinsOverAPartWithoutAnAnswer)
+{
+  // Whether a Grow[U8] is a Loop has no answer. The capabilities do.
+  struct { const char* sub; const char* super; bool decided; } cases[] =
+  {
+    {"box->Grow[U8]", "Loop box", false},
+    {"box->Grow[U8]", "Loop ref", true},
+    {"this->Grow[U8]", "Loop ref", true},
+    {"Grow[U8] iso^", "this->Loop", false},
+    {"Grow[U8] box", "this->Loop", true},
+    {"this->Grow[U8]", "this->Loop", false},
+    {"this->Grow[U8]", "this->Loop iso", true},
+    {"this->Grow[U8]", "T", true},
+    {"T", "this->Grow[Array[U8]] iso", true},
+    {"E[Grow[U8]] ref", "E[Loop] ref", false},
+    {"E[Grow[U8]] box", "E[Loop] ref", true},
+    {"E[Grow[U8]] ref", "Tr[Loop] ref", false},
+    {"E[Grow[U8]] box", "Tr[Loop] ref", true},
+    {"Tr[Grow[U8]] ref", "Tr[Loop] ref", false},
+    {"Tr[Grow[U8]] box", "Tr[Loop] ref", true},
+    // Two bare lambda types need the same parameter types.
+    {"@{(U8): Grow[U8]}", "@{(U8): Loop}", false},
+    {"@{((U8 | U16)): Grow[U8]}", "@{(U8): Loop}", true}
+  };
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(std::string(c.sub) + ", " + c.super);
+    TearDown();
+    SetUp();
+    std::string src =
+      "interface Grow[X]\n"
+      "  fun f(): Grow[Array[X]]\n"
+      "interface Loop\n"
+      "  fun f(): Loop\n"
+      "trait Tr[X]\n"
+      "class E[X] is Tr[X]\n"
+      "interface Test\n"
+      "  fun z[T: Grow[U16] #read](x1: " + std::string(c.sub) + ", x2: " +
+        c.super + ")\n";
+
+    TEST_COMPILE(src.c_str());
+
+    bool stopped = false;
+    ASSERT_FALSE(is_subtype_noting_guard(type_of("x1"), type_of("x2"),
+      &stopped, &opt));
+    ASSERT_EQ(!c.decided, stopped);
+  }
+}
+
+TEST_F(SubTypeTest, DefiniteNoForOneThisWinsOverAnotherWithoutAnAnswer)
+{
+  // When `this` is ref, g has no answer and h is a subtype. When it's val, h
+  // definitely isn't one.
+  const char* src =
+    "class E\n"
+    "interface X[A: Any #read, B]\n"
+    "  fun g(): X[A, Array[B]]\n"
+    "  fun ref h(): A\n"
+    "interface IX[A: Any #read, B]\n"
+    "  fun g(): IX[A, Array[Array[B]]]\n"
+    "  fun ref h(): E ref\n"
+    "interface C[A: Any #read]\n"
+    "  fun f(): X[this->A, U8]\n"
+    "interface I[A: Any #read]\n"
+    "  fun f(): IX[this->A, U8]\n"
+    "interface Test\n"
+    "  fun z(r: X[E ref, U8], ir: IX[E ref, U8], c: C[E ref], i: I[E ref])\n";
+
+  TEST_COMPILE(src);
+
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("r"), type_of("ir"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("c"), type_of("i"), &stopped,
+    &opt));
+  ASSERT_FALSE(stopped);
+}
+
+TEST_F(SubTypeTest, LevelsOfARecursiveAliasDontCountAsGrowth)
+{
+  // The levels of Four and Five have different sizes, and a check of the two
+  // goes through every pair of levels.
+  const char* src =
+    "class val A\n"
+    "class val B[X]\n"
+    "type Four is (A | B[(A | B[(A | B[(A | B[Four])])])])\n"
+    "type Five is (A | B[(A | B[(A | B[(A | B[(A | B[Five])])])])])\n"
+    "interface Test\n"
+    "  fun z(four: Four, five: Five)\n";
+
+  TEST_COMPILE(src);
+  ASSERT_DECIDED(true, "four", "five");
+  ASSERT_DECIDED(true, "five", "four");
+}
+
+TEST_F(SubTypeTest, LevelsOfARecursiveAliasDontCountAsGrowthFromAnyLevel)
+{
+  // The check starts in the middle of both aliases, so the types get larger
+  // than all of the earlier ones each time that it's back at the outermost
+  // level of one of them.
+  std::string seven = "Seven";
+  std::string eight = "Eight";
+
+  for(int i = 0; i < 8; i++)
+  {
+    seven = (i < 7) ? "(A | B[" + seven + "])" : seven;
+    eight = "(A | B[" + eight + "])";
+  }
+
+  std::string src =
+    "class val A\n"
+    "class val B[X]\n"
+    "type Seven is " + seven + "\n"
+    "type Eight is " + eight + "\n"
+    "interface Test\n"
+    "  fun z(a: (A | B[Seven]),\n"
+    "    b: (A | B[(A | B[(A | B[(A | B[(A | B[Eight])])])])]))\n";
+
+  TEST_COMPILE(src.c_str());
+  ASSERT_DECIDED(true, "a", "b");
+  ASSERT_DECIDED(true, "b", "a");
+}
+
+TEST_F(SubTypeTest, ChecksAfterAStopCountOnceEach)
+{
+  // The result has no answer, so the check goes on to find out if a parameter
+  // definitely fails. Comparing Fast with Slow goes through 140 pairs, and
+  // there are four of those before the last parameter, which fails. Together
+  // that's less than SUBTYPE_EXTRA_CHECKS.
+  const char* params = "[A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P]";
+  const char* moved = "[B, C, D, A, F, G, H, I, E, K, L, M, N, O, P, J]";
+  const char* args = "[U16, U8, U8, U8, U16, U8, U8, U8, U8, U16, U8, U8, U8, "
+    "U8, U8, U8]";
+  std::string src =
+    "class W[X]\n"
+    "class No\n"
+    "interface Loop\n"
+    "  fun f(): Loop\n"
+    "class Grow[X]\n"
+    "  fun f(): Grow[W[X]] => f()\n"
+    "interface HasQ\n"
+    "  fun q(): U8\n";
+  std::string step;
+  std::string root;
+
+  for(int i = 0; i < 4; i++)
+  {
+    std::string n = std::to_string(i);
+    src += "interface Slow" + n + params + "\n"
+      "  fun c" + n + "(): Slow" + n + moved + "\n"
+      "class Fast" + n + params + "\n"
+      "  fun c" + n + "(): Fast" + n + moved + " => c" + n + "()\n";
+    step += "p" + n + ": Fast" + n + args + ", ";
+    root += "p" + n + ": Slow" + n + args + ", ";
+  }
+
+  src +=
+    "interface Step\n"
+    "  fun m(" + step + "last: No): Loop\n"
+    "class Root\n"
+    "  fun m(" + root + "last: HasQ): Grow[U8] => m(" +
+      "p0, p1, p2, p3, last)\n"
+    "interface Test\n"
+    "  fun z(r: Root, s: Step)\n";
+
+  TEST_COMPILE(src.c_str());
+  ASSERT_DECIDED(false, "r", "s");
+}
+
+TEST_F(SubTypeTest, GrowingArgumentOfARecursiveAliasHasNoAnswer)
+{
+  const char* src =
+    "class val A\n"
+    "class val B[X]\n"
+    "class val W[X]\n"
+    "type R[X] is (A | X | B[(A | B[R[X]])])\n"
+    "interface M1[X]\n"
+    "  fun f(): M1[R[W[X]]]\n"
+    "interface M2[X]\n"
+    "  fun f(): M2[R[W[X]]]\n"
+    "interface Test\n"
+    "  fun z(a: M1[U8], b: M2[U8])\n";
+
+  TEST_COMPILE(src);
+
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("a"), type_of("b"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+}
+
+TEST_F(SubTypeTest, PairInBothOrdersCountsOnceForTheGuard)
+{
+  // The methods of C reorder the type arguments in more than 1,000 ways, so the
+  // check of a runs a second time, and that stops inside four others with the
+  // same definitions. It uses C's provides list. g's parameter is compared the
+  // other way around, and that is the same pair of types. After three steps,
+  // next's results don't depend on T's type arguments any more.
+  const char* g = "  fun g(x: T[A, B, C1]): None\n";
+  const char* next = "  fun next[D: Any val](d: D): T[D, A, B]\n";
+
+  for(bool swap : {false, true})
+  {
+    SCOPED_TRACE(swap);
+    TearDown();
+    SetUp();
+    std::string src =
+      "primitive P0\n"
+      "primitive P1\n"
+      "primitive P2\n"
+      "class C[A, B, C1, D, E] is I[A, B, C1, D, E]\n"
+      "  fun g0(): String iftype A <: P0 => \"s\"\n"
+      "  fun g0(): String => \"d\"\n"
+      "  fun m0(): C[C1, E, A, B, D] => m0()\n"
+      "  fun m1(): C[A, C1, E, C1, C1] => m1()\n"
+      "  fun m2(): C[B, A, C1, D, E] => m2()\n"
+      "interface I[A, B, C1, D, E]\n"
+      "  fun m0(): I[C1, E, A, B, D]\n"
+      "  fun m1(): I[A, C1, E, C1, C1]\n"
+      "  fun g0(): String\n"
+      "  fun m2(): I[B, A, C1, D, E]\n"
+      "interface T[A, B, C1]\n" + std::string(swap ? next : g) +
+        (swap ? g : next) +
+      "class Both\n"
+      "  fun a(): C[String, P1, P0, P2, U8] => a()\n"
+      "  fun b(): T[U8, U8, U8] => b()\n"
+      "interface BothI\n"
+      "  fun a(): I[String, P1, P0, P2, U8]\n"
+      "  fun b(): T[U16, U16, U16]\n"
+      "interface Test\n"
+      "  fun z(c: Both, i: BothI)\n";
+
+    TEST_COMPILE(src.c_str());
+    ASSERT_TRUE(is_subtype(type_of("c"), type_of("i"), NULL, &opt));
+  }
+}
+
+TEST_F(SubTypeTest, CheckThatTakesTooLongKeepsItsOtherAnswers)
+{
+  // The five methods of K and R reorder six type arguments, which makes the
+  // check too deep. K is a subtype of the union through Zt, so X is one of Y if
+  // the check of b has an answer.
+  std::string src =
+    "trait Zt\n"
+    "interface R[A, B, C, D, E, F]\n"
+    "  fun m0(): R[B, A, C, D, E, F]\n"
+    "  fun m1(): R[A, C, B, D, E, F]\n"
+    "  fun m2(): R[A, B, D, C, E, F]\n"
+    "  fun m3(): R[A, B, C, E, D, F]\n"
+    "  fun m4(): R[A, B, C, D, F, E]\n"
+    "class K[A, B, C, D, E, F] is Zt\n"
+    "  fun m0(): K[B, A, C, D, E, F] => m0()\n"
+    "  fun m1(): K[A, C, B, D, E, F] => m1()\n"
+    "  fun m2(): K[A, B, D, C, E, F] => m2()\n"
+    "  fun m3(): K[A, B, C, E, D, F] => m3()\n"
+    "  fun m4(): K[A, B, C, D, F, E] => m4()\n"
+    "interface T[A, B, C, D]\n"
+    "  fun g(t: T[A, B, C, D]): None\n"
+    "  fun next(): T[None, A, B, C]\n"
+    "interface Y\n"
+    "  fun a(): (R[I8, I16, I32, I64, I128, ILong] | Zt)\n"
+    "  fun b(): T[U16, U16, U16, U16]\n"
+    "interface X\n"
+    "  fun a(): K[U8, U16, U32, U64, U128, ULong]\n"
+    "  fun b(): T[U8, U8, U8, U8]\n"
+    "interface Test\n"
+    "  fun z(x: X, y: Y, c: K[U8, U16, U32, U64, U128, ULong],\n"
+    "    r: R[I8, I16, I32, I64, I128, ILong])\n";
+
+  TEST_COMPILE(src.c_str());
+
+  bool stopped = false;
+  ASSERT_FALSE(is_subtype_noting_guard(type_of("c"), type_of("r"), &stopped,
+    &opt));
+  ASSERT_TRUE(stopped);
+  ASSERT_DECIDED(true, "x", "y");
+}
+
+TEST_F(SubTypeTest, ErrorsOfADeepFailureInBoundedTime)
+{
+  // Each level tries both members of the union, so 60 levels have 2^60 ways to
+  // reach the innermost types.
+  std::string sub = "U8";
+  std::string super = "U16";
+
+  for(int i = 0; i < 60; i++)
+  {
+    sub = "C[" + sub + "]";
+    super = "I[" + super + "]";
+  }
+
+  std::string src =
+    "interface val J[X: Any val]\n"
+    "  fun f(): X\n"
+    "interface val I[X: Any val]\n"
+    "  fun f(): (X | J[X])\n"
+    "class val C[X: Any val]\n"
+    "  let _x: X\n"
+    "  new val create(x: X) => _x = x\n"
+    "  fun f(): X => _x\n"
+    "primitive P\n"
+    "  fun m(c: " + sub + "): " + super + " => c\n";
+
   TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+}
+
+TEST_F(SubTypeTest, GrowingIntersectionIsASubtypeThroughWhatItsMembersProvide)
+{
+  // T's type argument grows at each step. T provides A, and (A & J) is a
+  // subtype of I. K needs a method that nothing has.
+  const char* src =
+    "class W[X]\n"
+    "interface I\n"
+    "  fun f(): I\n"
+    "  fun p(): U32\n"
+    "interface K\n"
+    "  fun f(): I\n"
+    "  fun q(): U32\n"
+    "interface J\n"
+    "  fun p(): U32\n"
+    "trait A\n"
+    "  fun f(): (A & J)\n"
+    "trait T[X] is A\n"
+    "  fun f(): (T[W[X]] & J)\n"
+    "type TW[X] is TA[W[X]]\n"
+    "type TJ[X] is (TI[W[X]] & J)\n"
+    "trait TA[X] is A\n"
+    "  fun f(): (TW[X] & J)\n"
+    "trait TI[X] is A\n"
+    "  fun f(): (TJ[X] & J)\n"
+    "interface Test\n"
+    "  fun z(t: (T[U8] & J), ta: (TA[U8] & J), ti: (TI[U8] & J), i: I, k: K)"
+    "\n";
+
+  TEST_COMPILE(src);
+
+  // An alias of a member, or of several of them, makes no difference.
+  for(const char* t : {"t", "ta", "ti"})
+  {
+    SCOPED_TRACE(t);
+    ASSERT_DECIDED(true, t, "i");
+    ASSERT_DECIDED(false, t, "k");
+  }
 }
 
 // A viewpoint through a type parameter that can be tag isn't a valid type

@@ -1,5 +1,5 @@
-// ponyc's check of whether Q and QQ are subtypes of I stops at the limit for
-// recursive types, so it doesn't record them as subtypes.
+// ponyc's check of whether Q and QQ are subtypes of I goes through six pairs of
+// types before it gets back to the first one.
 primitive P1
 primitive P2
 primitive P3

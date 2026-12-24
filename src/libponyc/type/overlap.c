@@ -138,10 +138,10 @@ typedef enum
 // that the engine takes for a query. In a debug build, 128 nested calls take
 // up to about 310 KB, which fits within a 1 MB stack but not within 128 KB.
 // A call of subtype.c for a pair that holds no type parameter takes more
-// stack on top of that. subtype.c's guard bounds that stack only for a check
-// that comes back to the same definitions with type arguments that keep
-// changing. A check through a long chain of distinct definitions takes stack
-// in proportion to the chain's length.
+// stack on top of that. subtype.c limits that stack only for a check that comes
+// back to the same definitions with other type arguments (see
+// SUBTYPE_DEPTH_LIMIT). A check through a long chain of distinct definitions
+// takes stack in proportion to the chain's length.
 //
 // libponyc checks types on ponyc's main thread, and in pony-lsp on the
 // runtime's scheduler threads. On Windows, both have the 1 MB default stack.
@@ -3370,14 +3370,14 @@ static overlap_t type_free_sub(query_t* q, ast_t* a, ast_t* b)
 // reach subtype.c. Each other distinct pair goes to subtype.c once per
 // query. The engine counts the pair's size and CLOSED_PAIR_COST, not the
 // work that subtype.c does: subtype.c compares a definition's methods in the
-// order they are declared and stops at the first one that fails, so its work
-// depends on that order. ponylang/ponyc#8130 tracks counting it. So the
-// budget can't stop a call of subtype.c, and one call takes as long as
-// subtype.c takes on the pair, such as a pair of ponylang/ponyc#8091.
-// subtype.c's guard ends a check that comes back to the same definitions with
-// type arguments that keep changing, but a check through a long chain of
-// distinct definitions takes time and stack that grow with the chain's
-// length.
+// order they are declared and stops at the first one that definitely fails, so
+// its work depends on that order. ponylang/ponyc#8130 tracks counting it. So
+// the budget can't stop a call of subtype.c, and one call takes as long as
+// subtype.c takes on the pair, such as a pair of ponylang/ponyc#8091. Of the
+// checks that come back to the same definitions, subtype.c's guard ends those
+// whose types keep growing and those that go over a limit. But a check through
+// a long chain of distinct definitions takes time and stack that grow with the
+// chain's length.
 static overlap_t closed_sub(query_t* q, ast_t* a, ast_t* b)
 {
   overlap_t pre = type_free_sub(q, a, b);

@@ -1,7 +1,7 @@
-main.pony:16:7: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
-    main.pony:14:31: match type: (G[Two, X iso] ref | None val)
-    main.pony:16:7: pattern type: G[Three, X iso^] ref
-    main.pony:16:14: the check of whether these types can match stopped before it decided
-    main.pony:16:14: this can happen with very large types, with long chains of constraints or type aliases, with a recursive type alias that has a ^ in a type argument, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, remove any such ^, simplify the types, or, if they should never match, remove this pattern
-    main.pony:16:14: matching (G[Two, X iso] ref | None val) with G[Three, X iso^] ref^ could violate capabilities
-    main.pony:15:11: the match expression with the inadequate capability is here
+main.pony:21:7: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:19:31: match type: (G[Two, X iso] ref | None val)
+    main.pony:21:7: pattern type: G[Three, X iso^] ref
+    main.pony:21:14: the check of whether these types can match stopped before it decided
+    main.pony:21:14: this can happen with very large types, with long chains of constraints or type aliases, with a recursive type alias that has a ^ in a type argument, and with a generic type whose methods use it with ever larger type arguments, such as G[W[A]] in G[A]. To compile this, remove any such ^, simplify the types, or, if they should never match, remove this pattern
+    main.pony:21:14: matching (G[Two, X iso] ref | None val) with G[Three, X iso^] ref^ could violate capabilities
+    main.pony:20:11: the match expression with the inadequate capability is here

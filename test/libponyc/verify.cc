@@ -12147,13 +12147,10 @@ TEST_F(VerifyTest, MethodGroupGuardsOnRecursiveLambdaAliasesShadow)
   DO(test_expected_errors(src, "verify", errs));
 }
 
-TEST_F(VerifyTest, MethodGroupGuardsOnLayeredAliasesUndecided)
+TEST_F(VerifyTest, MethodGroupGuardsOnLayeredAliasesDontShadow)
 {
-  // The aliases are finite, and differ only in the innermost type argument, so
-  // neither guard shadows the other. The subtype check stops on types that
-  // nest one generic type this deep, and a check that stopped isn't an answer.
-  // TODO: accept this once the subtype check decides deeply nested finite
-  // types (ponylang/ponyc#7553).
+  // The aliases differ only in the innermost type argument, so neither guard
+  // shadows the other.
   const char* src =
     "type L[X: Any val] is Array[X] val\n"
     "type A1 is L[L[U8]]\n"
@@ -12171,9 +12168,7 @@ TEST_F(VerifyTest, MethodGroupGuardsOnLayeredAliasesUndecided)
     "  fun f(): U8 iftype M <: B5 => 2\n"
     "  fun f(): U8 => 3\n";
 
-  DO(test_expected_error_with_frame(src, "verify",
-    "cannot decide whether a previous guard shadows this specialization",
-    "this earlier guard could not be compared"));
+  DO(test_compile(src, "verify"));
 }
 
 TEST_F(VerifyTest, MethodGroupGuardsOnGrowingLambdaAliasesUndecided)
