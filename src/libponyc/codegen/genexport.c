@@ -2,6 +2,7 @@
 #include "genname.h"
 #include "genopt.h"
 #include "../ast/ast.h"
+#include "../ast/astbuild.h"
 #include "../ast/id.h"
 #include "../ast/printbuf.h"
 #include "../ast/stringtab.h"
@@ -410,7 +411,7 @@ static bool module_has_exports(ast_t* module, pass_opt_t* opt)
 }
 
 // Return the type that a \c_api\ class, primitive, struct, actor or type alias
-// names, looking through an alias of an alias. Return NULL if an alias isn't
+// names, looking through aliases and viewpoints. Return NULL if an alias isn't
 // for a single named type. An alias can name a type that can't be exported,
 // such as a trait. The caller frees the result with ast_free_unattached.
 static ast_t* export_type(ast_t* node, pass_opt_t* opt)
@@ -421,29 +422,25 @@ static ast_t* export_type(ast_t* node, pass_opt_t* opt)
 
   if(ast_id(node) == TK_TYPE)
   {
-    ast_t* type = ast_child(ast_childidx(node, 3));
+    ast_t* id = ast_child(node);
+    BUILD(ref, id, NODE(TK_TYPEALIASREF, TREE(id) NONE NONE NONE));
+    ast_setdata(ref, node);
+    unfolded = typealias_unfold(ref);
+    ast_free_unattached(ref);
 
-    if((type != NULL) && (ast_id(type) == TK_TYPEALIASREF))
-      type = unfolded = typealias_unfold(type);
-
-    if((type == NULL) || (ast_id(type) != TK_NOMINAL))
+    if((unfolded == NULL) || (ast_id(unfolded) != TK_NOMINAL))
     {
-      if(unfolded != NULL)
-        ast_free_unattached(unfolded);
-
+      ast_free_unattached(unfolded);
       return NULL;
     }
 
-    def = (ast_t*)ast_data(type);
-    typeargs = ast_childidx(type, 2);
+    def = (ast_t*)ast_data(unfolded);
+    typeargs = ast_childidx(unfolded, 2);
   }
 
   ast_t* nominal = type_builtin_args(opt, def, ast_name(ast_child(def)),
     typeargs);
-
-  if(unfolded != NULL)
-    ast_free_unattached(unfolded);
-
+  ast_free_unattached(unfolded);
   return nominal;
 }
 
