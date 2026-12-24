@@ -9292,7 +9292,7 @@ This was an error, "a lambda parameter must specify a type or be inferable from 
 
 The compiler had several bugs when checking type parameter constraints containing unions, intersections, type aliases, capability sets, or viewpoint-adapted types. Given `type Aliased[X: Any #any] is X!` and `type IsoA is A iso`, the compiler could drop aliasing (`!`) for `T: (Aliased[A iso] | B val)`, and for `X: (A iso | B ref)` or `X: (IsoA | B ref)` when aliased as `X!`. For union constraints such as `T: (A #send | B ref)`, the compiler could drop `A #send` from the constraint and accept returning `x: T` as `B ref`. It could also allow returning or assigning a concrete value to an aliased or viewpoint-adapted type parameter that can instantiate to `iso` or `trn`, such as `fun bad[T: A iso](a: A tag): T! => a`. As a result, a program could mutate a `val` object or treat a value of one class as another class. The compiler also gave valid aliased union constraints such as `X: (A trn | B box), Y: X!` capability `#alias` instead of `box`, rejecting programs where `box` or `#read` was required.
 
-The compiler now preserves aliasing across constraint chains, type aliases, and `consume`, checks every member of a union constraint, rejects concrete values for aliased type parameters that can instantiate to `iso` or `trn`, and rejects concrete values for viewpoint-adapted type parameters unless the value's capability is a subtype of every valid instantiation of the adapted type. For valid aliased constraints such as `X: (A trn | B box), Y: X!`, the compiler now gives `Y` capability `box` so programs requiring `box` or `#read` compile. Programs that relied on those unsound checks, or that return a concrete value directly to an aliased type parameter whose constraint permits `iso` or `trn`, now fail to compile.
+The compiler now preserves aliasing across constraint chains, type aliases, and `consume`, checks every member of a union constraint, rejects a concrete value for an aliased type parameter that can instantiate to `iso` or `trn` unless the value has no other aliases and fits the type parameter, and rejects concrete values for viewpoint-adapted type parameters unless the value's capability is a subtype of every valid instantiation of the adapted type. For valid aliased constraints such as `X: (A trn | B box), Y: X!`, the compiler now gives `Y` capability `box` so programs requiring `box` or `#read` compile. Programs that relied on those unsound checks, or that use a value with other aliases, or one that doesn't fit the type parameter, as an aliased type parameter whose constraint permits `iso` or `trn`, now fail to compile.
 
 ## Fix type argument inference for a call with an untyped lambda as a `break` value
 
@@ -11317,7 +11317,7 @@ There is one exception. Two equivalent types can still be passed in different wa
 
 ## Fix unions in constraints and `iftype` conditions losing members
 
-`ponyc` simplifies a union by removing a member that is a subtype of another member, so `(C ref | C box)` becomes `C box`. It also did that in the constraint of a type parameter and in an `iftype` condition or guard. Those compare capabilities exactly, and `C ref` doesn't fit `C box` there. So `ponyc` rejected valid type arguments, and an `iftype` took the wrong branch:
+`ponyc` simplifies a union by removing a member that is a subtype of another member, so `(C ref | C box)` becomes `C box`. It also did that in the constraint of a type parameter and in an `iftype` condition or guard. Those compare capabilities exactly, and `C ref` doesn't fit `C box` there. So an `iftype` took the wrong branch:
 
 ```pony
 class C
@@ -11328,11 +11328,11 @@ primitive P[A: (C ref | C box)]
 
 actor Main
   new create(env: Env) =>
-    // Was an error: type argument is outside its constraint. Now prints "yes".
+    // Printed "no". Now prints "yes".
     env.out.print(P[C ref]())
 ```
 
-`ponyc` now keeps each member that admits a type the others don't. The members don't need written capabilities: `(Stringable | U8)` now accepts `U8`. This only applies to a union that you write out in the constraint, condition or guard. A type alias of `(C ref | C box)` is still `C box`, also as a constraint.
+`ponyc` now keeps each member that admits a type the others don't. The members don't need written capabilities: a `U8` now takes the `then` branch of `iftype A <: (Stringable | U8)`. This only applies to a union that you write out in the constraint, condition or guard. A type alias of `(C ref | C box)` is still `C box`, also as a constraint.
 
 This also fixes a soundness bug. In a method with a guard such as `iftype A <: C ref or A <: C box`, `ponyc` treated `A` as `C box` alone, and a program could use that to modify a `val`.
 
@@ -11341,20 +11341,19 @@ Some programs no longer compile, because with a constraint of `(C ref | C box)`,
 - return a `C box` as an `A`, or capture one as an `A` in a `match`
 - pass `A` on as a type argument where the constraint is `C box`
 - implement a method that has this constraint, or an `iftype` guard with this union, with one that has `C box` there
-- leave out the type argument when you pass a new object and both `C ref` and `C val` are members, as with `(C ref | C val | C box)`
 
 If you want `A` to be `C box` only, write that.
 
 `ponyc` also checks an `A` against the union as a whole now, and rejects some code that is fine for each member:
 
 - reading a field through an `A`
-- returning a new `C` as an `A`
 - passing `A` on where the constraint is `C #read`
 - calling a method such as `values()` on `(Array[U8] ref | Array[U8] box)`, where neither result type is a subtype of the other
 - passing an argument by a name that only one member's method uses
-- calling a `fun box` method on `(C trn | C box)`
+- calling a `fun box` method on an `A` that you read from a field in a `fun box`, `fun val` or `fun trn` method, with `(C trn | C box)`. The same is true for an `A` that a lambda or an object literal captures. Assign the `A` to a `C box` first, and use that
+- using a `C ref` as a `B` in `[A: C ref, B: (A | C box)]`, or calling a `fun box` method on a `B` in `[A: C trn, B: (A | C box)]`. Write the type in place of `A`
 
-The first four work with a capability set, which also admits `C val`. You can only use one in the constraint of a type parameter:
+The first three work with a capability set, which also admits `C val`. You can only use one in the constraint of a type parameter:
 
 ```pony
 class C
@@ -11370,8 +11369,6 @@ primitive Q[A: C #read]
 ```
 
 Test `C ref` before `(C ref | C box)`. A `C ref` now takes the first of two `iftype` branches that test them, without an error. As guards of a method, the second one is an error, because it can't be reached.
-
-If you leave out the type argument, `ponyc` can infer a different one. For `(C ref | C box)` and a `C ref`, it inferred `C box` and now infers `C ref`. If the code around the call needs `C box`, for example to get an `Array[C box]`, write the type argument.
 
 If the members' methods have different default arguments, a call that leaves out the argument uses the default of the first member. For `(K ref | I box)`, that was `I`'s default and is now `K`'s. There is no error for this.
 

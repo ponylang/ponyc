@@ -3667,8 +3667,8 @@ TEST_F(IftypeTest, IftypeThenBranchErrorNamesTheBranch)
     std::string(fit_main_src);
 
   const char* errs[] = {"right side must be a subtype of left side", NULL};
-  const char* frame0[] = {"this branch's value has type U16 val", "", "",
-    NULL};
+  const char* frame0[] = {"this branch's value has type U16 val",
+    "it isn't a subtype of U8 val, an element of (U8 val | U16 val)", NULL};
   const char** frames[] = {frame0, NULL};
   DO(test_expected_error_frames(src.c_str(), "ir", errs, frames));
 }

@@ -4596,28 +4596,51 @@ TEST_F(CapSeriesTest, EphemeralNarrowingGivesLowerBound)
 
   DO(test_expected_error_frames(no_iftype_src, "expr", errs, frames));
 
-  // With the iftype but without its `^`, T still has no lower bound. The
-  // expected error count is the total for the fixture, so start a new one.
+  // With the iftype but without its `^`, T is an A iso or an A iso^. T! is then
+  // an A tag or an A iso, and `consume a` fits both.
   TearDown();
   SetUp();
   const char* no_eph_src =
     "class A\n"
     "primitive P\n"
-    "  fun bad[T](a: A iso): (T! | None) =>\n"
+    "  fun ok_no_eph[T](a: A iso): (T! | None) =>\n"
     "    iftype T <: A iso then consume a else None end\n";
 
-  const char* no_eph_frame0[] = {
+  TEST_COMPILE(no_eph_src);
+
+  // A constraint check compares exactly. With the `^`, T! is an A iso there.
+  // Without it, T! can also be an A tag.
+  TearDown();
+  SetUp();
+  const char* constraint_src =
+    "class A\n"
+    "class H[X: Any #any, W: X]\n"
+    "primitive P\n"
+    "  fun ok[T: A #any]() =>\n"
+    "    iftype T <: A iso^ then let h: (H[T!, A iso] | None) = None end\n"
+    "  fun bad[T: A #any]() =>\n"
+    "    iftype T <: A iso then let h: (H[T!, A iso] | None) = None end\n";
+
+  TEST_ERRORS_1(constraint_src, "type argument is outside its constraint");
+
+  // A ref isn't an A iso, which T! can be.
+  TearDown();
+  SetUp();
+  const char* ref_src =
+    "class A\n"
+    "primitive P\n"
+    "  fun bad[T: A iso](a: A ref): T! => a\n";
+
+  const char* ref_frame0[] = {
     "function return type:",
     "function body type:",
-    "this branch's value has type",
-    "the type parameter has no lower bounds",
-    "is not a subtype of None val",
-    "is not a subtype of any element of",
+    "A ref^ is not a subtype of A iso",
+    "A ref^ is not a subtype of T iso !: it isn't a subtype of T iso ^",
     NULL
   };
-  const char** no_eph_frames[] = {no_eph_frame0, NULL};
+  const char** ref_frames[] = {ref_frame0, NULL};
 
-  DO(test_expected_error_frames(no_eph_src, "expr", errs, no_eph_frames));
+  DO(test_expected_error_frames(ref_src, "expr", errs, ref_frames));
 }
 
 TEST_F(CapSeriesTest, AliasedUnionAndSingleConstraintsValid)
@@ -5198,8 +5221,8 @@ TEST_F(CapSeriesTest, EphemeralUnionUnderAliasedChainNotDropped)
 
 TEST_F(CapSeriesTest, DoubleAliasedOuterLowerBoundRejected)
 {
-  // With the `^`, `U!` is `U iso !`. Without it, `U!` is `U tag !`. Either
-  // way, U has no lower bound.
+  // With the `^`, `U!` is `U iso !`, and a value has to fit `U^`, which is an
+  // A iso^. Without it, `U!` is `U tag !`, and U has no lower bound.
   const char* src =
     "class A\n"
     "primitive P\n"
@@ -5210,8 +5233,8 @@ TEST_F(CapSeriesTest, DoubleAliasedOuterLowerBoundRejected)
     "function return type:",
     "function body type:",
     "which isn't a subtype of (U iso ! | None val)",
-    "A tag^ is not a subtype of U iso !: the type parameter has no lower "
-      "bounds",
+    "A tag^ is not a subtype of A iso^: tag^ is not a subcap of iso^",
+    "A tag^ is not a subtype of U iso !: it isn't a subtype of U iso ^",
     "A tag^ is not a subtype of None val",
     "A tag^ is not a subtype of any element of (U iso ! | None val)",
     NULL

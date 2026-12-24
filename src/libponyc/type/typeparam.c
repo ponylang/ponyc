@@ -2164,14 +2164,199 @@ ast_t* typeparam_upper(ast_t* typeparamref, pass_opt_t* opt)
   return constraint_cap(typeparamref, false, opt);
 }
 
+// The capabilities that a type argument for this constraint can have, with `^`
+// ignored. A type with `!` or a type parameter counts as every capability,
+// because its own capability doesn't say what the type argument has.
+// cap_constraint_mask can't be used for this. It gives the capability that a
+// value has, and for `X!` with X: C iso that's tag, but the type argument
+// C iso^ makes it an iso (ponylang/ponyc#1931).
+static cap_mask_t constraint_named_caps(ast_t* type, alias_memo_t* memo)
+{
+  const cap_mask_t all = cap_to_mask(TK_CAP_ANY);
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    {
+      cap_mask_t mask = 0;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        mask = (cap_mask_t)(mask | constraint_named_caps(child, memo));
+
+      return mask;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      cap_mask_t mask = all;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+        mask = (cap_mask_t)(mask & constraint_named_caps(child, memo));
+
+      return mask;
+    }
+
+    case TK_NOMINAL:
+      return (type_eph(type) == TK_ALIASED) ? all :
+        cap_to_mask(type_cap(type));
+
+    case TK_TYPEALIASREF:
+    {
+      const void* found;
+
+      if(alias_memo_get(memo, type, &found))
+        return (cap_mask_t)(uintptr_t)found;
+
+      ast_t* unfolded = typealias_unfold(type);
+      cap_mask_t mask = all;
+
+      if(unfolded != NULL)
+      {
+        mask = constraint_named_caps(unfolded, memo);
+        ast_free_unattached(unfolded);
+      }
+
+      alias_memo_put(memo, type, (const void*)(uintptr_t)mask);
+      return mask;
+    }
+
+    default: {}
+  }
+
+  return all;
+}
+
+int typeparam_keep_permitted_caps(ast_t* typeparamref, token_id* caps,
+  int count)
+{
+  pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
+
+  // A chain that aliases a type parameter on the way, such as B: A!, can end
+  // in a capability that the last constraint doesn't name.
+  eph_map_t chain_map = eph_map_identity();
+  ast_t* constraint = typeparam_constraint_with_eph(typeparamref, &chain_map);
+
+  if((constraint == NULL) || !eph_map_is_identity(chain_map))
+    return count;
+
+  alias_memo_t* memo = alias_memo_create();
+  cap_mask_t mask = constraint_named_caps(constraint, memo);
+  alias_memo_free(memo);
+  int kept = 0;
+
+  for(int i = 0; i < count; i++)
+  {
+    if((mask & cap_to_mask(caps[i])) != 0)
+      caps[kept++] = caps[i];
+  }
+
+  return kept;
+}
+
+typedef enum
+{
+  LOWER_NONE,
+  LOWER_NONE_TYPEPARAM,
+  LOWER_SOME
+} constraint_lower_t;
+
+// LOWER_SOME only if a type argument for this constraint has to be a primitive,
+// struct, class or actor. A trait or an interface has subtypes that the
+// constraint doesn't name. LOWER_NONE_TYPEPARAM if a type parameter inside a
+// union is the reason that it isn't LOWER_SOME. Only a union, or a type inside
+// one, returns that.
+static constraint_lower_t constraint_lower_kind(ast_t* type, bool in_union,
+  alias_memo_t* memo)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    {
+      bool is_union = ast_id(type) == TK_UNIONTYPE;
+      bool some = false;
+      bool every = true;
+
+      for(ast_t* child = ast_child(type); child != NULL;
+        child = ast_sibling(child))
+      {
+        constraint_lower_t kind = constraint_lower_kind(child,
+          in_union || is_union, memo);
+
+        if((kind == LOWER_NONE_TYPEPARAM) && (in_union || is_union))
+          return kind;
+
+        if((kind == LOWER_SOME) && !in_union && !is_union)
+          return kind;
+
+        some = some || (kind == LOWER_SOME);
+        every = every && (kind == LOWER_SOME);
+      }
+
+      return (is_union ? every : some) ? LOWER_SOME : LOWER_NONE;
+    }
+
+    case TK_TYPEPARAMREF:
+      // Type parameters in unions can share their constraints, as in
+      // C: (A | B), D: (B | A). A subtype check visits each path through them,
+      // and there can be exponentially many.
+      if(in_union)
+        return LOWER_NONE_TYPEPARAM;
+      break;
+
+    case TK_TYPEALIASREF:
+    {
+      // A type parameter counts only outside a union, so the memo holds
+      // results from inside one only.
+      const void* found;
+
+      if(in_union && alias_memo_get(memo, type, &found))
+        return (constraint_lower_t)(uintptr_t)found;
+
+      ast_t* unfolded = typealias_unfold(type);
+
+      if(unfolded == NULL)
+        return LOWER_NONE;
+
+      constraint_lower_t kind = constraint_lower_kind(unfolded, in_union, memo);
+      ast_free_unattached(unfolded);
+
+      if(in_union)
+        alias_memo_put(memo, type, (const void*)(uintptr_t)kind);
+
+      return kind;
+    }
+
+    case TK_NOMINAL:
+      // C iso! accepts the type argument X! with X: C iso, and for X = C iso^
+      // that's a C iso (ponylang/ponyc#1931). The lower bounds only show it as
+      // a C tag. The same goes for C trn!, which they show as a C box.
+      if(in_union && (type_eph(type) == TK_ALIASED) &&
+        cap_constraint_accepts_ephemeral(type_cap(type)))
+        return LOWER_NONE;
+      break;
+
+    default: {}
+  }
+
+  return is_known(type) ? LOWER_SOME : LOWER_NONE;
+}
+
 ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
   ast_t* constraint = typeparam_constraint(typeparamref);
 
-  // A constraint must be a final type (primitive, struct, class, actor) in
-  // order to have a lower bound.
-  if(!is_known(constraint))
+  if(constraint == NULL)
+    return NULL;
+
+  alias_memo_t* memo = alias_memo_create();
+  constraint_lower_t kind = constraint_lower_kind(constraint, false, memo);
+  alias_memo_free(memo);
+
+  if(kind != LOWER_SOME)
     return NULL;
 
   return constraint_cap(typeparamref, true, opt);

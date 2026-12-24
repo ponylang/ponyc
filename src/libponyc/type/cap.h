@@ -234,6 +234,13 @@ typedef struct cap_series_failure_t
 token_id cap_match_operand_eph(token_id eph);
 
 /**
+ * Whether a constraint with capability `cap` and no `^` also accepts that
+ * capability with `^` as a type argument, where the `^` makes a difference.
+ * True for iso and trn (ponylang/ponyc#1931).
+ */
+bool cap_constraint_accepts_ephemeral(token_id cap);
+
+/**
  * Compare two references to the same type parameter. For each capability
  * that both starts allow, replay both sides' recorded changes from it and
  * compare the results with `cmp`. Pass `match_operand` as true when `sub` is a
@@ -245,6 +252,20 @@ token_id cap_match_operand_eph(token_id eph);
  */
 bool cap_series_compare(ast_t* sub, ast_t* super, cap_compare_t* cmp,
   bool match_operand, cap_series_failure_t* fail);
+
+/**
+ * Compare two references to the same type parameter as cap_series_compare does,
+ * but only for the capabilities that its constraint permits, and for an iso^ or
+ * trn^ type argument too. The starts can hold more: the smallest capability set
+ * with both trn and box is #any. Returns false if the constraint permits none
+ * of the capabilities. Both have to be typeparamrefs. Changes `fail` only when
+ * the comparison fails for a type argument without `^`.
+ *
+ * Don't use this for a match. A match checks its operand as ephemeral, which is
+ * unsafe for a viewpoint such as iso->A.
+ */
+bool cap_series_compare_permitted(ast_t* sub, ast_t* super, cap_compare_t* cmp,
+  cap_series_failure_t* fail);
 
 // Six capabilities, each with no ephemerality, ^ or !.
 #define CAP_SPLIT_MAX 18
