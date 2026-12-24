@@ -562,6 +562,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix wrong memory access with a union that repeats a number type ([PR #8580](https://github.com/ponylang/ponyc/pull/8580))
 - Fix `this->` letting a `val` object hand out mutable data ([PR #8581](https://github.com/ponylang/ponyc/pull/8581))
 - Fix valid programs rejected because of a `repeat` condition that can't run ([PR #8591](https://github.com/ponylang/ponyc/pull/8591))
+- Fix slow type checking of values whose type comes from nested type aliases ([PR #8600](https://github.com/ponylang/ponyc/pull/8600))
 
 ### Added
 
