@@ -1,0 +1,2 @@
+# The Python version that Xcode's command line tools install.
+target-version = "py39"

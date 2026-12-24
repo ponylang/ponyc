@@ -358,7 +358,8 @@ def main():
         return
     require(shutil.which('bash') is not None, 'bash is required for Nix CI script tests')
     with tempfile.TemporaryDirectory(prefix='ponyc-nix-ci-test-') as temporary:
-        root = pathlib.Path(temporary)
+        # On macOS, the temporary directory is behind a symlink. os.getcwd() returns the real path.
+        root = pathlib.Path(temporary).resolve()
         setup(root)
         helper_operations(root)
         workflow_policies(root)

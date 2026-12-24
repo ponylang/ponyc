@@ -446,13 +446,14 @@ def semantic_children(root):
     require(isinstance(result, checks._Failure)
             and 'produced no executable' in result.detail,
             f'exit-zero no-op accepted: {result}')
+    program = f'#!{sys.executable}\nprint("wrong-value")\n'
     executable.write_text(
         f'#!{sys.executable}\nimport pathlib,sys\n'
         'arguments = sys.argv\n'
         'output = pathlib.Path(arguments[arguments.index("-o") + 1])\n'
         'name = arguments[arguments.index("-b") + 1]\n'
         'result = output / name\n'
-        f'result.write_text({("#!" + sys.executable + chr(10) + "print('wrong-value')" + chr(10))!r})\n'
+        f'result.write_text({program!r})\n'
         'result.chmod(0o755)\n')
     fixture = checks._fixture(root, 'wrong-value', 'actor Main\n')
     result = checks._compile_run(prefix, root, checks._environment(root),
@@ -494,11 +495,13 @@ def ssl_definition_checks(root):
     prefix = root / 'ssl-tools'
     (prefix / 'bin').mkdir(parents=True)
     compiler = prefix / 'bin/ponyc'
+    program = (f'#!{sys.executable}\nfrom pathlib import Path\n'
+               'Path("executed").touch()\nprint("installed-ssl")\n')
     compiler.write_text(
         f'#!{sys.executable}\nimport pathlib,sys\n'
         'args = sys.argv\n'
         'output = pathlib.Path(args[args.index("-o") + 1]) / "ssl"\n'
-        f'output.write_text({("#!" + sys.executable + chr(10) + "from pathlib import Path; Path('executed').touch(); print('installed-ssl')" + chr(10))!r})\n'
+        f'output.write_text({program!r})\n'
         'output.chmod(0o755)\n')
     compiler.chmod(0o755)
     command = checks._command
@@ -682,7 +685,8 @@ def termination_and_timeout(root):
 def main():
     count = frame_partitions()
     with tempfile.TemporaryDirectory(prefix='ponyc-helper-test-') as temporary:
-        root = pathlib.Path(temporary)
+        # On macOS, the temporary directory is behind a symlink. The checks expect the real path.
+        root = pathlib.Path(temporary).resolve()
         environment_and_commands(root)
         invalid_installation(root)
         versioned_binaries(root)

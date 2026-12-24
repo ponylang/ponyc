@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 from unittest.mock import patch as patch_environment
 
 
@@ -56,7 +57,8 @@ def patch(value):
 
 def main():
     with tempfile.TemporaryDirectory(prefix='llvm source ') as temporary:
-        root = Path(temporary)
+        # On macOS, the temporary directory is behind a symlink. The build uses the real path.
+        root = Path(temporary).resolve()
         lib = root / 'lib'
         patches = lib / 'llvm/patches'
         patches.mkdir(parents=True)
@@ -87,6 +89,9 @@ def main():
             'int main(void) { puts(llvm_probe()); }\n')
 
         def build(expected, *options):
+            # Some versions of make compare timestamps in whole seconds. Changed sources
+            # must be newer than the objects from the previous build.
+            time.sleep(1 - time.time() % 1)
             run(root, 'cmake', *options, *driver)
             prefix = Path(os.environ.get('DESTDIR', '') + str(root / 'build/libs'))
             run(root, 'cmake', '-S', client, '-B', 'client-build', f'-Dprefix={prefix}')

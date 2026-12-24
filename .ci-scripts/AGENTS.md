@@ -2,6 +2,7 @@
 
 ## Python conventions
 
+- Write for Python 3.9, the version that Xcode's command line tools install. Ruff reports newer syntax. It does not report newer library functions or `X | None` annotations.
 - Use only the Python standard library. CI runs each test file directly without installing Python packages.
 - Use the Ruff version in the [Python lint workflow](../.github/workflows/lint-python.yml) with its default rules.
 - When you add or change a script, add or update its standalone `*_test.py` file. CI finds these files automatically. Run an individual test with `python3 <path>/<name>_test.py`. Each test file must print a one-line summary and exit with 0 on success or 1 on failure.
