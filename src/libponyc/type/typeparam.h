@@ -216,7 +216,16 @@ void typeparam_set_cap(ast_t* typeparamref);
 bool typeparam_narrow(ast_t* type, ast_t* typeparam_store);
 
 /**
- * The constraint of the typeparam in the current scope.
+ * Returns a new copy of `type` in which each type parameter has the constraint
+ * that holds at `scope`. In an iftype, that can differ from the declared
+ * constraint. The caller must free the copy with ast_free_unattached.
+ */
+ast_t* typeparam_at(ast_t* type, ast_t* scope, strtable_t* strtab);
+
+/**
+ * Returns what typeparam_at returns if the current pass is in the body of an
+ * iftype. Otherwise returns `typeparamref` itself, so only free the result if
+ * it isn't `typeparamref`.
  */
 ast_t* typeparam_current(pass_opt_t* opt, ast_t* typeparamref, ast_t* scope);
 

@@ -13,6 +13,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Fix a crash when a primitive's `eq` doesn't take the primitive ([PR #8619](https://github.com/ponylang/ponyc/pull/8619))
 - Fix wrong `pony-agent-server` answers in field initialisers ([PR #8596](https://github.com/ponylang/ponyc/pull/8596))
 - Fix wrong names, kinds, and reasons in the `scope` query of `pony-agent-server` ([PR #8596](https://github.com/ponylang/ponyc/pull/8596))
+- Fix `pony-agent-server` calling a name inaccessible although an `iftype` makes it sendable ([PR #8681](https://github.com/ponylang/ponyc/pull/8681))
 - Fix `pony-agent-server` listing methods that you can't call through a viewpoint ([PR #8668](https://github.com/ponylang/ponyc/pull/8668))
 - Fix `AST.get` in `pony_compiler` never finding a name ([PR #8596](https://github.com/ponylang/ponyc/pull/8596))
 - Fix partial constructors called through a type parameter ([PR #8309](https://github.com/ponylang/ponyc/pull/8309))
@@ -594,6 +595,7 @@ All notable changes to the Pony compiler and standard library will be documented
 ### Added
 
 - Add an `AST` method to identify copied field initialisers ([PR #8596](https://github.com/ponylang/ponyc/pull/8596))
+- Add a scope to `CompileSession.is_sendable` in `pony_compiler` ([PR #8681](https://github.com/ponylang/ponyc/pull/8681))
 - Add `CompileSession.receiver_cap` to `pony_compiler` ([PR #8668](https://github.com/ponylang/ponyc/pull/8668))
 - Add Nix flake package for x86-64 Linux ([PR #6504](https://github.com/ponylang/ponyc/pull/6504))
 - Add mutation testing ([PR #6311](https://github.com/ponylang/ponyc/pull/6311))

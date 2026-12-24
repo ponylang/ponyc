@@ -1,5 +1,9 @@
 use "files"
 
+use @typeparam_at[Pointer[_AST]](
+  type_ast: Pointer[_AST] box,
+  scope: Pointer[_AST] box,
+  strtab: Pointer[_StrTable] tag)
 use @viewpoint_receiver_cap[TokenId](
   type_ast: Pointer[_AST] box,
   opt: Pointer[_PassOpt] tag)
@@ -109,15 +113,32 @@ class CompileSession
     @pass_opt_set_limit(_pass_opt, limit())
     @ast_passes_program(_raw, _pass_opt)
 
-  fun box is_sendable(type_ast: AST box): Bool =>
+  fun box is_sendable(type_ast: AST box, scope: (AST box | None) = None): Bool
+  =>
     """
     True when the given type is sendable (iso, val, or tag).
     Handles nominal, union, intersection, tuple, and arrow types. Returns
     `false` for the type of an expression that has no value, such as
     `let x = y` if nothing uses the result of the assignment.
+
+    If you pass `scope`, each type parameter has the constraint that holds at
+    that node. So `A` is sendable in the body of
+    `iftype A <: Any val then ... end`. The program must be compiled to at least
+    `PassExpr` for that. Without `scope`, a type parameter has the constraint
+    that it has in `type_ast`. For the type of a definition, that's the declared
+    one. For the type of an expression in an `iftype`, it's the one from the
+    `iftype`.
     """
     if _disposed then return false end
-    @sendable(type_ast.raw, _pass_opt)
+    match \exhaustive\ scope
+    | let node: AST box =>
+      let type_raw =
+        @typeparam_at(type_ast.raw, node.raw, @pass_opt_strtab(_pass_opt))
+      let sendable = @sendable(type_raw, _pass_opt)
+      @ast_free_unattached(type_raw)
+      sendable
+    | None => @sendable(type_ast.raw, _pass_opt)
+    end
 
   fun box receiver_cap(type_ast: AST box): TokenId =>
     """

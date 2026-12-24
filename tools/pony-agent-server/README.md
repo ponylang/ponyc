@@ -68,6 +68,8 @@ Response fields:
 
 When `accessible` is false, `reason` explains why (typically because a non-sendable reference is blocked by a recover expression).
 
+`type` is the type from the definition of the name. `accessible` uses the constraint that a type parameter has at the position, so a name with the type `A` can be accessible in an `iftype` that makes `A` sendable.
+
 ### exports
 
 Public types exported by a package.

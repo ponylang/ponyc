@@ -118,8 +118,7 @@ primitive ScopeQuery
               let kind = _classify(def)
               let type_str = _type_string_for(def)
               (let accessible, let reason) =
-                _accessibility(
-                  session, def, kind, in_recover, recover_node)
+                _accessibility(session, def, kind, recover_node, node)
               entries.push(
                 ScopeEntry(
                   sym_name, type_str, kind, accessible, reason))
@@ -190,11 +189,15 @@ primitive ScopeQuery
     session: CompileSession box,
     def: AST box,
     kind: String val,
-    in_recover: Bool,
-    recover_node: (AST box | None))
+    recover_node: (AST box | None),
+    node: AST box)
     : (Bool, (String val | None))
   =>
-    if not in_recover then return (true, None) end
+    let enclosing =
+      match \exhaustive\ recover_node
+      | let rn: AST box => rn
+      | None => return (true, None)
+      end
 
     let is_literal_field = def.literal_field_def() isnt None
 
@@ -209,16 +212,12 @@ primitive ScopeQuery
       return (true, None)
     end
 
-    match recover_node
-    | let rn: AST box =>
-      if ASTHelpers.is_inside(def, rn) then
-        return (true, None)
-      end
-    end
+    if ASTHelpers.is_inside(def, enclosing) then return (true, None) end
 
     match def.ast_type()
     | let type_ast: AST box =>
-      if session.is_sendable(type_ast) then
+      // `node` can be in an `iftype` that makes the type sendable.
+      if session.is_sendable(type_ast, node) then
         (true, None)
       else
         let cap = _cap(type_ast)
