@@ -50,7 +50,8 @@ cmake --build --preset x86-64-release
 
 echo ""
 echo "=== Check ponyc links Pony programs ==="
-program_workdir=$(mktemp -d)
+# Without a template, mktemp ignores TMPDIR on macOS.
+program_workdir=$(mktemp -d "${TMPDIR:-/tmp}/ponyc-nix.XXXXXX")
 trap 'rm -rf "$program_workdir"' EXIT
 mkdir -p "$program_workdir/src/hello" "$program_workdir/bin"
 printf 'actor Main\n  new create(env: Env) =>\n    env.out.print("Hello from Nix!")\n' \

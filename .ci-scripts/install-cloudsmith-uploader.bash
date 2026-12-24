@@ -50,7 +50,8 @@ workdir=""
 staged=""
 trap '[ -z "${staged:-}" ] || rm -f -- "$staged"; [ -z "${workdir:-}" ] || rm -rf -- "$workdir"' EXIT
 
-workdir=$(mktemp -d)
+# Without a template, mktemp ignores TMPDIR on macOS.
+workdir=$(mktemp -d "${TMPDIR:-/tmp}/cloudsmith-uploader.XXXXXX")
 archive="${workdir}/cloudsmith-uploader-${TRIPLE}.tar.gz"
 
 bash "$(dirname "$0")/download-verified.bash" \

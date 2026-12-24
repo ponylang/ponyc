@@ -74,8 +74,7 @@ def test_branch_cache_names():
 
 def test_branch_matches_main_modulo_namespace():
     # The promote step constructs the branch name from the main name by swapping
-    # the namespace prefix. Pin that they differ ONLY by that prefix (slicing, not
-    # str.removeprefix, to stay 3.8-safe like the scripts).
+    # the namespace prefix. Pin that they differ ONLY by that prefix.
     for machine, label in [('x86_64', 'freebsd-15.1'),
                            ('aarch64', 'alpine3.23'),
                            ('AMD64', 'windows-2025-vs2026'),

@@ -129,7 +129,8 @@ def main():
         return
     require(shutil.which('bash') is not None, 'bash is required')
     with tempfile.TemporaryDirectory(prefix='ponyc-nix-source space-') as temporary:
-        root = Path(temporary)
+        # On macOS, the temporary directory is behind a symlink. os.getcwd() returns the real path.
+        root = Path(temporary).resolve()
         for directory in ('bin', 'work/build/debug', 'temporary/unrelated',
                           'toolchain/nix-support',
                           'work/.ci-scripts/nix', 'caller-home', 'caller-tmp',
