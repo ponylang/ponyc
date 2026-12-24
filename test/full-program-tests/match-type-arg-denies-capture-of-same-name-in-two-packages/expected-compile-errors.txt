@@ -1,0 +1,12 @@
+p/p.pony:4:7: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    p/p.pony:4:7: match type: (C box | C ref)
+    p/p.pony:4:7: pattern type: C ref
+    p/p.pony:4:7: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    p/p.pony:2:3: in P.f[C box, C ref]
+    p/p.pony:2:3: the program uses P.f[C box, C ref] with these type arguments, perhaps through another type
+p/p.pony:4:7: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    p/p.pony:4:7: match type: (C box | C ref)
+    p/p.pony:4:7: pattern type: C ref
+    p/p.pony:4:7: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    p/p.pony:2:3: in P.f[C box, C ref]
+    p/p.pony:2:3: the program uses P.f[C box, C ref] with these type arguments, perhaps through another type

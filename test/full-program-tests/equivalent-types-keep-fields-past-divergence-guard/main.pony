@@ -5,11 +5,8 @@ use @pony_ctx[Pointer[None]]()
 // Two and Three are one type, and so are G[Two] and G[Three]. The type checker
 // can't compare them, because it stops after a number of nested levels, but it
 // can compare One with each, so a G[Three] can become a G[Two] through that.
-// _any holds a G[Three] ref, which the type checker doesn't treat as its G[Two]
-// tag member. Main's trace has to keep the String in it alive. Main garbage
-// collects and allocates between reads; if the String were freed, Main would
-// read other data in its place. Main declares _early first, so that reach finds
-// G[Three] before G[Two].
+// A match can't tell a G[Three] ref in _any from a G[Two] tag, whose fields
+// Main can't read, so the match is an error.
 
 class val A
 class val Box[T]

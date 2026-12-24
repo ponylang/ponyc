@@ -319,16 +319,6 @@ static bool is_eq_typeargs(ast_t* a, ast_t* b, errorframe_t* errorf,
 static __pony_thread_local size_t work_count = 0;
 static __pony_thread_local bool counting_work = false;
 
-static size_t tree_nodes(ast_t* t)
-{
-  size_t n = 1;
-
-  for(ast_t* c = ast_child(t); c != NULL; c = ast_sibling(c))
-    n += tree_nodes(c);
-
-  return n;
-}
-
 // Reifying a type or a method, or unfolding an alias, builds a tree in time
 // proportional to its size, and the tree can be far larger than the types
 // the check started from: a chain of traits that each provide the next with
@@ -339,7 +329,7 @@ static size_t tree_nodes(ast_t* t)
 static ast_t* count_built(ast_t* tree)
 {
   if(counting_work && (tree != NULL))
-    work_count += tree_nodes(tree);
+    work_count += ast_nodecount(tree);
 
   return tree;
 }
@@ -6841,6 +6831,12 @@ bool has_isect(ast_t* type)
     default:
       return false;
   }
+}
+
+bool is_distinct_concrete_nominal(ast_t* a, ast_t* b)
+{
+  return (ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL) &&
+    is_concrete(a) && is_concrete(b) && (ast_data(a) != ast_data(b));
 }
 
 bool is_known(ast_t* type)

@@ -4290,16 +4290,6 @@ static bool guard_names_typeparam(ast_t* type, ast_t* tps)
   return false;
 }
 
-static size_t guard_tree_size(ast_t* ast)
-{
-  size_t size = 1;
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-    size += guard_tree_size(child);
-
-  return size;
-}
-
 // Compare two types, at least one of them a type alias, by what the alias
 // names.
 static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
@@ -4316,7 +4306,7 @@ static guard_rel_t guard_aliases_agree(ast_t* a, ast_t* b,
     !guard_names_typeparam(b, binders->b_tps))
     binders = binders->outer;
 
-  size_t size = guard_tree_size(a) + guard_tree_size(b);
+  size_t size = ast_nodecount(a) + ast_nodecount(b);
 
   for(const guard_alias_pair_t* p = with->aliases; p != NULL; p = p->outer)
   {
@@ -5451,7 +5441,7 @@ static bool case_exact_types(case_typeparam_t* list, ast_t* params,
         continue;
 
       ast_t* exact = reify(arg, params, args, opt, true);
-      size += guard_tree_size(exact);
+      size += ast_nodecount(exact);
       ast_replace(&arg, exact);
       changed = true;
 

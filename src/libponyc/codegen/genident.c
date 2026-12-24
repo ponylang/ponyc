@@ -525,13 +525,14 @@ static LLVMValueRef may_be_same_struct(compile_t* c, LLVMValueRef desc,
   LLVMValueRef result = LLVMConstInt(c->i1, 0, false);
   size_t i = HASHMAP_BEGIN;
   reach_type_t* t;
+  reach_undecided_t undecided;
 
-  while((t = reach_types_next(&c->reach->types, &i)) != NULL)
+  while((t = reach_next_may_be_same_nominal(c->reach, type, &i, &undecided,
+    c->opt)) != NULL)
   {
     compile_type_t* c_t = (compile_type_t*)t->c_type;
 
-    if((t->underlying != TK_STRUCT) || (c_t->desc == NULL) ||
-      !reach_may_be_same_nominal(c->reach, type, t->ast, c->opt))
+    if(c_t->desc == NULL)
       continue;
 
     result = LLVMBuildOr(c->builder, result, LLVMBuildICmp(c->builder,

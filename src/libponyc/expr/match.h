@@ -31,6 +31,79 @@ ast_t* pattern_value(ast_t* pattern);
 bool case_expr_matches_type_alone(pass_opt_t* opt, ast_t* case_expr);
 
 /**
+ * The values of a match type, or of a pattern, that no case so far takes.
+ * Capabilities don't count, as in a runtime type check.
+ */
+typedef struct match_left_t
+{
+  ast_t* match_type;
+
+  // match_type as split_type needs it, or NULL before anything needs it.
+  ast_t* whole;
+
+  // The union of the types that the cases take, the newest first.
+  ast_t* taken;
+
+  // What the types in `taken`, from `last` to the end, leave, as a union of
+  // types, or NULL before anything needs it. A tuple is split only where a case
+  // takes some values of an element. The two values of Bool are separate types.
+  // When no work is left, this is the whole match type, or has no members when
+  // the cases together take all of it.
+  ast_t* parts;
+  ast_t* last;
+
+  // The work that can still go into this match: splitting the match type and
+  // the patterns, and comparing them in match_left_pattern_type's caller.
+  size_t work;
+} match_left_t;
+
+/**
+ * `match_type` must outlive `left`. The types that this and the other
+ * match_left functions get must be reified, without type parameters or arrows.
+ */
+void match_left_init(match_left_t* left, ast_t* match_type);
+
+void match_left_free(match_left_t* left);
+
+/**
+ * Removes the values that `the_case` always takes. Call it for each case that
+ * can match. A case with a guard removes nothing, and neither does one whose
+ * pattern doesn't match on type alone: see case_expr_matches_type_alone.
+ * `expr_type` is the reified type of the case expression.
+ */
+void match_left_take(match_left_t* left, ast_t* the_case, ast_t* expr_type,
+  pass_opt_t* opt);
+
+/**
+ * The type of the values of the match type that are left, as a union. It has no
+ * members only when no value is left. It can also hold values that a case
+ * takes: a trait stays whole when a case takes one class that provides it, Bool
+ * stays whole when a case takes only `true`, and see `parts`. The caller frees
+ * it with ast_free_unattached.
+ */
+ast_t* match_left_type(match_left_t* left, pass_opt_t* opt);
+
+/**
+ * The type of the values that the pattern `case_expr` can match and that no
+ * case so far takes, as a union, like match_left_type. A primitive that matches
+ * on type alone has its own type, with the capability with which its eq takes
+ * it.
+ *
+ * Sets `*match_type` to the type to compare it with: what match_left_type
+ * gives, without the values whose Bool isn't the pattern's literal. The
+ * comparison counts as work, so both types are whole when it would be too much.
+ * With `whole`, the type of the pattern is whole when any value of it is left.
+ * The caller frees both types with ast_free_unattached.
+ *
+ * `expr_type` is the reified type of the case expression, and `pattern_type`
+ * the reified type of its case. For a value pattern, the second is the type
+ * that its eq method takes.
+ */
+ast_t* match_left_pattern_type(match_left_t* left, ast_t* case_expr,
+  ast_t* expr_type, ast_t* pattern_type, bool whole, ast_t** match_type,
+  pass_opt_t* opt);
+
+/**
  * Whether a `match` has an `else` path: false exactly when the expr pass found
  * the `match` exhaustive. Call it only after the expr pass.
  */

@@ -1,6 +1,7 @@
 #include "reify.h"
 #include "../pkg/program.h"
 #include "../pass/traits.h"
+#include "isect.h"
 #include "subtype.h"
 #include "typealias.h"
 #include "typeparam.h"
@@ -964,32 +965,6 @@ void deferred_reify_add_method_typeparams(deferred_reification_t* deferred,
   }
 }
 
-// Whether an intersection type that a program wrote can start with `type`: a
-// trait, an interface or an intersection, directly or through an alias or a
-// viewpoint.
-static bool can_start_isect(ast_t* type)
-{
-  if(ast_id(type) == TK_ARROW)
-    return can_start_isect(ast_childidx(type, 1));
-
-  if(ast_id(type) == TK_TYPEALIASREF)
-  {
-    ast_t* unfolded = typealias_unfold(type);
-    bool r = (unfolded != NULL) && can_start_isect(unfolded);
-    ast_free_unattached(unfolded);
-    return r;
-  }
-
-  if(ast_id(type) == TK_ISECTTYPE)
-    return true;
-
-  if(ast_id(type) != TK_NOMINAL)
-    return false;
-
-  token_id def = ast_id((ast_t*)ast_data(type));
-  return (def == TK_TRAIT) || (def == TK_INTERFACE);
-}
-
 // The inherited body of a trait's method can have the intersection of a type
 // parameter and what an iftype condition says about it as the type of an
 // expression. preserve_narrowed_constraint in traits.c makes it, with the type
@@ -998,8 +973,11 @@ static bool can_start_isect(ast_t* type)
 // With a class, code generation can't make an object of the intersection. The
 // branch only runs if the type argument meets the condition, so use the type
 // argument, even if it isn't a subtype of the condition: `U64 val` meets
-// `Any #any`. An intersection stays if the code can have declared it.
-static void use_narrowed_typeargs(ast_t** astp)
+// `Any #any`. With a trait or an interface, the condition can have another
+// capability, such as `#any`, and a match on the value then depends on a
+// capability that the value doesn't have. An intersection that code can
+// declare (isect_types_valid) stays.
+static void use_narrowed_typeargs(ast_t** astp, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
 
@@ -1013,14 +991,14 @@ static void use_narrowed_typeargs(ast_t** astp)
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
     before[i++] = child;
-    use_narrowed_typeargs(&child);
+    use_narrowed_typeargs(&child, opt);
   }
 
   if(ast_id(ast) == TK_UNIONTYPE)
   {
     // The type argument can repeat a member, or be a union itself.
     flatten_substituted(astp, before, count);
-  } else if(!can_start_isect(ast_child(ast))) {
+  } else if(!isect_types_valid(ast, opt)) {
     ast_replace(astp, ast_dup(ast_child(ast)));
   }
 
@@ -1242,7 +1220,7 @@ ast_t* deferred_reify_for_check(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt)
 {
   ast_t* r_ast = deferred_reify_keep_isects(deferred, ast, opt);
-  use_narrowed_typeargs(&r_ast);
+  use_narrowed_typeargs(&r_ast, opt);
   return r_ast;
 }
 

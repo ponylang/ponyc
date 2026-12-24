@@ -3854,25 +3854,8 @@ ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
   pass_opt_t* opt)
 {
   // The type checker has already checked that the pattern can use private types.
-  const char* name = stringtab(opt->strtab, "eq");
-  ast_t* type = ast_type(pattern);
-  ast_t* pattern_type = deferred_reify(reify, type, opt);
-  deferred_reification_t* eq = NULL;
-
-  if(!has_isect(pattern_type))
-    eq = lookup_try(opt, NULL, pattern_type, name, true);
-
-  if(eq != NULL)
-  {
-    ast_t* param = ast_child(ast_childidx(eq->ast, 3));
-    ast_t* r_type = deferred_reify_for_check(eq, ast_childidx(param, 1), opt);
-    ast_free_unattached(pattern_type);
-    deferred_reify_free(eq);
-    return r_type;
-  }
-
-  ast_free_unattached(pattern_type);
-  eq = lookup_call(opt, pattern, type, name, NULL, false, true);
+  deferred_reification_t* eq = lookup_call(opt, pattern, ast_type(pattern),
+    stringtab(opt->strtab, "eq"), NULL, false, true);
   pony_assert(eq != NULL);
 
   ast_t* param = ast_child(ast_childidx(eq->ast, 3));
@@ -4584,6 +4567,42 @@ reach_type_t* reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   return reach_types_get(&r->types, &k, &index);
 }
 
+// reach_same_nominal for `a` and `b`, which have one definition. a_type and
+// b_type are their reach types, or NULL.
+static bool same_nominal(reach_t* r, reach_type_t* a_type, ast_t* a,
+  reach_type_t* b_type, ast_t* b, pass_opt_t* opt)
+{
+  if((a_type != NULL) && (b_type != NULL) && reach_same_type(a_type, b_type))
+    return true;
+
+  return equivalent_elements(a, b, opt) ||
+    ((b_type != NULL) &&
+      type_identities_equivalent(r->identities, b_type, a, opt)) ||
+    ((a_type != NULL) &&
+      type_identities_equivalent(r->identities, a_type, b, opt));
+}
+
+// reach_may_be_same_nominal for `a` and `b`, which have one definition. a_type
+// and b_type are their reach types. Sets `undecided` as
+// reach_next_may_be_same_nominal does.
+static bool may_be_same_nominal(reach_t* r, reach_type_t* a_type, ast_t* a,
+  reach_type_t* b_type, ast_t* b, reach_undecided_t* undecided,
+  pass_opt_t* opt)
+{
+  pony_assert((a_type != NULL) && (b_type != NULL));
+  undecided->set = false;
+
+  if(same_nominal(r, a_type, a, b_type, b, opt))
+    return true;
+
+  undecided->a = a;
+  undecided->b = b;
+  undecided->set = (a_type == NULL) || (b_type == NULL) ||
+    type_identities_may_be_equivalent(r->identities, a_type, b_type,
+      &undecided->a, &undecided->b, opt);
+  return undecided->set;
+}
+
 bool reach_same_nominal(reach_t* r, ast_t* a, ast_t* b, pass_opt_t* opt)
 {
   pony_assert((ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL));
@@ -4596,44 +4615,62 @@ bool reach_same_nominal(reach_t* r, ast_t* a, ast_t* b, pass_opt_t* opt)
   if(genname_type(a, opt->strtab) == genname_type(b, opt->strtab))
     return true;
 
-  reach_type_t* a_type = reach_type(r, a, opt);
-  reach_type_t* b_type = reach_type(r, b, opt);
-
-  if((a_type != NULL) && (b_type != NULL) && reach_same_type(a_type, b_type))
-    return true;
-
-  return equivalent_elements(a, b, opt) ||
-    ((b_type != NULL) &&
-      type_identities_equivalent(r->identities, b_type, a, opt)) ||
-    ((a_type != NULL) &&
-      type_identities_equivalent(r->identities, a_type, b, opt));
+  return same_nominal(r, reach_type(r, a, opt), a, reach_type(r, b, opt), b,
+    opt);
 }
 
 bool reach_may_be_same_nominal(reach_t* r, ast_t* a, ast_t* b,
   pass_opt_t* opt)
 {
-  if(reach_same_nominal(r, a, b, opt))
-    return true;
+  pony_assert((ast_id(a) == TK_NOMINAL) && (ast_id(b) == TK_NOMINAL));
 
   if(ast_data(a) != ast_data(b))
     return false;
 
-  reach_type_t* a_type = reach_type(r, a, opt);
-  reach_type_t* b_type = reach_type(r, b, opt);
-
-  return (a_type != NULL) && (b_type != NULL) &&
-    type_identities_may_be_equivalent(r->identities, a_type, b_type, opt);
+  reach_undecided_t undecided;
+  return may_be_same_nominal(r, reach_type(r, a, opt), a,
+    reach_type(r, b, opt), b, &undecided, opt);
 }
 
-reach_type_t* reach_next_same_nominal(reach_t* r, ast_t* type, size_t* i,
-  pass_opt_t* opt)
+// The next reach type, from the position i, that has the definition of the
+// nominal type `type`.
+static reach_type_t* next_same_definition(reach_t* r, ast_t* type, size_t* i)
 {
   reach_type_t* t;
 
   while((t = reach_types_next(&r->types, i)) != NULL)
   {
-    if((ast_id(t->ast) == TK_NOMINAL) &&
-      reach_same_nominal(r, t->ast, type, opt))
+    if((ast_id(t->ast) == TK_NOMINAL) && (ast_data(t->ast) == ast_data(type)))
+      return t;
+  }
+
+  return NULL;
+}
+
+reach_type_t* reach_next_same_nominal(reach_t* r, ast_t* type, size_t* i,
+  pass_opt_t* opt)
+{
+  reach_type_t* type_t = reach_type(r, type, opt);
+  reach_type_t* t;
+
+  while((t = next_same_definition(r, type, i)) != NULL)
+  {
+    if(same_nominal(r, t, t->ast, type_t, type, opt))
+      return t;
+  }
+
+  return NULL;
+}
+
+reach_type_t* reach_next_may_be_same_nominal(reach_t* r, ast_t* type,
+  size_t* i, reach_undecided_t* undecided, pass_opt_t* opt)
+{
+  reach_type_t* type_t = reach_type(r, type, opt);
+  reach_type_t* t;
+
+  while((t = next_same_definition(r, type, i)) != NULL)
+  {
+    if(may_be_same_nominal(r, type_t, type, t, t->ast, undecided, opt))
       return t;
   }
 

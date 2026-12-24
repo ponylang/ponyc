@@ -8926,16 +8926,17 @@ TEST_F(CodegenTest, TraceBoxThroughTupleAliasMember)
   EXPECT_TRUE(calls_from(fn, "box", "pony_traceknown_routed"));
 }
 
-// G[String iso] and G[String iso^] are one type at run time, but the type
-// checker treats them as unrelated types, so it accepts a match of a
-// G[String iso^] ref out of a value that a G[String iso] tag member can hold.
-// In a program with such types, every holder is traced by testing each member
-// in turn:
-// - HoldSame and HoldOnlyI: G gets the mutable trace of the
-//   G[String iso^] ref member (HoldSame) or the I ref member (HoldOnlyI). Only G provides I, so a switch on the type id would give G the
-//   opaque trace of the G[String iso] tag member. HoldOnlyI's first field makes
-//   reach find G[String iso^] first, so that testing the I ref member takes a
-//   G[String iso^] out.
+// G[String iso] and G[String iso^] are one type at run time, but the subtype
+// checks treat them as unrelated types. In a program with such types, every
+// holder is traced by testing each member in turn, with the strongest mode
+// that a probe with the subtype checks alone or one with could_overlap too
+// gives:
+// - HoldSame and HoldOnlyI: the subtype checks alone take a G out as box
+//   through the G[String iso^] ref member (HoldSame) or the I ref member
+//   (HoldOnlyI), so G gets the mutable trace. Only G provides I, so a switch
+//   on the type id would give G the opaque trace of the G[String iso] tag
+//   member. HoldOnlyI's first field makes reach find G[String iso^] first, so
+//   that testing the I ref member takes a G[String iso^] out.
 // - HoldFoo: K[String iso^] provides Foo[String iso^], but reach found
 //   K[String iso] first, so K isn't one of the holder's run-time types. A K
 //   matches no member and gets the opaque trace, where a switch on the type id
@@ -11486,5 +11487,64 @@ TEST_F(CodegenTest, AddressofGenericBehaviourPointsAtItsInstantiation)
       "Act$tag_id__" + arg + "_val")) << pointers[0];
     EXPECT_TRUE(llvm::StringRef(pointers[0]).ends_with("__send"))
       << pointers[0];
+  }
+}
+
+// Two errors about one pair of structs can have the same texts and differ in
+// the places or the number of their frames. The same one stays, whichever comes
+// first.
+TEST_F(CodegenTest, HeldReportsWithOneTextKeepTheFirstPlace)
+{
+  const char* src =
+    "struct A\n"
+    "struct B\n"
+    "interface Test\n"
+    "  fun z(a: A,\n"
+    "    b: B)";
+
+  DO(test_compile(src, "expr"));
+  ast_t* first = type_of("a");
+  ast_t* second = type_of("b");
+  ASSERT_LT(ast_line(first), ast_line(second));
+
+  // Each report has the headline, and frames with one text at these places.
+  std::vector<std::vector<ast_t*>> in_order = {{first}, {first, first},
+    {first, second}, {second}};
+
+  for(size_t i = 0; i < in_order.size(); i++)
+  {
+    for(size_t j = 0; j < in_order.size(); j++)
+    {
+      if(i == j)
+        continue;
+
+      compile_t c;
+      memset(&c, 0, sizeof(c));
+      c.opt = &opt;
+
+      for(size_t k : {i, j})
+      {
+        errorframe_t frame = NULL;
+        ast_error_frame(&frame, first, "headline");
+
+        for(ast_t* at : in_order[k])
+          ast_error_frame(&frame, at, "one text");
+
+        codegen_hold_report(&c, REPORT_STRUCT, first, second, NULL, &frame);
+      }
+
+      ASSERT_EQ((size_t)1, c.held_report_count);
+      const errormsg_t* info = c.held_reports[0].frame->frame;
+
+      for(ast_t* at : in_order[std::min(i, j)])
+      {
+        ASSERT_TRUE(info != NULL) << i << " " << j;
+        EXPECT_EQ(ast_line(at), info->line) << i << " " << j;
+        info = info->frame;
+      }
+
+      EXPECT_TRUE(info == NULL) << i << " " << j;
+      codegen_report_held(&c);
+    }
   }
 }

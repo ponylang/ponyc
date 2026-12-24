@@ -1,0 +1,5 @@
+main.pony:12:20: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:12:20: match type: Any iso^
+    main.pony:12:20: pattern type: (C ref, (C val | D ref))
+    main.pony:12:20: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:10:3: in P.f[Any iso]

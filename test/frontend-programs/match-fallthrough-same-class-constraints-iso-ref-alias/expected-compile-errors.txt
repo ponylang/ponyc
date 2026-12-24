@@ -1,0 +1,1 @@
+main.pony:22:7: this case can bind the match operand as Box[A ref] iso, but an earlier case can expose it as Box[B ref] ref and fall through; these capabilities can't alias one object

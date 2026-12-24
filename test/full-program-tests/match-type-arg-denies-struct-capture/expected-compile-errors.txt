@@ -1,0 +1,5 @@
+main.pony:11:28: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:11:28: match type: ((S[C iso^] ref, U8 val) | (S[C iso] tag, U8 val))
+    main.pony:11:28: pattern type: (S[C iso^] ref, U8 val)
+    main.pony:11:28: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:9:3: in P.f[(S[C iso] tag, U8 val)]

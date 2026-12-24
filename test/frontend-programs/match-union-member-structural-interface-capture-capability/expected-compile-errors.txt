@@ -1,0 +1,2 @@
+main.pony:23:7: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:23:14: the compiler can't rule out that these types match, so their capabilities must fit

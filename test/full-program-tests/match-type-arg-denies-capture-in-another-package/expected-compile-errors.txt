@@ -1,0 +1,6 @@
+p/p.pony:5:7: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    p/p.pony:5:7: match type: (D box | None val | D ref)
+    p/p.pony:5:7: pattern type: D ref
+    p/p.pony:5:7: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    p/p.pony:3:3: in Inner[D box].show
+    p/p.pony:3:3: the program uses Inner[D box].show with these type arguments, perhaps through another type

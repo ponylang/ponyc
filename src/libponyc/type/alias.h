@@ -101,6 +101,23 @@ ast_t* recover_type(ast_t* type, token_id cap, ast_t* pos, pass_opt_t* opt);
 ast_t* chain_type(ast_t* type, const token_id* fun_caps, int fun_count,
   bool keep_unique, ast_t* pos, pass_opt_t* opt);
 
+/**
+ * A new copy of `type`, which the caller owns, without the `^` of an iso, trn
+ * or type parameter, in its type arguments and in the type aliases it names
+ * too. Two types that differ only in such a `^` have the same runtime
+ * descriptor. An alias with nothing to remove stays as it is.
+ *
+ * Returns NULL when that can't be done: a recursive alias holds such a `^`, the
+ * types nest too deeply, or an alias doesn't unfold. A caller must not take
+ * NULL for an answer about the type.
+ */
+ast_t* strip_ephemeral(ast_t* type);
+
+/**
+ * Whether strip_ephemeral() would remove a `^` from `type`.
+ */
+bool has_strippable_ephemeral(ast_t* type);
+
 bool sendable(ast_t* type, pass_opt_t* opt);
 
 PONY_EXTERN_C_END

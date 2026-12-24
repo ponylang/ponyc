@@ -66,9 +66,13 @@ bool type_identities_equivalent(type_identities_t* ids, reach_type_t* t,
  * the type arguments of each type that has a as its reach type are known to
  * differ from those of each one that has b. The recursion-divergence guard can
  * stop a comparison, and then it isn't known.
+ *
+ * The caller sets *a_type to a type that has a as its reach type, and *b_type
+ * to one that has b. When this returns true, they are the first two such types
+ * that may be equivalent.
  */
 bool type_identities_may_be_equivalent(type_identities_t* ids, reach_type_t* a,
-  reach_type_t* b, pass_opt_t* opt);
+  reach_type_t* b, ast_t** a_type, ast_t** b_type, pass_opt_t* opt);
 
 PONY_EXTERN_C_END
 

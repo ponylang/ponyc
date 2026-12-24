@@ -667,7 +667,7 @@ bool type_identities_equivalent(type_identities_t* ids, reach_type_t* t,
 }
 
 bool type_identities_may_be_equivalent(type_identities_t* ids, reach_type_t* a,
-  reach_type_t* b, pass_opt_t* opt)
+  reach_type_t* b, ast_t** a_type, ast_t** b_type, pass_opt_t* opt)
 {
   for(added_type_t* in_a = first_of_type(ids, a); in_a != NULL;
     in_a = in_a->next_of_type)
@@ -676,7 +676,16 @@ bool type_identities_may_be_equivalent(type_identities_t* ids, reach_type_t* a,
       in_b = in_b->next_of_type)
     {
       if(may_be_equivalent_elements(in_a->ast, in_b->ast, opt))
+      {
+        // Keep the caller's node for the same type: errors use its place.
+        if(genname_written_type(*a_type, opt->strtab) != in_a->written_name)
+          *a_type = in_a->ast;
+
+        if(genname_written_type(*b_type, opt->strtab) != in_b->written_name)
+          *b_type = in_b->ast;
+
         return true;
+      }
     }
   }
 

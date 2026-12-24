@@ -1596,7 +1596,7 @@ bool genfun_method_bodies(compile_t* c, reach_type_t* t)
       {
         if(!genfun_method(c, t, n, m))
         {
-          if(errors_get_count(c->opt->check.errors) == 0)
+          if(!codegen_has_errors(c))
           {
             pony_assert(m->fun != NULL);
             ast_error(c->opt->check.errors, m->fun->ast,
@@ -1617,7 +1617,7 @@ bool genfun_method_bodies(compile_t* c, reach_type_t* t)
       {
         if(!genfun_method(c, t, n, m))
         {
-          if(errors_get_count(c->opt->check.errors) == 0)
+          if(!codegen_has_errors(c))
           {
             pony_assert(m->fun != NULL);
             ast_error(c->opt->check.errors, m->fun->ast,

@@ -1,0 +1,7 @@
+match: U64 42
+match: String text
+as: not a String
+as: String text
+not writable
+the tagged counter holds 7
+wrote 9

@@ -12,11 +12,16 @@
 #include "genreference.h"
 #include "../expr/match.h"
 #include "../pass/expr.h"
+#include "../pass/traits.h"
 #include "../type/subtype.h"
 #include "../type/matchtype.h"
 #include "../type/alias.h"
 #include "../type/cap.h"
 #include "../type/typealias.h"
+#include "../type/typeparam.h"
+#include "../type/viewpoint.h"
+#include "../type/lookup.h"
+#include "../ast/printbuf.h"
 #include "ponyassert.h"
 
 typedef enum
@@ -29,7 +34,9 @@ typedef enum
 typedef enum
 {
   MATCH_OK,     // Fall-through block continues with pattern matched.
-  MATCH_NEVER,  // Statically impossible or jumped away; block terminated.
+  // Statically impossible, jumped away, or a case that is a compile error;
+  // block terminated.
+  MATCH_NEVER,
   MATCH_ERR     // Codegen failure.
 } match_result_t;
 
@@ -43,6 +50,9 @@ typedef struct match_prefix_t
 {
   ast_t* root_type;
   ast_t* root_prefix;
+  // The case, and its pattern's type.
+  ast_t* the_case;
+  ast_t* case_type;
 } match_prefix_t;
 
 static bool check_type(compile_t* c, LLVMValueRef ptr, LLVMValueRef desc,
@@ -105,14 +115,316 @@ static void prefix_set_tuple_slot(ast_t** slotp, ast_t* from, size_t size)
   ast_replace(slotp, tup);
 }
 
-static bool prefix_type_accepts(compile_t* c, ast_t* operand,
-  ast_t* prefix_pattern)
+// Whether `args` is a list of at least one type argument.
+static bool has_typeargs(ast_t* args)
 {
-  if(ast_id(prefix_pattern) == TK_DONTCARETYPE)
+  return (args != NULL) && (ast_id(args) == TK_TYPEARGS) &&
+    (ast_child(args) != NULL);
+}
+
+static void print_typeargs(printbuf_t* buf, ast_t* args, strtable_t* strtab)
+{
+  if(!has_typeargs(args))
+    return;
+
+  const char* before = "[";
+
+  for(ast_t* arg = ast_child(args); arg != NULL; arg = ast_sibling(arg))
+  {
+    printbuf(buf, "%s%s", before, ast_print_type(arg, strtab));
+    before = ", ";
+  }
+
+  printbuf(buf, "]");
+}
+
+// Whether `test` holds for the match type or the pattern type of `the_case`,
+// before reification.
+static bool case_types_have(ast_t* the_case, bool (*test)(ast_t* type))
+{
+  ast_t* match_expr = ast_child(ast_parent(ast_parent(the_case)));
+  return test(ast_type(match_expr)) || test(ast_type(the_case));
+}
+
+// The type whose method is generated, when it inherits that method from a
+// generic trait or interface, or NULL. In its copy of the method, the type
+// arguments replace the type parameters.
+static ast_t* inherits_generic_method(compile_t* c)
+{
+  deferred_reification_t* reify = c->frame->reify;
+
+  if(ast_id(reify->thistype) != TK_NOMINAL)
+    return NULL;
+
+  ast_t* entity = (ast_t*)ast_data(reify->thistype);
+
+  if(!method_written_in_trait(entity, reify->ast))
+    return NULL;
+
+  ast_t* typeparams = ast_childidx((ast_t*)ast_data(reify->ast), 1);
+  return (ast_id(typeparams) == TK_NONE) ? NULL : entity;
+}
+
+// Starts the error `msg` for a case, with the reified types.
+static errorframe_t case_error(compile_t* c, ast_t* the_case,
+  ast_t* match_type, ast_t* pattern_type, const char* msg)
+{
+  ast_t* pattern = ast_child(the_case);
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, pattern, "%s", msg);
+  ast_error_frame(&frame, pattern, "match type: %s",
+    ast_print_type(match_type, c->opt->strtab));
+  ast_error_frame(&frame, pattern, "pattern type: %s",
+    ast_print_type(pattern_type, c->opt->strtab));
+  return frame;
+}
+
+// Adds to the error for a case the reified method that holds the case, such as
+// "in Iter[Stringable box].maybe", and holds the error. The types in the error
+// come from the method's type arguments or its receiver, which the source of
+// the case doesn't show. The receiver is in the text only when the types of the
+// case depend on it: otherwise it says nothing about them, and one receiver
+// stands for all.
+static void hold_case_error(compile_t* c, ast_t* the_case, ast_t* match_type,
+  ast_t* pattern_type, errorframe_t* frame)
+{
+  deferred_reification_t* reify = c->frame->reify;
+  ast_t* receiver = reify->thistype;
+  strtable_t* strtab = c->opt->strtab;
+  printbuf_t* buf = printbuf_new();
+  printbuf(buf, "%s.%s", ast_print_type_no_cap(receiver, strtab),
+    ast_name(ast_childidx(reify->ast, 1)));
+  print_typeargs(buf, reify->method_typeargs, strtab);
+  const char* name = stringtab(strtab, buf->m);
+  printbuf(buf, ", with a receiver of type %s",
+    ast_print_type(receiver, strtab));
+  const char* method = stringtab(strtab, buf->m);
+  printbuf_free(buf);
+
+  ast_error_frame(frame, reify->ast, "in %s",
+    case_types_have(the_case, type_contains_thistype) ? method : name);
+
+  bool generic = has_typeargs(reify->method_typeargs) ||
+    ((ast_id(receiver) == TK_NOMINAL) &&
+    has_typeargs(ast_childidx(receiver, 2)));
+
+  // The program's own package is its first one.
+  if(generic && (ast_nearest(the_case, TK_MODULE) !=
+    ast_child(ast_nearest(the_case, TK_PROGRAM))))
+  {
+    ast_error_frame(frame, reify->ast, "the program uses %s with these type "
+      "arguments, perhaps through another type", name);
+  }
+
+  ast_t* heir = inherits_generic_method(c);
+
+  if(heir != NULL)
+  {
+    ast_error_frame(frame, heir, "this type inherits the method, and a type "
+      "argument in a provides list can decide the match type or the pattern "
+      "type");
+  }
+
+  codegen_hold_report(c, REPORT_CASE, match_type, pattern_type, method, frame);
+}
+
+// Reports that a case can't be generated: whether `pattern_type` can match a
+// value of `match_type` rests on a check of `indet`'s pair of types that
+// stopped before it decided. A case generated from that answer could fail to
+// match a value it should match, and in an exhaustive match reach unreachable
+// code.
+static void report_undecided_case(compile_t* c, ast_t* the_case,
+  ast_t* match_type, ast_t* pattern_type, match_indet_t* indet)
+{
+  ast_t* pattern = ast_child(the_case);
+  errorframe_t frame = case_error(c, the_case, match_type, pattern_type,
+    "the compiler can't decide whether this pattern can match a value that "
+    "reaches it: a check of its types stopped before it decided");
+  matchtype_note_indet(&frame, pattern, indet, c->opt);
+  matchtype_note_stopped(&frame, pattern, STOPPED_CASE, indet->operand,
+    indet->pattern, c->opt);
+  hold_case_error(c, the_case, match_type, pattern_type, &frame);
+}
+
+// Reports a case that can't be generated and can't be left out: `r` is why the
+// match check denies the case, and `reason` says why it can't be left out.
+static void report_unsafe_case(compile_t* c, matchtype_t r, ast_t* the_case,
+  ast_t* match_type, ast_t* pattern_type, const char* reason)
+{
+  const char* msg = NULL;
+
+  switch(r)
+  {
+    case MATCHTYPE_DENY_CAP:
+      msg = "this pattern is unsafe in this method for some type arguments or "
+        "receivers: the match would need to differentiate by capability at "
+        "run time";
+      break;
+
+    case MATCHTYPE_DENY_EPH:
+      msg = "the type of this pattern, or of an element of it, is iso^ or "
+        "trn^ in this method for some type arguments, and a pattern can't "
+        "have such a type";
+      break;
+
+    default:
+      pony_assert(0);
+      return;
+  }
+
+  ast_t* pattern = ast_child(the_case);
+  errorframe_t frame = case_error(c, the_case, match_type, pattern_type, msg);
+
+  if(case_types_have(the_case, type_contains_thistype))
+  {
+    ast_error_frame(&frame, pattern, "the match type or the pattern type "
+      "depends on the receiver, and the compiler generates a box method for "
+      "each receiver capability, called or not");
+  }
+
+  const char* advice = "";
+
+  if(case_types_have(the_case, type_has_typeparamref) ||
+    (inherits_generic_method(c) != NULL))
+    advice = (r == MATCHTYPE_DENY_EPH) ?
+      ", or use type arguments without ^" : ", or use other type arguments";
+
+  ast_error_frame(&frame, pattern, "%s. To compile this, change the pattern%s",
+    reason, advice);
+  hold_case_error(c, the_case, match_type, pattern_type, &frame);
+}
+
+// Checks a case that the match check denies with `r` for the reified types. The
+// expression pass accepts a case for a type parameter or a viewpoint that a
+// type argument or a receiver can make unsafe. `left` holds the values that the
+// earlier cases leave, of the match type and of the pattern.
+//
+// Returns true when the case is an error, and reports it. Otherwise the case is
+// generated as never matching. That is right when the earlier cases take every
+// value that the pattern can match, or when the pattern can't match or can't
+// safely take any value that is left of the match type. Such a value goes to an
+// else or to another case. If there is neither, report_lost_values reports the
+// case later. Never matching is wrong when the pattern can safely take some
+// value that is left, when a value that is left may have a pattern type that no
+// pattern can have (iso^ or trn^), and when the check stops before it decides.
+//
+// TODO(#3956): remove this when the expression pass proves, where a generic
+// method is defined, that its cases are safe for every type argument and
+// receiver. See "`match` and `as` test runtime type descriptors, never
+// capabilities" in design/PONY_LANGUAGE_DESIGN.md.
+static bool check_denied_case(compile_t* c, ast_t* match_type,
+  match_left_t* left, matchtype_t r, ast_t* the_case, ast_t* pattern_type)
+{
+  ast_t* pattern = ast_child(the_case);
+  ast_t* expr_type = deferred_reify_for_check(c->frame->reify,
+    ast_type(pattern), c->opt);
+
+  // For an iso^ or trn^ pattern type, check the whole type. The earlier cases
+  // can have taken the part with the ^, and the check of the rest wouldn't
+  // report it.
+  ast_t* left_type;
+  ast_t* pattern_left = match_left_pattern_type(left, pattern, expr_type,
+    pattern_type, r == MATCHTYPE_DENY_EPH, &left_type, c->opt);
+  ast_free_unattached(expr_type);
+  bool taken = ast_child(pattern_left) == NULL;
+  match_indet_t indet = {false, NULL, NULL};
+  matchtype_t some = taken ? MATCHTYPE_REJECT :
+    is_matchtype_some_value(left_type, pattern_left, &indet, c->opt);
+  ast_free_unattached(left_type);
+  ast_free_unattached(pattern_left);
+  bool error = true;
+
+  if(indet.set)
+    report_undecided_case(c, the_case, match_type, pattern_type, &indet);
+  else if((some != MATCHTYPE_ACCEPT) && (some != MATCHTYPE_DENY_EPH))
+    error = false;
+  else if(left->work == 0)
+    report_unsafe_case(c, r, the_case, match_type, pattern_type,
+      "the match has too many combinations of types to check which values may "
+      "reach the pattern, so the compiler can't skip it");
+  else if(some == MATCHTYPE_ACCEPT)
+    report_unsafe_case(c, r, the_case, match_type, pattern_type,
+      "the pattern is unsafe for some values of the match type, but it can "
+      "safely take a value that may reach it, so the compiler can't generate "
+      "it or skip it");
+  else
+    report_unsafe_case(c, r, the_case, match_type, pattern_type,
+      "a value that has the pattern's type may reach the pattern, so the "
+      "compiler can't skip it");
+
+  match_indet_clear(&indet);
+  return error;
+}
+
+// Reports each case of a match without an else that is left out, although only
+// that case takes some value. The expression pass counts the case of a primitive
+// as taking each value of that primitive, but a type argument can make eq's
+// parameter a type that the primitive can't safely have. `left` holds the values
+// that the generated cases leave.
+static void report_lost_values(compile_t* c, ast_t* cases, ast_t* match_type,
+  match_left_t* left)
+{
+  deferred_reification_t* reify = c->frame->reify;
+
+  for(ast_t* the_case = ast_child(cases); the_case != NULL;
+    the_case = ast_sibling(the_case))
+  {
+    ast_t* pattern = ast_child(the_case);
+    ast_t* pattern_type = deferred_reify_for_check(reify, ast_type(the_case),
+      c->opt);
+    match_indet_t indet = {false, NULL, NULL};
+    matchtype_t r = is_matchtype_codegen(match_type, pattern_type, &indet,
+      c->opt);
+
+    if((r == MATCHTYPE_DENY_CAP) || (r == MATCHTYPE_DENY_EPH))
+    {
+      ast_t* expr_type = deferred_reify_for_check(reify, ast_type(pattern),
+        c->opt);
+      ast_t* left_type;
+      ast_t* pattern_left = match_left_pattern_type(left, pattern, expr_type,
+        pattern_type, false, &left_type, c->opt);
+
+      if((ast_child(pattern_left) != NULL) &&
+        (is_matchtype_some_value(left_type, pattern_left, &indet, c->opt) !=
+          MATCHTYPE_REJECT))
+      {
+        report_unsafe_case(c, r, the_case, match_type, pattern_type,
+          (left->work == 0) ?
+          "the match has no else, and too many combinations of types to check "
+          "that the other cases take every value that this pattern matches, so "
+          "the compiler can't skip it" :
+          "the match has no else, and no other case takes some value that this "
+          "pattern matches, so the compiler can't skip it");
+      }
+
+      ast_free_unattached(expr_type);
+      ast_free_unattached(left_type);
+      ast_free_unattached(pattern_left);
+    }
+
+    match_indet_clear(&indet);
+    ast_free_unattached(pattern_type);
+  }
+}
+
+static bool prefix_type_accepts(compile_t* c, match_prefix_t* prefix)
+{
+  if(ast_id(prefix->root_prefix) == TK_DONTCARETYPE)
     return true;
 
-  return is_matchtype_with_consumed_pattern(operand, prefix_pattern, NULL,
-    c->opt) == MATCHTYPE_ACCEPT;
+  match_indet_t indet = {false, NULL, NULL};
+  bool accepts = is_matchtype_codegen(prefix->root_type, prefix->root_prefix,
+    &indet, c->opt) == MATCHTYPE_ACCEPT;
+
+  if(indet.set)
+  {
+    report_undecided_case(c, prefix->the_case, prefix->root_type,
+      prefix->case_type, &indet);
+    accepts = false;
+  }
+
+  match_indet_clear(&indet);
+  return accepts;
 }
 
 static bool prefix_check_tuple(compile_t* c, match_prefix_t* prefix,
@@ -122,7 +434,7 @@ static bool prefix_check_tuple(compile_t* c, match_prefix_t* prefix,
     return true;
 
   prefix_set_tuple_slot(slotp, pattern, size);
-  return prefix_type_accepts(c, prefix->root_type, prefix->root_prefix);
+  return prefix_type_accepts(c, prefix);
 }
 
 static bool prefix_check_leaf(compile_t* c, match_prefix_t* prefix,
@@ -132,7 +444,7 @@ static bool prefix_check_leaf(compile_t* c, match_prefix_t* prefix,
     return true;
 
   ast_replace(slotp, ast_dup(leaf_type));
-  return prefix_type_accepts(c, prefix->root_type, prefix->root_prefix);
+  return prefix_type_accepts(c, prefix);
 }
 
 static void make_branchweights(compile_t* c, LLVMValueRef br,
@@ -1312,6 +1624,14 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
   if(ast_id(else_expr) != TK_NONE)
     else_block = codegen_block(c, "match_else");
 
+  match_left_t left;
+  match_left_init(&left, checked_type);
+
+  // Whether a case is left out because it would be unsafe, and whether a case
+  // is an error.
+  bool left_out = false;
+  bool has_error = false;
+
   // Iterate over the cases.
   ast_t* the_case = ast_child(cases);
 
@@ -1331,9 +1651,25 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     bool ok = true;
     ast_t* full_pattern_type = deferred_reify_for_check(reify,
       ast_type(the_case), c->opt);
-    matchtype_t full_match = is_matchtype_with_consumed_pattern(checked_type,
-      full_pattern_type, NULL, c->opt);
-    ast_free_unattached(full_pattern_type);
+    match_indet_t indet = {false, NULL, NULL};
+    matchtype_t full_match = is_matchtype_codegen(checked_type,
+      full_pattern_type, &indet, c->opt);
+    bool failed = false;
+
+    if(indet.set)
+    {
+      report_undecided_case(c, the_case, checked_type, full_pattern_type,
+        &indet);
+      failed = true;
+    } else if((full_match != MATCHTYPE_ACCEPT) &&
+      (full_match != MATCHTYPE_REJECT)) {
+      failed = check_denied_case(c, checked_type, &left, full_match, the_case,
+        full_pattern_type);
+      left_out = true;
+    }
+
+    match_indet_clear(&indet);
+    has_error = has_error || failed;
 
     match_prefix_t prefix;
     match_prefix_t* prefixp = NULL;
@@ -1343,16 +1679,31 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     {
       prefix.root_type = checked_type;
       prefix.root_prefix = ast_from(pattern, TK_DONTCARETYPE);
+      prefix.the_case = the_case;
+      prefix.case_type = full_pattern_type;
       prefixp = &prefix;
       slotp = &prefix.root_prefix;
     }
 
-    // Check the pattern incrementally left to right.
-    match_result_t res = static_match(c, match_value, match_type, pattern,
-      prefixp, slotp, next_block);
+    // Check the pattern incrementally left to right. A case with the error
+    // above is generated as never matching, so that code generation can go
+    // on to report other errors before it stops.
+    match_result_t res = failed ? match_never(c, next_block) :
+      static_match(c, match_value, match_type, pattern, prefixp, slotp,
+        next_block);
 
     if(prefixp != NULL)
       ast_free_unattached(prefix.root_prefix);
+
+    ast_free_unattached(full_pattern_type);
+
+    if((full_match == MATCHTYPE_ACCEPT) && (res == MATCH_OK))
+    {
+      ast_t* expr_type = deferred_reify_for_check(reify, ast_type(pattern),
+        c->opt);
+      match_left_take(&left, the_case, expr_type, c->opt);
+      ast_free_unattached(expr_type);
+    }
 
     switch(res)
     {
@@ -1389,6 +1740,7 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
 
     if(!ok)
     {
+      match_left_free(&left);
       ast_free_unattached(match_type);
       ast_free_unattached(checked_type);
       return NULL;
@@ -1398,6 +1750,21 @@ LLVMValueRef gen_match(compile_t* c, ast_t* ast)
     pattern_block = next_block;
   }
 
+  if((else_block == NULL) && left_out && !has_error)
+    report_lost_values(c, cases, checked_type, &left);
+
+#ifndef PONY_NDEBUG
+  // Without an else, a value that no case takes would reach unreachable code.
+  // The expression pass found cases that take every value.
+  if((else_block == NULL) && !codegen_has_errors(c))
+  {
+    ast_t* left_type = match_left_type(&left, c->opt);
+    pony_assert((left.work == 0) || (ast_child(left_type) == NULL));
+    ast_free_unattached(left_type);
+  }
+#endif
+
+  match_left_free(&left);
   ast_free_unattached(match_type);
   ast_free_unattached(checked_type);
 

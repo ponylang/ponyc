@@ -1,0 +1,16 @@
+main.pony:19:28: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:17:20: the match type allows for more than one possibility with the same type as pattern type, but different capabilities. match type: (Tagged | (S[C iso^] ref, U8 val))
+    main.pony:19:28: pattern type: (S[C iso^] ref, U8 val)
+    main.pony:19:15: matching S[C iso] tag with S[C iso^] ref^ could violate capabilities: tag isn't a subcap of ref^
+    main.pony:19:15: the compiler can't rule out that these types match, so their capabilities must fit
+    main.pony:19:28: matching (S[C iso] tag, U8 val) with (S[C iso^] ref^, U8 val^) could violate capabilities
+    main.pony:19:28: matching (Tagged | (S[C iso^] ref, U8 val)) with (S[C iso^] ref^, U8 val^) could violate capabilities
+    main.pony:18:11: the match expression with the inadequate capability is here
+main.pony:24:25: this capture violates capabilities, because the match would need to differentiate by capability at runtime instead of matching on type alone
+    main.pony:22:20: the match type allows for more than one possibility with the same type as pattern type, but different capabilities. match type: (Tagged | (S[Eph] ref, U8 val))
+    main.pony:24:25: pattern type: (S[Eph] ref, U8 val)
+    main.pony:24:15: matching S[C iso] tag with S[Eph] ref^ could violate capabilities: tag isn't a subcap of ref^
+    main.pony:24:15: the compiler can't rule out that these types match, so their capabilities must fit
+    main.pony:24:25: matching (S[C iso] tag, U8 val) with (S[Eph] ref^, U8 val^) could violate capabilities
+    main.pony:24:25: matching (Tagged | (S[Eph] ref, U8 val)) with (S[Eph] ref^, U8 val^) could violate capabilities
+    main.pony:23:11: the match expression with the inadequate capability is here

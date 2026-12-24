@@ -1,0 +1,5 @@
+main.pony:10:7: this pattern is unsafe in this method for some type arguments or receivers: the match would need to differentiate by capability at run time
+    main.pony:10:7: match type: (C box | C ref)
+    main.pony:10:7: pattern type: C ref
+    main.pony:10:7: the pattern is unsafe for some values of the match type, but it can safely take a value that may reach it, so the compiler can't generate it or skip it. To compile this, change the pattern, or use other type arguments
+    main.pony:8:3: in P.f[C box]

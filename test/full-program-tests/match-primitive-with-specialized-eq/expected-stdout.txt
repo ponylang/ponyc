@@ -1,0 +1,13 @@
+known
+P
+generic
+P
+none
+shadow
+none
+same
+same
+none
+provided
+none
+end

@@ -1,3 +1,209 @@
+## Fix false "this pattern can never match" errors in generic code
+
+`ponyc` rejected some valid patterns in generic code with "this pattern can never match". For example, `Array[A]` can be a `ReadSeq[B]` when `A` and `B` are the same type, but this didn't compile:
+
+```pony
+primitive P
+  fun f[A: Any val, B: Any val](x: (Array[A] val | None)): String =>
+    match x
+    | let y: ReadSeq[B] val => "matched"
+    else
+      "no match"
+    end
+```
+
+It compiles now, and matches when the types are the same. The false error also came up when the type arguments were type parameters with the same class as their constraint, a type parameter behind a viewpoint such as `box->A`, recursive types, or an intersection.
+
+## Fix matches that could crash or break reference capabilities
+
+`ponyc` could decide that two types never overlap when they can. A generic `match` could then skip a value that it had to take. If the `match` was exhaustive, the program could crash. A `match` with a guard could also give you an `iso` and a `ref` to the same object.
+
+These matches now work, or give a compile error if they aren't safe:
+
+```pony
+primitive P
+  fun f[A: Any val, B: Any val](x: (Array[A] val | Array[B] ref)): String =>
+    match x
+    | let y: ReadSeq[B] ref => "ref"
+    | let z: ReadSeq[A] val => "val"
+    end
+```
+
+When `A` and `B` are the same type, an `Array[A] val` could reach the `ref` case. This compiled before and crashed when you called it. Now it's an error: "this capture violates capabilities".
+
+In generic code, a value pattern such as `t`, where `t` is a `T`, could also pass a `val` object to an `eq` that takes a `ref`. The type argument's `eq` can take more types than the one that `T`'s constraint has. The `match` now only calls it for values that the constraint's `eq` takes, so a value of another type goes to the next case.
+
+## Fix a crash when a primitive's `eq` doesn't take the primitive
+
+A primitive can have an `eq` that takes another type. A case with such a primitive never matches the primitive itself, but `ponyc` counted it as if it did. In this program, `P` went on to the second case as a `Named`, and the program crashed:
+
+```pony
+trait val Named
+  fun name(): String
+
+primitive P
+  fun eq(that: Named): Bool => this is that
+  fun ne(that: Named): Bool => not eq(that)
+
+primitive Q
+  fun f(x: (P | Named)): String =>
+    match x
+    | P => "P"
+    | let n: Named => n.name()
+    end
+```
+
+Such a case no longer counts as taking the primitive, so this `match` isn't exhaustive. See "Don't count a primitive's case as exhaustive when its `eq` doesn't take the primitive" for what you need to change.
+
+The same happened with a primitive whose `eq` has an `iftype` specialization that returns `false` for it. The `match` took the case although `eq` returned `false`, or crashed. Such a case doesn't count as taking the primitive now either. If nothing uses the value of the `match`, the program still compiles, and the case no longer runs:
+
+```pony
+primitive P[A: Any val]
+  fun eq(that: Any box): Bool => this is that
+  fun eq(that: Any box): Bool iftype A <: U8 => false
+
+actor Main
+  new create(env: Env) =>
+    match P[U8]
+    | P[U8] => env.out.print("printed before, but not now")
+    end
+```
+
+A type argument can also give `eq` a parameter that isn't safe for the primitive, such as `A->Any ref` with `A` as a `ref`. If only that case takes the primitive, you get an error now, where the `match` went on to a wrong case or crashed before.
+
+`ponyc` itself crashed when you used a primitive as a pattern and its `eq` took no argument, or more than one. Now you get the error "eq must take a single argument when pattern matching".
+
+## Don't count a primitive's case as exhaustive when its `eq` doesn't take the primitive
+
+A case with a primitive takes the primitive only if the primitive's `eq` accepts it. If the `eq` takes another type, the case never matched the primitive, but `ponyc` let you leave out the `else`. Now the primitive goes to the `else`. Without an `else`, the value of the `match` can be `None`, so a method that returns it may no longer compile. A `match \exhaustive\` that relies on such a case is an error.
+
+Match on the type instead of the value:
+
+```pony
+trait val Named
+  fun name(): String
+
+primitive P
+  fun eq(that: Named): Bool => this is that
+  fun ne(that: Named): Bool => not eq(that)
+
+primitive Q
+  // Before
+  fun f(x: (P | Named)): String =>
+    match x
+    | P => "P"
+    | let n: Named => n.name()
+    end
+
+  // After
+  fun g(x: (P | Named)): String =>
+    match x
+    | let p: P => "P"
+    | let n: Named => n.name()
+    end
+```
+
+You can also add an `else`, or give the primitive an `eq` that takes it.
+
+## Give an error for a case that a generic type makes unsafe
+
+A case in a generic method can be fine for one type argument and unsafe for another. `ponyc` used to leave out the unsafe case without telling you, so a value that you expected it to take went somewhere else. Now you get an error when your program uses the method with such a type argument:
+
+```pony
+class C
+
+primitive P
+  // Before: f[C val] skipped the case for every C
+  fun f[A](x: (A | C ref | None)): String =>
+    match x
+    | let c: C ref => "C"
+    else
+      "else"
+    end
+
+  // After: C box is safe for a C val and for a C ref
+  fun g[A](x: (A | C ref | None)): String =>
+    match x
+    | let c: C box => "C"
+    else
+      "else"
+    end
+```
+
+You can also use another type argument. The same rule holds for `as`, and for a pattern type that depends on the receiver, such as `this->A`. You also get an error when a type argument such as `C iso^` makes the pattern's type `iso^` or `trn^`, because a pattern can't have such a type. Those cases never matched before.
+
+To find out whether a value can reach the case, `ponyc` works out what the earlier cases leave. For a `match` on a large tuple where many cases each test other elements, that can be too much work. You then get the error even if no value can reach the case, and it says that the match has too many combinations of types. Split the `match` into smaller ones.
+
+`List[Any ref]` from `collections` gives this error. It compiled before, but reading an item through a `ref` list always failed. Reading through a `box` list or a `ReadSeq` worked, and those programs don't compile now either. Use a list of a class or a union of classes instead, or an `Array[Any ref]`.
+
+`Iter` from `itertools` gives it too, for `filter`, `take_while`, `skip_while`, `step_by`, `dedup`, `unique`, `maybe`, and `filter_map_stateful` with `Any ref`, `Any box`, or `Any tag`. Those iterators lost items, never ended, or crashed. Use `Any val`, or a union of classes.
+
+You only see this error when you build a program that uses the method with such a type. `ponyc --pass=expr`, `pony-lsp` and `pony-lint` don't show it. If you write a library, compile a program that uses each generic method.
+
+## Give an error when `ponyc` can't decide whether a case matches
+
+`ponyc` stops comparing two types when the comparison doesn't come to an end. That happens with some recursive types, and with generic types that use themselves with larger and larger type arguments. Before, `ponyc` went on as if the types were different, and a `match` could miss a value. In this program, a `Grow` has everything that `HasNext` asks for, but the `match` took the `else`:
+
+```pony
+class val Wrap[X]
+
+interface val HasNext
+  fun next(): HasNext
+
+class val Grow[X]
+  fun next(): Grow[Wrap[X]] => Grow[Wrap[X]]
+
+primitive P
+  fun f[A: Any val](x: (A | None)): String =>
+    match x
+    | let h: HasNext => "HasNext"
+    else
+      "else"
+    end
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(P.f[Grow[U8]](Grow[U8]))
+```
+
+Now you get an error that names the two types: "the compiler can't decide whether this pattern can match a value that reaches it". Here you fix it by declaring what the class provides, and the `match` then takes the first case:
+
+```pony
+class val Grow[X] is HasNext
+  fun next(): Grow[Wrap[X]] => Grow[Wrap[X]]
+```
+
+There are two similar errors. One is for a `match` on a struct, when the compiler can't decide whether two struct types are the same type. The other is for a field or a message, when the compiler can't decide how the garbage collector has to trace it. They only come up when a generic type is used with type arguments that differ only in a `^`, or that `ponyc` can't compare. Use the same type argument in each place.
+
+The error doesn't cover everything yet. When `ponyc` can't decide whether two class, actor or primitive types are the same because of their type arguments, it still goes on as if they were different. See [#8477](https://github.com/ponylang/ponyc/issues/8477).
+
+## Reject some matches on a union of one generic type with different capabilities
+
+Some valid matches don't compile for now. When a union has two members of the same generic type and one of them uses a type parameter, `ponyc` no longer takes into account that their other type arguments differ only in capability. Give both members the same capability:
+
+```pony
+class Pair[X, Y]
+
+primitive P
+  // Before
+  fun f[A](x: (Pair[A, String val] val | Pair[U8, String iso] ref)): String =>
+    match x
+    | let p: Pair[U8, String iso] ref => "iso"
+    else
+      "else"
+    end
+
+  // After
+  fun g[A](x: (Pair[A, String val] val | Pair[U8, String iso] val)): String =>
+    match x
+    | let p: Pair[U8, String iso] val => "iso"
+    else
+      "else"
+    end
+```
+
+The same can happen in an `iftype` branch, where `ponyc` doesn't use the narrowed type for this check. We plan to accept these programs again. See [#8615](https://github.com/ponylang/ponyc/issues/8615).
+
 ## Fix wrong `pony-agent-server` answers in field initialisers
 
 In the initialiser of a field, the `scope` query of `pony-agent-server` listed the parameters and the type parameters of the type's constructors. You can't use them there. For the `first` in `let second: U64 = first`, it had `y` and `Bar` as accessible names:
