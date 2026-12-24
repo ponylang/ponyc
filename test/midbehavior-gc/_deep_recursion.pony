@@ -224,17 +224,22 @@ class \nodoc\ _Turn
   new create(number': USize) =>
     number = number'
 
-primitive \nodoc\ _TakesTurns
+class \nodoc\ _TakesTurns
   """
-  The optimizer could move each `_Turn` to the stack, but then the methods need
-  a stack frame.
+  On x86-64, these methods run in constant stack only if each `_Turn` stays on
+  the heap. On other platforms, the optimizer can move it to the stack. The
+  arrays stay on the heap everywhere, so there is always something to collect.
   """
-  fun first(n: USize, last: USize): USize =>
+  var _buffer: Array[U8] = Array[U8]
+
+  fun ref first(n: USize, last: USize): USize =>
+    _buffer = Array[U8].init(0, 64)
     let turn = _Turn(n)
     _advance(turn)
     if n == 0 then last + 1 else second(turn.next, last) end
 
-  fun second(n: USize, last: USize): USize =>
+  fun ref second(n: USize, last: USize): USize =>
+    _buffer = Array[U8].init(1, 64)
     let turn = _Turn(n)
     _advance(turn)
     if n == 0 then last + 1 else first(turn.next, last) end
