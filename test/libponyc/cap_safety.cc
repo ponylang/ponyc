@@ -835,9 +835,9 @@ TEST_F(CapSafetyTest,
 
 TEST_F(CapSafetyTest, FieldlessObjectLiteralKeepsRefForCapturedTypeParam)
 {
-  // An object literal with no fields is a primitive, and it takes the type
-  // parameters of the method it is written in. A's constraint holds C's
-  // `this`, which can be ref, so a.v can be Foo ref.
+  // An object literal with no fields is a primitive, whose own `this` is never
+  // ref. A's constraint holds C's `this`, which can be ref, so a.v can be
+  // Foo ref.
   const char* src =
     "class Foo\n"
     "class Cell[T]\n"

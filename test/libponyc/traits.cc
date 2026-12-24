@@ -6816,11 +6816,12 @@ TEST_F(TraitsTest, InheritedIftypeUnionDefiniteSatBeatsIndetArm)
   }
 }
 
-TEST_F(TraitsTest, InheritedIftypeArrowRightThisTypeClosed)
+TEST_F(TraitsTest, InheritedIftypeArrowRightArrowClosed)
 {
-  // `val->(this->Boxed ref)` simplifies away `this->` to `Boxed val`, so it is
-  // closed and `val->(this->Boxed ref) <: Boxed val` promotes to true,
-  // allowing an object literal to satisfy an abstract default.
+  // `val->(box->Boxed ref)` is `Boxed val`, so it is closed and
+  // `val->(box->Boxed ref) <: Boxed val` promotes to true, allowing an object
+  // literal to satisfy an abstract default. The result type names the same type
+  // with `this->`.
   const char* src =
     "class Boxed\n"
 
@@ -6830,7 +6831,7 @@ TEST_F(TraitsTest, InheritedIftypeArrowRightThisTypeClosed)
 
     "class Holder\n"
     "  fun make(): TArrowThis[val->(this->Boxed ref)] =>\n"
-    "    object val is TArrowThis[val->(this->Boxed ref)]\n"
+    "    object val is TArrowThis[val->(box->Boxed ref)]\n"
     "    end\n";
 
   DO(test_compile(src, "verify"));

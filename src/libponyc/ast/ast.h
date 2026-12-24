@@ -50,6 +50,8 @@ enum
   // On a type, the bit is AST_FLAG_WRITTEN_AS_UNION.
   // On a TK_SEQ, the bit is AST_FLAG_TYPE_FIELD_INIT.
   // On a TK_ASSIGN, the bit is AST_FLAG_NO_PREVIOUS_VALUE.
+  // On a TK_TYPEPARAM, the bit is AST_FLAG_THIS_NEVER_REF.
+  // On a TK_THISTYPE, the bit is AST_FLAG_ENCLOSING_THIS.
   AST_FLAG_IMPORT       = 0x400000,
   // On child 0 of a TK_METHODGROUP only (disjoint from TK_USE): an unguarded
   // default retained only for its static signature because an inherited
@@ -82,6 +84,15 @@ enum
   // The scope pass makes the sequence a scope when the initialiser declares a
   // local outside any nested scope.
   AST_FLAG_TYPE_FIELD_INIT = AST_FLAG_IMPORT,
+  // On a TK_TYPEPARAM that stands for an enclosing `this`: the method around
+  // the literal is a primitive's, so that `this` is val or box.
+  AST_FLAG_THIS_NEVER_REF = AST_FLAG_IMPORT,
+  // On a TK_THISTYPE in the text of a literal that the expr pass hasn't turned
+  // into a type yet: the `this` of the method around the literal, and not of
+  // the literal's own method. See bind_enclosing_this in expr/lambda.c. It
+  // can't be a bit that ast_setflag_tree sets, because that can reach a `this`
+  // of the literal's own.
+  AST_FLAG_ENCLOSING_THIS = AST_FLAG_IMPORT,
   // Loop part has a reachable break without a value.
   // On a type argument, the bit is AST_FLAG_DEFAULT_TYPEARG.
   AST_FLAG_MAY_BREAK    = 0x800000,
@@ -286,6 +297,11 @@ void ast_resetpass(ast_t *ast, uint32_t flag);
 const char* ast_get_print(ast_t* ast);
 const char* ast_name(ast_t* ast);
 const char* ast_nice_name(ast_t* ast);
+
+/** Whether `ast` refers to the type parameter that a literal's type has for the
+ * `this` of the method around it. See bind_enclosing_this in expr/lambda.c.
+ */
+bool ast_is_enclosing_this(ast_t* ast);
 void ast_set_nice_name(ast_t* ast, const char* nice, strtable_t* strtab);
 size_t ast_name_len(ast_t* ast);
 void ast_set_name(ast_t* ast, const char* name, strtable_t* strtab);

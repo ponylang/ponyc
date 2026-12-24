@@ -1135,7 +1135,7 @@ primitive P
     (recover String end, recover String end)
 ```
 
-These now compile. In the method of an object literal or lambda, a local whose type is `iso` or `trn` under a `this->` viewpoint, such as `this->String iso`, still gets that error when it is part of a `return` value and the method's return type needs it consumed.
+These now compile.
 
 ## Reject a use of a local after the compiler consumes it automatically
 
@@ -1184,8 +1184,6 @@ primitive P
     let v: String val = consume x
     (v, v)
 ```
-
-In the method of an object literal or lambda, the automatic consume of a local whose type is `iso` or `trn` under a `this->` viewpoint, such as `this->String iso`, doesn't count as a `consume` yet, so a later use of it there still compiles.
 
 ## Fix `Directory` operations bypassing the directory descriptor on Linux and the BSDs
 
@@ -11767,7 +11765,7 @@ iftype A <: Stringable #read then a.string() else "" end
 
 ## Fix lambda captures of `this` and fields in `box` methods
 
-In a `box` method, a lambda capture without a written type failed when its value's type was a viewpoint of `this`, as a field's type or `this`'s own type is. Capturing a field, as in `{()(x = _f): U32 => 1}`, capturing `this` itself, or capturing a tuple that held either one was rejected with errors such as `Foo box is not a subtype of Foo ref^`. Partial application through `this`, such as `this~g()`, failed the same way. All of these now compile. The captured value has the type the enclosing method sees: a `box` method's field `let _f: Foo` is captured as a `Foo box`.
+In a `box` method, a lambda capture without a written type failed when its value's type was a viewpoint of `this`, as a field's type or `this`'s own type is. Capturing a field, as in `{()(x = _f): U32 => 1}`, capturing `this` itself, or capturing a tuple that held either one was rejected with errors such as `Foo box is not a subtype of Foo ref^`. Partial application through `this`, such as `this~g()`, failed the same way. All of these now compile. The captured value has the type the enclosing method sees: a `box` method's field `let _f: Foo` is captured as a `this->Foo ref`, where `this` is the receiver of that method.
 
 The same holds for a local or parameter whose type views through `this`, captured by name or used in an object literal:
 
@@ -11780,7 +11778,7 @@ class C
     h()
 ```
 
-`me` has the type `this->C ref`, and the lambda captures it as a `C box`.
+`me` has the type `this->C ref` in the lambda too.
 
 ## Fix parallel work staying on one scheduler thread
 

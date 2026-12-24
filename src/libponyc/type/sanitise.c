@@ -40,13 +40,16 @@ static void collect_type_param(ast_t* orig_param, ast_t* params, ast_t* args, pa
   {
     BUILD(new_param, orig_param,
       NODE(TK_TYPEPARAM,
-        ID(name)
+        NICE_ID(name, ast_nice_name(id))
         TREE(constraint)
         NONE));
 
     // The new type param is directly bound to the original, so store the
     // original in the data field for use in subtyping checks.
     ast_setdata(new_param, orig_param);
+
+    if(ast_checkflag(orig_param, AST_FLAG_THIS_NEVER_REF))
+      ast_setflag(new_param, AST_FLAG_THIS_NEVER_REF);
 
     // The declared constraint decides whether the new type parameter is
     // constructable, so record it if the one above is or can become different.

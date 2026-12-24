@@ -27,6 +27,7 @@ add_executable(libponyc.tests
     create_file.cc
     cshim.cc
     dontcare.cc
+    enclosing_this.cc
     error.cc
     export_names.cc
     ffi.cc

@@ -3238,7 +3238,12 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
         narrowing_written_type(ast, ctx->owner, ctx->opt) : NULL;
 
       if(written != NULL)
+      {
+        // A `this` in the narrowing is the receiver of the method around the
+        // iftype, also when the text goes into a literal.
         ast_setflag_tree(written, AST_FLAG_SYNTHESIZED);
+        mark_enclosing_this(written);
+      }
       else
         written = parent_ref(ast);
 

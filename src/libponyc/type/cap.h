@@ -562,6 +562,13 @@ bool cap_view_upper(token_id left_cap, token_id left_eph,
   token_id* right_cap, token_id* right_eph);
 
 /**
+ * If a view through `outer` of a view through `inner` is the same as a view
+ * through one capability, for every type, returns that capability. Returns
+ * TK_NONE otherwise. Both are ref, val or box.
+ */
+token_id cap_view_twice(token_id outer, token_id inner);
+
+/**
  * Returns the lower bounds of left->right.
  */
 bool cap_view_lower(token_id left_cap, token_id left_eph,

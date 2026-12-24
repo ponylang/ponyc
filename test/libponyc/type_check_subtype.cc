@@ -5861,3 +5861,429 @@ TEST_F(SubTypeTest, ViewpointThroughTagIsNotAValidTypeArgument)
 
   DO(test_expected_errors(src, "expr", errs));
 }
+
+TEST_F(SubTypeTest, ClassNotSubInterfaceWhenTypeArgThisDiffersFromMethodThis)
+{
+  // S.get() is String val on an S val, but I[this->String ref].get() is
+  // String ref when exploit's receiver is ref.
+  const char* src =
+    "interface I[R]\n"
+    "  fun box get(): R\n"
+    "class S\n"
+    "  var s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "class C\n"
+    "  fun box exploit(sb: S box): this->String ref =>\n"
+    "    let i: I[this->String ref] box = sb\n"
+    "    i.get()\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(SubTypeTest, IsectNotSubInterfaceWhenTypeArgThisDiffersFromMethodThis)
+{
+  // Only J and K together provide I's methods.
+  const char* src =
+    "interface I[R]\n"
+    "  fun box get(): R\n"
+    "  fun box k()\n"
+    "interface J\n"
+    "  fun box get(): this->String ref\n"
+    "interface K\n"
+    "  fun box k()\n"
+    "class C\n"
+    "  fun box exploit(jk: (J box & K box)): this->String ref =>\n"
+    "    let i: I[this->String ref] box = jk\n"
+    "    i.get()\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(SubTypeTest, ClassSubInterfaceWithTypeArgThisForEveryReceiver)
+{
+  // String val is a subtype of this->String box for every receiver.
+  const char* src =
+    "interface I[R]\n"
+    "  fun box get(): R\n"
+    "class S\n"
+    "  fun box get(): String val => \"\"\n"
+    "class C\n"
+    "  fun box f(sb: S box): this->String box =>\n"
+    "    let i: I[this->String box] box = sb\n"
+    "    i.get()\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, PrimitiveTypeArgThisStillCoversRef)
+{
+  // In P's method, `this` is val or box, but the nested check of again()
+  // matches the outer check as an assumption, and there `this` can be ref.
+  // Leaving ref out would let b.again().get() return a String ref.
+  const char* src =
+    "interface B[R]\n"
+    "  fun box get(): R\n"
+    "  fun box again(): B[this->String ref] box\n"
+    "class A\n"
+    "  fun box get(): String val => \"hello\"\n"
+    "  fun box again(): A box => this\n"
+    "primitive P\n"
+    "  fun box launder(a: A ref): String ref =>\n"
+    "    let b: B[this->String ref] ref = a\n"
+    "    b.again().get()\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+TEST_F(SubTypeTest, ClassNotSubInterfaceWhenNestedTypeArgThisDiffers)
+{
+  // On a ref receiver, Outer.wrap().get() returns a String ref, but W.wrap()
+  // returns sv, an S val, whose get() returns a String val.
+  const char* src =
+    "interface I[R]\n"
+    "  fun box get(): R\n"
+    "interface Outer\n"
+    "  fun box wrap(): I[this->String ref] box\n"
+    "class S\n"
+    "  var s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "class W\n"
+    "  let sv: S val = S\n"
+    "  fun box wrap(): S box => sv\n"
+    "primitive P\n"
+    "  fun apply(w: W ref): Outer ref => w\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(SubTypeTest, TypeArgThisOnSubSideNotSubInterfaceWithMethodThis)
+{
+  // On a C val receiver, h is an H[String val], but J.get() returns a
+  // String ref on a ref receiver.
+  const char* src =
+    "interface J\n"
+    "  fun box get(): this->String ref\n"
+    "interface H[A]\n"
+    "  fun box get(): this->A\n"
+    "class C\n"
+    "  fun box exploit(h: H[this->String ref] ref): J ref => h\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(SubTypeTest, TypeArgThisOnBothSidesSubInterface)
+{
+  // Both `this` are f's receiver, so they take the same capability.
+  const char* src =
+    "interface I[R]\n"
+    "  fun box get(): R\n"
+    "interface H[A]\n"
+    "  fun box get(): A\n"
+    "class C\n"
+    "  fun box f(h: H[this->String box] box): I[this->String box] box => h\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, SelfNotSubInterfaceWithTypeArgThis)
+{
+  // I's get() runs on a box receiver, where S.get() returns a String box, so
+  // S box isn't an I[String ref] box when asi()'s receiver is ref.
+  const char* src =
+    "interface I[R]\n"
+    "  fun box get(): R\n"
+    "class S\n"
+    "  var s: String ref = String\n"
+    "  fun box get(): this->String ref => s\n"
+    "  fun box asi(): I[this->String ref] box => this\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(SubTypeTest, LambdaInferredParamTakesTypeArgThis)
+{
+  const char* src =
+    "class L[A]\n"
+    "  fun box each(f: {(this->A!): Bool} box) => None\n"
+    "class C[A]\n"
+    "  let _l: L[A] = L[A]\n"
+    "  fun box g() => _l.each({(a) => true})\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, LambdaWithOwnThisParamNotSubLambdaTypeWithOuterThis)
+{
+  // In the lambda, `this` is the lambda object, not g's receiver.
+  const char* src =
+    "class L[A]\n"
+    "  fun box each(f: {(this->A!): Bool} box) => None\n"
+    "class C[A]\n"
+    "  let _l: L[A] = L[A]\n"
+    "  fun box g() => _l.each({(a: this->A!): Bool => true})\n";
+
+  TEST_ERRORS_1(src, "argument not assignable to parameter");
+}
+
+TEST_F(SubTypeTest, LambdaWithBoxViewParamSubLambdaTypeWithOuterThis)
+{
+  const char* src =
+    "class L[A]\n"
+    "  fun box each(f: {(this->A!): Bool} box) => None\n"
+    "class C[A]\n"
+    "  let _l: L[A] = L[A]\n"
+    "  fun box g() => _l.each({(a: box->A!): Bool => true})\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, LambdaInferredDontCareParamTakesTypeArgThis)
+{
+  const char* src =
+    "class L[A]\n"
+    "  fun box each(f: {(this->A!): Bool} box) => None\n"
+    "class C[A]\n"
+    "  let _l: L[A] = L[A]\n"
+    "  fun box g() => _l.each({(_) => true})\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, LambdaInferredParamKeepsInterfaceMethodThis)
+{
+  // Fn.apply's own `this` becomes the lambda's `this`, so the inferred
+  // parameter matches Fn's.
+  const char* src =
+    "interface Fn\n"
+    "  fun box apply(xs: Array[this->String ref] box)\n"
+    "interface Id\n"
+    "  fun box apply(a: this->String ref): this->String ref\n"
+    "primitive P\n"
+    "  fun h() =>\n"
+    "    let f: Fn = {(xs) => None}\n"
+    "    let g: Id = {(a) => a}\n";
+
+  TEST_COMPILE(src);
+}
+
+TEST_F(SubTypeTest, TypeArgThisHasToFitWhenItIsRefAndWhenItIsVal)
+{
+  // What fits both also fits when it's box.
+  const char* head =
+    "interface I[R]\n"
+    "  fun box get(): R\n"
+    "class V\n"
+    "  fun box get(): String val => \"\"\n"
+    "class W\n"
+    "  fun box get(): String ref => String\n"
+    "class C\n";
+
+  std::string src = std::string(head) +
+    "  fun box f(v: V box): I[this->String ref] box => v";
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "function body isn't the result type", "when 'this' is ref"));
+
+  TearDown();
+  SetUp();
+  src = std::string(head) +
+    "  fun box f(w: W box): I[this->String ref] box => w";
+  DO(test_expected_error_with_frame(src.c_str(), "expr",
+    "function body isn't the result type", "when 'this' is val"));
+}
+
+TEST_F(SubTypeTest, ObjectLiteralWithOwnThisNotSubInterfaceWithOuterThis)
+{
+  // In the type of the variable, `this` is f's receiver, and in the result of
+  // get, it's the literal. For a ref T, one can be ref and the other val.
+  const char* src =
+    "interface Gen[T]\n"
+    "  fun box get(): T\n"
+    "class C\n"
+    "  let s: String ref = String\n"
+    "  fun box f() =>\n"
+    "    let g: Gen[this->String ref] ref =\n"
+    "      object ref\n"
+    "        let s: String ref = String\n"
+    "        fun box get(): this->String ref => s\n"
+    "      end\n";
+
+  TEST_ERRORS_1(src, "right side must be a subtype of left side");
+}
+
+// `this` is in the constraint of X, and not in the compared types.
+static const char* const constraint_prefix =
+  "class S\n"
+  "interface I[R]\n"
+  "  fun box get(): R\n"
+  "class K[A: Any #read]\n"
+  "  let _a: A\n"
+  "  new create(a: A) => _a = consume a\n"
+  "  fun box inner(): this->A => _a\n";
+
+TEST_F(SubTypeTest, ThisInConstraintIsntTheComparedMethodsThis)
+{
+  // K[X].inner() on a ref returns X, whose get() can return an S val. Own's
+  // inner() on a ref returns an I[S ref].
+  std::string src = std::string(constraint_prefix) +
+    "interface Own\n"
+    "  fun box inner(): I[this->S ref] box\n"
+    "class C\n"
+    "  fun box f[X: I[this->S ref] #read](k: K[X] ref): Own ref => k\n";
+
+  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+}
+
+TEST_F(SubTypeTest, ThisInConstraintIsTheThisOfTheTypeArgument)
+{
+  // Both are f's receiver.
+  std::string src = std::string(constraint_prefix) +
+    "interface HasI[R]\n"
+    "  fun box inner(): I[R] box\n"
+    "class C\n"
+    "  fun box f[X: I[this->S ref] #read](k: K[X] box): HasI[this->S ref] box\n"
+    "  =>\n"
+    "    k\n"
+    "  fun box g[X: Any #read](x: X) =>\n"
+    "    iftype X <: I[this->S box] #read then\n"
+    "      let l: {ref(X)} ref = {ref(y) => y.get()}\n"
+    "      l(x)\n"
+    "    end\n";
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(SubTypeTest, ThisInConstraintOfAnotherTypeParameter)
+{
+  // X's constraint has Y in it, and Y's has the `this`.
+  std::string src = std::string(constraint_prefix) +
+    "interface Own\n"
+    "  fun box inner(): I[I[this->S ref] box] box\n"
+    "class C\n"
+    "  fun box f[Y: I[this->S ref] box, X: I[Y] #read](k: K[X] ref): Own ref\n"
+    "  =>\n"
+    "    k\n";
+
+  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+}
+
+TEST_F(SubTypeTest, RecursiveInterfaceWithThisInTypeArgument)
+{
+  // Each step puts another viewpoint on the type argument. The checks have to
+  // end.
+  const char* src =
+    "class S\n"
+    "interface View[T: Any #read]\n"
+    "  fun box item(): this->T\n"
+    "  fun box again(): View[this->T] box\n"
+    "class Node[T: Any #read]\n"
+    "  let t: T\n"
+    "  new create(t': T) => t = consume t'\n"
+    "  fun box item(): this->T => t\n"
+    "  fun box again(): Node[this->T] box => Node[this->T](t)\n"
+    "class C\n"
+    "  fun box g(x: Node[S ref] box): View[S ref] box => x\n"
+    "  fun box h(x: Node[this->S ref] box): View[this->S ref] box => x\n";
+
+  TEST_COMPILE(src);
+}
+
+// Each of these gets another viewpoint on a type argument at each step. The
+// checks have to end.
+TEST_F(SubTypeTest, RecursiveInterfaceWithViewpointInTypeArgument)
+{
+  std::string prefix =
+    "class S\n"
+    "interface VA[T: Any #any]\n"
+    "  fun box item(): this->T\n"
+    "  fun box again(): VA[this->T] box\n"
+    "interface VB[T: Any #any]\n"
+    "  fun box item(): this->T\n"
+    "  fun box again(): VB[this->T] box\n"
+    "interface BA[T: Any #any]\n"
+    "  fun box again(): BA[box->T] box\n"
+    "interface BB[T: Any #any]\n"
+    "  fun box again(): BB[box->T] box\n"
+    "interface EA[T: Any #any]\n"
+    "  fun box item(): this->T\n"
+    "  fun box again(): EA[this->T^] box\n"
+    "interface EB[T: Any #any]\n"
+    "  fun box item(): this->T\n"
+    "  fun box again(): EB[this->T^] box\n"
+    "class C\n";
+
+  for(const char* method : {
+    "  fun box f(x: VA[S val] box): VB[S val] box => x\n",
+    "  fun box f(x: VA[S val!] box): VB[S val!] box => x\n",
+    "  fun box f(x: VA[this->S ref] box): VB[this->S ref] box => x\n",
+    "  fun box f(x: this->VA[this->S ref] ref): this->VB[this->S ref] ref =>\n"
+    "    x\n",
+    "  fun box f(x: {(): VA[this->S ref] val} box)\n"
+    "    : {(): VB[this->S ref] val} box\n"
+    "  =>\n"
+    "    x\n",
+    "  fun box f[X: Any #any](x: VA[this->X] box): VB[this->X] box => x\n",
+    "  fun box f(x: BA[S ref] box): BB[S ref] box => x\n",
+    "  fun box f[X: Any #any](x: BA[X] box): BB[X] box => x\n",
+    "  fun box f(x: EA[this->S ref] box): EB[this->S ref] box => x\n",
+    "  fun box f(x: (VA[this->S ref] box & Any box)): VB[this->S ref] box => x\n"
+    })
+  {
+    TearDown();
+    SetUp();
+    std::string src = prefix + method;
+    SCOPED_TRACE(method);
+    TEST_COMPILE(src.c_str());
+  }
+}
+
+TEST_F(SubTypeTest, RecursiveInterfaceWithViewpointAndAnotherResult)
+{
+  // The step that differs is after the first one.
+  const char* src =
+    "class S\n"
+    "class D\n"
+    "interface VA[T: Any #any]\n"
+    "  fun box again(): VA[this->T] box\n"
+    "  fun box other(): (VA[this->T] box, S)\n"
+    "interface VB[T: Any #any]\n"
+    "  fun box again(): VB[this->T] box\n"
+    "  fun box other(): (VB[this->T] box, D)\n"
+    "class C\n"
+    "  fun box f(x: VA[this->S ref] box): VB[this->S ref] box => x\n";
+
+  TEST_ERRORS_1(src, "function body isn't the result type");
+}
+
+TEST_F(SubTypeTest, ThisInConstraintsThatReferToEachOther)
+{
+  std::string src = std::string(constraint_prefix) +
+    "interface Own\n"
+    "  fun box inner(): I[this->S ref] box\n"
+    "class C\n"
+    "  fun box f[X: I[this->S ref] #read, Y: I[X] #read, Z: I[Y] #read]\n"
+    "    (k: K[X] ref): Own ref\n"
+    "  =>\n"
+    "    k\n"
+    "  fun box g[X: (I[this->S ref] box & K[X] box)](k: K[X] ref): Own ref =>\n"
+    "    k\n";
+
+  const char* errs[] = {"function body isn't the result type",
+    "function body isn't the result type", NULL};
+  DO(test_expected_errors(src.c_str(), "expr", errs));
+}
+
+TEST_F(SubTypeTest, ThisInConstraintIntersectionNotSubInterface)
+{
+  std::string src = std::string(constraint_prefix) +
+    "interface HasInner[A: Any #read]\n"
+    "  fun box inner(): this->A\n"
+    "interface Own\n"
+    "  fun box inner(): I[this->S ref] box\n"
+    "class C\n"
+    "  fun box f[X: I[this->S ref] #read]\n"
+    "    (k: (HasInner[X] ref & Any ref)): Own ref\n"
+    "  =>\n"
+    "    k\n";
+
+  TEST_ERRORS_1(src.c_str(), "function body isn't the result type");
+}

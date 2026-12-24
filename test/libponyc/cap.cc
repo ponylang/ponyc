@@ -1500,3 +1500,53 @@ TEST_F(CapTest, EphemeralIsolatedViewNotAboveVal)
     }
   }
 }
+
+TEST_F(CapTest, ViewTwice)
+{
+  const token_id views[] = {ref, val, box};
+  const token_id caps[] = {iso, trn, ref, val, box, tag};
+  const token_id ephs[] = {none, hat, TK_ALIASED};
+
+  ASSERT_EQ(ref, cap_view_twice(ref, ref));
+  ASSERT_EQ(val, cap_view_twice(box, val));
+  ASSERT_EQ(none, cap_view_twice(val, box));
+
+  for(token_id outer : views)
+  {
+    for(token_id inner : views)
+    {
+      token_id both = cap_view_twice(outer, inner);
+
+      if(both == none)
+        continue;
+
+      for(token_id cap : caps)
+      {
+        for(token_id eph : ephs)
+        {
+          SCOPED_TRACE(testing::Message() << "outer " << outer << " inner "
+            << inner << " cap " << cap << " eph " << eph);
+
+          viewpoint_result u = upper_viewpoint_full(inner, none, cap, eph);
+          viewpoint_result one_u = upper_viewpoint_full(both, none, cap, eph);
+          ASSERT_TRUE(u.defined);
+          u = upper_viewpoint_full(outer, none, u.cap, u.eph);
+          EXPECT_EQ(one_u.cap, u.cap);
+          EXPECT_EQ(one_u.eph, u.eph);
+
+          viewpoint_result l = lower_viewpoint_full(inner, none, cap, eph);
+          viewpoint_result one_l = lower_viewpoint_full(both, none, cap, eph);
+          EXPECT_EQ(one_l.defined, l.defined);
+
+          if(!l.defined)
+            continue;
+
+          l = lower_viewpoint_full(outer, none, l.cap, l.eph);
+          EXPECT_EQ(one_l.defined, l.defined);
+          EXPECT_EQ(one_l.cap, l.cap);
+          EXPECT_EQ(one_l.eph, l.eph);
+        }
+      }
+    }
+  }
+}

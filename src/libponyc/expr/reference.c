@@ -1169,26 +1169,14 @@ ast_t* recover_outer_value(pass_opt_t* opt, ast_t* ast, ast_t* type)
   return recover_outer_tag(type, ast);
 }
 
-static bool in_object_literal(pass_opt_t* opt)
-{
-  ast_t* entity = opt->check.frame->type;
-  return (entity != NULL) && ast_checkflag(entity, AST_FLAG_OBJECT_LITERAL);
-}
-
 // The capabilities that `this` can have in a this-> viewpoint. A this-> binds
 // to the receiver of a box method, which ranges over ref, val and box; a call
 // on an iso or trn receiver dispatches it as one of those. A primitive's this
-// is val or box, and val stands for both
-// here because both adapt every capability to one that keeps its capability
-// when aliased. In an object literal's method, a this-> viewpoint can be the
-// literal's own or one from the method that the literal is written in, and
-// those two receivers can have different capability ranges. A this-> type
-// doesn't record which method it binds to, so a this-> viewpoint there is
-// treated as val and never makes a read a consume. The compiler therefore
-// accepts some programs that duplicate an iso or trn value (#8137).
+// is val or box, and val stands for both here because both adapt every
+// capability to one that keeps its capability when aliased.
 static token_id this_caps(pass_opt_t* opt)
 {
-  if(!viewpoint_this_can_be_ref(opt) || in_object_literal(opt))
+  if(!viewpoint_this_can_be_ref(opt))
     return TK_VAL;
 
   return TK_CAP_READ;
@@ -1304,36 +1292,11 @@ bool in_unsatisfiable_specialization(pass_opt_t* opt, ast_t* ast)
   return unsat;
 }
 
-// Whether `ast` is part of the value of a return, other than all of it.
-static bool in_part_of_return_value(ast_t* ast)
-{
-  bool whole = true;
-  ast_t* child = ast;
-
-  for(ast_t* parent = ast_parent(child); parent != NULL;
-    parent = ast_parent(parent))
-  {
-    if(ast_id(parent) == TK_RETURN)
-      return !whole;
-
-    if((ast_id(parent) != TK_SEQ) || (ast_sibling(child) != NULL) ||
-      (ast_child(parent) != child))
-      whole = false;
-
-    child = parent;
-  }
-
-  return false;
-}
-
 // Sets the type of a reference to a local or parameter. When the reference is
 // a result of the method, it gets its consumed type. In a function, it also
 // gets AST_FLAG_AUTO_CONSUMED when its type loses capability when aliased,
 // unless no types can satisfy the method's specialization guard and the
-// enclosing iftypes. In an object literal's method, a this-> viewpoint never
-// makes the type lose capability here (see this_caps), and when only a this->
-// viewpoint could, a reference in part of a return value keeps its
-// unconsumed type. `declared` is the type of the local or parameter as
+// enclosing iftypes. `declared` is the type of the local or parameter as
 // written, and `type` is the type at this reference, after any iftype
 // narrowing or recover adjustment. Takes `type` when nothing owns it.
 static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
@@ -1345,17 +1308,7 @@ static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
   if(result && (ast_id(opt->check.frame->method) == TK_FUN))
   {
     if(loses_cap_when_aliased(opt, type))
-    {
       auto_consume = !in_unsatisfiable_specialization(opt, ast);
-    } else if(in_object_literal(opt) &&
-      loses_cap_with_this(opt, type, TK_CAP_READ) &&
-      in_part_of_return_value(ast))
-    {
-      // Keep the unconsumed type, so a return that needs it consumed is
-      // rejected.
-      ast_settype(ast, type);
-      return true;
-    }
   }
 
   if(result)

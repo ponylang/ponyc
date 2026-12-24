@@ -41,6 +41,18 @@ void viewpoint_ctx_each_type(ast_t* arrow, viewpoint_ctx_visit_t visit,
 typedef bool (*viewpoint_same_type_t)(ast_t* a, ast_t* b, void* env);
 
 /**
+ * Whether viewpoint_shorten_arrow shortens this node: it's an arrow with a view
+ * through ref, val or box of such an arrow, and one view does the same.
+ */
+bool viewpoint_can_shorten_arrow(ast_t* type);
+
+/**
+ * Replaces the two views of an arrow, for which viewpoint_can_shorten_arrow is
+ * true, with one. The caller owns the arrow.
+ */
+void viewpoint_shorten_arrow(ast_t* arrow);
+
+/**
  * Whether two arrows adapt their sides the same way: the same stored
  * downgrade, the same whole-type `!` and `^` steps, and the same view
  * context. Two contexts are the same when neither arrow has one, or when they
@@ -301,7 +313,7 @@ ast_t* viewpoint_replacethis(ast_t* ast, ast_t* with, bool duplicate,
 /**
  * Returns a copy of `type` that views through the current method's receiver
  * capability wherever it views through `this`. Use it when the type moves to
- * a place where `this` means something else, such as a literal's class or a
+ * a place where `this` means something else and can't be kept apart, such as a
  * bare function's parameter.
  */
 ast_t* viewpoint_this_as_receiver(ast_t* type, pass_opt_t* opt);
@@ -313,6 +325,11 @@ ast_t* viewpoint_this_as_receiver(ast_t* type, pass_opt_t* opt);
  * results that depend on it must include it in its key.
  */
 bool viewpoint_this_can_be_ref(pass_opt_t* opt);
+
+/** Mark each `this` viewpoint in `type`, which goes into the text of a literal,
+ * as the `this` of the method around the literal.
+ */
+void mark_enclosing_this(ast_t* type);
 
 /**
  * Returns a tuple of type reified with every possible instantiation of
@@ -351,6 +368,10 @@ bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b,
 
 // Check whether a type AST contains any TK_THISTYPE node.
 bool type_contains_thistype(ast_t* ast);
+
+// As type_contains_thistype, but also for the `this` of an enclosing method
+// (ast_is_enclosing_this).
+bool type_contains_any_this(ast_t* ast);
 
 /**
  * Returns a tuple of `type` with `this` replaced by `ref` (when `this` can be
