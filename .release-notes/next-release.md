@@ -1,3 +1,69 @@
+## Fix `ponyc` rejecting some viewpoints of a type parameter with a union constraint
+
+When the constraint of a type parameter `U` is a union, `this->U` is one of the viewpoints of its members. `ponyc` rejected some uses of that, such as this one:
+
+```pony
+class A
+
+class C[U: (A ref | None)]
+  let y: U
+  new create(y': U) => y = y'
+  fun get(): this->(A | None) => y
+```
+
+`U` is an `A ref` or a `None`, so `this->U` is a `this->A` or a `None`. The error was "function body isn't the result type". Now it compiles. The same goes for a viewpoint through a type parameter, such as `V->U` with `V: Any #read`.
+
+## Report unneeded cases and casts on viewpoints of a type parameter with a union constraint
+
+With `U: (A ref | None)`, a `this->A` and a `None` cover every `this->U`. A `match` with a case for each of them is complete, so it can't have an `else` or another case that never runs. This compiled before:
+
+```pony
+  fun get(): U32 =>
+    match y
+    | let a: this->A => 1
+    | None => 2
+    else
+      3
+    end
+```
+
+Now it fails with "match is exhaustive, the else clause is unreachable". Leave out the `else`:
+
+```pony
+  fun get(): U32 =>
+    match y
+    | let a: this->A => 1
+    | None => 2
+    end
+```
+
+If the `else` was the only place with an `error`, also remove the `?` from the method. Another case after those two fails with "match contains unreachable cases".
+
+Without an `else`, the type of such a `match` had a `None` in it, for a value that no case takes. It doesn't anymore. If you handled that `None`, you can get an error there, and you can remove that code:
+
+```pony
+    // before
+    let r = match y | let a: this->A => U32(1) | None => U32(2) end
+    match r | let x: U32 => x | None => 0 end
+
+    // after
+    match y | let a: this->A => U32(1) | None => U32(2) end
+```
+
+`y as (this->A | None)` fails with "Cannot cast to subtype". Use `y` instead, and remove the `?` or the `try` that was there for the `as`.
+
+A class can also be a subtype of more interfaces now. This `K` is an `I`, and it wasn't before:
+
+```pony
+interface I
+  fun get[U: (A ref | None)](u: this->U): this->(A | None)
+
+class K
+  fun get[U: (A ref | None)](u: this->U): this->U => u
+```
+
+So a `match` on a `K` with a case for `I` can have an `else` that never runs, and `k as I` is an error for a `k` that is a `K`. And with a case for `I box` before one for `K box`, a `match` on an `Any box` that holds a `K` takes the first one now. In the same way, an `iftype` with the condition `X <: I ref` holds for `K` now.
+
 ## Fix `return` in lambdas inside constructors, behaviours and field initialisers
 
 `ponyc` rejected some valid programs with a `return` in a lambda: a `return` with a value in a bare lambda inside a constructor or a behaviour, and any `return` in a lambda in a field initialiser or in a default argument of a class's method. This program compiles now:
