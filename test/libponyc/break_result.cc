@@ -560,8 +560,9 @@ TEST_F(BreakResultTest, ShortCircuitIncompleteThisBreakTargetsOuterDiscarded)
   TEST_COMPILE(src);
 }
 
-TEST_F(BreakResultTest, ShortCircuitIncompleteThisBreakTargetsOuterUsed)
+TEST_F(BreakResultTest, ShortCircuitIncompleteThisBreakTargetsOuterUsedAllowed)
 {
+  // `r` is a (C tag | None).
   const char* src =
     "class C\n"
     "  var s: U32\n"
@@ -580,8 +581,7 @@ TEST_F(BreakResultTest, ShortCircuitIncompleteThisBreakTargetsOuterUsed)
     "  new create(env: Env) =>\n"
     "    C(true)";
 
-  TEST_ERRORS_1(src,
-    "can't use 'this' before all fields are defined");
+  TEST_COMPILE(src);
 }
 
 TEST_F(BreakResultTest, LetDeclBreakInDiscardedWhile)

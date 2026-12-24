@@ -1352,33 +1352,6 @@ bool repeat_in_unreached_cond(ast_t* loop, ast_t* loop_part)
     (loop_part == frame_loop_cond(loop)) && !repeat_cond_reached(loop);
 }
 
-bool in_unreached_repeat_cond(ast_t* ast)
-{
-  ast_t* child = ast;
-
-  for(ast_t* p = ast_parent(ast); p != NULL; p = ast_parent(p))
-  {
-    switch(ast_id(p))
-    {
-      case TK_REPEAT:
-        if(repeat_in_unreached_cond(p, child))
-          return true;
-        break;
-
-      case TK_NEW:
-      case TK_BE:
-      case TK_FUN:
-        return false;
-
-      default: {}
-    }
-
-    child = p;
-  }
-
-  return false;
-}
-
 bool try_has_else(ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_TRY) || (ast_id(ast) == TK_TRY_NO_CHECK));

@@ -2392,6 +2392,11 @@ static bool check_noalloc_virtual_call(pass_opt_t* opt, ast_t* ast,
   return true;
 }
 
+bool can_short_circuit(const char* name)
+{
+  return (strcmp(name, "op_and") == 0) || (strcmp(name, "op_or") == 0);
+}
+
 // Tag infix Bool `and`/`or` calls for short-circuiting. The unreified static
 // Bool check must stay aligned with gen_xor in codegen/genoperator.c; if they
 // diverge, BOR mutation can emit short-circuiting replacement mutants for a
@@ -2411,8 +2416,7 @@ static void maybe_tag_short_circuit(pass_opt_t* opt, ast_t* ast)
   AST_GET_CHILDREN(unqualified, receiver, method);
   const char* method_name = ast_name(method);
 
-  if((method_name != stringtab(opt->strtab, "op_and")) &&
-    (method_name != stringtab(opt->strtab, "op_or")))
+  if(!can_short_circuit(method_name))
     return;
 
   ast_t* recv_type = ast_type(receiver);

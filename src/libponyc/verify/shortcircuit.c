@@ -12,9 +12,6 @@
 #include "../pass/refer.h"
 #include "../pass/sugar.h"
 #include "../pass/traits.h"
-#include "../type/alias.h"
-#include "../type/assemble.h"
-#include "../type/subtype.h"
 #include "../../libponyrt/ds/hash.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -344,15 +341,15 @@ typedef struct sc_ctx_t
   // Enclosing TK_WHILE during backedge condition re-walks; prevents resetting
   // TK_WHILE-owned TK_VAR declarations to SYM_UNDEFINED.
   ast_t* rewalk_while_scope;
-  // Incomplete `this` nodes seen during sc_walk, checked once the walk ends so
-  // sibling subexpressions know which `this` occurrences were incomplete.
+  // Each `this`, except the left side of a field access, that the expr pass
+  // typed as if every field had a value, where some field can have none.
   sc_ast_set_t incomplete_this;
   // TK_VAR nodes that already have a "not assigned in all code paths" error,
   // an undefined-read error or a "the left side is undefined" error. A scope
   // exit doesn't report a node in this set.
   sc_ast_set_t reported_undef_vars;
-  // Nonzero while a walk's reports go to a scratch list (sc_quiet_begin).
-  size_t quiet;
+  // True while the walk reports no errors and records nothing as reported.
+  bool quiet;
   // True while a loop whose first walk failed walks its body, and the
   // condition after it, a second time (sc_walk_loop_backedge).
   bool in_quiet_rewalk;
@@ -395,12 +392,24 @@ typedef struct sc_ctx_t
   size_t owner_count;
   size_t owner_cap;
   size_t owned_key_count;
+  // The `this` that a query from the expr pass is about (flow_this_incomplete),
+  // or NULL when the walk isn't a query. A query doesn't check the code that
+  // runs while a field is consumed: it can be in a method that isn't typed yet.
+  ast_t* query_this;
+  // The outermost `then` clause or repeat condition around query_this, or NULL.
+  // Each way into it is walked on its own, so the walk goes on after it meets
+  // query_this, until sc_leave_query_region.
+  ast_t* query_region;
+  // The query has its answer, and the rest of the walk does nothing.
+  bool query_done;
+  // Some field can have no value on a way to query_this.
+  bool query_incomplete;
 } sc_ctx_t;
 
 static sym_status_t default_status_for_key(ast_t* def, const char* path)
 {
-  // Direct declarations default to SYM_UNDEFINED; verify_short_circuit_fun
-  // seeds parameters to SYM_DEFINED and constructor fields to SYM_UNDEFINED.
+  // Direct declarations default to SYM_UNDEFINED; sc_begin_method seeds
+  // parameters to SYM_DEFINED and constructor fields to SYM_UNDEFINED.
   if((def != NULL) && (path == NULL))
     return SYM_UNDEFINED;
 
@@ -577,6 +586,13 @@ static bool sc_state_find(const sc_state_t* s, ast_t* def, const char* path,
 
   *out_idx = lo;
   return false;
+}
+
+// Drop every key except the fields of `this`, which have no def and sort first.
+static void sc_state_drop_locals(sc_state_t* s)
+{
+  while((s->count > 0) && (s->entries[s->count - 1].def != NULL))
+    s->count--;
 }
 
 static sym_status_t sc_state_get(const sc_state_t* s, ast_t* def,
@@ -1523,7 +1539,7 @@ static bool sc_check_constructor_returns(sc_ctx_t* ctx,
 
     // An exit must have reported each such field, or the compile fails with no
     // error. A quiet walk records no reports.
-    if((ctx->quiet == 0) && !sc_consumed_fields_reported(ctx, state))
+    if(!ctx->quiet && !sc_consumed_fields_reported(ctx, state))
     {
       // With assertions compiled out (PONY_NDEBUG without PONY_ALWAYS_ASSERT),
       // the code below reports a return.
@@ -1990,7 +2006,7 @@ static bool sc_is_uninit_var_sym(const symbol_t* sym)
 
 static void sc_report_undef_var(sc_ctx_t* ctx, ast_t* def, const char* name)
 {
-  if((ctx->quiet > 0) || !sc_ast_set_insert(&ctx->reported_undef_vars, def))
+  if(ctx->quiet || !sc_ast_set_insert(&ctx->reported_undef_vars, def))
     return;
 
   ast_error(ctx->opt->check.errors, def,
@@ -2953,810 +2969,6 @@ static bool sc_finish_cleanup_frame(sc_ctx_t* ctx, sc_frame_t* saved,
   return ok;
 }
 
-static ast_t* sc_unwrap_parent_seq(ast_t* expr, ast_t** out_cur)
-{
-  ast_t* cur = expr;
-  ast_t* parent = ast_parent(cur);
-
-  while((parent != NULL) && (ast_id(parent) == TK_SEQ) &&
-    (ast_childcount(parent) == 1))
-  {
-    cur = parent;
-    parent = ast_parent(cur);
-  }
-
-  *out_cur = cur;
-  return parent;
-}
-
-static bool sc_is_incomplete_this(const sc_ctx_t* ctx, ast_t* ast)
-{
-  return sc_ast_set_contains(&ctx->incomplete_this, ast);
-}
-
-static void sc_record_incomplete_this(sc_ctx_t* ctx, ast_t* ast)
-{
-  sc_ast_set_insert(&ctx->incomplete_this, ast);
-}
-
-static ast_t* sc_eval_expr_type_with_tag_this(const sc_ctx_t* ctx, ast_t* expr,
-  ast_t* tag_this, bool* changed);
-
-static ast_t* sc_union_owned(pass_opt_t* opt, ast_t* acc, ast_t* next)
-{
-  if((next == NULL) || is_typecheck_error(next))
-  {
-    ast_free_unattached(next);
-    return acc;
-  }
-
-  return type_union_owned(opt, acc, next);
-}
-
-static bool sc_eval_branch_with_tag_this(const sc_ctx_t* ctx, ast_t* branch,
-  ast_t* tag_this, ast_t** acc, bool* any_changed)
-{
-  if((branch == NULL) || (ast_id(branch) == TK_NONE) ||
-    ast_checkflag(branch, AST_FLAG_JUMPS_AWAY))
-    return true;
-
-  bool b_changed = false;
-  ast_t* bt = sc_eval_expr_type_with_tag_this(ctx, branch, tag_this,
-    &b_changed);
-
-  if(b_changed)
-    *any_changed = true;
-
-  if(bt == NULL)
-    return false;
-
-  *acc = sc_union_owned(ctx->opt, *acc, bt);
-  return true;
-}
-
-static bool sc_eval_loop_breaks_with_tag_this(const sc_ctx_t* ctx, ast_t* node,
-  ast_t* tag_this, ast_t** acc, bool* any_changed)
-{
-  if(node == NULL)
-    return true;
-
-  switch(ast_id(node))
-  {
-    case TK_BREAK:
-    {
-      ast_t* val = ast_child(node);
-
-      if((val != NULL) && (ast_id(val) != TK_NONE))
-      {
-        if(!sc_eval_branch_with_tag_this(ctx, val, tag_this, acc, any_changed))
-          return false;
-
-        return sc_eval_loop_breaks_with_tag_this(ctx, val, tag_this, acc,
-          any_changed);
-      }
-
-      return true;
-    }
-
-    case TK_WHILE:
-    case TK_REPEAT:
-      // Breaks in a nested loop's else clause target the enclosing loop.
-      return sc_eval_loop_breaks_with_tag_this(ctx, ast_childidx(node, 2),
-        tag_this, acc, any_changed);
-
-    case TK_OBJECT:
-    case TK_LAMBDA:
-    case TK_BARELAMBDA:
-    case TK_FUN:
-    case TK_NEW:
-    case TK_BE:
-      return true;
-
-    default:
-      break;
-  }
-
-  for(ast_t* child = ast_child(node); child != NULL; child = ast_sibling(child))
-  {
-    if(!sc_eval_loop_breaks_with_tag_this(ctx, child, tag_this, acc,
-      any_changed))
-      return false;
-  }
-
-  return true;
-}
-
-// Recompute `expr`'s type with every recorded incomplete `this` replaced by
-// `tag_this`. Sets `*changed` when any subexpression was substituted; when
-// unchanged, returns a copy of `ast_type(expr)` to preserve PASS_EXPR type
-// refinements. Returns NULL if a substituted `recover` fails recovery.
-static ast_t* sc_eval_expr_type_with_tag_this(const sc_ctx_t* ctx, ast_t* expr,
-  ast_t* tag_this, bool* changed)
-{
-  *changed = false;
-
-  if(expr == NULL)
-    return NULL;
-
-  ast_t* orig = ast_type(expr);
-
-  switch(ast_id(expr))
-  {
-    case TK_THIS:
-      if(sc_is_incomplete_this(ctx, expr))
-      {
-        *changed = true;
-        return ast_dup(tag_this);
-      }
-      return (orig != NULL) ? ast_dup(orig) : NULL;
-
-    case TK_SEQ:
-    {
-      ast_t* last = ast_childlast(expr);
-
-      if(last == NULL)
-        return (orig != NULL) ? ast_dup(orig) : NULL;
-
-      ast_t* lt = sc_eval_expr_type_with_tag_this(ctx, last, tag_this,
-        changed);
-
-      if(*changed)
-        return lt;
-
-      ast_free_unattached(lt);
-      return (orig != NULL) ? ast_dup(orig) : NULL;
-    }
-
-    case TK_TUPLE:
-    {
-      ast_t* out = ast_from(expr, TK_TUPLETYPE);
-      bool any_changed = false;
-
-      for(ast_t* elem = ast_child(expr); elem != NULL;
-        elem = ast_sibling(elem))
-      {
-        bool e_changed = false;
-        ast_t* et = sc_eval_expr_type_with_tag_this(ctx, elem, tag_this,
-          &e_changed);
-
-        if(e_changed)
-          any_changed = true;
-
-        if(et == NULL)
-        {
-          *changed = any_changed;
-          ast_free_unattached(out);
-          return NULL;
-        }
-
-        ast_append(out, et);
-      }
-
-      if(any_changed)
-      {
-        *changed = true;
-        return out;
-      }
-
-      ast_free_unattached(out);
-      return (orig != NULL) ? ast_dup(orig) : NULL;
-    }
-
-    case TK_IF:
-    case TK_IFDEF:
-    {
-      ast_t* acc = NULL;
-      bool any_changed = false;
-      bool ok = sc_eval_branch_with_tag_this(ctx, ast_childidx(expr, 1),
-        tag_this, &acc, &any_changed) &&
-        sc_eval_branch_with_tag_this(ctx, ast_childidx(expr, 2),
-          tag_this, &acc, &any_changed);
-
-      if(!ok)
-      {
-        *changed = any_changed;
-        ast_free_unattached(acc);
-        return NULL;
-      }
-
-      if(any_changed && (acc != NULL))
-      {
-        *changed = true;
-        return acc;
-      }
-
-      ast_free_unattached(acc);
-      return (orig != NULL) ? ast_dup(orig) : NULL;
-    }
-
-    case TK_IFTYPE_SET:
-    {
-      ast_t* acc = NULL;
-      bool any_changed = false;
-      bool ok = sc_eval_branch_with_tag_this(ctx,
-        ast_childidx(ast_child(expr), 2), tag_this, &acc, &any_changed) &&
-        sc_eval_branch_with_tag_this(ctx, ast_childidx(expr, 1),
-          tag_this, &acc, &any_changed);
-
-      if(!ok)
-      {
-        *changed = any_changed;
-        ast_free_unattached(acc);
-        return NULL;
-      }
-
-      if(any_changed && (acc != NULL))
-      {
-        *changed = true;
-        return acc;
-      }
-
-      ast_free_unattached(acc);
-      return (orig != NULL) ? ast_dup(orig) : NULL;
-    }
-
-    case TK_MATCH:
-    {
-      AST_GET_CHILDREN(expr, operand, cases, else_clause);
-      (void)operand;
-      ast_t* acc = NULL;
-      bool any_changed = false;
-      bool ok = sc_eval_branch_with_tag_this(ctx, else_clause, tag_this, &acc,
-        &any_changed);
-
-      if(ok && (ast_id(cases) != TK_NONE))
-      {
-        for(ast_t* c = ast_child(cases); ok && (c != NULL); c = ast_sibling(c))
-        {
-          ok = sc_eval_branch_with_tag_this(ctx, ast_childidx(c, 2), tag_this,
-            &acc, &any_changed);
-        }
-      }
-
-      if(!ok)
-      {
-        *changed = any_changed;
-        ast_free_unattached(acc);
-        return NULL;
-      }
-
-      if(any_changed && (acc != NULL))
-      {
-        *changed = true;
-        return acc;
-      }
-
-      ast_free_unattached(acc);
-      return (orig != NULL) ? ast_dup(orig) : NULL;
-    }
-
-    case TK_TRY:
-    case TK_TRY_NO_CHECK:
-    {
-      ast_t* acc = NULL;
-      bool any_changed = false;
-      bool ok = sc_eval_branch_with_tag_this(ctx, ast_child(expr), tag_this,
-        &acc, &any_changed) &&
-        (!try_has_else(expr) || sc_eval_branch_with_tag_this(ctx,
-          ast_childidx(expr, 1), tag_this, &acc, &any_changed));
-
-      if(!ok)
-      {
-        *changed = any_changed;
-        ast_free_unattached(acc);
-        return NULL;
-      }
-
-      if(any_changed && (acc != NULL))
-      {
-        *changed = true;
-        return acc;
-      }
-
-      ast_free_unattached(acc);
-      return (orig != NULL) ? ast_dup(orig) : NULL;
-    }
-
-    case TK_DISPOSING_BLOCK:
-    {
-      ast_t* bt = sc_eval_expr_type_with_tag_this(ctx, ast_child(expr),
-        tag_this, changed);
-
-      if(*changed)
-        return bt;
-
-      ast_free_unattached(bt);
-      return (orig != NULL) ? ast_dup(orig) : NULL;
-    }
-
-    case TK_WHILE:
-    case TK_REPEAT:
-    {
-      ast_t* c0 = ast_child(expr);
-      ast_t* c1 = ast_childidx(expr, 1);
-      ast_t* else_clause = ast_childidx(expr, 2);
-      ast_t* body = (ast_id(expr) == TK_WHILE) ? c1 : c0;
-      bool check_else = (ast_id(expr) != TK_REPEAT) ||
-        repeat_has_else(expr);
-      bool check_c1 = (ast_id(expr) != TK_REPEAT) ||
-        repeat_cond_reached(expr);
-      ast_t* acc = NULL;
-      bool any_changed = false;
-      bool ok = sc_eval_branch_with_tag_this(ctx, body, tag_this, &acc,
-        &any_changed) &&
-        (!check_else || sc_eval_branch_with_tag_this(ctx, else_clause,
-          tag_this, &acc, &any_changed)) &&
-        sc_eval_loop_breaks_with_tag_this(ctx, c0, tag_this, &acc,
-          &any_changed) &&
-        (!check_c1 || sc_eval_loop_breaks_with_tag_this(ctx, c1, tag_this,
-          &acc, &any_changed));
-
-      if(!ok)
-      {
-        *changed = any_changed;
-        ast_free_unattached(acc);
-        return NULL;
-      }
-
-      if(any_changed && (acc != NULL))
-      {
-        *changed = true;
-        return acc;
-      }
-
-      ast_free_unattached(acc);
-      return (orig != NULL) ? ast_dup(orig) : NULL;
-    }
-
-    case TK_RECOVER:
-    {
-      bool inner_changed = false;
-      ast_t* inner = sc_eval_expr_type_with_tag_this(ctx,
-        ast_childidx(expr, 1), tag_this, &inner_changed);
-
-      if(!inner_changed)
-      {
-        ast_free_unattached(inner);
-        return (orig != NULL) ? ast_dup(orig) : NULL;
-      }
-
-      *changed = true;
-
-      if(inner == NULL)
-        return NULL;
-
-      ast_t* r_type = recover_type(inner, ast_id(ast_child(expr)), expr,
-        ctx->opt);
-
-      if(r_type != inner)
-        ast_free_unattached(inner);
-
-      return r_type;
-    }
-
-    case TK_TUPLEELEMREF:
-    {
-      AST_GET_CHILDREN(expr, left, right);
-      size_t idx = (size_t)ast_int(right)->low;
-      ast_t* tuple = unwrap_single_seq_expr(left);
-
-      if((tuple != NULL) && (ast_id(tuple) == TK_TUPLE))
-      {
-        ast_t* elem = ast_childidx(tuple, idx);
-        ast_t* et = sc_eval_expr_type_with_tag_this(ctx, elem, tag_this,
-          changed);
-
-        if(*changed)
-          return et;
-
-        ast_free_unattached(et);
-        return (orig != NULL) ? ast_dup(orig) : NULL;
-      }
-
-      bool inner_changed = false;
-      ast_t* inner = sc_eval_expr_type_with_tag_this(ctx, left, tag_this,
-        &inner_changed);
-
-      if(!inner_changed)
-      {
-        ast_free_unattached(inner);
-        return (orig != NULL) ? ast_dup(orig) : NULL;
-      }
-
-      if(inner == NULL)
-      {
-        *changed = true;
-        return NULL;
-      }
-
-      ast_t* orig_left = ast_type(left);
-      ast_t* elem_type = NULL;
-
-      if((orig_left != NULL) && (ast_id(orig_left) == TK_TUPLETYPE) &&
-        (type_destructure_check(inner, ast_childcount(orig_left)) ==
-          TK_TUPLETYPE))
-        elem_type = type_destructure_elem(ctx->opt, inner, idx);
-
-      ast_free_unattached(inner);
-
-      if((elem_type != NULL) && (orig != NULL) && !is_typecheck_error(orig) &&
-        is_subtype(elem_type, orig, NULL, ctx->opt))
-      {
-        ast_free_unattached(elem_type);
-        return ast_dup(orig);
-      }
-
-      *changed = true;
-      return elem_type;
-    }
-
-    case TK_CALL:
-    {
-      ast_t* lhs = ast_child(expr);
-
-      if((ast_id(lhs) == TK_FUNCHAIN) || (ast_id(lhs) == TK_BECHAIN))
-      {
-        ast_t* recv = ast_child(method_ref_unqualified(lhs));
-        ast_t* rt = sc_eval_expr_type_with_tag_this(ctx, recv, tag_this,
-          changed);
-
-        if(*changed)
-          return rt;
-
-        ast_free_unattached(rt);
-      }
-
-      return (orig != NULL) ? ast_dup(orig) : NULL;
-    }
-
-    default:
-      return (orig != NULL) ? ast_dup(orig) : NULL;
-  }
-}
-
-static ast_t* sc_eval_sink_type(const sc_ctx_t* ctx, ast_t* this_ast,
-  ast_t* expr)
-{
-  ast_t* tag_this = replace_cap_and_ephemeral(ast_type(this_ast), TK_TAG,
-    TK_NONE);
-  bool changed = false;
-  ast_t* result = sc_eval_expr_type_with_tag_this(ctx, expr, tag_this,
-    &changed);
-  ast_free_unattached(tag_this);
-  return result;
-}
-
-static bool sc_incomplete_this_expr_ok(const sc_ctx_t* ctx, ast_t* this_ast,
-  ast_t* expr, bool is_direct_this);
-
-static bool sc_incomplete_this_result_ok(const sc_ctx_t* ctx, ast_t* this_ast,
-  ast_t* expr)
-{
-  if(!is_result_needed(expr, ctx->opt))
-    return true;
-
-  return sc_incomplete_this_expr_ok(ctx, this_ast, expr, false);
-}
-
-static bool sc_incomplete_this_chain_ok(const sc_ctx_t* ctx, ast_t* this_ast,
-  ast_t* ref, token_id chain_tk, bool* handled)
-{
-  *handled = false;
-
-  while((ast_parent(ref) != NULL) && (ast_id(ast_parent(ref)) == chain_tk))
-    ref = ast_parent(ref);
-
-  ast_t* call = ast_parent(ref);
-
-  if((call != NULL) && (ast_id(call) == TK_CALL) && (ast_child(call) == ref))
-  {
-    *handled = true;
-    return sc_incomplete_this_result_ok(ctx, this_ast, call);
-  }
-
-  return false;
-}
-
-static bool sc_incomplete_this_expr_ok(const sc_ctx_t* ctx, ast_t* this_ast,
-  ast_t* expr, bool is_direct_this)
-{
-  ast_t* cur = NULL;
-  ast_t* parent = sc_unwrap_parent_seq(expr, &cur);
-
-  if(parent == NULL)
-    return true;
-
-  switch(ast_id(parent))
-  {
-    case TK_FVARREF:
-    case TK_FLETREF:
-    case TK_EMBEDREF:
-      if(is_direct_this && (ast_child(parent) == cur))
-        return true;
-      break;
-
-    case TK_NEWREF:
-    case TK_NEWBEREF:
-    case TK_BEREF:
-      if(ast_child(parent) == cur)
-        return true;
-      break;
-
-    case TK_BECHAIN:
-      if(ast_child(parent) == cur)
-      {
-        bool handled = false;
-        bool ok = sc_incomplete_this_chain_ok(ctx, this_ast, parent,
-          TK_BECHAIN, &handled);
-
-        if(handled)
-          return ok;
-      }
-      break;
-
-    case TK_FUNREF:
-    case TK_FUNCHAIN:
-      if(ast_child(parent) == cur)
-      {
-        ast_t* ftype = ast_type(parent);
-
-        if((ftype != NULL) && (ast_id(ftype) == TK_FUNTYPE))
-        {
-          token_id cap = ast_id(ast_child(ftype));
-
-          if((cap == TK_TAG) || (cap == TK_AT))
-          {
-            if(ast_id(parent) == TK_FUNREF)
-              return true;
-
-            bool handled = false;
-            bool ok = sc_incomplete_this_chain_ok(ctx, this_ast, parent,
-              TK_FUNCHAIN, &handled);
-
-            if(handled)
-              return ok;
-
-            break;
-          }
-        }
-
-        ast_error(ctx->opt->check.errors, parent,
-          "receiver type is not a subtype of target type");
-        ast_error_continue(ctx->opt->check.errors, this_ast,
-          "this might be possible if all fields were already defined");
-        return false;
-      }
-      break;
-
-    case TK_IS:
-    case TK_ISNT:
-    case TK_DIGESTOF:
-      return true;
-
-    case TK_RETURN:
-      if(is_direct_this)
-        return true;
-      break;
-
-    case TK_SEQ:
-      if(!is_result_needed(cur, ctx->opt))
-        return true;
-
-      if(ast_sibling(cur) == NULL)
-        return sc_incomplete_this_expr_ok(ctx, this_ast, parent, false);
-      break;
-
-    case TK_IF:
-    case TK_IFDEF:
-    {
-      AST_GET_CHILDREN(parent, cond, then_clause, else_clause);
-      (void)cond;
-
-      if((cur == then_clause) || (cur == else_clause))
-        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
-      break;
-    }
-
-    case TK_IFTYPE:
-    {
-      AST_GET_CHILDREN(parent, sub, super, then_clause);
-      (void)sub;
-      (void)super;
-      ast_t* set = ast_parent(parent);
-
-      if((cur == then_clause) && (set != NULL) &&
-        (ast_id(set) == TK_IFTYPE_SET))
-        return sc_incomplete_this_result_ok(ctx, this_ast, set);
-      break;
-    }
-
-    case TK_IFTYPE_SET:
-    {
-      AST_GET_CHILDREN(parent, left_clause, else_clause);
-      (void)left_clause;
-
-      if(cur == else_clause)
-        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
-      break;
-    }
-
-    case TK_CASE:
-    {
-      AST_GET_CHILDREN(parent, pattern, guard, body);
-      (void)pattern;
-      (void)guard;
-      ast_t* cases = ast_parent(parent);
-      ast_t* match = (cases != NULL) ? ast_parent(cases) : NULL;
-
-      if((cur == body) && (match != NULL) && (ast_id(match) == TK_MATCH))
-        return sc_incomplete_this_result_ok(ctx, this_ast, match);
-      break;
-    }
-
-    case TK_MATCH:
-    {
-      AST_GET_CHILDREN(parent, operand, cases, else_clause);
-      (void)operand;
-      (void)cases;
-
-      if(cur == else_clause)
-        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
-      break;
-    }
-
-    case TK_TRY:
-    case TK_TRY_NO_CHECK:
-    {
-      AST_GET_CHILDREN(parent, body, else_clause, then_clause);
-
-      if(cur == then_clause)
-        return true;
-
-      if((cur == body) || (cur == else_clause))
-        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
-      break;
-    }
-
-    case TK_DISPOSING_BLOCK:
-    {
-      AST_GET_CHILDREN(parent, body, dispose);
-
-      if(cur == dispose)
-        return true;
-
-      if(cur == body)
-        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
-      break;
-    }
-
-    case TK_WHILE:
-    {
-      AST_GET_CHILDREN(parent, cond, body, else_clause);
-      (void)cond;
-
-      if((cur == body) || (cur == else_clause))
-        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
-      break;
-    }
-
-    case TK_REPEAT:
-    {
-      AST_GET_CHILDREN(parent, body, cond, else_clause);
-      (void)cond;
-
-      if((cur == body) || (cur == else_clause))
-        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
-      break;
-    }
-
-    case TK_BREAK:
-    {
-      ast_t* loop = break_target_loop(parent);
-
-      if(loop != NULL)
-        return sc_incomplete_this_result_ok(ctx, this_ast, loop);
-      break;
-    }
-
-    case TK_RECOVER:
-      if(cur == ast_childidx(parent, 1))
-      {
-        ast_t* r_type = sc_eval_sink_type(ctx, this_ast, parent);
-
-        if(r_type == NULL)
-          break;
-
-        ast_free_unattached(r_type);
-        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
-      }
-      break;
-
-    case TK_TUPLEELEMREF:
-      if(cur == ast_child(parent))
-      {
-        ast_t* tag_this = replace_cap_and_ephemeral(ast_type(this_ast), TK_TAG,
-          TK_NONE);
-        bool changed = false;
-        ast_t* et = sc_eval_expr_type_with_tag_this(ctx, parent, tag_this,
-          &changed);
-        ast_free_unattached(tag_this);
-        ast_free_unattached(et);
-
-        if(!changed)
-          return true;
-
-        return sc_incomplete_this_result_ok(ctx, this_ast, parent);
-      }
-      break;
-
-    case TK_TUPLE:
-      return sc_incomplete_this_result_ok(ctx, this_ast, parent);
-
-    case TK_ASSIGN:
-    {
-      AST_GET_CHILDREN(parent, left, right);
-
-      if(right == cur)
-      {
-        ast_t* lhs = unwrap_single_seq_expr(left);
-
-        if((lhs != NULL) && ((ast_id(lhs) == TK_DONTCARE) ||
-          (ast_id(lhs) == TK_DONTCAREREF)))
-          return true;
-
-        ast_t* target = ast_type(left);
-        ast_t* rtype = sc_eval_sink_type(ctx, this_ast, right);
-        bool ok = (rtype != NULL) && (target != NULL) &&
-          !is_typecheck_error(target) &&
-          is_subtype(rtype, target, NULL, ctx->opt);
-        ast_free_unattached(rtype);
-
-        if(ok)
-          return true;
-      }
-      break;
-    }
-
-    case TK_POSITIONALARGS:
-    {
-      ast_t* call = ast_parent(parent);
-
-      if((call != NULL) && (ast_id(call) == TK_CALL))
-      {
-        ast_t* ftype = ast_type(ast_child(call));
-
-        if((ftype != NULL) && (ast_id(ftype) == TK_FUNTYPE))
-        {
-          size_t idx = 0;
-
-          for(ast_t* a = ast_child(parent); (a != NULL) && (a != cur);
-            a = ast_sibling(a))
-            idx++;
-
-          ast_t* param = ast_childidx(ast_childidx(ftype, 2), idx);
-          ast_t* target = (param != NULL) ? ast_childidx(param, 1) : NULL;
-          ast_t* atype = sc_eval_sink_type(ctx, this_ast, cur);
-          bool ok = (atype != NULL) && (target != NULL) &&
-            !is_typecheck_error(target) &&
-            is_subtype(atype, target, NULL, ctx->opt);
-          ast_free_unattached(atype);
-
-          if(ok)
-            return true;
-        }
-      }
-      break;
-    }
-
-    default:
-      break;
-  }
-
-  ast_error(ctx->opt->check.errors, this_ast,
-    "can't use 'this' before all fields are defined");
-  return false;
-}
-
 static const char* sc_entry_display_name(sc_ctx_t* ctx, ast_t* def,
   const char* path);
 
@@ -3795,33 +3007,40 @@ static bool sc_check_this_use(sc_ctx_t* ctx, ast_t* ast,
     return false;
   }
 
-  if(!ctx->is_constructor || sc_all_fields_defined(ctx, state))
+  if((ctx->query_this != NULL) || !ctx->is_constructor || ctx->in_dead_code ||
+    sc_all_fields_defined(ctx, state))
     return true;
 
-  ast_t* this_type = ast_type(ast);
+  // On the left side of a field access, the expr pass types `this` without
+  // flow_this_incomplete (expr_this). The checks of the field itself cover it.
+  ast_t* parent = ast_parent(ast);
 
-  // PASS_REFER already marks `this` incomplete (tag) when it finds undefined
-  // fields, and `recover` already types outer `this` as tag; only check uses
-  // that PASS_REFER treated as complete, such as one after a field assignment
-  // in a short-circuit right operand.
-  if((this_type != NULL) &&
-    (ast_checkflag(this_type, AST_FLAG_INCOMPLETE) ||
-      (!is_typecheck_error(this_type) && (type_cap(this_type) == TK_TAG))))
-    return true;
+  switch(ast_id(parent))
+  {
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+      if(ast_child(parent) == ast)
+        return true;
+      break;
 
-  if((this_type == NULL) || is_typecheck_error(this_type))
-    return true;
+    default: {}
+  }
 
-  sc_record_incomplete_this(ctx, ast);
+  ast_t* type = ast_type(ast);
+
+  if((type != NULL) && !is_typecheck_error(type) &&
+    !ast_checkflag(type, AST_FLAG_INCOMPLETE))
+    sc_ast_set_insert(&ctx->incomplete_this, ast);
+
   return true;
 }
 
-// True when this error isn't yet reported for `ast`; records `ast` in
-// `reported`. A quiet walk reports to its scratch list, so it always returns
-// true and records nothing.
+// Whether to report this error for `ast`: true once for each `ast`, which it
+// records in `reported`. A quiet walk doesn't report it and records nothing.
 static bool sc_first_report(sc_ctx_t* ctx, sc_ast_set_t* reported, ast_t* ast)
 {
-  return (ctx->quiet > 0) || sc_ast_set_insert(reported, ast);
+  return !ctx->quiet && sc_ast_set_insert(reported, ast);
 }
 
 // Check a read of the key (def, path) in `state` at `ast`.
@@ -3868,7 +3087,7 @@ static bool sc_check_status_read(sc_ctx_t* ctx, ast_t* ast,
 // the scope exit doesn't report an unassigned local again.
 static void sc_note_local_reported(sc_ctx_t* ctx, ast_t* def, sym_status_t st)
 {
-  if(sym_status_is_undefined(st) && (ctx->quiet == 0))
+  if(sym_status_is_undefined(st) && !ctx->quiet)
     sc_ast_set_insert(&ctx->reported_undef_vars, def);
 }
 
@@ -4028,6 +3247,16 @@ static bool sc_set_being_written(sc_ctx_t* ctx, ast_t* assign, ast_t* def,
   return false;
 }
 
+// Whether `ast` has no record that the expr pass finished with it. A query can
+// meet such a node where the expr pass types `this` before code that runs
+// earlier (flow_this_incomplete), or after a type error. The expr pass makes no
+// record on a call that it builds itself.
+static bool sc_is_untyped(const sc_ctx_t* ctx, ast_t* ast)
+{
+  return (ctx->query_this != NULL) &&
+    ((pass_id)ast_checkflag(ast, AST_FLAG_PASS_MASK) < PASS_EXPR);
+}
+
 // Walk `node`, a target or a tuple of targets of `assign`.
 static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
   bool need_value, sc_state_t* state)
@@ -4040,6 +3269,19 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
     case TK_DONTCARE:
     case TK_DONTCAREREF:
       return true;
+
+    case TK_DOT:
+    {
+      // Only a query meets a target that the expr pass hasn't replaced.
+      pony_assert(ctx->query_this != NULL);
+      ast_t* object = ast_child(node);
+      sc_walk(ctx, object, state);
+
+      if(!state->jumps_away && (ast_id(object) == TK_THIS))
+        sc_state_set(state, NULL, ast_name(ast_sibling(object)), SYM_DEFINED);
+
+      return true;
+    }
 
     case TK_SEQ:
       if(ast_childcount(node) == 1)
@@ -4286,17 +3528,15 @@ static bool sc_consumed_fields_reported(sc_ctx_t* ctx,
   return true;
 }
 
-// True when `list` doesn't hold the report (site, kind, part_scope, def, path)
-// yet; records it. A quiet walk reports to its scratch list, so it always
-// returns true and records nothing.
+// Whether to report the exit (site, kind, part_scope, def, path): true once for
+// each exit, which it records in `list`. A quiet walk doesn't report it and
+// records nothing.
 static bool sc_first_key_report(sc_ctx_t* ctx, sc_key_reports_t* list,
   ast_t* site, sc_exit_kind_t kind, ast_t* part_scope, ast_t* def,
   const char* path)
 {
-  if(ctx->quiet > 0)
-    return true;
-
-  return sc_key_reports_add(list, site, kind, part_scope, def, path);
+  return !ctx->quiet &&
+    sc_key_reports_add(list, site, kind, part_scope, def, path);
 }
 
 // True when the exit at `site` of the loop part with the scope `part_scope`
@@ -4441,8 +3681,7 @@ static void sc_report_loop_exit(sc_ctx_t* ctx, ast_t* site, ast_t* part_scope,
   {
     // The part fails the loop rule, so an exit must have reported the key, or
     // the compile fails with no error. A quiet walk records no reports.
-    if((ctx->quiet > 0) ||
-      sc_key_reported(&ctx->reported_loop_exits, def, path))
+    if(ctx->quiet || sc_key_reported(&ctx->reported_loop_exits, def, path))
       return;
 
     // With assertions compiled out (PONY_NDEBUG without PONY_ALWAYS_ASSERT),
@@ -4543,14 +3782,54 @@ static ast_t* sc_paired_assign(sc_ctx_t* ctx, ast_t* consume)
   return assign;
 }
 
+// The consumed field (def, path), which `ref` refers to.
+static consumed_field_t* sc_get_consumed_field(sc_ctx_t* ctx, ast_t* ref,
+  ast_t* def, const char* path)
+{
+  for(size_t i = 0; i < ctx->consumed_field_count; i++)
+  {
+    sc_consumed_field_t* f = &ctx->consumed_fields[i];
+
+    if((f->def == def) && (f->path == path))
+      return f->field;
+  }
+
+  if(ctx->consumed_field_count == ctx->consumed_field_cap)
+  {
+    size_t cap = ctx->consumed_field_cap;
+    size_t new_cap = (cap == 0) ? 4 : (cap * 2);
+    sc_consumed_field_t* next = (sc_consumed_field_t*)ponyint_pool_alloc_size(
+      new_cap * sizeof(sc_consumed_field_t));
+
+    if(cap > 0)
+    {
+      memcpy(next, ctx->consumed_fields, cap * sizeof(sc_consumed_field_t));
+      ponyint_pool_free_size(cap * sizeof(sc_consumed_field_t),
+        ctx->consumed_fields);
+    }
+
+    ctx->consumed_fields = next;
+    ctx->consumed_field_cap = new_cap;
+  }
+
+  sc_consumed_field_t* f = &ctx->consumed_fields[ctx->consumed_field_count++];
+  f->def = def;
+  f->path = path;
+  f->field = consumed_field_new(ref);
+  return f->field;
+}
+
 // Record that the assignment that `consume` pairs with, which the walk is in,
 // owns the key (def, path). pass/refer.c has already checked that the
-// assignment writes the key. `field` is as for sc_owned_t. The assignment
-// doesn't own the key of a consume that can't run.
+// assignment writes the key. `field_ref` refers to the key if it is a field,
+// and is NULL if it is a local. The assignment doesn't own the key of a consume
+// that can't run.
 static void sc_own_key(sc_ctx_t* ctx, const sc_state_t* state, ast_t* consume,
-  ast_t* def, const char* path, consumed_field_t* field)
+  ast_t* def, const char* path, ast_t* field_ref)
 {
-  if(!sc_is_live(ctx, state))
+  // A query doesn't make the checks that use the owned keys. It can also walk
+  // an assignment whose consume has a type but whose target has an error.
+  if((ctx->query_this != NULL) || !sc_is_live(ctx, state))
     return;
 
   ast_t* assign = sc_paired_assign(ctx, consume);
@@ -4592,45 +3871,9 @@ static void sc_own_key(sc_ctx_t* ctx, const sc_state_t* state, ast_t* consume,
   sc_owned_t* k = &o->keys[o->count++];
   k->def = def;
   k->path = path;
-  k->field = field;
+  k->field = (field_ref != NULL) ?
+    sc_get_consumed_field(ctx, field_ref, def, path) : NULL;
   k->being_written = false;
-}
-
-// The consumed field (def, path), which `ref` refers to.
-static consumed_field_t* sc_get_consumed_field(sc_ctx_t* ctx, ast_t* ref,
-  ast_t* def, const char* path)
-{
-  for(size_t i = 0; i < ctx->consumed_field_count; i++)
-  {
-    sc_consumed_field_t* f = &ctx->consumed_fields[i];
-
-    if((f->def == def) && (f->path == path))
-      return f->field;
-  }
-
-  if(ctx->consumed_field_count == ctx->consumed_field_cap)
-  {
-    size_t cap = ctx->consumed_field_cap;
-    size_t new_cap = (cap == 0) ? 4 : (cap * 2);
-    sc_consumed_field_t* next = (sc_consumed_field_t*)ponyint_pool_alloc_size(
-      new_cap * sizeof(sc_consumed_field_t));
-
-    if(cap > 0)
-    {
-      memcpy(next, ctx->consumed_fields, cap * sizeof(sc_consumed_field_t));
-      ponyint_pool_free_size(cap * sizeof(sc_consumed_field_t),
-        ctx->consumed_fields);
-    }
-
-    ctx->consumed_fields = next;
-    ctx->consumed_field_cap = new_cap;
-  }
-
-  sc_consumed_field_t* f = &ctx->consumed_fields[ctx->consumed_field_count++];
-  f->def = def;
-  f->path = path;
-  f->field = consumed_field_new(ref);
-  return f->field;
 }
 
 // The most Info lines that sc_add_exit_infos adds to one error.
@@ -5303,7 +4546,7 @@ static bool sc_check_field_use(sc_ctx_t* ctx, sc_field_use_t use, ast_t* node,
   bool ok = pending.count == 0;
 
   // A quiet walk reports nothing.
-  if(!ok && (ctx->quiet == 0))
+  if(!ok && !ctx->quiet)
   {
     sc_pendings_sort(ctx, &pending);
     sc_report_field_uses(ctx, &pending, use, node);
@@ -5418,7 +4661,14 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   bool is_infix = ast_has_annotation(ast, INFIX_BINOP_ANNOTATION,
     ctx->opt->strtab);
 
-  ast_t* unqualified = method_ref_unqualified(lhs);
+  // Bool's `and` and `or` can skip their right operand. This call has no type
+  // yet, so treat every `and` and `or` as Bool's.
+  if(is_infix && (ast_id(lhs) == TK_DOT) && sc_is_untyped(ctx, ast))
+    is_short_circuit = can_short_circuit(ast_name(ast_childidx(lhs, 1)));
+
+  // In a query, the expression that is called may not be a method reference.
+  ast_t* unqualified = is_method_ref(lhs) ?
+    method_ref_unqualified(lhs) : lhs;
   ast_t* receiver = NULL;
   bool is_ctor_call = false;
 
@@ -5452,7 +4702,8 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   // consumed.
   if(is_short_circuit)
   {
-    // The method is Bool's, so the call can't use a consumed field.
+    // The method is Bool's, so the call can't use a consumed field. In a query
+    // it may not be, but a query doesn't check those uses.
     pony_assert(ast_id(named) == TK_NONE);
 
     if(!sc_walk(ctx, receiver, state))
@@ -5531,6 +4782,11 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     else
     {
       if(!sc_walk_positional_args(ctx, positional, state))
+        ok = false;
+
+      // The expr pass moves named arguments to the positional ones, so only a
+      // query meets them here.
+      if(!sc_walk(ctx, named, state))
         ok = false;
     }
 
@@ -5707,7 +4963,8 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       }
     }
 
-    if(match_has_else_path(ast))
+    // An untyped match may not be exhaustive.
+    if(sc_is_untyped(ctx, ast) || match_has_else_path(ast))
     {
       sc_state_t es = sc_state_clone(&fallthrough);
 
@@ -5738,6 +4995,15 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     ok = false;
 
   return ok;
+}
+
+// Call it when every way into `region` is walked, except those of a loop's
+// later trips. A later trip can't have fewer fields with a value, unless a loop
+// leaves a field consumed, which is an error.
+static void sc_leave_query_region(sc_ctx_t* ctx, ast_t* region)
+{
+  if(ctx->query_region == region)
+    ctx->query_done = true;
 }
 
 static bool sc_walk_try(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
@@ -5795,6 +5061,8 @@ static bool sc_walk_try(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   if(!sc_finish_cleanup_frame(ctx, &saved, then_clause, &normal_exit, state))
     ok = false;
 
+  sc_leave_query_region(ctx, then_clause);
+
   sc_frame_free(&saved);
   sc_state_free(state);
   *state = normal_exit;
@@ -5835,32 +5103,6 @@ static bool sc_walk_loop_backedge_cond(sc_ctx_t* ctx, ast_t* loop_ast,
   bool ok = sc_walk(ctx, cond, state);
   ctx->rewalk_while_scope = prev;
   return ok;
-}
-
-// A walk that repeats code the loop's first walk already checked still runs
-// after the loop has reported an error, so the loop's exit state includes every
-// path. Its reports would repeat or follow from that error, so they go to a
-// scratch list, and the walk records nothing as reported.
-static void sc_quiet_begin(sc_ctx_t* ctx, errors_t** saved, bool quiet)
-{
-  *saved = NULL;
-
-  if(!quiet)
-    return;
-
-  *saved = ctx->opt->check.errors;
-  ctx->opt->check.errors = errors_alloc();
-  ctx->quiet++;
-}
-
-static void sc_quiet_end(sc_ctx_t* ctx, errors_t* saved)
-{
-  if(saved == NULL)
-    return;
-
-  errors_free(ctx->opt->check.errors);
-  ctx->opt->check.errors = saved;
-  ctx->quiet--;
 }
 
 // The scope of the locals of a loop's condition `cond`. A while condition
@@ -5910,9 +5152,11 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
   size_t part = ctx->frames[frame_idx].loop_depth;
   ast_t* cond_scope = sc_cond_part_scope(loop_ast, cond);
   // A while's condition is walked before its body; a repeat's is first walked
-  // here.
+  // here. A walk that repeats an earlier one still runs after the loop has
+  // reported an error, so that the loop's exit state includes every path. It is
+  // quiet then, because its reports would repeat or follow from that error.
   bool cond_walked = !is_repeat;
-  errors_t* saved = NULL;
+  bool was_quiet = ctx->quiet;
 
   ctx->frames[frame_idx].part_scope = cond_scope;
 
@@ -5921,7 +5165,7 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
 
   if(body_exit->reachable && !body_exit->jumps_away)
   {
-    sc_quiet_begin(ctx, &saved, cond_walked && !*ok);
+    ctx->quiet = was_quiet || (cond_walked && !*ok);
 
     if((cond_entry != NULL) && sc_state_equal(cond_entry, body_exit))
     {
@@ -5936,7 +5180,7 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
     }
 
     sc_finish_loop_part(ctx, loop_ast, cond_scope, part, &body_then_cond, ok);
-    sc_quiet_end(ctx, saved);
+    ctx->quiet = was_quiet;
     cond_walked = true;
   }
 
@@ -5946,7 +5190,7 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
   if(ctx->frames[frame_idx].live.continue_state.reachable)
   {
     const sc_state_t* cont = &ctx->frames[frame_idx].live.continue_state;
-    sc_quiet_begin(ctx, &saved, cond_walked && !*ok);
+    ctx->quiet = was_quiet || (cond_walked && !*ok);
 
     // A continue state is always live, so a body end state equal to it is
     // live too, and `body_then_cond` holds the condition's exit from it.
@@ -5968,8 +5212,10 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
 
     sc_finish_loop_part(ctx, loop_ast, cond_scope, part, &continue_then_cond,
       ok);
-    sc_quiet_end(ctx, saved);
+    ctx->quiet = was_quiet;
   }
+
+  sc_leave_query_region(ctx, cond);
 
   sc_state_t b1 = sc_state_meet(&body_then_cond, &continue_then_cond);
 
@@ -5996,7 +5242,7 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
     sc_outer_state_degraded(body_scope, body_entry, &b1))
   {
     bool quiet = !*ok;
-    sc_quiet_begin(ctx, &saved, quiet);
+    ctx->quiet = was_quiet || quiet;
     ctx->in_quiet_rewalk = quiet;
 
     sc_state_t pass2 = sc_state_meet(body_entry, &b1);
@@ -6026,7 +5272,7 @@ static void sc_walk_loop_backedge(sc_ctx_t* ctx, ast_t* loop_ast, ast_t* body,
 
     sc_state_free(&pass2);
     ctx->in_quiet_rewalk = false;
-    sc_quiet_end(ctx, saved);
+    ctx->quiet = was_quiet;
   }
 
   sc_state_free(&b1);
@@ -6296,13 +5542,88 @@ static bool sc_walk_local(sc_ctx_t* ctx, ast_t* ref, sc_state_t* state,
   return ok;
 }
 
+// Walk an expression that the expr pass replaces with another one. Only a query
+// meets one: before the replacement, or where a type error prevented it.
+static void sc_walk_unlowered(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
+{
+  pony_assert(ctx->query_this != NULL);
+
+  switch(ast_id(ast))
+  {
+    case TK_DOT:
+    case TK_TILDE:
+    case TK_CHAIN:
+      sc_walk(ctx, ast_child(ast), state);
+      break;
+
+    case TK_AS:
+      sc_walk(ctx, ast_child(ast), state);
+
+      if(!state->jumps_away)
+        sc_route_error(ctx, state, false, NULL, ast, NULL);
+      break;
+
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+      // Only the capture values run where the lambda is written.
+      for(ast_t* c = ast_child(ast_childidx(ast, 4)); c != NULL;
+        c = ast_sibling(c))
+        sc_walk(ctx, ast_childidx(c, 2), state);
+      break;
+
+    case TK_OBJECT:
+    {
+      // An actor literal's field initialisers run in its own constructor. Only
+      // its consuming captures run where it is written.
+      bool is_actor = object_literal_is_actor(ast);
+
+      for(ast_t* m = ast_child(ast_childidx(ast, 2)); m != NULL;
+        m = ast_sibling(m))
+      {
+        switch(ast_id(m))
+        {
+          case TK_FVAR:
+          case TK_FLET:
+          case TK_EMBED:
+            if(!is_actor || ast_has_annotation(m, CONSUMING_CAPTURE_ANNOTATION,
+              ctx->opt->strtab))
+              sc_walk(ctx, ast_childidx(m, 2), state);
+            break;
+
+          default: {}
+        }
+      }
+      break;
+    }
+
+    default: pony_assert(0);
+  }
+}
+
 static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 {
+  if(ctx->query_done)
+    state->jumps_away = true;
+
   if((ast == NULL) || state->jumps_away)
     return true;
 
   if(ast_has_annotation(ast, COPIED_DEFAULT_ANNOTATION, ctx->opt->strtab))
     return true;
+
+  if(ast == ctx->query_this)
+  {
+    if(!ctx->in_dead_code && !sc_all_fields_defined(ctx, state))
+      ctx->query_incomplete = true;
+
+    // Another way into the region can't make an incomplete `this` complete.
+    if((ctx->query_region == NULL) || ctx->query_incomplete)
+      ctx->query_done = true;
+
+    // What follows `this` on this path can't change the answer.
+    state->jumps_away = true;
+    return true;
+  }
 
   switch(ast_id(ast))
   {
@@ -6324,6 +5645,16 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
     case TK_THIS:
       return sc_check_this_use(ctx, ast, state);
+
+    case TK_DOT:
+    case TK_TILDE:
+    case TK_CHAIN:
+    case TK_AS:
+    case TK_LAMBDA:
+    case TK_BARELAMBDA:
+    case TK_OBJECT:
+      sc_walk_unlowered(ctx, ast, state);
+      return true;
 
     case TK_VAR:
     case TK_LET:
@@ -6390,6 +5721,17 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
         return ok;
       }
 
+      if(ast_id(term) == TK_DOT)
+      {
+        sc_walk(ctx, term, state);
+
+        if(!state->jumps_away && (ast_id(ast_child(term)) == TK_THIS))
+          sc_consume_key(ctx, state, NULL, ast_name(ast_childidx(term, 1)),
+            ast);
+
+        return true;
+      }
+
       if(ast_id(term) == TK_FVARREF)
       {
         bool ok = sc_walk(ctx, ast_child(term), state);
@@ -6413,8 +5755,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
           ok = false;
 
         sc_consume_key(ctx, state, root_def, path, ast);
-        sc_own_key(ctx, state, ast, root_def, path,
-          sc_get_consumed_field(ctx, term, root_def, path));
+        sc_own_key(ctx, state, ast, root_def, path, term);
         return ok;
       }
 
@@ -6656,6 +5997,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
     default:
     {
+      pony_assert(!is_error_point(ast));
       bool ok = true;
 
       for(ast_t* child = ast_child(ast); child != NULL;
@@ -6673,33 +6015,24 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   }
 }
 
-bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)
+// Set up `ctx` for a walk of the body of `method`, a method of the type being
+// checked. Returns the state at the start of the body.
+static sc_state_t sc_begin_method(sc_ctx_t* ctx, pass_opt_t* opt,
+  ast_t* method)
 {
-  pony_assert((ast_id(ast) == TK_FUN) || (ast_id(ast) == TK_BE) ||
-    (ast_id(ast) == TK_NEW));
-  AST_GET_CHILDREN(ast, cap, id, typeparams, params, type, guard, can_error,
-    body);
-  (void)cap;
-  (void)id;
-  (void)typeparams;
-  (void)type;
-  (void)guard;
-  (void)can_error;
-
-  sc_ctx_t ctx;
-  memset(&ctx, 0, sizeof(ctx));
-  ctx.opt = opt;
-  ctx.is_constructor = (ast_id(ast) == TK_NEW);
+  memset(ctx, 0, sizeof(sc_ctx_t));
+  ctx->opt = opt;
+  ctx->is_constructor = (ast_id(method) == TK_NEW);
 
   sc_state_t state = sc_state_empty(true);
 
-  for(ast_t* param = ast_child(params); param != NULL;
+  for(ast_t* param = ast_child(ast_childidx(method, 3)); param != NULL;
     param = ast_sibling(param))
   {
     sc_state_set(&state, param, NULL, SYM_DEFINED);
   }
 
-  if(ctx.is_constructor && (opt->check.frame->type != NULL))
+  if(ctx->is_constructor && (opt->check.frame->type != NULL))
   {
     ast_t* members = ast_childidx(opt->check.frame->type, 4);
     size_t count = 0;
@@ -6713,10 +6046,10 @@ bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)
 
     if(count > 0)
     {
-      ctx.fields = (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
-      ctx.field_names = (const char**)ponyint_pool_alloc_size(
+      ctx->fields = (ast_t**)ponyint_pool_alloc_size(count * sizeof(ast_t*));
+      ctx->field_names = (const char**)ponyint_pool_alloc_size(
         count * sizeof(const char*));
-      ctx.field_count = count;
+      ctx->field_count = count;
 
       size_t idx = 0;
 
@@ -6726,14 +6059,100 @@ bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)
           (ast_id(m) == TK_EMBED))
         {
           const char* fname = ast_name(ast_child(m));
-          ctx.fields[idx] = m;
-          ctx.field_names[idx] = fname;
+          ctx->fields[idx] = m;
+          ctx->field_names[idx] = fname;
           sc_state_set(&state, NULL, fname, SYM_UNDEFINED);
           idx++;
         }
       }
     }
   }
+
+  return state;
+}
+
+bool flow_this_incomplete(pass_opt_t* opt, ast_t* this_node)
+{
+  ast_t* method = opt->check.frame->method;
+  pony_assert(method != NULL);
+  pony_assert(ast_id(this_node) == TK_THIS);
+
+  if(ast_id(method) != TK_NEW)
+    return false;
+
+  sc_ctx_t ctx;
+  sc_state_t state = sc_begin_method(&ctx, opt, method);
+
+  if(ctx.field_count > 0)
+  {
+    ast_t* body = ast_childidx(method, 7);
+    pony_assert(ast_id(body) == TK_SEQ);
+    // The statement of the body that holds `this_node`.
+    ast_t* statement = this_node;
+    ctx.query_this = this_node;
+
+    for(ast_t* n = this_node; n != body; n = ast_parent(n))
+    {
+      ast_t* parent = ast_parent(n);
+      pony_assert(parent != NULL);
+      statement = n;
+
+      switch(ast_id(parent))
+      {
+        case TK_TRY:
+        case TK_TRY_NO_CHECK:
+          if(ast_childidx(parent, 2) == n)
+            ctx.query_region = n;
+          break;
+
+        case TK_REPEAT:
+          if(ast_childidx(parent, 1) == n)
+            ctx.query_region = n;
+          break;
+
+        default: {}
+      }
+    }
+
+    ctx.quiet = true;
+
+    // A field that has a value after a statement has one after each later
+    // statement: a statement that leaves a field consumed is an error. So once
+    // they all have one, the walk can go straight to `statement`.
+    size_t defined = 0;
+
+    for(ast_t* child = ast_child(body); child != statement;
+      child = ast_sibling(child))
+    {
+      while((defined < ctx.field_count) && (sc_state_get(&state, NULL,
+        ctx.field_names[defined]) == SYM_DEFINED))
+        defined++;
+
+      if(defined == ctx.field_count)
+        break;
+
+      sc_walk(&ctx, child, &state);
+      // The answer doesn't depend on a local, and each branch copies the state.
+      sc_state_drop_locals(&state);
+    }
+
+    sc_walk(&ctx, statement, &state);
+  }
+
+  bool incomplete = ctx.query_incomplete;
+  sc_ctx_free(&ctx);
+  sc_state_free(&state);
+  return incomplete;
+}
+
+bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)
+{
+  pony_assert((ast_id(ast) == TK_FUN) || (ast_id(ast) == TK_BE) ||
+    (ast_id(ast) == TK_NEW));
+  ast_t* body = ast_childidx(ast, 7);
+
+  sc_ctx_t ctx;
+  sc_state_t state = sc_begin_method(&ctx, opt, ast);
 
   bool track_vars = ast_has_scope(ast) && (ast_id(body) != TK_NONE) &&
     sc_has_uninit_var_within(ast, body);
@@ -6744,17 +6163,23 @@ bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)
   bool ok = sc_walk(&ctx, body, &state);
   ok = sc_finish_var_scope(&ctx, ast, body, track_vars, &state, ok);
 
-  for(size_t i = 0; i < ctx.incomplete_this.count; i++)
-  {
-    if(!sc_incomplete_this_expr_ok(&ctx, ctx.incomplete_this.items[i],
-      ctx.incomplete_this.items[i], true))
-      ok = false;
-  }
-
   if(ok && !state.jumps_away)
   {
     if(!sc_check_constructor_fields(&ctx, &state, ast))
       ok = false;
+  }
+
+  // The answer of flow_this_incomplete can differ from this walk after an
+  // error, such as a field that a loop leaves consumed.
+  if(ok)
+  {
+    for(size_t i = 0; i < ctx.incomplete_this.count; i++)
+    {
+      ast_error(opt->check.errors, ctx.incomplete_this.items[i],
+        "internal error: 'this' was checked as if all fields were defined, but "
+        "some field may not be");
+      ok = false;
+    }
   }
 
   pony_assert(ctx.frame_count == 0);

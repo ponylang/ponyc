@@ -22,6 +22,7 @@
 #include "../type/guard.h"
 #include "../type/type_assume.h"
 #include "../type/isect.h"
+#include "../verify/shortcircuit.h"
 #include "../ast/astbuild.h"
 #include "../ast/lexer.h"
 #include "../../libponyrt/mem/pool.h"
@@ -336,9 +337,9 @@ bool final_restricts_this(pass_opt_t* opt)
   return (ast_id(type) == TK_CLASS) || (ast_id(type) == TK_TRAIT);
 }
 
-// Whether `recv` is the receiver of a TK_DOT that reads a field. `def`, if not
-// NULL, is the definition of `recv`'s type.
-static bool reads_field_of(ast_t* recv, ast_t* def)
+// Whether `recv` is the receiver of a TK_DOT that names a field. `def` is the
+// definition of `recv`'s type. It can be NULL if `recv` is a bare `this`.
+static bool is_field_receiver(ast_t* recv, ast_t* def)
 {
   ast_t* dot = ast_parent(recv);
 
@@ -727,7 +728,7 @@ bool expr_fieldref(pass_opt_t* opt, ast_t* ast, ast_t* find, token_id tid)
     {
       ast_t* e_def = typealias_nominal_def(f_type);
 
-      if(!reads_field_of(ast, e_def) && !reads_unknown_member_of(ast, e_def))
+      if(!is_field_receiver(ast, e_def) && !reads_unknown_member_of(ast, e_def))
       {
         ast_error(opt->check.errors, ast,
           "in a class's _final, the embed field '%s' can only be used to "
@@ -2698,7 +2699,7 @@ bool expr_this(pass_opt_t* opt, ast_t* ast)
   // In a class's or trait's `_final`, `this` is a tag except as the receiver
   // of a field read, which expr_fieldref checks.
   if(final_restricts_this(opt) &&
-    !reads_field_of(ast, opt->check.frame->type))
+    !is_field_receiver(ast, opt->check.frame->type))
     cap = TK_TAG;
 
   if(!cap_sendable(cap) && (opt->check.frame->recover != NULL) &&
@@ -2766,42 +2767,14 @@ bool expr_this(pass_opt_t* opt, ast_t* ast)
     return false;
   }
 
-  // Handle cases in constructors where the type is incomplete (not all fields
-  // have been defined yet); in these cases, we consider `this` to be a tag,
-  // But if we're using it for accessing a field, we can allow the normal refcap
-  // because if the field is defined, we're allowed to read it and if it's
-  // undefined we'll be allowed to write to it to finish defining it.
-  // The AST_FLAG_INCOMPLETE flag is set during the refer pass. That pass can't
-  // always tell that nothing runs the condition of a repeat loop, where `this`
-  // is complete.
-  if(ast_checkflag(ast, AST_FLAG_INCOMPLETE) && !in_unreached_repeat_cond(ast))
+  // In a constructor, `this` is a `tag` until every field has a value. On the
+  // left side of a field access it keeps its capability, so that the
+  // constructor can assign the field, and read it once it has a value.
+  if(!is_field_receiver(ast, NULL) && flow_this_incomplete(opt, ast))
   {
-    bool incomplete_ok = false;
-
-    // We consider it to be okay to be incomplete if on the left side of a dot,
-    // where the dot points to a field reference.
-    ast_t* parent = ast_parent(ast);
-    if((ast_id(parent) == TK_DOT) && (ast_child(parent) == ast))
-    {
-      ast_t* def = (ast_t*)ast_data(parent);
-      pony_assert(def != NULL);
-
-      switch(ast_id(def))
-      {
-        case TK_FVAR:
-        case TK_FLET:
-        case TK_EMBED: incomplete_ok = true; break;
-        default: {}
-      }
-    }
-
-    // If it's not considered okay to be incomplete, set the refcap to TK_TAG.
-    if(!incomplete_ok)
-    {
-      ast_t* tag_type = set_start_cap_and_ephemeral(nominal, TK_TAG, TK_NONE);
-      ast_setflag(tag_type, AST_FLAG_INCOMPLETE);
-      ast_replace(&nominal, tag_type);
-    }
+    ast_t* tag_type = set_start_cap_and_ephemeral(nominal, TK_TAG, TK_NONE);
+    ast_setflag(tag_type, AST_FLAG_INCOMPLETE);
+    ast_replace(&nominal, tag_type);
   }
 
   if(arrow)

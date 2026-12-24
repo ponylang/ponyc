@@ -141,11 +141,10 @@ the symbol table and converting to an appropriate node type.
 Attaches a link to the definition (as ast_data) for all resolved nodes.
 
 Tracks whether each variable, field and `this` has a value or is consumed, only
-to set flags: AST_FLAG_INCOMPLETE on a `this` used where some field may have no
-value, AST_FLAG_MAYBE_CONSUMED on a local, a parameter or a `this` that may be
-consumed, and AST_FLAG_NO_PREVIOUS_VALUE on an assignment to something that has
-no value. The completeness pass reports the use of a variable or field without
-a value, and of a consumed one.
+to set flags: AST_FLAG_MAYBE_CONSUMED on a local, a parameter or a `this` that
+may be consumed, and AST_FLAG_NO_PREVIOUS_VALUE on an assignment to something
+that has no value. The completeness pass reports the use of a variable or field
+without a value, and of a consumed one.
 
 Mutates the AST extensively, including setting AST_FLAG_JUMPS_AWAY flags on AST
 nodes, as appropriate.
@@ -155,6 +154,10 @@ nodes, as appropriate.
 
 Resolves types for all expressions and confirms type safety of the program.
 Also performs some "sugar" replacements that require knowledge of types.
+
+In a constructor, `this` is a `tag` where some field may have no value, except
+on the left side of a field access. The completeness pass's walk computes where
+that is (flow_this_incomplete).
 
 Mutates the AST extensively.
 
@@ -175,6 +178,10 @@ argument, using the types the expression pass gave them. It runs after
 provided method bodies are attached, and checks each body and default argument
 once, where it is written. While a field is consumed, it also checks the code
 that runs, including the bodies and default arguments of the methods called.
+
+In a constructor without errors, a `this` that the expression pass typed as if
+every field had a value, where some field may have none, is an internal error.
+The left side of a field access is exempt.
 
 Does not mutate the AST.
 
