@@ -1,0 +1,4 @@
+main.pony:5:24: default argument of parameter 'x' of 'P.without' uses itself through default arguments
+    main.pony:5:15: default argument of parameter 'x' of 'P.without' is here
+main.pony:7:24: default argument of parameter 'x' of 'P.outside' uses itself through default arguments
+    main.pony:7:15: default argument of parameter 'x' of 'P.outside' is here

@@ -286,11 +286,13 @@ typedef struct ref_result_t
 // The ref_result_t for each reference in one lookup, for the variant that
 // lookup_variant gives. Those with CALL_TYPE_RECEIVER are for `receiver`. The
 // methods collected depend on the type parameters and arrows around them, so a
-// lookup that collects methods uses another memo inside each of those.
+// lookup that collects methods uses another memo inside each of those. When
+// `skip_defaults` is true, the lookup doesn't check default arguments.
 typedef struct lookup_memo_t
 {
   ast_t* receiver;
   ref_memo_t* refs;
+  bool skip_defaults;
 } lookup_memo_t;
 
 // When `found` isn't NULL, the lookup adds to it and doesn't check default
@@ -788,9 +790,10 @@ static ast_t* lookup_select_specialization(ast_t* default_method,
   return result;
 }
 
-// Whether the call that `from` belongs to supplies the parameter at `index`
-// named `name`, so its default is not needed there.
-static bool call_supplies_param(ast_t* from, size_t index, const char* name)
+// Whether `from`, a reference to a method, is used without the default of the
+// parameter at `index` named `name`: the call supplies the parameter, or it's
+// an `addressof`.
+static bool unused_default(ast_t* from, size_t index, const char* name)
 {
   if(from == NULL)
     return false;
@@ -801,6 +804,9 @@ static bool call_supplies_param(ast_t* from, size_t index, const char* name)
   // and the method's name.
   if((call != NULL) && (ast_id(call) == TK_QUALIFY))
     call = ast_parent(call);
+
+  if((call != NULL) && (ast_id(call) == TK_ADDRESS))
+    return true;
 
   if((call == NULL) || (ast_id(call) != TK_CALL))
     return false;
@@ -1059,7 +1065,7 @@ static deferred_reification_t* lookup_nominal(pass_opt_t* opt, ast_t* from,
             // default the call doesn't use can be one whose check is what
             // led here.
             if((ast_id(def_arg) != TK_NONE) && (ast_type(def_arg) == NULL) &&
-              !call_supplies_param(from, ast_index(param),
+              !unused_default(from, ast_index(param),
                 ast_name(ast_child(param))))
             {
               // A provided method's default is checked once, in the trait
@@ -1687,7 +1693,7 @@ static deferred_reification_t* lookup_in_view(pass_opt_t* opt, ast_t* from,
       allow_private, found, memo);
 
   type_stack_t views = {view, found->views};
-  lookup_memo_t inner = {memo->receiver, NULL};
+  lookup_memo_t inner = {memo->receiver, NULL, memo->skip_defaults};
   found->views = &views;
   deferred_reification_t* result = lookup_base(opt, from, orig, call_type,
     type, name, errors, allow_private, found, &inner);
@@ -2171,7 +2177,7 @@ static deferred_reification_t* lookup_isect(pass_opt_t* opt, ast_t* from,
   if((result != NULL) && (call_type != NULL) && (from != NULL) &&
     !receiver_may_run(call_type, result, from, opt))
   {
-    lookup_memo_t inner = {call_type, NULL};
+    lookup_memo_t inner = {call_type, NULL, memo->skip_defaults};
     deferred_reification_t* callable = isect_pick(opt, from, type, call_type,
       name, allow_private, NULL,
       (memo->receiver == call_type) ? memo : &inner);
@@ -2379,7 +2385,8 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
     case TK_NOMINAL:
     {
       deferred_reification_t* result = lookup_nominal(opt, from, orig, type,
-        name, errors, allow_private, found == NULL);
+        name, errors, allow_private,
+        (found == NULL) && !memo->skip_defaults);
 
       if((result != NULL) && (found != NULL) &&
         (!counts_union_members(found) ||
@@ -2421,9 +2428,9 @@ static deferred_reification_t* lookup_base(pass_opt_t* opt, ast_t* from,
 // Look up `name` on `type`, with `type` as the receiver.
 static deferred_reification_t* lookup_type(pass_opt_t* opt, ast_t* from,
   ast_t* type, const char* name, bool errors, bool allow_private,
-  found_methods_t* found)
+  bool skip_defaults, found_methods_t* found)
 {
-  lookup_memo_t memo = {type, NULL};
+  lookup_memo_t memo = {type, NULL, skip_defaults};
   deferred_reification_t* result = lookup_base(opt, from, type, type, type,
     name, errors, allow_private, found, &memo);
   ref_memo_free(memo.refs);
@@ -2473,7 +2480,7 @@ static found_method_t* find_methods(pass_opt_t* opt, ast_t* from, ast_t* type,
   type_stack_t whole = {type, NULL};
   found_methods_t found = {typeargs, written, check_typeargs, false,
     need_called_on ? &whole : NULL, NULL, NULL, NULL, each_member};
-  deferred_reify_free(lookup_type(opt, from, type, name, false, false,
+  deferred_reify_free(lookup_type(opt, from, type, name, false, false, true,
     &found));
 
   found_method_t* list = NULL;
@@ -3180,12 +3187,14 @@ static bool looks_at_isect(ast_t* type)
   return result;
 }
 
-deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
-  const char* name, ast_t* typeargs, bool errors, bool allow_private)
+static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* from,
+  ast_t* type, const char* name, ast_t* typeargs, bool errors,
+  bool allow_private, bool skip_defaults)
 {
   // Without an intersection, a call uses the method that lookup_base gives.
   if(!looks_at_isect(type))
-    return lookup_type(opt, from, type, name, errors, allow_private, NULL);
+    return lookup_type(opt, from, type, name, errors, allow_private,
+      skip_defaults, NULL);
 
   // Type arguments that the program doesn't write are all inferred or all
   // defaults, so the list is complete. Count them all as written.
@@ -3196,11 +3205,11 @@ deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
 
   size_t error_count = errors_get_count(opt->check.errors);
   deferred_reification_t* method = lookup_type(opt, from, type, name, false,
-    allow_private, NULL);
+    allow_private, skip_defaults, NULL);
   bool bare = (method != NULL) ? (ast_id(ast_child(method->ast)) == TK_AT) :
     lookup_is_bare(type, name);
-  method_call_t call = {from, name, allow_private, true, typeargs, written,
-    false, bare, NULL, NULL};
+  method_call_t call = {from, name, allow_private, !skip_defaults, typeargs,
+    written, false, bare, NULL, NULL};
 
   if(method != NULL)
   {
@@ -3251,9 +3260,25 @@ deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
   }
 
   if((method == NULL) && errors)
-    return lookup_type(opt, from, type, name, true, allow_private, NULL);
+    return lookup_type(opt, from, type, name, true, allow_private,
+      skip_defaults, NULL);
 
   return method;
+}
+
+deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
+  const char* name, ast_t* typeargs, bool errors, bool allow_private)
+{
+  return lookup_for_call(opt, from, type, name, typeargs, errors,
+    allow_private, false);
+}
+
+deferred_reification_t* lookup_call_skip_defaults(pass_opt_t* opt, ast_t* from,
+  ast_t* type, const char* name, ast_t* typeargs, bool errors,
+  bool allow_private)
+{
+  return lookup_for_call(opt, from, type, name, typeargs, errors,
+    allow_private, true);
 }
 
 // Whether `type`'s method `name` can take `typeargs`, for a nominal `type`.
@@ -3359,7 +3384,7 @@ static bool methods_take_concrete(pass_opt_t* opt, ast_t* from, ast_t* type,
 
       for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
       {
-        lookup_memo_t lookups = {NULL, NULL};
+        lookup_memo_t lookups = {NULL, NULL, true};
         deferred_reification_t* method = lookup_base(opt, from, m, NULL, m,
           name, false, true, NULL, &lookups);
         ref_memo_free(lookups.refs);
@@ -3595,13 +3620,14 @@ bool lookup_has_member(ast_t* type, const char* name)
 deferred_reification_t* lookup(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name)
 {
-  return lookup_type(opt, from, type, name, true, false, NULL);
+  return lookup_type(opt, from, type, name, true, false, false, NULL);
 }
 
 deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, bool allow_private)
 {
-  return lookup_type(opt, from, type, name, false, allow_private, NULL);
+  return lookup_type(opt, from, type, name, false, allow_private, false,
+    NULL);
 }
 
 deferred_reification_t* lookup_try_default(pass_opt_t* opt, ast_t* from,

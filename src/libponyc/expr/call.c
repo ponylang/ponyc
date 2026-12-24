@@ -2634,8 +2634,10 @@ static ast_t* partial_signature(pass_opt_t* opt, ast_t* from, ast_t* r_type,
   const char* name, ast_t* type_args, size_t param_count,
   partial_this_t* receivers, token_id* can_error)
 {
-  deferred_reification_t* def = lookup_call(opt, from, r_type, name, type_args,
-    false, true);
+  // partial_application already looked up the method from its reference, and
+  // that checks the default arguments that it needs.
+  deferred_reification_t* def = lookup_call_skip_defaults(opt, from, r_type,
+    name, type_args, false, true);
 
   if(def == NULL)
     return NULL;

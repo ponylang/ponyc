@@ -1,0 +1,6 @@
+partial 1
+partial_named 2
+named 3
+inferred 4
+through_other 7
+chain 6
