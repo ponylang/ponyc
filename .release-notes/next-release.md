@@ -161,6 +161,24 @@ If the program has a value of the type `Either`, such as a capture in a `match`,
 
 You can also get the error "can't compile this type: the program also uses a type that only differs from it in a '^', and that decides how a value is stored". That happens if a program uses a generic class with type arguments that only differ in a `^`, such as `K[String iso]` and `K[String iso^]`, both in tuples of such a union, and only one of the two fits an interface in the union. Such a program could read wrong memory before, but some of them worked. To fix it, use the same type argument in both places.
 
+## Fix false constraint errors for lambdas and object literals in an `iftype`
+
+`ponyc` rejected a lambda, an object literal or a partial application in an `iftype` branch if the condition changed the capability of a type parameter, and the literal used another one whose constraint names it:
+
+```pony
+class C
+class Holder[X: C #any]
+
+primitive P
+  fun f[A: C #any, B: Holder[A] ref](b: B) =>
+    iftype A <: C box then
+      let same = {(x: B): B => x}
+      same(b)
+    end
+```
+
+This gave the error `type argument is outside its constraint`. It compiles now. A lambda type that you write in the branch, such as `let same: {(B): B} = {(x: B): B => x}`, still gives this error.
+
 ## Fix `ponyc` rejecting some viewpoints of a type parameter with a union constraint
 
 When the constraint of a type parameter `U` is a union, `this->U` is one of the viewpoints of its members. `ponyc` rejected some uses of that, such as this one:

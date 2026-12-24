@@ -1,0 +1,18 @@
+ha
+bare ha
+ha
+else
+U8, C box
+not U8, C box
+C trn, C trn
+not C trn, not C trn
+else
+trn c
+trn in a class c
+C trn
+guarded c
+C trn
+partial application c
+moved c
+field c
+created c
