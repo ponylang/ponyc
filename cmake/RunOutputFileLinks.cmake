@@ -6,7 +6,8 @@
 # ORIGINAL at the name, runs ponyc or the program, and checks that the victim
 # still holds ORIGINAL and that the name is no longer a link. It uses hard
 # links on every platform, because an unprivileged Windows user can create
-# one, and symlinks too except on Windows.
+# one, and symlinks too except on Windows. One case puts a link to a directory at
+# the name of a header directory: a symlink, or a junction on Windows.
 #
 # Args (passed with -D): PONYC (the ponyc driver), WORKDIR (a scratch dir the
 # fixture is generated under).
@@ -18,18 +19,25 @@ file(MAKE_DIRECTORY "${_fixture}/prog")
 file(WRITE "${_fixture}/prog/main.pony"
     "actor Main\n  new create(env: Env) => env.out.print(\"prog\")\n")
 
-# The main package uses a package with a \c_api\ class, so ponyc writes a C
-# header for it, named after the package.
-file(MAKE_DIRECTORY "${_fixture}/capi/lib")
-file(WRITE "${_fixture}/capi/lib/lib.pony"
+# The program has a \c_api\ class, so ponyc writes a C header for it, named
+# after the program.
+file(MAKE_DIRECTORY "${_fixture}/capi")
+file(WRITE "${_fixture}/capi/main.pony"
     "class \\c_api\\ val Foo\n"
     "  let _x: I64\n"
     "  new val create(x: I64) => _x = x\n"
-    "  fun val bar(): I64 => _x\n")
-file(WRITE "${_fixture}/capi/main.pony"
-    "use \"lib\"\n"
+    "  fun val bar(): I64 => _x\n"
     "actor Main\n"
     "  new create(env: Env) => env.out.print(Foo(1).bar().string())\n")
+
+# This one also has a C file, so ponyc writes export.h in a directory for the
+# headers that the C file can include.
+file(MAKE_DIRECTORY "${_fixture}/cshim")
+file(READ "${_fixture}/capi/main.pony" _capi)
+file(WRITE "${_fixture}/cshim/main.pony" "${_capi}")
+file(WRITE "${_fixture}/cshim/shim.c"
+    "#include \"export.h\"\n"
+    "int64_t shim(void* foo) { return Foo_bar(foo); }\n")
 
 set(_failures "")
 
@@ -136,12 +144,25 @@ foreach(_kind IN LISTS _kinds)
     check_victims("${_case}" "${_out}" ${_names})
     check_files("${_case}" "${_out}" ${_names})
 
-    # The C header for a package with \c_api\ types.
+    # The C header for a program with \c_api\ types.
     set(_case "export-${_kind}")
     set(_out "${_fixture}/out-${_case}")
-    set(_names lib_export.h)
+    set(_names prog_export.h)
     plant("${_out}" ${_kind} ${_names})
     run_ponyc(capi --pass=ir -o "${_out}" -b prog .)
+    if(NOT _rc EQUAL 0)
+        fail("${_case}" "ponyc exited ${_rc}\n${_text}")
+    endif()
+    check_victims("${_case}" "${_out}" ${_names})
+    check_files("${_case}" "${_out}" ${_names})
+
+    # The C header for the program's own C files.
+    set(_case "shim-export-${_kind}")
+    set(_out "${_fixture}/out-${_case}/prog.main.c_api")
+    set(_names export.h)
+    file(REMOVE_RECURSE "${_fixture}/out-${_case}")
+    plant("${_out}" ${_kind} ${_names})
+    run_ponyc(cshim --pass=ir -o "${_fixture}/out-${_case}" -b prog .)
     if(NOT _rc EQUAL 0)
         fail("${_case}" "ponyc exited ${_rc}\n${_text}")
     endif()
@@ -242,6 +263,45 @@ foreach(_kind IN LISTS _kinds)
     check_files("${_case}" "${_out}" ${_coverage})
 endforeach()
 
+# A link at the directory for the headers that C files can include: a symlink,
+# or a junction on Windows, which an unprivileged user can create. ponyc removes
+# old headers in that directory, and writes new ones.
+set(_case "shim-export-directory")
+set(_out "${_fixture}/out-${_case}")
+file(REMOVE_RECURSE "${_out}" "${_out}.victim")
+file(MAKE_DIRECTORY "${_out}" "${_out}.victim")
+foreach(_name export.h p_old_export.h)
+    file(WRITE "${_out}.victim/${_name}" "ORIGINAL")
+endforeach()
+if(WIN32)
+    file(TO_NATIVE_PATH "${_out}/prog.main.c_api" _link)
+    file(TO_NATIVE_PATH "${_out}.victim" _target)
+    execute_process(COMMAND cmd /c mklink /J "${_link}" "${_target}"
+        RESULT_VARIABLE _rc OUTPUT_VARIABLE _text ERROR_VARIABLE _text)
+    if(NOT _rc EQUAL 0)
+        fail("${_case}" "mklink exited ${_rc}\n${_text}")
+    endif()
+else()
+    file(CREATE_LINK "${_out}.victim" "${_out}/prog.main.c_api" SYMBOLIC)
+endif()
+if(NOT EXISTS "${_out}/prog.main.c_api/p_old_export.h")
+    fail("${_case}" "the test's link doesn't work")
+endif()
+run_ponyc(cshim --pass=ir -o "${_out}" -b prog .)
+if(NOT _rc EQUAL 0)
+    fail("${_case}" "ponyc exited ${_rc}\n${_text}")
+endif()
+foreach(_name export.h p_old_export.h)
+    set(_contents "")
+    if(EXISTS "${_out}.victim/${_name}")
+        file(READ "${_out}.victim/${_name}" _contents)
+    endif()
+    if(NOT _contents STREQUAL "ORIGINAL")
+        fail("${_case}" "${_name} changed in the victim of the link")
+    endif()
+endforeach()
+check_files("${_case}" "${_out}/prog.main.c_api" export.h)
+
 if(NOT WIN32)
     # A symlink that ponyc can't remove, because its directory is read-only:
     # the build fails, the error gives the reason, and the victim is
@@ -288,9 +348,14 @@ if(NOT WIN32)
             prog --pass=bitcode -o "${_out}" -b prog .)
 
         set(_out "${_fixture}/out-unremovable-export")
-        check_unremovable(unremovable-export "${_out}" lib_export.h
+        check_unremovable(unremovable-export "${_out}" prog_export.h
             "couldn't write export header to"
             capi --pass=ir -o "${_out}" -b prog .)
+
+        set(_out "${_fixture}/out-unremovable-shim-export")
+        check_unremovable(unremovable-shim-export "${_out}" prog.main.c_api
+            "couldn't create the directory"
+            cshim --pass=ir -o "${_out}" -b prog .)
 
         set(_out "${_fixture}/out-unremovable-timings")
         check_unremovable(unremovable-timings "${_out}" timings.json.tmp

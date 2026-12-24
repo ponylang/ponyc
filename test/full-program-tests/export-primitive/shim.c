@@ -1,4 +1,4 @@
-#include "export-primitive_export.h"
+#include "export.h"
 #include <stddef.h>
 
 int64_t call_add(int64_t x, int64_t y)

@@ -207,3 +207,73 @@ TEST_F(CreateFileTest, RefusesASymlinkItCannotRemove)
   EXPECT_TRUE(fs::is_symlink(fs::symlink_status(name)));
 }
 #endif
+
+TEST_F(CreateFileTest, CreatesDirectory)
+{
+  fs::path path = dir / "new";
+  EXPECT_TRUE(ponyint_create_dir(path.string().c_str()));
+  EXPECT_TRUE(fs::is_directory(path));
+}
+
+TEST_F(CreateFileTest, KeepsDirectoryAndItsFiles)
+{
+  fs::path path = dir / "old";
+  ASSERT_TRUE(fs::create_directory(path));
+  write_text(path / "file", "text");
+
+  EXPECT_TRUE(ponyint_create_dir(path.string().c_str()));
+  EXPECT_EQ("text", read_text(path / "file"));
+}
+
+TEST_F(CreateFileTest, ReplacesFileWithDirectory)
+{
+  fs::path path = dir / "file";
+  write_text(path, "text");
+
+  EXPECT_TRUE(ponyint_create_dir(path.string().c_str()));
+  EXPECT_TRUE(fs::is_directory(path));
+}
+
+#ifdef PLATFORM_IS_POSIX_BASED
+// Both / and /usr belong to root, which isn't usually the user of the tests.
+TEST_F(CreateFileTest, KeepsDirectoryOfTheOwnerOfItsParent)
+{
+  struct stat root;
+  struct stat usr;
+  ASSERT_EQ(0, stat("/", &root));
+  ASSERT_EQ(0, lstat("/usr", &usr));
+
+  if((geteuid() == usr.st_uid) || (root.st_uid != usr.st_uid) ||
+    !S_ISDIR(usr.st_mode))
+    GTEST_SKIP() << "/usr isn't a directory of another user who has / too";
+
+  EXPECT_TRUE(ponyint_create_dir("/usr"));
+}
+
+TEST_F(CreateFileTest, RejectsDirectoryOfAnotherUser)
+{
+  if(geteuid() != 0)
+    GTEST_SKIP() << "only root can give a directory to another user";
+
+  fs::path path = dir / "theirs";
+  ASSERT_TRUE(fs::create_directory(path));
+  ASSERT_EQ(0, chown(path.string().c_str(), 1, (gid_t)-1));
+
+  errno = 0;
+  EXPECT_FALSE(ponyint_create_dir(path.string().c_str()));
+  EXPECT_EQ(EEXIST, errno);
+  EXPECT_TRUE(fs::is_directory(path));
+
+  // The same directory is fine if that user has the parent too.
+  ASSERT_EQ(0, chown(dir.string().c_str(), 1, (gid_t)-1));
+  EXPECT_TRUE(ponyint_create_dir(path.string().c_str()));
+}
+#endif
+
+TEST_F(CreateFileTest, DirectoryWithoutParentFails)
+{
+  fs::path path = dir / "missing" / "new";
+  errno = 0;
+  EXPECT_FALSE(ponyint_create_dir(path.string().c_str()));
+  EXPECT_EQ(ENOENT, errno);
+}

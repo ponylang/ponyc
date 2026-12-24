@@ -512,6 +512,16 @@ static bool compile_shim(pass_opt_t* opt, ast_t* module, const char* src,
 
   std::vector<const char*> args(common_args);
 
+  // This directory has to come before the user's, or a file there could hide a
+  // generated header.
+  const char* export_include = module_export_include(module);
+
+  if(export_include != NULL)
+  {
+    std::string include = std::string("-I") + export_include;
+    args.push_back(stringtab(opt->strtab, include.c_str()));
+  }
+
   // Per-module user flags, in deterministic insertion order (see the
   // module_t comment in package.c).
   for(strlist_t* p = module_c_defines(module); p != NULL;
@@ -525,13 +535,6 @@ static bool compile_shim(pass_opt_t* opt, ast_t* module, const char* src,
     p = strlist_next(p))
   {
     std::string include = std::string("-I") + strlist_data(p);
-    args.push_back(stringtab(opt->strtab, include.c_str()));
-  }
-
-  if(module_needs_export_include(module))
-  {
-    const char* output = (opt->output != NULL) ? opt->output : ".";
-    std::string include = std::string("-I") + output;
     args.push_back(stringtab(opt->strtab, include.c_str()));
   }
 

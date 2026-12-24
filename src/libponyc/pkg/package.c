@@ -72,9 +72,9 @@ struct module_t
   // locate the error when such a directive lands in a module with no .c
   // sources to apply it to.
   ast_t* c_first_flag_use;
+  const char* export_include;
   bool allow_ffi;
   bool on_stack;
-  bool needs_export_include;
   // The ID program_assign_module_id gave the module (see module_load_index).
   size_t load_index;
 };
@@ -572,7 +572,9 @@ static bool symbol_in_use(ast_t* program, const char* symbol,
 {
   // package_append in genname.c uses this one for private types of builtin. The
   // check below doesn't always find it, because the directory of builtin can be
-  // a link to one with another name.
+  // a link to one with another name. gen_shim_headers in genexport.c uses
+  // this one and "main" as directory names. If another package had one of them
+  // as its symbol, two packages would write headers in the same directory.
   if(symbol == stringtab(opt->strtab, "builtin"))
     return true;
 
@@ -718,7 +720,7 @@ ast_t* create_module(ast_t* program, const char* name,
   pkg->c_define_uses = NULL;
   pkg->c_sources = NULL;
   pkg->c_first_flag_use = NULL;
-  pkg->needs_export_include = false;
+  pkg->export_include = NULL;
   ast_setdata(module, pkg);
 
   ast_scope(module);
@@ -1624,25 +1626,33 @@ ast_t* module_c_first_flag_use(ast_t* module)
 }
 
 
-bool module_needs_export_include(ast_t* module)
+const char* module_export_include(ast_t* module)
 {
   pony_assert(module != NULL);
   pony_assert(ast_id(module) == TK_MODULE);
   module_t* pkg = (module_t*)ast_data(module);
   pony_assert(pkg != NULL);
 
-  return pkg->needs_export_include;
+  return pkg->export_include;
 }
 
 
-void module_set_needs_export_include(ast_t* module)
+void module_set_export_include(ast_t* module, const char* path)
 {
   pony_assert(module != NULL);
   pony_assert(ast_id(module) == TK_MODULE);
   module_t* pkg = (module_t*)ast_data(module);
   pony_assert(pkg != NULL);
 
-  pkg->needs_export_include = true;
+  pkg->export_include = path;
+}
+
+bool module_is_program(ast_t* module)
+{
+  pony_assert(module != NULL);
+  pony_assert(ast_id(module) == TK_MODULE);
+
+  return ast_child(ast_parent(module)) == module;
 }
 
 

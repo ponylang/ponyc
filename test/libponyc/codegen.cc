@@ -3252,10 +3252,10 @@ TEST_F(CodegenTest, ExportHeaderUsesNiceNameOfSynthesizedParam)
 
 static std::vector<llvm::Module*> program_modules(compile_t* compile);
 
-// The name of an export has only letters, digits and underscores, so it can't
-// be the name of one of these functions and tables. The exports of a package
-// can start with any name, so this has to be true for types without \c_api\
-// too.
+// The symbol of an export of the program's own package has only letters, digits
+// and underscores. The symbol of each of these functions and tables has to have
+// some other character in it. That includes the ones for types without \c_api\,
+// because an export can look like another type's name and method.
 TEST_F(CodegenTest, SymbolsAreNotExportNames)
 {
   char tmpl[] = "/tmp/ponyc_export_symbols_XXXXXX";

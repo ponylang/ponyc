@@ -3,10 +3,11 @@ cmake_minimum_required(VERSION 3.25)
 # ctest wrapper: compile every example under examples/ with the freshly built
 # ponyc. Each example directory holding .pony files is compiled with
 # `-s --checktree -o <dir> <dir>` plus any flags from the PONY_DEBUG and
-# PONY_THIN_LTO environment variables. Directories whose path below examples/
-# contains "ffi-" link against a C library that the reader builds by hand, so
-# they are only checked with `--pass verify`, which doesn't link. Every other
-# example must have a .gitignore entry for its binary.
+# PONY_THIN_LTO environment variables. A directory inside an example is one of
+# that example's packages, so it isn't compiled by itself. Directories whose
+# path below examples/ contains "ffi-" link against a C library that the reader
+# builds by hand, so they are only checked with `--pass verify`, which doesn't
+# link. Every other example must have a .gitignore entry for its binary.
 #
 # Args (passed with -D): PONYC, EXAMPLES (the examples directory), WORKDIR (the
 # output directory to run ponyc from), PONY_SSL_FLAG (the SSL -D flag for the
@@ -29,9 +30,7 @@ if(PONY_SSL_LIB_DIR AND NOT "${PONY_SSL_LIB_DIR}" STREQUAL "")
     set(ENV{PONYPATH} "$ENV{PONYPATH}${_sep}${PONY_SSL_LIB_DIR}")
 endif()
 
-# Every .pony file's directory is a package to compile. This globs
-# examples/*/* (files at least one level below examples/), so a .pony sitting
-# directly in examples/ is not a package and is skipped below.
+# Every directory with .pony files, except examples/ itself, is a package.
 file(GLOB_RECURSE _pony_files "${EXAMPLES}/*.pony")
 set(_dirs "")
 foreach(_f ${_pony_files})
@@ -43,6 +42,18 @@ list(SORT _dirs)
 
 foreach(_d ${_dirs})
     if(_d STREQUAL "${EXAMPLES}")
+        continue()
+    endif()
+    set(_in_example FALSE)
+    get_filename_component(_parent "${_d}" DIRECTORY)
+    while(NOT _parent STREQUAL "${EXAMPLES}")
+        if(_parent IN_LIST _dirs)
+            set(_in_example TRUE)
+            break()
+        endif()
+        get_filename_component(_parent "${_parent}" DIRECTORY)
+    endwhile()
+    if(_in_example)
         continue()
     endif()
     file(RELATIVE_PATH _rel "${EXAMPLES}" "${_d}")

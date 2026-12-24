@@ -4390,7 +4390,7 @@ When a default argument declared a local with the same name as a local in the ca
 
 ## Fix ponyc writing through a link at some of its output file names
 
-ponyc writes some files under names that anyone can predict: the LLVM bitcode and LLVM IR files in the output directory, the C header for a package with `\c_api\` types, the temporary file beside the `--pass-timings-json` path, and, on 32-bit targets, the linker arguments file. ponyc opened each of these names and truncated what was there. If another local user who can write to that directory had put a symlink or a hard link at one of those names, ponyc overwrote the file that the link points to, with your permissions.
+ponyc writes some files under names that anyone can predict: the LLVM bitcode and LLVM IR files in the output directory, the C headers for `\c_api\` types, the temporary file beside the `--pass-timings-json` path, and, on 32-bit targets, the linker arguments file. ponyc opened each of these names and truncated what was there. If another local user who can write to that directory had put a symlink or a hard link at one of those names, ponyc overwrote the file that the link points to, with your permissions.
 
 Now ponyc removes whatever is at the name and creates a new file. It never writes through a link. If ponyc can't remove what is at the name, the build fails and the error says why. If you put a symlink at one of these names on purpose, so that ponyc writes the file somewhere else, ponyc now replaces the symlink with a regular file.
 
@@ -4429,7 +4429,7 @@ Subtype checks of `C[A]` inside that method went wrong the same way, and so did 
 
 ## Fix ponyc not reporting a failed write of a C export header
 
-When a package has `\c_api\` types, ponyc writes a C header for it. If writing that header failed, for example because the disk was full, ponyc didn't notice. The build carried on with a partial header, and any error came later with a message that didn't point at the header. Now the build stops with an error that names the header and, when the system reports one, the reason. ponyc also removes the partial header.
+ponyc writes C headers for `\c_api\` types. If writing one failed, for example because the disk was full, ponyc didn't notice. The build carried on with a partial header, and any error came later with a message that didn't point at the header. Now the build stops with an error that names the header and, when the system reports one, the reason. ponyc also removes the partial header.
 
 ## Fix ponyc deleting files outside the output directory on macOS
 
@@ -11464,7 +11464,7 @@ primitive \c_api\ Math
 
 Here `Math_val_add_www(6, 7)` in C called `add` instead of `val_add_www`, and with the wrong arguments, so the result was a garbage number. There was no error or warning. C now calls `val_add_www`.
 
-The internal names of the methods of `\c_api\` types look different because of this. There's now a `$` after the name of the type, so `Math_val_add_www` is `Math$val_add_www`. You can see these names in a debugger, for example. The names that C code uses are the same as before.
+The internal names of the methods of `\c_api\` types look different because of this. There's now a `$` after the name of the type, so `Math_val_add_www` is `Math$val_add_www`. You can see these names in a debugger, for example.
 
 ## Fix rejection of valid generic calls that need a concrete type argument
 
@@ -12212,37 +12212,29 @@ The same crash happened with `iftype T <: (U8, U8)`, and when the constraint was
 
 ## Reject two packages with the same C names
 
-C code calls the methods of a `\c_api\` type through a generated header. The names of the header and its functions start with the name that the package is used by. If a program used two different packages with `\c_api\` types by the same name, for example `a/util` and `b/util`, the compiler accepted it. But it kept the header of only one of the packages, and a call from C could run the function of the other one.
+C code calls the methods of a `\c_api\` type through a generated header. The names of the header and its functions contain the name that the package is used by. If a program used two different packages with `\c_api\` types by the same name, for example `a/util` and `b/util`, the compiler accepted it. But it kept the header of only one of the packages, and a call from C could run the function of the other one.
 
-The compiler now reports an error at each later `use`, even if no C code calls the functions. To fix it, use one of the packages by a different name.
+If one package has C files and uses both, the compiler now reports an error at the later `use`. To fix it, use one of the packages by a different name.
 
 Before:
 
 ```pony
-// main.pony
 use "a/util"
-use "sub"
-
-// sub/sub.pony
-use "../b/util"
+use "b/util"
 ```
 
 After:
 
 ```pony
-// main.pony
 use "a/util"
-use "sub"
-
-// sub/sub.pony
-use b_util = "../b/util"
+use b_util = "b/util"
 ```
 
-Change the C code for the renamed package too. It has to include `b_util_export.h` and call the functions that start with `b_util_`. If it still includes `util_export.h`, it gets the functions of the other package.
+The names for a package that you use now start with `p_`. Change the C code for the renamed package too. It has to include `p_b_util_export.h` and call the functions that start with `p_b_util_`.
 
-It's also an error if a function of both packages gets the same name in C. Characters that aren't valid in a C name become underscores, so the functions of `a-b` and `a_b` both start with `a_b_`. If both packages export a primitive named `Calc`, that's always an error, because every primitive has `eq` and `ne`.
+Characters that aren't valid in a C name become underscores, so `a-b` and `a_b` have the same header too. It's also an error if the names of two headers differ only in case, or if a function of both packages gets the same name in C. Two methods of one package can also get the same C name if you use that package by two names. To fix any of these errors, change the name in one `use`.
 
-The program's own header is named after the program, and its functions start with the name of the type. A package can't have the same header name or the same C function as the program either. For the header, you can also give the program a different name with `--bin-name`. If both `use`s are in packages you don't control, one of those packages has to change.
+Two packages can each use a different package called `util`. Each package that has C files gets a header for the `util` that it uses.
 
 ## Fix slow compilation of nested type aliases that repeat an alias in an intersection
 
@@ -13310,7 +13302,7 @@ actor Main
 
 ## Fix C code calling the wrong function instead of a `\c_api\` method
 
-C code calls a method of a `\c_api\` type by a name such as `Math_add`, with the name you use the package by in front if the type is in a package that the program uses. If `ponyc` used the same name internally for something else in the program, C got that instead. In this program, `ponyc` had its own function called `P_box_go_Lib_f_ww`, for the method `go_Lib_f` of `P`:
+C code called a method of a `\c_api\` type by a name such as `Math_add`. If the type was in a package that the program uses, the name you used the package by was in front. If `ponyc` used the same name internally for something else in the program, C got that instead. In this program, `ponyc` had its own function called `P_box_go_Lib_f_ww`, for the method `go_Lib_f` of `P`:
 
 ```pony
 // main.pony
@@ -13328,9 +13320,9 @@ primitive \c_api\ Lib
   fun f_ww(x: I64): I64 => x + 1
 ```
 
-A C call to `P_box_go_Lib_f_ww` ran `go_Lib_f` with the wrong arguments. In other programs, the names of internal functions and tables for things like garbage collection were the problem, and the program crashed or didn't link. C now calls the method.
+A C call to `P_box_go_Lib_f_ww` ran `go_Lib_f` with the wrong arguments. In other programs, the names of internal functions and tables for things like garbage collection were the problem, and the program crashed or didn't link. C now calls the method, and its name in C is now `p_P_box_go_Lib_f_ww`, because the names for a package that you use start with `p_`.
 
-The internal names look different because of this. Every name that starts with a type now has a `$` after that type, so `Main_tag_create_aoo` is `Main$tag_create_aoo`. You can see these names in a debugger or a profiler, for example, and in the errors for `\noalloc\` methods. If you use one in a sanitizer suppressions file, write `*` for each `$`, because a `$` ends a pattern there. The names that C code uses are the same as before.
+The internal names look different because of this. Every name that starts with a type now has a `$` after that type, so `Main_tag_create_aoo` is `Main$tag_create_aoo`. You can see these names in a debugger or a profiler, for example, and in the errors for `\noalloc\` methods. If you use one in a sanitizer suppressions file, write `*` for each `$`, because a `$` ends a pattern there.
 
 One name can't change, because the runtime uses it: `Main_runtime_override_defaults_oo`. If `Main` is a `\c_api\` actor with an exported method called `runtime_override_defaults_oo`, C would call that method by the same name, so you now get an error. Give the method a different name.
 

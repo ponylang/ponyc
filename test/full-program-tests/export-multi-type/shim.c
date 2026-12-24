@@ -1,4 +1,4 @@
-#include "export-multi-type_export.h"
+#include "export.h"
 
 // Generic method 'identity' should NOT be exported.
 // If it were, this would cause a duplicate symbol link error.

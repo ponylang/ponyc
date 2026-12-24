@@ -2,6 +2,7 @@
 #define PONY_COMMON_CREATE_FILE_H
 
 #include <platform.h>
+#include <stdbool.h>
 #include <stdio.h>
 
 PONY_EXTERN_C_BEGIN
@@ -31,6 +32,22 @@ int ponyint_create_file_fd(const char* path, int perm, pony_create_mode_t mode);
 /** As ponyint_create_file_fd, but returns a stream, or NULL with errno set.
  */
 FILE* ponyint_create_file(const char* path, int perm, pony_create_mode_t mode);
+
+/** Create the directory at path for output files. Its parent has to exist.
+ *
+ * A directory that's already at path stays, with what's in it. On POSIX, its
+ * owner has to be this user, or the owner of the parent directory, who can
+ * replace what's in the parent anyway. Any other owner is an error, because the
+ * directory could have any files in it. On Windows, the owner isn't checked.
+ *
+ * Anything else at path is removed first, such as a symlink to a directory, so
+ * files aren't written through a link that another user put at a predictable
+ * name. A change to path after the call isn't detected.
+ *
+ * Returns false with errno set if it fails. errno is EEXIST for a directory
+ * with another owner.
+ */
+bool ponyint_create_dir(const char* path);
 
 PONY_EXTERN_C_END
 

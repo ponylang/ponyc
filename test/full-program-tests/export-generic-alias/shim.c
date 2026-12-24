@@ -1,4 +1,4 @@
-#include "export-generic-alias_export.h"
+#include "export.h"
 
 int64_t call_get(void* b)
 {

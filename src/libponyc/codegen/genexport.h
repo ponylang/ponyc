@@ -7,38 +7,46 @@
 
 PONY_EXTERN_C_BEGIN
 
-/** Generate C headers for all exported types in the program. */
-bool genexport_header(ast_t* program, pass_opt_t* opt);
+/** A method that C code can call. */
+typedef struct c_export_t
+{
+  /// The name of the \c_api\ declaration, which can be a type alias.
+  const char* type_name;
+  const char* method_name;
 
-/** Return true if the module contains any types with the \c_api\ annotation. */
-bool module_has_exports(ast_t* module, pass_opt_t* opt);
+  /// The type that the \c_api\ declaration is for, never an alias.
+  ast_t* type;
 
-/** Replace characters not valid in a C identifier with underscores, in place. */
-void sanitize_c_name(char* name);
+  /// The member of the type's definition that the method comes from.
+  ast_t* member;
 
-/** Return the name of the C function for the method `method` of the exported
- *  type `type`, from the string table. `prefix` is what the names of the
- *  package's functions start with, or "" for the program's own package. */
-const char* export_c_name(const char* prefix, const char* type,
-  const char* method, pass_opt_t* opt);
+  /// The method, for a receiver with the method's own capability.
+  deferred_reification_t* fun;
+} c_export_t;
 
-/** Extract the C-facing name from a use statement (alias or path basename). */
-const char* resolve_use_name(ast_t* use_node);
-
-/** Return the type that a \c_api\ class, primitive, struct, actor or type alias
- *  names, looking through an alias of an alias. Return NULL if an alias isn't
- *  for a single named type. An alias can name a type that can't be exported,
- *  such as a trait. The caller frees the result with ast_free_unattached. */
-ast_t* export_type(ast_t* node, pass_opt_t* opt);
-
-/** Return the method to export for a member of the definition of the exported
- *  type `type`, for a receiver with the method's own capability. Return NULL if
- *  the member isn't exported. An exported method is public, non-bare,
- *  non-generic and non-partial, and each type in its signature has a C type.
- *  `type` has to outlive the result. The caller frees the result with
- *  deferred_reify_free. */
-deferred_reification_t* export_method(ast_t* type, ast_t* member,
+/** `method`, and what it points to, are only valid during the call. */
+typedef void (*c_export_fn)(const c_export_t* method, void* arg,
   pass_opt_t* opt);
+
+/** Call `fn` for each method that the \c_api\ declarations of a package export.
+ * That's each `fun` that is public, non-bare, non-generic and non-partial, and
+ * has a C type for each type in its signature.
+ */
+void genexport_each(ast_t* module, c_export_fn fn, void* arg, pass_opt_t* opt);
+
+/** Write the C headers for the \c_api\ types of a program.
+ *
+ * A package with C files gets a directory of headers. export.h is for its own
+ * exports, and there's a p_<name>_export.h for each name by which it uses a
+ * package with exports. The program's own exports also get a header in the
+ * output directory, for C code that ponyc doesn't compile.
+ *
+ * Reports an error and returns false if a declaration can't be exported, if
+ * names in the headers of one package clash, or if a header can't be written.
+ * If a declaration can't be exported, it writes no headers, and
+ * headers from an earlier compile stay.
+ */
+bool genexport_header(ast_t* program, pass_opt_t* opt);
 
 PONY_EXTERN_C_END
 

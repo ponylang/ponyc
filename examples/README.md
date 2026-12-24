@@ -276,6 +276,10 @@ Hashes data in chunks using the streaming `Digest` API. Creates a `Digest.sha256
 
 Calls C code that `ponyc` compiles itself: a `.c` shim placed next to the `.pony` files is discovered, compiled with the embedded clang, and linked into the program — no separate C build step or `use "lib:..."` directive. Demonstrates the `cdefine:` and `cincludedir:` use schemes for setting C preprocessor macros and include search paths per module. Start here if you're new to calling C from Pony.
 
+### [cshim-export](c-ffi/cshim-export/)
+
+Calls Pony methods from C code that `ponyc` compiles. Marks a class in the program and one in a package with `\c_api\`, and includes the `export.h` and `p_geo_export.h` headers that `ponyc` writes for them.
+
 ### [ffi-callbacks](c-ffi/ffi-callbacks/)
 
 Passes Pony functions as callbacks to C code using three mechanisms: bare functions with `@` annotation, bare lambdas with `@{...}` syntax, and partial application with the `~` operator. Each mechanism requires compiling and linking a companion C library.

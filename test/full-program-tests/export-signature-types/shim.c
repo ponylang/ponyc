@@ -1,4 +1,4 @@
-#include "export-signature-types_export.h"
+#include "export.h"
 
 // ponyc must not export these: a tuple is in their signature.
 uint8_t Types_takes_pair(void* x) { (void)x; return 0; }
