@@ -793,6 +793,10 @@ class \nodoc\ iso _ExportsBasicTest is UnitTest
     session.dispose()
 
 class \nodoc\ iso _ExportsPrivateFilterTest is UnitTest
+  """
+  Private types aren't exported, and neither are the types that the compiler
+  makes for the object literals in the fixture.
+  """
   fun name(): String => "exports/private_filter"
 
   fun apply(h: TestHelper) =>
@@ -810,6 +814,10 @@ class \nodoc\ iso _ExportsPrivateFilterTest is UnitTest
         h.fail("private type '_PrivateHelper' should not appear in exports")
       | None =>
         h.assert_true(true)
+      end
+      for entry in result.entries.values() do
+        h.assert_false(
+          entry.name.at("$"), entry.name + " should not appear in exports")
       end
     | let err: String val =>
       h.fail("exports query failed: " + err)

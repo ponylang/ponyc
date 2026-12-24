@@ -95,7 +95,10 @@ primitive ExportsQuery
             match id_node.token_value()
             | let n: String val =>
               try
-                if n(0)? != '_' then
+                // `_` is a private type. `$` is a type that the compiler made,
+                // such as one for an object literal or a lambda.
+                let first = n(0)?
+                if (first != '_') and (first != '$') then
                   let doc = _docstring(ast)
                   entries.push(ExportEntry(n, kind, doc))
                 end
