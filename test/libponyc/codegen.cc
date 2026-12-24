@@ -9000,6 +9000,252 @@ TEST_F(CodegenTest, TraceHolderWithDifferingTypeArgsTestsEachMember)
     (uint64_t)PONY_TRACE_OPAQUE), foo_modes.end());
 }
 
+TEST_F(CodegenTest, TraceUsesEveryFormOfATypeUnlessTheyConflict)
+{
+  // C[X iso] and C[X iso^] are one type at run time.
+  struct
+  {
+    const char* first;
+    const char* holder;
+    bool traces_fields;
+  } tests[] = {
+    // Only C[X iso^] is a T[X iso^], and nothing holds a C[X iso].
+    {"C[X iso]", "(Other tag | T[X iso^] box)", true},
+    {"C[X iso^]", "(Other tag | T[X iso^] box)", true},
+    // The holder can hold another actor's C[X iso] as a tag. The first form
+    // decides.
+    {"C[X iso]", "(U[X iso] tag | T[X iso^] box)", false},
+    {"C[X iso^]", "(U[X iso] tag | T[X iso^] box)", true},
+    // Neither form can be read.
+    {"C[X iso]", "(Other val | T[X iso^] tag)", false}};
+
+  for(auto& test : tests)
+  {
+    SCOPED_TRACE(std::string(test.first) + " in " + test.holder);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "class X\n"
+      "trait T[A]\n"
+      "trait U[A]\n"
+      "class Other\n"
+      "class C[A] is (T[A] & U[A])\n"
+      "  var s: String ref = String\n"
+      "class First\n"
+      "  var c: (") + test.first + " | None) = None\n"
+      "class Second\n"
+      "  var c: (C[X iso] | C[X iso^] | None) = None\n"
+      "class Hold\n"
+      "  var x: " + test.holder + "\n"
+      "  new create(x': C[X iso^] ref) => x = x'\n"
+      "actor Main\n"
+      "  var a: First = First\n"
+      "  var b: Second = Second\n"
+      "  new create(env: Env) =>\n"
+      "    Hold(C[X iso^])\n";
+
+    TEST_COMPILE(src.c_str());
+
+    auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold$Trace");
+    ASSERT_NE(fn, nullptr);
+    auto modes = trace_modes(fn);
+    EXPECT_EQ(std::find(modes.begin(), modes.end(),
+      (uint64_t)PONY_TRACE_MUTABLE) != modes.end(), test.traces_fields);
+  }
+}
+
+// The number of cases for the type id in the switches in fn.
+static size_t switch_cases(llvm::Function* fn, uint32_t type_id)
+{
+  size_t cases = 0;
+
+  for(auto& block : *fn)
+  {
+    if(auto* sw = llvm::dyn_cast<llvm::SwitchInst>(block.getTerminator()))
+    {
+      for(auto& c : sw->cases())
+      {
+        if(c.getCaseValue()->getZExtValue() == type_id)
+          cases++;
+      }
+    }
+  }
+
+  return cases;
+}
+
+TEST_F(CodegenTest, TraceSkipsAMemberThatOnlyAConflictingFormFits)
+{
+  // Hold can hold another actor's C[X iso] as a tag. It matches T at run time,
+  // because C[X iso^] is a T[X iso^]. There's a case for it that leaves the
+  // trace as T.
+  const char* src =
+    "class X\n"
+    "trait T[A]\n"
+    "class C[A] is T[A]\n"
+    "  var s: String ref = String\n"
+    "class Hold\n"
+    "  var c: (C[X iso] tag | T[X iso^] box)\n"
+    "  new create(c': C[X iso] tag) => c = c'\n"
+    "actor Main\n"
+    "  var a: (C[X iso] | None) = None\n"
+    "  var b: (C[X iso^] | None) = None\n"
+    "  new create(env: Env) =>\n"
+    "    Hold(C[X iso])\n";
+
+  TEST_COMPILE(src);
+
+  reach_type_t* t = reach_type_name(compile->reach, "C_X_iso", &opt);
+  ASSERT_NE(t, nullptr);
+
+  auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold$Trace");
+  ASSERT_NE(fn, nullptr);
+  EXPECT_EQ(switch_cases(fn, t->type_id), 1u);
+}
+
+static const char* const conflicting_forms_source =
+  "class X\n"
+  "class Other\n"
+  "trait T0[A, B]\n"
+  "trait T1[A, B]\n"
+  "class C[A, B] is (T0[A, B] & T1[A, B])\n"
+  "  var s: String ref = String\n"
+  "class First\n";
+
+TEST_F(CodegenTest, TraceChecksTheOtherFormsOfAGenericHolder)
+{
+  // The trace is made for Hold[X iso], which can't hold a C[X iso^, X iso]. A
+  // Hold[X iso^] can hold another actor's as a tag.
+  struct
+  {
+    const char* first;
+    const char* box;
+  } tests[] = {
+    {"  var c: (C[X iso^, X iso] | None) = None\n"
+     "  var t: (T1[X iso^, X iso] | None) = None\n", "T1[X iso^, X iso^]"},
+    // Only a holder with one of its two ^ has the conflict.
+    {"  var c: (C[X iso, X iso^] | None) = None\n", "T1[X iso^, X iso]"}};
+
+  for(auto& test : tests)
+  {
+    SCOPED_TRACE(test.box);
+    TearDown();
+    SetUp();
+
+    std::string holder = std::string("(T0[A, X iso] tag | ") + test.box +
+      " box)";
+    std::string src = std::string(conflicting_forms_source) + test.first +
+      "  var h: (Hold[X iso] | None) = None\n"
+      "class Hold[A]\n"
+      "  var h: " + holder + "\n"
+      "  new create(h': " + holder + ") => h = h'\n"
+      "actor Main\n"
+      "  var a: First = First\n"
+      "  new create(env: Env) =>\n"
+      "    let c: C[X iso^, X iso] tag = C[X iso^, X iso]\n"
+      "    Hold[X iso^](c)\n";
+
+    TEST_COMPILE(src.c_str());
+
+    reach_type_t* t = reach_type_name(compile->reach, "C_X_iso_X_iso", &opt);
+    ASSERT_NE(t, nullptr);
+
+    auto* fn = only_holder_trace(*llvm::unwrap(compile->module),
+      "Hold_X_iso$Trace");
+    ASSERT_NE(fn, nullptr);
+    auto modes = trace_modes(fn);
+
+    // Either no member is traced as mutable, or there's a case for C that
+    // leaves that trace.
+    EXPECT_TRUE((std::find(modes.begin(), modes.end(),
+      (uint64_t)PONY_TRACE_MUTABLE) == modes.end()) ||
+      (switch_cases(fn, t->type_id) == 1));
+  }
+}
+
+TEST_F(CodegenTest, TraceSkipsAMemberThatAnotherFormFits)
+{
+  // Hold can hold another actor's object as a tag. It matches T1 at run time
+  // only because of a type that Hold can't hold, or that needs another trace.
+  // So there's a case for it that leaves the trace as T1.
+  struct
+  {
+    const char* first;
+    const char* holder;
+    const char* object;
+  } tests[] = {
+    {"  var t: (T1[X iso^, X iso] | None) = None\n"
+     "  var u: (T1[X iso, X iso] | None) = None\n",
+     "(C[X iso, X iso] tag | T1[X iso^, X iso] box)", "C[X iso, X iso]"},
+    {"  var c: (C[X iso^, X iso] | None) = None\n"
+     "  var t: (T1[X iso, X iso] | None) = None\n",
+     "(T0[X iso, X iso] tag | T1[X iso^, X iso] box)", "C[X iso, X iso]"}};
+
+  for(auto& test : tests)
+  {
+    SCOPED_TRACE(test.holder);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(conflicting_forms_source) + test.first +
+      "class Hold\n"
+      "  var h: " + test.holder + "\n"
+      "  new create(h': " + test.object + " tag) => h = h'\n"
+      "actor Main\n"
+      "  var a: First = First\n"
+      "  new create(env: Env) =>\n"
+      "    Hold(" + test.object + ")\n";
+
+    TEST_COMPILE(src.c_str());
+
+    reach_type_t* t = reach_type_name(compile->reach, "C_X_iso_X_iso", &opt);
+    ASSERT_NE(t, nullptr);
+
+    auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold$Trace");
+    ASSERT_NE(fn, nullptr);
+    EXPECT_EQ(switch_cases(fn, t->type_id), 1u);
+  }
+}
+
+TEST_F(CodegenTest, TraceOfATupleDoesNotCombineItsForms)
+{
+  // The first element of a (C[X iso^, X iso] tag, Other iso) can be another
+  // actor's object. That of a (C[X iso, X iso] tag, Other iso) can be read. So
+  // naming the second tuple mustn't change the trace.
+  std::vector<uint64_t> modes[2];
+
+  for(int i = 0; i < 2; i++)
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(conflicting_forms_source) +
+      "  var b: ((C[X iso^, X iso] tag, Other iso) | None) = None\n" +
+      ((i == 0) ? "" :
+        "  var a: ((C[X iso, X iso] tag, Other iso) | None) = None\n") +
+      "  var c: (C[X iso, X iso] tag | None) = None\n"
+      "trait T2\n"
+      "class Hold\n"
+      "  var h: ((T0[X iso^, X iso] tag, Other iso) | T2 tag | Any iso)\n"
+      "  new create(h': ((T0[X iso^, X iso] tag, Other iso) | T2 tag | "
+        "Any iso)) => h = consume h'\n"
+      "actor Main\n"
+      "  var a: First = First\n"
+      "  new create(env: Env) =>\n"
+      "    let c: C[X iso^, X iso] tag = C[X iso^, X iso]\n"
+      "    Hold((c, recover iso Other end))\n";
+
+    TEST_COMPILE(src.c_str());
+
+    auto* fn = only_holder_trace(*llvm::unwrap(compile->module), "Hold$Trace");
+    ASSERT_NE(fn, nullptr);
+    modes[i] = trace_modes(fn);
+  }
+
+  EXPECT_EQ(modes[0], modes[1]);
+}
+
 // In a program where only H is used with type arguments that differ only in
 // ephemerality (H[String iso] and H[String iso^]), a holder with no H member
 // is still traced by testing each member in turn. Its members are interfaces that only H provides. Testing each member

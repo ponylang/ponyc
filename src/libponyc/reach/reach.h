@@ -145,6 +145,13 @@ struct reach_param_t
   token_id cap;
 };
 
+typedef struct reach_spelling_t
+{
+  ast_t* ast;
+  const char* written_name;
+  struct reach_spelling_t* next;
+} reach_spelling_t;
+
 struct reach_type_t
 {
   const char* name;
@@ -158,6 +165,11 @@ struct reach_type_t
   ast_t* ast_plain;
   ast_t* ast_ephemeral;
 
+  // The other types that reach found in the program and that have this reach
+  // type. It doesn't find those in the second of two methods that have one
+  // name, because it visits only the first.
+  reach_spelling_t* spellings;
+
   token_id underlying;
 
   reach_method_names_t methods;
@@ -170,8 +182,12 @@ struct reach_type_t
   // For a concrete type, the types in `subtypes` that a match accepts its
   // objects as. The others are supertypes only for calls. They are there
   // because a type that differs in ^ from this one, or from the supertype, has
-  // the same reach type.
+  // the same reach type, and reach didn't find that type.
   reach_type_cache_t match_supertypes;
+
+  // The types in `match_supertypes` that are there only because of `spellings`,
+  // of this type or of the supertype: `ast` isn't a subtype of their `ast`.
+  reach_type_cache_t spelling_supertypes;
 
   uint32_t type_id;
   uint32_t vtable_size;
@@ -283,6 +299,11 @@ reach_type_t* reach_type(reach_t* r, ast_t* type, pass_opt_t* opt);
  */
 bool reach_type_over_limit(ast_t* type);
 
+/** A copy of type with the ephemerality eph on each `iso` and `trn` type inside
+ * it, or NULL if that's type itself.
+ */
+ast_t* reach_with_inner_ephemerality(ast_t* type, token_id eph);
+
 /** Returns whether the nominal types a and b are the same nominal type: they
  * have the same reach type, or reach types that are linked by next_same, such
  * as S[(A | B)] and S[(B | A)], or the same definition and equivalent type
@@ -338,6 +359,10 @@ bool reach_has_subtype(reach_type_t* abstract, reach_type_t* concrete);
 
 /// Returns whether a match on `abstract` accepts an object of `concrete`.
 bool reach_matches(reach_type_t* abstract, reach_type_t* concrete);
+
+/// Returns whether reach_matches is true only because the program uses other
+/// types that have the reach types `abstract` and `concrete`.
+bool reach_matches_by_spelling(reach_type_t* abstract, reach_type_t* concrete);
 
 /** The reach type whose instance a primitive has. Reach types that are the same
  * type share one instance, so `is` is true for them.
