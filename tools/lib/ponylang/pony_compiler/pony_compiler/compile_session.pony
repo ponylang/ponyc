@@ -108,7 +108,9 @@ class CompileSession
   fun box is_sendable(type_ast: AST box): Bool =>
     """
     True when the given type is sendable (iso, val, or tag).
-    Handles nominal, union, intersection, tuple, and arrow types.
+    Handles nominal, union, intersection, tuple, and arrow types. Returns
+    `false` for the type of an expression that has no value, such as
+    `let x = y` if nothing uses the result of the assignment.
     """
     if _disposed then return false end
     @sendable(type_ast.raw, _pass_opt)

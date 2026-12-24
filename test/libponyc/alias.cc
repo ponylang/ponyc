@@ -54,6 +54,19 @@ protected:
 };
 
 
+TEST_F(AliasTest, TypesWithoutCapabilityAreNotSendable)
+{
+  token_id ids[] = {TK_DONTCARETYPE, TK_COMPILE_INTRINSIC, TK_FUNTYPE,
+    TK_INFERTYPE, TK_ERRORTYPE};
+
+  for(token_id id : ids)
+  {
+    ast_t* type = ast_blank(id);
+    ASSERT_FALSE(sendable(type, &opt)) << ast_get_print(type);
+    ast_free_unattached(type);
+  }
+}
+
 // alias() of an arrow type K->A with a ref viewpoint aliases the right side,
 // producing K->(A!), and an iso or trn viewpoint is aliased as a whole,
 // (K->A)!. For viewpoints that are self-aliasing for every instantiation of

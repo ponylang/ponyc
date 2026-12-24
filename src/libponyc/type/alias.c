@@ -1462,6 +1462,8 @@ bool sendable(ast_t* type, pass_opt_t* opt)
     case TK_FUNTYPE:
     case TK_INFERTYPE:
     case TK_ERRORTYPE:
+    case TK_DONTCARETYPE:
+    case TK_COMPILE_INTRINSIC:
       return false;
 
     default: {}
