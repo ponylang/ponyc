@@ -1255,11 +1255,10 @@ bool loses_cap_when_aliased(pass_opt_t* opt, ast_t* type)
   return loses_cap_with_this(opt, type, this_caps(opt));
 }
 
-bool in_unsatisfiable_specialization(pass_opt_t* opt, ast_t* ast)
+// Whether no types can satisfy both `guard` and the iftypes around `ast`, which
+// is in the current method or field initializer.
+static bool guard_unsatisfiable_at(pass_opt_t* opt, ast_t* ast, ast_t* guard)
 {
-  if(opt->check.frame->method == NULL)
-    return false;
-
   ast_t** iftypes = NULL;
   size_t count = control_enclosing_iftypes(ast,
     opt->check.frame->method_body, &iftypes);
@@ -1280,8 +1279,7 @@ bool in_unsatisfiable_specialization(pass_opt_t* opt, ast_t* ast)
     }
   }
 
-  bool unsat = guard_with_clauses_unsatisfiable(
-    ast_childidx(opt->check.frame->method, 5), subs, sups, count, opt);
+  bool unsat = guard_with_clauses_unsatisfiable(guard, subs, sups, count, opt);
 
   if(count > 0)
   {
@@ -1291,6 +1289,13 @@ bool in_unsatisfiable_specialization(pass_opt_t* opt, ast_t* ast)
 
   control_free_iftypes(iftypes, count);
   return unsat;
+}
+
+bool in_unsatisfiable_specialization(pass_opt_t* opt, ast_t* ast)
+{
+  ast_t* method = opt->check.frame->method;
+  return (method != NULL) &&
+    guard_unsatisfiable_at(opt, ast, ast_childidx(method, 5));
 }
 
 // Sets the type of a reference to a local or parameter. When the reference is
@@ -1579,10 +1584,11 @@ static bool same_result_under_guard(addressof_check_t* c, ast_t* r_spec,
 
   for(size_t i = 0; ok && (i < guard_alt_count(guard)); i++)
   {
-    guard_conj_t* conj = guard_conj_make(guard_alt(guard, i), NULL, NULL, NULL,
-      NULL, opt);
+    ast_t* alt = guard_alt(guard, i);
+    guard_conj_t* conj = guard_conj_make(alt, NULL, NULL, NULL, NULL, opt);
 
-    if(guard_conj_unsatisfiable(conj, opt) != GUARD_REL_YES)
+    if((guard_conj_unsatisfiable(conj, opt) != GUARD_REL_YES) &&
+      !guard_unsatisfiable_at(opt, c->ast, alt))
     {
       guard_bounds_t* bounds = guard_conj_bounds(conj, opt);
       ast_t* a = ast_dup(spec_result);

@@ -48,7 +48,7 @@
  *    If multiple default bodies are provided for M then T.M is body ambiguous.
  *    If any types in T's provides list are body ambiguous for M then T.M is
  *    body ambiguous.
- *    An iftype specialization with AST_FLAG_COVERED_SHARED doesn't make one
+ *    An iftype specialization with AST_FLAG_CANT_RUN doesn't make one
  *    without that flag body ambiguous.
  * 4. Required body.
  *    If T is a concrete type then M must have a body. It is an error if it has
@@ -68,7 +68,7 @@
  * one, and the method is not body ambiguous, the data field is set to the type
  * the method's signature is written in, so the signature and its default
  * arguments are checked there. The same goes for every method with no body and
- * AST_FLAG_COVERED_SHARED, and for one with AST_FLAG_OVERRIDDEN_DEFAULT that is
+ * AST_FLAG_CANT_RUN, and for one with AST_FLAG_OVERRIDDEN_DEFAULT that is
  * not body ambiguous. Any other method with no body has the containing type.
  * After the expr pass, a trait or interface also has no body for a method that
  * it takes under two sets of type arguments (attach_body). The data field still
@@ -147,7 +147,7 @@ static method_source_t* deciding_source(ast_t* entity, ast_t* method)
 
 // The written method that `entity`'s `method` is, or NULL if a method has no
 // source. If two bodies conflict in a trait in between, it's that trait's
-// method, but with AST_FLAG_COVERED_SHARED there, it's the one that the first
+// method, but with AST_FLAG_CANT_RUN there, it's the one that the first
 // source leads to.
 static ast_t* written_method(ast_t* entity, ast_t* method)
 {
@@ -223,7 +223,7 @@ static void setup_local_methods(ast_t* ast)
 static bool can_lack_body(ast_t* method)
 {
   return (ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT) != 0) ||
-    (ast_checkflag(method, AST_FLAG_COVERED_SHARED) != 0);
+    (ast_checkflag(method, AST_FLAG_CANT_RUN) != 0);
 }
 
 static bool finish_method(ast_t* entity, ast_t* method, pass_opt_t* opt,
@@ -237,9 +237,9 @@ static bool finish_method(ast_t* entity, ast_t* method, pass_opt_t* opt,
   // takes its signature, default arguments included, as written there. The
   // signature is checked once, where it is written. A method that two traits
   // give different bodies has no single place it is written. One with
-  // AST_FLAG_COVERED_SHARED takes the signature from the first of them.
+  // AST_FLAG_CANT_RUN takes the signature from the first of them.
   if((body_donor == NULL) && (info->written_in != NULL) &&
-    (ast_checkflag(method, AST_FLAG_COVERED_SHARED) ||
+    (ast_checkflag(method, AST_FLAG_CANT_RUN) ||
       (((ast_id(entity) == TK_TRAIT) || (ast_id(entity) == TK_INTERFACE) ||
         ast_checkflag(method, AST_FLAG_OVERRIDDEN_DEFAULT)) &&
       !ast_checkflag(method, AST_FLAG_AMBIGUOUS))))
@@ -1822,11 +1822,11 @@ static bool merge_inherited_method(ast_t* entity, ast_t* existing_method,
 
   bool multiple_bodies = both_have_bodies && !same_body_source;
 
-  // The guards before this specialization cover it, so its body isn't a second
+  // This specialization isn't expected to run, so its body isn't a second
   // candidate.
   if((multiple_bodies || ast_checkflag(method, AST_FLAG_AMBIGUOUS)) &&
-    ast_checkflag(method, AST_FLAG_COVERED_SHARED) &&
-    !ast_checkflag(existing_method, AST_FLAG_COVERED_SHARED))
+    ast_checkflag(method, AST_FLAG_CANT_RUN) &&
+    !ast_checkflag(existing_method, AST_FLAG_CANT_RUN))
     return true;
 
   program_add_method_source(entity, existing_method, trait_ref, member,
@@ -3266,7 +3266,7 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   ast_t* written_in = (ast_t*)ast_data(method);
   const char* name = ast_name(ast_childidx(method, 1));
   written_source_t source = find_written_source(entity, method, opt);
-  bool covered = ast_checkflag(method, AST_FLAG_COVERED_SHARED) != 0;
+  bool cant_run = ast_checkflag(method, AST_FLAG_CANT_RUN) != 0;
   ast_t* member = source.member;
 
   if(member == NULL)
@@ -3299,7 +3299,7 @@ static bool attach_body(ast_t* entity, ast_t* method, astlist_t** reported,
   bool two_sets = !signature_only &&
     has_two_sets(entity, method, &found, opt);
 
-  if(two_sets && !covered && is_concrete_entity(entity))
+  if(two_sets && !cant_run && is_concrete_entity(entity))
   {
     if(astlist_find(*reported, written_in) == NULL)
     {
@@ -4307,9 +4307,9 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
       return PER_TRAIT_ERROR;
     }
 
-    // The trait's type arguments can differ here, so clear the flag and compare
-    // again.
-    ast_clearflag(r_spec, AST_FLAG_COVERED_SHARED);
+    // The trait's type arguments can differ here, so clear the flags and
+    // compare again.
+    ast_clearflag(r_spec, AST_FLAG_CANT_RUN);
 
     ast_t* guard = ast_childidx(r_spec, 5);
     iftype_eval_t e = guard_eval(guard, r_spec, opt);
@@ -4413,6 +4413,9 @@ static per_trait_status_t simplify_per_trait_member(ast_t* entity,
 
     if(covered)
       ast_setflag(r_spec, AST_FLAG_COVERED_SHARED);
+
+    if((e == IFTYPE_UNDECIDED) && guard_never_holds(r_spec, opt))
+      ast_setflag(r_spec, AST_FLAG_NEVER_HOLDS);
 
     // A specialization with AST_FLAG_COVERED_SHARED and no body doesn't take
     // the unguarded method's place, because the type would then have no default
@@ -4739,7 +4742,9 @@ static bool try_install_local_spec_match(ast_t* entity, const char* name,
       s = ast_sibling(s))
     {
       // The inherited guards before this one cover it, so a local
-      // specialization in its place couldn't run.
+      // specialization in its place couldn't run. One with AST_FLAG_NEVER_HOLDS
+      // doesn't run either, but its place matters: a comparison of two types
+      // doesn't find that the guard never holds.
       if(ast_checkflag(s, AST_FLAG_COVERED_SHARED))
         continue;
 
@@ -4774,9 +4779,11 @@ static bool try_install_local_spec_match(ast_t* entity, const char* name,
   return true;
 }
 
-// The next of a provided type's specializations, from `*index`, that can run
-// and has an undecided guard, or NULL. Moves `*index` past it. One whose guard
-// always holds stands in for the unguarded method.
+// The next of a provided type's specializations, from `*index`, that doesn't
+// have AST_FLAG_COVERED_SHARED and has an undecided guard, or NULL. Moves
+// `*index` past it. One whose guard always holds stands in for the unguarded
+// method. One with AST_FLAG_NEVER_HOLDS counts, because the same specialization
+// can have that flag in one provided type and not in another.
 static ast_t* next_undecided_spec(per_trait_result_t* r, size_t* index,
   pass_opt_t* opt)
 {
@@ -4803,7 +4810,7 @@ static bool provides_only_signature(per_trait_result_t* r)
 }
 
 // Two provided types that have the same method must have the same undecided
-// specializations of it that can run, in the same order. The first
+// specializations of it (see next_undecided_spec), in the same order. The first
 // specialization whose guard holds is the one that runs, so without this rule
 // the order of the provides list would select the body. Only a local unguarded
 // method with a local specialization replaces all of them. A provided type that

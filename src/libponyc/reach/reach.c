@@ -2363,15 +2363,17 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
       bool specialized = use_specialization(fun, opt);
       m->typeargs = fun->method_typeargs;
 
-      // In a concrete type, only a specialization with AST_FLAG_COVERED_SHARED
+      // In a concrete type, only a specialization with AST_FLAG_CANT_RUN
       // can lack a body. Only a type argument that isn't concrete, or one such
-      // as C iso^ (ponylang/ponyc#1931), selects it.
+      // as C iso^ (ponylang/ponyc#1931), selects one with
+      // AST_FLAG_COVERED_SHARED. Nothing should select one with
+      // AST_FLAG_NEVER_HOLDS.
       bool concrete = (t->underlying == TK_PRIMITIVE) ||
         (t->underlying == TK_STRUCT) || (t->underlying == TK_CLASS) ||
         (t->underlying == TK_ACTOR);
 
       if(specialized && concrete &&
-        ast_checkflag(fun->ast, AST_FLAG_COVERED_SHARED) &&
+        ast_checkflag(fun->ast, AST_FLAG_CANT_RUN) &&
         (ast_id(ast_childidx(fun->ast, 7)) == TK_NONE) &&
         (errors_get_count(opt->check.errors) == 0))
       {

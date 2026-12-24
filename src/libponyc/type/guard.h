@@ -123,9 +123,10 @@ void guard_strip_method_narrowings(ast_t* ast, ast_t* narrowing_owner);
  * Evaluate an iftype guard under four-valued semantics. When `narrowing_owner`
  * is non-NULL, it must be the owning method node (TK_FUN, TK_BE, or TK_NEW);
  * guard narrowings owned by it are ignored during evaluation. An `and` guard
- * is IFTYPE_FALSE when no type can satisfy all its clauses together, even
- * when each clause can hold alone. A guard whose clauses split into too many
- * parts is IFTYPE_INDETERMINATE.
+ * is IFTYPE_FALSE when clauses with the same left side can't hold together,
+ * even when each clause can hold alone. See guard_never_holds for clauses on
+ * different type parameters. A guard whose clauses split into too many parts is
+ * IFTYPE_INDETERMINATE.
  */
 iftype_eval_t guard_eval(ast_t* guard, ast_t* narrowing_owner,
   pass_opt_t* opt);
@@ -312,13 +313,33 @@ guard_rel_t guard_conjunction_unsatisfiable(ast_t** subs, ast_t** sups,
   size_t count, pass_opt_t* opt);
 
 /**
- * Whether, for every alternative of the simplified guard `guard` (NULL or
- * TK_NONE for an unguarded method), guard_conjunction_unsatisfiable reports
- * that the alternative's clauses and the `count` clauses `subs[i] <: sups[i]`
- * can't all hold. False when there are no clauses at all.
+ * Whether, for every alternative of `guard` (NULL or TK_NONE for no guard), the
+ * alternative's clauses and the `count` clauses `subs[i] <: sups[i]` can't all
+ * hold. The clauses are those of all the iftypes around a place in the method
+ * or the field initializer that is being checked.
+ *
+ * Unlike guard_conjunction_unsatisfiable, also uses the constraints of the type
+ * parameters, and what a clause on one type parameter says about another one:
+ * with `X: P`, `P <: U8` and `X <: String` can't both hold. It doesn't do that
+ * in an object literal or a lambda, or if one of the iftypes or the method's
+ * guard has a clause on `X!` or `X^` that can narrow X to a wrong bound
+ * (ponylang/ponyc#8008). False doesn't show that the clauses can all hold.
+ * False when there are no clauses at all.
+ *
+ * Don't use this or guard_never_holds to decide whether a value converts. When
+ * two types are compared, two type parameters can look like one
+ * (ponylang/ponyc#8200).
  */
 bool guard_with_clauses_unsatisfiable(ast_t* guard, ast_t** subs,
   ast_t** sups, size_t count, pass_opt_t* opt);
+
+/**
+ * Whether no type satisfies the guard of `method`, a specialization that a type
+ * inherits. Always uses the constraints and what a clause says about another
+ * type parameter, so it can be true for a guard that guard_eval finds
+ * undecided.
+ */
+bool guard_never_holds(ast_t* method, pass_opt_t* opt);
 
 /**
  * The number of alternatives of a simplified guard: the clauses of an `or`

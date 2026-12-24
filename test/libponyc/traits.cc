@@ -3092,6 +3092,126 @@ TEST_F(TraitsTest, GuardsThatDependOnEachOtherCantBeDecided)
     "cannot decide iftype specialization guard for method 'f'"));
 }
 
+TEST_F(TraitsTest, GuardsOfTwoMethodsUseTheTypeArgumentsInConstraints)
+{
+  // In Pair[B, A], X is a B. The clause for A says nothing about X and Y then,
+  // so a type can satisfy the guard, and Swapped's method gives a String.
+  for(const char* guard : {"B <: U8 and Y <: String",
+    "Y <: String and B <: U8"})
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "interface val Pair[A: Any val, B: Any val]\n"
+      "  fun pick[X: A, Y: X](): (U8 | String)\n"
+      "  fun pick[X: A, Y: X](): U8 iftype ") + guard + "\n"
+      "  fun swap(): Pair[B, A] => Swapped[B, A]\n"
+      "class val Swapped[A: Any val, B: Any val]\n"
+      "  fun pick[X: A, Y: X](): (U8 | String) => \"s\"\n"
+      "  fun swap(): Pair[B, A] => swap()\n";
+    SCOPED_TRACE(src);
+    const char* errs[] = {"function body isn't the result type", NULL};
+    DO(test_expected_errors(src.c_str(), "expr", errs));
+  }
+}
+
+TEST_F(TraitsTest, GuardsOfTwoMethodsComparedInsideOneOfThem)
+{
+  const char* programs[] = {
+    // The X in C[X, R] is the one of the method that the conversion is in. The
+    // clause on it says nothing about the X of the methods that are compared.
+    // With a String for X and a U8 for R, C's method gives a String.
+    "interface val T[P: Any val, R: Any val]\n"
+    "  fun f[X: P](): (U8 | String) =>\n"
+    "    let t: T[R, R] = C[X, R]\n"
+    "    U8(0)\n"
+    "  fun f[X: P](): U8 iftype P <: U8 => 1\n"
+    "class val C[Q: Any val, P: Any val]\n"
+    "  fun f[X: P](): (U8 | String) => \"d\"\n"
+    "  fun f[X: P](): String iftype Q <: String => \"s\"\n"
+    "  fun f[X: P](): U8 iftype P <: U8 => 2\n",
+
+    // The same goes for the X in T[X] and C[X], where h's X and Y are renamed
+    // for the comparison. With a U8 for the X of the method that the
+    // conversion is in, C2's method gives a String.
+    "interface val T2[W: Any val, Z: Any val]\n"
+    "  fun f(): (U8 | String)\n"
+    "  fun f(): U8 iftype Z <: String\n"
+    "class val C2[W: Any val, Z: Any val]\n"
+    "  fun f(): (U8 | String) => 0\n"
+    "  fun f(): String iftype W <: U8 => \"s\"\n"
+    "  fun f(): U8 iftype Z <: String => 1\n"
+    "interface val T[P: Any val]\n"
+    "  fun h[X: Any val, Y: X](): T2[P, Y] =>\n"
+    "    let t: T[X] = C[X]\n"
+    "    t.h[X, Y]()\n"
+    "class val C[P: Any val]\n"
+    "  fun h[X: Any val, Y: X](): C2[P, Y] => C2[P, Y]\n"};
+
+  for(const char* src : programs)
+  {
+    TearDown();
+    SetUp();
+    SCOPED_TRACE(src);
+    const char* errs[] = {"right side must be a subtype of left side", NULL};
+    DO(test_expected_errors(src, "expr", errs));
+  }
+}
+
+TEST_F(TraitsTest, GuardsOfNestedMethodComparisons)
+{
+  // To compare A1 with R, the compiler compares A2 with R and then K with R, in
+  // the results of f. In K[P, Y, U16], P is the X of A1's f and Y is the Y of
+  // A2's f, so nothing relates them. With a U8 for P and a String for Y, K's s
+  // gives an A1, and R's gives a String.
+  const char* src =
+    "interface val R\n"
+    "  fun f[X: Any val, Y: X](): R\n"
+    "  fun s(): String\n"
+    "primitive A1\n"
+    "  fun f[X: Any val, Y: X](): A2[X] => f[X, Y]()\n"
+    "  fun s(): String => \"a1\"\n"
+    "class val A2[P: Any val]\n"
+    "  fun f[X: Any val, Y: X](): K[P, Y, U16] => f[X, Y]()\n"
+    "  fun s(): String => \"a2\"\n"
+    "class val K[P: Any val, Q: Any val, Z: Any val]\n"
+    "  fun f[X: Any val, Y: X](): R => f[X, Y]()\n"
+    "  fun s(): Any val => None\n"
+    "  fun s(): A1 iftype P <: U8 and Q <: String => A1\n"
+    "  fun s(): String iftype Z <: U16 => \"k\"\n"
+    "primitive G\n"
+    "  fun g(a: A1): R => a\n";
+
+  const char* errs[] = {"function body isn't the result type", NULL};
+  DO(test_expected_errors(src, "expr", errs));
+}
+
+TEST_F(TraitsTest, SpecializationWithMoreClausesThanOneThatNeverHolds)
+{
+  // T's second guard says everything that the first one says, and the first one
+  // never holds. So C needs no body for either, also with a clause that gives P
+  // a bound that names a type parameter.
+  for(const char* clause : {"P <: Comparable[P] val", "P <: (Q | U8)"})
+  {
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "interface val Comparable[A: Any val]\n"
+      "  fun lt(a: A): Bool\n"
+      "trait T[P: Any val, S: Any val, Q: Any val]\n"
+      "  fun f[X: Array[P] val](): U8 => 0\n"
+      "  fun f[X: Array[P] val](): U8\n"
+      "    iftype P <: U8 and X <: Array[String] val\n"
+      "  fun f[X: Array[P] val](): U8\n"
+      "    iftype P <: S and X <: Array[String] val and ") + clause + "\n"
+      "class C[P: Any val, Q: Any val] is T[P, U8, Q]\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
 TEST_F(TraitsTest, GuardOnTypeParamAtOtherPositionDoesntCover)
 {
   // The type parameters of the two methods match by position, not by name. C's
@@ -8914,6 +9034,8 @@ TEST_F(TraitsTest, GuardClauseLimitsTheTypeArgumentsToCompare)
     {"Z: (C #any & (V val | V ref))", "C val, Z, Z, C val"},
     // Z can only be a C val.
     {"Z: (C #read & (V val | None)), Y: C #read", "C val, Y, Z, Y"},
+    // The second guard never holds, because Y's type argument has to be Z's.
+    {"Z: C #read, Y: Z", "(Y, Z), (C ref, C val), C ref, Z"},
     // The constraints of B1 to B7 name Z, but say nothing about the guards.
     // Their capabilities would give more combinations than the compiler
     // compares.
@@ -8925,10 +9047,9 @@ TEST_F(TraitsTest, GuardClauseLimitsTheTypeArgumentsToCompare)
   const char* not_covered[][2] = {
     // Nothing relates Z and W.
     {"Z: C #read, W: C #read", "C val, Z, W, C val"},
-    // The second guard never holds, because Y's type argument has to be Z's.
-    // Nothing covers a guard that never holds.
-    {"Z: C #read, Y: Z", "(Y, Z), (C ref, C val), C ref, Z"},
-    // The same, because Z can't have the capabilities of both M and N.
+    // The second guard never holds, because Z can't have the capabilities of
+    // both M and N. The compiler doesn't find that, and it doesn't find that
+    // the first guard covers the second one either. So K needs a body.
     {"Z: C #read, M: C ref, N: C val", "(M, N), (Z, Z), C ref, Z"},
     {"Z: C #read, M: C box, N: C val", "(M, N), (Z, Z), C box, Z"},
     {"Z: C #read, M: C val, N: C box", "(M, N), (Z, Z), C val, Z"},
@@ -10871,11 +10992,20 @@ TEST_F(TraitsTest, InheritedSpecializationHasItsBodyWhenItsGuardDiffers)
     {"[P: Any #any]", "[P]", "[X: P, Y: X]", "P <: U8 and Y <: X"},
     {"[P: E #read]", "[P]", "[X: P, Y: X]", "P <: E ref and Y <: X"},
 
-    // The clauses can't all hold.
-    {"[P: Any val]", "[P]", "[X: P]", "P <: U8 and X <: String"},
-    {"[P: E #read]", "[P]", "[X: P]", "P <: E box and X <: E val"},
+    // The clauses can't both hold, but the compiler doesn't find that. In C,
+    // the left side of the clause for P is an Array[P]. That isn't a bound on
+    // P.
     {"[P: Any val]", "[Array[P] val]", "[X: P]",
       "P <: Array[U8] val and X <: Array[String] val"},
+
+    // The clauses can all hold, if X and Y are an E iso. The bound on X! isn't
+    // a bound on X, so it isn't one on Y either.
+    {"", "", "[X: Any iso, Y: X]", "X! <: E tag and Y <: E iso"},
+
+    // The clauses can't all hold, but the compiler doesn't find that. The type
+    // parameter X, which has a bound that names P, is inside a union.
+    {"[P: Any val]", "[P]", "[X: Array[P] val, Z: (X | None)]",
+      "P <: U8 and Z <: Array[String] val"},
 
     // No type is a subtype of A's constraint in C.
     {"[P: Any val, Q: Any val]", "[(D, U8), (I, U8)]",
@@ -10906,6 +11036,367 @@ TEST_F(TraitsTest, InheritedSpecializationHasItsBodyWhenItsGuardDiffers)
     ast_t* spec = ast_childidx(f, 1);
     ASSERT_NE(TK_NONE, ast_id(ast_childidx(spec, 5)));
     ASSERT_EQ(TK_SEQ, ast_id(ast_childidx(spec, 7)));
+  }
+}
+
+TEST_F(TraitsTest, SpecializationThatNeverHoldsNeedsNoBody)
+{
+  // The clauses of each guard can't all hold, so C needs no body for that
+  // specialization. Comparing the clauses that have the same left side doesn't
+  // show it.
+  const char* programs[][4] = {
+    // X is a P.
+    {"[P: Any val]", "[P]", "[X: P]", "P <: U8 and X <: String"},
+    {"[P: Any val]", "[P]", "[X: P]", "X <: String and P <: U8"},
+    {"[P: Any val]", "[P]", "[X: P]", "P <: U8 and X! <: String"},
+    {"[P: Any val]", "[P]", "[X: P]", "(P, X) <: (U8, String)"},
+    {"[P: Any val]", "[P]", "[X: Array[P] val]",
+      "P <: U8 and X <: Array[String] val"},
+
+    // X's constraint also says something else about X.
+    {"[P: Any val]", "[P]", "[X: (P & String val)]", "P <: U8 and X <: P"},
+    {"[P: Any val]", "[P]", "[X: (P & String val)]",
+      "P <: U8 and X <: String"},
+
+    // X is an M and an N, and no clause names it.
+    {"", "", "[M: Any val, N: Any val, X: (M & N)]", "M <: U8 and N <: String"},
+    {"[M: Any val, N: Any val, X: (M & N)]", "[M, N, X]", "",
+      "M <: U8 and N <: String"},
+
+    // One of the bounds of P names P.
+    {"[P: Any val]", "[P]", "[X: Array[P] val]",
+      "P <: (U8 & Comparable[P] val) and X <: Array[String] val"},
+
+    // Y is a P through X, which no clause names.
+    {"[P: Any val]", "[P]", "[X: P, Y: X]", "P <: U8 and Y <: String"},
+    {"[P: Any val]", "[P]", "[X: P, Y: X]", "Y <: String and P <: U8"},
+    {"[P: Any val]", "[P]", "[X: P, Y: X, Z: Y]", "Z <: String and P <: U8"},
+
+    // A clause names another type parameter on its right side.
+    {"[P: Any val, Q: Any val]", "[P, Q]", "[X: P]",
+      "X <: Q and Q <: String and P <: U8"},
+
+    {"[P: Any val]", "[P]", "[X: P, Y: X]", "Y <: U8 and P <: Array[Y] val"},
+
+    // The order of the clauses doesn't matter.
+    {"[P: Any val, Q: Any val, S: Any val]", "[P, Q, S]", "[X: P]",
+      "X <: String and P <: Q and Q <: S and S <: U8"},
+    {"[P: Any val, Q: Any val, S: Any val]", "[P, Q, S]", "[X: P]",
+      "S <: U8 and Q <: S and P <: Q and X <: String"},
+
+    // The type arguments show it.
+    {"[P: Any val, Q: Any val]", "[P, String]", "[X: P]", "P <: U8 and X <: Q"},
+
+    // X has to be a P and a String.
+    {"[P: Any val]", "[P]", "[X: (P & String val)]", "P <: U8"},
+    {"", "", "[M: Any val, X: (M & String val)]", "M <: U8 or M <: U16"},
+    {"", "", "[M: Any val, X: M, Y: (X & String val)]", "M <: U8"},
+
+    // In C, the left side of the clause for Q is an Array[P].
+    {"[P: Any val, Q: Any val]", "[P, Array[P] val]", "[X: P]",
+      "P <: U8 and Q <: Array[String] val"},
+
+    // The capabilities have to be the same, and a U8 is never a box.
+    {"[P: Any #read, Q: Any #read]", "[P, P]", "[X: P]",
+      "P <: U8 and Q <: Any box"},
+    {"[P: E #read]", "[P]", "[X: P]", "P <: E box and X <: E val"}
+  };
+
+  for(size_t i = 0; i < (sizeof(programs) / sizeof(programs[0])); i++)
+  {
+    TearDown();
+    SetUp();
+
+    std::string tps = programs[i][0];
+    std::string method = std::string("  fun f") + programs[i][2] + "(): U8";
+    std::string src =
+      "interface val Comparable[A: Any val]\n"
+      "  fun lt(a: A): Bool\n"
+      "class E\n"
+
+      "trait T" + tps + "\n" +
+      method + " => 0\n" +
+      method + " iftype " + programs[i][3] + "\n"
+
+      "class C" + tps + " is T" + programs[i][1] + "\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+TEST_F(TraitsTest, SpecializationThatCanHoldNeedsABody)
+{
+  const char* programs[][4] = {
+    {"[P: Any val]", "[P]", "[X: P]", "P <: I val and X <: D"},
+    {"[P: Any val]", "[P]", "[X: P]", "X <: D and P <: I val"},
+    {"[P: Any val]", "[P]", "[X: P, Y: X]",
+      "Y <: D and P <: I val"},
+    {"[P: Any val]", "[P]", "[X: P]", "P <: (U8 | D) and X <: D"},
+    {"[P: Any val]", "[P]", "[X: Array[P] val]",
+      "P <: I val and X <: Array[D] val"},
+    {"[P: Any val]", "[P]", "[X: (P & D val)]", "P <: I val"},
+    {"[P: Any val, Q: Any val]", "[P, Array[P] val]", "[X: P]",
+      "P <: U8 and Q <: Array[U8] val"},
+
+    // One alternative can hold.
+    {"", "", "[M: Any val, X: (M & D val)]",
+      "M <: U8 or M <: I val"},
+    {"", "", "[M: Any val, X: (M & D val)]",
+      "M <: I val or M <: U8"},
+
+    // X and Y can be an E iso. The bound on X! isn't a bound on X, so it isn't
+    // one on Y either.
+    {"", "", "[X: Any iso, Y: X]", "X! <: E tag and Y <: E iso"},
+    {"", "", "[X: Any #any]", "X! <: E box and X <: E trn"}
+  };
+
+  for(size_t i = 0; i < (sizeof(programs) / sizeof(programs[0])); i++)
+  {
+    TearDown();
+    SetUp();
+
+    std::string tps = programs[i][0];
+    std::string method = std::string("  fun f") + programs[i][2] + "(): U8";
+    std::string src =
+      "trait val I\n"
+      "class val D is I\n"
+      "class E\n"
+
+      "trait T" + tps + "\n" +
+      method + " => 0\n" +
+      method + " iftype " + programs[i][3] + "\n"
+
+      "class C" + tps + " is T" + programs[i][1] + "\n";
+    SCOPED_TRACE(src);
+    const char* errs[] = {"no body found for method 'f'", NULL};
+    DO(test_expected_errors(src.c_str(), "verify", errs));
+  }
+}
+
+TEST_F(TraitsTest, SpecializationThatNeverHoldsFromSeveralTraits)
+{
+  const std::string traits =
+    "trait T[P: Any val]\n"
+    "  fun f[X: P](): U8 => 0\n"
+    "  fun f[X: P](): U8 iftype P <: U8 and X <: String => 1\n"
+    "trait U[P: Any val]\n"
+    "  fun f[X: P](): U8\n"
+    "  fun f[X: P](): U8 iftype P <: U8 and X <: String => 2\n";
+
+  // X has to be a String. In N, the guard has no clause that names X, because
+  // X <: P always holds.
+  const std::string direct =
+    "trait T[P: Any val, A: Any val]\n"
+    "  fun f[X: (P & String val)](): U8 => 0\n"
+    "  fun f[X: (P & String val)](): U8 iftype P <: U8 and X <: P => 1\n"
+    "trait N[P: Any val] is T[P, U8]\n"
+    "trait S[P: Any val]\n"
+    "  fun f[X: (P & String val)](): U8\n"
+    "  fun f[X: (P & String val)](): U8 iftype P <: U8\n"
+    "trait M[P: Any val] is (T[P, U8] & T[P, U16])\n"
+    "  fun f[X: (P & String val)](): U8 => 2\n";
+
+  const std::string programs[] = {
+    // Two bodies are no conflict.
+    traits + "class C[P: Any val] is (T[P] & U[P])\n",
+    traits + "class C[P: Any val] is (U[P] & T[P])\n",
+    traits + "trait M[P: Any val] is (T[P] & U[P])\n"
+      "class C[P: Any val] is M[P]\n",
+    traits + "class C[P: Any val] is (T[P] & U[P])\n"
+      "  fun f[X: P](): U8 => 3\n",
+
+    // The same specialization, on two paths.
+    direct + "class C[P: Any val] is (T[P, U8] & N[P])\n",
+    direct + "class C[P: Any val] is (N[P] & T[P, U8])\n",
+    direct + "class C[P: Any val] is (T[P, U8] & S[P])\n",
+    direct + "class C[P: Any val] is M[P]\n"};
+
+  for(const std::string& src : programs)
+  {
+    TearDown();
+    SetUp();
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "verify"));
+  }
+}
+
+TEST_F(TraitsTest, SpecializationThatNeverHoldsDoesntChangeSubtyping)
+{
+  // No type satisfies the guard in C, because X would have to be a U8 and a
+  // String. The comparison of C[M] with T doesn't find that, so C needs that
+  // specialization to be a T.
+  const char* programs[] = {
+    "interface val T[P: Any val, Q: Any val]\n"
+    "  fun f[X: P](): (U8 | String) => 0\n"
+    "  fun f[X: P](): U8 iftype P <: U8 and X <: Q => 1\n"
+    "class val C[P: Any val] is T[P, String]\n"
+    "primitive G\n"
+    "  fun g[M: Any val](): T[M, String] => C[M]\n",
+
+    "interface val T[A: Any val, B: Any val]\n"
+    "  fun f[X: B](): (U8 | String) => 0\n"
+    "  fun f[X: B](): U8 iftype A <: U8 and X <: String => 1\n"
+    "class val C[P: Any val] is T[P, P]\n"
+    "primitive G\n"
+    "  fun g[M: Any val](): T[M, M] => C[M]\n",
+
+    // C's own specialization takes the place of T's last one. In front of the
+    // other one, C wouldn't be a T, because the comparison of the two types
+    // doesn't find that the guard never holds.
+    "interface val T[A: Any val]\n"
+    "  fun f[X: A, Y: A](): (U8 | String) => 0\n"
+    "  fun f[X: A, Y: A](): String iftype Y <: U8 and X <: U8 => \"s\"\n"
+    "  fun f[X: A, Y: A](): U8 iftype X <: U8 and A <: String => 1\n"
+    "class val C[P: Any val] is T[P]\n"
+    "  fun f[X: P, Y: P](): U8 iftype X <: U8 and P <: String => 3\n"};
+
+  for(const char* src : programs)
+  {
+    TearDown();
+    SetUp();
+    SCOPED_TRACE(src);
+    DO(test_compile(src, "verify"));
+  }
+}
+
+TEST_F(TraitsTest, GuardWithClausesOnRelatedTypeParamsBoundedTime)
+{
+  // The bounds of X have a union for each clause, and in C, each of those names
+  // the same type parameter. The compiler must not try every combination of
+  // their members, because the number of combinations doubles with each clause.
+  std::string params = "A0: Any val";
+  std::string args = "P";
+  std::string clauses;
+  std::string types;
+
+  for(int i = 1; i < 30; i++)
+  {
+    std::string n = std::to_string(i);
+    types += "primitive D" + n + "\n";
+    params += ", A" + n + ": Any val";
+    args += ", P";
+    clauses += "X <: (A" + n + " | D" + n + ") and ";
+  }
+
+  std::string src = types +
+    "trait T[" + params + ", A30: Any val]\n"
+    "  fun f[X: (A0 | None)](): U8 => 0\n"
+    "  fun f[X: (A0 | None)](): U8 iftype " + clauses + "A30 <: (X | U8) => 1\n"
+    "class C[P: Any val] is T[" + args + ", P]\n";
+  DO(test_compile(src.c_str(), "verify"));
+
+  // Type arguments lead back to the type parameter that they bound.
+  const char* src2 =
+    "trait T[P: Any val]\n"
+    "  fun f[X: P](): U8 => 0\n"
+    "  fun f[X: P](): U8 iftype P <: Array[X] val and P <: Array[P] val => 1\n"
+    "class C[P: Any val] is T[P]\n";
+  TearDown();
+  SetUp();
+  DO(test_compile(src2, "verify"));
+
+  // No clause says anything about Z, so its constraint isn't checked. Comparing
+  // the two halves would take four times as long for each level.
+  std::string p = "P";
+  std::string a = "Q";
+
+  for(int i = 0; i < 20; i++)
+  {
+    p = "Array[" + p + "] val";
+    a = "Array[" + a + "] val";
+  }
+
+  std::string method = "  fun f[Q: Any val, Z: (" + p + " & " + a + ")](): U8";
+  src = "trait T[P: Any val]\n" + method + " => 0\n" + method +
+    " iftype P <: Array[Z] val => 1\n"
+    "class C[P: Any val] is T[P]\n";
+  TearDown();
+  SetUp();
+  DO(test_compile(src.c_str(), "verify"));
+}
+
+TEST_F(TraitsTest, SpecializationWithAConstraintThatNoTypeSatisfies)
+{
+  // No type satisfies X's constraint, whatever the guard says. So that isn't a
+  // reason to say that the guard never holds.
+  const char* src =
+    "trait T[P: Any val]\n"
+    "  fun f[X: (P & U8 & String val), Z: P](): U8 => 0\n"
+    "  fun f[X: (P & U8 & String val), Z: P](): U8\n"
+    "    iftype P <: U8 and Z <: String\n"
+    "class C[P: Any val] is T[P]\n";
+
+  const char* errs[] = {"no body found for method 'f'", NULL};
+  DO(test_expected_errors(src, "verify", errs));
+}
+
+TEST_F(TraitsTest, TwoSetsOfTypeArgumentsForSpecializationThatNeverHolds)
+{
+  // C and N take T under two sets of type arguments. That isn't an error for a
+  // specialization whose guard can't hold. The order of the declarations must
+  // not matter.
+  const char* t_start =
+    "trait val I\n"
+    "class val D is I\n"
+    "trait T[P: Any val, A: Any val]\n"
+    "  fun f[X: P, Y: X](): U8 => 0\n"
+    "  fun f[X: P, Y: X](): U8 iftype ";
+  const char* in_c =
+    "class C[P: Any val] is (T[P, U8] & T[P, U16])\n"
+    "  fun f[X: P, Y: X](): U8 => 2\n";
+  const char* in_n =
+    "trait N[P: Any val] is (T[P, U8] & T[P, U16])\n"
+    "  fun f[X: P, Y: X](): U8 => 2\n"
+    "class C[P: Any val] is N[P]\n";
+  const char* c_error =
+    "C can't take T's method 'f' under two sets of type arguments";
+  const char* n_error =
+    "C can't take T's method 'f', because N provides it under two sets of type "
+    "arguments";
+
+  const struct
+  {
+    const char* guard;
+    bool can_hold;
+  } guards[] = {
+    {"P <: U8 and X <: String", false},
+    {"X <: String and P <: U8", false},
+    {"P <: U8 and Y <: String", false},
+    {"P <: I and X <: D", true},
+    {"X <: D and P <: I", true},
+    {"P <: (U8 | String) and X <: String", true},
+    {"P <: I and Y <: D", true}
+  };
+
+  for(size_t i = 0; i < (sizeof(guards) / sizeof(guards[0])); i++)
+  {
+    std::string t = std::string(t_start) + guards[i].guard + " => 1\n";
+
+    const struct
+    {
+      std::string src;
+      const char* error;
+    } programs[] = {
+      {t + in_c, c_error},
+      {in_c + t, c_error},
+      {t + in_n, n_error},
+      {in_n + t, n_error}
+    };
+
+    for(size_t j = 0; j < (sizeof(programs) / sizeof(programs[0])); j++)
+    {
+      TearDown();
+      SetUp();
+      SCOPED_TRACE(programs[j].src);
+
+      if(guards[i].can_hold)
+      {
+        const char* errs[] = {programs[j].error, NULL};
+        DO(test_expected_errors(programs[j].src.c_str(), "verify", errs));
+      } else {
+        DO(test_compile(programs[j].src.c_str(), "verify"));
+      }
+    }
   }
 }
 
@@ -10969,19 +11460,6 @@ TEST_F(TraitsTest, InheritedGuardThatDiffersWithTwoSetsOfTypeArguments)
     "  fun f[X: P](): U8 => 2\n";
   const char* implied_same_sets = "class C[P: Any val] is N[P, U8, U8]\n";
 
-  // The clauses can't both hold.
-  const char* never_t =
-    "trait T[P: Any val, A: Any val]\n"
-    "  fun f[X: P](): U8 => 0\n"
-    "  fun f[X: P](): U8 iftype P <: U8 and X <: String => 1\n";
-  const char* never_c =
-    "class C[P: Any val] is (T[P, U8] & T[P, U16])\n"
-    "  fun f[X: P](): U8 => 2\n";
-  const char* never_n =
-    "trait N[P: Any val] is (T[P, U8] & T[P, U16])\n"
-    "  fun f[X: P](): U8 => 2\n"
-    "class C[P: Any val] is N[P]\n";
-
   // The guard always holds in T[String, String, U8] and T[String, String, U16],
   // which C gets through the traits in between. It's undecided in those traits.
   const char* twice_t =
@@ -11024,10 +11502,6 @@ TEST_F(TraitsTest, InheritedGuardThatDiffersWithTwoSetsOfTypeArguments)
     {std::string(several_same_sets) + several_n + several_t, in_n},
     {std::string(implied_t) + implied_n + implied_same_sets, in_n},
     {std::string(implied_same_sets) + implied_n + implied_t, in_n},
-    {std::string(never_t) + never_c, in_c},
-    {std::string(never_c) + never_t, in_c},
-    {std::string(never_t) + never_n, in_n},
-    {std::string(never_n) + never_t, in_n},
     {std::string(twice_t) + twice_n, in_n},
     {std::string(twice_n) + twice_t, in_n},
     {std::string(twice_t) + twice_m, in_c},
