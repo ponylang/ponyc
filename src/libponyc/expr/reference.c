@@ -1419,7 +1419,12 @@ bool expr_localref(pass_opt_t* opt, ast_t* ast)
   }
 
   if(is_typecheck_error(type))
+  {
+    if(type != NULL)
+      ast_settype(ast, ast_from(ast, TK_ERRORTYPE));
+
     return false;
+  }
 
   type = typeparam_current(opt, type, ast);
 

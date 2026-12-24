@@ -2820,9 +2820,7 @@ TEST_F(TypeArgInferenceTest, MethodReference_Constrained)
     "    let c = C\n"
     "    Bar.foo(c.v)\n";
 
-  TEST_ERRORS_2(src,
-    "can't reference a method without calling it",
-    "type argument is outside its constraint");
+  TEST_ERRORS_1(src, "can't reference a method without calling it");
 }
 
 TEST_F(TypeArgInferenceTest, MethodReference_Unconstrained)
@@ -2840,9 +2838,7 @@ TEST_F(TypeArgInferenceTest, MethodReference_Unconstrained)
     "    let c = C\n"
     "    Bar.foo(c.v)\n";
 
-  TEST_ERRORS_2(src,
-    "can't reference a method without calling it",
-    "type argument is outside its constraint");
+  TEST_ERRORS_1(src, "can't reference a method without calling it");
 }
 
 TEST_F(TypeArgInferenceTest, MethodReference_Default)
@@ -2860,9 +2856,7 @@ TEST_F(TypeArgInferenceTest, MethodReference_Default)
     "    let c = C\n"
     "    Bar.foo(c.v)\n";
 
-  TEST_ERRORS_2(src,
-    "can't reference a method without calling it",
-    "type argument is outside its constraint");
+  TEST_ERRORS_1(src, "can't reference a method without calling it");
 }
 
 TEST_F(TypeArgInferenceTest, MethodReference_DefaultNamesEarlierTypeParam)
@@ -2877,9 +2871,8 @@ TEST_F(TypeArgInferenceTest, MethodReference_DefaultNamesEarlierTypeParam)
     "actor Main\n"
     "  new create(env: Env) => Bar.foo(C.v, C.v)\n";
 
-  TEST_ERRORS_3(src, "can't reference a method without calling it",
-    "can't reference a method without calling it",
-    "type argument is outside its constraint");
+  TEST_ERRORS_2(src, "can't reference a method without calling it",
+    "can't reference a method without calling it");
 }
 
 TEST_F(TypeArgInferenceTest, MethodReference_Constructor)
@@ -2897,9 +2890,7 @@ TEST_F(TypeArgInferenceTest, MethodReference_Constructor)
     "    let c = C\n"
     "    Box(c.v)\n";
 
-  TEST_ERRORS_2(src,
-    "can't reference a method without calling it",
-    "type argument is outside its constraint");
+  TEST_ERRORS_1(src, "can't reference a method without calling it");
 }
 
 TEST_F(TypeArgInferenceTest, BareLambda_UntypedParam)

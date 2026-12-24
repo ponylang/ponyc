@@ -3404,9 +3404,7 @@ TEST_F(SugarExprTest, ParenthesizedPartialApplicationIsNotCalled)
     "  fun qualified(c: C) => (c~gen)[None](None)\n";
 
   const char* uncalled = "can't reference a method without calling it";
-  const char* lookup = "can't lookup by name on a function type";
-  const char* errs[] =
-    {uncalled, lookup, uncalled, lookup, uncalled, lookup, NULL};
+  const char* errs[] = {uncalled, uncalled, uncalled, NULL};
   DO(test_expected_errors(src, "expr", errs));
 }
 
