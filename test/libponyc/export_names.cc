@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <regex>
 #include <set>
 #include <string>
 #include <vector>
@@ -44,6 +45,10 @@
 #define CLASH(method, name) \
   "the C function for this type's method '" method "' has the same name as a " \
   "C function that the program declares: '" name "'"
+
+#define UNDECIDED(method, type, members) \
+  "can't export the method '" method "' of '" type "' to C: the compiler " \
+  "can't decide whether the members of " members " are all one type"
 
 #define CHANGE_CAPABILITY(method, type, cap, object) \
   "C can't call '" method "': " type " is never " cap ", so change the " \
@@ -120,6 +125,25 @@ protected:
   {
     std::string header = read_header(name);
     EXPECT_NE(std::string::npos, header.find(text)) << header;
+  }
+
+  // The C functions that the header declares, without eq and ne.
+  std::set<std::string> functions_in(const std::string& name)
+  {
+    std::string header = read_header(name);
+    std::regex function("(\\w+)\\([^)]*\\);");
+    std::set<std::string> found;
+
+    for(std::sregex_iterator i(header.begin(), header.end(), function), end;
+      i != end; ++i)
+    {
+      std::string f = (*i)[1];
+
+      if(!std::regex_search(f, std::regex("_(eq|ne)$")))
+        found.insert(f);
+    }
+
+    return found;
   }
 
   // Checks the position of the error at `index`, and its line of source, which
@@ -1308,8 +1332,8 @@ TEST_F(ExportNamesTest, DeclaresCFunctionWithNameOfMethodThatAlwaysReturns)
 TEST_F(ExportNamesTest, DeclaresCFunctionWithNameOfIntrinsicMethod)
 {
   const char* src =
-    "use @Ptr_is_null[Bool](p: Pointer[U8] tag)\n"
-    "type \\c_api\\ Ptr is Pointer[U8]\n"
+    "use @Dno_observe[None]()\n"
+    "type \\c_api\\ Dno is DoNotOptimise\n"
     "actor Main\n"
     "  new create(env: Env) => None";
 
@@ -1371,6 +1395,390 @@ TEST_F(ExportNamesTest, MethodsThatAreNotExported)
 
     EXPECT_EQ(type.second, functions) << header;
   }
+}
+
+
+// ISO C doesn't guarantee that a `void*` can hold a function pointer.
+TEST_F(ExportNamesTest, MethodsWithBareLambda)
+{
+  const char* src =
+    "type Callback is @{(I64): I64}\n"
+    "type Pair is (U8, Callback)\n"
+
+    "primitive \\c_api\\ P\n"
+    "  fun result(): @{(I64): I64} => @{(x: I64): I64 => x}\n"
+    "  fun param(x: @{(I64): I64}): U8 => 1\n"
+    "  fun alias(x: Callback): U8 => 1\n"
+    "  fun second_param(x: U8, y: Callback): U8 => 1\n"
+    "  fun tuple(x: Pair): U8 => 1\n"
+    "  fun tuple_or_none(x: (Pair | None)): U8 => 1\n"
+    "  fun lambda(x: {(I64): I64} val): U8 => 1\n"
+    "  fun pointer(x: Pointer[None] tag): U8 => 1\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::set<std::string>{"P_tuple_or_none", "P_lambda", "P_pointer"}),
+    functions_in("prog_export.h"));
+}
+
+
+TEST_F(ExportNamesTest, OnlyMethodsWithBareLambda)
+{
+  const char* src =
+    "class \\c_api\\ C\n"
+    "  new create() => None\n"
+    "  fun param(x: @{(I64): I64}): U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "exported type 'C' has no exportable methods");
+}
+
+
+TEST_F(ExportNamesTest, IntrinsicMethods)
+{
+  const char* src =
+    "type \\c_api\\ Dno is DoNotOptimise\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+  EXPECT_EQ(std::set<std::string>{}, functions_in("prog_export.h"));
+  DO(check_header_has("prog_export.h", "extern bool Dno_eq("));
+}
+
+
+TEST_F(ExportNamesTest, OnlyIntrinsicMethods)
+{
+  const char* src =
+    "type \\c_api\\ Ptr is Pointer[U8]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "exported type 'Ptr' has no exportable methods");
+}
+
+
+// A union that is one tuple type isn't exported, like that tuple.
+TEST_F(ExportNamesTest, UnionsOfTuples)
+{
+  const char* src =
+    "interface val I1\n"
+    "  fun f(a: U8): U8\n"
+    "interface val I2\n"
+    "  fun f(b: U8): U8\n"
+    "interface val I3\n"
+    "  fun g(b: U8): U8\n"
+    "class Foo\n"
+    "type AliasOfUnion is ((I2, U8) | (I1, U8))\n"
+    "type TwoPairs is ((I1, U8) | (I3, U8))\n"
+
+    "primitive Param[A: Any #any, B: Any #any]\n"
+    "  fun f(x: (A | B)): U8 => 1\n"
+    "primitive Second[A: Any #any, B: Any #any]\n"
+    "  fun f(x: U8, y: (A | B)): U8 => 1\n"
+    "class Result[A: Any val, B: Any val]\n"
+    "  let _a: A\n"
+    "  new create(a: A) => _a = a\n"
+    "  fun f(): (A | B) => _a\n"
+    "  fun other(): U8 => 1\n"
+
+    "type \\c_api\\ OneParam is Param[(I1, U8), (I2, U8)]\n"
+    "type \\c_api\\ OneSecond is Second[(I1, U8), (I2, U8)]\n"
+    "type \\c_api\\ OneResult is Result[(I1, U8), (I2, U8)]\n"
+    "type \\c_api\\ OneNested is Param[(U8, (I1, U8)), (U8, (I2, U8))]\n"
+    "type \\c_api\\ OneFirst is Param[(Any val, U8), (I1, U8)]\n"
+    "type \\c_api\\ OneLast is Param[(I1, U8), (Any val, U8)]\n"
+    "type \\c_api\\ OneAlias is Param[(I1, U8), AliasOfUnion]\n"
+    "type \\c_api\\ OneOfThree is Param[(Any val, U8), TwoPairs]\n"
+    "type \\c_api\\ OneInArgument is\n"
+    "  Param[(Array[(I1, U8)] val, U8), (Array[(I2, U8)] val, U8)]\n"
+
+    "type \\c_api\\ Argument is\n"
+    "  Param[(Array[Any val] val, U8), (Array[String] val, U8)]\n"
+    "type \\c_api\\ TupleArgument is\n"
+    "  Param[(Array[(Any val, U8)] val, U8), (Array[(String, U8)] val, U8)]\n"
+    "type \\c_api\\ Methods is Param[(I1, U8), (I3, U8)]\n"
+    "type \\c_api\\ Capability is Param[(String val, U8), (String box, U8)]\n"
+    "type \\c_api\\ Ephemeral is Param[(Foo iso, U8), (Foo iso^, U8)]\n"
+    "type \\c_api\\ Size is Param[(U8, U8), (U8, U8, U8)]\n"
+    "type \\c_api\\ TupleOrU8 is Param[(U8, U8), U8]\n"
+    "type \\c_api\\ TupleOrAny is Param[(U8, U8), Any val]\n"
+    "type \\c_api\\ Three is Param[(I1, U8), ((I2, U8) | None)]\n"
+    "type \\c_api\\ Alias is Param[(U8, U8), TwoPairs]\n"
+    "type \\c_api\\ Arrays is Param[Array[I1] val, Array[I2] val]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::set<std::string>{"Argument_f", "TupleArgument_f",
+    "Methods_f", "Capability_f", "Ephemeral_f", "Size_f", "TupleOrU8_f",
+    "TupleOrAny_f", "Three_f", "Alias_f", "Arrays_f", "OneResult_other"}),
+    functions_in("prog_export.h"));
+}
+
+
+// A box None isn't a val None, so this is a union of two types.
+TEST_F(ExportNamesTest, ResultIsUnionOfNoneWithTwoCapabilities)
+{
+  const char* src =
+    "class Result[A: Any #read, B: Any #read]\n"
+    "  let _a: A\n"
+    "  new create(a: A) => _a = a\n"
+    "  fun f(): (this->A | this->B) => _a\n"
+    "type \\c_api\\ Two is Result[None val, None box]\n"
+    "type \\c_api\\ One is Result[None val, None val]\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+  DO(check_header_has("prog_export.h", "extern void* Two_f(void* pony_this);"));
+  DO(check_header_has("prog_export.h", "extern void One_f(void* pony_this);"));
+}
+
+
+#define GROWING \
+  "interface val Grow1[A]\n" \
+  "  fun f(): Grow1[Array[A]]\n" \
+  "interface val Grow2[A]\n" \
+  "  fun f(): Grow2[Array[A]]\n"
+
+#define GROWING_ARRAYS \
+  "(Array[Grow1[U8 val] val] val | Array[Grow2[U8 val] val] val)"
+
+// The subtype check stops, because the interfaces get bigger at each level.
+// There's one error for each method.
+TEST_F(ExportNamesTest, UnionsThatCannotBeDecided)
+{
+  const char* src =
+    GROWING
+    "type Arrays is (Array[Grow1[U8]] val | Array[Grow2[U8]] val)\n"
+    "primitive \\c_api\\ P\n"
+    "  fun param(x: Arrays): U8 => 1\n"
+    "  fun tuple_too(x: Arrays, y: (U8, U8)): U8 => 1\n"
+    "  fun twice(x: Arrays, y: Arrays): U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_3(src,
+    UNDECIDED("param", "P", GROWING_ARRAYS),
+    UNDECIDED("tuple_too", "P", GROWING_ARRAYS),
+    UNDECIDED("twice", "P", GROWING_ARRAYS));
+  DO(check_error_at(0, 7, 16));
+  DO(check_error_at(1, 8, 20));
+  DO(check_error_at(2, 9, 16));
+}
+
+
+TEST_F(ExportNamesTest, UnionsInOtherPlacesThatCannotBeDecided)
+{
+  const char* src =
+    GROWING
+    "type Arrays is (Array[Grow1[U8]] val | Array[Grow2[U8]] val)\n"
+    "trait Methods\n"
+    "  fun second(x: U8, y: Arrays): U8 => 1\n"
+    "  fun tuple_first(x: (U8, U8), y: Arrays): U8 => 1\n"
+    "  fun both(x: Arrays): Arrays => x\n"
+    "primitive \\c_api\\ P is Methods\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_3(src,
+    UNDECIDED("second", "P", GROWING_ARRAYS),
+    UNDECIDED("tuple_first", "P", GROWING_ARRAYS),
+    UNDECIDED("both", "P", GROWING_ARRAYS));
+  DO(check_error_at(0, 7, 24));
+  DO(check_error_at(1, 8, 35));
+  DO(check_error_at(2, 9, 15));
+
+  for(size_t i = 0; i < 3; i++)
+    DO(check_info_at(i, "the type is exported here", 10, 1));
+}
+
+
+// There's no second error that the type has no exportable methods.
+TEST_F(ExportNamesTest, OnlyMethodHasUnionThatCannotBeDecided)
+{
+  const char* src =
+    GROWING
+    "type Pairs is\n"
+    "  ((U8, Array[Grow1[U8]] val) | (U8, Array[Grow2[U8]] val))\n"
+    "class \\c_api\\ C\n"
+    "  let _x: Pairs\n"
+    "  new create(x: Pairs) => _x = x\n"
+    "  fun result(): Pairs => _x\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, UNDECIDED("result", "C",
+    "((U8 val, Array[Grow1[U8 val] val] val) | "
+    "(U8 val, Array[Grow2[U8 val] val] val))"));
+}
+
+
+// The compiler can decide some of the comparisons, but not enough of them.
+TEST_F(ExportNamesTest, UnionsThatCanOnlyBeDecidedInPart)
+{
+  const char* src =
+    GROWING
+    "type G1 is Array[Grow1[U8]] val\n"
+    "type G2 is Array[Grow2[U8]] val\n"
+    "primitive \\c_api\\ P\n"
+    "  fun first(x: ((G1, String) | (G2, Any val))): U8 => 1\n"
+    "  fun last(x: ((G2, Any val) | (G1, String))): U8 => 1\n"
+    "  fun one_way(x: (Array[G1] val | Array[(G1 | G2)] val)): U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_3(src,
+    UNDECIDED("first", "P", "((G1, String val) | (G2, Any val))"),
+    UNDECIDED("last", "P", "((G2, Any val) | (G1, String val))"),
+    UNDECIDED("one_way", "P",
+      "(Array[G1] val | Array[(G1 | G2)] val)"));
+}
+
+
+// These types end, but the subtype check stops before it gets there (#7553).
+TEST_F(ExportNamesTest, UnionsOfTypesThatNestDeeplyInAUnionOrInterface)
+{
+  const char* src =
+    "type Deep[A] is Array[Array[Array[Array[Array[A]]]]] val\n"
+    "interface val Get[A]\n"
+    "  fun get(): A\n"
+    "primitive \\c_api\\ P\n"
+    "  fun u(x: (Array[(Deep[U8] | None)] val\n"
+    "    | Array[(Deep[U16] | None)] val)): U8 => 1\n"
+    "  fun i(x: (Array[Get[Deep[U8]]] val\n"
+    "    | Array[Get[Deep[U16]]] val)): U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_2(src,
+    UNDECIDED("u", "P", "(Array[(Deep[U8 val] | None val)] val | "
+      "Array[(Deep[U16 val] | None val)] val)"),
+    UNDECIDED("i", "P", "(Array[Get[Deep[U8 val]] val] val | "
+      "Array[Get[Deep[U16 val]] val] val)"));
+}
+
+
+// To check whether Flip is a FlipI, the compiler has to know whether it is.
+TEST_F(ExportNamesTest, UnionThatDependsOnItself)
+{
+  const char* src =
+    "interface FlipI\n"
+    "  fun f[A: Flip](): U8\n"
+    "class Flip\n"
+    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+    "primitive \\c_api\\ P\n"
+    "  fun f(x: ((FlipI, U8) | (Flip, U8))): U8 => 1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src,
+    UNDECIDED("f", "P", "((FlipI ref, U8 val) | (Flip ref, U8 val))"));
+}
+
+
+// To make the method a fun box doesn't help.
+TEST_F(ExportNamesTest, UnionThatCannotBeDecidedInMethodThatCCannotCall)
+{
+  const char* src =
+    GROWING
+    "actor \\c_api\\ Act\n"
+    "  new create() => None\n"
+    "  fun val only(x: (Array[Grow1[U8]] val | Array[Grow2[U8]] val)): U8 =>\n"
+    "    1\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_ERRORS_1(src, "exported type 'Act' has no exportable methods");
+  DO(check_info_count(0, 0));
+}
+
+
+TEST_F(ExportNamesTest, UnionsThatCannotBeDecidedWhereItDoesNotMatter)
+{
+  const char* src =
+    GROWING
+    "type Arrays is (Array[Grow1[U8]] val | Array[Grow2[U8]] val)\n"
+    "type G1 is Array[Grow1[U8]] val\n"
+    "type G2 is Array[Grow2[U8]] val\n"
+    "primitive Param[A: Any val, B: Any val]\n"
+    "  fun f(x: (A | B)): U8 => 1\n"
+
+    "primitive \\c_api\\ P\n"
+    // C can't call these.
+    "  fun partial(x: Arrays): U8 ? => error\n"
+    "  fun ref never(x: Arrays): U8 => 1\n"
+    "  fun generic[A](x: Arrays): U8 => 1\n"
+    "  fun _private(x: Arrays): U8 => 1\n"
+    // These can't be one class or tuple type.
+    "  fun or_number(x: (Arrays | U8)): U8 => 1\n"
+    "  fun number_or(x: (U8 | Arrays)): U8 => 1\n"
+    "  fun or_trait(x: (Arrays | Any val)): U8 => 1\n"
+    "  fun interfaces(x: (Grow1[U8] | Grow2[U8])): U8 => 1\n"
+    "  fun other_capability(x: (G1 | Array[Grow2[U8]] ref)): U8 => 1\n"
+    "  fun other_element(x: ((G1, U8) | (G2, U16))): U8 => 1\n"
+
+    // G1 is in both tuples, and I1 and I2 are equivalent.
+    "interface val I1\n"
+    "  fun g(a: U8): U8\n"
+    "interface val I2\n"
+    "  fun g(b: U8): U8\n"
+    "type \\c_api\\ SameInBoth is Param[(G1, I1), (G1, I2)]\n"
+
+    // (G1, U8) is a subtype of ((G1 | G2), U8), so that tuple covers both. The
+    // compiler can't decide the other direction.
+    "type \\c_api\\ CoveredBySecond is Param[(G1, U8), ((G1 | G2), U8)]\n"
+    "type \\c_api\\ CoveredByFirst is Param[((G1 | G2), U8), (G1, U8)]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::set<std::string>{"P_or_number", "P_number_or",
+    "P_or_trait", "P_interfaces", "P_other_capability", "P_other_element"}),
+    functions_in("prog_export.h"));
+}
+
+
+// The subtype check stops at a generic type that's nested this deep.
+TEST_F(ExportNamesTest, UnionsOfTypesThatNestDeeply)
+{
+  const char* src =
+    "interface val I1\n"
+    "  fun f(a: U8): U8\n"
+    "interface val I2\n"
+    "  fun f(b: U8): U8\n"
+    "class Cons[A, B]\n"
+    "type Deep[A] is Array[Array[Array[Array[Array[Array[A]]]]]] val\n"
+    "type List[A] is\n"
+    "  Cons[U8, Cons[U16, Cons[U32, Cons[U64, Cons[A, None]]]]] val\n"
+    "type Byte is U8\n"
+
+    "primitive \\c_api\\ P\n"
+    "  fun numbers(x: (Deep[U8] | Deep[U16])): U8 => 1\n"
+    "  fun lists(x: (List[String] | List[Bool])): U8 => 1\n"
+    "  fun depths(x: (Deep[U8] | Array[Deep[U8]] val)): U8 => 1\n"
+    "  fun optional(x: (Deep[U8] | Deep[(U8 | None)])): U8 => 1\n"
+    "  fun alias(x: (Deep[U8] | Deep[Byte])): U8 => 1\n"
+    "  fun tuples(x: ((Deep[U8], U8) | (Deep[U16], U8))): U8 => 1\n"
+
+    "primitive Param[A: Any val, B: Any val]\n"
+    "  fun f(x: (A | B)): U8 => 1\n"
+    "type \\c_api\\ One is Param[(Deep[I1], U8), (Deep[I2], U8)]\n"
+    "type \\c_api\\ OneAlias is Param[(Deep[U8], U8), (Deep[Byte], U8)]\n"
+
+    "actor Main\n"
+    "  new create(env: Env) => None";
+
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::set<std::string>{"P_numbers", "P_lists", "P_depths",
+    "P_optional", "P_alias", "P_tuples"}), functions_in("prog_export.h"));
 }
 
 

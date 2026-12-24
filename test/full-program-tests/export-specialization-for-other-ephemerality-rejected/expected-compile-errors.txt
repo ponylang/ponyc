@@ -1,4 +1,8 @@
-main.pony:8:3: can't export this method of 'ExportedVal' to C: the program also uses ForVal[Cell[String iso^, String val] ref], which only differs from ForVal[Cell[String iso, String val] ref] in a '^' and has another specialization, with other types in C
-    main.pony:7:3: the other specialization is here
-main.pony:12:3: can't export this method of 'ExportedBox' to C: the program also uses ForBox[Cell[String iso^, String box] ref], which only differs from ForBox[Cell[String iso, String box] ref] in a '^' and has another specialization, with other types in C
-    main.pony:11:3: the other specialization is here
+main.pony:11:3: can't export this method of 'ExportedVal' to C: the program also uses ForVal[Cell[String iso^, String val] ref], which only differs from ForVal[Cell[String iso, String val] ref] in a '^', and C can't call the methods of both in the same way
+    main.pony:10:3: the other specialization is here
+main.pony:15:3: can't export this method of 'ExportedBox' to C: the program also uses ForBox[Cell[String iso^, String box] ref], which only differs from ForBox[Cell[String iso, String box] ref] in a '^', and C can't call the methods of both in the same way
+    main.pony:14:3: the other specialization is here
+main.pony:18:3: can't export this method of 'ExportedEither' to C: the program also uses Either[(String iso, U8 val), (String iso, U8 val)], which only differs from Either[(String iso, U8 val), (String iso^, U8 val)] in a '^', and C can't call the methods of both in the same way
+main.pony:21:3: can't export this method of 'ExportedGive' to C: the program also uses Give[(String iso, U8 val), (String iso, U8 val)], which only differs from Give[(String iso, U8 val), (String iso^, U8 val)] in a '^', and C can't call the methods of both in the same way
+main.pony:25:3: can't export this method of 'ExportedPartial' to C: the program also uses Partial[Cell[String iso^, String val] ref], which only differs from Partial[Cell[String iso, String val] ref] in a '^', and C can't call the methods of both in the same way
+    main.pony:24:3: the other specialization is here

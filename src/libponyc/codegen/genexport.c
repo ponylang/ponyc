@@ -109,10 +109,195 @@ static const char* c_type_for_pony_name(const char* name)
   return NULL;
 }
 
+// Add each member of `type`, a union, to `members`. A member that's an alias is
+// what the alias is for, and a member that's a union gives its own members.
+// `owned` gets the unfolded aliases, which the caller frees.
+static void add_union_members(ast_t* type, astlist_t** members,
+  astlist_t** owned)
+{
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* member = child;
+
+    if(ast_id(member) == TK_TYPEALIASREF)
+    {
+      member = typealias_unfold(member);
+      pony_assert(member != NULL);
+      *owned = astlist_push(*owned, member);
+    }
+
+    if(ast_id(member) == TK_UNIONTYPE)
+      add_union_members(member, members, owned);
+    else
+      *members = astlist_push(*members, member);
+  }
+}
+
+typedef enum
+{
+  COVERS_NO,
+  COVERS_YES,
+  COVERS_UNDECIDED
+} covers_t;
+
+static covers_t covers_type(ast_t* super, ast_t* sub, bool equivalent,
+  pass_opt_t* opt);
+
+// Whether each child of `super` covers the same child of `sub`.
+static covers_t covers_children(ast_t* super, ast_t* sub, bool equivalent,
+  pass_opt_t* opt)
+{
+  if(ast_childcount(super) != ast_childcount(sub))
+    return COVERS_NO;
+
+  covers_t result = COVERS_YES;
+  ast_t* sub_child = ast_child(sub);
+
+  for(ast_t* child = ast_child(super); child != NULL;
+    child = ast_sibling(child))
+  {
+    covers_t r = covers_type(child, sub_child, equivalent, opt);
+
+    if(r == COVERS_NO)
+      return COVERS_NO;
+
+    if(r == COVERS_UNDECIDED)
+      result = COVERS_UNDECIDED;
+
+    sub_child = ast_sibling(sub_child);
+  }
+
+  return result;
+}
+
+static covers_t covers_by_subtype(ast_t* super, ast_t* sub, pass_opt_t* opt)
+{
+  bool expansive = false;
+  bool non_monotone = false;
+
+  if(is_subtype_constraint_exact_eph_noting_stops(sub, super, &expansive,
+    &non_monotone, opt))
+    return COVERS_YES;
+
+  return (expansive || non_monotone) ? COVERS_UNDECIDED : COVERS_NO;
+}
+
+static bool covers_cap(ast_t* super, ast_t* sub)
+{
+  AST_GET_CHILDREN(super, super_pkg, super_id, super_args, super_cap,
+    super_eph);
+  AST_GET_CHILDREN(sub, sub_pkg, sub_id, sub_args, sub_cap, sub_eph);
+  return is_cap_sub_cap_constraint_exact_eph(ast_id(sub_cap), ast_id(sub_eph),
+    ast_id(super_cap), ast_id(super_eph));
+}
+
+static bool is_concrete_nominal(ast_t* type)
+{
+  return (ast_id(type) == TK_NOMINAL) && is_concrete(type);
+}
+
+// Whether `sub` is a subtype of `super` with the same capability and
+// ephemerality. If `equivalent` is true, `super` also has to be a subtype of
+// `sub`. The subtype check stops at a generic type that's nested in itself more
+// than four deep (#7553), so this goes through tuples and concrete types
+// itself, and only uses the subtype check for what's in them.
+static covers_t covers_type(ast_t* super, ast_t* sub, bool equivalent,
+  pass_opt_t* opt)
+{
+  if((ast_id(super) == TK_TYPEALIASREF) || (ast_id(sub) == TK_TYPEALIASREF))
+  {
+    ast_t* u_super = (ast_id(super) == TK_TYPEALIASREF) ?
+      typealias_unfold(super) : super;
+    ast_t* u_sub = (ast_id(sub) == TK_TYPEALIASREF) ?
+      typealias_unfold(sub) : sub;
+    pony_assert((u_super != NULL) && (u_sub != NULL));
+    covers_t result = covers_type(u_super, u_sub, equivalent, opt);
+
+    if(u_super != super)
+      ast_free_unattached(u_super);
+
+    if(u_sub != sub)
+      ast_free_unattached(u_sub);
+
+    return result;
+  }
+
+  bool super_tuple = ast_id(super) == TK_TUPLETYPE;
+  bool sub_tuple = ast_id(sub) == TK_TUPLETYPE;
+
+  if(super_tuple && sub_tuple)
+    return covers_children(super, sub, equivalent, opt);
+
+  bool super_concrete = is_concrete_nominal(super);
+  bool sub_concrete = is_concrete_nominal(sub);
+
+  if((super_tuple && sub_concrete) || (super_concrete && sub_tuple))
+    return COVERS_NO;
+
+  if(super_concrete && sub_concrete)
+  {
+    if((ast_data(super) != ast_data(sub)) || !covers_cap(super, sub))
+      return COVERS_NO;
+
+    return covers_children(ast_childidx(super, 2), ast_childidx(sub, 2), true,
+      opt);
+  }
+
+  covers_t result = covers_by_subtype(super, sub, opt);
+
+  if(!equivalent || (result == COVERS_NO))
+    return result;
+
+  covers_t reverse = covers_by_subtype(sub, super, opt);
+  return (reverse == COVERS_YES) ? result : reverse;
+}
+
+// Return the member of `members` that covers every member. Return NULL if
+// there's none, or if a member is neither a tuple nor a concrete type. Sets
+// `undecided` if there's none only because a subtype check stopped.
+static ast_t* covering_member(astlist_t* members, bool* undecided,
+  pass_opt_t* opt)
+{
+  *undecided = false;
+
+  for(astlist_t* m = members; m != NULL; m = astlist_next(m))
+  {
+    if((ast_id(astlist_data(m)) != TK_TUPLETYPE) &&
+      !is_concrete_nominal(astlist_data(m)))
+      return NULL;
+  }
+
+  for(astlist_t* m = members; m != NULL; m = astlist_next(m))
+  {
+    covers_t covers = COVERS_YES;
+
+    for(astlist_t* other = members; (other != NULL) && (covers != COVERS_NO);
+      other = astlist_next(other))
+    {
+      covers_t r = (other == m) ? COVERS_YES :
+        covers_type(astlist_data(m), astlist_data(other), false, opt);
+
+      if(r != COVERS_YES)
+        covers = r;
+    }
+
+    if(covers == COVERS_YES)
+    {
+      *undecided = false;
+      return astlist_data(m);
+    }
+
+    if(covers == COVERS_UNDECIDED)
+      *undecided = true;
+  }
+
+  return NULL;
+}
+
 // `type`, from the signature of `fun`, with the type arguments of the exported
 // type in place. If that gives an alias, returns what the alias is for. The
 // caller frees the result with ast_free_unattached.
-static ast_t* export_signature_type(deferred_reification_t* fun, ast_t* type,
+static ast_t* reify_signature_type(deferred_reification_t* fun, ast_t* type,
   pass_opt_t* opt)
 {
   ast_t* r_type = deferred_reify(fun, type, opt);
@@ -128,17 +313,65 @@ static ast_t* export_signature_type(deferred_reification_t* fun, ast_t* type,
   return r_type;
 }
 
-static void print_c_type(printbuf_t* buf, deferred_reification_t* fun,
-  ast_t* type, bool is_result, pass_opt_t* opt)
+// Like reify_signature_type, but if one member of a union covers the others,
+// returns that member. Sets `undecided` if the compiler can't tell whether one
+// does. `undecided` can be NULL if should_export_method accepts `fun`.
+static ast_t* export_signature_type(deferred_reification_t* fun, ast_t* type,
+  bool* undecided, pass_opt_t* opt)
 {
-  ast_t* r_type = export_signature_type(fun, type, opt);
+  ast_t* r_type = reify_signature_type(fun, type, opt);
+  bool cant_decide = false;
+
+  if(undecided != NULL)
+    *undecided = false;
+
+  if(ast_id(r_type) != TK_UNIONTYPE)
+    return r_type;
+
+  astlist_t* members = NULL;
+  astlist_t* owned = NULL;
+  add_union_members(r_type, &members, &owned);
+  ast_t* one = covering_member(members, &cant_decide, opt);
+
+  if(undecided != NULL)
+    *undecided = cant_decide;
+
+  if(one != NULL)
+  {
+    // Reification turns a union of one number type into that type. A union that
+    // stays a union is a pointer in the compiled function.
+    pony_assert(!is_machine_word(one));
+    one = ast_dup(one);
+    ast_free_unattached(r_type);
+    r_type = one;
+  }
+
+  for(astlist_t* o = owned; o != NULL; o = astlist_next(o))
+    ast_free_unattached(astlist_data(o));
+
+  astlist_free(members);
+  astlist_free(owned);
+  return r_type;
+}
+
+static bool returns_none(deferred_reification_t* fun, pass_opt_t* opt)
+{
+  ast_t* result = export_signature_type(fun, ast_childidx(fun->ast, 4), NULL,
+    opt);
+  bool none = is_none(result);
+  ast_free_unattached(result);
+  return none;
+}
+
+static void print_c_type(printbuf_t* buf, deferred_reification_t* fun,
+  ast_t* type, pass_opt_t* opt)
+{
+  ast_t* r_type = export_signature_type(fun, type, NULL, opt);
   pony_assert((ast_id(r_type) != TK_ARROW) &&
     (ast_id(r_type) != TK_TYPEPARAMREF));
   const char* c_name = NULL;
 
-  if(is_result && is_none(r_type))
-    c_name = "void";
-  else if(ast_id(r_type) == TK_NOMINAL)
+  if(ast_id(r_type) == TK_NOMINAL)
     c_name = c_type_for_pony_name(ast_name(ast_childidx(r_type, 1)));
 
   printbuf(buf, "%s", (c_name != NULL) ? c_name : "void*");
@@ -215,14 +448,18 @@ static ast_t* export_type(ast_t* node, pass_opt_t* opt)
 }
 
 // Whether `type`, from the signature of `fun`, has a C type. A tuple doesn't,
-// and neither does a viewpoint that gives no type, such as `tag->Foo`.
+// and neither does a viewpoint that gives no type, such as `tag->Foo`. A bare
+// lambda is a C function pointer, and ISO C doesn't guarantee that a `void*`
+// can hold one. A union that check_unions reports has no C type either.
 static bool has_c_type(deferred_reification_t* fun, ast_t* type,
   pass_opt_t* opt)
 {
-  ast_t* r_type = export_signature_type(fun, type, opt);
+  bool undecided;
+  ast_t* r_type = export_signature_type(fun, type, &undecided, opt);
   token_id id = ast_id(r_type);
+  bool bare = (id == TK_NOMINAL) && is_bare(r_type, opt);
   ast_free_unattached(r_type);
-  return (id != TK_TUPLETYPE) && (id != TK_ARROW);
+  return !undecided && (id != TK_TUPLETYPE) && (id != TK_ARROW) && !bare;
 }
 
 // Whether a method with the capability `cap` can have a receiver of the type
@@ -243,15 +480,27 @@ static bool can_have_receiver(ast_t* def, token_id cap)
   }
 }
 
-// Whether `fun`, the selected specialization of a method, is non-partial and
-// has a C type for each type in its signature.
+// Whether C could call `fun`, the selected specialization of a method, if each
+// type in its signature has a C type. C can't call a partial method, and a
+// compile_intrinsic method has no function to call.
+static bool is_callable(ast_t* fun)
+{
+  AST_GET_CHILDREN(fun, cap, id, typeparams, params, result, guard, can_error,
+    body);
+
+  // A method that returns None has a None after the compile_intrinsic.
+  ast_t* first = ast_child(body);
+  return (ast_id(can_error) != TK_QUESTION) &&
+    ((first == NULL) || (ast_id(first) != TK_COMPILE_INTRINSIC));
+}
+
+// Whether C can call `fun`, and each type in its signature has a C type.
 static bool should_export_method(deferred_reification_t* fun, pass_opt_t* opt)
 {
-  AST_GET_CHILDREN(fun->ast, cap, id, typeparams, params, result, guard,
-    can_error);
-
-  if(ast_id(can_error) == TK_QUESTION)
+  if(!is_callable(fun->ast))
     return false;
+
+  AST_GET_CHILDREN(fun->ast, cap, id, typeparams, params, result);
 
   if(!has_c_type(fun, result, opt))
     return false;
@@ -288,26 +537,38 @@ static ast_t* public_method(ast_t* member)
   return method;
 }
 
+// Return the specialization that C would call for `member`, a member of the
+// definition of the type `type`. Return NULL if public_method does, or if C has
+// no receiver with the capability of the method. The result can still be a
+// method that is_callable rejects. Sets `cap` to the capability that it's
+// selected for. `type` has to outlive the result, which the caller frees with
+// deferred_reify_free.
+static deferred_reification_t* select_method(ast_t* type, ast_t* member,
+  token_id* cap, pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+  ast_t* first = public_method(member);
+
+  if((first == NULL) || !can_have_receiver(def, ast_id(ast_child(first))))
+    return NULL;
+
+  AST_GET_CHILDREN(first, cap_ast, id);
+  *cap = ast_id(cap_ast);
+
+  if((ast_id(def) == TK_PRIMITIVE) && (*cap == TK_BOX))
+    *cap = TK_VAL;
+
+  return reach_selected_method(type, *cap, ast_name(id), opt);
+}
+
 // Set `method` to the export of `member`, a member of the definition of the
 // type `type`. Return false if the member isn't exported. `type` has to outlive
 // method->fun, which the caller frees with deferred_reify_free.
 static bool export_method(const char* type_name, ast_t* type, ast_t* member,
   c_export_t* method, pass_opt_t* opt)
 {
-  ast_t* def = (ast_t*)ast_data(type);
-  ast_t* first = public_method(member);
-
-  if((first == NULL) || !can_have_receiver(def, ast_id(ast_child(first))))
-    return false;
-
-  AST_GET_CHILDREN(first, cap_ast, id);
-  token_id cap = ast_id(cap_ast);
-
-  if((ast_id(def) == TK_PRIMITIVE) && (cap == TK_BOX))
-    cap = TK_VAL;
-
-  deferred_reification_t* fun = reach_selected_method(type, cap, ast_name(id),
-    opt);
+  token_id cap = TK_NONE;
+  deferred_reification_t* fun = select_method(type, member, &cap, opt);
 
   if(fun == NULL)
     return false;
@@ -318,7 +579,8 @@ static bool export_method(const char* type_name, ast_t* type, ast_t* member,
     return false;
   }
 
-  c_export_t result = {type_name, ast_name(id), type, member, cap, fun};
+  c_export_t result = {type_name, ast_name(ast_childidx(fun->ast, 1)), type,
+    member, cap, returns_none(fun, opt), fun};
   *method = result;
   return true;
 }
@@ -349,38 +611,60 @@ static void each_method(ast_t* decl, c_export_fn fn, void* arg,
   ast_free_unattached(type);
 }
 
-// Print the C types of the result and the parameters of `fun`.
-static void print_c_types(printbuf_t* buf, deferred_reification_t* fun,
+// The C type that the compiled function of `fun` has for `type`, from its
+// signature, or NULL if C has none. A type that's still a union with the type
+// arguments in place is a pointer there. So is None, and only the wrapper for C
+// returns void.
+static const char* compiled_c_type(deferred_reification_t* fun, ast_t* type,
   pass_opt_t* opt)
 {
-  AST_GET_CHILDREN(fun->ast, cap, id, typeparams, params, result);
-  print_c_type(buf, fun, result, true, opt);
+  ast_t* r_type = reify_signature_type(fun, type, opt);
+  const char* c_name = "void*";
 
-  for(ast_t* param = ast_child(params); param != NULL;
-    param = ast_sibling(param))
+  if((ast_id(r_type) == TK_TUPLETYPE) || (ast_id(r_type) == TK_ARROW))
   {
-    printbuf(buf, ",");
-    print_c_type(buf, fun, ast_childidx(param, 1), false, opt);
+    c_name = NULL;
+  } else if(ast_id(r_type) == TK_NOMINAL) {
+    const char* number = c_type_for_pony_name(
+      ast_name(ast_childidx(r_type, 1)));
+
+    if(number != NULL)
+      c_name = number;
   }
+
+  ast_free_unattached(r_type);
+  return c_name;
 }
 
 bool genexport_same_c_function(const c_export_t* method,
   deferred_reification_t* fun, pass_opt_t* opt)
 {
-  if(method->fun->ast == fun->ast)
-    return true;
-
-  if(!should_export_method(fun, opt))
+  if(!is_callable(fun->ast))
     return false;
 
-  printbuf_t* a = printbuf_new();
-  printbuf_t* b = printbuf_new();
-  print_c_types(a, method->fun, opt);
-  print_c_types(b, fun, opt);
-  bool same = strcmp(a->m, b->m) == 0;
-  printbuf_free(a);
-  printbuf_free(b);
-  return same;
+  AST_GET_CHILDREN(method->fun->ast, cap, id, typeparams, params, result);
+  AST_GET_CHILDREN(fun->ast, f_cap, f_id, f_typeparams, f_params, f_result);
+  const char* c_name = compiled_c_type(fun, f_result, opt);
+
+  if((c_name == NULL) ||
+    (strcmp(c_name, compiled_c_type(method->fun, result, opt)) != 0))
+    return false;
+
+  ast_t* f_param = ast_child(f_params);
+
+  for(ast_t* param = ast_child(params); param != NULL;
+    param = ast_sibling(param))
+  {
+    c_name = compiled_c_type(fun, ast_childidx(f_param, 1), opt);
+
+    if((c_name == NULL) || (strcmp(c_name,
+      compiled_c_type(method->fun, ast_childidx(param, 1), opt)) != 0))
+      return false;
+
+    f_param = ast_sibling(f_param);
+  }
+
+  return true;
 }
 
 void genexport_each(ast_t* module, c_export_fn fn, void* arg, pass_opt_t* opt)
@@ -477,16 +761,6 @@ typedef struct check_state_t
   bool ok;
 } check_state_t;
 
-static bool is_intrinsic(ast_t* fun)
-{
-  AST_GET_CHILDREN(fun, cap, id, typeparams, params, result, guard, can_error,
-    body);
-
-  // A method that returns None has a None after the compile_intrinsic.
-  ast_t* first = ast_child(body);
-  return (first != NULL) && (ast_id(first) == TK_COMPILE_INTRINSIC);
-}
-
 static void check_method(const c_export_t* method, void* arg, pass_opt_t* opt)
 {
   check_state_t* state = (check_state_t*)arg;
@@ -505,10 +779,6 @@ static void check_method(const c_export_t* method, void* arg, pass_opt_t* opt)
     state->ok = false;
     return;
   }
-
-  // A compile_intrinsic method has no C function.
-  if(is_intrinsic(method->fun->ast))
-    return;
 
   ast_t* c_decl = find_c_decl(state->c_decls, symbol);
 
@@ -571,6 +841,63 @@ static void explain_capabilities(ast_t* type, pass_opt_t* opt)
   }
 }
 
+// Whether the compiler can tell if one member of `type`, from the signature of
+// `fun`, covers the others. Reports an error if it can't.
+static bool check_union(ast_t* decl, deferred_reification_t* fun, ast_t* type,
+  pass_opt_t* opt)
+{
+  bool undecided;
+  ast_t* r_type = export_signature_type(fun, type, &undecided, opt);
+
+  if(undecided)
+  {
+    ast_error(opt->check.errors, type, "can't export the method '%s' of '%s' "
+      "to C: the compiler can't decide whether the members of %s are all one "
+      "type", ast_name(ast_childidx(fun->ast, 1)), ast_name(ast_child(decl)),
+      ast_print_type(r_type, opt->strtab));
+    ast_error_continue(opt->check.errors, decl, "the type is exported here");
+  }
+
+  ast_free_unattached(r_type);
+  return !undecided;
+}
+
+// `decl` exports `type`. Check the unions in the signature of each of its
+// methods that C could call, even if the method isn't exported because another
+// type in its signature has no C type. Reports at most one error for a method.
+static bool check_unions(ast_t* decl, ast_t* type, pass_opt_t* opt)
+{
+  ast_t* def = (ast_t*)ast_data(type);
+  bool ok = true;
+
+  for(ast_t* member = ast_child(ast_childidx(def, 4)); member != NULL;
+    member = ast_sibling(member))
+  {
+    token_id cap;
+    deferred_reification_t* fun = select_method(type, member, &cap, opt);
+
+    if(fun == NULL)
+      continue;
+
+    if(is_callable(fun->ast))
+    {
+      AST_GET_CHILDREN(fun->ast, fun_cap, id, typeparams, params, result);
+      bool method_ok = true;
+
+      for(ast_t* param = ast_child(params); (param != NULL) && method_ok;
+        param = ast_sibling(param))
+        method_ok = check_union(decl, fun, ast_childidx(param, 1), opt);
+
+      if(!method_ok || !check_union(decl, fun, result, opt))
+        ok = false;
+    }
+
+    deferred_reify_free(fun);
+  }
+
+  return ok;
+}
+
 // Whether the \c_api\ declaration `decl` in `module` can be exported. Reports
 // an error if it can't.
 static bool check_export(ast_t* module, ast_t* decl, c_decls_t* c_decls,
@@ -595,6 +922,12 @@ static bool check_export(ast_t* module, ast_t* decl, c_decls_t* c_decls,
   if(not_exportable != NULL)
   {
     ast_error(opt->check.errors, decl, "%s", not_exportable);
+    ast_free_unattached(type);
+    return false;
+  }
+
+  if(!check_unions(decl, type, opt))
+  {
     ast_free_unattached(type);
     return false;
   }
@@ -683,7 +1016,12 @@ static void print_method(const c_export_t* method, void* arg, pass_opt_t* opt)
 
   const char* c_name = c_function_name(state->prefix, method, opt);
   printbuf(buf, "extern ");
-  print_c_type(buf, fun, return_type, true, opt);
+
+  if(method->returns_none)
+    printbuf(buf, "void");
+  else
+    print_c_type(buf, fun, return_type, opt);
+
   printbuf(buf, " %s(", c_name);
 
   if(ast_id((ast_t*)ast_data(method->type)) != TK_PRIMITIVE)
@@ -709,7 +1047,7 @@ static void print_method(const c_export_t* method, void* arg, pass_opt_t* opt)
       sanitized_param[sizeof(sanitized_param) - 1] = '\0';
       sanitize_c_name(sanitized_param);
 
-      print_c_type(buf, fun, param_type, false, opt);
+      print_c_type(buf, fun, param_type, opt);
       printbuf(buf, " %s", sanitized_param);
       first_param = false;
     }
