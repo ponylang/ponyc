@@ -715,6 +715,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Stop exporting `\c_api\` methods that Pony can't call, and fix `this` in C calls to primitives ([PR #8620](https://github.com/ponylang/ponyc/pull/8620))
 - Change the default argument used by some calls through a trait ([PR #8608](https://github.com/ponylang/ponyc/pull/8608))
 - Make the C header for `\c_api\` types match the compiled functions ([PR #8638](https://github.com/ponylang/ponyc/pull/8638))
+- Remove `AST.source`, `AST.module_data`, `SymStatus` and `SymStati` from `pony_compiler` ([PR #8663](https://github.com/ponylang/ponyc/pull/8663))
 
 ## [0.78.2] - 2026-11-12
 
