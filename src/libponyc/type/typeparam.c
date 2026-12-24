@@ -3246,22 +3246,8 @@ static ast_t* narrowing_written_type(ast_t* ref, ast_t* owner,
     return NULL;
   }
 
-  // A reference in a literal's text can have no capability yet, whether the
-  // text named the parameter or a pass resolved it. typeparam_set_cap gives it
-  // one, which is the parent's if the narrowing's constraint allows none.
-  ast_t* capped = ref;
-
-  if(ast_id(ast_childidx(ref, 1)) == TK_NONE)
-  {
-    capped = ast_dup(ref);
-    typeparam_set_cap(capped);
-  }
-
-  ast_t* typed = write_narrowed_value(super, capped, opt);
-
-  if(capped != ref)
-    ast_free_unattached(capped);
-
+  pony_assert(ast_id(ast_childidx(ref, 1)) != TK_NONE);
+  ast_t* typed = write_narrowed_value(super, ref, opt);
   ast_free_unattached(super);
   return typed;
 }
@@ -3326,7 +3312,6 @@ typedef struct write_ctx_t
 {
   ast_t* owner;
   bool provide;
-  typeparam_form_t form;
   pass_opt_t* opt;
   bool ok;
 } write_ctx_t;
@@ -3358,34 +3343,13 @@ static void write_children(ast_t* ast, write_ctx_t* ctx, bool top)
   }
 }
 
-// Whether `type` holds, at any depth, an arrow whose left side the flatten
-// pass rejects.
-static bool holds_rejected_viewpoint(ast_t* type)
-{
-  if((ast_id(type) == TK_ARROW) && !viewpoint_left_side_ok(type))
-    return true;
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-  {
-    if(holds_rejected_viewpoint(child))
-      return true;
-  }
-
-  return false;
-}
-
 // Writes the type arguments of the nominal type or alias reference `ast`, with
 // each narrowing replaced by its parent (typeparam_parent). Returns whether
 // they meet the constraints of `ast`'s own definition. A type argument is
 // part of the runtime type, so a type in one that breaks its own constraint
-// sets `ctx->ok` to false. Literal text isn't checked here: the type arguments
-// left in it are checked in the literal's class, after the flatten pass has
-// processed them.
+// sets `ctx->ok` to false.
 static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx)
 {
-  bool check = ctx->form == TYPEPARAM_FLATTENED;
-
   for(ast_t* child = ast_child(typeargs); child != NULL;
     child = ast_sibling(child))
   {
@@ -3393,13 +3357,13 @@ static bool write_typeargs(ast_t* ast, ast_t* typeargs, write_ctx_t* ctx)
     write_outside(&c, ctx, false);
     child = c;
 
-    if(check && !constraints_hold(c, ctx->opt))
+    if(!constraints_hold(c, ctx->opt))
       ctx->ok = false;
   }
 
   ast_t* def = (ast_t*)ast_data(ast);
 
-  return !check || (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
+  return (def == NULL) || (ast_id(typeargs) == TK_NONE) ||
     typeargs_meet(ast_childidx(def, 1), typeargs, ctx->opt);
 }
 
@@ -3456,10 +3420,8 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
 
       // The flatten pass applies an arrow over a union or an intersection to
       // each member. Writing a narrowing as its supertype can make the right
-      // side one, so do the same here. Literal text isn't flattened yet, so
-      // leave its arrows for the flatten pass.
-      if((ctx->form == TYPEPARAM_FLATTENED) &&
-        ((ast_id(right) == TK_UNIONTYPE) || (ast_id(right) == TK_ISECTTYPE)))
+      // side one, so do the same here.
+      if((ast_id(right) == TK_UNIONTYPE) || (ast_id(right) == TK_ISECTTYPE))
       {
         ast_t* viewed = viewpoint_rebuild_arrow(ast, left, right,
           VIEWPOINT_REBUILD_KEEP, ctx->opt);
@@ -3491,12 +3453,8 @@ static void write_outside(ast_t** astp, write_ctx_t* ctx, bool top)
       // At the top level, an alias is written as what it stands for, so the
       // rules for its parts apply. The type alias recursion pass rejects an
       // alias that refers to itself at the top level of what it stands for,
-      // so this ends. Unfolding reifies the alias, which can reduce away an
-      // arrow in its type arguments. Literal text hasn't been through the
-      // flatten pass, so an alias whose type arguments hold a viewpoint that
-      // the flatten pass rejects stays as written, for that pass to report.
-      if(top && ((ctx->form == TYPEPARAM_FLATTENED) ||
-        !holds_rejected_viewpoint(ast_childidx(ast, 1))))
+      // so this ends.
+      if(top)
       {
         ast_t* unfolded = typealias_unfold(ast);
 
@@ -3566,12 +3524,12 @@ ast_t* typeparam_write_parents(ast_t* type, ast_t* owner)
   return r;
 }
 
-static ast_t* write_outside_from(ast_t* type, ast_t* owner, bool top,
-  bool provide, typeparam_form_t form, pass_opt_t* opt)
+static ast_t* write_outside_from(ast_t* type, ast_t* owner, bool provide,
+  pass_opt_t* opt)
 {
-  write_ctx_t ctx = {owner, provide, form, opt, true};
+  write_ctx_t ctx = {owner, provide, opt, true};
   ast_t* r = ast_dup(type);
-  write_outside(&r, &ctx, top);
+  write_outside(&r, &ctx, true);
 
   if(!ctx.ok)
   {
@@ -3584,8 +3542,7 @@ static ast_t* write_outside_from(ast_t* type, ast_t* owner, bool top,
 
 ast_t* typeparam_write_outside(ast_t* type, ast_t* owner, pass_opt_t* opt)
 {
-  return write_outside_from(type, owner, true, true, TYPEPARAM_FLATTENED,
-    opt);
+  return write_outside_from(type, owner, true, opt);
 }
 
 int typeparam_root_index(ast_t* typeparams, ast_t* root)
@@ -3890,14 +3847,13 @@ ast_t* typeparam_write_parents_leaving(ast_t* type, ast_t* at)
 }
 
 static ast_t* write_for_literal(pass_opt_t* opt, ast_t* type, ast_t* scope,
-  bool top, bool provide, typeparam_form_t form);
+  bool provide);
 
 ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
   ast_t* scope)
 {
   ast_t* current = typeparam_current(opt, type, scope);
-  ast_t* r = write_for_literal(opt, current, scope, true, true,
-    TYPEPARAM_FLATTENED);
+  ast_t* r = write_for_literal(opt, current, scope, true);
 
   if(current != type)
     ast_free_unattached(current);
@@ -3905,21 +3861,20 @@ ast_t* typeparam_write_for_literal(pass_opt_t* opt, ast_t* type,
   return r;
 }
 
-ast_t* typeparam_write_literal_type(pass_opt_t* opt, ast_t* type,
-  ast_t* scope, bool top, typeparam_form_t form)
+ast_t* typeparam_write_receiver(pass_opt_t* opt, ast_t* type, ast_t* scope)
 {
-  return write_for_literal(opt, type, scope, top, false, form);
+  return write_for_literal(opt, type, scope, false);
 }
 
 static ast_t* write_for_literal(pass_opt_t* opt, ast_t* type, ast_t* scope,
-  bool top, bool provide, typeparam_form_t form)
+  bool provide)
 {
   ast_t* r = ast_dup(type);
 
   for(ast_t* p = typeparam_then_iftype(scope, NULL); p != NULL;
     p = typeparam_then_iftype(p, NULL))
   {
-    ast_t* outer = write_outside_from(r, p, top, provide, form, opt);
+    ast_t* outer = write_outside_from(r, p, provide, opt);
     ast_free_unattached(r);
 
     if(outer == NULL)

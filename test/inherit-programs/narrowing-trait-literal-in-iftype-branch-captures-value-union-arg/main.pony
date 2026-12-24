@@ -6,7 +6,7 @@ trait Foo[A: Any val]
   fun f(): String =>
     iftype A <: Stringable val then
       let v: A = mk()
-      let o = object val fun g(): A => v end
+      let o = object val fun g(): Stringable => v end
       "narrowed"
     else "other" end
 class Q[B2: Any val] is Foo[(B2 | None)]

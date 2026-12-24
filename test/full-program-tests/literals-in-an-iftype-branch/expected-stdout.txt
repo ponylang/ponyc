@@ -1,0 +1,6 @@
+2 1 2 1 1 2 71 1 1 11 12 1 2
+b a b a a b 7a a a aa ab a b
+m n m n n m 7n n n nn nm n m
+c 3 c 3 3 c 73 3 3 33 3c 3 c
+false true false true true false 7true true true truetrue truefalse true false
+not Stringable

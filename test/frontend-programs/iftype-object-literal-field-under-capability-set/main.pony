@@ -1,6 +1,5 @@
-// The literal's field `_a: A` names the narrowing of A, whose capability is
-// the set #read, so the class has a Named box field. Expects "D" and
-// "else".
+// The literal captures `a`. The condition's capability is the set #read, so the
+// class has a Named box field. Expects "D" and "else".
 interface Named
   fun name(): String
 
@@ -12,8 +11,7 @@ primitive P
   fun f[A: Any #read](a: A): String =>
     iftype A <: Named #read then
       let s: Stringable box = object is Stringable
-        let _a: A = a
-        fun string(): String iso^ => _a.name().clone()
+        fun string(): String iso^ => a.name().clone()
       end
       s.string()
     else

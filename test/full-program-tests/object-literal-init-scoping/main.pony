@@ -28,7 +28,7 @@ class _IftypeWrapper[A: Any val]
 
   fun box run_reassign(other: A): String =>
     iftype A <: Stringable val then
-      let f = {()(c: A = _v, _ = (c = other)): String => c.string()}
+      let f = {()(c: Stringable = _v, _ = (c = other)): String => c.string()}
       f()
     else
       "none"

@@ -75,6 +75,11 @@ bool has_generated_names(ast_t* type, pass_opt_t* opt);
  */
 #define CONSUMING_CAPTURE_ANNOTATION "ponyint_consuming_capture"
 
+/** Marks the field that holds a lambda's capture whose type the compiler
+ * inferred.
+ */
+#define INFERRED_CAPTURE_ANNOTATION "ponyint_inferred_capture"
+
 bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast);
 
 /** Make the type parameter that stands for the `this` of the method that is

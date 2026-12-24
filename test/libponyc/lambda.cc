@@ -8970,10 +8970,35 @@ TEST_F(LambdaTest, IftypeExplicitTypedLambdaCaptureReassignU64Codegen)
     "class Test[A: Any val]\n"
     "  fun val foo(x: A, y: A): U64 =>\n"
     "    iftype A <: HasU64 then\n"
-    "      let f = {()(c: A = x, d: U32 = (c = y; 0)): U64 =>\n"
+    "      let f = {()(c: HasU64 = x, d: U32 = (c = y; 0)): U64 =>\n"
     "        c.u64()\n"
     "      }\n"
     "      f()\n"
+    "    else\n"
+    "      0\n"
+    "    end\n"
+    "\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Test[U64].foo(42, 99)\n"
+    "    Test[None].foo(None, None)";
+
+  DO(test_compile(src, "ir"));
+}
+
+// A capture written as an `A` is a machine word when A is a number.
+TEST_F(LambdaTest, IftypeTypeParameterLambdaCaptureReassignU64Codegen)
+{
+  const char* src =
+    "interface val HasU64\n"
+    "  fun val u64(): U64\n"
+    "\n"
+    "class Test[A: Any val]\n"
+    "  fun val foo(x: A, y: A): U64 =>\n"
+    "    iftype A <: HasU64 then\n"
+    "      let f = {()(c: A = x, d: U32 = (c = y; 0)): A => c}\n"
+    "      let r: A = f()\n"
+    "      r.u64()\n"
     "    else\n"
     "      0\n"
     "    end\n"
@@ -9049,7 +9074,7 @@ TEST_F(LambdaTest, IftypeChainedObjectLiteralFieldsCodegen)
     "      let o = object\n"
     "        let x: A = _v\n"
     "        let y: U8 = x + x\n"
-    "        fun get(): U8 => x + y\n"
+    "        fun get(): U8 => y\n"
     "      end\n"
     "      o.get()\n"
     "    else\n"
@@ -9936,22 +9961,42 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitCapturesNameOfLaterField)
 }
 
 // An actor literal's field initialisers are text of its class, which is
-// defined outside the iftype, so a type in them that names the iftype's
-// narrowing is written for the class.
-TEST_F(LambdaTest, ActorObjectLiteralFieldInitUsesIftypeNarrowing)
+// defined outside the iftype. There x is a U8, the type it has when it leaves
+// the branch.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitUsesTheConditionType)
 {
   const char* src =
     "primitive P\n"
     "  fun f[A: (U8 | Bool)](x: A) =>\n"
     "    iftype A <: U8 then\n"
     "      let a = object\n"
-    "        let z: A = (let t: A = x; t)\n"
+    "        let z: U8 = (let t: U8 = x; t)\n"
     "        be show() => None\n"
     "      end\n"
     "      a.show()\n"
     "    end";
 
   DO(test_compile(src, "verify"));
+}
+
+// An actor literal's field initialisers run in the actor, which is defined
+// outside the iftype. There x is a U8, the type it has when it leaves the
+// branch, and the field is an A.
+TEST_F(LambdaTest, ActorObjectLiteralFieldInitIsOutsideIftype)
+{
+  const char* src =
+    "primitive P\n"
+    "  fun f[A: (U8 | Bool)](x: A) =>\n"
+    "    iftype A <: U8 then\n"
+    "      let a = object\n"
+    "        let z: A = x\n"
+    "        be show() => None\n"
+    "      end\n"
+    "      a.show()\n"
+    "    end";
+
+  const char* errs[] = {"right side must be a subtype of left side", NULL};
+  DO(test_expected_errors(src, "verify", errs));
 }
 
 TEST_F(LambdaTest, ActorObjectLiteralFieldInitCantCaptureUnsetField)
@@ -10013,9 +10058,9 @@ TEST_F(LambdaTest, ActorObjectLiteralDeclaredConstructorRunsFieldInits)
 }
 
 // A field initialiser of a literal written in another literal's method is
-// text of the outer literal's class, so a type in it that names the iftype's
-// narrowing is written for that class.
-TEST_F(LambdaTest, NestedObjectLiteralFieldInitUsesIftypeNarrowing)
+// text of the outer literal's class, so an `A` in it is the type parameter
+// without the condition.
+TEST_F(LambdaTest, NestedObjectLiteralFieldInitUsesTheTypeParameter)
 {
   const char* src =
     "primitive P\n"
@@ -10599,7 +10644,7 @@ TEST_F(LambdaTest, ActorObjectLiteralFieldInitConsumesInIftype)
     "  fun f[A: (Buf iso | U8)](x: A) =>\n"
     "    iftype A <: Buf iso then\n"
     "      let a = object\n"
-    "        let y: A = consume x\n"
+    "        let y: Buf iso = consume x\n"
     "        be go() => None\n"
     "      end\n"
     "    end";
