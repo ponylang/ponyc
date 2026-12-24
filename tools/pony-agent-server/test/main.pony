@@ -22,6 +22,11 @@ actor \nodoc\ Main is TestList
     test(_ScopeErrorTest)
     test(_ScopeInheritedMethodTypeParamTest)
     test(_ScopeLiteralFieldsTest)
+    test(_ScopeFieldInitialiserTest)
+    test(_ScopeRecoverReasonsTest)
+    test(_ScopeUsesTest)
+    test(_InspectFieldInitialiserTest)
+    test(_InspectMatchCaptureTest)
     test(_ExportsBasicTest)
     test(_ExportsPrivateFilterTest)
     test(_ExportsDocstringTest)
@@ -436,6 +441,257 @@ class \nodoc\ iso _ScopeErrorTest is UnitTest
       h.assert_true(
         err.contains("no AST node"),
         "error should mention 'no AST node': " + err)
+    end
+
+    session.dispose()
+
+class \nodoc\ iso _ScopeFieldInitialiserTest is UnitTest
+  """
+  The names of the class are in scope in the initialiser of a field. The
+  parameters and type parameters of the constructors that it's copied into
+  aren't. They are in scope in the constructor that declares them.
+  """
+  fun name(): String => "scope/field_initialiser"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    // `first` in `let second: U64 = first`
+    _check(
+      h,
+      session,
+      267,
+      21,
+      [ ("first", "field"); ("A", "typeparam")
+        ("create", "method"); ("other", "method"); ("Collector", "type") ],
+      ["arg"; "a"; "Bar"])
+    // `arg` in the constructor with a guard, which has its own `A`
+    _check(
+      h,
+      session,
+      273,
+      22,
+      [ ("arg", "parameter"); ("a", "parameter"); ("Bar", "typeparam")
+        ("A", "typeparam"); ("first", "field"); ("in_guarded", "local") ],
+      [])
+    // `arg` in the constructor `other`
+    _check(
+      h,
+      session,
+      276,
+      20,
+      [("arg", "parameter"); ("A", "typeparam"); ("first", "field")],
+      ["a"; "Bar"])
+
+    session.dispose()
+
+  fun _check(
+    h: TestHelper,
+    session: CompileSession,
+    line: USize,
+    column: USize,
+    present: Array[(String, String)],
+    absent: Array[String])
+  =>
+    let place: String = " at line " + line.string()
+    match \exhaustive\ ScopeQuery(
+      session, _FixtureHelper.fixture_path(h), line, column)
+    | let result: ScopeResult val =>
+      for (entry_name, kind) in present.values() do
+        var found: USize = 0
+        for entry in result.entries.values() do
+          if entry.name == entry_name then
+            found = found + 1
+            h.assert_eq[String val](kind, entry.kind, entry_name + place)
+          end
+        end
+        h.assert_eq[USize](1, found, entry_name + place)
+      end
+      for entry in result.entries.values() do
+        // The path of a package would have the kind `other`.
+        h.assert_ne[String val]("other", entry.kind, entry.name + place)
+        for entry_name in absent.values() do
+          h.assert_ne[String val](entry_name, entry.name, "in scope" + place)
+        end
+      end
+    | let err: String val =>
+      h.fail("scope failed" + place + ": " + err)
+    end
+
+class \nodoc\ iso _ScopeRecoverReasonsTest is UnitTest
+  """
+  The reason that a parameter or a local can't be used in a recover block has
+  the capability of its type, if the type has one of its own.
+  """
+  fun name(): String => "scope/recover_reasons"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    match \exhaustive\ ScopeQuery(
+      session, _FixtureHelper.fixture_path(h), 300, 38)
+    | let result: ScopeResult val =>
+      for (entry_name, reason) in
+        [ ("single", "ref not accessible in recover block")
+          ("alias", "ref not accessible in recover block")
+          ("param", "ref not accessible in recover block")
+          ("any_param", "#any not accessible in recover block")
+          ("capture", "ref not accessible in recover block")
+          ("bare_alias", "not accessible in recover block")
+          ("union", "not accessible in recover block")
+          ("union_alias", "not accessible in recover block")
+          ("pair", "not accessible in recover block")
+          ("view", "not accessible in recover block")
+        ].values()
+      do
+        match _FixtureHelper.find_scope_entry(result, entry_name)
+        | let entry: ScopeEntry val =>
+          h.assert_eq[String val](
+            if entry_name == "capture" then "local" else "parameter" end,
+            entry.kind,
+            entry_name)
+          if entry_name == "capture" then
+            h.assert_eq[String val]("ScopeLiteralCell ref", entry.type_string)
+          end
+          h.assert_false(entry.accessible, entry_name)
+          match entry.reason
+          | let r: String val => h.assert_eq[String val](reason, r, entry_name)
+          else
+            h.fail("no reason for " + entry_name)
+          end
+        else
+          h.fail("expected '" + entry_name + "' in scope")
+        end
+      end
+
+      // A capture can be used if it's sendable, or if it's in the block itself.
+      for (entry_name, type_string) in
+        [("number", "U8 val"); ("inner", "String ref")].values()
+      do
+        match _FixtureHelper.find_scope_entry(result, entry_name)
+        | let entry: ScopeEntry val =>
+          h.assert_true(entry.accessible, entry_name)
+          h.assert_eq[String val]("local", entry.kind, entry_name)
+          h.assert_eq[String val](type_string, entry.type_string, entry_name)
+        else
+          h.fail("expected '" + entry_name + "' in scope")
+        end
+      end
+    | let err: String val =>
+      h.fail("scope failed: " + err)
+    end
+
+    session.dispose()
+
+class \nodoc\ iso _ScopeUsesTest is UnitTest
+  """
+  The alias of a package and a C function are in scope as `other`. No name is
+  listed twice, although the compiler puts the function in two scopes here.
+  """
+  fun name(): String => "scope/uses"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+    let file =
+      Path.join(Path.dir(_FixtureHelper.fixture_path(h)), "uses.pony")
+
+    // `in_clause`
+    match \exhaustive\ ScopeQuery(session, file, 9, 11)
+    | let result: ScopeResult val =>
+      for used in ["c"; "@getpid"].values() do
+        match _FixtureHelper.find_scope_entry(result, used)
+        | let entry: ScopeEntry val =>
+          h.assert_eq[String val]("other", entry.kind, used)
+        else
+          h.fail("expected '" + used + "' in scope")
+        end
+      end
+      for entry in result.entries.values() do
+        var found: USize = 0
+        for other in result.entries.values() do
+          if other.name == entry.name then found = found + 1 end
+        end
+        h.assert_eq[USize](1, found, entry.name)
+      end
+    | let err: String val =>
+      h.fail("scope failed: " + err)
+    end
+
+    session.dispose()
+
+class \nodoc\ iso _InspectMatchCaptureTest is UnitTest
+  """
+  The definition of a variable that a `match` case captures has its type.
+  """
+  fun name(): String => "inspect/match_capture"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    // `inner` in `inner.size()`
+    match \exhaustive\ InspectQuery(
+      session, _FixtureHelper.fixture_path(h), 300, 38)
+    | let r: InspectResult val =>
+      h.assert_eq[String val]("String ref", r.type_string)
+      h.assert_eq[String val](
+        "TK_MATCH_CAPTURE", try r.definition_kind as String val else "" end)
+      h.assert_eq[String val](
+        "String ref", try r.declared_type as String val else "" end)
+    | let err: String val =>
+      h.fail("inspect failed: " + err)
+    end
+
+    session.dispose()
+
+class \nodoc\ iso _InspectFieldInitialiserTest is UnitTest
+  """
+  No method encloses the initialiser of a class's field, although the compiler
+  copies it into the constructors. The initialiser of a field of an object
+  literal that isn't an actor is in the method that has the literal.
+  """
+  fun name(): String => "inspect/field_initialiser"
+
+  fun apply(h: TestHelper) =>
+    (let session, let prog) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    for (line, column, type_name, method, receiver_cap) in
+      [ as (USize, USize, String, String, String):
+        (267, 21, "ScopeInitialiser", "", "")
+        (276, 20, "ScopeInitialiser", "other", "ref")
+        // `a` in `recover val a + 1 end`
+        (260, 32, "ScopeLiteralFields", "demo", "box")
+      ].values()
+    do
+      let place: String = "line " + line.string()
+      match \exhaustive\ InspectQuery(
+        session, _FixtureHelper.fixture_path(h), line, column)
+      | let r: InspectResult val =>
+        h.assert_eq[String val](
+          method, try r.enclosing_method as String val else "" end, place)
+        h.assert_eq[String val](
+          receiver_cap,
+          try r.enclosing_receiver_cap as String val else "" end,
+          place)
+        h.assert_eq[String val](
+          type_name, try r.enclosing_type as String val else "" end, place)
+      | let err: String val =>
+        h.fail("inspect failed at " + place + ": " + err)
+      end
     end
 
     session.dispose()

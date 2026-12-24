@@ -3,8 +3,6 @@ use "collections"
 use "pony_compiler"
 use "json"
 
-use @ast_is_type_field_init[Bool](ast: Pointer[None] tag)
-
 primitive CallHierarchy
   """
   Handles textDocument/prepareCallHierarchy, callHierarchy/incomingCalls,
@@ -94,13 +92,6 @@ primitive CallHierarchy
       | let entity: AST box => AST(entity.raw, entity.strtab)
       end
     end
-
-  fun _is_field_initializer(ast: AST box): Bool =>
-    """
-    Return whether `ast` is the initializer of a field. The compiler moves it
-    into each constructor of the type.
-    """
-    @ast_is_type_field_init(ast.raw)
 
   fun _is_synthetic_newref(ast: AST box): Bool =>
     """
@@ -450,7 +441,7 @@ class ref _IncomingCallCollector is ASTVisitor
       var in_initializer = false
       var cur = node.parent() as AST
       while true do
-        if CallHierarchy._is_field_initializer(cur) then
+        if cur.is_type_field_init() then
           in_initializer = true
         elseif CallHierarchy._is_method(cur.id()) then
           let entity = Members.entity_of(cur) as AST
@@ -539,7 +530,7 @@ class ref _OutgoingCallCollector is ASTVisitor
     _seen_ranges = Set[String].create()
 
   fun ref visit(ast: AST box): VisitResult =>
-    if CallHierarchy._is_field_initializer(ast) then
+    if ast.is_type_field_init() then
       _initializer_depth = _initializer_depth + 1
       return Continue
     end
@@ -596,7 +587,7 @@ class ref _OutgoingCallCollector is ASTVisitor
     Continue
 
   fun ref leave(ast: AST box): VisitResult =>
-    if CallHierarchy._is_field_initializer(ast) then
+    if ast.is_type_field_init() then
       _initializer_depth = _initializer_depth - 1
     end
     Continue

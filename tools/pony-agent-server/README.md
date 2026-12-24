@@ -45,7 +45,7 @@ Response fields:
 | `node_kind` | string | AST node kind (e.g. `"letref"`, `"call"`) |
 | `line`, `column` | integer | Position of the node |
 | `definition` | object | Where the symbol is defined: `file`, `line`, `column`, `kind`, `declared_type` |
-| `enclosing` | object | Enclosing context: `method`, `receiver_cap`, `type` |
+| `enclosing` | object | Enclosing context: `method`, `receiver_cap`, `type`. `method` and `receiver_cap` are left out when no method encloses the position, such as in the initialiser of a class's field |
 | `in_recover` | boolean | Whether the position is inside a `recover` block |
 | `sendable` | boolean | Whether the type is sendable (iso, val, or tag) |
 
@@ -64,6 +64,8 @@ Response fields:
 | `in_recover` | boolean | Whether the position is inside a `recover` block |
 | `entries` | array | Each entry has `name`, `type`, `kind`, `accessible`, and optionally `reason` |
 
+`kind` is `"local"`, `"parameter"`, `"field"`, `"method"`, `"type"`, `"typeparam"`, or `"other"`. The alias of a package, as in `use c = "collections"`, and a declared C function, as in `use @puts[I32](s: Pointer[U8] tag)`, are `"other"`. A C function is only listed if the code around the position calls it.
+
 When `accessible` is false, `reason` explains why (typically because a non-sendable reference is blocked by a recover expression).
 
 ### exports
@@ -71,7 +73,7 @@ When `accessible` is false, `reason` explains why (typically because a non-senda
 Public types exported by a package.
 
 ```json
-{"query":"exports", "package":"collections"}
+{"query":"exports", "module":"collections"}
 ```
 
 The package can be a qualified name like `"collections"` or an absolute path.
@@ -80,7 +82,7 @@ Response fields:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `package_path` | string | Resolved path to the package |
+| `module_path` | string | Resolved path to the package |
 | `entries` | array | Each entry has `name`, `kind` (class, actor, primitive, etc.), and optionally `docstring` |
 
 ### type_api

@@ -261,3 +261,44 @@ primitive ScopeLiteralFields
       fun get(): U32 => a + b
     end
     o.get()
+
+class ScopeInitialiser[A: Any val]
+  let first: U64 = 2
+  let second: U64 = first
+
+  new create[Bar: Any val](arg: U64, a: A) =>
+    None
+
+  new create[Bar: Any val](arg: U64, a: A) iftype A <: U8 =>
+    let in_guarded = arg
+
+  new other(arg: U64) =>
+    let in_other = arg
+
+type ScopeCellAlias is ScopeLiteralCell
+
+type ScopeUnionAlias is (ScopeLiteralCell ref | ViewpointHolder[U8] ref)
+
+class ScopeRecoverReasons[A: Any ref, B]
+  fun demo(
+    single: ScopeLiteralCell ref,
+    alias: ScopeCellAlias ref,
+    bare_alias: ScopeCellAlias,
+    param: A,
+    any_param: B,
+    union: (ScopeLiteralCell ref | ViewpointHolder[U8] ref),
+    union_alias: ScopeUnionAlias,
+    pair: (ScopeLiteralCell ref, U8),
+    view: this->ScopeLiteralCell ref)
+  =>
+    match union
+    | let capture: ScopeLiteralCell =>
+      match pair._2
+      | let number: U8 =>
+        recover val
+          match String
+          | let inner: String ref => inner.size()
+          end
+        end
+      end
+    end

@@ -47,6 +47,7 @@ use @ast_has_annotation[Bool](
   name: Pointer[U8] tag,
   strtab: Pointer[_StrTable] tag)
 use @ast_get_print[Pointer[U8] val](ast: Pointer[_AST] box)
+use @ast_is_type_field_init[Bool](ast: Pointer[_AST] box)
 use @arrow_mods_text[Pointer[U8] val](arrow: Pointer[_AST] box, index: USize)
 
 
@@ -425,18 +426,20 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
 
   fun get(name: String box): (AST | None) =>
     """
-    Wrapper around libponyc function `ast_get`
+    Returns the nearest definition that the compiler finds for `name` from this
+    node, or `None`. It looks in the scope of this node and in those around it.
 
-    Searching the scope of this AST and all the upper scopes
-    for an AST node with the given name.
+    In a field initialiser that the compiler copied into a constructor, it
+    doesn't find the names that the constructor declares. See
+    `is_type_field_init`. The scope of the program has the paths of packages,
+    and it's searched only if this node is the program.
 
-    If all you want to do is searching the scope of this node alone,
-    not traversing upwards into parent scopes, have a look at `find_in_scope`.
+    To search only the scope of this node, use `find_in_scope`.
     """
     let ptr =
       @ast_get(
         raw,
-        StringTab(strtab, name).cstring(),
+        StringTab(strtab, name).cpointer(),
         NullablePointer[SymStatus].none())
     if ptr.is_null() then
       None
@@ -596,6 +599,24 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
       end
     end
     Continue
+
+  fun box is_type_field_init(): Bool =>
+    """
+    Whether this node is the `TK_SEQ` that the compiler puts around a copy of a
+    field's initialiser in a constructor. Every constructor of the type has a
+    copy. The parents of this node are nodes of the constructor, but the
+    initialiser isn't written there and can't use the constructor's parameters
+    or type parameters.
+
+    Returns `false` for the nodes of the initialiser, which are inside the
+    `TK_SEQ`. To find out if a node is in a copy, go up through its parents.
+    Also returns `false` for the fields of an object literal that isn't an
+    actor, because their initialisers run where the literal is written.
+
+    The parent of the `TK_SEQ` is an assignment to the field. This is `false`
+    for the assignment and for the field on its left side.
+    """
+    @ast_is_type_field_init(raw)
 
   fun literal_field_def(): (AST | None) =>
     """
