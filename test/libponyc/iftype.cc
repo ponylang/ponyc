@@ -6752,3 +6752,202 @@ TEST_F(IftypeTest, SpecializationThroughTwoTraitsWithOtherResultRejected)
     TEST_ERROR(src.c_str(), "type does not implement its provides list");
   }
 }
+
+// A program with a method `f[A: C trn, Z: T #read]`, which `method` completes
+// from its parameter list on. A trn isn't in #read, so
+// `iftype A <: (C box & T #read)` leaves no capability for `A`.
+static std::string no_capability_left(const char* method)
+{
+  return std::string("trait T\n"
+    "interface I[X]\n"
+    "class C is T\n"
+    "  fun box me(): this->C => this\n"
+    "interface Get[X: Any #any]\n"
+    "  fun get(): this->X\n"
+    "class H[X: Any #any]\n"
+    "  let x: X\n"
+    "  new create(x': X) => x = consume x'\n"
+    "  fun get(): this->X => x\n"
+    "class P\n"
+    "  fun f[A: C trn, Z: T #read]") + method + "\n"
+    "actor Main\n"
+    "  new create(env: Env) => None";
+}
+
+TEST_F(IftypeTest, NoCapabilityLeftKeepsNarrowedTypeParamsCapability)
+{
+  const char* methods[] =
+  {
+    "(a: A) => iftype A <: (C box & T #read) then a.me() end",
+    "(a: A) => iftype A <: (T #read & C box) then a.me() end",
+    "(a: A) => iftype A <: (C tag & (C box & T #read)) then a.me() end",
+    "(a: A) => iftype A <: (C box & Z) then a.me() end",
+    "(a: A) => iftype A <: C box then\n"
+    "    iftype A <: (C box & T #read) then a.me() end end",
+    "(a: A) => iftype A <: (C box & T #read) then\n"
+    "    iftype A <: C box then a.me() end end",
+    "() => {(a: A) => iftype A <: (C box & T #read) then a.me() end}",
+    "(a: A) => iftype A <: (C box & T #read) then a~me() end",
+    "(a: A) => iftype A <: (C box & T #read) then let g: box->A = a end",
+    "(a: A) => iftype A <: (C box & T #read) then recover tag a end end",
+    "(a: A) => iftype A <: (C box & T #read) then\n"
+    "    let y: box->A = a; [y] end",
+
+    // The branch's value, checked against a declared type.
+    "(a: A) =>\n"
+    "    let x: A = iftype A <: (C box & T #read) then consume a\n"
+    "      else consume a end",
+    "(a: A) =>\n"
+    "    let x: A = iftype A! <: (C box & T #read) then consume a\n"
+    "      else consume a end",
+    "(a: A) =>\n"
+    "    let x: (A! | None) = iftype A <: (C box & T #read) then a\n"
+    "      else None end",
+    "(a: A): A^ =>\n"
+    "    iftype A <: (C box & T #read) then consume a else consume a end",
+
+    // A value that leaves one iftype for another.
+    "(a: A) => iftype A <: (C box & T #read) then\n"
+    "    let x = iftype A <: C box then [as A: consume a] else return end\n"
+    "    try x(0)?.me() end end",
+    "(a: A) => iftype A <: C box then\n"
+    "    let x = iftype A <: (C box & T #read) then [as A: consume a]\n"
+    "      else return end\n"
+    "    try x(0)?.me() end end",
+
+    "(a: A) => iftype A <: (C box & T #read) then\n"
+    "    let x = {(b: A!): A! => b}\n"
+    "    x(a).me() end",
+
+    // A type parameter with another capability.
+    "() => None\n"
+    "  fun g[B: C box](b: B) =>\n"
+    "    iftype B <: (C #send & T #read) then b~me() end",
+
+    // The type parameter has a set of capabilities.
+    "() => None\n"
+    "  fun g[B: C #send](b: B) =>\n"
+    "    iftype B <: (C box & T val) then let y: C tag = b end",
+
+    // The enclosing narrowing has another capability than the type parameter.
+    "() => None\n"
+    "  fun g[B: C #any](b: B) =>\n"
+    "    iftype B <: C trn then\n"
+    "      iftype B <: (C box & T #read) then let y: box->B = b end end",
+
+    // Another type parameter whose constraint names the narrowed one.
+    "() => None\n"
+    "  fun g[B: C trn, D: C #any](d: D) =>\n"
+    "    iftype B! <: (C box & T #read) then\n"
+    "      iftype D <: B then d.me() end end",
+
+    // A type parameter whose constraint has a `this`, in a structural check.
+    "(h: H[A]) => iftype A <: (C box & I[this->T] #read) then\n"
+    "    let g: Get[A] box = h end",
+    "(h: H[A]) => iftype A! <: (C box & I[this->T] #read) then\n"
+    "    let g: Get[A] box = h end",
+
+    // A method guard.
+    "(a: A) => None\n"
+    "  fun f[A: C trn, Z: T #read](a: A) iftype A <: (C box & Z) =>\n"
+    "    a.me()",
+    "(a: A) => None\n"
+    "  fun f[A: C trn, Z: T #read](a: A) iftype A! <: (C box & Z) =>\n"
+    "    a.me()",
+    "() => None\n"
+    "  fun g[B: C trn, D: B, Z: T #read](d: D) => None\n"
+    "  fun g[B: C trn, D: B, Z: T #read](d: D) iftype B! <: (C box & Z) =>\n"
+    "    d.me()",
+    "() => None\n"
+    "  fun g[B: C trn, D: B!, Z: T #read](d: D) => None\n"
+    "  fun g[B: C trn, D: B!, Z: T #read](d: D) iftype B! <: (C box & Z) =>\n"
+    "    d.me()"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(no_capability_left(method).c_str());
+  }
+}
+
+TEST_F(IftypeTest, NoCapabilityLeftInInheritedGuard)
+{
+  // `Y` in `K` makes some clauses of the inherited guard always true. The first
+  // clause leaves no capability for `A`, because a trn isn't in #read.
+  const char* methods[][2] =
+  {
+    {"A: C trn, B: A", "A! <: Z and B! <: C box and A! <: C box"},
+    {"A: C trn, B: (A | None)", "A! <: Z and B! <: (C box | None) and "
+      "A! <: C box"},
+    {"A: C trn, B: C trn",
+      "B! <: (A! | Z) and A! <: Z and B! <: C box and A! <: C box"}
+  };
+
+  for(const auto& method : methods)
+  {
+    SCOPED_TRACE(std::string(method[0]) + ": " + method[1]);
+    TearDown();
+    SetUp();
+
+    std::string head = std::string("  fun f[") + method[0] + "](b: B)";
+    std::string src = "trait T\n"
+      "class C is T\n"
+      "trait Q[Z: Any #any]\n" +
+      head + " => None\n" +
+      head + "\n"
+      "    iftype " + method[1] + " => None\n"
+      "class K[Y: T #read] is Q[Y]\n"
+      "actor Main\n"
+      "  new create(env: Env) => None";
+
+    DO(test_compile(src.c_str(), "ir"));
+  }
+}
+
+TEST_F(IftypeTest, NoCapabilityLeftRejected)
+{
+  const char* runtime_cap = "this capture violates capabilities, because the "
+    "match would need to differentiate by capability at runtime instead of "
+    "matching on type alone";
+
+  // A C trn takes each branch with the subject `A!` or `B!`.
+  const char* programs[][2] =
+  {
+    {"(a: A) => iftype A <: (C box & T #read) then\n"
+     "    try a as C box end end", "Cannot cast to subtype"},
+    {"(a: A) => iftype A <: (C box & T #read) then\n"
+     "    match a | let y: P => None end end", "this pattern can never match"},
+    {"(a: A) => iftype A <: (C box & T #read) then\n"
+     "    match a | let y: C box => y.me() else None end end",
+     "match is exhaustive, the else clause is unreachable"},
+    {"(a: A) => iftype A! <: (C box & T #read) then\n"
+     "    match a | let y: C val => None end end", runtime_cap},
+
+    // `i` can be a C iso.
+    {"(i: iso->A) => iftype A! <: (C box & T #read) then\n"
+     "    match i | let y: C ref => None end end", runtime_cap},
+
+    // The caller still has the C trn.
+    {"(a: A!): A^ ? =>\n"
+     "    iftype A! <: (C box & T #read) then consume a else error end",
+     "function body isn't the result type"},
+
+    // `D` can be a C trn, and not only a C ref.
+    {"() => None\n"
+     "  fun g[B: C trn, D: C #any](d: D) =>\n"
+     "    iftype B! <: (C box & T #read) then\n"
+     "      iftype D <: (B | C ref) then let r: C ref = d end end",
+     "right side must be a subtype of left side"}
+  };
+
+  for(const auto& program : programs)
+  {
+    SCOPED_TRACE(program[0]);
+    TearDown();
+    SetUp();
+    TEST_ERROR(no_capability_left(program[0]).c_str(), program[1]);
+  }
+}

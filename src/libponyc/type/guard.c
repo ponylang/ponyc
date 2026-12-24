@@ -5177,7 +5177,8 @@ static void case_typeparams_apply(case_typeparam_t* list, ast_t* type)
     case_typeparams_apply(list, child);
 }
 
-// Give each reference in `type` the capability that its constraint has now.
+// Give each reference in `type` the capability that typeparam_set_cap gives it
+// for the constraints as they are now.
 static void case_update_caps(ast_t* type)
 {
   if(ast_id(type) == TK_TYPEPARAMREF)
@@ -5214,8 +5215,10 @@ static void case_parts_update_caps(guard_parts_t* parts)
   }
 }
 
-// A reference to the type parameter `def`, with the capability that its
-// constraint has now.
+// A reference to the type parameter `def`, with the capability that
+// typeparam_set_cap gives it for the constraints as they are now. If the
+// constraint of `def` allows none, that is the capability of its root. Use
+// typeparam_constraint_cap to find out whether the constraint allows one.
 static ast_t* case_ref_make(ast_t* def, pass_opt_t* opt)
 {
   BUILD(ref, def,
@@ -5291,7 +5294,7 @@ static void case_set_caps(case_typeparam_t* list)
 }
 
 // Give each reference in the definitions and the clauses the capability that
-// its constraint has now.
+// typeparam_set_cap gives it for the constraints as they are now.
 static void case_refresh(ast_t* defs, guard_parts_t* e, guard_parts_t* l)
 {
   // A reference in a constraint gets its capability from another constraint,
@@ -5320,7 +5323,7 @@ static bool case_caps_possible(case_typeparam_t* list, pass_opt_t* opt)
       return false;
 
     ast_t* ref = case_ref_make(t->case_def, opt);
-    bool possible = type_cap(ref) != TK_NONE;
+    bool possible = typeparam_constraint_cap(ref) != TK_NONE;
     ast_free_unattached(ref);
 
     if(!possible)

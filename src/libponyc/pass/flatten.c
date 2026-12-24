@@ -499,9 +499,8 @@ ast_result_t flatten_typeparamref(pass_opt_t* opt, ast_t* ast)
     }
   }
 
-  typeparam_set_cap(ast);
-
-  token_id set_cap = type_start_cap(ast);
+  token_id set_cap = typeparam_constraint_cap(ast);
+  type_set_start_cap(ast, set_cap);
 
   if(set_cap == TK_NONE)
   {

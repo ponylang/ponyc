@@ -185,8 +185,26 @@ int typeparam_keep_permitted_caps(ast_t* typeparamref, token_id* caps,
 ast_t* typeparam_lower(ast_t* typeparamref, pass_opt_t* opt);
 
 /**
+ * The set of all refcaps that the constraint of a typeparamref allows, or
+ * TK_NONE if it allows none. The members of an intersection are combined in
+ * order, and an intersection nested in the constraint is reduced to its own set
+ * first. So the result can change when the constraint is flattened or its
+ * members change places: `C trn & (C box & T #read)` gives trn, and
+ * `C trn & C box & T #read` gives TK_NONE. `C #send & T val & C box` gives val,
+ * and `C #send & C box & T val` gives TK_NONE.
+ *
+ * A type parameter that the constraint names counts with the refcaps that
+ * typeparam_set_cap gives it.
+ */
+token_id typeparam_constraint_cap(ast_t* typeparamref);
+
+/**
  * Set the refcap of a typeparamref to be the set of all refcaps that could
- * be bound.
+ * be bound. If the constraint of a narrowing allows none, this is the set for
+ * the type parameter that it narrows. If the constraint of a copy whose data is
+ * the original allows none, this is the set for the original. A type parameter
+ * whose constraint is one of these gets its set from there. In any other case
+ * where the constraint allows none, the refcap is TK_NONE.
  */
 void typeparam_set_cap(ast_t* typeparamref);
 
