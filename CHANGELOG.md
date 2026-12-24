@@ -6,6 +6,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Fixed
 
+- Fix `ponyc` rejecting some viewpoints of a type parameter with a union constraint ([PR #8684](https://github.com/ponylang/ponyc/pull/8684))
 - Fix `return` in lambdas inside constructors, behaviours and field initialisers ([PR #8649](https://github.com/ponylang/ponyc/pull/8649))
 - Fix valid array literals and lambdas rejected in conditions and calls ([PR #8639](https://github.com/ponylang/ponyc/pull/8639))
 - Fix false "this pattern can never match" errors in generic code ([PR #8619](https://github.com/ponylang/ponyc/pull/8619))
@@ -608,6 +609,7 @@ All notable changes to the Pony compiler and standard library will be documented
 
 ### Changed
 
+- Report unneeded cases and casts on viewpoints of a type parameter with a union constraint ([PR #8684](https://github.com/ponylang/ponyc/pull/8684))
 - Reject `return` in a default argument of a lambda or an object literal's method ([PR #8649](https://github.com/ponylang/ponyc/pull/8649))
 - Reject array literals and lambdas that relied on a type expected elsewhere ([PR #8639](https://github.com/ponylang/ponyc/pull/8639))
 - Don't count a primitive's case as exhaustive when its `eq` doesn't take the primitive ([PR #8619](https://github.com/ponylang/ponyc/pull/8619))
