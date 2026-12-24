@@ -6,6 +6,7 @@
 #include "../codegen/genname.h"
 #include "../codegen/genopt.h"
 #include "../expr/call.h"
+#include "../expr/control.h"
 #include "../expr/match.h"
 #include "../pass/expr.h"
 #include "../pass/pass.h"
@@ -4616,7 +4617,10 @@ static void reachable_expr(reach_t* r, reach_method_t* m,
 
       while(child != NULL)
       {
-        stack = ponyint_stack_push(stack, child);
+        // gen_repeat generates no code for a condition that can't be reached.
+        if(!repeat_in_unreached_cond(ast, child))
+          stack = ponyint_stack_push(stack, child);
+
         child = ast_sibling(child);
       }
     }

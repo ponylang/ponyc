@@ -11,6 +11,7 @@
 #include "../../common/lto_metadata.h"
 #include "../../common/runtime_names.h"
 #include <string.h>
+#include "../expr/control.h"
 #include "../type/cap.h"
 #include "../type/subtype.h"
 #include "../type/typealias.h"
@@ -158,6 +159,17 @@ void gengc_pointer_result(compile_t* c, ast_t* expr, LLVMValueRef value)
     gencall_runtime(c, "ponyint_gc_native_alias", NULL, 0, "");
 }
 
+// The first child of ast from child on that has generated code. The condition of
+// a repeat has none if it can't be reached, so nothing in it counts for the
+// roots or the polls.
+static ast_t* generated_child(ast_t* ast, ast_t* child)
+{
+  if((child != NULL) && repeat_in_unreached_cond(ast, child))
+    return ast_sibling(child);
+
+  return child;
+}
+
 static bool contains_local_in_scope(compile_t* c, ast_t* ast)
 {
   switch(ast_id(ast))
@@ -169,7 +181,8 @@ static bool contains_local_in_scope(compile_t* c, ast_t* ast)
         codegen_getlocal(c, ast_name(ast_child(ast)), ast) != NULL;
     default: {}
   }
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  for(ast_t* child = ast_child(ast); child != NULL;
+    child = generated_child(ast, ast_sibling(child)))
   {
     if(contains_local_in_scope(c, child))
       return true;
@@ -329,7 +342,8 @@ static bool record_uses(compile_t* c, root_site_t site, ast_t* ast)
   bool sequence = ast_id(ast) == TK_SEQ && first != NULL &&
     ast_sibling(first) != NULL;
   gc_statement_t* previous = NULL;
-  for(ast_t* child = first; child != NULL; child = ast_sibling(child))
+  for(ast_t* child = first; child != NULL;
+    child = generated_child(ast, ast_sibling(child)))
   {
     bool declares = record_uses(c, site, child);
     if(sequence)
@@ -1188,7 +1202,8 @@ static bool only_returns_name(compile_t* c, ast_t* ast, const char* name)
   if((ast_id(ast) == TK_RETURN) && !value_is_name(c, ast_child(ast), name))
     return false;
 
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  for(ast_t* child = ast_child(ast); child != NULL;
+    child = generated_child(ast, ast_sibling(child)))
   {
     if(!only_returns_name(c, child, name))
       return false;

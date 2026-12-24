@@ -3249,3 +3249,138 @@ TEST_F(ReachTest, RecursiveUnionOfManyOrdersOfTypeArguments)
 
   TEST_COMPILE(src, "reach");
 }
+
+
+TEST_F(ReachTest, UnreachedRepeatConditionIsSkipped)
+{
+  const char* src =
+    "class InBody\n"
+    "  fun check(): Bool => true\n"
+
+    "class InCondition\n"
+    "  fun check(): Bool => true\n"
+
+    "class InElse\n"
+    "  fun check(): Bool => true\n"
+
+    "class AfterContinue\n"
+    "  fun check(): Bool => true\n"
+
+    "class AfterBody\n"
+    "  fun check(): Bool => true\n"
+
+    "class InOuterCondition\n"
+    "  fun check(): Bool => true\n"
+
+    "class InInnerCondition\n"
+    "  fun check(): Bool => true\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    repeat\n"
+    "      InBody.check()\n"
+    "      break\n"
+    "    until InCondition.check() else InElse.check() end\n"
+
+    "    repeat\n"
+    "      if again() then continue end\n"
+    "      break\n"
+    "    until AfterContinue.check() end\n"
+
+    "    repeat None until AfterBody.check() end\n"
+
+    // The inner condition can be reached from the outer one only.
+    "    repeat break until\n"
+    "      repeat None until InInnerCondition.check() end\n"
+    "      InOuterCondition.check()\n"
+    "    end\n"
+
+    "  fun again(): Bool => false\n";
+
+  TEST_COMPILE(src, "reach");
+
+  for(const char* name : {"InBody", "InElse", "AfterContinue",
+    "AfterBody"})
+  {
+    ASSERT_NE((void*)NULL, reach_type_name(compile->reach, name, &opt))
+      << name;
+  }
+
+  for(const char* name : {"InCondition", "InOuterCondition",
+    "InInnerCondition"})
+  {
+    ASSERT_EQ((void*)NULL, reach_type_name(compile->reach, name, &opt))
+      << name;
+  }
+}
+
+
+TEST_F(ReachTest, UnreachedRepeatConditionInGenericMethodIsSkipped)
+{
+  // Each Grow.apply calls another one with a new type argument. That's an error
+  // if reach finds the first call.
+  const std::string src =
+    "class C[A]\n"
+
+    "primitive Grow\n"
+    "  fun apply[A](): Bool => Grow.apply[C[A]]()\n"
+
+    "primitive Loop\n"
+    "  fun apply[A](stop: Bool) =>\n"
+    "    repeat\n"
+    "      BODY\n"
+    "    until Grow.apply[A]() end\n"
+
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    Loop.apply[U8](true)\n";
+
+  std::string unreached = src;
+  unreached.replace(unreached.find("BODY"), 4,
+    "if stop then break else return end");
+  TEST_COMPILE(unreached.c_str(), "reach");
+  TearDown();
+  SetUp();
+
+  std::string reached = src;
+  reached.replace(reached.find("BODY"), 4, "if stop then break end");
+  const char* errs[] = {"type instantiation depth", NULL};
+  DO(test_expected_errors(reached.c_str(), "reach", errs));
+}
+
+
+TEST_F(ReachTest, UndecidedCheckInUnreachedRepeatConditionIsSkipped)
+{
+  struct {const char* condition; const char* err;} const uses[] =
+  {
+    {"m[GrowBare[U8]]()", "cannot decide whether GrowBare[U8 val] ref is a "
+      "subtype of LoopI ref in this iftype condition"},
+    {"let l: LoopI = Loop; true", "cannot decide whether GrowBare[U8 val] is a "
+      "subtype of LoopI, and the program uses both"}
+  };
+
+  for(auto& use : uses)
+  {
+    for(const char* body : {"break", "None"})
+    {
+      SCOPED_TRACE(std::string(use.condition) + " after " + body);
+      std::string src = std::string(undecided_types) +
+        "actor Main\n"
+        "  new create(env: Env) =>\n"
+        "    let g = GrowBare[U8]\n"
+        "    repeat " + body + " until " + use.condition + " end\n"
+        "  fun m[A](): Bool => iftype A <: LoopI then true else false end\n";
+
+      TearDown();
+      SetUp();
+
+      if(std::string(body) == "break")
+      {
+        TEST_COMPILE(src.c_str(), "reach");
+      } else {
+        const char* errs[] = {use.err, NULL};
+        DO(test_expected_errors(src.c_str(), "reach", errs));
+      }
+    }
+  }
+}
