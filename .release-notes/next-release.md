@@ -3355,7 +3355,7 @@ The type of a lambda, object literal, or partial application built in an `iftype
 
 Only the last form works when the condition's type isn't valid without the condition. That is the case for `iftype A <: Comparable[A] val`, because `Comparable` needs an `A` that is `Comparable` itself.
 
-A capture or a field that you write as `this->A` can also be an error now, if the constraint of `A` allows more than one capability. Write `box->A`, or leave out the capture's type. If only the condition makes `A` sendable, `object val let _v: A = a end` is rejected with `this parameter must be sendable (iso, val or tag)`, and `{(x: A): A => let y = x; y}` is rejected because `y` isn't an `A`. If only the condition makes `A` a number type, a number literal isn't an `A` in the literal: under `iftype A <: U8`, write `{(): U8 => 3}` instead of `{(): A => 3}`. And `A` can't be a member of an intersection type: write `(x: (Bar & Stringable val))` instead of `(x: (A & Stringable val))`. A capability that you write on `A` has to be the one that `A`'s constraint gives it: with `A: Any #share` under `iftype A <: Bar val`, write `{(x: Bar val): U8 => 1}` instead of `{(x: A val): U8 => 1}`.
+If only the condition makes `A` sendable, `object val let _v: A = a end` is rejected with `this parameter must be sendable (iso, val or tag)`, and `{(x: A): A => let y = x; y}` is rejected because `y` isn't an `A`. If only the condition makes `A` a number type, a number literal isn't an `A` in the literal: under `iftype A <: U8`, write `{(): U8 => 3}` instead of `{(): A => 3}`. And `A` can't be a member of an intersection type: write `(x: (Bar & Stringable val))` instead of `(x: (A & Stringable val))`. A capability that you write on `A` has to be the one that `A`'s constraint gives it: with `A: Any #share` under `iftype A <: Bar val`, write `{(x: Bar val): U8 => 1}` instead of `{(x: A val): U8 => 1}`.
 
 A capture without a written type has the condition's type, so an `iftype` on `A` inside the lambda doesn't narrow that value. It also means that `{(): A => a}` no longer compiles: `a` is a `Bar` there, and a `Bar` isn't an `A`. Give the capture its type, as in `{()(b: A = a): A => b}`. The field initialisers of an actor literal run in the actor, outside the branch, so the same applies to a value that one of them uses: write `let _v: Bar = a` instead of `let _v: A = a`. An `iftype` nested in the branch has only its own condition's type outside it: under `iftype A <: Bar`, the value of `iftype A <: Qux then a else ... end` is a `Qux`, not a `Bar`. To use both conditions, do the work inside the inner branch, where the value meets both, or test the value with `match`.
 
@@ -15825,6 +15825,17 @@ primitive P
 No type argument takes the branch above. The crash also happened in a branch that can run: with `iftype A! <: (C box & T #read)`, a `C trn` takes the branch, because an alias of a `trn` is a `box`.
 
 A method guard had the same problem when the `#read` came from another type parameter. With `[A: C trn, Z: T #read]`, the guard `iftype A <: (C box & Z)` gave the error `specialization parameter type does not match the default`. It compiles now.
+
+ponyc also rejected lambdas, object literals and partial applications in a branch or a guarded method like these, with the error `type parameter constraint has no valid capability`. They compile now, and an `A` in one is a `trn` too:
+
+```pony
+iftype A <: (C box & T #read) then
+  let g = {(b: A!): A! => b}
+  g(a).me()
+end
+```
+
+That error is also gone for some other code under a condition like this: `A.create()`, `this` or a field in a class with the type parameter `A`, `let y: A = consume a` in a guarded method, and an `iftype` in the branch with a condition that names `A`, such as `iftype A! <: I[A] box`. With `[A: C #send]`, `a` is now a `val` under `iftype A <: (C box & T val)`, as it already was under `(T val & C box)`.
 
 Some code in a branch like this compiled before and is an error now, as it is in any other branch. Two kinds were unsafe. You could return `consume a` as an `A^` when `a` was only an `A!`, which gave you a second `trn` to the same object. And a value of another type parameter could be used as a `val` when it was a `trn`, if that type parameter was narrowed to a union with `A`.
 

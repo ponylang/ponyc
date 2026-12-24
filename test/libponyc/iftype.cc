@@ -7513,6 +7513,7 @@ static std::string no_capability_left(const char* method)
   return std::string("trait T\n"
     "interface I[X]\n"
     "class C is T\n"
+    "  new trn create() => None\n"
     "  fun box me(): this->C => this\n"
     "interface Get[X: Any #any]\n"
     "  fun get(): this->X\n"
@@ -7538,8 +7539,22 @@ TEST_F(IftypeTest, NoCapabilityLeftKeepsNarrowedTypeParamsCapability)
     "    iftype A <: (C box & T #read) then a.me() end end",
     "(a: A) => iftype A <: (C box & T #read) then\n"
     "    iftype A <: C box then a.me() end end",
+
+    // The inner condition names the type parameter that the outer one narrows.
+    "(a: A) => iftype A! <: (C box & T #read) then\n"
+    "    iftype A! <: I[A] box then a.me() end end",
     "() => {(a: A) => iftype A <: (C box & T #read) then a.me() end}",
     "(a: A) => iftype A <: (C box & T #read) then a~me() end",
+    "(a: A) => iftype A <: (C box & T #read) then A.create() end",
+
+    // The type parameter of a class: `this` and a field.
+    "(a: A) => None\n"
+    "class D[A: C trn]\n"
+    "  let x: A\n"
+    "  new create(x': A) => x = consume x'\n"
+    "  fun f() => iftype A <: (C box & T #read) then this end\n"
+    "  fun g() => iftype A! <: (C box & T #read) then x.me() end",
+
     "(a: A) => iftype A <: (C box & T #read) then let g: box->A = a end",
     "(a: A) => iftype A <: (C box & T #read) then recover tag a end end",
     "(a: A) => iftype A <: (C box & T #read) then\n"
@@ -7576,6 +7591,10 @@ TEST_F(IftypeTest, NoCapabilityLeftKeepsNarrowedTypeParamsCapability)
     "  fun g[B: C box](b: B) =>\n"
     "    iftype B <: (C #send & T #read) then b~me() end",
 
+    "() => None\n"
+    "  fun g[B: C #send](b: B!) =>\n"
+    "    iftype B <: (C box & T val) then b.me() end",
+
     // The type parameter has a set of capabilities.
     "() => None\n"
     "  fun g[B: C #send](b: B) =>\n"
@@ -7606,6 +7625,12 @@ TEST_F(IftypeTest, NoCapabilityLeftKeepsNarrowedTypeParamsCapability)
     "(a: A) => None\n"
     "  fun f[A: C trn, Z: T #read](a: A) iftype A! <: (C box & Z) =>\n"
     "    a.me()",
+    "(a: A) => None\n"
+    "  fun f[A: C trn, Z: T #read](a: A) iftype A <: (C box & Z) =>\n"
+    "    let y: A = consume a",
+    "(a: A) => None\n"
+    "  fun f[A: C trn, Z: T #read](a: A) iftype A! <: (C box & Z) =>\n"
+    "    a~me()",
     "() => None\n"
     "  fun g[B: C trn, D: B, Z: T #read](d: D) => None\n"
     "  fun g[B: C trn, D: B, Z: T #read](d: D) iftype B! <: (C box & Z) =>\n"
@@ -7656,6 +7681,91 @@ TEST_F(IftypeTest, NoCapabilityLeftInInheritedGuard)
       "  new create(env: Env) => None";
 
     DO(test_compile(src.c_str(), "ir"));
+  }
+}
+
+TEST_F(IftypeTest, NoCapabilityLeftNamedInLiteral)
+{
+  // The type argument refers to the narrowed `A`, and is made after the
+  // narrowing's constraint is flattened.
+  const char* methods[] =
+  {
+    "(a: A) => iftype A <: (C box & T #read) then\n"
+    "    let x = {(b: H[A]): H[A] => b} end",
+    "(a: A) => iftype A <: (C box & (T #read)) then\n"
+    "    let x = {(b: H[A]): H[A] => b} end",
+    "(a: A) => iftype A <: (C box & Z) then\n"
+    "    let x = {(b: H[A]): H[A] => b} end",
+    "(a: A) => iftype A <: (C box & T #read) then\n"
+    "    let x = object let h: (H[A] | None) = None end end",
+    "(a: A) => iftype A <: (C box & T #read) then\n"
+    "    let x = {(b: Any tag) =>\n"
+    "      match b | let h: H[A] tag => None end} end",
+    "(a: A) => iftype A <: (C box & T #read) then\n"
+    "    let x = this~size[A]() end\n"
+    "  fun size[X: Any #any](): U8 => 3",
+
+    // A C trn takes this branch.
+    "(a: A) => iftype A! <: (C box & T #read) then\n"
+    "    let x = {(b: H[A]): H[A] => b} end"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(no_capability_left(method).c_str());
+  }
+}
+
+TEST_F(IftypeTest, NoCapabilityAsWrittenIsReportedOnce)
+{
+  const char* branches[] =
+  {
+    "None",
+    "let x: A! = a",
+    "let x = {(b: H[A]): H[A] => b}"
+  };
+
+  for(const char* branch : branches)
+  {
+    SCOPED_TRACE(branch);
+    TearDown();
+    SetUp();
+
+    std::string method = std::string("(a: A) =>\n"
+      "    iftype A <: (C iso & C val) then ") + branch + " end";
+    TEST_ERROR(no_capability_left(method.c_str()).c_str(),
+      "type parameter constraint has no valid capability");
+  }
+}
+
+TEST_F(IftypeTest, NoCapabilityLeftInLiteralIsStillATrn)
+{
+  const char* not_subtype = "right side must be a subtype of left side";
+
+  const char* methods[] =
+  {
+    // A second trn to the same object.
+    "(a: A) => iftype A <: (C box & T #read) then\n"
+    "    let x = {(b: A) => let c: A = b} end",
+
+    // The result of the literal, outside it.
+    "(a: A) => iftype A <: (C box & T #read) then\n"
+    "    let x = {(b: A): A^ => consume b}\n"
+    "    let c: C iso = x(consume a) end",
+    "(a: A) => iftype A <: (C box & T #read) then\n"
+    "    let x = {(b: A!): A! => b}\n"
+    "    let c: C val = x(a) end"
+  };
+
+  for(const char* method : methods)
+  {
+    SCOPED_TRACE(method);
+    TearDown();
+    SetUp();
+    TEST_ERROR(no_capability_left(method).c_str(), not_subtype);
   }
 }
 

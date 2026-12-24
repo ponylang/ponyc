@@ -148,12 +148,35 @@ static ast_result_t flatten_union(pass_opt_t* opt, ast_t* ast)
   return r;
 }
 
+// Whether the intersection `ast` is a constraint that the compiler built, such
+// as an iftype's narrowing, or a part of one that isn't in a type argument.
+static bool in_built_constraint(ast_t* ast)
+{
+  if(!ast_checkflag(ast, AST_FLAG_SYNTHESIZED))
+    return false;
+
+  ast_t* parent = ast_parent(ast);
+
+  while((parent != NULL) && ((ast_id(parent) == TK_UNIONTYPE) ||
+    (ast_id(parent) == TK_ISECTTYPE)))
+    parent = ast_parent(parent);
+
+  return (parent != NULL) && (ast_id(parent) == TK_TYPEPARAM);
+}
+
 static ast_result_t flatten_isect(pass_opt_t* opt, ast_t* ast)
 {
   // Flatten intersections without testing subtyping. This is to preserve any
   // type guarantees that an element in the intersection might make.
   // If there are more than 2 children, this has already been flattened.
   if(ast_childcount(ast) > 2)
+    return AST_OK;
+
+  // Merging a nested intersection changes the order in which
+  // cap_isect_constraint combines the capabilities, and the result depends on
+  // the order: trn & (box & #read) is trn, but trn & box & #read is empty.
+  // TODO(#7382): merge this one too when the order doesn't matter.
+  if(in_built_constraint(ast))
     return AST_OK;
 
   AST_EXTRACT_CHILDREN(ast, left, right);
