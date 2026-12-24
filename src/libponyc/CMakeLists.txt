@@ -148,6 +148,18 @@ target_include_directories(libponyc
 
 add_dependencies(libponyc pony_version)
 
+if("address" IN_LIST PONY_SANITIZERS_ENABLED)
+    # gencshim.cc uses LLVM's allocator, a template in LLVM's headers. Compiled
+    # with AddressSanitizer, the allocator poisons the memory that it hasn't
+    # handed out yet, and takes the poison off when it hands some out. The code
+    # in LLVM's libraries is compiled without AddressSanitizer and does neither.
+    # The linker can use gencshim.cc's copy of a function together with LLVM's
+    # copy of another, and AddressSanitizer then reports valid writes in LLVM.
+    # Any other file that allocates with it needs this option too.
+    set_source_files_properties(codegen/gencshim.cc PROPERTIES
+        COMPILE_OPTIONS -fno-sanitize=address)
+endif()
+
 if (MSVC)
     file(GLOB_RECURSE CFILES "${PROJECT_SOURCE_DIR}/*.c")
     set_source_files_properties(${CFILES} PROPERTIES LANGUAGE CXX)
