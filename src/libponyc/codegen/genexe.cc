@@ -3579,10 +3579,9 @@ static void reach_export(const c_export_t* method, void* arg, pass_opt_t* opt)
   reach(r, method->type, method->method_name, NULL, opt);
 
   // Types that only differ in a `^` in their type arguments share a reach type.
-  // Its method is the one for the first of them that was reached. The header has
-  // the one that the guards select for the exported type, which can be a
-  // different one. The `^` can also decide whether a union in the signature is a
-  // tuple.
+  // Its method is the one for the first of them that was reached. The header
+  // has the one that the guards select for the exported type, which can be a
+  // different one.
   reach_type_t* t = reach_type(r, method->type, opt);
   reach_method_t* m = (t != NULL) ?
     reach_method(t, method->cap, method->method_name, NULL, opt) : NULL;
@@ -3597,9 +3596,8 @@ static void reach_export(const c_export_t* method, void* arg, pass_opt_t* opt)
     method->type_name, ast_print_type_no_cap(t->ast, opt->strtab),
     ast_print_type_no_cap(method->type, opt->strtab));
 
-  if(m->fun->ast != method->fun->ast)
-    ast_error_continue(opt->check.errors, m->fun->ast,
-      "the other specialization is here");
+  ast_error_continue(opt->check.errors, m->fun->ast,
+    "the other specialization is here");
 }
 
 struct by_value_thunk_t

@@ -6297,7 +6297,7 @@ TEST_F(CodegenTest, MatchExhaustiveLastCaseMatchNeverEmitsUnreachable)
   EXPECT_TRUE(has_unreachable);
 }
 
-TEST_F(CodegenTest, MatchUnconvertibleTupleSkipsAllocaAndBody)
+TEST_F(CodegenTest, MatchTupleInAnotherLayoutLifetimes)
 {
   const char* src =
     "actor Main\n"
@@ -6316,18 +6316,23 @@ TEST_F(CodegenTest, MatchUnconvertibleTupleSkipsAllocaAndBody)
   auto* module = llvm::unwrap(compile->module);
   auto* fn = find_defined_function_with_prefix(*module, "Main$box__run");
   ASSERT_NE(fn, nullptr);
-  const auto* a = find_entry_alloca(*fn, "a");
-  ASSERT_NE(a, nullptr);
-  EXPECT_EQ(find_entry_alloca(*fn, "p"), nullptr);
-  auto audit = audit_alloca_lifetime(*fn, a);
-  EXPECT_EQ(audit.start_count, 1u);
-  EXPECT_EQ(audit.end_count, 1u);
-  EXPECT_FALSE(audit.access_while_dead);
-  EXPECT_FALSE(audit.start_while_alive);
-  EXPECT_FALSE(audit.end_while_dead);
+
+  // The case can fail after `a` is bound, when `p` doesn't match.
+  for(const char* name : {"a", "p"})
+  {
+    SCOPED_TRACE(name);
+    const auto* local = find_entry_alloca(*fn, name);
+    ASSERT_NE(local, nullptr);
+    auto audit = audit_alloca_lifetime(*fn, local);
+    EXPECT_EQ(audit.start_count, 1u);
+    EXPECT_EQ(audit.end_count, 1u);
+    EXPECT_FALSE(audit.access_while_dead);
+    EXPECT_FALSE(audit.start_while_alive);
+    EXPECT_FALSE(audit.end_while_dead);
+  }
 }
 
-TEST_F(CodegenTest, MatchUnconvertibleTupleValuePatternEndsEarlierLifetime)
+TEST_F(CodegenTest, MatchTupleInAnotherLayoutValuePatternLifetimes)
 {
   const char* src =
     "class Probe\n"

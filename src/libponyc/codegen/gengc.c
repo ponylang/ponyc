@@ -1170,7 +1170,7 @@ static bool ends_sequence(compile_t* c, ast_t* stmt, ast_t* result,
 static ast_t* result_type(compile_t* c, reach_method_t* m)
 {
   ast_t* type = reach_declared_result(m, c->opt);
-  type_use_words(&type);
+  type_use_storage(&type, c->opt);
   return type;
 }
 

@@ -1,6 +1,7 @@
 #include "gentrace.h"
 #include "gencall.h"
 #include "gendesc.h"
+#include "genexpr.h"
 #include "genfun.h"
 #include "genname.h"
 #include "gentagged.h"
@@ -1460,6 +1461,40 @@ static bool trace_stronger_subtypes(compile_t* c, LLVMValueRef ctx,
 static void gentrace_site(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
   ast_t* holder, bool send);
 
+static LLVMValueRef holder_trace_fun(compile_t* c, ast_t* type);
+
+// Traces `value`, a tuple of the type `type`. type_use_storage replaced the
+// union `members` with that type. Its elements don't say which ones belong
+// together, so the trace function of the union tests at run time which members
+// the value matches.
+static void trace_stored_union(compile_t* c, LLVMValueRef ctx,
+  LLVMValueRef value, ast_t* type, ast_t* members)
+{
+  if(!gentrace_needed(c, type))
+    return;
+
+  reach_type_t* t = reach_type(c->reach, type, c->opt);
+  pony_assert(t != NULL);
+  compile_type_t* c_t = (compile_type_t*)t->c_type;
+  value = gen_assign_cast(c, c_t->mem_type, value, type);
+
+  LLVMBasicBlockRef block = LLVMGetInsertBlock(c->builder);
+  LLVMBasicBlockRef entry = LLVMGetEntryBasicBlock(codegen_fun(c));
+  LLVMValueRef first = LLVMGetFirstInstruction(entry);
+
+  if(first != NULL)
+    LLVMPositionBuilderBefore(c->builder, first);
+  else
+    LLVMPositionBuilderAtEnd(c->builder, entry);
+
+  LLVMValueRef slot = LLVMBuildAlloca(c->builder, c_t->mem_type, "");
+  LLVMPositionBuilderAtEnd(c->builder, block);
+  LLVMBuildStore(c->builder, value, slot);
+
+  LLVMValueRef args[2] = {ctx, slot};
+  codegen_call(c, c->trace_fn, holder_trace_fun(c, members), args, 2, true);
+}
+
 static void trace_tuple(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
   ast_t* type, bool send)
 {
@@ -1894,9 +1929,9 @@ static void trace_inline_tuple_fields(compile_t* c, LLVMValueRef ctx,
   LLVMPositionBuilderAtEnd(c->builder, done_block);
 }
 
-// Trace a tuple as each tuple member of type, which is in the tuple pattern.
-// Tracing as a tuple member whose cardinality differs from the descriptor's
-// traces nothing.
+// Trace a tuple as each tuple member of type. `tuple` is the tuple pattern that
+// has type as an element, or NULL if there's none. Tracing as a tuple member
+// whose cardinality differs from the descriptor's traces nothing.
 static void trace_inline_tuple_members(compile_t* c, LLVMValueRef ctx,
   LLVMValueRef ptr, LLVMValueRef desc, ast_t* type, ast_t* orig, ast_t* tuple)
 {
@@ -1914,6 +1949,12 @@ static void trace_inline_tuple_members(compile_t* c, LLVMValueRef ctx,
       {
         if(!has_tuple_member(child))
           continue;
+
+        if(tuple == NULL)
+        {
+          trace_inline_tuple_members(c, ctx, ptr, desc, child, orig, NULL);
+          continue;
+        }
 
         ast_t* standin = member_standin_begin(type, child);
         trace_inline_tuple_members(c, ctx, ptr, desc, standin, orig, tuple);
@@ -2580,19 +2621,30 @@ static ast_t* unfold_alias(ast_t* type, ast_t** unfolded)
 // held through it.
 typedef struct holder_info_t
 {
+  // How the value is stored.
   ast_t* type;
   ast_t* unfolded;
+
+  // `type` with the unions that type_use_storage replaced. A trace function
+  // for a holder uses this, because the stored tuple doesn't say which
+  // elements belong together.
+  ast_t* members;
+  ast_t* restored;
   trace_t method;
 } holder_info_t;
 
 static void holder_info_init(compile_t* c, holder_info_t* h, ast_t* holder)
 {
   h->type = unfold_alias(holder, &h->unfolded);
+  h->restored = type_without_storage(h->type);
+  h->members = (h->restored != NULL) ? h->restored : h->type;
   h->method = trace_type(h->type, c);
 }
 
 static void holder_info_free(holder_info_t* h)
 {
+  ast_free_unattached(h->restored);
+
   if(h->unfolded != NULL)
     ast_free_unattached(h->unfolded);
 }
@@ -2804,21 +2856,18 @@ bool gentrace_params_agree(compile_t* c, reach_method_t* a, reach_method_t* b)
 
   for(size_t i = 0; i < a->param_count; i++)
   {
-    ast_t* a_unfolded;
-    ast_t* b_unfolded;
-    ast_t* a_type = unfold_alias(a->params[i].ast, &a_unfolded);
-    ast_t* b_type = unfold_alias(b->params[i].ast, &b_unfolded);
+    holder_info_t a_info;
+    holder_info_t b_info;
+    holder_info_init(c, &a_info, a->params[i].ast);
+    holder_info_init(c, &b_info, b->params[i].ast);
     // Member order can change what trace_type returns for a union, and the
-    // send traces with a_type's result while the receive traces with
-    // b_type's, so the two results must agree too.
-    bool same = holder_type_same(a_type, b_type, keys_unordered(c)) &&
-      (trace_type(a_type, c) == trace_type(b_type, c));
-
-    if(a_unfolded != NULL)
-      ast_free_unattached(a_unfolded);
-
-    if(b_unfolded != NULL)
-      ast_free_unattached(b_unfolded);
+    // send traces with a's result while the receive traces with b's, so the
+    // two results must agree too.
+    bool same = (a_info.method == b_info.method) &&
+      holder_type_same(a_info.type, b_info.type, keys_unordered(c)) &&
+      holder_type_same(a_info.members, b_info.members, keys_unordered(c));
+    holder_info_free(&a_info);
+    holder_info_free(&b_info);
 
     if(!same)
       return false;
@@ -3450,8 +3499,12 @@ static void trace_object_by_mode(compile_t* c, LLVMValueRef ctx,
 
 // Traces object, held through holder, by testing it against each member of
 // holder, then branches to done.
+//
+// If `desc` isn't NULL, `object` points to the fields of a tuple with that
+// descriptor instead.
 static void trace_by_members(compile_t* c, LLVMValueRef ctx,
-  LLVMValueRef object, ast_t* holder, LLVMBasicBlockRef done)
+  LLVMValueRef object, LLVMValueRef desc, ast_t* holder,
+  LLVMBasicBlockRef done)
 {
   // trace_dynamic swaps nodes in the type it walks, so it gets a copy.
   ast_t* type = ast_dup(holder);
@@ -3471,7 +3524,12 @@ static void trace_by_members(compile_t* c, LLVMValueRef ctx,
   // probe_extractable).
   ast_t* results = matchtype_keep_results(holder);
   c->traced_type = holder;
-  trace_dynamic(c, ctx, object, type, orig, NULL, next_block);
+
+  if(desc != NULL)
+    trace_inline_tuple_members(c, ctx, object, desc, type, orig, NULL);
+  else
+    trace_dynamic(c, ctx, object, type, orig, NULL, next_block);
+
   c->traced_type = NULL;
   matchtype_drop_results(results);
   ast_free_unattached(orig);
@@ -4976,8 +5034,52 @@ static void trace_box(compile_t* c, LLVMValueRef ctx, LLVMValueRef object,
   box_holder_destroy(&holder);
 }
 
+// The body of the trace function for a union that is stored as the tuple type
+// `stored`. It gets a pointer to the elements.
+static void stored_union_trace_body(compile_t* c, holder_trace_t* h,
+  ast_t* stored)
+{
+  codegen_startfun(c, h->fun, NULL, NULL, NULL, false);
+  LLVMValueRef ctx = LLVMGetParam(h->fun, 0);
+  LLVMValueRef fields = LLVMGetParam(h->fun, 1);
+  LLVMBasicBlockRef done = codegen_block(c, "done");
+
+  reach_type_t* t = reach_type(c->reach, stored, c->opt);
+  pony_assert(t != NULL);
+  LLVMValueRef desc = codegen_resolve_global(c,
+    ((compile_type_t*)t->c_type)->desc);
+
+  if(takes_fallback(c))
+  {
+    trace_by_members(c, ctx, fields, desc, h->type, done);
+  } else {
+    box_gen_t g = {c, ctx, NULL, false, NULL};
+    box_holder_t holder;
+    box_holder_init(&holder);
+    box_holder_add(&holder, ast_dup(h->type), LLVMConstInt(c->i1, 1, false));
+    box_level(&g, LLVMConstNull(c->ptr), fields, desc, &holder);
+    box_holder_destroy(&holder);
+    LLVMBuildBr(c->builder, done);
+  }
+
+  LLVMMoveBasicBlockAfter(done, LLVMGetInsertBlock(c->builder));
+  LLVMPositionBuilderAtEnd(c->builder, done);
+  LLVMBuildRetVoid(c->builder);
+  codegen_finishfun(c);
+}
+
 static void holder_trace_body(compile_t* c, holder_trace_t* h)
 {
+  ast_t* stored = type_with_storage(h->type, c->opt);
+
+  if((stored != NULL) && (type_stored_union(stored) != NULL))
+  {
+    stored_union_trace_body(c, h, stored);
+    ast_free_unattached(stored);
+    return;
+  }
+
+  ast_free_unattached(stored);
   codegen_startfun(c, h->fun, NULL, NULL, NULL, false);
   LLVMValueRef ctx = LLVMGetParam(h->fun, 0);
   LLVMValueRef object = LLVMGetParam(h->fun, 1);
@@ -4999,7 +5101,7 @@ static void holder_trace_body(compile_t* c, holder_trace_t* h)
   // isect_trace_by_parts.
   if(takes_fallback(c))
   {
-    trace_by_members(c, ctx, object, h->type, done);
+    trace_by_members(c, ctx, object, NULL, h->type, done);
   } else {
     // Only a tuple's descriptor has a field list. A boxed tuple is traced by
     // testing it against the members that can hold a box, and any other
@@ -5810,12 +5912,16 @@ static void gentrace_site(compile_t* c, LLVMValueRef ctx, LLVMValueRef value,
       LLVMValueRef args[2];
       args[0] = ctx;
       args[1] = value;
-      codegen_call(c, c->trace_fn, holder_trace_fun(c, type), args, 2, true);
+      codegen_call(c, c->trace_fn, holder_trace_fun(c, h.members), args, 2,
+        true);
       break;
     }
 
     case TRACE_TUPLE:
-      trace_tuple(c, ctx, value, type, send);
+      if(type_stored_union(type) != NULL)
+        trace_stored_union(c, ctx, value, type, h.members);
+      else
+        trace_tuple(c, ctx, value, type, send);
       break;
   }
 

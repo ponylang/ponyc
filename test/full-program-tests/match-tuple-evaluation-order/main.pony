@@ -185,8 +185,8 @@ actor Main
     _value_elem_never_dynamic[Bool]((1, true))
     _value_eq_supertype[Bool]((1, true))
 
-    // 10. Unconvertible tuple standalone and inside a tuple (capture and
-    // value pattern).
+    // 10. Tuple that needs another layout for the pattern, standalone and
+    // inside a tuple (capture and value pattern).
     let unconv: ((U64 | None), Bool) = (U64(1), true)
     _unconv[((U64 | None), Bool)](unconv)
     _unconv_tuple[((U64 | None), Bool)]((1, unconv))

@@ -46,10 +46,6 @@
   "the C function for this type's method '" method "' has the same name as a " \
   "C function that the program declares: '" name "'"
 
-#define UNDECIDED(method, type, members) \
-  "can't export the method '" method "' of '" type "' to C: the compiler " \
-  "can't decide whether the members of " members " are all one type"
-
 #define CHANGE_CAPABILITY(method, type, cap, object) \
   "C can't call '" method "': " type " is never " cap ", so change the " \
   "method to a 'fun box', 'fun " object "' or 'fun tag'"
@@ -1593,7 +1589,8 @@ TEST_F(ExportNamesTest, OnlyIntrinsicMethods)
 }
 
 
-// A union that is one tuple type isn't exported, like that tuple.
+// A union that is stored as a tuple isn't exported, like that tuple. For that,
+// the capabilities of the members don't count.
 TEST_F(ExportNamesTest, UnionsOfTuples)
 {
   const char* src =
@@ -1647,8 +1644,8 @@ TEST_F(ExportNamesTest, UnionsOfTuples)
 
   TEST_COMPILE(src);
   EXPECT_EQ((std::set<std::string>{"Argument_f", "TupleArgument_f",
-    "Methods_f", "Capability_f", "Ephemeral_f", "Size_f", "TupleOrU8_f",
-    "TupleOrAny_f", "Three_f", "Alias_f", "Arrays_f", "OneResult_other"}),
+    "Methods_f", "Size_f", "TupleOrU8_f", "TupleOrAny_f", "Three_f", "Alias_f",
+    "Arrays_f", "OneResult_other"}),
     functions_in("prog_export.h"));
 }
 
@@ -1674,7 +1671,8 @@ TEST_F(ExportNamesTest, HeaderHasParameterNamesOnlyInComments)
 }
 
 
-// A box None isn't a val None, so this is a union of two types.
+// The function returns nothing, like one with the result None, whatever the
+// capabilities are.
 TEST_F(ExportNamesTest, ResultIsUnionOfNoneWithTwoCapabilities)
 {
   const char* src =
@@ -1689,7 +1687,7 @@ TEST_F(ExportNamesTest, ResultIsUnionOfNoneWithTwoCapabilities)
 
   TEST_COMPILE(src);
   DO(check_header_has("prog_export.h",
-    "extern void* Two_f(void* /* this */);"));
+    "extern void Two_f(void* /* this */);"));
   DO(check_header_has("prog_export.h",
     "extern void One_f(void* /* this */);"));
 }
@@ -1704,151 +1702,46 @@ TEST_F(ExportNamesTest, ResultIsUnionOfNoneWithTwoCapabilities)
 #define GROWING_ARRAYS \
   "(Array[Grow1[U8 val] val] val | Array[Grow2[U8 val] val] val)"
 
-// The subtype check stops, because the interfaces get bigger at each level.
-// There's one error for each method.
-TEST_F(ExportNamesTest, UnionsThatCannotBeDecided)
+// The subtype check of the two members stops, because the interfaces get bigger
+// at each level. The union is a pointer in C, whatever the answer is.
+TEST_F(ExportNamesTest, UnionsOfClassesThatCannotBeDecided)
 {
   const char* src =
     GROWING
     "type Arrays is (Array[Grow1[U8]] val | Array[Grow2[U8]] val)\n"
     "primitive \\c_api\\ P\n"
     "  fun param(x: Arrays): U8 => 1\n"
-    "  fun tuple_too(x: Arrays, y: (U8, U8)): U8 => 1\n"
-    "  fun twice(x: Arrays, y: Arrays): U8 => 1\n"
-    "actor Main\n"
-    "  new create(env: Env) => None";
-
-  TEST_ERRORS_3(src,
-    UNDECIDED("param", "P", GROWING_ARRAYS),
-    UNDECIDED("tuple_too", "P", GROWING_ARRAYS),
-    UNDECIDED("twice", "P", GROWING_ARRAYS));
-  DO(check_error_at(0, 7, 16));
-  DO(check_error_at(1, 8, 20));
-  DO(check_error_at(2, 9, 16));
-}
-
-
-TEST_F(ExportNamesTest, UnionsInOtherPlacesThatCannotBeDecided)
-{
-  const char* src =
-    GROWING
-    "type Arrays is (Array[Grow1[U8]] val | Array[Grow2[U8]] val)\n"
-    "trait Methods\n"
-    "  fun second(x: U8, y: Arrays): U8 => 1\n"
-    "  fun tuple_first(x: (U8, U8), y: Arrays): U8 => 1\n"
     "  fun both(x: Arrays): Arrays => x\n"
-    "primitive \\c_api\\ P is Methods\n"
-    "actor Main\n"
-    "  new create(env: Env) => None";
-
-  TEST_ERRORS_3(src,
-    UNDECIDED("second", "P", GROWING_ARRAYS),
-    UNDECIDED("tuple_first", "P", GROWING_ARRAYS),
-    UNDECIDED("both", "P", GROWING_ARRAYS));
-  DO(check_error_at(0, 7, 24));
-  DO(check_error_at(1, 8, 35));
-  DO(check_error_at(2, 9, 15));
-
-  for(size_t i = 0; i < 3; i++)
-    DO(check_info_at(i, "the type is exported here", 10, 1));
-}
-
-
-// There's no second error that the type has no exportable methods.
-TEST_F(ExportNamesTest, OnlyMethodHasUnionThatCannotBeDecided)
-{
-  const char* src =
-    GROWING
-    "type Pairs is\n"
-    "  ((U8, Array[Grow1[U8]] val) | (U8, Array[Grow2[U8]] val))\n"
-    "class \\c_api\\ C\n"
-    "  let _x: Pairs\n"
-    "  new create(x: Pairs) => _x = x\n"
-    "  fun result(): Pairs => _x\n"
-    "actor Main\n"
-    "  new create(env: Env) => None";
-
-  TEST_ERRORS_1(src, UNDECIDED("result", "C",
-    "((U8 val, Array[Grow1[U8 val] val] val) | "
-    "(U8 val, Array[Grow2[U8 val] val] val))"));
-}
-
-
-// The compiler can decide some of the comparisons, but not enough of them.
-TEST_F(ExportNamesTest, UnionsThatCanOnlyBeDecidedInPart)
-{
-  const char* src =
-    GROWING
-    "type G1 is Array[Grow1[U8]] val\n"
-    "type G2 is Array[Grow2[U8]] val\n"
-    "primitive \\c_api\\ P\n"
-    "  fun first(x: ((G1, String) | (G2, Any val))): U8 => 1\n"
-    "  fun last(x: ((G2, Any val) | (G1, String))): U8 => 1\n"
-    "  fun one_way(x: (Array[G1] val | Array[(G1 | G2)] val)): U8 => 1\n"
-    "actor Main\n"
-    "  new create(env: Env) => None";
-
-  TEST_ERRORS_3(src,
-    UNDECIDED("first", "P", "((G1, String val) | (G2, Any val))"),
-    UNDECIDED("last", "P", "((G2, Any val) | (G1, String val))"),
-    UNDECIDED("one_way", "P",
-      "(Array[G1] val | Array[(G1 | G2)] val)"));
-}
-
-
-// Each nested type starts more checks between unions or interfaces. The checks
-// end, so both unions have an answer.
-TEST_F(ExportNamesTest, UnionsOfTypesThatNestDeeplyInAUnionOrInterface)
-{
-  const char* src =
-    "type Deep[A] is Array[Array[Array[Array[Array[A]]]]] val\n"
-    "interface val Get[A]\n"
-    "  fun get(): A\n"
-    "primitive \\c_api\\ P\n"
-    "  fun u(x: (Array[(Deep[U8] | None)] val\n"
-    "    | Array[(Deep[U16] | None)] val)): U8 => 1\n"
-    "  fun i(x: (Array[Get[Deep[U8]]] val\n"
-    "    | Array[Get[Deep[U16]]] val)): U8 => 1\n"
+    "  fun tuple_too(x: Arrays, y: (U8, U8)): U8 => 1\n"
     "actor Main\n"
     "  new create(env: Env) => None";
 
   TEST_COMPILE(src);
+  EXPECT_EQ((std::set<std::string>{"P_param", "P_both"}),
+    functions_in("prog_export.h"));
 }
 
 
-// To check whether Flip is a FlipI, the compiler has to know whether it is.
-TEST_F(ExportNamesTest, UnionThatDependsOnItself)
+// The two unions share a reach type, because its name leaves out each ^. So
+// both are stored as a tuple, although neither tuple in the second union is a
+// subtype of the other one.
+TEST_F(ExportNamesTest, UnionsOfTuplesThatDifferInEphemerality)
 {
   const char* src =
-    "interface FlipI\n"
-    "  fun f[A: Flip](): U8\n"
-    "class Flip\n"
-    "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
-    "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
-    "primitive \\c_api\\ P\n"
-    "  fun f(x: ((FlipI, U8) | (Flip, U8))): U8 => 1\n"
+    "class Cell[A: Any #any]\n"
+    "primitive Either[A: Any #any, B: Any #any]\n"
+    "  fun take(x: (A | B)): U8 => 1\n"
+    "  fun other(x: U8): U8 => 1\n"
+    "type One is (Cell[String iso] val, U8)\n"
+    "type Two is (Cell[String iso^] val, U8)\n"
+    "type \\c_api\\ Same is Either[One, One]\n"
+    "type \\c_api\\ Differ is Either[One, Two]\n"
     "actor Main\n"
     "  new create(env: Env) => None";
 
-  TEST_ERRORS_1(src,
-    UNDECIDED("f", "P", "((FlipI ref, U8 val) | (Flip ref, U8 val))"));
-}
-
-
-// To make the method a fun box doesn't help.
-TEST_F(ExportNamesTest, UnionThatCannotBeDecidedInMethodThatCCannotCall)
-{
-  const char* src =
-    GROWING
-    "actor \\c_api\\ Act\n"
-    "  new create() => None\n"
-    "  fun val only(x: (Array[Grow1[U8]] val | Array[Grow2[U8]] val)): U8 =>\n"
-    "    1\n"
-    "actor Main\n"
-    "  new create(env: Env) => None";
-
-  TEST_ERRORS_1(src, "exported type 'Act' has no exportable methods");
-  DO(check_info_count(0, 0));
+  TEST_COMPILE(src);
+  EXPECT_EQ((std::set<std::string>{"Same_other", "Differ_other"}),
+    functions_in("prog_export.h"));
 }
 
 

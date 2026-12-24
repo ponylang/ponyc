@@ -91,33 +91,92 @@ ast_t* deferred_reify_for_check(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt);
 
 /**
+ * Whether `type`, a nominal type, is a machine word or None. Values of those
+ * types are passed in another way than values of a union type: a bare function
+ * with the result None returns nothing.
+ */
+bool is_word_or_none(ast_t* type);
+
+/**
  * If `type` is a union whose members are all one machine word, or an alias for
- * such a union or for a machine word, that word as a `val`. Otherwise NULL. The
- * members can have different capabilities. The caller frees the result.
+ * such a union or for a machine word, that word as a `val`. The same goes for
+ * None. Otherwise NULL. The members can have different capabilities. The caller
+ * frees the result.
  */
-ast_t* type_one_word(ast_t* type);
+ast_t* type_one_word_or_none(ast_t* type);
 
 /**
- * Replaces each union in `*astp` that has a type_one_word by that word: `*astp`
- * itself, a member of a union and an element of a tuple. Aliases around such a
- * union are unfolded. Type arguments stay as they are.
+ * Changes `*astp` to the type that says how a value of it is stored. It
+ * replaces some unions: `*astp` itself, a member of a union and an element of a
+ * tuple. Aliases around such a union are unfolded. Type arguments stay as they
+ * are.
  *
- * A machine word is stored in place, and a union as a pointer. The type checker
- * treats (U8 | U8) and U8 as one type, so both have to be stored in place. The
- * capabilities don't count, because a viewpoint or a `!` can change them.
+ * A machine word and a tuple are stored in place, and a union as a pointer. The
+ * type checker treats some unions as equivalent to one of their members, such
+ * as (U8 | U8) and U8, and both have to be stored in the same way. So these
+ * unions are replaced:
+ * - One that has a type_one_word_or_none, by that word.
+ * - One with a tuple that includes all other members, by a tuple. A member
+ *   includes another one if that's a subtype of it, whatever the capabilities
+ *   of the elements are, and whether a ^ is anywhere in the types or not. Each
+ *   element is the union of what the members have there: ((C ref, U8) |
+ *   (C val, U8)) is stored as ((C ref | C val), U8). A struct and a bare type
+ *   can't be in a union, so where a member has one, the element has the type
+ *   from the tuple that includes the others.
+ *
+ * A union that stays a pointer keeps its members. If one of them is a union
+ * that would be a tuple by itself, or for which that's undecided, its members
+ * take its place.
+ *
+ * Types that the type checker treats as equivalent are stored in the same way.
+ * Types that share a reach type have to be too, and reach reports an error if
+ * they aren't.
  */
-void type_use_words(ast_t** astp);
+void type_use_storage(ast_t** astp, pass_opt_t* opt);
 
 /**
- * A copy of `type` after type_use_words, or NULL if that changes nothing. The
+ * Whether type_use_storage keeps `type`, a union, only because a subtype check
+ * of its members stopped without an answer (see is_subtype_noting_guard). The
+ * type checker can still treat the union as equivalent to a tuple, so a program
+ * with such a type can't be compiled.
+ */
+bool type_storage_undecided(ast_t* type, pass_opt_t* opt);
+
+/**
+ * If type_use_storage replaced a union with the tuple type `type`, that union.
+ * Otherwise NULL. Its members are the tuple types as they were, without
+ * aliases or unions among them. `type` owns it.
+ *
+ * The elements of `type` don't say which ones belong together. In
+ * (((U8 | None), C ref) | (U8, C tag)), a None says that the other element is a
+ * C ref. So use type_without_storage for which capability an element has.
+ */
+ast_t* type_stored_union(ast_t* type);
+
+/**
+ * A new union with a copy of each member of `type`. The members of an alias or
+ * of another union take its place. If `type` isn't a union, it's the only
+ * member. The caller frees the result.
+ */
+ast_t* type_union_members(ast_t* type);
+
+/**
+ * A copy of `type` with the original union for each tuple in it that
+ * type_use_storage replaced a union with, or NULL if there's none. The caller
+ * frees it.
+ */
+ast_t* type_without_storage(ast_t* type);
+
+/**
+ * A copy of `type` after type_use_storage, or NULL if that changes nothing. The
  * caller frees the result.
  */
-ast_t* type_with_words(ast_t* type);
+ast_t* type_with_storage(ast_t* type, pass_opt_t* opt);
 
 /**
- * deferred_reify_for_check, and then type_use_words. Reach and code generation
- * use this for how a value is stored. Use deferred_reify_for_check for which
- * values a type accepts, in the type checker and in a match.
+ * deferred_reify_for_check, and then type_use_storage. Reach and code
+ * generation use this for how a value is stored. Use deferred_reify_for_check
+ * for which values a type accepts, in the type checker and in a match.
  */
 ast_t* deferred_reify(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt);

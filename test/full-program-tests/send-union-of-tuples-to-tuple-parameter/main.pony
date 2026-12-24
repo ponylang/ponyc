@@ -1,5 +1,6 @@
-// A value whose type is a union of tuples is a boxed tuple. Sending it to a
-// behaviour that takes a tuple unboxes it.
+// A value whose type is a union of tuples is a boxed tuple, if no tuple in the
+// union includes the others. Sending it to a behaviour that takes a tuple
+// unboxes it.
 primitive Make
   fun union(first: Bool): ((U8, String val) | (U8, Array[U8] val)) =>
     if first then (1, "a") else (2, recover val Array[U8] end) end

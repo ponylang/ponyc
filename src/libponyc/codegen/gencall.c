@@ -1,4 +1,5 @@
 #include "gencall.h"
+#include "genbox.h"
 #include "gengc.h"
 #include "genmutate.h"
 #include "genoperator.h"
@@ -293,8 +294,8 @@ bool gencall_gc_routable(ast_t* call, reach_type_t* t, reach_method_t* m,
 // Convert a call result to the call's static type, or leave it unboxed when
 // narrow is non-NULL and the result is a machine word or tuple. When
 // narrow_reify is NULL, copy declared_result_ast into *narrow; otherwise reify
-// declared_result_ast through narrow_reify. A union of one machine word in
-// *narrow isn't replaced by the word. Caller owns *narrow.
+// declared_result_ast through narrow_reify. Use type_use_storage for how a
+// value of *narrow is stored. Caller owns *narrow.
 static LLVMValueRef finish_call_result(compile_t* c, ast_t* ast,
   LLVMValueRef r, reach_type_t* result_type, ast_t* declared_result_ast,
   deferred_reification_t* narrow_reify, ast_t** narrow)
@@ -2446,8 +2447,17 @@ static LLVMValueRef build_ffi_call(compile_t* c, LLVMTypeRef type,
   return call;
 }
 
+// Whether C gets a value of `type`, from deferred_reify, in a box. The type
+// checker rejects a tuple in an FFI call, and accepts a union. C gets a union
+// as a pointer, also if Pony stores it as a tuple.
+static bool is_boxed_for_ffi(ast_t* type)
+{
+  return type_stored_union(type) != NULL;
+}
+
 static LLVMValueRef declare_ffi(compile_t* c, const char* f_name,
-  reach_type_t* t, ast_t* decl, bool intrinsic, bool riscv_c_abi)
+  reach_type_t* t, bool boxed_result, ast_t* decl, bool intrinsic,
+  bool riscv_c_abi)
 {
   AST_GET_CHILDREN(decl, decl_id, decl_ret, args, decl_named, decl_err);
 
@@ -2484,13 +2494,15 @@ static LLVMValueRef declare_ffi(compile_t* c, const char* f_name,
       p_type = deferred_reify(reify, p_type, c->opt);
       reach_type_t* pt = reach_type(c->reach, p_type, c->opt);
       pony_assert(pt != NULL);
-      f_params[param_count++] = ((compile_type_t*)pt->c_type)->use_type;
+      f_params[param_count++] = is_boxed_for_ffi(p_type) ? c->ptr :
+        ((compile_type_t*)pt->c_type)->use_type;
       ast_free_unattached(p_type);
       arg = ast_sibling(arg);
     }
   }
 
-  LLVMTypeRef r_type = ffi_return_type(c, t, intrinsic);
+  LLVMTypeRef r_type = boxed_result ? c->ptr :
+    ffi_return_type(c, t, intrinsic);
   LLVMTypeRef f_type = LLVMFunctionType(r_type, f_params, param_count, is_varargs);
   LLVMValueRef func = LLVMAddFunction(c->module, f_name, f_type);
 
@@ -2659,6 +2671,9 @@ static LLVMValueRef gen_ffi_arg(compile_t* c, ffi_decl_t* ffi_decl, ast_t* ast,
       ast_free_unattached(arg_type);
     }
 
+    if((value != NULL) && is_boxed_for_ffi(p_type))
+      value = gen_box(c, p_type, value);
+
     ast_free_unattached(p_type);
   } else {
     ast_t* arg_type = deferred_reify(reify, ast_type(arg), c->opt);
@@ -2666,8 +2681,10 @@ static LLVMValueRef gen_ffi_arg(compile_t* c, ffi_decl_t* ffi_decl, ast_t* ast,
 
     // The expr pass doesn't see a tuple that is the type argument for a type
     // parameter.
-    if((at != NULL) && (at->underlying == TK_TUPLETYPE))
+    if(is_boxed_for_ffi(arg_type))
     {
+      value = gen_box(c, arg_type, value);
+    } else if((at != NULL) && (at->underlying == TK_TUPLETYPE)) {
       ast_error(c->opt->check.errors, arg,
         "cannot pass tuples as FFI arguments");
       ast_error_continue(c->opt->check.errors, arg, "argument type is %s",
@@ -2705,9 +2722,11 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
   reach_type_t* t = reach_type(c->reach, type, c->opt);
   pony_assert(t != NULL);
 
+  bool boxed_result = !intrinsic && is_boxed_for_ffi(type);
+
   // The expr pass doesn't see a tuple that is the type argument for a type
   // parameter.
-  if(!intrinsic && (t->underlying == TK_TUPLETYPE))
+  if(!intrinsic && !boxed_result && (t->underlying == TK_TUPLETYPE))
   {
     ast_error(c->opt->check.errors, ast,
       "an FFI function cannot return a tuple");
@@ -2817,6 +2836,10 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
     {
       result = codegen_resolve_global(c, c_t->instance);
     }
+    else if(boxed_result)
+    {
+      result = gen_unbox_tuple(c, t, result);
+    }
     else
     {
       result = gen_assign_cast(c, c_t->use_type, result, t->ast_cap);
@@ -2854,7 +2877,8 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
 
   if(func == NULL)
   {
-    func = declare_ffi(c, f_name, t, decl, intrinsic, riscv_c_abi);
+    func = declare_ffi(c, f_name, t, boxed_result, decl, intrinsic,
+      riscv_c_abi);
 
     // With per-module, check other modules for a conflicting declaration
     // of the same FFI function.
@@ -3030,6 +3054,12 @@ LLVMValueRef gen_ffi(compile_t* c, ast_t* ast)
   } else if(isnone != isvoid) {
     report_ffi_type_err(c, ffi_decl, ast, "return values");
     return NULL;
+  }
+
+  if(boxed_result)
+  {
+    result = cast_ffi_arg(c, ffi_decl, ast, result, c->ptr, "return values");
+    return (result != NULL) ? gen_unbox_tuple(c, t, result) : NULL;
   }
 
   result = cast_ffi_arg(c, ffi_decl, ast, result, c_t->use_type,

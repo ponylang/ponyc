@@ -1,6 +1,6 @@
-// The first case has the type of every tuple, but its layout is not the
-// layout of A: with A as this union, the match can't make the capture, and the
-// case never matches. So it takes no value, and the second case is reachable.
+// The first case takes every value of A here, but only element by element: A
+// isn't a subtype of the capture's type. The check for the values that a case
+// leaves goes by whole types, so the second case still counts as reachable.
 class C
 
 actor Main
