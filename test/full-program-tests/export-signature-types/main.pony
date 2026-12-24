@@ -14,6 +14,7 @@ type Real8 is F64
 type Same[A] is A
 type Pair is (U8, U8)
 type Nothing is None
+type Callback is @{(U8): U8}
 
 // C calls these methods through the header. The compiler for the shim reports
 // an error if the header has a type that C can't use, and the linker reports
@@ -28,6 +29,8 @@ primitive \c_api\ Types
   fun takes_pair(x: Pair): U8 => x._1
   fun gives_pair(): Pair => (1, 2)
   fun takes_pair_second(x: U8, y: Pair): U8 => x
+  fun takes_callback(x: Callback): U8 => 1
+  fun gives_callback(): Callback => @{(x: U8): U8 => x}
 
 class Box[A: Any val]
   let _value: A
@@ -52,6 +55,18 @@ primitive Pick[A: Any val, B: Any val]
   fun get(): U64 iftype A <: Array[B] val => 42
 
 type \c_api\ Picked is Pick[Array[U8] val, U8]
+
+interface val First
+  fun number(a: U8): U8
+
+interface val Second
+  fun number(b: U8): U8
+
+// `First` and `Second` are equivalent, so the union is one tuple type.
+primitive Either[A: Any val]
+  fun get(x: (A | (First, U8))): U8 => 1
+
+type \c_api\ EitherPair is Either[(Second, U8)]
 
 // A condition with `this` in it. For a class, ponyc exports the version for a
 // `box` receiver.

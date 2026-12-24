@@ -3444,7 +3444,8 @@ static bool link_exe(compile_t* c, const link_inputs_t* inputs)
 }
 
 static void gen_export_wrapper(compile_t* c, reach_type_t* t,
-  reach_method_t* m, const char* export_name, bool is_primitive)
+  reach_method_t* m, const char* export_name, bool is_primitive,
+  bool returns_none)
 {
   compile_method_t* c_m = (compile_method_t*)m->c_method;
 
@@ -3459,7 +3460,8 @@ static void gen_export_wrapper(compile_t* c, reach_type_t* t,
     (LLVMTypeRef*)ponyint_pool_alloc_size(inner_buf_size);
   LLVMGetParamTypes(func_type, inner_param_types);
 
-  LLVMTypeRef ret_type = LLVMGetReturnType(func_type);
+  LLVMTypeRef ret_type = returns_none ?
+    c->void_type : LLVMGetReturnType(func_type);
 
   unsigned wrapper_param_count = inner_param_count;
   LLVMTypeRef* wrapper_param_types = inner_param_types;
@@ -3546,7 +3548,7 @@ static void gen_wrapper_for_method(const c_export_t* method, void* arg,
   reach_method_t* m = reach_method(t, method->cap, method->method_name, NULL,
     opt);
 
-  if((m == NULL) || m->internal || m->intrinsic)
+  if(m == NULL)
     return;
 
   const char* symbol = genname_export(state->module, method->type_name,
@@ -3557,7 +3559,8 @@ static void gen_wrapper_for_method(const c_export_t* method, void* arg,
   pony_assert(LLVMGetNamedFunction(c->module, symbol) == NULL);
 
   ast_t* def = (ast_t*)ast_data(method->type);
-  gen_export_wrapper(c, t, m, symbol, ast_id(def) == TK_PRIMITIVE);
+  gen_export_wrapper(c, t, m, symbol, ast_id(def) == TK_PRIMITIVE,
+    method->returns_none);
 }
 
 void gen_export_wrappers(compile_t* c, ast_t* program)
@@ -3578,7 +3581,8 @@ static void reach_export(const c_export_t* method, void* arg, pass_opt_t* opt)
   // Types that only differ in a `^` in their type arguments share a reach type.
   // Its method is the one for the first of them that was reached. The header has
   // the one that the guards select for the exported type, which can be a
-  // different one.
+  // different one. The `^` can also decide whether a union in the signature is a
+  // tuple.
   reach_type_t* t = reach_type(r, method->type, opt);
   reach_method_t* m = (t != NULL) ?
     reach_method(t, method->cap, method->method_name, NULL, opt) : NULL;
@@ -3588,12 +3592,14 @@ static void reach_export(const c_export_t* method, void* arg, pass_opt_t* opt)
     return;
 
   ast_error(opt->check.errors, method->fun->ast, "can't export this method of "
-    "'%s' to C: the program also uses %s, which only differs from %s in a '^' "
-    "and has another specialization, with other types in C", method->type_name,
-    ast_print_type_no_cap(t->ast, opt->strtab),
+    "'%s' to C: the program also uses %s, which only differs from %s in a "
+    "'^', and C can't call the methods of both in the same way",
+    method->type_name, ast_print_type_no_cap(t->ast, opt->strtab),
     ast_print_type_no_cap(method->type, opt->strtab));
-  ast_error_continue(opt->check.errors, m->fun->ast,
-    "the other specialization is here");
+
+  if(m->fun->ast != method->fun->ast)
+    ast_error_continue(opt->check.errors, m->fun->ast,
+      "the other specialization is here");
 }
 
 struct by_value_thunk_t

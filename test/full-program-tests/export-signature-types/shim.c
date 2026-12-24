@@ -1,10 +1,13 @@
 #include "export.h"
 
-// ponyc must not export these: a tuple is in their signature.
+// ponyc must not export these: a tuple or a bare lambda is in their signature.
 uint8_t Types_takes_pair(void* x) { (void)x; return 0; }
 void* Types_gives_pair(void) { return 0; }
 uint8_t Types_takes_pair_second(uint8_t x) { return x; }
 void* BoxedPair_get(void* self) { return self; }
+uint8_t Types_takes_callback(void* x) { (void)x; return 0; }
+void* Types_gives_callback(void) { return 0; }
+uint8_t EitherPair_get(void* x) { (void)x; return 0; }
 
 double call_alias(double x) { return Types_alias_result(x); }
 

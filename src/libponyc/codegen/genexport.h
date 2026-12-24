@@ -24,6 +24,9 @@ typedef struct c_export_t
   /// method's own, but val for a box method of a primitive.
   token_id cap;
 
+  /// Whether the C function returns void, because the method returns None.
+  bool returns_none;
+
   /// The method, for a receiver with that capability.
   deferred_reification_t* fun;
 } c_export_t;
@@ -33,14 +36,16 @@ typedef void (*c_export_fn)(const c_export_t* method, void* arg,
   pass_opt_t* opt);
 
 /** Call `fn` for each method that the \c_api\ declarations of a package export.
- * That's each `fun` that is public, non-bare, non-generic and non-partial, and
- * has a C type for each type in its signature. A primitive's method also has to
- * be val, box or tag, and an actor's has to be ref, box or tag.
+ * That's each `fun` that is public, non-bare, non-generic and non-partial,
+ * isn't a compile_intrinsic, and has a C type for each type in its signature. A
+ * primitive's method also has to be val, box or tag, and an actor's has to be
+ * ref, box or tag.
  */
 void genexport_each(ast_t* module, c_export_fn fn, void* arg, pass_opt_t* opt);
 
 /** Whether the C function for `method` has the same types as one for `fun`,
- * another specialization of the method.
+ * the method for another reification of the exported type. False if C can't
+ * call `fun`.
  */
 bool genexport_same_c_function(const c_export_t* method,
   deferred_reification_t* fun, pass_opt_t* opt);

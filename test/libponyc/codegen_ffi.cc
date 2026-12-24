@@ -650,6 +650,50 @@ TEST_P(CodegenFFIExtensionTest, MethodAddressConvention)
   EXPECT_EQ(calls, 1u);
 }
 
+// A method that returns None is a void function in C. One that returns a union
+// with None isn't.
+TEST_F(CodegenFFITest, ExportedMethodsThatReturnNone)
+{
+  std::string dir = testing::TempDir();
+  opt.output = dir.c_str();
+  opt.bin_name = "ponyc_ffi_none";
+
+  const char* src =
+    "type Nothing is None\n"
+    "class \\c_api\\ C\n"
+    "  new create() => None\n"
+    "  fun none(x: U8): None => None\n"
+    "  fun alias(): Nothing => None\n"
+    "  fun maybe(): (None | U8) => None\n"
+    "primitive \\c_api\\ P\n"
+    "  fun none(x: None): None => None\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let c = C\n"
+    "    c.none(1)\n"
+    "    c.alias()\n"
+    "    c.maybe()\n"
+    "    P.none(None)";
+
+  TEST_COMPILE(src);
+  std::remove((dir + "/ponyc_ffi_none_export.h").c_str());
+  gen_export_wrappers(compile, program);
+
+  auto check = [&](const char* name, LLVMTypeKind result, unsigned params)
+  {
+    LLVMValueRef func = LLVMGetNamedFunction(compile->module, name);
+    ASSERT_NE(func, nullptr) << name;
+    EXPECT_EQ(result, LLVMGetTypeKind(LLVMGetReturnType(
+      LLVMGlobalGetValueType(func)))) << name;
+    EXPECT_EQ(params, LLVMCountParams(func)) << name;
+  };
+
+  DO(check("C_none", LLVMVoidTypeKind, 2));
+  DO(check("C_alias", LLVMVoidTypeKind, 1));
+  DO(check("C_maybe", LLVMPointerTypeKind, 1));
+  DO(check("P_none", LLVMVoidTypeKind, 1));
+}
+
 TEST_P(CodegenFFIExtensionTest, ExportedMethodResults)
 {
   // The compiler writes a header for the exported type.
