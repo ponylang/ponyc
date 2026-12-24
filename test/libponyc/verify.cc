@@ -2919,7 +2919,8 @@ TEST_F(VerifyTest,
   ConsumeVarFieldReadInIftypeInTraitDefaultMethodCompoundTypeArg)
 {
   // From issue #6977
-  // The class passes a union as the narrowed type argument.
+  // The class passes a union as the narrowed type argument. `None` isn't a
+  // `Box`, so the branch that reads the field can't run.
   const char* src =
     "class Token\n"
       "var v: U64\n"
@@ -2945,9 +2946,7 @@ TEST_F(VerifyTest,
         "let h = Holder\n"
         "b.c = r.steal(b, consume b.c, h)";
 
-  TEST_ERRORS_1(src, CANT_CALL("steal", "b.c"));
-  DO(check_error_info(0, 23, 8, INFO_USES_FIELD("c"), 13, 10));
-  DO(check_nth_info(0, 1, "'b.c' is consumed here", 23, 18));
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, ConsumeVarFieldReadInNestedIftypeInTraitDefaultMethod)
@@ -17953,6 +17952,477 @@ TEST_F(VerifyTest, ConsumedFieldReadInSpecializationForOwnTypeParameter)
     "    Reader[U8, U16].read_it[U8, U16](this, true)";
 
   TEST_ERRORS_1(src, CANT_CALL("read_it", "m.c"));
+}
+
+// A program in which `C.run` consumes `a` and calls something. `types` are the
+// types that the call uses, and `run` is what follows the name `run`.
+static std::string call_while_consumed(const char* types, const char* run)
+{
+  return std::string(
+    "class iso K\n"
+    "primitive Sink\n"
+    "  fun apply(k: K iso) => None\n"
+    "primitive Reset\n"
+    "  fun apply(c: C): U8 => c.a = K; 1\n"
+    "interface val New\n"
+    "  new val create()\n"
+    "class val Good\n"
+    "  new val create() => None\n"
+    "class S\n"
+    "class Other\n"
+    "  fun f(): U8 => 0\n"
+    "primitive D\n"
+    "  fun f[A: Any #any](): U8 =>\n"
+    "    iftype A <: String val then Reset(C) else 0 end\n") + types +
+    "class C\n"
+    "  var a: K iso = K\n"
+    "  fun ref run" + run + "\n";
+}
+
+TEST_F(VerifyTest, CalledMethodSafeWithTheTypeArgumentsOfTheCall)
+{
+  // As each called method is written, a type parameter in it could be a String,
+  // or any `New`, and then the method could use the consumed field.
+  struct
+  {
+    const char* name;
+    const char* types;
+    const char* run;
+  } const cases[] = {
+    {"type parameter of the method", "",
+      "() => a = (Sink(consume a); D.f[U8](); K)"},
+    {"type parameter of the class",
+      "class E[A]\n"
+      "  fun f(): U8 => iftype A <: String val then Reset(C) else 0 end\n",
+      "(e: E[U8]) => a = (Sink(consume a); e.f(); K)"},
+    {"passed on to another method",
+      "primitive E\n"
+      "  fun f[B: Any #any](): U8 => D.f[B]()\n",
+      "() => a = (Sink(consume a); E.f[U8](); K)"},
+    {"called by a method without type parameters",
+      "primitive E\n"
+      "  fun f(): U8 => D.f[U8]()\n",
+      "() => a = (Sink(consume a); E.f(); K)"},
+    {"recursion with the same type arguments",
+      "primitive E\n"
+      "  fun f[A: Any #any](go: Bool): U8 =>\n"
+      "    if go then D.f[A](); E.f[A](false) else 0 end\n",
+      "() => a = (Sink(consume a); E.f[U8](true); K)"},
+    {"methods that call each other",
+      "class val E[A: Any #any]\n"
+      "  new val create() => None\n"
+      "  fun x(): U8 => y(); D.f[A]()\n"
+      "  fun y(): U8 => x()\n"
+      "class val G[A: Any #any]\n"
+      "  new val create() => None\n"
+      "  fun x(): U8 => E[A].x()\n"
+      "  fun y(): U8 => E[A].y()\n",
+      "() => a = (Sink(consume a); G[U8].x(); G[S].y(); K)"},
+    {"class that gets the method's type parameter",
+      "class val E[A: Any #any]\n"
+      "  new val create() => None\n"
+      "  fun m[B: Any #any](go: Bool): U8 =>\n"
+      "    if go then E[B].m[U8](false) else D.f[A]() end\n",
+      "() => a = (Sink(consume a); E[U8].m[S](true); K)"},
+    {"alias and union in the condition",
+      "type Text is (String val | None)\n"
+      "primitive E\n"
+      "  fun f[A](): U8 => iftype A <: Text then Reset(C) else 0 end\n",
+      "() => a = (Sink(consume a); E.f[U8](); K)"},
+    {"union as the type argument",
+      "primitive E\n"
+      "  fun f[A](): U8 => iftype A <: String val then Reset(C) else 0 end\n",
+      "() => a = (Sink(consume a); E.f[(String val | U8)](); K)"},
+    {"tuple with an open element",
+      "primitive E\n"
+      "  fun f[A, B](): U8 =>\n"
+      "    iftype (A, B) <: (String val, String val) then Reset(C)\n"
+      "    else 0 end\n",
+      "[B]() => a = (Sink(consume a); E.f[U8, B](); K)"},
+    {"specialization that names its type parameter differently",
+      "primitive E\n"
+      "  fun f[A: Any val](): U8 => 0\n"
+      "  fun f[X: Any val](): U8 iftype X <: String val => Reset(C)\n"
+      "  fun g[B: Any val](): U8 => f[B]()\n",
+      "() => a = (Sink(consume a); E.g[U8](); K)"},
+    {"body of a specialization that names its type parameter differently",
+      "primitive E\n"
+      "  fun f[A: Any val](): U8 => 0\n"
+      "  fun f[X: Any val](): U8 iftype X <: U8 => D.f[X]()\n"
+      "  fun g[B: Any val](): U8 => f[B]()\n",
+      "() => a = (Sink(consume a); E.g[U8](); K)"},
+    {"`and` and `or` guards",
+      "primitive E\n"
+      "  fun f[A: Any val, B: Any val](): U8 => 0\n"
+      "  fun f[A: Any val, B: Any val](): U8\n"
+      "    iftype A <: String val and B <: String val\n"
+      "  => Reset(C)\n"
+      "  fun g[A: Any val](): U8 => 0\n"
+      "  fun g[A: Any val](): U8 iftype A <: String val or A <: None\n"
+      "  => Reset(C)\n"
+      "  fun h[A: Any val, B: Any val](): U8 => f[A, B](); g[A]()\n",
+      "[B: Any val]() => a = (Sink(consume a); E.h[U8, B](); K)"},
+    {"constructor of a type parameter",
+      "primitive E\n"
+      "  fun f[A: New val]() => A.create()\n",
+      "() => a = (Sink(consume a); E.f[Good val](); K)"},
+    {"open type parameter that an iftype narrows",
+      "primitive E\n"
+      "  fun f[A: New val, B: Any val](): U8 =>\n"
+      "    iftype A <: Good val then A.create() end\n"
+      "    D.f[B]()\n",
+      "[A: New val]() => a = (Sink(consume a); E.f[A, U8](); K)"},
+    {"default argument",
+      "primitive E\n"
+      "  fun f[A: New val, B]\n"
+      "    (x: U8 = iftype B <: String val then A.create(); 0 else 0 end)\n"
+      "    : U8 => x\n",
+      "[B]() => a = (Sink(consume a); E.f[Good val, B](); K)"},
+    {"type arguments that keep growing",
+      "class Grow[A: Any #any]\n"
+      "primitive E\n"
+      "  fun f[A: Any #any](go: Bool): U8 =>\n"
+      "    if go then D.f[A](); E.f[Grow[A]](go) else 0 end\n",
+      "() => a = (Sink(consume a); E.f[U8](true); K)"},
+    {"type arguments that double",
+      "class Grow[A: Any #any, B: Any #any]\n"
+      "primitive E\n"
+      "  fun f[A: Any #any](go: Bool): U8 =>\n"
+      "    if go then D.f[A](); E.f[Grow[A, A]](go) else 0 end\n",
+      "() => a = (Sink(consume a); E.f[U8](true); K)"},
+    {"type arguments that keep growing in two ways",
+      "class Grow[A: Any #any, B: Any #any]\n"
+      "class val E[A: Any #any]\n"
+      "  new val create() => None\n"
+      "  fun f(): U8 =>\n"
+      "    D.f[A]()\n"
+      "    E[Grow[A, U8]].f()\n"
+      "    E[Grow[U8, A]].f()\n",
+      "() => a = (Sink(consume a); E[U8].f(); D.f[S](); K)"},
+    {"type argument that an iftype narrows",
+      "primitive G\n"
+      "  fun g[A: New val]() => A.create()\n"
+      "primitive E\n"
+      "  fun f[A: New val, B: Any val](): U8 =>\n"
+      "    iftype A <: Good val then G.g[A]() end\n"
+      "    D.f[B]()\n",
+      "[A: New val]() => a = (Sink(consume a); E.f[A, U8](); K)"},
+    {"default argument of a recursive call",
+      "primitive E\n"
+      "  fun f[A, B](x: U8 =\n"
+      "    iftype (A, B) <: (String val, String val) then Reset(C)\n"
+      "    else 0 end)\n"
+      "    : U8 => iftype A <: U8 then E.f[None, B]() else x end\n",
+      "[B]() => a = (Sink(consume a); E.f[U8, B](0); K)"},
+    {"default argument that narrows an open type parameter",
+      "primitive E\n"
+      "  fun f[A: New val, B: Any val](x: U8 =\n"
+      "    (iftype A <: Good val then A.create() end; D.f[B]()))\n"
+      "    : U8 => x\n",
+      "[A: New val]() => a = (Sink(consume a); E.f[A, U8](); K)"},
+    {"viewpoints in type arguments of a recursive method",
+      "class val E[A: Any #any]\n"
+      "  new val create() => None\n"
+      "  fun f[B: Any #any](go: Bool): U8 =>\n"
+      "    if go then E[B].f[this->A](false) end\n"
+      "    D.f[A]()\n",
+      "() => a = (Sink(consume a); E[S].f[U8](true); K)"},
+    {"type argument with a viewpoint",
+      "class E[A: Any #any]\n"
+      "  fun f(): U8 => D.f[this->A]()\n",
+      "(e: E[S]) => a = (Sink(consume a); e.f(); K)"},
+    {"default arguments of a union",
+      "class E1[A]\n"
+      "  fun f(x: U8 = iftype A <: String val then Reset(C) else 0 end): U8\n"
+      "    => x\n"
+      "class E2[A]\n"
+      "  fun f(x: U8 = iftype A <: String val then Reset(C) else 0 end): U8\n"
+      "    => x\n",
+      "(e: (E1[U8] | E2[U8])) => a = (Sink(consume a); e.f(); K)"},
+    {"default arguments of a union that is a type parameter's constraint",
+      "class E1[A]\n"
+      "  fun f(x: U8 = iftype A <: String val then Reset(C) else 0 end): U8\n"
+      "    => x\n"
+      "class E2[A]\n"
+      "  fun f(x: U8 = iftype A <: String val then Reset(C) else 0 end): U8\n"
+      "    => x\n",
+      "[E: (E1[U8] | E2[U8])](e: E) => a = (Sink(consume a); e.f(); K)"},
+    {"default argument of a partial application",
+      "primitive E\n"
+      "  fun f[A, B](y: U8, x: U8 =\n"
+      "    iftype (A, B) <: (String val, String val) then Reset(C)\n"
+      "    else 0 end)\n"
+      "    : U8 => x\n",
+      "[B]() =>\n"
+      "    let l = E~f[U8, B]()\n"
+      "    a = (Sink(consume a); l(1); K)"}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    DO(test_compile(call_while_consumed(c.types, c.run).c_str(), "verify"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, CalledMethodUnsafeWithTheTypeArgumentsOfTheCall)
+{
+  // With the type arguments of each call, or with ones that the compiler treats
+  // as the same, code can run that uses the consumed field.
+  struct
+  {
+    const char* name;
+    const char* types;
+    const char* run;
+    const char* error;
+  } const cases[] = {
+    {"condition that holds", "",
+      "() => a = (Sink(consume a); D.f[String val](); K)",
+      CANT_CALL("f", "a")},
+    {"open type argument", "",
+      "[B: Any #any]() => a = (Sink(consume a); D.f[B](); K)",
+      CANT_CALL("f", "a")},
+    {"else branch",
+      "primitive E\n"
+      "  fun f[A](): U8 => iftype A <: String val then 0 else Reset(C) end\n",
+      "() => a = (Sink(consume a); E.f[U8](); K)", CANT_CALL("f", "a")},
+    {"union in the condition, with a member that fits",
+      "type Text is (String val | None)\n"
+      "primitive E\n"
+      "  fun f[A](): U8 => iftype A <: Text then Reset(C) else 0 end\n",
+      "() => a = (Sink(consume a); E.f[None](); K)", CANT_CALL("f", "a")},
+    {"`or` guard with a side that holds",
+      "primitive E\n"
+      "  fun g[A: Any val](): U8 => 0\n"
+      "  fun g[A: Any val](): U8 iftype A <: String val or A <: None\n"
+      "  => Reset(C)\n",
+      "() => a = (Sink(consume a); E.g[None](); K)", CANT_CALL("g", "a")},
+    {"methods that call each other",
+      "class val E[A: Any #any]\n"
+      "  new val create() => None\n"
+      "  fun x(): U8 => y(); D.f[A]()\n"
+      "  fun y(): U8 => x()\n"
+      "class val G[A: Any #any]\n"
+      "  new val create() => None\n"
+      "  fun x(): U8 => E[A].x()\n"
+      "  fun y(): U8 => E[A].y()\n",
+      "() => a = (Sink(consume a); G[U8].x(); G[String val].y(); K)",
+      CANT_CALL("y", "a")},
+    {"class that gets the method's type parameter",
+      "class val E[A: Any #any]\n"
+      "  new val create() => None\n"
+      "  fun m[B: Any #any](go: Bool): U8 =>\n"
+      "    if go then E[B].m[U8](false) else D.f[A]() end\n",
+      "() => a = (Sink(consume a); E[U8].m[String val](true); K)",
+      CANT_CALL("m", "a")},
+    {"second call, with other type arguments", "",
+      "() => a = (Sink(consume a); D.f[U8](); D.f[String val](); K)",
+      CANT_CALL("f", "a")},
+    {"other type arguments inside one call",
+      "primitive E\n"
+      "  fun f(): U8 => D.f[U8](); D.f[String val]()\n",
+      "() => a = (Sink(consume a); E.f(); K)", CANT_CALL("f", "a")},
+    {"tuple with an open element",
+      "primitive E\n"
+      "  fun f[A, B](): U8 =>\n"
+      "    iftype (A, B) <: (String val, String val) then Reset(C)\n"
+      "    else 0 end\n",
+      "[B]() => a = (Sink(consume a); E.f[String val, B](); K)",
+      CANT_CALL("f", "a")},
+    {"open type parameter with an interface as its constraint",
+      "primitive E\n"
+      "  fun f[A: New val]() => A.create()\n",
+      "[A: New val]() => a = (Sink(consume a); E.f[A](); K)",
+      CANT_CALL("f", "a")},
+    {"`this` as a union's member sees it",
+      "class E[A: Any #any]\n"
+      "  fun f(): U8 => G.g[this->A]()\n"
+      "primitive G\n"
+      "  fun g[X: Any #any](): U8 =>\n"
+      "    iftype X <: S ref then 0 else Reset(C) end\n",
+      "(e: (E[S ref] ref | Other val)) => a = (Sink(consume a); e.f(); K)",
+      CANT_CALL("f", "a")},
+    {"default argument of a recursive call",
+      "primitive E\n"
+      "  fun f[A, B](x: U8 =\n"
+      "    iftype (A, B) <: (String val, String val) then Reset(C)\n"
+      "    else 0 end)\n"
+      "    : U8 => iftype A <: U8 then E.f[String val, B]() else x end\n",
+      "[B]() => a = (Sink(consume a); E.f[U8, B](0); K)",
+      CANT_CALL("f", "a")},
+    {"default argument of a partial application",
+      "primitive E\n"
+      "  fun f[A, B](y: U8, x: U8 =\n"
+      "    iftype (A, B) <: (String val, String val) then Reset(C)\n"
+      "    else 0 end)\n"
+      "    : U8 => x\n",
+      "[B]() =>\n"
+      "    let l = E~f[String val, B]()\n"
+      "    a = (Sink(consume a); l(1); K)",
+      CANT_CALL("apply", "a")},
+    {"constraint that names a type parameter of an outer call",
+      "trait val T\n"
+      "  fun f(): U8\n"
+      "class val E[A] is T\n"
+      "  new val create() => None\n"
+      "  fun f(): U8 => iftype A <: String val then Reset(C) else 0 end\n"
+      "primitive G\n"
+      "  fun m[X: T val, B: E[M] val, M](x: X, b: B, c: C): U8 =>\n"
+      "    iftype M <: String val then\n"
+      "      c.a = (Sink(consume c.a); G.m[B, E[U8] val, U8](b, E[U8], c); K)\n"
+      "      0\n"
+      "    else\n"
+      "      x.f()\n"
+      "    end\n",
+      "() => None", CANT_CALL("m", "c.a")},
+
+    // The code that runs can have another `^` or another union in its type
+    // arguments than the call.
+    {"condition that a `^` decides",
+      "primitive E\n"
+      "  fun f[A: Any #any](): U8 =>\n"
+      "    iftype A <: K iso^ then 0 else Reset(C) end\n",
+      "() => a = (Sink(consume a); E.f[K iso^](); K)", CANT_CALL("f", "a")},
+    {"condition that fails only by a capability",
+      "class E[A]\n"
+      "  fun f(): U8 => iftype A <: S box then Reset(C) else 0 end\n",
+      "(e: E[S box]) =>\n"
+      "    let u: (E[(S val | S box)] | Other) = e\n"
+      "    a = (Sink(consume a); u.f(); K)",
+      CANT_CALL("f", "a")},
+    {"guard that fails only by a capability",
+      "class E[A]\n"
+      "  fun f(): U8 => 0\n"
+      "  fun f(): U8 iftype A <: S box => Reset(C)\n"
+      "primitive G\n"
+      "  fun g[A](e: E[S box]): U8 =>\n"
+      "    let u: (E[(S val | S box)] | Other) = e\n"
+      "    iftype A <: String val then Reset(C) else 0 end\n"
+      "    u.f()\n",
+      "(e: E[S box]) => a = (Sink(consume a); G.g[U8](e); K)",
+      CANT_CALL("g", "a")},
+    {"condition on a structural type",
+      "interface I\n"
+      "  fun get(): (K iso^ | None)\n"
+      "class W[X: Any #any]\n"
+      "  fun get(): (X | None) => None\n"
+      "class E[A]\n"
+      "  fun f(): U8 => iftype A <: I ref then Reset(C) else 0 end\n",
+      "(e: E[W[K iso] ref]) => a = (Sink(consume a); e.f(); K)",
+      CANT_CALL("f", "a")},
+    {"condition on a type argument behind an alias",
+      "type Al is K iso^\n"
+      "class W[X: Any #any]\n"
+      "class E[A]\n"
+      "  fun f(): U8 => iftype A <: W[K iso] ref then Reset(C) else 0 end\n",
+      "(e: E[W[Al] ref]) => a = (Sink(consume a); e.f(); K)",
+      CANT_CALL("f", "a")}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.name);
+    const char* errs[] = {c.error, NULL};
+    DO(test_expected_errors(call_while_consumed(c.types, c.run).c_str(),
+      "verify", errs));
+    TearDown();
+    SetUp();
+  }
+}
+
+// A primitive `E` with `levels` methods. Each calls the next one twice, with
+// another type argument for A, so the last one is read with 2^levels of them.
+// Each one is safe because B isn't a String.
+static std::string doubling_calls(int levels)
+{
+  std::string types =
+    "class Grow[A: Any #any, B: Any #any]\n"
+    "primitive E\n";
+
+  for(int i = 0; i < levels; i++)
+  {
+    std::string next = "f" + std::to_string(i + 1);
+    types += "  fun f" + std::to_string(i) +
+      "[A: Any #any, B: Any #any](): U8 =>\n"
+      "    " + next + "[Grow[A, U8], B]()\n"
+      "    " + next + "[Grow[U8, A], B]()\n";
+  }
+
+  return types + "  fun f" + std::to_string(levels) +
+    "[A: Any #any, B: Any #any](): U8 => D.f[B]()\n";
+}
+
+TEST_F(VerifyTest, CalledMethodReadWithTooManyTypeArguments)
+{
+  // The compiler rejects the call of `E.f0`, although it's safe, and still
+  // accepts the call of `D.f` after it.
+  std::string src = call_while_consumed(doubling_calls(10).c_str(),
+    "() => a = (Sink(consume a); E.f0[U8, U8](); D.f[S](); K)");
+
+  TEST_ERRORS_1(src.c_str(), CANT_CALL("f0", "a"));
+}
+
+TEST_F(VerifyTest, LimitOnTypeArgumentsIsForEachCall)
+{
+  std::string src = call_while_consumed(doubling_calls(6).c_str(),
+    "() =>\n"
+    "    a = (Sink(consume a); E.f0[U8, U8](); E.f0[S, U8]()\n"
+    "      E.f0[None, U8](); E.f0[Good val, U8](); E.f0[Other, U8](); K)");
+
+  TEST_COMPILE(src.c_str());
+}
+
+TEST_F(VerifyTest, LimitOnTypeArgumentsIgnoresOnesThatCannotGrow)
+{
+  // A long chain of methods that have no type parameters, and one of methods
+  // that pass their type parameter on.
+  struct
+  {
+    int length;
+    const char* typeparams;
+    const char* typeargs;
+    const char* run;
+  } const cases[] = {
+    {600, "", "", "() => a = (Sink(consume a); E.f0(); K)"},
+    {60, "[A: Any #any]", "[A]",
+      "() => a = (Sink(consume a); E.f0[U8](); K)"}};
+
+  for(auto& c : cases)
+  {
+    SCOPED_TRACE(c.length);
+    std::string types = "primitive E\n";
+
+    for(int i = 0; i < c.length; i++)
+      types += "  fun f" + std::to_string(i) + c.typeparams + "(): U8 => f" +
+        std::to_string(i + 1) + c.typeargs + "()\n";
+
+    types += "  fun f" + std::to_string(c.length) + c.typeparams +
+      "(): U8 => D.f" + ((c.typeargs[0] != '\0') ? c.typeargs : "[U8]") +
+      "()\n";
+    DO(test_compile(call_while_consumed(types.c_str(), c.run).c_str(),
+      "verify"));
+    TearDown();
+    SetUp();
+  }
+}
+
+TEST_F(VerifyTest, CalledMethodErrorIsInCodeThatTheTypeArgumentsAllow)
+{
+  // Both branches use the field, and only the second one runs.
+  std::string src = call_while_consumed(
+    "primitive E\n"
+    "  fun f[A](): U8 =>\n"
+    "    iftype A <: String val then\n"
+    "      Reset(C)\n"
+    "    else\n"
+    "      C.a = K; 0\n"
+    "    end\n",
+    "() => a = (Sink(consume a); E.f[U8](); K)");
+
+  DO(check_all_errors(src.c_str(), {
+    {25, 45, CANT_CALL("f", "a"),
+      {{21, 8, INFO_USES_FIELD("a")},
+        {25, 30, "'a' is consumed here"}}}}));
 }
 
 TEST_F(VerifyTest, ConsumedFieldReadOnlyInUnreachableDefault)
@@ -36628,10 +37098,9 @@ TEST_F(VerifyTest, IftypeInCopiedDefaultCheckedAsWritten)
   // compiler checks both branches. It checks the default as it is written, and
   // not the copy in the call. In `narrowed`, only the written default has the
   // narrowed type, a class with a constructor. `known` is valid, because `A` is
-  // `Good` in the call. In the written default, `A` is an interface, and a call
-  // on it is an error. In `not_known`, it's an interface in the call too. The
-  // call in `later_member` has a copy of the default of `S1`. As it is written,
-  // that default is safe, and so is the default of `S2`.
+  // `Good` in the call. `not_known` is an error, because `A` is an interface in
+  // the call too. The call in `later_member` has a copy of the default of `S1`.
+  // As it is written, that default is safe, and so is the default of `S2`.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -36667,9 +37136,6 @@ TEST_F(VerifyTest, IftypeInCopiedDefaultCheckedAsWritten)
     "    a = (Sink(consume a); D.known[A, B](); K)";
 
   DO(check_all_errors(src, {
-    {28, 34, CANT_CALL("known", "a"),
-      {{14, 43, INFO_UNKNOWN_METHOD("create")},
-        {28, 15, "'a' is consumed here"}}},
     {32, 34, CANT_CALL("known", "a"),
       {{14, 43, INFO_UNKNOWN_METHOD("create")},
         {32, 15, "'a' is consumed here"}}}}));
@@ -36999,13 +37465,13 @@ TEST_F(VerifyTest, DefaultArgOfRecursiveProvidedMethod)
   DO(check_nth_info(1, 1, "'a' is consumed here", 28, 15));
 }
 
-TEST_F(VerifyTest, IftypeOnTupleInCopiedDefaultCheckedAsWritten)
+TEST_F(VerifyTest, IftypeOnTupleInCopiedDefaultCheckedForTheCall)
 {
-  // This program is valid. `L` isn't a `HasF`, so the then branch can't run.
   // The iftype's condition still names the type parameter `B`, so the compiler
-  // checks both branches of the default as it is written. There the call is on
-  // an interface. In the copy, it is on `L`, whose `f` is safe and doesn't have
-  // the parameter that the call omits the argument for.
+  // checks both branches of the default. As it is written, the call in it is on
+  // an interface. With the type arguments of the call, it is on `L`, whose `f`
+  // is safe and doesn't have the parameter that the call omits the argument
+  // for.
   const char* src =
     "class iso K\n"
     "primitive Sink\n"
@@ -37028,10 +37494,7 @@ TEST_F(VerifyTest, IftypeOnTupleInCopiedDefaultCheckedAsWritten)
     "  fun ref m[B: Any val]() =>\n"
     "    a = (Sink(consume a); D.k[L, B](); K)";
 
-  DO(check_all_errors(src, {
-    {20, 30, CANT_CALL("k", "a"),
-      {{14, 21, INFO_UNKNOWN_METHOD("f")},
-        {20, 15, "'a' is consumed here"}}}}));
+  TEST_COMPILE(src);
 }
 
 TEST_F(VerifyTest, FieldReadInIftypeOfCopiedDefaultRejected)

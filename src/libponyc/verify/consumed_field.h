@@ -29,7 +29,8 @@ typedef enum consumed_field_error_kind_t
   // It refers to a method of a trait or an interface, so the method that runs
   // isn't known.
   CONSUMED_FIELD_UNKNOWN_METHOD,
-  // Internal error: it refers to a method that its receiver doesn't have.
+  // Internal error: it refers to a method that its receiver doesn't have. The
+  // check also uses this when it stops at a limit, but doesn't report it then.
   CONSUMED_FIELD_UNRESOLVED_METHOD,
   // Internal error: it is an iftype in a copy of a default argument, and the
   // default argument doesn't have the iftype.
