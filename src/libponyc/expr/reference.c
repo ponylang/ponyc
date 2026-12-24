@@ -606,12 +606,12 @@ static bool could_need_consume(ast_t* type)
   }
 }
 
-// Adds to `notes` a note at each value in `expr` that the refer pass flagged
-// as maybe consumed and that could need a consume (could_need_consume). Sets
-// `unflagged` if a value in `expr` that the refer pass didn't flag could need
-// a consume.
-static void maybe_consumed_notes(errorframe_t* notes, bool* unflagged,
-  ast_t* expr)
+// Adds to `notes` a note at each local, parameter, match capture and `this` in
+// `expr` that may already be consumed (flow_maybe_consumed) and that could need
+// a consume (could_need_consume). Sets `others` if another value in `expr`
+// could need a consume.
+static void maybe_consumed_notes(pass_opt_t* opt, errorframe_t* notes,
+  bool* others, ast_t* expr)
 {
   if(expr == NULL)
     return;
@@ -620,16 +620,16 @@ static void maybe_consumed_notes(errorframe_t* notes, bool* unflagged,
   {
     // A parenthesized expression and an argument are both a TK_SEQ.
     case TK_SEQ:
-      maybe_consumed_notes(notes, unflagged, ast_childlast(expr));
+      maybe_consumed_notes(opt, notes, others, ast_childlast(expr));
       return;
 
     case TK_TUPLE:
       for(ast_t* elem = ast_child(expr); elem != NULL; elem = ast_sibling(elem))
-        maybe_consumed_notes(notes, unflagged, elem);
+        maybe_consumed_notes(opt, notes, others, elem);
       return;
 
     case TK_RECOVER:
-      maybe_consumed_notes(notes, unflagged, ast_childidx(expr, 1));
+      maybe_consumed_notes(opt, notes, others, ast_childidx(expr, 1));
       return;
 
     default: {}
@@ -644,7 +644,7 @@ static void maybe_consumed_notes(errorframe_t* notes, bool* unflagged,
     case TK_LETREF:
     case TK_PARAMREF:
     case TK_THIS:
-      if(ast_checkflag(expr, AST_FLAG_MAYBE_CONSUMED))
+      if(flow_maybe_consumed(opt, expr))
       {
         const char* name = (ast_id(expr) == TK_THIS) ? "this" :
           ast_nice_name(ast_child(expr));
@@ -658,23 +658,23 @@ static void maybe_consumed_notes(errorframe_t* notes, bool* unflagged,
     default: {}
   }
 
-  *unflagged = true;
+  *others = true;
 }
 
-void add_maybe_consumed_notes(errorframe_t* frame, errorframe_t* info,
-  ast_t* expr)
+void add_maybe_consumed_notes(pass_opt_t* opt, errorframe_t* frame,
+  errorframe_t* info, ast_t* expr)
 {
-  errorframe_t notes = NULL;
-  bool unflagged = false;
-  maybe_consumed_notes(&notes, &unflagged, expr);
-
-  if((notes == NULL) || !errorframe_contains(info, EPHEMERAL_CAP_HINT))
-  {
-    errorframe_discard(&notes);
+  if(!errorframe_contains(info, EPHEMERAL_CAP_HINT))
     return;
-  }
 
-  if(!unflagged)
+  errorframe_t notes = NULL;
+  bool others = false;
+  maybe_consumed_notes(opt, &notes, &others, expr);
+
+  if(notes == NULL)
+    return;
+
+  if(!others)
     errorframe_remove(info, EPHEMERAL_CAP_HINT);
 
   errorframe_append(frame, &notes);
@@ -1341,7 +1341,10 @@ static bool set_reference_type(pass_opt_t* opt, ast_t* ast, ast_t* declared,
     }
 
     if(auto_consume)
+    {
       ast_setflag(ast, AST_FLAG_AUTO_CONSUMED);
+      ast_setflag((ast_t*)ast_data(ast), AST_FLAG_CONSUMED);
+    }
 
     // consume_type can return its argument unchanged.
     if(r_type != type)

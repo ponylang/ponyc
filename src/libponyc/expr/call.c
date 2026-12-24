@@ -838,7 +838,7 @@ static bool apply_named_args(pass_opt_t* opt, ast_t* params, ast_t* positional,
   }
 
   // Record the written order of provided arguments (positional left to right,
-  // then `where` arguments as written) so evaluation matches PASS_REFER.
+  // then `where` arguments as written) so that evaluation follows it.
   size_t pos_count = 0;
   for(ast_t* p = ast_child(positional); (p != NULL) && (ast_id(p) != TK_NONE);
     p = ast_sibling(p))
@@ -1390,7 +1390,7 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* receiver_type,
           "this might be possible if all fields were already defined");
 
       final_tag_note(opt, &frame, arg);
-      add_maybe_consumed_notes(&frame, &info, arg);
+      add_maybe_consumed_notes(opt, &frame, &info, arg);
 
       // Only explain the 'this->' viewpoint when it is actually the cause: the
       // reified requirement still carries the arrow (so it genuinely depends on
@@ -1951,7 +1951,7 @@ static bool check_receiver_subtype(pass_opt_t* opt, ast_t* ast, ast_t* lhs,
 
     ast_error_frame(&frame, cap,
       "target type: %s", ast_print_type(t_type, opt->strtab));
-    add_maybe_consumed_notes(&frame, &info, method_receiver(lhs));
+    add_maybe_consumed_notes(opt, &frame, &info, method_receiver(lhs));
     errorframe_append(&frame, &info);
 
     if(ast_checkflag(ast_type(method_receiver(lhs)), AST_FLAG_INCOMPLETE))

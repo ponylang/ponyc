@@ -1965,8 +1965,7 @@ static ast_result_t syntax_as(pass_opt_t* opt, ast_t* ast)
 
 
 // Forming a partial application doesn't call the method, so a `?` on it marks
-// no error point. Rejecting it here, before refer, keeps refer from counting it
-// as one.
+// no error point.
 static ast_result_t syntax_call(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_CALL);

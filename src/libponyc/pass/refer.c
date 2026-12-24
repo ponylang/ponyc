@@ -11,8 +11,6 @@
 #include "../type/typealias.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
-#include <inttypes.h>
-#include <stdio.h>
 #include <string.h>
 
 enum lvalue_t {
@@ -51,218 +49,6 @@ bool def_before_use(pass_opt_t* opt, ast_t* def, ast_t* use, const char* name)
   return true;
 }
 
-static bool is_field_def(ast_t* def)
-{
-  if(def == NULL)
-    return false;
-
-  token_id id = ast_id(def);
-  return (id == TK_FVAR) || (id == TK_FLET) || (id == TK_EMBED);
-}
-
-static bool is_enclosing_this_field(ast_t* def)
-{
-  return is_field_def(def) && !is_literal_field_def(def);
-}
-
-// Status-only symtab keys in PASS_REFER occupy five disjoint namespaces:
-//   1. "<name>"                  — bare local/param/field/enclosing-this status
-//   2. "this.<field>[.<path>]"   — enclosing `this` field (or path rooted at
-//                                  one) inside a field init
-//   3. "<root>.<path>"           — multi-dot path outside a field init, or
-//                                  rooted at an enclosing local/param
-//   4. "@<hexptr>.<name>"        — disambiguated bare variable (in snapshots,
-//                                  `then_consume_t`, or shadowing sibling
-//                                  scopes inside a field init)
-//   5. "@<hexptr>.<root>.<path>" — disambiguated multi-dot path (rooted at a
-//                                  literal field/capture or field-init local,
-//                                  or carried across a shadowing sibling scope)
-// `@<hexptr>` keys are only consulted within a single PASS_REFER traversal
-// before any `ast_dup_closed` re-run. Branch consolidation relies on
-// pre-seeding `"this.<field>"` and multi-dot keys on ancestor scopes.
-#define THIS_FIELD_STATUS_PREFIX "this."
-#define THIS_FIELD_STATUS_PREFIX_LEN 5
-
-typedef enum
-{
-  REFER_KEY_BARE,
-  REFER_KEY_THIS_FIELD,
-  REFER_KEY_SCOPED_BARE,
-  REFER_KEY_SCOPED_MULTI_DOT,
-  REFER_KEY_MULTI_DOT
-} refer_key_kind_t;
-
-static bool is_this_field_key(const char* name)
-{
-  return strncmp(name, THIS_FIELD_STATUS_PREFIX,
-    THIS_FIELD_STATUS_PREFIX_LEN) == 0;
-}
-
-static bool is_scoped_key(const char* name)
-{
-  return (name[0] == '@') && (strchr(name, '.') != NULL);
-}
-
-static refer_key_kind_t classify_status_key(const char* name)
-{
-  if(is_this_field_key(name))
-    return REFER_KEY_THIS_FIELD;
-
-  if(name[0] == '@')
-  {
-    const char* dot = strchr(name, '.');
-
-    if(dot != NULL)
-      return (strchr(dot + 1, '.') != NULL) ?
-        REFER_KEY_SCOPED_MULTI_DOT : REFER_KEY_SCOPED_BARE;
-  }
-
-  if(strchr(name, '.') != NULL)
-    return REFER_KEY_MULTI_DOT;
-
-  return REFER_KEY_BARE;
-}
-
-static const char* this_field_name(strtable_t* strtab, const char* key)
-{
-  pony_assert(is_this_field_key(key));
-  return stringtab(strtab, key + THIS_FIELD_STATUS_PREFIX_LEN);
-}
-
-static const char* this_field_status_key(pass_opt_t* opt, const char* name)
-{
-  size_t len = strlen(name);
-  size_t buf_size = len + THIS_FIELD_STATUS_PREFIX_LEN + 1;
-  char* buf = (char*)ponyint_pool_alloc_size(buf_size);
-  memcpy(buf, THIS_FIELD_STATUS_PREFIX, THIS_FIELD_STATUS_PREFIX_LEN);
-  memcpy(buf + THIS_FIELD_STATUS_PREFIX_LEN, name, len + 1);
-  return stringtab_consume(opt->strtab, buf, buf_size);
-}
-
-static const char* multi_dot_root_name(pass_opt_t* opt,
-  const char* dotted_name)
-{
-  const char* dot = strchr(dotted_name, '.');
-
-  if(dot == NULL)
-    return stringtab(opt->strtab, dotted_name);
-
-  return stringtab_len(opt->strtab, dotted_name,
-    (size_t)(dot - dotted_name));
-}
-
-static const char* scoped_multi_dot_path(const char* key)
-{
-  pony_assert(is_scoped_key(key));
-  return strchr(key, '.') + 1;
-}
-
-static bool is_scoped_multi_dot_root(pass_opt_t* opt, ast_t* root_def)
-{
-  if(root_def == NULL)
-    return false;
-
-  if(is_literal_field_def(root_def))
-    return true;
-
-  for(ast_t* p = root_def; p != NULL; p = ast_parent(p))
-  {
-    switch(ast_id(p))
-    {
-      case TK_NEW:
-      case TK_FUN:
-      case TK_BE:
-        return false;
-
-      case TK_SEQ:
-        if(ast_has_annotation(p, FIELD_INIT_ANNOTATION, opt->strtab))
-          return true;
-        break;
-
-      default: {}
-    }
-  }
-
-  return false;
-}
-
-static const char* multi_dot_scoped_key(pass_opt_t* opt, const char* name,
-  ast_t* root_def)
-{
-  char prefix[32];
-  int plen = snprintf(prefix, sizeof(prefix), "@%" PRIxPTR ".",
-    (uintptr_t)root_def);
-  pony_assert((plen > 0) && ((size_t)plen < sizeof(prefix)));
-  size_t nlen = strlen(name);
-  size_t buf_size = (size_t)plen + nlen + 1;
-  char* buf = (char*)ponyint_pool_alloc_size(buf_size);
-  memcpy(buf, prefix, (size_t)plen);
-  memcpy(buf + plen, name, nlen + 1);
-  return stringtab_consume(opt->strtab, buf, buf_size);
-}
-
-static ast_t* find_scoped_root_def(pass_opt_t* opt, ast_t* scope,
-  const char* scoped_key)
-{
-  const char* path = scoped_multi_dot_path(scoped_key);
-  const char* root = multi_dot_root_name(opt, path);
-
-  for(ast_t* s = scope; s != NULL; s = ast_parent(s))
-  {
-    if(ast_has_scope(s))
-    {
-      ast_t* def = symtab_find(ast_get_symtab(s), root, NULL);
-
-      if((def != NULL) && (multi_dot_scoped_key(opt, path, def) == scoped_key))
-        return def;
-    }
-
-    switch(ast_id(s))
-    {
-      case TK_NEW:
-      case TK_FUN:
-      case TK_BE:
-        return NULL;
-
-      default: {}
-    }
-  }
-
-  return NULL;
-}
-
-static bool is_scoped_multi_dot_visible(pass_opt_t* opt, ast_t* scope,
-  const char* scoped_key)
-{
-  return find_scoped_root_def(opt, scope, scoped_key) != NULL;
-}
-
-static bool is_def_in_ancestor_scope(ast_t* scope, const char* root,
-  ast_t* root_def)
-{
-  if(root_def == NULL)
-    return false;
-
-  for(ast_t* s = scope; s != NULL; s = ast_parent(s))
-  {
-    if(ast_has_scope(s) && (symtab_find(ast_get_symtab(s), root, NULL) ==
-      root_def))
-      return true;
-
-    switch(ast_id(s))
-    {
-      case TK_NEW:
-      case TK_FUN:
-      case TK_BE:
-        return false;
-
-      default: {}
-    }
-  }
-
-  return false;
-}
-
 static bool in_field_init(pass_opt_t* opt, ast_t* ast)
 {
   for(ast_t* p = ast; p != NULL; p = ast_parent(p))
@@ -295,199 +81,13 @@ static bool in_field_init(pass_opt_t* opt, ast_t* ast)
   return false;
 }
 
-static ast_t* outer_enclosing_literal_parent(pass_opt_t* opt, ast_t* ast)
-{
-  ast_t* outermost = NULL;
-
-  for(ast_t* p = ast; p != NULL; p = ast_parent(p))
-  {
-    switch(ast_id(p))
-    {
-      case TK_NEW:
-      case TK_FUN:
-      case TK_BE:
-        return (outermost != NULL) ? ast_parent(outermost) : ast;
-
-      case TK_OBJECT:
-      case TK_LAMBDA:
-      case TK_BARELAMBDA:
-        outermost = p;
-        break;
-
-      case TK_SEQ:
-        if(ast_has_annotation(p, FIELD_INIT_ANNOTATION, opt->strtab) ||
-          ast_has_annotation(p, LITERAL_FIELDS_ANNOTATION, opt->strtab))
-          outermost = p;
-        break;
-
-      default: {}
-    }
-  }
-
-  return (outermost != NULL) ? ast_parent(outermost) : ast;
-}
-
-// Returns the node outside every literal around `ast` when `ast` is in a
-// literal's field initialiser or capture value, otherwise NULL.
-static ast_t* field_init_outer(pass_opt_t* opt, ast_t* ast)
-{
-  return in_field_init(opt, ast) ?
-    outer_enclosing_literal_parent(opt, ast) : NULL;
-}
-
-static sym_status_t get_this_field_status(pass_opt_t* opt, ast_t* ast,
-  const char* name)
-{
-  ast_t* outer = field_init_outer(opt, ast);
-  sym_status_t status = SYM_NONE;
-
-  if(outer == NULL)
-  {
-    ast_get(ast, name, &status);
-    return status;
-  }
-
-  ast_get(ast, this_field_status_key(opt, name), &status);
-
-  if(status == SYM_NONE)
-    ast_get(outer, name, &status);
-
-  return status;
-}
-
-static void seed_field_init_ancestors(pass_opt_t* opt, ast_t* ast,
-  const char* key, const char* name)
-{
-  if(ast == NULL)
-    return;
-
-  switch(ast_id(ast))
-  {
-    case TK_NEW:
-    case TK_FUN:
-    case TK_BE:
-      return;
-
-    default:
-      break;
-  }
-
-  // Seed outer FIELD_INIT_ANNOTATION scopes before inner ones so each scope's
-  // pre-branch status is populated for ast_consolidate_branches.
-  seed_field_init_ancestors(opt, ast_parent(ast), key, name);
-
-  if((ast_id(ast) == TK_SEQ) &&
-    ast_has_annotation(ast, FIELD_INIT_ANNOTATION, opt->strtab))
-  {
-    sym_status_t existing = SYM_NONE;
-    symtab_find(ast_get_symtab(ast), key, &existing);
-
-    if(existing == SYM_NONE)
-    {
-      sym_status_t before =
-        get_this_field_status(opt, ast_parent(ast), name);
-
-      if((before == SYM_NONE) && (strchr(name, '.') != NULL))
-        before = SYM_DEFINED;
-
-      if(before != SYM_NONE)
-        symtab_set_status(ast_get_symtab(ast), key, before);
-    }
-  }
-}
-
-static void seed_multi_dot_root_scope(ast_t* root_def, const char* key)
-{
-  if(root_def == NULL)
-    return;
-
-  for(ast_t* s = ast_parent(root_def); s != NULL; s = ast_parent(s))
-  {
-    if(ast_has_scope(s))
-    {
-      sym_status_t existing = SYM_NONE;
-      symtab_find(ast_get_symtab(s), key, &existing);
-
-      if(existing == SYM_NONE)
-        symtab_set_status(ast_get_symtab(s), key, SYM_DEFINED);
-
-      return;
-    }
-  }
-}
-
-static void seed_and_set_this_field_status(pass_opt_t* opt, ast_t* ast,
-  const char* name, sym_status_t status)
-{
-  if(!in_field_init(opt, ast))
-  {
-    if((strchr(name, '.') != NULL) && (opt->check.frame->method != NULL) &&
-      ast_has_scope(opt->check.frame->method))
-    {
-      sym_status_t existing = SYM_NONE;
-      symtab_find(ast_get_symtab(opt->check.frame->method), name, &existing);
-
-      if(existing == SYM_NONE)
-        symtab_set_status(ast_get_symtab(opt->check.frame->method), name,
-          SYM_DEFINED);
-    }
-
-    ast_setstatus(ast, name, status);
-    return;
-  }
-
-  const char* key = this_field_status_key(opt, name);
-  seed_field_init_ancestors(opt, ast, key, name);
-  ast_setstatus(ast, key, status);
-}
-
-static sym_status_t get_multi_dot_status(pass_opt_t* opt, ast_t* ast,
-  const char* name, ast_t* root_def)
-{
-  if(is_enclosing_this_field(root_def))
-    return get_this_field_status(opt, ast, name);
-
-  sym_status_t status = SYM_NONE;
-
-  if(is_scoped_multi_dot_root(opt, root_def))
-  {
-    ast_get(ast, multi_dot_scoped_key(opt, name, root_def), &status);
-    return status;
-  }
-
-  ast_get(ast, name, &status);
-  return status;
-}
-
-static void set_multi_dot_status(pass_opt_t* opt, ast_t* ast,
-  const char* name, ast_t* root_def, sym_status_t status)
-{
-  if(is_enclosing_this_field(root_def))
-  {
-    seed_and_set_this_field_status(opt, ast, name, status);
-  }
-  else if(is_scoped_multi_dot_root(opt, root_def))
-  {
-    const char* key = multi_dot_scoped_key(opt, name, root_def);
-    seed_multi_dot_root_scope(root_def, key);
-    ast_setstatus(ast, key, status);
-  }
-  else
-  {
-    seed_multi_dot_root_scope(root_def, name);
-    ast_setstatus(ast, name, status);
-  }
-}
-
 // This function generates the fully qualified string (without the `this`) for a
 // reference (i.e. `a.b.c.d.e`) and ensures it is part of the compiler
-// `stringtab`. It is used to generate this fully qualified string for the field
-// being consumed for tracking its `consume`d status via the ast `symtab`. It is
-// also used to generate the fully qualified string to ensure that same field is
-// being assigned to as part of the same expression as the consume. Lastly, it
-// is used to get the definition for the type based on the `ast_data` to ensure
-// at some point the field is tied to a real type even if we haven't quite fully
-// determined the type of each field/subfield reference yet.
+// `stringtab`. It is used to ensure that a consumed field is assigned to as
+// part of the same expression as the consume. It is also used to get the
+// definition for the type based on the `ast_data` to ensure at some point the
+// field is tied to a real type even if we haven't quite fully determined the
+// type of each field/subfield reference yet.
 //
 // Returns NULL when the dot chain starts at anything other than a local,
 // parameter, `this`, or unresolved `TK_REFERENCE`, or when `def_found` is
@@ -979,22 +579,6 @@ static const char* suggest_alt_name(ast_t* ast, const char* name,
   return NULL;
 }
 
-static bool refer_this(pass_opt_t* opt, ast_t* ast)
-{
-  pony_assert(ast_id(ast) == TK_THIS);
-
-  // The flag only changes the wording of a hint that expr adds to a type
-  // error. The variable-state walker in verify/shortcircuit.c reports a use of
-  // a consumed `this`.
-  sym_status_t status;
-  ast_get(ast, stringtab(opt->strtab, "this"), &status);
-
-  if(sym_status_is_consumed(status))
-    ast_setflag(ast, AST_FLAG_MAYBE_CONSUMED);
-
-  return true;
-}
-
 // Find a scope in ast for which scope_is_subexpr_scope is true and that
 // declares name. Look only through expressions that have no scope of their
 // own, through such scopes, and through LITERAL_FIELDS_ANNOTATION scopes:
@@ -1161,10 +745,9 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp)
 
   // A name in a trait's text that means a type, a package or a type parameter
   // was bound where the trait was written; a copy of that text keeps it.
-  sym_status_t status = SYM_DEFINED;
   ast_t* def = (ast_t*)ast_data(ast);
   if(def == NULL)
-    def = ast_get(ast, name, &status);
+    def = ast_get(ast, name, NULL);
 
   // If nothing was found, we fail, but also try to suggest an alternate name.
   if(def == NULL)
@@ -1249,7 +832,7 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp)
 
       ast_replace(astp, dot);
       ast = *astp;
-      return refer_this(opt, self) && refer_dot(opt, ast);
+      return refer_dot(opt, ast);
     }
 
     case TK_PARAM:
@@ -1270,12 +853,6 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp)
         if(!def_before_use(opt, def, ast, name))
           return false;
       }
-
-      // The flag only changes the wording of a hint that expr adds to a type
-      // error. The variable-state walker in verify/shortcircuit.c reports a
-      // read of a consumed parameter.
-      if(sym_status_is_consumed(status))
-        ast_setflag(ast, AST_FLAG_MAYBE_CONSUMED);
 
       ast_setid(ast, TK_PARAMREF);
       return true;
@@ -1307,12 +884,6 @@ bool refer_reference(pass_opt_t* opt, ast_t** astp)
           return false;
         }
       }
-
-      // The flag only changes the wording of a hint that expr adds to a type
-      // error. The variable-state walker in verify/shortcircuit.c reports a
-      // read of a consumed local or match capture.
-      if(sym_status_is_consumed(status))
-        ast_setflag(ast, AST_FLAG_MAYBE_CONSUMED);
 
       if(ast_id(def) == TK_VAR)
         ast_setid(ast, TK_VARREF);
@@ -1473,104 +1044,6 @@ bool refer_qualify(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-static bool is_status_uncertain(pass_opt_t* opt, const char* name);
-
-static lvalue_t assign_multi_dot(pass_opt_t* opt, ast_t* assign_ast,
-  ast_t* ast)
-{
-  pony_assert(ast_id(ast) == TK_DOT);
-
-  // get fully qualified string identifier without `this`
-  ast_t* root_def = NULL;
-  const char* name = generate_multi_dot_name(opt, ast, &root_def, false, NULL);
-
-  if(name == NULL)
-    return LVALUE;
-
-  sym_status_t status = get_multi_dot_status(opt, ast, name, root_def);
-
-  if((status != SYM_DEFINED) && (status != SYM_NONE) &&
-    !is_status_uncertain(opt, name))
-    ast_setflag(assign_ast, AST_FLAG_NO_PREVIOUS_VALUE);
-
-  switch(status)
-  {
-    case SYM_UNDEFINED:
-      set_multi_dot_status(opt, ast, name, root_def, SYM_DEFINED);
-      return LVALUE;
-
-    case SYM_DEFINED:
-      return LVALUE;
-
-    // The variable-state walker in verify/shortcircuit.c reports a consumed
-    // target whose value is used.
-    case SYM_CONSUMED:
-    case SYM_CONSUMED_SAME_EXPR:
-    case SYM_UNDEFINED_CONSUMED:
-    case SYM_UNDEFINED_CONSUMED_SAME_EXPR:
-      set_multi_dot_status(opt, ast, name, root_def, SYM_DEFINED);
-      return LVALUE;
-
-    case SYM_NONE:
-      pony_assert(ast_id(ast) == TK_DOT);
-      return LVALUE;
-
-    default: {}
-  }
-
-  pony_assert(0);
-  return NOT_LVALUE;
-}
-
-static lvalue_t assign_id(pass_opt_t* opt, ast_t* assign_ast, ast_t* ast,
-  bool is_this_field)
-{
-  pony_assert(ast_id(ast) == TK_ID);
-  const char* name = ast_name(ast);
-  sym_status_t status;
-
-  if(is_this_field)
-    status = get_this_field_status(opt, ast, name);
-  else
-    ast_get(ast, name, &status);
-
-  if((status != SYM_DEFINED) && !is_status_uncertain(opt, name))
-    ast_setflag(assign_ast, AST_FLAG_NO_PREVIOUS_VALUE);
-
-  switch(status)
-  {
-    case SYM_UNDEFINED:
-      if(is_this_field)
-        seed_and_set_this_field_status(opt, ast, name, SYM_DEFINED);
-      else
-        ast_setstatus(ast, name, SYM_DEFINED);
-      return LVALUE;
-
-    case SYM_DEFINED:
-      return LVALUE;
-
-    // The variable-state walker in verify/shortcircuit.c reports a consumed
-    // target whose value is used.
-    case SYM_CONSUMED:
-    case SYM_CONSUMED_SAME_EXPR:
-    case SYM_UNDEFINED_CONSUMED:
-    case SYM_UNDEFINED_CONSUMED_SAME_EXPR:
-      if(is_this_field)
-        seed_and_set_this_field_status(opt, ast, name, SYM_DEFINED);
-      else
-        ast_setstatus(ast, name, SYM_DEFINED);
-
-      return LVALUE;
-
-    default: {}
-  }
-
-  pony_assert(0);
-  return NOT_LVALUE;
-}
-
-static bool refer_seq(pass_opt_t* opt, ast_t* ast);
-
 static ast_t* unwrap_single_seq(ast_t* ast)
 {
   while((ast_id(ast) == TK_SEQ) && (ast_childcount(ast) == 1))
@@ -1579,30 +1052,25 @@ static ast_t* unwrap_single_seq(ast_t* ast)
   return ast;
 }
 
-static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* assign_ast, ast_t* ast,
-  bool need_value)
+static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* ast, bool need_value)
 {
   switch(ast_id(ast))
   {
     case TK_DONTCARE:
     case TK_DONTCAREREF:
-      ast_setflag(assign_ast, AST_FLAG_NO_PREVIOUS_VALUE);
-
       // Can only assign to it if we don't need the value.
       return need_value ? NOT_LVALUE : LVALUE;
 
     case TK_VAR:
     case TK_LET:
-      ast_setflag(assign_ast, AST_FLAG_NO_PREVIOUS_VALUE);
-      return assign_id(opt, assign_ast, ast_child(ast), false);
+      return LVALUE;
 
     case TK_VARREF:
     {
       if(!check_not_assigning_in_own_initialiser(opt, ast))
         return ERR_LVALUE;
 
-      ast_t* id = ast_child(ast);
-      return assign_id(opt, assign_ast, id, false);
+      return LVALUE;
     }
 
     case TK_LETREF:
@@ -1633,39 +1101,24 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* assign_ast, ast_t* ast,
     case TK_DOT:
     case TK_FVARREF:
     {
-      AST_GET_CHILDREN(ast, left, right);
+      if(ast_id(ast_child(ast)) != TK_THIS)
+        return LVALUE;
 
-      switch(ast_id(left))
+      ast_t* def = (ast_t*)ast_data(ast);
+
+      if(def == NULL)
+        return NOT_LVALUE;
+
+      switch(ast_id(def))
       {
-        case TK_THIS:
-        {
-          ast_t* def = (ast_t*)ast_data(ast);
+        case TK_FVAR:
+        case TK_FLET:
+        case TK_EMBED:
+          return LVALUE;
 
-          if(def == NULL)
-            return NOT_LVALUE;
-
-          switch(ast_id(def))
-          {
-            case TK_FVAR:
-            case TK_FLET:
-            case TK_EMBED:
-              return assign_id(opt, assign_ast, right, true) ?
-                LVALUE : NOT_LVALUE;
-            default:
-              return NOT_LVALUE;
-          }
-        }
-        case TK_VARREF:
-        case TK_LETREF:
-        case TK_PARAMREF:
-        case TK_DOT:
-        {
-          return assign_multi_dot(opt, assign_ast, ast);
-        }
-        default: {}
+        default:
+          return NOT_LVALUE;
       }
-
-      return LVALUE;
     }
 
     case TK_SEQ:
@@ -1677,44 +1130,13 @@ static lvalue_t is_lvalue(pass_opt_t* opt, ast_t* assign_ast, ast_t* ast,
       if(ast_sibling(child) != NULL)
         return NOT_LVALUE;
 
-      return is_lvalue(opt, assign_ast, child, need_value);
+      return is_lvalue(opt, child, need_value);
     }
 
     default: {}
   }
 
   return NOT_LVALUE;
-}
-
-static bool refer_pre_call(pass_opt_t* opt, ast_t* ast)
-{
-  pony_assert(ast_id(ast) == TK_CALL);
-  AST_GET_CHILDREN(ast, lhs, positional, named, question);
-  pony_assert(ast_id(named) != TK_ARGORDER);
-
-  // Call evaluation order must match verify/shortcircuit.c (sc_walk_call) and
-  // codegen/gencall.c (gen_call_maybe_narrow and special_case_operator):
-  // infix binary operators evaluate the receiver before the right operand;
-  // all other calls evaluate arguments before the receiver. If these disagree,
-  // codegen can read a variable before it is assigned or after it is consumed.
-  if(ast_has_annotation(ast, INFIX_BINOP_ANNOTATION, opt->strtab))
-  {
-    pony_assert(ast_id(named) == TK_NONE);
-
-    if(!ast_passes_subtree(&lhs, opt, PASS_REFER) ||
-      !ast_passes_subtree(&positional, opt, PASS_REFER))
-      return false;
-
-    return true;
-  }
-
-  // Run the args before the receiver, so that symbol status tracking
-  // will see things like consumes in the args first.
-  if(!ast_passes_subtree(&positional, opt, PASS_REFER) ||
-    !ast_passes_subtree(&named, opt, PASS_REFER))
-    return false;
-
-  return true;
 }
 
 static bool refer_assign_lhs(pass_opt_t* opt, ast_t* assign_ast, ast_t** nodep,
@@ -1747,9 +1169,7 @@ static bool refer_assign_lhs(pass_opt_t* opt, ast_t* assign_ast, ast_t** nodep,
     bool ok = refer_assign_lhs(opt, assign_ast, &child, need_value,
       reported_not_lvalue);
 
-    if(!refer_seq(opt, *nodep))
-      ok = false;
-
+    control_flag_jumps_away(*nodep);
     ast_pass_record(*nodep, PASS_REFER);
     return ok;
   }
@@ -1757,7 +1177,7 @@ static bool refer_assign_lhs(pass_opt_t* opt, ast_t* assign_ast, ast_t** nodep,
   bool ok = ast_passes_subtree(nodep, opt, PASS_REFER);
   ast_t* node = *nodep;
 
-  switch(is_lvalue(opt, assign_ast, node, need_value))
+  switch(is_lvalue(opt, node, need_value))
   {
     case LVALUE:
       break;
@@ -1888,10 +1308,6 @@ static bool refer_pre_assign(pass_opt_t* opt, ast_t* ast)
   // the target that reassigns the field.
   refer_remove_path_parens(left);
 
-  // Check the right side before left-hand targets, and targets left to right,
-  // matching verify/shortcircuit.c (sc_walk, TK_ASSIGN) and
-  // codegen/genoperator.c (assign_tuple); diverging breaks consume and
-  // definite-assignment tracking.
   bool ok = ast_passes_subtree(&right, opt, PASS_REFER);
   bool reported_not_lvalue = false;
 
@@ -2144,14 +1560,33 @@ static bool pair_field_consume(pass_opt_t* opt, ast_t* consume, ast_t* term,
   return true;
 }
 
+// Set AST_FLAG_CONSUMED for a consume of `term`.
+static void flag_consumed(pass_opt_t* opt, ast_t* term)
+{
+  while(ast_id(term) == TK_DOT)
+    term = ast_child(term);
+
+  switch(ast_id(term))
+  {
+    case TK_VARREF:
+    case TK_LETREF:
+    case TK_PARAMREF:
+      ast_setflag((ast_t*)ast_data(term), AST_FLAG_CONSUMED);
+      break;
+
+    case TK_THIS:
+      ast_setflag(opt->check.frame->method, AST_FLAG_CONSUMED);
+      break;
+
+    default: {}
+  }
+}
+
 static bool refer_consume(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_CONSUME);
   AST_GET_CHILDREN(ast, cap, term);
-
-  const char* name = NULL;
-  bool use_this_field_key = false;
-  ast_t* multi_dot_def = NULL;
+  flag_consumed(opt, term);
 
   switch(ast_id(term))
   {
@@ -2159,9 +1594,7 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
     case TK_LETREF:
     case TK_PARAMREF:
     {
-      ast_t* id = ast_child(term);
       ast_t* def = (ast_t*)ast_data(term);
-      name = ast_name(id);
 
       if(is_literal_field_def(def))
       {
@@ -2172,7 +1605,7 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
           return false;
         }
 
-        if(!pair_field_consume(opt, ast, term, def, name))
+        if(!pair_field_consume(opt, ast, term, def, ast_name(ast_child(term))))
           return false;
       }
 
@@ -2189,7 +1622,6 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
         return false;
       }
 
-      name = stringtab(opt->strtab, "this");
       break;
     }
 
@@ -2198,6 +1630,7 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
       AST_GET_CHILDREN(term, left, right);
 
       ast_t* def = NULL;
+      const char* name = NULL;
       bool has_consume_error = false;
 
       if(ast_id(left) == TK_THIS)
@@ -2207,7 +1640,6 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
           return false;
 
         name = ast_name(right);
-        use_this_field_key = true;
 
         // check it's not a let or embed if it's a this variable
         if((ast_id(def) == TK_FLET) || (ast_id(def) == TK_EMBED))
@@ -2221,8 +1653,8 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
       {
         // get fully qualified string identifier without `this`
         // and def of the root object
-        name = generate_multi_dot_name(opt, term, &def, true, &has_consume_error);
-        multi_dot_def = def;
+        name = generate_multi_dot_name(opt, term, &def, true,
+          &has_consume_error);
 
         // defer checking it's not a let or embed if it's not a `this` variable
         // because we don't have the type info available. The expr pass will
@@ -2251,48 +1683,6 @@ static bool refer_consume(pass_opt_t* opt, ast_t* ast)
       ast_error(opt->check.errors, ast,
         "consume must take 'this', a local, or a parameter");
       return false;
-  }
-
-  if(multi_dot_def != NULL)
-    set_multi_dot_status(opt, ast, name, multi_dot_def, SYM_CONSUMED);
-  else if(use_this_field_key)
-    seed_and_set_this_field_status(opt, ast, name, SYM_CONSUMED);
-  else
-    ast_setstatus(ast, name, SYM_CONSUMED);
-
-  return true;
-}
-
-static bool refer_pre_new(pass_opt_t* opt, ast_t* ast)
-{
-  (void)opt;
-  pony_assert(ast_id(ast) == TK_NEW);
-
-  // Set all fields to undefined at the start of this scope.
-  ast_t* members = ast_parent(ast);
-
-  if(ast_id(members) == TK_METHODGROUP)
-    members = ast_parent(members);
-
-  ast_t* member = ast_child(members);
-  while(member != NULL)
-  {
-    switch(ast_id(member))
-    {
-      case TK_FVAR:
-      case TK_FLET:
-      case TK_EMBED:
-      {
-        // Mark this field as SYM_UNDEFINED.
-        AST_GET_CHILDREN(member, id, type, expr);
-        ast_setstatus(ast, ast_name(id), SYM_UNDEFINED);
-        break;
-      }
-
-      default: {}
-    }
-
-    member = ast_sibling(member);
   }
 
   return true;
@@ -2344,1746 +1734,39 @@ static bool refer_local(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// Merge statuses from two paths: undefined if either is, with the higher
-// consume level. SYM_NONE means a path records no status for a name.
-static sym_status_t status_worse(sym_status_t a, sym_status_t b)
-{
-  if(a == SYM_NONE)
-    return b;
-
-  if(b == SYM_NONE)
-    return a;
-
-  bool undefined = sym_status_is_undefined(a) || sym_status_is_undefined(b);
-  sym_consume_level_t cons_a = sym_status_consume_level(a);
-  sym_consume_level_t cons_b = sym_status_consume_level(b);
-  return sym_status_make(undefined, (cons_a > cons_b) ? cons_a : cons_b);
-}
-
-// Status after a `then` clause runs on a path with status `before`. A
-// non-consuming `then` overrides `before` only on unconditional assignment
-// (`SYM_DEFINED`). A consuming `then` returns `then_end`, clearing the
-// undefined state of a consumed `then_end` when `before` is already assigned.
-static sym_status_t status_after_then(sym_status_t then_end,
-  sym_status_t before, bool consumed_in_then)
-{
-  if(!consumed_in_then)
-    return (then_end == SYM_DEFINED) ? SYM_DEFINED : before;
-
-  if(before == SYM_NONE)
-    return then_end;
-
-  if(sym_status_is_consumed(then_end))
-    return sym_status_make(
-      sym_status_is_undefined(before) && sym_status_is_undefined(then_end),
-      sym_status_consume_level(then_end));
-
-  return then_end;
-}
-
-typedef enum
-{
-  POINT_ERROR,
-  POINT_JUMP
-} point_kind_t;
-
-// The canonical key of a variable or field that a `then` clause consumes.
-typedef struct then_consume_t
-{
-  const char* name;
-  struct then_consume_t* next;
-} then_consume_t;
-
-// An error point, or a break whose loop takes its statuses (refer_break), with
-// the statuses on its path. The snapshot holds canonical keys (as documented at
-// `canonical_key_for_sym`) from the point out to the method, paired with each
-// key's root definition. A `then` clause that the path runs changes the
-// snapshot when the refer pass leaves that `try`.
-typedef struct refer_point_t
-{
-  ast_t* point;
-  point_kind_t kind;
-  symtab_t* snapshot;
-
-  struct refer_point_t* next;
-} refer_point_t;
-
-// The records for one method. The method's post-visit frees them.
-struct refer_points_t
-{
-  refer_point_t* head;
-  // Statically unreached TK_REPEAT and TK_TRY/TK_TRY_NO_CHECK else clauses.
-  astlist_t* unreached_clauses;
-
-  // Variables and fields that can have a worse status here than they have in
-  // the variable-state walker in verify/shortcircuit.c.
-  strlist_t* uncertain;
-
-  // Whether any of them can.
-  bool all_uncertain;
-};
-
-// Where a record enters a `try`: its `else` clause or its `then` clause.
-typedef enum
-{
-  ENTER_ELSE,
-  ENTER_THEN
-} enter_kind_t;
-
-// A list of records on a `try` or a loop, kept in ast_data. The list holds
-// pointers to records that the method owns.
-typedef struct point_list_t
-{
-  refer_point_t* rec;
-  enter_kind_t kind;
-  struct point_list_t* next;
-} point_list_t;
-
-static void list_push(ast_t* node, refer_point_t* rec, enter_kind_t kind)
-{
-  point_list_t* entry = POOL_ALLOC(point_list_t);
-  entry->rec = rec;
-  entry->kind = kind;
-  entry->next = (point_list_t*)ast_data(node);
-  ast_setdata(node, entry);
-}
-
-// The list on `node`, in the order the records were added.
-static point_list_t* list_take(ast_t* node)
-{
-  point_list_t* list = (point_list_t*)ast_data(node);
-  point_list_t* reversed = NULL;
-  ast_setdata(node, NULL);
-
-  while(list != NULL)
-  {
-    point_list_t* next = list->next;
-    list->next = reversed;
-    reversed = list;
-    list = next;
-  }
-
-  return reversed;
-}
-
-static void list_free(point_list_t* list)
-{
-  while(list != NULL)
-  {
-    point_list_t* next = list->next;
-    POOL_FREE(point_list_t, list);
-    list = next;
-  }
-}
-
-static refer_points_t* points_new()
-{
-  refer_points_t* points = POOL_ALLOC(refer_points_t);
-  points->head = NULL;
-  points->unreached_clauses = NULL;
-  points->uncertain = NULL;
-  points->all_uncertain = false;
-  return points;
-}
-
-static void points_free(refer_points_t* points)
-{
-  refer_point_t* rec = points->head;
-
-  while(rec != NULL)
-  {
-    refer_point_t* next = rec->next;
-    symtab_free(rec->snapshot);
-    POOL_FREE(refer_point_t, rec);
-    rec = next;
-  }
-
-  astlist_free(points->unreached_clauses);
-  strlist_free(points->uncertain);
-  POOL_FREE(refer_points_t, points);
-}
-
-// The name in a status key, without what says where the name belongs.
-static const char* status_key_name(pass_opt_t* opt, const char* key)
-{
-  if(is_this_field_key(key))
-    return this_field_name(opt->strtab, key);
-
-  if(is_scoped_key(key))
-    return stringtab(opt->strtab, scoped_multi_dot_path(key));
-
-  return key;
-}
-
-// Records that the statuses set in `scope` may not be right after it.
-static void add_uncertain_statuses(pass_opt_t* opt, ast_t* scope)
-{
-  refer_points_t* points = opt->check.frame->refer_points;
-
-  if((points == NULL) || !ast_has_scope(scope))
-    return;
-
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(ast_get_symtab(scope), &i)) != NULL)
-  {
-    if((sym->def != NULL) || (sym->status == SYM_NONE))
-      continue;
-
-    const char* name = status_key_name(opt, sym->name);
-
-    if(strlist_find(points->uncertain, name) == NULL)
-      points->uncertain = strlist_push(points->uncertain, name);
-  }
-}
-
-static bool is_status_uncertain(pass_opt_t* opt, const char* name)
-{
-  refer_points_t* points = opt->check.frame->refer_points;
-  return (points == NULL) || points->all_uncertain ||
-    (strlist_find(points->uncertain, name) != NULL);
-}
-
-// Canonical key used inside `refer_point_t.snapshot` and `then_consume_t`:
-//   - Enclosing `this` fields (and paths rooted at them):
-//     "this.<field>[.<path>]" with root_def = enclosing class field AST.
-//   - Literal fields/captures, field-init locals, and paths rooted at them:
-//     "@<hexptr>.<name>[.<path>]" with root_def = variable AST.
-//   - Other multi-dot paths: "<root>.<path>" with root_def = root AST.
-//   - Other bare names and "this": "<name>" with root_def = AST (or NULL).
-static const char* canonical_key_for_def(pass_opt_t* opt, const char* name,
-  ast_t* root_def)
-{
-  if(is_enclosing_this_field(root_def))
-    return this_field_status_key(opt, name);
-
-  if(is_scoped_multi_dot_root(opt, root_def))
-    return multi_dot_scoped_key(opt, name, root_def);
-
-  return name;
-}
-
-static const char* canonical_key_for_sym(pass_opt_t* opt, ast_t* scope,
-  const char* sym_name, ast_t** out_root_def)
-{
-  switch(classify_status_key(sym_name))
-  {
-    case REFER_KEY_THIS_FIELD:
-    {
-      const char* fname = this_field_name(opt->strtab, sym_name);
-      const char* root = multi_dot_root_name(opt, fname);
-      *out_root_def = (opt->check.frame->type != NULL) ?
-        ast_get(opt->check.frame->type, root, NULL) : NULL;
-      return sym_name;
-    }
-
-    case REFER_KEY_SCOPED_BARE:
-    case REFER_KEY_SCOPED_MULTI_DOT:
-    {
-      ast_t* def = find_scoped_root_def(opt, scope, sym_name);
-      *out_root_def = def;
-
-      if(def != NULL)
-        return canonical_key_for_def(opt,
-          stringtab(opt->strtab, scoped_multi_dot_path(sym_name)), def);
-
-      return sym_name;
-    }
-
-    case REFER_KEY_MULTI_DOT:
-    case REFER_KEY_BARE:
-    {
-      const char* root = multi_dot_root_name(opt, sym_name);
-      ast_t* def = ast_get(scope, root, NULL);
-      *out_root_def = def;
-      return canonical_key_for_def(opt, sym_name, def);
-    }
-  }
-
-  pony_assert(0);
-  *out_root_def = NULL;
-  return sym_name;
-}
-
-static const char* scope_key_for_canonical(pass_opt_t* opt, ast_t* scope,
-  const char* key, ast_t* root_def)
-{
-  switch(classify_status_key(key))
-  {
-    case REFER_KEY_THIS_FIELD:
-      return in_field_init(opt, scope) ? key :
-        this_field_name(opt->strtab, key);
-
-    case REFER_KEY_SCOPED_MULTI_DOT:
-      return key;
-
-    case REFER_KEY_SCOPED_BARE:
-    {
-      const char* bare = stringtab(opt->strtab, scoped_multi_dot_path(key));
-
-      if((root_def != NULL) && (ast_get(scope, bare, NULL) != root_def))
-        return key;
-
-      return bare;
-    }
-
-    case REFER_KEY_MULTI_DOT:
-    {
-      const char* root = multi_dot_root_name(opt, key);
-
-      if((root_def != NULL) && (ast_get(scope, root, NULL) != root_def))
-        return multi_dot_scoped_key(opt, key, root_def);
-
-      return key;
-    }
-
-    case REFER_KEY_BARE:
-      if(key == stringtab(opt->strtab, "this"))
-        return key;
-
-      if((root_def != NULL) && (ast_get(scope, key, NULL) != root_def))
-        return multi_dot_scoped_key(opt, key, root_def);
-
-      return key;
-  }
-
-  pony_assert(0);
-  return key;
-}
-
-static bool canonical_applies_at(pass_opt_t* opt, ast_t* scope,
-  const char* key, ast_t* snap_def)
-{
-  switch(classify_status_key(key))
-  {
-    case REFER_KEY_THIS_FIELD:
-    {
-      if(opt->check.frame->type == NULL)
-        return false;
-
-      const char* fname = this_field_name(opt->strtab, key);
-      const char* root = multi_dot_root_name(opt, fname);
-      return ast_get(opt->check.frame->type, root, NULL) == snap_def;
-    }
-
-    case REFER_KEY_SCOPED_BARE:
-    case REFER_KEY_SCOPED_MULTI_DOT:
-      return (snap_def != NULL) ?
-        is_def_in_ancestor_scope(scope,
-          multi_dot_root_name(opt, scoped_multi_dot_path(key)), snap_def) :
-        is_scoped_multi_dot_visible(opt, scope, key);
-
-    case REFER_KEY_MULTI_DOT:
-      return is_def_in_ancestor_scope(scope, multi_dot_root_name(opt, key),
-        snap_def);
-
-    case REFER_KEY_BARE:
-      if(key == stringtab(opt->strtab, "this"))
-        return true;
-
-      return is_def_in_ancestor_scope(scope, key, snap_def);
-  }
-
-  pony_assert(0);
-  return false;
-}
-
-static sym_status_t status_at_scope(pass_opt_t* opt, ast_t* scope,
-  const char* key, ast_t* root_def)
-{
-  refer_key_kind_t kind = classify_status_key(key);
-
-  if(kind == REFER_KEY_THIS_FIELD)
-    return get_this_field_status(opt, scope, this_field_name(opt->strtab, key));
-
-  if((kind == REFER_KEY_BARE) && (key == stringtab(opt->strtab, "this")))
-  {
-    sym_status_t status = SYM_NONE;
-    ast_get(scope, key, &status);
-    return status;
-  }
-
-  const char* path = ((kind == REFER_KEY_SCOPED_BARE) ||
-    (kind == REFER_KEY_SCOPED_MULTI_DOT)) ? scoped_multi_dot_path(key) : key;
-  const char* root = multi_dot_root_name(opt, path);
-  const char* scoped_key = (root_def != NULL) ?
-    multi_dot_scoped_key(opt, path, root_def) :
-    (((kind == REFER_KEY_SCOPED_BARE) || (kind == REFER_KEY_SCOPED_MULTI_DOT)) ?
-      key : NULL);
-  const char* unscoped_key = (kind == REFER_KEY_SCOPED_MULTI_DOT) ?
-    key : ((kind == REFER_KEY_SCOPED_BARE) ? root : key);
-
-  for(ast_t* s = scope; s != NULL; s = ast_parent(s))
-  {
-    if(ast_has_scope(s))
-    {
-      if(ast_get(s, root, NULL) == root_def)
-      {
-        sym_status_t status = SYM_NONE;
-        ast_get(s, unscoped_key, &status);
-        return status;
-      }
-
-      if(scoped_key != NULL)
-      {
-        sym_status_t status = SYM_NONE;
-        symtab_find(ast_get_symtab(s), scoped_key, &status);
-
-        if(status != SYM_NONE)
-          return status;
-      }
-    }
-
-    switch(ast_id(s))
-    {
-      case TK_NEW:
-      case TK_FUN:
-      case TK_BE:
-        return SYM_NONE;
-
-      default: {}
-    }
-  }
-
-  return SYM_NONE;
-}
-
-static void set_status_at_scope(pass_opt_t* opt, ast_t* scope,
-  const char* key, ast_t* root_def, sym_status_t status)
-{
-  if(classify_status_key(key) == REFER_KEY_THIS_FIELD)
-  {
-    seed_and_set_this_field_status(opt, scope,
-      this_field_name(opt->strtab, key), status);
-    return;
-  }
-
-  ast_setstatus(scope, scope_key_for_canonical(opt, scope, key, root_def),
-    status);
-}
-
-// Shadowing-aware wrappers around ast_inheritstatus / ast_inheritbranch /
-// ast_consolidate_branches so field-init scopes carrying `@<hexptr>.<name>`
-// outer-variable statuses never overwrite shadowing sibling locals and unwrap
-// cleanly when leaving the shadowing scope.
-static void refer_inherit_status(pass_opt_t* opt, ast_t* dst, ast_t* src)
-{
-  if(!in_field_init(opt, dst) && !in_field_init(opt, src))
-  {
-    ast_inheritstatus(dst, src);
-    return;
-  }
-
-  while((dst != NULL) && !ast_has_scope(dst))
-    dst = ast_parent(dst);
-
-  if((dst == NULL) || !ast_has_scope(src))
-    return;
-
-  symtab_t* src_tab = ast_get_symtab(src);
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(src_tab, &i)) != NULL)
-  {
-    if((sym->def != NULL) || (sym->status == SYM_NONE))
-      continue;
-
-    ast_t* rdef = NULL;
-    const char* key = canonical_key_for_sym(opt, src, sym->name, &rdef);
-
-    if(!canonical_applies_at(opt, dst, key, rdef))
-      continue;
-
-    set_status_at_scope(opt, dst, key, rdef, sym->status);
-  }
-}
-
-static void refer_inherit_branch(pass_opt_t* opt, ast_t* dst, ast_t* src)
-{
-  if(!in_field_init(opt, dst) && !in_field_init(opt, src))
-  {
-    ast_inheritbranch(dst, src);
-    return;
-  }
-
-  pony_assert(ast_has_scope(dst));
-  pony_assert(ast_has_scope(src));
-
-  symtab_t* dst_tab = ast_get_symtab(dst);
-  symtab_t* src_tab = ast_get_symtab(src);
-  bool dst_in_init = in_field_init(opt, dst);
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(src_tab, &i)) != NULL)
-  {
-    if((sym->def != NULL) || (sym->status == SYM_NONE))
-      continue;
-
-    ast_t* rdef = NULL;
-    const char* key = canonical_key_for_sym(opt, src, sym->name, &rdef);
-
-    if(!canonical_applies_at(opt, dst, key, rdef))
-      continue;
-
-    const char* dst_key = scope_key_for_canonical(opt, dst, key, rdef);
-
-    if(dst_in_init && (classify_status_key(key) == REFER_KEY_THIS_FIELD))
-      seed_field_init_ancestors(opt, dst, dst_key,
-        this_field_name(opt->strtab, key));
-
-    symtab_merge_branch_status(dst_tab, dst_key, sym->status);
-  }
-}
-
-static void refer_consolidate_branches(pass_opt_t* opt, ast_t* ast,
-  size_t count)
-{
-  if(!in_field_init(opt, ast))
-  {
-    ast_consolidate_branches(ast, count);
-    return;
-  }
-
-  pony_assert(ast_has_scope(ast));
-  symtab_t* tab = ast_get_symtab(ast);
-  ast_t* parent = ast_parent(ast);
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(tab, &i)) != NULL)
-  {
-    if(!sym_status_is_undefined(sym->status))
-      continue;
-
-    sym_status_t status = SYM_NONE;
-
-    if(sym->def == NULL)
-    {
-      ast_t* rdef = NULL;
-      const char* key = canonical_key_for_sym(opt, ast, sym->name, &rdef);
-      status = status_at_scope(opt, parent, key, rdef);
-    }
-
-    symtab_consolidate_branch(sym, count, status);
-  }
-}
-
-// The status of canonical `key` at `target` on the path of `rec`. The
-// snapshot's status applies when `target` sees the same variable: a name
-// declared between the point and `target` isn't visible there, and a later
-// declaration can reuse it. Otherwise the status is the one at `target`.
-static sym_status_t status_on_path(pass_opt_t* opt, refer_point_t* rec,
-  ast_t* target, const char* key, ast_t* root_def, bool* applies)
-{
-  sym_status_t status = SYM_NONE;
-  ast_t* def = symtab_find(rec->snapshot, key, &status);
-
-  if((status != SYM_NONE) && canonical_applies_at(opt, target, key, def))
-  {
-    if(applies != NULL)
-      *applies = true;
-
-    return status;
-  }
-
-  return status_at_scope(opt, target, key, root_def);
-}
-
-// The statuses at `point`, by canonical key. The caller owns the result.
-static symtab_t* path_statuses(pass_opt_t* opt, ast_t* point)
-{
-  symtab_t* snapshot = symtab_new();
-  bool done = false;
-
-  for(ast_t* node = point; (node != NULL) && !done; node = ast_parent(node))
-  {
-    symtab_t* symtab = ast_get_symtab(node);
-
-    if(symtab != NULL)
-    {
-      size_t i = HASHMAP_BEGIN;
-      symbol_t* sym;
-
-      while((sym = symtab_next(symtab, &i)) != NULL)
-      {
-        if(sym->status == SYM_NONE)
-          continue;
-
-        ast_t* root_def = NULL;
-        const char* key = canonical_key_for_sym(opt, node, sym->name,
-          &root_def);
-
-        sym_status_t existing = SYM_NONE;
-        symtab_find(snapshot, key, &existing);
-
-        if(existing != SYM_NONE)
-          continue;
-
-        sym_status_t status = status_at_scope(opt, node, key, root_def);
-
-        if(status == SYM_NONE)
-          continue;
-
-        symtab_set_status_def(snapshot, key, root_def, status);
-      }
-    }
-
-    switch(ast_id(node))
-    {
-      case TK_NEW:
-      case TK_BE:
-      case TK_FUN:
-        done = true;
-        break;
-
-      default: {}
-    }
-  }
-
-  return snapshot;
-}
-
-// Record the statuses at `point`. Returns NULL when nothing records points:
-// the expr pass runs the refer pass again on subtrees it builds, and the main
-// refer pass has already recorded the points in them.
-static refer_point_t* record_point(pass_opt_t* opt, ast_t* point,
-  point_kind_t kind)
-{
-  refer_points_t* points = opt->check.frame->refer_points;
-
-  if(points == NULL)
-    return NULL;
-
-  refer_point_t* rec = POOL_ALLOC(refer_point_t);
-  rec->point = point;
-  rec->kind = kind;
-  rec->snapshot = path_statuses(opt, point);
-  rec->next = points->head;
-  points->head = rec;
-  return rec;
-}
-
-static bool visible_after_loop(pass_opt_t* opt, ast_t* loop,
-  const char* key, ast_t* rdef)
-{
-  return canonical_applies_at(opt, ast_parent(loop), key, rdef);
-}
-
-// Raise each status in `target` to the worst on the paths of the loop's
-// recorded breaks: those without a value run the else clause, those with one
-// leave the loop.
-static void apply_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
-  bool with_value)
-{
-  // When updating post-loop statuses on `loop` itself, skip locals declared in
-  // `loop`: they end with `loop`.
-  for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
-    p = p->next)
-  {
-    refer_point_t* rec = p->rec;
-
-    if((ast_id(ast_child(rec->point)) != TK_NONE) != with_value)
-      continue;
-
-    size_t i = HASHMAP_BEGIN;
-    symbol_t* sym;
-
-    while((sym = symtab_next(rec->snapshot, &i)) != NULL)
-    {
-      if((target == loop) &&
-        !visible_after_loop(opt, loop, sym->name, sym->def))
-        continue;
-
-      bool applies = false;
-      sym_status_t at_break = status_on_path(opt, rec, target, sym->name,
-        sym->def, &applies);
-
-      if(!applies)
-        continue;
-
-      sym_status_t current = status_at_scope(opt, target, sym->name, sym->def);
-      sym_status_t merged = status_worse(current, at_break);
-
-      if(merged != current)
-        set_status_at_scope(opt, target, sym->name, sym->def, merged);
-    }
-  }
-}
-
-// Set each status in `target` to the worst on the paths of the loop's
-// recorded breaks: those without a value run the else clause, those with one
-// leave the loop. This is for a `target` that only those breaks reach.
-static void set_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* target,
-  bool with_value)
-{
-  symtab_t* names = symtab_new();
-
-  for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
-    p = p->next)
-  {
-    if((ast_id(ast_child(p->rec->point)) != TK_NONE) != with_value)
-      continue;
-
-    size_t i = HASHMAP_BEGIN;
-    symbol_t* sym;
-
-    while((sym = symtab_next(p->rec->snapshot, &i)) != NULL)
-      symtab_set_status_def(names, sym->name, sym->def, SYM_DEFINED);
-  }
-
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(names, &i)) != NULL)
-  {
-    if((target == loop) &&
-      !visible_after_loop(opt, loop, sym->name, sym->def))
-      continue;
-
-    bool applies = false;
-    sym_status_t worst = SYM_NONE;
-
-    for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
-      p = p->next)
-    {
-      if((ast_id(ast_child(p->rec->point)) != TK_NONE) != with_value)
-        continue;
-
-      worst = status_worse(worst,
-        status_on_path(opt, p->rec, target, sym->name, sym->def, &applies));
-    }
-
-    if(applies && (worst != SYM_NONE))
-      set_status_at_scope(opt, target, sym->name, sym->def, worst);
-  }
-
-  symtab_free(names);
-}
-
-// A break with a value in the condition or the body leaves the loop directly,
-// with the statuses at the break. When `only_exits` says that no other path
-// leaves the loop, the statuses after it are the worst at those breaks.
-// Otherwise the breaks only raise the merged statuses.
-static void value_break_statuses(pass_opt_t* opt, ast_t* loop, ast_t* cond,
-  ast_t* body, bool only_exits)
-{
-  if(!ast_checkflag(cond, AST_FLAG_MAY_BREAK_VALUE) &&
-    !ast_checkflag(body, AST_FLAG_MAY_BREAK_VALUE))
-    return;
-
-  if(only_exits)
-    set_break_statuses(opt, loop, loop, true);
-  else
-    apply_break_statuses(opt, loop, loop, true);
-}
-
-// Whether a break without a value is recorded on `loop`.
-static bool loop_breaks_without_value(ast_t* loop)
-{
-  for(point_list_t* p = (point_list_t*)ast_data(loop); p != NULL;
-    p = p->next)
-  {
-    if(ast_id(ast_child(p->rec->point)) == TK_NONE)
-      return true;
-  }
-
-  return false;
-}
-
-static void free_loop_break_statuses(ast_t* loop)
-{
-  list_free((point_list_t*)ast_data(loop));
-  ast_setdata(loop, NULL);
-}
-
-// The `try` that an error raised in `from` reaches next, or NULL if it leaves
-// the method. An error in a body enters the `else` clause. An error in an
-// `else` clause enters the `then` clause. An error in a `then` clause leaves
-// that `try`.
-static ast_t* error_target(ast_t* from, enter_kind_t* kind)
-{
-  ast_t* last = from;
-
-  for(ast_t* parent = ast_parent(from); parent != NULL;
-    parent = ast_parent(parent))
-  {
-    switch(ast_id(parent))
-    {
-      case TK_TRY:
-      case TK_TRY_NO_CHECK:
-      {
-        AST_GET_CHILDREN(parent, body, else_clause);
-
-        if(last == body)
-        {
-          *kind = ENTER_ELSE;
-          return parent;
-        }
-
-        if(last == else_clause)
-        {
-          *kind = ENTER_THEN;
-          return parent;
-        }
-
-        break;
-      }
-
-      case TK_NEW:
-      case TK_BE:
-      case TK_FUN:
-        return NULL;
-
-      default: {}
-    }
-
-    last = parent;
-  }
-
-  return NULL;
-}
-
-static void record_error_point(pass_opt_t* opt, ast_t* ast)
-{
-  enter_kind_t kind;
-  ast_t* target = error_target(ast, &kind);
-
-  if(target == NULL)
-    return;
-
-  refer_point_t* rec = record_point(opt, ast, POINT_ERROR);
-
-  if(rec != NULL)
-    list_push(target, rec, kind);
-}
-
-static void add_scope_canonical_names(pass_opt_t* opt, symtab_t* names,
-  ast_t* scope)
-{
-  symtab_t* from = ast_get_symtab(scope);
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(from, &i)) != NULL)
-  {
-    if((sym->status != SYM_NONE) && (sym->def == NULL))
-    {
-      ast_t* rdef = NULL;
-      const char* key = canonical_key_for_sym(opt, scope, sym->name, &rdef);
-      symtab_set_status_def(names, key, rdef, SYM_DEFINED);
-    }
-  }
-}
-
-static void add_snapshot_names(symtab_t* names, symtab_t* from)
-{
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(from, &i)) != NULL)
-  {
-    if(sym->status != SYM_NONE)
-      symtab_set_status_def(names, sym->name, sym->def, SYM_DEFINED);
-  }
-}
-
-// The paths that reach a point: the ends of the clauses that fall through to
-// it, and the records of one kind in a list.
-typedef struct paths_t
-{
-  ast_t* ends[2];
-  size_t end_count;
-  point_list_t* list;
-  enter_kind_t kind;
-} paths_t;
-
-// Set in `dst` each status at `x` that the paths change: the worst status over
-// the paths, for each name visible at `x`. When `dst` is `x`'s own symtab,
-// keys are written in `x`'s scope namespace (using `@<root_def>.<name>` if `x`
-// shadows `root_def`); otherwise canonical `(key, root_def)` entries are
-// written directly into `dst`.
-static void merge_paths(pass_opt_t* opt, ast_t* x, paths_t* paths,
-  symtab_t* dst)
-{
-  symtab_t* names = symtab_new();
-
-  for(size_t i = 0; i < paths->end_count; i++)
-    add_scope_canonical_names(opt, names, paths->ends[i]);
-
-  for(point_list_t* p = paths->list; p != NULL; p = p->next)
-  {
-    if(p->kind == paths->kind)
-      add_snapshot_names(names, p->rec->snapshot);
-  }
-
-  bool x_in_field_init = in_field_init(opt, x);
-  bool dst_is_x = ast_has_scope(x) && (dst == ast_get_symtab(x));
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(names, &i)) != NULL)
-  {
-    const char* key = sym->name;
-    ast_t* rdef = sym->def;
-
-    if(!canonical_applies_at(opt, x, key, rdef))
-      continue;
-
-    sym_status_t at_x = status_at_scope(opt, x, key, rdef);
-    sym_status_t worst = SYM_NONE;
-    refer_key_kind_t kind = classify_status_key(key);
-
-    for(size_t j = 0; j < paths->end_count; j++)
-    {
-      ast_t* end = paths->ends[j];
-      sym_status_t status = canonical_applies_at(opt, end, key, rdef) ?
-        status_at_scope(opt, end, key, rdef) : at_x;
-      worst = status_worse(worst, status);
-    }
-
-    for(point_list_t* p = paths->list; p != NULL; p = p->next)
-    {
-      if(p->kind == paths->kind)
-        worst = status_worse(worst,
-          status_on_path(opt, p->rec, x, key, rdef, NULL));
-    }
-
-    if((worst != SYM_NONE) && (worst != at_x))
-    {
-      if(dst_is_x)
-      {
-        const char* dst_key = scope_key_for_canonical(opt, x, key, rdef);
-
-        if(x_in_field_init && (kind == REFER_KEY_THIS_FIELD))
-          seed_field_init_ancestors(opt, x, dst_key,
-            this_field_name(opt->strtab, key));
-
-        symtab_set_status(dst, dst_key, worst);
-      }
-      else
-      {
-        symtab_set_status_def(dst, key, rdef, worst);
-      }
-    }
-  }
-
-  symtab_free(names);
-}
-
-// The `else` clause of `try_ast` starts with the worst status over the error
-// points that reach it.
-static void refer_pre_try_else(pass_opt_t* opt, ast_t* try_ast,
-  ast_t* else_clause)
-{
-  paths_t paths = {{NULL, NULL}, 0, (point_list_t*)ast_data(try_ast),
-    ENTER_ELSE};
-  merge_paths(opt, else_clause, &paths, ast_get_symtab(else_clause));
-}
-
-// The paths that enter the `then` clause of `try_ast`: the ends of the body
-// and the `else` clause that fall through, the errors from the `else` clause,
-// and the recorded breaks (refer_break) that leave the body or the `else`
-// clause.
-static void refer_pre_try_then(pass_opt_t* opt, ast_t* try_ast,
-  ast_t* then_clause)
-{
-  AST_GET_CHILDREN(try_ast, body, else_clause);
-  paths_t paths = {{NULL, NULL}, 0, (point_list_t*)ast_data(try_ast),
-    ENTER_THEN};
-
-  if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
-    paths.ends[paths.end_count++] = body;
-
-  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY))
-    paths.ends[paths.end_count++] = else_clause;
-
-  merge_paths(opt, then_clause, &paths, ast_get_symtab(then_clause));
-}
-
-// Whether any statement in `seq` jumps away. `AST_FLAG_JUMPS_AWAY` on `TK_SEQ`
-// reflects only the last child, so it misses a jumping statement followed by a
-// trailing `None` (which `fun_defaults` appends to `None`-returning methods).
-static bool seq_jumps_away(ast_t* seq)
-{
-  if(seq == NULL)
-    return false;
-
-  if(ast_checkflag(seq, AST_FLAG_JUMPS_AWAY))
-    return true;
-
-  if(ast_id(seq) != TK_SEQ)
-    return false;
-
-  for(ast_t* child = ast_child(seq); child != NULL; child = ast_sibling(child))
-  {
-    if(ast_checkflag(child, AST_FLAG_JUMPS_AWAY))
-      return true;
-  }
-
-  return false;
-}
-
-static bool is_unreached_clause(refer_points_t* points, ast_t* node)
-{
-  for(astlist_t* p = points->unreached_clauses; p != NULL;
-    p = astlist_next(p))
-  {
-    if(astlist_data(p) == node)
-      return true;
-  }
-
-  return false;
-}
-
-static bool jump_is_reachable_in_scope(refer_points_t* points, ast_t* jump,
-  ast_t* scope)
-{
-  ast_t* child = jump;
-
-  while((child != NULL) && (child != scope))
-  {
-    ast_t* parent = ast_parent(child);
-
-    if(parent == NULL)
-      return false;
-
-    switch(ast_id(parent))
-    {
-      case TK_REPEAT:
-      {
-        AST_GET_CHILDREN(parent, body, cond, else_clause);
-        (void)body;
-
-        if((child == else_clause) && is_unreached_clause(points, else_clause))
-          return false;
-
-        if((child == cond) && !repeat_cond_reached(parent))
-          return false;
-
-        break;
-      }
-
-      case TK_TRY:
-      case TK_TRY_NO_CHECK:
-      {
-        AST_GET_CHILDREN(parent, body, else_clause);
-        (void)body;
-
-        if((child == else_clause) && is_unreached_clause(points, else_clause))
-          return false;
-
-        break;
-      }
-
-      case TK_SEQ:
-      {
-        for(ast_t* sib = ast_child(parent); (sib != NULL) && (sib != child);
-          sib = ast_sibling(sib))
-        {
-          if(ast_checkflag(sib, AST_FLAG_JUMPS_AWAY))
-            return false;
-        }
-        break;
-      }
-
-      case TK_IF:
-      case TK_WHILE:
-      {
-        ast_t* cond = ast_child(parent);
-
-        if((child != cond) && seq_jumps_away(cond))
-          return false;
-        break;
-      }
-
-      default: {}
-    }
-
-    child = parent;
-  }
-
-  return child == scope;
-}
-
-// The rules that set AST_FLAG_JUMPS_AWAY here and in the functions that point
-// here are repeated in control_flag_jumps_away (expr/control.c), which applies
-// them again after expr_match flags exhaustive matches. Change both together:
-// a rule that flags less there leaves an expression without a type, and one
-// that flags more reports code that can run as unreachable. The rule for a try
-// flags more there on purpose, when nothing reaches its implicit else: this
-// pass doesn't look for that.
-static bool refer_seq(pass_opt_t* opt, ast_t* ast)
-{
-  pony_assert(ast_id(ast) == TK_SEQ);
-
-  // If the last expression jumps away with no value, then we do too.
-  if(ast_checkflag(ast_childlast(ast), AST_FLAG_JUMPS_AWAY))
-    ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
-
-  // Propagate symbol status forward in some cases where control flow branches
-  // always precede other branches of the same control flow structure.
-  if(ast_has_scope(ast))
-  {
-    ast_t* parent = ast_parent(ast);
-
-    switch(ast_id(parent))
-    {
-      case TK_DISPOSING_BLOCK:
-      {
-        AST_GET_CHILDREN(parent, body, dispose_clause);
-
-        if(body == ast)
-        {
-          // Push our consumes, but not defines, to the dispose clause. Keep
-          // this all-jumping `with` consumes-only propagation in sync with
-          // verify/shortcircuit.c (sc_finish_cleanup_frame): diverging drops
-          // direct top-level consumes or leaks definitions from `body`.
-          refer_inherit_branch(opt, dispose_clause, body);
-          refer_consolidate_branches(opt, dispose_clause, 2);
-        }
-      }
-      break;
-
-      case TK_REPEAT:
-      {
-        AST_GET_CHILDREN(parent, body, cond, else_clause);
-
-        if(body == ast)
-        {
-          // Push our consumes and our defines to the cond clause.
-          refer_inherit_status(opt, cond, body);
-        } else if(cond == ast) {
-          ast_t* loop = parent;
-
-          if(!ast_checkflag(body, AST_FLAG_MAY_CONTINUE) &&
-            !ast_checkflag(cond, AST_FLAG_MAY_CONTINUE) &&
-            loop_breaks_without_value(loop))
-          {
-            // Only valueless breaks reach the else clause, so it starts with
-            // the worst of their statuses for each outer name.
-            set_break_statuses(opt, loop, else_clause, false);
-          } else {
-            // Push our consumes, but not defines, to the else clause. This
-            // includes the consumes from the body.
-            refer_inherit_branch(opt, else_clause, cond);
-            refer_consolidate_branches(opt, else_clause, 2);
-          }
-        }
-      }
-      break;
-
-      default:
-        if(scope_ends_names_only(opt, ast))
-          refer_inherit_status(opt, parent, ast);
-        break;
-    }
-  }
-
-  return true;
-}
-
-// The rule that sets AST_FLAG_JUMPS_AWAY here is repeated in
-// control_flag_jumps_away (expr/control.c); see refer_seq.
-static bool refer_if(pass_opt_t* opt, ast_t* ast)
-{
-  pony_assert((ast_id(ast) == TK_IF) || (ast_id(ast) == TK_IFDEF));
-  AST_GET_CHILDREN(ast, cond, left, right);
-
-  size_t branch_count = 0;
-
-  if(!ast_checkflag(left, AST_FLAG_JUMPS_AWAY))
-  {
-    branch_count++;
-    refer_inherit_branch(opt, ast, left);
-  }
-
-  if(!ast_checkflag(right, AST_FLAG_JUMPS_AWAY))
-  {
-    branch_count++;
-    refer_inherit_branch(opt, ast, right);
-  }
-
-  refer_consolidate_branches(opt, ast, branch_count);
-
-  // If all branches jump away with no value, then we do too.
-  if(branch_count == 0)
-    ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
-
-  // Push our symbol status to our parent scope, unless this is an `elseif`
-  // child of an enclosing `if`/`ifdef`, which merges us via
-  // refer_inherit_branch.
-  ast_t* parent = ast_parent(ast);
-
-  if(((ast_id(parent) != TK_IF) && (ast_id(parent) != TK_IFDEF)) ||
-    (ast_childidx(parent, 2) != ast))
-    refer_inherit_status(opt, parent, ast);
-
-  return true;
-}
-
-// The rule that sets AST_FLAG_JUMPS_AWAY here is repeated in
-// control_flag_jumps_away (expr/control.c); see refer_seq.
-static bool refer_iftype(pass_opt_t* opt, ast_t* ast)
-{
-  pony_assert(ast_id(ast) == TK_IFTYPE_SET);
-
-  AST_GET_CHILDREN(ast, left_clause, right);
-  AST_GET_CHILDREN(left_clause, sub, super, left);
-
-  size_t branch_count = 0;
-
-  if(!ast_checkflag(left, AST_FLAG_JUMPS_AWAY))
-  {
-    branch_count++;
-    refer_inherit_branch(opt, ast, left);
-  }
-
-  if(!ast_checkflag(right, AST_FLAG_JUMPS_AWAY))
-  {
-    branch_count++;
-    refer_inherit_branch(opt, ast, right);
-  }
-
-  refer_consolidate_branches(opt, ast, branch_count);
-
-  // If all branches jump away with no value, then we do too.
-  if(branch_count == 0)
-    ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
-
-  // Push our symbol status to our parent scope, unless this is an `elseif`
-  // child of an enclosing `iftype`, which merges us via refer_inherit_branch.
-  ast_t* parent = ast_parent(ast);
-
-  if((ast_id(parent) != TK_IFTYPE_SET) || (ast_childidx(parent, 1) != ast))
-    refer_inherit_status(opt, parent, ast);
-
-  return true;
-}
-
-// The rule that sets AST_FLAG_JUMPS_AWAY here is repeated in
-// control_flag_jumps_away (expr/control.c); see refer_seq.
-static bool refer_while_statuses(pass_opt_t* opt, ast_t* ast)
-{
-  pony_assert(ast_id(ast) == TK_WHILE);
-  AST_GET_CHILDREN(ast, cond, body, else_clause);
-
-  size_t branch_count = 0;
-  if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
-  {
-    branch_count++;
-    refer_inherit_branch(opt, ast, body);
-  }
-
-  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY))
-  {
-    branch_count++;
-    refer_inherit_branch(opt, ast, else_clause);
-  }
-
-  refer_consolidate_branches(opt, ast, branch_count);
-
-  // When the body reaches its end, the loop evaluates the condition and exits
-  // directly past the loop on false without running the else clause. Only when
-  // both the body and the else clause jump away is every path past the loop a
-  // break with a value.
-  value_break_statuses(opt, ast, cond, body, branch_count == 0);
-
-  // A break without a value in the condition leaves the loop through the else
-  // clause, which started from the break's statuses. Merging the else
-  // clause's branch above keeps a defined status over an undefined one, so
-  // apply the else clause's statuses that are worse.
-  if(ast_checkflag(cond, AST_FLAG_MAY_BREAK) &&
-    !ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY))
-  {
-    size_t i = HASHMAP_BEGIN;
-    symbol_t* sym;
-
-    while((sym = symtab_next(ast_get_symtab(else_clause), &i)) != NULL)
-    {
-      if((sym->def != NULL) || (sym->status == SYM_NONE))
-        continue;
-
-      ast_t* rdef = NULL;
-      const char* key = canonical_key_for_sym(opt, else_clause, sym->name,
-        &rdef);
-
-      if(!visible_after_loop(opt, ast, key, rdef))
-        continue;
-
-      sym_status_t current = status_at_scope(opt, ast, key, rdef);
-      sym_status_t merged = status_worse(current, sym->status);
-
-      if(merged != current)
-        set_status_at_scope(opt, ast, key, rdef, merged);
-    }
-  }
-
-  // If all branches jump away with no value, then we do too -- unless the
-  // condition or the body contains a break with a value, which gives the loop
-  // a value and an exit to the code after it, so control can still resume past
-  // the loop.
-  if((branch_count == 0) && !ast_checkflag(body, AST_FLAG_MAY_BREAK_VALUE) &&
-    !ast_checkflag(cond, AST_FLAG_MAY_BREAK_VALUE))
-    ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
-
-  // Push our symbol status to our parent scope.
-  refer_inherit_status(opt, ast_parent(ast), ast);
-
-  return true;
-}
-
-static bool refer_while(pass_opt_t* opt, ast_t* ast)
-{
-  bool r = refer_while_statuses(opt, ast);
-  free_loop_break_statuses(ast);
-  return r;
-}
-
-// The rule that sets AST_FLAG_JUMPS_AWAY here is repeated in
-// control_flag_jumps_away (expr/control.c); see refer_seq.
-static bool refer_repeat_statuses(pass_opt_t* opt, ast_t* ast)
-{
-  pony_assert(ast_id(ast) == TK_REPEAT);
-  AST_GET_CHILDREN(ast, body, cond, else_clause);
-
-  // The statuses that the condition sets aren't pushed to the parent scope.
-  add_uncertain_statuses(opt, cond);
-
-  size_t branch_count = 0;
-  bool body_falls_through = !ast_checkflag(body, AST_FLAG_JUMPS_AWAY);
-
-  if(body_falls_through)
-  {
-    branch_count++;
-    refer_inherit_branch(opt, ast, body);
-  }
-
-  // Variable state follows static reachability. The expr pass rejects a written
-  // else that isn't reached.
-  bool else_reached = ast_checkflag(body, AST_FLAG_MAY_CONTINUE) ||
-    ast_checkflag(cond, AST_FLAG_MAY_CONTINUE) ||
-    loop_breaks_without_value(ast);
-
-  if(!else_reached && (opt->check.frame->refer_points != NULL))
-  {
-    opt->check.frame->refer_points->unreached_clauses =
-      astlist_push(opt->check.frame->refer_points->unreached_clauses,
-        else_clause);
-  }
-
-  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY) && else_reached)
-  {
-    branch_count++;
-    refer_inherit_branch(opt, ast, else_clause);
-  }
-
-  refer_consolidate_branches(opt, ast, branch_count);
-
-  // When branch_count == 0, only value breaks can exit past the loop.
-  value_break_statuses(opt, ast, cond, body, branch_count == 0);
-
-  if((branch_count == 0) && !ast_checkflag(body, AST_FLAG_MAY_BREAK_VALUE) &&
-    !ast_checkflag(cond, AST_FLAG_MAY_BREAK_VALUE))
-    ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
-
-  // Push our symbol status to our parent scope.
-  refer_inherit_status(opt, ast_parent(ast), ast);
-
-  return true;
-}
-
-static bool refer_repeat(pass_opt_t* opt, ast_t* ast)
-{
-  bool r = refer_repeat_statuses(opt, ast);
-  free_loop_break_statuses(ast);
-  return r;
-}
-
 // expr_match also flags an exhaustive match whose cases all jump away, which
 // this can't: the refer pass runs before match exhaustiveness is known.
-static bool refer_match(pass_opt_t* opt, ast_t* ast)
+static bool refer_match(ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_MATCH);
   AST_GET_CHILDREN(ast, expr, cases, else_clause);
 
-  size_t branch_count = 0;
-
-  if(!ast_checkflag(cases, AST_FLAG_JUMPS_AWAY))
-  {
-    branch_count++;
-    refer_inherit_branch(opt, ast, cases);
-  }
-
-  if(ast_id(else_clause) == TK_NONE)
-  {
-    // The cases might match every value. That isn't known yet. If they do and
-    // all of them jump away, nothing after the match is reached, so the
-    // statuses here don't count where the paths join.
-    branch_count++;
-    add_uncertain_statuses(opt, cases);
-
-    if(ast_checkflag(cases, AST_FLAG_JUMPS_AWAY) &&
-      (opt->check.frame->refer_points != NULL))
-      opt->check.frame->refer_points->all_uncertain = true;
-  }
-  else if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY))
-  {
-    branch_count++;
-    refer_inherit_branch(opt, ast, else_clause);
-  }
-
   // If all branches jump away with no value, then we do too.
-  if(branch_count == 0)
+  if(ast_checkflag(cases, AST_FLAG_JUMPS_AWAY) &&
+    ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY))
     ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
-
-  refer_consolidate_branches(opt, ast, branch_count);
-
-  // Push our symbol status to our parent scope.
-  refer_inherit_status(opt, ast_parent(ast), ast);
 
   return true;
 }
 
-// The rule that sets AST_FLAG_JUMPS_AWAY here is repeated in
-// control_flag_jumps_away (expr/control.c); see refer_seq.
 static bool refer_cases(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast_id(ast) == TK_CASES);
-  ast_t* the_case = ast_child(ast);
 
-  if(the_case == NULL)
+  if(ast_child(ast) == NULL)
   {
     ast_error(opt->check.errors, ast, "match must have at least one case");
     return false;
   }
 
-  size_t branch_count = 0;
-
-  while(the_case != NULL)
-  {
-    AST_GET_CHILDREN(the_case, pattern, guard, body);
-
-    if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
-    {
-      branch_count++;
-      refer_inherit_branch(opt, ast, the_case);
-    }
-
-    the_case = ast_sibling(the_case);
-  }
-
-  if(branch_count == 0)
-    ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
-
-  refer_consolidate_branches(opt, ast, branch_count);
-
+  control_flag_jumps_away(ast);
   return true;
 }
 
-// Whether a `then` clause is only `None`, such as the one that sugar adds to a
-// `try` without one. Running it changes no status.
-static bool is_synthetic_then(pass_opt_t* opt, ast_t* then_clause)
-{
-  ast_t* child = ast_child(then_clause);
-
-  if((child == NULL) || (ast_sibling(child) != NULL))
-    return false;
-
-  const char* none = stringtab(opt->strtab, "None");
-
-  switch(ast_id(child))
-  {
-    case TK_REFERENCE:
-      return ast_name(ast_child(child)) == none;
-
-    case TK_TYPEREF:
-      return ast_name(ast_childidx(child, 1)) == none;
-
-    default: {}
-  }
-
-  return false;
-}
-
-// The next `try`, from `from` out, whose `then` clause `jump` runs and can
-// change a status.
-static ast_t* next_crossed_try(pass_opt_t* opt, ast_t* jump, ast_t* from)
-{
-  for(ast_t* block = ast_jump_next_cleanup(jump, from); block != NULL;
-    block = ast_jump_next_cleanup(jump, block))
-  {
-    if((ast_id(block) != TK_DISPOSING_BLOCK) &&
-      !is_synthetic_then(opt, ast_childidx(block, 2)))
-      return block;
-  }
-
-  return NULL;
-}
-
-// Record the statuses on the path of `jump`, a break, for `loop`, which takes
-// them when the `then` clauses that the jump crosses have changed them.
-static void record_jump(pass_opt_t* opt, ast_t* jump, ast_t* loop)
-{
-  refer_point_t* rec = record_point(opt, jump, POINT_JUMP);
-
-  if(rec == NULL)
-    return;
-
-  list_push(loop, rec, ENTER_THEN);
-  ast_t* first = next_crossed_try(opt, jump, jump);
-
-  if(first != NULL)
-    list_push(first, rec, ENTER_THEN);
-}
-
-// The canonical key that a consume gives a status, or NULL if it targets a
-// variable declared within `then_clause`.
-static const char* consume_name(pass_opt_t* opt, ast_t* consume,
-  ast_t* then_clause)
-{
-  AST_GET_CHILDREN(consume, cap, term);
-
-  switch(ast_id(term))
-  {
-    case TK_VARREF:
-    case TK_LETREF:
-    case TK_PARAMREF:
-    {
-      ast_t* def = (ast_t*)ast_data(term);
-      if((def != NULL) && ast_is_within(def, then_clause))
-        return NULL;
-
-      return canonical_key_for_def(opt, ast_name(ast_child(term)), def);
-    }
-
-    case TK_THIS:
-      return stringtab(opt->strtab, "this");
-
-    case TK_DOT:
-    {
-      AST_GET_CHILDREN(term, left, right);
-
-      if(ast_id(left) == TK_THIS)
-        return this_field_status_key(opt, ast_name(right));
-
-      ast_t* def = NULL;
-      const char* name = generate_multi_dot_name(opt, term, &def, false, NULL);
-
-      if((name == NULL) || ((def != NULL) && ast_is_within(def, then_clause)))
-        return NULL;
-
-      return canonical_key_for_def(opt, name, def);
-    }
-
-    default: {}
-  }
-
-  return NULL;
-}
-
-static void then_consumes_free(then_consume_t* list)
-{
-  while(list != NULL)
-  {
-    then_consume_t* next = list->next;
-    POOL_FREE(then_consume_t, list);
-    list = next;
-  }
-}
-
-static then_consume_t* then_consume_push(then_consume_t* list,
-  const char* name)
-{
-  then_consume_t* c = POOL_ALLOC(then_consume_t);
-  c->name = name;
-  c->next = list;
-  return c;
-}
-
-// Collect the consumes that run when `ast` runs. An object literal's methods
-// and a lambda's body run later; its field initialisers and capture values
-// run in place, except an actor literal's field initialisers, which run in
-// the actor. An actor literal's consuming captures run in place.
-static void collect_consumes(pass_opt_t* opt, ast_t* ast, ast_t* then_clause,
-  then_consume_t** list)
-{
-  switch(ast_id(ast))
-  {
-    case TK_NEW:
-    case TK_BE:
-    case TK_FUN:
-      return;
-
-    case TK_OBJECT:
-      if(object_literal_is_actor(ast))
-      {
-        for(ast_t* m = ast_child(ast_childidx(ast, 2)); m != NULL;
-          m = ast_sibling(m))
-        {
-          if(ast_has_annotation(m, CONSUMING_CAPTURE_ANNOTATION, opt->strtab))
-            collect_consumes(opt, m, then_clause, list);
-        }
-
-        return;
-      }
-
-      break;
-
-    case TK_CONSUME:
-    {
-      const char* name = consume_name(opt, ast, then_clause);
-
-      if(name != NULL)
-        *list = then_consume_push(*list, name);
-
-      return;
-    }
-
-    default: {}
-  }
-
-  bool lambda = (ast_id(ast) == TK_LAMBDA) || (ast_id(ast) == TK_BARELAMBDA);
-
-  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
-  {
-    if(!lambda || !ast_checkflag(child, AST_FLAG_PRESERVE))
-      collect_consumes(opt, child, then_clause, list);
-  }
-}
-
-static bool then_consumes(then_consume_t* list, const char* name)
-{
-  for(; list != NULL; list = list->next)
-  {
-    if(list->name == name)
-      return true;
-  }
-
-  return false;
-}
-
-// Whether a status at the end of `then_clause` is for a variable declared
-// outside it.
-static bool then_end_applies(pass_opt_t* opt, ast_t* then_clause,
-  symbol_t* sym)
-{
-  if((sym->def != NULL) || (sym->status == SYM_NONE))
-    return false;
-
-  switch(classify_status_key(sym->name))
-  {
-    case REFER_KEY_THIS_FIELD:
-      return true;
-
-    case REFER_KEY_SCOPED_BARE:
-    case REFER_KEY_SCOPED_MULTI_DOT:
-      return is_scoped_multi_dot_visible(opt, ast_parent(then_clause),
-        sym->name);
-
-    case REFER_KEY_MULTI_DOT:
-    case REFER_KEY_BARE:
-    {
-      ast_t* def = ast_get(then_clause,
-        multi_dot_root_name(opt, sym->name), NULL);
-      return (def == NULL) || !ast_is_within(def, then_clause);
-    }
-  }
-
-  pony_assert(0);
-  return false;
-}
-
-// Apply `try_ast`'s `then` clause to the path statuses in `rec`.
-static void pass_through_then(pass_opt_t* opt, refer_point_t* rec,
-  ast_t* try_ast, then_consume_t* consumes)
-{
-  ast_t* then_clause = ast_childidx(try_ast, 2);
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(ast_get_symtab(then_clause), &i)) != NULL)
-  {
-    if(!then_end_applies(opt, then_clause, sym))
-      continue;
-
-    ast_t* root_def = NULL;
-    const char* key = canonical_key_for_sym(opt, then_clause, sym->name,
-      &root_def);
-
-    sym_status_t on_path = SYM_NONE;
-    ast_t* def = symtab_find(rec->snapshot, key, &on_path);
-    bool found = on_path != SYM_NONE;
-
-    if(found && !canonical_applies_at(opt, then_clause, key, def))
-      continue;
-
-    sym_status_t at_end = sym->status;
-    bool consumed = then_consumes(consumes, key);
-
-    if(consumed)
-    {
-      sym_status_t after = status_after_then(at_end, on_path, true);
-
-      if(found)
-        symtab_set_status(rec->snapshot, key, after);
-      else
-        symtab_set_status_def(rec->snapshot, key, root_def, after);
-    } else if(found) {
-      symtab_set_status(rec->snapshot, key,
-        status_after_then(at_end, on_path, false));
-    }
-  }
-}
-
-// Send each record that leaves `try_ast` through its `then` clause on to the
-// next `try` it reaches.
-static void forward_points(pass_opt_t* opt, ast_t* try_ast,
-  then_consume_t* consumes)
-{
-  point_list_t* list = list_take(try_ast);
-
-  for(point_list_t* p = list; p != NULL; p = p->next)
-  {
-    if(p->kind != ENTER_THEN)
-      continue;
-
-    refer_point_t* rec = p->rec;
-    pass_through_then(opt, rec, try_ast, consumes);
-
-    if(rec->kind == POINT_ERROR)
-    {
-      enter_kind_t kind;
-      ast_t* target = error_target(try_ast, &kind);
-
-      if(target != NULL)
-        list_push(target, rec, kind);
-    } else {
-      ast_t* next = next_crossed_try(opt, rec->point, try_ast);
-
-      if(next != NULL)
-        list_push(next, rec, ENTER_THEN);
-    }
-  }
-
-  list_free(list);
-}
-
-// After the `try`, a name has the status from the ends of the body and the
-// `else` clause that fall through, passed through the `then` clause. When all
-// branches jump away, jumping paths carry crossed `then` effects to their
-// targets rather than into `parent`. Keep in sync with verify/shortcircuit.c
-// (sc_finish_cleanup_frame): diverging leaks jump consumes or definitions past
-// an all-jumping `try`.
-// The rule that sets AST_FLAG_JUMPS_AWAY here is repeated in
-// control_flag_jumps_away (expr/control.c); see refer_seq.
-static bool refer_try_statuses(pass_opt_t* opt, ast_t* ast,
-  then_consume_t* consumes)
+static bool refer_try(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert((ast_id(ast) == TK_TRY) || (ast_id(ast) == TK_TRY_NO_CHECK));
-  AST_GET_CHILDREN(ast, body, else_clause, then_clause);
+  ast_t* then_clause = ast_childidx(ast, 2);
 
   if(ast_checkflag(then_clause, AST_FLAG_JUMPS_AWAY))
   {
@@ -4092,138 +1775,7 @@ static bool refer_try_statuses(pass_opt_t* opt, ast_t* ast,
     return false;
   }
 
-  ast_t* parent = ast_parent(ast);
-  paths_t paths = {{NULL, NULL}, 0, NULL, ENTER_THEN};
-
-  if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
-    paths.ends[paths.end_count++] = body;
-
-  if(!ast_checkflag(else_clause, AST_FLAG_JUMPS_AWAY))
-    paths.ends[paths.end_count++] = else_clause;
-
-  // If all branches jump away with no value, then we do too.
-  if(paths.end_count == 0)
-  {
-    ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
-    return true;
-  }
-
-  symtab_t* ends = symtab_new();
-  merge_paths(opt, parent, &paths, ends);
-
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(ast_get_symtab(then_clause), &i)) != NULL)
-  {
-    if(!then_end_applies(opt, then_clause, sym))
-      continue;
-
-    ast_t* rdef = NULL;
-    const char* key = canonical_key_for_sym(opt, then_clause, sym->name, &rdef);
-    sym_status_t before = SYM_NONE;
-    symtab_find(ends, key, &before);
-
-    if(before == SYM_NONE)
-      before = status_at_scope(opt, parent, key, rdef);
-    else
-      symtab_set_status(ends, key, SYM_NONE);
-
-    sym_status_t after = status_after_then(sym->status, before,
-      then_consumes(consumes, key));
-
-    sym_status_t current = status_at_scope(opt, parent, key, rdef);
-
-    if((after != SYM_NONE) && (after != current))
-      set_status_at_scope(opt, parent, key, rdef, after);
-  }
-
-  i = HASHMAP_BEGIN;
-
-  while((sym = symtab_next(ends, &i)) != NULL)
-  {
-    if(sym->status != SYM_NONE)
-      set_status_at_scope(opt, parent, sym->name, sym->def, sym->status);
-  }
-
-  symtab_free(ends);
-  return true;
-}
-
-static bool refer_try(pass_opt_t* opt, ast_t* ast)
-{
-  AST_GET_CHILDREN(ast, body, else_clause, then_clause);
-  refer_points_t* points = opt->check.frame->refer_points;
-
-  if((points != NULL) && (ast_id(else_clause) != TK_NONE))
-  {
-    bool else_reached = false;
-
-    for(point_list_t* p = (point_list_t*)ast_data(ast); p != NULL;
-      p = p->next)
-    {
-      if((p->kind == ENTER_ELSE) &&
-        jump_is_reachable_in_scope(points, p->rec->point, body))
-      {
-        else_reached = true;
-        break;
-      }
-    }
-
-    if(!else_reached)
-      points->unreached_clauses =
-        astlist_push(points->unreached_clauses, else_clause);
-  }
-
-  then_consume_t* consumes = NULL;
-  collect_consumes(opt, then_clause, then_clause, &consumes);
-
-  bool r = refer_try_statuses(opt, ast, consumes);
-
-  forward_points(opt, ast, consumes);
-
-  then_consumes_free(consumes);
-  return r;
-}
-
-// Keep all-jumping consumes-only inheritance here in sync with
-// verify/shortcircuit.c (sc_finish_cleanup_frame): diverging drops direct
-// top-level consumes or leaks definitions from `body`.
-// The rule that sets AST_FLAG_JUMPS_AWAY here is repeated in
-// control_flag_jumps_away (expr/control.c); see refer_seq.
-static bool refer_disposing_block(pass_opt_t* opt, ast_t* ast)
-{
-  pony_assert(ast_id(ast) == TK_DISPOSING_BLOCK);
-  AST_GET_CHILDREN(ast, body, dispose_clause);
-
-  size_t branch_count = 0;
-
-  if(!ast_checkflag(body, AST_FLAG_JUMPS_AWAY))
-  {
-    branch_count++;
-    refer_inherit_branch(opt, dispose_clause, body);
-  }
-
-  refer_consolidate_branches(opt, dispose_clause, branch_count);
-
-  // If body branch jumps away with no value, then we do too.
-  if(branch_count == 0)
-    ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
-
-  // Push the symbol status from the dispose clause to our parent scope.
-  refer_inherit_status(opt, ast_parent(ast), dispose_clause);
-
-  return true;
-}
-
-static bool refer_recover(pass_opt_t* opt, ast_t* ast)
-{
-  pony_assert(ast_id(ast) == TK_RECOVER);
-  AST_GET_CHILDREN(ast, cap, expr);
-
-  // Push our symbol status to our parent scope.
-  refer_inherit_status(opt, ast_parent(ast), expr);
-
+  control_flag_jumps_away(ast);
   return true;
 }
 
@@ -4240,7 +1792,6 @@ static bool refer_break(pass_opt_t* opt, ast_t* ast)
   }
 
   ast_t* loop = opt->check.frame->loop;
-  bool in_cond = loop_part == frame_loop_cond(loop);
   bool has_value = ast_id(ast_child(ast)) != TK_NONE;
   bool cond_unreached = repeat_in_unreached_cond(loop, loop_part);
 
@@ -4254,14 +1805,6 @@ static bool refer_break(pass_opt_t* opt, ast_t* ast)
   pony_assert(ast_sibling(ast) == NULL);
 
   ast_setflag(ast, AST_FLAG_JUMPS_AWAY);
-
-  // A valueless break in a while body cannot define outer variables for the
-  // else clause because the condition can fail on entry.
-  bool record_on_loop = !cond_unreached &&
-    (has_value || in_cond || (ast_id(loop) == TK_REPEAT));
-
-  if(record_on_loop)
-    record_jump(opt, ast, loop);
 
   return true;
 }
@@ -4323,101 +1866,6 @@ static bool refer_compile_error(pass_opt_t* opt, ast_t* ast)
   return true;
 }
 
-// Propagate status updates (def == NULL) from a field initialiser or capture
-// value out to `container` (if the name is an earlier field/capture in the same
-// literal) or `enclosing` (for outer variables and enclosing `this.<field>`).
-static void inherit_field_init_status(pass_opt_t* opt, ast_t* enclosing,
-  ast_t* container, ast_t* init)
-{
-  if(!ast_has_scope(init))
-    return;
-
-  symtab_t* src = ast_get_symtab(init);
-  symtab_t* cont_tab = ((container != NULL) && ast_has_scope(container)) ?
-    ast_get_symtab(container) : NULL;
-  bool enclosing_in_init = in_field_init(opt, enclosing);
-
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(src, &i)) != NULL)
-  {
-    if((sym->def != NULL) || (sym->status == SYM_NONE))
-      continue;
-
-    switch(classify_status_key(sym->name))
-    {
-      case REFER_KEY_THIS_FIELD:
-        if(enclosing_in_init)
-        {
-          seed_and_set_this_field_status(opt, enclosing,
-            this_field_name(opt->strtab, sym->name), sym->status);
-        }
-        else
-        {
-          ast_setstatus(enclosing,
-            this_field_name(opt->strtab, sym->name), sym->status);
-        }
-        break;
-
-      case REFER_KEY_SCOPED_BARE:
-      {
-        ast_t* def = find_scoped_root_def(opt, init, sym->name);
-        if(def == NULL)
-          break;
-
-        const char* bare = stringtab(opt->strtab,
-          scoped_multi_dot_path(sym->name));
-
-        if((cont_tab != NULL) && (symtab_find(cont_tab, bare, NULL) == def))
-          symtab_set_status(cont_tab, bare, sym->status);
-        else if(canonical_applies_at(opt, enclosing,
-          canonical_key_for_def(opt, bare, def), def))
-          set_status_at_scope(opt, enclosing,
-            canonical_key_for_def(opt, bare, def), def, sym->status);
-        break;
-      }
-
-      case REFER_KEY_SCOPED_MULTI_DOT:
-      {
-        const char* path = scoped_multi_dot_path(sym->name);
-        const char* root = multi_dot_root_name(opt, path);
-        ast_t* cont_def = (cont_tab != NULL) ?
-          symtab_find(cont_tab, root, NULL) : NULL;
-
-        if((cont_def != NULL) && is_scoped_multi_dot_root(opt, cont_def) &&
-          (multi_dot_scoped_key(opt, path, cont_def) == sym->name))
-        {
-          symtab_set_status(cont_tab, sym->name, sym->status);
-        }
-        else
-        {
-          ast_t* def = find_scoped_root_def(opt, enclosing, sym->name);
-          if(def != NULL)
-            set_status_at_scope(opt, enclosing,
-              canonical_key_for_def(opt, stringtab(opt->strtab, path), def),
-              def, sym->status);
-        }
-        break;
-      }
-
-      case REFER_KEY_MULTI_DOT:
-        // Unscoped multi-dot keys always belong to an enclosing-method local
-        // or parameter; literal fields and field-init locals use scoped keys.
-        ast_setstatus(enclosing, sym->name, sym->status);
-        break;
-
-      case REFER_KEY_BARE:
-        if((cont_tab != NULL) &&
-          (symtab_find(cont_tab, sym->name, NULL) != NULL))
-          symtab_set_status(cont_tab, sym->name, sym->status);
-        else
-          ast_setstatus(enclosing, sym->name, sym->status);
-        break;
-    }
-  }
-}
-
 static bool refer_lambda_captures(pass_opt_t* opt, ast_t* ast)
 {
   (void)opt;
@@ -4427,18 +1875,8 @@ static bool refer_lambda_captures(pass_opt_t* opt, ast_t* ast)
 
 static bool refer_lambda_capture(pass_opt_t* opt, ast_t* ast)
 {
-  AST_GET_CHILDREN(ast, id_node, type, value);
-  const char* name = ast_name(id_node);
+  const char* name = ast_name(ast_child(ast));
   ast_t* captures = ast_parent(ast);
-  ast_t* lambda = ast_parent(captures);
-
-  // A capture value can be its own scope (scope_field_init in pass/scope.c).
-  // Copy its statuses for names from outside, such as a consume, to the
-  // enclosing scope (or to `captures` for earlier captures): refer sets the
-  // flags on later uses of those names and of `this` from them. Copy the
-  // statuses even when the value has an error.
-  if(ast_has_annotation(value, FIELD_INIT_ANNOTATION, opt->strtab))
-    inherit_field_init_status(opt, ast_parent(lambda), captures, value);
 
   if(ast_has_scope(captures) && !is_name_dontcare(name))
   {
@@ -4812,10 +2250,8 @@ static bool refer_object(pass_opt_t* opt, ast_t* ast)
 
   // A non-actor literal's field initialiser runs where the literal is written,
   // in the order the fields are written. It has its own scope
-  // (scope_field_init in pass/scope.c): the names it declares stay in it, and
-  // its statuses for names from outside, such as a consume, reach the
-  // enclosing scope. An actor literal's consuming capture is checked the same
-  // way.
+  // (scope_field_init in pass/scope.c): the names it declares stay in it. An
+  // actor literal's consuming capture is checked the same way.
   for(ast_t* p = ast_child(members); p != NULL; p = ast_sibling(p))
   {
     switch(ast_id(p))
@@ -4841,12 +2277,9 @@ static bool refer_object(pass_opt_t* opt, ast_t* ast)
           {
             pony_assert(from_lambda);
           }
-          else
+          else if(!ast_passes_subtree(&init, opt, PASS_REFER))
           {
-            if(!ast_passes_subtree(&init, opt, PASS_REFER))
-              ok = false;
-
-            inherit_field_init_status(opt, ast_parent(ast), members, init);
+            ok = false;
           }
         }
 
@@ -4883,30 +2316,12 @@ ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options)
   // A provided method is checked where it is written.
   if(is_provided_method(ast, options))
     return AST_IGNORE;
+
   bool r = true;
 
   switch(ast_id(ast))
   {
-    case TK_NEW:
-    case TK_BE:
-    case TK_FUN:
-      // The post-visit frees the records, and it runs even when this
-      // pre-visit fails.
-      pony_assert(options->check.frame->method == ast);
-      options->check.frame->refer_points = points_new();
-      break;
-
-    default: {}
-  }
-
-  switch(ast_id(ast))
-  {
-    case TK_NEW:    r = refer_pre_new(options, ast); break;
     case TK_CALL:
-      move_this_parens(ast);
-      r = refer_pre_call(options, ast);
-      break;
-
     case TK_DOT:
     case TK_QUALIFY:
       move_this_parens(ast);
@@ -4919,32 +2334,6 @@ ast_result_t pass_pre_refer(ast_t** astp, pass_opt_t* options)
         options->strtab))
         ast_scope(ast);
       break;
-
-    case TK_SEQ:
-    {
-      ast_t* parent = ast_parent(ast);
-
-      if((ast_id(parent) == TK_TRY) || (ast_id(parent) == TK_TRY_NO_CHECK))
-      {
-        if(ast_childidx(parent, 1) == ast)
-          refer_pre_try_else(options, parent, ast);
-        else if(ast_childidx(parent, 2) == ast)
-          refer_pre_try_then(options, parent, ast);
-      }
-
-      // A break without a value in a while loop's condition runs the else
-      // clause with the statuses at the break, not those at the end of the
-      // condition.
-
-      if((ast_id(parent) == TK_WHILE) && (ast_childidx(parent, 2) == ast))
-      {
-        ast_t* cond = ast_child(parent);
-
-        if(ast_checkflag(cond, AST_FLAG_MAY_BREAK))
-          apply_break_statuses(options, parent, ast, false);
-      }
-      break;
-    }
 
     default: {}
   }
@@ -5077,9 +2466,6 @@ ast_result_t pass_refer(ast_t** astp, pass_opt_t* options)
     default: {}
   }
 
-  if(is_error_point(ast))
-    record_error_point(options, ast);
-
   switch(ast_id(ast))
   {
     case TK_REFERENCE: r = refer_reference(options, astp); break;
@@ -5088,24 +2474,21 @@ ast_result_t pass_refer(ast_t** astp, pass_opt_t* options)
 
     case TK_CONSUME:   r = refer_consume(options, ast); break;
 
-    case TK_THIS:      r = refer_this(options, ast); break;
     case TK_VAR:
     case TK_LET:       r = refer_local(options, ast); break;
 
-    case TK_SEQ:       r = refer_seq(options, ast); break;
+    case TK_SEQ:
     case TK_IFDEF:
-    case TK_IF:        r = refer_if(options, ast); break;
+    case TK_IF:
     case TK_IFTYPE_SET:
-                       r = refer_iftype(options, ast); break;
-    case TK_WHILE:     r = refer_while(options, ast); break;
-    case TK_REPEAT:    r = refer_repeat(options, ast); break;
-    case TK_MATCH:     r = refer_match(options, ast); break;
+    case TK_WHILE:
+    case TK_REPEAT:
+    case TK_DISPOSING_BLOCK:
+                       control_flag_jumps_away(ast); break;
+    case TK_MATCH:     r = refer_match(ast); break;
     case TK_CASES:     r = refer_cases(options, ast); break;
     case TK_TRY_NO_CHECK:
     case TK_TRY:       r = refer_try(options, ast); break;
-    case TK_DISPOSING_BLOCK:
-                       r = refer_disposing_block(options, ast); break;
-    case TK_RECOVER:   r = refer_recover(options, ast); break;
     case TK_BREAK:     r = refer_break(options, ast); break;
     case TK_CONTINUE:  r = refer_continue(options, ast); break;
     case TK_RETURN:    r = refer_return(options, ast); break;
@@ -5117,13 +2500,6 @@ ast_result_t pass_refer(ast_t** astp, pass_opt_t* options)
     case TK_LAMBDACAPTURE:
                        r = refer_lambda_capture(options, ast); break;
     case TK_OBJECT:    r = refer_object(options, ast); break;
-
-    case TK_NEW:
-    case TK_BE:
-    case TK_FUN:
-      points_free(options->check.frame->refer_points);
-      options->check.frame->refer_points = NULL;
-      break;
 
     default: {}
   }

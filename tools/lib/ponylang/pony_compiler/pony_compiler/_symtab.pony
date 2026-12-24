@@ -121,8 +121,8 @@ class ref SymbolTable
 
   fun box size(): USize =>
     """
-    Raw entry count of the underlying C symbol table, including internal
-    status-only and case-folding entries that `iter()` skips.
+    Raw entry count of the underlying C symbol table, including the internal
+    case-folding entries that `iter()` skips.
     """
     @symtab_size(ptr)
 

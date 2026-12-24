@@ -86,7 +86,6 @@ static void symtab_remove_matching(symtab_t* symtab, ast_t* target, bool within)
     {
       sym->def = NULL;
       sym->status = SYM_NONE;
-      sym->branch_count = 0;
     }
 
     if((sym->nocase_def != NULL) &&
@@ -136,11 +135,11 @@ bool symtab_add(symtab_t* symtab, const char* name, ast_t* def,
   const char* no_case = name_without_case(name, strtab);
 
   // Check both exact and case-folded keys before mutating so a failed add
-  // leaves the table unchanged. Status-only entries (def == NULL and
-  // nocase_def == NULL) belong to outer-scope variables and do not collide.
+  // leaves the table unchanged. An entry with neither a def nor a nocase_def
+  // only records a status, and doesn't collide.
   if(no_case != name)
   {
-    symbol_t s1 = {no_case, NULL, NULL, SYM_NONE, 0};
+    symbol_t s1 = {no_case, NULL, NULL, SYM_NONE};
     size_t nc_index = HASHMAP_UNKNOWN;
     symbol_t* s2 = symtab_get(symtab, &s1, &nc_index);
 
@@ -148,7 +147,7 @@ bool symtab_add(symtab_t* symtab, const char* name, ast_t* def,
       return false;
   }
 
-  symbol_t ex_key = {name, NULL, NULL, SYM_NONE, 0};
+  symbol_t ex_key = {name, NULL, NULL, SYM_NONE};
   size_t ex_index = HASHMAP_UNKNOWN;
   symbol_t* ex = symtab_get(symtab, &ex_key, &ex_index);
 
@@ -157,7 +156,7 @@ bool symtab_add(symtab_t* symtab, const char* name, ast_t* def,
 
   if(no_case != name)
   {
-    symbol_t s1 = {no_case, NULL, def, SYM_NONE, 0};
+    symbol_t s1 = {no_case, NULL, def, SYM_NONE};
     size_t nc_index = HASHMAP_UNKNOWN;
     symbol_t* s2 = symtab_get(symtab, &s1, &nc_index);
 
@@ -175,11 +174,10 @@ bool symtab_add(symtab_t* symtab, const char* name, ast_t* def,
   {
     ex->def = def;
     ex->status = status;
-    ex->branch_count = 0;
   }
   else
   {
-    symbol_t s1 = {name, def, NULL, status, 0};
+    symbol_t s1 = {name, def, NULL, status};
     symtab_putindex(symtab, sym_dup(&s1), ex_index);
   }
 
@@ -189,7 +187,7 @@ bool symtab_add(symtab_t* symtab, const char* name, ast_t* def,
 bool symtab_replace(symtab_t* symtab, const char* name, ast_t* def,
   strtable_t* strtab)
 {
-  symbol_t s1 = {name, NULL, NULL, SYM_NONE, 0};
+  symbol_t s1 = {name, NULL, NULL, SYM_NONE};
   size_t index = HASHMAP_UNKNOWN;
   symbol_t* s2 = symtab_get(symtab, &s1, &index);
 
@@ -203,7 +201,7 @@ bool symtab_replace(symtab_t* symtab, const char* name, ast_t* def,
 
   if(no_case != name)
   {
-    symbol_t nc_key = {no_case, NULL, NULL, SYM_NONE, 0};
+    symbol_t nc_key = {no_case, NULL, NULL, SYM_NONE};
     size_t nc_index = HASHMAP_UNKNOWN;
     symbol_t* nc = symtab_get(symtab, &nc_key, &nc_index);
 
@@ -216,7 +214,7 @@ bool symtab_replace(symtab_t* symtab, const char* name, ast_t* def,
 
 ast_t* symtab_find(symtab_t* symtab, const char* name, sym_status_t* status)
 {
-  symbol_t s1 = {name, NULL, NULL, SYM_NONE, 0};
+  symbol_t s1 = {name, NULL, NULL, SYM_NONE};
   size_t index = HASHMAP_UNKNOWN;
   symbol_t* s2 = symtab_get(symtab, &s1, &index);
 
@@ -239,7 +237,7 @@ ast_t* symtab_find_case(symtab_t* symtab, const char* name,
 {
   // Like symtab_find, but matches via name_without_case and returns
   // case-folded definitions with SYM_NOCASE.
-  symbol_t s1 = {name, NULL, NULL, SYM_NONE, 0};
+  symbol_t s1 = {name, NULL, NULL, SYM_NONE};
   size_t index = HASHMAP_UNKNOWN;
   symbol_t* s2 = symtab_get(symtab, &s1, &index);
 
@@ -275,39 +273,18 @@ ast_t* symtab_find_case(symtab_t* symtab, const char* name,
 
 void symtab_set_status(symtab_t* symtab, const char* name, sym_status_t status)
 {
-  symbol_t s1 = {name, NULL, NULL, status, 0};
+  symbol_t s1 = {name, NULL, NULL, status};
   size_t index = HASHMAP_UNKNOWN;
   symbol_t* s2 = symtab_get(symtab, &s1, &index);
 
   if(s2 != NULL)
   {
-    // A branch count from an earlier merge doesn't describe the new status.
     s2->status = status;
-    s2->branch_count = 0;
   }
   else
   {
     // didn't find it in the map but index is where we can put the
     // new one without another search
-    symtab_putindex(symtab, sym_dup(&s1), index);
-  }
-}
-
-void symtab_set_status_def(symtab_t* symtab, const char* name, ast_t* def,
-  sym_status_t status)
-{
-  symbol_t s1 = {name, def, NULL, status, 0};
-  size_t index = HASHMAP_UNKNOWN;
-  symbol_t* s2 = symtab_get(symtab, &s1, &index);
-
-  if(s2 != NULL)
-  {
-    s2->def = def;
-    s2->status = status;
-    s2->branch_count = 0;
-  }
-  else
-  {
     symtab_putindex(symtab, sym_dup(&s1), index);
   }
 }
@@ -325,23 +302,6 @@ bool sym_status_is_consumed(sym_status_t status)
     (status == SYM_CONSUMED_SAME_EXPR) ||
     (status == SYM_UNDEFINED_CONSUMED) ||
     (status == SYM_UNDEFINED_CONSUMED_SAME_EXPR);
-}
-
-sym_consume_level_t sym_status_consume_level(sym_status_t status)
-{
-  switch(status)
-  {
-    case SYM_CONSUMED:
-    case SYM_UNDEFINED_CONSUMED:
-      return SYM_CONSUME_FULL;
-
-    case SYM_CONSUMED_SAME_EXPR:
-    case SYM_UNDEFINED_CONSUMED_SAME_EXPR:
-      return SYM_CONSUME_SAME_EXPR;
-
-    default:
-      return SYM_CONSUME_NONE;
-  }
 }
 
 sym_status_t sym_status_make(bool undefined, sym_consume_level_t consume_level)
@@ -365,140 +325,6 @@ sym_status_t sym_status_make(bool undefined, sym_consume_level_t consume_level)
 
   pony_assert(0);
   return SYM_ERROR;
-}
-
-void symtab_inherit_status(symtab_t* dst, symtab_t* src)
-{
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-  size_t index = HASHMAP_UNKNOWN;
-
-  while((sym = symtab_next(src, &i)) != NULL)
-  {
-    // Only inherit statuses for symbols that were declared in an outer scope.
-    if((sym->def != NULL) || (sym->status == SYM_NONE))
-      continue;
-
-    symbol_t* dsym = symtab_get(dst, sym, &index);
-
-    if(dsym != NULL)
-    {
-      dsym->status = sym->status;
-      dsym->branch_count = 0;
-    } else {
-      dsym = sym_dup(sym);
-      dsym->nocase_def = NULL;
-      dsym->branch_count = 0;
-      symtab_putindex(dst, dsym, index);
-    }
-  }
-}
-
-void symtab_merge_branch_status(symtab_t* dst, const char* name,
-  sym_status_t status)
-{
-  pony_assert(dst != NULL);
-  pony_assert(name != NULL);
-  pony_assert((status == SYM_DEFINED) || sym_status_is_undefined(status) ||
-    sym_status_is_consumed(status));
-
-  bool in_assigned = !sym_status_is_undefined(status);
-  sym_consume_level_t in_cons = sym_status_consume_level(status);
-
-  symbol_t probe = {name, NULL, NULL, SYM_NONE, 0};
-  size_t index = HASHMAP_UNKNOWN;
-  symbol_t* dsym = symtab_get(dst, &probe, &index);
-
-  if((dsym != NULL) && (dsym->status != SYM_NONE))
-  {
-    sym_consume_level_t cur_cons = sym_status_consume_level(dsym->status);
-    sym_consume_level_t merged_cons = (in_cons > cur_cons) ? in_cons : cur_cons;
-
-    if(sym_status_is_undefined(dsym->status))
-    {
-      dsym->status = sym_status_make(true, merged_cons);
-
-      if(in_assigned)
-        dsym->branch_count++;
-    } else {
-      // Already assigned before branches began; only consume level can worsen.
-      dsym->status = sym_status_make(false, merged_cons);
-      dsym->branch_count = 0;
-    }
-  } else if(dsym != NULL) {
-    // Existing nocase_def-only entry with no status yet.
-    dsym->status = sym_status_make(true, in_cons);
-    dsym->branch_count = in_assigned ? 1 : 0;
-  } else {
-    symbol_t entry = {
-      name, NULL, NULL,
-      sym_status_make(true, in_cons),
-      (size_t)(in_assigned ? 1 : 0)
-    };
-    symtab_putindex(dst, sym_dup(&entry), index);
-  }
-}
-
-void symtab_inherit_branch(symtab_t* dst, symtab_t* src)
-{
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(src, &i)) != NULL)
-  {
-    // Only inherit statuses for symbols that were declared in an outer scope.
-    if((sym->def != NULL) || (sym->status == SYM_NONE))
-      continue;
-
-    symtab_merge_branch_status(dst, sym->name, sym->status);
-  }
-}
-
-void symtab_consolidate_branch(symbol_t* sym, size_t count,
-  sym_status_t outer_status)
-{
-  pony_assert(sym != NULL);
-  pony_assert(sym_status_is_undefined(sym->status));
-  pony_assert(sym->branch_count <= count);
-
-  sym_consume_level_t cons = sym_status_consume_level(sym->status);
-
-  if(sym->def != NULL)
-  {
-    // Require count > 0 so an unassigned local declared in this scope stays
-    // undefined when all branches jump away.
-    bool assigned = (count > 0) && (sym->branch_count == count);
-    sym->status = sym_status_make(!assigned, cons);
-    sym->branch_count = 0;
-    return;
-  }
-
-  if(cons != SYM_CONSUME_NONE)
-  {
-    bool all_branches = (count > 0) && (sym->branch_count == count);
-    bool assigned = all_branches || !sym_status_is_undefined(outer_status);
-    sym_consume_level_t merged_cons = cons;
-
-    if(!all_branches)
-    {
-      sym_consume_level_t outer_cons = sym_status_consume_level(outer_status);
-
-      if(outer_cons > merged_cons)
-        merged_cons = outer_cons;
-    }
-
-    sym->status = sym_status_make(!assigned, merged_cons);
-  } else if((outer_status == SYM_DEFINED) ||
-    ((count > 0) && (sym->branch_count == count))) {
-    sym->status = SYM_DEFINED;
-  } else if(sym_status_is_undefined(outer_status) ||
-    ((count == 0) && sym_status_is_consumed(outer_status))) {
-    // Preserve outer undefined consume levels; keep an outer consumed status
-    // only when count == 0, leaving it SYM_UNDEFINED when count > 0 (#7261).
-    sym->status = outer_status;
-  }
-
-  sym->branch_count = 0;
 }
 
 bool symtab_can_merge_public(symtab_t* dst, symtab_t* src, strtable_t* strtab)

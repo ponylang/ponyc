@@ -1674,10 +1674,9 @@ static bool is_narrowed_by_constructor(ast_t* def)
 // Search the scopes from `ast` outwards for `name`, also with another case if
 // `strtab` isn't NULL. A field initialiser that was copied into a constructor
 // isn't nested in it, so the names that the constructor declares are skipped.
-// The constructor's scopes also hold the status of the type's fields, without a
-// definition, and that does count. A name that the compiler made up counts too:
-// when an actor literal's initialiser consumes an outer variable, the variable
-// is passed as a parameter with such a name.
+// A name that the compiler made up does count: when an actor literal's
+// initialiser consumes an outer variable, the variable is passed as a parameter
+// with such a name.
 //
 // The program's own scope is searched only when `ast` is the program, because
 // the names in it are package paths.
@@ -1794,71 +1793,6 @@ bool ast_set(ast_t* ast, const char* name, ast_t* value, sym_status_t status,
     return false;
 
   return symtab_add(ast->symtab, name, value, status, strtab);
-}
-
-void ast_setstatus(ast_t* ast, const char* name, sym_status_t status)
-{
-  pony_assert(ast != NULL);
-
-  while(ast->symtab == NULL)
-    ast = ast->parent;
-
-#ifndef PONY_NDEBUG
-  pony_assert(!ast->frozen);
-#endif
-  symtab_set_status(ast->symtab, name, status);
-}
-
-void ast_inheritstatus(ast_t* dst, ast_t* src)
-{
-  pony_assert(src != NULL);
-
-  if(dst == NULL)
-    return;
-
-  while(dst->symtab == NULL)
-    dst = dst->parent;
-
-#ifndef PONY_NDEBUG
-  pony_assert(!dst->frozen);
-#endif
-  symtab_inherit_status(dst->symtab, src->symtab);
-}
-
-void ast_inheritbranch(ast_t* dst, ast_t* src)
-{
-  pony_assert(dst != NULL);
-  pony_assert(src != NULL);
-  pony_assert(dst->symtab != NULL);
-  pony_assert(src->symtab != NULL);
-
-  symtab_inherit_branch(dst->symtab, src->symtab);
-}
-
-void ast_consolidate_branches(ast_t* ast, size_t count)
-{
-  pony_assert(ast != NULL);
-  pony_assert(hasparent(ast));
-  pony_assert(ast->symtab != NULL);
-#ifndef PONY_NDEBUG
-  pony_assert(!ast->frozen);
-#endif
-
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(ast->symtab, &i)) != NULL)
-  {
-    if(!sym_status_is_undefined(sym->status))
-      continue;
-
-    sym_status_t status = SYM_NONE;
-
-    if(sym->def == NULL)
-      ast_get(ast->parent, sym->name, &status);
-
-    symtab_consolidate_branch(sym, count, status);
-  }
 }
 
 bool ast_is_within(ast_t* ast, ast_t* outer)

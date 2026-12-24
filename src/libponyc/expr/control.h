@@ -47,21 +47,16 @@ void control_free_iftypes(ast_t** nodes, size_t count);
 
 /**
  * Set AST_FLAG_JUMPS_AWAY on `ast` when every path through it jumps away,
- * judged from its children's flags. The refer pass sets the flag before types
- * exist, so it never flags an exhaustive match that has no else clause:
- * expr_match flags an exhaustive match whose cases all jump away, and this
- * flags the expressions around it. It only adds the flag. Call it on a node
- * after the expr pass checks the node's children and before it checks the
- * node, so that check sees the flag. The rules are the refer pass's (refer_seq,
- * refer_if, refer_iftype, refer_cases, refer_try_statuses,
- * refer_disposing_block, refer_while_statuses and refer_repeat_statuses in
- * pass/refer.c), except that a try also jumps away when its body does and
- * nothing reaches its implicit else (try_has_else). A rule that flags less
- * leaves an expression without a type;
- * one that flags more reports code that can run as unreachable.
- * may_jump_away_in_expr_pass (expr/infer.c) must find each expression that this
- * or expr_match can flag and the refer pass can't, or valid calls can fail type
- * argument inference.
+ * judged from its children's flags. It only adds the flag. Does nothing for a
+ * match: refer_match (pass/refer.c) and expr_match flag those.
+ *
+ * The refer pass calls it before types exist, when it can't tell that a match
+ * without an else clause is exhaustive. The expr pass calls it again on each
+ * node, after it checks the node's children and before it checks the node, so
+ * that the expressions around such a match get the flag too.
+ * may_jump_away_in_expr_pass (expr/infer.c) must find each expression that gets
+ * the flag only in the expr pass, or valid calls can fail type argument
+ * inference.
  */
 void control_flag_jumps_away(ast_t* ast);
 

@@ -73,7 +73,7 @@ void final_tag_note(pass_opt_t* opt, errorframe_t* frame, ast_t* expr);
 // a consume when its type, or a member of it, isn't ephemeral yet and has the
 // capability iso, trn, #send or #any. When `info` holds EPHEMERAL_CAP_HINT and
 // `expr` holds a local, a parameter, a match capture or `this` that may
-// already have been consumed (AST_FLAG_MAYBE_CONSUMED) and that could need a
+// already have been consumed (flow_maybe_consumed) and that could need a
 // consume, adds to `frame` a note at each such reference. The note says that
 // the reference may be consumed, and that if it isn't, it may need a consume.
 // It looks for these references as the expression itself, as the value of a
@@ -81,8 +81,8 @@ void final_tag_note(pass_opt_t* opt, errorframe_t* frame, ast_t* expr);
 // EPHEMERAL_CAP_HINT notes from `info`, unless another value in `expr` could
 // need a consume. When `info` lacks EPHEMERAL_CAP_HINT or `expr` holds no such
 // reference, it changes nothing.
-void add_maybe_consumed_notes(errorframe_t* frame, errorframe_t* info,
-  ast_t* expr);
+void add_maybe_consumed_notes(pass_opt_t* opt, errorframe_t* frame,
+  errorframe_t* info, ast_t* expr);
 
 PONY_EXTERN_C_END
 

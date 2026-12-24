@@ -49,7 +49,6 @@ enum
   // On TK_VARREF, TK_LETREF and TK_PARAMREF, the bit is AST_FLAG_AUTO_CONSUMED.
   // On a type, the bit is AST_FLAG_WRITTEN_AS_UNION.
   // On a TK_SEQ, the bit is AST_FLAG_TYPE_FIELD_INIT.
-  // On a TK_ASSIGN, the bit is AST_FLAG_NO_PREVIOUS_VALUE.
   // On a TK_TYPEPARAM, the bit is AST_FLAG_THIS_NEVER_REF.
   // On a TK_THISTYPE, the bit is AST_FLAG_ENCLOSING_THIS.
   AST_FLAG_IMPORT       = 0x400000,
@@ -59,9 +58,6 @@ enum
   // discarded, and the trailing IFTYPE_TRUE specialization stays at
   // ast_childlast of the methodgroup.
   AST_FLAG_OVERRIDDEN_DEFAULT = AST_FLAG_IMPORT,
-  // On TK_ASSIGN only: a target is `_`, a new local, or something that isn't
-  // assigned yet or is consumed. The assignment has no value then.
-  AST_FLAG_NO_PREVIOUS_VALUE = AST_FLAG_IMPORT,
   // On TK_VAR and TK_LET only (disjoint from TK_USE and TK_METHODGROUP
   // children): the source gives no type for the local, and the type child
   // holds the type that the expr pass inferred. Matched by its value in
@@ -101,21 +97,12 @@ enum
   // doesn't write this type argument, and the type is the type parameter's
   // default. A copy of the type keeps the flag, so read it only there.
   AST_FLAG_DEFAULT_TYPEARG = AST_FLAG_MAY_BREAK,
-  // On TK_VARREF, TK_LETREF, TK_PARAMREF and TK_THIS only: the refer pass
-  // found the variable or `this` consumed at this reference. The
-  // variable-state walker (verify/shortcircuit.c) decides whether a consume
-  // reaches the reference; the refer pass can find a consume that doesn't, so
-  // the flag only changes the wording of a hint and never whether a program
-  // compiles.
-  // On TK_ARROW, the bit is AST_FLAG_ARROW_BUILT.
-  AST_FLAG_MAYBE_CONSUMED = 0x1000000,
-  // On TK_ARROW only (disjoint from TK_VARREF, TK_LETREF, TK_PARAMREF and
-  // TK_THIS): the flatten pass accepts this arrow's left side when it is a
-  // TK_ARROW, a TK_NOMINAL, or an alias that stands for either, which a
+  // On TK_ARROW only: the flatten pass accepts this arrow's left side when it
+  // is a TK_ARROW, a TK_NOMINAL, or an alias that stands for either, which a
   // program can't write there. Set it only through ast_arrow_mark_provenance,
   // which says when that is allowed, and call that after replacing an arrow's
   // left side. ast_dup and ast_from_arrow copy it.
-  AST_FLAG_ARROW_BUILT = AST_FLAG_MAYBE_CONSUMED,
+  AST_FLAG_ARROW_BUILT = 0x1000000,
   // On an argument's TK_SEQ only, a default argument copied into a call or the
   // argument that a partial application's lambda passes on: every method that
   // the call can run is the one that the default was copied from, with the type
@@ -123,7 +110,15 @@ enum
   AST_FLAG_ONLY_DEFAULT = 0x2000000,
   // Loop part has a reachable value break.
   AST_FLAG_MAY_BREAK_VALUE = 0x4000000,
-  AST_FLAG_MAY_CONTINUE = 0x8000000, // Loop part has a reachable continue.
+  // Loop part has a reachable continue.
+  // On what a local reference refers to, and on a method, the bit is
+  // AST_FLAG_CONSUMED.
+  AST_FLAG_MAY_CONTINUE = 0x8000000,
+  // On what a local reference refers to (TK_VAR, TK_LET, TK_PARAM,
+  // TK_MATCH_CAPTURE, TK_LAMBDACAPTURE, or a field of an object literal; all
+  // disjoint from loop parts): something consumes it or a field of it. On a
+  // method: something in it consumes `this` or a field of `this`.
+  AST_FLAG_CONSUMED = AST_FLAG_MAY_CONTINUE,
   // On a desugared array literal's TK_SEQ: eligible for constant array codegen.
   // On TK_ARROW, the bit is AST_FLAG_ARROW_EPH_VAL.
   // On a specialization in a TK_METHODGROUP, the bit is
@@ -368,10 +363,6 @@ ast_t* ast_get_case(ast_t* ast, const char* name, sym_status_t* status,
   strtable_t* strtab);
 bool ast_set(ast_t* ast, const char* name, ast_t* value, sym_status_t status,
   bool allow_shadowing, strtable_t* strtab);
-void ast_setstatus(ast_t* ast, const char* name, sym_status_t status);
-void ast_inheritstatus(ast_t* dst, ast_t* src);
-void ast_inheritbranch(ast_t* dst, ast_t* src);
-void ast_consolidate_branches(ast_t* ast, size_t count);
 bool ast_within_scope(ast_t* outer, ast_t* inner, const char* name);
 
 /** Whether `ast` is `outer` or a node below it. */

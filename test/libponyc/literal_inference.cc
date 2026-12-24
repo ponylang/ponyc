@@ -1077,7 +1077,10 @@ static const char* const discarded_branches[] = {
   "if c then (if d then % else U8(3) end) else 2 end",
   "if c then if d then U8(3) else % end else 2 end",
   "if c then match d | true => % else U8(3) end else 2 end",
-  "if c then while d do U8(3) else % end else 2 end"};
+  "if c then while d do U8(3) else % end else 2 end",
+  "if c then try % then None end else 2 end",
+  "if c then with w = D do % end else 2 end",
+  "if c then % else while d do if c then break 2 end; None else None end end"};
 
 static std::string discarded_branch(const char* control, const char* branch)
 {
@@ -1096,7 +1099,9 @@ static std::string discarded_branch(const char* control, const char* branch)
   return src + s + "\n"
     "    consumed = 0\n"
     "    unassigned = 0\n"
-    "    f = unassigned + assigned\n";
+    "    f = unassigned + assigned\n"
+    "primitive D\n"
+    "  fun dispose() => None\n";
 }
 
 
@@ -1164,10 +1169,521 @@ TEST_F(LiteralTest, DiscardedBranchWithNoValueLeavesOtherBranches)
 }
 
 
+// A program that has `code` where x is a `U8` in the state that `state` names,
+// followed by an unused literal beside an assignment to x.
+static std::string literal_beside_x(const std::string& state,
+  const std::string& code)
+{
+  bool field = state == "field";
+  std::string before = field ? "None" :
+    (state == "consumed") ? "var x: U8 = 0; consume x" : "var x: U8";
+
+  return std::string("class C\n") +
+    (field ? "  var x: U8\n" : "") +
+    "  new create(c: Bool, u: (U8 | None), e: E, o: O ref) =>\n"
+    "    " + before + "\n"
+    "    " + code + "\n"
+    "    if c then x = 1 else 2 end\n"
+    "    x = 3\n"
+    "class O\n"
+    "  var f: Bool = true\n"
+    "  fun ref g(x: Bool): O ref => this\n"
+    "primitive Op\n"
+    "  fun op_and(x: U8): U8 => x\n"
+    "primitive E1\n"
+    "primitive E2\n"
+    "type E is (E1 | E2)\n";
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchWhereVariableMayHaveNoValue)
+{
+  // Some way through each of these leaves x without a value.
+  for(const char* code : {
+    "None",
+    "if c then x = 1 end",
+    "try if c then error end else x = 1 end",
+    "if c and (x = 1; true) then None end",
+    "if c or (x = 1; true) then None end",
+    "match u | let n: U8 => x = n end",
+    "match u | let n: U8 => x = n | None => None end",
+    "match u | let n: U8 => return | let n: None => None end",
+    "match e | E1 => x = 1 | E2 => None end",
+    "while c do x = 1 end",
+    "while true do match u | let n: U8 => x = n; break | None => x = 1; break "
+      "end end",
+    "repeat if c then break end; x = 1 until c end",
+    "repeat None until c and (x = 1; c) end",
+    "try if c then error end; x = 1 end",
+    "try x = 1; if c then error end else None end; consume x"})
+  {
+    for(const char* state : {"unassigned", "consumed", "field"})
+    {
+      // A field can't be consumed on its own, or left unset by a return.
+      if((strcmp(state, "field") == 0) &&
+        ((strstr(code, "consume") != NULL) || (strstr(code, "return") != NULL)))
+        continue;
+
+      SCOPED_TRACE(std::string(state) + ": " + code);
+      TearDown();
+      SetUp();
+
+      TEST_ERRORS_1(literal_beside_x(state, code).c_str(),
+        "Cannot infer type of unused literal");
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchWhereVariableHasValue)
+{
+  // Each of these gives x a value on every path that reaches its end.
+  for(const char* code : {
+    "x = 1",
+    "if c then x = 1 else x = 2 end",
+    "if (x = 1; c) and c then None end",
+    "match u | let n: U8 => x = n else x = 0 end",
+    "match e | E1 => x = 1 | E2 => x = 2 end",
+    "while (x = 1; c) do None end",
+    "repeat if c then x = 1; break end; x = 2 until c end",
+    "repeat if c then x = 1; continue end; x = 2 until c else None end",
+    "repeat x = 1; if c then continue end until c else None end",
+    "repeat if c then x = 1; continue else x = 2; continue end until c else "
+      "None end",
+    "repeat if c then x = 1; continue end; return until c else None end",
+    "try if c then error end; x = 1 else x = 2 end",
+    "try if c then error end then x = 1 end"})
+  {
+    for(const char* state : {"unassigned", "consumed", "field"})
+    {
+      // A return can't leave a field unset.
+      if((strcmp(state, "field") == 0) && (strstr(code, "return") != NULL))
+        continue;
+
+      SCOPED_TRACE(std::string(state) + ": " + code);
+      TearDown();
+      SetUp();
+      DO(test_compile(literal_beside_x(state, code).c_str(), "verify"));
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchTypedBeforeCodeThatRunsFirst)
+{
+  // The arguments run before the receiver, and the value of an assignment
+  // before its target. The compiler types them the other way round.
+  const char* branch = "(if c then x = 1 else 2 end; o)";
+  const char* every = "match u | let n: U8 => x = n | None => x = 0 end; true";
+
+  for(const std::string& code : {
+    std::string(branch) + ".g((" + every + "))",
+    std::string(branch) + ".g((match u | let n: U8 => x = n else x = 0 end; "
+      "true))",
+    std::string(branch) + ".g((Op and (x = 1; U8(1)); true))",
+    std::string(branch) + ".g((x = 1; true))",
+    std::string(branch) + ".f = (" + every + ")",
+    std::string(branch) + ".f = (x = 1; true)",
+    std::string("let p = ") + branch + "~g((" + every + "))"})
+  {
+    SCOPED_TRACE(code);
+    TearDown();
+    SetUp();
+    DO(test_compile(literal_beside_x("unassigned", code).c_str(), "verify"));
+  }
+
+  // These leave x without a value whatever the types are.
+  for(const char* arg : {
+    "true",
+    "match u | let n: U8 => x = n else None end; true",
+    "match u | let n: U8 => None else x = 0 end; true",
+    "match u | let n: U8 => x = n | None => None end; true"})
+  {
+    SCOPED_TRACE(arg);
+    TearDown();
+    SetUp();
+
+    std::string code = std::string(branch) + ".g((" + arg + ")); x = 1";
+    TEST_ERRORS_1(literal_beside_x("unassigned", code).c_str(),
+      "Cannot infer type of unused literal");
+  }
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchBesideEachKindOfNumber)
+{
+  struct { const char* type; const char* number; } cases[] = {
+    {"U8", "2"}, {"U32", "'a'"}, {"F64", "2.5"}, {"F64", "-2.5"},
+    {"U8", "2 + 3"}, {"U8", "(None; 2)"}, {"U8", "(if d then 2 else 3 end)"}};
+
+  for(auto& t : cases)
+  {
+    for(bool ok : {true, false})
+    {
+      SCOPED_TRACE(std::string(t.number) + (ok ? " with" : " without") +
+        " a value");
+      TearDown();
+      SetUp();
+
+      std::string src = std::string(
+        "class C\n"
+        "  fun f(c: Bool, d: Bool) =>\n"
+        "    var x: ") + t.type + (ok ? " = 1" : "") + "\n"
+        "    if c then x = 1 else " + t.number + " end\n"
+        "    x = 1\n";
+
+      if(ok)
+      {
+        DO(test_compile(src.c_str(), "verify"));
+      }
+      else
+      {
+        TEST_ERRORS_1(src.c_str(), "Cannot infer type of unused literal");
+      }
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchWithTupleTargets)
+{
+  // The assignment has a value only when every target has one.
+  struct { const char* branch; const char* literal; bool ok; } cases[] = {
+    {"(a, b) = (1, 1)", "(2, 2)", true},
+    {"(a, x) = (1, 1)", "(2, 2)", false},
+    {"(x, a) = (1, 1)", "(2, 2)", false},
+    {"(a, (b, x)) = (1, (1, 1))", "(2, (2, 2))", false},
+    // The right side runs before the target gets its value.
+    {"a = (consume a) + 1", "2", false},
+    {"f = (consume f) + 1", "2", false},
+    {"o.f = (consume o.f) + 1", "2", false},
+    {"f = 1", "2", true},
+    {"o.f = 1", "2", true},
+    {"a = (b = 1)", "2", true},
+    {"a = (consume b)", "2", true}};
+
+  for(auto& t : cases)
+  {
+    SCOPED_TRACE(t.branch);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "class C\n"
+      "  var f: U8 = 0\n"
+      "  fun ref g(c: Bool, o: C ref) =>\n"
+      "    var x: U8\n"
+      "    var a: U8 = 0\n"
+      "    var b: U8 = 0\n"
+      "    if c then ") + t.branch + " else " + t.literal + " end\n"
+      "    a = 1; b = 1; x = 1\n";
+
+    if(t.ok)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    }
+    else
+    {
+      TEST_ERRORS_1(src.c_str(), "Cannot infer type of unused literal");
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchWithOtherVariableAssignedBefore)
+{
+  // Only an earlier value of the assignment's own targets counts.
+  struct { const char* code; bool ok; } cases[] = {
+    {"f = 1; if c then f = 1 else 2 end", true},
+    {"o.f = 1; if c then f = 1 else 2 end", false},
+    {"g = 1; if c then f = 1 else 2 end", false},
+    {"var y: U8; var z: U8 = 1; if c then y = 1 else 2 end; y = z", false},
+    // A field of the object that a field holds has a value.
+    {"h = H; if c then h.f = 1 else 2 end", true},
+    {"var y: U8; var z: U8; "
+      "if c then y = 1; z = 1 else y = 2; z = 2 end; "
+      "if c then (y, z) = (1, 1) else (2, 2) end", true}};
+
+  for(auto& t : cases)
+  {
+    SCOPED_TRACE(t.code);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "class C\n"
+      "  var f: U8\n"
+      "  var g: U8\n"
+      "  var h: H\n"
+      "  new create(c: Bool, o: C ref) =>\n"
+      "    ") + t.code + "\n"
+      "    f = 3; g = 3; h = H\n"
+      "class H\n"
+      "  var f: U8 = 0\n";
+
+    if(t.ok)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    }
+    else
+    {
+      TEST_ERRORS_1(src.c_str(), "Cannot infer type of unused literal");
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchAfterReturnOfVariable)
+{
+  // Returning k consumes it, because its type can be iso, and the `then` clause
+  // runs after that.
+  for(bool returned : {true, false})
+  {
+    SCOPED_TRACE(returned);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "class iso K\n"
+      "class C\n"
+      "  fun f(c: Bool): (K iso^ | U8) =>\n"
+      "    var k: (K iso | U8) = U8(1)\n"
+      "    try\n"
+      "      if c then error end\n"
+      "      return ") + (returned ? "k" : "U8(1)") + "\n"
+      "    then\n"
+      "      if c then k = U8(1) else 2 end\n"
+      "    end\n"
+      "    U8(1)\n";
+
+    if(returned)
+    {
+      TEST_ERRORS_1(src.c_str(), "Cannot infer type of unused literal");
+    }
+    else
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchAssignsToEarlierPartOfLiteral)
+{
+  // Each capture of a lambda and each field of an object literal has a value
+  // where a later one gets its own, unless something consumed it.
+  struct { const char* code; bool ok; } cases[] = {
+    {"{()(n: U8 = 1, m: U8 = (if c then n = 9 else 2 end; n)) => m}", true},
+    {"{()(n = U8(1), m = (if c then n = 9 else 2 end; n)) => m}", true},
+    {"{()(a, m = (if c then a = 9 else 2 end; a)) => m}", true},
+    {"{()(a, _ = (if c then a = 9 else 2 end; a)) => None}", true},
+    {"{()(n = U8(1), m = {()(n, k = (if c then n = 9 else 2 end; n)) => k})"
+      " => m}", true},
+    {"object var n: U8 = 1 let m: U8 = (if c then n = 9 else 2 end; n) end",
+      true},
+    {"{()(n = U8(1), "
+      "m = (n = (foo(consume n); if c then n = 9 else 2 end; 5); n)) => m}",
+      false}};
+
+  for(auto& t : cases)
+  {
+    SCOPED_TRACE(t.code);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "class C\n"
+      "  fun foo(n: U8) => None\n"
+      "  fun ref f(c: Bool) =>\n"
+      "    var a: U8 = 0\n"
+      "    let l = ") + t.code + "\n"
+      "    None\n";
+
+    if(t.ok)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    }
+    else
+    {
+      TEST_ERRORS_1(src.c_str(), "Cannot infer type of unused literal");
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchReachedInMoreThanOneWay)
+{
+  // A `then` clause runs after the body or the `else` clause, and a `repeat`
+  // condition after the end of the body or a `continue`.
+  const char* branch = "if c then x = 1 else 2 end";
+
+  struct { std::string code; bool ok; } cases[] = {
+    {std::string("try x = 1; if c then error end; x = 2 then ") + branch +
+      " end", true},
+    {std::string("try if c then error end; x = 1 then ") + branch + " end",
+      false},
+    {std::string("try if c then error end else x = 1 then ") + branch + " end",
+      false},
+    {std::string("repeat x = 1; if c then continue end until ") + branch +
+      "; c end", true},
+    {std::string("repeat if c then continue end; x = 1 until ") + branch +
+      "; c end", false},
+    {std::string("repeat if c then x = 1; continue end until ") + branch +
+      "; c end", false}};
+
+  for(auto& t : cases)
+  {
+    SCOPED_TRACE(t.code);
+    TearDown();
+    SetUp();
+
+    std::string src = std::string(
+      "class C\n"
+      "  fun f(c: Bool) =>\n"
+      "    var x: U8\n"
+      "    ") + t.code + "\n"
+      "    x = 1\n";
+
+    if(t.ok)
+    {
+      DO(test_compile(src.c_str(), "verify"));
+    }
+    else
+    {
+      TEST_ERRORS_1(src.c_str(), "Cannot infer type of unused literal");
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchInCodeThatCannotRun)
+{
+  // Nothing runs these clauses, so no way to them leaves x without a value.
+  for(const char* code : {
+    "try None else if c then x = 1 else 2 end end",
+    "if c then repeat return until if c then x = 1 else 2 end; c end end"})
+  {
+    for(const char* state : {"unassigned", "field"})
+    {
+      SCOPED_TRACE(std::string(state) + ": " + code);
+      TearDown();
+      SetUp();
+
+      std::string src = (strcmp(state, "field") == 0) ?
+        std::string("class C\n  var x: U8\n  new create(c: Bool) =>\n    ") :
+        std::string("class C\n  new create(c: Bool) =>\n    var x: U8\n    ");
+      // The verify pass rejects a `try` that has no error.
+      DO(test_compile((src + code + "\n    x = 3\n").c_str(), "expr"));
+    }
+  }
+}
+
+
+TEST_F(LiteralTest, DiscardedBranchInEachKindOfBody)
+{
+  for(bool ok : {true, false})
+  {
+    // x has a value after the first part only if `ok`.
+    std::string code = std::string(ok ? "var x: U8 = 0" : "var x: U8") +
+      "; if c then x = 1 else 2 end; x = 3";
+
+    for(const std::string& src : {
+      "class C\n  fun f(c: Bool) =>\n    " + code + "\n",
+      "actor A\n  be f(c: Bool) =>\n    " + code + "\n",
+      "class C[A: Any #any]\n  fun f[B: Any #any](c: Bool) =>\n    " + code +
+        "\n",
+      "trait T\n  fun f(c: Bool) =>\n    " + code + "\nclass C is T\n",
+      "class C\n  let g: U8 = (let c = true; " + code + "; 1)\n",
+      // The default argument is copied into each call.
+      "class C\n  fun f(c: Bool, g: U8 = (let c' = true; " +
+        std::string(ok ? "var x: U8 = 0" : "var x: U8") +
+        "; if c' then x = 1 else 2 end; x = 3; 1)) => None\n"
+        "  fun h() => f(true); f(false)\n",
+      "class C\n  fun f() =>\n    let l = {(c: Bool) => " + code + "}\n",
+      "class C\n  fun f(c: Bool) =>\n    let l = {()(g: U8 = (" + code +
+        "; 1)) => None}\n",
+      "class C\n  fun f(c: Bool) =>\n"
+        "    let l = object let g: U8 = (" + code + "; 1) end\n",
+      "class C\n  fun f() =>\n"
+        "    let l = object fun f(c: Bool) => " + code + " end\n"})
+    {
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+
+      if(ok)
+      {
+        DO(test_compile(src.c_str(), "verify"));
+      }
+      else
+      {
+        TEST_ERRORS_1(src.c_str(), "Cannot infer type of unused literal");
+      }
+    }
+  }
+}
+
+
+static ast_t* find_first(ast_t* ast, token_id id)
+{
+  if(ast_id(ast) == id)
+    return ast;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    ast_t* found = find_first(child, id);
+
+    if(found != NULL)
+      return found;
+  }
+
+  return NULL;
+}
+
+
+TEST_F(LiteralTest, UnusedAssignmentTypeSaysWhetherThereIsAnOldValue)
+{
+  // Tools read this type (CompileSession.is_sendable in pony_compiler). What
+  // is in the other branch makes no difference.
+  struct { const char* assign; bool has_value; } cases[] = {
+    {"let y: U8 = 1", false},
+    {"_ = U8(1)", false},
+    {"x = 1", false},
+    {"a = 1", true}};
+
+  for(auto& t : cases)
+  {
+    for(const char* control : {"%", "if c then % else None end",
+      "if c then % else U8(2) end"})
+    {
+      std::string code = control;
+      code.replace(code.find('%'), 1, t.assign);
+      SCOPED_TRACE(code);
+      TearDown();
+      SetUp();
+
+      std::string src = "class C\n"
+        "  fun f(c: Bool) =>\n"
+        "    var x: U8\n"
+        "    var a: U8 = 0\n"
+        "    " + code + "\n"
+        "    x = 2\n";
+      DO(test_compile(src.c_str(), "expr"));
+
+      ast_t* body = ast_childidx(lookup_member("C", "f"), 7);
+      ast_t* assign = find_first(ast_childidx(body, 2), TK_ASSIGN);
+      ASSERT_NE((ast_t*)NULL, assign);
+      EXPECT_EQ(t.has_value ? TK_NOMINAL : TK_DONTCARETYPE,
+        ast_id(ast_type(assign)));
+    }
+  }
+}
+
+
 TEST_F(LiteralTest, DiscardedBranchAfterMatchOnEveryValue)
 {
-  // Each of these assigns x on every path. The refer pass can't tell, because
-  // it runs before the types are known.
+  // Each of these assigns x on every path that reaches its end. The cases of
+  // each `match` cover every value.
   for(const char* assign : {
     "match u | let n: U8 => x = n | None => x = 0 end",
     "match u | let n: U8 => x = n | None => return end",
@@ -1178,9 +1694,7 @@ TEST_F(LiteralTest, DiscardedBranchAfterMatchOnEveryValue)
     "if c then match u | let n: U8 => return | None => return end else x = 1 "
       "end",
     "try if c then x = 1 else match u | let n: U8 => error | None => error end "
-      "end else x = 1 end",
-    "while true do match u | let n: U8 => x = n; break | None => x = 1; break "
-      "end end"})
+      "end else x = 1 end"})
   {
     for(const char* state : {"var x: U8\n", "var x: U8 = 0; consume x\n",
       ""})

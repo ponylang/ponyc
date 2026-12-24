@@ -90,8 +90,7 @@ primitive PassTraits
 
 primitive PassRefer
   """
-  Resolves references via symbol tables and tracks
-  consume and assignment ordering.
+  Resolves references via symbol tables.
   """
   fun apply(): I32 => 9
 

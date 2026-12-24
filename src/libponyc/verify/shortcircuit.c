@@ -324,6 +324,18 @@ typedef struct sc_owner_t
   size_t cap;
 } sc_owner_t;
 
+// What a query from the expr pass checks for at its node.
+typedef enum sc_query_t
+{
+  SC_QUERY_NONE,
+  // Some field has no value (flow_this_incomplete).
+  SC_QUERY_INCOMPLETE,
+  // The local or `this` is consumed (flow_maybe_consumed).
+  SC_QUERY_CONSUMED,
+  // Some target of the assignment has no value (flow_has_previous_value).
+  SC_QUERY_NO_VALUE
+} sc_query_t;
+
 typedef struct sc_ctx_t
 {
   pass_opt_t* opt;
@@ -392,18 +404,23 @@ typedef struct sc_ctx_t
   size_t owner_count;
   size_t owner_cap;
   size_t owned_key_count;
-  // The `this` that a query from the expr pass is about (flow_this_incomplete),
-  // or NULL when the walk isn't a query. A query doesn't check the code that
-  // runs while a field is consumed: it can be in a method that isn't typed yet.
-  ast_t* query_this;
-  // The outermost `then` clause or repeat condition around query_this, or NULL.
+  // What a query from the expr pass checks for. A query doesn't check the code
+  // that runs while a field is consumed: it can be in a method that isn't typed
+  // yet.
+  sc_query_t query;
+  // The `this`, local reference or assignment that the query is about, or NULL
+  // when the walk isn't a query.
+  ast_t* query_node;
+  // The method body or default argument that a query starts from.
+  ast_t* query_root;
+  // The outermost `then` clause or repeat condition around query_node, or NULL.
   // Each way into it is walked on its own, so the walk goes on after it meets
-  // query_this, until sc_leave_query_region.
+  // query_node, until sc_leave_query_region.
   ast_t* query_region;
   // The query has its answer, and the rest of the walk does nothing.
   bool query_done;
-  // Some field can have no value on a way to query_this.
-  bool query_incomplete;
+  // The query found what it checks for on some way to query_node.
+  bool query_found;
 } sc_ctx_t;
 
 static sym_status_t default_status_for_key(ast_t* def, const char* path)
@@ -586,13 +603,6 @@ static bool sc_state_find(const sc_state_t* s, ast_t* def, const char* path,
 
   *out_idx = lo;
   return false;
-}
-
-// Drop every key except the fields of `this`, which have no def and sort first.
-static void sc_state_drop_locals(sc_state_t* s)
-{
-  while((s->count > 0) && (s->entries[s->count - 1].def != NULL))
-    s->count--;
 }
 
 static sym_status_t sc_state_get(const sc_state_t* s, ast_t* def,
@@ -2092,9 +2102,23 @@ static bool sc_has_uninit_var_within(ast_t* scope_ast, ast_t* within_ast)
   return false;
 }
 
+// Whether to check that every `var` declared without a value in the scope of
+// `scope_ast`, in the part `within_ast`, gets one. A query reports nothing, and
+// its state doesn't have every local.
+static bool sc_checks_scope_vars(const sc_ctx_t* ctx, ast_t* scope_ast,
+  ast_t* within_ast)
+{
+  return (ctx->query_node == NULL) && ast_has_scope(scope_ast) &&
+    sc_has_uninit_var_within(scope_ast, within_ast);
+}
+
 static bool sc_check_scope_vars_defined_within(sc_ctx_t* ctx, ast_t* scope_ast,
   ast_t* within_ast, const sc_state_t* state)
 {
+  // See sc_checks_scope_vars.
+  if(ctx->query_node != NULL)
+    return true;
+
   symtab_t* symtab = ast_get_symtab(scope_ast);
 
   if(symtab == NULL)
@@ -2905,10 +2929,8 @@ static bool sc_finish_cleanup_frame(sc_ctx_t* ctx, sc_frame_t* saved,
   {
     if(saved->kind == SC_FRAME_DISPOSING)
     {
-      // Match pass/refer.c (refer_seq + refer_disposing_block): on an
-      // all-jumping `with` block, propagate direct top-level consumes from
-      // `body` without promoting top-level definitions; diverging drops direct
-      // top-level consumes or leaks definitions from `body`.
+      // A consume in the body still counts after a `with` that always jumps
+      // away; an assignment doesn't.
       sc_state_t cons_only = sc_state_empty(false);
       bool has_cons_only = false;
 
@@ -2952,9 +2974,8 @@ static bool sc_finish_cleanup_frame(sc_ctx_t* ctx, sc_frame_t* saved,
     }
     else
     {
-      // Match pass/refer.c (refer_try_statuses): jumping paths carry crossed
-      // `then` effects to their targets, not into the post-`try` normal state;
-      // diverging leaks jump consumes or definitions past an all-jumping `try`.
+      // A path that jumps takes the effects of the `then` clauses that it
+      // leaves to its target, not to the code after the `try`.
       if(!any_jump && !sc_is_noop_clause(cleanup))
       {
         if(!sc_walk_dead_clause(ctx, cleanup, fallback))
@@ -3007,7 +3028,7 @@ static bool sc_check_this_use(sc_ctx_t* ctx, ast_t* ast,
     return false;
   }
 
-  if((ctx->query_this != NULL) || !ctx->is_constructor || ctx->in_dead_code ||
+  if((ctx->query_node != NULL) || !ctx->is_constructor || ctx->in_dead_code ||
     sc_all_fields_defined(ctx, state))
     return true;
 
@@ -3225,13 +3246,99 @@ static bool sc_set_being_written(sc_ctx_t* ctx, ast_t* assign, ast_t* def,
 }
 
 // Whether `ast` has no record that the expr pass finished with it. A query can
-// meet such a node where the expr pass types `this` before code that runs
-// earlier (flow_this_incomplete), or after a type error. The expr pass makes no
-// record on a call that it builds itself.
+// meet such a node where the expr pass types the query's node before code that
+// runs earlier (flow_this_incomplete), or after a type error. The expr pass
+// makes no record on a call that it builds itself.
 static bool sc_is_untyped(const sc_ctx_t* ctx, ast_t* ast)
 {
-  return (ctx->query_this != NULL) &&
+  return (ctx->query_node != NULL) &&
     ((pass_id)ast_checkflag(ast, AST_FLAG_PASS_MASK) < PASS_EXPR);
+}
+
+// Whether a query treats the untyped `ast` as code that can skip a part: the
+// right operand of an `and` or `or`, or every case of a match without an else
+// clause. The query for an assignment doesn't, because that could reject a
+// valid program. The other queries do.
+static bool sc_untyped_can_skip(const sc_ctx_t* ctx, ast_t* ast)
+{
+  return (ctx->query != SC_QUERY_NO_VALUE) && sc_is_untyped(ctx, ast);
+}
+
+// Whether `target`, or a target in it, is the key (def, path).
+static bool sc_is_target(pass_opt_t* opt, ast_t* target, ast_t* def,
+  const char* path)
+{
+  switch(ast_id(target))
+  {
+    case TK_VAR:
+    case TK_LET:
+      return target == def;
+
+    case TK_VARREF:
+      return (path == NULL) && ((ast_t*)ast_data(target) == def);
+
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+    {
+      ast_t* root_def = NULL;
+      const char* target_path = NULL;
+      return (path != NULL) &&
+        sc_field_key(opt, target, &root_def, &target_path) &&
+        (root_def == def) && (target_path == path);
+    }
+
+    case TK_SEQ:
+      return (ast_childcount(target) == 1) &&
+        sc_is_target(opt, ast_child(target), def, path);
+
+    case TK_TUPLE:
+      for(ast_t* child = ast_child(target); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(sc_is_target(opt, child, def, path))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+// Drop the keys that make no difference to the query's answer. Every branch
+// copies the state, so extra keys cost time. An assignment needs the keys of
+// its targets. The other queries need the fields of `this`, which have no def,
+// and the local that their node is a reference to.
+static void sc_keep_query_keys(sc_ctx_t* ctx, sc_state_t* s)
+{
+  size_t kept = 0;
+
+  for(size_t i = 0; i < s->count; i++)
+  {
+    ast_t* def = s->entries[i].def;
+    bool keep = (ctx->query == SC_QUERY_NO_VALUE) ?
+      sc_is_target(ctx->opt, ast_child(ctx->query_node), def,
+        s->entries[i].path) :
+      ((def == NULL) || ((ast_id(ctx->query_node) != TK_THIS) &&
+        ((ast_t*)ast_data(ctx->query_node) == def)));
+
+    if(keep)
+      s->entries[kept++] = s->entries[i];
+  }
+
+  s->count = kept;
+}
+
+// If a query is about `assign`, records whether its target, the key (def, path)
+// in `state`, has no value.
+static void sc_query_target(sc_ctx_t* ctx, ast_t* assign,
+  const sc_state_t* state, ast_t* def, const char* path)
+{
+  if((assign == ctx->query_node) && !ctx->in_dead_code &&
+    (sc_state_get(state, def, path) != SYM_DEFINED))
+    ctx->query_found = true;
 }
 
 // Walk `node`, a target or a tuple of targets of `assign`.
@@ -3250,7 +3357,7 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
     case TK_DOT:
     {
       // Only a query meets a target that the expr pass hasn't replaced.
-      pony_assert(ctx->query_this != NULL);
+      pony_assert(ctx->query_node != NULL);
       ast_t* object = ast_child(node);
       sc_walk(ctx, object, state);
 
@@ -3296,6 +3403,7 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
       if(def == NULL)
         return true;
 
+      sc_query_target(ctx, assign, state, def, NULL);
       bool ok = true;
 
       if(need_value)
@@ -3328,6 +3436,9 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
 
       if(!state->jumps_away)
       {
+        if(keyed)
+          sc_query_target(ctx, assign, state, root_def, path);
+
         if(keyed && need_value)
           value_ok = sc_check_target_value(ctx, node, ast_childidx(node, 1),
             state, root_def, path);
@@ -3797,7 +3908,7 @@ static void sc_own_key(sc_ctx_t* ctx, const sc_state_t* state, ast_t* consume,
 {
   // A query doesn't make the checks that use the owned keys. It can also walk
   // an assignment whose consume has a type but whose target has an error.
-  if((ctx->query_this != NULL) || !sc_is_live(ctx, state))
+  if((ctx->query_node != NULL) || !sc_is_live(ctx, state))
     return;
 
   ast_t* assign = sc_paired_assign(ctx, consume);
@@ -4629,9 +4740,9 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   bool is_infix = ast_has_annotation(ast, INFIX_BINOP_ANNOTATION,
     ctx->opt->strtab);
 
-  // Bool's `and` and `or` can skip their right operand. This call has no type
-  // yet, so treat every `and` and `or` as Bool's.
-  if(is_infix && (ast_id(lhs) == TK_DOT) && sc_is_untyped(ctx, ast))
+  // Bool's `and` and `or` can skip their right operand. This call may have no
+  // type yet.
+  if(is_infix && (ast_id(lhs) == TK_DOT) && sc_untyped_can_skip(ctx, ast))
     is_short_circuit = can_short_circuit(ast_name(ast_childidx(lhs, 1)));
 
   // In a query, the expression that is called may not be a method reference.
@@ -4662,12 +4773,11 @@ static bool sc_walk_call(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
   bool ok = true;
 
-  // Call evaluation order must match pass/refer.c (refer_pre_call) and
-  // codegen/gencall.c (gen_call_maybe_narrow and special_case_operator): infix
-  // binary operators evaluate the receiver before the right operand; all other
-  // calls evaluate arguments in written order before the receiver. If these
-  // disagree, codegen can read a variable before it is assigned or after it is
-  // consumed.
+  // Call evaluation order must match codegen/gencall.c (gen_call_maybe_narrow
+  // and special_case_operator): infix binary operators evaluate the receiver
+  // before the right operand; all other calls evaluate arguments in written
+  // order before the receiver. If these disagree, codegen can read a variable
+  // before it is assigned or after it is consumed.
   if(is_short_circuit)
   {
     // The method is Bool's, so the call can't use a consumed field. In a query
@@ -4844,11 +4954,11 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
         AST_GET_CHILDREN(the_case, pattern, guard, body);
         sc_state_t cs = sc_state_clone(&fallthrough);
         bool case_ok = true;
-        bool track_case_vars = ast_has_scope(the_case) &&
-          (((ast_id(pattern) != TK_NONE) &&
-            sc_has_uninit_var_within(the_case, pattern)) ||
+        bool track_case_vars =
+          ((ast_id(pattern) != TK_NONE) &&
+            sc_checks_scope_vars(ctx, the_case, pattern)) ||
           ((ast_id(body) != TK_NONE) &&
-            sc_has_uninit_var_within(the_case, body)));
+            sc_checks_scope_vars(ctx, the_case, body));
 
         if(track_case_vars)
           sc_push_var_scope_frame(ctx, the_case, NULL);
@@ -4869,7 +4979,7 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
         bool has_after_guard = false;
 
         if(!cs.jumps_away && (ast_id(guard) != TK_NONE) &&
-          ast_has_scope(the_case) && sc_has_uninit_var_within(the_case, guard))
+          sc_checks_scope_vars(ctx, the_case, guard))
         {
           after_guard = sc_state_clone(&cs);
           has_after_guard = true;
@@ -4931,8 +5041,12 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
       }
     }
 
-    // An untyped match may not be exhaustive.
-    if(sc_is_untyped(ctx, ast) || match_has_else_path(ast))
+    // An untyped match without an else clause may not be exhaustive.
+    bool has_else = sc_is_untyped(ctx, ast) ?
+      ((ast_id(else_clause) != TK_NONE) || sc_untyped_can_skip(ctx, ast)) :
+      match_has_else_path(ast);
+
+    if(has_else)
     {
       sc_state_t es = sc_state_clone(&fallthrough);
 
@@ -4966,12 +5080,43 @@ static bool sc_walk_match(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 }
 
 // Call it when every way into `region` is walked, except those of a loop's
-// later trips. A later trip can't have fewer fields with a value, unless a loop
-// leaves a field consumed, which is an error.
+// later trips. A later trip can't find a variable without a value that the
+// first one didn't, unless a loop leaves one consumed, which is an error.
 static void sc_leave_query_region(sc_ctx_t* ctx, ast_t* region)
 {
   if(ctx->query_region == region)
     ctx->query_done = true;
+}
+
+// Call it where the walk reaches query_node. `found` is what the query finds
+// there.
+static void sc_meet_query_node(sc_ctx_t* ctx, sc_state_t* state, bool found)
+{
+  if(found && !ctx->in_dead_code)
+    ctx->query_found = true;
+
+  // Another way into the region can't undo what the query found.
+  if((ctx->query_region == NULL) || ctx->query_found)
+    ctx->query_done = true;
+
+  // What follows the node on this path can't change the answer.
+  state->jumps_away = true;
+}
+
+// Whether a query finds what it checks for at query_node, a `this` or a
+// reference to a local.
+static bool sc_query_node_found(sc_ctx_t* ctx, const sc_state_t* state)
+{
+  if(ctx->query == SC_QUERY_INCOMPLETE)
+    return !sc_all_fields_defined(ctx, state);
+
+  pony_assert(ctx->query == SC_QUERY_CONSUMED);
+
+  if(ast_id(ctx->query_node) == TK_THIS)
+    return sym_status_is_consumed(state->this_status);
+
+  return sym_status_is_consumed(
+    sc_state_get(state, (ast_t*)ast_data(ctx->query_node), NULL));
 }
 
 static bool sc_walk_try(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
@@ -5290,7 +5435,7 @@ static bool sc_walk_while(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   AST_GET_CHILDREN(ast, cond, body, else_clause);
   bool ok = true;
 
-  bool track_vars = ast_has_scope(ast) && sc_has_uninit_var_within(ast, ast);
+  bool track_vars = sc_checks_scope_vars(ctx, ast, ast);
 
   if(track_vars)
     sc_push_var_scope_frame(ctx, ast, NULL);
@@ -5518,7 +5663,7 @@ static bool sc_walk_local(sc_ctx_t* ctx, ast_t* ref, sc_state_t* state,
 // meets one: before the replacement, or where a type error prevented it.
 static void sc_walk_unlowered(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 {
-  pony_assert(ctx->query_this != NULL);
+  pony_assert(ctx->query_node != NULL);
 
   switch(ast_id(ast))
   {
@@ -5537,10 +5682,16 @@ static void sc_walk_unlowered(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
     case TK_LAMBDA:
     case TK_BARELAMBDA:
-      // Only the capture values run where the lambda is written.
+      // Only the capture values run where the lambda is written. Each one can
+      // use the captures before it.
       for(ast_t* c = ast_child(ast_childidx(ast, 4)); c != NULL;
         c = ast_sibling(c))
+      {
         sc_walk(ctx, ast_childidx(c, 2), state);
+
+        if(!state->jumps_away)
+          sc_state_set(state, c, NULL, SYM_DEFINED);
+      }
       break;
 
     case TK_OBJECT:
@@ -5580,20 +5731,13 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
   if((ast == NULL) || state->jumps_away)
     return true;
 
-  if(ast_has_annotation(ast, COPIED_DEFAULT_ANNOTATION, ctx->opt->strtab))
+  if((ast != ctx->query_root) &&
+    ast_has_annotation(ast, COPIED_DEFAULT_ANNOTATION, ctx->opt->strtab))
     return true;
 
-  if(ast == ctx->query_this)
+  if((ast == ctx->query_node) && (ctx->query != SC_QUERY_NO_VALUE))
   {
-    if(!ctx->in_dead_code && !sc_all_fields_defined(ctx, state))
-      ctx->query_incomplete = true;
-
-    // Another way into the region can't make an incomplete `this` complete.
-    if((ctx->query_region == NULL) || ctx->query_incomplete)
-      ctx->query_done = true;
-
-    // What follows `this` on this path can't change the answer.
-    state->jumps_away = true;
+    sc_meet_query_node(ctx, state, sc_query_node_found(ctx, state));
     return true;
   }
 
@@ -5736,12 +5880,20 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
     case TK_ASSIGN:
     {
-      // Evaluate RHS before LHS, matching pass/refer.c (refer_pre_assign): if
-      // the two orders differ, consume and definite-assignment tracking go
-      // wrong.
+      // The right side runs before the targets, and the targets run left to
+      // right, as in codegen/genoperator.c (gen_assign and assign_tuple). If
+      // the orders differ, codegen can read a variable before it is assigned or
+      // after it is consumed.
       AST_GET_CHILDREN(ast, left, right);
       sc_preregister_assign_decls(ctx, left, state);
       bool ok = sc_walk(ctx, right, state);
+
+      if((ast == ctx->query_node) && !state->jumps_away)
+      {
+        sc_walk_assign_lhs(ctx, ast, left, false, state);
+        sc_meet_query_node(ctx, state, ctx->query_found);
+        return true;
+      }
 
       if(!state->jumps_away &&
         !sc_walk_assign_lhs(ctx, ast, left, is_result_needed(ast, ctx->opt),
@@ -5859,8 +6011,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     case TK_SEQ:
     {
       bool ok = true;
-      bool track_vars = ast_has_scope(ast) &&
-        sc_has_uninit_var_within(ast, ast);
+      bool track_vars = sc_checks_scope_vars(ctx, ast, ast);
 
       if(track_vars)
         sc_push_var_scope_frame(ctx, ast, NULL);
@@ -5873,6 +6024,9 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
 
         if(state->jumps_away)
           break;
+
+        if(ctx->query_node != NULL)
+          sc_keep_query_keys(ctx, state);
       }
 
       return sc_finish_var_scope(ctx, ast, NULL, track_vars, state, ok);
@@ -5881,8 +6035,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     case TK_IF:
     {
       AST_GET_CHILDREN(ast, cond, then_clause, else_clause);
-      bool track_vars = ast_has_scope(ast) &&
-        sc_has_uninit_var_within(ast, ast);
+      bool track_vars = sc_checks_scope_vars(ctx, ast, ast);
 
       if(track_vars)
         sc_push_var_scope_frame(ctx, ast, NULL);
@@ -6043,57 +6196,85 @@ static sc_state_t sc_begin_method(sc_ctx_t* ctx, pass_opt_t* opt,
   return state;
 }
 
-bool flow_this_incomplete(pass_opt_t* opt, ast_t* this_node)
+// Set up `ctx` for a walk of a default argument, and return the state at its
+// start.
+static sc_state_t sc_begin_default_arg(sc_ctx_t* ctx, pass_opt_t* opt)
 {
+  memset(ctx, 0, sizeof(sc_ctx_t));
+  ctx->opt = opt;
+  return sc_state_empty(true);
+}
+
+// Whether `ast` is where a query's walk starts: the body of a method, a default
+// argument, or a copy of one in a call.
+static bool sc_is_walk_root(pass_opt_t* opt, ast_t* ast)
+{
+  if(ast_has_annotation(ast, COPIED_DEFAULT_ANNOTATION, opt->strtab))
+    return true;
+
+  ast_t* parent = ast_parent(ast);
+  pony_assert(parent != NULL);
+
+  switch(ast_id(parent))
+  {
+    case TK_PARAM:
+    case TK_NEW:
+    case TK_BE:
+    case TK_FUN:
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+// Walk the code that runs before `node`, and return whether `query` finds what
+// it checks for on some way to `node`. False where nothing can run `node`.
+static bool sc_run_query(pass_opt_t* opt, ast_t* node, sc_query_t query)
+{
+  ast_t* root = node;
+  // The child of `root` that holds `node`, or `root` itself.
+  ast_t* statement = node;
+  ast_t* region = NULL;
+
+  while(!sc_is_walk_root(opt, root))
+  {
+    ast_t* parent = ast_parent(root);
+    token_id id = ast_id(parent);
+
+    if((((id == TK_TRY) || (id == TK_TRY_NO_CHECK)) &&
+      (ast_childidx(parent, 2) == root)) ||
+      ((id == TK_REPEAT) && (ast_childidx(parent, 1) == root)))
+      region = root;
+
+    statement = root;
+    root = parent;
+  }
+
   ast_t* method = opt->check.frame->method;
   pony_assert(method != NULL);
-  pony_assert(ast_id(this_node) == TK_THIS);
-
-  if(ast_id(method) != TK_NEW)
-    return false;
-
   sc_ctx_t ctx;
-  sc_state_t state = sc_begin_method(&ctx, opt, method);
+  sc_state_t state;
 
-  if(ctx.field_count > 0)
+  if(ast_childidx(method, 7) == root)
+    state = sc_begin_method(&ctx, opt, method);
+  else
+    state = sc_begin_default_arg(&ctx, opt);
+
+  ctx.query = query;
+  ctx.query_node = node;
+  ctx.query_root = root;
+  ctx.query_region = region;
+  ctx.quiet = true;
+
+  if(query == SC_QUERY_INCOMPLETE)
   {
-    ast_t* body = ast_childidx(method, 7);
-    pony_assert(ast_id(body) == TK_SEQ);
-    // The statement of the body that holds `this_node`.
-    ast_t* statement = this_node;
-    ctx.query_this = this_node;
-
-    for(ast_t* n = this_node; n != body; n = ast_parent(n))
-    {
-      ast_t* parent = ast_parent(n);
-      pony_assert(parent != NULL);
-      statement = n;
-
-      switch(ast_id(parent))
-      {
-        case TK_TRY:
-        case TK_TRY_NO_CHECK:
-          if(ast_childidx(parent, 2) == n)
-            ctx.query_region = n;
-          break;
-
-        case TK_REPEAT:
-          if(ast_childidx(parent, 1) == n)
-            ctx.query_region = n;
-          break;
-
-        default: {}
-      }
-    }
-
-    ctx.quiet = true;
-
     // A field that has a value after a statement has one after each later
     // statement: a statement that leaves a field consumed is an error. So once
     // they all have one, the walk can go straight to `statement`.
     size_t defined = 0;
 
-    for(ast_t* child = ast_child(body); child != statement;
+    for(ast_t* child = ast_child(root); child != statement;
       child = ast_sibling(child))
     {
       while((defined < ctx.field_count) && (sc_state_get(&state, NULL,
@@ -6104,17 +6285,230 @@ bool flow_this_incomplete(pass_opt_t* opt, ast_t* this_node)
         break;
 
       sc_walk(&ctx, child, &state);
-      // The answer doesn't depend on a local, and each branch copies the state.
-      sc_state_drop_locals(&state);
+      sc_keep_query_keys(&ctx, &state);
     }
 
     sc_walk(&ctx, statement, &state);
   }
+  else
+  {
+    sc_keep_query_keys(&ctx, &state);
+    sc_walk(&ctx, root, &state);
+  }
 
-  bool incomplete = ctx.query_incomplete;
+  bool found = ctx.query_found;
   sc_ctx_free(&ctx);
   sc_state_free(&state);
-  return incomplete;
+  return found;
+}
+
+bool flow_this_incomplete(pass_opt_t* opt, ast_t* this_node)
+{
+  pony_assert(ast_id(this_node) == TK_THIS);
+
+  return (ast_id(opt->check.frame->method) == TK_NEW) &&
+    sc_run_query(opt, this_node, SC_QUERY_INCOMPLETE);
+}
+
+bool flow_maybe_consumed(pass_opt_t* opt, ast_t* ref)
+{
+  switch(ast_id(ref))
+  {
+    case TK_THIS:
+    case TK_VARREF:
+    case TK_LETREF:
+    case TK_PARAMREF:
+      return sc_run_query(opt, ref, SC_QUERY_CONSUMED);
+
+    default:
+      pony_assert(0);
+      return false;
+  }
+}
+
+// Whether `target`, or a target in it, is a `let`, a `var` or `_`.
+static bool sc_declares_target(ast_t* target)
+{
+  switch(ast_id(target))
+  {
+    case TK_LET:
+    case TK_VAR:
+    case TK_DONTCARE:
+    case TK_DONTCAREREF:
+      return true;
+
+    case TK_SEQ:
+      return (ast_childcount(target) == 1) &&
+        sc_declares_target(ast_child(target));
+
+    case TK_TUPLE:
+      for(ast_t* child = ast_child(target); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(sc_declares_target(child))
+          return true;
+      }
+
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+// Whether it is clear without a walk that the key (def, path) is assigned to
+// wherever `ast` ends without jumping away.
+static bool sc_clearly_assigns(pass_opt_t* opt, ast_t* ast, ast_t* def,
+  const char* path)
+{
+  if(ast_checkflag(ast, AST_FLAG_JUMPS_AWAY))
+    return true;
+
+  switch(ast_id(ast))
+  {
+    case TK_ASSIGN:
+      return sc_is_target(opt, ast_child(ast), def, path);
+
+    case TK_SEQ:
+      for(ast_t* child = ast_child(ast); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(sc_clearly_assigns(opt, child, def, path))
+          return true;
+      }
+
+      return false;
+
+    case TK_IF:
+    case TK_IFDEF:
+    {
+      AST_GET_CHILDREN(ast, cond, then_clause, else_clause);
+      return sc_clearly_assigns(opt, else_clause, def, path) &&
+        sc_clearly_assigns(opt, then_clause, def, path);
+    }
+
+    case TK_TRY:
+    case TK_TRY_NO_CHECK:
+    {
+      AST_GET_CHILDREN(ast, body, else_clause);
+      return sc_clearly_assigns(opt, else_clause, def, path) &&
+        sc_clearly_assigns(opt, body, def, path);
+    }
+
+    case TK_MATCH:
+    {
+      AST_GET_CHILDREN(ast, operand, cases, else_clause);
+
+      // An untyped match without an else clause may not be exhaustive.
+      if((ast_id(else_clause) == TK_NONE) ?
+        ((pass_id)ast_checkflag(ast, AST_FLAG_PASS_MASK) < PASS_EXPR) :
+        !sc_clearly_assigns(opt, else_clause, def, path))
+        return false;
+
+      for(ast_t* the_case = ast_child(cases); the_case != NULL;
+        the_case = ast_sibling(the_case))
+      {
+        if(!sc_clearly_assigns(opt, ast_childidx(the_case, 2), def, path))
+          return false;
+      }
+
+      return true;
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Whether a sequence around `node` clearly assigns to the key (def, path) in a
+// statement before the one that holds `node`.
+static bool sc_assigned_before(pass_opt_t* opt, ast_t* node, ast_t* def,
+  const char* path)
+{
+  while(!sc_is_walk_root(opt, node))
+  {
+    ast_t* parent = ast_parent(node);
+
+    if(ast_id(parent) == TK_SEQ)
+    {
+      for(ast_t* p = ast_child(parent); p != node; p = ast_sibling(p))
+      {
+        if(sc_clearly_assigns(opt, p, def, path))
+          return true;
+      }
+    }
+
+    node = parent;
+  }
+
+  return false;
+}
+
+// Whether it is clear without a walk that every target in `target`, the left
+// side of `assign`, has a value. Nothing may consume the target. If it can
+// start without a value, a statement that always runs first must assign to it.
+static bool sc_clearly_has_value(pass_opt_t* opt, ast_t* assign, ast_t* target)
+{
+  switch(ast_id(target))
+  {
+    case TK_SEQ:
+      return (ast_childcount(target) == 1) &&
+        sc_clearly_has_value(opt, assign, ast_child(target));
+
+    case TK_TUPLE:
+      for(ast_t* child = ast_child(target); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!sc_clearly_has_value(opt, assign, child))
+          return false;
+      }
+
+      return true;
+
+    case TK_VARREF:
+    {
+      ast_t* def = (ast_t*)ast_data(target);
+      return (def != NULL) && !ast_checkflag(def, AST_FLAG_CONSUMED) &&
+        sc_assigned_before(opt, assign, def, NULL);
+    }
+
+    case TK_FVARREF:
+    case TK_FLETREF:
+    case TK_EMBEDREF:
+    {
+      ast_t* def = NULL;
+      const char* path = NULL;
+
+      if(!sc_field_key(opt, target, &def, &path))
+        return true;
+
+      ast_t* method = opt->check.frame->method;
+
+      if(ast_checkflag((def != NULL) ? def : method, AST_FLAG_CONSUMED))
+        return false;
+
+      // Only a field of a constructor's `this` starts without a value.
+      return (def != NULL) || (ast_id(method) != TK_NEW) ||
+        sc_assigned_before(opt, assign, def, path);
+    }
+
+    default:
+      return false;
+  }
+}
+
+bool flow_has_previous_value(pass_opt_t* opt, ast_t* assign)
+{
+  pony_assert(ast_id(assign) == TK_ASSIGN);
+  ast_t* left = ast_child(assign);
+
+  if(sc_declares_target(left))
+    return false;
+
+  // A walk for each assignment would make the time to check a long method
+  // quadratic.
+  return sc_clearly_has_value(opt, assign, left) ||
+    !sc_run_query(opt, assign, SC_QUERY_NO_VALUE);
 }
 
 bool verify_short_circuit_fun(pass_opt_t* opt, ast_t* ast)
@@ -6168,10 +6562,7 @@ bool verify_short_circuit_param(pass_opt_t* opt, ast_t* def_arg)
     return true;
 
   sc_ctx_t ctx;
-  memset(&ctx, 0, sizeof(ctx));
-  ctx.opt = opt;
-
-  sc_state_t state = sc_state_empty(true);
+  sc_state_t state = sc_begin_default_arg(&ctx, opt);
   bool ok = sc_walk(&ctx, def_arg, &state);
 
   pony_assert(ctx.frame_count == 0);

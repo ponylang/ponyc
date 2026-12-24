@@ -140,13 +140,6 @@ the symbol table and converting to an appropriate node type.
 
 Attaches a link to the definition (as ast_data) for all resolved nodes.
 
-Tracks whether each variable, field and `this` has a value or is consumed, only
-to set flags: AST_FLAG_MAYBE_CONSUMED on a local, a parameter or a `this` that
-may be consumed, and AST_FLAG_NO_PREVIOUS_VALUE on an assignment to something
-that has no value. The completeness pass reports the use of a variable or field
-without a value, and of a consumed one. The verify pass reports the use of a
-local inside its own initialiser.
-
 Mutates the AST extensively, including setting AST_FLAG_JUMPS_AWAY flags on AST
 nodes, as appropriate.
 
@@ -158,7 +151,10 @@ Also performs some "sugar" replacements that require knowledge of types.
 
 In a constructor, `this` is a `tag` where some field may have no value, except
 on the left side of a field access. The completeness pass's walk computes where
-that is (flow_this_incomplete).
+that is (flow_this_incomplete). It also computes whether an assignment whose
+result isn't used has an old value to take its type from
+(flow_has_previous_value), and whether a value in a type error may already be
+consumed (flow_maybe_consumed).
 
 Mutates the AST extensively.
 
@@ -191,7 +187,8 @@ Does not mutate the AST.
 
 Perform various checks that are not required for type resolution, and are not
 intrinsically related to the work done in the expression type check pass.
-These checks may or may not require types to be resolved.
+These checks may or may not require types to be resolved. One of them reports
+the use of a local inside its own initialiser.
 
 Does not mutate the structure of the AST, but may set and use flags. On an
 attached body, it records the flags and runs only the checks that depend on

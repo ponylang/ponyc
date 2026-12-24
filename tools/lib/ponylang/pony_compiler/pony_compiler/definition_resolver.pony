@@ -95,7 +95,6 @@ primitive DefinitionResolver
         if receiver.id() == TokenIds.tk_this() then
           // the definition is set in function
           // refer_this_dot in libponyc
-          // file=refer.c line=607
           _data_ast(ast)
         else
           let method = receiver.sibling() as AST
