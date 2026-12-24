@@ -1,0 +1,13 @@
+one case: impl
+union: impl other
+tuple: impl1
+tuple in a union: impl2
+as: impl
+call: impl impl
+eq: equal not equal
+tuple value: equal not equal
+intersection: impl
+special: 7impl 8impl
+bound: none 3
+plain: turn other
+convert: turn

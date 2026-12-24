@@ -188,11 +188,12 @@ DECLARE_HASHMAP(alias_renames_map, alias_renames_map_t, alias_renames_entry_t);
 DEFINE_HASHMAP(alias_renames_map, alias_renames_map_t, alias_renames_entry_t,
   alias_renames_hash, alias_renames_cmp, alias_renames_free);
 
-// A method type parameter and its one renamed copy.
+// A copy of a type parameter, and its position among all the copies.
 typedef struct alpha_typeparam_t
 {
   ast_t* typeparam;
   ast_t* alpha;
+  size_t index;
   struct alpha_typeparam_t* next;
 } alpha_typeparam_t;
 
@@ -206,10 +207,49 @@ static bool alpha_origin_cmp(alpha_typeparam_t* a, alpha_typeparam_t* b)
   return a->alpha == b->alpha;
 }
 
-// The renamed copies by their address. The list of copies owns the entries.
+// The copies by their address. The list of copies owns the entries.
 DECLARE_HASHMAP(alpha_origin_map, alpha_origin_map_t, alpha_typeparam_t);
 DEFINE_HASHMAP(alpha_origin_map, alpha_origin_map_t, alpha_typeparam_t,
   alpha_origin_hash, alpha_origin_cmp, NULL);
+
+// The copies made of the type parameters of one method or type whose
+// constraints have the same hash.
+typedef struct typeparam_copies_entry_t
+{
+  ast_t* typeparam;
+  size_t hash;
+  typeparam_copies_t* copies;
+} typeparam_copies_entry_t;
+
+static size_t typeparam_copies_hash(typeparam_copies_entry_t* e)
+{
+  return ponyint_hash_ptr(e->typeparam) ^ e->hash;
+}
+
+static bool typeparam_copies_cmp(typeparam_copies_entry_t* a,
+  typeparam_copies_entry_t* b)
+{
+  return (a->typeparam == b->typeparam) && (a->hash == b->hash);
+}
+
+static void typeparam_copies_free(typeparam_copies_entry_t* e)
+{
+  while(e->copies != NULL)
+  {
+    typeparam_copies_t* next = e->copies->next;
+    ast_free_unattached(e->copies->typeargs);
+    POOL_FREE(typeparam_copies_t, e->copies);
+    e->copies = next;
+  }
+
+  POOL_FREE(typeparam_copies_entry_t, e);
+}
+
+DECLARE_HASHMAP(typeparam_copies_map, typeparam_copies_map_t,
+  typeparam_copies_entry_t);
+DEFINE_HASHMAP(typeparam_copies_map, typeparam_copies_map_t,
+  typeparam_copies_entry_t, typeparam_copies_hash, typeparam_copies_cmp,
+  typeparam_copies_free);
 
 // An anonymous definition, its name, its origin, and for an object literal, the
 // condition of the `ifdef`s that it's written in. A lookup checks the name too,
@@ -320,9 +360,10 @@ typedef struct program_t
   alias_paths_map_t alias_paths;
   alias_renames_map_t alias_renames;
 
-  // One renamed copy of each method type parameter (reify.c).
+  // The copies of type parameters (reify.c).
   alpha_typeparam_t* alpha_typeparams;
   alpha_origin_map_t alpha_origins;
+  typeparam_copies_map_t typeparam_copies;
 
   // The origins of the anonymous definitions, and the counts that give
   // their ordinals.
@@ -390,6 +431,7 @@ program_t* program_create()
   alias_renames_map_init(&p->alias_renames, 16);
   p->alpha_typeparams = NULL;
   alpha_origin_map_init(&p->alpha_origins, 16);
+  typeparam_copies_map_init(&p->typeparam_copies, 16);
   anon_map_init(&p->anon_keys, 16);
   anon_counts_init(&p->anon_counts, 16);
 
@@ -421,6 +463,7 @@ void program_free(program_t* program)
   alias_paths_map_destroy(&program->alias_paths);
   alias_renames_map_destroy(&program->alias_renames);
 
+  typeparam_copies_map_destroy(&program->typeparam_copies);
   alpha_origin_map_destroy(&program->alpha_origins);
 
   while(program->alpha_typeparams != NULL)
@@ -1368,22 +1411,18 @@ bool program_alias_renames(ast_t* def, size_t* index)
 }
 
 
-ast_t* program_alpha_typeparam(ast_t* typeparam)
+ast_t* program_copy_typeparam(ast_t* typeparam)
 {
   program_t* p = program_of(typeparam);
-
-  for(alpha_typeparam_t* l = p->alpha_typeparams; l != NULL; l = l->next)
-  {
-    if(l->typeparam == typeparam)
-      return l->alpha;
-  }
-
   ast_t* alpha = ast_dup(typeparam);
   ast_setdata(alpha, alpha);
+  ast_set_scope(alpha, ast_nearest(typeparam, TK_PROGRAM));
 
   alpha_typeparam_t* l = POOL_ALLOC(alpha_typeparam_t);
   l->typeparam = typeparam;
   l->alpha = alpha;
+  l->index = (p->alpha_typeparams == NULL) ? 0 :
+    (p->alpha_typeparams->index + 1);
   l->next = p->alpha_typeparams;
   p->alpha_typeparams = l;
   alpha_origin_map_put(&p->alpha_origins, l);
@@ -1391,21 +1430,84 @@ ast_t* program_alpha_typeparam(ast_t* typeparam)
 }
 
 
-ast_t* program_alpha_origin(ast_t* alpha)
+static typeparam_copies_t** copies_link(ast_t* typeparam, size_t hash)
 {
-  // The copy keeps the scope of the type parameter it was copied from, so
-  // the program is above it.
-  ast_t* program = ast_nearest(alpha, TK_PROGRAM);
+  program_t* p = program_of(typeparam);
+  typeparam_copies_entry_t key;
+  key.typeparam = typeparam;
+  key.hash = hash;
+  size_t i = HASHMAP_UNKNOWN;
+  typeparam_copies_entry_t* e = typeparam_copies_map_get(&p->typeparam_copies,
+    &key, &i);
 
-  if(program == NULL)
+  if(e == NULL)
+  {
+    e = POOL_ALLOC(typeparam_copies_entry_t);
+    e->typeparam = typeparam;
+    e->hash = hash;
+    e->copies = NULL;
+    typeparam_copies_map_putindex(&p->typeparam_copies, e, i);
+  }
+
+  return &e->copies;
+}
+
+
+const typeparam_copies_t* program_typeparam_copies(ast_t* typeparam,
+  size_t hash)
+{
+  return *copies_link(typeparam, hash);
+}
+
+
+void program_add_typeparam_copies(ast_t* typeparam, size_t hash,
+  ast_t* typeargs)
+{
+  typeparam_copies_t** link = copies_link(typeparam, hash);
+
+  while(*link != NULL)
+    link = &(*link)->next;
+
+  typeparam_copies_t* c = POOL_ALLOC(typeparam_copies_t);
+  c->typeargs = typeargs;
+  c->next = NULL;
+  *link = c;
+}
+
+
+static alpha_typeparam_t* alpha_entry(ast_t* alpha)
+{
+  // A copy is its own data and has no parent, and its scope is the program. Any
+  // other type parameter can be in a method that isn't attached to a type, and
+  // the scope of that method can be gone. So don't look above it.
+  if((ast_data(alpha) != alpha) || (ast_parent(alpha) != NULL))
+    return NULL;
+
+  ast_t* program = ast_scope_parent(alpha);
+
+  if((program == NULL) || (ast_id(program) != TK_PROGRAM))
     return NULL;
 
   program_t* p = (program_t*)ast_data(program);
   alpha_typeparam_t probe;
   probe.alpha = alpha;
   size_t i = HASHMAP_UNKNOWN;
-  alpha_typeparam_t* l = alpha_origin_map_get(&p->alpha_origins, &probe, &i);
+  return alpha_origin_map_get(&p->alpha_origins, &probe, &i);
+}
+
+
+ast_t* program_alpha_origin(ast_t* alpha)
+{
+  alpha_typeparam_t* l = alpha_entry(alpha);
   return (l == NULL) ? NULL : l->typeparam;
+}
+
+
+size_t program_alpha_index(ast_t* alpha)
+{
+  alpha_typeparam_t* l = alpha_entry(alpha);
+  pony_assert(l != NULL);
+  return l->index;
 }
 
 

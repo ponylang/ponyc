@@ -1,8 +1,10 @@
 #include "type_assume.h"
 #include "viewpoint.h"
 #include "cap.h"
+#include "typeparam.h"
 #include "../ast/ast.h"
 #include "../ast/token.h"
+#include "../pkg/program.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <limits.h>
@@ -53,6 +55,45 @@ static __pony_thread_local assume_stack_t assume_stacks[TYPE_ASSUME_OP_COUNT];
 // Unlike the stack, these entries own copies of their ASTs.
 static __pony_thread_local assume_stack_t proven_stacks[TYPE_ASSUME_OP_COUNT];
 static __pony_thread_local assume_stack_t refuted_stacks[TYPE_ASSUME_OP_COUNT];
+
+
+// The type parameters that the outermost subtype check names, also through
+// their constraints, and the definitions whose constraints were looked at for
+// that. Valid while in_scope_known is set.
+static __pony_thread_local astlist_t* in_scope = NULL;
+static __pony_thread_local astlist_t* in_scope_seen = NULL;
+static __pony_thread_local bool in_scope_known = false;
+
+static void forget_in_scope(void)
+{
+  astlist_free(in_scope);
+  astlist_free(in_scope_seen);
+  in_scope = NULL;
+  in_scope_seen = NULL;
+  in_scope_known = false;
+}
+
+static void add_in_scope(ast_t* type)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) && (ast_data(type) != NULL))
+  {
+    // A guard can give a type parameter another constraint than its root has.
+    ast_t* def = (ast_t*)ast_data(type);
+    ast_t* root = typeparam_root(def);
+
+    if(!astlist_find(in_scope, root))
+      in_scope = astlist_push(in_scope, root);
+
+    if(!astlist_find(in_scope_seen, def))
+    {
+      in_scope_seen = astlist_push(in_scope_seen, def);
+      add_in_scope(ast_childidx(def, 1));
+    }
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    add_in_scope(c);
+}
 
 
 static bool assume_same_type(ast_t* a, ast_t* b, void* env)
@@ -309,10 +350,9 @@ static uint64_t add_key(uint64_t key, uint64_t value)
 }
 
 
-// A number that is equal for two types that are the same for type_assume_same,
-// with or without capabilities. Comparing the keys first saves most of the
-// comparisons with the pairs in the stacks.
-static uint64_t type_key(ast_t* type)
+// `hash_ref` gives the number for a reference to a type parameter.
+static uint64_t type_key_with(ast_t* type, type_assume_hash_ref_t* hash_ref,
+  void* arg)
 {
   if(type == NULL)
     return 0;
@@ -329,7 +369,7 @@ static uint64_t type_key(ast_t* type)
     for(ast_t* part = next_part(type, NULL); part != NULL;
       part = next_part(type, part))
     {
-      uint64_t member = type_key(part);
+      uint64_t member = type_key_with(part, hash_ref, arg);
 
       if(member < least)
         least = member;
@@ -341,14 +381,51 @@ static uint64_t type_key(ast_t* type)
     return add_key(add_key(key, least), greatest);
   }
 
-  if((id == TK_NOMINAL) || (id == TK_TYPEALIASREF) || (id == TK_TYPEPARAMREF))
+  if((id == TK_NOMINAL) || (id == TK_TYPEALIASREF))
     key = add_key(key, (uintptr_t)ast_data(type));
+  else if(id == TK_TYPEPARAMREF)
+    key = add_key(key, hash_ref(type, arg));
 
   for(ast_t* part = next_part(type, NULL); part != NULL;
     part = next_part(type, part))
-    key = add_key(key, type_key(part));
+    key = add_key(key, type_key_with(part, hash_ref, arg));
 
   return key;
+}
+
+
+static uint64_t hash_ref_by_def(ast_t* ref, void* arg)
+{
+  (void)arg;
+  return (uintptr_t)ast_data(ref);
+}
+
+
+uint64_t type_assume_hash(ast_t* type, type_assume_hash_ref_t* hash_ref,
+  void* arg)
+{
+  pony_assert(type != NULL);
+  return type_key_with(type, (hash_ref != NULL) ? hash_ref : hash_ref_by_def,
+    arg);
+}
+
+
+static uint64_t hash_ref_by_source(ast_t* ref, void* arg)
+{
+  (void)arg;
+  ast_t* def = (ast_t*)ast_data(ref);
+  return (def != NULL) ? (uintptr_t)typeparam_source(def) : 0;
+}
+
+
+// A number that is equal for two types that are the same for type_assume_same,
+// with or without capabilities. It's also equal if they name other copies of
+// the same type parameters, because an assumption can answer such a query
+// (is_assumption_instance in subtype.c). Comparing the keys first saves most of
+// the comparisons with the pairs in the stacks.
+static uint64_t type_key(ast_t* type)
+{
+  return type_key_with(type, hash_ref_by_source, NULL);
 }
 
 
@@ -357,6 +434,9 @@ static void push_entry(assume_stack_t* stack, ast_t* a, ast_t* b,
   uint64_t a_key, uint64_t b_key, int tag, int rests_on)
 {
   pony_assert(a != NULL);
+
+  if((stack == &assume_stacks[TYPE_ASSUME_SUBTYPE]) && (stack->len == 0))
+    forget_in_scope();
 
   if(stack->len == stack->cap)
   {
@@ -384,7 +464,8 @@ static void push_entry(assume_stack_t* stack, ast_t* a, ast_t* b,
 
 // Whether `entry` answers the query '(a, b)' made under `tag`. An assumption
 // that `implies` accepts has the same types as the query, apart from their
-// capabilities, so its keys are equal too.
+// capabilities and from which copies of a type parameter they name, so its keys
+// are equal too.
 static bool entry_answers(assume_entry_t* entry, ast_t* a, ast_t* b,
   uint64_t a_key, uint64_t b_key, int tag, type_assume_implies_t implies)
 {
@@ -608,6 +689,41 @@ size_t type_assume_depth(type_assume_op_t op)
 }
 
 
+bool type_assume_outermost(type_assume_op_t op, ast_t** a, ast_t** b)
+{
+  pony_assert(op < TYPE_ASSUME_OP_COUNT);
+
+  if(assume_stacks[op].len == 0)
+    return false;
+
+  *a = assume_stacks[op].entries[0].a;
+  *b = assume_stacks[op].entries[0].b;
+  return true;
+}
+
+
+bool type_assume_in_scope(ast_t* typeparam)
+{
+  if(!in_scope_known)
+  {
+    ast_t* a;
+    ast_t* b;
+
+    if(type_assume_outermost(TYPE_ASSUME_SUBTYPE, &a, &b))
+    {
+      add_in_scope(a);
+
+      if(b != NULL)
+        add_in_scope(b);
+    }
+
+    in_scope_known = true;
+  }
+
+  return astlist_find(in_scope, typeparam) != NULL;
+}
+
+
 // Whether two types have the same definitions: for a type reference, the
 // same definition. All intersections count as having the same definitions:
 // type arguments substituted into an intersection's members can change which
@@ -713,6 +829,49 @@ static void add_parts(parts_t* s, ast_t* type, size_t level)
     add_parts(s, inner, level + 1);
 }
 
+// The number of type parameters that `type` gets to only through the
+// constraints of others. A copy of a type parameter can have an earlier one in
+// its constraint, and that one an earlier one again. So a pair can get larger
+// at each step although its type arguments are always type parameters. One that
+// has only another type parameter as its constraint, as in `[Z: A]`, doesn't
+// count, because such a chain closes.
+static size_t count_bounds(ast_t* type, bool direct, astlist_t** seen)
+{
+  size_t count = 0;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    // What an iftype condition says about a type parameter is in the constraint
+    // of a narrowed one.
+    if((def == NULL) || ((typeparam_root(def) == def) &&
+      (program_alpha_origin(def) == NULL)) || astlist_find(*seen, def))
+      return 0;
+
+    *seen = astlist_push(*seen, def);
+    ast_t* constraint = ast_childidx(def, 1);
+
+    if(!direct && !is_plain_typeparamref(constraint))
+      count = 1;
+
+    return count + count_bounds(constraint, false, seen);
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    count += count_bounds(c, direct, seen);
+
+  return count;
+}
+
+static size_t bounds_size(ast_t* type)
+{
+  astlist_t* seen = NULL;
+  size_t size = count_bounds(type, true, &seen);
+  astlist_free(seen);
+  return size;
+}
+
 static void parts_free(parts_t* s)
 {
   if(s->parts != NULL)
@@ -734,7 +893,8 @@ static size_t type_size(ast_t* type)
 static size_t pair_size(assume_entry_t* entry)
 {
   if(entry->size == 0)
-    entry->size = type_size(entry->a) + type_size(entry->b);
+    entry->size = type_size(entry->a) + type_size(entry->b) +
+      bounds_size(entry->a) + bounds_size(entry->b);
 
   return entry->size;
 }
@@ -793,6 +953,16 @@ static size_t size_without_growth(assume_entry_t* entry)
     pair_size(entry);
 }
 
+// Adds the parts of `type`, and its bounds (bounds_size) as parts that are type
+// parameters.
+static void add_all_parts(parts_t* s, ast_t* type)
+{
+  add_parts(s, type, 0);
+
+  for(size_t i = bounds_size(type); i > 0; i--)
+    add_part(s, NULL, TK_TYPEPARAMREF);
+}
+
 // Whether `large` has every part of `small`.
 static bool parts_within(parts_t* small, parts_t* large)
 {
@@ -813,8 +983,8 @@ static bool has_grown(assume_entry_t* entry, parts_t* a, parts_t* b)
 {
   parts_t entry_a = {NULL, 0, 0, 0, 0};
   parts_t entry_b = {NULL, 0, 0, 0, 0};
-  add_parts(&entry_a, entry->a, 0);
-  add_parts(&entry_b, entry->b, 0);
+  add_all_parts(&entry_a, entry->a);
+  add_all_parts(&entry_b, entry->b);
 
   bool grown = ((entry_a.size + entry_b.size) < (a->size + b->size)) &&
     ((parts_within(&entry_a, a) && parts_within(&entry_b, b)) ||
@@ -875,8 +1045,8 @@ size_t type_assume_growth(type_assume_op_t op, size_t* different,
 
     if(a.size == 0)
     {
-      add_parts(&a, top->a, 0);
-      add_parts(&b, top->b, 0);
+      add_all_parts(&a, top->a);
+      add_all_parts(&b, top->b);
       first = entry;
     }
 
@@ -957,6 +1127,7 @@ type_assume_saved_t type_assume_swap_state(type_assume_op_t op)
   memset(&assume_stacks[op], 0, sizeof(assume_stack_t));
   memset(&proven_stacks[op], 0, sizeof(assume_stack_t));
   memset(&refuted_stacks[op], 0, sizeof(assume_stack_t));
+  forget_in_scope();
   return saved;
 }
 
@@ -980,4 +1151,5 @@ void type_assume_restore_state(type_assume_op_t op, type_assume_saved_t saved)
   refuted_stacks[op].entries = (assume_entry_t*)saved.refuted_entries;
   refuted_stacks[op].len = saved.refuted_len;
   refuted_stacks[op].cap = saved.refuted_cap;
+  forget_in_scope();
 }

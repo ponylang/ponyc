@@ -153,8 +153,8 @@ typedef struct simplified_methodgroup_t
 } simplified_methodgroup_t;
 
 static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
-  ast_t* typeargs, ast_t* super_canonical_tps, simplified_methodgroup_t* out,
-  pass_opt_t* opt);
+  ast_t* typeargs, ast_t* super_canonical_tps, ast_t* other,
+  simplified_methodgroup_t* out, pass_opt_t* opt);
 static void simplified_methodgroup_free(simplified_methodgroup_t* g);
 static void check_simplified_methodgroup_sub(ast_t* sub, ast_t* super,
   ast_t* super_member_id, simplified_methodgroup_t* sub_g,
@@ -474,9 +474,10 @@ static ast_t* counted_reify(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
 }
 
 static ast_t* counted_reify_method_def(ast_t* ast, ast_t* typeparams,
-  ast_t* typeargs, pass_opt_t* opt)
+  ast_t* typeargs, ast_t* other, pass_opt_t* opt)
 {
-  return count_built(reify_method_def(ast, typeparams, typeargs, opt));
+  return count_built(reify_method_def_apart(ast, typeparams, typeargs, other,
+    opt));
 }
 
 static ast_t* counted_unfold(ast_t* type)
@@ -756,7 +757,8 @@ static ast_t* reify_with_super_typeparams(ast_t* sub, ast_t* super,
     ast_childcount(super_typeparams));
 
   ast_t* typeargs = typeargs_naming_typeparams(super_typeparams);
-  ast_t* r_sub = counted_reify_method_def(sub, sub_typeparams, typeargs, opt);
+  ast_t* r_sub = counted_reify_method_def(sub, sub_typeparams, typeargs, NULL,
+    opt);
   ast_free_unattached(typeargs);
   return r_sub;
 }
@@ -1868,8 +1870,8 @@ static isect_provides_t isect_type_provides(ast_t* type,
       subtype_temp_typeparam_enter();
       simplified_methodgroup_t sub_g;
       simplify_reified_methodgroup(sub_raw, ast_childidx(def, 1),
-        ast_childidx(type, 2), method->super_g->owned_canonical_tps, &sub_g,
-        opt);
+        ast_childidx(type, 2), method->super_g->owned_canonical_tps, NULL,
+        &sub_g, opt);
 
       bool definite_fail = false;
       bool exp_fail = false;
@@ -2189,7 +2191,7 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
     // in is_nominal_sub_structural_members.
     simplified_methodgroup_t super_g;
     simplify_reified_methodgroup(super_member, super_typeparams,
-      super_typeargs, NULL, &super_g, opt);
+      super_typeargs, NULL, sub, &super_g, opt);
 
     method.super_member_id = super_member_id;
     method.name = name;
@@ -2778,8 +2780,8 @@ static bool super_tps_narrower(ast_t* sub_tps, ast_t* super_tps,
 }
 
 static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
-  ast_t* typeargs, ast_t* super_canonical_tps, simplified_methodgroup_t* out,
-  pass_opt_t* opt)
+  ast_t* typeargs, ast_t* super_canonical_tps, ast_t* other,
+  simplified_methodgroup_t* out, pass_opt_t* opt)
 {
   memset(out, 0, sizeof(simplified_methodgroup_t));
   out->first_unresolved_spec_idx = SIZE_MAX;
@@ -2792,7 +2794,8 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
   // still have its guard, and this code ignores the guard.
   if(ast_id(raw) != TK_METHODGROUP)
   {
-    ast_t* r_def = counted_reify_method_def(raw, typeparams, typeargs, opt);
+    ast_t* r_def = counted_reify_method_def(raw, typeparams, typeargs, other,
+      opt);
     pony_assert(r_def != NULL);
 
     out->raw_default = r_def;
@@ -2805,7 +2808,7 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
 
   ast_t* orig_def = ast_child(raw);
   ast_t* r_def = counted_reify_method_def(orig_def, typeparams, typeargs,
-    opt);
+    other, opt);
   pony_assert(r_def != NULL);
 
   out->raw_default = r_def;
@@ -2844,7 +2847,8 @@ static void simplify_reified_methodgroup(ast_t* raw, ast_t* typeparams,
 
   for(ast_t* m = first_spec; m != NULL; m = ast_sibling(m))
   {
-    ast_t* r_spec = counted_reify_method_def(m, typeparams, typeargs, opt);
+    ast_t* r_spec = counted_reify_method_def(m, typeparams, typeargs, other,
+      opt);
     pony_assert(r_spec != NULL);
 
     ast_t* r_spec_tps = guard_dup_rebound_typeparams(ast_childidx(r_spec, 2));
@@ -3876,7 +3880,7 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
     // could_overlap can say that two types never overlap when they do.
     simplified_methodgroup_t super_g;
     simplify_reified_methodgroup(super_member, super_typeparams,
-      super_typeargs, NULL, &super_g, opt);
+      super_typeargs, NULL, sub, &super_g, opt);
 
     simplify_status_t sub_st = traits_simplify_member_if_needed(sub_def,
       name, opt);
@@ -3921,7 +3925,7 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
 
     simplified_methodgroup_t sub_g;
     simplify_reified_methodgroup(sub_raw, sub_typeparams, sub_typeargs,
-      super_g.owned_canonical_tps, &sub_g, opt);
+      super_g.owned_canonical_tps, NULL, &sub_g, opt);
 
     bool member_def_fail = false;
     bool member_exp_fail = false;
@@ -5675,7 +5679,17 @@ static bool is_arrow_sub_x_impl(ast_t* sub, ast_t* super,
       return is_x_sub_isect(sub, super, check_cap, errorf, opt);
 
     case TK_TUPLETYPE:
+    {
+      // A type argument can give a type parameter a tuple as its bound. A
+      // viewpoint doesn't change a type parameter that is always val or tag.
+      ast_t* right = ast_childidx(sub, 1);
+
+      if((ast_id(right) == TK_TYPEPARAMREF) && ((type_cap(right) == TK_VAL) ||
+        (type_cap(right) == TK_TAG) || (type_cap(right) == TK_CAP_SHARE)))
+        return is_x_sub_x(right, super, check_cap, errorf, opt);
+
       return is_single_sub_tuple(sub, super, check_cap, errorf, opt);
+    }
 
     case TK_NOMINAL:
       return is_arrow_sub_nominal(sub, super, check_cap, errorf, opt);
@@ -5753,25 +5767,6 @@ static __pony_thread_local size_t non_monotone_floor = 0;
 // appear in subtype queries.
 static __pony_thread_local size_t temp_typeparam_depth = 0;
 
-// Whether the type parameter goes away before the program does. The renamed
-// copies that the program keeps aren't in its tree either
-// (program_alpha_typeparam).
-static bool is_temp_typeparam(ast_t* def)
-{
-  // The program's renamed copy has no parent, and its data is itself. Don't
-  // look up any other temporary one, because the scope above it can be freed
-  // already.
-  if((ast_parent(def) == NULL) && (ast_data(def) == def))
-    return program_alpha_origin(def) == NULL;
-
-  ast_t* top = def;
-
-  while((top != NULL) && (ast_id(top) != TK_PROGRAM))
-    top = ast_parent(top);
-
-  return top == NULL;
-}
-
 static bool type_mentions_temp_typeparam(ast_t* type)
 {
   if(type == NULL)
@@ -5781,7 +5776,7 @@ static bool type_mentions_temp_typeparam(ast_t* type)
   {
     ast_t* def = (ast_t*)ast_data(type);
 
-    if((def != NULL) && is_temp_typeparam(def))
+    if((def != NULL) && typeparam_is_temporary(def))
       return true;
   }
 
@@ -6142,24 +6137,286 @@ static bool is_capless_assumption(ast_t* sub, ast_t* super, pass_opt_t* opt)
   }
 }
 
-// Whether a structure assumption stored_sub <: stored_super answers the
-// query query_sub <: query_super, which has the same tag: the two have the
-// same definitions and exactly the same type arguments, whatever their
-// top-level capabilities (see is_capless_assumption).
+// How many bounds one search for a renaming can try. A search that needs more
+// finds none. That is sound, but it can reject a valid program. A method that
+// rotates its type parameters needs about as many as there are type parameters
+// times steps.
+#define RENAMING_TRIES 2048
+
+// Which type parameter takes the place of which in the types of an assumption.
+typedef struct renamed_t
+{
+  ast_t* from;
+  ast_t* to;
+} renamed_t;
+
+typedef struct renaming_t
+{
+  renamed_t* pairs;
+  size_t count;
+  size_t alloc;
+  size_t tries;
+} renaming_t;
+
+// Record that `to` takes the place of `from`. False if the renaming is then not
+// one-to-one.
+static bool rename_typeparam(renaming_t* r, ast_t* from, ast_t* to)
+{
+  for(size_t i = 0; i < r->count; i++)
+  {
+    if((r->pairs[i].from == from) || (r->pairs[i].to == to))
+      return (r->pairs[i].from == from) && (r->pairs[i].to == to);
+  }
+
+  if(r->count == r->alloc)
+  {
+    size_t alloc = (r->alloc == 0) ? 8 : (r->alloc * 2);
+    r->pairs = (renamed_t*)ponyint_pool_realloc_size(
+      r->alloc * sizeof(renamed_t), alloc * sizeof(renamed_t), r->pairs);
+    r->alloc = alloc;
+  }
+
+  r->pairs[r->count].from = from;
+  r->pairs[r->count].to = to;
+  r->count++;
+  return true;
+}
+
+// Record which type parameter of `query` is at the place of which of `stored`.
+// Only another copy of the same type parameter can take its place. The design
+// guide lets any other one do that. But reach makes the same check with types,
+// and those can't be renamed. Quad[B, C, D, A] is Quad[A, B, C, D] after a
+// renaming, and with four types those two and all the orders between them are
+// different. The type checker would accept a conversion that reach then has too
+// many orders to compare for. So this can reject a valid program.
+//
+// A type parameter that a guard narrowed can't have another in its place.
+static bool find_renaming(ast_t* query, ast_t* stored, renaming_t* r)
+{
+  if((ast_id(stored) == TK_TYPEPARAMREF) && (ast_id(query) == TK_TYPEPARAMREF))
+  {
+    ast_t* q = (ast_t*)ast_data(query);
+    ast_t* s = (ast_t*)ast_data(stored);
+
+    if((q == NULL) || (s == NULL))
+      return q == s;
+
+    if((q != s) && ((typeparam_root(q) != q) || (typeparam_root(s) != s) ||
+      (typeparam_source(q) != typeparam_source(s))))
+      return false;
+
+    return rename_typeparam(r, s, q);
+  }
+
+  ast_t* s = ast_child(stored);
+
+  for(ast_t* q = ast_child(query); q != NULL; q = ast_sibling(q))
+  {
+    if((s == NULL) || !find_renaming(q, s, r))
+      return false;
+
+    s = ast_sibling(s);
+  }
+
+  return s == NULL;
+}
+
+// Whether the renaming puts a type parameter that it already names in the place
+// of another one. That's another order of the same ones, and with type
+// arguments in their place it's another type.
+static bool reorders(renaming_t* r)
+{
+  for(size_t i = 0; i < r->count; i++)
+  {
+    if(r->pairs[i].from == r->pairs[i].to)
+      continue;
+
+    for(size_t j = 0; j < r->count; j++)
+    {
+      if(r->pairs[j].from == r->pairs[i].to)
+        return true;
+    }
+  }
+
+  return false;
+}
+
+static void rename_typeparams(ast_t* type, renaming_t* r)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    for(size_t i = 0; i < r->count; i++)
+    {
+      if(r->pairs[i].from == (ast_t*)ast_data(type))
+      {
+        ast_setdata(type, r->pairs[i].to);
+        break;
+      }
+    }
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    rename_typeparams(c, r);
+}
+
+// Whether `stored` is `query` once renamed. Adds to the renaming what that
+// takes. A type parameter that is in scope can't have another in its place.
+static bool is_renamed(ast_t* query, ast_t* stored, renaming_t* r)
+{
+  size_t mark = r->count;
+
+  if(find_renaming(query, stored, r))
+  {
+    ast_t* renamed = ast_dup(stored);
+    rename_typeparams(renamed, r);
+    bool same = type_assume_same(query, renamed, true);
+    ast_free_unattached(renamed);
+
+    // Finding out what is in scope takes longest, so do it last.
+    for(size_t i = mark; same && (i < r->count); i++)
+    {
+      same = (r->pairs[i].from == r->pairs[i].to) ||
+        (!type_assume_in_scope(r->pairs[i].from) &&
+        !type_assume_in_scope(r->pairs[i].to));
+    }
+
+    if(same)
+      return true;
+  }
+
+  r->count = mark;
+  return false;
+}
+
+static bool keep_typeparams(ast_t* type, renaming_t* r)
+{
+  if((ast_id(type) == TK_TYPEPARAMREF) && (ast_data(type) != NULL) &&
+    !rename_typeparam(r, (ast_t*)ast_data(type), (ast_t*)ast_data(type)))
+    return false;
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if(!keep_typeparams(c, r))
+      return false;
+  }
+
+  return true;
+}
+
+// Whether the renaming keeps what a check can know about the type parameters
+// from the one at `i` on. The rule is **Alpha-equivalence renaming** and
+// **Environment conditions** in design/PONY_LANGUAGE_DESIGN.md. One that stays
+// the same keeps the ones its constraint mentions. One that takes the place of
+// another has the renamed constraint of the other, or is bounded by a type
+// parameter that has it. The guide accepts any constraint that satisfies the
+// other's.
+static bool is_renaming(renaming_t* r, size_t i)
+{
+  if(i == r->count)
+    return true;
+
+  ast_t* from = r->pairs[i].from;
+  ast_t* to = r->pairs[i].to;
+  ast_t* constraint = ast_childidx(from, 1);
+
+  if(from == to)
+  {
+    ast_t* root = typeparam_root(from);
+    return keep_typeparams(constraint, r) && rename_typeparam(r, root, root) &&
+      is_renaming(r, i + 1);
+  }
+
+  // More than one bound can match the constraint. In `[X: Q, Y: X, Z: Y]`, `Z`
+  // is bounded by `Y`, `X` and `Q`, and each can match `Q`. Only a later pair
+  // shows which one fits.
+  ast_t* bound = ast_childidx(to, 1);
+  astlist_t* path = NULL;
+  size_t mark = r->count;
+  bool found = false;
+
+  while(r->tries > 0)
+  {
+    r->tries--;
+    found = is_renamed(bound, constraint, r) && is_renaming(r, i + 1);
+
+    // A type parameter can be bounded by itself through others.
+    if(found || !is_plain_typeparamref(bound) ||
+      astlist_find(path, (ast_t*)ast_data(bound)))
+      break;
+
+    r->count = mark;
+    path = astlist_push(path, (ast_t*)ast_data(bound));
+    bound = ast_childidx((ast_t*)ast_data(bound), 1);
+  }
+
+  astlist_free(path);
+  return found;
+}
+
+// Whether the types of the query can only be the same as the stored ones once
+// type parameters are renamed. This is quick, and most types name none.
+static bool names_other_copies(ast_t* query, ast_t* stored)
+{
+  if((ast_id(stored) == TK_TYPEPARAMREF) && (ast_id(query) == TK_TYPEPARAMREF))
+    return ast_data(query) != ast_data(stored);
+
+  ast_t* s = ast_child(stored);
+
+  for(ast_t* q = ast_child(query); (q != NULL) && (s != NULL);
+    q = ast_sibling(q))
+  {
+    if(names_other_copies(q, s))
+      return true;
+
+    s = ast_sibling(s);
+  }
+
+  return false;
+}
+
+// A check of a pair holds for every type parameter that meets the constraints
+// of the ones the pair names. So it also answers a query that names other
+// copies of those type parameters, if they meet the constraints too.
+static bool is_assumption_instance(ast_t* query_sub, ast_t* query_super,
+  ast_t* stored_sub, ast_t* stored_super)
+{
+  renaming_t r = {NULL, 0, 0, RENAMING_TRIES};
+  bool ok = (names_other_copies(query_sub, stored_sub) ||
+    names_other_copies(query_super, stored_super)) &&
+    is_renamed(query_sub, stored_sub, &r) &&
+    is_renamed(query_super, stored_super, &r) && !reorders(&r) &&
+    is_renaming(&r, 0);
+
+  if(r.pairs != NULL)
+    ponyint_pool_free_size(r.alloc * sizeof(renamed_t), r.pairs);
+
+  return ok;
+}
+
+// Whether the assumption stored_sub <: stored_super answers the query
+// query_sub <: query_super, which has the same tag. The two are the same once
+// is_assumption_instance has renamed type parameters. A structure assumption
+// ignores the top-level capabilities (see is_capless_assumption).
 static bool assumption_implies(ast_t* query_sub, ast_t* query_super,
   ast_t* stored_sub, ast_t* stored_super, int tag)
 {
-  return ((tag & ASSUME_TAG_CAPLESS) != 0) &&
-    (ast_id(query_sub) == TK_NOMINAL) &&
+  if((tag & ASSUME_TAG_CAPLESS) == 0)
+    return is_assumption_instance(query_sub, query_super, stored_sub,
+      stored_super);
+
+  return (ast_id(query_sub) == TK_NOMINAL) &&
     (ast_id(stored_sub) == TK_NOMINAL) &&
     (ast_id(query_super) == TK_NOMINAL) &&
     (ast_id(stored_super) == TK_NOMINAL) &&
     (ast_data(query_sub) == ast_data(stored_sub)) &&
     (ast_data(query_super) == ast_data(stored_super)) &&
-    type_assume_same(ast_childidx(query_sub, 2),
+    ((type_assume_same(ast_childidx(query_sub, 2),
       ast_childidx(stored_sub, 2), true) &&
     type_assume_same(ast_childidx(query_super, 2),
-      ast_childidx(stored_super, 2), true);
+      ast_childidx(stored_super, 2), true)) ||
+    is_assumption_instance(ast_childidx(query_sub, 2),
+      ast_childidx(query_super, 2), ast_childidx(stored_sub, 2),
+      ast_childidx(stored_super, 2)));
 }
 
 void subtype_append_provided(ast_t* type, ast_t* list, pass_opt_t* opt)
@@ -7854,10 +8111,14 @@ static bool reference_guarantees_concrete(ast_t* type,
   int index = (siblings != NULL) ?
     typeparam_root_index(siblings, root) : -1;
 
+  // A copy counts by the constraint of the type parameter it is a copy of.
+  ast_t* origin = (def == root) ? program_alpha_origin(root) : NULL;
+  ast_t* declared = (origin != NULL) ? origin : def;
+
   // The constraint in `siblings` is the declared one with more filled in, so
   // the declared one doesn't have to be checked too.
   if(((index < 0) || (def != root)) &&
-    constraint_gives_concrete(def, search, &here, opt))
+    constraint_gives_concrete(declared, search, &here, opt))
     return true;
 
   return (index >= 0) &&

@@ -85,6 +85,15 @@ ast_t* reify_method_def(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
   pass_opt_t* opt);
 
 /**
+ * reify_method_def, for a method that is compared with one of the type `other`.
+ * If `other` mentions the method's own type parameters, the result declares
+ * renamed copies of them, so that a type parameter in `other` doesn't count as
+ * the method's own.
+ */
+ast_t* reify_method_def_apart(ast_t* ast, ast_t* typeparams, ast_t* typeargs,
+  ast_t* other, pass_opt_t* opt);
+
+/**
  * Type arguments that name each of `typeparams`, the type parameters of a
  * method. Each argument refers to the parameter that the method's signature
  * refers to, including when reify_method_def declared a renamed copy of it. The
@@ -212,6 +221,12 @@ ast_t* deferred_reify_keep_isects(deferred_reification_t* deferred, ast_t* ast,
 
 ast_t* deferred_reify_method_def(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt);
+
+/**
+ * deferred_reify_method_def, with `other` as for reify_method_def_apart.
+ */
+ast_t* deferred_reify_method_def_apart(deferred_reification_t* deferred,
+  ast_t* ast, ast_t* other, pass_opt_t* opt);
 
 /**
  * Join the types in the signature of `other` to the signature that

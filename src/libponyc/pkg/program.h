@@ -219,16 +219,42 @@ const uint16_t* program_alias_param_paths(ast_t* def);
 void program_set_alias_renames(ast_t* def, size_t index);
 bool program_alias_renames(ast_t* def, size_t* index);
 
-/** The one renamed copy of a method's type parameter: a type parameter of its
- * own, not in any tree, that the program owns. Made the first time it is
- * asked for. `typeparam` can be such a copy itself.
+/** One set of copies of the type parameters of a method or a type (reify.c).
+ * `typeargs` refers to each copy in turn.
  */
-ast_t* program_alpha_typeparam(ast_t* typeparam);
+typedef struct typeparam_copies_t
+{
+  ast_t* typeargs;
+  struct typeparam_copies_t* next;
+} typeparam_copies_t;
 
-/** The type parameter whose renamed copy `alpha` is, or NULL when `alpha` is
- * no such copy.
+/** Make a copy of a type parameter: a type parameter of its own, not in any
+ * tree, that the program owns.
+ */
+ast_t* program_copy_typeparam(ast_t* typeparam);
+
+/** The type parameter that `alpha` is a copy of, or NULL when `alpha` is no
+ * such copy.
  */
 ast_t* program_alpha_origin(ast_t* alpha);
+
+/** The position of the copy `alpha` in the order in which the copies were
+ * made.
+ */
+size_t program_alpha_index(ast_t* alpha);
+
+/** The sets of copies made so far for the method or type whose first type
+ * parameter is `typeparam`, with constraints that have the hash `hash`, oldest
+ * first.
+ */
+const typeparam_copies_t* program_typeparam_copies(ast_t* typeparam,
+  size_t hash);
+
+/** Add a set to those that program_typeparam_copies returns. The program takes
+ * `typeargs`.
+ */
+void program_add_typeparam_copies(ast_t* typeparam, size_t hash,
+  ast_t* typeargs);
 
 /** Where in its enclosing definition the compiler made an anonymous
  * definition: a lambda type's interface or an object literal's class.

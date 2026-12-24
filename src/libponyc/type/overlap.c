@@ -1370,8 +1370,9 @@ static bool frame_owned(ctx_t* ctx, ast_t* t)
 //   earlier declaration moves, and the key doesn't use it.
 // - A type parameter: its owner's key and its position. A method that owns
 //   one is keyed by its type's key, its name and its position among the
-//   methods of that name. The renamed copy of a method type parameter
-//   (program_alpha_typeparam) has its origin's key with a mark of its own.
+//   methods of that name. A renamed copy of a type parameter
+//   (program_copy_typeparam) has its origin's key with a mark of its own and
+//   its place in the order in which the compiler made the copies.
 //
 // An ordinal follows the order in which the compiler made the anonymous
 // definitions of one slot, which is the order they are written in. So two or
@@ -1382,6 +1383,9 @@ static bool frame_owned(ctx_t* ctx, ast_t* t)
 // files. For some type parameter constraints that hold two lambda types, the
 // compiler makes different anonymous definitions in the two orders of the
 // lambda types (ponylang/ponyc#8111).
+//
+// The copies of one type parameter follow the order of the checks that needed
+// them, so a declaration that moves can change the order of two copies.
 //
 // The `iftype` specializations of one method keep the order in which they
 // are written, which the language gives a meaning: the engine meets them in
@@ -1658,6 +1662,7 @@ static void build_key(overlap_keys_t* keys, def_key_t* k, ast_t* def)
         pony_assert(origin != NULL);
         key_tag(k, 'X');
         key_def(keys, k, origin);
+        key_int(k, program_alpha_index(def));
         return;
       }
 
@@ -3497,10 +3502,11 @@ static bool is_interface(ast_t* t)
 // many definitions. Take the steps of such a chain that have one relation and
 // one pair of heads. If the guard never stops the chain, each of these steps
 // has fewer than GUARD_LIMIT earlier steps with a smaller pair, so their sizes
-// are bounded. There are finitely many pairs of bounded size:
-// reify_method_def's copy of a method refers to the same type parameter
-// definitions each time, and type_same_tree compares definitions by pointer. So
-// the chain repeats a pair, and the revisit ends it. A step into a type
+// are bounded. There are finitely many pairs of bounded size, because
+// type_same_tree compares definitions by pointer, except that reify_method_def
+// can give the type parameters of a method new copies at each step. A chain
+// that names no copies repeats a pair, and the revisit ends it. One that does
+// can go on to OVERLAP_MAX_DEPTH or OVERLAP_BUDGET. A step into a type
 // argument has a smaller pair than the frames it is nested in, so those frames
 // don't count toward the guard.
 //
@@ -3511,11 +3517,11 @@ static bool is_interface(ast_t* t)
 // grows can still pass through many definitions; OVERLAP_MAX_DEPTH bounds how
 // many frames it has in progress.
 //
-// Any limit above 0 ends every chain. With a limit of 3, a chain can grow
-// twice with the same relation and heads and still end in a revisit or a
-// NO, and the third growth stops it. A higher limit lets more chains end
-// that way, but each growth multiplies the work of a chain that fans out
-// over several methods before the guard stops it.
+// Any limit above 0 ends every chain that names no copies. With a limit of
+// 3, a chain can grow twice with the same relation and heads and still end in
+// a revisit or a NO, and the third growth stops it. A higher limit lets more
+// chains end that way, but each growth multiplies the work of a chain that
+// fans out over several methods before the guard stops it.
 #define GUARD_LIMIT 3
 
 // Records that the innermost frame's result depends on the frame at `index`
@@ -4411,10 +4417,10 @@ static bool method_shape_ok(ast_t* sub, ast_t* super)
 // in progress, its method type parameters have no union-find node, and every
 // relation step that reaches one gives MAYBE, so a NO found here doesn't
 // depend on what they are and holds for every instantiation of them. They
-// stay out of the substitution because reify_method_def's copy of a method
-// refers to the same type parameter definitions each time, either the
-// original or its one renamed copy, so a binding made in one comparison of a
-// method would carry into another comparison of the same method.
+// stay out of the substitution because reify_method_def's copies of a method
+// can refer to the same type parameter definitions, either the originals or
+// renamed copies, so a binding made in one comparison of a method would carry
+// into another comparison of the same method.
 //
 // Unlike subtype.c's method comparisons, this doesn't set
 // opt->check.comparing_methods. The flag changes only how subtype.c reads

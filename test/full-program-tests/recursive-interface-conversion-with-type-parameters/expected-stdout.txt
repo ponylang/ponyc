@@ -1,0 +1,11 @@
+bounded
+replace
+chain
+own
+hold
+hold
+matched hold
+wide
+wide
+matched wide
+turn

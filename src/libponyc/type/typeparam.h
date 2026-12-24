@@ -129,6 +129,18 @@ ast_t* typeparam_write_parents(ast_t* type, ast_t* owner);
 // -1 if there is none.
 int typeparam_root_index(ast_t* typeparams, ast_t* root);
 
+// The type parameter in the source that `def` is a copy of, or narrows.
+ast_t* typeparam_source(ast_t* def);
+
+// Whether `def` is a copy that a comparison made for itself and frees at its
+// end. The program keeps the copies that reify.c makes.
+bool typeparam_is_temporary(ast_t* def);
+
+// Whether a type is a reference to a type parameter with no `^` or `!` and no
+// recorded capability change. Only then does it have the constraint of the
+// type parameter.
+bool is_plain_typeparamref(ast_t* type);
+
 typedef enum
 {
   // Neither reference is to a method's own type parameter.
