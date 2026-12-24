@@ -35,8 +35,9 @@ bool has_generated_names(ast_t* type, pass_opt_t* opt);
 /** Marks nested field-binding sequences emitted when lowering a literal with
  * declared fields or discarded capture values.
  * Matched by `AST._is_literal_fields_seq` in
- * `tools/lib/ponylang/pony_compiler/pony_compiler/ast.pony`; if this string
- * drifts, `AST._is_literal_fields_seq` always returns false.
+ * `tools/lib/ponylang/pony_compiler/pony_compiler/ast.pony` and
+ * `Literals.is_part` in `tools/pony-lsp/literals.pony`; if this string drifts,
+ * both always return false.
  */
 #define LITERAL_FIELDS_ANNOTATION "ponyint_literal_fields"
 
@@ -45,8 +46,10 @@ bool has_generated_names(ast_t* type, pass_opt_t* opt);
  * `f`, and the `consume f` constructor argument).
  * Matched by `AST._is_synthetic_literal_field_node` and
  * `AST.literal_field_def` in
- * `tools/lib/ponylang/pony_compiler/pony_compiler/ast.pony`; if this string
- * drifts, both methods always return false / None.
+ * `tools/lib/ponylang/pony_compiler/pony_compiler/ast.pony`, and by
+ * `FieldInitializer._literal_field` in
+ * `tools/pony-lsp/field_initializer.pony`; if this string drifts, they always
+ * return false / None.
  */
 #define LITERAL_FIELD_BINDING_ANNOTATION "ponyint_literal_field_binding"
 
@@ -55,6 +58,8 @@ bool has_generated_names(ast_t* type, pass_opt_t* opt);
  * variable used in the literal's methods or in an actor literal's field
  * initialisers. If the variable is a field without a value, the error at the
  * reference says that the literal can't capture the field.
+ * Matched by `Literals.is_added_argument` in `tools/pony-lsp/literals.pony`; if
+ * this string drifts, it always returns false.
  */
 #define NAMED_CAPTURE_ANNOTATION "ponyint_named_capture"
 

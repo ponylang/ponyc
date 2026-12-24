@@ -41,6 +41,7 @@ primitive UnwrittenType
     Return whether `ast` is one of these:
 
     - the inferred type of a local variable
+    - the type of a captured variable, if the capture has none
     - the return type of a constructor or a behavior
     - a list of inferred type arguments, or that of an array literal
     - a type argument that is the default of its type parameter
@@ -62,6 +63,8 @@ primitive UnwrittenType
         // value differs, ranges can end where another method is declared.
         (ast.sibling_idx() == 1) and
           (@ast_checkflag(parent.raw, 0x400000) != 0)
+      | TokenIds.tk_fvar() =>
+        (ast.sibling_idx() == 1) and _is_untyped_capture(parent)
       | TokenIds.tk_new() | TokenIds.tk_be() =>
         ast.sibling_idx() == 4
       | TokenIds.tk_nominal() =>
@@ -72,6 +75,24 @@ primitive UnwrittenType
       else
         false
       end
+    else
+      false
+    end
+
+  fun _is_untyped_capture(field: AST box): Bool =>
+    """
+    Return whether `field` is a captured variable without a written type. Its
+    type is a copy of the one that the variable or the value has.
+    """
+    try
+      if not Literals.is_capture(field) then return false end
+      let columns = Columns(field)
+      let name_end =
+        SourceScanner.skip_name(columns.source, columns.index(field.position()))
+      not SourceScanner.at(
+        columns.source,
+        SourceScanner.skip_space(columns.source, name_end)?,
+        ':')
     else
       false
     end

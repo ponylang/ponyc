@@ -6,8 +6,10 @@ primitive FieldInitializer
   of a field out of the field, and puts a copy of `field = initializer` at the
   start of each constructor of the type. The copy has the position of the field.
 
-  The fields of an object literal that isn't an actor have no such copy. Their
-  initializers stay in the method that has the literal.
+  The fields of an object literal that isn't an actor have no such copy, and
+  neither do the captures of a lambda, which are fields too. Their initializers
+  stay in the method that has the literal. `in_literal` finds the initializer of
+  such a field, and `field_of` finds the field of such an initializer.
   """
   // Matches `sugar_entity` in `src/libponyc/pass/sugar.c`. If the two differ,
   // the ranges of fields end before their initializers.
@@ -32,25 +34,73 @@ primitive FieldInitializer
     end
     None
 
-  fun field_of(copy: AST box): (AST | None) =>
+  fun field_of(initializer: AST box): (AST | None) =>
     """
-    Return the field that `copy` comes from, or None if it isn't a copy of an
-    initializer or of the assignment to its field.
+    Return the field that `initializer` belongs to, or None if it isn't the
+    initializer of one. `initializer` is the node where the compiler has put it:
+    a copy in a constructor, or the original in the method that has the literal.
     """
     try
-      let assign =
-        if copy.is_type_field_init() then
-          copy.parent() as AST box
-        elseif is_copied_assignment(copy) then
-          copy
-        else
-          return None
-        end
+      let assign = initializer.parent() as AST
+      match _literal_field(assign)
+      | let field: AST => return field
+      end
+      if not initializer.is_type_field_init() then return None end
       let constructor = (assign.parent() as AST).parent() as AST
       for member in Members(Members.entity_of(constructor) as AST).values() do
         if is_field(member) and (member.position() == assign.position()) then
           return member
         end
+      end
+    end
+    None
+
+  fun in_literal(field: AST box): (AST | None) =>
+    """
+    Return the initializer of `field` if it is a field of an object literal that
+    isn't an actor, or a capture of a lambda. Return None if it is another field
+    or has no initializer. This looks through the whole file.
+    """
+    if not is_field(field) then return None end
+    try
+      let literal = Members.entity_of(field) as AST
+      if
+        (literal.id() == TokenIds.tk_actor()) or
+        (not DocumentSymbols.is_synthetic_entity(literal))
+      then
+        return None
+      end
+      var block = Literals.use_of(literal) as AST
+      while true do
+        var last: (AST | None) = None
+        for child in block.children() do
+          match _literal_field(child)
+          | let found: AST if found == field => return child(1)?
+          end
+          last = child
+        end
+        block = last as AST
+        if not Literals.is_part(block) then return None end
+      end
+    end
+    None
+
+  fun _literal_field(assign: AST box): (AST | None) =>
+    """
+    Return the field if `assign` puts its initializer into the variable that the
+    compiler made for that, or None.
+    """
+    // Matches `lower_literal_fields` in `src/libponyc/expr/lambda.c` and
+    // `LITERAL_FIELD_BINDING_ANNOTATION` in `src/libponyc/expr/lambda.h`. The
+    // block after `assign` starts with a local variable for the field. If they
+    // differ, the selection leaves out the field, and the field ends before its
+    // initializer.
+    try
+      if
+        (assign.id() == TokenIds.tk_assign()) and
+        assign(0)?.has_annotation("ponyint_literal_field_binding")
+      then
+        return (assign.sibling() as AST)(0)?(0)?.literal_field_def()
       end
     end
     None

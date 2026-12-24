@@ -38,8 +38,8 @@ primitive SelectionRanges
     the innermost SelectionRange with ancestors embedded in successive `parent`
     fields, or None if no span is found.
 
-    A type that the compiler added can be at the cursor too. If `node` is in
-    one, the chain starts at the written node there.
+    Something that the compiler added can be at the cursor too, such as a type.
+    If `node` is in that, the chain starts at the written node there.
     """
     match _written_node(node, doc_path, cursor)
     | let written: AST box => return collect(written, doc_path, cursor)
@@ -57,26 +57,38 @@ primitive SelectionRanges
         if (nid == TokenIds.tk_module()) or (nid == TokenIds.tk_program()) then
           break
         end
+        // The compiler moves the code of a lambda or an object literal to a
+        // type of its own. Go on from where the literal is written.
+        let literal =
+          if FieldInitializer.is_field(n) then Members.entity_of(n) else n end
+        let literal_use =
+          match literal
+          | let ast: AST box
+            if TokenIds.is_entity(ast.id()) and
+              DocumentSymbols.is_synthetic_entity(ast)
+          =>
+            Literals.use_of(ast)
+          end
         // The versions of a specialized method don't have to be next to each
-        // other, so there's no range for all of them.
-        if nid != TokenIds.tk_methodgroup() then chain.push(n) end
-        // The initializer of a field is written in the field, although its copy
-        // is in a constructor.
+        // other, so there's no range for all of them. The type of a literal can
+        // end before its last initializer does.
+        if
+          (nid != TokenIds.tk_methodgroup()) and
+          (not Literals.is_part(n)) and
+          ((literal_use is None) or FieldInitializer.is_field(n))
+        then
+          chain.push(n)
+        end
+        // The initializer of a field is written in the field, although the
+        // compiler moves it to a constructor or, for an object literal, to the
+        // method that has the literal.
         current =
-          match FieldInitializer.field_of(n)
-          | let field: AST => field
+          match (literal_use, FieldInitializer.field_of(n))
+          | (let use': AST, _) => use'
+          | (_, let field: AST) => field
           else
             n.parent()
           end
-        // The compiler moves the code of a lambda or an object literal to a
-        // type of its own. Go on from where the literal is written.
-        if
-          TokenIds.is_entity(nid) and DocumentSymbols.is_synthetic_entity(n)
-        then
-          match Literals.use_of(n)
-          | let use': AST => current = use'
-          end
-        end
       | None =>
         break
       end
@@ -163,28 +175,28 @@ primitive SelectionRanges
     : (AST box | None)
   =>
     """
-    If `node` is in a type that isn't in the source, return the node that is
-    written at `cursor`, or the closest written node around `node` if there is
-    none. Otherwise return None.
+    If `node` is in something that the compiler added, return the node that is
+    written at `cursor`, or the closest written node before or around it if
+    there is none. Otherwise return None.
     """
-    var written: (AST box | None) = None
-    var file: AST box = node
-    try
-      while file.id() != TokenIds.tk_file() do
-        let parent = file.parent() as AST box
-        if UnwrittenType(file) then written = parent end
-        file = parent
+    let written =
+      match _around_added(node)
+      | let around: AST box => around
+      else
+        return None
       end
-    end
-    if written is None then return None end
     let finder =
       object ref is ASTVisitor
+        // Of the nodes that contain the cursor, and of those in `written` that
+        // don't, the one that starts last is the closest. The compiler can add
+        // a longer name before the one at the cursor, and the name of the type
+        // of a literal can cover the start of a field.
         var found: (AST box | None) = None
-        // The compiler can add a longer name before the one at the cursor, so
-        // the node that starts last is the written one.
         var _first: Position = Position.min()
+        var _inside: Bool = false
 
         fun ref visit(ast: AST box): VisitResult =>
+          if ast == written then _inside = true end
           let in_file =
             match ast.source_file()
             | let source_file: String val => source_file == doc_path
@@ -192,18 +204,59 @@ primitive SelectionRanges
               false
             end
           let first = ast.position()
-          if in_file and (first <= cursor) and (first >= _first) then
+          if (not in_file) or (first > cursor) then return Continue end
+          let at_cursor =
             match ast.end_pos()
-            | let last: Position if cursor <= last =>
-              found = ast
-              _first = first
+            | let last: Position => cursor <= last
+            else
+              false
             end
+          if
+            (at_cursor or _inside) and (first >= _first) and
+            (SelectionRanges._around_added(ast) is None)
+          then
+            found = ast
+            _first = first
           end
           Continue
+
+        fun ref leave(ast: AST box): VisitResult =>
+          if ast == written then _inside = false end
+          Continue
       end
-    file.visit(SkipUnwrittenTypes(finder))
+    try
+      var file = written
+      while file.id() != TokenIds.tk_file() do
+        file = file.parent() as AST box
+      end
+      file.visit(finder)
+    end
     match finder.found
     | let found: AST box => found
     else
       written
     end
+
+  fun _around_added(node: AST box): (AST box | None) =>
+    """
+    Return the closest written node around `node` if `node` is in something that
+    the compiler added, or None. The initializer of a field is written, although
+    it's in an assignment that the compiler added.
+    """
+    var written: (AST box | None) = None
+    var current: AST box = node
+    try
+      while current.id() != TokenIds.tk_file() do
+        if current.is_type_field_init() then return written end
+        let parent = current.parent() as AST box
+        if
+          UnwrittenType(current) or
+          Literals.is_added(current) or
+          Literals.is_added_argument(current)
+        then
+          written = parent
+        end
+        current = parent
+      end
+    end
+    written

@@ -9,8 +9,8 @@ primitive Literals
   fun type_of(ast: AST box): (AST | None) =>
     """
     Return the type that the compiler made for a literal if `ast` refers to its
-    constructor, or None. The call of the constructor is what is left of the
-    literal in the method that it is written in.
+    constructor, or None. The compiler puts a call of the constructor where the
+    literal is written.
     """
     try
       // An object literal with a behavior is an actor.
@@ -36,8 +36,9 @@ primitive Literals
   fun use_of(literal: AST box): (AST | None) =>
     """
     Return what is left of a literal where it is written, or None if there is
-    nothing: the call of the constructor of the type `literal`, or the reference
-    to it for a lambda type.
+    nothing: the reference to the type `literal` for a lambda type, and the call
+    of its constructor for the others. If the initializers of its fields or its
+    captures are there too, this is the block with them and the call.
     """
     var file: AST box = literal
     try
@@ -52,7 +53,7 @@ primitive Literals
         fun ref visit(ast: AST box): VisitResult =>
           match Literals.type_of(ast)
           | let entity: AST if entity.position() == literal.position() =>
-            found = ast.parent()
+            found = try Literals._whole(ast.parent() as AST) end
             return Stop
           end
           if Literals._is_lambda_type_reference(ast, literal) then
@@ -61,8 +62,35 @@ primitive Literals
           end
           Continue
       end
-    file.visit(finder)
+    // The inferred type of a variable can refer to `literal` too, so look for
+    // the written reference first. The type of an array literal counts as
+    // unwritten, even in `[as T: x]`.
+    file.visit(SkipUnwrittenTypes(finder))
+    if finder.found is None then file.visit(finder) end
     finder.found
+
+  fun is_part(ast: AST box): Bool =>
+    """
+    Return whether `ast` has only a part of what is left of a literal: a block
+    inside the outermost one, or the call of the constructor. The compiler
+    starts a new block after the initializer of each field.
+    """
+    // Matches `LITERAL_FIELDS_ANNOTATION` in `src/libponyc/expr/lambda.h`. If
+    // the string differs, the selection has steps that end in the middle of a
+    // literal, and a field in a literal ends before its initializer.
+    try
+      (ast.sibling() is None) and
+        (ast.parent() as AST).has_annotation("ponyint_literal_fields")
+    else
+      false
+    end
+
+  fun _whole(call: AST): AST =>
+    var whole = call
+    try
+      while is_part(whole) do whole = whole.parent() as AST end
+    end
+    whole
 
   fun _is_lambda_type_reference(ast: AST box, entity: AST box): Bool =>
     try
@@ -108,6 +136,39 @@ primitive Literals
       false
     end
 
+  fun is_added(member: AST box): Bool =>
+    """
+    Return whether the compiler added `member` to the type that it made for a
+    literal: the constructor, or the field of a variable that the literal uses.
+    """
+    try
+      let entity = Members.entity_of(member) as AST
+      if not DocumentSymbols.is_synthetic_entity(entity) then return false end
+    else
+      return false
+    end
+    if member.id() == TokenIds.tk_new() then
+      not is_written_constructor(member)
+    else
+      FieldInitializer.is_field(member) and is_implicit_capture(member)
+    end
+
+  fun is_added_argument(ast: AST box): Bool =>
+    """
+    Return whether `ast` is an argument that the compiler added to the call of
+    the constructor, for a variable that the literal uses. It is at the first
+    use of the variable.
+    """
+    // Matches `NAMED_CAPTURE_ANNOTATION` in `src/libponyc/expr/lambda.h`. If
+    // the string differs, the selection grows from that use to the whole
+    // literal.
+    try
+      ast.has_annotation("ponyint_named_capture") and
+        ((ast.parent() as AST).id() == TokenIds.tk_positionalargs())
+    else
+      false
+    end
+
   fun is_lambda(entity: AST box): Bool =>
     """
     Return whether the compiler made the type `entity` from a lambda or a
@@ -118,6 +179,17 @@ primitive Literals
     // own, a range can include a type that isn't written, and a capture list
     // has no inlay hints.
     entity.has_annotation("ponyint_lambda_object")
+
+  fun is_capture(field: AST box): Bool =>
+    """
+    Return whether the compiler made `field` for a captured variable. It is at
+    the name, and a written field is at its `let`, `var` or `embed`.
+    """
+    // Matches the positions of the fields that `capture_by_name` and
+    // `make_capture_field` build in `src/libponyc/expr/lambda.c`. If they
+    // differ, the copied type of a captured variable counts as written, and
+    // there are inlay hints where a captured variable is used.
+    try field.position() == field(0)?.position() else false end
 
   fun is_implicit_capture(field: AST box): Bool =>
     """
@@ -131,8 +203,7 @@ primitive Literals
     // differ, there are inlay hints where a captured variable is used, or none
     // in a capture list.
     try
-      // A written field is at its `let`, `var` or `embed`.
-      if field.position() != field(0)?.position() then return false end
+      if not is_capture(field) then return false end
       let entity = Members.entity_of(field) as AST
       if not is_lambda(entity) then return true end
       let finder =

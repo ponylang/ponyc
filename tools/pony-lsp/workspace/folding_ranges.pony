@@ -176,7 +176,11 @@ primitive FoldingRanges
           end
         end
       | TokenIds.tk_flet() | TokenIds.tk_fvar() | TokenIds.tk_embed() =>
-        _collect_body(member, ranges, _field_cap(member, entity_cap))
+        // Without a copy in a constructor there's nothing to fold here, and
+        // finding the end of the field can mean a search of the whole file.
+        if FieldInitializer.of(member) isnt None then
+          _collect_body(member, ranges, _field_cap(member, entity_cap))
+        end
       end
     end
 

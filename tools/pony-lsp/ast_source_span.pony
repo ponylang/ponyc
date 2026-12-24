@@ -15,8 +15,10 @@ primitive ASTSourceSpan
   its `end`.
 
   The initializer of a field is in the span of the field, and not in those of
-  the constructors, although the compiler copies it into them. See
-  `FieldInitializer` for the ones that aren't copied.
+  the constructors, although the compiler copies it into them. The type that the
+  compiler makes for a lambda, or for an object literal that isn't an actor,
+  doesn't have the initializers of its fields. So its span can end before the
+  last one does.
 
   The optional `max_pos` parameter caps the end of the computed span:
   only descendants whose end position is strictly less than `max_pos`
@@ -152,6 +154,11 @@ primitive ASTSourceSpan
           _max
       end
     FieldInitializer.visit(n, SkipUnwrittenTypes(visitor))
+    match FieldInitializer.in_literal(n)
+    | let initializer: AST =>
+      visitor.visit(initializer)
+      FieldInitializer.visit(initializer, SkipUnwrittenTypes(visitor))
+    end
 
     let min = visitor.min()
     let max = visitor.max()
