@@ -23,6 +23,7 @@ actor \nodoc\ Main is TestList
     test(_StringEnds)
     test(_ModuleData)
     test(_ReceiverCap)
+    test(_IsSendableScope)
     test(_TypeFieldInit)
     test(_ViewpointModifiers)
     test(_DefinitionTest)

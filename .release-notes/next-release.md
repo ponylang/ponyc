@@ -371,6 +371,36 @@ primitive ReceiverIsBox
 
 For a type parameter, it can be a set of capabilities, such as `TokenIds.tk_cap_read()` for `A: Any #read`. The method returns `TokenIds.tk_none()` for a union, an intersection or a tuple, for a viewpoint that you can't read through, and after `dispose()`.
 
+## Fix `pony-agent-server` calling a name inaccessible although an `iftype` makes it sendable
+
+In a `recover` block, you can use a parameter or a local variable from outside of the block only if its type is sendable. The `scope` query of `pony-agent-server` checked that with the constraint from the type parameter's declaration, and not with the one that holds in an `iftype`. So it had `"accessible": false` for `x` here, although this compiles:
+
+```pony
+class C[A]
+  fun f(x: A) =>
+    iftype A <: Any val then
+      let r = recover val
+        x
+      end
+    end
+```
+
+Now the query uses the constraint that holds at the position. The `type` in the answer is still the one from the definition of the name.
+
+## Add a scope to `CompileSession.is_sendable` in `pony_compiler`
+
+`CompileSession.is_sendable` in the `pony_compiler` library has a new parameter, `scope: (AST box | None) = None`. If you pass a node, a type parameter has the constraint that holds there, such as the one that an `iftype` gives it. The program must be compiled to at least `PassExpr` for that. Without a scope, the method works as before.
+
+```pony
+use "pony_compiler"
+
+primitive SendableAt
+  fun apply(session: CompileSession box, type_ast: AST box, node: AST box)
+    : Bool
+  =>
+    session.is_sendable(type_ast, node)
+```
+
 ## Fix `AST.get` in `pony_compiler` never finding a name
 
 `AST.get` always returned `None`. It now returns the definition that the compiler finds for the name.

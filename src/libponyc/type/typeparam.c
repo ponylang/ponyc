@@ -3573,11 +3573,10 @@ ast_t* typeparam_resolve(ast_t* ref, ast_t* scope, strtable_t* strtab)
   for(ast_t* cursor = scope; cursor != NULL && ast_id(cursor) != TK_PROGRAM;
     cursor = ast_scope_parent(cursor))
   {
-    symtab_t* symtab = ast_get_symtab(cursor);
-    if(symtab == NULL)
+    if(!ast_has_scope(cursor))
       continue;
 
-    ast_t* visible = symtab_find(symtab, name, NULL);
+    ast_t* visible = ast_get_own(cursor, name);
     if(visible != NULL && ast_id(visible) == TK_TYPEPARAM &&
       typeparam_root(visible) == root)
       return visible;
@@ -3585,7 +3584,7 @@ ast_t* typeparam_resolve(ast_t* ref, ast_t* scope, strtable_t* strtab)
     if(key == NULL)
       key = typeparam_receiver_key(strtab, name);
 
-    ast_t* narrowed = symtab_find(symtab, key, NULL);
+    ast_t* narrowed = ast_get_own(cursor, key);
     if(narrowed != NULL && typeparam_root(narrowed) == root)
       return narrowed;
   }
@@ -3695,9 +3694,25 @@ static void typeparam_current_inner(ast_t* type, ast_t* scope,
     case TK_THISTYPE:
       break;
 
+    // No value has one of these types, so no constraint matters.
+    case TK_FUNTYPE:
+    case TK_INFERTYPE:
+    case TK_ERRORTYPE:
+    case TK_DONTCARETYPE:
+    case TK_COMPILE_INTRINSIC:
+      break;
+
     default:
       pony_assert(0);
   }
+}
+
+ast_t* typeparam_at(ast_t* type, ast_t* scope, strtable_t* strtab)
+{
+  type = ast_dup(type);
+  typeparam_current_inner(type, scope, strtab);
+
+  return type;
 }
 
 ast_t* typeparam_current(pass_opt_t* opt, ast_t* type, ast_t* scope)
@@ -3705,10 +3720,7 @@ ast_t* typeparam_current(pass_opt_t* opt, ast_t* type, ast_t* scope)
   if(opt->check.frame->iftype_body == NULL)
     return type;
 
-  type = ast_dup(type);
-  typeparam_current_inner(type, scope, opt->strtab);
-
-  return type;
+  return typeparam_at(type, scope, opt->strtab);
 }
 
 ast_t* typeparam_then_iftype(ast_t* ast, ast_t* stop)

@@ -1715,6 +1715,12 @@ ast_t* ast_get(ast_t* ast, const char* name)
   return lookup_name(ast, name, NULL);
 }
 
+ast_t* ast_get_own(ast_t* ast, const char* name)
+{
+  pony_assert(ast != NULL);
+  return (ast->symtab != NULL) ? symtab_find(ast->symtab, name, NULL) : NULL;
+}
+
 ast_t* ast_get_case(ast_t* ast, const char* name, strtable_t* strtab)
 {
   return lookup_name(ast, name, strtab);

@@ -24,6 +24,7 @@ actor \nodoc\ Main is TestList
     test(_ScopeLiteralFieldsTest)
     test(_ScopeFieldInitialiserTest)
     test(_ScopeRecoverReasonsTest)
+    test(_ScopeNarrowingTest)
     test(_ScopeUsesTest)
     test(_InspectFieldInitialiserTest)
     test(_InspectMatchCaptureTest)
@@ -534,6 +535,54 @@ class \nodoc\ iso _ScopeFieldInitialiserTest is UnitTest
     | let err: String val =>
       h.fail("scope failed" + place + ": " + err)
     end
+
+class \nodoc\ iso _ScopeNarrowingTest is UnitTest
+  """
+  In a `recover` block in an `iftype` that makes the type sendable, a parameter
+  and a local are accessible. In the `else` of that `iftype`, they aren't.
+  """
+  fun name(): String => "scope/iftype_narrowing"
+
+  fun apply(h: TestHelper) =>
+    (let session, _) =
+      try _FixtureHelper.compile(h)?
+      else h.fail("fixture compilation failed"); return
+      end
+
+    let file = _FixtureHelper.fixture_path(h)
+    let cases =
+      [ as (USize, USize, Bool, String):
+        // `iftype` in the `recover` block, `then` and `else`
+        (374, 9, true, "A #any")
+        (376, 9, false, "A #any")
+        // The guard of a method also changes the type in the definition.
+        (383, 7, true, "A val")
+        // a `match` capture from outside of the `iftype`
+        (392, 11, true, "A #any")
+        // `recover` block in the `iftype`, `then` and `else`
+        (401, 9, true, "A #any")
+        (405, 9, false, "A #any") ]
+    for (line, column, accessible, type_name) in cases.values() do
+      match \exhaustive\ ScopeQuery(session, file, line, column)
+      | let result: ScopeResult val =>
+        h.assert_true(result.in_recover, "line " + line.string())
+        for name' in ["parameter"; "local"].values() do
+          let at: String = name' + " at line " + line.string()
+          match \exhaustive\ _FixtureHelper.find_scope_entry(result, name')
+          | let e: ScopeEntry val =>
+            h.assert_eq[Bool](accessible, e.accessible, at)
+            if name' == "parameter" then
+              h.assert_eq[String](type_name, e.type_string, at)
+            end
+          | None => h.fail("no " + at)
+          end
+        end
+      | let err: String val =>
+        h.fail("scope at line " + line.string() + " failed: " + err)
+      end
+    end
+
+    session.dispose()
 
 class \nodoc\ iso _ScopeRecoverReasonsTest is UnitTest
   """

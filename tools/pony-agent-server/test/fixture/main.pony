@@ -365,3 +365,45 @@ class TypeApiViews[A: Any #read, B: Any #any, C: TypeApiTarget ref]
       local.change()
     end
     local.look()
+
+class ScopeNarrowing[A]
+  fun recovered(parameter: A, other: A) =>
+    let local: A = consume other
+    recover val
+      iftype A <: Any val then
+        true
+      else
+        false
+      end
+    end
+
+  fun guarded(parameter: A, other: A) iftype A <: Any val =>
+    let local: A = consume other
+    recover val
+      true
+    end
+
+  fun captured(union: (A | None)) =>
+    match consume union
+    | let parameter: A =>
+      let local: (A | None) = None
+      iftype A <: Any val then
+        recover val
+          true
+        end
+      end
+    end
+
+  fun narrowed(parameter: A, other: A) =>
+    let local: A = consume other
+    iftype A <: Any val then
+      recover val
+        true
+      end
+    else
+      recover val
+        false
+      end
+    end
+
+  fun guarded(parameter: A, other: A) => None

@@ -351,6 +351,11 @@ size_t ast_index(ast_t* ast);
 
 ast_t* ast_get(ast_t* ast, const char* name);
 
+/** The definition of `name` in the scope that `ast` itself has, or NULL. Unlike
+ * ast_get, this doesn't look in the enclosing scopes. `ast` can be immutable.
+ */
+ast_t* ast_get_own(ast_t* ast, const char* name);
+
 /** Whether `ast` is the sequence that the sugar pass puts around a copy of a
  * field initialiser. See AST_FLAG_TYPE_FIELD_INIT.
  */
