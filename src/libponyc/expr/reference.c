@@ -2757,6 +2757,7 @@ bool expr_addressof(pass_opt_t* opt, ast_t* ast)
         return false;
       }
 
+      drop_default_args(expr);
       return true;
     }
 

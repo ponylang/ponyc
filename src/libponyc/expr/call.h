@@ -35,6 +35,13 @@ ast_t* method_ref_unqualified(ast_t* ref);
 // none.
 ast_t* method_ref_typeargs(ast_t* ref);
 
+// Remove the default arguments from the type of `method_ref`, a reference to a
+// method. Don't use this for a call that doesn't have all its arguments yet: it
+// gets the missing ones from there. A default argument can use a method with
+// default arguments too. If the types kept their copies, the size of the
+// program would at least double with each level of that.
+void drop_default_args(ast_t* method_ref);
+
 // The receiver of `call` when `call` is a method chain (x.>m()), or NULL.
 ast_t* chain_receiver(ast_t* call);
 

@@ -26,6 +26,7 @@ add_executable(libponyc.tests
     copy_stack_roots.cc
     create_file.cc
     cshim.cc
+    default_args.cc
     dontcare.cc
     enclosing_this.cc
     error.cc

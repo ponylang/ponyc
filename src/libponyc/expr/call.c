@@ -2068,6 +2068,26 @@ bool check_bare_receiver(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
   return false;
 }
 
+void drop_default_args(ast_t* method_ref)
+{
+  ast_t* unqualified = method_ref_unqualified(method_ref);
+
+  if(unqualified != method_ref)
+    drop_default_args(unqualified);
+
+  ast_t* type = ast_type(method_ref);
+  pony_assert(ast_id(type) == TK_FUNTYPE);
+
+  for(ast_t* p = ast_child(ast_childidx(type, 2)); p != NULL;
+    p = ast_sibling(p))
+  {
+    ast_t* def_arg = ast_childidx(p, 2);
+
+    if(ast_id(def_arg) != TK_NONE)
+      ast_replace(&def_arg, ast_from(def_arg, TK_NONE));
+  }
+}
+
 static bool method_application(pass_opt_t* opt, ast_t* ast, bool partial)
 {
   AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
@@ -2154,6 +2174,10 @@ static bool method_application(pass_opt_t* opt, ast_t* ast, bool partial)
 
     default: {}
   }
+
+  // partial_application puts the default arguments in the lambda's parameters.
+  if(!partial)
+    drop_default_args(lhs);
 
   return true;
 }
