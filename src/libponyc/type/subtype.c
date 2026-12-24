@@ -6839,7 +6839,9 @@ bool is_distinct_concrete_nominal(ast_t* a, ast_t* b)
     is_concrete(a) && is_concrete(b) && (ast_data(a) != ast_data(b));
 }
 
-bool is_known(ast_t* type)
+// `seen` has the references to aliases and type parameters that aren't known. A
+// type can name one reference many times.
+static bool is_known_rec(ast_t* type, alias_memo_t** seen)
 {
   if(type == NULL)
     return false;
@@ -6856,7 +6858,7 @@ bool is_known(ast_t* type)
 
       while(child != NULL)
       {
-        if(is_known(child))
+        if(is_known_rec(child, seen))
           return true;
 
         child = ast_sibling(child);
@@ -6890,18 +6892,24 @@ bool is_known(ast_t* type)
     }
 
     case TK_ARROW:
-      return is_known(ast_childidx(type, 1));
+      return is_known_rec(ast_childidx(type, 1), seen);
 
     case TK_TYPEPARAMREF:
-      return is_known(typeparam_constraint(type));
-
     case TK_TYPEALIASREF:
     {
-      ast_t* unfolded = counted_unfold(type);
-      if(unfolded == NULL)
+      const void* ignored;
+
+      if(alias_memo_get(*seen, type, &ignored))
         return false;
-      bool ok = is_known(unfolded);
-      ast_free_unattached(unfolded);
+
+      ast_t* target = (ast_id(type) == TK_TYPEALIASREF) ?
+        counted_unfold(type) : typeparam_constraint(type);
+      bool ok = is_known_rec(target, seen);
+      ast_free_unattached(target);
+
+      if(!ok)
+        alias_memo_add(seen, type, NULL);
+
       return ok;
     }
 
@@ -6910,6 +6918,14 @@ bool is_known(ast_t* type)
 
   pony_assert(0);
   return false;
+}
+
+bool is_known(ast_t* type)
+{
+  alias_memo_t* seen = NULL;
+  bool ok = is_known_rec(type, &seen);
+  alias_memo_free(seen);
+  return ok;
 }
 
 ast_t* concrete_type(ast_t* type)

@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 #include <platform.h>
 
+#include <pkg/package.h>
+
 #include <cstring>
+#include <string>
 
 #include "util.h"
 
@@ -12626,4 +12629,58 @@ TEST_F(BadPonyTest, LambdaTypeThatAProgramWritesIsChecked)
     const char* errs[] = {c.error, NULL};
     DO(test_expected_errors(src.c_str(), "ir", errs));
   }
+}
+
+
+TEST_F(BadPonyTest, PrivateTypeThatPublicAliasNamesThroughManyAliases)
+{
+  // A public alias makes the methods of _P available outside the package, no
+  // matter how many private aliases are between them.
+  std::string pkg =
+    "class _P\n  fun m() => None\n"
+    "primitive Make\n  fun apply(): _P => _P\n"
+    "type _A0 is _P\n";
+
+  for(int i = 1; i <= 100; i++)
+  {
+    pkg += "type _A" + std::to_string(i) + " is _A" + std::to_string(i - 1) +
+      "\n";
+  }
+
+  pkg += "type P is _A100\n";
+
+  const char* src =
+    "use \"pkg\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => Make().m()\n";
+
+  module_add_magic_src("pkg", pkg.c_str(), &opt);
+  TEST_COMPILE(src);
+}
+
+TEST_F(BadPonyTest, PrivateTypeThatRepeatedPublicAliasesDoNotName)
+{
+  // Each alias names the one below it twice, so a search that follows every
+  // path from the top one takes exponential time.
+  std::string pkg =
+    "class _P\n  fun m() => None\n"
+    "class C\n"
+    "primitive Make\n  fun apply(): _P => _P\n"
+    "type A0 is C\n";
+
+  for(int i = 1; i <= 40; i++)
+  {
+    std::string below = "A" + std::to_string(i - 1);
+    pkg += "type A" + std::to_string(i) + " is (" + below + ", " + below +
+      ")\n";
+  }
+
+  const char* src =
+    "use \"pkg\"\n"
+    "actor Main\n"
+    "  new create(env: Env) => Make().m()\n";
+
+  module_add_magic_src("pkg", pkg.c_str(), &opt);
+  TEST_ERRORS_1(src, "can't lookup fields or methods on private types from "
+    "other modules");
 }
