@@ -196,16 +196,60 @@ static ast_t* capture_type_unwritable(pass_opt_t* opt, ast_t* capture,
   return NULL;
 }
 
+static bool type_args_contain_thistype(ast_t* type)
+{
+  if(ast_id(type) == TK_TYPEARGS)
+    return type_contains_thistype(type);
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(type_args_contain_thistype(child))
+      return true;
+  }
+
+  return false;
+}
+
+// The type of a value of type `type` that a literal captures in the current
+// method, before the value is aliased. The caller owns it, and has to mark what
+// it makes from it (mark_enclosing_this). In the literal's class, `this` is the
+// literal, and a `this` in this type is the current method's.
+//
+// If the current method is itself one of a literal, a `this` takes the
+// capability of the receiver, box, which gives a supertype. If each literal in a
+// nest of them kept its own `this`, the innermost one would be compiled for
+// every combination of their capabilities. A `this` in a type argument stays,
+// because the type would be a different one.
+static ast_t* captured_through_this(pass_opt_t* opt, ast_t* type)
+{
+  ast_t* entity = opt->check.frame->type;
+
+  if((entity != NULL) && ast_checkflag(entity, AST_FLAG_OBJECT_LITERAL) &&
+    type_contains_thistype(type) && !type_args_contain_thistype(type))
+    return viewpoint_this_as_receiver(type, opt);
+
+  return ast_dup(type);
+}
+
+// The type that a literal's class gives to a captured value of type `type`,
+// which is one that the class can name. The caller owns the result.
+static ast_t* captured_alias(pass_opt_t* opt, ast_t* type)
+{
+  ast_t* seen = captured_through_this(opt, type);
+  ast_t* a_type = alias(seen, opt);
+
+  if(a_type != seen)
+    ast_free_unattached(seen);
+
+  if(a_type != NULL)
+    mark_enclosing_this(a_type);
+
+  return a_type;
+}
+
 ast_t* captured_value_type(pass_opt_t* opt, ast_t* type, ast_t* scope)
 {
-  // The type becomes a field's type in the literal's object, where `this` is
-  // the object. A viewpoint of `this` in it means the enclosing method's
-  // receiver, so it takes that receiver's capability.
-  ast_t* r_type = viewpoint_this_as_receiver(type, opt);
-  ast_t* a_type = alias(r_type, opt);
-
-  if(a_type != r_type)
-    ast_free_unattached(r_type);
+  ast_t* a_type = captured_alias(opt, type);
 
   if(is_typecheck_error(a_type))
     return a_type;
@@ -241,7 +285,8 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
         if(f_type == NULL)
           return capture_type_unwritable(opt, capture, ast_type(def));
 
-        BUILD(cap_ast, f_type, NODE(cap));
+        // In a box method, a field is read through `this->` (expr_this).
+        BUILD(cap_ast, f_type, NODE((cap == TK_BOX) ? TK_THISTYPE : cap));
         ast_t* adapted = viewpoint_type(cap_ast, f_type, opt);
         ast_free_unattached(cap_ast);
         ast_free_unattached(f_type);
@@ -290,11 +335,8 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
             return NULL;
         }
 
-        ast_t* result = alias(adapted, opt);
-
-        if(result != adapted)
-          ast_free_unattached(adapted);
-
+        ast_t* result = captured_alias(opt, adapted);
+        ast_free_unattached(adapted);
         return result;
       }
       // A literal-owned earlier field takes the general path below.
@@ -320,20 +362,8 @@ static ast_t* capture_type(pass_opt_t* opt, ast_t* capture, ast_t* def,
       if(written == NULL)
         return capture_type_unwritable(opt, capture, type);
 
-      // The type becomes a field's type in the literal's class, where `this`
-      // is the literal. A viewpoint of `this` in it means the enclosing
-      // method's receiver, so it takes that receiver's capability.
-      if(type_contains_thistype(written))
-      {
-        ast_t* replaced = viewpoint_this_as_receiver(written, opt);
-        ast_free_unattached(written);
-        written = replaced;
-      }
-
-      ast_t* result = alias(written, opt);
-
-      if(result != written)
-        ast_free_unattached(written);
+      ast_t* result = captured_alias(opt, written);
+      ast_free_unattached(written);
 
       if((literal_field_for_decl(opt, def) == NULL) &&
         reads_outer_non_sendable(opt, def, result))
@@ -702,7 +732,14 @@ static void find_possible_fun_defs(pass_opt_t* opt, ast_t* ast,
       if((ast_id(typeargs) == TK_TYPEARGS) &&
         (ast_id(typeparams) == TK_TYPEPARAMS)
         )
+      {
+        // A `this` in a type argument is that of the method around the lambda.
+        // One that the interface's method has itself is the lambda's own.
+        typeargs = ast_dup(typeargs);
+        mark_enclosing_this(typeargs);
         fun_def = reify_method_def(fun_def, typeparams, typeargs, opt);
+        ast_free_unattached(typeargs);
+      }
 
       // Return the object's capability after its recorded changes, as a new
       // node outside any tree, and the method definition.
@@ -2174,13 +2211,10 @@ static bool add_consuming_capture(pass_opt_t* opt, ast_t* literal,
     return false;
   }
 
-  if(type_contains_thistype(written))
-  {
-    ast_t* replaced = viewpoint_this_as_receiver(written, opt);
-    ast_free_unattached(written);
-    written = replaced;
-  }
-
+  ast_t* seen = captured_through_this(opt, written);
+  ast_free_unattached(written);
+  written = seen;
+  mark_enclosing_this(written);
   widen_trn_to_val(opt, &written, consume);
 
   ast_t* aliased = alias(written, opt);
@@ -3017,6 +3051,157 @@ static bool literal_becomes_primitive(bool has_fields, bool has_behaviours,
       (cap_id == TK_VAL));
 }
 
+static bool names_enclosing_this(ast_t* ast)
+{
+  if((ast_id(ast) == TK_THISTYPE) &&
+    ast_checkflag(ast, AST_FLAG_ENCLOSING_THIS))
+    return true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(names_enclosing_this(child))
+      return true;
+  }
+
+  return false;
+}
+
+
+void name_enclosing_this(pass_opt_t* opt, ast_t* ast, ast_t* param)
+{
+  ast_t* child = ast_child(ast);
+
+  while(child != NULL)
+  {
+    if((ast_id(child) == TK_THISTYPE) &&
+      ast_checkflag(child, AST_FLAG_ENCLOSING_THIS))
+    {
+      ast_t* id = ast_child(param);
+
+      REPLACE(&child,
+        NODE(TK_TYPEPARAMREF,
+          NICE_ID(ast_name(id), ast_nice_name(id))
+          NONE
+          NONE));
+      ast_setdata(child, param);
+      typeparam_set_cap(child);
+    } else {
+      name_enclosing_this(opt, child, param);
+    }
+
+    child = ast_sibling(child);
+  }
+}
+
+
+void unname_enclosing_this(ast_t* ast, ast_t* param)
+{
+  ast_t* child = ast_child(ast);
+
+  while(child != NULL)
+  {
+    if((ast_id(child) == TK_TYPEPARAMREF) && (ast_data(child) == param))
+    {
+      REPLACE(&child, NODE(TK_THISTYPE));
+      ast_setflag(child, AST_FLAG_ENCLOSING_THIS);
+    } else {
+      unname_enclosing_this(child, param);
+    }
+
+    child = ast_sibling(child);
+  }
+}
+
+
+ast_t* make_enclosing_this_param(pass_opt_t* opt, ast_t* from,
+  const char* name, const char* nice_name)
+{
+  // #read is every capability that the receiver of a fun box can have. No
+  // capability stands for only val and box, so a primitive's gets a flag.
+  BUILD(param, from,
+    NODE(TK_TYPEPARAM,
+      NICE_ID(name, nice_name)
+      TREE(type_builtin(opt, from, "Any"))
+      NONE));
+
+  ast_setid(ast_childidx(ast_childidx(param, 1), 3), TK_CAP_READ);
+
+  if(!viewpoint_this_can_be_ref(opt))
+    ast_setflag(param, AST_FLAG_THIS_NEVER_REF);
+
+  ast_setdata(param, param);
+  return param;
+}
+
+
+// The literal's type parameters can have constraints with the `this` of the
+// method around it, and so can types that the compiler put into its text. In
+// the literal's type, `this` is the literal. Give the type a parameter that
+// stands for the enclosing `this`, as a lambda type has (sugar_lambdatype), and
+// pass that `this` to it in `call`, which makes the literal.
+//
+// Returns the parameter, or NULL if the type doesn't need one. `param` is what
+// an earlier call returned.
+static ast_t* bind_enclosing_this(pass_opt_t* opt, ast_t* def, ast_t* t_params,
+  ast_t* call, bool is_partial_app, ast_t* param)
+{
+  mark_enclosing_this(t_params);
+  ast_t* members = ast_childidx(def, 4);
+
+  if(!names_enclosing_this(t_params) && !names_enclosing_this(members))
+    return param;
+
+  if(param != NULL)
+  {
+    name_enclosing_this(opt, members, param);
+    return param;
+  }
+
+  // A literal that the program wrote can have a `this` of its own.
+  const char* nice_name = is_partial_app ? "this" : "outer this";
+
+  // A nested literal also takes the parameters of the literals around it, so
+  // the name has the type's. See create_name in expr_object for why it isn't a
+  // hygienic id.
+  const char* type_name = ast_name(ast_child(def));
+  size_t len = strlen(type_name) + sizeof("$this");
+  char* buf = (char*)ponyint_pool_alloc_size(len);
+  snprintf(buf, len, "%s$this", type_name);
+  const char* name = stringtab(opt->strtab, buf);
+  ponyint_pool_free_size(len, buf);
+
+  param = make_enclosing_this_param(opt, def, name, nice_name);
+  name_enclosing_this(opt, t_params, param);
+  name_enclosing_this(opt, members, param);
+  ast_append(t_params, param);
+  ast_setid(t_params, TK_TYPEPARAMS);
+
+  BUILD(arg, call,
+    NODE(TK_ARROW,
+      NODE(TK_THISTYPE)
+      NODE(TK_NOMINAL,
+        NONE
+        ID("Any")
+        NONE
+        NODE(TK_REF)
+        NONE)));
+
+  ast_t* dot = ast_child(call);
+  ast_t* type_ref = ast_child(dot);
+
+  if(ast_id(type_ref) == TK_QUALIFY)
+  {
+    ast_append(ast_childidx(type_ref, 1), arg);
+    return param;
+  }
+
+  BUILD(qualify, type_ref,
+    NODE(TK_QUALIFY, TREE(ast_dup(type_ref)) NODE(TK_TYPEARGS, TREE(arg))));
+  ast_replace(&type_ref, qualify);
+  return param;
+}
+
+
 bool has_generated_names(ast_t* type, pass_opt_t* opt)
 {
   return (type != NULL) &&
@@ -3366,6 +3551,11 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   // Add the constructor at the end.
   ast_append(class_members, create);
 
+  // Before any pass runs on the type, because the sugar pass makes types from
+  // the lambda types in it.
+  ast_t* this_param = bind_enclosing_this(opt, def, t_params, call,
+    is_partial_app, NULL);
+
   // Add new type to the written file and bring it up to date with passes.
   ast_append(written_file, def);
   program_record_anon(def, ast);
@@ -3443,6 +3633,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
   }
 
   ast_free_unattached(captures);
+  bind_enclosing_this(opt, def, t_params, call, is_partial_app, this_param);
 
   // The anonymous type's text, including the fields that hold its captures,
   // refers to the type parameters it takes from its enclosing type and method

@@ -1396,7 +1396,7 @@ static bool check_arg_types(pass_opt_t* opt, ast_t* receiver_type,
       // reified requirement still carries the arrow (so it genuinely depends on
       // the receiver), and the argument would be assignable if capabilities
       // were ignored (so the failure is about the capability, not the entity).
-      if(type_contains_thistype(wp_type) &&
+      if(type_contains_any_this(wp_type) &&
         is_subtype_ignore_cap(arg_type, wp_type, NULL, opt))
         ast_error_frame(&frame, param,
           "this parameter's type is adapted through the receiver's "
@@ -2544,15 +2544,26 @@ static ast_t* signature_of(pass_opt_t* opt, deferred_reification_t* fun)
   return type;
 }
 
-// A copy of `type`, written for the class of the lambda of the partial
-// application `ast`. The class is outside the iftypes around `ast`, and `this`
-// in it is the lambda, so a viewpoint of the enclosing method's `this` takes
-// that receiver's capability. The caller owns the type.
-static ast_t* write_for_partial(pass_opt_t* opt, ast_t* type, ast_t* ast)
+// Type parameters that stand for the two receivers whose `this` can be in the
+// types of a partial application (make_enclosing_this_param). `outer` is the
+// enclosing method's, and `apply` is the one of the lambda's apply method, if
+// that is box. In the checks below, a `this` that isn't one of these is the
+// enclosing method's too. It comes from the constraint of a type parameter.
+typedef struct partial_this_t
 {
-  ast_t* seen = viewpoint_this_as_receiver(type, opt);
-  ast_t* written = typeparam_write_parents_leaving(seen, ast);
-  ast_free_unattached(seen);
+  ast_t* outer;
+  ast_t* apply;
+} partial_this_t;
+
+// A copy of `type`, written for the class of the lambda of the partial
+// application `ast`. The class is outside the iftypes around `ast`. The caller
+// owns the type.
+static ast_t* write_for_partial(pass_opt_t* opt, ast_t* type, ast_t* ast,
+  partial_this_t* receivers)
+{
+  ast_t* written = typeparam_write_parents_leaving(type, ast);
+  mark_enclosing_this(written);
+  name_enclosing_this(opt, written, receivers->outer);
   return written;
 }
 
@@ -2592,7 +2603,8 @@ static bool takes_arg_count(ast_t* params, size_t count)
 // `?` or TK_NONE, and is unchanged if no method is found. The caller owns the
 // type.
 static ast_t* partial_signature(pass_opt_t* opt, ast_t* from, ast_t* r_type,
-  const char* name, ast_t* type_args, size_t param_count, token_id* can_error)
+  const char* name, ast_t* type_args, size_t param_count,
+  partial_this_t* receivers, token_id* can_error)
 {
   deferred_reification_t* def = lookup_call(opt, from, r_type, name, type_args,
     false, true);
@@ -2603,6 +2615,10 @@ static ast_t* partial_signature(pass_opt_t* opt, ast_t* from, ast_t* r_type,
   ast_t* sig = signature_of(opt, def);
   *can_error = ast_id(ast_childidx(def->ast, 6));
   deferred_reify_free(def);
+
+  // The lookup replaced the method's own `this`.
+  mark_enclosing_this(sig);
+  name_enclosing_this(opt, sig, receivers->outer);
 
   ast_t* typeparams = ast_childidx(sig, 1);
   ast_t* args = (type_args != NULL) ? ast_dup(type_args) :
@@ -2628,11 +2644,19 @@ static ast_t* partial_signature(pass_opt_t* opt, ast_t* from, ast_t* r_type,
 }
 
 // The type that a box apply method gets when it reads a field of type `type`,
-// before the read is aliased. `this` is the lambda there, which can be ref, val
+// before the read is aliased. Its receiver is the lambda, which can be ref, val
 // or box.
-static ast_t* box_apply_read_type(pass_opt_t* opt, ast_t* type)
+static ast_t* box_apply_read_type(pass_opt_t* opt, ast_t* type,
+  partial_this_t* receivers)
 {
-  ast_t* view = ast_from(type, TK_THISTYPE);
+  ast_t* id = ast_child(receivers->apply);
+  BUILD(view, type,
+    NODE(TK_TYPEPARAMREF,
+      NICE_ID(ast_name(id), ast_nice_name(id))
+      NONE
+      NONE));
+  ast_setdata(view, receivers->apply);
+  typeparam_set_cap(view);
   ast_t* read = viewpoint_type(view, type, opt);
   ast_free_unattached(view);
   return read;
@@ -2652,7 +2676,8 @@ static bool alias_fits(pass_opt_t* opt, ast_t* type, ast_t* need)
 
 // The type of the field that holds a captured value of type `type`, or NULL if
 // the lambda's class can't name it. The caller owns the type.
-static ast_t* partial_field_type(pass_opt_t* opt, ast_t* type, ast_t* ast)
+static ast_t* partial_field_type(pass_opt_t* opt, ast_t* type, ast_t* ast,
+  partial_this_t* receivers)
 {
   ast_t* field = captured_value_type(opt, type, ast);
 
@@ -2662,14 +2687,16 @@ static ast_t* partial_field_type(pass_opt_t* opt, ast_t* type, ast_t* ast)
     return NULL;
   }
 
+  name_enclosing_this(opt, field, receivers->outer);
   return field;
 }
 
 // Whether a box apply method can read a field of type `field` and pass the
 // value to a parameter of type `need`.
-static bool box_apply_read_fits(pass_opt_t* opt, ast_t* field, ast_t* need)
+static bool box_apply_read_fits(pass_opt_t* opt, ast_t* field, ast_t* need,
+  partial_this_t* receivers)
 {
-  ast_t* read = box_apply_read_type(opt, field);
+  ast_t* read = box_apply_read_type(opt, field, receivers);
   bool ok = (read != NULL) && alias_fits(opt, read, need);
   ast_free_unattached(read);
   return ok;
@@ -2683,16 +2710,16 @@ static bool box_apply_read_fits(pass_opt_t* opt, ast_t* field, ast_t* need)
 // method's types then varies together with the reads of the bound arguments.
 static ast_t* box_call_signature(pass_opt_t* opt, ast_t* ast, ast_t* r_field,
   const char* name, ast_t* type_args, size_t param_count, ast_t* sig,
-  token_id can_error)
+  partial_this_t* receivers, token_id can_error)
 {
-  ast_t* read = box_apply_read_type(opt, r_field);
+  ast_t* read = box_apply_read_type(opt, r_field, receivers);
 
   if(read == NULL)
     return NULL;
 
   token_id call_can_error = TK_NONE;
   ast_t* call_sig = partial_signature(opt, outside_iftypes(ast), read, name,
-    type_args, param_count, &call_can_error);
+    type_args, param_count, receivers, &call_can_error);
 
   if(call_sig != NULL)
   {
@@ -2727,15 +2754,16 @@ static ast_t* box_call_signature(pass_opt_t* opt, ast_t* ast, ast_t* r_field,
 // `field_type` is set to a copy of it. It is set to TK_NONE otherwise, and the
 // capture gets its type from the argument.
 static bool plan_partial_capture(pass_opt_t* opt, ast_t* ast, ast_t* arg,
-  ast_t* inside, ast_t* written, ast_t* need, ast_t** field_type)
+  ast_t* inside, ast_t* written, ast_t* need, partial_this_t* receivers,
+  ast_t** field_type)
 {
-  ast_t* own = partial_field_type(opt, ast_type(arg), ast);
+  ast_t* own = partial_field_type(opt, ast_type(arg), ast, receivers);
   bool narrowed = typeparam_names_enclosing_narrowing(inside, ast);
   bool takes_param_type = narrowed &&
     ((own == NULL) || !alias_fits(opt, own, written));
   ast_t* field = takes_param_type ? written : own;
   bool fits_box = (need != NULL) && (field != NULL) &&
-    box_apply_read_fits(opt, field, need);
+    box_apply_read_fits(opt, field, need, receivers);
 
   // An argument that fits outside the iftype might not after it is widened to a
   // type from inside it.
@@ -2756,7 +2784,7 @@ static bool plan_partial_capture(pass_opt_t* opt, ast_t* ast, ast_t* arg,
 // TK_NONE if apply takes the argument.
 static token_id plan_partial_captures(pass_opt_t* opt, ast_t* ast,
   ast_t* inside, ast_t* sig, ast_t* box_sig, ast_t* positional,
-  ast_t* field_types)
+  partial_this_t* receivers, ast_t* field_types)
 {
   ast_t* in_param = ast_child(inside);
   ast_t* param = ast_child(ast_childidx(sig, 2));
@@ -2777,7 +2805,7 @@ static token_id plan_partial_captures(pass_opt_t* opt, ast_t* ast,
       fits_box = (need != NULL) && is_subtype(written, need, NULL, opt);
     } else {
       fits_box = plan_partial_capture(opt, ast, arg, ast_childidx(in_param, 1),
-        written, need, &field_type);
+        written, need, receivers, &field_type);
     }
 
     ast_append(field_types, field_type);
@@ -3218,22 +3246,31 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
   ast_t* field_types = ast_from(ast, TK_NONE);
   token_id apply_cap = TK_AT;
 
+  // These checks see the enclosing method's `this` as the lambda's class does.
+  partial_this_t receivers;
+  receivers.outer = make_enclosing_this_param(opt, ast,
+    stringtab(opt->strtab, "$this"), "this");
+  receivers.apply = make_enclosing_this_param(opt, ast,
+    stringtab(opt->strtab, "$apply"), "this");
+  ast_clearflag(receivers.apply, AST_FLAG_THIS_NEVER_REF);
+  subtype_temp_typeparam_enter();
+
   if(bare)
   {
-    sig = typeparam_write_parents_leaving(type, ast);
+    sig = write_for_partial(opt, type, ast, &receivers);
   } else {
     if(type_args != NULL)
-      written_args = write_for_partial(opt, type_args, ast);
+      written_args = write_for_partial(opt, type_args, ast, &receivers);
 
     bool is_new = ast_id(method_ast) == TK_NEW;
     ast_t* r_field = (ast_id(receiver) == TK_TYPEREF) ?
-      write_for_partial(opt, receiver_type, ast) :
-      partial_field_type(opt, receiver_type, ast);
+      write_for_partial(opt, receiver_type, ast, &receivers) :
+      partial_field_type(opt, receiver_type, ast, &receivers);
 
     if(r_field != NULL)
       sig = partial_signature(opt, outside_iftypes(ast), r_field,
         ast_name(method), written_args, ast_childcount(target_params),
-        &can_error);
+        &receivers, &can_error);
 
     ast_t* box_sig = NULL;
 
@@ -3243,7 +3280,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       // arguments, or needs type arguments inferred, or the lambda's class
       // can't name the receiver's type. Apply is ref, and the check of the
       // lambda reports an error if it isn't valid.
-      sig = write_for_partial(opt, type, ast);
+      sig = write_for_partial(opt, type, ast, &receivers);
     } else {
       ast_t* made = is_new ? typeparam_constructor_result(r_field,
         ast_id(ast_child(sig)), ast) : NULL;
@@ -3257,7 +3294,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       // A constructor doesn't use the capability of the receiver.
       box_sig = is_new ? ast_dup(sig) : box_call_signature(opt, ast, r_field,
         ast_name(method), written_args, ast_childcount(target_params), sig,
-        can_error);
+        &receivers, can_error);
     }
 
     // A constructor call on an intersection can't raise an error if any
@@ -3267,10 +3304,23 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
         ast_name(method), written_args) != NULL) ? TK_NONE : TK_QUESTION;
 
     apply_cap = plan_partial_captures(opt, ast, target_params, sig, box_sig,
-      positional, field_types);
+      positional, &receivers, field_types);
     ast_free_unattached(box_sig);
     ast_free_unattached(r_field);
   }
+
+  subtype_temp_typeparam_leave();
+
+  // The lambda gets a type parameter of its own for it (bind_enclosing_this in
+  // expr/lambda.c).
+  unname_enclosing_this(sig, receivers.outer);
+  unname_enclosing_this(field_types, receivers.outer);
+
+  if(written_args != NULL)
+    unname_enclosing_this(written_args, receivers.outer);
+
+  ast_free_unattached(receivers.outer);
+  ast_free_unattached(receivers.apply);
 
   // The deferred reification doesn't own the underlying AST so we can free it
   // safely.
@@ -3522,6 +3572,9 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
         TREE(type_args)));
     call_receiver = qualified;
   }
+
+  // A `this` that is written in the partial application isn't the lambda's.
+  mark_enclosing_this(call_receiver);
 
   ast_t* lambda = NULL;
   BUILD_NO_DECL(lambda, ast,

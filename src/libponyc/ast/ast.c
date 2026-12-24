@@ -1167,6 +1167,16 @@ const char* ast_name(ast_t* ast)
 }
 
 
+bool ast_is_enclosing_this(ast_t* ast)
+{
+  // Nothing that the program declares can have either name.
+  if(ast_id(ast) != TK_TYPEPARAMREF)
+    return false;
+
+  const char* name = ast_nice_name(ast_child(ast));
+  return (strcmp(name, "this") == 0) || (strcmp(name, "outer this") == 0);
+}
+
 const char* ast_nice_name(ast_t* ast)
 {
   pony_assert(ast != NULL);
@@ -2532,7 +2542,9 @@ static void print_type(printbuf_t* buffer, ast_t* type, bool print_cap)
       token_id eph = type_eph(type);
       printbuf(buffer, "%s", ast_nice_name(id));
 
-      if(print_cap)
+      // For the user, the parameter that stands for an enclosing `this` is that
+      // `this`.
+      if(print_cap && !ast_is_enclosing_this(type))
       {
         if(cap != TK_NONE)
           printbuf(buffer, " %s", cap_print(cap));

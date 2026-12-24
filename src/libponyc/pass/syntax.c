@@ -485,6 +485,66 @@ static bool in_bare_lambda_literal(ast_t* ast, ast_t* method)
   return false;
 }
 
+// Whether `ast` is in a regular lambda literal within `method` whose own method
+// can't be box, so a `this->` at `ast` can't bind to its receiver. The captures
+// of a lambda aren't in its method.
+static bool in_lambda_that_isnt_box(ast_t* ast, ast_t* method)
+{
+  ast_t* child = ast;
+
+  for(ast_t* p = ast_parent(ast); (p != NULL) && (p != method);
+    p = ast_parent(p))
+  {
+    if((ast_id(p) == TK_LAMBDA) && (ast_id(child) != TK_LAMBDACAPTURES))
+    {
+      token_id cap = ast_id(ast_child(p));
+      return (cap != TK_BOX) && (cap != TK_NONE);
+    }
+
+    child = p;
+  }
+
+  return false;
+}
+
+// If a type in `method` is written where only the literal around it has a
+// `this`, returns what that place is, for the error. Otherwise returns NULL.
+static const char* in_literal_declaration(ast_t* ast, ast_t* method)
+{
+  ast_t* child = ast;
+
+  for(ast_t* p = ast_parent(ast); (p != NULL) && (p != method);
+    p = ast_parent(p))
+  {
+    switch(ast_id(p))
+    {
+      case TK_PROVIDES:
+        return "a provides list";
+
+      // The initialiser of a field and the value of a capture are evaluated in
+      // the method.
+      case TK_FLET:
+      case TK_FVAR:
+      case TK_EMBED:
+        if(ast_childidx(p, 1) == child)
+          return "the type of a field";
+        break;
+
+      case TK_LAMBDACAPTURE:
+        if((ast_childidx(p, 1) == child) &&
+          !is_name_dontcare(ast_name(ast_child(p))))
+          return "the type of a capture";
+        break;
+
+      default: {}
+    }
+
+    child = p;
+  }
+
+  return NULL;
+}
+
 static ast_result_t syntax_thistype(pass_opt_t* opt, ast_t* ast)
 {
   pony_assert(ast != NULL);
@@ -520,11 +580,21 @@ static ast_result_t syntax_thistype(pass_opt_t* opt, ast_t* ast)
     bool fun_required = !in_regular_lambda_literal(ast, method);
 
     if((fun_required && (ast_id(method) != TK_FUN)) ||
-      ((ast_id(cap) != TK_BOX) && (ast_id(cap) != TK_NONE)))
+      ((ast_id(cap) != TK_BOX) && (ast_id(cap) != TK_NONE)) ||
+      in_lambda_that_isnt_box(ast, method))
     {
       ast_error(opt->check.errors, ast,
         "can only use 'this' for a viewpoint in a box function");
       r = AST_ERROR;
+    } else {
+      const char* place = in_literal_declaration(ast, method);
+
+      if(place != NULL)
+      {
+        ast_error(opt->check.errors, ast,
+          "can't use 'this' for a viewpoint in %s", place);
+        r = AST_ERROR;
+      }
     }
   }
 

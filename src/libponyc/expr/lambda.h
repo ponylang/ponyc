@@ -69,10 +69,26 @@ bool has_generated_names(ast_t* type, pass_opt_t* opt);
 
 bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast);
 
+/** Make the type parameter that stands for the `this` of the method that is
+ * being checked, in the type of a literal in that method. It has no parent.
+ * `from` is where it is, and `nice_name` is what it prints as.
+ */
+ast_t* make_enclosing_this_param(pass_opt_t* opt, ast_t* from,
+  const char* name, const char* nice_name);
+
+/** Replace each `this` below `ast` that is an enclosing method's
+ * (mark_enclosing_this) with a reference to `param`.
+ */
+void name_enclosing_this(pass_opt_t* opt, ast_t* ast, ast_t* param);
+
+/** Undo name_enclosing_this. */
+void unname_enclosing_this(ast_t* ast, ast_t* param);
+
 /** The type of the field that a literal at `scope` gets for a captured value of
  * type `type`, when the capture has no written type. NULL if the literal's
  * class, which is outside the iftypes around `scope`, can't name the type. Can
- * also be an error type. The caller owns the type.
+ * also be an error type. A `this` in it is marked as an enclosing method's
+ * (mark_enclosing_this). The caller owns the type.
  */
 ast_t* captured_value_type(pass_opt_t* opt, ast_t* type, ast_t* scope);
 

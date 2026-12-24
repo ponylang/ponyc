@@ -1109,8 +1109,7 @@ TEST_F(ParseEntityTest, ThisViewpointInObjectLiteralFunInBehaviour)
 
 TEST_F(ParseEntityTest, ThisViewpointInLambdaInConstructor)
 {
-  // Unchanged by ponylang/ponyc#7381: which receiver a this-> in a lambda
-  // literal reads through is ponylang/ponyc#7414.
+  // The this-> is the lambda's own.
   const char* src =
     "class C\n"
     "  new create() =>\n"
@@ -1160,4 +1159,116 @@ TEST_F(ParseEntityTest, SyntaxErrorsNameTheExpectedAndTheLastMatched)
     TearDown();
     SetUp();
   }
+}
+
+TEST_F(ParseEntityTest, ThisViewpointInProvidesListOfLiteral)
+{
+  const char* src =
+    "trait T[A]\n"
+    "class C\n"
+    "  fun box f() => object is T[this->String ref] end";
+
+  const char* errs[] = {
+    "can't use 'this' for a viewpoint in a provides list", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+
+  // A lambda type in the list, and a literal in a lambda.
+  TearDown();
+  SetUp();
+  src =
+    "trait T[A]\n"
+    "class C\n"
+    "  fun box f() =>\n"
+    "    {() => object is T[{(this->String ref)} val] end}\n"
+    "  fun box g() =>\n"
+    "    object is T[box->String ref] fun h(x: this->String ref) => None end";
+  DO(test_expected_errors(src, "syntax", errs));
+}
+
+TEST_F(ParseEntityTest, ThisViewpointInFieldTypeOfLiteral)
+{
+  const char* src =
+    "class C\n"
+    "  fun box f(h: Array[this->String ref] box) =>\n"
+    "    object\n"
+    "      let q: Array[this->String ref] box = h\n"
+    "    end\n"
+    "    object\n"
+    "      var q: (this->String ref | None) = None\n"
+    "    end\n"
+    "    object\n"
+    "      let q: {(): this->String ref} box = {() => String}\n"
+    "    end";
+
+  const char* errs[] = {
+    "can't use 'this' for a viewpoint in the type of a field",
+    "can't use 'this' for a viewpoint in the type of a field",
+    "can't use 'this' for a viewpoint in the type of a field", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+
+  // The initialiser is in f.
+  TearDown();
+  SetUp();
+  src =
+    "class C\n"
+    "  fun box f(h: this->String ref) =>\n"
+    "    object\n"
+    "      let q: USize = Array[this->String ref].>push(h).size()\n"
+    "    end";
+  TEST_COMPILE(src);
+}
+
+TEST_F(ParseEntityTest, ThisViewpointInLambdaWithCapability)
+{
+  // The `this` in the lambda's types is the lambda. With iso, the caller would
+  // see the result as an iso, and the lambda would have checked it as less.
+  const char* start =
+    "class C\n"
+    "  fun f(y: this->C ref) =>\n"
+    "    let g = {";
+  const char* end = "(x: this->C ref) => None}\n";
+  std::string box = std::string(start) + "box" + end;
+  TEST_COMPILE(box.c_str());
+
+  for(const char* cap : {"iso", "trn", "ref", "val", "tag"})
+  {
+    SCOPED_TRACE(cap);
+    TearDown();
+    SetUp();
+    std::string src = std::string(start) + cap + end;
+    const char* errs[] = {
+      "can only use 'this' for a viewpoint in a box function", NULL};
+    DO(test_expected_errors(src.c_str(), "syntax", errs));
+  }
+
+  // The captures are evaluated in f.
+  TearDown();
+  SetUp();
+  TEST_COMPILE(
+    "class C\n"
+    "  fun f(y: this->C ref) =>\n"
+    "    let g = {ref()(z = (let w: this->C ref = y; w)) => None}\n");
+}
+
+
+TEST_F(ParseEntityTest, ThisViewpointInTypeOfCapture)
+{
+  const char* src =
+    "class C\n"
+    "  fun box f(h: Array[this->String ref] box) =>\n"
+    "    {()(q: Array[this->String ref] box = h) => None}";
+
+  const char* errs[] = {
+    "can't use 'this' for a viewpoint in the type of a capture", NULL};
+  DO(test_expected_errors(src, "syntax", errs));
+
+  // The value is in f. So is the type of `_`, because nothing is captured.
+  TearDown();
+  SetUp();
+  src =
+    "class C\n"
+    "  fun box f(h: this->String ref) =>\n"
+    "    {()(q = Array[this->String ref].>push(h)) => None}\n"
+    "    {()(_: this->String ref = h) => None}";
+  TEST_COMPILE(src);
 }

@@ -10449,10 +10449,8 @@ TEST_F(VerifyTest, AutoConsumeOtherLoopsRejected)
 
 TEST_F(VerifyTest, AutoConsumeThisViewpointInObjectLiteralAllowed)
 {
-  // A this-> type in an object literal's method doesn't record which method's
-  // receiver it binds to, so a read of a local whose type has one isn't a
-  // consume. Here each this-> comes from a primitive's method, so x can't be
-  // iso.
+  // Each this-> comes from a primitive's method, where this is val or box, so x
+  // can't be iso.
   const char* src =
     "class C\n"
     "primitive P\n"
@@ -10566,10 +10564,8 @@ TEST_F(VerifyTest, AutoConsumeSatisfiableNestedIftypeRejected)
 
 TEST_F(VerifyTest, AutoConsumeThisViewpointInLiteralReturnValueRejected)
 {
-  // In an object literal's method, a read of a local whose type loses
-  // capability only through a this-> viewpoint isn't a consume. In part of a
-  // return value, the local keeps its unconsumed type, so the return is
-  // rejected. The field makes the literal a class, whose this can be ref.
+  // The field makes the literal a class, whose this can be ref. Then x is an
+  // iso, and the first read consumes it.
   const char* src =
     "primitive P\n"
     "  fun f(): Any =>\n"
@@ -10583,7 +10579,7 @@ TEST_F(VerifyTest, AutoConsumeThisViewpointInLiteralReturnValueRejected)
     "    end";
 
   const char* errs[] = {
-    "returned value isn't the return type",
+    "can't use a consumed local or field in an expression",
     NULL};
   DO(test_expected_errors(src, "verify", errs));
 

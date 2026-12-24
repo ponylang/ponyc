@@ -603,6 +603,40 @@ bool viewpoint_arrow_same_marks(ast_t* a, ast_t* b, viewpoint_same_type_t same,
     ctx_same(ast_arrow_view_ctx(a), ast_arrow_view_ctx(b), same, env);
 }
 
+// Whether an arrow is a view through ref, val or box and nothing else.
+static bool arrow_is_plain_view(ast_t* arrow)
+{
+  if(ast_id(arrow) != TK_ARROW)
+    return false;
+
+  token_id left = ast_id(ast_child(arrow));
+
+  return ((left == TK_REF) || (left == TK_VAL) || (left == TK_BOX)) &&
+    (arrow_stored_downgrade(arrow) == VIEWPOINT_DOWNGRADE_NEVER) &&
+    arrow_mods_empty(arrow) && (ast_arrow_view_ctx(arrow) == NULL);
+}
+
+bool viewpoint_can_shorten_arrow(ast_t* type)
+{
+  if(!arrow_is_plain_view(type))
+    return false;
+
+  AST_GET_CHILDREN(type, outer, right);
+  return arrow_is_plain_view(right) &&
+    (cap_view_twice(ast_id(outer), ast_id(ast_child(right))) != TK_NONE);
+}
+
+void viewpoint_shorten_arrow(ast_t* arrow)
+{
+  pony_assert(viewpoint_can_shorten_arrow(arrow));
+  AST_GET_CHILDREN(arrow, outer, right);
+  AST_GET_CHILDREN(right, inner, type);
+
+  ast_setid(outer, cap_view_twice(ast_id(outer), ast_id(inner)));
+  ast_t* r_type = ast_dup(type);
+  ast_replace(&right, r_type);
+}
+
 static void ctx_slot_fingerprint(ast_t* slot, void (*append)(uint32_t),
   void (*visit_type)(ast_t*))
 {
@@ -3463,6 +3497,15 @@ ast_t* viewpoint_this_as_receiver(ast_t* type, pass_opt_t* opt)
   return r_type;
 }
 
+// Whether `ref` refers to a type parameter that stands for an enclosing `this`
+// that is never ref.
+static bool is_this_never_ref(ast_t* ref)
+{
+  ast_t* def = (ast_t*)ast_data(ref);
+  return (ast_id(ref) == TK_TYPEPARAMREF) && (def != NULL) &&
+    ast_checkflag(def, AST_FLAG_THIS_NEVER_REF);
+}
+
 ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref, pass_opt_t* opt)
 {
   pony_assert(ast_id(typeparamref) == TK_TYPEPARAMREF);
@@ -3498,7 +3541,10 @@ ast_t* viewpoint_reifytypeparam(ast_t* type, ast_t* typeparamref, pass_opt_t* op
     case TK_CAP_READ:
     {
       ast_t* tuple = ast_from(type, TK_TUPLETYPE);
-      replace_typeparam(tuple, type, typeparamref, opt, TK_REF);
+
+      if(!is_this_never_ref(typeparamref))
+        replace_typeparam(tuple, type, typeparamref, opt, TK_REF);
+
       replace_typeparam(tuple, type, typeparamref, opt, TK_VAL);
       replace_typeparam(tuple, type, typeparamref, opt, TK_BOX);
       return tuple;
@@ -3539,13 +3585,18 @@ bool viewpoint_this_can_be_ref(pass_opt_t* opt)
   if((opt == NULL) || opt->check.comparing_methods)
     return true;
 
-  // A primitive is never ref, so in its box methods `this` is val or box. An
-  // object literal with no fields is also a primitive, but types it takes
-  // from the method it is written in, such as type parameter constraints and
-  // iftype narrowings, can hold that method's `this`, which can be ref.
+  // A primitive is never ref, so in its box methods `this` is val or box.
   ast_t* entity = opt->check.frame->type;
-  return (entity == NULL) || (ast_id(entity) != TK_PRIMITIVE) ||
-    ast_checkflag(entity, AST_FLAG_OBJECT_LITERAL);
+  return (entity == NULL) || (ast_id(entity) != TK_PRIMITIVE);
+}
+
+void mark_enclosing_this(ast_t* type)
+{
+  if(ast_id(type) == TK_THISTYPE)
+    ast_setflag(type, AST_FLAG_ENCLOSING_THIS);
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    mark_enclosing_this(child);
 }
 
 ast_t* viewpoint_reifythis(ast_t* type, pass_opt_t* opt)
@@ -3658,6 +3709,23 @@ bool viewpoint_reifypair(ast_t* a, ast_t* b, ast_t** r_a, ast_t** r_b,
   return reify_arrow_impl(a, b, r_a, r_b, opt);
 }
 
+bool type_contains_any_this(ast_t* ast)
+{
+  if(ast == NULL)
+    return false;
+
+  if((ast_id(ast) == TK_THISTYPE) || ast_is_enclosing_this(ast))
+    return true;
+
+  for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
+  {
+    if(type_contains_any_this(child))
+      return true;
+  }
+
+  return false;
+}
+
 bool type_contains_thistype(ast_t* ast)
 {
   if(ast == NULL)
@@ -3746,6 +3814,9 @@ static bool possible_caps_impl(ast_t* type, token_id this_cap,
 
       for(int i = 0; i < n; i++)
       {
+        if((members[i] == TK_REF) && is_this_never_ref(type))
+          continue;
+
         if(!add_cap_pair(members[i], type_eph(type), caps, ephs, count))
           return false;
       }

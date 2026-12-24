@@ -4345,8 +4345,8 @@ TEST_F(LambdaTest, InferFromBreakInNestedLoopCondition)
 }
 
 // ponylang/ponyc#7126: in a box method, a capture's value can have a type
-// that depends on `this`. In the lambda, the field's type is the value's type
-// seen from the enclosing method's receiver.
+// that depends on `this`. In the lambda, the field's type still depends on the
+// enclosing method's receiver.
 static const char* const capture_this_prefix =
   "class Foo\n"
   "  fun ref m() => None\n"

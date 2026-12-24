@@ -11,6 +11,7 @@
 #include "typeparam.h"
 #include "viewpoint.h"
 #include "../ast/astbuild.h"
+#include "../ast/lexer.h"
 #include "../expr/literal.h"
 #include "../pass/traits.h"
 #include "../pkg/ifdef.h"
@@ -752,6 +753,189 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
 static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt);
 
+static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool* missing_method, errorframe_t* errorf,
+  pass_opt_t* opt);
+
+static bool is_nominal_sub_structural(ast_t* sub, ast_t* super,
+  errorframe_t* errorf, pass_opt_t* opt);
+
+// Whether settle_caps changes this node. A nominal type with one capability at
+// the start and one at the end is the same type without the changes in between.
+// A capability set isn't: each of its capabilities has its own result. A type
+// parameter isn't either, because its capability isn't known.
+static bool can_settle_cap(ast_t* type)
+{
+  return (ast_id(type) == TK_NOMINAL) && !cap_series_empty(type) &&
+    !is_cap_set(type_start_cap(type)) && !is_cap_set(type_cap(type));
+}
+
+static bool has_unsettled_caps(ast_t* type)
+{
+  if(can_settle_cap(type) || viewpoint_can_shorten_arrow(type))
+    return true;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(has_unsettled_caps(child))
+      return true;
+  }
+
+  return false;
+}
+
+// Replaces the capability changes that viewpoints recorded on the nominal types
+// in `type` with the capability that they lead to, and a view of a view with one
+// view. Without that, a type argument with a viewpoint in a recursive interface
+// gets another change or view at each step, and no step is the same as an
+// earlier one.
+static void settle_caps(ast_t* type)
+{
+  if(can_settle_cap(type))
+    type_replace_cap(type, type_cap(type));
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    settle_caps(child);
+
+  while(viewpoint_can_shorten_arrow(type))
+    viewpoint_shorten_arrow(type);
+}
+
+// `seen` has the type parameters whose constraints were looked at already.
+static bool depends_on_this_seen(ast_t* type, astlist_t** seen)
+{
+  if(ast_id(type) == TK_THISTYPE)
+    return true;
+
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    // Constraints can refer to each other.
+    if((def == NULL) || (astlist_find(*seen, def) != NULL))
+      return false;
+
+    *seen = astlist_push(*seen, def);
+    return depends_on_this_seen(ast_childidx(def, 1), seen);
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+  {
+    if(depends_on_this_seen(child, seen))
+      return true;
+  }
+
+  return false;
+}
+
+// Whether `type` depends on the `this` of the method that it's written in: it
+// has one, or a type parameter in it has one in its constraint.
+static bool depends_on_this(ast_t* type)
+{
+  astlist_t* seen = NULL;
+  bool depends = depends_on_this_seen(type, &seen);
+  astlist_free(seen);
+  return depends;
+}
+
+// Makes each type parameter in `type` whose constraint depends on `this` refer
+// to a copy with the capability `with` in its place, which is added to `store`.
+// The copy is a narrowing of the original, so it's still the same parameter.
+static void replace_this_in_constraints(ast_t* type, ast_t* store, ast_t* with,
+  pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_TYPEPARAMREF)
+  {
+    ast_t* def = (ast_t*)ast_data(type);
+
+    if(!depends_on_this(type))
+      return;
+
+    ast_t* copy = ast_child(store);
+
+    while((copy != NULL) && (ast_data(copy) != def))
+      copy = ast_sibling(copy);
+
+    if(copy == NULL)
+    {
+      ast_t* constraint = viewpoint_replacethis(ast_childidx(def, 1), with,
+        true, opt);
+      settle_caps(constraint);
+
+      BUILD(param, def,
+        NODE(TK_TYPEPARAM,
+          TREE(ast_child(def))
+          TREE(constraint)
+          NONE));
+      ast_setdata(param, def);
+      copy = ast_append(store, param);
+      replace_this_in_constraints(ast_childidx(copy, 1), store, with, opt);
+    }
+
+    ast_setdata(type, copy);
+    typeparam_set_cap(type);
+    return;
+  }
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    replace_this_in_constraints(child, store, with, opt);
+}
+
+// A `this` in a type argument, an intersection member or the constraint of a
+// type parameter binds to the receiver of the method where it's written, not to
+// the receiver of the compared methods, so the two vary independently. Check
+// each capability that `this` can have, replaced the same way on both sides.
+// Keep ref even in a primitive's method: the assumption stack matches any `this`
+// with any other, so a nested check where `this` can be ref can match the
+// assumption for this check.
+//
+// `missing_method` is NULL if `sub` is a nominal type, and otherwise it's for
+// is_isect_sub_interface.
+static bool is_sub_for_each_this_cap(ast_t* sub, ast_t* super,
+  check_cap_t check_cap, bool* missing_method, errorframe_t* errorf,
+  pass_opt_t* opt)
+{
+  static const token_id caps[] = {TK_REF, TK_VAL, TK_BOX};
+
+  for(size_t i = 0; i < (sizeof(caps) / sizeof(caps[0])); i++)
+  {
+    ast_t* with = ast_from(sub, caps[i]);
+    ast_t* r_sub = viewpoint_replacethis(sub, with, true, opt);
+    ast_t* r_super = viewpoint_replacethis(super, with, true, opt);
+
+    ast_t* store = ast_from(sub, TK_TYPEPARAMS);
+    replace_this_in_constraints(r_sub, store, with, opt);
+    replace_this_in_constraints(r_super, store, with, opt);
+    ast_free_unattached(with);
+    subtype_temp_typeparam_enter();
+
+    bool ok = (missing_method == NULL) ?
+      is_nominal_sub_structural(r_sub, r_super, errorf, opt) :
+      is_isect_sub_interface(r_sub, r_super, check_cap, missing_method, errorf,
+        opt);
+
+    subtype_temp_typeparam_leave();
+    ast_free_unattached(r_sub);
+    ast_free_unattached(r_super);
+    ast_free_unattached(store);
+
+    if(!ok)
+    {
+      if(errorf != NULL)
+      {
+        ast_error_frame(errorf, sub,
+          "%s is not a subtype of %s when 'this' is %s",
+          ast_print_type(sub, opt->strtab), ast_print_type(super, opt->strtab),
+          lexer_print(caps[i]));
+      }
+
+      return false;
+    }
+  }
+
+  return true;
+}
+
 // Sets *missing_method when no member provides one of the interface's
 // methods, and every member could be looked at; then no member on its own is
 // a subtype either.
@@ -759,6 +943,23 @@ static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
   check_cap_t check_cap, bool* missing_method, errorframe_t* errorf,
   pass_opt_t* opt)
 {
+  if(depends_on_this(sub) || depends_on_this(super))
+    return is_sub_for_each_this_cap(sub, super, check_cap, missing_method,
+      errorf, opt);
+
+  if(has_unsettled_caps(sub) || has_unsettled_caps(super))
+  {
+    ast_t* s_sub = ast_dup(sub);
+    ast_t* s_super = ast_dup(super);
+    settle_caps(s_sub);
+    settle_caps(s_super);
+    bool r = is_isect_sub_interface(s_sub, s_super, check_cap, missing_method,
+      errorf, opt);
+    ast_free_unattached(s_sub);
+    ast_free_unattached(s_super);
+    return r;
+  }
+
   bool saved = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
   bool ok = is_isect_sub_interface_members(sub, super, check_cap,
@@ -770,6 +971,22 @@ static bool is_isect_sub_interface(ast_t* sub, ast_t* super,
 static bool is_nominal_sub_structural(ast_t* sub, ast_t* super,
   errorframe_t* errorf, pass_opt_t* opt)
 {
+  if(depends_on_this(sub) || depends_on_this(super))
+    return is_sub_for_each_this_cap(sub, super, CHECK_CAP_SUB, NULL, errorf,
+      opt);
+
+  if(has_unsettled_caps(sub) || has_unsettled_caps(super))
+  {
+    ast_t* s_sub = ast_dup(sub);
+    ast_t* s_super = ast_dup(super);
+    settle_caps(s_sub);
+    settle_caps(s_super);
+    bool r = is_nominal_sub_structural(s_sub, s_super, errorf, opt);
+    ast_free_unattached(s_sub);
+    ast_free_unattached(s_super);
+    return r;
+  }
+
   bool saved = opt->check.comparing_methods;
   opt->check.comparing_methods = true;
   bool ok = is_nominal_sub_structural_members(sub, super, errorf, opt);

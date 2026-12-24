@@ -2564,6 +2564,20 @@ bool cap_view_upper(token_id left_cap, token_id left_eph,
   return true;
 }
 
+token_id cap_view_twice(token_id outer, token_id inner)
+{
+  // A view through ref changes nothing that another view doesn't.
+  if((outer == TK_REF) || (outer == inner))
+    return inner;
+
+  if(inner == TK_REF)
+    return outer;
+
+  // A view through val gives a val or a tag, and box doesn't change those. The
+  // other way around, an iso is a tag through both, and a val through val.
+  return (outer == TK_BOX) ? TK_VAL : TK_NONE;
+}
+
 bool cap_view_lower(token_id left_cap, token_id left_eph,
   token_id* right_cap, token_id* right_eph)
 {
