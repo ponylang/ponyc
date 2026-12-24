@@ -4911,12 +4911,13 @@ reach_method_t* reach_funptr_method(reach_t* r, reach_type_t* t,
   reach_method_t* m, deferred_reification_t* reify, ast_t* address,
   pass_opt_t* opt)
 {
-  if(!has_isect(t->ast))
+  // A bare lambda is the function itself.
+  if(m == t->bare_method)
     return m;
 
   // `m` can be bare when the method that the type checker used isn't, or the
-  // other way around, if the members of the intersection differ in that. Then
-  // no object satisfies the type.
+  // other way around, if the members of an intersection differ in that. Then no
+  // object satisfies that intersection.
   reach_method_ref_t ref = reach_method_ref(reify, ast_child(address), opt);
   deferred_reification_t* checked = lookup_call(opt, ref.receiver,
     ast_type(ref.receiver), ref.name, method_ref_typeargs(ast_child(address)),
