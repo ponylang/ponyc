@@ -349,7 +349,7 @@ ast_t* ast_sibling(ast_t* ast);
 ast_t* ast_previous(ast_t* ast);
 size_t ast_index(ast_t* ast);
 
-ast_t* ast_get(ast_t* ast, const char* name, sym_status_t* status);
+ast_t* ast_get(ast_t* ast, const char* name);
 
 /** Whether `ast` is the sequence that the sugar pass puts around a copy of a
  * field initialiser. See AST_FLAG_TYPE_FIELD_INIT.
@@ -368,8 +368,7 @@ bool ast_in_type_field_init(ast_t* ast);
  */
 void ast_set_in_copy(ast_t* ast);
 
-ast_t* ast_get_case(ast_t* ast, const char* name, sym_status_t* status,
-  strtable_t* strtab);
+ast_t* ast_get_case(ast_t* ast, const char* name, strtable_t* strtab);
 bool ast_set(ast_t* ast, const char* name, ast_t* value, sym_status_t status,
   bool allow_shadowing, strtable_t* strtab);
 bool ast_within_scope(ast_t* outer, ast_t* inner, const char* name);

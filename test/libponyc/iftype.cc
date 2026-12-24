@@ -6679,8 +6679,7 @@ TEST_F(IftypeTest, InheritedSpecializationTypeParamRefersToGuardedOne)
       "class C is T2\n";
     DO(test_compile(src.c_str(), "verify"));
 
-    ast_t* group = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"),
-      NULL);
+    ast_t* group = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"));
     ASSERT_NE(group, nullptr);
     ASSERT_EQ(ast_id(group), TK_METHODGROUP);
 

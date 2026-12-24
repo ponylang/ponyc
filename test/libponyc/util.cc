@@ -839,7 +839,7 @@ void PassTest::build_module(const char* pass, const char* src,
 
     module_add_magic_src(module_name, src, &opt);
 
-    limit_passes(&opt, pass);
+    ASSERT_TRUE(limit_passes(&opt, pass)) << "no pass is called " << pass;
     program = program_load(stringtab(opt.strtab, module_name), &opt);
 
     if((program != NULL) && (opt.limit >= PASS_REACH))
@@ -858,7 +858,7 @@ void PassTest::build_module(const char* pass, const char* src,
   } else {
     ASSERT_NE((void*)NULL, program);
 
-    limit_passes(&opt, pass);
+    ASSERT_TRUE(limit_passes(&opt, pass)) << "no pass is called " << pass;
 
     if(ast_passes_program(program, &opt))
     {

@@ -68,7 +68,7 @@ static LLVMValueRef make_fieldptr(compile_t* c, LLVMValueRef l_value,
   pony_assert(ast_id(l_type) == TK_NOMINAL);
 
   ast_t* def = (ast_t*)ast_data(l_type);
-  uint32_t index = (uint32_t)ast_index(ast_get(def, name, NULL));
+  uint32_t index = (uint32_t)ast_index(ast_get(def, name));
 
   reach_type_t* l_t = reach_type(c->reach, l_type, c->opt);
   pony_assert(l_t != NULL);

@@ -2068,7 +2068,7 @@ TEST_F(GenMutateCodegenTest, NomutateSuppressesObjectLiteralMethods)
   for(ast_t* entity = ast_child(file); entity != nullptr;
     entity = ast_sibling(entity))
   {
-    direct = ast_get(entity, direct_name, nullptr);
+    direct = ast_get(entity, direct_name);
     if(direct != nullptr)
       break;
   }

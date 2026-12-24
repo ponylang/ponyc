@@ -2585,7 +2585,7 @@ static bool has_all_method_names(ast_t* sub_def, ast_t* super_def)
 
     ast_t* id = ast_childidx(m, 1);
 
-    if(ast_get(sub_def, ast_name(id), NULL) == NULL)
+    if(ast_get(sub_def, ast_name(id)) == NULL)
       return false;
 
     member = ast_sibling(member);
@@ -2988,7 +2988,7 @@ static bool embed_has_finaliser(ast_t* ast, const char* str_final)
   ast_t* def = typealias_nominal_def(ast);
   pony_assert(def != NULL);
 
-  if(ast_get(def, str_final, NULL) != NULL)
+  if(ast_get(def, str_final) != NULL)
     return true;
 
   ast_t* members = ast_childidx(def, 4);
@@ -3041,7 +3041,7 @@ static void add_fields(reach_t* r, reach_type_t* t, pass_opt_t* opt)
   size_t index = 0;
 
   const char* str_final = stringtab(opt->strtab, "_final");
-  bool has_finaliser = ast_get(def, str_final, NULL) != NULL;
+  bool has_finaliser = ast_get(def, str_final) != NULL;
   bool needs_finaliser = false;
 
   while(member != NULL)

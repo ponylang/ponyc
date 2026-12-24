@@ -391,7 +391,7 @@ static bool check_finaliser(pass_opt_t* opt, ast_t* entity, ast_t* fun)
 
 static bool entity_finaliser(pass_opt_t* opt, ast_t* entity, const char* final)
 {
-  ast_t* ast = ast_get(entity, final, NULL);
+  ast_t* ast = ast_get(entity, final);
 
   if(ast == NULL)
     return true;

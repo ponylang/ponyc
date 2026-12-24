@@ -6,7 +6,7 @@
 // A local declared in a sub-expression is visible only in that sub-expression
 // (design/PONY_LANGUAGE_DESIGN.md).
 
-// Compile to verify: the completeness and verify passes, which run after the
+// Compile to verify: the flow and verify passes, which run after the
 // expr pass, check assignments, consumes and uses of a local in its own
 // initialiser.
 #define TEST_COMPILE(src) DO(test_compile(src, "verify"))

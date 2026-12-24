@@ -1674,7 +1674,7 @@ static isect_provides_t isect_type_provides(ast_t* type,
         return ISECT_PROVIDES_INDET;
       }
 
-      ast_t* sub_raw = ast_get(def, method->name, NULL);
+      ast_t* sub_raw = ast_get(def, method->name);
 
       if(sub_raw == NULL)
         return ISECT_PROVIDES_NO;
@@ -1987,7 +1987,7 @@ static bool is_isect_sub_interface_members(ast_t* sub, ast_t* super,
       continue;
     }
 
-    ast_t* super_member = ast_get(super_def, name, NULL);
+    ast_t* super_member = ast_get(super_def, name);
 
     if(super_member == NULL)
       continue;
@@ -3433,7 +3433,7 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
       continue;
     }
 
-    ast_t* super_member = ast_get(super_def, name, NULL);
+    ast_t* super_member = ast_get(super_def, name);
 
     if(super_member == NULL)
       continue;
@@ -3470,7 +3470,7 @@ static bool is_nominal_sub_structural_members(ast_t* sub, ast_t* super,
       continue;
     }
 
-    ast_t* sub_raw = ast_get(sub_def, name, NULL);
+    ast_t* sub_raw = ast_get(sub_def, name);
     ast_t* sub_first = (sub_raw != NULL && ast_id(sub_raw) == TK_METHODGROUP) ?
       ast_child(sub_raw) : sub_raw;
     bool sub_has_method = (sub_first != NULL) &&

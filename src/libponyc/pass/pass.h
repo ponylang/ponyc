@@ -150,7 +150,7 @@ Resolves types for all expressions and confirms type safety of the program.
 Also performs some "sugar" replacements that require knowledge of types.
 
 In a constructor, `this` is a `tag` where some field may have no value, except
-on the left side of a field access. The completeness pass's walk computes where
+on the left side of a field access. The flow pass's walk computes where
 that is (flow_this_incomplete). It also computes whether an assignment whose
 result isn't used has an old value to take its type from
 (flow_has_previous_value), and whether a value in a type error may already be
@@ -167,7 +167,7 @@ arguments substituted and `this` given the type's own type. A trait or
 interface also gets the checked signature of each abstract method it inherits.
 
 
-* Completeness pass (AST)
+* Flow pass (AST)
 
 Checks definite assignment, consumes, single assignment of let and embed
 fields, and constructor field completeness on every method body and default
@@ -225,7 +225,9 @@ It's usually best to start with an existing pass, look through the contents
 of src/libponyc/pass and choose a pass closest to what you need.
 
 Next edit pass.h add to enum pass_id an id for you pass, like mypass_id
-and also add a line to PASS_HELP for instance, "    =mypass\n".
+and also add a line to PASS_HELP for instance, "    =mypass\n". Add it to
+PassId in tools/lib/ponylang/pony_compiler/pony_compiler/pass.pony too, and
+renumber the passes after it there.
 
 The final change is to edit pass.c. Include "mypass.h" in the list of other
 includes. Add a line to return "mypass" in pass_name() and last but not least
@@ -273,7 +275,7 @@ typedef enum pass_id
   PASS_TRAITS,
   PASS_REFER,
   PASS_EXPR,
-  PASS_COMPLETENESS,
+  PASS_FLOW,
   PASS_VERIFY,
   PASS_FINALISER,
   PASS_C,
@@ -299,7 +301,7 @@ typedef enum pass_id
     "    =traits\n" \
     "    =refer\n" \
     "    =expr\n" \
-    "    =completeness\n" \
+    "    =flow\n" \
     "    =verify\n" \
     "    =final\n" \
     "    =c             Compile C shim objects.\n" \

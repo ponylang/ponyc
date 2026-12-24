@@ -258,13 +258,14 @@ TEST_F(SymtabTest, NocaseCoexistsWithStatusAndReplaceAndRemoveWithin)
   const char* lower = stringtab(tab, "foo");
   const char* mixed = stringtab(tab, "fOo");
 
-  // Outer status entry on "foo" coexists with local declaration "fOo".
-  symtab_set_status(symtab, lower, SYM_CONSUMED);
+  // An entry on "foo" that only has a status coexists with the declaration
+  // "fOo". SYM_FFIDECL is only a value that differs from the others here.
+  symtab_set_status(symtab, lower, SYM_FFIDECL);
   ASSERT_TRUE(symtab_add(symtab, mixed, (ast_t*)10, SYM_DEFINED, tab));
 
   sym_status_t status = SYM_ERROR;
   ASSERT_EQ((ast_t*)NULL, symtab_find(symtab, lower, &status));
-  ASSERT_EQ(SYM_CONSUMED, status);
+  ASSERT_EQ(SYM_FFIDECL, status);
 
   status = SYM_ERROR;
   ASSERT_EQ((ast_t*)10, symtab_find_case(symtab, lower, &status, tab));
@@ -287,7 +288,7 @@ TEST_F(SymtabTest, NocaseCoexistsWithStatusAndReplaceAndRemoveWithin)
   ASSERT_EQ(SYM_NONE, status);
   status = SYM_ERROR;
   ASSERT_EQ((ast_t*)NULL, symtab_find(symtab, lower, &status));
-  ASSERT_EQ(SYM_CONSUMED, status);
+  ASSERT_EQ(SYM_FFIDECL, status);
 
   // symtab_remove_within removes both exact and nocase_def inside a subtree.
   ast_t* root = ast_blank(TK_SEQ);
@@ -310,7 +311,7 @@ TEST_F(SymtabTest, NocaseCoexistsWithStatusAndReplaceAndRemoveWithin)
   // symtab_add updates an existing status-only entry on exact and mixed-case
   // keys, and symtab_replace returns false on status-only or nocase-only keys.
   symtab_t* st2 = symtab_new();
-  symtab_set_status(st2, lower, SYM_CONSUMED);
+  symtab_set_status(st2, lower, SYM_FFIDECL);
   ASSERT_FALSE(symtab_replace(st2, lower, outside, tab));
   ASSERT_TRUE(symtab_add(st2, lower, outside, SYM_DEFINED, tab));
   status = SYM_ERROR;
@@ -318,7 +319,7 @@ TEST_F(SymtabTest, NocaseCoexistsWithStatusAndReplaceAndRemoveWithin)
   ASSERT_EQ(SYM_DEFINED, status);
 
   symtab_t* st_mixed = symtab_new();
-  symtab_set_status(st_mixed, mixed, SYM_CONSUMED);
+  symtab_set_status(st_mixed, mixed, SYM_FFIDECL);
   ASSERT_TRUE(symtab_add(st_mixed, mixed, outside, SYM_DEFINED, tab));
   status = SYM_ERROR;
   ASSERT_EQ(outside, symtab_find(st_mixed, mixed, &status));

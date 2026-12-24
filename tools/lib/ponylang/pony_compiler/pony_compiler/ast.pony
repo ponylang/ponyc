@@ -26,8 +26,7 @@ use @ast_print[None](ast: Pointer[_AST] box, width: USize)
 // use @ast_scope[None](ast: _AST ref)
 use @ast_get[Pointer[_AST] val](
   ast: Pointer[_AST] box,
-  name: Pointer[U8] tag,
-  status: Pointer[None])
+  name: Pointer[U8] tag)
 
 use @ast_parent[Pointer[_AST] val](ast: Pointer[_AST] box)
 use @ast_child[Pointer[_AST] val](ast: Pointer[_AST] box)
@@ -237,7 +236,7 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
     trait or interface takes without a body, its signature. It is checked in
     the trait or interface where it is written. The method gets the checked
     body or signature only when compiling goes past the expr pass, to
-    `PassCompleteness` or later, and the passes before it reported no errors.
+    `PassFlow` or later, and the passes before it reported no errors.
     With a limit of `PassExpr`, the method has no body in a class, actor,
     primitive or struct, and an unchecked copy of its signature and any body
     in a trait or interface; with an earlier limit, it may have no body or an
@@ -425,11 +424,7 @@ class val AST is (Stringable & Hashable & Equatable[AST box])
 
     To search only the scope of this node, use `find_in_scope`.
     """
-    let ptr =
-      @ast_get(
-        raw,
-        StringTab(strtab, name).cpointer(),
-        Pointer[None])
+    let ptr = @ast_get(raw, StringTab(strtab, name).cpointer())
     if ptr.is_null() then
       None
     else

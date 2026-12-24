@@ -4525,7 +4525,7 @@ static overlap_t run_candidate(query_t* q, void* env, size_t i)
 static ast_t* first_method(ast_t* provider, const char* name, bool* group)
 {
   tick(&step_count);
-  ast_t* raw = ast_get(nominal_def(provider), name, NULL);
+  ast_t* raw = ast_get(nominal_def(provider), name);
 
   if((raw == NULL) || !is_method_or_group(raw))
     return NULL;

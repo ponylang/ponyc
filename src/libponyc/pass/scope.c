@@ -118,8 +118,8 @@ static bool set_scope_in_field_init(pass_opt_t* opt, ast_t* scope,
 
   if((prev == NULL) && (prev_nocase == NULL) && (resume != NULL))
   {
-    prev = ast_get(resume, s, NULL);
-    prev_nocase = ast_get_case(resume, s, NULL, opt->strtab);
+    prev = ast_get(resume, s);
+    prev_nocase = ast_get_case(resume, s, opt->strtab);
 
     for(ast_t* p = resume; (prev_nocase != NULL) && (p != NULL);
       p = ast_scope_parent(p))
@@ -192,9 +192,6 @@ static bool set_scope(pass_opt_t* opt, ast_t* scope, ast_t* name, ast_t* value,
 
     case TK_VAR:
     case TK_LET:
-      status = SYM_UNDEFINED;
-      break;
-
     case TK_FVAR:
     case TK_FLET:
     case TK_EMBED:
@@ -246,7 +243,7 @@ static bool set_scope(pass_opt_t* opt, ast_t* scope, ast_t* name, ast_t* value,
 
   if(!ast_set(scope, s, value, status, allow_shadowing, opt->strtab))
   {
-    ast_t* prev = ast_get(scope, s, NULL);
+    ast_t* prev = ast_get(scope, s);
 
     if((prev != NULL) && is_method_def(prev))
     {
@@ -254,7 +251,7 @@ static bool set_scope(pass_opt_t* opt, ast_t* scope, ast_t* name, ast_t* value,
       return true;
     }
 
-    ast_t* prev_nocase = ast_get_case(scope, s, NULL, opt->strtab);
+    ast_t* prev_nocase = ast_get_case(scope, s, opt->strtab);
 
     reuse_error(opt, name, s, prev_nocase, s, prev == NULL);
     return false;
@@ -383,7 +380,7 @@ static ast_result_t scope_entity(pass_opt_t* opt, ast_t* ast)
         const char* name = ast_name(ast_childidx(member, 1));
         ast_t* existing = has_generated_names(ast, opt) ?
           (ast_t*)symtab_find(ast_get_symtab(ast), name, NULL) :
-          ast_get(ast, name, NULL);
+          ast_get(ast, name);
 
         if(existing == NULL)
         {
@@ -558,7 +555,7 @@ static ast_t* subject_typeparam(ast_t* scope, ast_t* sub)
   if((ast_id(sub) != TK_NOMINAL) || names_package(sub))
     return NULL;
 
-  ast_t* def = ast_get(scope, ast_name(ast_childidx(sub, 1)), NULL);
+  ast_t* def = ast_get(scope, ast_name(ast_childidx(sub, 1)));
   return ((def != NULL) && (ast_id(def) == TK_TYPEPARAM)) ? def : NULL;
 }
 

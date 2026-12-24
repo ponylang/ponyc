@@ -19,7 +19,7 @@ type PassId is
   ( PassParse      | PassSyntax         | PassSugar
   | PassScope      | PassImport         | PassNameResolution
   | PassTypeAliasRecursion | PassFlatten | PassTraits
-  | PassRefer      | PassExpr           | PassCompleteness
+  | PassRefer      | PassExpr           | PassFlow
   | PassVerify     | PassFinaliser      | PassC
   | PassReach      | PassPaint          | PassLLVMIR
   | PassBitcode    | PassAll )
@@ -102,7 +102,7 @@ primitive PassExpr
   """
   fun apply(): I32 => 10
 
-primitive PassCompleteness
+primitive PassFlow
   """
   Checks definite assignment, consumes and constructor field completeness in
   method bodies and default arguments. While a field is consumed, also checks

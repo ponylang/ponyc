@@ -3466,7 +3466,7 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
       // expr re-walk -- which would otherwise corrupt an already-typed
       // literal-operator default (e.g. `USize = -1` -> `(1).neg()`).
       // is_partial_application_default also relies on this mark. Without it,
-      // the completeness pass checks the copy again and repeats the default
+      // the flow pass checks the copy again and repeats the default
       // argument's errors. A call of the lambda while a field is consumed would
       // also have only the copy checked, and not the defaults of the methods
       // that the lambda calls (verify/consumed_field.c).

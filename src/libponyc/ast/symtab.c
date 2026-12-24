@@ -5,7 +5,6 @@
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
 #include <stdlib.h>
-#include <stdio.h>
 #include <string.h>
 #include <ctype.h>
 
@@ -289,44 +288,6 @@ void symtab_set_status(symtab_t* symtab, const char* name, sym_status_t status)
   }
 }
 
-bool sym_status_is_undefined(sym_status_t status)
-{
-  return (status == SYM_UNDEFINED) ||
-    (status == SYM_UNDEFINED_CONSUMED) ||
-    (status == SYM_UNDEFINED_CONSUMED_SAME_EXPR);
-}
-
-bool sym_status_is_consumed(sym_status_t status)
-{
-  return (status == SYM_CONSUMED) ||
-    (status == SYM_CONSUMED_SAME_EXPR) ||
-    (status == SYM_UNDEFINED_CONSUMED) ||
-    (status == SYM_UNDEFINED_CONSUMED_SAME_EXPR);
-}
-
-sym_status_t sym_status_make(bool undefined, sym_consume_level_t consume_level)
-{
-  if(undefined)
-  {
-    switch(consume_level)
-    {
-      case SYM_CONSUME_FULL: return SYM_UNDEFINED_CONSUMED;
-      case SYM_CONSUME_SAME_EXPR: return SYM_UNDEFINED_CONSUMED_SAME_EXPR;
-      case SYM_CONSUME_NONE: return SYM_UNDEFINED;
-    }
-  } else {
-    switch(consume_level)
-    {
-      case SYM_CONSUME_FULL: return SYM_CONSUMED;
-      case SYM_CONSUME_SAME_EXPR: return SYM_CONSUMED_SAME_EXPR;
-      case SYM_CONSUME_NONE: return SYM_DEFINED;
-    }
-  }
-
-  pony_assert(0);
-  return SYM_ERROR;
-}
-
 bool symtab_can_merge_public(symtab_t* dst, symtab_t* src, strtable_t* strtab)
 {
   size_t i = HASHMAP_BEGIN;
@@ -363,48 +324,6 @@ bool symtab_merge_public(symtab_t* dst, symtab_t* src, strtable_t* strtab)
   }
 
   return true;
-}
-
-void symtab_print(symtab_t* symtab)
-{
-  size_t i = HASHMAP_BEGIN;
-  symbol_t* sym;
-
-  while((sym = symtab_next(symtab, &i)) != NULL)
-  {
-    printf("%s", sym->name);
-
-    switch(sym->status)
-    {
-      case SYM_UNDEFINED:
-        printf(": undefined\n");
-        break;
-
-      case SYM_DEFINED:
-        printf(": defined\n");
-        break;
-
-      case SYM_CONSUMED:
-        printf(": consumed\n");
-        break;
-
-      case SYM_CONSUMED_SAME_EXPR:
-        printf(": consumed same expression\n");
-        break;
-
-      case SYM_UNDEFINED_CONSUMED:
-        printf(": undefined consumed\n");
-        break;
-
-      case SYM_UNDEFINED_CONSUMED_SAME_EXPR:
-        printf(": undefined consumed same expression\n");
-        break;
-
-      default:
-        printf(": UNKNOWN\n");
-        break;
-    }
-  }
 }
 
 const char* symbol_name(symbol_t* symbol)

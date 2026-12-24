@@ -51,13 +51,27 @@ typedef struct sc_consume_t
   uint64_t unreported;
 } sc_consume_t;
 
+// What a variable, a field or `this` can be on the paths that reach a point.
+// SC_UNDEFINED and SC_CONSUMED are bits, so that status_meet keeps what either
+// side has.
+typedef enum
+{
+  // It has a value on every path.
+  SC_DEFINED = 0,
+  // It has never had a value on some path.
+  SC_UNDEFINED = 1,
+  // It is consumed on some path.
+  SC_CONSUMED = 2,
+  SC_UNDEFINED_CONSUMED = SC_UNDEFINED | SC_CONSUMED
+} sc_status_t;
+
 typedef struct sc_entry_t
 {
   // Declaration node for local/param/capture, or NULL for a this-rooted field.
   ast_t* def;
   // NULL for a direct local/param/capture, or an interned field path.
   const char* path;
-  sym_status_t status;
+  sc_status_t status;
   // The first assignment to this key on some path that reaches this point, or
   // NULL. Set only for let and embed fields of this in a constructor.
   ast_t* assigned_at;
@@ -70,7 +84,7 @@ typedef struct sc_state_t
   sc_entry_t* entries;
   size_t count;
   size_t cap;
-  sym_status_t this_status;
+  sc_status_t this_status;
   sc_consume_t this_consume;
   bool reachable;
   bool jumps_away;
@@ -351,7 +365,7 @@ typedef struct sc_ctx_t
   bool in_dead_code;
   size_t dead_frame_floor;
   // Enclosing TK_WHILE during backedge condition re-walks; prevents resetting
-  // TK_WHILE-owned TK_VAR declarations to SYM_UNDEFINED.
+  // TK_WHILE-owned TK_VAR declarations to SC_UNDEFINED.
   ast_t* rewalk_while_scope;
   // Each `this`, except the left side of a field access, that the expr pass
   // typed as if every field had a value, where some field can have none.
@@ -423,22 +437,29 @@ typedef struct sc_ctx_t
   bool query_found;
 } sc_ctx_t;
 
-static sym_status_t default_status_for_key(ast_t* def, const char* path)
+static sc_status_t default_status_for_key(ast_t* def, const char* path)
 {
-  // Direct declarations default to SYM_UNDEFINED; sc_begin_method seeds
-  // parameters to SYM_DEFINED and constructor fields to SYM_UNDEFINED.
+  // Direct declarations default to SC_UNDEFINED; sc_begin_method seeds
+  // parameters to SC_DEFINED and constructor fields to SC_UNDEFINED.
   if((def != NULL) && (path == NULL))
-    return SYM_UNDEFINED;
+    return SC_UNDEFINED;
 
-  return SYM_DEFINED;
+  return SC_DEFINED;
 }
 
-static sym_status_t status_meet(sym_status_t a, sym_status_t b)
+static bool sc_may_have_no_value(sc_status_t status)
 {
-  bool undefined = sym_status_is_undefined(a) || sym_status_is_undefined(b);
-  bool consumed = sym_status_is_consumed(a) || sym_status_is_consumed(b);
-  return sym_status_make(undefined,
-    consumed ? SYM_CONSUME_FULL : SYM_CONSUME_NONE);
+  return (status & SC_UNDEFINED) != 0;
+}
+
+static bool sc_may_be_consumed(sc_status_t status)
+{
+  return (status & SC_CONSUMED) != 0;
+}
+
+static sc_status_t status_meet(sc_status_t a, sc_status_t b)
+{
+  return (sc_status_t)(a | b);
 }
 
 // Orders two nodes by their position in the source.
@@ -513,7 +534,7 @@ static sc_state_t sc_state_empty(bool reachable)
   s.entries = NULL;
   s.count = 0;
   s.cap = 0;
-  s.this_status = SYM_DEFINED;
+  s.this_status = SC_DEFINED;
   s.this_consume = sc_consume_none();
   s.reachable = reachable;
   s.jumps_away = !reachable;
@@ -605,7 +626,7 @@ static bool sc_state_find(const sc_state_t* s, ast_t* def, const char* path,
   return false;
 }
 
-static sym_status_t sc_state_get(const sc_state_t* s, ast_t* def,
+static sc_status_t sc_state_get(const sc_state_t* s, ast_t* def,
   const char* path)
 {
   size_t idx = 0;
@@ -629,11 +650,11 @@ static ast_t* sc_state_consumed_at(const sc_state_t* s, ast_t* def,
 }
 
 // Sets the status of `e`. A key that isn't consumed has the empty record.
-static void sc_entry_set_status(sc_entry_t* e, sym_status_t status)
+static void sc_entry_set_status(sc_entry_t* e, sc_status_t status)
 {
   e->status = status;
 
-  if(!sym_status_is_consumed(status))
+  if(!sc_may_be_consumed(status))
     e->consume = sc_consume_none();
 }
 
@@ -664,9 +685,9 @@ static sc_entry_t* sc_state_entry(sc_state_t* s, ast_t* def, const char* path)
 
 // Sets a status that isn't consumed. sc_state_consume consumes a key.
 static sc_entry_t* sc_state_set(sc_state_t* s, ast_t* def, const char* path,
-  sym_status_t status)
+  sc_status_t status)
 {
-  pony_assert(!sym_status_is_consumed(status));
+  pony_assert(!sc_may_be_consumed(status));
   sc_entry_t* e = sc_state_entry(s, def, path);
   sc_entry_set_status(e, status);
   return e;
@@ -702,7 +723,7 @@ static sc_entry_t* sc_state_consume(sc_state_t* s, ast_t* def,
 {
   pony_assert((part == 0) == (part_scope == NULL));
   sc_entry_t* e = sc_state_entry(s, def, path);
-  sc_entry_set_status(e, status_meet(e->status, SYM_CONSUMED));
+  sc_entry_set_status(e, status_meet(e->status, SC_CONSUMED));
   e->consume = sc_consume_at(witness, part,
     (part_scope == NULL) || !sc_is_part_local(e, part_scope));
   return e;
@@ -711,7 +732,7 @@ static sc_entry_t* sc_state_consume(sc_state_t* s, ast_t* def,
 // Consume `this` at `witness`, in the loop part at `part` (0 for none).
 static void sc_state_consume_this(sc_state_t* s, ast_t* witness, size_t part)
 {
-  s->this_status = SYM_CONSUMED;
+  s->this_status = SC_CONSUMED;
   s->this_consume = sc_consume_at(witness, part, true);
 }
 
@@ -729,7 +750,7 @@ static ast_t* sc_state_assigned_at(const sc_state_t* s, ast_t* def,
 static void sc_state_set_assigned(sc_state_t* s, ast_t* def, const char* path,
   ast_t* assignment)
 {
-  sc_entry_t* e = sc_state_set(s, def, path, SYM_DEFINED);
+  sc_entry_t* e = sc_state_set(s, def, path, SC_DEFINED);
 
   if(e->assigned_at == NULL)
     e->assigned_at = assignment;
@@ -871,7 +892,7 @@ static void sc_state_clamp_parts(sc_ctx_t* ctx, sc_state_t* s,
 }
 
 static void sc_state_append_sorted(sc_state_t* s, const sc_entry_t* src,
-  sym_status_t status)
+  sc_status_t status)
 {
   pony_assert((s->count == 0) ||
     (sc_key_cmp(s->entries[s->count - 1].def, s->entries[s->count - 1].path,
@@ -899,7 +920,7 @@ static void sc_state_reset_subfields(sc_state_t* s, ast_t* def,
     if((prefix == NULL) ||
       ((strncmp(e->path, prefix, prefix_len) == 0) &&
         (e->path[prefix_len] == '.')))
-      sc_entry_set_status(e, SYM_DEFINED);
+      sc_entry_set_status(e, SC_DEFINED);
   }
 }
 
@@ -1054,13 +1075,13 @@ static sc_state_t sc_state_meet(const sc_state_t* a, const sc_state_t* b)
 
     if(cmp < 0)
     {
-      sym_status_t sb = default_status_for_key(ea->def, ea->path);
+      sc_status_t sb = default_status_for_key(ea->def, ea->path);
       sc_state_append_sorted(&out, ea, status_meet(ea->status, sb));
       i++;
     }
     else if(cmp > 0)
     {
-      sym_status_t sa = default_status_for_key(eb->def, eb->path);
+      sc_status_t sa = default_status_for_key(eb->def, eb->path);
       sc_state_append_sorted(&out, eb, status_meet(sa, eb->status));
       j++;
     }
@@ -1082,14 +1103,14 @@ static sc_state_t sc_state_meet(const sc_state_t* a, const sc_state_t* b)
   for(; i < a->count; i++)
   {
     const sc_entry_t* ea = &a->entries[i];
-    sym_status_t sb = default_status_for_key(ea->def, ea->path);
+    sc_status_t sb = default_status_for_key(ea->def, ea->path);
     sc_state_append_sorted(&out, ea, status_meet(ea->status, sb));
   }
 
   for(; j < b->count; j++)
   {
     const sc_entry_t* eb = &b->entries[j];
-    sym_status_t sa = default_status_for_key(eb->def, eb->path);
+    sc_status_t sa = default_status_for_key(eb->def, eb->path);
     sc_state_append_sorted(&out, eb, status_meet(sa, eb->status));
   }
 
@@ -1492,7 +1513,7 @@ static bool sc_all_fields_defined(sc_ctx_t* ctx, const sc_state_t* state)
 {
   for(size_t i = 0; i < ctx->field_count; i++)
   {
-    if(sc_state_get(state, NULL, ctx->field_names[i]) != SYM_DEFINED)
+    if(sc_state_get(state, NULL, ctx->field_names[i]) != SC_DEFINED)
       return false;
   }
 
@@ -1505,7 +1526,7 @@ static bool sc_has_unassigned_field(sc_ctx_t* ctx, const sc_state_t* state)
 {
   for(size_t i = 0; i < ctx->field_count; i++)
   {
-    if(sym_status_is_undefined(sc_state_get(state, NULL, ctx->field_names[i])))
+    if(sc_may_have_no_value(sc_state_get(state, NULL, ctx->field_names[i])))
       return true;
   }
 
@@ -1599,13 +1620,13 @@ static void sc_define_return_fields(sc_ctx_t* ctx, sc_return_sites_t* returns,
 {
   for(size_t i = 0; i < ctx->field_count; i++)
   {
-    if(sym_status_is_undefined(sc_state_get(out, NULL, ctx->field_names[i])))
+    if(sc_may_have_no_value(sc_state_get(out, NULL, ctx->field_names[i])))
       continue;
 
     for(size_t j = 0; j < returns->count; j++)
     {
       sc_state_set(&returns->items[j].fields, NULL, ctx->field_names[i],
-        SYM_DEFINED);
+        SC_DEFINED);
     }
   }
 }
@@ -1620,9 +1641,9 @@ static bool sc_check_constructor_fields(sc_ctx_t* ctx, const sc_state_t* state,
 
   for(size_t i = 0; i < ctx->field_count; i++)
   {
-    sym_status_t st = sc_state_get(state, NULL, ctx->field_names[i]);
+    sc_status_t st = sc_state_get(state, NULL, ctx->field_names[i]);
 
-    if(st != SYM_DEFINED)
+    if(st != SC_DEFINED)
     {
       ast_error(ctx->opt->check.errors, ctx->fields[i],
         "field left undefined in constructor");
@@ -1694,7 +1715,7 @@ static void sc_record_var_scope_jump(sc_ctx_t* ctx, size_t frame_idx,
     if(sc_declared_after_jump(sym->def, jump_site))
       continue;
 
-    if(sym_status_is_undefined(sc_state_get(state, sym->def, NULL)))
+    if(sc_may_have_no_value(sc_state_get(state, sym->def, NULL)))
       sc_ast_set_insert(&f->leaving_undef, sym->def);
   }
 }
@@ -1807,7 +1828,7 @@ static const sc_entry_t* sc_blocked_exit_entry(const sc_owned_t* k,
 
   if(((k->field == NULL) && (kind != SC_EXIT_ERROR)) ||
     !sc_state_find(state, k->def, k->path, &idx) ||
-    !sym_status_is_consumed(state->entries[idx].status))
+    !sc_may_be_consumed(state->entries[idx].status))
     return NULL;
 
   return &state->entries[idx];
@@ -1833,7 +1854,7 @@ static void sc_record_consumed_exit(sc_ctx_t* ctx, sc_frame_t* to,
       const sc_key_report_t* r = &from->consumed_exits.items[i];
 
       if((r->kind == kind) &&
-        sym_status_is_consumed(sc_state_get(state, r->def, r->path)))
+        sc_may_be_consumed(sc_state_get(state, r->def, r->path)))
         sc_key_reports_add(&to->consumed_exits, r->site, kind, NULL, r->def,
           r->path);
     }
@@ -2134,7 +2155,7 @@ static bool sc_check_scope_vars_defined_within(sc_ctx_t* ctx, ast_t* scope_ast,
       ((within_ast != NULL) && !ast_is_within(sym->def, within_ast)))
       continue;
 
-    if(sym_status_is_undefined(sc_state_get(state, sym->def, NULL)))
+    if(sc_may_have_no_value(sc_state_get(state, sym->def, NULL)))
       sc_undef_vars_push(&undef, sym);
   }
 
@@ -2269,11 +2290,11 @@ static bool sc_check_while_vars_defined(sc_ctx_t* ctx, ast_t* while_ast,
     else
     {
       if(body_live &&
-        sym_status_is_undefined(sc_state_get(body_then_cond, sym->def, NULL)))
+        sc_may_have_no_value(sc_state_get(body_then_cond, sym->def, NULL)))
         undef = true;
 
       if(!undef && else_live &&
-        sym_status_is_undefined(sc_state_get(else_exit, sym->def, NULL)))
+        sc_may_have_no_value(sc_state_get(else_exit, sym->def, NULL)))
         undef = true;
 
       if(!undef && break_undef)
@@ -2310,7 +2331,7 @@ static void sc_record_while_value_break(sc_frame_t* f,
 
     sc_ast_set_insert(&exits->while_break_seen, sym->def);
 
-    if(sym_status_is_undefined(sc_state_get(state, sym->def, NULL)))
+    if(sc_may_have_no_value(sc_state_get(state, sym->def, NULL)))
       sc_ast_set_insert(&exits->while_break_undef, sym->def);
   }
 }
@@ -2324,10 +2345,10 @@ static bool sc_unreported_in_part(const sc_consume_t* consume, size_t part)
 
 // Whether a key or `this` in `status` with the record `consume` holds a
 // consume in a loop part at depth `part` or deeper.
-static bool sc_consumed_in_part(sym_status_t status,
+static bool sc_consumed_in_part(sc_status_t status,
   const sc_consume_t* consume, size_t part)
 {
-  return sym_status_is_consumed(status) && (consume->part >= part);
+  return sc_may_be_consumed(status) && (consume->part >= part);
 }
 
 // Whether the loop rule of the loop part at depth `part`, whose own locals are
@@ -3014,7 +3035,7 @@ static void sc_add_consume_info(errorframe_t* frame, ast_t* witness,
 static bool sc_check_this_use(sc_ctx_t* ctx, ast_t* ast,
   const sc_state_t* state)
 {
-  if(sym_status_is_consumed(state->this_status))
+  if(sc_may_be_consumed(state->this_status))
   {
     if(sc_first_report(ctx, &ctx->reported_consumed_reads, ast))
     {
@@ -3068,9 +3089,9 @@ static bool sc_first_report(sc_ctx_t* ctx, sc_ast_set_t* reported, ast_t* ast)
 static bool sc_check_status_read(sc_ctx_t* ctx, ast_t* ast,
   const sc_state_t* state, ast_t* def, const char* path)
 {
-  sym_status_t st = sc_state_get(state, def, path);
+  sc_status_t st = sc_state_get(state, def, path);
 
-  if(sym_status_is_consumed(st))
+  if(sc_may_be_consumed(st))
   {
     if(sc_first_report(ctx, &ctx->reported_consumed_reads, ast))
     {
@@ -3085,7 +3106,7 @@ static bool sc_check_status_read(sc_ctx_t* ctx, ast_t* ast,
     return false;
   }
 
-  if(sym_status_is_undefined(st))
+  if(sc_may_have_no_value(st))
   {
     if(sc_first_report(ctx, &ctx->reported_undef_reads, ast))
     {
@@ -3106,9 +3127,9 @@ static bool sc_check_status_read(sc_ctx_t* ctx, ast_t* ast,
 
 // Records that a use of the local `def` in status `st` got an error, so that
 // the scope exit doesn't report an unassigned local again.
-static void sc_note_local_reported(sc_ctx_t* ctx, ast_t* def, sym_status_t st)
+static void sc_note_local_reported(sc_ctx_t* ctx, ast_t* def, sc_status_t st)
 {
-  if(sym_status_is_undefined(st) && !ctx->quiet)
+  if(sc_may_have_no_value(st) && !ctx->quiet)
     sc_ast_set_insert(&ctx->reported_undef_vars, def);
 }
 
@@ -3133,7 +3154,7 @@ static void sc_preregister_assign_decls(const sc_ctx_t* ctx, ast_t* node,
     case TK_VAR:
     case TK_LET:
       if(!sc_is_rewalk_while_var(ctx, node))
-        sc_state_set(state, node, NULL, SYM_UNDEFINED);
+        sc_state_set(state, node, NULL, SC_UNDEFINED);
       return;
 
     case TK_SEQ:
@@ -3208,9 +3229,9 @@ static bool sc_check_single_assignment(sc_ctx_t* ctx, ast_t* node,
 static bool sc_check_target_value(sc_ctx_t* ctx, ast_t* node,
   ast_t* report_at, const sc_state_t* state, ast_t* def, const char* path)
 {
-  sym_status_t st = sc_state_get(state, def, path);
+  sc_status_t st = sc_state_get(state, def, path);
 
-  if(sym_status_is_consumed(st) || !sym_status_is_undefined(st))
+  if(sc_may_be_consumed(st) || !sc_may_have_no_value(st))
     return sc_check_status_read(ctx, node, state, def, path);
 
   if(sc_first_report(ctx, &ctx->reported_undef_targets, report_at))
@@ -3337,7 +3358,7 @@ static void sc_query_target(sc_ctx_t* ctx, ast_t* assign,
   const sc_state_t* state, ast_t* def, const char* path)
 {
   if((assign == ctx->query_node) && !ctx->in_dead_code &&
-    (sc_state_get(state, def, path) != SYM_DEFINED))
+    (sc_state_get(state, def, path) != SC_DEFINED))
     ctx->query_found = true;
 }
 
@@ -3362,7 +3383,7 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
       sc_walk(ctx, object, state);
 
       if(!state->jumps_away && (ast_id(object) == TK_THIS))
-        sc_state_set(state, NULL, ast_name(ast_sibling(object)), SYM_DEFINED);
+        sc_state_set(state, NULL, ast_name(ast_sibling(object)), SC_DEFINED);
 
       return true;
     }
@@ -3392,7 +3413,7 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
 
     case TK_VAR:
     case TK_LET:
-      sc_state_set(state, node, NULL, SYM_DEFINED);
+      sc_state_set(state, node, NULL, SC_DEFINED);
       sc_state_reset_subfields(state, node, NULL);
       return true;
 
@@ -3417,7 +3438,7 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
       if(!sc_check_field_use(ctx, SC_USE_WRITE, node, state))
         ok = false;
 
-      sc_state_set(state, def, NULL, SYM_DEFINED);
+      sc_state_set(state, def, NULL, SC_DEFINED);
       sc_state_reset_subfields(state, def, NULL);
       return ok;
     }
@@ -3466,7 +3487,7 @@ static bool sc_walk_assign_lhs(sc_ctx_t* ctx, ast_t* assign, ast_t* node,
         }
         else
         {
-          sc_state_set(state, root_def, path, SYM_DEFINED);
+          sc_state_set(state, root_def, path, SC_DEFINED);
         }
 
         sc_state_reset_subfields(state, root_def, path);
@@ -3493,7 +3514,7 @@ static bool sc_walk_pattern(sc_ctx_t* ctx, ast_t* pattern, sc_state_t* state)
       return true;
 
     case TK_MATCH_CAPTURE:
-      sc_state_set(state, pattern, NULL, SYM_DEFINED);
+      sc_state_set(state, pattern, NULL, SC_DEFINED);
       sc_state_reset_subfields(state, pattern, NULL);
       return true;
 
@@ -3592,12 +3613,12 @@ static bool sc_consumed_fields_reported(sc_ctx_t* ctx,
   for(size_t i = 0; i < ctx->field_count; i++)
   {
     const char* name = ctx->field_names[i];
-    sym_status_t st = sc_state_get(state, NULL, name);
+    sc_status_t st = sc_state_get(state, NULL, name);
 
-    if(st == SYM_DEFINED)
+    if(st == SC_DEFINED)
       continue;
 
-    pony_assert(sym_status_is_consumed(st));
+    pony_assert(sc_may_be_consumed(st));
 
     if(!sc_key_reported(&ctx->reported_owner_exits, NULL, name) &&
       !sc_key_reported(&ctx->reported_loop_exits, NULL, name))
@@ -3825,7 +3846,7 @@ static void sc_leave_assign(sc_ctx_t* ctx, ast_t* assign,
   // pass/refer.c).
   for(size_t i = 0; i < o->count; i++)
   {
-    pony_assert(state->jumps_away || !sym_status_is_consumed(
+    pony_assert(state->jumps_away || !sc_may_be_consumed(
       sc_state_get(state, o->keys[i].def, o->keys[i].path)));
   }
 
@@ -4603,7 +4624,7 @@ static bool sc_check_field_use(sc_ctx_t* ctx, sc_field_use_t use, ast_t* node,
 
       if((k->field == NULL) ||
         !sc_state_find(state, k->def, k->path, &idx) ||
-        !sym_status_is_consumed(state->entries[idx].status))
+        !sc_may_be_consumed(state->entries[idx].status))
         continue;
 
       const sc_consume_t* consume = &state->entries[idx].consume;
@@ -4692,7 +4713,7 @@ static bool sc_outer_state_degraded(ast_t* scope_ast, const sc_state_t* base,
     if((e->def != NULL) && ast_is_within(e->def, scope_ast))
       continue;
 
-    sym_status_t sb = sc_state_get(base, e->def, e->path);
+    sc_status_t sb = sc_state_get(base, e->def, e->path);
 
     if(status_meet(sb, e->status) != sb)
       return true;
@@ -5113,9 +5134,9 @@ static bool sc_query_node_found(sc_ctx_t* ctx, const sc_state_t* state)
   pony_assert(ctx->query == SC_QUERY_CONSUMED);
 
   if(ast_id(ctx->query_node) == TK_THIS)
-    return sym_status_is_consumed(state->this_status);
+    return sc_may_be_consumed(state->this_status);
 
-  return sym_status_is_consumed(
+  return sc_may_be_consumed(
     sc_state_get(state, (ast_t*)ast_data(ctx->query_node), NULL));
 }
 
@@ -5690,7 +5711,7 @@ static void sc_walk_unlowered(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
         sc_walk(ctx, ast_childidx(c, 2), state);
 
         if(!state->jumps_away)
-          sc_state_set(state, c, NULL, SYM_DEFINED);
+          sc_state_set(state, c, NULL, SC_DEFINED);
       }
       break;
 
@@ -5776,7 +5797,7 @@ static bool sc_walk(sc_ctx_t* ctx, ast_t* ast, sc_state_t* state)
     case TK_LET:
       if(!sc_is_rewalk_while_var(ctx, ast))
       {
-        sc_state_set(state, ast, NULL, SYM_UNDEFINED);
+        sc_state_set(state, ast, NULL, SC_UNDEFINED);
         sc_state_reset_subfields(state, ast, NULL);
       }
       return true;
@@ -6154,7 +6175,7 @@ static sc_state_t sc_begin_method(sc_ctx_t* ctx, pass_opt_t* opt,
   for(ast_t* param = ast_child(ast_childidx(method, 3)); param != NULL;
     param = ast_sibling(param))
   {
-    sc_state_set(&state, param, NULL, SYM_DEFINED);
+    sc_state_set(&state, param, NULL, SC_DEFINED);
   }
 
   if(ctx->is_constructor && (opt->check.frame->type != NULL))
@@ -6186,7 +6207,7 @@ static sc_state_t sc_begin_method(sc_ctx_t* ctx, pass_opt_t* opt,
           const char* fname = ast_name(ast_child(m));
           ctx->fields[idx] = m;
           ctx->field_names[idx] = fname;
-          sc_state_set(&state, NULL, fname, SYM_UNDEFINED);
+          sc_state_set(&state, NULL, fname, SC_UNDEFINED);
           idx++;
         }
       }
@@ -6278,7 +6299,7 @@ static bool sc_run_query(pass_opt_t* opt, ast_t* node, sc_query_t query)
       child = ast_sibling(child))
     {
       while((defined < ctx.field_count) && (sc_state_get(&state, NULL,
-        ctx.field_names[defined]) == SYM_DEFINED))
+        ctx.field_names[defined]) == SC_DEFINED))
         defined++;
 
       if(defined == ctx.field_count)

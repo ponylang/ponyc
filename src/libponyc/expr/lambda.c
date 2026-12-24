@@ -491,7 +491,7 @@ bool expr_lambdacapture(pass_opt_t* opt, ast_t* ast)
     if(!is_dontcare)
     {
       // Look up from `lambda`, because `captures` holds the earlier captures.
-      ast_t* def = ast_get(lambda, name, NULL);
+      ast_t* def = ast_get(lambda, name);
 
       if(def == NULL)
       {
@@ -1525,7 +1525,7 @@ static void refer_to_capture(pass_opt_t* opt, ast_t* ast, ast_t* c_id,
 static bool literal_defines(capture_scan_t* scan, ast_t* site,
   const char* name, bool* renamed)
 {
-  ast_t* def = ast_get(site, name, NULL);
+  ast_t* def = ast_get(site, name);
   *renamed = is_current_or_later_field(scan, def);
 
   if((def != NULL) && !*renamed)
@@ -1676,7 +1676,7 @@ static bool capture_by_name(pass_opt_t* opt, capture_scan_t* scan,
 
   ast_t* ctx = scan->ctx;
   ast_t* inits = scan->inits;
-  ast_t* refdef = ast_get(ctx, name, NULL);
+  ast_t* refdef = ast_get(ctx, name);
 
   // With no outer variable to capture, a bare eq or ne calls the literal's
   // own synthesized method, if the literal becomes a primitive.
@@ -2752,7 +2752,7 @@ static void refer_to_narrowings(ast_t** astp, ast_t* at, ast_t* literal)
     if((ast_id(package) == TK_NONE) && (ast_id(typeargs) == TK_NONE) &&
       !narrowed_in_text(at, literal, name))
     {
-      ast_t* def = ast_get(literal, name, NULL);
+      ast_t* def = ast_get(literal, name);
       ast_t* origin = (def != NULL) && (ast_id(def) == TK_TYPEPARAM) ?
         typeparam_origin(def) : NULL;
 
@@ -3012,7 +3012,7 @@ static ast_t* lower_literal_fields(pass_opt_t* opt, ast_t* ast,
     ast_pass_record(local_decl, PASS_SYNTAX);
 
     bool installed = ast_set(next_seq, lf->name, local_decl,
-      SYM_UNDEFINED, true, opt->strtab);
+      SYM_DEFINED, true, opt->strtab);
     pony_assert(installed);
     (void)installed;
 
@@ -3291,7 +3291,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
     for(ast_t* tp = ast_child(t_params); tp != NULL; tp = ast_sibling(tp))
     {
       const char* tp_name = ast_name(ast_child(tp));
-      ast_t* current_def = ast_get(ast, tp_name, NULL);
+      ast_t* current_def = ast_get(ast, tp_name);
 
       // The class is defined outside every iftype, so an iftype's narrowing
       // doesn't describe its type parameter. A method guard holds for the
@@ -3607,7 +3607,7 @@ bool expr_object(pass_opt_t* opt, ast_t** astp)
 
     for(size_t i = 0; i < 2; i++)
     {
-      if(is_comparable_variable(opt, *astp, ast_get(*astp, names[i], NULL),
+      if(is_comparable_variable(opt, *astp, ast_get(*astp, names[i]),
         names[i]))
         ast_add_internal_annotation(def,
           site_variable_annotation(opt, names[i]), opt->strtab);

@@ -23,7 +23,7 @@ static ast_t* find_typearg(ast_t* ast, ast_t* typeparams, ast_t* typeargs)
     case TK_REFERENCE:
       ref_def = (ast_t*)ast_data(ast);
       if(ref_def == NULL)
-        ref_def = ast_get(ast, ast_name(ast_child(ast)), NULL);
+        ref_def = ast_get(ast, ast_name(ast_child(ast)));
       if(ref_def == NULL)
         return NULL;
 
@@ -881,7 +881,7 @@ ast_t* typeargs_naming_typeparams(ast_t* typeparams)
     // A reified method's type parameters are copies, whose symbol table
     // still binds each name to the original parameter, which its signature
     // refers to.
-    ast_t* def = ast_get(tp, ast_name(id), NULL);
+    ast_t* def = ast_get(tp, ast_name(id));
 
     // Unless the copy is of a method rename_own_typeparams renamed: its
     // parameter's data is then the renamed copy, which is its own data and

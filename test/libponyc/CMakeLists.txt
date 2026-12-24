@@ -65,6 +65,7 @@ add_executable(libponyc.tests
     partial_application.cc
     parse_entity.cc
     parse_expr.cc
+    pass.cc
     polled_loops.cc
     program.cc
     provided_method.cc

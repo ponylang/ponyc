@@ -3923,7 +3923,7 @@ bool genexe(compile_t* c, ast_t* program)
     c->filename = c->opt->bin_name;
 
   ast_t* module = ast_child(program);
-  ast_t* main_def = ast_get(module, main_actor, NULL);
+  ast_t* main_def = ast_get(module, main_actor);
 
   if(main_def == NULL)
   {

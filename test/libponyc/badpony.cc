@@ -2922,7 +2922,7 @@ TEST_F(BadPonyTest, NotSafeToWrite)
         "right side type: Foo ref",
         "left side type: X iso", NULL};
       const char** frames[] = {frame1, NULL};
-      DO(test_expected_error_frames(src, "badpony", errs, frames));
+      DO(test_expected_error_frames(src, "expr", errs, frames));
 
       errormsg_t* err = errors_get_first(opt.check.errors);
       ASSERT_NE(err, nullptr);

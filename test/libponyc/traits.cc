@@ -21,7 +21,7 @@
     DO(test_expected_error_frames(src, "expr", errs, frames)); }
 // Provided method bodies are attached after the expr pass.
 #define TEST_EQUIV(src, expect) \
-  DO(test_equiv(src, "completeness", expect, "completeness"))
+  DO(test_equiv(src, "flow", expect, "flow"))
 
 
 class TraitsTest : public PassTest
@@ -2981,9 +2981,9 @@ TEST_F(TraitsTest, SpecializationWithInheritedUnguardedDeclarationAccepted)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(TK_METHODGROUP, ast_id(ast_get(lookup_type("T"),
-    stringtab(opt.strtab, "f"), NULL)));
+    stringtab(opt.strtab, "f"))));
   ASSERT_EQ(TK_METHODGROUP, ast_id(ast_get(lookup_type("J"),
-    stringtab(opt.strtab, "g"), NULL)));
+    stringtab(opt.strtab, "g"))));
 }
 
 TEST_F(TraitsTest, LoneSpecializationInMixinReportedAtTheTrait)
@@ -3047,7 +3047,7 @@ TEST_F(TraitsTest, PromotedSpecializationReachedWhileItsGuardIsSimplifiedAgain)
 
   DO(test_compile(src, "verify"));
 
-  ast_t* f = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"), NULL);
+  ast_t* f = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"));
   ASSERT_EQ(TK_FUN, ast_id(f));
   ASSERT_EQ(TK_NONE, ast_id(ast_childidx(f, 5)));
   ASSERT_NE(TK_NONE, ast_id(ast_childidx(f, 7)));
@@ -5233,7 +5233,7 @@ TEST_F(TraitsTest, InheritedIftypeTrueSpecializationOverriddenByLocalUnguarded)
 
   ast_t* c1 = lookup_type("C1");
   ASSERT_NE(c1, nullptr);
-  ast_t* f = ast_get(c1, stringtab(opt.strtab, "f"), NULL);
+  ast_t* f = ast_get(c1, stringtab(opt.strtab, "f"));
   ASSERT_NE(f, nullptr);
   ASSERT_EQ(ast_id(f), TK_FUN);
   ASSERT_EQ(ast_id(ast_childidx(f, 5)), TK_NONE);
@@ -5256,7 +5256,7 @@ TEST_F(TraitsTest, InheritedIftypeAndGuardSimplifiedMatchesLocalSpecialization)
 
   ast_t* c2 = lookup_type("C2");
   ASSERT_NE(c2, nullptr);
-  ast_t* group = ast_get(c2, stringtab(opt.strtab, "f"), NULL);
+  ast_t* group = ast_get(c2, stringtab(opt.strtab, "f"));
   ASSERT_NE(group, nullptr);
   ASSERT_EQ(ast_id(group), TK_METHODGROUP);
   // default + B <: U16 + replaced B <: U8 (no duplicate 3rd specialization).
@@ -5317,7 +5317,7 @@ TEST_F(TraitsTest, InheritedIftypeWithinInheritedShadowingDropsUnreachableSpec)
 
   ast_t* c = lookup_type("C");
   ASSERT_NE(c, nullptr);
-  ast_t* group = ast_get(c, stringtab(opt.strtab, "f"), NULL);
+  ast_t* group = ast_get(c, stringtab(opt.strtab, "f"));
   ASSERT_NE(group, nullptr);
   ASSERT_EQ(ast_id(group), TK_METHODGROUP);
   // default + local `B <: U8` + inherited `B <: (U8 | U16)`.
@@ -5373,16 +5373,16 @@ TEST_F(TraitsTest, InheritedIftypeDiamondAndMultiLevelInheritance)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("Diamond"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("TransDiamond"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CSubLocal"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CSubParam"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
 
   ast_t* sib = ast_get(lookup_type("SiblingKeep"),
-    stringtab(opt.strtab, "g"), NULL);
+    stringtab(opt.strtab, "g"));
   ASSERT_EQ(ast_id(sib), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(sib), 2u);
 }
@@ -5529,11 +5529,11 @@ TEST_F(TraitsTest, InheritedIftypeInterfaceGuardPostTraitsAndDeclOrder)
 
   ast_t* c = lookup_type("C");
   ASSERT_NE(c, nullptr);
-  ASSERT_EQ(ast_id(ast_get(c, stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(c, stringtab(opt.strtab, "f"))), TK_FUN);
 
   ast_t* cself = lookup_type("CSelf");
   ASSERT_NE(cself, nullptr);
-  ASSERT_EQ(ast_id(ast_get(cself, stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(cself, stringtab(opt.strtab, "f"))), TK_FUN);
 
   // Non-cyclic mutually referencing A is TA[B] and B is TB[A] compiles in
   // both declaration orders when IB.h and IA.m are satisfied. Abstract
@@ -5562,8 +5562,8 @@ TEST_F(TraitsTest, InheritedIftypeInterfaceGuardPostTraitsAndDeclOrder)
   ast_t* b1 = lookup_type("B");
   ASSERT_NE(a1, nullptr);
   ASSERT_NE(b1, nullptr);
-  ASSERT_EQ(ast_id(ast_get(a1, stringtab(opt.strtab, "m"), NULL)), TK_FUN);
-  ASSERT_EQ(ast_id(ast_get(b1, stringtab(opt.strtab, "k"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(a1, stringtab(opt.strtab, "m"))), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(b1, stringtab(opt.strtab, "k"))), TK_FUN);
 
   const char* mutual2_src =
     "interface IA\n"
@@ -5589,8 +5589,8 @@ TEST_F(TraitsTest, InheritedIftypeInterfaceGuardPostTraitsAndDeclOrder)
   ast_t* b2 = lookup_type("B");
   ASSERT_NE(a2, nullptr);
   ASSERT_NE(b2, nullptr);
-  ASSERT_EQ(ast_id(ast_get(a2, stringtab(opt.strtab, "m"), NULL)), TK_FUN);
-  ASSERT_EQ(ast_id(ast_get(b2, stringtab(opt.strtab, "k"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(a2, stringtab(opt.strtab, "m"))), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(b2, stringtab(opt.strtab, "k"))), TK_FUN);
 }
 
 TEST_F(TraitsTest, InheritedIftypeTransitiveSelfCycleRejectedOrderA)
@@ -5892,17 +5892,17 @@ TEST_F(TraitsTest, InheritedIftypeOpenEphemeralAndExactEphMatching)
 
   ast_t* c1 = lookup_type("C1");
   ASSERT_NE(c1, nullptr);
-  ASSERT_EQ(ast_id(ast_get(c1, stringtab(opt.strtab, "f"), NULL)),
+  ASSERT_EQ(ast_id(ast_get(c1, stringtab(opt.strtab, "f"))),
     TK_METHODGROUP);
 
   ast_t* c2 = lookup_type("C2");
   ASSERT_NE(c2, nullptr);
-  ASSERT_EQ(ast_id(ast_get(c2, stringtab(opt.strtab, "f"), NULL)),
+  ASSERT_EQ(ast_id(ast_get(c2, stringtab(opt.strtab, "f"))),
     TK_METHODGROUP);
 
   ast_t* c3 = lookup_type("C3");
   ASSERT_NE(c3, nullptr);
-  ASSERT_EQ(ast_id(ast_get(c3, stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(c3, stringtab(opt.strtab, "f"))), TK_FUN);
 
   // Abstract default on TRecAbs ensures CRecU8 compiles only when `U8 <: Rec`
   // promotes to true.
@@ -5924,12 +5924,12 @@ TEST_F(TraitsTest, InheritedIftypeOpenEphemeralAndExactEphMatching)
 
   ast_t* crec = lookup_type("CRec");
   ASSERT_NE(crec, nullptr);
-  ASSERT_EQ(ast_id(ast_get(crec, stringtab(opt.strtab, "f"), NULL)),
+  ASSERT_EQ(ast_id(ast_get(crec, stringtab(opt.strtab, "f"))),
     TK_METHODGROUP);
 
   ast_t* crecu8 = lookup_type("CRecU8");
   ASSERT_NE(crecu8, nullptr);
-  ASSERT_EQ(ast_id(ast_get(crecu8, stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(crecu8, stringtab(opt.strtab, "f"))), TK_FUN);
 }
 
 TEST_F(TraitsTest, InheritedIftypeMultipleAndNarrowingsAndTypeReference)
@@ -5967,11 +5967,11 @@ TEST_F(TraitsTest, InheritedIftypeMultipleAndNarrowingsAndTypeReference)
 
   ast_t* c = lookup_type("C");
   ASSERT_NE(c, nullptr);
-  ASSERT_EQ(ast_id(ast_get(c, stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+  ASSERT_EQ(ast_id(ast_get(c, stringtab(opt.strtab, "f"))), TK_FUN);
 
   ast_t* copen = lookup_type("COpen");
   ASSERT_NE(copen, nullptr);
-  ast_t* copen_f = ast_get(copen, stringtab(opt.strtab, "f"), NULL);
+  ast_t* copen_f = ast_get(copen, stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(copen_f), TK_METHODGROUP);
   ast_t* copen_spec = ast_sibling(ast_child(copen_f));
   ASSERT_NE(copen_spec, nullptr);
@@ -6052,13 +6052,13 @@ TEST_F(TraitsTest, InheritedIftypeRefuteTupleAndEmptyInterfaceSoundness)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepAny"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepEmpty"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropCap"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropNonEmpty"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
 }
 
 TEST_F(TraitsTest, InheritedIftypeRefuteBareTupleSoundness)
@@ -6080,11 +6080,11 @@ TEST_F(TraitsTest, InheritedIftypeRefuteBareTupleSoundness)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepTuplePair"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropTupleElem"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropTupleBare"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
 }
 
 TEST_F(TraitsTest, InheritedIftypeRefuteConcreteCapSetAndInvariantTypeArgs)
@@ -6120,13 +6120,13 @@ TEST_F(TraitsTest, InheritedIftypeRefuteConcreteCapSetAndInvariantTypeArgs)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepConcAbs"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepInvEq"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropInvBad"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropUnsatIsect"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
 }
 
 TEST_F(TraitsTest, InheritedIftypeCompoundSimplifiesBeforeWithinTraitShadowing)
@@ -6148,7 +6148,7 @@ TEST_F(TraitsTest, InheritedIftypeCompoundSimplifiesBeforeWithinTraitShadowing)
 
   ast_t* c = lookup_type("C");
   ASSERT_NE(c, nullptr);
-  ast_t* f = ast_get(c, stringtab(opt.strtab, "f"), NULL);
+  ast_t* f = ast_get(c, stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(f), TK_METHODGROUP);
   // Only the default and one `B <: U8` specialization survive.
   ASSERT_EQ(ast_childcount(f), 2u);
@@ -6202,13 +6202,13 @@ TEST_F(TraitsTest, InheritedIftypeCompoundFourValuedAndMultiClause)
 
   DO(test_compile(src, "verify"));
 
-  ast_t* cand = ast_get(lookup_type("CAnd2"), stringtab(opt.strtab, "f"), NULL);
+  ast_t* cand = ast_get(lookup_type("CAnd2"), stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(cand), TK_METHODGROUP);
   ast_t* cand_g = ast_childidx(ast_sibling(ast_child(cand)), 5);
   ASSERT_EQ(ast_id(cand_g), TK_IFTYPEGUARD_AND);
   ASSERT_EQ(ast_childcount(cand_g), 2u);
 
-  ast_t* cor = ast_get(lookup_type("COr2"), stringtab(opt.strtab, "g"), NULL);
+  ast_t* cor = ast_get(lookup_type("COr2"), stringtab(opt.strtab, "g"));
   ASSERT_EQ(ast_id(cor), TK_METHODGROUP);
   ast_t* cor_g = ast_childidx(ast_sibling(ast_child(cor)), 5);
   ASSERT_EQ(ast_id(cor_g), TK_IFTYPEGUARD_OR);
@@ -6224,13 +6224,13 @@ TEST_F(TraitsTest, InheritedIftypeCompoundFourValuedAndMultiClause)
   ASSERT_EQ(ast_childcount(cor_union), 2u);
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("CAbsorbFalse"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CAbsorbFalseRev"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CAbsorbTrue"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CAbsorbTrueRev"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
 }
 
 TEST_F(TraitsTest, InheritedIftypeSpecializationOverLoneProviderReportedOnce)
@@ -6291,7 +6291,7 @@ TEST_F(TraitsTest, InheritedIftypeMultiTraitMatchingSimplifiedSpecs)
 
   DO(test_compile(src, "verify"));
 
-  ast_t* f = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"), NULL);
+  ast_t* f = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(f), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(f), 2u);
 }
@@ -6366,13 +6366,13 @@ TEST_F(TraitsTest, InheritedIftypeRefuteAliasedTypeparamIsoTrn)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepIso"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepTrn"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropIso"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropTrn"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
 }
 
 TEST_F(TraitsTest, InheritedIftypeRefuteTypeparamCapSeriesAndArrowEphVal)
@@ -6410,19 +6410,19 @@ TEST_F(TraitsTest, InheritedIftypeRefuteTypeparamCapSeriesAndArrowEphVal)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepCapSeriesEph"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepCapSeriesConvIsoEph"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepCapSeriesAliasedIso"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropCapSeriesAliasedEph"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepArrowEphVal"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropArrowDistTuple"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CReifyEphArg"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
 }
 
 TEST_F(TraitsTest, InheritedIftypeRefuteBareLambdaAndPointerAlias)
@@ -6452,15 +6452,15 @@ TEST_F(TraitsTest, InheritedIftypeRefuteBareLambdaAndPointerAlias)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepBare"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropBareArity"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropBareRet"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepPtr"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropClosedPtr"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
 }
 
 TEST_F(TraitsTest, InheritedIftypeLocalCapMismatchBeatsIndetMember)
@@ -6486,7 +6486,7 @@ TEST_F(TraitsTest, InheritedIftypeLocalCapMismatchBeatsIndetMember)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("C"),
-    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "g"))), TK_FUN);
 }
 
 TEST_F(TraitsTest, InheritedIftypeAmbiguousTraitMethodNotCheckedForShadowing)
@@ -6693,11 +6693,11 @@ TEST_F(TraitsTest, InheritedIftypeTupleAgainstInterfaceWithMembers)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("COpen"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CAfter"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CAfterEmpty"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
 }
 
 TEST_F(TraitsTest, InheritedIftypeCallWithThisViewpointTypeArgument)
@@ -6758,22 +6758,22 @@ TEST_F(TraitsTest, InheritedIftypeTrueSpecAfterIncompatibleUndecidedSpec)
   DO(test_compile(src, "verify"));
 
   ast_t* sub_f = ast_get(lookup_type("Sub"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(sub_f), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(sub_f), 3u);
 
   ast_t* sub_abs_f = ast_get(lookup_type("SubAbs"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(sub_abs_f), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(sub_abs_f), 3u);
 
   ast_t* sub_part_f = ast_get(lookup_type("SubPartial"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(sub_part_f), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(sub_part_f), 3u);
 
   ast_t* sub_na_f = ast_get(lookup_type("SubNoAlloc"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(sub_na_f), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(sub_na_f), 3u);
 
@@ -6812,7 +6812,7 @@ TEST_F(TraitsTest, InheritedIftypeLocalSpecDisambiguatesClashingTraits)
 
   DO(test_compile(src, "verify"));
 
-  ast_t* cf = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"), NULL);
+  ast_t* cf = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(cf), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(cf), 2u);
 }
@@ -6842,11 +6842,11 @@ TEST_F(TraitsTest, InheritedIftypeRefuteOpenInvariantTypeargs)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropDirect"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropBound"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepCapSub"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
 }
 
 TEST_F(TraitsTest, InheritedIftypeTupleNotANonEmptyInterface)
@@ -6864,7 +6864,7 @@ TEST_F(TraitsTest, InheritedIftypeTupleNotANonEmptyInterface)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("NonEmpty"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
 }
 
 TEST_F(TraitsTest, InheritedIftypeOrGuardDropNarrowsStoreConstraint)
@@ -6881,7 +6881,7 @@ TEST_F(TraitsTest, InheritedIftypeOrGuardDropNarrowsStoreConstraint)
   DO(test_compile(src, "verify"));
 
   ast_t* cf = ast_get(lookup_type("COrNarrow"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(cf), TK_METHODGROUP);
   ast_t* spec = ast_sibling(ast_child(cf));
   ASSERT_NE(spec, (ast_t*)NULL);
@@ -6932,7 +6932,7 @@ TEST_F(TraitsTest, InheritedIftypeUnionDefiniteSatBeatsIndetArm)
     DO(test_compile(src.c_str(), "verify"));
 
     ASSERT_EQ(ast_id(ast_get(lookup_type("CUnion"),
-      stringtab(opt.strtab, "g"), NULL)), TK_METHODGROUP);
+      stringtab(opt.strtab, "g"))), TK_METHODGROUP);
   }
 }
 
@@ -6991,13 +6991,13 @@ TEST_F(TraitsTest, InheritedIftypeRefuteIntersectionLHS)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropIsectConc"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropIsectTrait"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropIsectTuple"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CKeepIsectOpen"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
 }
 
 TEST_F(TraitsTest, InheritedIftypeMethodTypeparamNarrowingRewrite)
@@ -7021,13 +7021,13 @@ TEST_F(TraitsTest, InheritedIftypeMethodTypeparamNarrowingRewrite)
   DO(test_compile(src, "verify"));
 
   ast_t* cand = ast_get(lookup_type("CAndNarrow"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(cand), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_childidx(ast_sibling(ast_child(cand)), 5)),
     TK_IFTYPEGUARD);
 
   ast_t* cprom = ast_get(lookup_type("CPromoteNarrow"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(cprom), TK_FUN);
   ASSERT_EQ(ast_id(ast_childidx(cprom, 5)), TK_NONE);
 }
@@ -7092,42 +7092,42 @@ TEST_F(TraitsTest, InheritedIftypeCompoundMatchAndShadowing)
   DO(test_compile(src, "verify"));
 
   ast_t* rand_f = ast_get(lookup_type("CReorderAnd"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(rand_f), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(rand_f), 2u);
 
   ast_t* ror_f = ast_get(lookup_type("CReorderOr"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(ror_f), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(ror_f), 2u);
 
   ast_t* csh_f = ast_get(lookup_type("CCompoundShadow"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(csh_f), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(csh_f), 2u);
 
   ast_t* slo_f = ast_get(lookup_type("CShadowLaterOr"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(slo_f), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(slo_f), 2u);
 
   ast_t* seo_f = ast_get(lookup_type("CShadowEarlierOr"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(seo_f), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(seo_f), 2u);
 
   ast_t* sea_f = ast_get(lookup_type("CShadowEarlierAnd"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(sea_f), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(sea_f), 2u);
 
   ast_t* mms_f = ast_get(lookup_type("CMixedMatchSame"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(mms_f), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(mms_f), 2u);
 
   ast_t* mmd_f = ast_get(lookup_type("CMixedMatchDiff"),
-    stringtab(opt.strtab, "f"), NULL);
+    stringtab(opt.strtab, "f"));
   ASSERT_EQ(ast_id(mmd_f), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(mmd_f), 3u);
 }
@@ -7207,7 +7207,7 @@ TEST_F(TraitsTest, InheritedIftypeTupleDefiniteFailBeatsIndetElement)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("CTuple"),
-    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "g"))), TK_FUN);
 }
 
 TEST_F(TraitsTest, InheritedIftypeIsectAndUnionGuardPropagation)
@@ -7250,13 +7250,13 @@ TEST_F(TraitsTest, InheritedIftypeIsectAndUnionGuardPropagation)
   DO(test_compile(ok_src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("COk"),
-    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "g"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDrop"),
-    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "g"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropUnion"),
-    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "g"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CDropIsectSuper"),
-    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "g"))), TK_FUN);
 }
 
 TEST_F(TraitsTest, InheritedIftypeIsectIndetInGuardRejected)
@@ -7531,15 +7531,15 @@ TEST_F(TraitsTest, InheritedIftypeRefuteUnconstrainedLAndRightTypeparam)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("CUnconstrainedL"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CUnconstrainedKeep"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CRightTpConc"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CRightTpIsect"),
-    stringtab(opt.strtab, "f"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "f"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CRightTpIface"),
-    stringtab(opt.strtab, "f"), NULL)), TK_METHODGROUP);
+    stringtab(opt.strtab, "f"))), TK_METHODGROUP);
 }
 
 TEST_F(TraitsTest, InheritedIftypeEqTypeargsDefiniteFailBeatsIndet)
@@ -7573,9 +7573,9 @@ TEST_F(TraitsTest, InheritedIftypeEqTypeargsDefiniteFailBeatsIndet)
   DO(test_compile(src, "verify"));
 
   ASSERT_EQ(ast_id(ast_get(lookup_type("CBox"),
-    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "g"))), TK_FUN);
   ASSERT_EQ(ast_id(ast_get(lookup_type("CPair"),
-    stringtab(opt.strtab, "g"), NULL)), TK_FUN);
+    stringtab(opt.strtab, "g"))), TK_FUN);
 }
 
 TEST_F(TraitsTest, InheritedIftypePurelyLocalGroupAndObjectLiteralError)
@@ -7593,8 +7593,7 @@ TEST_F(TraitsTest, InheritedIftypePurelyLocalGroupAndObjectLiteralError)
 
   DO(test_compile(ok_src, "verify"));
 
-  ast_t* cp_g = ast_get(lookup_type("CPureLocal"), stringtab(opt.strtab, "g"),
-    NULL);
+  ast_t* cp_g = ast_get(lookup_type("CPureLocal"), stringtab(opt.strtab, "g"));
   ASSERT_EQ(ast_id(cp_g), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(cp_g), 2u);
 
@@ -8491,8 +8490,7 @@ TEST_F(TraitsTest, NodocStaysOnTheMethodItIsWrittenOn)
 
   auto has = [this](const char* type, const char* method, const char* name)
   {
-    ast_t* def = ast_get(lookup_type(type), stringtab(opt.strtab, method),
-      NULL);
+    ast_t* def = ast_get(lookup_type(type), stringtab(opt.strtab, method));
 
     if(ast_id(def) == TK_METHODGROUP)
     {
@@ -9452,8 +9450,7 @@ TEST_F(TraitsTest, GuardThatOneClassInAConstraintPassesIsDecided)
     SetUp();
     DO(test_compile(src.c_str(), "verify"));
 
-    ast_t* f = ast_get(lookup_type("Node"), stringtab(opt.strtab, "size"),
-      NULL);
+    ast_t* f = ast_get(lookup_type("Node"), stringtab(opt.strtab, "size"));
     ASSERT_ID(TK_METHODGROUP, f);
     ASSERT_EQ(ast_childcount(f), 2u);
   }
@@ -9507,7 +9504,7 @@ TEST_F(TraitsTest, GuardsOnAChainOfInterfacesTakeLittleWork)
     subtype_count_work(false);
     ASSERT_FALSE(HasFatalFailure());
 
-    ast_t* f = ast_get(lookup_type("K"), stringtab(opt.strtab, "f"), NULL);
+    ast_t* f = ast_get(lookup_type("K"), stringtab(opt.strtab, "f"));
     ASSERT_ID(TK_METHODGROUP, f);
     ASSERT_EQ(ast_childcount(f), 2u);
   }
@@ -10797,7 +10794,7 @@ TEST_F(ProvidedSpecializationsTest, LocalUnguardedMethodKeepsMatchingOnes)
     "  fun k(): U8 iftype A <: U8\n",
     "L[A]", "R[A]", "  fun k(): U8 => 9\n"));
 
-  ast_t* group = ast_get(lookup_type("F"), stringtab(opt.strtab, "k"), NULL);
+  ast_t* group = ast_get(lookup_type("F"), stringtab(opt.strtab, "k"));
   ASSERT_EQ(ast_id(group), TK_METHODGROUP);
   ASSERT_EQ(ast_childcount(group), 2u);
 }
@@ -10816,8 +10813,7 @@ TEST_F(ProvidedSpecializationsTest, LocalGuardWrittenDifferentlyReplacesAll)
 
   for(const char* type : {"F", "G"})
   {
-    ast_t* group = ast_get(lookup_type(type), stringtab(opt.strtab, "k"),
-      NULL);
+    ast_t* group = ast_get(lookup_type(type), stringtab(opt.strtab, "k"));
     ASSERT_EQ(ast_id(group), TK_METHODGROUP);
     ASSERT_EQ(ast_childcount(group), 2u);
   }
@@ -10839,7 +10835,7 @@ TEST_F(ProvidedSpecializationsTest, LocalSpecializationReplacesTheSecondOfTwo)
     "L[A]", "R[A]",
     "  fun k(): U8 iftype A <: U16 and A <: (U8 | U16) => 6\n"));
 
-  ast_t* group = ast_get(lookup_type("G"), stringtab(opt.strtab, "k"), NULL);
+  ast_t* group = ast_get(lookup_type("G"), stringtab(opt.strtab, "k"));
   ASSERT_EQ(ast_childcount(group), 4u);
 }
 
@@ -11029,7 +11025,7 @@ TEST_F(TraitsTest, InheritedSpecializationHasItsBodyWhenItsGuardDiffers)
     SCOPED_TRACE(src);
     DO(test_compile(src.c_str(), "verify"));
 
-    ast_t* f = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"), NULL);
+    ast_t* f = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"));
     ASSERT_NE((void*)NULL, f);
     ASSERT_EQ(TK_METHODGROUP, ast_id(f));
     ASSERT_EQ((size_t)2, ast_childcount(f));
@@ -11608,7 +11604,7 @@ TEST_F(TraitsTest, InheritedGuardShowsTheSetOfTypeArgumentsItComesFrom)
     SCOPED_TRACE(src);
     DO(test_compile(src, "verify"));
 
-    ast_t* f = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"), NULL);
+    ast_t* f = ast_get(lookup_type("C"), stringtab(opt.strtab, "f"));
     ASSERT_NE((void*)NULL, f);
     ASSERT_EQ(TK_METHODGROUP, ast_id(f));
     ASSERT_EQ((size_t)3, ast_childcount(f));
@@ -11677,7 +11673,7 @@ TEST_F(TraitsTest, InheritedGuardInTraitThatPassesATypeParameterTwice)
     SCOPED_TRACE(src);
     DO(test_compile(src, "verify"));
 
-    ast_t* f = ast_get(lookup_type("N"), stringtab(opt.strtab, "f"), NULL);
+    ast_t* f = ast_get(lookup_type("N"), stringtab(opt.strtab, "f"));
     ASSERT_NE((void*)NULL, f);
     ASSERT_EQ(TK_METHODGROUP, ast_id(f));
     ASSERT_EQ((size_t)2, ast_childcount(f));

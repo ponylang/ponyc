@@ -439,11 +439,11 @@ TEST_F(ProvidedMethodTest, TraitHasNoBodyForMethodUnderTwoSets)
     "interface I is S\n"
     "trait One is T0[U8]\n";
 
-  DO(test_compile(src, "completeness"));
+  DO(test_compile(src, "flow"));
 
   auto body = [this](const char* name)
   {
-    ast_t* f = ast_get(lookup_type(name), stringtab(opt.strtab, "f"), NULL);
+    ast_t* f = ast_get(lookup_type(name), stringtab(opt.strtab, "f"));
     return ast_id(ast_childidx(f, 7));
   };
 

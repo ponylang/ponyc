@@ -15,13 +15,8 @@ typedef enum
   SYM_NONE,
   SYM_NOCASE,
   SYM_DEFINED,
-  SYM_UNDEFINED,
-  SYM_CONSUMED,
-  SYM_CONSUMED_SAME_EXPR,
   SYM_FFIDECL,
-  SYM_ERROR,
-  SYM_UNDEFINED_CONSUMED,
-  SYM_UNDEFINED_CONSUMED_SAME_EXPR
+  SYM_ERROR
 } sym_status_t;
 
 typedef struct symbol_t
@@ -42,21 +37,7 @@ const char* symbol_name(symbol_t* symbol);
  */
 ast_t* symbol_def(symbol_t* symbol);
 
-typedef enum
-{
-  SYM_CONSUME_NONE = 0,
-  SYM_CONSUME_SAME_EXPR = 1,
-  SYM_CONSUME_FULL = 2
-} sym_consume_level_t;
-
 bool is_type_name(const char* name);
-
-bool sym_status_is_undefined(sym_status_t status);
-
-bool sym_status_is_consumed(sym_status_t status);
-
-sym_status_t sym_status_make(bool undefined,
-  sym_consume_level_t consume_level);
 
 symtab_t* symtab_new();
 

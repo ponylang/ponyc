@@ -10,7 +10,7 @@
 #include "traits.h"
 #include "refer.h"
 #include "expr.h"
-#include "completeness.h"
+#include "flow.h"
 #include "verify.h"
 #include "finalisers.h"
 #include "timing.h"
@@ -68,7 +68,7 @@ const char* pass_name(pass_id pass)
     case PASS_TRAITS: return "traits";
     case PASS_REFER: return "refer";
     case PASS_EXPR: return "expr";
-    case PASS_COMPLETENESS: return "completeness";
+    case PASS_FLOW: return "flow";
     case PASS_VERIFY: return "verify";
     case PASS_FINALISER: return "final";
     case PASS_C: return "c";
@@ -605,8 +605,7 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
 
   // Provided methods have no checked bodies or signatures until this step
   // attaches them, so no later pass can run without it.
-  if(is_program && (last >= PASS_COMPLETENESS) &&
-    (options->limit >= PASS_COMPLETENESS))
+  if(is_program && (last >= PASS_FLOW) && (options->limit >= PASS_FLOW))
   {
     if(errors_get_count(options->check.errors) > errors_before)
       return false;
@@ -621,36 +620,35 @@ static bool ast_passes_run(ast_t** astp, pass_opt_t* options, pass_id last)
       return false;
   }
 
-  size_t errors_before_completeness = errors_get_count(options->check.errors);
+  size_t errors_before_flow = errors_get_count(options->check.errors);
 
-  if(!visit_pass(astp, options, last, &r, PASS_COMPLETENESS,
-    pass_pre_completeness, pass_completeness))
+  if(!visit_pass(astp, options, last, &r, PASS_FLOW, pass_pre_flow,
+    pass_flow))
     return r;
 
-  // An error that completeness records doesn't fail its visit
-  // (pass_completeness), so verify still runs on the same code. Record the
+  // An error that the flow pass records doesn't fail its visit
+  // (pass_flow), so verify still runs on the same code. Record the
   // failure on the program: a later run skips the nodes this run visited.
-  bool completeness_failed = false;
+  bool flow_failed = false;
 
   if(is_program)
   {
-    if(errors_get_count(options->check.errors) > errors_before_completeness)
-      program_set_completeness_failed(*astp);
+    if(errors_get_count(options->check.errors) > errors_before_flow)
+      program_set_flow_failed(*astp);
 
-    completeness_failed = program_completeness_failed(*astp);
-    plugin_visit_ast(*astp, options, PASS_COMPLETENESS);
+    flow_failed = program_flow_failed(*astp);
+    plugin_visit_ast(*astp, options, PASS_FLOW);
   }
 
   if(!visit_pass(astp, options, last, &r, PASS_VERIFY, pass_pre_verify,
     pass_verify))
-    return r && !completeness_failed &&
+    return r && !flow_failed &&
       (errors_get_count(options->check.errors) == errors_before);
 
   // An error that verify reports in a provided method doesn't fail the visit
-  // (pass_pre_verify), so check the error count, or the completeness failure
+  // (pass_pre_verify), so check the error count, or the flow failure
   // recorded above, instead.
-  if(completeness_failed ||
-    (errors_get_count(options->check.errors) > errors_before))
+  if(flow_failed || (errors_get_count(options->check.errors) > errors_before))
     return false;
 
   if(is_program)

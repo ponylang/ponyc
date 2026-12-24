@@ -304,7 +304,7 @@ typedef struct program_t
   astlist_t* deferred;
   bool draining;
   attach_state_t attach_state;
-  bool completeness_failed;
+  bool flow_failed;
 
 
   // Parameters whose default argument is being checked, innermost first.
@@ -377,7 +377,7 @@ program_t* program_create()
   p->deferred = NULL;
   p->draining = false;
   p->attach_state = ATTACH_NOT_RUN;
-  p->completeness_failed = false;
+  p->flow_failed = false;
   p->default_checks = NULL;
   template_map_init(&p->templates, 64);
   method_sources_map_init(&p->method_sources, 64);
@@ -1010,15 +1010,15 @@ void program_set_attach_state(ast_t* ast, attach_state_t state)
 }
 
 
-bool program_completeness_failed(ast_t* ast)
+bool program_flow_failed(ast_t* ast)
 {
-  return program_of(ast)->completeness_failed;
+  return program_of(ast)->flow_failed;
 }
 
 
-void program_set_completeness_failed(ast_t* ast)
+void program_set_flow_failed(ast_t* ast)
 {
-  program_of(ast)->completeness_failed = true;
+  program_of(ast)->flow_failed = true;
 }
 
 

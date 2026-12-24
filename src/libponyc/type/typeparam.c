@@ -3566,7 +3566,7 @@ ast_t* typeparam_resolve(ast_t* ref, ast_t* scope, strtable_t* strtab)
   ast_t* def = (ast_t*)ast_data(ref);
   const char* name = ast_name(ast_child(ref));
   if(def == NULL)
-    return ast_get(scope, name, NULL);
+    return ast_get(scope, name);
 
   ast_t* root = typeparam_root(def);
   const char* key = NULL;
