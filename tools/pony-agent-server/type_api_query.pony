@@ -150,8 +150,12 @@ primitive TypeAPIQuery
       end
 
     match \exhaustive\ _nominal_def_and_cap(session, type_ast)
-    | (let def: AST box, let base_name: String val, let cap: _Cap) =>
-      _build_result(def, display, base_name, cap)
+    | ( let def: AST box,
+        let base_name: String val,
+        let cap: _Cap,
+        let is_ephemeral: Bool )
+    =>
+      _build_result(def, display, base_name, cap, is_ephemeral)
     | let err: String val => err
     end
 
@@ -164,61 +168,73 @@ primitive TypeAPIQuery
       else "unknown union"
       end
 
-    let branches = Array[(String val, _Cap, AST box)]
+    let branches = Array[(String val, _Cap, Bool, AST box)]
     for branch in union_ast.children() do
       // You can only call a method that every member has, so a member can't be
       // left out.
       match \exhaustive\ _nominal_def_and_cap(session, branch)
-      | (let def: AST box, let name: String val, let cap: _Cap) =>
-        branches.push((name, cap, def))
+      | ( let def: AST box,
+          let name: String val,
+          let cap: _Cap,
+          let is_ephemeral: Bool )
+      =>
+        branches.push((name, cap, is_ephemeral, def))
       | let err: String val => return err + " in " + type_str
       end
     end
 
-    let branch_callables = Array[Array[MethodInfo val] val]
-    for (branch_name, branch_cap, branch_ast) in branches.values() do
-      let all = MethodEnumerator.methods(branch_ast, branch_name)
-      (let callable, _) =
-        MethodEnumerator.callable_at(all, branch_cap)
-      branch_callables.push(callable)
+    let branch_methods = Array[Array[MethodInfo val] val]
+    for (branch_name, _, _, branch_ast) in branches.values() do
+      branch_methods.push(MethodEnumerator.methods(branch_ast, branch_name))
     end
 
-    let intersected_names = Array[String val]
+    let callable = recover iso Array[MethodInfo val] end
     try
-      for m in branch_callables(0)?.values() do
-        if _in_all_branches(m.name, branch_callables) then
-          intersected_names.push(m.name)
-        end
-      end
-    end
+      for m in branch_methods(0)?.values() do
+        if not _in_all_branches(m.name, branch_methods) then continue end
 
-    let callable_out: Array[MethodInfo val] iso =
-      recover iso
-        Array[MethodInfo val](intersected_names.size())
-      end
-    for name in intersected_names.values() do
-      try
-        let first_m =
-          _find_method_by_name(branch_callables(0)?, name)?
-        if _signatures_match(name, branch_callables) then
-          callable_out.push(
+        if m.kind == "new" then continue end
+
+        let method_caps = Array[String val]
+        var only_behaviors = true
+        for methods in branch_methods.values() do
+          let method = _find_method_by_name(methods, m.name)?
+          method_caps.push(method.receiver_cap)
+          if method.kind != "be" then only_behaviors = false end
+        end
+        let method_cap =
+          match \exhaustive\ _union_receiver_cap(method_caps)
+          | let cap: String val => cap
+          | None => continue
+          end
+
+        let receivers = Array[Receiver]
+        for (_, cap, is_ephemeral, _) in branches.values() do
+          match cap
+          | let cap': String val =>
+            receivers.push(Receiver(cap', is_ephemeral))
+          | None if only_behaviors => receivers.push(Receiver("tag", false))
+          end
+        end
+        if receivers.size() < branches.size() then continue end
+
+        if _signatures_match(m.name, branch_methods) then
+          let method = m.with_receiver_cap(method_cap)
+          match \exhaustive\
+            MethodEnumerator.call_conditions(receivers, method)
+          | CantCall => None
+          | let conditions: (CallConditions | None) =>
+            callable.push(method.for_call(conditions, type_str))
+          end
+        elseif ReceiverRecovery.all_call_directly(receivers, method_cap) then
+          callable.push(
             MethodInfo(
-              first_m.name,
-              first_m.receiver_cap,
-              first_m.params,
-              first_m.return_type,
-              first_m.is_partial,
-              first_m.kind,
-              type_str))
-        else
-          callable_out.push(
-            MethodInfo(
-              first_m.name,
+              m.name,
               "",
               recover val Array[ParamInfo val] end,
               "",
               false,
-              first_m.kind,
+              m.kind,
               type_str))
         end
       end
@@ -227,18 +243,19 @@ primitive TypeAPIQuery
     TypeAPIResult(
       type_str,
       "union",
-      consume callable_out,
+      consume callable,
       recover val Array[(MethodInfo val, String val)] end,
       recover val Array[MethodInfo val] end,
       recover val Array[String val] end)
 
   fun _nominal_def_and_cap(session: CompileSession box, type_ast: AST box)
-    : ((AST box, String val, _Cap) | String val)
+    : ((AST box, String val, _Cap, Bool) | String val)
   =>
     """
     The definition, base name and capability of a nominal type or of a viewpoint
-    that ends in one, or an error message. The capability of a viewpoint is the
-    one that you get through it, or `None` if you can't read through it.
+    that ends in one, and whether it has a `^`, or an error message. The
+    capability of a viewpoint is the one that you get through it, or `None` if
+    you can't read through it.
     """
     try
       var nominal = type_ast
@@ -261,7 +278,10 @@ primitive TypeAPIQuery
           if cap_name.size() == 0 then error end
           cap_name
         end
-      (def, base_name, cap)
+      let is_ephemeral =
+        (type_ast.id() == TokenIds.tk_nominal()) and
+        (type_ast(4)?.id() == TokenIds.tk_ephemeral())
+      (def, base_name, cap, is_ephemeral)
     else
       "cannot resolve nominal type"
     end
@@ -270,12 +290,13 @@ primitive TypeAPIQuery
     type_ast: AST box,
     display_name: String val,
     base_name: String val,
-    cap: _Cap)
+    cap: _Cap,
+    is_ephemeral: Bool = false)
     : TypeAPIResult val
   =>
     let all = MethodEnumerator.methods(type_ast, base_name)
     (let callable, let not_callable) =
-      MethodEnumerator.callable_at(all, cap)
+      MethodEnumerator.callable_at(all, cap, is_ephemeral)
     let constructors = _extract_constructors(all)
     let traits = _extract_traits(type_ast)
     let kind = _type_kind(type_ast.id())
@@ -415,6 +436,26 @@ primitive TypeAPIQuery
     end
     true
 
+  fun _union_receiver_cap(caps: Array[String val] box): (String val | None) =>
+    """
+    The receiver capability that a call on a union needs, if its members'
+    methods need `caps`: the one that works for each of them. `None` if there
+    isn't one, as for `ref` and `val`.
+    """
+    for cap in caps.values() do
+      var works = true
+      for other in caps.values() do
+        if
+          (cap != other) and
+          not CapSubtyping.is_sub_ephemeral(cap, true, other, false)
+        then
+          works = false
+        end
+      end
+      if works then return cap end
+    end
+    None
+
   fun _signatures_match(
     name: String val,
     branch_callables: Array[Array[MethodInfo val] val])
@@ -428,9 +469,6 @@ primitive TypeAPIQuery
       while i < branch_callables.size() do
         let other =
           _find_method_by_name(branch_callables(i)?, name)?
-        if first.receiver_cap != other.receiver_cap then
-          return false
-        end
         if first.return_type != other.return_type then
           return false
         end

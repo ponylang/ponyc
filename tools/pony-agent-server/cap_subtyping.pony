@@ -14,8 +14,8 @@ primitive CapSubtyping
     names ("iso", "trn", "ref", "val", "box", "tag"). Returns false
     for unrecognized names.
     """
-    let sub_id = _cap_token_id(sub)
-    let super_id = _cap_token_id(super_cap)
+    let sub_id = cap_id(sub)
+    let super_id = cap_id(super_cap)
     if (sub_id == TokenIds.tk_none()) or (super_id == TokenIds.tk_none()) then
       return false
     end
@@ -33,8 +33,8 @@ primitive CapSubtyping
     (`iso^`, `trn^`) can become more types than its non-ephemeral
     counterpart.
     """
-    let sub_id = _cap_token_id(sub)
-    let super_id = _cap_token_id(super_cap)
+    let sub_id = cap_id(sub)
+    let super_id = cap_id(super_cap)
     if (sub_id == TokenIds.tk_none()) or (super_id == TokenIds.tk_none()) then
       return false
     end
@@ -63,7 +63,26 @@ primitive CapSubtyping
     else ""
     end
 
-  fun _cap_token_id(name: String val): TokenId =>
+  fun alias(cap: String val): String val =>
+    """
+    The capability that an alias of a value with the capability `cap` has.
+    """
+    cap_string(applied(cap_id(cap), TokenIds.tk_aliased()))
+
+  fun applied(cap: TokenId, eph: TokenId): TokenId =>
+    """
+    The capability after the modifier `eph` is applied: `tag` for an `iso!`.
+    """
+    var cap' = cap
+    var eph' = eph
+    @cap_aliasing(addressof cap', addressof eph')
+    cap'
+
+  fun cap_id(name: String val): TokenId =>
+    """
+    The token ID for a capability name, or `TokenIds.tk_none()` for any other
+    name.
+    """
     match name
     | "iso" => TokenIds.tk_iso()
     | "trn" => TokenIds.tk_trn()

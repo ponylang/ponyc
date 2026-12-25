@@ -543,3 +543,71 @@ class InspectLoops
 class InspectGuard
   new ref create() => None
   fun dispose() => None
+
+type RecoveredAlias is (Recovered ref | None)
+type NumberAlias is (U8 | U16)
+
+class Recovered
+  let _name: String ref = String
+
+  fun ref no_condition(count: USize, number: NumberAlias): NumberAlias => number
+  fun ref takes_ref(x: Recovered ref) => None
+  fun ref takes_val(x: Recovered val) => None
+  fun ref takes_tag(x: Recovered tag) => None
+  fun ref takes_iso(x: Recovered iso) => None
+  fun ref takes_alias(x: RecoveredAlias) => None
+  fun ref takes_tuple(x: (Recovered ref, String)) => None
+  fun ref returns_ref(): Recovered ref => this
+  fun ref returns_box(): Recovered box => this
+  fun ref returns_alias(): RecoveredAlias => None
+  fun box returns_view(): this->String ref => _name
+  fun box box_takes_ref(x: Recovered ref) => None
+  fun tag tag_takes_ref(x: Recovered ref) => None
+  fun @bare(x: U8) => None
+  fun iso only_iso() => None
+  fun trn only_trn() => None
+  fun val only_val() => None
+
+class RecoveredGeneric[A: Any #any, B: Any val]
+  fun ref takes_a(x: A) => None
+  fun ref returns_a(x: B): A ? => error
+  fun ref returns_b(x: B): B => x
+
+class OtherRecovered
+  fun ref takes_ref(x: Recovered ref) => None
+  fun ref takes_tag(x: Recovered val) => None
+  fun ref returns_ref(): Recovered ref => Recovered
+  fun box box_takes_ref(x: Recovered ref) => None
+  fun tag tag_takes_ref(x: Recovered ref) => None
+  fun ref only_other() => None
+
+class NeedsRef
+  fun ref different(x: U8): U8 => x
+
+class NeedsBox
+  fun box different(x: U8): U8 => x
+
+class NeedsVal
+  fun val different(x: U8): U8 => x
+
+class RecoveredUses
+  fun uses(
+    an_iso: Recovered iso,
+    a_trn: Recovered trn,
+    a_ref: Recovered ref,
+    a_generic: RecoveredGeneric[String ref, String] iso,
+    with_ref: (Recovered iso | OtherRecovered ref),
+    with_trn: (Recovered iso | OtherRecovered trn),
+    with_box: (Recovered iso | OtherRecovered box))
+  =>
+    an_iso; a_trn; a_ref; a_generic; with_ref; with_trn; with_box
+    make_iso()
+
+  fun make_iso(): Recovered iso^ => recover iso Recovered end
+
+  fun unions(
+    ref_and_box: (NeedsRef iso | NeedsBox ref),
+    box_is_box: (NeedsRef iso | NeedsBox box),
+    ref_and_val: (NeedsRef ref | NeedsVal val))
+  =>
+    ref_and_box; box_is_box; ref_and_val

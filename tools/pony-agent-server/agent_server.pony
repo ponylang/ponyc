@@ -377,7 +377,7 @@ actor AgentServer
       | let result: TypeAPIResult val =>
         var callable_arr = JSONArray
         for m in result.callable.values() do
-          callable_arr = callable_arr.push(_method_to_json(m))
+          callable_arr = callable_arr.push(m.to_json())
         end
 
         var not_callable_arr = JSONArray
@@ -385,13 +385,13 @@ actor AgentServer
           not_callable_arr =
             not_callable_arr.push(
               JSONObject
-                .update("method", _method_to_json(m))
+                .update("method", m.to_json())
                 .update("reason", reason))
         end
 
         var ctor_arr = JSONArray
         for m in result.constructors.values() do
-          ctor_arr = ctor_arr.push(_method_to_json(m))
+          ctor_arr = ctor_arr.push(m.to_json())
         end
 
         var traits_arr = JSONArray
@@ -414,27 +414,6 @@ actor AgentServer
     else
       _emit_error(id, "no compiled program available")
     end
-
-  fun _method_to_json(m: MethodInfo val): JSONObject =>
-    var params_arr = JSONArray
-    for p in m.params.values() do
-      var param_obj = JSONObject
-        .update("name", p.name)
-        .update("type", p.param_type)
-      if p.has_default then
-        param_obj = param_obj.update("has_default", true)
-      end
-      params_arr = params_arr.push(param_obj)
-    end
-
-    JSONObject
-      .update("name", m.name)
-      .update("receiver", m.receiver_cap)
-      .update("params", params_arr)
-      .update("return", m.return_type)
-      .update("partial", m.is_partial)
-      .update("kind", m.kind)
-      .update("source_type", m.source_type)
 
   fun ref _handle_check(id: JSONValue, nav: JSONNav) =>
     try
