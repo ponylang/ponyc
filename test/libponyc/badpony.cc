@@ -9264,7 +9264,7 @@ TEST_F(BadPonyTest, GenericCallOnUnionChecksDefaultsOfMethodThatItUses)
 
 TEST_F(BadPonyTest, GenericCallOnIntersectionThatStartsWithBareMethod)
 {
-  // B's method can take the type argument, but it's ordinary and A's is bare.
+  // B's method can take the type argument, but no object can have A's too.
   const char* src =
     "interface val Make\n"
     "  new val create()\n"
@@ -9284,12 +9284,12 @@ TEST_F(BadPonyTest, GenericCallOnIntersectionThatStartsWithBareMethod)
     "  new create(env: Env) => None\n"
     "  fun call(x: (A & B)) => x.f[String](7)";
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  TEST_ERRORS_1(src, "can't use 'f' of");
 }
 
 TEST_F(BadPonyTest, GenericCallOnIntersectionThatStartsWithOrdinaryMethod)
 {
-  // B's method could take the type argument, but it's bare and A's isn't.
+  // B's method could take the type argument, but no object can have A's too.
   const char* src =
     "interface val Make\n"
     "  new val create()\n"
@@ -9309,7 +9309,7 @@ TEST_F(BadPonyTest, GenericCallOnIntersectionThatStartsWithOrdinaryMethod)
     "  new create(env: Env) => None\n"
     "  fun call(x: (A & B)) => x.f[String](7)";
 
-  TEST_ERRORS_1(src, "type argument is outside its constraint");
+  TEST_ERRORS_1(src, "can't use 'f' of");
 }
 
 TEST_F(BadPonyTest, CallOnUnionThatNoMethodOfIntersectionSuits)

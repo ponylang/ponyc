@@ -3227,7 +3227,7 @@ static bool bare_partial_outside(pass_opt_t* opt, ast_t* ast, ast_t* receiver,
       "can't partially apply '%s', because it isn't a bare method outside the "
       "iftype", name);
     ast_error_continue(opt->check.errors, def->ast,
-      "this is the method outside the iftype");
+      "this is '%s' outside the iftype", name);
     deferred_reify_free(def);
     def = NULL;
   }

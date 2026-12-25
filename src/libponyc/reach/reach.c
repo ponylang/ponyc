@@ -2668,8 +2668,8 @@ static reach_method_t* add_rmethod(reach_t* r, reach_type_t* t,
       list = callable_methods(t->ast, t->ast, cap, n->name, typeargs,
         specialize, opt);
 
-    // The call uses the other kind of method when no method of this kind can
-    // take its type arguments.
+    // When no method of this kind can take the call's type arguments, the call
+    // uses a bare method instead of an ordinary one, or the reverse.
     if((fun == NULL) && (list == NULL) && m->conflict)
       list = callable_methods(t->ast, t->ast, bare ? TK_BOX : TK_AT, n->name,
         typeargs, specialize, opt);

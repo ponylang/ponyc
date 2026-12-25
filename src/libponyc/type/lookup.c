@@ -3263,26 +3263,38 @@ static bool call_can_take_typeargs(pass_opt_t* opt, method_call_t* call,
 
 // Whether `type` is an intersection or has one that a lookup on it reaches.
 // Unlike has_isect, this includes the right side of an arrow and constraints.
+// If `mixes` isn't NULL, only an intersection counts for which
+// lookup_mixes_kinds holds with that name, and `*isect` is set to a copy of it.
+// An intersection in its members doesn't count: in an `iftype X <: C`, X can
+// have the constraint `((A & B) | C) & C`, and an X is always a C there.
 // `without` has the references that don't reach an intersection.
-static bool reaches_isect(ast_t* type, alias_memo_t** without)
+static bool reaches_isect(ast_t* type, const char* mixes, ast_t** isect,
+  alias_memo_t** without)
 {
   switch(ast_id(type))
   {
     case TK_ISECTTYPE:
+      if(mixes == NULL)
+        return true;
+
+      if(!lookup_mixes_kinds(type, mixes))
+        return false;
+
+      *isect = ast_dup(type);
       return true;
 
     case TK_UNIONTYPE:
       for(ast_t* child = ast_child(type); child != NULL;
         child = ast_sibling(child))
       {
-        if(reaches_isect(child, without))
+        if(reaches_isect(child, mixes, isect, without))
           return true;
       }
 
       return false;
 
     case TK_ARROW:
-      return reaches_isect(ast_childidx(type, 1), without);
+      return reaches_isect(ast_childidx(type, 1), mixes, isect, without);
 
     case TK_TYPEPARAMREF:
     case TK_TYPEALIASREF:
@@ -3293,7 +3305,8 @@ static bool reaches_isect(ast_t* type, alias_memo_t** without)
         return false;
 
       ast_t* target = referenced_type(type);
-      bool result = (target != NULL) && reaches_isect(target, without);
+      bool result = (target != NULL) &&
+        reaches_isect(target, mixes, isect, without);
       ast_free_unattached(target);
 
       if(!result)
@@ -3307,12 +3320,175 @@ static bool reaches_isect(ast_t* type, alias_memo_t** without)
   }
 }
 
-static bool looks_at_isect(ast_t* type)
+static bool looks_at_isect(ast_t* type, const char* mixes, ast_t** isect)
 {
   alias_memo_t* memo = NULL;
-  bool result = reaches_isect(type, &memo);
+  bool result = reaches_isect(type, mixes, isect, &memo);
   alias_memo_free(memo);
   return result;
+}
+
+// The kinds of method that an object of a type can have under one name.
+enum
+{
+  KIND_ORDINARY = 1 << 0,
+  KIND_BARE = 1 << 1,
+  KIND_CONSTRUCTOR = 1 << 2,
+  KIND_COUNT = 1 << 3
+};
+
+// Sets *kinds for the method named `name` of `type`. Returns false if `type`
+// doesn't have the method.
+static bool find_kinds(ast_t* type, const char* name, int* kinds,
+  alias_memo_t** memo)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+    {
+      ast_t* def = (ast_t*)ast_data(type);
+      ast_t* member = (def != NULL) ? lookup_member_def(def, name) : NULL;
+
+      if((member == NULL) || (ast_id(member) == TK_FVAR) ||
+        (ast_id(member) == TK_FLET) || (ast_id(member) == TK_EMBED))
+        return false;
+
+      if(ast_id(member) == TK_NEW)
+        *kinds = KIND_CONSTRUCTOR;
+      else if((ast_id(member) == TK_FUN) &&
+        (ast_id(ast_child(member)) == TK_AT))
+        *kinds = KIND_BARE;
+      else
+        *kinds = KIND_ORDINARY;
+
+      return true;
+    }
+
+    case TK_UNIONTYPE:
+    {
+      // An object of any member is one of the union.
+      *kinds = 0;
+
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        int member_kinds;
+
+        if(!find_kinds(m, name, &member_kinds, memo))
+          return false;
+
+        *kinds |= member_kinds;
+      }
+
+      return true;
+    }
+
+    case TK_ISECTTYPE:
+    {
+      // An object of the intersection is one of every member.
+      bool found = false;
+      *kinds = KIND_COUNT - 1;
+
+      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
+      {
+        int member_kinds;
+
+        if(find_kinds(m, name, &member_kinds, memo))
+        {
+          *kinds &= member_kinds;
+          found = true;
+        }
+      }
+
+      return found;
+    }
+
+    case TK_ARROW:
+      return find_kinds(ast_childidx(type, 1), name, kinds, memo);
+
+    case TK_TYPEPARAMREF:
+    case TK_TYPEALIASREF:
+    {
+      // The memo has NULL for a type that doesn't have the method.
+      static const int all[KIND_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7};
+      const void* known;
+
+      if(alias_memo_get(*memo, type, &known))
+      {
+        if(known != NULL)
+          *kinds = *(const int*)known;
+
+        return known != NULL;
+      }
+
+      ast_t* target = referenced_type(type);
+      bool ok = (target != NULL) && find_kinds(target, name, kinds, memo);
+      ast_free_unattached(target);
+      alias_memo_add(memo, type, ok ? &all[*kinds] : NULL);
+      return ok;
+    }
+
+    default:
+      return false;
+  }
+}
+
+static bool method_kinds(ast_t* type, const char* name, int* kinds)
+{
+  alias_memo_t* memo = NULL;
+  bool ok = find_kinds(type, name, kinds, &memo);
+  alias_memo_free(memo);
+  return ok;
+}
+
+bool lookup_has_method(ast_t* type, const char* name)
+{
+  int kinds;
+  return method_kinds(type, name, &kinds);
+}
+
+bool lookup_is_bare(ast_t* type, const char* name)
+{
+  int kinds;
+  return method_kinds(type, name, &kinds) && (kinds == KIND_BARE);
+}
+
+bool lookup_mixes_kinds(ast_t* type, const char* name)
+{
+  int kinds;
+  return method_kinds(type, name, &kinds) && (kinds == 0);
+}
+
+static void report_mixed_kinds(pass_opt_t* opt, ast_t* from, ast_t* isect,
+  const char* name)
+{
+  errorframe_t frame = NULL;
+  ast_error_frame(&frame, from, "can't use '%s' of %s: the members' '%s' "
+    "methods are of different kinds, so no object can have all of them", name,
+    ast_print_type(isect, opt->strtab), name);
+
+  for(ast_t* m = ast_child(isect); m != NULL; m = ast_sibling(m))
+  {
+    int kinds;
+
+    if(!method_kinds(m, name, &kinds))
+      continue;
+
+    const char* kind;
+
+    switch(kinds)
+    {
+      case KIND_ORDINARY: kind = "it's an ordinary method"; break;
+      case KIND_BARE: kind = "it's a bare method"; break;
+      case KIND_CONSTRUCTOR: kind = "it's a constructor"; break;
+      case 0: kind = "the methods are of different kinds too"; break;
+      default: kind = "it can be of more than one kind"; break;
+    }
+
+    ast_error_frame(&frame, m, "in %s, %s",
+      ast_print_type(m, opt->strtab), kind);
+  }
+
+  errorframe_report(&frame, opt->check.errors);
 }
 
 static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* from,
@@ -3320,9 +3496,20 @@ static deferred_reification_t* lookup_for_call(pass_opt_t* opt, ast_t* from,
   bool allow_private, bool skip_defaults)
 {
   // Without an intersection, a call uses the method that lookup_base gives.
-  if(!looks_at_isect(type))
+  if(!looks_at_isect(type, NULL, NULL))
     return lookup_type(opt, from, type, name, errors, allow_private,
       skip_defaults, NULL);
+
+  // Without `errors`, the type can come from a type argument. Generic code
+  // stays valid with a type argument that has such an intersection.
+  ast_t* mixed = NULL;
+
+  if(errors && looks_at_isect(type, name, &mixed))
+  {
+    report_mixed_kinds(opt, from, mixed, name);
+    ast_free_unattached(mixed);
+    return NULL;
+  }
 
   // Type arguments that the program doesn't write are all inferred or all
   // defaults, so the list is complete. Count them all as written.
@@ -3592,142 +3779,6 @@ bool lookup_typeargs_fit(pass_opt_t* opt, ast_t* from, ast_t* receiver,
 {
   return (typeargs == NULL) || accepts_typeargs(method, receiver, this_cap,
     typeargs, ast_childcount(typeargs), true, false, from, opt);
-}
-
-typedef struct method_kinds_t
-{
-  // Whether an object of the type can have an ordinary method or a bare one.
-  bool ordinary;
-  bool bare;
-} method_kinds_t;
-
-// Sets *kinds for the method named `name` of `type`. Returns false if `type`
-// doesn't have the method.
-static bool find_kinds(ast_t* type, const char* name, method_kinds_t* kinds,
-  alias_memo_t** memo)
-{
-  switch(ast_id(type))
-  {
-    case TK_NOMINAL:
-    {
-      ast_t* def = (ast_t*)ast_data(type);
-      ast_t* member = (def != NULL) ? lookup_member_def(def, name) : NULL;
-
-      if((member == NULL) || (ast_id(member) == TK_FVAR) ||
-        (ast_id(member) == TK_FLET) || (ast_id(member) == TK_EMBED))
-        return false;
-
-      kinds->bare = (ast_id(member) == TK_FUN) &&
-        (ast_id(ast_child(member)) == TK_AT);
-      kinds->ordinary = !kinds->bare;
-      return true;
-    }
-
-    case TK_UNIONTYPE:
-    {
-      // An object of any member is one of the union.
-      ast_t* m = ast_child(type);
-
-      if(!find_kinds(m, name, kinds, memo))
-        return false;
-
-      while((m = ast_sibling(m)) != NULL)
-      {
-        method_kinds_t other;
-
-        if(!find_kinds(m, name, &other, memo))
-          return false;
-
-        kinds->ordinary = kinds->ordinary || other.ordinary;
-        kinds->bare = kinds->bare || other.bare;
-      }
-
-      return true;
-    }
-
-    case TK_ISECTTYPE:
-    {
-      // An object of the intersection is one of every member.
-      bool found = false;
-
-      for(ast_t* m = ast_child(type); m != NULL; m = ast_sibling(m))
-      {
-        method_kinds_t other;
-
-        if(!find_kinds(m, name, &other, memo))
-          continue;
-
-        if(!found)
-        {
-          *kinds = other;
-          found = true;
-          continue;
-        }
-
-        kinds->ordinary = kinds->ordinary && other.ordinary;
-        kinds->bare = kinds->bare && other.bare;
-      }
-
-      return found;
-    }
-
-    case TK_ARROW:
-      return find_kinds(ast_childidx(type, 1), name, kinds, memo);
-
-    case TK_TYPEPARAMREF:
-    case TK_TYPEALIASREF:
-    {
-      // The memo has NULL for a type that doesn't have the method.
-      static const method_kinds_t all[2][2] = {
-        {{false, false}, {false, true}}, {{true, false}, {true, true}}
-      };
-      const void* known;
-
-      if(alias_memo_get(*memo, type, &known))
-      {
-        if(known != NULL)
-          *kinds = *(const method_kinds_t*)known;
-
-        return known != NULL;
-      }
-
-      ast_t* target = referenced_type(type);
-      bool ok = (target != NULL) && find_kinds(target, name, kinds, memo);
-      ast_free_unattached(target);
-      alias_memo_add(memo, type,
-        ok ? &all[kinds->ordinary][kinds->bare] : NULL);
-      return ok;
-    }
-
-    default:
-      return false;
-  }
-}
-
-static bool method_kinds(ast_t* type, const char* name, method_kinds_t* kinds)
-{
-  alias_memo_t* memo = NULL;
-  bool ok = find_kinds(type, name, kinds, &memo);
-  alias_memo_free(memo);
-  return ok;
-}
-
-bool lookup_has_method(ast_t* type, const char* name)
-{
-  method_kinds_t kinds;
-  return method_kinds(type, name, &kinds);
-}
-
-bool lookup_is_bare(ast_t* type, const char* name)
-{
-  method_kinds_t kinds;
-  return method_kinds(type, name, &kinds) && kinds.bare && !kinds.ordinary;
-}
-
-bool lookup_mixes_kinds(ast_t* type, const char* name)
-{
-  method_kinds_t kinds;
-  return method_kinds(type, name, &kinds) && !kinds.ordinary && !kinds.bare;
 }
 
 bool lookup_has_member(ast_t* type, const char* name)

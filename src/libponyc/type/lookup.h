@@ -36,8 +36,12 @@ deferred_reification_t* lookup_try(pass_opt_t* opt, ast_t* from, ast_t* type,
 // nothing, it's bare if lookup_is_bare holds for `type`. There can only be
 // another method when `type`, or the constraint of a type parameter in it, has
 // an intersection. If there's none, the result is that of `lookup`, so the
-// caller still has to check the receiver and the type arguments. With `errors`,
-// reports an error when it gives NULL. Without, it's like lookup_try.
+// caller still has to check the receiver and the type arguments.
+//
+// With `errors`, reports an error when it gives NULL. It also gives NULL when
+// `type` leads to an intersection for which lookup_mixes_kinds holds. Without
+// `errors`, it doesn't check that, because the type can come from a type
+// argument of generic code, and it reports only what lookup_try reports.
 deferred_reification_t* lookup_call(pass_opt_t* opt, ast_t* from, ast_t* type,
   const char* name, ast_t* typeargs, bool errors, bool allow_private);
 
@@ -179,10 +183,10 @@ bool lookup_has_method(ast_t* type, const char* name);
 // `type` doesn't have the method, or if lookup_mixes_kinds holds.
 bool lookup_is_bare(ast_t* type, const char* name);
 
-// Whether an object of `type` would need both a bare and an ordinary method
-// named `name`. No object can have both. In an intersection, it's enough that
-// the method is always bare in one member and never in another. In a union, it
-// has to hold for every member.
+// Whether an object of `type` would need methods named `name` of more than one
+// kind: ordinary, bare, or a constructor. No object can have two of them. In an
+// intersection, it holds when no kind is common to all the members that have
+// the method. In a union, it has to hold for every member.
 bool lookup_mixes_kinds(ast_t* type, const char* name);
 
 // Whether `typeargs`, all the method type arguments of a call, meet the

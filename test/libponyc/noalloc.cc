@@ -2443,8 +2443,9 @@ TEST_F(NoAllocLTOTest, NoAllocBehaviourCalledThroughInterfaceWithOtherTypes)
 
 TEST_F(NoAllocLTOTest, NoAllocActorConstructorCalledThroughIntersection)
 {
-  // \noalloc\ covers what A does with the message. The method that the
-  // intersection gives A sends the message, and that allocates.
+  // \noalloc\ covers what A does with the message. The call in g has an
+  // intersection as its receiver, and one member has a constructor. No object
+  // has that type, so the call never runs A's constructor.
   const char* src =
     "interface tag I\n"
     "  new tag m(a: (U32 | None))\n"
@@ -2465,8 +2466,10 @@ TEST_F(NoAllocLTOTest, NoAllocActorConstructorCalledThroughIntersection)
     "\n"
     "  fun f(x: ((J & I) | None)) =>\n"
     "    match x\n"
-    "    | let y: (J & I) => y.m(1)\n"
-    "    end";
+    "    | let y: (J & I) => g[(J & I)](y)\n"
+    "    end\n"
+    "\n"
+    "  fun g[X: J](x: X) => x.m(1)";
 
   opt.release = true;
   TEST_COMPILE(src);
@@ -2476,9 +2479,10 @@ TEST_F(NoAllocLTOTest, NoAllocActorConstructorCalledThroughIntersection)
 #ifndef PLATFORM_IS_ILP32
 TEST_F(NoAllocLTOTest, NoAllocClassConstructorCalledThroughIntersection)
 {
-  // The method that the intersection gives K calls K's constructor, which sends
-  // no message. The call in g can run it, and the constructor is \noalloc\.
-  // This needs a U32 that isn't boxed, so not a 32-bit target.
+  // The call in h has an intersection as its receiver, and one member has a
+  // constructor. No object has that type, so K gets no method for the call in
+  // g that isn't \noalloc\. This needs a U32 that isn't boxed, so not a 32-bit
+  // target.
   const char* src =
     "interface ref I\n"
     "  new ref m(a: U32)\n"
@@ -2516,8 +2520,9 @@ TEST_F(NoAllocLTOTest, NoAllocClassConstructorCalledThroughIntersection)
     "  fun g(x: J): Bool => x.m(1); true\n"
     "  fun both(x: ((J & I) | None)) =>\n"
     "    match x\n"
-    "    | let y: (J & I) => y.m(1)\n"
+    "    | let y: (J & I) => h[(J & I)](y)\n"
     "    end\n"
+    "  fun h[X: J](x: X) => x.m(1)\n"
     "\n"
     "actor Main\n"
     "  new create(env: Env) =>\n"
