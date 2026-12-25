@@ -20,8 +20,8 @@ trait val Inherited[A: Any #read]
 
 primitive Inherits[A: Any #read] is Inherited[A]
 
-// A type argument and a default type argument keep both members of the union, and
-// `C val` doesn't fit `C box`.
+// A type argument and a default type argument keep both members of the union,
+// and `C val` doesn't fit `C box`.
 primitive Argument[A: Any #read = (C val | C box)]
   fun apply(): String =>
     iftype A <: C box then "box" else "other" end

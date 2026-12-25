@@ -1,7 +1,7 @@
 // Each use of the alias ReadC is before its declaration. ReadC has both `C ref`
-// and `C box` in all of them, and `C val` doesn't fit that in a constraint or an
-// `iftype`. The method that runs has to be the one whose result type the call
-// has.
+// and `C box` in all of them, and `C val` doesn't fit that in a constraint or
+// an `iftype`. The method that runs has to be the one whose result type the
+// call has.
 class C
 
 trait Kind[A: Any #read, T: Any #read]
