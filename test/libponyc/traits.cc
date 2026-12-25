@@ -9025,8 +9025,8 @@ TEST_F(TraitsTest, GuardClauseLimitsTheTypeArgumentsToCompare)
     // Y has Z's type argument, so the comparison adds W to Z's constraint. Z
     // then has the capability set #send when its type argument is a C tag.
     {"Z: C #any, W: V #send, Y: (Z & W)", "C tag, Z, Z, C tag"},
-    // Boxed[C ref] is box->C ref, which is C box.
-    {"Z: Boxed[C ref]", "C box, Z, Z, C box"},
+    // The constraint's capability comes from the alias.
+    {"Z: CB", "C box, Z, Z, C box"},
     // The guards name Z but not Y, which Z's constraint names.
     {"Y: C #read, Z: G[Y] #read", "G[C val] val, Z, Z, G[C val] val"},
     // Z can't be a C iso, although one part of its constraint allows it.
@@ -9076,7 +9076,7 @@ TEST_F(TraitsTest, GuardClauseLimitsTheTypeArgumentsToCompare)
     "primitive Prim is V\n"
     "type CV is C val\n"
     "type Id[X: Any #any] is X\n"
-    "type Boxed[X: Any #any] is box->X\n"
+    "type CB is C box\n"
     "trait T[A: Any #any, P: Any #any, Q: Any #any, R: Any #any, "
       "S: Any #any]\n"
     "  fun f(): U8 => 0\n"
