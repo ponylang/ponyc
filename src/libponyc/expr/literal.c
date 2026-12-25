@@ -956,6 +956,155 @@ bool literal_fits_type(ast_t* literal_expr, ast_t* target_type,
   return r;
 }
 
+static bool literal_tuple_may_fit(ast_t* tuple, ast_t* target_type,
+  pass_opt_t* opt)
+{
+  switch(ast_id(target_type))
+  {
+    case TK_UNIONTYPE:
+      for(ast_t* child = ast_child(target_type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(literal_tuple_may_fit(tuple, child, opt))
+          return true;
+      }
+
+      return false;
+
+    case TK_ISECTTYPE:
+      for(ast_t* child = ast_child(target_type); child != NULL;
+        child = ast_sibling(child))
+      {
+        if(!literal_tuple_may_fit(tuple, child, opt))
+          return false;
+      }
+
+      return true;
+
+    case TK_TUPLETYPE:
+    {
+      if(ast_childcount(tuple) != ast_childcount(target_type))
+        return false;
+
+      ast_t* elem_type = ast_child(target_type);
+
+      for(ast_t* elem = ast_child(tuple); elem != NULL;
+        elem = ast_sibling(elem))
+      {
+        if(!literal_may_fit_type(elem, elem_type, opt))
+          return false;
+
+        elem_type = ast_sibling(elem_type);
+      }
+
+      return true;
+    }
+
+    case TK_NOMINAL:
+      // Only an interface without methods takes a tuple.
+      return is_top_type(target_type, true, opt);
+
+    case TK_ARROW:
+    {
+      // The capabilities on the right change with the viewpoint. They don't
+      // matter for a nominal type.
+      ast_t* right = ast_childidx(target_type, 1);
+
+      while(ast_id(right) == TK_ARROW)
+        right = ast_childidx(right, 1);
+
+      return (ast_id(right) != TK_NOMINAL) || is_top_type(right, true, opt);
+    }
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(target_type);
+      bool r = (unfolded == NULL) ||
+        literal_tuple_may_fit(tuple, unfolded, opt);
+      ast_free_unattached(unfolded);
+      return r;
+    }
+
+    default:
+      return true;
+  }
+}
+
+static bool number_may_fit(ast_t* number, ast_t* target_type, pass_opt_t* opt)
+{
+  // The number can have a type parameter as its type, and a type parameter can
+  // change a capability through a viewpoint.
+  if(type_has_typeparamref(target_type))
+    return true;
+
+  lit_chain_t chain;
+  chain_init_head(&chain);
+
+  // uifset reports an error for an ambiguous union.
+  errors_t* errors = opt->check.errors;
+  opt->check.errors = errors_alloc();
+  int r = uifset(opt, target_type, &chain);
+  errors_free(opt->check.errors);
+  opt->check.errors = errors;
+
+  int types = (ast_id(number) == TK_FLOAT) ? (UIF_ALL_TYPES & ~UIF_INT_MASK) :
+    UIF_ALL_TYPES;
+  return (r == UIF_ERROR) || ((r & types) != 0);
+}
+
+bool literal_may_fit_type(ast_t* expr, ast_t* target_type, pass_opt_t* opt)
+{
+  ast_t* lit_type = ast_type(expr);
+
+  if((lit_type == NULL) || ((ast_id(lit_type) != TK_LITERAL) &&
+    (ast_id(lit_type) != TK_OPERATORLITERAL)))
+    return true;
+
+  // The literal branches of a control expression.
+  if(ast_child(lit_type) != NULL)
+  {
+    for(ast_t* p = ast_child(lit_type); p != NULL; p = ast_sibling(p))
+    {
+      if(!literal_may_fit_type((ast_t*)ast_data(p), target_type, opt))
+        return false;
+    }
+
+    return true;
+  }
+
+  switch(ast_id(expr))
+  {
+    case TK_TUPLE:
+      return literal_tuple_may_fit(expr, target_type, opt);
+
+    case TK_INT:
+    case TK_FLOAT:
+      return number_may_fit(expr, target_type, opt);
+
+    case TK_SEQ:
+      return literal_may_fit_type(ast_childlast(expr), target_type, opt);
+
+    case TK_CALL:
+    {
+      ast_t* arg = ast_child(ast_childidx(expr, 1));
+
+      return literal_may_fit_type(ast_child(expr), target_type, opt) &&
+        ((arg == NULL) || literal_may_fit_type(arg, target_type, opt));
+    }
+
+    case TK_TILDE:
+    case TK_CHAIN:
+    case TK_DOT:
+      return literal_may_fit_type(ast_child(expr), target_type, opt);
+
+    case TK_RECOVER:
+      return literal_may_fit_type(ast_childidx(expr, 1), target_type, opt);
+
+    default:
+      return true;
+  }
+}
+
 bool coerce_literals(ast_t** astp, ast_t* target_type, pass_opt_t* opt)
 {
   pony_assert(astp != NULL);

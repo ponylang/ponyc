@@ -289,8 +289,9 @@ static ast_t* called_receiver_type(pass_opt_t* opt, ast_t* lhs, ast_t* type)
   return (ast_id(lhs) == TK_FUNAPP) ? alias(type, opt) : type;
 }
 
-// Marks an argument whose type doesn't depend on the parameter that it's for
-// (has_own_type).
+// Marks an argument that has_own_type is true for. The type of a marked `if`
+// can still depend on the parameter that it's for, so use arg_has_own_type to
+// check an argument.
 #define OWN_TYPE_ANNOTATION "ponyint_own_type"
 
 static bool args_safe_to_recover(pass_opt_t* opt, ast_t* positional,
@@ -331,13 +332,66 @@ static const char* disputed_name(ast_t* namedargs, size_t position)
   return NULL;
 }
 
+static bool gives_value_of_if(ast_t* expr)
+{
+  switch(ast_id(expr))
+  {
+    case TK_IF:
+      return true;
+
+    case TK_SEQ:
+      return gives_value_of_if(ast_childlast(expr));
+
+    case TK_RECOVER:
+      return gives_value_of_if(ast_childidx(expr, 1));
+
+    default:
+      return false;
+  }
+}
+
+// Whether the type of `arg` is certain not to depend on the parameter that it's
+// for. `arg` must have a type already.
+static bool arg_has_own_type(pass_opt_t* opt, ast_t* arg)
+{
+  if(!ast_has_annotation(arg, OWN_TYPE_ANNOTATION, opt->strtab))
+    return false;
+
+  ast_t* type = ast_type(arg);
+
+  if(is_typecheck_error(type) || !gives_value_of_if(arg))
+    return true;
+
+  // An `if` whose branches are bare lambdas can take the type of the parameter
+  // (control_combine_bare_branches). That's a Pointer or a bare type, and
+  // nothing shows whether an `if` with such a type got it that way.
+  while(ast_id(type) == TK_ARROW)
+    type = ast_childidx(type, 1);
+
+  return !is_pointer(type) && !is_bare(type, opt);
+}
+
+// The parameter of `method` that would get the argument at `position` of
+// `call`, or NULL if none would.
+static ast_t* param_for_arg(ast_t* call, ast_t* method, size_t position)
+{
+  const char* name = disputed_name(ast_childidx(call, 2), position);
+  ast_t* param = ast_child(ast_childidx(method, 3));
+
+  for(size_t i = 0; (param != NULL) && ((name != NULL) ?
+    (ast_name(ast_child(param)) != name) : (i < position)); i++)
+    param = ast_sibling(param);
+
+  return param;
+}
+
 // Copies of the arguments of `call`, in the positions that `method` has for
-// them. Leaves out the ones that can't show that `method` rejects the call: an
-// argument without a type of its own, and one that `method` has no parameter
-// for. The caller frees them.
+// them. Leaves out an argument without a type of its own, and one that `method`
+// has no parameter for. literals_rule_out checks the literals. The caller
+// frees the copies.
 static ast_t* args_for_method(pass_opt_t* opt, ast_t* call, ast_t* method)
 {
-  AST_GET_CHILDREN(call, lhs, positional, namedargs);
+  AST_GET_CHILDREN(call, lhs, positional);
   ast_t* params = ast_childidx(method, 3);
   ast_t* args = ast_from(positional, TK_POSITIONALARGS);
 
@@ -349,18 +403,11 @@ static ast_t* args_for_method(pass_opt_t* opt, ast_t* call, ast_t* method)
 
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
-    if(ast_has_annotation(arg, OWN_TYPE_ANNOTATION, opt->strtab))
+    if(arg_has_own_type(opt, arg))
     {
-      const char* name = disputed_name(namedargs, position);
-      ast_t* param = ast_child(params);
-      ast_t* slot = ast_child(args);
-
-      for(size_t i = 0; (param != NULL) && ((name != NULL) ?
-        (ast_name(ast_child(param)) != name) : (i < position)); i++)
-      {
-        param = ast_sibling(param);
-        slot = ast_sibling(slot);
-      }
+      ast_t* param = param_for_arg(call, method, position);
+      ast_t* slot = (param != NULL) ? ast_childidx(args, ast_index(param)) :
+        NULL;
 
       if((slot != NULL) && (ast_id(slot) == TK_NONE))
         ast_replace(&slot, ast_dup(arg));
@@ -516,6 +563,59 @@ static bool method_may_accept_args(pass_opt_t* opt, ast_t* call,
   errors_free(opt->check.errors);
   opt->check.errors = errors;
   return ok;
+}
+
+// Whether a literal argument of `call` can't get a type that fits the parameter
+// of `m` that it's for. The literals must not have a type yet: they get one
+// from the method that the call resolved to. False for a method on a union, for
+// the same reason as in call_may_run.
+static bool literals_rule_out(pass_opt_t* opt, ast_t* call, found_method_t* m)
+{
+  if(astlist_next(m->called_on) != NULL)
+    return false;
+
+  ast_t* fun = deferred_reify_method_def(m->reify, m->method, opt);
+  AST_GET_CHILDREN(fun, cap, id, typeparams, params);
+  bool ruled_out = false;
+  size_t position = 0;
+
+  for(ast_t* arg = ast_child(ast_childidx(call, 1));
+    !ruled_out && (arg != NULL); arg = ast_sibling(arg))
+  {
+    ast_t* param = param_for_arg(call, m->method, position++);
+
+    if((param == NULL) || (ast_id(arg) == TK_NONE))
+      continue;
+
+    ast_t* p_type = ast_childidx(ast_childidx(params, ast_index(param)), 1);
+    ruled_out = !type_mentions_typeparams(p_type, typeparams) &&
+      !literal_may_fit_type(arg, p_type, opt);
+  }
+
+  ast_free_unattached(fun);
+  return ruled_out;
+}
+
+// Removes each method from `*methods` that literals_rule_out is true for.
+static void rule_out_by_literals(pass_opt_t* opt, ast_t* call,
+  found_method_t** methods)
+{
+  found_method_t** link = methods;
+
+  while(*link != NULL)
+  {
+    found_method_t* m = *link;
+
+    if(!literals_rule_out(opt, call, m))
+    {
+      link = &m->next;
+      continue;
+    }
+
+    *link = m->next;
+    m->next = NULL;
+    found_method_free(m);
+  }
 }
 
 // Whether `call` might run `m` on its receiver. Without `typed`, only the
@@ -768,15 +868,30 @@ static void drop_argorder_in_order(ast_t* argorder)
   ast_setid(argorder, TK_NONE);
 }
 
-// Decide on the names that apply_named_args left on `namedargs`, now that the
-// arguments have types.
-static bool check_disputed_names(pass_opt_t* opt, ast_t* call,
-  ast_t* namedargs)
+static bool has_disputed_name(ast_t* namedargs)
 {
   if(ast_id(namedargs) != TK_ARGORDER)
+    return false;
+
+  for(ast_t* index = ast_child(namedargs); index != NULL;
+    index = ast_sibling(index))
+  {
+    if(ast_child(index) != NULL)
+      return true;
+  }
+
+  return false;
+}
+
+// Decide on the names that apply_named_args left on `namedargs`, now that the
+// arguments have types. `methods` is from methods_naming_params, without the
+// ones that the literal arguments rule out.
+static bool check_disputed_names(pass_opt_t* opt, ast_t* call,
+  ast_t* namedargs, found_method_t* methods)
+{
+  if(!has_disputed_name(namedargs))
     return true;
 
-  found_method_t* methods = NULL;
   bool ok = true;
 
   for(ast_t* index = ast_child(namedargs); ok && (index != NULL);
@@ -786,9 +901,6 @@ static bool check_disputed_names(pass_opt_t* opt, ast_t* call,
 
     if(namedarg == NULL)
       continue;
-
-    if(methods == NULL)
-      methods = methods_naming_params(opt, call);
 
     size_t param_index = (size_t)ast_int(index)->low;
 
@@ -800,7 +912,6 @@ static bool check_disputed_names(pass_opt_t* opt, ast_t* call,
     }
   }
 
-  found_method_free(methods);
   return ok;
 }
 
@@ -1107,7 +1218,7 @@ static bool args_type_safe(pass_opt_t* opt, ast_t* positional,
   for(ast_t* arg = ast_child(positional); arg != NULL; arg = ast_sibling(arg))
   {
     if((ast_id(arg) == TK_NONE) ||
-      (!all && !ast_has_annotation(arg, OWN_TYPE_ANNOTATION, opt->strtab)))
+      (!all && !arg_has_own_type(opt, arg)))
       continue;
 
     if(is_typecheck_error(ast_type(arg)) ||
@@ -2100,8 +2211,15 @@ void drop_default_args(ast_t* method_ref)
   }
 }
 
-static bool method_application(pass_opt_t* opt, ast_t* ast, bool partial)
+// Checks the arguments of `ast` and puts them in the order of the parameters.
+// `methods` is NULL for a call. For a partial application, this sets `*methods`
+// to the methods from methods_naming_params, without the ones that the literal
+// arguments rule out. The caller frees them. Leaves `*methods` as it is if it
+// returns false.
+static bool method_application(pass_opt_t* opt, ast_t* ast,
+  found_method_t** methods)
 {
+  bool partial = methods != NULL;
   AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
 
   ast_t* type = ast_type(lhs);
@@ -2141,12 +2259,25 @@ static bool method_application(pass_opt_t* opt, ast_t* ast, bool partial)
       return false;
   }
 
-  if(!check_arg_types(opt, method_receiver_type(lhs), params, positional,
-    partial, bare))
-    return false;
+  found_method_t* found = NULL;
 
-  if(!check_disputed_names(opt, ast, namedargs))
+  if(partial || has_disputed_name(namedargs))
+  {
+    found = methods_naming_params(opt, ast);
+    rule_out_by_literals(opt, ast, &found);
+  }
+
+  if(!check_arg_types(opt, method_receiver_type(lhs), params, positional,
+    partial, bare) || !check_disputed_names(opt, ast, namedargs, found))
+  {
+    found_method_free(found);
     return false;
+  }
+
+  if(partial)
+    *methods = found;
+  else
+    found_method_free(found);
 
   // partial_application uses the names again.
   if(!partial)
@@ -2531,7 +2662,7 @@ static void coerce_tuple_args(pass_opt_t* opt, ast_t* params,
 
 static bool method_call(pass_opt_t* opt, ast_t* ast)
 {
-  if(!method_application(opt, ast, false))
+  if(!method_application(opt, ast, NULL))
     return false;
 
   maybe_tag_short_circuit(opt, ast);
@@ -3167,8 +3298,10 @@ static bool default_arg_fits(pass_opt_t* opt, ast_t* def_arg, ast_t* type)
   return ok;
 }
 
-// Sugar for partial application, which we convert to a lambda.
-static bool partial_application(pass_opt_t* opt, ast_t** astp)
+// Replaces `*astp`, a partial application that method_application accepted,
+// with a lambda. `methods` is from method_application.
+static bool build_partial_application(pass_opt_t* opt, ast_t** astp,
+  found_method_t* methods)
 {
   /* Example that we refer to throughout this function.
    * ```pony
@@ -3187,13 +3320,6 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
 
   ast_t* ast = *astp;
   typecheck_t* t = &opt->check;
-
-  // The syntax pass rejects a `?` on a partial application.
-  pony_assert(ast_id(ast_childidx(ast, 3)) != TK_QUESTION);
-
-  if(!method_application(opt, ast, true))
-    return false;
-
   AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
 
   // LHS must be an application, possibly wrapped in another application
@@ -3409,7 +3535,6 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
   if(param_count > 0)
   {
     agree = (bool*)ponyint_pool_alloc_size(agree_size);
-    found_method_t* methods = methods_naming_params(opt, ast);
     ast_t* param = ast_child(target_params);
 
     for(size_t i = 0; i < param_count; i++)
@@ -3418,8 +3543,6 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
         ast_name(ast_child(param)), i, true);
       param = ast_sibling(param);
     }
-
-    found_method_free(methods);
   }
 
   drop_disputed_names(namedargs);
@@ -3671,6 +3794,19 @@ static bool partial_application(pass_opt_t* opt, ast_t** astp)
   return ast_passes_subtree(astp, opt, PASS_EXPR);
 }
 
+// Sugar for partial application, which we convert to a lambda.
+static bool partial_application(pass_opt_t* opt, ast_t** astp)
+{
+  // The syntax pass rejects a `?` on a partial application.
+  pony_assert(ast_id(ast_childidx(*astp, 3)) != TK_QUESTION);
+
+  found_method_t* methods = NULL;
+  bool ok = method_application(opt, *astp, &methods) &&
+    build_partial_application(opt, astp, methods);
+  found_method_free(methods);
+  return ok;
+}
+
 // The type that a receiver of type `type` has after the `.>` call `ast`. Each
 // member of a union chains by its own methods, unless the union is nested in an
 // intersection, which chains as a whole. Returns NULL after reporting an error
@@ -3737,7 +3873,7 @@ static ast_t* chain_receiver_type(pass_opt_t* opt, ast_t* ast, ast_t* type)
 
 static bool method_chain(pass_opt_t* opt, ast_t* ast)
 {
-  if(!method_application(opt, ast, false))
+  if(!method_application(opt, ast, NULL))
     return false;
 
   AST_GET_CHILDREN(ast, lhs, positional, namedargs, question);
@@ -4050,8 +4186,9 @@ static ast_result_t constructor_path_infer(pass_opt_t* opt, ast_t* ast,
 // Whether `expr`, an expression without a type yet, gets a type that doesn't
 // depend on the type that its context expects. False when that isn't certain.
 // An expression that uses antecedent_type (pass/expr.c), or that
-// iftype_retype_to_fit can change, can't be here. If it is, a named argument
-// can go to the wrong parameter without an error.
+// iftype_retype_to_fit can change, can't be here, except an `if`:
+// arg_has_own_type checks its type later. With any other, a named argument can
+// go to the wrong parameter without an error.
 static bool has_own_type(ast_t* expr)
 {
   switch(ast_id(expr))
@@ -4081,6 +4218,11 @@ static bool has_own_type(ast_t* expr)
     case TK_SEQ:
       return (ast_childcount(expr) == 1) && has_own_type(ast_child(expr));
 
+    // See arg_has_own_type for branches that are bare lambdas.
+    case TK_IF:
+      return has_own_type(ast_childidx(expr, 1)) &&
+        has_own_type(ast_childidx(expr, 2));
+
     default:
       return false;
   }
@@ -4093,7 +4235,7 @@ static void mark_own_type(pass_opt_t* opt, ast_t* arg)
     ast_add_internal_annotation(arg, OWN_TYPE_ANNOTATION, opt->strtab);
 }
 
-// Marks the arguments of `call` that have a type of their own. They must not
+// Marks the arguments of `call` that has_own_type is true for. They must not
 // have types yet. Only a call that can run more than one method, and that uses
 // a name or is a partial application, needs the marks.
 static void mark_args_with_own_type(pass_opt_t* opt, ast_t* call)
