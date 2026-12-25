@@ -761,6 +761,7 @@ All notable changes to the Pony compiler and standard library will be documented
 - Remove `AST.source`, `AST.module_data`, `SymStatus` and `SymStati` from `pony_compiler` ([PR #8663](https://github.com/ponylang/ponyc/pull/8663))
 - Reject `\c_api\` methods with a 128-bit integer where C has no matching type ([PR #8667](https://github.com/ponylang/ponyc/pull/8667))
 - Rename the completeness pass to flow ([PR #8650](https://github.com/ponylang/ponyc/pull/8650))
+- Use one capability for `this` when calling a method on a union ([PR #8726](https://github.com/ponylang/ponyc/pull/8726))
 
 ## [0.78.2] - 2026-11-12
 
