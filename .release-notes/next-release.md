@@ -1,3 +1,106 @@
+## Fix wrong memory access with unions of tuples
+
+If one tuple in a union includes all the others, the union is the same type as that tuple. In `((I2, U32) | (I1, U32))` below, every `I2` is an `I1`, so an `Array[(I1, U32)]` is also an `Array[((I2, U32) | (I1, U32))]`. But `ponyc` stored a tuple in place and a union as a pointer. This program wrote a pointer into the array where a tuple belongs, and printed `0`:
+
+```pony
+interface val I1
+  fun f(a: U8): U8
+
+interface val I2
+  fun f(b: U8): U8
+
+primitive P is (I1 & I2)
+  fun f(x: U8): U8 => x
+
+primitive Push
+  fun apply[X: Any val](a: Array[(X | (I1, U32))], x: X) =>
+    a.push(x)
+
+actor Main
+  new create(env: Env) =>
+    let a = Array[(I1, U32)]
+    Push[(I2, U32)](a, (P, 77))
+    try env.out.print(a(0)?._2.string()) end
+```
+
+It prints `77` now, because both are stored in place. In this example, the two are also one type when the program runs. Before, a `match` could take the wrong case for a class with such a type argument, and calling a behaviour of an actor with one could crash.
+
+A bare lambda with such a union in its type could crash the program, or fail to compile with an LLVM verification error. If a method had one in its signature, C could crash when it called the method through `addressof`. A call through a function pointer from C could give a wrong number. These programs work now.
+
+## Fix matches that bind a tuple as a narrower type
+
+`ponyc` crashed if a type argument was a tuple such as `((U64 | None), Bool)`, and a case of a `match` bound the whole tuple as a narrower type, such as `(U64, Bool)`. Now the case matches if each element has the right type when the program runs. This prints `pair`:
+
+```pony
+type Pair is (U64, Bool)
+
+primitive P
+  fun f[A: Any val](x: A): String =>
+    match x
+    | let p: Pair => "pair"
+    else
+      "else"
+    end
+
+actor Main
+  new create(env: Env) =>
+    env.out.print(P.f[((U64 | None), Bool)]((U64(7), true)))
+```
+
+A `match` could also skip a case for a tuple with an interface or a trait in it. With `class val One` and an `Any val` that holds an `(Any val, U32)` with a `One` in it, the case `| let p: ((One, U32) | None) =>` didn't match. It does now.
+
+## Store more unions of tuples in place
+
+A union of tuples is stored in place if one of its tuples includes all the others, and capabilities don't count for that. `((String ref, U8) | (String val, U8))` is an example. It was a pointer before. In most programs, you don't have to change anything. There are a few exceptions.
+
+A bare function, a bare lambda and a method that C calls through `addressof` now take and return such a union by value, like a tuple. C has to do the same. We recommend against tuples there, because C often passes a struct in another way than Pony passes a tuple. Use a `struct` or separate parameters. If you keep the union, change the C code. This is the C code for `@{(((String ref, U64) | (String val, U64))): U64}` before:
+
+```c
+typedef struct { void* descriptor; void* string; uint64_t number; } boxed_t;
+
+uint64_t number(boxed_t* t) { return t->number; }
+```
+
+And after:
+
+```c
+typedef struct { void* string; uint64_t number; } pair_t;
+
+uint64_t number(pair_t t) { return t.number; }
+```
+
+You can't pass such a union to a C function with `@` any more, or get one as the result. `ponyc` reports the same errors as for a tuple: "cannot pass tuples as FFI arguments" and "an FFI function cannot return a tuple". C got a pointer to a boxed tuple before. Pass a class, a `struct` or separate arguments instead:
+
+```pony
+// Before
+use @send[None](message: ((String ref, U64) | (String val, U64)))
+
+// After
+use @send[None](text: Pointer[U8] tag, id: U64)
+```
+
+C code that reads the fields of a Pony `struct`, or the elements of an array through `cpointer`, finds the tuple itself where the pointer was.
+
+Assigning such a union to a wider type, such as `(T | None)` or `Any val`, allocates memory now, so `ponyc` can reject a `\noalloc\` method that does it. The same goes for a `match` in a `\noalloc\` method that binds a value as a union of tuples, if the program also has a wider tuple type.
+
+A method of a `\c_api\` type that takes or returns such a union isn't in the C header any more, like a method with a tuple. A method that returns a union of only `None`, such as `(None ref | None val)`, is a `void` function there now.
+
+A few rare programs don't compile any more. How `ponyc` stores a union depends on whether one tuple includes the others, and it can't decide that if two generic interfaces in them get bigger with each method call:
+
+```pony
+interface val Grow1[A]
+  fun next(): Grow1[Array[A]]
+
+interface val Grow2[A]
+  fun next(): Grow2[Array[A]]
+
+type Either is ((Grow1[U8], String) | (Grow2[U8], String))
+```
+
+If the program has a value of the type `Either`, such as a capture in a `match`, you get the error "can't compile this type: the compiler can't decide whether one of the tuples in the union includes all the others, and that decides how a value is stored". To fix it, use the same interface in both tuples, or a class in place of one of the tuples.
+
+You can also get the error "can't compile this type: the program also uses a type that only differs from it in a '^', and that decides how a value is stored". That happens if a program uses a generic class with type arguments that only differ in a `^`, such as `K[String iso]` and `K[String iso^]`, both in tuples of such a union, and only one of the two fits an interface in the union. Such a program could read wrong memory before, but some of them worked. To fix it, use the same type argument in both places.
+
 ## Fix `ponyc` rejecting some viewpoints of a type parameter with a union constraint
 
 When the constraint of a type parameter `U` is a union, `this->U` is one of the viewpoints of its members. `ponyc` rejected some uses of that, such as this one:
@@ -2439,7 +2542,7 @@ A `match` case can also no longer bind a whole tuple as a type that the tuple is
 
 The rule also applies to a tuple with an interface, trait or type-parameter element, such as `(Any val, Bool)` matched with a capture whose type is an alias of `(U64, Bool)`, and to a capture type that has a type parameter as a tuple element. A tuple whose elements are all classes, actors, primitives or structs isn't affected.
 
-The compiler doesn't apply this check when the match operand's type is a type parameter. If the type argument is such a tuple, the case doesn't match and the next case or the `else` runs.
+The compiler doesn't apply this check when the match operand's type is a type parameter. If the type argument is such a tuple, the case matches when each element does.
 
 The After example also shows how to pass a tuple of unions where the union of tuples is required: match the elements and build the tuple again.
 
@@ -11866,8 +11969,6 @@ A bare function in a class can still have a different signature from the bare fu
 
 Some correct programs also failed to compile with an LLVM verification error. They had two bare lambdas where one signature has a machine word and the other has a pointer in the same place, even though neither was used as the other's type. They now compile.
 
-There is one exception. Two equivalent types can still be passed in different ways when a type argument fills in a union, for example `(A | U32 box)` with `U32` as `A`. If a program has a bare lambda with one of them and a bare lambda type with the other, the compiler reports "can't compile this bare lambda: the program also uses an equivalent bare lambda type that passes a parameter or the result in another way". Without the error, a call could crash. To fix it, name the union with a type alias, such as `type P[A] is (A | U32 box)`, and use `P[U32]` in both signatures. In a few rare programs the compiler doesn't detect the problem, for example when you pass a method with `addressof` or call a function pointer that a C function returned.
-
 ## Fix unions in constraints and `iftype` conditions losing members
 
 `ponyc` simplifies a union by removing a member that is a subtype of another member, so `(C ref | C box)` becomes `C box`. It also did that in the constraint of a type parameter and in an `iftype` condition or guard. Those compare capabilities exactly, and `C ref` doesn't fit `C box` there. So an `iftype` took the wrong branch:
@@ -15885,12 +15986,7 @@ int64_t add_six(int64_t x)
 
 If a type has no other methods that C can call, `ponyc` now reports that it has no exportable methods. This includes a type alias for a `NullablePointer`.
 
-`ponyc` also reports an error for a method of a `\c_api\` type in two other cases:
-
-- It can't decide whether the members of a union in the signature are all one type. That can happen if the members contain a generic interface with a method that returns the same interface with a bigger type argument. It can also happen if a generic type is nested in itself more than four deep, inside an interface, a lambda type or another union.
-- The method has a union in its signature, and the program also uses the type with type arguments that only differ in a `^` and turn that union into a tuple. Before, the header had a `void*` where the function took or returned a tuple.
-
-If you get one of these errors, export a type of your own instead, with a method that has other types in its signature and calls the original method.
+`ponyc` also reports an error for a method of a `\c_api\` type if the program uses the type with type arguments that only differ in a `^`, and C can't call the method in the same way for both. That happens if the `^` decides which specialization of the method is used. If you get this error, export a type of your own instead, with a method that has other types in its signature and calls the original method.
 
 ## Fix wrong matches and freed memory with types that differ only in a `^`
 
@@ -15947,8 +16043,6 @@ actor Main
 ```
 
 It prints `different` now. The `match` only calls `eq` with values that the `eq` of the trait takes, and any other value goes to the next case. That's the same as for a pattern whose type is a type parameter.
-
-There's an exception for a tuple whose type comes from a type argument or from the narrower result of a method. If that type isn't a subtype of the tuple that the `eq` of the trait takes, the pattern doesn't match, even when each element fits. For example, a `((U8 | None), Bool)` that holds `(1, true)` doesn't match when the `eq` of the trait takes a `(U8, Bool)`.
 
 ## Remove `AST.source`, `AST.module_data`, `SymStatus` and `SymStati` from `pony_compiler`
 

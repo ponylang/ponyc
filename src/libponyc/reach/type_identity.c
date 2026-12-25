@@ -343,9 +343,34 @@ static same_t same_elements(type_identities_t* ids, ast_t* a, ast_t* b,
   return ((ac == NULL) && (bc == NULL)) ? result : SAME_NO;
 }
 
-// Whether a member of the type `in` is the same type as `member`, or is an
-// abstract type that `member` matches with its exact capability. `in` is a
-// union, or a type that is compared with one.
+static same_t has_members(type_identities_t* ids, ast_t* in, ast_t* members,
+  pass_opt_t* opt);
+
+// Whether each element of the tuple `in` has the members of the element of the
+// tuple `member` at the same position.
+static same_t has_elements(type_identities_t* ids, ast_t* in, ast_t* member,
+  pass_opt_t* opt)
+{
+  if(ast_childcount(in) != ast_childcount(member))
+    return SAME_NO;
+
+  same_t result = SAME_YES;
+  ast_t* m = ast_child(member);
+
+  for(ast_t* c = ast_child(in); (c != NULL) && (result != SAME_NO);
+    c = ast_sibling(c))
+  {
+    result = same_both(result, has_members(ids, c, m, opt));
+    m = ast_sibling(m);
+  }
+
+  return result;
+}
+
+// Whether a member of the type `in` is the same type as `member`, or includes
+// it: an abstract type that `member` matches with its exact capability, or a
+// tuple with elements that include those of `member`. `in` is a union, or a
+// type that is compared with one.
 static same_t has_member(type_identities_t* ids, ast_t* in, ast_t* member,
   pass_opt_t* opt)
 {
@@ -367,6 +392,9 @@ static same_t has_member(type_identities_t* ids, ast_t* in, ast_t* member,
 
     return result;
   }
+
+  if((ast_id(in) == TK_TUPLETYPE) && (ast_id(member) == TK_TUPLETYPE))
+    return has_elements(ids, in, member, opt);
 
   same_t result = same_type(ids, member, in, opt);
 
@@ -423,28 +451,31 @@ static same_t has_same_members(type_identities_t* ids, ast_t* in,
   return result;
 }
 
-// Whether `type`, which isn't an alias, is a machine word or a union of only
-// one.
-static bool is_one_word(ast_t* type)
+// Whether `type`, which isn't an alias, is a machine word or None, or a union
+// of only one of those.
+static bool is_one_word_or_none(ast_t* type)
 {
-  ast_t* word = type_one_word(type);
+  ast_t* word = type_one_word_or_none(type);
   ast_free_unattached(word);
-  return (word != NULL) || is_machine_word(type);
+  return (word != NULL) || is_word_or_none(type);
 }
 
 // Compare two types that aren't aliases.
 static same_t same_unfolded(type_identities_t* ids, ast_t* a, ast_t* b,
   pass_opt_t* opt)
 {
-  // A tuple and a machine word are each stored in their own way.
-  if((ast_id(a) == TK_TUPLETYPE) || (ast_id(b) == TK_TUPLETYPE))
-    return (ast_id(a) == ast_id(b)) ? same_elements(ids, a, b, opt) : SAME_NO;
-
   bool a_union = ast_id(a) == TK_UNIONTYPE;
   bool b_union = ast_id(b) == TK_UNIONTYPE;
 
+  // A union can be the same type as a tuple, and then it's stored in the same
+  // way (type_use_storage).
+  if(!a_union && !b_union &&
+    ((ast_id(a) == TK_TUPLETYPE) || (ast_id(b) == TK_TUPLETYPE)))
+    return (ast_id(a) == ast_id(b)) ? same_elements(ids, a, b, opt) : SAME_NO;
+
   // If both are unions, comparing their members compares this too.
-  if(!(a_union && b_union) && (is_one_word(a) != is_one_word(b)))
+  if(!(a_union && b_union) &&
+    (is_one_word_or_none(a) != is_one_word_or_none(b)))
     return SAME_NO;
 
   if(a_union || b_union)

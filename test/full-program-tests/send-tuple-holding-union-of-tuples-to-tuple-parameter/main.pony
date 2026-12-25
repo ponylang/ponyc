@@ -1,6 +1,6 @@
-// A tuple element whose type is a union of tuples is a boxed tuple. Sending
-// the tuple to a behaviour whose parameter has a tuple in that element unboxes
-// the element.
+// A tuple element whose type is a union of tuples is a boxed tuple, if no tuple
+// in the union includes the others. Sending the tuple to a behaviour whose
+// parameter has a tuple in that element unboxes the element.
 primitive Make
   fun union(): ((U8, String val) | (U8, Array[U8] val)) =>
     (1, "a")

@@ -1,7 +1,7 @@
 // Whether J[U8] is a subtype of I[U8] has no answer, because the type arguments
 // grow each time that their methods are compared. The pattern is a value whose
-// eq takes an (I[U8], U8), and an unboxed (J[U8], U8) has no type descriptor to
-// test.
+// eq takes an (I[U8], U8). The match puts the tuple in a box, so it can test the
+// type of each element.
 interface J[A]
   fun next(): J[Array[A]]
 

@@ -3122,7 +3122,7 @@ static bool check_tuple_binding(pass_opt_t* opt, ast_t* pattern,
 {
   // When either type depends on a type parameter or `this`, the type arguments
   // or the receiver decide whether the layouts agree. Code generation then
-  // makes the case not match where they don't (see static_capture in
+  // converts the tuple where they don't (see static_capture in
   // codegen/genmatch.c). An alias holds a type parameter or `this` only through
   // its type arguments, so its body, which can be recursive, isn't searched.
   if((bind_type == NULL) || is_typecheck_error(bind_type) ||
@@ -3151,16 +3151,13 @@ static bool check_tuple_binding(pass_opt_t* opt, ast_t* pattern,
   return false;
 }
 
-// Code generation converts the value a pattern binds the same way it
-// converts an assigned value: from a subtype to a supertype. A tuple that
-// matches the pattern's type through its elements, but isn't a subtype of
-// it, needs a conversion to another layout that code generation doesn't have
-// (ponylang/ponyc#7775): for example, a tuple of unions against a union of
-// tuples, or against a narrower tuple. Reject a capture, a typed don't-care
-// or a value pattern that would bind such a tuple. For an unboxed tuple that
-// only a type argument supplies, static_capture and static_value in
-// codegen/genmatch.c make the case not match. `type` is the match type, or
-// the part of it that `pattern` is matched against.
+// A tuple can match a pattern's type through its elements without being a
+// subtype of it: for example, a tuple of unions against a union of tuples, or
+// against a narrower tuple. Reject a capture, a typed don't-care or a value
+// pattern that would bind such a tuple (ponylang/ponyc#7775). If only a type
+// argument supplies the tuple's type, there's no error here, and code
+// generation converts the tuple. `type` is the match type, or the part of it
+// that `pattern` is matched against.
 static bool check_capture_tuple_layout(pass_opt_t* opt, ast_t* pattern,
   ast_t* type, ast_t* match_expr)
 {

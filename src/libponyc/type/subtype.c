@@ -5528,6 +5528,7 @@ subtype_isolated_state_t subtype_isolate_begin(pass_opt_t* opt)
   saved.min_match_idx = subtype_cache_min_match_idx_get();
   saved.subtree_poisoned = subtype_cache_subtree_poisoned_get();
   saved.dontcare_exact = dontcare_exact;
+  saved.ignore_eph = cap_set_ignore_eph(false);
   saved.in_provides_retry = in_provides_retry;
   saved.top_level_active = top_level_active;
   saved.second_run = second_run;
@@ -5571,6 +5572,7 @@ void subtype_isolate_end(subtype_isolated_state_t saved, pass_opt_t* opt)
   subtype_cache_min_match_idx_set(saved.min_match_idx);
   subtype_cache_subtree_poisoned_set(saved.subtree_poisoned);
   dontcare_exact = saved.dontcare_exact;
+  cap_set_ignore_eph(saved.ignore_eph);
   in_provides_retry = saved.in_provides_retry;
   top_level_active = saved.top_level_active;
   second_run = saved.second_run;
@@ -5690,7 +5692,8 @@ static bool pre_boundary_local_refutes(ast_t* sub, ast_t* super,
 // guard_failures_are_stops is set, whether `this` can be ref, and whether
 // is_subtype_exact_dontcare is running. The cache mode is also the tag of each
 // subtype assumption, apart from the structure assumptions below.
-#define CACHE_MODE_CHECK_CAP 0x1f
+#define CACHE_MODE_CHECK_CAP 0x0f
+#define CACHE_MODE_IGNORE_EPH 0x10
 #define CACHE_MODE_GUARD_STOPS 0x20
 #define CACHE_MODE_THIS_CAN_BE_REF 0x40
 #define CACHE_MODE_DONTCARE_EXACT 0x80
@@ -5724,6 +5727,7 @@ static uint8_t get_cache_mode(check_cap_t check_cap, pass_opt_t* opt)
   // The cast on the whole expression keeps gcc 10's -Wconversion from reporting
   // the int that | produces.
   return (uint8_t)((uint8_t)check_cap |
+    (cap_ignores_eph() ? CACHE_MODE_IGNORE_EPH : 0) |
     (dontcare_exact ? CACHE_MODE_DONTCARE_EXACT : 0) |
     (guard_failures_are_stops ? CACHE_MODE_GUARD_STOPS : 0) |
     (viewpoint_this_can_be_ref(opt) ? CACHE_MODE_THIS_CAN_BE_REF : 0));
@@ -6326,7 +6330,7 @@ static bool is_part_sub_part(ast_t* sub, ast_t* super, check_cap_t check_cap,
     tag = structural ?
       (ASSUME_TAG_CAPLESS | (cache_mode &
         (CACHE_MODE_THIS_CAN_BE_REF | CACHE_MODE_DONTCARE_EXACT |
-          CACHE_MODE_GUARD_STOPS))) :
+          CACHE_MODE_GUARD_STOPS | CACHE_MODE_IGNORE_EPH))) :
       cache_mode;
 
     // A call that mentions temporary type parameters doesn't use refuted pairs.
@@ -6756,6 +6760,16 @@ bool is_subtype_ignore_cap_noting_guard(ast_t* sub, ast_t* super,
 {
   return is_x_sub_x_noting_guard(sub, super, CHECK_CAP_IGNORE, guard_stopped,
     opt);
+}
+
+bool is_subtype_ignore_cap_and_eph_noting_guard(ast_t* sub, ast_t* super,
+  bool* guard_stopped, pass_opt_t* opt)
+{
+  pony_assert(!top_level_active);
+  bool saved = cap_set_ignore_eph(true);
+  bool ok = is_subtype_ignore_cap_noting_guard(sub, super, guard_stopped, opt);
+  cap_set_ignore_eph(saved);
+  return ok;
 }
 
 bool is_subtype_exact_dontcare(ast_t* sub, ast_t* super, pass_opt_t* opt)

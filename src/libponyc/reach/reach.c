@@ -596,7 +596,7 @@ static void set_param_type(reach_t* r, reach_param_t* param, ast_t* type,
   bool used, pass_opt_t* opt)
 {
   // A type that is combined from several methods can be a new union.
-  type_use_words(&type);
+  type_use_storage(&type, opt);
   ast_set_scope(type, NULL);
   param->ast = type;
   param->type = used ? add_type(r, type, opt) : add_unused_type(r, type, opt);
@@ -3227,7 +3227,7 @@ static void add_fields(reach_t* r, reach_type_t* t, pass_opt_t* opt)
         bool embed = t->fields[index].embed = ast_id(member) == TK_EMBED;
         t->fields[index].ast = reify(ast_type(member), typeparams, typeargs,
           opt, true);
-        type_use_words(&t->fields[index].ast);
+        type_use_storage(&t->fields[index].ast, opt);
         ast_setpos(t->fields[index].ast, NULL, ast_line(name), ast_pos(name));
         t->fields[index].type = add_unused_type(r, type, opt);
 
@@ -3461,6 +3461,20 @@ ast_t* reach_with_inner_ephemerality(ast_t* type, token_id eph)
   return copy;
 }
 
+// Removes the unions that type_use_storage recorded for the tuples in `type`.
+// Types with one name share a reach type, and the unions can differ.
+static void drop_stored_unions(ast_t* type)
+{
+  if(type_stored_union(type) != NULL)
+    ast_settype(type, NULL);
+
+  if(ast_id(type) == TK_NOMINAL)
+    return;
+
+  for(ast_t* child = ast_child(type); child != NULL; child = ast_sibling(child))
+    drop_stored_unions(child);
+}
+
 static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 {
   reach_type_t* t = POOL_ALLOC(reach_type_t);
@@ -3471,8 +3485,10 @@ static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   // Code generation reads only each type's capability, so the recorded
   // changes are dropped.
   t->ast = replace_cap_and_ephemeral(type, TK_REF, TK_NONE);
+  drop_stored_unions(t->ast);
   type_normalize_caps(t->ast);
   t->ast_cap = ast_dup(type);
+  drop_stored_unions(t->ast_cap);
   type_normalize_caps(t->ast_cap);
   t->ast_plain = reach_with_inner_ephemerality(t->ast, TK_NONE);
   t->ast_ephemeral = reach_with_inner_ephemerality(t->ast, TK_EPHEMERAL);
@@ -3654,6 +3670,20 @@ static reach_type_t* add_isect_or_union(reach_t* r, ast_t* type,
 
   t->underlying = ast_id(t->ast);
   t->is_trait = true;
+
+  if(type_storage_undecided(type, opt))
+  {
+    ast_error(opt->check.errors, type,
+      "can't compile this type: the compiler can't decide whether one of the "
+      "tuples in the union includes all the others, and that decides how a "
+      "value is stored");
+    ast_error_continue(opt->check.errors, type, "the type is %s",
+      ast_print_type(type, opt->strtab));
+    ast_error_continue(opt->check.errors, type, "if a type in one tuple has "
+      "to fit an interface in the other, it can help to list the interface "
+      "after 'is' in the type's definition. Otherwise, use a class in place of "
+      "one of the tuples");
+  }
 
   reach_index_type(r, t);
   add_types_to_trait(r, t, opt);
@@ -4114,11 +4144,121 @@ static reach_type_t* add_nominal(reach_t* r, ast_t* type, pass_opt_t* opt)
   return t;
 }
 
+// Records whether the union of tuples `members` is stored in place, and reports
+// an error if one with the same name isn't stored like it. They differ in a ^.
+// Reach goes through a method once for all types with one name, so it doesn't
+// see each union in the signature of the method.
+static void add_union_storage(reach_t* r, ast_t* members, bool in_place,
+  pass_opt_t* opt)
+{
+  const char* name = genname_type(members, opt->strtab);
+
+  for(reach_union_storage_t* u = r->union_storage; u != NULL; u = u->next)
+  {
+    if(u->name != name)
+      continue;
+
+    if(!u->reported && (u->in_place != in_place))
+    {
+      ast_error(opt->check.errors, members, "can't compile this type: the "
+        "program also uses a type that only differs from it in a '^', and that "
+        "decides how a value is stored");
+      ast_error_continue(opt->check.errors, members, "the type is %s",
+        ast_print_type(members, opt->strtab));
+      ast_error_continue(opt->check.errors, u->type, "the other type is %s",
+        ast_print_type(u->type, opt->strtab));
+      ast_error_continue(opt->check.errors, members, "use the same type "
+        "argument in both types to fix it");
+      u->reported = true;
+    }
+
+    return;
+  }
+
+  reach_union_storage_t* u = POOL_ALLOC(reach_union_storage_t);
+  u->name = name;
+  u->type = ast_dup(members);
+  u->in_place = in_place;
+  u->reported = false;
+  u->next = r->union_storage;
+  r->union_storage = u;
+}
+
+static bool has_only_tuples(ast_t* members)
+{
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if(ast_id(m) != TK_TUPLETYPE)
+      return false;
+  }
+
+  return true;
+}
+
+// How many aliases inside each other check_union_storage looks into. It can't
+// unfold them all, because a recursive alias has no last level.
+#define UNION_STORAGE_UNFOLDS 4
+
+// Calls add_union_storage for each union of tuples in `type`. That includes its
+// type arguments, because reach goes through the methods of only one of the
+// types with one name.
+static void check_union_storage(reach_t* r, ast_t* type, uint32_t unfolds,
+  pass_opt_t* opt)
+{
+  switch(ast_id(type))
+  {
+    case TK_NOMINAL:
+      type = ast_childidx(type, 2);
+      break;
+
+    case TK_TUPLETYPE:
+      if(type_stored_union(type) != NULL)
+      {
+        add_union_storage(r, type_stored_union(type), true, opt);
+        type = type_stored_union(type);
+      }
+      break;
+
+    case TK_UNIONTYPE:
+    {
+      ast_t* members = type_union_members(type);
+
+      if(has_only_tuples(members))
+      {
+        ast_t* stored = type_with_storage(members, opt);
+        add_union_storage(r, members,
+          (stored != NULL) && (type_stored_union(stored) != NULL), opt);
+        ast_free_unattached(stored);
+      }
+
+      ast_free_unattached(members);
+      break;
+    }
+
+    case TK_TYPEALIASREF:
+      if(unfolds > 0)
+      {
+        ast_t* unfolded = typealias_unfold(type);
+        pony_assert(unfolded != NULL);
+        check_union_storage(r, unfolded, unfolds - 1, opt);
+        ast_free_unattached(unfolded);
+      }
+      return;
+
+    default: {}
+  }
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+    check_union_storage(r, c, unfolds, opt);
+}
+
 static reach_type_t* add_unused_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 {
-  // A type from deferred_reify has its words already. A type argument, a
-  // combined result and the type of a C function don't.
-  ast_t* stored = type_with_words(type);
+  // A type from deferred_reify already went through type_use_storage. A type
+  // argument, a combined result and the type of a C function didn't.
+  ast_t* stored = type_with_storage(type, opt);
+  check_union_storage(r, (stored != NULL) ? stored : type,
+    UNION_STORAGE_UNFOLDS, opt);
   reach_type_t* t = add_stored_type(r, (stored != NULL) ? stored : type, opt);
   ast_free_unattached(stored);
   return t;
@@ -4829,6 +4969,7 @@ reach_t* reach_new()
   r->total_type_count = 0;
   r->trait_type_count = 0;
   r->limit_exceeded = false;
+  r->union_storage = NULL;
   r->any_typeargs_differ = false;
   r->by_value_ffi = NULL;
   r->identities = type_identities_new();
@@ -4852,6 +4993,14 @@ void reach_free(reach_t* r)
 #ifdef USE_REACH_INSTRUMENT
   reach_instrument_report(r);
 #endif
+
+  while(r->union_storage != NULL)
+  {
+    reach_union_storage_t* next = r->union_storage->next;
+    ast_free_unattached(r->union_storage->type);
+    POOL_FREE(reach_union_storage_t, r->union_storage);
+    r->union_storage = next;
+  }
 
   subtype_kept_stop();
   type_identities_free(r->identities);
@@ -4884,9 +5033,9 @@ reach_type_t* reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
 {
   pony_assert(type != NULL);
 
-  // Use the words, as add_type does, and unfold type aliases, so the name
+  // Use the stored type, as add_type does, and unfold type aliases, so the name
   // matches the reach table entry.
-  ast_t* unfolded = type_with_words(type);
+  ast_t* unfolded = type_with_storage(type, opt);
 
   if(unfolded != NULL)
     type = unfolded;

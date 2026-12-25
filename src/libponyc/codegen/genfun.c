@@ -1588,10 +1588,10 @@ bool genfun_method_sigs(compile_t* c, reach_type_t* t)
 
 // A value of a bare lambda type is the lambda's function, so a call through any
 // bare lambda type that the lambda fits has to use that function's C signature.
-// The type checker accepts only equivalent signatures. Two equivalent types can
-// still have different C forms: the compiler doesn't simplify a union that a
-// type argument fills in, so (U32 | U32 box) is a pointer and U32 box is a
-// machine word.
+// The type checker accepts only equivalent signatures, and type_use_storage
+// gives equivalent types one C form. If they still differ, this reports an
+// error, because a call with another signature could crash the program or give
+// wrong values.
 static bool bare_lambda_forms_match(compile_t* c, reach_type_t* t)
 {
   reach_method_t* m = t->bare_method;

@@ -3423,3 +3423,204 @@ TEST_F(ReachTest, PrimitiveInitAndFinalAreReachedForValOnly)
   ASSERT_EQ((void*)NULL, reach_method(c, TK_VAL, finaliser, NULL, &opt));
   ASSERT_EQ((void*)NULL, reach_method(c, TK_REF, finaliser, NULL, &opt));
 }
+
+
+TEST_F(ReachTest, UnionsOfTuplesWithUndecidedStorage)
+{
+  const char* unions[] =
+  {
+    // The interfaces get bigger at each level.
+    "((U8, Array[Grow1[U8]] val) | (U8, Array[Grow2[U8]] val))",
+    "((Array[Grow1[U8]] val, String) | (Array[Grow2[U8]] val, Any val))",
+    // To check whether Flip is a FlipI, the compiler has to know whether it is.
+    "((FlipI, U8) | (Flip, U8))",
+    // The undecided union is a type argument of a member.
+    "(Array[((Grow1[U8], U8) | (Grow2[U8], U8))] | None)",
+    NULL
+  };
+
+  for(size_t i = 0; unions[i] != NULL; i++)
+  {
+    std::string src = std::string(
+      "interface val Grow1[A]\n"
+      "  fun f(): Grow1[Array[A]]\n"
+      "interface val Grow2[A]\n"
+      "  fun f(): Grow2[Array[A]]\n"
+      "interface FlipI\n"
+      "  fun f[A: Flip](): U8\n"
+      "class Flip\n"
+      "  fun f[A: Any ref](): U8 iftype A <: FlipI => 1\n"
+      "  fun f[A: Any ref](): (U8 | String) => \"no\"\n"
+      "primitive P\n"
+      "  fun g(x: Array[") + unions[i] + "]): U8 => 1\n"
+      "actor Main\n"
+      "  new create(env: Env) => P.g(Array[" + unions[i] + "])";
+
+    SCOPED_TRACE(src);
+    TearDown();
+    SetUp();
+    const char* errs[] = {"can't compile this type: the compiler can't decide "
+      "whether one of the tuples in the union includes all the others", NULL};
+    DO(test_expected_errors(src.c_str(), "reach", errs));
+  }
+}
+
+static void test_union_storage(reach_t* reach, pass_opt_t* opt,
+  token_id underlying)
+{
+  reach_type_t* hold = reach_type_name(reach, "Hold", opt);
+  ASSERT_NE(hold, nullptr);
+  ASSERT_EQ(hold->field_count, 1u);
+  EXPECT_EQ(hold->fields[0].type->underlying, underlying);
+}
+
+// A union of tuples is stored in place if one of the tuples includes all the
+// others. The capabilities of the elements don't count, and neither does a ^ in
+// a type argument, behind an alias or in the signature of a method.
+TEST_F(ReachTest, StorageOfUnionsOfTuples)
+{
+  static const struct { const char* type; bool in_place; } unions[] =
+  {
+    {"((C ref, U8) | (C val, U8))", true},
+    {"((C, U8) | (I1, U8))", true},
+    {"((I1, U8) | (C, U8))", true},
+    {"((I1, U8) | (I2, U8))", true},
+    {"((C, U8) | ((C | D), U8))", true},
+    {"((C, U8) | (D, U8) | ((I1 | D), U8))", true},
+    {"((U8, (C, D)) | (U8, (I1, D)))", true},
+    {"((G[C iso], U8) | (G[C iso^], U8))", true},
+    {"((G[Iso3], U8) | (G[Eph3], U8))", true},
+    {"((Give[C iso], U8) | (GivePlain, U8))", true},
+    {"((Give[C iso], U8) | (GiveEphemeral, U8))", true},
+    {"((GivePlain, U8) | (GiveEphemeral, U8))", true},
+    {"((Give[C iso^], G[C iso], U8) | (GivePlain, G[C iso^], U8))", true},
+    {"((Deep[I1], U8) | (Deep[I2], U8))", true},
+    {"((S1 ref, U8) | (S1 val, U8))", true},
+
+    {"((C, U8) | (D, U8))", false},
+    {"((C, U8) | (None, U8))", false},
+    {"((D, U8) | (I1, U8))", false},
+    {"((I1, U8) | (I3, U8))", false},
+    {"((G[C], U8) | (G[D], U8))", false},
+    {"((G[C ref], U8) | (G[C val], U8))", false},
+    {"((Deep[C], U8) | (Deep[D], U8))", false},
+    {"((C, I1) | (I1, C))", false},
+    {"((C, U8) | (I1, U16))", false},
+    {"((Grow1[U8], U8) | (Grow2[U8], U16))", false},
+    {"((U8, U8) | (U8, U8, U8))", false},
+    {"((U8, (C, D)) | (I1, (D, D)))", false},
+    {"((C, U8) | (I1, U8) | None)", false},
+    {"(InPlace | None)", false},
+    {"(Undecided | None)", false},
+    {"((Grow1[U8], U8) | (Grow2[U8], U8) | None)", false},
+    {"((S1, U8) | (S2, U8))", false}
+  };
+
+  for(const auto& u : unions)
+  {
+    std::string src = std::string(
+      "interface I1\n"
+      "  fun f(a: U8): U8\n"
+      "interface I2\n"
+      "  fun f(b: U8): U8\n"
+      "interface I3\n"
+      "  fun g(): U8\n"
+      "interface val Give[A]\n"
+      "  fun give(): A\n"
+      "interface val GivePlain\n"
+      "  fun give(): C iso\n"
+      "interface val GiveEphemeral\n"
+      "  fun give(): C iso^\n"
+      "interface val Grow1[A]\n"
+      "  fun f(): Grow1[G[A]]\n"
+      "interface val Grow2[A]\n"
+      "  fun f(): Grow2[G[A]]\n"
+      "class C\n"
+      "  fun f(a: U8): U8 => a\n"
+      "class D\n"
+      "class G[A]\n"
+      "struct S1\n"
+      "struct S2\n"
+      "type Deep[A] is G[G[G[G[G[G[A]]]]]]\n"
+      "type Iso1 is G[C iso]\n"
+      "type Iso2 is G[Iso1]\n"
+      "type Iso3 is G[Iso2]\n"
+      "type Eph1 is G[C iso^]\n"
+      "type Eph2 is G[Eph1]\n"
+      "type Eph3 is G[Eph2]\n"
+      "type InPlace is ((C, U8) | (I1, U8))\n"
+      "type Undecided is ((Grow1[U8], U8) | (Grow2[U8], U8))\n"
+      "class Hold\n"
+      "  let x: ") + u.type + "\n"
+      "  new create(x': " + u.type + ") => x = x'\n"
+      "actor Main\n"
+      "  new create(env: Env) => f(None)\n"
+      "  fun f(h: (Hold | None)) => None";
+
+    SCOPED_TRACE(u.type);
+    TearDown();
+    SetUp();
+    TEST_COMPILE(src.c_str(), "reach");
+    DO(test_union_storage(compile->reach, &opt,
+      u.in_place ? TK_TUPLETYPE : TK_UNIONTYPE));
+  }
+}
+
+// K[C iso] and K[C iso^] share a reach type, but only one of them is a Need.
+// The two unions below have one name, and one would be stored in place and the
+// other one as a pointer.
+TEST_F(ReachTest, UnionsOfTuplesThatOnlyDifferInEphemeralityStoredInTwoWays)
+{
+  static const char* const types[] =
+  {
+    "interface val Need\n"
+    "  fun f(): C iso\n"
+    "class val K[A: Any #any]\n"
+    "  fun f(): A! => f()\n",
+
+    "trait val T[A: Any #any]\n"
+    "  fun f(): A\n"
+    "interface val Need\n"
+    "  fun f(): C iso\n"
+    "class val K[A: Any #any] is T[A!]\n"
+    "  fun f(): A! => f()\n",
+
+    "interface val Need\n"
+    "  fun f(): D val ?\n"
+    "class val K[A: Any #any]\n"
+    "  fun f(): A->D box ? => error\n"
+  };
+
+  static const char* const uses[] =
+  {
+    "    First[(K[C iso], U32), (Need, U32)]\n"
+    "    Second[(K[C iso^], U32), (Need, U32)]\n",
+    "    First[(K[C iso^], U32), (Need, U32)]\n"
+    "    Second[(K[C iso], U32), (Need, U32)]\n"
+  };
+
+  for(const char* t : types)
+  {
+    for(const char* u : uses)
+    {
+      std::string src = std::string(
+        "class C\n"
+        "class D\n") + t +
+        "class Box[A: Any val]\n"
+        "class First[X: Any val, Y: Any val]\n"
+        "  let b: Box[(X | Y)] = Box[(X | Y)]\n"
+        "class Second[X: Any val, Y: Any val]\n"
+        "  let b: Box[(X | Y)] = Box[(X | Y)]\n"
+        "actor Main\n"
+        "  new create(env: Env) =>\n" + u;
+
+      SCOPED_TRACE(src);
+      TearDown();
+      SetUp();
+      const char* errs[] = {"can't compile this type: the program also uses a "
+        "type that only differs from it in a '^', and that decides how a value "
+        "is stored", NULL};
+      DO(test_expected_errors(src.c_str(), "reach", errs));
+    }
+  }
+}

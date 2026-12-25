@@ -1,7 +1,6 @@
-// The eq of each trait takes a (U8, Bool), and the value is one. The match type is
-// a ((U8 | None), Bool), from a type argument or the narrower result of get. The
-// pattern would need the tuple in another layout, which the compiler can't make
-// yet (ponylang/ponyc#7775), so it doesn't match. With a (U8, Bool), it does.
+// The eq of each trait takes a (U8, Bool), and the value is one. The match type
+// is a ((U8 | None), Bool), from a type argument or the narrower result of get.
+// The pattern needs the tuple in another layout, and it matches all the same.
 
 trait FromTypeArg
   fun matches[A: Any val](x: A): String => match x | this => "eq" else "else" end

@@ -266,6 +266,88 @@ TEST_F(FFITest, TupleElementAfterEllipsis)
 }
 
 
+// One tuple in each union includes the other, so it's stored like a tuple.
+#define UNIONS_STORED_AS_TUPLES \
+  "class C\n" \
+  "type InPlace is ((C ref, U32) | (C val, U32))\n" \
+  "type Second[A: Any #read] is ((C box, U32) | (A, U32))\n"
+
+TEST_F(FFITest, UnionStoredAsTupleArgument)
+{
+  static const char* const calls[] =
+  {
+    // The declaration has the type of the union, or a wider one.
+    "@foo(u)",
+    "@any(u)",
+    // The argument is a pointer, and the parameter isn't.
+    "@foo(w)",
+    "@rest(1, u)",
+    "@rest(1, s)",
+    NULL
+  };
+
+  for(size_t i = 0; calls[i] != NULL; i++)
+  {
+    std::string src = std::string(
+      "use @foo[None](x: InPlace)\n"
+      "use @any[None](x: Any box)\n"
+      "use @rest[None](x: U32, ...)\n") +
+      UNIONS_STORED_AS_TUPLES
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    let u: InPlace = (C, 1)\n"
+      "    let s: Second[C ref] = (C, 1)\n"
+      "    let w: ((C ref, U32) | (C val, U32)) = u\n"
+      "    " + calls[i] + "\n";
+
+    SCOPED_TRACE(calls[i]);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "cannot pass tuples as FFI arguments");
+  }
+}
+
+
+TEST_F(FFITest, UnionStoredAsTupleResult)
+{
+  for(const char* call : {"@foo()", "@bar[InPlace]()", "@bar[Second[C ref]]()"})
+  {
+    std::string src = std::string(
+      "use @foo[InPlace]()\n"
+      "use @bar[U32]()\n") +
+      UNIONS_STORED_AS_TUPLES
+      "actor Main\n"
+      "  new create(env: Env) =>\n"
+      "    " + call + "\n";
+
+    SCOPED_TRACE(call);
+    TearDown();
+    SetUp();
+    TEST_ERRORS_1(src.c_str(), "an FFI function cannot return a tuple");
+  }
+}
+
+
+// No tuple includes the others, so C gets a pointer to a boxed tuple.
+TEST_F(FFITest, UnionOfTuplesStoredAsPointer)
+{
+  const char* src =
+    "use @foo[OrNone](x: Pointers, y: OrNone)\n"
+    "use @rest[Pointers](x: U32, ...)\n"
+    "class C\n"
+    "type Pointers is ((C, U32) | (U32, C))\n"
+    "type OrNone is ((C ref, U32) | (C val, U32) | None)\n"
+    "actor Main\n"
+    "  new create(env: Env) =>\n"
+    "    let p: Pointers = (C, 1)\n"
+    "    let n: OrNone = None\n"
+    "    @foo(p, n)\n"
+    "    @rest(1, p, n)\n";
+
+  TEST_COMPILE(src);
+}
+
+
 TEST_F(FFITest, TupleAliasDeclarationResult)
 {
   const char* src =

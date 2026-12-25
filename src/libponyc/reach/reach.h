@@ -97,7 +97,7 @@ struct reach_method_t
   // whose signature combines its members' methods or is that of one call or one
   // `addressof`. NULL for any other method. A method that forwards for such a
   // method has NULL too, until a call or an `addressof` on its own type shares
-  // it. A union of one machine word in it isn't replaced by the word.
+  // it. Use type_use_storage for how a value of it is stored.
   ast_t* combined_result;
 
   // No call can run this method. Either the methods that it combines take
@@ -229,6 +229,15 @@ struct reach_type_t
   compile_opaque_t* c_type;
 };
 
+typedef struct reach_union_storage_t
+{
+  const char* name;
+  ast_t* type;
+  bool in_place;
+  bool reported;
+  struct reach_union_storage_t* next;
+} reach_union_storage_t;
+
 typedef struct reach_t
 {
   reach_types_t types;
@@ -262,6 +271,10 @@ typedef struct reach_t
   // the build.
   bool limit_exceeded;
 
+  // How reach stored each union of tuples that it has seen, by the name of the
+  // union.
+  reach_union_storage_t* union_storage;
+
   // The pairs of a concrete type and an abstract type that aren't subtypes by
   // the check of their ASTs. In reach_finish they can get an edge, or an error
   // if the check has no answer.
@@ -293,8 +306,7 @@ void reach(reach_t* r, ast_t* type, const char* name, ast_t* typeargs,
  * checker compared the operand's capabilities only with this parameter. The
  * caller frees it.
  *
- * A union of one machine word in it isn't replaced by the word. Use
- * type_use_words for that.
+ * Use type_use_storage for how a value of it is stored.
  */
 ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
   pass_opt_t* opt);
@@ -303,8 +315,7 @@ ast_t* reach_pattern_eq_type(deferred_reification_t* reify, ast_t* pattern,
  * The type that `m->result` was made from, with its capability. The caller
  * frees it.
  *
- * A union of one machine word in it isn't replaced by the word. Use
- * type_use_words for that.
+ * Use type_use_storage for how a value of it is stored.
  */
 ast_t* reach_declared_result(reach_method_t* m, pass_opt_t* opt);
 
@@ -325,8 +336,7 @@ ast_t* reach_with_inner_ephemerality(ast_t* type, token_id eph);
  * have the same reach type, or reach types that are linked by next_same, such
  * as S[(A | B)] and S[(B | A)], or the same definition and equivalent type
  * arguments, such as S[String iso!] and S[String tag]. Those can have separate
- * reach types and descriptors, and even different layouts: a field with the
- * type X is a machine word in S[U8] and a pointer in S[(U8 | U8)].
+ * reach types and descriptors.
  *
  * One reach type can stand for several types, such as S[X iso] and S[X iso^].
  * Then it's enough if one of them is the same type.

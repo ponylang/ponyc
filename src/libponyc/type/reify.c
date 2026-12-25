@@ -1113,18 +1113,23 @@ ast_t* deferred_reify_keep_isects(deferred_reification_t* deferred, ast_t* ast,
   return r_ast;
 }
 
-// How many aliases inside each other may_be_one_word looks into. Past that, it
-// returns true, and the alias gets unfolded.
-#define WORD_MAX_ALIAS_DEPTH 8
+// How many aliases inside each other may_be_one_word and may_be_one_tuple look
+// into. Past that, they return true, and the alias gets unfolded.
+#define STORAGE_MAX_ALIAS_DEPTH 8
 
-// False only if `type` can't be one machine word, whatever the type arguments
-// of the aliases around it are. This unfolds nothing.
+bool is_word_or_none(ast_t* type)
+{
+  return is_machine_word(type) || is_none(type);
+}
+
+// False only if `type` can't be one machine word or None, whatever the type
+// arguments of the aliases around it are. This unfolds nothing.
 static bool may_be_one_word(ast_t* type, int depth)
 {
   switch(ast_id(type))
   {
     case TK_NOMINAL:
-      return is_machine_word(type);
+      return is_word_or_none(type);
 
     case TK_UNIONTYPE:
       for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
@@ -1137,7 +1142,7 @@ static bool may_be_one_word(ast_t* type, int depth)
     case TK_TYPEALIASREF:
     {
       ast_t* body = typealias_body((ast_t*)ast_data(type));
-      return (body == NULL) || (depth >= WORD_MAX_ALIAS_DEPTH) ||
+      return (body == NULL) || (depth >= STORAGE_MAX_ALIAS_DEPTH) ||
         may_be_one_word(body, depth + 1);
     }
 
@@ -1150,15 +1155,15 @@ static bool may_be_one_word(ast_t* type, int depth)
   }
 }
 
-// Whether each member of `type` is one machine word, with any capability. It's
-// `*word`, a copy of the first one with the capability `val`. No member's own
-// capability fits all of them, and a machine word can't be written to.
+// Whether each member of `type` is one machine word or None, with any
+// capability. It's `*word`, a copy of the first one with the capability `val`.
+// No member's own capability fits all of them, and code can't write to either.
 static bool find_one_word(ast_t* type, ast_t** word)
 {
   switch(ast_id(type))
   {
     case TK_NOMINAL:
-      if(!is_machine_word(type))
+      if(!is_word_or_none(type))
         return false;
 
       if(*word == NULL)
@@ -1188,7 +1193,7 @@ static bool find_one_word(ast_t* type, ast_t** word)
   }
 }
 
-ast_t* type_one_word(ast_t* type)
+ast_t* type_one_word_or_none(ast_t* type)
 {
   if((ast_id(type) == TK_NOMINAL) || !may_be_one_word(type, 0))
     return NULL;
@@ -1202,21 +1207,335 @@ ast_t* type_one_word(ast_t* type)
   return NULL;
 }
 
-// Whether type_use_words can change `type`, whatever the type arguments of the
+// False only if `type` can't be one tuple, whatever the type arguments of the
 // aliases around it are. This unfolds nothing.
-static bool may_have_one_word(ast_t* type, int depth)
+static bool may_be_one_tuple(ast_t* type, int depth)
+{
+  switch(ast_id(type))
+  {
+    case TK_TUPLETYPE:
+    case TK_TYPEPARAMREF:
+    case TK_ARROW:
+      return true;
+
+    case TK_UNIONTYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(!may_be_one_tuple(c, depth))
+          return false;
+      }
+      return true;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* body = typealias_body((ast_t*)ast_data(type));
+      return (body == NULL) || (depth >= STORAGE_MAX_ALIAS_DEPTH) ||
+        may_be_one_tuple(body, depth + 1);
+    }
+
+    default:
+      return false;
+  }
+}
+
+// Appends a copy of each member of `type` to `members`. The members of a member
+// that is a union, or an alias of one, take its place.
+static void append_members(ast_t* members, ast_t* type)
 {
   switch(ast_id(type))
   {
     case TK_UNIONTYPE:
-      if(may_be_one_word(type, depth))
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+        append_members(members, c);
+      break;
+
+    case TK_TYPEALIASREF:
+    {
+      ast_t* unfolded = typealias_unfold(type);
+      pony_assert(unfolded != NULL);
+      append_members(members, unfolded);
+      ast_free_unattached(unfolded);
+      break;
+    }
+
+    default:
+      ast_append(members, ast_dup(type));
+      break;
+  }
+}
+
+// Whether the tuple `sub` is a subtype of the tuple `super` with any
+// capability, and with or without any ^. Ignoring each ^ can select another
+// method of a type with iftype guards, so the plain check has to count too.
+// Sets `no_answer` if it's false only because a check stopped.
+static bool tuple_includes(ast_t* super, ast_t* sub, bool* no_answer,
+  pass_opt_t* opt)
+{
+  bool stopped = false;
+  bool plain_stopped = false;
+  *no_answer = false;
+
+  if(is_subtype_ignore_cap_and_eph_noting_guard(sub, super, &stopped, opt) ||
+    is_subtype_ignore_cap_noting_guard(sub, super, &plain_stopped, opt))
+    return true;
+
+  *no_answer = stopped || plain_stopped;
+  return false;
+}
+
+// The tuple in `members`, a union, that includes every other member, or NULL if
+// there's none. Sets `undecided` if there's none only because a subtype check
+// stopped without an answer (see is_subtype_noting_guard).
+static ast_t* find_widest_tuple(ast_t* members, bool* undecided,
+  pass_opt_t* opt)
+{
+  *undecided = false;
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if(ast_id(m) != TK_TUPLETYPE)
+      return NULL;
+  }
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    bool widest = true;
+    bool stopped = false;
+
+    for(ast_t* c = ast_child(members); widest && (c != NULL);
+      c = ast_sibling(c))
+    {
+      bool no_answer = false;
+
+      if((c != m) && !tuple_includes(m, c, &no_answer, opt))
+      {
+        widest = no_answer;
+        stopped = true;
+      }
+    }
+
+    if(widest && !stopped)
+    {
+      *undecided = false;
+      return m;
+    }
+
+    if(widest)
+      *undecided = true;
+  }
+
+  return NULL;
+}
+
+// Whether `type` is a struct or a bare type, or an alias of one. Those can't be
+// in a union, because their values have no descriptor.
+static bool is_never_in_union(ast_t* type, pass_opt_t* opt)
+{
+  if(ast_id(type) == TK_TYPEALIASREF)
+  {
+    ast_t* unfolded = typealias_unfold(type);
+    pony_assert(unfolded != NULL);
+    bool never = is_never_in_union(unfolded, opt);
+    ast_free_unattached(unfolded);
+    return never;
+  }
+
+  return (ast_id(type) == TK_NOMINAL) &&
+    ((ast_id((ast_t*)ast_data(type)) == TK_STRUCT) || is_bare(type, opt));
+}
+
+// Adds each member of `type` that isn't in the union `element` yet.
+static void add_element(ast_t* element, ast_t* type)
+{
+  ast_t* members = ast_from(type, TK_UNIONTYPE);
+  append_members(members, type);
+  ast_t* m;
+
+  while((m = ast_pop(members)) != NULL)
+  {
+    bool found = false;
+
+    for(ast_t* c = ast_child(element); !found && (c != NULL);
+      c = ast_sibling(c))
+      found = type_written_same(c, m);
+
+    if(found)
+      ast_free_unattached(m);
+    else
+      ast_append(element, m);
+  }
+
+  ast_free_unattached(members);
+}
+
+// The element at `index` of the tuple that the union `members` is stored as.
+// `widest` is the member that includes all others.
+static ast_t* stored_element(ast_t* members, ast_t* widest, size_t index,
+  pass_opt_t* opt)
+{
+  ast_t* type = ast_childidx(widest, index);
+
+  // A struct, or a bare lambda, which can also be a Pointer[None]. The type in
+  // the widest member stores all of them.
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if(is_never_in_union(ast_childidx(m, index), opt))
+      return ast_dup(type);
+  }
+
+  ast_t* element = ast_from(type, TK_UNIONTYPE);
+  add_element(element, type);
+
+  for(ast_t* m = ast_child(members); m != NULL; m = ast_sibling(m))
+  {
+    if(m != widest)
+      add_element(element, ast_childidx(m, index));
+  }
+
+  if(ast_childcount(element) > 1)
+    return element;
+
+  ast_t* only = ast_pop(element);
+  ast_free_unattached(element);
+  return only;
+}
+
+// The type checker treats a union of tuples as equivalent to one of the tuples
+// if the others are subtypes of it, and a value can go from Array[T] to
+// Array[U] if T and U are equivalent. So such a union has to be stored like
+// that tuple.
+//
+// All types that share a reach type, and all that are equivalent, have to be
+// stored in the same way. A viewpoint or a `!` can change the capability of an
+// element and make a member a subtype of another one. The name of a reach type
+// leaves out each ^. So neither counts here (see tuple_includes). A ^ can still
+// make a difference, for example through a `!` in the signature of a method.
+// Reach reports an error where it finds two such unions (check_union_storage),
+// but it doesn't see all of them.
+//
+// Returns the tuple that `type`, a union, is stored as, or NULL if it's stored
+// as a pointer.
+static ast_t* union_stored_as_tuple(ast_t* type, pass_opt_t* opt)
+{
+  if(!may_be_one_tuple(type, 0))
+    return NULL;
+
+  ast_t* members = ast_from(type, TK_UNIONTYPE);
+  append_members(members, type);
+  bool undecided;
+  ast_t* widest = find_widest_tuple(members, &undecided, opt);
+
+  if(widest == NULL)
+  {
+    ast_free_unattached(members);
+    return NULL;
+  }
+
+  ast_t* tuple = ast_from(type, TK_TUPLETYPE);
+  size_t count = ast_childcount(widest);
+
+  for(size_t i = 0; i < count; i++)
+    ast_append(tuple, stored_element(members, widest, i, opt));
+
+  ast_set_scope(members, NULL);
+  ast_settype(tuple, members);
+  return tuple;
+}
+
+bool type_storage_undecided(ast_t* type, pass_opt_t* opt)
+{
+  if((ast_id(type) != TK_UNIONTYPE) || !may_be_one_tuple(type, 0))
+    return false;
+
+  ast_t* members = type_union_members(type);
+  bool undecided;
+  find_widest_tuple(members, &undecided, opt);
+  ast_free_unattached(members);
+  return undecided;
+}
+
+ast_t* type_union_members(ast_t* type)
+{
+  ast_t* members = ast_from(type, TK_UNIONTYPE);
+  append_members(members, type);
+  ast_set_scope(members, NULL);
+  return members;
+}
+
+ast_t* type_stored_union(ast_t* type)
+{
+  return (ast_id(type) == TK_TUPLETYPE) ? ast_type(type) : NULL;
+}
+
+static bool has_stored_union(ast_t* type)
+{
+  if(type_stored_union(type) != NULL)
+    return true;
+
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+    case TK_ISECTTYPE:
+    case TK_TUPLETYPE:
+      for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+      {
+        if(has_stored_union(c))
+          return true;
+      }
+      return false;
+
+    default:
+      return false;
+  }
+}
+
+static ast_t* restore_unions(ast_t* type)
+{
+  ast_t* stored = type_stored_union(type);
+
+  if(stored != NULL)
+    type = stored;
+  else if(!has_stored_union(type))
+    return ast_dup(type);
+
+  ast_t* restored = ast_from(type, ast_id(type));
+
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    ast_t* child = restore_unions(c);
+
+    if((ast_id(type) == TK_UNIONTYPE) && (ast_id(child) == TK_UNIONTYPE))
+    {
+      append_members(restored, child);
+      ast_free_unattached(child);
+    } else {
+      ast_append(restored, child);
+    }
+  }
+
+  return restored;
+}
+
+ast_t* type_without_storage(ast_t* type)
+{
+  return has_stored_union(type) ? restore_unions(type) : NULL;
+}
+
+// Whether type_use_storage can change `type`, whatever the type arguments of
+// the aliases around it are. This unfolds nothing.
+static bool may_change_storage(ast_t* type, int depth)
+{
+  switch(ast_id(type))
+  {
+    case TK_UNIONTYPE:
+      if(may_be_one_word(type, depth) || may_be_one_tuple(type, depth))
         return true;
       // fallthrough
 
     case TK_TUPLETYPE:
       for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
       {
-        if(may_have_one_word(c, depth))
+        if(may_change_storage(c, depth))
           return true;
       }
       return false;
@@ -1224,8 +1543,8 @@ static bool may_have_one_word(ast_t* type, int depth)
     case TK_TYPEALIASREF:
     {
       ast_t* body = typealias_body((ast_t*)ast_data(type));
-      return (body == NULL) || (depth >= WORD_MAX_ALIAS_DEPTH) ||
-        may_have_one_word(body, depth + 1);
+      return (body == NULL) || (depth >= STORAGE_MAX_ALIAS_DEPTH) ||
+        may_change_storage(body, depth + 1);
     }
 
     case TK_TYPEPARAMREF:
@@ -1238,14 +1557,36 @@ static bool may_have_one_word(ast_t* type, int depth)
   }
 }
 
-static bool use_words(ast_t** astp)
+// Whether a member of `type`, a union that is stored as a pointer, is a union
+// that would be stored as a tuple by itself, or for which that's undecided.
+static bool has_union_stored_as_tuple(ast_t* type, pass_opt_t* opt)
+{
+  for(ast_t* c = ast_child(type); c != NULL; c = ast_sibling(c))
+  {
+    if((ast_id(c) != TK_TYPEALIASREF) && (ast_id(c) != TK_UNIONTYPE))
+      continue;
+
+    ast_t* members = type_union_members(c);
+    bool undecided = false;
+    bool found = may_be_one_tuple(members, 0) &&
+      ((find_widest_tuple(members, &undecided, opt) != NULL) || undecided);
+    ast_free_unattached(members);
+
+    if(found)
+      return true;
+  }
+
+  return false;
+}
+
+static bool use_storage(ast_t** astp, pass_opt_t* opt)
 {
   ast_t* ast = *astp;
 
-  if(!may_have_one_word(ast, 0))
+  if(!may_change_storage(ast, 0))
     return false;
 
-  ast_t* word = type_one_word(ast);
+  ast_t* word = type_one_word_or_none(ast);
 
   if(word != NULL)
   {
@@ -1258,7 +1599,7 @@ static bool use_words(ast_t** astp)
     ast_t* unfolded = typealias_unfold(ast);
     pony_assert(unfolded != NULL);
 
-    if(!use_words(&unfolded))
+    if(!use_storage(&unfolded, opt))
     {
       ast_free_unattached(unfolded);
       return false;
@@ -1270,28 +1611,46 @@ static bool use_words(ast_t** astp)
 
   bool changed = false;
 
+  if(ast_id(ast) == TK_UNIONTYPE)
+  {
+    ast_t* stored = union_stored_as_tuple(ast, opt);
+
+    if((stored == NULL) && has_union_stored_as_tuple(ast, opt))
+    {
+      stored = ast_from(ast, TK_UNIONTYPE);
+      append_members(stored, ast);
+    }
+
+    if(stored != NULL)
+    {
+      ast_replace(astp, stored);
+      ast = *astp;
+      changed = true;
+    }
+  }
+
   for(ast_t* child = ast_child(ast); child != NULL; child = ast_sibling(child))
   {
-    if(use_words(&child))
+    if(use_storage(&child, opt))
       changed = true;
   }
 
   return changed;
 }
 
-void type_use_words(ast_t** astp)
+void type_use_storage(ast_t** astp, pass_opt_t* opt)
 {
-  use_words(astp);
+  use_storage(astp, opt);
 }
 
-ast_t* type_with_words(ast_t* type)
+ast_t* type_with_storage(ast_t* type, pass_opt_t* opt)
 {
-  if(!may_have_one_word(type, 0))
+  if(!may_change_storage(type, 0))
     return NULL;
 
   ast_t* copy = ast_dup(type);
 
-  if(use_words(&copy))
+  if(use_storage(&copy, opt))
     return copy;
 
   ast_free_unattached(copy);
@@ -1310,7 +1669,7 @@ ast_t* deferred_reify(deferred_reification_t* deferred, ast_t* ast,
   pass_opt_t* opt)
 {
   ast_t* r_ast = deferred_reify_for_check(deferred, ast, opt);
-  type_use_words(&r_ast);
+  type_use_storage(&r_ast, opt);
   return r_ast;
 }
 

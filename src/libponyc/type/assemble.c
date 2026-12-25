@@ -44,10 +44,8 @@ static bool drops_one_member(token_id t, ast_t* member, ast_t* other,
     guard_equivalent_types_merge(sub, super, opt))
     return true;
 
-  // A tuple is stored in place, and a union as a pointer. A union of two
-  // tuples that are subtypes of each other is also a subtype of each, so an
-  // Array of the union could be used as an Array of the tuple, which has
-  // another layout. Only one of them can stay.
+  // Keep only one of two tuples that are subtypes of each other. Code can't use
+  // an element of a union, so `f()._2` would be an error if both stayed.
   return names_tuple(member) && names_tuple(other);
 }
 

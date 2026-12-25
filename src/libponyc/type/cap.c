@@ -107,12 +107,42 @@ static bool cap_each_pair(token_id l, token_id l_eph, token_id r,
   return (l_count > 0) && (r_count > 0);
 }
 
+static __pony_thread_local bool ignore_eph = false;
+
+bool cap_set_ignore_eph(bool ignore)
+{
+  bool before = ignore_eph;
+  ignore_eph = ignore;
+  return before;
+}
+
+bool cap_ignores_eph(void)
+{
+  return ignore_eph;
+}
+
+// cap_aliasing for a capability that is_cap_sub_cap or one of the functions
+// like it compares (see cap_set_ignore_eph).
+static void compared_cap_aliasing(token_id* cap, token_id* eph)
+{
+  cap_aliasing(cap, eph);
+
+  if(!ignore_eph || !cap_has_iso_or_trn(*cap))
+    return;
+
+  // Without the difference between an iso and an iso^, #send* is #send^.
+  if(is_cap_star(*cap))
+    *cap = cap_star_plain(*cap);
+
+  *eph = TK_EPHEMERAL;
+}
+
 bool is_cap_sub_cap(token_id sub, token_id subalias, token_id super,
   token_id supalias)
 {
   // Transform the cap based on the aliasing info.
-  cap_aliasing(&sub, &subalias);
-  cap_aliasing(&super, &supalias);
+  compared_cap_aliasing(&sub, &subalias);
+  compared_cap_aliasing(&super, &supalias);
 
   // Every member of the sub has to be below every member of the super, and the
   // ephemeral members change nothing. What is above an iso or a trn is above an
@@ -244,8 +274,8 @@ bool is_cap_sub_cap_constraint(token_id sub, token_id subalias, token_id super,
   token_id supalias)
 {
   // Transform the cap based on the aliasing info.
-  cap_aliasing(&sub, &subalias);
-  cap_aliasing(&super, &supalias);
+  compared_cap_aliasing(&sub, &subalias);
+  compared_cap_aliasing(&super, &supalias);
 
   if(is_cap_star(sub) || is_cap_star(super))
   {
@@ -326,8 +356,8 @@ bool is_cap_sub_cap_constraint(token_id sub, token_id subalias, token_id super,
 bool is_cap_sub_cap_constraint_exact_eph(token_id sub, token_id subalias,
   token_id super, token_id supalias)
 {
-  cap_aliasing(&sub, &subalias);
-  cap_aliasing(&super, &supalias);
+  compared_cap_aliasing(&sub, &subalias);
+  compared_cap_aliasing(&super, &supalias);
 
   if(is_cap_star(sub) || is_cap_star(super))
     return is_cap_sub_cap_constraint(sub, subalias, super, supalias);
@@ -347,8 +377,8 @@ bool is_cap_sub_cap_bound(token_id sub, token_id subalias, token_id super,
   token_id supalias)
 {
   // Transform the cap based on the aliasing info.
-  cap_aliasing(&sub, &subalias);
-  cap_aliasing(&super, &supalias);
+  compared_cap_aliasing(&sub, &subalias);
+  compared_cap_aliasing(&super, &supalias);
 
   if(is_cap_star(sub) || is_cap_star(super))
     return cap_each_pair(sub, subalias, super, supalias, is_cap_sub_cap_bound);

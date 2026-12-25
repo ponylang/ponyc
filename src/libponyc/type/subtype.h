@@ -148,6 +148,7 @@ typedef struct subtype_isolated_state_t
   int min_match_idx;
   bool subtree_poisoned;
   bool dontcare_exact;
+  bool ignore_eph;
   bool in_provides_retry;
   bool top_level_active;
   bool second_run;
@@ -185,6 +186,16 @@ bool is_subtype_ignore_cap(ast_t* sub, ast_t* super, errorframe_t* errorf,
  * Like is_subtype_noting_guard, ignoring capabilities.
  */
 bool is_subtype_ignore_cap_noting_guard(ast_t* sub, ast_t* super,
+  bool* guard_stopped, pass_opt_t* opt);
+
+/**
+ * Like is_subtype_ignore_cap_noting_guard, but comparing two capabilities
+ * ignores each ^, also in type arguments, in what an alias stands for, and in
+ * the signatures of methods. A ^ can still make a difference to a `!` or a
+ * viewpoint, and to which iftype guard holds. This can't be used while another
+ * check is in progress.
+ */
+bool is_subtype_ignore_cap_and_eph_noting_guard(ast_t* sub, ast_t* super,
   bool* guard_stopped, pass_opt_t* opt);
 
 bool is_subtype_fun(ast_t* sub, ast_t* super, errorframe_t* errorf,

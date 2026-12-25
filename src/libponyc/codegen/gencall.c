@@ -293,8 +293,8 @@ bool gencall_gc_routable(ast_t* call, reach_type_t* t, reach_method_t* m,
 // Convert a call result to the call's static type, or leave it unboxed when
 // narrow is non-NULL and the result is a machine word or tuple. When
 // narrow_reify is NULL, copy declared_result_ast into *narrow; otherwise reify
-// declared_result_ast through narrow_reify. A union of one machine word in
-// *narrow isn't replaced by the word. Caller owns *narrow.
+// declared_result_ast through narrow_reify. Use type_use_storage for how a
+// value of *narrow is stored. Caller owns *narrow.
 static LLVMValueRef finish_call_result(compile_t* c, ast_t* ast,
   LLVMValueRef r, reach_type_t* result_type, ast_t* declared_result_ast,
   deferred_reification_t* narrow_reify, ast_t** narrow)

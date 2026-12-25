@@ -55,6 +55,16 @@ enum
 void cap_aliasing(token_id* cap, token_id* eph);
 
 /**
+ * Whether the functions below that compare two capabilities treat iso and trn,
+ * and each capability set that has one of them, as ephemeral on both sides, so
+ * a ^ makes no difference. Returns the earlier value. This is only for
+ * is_subtype_ignore_cap_and_eph_noting_guard.
+ */
+bool cap_set_ignore_eph(bool ignore);
+
+bool cap_ignores_eph(void);
+
+/**
  * Every possible instantiation of sub is a subtype of every possible
  * instantiation of super.
  */

@@ -1,0 +1,11 @@
+pair 7 true
+else
+named a false
+deep 8 9
+else
+pair 10 true
+eq
+else
+else
+1 2
+else
