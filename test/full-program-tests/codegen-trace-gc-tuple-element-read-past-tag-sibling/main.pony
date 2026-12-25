@@ -4,8 +4,8 @@ use @pony_ctx[Pointer[None]]()
 // The first elements tell the two members of each message apart, so code can
 // read a G out of the second member although the first holds a G tag. The
 // receiver must then trace the G's fields. The type arguments of G differ
-// only in ^, so trace functions test a value against each member of its
-// holder.
+// only in ^, so the program takes the fallback in tracing (takes_fallback in
+// gentrace.c).
 
 class X
   let s: String

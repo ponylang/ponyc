@@ -1,0 +1,2 @@
+main.pony:31:24: cannot decide whether R is a subtype of T[E], and the program uses both
+    main.pony:23:10: T[E] is here. The type arguments of the two types together hold more than 8 iso or trn types, or a type alias that is recursive or nests too deeply and holds one

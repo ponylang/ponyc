@@ -122,7 +122,8 @@ overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt);
 
 /**
  * Whether some form of `sub` is a subtype of some form of `super`, ignoring
- * their own capabilities (see typeforms.h).
+ * their own capabilities (see is_subtype_ignore_cap_any_form, also for types
+ * whose forms can't all be listed).
  * OVERLAP_MAYBE means that one is, OVERLAP_NO that none is, and
  * OVERLAP_INDETERMINATE that a check stopped before it decided, or that a type
  * holds a type parameter or an arrow. For those, use
@@ -133,6 +134,16 @@ overlap_t could_overlap(ast_t* a, ast_t* b, pass_opt_t* opt);
  * TODO(#8005): remove this with the forms (see type_forms_t).
  */
 overlap_t overlap_any_form_sub(ast_t* sub, ast_t* super, pass_opt_t* opt);
+
+/**
+ * Whether `sub` can be a subtype of `super` when all capabilities are ignored,
+ * also those inside type arguments. OVERLAP_NO means that it can't be with any
+ * capabilities. The other results prove nothing. It has a lower limit than
+ * could_overlap, and gives OVERLAP_INDETERMINATE when it stops there.
+ *
+ * TODO(#8086): remove this with takes_fallback in gentrace.c.
+ */
+overlap_t overlap_any_cap_sub(ast_t* sub, ast_t* super, pass_opt_t* opt);
 
 /**
  * Whether `sub` isn't a subtype of `super` under any instantiation of their

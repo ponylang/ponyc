@@ -1,8 +1,8 @@
 // G is used with String iso and with String iso^, so the program takes the
-// fallback in tracing (takes_fallback in gentrace.c): it tests a value against
-// each member of its type. These unions of tuples are stored in place, and the
-// None beside a C says that code can read the C, so tracing has to follow its
-// fields. The unions are in a field, in an array and in messages.
+// fallback in tracing (takes_fallback in gentrace.c). These unions of tuples
+// are stored in place, and the None beside a C says that code can read the C,
+// so tracing has to follow its fields. The unions are in a field, in an array
+// and in messages.
 
 class G[A]
 
@@ -96,3 +96,10 @@ actor Main
       i = i + 1
     end
     keeper.churn(20)
+    collect_sent(20)
+
+  be collect_sent(n: USize) =>
+    // Main made the sent objects. Without garbage of its own, it wouldn't
+    // collect, and they would stay in memory whatever Keeper traces.
+    Garbage()
+    if n > 0 then collect_sent(n - 1) end

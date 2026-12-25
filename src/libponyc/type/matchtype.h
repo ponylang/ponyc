@@ -101,13 +101,13 @@ void match_indet_clear(match_indet_t* indet);
 matchtype_t is_extractable(ast_t* operand, ast_t* pattern,
   match_indet_t* indet, pass_opt_t* opt);
 
-// TODO(#8086): remove with the code generation that needs it.
+// TODO(#8086): remove with the probes in gentrace.c, which use this.
 /**
  * The result of is_extractable() with subtype checks instead of could_overlap.
- * Two nominal types that aren't both traits or interfaces give REJECT when
- * neither is a subtype of the other, ignoring their own capabilities. There is
- * one exception: when only the pattern is an interface, they don't give REJECT
- * if only the `^` of an iso or trn type argument keeps them apart.
+ * Two nominal types that aren't both traits or interfaces give REJECT when no
+ * form of one is a subtype of a form of the other (see typeforms.h), ignoring
+ * their own capabilities. They don't give REJECT when that check stops before
+ * it decides. The caller isn't told of a stop.
  */
 matchtype_t is_extractable_subtype_only(ast_t* operand, ast_t* pattern,
   pass_opt_t* opt);

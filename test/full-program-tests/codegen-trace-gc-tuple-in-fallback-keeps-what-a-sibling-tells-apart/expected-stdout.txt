@@ -1,0 +1,14 @@
+a number or None beside the C: 100
+None beside the C: 100
+Any beside the C: 100
+an interface beside the C: 100
+the tuples are in another tuple: 100
+a union of tuples in a tuple: 100
+the element beside a nested tuple tells: 100
+two elements beside the C: 100
+the C is held as Any: 100
+the C is held in a union: 100
+a C ref: 100
+a C box: 100
+classes beside the C: 100
+a struct: 100

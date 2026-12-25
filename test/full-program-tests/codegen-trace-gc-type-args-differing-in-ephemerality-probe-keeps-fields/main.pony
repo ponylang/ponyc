@@ -3,14 +3,13 @@ use @pony_triggergc[None](ctx: Pointer[None])
 use @pony_ctx[Pointer[None]]()
 
 // C[String iso] and C[String iso^] are one type at run time, so this program
-// takes the fallback trace of #8005: each holder is traced by testing the
-// object against each of its members. The T tag member of _held could hold
-// another actor's object, so _held's trace can't read a U box's fields in
-// general. A C provides U and not T, so the match check proves that no T is a
-// C, and code can match a C box out of _held. The trace finds that with the
-// match check and traces a C's fields. Main garbage collects and allocates
-// between reads; if the String were freed, Main would read other data in its
-// place.
+// takes the fallback in tracing (takes_fallback in gentrace.c). The T tag
+// member of _held could hold another actor's object, so _held's trace can't
+// read a U box's fields in general. A C provides U and not T, so the match
+// check proves that no T is a C, and code can match a C box out of _held. The
+// trace finds that with the match check and traces a C's fields. Main garbage
+// collects and allocates between reads; if the String were freed, Main would
+// read other data in its place.
 
 trait T
 

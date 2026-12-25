@@ -1,10 +1,10 @@
-// The type arguments of G differ only in ^, so trace functions test a value
-// against each member of its holder, and the compiler chooses the trace for a
-// member from what code can read out of the holder.
-// A QQ held as an I can be read as box if it can't be a LoopI, and through the
-// LoopI box member if it can. That check stops before it decides, because
-// QQ's method uses it with ever larger type arguments, so the choice is an
-// error although each answer accepts.
+// The type arguments of G differ only in ^, so the program takes the fallback
+// in tracing (takes_fallback in gentrace.c): the compiler chooses the trace for
+// a class from what code can read out of the holder. A QQ held as an I can be
+// read as box if it can't be a LoopI, and through the LoopI box member if it
+// can. That check stops before it decides, because QQ's method uses it with
+// ever larger type arguments, so the choice is an error although each answer
+// accepts.
 primitive P1
 class W[X]
 

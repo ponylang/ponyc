@@ -1,6 +1,6 @@
-// The compiler compares the types with and without a ^ on each iso type in
-// their type arguments, but only for up to 8 such types. For two types of one
-// class it compares each type argument by itself.
+// The compiler lists the types with and without a ^ on each iso type in their
+// type arguments, for up to 8 such types. For two types of one class it takes
+// each type argument by itself. It needs no list if they differ only in a ^.
 class C
 class W[X]
 trait T[X]

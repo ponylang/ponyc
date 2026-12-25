@@ -17,10 +17,12 @@
 #include "../type/assemble.h"
 #include "../type/cap.h"
 #include "../type/lookup.h"
+#include "../type/overlap.h"
 #include "../type/reify.h"
 #include "../type/subtype.h"
 #include "../type/subtype_cache.h"
 #include "../type/typealias.h"
+#include "../type/typeforms.h"
 #include "../type/viewpoint.h"
 #include "../../libponyrt/mem/pool.h"
 #include "ponyassert.h"
@@ -451,8 +453,6 @@ static void reach_type_free(reach_type_t* t)
 {
   ast_free(t->ast);
   ast_free(t->ast_cap);
-  ast_free(t->ast_plain);
-  ast_free(t->ast_ephemeral);
 
   while(t->spellings != NULL)
   {
@@ -464,7 +464,6 @@ static void reach_type_free(reach_type_t* t)
   reach_method_names_destroy(&t->methods);
   reach_type_cache_destroy(&t->subtypes);
   reach_type_cache_destroy(&t->match_supertypes);
-  reach_type_cache_destroy(&t->spelling_supertypes);
   ponyint_list_free(t->nested_literals, NULL);
 
   if(t->field_count > 0)
@@ -2999,23 +2998,14 @@ bool reach_matches(reach_type_t* abstract, reach_type_t* concrete)
     &index) != NULL;
 }
 
-bool reach_matches_by_spelling(reach_type_t* abstract, reach_type_t* concrete)
-{
-  size_t index = HASHMAP_UNKNOWN;
-  return reach_type_cache_get(&concrete->spelling_supertypes, abstract,
-    &index) != NULL;
-}
-
 // How an abstract type is a supertype of a concrete one. Each kind includes the
 // ones before it.
 typedef enum
 {
   EDGE_NONE,
-  // Only for calls (match_supertypes in reach.h).
+  // For calls and traces, and not for a match (match_supertypes in reach.h).
   EDGE_CALLS,
-  // Also for a match, because of a type in one of their `spellings`.
-  EDGE_SPELLING,
-  // Also for a match, because of their `ast`.
+  // Also for a match.
   EDGE_MATCH
 } edge_kind_t;
 
@@ -3024,27 +3014,17 @@ static edge_kind_t edge_kind(reach_type_t* abstract, reach_type_t* concrete)
   if(!reach_has_subtype(abstract, concrete))
     return EDGE_NONE;
 
-  if(!reach_matches(abstract, concrete))
-    return EDGE_CALLS;
-
-  return reach_matches_by_spelling(abstract, concrete) ? EDGE_SPELLING :
-    EDGE_MATCH;
+  return reach_matches(abstract, concrete) ? EDGE_MATCH : EDGE_CALLS;
 }
 
 static void add_subtype_edge(reach_t* r, reach_type_t* abstract,
   reach_type_t* concrete, edge_kind_t kind, pass_opt_t* opt)
 {
-  bool had_match = reach_matches(abstract, concrete);
   reach_type_cache_put(&abstract->subtypes, concrete);
   reach_type_cache_put(&concrete->subtypes, abstract);
 
-  if(kind >= EDGE_SPELLING)
-    reach_type_cache_put(&concrete->match_supertypes, abstract);
-
   if(kind == EDGE_MATCH)
-    reach_type_cache_remove(&concrete->spelling_supertypes, abstract);
-  else if((kind == EDGE_SPELLING) && !had_match)
-    reach_type_cache_put(&concrete->spelling_supertypes, abstract);
+    reach_type_cache_put(&concrete->match_supertypes, abstract);
 
   add_methods_to_type(r, abstract, concrete, opt);
 
@@ -3064,46 +3044,147 @@ static void add_subtype_edge(reach_t* r, reach_type_t* abstract,
   }
 }
 
-// Gives the ASTs of two reach types with every inner ^, or without any. Returns
-// false if those are the types' own ASTs.
-static bool asts_for_calls(bool ephemeral, ast_t** sub_ast, ast_t** super_ast,
-  reach_type_t* sub, reach_type_t* super)
+static bool is_concrete_def(void* data)
 {
-  ast_t* a = ephemeral ? sub->ast_ephemeral : sub->ast_plain;
-  ast_t* b = ephemeral ? super->ast_ephemeral : super->ast_plain;
-
-  *sub_ast = (a != NULL) ? a : sub->ast;
-  *super_ast = (b != NULL) ? b : super->ast;
-  return (a != NULL) || (b != NULL);
+  switch(ast_id((ast_t*)data))
+  {
+    case TK_CLASS:
+    case TK_ACTOR:
+    case TK_PRIMITIVE:
+    case TK_STRUCT: return true;
+    default: return false;
+  }
 }
 
-// Whether `sub` is a subtype of `super` when both have no ^ inside them, or
-// when both have every inner ^. Each reach type stands for all types that
-// differ only in those ^, such as G[String iso] and G[String iso^]. A trait can
-// be a supertype of only one of those, and the program can use that one after
-// reach checks the ASTs of the two reach types. This misses a pair that needs
-// the ^ in one place and not in another. If the result is false because a check
-// has no answer, `*undecided` is set to true.
-static bool is_subtype_for_calls(reach_type_t* sub, reach_type_t* super,
-  bool* undecided, pass_opt_t* opt)
+// How many type aliases subtype_apart unfolds inside each other. A recursive alias
+// has no end.
+#define APART_MAX_UNFOLDS 4
+
+static bool subtype_apart(ast_t* sub, ast_t* super, bool caps,
+  size_t unfolds);
+
+// An iso! or a trn! is the same in all forms, and never a subtype of an iso or
+// a trn.
+static bool cap_apart(ast_t* sub, ast_t* super)
 {
-  for(int i = 0; i < 2; i++)
+  token_id sub_cap = type_cap(sub);
+  token_id super_cap = type_cap(super);
+
+  return (type_eph(sub) == TK_ALIASED) && (type_eph(super) != TK_ALIASED) &&
+    ((sub_cap == TK_ISO) || (sub_cap == TK_TRN)) &&
+    ((super_cap == TK_ISO) || (super_cap == TK_TRN));
+}
+
+// Whether two nominal types with the same definition have a type argument that
+// can't be the same type in any form.
+static bool type_args_apart(ast_t* a, ast_t* b, size_t unfolds)
+{
+  ast_t* a_arg = ast_child(ast_childidx(a, 2));
+  ast_t* b_arg = ast_child(ast_childidx(b, 2));
+
+  for(; (a_arg != NULL) && (b_arg != NULL);
+    a_arg = ast_sibling(a_arg), b_arg = ast_sibling(b_arg))
   {
-    ast_t* sub_ast = NULL;
-    ast_t* super_ast = NULL;
-
-    if(!asts_for_calls(i == 1, &sub_ast, &super_ast, sub, super))
-      continue;
-
-    bool this_undecided = false;
-
-    if(is_subtype_noting_guard(sub_ast, super_ast, &this_undecided, opt))
+    if(subtype_apart(a_arg, b_arg, true, unfolds))
       return true;
 
-    *undecided = *undecided || this_undecided;
+    // If both are nominal types with one definition, the first call has
+    // compared their type arguments.
+    bool same_def = (ast_id(a_arg) == TK_NOMINAL) &&
+      (ast_id(b_arg) == TK_NOMINAL) && (ast_data(a_arg) == ast_data(b_arg));
+
+    if(same_def ? cap_apart(b_arg, a_arg) && is_concrete_def(ast_data(a_arg)) :
+      subtype_apart(b_arg, a_arg, true, unfolds))
+      return true;
   }
 
   return false;
+}
+
+// Whether `sub` can't be a subtype of `super` in any form. This looks only at
+// definitions, and with `caps`, at an iso! or a trn!. False says nothing. Reach
+// compares each pair of its types, and this makes the full check unnecessary
+// for most of them. It also decides some recursive aliases whose forms can't
+// all be listed.
+static bool subtype_apart(ast_t* sub, ast_t* super, bool caps, size_t unfolds)
+{
+  bool unfold_sub = ast_id(sub) == TK_TYPEALIASREF;
+
+  if(unfold_sub || (ast_id(super) == TK_TYPEALIASREF))
+  {
+    ast_t* unfolded = (unfolds == 0) ? NULL :
+      typealias_unfold(unfold_sub ? sub : super);
+
+    if(unfolded == NULL)
+      return false;
+
+    bool apart = subtype_apart(unfold_sub ? unfolded : sub,
+      unfold_sub ? super : unfolded, caps, unfolds - 1);
+    ast_free_unattached(unfolded);
+    return apart;
+  }
+
+  if(ast_id(sub) == TK_UNIONTYPE)
+  {
+    for(ast_t* m = ast_child(sub); m != NULL; m = ast_sibling(m))
+    {
+      if(subtype_apart(m, super, caps, unfolds))
+        return true;
+    }
+
+    return false;
+  }
+
+  if(ast_id(sub) != TK_NOMINAL)
+    return false;
+
+  if(ast_id(super) == TK_UNIONTYPE)
+  {
+    for(ast_t* m = ast_child(super); m != NULL; m = ast_sibling(m))
+    {
+      if(!subtype_apart(sub, m, caps, unfolds))
+        return false;
+    }
+
+    return true;
+  }
+
+  if((ast_id(super) != TK_NOMINAL) || !is_concrete_def(ast_data(super)))
+    return false;
+
+  return (ast_data(sub) != ast_data(super)) ||
+    (caps && cap_apart(sub, super)) || type_args_apart(sub, super, unfolds);
+}
+
+// Whether some form of `sub` is a subtype of some form of `super`, ignoring
+// their own capabilities (see typeforms.h). Returns false for types that have
+// no other form, without a check. If the result is false because a check has no
+// answer, `*undecided` is set to true.
+static bool is_subtype_in_any_form(ast_t* sub, ast_t* super, bool* undecided,
+  pass_opt_t* opt)
+{
+  if(subtype_apart(sub, super, false, APART_MAX_UNFOLDS) ||
+    (!has_type_forms(sub) && !has_type_forms(super)))
+    return false;
+
+  overlap_t r = overlap_any_form_sub(sub, super, opt);
+
+  if(r == OVERLAP_INDETERMINATE)
+    *undecided = true;
+
+  return r == OVERLAP_MAYBE;
+}
+
+// Whether a type with the reach type `sub` is a subtype of one with the reach
+// type `super` in some form, as is_subtype_in_any_form checks it. Each reach
+// type stands for all types that differ only in a ^ inside them, such as
+// G[String iso] and G[String iso^]. A trait can be a supertype of only one of
+// those, and the program can use that one after reach checks the ASTs of the
+// two reach types.
+static bool is_subtype_for_calls(reach_type_t* sub, reach_type_t* super,
+  bool* undecided, pass_opt_t* opt)
+{
+  return is_subtype_in_any_form(sub->ast, super->ast, undecided, opt);
 }
 
 // Whether a type that the program uses with the reach type `sub` is a subtype
@@ -3182,7 +3263,7 @@ static void check_subtype_edge(reach_t* r, reach_type_t* abstract,
 
   if(is_subtype_as_used(concrete, abstract, &used_undecided, opt))
   {
-    add_subtype_edge(r, abstract, concrete, EDGE_SPELLING, opt);
+    add_subtype_edge(r, abstract, concrete, EDGE_MATCH, opt);
   } else {
     pair.undecided = pair.undecided || used_undecided;
     pair.calls = is_subtype_for_calls(concrete, abstract, &pair.calls_undecided,
@@ -3650,63 +3731,6 @@ static const char* make_type_mangle(ast_t* type, pass_opt_t* opt)
   return mangle;
 }
 
-// Gives each `iso` and `trn` type inside type the ephemerality `eph`, and
-// returns whether that changes one. An alias can name such a type, so this
-// unfolds an alias and the aliases in what it stands for, down to `unfolds`
-// levels. It can't unfold them all, because a recursive alias has no last
-// level.
-static bool set_inner_ephemerality(ast_t* type, token_id eph, uint32_t unfolds)
-{
-  bool changed = false;
-
-  for(ast_t* child = ast_child(type); child != NULL;
-    child = ast_sibling(child))
-  {
-    uint32_t child_unfolds = unfolds;
-
-    if((ast_id(child) == TK_TYPEALIASREF) && (unfolds > 0))
-    {
-      ast_t* unfolded = typealias_unfold(child);
-
-      if(unfolded != NULL)
-      {
-        type_normalize_caps(unfolded);
-        ast_replace(&child, unfolded);
-        child_unfolds--;
-      }
-    }
-
-    if(ast_id(child) == TK_NOMINAL)
-    {
-      if(cap_descriptor_ignores_eph(type_cap(child), type_eph(child)) &&
-        (type_eph(child) != eph))
-      {
-        type_set_eph(child, eph);
-        changed = true;
-      }
-    }
-
-    if(set_inner_ephemerality(child, eph, child_unfolds))
-      changed = true;
-  }
-
-  return changed;
-}
-
-ast_t* reach_with_inner_ephemerality(ast_t* type, token_id eph)
-{
-  ast_t* copy = ast_dup(type);
-
-  if(!set_inner_ephemerality(copy, eph, 2))
-  {
-    ast_free_unattached(copy);
-    return NULL;
-  }
-
-  ast_set_scope(copy, NULL);
-  return copy;
-}
-
 // Removes the unions that type_use_storage recorded for the tuples in `type`.
 // Types with one name share a reach type, and the unions can differ.
 static void drop_stored_unions(ast_t* type)
@@ -3736,8 +3760,6 @@ static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   t->ast_cap = ast_dup(type);
   drop_stored_unions(t->ast_cap);
   type_normalize_caps(t->ast_cap);
-  t->ast_plain = reach_with_inner_ephemerality(t->ast, TK_NONE);
-  t->ast_ephemeral = reach_with_inner_ephemerality(t->ast, TK_EPHEMERAL);
   t->type_id = (uint32_t)-1;
   t->next_same = t;
 
@@ -3747,7 +3769,6 @@ static reach_type_t* add_reach_type(reach_t* r, ast_t* type, pass_opt_t* opt)
   reach_method_names_init(&t->methods, 0);
   reach_type_cache_init(&t->subtypes, 0);
   reach_type_cache_init(&t->match_supertypes, 0);
-  reach_type_cache_init(&t->spelling_supertypes, 0);
   reach_types_put(&r->types, t);
 
   return t;
@@ -4171,7 +4192,7 @@ static void add_spelling_edges(reach_t* r, reach_type_t* t, pass_opt_t* opt)
 
     if(is_subtype_as_used(concrete, abstract, &undecided, opt))
     {
-      add_subtype_edge(r, abstract, concrete, EDGE_SPELLING, opt);
+      add_subtype_edge(r, abstract, concrete, EDGE_MATCH, opt);
     } else if(undecided) {
       reach_pending_pair_t pair = {concrete, abstract, false, true, false,
         false};
@@ -5812,8 +5833,10 @@ bool reach_method_is_bare_void(reach_method_t* m)
 // another listed type, is a subtype of the abstract type, alone or together
 // with the others. The program may never reach those types: a value can pass
 // to the abstract type through a type parameter constrained by one of them,
-// or through a trait's default method.
-static bool has_provided_sub(ast_t* concrete, ast_t* abstract, pass_opt_t* opt)
+// or through a trait's default method. With `any_form`, the types can be in any
+// of their forms, as is_subtype_in_any_form checks them.
+static bool has_provided_sub(ast_t* concrete, ast_t* abstract, bool any_form,
+  pass_opt_t* opt)
 {
   ast_t* provided = ast_from(concrete, TK_ISECTTYPE);
   subtype_append_provided(concrete, provided, opt);
@@ -5825,49 +5848,47 @@ static bool has_provided_sub(ast_t* concrete, ast_t* abstract, pass_opt_t* opt)
   }
 
   bool ok = false;
+  bool undecided = false;
 
   for(ast_t* p = ast_child(provided); (p != NULL) && !ok; p = ast_sibling(p))
-    ok = is_subtype(p, abstract, NULL, opt);
+  {
+    ok = is_subtype(p, abstract, NULL, opt) ||
+      (any_form && is_subtype_in_any_form(p, abstract, &undecided, opt));
+  }
 
   if(!ok && (ast_childcount(provided) > 1))
-    ok = is_subtype(provided, abstract, NULL, opt);
+  {
+    ok = is_subtype(provided, abstract, NULL, opt) ||
+      (any_form && is_subtype_in_any_form(provided, abstract, &undecided, opt));
+  }
 
   ast_free(provided);
   return ok;
 }
 
-// How the abstract type is a supertype of the concrete type through a third
+// Whether the abstract type is a supertype of the concrete type through a third
 // type: one that reach recorded as a supertype of the concrete type, or that it
 // lists after `is`, and that is a subtype of the abstract type. Reach's checks
 // or the concrete type's declaration establish each of those, so this holds by
 // transitivity, even where the direct check ends without an answer.
-// EDGE_SPELLING means that the third type is a supertype only because of a type
-// in `spellings`.
-static edge_kind_t supertype_sub_kind(reach_type_t* concrete,
-  reach_type_t* abstract, pass_opt_t* opt)
+static bool has_supertype_sub(reach_type_t* concrete, reach_type_t* abstract,
+  pass_opt_t* opt)
 {
-  edge_kind_t kind = EDGE_NONE;
   size_t i = HASHMAP_BEGIN;
   reach_type_t* super;
 
   while((super = reach_type_cache_next(&concrete->match_supertypes, &i)) !=
     NULL)
   {
-    if((super == abstract) || !is_subtype(super->ast, abstract->ast, NULL, opt))
-      continue;
-
-    kind = edge_kind(super, concrete);
-
-    if(kind == EDGE_MATCH)
-      return kind;
+    if((super != abstract) && is_subtype(super->ast, abstract->ast, NULL, opt))
+      return true;
   }
 
-  return has_provided_sub(concrete->ast, abstract->ast, opt) ? EDGE_MATCH :
-    kind;
+  return has_provided_sub(concrete->ast, abstract->ast, false, opt);
 }
 
-// As supertype_sub_kind, but for an edge that is only for calls. It also uses
-// the supertypes that are only for calls, and the ASTs of asts_for_calls.
+// As has_supertype_sub, but for an edge that a match doesn't use. It also uses
+// the supertypes with such an edge, and every form of the types.
 static bool has_supertype_sub_for_calls(reach_type_t* concrete,
   reach_type_t* abstract, pass_opt_t* opt)
 {
@@ -5883,17 +5904,7 @@ static bool has_supertype_sub_for_calls(reach_type_t* concrete,
       return true;
   }
 
-  for(int k = 0; k < 2; k++)
-  {
-    ast_t* sub_ast = NULL;
-    ast_t* super_ast = NULL;
-
-    if(asts_for_calls(k == 1, &sub_ast, &super_ast, concrete, abstract) &&
-      has_provided_sub(sub_ast, super_ast, opt))
-      return true;
-  }
-
-  return false;
+  return has_provided_sub(concrete->ast, abstract->ast, true, opt);
 }
 
 // Adds an edge for each pending pair that needs one, and returns whether it
@@ -5913,8 +5924,9 @@ static bool add_pending_edges(reach_t* r, bool matches, pass_opt_t* opt)
 
     if(matches)
     {
-      if(pair.stopped && (current < EDGE_MATCH))
-        kind = supertype_sub_kind(pair.concrete, pair.abstract, opt);
+      if(pair.stopped && (current < EDGE_MATCH) &&
+        has_supertype_sub(pair.concrete, pair.abstract, opt))
+        kind = EDGE_MATCH;
     } else if((current == EDGE_NONE) && (pair.calls ||
       has_supertype_sub_for_calls(pair.concrete, pair.abstract, opt))) {
       kind = EDGE_CALLS;
@@ -6059,11 +6071,27 @@ static void report_undecided(first_pair_t* first, const char* fmt)
   bool at_b = !in_program_folder(first->a->ast, first->program) &&
     in_program_folder(first->b->ast, first->program);
 
+  type_forms_t forms;
+  type_forms_init(&forms, first->a->ast, first->b->ast);
+  bool too_many_forms = forms.incomplete;
+  type_forms_done(&forms);
+
   ast_error(opt->check.errors, at_b ? first->b->ast : first->a->ast, fmt, a, b);
-  ast_error_continue(opt->check.errors, at_b ? first->a->ast : first->b->ast,
-    "%s is here. The comparison never ends, takes too many steps, or depends "
-    "on its own result, or ponyc can't tell whether a method of the one and a "
-    "method of the other are ever chosen for the same types", at_b ? a : b);
+  ast_t* other = at_b ? first->a->ast : first->b->ast;
+  const char* other_name = at_b ? a : b;
+
+  if(too_many_forms)
+  {
+    ast_error_continue(opt->check.errors, other,
+      "%s is here. The type arguments of the two types together hold more than "
+      "%d iso or trn types, or a type alias that is recursive or nests too "
+      "deeply and holds one", other_name, TYPE_FORMS_MAX);
+  } else {
+    ast_error_continue(opt->check.errors, other,
+      "%s is here. The comparison never ends, takes too many steps, or depends "
+      "on its own result, or ponyc can't tell whether a method of the one and "
+      "a method of the other are ever chosen for the same types", other_name);
+  }
 }
 
 // Reports a used concrete type that might be a subtype of a used abstract type,

@@ -4,14 +4,13 @@ use @gc_local[Pointer[None]](target: Main)
 use @objectmap_has_object[Bool](map: Pointer[None], address: USize)
 use @objectmap_is_immutable[Bool](map: Pointer[None], address: USize)
 
-// The program uses G with type arguments that differ only in ephemerality,
-// so it takes the fallback: a boxed tuple's descriptor has a trace
-// function. Main sends a Hold iso whose field holds a (C ref, U8) as a
-// ((Foo tag, U8) | Any box | Bar tag). Only the Any box member holds that
-// tuple, and the field's trace traces the box through its descriptor as
-// mutable, so Main's object map holds the C, as not immutable, and the D in
-// the C's field. Main also sends a (E val, U64) as a plain Any val, whose send
-// walks the box, so Main's object map holds the E as immutable.
+// The program uses G with type arguments that differ only in ephemerality, so
+// it takes the fallback in tracing (takes_fallback in gentrace.c). Main sends a
+// Hold iso whose field holds a (C ref, U8) as a ((Foo tag, U8) | Any box | Bar
+// tag). Only the Any box member holds that tuple, and the field's trace walks
+// its elements as mutable, so Main's object map holds the C, as not immutable,
+// and the D in the C's field. Main also sends a (E val, U64) as a plain Any
+// val, whose send walks the box, so Main's object map holds the E as immutable.
 
 class G[A]
 

@@ -86,13 +86,6 @@ token_id trace_member_cap(ast_t* member)
   return TK_NONE;
 }
 
-int trace_cap_mode(token_id cap)
-{
-  trace_caps_t caps = {false, false, false, false};
-  trace_caps_add(&caps, cap);
-  return trace_caps_mode(&caps);
-}
-
 token_id trace_nullable_target_cap(token_id outer, token_id target)
 {
   switch(outer)

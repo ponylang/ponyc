@@ -1,0 +1,5 @@
+a plain value: freed and freed
+a tuple: freed and freed
+beside an intersection: freed and freed
+moved 4
+done

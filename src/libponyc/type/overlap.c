@@ -163,7 +163,8 @@ typedef enum
 // thread, which is 128 KB on musl.
 #define OVERLAP_MAX_DEPTH 128
 
-// The counts and limits of one call of could_overlap or overlap_any_form_sub.
+// The counts and limits of one call of could_overlap, overlap_any_form_sub or
+// overlap_any_cap_sub.
 // All queries of the call add to the counts, except those of blind_query. A
 // call resets them when it starts, so a call can't run inside another on the
 // same thread. work_limit stays until a test changes it.
@@ -6904,6 +6905,14 @@ overlap_t overlap_any_form_sub(ast_t* sub, ast_t* super, pass_opt_t* opt)
   if(limit_hit)
     r = OVERLAP_INDETERMINATE;
 
+  query_running = false;
+  return r;
+}
+
+overlap_t overlap_any_cap_sub(ast_t* sub, ast_t* super, pass_opt_t* opt)
+{
+  query_begin();
+  overlap_t r = blind_query(REL_SUB, sub, super, 0, opt);
   query_running = false;
   return r;
 }
