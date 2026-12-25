@@ -6854,6 +6854,41 @@ TEST_F(TypeParamsTest, ClausesNarrowABoundInAnyOrder)
   }
 }
 
+TEST_F(TypeParamsTest, ClausesKeepABoundThatTheRestOfTheCycleGetsFromIt)
+{
+  // Z is an A only through X, so X's constraint has to keep A, which T's guard
+  // makes an S2. The type parameters, and N's guard.
+  const char* methods[][2] =
+  {
+    {"X: A, Y: X, Z: Any val", "Z <: Y"},
+    {"X: A, Z: Any val", "Z <: X"},
+  };
+
+  for(size_t i = 0; i < (sizeof(methods) / sizeof(methods[0])); i++)
+  {
+    if(i > 0)
+    {
+      TearDown();
+      SetUp();
+    }
+
+    std::string f = std::string("  fun f[") + methods[i][0] + "](): ";
+    std::string last = f + "S2 iftype X <: Z and X <: S1 and A <: S2\n" +
+      f + "Any val\n";
+    std::string src = "trait val S1\n"
+      "  fun s1(): U8\n"
+      "trait val S2\n"
+      "  fun s2(): U8\n"
+      "interface val T[A: Any val]\n" + last +
+      "interface val N[A: Any val]\n" +
+      f + "Z iftype " + methods[i][1] + "\n" + last +
+      "primitive P\n"
+      "  fun g[A: Any val](n: N[A]): T[A] => n\n";
+    SCOPED_TRACE(src);
+    DO(test_compile(src.c_str(), "expr"));
+  }
+}
+
 TEST_F(TypeParamsTest, ClausesThatBoundEachOtherAcrossACycle)
 {
   // The guards bound A, Y and Z by each other, and N's one also bounds X, which

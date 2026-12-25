@@ -479,7 +479,8 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
       if(self)
       {
         constraint = ast_dup(sup);
-      } else if(!is_plain_typeparamref(sup)) {
+      } else if(!is_plain_typeparamref(sup) &&
+        !bounds_lead_to(bounds, root, current)) {
         constraint = type_isect(opt, current, sup);
 
         // type_isect can give back one of its arguments.
@@ -497,7 +498,8 @@ guard_bounds_t* guard_bounds_make(ast_t** subs, ast_t** sups, size_t count,
       // Z would then have no constraint at all, not even its declared one. So
       // write both bounds. Also do that for each clause whose right side is a
       // plain type parameter, because clauses that follow can make such a cycle
-      // too.
+      // too. If the constraint already leads back to Z, type_isect could leave
+      // out a bound that the others only give through Z itself.
       if(constraint == NULL)
       {
         constraint = ast_from(sub, TK_ISECTTYPE);
